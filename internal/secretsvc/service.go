@@ -53,9 +53,10 @@ type Provider interface {
 	SetFolders(ctx context.Context, source string, folders []string) error
 }
 
-// Jobs gives the jobs that read each secret name.
+// Jobs gives the jobs that read each secret name, and the names that one job declares.
 type Jobs interface {
 	Users(ctx context.Context) (map[string][]secrets.JobUse, error)
+	Declared(ctx context.Context, jobID string) ([]string, error)
 }
 
 // SaveIn is the input of Save.
@@ -86,6 +87,9 @@ type Service struct {
 
 	cmu   sync.Mutex
 	cache map[string]cacheEntry
+
+	gmu    sync.Mutex
+	grants map[string]*runGrants
 }
 
 // New builds the service. p and j can be nil and set later.
@@ -96,6 +100,7 @@ func New(st *store.Store, dir secrets.Dir, p Provider, j Jobs) *Service {
 		now:          time.Now,
 		harnessLabel: func(id string) string { return id },
 		cache:        map[string]cacheEntry{},
+		grants:       map[string]*runGrants{},
 	}
 }
 
@@ -850,10 +855,14 @@ func (s *Service) upsertBinding(ctx context.Context, name, source, ref, kind str
 
 // recordReads writes one read row for each name. A write fault does not stop the run.
 func (s *Service) recordReads(ctx context.Context, vals map[string]secrets.Secret, u secrets.Use) {
-	if len(vals) == 0 {
+	s.recordNames(ctx, slices.Sorted(maps.Keys(vals)), secrets.ActivityRead, u)
+}
+
+// recordNames writes one row of kind for each name, with the source of its binding.
+func (s *Service) recordNames(ctx context.Context, names []string, kind string, u secrets.Use) {
+	if len(names) == 0 {
 		return
 	}
-	names := slices.Sorted(maps.Keys(vals))
 	binds := s.Bindings(ctx, names)
 	var rows []activityRow
 	for _, n := range names {
@@ -861,7 +870,7 @@ func (s *Service) recordReads(ctx context.Context, vals map[string]secrets.Secre
 		if b, ok := binds[n]; ok {
 			src = b.Source
 		}
-		rows = append(rows, activityRow{n, src, secrets.ActivityRead})
+		rows = append(rows, activityRow{n, src, kind})
 	}
 	err := s.st.WithTx(ctx, func(tx *sql.Tx) error { return s.addActivity(ctx, tx, rows, u) })
 	if err != nil {

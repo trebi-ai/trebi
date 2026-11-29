@@ -192,6 +192,7 @@ type Service struct {
 	pauseGate  PauseGate
 	actions    ActionResolver
 	secrets    secretExpander
+	grants     runForgetter
 	skills     SkillResolver
 	kits       KitSource
 	email      EmailSource
@@ -1070,6 +1071,9 @@ func (s *Service) TerminateTurn(ctx context.Context, id string, turn int, status
 		return err
 	}
 	s.releaseRunSecrets(id)
+	if status != StatusParked {
+		s.forgetGrants(id)
+	}
 	if err := runFiles(id).Remove(); err != nil {
 		s.log.Warn("remove run files", "id", id, "err", err)
 	}
@@ -2578,7 +2582,7 @@ func (s *Service) markInProcess(id string, on bool) {
 
 func (s *Service) rebuildRedactor(ctx context.Context, runID string) {
 	rows, err := s.st.DB().QueryContext(ctx, `SELECT DISTINCT name, source FROM secret_activity
-		WHERE run_id = ? AND kind = ?`, runID, secrets.ActivityRead)
+		WHERE run_id = ? AND kind IN (?, ?)`, runID, secrets.ActivityRead, secrets.ActivityUse)
 	if err != nil {
 		s.log.Warn("read secret activity", "run_id", runID, "err", err)
 		return
@@ -2601,6 +2605,20 @@ func (s *Service) rebuildRedactor(ctx context.Context, runID string) {
 			continue
 		}
 		s.holdRunSecrets(runID, x.Used)
+	}
+}
+
+// HoldSecrets adds values to the redact set of a run. The exec route calls it
+// before it sends the values to the CLI of a command.
+func (s *Service) HoldSecrets(runID string, used map[string]secrets.Secret) {
+	s.holdRunSecrets(runID, used)
+}
+
+// forgetGrants drops the exec grants of a run. A grant lasts as long as the
+// redact set that covers its values, so it ends where that set starts to end.
+func (s *Service) forgetGrants(runID string) {
+	if s.grants != nil {
+		s.grants.ForgetRun(runID)
 	}
 }
 

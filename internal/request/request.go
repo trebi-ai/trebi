@@ -552,6 +552,23 @@ func BuildSecretRequest(name, reason, source string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/secrets/requests", Body: body}
 }
 
+// BuildSecretExec builds POST /v1/secrets/exec. names maps an env variable to
+// a secret name. The reply holds the values: send it only from the CLI of a
+// command.
+func BuildSecretExec(names map[string]string, reason string) HTTPRequest {
+	body := map[string]any{"names": names}
+	if reason != "" {
+		body["reason"] = reason
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/secrets/exec", Body: body}
+}
+
+// BuildSecretExecWaitPath builds GET /v1/secrets/exec/{request_id}. A positive
+// waitMS long-polls until the user answers.
+func BuildSecretExecWaitPath(requestID string, waitMS int) string {
+	return withQuery("/v1/secrets/exec/"+url.PathEscape(requestID), waitQ(waitMS))
+}
+
 // BuildSecretActionsPath builds GET /v1/secrets/sources/{source}/actions.
 func BuildSecretActionsPath(source string) string {
 	return "/v1/secrets/sources/" + url.PathEscape(source) + "/actions"

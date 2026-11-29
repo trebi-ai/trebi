@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1072,30 +1073,7 @@ func runCLI(t *testing.T, client *APIClient, args ...string) (string, error) {
 // runCLIWithInput runs the CLI with stdin set to input.
 func runCLIWithInput(t *testing.T, client *APIClient, input string, args ...string) (string, error) {
 	t.Helper()
-	var buf bytes.Buffer
-	app := NewApp(Options{})
-	if input != "" {
-		app.Reader = strings.NewReader(input)
-	}
-	app.Writer = &buf
-	app.ErrWriter = &buf
-	prev := app.Before
-	app.Before = func(ctx context.Context, c *cli.Command) (context.Context, error) {
-		if prev != nil {
-			ctx, _ = prev(ctx, c)
-		}
-		st := appStateFor(c)
-		st.client = client
-		if client == nil {
-			st.client = nil
-			st.clientErr = fmt.Errorf("API client is not configured")
-		} else {
-			st.clientErr = nil
-		}
-		return ctx, nil
-	}
-	err := app.Run(context.Background(), append([]string{"trebi"}, args...))
-	return buf.String(), err
+	return runCLIOptions(t, client, Options{}, input, args...)
 }
 
 func TestConfigShowUsesAPIEntries(t *testing.T) {
@@ -1605,4 +1583,169 @@ func secretServer(t *testing.T, got *string) *APIClient {
 	}))
 	t.Cleanup(srv.Close)
 	return &APIClient{base: srv.URL, httpClient: srv.Client()}
+}
+
+const cliExecValue = "cli-exec-value-12345"
+
+// execServer plays the daemon for secret exec. posts answers each POST in
+// order, and polls answers each GET in order.
+type execServer struct {
+	posts, polls []string
+	bodies       []string
+	paths        []string
+}
+
+func (e *execServer) start(t *testing.T) *APIClient {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		e.bodies = append(e.bodies, string(b))
+		e.paths = append(e.paths, r.Method+" "+r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		queue := &e.posts
+		if r.Method == "GET" {
+			queue = &e.polls
+		}
+		reply := (*queue)[0]
+		if len(*queue) > 1 {
+			*queue = (*queue)[1:]
+		}
+		code, body, _ := strings.Cut(reply, " ")
+		n, _ := strconv.Atoi(code)
+		w.WriteHeader(n)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return &APIClient{base: srv.URL, httpClient: srv.Client()}
+}
+
+// fakeExec records the process replacement instead of doing it.
+type fakeExec struct {
+	path string
+	argv []string
+	env  []string
+	n    int
+}
+
+func (f *fakeExec) exec(path string, argv, env []string) error {
+	f.n++
+	f.path, f.argv, f.env = path, argv, env
+	return nil
+}
+
+func TestSecretExecRunsCommandWithValues(t *testing.T) {
+	t.Setenv("TOK", "old")
+	srv := &execServer{posts: []string{`200 {"env":{"TOK":"` + cliExecValue + `","GH_TOKEN":"` + cliExecValue + `"}}`}}
+	fe := &fakeExec{}
+	out, err := runCLIOptions(t, srv.start(t), Options{Exec: fe.exec}, "",
+		"secret", "exec", "TOK=EXEC_KEY", "GH_TOKEN", "--reason", "deploy", "--", "sh", "-c", "echo hi", "--version")
+	if err != nil || out != "" || fe.n != 1 {
+		t.Fatalf("%v %q n=%d", err, out, fe.n)
+	}
+	if !strings.HasSuffix(fe.path, "/sh") || strings.Join(fe.argv, " ") != "sh -c echo hi --version" {
+		t.Fatalf("command: %q %v", fe.path, fe.argv)
+	}
+	if got := strings.Join(fe.env, "\n"); strings.Contains(got, "TOK=old") || !strings.Contains(got, "TOK="+cliExecValue) || !strings.Contains(got, "GH_TOKEN="+cliExecValue) {
+		t.Fatal("env does not carry the secrets over the old value")
+	}
+	for _, want := range []string{`"TOK":"EXEC_KEY"`, `"GH_TOKEN":"GH_TOKEN"`, `"reason":"deploy"`} {
+		if !strings.Contains(srv.bodies[0], want) {
+			t.Fatalf("body %s lacks %s", srv.bodies[0], want)
+		}
+	}
+}
+
+func TestSecretExecWaitsForTheUser(t *testing.T) {
+	srv := &execServer{
+		posts: []string{`202 {"state":"pending","request_id":"01R"}`, `200 {"env":{"A":"` + cliExecValue + `"}}`},
+		polls: []string{`200 {"state":"pending"}`, `200 {"state":"allowed"}`},
+	}
+	fe := &fakeExec{}
+	out, err := runCLIOptions(t, srv.start(t), Options{Exec: fe.exec}, "", "secret", "exec", "A=EXEC_KEY", "--", "sh")
+	if err != nil || fe.n != 1 {
+		t.Fatalf("%v n=%d", err, fe.n)
+	}
+	if strings.TrimSpace(out) != "Waiting for the user to allow EXEC_KEY in the Inbox." || strings.Contains(out, cliExecValue) {
+		t.Fatalf("out %q", out)
+	}
+	if !strings.HasPrefix(srv.paths[1], "GET /v1/secrets/exec/01R?wait_ms=") || len(srv.paths) != 4 {
+		t.Fatalf("calls: %v", srv.paths)
+	}
+}
+
+func TestSecretExecTimeoutExits75(t *testing.T) {
+	code := captureExit(t)
+	srv := &execServer{posts: []string{`202 {"state":"pending","request_id":"01R"}`}, polls: []string{`200 {"state":"pending"}`}}
+	fe := &fakeExec{}
+	out, _ := runCLIOptions(t, srv.start(t), Options{Exec: fe.exec}, "", "secret", "exec", "EXEC_KEY", "--wait", "1ms", "--", "sh")
+	if *code != 75 || fe.n != 0 || strings.Contains(out, cliExecValue) {
+		t.Fatalf("code=%d n=%d out=%q", *code, fe.n, out)
+	}
+}
+
+func TestSecretExecDeclinedAndErrors(t *testing.T) {
+	srv := &execServer{posts: []string{`202 {"state":"pending","request_id":"01R"}`}, polls: []string{`200 {"state":"declined"}`}}
+	fe := &fakeExec{}
+	client := srv.start(t)
+	_, err := runCLIOptions(t, client, Options{Exec: fe.exec}, "", "secret", "exec", "EXEC_KEY", "--", "sh")
+	if err == nil || !strings.Contains(err.Error(), "the user declined EXEC_KEY") || fe.n != 0 {
+		t.Fatalf("declined: %v n=%d", err, fe.n)
+	}
+	srv.posts = []string{`403 {"error":{"code":"secret_action_off","message":"Trebi does not let agents use secrets"}}`}
+	if _, err = runCLIOptions(t, client, Options{Exec: fe.exec}, "", "secret", "exec", "EXEC_KEY", "--", "sh"); err == nil || !strings.Contains(err.Error(), "secret_action_off") || fe.n != 0 {
+		t.Fatalf("off: %v n=%d", err, fe.n)
+	}
+}
+
+func TestSecretExecNeedsCommand(t *testing.T) {
+	srv := &execServer{posts: []string{`200 {"env":{}}`}}
+	fe := &fakeExec{}
+	client := srv.start(t)
+	for _, args := range [][]string{{"EXEC_KEY"}, {"EXEC_KEY", "--"}, {"EXEC_KEY", "sh"}} {
+		_, err := runCLIOptions(t, client, Options{Exec: fe.exec}, "", append([]string{"secret", "exec"}, args...)...)
+		if err == nil || !strings.Contains(err.Error(), "trebi secret exec needs a command after --; it never prints a value") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	if _, err := runCLIOptions(t, client, Options{Exec: fe.exec}, "", "secret", "exec", "--", "sh"); err == nil {
+		t.Fatal("no secret")
+	}
+	if _, err := runCLIOptions(t, client, Options{Exec: fe.exec}, "", "secret", "exec", "A=X", "A=Y", "--", "sh"); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Fatalf("duplicate: %v", err)
+	}
+	if _, err := runCLIOptions(t, client, Options{Exec: fe.exec}, "", "secret", "exec", "EXEC_KEY", "--", "no-such-program-trebi"); err == nil || !strings.Contains(err.Error(), "command not found") {
+		t.Fatalf("lookup: %v", err)
+	}
+	if len(srv.paths) != 0 || fe.n != 0 {
+		t.Fatalf("calls %v n=%d", srv.paths, fe.n)
+	}
+}
+
+// runCLIOptions runs the CLI with opts.
+func runCLIOptions(t *testing.T, client *APIClient, opts Options, input string, args ...string) (string, error) {
+	t.Helper()
+	var buf bytes.Buffer
+	app := NewApp(opts)
+	if input != "" {
+		app.Reader = strings.NewReader(input)
+	}
+	app.Writer = &buf
+	app.ErrWriter = &buf
+	prev := app.Before
+	app.Before = func(ctx context.Context, c *cli.Command) (context.Context, error) {
+		if prev != nil {
+			ctx, _ = prev(ctx, c)
+		}
+		st := appStateFor(c)
+		st.client = client
+		if client == nil {
+			st.client = nil
+			st.clientErr = fmt.Errorf("API client is not configured")
+		} else {
+			st.clientErr = nil
+		}
+		return ctx, nil
+	}
+	err := app.Run(context.Background(), append([]string{"trebi"}, args...))
+	return buf.String(), err
 }

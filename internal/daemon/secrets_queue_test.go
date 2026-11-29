@@ -13,6 +13,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/secrets"
+	"github.com/trebi-ai/trebi/internal/secretsvc"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -115,6 +116,22 @@ func TestReleaseOnUnlock(t *testing.T) {
 	var live string
 	if err := st.DB().QueryRow(`SELECT id FROM runs WHERE job_id=? AND COALESCE(end_reason,'') != 'secrets_locked'`, jobID).Scan(&live); err == nil {
 		_ = cp.Runs.Kill(ctx, live)
+	}
+}
+
+func TestExecPassesNamesTheJobDeclares(t *testing.T) {
+	cp, _, vault, _, jobID := secretsStack(t)
+	ctx := context.Background()
+	vault.setLocked(false)
+	by := secretsvc.Actor{Kind: "agent", RunID: "run1", JobID: jobID}
+	x, err := cp.Secrets.Exec(ctx, by, secretsvc.ExecIn{Names: map[string]string{"A": "TOK"}})
+	if err != nil || x.Outcome.State != secrets.OutcomeAllowed || x.Env["A"] != "value" {
+		t.Fatalf("declared: %+v %v", x, err)
+	}
+	// A name outside the job follows the state of the action. No Inbox is
+	// wired here, so the request cannot open.
+	if _, err := cp.Secrets.Exec(ctx, by, secretsvc.ExecIn{Names: map[string]string{"A": "TOK", "B": "OTHER"}}); err == nil {
+		t.Fatal("an undeclared name passed without a request")
 	}
 }
 

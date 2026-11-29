@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"path"
 	"strings"
 	"time"
@@ -48,6 +50,23 @@ func (j secretJobs) Users(ctx context.Context) (map[string][]secrets.JobUse, err
 		}
 	}
 	return out, nil
+}
+
+// Declared lists the secret names that the job declares in its env and in
+// the kit of its owner.
+func (j secretJobs) Declared(ctx context.Context, jobID string) ([]string, error) {
+	row, err := j.c.Workspaces.JobByID(ctx, jobID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	parsed := j.c.parseJob(ctx, *row)
+	if parsed == nil {
+		return nil, nil
+	}
+	return parsed.SecretRefs(j.c.Workspaces.OwnerKit(ctx, row.WorkspaceID, row.Name)), nil
 }
 
 // nextFire is the earliest due time of the schedules of a job, or zero.

@@ -132,6 +132,19 @@ type fakeJobs map[string][]secrets.JobUse
 
 func (j fakeJobs) Users(context.Context) (map[string][]secrets.JobUse, error) { return j, nil }
 
+// Declared treats a job name as the job id.
+func (j fakeJobs) Declared(_ context.Context, id string) ([]string, error) {
+	var out []string
+	for name, uses := range j {
+		for _, u := range uses {
+			if u.Name == id {
+				out = append(out, name)
+			}
+		}
+	}
+	return out, nil
+}
+
 type clock struct {
 	mu sync.Mutex
 	t  time.Time

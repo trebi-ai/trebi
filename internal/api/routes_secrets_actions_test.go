@@ -1,12 +1,18 @@
 package api_test
 
 import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 func TestSecretPutOff403(t *testing.T) {
@@ -177,4 +183,146 @@ func errMessage(body map[string]any) string {
 	e, _ := body["error"].(map[string]any)
 	m, _ := e["message"].(string)
 	return m
+}
+
+const execValue = "exec-value-12345"
+
+func (s *requestStack) saveExecSecret(t *testing.T, name string) {
+	t.Helper()
+	if code, body, _ := doJSON(t, "PUT", s.base+"/v1/secrets/"+name, map[string]any{"value": execValue}); code != 200 {
+		t.Fatalf("save: %d %v", code, body)
+	}
+}
+
+func (s *requestStack) exec(t *testing.T, token string, names map[string]string) (int, map[string]any, http.Header) {
+	t.Helper()
+	body := map[string]any{"names": names, "reason": "deploy"}
+	if token == "" {
+		return doJSON(t, "POST", s.base+"/v1/secrets/exec", body)
+	}
+	return doJSONHeader(t, "POST", s.base+"/v1/secrets/exec", body, token)
+}
+
+func (s *requestStack) allowExec(t *testing.T, id, decision string) {
+	t.Helper()
+	if code, body, _ := doJSON(t, "POST", s.base+"/v1/requests/"+id+"/answer", answerAll(map[string]any{"decision": decision}, 0)); code != 200 {
+		t.Fatalf("%s: %d %v", decision, code, body)
+	}
+}
+
+func TestSecretExecAllowOnce(t *testing.T) {
+	s := newRequestStack(t)
+	runID, token := s.launch(t)
+	defer s.endTurn(t)
+	s.saveExecSecret(t, "EXEC_KEY")
+	names := map[string]string{"TOK": "EXEC_KEY"}
+
+	code, body, _ := s.exec(t, token, names)
+	id, _ := body["request_id"].(string)
+	if code != 202 || body["state"] != "pending" || id == "" || strings.Contains(fmt.Sprint(body), execValue) {
+		t.Fatalf("pending: %d %v", code, body)
+	}
+	if code, body, _ = doJSONHeader(t, "GET", s.base+"/v1/secrets/exec/"+id, nil, token); code != 200 || body["state"] != "pending" {
+		t.Fatalf("state: %d %v", code, body)
+	}
+	s.allowExec(t, id, "allow_once")
+	if code, body, _ = doJSONHeader(t, "GET", s.base+"/v1/secrets/exec/"+id+"?wait_ms=2000", nil, token); code != 200 || body["state"] != "allowed" {
+		t.Fatalf("state: %d %v", code, body)
+	}
+	if strings.Contains(fmt.Sprint(body), execValue) {
+		t.Fatal("the state route returns a value")
+	}
+	code, body, h := s.exec(t, token, names)
+	env, _ := body["env"].(map[string]any)
+	if code != 200 || env["TOK"] != execValue || h.Get("Cache-Control") != "no-store" {
+		t.Fatalf("exec: %d %v %v", code, body, h)
+	}
+	if got := s.srv.Runs().Redactor(runID).String("out " + execValue); strings.Contains(got, execValue) {
+		t.Fatalf("not redacted: %q", got)
+	}
+	// The grant covered one command.
+	if code, body, _ = s.exec(t, token, names); code != 202 || body["request_id"] == id {
+		t.Fatalf("second exec: %d %v", code, body)
+	}
+	_, act, _ := doJSON(t, "GET", s.base+"/v1/secrets/activity?name=EXEC_KEY", nil)
+	if raw := fmt.Sprint(act); !strings.Contains(raw, "kind:use") || !strings.Contains(raw, runID) || strings.Contains(raw, execValue) {
+		t.Fatalf("activity: %v", act)
+	}
+}
+
+func TestSecretExecAllowRunAndDecline(t *testing.T) {
+	s := newRequestStack(t)
+	_, token := s.launch(t)
+	defer s.endTurn(t)
+	s.saveExecSecret(t, "RUN_KEY")
+	s.saveExecSecret(t, "NO_KEY")
+
+	_, body, _ := s.exec(t, token, map[string]string{"A": "RUN_KEY"})
+	s.allowExec(t, body["request_id"].(string), "allow_run")
+	for range 2 {
+		code, body, _ := s.exec(t, token, map[string]string{"A": "RUN_KEY"})
+		if env, _ := body["env"].(map[string]any); code != 200 || env["A"] != execValue {
+			t.Fatalf("run grant: %d %v", code, body)
+		}
+	}
+	_, body, _ = s.exec(t, token, map[string]string{"A": "NO_KEY"})
+	id := body["request_id"].(string)
+	s.allowExec(t, id, "reject")
+	if code, body, _ := doJSONHeader(t, "GET", s.base+"/v1/secrets/exec/"+id, nil, token); code != 200 || body["state"] != "declined" {
+		t.Fatalf("declined: %d %v", code, body)
+	}
+}
+
+func TestSecretExecRefusals(t *testing.T) {
+	s := newRequestStack(t)
+	_, token := s.launch(t)
+	defer s.endTurn(t)
+	s.saveExecSecret(t, "EXEC_KEY")
+	names := map[string]string{"TOK": "EXEC_KEY"}
+
+	// The user needs no request.
+	if code, body, _ := s.exec(t, "", names); code != 200 || body["env"].(map[string]any)["TOK"] != execValue {
+		t.Fatalf("user: %d %v", code, body)
+	}
+	// A forwarded call is not local.
+	req, _ := http.NewRequest("POST", s.base+"/v1/secrets/exec", strings.NewReader(`{"names":{"TOK":"EXEC_KEY"}}`))
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 403 || !strings.Contains(string(raw), "secret exec works only on this machine") || strings.Contains(string(raw), execValue) {
+		t.Fatalf("forwarded: %d %s", resp.StatusCode, raw)
+	}
+	// An in-process call (/mcp, the assistant) has no socket and is refused.
+	status, out, err := s.srv.Dispatch(tools.WithActor(context.Background(), tools.Actor{Kind: "assistant"}), request.BuildSecretExec(names, ""))
+	if err != nil || status != 403 || strings.Contains(string(out), execValue) {
+		t.Fatalf("dispatch: %d %s %v", status, out, err)
+	}
+	if code, body, _ := s.exec(t, token, map[string]string{"1BAD": "EXEC_KEY"}); code != 400 || errCode(body) != "validation" {
+		t.Fatalf("bad variable: %d %v", code, body)
+	}
+	if code, body, _ := s.exec(t, token, nil); code != 400 || errCode(body) != "validation" {
+		t.Fatalf("no names: %d %v", code, body)
+	}
+	if code, _, _ := doJSONHeader(t, "GET", s.base+"/v1/secrets/exec/NOPE", nil, token); code != 404 {
+		t.Fatalf("unknown request: %d", code)
+	}
+	if code, body, _ := doJSON(t, "PUT", s.base+"/v1/secrets/sources/trebi/actions/use", map[string]any{"state": "off"}); code != 200 {
+		t.Fatalf("set off: %d %v", code, body)
+	}
+	if code, body, _ := s.exec(t, token, names); code != 403 || errCode(body) != "secret_action_off" {
+		t.Fatalf("off: %d %v", code, body)
+	}
+	if code, body, _ := doJSON(t, "PUT", s.base+"/v1/secrets/sources/trebi/actions/use", map[string]any{"state": "on"}); code != 200 {
+		t.Fatalf("set on: %d %v", code, body)
+	}
+	if code, body, _ := s.exec(t, token, names); code != 200 || body["env"].(map[string]any)["TOK"] != execValue {
+		t.Fatalf("on: %d %v", code, body)
+	}
+	if code, body, _ := s.exec(t, token, map[string]string{"TOK": "MISSING_KEY"}); code != 404 || strings.Contains(fmt.Sprint(body), execValue) {
+		t.Fatalf("missing: %d %v", code, body)
+	}
 }

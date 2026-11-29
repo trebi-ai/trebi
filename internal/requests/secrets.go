@@ -3,6 +3,7 @@ package requests
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/secretsvc"
@@ -42,6 +43,10 @@ func (b *SecretBridge) CreateSecret(ctx context.Context, by secretsvc.Actor, o s
 	} else {
 		f.Type, f.Target = TypeConfirm, "secret:"+cmpSource(ask.Source)+"/"+name
 		f.Allow = []Decision{DecisionApprove, DecisionReject}
+		if ask.IsExec() {
+			f.Target, f.Summary = "secret:exec/"+strings.Join(ask.Names, ","), ask.Reason
+			f.Allow = []Decision{DecisionAllowOnce, DecisionAllowRun, DecisionReject}
+		}
 	}
 	r, err := b.reqs.CreateSecret(ctx, tools.Actor{Kind: by.Kind, RunID: by.RunID, Name: by.Name}, CreateOpts{
 		Title: o.Title, Forms: []FormOpts{f},
@@ -106,6 +111,14 @@ func secretInfo(r Request) secretsvc.RequestInfo {
 	if a := r.Forms[0].Payload.Secret; a != nil {
 		info.Ask = *a
 	}
+	if f := r.Forms[0]; r.Status == StatusAnswered && f.Answer != nil && info.Ask.IsExec() {
+		switch f.Answer.Decision {
+		case DecisionAllowOnce:
+			info.Grant = secretsvc.GrantOnce
+		case DecisionAllowRun:
+			info.Grant = secretsvc.GrantRun
+		}
+	}
 	return info
 }
 
@@ -127,7 +140,7 @@ func (b *SecretBridge) RequestDecided(ctx context.Context, r Request) error {
 	d := secretsvc.Decided{RequestInfo: secretInfo(r)}
 	if r.Status == StatusAnswered && len(r.Forms) > 0 && r.Forms[0].Answer != nil {
 		switch r.Forms[0].Answer.Decision {
-		case DecisionApprove, DecisionSubmit:
+		case DecisionApprove, DecisionSubmit, DecisionAllowOnce, DecisionAllowRun:
 			d.Approved = true
 		}
 	}

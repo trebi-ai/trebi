@@ -1791,3 +1791,21 @@ func TestFileRootFoldersAndMove(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildSecretExec(t *testing.T) {
+	t.Parallel()
+	r := BuildSecretExec(map[string]string{"GH": "GITHUB_TOKEN"}, "deploy")
+	body, _ := r.Body.(map[string]any)
+	if r.Method != "POST" || r.Path != "/v1/secrets/exec" || body["reason"] != "deploy" || body["names"].(map[string]string)["GH"] != "GITHUB_TOKEN" {
+		t.Fatalf("%+v", r)
+	}
+	if _, ok := BuildSecretExec(map[string]string{"A": "B"}, "").Body.(map[string]any)["reason"]; ok {
+		t.Fatal("empty reason is sent")
+	}
+	if got := BuildSecretExecWaitPath("01 ABC", 5000); got != "/v1/secrets/exec/01%20ABC?wait_ms=5000" {
+		t.Fatalf("%s", got)
+	}
+	if got := BuildSecretExecWaitPath("R1", 0); got != "/v1/secrets/exec/R1" {
+		t.Fatalf("%s", got)
+	}
+}

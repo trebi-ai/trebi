@@ -4,8 +4,11 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"maps"
+	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
@@ -21,6 +24,8 @@ func (s *Server) routeSecrets(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /v1/secrets/{name}", s.handleSecretPut)
 	mux.HandleFunc("DELETE /v1/secrets/{name}", s.handleSecretDelete)
 	mux.HandleFunc("POST /v1/secrets/requests", s.handleSecretRequest)
+	mux.HandleFunc("POST /v1/secrets/exec", s.handleSecretExec)
+	mux.HandleFunc("GET /v1/secrets/exec/{request_id}", s.handleSecretExecState)
 	mux.HandleFunc("GET /v1/secrets/sources", s.handleSecretSources)
 	mux.HandleFunc("GET /v1/secrets/sources/{source}/actions", s.handleSecretActions)
 	mux.HandleFunc("PUT /v1/secrets/sources/{source}/actions/{action}", s.handleSecretActionState)
@@ -33,7 +38,7 @@ func (s *Server) routeSecrets(mux *http.ServeMux) {
 // secretActor names the caller. No actor, or a phone, is the user.
 func secretActor(r *http.Request) secretsvc.Actor {
 	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind != "" {
-		return secretsvc.Actor{Kind: a.Kind, RunID: a.RunID, Name: cmp.Or(a.Job, a.Name)}
+		return secretsvc.Actor{Kind: a.Kind, RunID: a.RunID, JobID: a.JobID, Name: cmp.Or(a.Job, a.Name)}
 	}
 	return secretsvc.Actor{}
 }
@@ -71,7 +76,7 @@ func writeSecretErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusForbidden, "secret_action_off", err.Error())
 	case errors.Is(err, secretsvc.ErrFixedAction), errors.Is(err, secretsvc.ErrBadAction), errors.Is(err, secretsvc.ErrBadState),
 		errors.Is(err, secretsvc.ErrNoFolders), errors.Is(err, secretsvc.ErrUnknownFolder),
-		errors.Is(err, secretsvc.ErrNeedReason), errors.Is(err, secretsvc.ErrNotAsk):
+		errors.Is(err, secretsvc.ErrNeedReason), errors.Is(err, secretsvc.ErrNotAsk), errors.Is(err, secretsvc.ErrBadExec):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	case errors.Is(err, secretsvc.ErrNoRequest):
 		writeErr(w, http.StatusNotFound, "not_found", err.Error())
@@ -261,6 +266,75 @@ func (s *Server) handleSecretRequest(w http.ResponseWriter, r *http.Request) {
 		Attrs: map[string]any{"name": body.Name, "request_id": id},
 	})
 	writeJSON(w, http.StatusCreated, map[string]any{"name": body.Name, "request_id": id, "state": "waiting"})
+}
+
+// localCaller reports whether the request comes from a process on this
+// machine. It fails closed: an in-process call (/mcp, the native loop, the
+// relay) has no socket address, and a phone or remote client is never local.
+func localCaller(r *http.Request) bool {
+	if a, ok := tools.ActorFrom(r.Context()); ok && (a.Kind == tools.ActorMobile || a.Kind == tools.ActorRemote) {
+		return false
+	}
+	if r.Header.Get("X-Forwarded-For") != "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// handleSecretExec gives the values of secrets to the CLI of one command. It
+// is the only route that returns values. The reply is never cached, the audit
+// log never holds the body, and the values join the redact set of the run
+// before the reply leaves.
+func (s *Server) handleSecretExec(w http.ResponseWriter, r *http.Request) {
+	if !localCaller(r) {
+		writeForbidden(w, "secret exec works only on this machine")
+		return
+	}
+	var body struct {
+		Names  map[string]string `json:"names"`
+		Reason string            `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	names := slices.Sorted(maps.Values(body.Names))
+	first := ""
+	if len(names) > 0 {
+		first = names[0]
+	}
+	by := secretActor(r)
+	x, err := s.secrets.Exec(r.Context(), by, secretsvc.ExecIn{Names: body.Names, Reason: body.Reason})
+	if err != nil {
+		s.writeSecretWriteErr(w, err, first)
+		return
+	}
+	if x.Outcome.State == secrets.OutcomePending {
+		s.writeSecretPending(w, r, first, "", x.Outcome.RequestID)
+		return
+	}
+	if by.RunID != "" {
+		s.runs.HoldSecrets(by.RunID, x.Used)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"env": x.Env})
+}
+
+// handleSecretExecState tells if the user answered an exec request. It
+// returns no value. The CLI sends the same exec again to get the values.
+func (s *Server) handleSecretExecState(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("request_id")
+	state, err := s.secrets.ExecState(r.Context(), secretActor(r), id, parseWait(r))
+	if err != nil {
+		writeSecretErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"state": state, "request_id": id})
 }
 
 func (s *Server) handleSecretActions(w http.ResponseWriter, r *http.Request) {

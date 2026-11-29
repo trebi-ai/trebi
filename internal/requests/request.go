@@ -36,6 +36,10 @@ const (
 	DecisionChoose  Decision = "choose"
 	DecisionSubmit  Decision = "submit"
 	DecisionExpired Decision = "expired"
+	// DecisionAllowOnce and DecisionAllowRun answer a secret exec approval.
+	// The first covers the next command. The second covers the run.
+	DecisionAllowOnce Decision = "allow_once"
+	DecisionAllowRun  Decision = "allow_run"
 )
 
 type Status string
@@ -310,6 +314,10 @@ func (f *Form) Validate() error {
 		return nil
 	}
 	for _, d := range f.Allow {
+		execDecision := d == DecisionAllowOnce || d == DecisionAllowRun
+		if execDecision && f.Type == TypeConfirm && f.Payload.Secret != nil {
+			continue
+		}
 		if !slices.Contains(supported, d) {
 			return invalid("allow", "%s is not a decision of a %s form", d, f.Type)
 		}
