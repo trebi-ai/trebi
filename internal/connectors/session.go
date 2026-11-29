@@ -437,7 +437,10 @@ func (s *Service) Conformance(ctx context.Context, ref, room string, suites []st
 	if err != nil {
 		return nil, err
 	}
-	inputs, _ := r.Env()
+	inputs, _, err := s.Env(ctx, r)
+	if err != nil {
+		return nil, err
+	}
 	t := conformance.Target{Manifest: r.Manifest, Dir: r.Dir, Inputs: inputs, Room: room}
 	if r.Manifest.Protocol() == manifest.ProtocolConnector {
 		p := s.procByName(r.ID)

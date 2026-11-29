@@ -25,6 +25,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 	"github.com/trebi-ai/trebi/internal/secrets"
+	"github.com/trebi-ai/trebi/internal/secretsvc"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -216,7 +217,7 @@ func TestConnectorsSecretInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if env, missing := r.Env(); env["TOKEN"] != "t0k-secret" || len(missing) != 0 {
+	if env, missing, err := svc.Env(ctx, r); err != nil || env["TOKEN"] != "t0k-secret" || len(missing) != 0 {
 		t.Fatalf("env %v missing %v", env, missing)
 	}
 	if err := svc.Delete(ctx, "gh"); err != nil {
@@ -239,7 +240,7 @@ func TestConnectorsSecretInputs(t *testing.T) {
 		t.Fatalf("owned = %v", got)
 	}
 	r, _ = svc.Resolve("gh", "")
-	if env, _ := r.Env(); env["TOKEN"] != "mine" {
+	if env, _, _ := svc.Env(ctx, r); env["TOKEN"] != "mine" {
 		t.Fatalf("env %v", env)
 	}
 }
@@ -2028,6 +2029,7 @@ func openStack(t *testing.T) (*store.Store, *workspaces.Service, *connectors.Ser
 	t.Cleanup(func() { _ = st.Close() })
 	ws := workspaces.New(st)
 	svc := connectors.New(st, ws, nil)
+	svc.SetSecrets(secretsvc.New(st, secrets.HomeDir(), nil, nil))
 	return st, ws, svc
 }
 
@@ -2361,7 +2363,7 @@ func TestConnectorsKeyLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if env, _ := r.Env(); env["APOLLO_KEY"] != "good" {
+	if env, _, _ := svc.Env(ctx, r); env["APOLLO_KEY"] != "good" {
 		t.Fatal("the key is not saved")
 	}
 }
@@ -2567,9 +2569,17 @@ func TestSecretsCallWrappers(t *testing.T) {
 // vault, and waits until it is connected.
 func startSecretSource(t *testing.T, features []string, vault []fakeadapter.VaultItem) *connectors.Service {
 	t.Helper()
-	_, _, svc := openStack(t)
+	svc, _ := startVault(t, features, vault, false, nil)
+	return svc
+}
+
+// startVault is startSecretSource with a locked switch and a cache override.
+// A locked vault waits for auth_required.
+func startVault(t *testing.T, features []string, vault []fakeadapter.VaultItem, locked bool, ttl *int) (*connectors.Service, *secretsvc.Service) {
+	t.Helper()
+	st, _, svc := openStack(t)
 	ctx := context.Background()
-	sb := &fakeadapter.Sandbox{Result: protocol.InitializeResult{Features: features}, Vault: vault}
+	sb := &fakeadapter.Sandbox{Result: protocol.InitializeResult{Features: features}, Vault: vault, Locked: locked}
 	path := filepath.Join(t.TempDir(), "sandbox.json")
 	if err := sb.WriteFile(path); err != nil {
 		t.Fatal(err)
@@ -2579,6 +2589,7 @@ func startSecretSource(t *testing.T, features []string, vault []fakeadapter.Vaul
 		m.Secrets = &manifest.Secrets{Features: []string{manifest.FeatureSecretsResolve, manifest.FeatureSecretsList}}
 	})
 	e.Inputs = map[string]string{fakeadapter.Env: "sandbox:" + path}
+	e.SecretCacheTTL = ttl
 	if _, err := svc.Create(ctx, e); err != nil {
 		t.Fatal(err)
 	}
@@ -2586,6 +2597,133 @@ func startSecretSource(t *testing.T, features []string, vault []fakeadapter.Vaul
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = svc.Stop("vault") })
-	waitUntil(t, func() bool { return svc.AuthState("vault").State == protocol.StateConnected }, "vault not connected")
-	return svc
+	want := protocol.StateConnected
+	if locked {
+		want = protocol.StateAuthRequired
+	}
+	waitUntil(t, func() bool { return svc.AuthState("vault").State == want }, "vault state "+want)
+	ss := secretsvc.New(st, secrets.HomeDir(), svc.SecretProvider(), nil)
+	svc.SetSecrets(ss)
+	return svc, ss
+}
+
+var allSecretFeatures = []string{
+	manifest.FeatureSecretsResolve, manifest.FeatureSecretsList, manifest.FeatureSecretsSet,
+	manifest.FeatureSecretsUpdate, manifest.FeatureSecretsDelete,
+}
+
+func TestSecretProviderSources(t *testing.T) {
+	vault := []fakeadapter.VaultItem{{Folder: "Dev", Name: "Github", Fields: map[string]string{"password": "pw-1"}}}
+	svc, _ := startVault(t, allSecretFeatures, vault, false, nil)
+	got, err := svc.SecretProvider().Sources(context.Background())
+	if err != nil || len(got) != 1 {
+		t.Fatalf("sources %+v %v", got, err)
+	}
+	src := got[0]
+	if src.ID != svc.IDOf("vault") || src.Kind != secrets.KindConnector || src.Connector != "vault" {
+		t.Fatalf("source %+v", src)
+	}
+	if src.State != secrets.StateReady || src.CacheSeconds != 60 {
+		t.Fatalf("state %q ttl %d", src.State, src.CacheSeconds)
+	}
+}
+
+func TestSecretProviderTTLOverride(t *testing.T) {
+	zero := 0
+	svc, _ := startVault(t, allSecretFeatures, nil, false, &zero)
+	got, _ := svc.SecretProvider().Sources(context.Background())
+	if len(got) != 1 || got[0].CacheSeconds != 0 {
+		t.Fatalf("sources %+v", got)
+	}
+	over := 4000
+	c, err := svc.Lookup("vault")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SecretCacheTTL = &over
+	if err := c.Validate(); err == nil {
+		t.Fatal("a cache time of 4000 seconds is valid")
+	}
+}
+
+func TestSecretProviderLocked(t *testing.T) {
+	vault := []fakeadapter.VaultItem{{Name: "Github", Fields: map[string]string{"": "pw"}}}
+	svc, _ := startVault(t, allSecretFeatures, vault, true, nil)
+	waitUntil(t, func() bool { return svc.AuthState("vault").Reason == protocol.ReasonLocked }, "vault not locked")
+	got, _ := svc.SecretProvider().Sources(context.Background())
+	if len(got) != 1 || got[0].State != secrets.StateLocked {
+		t.Fatalf("sources %+v", got)
+	}
+	_, _, err := svc.SecretProvider().Resolve(context.Background(), got[0].ID, []string{"Github"})
+	if protocol.CodeOf(err) != protocol.CodeAuthRequired {
+		t.Fatalf("resolve: %v", err)
+	}
+}
+
+func TestSecretProviderRoundTrip(t *testing.T) {
+	vault := []fakeadapter.VaultItem{{Folder: "Dev", Name: "Github", Fields: map[string]string{"password": "pw-1"}}}
+	svc, _ := startVault(t, allSecretFeatures, vault, false, nil)
+	ctx := context.Background()
+	p := svc.SecretProvider()
+	id := svc.IDOf("vault")
+	pg, err := p.List(ctx, id, secrets.ItemFilter{Query: "git"})
+	if err != nil || pg.Total != 1 || pg.Items[0].Ref != "Dev/Github" {
+		t.Fatalf("list %+v %v", pg, err)
+	}
+	ref, err := p.Set(ctx, id, "Dev", "Deploy", "password", "pw-2")
+	if err != nil || ref != "Dev/Deploy#password" {
+		t.Fatalf("set %q %v", ref, err)
+	}
+	if err := p.Update(ctx, id, ref, "pw-3"); err != nil {
+		t.Fatal(err)
+	}
+	vals, missing, err := p.Resolve(ctx, id, []string{ref, "Dev/Nope"})
+	if err != nil || vals[ref] != "pw-3" || !slices.Equal(missing, []string{"Dev/Nope"}) {
+		t.Fatalf("resolve %v %v %v", vals, missing, err)
+	}
+	if err := p.Delete(ctx, id, "Dev/Deploy"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnvResolvesThroughProvider(t *testing.T) {
+	vault := []fakeadapter.VaultItem{{Folder: "Dev", Name: "Github", Fields: map[string]string{"password": "pw-1"}}}
+	svc, ss := startVault(t, allSecretFeatures, vault, false, nil)
+	ctx := context.Background()
+	e := inline("gh", func(m *manifest.Manifest) {
+		m.Actions = &manifest.Actions{MCP: &manifest.MCPAction{Command: "npx"}}
+	})
+	e.Inputs = map[string]string{"TOKEN": "secret:gh_token"}
+	if _, err := svc.Create(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	if err := ss.Bind(ctx, "gh_token", svc.IDOf("vault"), "Dev/Github#password", secrets.Use{Actor: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := svc.Resolve("gh", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, missing, err := svc.Env(ctx, r)
+	if err != nil || env["TOKEN"] != "pw-1" || len(missing) != 0 {
+		t.Fatalf("env %v missing %v err %v", env, missing, err)
+	}
+}
+
+func TestSourceCannotReadItself(t *testing.T) {
+	vault := []fakeadapter.VaultItem{{Folder: "Dev", Name: "Github", Fields: map[string]string{"password": "pw-1"}}}
+	svc, ss := startVault(t, allSecretFeatures, vault, false, nil)
+	ctx := context.Background()
+	r, err := svc.Resolve("vault", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Inputs = map[string]string{"TOKEN": "secret:self_token"}
+	if err := ss.Bind(ctx, "self_token", svc.IDOf("vault"), "Dev/Github#password", secrets.Use{Actor: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = svc.Env(ctx, r)
+	if protocol.CodeOf(err) != protocol.CodeInvalid || !strings.Contains(err.Error(), "cannot read its own secrets") {
+		t.Fatalf("env err = %v", err)
+	}
 }

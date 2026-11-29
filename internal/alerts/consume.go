@@ -16,6 +16,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -24,6 +25,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/proposals"
 	"github.com/trebi-ai/trebi/internal/requests"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -525,9 +527,11 @@ func (s *Service) handleEvent(ctx context.Context, ev store.StreamEvent) {
 	case "connector.status":
 		if attrs["state"] == "connected" {
 			s.autoResolve(ctx, KindConnectorAuthRequired, "connector/"+firstNonEmpty(attrs["instance"], ev.ID), "auto")
+			s.autoResolve(ctx, KindSecretSourceLocked, "secret_source/"+firstNonEmpty(attrs["instance"], ev.ID), "auto")
 		}
 	case "connector.auth.completed":
 		s.autoResolve(ctx, KindConnectorAuthRequired, "connector/"+firstNonEmpty(attrs["instance"], ev.ID), "auto")
+		s.autoResolve(ctx, KindSecretSourceLocked, "secret_source/"+firstNonEmpty(attrs["instance"], ev.ID), "auto")
 	case "connector.subscriptions.synced":
 		s.onSubscriptionsSynced(ctx, ev, attrs)
 	case "auth.probe.failed":
@@ -878,6 +882,12 @@ func unhealthyBody(status, message string) string {
 func (s *Service) onConnectorAuthRequired(ctx context.Context, ev store.StreamEvent, attrs map[string]string) {
 	instance := firstNonEmpty(attrs["instance"], ev.ID)
 	title := s.connectionTitle(instance)
+	if attrs["reason"] == protocol.ReasonLocked && s.opts.SecretSource != nil {
+		if isSource, jobs := s.opts.SecretSource(ctx, instance); isSource {
+			s.raiseSecretSourceLocked(ctx, ev, instance, title, jobs)
+			return
+		}
+	}
 	body := "Trebi lost the login to " + cmp.Or(title, "the connection") + ". Until you log in again, jobs cannot use it."
 	if attrs["accounts"] != "" {
 		body += " Log in again to: " + attrs["accounts"] + "."
@@ -893,6 +903,49 @@ func (s *Service) onConnectorAuthRequired(ctx context.Context, ev store.StreamEv
 	if err != nil {
 		s.log.Warn("raise connector_auth_required", "connector", instance, "error", err)
 	}
+}
+
+// raiseSecretSourceLocked raises one item for a locked secret source, in
+// place of the login item. The body names the jobs that wait for it.
+func (s *Service) raiseSecretSourceLocked(ctx context.Context, ev store.StreamEvent, instance, title string, jobs []secrets.JobUse) {
+	title = cmp.Or(title, "The secret source")
+	body := title + " is locked. Until you unlock it, jobs cannot read secrets from it."
+	if len(jobs) > 0 {
+		body = secretJobsBody(jobs)
+	}
+	_, err := s.Raise(ctx, RaiseOpts{
+		Kind: KindSecretSourceLocked, Connector: instance, TraceID: ev.TraceID,
+		Body: body, Hint: "Unlock " + title,
+	})
+	if err != nil {
+		s.log.Warn("raise secret_source_locked", "connector", instance, "error", err)
+	}
+}
+
+// secretJobsBody says which jobs need the source, and when the next one runs.
+func secretJobsBody(jobs []secrets.JobUse) string {
+	names := make([]string, 0, len(jobs))
+	var next time.Time
+	for _, j := range jobs {
+		names = append(names, j.Name)
+		if !j.NextFire.IsZero() && (next.IsZero() || j.NextFire.Before(next)) {
+			next = j.NextFire
+		}
+	}
+	slices.Sort(names)
+	noun := "jobs"
+	if len(names) == 1 {
+		noun = "job"
+	}
+	lead := fmt.Sprintf("%d %s", len(names), noun)
+	if !next.IsZero() {
+		lead += " that run at " + next.Local().Format("15:04")
+	}
+	list := strings.Join(names, ", ")
+	if len(names) > 1 {
+		list = strings.Join(names[:len(names)-1], ", ") + ", and " + names[len(names)-1]
+	}
+	return lead + " need secrets from it: " + list + "."
 }
 
 // onSubscriptionsSynced raises or resolves each watch kind from its count.

@@ -393,7 +393,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		Harness:     agentwire.Harness(tool.Name()),
 		Binary:      bin,
 		WorkingDir:  opts.WorkingDir,
-		Env:         mergeCLIEnv(opts.Harness, actionEnv(opts.Actions), opts.Env, plan.Env, run.ID, opts.ActorToken, tool.Name()),
+		Env:         mergeCLIEnv(opts.Harness, actionEnv(opts.Actions), opts.SecretEnv, plan.Env, run.ID, opts.ActorToken, tool.Name()),
 		MCPServers:  mcpServers(opts.Actions),
 		Skills:      append(actionSkills(opts.Actions), wireSkills(opts.Skills)...),
 		SessionID:   opts.SessionID,

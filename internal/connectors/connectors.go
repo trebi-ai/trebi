@@ -65,8 +65,13 @@ func (e *AmbiguousError) Error() string {
 	return fmt.Sprintf("connector name %q is ambiguous; use id (%s)", e.Name, strings.Join(e.IDs, ", "))
 }
 
-// StatusHook is told about each adapter state change of a connection. The
-// daemon wires it to the outbox, so held rows wake on connected.
+// StateStopped is the state that a StatusHook gets when the session of a
+// process ends.
+const StateStopped = "stopped"
+
+// StatusHook is told about each adapter state change of a connection, and
+// about the end of a session (StateStopped). The daemon wires it to the
+// outbox, so held rows wake on connected, and to the secret cache.
 type StatusHook func(ctx context.Context, id, state string)
 
 // FloodHook is told about an event that Trebi dropped because the queue of
@@ -100,6 +105,7 @@ type Service struct {
 	onFlood   FloodHook
 	wg        sync.WaitGroup
 
+	secretSrc secretSource   // nil: no secret reference expands
 	manifests *manifestCache // parsed manifests by folder
 	catalog   Catalog
 	relHTTP   *http.Client
@@ -1307,7 +1313,7 @@ func (s *Service) connectionRow(c Connection, workspaceID string, stats map[stri
 		row["resolve_error"] = err.Error()
 		return row
 	}
-	env, missing := r.Env()
+	env, missing := s.peekEnv(r)
 	if len(missing) > 0 {
 		row["resolve_error"] = "missing secrets: " + strings.Join(missing, ", ")
 	}
@@ -1324,7 +1330,7 @@ func (s *Service) connectionRow(c Connection, workspaceID string, stats map[stri
 	row["warning"] = m.Warning
 	row["manifest"] = m
 	row["capabilities"] = m.Capabilities()
-	fillActions(row, r, env, missing)
+	s.fillActions(row, r, env, missing)
 	s.fillLive(row, c.ID, m, stats[c.ID])
 	fillReceive(row, c, m, stats[c.ID].types, trigs)
 	row["login"] = s.loginRow(r, env, row["auth"])
@@ -1358,12 +1364,16 @@ func (s *Service) fillWorkspace(row map[string]any, c Connection, workspaceID st
 }
 
 // fillActions adds the actions block and the MCP fingerprint to a row.
-func fillActions(row map[string]any, r Resolved, env map[string]string, missing []string) {
+func (s *Service) fillActions(row map[string]any, r Resolved, env map[string]string, missing []string) {
 	if r.Manifest.Actions == nil {
 		return
 	}
 	row["actions"] = actionsRow(r)
-	if srv, _, err := r.mcpServerWith(env, missing); err == nil && srv != nil {
+	peek := func(in map[string]string) (map[string]string, []string, error) {
+		out, miss := s.peekRefs(in)
+		return out, miss, nil
+	}
+	if srv, _, err := s.mcpServerWith(r, env, missing, peek); err == nil && srv != nil {
 		transport := "stdio"
 		if srv.URL != "" {
 			transport = "http"

@@ -12,7 +12,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/memory"
-	"github.com/trebi-ai/trebi/internal/secrets"
 )
 
 func TestMemoryIssues(t *testing.T) {
@@ -140,13 +139,11 @@ func TestHarnessVariantLaunch(t *testing.T) {
 	if env["ANTHROPIC_BASE_URL"] != "https://job.example" {
 		t.Fatalf("the job env wins: %v", env)
 	}
-	if _, ok := env["ANTHROPIC_AUTH_TOKEN"]; ok {
-		t.Fatalf("a missing secret passed as a reference: %v", env)
+	const ref = "secret:harness.claude-zai.ANTHROPIC_AUTH_TOKEN"
+	if env["ANTHROPIC_AUTH_TOKEN"] != ref {
+		t.Fatalf("the reference stays as written: %v", env)
 	}
-	if err := secrets.Set("harness.claude-zai.ANTHROPIC_AUTH_TOKEN", "tok"); err != nil {
-		t.Fatal(err)
-	}
-	if env := harnessEnvUnder(cfg, "claude-zai", nil); env["ANTHROPIC_AUTH_TOKEN"] != "tok" {
-		t.Fatalf("secret: %v", env)
+	if env := harnessEnvUnder(cfg, "claude-zai", nil); env["ANTHROPIC_AUTH_TOKEN"] != ref {
+		t.Fatalf("no job env: %v", env)
 	}
 }

@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	agentwire "github.com/trebi-ai/agent-wire"
@@ -107,14 +109,54 @@ func anySecretOK(tool string, keys ...string) (string, bool) {
 	return "", false
 }
 
-// harnessEnv is the harness env of tool in config.yaml with the secrets
-// read. A value that names a missing secret is dropped.
+// SecretStatus answers whether a secret name has a value. It reads no value.
+type SecretStatus interface {
+	Status(ctx context.Context, names []string) (map[string]secrets.SourceState, []string, error)
+}
+
+var secretStatus atomic.Pointer[SecretStatus]
+
+// SetSecretStatus sets the secret lookup of the auth checks. The daemon calls it.
+func SetSecretStatus(s SecretStatus) { secretStatus.Store(&s) }
+
+// harnessEnv is the harness env of tool in config.yaml. An auth check needs
+// only to know that a key has a value, so a "secret:NAME" value stays as the
+// reference when the name has a value or its source is locked, and drops
+// when the name has no value.
 func harnessEnv(tool string) map[string]string {
 	cfg, err := config.Load()
 	if err != nil {
 		return nil
 	}
-	return secrets.ResolveRefs(cfg.HarnessEnv(tool))
+	env := cfg.HarnessEnv(tool)
+	out := make(map[string]string, len(env))
+	var names []string
+	for k, v := range env {
+		if name, ok := secrets.RefName(v); ok {
+			names = append(names, name)
+			continue
+		}
+		out[k] = v
+	}
+	if len(names) == 0 {
+		return out
+	}
+	ptr := secretStatus.Load()
+	if ptr == nil {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, missing, err := (*ptr).Status(ctx, names)
+	if err != nil {
+		return out
+	}
+	for k, v := range env {
+		if name, ok := secrets.RefName(v); ok && !slices.Contains(missing, name) {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 func fileExists(p string) bool {

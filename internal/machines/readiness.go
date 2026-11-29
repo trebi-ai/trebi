@@ -82,17 +82,54 @@ func (s *Service) Readiness(ctx context.Context, workspaceID string, n Needs) ([
 	conns, refs := s.connectorItems(workspaceID, n.Connectors)
 	out := append([]Item{h}, conns...)
 	need := append(slices.Clone(n.Secrets), refs...)
-	have, err := secrets.List()
-	if err != nil {
-		return nil, fmt.Errorf("list secrets: %w", err)
-	}
 	slices.Sort(need)
-	for _, sec := range slices.Compact(need) {
-		state := StateMissing
-		if slices.Contains(have, sec) {
-			state = StateReady
+	need = slices.Compact(need)
+	states, err := s.secretStates(ctx, need)
+	if err != nil {
+		return nil, err
+	}
+	for _, sec := range need {
+		out = append(out, newItem(KindSecret, sec, states[sec]))
+	}
+	return out, nil
+}
+
+// secretStates maps each secret name to a readiness state. A name with no
+// value is missing. A name in a locked source is locked.
+func (s *Service) secretStates(ctx context.Context, names []string) (map[string]string, error) {
+	out := make(map[string]string, len(names))
+	if s.sec == nil {
+		have, err := secrets.List()
+		if err != nil {
+			return nil, fmt.Errorf("list secrets: %w", err)
 		}
-		out = append(out, newItem(KindSecret, sec, state))
+		for _, n := range names {
+			out[n] = StateMissing
+			if slices.Contains(have, n) {
+				out[n] = StateReady
+			}
+		}
+		return out, nil
+	}
+	states, missing, err := s.sec.Status(ctx, names)
+	if err != nil {
+		return nil, fmt.Errorf("read secret sources: %w", err)
+	}
+	for _, n := range names {
+		out[n] = StateMissing
+		switch states[n] {
+		case secrets.StateReady:
+			out[n] = StateReady
+		case secrets.StateLocked:
+			out[n] = StateLocked
+		case secrets.StateLogin:
+			out[n] = StateLoggedOut
+		case secrets.StateStopped:
+			out[n] = StateError
+		}
+	}
+	for _, n := range missing {
+		out[n] = StateMissing
 	}
 	return out, nil
 }
@@ -206,6 +243,8 @@ func action(kind, state string) string {
 		return "Turn on"
 	case StateLoggedOut:
 		return "Log in"
+	case StateLocked:
+		return "Unlock"
 	case StateUnknown:
 		if kind == KindHarness {
 			return "Log in"

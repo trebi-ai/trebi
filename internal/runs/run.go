@@ -69,6 +69,8 @@ const (
 	EndHarnessOff    EndReason = "harness_off"
 	// EndConnectorLogin is a launch that needs a connection with no login.
 	EndConnectorLogin EndReason = "connector_login"
+	// EndSecretsLocked is a launch that waits for a locked secret source.
+	EndSecretsLocked EndReason = "secrets_locked"
 	// EndRequest parks a run that waits for the answer to a request.
 	EndRequest EndReason = "request"
 	// EndAsk parks a run that waits for the reply of another agent.
@@ -166,7 +168,7 @@ func ValidEndReason(r string) bool {
 	switch EndReason(r) {
 	case EndSentinel, EndResult, EndKeepAlive, EndKeepAliveIdle, EndIdleTimeout, EndMaxDuration,
 		EndAuth, EndLimit, EndKill, EndReplace, EndSkip, EndLaunch, EndFailed, EndSessionGone, EndUpdate,
-		EndRequest, EndAsk, EndRequestDismissed, EndHarnessOff, EndRestart, EndConnectorLogin:
+		EndRequest, EndAsk, EndRequestDismissed, EndHarnessOff, EndRestart, EndConnectorLogin, EndSecretsLocked:
 		return true
 	}
 	return false

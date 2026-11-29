@@ -3,6 +3,7 @@ package secrets_test
 import (
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/home"
@@ -36,40 +37,6 @@ func TestSecretRedactionAndRoundTrip(t *testing.T) {
 	}
 	if err := secrets.Delete("api-key"); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestExpandRefs(t *testing.T) {
-	home.SetBase(t.TempDir())
-	t.Cleanup(func() { home.SetBase("") })
-	if err := secrets.Set("eval_api_key", "sk-secret"); err != nil {
-		t.Fatal(err)
-	}
-	out, missing := secrets.ExpandRefs(map[string]string{
-		"EVAL_API_KEY": "eval_api_key",
-		"PLAIN":        "literal",
-	})
-	if len(missing) != 0 {
-		t.Fatalf("missing %v", missing)
-	}
-	if out["EVAL_API_KEY"] != "sk-secret" || out["PLAIN"] != "literal" {
-		t.Fatalf("%v", out)
-	}
-	out, missing = secrets.ExpandRefs(map[string]string{"X": "no-such-secret"})
-	if len(missing) != 0 || out["X"] != "no-such-secret" {
-		t.Fatalf("%v %v", out, missing)
-	}
-
-	out, missing = secrets.ExpandRefs(map[string]string{
-		"EVAL_API_KEY": "secret:eval_api_key",
-		"MISSING":      "secret:no-such-secret",
-		"PLAIN":        "literal",
-	})
-	if out["EVAL_API_KEY"] != "sk-secret" || out["PLAIN"] != "literal" || out["MISSING"] != "secret:no-such-secret" {
-		t.Fatalf("%v", out)
-	}
-	if len(missing) != 1 || missing[0] != "no-such-secret" {
-		t.Fatalf("missing %v", missing)
 	}
 }
 
@@ -116,6 +83,27 @@ func TestOwnerOf(t *testing.T) {
 	for _, name := range []string{"GITHUB_TOKEN", "harness.KEY", "oauth.github"} {
 		if got, ok := secrets.OwnerOf(name, label); ok {
 			t.Errorf("%s: owner %+v, want none", name, got)
+		}
+	}
+}
+
+func TestLockedErrorUnwraps(t *testing.T) {
+	var err error = &secrets.LockedError{Sources: []string{"bitwarden"}, Names: []string{"A"}}
+	if !errors.Is(err, secrets.ErrSourceLocked) {
+		t.Fatal("LockedError does not unwrap to ErrSourceLocked")
+	}
+	if got := err.Error(); !strings.Contains(got, "bitwarden") {
+		t.Fatal(got)
+	}
+}
+
+func TestRefName(t *testing.T) {
+	if n, ok := secrets.RefName("secret:API_KEY"); !ok || n != "API_KEY" {
+		t.Fatalf("%q %v", n, ok)
+	}
+	for _, v := range []string{"API_KEY", "secret:", ""} {
+		if _, ok := secrets.RefName(v); ok {
+			t.Fatalf("%q is not a reference", v)
 		}
 	}
 }

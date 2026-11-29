@@ -22,6 +22,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -113,22 +114,24 @@ func (c *ControlPlane) drainQueue(ctx context.Context) {
 }
 
 // releaseAuthBlocks requeues items blocked on auth_missing or
-// limit_exceeded once the harness stamp is ok again — recovery must drain
-// without a manual requeue.
+// limit_exceeded once the harness stamp is ok again, and items blocked on
+// secrets_locked once their sources are ready. Recovery must drain without a
+// manual requeue.
 func (c *ControlPlane) releaseAuthBlocks(ctx context.Context) {
 	rows, err := c.Store.DB().QueryContext(ctx, `
-		SELECT id, workspace_id, job_id, `+store.JobNameSQL("event_queue.job_id")+`, kind FROM event_queue
-		WHERE status='blocked' AND block_reason IN (?, ?)`, string(dispatch.BlockAuthMissing), string(dispatch.BlockLimitExceeded))
+		SELECT id, workspace_id, job_id, `+store.JobNameSQL("event_queue.job_id")+`, kind, block_reason, COALESCE(updated_at, '') FROM event_queue
+		WHERE status='blocked' AND block_reason IN (?, ?, ?)`,
+		string(dispatch.BlockAuthMissing), string(dispatch.BlockLimitExceeded), string(dispatch.BlockSecretsLocked))
 	if err != nil {
 		c.log.Warn("list auth-blocked queue", "error", err)
 		return
 	}
 	defer rows.Close()
-	type blocked struct{ id, ws, job, name, kind string }
+	type blocked struct{ id, ws, job, name, kind, reason, updated string }
 	var list []blocked
 	for rows.Next() {
 		var r blocked
-		if rows.Scan(&r.id, &r.ws, &r.job, &r.name, &r.kind) == nil {
+		if rows.Scan(&r.id, &r.ws, &r.job, &r.name, &r.kind, &r.reason, &r.updated) == nil {
 			list = append(list, r)
 		}
 	}
@@ -139,19 +142,50 @@ func (c *ControlPlane) releaseAuthBlocks(ctx context.Context) {
 	for _, r := range list {
 		j, _ := c.findJobKind(ctx, r.ws, r.job, r.kind)
 		name := "claude"
+		var refs []string
 		if j != nil {
-			name = j.ResolvedHarness(c.Workspaces.OwnerKit(ctx, r.ws, r.name))
+			kit := c.Workspaces.OwnerKit(ctx, r.ws, r.name)
+			name = j.ResolvedHarness(kit)
+			refs = j.SecretRefs(kit)
 		}
 		kind := r.kind
 		if kind == "" {
 			kind = "job"
 		}
-		if c.blockedFor(ctx, kind, name) == "" {
-			if err := c.queue.Requeue(ctx, r.id); err != nil {
-				c.log.Warn("requeue after auth", "queue_id", r.id, "error", err)
+		if r.reason == string(dispatch.BlockSecretsLocked) {
+			if !c.secretsReleased(ctx, refs, r.updated) {
+				continue
 			}
+		} else if c.blockedFor(ctx, kind, name) != "" {
+			continue
+		}
+		if err := c.queue.Requeue(ctx, r.id); err != nil {
+			c.log.Warn("requeue after auth", "queue_id", r.id, "error", err)
 		}
 	}
+}
+
+// secretsRetryAfter is how long a secrets_locked row waits before one retry,
+// when the job names no secret that the status can check.
+const secretsRetryAfter = time.Minute
+
+// secretsReleased reports whether a row blocked on a locked source can run
+// again. With known secret names, every source must be ready. Otherwise the
+// row retries once after secretsRetryAfter, so a lock does not make churn.
+func (c *ControlPlane) secretsReleased(ctx context.Context, refs []string, updated string) bool {
+	if c.Secrets != nil && len(refs) > 0 {
+		states, _, err := c.Secrets.Status(ctx, refs)
+		if err == nil {
+			for _, st := range states {
+				if st != secrets.StateReady {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	at, err := time.Parse(time.RFC3339Nano, updated)
+	return err != nil || c.now().Sub(at) >= secretsRetryAfter
 }
 
 // now is the queue and policy clock.
@@ -414,10 +448,13 @@ func (c *ControlPlane) finishLaunch(ctx context.Context, item *dispatch.QueueIte
 		c.failOrRetry(ctx, item, err, run)
 		return false
 	}
-	if run.Status == runs.StatusFailed && (run.EndReason == runs.EndAuth || run.EndReason == runs.EndLimit) {
+	if run.Status == runs.StatusFailed && (run.EndReason == runs.EndAuth || run.EndReason == runs.EndLimit || run.EndReason == runs.EndSecretsLocked) {
 		reason := dispatch.BlockAuthMissing
-		if run.EndReason == runs.EndLimit {
+		switch run.EndReason {
+		case runs.EndLimit:
 			reason = dispatch.BlockLimitExceeded
+		case runs.EndSecretsLocked:
+			reason = dispatch.BlockSecretsLocked
 		}
 		_ = c.queue.MarkBlocked(ctx, item.ID, reason)
 		return false
@@ -618,7 +655,7 @@ func (c *ControlPlane) bindHop(ctx context.Context, item *dispatch.QueueItem, ru
 	final := done || errors.Is(launchErr, runs.ErrBudgetExceeded) || errors.Is(launchErr, runs.ErrWorkspaceArchived) ||
 		errors.Is(launchErr, runs.ErrJobArchived) || errors.Is(launchErr, runs.ErrActionsInvalid) ||
 		errors.Is(launchErr, runs.ErrActionsUnsupported) || item.Attempts >= dispatch.MaxAttempts
-	if final && !errors.Is(launchErr, runs.ErrRunActive) {
+	if final && !errors.Is(launchErr, runs.ErrRunActive) && !errors.Is(launchErr, secrets.ErrSourceLocked) {
 		if launchErr == nil {
 			launchErr = errors.New("launch skipped")
 		}
@@ -637,7 +674,14 @@ func (c *ControlPlane) failOrRetry(ctx context.Context, item *dispatch.QueueItem
 		case runs.EndLimit:
 			_ = c.queue.MarkBlocked(ctx, item.ID, dispatch.BlockLimitExceeded)
 			return
+		case runs.EndSecretsLocked:
+			_ = c.queue.MarkBlocked(ctx, item.ID, dispatch.BlockSecretsLocked)
+			return
 		}
+	}
+	if errors.Is(err, secrets.ErrSourceLocked) {
+		_ = c.queue.MarkBlocked(ctx, item.ID, dispatch.BlockSecretsLocked)
+		return
 	}
 	// An action error is a config fault: a retry sends the same launch.
 	if errors.Is(err, runs.ErrActionsInvalid) || errors.Is(err, runs.ErrActionsUnsupported) {

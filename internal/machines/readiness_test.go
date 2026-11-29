@@ -135,3 +135,39 @@ func TestNeedsOf(t *testing.T) {
 		t.Fatalf("needs harness = %q, want the agent harness codex", got.Harness)
 	}
 }
+
+type fakeSecretStatus struct {
+	states  map[string]secrets.SourceState
+	missing []string
+}
+
+func (f fakeSecretStatus) Status(_ context.Context, _ []string) (map[string]secrets.SourceState, []string, error) {
+	return f.states, f.missing, nil
+}
+
+func TestReadinessLocked(t *testing.T) {
+	testHome(t)
+	st := openStore(t)
+	sec := fakeSecretStatus{
+		states: map[string]secrets.SourceState{
+			"a_key": secrets.StateReady, "b_key": secrets.StateLocked, "c_key": secrets.StateLogin, "d_key": secrets.StateStopped,
+		},
+		missing: []string{"e_key"},
+	}
+	svc := New(st, fakeAuth{"claude": authState(1)}, fakeLocator{"claude": true}, fakeConns{}, nil).WithSecrets(sec)
+	got, err := svc.Readiness(context.Background(), "", Needs{Harness: "claude", Secrets: []string{"e_key", "d_key", "c_key", "b_key", "a_key"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Item{
+		{KindHarness, "claude", StateReady, ""},
+		{KindSecret, "a_key", StateReady, ""},
+		{KindSecret, "b_key", StateLocked, "Unlock"},
+		{KindSecret, "c_key", StateLoggedOut, "Log in"},
+		{KindSecret, "d_key", StateError, "Set up"},
+		{KindSecret, "e_key", StateMissing, "Add secret"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("readiness =\n%+v\nwant\n%+v", got, want)
+	}
+}

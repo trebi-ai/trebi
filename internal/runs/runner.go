@@ -166,8 +166,13 @@ type LaunchOpts struct {
 	FakeCommand []string
 	// SkipReady skips WaitReady (tests).
 	SkipReady bool
-	// Env extra env for the pane.
+	// Env extra env for the pane. A value can be a "secret:NAME" reference.
 	Env map[string]string
+	// SecretEnv is Env with the references expanded at run start. It lives in
+	// memory only. The runtimes read it in place of Env.
+	SecretEnv map[string]string
+	// SecretValues are the values that SecretEnv holds, by secret name.
+	SecretValues map[string]secrets.Secret
 	// Effort overrides the harness default for this run (launch flag).
 	// It already includes the harness default; empty = vendor default.
 	// CreateOpts.Model is the model flag.
@@ -378,6 +383,10 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 				})
 				return run, "", ferr
 			}
+			if errors.Is(err, secrets.ErrSourceLocked) {
+				run, ferr := s.failSecretsLocked(ctx, opts, err)
+				return run, "", ferr
+			}
 			return nil, "", err
 		}
 	}
@@ -554,6 +563,9 @@ func (s *Service) launch(ctx context.Context, opts LaunchOpts) (*Run, error) {
 		opts.ID = opts.ReopenRunID
 	}
 	if opts.wantsFake() {
+		if err := s.resolveSecrets(ctx, &opts); err != nil {
+			return s.failSecretsLocked(ctx, opts, err)
+		}
 		opts.Prompt, opts.Attachments = opts.Attachments.Inline(opts.Prompt), nil
 		return s.launchFake(ctx, opts)
 	}
@@ -567,6 +579,9 @@ func (s *Service) launch(ctx context.Context, opts LaunchOpts) (*Run, error) {
 		return s.FailBeforeLaunch(ctx, opts, EndHarnessOff, map[string]string{"message": harness.OffMessage(name)})
 	}
 	opts.Env = harnessEnvUnder(opts.cfg, name, opts.Env)
+	if err := s.resolveSecrets(ctx, &opts); err != nil {
+		return s.failSecretsLocked(ctx, opts, err)
+	}
 	// If binary not on PATH and no pin, fall back to fake when
 	// TREBI_ALLOW_FAKE_FALLBACK=1, else fail fast.
 	if command != "" && commandUnavailable(command) {
@@ -583,6 +598,53 @@ func (s *Service) launch(ctx context.Context, opts LaunchOpts) (*Run, error) {
 	}
 	opts.Prompt, opts.Attachments = opts.Attachments.Inline(opts.Prompt), nil
 	return s.launchPane(ctx, opts)
+}
+
+// resolveSecrets expands the "secret:NAME" values of the launch env into
+// opts.SecretEnv, once, at run start. The values stay in memory. A locked
+// source gives a *secrets.LockedError.
+func (s *Service) resolveSecrets(ctx context.Context, opts *LaunchOpts) error {
+	if opts.ID == "" {
+		opts.ID = ulid.Make().String()
+	}
+	if s.secrets == nil {
+		opts.SecretEnv = make(map[string]string, len(opts.Env))
+		for k, v := range opts.Env {
+			if _, isRef := secrets.RefName(v); !isRef {
+				opts.SecretEnv[k] = v
+			}
+		}
+		return nil
+	}
+	x, err := s.secrets.Expand(ctx, opts.Env, secrets.Use{
+		RunID: opts.ID, JobID: opts.JobID, WorkspaceID: opts.WorkspaceID, Actor: "run",
+	})
+	if err != nil {
+		return err
+	}
+	opts.SecretEnv = x.Env
+	opts.SecretValues = x.Used
+	return nil
+}
+
+// failSecretsLocked ends a launch that could not read its secrets. A locked
+// source gives the failed run and the error, so the queue waits for the unlock.
+func (s *Service) failSecretsLocked(ctx context.Context, opts LaunchOpts, err error) (*Run, error) {
+	var le *secrets.LockedError
+	if !errors.As(err, &le) {
+		return nil, err
+	}
+	// The retry of this queue row gets its own turn. A shared queue_id breaks
+	// the unique index.
+	opts.QueueID = ""
+	run, ferr := s.FailBeforeLaunch(ctx, opts, EndSecretsLocked, map[string]string{
+		"sources": strings.Join(le.Sources, ","),
+		"message": "Waiting for a locked secret source: " + strings.Join(le.Sources, ", "),
+	})
+	if ferr != nil {
+		return nil, ferr
+	}
+	return run, err
 }
 
 // resolveActions resolves the connector names of a launch and checks the
@@ -612,6 +674,9 @@ func (s *Service) resolveActions(ctx context.Context, opts *LaunchOpts) error {
 			return fmt.Errorf("%w: no connector resolver is wired", ErrActionsInvalid)
 		}
 		resolved, err := s.actions.ResolveActions(ctx, opts.WorkspaceID, managed)
+		if errors.Is(err, secrets.ErrSourceLocked) {
+			return err
+		}
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrActionsInvalid, err)
 		}
@@ -1029,7 +1094,7 @@ func (s *Service) launchPane(ctx context.Context, opts LaunchOpts) (*Run, error)
 	s.recordSkills(ctx, run.ID, opts.Skills)
 	s.recordAccess(ctx, run.ID, opts.Actions)
 
-	sourceLine, envPath, err := paneEnvFile(run.WorkingDir, run.ID, opts.ActorToken, opts.Harness, tool.Name(), actionEnv(opts.Actions), opts.Env, plan.Env)
+	sourceLine, envPath, err := paneEnvFile(run.WorkingDir, run.ID, opts.ActorToken, opts.Harness, tool.Name(), actionEnv(opts.Actions), opts.SecretEnv, plan.Env)
 	if err != nil {
 		return s.failLaunch(ctx, run, wsRef, err)
 	}
@@ -1458,7 +1523,7 @@ func fakeEnv(run *Run, opts LaunchOpts, dir string) []string {
 	if opts.ActorToken != "" {
 		env = append(env, "TREBI_RUN_TOKEN="+opts.ActorToken)
 	}
-	for k, v := range opts.Env {
+	for k, v := range opts.SecretEnv {
 		env = append(env, k+"="+v)
 	}
 	if opts.Memory != nil {
@@ -1661,7 +1726,7 @@ func injectMCPPlan(tool agentcli.Tool, plan *agentcli.LaunchPlan, opts *LaunchOp
 	}
 	// The injector sees the job env, so it can merge into a value there
 	// (OPENCODE_CONFIG_CONTENT) or refuse a conflict (codex).
-	for k, v := range opts.Env {
+	for k, v := range opts.SecretEnv {
 		if _, ok := plan.Env[k]; ok {
 			continue
 		}
@@ -1818,8 +1883,8 @@ func (o LaunchOpts) harnessCommand() string {
 	return o.Harness
 }
 
-// harnessEnvUnder puts the env of the harness in config.yaml under env, with
-// the secrets read. A job env already has it; a run with no job gets it here.
+// harnessEnvUnder puts the env of the harness in config.yaml under env. A job
+// env already has it; a run with no job gets it here. Values stay as written.
 func harnessEnvUnder(cfg *config.Config, name string, env map[string]string) map[string]string {
 	if cfg == nil {
 		return env
@@ -1828,7 +1893,7 @@ func harnessEnvUnder(cfg *config.Config, name string, env map[string]string) map
 	if len(base) == 0 {
 		return env
 	}
-	out := secrets.ResolveRefs(base)
+	out := maps.Clone(base)
 	maps.Copy(out, env)
 	return out
 }

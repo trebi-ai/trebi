@@ -14,6 +14,7 @@ import (
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/secrets"
 )
 
 // ConnectorAction is one connector's contribution to a run.
@@ -90,6 +91,18 @@ func (s *Service) emailAction(ctx context.Context, opts LaunchOpts) (ConnectorAc
 			"Trebi sends only to admins, the workspace email allowlist, and the senders on your email trigger allowlist. If Trebi refuses a recipient, report it. Do not use a different mail tool.\n" +
 			"When you answer a message, your final answer is the reply. Use this command only for a separate message.",
 	}, true
+}
+
+// secretExpander expands the secret references of a launch env. The secrets
+// service satisfies it.
+type secretExpander interface {
+	Expand(ctx context.Context, env map[string]string, u secrets.Use) (secrets.Expanded, error)
+}
+
+// WithSecrets wires the secret expander.
+func (s *Service) WithSecrets(x secretExpander) *Service {
+	s.secrets = x
+	return s
 }
 
 // WithActions wires the connector action resolver.

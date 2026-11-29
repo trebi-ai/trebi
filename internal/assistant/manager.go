@@ -112,6 +112,7 @@ type Manager struct {
 	ws       OverrideStore
 	memory   memoryReader
 	inbox    inboxOpener
+	secrets  secretExpander
 	opts     Options
 	log      *slog.Logger
 
@@ -1070,16 +1071,44 @@ func (m *Manager) resumePaused(ctx context.Context, rec Record) error {
 	return nil
 }
 
+// secretExpander expands the secret references of an env. The secrets
+// service satisfies it.
+type secretExpander interface {
+	Expand(ctx context.Context, env map[string]string, u secrets.Use) (secrets.Expanded, error)
+}
+
+// SetSecrets wires the secret expander. Call it before the first session.
+func (m *Manager) SetSecrets(x secretExpander) {
+	m.mu.Lock()
+	m.secrets = x
+	m.mu.Unlock()
+}
+
 // harnessEnv is the env of a harness (the base env, then the variant env),
-// with the secret values read. It is never nil.
-func (m *Manager) harnessEnv(name string) map[string]string {
+// with the secret values read. It is never nil. A locked secret source is an
+// error that names the source.
+func (m *Manager) harnessEnv(ctx context.Context, name string) (map[string]string, error) {
 	out := map[string]string{}
 	cfg, err := config.Load()
 	if err != nil {
-		return out
+		return out, nil
 	}
-	maps.Copy(out, secrets.ResolveRefs(cfg.HarnessEnv(name)))
-	return out
+	m.mu.Lock()
+	x := m.secrets
+	m.mu.Unlock()
+	if x == nil {
+		return out, nil
+	}
+	exp, err := x.Expand(ctx, cfg.HarnessEnv(name), secrets.Use{Actor: "assistant"})
+	var le *secrets.LockedError
+	if errors.As(err, &le) {
+		return nil, fmt.Errorf("unlock %s to start the assistant: %w", strings.Join(le.Sources, ", "), err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(out, exp.Env)
+	return out, nil
 }
 
 func (m *Manager) fireBlock(b BlockClosed) {

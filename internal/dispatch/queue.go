@@ -168,6 +168,8 @@ const (
 	BlockPolicy        BlockReason = "policy"
 	BlockJobMissing    BlockReason = "job_missing"
 	BlockGate          BlockReason = "gate"
+	// BlockSecretsLocked waits for a locked secret source to unlock.
+	BlockSecretsLocked BlockReason = "secrets_locked"
 )
 
 // EventOutcome — wire enum (B15).

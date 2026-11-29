@@ -85,6 +85,11 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 		return nil, err
 	}
 
+	env, err := m.harnessEnv(ctx, harness)
+	if err != nil {
+		return nil, err
+	}
+
 	s := m.newSession(conv, wsInfo.Path, eff, harness, mode, vendorID, headless)
 
 	memory, _ := m.memory.Render(s.ctx, conv.Workspace)
@@ -93,7 +98,7 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 		WorkingDir:   wsInfo.Path,
 		Model:        eff.Model,
 		Effort:       eff.Effort,
-		Env:          m.harnessEnv(harness),
+		Env:          env,
 		Permissions:  agentwire.PermissionPolicy{Mode: agentwire.PermissionMode(mode)},
 		Skills:       m.skillsFor(m.ctx, conv.Workspace, eff.Skills),
 		Instructions: compose(eff.Settings, wsInfo, memory),

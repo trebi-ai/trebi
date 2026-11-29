@@ -1,6 +1,8 @@
 package connectors
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/routing"
+	"github.com/trebi-ai/trebi/internal/secrets"
 )
 
 // A caller looks up the MCP command in its own PATH, so a command in the bin
@@ -28,7 +31,7 @@ func TestMCPServerBinCommand(t *testing.T) {
 		"/usr/bin/x": "/usr/bin/x",
 	} {
 		r := Resolved{Slug: "demo", Dir: dir, Manifest: manifest.Manifest{Actions: &manifest.Actions{MCP: &manifest.MCPAction{Command: cmd}}}}
-		srv, _, err := r.MCPServer()
+		srv, _, err := (&Service{}).MCPServer(context.Background(), r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -227,5 +230,37 @@ func TestManifestCacheReload(t *testing.T) {
 	}
 	if _, err := c.Read(dir); err == nil {
 		t.Fatal("want a parse error")
+	}
+}
+
+type stubSecrets struct{ rev int }
+
+func (s *stubSecrets) Expand(_ context.Context, env map[string]string, _ secrets.Use) (secrets.Expanded, error) {
+	return secrets.Expanded{Env: env}, nil
+}
+
+func (s *stubSecrets) Peek(_ context.Context, names []string) map[string]string {
+	out := map[string]string{}
+	for _, n := range names {
+		out[n] = fmt.Sprintf("%s@%d", n, s.rev)
+	}
+	return out
+}
+
+func (s *stubSecrets) Bindings(context.Context, []string) map[string]secrets.Binding { return nil }
+
+// The fingerprint follows the revision of a bound name, never its value.
+func TestFingerprintUsesRevision(t *testing.T) {
+	t.Parallel()
+	stub := &stubSecrets{rev: 1}
+	svc := &Service{secretSrc: stub}
+	r := Resolved{Inputs: map[string]string{"TOKEN": "secret:gh"}}
+	a := svc.fingerprint(r)
+	if svc.fingerprint(r) != a {
+		t.Fatal("the fingerprint is not stable")
+	}
+	stub.rev = 2
+	if svc.fingerprint(r) == a {
+		t.Fatal("a rebind did not change the fingerprint")
 	}
 }

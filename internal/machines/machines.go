@@ -22,6 +22,7 @@ import (
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/harness"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -74,6 +75,11 @@ type connections interface {
 	Resolve(ref, workspaceID string) (connectors.Resolved, error)
 }
 
+// secretStatus gives the state of the source of each secret name.
+type secretStatus interface {
+	Status(ctx context.Context, names []string) (map[string]secrets.SourceState, []string, error)
+}
+
 // cloudLink gives the device of the cloud link; "" when not linked.
 type cloudLink interface {
 	DeviceID() string
@@ -91,6 +97,7 @@ type Service struct {
 	cloud    rosterCloud
 	wsList   workspaceLister
 	links    *Links
+	sec      secretStatus
 	version  string
 	timeZone func() string
 	log      *slog.Logger
@@ -102,6 +109,13 @@ type Service struct {
 // New builds the service. A nil source reports nothing for its part.
 func New(st *store.Store, auth authStates, loc harness.Locator, conns connections, link cloudLink) *Service {
 	return &Service{st: st, auth: auth, loc: loc, conns: conns, link: link, log: slog.Default().With("source", "machines")}
+}
+
+// WithSecrets sets the secret status source. Without it, a secret is ready
+// when the Trebi store has a file for it.
+func (s *Service) WithSecrets(x secretStatus) *Service {
+	s.sec = x
+	return s
 }
 
 // WithVersion sets the Trebi version that the cloud summary carries.
@@ -256,6 +270,7 @@ const (
 	StateNotInstalled = "not_installed"
 	StateOff          = "off"
 	StateLoggedOut    = "logged_out"
+	StateLocked       = "locked"
 	StateError        = "error"
 	StateUnknown      = "unknown"
 )
