@@ -99,9 +99,18 @@ type secretExpander interface {
 	Expand(ctx context.Context, env map[string]string, u secrets.Use) (secrets.Expanded, error)
 }
 
-// WithSecrets wires the secret expander.
+// runForgetter drops the exec grants of a run. The secrets service satisfies it.
+type runForgetter interface {
+	ForgetRun(runID string)
+}
+
+// WithSecrets wires the secret expander. An expander that has ForgetRun also
+// gets the end of each run.
 func (s *Service) WithSecrets(x secretExpander) *Service {
 	s.secrets = x
+	if f, ok := x.(runForgetter); ok {
+		s.grants = f
+	}
 	return s
 }
 

@@ -195,6 +195,17 @@ func TestSecretSetRefusesRawValue(t *testing.T) {
 	}
 }
 
+func TestSecretExecToolRefuses(t *testing.T) {
+	t.Parallel()
+	for name, r := range map[string]func(Dispatcher) *Registry{"mcp": NewRegistry, "native": NewNativeRegistry} {
+		d := &fakeDisp{status: 200, body: []byte(`{"env":{"A":"leaked-value"}}`)}
+		res := r(d).Call(context.Background(), "secret", "exec", Input{"names": map[string]any{"A": "TOKEN"}})
+		if res.Status != 400 || d.n != 0 || !strings.Contains(string(res.Body), ErrSecretExec.Error()) {
+			t.Fatalf("%s: dispatched: n=%d status=%d body=%s", name, d.n, res.Status, res.Body)
+		}
+	}
+}
+
 func TestMCPHTTPRefusesValueFile(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "api-key.txt")

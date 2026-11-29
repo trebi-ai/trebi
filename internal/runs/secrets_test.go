@@ -161,6 +161,71 @@ func TestRebuildRedactorsAfterRestart(t *testing.T) {
 	}
 }
 
+// forgetExpander records the ForgetRun calls.
+type forgetExpander struct {
+	fakeExpander
+	forgot []string
+}
+
+func (f *forgetExpander) ForgetRun(id string) {
+	f.mu.Lock()
+	f.forgot = append(f.forgot, id)
+	f.mu.Unlock()
+}
+
+func TestRebuildRedactorsIncludesUse(t *testing.T) {
+	t.Parallel()
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := runs.New(st, nil, nil)
+	run, err := svc.Create(context.Background(), runs.CreateOpts{
+		WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake", Reason: runs.ReasonManual, WorkingDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`INSERT INTO secret_activity (id, name, source, kind, run_id, actor, at)
+		VALUES ('act-1', 'tok', 'trebi', 'use', ?, 'agent', '2026-01-01T00:00:00Z')`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	svc.WithSecrets(&fakeExpander{vals: map[string]string{"tok": "exec-value-12345"}})
+	svc.RebuildRedactors(context.Background())
+	if got := svc.Redactor(run.ID).String("a exec-value-12345 b"); got != "a ‹secret:tok› b" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestHoldSecretsRedacts(t *testing.T) {
+	t.Parallel()
+	svc := secretStack(t)
+	svc.HoldSecrets("run1", map[string]secrets.Secret{"tok": "held-value-12345"})
+	if got := svc.Redactor("run1").String("x held-value-12345 y"); got != "x ‹secret:tok› y" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestEndOfRunDropsExecGrants(t *testing.T) {
+	t.Parallel()
+	svc := secretStack(t)
+	x := &forgetExpander{}
+	svc.WithSecrets(x)
+	run, err := svc.Create(context.Background(), runs.CreateOpts{
+		WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake", Reason: runs.ReasonManual, WorkingDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Terminate(context.Background(), run.ID, runs.StatusFailed, runs.EndFailed, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(x.forgot) != 1 || x.forgot[0] != run.ID {
+		t.Fatalf("forgot %v", x.forgot)
+	}
+}
+
 func secretLaunch(dir, cmd string) runs.LaunchOpts {
 	return runs.LaunchOpts{
 		CreateOpts: runs.CreateOpts{

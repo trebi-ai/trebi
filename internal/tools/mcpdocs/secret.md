@@ -44,6 +44,11 @@ Ask the user for a secret value. The value never passes through the agent. The u
 - `reason` (string, required): why the run needs it. The user reads this text.
 - `source` (string, optional): source id for the new secret.
 
+### exec
+Not for a tool call: it always returns `validation` with the text "use trebi secret exec in a command; a tool call never gets a value". Run `trebi secret exec [VAR=]NAME... [--reason TEXT] [--wait 10m] -- CMD ARGS...` in a shell command instead. Trebi puts the secrets in the env of that one command and keeps them out of the transcript. Trebi never prints a value. A name that the job declares passes. For another name, the `use` action of its source decides: `on` passes, `off` returns `secret_action_off`, and `ask` makes a request in the Inbox. The user can allow the next command only, or the run. When the wait ends first, the command exits with code 75: do not try again, wait for the user. Never run `printenv`, `env`, `echo $VAR`, or `set -x` in the command.
+- `names` (object, required): maps each env variable to a secret name.
+- `reason` (string, optional): why the command needs them. The user reads this text.
+
 ### actions
 Show what agents may do with the secrets of one source. Each row has `action`, `label`, `state` (`off`, `ask`, or `on`), and `fixed` for a state that the user cannot change.
 - `source` (string, required): source id.
@@ -71,7 +76,7 @@ List the items of one source, so a name can bind to one. Items carry `ref`, `nam
 - `cursor` (string, optional): `next_cursor` of the last page.
 
 ### activity
-Show who read or changed secrets, newest first. A row has `name`, `source`, `kind` (`read`, `set`, `update`, `delete`, or `bind`), `run_id`, `actor`, and `at`. It never has a value.
+Show who read or changed secrets, newest first. A row has `name`, `source`, `kind` (`read`, `use`, `set`, `update`, `delete`, or `bind`), `run_id`, `actor`, and `at`. It never has a value.
 - `source` (string, optional): only this source.
 - `name` (string, optional): only this secret name.
 - `limit` (number, optional): maximum rows to return. Use 25.

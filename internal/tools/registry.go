@@ -143,6 +143,9 @@ func (r *Registry) Call(ctx context.Context, tool, action string, in Input) Resu
 	if r.native && nativeConfigDenied(tool, action, in) {
 		return fail("validation", "assistant.* config is not writable by the native assistant")
 	}
+	if tool == "secret" && action == "exec" {
+		return fail("validation", ErrSecretExec.Error())
+	}
 	if tool == "secret" && action == "set" {
 		resolved, err := r.secretValue(in)
 		if err != nil {
@@ -288,6 +291,9 @@ const (
 	HeaderRunID    = "X-Trebi-Run-Id"
 	HeaderRunToken = "X-Trebi-Run-Token"
 )
+
+// ErrSecretExec is the answer to the secret exec action of a tool call.
+var ErrSecretExec = errors.New("use trebi secret exec in a command; a tool call never gets a value")
 
 // secretValue refuses a raw secret value in a tool call. It reads value_file
 // only when the registry runs on the machine of the caller.

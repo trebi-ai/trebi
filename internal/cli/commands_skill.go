@@ -7,8 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	osexec "os/exec"
+	"slices"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/request"
@@ -634,6 +639,154 @@ func runSecretRequest(_ context.Context, c *cli.Command) error {
 	}
 	fmt.Fprintf(outWriter(c), "Waiting for the user to type %s in the Inbox.\n", name)
 	return nil
+}
+
+// secretExecCommand is the `secret exec` subcommand. exec replaces the
+// process; nil means syscall.Exec.
+func secretExecCommand(exec func(path string, argv, env []string) error) *cli.Command {
+	return &cli.Command{
+		Name:      "exec",
+		Usage:     "run one command with secrets in its env; Trebi never prints a value",
+		ArgsUsage: "[VAR=]NAME... -- CMD [ARGS...]",
+		Flags: []cli.Flag{
+			&cli.StringFlag{Name: "reason", Usage: "why the command needs the secrets; the user reads it"},
+			&cli.DurationFlag{Name: "wait", Value: execWait, Usage: "how long to wait for the user to allow the secrets"},
+		},
+		Action: func(ctx context.Context, c *cli.Command) error { return runSecretExec(ctx, c, exec) },
+	}
+}
+
+const (
+	execWait      = 10 * time.Minute
+	execPollChunk = 30 * time.Second
+	execRounds    = 3
+	// exitTempFail is EX_TEMPFAIL: the user did not answer yet.
+	exitTempFail = 75
+)
+
+// execReply is the reply of POST /v1/secrets/exec. It holds the values only
+// on a 200.
+type execReply struct {
+	Env       map[string]string `json:"env"`
+	State     string            `json:"state"`
+	RequestID string            `json:"request_id"`
+}
+
+// runSecretExec asks for the values of the secrets and replaces this process
+// with the command. The CLI keeps no copy after the exec, and it never writes
+// a value. An error names the secrets only.
+func runSecretExec(ctx context.Context, c *cli.Command, exec func(string, []string, []string) error) error {
+	names, cmd, err := parseSecretExec(c.Root().Args().Slice(), c.Args().Slice())
+	if err != nil {
+		return err
+	}
+	if exec == nil {
+		exec = syscall.Exec
+	}
+	path, err := osexec.LookPath(cmd[0])
+	if err != nil {
+		return fmt.Errorf("command not found: %s", cmd[0])
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	stderr := io.Writer(os.Stderr)
+	if w := c.Root().ErrWriter; w != nil {
+		stderr = w
+	}
+	list := slices.Sorted(maps.Values(names))
+	deadline := time.Now().Add(c.Duration("wait"))
+	for round := 0; round < execRounds; round++ {
+		var res execReply
+		if err := client.DoHTTP(request.BuildSecretExec(names, c.String("reason")), &res); err != nil {
+			return err
+		}
+		if res.State != "pending" {
+			return exec(path, cmd, mergeEnv(os.Environ(), res.Env))
+		}
+		if round == 0 {
+			fmt.Fprintf(stderr, "Waiting for the user to allow %s in the Inbox.\n", strings.Join(list, ", "))
+		}
+		state, err := waitSecretExec(ctx, client, res.RequestID, deadline)
+		if err != nil {
+			return err
+		}
+		switch state {
+		case "allowed":
+			continue
+		case "declined":
+			return fmt.Errorf("the user declined %s: do not try again, and tell the user what you need", strings.Join(list, ", "))
+		}
+		return cli.Exit("The user has not answered yet. Run the same command again later.", exitTempFail)
+	}
+	return fmt.Errorf("the user allowed %s, but the daemon asks again: run the same command again later", strings.Join(list, ", "))
+}
+
+// parseSecretExec splits the positional args into the secrets and the
+// command. The parser drops "--" from args, so raw shows where the command
+// starts: the command is the same number of last args as the raw args after
+// the first "--".
+func parseSecretExec(raw, args []string) (names map[string]string, cmd []string, err error) {
+	errNeedCmd := errors.New("trebi secret exec needs a command after --; it never prints a value")
+	d := slices.Index(raw, "--")
+	if d < 0 || d == len(raw)-1 {
+		return nil, nil, errNeedCmd
+	}
+	i := len(args) - (len(raw) - d - 1)
+	if i < 0 || i > len(args) {
+		return nil, nil, errNeedCmd
+	}
+	if i == 0 {
+		return nil, nil, errors.New("usage: trebi secret exec [VAR=]NAME... -- CMD [ARGS...]")
+	}
+	names = map[string]string{}
+	for _, a := range args[:i] {
+		v, n, ok := strings.Cut(a, "=")
+		if !ok {
+			v, n = a, a
+		}
+		if v == "" || n == "" {
+			return nil, nil, fmt.Errorf("%q is not VAR=NAME or NAME", a)
+		}
+		if _, dup := names[v]; dup {
+			return nil, nil, fmt.Errorf("the variable %s is set twice", v)
+		}
+		names[v] = n
+	}
+	return names, args[i:], nil
+}
+
+// waitSecretExec polls until the user answers, or until deadline.
+func waitSecretExec(ctx context.Context, client *APIClient, id string, deadline time.Time) (string, error) {
+	for {
+		left := time.Until(deadline)
+		if left <= 0 || ctx.Err() != nil {
+			return "pending", nil
+		}
+		var res execReply
+		if err := client.DoHTTP(request.HTTPRequest{Method: "GET", Path: request.BuildSecretExecWaitPath(id, int(min(left, execPollChunk).Milliseconds()))}, &res); err != nil {
+			return "", err
+		}
+		if res.State != "pending" {
+			return res.State, nil
+		}
+	}
+}
+
+// mergeEnv sets the secret variables over the current env.
+func mergeEnv(env []string, secret map[string]string) []string {
+	out := make([]string, 0, len(env)+len(secret))
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if _, set := secret[k]; !set {
+			out = append(out, kv)
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(secret)) {
+		out = append(out, k+"="+secret[k])
+	}
+	return out
 }
 
 func printSecretActions(c *cli.Command, actions []secrets.ActionView) {

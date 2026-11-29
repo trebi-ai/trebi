@@ -4,21 +4,29 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/secrets"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 // fakeRequests is an Inbox in memory.
 type fakeRequests struct {
+	mu     sync.Mutex
 	n      int
 	reqs   map[string]*RequestInfo
 	settle []string
 }
 
 func (f *fakeRequests) CreateSecret(_ context.Context, by Actor, o RequestOpts) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if by.RunID == "" {
 		return "", ErrNoRun
 	}
@@ -29,6 +37,8 @@ func (f *fakeRequests) CreateSecret(_ context.Context, by Actor, o RequestOpts) 
 }
 
 func (f *fakeRequests) Settle(_ context.Context, id string, approved bool, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	r, ok := f.reqs[id]
 	if !ok || !r.Open {
 		return ErrNoRequest
@@ -39,6 +49,8 @@ func (f *fakeRequests) Settle(_ context.Context, id string, approved bool, _ str
 }
 
 func (f *fakeRequests) Info(_ context.Context, id string) (RequestInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	r, ok := f.reqs[id]
 	if !ok {
 		return RequestInfo{}, ErrNoRequest
@@ -47,6 +59,8 @@ func (f *fakeRequests) Info(_ context.Context, id string) (RequestInfo, error) {
 }
 
 func (f *fakeRequests) OpenSecrets(context.Context) ([]RequestInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	var out []RequestInfo
 	for _, r := range f.reqs {
 		if r.Open {
@@ -328,3 +342,220 @@ func newAsk(t *testing.T) (*Service, *fakeProvider, *fakeRequests) {
 }
 
 func newFakeRequests() *fakeRequests { return &fakeRequests{reqs: map[string]*RequestInfo{}} }
+
+func TestExecUserGetsValuesNoRequest(t *testing.T) {
+	s, _, rq := newAsk(t)
+	ctx := context.Background()
+	if err := s.dir.Set("TOKEN", "tok-value-1"); err != nil {
+		t.Fatal(err)
+	}
+	x, err := s.Exec(ctx, Actor{}, execIn("API_TOKEN", "TOKEN"))
+	if err != nil || x.Outcome.State != secrets.OutcomeAllowed || x.Env["API_TOKEN"] != "tok-value-1" || x.Used["TOKEN"] != "tok-value-1" {
+		t.Fatalf("%+v %v", x, err)
+	}
+	if len(rq.reqs) != 0 {
+		t.Fatalf("requests: %d", len(rq.reqs))
+	}
+	if got := execKinds(t, s); !slices.Equal(got, []string{"TOKEN:use:"}) {
+		t.Fatalf("activity: %v", got)
+	}
+}
+
+func TestExecAskOnceThenAskAgain(t *testing.T) {
+	s, _, rq := newAsk(t)
+	ctx := context.Background()
+	if err := s.dir.Set("TOKEN", "tok-value-1"); err != nil {
+		t.Fatal(err)
+	}
+	x, err := s.Exec(ctx, agent, execIn("API_TOKEN", "TOKEN"))
+	if err != nil || x.Outcome.State != secrets.OutcomePending || x.Outcome.RequestID == "" || x.Env != nil || x.Used != nil {
+		t.Fatalf("%+v %v", x, err)
+	}
+	id := x.Outcome.RequestID
+	if r := rq.reqs[id]; !r.Ask.IsExec() || r.Ask.Reason != "deploy" || r.Ask.Names[0] != "TOKEN" {
+		t.Fatalf("%+v", r.Ask)
+	}
+	// The same call finds the open request.
+	if again, _ := s.Exec(ctx, agent, execIn("OTHER_VAR", "TOKEN")); again.Outcome.RequestID != id || len(rq.reqs) != 1 {
+		t.Fatalf("second request: %+v", again)
+	}
+	if st, err := s.ExecState(ctx, agent, id, 0); err != nil || st != secrets.OutcomePending {
+		t.Fatalf("state: %q %v", st, err)
+	}
+	decideExec(t, s, rq, id, GrantOnce)
+	if st, err := s.ExecState(ctx, agent, id, 0); err != nil || st != secrets.OutcomeAllowed {
+		t.Fatalf("state: %q %v", st, err)
+	}
+	x, err = s.Exec(ctx, agent, execIn("API_TOKEN", "TOKEN"))
+	if err != nil || x.Env["API_TOKEN"] != "tok-value-1" {
+		t.Fatalf("%+v %v", x, err)
+	}
+	// The grant ended with that command.
+	if x, _ = s.Exec(ctx, agent, execIn("API_TOKEN", "TOKEN")); x.Outcome.State != secrets.OutcomePending || x.Outcome.RequestID == id {
+		t.Fatalf("one-use grant lasted: %+v", x)
+	}
+	want := []string{"TOKEN:approve:run1", "TOKEN:request:run1", "TOKEN:request:run1", "TOKEN:use:run1"}
+	if got := execKinds(t, s); !slices.Equal(got, want) {
+		t.Fatalf("activity: %v", got)
+	}
+}
+
+func TestExecAllowRunLastsUntilForget(t *testing.T) {
+	s, _, rq := newAsk(t)
+	ctx := context.Background()
+	if err := s.dir.Set("TOKEN", "tok-value-1"); err != nil {
+		t.Fatal(err)
+	}
+	x, _ := s.Exec(ctx, agent, execIn("A", "TOKEN"))
+	decideExec(t, s, rq, x.Outcome.RequestID, GrantRun)
+	// The poll and the decider both apply the grant: it must not break.
+	if _, err := s.ExecState(ctx, agent, x.Outcome.RequestID, 0); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if x, err := s.Exec(ctx, agent, execIn("A", "TOKEN")); err != nil || x.Env["A"] != "tok-value-1" {
+			t.Fatalf("%+v %v", x, err)
+		}
+	}
+	// Another run has no grant.
+	other := Actor{Kind: "agent", RunID: "run2"}
+	if x, _ := s.Exec(ctx, other, execIn("A", "TOKEN")); x.Outcome.State != secrets.OutcomePending {
+		t.Fatalf("other run: %+v", x)
+	}
+	s.ForgetRun("run1")
+	if x, _ := s.Exec(ctx, agent, execIn("A", "TOKEN")); x.Outcome.State != secrets.OutcomePending {
+		t.Fatalf("after forget: %+v", x)
+	}
+}
+
+func TestExecDeclinedAndForeignRequest(t *testing.T) {
+	s, _, rq := newAsk(t)
+	ctx := context.Background()
+	if err := s.dir.Set("TOKEN", "tok-value-1"); err != nil {
+		t.Fatal(err)
+	}
+	x, _ := s.Exec(ctx, agent, execIn("A", "TOKEN"))
+	id := x.Outcome.RequestID
+	if _, err := s.ExecState(ctx, Actor{Kind: "agent", RunID: "run2"}, id, 0); !errors.Is(err, ErrNoRequest) {
+		t.Fatalf("foreign run: %v", err)
+	}
+	decideExec(t, s, rq, id, "")
+	if st, err := s.ExecState(ctx, agent, id, 0); err != nil || st != secrets.OutcomeDeclined {
+		t.Fatalf("state: %q %v", st, err)
+	}
+	if x, _ := s.Exec(ctx, agent, execIn("A", "TOKEN")); x.Env != nil {
+		t.Fatalf("declined: %+v", x)
+	}
+	// A save request is not an exec request.
+	out, _ := s.Save(ctx, "NEWKEY", SaveIn{Value: "v-12345"}, agent)
+	if _, err := s.ExecState(ctx, agent, out.RequestID, 0); !errors.Is(err, ErrNoRequest) {
+		t.Fatalf("save request: %v", err)
+	}
+}
+
+func TestExecStateWaitsAndStops(t *testing.T) {
+	s, _, rq := newAsk(t)
+	ctx := context.Background()
+	if err := s.dir.Set("TOKEN", "tok-value-1"); err != nil {
+		t.Fatal(err)
+	}
+	x, _ := s.Exec(ctx, agent, execIn("A", "TOKEN"))
+	id := x.Outcome.RequestID
+	done := make(chan string, 1)
+	go func() {
+		st, _ := s.ExecState(ctx, agent, id, waittest.D(time.Minute))
+		done <- st
+	}()
+	rq.mu.Lock()
+	rq.reqs[id].Open, rq.reqs[id].Grant = false, GrantOnce
+	rq.mu.Unlock()
+	waittest.Until(t, "the wait ends", func() bool {
+		select {
+		case st := <-done:
+			return st == secrets.OutcomeAllowed
+		default:
+			return false
+		}
+	})
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	rq.mu.Lock()
+	rq.reqs[id].Open = true
+	rq.mu.Unlock()
+	if st, err := s.ExecState(cctx, agent, id, time.Minute); err != nil || st != secrets.OutcomePending {
+		t.Fatalf("cancelled wait: %q %v", st, err)
+	}
+}
+
+func TestExecDeclaredAndOffAndBadInput(t *testing.T) {
+	s, _, rq := newAsk(t)
+	ctx := context.Background()
+	for _, n := range []string{"TOKEN", "OTHER"} {
+		if err := s.dir.Set(n, "value-"+n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.SetJobs(fakeJobs{"TOKEN": {{Name: "job1"}}})
+	byJob := Actor{Kind: "agent", RunID: "run1", JobID: "job1"}
+	x, err := s.Exec(ctx, byJob, execIn("A", "TOKEN"))
+	if err != nil || x.Env["A"] != "value-TOKEN" || len(rq.reqs) != 0 {
+		t.Fatalf("declared: %+v %v", x, err)
+	}
+	// One undeclared name makes the whole call wait.
+	if x, _ = s.Exec(ctx, byJob, execIn("A", "TOKEN", "B", "OTHER")); x.Outcome.State != secrets.OutcomePending || len(rq.reqs[x.Outcome.RequestID].Ask.Names) != 1 {
+		t.Fatalf("mixed: %+v", x)
+	}
+	s.SetTrebiActions(&memActions{})
+	if err := s.SetAction(ctx, secrets.SourceTrebi, secrets.ActionUse, manifest.OpOff); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Exec(ctx, byJob, execIn("B", "OTHER")); !errors.Is(err, secrets.ErrActionOff) {
+		t.Fatalf("off: %v", err)
+	}
+	if err := s.SetAction(ctx, secrets.SourceTrebi, secrets.ActionUse, manifest.OpOn); err != nil {
+		t.Fatal(err)
+	}
+	if x, err = s.Exec(ctx, byJob, execIn("B", "OTHER")); err != nil || x.Env["B"] != "value-OTHER" {
+		t.Fatalf("on: %+v %v", x, err)
+	}
+	for _, in := range []ExecIn{execIn(), execIn("1BAD", "TOKEN"), execIn("A", "bad name"), {Names: map[string]string{"A": "TOKEN"}, Reason: strings.Repeat("x", maxReason+1)}} {
+		if _, err := s.Exec(ctx, Actor{}, in); !errors.Is(err, ErrBadExec) {
+			t.Fatalf("%+v: %v", in, err)
+		}
+	}
+	if _, err := s.Exec(ctx, Actor{}, execIn("A", "NOPE")); !errors.Is(err, ErrNoItem) {
+		t.Fatalf("missing: %v", err)
+	}
+}
+
+func execIn(pairs ...string) ExecIn {
+	in := ExecIn{Names: map[string]string{}, Reason: "deploy"}
+	for i := 0; i < len(pairs); i += 2 {
+		in.Names[pairs[i]] = pairs[i+1]
+	}
+	return in
+}
+
+// decideExec closes an exec request like the Inbox does.
+func decideExec(t *testing.T, s *Service, rq *fakeRequests, id, grant string) {
+	t.Helper()
+	r := rq.reqs[id]
+	r.Open, r.Grant = false, grant
+	if err := s.RequestDecided(context.Background(), Decided{RequestInfo: *r, Approved: grant != ""}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func execKinds(t *testing.T, s *Service) []string {
+	t.Helper()
+	acts, _, err := s.Activity(context.Background(), "", "", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, a := range acts {
+		kinds = append(kinds, a.Name+":"+a.Kind+":"+a.RunID)
+	}
+	slices.Sort(kinds)
+	return kinds
+}

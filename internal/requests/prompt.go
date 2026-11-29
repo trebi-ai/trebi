@@ -126,6 +126,10 @@ func instruction(t Type, d Decision, source string) string {
 			return "The user saved the secret in Trebi. You do not get the value. Use the name in the JSON below."
 		case DecisionApprove:
 			return "The user approved. Trebi saved the change. Do not send it again."
+		case DecisionAllowOnce:
+			return "The user allowed the next command. Run the same trebi secret exec command again."
+		case DecisionAllowRun:
+			return "The user allowed these secrets for this run. Run the same trebi secret exec command again."
 		case DecisionReject:
 			return "The user declined. Do not try again. Tell the user what you need."
 		}

@@ -49,6 +49,8 @@ type RequestInfo struct {
 	Actor string
 	At    time.Time
 	Ask   secrets.Ask
+	// Grant is GrantOnce or GrantRun when the user allowed an exec request.
+	Grant string
 }
 
 // Requests is the Inbox, as the service sees it. The daemon adapts it.
@@ -309,6 +311,15 @@ func (s *Service) RequestDecided(ctx context.Context, d Decided) error {
 		return nil
 	}
 	use := secrets.Use{Actor: "user", RunID: d.RunID}
+	if d.Ask.IsExec() {
+		kind := secrets.ActivityDecline
+		if d.Approved {
+			kind = secrets.ActivityApprove
+			s.applyGrant(d.RunID, d.ID, d.Grant, d.Ask.Names)
+		}
+		s.recordNames(ctx, d.Ask.Names, kind, use)
+		return nil
+	}
 	if !d.Approved {
 		s.logActivity(ctx, name, cmpSource(d.Ask.Source), secrets.ActivityDecline, use)
 		return nil

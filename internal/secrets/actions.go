@@ -108,6 +108,12 @@ type Ask struct {
 	RemoveValue bool     `json:"remove_value,omitempty"`
 }
 
+// IsExec reports whether the ask is a request to use names in a command.
+// An ask that binds an item has a ref.
+func (a Ask) IsExec() bool {
+	return a.Action == ActionUse && a.Ref == "" && len(a.Names) > 0
+}
+
 // Pending is an open request for a secret name.
 type Pending struct {
 	RequestID string    `json:"request_id"`
@@ -116,10 +122,12 @@ type Pending struct {
 	At        time.Time `json:"at"`
 }
 
-// Outcome states of a write.
+// Outcome states of a write, and of an exec request.
 const (
-	OutcomeSaved   = "saved"
-	OutcomePending = "pending"
+	OutcomeSaved    = "saved"
+	OutcomePending  = "pending"
+	OutcomeAllowed  = "allowed"
+	OutcomeDeclined = "declined"
 )
 
 // Outcome is the result of a save or a delete. State is "pending" when the

@@ -26,10 +26,14 @@ const appStateKey = "trebi.cli.state"
 // Options is the process wiring a wrapping main can inject.
 type Options struct {
 	Ext ext.Set
+	// Exec replaces the process of `secret exec`. Nil means syscall.Exec.
+	Exec func(path string, argv, env []string) error
 }
 
 // NewApp builds the root CLI.
 func NewApp(opts Options) *cli.Command {
+	secret := secretCommand()
+	secret.Commands = append(secret.Commands, secretExecCommand(opts.Exec))
 	app := &cli.Command{
 		Name:    "trebi",
 		Usage:   "Trebi — LLM task runner (daemon + CLI)",
@@ -71,7 +75,7 @@ func NewApp(opts Options) *cli.Command {
 			harnessCommand(),
 			pauseCommand(),
 			skillCommand(),
-			secretCommand(),
+			secret,
 			inboxCommand(),
 			outboxCommand(),
 			notifyCommand(),

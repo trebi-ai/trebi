@@ -3408,6 +3408,22 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildSecretRequest(v[0], v[1], v[2]), nil
 			}),
+			// The registry refuses this action before it dispatches: a tool
+			// call never gets a value. The entry exists for parity and docs.
+			"exec": act("POST /v1/secrets/exec", Input{"names": map[string]any{"GITHUB_TOKEN": "GITHUB_TOKEN"}, "reason": "to call the GitHub API"}, func(in Input) (request.HTTPRequest, error) {
+				names, err := in.strMap("names")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if len(names) == 0 {
+					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "names")
+				}
+				reason, err := in.str("reason")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildSecretExec(names, reason), nil
+			}),
 			"actions": act("GET /v1/secrets/sources/{source}/actions", Input{"source": "bitwarden"}, func(in Input) (request.HTTPRequest, error) {
 				source, err := in.reqStr("source")
 				if err != nil {

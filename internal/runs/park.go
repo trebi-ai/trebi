@@ -607,6 +607,9 @@ func (s *Service) endParked(ctx context.Context, runID string, status Status, en
 			"job_id": jobID, "job_name": jobName, "workspace": wsID, "harness": harness, "kind": kind, "owner_id": ownerID,
 		},
 	})
+	if err == nil {
+		s.forgetGrants(runID)
+	}
 	return err
 }
 

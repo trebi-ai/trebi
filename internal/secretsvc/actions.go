@@ -25,6 +25,7 @@ var (
 type Actor struct {
 	Kind  string
 	RunID string
+	JobID string
 	Name  string
 }
 

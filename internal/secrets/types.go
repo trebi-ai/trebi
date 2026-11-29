@@ -174,6 +174,8 @@ const (
 	ActivityUpdate = "update"
 	ActivityDelete = "delete"
 	ActivityBind   = "bind"
+	// ActivityUse is a value that went to a command through exec.
+	ActivityUse = "use"
 	// A request for a value, and the answer of the user.
 	ActivityRequest = "request"
 	ActivityApprove = "approve"

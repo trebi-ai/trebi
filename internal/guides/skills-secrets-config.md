@@ -114,11 +114,14 @@ When the state is `off`, the call fails with `secret_action_off`. Do not retry. 
 
 A source with folders, such as a password manager, shows no item to an agent until the user picks folders with `secret folders`. An agent sees only the items in those folders.
 
+To run one command with secrets, use `trebi secret exec [VAR=]NAME... [--reason "<why>"] [--wait 10m] -- CMD ARGS...`. The daemon gives the values to the command as env variables. The command can be any program: `trebi secret exec GH_TOKEN -- gh pr list`. `VAR=NAME` sets another variable name. The command prints no value of its own, and `secret exec` prints none. A name that the job of the run declares always passes. Any other name follows the `use` action of its source: `on` passes, `off` fails with `secret_action_off`, and `ask` opens a request in the Inbox. For an `ask`, `secret exec` prints that it waits for the user. The user can allow it once or for the whole run. When the user does not answer in the `--wait` time, `secret exec` exits with code 75. Then do not try again at once. Run the same command later. When the user declines, do not try again: tell the user what you need. Only the CLI gets values, and only on this machine. A tool call or a remote client never gets a value.
+
 To get a value from a person, run `secret request NAME --reason "<why>"`. The person types the value in the Inbox. The agent never sees it. A plan without requests gets a message that links to Settings.
 
 Rules for an agent:
 
 - Never put a secret value in a tool argument, in chat, or in a command line.
+- To use a secret in one command, run `trebi secret exec NAME -- CMD`. Never run `printenv`, `env`, or `echo $VAR` to see a value, and never use `set -x`.
 - For a value from an API or a program, pipe it: `... | jq -r .token | trebi secret set NAME --from-file -`.
 - For a value from the environment, run `printenv VAR | trebi secret set NAME --from-file -`. Never run `env`, `printenv` alone, or `set -x`, and never use debug flags.
 - Remove keys from headers and URLs before you show an error.
