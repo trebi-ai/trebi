@@ -189,6 +189,7 @@ type Service struct {
 	budgetGate BudgetGate
 	pauseGate  PauseGate
 	actions    ActionResolver
+	secrets    secretExpander
 	skills     SkillResolver
 	kits       KitSource
 	email      EmailSource

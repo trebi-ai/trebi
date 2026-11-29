@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 80
+const SchemaVersion = 81
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -14,7 +14,30 @@ const baseVersion = 80
 // AUTOINCREMENT (run_segments.id, run_events.id, event_log.seq) is a known
 // Postgres-port blocker. Leave it until the port is scheduled; a migration
 // purely for portability has no payoff on SQLite.
-func migrations() []string { return nil }
+func migrations() []string {
+	return []string{
+		// 81: secret names bind to sources. A name with no row is in the Trebi store.
+		`CREATE TABLE secret_bindings (
+			name       TEXT PRIMARY KEY,
+			source     TEXT NOT NULL,
+			ref        TEXT NOT NULL,
+			revision   INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);
+		CREATE TABLE secret_activity (
+			id     TEXT PRIMARY KEY,
+			name   TEXT NOT NULL,
+			source TEXT NOT NULL,
+			kind   TEXT NOT NULL,
+			run_id TEXT,
+			actor  TEXT,
+			at     TEXT NOT NULL
+		);
+		CREATE INDEX secret_activity_name_at ON secret_activity(name, at);
+		CREATE INDEX secret_activity_source_at ON secret_activity(source, at);`,
+	}
+}
 
 //go:embed schema.sql
 var baseSchemaSQL string

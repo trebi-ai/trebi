@@ -51,6 +51,8 @@ import (
 	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/schedule"
+	"github.com/trebi-ai/trebi/internal/secrets"
+	"github.com/trebi-ai/trebi/internal/secretsvc"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -80,6 +82,7 @@ type Server struct {
 	alerts     *alerts.Service
 	skills     *skills.Service
 	connectors *connectors.Service
+	secrets    *secretsvc.Service
 	conv       *conversations.Service
 	outbox     *outbox.Service
 	router     *notify.Resolver
@@ -188,6 +191,10 @@ func New(st *store.Store, opts Options) *Server {
 	sk := skills.New(st).WithOwners(ws)
 	r.WithSkills(sk)
 	conn := connectors.New(st, ws, sk).WithConversations(r)
+	sec := secretsvc.New(st, secrets.HomeDir(), nil, nil)
+	r.WithSecrets(sec)
+	conn.SetSecrets(sec)
+	sec.SetProvider(conn.SecretProvider())
 	cl := cloudlink.New(st)
 	l := launch.NewLauncher(ws, r)
 	stateStore := state.NewStore(st.DB(), stateLimits(), r, nil)
@@ -203,6 +210,7 @@ func New(st *store.Store, opts Options) *Server {
 		alerts:       alerts.New(st, alerts.Options{Actions: r, Skills: sk}),
 		skills:       sk,
 		connectors:   conn,
+		secrets:      sec,
 		conv:         conversations.New(st).WithRuns(r).WithQueue(q).WithWorkspaces(ws),
 		harness:      harness.New(st, agentcli.DefaultDriver{}, harness.Options{Visor: r.HarnessVisor}),
 		sched:        schedule.New(st),
@@ -307,6 +315,7 @@ func (s *Server) buildAssistantStack(filesMaxBytes int64) {
 			Host:         s.runs.SessionHost,
 			Log:          s.log,
 		})
+	s.asst.SetSecrets(s.secrets)
 	s.conv.WithAssistant(s.asst)
 }
 
@@ -424,6 +433,19 @@ func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service,
 	bind(&s.hooks, hooksSvc)
 	bind(&s.launch, launcher)
 	bind(&s.requests, reqSvc)
+	s.bindMachines()
+}
+
+// BindSecrets swaps in the daemon's secret service and rebuilds the machines
+// service over it.
+func (s *Server) BindSecrets(x *secretsvc.Service) {
+	if x == nil {
+		return
+	}
+	s.secrets = x
+	if s.runs != nil {
+		s.runs.WithSecrets(x)
+	}
 	s.bindMachines()
 }
 

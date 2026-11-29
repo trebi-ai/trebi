@@ -31,6 +31,9 @@ func (s *Server) routeMachines(mux *http.ServeMux) {
 // connector, and cloud services.
 func (s *Server) bindMachines() {
 	s.machines = machines.New(s.st, s.harness, agentcli.HarnessLocator{}, s.connectors, s.cloud).WithVersion(Version).WithLinks(s.links)
+	if s.secrets != nil {
+		s.machines.WithSecrets(s.secrets)
+	}
 	var cloud moves.Cloud
 	if s.cloud != nil {
 		cloud = s.cloud

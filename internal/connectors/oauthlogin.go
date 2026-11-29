@@ -331,7 +331,7 @@ func (s *Service) oauthConn(r Resolved) (oauth.Conn, OAuthSettings, error) {
 	if c.OAuth != nil {
 		set = *c.OAuth
 	}
-	srv, _, err := r.MCPServer()
+	srv, err := s.peekMCPServer(r)
 	if err != nil || srv == nil || srv.URL == "" {
 		return oauth.Conn{}, set, cmp.Or(err, ErrNoOAuth)
 	}

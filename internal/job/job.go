@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -29,7 +28,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/folderenv"
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/notify"
-	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/state"
 	"gopkg.in/yaml.v3"
 )
@@ -606,8 +604,8 @@ func (j *Job) ResolvedEnv() map[string]string {
 }
 
 // LaunchEnv is the harness-process environment: the harness env first, then
-// the job env (the job wins), with secret-name values expanded. A missing secret is left as the literal name and logged as
-// secret.referenced_missing.
+// the job env (the job wins). A "secret:NAME" value stays as written; the run
+// start expands it.
 func (j *Job) LaunchEnv() map[string]string {
 	env := map[string]string{}
 	for k, v := range j.ResolvedHarnessEnv(nil) {
@@ -619,11 +617,7 @@ func (j *Job) LaunchEnv() map[string]string {
 	if len(env) == 0 {
 		return nil
 	}
-	expanded, missing := secrets.ExpandRefs(env)
-	for _, name := range missing {
-		slog.Default().Info("secret.referenced_missing", "name", name)
-	}
-	return expanded
+	return env
 }
 
 // LoadsFolderEnv reports whether a launch loads the working dir .env: the

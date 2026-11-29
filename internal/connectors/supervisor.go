@@ -573,7 +573,7 @@ func (s *Service) startInstance(r Resolved) {
 	s.mu.Lock()
 	runCtx := s.runCtx
 	p := &proc{
-		id: r.ID, res: r, fp: r.fingerprint(), status: statusStarting, done: make(chan struct{}),
+		id: r.ID, res: r, fp: s.fingerprint(r), status: statusStarting, done: make(chan struct{}),
 		syncNow: make(chan struct{}, 1), syncChanged: make(chan struct{}, 1), catchUp: make(chan struct{}, 1),
 	}
 	if old, ok := s.procs[r.ID]; ok {
@@ -583,7 +583,7 @@ func (s *Service) startInstance(r Resolved) {
 		}
 		p.restarts = old.snapshot().restarts
 	}
-	if missing := r.MissingInputs(); len(missing) > 0 {
+	if missing := s.missingInputs(r); len(missing) > 0 {
 		label := cmp.Or(missing[0].Label, missing[0].Name)
 		p.gated = true
 		p.status = statusStopped
@@ -679,7 +679,7 @@ func (s *Service) reconcile(ctx context.Context) {
 				delete(s.procs, id)
 			}
 			s.mu.Unlock()
-		case p.fp == r.fingerprint():
+		case p.fp == s.fingerprint(r):
 		case p.alive():
 			s.log.InfoContext(ctx, "connector.restarted", "connector", id, "reason", "changed")
 			s.stopInstance(id)
@@ -921,6 +921,9 @@ func (s *Service) runProtocol(ctx context.Context, p *proc) (healthy bool, err e
 	ok := s.goHealthy(runCtx, p)
 	err = s.session(ctx, p, conn)
 	p.setSession(nil, nil)
+	if s.onStatus != nil {
+		s.onStatus(context.Background(), p.id, StateStopped)
+	}
 	p.resetOutage()
 	if ctx.Err() != nil {
 		sctx, scancel := context.WithTimeout(context.Background(), shutdownWait)
@@ -1061,7 +1064,10 @@ func (s *Service) startCommand(ctx context.Context, r Resolved, cmdline string, 
 	if err := r.Folder().Create(); err != nil {
 		return nil, nil, nil, err
 	}
-	env := s.processEnv(r)
+	env, err := s.processEnv(ctx, r)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	for k, v := range extra {
 		env = append(env, k+"="+v)
 	}
@@ -1078,9 +1084,12 @@ func (s *Service) startCommand(ctx context.Context, r Resolved, cmdline string, 
 // processEnv is the env of a connection program: the base env (D12), the
 // inputs, and the connection folders. PATH starts with the bin folder of
 // the version.
-func (s *Service) processEnv(r Resolved) []string {
+func (s *Service) processEnv(ctx context.Context, r Resolved) ([]string, error) {
 	env := protocol.BaseEnv(os.Environ())
-	vals, missing := r.Env()
+	vals, missing, err := s.Env(ctx, r)
+	if err != nil {
+		return nil, err
+	}
 	for _, secName := range missing {
 		s.log.Info("secret.referenced_missing", "name", secName, "connector", r.ID)
 	}
@@ -1092,7 +1101,7 @@ func (s *Service) processEnv(r Resolved) []string {
 		"TMPDIR="+r.CacheDir(),
 		"TREBI_STATE_DIR="+r.StateDir(),
 		"TREBI_CACHE_DIR="+r.CacheDir(),
-	)
+	), nil
 }
 
 // sweepGroups kills each process group that a daemon before this one

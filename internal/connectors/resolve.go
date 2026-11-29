@@ -93,10 +93,8 @@ func (r Resolved) SkillDir() string {
 	return dir
 }
 
-// Env returns the input defaults and values with user secret references
-// expanded, the owned secrets from the folder, and the names of missing
-// secrets.
-func (r Resolved) Env() (map[string]string, []string) {
+// baseEnv is the input defaults and values, with "secret:NAME" values as written.
+func (r Resolved) baseEnv() map[string]string {
 	env := map[string]string{}
 	if r.Manifest.Setup != nil {
 		for _, in := range r.Manifest.Setup.Inputs {
@@ -106,28 +104,151 @@ func (r Resolved) Env() (map[string]string, []string) {
 		}
 	}
 	maps.Copy(env, r.Inputs)
-	env, missing := secrets.ExpandRefs(env)
-	if r.ID != "" {
-		f := r.Folder()
-		for _, name := range f.Secrets() {
-			if _, set := r.Inputs[name]; set {
-				continue
-			}
-			if v, err := f.Secret(name); err == nil {
-				env[name] = v
-			}
-		}
-	}
-	return env, missing
+	return env
 }
 
-// MissingInputs lists the labels and names of the required inputs that have
-// no value (D13).
-func (r Resolved) MissingInputs() []manifest.Input {
+// withOwned adds the secrets that the connection folder owns, unless an input sets the name.
+func (r Resolved) withOwned(env map[string]string) map[string]string {
+	if r.ID == "" {
+		return env
+	}
+	f := r.Folder()
+	for _, name := range f.Secrets() {
+		if _, set := r.Inputs[name]; set {
+			continue
+		}
+		if v, err := f.Secret(name); err == nil {
+			env[name] = v
+		}
+	}
+	return env
+}
+
+// ErrSelfSecret is a secret source that reads its own secrets.
+var ErrSelfSecret = protocol.NewError(protocol.CodeInvalid, "a secret source cannot read its own secrets")
+
+// secretUse is the activity record of a read for connection r.
+func secretUse(r Resolved) secrets.Use { return secrets.Use{Actor: "connector:" + r.Slug} }
+
+// expandRefs expands the "secret:NAME" values of env. With no secrets
+// service, each reference drops as missing.
+func (s *Service) expandRefs(ctx context.Context, r Resolved, env map[string]string) (map[string]string, []string, error) {
+	if s.secretSrc == nil {
+		out := maps.Clone(env)
+		var missing []string
+		for k, v := range env {
+			if name, ok := secrets.RefName(v); ok {
+				delete(out, k)
+				missing = append(missing, name)
+			}
+		}
+		slices.Sort(missing)
+		return out, missing, nil
+	}
+	x, err := s.secretSrc.Expand(ctx, env, secretUse(r))
+	if err != nil {
+		return nil, nil, err
+	}
+	return x.Env, x.Missing, nil
+}
+
+// checkSelfSecret refuses a reference to a name that is bound to the source
+// that r is, because the source could not start without its own secrets.
+func (s *Service) checkSelfSecret(ctx context.Context, r Resolved, env map[string]string) error {
+	if s.secretSrc == nil || r.Manifest.Secrets == nil {
+		return nil
+	}
+	var names []string
+	for _, v := range env {
+		if name, ok := secrets.RefName(v); ok {
+			names = append(names, name)
+		}
+	}
+	for _, b := range s.secretSrc.Bindings(ctx, names) {
+		if b.Source == r.ID {
+			return ErrSelfSecret
+		}
+	}
+	return nil
+}
+
+// Env returns the input defaults and values with user secret references
+// expanded, the owned secrets from the folder, and the names of missing
+// secrets. A secret source that cannot give values gives a
+// *secrets.LockedError.
+func (s *Service) Env(ctx context.Context, r Resolved) (map[string]string, []string, error) {
+	raw := r.baseEnv()
+	if err := s.checkSelfSecret(ctx, r, raw); err != nil {
+		return nil, nil, err
+	}
+	env, missing, err := s.expandRefs(ctx, r, raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	return r.withOwned(env), missing, nil
+}
+
+// peekRefs is expandRefs with no provider call. A secret of the Trebi store
+// gives its value. A bound secret gives "name@revision", so that it counts as
+// set and a rebind changes the result. A name with no value drops.
+func (s *Service) peekRefs(env map[string]string) (map[string]string, []string) {
+	out := maps.Clone(env)
+	var names []string
+	for _, v := range env {
+		if name, ok := secrets.RefName(v); ok {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return out, nil
+	}
+	var peeked map[string]string
+	if s.secretSrc != nil {
+		peeked = s.secretSrc.Peek(context.Background(), names)
+	}
+	var missing []string
+	for k, v := range env {
+		name, ok := secrets.RefName(v)
+		if !ok {
+			continue
+		}
+		if pv, found := peeked[name]; found {
+			out[k] = pv
+			continue
+		}
+		delete(out, k)
+		if !slices.Contains(missing, name) {
+			missing = append(missing, name)
+		}
+	}
+	slices.Sort(missing)
+	return out, missing
+}
+
+// peekEnv is Env with no provider call. It also gives the missing names.
+func (s *Service) peekEnv(r Resolved) (map[string]string, []string) {
+	env, missing := s.peekRefs(r.baseEnv())
+	return r.withOwned(env), missing
+}
+
+// peekMCPServer is MCPServer with no provider call. A bound secret shows as
+// "name@revision". Use it where the real value does not matter.
+func (s *Service) peekMCPServer(r Resolved) (*agentwire.MCPServer, error) {
+	env, missing := s.peekEnv(r)
+	srv, _, err := s.mcpServerWith(r, env, missing, func(in map[string]string) (map[string]string, []string, error) {
+		out, miss := s.peekRefs(in)
+		return out, miss, nil
+	})
+	return srv, err
+}
+
+// missingInputs lists the labels and names of the required inputs that have
+// no value (D13). It makes no provider call.
+func (s *Service) missingInputs(r Resolved) []manifest.Input {
 	if r.Manifest.Setup == nil {
 		return nil
 	}
-	env, _ := r.Env()
+	env, _ := s.peekEnv(r)
 	var out []manifest.Input
 	for _, in := range r.Manifest.Setup.Inputs {
 		if in.Required && strings.TrimSpace(env[in.Name]) == "" {
@@ -168,17 +289,22 @@ var placeholderRE = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 // MCPServer builds the MCP server of the actions block. ${NAME} in args, env,
 // url, and headers expands from the inputs, and every input is also in the
 // server env. It returns nil with no actions.mcp block.
-func (r Resolved) MCPServer() (*agentwire.MCPServer, []string, error) {
+func (s *Service) MCPServer(ctx context.Context, r Resolved) (*agentwire.MCPServer, []string, error) {
 	if r.Manifest.Actions == nil || r.Manifest.Actions.MCP == nil {
 		return nil, nil, nil
 	}
-	vals, missing := r.Env()
-	return r.mcpServerWith(vals, missing)
+	vals, missing, err := s.Env(ctx, r)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.mcpServerWith(r, vals, missing, func(env map[string]string) (map[string]string, []string, error) {
+		return s.expandRefs(ctx, r, env)
+	})
 }
 
-// mcpServerWith is MCPServer with the env of r.Env given, so a caller that
+// mcpServerWith is MCPServer with the env of Env given, so a caller that
 // has it does not expand the secrets again.
-func (r Resolved) mcpServerWith(vals map[string]string, missing []string) (*agentwire.MCPServer, []string, error) {
+func (s *Service) mcpServerWith(r Resolved, vals map[string]string, missing []string, refs func(map[string]string) (map[string]string, []string, error)) (*agentwire.MCPServer, []string, error) {
 	if r.Manifest.Actions == nil || r.Manifest.Actions.MCP == nil {
 		return nil, nil, nil
 	}
@@ -202,7 +328,10 @@ func (r Resolved) mcpServerWith(vals map[string]string, missing []string) (*agen
 	srv := &agentwire.MCPServer{Name: r.Slug, Command: r.binCommand(m.Command), URL: expand(m.URL)}
 	if m.Command != "" {
 		env := maps.Clone(vals)
-		exp, miss := secrets.ExpandRefs(expandMap(m.Env))
+		exp, miss, err := refs(expandMap(m.Env))
+		if err != nil {
+			return nil, nil, err
+		}
 		missing = append(missing, miss...)
 		maps.Copy(env, exp)
 		// The harness starts the server with the run env, so the daemon
@@ -218,7 +347,10 @@ func (r Resolved) mcpServerWith(vals map[string]string, missing []string) (*agen
 		}
 	}
 	if len(m.Headers) > 0 {
-		h, miss := secrets.ExpandRefs(expandMap(m.Headers))
+		h, miss, err := refs(expandMap(m.Headers))
+		if err != nil {
+			return nil, nil, err
+		}
 		missing = append(missing, miss...)
 		srv.Headers = h
 	}
@@ -226,9 +358,10 @@ func (r Resolved) mcpServerWith(vals map[string]string, missing []string) (*agen
 }
 
 // fingerprint changes when anything that the adapter process sees changes,
-// an owned secret included.
-func (r Resolved) fingerprint() string {
-	env, _ := r.Env()
+// an owned secret included. A bound secret counts by name and revision, and
+// a Trebi-store secret by value. It makes no provider call.
+func (s *Service) fingerprint(r Resolved) string {
+	env, _ := s.peekEnv(r)
 	b, _ := json.Marshal(struct {
 		M    manifest.Manifest
 		Env  map[string]string
@@ -499,3 +632,14 @@ func (s *Service) loadOverrides(ctx context.Context) map[string]map[string]works
 	}
 	return ov
 }
+
+// secretSource expands the secret references of an env. The secrets service
+// satisfies it.
+type secretSource interface {
+	Expand(ctx context.Context, env map[string]string, u secrets.Use) (secrets.Expanded, error)
+	Peek(ctx context.Context, names []string) map[string]string
+	Bindings(ctx context.Context, names []string) map[string]secrets.Binding
+}
+
+// SetSecrets sets the secret lookup. Call it before the first start.
+func (s *Service) SetSecrets(x secretSource) { s.secretSrc = x }

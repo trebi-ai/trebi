@@ -30,6 +30,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/schedule"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/uploads"
@@ -1422,7 +1423,11 @@ func (s *Server) handleRunReplay(w http.ResponseWriter, r *http.Request) {
 
 // writeLaunchErr maps a CreateAndLaunch error to its status and code.
 func writeLaunchErr(w http.ResponseWriter, err error) {
+	var locked *secrets.LockedError
 	switch {
+	case errors.As(err, &locked):
+		writeErrDetails(w, http.StatusConflict, "source_locked", err.Error(),
+			map[string]any{"sources": locked.Sources, "names": locked.Names})
 	case errors.Is(err, runs.ErrRunActive):
 		writeErr(w, http.StatusConflict, "conflict", "a run of this job is still active; wait for it to finish")
 	case errors.Is(err, runs.ErrPaused):
@@ -1513,8 +1518,8 @@ func (s *Server) handleRunRetry(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"action": "resume", "run": run})
 		return
-	case runs.EndSessionGone, runs.EndLaunch, runs.EndSkip, runs.EndConnectorLogin:
-		// Fresh rerun. Skip and a missing login never launched, so resume has no session.
+	case runs.EndSessionGone, runs.EndLaunch, runs.EndSkip, runs.EndConnectorLogin, runs.EndSecretsLocked:
+		// Fresh rerun. Skip, a missing login, and a locked secret source never launched, so resume has no session.
 		// Kill is a deliberate user act — it takes the default
 		// resume-with-note path (backend-0808 §D7).
 		s.handleRunReplay(w, r)

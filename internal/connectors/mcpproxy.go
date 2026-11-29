@@ -159,7 +159,7 @@ func (p *MCPProxy) target(ctx context.Context, call MCPCall, endpoint string) (*
 	if err != nil {
 		return nil, err
 	}
-	srv, _, err := r.MCPServer()
+	srv, _, err := svc.MCPServer(ctx, r)
 	if err != nil {
 		return nil, err
 	}

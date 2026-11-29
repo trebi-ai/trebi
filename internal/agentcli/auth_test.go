@@ -12,6 +12,7 @@ import (
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/secrets"
 )
 
 func isolateHome(t *testing.T) {
@@ -367,5 +368,36 @@ func TestFakeProbeAuthEnv(t *testing.T) { //nolint:paralleltest // sets env
 	t.Setenv("TREBI_FAKE_HARNESS", "1")
 	if st := (fakeTool{}).ProbeAuth(context.Background()); !st.OK() {
 		t.Fatalf("fake not ok with env: %+v", st)
+	}
+}
+
+type fakeSecretStatus struct {
+	missing []string
+}
+
+func (f fakeSecretStatus) Status(_ context.Context, names []string) (map[string]secrets.SourceState, []string, error) {
+	return map[string]secrets.SourceState{}, f.missing, nil
+}
+
+func TestHarnessEnvKeepsRefWithValueOrLocked(t *testing.T) {
+	isolateHome(t)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Tools.SetPin(Claude, &config.ToolPin{Auth: harness.AuthModeSeparate, Env: map[string]string{
+		"HAS": "secret:HAS_KEY", "GONE": "secret:GONE_KEY", "PLAIN": "x",
+	}})
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { secretStatus.Store(nil) })
+	SetSecretStatus(fakeSecretStatus{missing: []string{"GONE_KEY"}})
+	env := harnessEnv(Claude)
+	if env["HAS"] == "" || env["PLAIN"] != "x" {
+		t.Fatalf("%v", env)
+	}
+	if _, ok := env["GONE"]; ok {
+		t.Fatalf("a missing secret stays: %v", env)
 	}
 }

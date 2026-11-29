@@ -50,6 +50,8 @@ import (
 	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/schedule"
+	"github.com/trebi-ai/trebi/internal/secrets"
+	"github.com/trebi-ai/trebi/internal/secretsvc"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -107,13 +109,15 @@ type Options struct {
 
 // ControlPlane wires workers to services.
 type ControlPlane struct {
-	Store         *store.Store
-	Runs          *runs.Service
-	Workspaces    *workspaces.Service
-	Files         *files.Service
-	Skills        *skills.Service
-	Schedule      *schedule.Service
-	Connectors    *connectors.Service
+	Store      *store.Store
+	Runs       *runs.Service
+	Workspaces *workspaces.Service
+	Files      *files.Service
+	Skills     *skills.Service
+	Schedule   *schedule.Service
+	Connectors *connectors.Service
+	// Secrets binds secret names to sources and resolves them at run start.
+	Secrets       *secretsvc.Service
 	Catalog       *registry.Live
 	Policy        *dispatch.Policy
 	Reaper        *runs.Reaper
@@ -237,6 +241,10 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	}
 	fs := files.New(maxBytes)
 	r := runs.New(st, ws, fs)
+	sec := secretsvc.New(st, secrets.HomeDir(), nil, nil)
+	sec.SetHarnessLabel(harness.Label)
+	r.WithSecrets(sec)
+	agentcli.SetSecretStatus(sec)
 	r.SetMemoryResolver(ws)
 	r.SetBudgetGate(ws)
 	r.SetKitSource(ws)
@@ -262,12 +270,15 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		WithQueue(q).WithBatchClock(dispatch.NewBatchClock(opts.Now())).
 		WithInstall(connectors.InstallConfig{Catalog: catalog, GitHubAPI: os.Getenv(connectors.EnvGitHubAPI), GitHubLogin: connectors.NewGHLogin()})
 	r.WithActions(connector).WithSkills(sk)
+	connector.SetSecrets(sec)
+	sec.SetProvider(connector.SecretProvider())
 	ob := outbox.New(st)
 	em := email.New(st).WithConversations(conv).WithOutbox(ob)
 	r.WithEmail(em)
 	ch := channels.New(st, ob, connector, conv)
 	connector.OnStatus(func(ctx context.Context, instance, state string) {
 		if state != protocol.StateConnected {
+			sec.Forget(instance)
 			return
 		}
 		if _, err := ob.Release(ctx, instance); err != nil {
@@ -318,6 +329,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		Skills:        sk,
 		Schedule:      sched,
 		Connectors:    connector,
+		Secrets:       sec,
 		Catalog:       catalog,
 		Policy:        pol,
 		Reaper:        runs.NewReaper(r).WithInterval(opts.ReaperInterval),
@@ -346,7 +358,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	conv.BindChatHandlers(c)
 	chainSvc.WithTranscripts(c)
 	c.Links = machines.NewLinks(st, cl, opts.Version)
-	c.Machines = machines.New(st, c.Harness, agentcli.HarnessLocator{}, connector, cl).WithVersion(opts.Version).WithTimeZone(userTimeZone).WithCloud(cl, ws).WithLinks(c.Links)
+	c.Machines = machines.New(st, c.Harness, agentcli.HarnessLocator{}, connector, cl).WithVersion(opts.Version).WithTimeZone(userTimeZone).WithCloud(cl, ws).WithLinks(c.Links).WithSecrets(sec)
+	sec.SetJobs(secretJobs{c: c})
 	cl.WithCapabilities(c.Machines)
 	cl.WithOnChange(c.reselectEmail)
 	cl.WithOnChange(c.syncMachine)
@@ -365,7 +378,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	em.WithStyles(c.Workspaces)
 	c.Router = notify.NewResolver(c.notify, connectorChannels{conn: connector}, em.Configured)
 	c.Alerts = newAlerts(st, opts, cfg, alerts.Options{Email: em, Push: cl, Router: c.Router, Outbox: ob, Actions: r, Skills: sk, ApprovalQuestion: approvalQuestion, Request: reqSvc.Get, HarnessVersion: c.Harness.Version,
-		ConnectionTitle: connector.Title, SetupDone: func() bool {
+		ConnectionTitle: connector.Title, SecretSource: c.secretSource, SetupDone: func() bool {
 			st, err := onb.Get(context.Background())
 			return err == nil && st.CompletedAt != nil
 		}})
@@ -384,6 +397,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	connector.OnFlood(c.raiseFlood)
 	ws.SetBudgetAlerter(c)
 	c.buildAssistant(cfg, ws, conv, maxBytes)
+	c.asst.SetSecrets(sec)
 	c.buildDecisions(artBlobs)
 	c.configureCloud(cfg)
 	c.configureEmail(cfg)

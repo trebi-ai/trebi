@@ -295,7 +295,11 @@ func (s *Service) checkKey(ctx context.Context, id string, d manifest.LoginMetho
 		return err
 	}
 	if d.Test != "" {
-		out, err := procgroup.Command{Script: d.Test, Dir: r.WorkDir(), Env: s.processEnv(r)}.Run(ctx, keyTestOutput)
+		env, err := s.processEnv(ctx, r)
+		if err != nil {
+			return err
+		}
+		out, err := procgroup.Command{Script: d.Test, Dir: r.WorkDir(), Env: env}.Run(ctx, keyTestOutput)
 		if err != nil {
 			if tail := lastLines(out, 3); tail != "" {
 				return loginError(fmt.Sprintf("%s did not accept the key: %s", r.Title, tail))

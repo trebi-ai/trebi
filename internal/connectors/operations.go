@@ -270,7 +270,10 @@ func (o *Operations) gate(ctx context.Context, c CallOpts, r Resolved, st manife
 }
 
 func (o *Operations) run(ctx context.Context, r Resolved, op manifest.Operation, argv []string, stdin []byte) (CallResult, error) {
-	env, missing := r.Env()
+	env, missing, err := o.svc.Env(ctx, r)
+	if err != nil {
+		return CallResult{}, err
+	}
 	o.svc.logMissingSecrets(r.Slug, missing)
 	env["TREBI_STATE_DIR"] = r.StateDir()
 	env["TREBI_CACHE_DIR"] = r.CacheDir()
@@ -303,7 +306,7 @@ func (o *Operations) run(ctx context.Context, r Resolved, op manifest.Operation,
 		return CallResult{}, err
 	}
 	start := time.Now()
-	err := cmd.Run()
+	err = cmd.Run()
 	took := time.Since(start).Milliseconds()
 	if stdout.over {
 		return CallResult{}, fmt.Errorf("%w: more than %d bytes", ErrOperationTooLong, maxOpOutput)

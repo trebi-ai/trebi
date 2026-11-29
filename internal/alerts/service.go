@@ -26,6 +26,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/requests"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
 )
@@ -53,6 +54,8 @@ const (
 	KindActionsInvalid     Kind = "actions_invalid"
 	// KindConnectorAuthRequired is a channel that needs a login.
 	KindConnectorAuthRequired Kind = "connector_auth_required"
+	// KindSecretSourceLocked is a secret source that cannot give values until the user unlocks it.
+	KindSecretSourceLocked Kind = "secret_source_locked"
 	// KindConnectorUpdate is a catalog version that waits for the user.
 	KindConnectorUpdate Kind = "connector_update_available"
 	// KindConnectorSubscriptionFailed is a watch that the connector cannot keep.
@@ -292,6 +295,9 @@ type Options struct {
 	// ConnectionTitle gives the display title of a connection ID or slug,
 	// or "". Nil shows the slug.
 	ConnectionTitle func(ref string) string
+	// SecretSource tells whether a connection is a secret source, and which
+	// jobs read secrets from it. Nil means that no connection is one.
+	SecretSource func(ctx context.Context, ref string) (bool, []secrets.JobUse)
 }
 
 // Pusher writes one alert frame to the cloud. cloudlink.Service implements it.
@@ -737,6 +743,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindConnectorAuthRequired: {
 			Kind: KindConnectorAuthRequired, Severity: SeverityBlocker, InboxKind: InboxHealth,
 		},
+		KindSecretSourceLocked: {
+			Kind: KindSecretSourceLocked, Severity: SeverityBlocker, InboxKind: InboxHealth,
+		},
 		KindTriggerFlood: {
 			Kind: KindTriggerFlood, Severity: SeverityAttention, InboxKind: InboxHealth,
 			Cooldown: time.Hour,
@@ -865,6 +874,8 @@ func (o RaiseOpts) defaultSubject() string {
 		return "harness-update/" + o.Harness
 	case KindLimitExceeded, KindUsageWarning:
 		return "harness/" + firstNonEmpty(o.Harness, o.Connector)
+	case KindSecretSourceLocked:
+		return "secret_source/" + o.Connector
 	case KindConnectorUnhealthy, KindConnectorAuthRequired, KindConnectorUpdate,
 		KindConnectorSubscriptionFailed, KindConnectorSubscriptionAction:
 		return "connector/" + o.Connector
@@ -941,6 +952,8 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return who + " did not start: a connection is not ready"
 	case KindConnectorAuthRequired:
 		return conn + " needs you to log in again"
+	case KindSecretSourceLocked:
+		return conn + " is locked"
 	case KindConnectorUpdate:
 		return "Update available for " + conn
 	case KindConnectorSubscriptionFailed:
@@ -1038,6 +1051,9 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 	case KindConnectorAuthRequired:
 		route := "/connectors/" + url.PathEscape(o.Connector) + "?tab=login"
 		return []InboxAction{{Kind: ActionLogIn, Route: route, Label: "Log in"}}
+	case KindSecretSourceLocked:
+		route := "/connectors/" + url.PathEscape(o.Connector) + "?tab=login"
+		return []InboxAction{{Kind: ActionLogIn, Route: route, Label: "Unlock"}}
 	case KindConnectorSubscriptionFailed, KindConnectorSubscriptionAction:
 		route := "/connectors/" + url.PathEscape(o.Connector) + "?tab=events"
 		return []InboxAction{{Kind: ActionReview, Route: route, Label: "Open"}}

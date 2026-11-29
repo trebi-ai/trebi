@@ -56,7 +56,7 @@ func (s *Service) ResolveActions(ctx context.Context, workspaceID string, names 
 		if err := s.mcpAction(ctx, name, r, &act); err != nil {
 			return nil, err
 		}
-		if err := s.cliAction(name, r, &act, cliTypes); err != nil {
+		if err := s.cliAction(ctx, name, r, &act, cliTypes); err != nil {
 			return nil, err
 		}
 		out = append(out, act)
@@ -66,7 +66,7 @@ func (s *Service) ResolveActions(ctx context.Context, workspaceID string, names 
 
 // cliAction sets the env, the commands, and the skill of a CLI action.
 // cliTypes maps a connector type to the slug that already uses it.
-func (s *Service) cliAction(name string, r Resolved, act *runs.ConnectorAction, cliTypes map[string]string) error {
+func (s *Service) cliAction(ctx context.Context, name string, r Resolved, act *runs.ConnectorAction, cliTypes map[string]string) error {
 	if r.Manifest.Actions.CLI == nil {
 		return nil
 	}
@@ -74,7 +74,10 @@ func (s *Service) cliAction(name string, r Resolved, act *runs.ConnectorAction, 
 		return fmt.Errorf("connectors %q and %q are both %s connections; a run can use the CLI actions of one %s connection only", other, r.Slug, r.Type, r.Type)
 	}
 	cliTypes[r.Type] = r.Slug
-	env, missing := r.Env()
+	env, missing, err := s.Env(ctx, r)
+	if err != nil {
+		return err
+	}
 	s.logMissingSecrets(name, missing)
 	env["TREBI_STATE_DIR"] = r.StateDir()
 	env["TREBI_CACHE_DIR"] = r.CacheDir()
@@ -92,7 +95,7 @@ func (s *Service) mcpAction(ctx context.Context, name string, r Resolved, act *r
 	if r.Manifest.Actions.MCP == nil {
 		return nil
 	}
-	srv, missing, err := r.MCPServer()
+	srv, missing, err := s.MCPServer(ctx, r)
 	if err != nil {
 		return err
 	}

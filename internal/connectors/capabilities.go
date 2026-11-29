@@ -141,7 +141,7 @@ func readSkillInfo(dir string) *SkillInfo {
 // inspectMCP starts the MCP server with the resolved env, reads its lists,
 // and closes it. The result is kept for inspectTTL per fingerprint.
 func (s *Service) inspectMCP(ctx context.Context, r Resolved) *MCPInspection {
-	key := r.fingerprint()
+	key := s.fingerprint(r)
 	s.mu.Lock()
 	c, ok := s.inspected[key]
 	s.mu.Unlock()
@@ -162,7 +162,7 @@ func (s *Service) inspectMCP(ctx context.Context, r Resolved) *MCPInspection {
 
 func (s *Service) runInspect(ctx context.Context, r Resolved) *MCPInspection {
 	out := &MCPInspection{Tools: []*mcp.Tool{}, Prompts: []*mcp.Prompt{}, Resources: []*mcp.Resource{}, InspectedAt: s.now().UTC().Format(time.RFC3339)}
-	srv, missing, err := r.MCPServer()
+	srv, missing, err := s.MCPServer(ctx, r)
 	switch {
 	case err != nil:
 		out.Error = err.Error()
@@ -258,9 +258,10 @@ func (s *Service) inspectedTools(r Resolved) []*mcp.Tool {
 	if r.Manifest.Actions == nil || r.Manifest.Actions.MCP == nil {
 		return nil
 	}
+	fp := s.fingerprint(r)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if c, ok := s.inspected[r.fingerprint()]; ok && c.res != nil {
+	if c, ok := s.inspected[fp]; ok && c.res != nil {
 		return c.res.Tools
 	}
 	return nil

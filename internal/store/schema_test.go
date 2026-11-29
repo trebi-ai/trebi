@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const goldenPath = "testdata/schema-v80.sql"
+const goldenPath = "testdata/schema-v81.sql"
 
 func TestBaseSchemaMatchesGolden(t *testing.T) {
 	t.Parallel()
@@ -85,4 +85,43 @@ func schemaDump(t *testing.T, db *sql.DB) string {
 		t.Fatal(err)
 	}
 	return b.String()
+}
+
+func TestMigration81(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if v, err := s.SchemaVersion(); err != nil || v != 81 {
+		t.Fatalf("version: got %d (err %v) want 81", v, err)
+	}
+	if _, err := s.DB().Exec(`INSERT INTO secret_bindings (name, source, ref, created_at, updated_at) VALUES ('A', 'bitwarden', 'x#password', 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	var rev int
+	if err := s.DB().QueryRow(`SELECT revision FROM secret_bindings WHERE name = 'A'`).Scan(&rev); err != nil || rev != 1 {
+		t.Fatalf("revision: got %d (err %v) want 1", rev, err)
+	}
+	if _, err := s.DB().Exec(`INSERT INTO secret_activity (id, name, source, kind, at) VALUES ('1', 'A', 'trebi', 'read', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if baks, _ := filepath.Glob(path + ".v80.bak"); len(baks) != 1 {
+		t.Fatalf("backup files: %v", baks)
+	}
 }

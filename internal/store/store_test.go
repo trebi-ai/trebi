@@ -329,8 +329,8 @@ func TestMigrateAtBaseIsNoop(t *testing.T) {
 			t.Fatal(err)
 		}
 		var n int
-		if err := s.DB().QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != 1 {
-			t.Fatalf("schema_migrations rows: got %d (err %v) want 1", n, err)
+		if err := s.DB().QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil || n != store.SchemaVersion-79 {
+			t.Fatalf("schema_migrations rows: got %d (err %v) want %d", n, err, store.SchemaVersion-79)
 		}
 		if err := s.Close(); err != nil {
 			t.Fatal(err)

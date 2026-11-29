@@ -27,6 +27,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/requests"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -1825,5 +1826,94 @@ func TestDoctorWalkDoesNotWakeItself(t *testing.T) {
 	}
 	if got := walks.Load(); got != 1 {
 		t.Fatalf("walks = %d, want 1", got)
+	}
+}
+
+func secretSourceHandler(t *testing.T, svc *alerts.Service, st *store.Store) func(store.BusEvent) {
+	t.Helper()
+	return func(ev store.BusEvent) {
+		t.Helper()
+		ctx := context.Background()
+		if _, err := st.Append(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+		frames, err := st.ListBusWith(ctx, store.ListBusOpts{Topics: []string{ev.Topic}, Limit: 100})
+		if err != nil || len(frames) == 0 {
+			t.Fatalf("frames %v %v", frames, err)
+		}
+		svc.HandleEvent(ctx, frames[len(frames)-1])
+	}
+}
+
+// TestRaiseSecretSourceLocked proves a locked secret source raises one item
+// that names the jobs and the time, in place of the login item.
+func TestRaiseSecretSourceLocked(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 11, 30, 6, 0, 0, 0, time.Local)
+	svc, st := testSvc(t, alerts.Options{
+		ConnectionTitle: func(string) string { return "Bitwarden" },
+		SecretSource: func(context.Context, string) (bool, []secrets.JobUse) {
+			return true, []secrets.JobUse{{Name: "Paying health daily", NextFire: at.Add(time.Hour)}, {Name: "Fly current", NextFire: at}}
+		},
+	})
+	ctx := context.Background()
+	const id = "con_01k6a0000000000000000000ab"
+	handle := secretSourceHandler(t, svc, st)
+	handle(store.BusEvent{Topic: "connector.auth.required", Entity: "connector", EntityID: id, Action: "updated",
+		Attrs: map[string]string{"instance": id, "reason": "locked"}})
+	items, _ := listAll(ctx, svc, alerts.ListOpts{})
+	if len(items) != 1 || items[0].AlertKind != string(alerts.KindSecretSourceLocked) || items[0].Subject != "secret_source/"+id {
+		t.Fatalf("items %+v", items)
+	}
+	it, err := svc.Get(ctx, items[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it.Title != "Bitwarden is locked" || it.Hint != "Unlock Bitwarden" {
+		t.Fatalf("title %q hint %q", it.Title, it.Hint)
+	}
+	const body = "2 jobs that run at 06:00 need secrets from it: Fly current, and Paying health daily."
+	if it.Body != body {
+		t.Fatalf("body %q", it.Body)
+	}
+	if len(it.Actions) != 1 || it.Actions[0].Label != "Unlock" {
+		t.Fatalf("actions %+v", it.Actions)
+	}
+}
+
+// TestSecretSourceLockedNeedsSource proves that a connector with no secrets
+// block keeps the login item.
+func TestSecretSourceLockedNeedsSource(t *testing.T) {
+	t.Parallel()
+	svc, st := testSvc(t, alerts.Options{
+		SecretSource: func(context.Context, string) (bool, []secrets.JobUse) { return false, nil },
+	})
+	const id = "con_01k6a0000000000000000000ab"
+	secretSourceHandler(t, svc, st)(store.BusEvent{Topic: "connector.auth.required", Entity: "connector", EntityID: id, Action: "updated",
+		Attrs: map[string]string{"instance": id, "reason": "locked"}})
+	items, _ := listAll(context.Background(), svc, alerts.ListOpts{})
+	if len(items) != 1 || items[0].AlertKind != string(alerts.KindConnectorAuthRequired) {
+		t.Fatalf("items %+v", items)
+	}
+}
+
+// TestResolveOnConnected proves a connected status resolves the item.
+func TestResolveOnConnected(t *testing.T) {
+	t.Parallel()
+	svc, st := testSvc(t, alerts.Options{
+		SecretSource: func(context.Context, string) (bool, []secrets.JobUse) { return true, nil },
+	})
+	ctx := context.Background()
+	const id = "con_01k6a0000000000000000000ab"
+	handle := secretSourceHandler(t, svc, st)
+	handle(store.BusEvent{Topic: "connector.auth.required", Entity: "connector", EntityID: id, Action: "updated",
+		Attrs: map[string]string{"instance": id, "reason": "locked"}})
+	if open, _ := listAll(ctx, svc, alerts.ListOpts{InboxFilter: alerts.InboxFilter{Unread: true}}); len(open) != 1 {
+		t.Fatalf("open %+v", open)
+	}
+	handle(store.BusEvent{Topic: "connector.status", Entity: "connector", EntityID: id, Action: "updated",
+		Attrs: map[string]string{"instance": id, "state": "connected"}})
+	if open, _ := listAll(ctx, svc, alerts.ListOpts{InboxFilter: alerts.InboxFilter{Unread: true}}); len(open) != 0 {
+		t.Fatalf("open after connected %+v", open)
 	}
 }

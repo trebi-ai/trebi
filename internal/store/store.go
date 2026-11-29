@@ -155,7 +155,8 @@ func migrate(d *sql.DB) error {
 	if current > 0 && current < baseVersion {
 		return fmt.Errorf("%w (version %d)", ErrSchemaTooOld, current)
 	}
-	if current == 0 {
+	fresh := current == 0
+	if fresh {
 		if err := applyStep(d, baseVersion, baseSchema()); err != nil {
 			return err
 		}
@@ -165,7 +166,7 @@ func migrate(d *sql.DB) error {
 		current = baseVersion
 	}
 	steps := migrations()
-	if current < baseVersion+len(steps) {
+	if !fresh && current < baseVersion+len(steps) {
 		if err := backup(d, current); err != nil {
 			return err
 		}

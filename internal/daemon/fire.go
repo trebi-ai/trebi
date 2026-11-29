@@ -17,6 +17,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/schedule"
+	"github.com/trebi-ai/trebi/internal/secrets"
 )
 
 // FireDue claims due schedule rows and launches runs (exported for tests).
@@ -125,6 +126,8 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 		_, _, err = c.Runs.CreateAndLaunch(ctx, lopts)
 		if errors.Is(err, runs.ErrRunActive) {
 			c.queueFire(ctx, &lopts)
+		} else if errors.Is(err, secrets.ErrSourceLocked) {
+			c.queueFireBlocked(ctx, &lopts, dispatch.BlockSecretsLocked)
 		} else if errors.Is(err, runs.ErrJobArchived) {
 			c.log.Debug("report fire skipped: archived", "job", r.JobName)
 		} else if err != nil {
@@ -202,6 +205,11 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 		c.markFired(ctx, r)
 		return
 	}
+	if errors.Is(err, secrets.ErrSourceLocked) {
+		c.queueFireBlocked(ctx, &lopts, dispatch.BlockSecretsLocked)
+		c.markFired(ctx, r)
+		return
+	}
 	if errors.Is(err, runs.ErrPaused) {
 		return
 	}
@@ -237,6 +245,23 @@ func (c *ControlPlane) queueFire(ctx context.Context, lopts *runs.LaunchOpts) {
 	}
 	if err != nil {
 		c.log.Warn("schedule queue", "job", lopts.JobName, "error", err)
+	}
+}
+
+// queueFireBlocked queues a schedule fire as a blocked row. The row waits
+// for the reason to clear, and the drain loop then releases it.
+func (c *ControlPlane) queueFireBlocked(ctx context.Context, lopts *runs.LaunchOpts, reason dispatch.BlockReason) {
+	item := lopts.QueueItem(dispatch.ConnectorSchedule)
+	if err := c.queue.Enqueue(ctx, item); err != nil {
+		if errors.Is(err, dispatch.ErrLaneFull) {
+			c.raiseFlood(ctx, lopts.WorkspaceID, lopts.JobName, dispatch.ConnectorSchedule)
+			return
+		}
+		c.log.Warn("schedule queue", "job", lopts.JobName, "error", err)
+		return
+	}
+	if err := c.queue.MarkBlocked(ctx, item.ID, reason); err != nil {
+		c.log.Warn("schedule block", "job", lopts.JobName, "error", err)
 	}
 }
 

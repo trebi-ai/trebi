@@ -46,6 +46,9 @@ const (
 // idPrefix starts every connection id.
 const idPrefix = "con_"
 
+// maxSecretCacheTTL caps secret_cache_ttl, as the manifest caps cache_ttl.
+const maxSecretCacheTTL = 3600
+
 // maxTitle caps the display name of a connection.
 const maxTitle = 60
 
@@ -76,6 +79,9 @@ type Connection struct {
 	OAuth *OAuthSettings `yaml:"oauth,omitempty" json:"oauth,omitempty"`
 	// Receive selects the events that Trebi keeps. Nil keeps all.
 	Receive *EventFilter `yaml:"receive,omitempty" json:"receive,omitempty"`
+	// SecretCacheTTL overrides the manifest cache time of a secret source, in
+	// seconds. 0 means no cache. Nil keeps the manifest value.
+	SecretCacheTTL *int `yaml:"secret_cache_ttl,omitempty" json:"secret_cache_ttl,omitempty"`
 }
 
 // OAuthSettings are the login settings of an online MCP server. Empty
@@ -368,6 +374,9 @@ func (c Connection) Validate() error {
 	}
 	if utf8.RuneCountInString(c.Title) > maxTitle || strings.ContainsFunc(c.Title, unicode.IsControl) {
 		add("title", fmt.Sprintf("must be at most %d characters on one line", maxTitle))
+	}
+	if c.SecretCacheTTL != nil && (*c.SecretCacheTTL < 0 || *c.SecretCacheTTL > maxSecretCacheTTL) {
+		add("secret_cache_ttl", fmt.Sprintf("must be between 0 and %d", maxSecretCacheTTL))
 	}
 	c.validateSubscriptions(add)
 	for _, msg := range c.Scope.check() {

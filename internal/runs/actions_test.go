@@ -346,7 +346,7 @@ func TestPaneCodexSecretsOffCommandLine(t *testing.T) {
 	}
 
 	// A job env value that differs from the MCP env is a conflict.
-	opts.Env = map[string]string{"GH_TOKEN": "other"}
+	opts.SecretEnv = map[string]string{"GH_TOKEN": "other"}
 	plan, err = preparePlan(tool, "codex", &opts)
 	if err != nil {
 		t.Fatal(err)
@@ -362,7 +362,7 @@ func TestPaneCodexSecretsOffCommandLine(t *testing.T) {
 func TestPaneOpenCodeMergesJobConfig(t *testing.T) {
 	paneStack(t)
 	opts := LaunchOpts{
-		Env: map[string]string{"OPENCODE_CONFIG_CONTENT": `{"theme":"dark","mcp":{"mine":{"type":"remote","url":"https://m.test"}}}`},
+		SecretEnv: map[string]string{"OPENCODE_CONFIG_CONTENT": `{"theme":"dark","mcp":{"mine":{"type":"remote","url":"https://m.test"}}}`},
 		Actions: []ConnectorAction{{
 			Slug: "gh", MCP: &agentwire.MCPServer{Name: "gh", Command: "npx"},
 		}},
@@ -386,7 +386,7 @@ func TestPaneOpenCodeMergesJobConfig(t *testing.T) {
 		t.Fatalf("config = %+v", cfg)
 	}
 
-	opts.Env = map[string]string{"OPENCODE_CONFIG_CONTENT": `["not","an","object"]`}
+	opts.SecretEnv = map[string]string{"OPENCODE_CONFIG_CONTENT": `["not","an","object"]`}
 	plan, err = preparePlan(tool, "opencode", &opts)
 	if err != nil {
 		t.Fatal(err)
@@ -457,4 +457,21 @@ func emailEnvOf(t *testing.T, s *Service, kind, name string) (map[string]string,
 	opts.WorkspaceID, opts.JobName, opts.Kind = "ws1", name, kind
 	a, ok := s.emailAction(t.Context(), opts)
 	return a.Env, ok
+}
+
+// TestPaneEnvFileHasResolvedValues proves the env file holds the resolved
+// value of a secret and no reference.
+func TestPaneEnvFileHasResolvedValues(t *testing.T) {
+	t.Parallel()
+	_, path, err := paneEnvFile(t.TempDir(), "01RUN", "tok", "claude", "claude", nil, map[string]string{"TOKEN": "v-resolved"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "v-resolved") || strings.Contains(string(body), "secret:") {
+		t.Fatalf("env file = %s", body)
+	}
 }

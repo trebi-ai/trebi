@@ -65,7 +65,7 @@ func (s *Service) Doctor(ctx context.Context) []Finding {
 			add(id, "error", "connector_manifest_invalid", "connector %q does not resolve: %v", name, err)
 			continue
 		}
-		if _, missing := r.Env(); len(missing) > 0 {
+		if _, missing := s.peekEnv(r); len(missing) > 0 {
 			add(id, "error", "connection_secret_missing", "connector %q: the secrets %s do not exist", name, strings.Join(missing, ", "))
 		}
 		m := r.Manifest
