@@ -76,6 +76,15 @@ const (
 	MethodTyping          = "typing"
 	MethodReactionsAdd    = "reactions/add"
 
+	// An adapter never writes a secret value to stdout, stderr, or its state
+	// folder. A locked vault sends status auth_required with ReasonLocked,
+	// and a method that needs the vault returns CodeAuthRequired.
+	MethodSecretsResolve = "secrets/resolve"
+	MethodSecretsList    = "secrets/list"
+	MethodSecretsSet     = "secrets/set"
+	MethodSecretsUpdate  = "secrets/update"
+	MethodSecretsDelete  = "secrets/delete"
+
 	MethodSubscriptionsOptions = "subscriptions/options"
 	MethodSubscriptionsSync    = "subscriptions/sync"
 	MethodSubscriptionsSubmit  = "subscriptions/submit"
@@ -112,6 +121,8 @@ const (
 	ReasonLoggedOut = "logged_out"
 	// ReasonMissingInput is a required input with no value (D13, D14).
 	ReasonMissingInput = "missing_input"
+	// ReasonLocked is a vault that the user must unlock with an existing login.
+	ReasonLocked = "locked"
 )
 
 // Login step kinds.
@@ -514,6 +525,61 @@ type ReplayResult struct {
 	Complete bool    `json:"complete"`
 }
 
+// SecretsResolveParams asks for the values of adapter-owned refs.
+type SecretsResolveParams struct {
+	Refs []string `json:"refs"`
+}
+
+// SecretsResolveResult maps each found ref to its value.
+type SecretsResolveResult struct {
+	Values  map[string]string `json:"values"`
+	Missing []string          `json:"missing,omitempty"` // refs with no item or field
+}
+
+// SecretsListParams searches items. Limit defaults to 25 and has a maximum
+// of 100. Page is the opaque page token.
+type SecretsListParams struct {
+	Query   string   `json:"query,omitempty"`   // case-insensitive substring of the item name
+	Folder  string   `json:"folder,omitempty"`  // folder or path prefix
+	Folders []string `json:"folders,omitempty"` // folders that Trebi can reach; empty means all
+	Page    string   `json:"cursor,omitempty"`
+	Limit   int      `json:"limit,omitempty"`
+}
+
+// SecretItem names one item. It never holds a value.
+type SecretItem struct {
+	Ref    string   `json:"ref"` // owned by the adapter, with no source prefix
+	Name   string   `json:"name"`
+	Folder string   `json:"folder,omitempty"`
+	Fields []string `json:"fields,omitempty"`
+}
+
+// SecretsPage is a page of items. Total counts all matches.
+type SecretsPage struct {
+	Items []SecretItem `json:"items"`
+	Total int          `json:"total"`
+	Next  string       `json:"next,omitempty"`
+}
+
+// SecretsSetParams makes an item, or one field of it.
+type SecretsSetParams struct {
+	Folder string `json:"folder,omitempty"`
+	Name   string `json:"name"`
+	Field  string `json:"field,omitempty"`
+	Value  string `json:"value"`
+}
+
+// SecretsUpdateParams changes the value of one ref.
+type SecretsUpdateParams struct {
+	Ref   string `json:"ref"`
+	Value string `json:"value"`
+}
+
+// SecretsDeleteParams removes one ref.
+type SecretsDeleteParams struct {
+	Ref string `json:"ref"`
+}
+
 // RoomsListParams searches rooms. Page is the opaque page token.
 type RoomsListParams struct {
 	Query string `json:"query,omitempty"`
@@ -728,6 +794,16 @@ func FeatureOf(method string) string {
 		return "subscriptions"
 	case MethodWebhookReceive:
 		return "webhooks"
+	case MethodSecretsResolve:
+		return "secrets.resolve"
+	case MethodSecretsList:
+		return "secrets.list"
+	case MethodSecretsSet:
+		return "secrets.set"
+	case MethodSecretsUpdate:
+		return "secrets.update"
+	case MethodSecretsDelete:
+		return "secrets.delete"
 	}
 	return ""
 }

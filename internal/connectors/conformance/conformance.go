@@ -343,8 +343,8 @@ type adapter struct {
 }
 
 // start starts the adapter command with the clean env on the folders d.
-// notify and bad get the notifications and the bad stdout lines.
-func (r *run) start(d dirs, inputs map[string]string, notify protocol.NotifyFunc, bad func(error)) (*adapter, error) {
+// chk gets the notifications, the bad stdout lines, and the stderr.
+func (r *run) start(d dirs, inputs map[string]string, chk *protocol.Checker) (*adapter, error) {
 	script := r.command()
 	if script == "" {
 		return nil, errors.New("the manifest has no events.command; give a command")
@@ -364,11 +364,11 @@ func (r *run) start(d dirs, inputs map[string]string, notify protocol.NotifyFunc
 		return nil, err
 	}
 	a := &adapter{cmd: cmd, stdin: pw, cancel: cancel, exited: make(chan struct{}), stderr: &tail{max: stderrKeep}}
-	a.conn = protocol.NewConn(stdout, pw, notify, protocol.WithBadLine(bad))
+	a.conn = protocol.NewConn(stdout, pw, chk.Notify, protocol.WithBadLine(chk.BadLine))
 	errDone := make(chan struct{})
 	go func() { // ends at stderr EOF, when the process group exits
 		defer close(errDone)
-		a.readStderr(stderr)
+		a.readStderr(stderr, chk.Stderr())
 	}()
 	go func() { // ends at stdout EOF
 		_ = a.conn.Run(context.Background()) //nolint:errcheck // Done and the exit report the end
@@ -392,13 +392,14 @@ const stampedMax = 200
 
 // readStderr feeds the tail and checks each line. It reads only a fixed start
 // of a long line, so a program cannot grow the memory with one line.
-func (a *adapter) readStderr(r io.Reader) {
+func (a *adapter) readStderr(r io.Reader, tee io.Writer) {
 	br := bufio.NewReaderSize(r, 4096)
 	first := true
 	for {
 		frag, more, err := br.ReadLine()
 		if len(frag) > 0 || !first {
 			_, _ = a.stderr.Write(frag) //nolint:errcheck // the tail is for messages only
+			_, _ = tee.Write(frag)      //nolint:errcheck // the checker keeps a bounded copy
 		}
 		if first && len(bytes.TrimSpace(frag)) > 0 {
 			a.mu.Lock()
@@ -410,6 +411,7 @@ func (a *adapter) readStderr(r io.Reader) {
 		}
 		if !more {
 			_, _ = a.stderr.Write([]byte("\n")) //nolint:errcheck // the tail is for messages only
+			_, _ = tee.Write([]byte("\n"))      //nolint:errcheck // the checker keeps a bounded copy
 		}
 		first = !more
 		if err != nil {

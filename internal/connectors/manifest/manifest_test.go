@@ -551,3 +551,81 @@ func TestWebhookAnswer(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateSecretsBlock(t *testing.T) {
+	t.Parallel()
+	const ok = "secrets:\n  features: [secrets.resolve, secrets.list]\n"
+	cases := []struct {
+		name   string
+		mutate func(m *manifest.Manifest)
+		block  string
+		fields []string
+	}{
+		{"valid", nil, ok + "  folders: true\n  fields: [password, username]\n  ref: Folder/Item#field\n  cache_ttl: 0\n", nil},
+		{"no events.protocol", func(m *manifest.Manifest) { m.Events.Protocol = "lines" }, ok, []string{"secrets"}},
+		{"missing secrets.list", nil, "secrets:\n  features: [secrets.resolve, secrets.set]\n", []string{"secrets.features"}},
+		{"unknown feature", nil, "secrets:\n  features: [secrets.resolve, secrets.list, secrets.fly]\n", []string{"secrets.features"}},
+		{"ttl too high", nil, ok + "  cache_ttl: 3601\n", []string{"secrets.cache_ttl"}},
+		{"ttl negative", nil, ok + "  cache_ttl: -1\n", []string{"secrets.cache_ttl"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := secretsManifest(t, tc.block)
+			if tc.mutate != nil {
+				tc.mutate(&m)
+			}
+			err := m.Validate()
+			if tc.fields == nil {
+				if err != nil {
+					t.Fatalf("want valid, got %v", err)
+				}
+				return
+			}
+			var ve *manifest.ValidationError
+			if !errors.As(err, &ve) {
+				t.Fatalf("want ValidationError, got %v", err)
+			}
+			got := map[string]bool{}
+			for _, f := range ve.Fields {
+				got[f.Field] = true
+			}
+			for _, want := range tc.fields {
+				if !got[want] {
+					t.Fatalf("missing field %q in %v", want, ve.Fields)
+				}
+			}
+		})
+	}
+}
+
+func TestCapabilitiesSecrets(t *testing.T) {
+	t.Parallel()
+	m := secretsManifest(t, "secrets:\n  features: [secrets.resolve, secrets.list, secrets.set]\n")
+	if got := m.Capabilities(); !slices.Equal(got, []string{"events", "secrets"}) {
+		t.Fatalf("capabilities %v", got)
+	}
+	if got := m.Features(); !slices.Equal(got, []string{manifest.FeatureSecretsResolve, manifest.FeatureSecretsList, manifest.FeatureSecretsSet}) {
+		t.Fatalf("features %v", got)
+	}
+	if got := m.Secrets.CacheSeconds(); got != 60 {
+		t.Fatalf("default ttl %d", got)
+	}
+	zero := 0
+	m.Secrets.CacheTTL = &zero
+	if m.Clone().Secrets.CacheSeconds() != 0 {
+		t.Fatal("ttl 0 lost on clone")
+	}
+	if len(manifest.SecretFeatures()) != 5 {
+		t.Fatalf("secret features %v", manifest.SecretFeatures())
+	}
+}
+
+func secretsManifest(t *testing.T, block string) manifest.Manifest {
+	t.Helper()
+	m, err := manifest.Parse([]byte("schema: trebi-connector/1\nname: vault\ntitle: Vault\ndescription: Keeps secrets.\nversion: 0.1.0\nevents:\n  protocol: trebi-connector/1\n  command: ./vault\n" + block))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}

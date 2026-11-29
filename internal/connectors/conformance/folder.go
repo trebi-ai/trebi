@@ -102,7 +102,7 @@ type visit struct {
 func (r *run) visit(ctx context.Context, d dirs, login bool, key string) visit {
 	var v visit
 	chk := &protocol.Checker{}
-	a, err := r.start(d, r.inputs(), chk.Notify, chk.BadLine)
+	a, err := r.start(d, r.inputs(), chk)
 	if err != nil {
 		v.start = err
 		return v

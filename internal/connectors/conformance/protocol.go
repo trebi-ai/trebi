@@ -57,7 +57,7 @@ func (protocolSuite) run(ctx context.Context, r *run) []Result {
 			defer sink.close()
 			chk.Hooks = sink
 		}
-		a, err := r.start(d, r.inputs(), chk.Notify, chk.BadLine)
+		a, err := r.start(d, r.inputs(), chk)
 		if err != nil {
 			return []Result{row(SuiteProtocol, "start", err)}
 		}

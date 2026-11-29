@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 )
 
 // TestContractFixtures decodes each fixture strictly into its Go type and
@@ -31,6 +33,7 @@ func TestContractFixtures(t *testing.T) {
 				t.Fatalf("envelope: %v", err)
 			}
 			if code, ok := strings.CutPrefix(name, "error."); ok {
+				code, _, _ = strings.Cut(code, ".") // error.<code>.<variant>
 				checkErrorFixture(t, m, code)
 				return
 			}
@@ -56,6 +59,25 @@ func TestContractFixtures(t *testing.T) {
 				t.Fatalf("round trip\n got %s\nwant %s", back, body)
 			}
 		})
+	}
+}
+
+func TestFeatureOfSecrets(t *testing.T) {
+	t.Parallel()
+	want := map[string]string{
+		MethodSecretsResolve: manifest.FeatureSecretsResolve,
+		MethodSecretsList:    manifest.FeatureSecretsList,
+		MethodSecretsSet:     manifest.FeatureSecretsSet,
+		MethodSecretsUpdate:  manifest.FeatureSecretsUpdate,
+		MethodSecretsDelete:  manifest.FeatureSecretsDelete,
+	}
+	for method, feature := range want {
+		if got := FeatureOf(method); got != feature {
+			t.Errorf("FeatureOf(%s) = %q, want %q", method, got, feature)
+		}
+	}
+	if len(manifest.SecretFeatures()) != len(want) {
+		t.Fatalf("SecretFeatures %v does not match the methods", manifest.SecretFeatures())
 	}
 }
 
@@ -143,6 +165,18 @@ func fixtureTypes() map[string]func() any {
 		"auth.submit.request.multiple": func() any { return &AuthSubmitParams{} },
 		"auth.status.result.accounts":  func() any { return &AuthStatusResult{} },
 		"status.auth_required.account": func() any { return &Status{} },
+
+		"secrets.resolve.request":     func() any { return &SecretsResolveParams{} },
+		"secrets.resolve.result":      func() any { return &SecretsResolveResult{} },
+		"secrets.list.request":        func() any { return &SecretsListParams{} },
+		"secrets.list.result":         func() any { return &SecretsPage{} },
+		"secrets.set.request":         func() any { return &SecretsSetParams{} },
+		"secrets.set.result":          func() any { return &SecretItem{} },
+		"secrets.update.request":      func() any { return &SecretsUpdateParams{} },
+		"secrets.update.result":       func() any { return &SecretItem{} },
+		"secrets.delete.request":      func() any { return &SecretsDeleteParams{} },
+		"secrets.delete.result":       func() any { return &Empty{} },
+		"status.auth_required.locked": func() any { return &Status{} },
 	}
 }
 

@@ -61,7 +61,7 @@ func (r *run) missingInput(ctx context.Context) error {
 		return err
 	}
 	chk := &protocol.Checker{}
-	a, err := r.start(d, nil, chk.Notify, chk.BadLine)
+	a, err := r.start(d, nil, chk)
 	if err != nil {
 		return err
 	}
