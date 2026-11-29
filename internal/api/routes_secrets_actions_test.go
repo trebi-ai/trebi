@@ -9,12 +9,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 )
 
-func errMessage(body map[string]any) string {
-	e, _ := body["error"].(map[string]any)
-	m, _ := e["message"].(string)
-	return m
-}
-
 func TestSecretPutOff403(t *testing.T) {
 	s := newRequestStack(t)
 	_, token := s.launch(t)
@@ -132,26 +126,6 @@ func TestSecretActionStateUserOnly(t *testing.T) {
 	}
 }
 
-func assistantToken(t *testing.T, s *requestStack) string {
-	t.Helper()
-	code, conv, _ := doJSON(t, "POST", s.base+"/v1/conversations", map[string]any{"workspace": s.wsID, "origin_channel": "cli", "harness": "fake"})
-	if code != 201 {
-		t.Fatalf("conversation %d %v", code, conv)
-	}
-	convID, _ := conv["id"].(string)
-	tok, hash, err := assistant.MintSessionToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.srv.AssistantStore().Update(t.Context(), convID, func(r *assistant.Record) {
-		r.ActorTokenHash = hash
-		r.Status = assistant.StatusRunning
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return tok
-}
-
 func TestSecretRequestAssistantLink(t *testing.T) {
 	s := newRequestStack(t)
 	tok := assistantToken(t, s)
@@ -177,4 +151,30 @@ func TestSecretRequestFree402(t *testing.T) {
 	if code != 402 || errCode(body) != "plan_required" {
 		t.Fatalf("ask put: %d %v", code, body)
 	}
+}
+
+func assistantToken(t *testing.T, s *requestStack) string {
+	t.Helper()
+	code, conv, _ := doJSON(t, "POST", s.base+"/v1/conversations", map[string]any{"workspace": s.wsID, "origin_channel": "cli", "harness": "fake"})
+	if code != 201 {
+		t.Fatalf("conversation %d %v", code, conv)
+	}
+	convID, _ := conv["id"].(string)
+	tok, hash, err := assistant.MintSessionToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.srv.AssistantStore().Update(t.Context(), convID, func(r *assistant.Record) {
+		r.ActorTokenHash = hash
+		r.Status = assistant.StatusRunning
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+func errMessage(body map[string]any) string {
+	e, _ := body["error"].(map[string]any)
+	m, _ := e["message"].(string)
+	return m
 }

@@ -1829,22 +1829,6 @@ func TestDoctorWalkDoesNotWakeItself(t *testing.T) {
 	}
 }
 
-func secretSourceHandler(t *testing.T, svc *alerts.Service, st *store.Store) func(store.BusEvent) {
-	t.Helper()
-	return func(ev store.BusEvent) {
-		t.Helper()
-		ctx := context.Background()
-		if _, err := st.Append(ctx, ev); err != nil {
-			t.Fatal(err)
-		}
-		frames, err := st.ListBusWith(ctx, store.ListBusOpts{Topics: []string{ev.Topic}, Limit: 100})
-		if err != nil || len(frames) == 0 {
-			t.Fatalf("frames %v %v", frames, err)
-		}
-		svc.HandleEvent(ctx, frames[len(frames)-1])
-	}
-}
-
 // TestRaiseSecretSourceLocked proves a locked secret source raises one item
 // that names the jobs and the time, in place of the login item.
 func TestRaiseSecretSourceLocked(t *testing.T) {
@@ -1915,5 +1899,21 @@ func TestResolveOnConnected(t *testing.T) {
 		Attrs: map[string]string{"instance": id, "state": "connected"}})
 	if open, _ := listAll(ctx, svc, alerts.ListOpts{InboxFilter: alerts.InboxFilter{Unread: true}}); len(open) != 0 {
 		t.Fatalf("open after connected %+v", open)
+	}
+}
+
+func secretSourceHandler(t *testing.T, svc *alerts.Service, st *store.Store) func(store.BusEvent) {
+	t.Helper()
+	return func(ev store.BusEvent) {
+		t.Helper()
+		ctx := context.Background()
+		if _, err := st.Append(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+		frames, err := st.ListBusWith(ctx, store.ListBusOpts{Topics: []string{ev.Topic}, Limit: 100})
+		if err != nil || len(frames) == 0 {
+			t.Fatalf("frames %v %v", frames, err)
+		}
+		svc.HandleEvent(ctx, frames[len(frames)-1])
 	}
 }

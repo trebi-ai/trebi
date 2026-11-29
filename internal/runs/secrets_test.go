@@ -47,27 +47,6 @@ func (f *fakeExpander) Expand(_ context.Context, env map[string]string, u secret
 	return out, nil
 }
 
-func secretStack(t *testing.T) *runs.Service {
-	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	return runs.New(st, nil, nil)
-}
-
-func secretLaunch(dir, cmd string) runs.LaunchOpts {
-	return runs.LaunchOpts{
-		CreateOpts: runs.CreateOpts{
-			WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake", Reason: runs.ReasonManual, WorkingDir: dir,
-		},
-		Prompt:      "go",
-		Env:         map[string]string{"TOKEN": "secret:tok", "PLAIN": "x", "GONE": "secret:gone"},
-		FakeCommand: []string{"sh", "-c", cmd},
-	}
-}
-
 func TestCreateAndLaunchResolvesSecrets(t *testing.T) {
 	t.Parallel()
 	svc := secretStack(t)
@@ -127,4 +106,25 @@ func TestResumeResolvesAgain(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(dir, "token.txt")); !strings.HasSuffix(string(got), "v-2") {
 		t.Fatalf("token %q", got)
 	}
+}
+
+func secretLaunch(dir, cmd string) runs.LaunchOpts {
+	return runs.LaunchOpts{
+		CreateOpts: runs.CreateOpts{
+			WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake", Reason: runs.ReasonManual, WorkingDir: dir,
+		},
+		Prompt:      "go",
+		Env:         map[string]string{"TOKEN": "secret:tok", "PLAIN": "x", "GONE": "secret:gone"},
+		FakeCommand: []string{"sh", "-c", cmd},
+	}
+}
+
+func secretStack(t *testing.T) *runs.Service {
+	t.Helper()
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return runs.New(st, nil, nil)
 }

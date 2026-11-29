@@ -30,17 +30,6 @@ type fakeSource struct {
 	auth  bool              // Resolve answers auth_required
 }
 
-func newFake(ids ...string) *fakeProvider {
-	f := &fakeProvider{sources: map[string]*fakeSource{}, resolves: map[string]int{}}
-	for _, id := range ids {
-		f.sources[id] = &fakeSource{
-			src:   secrets.Source{ID: id, Title: strings.ToUpper(id), Kind: secrets.KindConnector, State: secrets.StateReady, CacheSeconds: 60},
-			items: map[string]string{},
-		}
-	}
-	return f
-}
-
 func (f *fakeProvider) Sources(context.Context) ([]secrets.Source, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -160,33 +149,6 @@ func (c *clock) add(d time.Duration) {
 	c.mu.Unlock()
 }
 
-func newService(t *testing.T, p Provider) (*Service, *clock) {
-	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	s := New(st, secrets.Dir(t.TempDir()), p, nil)
-	clk := &clock{t: time.Date(2026, 11, 29, 6, 0, 0, 0, time.UTC)}
-	s.now = clk.now
-	return s, clk
-}
-
-// saveB saves as the user and returns the binding.
-func saveB(s *Service, ctx context.Context, name string, in SaveIn) (secrets.Binding, error) {
-	o, err := s.Save(ctx, name, in, Actor{})
-	return o.Binding, err
-}
-
-func env(kv ...string) map[string]string {
-	m := map[string]string{}
-	for i := 0; i < len(kv); i += 2 {
-		m[kv[i]] = kv[i+1]
-	}
-	return m
-}
-
 func TestExpandTrebiStore(t *testing.T) {
 	s, _ := newService(t, nil)
 	if err := s.dir.Set("API_KEY", "sk-1"); err != nil {
@@ -286,7 +248,7 @@ func TestSaveTrebiDropsBinding(t *testing.T) {
 	if err := s.Bind(ctx, "A", "bitwarden", "Dev/A", secrets.Use{}); err != nil {
 		t.Fatal(err)
 	}
-	b, err := saveB(s, ctx, "A", SaveIn{Value: "local"})
+	b, err := saveB(ctx, s, "A", SaveIn{Value: "local"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +267,7 @@ func TestSaveProviderSetsAndBinds(t *testing.T) {
 	f := newFake("bitwarden")
 	s, _ := newService(t, f)
 	ctx := context.Background()
-	b, err := saveB(s, ctx, "A", SaveIn{Value: "v1", Source: "bitwarden", Folder: "Dev", Field: "password"})
+	b, err := saveB(ctx, s, "A", SaveIn{Value: "v1", Source: "bitwarden", Folder: "Dev", Field: "password"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +280,7 @@ func TestSaveProviderSetsAndBinds(t *testing.T) {
 	if s.dir.Has("A") {
 		t.Fatal("a file stays")
 	}
-	b, err = saveB(s, ctx, "A", SaveIn{Value: "v2", Source: "bitwarden", Ref: "Dev/A#password"})
+	b, err = saveB(ctx, s, "A", SaveIn{Value: "v2", Source: "bitwarden", Ref: "Dev/A#password"})
 	if err != nil || b.Revision != 2 || f.sources["bitwarden"].items["Dev/A#password"] != "v2" {
 		t.Fatalf("update: %+v %v", b, err)
 	}
@@ -693,4 +655,42 @@ func TestFoldersLimitBindAndResolve(t *testing.T) {
 	if _, err := s.Save(ctx, "D", SaveIn{Value: "v", Source: "bitwarden", Folder: "Private"}, Actor{}); !errors.Is(err, ErrFolderShared) {
 		t.Fatalf("save outside: %v", err)
 	}
+}
+
+// saveB saves as the user and returns the binding.
+func saveB(ctx context.Context, s *Service, name string, in SaveIn) (secrets.Binding, error) {
+	o, err := s.Save(ctx, name, in, Actor{})
+	return o.Binding, err
+}
+
+func env(kv ...string) map[string]string {
+	m := map[string]string{}
+	for i := 0; i < len(kv); i += 2 {
+		m[kv[i]] = kv[i+1]
+	}
+	return m
+}
+
+func newService(t *testing.T, p Provider) (*Service, *clock) {
+	t.Helper()
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	s := New(st, secrets.Dir(t.TempDir()), p, nil)
+	clk := &clock{t: time.Date(2026, 11, 29, 6, 0, 0, 0, time.UTC)}
+	s.now = clk.now
+	return s, clk
+}
+
+func newFake(ids ...string) *fakeProvider {
+	f := &fakeProvider{sources: map[string]*fakeSource{}, resolves: map[string]int{}}
+	for _, id := range ids {
+		f.sources[id] = &fakeSource{
+			src:   secrets.Source{ID: id, Title: strings.ToUpper(id), Kind: secrets.KindConnector, State: secrets.StateReady, CacheSeconds: 60},
+			items: map[string]string{},
+		}
+	}
+	return f
 }

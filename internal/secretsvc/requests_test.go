@@ -18,8 +18,6 @@ type fakeRequests struct {
 	settle []string
 }
 
-func newFakeRequests() *fakeRequests { return &fakeRequests{reqs: map[string]*RequestInfo{}} }
-
 func (f *fakeRequests) CreateSecret(_ context.Context, by Actor, o RequestOpts) (string, error) {
 	if by.RunID == "" {
 		return "", ErrNoRun
@@ -59,15 +57,6 @@ func (f *fakeRequests) OpenSecrets(context.Context) ([]RequestInfo, error) {
 }
 
 var agent = Actor{Kind: "agent", RunID: "run1", Name: "Researcher"}
-
-func newAsk(t *testing.T) (*Service, *fakeProvider, *fakeRequests) {
-	t.Helper()
-	f := newFake("bitwarden")
-	s, _ := newService(t, f)
-	rq := newFakeRequests()
-	s.SetRequests(rq)
-	return s, f, rq
-}
 
 func TestActionDefaults(t *testing.T) {
 	s, _, _ := newAsk(t)
@@ -167,7 +156,8 @@ func TestSaveAskWritesPendingFile0600(t *testing.T) {
 
 type memActions struct{ m map[string]string }
 
-func (a *memActions) Actions() map[string]string           { return a.m }
+func (a *memActions) Actions() map[string]string { return a.m }
+
 func (a *memActions) SetActions(m map[string]string) error { a.m = m; return nil }
 
 func TestDecidedApproveMovesValue(t *testing.T) {
@@ -327,3 +317,14 @@ func TestPruneActivity(t *testing.T) {
 		t.Fatalf("%d %v", n, err)
 	}
 }
+
+func newAsk(t *testing.T) (*Service, *fakeProvider, *fakeRequests) {
+	t.Helper()
+	f := newFake("bitwarden")
+	s, _ := newService(t, f)
+	rq := newFakeRequests()
+	s.SetRequests(rq)
+	return s, f, rq
+}
+
+func newFakeRequests() *fakeRequests { return &fakeRequests{reqs: map[string]*RequestInfo{}} }

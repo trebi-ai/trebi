@@ -93,37 +93,6 @@ func (r Resolved) SkillDir() string {
 	return dir
 }
 
-// baseEnv is the input defaults and values, with "secret:NAME" values as written.
-func (r Resolved) baseEnv() map[string]string {
-	env := map[string]string{}
-	if r.Manifest.Setup != nil {
-		for _, in := range r.Manifest.Setup.Inputs {
-			if in.Default != "" {
-				env[in.Name] = in.Default
-			}
-		}
-	}
-	maps.Copy(env, r.Inputs)
-	return env
-}
-
-// withOwned adds the secrets that the connection folder owns, unless an input sets the name.
-func (r Resolved) withOwned(env map[string]string) map[string]string {
-	if r.ID == "" {
-		return env
-	}
-	f := r.Folder()
-	for _, name := range f.Secrets() {
-		if _, set := r.Inputs[name]; set {
-			continue
-		}
-		if v, err := f.Secret(name); err == nil {
-			env[name] = v
-		}
-	}
-	return env
-}
-
 // ErrSelfSecret is a secret source that reads its own secrets.
 var ErrSelfSecret = protocol.NewError(protocol.CodeInvalid, "a secret source cannot read its own secrets")
 
@@ -281,6 +250,37 @@ func (r Resolved) PathEnv(path string) string {
 		return bin + string(os.PathListSeparator) + path
 	}
 	return path
+}
+
+// withOwned adds the secrets that the connection folder owns, unless an input sets the name.
+func (r Resolved) withOwned(env map[string]string) map[string]string {
+	if r.ID == "" {
+		return env
+	}
+	f := r.Folder()
+	for _, name := range f.Secrets() {
+		if _, set := r.Inputs[name]; set {
+			continue
+		}
+		if v, err := f.Secret(name); err == nil {
+			env[name] = v
+		}
+	}
+	return env
+}
+
+// baseEnv is the input defaults and values, with "secret:NAME" values as written.
+func (r Resolved) baseEnv() map[string]string {
+	env := map[string]string{}
+	if r.Manifest.Setup != nil {
+		for _, in := range r.Manifest.Setup.Inputs {
+			if in.Default != "" {
+				env[in.Name] = in.Default
+			}
+		}
+	}
+	maps.Copy(env, r.Inputs)
+	return env
 }
 
 // placeholderRE is a ${NAME} input reference in an MCP field.

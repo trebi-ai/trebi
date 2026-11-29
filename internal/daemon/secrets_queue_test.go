@@ -23,18 +23,6 @@ type lockableVault struct {
 	locked bool
 }
 
-func (v *lockableVault) setLocked(b bool) {
-	v.mu.Lock()
-	v.locked = b
-	v.mu.Unlock()
-}
-
-func (v *lockableVault) isLocked() bool {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.locked
-}
-
 func (v *lockableVault) Sources(context.Context) ([]secrets.Source, error) {
 	state := secrets.StateReady
 	if v.isLocked() {
@@ -61,48 +49,10 @@ func (*lockableVault) List(context.Context, string, secrets.ItemFilter) (secrets
 func (*lockableVault) Set(context.Context, string, string, string, string, secrets.Secret) (string, error) {
 	return "", nil
 }
+
 func (*lockableVault) Update(context.Context, string, string, secrets.Secret) error { return nil }
-func (*lockableVault) Delete(context.Context, string, string) error                 { return nil }
 
-// secretsStack builds a daemon whose job reads secret:TOK from a locked source.
-func secretsStack(t *testing.T) (*daemon.ControlPlane, *store.Store, *lockableVault, string, string) {
-	t.Helper()
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Setenv("TREBI_FAKE_HARNESS", "1")
-	t.Cleanup(func() { home.SetBase("") })
-
-	wsPath := filepath.Join(dir, "ws")
-	jobDir := opsJobDir(t, wsPath, "vaulted")
-	if err := os.MkdirAll(jobDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	md := "---\nharness: fake\nenv:\n  API_TOKEN: secret:TOK\n---\n\nUse the token.\n"
-	if err := os.WriteFile(filepath.Join(jobDir, "JOB.md"), []byte(md), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-
-	cp := daemon.New(st, daemon.Options{QueueInterval: 50 * time.Millisecond})
-	vault := &lockableVault{}
-	cp.Secrets.SetProvider(vault)
-	ctx := context.Background()
-	if err := cp.Secrets.Bind(ctx, "TOK", "vault", "Folder/Item", secrets.Use{Actor: "test"}); err != nil {
-		t.Fatal(err)
-	}
-	vault.setLocked(true)
-	ws, err := cp.Workspaces.Add(ctx, wsPath, "vault-ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = cp.Workspaces.RebuildIndex(ctx, ws)
-	return cp, st, vault, ws.ID, indexID(t, st, ws.ID, "ops/vaulted")
-}
+func (*lockableVault) Delete(context.Context, string, string) error { return nil }
 
 func TestQueueBlocksOnLockedSource(t *testing.T) {
 	cp, st, _, wsID, jobID := secretsStack(t)
@@ -168,5 +118,58 @@ func TestReleaseOnUnlock(t *testing.T) {
 	}
 }
 
+// secretsStack builds a daemon whose job reads secret:TOK from a locked source.
+func secretsStack(t *testing.T) (*daemon.ControlPlane, *store.Store, *lockableVault, string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("TREBI_FAKE_HARNESS", "1")
+	t.Cleanup(func() { home.SetBase("") })
+
+	wsPath := filepath.Join(dir, "ws")
+	jobDir := opsJobDir(t, wsPath, "vaulted")
+	if err := os.MkdirAll(jobDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	md := "---\nharness: fake\nenv:\n  API_TOKEN: secret:TOK\n---\n\nUse the token.\n"
+	if err := os.WriteFile(filepath.Join(jobDir, "JOB.md"), []byte(md), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	cp := daemon.New(st, daemon.Options{QueueInterval: 50 * time.Millisecond})
+	vault := &lockableVault{}
+	cp.Secrets.SetProvider(vault)
+	ctx := context.Background()
+	if err := cp.Secrets.Bind(ctx, "TOK", "vault", "Folder/Item", secrets.Use{Actor: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	vault.setLocked(true)
+	ws, err := cp.Workspaces.Add(ctx, wsPath, "vault-ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = cp.Workspaces.RebuildIndex(ctx, ws)
+	return cp, st, vault, ws.ID, indexID(t, st, ws.ID, "ops/vaulted")
+}
+
 func (*lockableVault) SetActions(context.Context, string, map[string]string) error { return nil }
-func (*lockableVault) SetFolders(context.Context, string, []string) error          { return nil }
+
+func (*lockableVault) SetFolders(context.Context, string, []string) error { return nil }
+
+func (v *lockableVault) isLocked() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.locked
+}
+
+func (v *lockableVault) setLocked(b bool) {
+	v.mu.Lock()
+	v.locked = b
+	v.mu.Unlock()
+}

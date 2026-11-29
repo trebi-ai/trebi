@@ -844,22 +844,6 @@ func TestWorkspaceFlagResolvesName(t *testing.T) {
 	}
 }
 
-func secretServer(t *testing.T, got *string) *APIClient {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "PUT" || r.URL.Path != "/v1/secrets/eval_api_key" {
-			http.NotFound(w, r)
-			return
-		}
-		b, _ := io.ReadAll(r.Body)
-		*got = string(b)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"name":"eval_api_key","source":"trebi","ref":"eval_api_key"}`))
-	}))
-	t.Cleanup(srv.Close)
-	return &APIClient{base: srv.URL, httpClient: srv.Client()}
-}
-
 func TestSecretSetFromFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "key.txt")
@@ -947,8 +931,8 @@ func TestSecretRequest(t *testing.T) {
 		seen = append(seen, r.Method+" "+r.URL.Path)
 		bodies = append(bodies, string(b))
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/v1/secrets/requests":
+		switch r.URL.Path {
+		case "/v1/secrets/requests":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"name":"API_KEY","request_id":"01R","state":"waiting"}`))
 		default:
@@ -1042,8 +1026,8 @@ func TestSecretSourcesItemsActivityRefresh(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Method+" "+r.URL.RequestURI())
 		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.URL.Path == "/v1/secrets/sources":
+		switch r.URL.Path {
+		case "/v1/secrets/sources":
 			_, _ = w.Write([]byte(`{"sources":[{"id":"trebi","title":"Trebi","state":"ready"}]}`))
 		default:
 			_, _ = w.Write([]byte(`{"items":[],"total":0,"next_cursor":""}`))
@@ -1605,4 +1589,20 @@ func TestMemoryValidateFixSeedsSkeleton(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), "## Context") {
 		t.Fatalf("file: %v %q", err, data)
 	}
+}
+
+func secretServer(t *testing.T, got *string) *APIClient {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "PUT" || r.URL.Path != "/v1/secrets/eval_api_key" {
+			http.NotFound(w, r)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		*got = string(b)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"name":"eval_api_key","source":"trebi","ref":"eval_api_key"}`))
+	}))
+	t.Cleanup(srv.Close)
+	return &APIClient{base: srv.URL, httpClient: srv.Client()}
 }

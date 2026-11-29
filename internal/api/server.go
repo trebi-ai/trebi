@@ -321,15 +321,6 @@ func (s *Server) buildAssistantStack(filesMaxBytes int64) {
 	s.bindSecretRequests()
 }
 
-// bindSecretRequests joins the secret service and the requests service.
-func (s *Server) bindSecretRequests() {
-	if s.secrets == nil || s.requests == nil {
-		return
-	}
-	s.secrets.SetTrebiActions(config.SecretActionStore{})
-	requests.NewSecretBridge(s.requests, s.secrets).Wire()
-}
-
 // freshConfigSource re-reads config.yaml per call, so settings writes land
 // in the resolver defaults without a restart.
 type freshConfigSource struct{}
@@ -734,6 +725,15 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	return s.httpServer.Shutdown(ctx)
+}
+
+// bindSecretRequests joins the secret service and the requests service.
+func (s *Server) bindSecretRequests() {
+	if s.secrets == nil || s.requests == nil {
+		return
+	}
+	s.secrets.SetTrebiActions(config.SecretActionStore{})
+	requests.NewSecretBridge(s.requests, s.secrets).Wire()
 }
 
 // localURL is the API address on the bound listener, for the login return

@@ -26,14 +26,6 @@ type memVault struct {
 	folders []string
 }
 
-func newMemVault(refs ...string) *memVault {
-	v := &memVault{items: map[string]string{}}
-	for _, r := range refs {
-		v.items[r] = "v-" + r
-	}
-	return v
-}
-
 func (v *memVault) Sources(context.Context) ([]secrets.Source, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -246,4 +238,12 @@ func TestSecretSourcesRoutes(t *testing.T) {
 	if code, body, _ = doJSON(t, "GET", base+"/v1/secrets/activity", nil); code != 200 {
 		t.Fatalf("activity: %d %v", code, body)
 	}
+}
+
+func newMemVault(refs ...string) *memVault {
+	v := &memVault{items: map[string]string{}}
+	for _, r := range refs {
+		v.items[r] = "v-" + r
+	}
+	return v
 }

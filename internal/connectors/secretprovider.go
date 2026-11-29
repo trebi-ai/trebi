@@ -52,21 +52,6 @@ func (p *SecretProvider) Sources(_ context.Context) ([]secrets.Source, error) {
 	return out, nil
 }
 
-// state maps the adapter status to a source state.
-func (p *SecretProvider) state(id string) secrets.SourceState {
-	st := p.svc.AuthState(id)
-	switch st.State {
-	case protocol.StateConnected:
-		return secrets.StateReady
-	case protocol.StateAuthRequired:
-		if st.Reason == protocol.ReasonLocked {
-			return secrets.StateLocked
-		}
-		return secrets.StateLogin
-	}
-	return secrets.StateStopped
-}
-
 // Resolve reads the values of refs from one source.
 func (p *SecretProvider) Resolve(ctx context.Context, source string, refs []string) (map[string]string, []string, error) {
 	res, err := p.svc.SecretsResolve(ctx, source, refs)
@@ -130,6 +115,21 @@ func (p *SecretProvider) SetActions(ctx context.Context, source string, actions 
 // SetFolders replaces the folder list of a source.
 func (p *SecretProvider) SetFolders(ctx context.Context, source string, folders []string) error {
 	return p.mutate(ctx, source, func(c *Connection) { c.SecretFolders = slices.Clone(folders) })
+}
+
+// state maps the adapter status to a source state.
+func (p *SecretProvider) state(id string) secrets.SourceState {
+	st := p.svc.AuthState(id)
+	switch st.State {
+	case protocol.StateConnected:
+		return secrets.StateReady
+	case protocol.StateAuthRequired:
+		if st.Reason == protocol.ReasonLocked {
+			return secrets.StateLocked
+		}
+		return secrets.StateLogin
+	}
+	return secrets.StateStopped
 }
 
 // mutate changes the connection file of a source.

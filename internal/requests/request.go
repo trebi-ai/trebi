@@ -85,6 +85,7 @@ type FieldError struct {
 }
 
 func (e *FieldError) Error() string { return e.Field + ": " + e.Reason }
+
 func (e *FieldError) Unwrap() error { return ErrInvalid }
 
 func invalid(field, format string, args ...any) error {
@@ -241,22 +242,6 @@ func (r *Request) Validate() error {
 	return nil
 }
 
-// refusesSubmit reports whether an answer submits a secret form. Only the
-// daemon closes a secret form that way.
-func (r *Request) refusesSubmit(in []FormAnswerIn) bool {
-	for _, a := range in {
-		if a.Decision != DecisionSubmit {
-			continue
-		}
-		for _, f := range r.Forms {
-			if f.Idx == a.Idx && f.Type == TypeSecret {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // ValidateAnswers checks that in has exactly one valid answer for each form.
 func (r *Request) ValidateAnswers(in []FormAnswerIn) error {
 	byIdx := map[int]FormAnswerIn{}
@@ -286,6 +271,22 @@ func (r *Request) ValidateAnswers(in []FormAnswerIn) error {
 		return invalid("forms", "%s", strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+// refusesSubmit reports whether an answer submits a secret form. Only the
+// daemon closes a secret form that way.
+func (r *Request) refusesSubmit(in []FormAnswerIn) bool {
+	for _, a := range in {
+		if a.Decision != DecisionSubmit {
+			continue
+		}
+		for _, f := range r.Forms {
+			if f.Idx == a.Idx && f.Type == TypeSecret {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Validate checks the type, the payload, and the allowed decisions. It fills
