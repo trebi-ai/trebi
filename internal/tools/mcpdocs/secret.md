@@ -6,7 +6,11 @@ Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error
 
 A secret name binds to a source. The source is the Trebi store on this machine, or an item in a connected source such as a password manager. A job keeps `secret:NAME` in its env. Trebi reads the value once, when a run starts. A locked source makes the run wait and raises an alert.
 
-Caution: never send a secret value in a tool call. A call with `value` returns `validation`. Give `value_file` through `trebi mcp serve` on the machine of the user, or ask the user to run `trebi secret set NAME --from-file -`.
+Caution: never send a secret value in a tool call. A call with `value` returns `validation`. Give `value_file` through `trebi mcp serve` on the machine of the user, or call `request` to ask the user for the value.
+
+An action can be off, ask, or on for each source. The user always can act. An agent follows the state. When an action is off, the call returns `secret_action_off`. When it is ask, a write returns `202` with `state: "pending"` and a `request_id`. The run parks until the user answers. Wait and do not retry. Use `actions` to read the states.
+
+When the value comes from a program, pipe it: `… | jq -r .token | trebi secret set NAME --from-file -`. When it comes from the environment, use `printenv VAR | trebi secret set NAME --from-file -`. Never run `env`, `printenv` alone, or `set -x`. Remove keys from headers and URLs before you show an error. After a leak, tell the user, ask the user to rotate the key, and then update the secret.
 
 ## Actions
 
@@ -33,6 +37,27 @@ Remove one secret. Destructive. Jobs that read it will fail.
 - `name` (string, required): secret name.
 - `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required`.
 - `remove_value` (boolean, optional): also delete the item in the source. Without it, only the name is removed.
+
+### request
+Ask the user for a secret value. The value never passes through the agent. The user sees a request in Trebi and gives the value there. The run parks until the user answers. The reply has `state: "pending"` and `request_id` when the user must decide. A plan without requests returns `402` `plan_required` with a link to Settings.
+- `name` (string, required): secret name.
+- `reason` (string, required): why the run needs it. The user reads this text.
+- `source` (string, optional): source id for the new secret.
+
+### actions
+Show what agents may do with the secrets of one source. Each row has `action`, `label`, `state` (`off`, `ask`, or `on`), and `fixed` for a state that the user cannot change.
+- `source` (string, required): source id.
+
+### set_action
+Change the state of one action. Agents cannot call it. The route refuses an agent with `secret_action_off`. Use it for the user only.
+- `source` (string, required): source id.
+- `action` (string, required): `list`, `set`, `update`, `delete`, or `use`.
+- `state` (string, required): `off`, `ask`, or `on`.
+
+### set_folders
+Choose the folders of a source that agents can reach. Agents cannot call it. Each folder must hold at least one item.
+- `source` (string, required): source id.
+- `folders` (array, required): folder names, as strings.
 
 ### sources
 List the places that hold secrets: the Trebi store, and each connection that has a secrets block. Each source has `id`, `title`, `state` (`ready`, `locked`, `login`, or `stopped`), and `fields`.

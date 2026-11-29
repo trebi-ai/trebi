@@ -294,7 +294,7 @@ const (
 func (r *Registry) secretValue(in Input) (Input, error) {
 	name, _ := in["name"].(string)
 	if v, ok := in["value"]; ok && v != nil && v != "" {
-		return nil, fmt.Errorf("do not send the value of secret %s in a tool call: pipe it with trebi secret set %s --from-file -, or give value_file through trebi mcp serve", name, name)
+		return nil, fmt.Errorf("do not send the value of secret %s in a tool call: pipe it with trebi secret set %s --from-file -, give value_file through trebi mcp serve, or call secret request", name, name)
 	}
 	if path, _ := in["value_file"].(string); path != "" && !r.clientFiles {
 		return nil, errors.New("value_file works only through the trebi mcp bridge on your machine")

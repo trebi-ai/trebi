@@ -918,6 +918,80 @@ func TestSecretSetBindsRef(t *testing.T) {
 	}
 }
 
+func TestSecretSetPendingMessage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"name":"eval_api_key","state":"pending","request_id":"01R"}`))
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	out, err := runCLIWithInput(t, client, "sk-x\n", "secret", "set", "--from-file", "-", "eval_api_key")
+	if err != nil || strings.TrimSpace(out) != "Waiting for the user to approve eval_api_key in the Inbox." {
+		t.Fatalf("set: %v %q", err, out)
+	}
+	if strings.Contains(out, "sk-x") {
+		t.Fatal("output has the value")
+	}
+	out, err = runCLI(t, client, "secret", "delete", "--force", "eval_api_key")
+	if err != nil || !strings.Contains(out, "Waiting for the user to approve eval_api_key in the Inbox.") {
+		t.Fatalf("delete: %v %q", err, out)
+	}
+}
+
+func TestSecretRequest(t *testing.T) {
+	var seen []string
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		bodies = append(bodies, string(b))
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v1/secrets/requests":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"API_KEY","request_id":"01R","state":"waiting"}`))
+		default:
+			_, _ = w.Write([]byte(`{"actions":[{"action":"set","state":"ask","default":"ask","fixed":false},{"action":"reveal","state":"off","default":"off","fixed":true}]}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	out, err := runCLI(t, client, "secret", "request", "API_KEY", "--reason", "to call the API", "--source", "bitwarden")
+	if err != nil || !strings.Contains(out, "Waiting for the user to type API_KEY in the Inbox.") {
+		t.Fatalf("request: %v %q", err, out)
+	}
+	for _, want := range []string{`"name":"API_KEY"`, `"reason":"to call the API"`, `"source":"bitwarden"`} {
+		if !strings.Contains(bodies[0], want) {
+			t.Fatalf("body %s lacks %s", bodies[0], want)
+		}
+	}
+	if _, err := runCLI(t, client, "secret", "request", "API_KEY"); err == nil || !strings.Contains(err.Error(), "--reason") {
+		t.Fatalf("no reason: %v", err)
+	}
+	out, err = runCLI(t, client, "secret", "actions", "trebi")
+	if err != nil || !strings.Contains(out, "reveal") || !strings.Contains(out, "off (fixed)") {
+		t.Fatalf("actions: %v %q", err, out)
+	}
+	if _, err := runCLI(t, client, "secret", "action", "trebi", "set", "on"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLI(t, client, "secret", "folders", "bitwarden", "Dev", "Ops"); err != nil {
+		t.Fatal(err)
+	}
+	last := len(seen) - 1
+	if seen[last] != "PUT /v1/secrets/sources/bitwarden/folders" || !strings.Contains(bodies[last], `"folders":["Dev","Ops"]`) {
+		t.Fatalf("folders: %v %v", seen, bodies)
+	}
+	if seen[last-1] != "PUT /v1/secrets/sources/trebi/actions/set" || !strings.Contains(bodies[last-1], `"state":"on"`) {
+		t.Fatalf("action: %v %v", seen, bodies)
+	}
+	t.Setenv("TREBI_RUN_TOKEN", "tok")
+	if _, err := runCLI(t, client, "secret", "action", "trebi", "set", "on"); err == nil {
+		t.Fatal("a run changed an action state")
+	}
+}
+
 func TestSecretListTableJSON(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

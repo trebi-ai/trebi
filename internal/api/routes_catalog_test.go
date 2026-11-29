@@ -291,8 +291,10 @@ func TestConnectorsInstallRefusesUnsafeNames(t *testing.T) {
 	if code != 400 || errCode(body) != "validation" {
 		t.Fatalf("status %d %v", code, body)
 	}
-	if entries, _ := os.ReadDir(home.SecretsDir()); len(entries) != 0 {
-		t.Fatalf("secrets dir holds %v", entries)
+	for _, e := range mustReadDir(home.SecretsDir()) {
+		if e.Name() != ".pending" {
+			t.Fatalf("secrets dir holds %v", e.Name())
+		}
 	}
 	for _, p := range []string{
 		filepath.Join(home.Base(), "x"), filepath.Join(home.SecretsDir(), "x"), filepath.Join(filepath.Dir(home.Base()), "x"),
@@ -758,4 +760,9 @@ func trebiCatalogWith(t *testing.T, ie registry.IndexEntry, manifests map[string
 		t.Fatal(err)
 	}
 	return srv.URL + "/v1", pub
+}
+
+func mustReadDir(p string) []os.DirEntry {
+	entries, _ := os.ReadDir(p)
+	return entries
 }

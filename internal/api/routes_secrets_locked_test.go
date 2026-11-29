@@ -38,6 +38,8 @@ func (lockedVault) List(context.Context, string, secrets.ItemFilter) (secrets.It
 func (lockedVault) Set(context.Context, string, string, string, string, secrets.Secret) (string, error) {
 	return "", nil
 }
+func (lockedVault) SetActions(context.Context, string, map[string]string) error  { return nil }
+func (lockedVault) SetFolders(context.Context, string, []string) error           { return nil }
 func (lockedVault) Update(context.Context, string, string, secrets.Secret) error { return nil }
 func (lockedVault) Delete(context.Context, string, string) error                 { return nil }
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/urfave/cli/v3"
 	"golang.org/x/term"
 )
@@ -388,11 +389,46 @@ func secretCommand() *cli.Command {
 					if err != nil {
 						return err
 					}
+					req := request.BuildSecretDelete(c.Args().Get(0), confirm)
 					if c.Bool("remove-value") {
-						return client.DoHTTP(request.BuildSecretDeleteValue(c.Args().Get(0), confirm), nil)
+						req = request.BuildSecretDeleteValue(c.Args().Get(0), confirm)
 					}
-					return client.DoHTTP(request.BuildSecretDelete(c.Args().Get(0), confirm), nil)
+					var res secretWrite
+					if err := client.DoHTTP(req, &res); err != nil {
+						return err
+					}
+					res.print(c, c.Args().Get(0))
+					return nil
 				},
+			},
+			{
+				Name:      "request",
+				Usage:     "ask the user to type the value of a secret in the Inbox",
+				ArgsUsage: "<name>",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "reason", Usage: "why you need the secret (required)"},
+					&cli.StringFlag{Name: "source", Usage: "source where the value goes (default: Trebi)"},
+				},
+				Action: runSecretRequest,
+			},
+			{
+				Name:      "actions",
+				Usage:     "show what agents can do with the secrets of a source",
+				ArgsUsage: "<source>",
+				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Action:    runSecretActions,
+			},
+			{
+				Name:      "action",
+				Usage:     "set what agents can do with the secrets of a source: on, ask (they need your approval), or off",
+				ArgsUsage: "<source> <action> <on|ask|off>",
+				Action:    runSecretActionState,
+			},
+			{
+				Name:      "folders",
+				Usage:     "set the folders of a source that Trebi can use; with no folder it shares none",
+				ArgsUsage: "<source> [folder...]",
+				Action:    runSecretFolders,
 			},
 			{
 				Name:  "sources",
@@ -561,7 +597,112 @@ func runSecretSet(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return client.DoHTTP(request.BuildSecretPut(name, put), nil)
+	var res secretWrite
+	if err := client.DoHTTP(request.BuildSecretPut(name, put), &res); err != nil {
+		return err
+	}
+	res.print(c, name)
+	return nil
+}
+
+// secretWrite is the reply of a set or a delete. A pending state means that
+// the user must approve in the Inbox.
+type secretWrite struct {
+	State string `json:"state"`
+}
+
+func (r secretWrite) print(c *cli.Command, name string) {
+	if r.State == "pending" {
+		fmt.Fprintf(outWriter(c), "Waiting for the user to approve %s in the Inbox.\n", name)
+	}
+}
+
+func runSecretRequest(_ context.Context, c *cli.Command) error {
+	if c.NArg() != 1 {
+		return fmt.Errorf("usage: trebi secret request <name> --reason TEXT [--source S]")
+	}
+	if strings.TrimSpace(c.String("reason")) == "" {
+		return fmt.Errorf("--reason is required")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	name := c.Args().First()
+	if err := client.DoHTTP(request.BuildSecretRequest(name, c.String("reason"), c.String("source")), nil); err != nil {
+		return err
+	}
+	fmt.Fprintf(outWriter(c), "Waiting for the user to type %s in the Inbox.\n", name)
+	return nil
+}
+
+func printSecretActions(c *cli.Command, actions []secrets.ActionView) {
+	tbl := newTable(outWriter(c), []string{"Action", "State", "Default"})
+	for _, a := range actions {
+		state := string(a.State)
+		if a.Fixed {
+			state += " (fixed)"
+		}
+		tbl.AppendRow(table.Row{a.Action, state, a.Default})
+	}
+	renderTable(tbl)
+}
+
+func runSecretActions(_ context.Context, c *cli.Command) error {
+	if c.NArg() != 1 {
+		return fmt.Errorf("usage: trebi secret actions <source>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Actions []secrets.ActionView `json:"actions"`
+	}
+	if err := client.GetJSON(request.BuildSecretActionsPath(c.Args().First()), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	printSecretActions(c, body.Actions)
+	return nil
+}
+
+func runSecretActionState(_ context.Context, c *cli.Command) error {
+	if c.NArg() != 3 {
+		return fmt.Errorf("usage: trebi secret action <source> <action> <on|ask|off>")
+	}
+	if os.Getenv("TREBI_RUN_TOKEN") != "" {
+		return fmt.Errorf("only the user can change what agents can do")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Actions []secrets.ActionView `json:"actions"`
+	}
+	if err := client.DoHTTP(request.BuildSecretActionState(c.Args().Get(0), c.Args().Get(1), c.Args().Get(2)), &body); err != nil {
+		return err
+	}
+	printSecretActions(c, body.Actions)
+	return nil
+}
+
+func runSecretFolders(_ context.Context, c *cli.Command) error {
+	if c.NArg() < 1 {
+		return fmt.Errorf("usage: trebi secret folders <source> [folder...]")
+	}
+	if os.Getenv("TREBI_RUN_TOKEN") != "" {
+		return fmt.Errorf("only the user can change what agents can do")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	args := c.Args().Slice()
+	return client.DoHTTP(request.BuildSecretFolders(args[0], args[1:]), nil)
 }
 
 var errSecretValueArg = errors.New("trebi secret set takes no value: pipe it with --from-file -")

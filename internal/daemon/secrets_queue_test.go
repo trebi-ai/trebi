@@ -167,3 +167,6 @@ func TestReleaseOnUnlock(t *testing.T) {
 		_ = cp.Runs.Kill(ctx, live)
 	}
 }
+
+func (*lockableVault) SetActions(context.Context, string, map[string]string) error { return nil }
+func (*lockableVault) SetFolders(context.Context, string, []string) error          { return nil }
