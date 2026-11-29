@@ -9,49 +9,17 @@ import (
 
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/harness"
-	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"gopkg.in/yaml.v3"
 )
 
 func (s *Server) routeSettings(mux *http.ServeMux) {
-	mux.HandleFunc("GET /v1/secrets", s.handleSecrets)
-	mux.HandleFunc("PUT /v1/secrets/{name}", s.handleSecretPut)
-	mux.HandleFunc("DELETE /v1/secrets/{name}", s.handleSecretDelete)
 	mux.HandleFunc("GET /v1/config", s.handleConfigGet)
 	mux.HandleFunc("PATCH /v1/config", s.handleConfigPatch)
 	mux.HandleFunc("GET /v1/config/validate", s.handleConfigValidate)
 	mux.HandleFunc("POST /v1/config/validate", s.handleConfigValidateDraft)
 	mux.HandleFunc("GET /v1/config/schema", s.handleConfigSchema)
 	mux.HandleFunc("GET /v1/config/yaml", s.handleConfigYAML)
-}
-
-func (s *Server) handleSecrets(w http.ResponseWriter, r *http.Request) {
-	names, err := secrets.List()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	if names == nil {
-		names = []string{}
-	}
-	limit := parseLimit(r)
-	truncated := len(names) > limit
-	if truncated {
-		names = names[:limit]
-	}
-	label := harnessLabeler()
-	owners := map[string]secrets.Owner{}
-	for _, n := range names {
-		if o, ok := secrets.OwnerOf(n, label); ok {
-			owners[n] = o
-		}
-	}
-	resp := map[string]any{"secrets": names, "owners": owners}
-	if truncated {
-		resp["truncated"] = true
-	}
-	writeJSON(w, http.StatusOK, resp)
 }
 
 // harnessLabeler gives the display name of a harness id: the config label,
@@ -67,66 +35,6 @@ func harnessLabeler() func(string) string {
 		}
 		return id
 	}
-}
-
-// refuseOwnedSecret answers 409 for a user write to a name that Trebi writes.
-func refuseOwnedSecret(w http.ResponseWriter, name string) bool {
-	o, ok := secrets.OwnerOf(name, harnessLabeler())
-	if ok {
-		writeErr(w, http.StatusConflict, "conflict", name+" is managed by Trebi. Change it in "+o.Label+".")
-	}
-	return ok
-}
-
-func (s *Server) handleSecretPut(w http.ResponseWriter, r *http.Request) {
-	if rejectAnyAgentScope(w, r) {
-		return
-	}
-	name := r.PathValue("name")
-	if err := secrets.CheckUserName(name); err != nil {
-		writeErr(w, http.StatusBadRequest, "validation", err.Error())
-		return
-	}
-	if refuseOwnedSecret(w, name) {
-		return
-	}
-	var body struct {
-		Value string `json:"value"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, "validation", err.Error())
-		return
-	}
-	if err := secrets.Set(name, body.Value); err != nil {
-		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	s.appendBus(r.Context(), store.BusEvent{
-		Topic: "secret.updated", Entity: "secret", EntityID: name, Action: "updated",
-	})
-	writeJSON(w, http.StatusOK, map[string]any{"name": name})
-}
-
-func (s *Server) handleSecretDelete(w http.ResponseWriter, r *http.Request) {
-	if rejectAnyAgentScope(w, r) {
-		return
-	}
-	name := r.PathValue("name")
-	if err := secrets.CheckUserName(name); err != nil {
-		writeErr(w, http.StatusBadRequest, "validation", err.Error())
-		return
-	}
-	if refuseOwnedSecret(w, name) {
-		return
-	}
-	if err := secrets.Delete(name); err != nil {
-		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	s.appendBus(r.Context(), store.BusEvent{
-		Topic: "secret.deleted", Entity: "secret", EntityID: name, Action: "deleted",
-	})
-	writeJSON(w, http.StatusOK, map[string]any{"deleted": name})
 }
 
 func (s *Server) handleConfigGet(w http.ResponseWriter, r *http.Request) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/urfave/cli/v3"
 )
@@ -220,6 +222,8 @@ type mcpBridge struct {
 	target  mcpTarget
 	http    *http.Client
 	session string
+	// secretPut sends the PUT of a secret set. Tests inject a stub.
+	secretPut func(request.HTTPRequest) ([]byte, error)
 	// refresh re-reads api.json. Tests inject a stub; production uses mcpConn.
 	refresh func() (mcpTarget, error)
 }
@@ -240,9 +244,13 @@ func (b *mcpBridge) run(ctx context.Context, in io.Reader, out io.Writer) error 
 			}
 			return err
 		}
-		msg, err := b.resolveValueFile(msg)
-		if err != nil {
+		if reply, ok, err := b.secretFileCall(msg); err != nil {
 			return err
+		} else if ok {
+			if _, err := fmt.Fprintln(out, string(reply)); err != nil {
+				return err
+			}
+			continue
 		}
 		outPath, msg := b.attachmentOut(msg)
 		reply, err := b.forward(ctx, msg)
@@ -264,46 +272,89 @@ func (b *mcpBridge) run(ctx context.Context, in io.Reader, out io.Writer) error 
 	}
 }
 
-// resolveValueFile replaces a secret value_file argument with the file
-// content. The bridge runs on the client machine, so the daemon never reads a
-// local path and the value stays out of the client transcript.
-func (b *mcpBridge) resolveValueFile(msg json.RawMessage) (json.RawMessage, error) {
+// secretFileCall answers a secret set that names a value_file. The bridge
+// runs on the client machine: it reads the file here and sends the PUT to the
+// daemon like trebi secret set --from-file. The value never goes through /mcp
+// and never reaches the client transcript. Any other message gives handled
+// false, and the caller forwards it.
+func (b *mcpBridge) secretFileCall(msg json.RawMessage) (reply []byte, handled bool, err error) {
 	var frame struct {
-		Method string `json:"method"`
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
 		Params struct {
-			Name      string         `json:"name"`
-			Arguments map[string]any `json:"arguments"`
+			Name      string `json:"name"`
+			Arguments struct {
+				Action string         `json:"action"`
+				Input  map[string]any `json:"input"`
+			} `json:"arguments"`
 		} `json:"params"`
 	}
-	if err := json.Unmarshal(msg, &frame); err != nil {
-		return msg, nil
+	if json.Unmarshal(msg, &frame) != nil || frame.Method != "tools/call" || frame.Params.Name != "secret" ||
+		frame.Params.Arguments.Action != "set" {
+		return nil, false, nil
 	}
-	if frame.Method != "tools/call" || frame.Params.Name != "secret" {
-		return msg, nil
+	input := frame.Params.Arguments.Input
+	if path, _ := input["value_file"].(string); path == "" {
+		return nil, false, nil
 	}
-	input, ok := frame.Params.Arguments["input"].(map[string]any)
-	if !ok {
-		return msg, nil
+	if _, raw := input["value"]; raw {
+		return nil, false, nil // the daemon refuses a raw value
+	}
+	text, isErr := b.putSecretFile(input)
+	out, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": frame.ID,
+		"result": map[string]any{
+			"content": []any{map[string]any{"type": "text", "text": text}},
+			"isError": isErr,
+		},
+	})
+	return out, true, err
+}
+
+// putSecretFile sends the PUT of one secret set. It returns the reply text.
+func (b *mcpBridge) putSecretFile(input map[string]any) (string, bool) {
+	fail := func(code, msg string) (string, bool) {
+		body, _ := json.Marshal(map[string]any{"error": map[string]any{"code": code, "message": msg}})
+		return string(body), true
+	}
+	name, _ := input["name"].(string)
+	if name == "" {
+		return fail("validation", `input field "name" is required`)
 	}
 	resolved, err := tools.ResolveValueFile(input)
 	if err != nil {
-		return nil, err
+		return fail("validation", err.Error())
 	}
-	if _, had := input["value_file"]; !had {
-		return msg, nil
+	str := func(k string) string { v, _ := resolved[k].(string); return v }
+	req := request.BuildSecretPut(name, request.SecretPut{
+		Value: str("value"), Source: str("source"), Ref: str("ref"), Folder: str("folder"), Field: str("field"),
+	})
+	do := b.secretPut
+	if do == nil {
+		do = putViaClient
 	}
-	var full map[string]any
-	if err := json.Unmarshal(msg, &full); err != nil {
-		return msg, nil
+	body, err := do(req)
+	var se *StatusError
+	switch {
+	case errors.As(err, &se):
+		return string(se.Body), true
+	case err != nil:
+		return fail("internal", err.Error())
 	}
-	params, _ := full["params"].(map[string]any)
-	args, _ := params["arguments"].(map[string]any)
-	args["input"] = resolved
-	out, err := json.Marshal(full)
+	return string(body), false
+}
+
+// putViaClient sends one request to the local daemon with the CLI client.
+func putViaClient(req request.HTTPRequest) ([]byte, error) {
+	client, err := apiJSONClient()
 	if err != nil {
 		return nil, err
 	}
-	return out, nil
+	var raw json.RawMessage
+	if err := client.DoHTTP(req, &raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
 // attachmentOut pulls the client-side `out` field of email.attachment before

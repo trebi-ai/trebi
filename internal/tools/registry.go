@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -23,6 +24,8 @@ type Registry struct {
 	catalog Catalog
 	disp    Dispatcher
 	native  bool
+	// clientFiles lets a call name a file on the machine of the caller.
+	clientFiles bool
 }
 
 // NewRegistry serves the full catalog. MCP uses this.
@@ -34,7 +37,14 @@ func NewRegistry(d Dispatcher) *Registry {
 // system.shutdown (would kill the loop) and config.set of assistant.*
 // (the loop editing its own model/key). Everything else is allowed.
 func NewNativeRegistry(d Dispatcher) *Registry {
-	return &Registry{catalog: NewCatalog(), disp: d, native: true}
+	return &Registry{catalog: NewCatalog(), disp: d, native: true, clientFiles: true}
+}
+
+// WithClientFiles lets a secret call read value_file from the local disk. Only
+// a registry that runs on the machine of the caller may set it.
+func (r *Registry) WithClientFiles() *Registry {
+	r.clientFiles = true
+	return r
 }
 
 // Catalog returns the underlying action table.
@@ -134,7 +144,7 @@ func (r *Registry) Call(ctx context.Context, tool, action string, in Input) Resu
 		return fail("validation", "assistant.* config is not writable by the native assistant")
 	}
 	if tool == "secret" && action == "set" {
-		resolved, err := ResolveValueFile(in)
+		resolved, err := r.secretValue(in)
 		if err != nil {
 			return fail("validation", err.Error())
 		}
@@ -278,6 +288,19 @@ const (
 	HeaderRunID    = "X-Trebi-Run-Id"
 	HeaderRunToken = "X-Trebi-Run-Token"
 )
+
+// secretValue refuses a raw secret value in a tool call. It reads value_file
+// only when the registry runs on the machine of the caller.
+func (r *Registry) secretValue(in Input) (Input, error) {
+	name, _ := in["name"].(string)
+	if v, ok := in["value"]; ok && v != nil && v != "" {
+		return nil, fmt.Errorf("do not send the value of secret %s in a tool call: pipe it with trebi secret set %s --from-file -, or give value_file through trebi mcp serve", name, name)
+	}
+	if path, _ := in["value_file"].(string); path != "" && !r.clientFiles {
+		return nil, errors.New("value_file works only through the trebi mcp bridge on your machine")
+	}
+	return ResolveValueFile(in)
+}
 
 // ResolveValueFile replaces a secret value_file field with the file contents
 // as value, then drops value_file so it never reaches Dispatch. Shared by

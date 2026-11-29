@@ -53,6 +53,23 @@ func (in Input) strs(keys ...string) ([]string, error) {
 	return vals, nil
 }
 
+// secretsFilter reads the list filter of the secret actions.
+func (in Input) secretsFilter() (request.SecretsFilter, error) {
+	v, err := in.strs("query", "source", "folder", "cursor")
+	if err != nil {
+		return request.SecretsFilter{}, err
+	}
+	limit, _, err := in.num("limit")
+	if err != nil {
+		return request.SecretsFilter{}, err
+	}
+	managed, err := in.flag("managed")
+	if err != nil {
+		return request.SecretsFilter{}, err
+	}
+	return request.SecretsFilter{Query: v[0], Source: v[1], Folder: v[2], Page: v[3], Limit: limit, Managed: managed}, nil
+}
+
 // reqStr reads one required non-empty string field.
 func (in Input) reqStr(key string) (string, error) {
 	s, err := in.str(key)
@@ -3343,27 +3360,76 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 		"state": stateActions(),
 
 		"secret": {
-			"list": act("GET /v1/secrets", Input{}, func(in Input) (request.HTTPRequest, error) {
+			"list": act("GET /v1/secrets", Input{"query": "github", "source": "bitwarden", "folder": "Development", "limit": float64(25), "cursor": "", "managed": false}, func(in Input) (request.HTTPRequest, error) {
+				f, err := in.secretsFilter()
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildSecretsListPath(f)), nil
+			}),
+			// value_file is read on this machine: by the native registry, or by
+			// the `trebi mcp serve` bridge, which sends the PUT itself. /mcp
+			// refuses it, and refuses a raw value.
+			"set": act("PUT /v1/secrets/{name}", Input{"name": "API_KEY", "value_file": "./api-key.txt", "source": "bitwarden", "ref": "Development/Github#password", "folder": "Development", "field": "password"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.head("name", "value", "source", "ref", "folder", "field")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if _, ok := in["value_file"]; v[1] == "" && v[3] == "" && !ok {
+					return request.HTTPRequest{}, fmt.Errorf("input field %q is required, or give ref to bind an item", "value_file")
+				}
+				return request.BuildSecretPut(v[0], request.SecretPut{Value: v[1], Source: v[2], Ref: v[3], Folder: v[4], Field: v[5]}), nil
+			}),
+			"delete": act("DELETE /v1/secrets/{name}", Input{"name": "API_KEY", "confirm": true, "remove_value": true}, func(in Input) (request.HTTPRequest, error) {
+				name, err := in.reqStr("name")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				confirm, err := in.flag("confirm")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				removeValue, err := in.flag("remove_value")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if removeValue {
+					return request.BuildSecretDeleteValue(name, confirm), nil
+				}
+				return request.BuildSecretDelete(name, confirm), nil
+			}),
+			"sources": act("GET /v1/secrets/sources", Input{}, func(Input) (request.HTTPRequest, error) {
+				return mcpGet(request.BuildSecretSourcesPath()), nil
+			}),
+			"items": act("GET /v1/secrets/sources/{source}/items", Input{"source": "bitwarden", "query": "github", "folder": "Development", "limit": float64(25), "cursor": ""}, func(in Input) (request.HTTPRequest, error) {
+				source, err := in.reqStr("source")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				f, err := in.secretsFilter()
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildSecretItemsPath(source, f)), nil
+			}),
+			"activity": act("GET /v1/secrets/activity", Input{"source": "bitwarden", "name": "API_KEY", "limit": float64(25), "cursor": ""}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.strs("source", "name", "cursor")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
 				limit, _, err := in.num("limit")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				return mcpGet(request.BuildSecretsListPath(limit)), nil
+				return mcpGet(request.BuildSecretActivityPath(v[0], v[1], limit, v[2])), nil
 			}),
-			// value_file is resolved before dispatch (native registry and the
-			// CLI `trebi mcp serve` bridge share ResolveValueFile). It keeps
-			// the secret out of the client transcript, the way --from-file does.
-			"set": act("PUT /v1/secrets/{name}", Input{"name": "API_KEY", "value": "s3cr3t", "value_file": "./api-key.txt"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.head("name", "value")
+			"refresh": act("POST /v1/secrets/sources/{source}/refresh", Input{"source": "bitwarden"}, func(in Input) (request.HTTPRequest, error) {
+				source, err := in.reqStr("source")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				if v[1] == "" {
-					return request.HTTPRequest{}, fmt.Errorf("input field %q is required (or value_file through `trebi mcp serve`)", "value")
-				}
-				return request.BuildSecretPut(v[0], v[1]), nil
+				return request.BuildSecretSourceRefresh(source), nil
 			}),
-			"delete": confirmDel("DELETE /v1/secrets/{name}", "name", "API_KEY", request.BuildSecretDelete),
 		},
 
 		"config": {

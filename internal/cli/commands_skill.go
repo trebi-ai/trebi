@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/urfave/cli/v3"
+	"golang.org/x/term"
 )
 
 func skillCommand() *cli.Command {
@@ -274,6 +277,23 @@ func runSkillUpdate(_ context.Context, c *cli.Command) error {
 	return client.DoHTTP(request.BuildSkillPut(r, md, harnesses, c.String("if-match")), nil)
 }
 
+func secretFilterFlags() []cli.Flag {
+	return []cli.Flag{
+		&cli.StringFlag{Name: "query", Usage: "match part of a name"},
+		&cli.StringFlag{Name: "folder", Usage: "only items in this folder"},
+		&cli.IntFlag{Name: "limit", Usage: "maximum rows to return"},
+		&cli.StringFlag{Name: "cursor", Usage: "continue after the cursor of the last page"},
+		&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+	}
+}
+
+func secretFilter(c *cli.Command) request.SecretsFilter {
+	return request.SecretsFilter{
+		Query: c.String("query"), Source: c.String("source"), Folder: c.String("folder"),
+		Page: c.String("cursor"), Limit: c.Int("limit"), Managed: c.Bool("managed"),
+	}
+}
+
 func secretCommand() *cli.Command {
 	return &cli.Command{
 		Name:  "secret",
@@ -282,64 +302,83 @@ func secretCommand() *cli.Command {
 			{
 				Name:  "list",
 				Usage: "list secret names",
-				Flags: []cli.Flag{limitFlag(), &cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Flags: append([]cli.Flag{
+					&cli.StringFlag{Name: "source", Usage: "only names from this source"},
+					&cli.BoolFlag{Name: "managed", Usage: "list the names that Trebi writes"},
+				}, secretFilterFlags()...),
 				Action: func(_ context.Context, c *cli.Command) error {
 					client, err := clientFor(c)
 					if err != nil {
 						return err
 					}
 					var raw json.RawMessage
-					if err := client.GetJSON(request.BuildSecretsListPath(c.Int("limit")), &raw); err != nil {
+					if err := client.GetJSON(request.BuildSecretsListPath(secretFilter(c)), &raw); err != nil {
 						return err
 					}
 					if c.Bool("json") {
 						return encodeJSON(c, raw)
 					}
 					var body struct {
-						Secrets []string `json:"secrets"`
-						Owners  map[string]struct {
-							Label string `json:"label"`
-						} `json:"owners"`
+						Items []struct {
+							Name        string `json:"name"`
+							SourceTitle string `json:"source_title"`
+							Where       string `json:"where"`
+							UsedBy      int    `json:"used_by"`
+							LastUsed    string `json:"last_used"`
+							Owner       *struct {
+								Label string `json:"label"`
+							} `json:"owner"`
+						} `json:"items"`
+						Next string `json:"next_cursor"`
 					}
 					if err := json.Unmarshal(raw, &body); err != nil {
 						return err
 					}
 					w := outWriter(c)
-					tbl := newTable(w, []string{"Name", "Managed by"})
-					for _, n := range body.Secrets {
-						tbl.AppendRow(table.Row{n, body.Owners[n].Label})
+					headers := []string{"Name", "Comes from", "Used by", "Last used"}
+					if c.Bool("managed") {
+						headers = append(headers, "Managed by")
+					}
+					tbl := newTable(w, headers)
+					for _, it := range body.Items {
+						from := it.SourceTitle
+						if it.Where != "" && it.Where != "this machine" {
+							from += ": " + it.Where
+						}
+						row := table.Row{it.Name, from, it.UsedBy, cmp.Or(it.LastUsed, "-")}
+						if c.Bool("managed") && it.Owner != nil {
+							row = append(row, it.Owner.Label)
+						}
+						tbl.AppendRow(row)
 					}
 					renderTable(tbl)
+					if body.Next != "" {
+						fmt.Fprintf(w, "next: %s\n", body.Next)
+					}
 					return nil
 				},
 			},
 			{
 				Name:      "set",
-				Usage:     "set secret value",
-				ArgsUsage: "<name> [<value>]",
+				Usage:     "set a secret value, or bind a name to an item of a source",
+				ArgsUsage: "<name>",
 				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "from-file", Usage: "read value from file (`-` for stdin)"},
+					&cli.StringFlag{Name: "from-file", Usage: "read the value from a file (`-` for stdin)"},
+					&cli.StringFlag{Name: "source", Usage: "source that holds the value (default: Trebi)"},
+					&cli.StringFlag{Name: "ref", Usage: "item in the source, as SOURCE:REF or REF; with no value it binds the name to the item"},
+					&cli.StringFlag{Name: "folder", Usage: "folder for a new item"},
+					&cli.StringFlag{Name: "field", Usage: "field of the item"},
 				},
-				Action: func(_ context.Context, c *cli.Command) error {
-					if c.NArg() < 1 {
-						return fmt.Errorf("name required")
-					}
-					value, err := secretSetValue(c)
-					if err != nil {
-						return err
-					}
-					client, err := clientFor(c)
-					if err != nil {
-						return err
-					}
-					return client.DoHTTP(request.BuildSecretPut(c.Args().Get(0), value), nil)
-				},
+				Action: runSecretSet,
 			},
 			{
 				Name:      "delete",
 				Usage:     "delete secret",
 				ArgsUsage: "<name>",
-				Flags:     []cli.Flag{forceFlag("required; jobs that read the secret will fail")},
+				Flags: []cli.Flag{
+					forceFlag("required; jobs that read the secret will fail"),
+					&cli.BoolFlag{Name: "remove-value", Usage: "also delete the item in the source"},
+				},
 				Action: func(_ context.Context, c *cli.Command) error {
 					confirm, err := confirmed(c, "deletes secret "+c.Args().Get(0))
 					if err != nil {
@@ -349,37 +388,213 @@ func secretCommand() *cli.Command {
 					if err != nil {
 						return err
 					}
+					if c.Bool("remove-value") {
+						return client.DoHTTP(request.BuildSecretDeleteValue(c.Args().Get(0), confirm), nil)
+					}
 					return client.DoHTTP(request.BuildSecretDelete(c.Args().Get(0), confirm), nil)
+				},
+			},
+			{
+				Name:  "sources",
+				Usage: "list the places that hold secrets",
+				Flags: []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Action: func(_ context.Context, c *cli.Command) error {
+					client, err := clientFor(c)
+					if err != nil {
+						return err
+					}
+					var raw json.RawMessage
+					if err := client.GetJSON(request.BuildSecretSourcesPath(), &raw); err != nil {
+						return err
+					}
+					if c.Bool("json") {
+						return encodeJSON(c, raw)
+					}
+					var body struct {
+						Sources []struct {
+							ID, Title, State string
+						} `json:"sources"`
+					}
+					if err := json.Unmarshal(raw, &body); err != nil {
+						return err
+					}
+					tbl := newTable(outWriter(c), []string{"Source", "Name", "State"})
+					for _, src := range body.Sources {
+						tbl.AppendRow(table.Row{src.ID, src.Title, src.State})
+					}
+					renderTable(tbl)
+					return nil
+				},
+			},
+			{
+				Name:      "items",
+				Usage:     "list the items of one source",
+				ArgsUsage: "<source>",
+				Flags:     secretFilterFlags(),
+				Action: func(_ context.Context, c *cli.Command) error {
+					if c.NArg() != 1 {
+						return fmt.Errorf("source required")
+					}
+					client, err := clientFor(c)
+					if err != nil {
+						return err
+					}
+					var raw json.RawMessage
+					if err := client.GetJSON(request.BuildSecretItemsPath(c.Args().First(), secretFilter(c)), &raw); err != nil {
+						return err
+					}
+					if c.Bool("json") {
+						return encodeJSON(c, raw)
+					}
+					var body struct {
+						Items []struct {
+							Ref    string   `json:"ref"`
+							Fields []string `json:"fields"`
+						} `json:"items"`
+						Next string `json:"next_cursor"`
+					}
+					if err := json.Unmarshal(raw, &body); err != nil {
+						return err
+					}
+					w := outWriter(c)
+					tbl := newTable(w, []string{"Item", "Fields"})
+					for _, it := range body.Items {
+						tbl.AppendRow(table.Row{it.Ref, strings.Join(it.Fields, ", ")})
+					}
+					renderTable(tbl)
+					if body.Next != "" {
+						fmt.Fprintf(w, "next: %s\n", body.Next)
+					}
+					return nil
+				},
+			},
+			{
+				Name:  "activity",
+				Usage: "show who read or changed secrets",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "source", Usage: "only this source"},
+					&cli.StringFlag{Name: "name", Usage: "only this secret name"},
+					&cli.IntFlag{Name: "limit", Usage: "maximum rows to return"},
+					&cli.StringFlag{Name: "cursor", Usage: "continue after the cursor of the last page"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: func(_ context.Context, c *cli.Command) error {
+					client, err := clientFor(c)
+					if err != nil {
+						return err
+					}
+					var raw json.RawMessage
+					path := request.BuildSecretActivityPath(c.String("source"), c.String("name"), c.Int("limit"), c.String("cursor"))
+					if err := client.GetJSON(path, &raw); err != nil {
+						return err
+					}
+					if c.Bool("json") {
+						return encodeJSON(c, raw)
+					}
+					var body struct {
+						Items []struct {
+							Name, Source, Kind, Actor, At string
+							RunID                         string `json:"run_id"`
+						} `json:"items"`
+						Next string `json:"next_cursor"`
+					}
+					if err := json.Unmarshal(raw, &body); err != nil {
+						return err
+					}
+					w := outWriter(c)
+					tbl := newTable(w, []string{"When", "Name", "Source", "Kind", "By"})
+					for _, a := range body.Items {
+						tbl.AppendRow(table.Row{a.At, a.Name, a.Source, a.Kind, cmp.Or(a.RunID, a.Actor)})
+					}
+					renderTable(tbl)
+					if body.Next != "" {
+						fmt.Fprintf(w, "next: %s\n", body.Next)
+					}
+					return nil
+				},
+			},
+			{
+				Name:      "refresh",
+				Usage:     "drop the cached values of a source and read its state again",
+				ArgsUsage: "<source>",
+				Action: func(_ context.Context, c *cli.Command) error {
+					if c.NArg() != 1 {
+						return fmt.Errorf("source required")
+					}
+					client, err := clientFor(c)
+					if err != nil {
+						return err
+					}
+					return client.DoHTTP(request.BuildSecretSourceRefresh(c.Args().First()), nil)
 				},
 			},
 		},
 	}
 }
 
+// runSecretSet sets a value, or binds the name to an item of a source when it
+// gets a ref and no value.
+func runSecretSet(_ context.Context, c *cli.Command) error {
+	if c.NArg() != 1 {
+		if c.NArg() > 1 {
+			return errSecretValueArg
+		}
+		return fmt.Errorf("name required")
+	}
+	name := c.Args().First()
+	put := request.SecretPut{Source: c.String("source"), Ref: c.String("ref"), Folder: c.String("folder"), Field: c.String("field")}
+	if src, ref, ok := strings.Cut(put.Ref, ":"); ok && put.Source == "" {
+		put.Source, put.Ref = src, ref
+	}
+	if put.Ref != "" && put.Source == "" {
+		return fmt.Errorf("--ref needs a source: use --source or SOURCE:REF")
+	}
+	// A ref with no value binds. Any other set needs a value.
+	if put.Ref == "" || c.String("from-file") != "" {
+		value, err := secretSetValue(c)
+		if err != nil {
+			return err
+		}
+		put.Value = value
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	return client.DoHTTP(request.BuildSecretPut(name, put), nil)
+}
+
+var errSecretValueArg = errors.New("trebi secret set takes no value: pipe it with --from-file -")
+
+// secretSetValue reads the value from --from-file, or from a hidden prompt on
+// a terminal. A value on the command line or on a pipe with no --from-file is
+// an error, because the value would reach the shell history or a transcript.
 func secretSetValue(c *cli.Command) (string, error) {
+	in := io.Reader(os.Stdin)
+	if c.Root().Reader != nil {
+		in = c.Root().Reader
+	}
 	if f := c.String("from-file"); f != "" {
+		var b []byte
+		var err error
 		if f == "-" {
-			b, err := io.ReadAll(os.Stdin)
-			if err != nil {
-				return "", err
-			}
-			return strings.TrimRight(string(b), "\n"), nil
+			b, err = io.ReadAll(in)
+		} else {
+			b, err = os.ReadFile(f)
 		}
-		b, err := os.ReadFile(f)
 		if err != nil {
 			return "", err
 		}
 		return strings.TrimRight(string(b), "\n"), nil
 	}
-	if c.NArg() >= 2 {
-		return c.Args().Get(1), nil
-	}
-	if stdinPiped() {
-		b, err := io.ReadAll(os.Stdin)
+	if c.Root().Reader == nil && term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprint(os.Stderr, "Value (hidden): ")
+		b, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
 		if err != nil {
 			return "", err
 		}
-		return strings.TrimRight(string(b), "\n"), nil
+		return strings.TrimRight(string(b), "\r\n"), nil
 	}
-	return "", fmt.Errorf("value required (pass <value>, --from-file, or stdin)")
+	return "", errSecretValueArg
 }
