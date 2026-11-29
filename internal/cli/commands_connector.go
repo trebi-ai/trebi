@@ -33,7 +33,7 @@ func connectorCommand() *cli.Command {
 				Usage: "list connectors",
 				Flags: []cli.Flag{
 					&cli.IntFlag{Name: "limit", Aliases: []string{"l"}, Value: 50, Usage: "max rows"},
-					&cli.StringFlag{Name: "capability", Usage: "filter: actions|events|channel"},
+					&cli.StringFlag{Name: "capability", Usage: "filter: actions|events|channel|secrets"},
 					&cli.StringFlag{Name: "provenance", Usage: "filter: native|managed|inherited"},
 					&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "resolve each row for this workspace"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
