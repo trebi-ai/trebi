@@ -44,6 +44,39 @@ func (s *Service) Call(ctx context.Context, ref, method string, params, result a
 	return conn.Call(ctx, method, params, result)
 }
 
+// SecretsResolve asks a secret source for the values of refs.
+func (s *Service) SecretsResolve(ctx context.Context, ref string, refs []string) (protocol.SecretsResolveResult, error) {
+	var out protocol.SecretsResolveResult
+	err := s.Call(ctx, ref, protocol.MethodSecretsResolve, protocol.SecretsResolveParams{Refs: refs}, &out)
+	return out, err
+}
+
+// SecretsList lists the items of a secret source.
+func (s *Service) SecretsList(ctx context.Context, ref string, p protocol.SecretsListParams) (protocol.SecretsPage, error) {
+	var out protocol.SecretsPage
+	err := s.Call(ctx, ref, protocol.MethodSecretsList, p, &out)
+	return out, err
+}
+
+// SecretsSet makes an item in a secret source.
+func (s *Service) SecretsSet(ctx context.Context, ref string, p protocol.SecretsSetParams) (protocol.SecretItem, error) {
+	var out protocol.SecretItem
+	err := s.Call(ctx, ref, protocol.MethodSecretsSet, p, &out)
+	return out, err
+}
+
+// SecretsUpdate changes the value of an item in a secret source.
+func (s *Service) SecretsUpdate(ctx context.Context, ref string, p protocol.SecretsUpdateParams) (protocol.SecretItem, error) {
+	var out protocol.SecretItem
+	err := s.Call(ctx, ref, protocol.MethodSecretsUpdate, p, &out)
+	return out, err
+}
+
+// SecretsDelete removes an item from a secret source.
+func (s *Service) SecretsDelete(ctx context.Context, ref string, p protocol.SecretsDeleteParams) error {
+	return s.Call(ctx, ref, protocol.MethodSecretsDelete, p, nil)
+}
+
 // Features returns the features the live session delivers, else the ones
 // the manifest promises.
 func (s *Service) Features(ref string) []string {

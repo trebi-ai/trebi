@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -85,11 +86,16 @@ type Checker struct {
 	// Hooks plays the cloud for an owned adapter. Nil skips the webhooks
 	// check.
 	Hooks HookSink
+	// SecretsFolder is a folder of a test vault. With it, the secrets check
+	// runs set, update, and delete in that folder. Empty skips them.
+	SecretsFolder string
 
 	mu       sync.Mutex
 	events   []Event
 	bad      []string
 	badLines []string
+	stderr   []byte   // the start of the adapter stderr, for the leak check
+	values   []string // resolved values that the leak check looks for
 	statuses []Status
 	done     map[string]AuthDoneParams
 	sent     sentMessage
@@ -164,6 +170,28 @@ func (c *Checker) BadLine(err error) {
 	c.badLines = append(c.badLines, err.Error())
 }
 
+// stderrKeep bounds the stderr that the checker keeps.
+const stderrKeep = 256 << 10
+
+// minSecretLen is the shortest value that the leak check looks for. A
+// shorter value matches ordinary log text.
+const minSecretLen = 6
+
+// Stderr returns a writer for the stderr of an owned adapter. The secrets
+// leak check reads what it keeps.
+func (c *Checker) Stderr() io.Writer { return checkerStderr{c} }
+
+type checkerStderr struct{ c *Checker }
+
+func (w checkerStderr) Write(p []byte) (int, error) {
+	w.c.mu.Lock()
+	defer w.c.mu.Unlock()
+	if room := stderrKeep - len(w.c.stderr); room > 0 {
+		w.c.stderr = append(w.c.stderr, p[:min(len(p), room)]...)
+	}
+	return len(p), nil
+}
+
 // checkRun collects the rows of one Run.
 type checkRun struct{ out []CheckResult }
 
@@ -212,7 +240,16 @@ func (c *Checker) Run(ctx context.Context, conn Caller) []CheckResult {
 		features = append([]string{"rooms.list"}, slices.Delete(features, i, i+1)...)
 	}
 	w := &writer{c: c, conn: conn}
+	secretsDone := false
 	for _, f := range features {
+		if strings.HasPrefix(f, "secrets.") {
+			if !secretsDone {
+				skip, err := c.secrets(ctx, conn, init.Features)
+				r.add("feature secrets", err, skip)
+				secretsDone = true
+			}
+			continue
+		}
 		if f == "rooms.list" {
 			r.add("feature "+f, c.rooms(ctx, conn, &room), "")
 			w.room = c.writeRoom(room)
@@ -604,12 +641,14 @@ func (c *Checker) keep(events []Event) {
 	c.events = append(c.events, events...)
 }
 
-// probes are the requests the checker sends for a feature the adapter does
-// not declare. Each must answer unsupported.
-var probes = []struct { //nolint:gochecknoglobals // immutable probe table
+type probe struct {
 	method string
 	params any
-}{
+}
+
+// probes are the requests the checker sends for a feature the adapter does
+// not declare. Each must answer unsupported.
+var probes = []probe{ //nolint:gochecknoglobals // immutable probe table
 	{MethodMessagesEdit, EditParams{Room: "conformance", MessageID: "conformance", Text: "x"}},
 	{MethodReactionsAdd, ReactionParams{Room: "conformance", MessageID: "conformance", Emoji: "+1"}},
 	{MethodMessagesSeen, SeenParams{Room: "conformance", MessageID: "conformance"}},
@@ -622,20 +661,213 @@ var probes = []struct { //nolint:gochecknoglobals // immutable probe table
 	{MethodTyping, TypingParams{Room: "conformance"}},
 }
 
-// unsupported sends one request of a feature the adapter does not declare.
+// secretProbes are the secrets requests for an undeclared feature. They
+// never write: an adapter that wrongly runs one finds no item.
+var secretProbes = []probe{ //nolint:gochecknoglobals // immutable probe table
+	{MethodSecretsResolve, SecretsResolveParams{Refs: []string{"conformance"}}},
+	{MethodSecretsList, SecretsListParams{Limit: 1}},
+	{MethodSecretsUpdate, SecretsUpdateParams{Ref: "conformance", Value: "conformance"}},
+	{MethodSecretsDelete, SecretsDeleteParams{Ref: "conformance"}},
+}
+
+// unsupported sends one request of a channel feature and one request of a
+// secrets feature that the adapter does not declare.
 func (c *Checker) unsupported(ctx context.Context, conn Caller, features []string) (string, error) {
-	for _, p := range probes {
-		f := FeatureOf(p.method)
-		if slices.Contains(features, f) {
-			continue
+	probed := false
+	for _, table := range [][]probe{probes, secretProbes} {
+		for _, p := range table {
+			f := FeatureOf(p.method)
+			if slices.Contains(features, f) {
+				continue
+			}
+			err := conn.Call(ctx, p.method, p.params, nil)
+			if CodeOf(err) != CodeUnsupported {
+				return "", fmt.Errorf("%s (feature %s not declared) answered %v, want %s", p.method, f, err, CodeUnsupported)
+			}
+			probed = true
+			break
 		}
-		err := conn.Call(ctx, p.method, p.params, nil)
-		if CodeOf(err) != CodeUnsupported {
-			return "", fmt.Errorf("%s (feature %s not declared) answered %v, want %s", p.method, f, err, CodeUnsupported)
-		}
-		return "", nil
 	}
-	return "the adapter declares every feature", nil
+	if !probed {
+		return "the adapter declares every feature", nil
+	}
+	return "", nil
+}
+
+// secrets checks the secrets methods: the paging and the case-insensitive
+// filter of list, resolve of a known and an unknown ref, and, in the test
+// folder, set, update, and delete. It skips when the vault is locked.
+func (c *Checker) secrets(ctx context.Context, conn Caller, features []string) (string, error) {
+	var first SecretsPage
+	if err := conn.Call(ctx, MethodSecretsList, SecretsListParams{Limit: 2}, &first); err != nil {
+		if CodeOf(err) == CodeAuthRequired {
+			return "the vault is locked", nil
+		}
+		return "", fmt.Errorf("secrets/list: %w", err)
+	}
+	var errs []string
+	errs = append(errs, c.secretsPaging(ctx, conn, first)...)
+	if len(first.Items) > 0 {
+		errs = append(errs, c.secretsFilter(ctx, conn, first.Items[0])...)
+		errs = append(errs, c.secretsResolve(ctx, conn, first.Items[0])...)
+	}
+	var res SecretsResolveResult
+	unknown := "conformance-unknown-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	if err := conn.Call(ctx, MethodSecretsResolve, SecretsResolveParams{Refs: []string{unknown}}, &res); err != nil {
+		errs = append(errs, "secrets/resolve of an unknown ref answered "+err.Error()+"; it must list the ref in missing")
+	} else if _, ok := res.Values[unknown]; ok || !slices.Contains(res.Missing, unknown) {
+		errs = append(errs, "secrets/resolve of an unknown ref must list it in missing, with no value")
+	}
+	if c.SecretsFolder != "" && slices.Contains(features, "secrets.set") {
+		errs = append(errs, c.secretsWrite(ctx, conn, features)...)
+	}
+	if len(errs) > 0 {
+		return "", errors.New(strings.Join(errs, "; "))
+	}
+	return "", nil
+}
+
+// secretsPaging checks limit, total, and next of a page of two items.
+func (c *Checker) secretsPaging(ctx context.Context, conn Caller, first SecretsPage) []string {
+	var errs []string
+	if len(first.Items) > 2 {
+		errs = append(errs, fmt.Sprintf("secrets/list with limit 2 returned %d items", len(first.Items)))
+	}
+	if slices.ContainsFunc(first.Items, func(i SecretItem) bool { return i.Ref == "" || i.Name == "" }) {
+		errs = append(errs, "secrets/list: an item has no ref or name")
+	}
+	if first.Total < len(first.Items) {
+		errs = append(errs, fmt.Sprintf("secrets/list: total is %d, the page has %d items", first.Total, len(first.Items)))
+	}
+	more := first.Total > len(first.Items)
+	switch {
+	case more && first.Next == "":
+		errs = append(errs, fmt.Sprintf("secrets/list: total is %d, the page has %d items, and next is empty", first.Total, len(first.Items)))
+	case !more && first.Next != "":
+		errs = append(errs, "secrets/list: next is set on the last page")
+	}
+	if first.Next == "" {
+		return errs
+	}
+	var second SecretsPage
+	if err := conn.Call(ctx, MethodSecretsList, SecretsListParams{Limit: 2, Page: first.Next}, &second); err != nil {
+		return append(errs, "secrets/list with next: "+err.Error())
+	}
+	if len(second.Items) > 2 {
+		errs = append(errs, fmt.Sprintf("secrets/list with limit 2 and next returned %d items", len(second.Items)))
+	}
+	for _, i := range second.Items {
+		if slices.ContainsFunc(first.Items, func(f SecretItem) bool { return f.Ref == i.Ref }) {
+			errs = append(errs, "secrets/list: next returns the item "+i.Ref+" of the first page")
+		}
+	}
+	return errs
+}
+
+// secretsFilter checks that the query matches the name of an item in
+// upper and lower case, and only a name that holds the query.
+func (c *Checker) secretsFilter(ctx context.Context, conn Caller, item SecretItem) []string {
+	var errs []string
+	for _, q := range []string{strings.ToUpper(item.Name), strings.ToLower(item.Name)} {
+		var page SecretsPage
+		if err := conn.Call(ctx, MethodSecretsList, SecretsListParams{Query: q, Limit: 100}, &page); err != nil {
+			return append(errs, "secrets/list with a query: "+err.Error())
+		}
+		if !slices.ContainsFunc(page.Items, func(i SecretItem) bool { return i.Ref == item.Ref }) {
+			errs = append(errs, "secrets/list: the query "+strconv.Quote(q)+" does not find the item "+strconv.Quote(item.Name)+"; the filter is case-insensitive")
+		}
+		if slices.ContainsFunc(page.Items, func(i SecretItem) bool { return !strings.Contains(strings.ToLower(i.Name), strings.ToLower(q)) }) {
+			errs = append(errs, "secrets/list: the query "+strconv.Quote(q)+" returns an item whose name does not hold it")
+		}
+	}
+	return errs
+}
+
+// valueRef is the ref that resolve takes for an item: the item, or its
+// first field.
+func (i SecretItem) valueRef() string {
+	if len(i.Fields) > 0 {
+		return i.Ref + "#" + i.Fields[0]
+	}
+	return i.Ref
+}
+
+// secretsResolve resolves one item and keeps the value for the leak check.
+func (c *Checker) secretsResolve(ctx context.Context, conn Caller, item SecretItem) []string {
+	ref := item.valueRef()
+	var res SecretsResolveResult
+	if err := conn.Call(ctx, MethodSecretsResolve, SecretsResolveParams{Refs: []string{ref}}, &res); err != nil {
+		return []string{"secrets/resolve of " + strconv.Quote(ref) + ": " + err.Error()}
+	}
+	v, ok := res.Values[ref]
+	if !ok || slices.Contains(res.Missing, ref) {
+		return []string{"secrets/resolve of the listed ref " + strconv.Quote(ref) + " returned no value"}
+	}
+	c.keepSecret(v)
+	return nil
+}
+
+// keepSecret adds a value to the leak check.
+func (c *Checker) keepSecret(v string) {
+	if len([]rune(v)) < minSecretLen {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.values = append(c.values, v)
+}
+
+// secretsWrite runs set, update, and delete on one item of the test folder.
+func (c *Checker) secretsWrite(ctx context.Context, conn Caller, features []string) []string {
+	stamp := strconv.FormatInt(time.Now().UnixNano(), 36)
+	first, second := "conformance-value-"+stamp, "conformance-changed-"+stamp
+	var item SecretItem
+	if err := conn.Call(ctx, MethodSecretsSet, SecretsSetParams{Folder: c.SecretsFolder, Name: "conformance-" + stamp, Value: first}, &item); err != nil {
+		return []string{"secrets/set: " + err.Error()}
+	}
+	c.keepSecret(first)
+	canDelete := slices.Contains(features, "secrets.delete")
+	deleted := false
+	if canDelete {
+		defer func() {
+			if !deleted {
+				_ = conn.Call(ctx, MethodSecretsDelete, SecretsDeleteParams{Ref: item.Ref}, nil) //nolint:errcheck // a cleanup of the test item
+			}
+		}()
+	}
+	var errs []string
+	ref := item.valueRef()
+	resolved := func(want string) {
+		var res SecretsResolveResult
+		if err := conn.Call(ctx, MethodSecretsResolve, SecretsResolveParams{Refs: []string{ref}}, &res); err != nil {
+			errs = append(errs, "secrets/resolve of the new item: "+err.Error())
+		} else if res.Values[ref] != want {
+			errs = append(errs, "secrets/resolve of the new item does not return the value that was written")
+		}
+	}
+	if item.Ref == "" {
+		return []string{"secrets/set: the item has no ref"}
+	}
+	resolved(first)
+	if slices.Contains(features, "secrets.update") {
+		if err := conn.Call(ctx, MethodSecretsUpdate, SecretsUpdateParams{Ref: ref, Value: second}, &SecretItem{}); err != nil {
+			errs = append(errs, "secrets/update: "+err.Error())
+		} else {
+			c.keepSecret(second)
+			resolved(second)
+		}
+	}
+	if canDelete {
+		if err := conn.Call(ctx, MethodSecretsDelete, SecretsDeleteParams{Ref: item.Ref}, nil); err != nil {
+			return append(errs, "secrets/delete: "+err.Error())
+		}
+		deleted = true
+		var res SecretsResolveResult
+		if err := conn.Call(ctx, MethodSecretsResolve, SecretsResolveParams{Refs: []string{ref}}, &res); err != nil || !slices.Contains(res.Missing, ref) {
+			errs = append(errs, "secrets/resolve of a deleted item must list it in missing")
+		}
+	}
+	return errs
 }
 
 // send sends one message twice with one key. The adapter must return one
@@ -815,10 +1047,16 @@ func (c *Checker) attachmentsIn() (string, error) {
 	return "", nil
 }
 
-// cleanStdout fails when a stdout line was not JSON-RPC 2.0.
+// cleanStdout fails when a stdout line was not JSON-RPC 2.0, or when a
+// resolved secret value is in a stray stdout line or in stderr.
 func (c *Checker) cleanStdout() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	for _, v := range c.values {
+		if strings.Contains(string(c.stderr), v) || slices.ContainsFunc(c.badLines, func(l string) bool { return strings.Contains(l, v) }) {
+			return errors.New("an adapter never writes a secret value to stdout or stderr, but a resolved value is in the output")
+		}
+	}
 	if len(c.badLines) == 0 {
 		return nil
 	}

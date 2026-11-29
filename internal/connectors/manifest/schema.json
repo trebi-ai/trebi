@@ -9,7 +9,8 @@
   "anyOf": [
     {"required": ["actions"]},
     {"required": ["events"]},
-    {"required": ["channel"]}
+    {"required": ["channel"]},
+    {"required": ["secrets"]}
   ],
   "properties": {
     "schema": {"const": "trebi-connector/1"},
@@ -265,6 +266,21 @@
             "formats": {"type": "array", "items": {"enum": ["text", "markdown", "html"]}}
           }
         }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["features"],
+      "properties": {
+        "features": {
+          "type": "array",
+          "items": {"enum": ["secrets.resolve", "secrets.list", "secrets.set", "secrets.update", "secrets.delete"]}
+        },
+        "folders": {"type": "boolean"},
+        "fields": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "ref": {"type": "string"},
+        "cache_ttl": {"type": "integer", "minimum": 0, "maximum": 3600}
       }
     }
   },

@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","method":"status","params":{"state":"auth_required","reason":"locked","message":"The vault is locked."}}

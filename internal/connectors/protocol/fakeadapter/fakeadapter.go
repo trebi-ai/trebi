@@ -67,10 +67,19 @@ type Sandbox struct {
 	Options map[string][]protocol.FieldOption `json:"options,omitempty"`
 	// States override the state that sync answers for a subscription id.
 	States map[string]protocol.SubscriptionState `json:"states,omitempty"`
+	// Vault holds the items of the secrets methods.
+	Vault []VaultItem `json:"vault,omitempty"`
+	// Locked makes the vault ask for a login: status auth_required with
+	// reason locked, and auth_required on each secrets method. The login
+	// method of type existing unlocks it. With no Methods, a locked sandbox
+	// offers that one method.
+	Locked bool `json:"locked,omitempty"`
 	// Status replaces the first status after initialized.
 	Status *protocol.Status `json:"status,omitempty"`
 	// Stderr lines go to stderr at start.
 	Stderr []string `json:"stderr,omitempty"`
+	// Err gets the stderr lines of the sandbox. Nil means os.Stderr.
+	Err io.Writer `json:"-"`
 	// Synced is the last sync list, and Received holds each webhook
 	// request. An in-process test reads them.
 	Synced   []protocol.Subscription   `json:"-"`
@@ -107,6 +116,8 @@ const (
 	FaultRejectReplyTo = "reject_reply_to" // fails a send with reply_to
 	FaultAcceptForged  = "accept_forged"   // takes a webhook with a bad signature
 	FaultBusyWebhook   = "busy_webhook"    // answers each webhook with transient
+	FaultLeakSecret    = "leak_secret"     // writes each resolved value to stderr
+	FaultIgnoreLimit   = "ignore_limit"    // answers secrets/list with all items
 )
 
 // Files of a Reference sandbox in TREBI_STATE_DIR.
@@ -264,7 +275,7 @@ func (s *Sandbox) Serve(r io.Reader, w io.Writer) error {
 		return err
 	}
 	for _, l := range s.Stderr {
-		fmt.Fprintln(os.Stderr, l)
+		s.logErr(l)
 	}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), protocol.MaxLine)
@@ -317,6 +328,11 @@ func (s *Sandbox) afterReply(method string, result any, perr *protocol.Error) {
 	if perr == nil {
 		switch r := result.(type) {
 		case protocol.AuthBeginResult:
+			if r.Step.Kind == protocol.StepWait && s.Locked {
+				s.notify(protocol.MethodStatus, protocol.Status{State: protocol.StateAuthPending})
+				s.Locked = false
+				s.finishLogin(r.FlowID)
+			}
 			if r.Step.Kind == protocol.StepQR {
 				s.notify(protocol.MethodStatus, protocol.Status{State: protocol.StateAuthPending})
 				s.notify(protocol.MethodAuthStep, protocol.AuthStepParams{FlowID: r.FlowID, Step: protocol.Step{Kind: protocol.StepQR, Data: "sandbox-qr-2"}})
@@ -355,7 +371,10 @@ func (s *Sandbox) handle(m protocol.Message) (any, *protocol.Error) {
 	case protocol.MethodAuthStatus:
 		return protocol.AuthStatusResult{State: s.state(), Account: s.account(), Accounts: s.Accounts}, nil
 	case protocol.MethodAuthMethods:
-		return protocol.AuthMethodsResult{Methods: append([]protocol.LoginMethod{}, s.Methods...)}, nil
+		return protocol.AuthMethodsResult{Methods: append([]protocol.LoginMethod{}, s.methods()...)}, nil
+	case protocol.MethodSecretsResolve, protocol.MethodSecretsList, protocol.MethodSecretsSet,
+		protocol.MethodSecretsUpdate, protocol.MethodSecretsDelete:
+		return s.secrets(m)
 	case protocol.MethodAuthBegin:
 		return s.begin(m.Params)
 	case protocol.MethodAuthSubmit:
@@ -477,6 +496,15 @@ func (s *Sandbox) save(name string, v any) error {
 	return os.Rename(tmp, filepath.Join(s.stateDir, name))
 }
 
+// logErr writes one line to the stderr of the sandbox.
+func (s *Sandbox) logErr(line string) {
+	w := s.Err
+	if w == nil {
+		w = os.Stderr
+	}
+	fmt.Fprintln(w, line)
+}
+
 func (s *Sandbox) has(fault string) bool { return slices.Contains(s.Faults, fault) }
 
 // missing returns the first required input with no value, or "".
@@ -559,7 +587,8 @@ func (s *Sandbox) begin(raw json.RawMessage) (any, *protocol.Error) {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, protocol.NewError(protocol.CodeInvalid, err.Error())
 	}
-	i := slices.IndexFunc(s.Methods, func(m protocol.LoginMethod) bool {
+	methods := s.methods()
+	i := slices.IndexFunc(methods, func(m protocol.LoginMethod) bool {
 		return m.ID == p.Method || (p.Method == "" && m.Available)
 	})
 	switch {
@@ -567,13 +596,17 @@ func (s *Sandbox) begin(raw json.RawMessage) (any, *protocol.Error) {
 		return nil, protocol.NewError(protocol.CodeInvalid, "no login method is available")
 	case i < 0:
 		return nil, protocol.NewError(protocol.CodeInvalid, "unknown login method "+strconv.Quote(p.Method))
-	case !s.Methods[i].Available:
-		return nil, protocol.NewError(protocol.CodeInvalid, s.Methods[i].Reason)
+	case !methods[i].Available:
+		return nil, protocol.NewError(protocol.CodeInvalid, methods[i].Reason)
 	}
 	s.flows++
 	id := "f" + strconv.Itoa(s.flows)
-	step, ok := s.Steps[s.Methods[i].ID]
-	if !ok {
+	step, ok := s.Steps[methods[i].ID]
+	switch {
+	case ok:
+	case s.Locked && methods[i].Type == protocol.LoginExisting:
+		step = protocol.Step{Kind: protocol.StepWait, Message: "Unlocking the vault"}
+	default:
 		step = protocol.Step{Kind: protocol.StepQR, Data: "sandbox-qr-1"}
 	}
 	if len(step.Fields) > 0 {
@@ -624,8 +657,17 @@ func (s *Sandbox) finishLogin(flowID string) {
 	s.notify(protocol.MethodStatus, protocol.Status{State: protocol.StateConnected, Account: s.account(), Accounts: s.Accounts})
 }
 
+// methods are the login methods. A locked sandbox with none offers the
+// existing login that unlocks it.
+func (s *Sandbox) methods() []protocol.LoginMethod {
+	if len(s.Methods) == 0 && s.Locked {
+		return []protocol.LoginMethod{{ID: "existing", Type: protocol.LoginExisting, Label: "Unlock the vault", Available: true}}
+	}
+	return s.Methods
+}
+
 func (s *Sandbox) state() string {
-	if s.missing() != "" || (!s.LoggedIn && len(s.Methods) > 0) {
+	if s.missing() != "" || s.Locked || (!s.LoggedIn && len(s.Methods) > 0) {
 		return protocol.StateAuthRequired
 	}
 	return protocol.StateConnected
@@ -634,6 +676,9 @@ func (s *Sandbox) state() string {
 func (s *Sandbox) reason() string {
 	if s.missing() != "" {
 		return protocol.ReasonMissingInput
+	}
+	if s.Locked {
+		return protocol.ReasonLocked
 	}
 	if s.state() == protocol.StateAuthRequired {
 		return protocol.ReasonNone

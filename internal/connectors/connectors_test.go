@@ -2512,3 +2512,80 @@ func TestGetForManagedMatchesList(t *testing.T) {
 		t.Fatal("the inherited server did not merge into the row of the connection")
 	}
 }
+
+func TestSecretsCallUnsupported(t *testing.T) {
+	svc := startSecretSource(t, []string{manifest.FeatureRoomsList}, nil)
+	ctx := context.Background()
+	if _, err := svc.SecretsList(ctx, "vault", protocol.SecretsListParams{}); protocol.CodeOf(err) != protocol.CodeUnsupported {
+		t.Fatalf("list without the feature: %v", err)
+	}
+	if _, err := svc.SecretsResolve(ctx, "vault", []string{"a"}); protocol.CodeOf(err) != protocol.CodeUnsupported {
+		t.Fatalf("resolve without the feature: %v", err)
+	}
+	if err := svc.SecretsDelete(ctx, "vault", protocol.SecretsDeleteParams{Ref: "a"}); protocol.CodeOf(err) != protocol.CodeUnsupported {
+		t.Fatalf("delete without the feature: %v", err)
+	}
+	if _, err := svc.SecretsList(ctx, "nope", protocol.SecretsListParams{}); protocol.CodeOf(err) != protocol.CodeTransient {
+		t.Fatalf("list on an instance that does not run: %v", err)
+	}
+}
+
+func TestSecretsCallWrappers(t *testing.T) {
+	vault := []fakeadapter.VaultItem{{Folder: "Dev", Name: "Github", Fields: map[string]string{"password": "pw-1"}}}
+	svc := startSecretSource(t, []string{
+		manifest.FeatureSecretsResolve, manifest.FeatureSecretsList, manifest.FeatureSecretsSet,
+		manifest.FeatureSecretsUpdate, manifest.FeatureSecretsDelete,
+	}, vault)
+	ctx := context.Background()
+	page, err := svc.SecretsList(ctx, "vault", protocol.SecretsListParams{Query: "GIT"})
+	if err != nil || page.Total != 1 || page.Items[0].Ref != "Dev/Github" {
+		t.Fatalf("list %+v %v", page, err)
+	}
+	res, err := svc.SecretsResolve(ctx, "vault", []string{"Dev/Github#password", "Dev/Nope"})
+	if err != nil || res.Values["Dev/Github#password"] != "pw-1" || !slices.Equal(res.Missing, []string{"Dev/Nope"}) {
+		t.Fatalf("resolve %+v %v", res, err)
+	}
+	item, err := svc.SecretsSet(ctx, "vault", protocol.SecretsSetParams{Folder: "Dev", Name: "Deploy", Field: "password", Value: "pw-2"})
+	if err != nil || item.Ref != "Dev/Deploy" {
+		t.Fatalf("set %+v %v", item, err)
+	}
+	if _, err := svc.SecretsUpdate(ctx, "vault", protocol.SecretsUpdateParams{Ref: "Dev/Deploy#password", Value: "pw-3"}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err = svc.SecretsResolve(ctx, "vault", []string{"Dev/Deploy#password"}); err != nil || res.Values["Dev/Deploy#password"] != "pw-3" {
+		t.Fatalf("resolve after update %+v %v", res, err)
+	}
+	if err := svc.SecretsDelete(ctx, "vault", protocol.SecretsDeleteParams{Ref: "Dev/Deploy"}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err = svc.SecretsResolve(ctx, "vault", []string{"Dev/Deploy#password"}); err != nil || len(res.Missing) != 1 {
+		t.Fatalf("resolve after delete %+v %v", res, err)
+	}
+}
+
+// startSecretSource starts a sandbox adapter with the given features and
+// vault, and waits until it is connected.
+func startSecretSource(t *testing.T, features []string, vault []fakeadapter.VaultItem) *connectors.Service {
+	t.Helper()
+	_, _, svc := openStack(t)
+	ctx := context.Background()
+	sb := &fakeadapter.Sandbox{Result: protocol.InitializeResult{Features: features}, Vault: vault}
+	path := filepath.Join(t.TempDir(), "sandbox.json")
+	if err := sb.WriteFile(path); err != nil {
+		t.Fatal(err)
+	}
+	e := inline("vault", func(m *manifest.Manifest) {
+		m.Events = &manifest.Events{Protocol: manifest.ProtocolConnector, Command: `"` + os.Args[0] + `"`}
+		m.Secrets = &manifest.Secrets{Features: []string{manifest.FeatureSecretsResolve, manifest.FeatureSecretsList}}
+	})
+	e.Inputs = map[string]string{fakeadapter.Env: "sandbox:" + path}
+	if _, err := svc.Create(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Start(ctx, "vault"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Stop("vault") })
+	waitUntil(t, func() bool { return svc.AuthState("vault").State == protocol.StateConnected }, "vault not connected")
+	return svc
+}

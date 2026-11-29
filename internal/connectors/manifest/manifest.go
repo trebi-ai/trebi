@@ -45,6 +45,7 @@ type Manifest struct {
 	Actions     *Actions `yaml:"actions,omitempty" json:"actions,omitempty"`
 	Events      *Events  `yaml:"events,omitempty" json:"events,omitempty"`
 	Channel     *Channel `yaml:"channel,omitempty" json:"channel,omitempty"`
+	Secrets     *Secrets `yaml:"secrets,omitempty" json:"secrets,omitempty"`
 }
 
 // Install lists the install methods. The first method that works wins.
@@ -330,6 +331,23 @@ type Channel struct {
 	Limits   Limits   `yaml:"limits,omitempty" json:"limits,omitzero"`
 }
 
+// Secrets is the block of a connector that keeps secret values.
+type Secrets struct {
+	Features []string `yaml:"features" json:"features"`                       // secrets.resolve and secrets.list are required
+	Folders  bool     `yaml:"folders,omitempty" json:"folders,omitempty"`     // items live in folders; the user picks the folders that Trebi can reach
+	Fields   []string `yaml:"fields,omitempty" json:"fields,omitempty"`       // for example password, username, notes; empty means one value per item
+	Ref      string   `yaml:"ref,omitempty" json:"ref,omitempty"`             // display hint for advanced mode, for example "Folder/Item#field"
+	CacheTTL *int     `yaml:"cache_ttl,omitempty" json:"cache_ttl,omitempty"` // seconds, 0 to 3600; nil means defaultSecretsCacheTTL, 0 means no cache
+}
+
+// CacheSeconds returns how long Trebi may cache a resolved value.
+func (s Secrets) CacheSeconds() int {
+	if s.CacheTTL == nil {
+		return defaultSecretsCacheTTL
+	}
+	return *s.CacheTTL
+}
+
 // Limits bound one message of a channel.
 type Limits struct {
 	MaxText int      `yaml:"max_text,omitempty" json:"max_text,omitempty"`
@@ -383,10 +401,12 @@ const (
 	// EventMessage is the event type that makes a channel conversational.
 	EventMessage = "message"
 
-	defaultSkillPath      = "skill"
-	defaultMaxEvents      = 500
-	defaultCatchupTimeout = 2 * time.Minute
-	minPoll               = 10 * time.Second
+	defaultSkillPath       = "skill"
+	defaultMaxEvents       = 500
+	defaultCatchupTimeout  = 2 * time.Minute
+	defaultSecretsCacheTTL = 60
+	maxSecretsCacheTTL     = 3600
+	minPoll                = 10 * time.Second
 )
 
 // Channel features (Part D.5).
@@ -407,6 +427,15 @@ const (
 
 	FeatureSubscriptions = "subscriptions"
 	FeatureWebhooks      = "webhooks"
+)
+
+// Secrets features.
+const (
+	FeatureSecretsResolve = "secrets.resolve"
+	FeatureSecretsList    = "secrets.list"
+	FeatureSecretsSet     = "secrets.set"
+	FeatureSecretsUpdate  = "secrets.update"
+	FeatureSecretsDelete  = "secrets.delete"
 )
 
 // Limits of the watch form and the hosted hook.
@@ -603,6 +632,9 @@ func (m Manifest) Capabilities() []string {
 	if m.Channel != nil {
 		out = append(out, "channel")
 	}
+	if m.Secrets != nil {
+		out = append(out, "secrets")
+	}
 	return out
 }
 
@@ -707,7 +739,7 @@ func (m Manifest) EventSchemas(dir string) (map[string]*jsonschema.Resolved, err
 }
 
 // Features returns the promised features: the channel features, then
-// subscriptions and webhooks.
+// subscriptions and webhooks, then the secrets features.
 func (m Manifest) Features() []string {
 	var out []string
 	if m.Channel != nil {
@@ -718,6 +750,9 @@ func (m Manifest) Features() []string {
 		if m.Events.Subscriptions.Webhook != nil {
 			out = append(out, FeatureWebhooks)
 		}
+	}
+	if m.Secrets != nil {
+		out = append(out, m.Secrets.Features...)
 	}
 	return out
 }
@@ -767,6 +802,7 @@ func (m Manifest) Validate() error {
 	v.actions(m)
 	v.events(m)
 	v.channel(m)
+	v.secrets(m)
 	if len(v.errs) == 0 {
 		return nil
 	}
@@ -836,8 +872,8 @@ func (v *validator) identity(m Manifest) {
 	if _, err := ParseVersion(m.Version); err != nil {
 		v.add("version", err.Error())
 	}
-	if m.Actions == nil && m.Events == nil && m.Channel == nil {
-		v.add("", "at least one of actions, events, channel is required")
+	if m.Actions == nil && m.Events == nil && m.Channel == nil && m.Secrets == nil {
+		v.add("", "at least one of actions, events, channel, secrets is required")
 	}
 	if m.Icon != "" && !relativePath(m.Icon) {
 		v.add("icon", "must be a path in the entry folder")
@@ -1371,6 +1407,32 @@ func (v *validator) channel(m Manifest) {
 	if c.Limits.MaxText < 0 {
 		v.add("channel.limits.max_text", "must not be negative")
 	}
+}
+
+func (v *validator) secrets(m Manifest) {
+	sec := m.Secrets
+	if sec == nil {
+		return
+	}
+	if m.Protocol() != ProtocolConnector {
+		v.add("secrets", "needs events.protocol: "+ProtocolConnector)
+	}
+	for _, f := range sec.Features {
+		if !slices.Contains(SecretFeatures(), f) {
+			v.add("secrets.features", "unknown feature "+strconv.Quote(f))
+		}
+	}
+	if !slices.Contains(sec.Features, FeatureSecretsResolve) || !slices.Contains(sec.Features, FeatureSecretsList) {
+		v.add("secrets.features", "must include "+FeatureSecretsResolve+" and "+FeatureSecretsList)
+	}
+	if sec.CacheTTL != nil && (*sec.CacheTTL < 0 || *sec.CacheTTL > maxSecretsCacheTTL) {
+		v.add("secrets.cache_ttl", "must be between 0 and "+strconv.Itoa(maxSecretsCacheTTL))
+	}
+}
+
+// SecretFeatures lists every secrets feature.
+func SecretFeatures() []string {
+	return []string{FeatureSecretsResolve, FeatureSecretsList, FeatureSecretsSet, FeatureSecretsUpdate, FeatureSecretsDelete}
 }
 
 // ChannelFeatures lists every channel feature (Part D.5).

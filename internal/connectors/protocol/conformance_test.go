@@ -3,6 +3,7 @@ package protocol_test
 import (
 	"context"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
@@ -73,8 +74,8 @@ func TestConformanceSandboxReference(t *testing.T) {
 	for check, r := range res {
 		want := protocol.CheckPass
 		switch check {
-		case "unsupported", "attachments in":
-			want = protocol.CheckSkip // every feature declared; no state folder in process
+		case "attachments in":
+			want = protocol.CheckSkip // no state folder in process
 		case "subscriptions", "webhooks":
 			want = protocol.CheckSkip // the conformance package proves them
 		}
@@ -187,5 +188,98 @@ func declared() []protocol.LoginMethod {
 		{ID: "qr", Type: protocol.LoginPhone},
 		{ID: "pick", Type: protocol.LoginExisting},
 		{ID: "web", Type: protocol.LoginBrowser},
+	}
+}
+
+var secretFeatures = []string{"secrets.resolve", "secrets.list", "secrets.set", "secrets.update", "secrets.delete"} //nolint:gochecknoglobals // test table
+
+func TestConformanceSecretsFake(t *testing.T) {
+	t.Parallel()
+	c := &protocol.Checker{Features: secretFeatures, SecretsFolder: "Sandbox"}
+	res := runChecker(t, vaultSandbox(), c)
+	for _, check := range []string{"initialize", "feature secrets", "unsupported", "clean stdout", "shutdown"} {
+		if r := res[check]; r.Status != protocol.CheckPass {
+			t.Errorf("%s = %+v", check, r)
+		}
+	}
+}
+
+func TestConformanceSecretsPartial(t *testing.T) {
+	t.Parallel()
+	sb := vaultSandbox()
+	sb.Result.Features = secretFeatures[:2]
+	c := &protocol.Checker{Features: sb.Result.Features, SecretsFolder: "Sandbox"}
+	res := runChecker(t, sb, c)
+	if r := res["feature secrets"]; r.Status != protocol.CheckPass {
+		t.Errorf("feature secrets = %+v", r)
+	}
+	// The secrets probe hits set, update, or delete, which the fake refuses.
+	if r := res["unsupported"]; r.Status != protocol.CheckPass {
+		t.Errorf("unsupported = %+v", r)
+	}
+}
+
+func TestConformanceSecretsLeak(t *testing.T) {
+	t.Parallel()
+	sb := vaultSandbox()
+	sb.Faults = []string{fakeadapter.FaultLeakSecret}
+	c := &protocol.Checker{Features: secretFeatures}
+	sb.Err = c.Stderr()
+	res := runChecker(t, sb, c)
+	if r := res["clean stdout"]; r.Status != protocol.CheckFail || strings.Contains(r.Message, "password") {
+		t.Fatalf("clean stdout = %+v", r)
+	}
+	if r := res["feature secrets"]; r.Status != protocol.CheckPass {
+		t.Fatalf("feature secrets = %+v", r)
+	}
+}
+
+func TestConformanceSecretsFailures(t *testing.T) {
+	t.Parallel()
+	// A sandbox that answers each list with every item breaks limit, total, and next.
+	sb := vaultSandbox()
+	sb.Faults = []string{fakeadapter.FaultIgnoreLimit}
+	res := runChecker(t, sb, &protocol.Checker{Features: secretFeatures})
+	if r := res["feature secrets"]; r.Status != protocol.CheckFail || !strings.Contains(r.Message, "limit 2") {
+		t.Fatalf("feature secrets = %+v", r)
+	}
+}
+
+func TestConformanceSecretsLocked(t *testing.T) {
+	t.Parallel()
+	methods := []protocol.LoginMethod{{ID: "existing", Type: protocol.LoginExisting}}
+	locked := func() *fakeadapter.Sandbox {
+		sb := vaultSandbox()
+		sb.Locked = true
+		sb.Methods = []protocol.LoginMethod{{ID: "existing", Type: protocol.LoginExisting, Available: true}}
+		return sb
+	}
+	// Outside the sandbox, the checker does not log in: it skips.
+	res := runChecker(t, locked(), &protocol.Checker{Features: secretFeatures, Methods: methods, SkipLogin: true})
+	if r := res["feature secrets"]; r.Status != protocol.CheckSkip || !strings.Contains(r.Message, "locked") {
+		t.Fatalf("feature secrets = %+v", r)
+	}
+	// In the sandbox, the existing login unlocks the vault.
+	res = runChecker(t, locked(), &protocol.Checker{Features: secretFeatures, Methods: methods, Sandbox: true, EmptyState: true})
+	if r := res["sandbox login"]; r.Status != protocol.CheckPass {
+		t.Fatalf("sandbox login = %+v", r)
+	}
+	if r := res["feature secrets"]; r.Status != protocol.CheckPass {
+		t.Fatalf("feature secrets = %+v", r)
+	}
+	if r := res["status"]; r.Status != protocol.CheckPass {
+		t.Fatalf("status = %+v", r)
+	}
+}
+
+// vaultSandbox is a sandbox over a vault of three items, with no login.
+func vaultSandbox() *fakeadapter.Sandbox {
+	return &fakeadapter.Sandbox{
+		Result: protocol.InitializeResult{Protocol: protocol.Version, Features: secretFeatures},
+		Vault: []fakeadapter.VaultItem{
+			{Folder: "Dev", Name: "Github", Fields: map[string]string{"password": "gh-password-1", "username": "octo"}},
+			{Folder: "Dev", Name: "Gitlab", Fields: map[string]string{"password": "gl-password-1"}},
+			{Folder: "Ops", Name: "Pager", Fields: map[string]string{"": "pager-token-1"}},
+		},
 	}
 }
