@@ -24,8 +24,6 @@ func (s *Server) routeSecrets(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /v1/secrets/{name}", s.handleSecretPut)
 	mux.HandleFunc("DELETE /v1/secrets/{name}", s.handleSecretDelete)
 	mux.HandleFunc("POST /v1/secrets/requests", s.handleSecretRequest)
-	mux.HandleFunc("POST /v1/secrets/exec", s.handleSecretExec)
-	mux.HandleFunc("GET /v1/secrets/exec/{request_id}", s.handleSecretExecState)
 	mux.HandleFunc("GET /v1/secrets/sources", s.handleSecretSources)
 	mux.HandleFunc("GET /v1/secrets/sources/{source}/actions", s.handleSecretActions)
 	mux.HandleFunc("PUT /v1/secrets/sources/{source}/actions/{action}", s.handleSecretActionState)
@@ -33,6 +31,13 @@ func (s *Server) routeSecrets(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/secrets/sources/{source}/items", s.handleSecretItems)
 	mux.HandleFunc("POST /v1/secrets/sources/{source}/refresh", s.handleSecretRefresh)
 	mux.HandleFunc("GET /v1/secrets/activity", s.handleSecretActivity)
+	s.routeSecretExec(mux)
+}
+
+// routeSecretExec holds the only routes that return values.
+func (s *Server) routeSecretExec(mux *http.ServeMux) {
+	mux.HandleFunc("POST /v1/secrets/exec", s.handleSecretExec)
+	mux.HandleFunc("GET /v1/secrets/exec/{request_id}", s.handleSecretExecState)
 }
 
 // secretActor names the caller. No actor, or a phone, is the user.

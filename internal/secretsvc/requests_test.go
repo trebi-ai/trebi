@@ -332,35 +332,6 @@ func TestPruneActivity(t *testing.T) {
 	}
 }
 
-func newAsk(t *testing.T) (*Service, *fakeProvider, *fakeRequests) {
-	t.Helper()
-	f := newFake("bitwarden")
-	s, _ := newService(t, f)
-	rq := newFakeRequests()
-	s.SetRequests(rq)
-	return s, f, rq
-}
-
-func newFakeRequests() *fakeRequests { return &fakeRequests{reqs: map[string]*RequestInfo{}} }
-
-func TestExecUserGetsValuesNoRequest(t *testing.T) {
-	s, _, rq := newAsk(t)
-	ctx := context.Background()
-	if err := s.dir.Set("TOKEN", "tok-value-1"); err != nil {
-		t.Fatal(err)
-	}
-	x, err := s.Exec(ctx, Actor{}, execIn("API_TOKEN", "TOKEN"))
-	if err != nil || x.Outcome.State != secrets.OutcomeAllowed || x.Env["API_TOKEN"] != "tok-value-1" || x.Used["TOKEN"] != "tok-value-1" {
-		t.Fatalf("%+v %v", x, err)
-	}
-	if len(rq.reqs) != 0 {
-		t.Fatalf("requests: %d", len(rq.reqs))
-	}
-	if got := execKinds(t, s); !slices.Equal(got, []string{"TOKEN:use:"}) {
-		t.Fatalf("activity: %v", got)
-	}
-}
-
 func TestExecAskOnceThenAskAgain(t *testing.T) {
 	s, _, rq := newAsk(t)
 	ctx := context.Background()
@@ -528,6 +499,24 @@ func TestExecDeclaredAndOffAndBadInput(t *testing.T) {
 	}
 }
 
+func TestExecUserGetsValuesNoRequest(t *testing.T) {
+	s, _, rq := newAsk(t)
+	ctx := context.Background()
+	if err := s.dir.Set("TOKEN", "tok-value-1"); err != nil {
+		t.Fatal(err)
+	}
+	x, err := s.Exec(ctx, Actor{}, execIn("API_TOKEN", "TOKEN"))
+	if err != nil || x.Outcome.State != secrets.OutcomeAllowed || x.Env["API_TOKEN"] != "tok-value-1" || x.Used["TOKEN"] != "tok-value-1" {
+		t.Fatalf("%+v %v", x, err)
+	}
+	if len(rq.reqs) != 0 {
+		t.Fatalf("requests: %d", len(rq.reqs))
+	}
+	if got := execKinds(t, s); !slices.Equal(got, []string{"TOKEN:use:"}) {
+		t.Fatalf("activity: %v", got)
+	}
+}
+
 func execIn(pairs ...string) ExecIn {
 	in := ExecIn{Names: map[string]string{}, Reason: "deploy"}
 	for i := 0; i < len(pairs); i += 2 {
@@ -559,3 +548,14 @@ func execKinds(t *testing.T, s *Service) []string {
 	slices.Sort(kinds)
 	return kinds
 }
+
+func newAsk(t *testing.T) (*Service, *fakeProvider, *fakeRequests) {
+	t.Helper()
+	f := newFake("bitwarden")
+	s, _ := newService(t, f)
+	rq := newFakeRequests()
+	s.SetRequests(rq)
+	return s, f, rq
+}
+
+func newFakeRequests() *fakeRequests { return &fakeRequests{reqs: map[string]*RequestInfo{}} }
