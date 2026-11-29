@@ -121,12 +121,12 @@ func (d Delivery) prompt(truncate bool) string {
 // instruction is the fixed line for one decision (plan B.2).
 func instruction(t Type, d Decision, source string) string {
 	if source == SourceSecret {
-		switch {
-		case d == DecisionSubmit:
+		switch d {
+		case DecisionSubmit:
 			return "The user saved the secret in Trebi. You do not get the value. Use the name in the JSON below."
-		case d == DecisionApprove:
+		case DecisionApprove:
 			return "The user approved. Trebi saved the change. Do not send it again."
-		case d == DecisionReject:
+		case DecisionReject:
 			return "The user declined. Do not try again. Tell the user what you need."
 		}
 	}

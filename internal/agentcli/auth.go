@@ -114,7 +114,7 @@ type SecretStatus interface {
 	Status(ctx context.Context, names []string) (map[string]secrets.SourceState, []string, error)
 }
 
-var secretStatus atomic.Pointer[SecretStatus]
+var secretStatus atomic.Pointer[SecretStatus] //nolint:gochecknoglobals // set once by the daemon; the Tool.ProbeAuth interface has no field to inject it
 
 // SetSecretStatus sets the secret lookup of the auth checks. The daemon calls it.
 func SetSecretStatus(s SecretStatus) { secretStatus.Store(&s) }

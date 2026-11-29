@@ -2565,48 +2565,6 @@ func TestSecretsCallWrappers(t *testing.T) {
 	}
 }
 
-// startSecretSource starts a sandbox adapter with the given features and
-// vault, and waits until it is connected.
-func startSecretSource(t *testing.T, features []string, vault []fakeadapter.VaultItem) *connectors.Service {
-	t.Helper()
-	svc, _ := startVault(t, features, vault, false, nil)
-	return svc
-}
-
-// startVault is startSecretSource with a locked switch and a cache override.
-// A locked vault waits for auth_required.
-func startVault(t *testing.T, features []string, vault []fakeadapter.VaultItem, locked bool, ttl *int) (*connectors.Service, *secretsvc.Service) {
-	t.Helper()
-	st, _, svc := openStack(t)
-	ctx := context.Background()
-	sb := &fakeadapter.Sandbox{Result: protocol.InitializeResult{Features: features}, Vault: vault, Locked: locked}
-	path := filepath.Join(t.TempDir(), "sandbox.json")
-	if err := sb.WriteFile(path); err != nil {
-		t.Fatal(err)
-	}
-	e := inline("vault", func(m *manifest.Manifest) {
-		m.Events = &manifest.Events{Protocol: manifest.ProtocolConnector, Command: `"` + os.Args[0] + `"`}
-		m.Secrets = &manifest.Secrets{Features: []string{manifest.FeatureSecretsResolve, manifest.FeatureSecretsList}}
-	})
-	e.Inputs = map[string]string{fakeadapter.Env: "sandbox:" + path}
-	e.SecretCacheTTL = ttl
-	if _, err := svc.Create(ctx, e); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.Start(ctx, "vault"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = svc.Stop("vault") })
-	want := protocol.StateConnected
-	if locked {
-		want = protocol.StateAuthRequired
-	}
-	waitUntil(t, func() bool { return svc.AuthState("vault").State == want }, "vault state "+want)
-	ss := secretsvc.New(st, secrets.HomeDir(), svc.SecretProvider(), nil)
-	svc.SetSecrets(ss)
-	return svc, ss
-}
-
 var allSecretFeatures = []string{
 	manifest.FeatureSecretsResolve, manifest.FeatureSecretsList, manifest.FeatureSecretsSet,
 	manifest.FeatureSecretsUpdate, manifest.FeatureSecretsDelete,
@@ -2726,4 +2684,46 @@ func TestSourceCannotReadItself(t *testing.T) {
 	if protocol.CodeOf(err) != protocol.CodeInvalid || !strings.Contains(err.Error(), "cannot read its own secrets") {
 		t.Fatalf("env err = %v", err)
 	}
+}
+
+// startVault is startSecretSource with a locked switch and a cache override.
+// A locked vault waits for auth_required.
+func startVault(t *testing.T, features []string, vault []fakeadapter.VaultItem, locked bool, ttl *int) (*connectors.Service, *secretsvc.Service) {
+	t.Helper()
+	st, _, svc := openStack(t)
+	ctx := context.Background()
+	sb := &fakeadapter.Sandbox{Result: protocol.InitializeResult{Features: features}, Vault: vault, Locked: locked}
+	path := filepath.Join(t.TempDir(), "sandbox.json")
+	if err := sb.WriteFile(path); err != nil {
+		t.Fatal(err)
+	}
+	e := inline("vault", func(m *manifest.Manifest) {
+		m.Events = &manifest.Events{Protocol: manifest.ProtocolConnector, Command: `"` + os.Args[0] + `"`}
+		m.Secrets = &manifest.Secrets{Features: []string{manifest.FeatureSecretsResolve, manifest.FeatureSecretsList}}
+	})
+	e.Inputs = map[string]string{fakeadapter.Env: "sandbox:" + path}
+	e.SecretCacheTTL = ttl
+	if _, err := svc.Create(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Start(ctx, "vault"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Stop("vault") })
+	want := protocol.StateConnected
+	if locked {
+		want = protocol.StateAuthRequired
+	}
+	waitUntil(t, func() bool { return svc.AuthState("vault").State == want }, "vault state "+want)
+	ss := secretsvc.New(st, secrets.HomeDir(), svc.SecretProvider(), nil)
+	svc.SetSecrets(ss)
+	return svc, ss
+}
+
+// startSecretSource starts a sandbox adapter with the given features and
+// vault, and waits until it is connected.
+func startSecretSource(t *testing.T, features []string, vault []fakeadapter.VaultItem) *connectors.Service {
+	t.Helper()
+	svc, _ := startVault(t, features, vault, false, nil)
+	return svc
 }

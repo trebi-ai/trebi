@@ -30,10 +30,6 @@ func (c *countDecider) count() int {
 	return c.n
 }
 
-func secretForm(name string) FormOpts {
-	return FormOpts{Type: TypeSecret, Title: "Ask for " + name, Payload: Payload{Secret: &secrets.Ask{Names: []string{name}, Reason: "to call the API"}}}
-}
-
 func TestDeciderBySource(t *testing.T) {
 	h := newHarness(t)
 	chain, sec := &countDecider{}, &countDecider{}
@@ -122,6 +118,10 @@ func TestRequestValueNeverInRequestsTable(t *testing.T) {
 			}
 		}
 	}
+}
+
+func secretForm(name string) FormOpts {
+	return FormOpts{Type: TypeSecret, Title: "Ask for " + name, Payload: Payload{Secret: &secrets.Ask{Names: []string{name}, Reason: "to call the API"}}}
 }
 
 func toString(v any) string {
