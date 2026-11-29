@@ -1,14 +1,17 @@
 package assistant
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -55,10 +58,39 @@ type Record struct {
 // Store owns the assistant_sessions and conversation_events rows.
 type Store struct {
 	st *store.Store
+
+	redactMu  sync.Mutex
+	redactors map[string]*redact.Set
 }
 
 // NewStore builds an assistant store over the shared store.
-func NewStore(st *store.Store) *Store { return &Store{st: st} }
+func NewStore(st *store.Store) *Store {
+	return &Store{st: st, redactors: map[string]*redact.Set{}}
+}
+
+// Bind sets the redactor that hides the secret values of one conversation in
+// its stored events. Unbind removes it when the process of the conversation
+// ends.
+func (s *Store) Bind(convID string, set *redact.Set) {
+	s.redactMu.Lock()
+	defer s.redactMu.Unlock()
+	s.redactors[convID] = set
+}
+
+// Unbind drops the redactor of one conversation.
+func (s *Store) Unbind(convID string) {
+	s.redactMu.Lock()
+	defer s.redactMu.Unlock()
+	delete(s.redactors, convID)
+}
+
+// Redactor returns the redactor of one conversation. It can be nil, and a
+// nil Set returns its input.
+func (s *Store) Redactor(convID string) *redact.Set {
+	s.redactMu.Lock()
+	defer s.redactMu.Unlock()
+	return s.redactors[convID]
+}
 
 const sessionCols = `conversation_id, workspace_id, harness, model, effort, mode, vendor_id,
 	status, error, turn, prompts, tokens_in, tokens_out, tokens_cached, cost_usd,
@@ -240,9 +272,11 @@ func (s *Store) Paused(ctx context.Context) ([]Record, error) {
 	return out, rows.Err()
 }
 
-// AppendEvent stores one event and returns its sequence number.
-func (s *Store) AppendEvent(ctx context.Context, convID string, e Event) (int64, error) {
+// AppendEvent stores one event and returns its sequence number. It replaces
+// the secret values in e, so a caller that sends e on gets the redacted text.
+func (s *Store) AppendEvent(ctx context.Context, convID string, e *Event) (int64, error) {
 	var seq int64
+	red := s.Redactor(convID)
 	err := s.st.WithTx(ctx, func(tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx,
 			`SELECT COALESCE(MAX(seq), 0) FROM conversation_events WHERE conversation_id = ?`,
@@ -255,6 +289,12 @@ func (s *Store) AppendEvent(ctx context.Context, convID string, e Event) (int64,
 		body, err := json.Marshal(e)
 		if err != nil {
 			return err
+		}
+		if clean := red.Bytes(body); !bytes.Equal(clean, body) {
+			body = clean
+			if err := json.Unmarshal(body, e); err != nil {
+				return err
+			}
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO conversation_events
 			(conversation_id, seq, turn, type, body, created_at) VALUES (?,?,?,?,?,?)`,

@@ -520,7 +520,7 @@ func (s *Service) promptCLI(ctx context.Context, runID string, cr *cliRun, p age
 		cr.tracker.PromptWritten()
 		s.SetSessionState(ctx, runID, SessionRunning, "wire")
 	}
-	detail := map[string]string{"text": trunc(text, maxMessageEventBytes), "origin": origin, "delivery": string(d)}
+	detail := map[string]string{"text": s.clip(runID, text, maxMessageEventBytes), "origin": origin, "delivery": string(d)}
 	if len(atts) > 0 {
 		detail["attachments"] = strings.Join(atts.IDs(), ",")
 	}
@@ -749,15 +749,15 @@ func (s *Service) pumpCLI(runID string, opts LaunchOpts, cr *cliRun) {
 		case agentwire.EventAssistant:
 			cr.noteText(ev)
 			s.AddEvent(ctx, runID, "assistant", "wire", map[string]string{
-				"text": trunc(ev.Text, maxMessageEventBytes), "delta": strconv.FormatBool(ev.Delta),
+				"text": s.clip(runID, ev.Text, maxMessageEventBytes), "delta": strconv.FormatBool(ev.Delta),
 			})
 		case agentwire.EventThought:
 			// The transcript keeps only full thoughts.
 			if ev.Text != "" && !ev.Delta {
-				s.AddEvent(ctx, runID, "thought", "wire", map[string]string{"text": trunc(ev.Text, maxMessageEventBytes)})
+				s.AddEvent(ctx, runID, "thought", "wire", map[string]string{"text": s.clip(runID, ev.Text, maxMessageEventBytes)})
 			}
 		case agentwire.EventUser:
-			s.AddEvent(ctx, runID, "user", "wire", map[string]string{"text": trunc(ev.Text, maxMessageEventBytes)})
+			s.AddEvent(ctx, runID, "user", "wire", map[string]string{"text": s.clip(runID, ev.Text, maxMessageEventBytes)})
 		case agentwire.EventUsage:
 			if ev.Usage != nil {
 				s.AddEvent(ctx, runID, "usage", "wire", map[string]string{
@@ -783,7 +783,7 @@ func (s *Service) pumpCLI(runID string, opts LaunchOpts, cr *cliRun) {
 		case agentwire.EventError:
 			if ev.Code == agentwire.CodeHeldPromptDropped {
 				cr.takeHeld()
-				s.AddEvent(ctx, runID, "message.dropped", "wire", map[string]string{"text": trunc(ev.Text, maxMessageEventBytes)})
+				s.AddEvent(ctx, runID, "message.dropped", "wire", map[string]string{"text": s.clip(runID, ev.Text, maxMessageEventBytes)})
 				continue
 			}
 			if ev.Code == agentwire.CodeEventsDropped {
@@ -791,7 +791,7 @@ func (s *Service) pumpCLI(runID string, opts LaunchOpts, cr *cliRun) {
 			}
 			e := ev
 			lastErr = &e
-			detail := map[string]string{"message": trunc(ev.Error, 1000), "class": ev.EndReason}
+			detail := map[string]string{"message": s.clip(runID, ev.Error, 1000), "class": ev.EndReason}
 			if h := hintFor(agentwire.FailureClass(ev.EndReason), ev.Code); h != "" {
 				detail["hint"] = h
 			}
@@ -853,7 +853,7 @@ func (s *Service) logCLIEvent(runID string, ev agentwire.Event) {
 		if ev.Tool != nil {
 			line := "tool " + ev.Tool.Name + " " + ev.Tool.Status
 			if ev.Tool.Output != "" {
-				line += ": " + trunc(strings.TrimSpace(ev.Tool.Output), 500)
+				line += ": " + s.clip(runID, strings.TrimSpace(ev.Tool.Output), 500)
 			}
 			s.appendRunLog(runID, line)
 		}
@@ -877,7 +877,7 @@ func (s *Service) addCLIToolEvent(ctx context.Context, runID string, ev agentwir
 	}
 	detail := map[string]string{
 		"name": ev.Tool.Name, "status": ev.Tool.Status,
-		"id": ev.Tool.ID, "input": trunc(ev.Tool.Input, 500), "output": trunc(ev.Tool.Output, 500),
+		"id": ev.Tool.ID, "input": s.clip(runID, ev.Tool.Input, 500), "output": s.clip(runID, ev.Tool.Output, 500),
 	}
 	// The label comes from the full input, before the cut.
 	if ev.Tool.Input != "" {
@@ -1214,7 +1214,7 @@ func (s *Service) finishCLIResult(ctx context.Context, runID string, opts Launch
 // reportFailure records the reason of a run that reports it cannot do its
 // task. The alert takes its body from this event.
 func (s *Service) reportFailure(ctx context.Context, runID, source, reason string) {
-	reason = trunc(reason, 1000)
+	reason = s.clip(runID, reason, 1000)
 	s.AddEvent(ctx, runID, "error", source, map[string]string{"message": reason, "class": ClassReported})
 	s.appendRunLog(runID, "run reported failure: "+reason)
 }
@@ -1229,7 +1229,7 @@ func (s *Service) failCLIResult(ctx context.Context, runID string, opts LaunchOp
 	if msg == "" {
 		msg = res.Subtype
 	}
-	detail := map[string]string{"message": trunc(msg, 1000), "class": string(class.Class)}
+	detail := map[string]string{"message": s.clip(runID, msg, 1000), "class": string(class.Class)}
 	if h := hintFor(class.Class, class.Code); h != "" {
 		detail["hint"] = h
 	}
@@ -1334,7 +1334,7 @@ func (s *Service) afterCLIExit(ctx context.Context, runID string, opts LaunchOpt
 		class, code = string(c.Class), c.Code
 	}
 	detail := map[string]string{
-		"message": trunc(msg, 1000), "class": class,
+		"message": s.clip(runID, msg, 1000), "class": class,
 	}
 	if h := hintFor(agentwire.FailureClass(class), code); h != "" {
 		detail["hint"] = h
@@ -1378,7 +1378,7 @@ func (s *Service) teardownRuntime(ctx context.Context, run *Run) *pricing.TokenU
 	if run.PaneSession != "" {
 		_ = s.panes.Key(ctx, run.PaneSession, "c-c")
 		time.Sleep(100 * time.Millisecond)
-		s.closeSession(ctx, run.ID, run.PaneSession)
+		s.closeSession(ctx, run.ID, run.PaneSession, s.Redactor(run.ID))
 	}
 	return usage
 }

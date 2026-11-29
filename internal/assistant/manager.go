@@ -18,6 +18,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/files"
 	harnesspkg "github.com/trebi-ai/trebi/internal/harness"
+	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/skills"
@@ -430,6 +431,7 @@ func (m *Manager) closeWith(ctx context.Context, convID, reason string) error {
 	s := m.live[convID]
 	delete(m.live, convID)
 	m.mu.Unlock()
+	m.store.Unbind(convID)
 	if s == nil {
 		// Not live: still mark the row closed so the drawer is honest.
 		_, _ = m.store.Update(ctx, convID, func(r *Record) { r.Status = StatusClosed })
@@ -902,7 +904,7 @@ func (m *Manager) stopSession(ctx context.Context, s *session) {
 		})
 	}
 	e := Event{Type: "system", Turn: rec.Turn, At: m.now().UTC(), Text: pausedNote}
-	if seq, err := m.store.AppendEvent(ctx, s.convID, e); err == nil {
+	if seq, err := m.store.AppendEvent(ctx, s.convID, &e); err == nil {
 		e.Seq = seq
 	}
 	m.broadcast(s.convID, e)
@@ -965,6 +967,11 @@ func (m *Manager) attach(ctx context.Context, rec Record, id string, seq uint64)
 	}
 	headless := false
 	s := m.newSession(conv, wsInfo.Path, eff, rec.Harness, rec.Mode, rec.VendorID, false)
+	if _, used, err := m.harnessEnv(ctx, rec.Harness); err != nil {
+		m.log.Warn("secret.redact_incomplete", "conversation_id", conv.ID, "err", err)
+	} else {
+		m.store.Bind(conv.ID, redact.New(used))
+	}
 	if user != nil {
 		headless = user.Connector != conversations.ChannelUI && user.Connector != conversations.ChannelCLI
 		s.lastChannel, s.headless = user.Connector, headless
@@ -1085,30 +1092,30 @@ func (m *Manager) SetSecrets(x secretExpander) {
 }
 
 // harnessEnv is the env of a harness (the base env, then the variant env),
-// with the secret values read. It is never nil. A locked secret source is an
-// error that names the source.
-func (m *Manager) harnessEnv(ctx context.Context, name string) (map[string]string, error) {
+// with the secret values read, and the values that it read. It is never nil.
+// A locked secret source is an error that names the source.
+func (m *Manager) harnessEnv(ctx context.Context, name string) (map[string]string, map[string]secrets.Secret, error) {
 	out := map[string]string{}
 	cfg, err := config.Load()
 	if err != nil {
-		return out, nil
+		return out, nil, nil
 	}
 	m.mu.Lock()
 	x := m.secrets
 	m.mu.Unlock()
 	if x == nil {
-		return out, nil
+		return out, nil, nil
 	}
 	exp, err := x.Expand(ctx, cfg.HarnessEnv(name), secrets.Use{Actor: "assistant"})
 	var le *secrets.LockedError
 	if errors.As(err, &le) {
-		return nil, fmt.Errorf("unlock %s to start the assistant: %w", strings.Join(le.Sources, ", "), err)
+		return nil, nil, fmt.Errorf("unlock %s to start the assistant: %w", strings.Join(le.Sources, ", "), err)
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	maps.Copy(out, exp.Env)
-	return out, nil
+	return out, exp.Used, nil
 }
 
 func (m *Manager) fireBlock(b BlockClosed) {
@@ -1133,6 +1140,7 @@ func (m *Manager) processEnded(s *session, reason string) {
 	if !was {
 		return
 	}
+	m.store.Unbind(convID)
 	_, _ = m.store.Update(context.Background(), convID, func(r *Record) { r.ActorTokenHash = "" })
 	m.logClosed(convID, reason)
 }

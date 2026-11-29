@@ -15,6 +15,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/pricing"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -819,5 +820,32 @@ func TestReaperSweepPrunesEndedRuns(t *testing.T) {
 	defer r.mu.Unlock()
 	if len(r.turns) != 0 || len(r.idleSince) != 0 || len(r.lastPane) != 0 {
 		t.Fatalf("entries stay: turns=%v idle=%v pane=%v", r.turns, r.idleSince, r.lastPane)
+	}
+}
+
+func TestPaneLogRedacts(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Cleanup(func() { home.SetBase("") })
+	if err := home.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil, nil)
+	r := NewReaper(svc)
+	run := &Run{ID: "01PANEREDACT0000000000000001"}
+	svc.holdRunSecrets(run.ID, map[string]secrets.Secret{"TOK": "pane-value-12345"})
+	r.capturePaneLog(run, "export TOKEN=pane-value-12345")
+
+	data, err := os.ReadFile(filepath.Join(home.RunsLogDir(), run.ID+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "pane-value-12345") || !strings.Contains(string(data), "‹secret:TOK›") {
+		t.Fatalf("log %q", data)
 	}
 }

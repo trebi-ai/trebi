@@ -12,6 +12,7 @@ import (
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
 	"github.com/trebi-ai/trebi/internal/conversations"
+	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/uploads"
 	"github.com/trebi-ai/trebi/internal/visor"
@@ -85,10 +86,17 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 		return nil, err
 	}
 
-	env, err := m.harnessEnv(ctx, harness)
+	env, used, err := m.harnessEnv(ctx, harness)
 	if err != nil {
 		return nil, err
 	}
+	m.store.Bind(conv.ID, redact.New(used))
+	started := false
+	defer func() {
+		if !started {
+			m.store.Unbind(conv.ID)
+		}
+	}()
 
 	s := m.newSession(conv, wsInfo.Path, eff, harness, mode, vendorID, headless)
 
@@ -193,6 +201,7 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 	m.live[conv.ID] = s
 	m.mu.Unlock()
 	go s.pump()
+	started = true
 	return s, nil
 }
 
@@ -421,7 +430,7 @@ func (s *session) deliver(evt agentwire.Event) {
 		e.Channel = s.lastChannel
 	}
 
-	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, e); err == nil {
+	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, &e); err == nil {
 		e.Seq = seq
 	}
 	s.m.broadcast(s.convID, e)
@@ -434,8 +443,9 @@ func (s *session) persistAssistant(text string, turn int) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
+	text = s.m.store.Redactor(s.convID).String(text)
 	e := Event{Type: "assistant", Turn: turn, At: time.Now().UTC(), Text: text}
-	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, e); err == nil {
+	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, &e); err == nil {
 		e.Seq = seq
 	}
 	s.m.broadcast(s.convID, e)
@@ -581,7 +591,7 @@ func (s *session) answer(ctx context.Context, permissionID, decision, message st
 
 func (s *session) storeAnswer(a Answer) {
 	e := Event{Type: "answer", Turn: s.currentTurn(), At: time.Now().UTC(), Answer: &a}
-	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, e); err == nil {
+	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, &e); err == nil {
 		e.Seq = seq
 	}
 	s.m.broadcast(s.convID, e)
@@ -733,8 +743,9 @@ func (s *session) isLastPrompt(text string) bool {
 }
 
 func (s *session) appendSystemEvent(text string) {
+	text = s.m.store.Redactor(s.convID).String(text)
 	e := Event{Type: "system", Turn: s.currentTurn(), At: time.Now().UTC(), Text: text}
-	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, e); err == nil {
+	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, &e); err == nil {
 		e.Seq = seq
 	}
 	s.m.broadcast(s.convID, e)
@@ -756,7 +767,7 @@ func (s *session) appendUserEvent(turn int, in wire.PromptInput, d agentwire.Del
 		Channel:     in.Connector,
 		Delivery:    string(d),
 	}
-	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, e); err == nil {
+	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, &e); err == nil {
 		e.Seq = seq
 	}
 	s.m.broadcast(s.convID, e)
@@ -785,7 +796,7 @@ func (s *session) appendSendError(text string) {
 		At:    time.Now().UTC(),
 		Error: &Error{Class: "send", Message: text},
 	}
-	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, e); err == nil {
+	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, &e); err == nil {
 		e.Seq = seq
 	}
 	s.m.broadcast(s.convID, e)
@@ -845,7 +856,7 @@ func (s *session) startTimedOut(t *time.Timer) {
 		At:    time.Now().UTC(),
 		Error: &Error{Class: "start", Code: "start_timeout", Message: msg},
 	}
-	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, e); err == nil {
+	if seq, err := s.m.store.AppendEvent(s.ctx, s.convID, &e); err == nil {
 		e.Seq = seq
 	}
 	s.m.broadcast(s.convID, e)

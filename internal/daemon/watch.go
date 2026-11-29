@@ -426,6 +426,7 @@ func (c *ControlPlane) ingestRun(ctx context.Context, run *runs.Run) {
 		fix, unanswered, fixIsReply = cur.memoryFix, cur.unanswered, cur.fixIsReply
 	}
 	incoming := make([]conversations.IncomingTurn, len(turns))
+	red := c.Runs.Redactor(run.ID)
 	for i, t := range turns {
 		text := t.Text
 		switch {
@@ -447,7 +448,7 @@ func (c *ControlPlane) ingestRun(ctx context.Context, run *runs.Run) {
 			}
 			unanswered = false
 		}
-		incoming[i] = conversations.IncomingTurn{Role: t.Role, Text: text, At: t.At}
+		incoming[i] = conversations.IncomingTurn{Role: t.Role, Text: red.String(text), At: t.At}
 	}
 	n, err := c.Conversations.IngestAssistantTurnsAt(ctx, run.ID, run.ConversationID, from, incoming)
 	if err != nil {

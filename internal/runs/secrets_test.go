@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -127,4 +128,56 @@ func secretStack(t *testing.T) *runs.Service {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	return runs.New(st, nil, nil)
+}
+
+func TestRunLogRedacts(t *testing.T) {
+	t.Parallel()
+	svc := secretStack(t)
+	svc.WithSecrets(&fakeExpander{vals: map[string]string{"tok": "log-value-12345"}})
+	run, _, err := svc.CreateAndLaunch(context.Background(), secretLaunch(t.TempDir(),
+		`echo "token=$TOKEN"; echo "$TREBI_RUN_COMPLETE"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(home.RunsLogDir(), run.ID+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "log-value-12345") || !strings.Contains(string(data), "token=‹secret:tok›") {
+		t.Fatalf("log %q", data)
+	}
+}
+
+func TestRebuildRedactorsAfterRestart(t *testing.T) {
+	t.Parallel()
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := runs.New(st, nil, nil)
+	run, err := svc.Create(context.Background(), runs.CreateOpts{
+		WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "fake", Reason: runs.ReasonManual, WorkingDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"tok", "gone"} {
+		if _, err := st.DB().Exec(`INSERT INTO secret_activity (id, name, source, kind, run_id, actor, at)
+			VALUES (?, ?, 'trebi', 'read', ?, 'run', '2026-01-01T00:00:00Z')`, "act-"+name, name, run.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	x := &fakeExpander{vals: map[string]string{"tok": "restart-value-12345"}}
+	svc.WithSecrets(x)
+	svc.RebuildRedactors(context.Background())
+	got := svc.Redactor(run.ID).String("a restart-value-12345 b")
+	if got != "a ‹secret:tok› b" {
+		t.Fatalf("got %q", got)
+	}
+	for _, u := range x.uses {
+		if !u.NoActivity {
+			t.Fatalf("a rebuild must not record activity: %+v", u)
+		}
+	}
 }

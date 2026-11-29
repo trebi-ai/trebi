@@ -1,6 +1,7 @@
 package runs
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/memory"
+	"github.com/trebi-ai/trebi/internal/secrets"
+	"github.com/trebi-ai/trebi/internal/store"
 )
 
 func TestMemoryIssues(t *testing.T) {
@@ -145,5 +148,40 @@ func TestHarnessVariantLaunch(t *testing.T) {
 	}
 	if env := harnessEnvUnder(cfg, "claude-zai", nil); env["ANTHROPIC_AUTH_TOKEN"] != ref {
 		t.Fatalf("no job env: %v", env)
+	}
+}
+
+func TestAddEventRedacts(t *testing.T) {
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil, nil)
+	svc.holdRunSecrets("r1", map[string]secrets.Secret{"TOK": "tool-value-12345"})
+	svc.AddEvent(context.Background(), "r1", "tool", "wire", map[string]string{
+		"output": "token=tool-value-12345 and tool-value-12345",
+	})
+	var detail string
+	if err := st.DB().QueryRow(`SELECT detail_json FROM run_events WHERE run_id='r1'`).Scan(&detail); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"output":"token=‹secret:TOK› and ‹secret:TOK›"}`
+	if detail != want {
+		t.Fatalf("detail %q, want %q", detail, want)
+	}
+}
+
+func TestClipRedactsBeforeCut(t *testing.T) {
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil, nil)
+	svc.holdRunSecrets("r1", map[string]secrets.Secret{"TOK": "tool-value-12345"})
+	// A cut at 10 bytes would leave "tool-value" of the value.
+	if got := svc.clip("r1", "x tool-value-12345", 10); strings.Contains(got, "tool-v") {
+		t.Fatalf("clip %q", got)
 	}
 }
