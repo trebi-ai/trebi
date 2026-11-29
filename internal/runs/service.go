@@ -23,6 +23,8 @@ import (
 	"github.com/trebi-ai/trebi/internal/folderenv"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/pricing"
+	"github.com/trebi-ai/trebi/internal/redact"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/visor"
@@ -195,6 +197,10 @@ type Service struct {
 	email      EmailSource
 	parker     *Parker
 
+	// redactors hide the secret values of each live run in its output.
+	redactMu  sync.Mutex
+	redactors map[string]*redact.Set
+
 	// host runs the cli sessions: the visor service, or ownHost, a visor in
 	// this process (tests). rt gives the drivers and the plan limits;
 	// cliDriver is a test override; cliRuns is the pump-owned state.
@@ -249,6 +255,7 @@ func New(st *store.Store, composer WakeComposer, fs *files.Service) *Service {
 		inProcess: make(map[string]bool),
 		pending:   make(map[string]pendingPrompt),
 		cliRuns:   make(map[string]*cliRun),
+		redactors: make(map[string]*redact.Set),
 		life:      context.Background(),
 		composer:  composer,
 		usage:     harness.NewUsageStore(st),
@@ -1039,6 +1046,7 @@ func (s *Service) TerminateTurn(ctx context.Context, id string, turn int, status
 	if err != nil || stale {
 		return err
 	}
+	s.releaseRunSecrets(id)
 	if err := runFiles(id).Remove(); err != nil {
 		s.log.Warn("remove run files", "id", id, "err", err)
 	}
@@ -1194,6 +1202,7 @@ func (s *Service) Mark(ctx context.Context, opts MarkOpts) (*Run, error) {
 			}
 		}
 		detailJSON, _ := json.Marshal(detail)
+		detailJSON = s.Redactor(opts.ID).Bytes(detailJSON)
 		if _, err := tx.Exec(`INSERT INTO run_events (run_id, at, kind, source, detail_json)
 			VALUES (?, ?, 'run.marked', 'user', ?)`, opts.ID, nowStr, string(detailJSON)); err != nil {
 			return err
@@ -1583,6 +1592,31 @@ func (s *Service) StatusByJob(ctx context.Context) (last map[string]Status, live
 	return last, live, rows.Err()
 }
 
+// Redactor returns the secret redactor of a live run. It is nil when the run
+// has no secret values, and a nil Set returns its input.
+func (s *Service) Redactor(runID string) *redact.Set {
+	s.redactMu.Lock()
+	defer s.redactMu.Unlock()
+	return s.redactors[runID]
+}
+
+// RebuildRedactors makes the redactor of each running run again after a
+// daemon start. It reads the names from the activity log and expands them.
+// A locked source cannot give its values, so that run keeps a partial set.
+func (s *Service) RebuildRedactors(ctx context.Context) {
+	if s.secrets == nil {
+		return
+	}
+	list, err := s.List(ctx, ListOpts{Status: string(StatusRunning), Limit: 500})
+	if err != nil {
+		s.log.Warn("list live runs for redaction", "err", err)
+		return
+	}
+	for _, run := range list {
+		s.rebuildRedactor(ctx, run.ID)
+	}
+}
+
 // AddEvent appends a timeline point event (best-effort). Significant events
 // also ride the bus as run.event, so live views (transcript, timeline) refresh
 // as the run streams instead of waiting for the next run.updated.
@@ -1591,8 +1625,8 @@ func (s *Service) AddEvent(ctx context.Context, runID, kind, source string, deta
 	var d *string
 	if detail != nil {
 		b, _ := json.Marshal(detail)
-		s := string(b)
-		d = &s
+		str := string(s.Redactor(runID).Bytes(b))
+		d = &str
 	}
 	_, _ = s.st.DB().ExecContext(ctx, `INSERT INTO run_events (run_id, at, kind, source, detail_json)
 		VALUES (?,?,?,?,?)`, runID, nowStr, kind, source, d)
@@ -2514,4 +2548,59 @@ func (s *Service) markInProcess(id string, on bool) {
 		return
 	}
 	delete(s.inProcess, id)
+}
+
+func (s *Service) rebuildRedactor(ctx context.Context, runID string) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT DISTINCT name, source FROM secret_activity
+		WHERE run_id = ? AND kind = ?`, runID, secrets.ActivityRead)
+	if err != nil {
+		s.log.Warn("read secret activity", "run_id", runID, "err", err)
+		return
+	}
+	type read struct{ name, source string }
+	var reads []read
+	for rows.Next() {
+		var r read
+		if err := rows.Scan(&r.name, &r.source); err != nil {
+			break
+		}
+		reads = append(reads, r)
+	}
+	rows.Close()
+	for _, r := range reads {
+		x, err := s.secrets.Expand(ctx, map[string]string{r.name: secrets.RefPrefix + r.name},
+			secrets.Use{RunID: runID, Actor: "run"})
+		if err != nil {
+			s.log.Warn("secret.redact_incomplete", "run_id", runID, "source", r.source, "err", err)
+			continue
+		}
+		s.holdRunSecrets(runID, x.Used)
+	}
+}
+
+// holdRunSecrets keeps the values that a run uses until the run turn ends.
+func (s *Service) holdRunSecrets(runID string, used map[string]secrets.Secret) {
+	if len(used) == 0 {
+		return
+	}
+	s.redactMu.Lock()
+	defer s.redactMu.Unlock()
+	if set := s.redactors[runID]; set != nil {
+		set.Add(used)
+		return
+	}
+	s.redactors[runID] = redact.New(used)
+}
+
+// releaseRunSecrets drops the secret state of a run when its turn ends.
+func (s *Service) releaseRunSecrets(runID string) {
+	s.redactMu.Lock()
+	defer s.redactMu.Unlock()
+	delete(s.redactors, runID)
+}
+
+// clip redacts text and then cuts it to n bytes. A cut before the redaction
+// could leave a part of a value.
+func (s *Service) clip(runID, text string, n int) string {
+	return trunc(s.Redactor(runID).String(text), n)
 }

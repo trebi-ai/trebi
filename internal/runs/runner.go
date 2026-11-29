@@ -33,6 +33,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/pricing"
+	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/state"
@@ -624,6 +625,7 @@ func (s *Service) resolveSecrets(ctx context.Context, opts *LaunchOpts) error {
 	}
 	opts.SecretEnv = x.Env
 	opts.SecretValues = x.Used
+	s.holdRunSecrets(opts.ID, x.Used)
 	return nil
 }
 
@@ -1220,7 +1222,13 @@ func (s *Service) failFast(ctx context.Context, opts LaunchOpts) (*Run, error) {
 
 // appendRunLog adds chunk to the run log without replacing earlier captures.
 func (s *Service) appendRunLog(runID, chunk string) {
-	chunk = strings.TrimRight(chunk, "\n")
+	s.appendRunLogWith(s.Redactor(runID), runID, chunk)
+}
+
+// appendRunLogWith is appendRunLog with a redactor that the caller took
+// before the run ended.
+func (s *Service) appendRunLogWith(red *redact.Set, runID, chunk string) {
+	chunk = strings.TrimRight(red.String(chunk), "\n")
 	if runID == "" || chunk == "" {
 		return
 	}
@@ -1249,8 +1257,9 @@ func (s *Service) runLogExists(runID string) bool {
 }
 
 // closeSession captures the pane before it stops it, so the run log keeps
-// what a tui run printed. Every teardown path comes through here.
-func (s *Service) closeSession(ctx context.Context, runID, session string) {
+// what a tui run printed. Every teardown path comes through here. red is the
+// redactor of the run, taken before the terminal write releases it.
+func (s *Service) closeSession(ctx context.Context, runID, session string, red *redact.Set) {
 	if session == "" {
 		return
 	}
@@ -1258,7 +1267,7 @@ func (s *Service) closeSession(ctx context.Context, runID, session string) {
 	if out, err := s.panes.History(ctx, session); err == nil {
 		// Keep the in-run capture; a final alt-screen is often just Ctrl-C chrome.
 		if !s.runLogExists(runID) {
-			s.appendRunLog(runID, paneCaptureHeader(out)+"\n"+out)
+			s.appendRunLogWith(red, runID, paneCaptureHeader(out)+"\n"+out)
 		}
 	} else {
 		s.log.Warn("run log capture", "run_id", runID, "session", session, "err", err)
@@ -1269,8 +1278,9 @@ func (s *Service) closeSession(ctx context.Context, runID, session string) {
 }
 
 func (s *Service) failLaunch(ctx context.Context, run *Run, wsRef string, err error) (*Run, error) {
+	red := s.Redactor(run.ID)
 	_ = s.TerminateTurn(ctx, run.ID, run.TurnCount, StatusFailed, EndLaunch, nil)
-	s.closeSession(ctx, run.ID, wsRef)
+	s.closeSession(ctx, run.ID, wsRef, red)
 	got, _ := s.Get(ctx, run.ID)
 	if got != nil {
 		return got, fmt.Errorf("launch: %w", err)
@@ -1311,8 +1321,9 @@ func (s *Service) waitHarnessReady(ctx context.Context, run *Run, wsRef string, 
 		end = EndLimit
 		s.emitLimitExceeded(ctx, tool.Name(), runID)
 	}
+	red := s.Redactor(runID)
 	_ = s.TerminateTurn(ctx, runID, run.TurnCount, StatusFailed, end, nil)
-	s.closeSession(ctx, runID, wsRef)
+	s.closeSession(ctx, runID, wsRef, red)
 	return false, ""
 }
 
@@ -1467,7 +1478,7 @@ func (s *Service) SendMessage(ctx context.Context, runID, text string, atts ...u
 		if err := s.sendToPane(ctx, run, images.Inline(text)); err != nil {
 			return MessageResult{}, err
 		}
-		detail := map[string]string{"text": trunc(text, maxMessageEventBytes), "origin": OriginMessage, "delivery": DeliveryPane}
+		detail := map[string]string{"text": s.clip(runID, text, maxMessageEventBytes), "origin": OriginMessage, "delivery": DeliveryPane}
 		if len(images) > 0 {
 			detail["attachments"] = strings.Join(images.IDs(), ",")
 		}

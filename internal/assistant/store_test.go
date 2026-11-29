@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/assistant"
+	"github.com/trebi-ai/trebi/internal/redact"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -45,11 +47,11 @@ func TestStoreRecordAndEventsRoundTrip(t *testing.T) {
 		t.Fatal("update on missing row must fail")
 	}
 
-	seq, err := ast.AppendEvent(ctx, "c1", assistant.Event{Type: "assistant", Text: "hello"})
+	seq, err := ast.AppendEvent(ctx, "c1", &assistant.Event{Type: "assistant", Text: "hello"})
 	if err != nil || seq != 1 {
 		t.Fatalf("append %d %v", seq, err)
 	}
-	seq, err = ast.AppendEvent(ctx, "c1", assistant.Event{Type: "result"})
+	seq, err = ast.AppendEvent(ctx, "c1", &assistant.Event{Type: "result"})
 	if err != nil || seq != 2 {
 		t.Fatalf("append2 %d %v", seq, err)
 	}
@@ -129,5 +131,38 @@ func TestStoreUpdateWakesStream(t *testing.T) {
 	case <-wake:
 	default:
 		t.Fatal("Update did not wake the bus")
+	}
+}
+
+func TestConversationRedactsHarnessKey(t *testing.T) {
+	s, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	ctx := context.Background()
+	if _, err := s.DB().Exec(`INSERT INTO conversations (id, workspace_id, key, title, created_at, updated_at)
+		VALUES ('c1', 'ws1', 'k', '', '2026-09-25T00:00:00Z', '2026-09-25T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	ast := storeAssistant(s)
+	ast.Bind("c1", redact.New(map[string]secrets.Secret{"KEY": "harness-key-12345"}))
+
+	e := assistant.Event{Type: "assistant", Text: "the key is harness-key-12345"}
+	if _, err := ast.AppendEvent(ctx, "c1", &e); err != nil {
+		t.Fatal(err)
+	}
+	want := "the key is ‹secret:KEY›"
+	if e.Text != want {
+		t.Fatalf("the event for the live view is %q", e.Text)
+	}
+	events, err := ast.Events(ctx, "c1", 0, 10)
+	if err != nil || len(events) != 1 || events[0].Text != want {
+		t.Fatalf("stored %+v %v", events, err)
+	}
+	ast.Unbind("c1")
+	e = assistant.Event{Type: "assistant", Text: "harness-key-12345"}
+	if _, err := ast.AppendEvent(ctx, "c1", &e); err != nil || e.Text != "harness-key-12345" {
+		t.Fatalf("an unbound conversation keeps its text: %q %v", e.Text, err)
 	}
 }

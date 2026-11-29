@@ -515,6 +515,7 @@ func newAlerts(st *store.Store, opts Options, cfg *config.Config, aopts alerts.O
 func (c *ControlPlane) Start(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
 	c.cancel = cancel
+	c.Runs.RebuildRedactors(ctx)
 	c.Runs.RecoverCLI(ctx)
 	if n, err := c.Runs.ExpireStaleApprovals(ctx); err != nil {
 		c.log.Warn("expire stale approvals", "err", err)

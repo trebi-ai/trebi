@@ -409,6 +409,8 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "secret.pending", Bus: true, Log: true},
 		{Name: "secret.requested", Bus: true, Log: true},
 		{Name: "secret.referenced_missing", Bus: false, Log: true},
+		{Name: "secret.too_short_to_redact", Bus: false, Log: true},
+		{Name: "secret.redact_incomplete", Bus: false, Log: true},
 		{Name: "config.updated", Bus: true, Log: true},
 		// conversations
 		{Name: "conversation.created", Bus: true, Log: true},
