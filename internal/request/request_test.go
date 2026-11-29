@@ -1166,10 +1166,10 @@ func TestBuildSkillSecretRequests(t *testing.T) {
 	if del.Method != "DELETE" || del.Path != "/v1/skills/deploy?confirm=1" {
 		t.Fatalf("%+v", del)
 	}
-	if p := BuildSecretsListPath(0); p != "/v1/secrets" {
+	if p := BuildSecretsListPath(SecretsFilter{}); p != "/v1/secrets" {
 		t.Fatalf("secrets %s", p)
 	}
-	sp := BuildSecretPut("api_key", "s3cr3t")
+	sp := BuildSecretPut("api_key", SecretPut{Value: "s3cr3t"})
 	if sp.Method != "PUT" || sp.Path != "/v1/secrets/api_key" {
 		t.Fatalf("%+v", sp)
 	}
@@ -1282,11 +1282,36 @@ func TestBuildConfigSetValues(t *testing.T) {
 // TestBuildSecretsListLimit covers the limit parameter added in A3.
 func TestBuildSecretsListLimit(t *testing.T) {
 	t.Parallel()
-	if p := BuildSecretsListPath(3); p != "/v1/secrets?limit=3" {
+	if p := BuildSecretsListPath(SecretsFilter{Limit: 3}); p != "/v1/secrets?limit=3" {
 		t.Fatalf("limit %s", p)
 	}
-	if p := BuildSecretsListPath(0); p != "/v1/secrets" {
+	if p := BuildSecretsListPath(SecretsFilter{}); p != "/v1/secrets" {
 		t.Fatalf("no limit %s", p)
+	}
+}
+
+func TestBuildSecretSources(t *testing.T) {
+	t.Parallel()
+	f := SecretsFilter{Query: "git hub", Source: "bitwarden", Folder: "Dev", Page: "abc", Limit: 25, Managed: true}
+	if p := BuildSecretsListPath(f); p != "/v1/secrets?cursor=abc&folder=Dev&limit=25&managed=true&query=git+hub&source=bitwarden" {
+		t.Fatalf("list %s", p)
+	}
+	if p := BuildSecretItemsPath("bit warden", f); p != "/v1/secrets/sources/bit%20warden/items?cursor=abc&folder=Dev&limit=25&query=git+hub" {
+		t.Fatalf("items %s", p)
+	}
+	if p := BuildSecretActivityPath("trebi", "A", 5, "x"); p != "/v1/secrets/activity?cursor=x&limit=5&name=A&source=trebi" {
+		t.Fatalf("activity %s", p)
+	}
+	put := BuildSecretPut("A", SecretPut{Source: "bitwarden", Ref: "Dev/A#password", Folder: "Dev", Field: "password"})
+	body, _ := put.Body.(map[string]string)
+	if put.Method != "PUT" || body["value"] != "" || body["ref"] != "Dev/A#password" || body["field"] != "password" || len(body) != 4 {
+		t.Fatalf("put %+v", put)
+	}
+	if d := BuildSecretDeleteValue("A", true); d.Method != "DELETE" || d.Path != "/v1/secrets/A?confirm=1&remove_value=true" {
+		t.Fatalf("delete value %+v", d)
+	}
+	if r := BuildSecretSourceRefresh("bitwarden"); r.Method != "POST" || r.Path != "/v1/secrets/sources/bitwarden/refresh" {
+		t.Fatalf("refresh %+v", r)
 	}
 }
 

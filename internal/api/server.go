@@ -192,6 +192,7 @@ func New(st *store.Store, opts Options) *Server {
 	r.WithSkills(sk)
 	conn := connectors.New(st, ws, sk).WithConversations(r)
 	sec := secretsvc.New(st, secrets.HomeDir(), nil, nil)
+	sec.SetHarnessLabel(configHarnessLabel)
 	r.WithSecrets(sec)
 	conn.SetSecrets(sec)
 	sec.SetProvider(conn.SecretProvider())
@@ -442,6 +443,7 @@ func (s *Server) BindSecrets(x *secretsvc.Service) {
 	if x == nil {
 		return
 	}
+	x.SetHarnessLabel(configHarnessLabel)
 	s.secrets = x
 	if s.runs != nil {
 		s.runs.WithSecrets(x)
@@ -578,6 +580,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeMachines(mux)
 	s.routeOnboarding(mux)
 	s.routeSettings(mux)
+	s.routeSecrets(mux)
 	s.routeSkills(mux)
 	s.routeEmail(mux)
 	s.routeOutbox(mux)
@@ -795,3 +798,6 @@ func (s *Server) appendBus(ctx context.Context, ev store.BusEvent) {
 		s.log.Warn("bus append failed", "topic", ev.Topic, "error", err)
 	}
 }
+
+// configHarnessLabel gives the label of a harness id from the live config.
+func configHarnessLabel(id string) string { return harnessLabeler()(id) }

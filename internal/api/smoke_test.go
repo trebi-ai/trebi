@@ -85,7 +85,7 @@ func TestPlatformSurface_NonStub(t *testing.T) {
 	var sec map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&sec)
 	resp.Body.Close()
-	names, _ := sec["secrets"].([]any)
+	names, _ := sec["items"].([]any)
 	if len(names) < 1 {
 		t.Fatalf("secrets: %v", sec)
 	}

@@ -630,3 +630,47 @@ func TestPeek(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+func (f *fakeProvider) setFolders(source string, folders ...string) {
+	f.mu.Lock()
+	f.sources[source].src.Folders = folders
+	f.mu.Unlock()
+}
+
+func TestFoldersLimitBindAndResolve(t *testing.T) {
+	f := newFake("bitwarden")
+	f.set("bitwarden", "Dev/A", "va")
+	f.set("bitwarden", "Private/B", "vb")
+	s, _ := newService(t, f)
+	ctx := context.Background()
+
+	// Empty Folders means no check.
+	if err := s.Bind(ctx, "B", "bitwarden", "Private/B", secrets.Use{}); err != nil {
+		t.Fatalf("no folder list: %v", err)
+	}
+	f.setFolders("bitwarden", "Dev")
+	if err := s.Bind(ctx, "C", "bitwarden", "Private/B", secrets.Use{}); !errors.Is(err, ErrFolderShared) {
+		t.Fatalf("bind outside: %v", err)
+	}
+	if err := s.Bind(ctx, "A", "bitwarden", "Dev/A", secrets.Use{}); err != nil {
+		t.Fatalf("bind inside: %v", err)
+	}
+	// B stays bound to a folder that Trebi can no longer reach.
+	before := f.calls("bitwarden")
+	got, err := s.Expand(ctx, map[string]string{"X": "secret:A", "Y": "secret:B"}, secrets.Use{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Env["X"] != "va" {
+		t.Fatalf("inside ref: %v", got.Env)
+	}
+	if _, ok := got.Env["Y"]; ok || !slices.Contains(got.Missing, "B") {
+		t.Fatalf("outside ref must be missing: %v %v", got.Env, got.Missing)
+	}
+	if f.calls("bitwarden")-before > 1 {
+		t.Fatal("the outside ref reached the provider")
+	}
+	if _, err := s.Save(ctx, "D", SaveIn{Value: "v", Source: "bitwarden", Folder: "Private"}, secrets.Use{}); !errors.Is(err, ErrFolderShared) {
+		t.Fatalf("save outside: %v", err)
+	}
+}

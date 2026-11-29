@@ -458,23 +458,88 @@ func BuildSkillMove(r SkillRef, m SkillMove) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: r.path("/move", nil), Body: body}
 }
 
+// SecretsFilter is the query of GET /v1/secrets and of the items of a source.
+// Page is the opaque token of the last reply (the query name is "cursor").
+// Managed lists the names that Trebi writes. Folder and Source narrow the list.
+type SecretsFilter struct {
+	Query, Source, Folder, Page string
+	Limit                       int
+	Managed                     bool
+}
+
+func (f SecretsFilter) query() map[string]string {
+	kv := map[string]string{"query": f.Query, "source": f.Source, "folder": f.Folder, "cursor": f.Page}
+	if f.Limit > 0 {
+		kv["limit"] = strconv.Itoa(f.Limit)
+	}
+	if f.Managed {
+		kv["managed"] = "true"
+	}
+	return kv
+}
+
 // BuildSecretsListPath builds GET /v1/secrets.
-func BuildSecretsListPath(limit int) string {
-	return withQuery("/v1/secrets", limitQ(limit))
+func BuildSecretsListPath(f SecretsFilter) string {
+	return withQuery("/v1/secrets", f.query())
+}
+
+// SecretPut is the body of PUT /v1/secrets/{name}. Value with Ref updates an
+// item of a source. Ref with no Value binds the name to the item.
+type SecretPut struct {
+	Value, Source, Ref, Folder, Field string
 }
 
 // BuildSecretPut builds PUT /v1/secrets/{name}.
-func BuildSecretPut(name, value string) HTTPRequest {
-	return HTTPRequest{
-		Method: "PUT",
-		Path:   "/v1/secrets/" + url.PathEscape(name),
-		Body:   map[string]string{"value": value},
+func BuildSecretPut(name string, b SecretPut) HTTPRequest {
+	body := map[string]string{}
+	for k, v := range map[string]string{"value": b.Value, "source": b.Source, "ref": b.Ref, "folder": b.Folder, "field": b.Field} {
+		if v != "" {
+			body[k] = v
+		}
 	}
+	return HTTPRequest{Method: "PUT", Path: "/v1/secrets/" + url.PathEscape(name), Body: body}
 }
 
 // BuildSecretDelete builds DELETE /v1/secrets/{name}.
 func BuildSecretDelete(name string, confirm bool) HTTPRequest {
 	return HTTPRequest{Method: "DELETE", Path: withQuery("/v1/secrets/"+url.PathEscape(name), confirmQ(confirm))}
+}
+
+// BuildSecretDeleteValue builds DELETE /v1/secrets/{name}?remove_value=true.
+// The route deletes the item in the source too.
+func BuildSecretDeleteValue(name string, confirm bool) HTTPRequest {
+	q := confirmQ(confirm)
+	if q == nil {
+		q = map[string]string{}
+	}
+	q["remove_value"] = "true"
+	return HTTPRequest{Method: "DELETE", Path: withQuery("/v1/secrets/"+url.PathEscape(name), q)}
+}
+
+// BuildSecretSourcesPath builds GET /v1/secrets/sources.
+func BuildSecretSourcesPath() string { return "/v1/secrets/sources" }
+
+// BuildSecretItemsPath builds GET /v1/secrets/sources/{source}/items. It uses
+// the Query, Folder, Page, and Limit of f.
+func BuildSecretItemsPath(source string, f SecretsFilter) string {
+	kv := f.query()
+	delete(kv, "source")
+	delete(kv, "managed")
+	return withQuery("/v1/secrets/sources/"+url.PathEscape(source)+"/items", kv)
+}
+
+// BuildSecretActivityPath builds GET /v1/secrets/activity.
+func BuildSecretActivityPath(source, name string, limit int, page string) string {
+	kv := map[string]string{"source": source, "name": name, "cursor": page}
+	if limit > 0 {
+		kv["limit"] = strconv.Itoa(limit)
+	}
+	return withQuery("/v1/secrets/activity", kv)
+}
+
+// BuildSecretSourceRefresh builds POST /v1/secrets/sources/{source}/refresh.
+func BuildSecretSourceRefresh(source string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/secrets/sources/" + url.PathEscape(source) + "/refresh"}
 }
 
 // BuildSkillPut builds PUT /v1/skills/{name}.

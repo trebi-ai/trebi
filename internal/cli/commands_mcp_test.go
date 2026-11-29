@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/trebi-ai/trebi/internal/request"
 )
 
 func TestMCPConfigBlocks(t *testing.T) {
@@ -155,53 +157,85 @@ func TestMCPServeDoesNotRetrySameEndpoint(t *testing.T) {
 	}
 }
 
-// The bridge runs on the client machine, so it reads value_file itself. The
-// daemon receives the value and the client transcript keeps only the path.
-func TestMCPServeResolvesValueFile(t *testing.T) {
+// The bridge runs on the client machine. It reads value_file itself and sends
+// the PUT through the CLI client, so /mcp never gets the value or the path.
+func TestMCPServeSendsValueFileAsPut(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "api-key.txt")
 	if err := os.WriteFile(path, []byte("sk-do-not-leak\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	var got request.HTTPRequest
 	bridge := newMCPBridge(mcpTarget{})
-	msg := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"secret","arguments":{"action":"set","input":{"name":"API_KEY","value_file":%q}}}}`, path)
-	out, err := bridge.resolveValueFile([]byte(msg))
-	if err != nil {
+	bridge.secretPut = func(r request.HTTPRequest) ([]byte, error) {
+		got = r
+		return []byte(`{"name":"API_KEY","source":"trebi","ref":"API_KEY"}`), nil
+	}
+	msg := fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"secret","arguments":{"action":"set","input":{"name":"API_KEY","value_file":%q,"source":"bitwarden","folder":"Dev"}}}}`, path)
+	reply, handled, err := bridge.secretFileCall([]byte(msg))
+	if err != nil || !handled {
+		t.Fatalf("handled=%v err=%v", handled, err)
+	}
+	body, _ := got.Body.(map[string]string)
+	if got.Method != "PUT" || got.Path != "/v1/secrets/API_KEY" || body["value"] != "sk-do-not-leak" || body["source"] != "bitwarden" || body["folder"] != "Dev" {
+		t.Fatalf("request %+v", got)
+	}
+	var res struct {
+		ID     int `json:"id"`
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(reply, &res); err != nil {
 		t.Fatal(err)
 	}
-	var got struct {
-		Params struct {
-			Arguments struct {
-				Input map[string]any `json:"input"`
-			} `json:"arguments"`
-		} `json:"params"`
+	if res.ID != 7 || res.Result.IsError || !strings.Contains(res.Result.Content[0].Text, `"name":"API_KEY"`) {
+		t.Fatalf("reply %s", reply)
 	}
-	if err := json.Unmarshal(out, &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Params.Arguments.Input["value"] != "sk-do-not-leak" {
-		t.Fatalf("value not substituted: %+v", got.Params.Arguments.Input)
-	}
-	if _, ok := got.Params.Arguments.Input["value_file"]; ok {
-		t.Fatal("value_file must not reach the daemon")
+	if strings.Contains(string(reply), "sk-do-not-leak") {
+		t.Fatal("the reply holds the value")
 	}
 }
 
-// A tools/call for another tool, and a message that is not a call, pass through.
+// A daemon error comes back as an isError result. A missing file does too.
+func TestMCPServeValueFileErrors(t *testing.T) {
+	t.Parallel()
+	bridge := newMCPBridge(mcpTarget{})
+	bridge.secretPut = func(request.HTTPRequest) ([]byte, error) {
+		return nil, &StatusError{Method: "PUT", Path: "/v1/secrets/X", Status: "409 Conflict", Code: 409, Body: []byte(`{"error":{"code":"source_locked","message":"locked"}}`)}
+	}
+	path := filepath.Join(t.TempDir(), "v.txt")
+	if err := os.WriteFile(path, []byte("v"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range []string{
+		fmt.Sprintf(`{"name":"X","value_file":%q}`, path),
+		`{"name":"X","value_file":"/no/such/file"}`,
+	} {
+		msg := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"secret","arguments":{"action":"set","input":` + in + `}}}`
+		reply, handled, err := bridge.secretFileCall([]byte(msg))
+		if err != nil || !handled || !strings.Contains(string(reply), `"isError":true`) {
+			t.Fatalf("%s: handled=%v err=%v reply=%s", in, handled, err, reply)
+		}
+	}
+}
+
+// Other calls, a raw value, and a message that is not a call pass through.
 func TestMCPServeLeavesOtherCallsAlone(t *testing.T) {
 	t.Parallel()
 	bridge := newMCPBridge(mcpTarget{})
 	for _, msg := range []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"job","arguments":{"action":"list","input":{}}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"secret","arguments":{"action":"set","input":{"name":"X","value":"raw"}}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"secret","arguments":{"action":"list","input":{}}}}`,
 	} {
-		out, err := bridge.resolveValueFile([]byte(msg))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(out) != msg {
-			t.Fatalf("changed %s -> %s", msg, out)
+		if _, handled, err := bridge.secretFileCall([]byte(msg)); handled || err != nil {
+			t.Fatalf("handled %s", msg)
 		}
 	}
 }

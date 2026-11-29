@@ -180,3 +180,33 @@ func TestRegistryToolPayloadSize(t *testing.T) {
 		t.Fatalf("catalog tool payload %d bytes; MCP budget is 20 KiB", total)
 	}
 }
+
+func TestSecretSetRefusesRawValue(t *testing.T) {
+	t.Parallel()
+	for name, r := range map[string]func(Dispatcher) *Registry{"mcp": NewRegistry, "native": NewNativeRegistry} {
+		d := &fakeDisp{status: 200, body: []byte(`{}`)}
+		res := r(d).Call(context.Background(), "secret", "set", Input{"name": "API_KEY", "value": "sk-raw"})
+		if res.Status != 400 || d.n != 0 {
+			t.Fatalf("%s: raw value dispatched: n=%d status=%d", name, d.n, res.Status)
+		}
+		if strings.Contains(string(res.Body), "sk-raw") {
+			t.Fatalf("%s: error echoes the value: %s", name, res.Body)
+		}
+	}
+}
+
+func TestMCPHTTPRefusesValueFile(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "api-key.txt")
+	if err := os.WriteFile(path, []byte("sk-do-not-leak\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := &fakeDisp{status: 200, body: []byte(`{}`)}
+	res := NewRegistry(d).Call(context.Background(), "secret", "set", Input{"name": "API_KEY", "value_file": path})
+	if res.Status != 400 || d.n != 0 {
+		t.Fatalf("value_file dispatched: n=%d status=%d", d.n, res.Status)
+	}
+	if strings.Contains(string(res.Body), "sk-do-not-leak") {
+		t.Fatalf("error echoes the value: %s", res.Body)
+	}
+}

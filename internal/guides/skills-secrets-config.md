@@ -75,22 +75,29 @@ Archive writes `archived_at` in `SKILL.md`. A wider skill of the same name takes
 ## Secrets
 
 ```bash
-trebi secret list --json
+trebi secret list [--query <text>] [--source <id>] [--folder <name>] [--managed] --json
 trebi secret set --from-file ./api-key.txt eval_api_key
-trebi secret delete eval_api_key
+trebi secret set --source <source> --ref <item> [--folder <name>] [--field <field>] eval_api_key
+trebi secret sources
+trebi secret items <source> [--query <text>] [--folder <name>]
+trebi secret activity
+trebi secret refresh <source>
+trebi secret delete [--remove-value] eval_api_key
 ```
 
-`--from-file` is **local only**; remote: pass `value`. Values are never printed. `secret list` is names only; its `owners` map names the secrets that Trebi writes (AI app logins, the account key, phone keys, machine links, the assistant key). `secret set` and `secret delete` refuse those names; change them where the owner says. `secret delete` is destructive — ask first.
+A secret name binds to one source. The source is the Trebi store (`trebi`) or a connector source such as a password manager. `secret set` with a value stores it in the Trebi store. `secret set --source --ref` binds the name to an item in a connector source and stores no value. `secret sources` lists the sources and shows if each one is locked. `secret items` lists the items of a source, names only.
 
-On the MCP surface `secret set` takes `value_file` for the same reason: pass the path and `trebi mcp serve` reads it, so the value never enters your transcript. Do not read the file yourself first. Over plain HTTP, where no local bridge runs, `value_file` fails and you pass `value` instead. That is the supported fallback, not a leak: the `set` call takes a value, and no read on that surface is quiet. Read the key once, pass it to `secret set`, and do not show it again — a second `cat`, the value in your final message, or the value copied into a job prompt or a file all expose it where nothing needed it.
+`secret set` takes no value on the command line. Pass `--from-file` (local only) or type the value at the hidden prompt. Values are never printed. `secret list` gives names with their source, ref, and state. It never gives a value. A secret that Trebi writes (AI app logins, the account key, phone keys, machine links, the assistant key) has `managed` set. `secret set` and `secret delete` refuse those names; change them where the owner says. `secret delete` removes the binding and keeps the stored value, unless you pass `--remove-value`. It is destructive, so ask first.
 
-Reference a stored secret from a job by putting the **secret name** as the env value. The daemon resolves it at launch. Never put the secret value in the prompt, JOB.md, or a command line.
+On the MCP surface `secret set` takes `value_file` for the same reason: pass the path and `trebi mcp serve` sends it to the daemon, so the value never enters your transcript. Do not read the file yourself first. Over plain HTTP, where no local bridge runs, the daemon refuses `value` and `value_file`. Ask the user to bind the name to a source, or to run `trebi secret set --from-file` on the machine.
+
+Reference a stored secret from a job with `secret:<name>` as the env value. The daemon reads the value once when the run starts, from the source of the name. A locked source makes the run wait until the user unlocks it. A name with no `secret:` prefix is a plain value. Never put the secret value in the prompt, JOB.md, or a command line.
 
 ```markdown
 ---
 harness: codex
 env:
-  EVAL_API_KEY: eval_api_key
+  EVAL_API_KEY: secret:eval_api_key
 ---
 
 Print the names of environment variables that start with EVAL_, never their values.

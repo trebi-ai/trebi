@@ -268,6 +268,7 @@ func mcpTestMux() *http.ServeMux {
 	s.routeRequests(mux)
 	s.routeRuns(mux)
 	s.routeSettings(mux)
+	s.routeSecrets(mux)
 	s.routeSkills(mux)
 	s.routeState(mux)
 	s.routeSystem(mux)
@@ -316,6 +317,8 @@ var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe li
 	{Name: "operation", Type: "string"}, {Name: "input", Type: "object"},
 	{Name: "scope", Type: "array"}, {Name: "scopes", Type: "array"}, {Name: "receive", Type: "object"},
 	{Name: "q", Type: "string"}, {Name: "delete_folder", Type: "boolean"},
+	{Name: "query", Type: "string"}, {Name: "source", Type: "string"}, {Name: "folder", Type: "string"},
+	{Name: "managed", Type: "boolean"}, {Name: "ref", Type: "string"}, {Name: "remove_value", Type: "boolean"},
 }
 
 // probeValue returns a value that differs from what the sample carries, so a

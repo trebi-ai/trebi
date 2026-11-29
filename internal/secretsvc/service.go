@@ -5,6 +5,7 @@
 package secretsvc
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -31,6 +32,7 @@ var (
 	ErrNoItem        = errors.New("the source has no item for this reference")
 	ErrNeedValue     = errors.New("a value or a reference is required")
 	ErrNotConnector  = errors.New("the source is not a connector source")
+	ErrFolderShared  = errors.New("this folder is not shared with Trebi")
 )
 
 const (
@@ -366,8 +368,13 @@ func (s *Service) values(ctx context.Context, names []string) (map[string]secret
 func (s *Service) resolveSource(ctx context.Context, src secrets.Source, bs []bound) (map[string]secrets.Secret, []string, error) {
 	got := map[string]secrets.Secret{}
 	var ask []string
+	var outside []string
 	for _, b := range bs {
 		if _, ok := got[b.name]; ok {
+			continue
+		}
+		if !reaches(src, refFolder(b.ref)) {
+			outside = append(outside, b.name)
 			continue
 		}
 		if v, ok := s.cached(src.ID, b.ref); ok {
@@ -394,9 +401,9 @@ func (s *Service) resolveSource(ctx context.Context, src secrets.Source, bs []bo
 			s.remember(src.ID, ref, secrets.Secret(v), src.CacheSeconds)
 		}
 	}
-	var missing []string
+	missing := outside
 	for _, b := range bs {
-		if _, ok := got[b.name]; ok {
+		if _, ok := got[b.name]; ok || slices.Contains(outside, b.name) {
 			continue
 		}
 		if v, ok := vals[b.ref]; ok && !slices.Contains(miss, b.ref) {
@@ -541,8 +548,12 @@ func (s *Service) Bind(ctx context.Context, name, source, ref string, by secrets
 	if err := secrets.CheckUserName(name); err != nil {
 		return err
 	}
-	if _, err := s.connectorSource(ctx, source); err != nil {
+	src, err := s.connectorSource(ctx, source)
+	if err != nil {
 		return err
+	}
+	if !reaches(src, refFolder(ref)) {
+		return ErrFolderShared
 	}
 	vals, missing, err := s.provider().Resolve(ctx, source, []string{ref})
 	if err != nil {
@@ -580,13 +591,16 @@ func (s *Service) Save(ctx context.Context, name string, in SaveIn, by secrets.U
 		}
 		return s.Bindings(ctx, []string{name})[name], nil
 	}
-	if _, err := s.connectorSource(ctx, in.Source); err != nil {
+	src, err := s.connectorSource(ctx, in.Source)
+	if err != nil {
 		return secrets.Binding{}, err
+	}
+	if !reaches(src, cmp.Or(refFolder(in.Ref), in.Folder)) {
+		return secrets.Binding{}, ErrFolderShared
 	}
 	p := s.provider()
 	ref, kind := in.Ref, secrets.ActivityUpdate
 	if ref == "" {
-		var err error
 		if ref, err = p.Set(ctx, in.Source, in.Folder, name, in.Field, in.Value); err != nil {
 			return secrets.Binding{}, s.wrap(in.Source, err)
 		}
@@ -699,6 +713,20 @@ func refFolder(ref string) string {
 		return ""
 	}
 	return ref[:i]
+}
+
+// reaches reports whether Trebi may use folder in src. A source with no
+// Folders list has no check.
+func reaches(src secrets.Source, folder string) bool {
+	if len(src.Folders) == 0 {
+		return true
+	}
+	for _, f := range src.Folders {
+		if inFolder(folder, f) {
+			return true
+		}
+	}
+	return false
 }
 
 func inFolder(folder, want string) bool {

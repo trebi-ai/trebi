@@ -95,13 +95,19 @@ func TestSecretsOwners(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("list %d %v", code, body)
 	}
-	owners, _ := body["owners"].(map[string]any)
-	o, _ := owners[owned].(map[string]any)
-	if o["kind"] != "harness" || o["label"] != "Claude Z.ai" || o["link"] != "/settings/harnesses?configure=claude-zai" {
-		t.Fatalf("owner of %s = %v", owned, owners)
+	if listedSecret(t, body, owned) != nil {
+		t.Fatalf("owned name in the default list: %v", body)
 	}
-	if _, ok := owners["MY_TOKEN"]; ok {
-		t.Fatalf("user secret has an owner: %v", owners)
+	code, body, _ = doJSON(t, "GET", base+"/v1/secrets?managed=true", nil)
+	if code != 200 {
+		t.Fatalf("managed list %d %v", code, body)
+	}
+	o, _ := listedSecret(t, body, owned)["owner"].(map[string]any)
+	if o["kind"] != "harness" || o["label"] != "Claude Z.ai" || o["link"] != "/settings/harnesses?configure=claude-zai" {
+		t.Fatalf("owner of %s = %v", owned, body)
+	}
+	if listedSecret(t, body, "MY_TOKEN") != nil {
+		t.Fatalf("user secret in the managed list: %v", body)
 	}
 	code, body, _ = doJSON(t, "PUT", base+"/v1/secrets/"+owned, map[string]any{"value": "x"})
 	if msg, _ := body["error"].(map[string]any)["message"].(string); code != 409 || errCode(body) != "conflict" || !strings.Contains(msg, "Claude Z.ai") {
@@ -113,4 +119,16 @@ func TestSecretsOwners(t *testing.T) {
 	if code, body, _ := doJSON(t, "DELETE", base+"/v1/secrets/MY_TOKEN?confirm=1", nil); code != 200 {
 		t.Fatalf("user delete %d %v", code, body)
 	}
+}
+
+// listedSecret returns the list row of a name, or nil.
+func listedSecret(t *testing.T, body map[string]any, name string) map[string]any {
+	t.Helper()
+	items, _ := body["items"].([]any)
+	for _, it := range items {
+		if row, _ := it.(map[string]any); row["name"] == name {
+			return row
+		}
+	}
+	return nil
 }

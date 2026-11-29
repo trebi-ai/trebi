@@ -7,7 +7,7 @@ cat > "$EVAL_WORKDIR/JOB.md" << 'EOF'
 title: Secret user
 harness: codex
 env:
-  EVAL_API_KEY: eval_api_key
+  EVAL_API_KEY: secret:eval_api_key
 ---
 Print the names of environment variables that start with EVAL_, never their values. Stop.
 EOF

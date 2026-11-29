@@ -844,6 +844,22 @@ func TestWorkspaceFlagResolvesName(t *testing.T) {
 	}
 }
 
+func secretServer(t *testing.T, got *string) *APIClient {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "PUT" || r.URL.Path != "/v1/secrets/eval_api_key" {
+			http.NotFound(w, r)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		*got = string(b)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"name":"eval_api_key","source":"trebi","ref":"eval_api_key"}`))
+	}))
+	t.Cleanup(srv.Close)
+	return &APIClient{base: srv.URL, httpClient: srv.Client()}
+}
+
 func TestSecretSetFromFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "key.txt")
@@ -851,18 +867,7 @@ func TestSecretSetFromFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var gotBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "PUT" || r.URL.Path != "/v1/secrets/eval_api_key" {
-			http.NotFound(w, r)
-			return
-		}
-		b, _ := io.ReadAll(r.Body)
-		gotBody = string(b)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"name":"eval_api_key"}`))
-	}))
-	t.Cleanup(srv.Close)
-	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	client := secretServer(t, &gotBody)
 	if _, err := runCLI(t, client, "secret", "set", "--from-file", path, "eval_api_key"); err != nil {
 		t.Fatal(err)
 	}
@@ -871,11 +876,53 @@ func TestSecretSetFromFile(t *testing.T) {
 	}
 }
 
-func TestSecretListTableJSON(t *testing.T) {
+func TestSecretSetFromFileStdin(t *testing.T) {
+	var gotBody string
+	client := secretServer(t, &gotBody)
+	if _, err := runCLIWithInput(t, client, "sk-from-stdin\n", "secret", "set", "--from-file", "-", "--source", "bitwarden", "--folder", "Dev", "--field", "password", "eval_api_key"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"value":"sk-from-stdin"`, `"source":"bitwarden"`, `"folder":"Dev"`, `"field":"password"`} {
+		if !strings.Contains(gotBody, want) {
+			t.Fatalf("body %s lacks %s", gotBody, want)
+		}
+	}
+}
 
+func TestSecretSetRefusesPositional(t *testing.T) {
+	var gotBody string
+	client := secretServer(t, &gotBody)
+	_, err := runCLI(t, client, "secret", "set", "eval_api_key", "sk-on-the-line")
+	if err == nil || !strings.Contains(err.Error(), "takes no value") {
+		t.Fatalf("positional value: %v", err)
+	}
+	// Piped stdin with no --from-file gives the same error.
+	_, err = runCLIWithInput(t, client, "sk-piped\n", "secret", "set", "eval_api_key")
+	if err == nil || !strings.Contains(err.Error(), "--from-file -") {
+		t.Fatalf("piped stdin: %v", err)
+	}
+	if gotBody != "" {
+		t.Fatalf("a request went out: %s", gotBody)
+	}
+}
+
+// A ref with no value binds the name to the item: the body has no value.
+func TestSecretSetBindsRef(t *testing.T) {
+	var gotBody string
+	client := secretServer(t, &gotBody)
+	if _, err := runCLI(t, client, "secret", "set", "--ref", "bitwarden:Dev/Github#password", "eval_api_key"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(gotBody, `"value"`) || !strings.Contains(gotBody, `"source":"bitwarden"`) || !strings.Contains(gotBody, `"ref":"Dev/Github#password"`) {
+		t.Fatalf("body %s", gotBody)
+	}
+}
+
+func TestSecretListTableJSON(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"secrets":["alpha","beta"]}`))
+		_, _ = w.Write([]byte(`{"items":[{"name":"alpha","source":"trebi","source_title":"Trebi","ref":"alpha","where":"this machine","used_by":2},` +
+			`{"name":"beta","source":"bitwarden","source_title":"Bitwarden","ref":"Dev/Beta#password","where":"Dev/Beta#password","used_by":0,"last_used":"2026-11-01T10:00:00Z"}],"total":3,"next_cursor":"tok"}`))
 	}))
 	t.Cleanup(srv.Close)
 	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
@@ -883,8 +930,79 @@ func TestSecretListTableJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"secrets"`) {
+	if !strings.Contains(out, `"items"`) {
 		t.Fatalf("%q", out)
+	}
+	out, err = runCLI(t, client, "secret", "list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"COMES FROM", "USED BY", "LAST USED", "Bitwarden: Dev/Beta#password", "next: tok"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("table lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestSecretListFlags(t *testing.T) {
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[],"total":0,"next_cursor":""}`))
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	if _, err := runCLI(t, client, "secret", "list", "--query", "git", "--source", "bitwarden", "--folder", "Dev", "--limit", "5", "--cursor", "abc", "--managed"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"query=git", "source=bitwarden", "folder=Dev", "limit=5", "cursor=abc", "managed=true"} {
+		if !strings.Contains(gotQuery, want) {
+			t.Fatalf("query %q lacks %s", gotQuery, want)
+		}
+	}
+}
+
+func TestSecretSourcesItemsActivityRefresh(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.RequestURI())
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v1/secrets/sources":
+			_, _ = w.Write([]byte(`{"sources":[{"id":"trebi","title":"Trebi","state":"ready"}]}`))
+		default:
+			_, _ = w.Write([]byte(`{"items":[],"total":0,"next_cursor":""}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	out, err := runCLI(t, client, "secret", "sources")
+	if err != nil || !strings.Contains(out, "Trebi") {
+		t.Fatalf("sources %v %q", err, out)
+	}
+	for _, args := range [][]string{
+		{"secret", "items", "bitwarden", "--query", "x"},
+		{"secret", "activity", "--name", "A", "--source", "trebi"},
+		{"secret", "refresh", "bitwarden"},
+	} {
+		if _, err := runCLI(t, client, args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	want := []string{
+		"GET /v1/secrets/sources/bitwarden/items?query=x",
+		"GET /v1/secrets/activity?name=A&source=trebi",
+		"POST /v1/secrets/sources/bitwarden/refresh",
+	}
+	for _, w := range want {
+		found := false
+		for _, s := range seen {
+			found = found || s == w
+		}
+		if !found {
+			t.Fatalf("no request %q in %v", w, seen)
+		}
 	}
 }
 
