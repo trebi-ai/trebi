@@ -558,7 +558,13 @@ func (s *Service) noteFolderEnv(ctx context.Context, runID string, f *folderenv.
 }
 
 // launch starts the run on the runtime that opts select.
-func (s *Service) launch(ctx context.Context, opts LaunchOpts) (*Run, error) {
+func (s *Service) launch(ctx context.Context, opts LaunchOpts) (run *Run, err error) {
+	// A launch that fails after it read its secrets must not keep them.
+	defer func() {
+		if err != nil {
+			s.releaseRunSecrets(opts.ID)
+		}
+	}()
 	if opts.ReopenRunID != "" {
 		// The MCP plan and the pane env name the run before it reopens.
 		opts.ID = opts.ReopenRunID

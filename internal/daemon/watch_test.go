@@ -15,6 +15,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -687,5 +688,42 @@ func TestTurnWatchPrunesCursors(t *testing.T) {
 	f.c.turnMu.Unlock()
 	if !kept {
 		t.Fatal("cursor pruned at the list limit")
+	}
+}
+
+// valueExpander gives one fixed value for every name.
+type valueExpander struct{ value string }
+
+func (v valueExpander) Expand(_ context.Context, env map[string]string, _ secrets.Use) (secrets.Expanded, error) {
+	out := secrets.Expanded{Env: env, Used: map[string]secrets.Secret{}}
+	for _, ref := range env {
+		if name, ok := secrets.RefName(ref); ok {
+			out.Used[name] = secrets.Secret(v.value)
+		}
+	}
+	return out, nil
+}
+
+// A reply that the watch reads after the turn end must still hide the values.
+func TestIngestRedactsReplyAfterTurnEnd(t *testing.T) {
+	f := newIngestFixture(t, "sess-r")
+	ctx := context.Background()
+	if _, err := f.st.DB().Exec(`INSERT INTO secret_activity (id, name, source, kind, run_id, actor, at)
+		VALUES ('act-1', 'TOK', 'trebi', 'read', ?, 'run', '2026-01-01T00:00:00Z')`, f.run.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.c.Runs.WithSecrets(valueExpander{value: "reply-value-12345"})
+	f.c.Runs.RebuildRedactors(ctx)
+	if err := f.c.Runs.Terminate(ctx, f.run.ID, runs.StatusComplete, runs.EndResult, nil); err != nil {
+		t.Fatal(err)
+	}
+	transcript := `{"type":"user","timestamp":"2026-10-08T10:55:48.000Z","message":{"role":"user","content":"show the key"}}` + "\n" +
+		`{"type":"assistant","timestamp":"2026-10-08T10:56:11.000Z","message":{"role":"assistant","content":[{"type":"text","text":"The key is reply-value-12345."}]}}` + "\n"
+	if err := os.WriteFile(f.path, []byte(transcript), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.c.ingestRun(ctx, f.run)
+	if got := strings.Join(f.assistantTexts(t), "|"); got != "The key is ‹secret:TOK›." {
+		t.Fatalf("assistant messages %q", got)
 	}
 }

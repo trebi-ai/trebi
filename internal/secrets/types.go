@@ -72,6 +72,9 @@ type Use struct {
 	JobID       string
 	WorkspaceID string
 	Actor       string
+	// NoActivity skips the activity row of the read. A restart uses it to
+	// rebuild a redactor for a read that the log already holds.
+	NoActivity bool
 }
 
 // Expanded is the result of an env expansion.
