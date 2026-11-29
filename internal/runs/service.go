@@ -2580,6 +2580,12 @@ func (s *Service) markInProcess(id string, on bool) {
 	delete(s.inProcess, id)
 }
 
+// HoldSecrets adds values to the redact set of a run. The exec route calls it
+// before it sends the values to the CLI of a command.
+func (s *Service) HoldSecrets(runID string, used map[string]secrets.Secret) {
+	s.holdRunSecrets(runID, used)
+}
+
 func (s *Service) rebuildRedactor(ctx context.Context, runID string) {
 	rows, err := s.st.DB().QueryContext(ctx, `SELECT DISTINCT name, source FROM secret_activity
 		WHERE run_id = ? AND kind IN (?, ?)`, runID, secrets.ActivityRead, secrets.ActivityUse)
@@ -2606,12 +2612,6 @@ func (s *Service) rebuildRedactor(ctx context.Context, runID string) {
 		}
 		s.holdRunSecrets(runID, x.Used)
 	}
-}
-
-// HoldSecrets adds values to the redact set of a run. The exec route calls it
-// before it sends the values to the CLI of a command.
-func (s *Service) HoldSecrets(runID string, used map[string]secrets.Secret) {
-	s.holdRunSecrets(runID, used)
 }
 
 // forgetGrants drops the exec grants of a run. A grant lasts as long as the

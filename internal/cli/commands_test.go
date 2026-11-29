@@ -1569,22 +1569,6 @@ func TestMemoryValidateFixSeedsSkeleton(t *testing.T) {
 	}
 }
 
-func secretServer(t *testing.T, got *string) *APIClient {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "PUT" || r.URL.Path != "/v1/secrets/eval_api_key" {
-			http.NotFound(w, r)
-			return
-		}
-		b, _ := io.ReadAll(r.Body)
-		*got = string(b)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"name":"eval_api_key","source":"trebi","ref":"eval_api_key"}`))
-	}))
-	t.Cleanup(srv.Close)
-	return &APIClient{base: srv.URL, httpClient: srv.Client()}
-}
-
 const cliExecValue = "cli-exec-value-12345"
 
 // execServer plays the daemon for secret exec. posts answers each POST in
@@ -1748,4 +1732,20 @@ func runCLIOptions(t *testing.T, client *APIClient, opts Options, input string, 
 	}
 	err := app.Run(context.Background(), append([]string{"trebi"}, args...))
 	return buf.String(), err
+}
+
+func secretServer(t *testing.T, got *string) *APIClient {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "PUT" || r.URL.Path != "/v1/secrets/eval_api_key" {
+			http.NotFound(w, r)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		*got = string(b)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"name":"eval_api_key","source":"trebi","ref":"eval_api_key"}`))
+	}))
+	t.Cleanup(srv.Close)
+	return &APIClient{base: srv.URL, httpClient: srv.Client()}
 }

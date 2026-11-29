@@ -159,32 +159,6 @@ func TestSecretRequestFree402(t *testing.T) {
 	}
 }
 
-func assistantToken(t *testing.T, s *requestStack) string {
-	t.Helper()
-	code, conv, _ := doJSON(t, "POST", s.base+"/v1/conversations", map[string]any{"workspace": s.wsID, "origin_channel": "cli", "harness": "fake"})
-	if code != 201 {
-		t.Fatalf("conversation %d %v", code, conv)
-	}
-	convID, _ := conv["id"].(string)
-	tok, hash, err := assistant.MintSessionToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.srv.AssistantStore().Update(t.Context(), convID, func(r *assistant.Record) {
-		r.ActorTokenHash = hash
-		r.Status = assistant.StatusRunning
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return tok
-}
-
-func errMessage(body map[string]any) string {
-	e, _ := body["error"].(map[string]any)
-	m, _ := e["message"].(string)
-	return m
-}
-
 const execValue = "exec-value-12345"
 
 func (s *requestStack) saveExecSecret(t *testing.T, name string) {
@@ -325,4 +299,30 @@ func TestSecretExecRefusals(t *testing.T) {
 	if code, body, _ := s.exec(t, token, map[string]string{"TOK": "MISSING_KEY"}); code != 404 || strings.Contains(fmt.Sprint(body), execValue) {
 		t.Fatalf("missing: %d %v", code, body)
 	}
+}
+
+func assistantToken(t *testing.T, s *requestStack) string {
+	t.Helper()
+	code, conv, _ := doJSON(t, "POST", s.base+"/v1/conversations", map[string]any{"workspace": s.wsID, "origin_channel": "cli", "harness": "fake"})
+	if code != 201 {
+		t.Fatalf("conversation %d %v", code, conv)
+	}
+	convID, _ := conv["id"].(string)
+	tok, hash, err := assistant.MintSessionToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.srv.AssistantStore().Update(t.Context(), convID, func(r *assistant.Record) {
+		r.ActorTokenHash = hash
+		r.Status = assistant.StatusRunning
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+func errMessage(body map[string]any) string {
+	e, _ := body["error"].(map[string]any)
+	m, _ := e["message"].(string)
+	return m
 }
