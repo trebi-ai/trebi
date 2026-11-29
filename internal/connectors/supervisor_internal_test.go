@@ -555,20 +555,85 @@ func TestStatusLinks(t *testing.T) {
 	if !slices.Equal(links, []protocol.Link{ui}) {
 		t.Fatalf("kept %v", links)
 	}
-	if _, moved := p.setAuth(protocol.Status{State: protocol.StateConnected, Links: links}); !moved {
+	if _, moved, _ := p.setAuth(protocol.Status{State: protocol.StateConnected, Links: links}); !moved {
 		t.Fatal("first links did not report a change")
 	}
-	if _, moved := p.setAuth(protocol.Status{State: protocol.StateConnected}); moved {
+	if _, moved, _ := p.setAuth(protocol.Status{State: protocol.StateConnected}); moved {
 		t.Fatal("a status with no links changed the links")
 	}
 	if got := p.authStatus().Links; !slices.Equal(got, []protocol.Link{ui}) {
 		t.Fatalf("links after a status with none: %v", got)
 	}
-	if _, moved := p.setAuth(protocol.Status{State: protocol.StateConnected, Links: s.localLinks("c1", []protocol.Link{})}); !moved {
+	if _, moved, _ := p.setAuth(protocol.Status{State: protocol.StateConnected, Links: s.localLinks("c1", []protocol.Link{})}); !moved {
 		t.Fatal("an empty list did not report a change")
 	}
 	if got := p.authStatus().Links; len(got) != 0 {
 		t.Fatalf("links after an empty list: %v", got)
+	}
+}
+
+// TestSetAuthLoggedIn proves that only a move from a login state to connected
+// reports a login.
+func TestSetAuthLoggedIn(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		from, to string
+		want     bool
+	}{
+		{protocol.StateAuthRequired, protocol.StateConnected, true},
+		{protocol.StateAuthPending, protocol.StateConnected, true},
+		{"", protocol.StateConnected, false},
+		{protocol.StateConnecting, protocol.StateConnected, false},
+		{protocol.StateConnected, protocol.StateConnected, false},
+		{protocol.StateAuthRequired, protocol.StateAuthPending, false},
+	}
+	for _, c := range cases {
+		p := &proc{auth: protocol.Status{State: c.from}}
+		if _, _, got := p.setAuth(protocol.Status{State: c.to}); got != c.want {
+			t.Errorf("%q -> %q: loggedIn = %v, want %v", c.from, c.to, got, c.want)
+		}
+	}
+}
+
+// TestReplayAfterLogin proves that a login inside a running process runs the
+// replay again from the stored cursor.
+func TestReplayAfterLogin(t *testing.T) {
+	st, svc := newInternalService(t)
+	sb := &fakeadapter.Sandbox{
+		Result:  protocol.InitializeResult{Features: []string{manifest.FeatureReplay}},
+		Methods: []protocol.LoginMethod{{ID: "qr", Type: protocol.LoginPhone, Available: true}},
+		Replay:  []protocol.Event{{ID: "e2", Type: "message", TS: "2026-11-29T10:00:00Z", Text: "missed"}},
+	}
+	path := filepath.Join(t.TempDir(), "sandbox.json")
+	if err := sb.WriteFile(path); err != nil {
+		t.Fatal(err)
+	}
+	c := linesEntry("wa", manifest.Events{Protocol: manifest.ProtocolConnector, Command: `"` + os.Args[0] + `"`, Types: []manifest.EventType{{Type: "message"}}})
+	c.Manifest.Setup = &manifest.Setup{Login: []manifest.LoginMethod{{ID: "qr", Type: manifest.LoginPhone}}}
+	c.Inputs = map[string]string{fakeadapter.Env: "sandbox:" + path}
+	ctx := context.Background()
+	if _, err := svc.Create(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.PutCursor(ctx, "wa", "e1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Start(ctx, "wa"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Stop("wa") })
+	waitFor(t, func() bool { return topicCount(t, st, "connector.catchup.completed") == 1 }, "no catch-up at start")
+	waitFor(t, func() bool { return svc.AuthState("wa").State == protocol.StateAuthRequired }, "no auth_required status")
+	if _, err := svc.Login(ctx, "wa", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return topicCount(t, st, "connector.catchup.completed") == 2 }, "no catch-up after the login")
+	if n := topicCount(t, st, "connector.catchup.started"); n != 2 {
+		t.Fatalf("catchup.started = %d, want 2", n)
+	}
+	var catchUp int
+	if err := st.DB().QueryRow(`SELECT catch_up FROM events WHERE connector='wa' AND source_id='e2'`).Scan(&catchUp); err != nil || catchUp != 1 {
+		t.Fatalf("event e2: catch_up = %d, err = %v", catchUp, err)
 	}
 }
 

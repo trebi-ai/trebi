@@ -110,6 +110,7 @@ type proc struct {
 	syncMu      sync.Mutex    // one sync at a time
 	syncNow     chan struct{} // asks the sync loop for a sync
 	syncChanged chan struct{} // subscriptions/changed; throttled
+	catchUp     chan struct{} // asks the session loop for a replay after a login
 }
 
 // rssTTL caps how often the process table is read. List fills each row.
@@ -282,11 +283,10 @@ func (p *proc) session() (*protocol.Conn, *protocol.InitializeResult) {
 	return p.conn, p.init
 }
 
-// setAuth stores a status and reports whether the state changed. A status
-// with no account keeps the known account.
-// setAuth stores a status. It reports a change of the state and a change of
-// the links. A status with no links keeps the last links.
-func (p *proc) setAuth(st protocol.Status) (changed, linksChanged bool) {
+// setAuth stores a status. It reports a change of the state, a change of
+// the links, and a login: auth_required or auth_pending, then connected. A
+// status with no links keeps the last links.
+func (p *proc) setAuth(st protocol.Status) (changed, linksChanged, loggedIn bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if st.Account == nil && p.auth.Account != nil && st.State == protocol.StateConnected {
@@ -297,8 +297,10 @@ func (p *proc) setAuth(st protocol.Status) (changed, linksChanged bool) {
 	}
 	changed = p.auth.State != st.State || p.auth.Reason != st.Reason || !slices.Equal(p.auth.LoggedOut(), st.LoggedOut())
 	linksChanged = !slices.Equal(p.auth.Links, st.Links)
+	loggedIn = st.State == protocol.StateConnected &&
+		(p.auth.State == protocol.StateAuthRequired || p.auth.State == protocol.StateAuthPending)
 	p.auth = st
-	return changed, linksChanged
+	return changed, linksChanged, loggedIn
 }
 
 func (p *proc) authStatus() protocol.Status {
@@ -572,7 +574,7 @@ func (s *Service) startInstance(r Resolved) {
 	runCtx := s.runCtx
 	p := &proc{
 		id: r.ID, res: r, fp: r.fingerprint(), status: statusStarting, done: make(chan struct{}),
-		syncNow: make(chan struct{}, 1), syncChanged: make(chan struct{}, 1),
+		syncNow: make(chan struct{}, 1), syncChanged: make(chan struct{}, 1), catchUp: make(chan struct{}, 1),
 	}
 	if old, ok := s.procs[r.ID]; ok {
 		if old.alive() {
@@ -966,7 +968,8 @@ func (s *Service) session(ctx context.Context, p *proc, conn *protocol.Conn) err
 		return fmt.Errorf("adapter speaks %q, not %s", init.Protocol, protocol.Version)
 	}
 	p.setSession(conn, &init)
-	if pos.LastEventID != "" && slices.Contains(init.Features, manifest.FeatureReplay) {
+	canReplay := slices.Contains(init.Features, manifest.FeatureReplay)
+	if pos.LastEventID != "" && canReplay {
 		s.replay(ctx, p, conn, pos.LastEventID)
 	}
 	if err := conn.Notify(ctx, protocol.MethodInitialized, protocol.Empty{}); err != nil {
@@ -1008,6 +1011,10 @@ func (s *Service) session(ctx context.Context, p *proc, conn *protocol.Conn) err
 				}
 			}
 			s.checkOutage(p)
+		case <-p.catchUp:
+			if cur, _ := p.res.Folder().Cursor(); cur.LastEventID != "" && canReplay {
+				s.replay(ctx, p, conn, cur.LastEventID)
+			}
 		case <-authTick.C:
 			if p.authStatus().State != protocol.StateConnected {
 				continue
@@ -1028,8 +1035,9 @@ func (s *Service) checkOutage(p *proc) {
 	}
 }
 
-// replay asks for the events after the connector cursor before initialized
-// (Part D.5). An incomplete replay is logged as a skip.
+// replay asks for the events after the connector cursor: before initialized,
+// and again after a login in a running process (Part D.5). An incomplete
+// replay is logged as a skip.
 func (s *Service) replay(ctx context.Context, p *proc, conn *protocol.Conn, after string) {
 	s.emitCatchup(p.id, "connector.catchup.started", nil)
 	var res protocol.ReplayResult

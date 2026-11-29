@@ -185,7 +185,10 @@ func (s *Service) applyStatus(p *proc, st protocol.Status) {
 	if st.Links != nil {
 		st.Links = s.localLinks(p.id, st.Links)
 	}
-	changed, linksChanged := p.setAuth(st)
+	changed, linksChanged, loggedIn := p.setAuth(st)
+	if loggedIn {
+		p.kick(p.catchUp) // the session loop replays; this runs on the read loop
+	}
 	if linksChanged {
 		s.emitConnector("connector.updated", p.id, nil)
 	}
