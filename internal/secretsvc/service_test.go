@@ -417,6 +417,22 @@ func TestListUsedByAndLastUsed(t *testing.T) {
 	}
 }
 
+func TestExpandNoActivityWritesNoRow(t *testing.T) {
+	s, _ := newService(t, nil)
+	ctx := context.Background()
+	if err := s.dir.Set("A", "value-12345"); err != nil {
+		t.Fatal(err)
+	}
+	x, err := s.Expand(ctx, env("X", "secret:A"), secrets.Use{RunID: "r1", NoActivity: true})
+	if err != nil || x.Used["A"] != "value-12345" {
+		t.Fatalf("%+v %v", x, err)
+	}
+	acts, _, err := s.Activity(ctx, "", "A", 0, "")
+	if err != nil || len(acts) != 0 {
+		t.Fatalf("activity %+v %v", acts, err)
+	}
+}
+
 func TestActivityNoValue(t *testing.T) {
 	f := newFake("bitwarden")
 	s, _ := newService(t, f)

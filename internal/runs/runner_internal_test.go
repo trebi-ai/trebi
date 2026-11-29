@@ -15,6 +15,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 func TestMemoryIssues(t *testing.T) {
@@ -184,4 +185,67 @@ func TestClipRedactsBeforeCut(t *testing.T) {
 	if got := svc.clip("r1", "x tool-value-12345", 10); strings.Contains(got, "tool-v") {
 		t.Fatalf("clip %q", got)
 	}
+}
+
+type valueExpander struct{ value string }
+
+func (v valueExpander) Expand(_ context.Context, env map[string]string, _ secrets.Use) (secrets.Expanded, error) {
+	out := secrets.Expanded{Env: map[string]string{}, Used: map[string]secrets.Secret{}}
+	for k, ref := range env {
+		if name, ok := secrets.RefName(ref); ok {
+			out.Used[name] = secrets.Secret(v.value)
+			out.Env[k] = v.value
+		}
+	}
+	return out, nil
+}
+
+func TestRedactorOutlivesTurnThenDrops(t *testing.T) {
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil, nil)
+	svc.redactGrace = waittest.D(300 * time.Millisecond)
+	used := map[string]secrets.Secret{"TOK": "grace-value-12345"}
+	svc.holdRunSecrets("r1", used)
+	svc.releaseRunSecrets("r1")
+	if got := svc.Redactor("r1").String("grace-value-12345"); got != "‹secret:TOK›" {
+		t.Fatalf("a late read after the turn end: %q", got)
+	}
+	// A new turn takes the set back before the grace ends.
+	svc.holdRunSecrets("r1", used)
+	time.Sleep(svc.redactGrace + waittest.D(100*time.Millisecond))
+	if svc.Redactor("r1") == nil {
+		t.Fatal("the release of an earlier turn dropped the set of the new turn")
+	}
+	svc.releaseRunSecrets("r1")
+	waittest.Until(t, "the grace drops the set", func() bool { return svc.Redactor("r1") == nil })
+}
+
+func TestFailedLaunchReleasesSecrets(t *testing.T) {
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil, nil)
+	svc.redactGrace = waittest.D(50 * time.Millisecond)
+	svc.WithSecrets(valueExpander{value: "launch-value-12345"})
+	_, _, err = svc.CreateAndLaunch(context.Background(), LaunchOpts{
+		CreateOpts: CreateOpts{
+			ID: "01FAILEDLAUNCH00000000000001", WorkspaceID: "ws", JobID: "demo", JobName: "demo",
+			Harness: "fake", Reason: ReasonManual, WorkingDir: t.TempDir(),
+		},
+		Prompt:      "go",
+		Env:         map[string]string{"TOKEN": "secret:tok"},
+		FakeCommand: []string{filepath.Join(t.TempDir(), "missing")},
+	})
+	if err == nil {
+		t.Fatal("the launch must fail")
+	}
+	waittest.Until(t, "the failed launch drops its set", func() bool {
+		return svc.Redactor("01FAILEDLAUNCH00000000000001") == nil
+	})
 }

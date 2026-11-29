@@ -197,9 +197,11 @@ type Service struct {
 	email      EmailSource
 	parker     *Parker
 
-	// redactors hide the secret values of each live run in its output.
-	redactMu  sync.Mutex
-	redactors map[string]*redact.Set
+	// redactors hide the secret values of each run in its output. A set
+	// outlives its turn by redactGrace, so a late transcript read stays clean.
+	redactMu    sync.Mutex
+	redactors   map[string]*heldSecrets
+	redactGrace time.Duration
 
 	// host runs the cli sessions: the visor service, or ownHost, a visor in
 	// this process (tests). rt gives the drivers and the plan limits;
@@ -215,6 +217,26 @@ type Service struct {
 
 	// usage stores the plan limit windows that run frames report.
 	usage *harness.UsageStore
+}
+
+// redactGrace is how long a run keeps its redactor after a turn ends. It is
+// longer than the turn watch window of the daemon.
+const redactGrace = 5 * time.Minute
+
+// heldSecrets is the redactor of one run and its pending release.
+type heldSecrets struct {
+	set   *redact.Set
+	timer *time.Timer
+	gen   int
+}
+
+// cancelRelease stops a pending release. The caller holds redactMu.
+func (h *heldSecrets) cancelRelease() {
+	h.gen++
+	if h.timer != nil {
+		h.timer.Stop()
+		h.timer = nil
+	}
 }
 
 type sessionSnap struct {
@@ -250,15 +272,16 @@ var (
 func New(st *store.Store, composer WakeComposer, fs *files.Service) *Service {
 	s := &Service{
 		st: st, log: slog.Default().With("source", "runs"), fs: fs,
-		sessions:  make(map[string]sessionSnap),
-		launching: make(map[string]bool),
-		inProcess: make(map[string]bool),
-		pending:   make(map[string]pendingPrompt),
-		cliRuns:   make(map[string]*cliRun),
-		redactors: make(map[string]*redact.Set),
-		life:      context.Background(),
-		composer:  composer,
-		usage:     harness.NewUsageStore(st),
+		sessions:    make(map[string]sessionSnap),
+		launching:   make(map[string]bool),
+		inProcess:   make(map[string]bool),
+		pending:     make(map[string]pendingPrompt),
+		cliRuns:     make(map[string]*cliRun),
+		redactors:   make(map[string]*heldSecrets),
+		redactGrace: redactGrace,
+		life:        context.Background(),
+		composer:    composer,
+		usage:       harness.NewUsageStore(st),
 	}
 	s.panes = visor.NewPanes(s.SessionHost)
 	return s
@@ -1597,7 +1620,10 @@ func (s *Service) StatusByJob(ctx context.Context) (last map[string]Status, live
 func (s *Service) Redactor(runID string) *redact.Set {
 	s.redactMu.Lock()
 	defer s.redactMu.Unlock()
-	return s.redactors[runID]
+	if h := s.redactors[runID]; h != nil {
+		return h.set
+	}
+	return nil
 }
 
 // RebuildRedactors makes the redactor of each running run again after a
@@ -2569,7 +2595,7 @@ func (s *Service) rebuildRedactor(ctx context.Context, runID string) {
 	rows.Close()
 	for _, r := range reads {
 		x, err := s.secrets.Expand(ctx, map[string]string{r.name: secrets.RefPrefix + r.name},
-			secrets.Use{RunID: runID, Actor: "run"})
+			secrets.Use{RunID: runID, Actor: "run", NoActivity: true})
 		if err != nil {
 			s.log.Warn("secret.redact_incomplete", "run_id", runID, "source", r.source, "err", err)
 			continue
@@ -2578,25 +2604,42 @@ func (s *Service) rebuildRedactor(ctx context.Context, runID string) {
 	}
 }
 
-// holdRunSecrets keeps the values that a run uses until the run turn ends.
+// holdRunSecrets keeps the values that a run uses until its turn ends and the
+// grace after it passes. A new turn cancels the pending release.
 func (s *Service) holdRunSecrets(runID string, used map[string]secrets.Secret) {
 	if len(used) == 0 {
 		return
 	}
 	s.redactMu.Lock()
 	defer s.redactMu.Unlock()
-	if set := s.redactors[runID]; set != nil {
-		set.Add(used)
+	h := s.redactors[runID]
+	if h == nil {
+		s.redactors[runID] = &heldSecrets{set: redact.New(used)}
 		return
 	}
-	s.redactors[runID] = redact.New(used)
+	h.cancelRelease()
+	h.set.Add(used)
 }
 
-// releaseRunSecrets drops the secret state of a run when its turn ends.
+// releaseRunSecrets starts the end of the secret state of a run: the set
+// stays for redactGrace, and then a timer drops it. The turn watch reads the
+// last transcript of a turn in that time. Call it again to restart the grace.
 func (s *Service) releaseRunSecrets(runID string) {
 	s.redactMu.Lock()
 	defer s.redactMu.Unlock()
-	delete(s.redactors, runID)
+	h := s.redactors[runID]
+	if h == nil {
+		return
+	}
+	h.cancelRelease()
+	gen := h.gen
+	h.timer = time.AfterFunc(s.redactGrace, func() {
+		s.redactMu.Lock()
+		defer s.redactMu.Unlock()
+		if s.redactors[runID] == h && h.gen == gen {
+			delete(s.redactors, runID)
+		}
+	})
 }
 
 // clip redacts text and then cuts it to n bytes. A cut before the redaction

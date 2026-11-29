@@ -206,11 +206,14 @@ func (s *Service) Expand(ctx context.Context, env map[string]string, u secrets.U
 			delete(out.Env, k)
 		}
 	}
+	out.Missing = missing
+	out.Used = vals
+	if u.NoActivity {
+		return out, nil
+	}
 	for _, name := range missing {
 		s.log.Info("secret.referenced_missing", "name", name, "run", u.RunID)
 	}
-	out.Missing = missing
-	out.Used = vals
 	s.recordReads(ctx, vals, u)
 	return out, nil
 }
