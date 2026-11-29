@@ -43,8 +43,12 @@ type Source struct {
 	Folders    []string    `json:"folders,omitempty"`
 	Fields     []string    `json:"fields,omitempty"`
 	HasFolders bool        `json:"has_folders"`
+	// Reason tells why the state is not ready, for example "pick folders".
+	Reason string `json:"reason,omitempty"`
 	// CacheSeconds is how long a resolved value stays in memory. 0 means no cache.
 	CacheSeconds int `json:"-"`
+	// Actions holds the states that the user set for agents. A missing key is the default.
+	Actions map[string]string `json:"-"`
 }
 
 // JobUse is a job that reads a secret name, and its next fire time.
@@ -113,6 +117,7 @@ type Item struct {
 	UsedBy      int        `json:"used_by"`
 	LastUsed    *time.Time `json:"last_used,omitempty"`
 	Owner       *Owner     `json:"owner,omitempty"`
+	Pending     *Pending   `json:"pending,omitempty"`
 }
 
 // Page is one page of names. Next is empty on the last page.
@@ -127,6 +132,8 @@ type ItemFilter struct {
 	Query, Folder string
 	Limit         int
 	Page          string
+	// Unscoped skips the folder list. Only the user may set it, to pick folders.
+	Unscoped bool
 }
 
 // SourceItem is one item in a source.
@@ -164,6 +171,10 @@ const (
 	ActivityUpdate = "update"
 	ActivityDelete = "delete"
 	ActivityBind   = "bind"
+	// A request for a value, and the answer of the user.
+	ActivityRequest = "request"
+	ActivityApprove = "approve"
+	ActivityDecline = "decline"
 )
 
 // RefName returns the secret name that env value v refers to, or false when v

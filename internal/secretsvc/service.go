@@ -21,6 +21,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 
+	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -48,6 +49,8 @@ type Provider interface {
 	Set(ctx context.Context, source, folder, name, field string, v secrets.Secret) (ref string, err error)
 	Update(ctx context.Context, source, ref string, v secrets.Secret) error
 	Delete(ctx context.Context, source, ref string) error
+	SetActions(ctx context.Context, source string, actions map[string]string) error
+	SetFolders(ctx context.Context, source string, folders []string) error
 }
 
 // Jobs gives the jobs that read each secret name.
@@ -77,6 +80,9 @@ type Service struct {
 	prov         Provider
 	jobs         Jobs
 	harnessLabel func(id string) string
+
+	reqs   Requests
+	trebiA TrebiActions
 
 	cmu   sync.Mutex
 	cache map[string]cacheEntry
@@ -131,9 +137,15 @@ func trebiSource() secrets.Source {
 	return secrets.Source{ID: secrets.SourceTrebi, Title: "Trebi", Kind: secrets.KindTrebi, State: secrets.StateReady}
 }
 
+func (s *Service) trebiSrc() secrets.Source {
+	src := trebiSource()
+	src.Actions = s.trebiStates()
+	return src
+}
+
 // Sources lists the Trebi store and every connector source.
 func (s *Service) Sources(ctx context.Context) ([]secrets.Source, error) {
-	out := []secrets.Source{trebiSource()}
+	out := []secrets.Source{s.trebiSrc()}
 	p := s.provider()
 	if p == nil {
 		return out, nil
@@ -573,9 +585,9 @@ func (s *Service) Bind(ctx context.Context, name, source, ref string, by secrets
 	return nil
 }
 
-// Save writes a value, or binds a name to an item. The result is the
+// saveNow writes a value, or binds a name to an item. The result is the
 // binding. A Trebi-store name has the source "trebi" and its name as ref.
-func (s *Service) Save(ctx context.Context, name string, in SaveIn, by secrets.Use) (secrets.Binding, error) {
+func (s *Service) saveNow(ctx context.Context, name string, in SaveIn, by secrets.Use) (secrets.Binding, error) {
 	if err := secrets.CheckUserName(name); err != nil {
 		return secrets.Binding{}, err
 	}
@@ -647,9 +659,9 @@ func (s *Service) saveTrebi(ctx context.Context, name string, in SaveIn, by secr
 	return secrets.Binding{Name: name, Source: secrets.SourceTrebi, Ref: name, UpdatedAt: s.now().UTC()}, nil
 }
 
-// Delete removes the binding and the Trebi file of a name. With removeValue,
+// deleteNow removes the binding and the Trebi file of a name. With removeValue,
 // it also deletes the item in the source.
-func (s *Service) Delete(ctx context.Context, name string, removeValue bool, by secrets.Use) error {
+func (s *Service) deleteNow(ctx context.Context, name string, removeValue bool, by secrets.Use) error {
 	if err := secrets.CheckUserName(name); err != nil {
 		return err
 	}
@@ -716,9 +728,9 @@ func refFolder(ref string) string {
 }
 
 // reaches reports whether Trebi may use folder in src. A source with no
-// Folders list has no check.
+// folders has no check. A source with folders and an empty list shares none.
 func reaches(src secrets.Source, folder string) bool {
-	if len(src.Folders) == 0 {
+	if !src.HasFolders && len(src.Folders) == 0 {
 		return true
 	}
 	for _, f := range src.Folders {
@@ -737,8 +749,22 @@ func inFolder(folder, want string) bool {
 	return folder == want || strings.HasPrefix(folder, want+"/")
 }
 
-// List lists the names of all sources, sorted by name.
-func (s *Service) List(ctx context.Context, f secrets.Filter) (secrets.Page, error) {
+// canList reports whether the caller may see the names of src. An agent needs
+// the state on. The state ask counts as off, because a list has no approval.
+func (s *Service) canList(ctx context.Context, by Actor, src secrets.Source) error {
+	st, err := s.Gate(ctx, by, src.ID, secrets.ActionList)
+	if err != nil {
+		return err
+	}
+	if st != manifest.OpOn {
+		return &secrets.ActionOffError{Source: src.ID, Title: src.Title, Action: secrets.ActionList}
+	}
+	return nil
+}
+
+// List lists the names of all sources, sorted by name. An agent sees only
+// the sources that let it list, and only the items in the shared folders.
+func (s *Service) List(ctx context.Context, f secrets.Filter, by Actor) (secrets.Page, error) {
 	after, err := decodePage(f.Page)
 	if err != nil {
 		return secrets.Page{}, err
@@ -752,6 +778,18 @@ func (s *Service) List(ctx context.Context, f secrets.Filter) (secrets.Page, err
 		return secrets.Page{}, err
 	}
 	srcs, _ := s.sourceMap(ctx)
+	if !by.IsUser() {
+		if f.Source != "" {
+			if err := s.canList(ctx, by, srcs[f.Source]); err != nil {
+				return secrets.Page{}, err
+			}
+		}
+		for id, src := range srcs {
+			if s.canList(ctx, by, src) != nil {
+				delete(srcs, id)
+			}
+		}
+	}
 	s.mu.RLock()
 	label := s.harnessLabel
 	s.mu.RUnlock()
@@ -771,6 +809,9 @@ func (s *Service) List(ctx context.Context, f secrets.Filter) (secrets.Page, err
 	var items []secrets.Item
 	for _, n := range slices.Sorted(maps.Keys(all)) {
 		it := all[n]
+		if src, ok := srcs[it.Source]; !by.IsUser() && (!ok || !reaches(src, refFolder(it.Ref))) {
+			continue
+		}
 		owner, owned := secrets.OwnerOf(n, label)
 		if owned != f.Managed {
 			continue
@@ -801,6 +842,13 @@ func (s *Service) List(ctx context.Context, f secrets.Filter) (secrets.Page, err
 		page.Next = encodePage(items[len(items)-1].Name)
 	}
 	s.fillUse(ctx, items)
+	if pend := s.pendingFor(ctx); len(pend) > 0 {
+		for i := range items {
+			if p, ok := pend[items[i].Name]; ok {
+				items[i].Pending = &p
+			}
+		}
+	}
 	page.Items = items
 	return page, nil
 }
@@ -874,18 +922,36 @@ func (s *Service) SourceUsers(ctx context.Context, source string) ([]secrets.Job
 	return out, nil
 }
 
-// Items lists the items of one source.
-func (s *Service) Items(ctx context.Context, source string, f secrets.ItemFilter) (secrets.ItemPage, error) {
+// Items lists the items of one source. The page holds only the items in the
+// shared folders, unless the user sets Unscoped to pick folders.
+func (s *Service) Items(ctx context.Context, source string, f secrets.ItemFilter, by Actor) (secrets.ItemPage, error) {
+	src, err := s.source(ctx, source)
+	if err != nil {
+		return secrets.ItemPage{}, err
+	}
+	if err := s.canList(ctx, by, src); err != nil {
+		return secrets.ItemPage{}, err
+	}
 	if source == secrets.SourceTrebi {
 		return s.trebiItems(f)
 	}
-	if _, err := s.connectorSource(ctx, source); err != nil {
-		return secrets.ItemPage{}, err
+	f.Unscoped = f.Unscoped && by.IsUser()
+	if !browsable(src) || (src.State != secrets.StateReady && !f.Unscoped) {
+		return secrets.ItemPage{}, &secrets.LockedError{Sources: []string{source}}
 	}
 	f.Limit = clampLimit(f.Limit)
 	page, err := s.provider().List(ctx, source, f)
 	if err != nil {
 		return secrets.ItemPage{}, s.wrap(source, err)
+	}
+	if !f.Unscoped {
+		items := page.Items[:0:0]
+		for _, it := range page.Items {
+			if reaches(src, cmp.Or(it.Folder, refFolder(it.Ref))) {
+				items = append(items, it)
+			}
+		}
+		page.Items = items
 	}
 	return page, nil
 }

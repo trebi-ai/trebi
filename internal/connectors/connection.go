@@ -14,6 +14,7 @@ import (
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"gopkg.in/yaml.v3"
 )
 
@@ -82,6 +83,11 @@ type Connection struct {
 	// SecretCacheTTL overrides the manifest cache time of a secret source, in
 	// seconds. 0 means no cache. Nil keeps the manifest value.
 	SecretCacheTTL *int `yaml:"secret_cache_ttl,omitempty" json:"secret_cache_ttl,omitempty"`
+	// SecretActions sets what agents may do with the secrets of a secret
+	// source: an action name to on, ask, or off. A missing key is the default.
+	SecretActions map[string]manifest.OpState `yaml:"secret_actions,omitempty" json:"secret_actions,omitempty"`
+	// SecretFolders lists the folders of a secret source that Trebi may use.
+	SecretFolders []string `yaml:"secret_folders,omitempty" json:"secret_folders,omitempty"`
 }
 
 // OAuthSettings are the login settings of an online MCP server. Empty
@@ -386,6 +392,16 @@ func (c Connection) Validate() error {
 		if !st.Valid() {
 			add("operations", fmt.Sprintf("%s must be on, ask, or off", name))
 		}
+	}
+	for name, st := range c.SecretActions {
+		if a := secrets.Action(name); !a.Valid() || a.Fixed() {
+			add("secret_actions", fmt.Sprintf("%s is not an action that you can set", name))
+		} else if !st.Valid() {
+			add("secret_actions", fmt.Sprintf("%s must be on, ask, or off", name))
+		}
+	}
+	if slices.Contains(c.SecretFolders, "") {
+		add("secret_folders", "must not hold an empty folder")
 	}
 	if len(errs) == 0 {
 		return nil

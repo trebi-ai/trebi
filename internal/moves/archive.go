@@ -164,6 +164,8 @@ var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written in
 	{"sqlite_sequence", "store bookkeeping"},
 	{"workspace_moves", "move state of the source machine"},
 	{"state_fts", "the target makes the search index again"},
+	{"secret_bindings", "secret sources are per machine"},
+	{"secret_activity", "secret sources are per machine"},
 }
 
 // homeDirs are the folders of the Trebi home that an archive can write,
