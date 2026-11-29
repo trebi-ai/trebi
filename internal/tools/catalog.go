@@ -3398,6 +3398,44 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildSecretDelete(name, confirm), nil
 			}),
+			"request": act("POST /v1/secrets/requests", Input{"name": "API_KEY", "reason": "to call the billing API", "source": "bitwarden"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.head("name", "reason", "source")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if v[1] == "" {
+					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "reason")
+				}
+				return request.BuildSecretRequest(v[0], v[1], v[2]), nil
+			}),
+			"actions": act("GET /v1/secrets/sources/{source}/actions", Input{"source": "bitwarden"}, func(in Input) (request.HTTPRequest, error) {
+				source, err := in.reqStr("source")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildSecretActionsPath(source)), nil
+			}),
+			"set_action": act("PUT /v1/secrets/sources/{source}/actions/{action}", Input{"source": "bitwarden", "action": "set", "state": "ask"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("source", "action", "state")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildSecretActionState(v[0], v[1], v[2]), nil
+			}),
+			"set_folders": act("PUT /v1/secrets/sources/{source}/folders", Input{"source": "bitwarden", "folders": []any{"Development"}}, func(in Input) (request.HTTPRequest, error) {
+				source, err := in.reqStr("source")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if _, ok := in["folders"]; !ok {
+					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "folders")
+				}
+				folders, err := in.strList("folders")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildSecretFolders(source, folders), nil
+			}),
 			"sources": act("GET /v1/secrets/sources", Input{}, func(Input) (request.HTTPRequest, error) {
 				return mcpGet(request.BuildSecretSourcesPath()), nil
 			}),

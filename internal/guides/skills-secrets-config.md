@@ -91,6 +91,39 @@ A secret name binds to one source. The source is the Trebi store (`trebi`) or a 
 
 On the MCP surface `secret set` takes `value_file` for the same reason: pass the path and `trebi mcp serve` sends it to the daemon, so the value never enters your transcript. Do not read the file yourself first. Over plain HTTP, where no local bridge runs, the daemon refuses `value` and `value_file`. Ask the user to bind the name to a source, or to run `trebi secret set --from-file` on the machine.
 
+## Agent actions on secrets
+
+Each source has seven actions. The state of an action is `off`, `ask`, or `on`. The user always can do an action. An agent follows the state. `Give secrets to runs` is always on, and `Let agents read a value` is always off.
+
+```bash
+trebi secret actions <source> [--json]
+trebi secret action <source> <list|set|update|delete|use> <on|ask|off>
+trebi secret folders <source> [folder...]
+trebi secret request NAME --reason "<why>" [--source <source>]
+```
+
+| Action | Default | What it lets an agent do |
+|---|---|---|
+| `list` | on | see the secret names |
+| `set` | ask | save a new secret |
+| `update` | ask | change a value |
+| `delete` | off | delete a secret |
+| `use` | ask | bind a name to an item of the source |
+
+When the state is `off`, the call fails with `secret_action_off`. Do not retry. Tell the user which action is off. When the state is `ask`, `secret set` and `secret delete` print that the request is pending and exit. The run parks until the user answers in the Inbox. Do not retry and do not poll. The value waits in a private file and does not enter the requests table. Only the user can run `secret action` and `secret folders`.
+
+A source with folders, such as a password manager, shows no item to an agent until the user picks folders with `secret folders`. An agent sees only the items in those folders.
+
+To get a value from a person, run `secret request NAME --reason "<why>"`. The person types the value in the Inbox. The agent never sees it. A plan without requests gets a message that links to Settings.
+
+Rules for an agent:
+
+- Never put a secret value in a tool argument, in chat, or in a command line.
+- For a value from an API or a program, pipe it: `... | jq -r .token | trebi secret set NAME --from-file -`.
+- For a value from the environment, run `printenv VAR | trebi secret set NAME --from-file -`. Never run `env`, `printenv` alone, or `set -x`, and never use debug flags.
+- Remove keys from headers and URLs before you show an error.
+- After a leak, tell the user, ask the user to rotate the key, and then update the secret.
+
 Reference a stored secret from a job with `secret:<name>` as the env value. The daemon reads the value once when the run starts, from the source of the name. A locked source makes the run wait until the user unlocks it. A name with no `secret:` prefix is a plain value. Never put the secret value in the prompt, JOB.md, or a command line.
 
 ```markdown

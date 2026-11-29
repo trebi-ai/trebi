@@ -244,7 +244,7 @@ func New(st *store.Store, opts Options) *Server {
 	s.bindMachines()
 	s.chains = chains.NewService(st, ws, s.conv, r, s.requests, slog.Default().With("source", "chains"))
 	s.chains.WithAlerts(s.alerts)
-	s.requests.WithDecider(s.chains)
+	s.requests.WithDecider(requests.SourceChain, s.chains)
 	artConf, _ := config.Load()
 	artCfg := artifacts.ConfigFrom(artConf)
 	artBlobs := artifacts.NewBlobs(home.ArtifactBlobsDir(), artCfg.MaxBytes)
@@ -318,6 +318,16 @@ func (s *Server) buildAssistantStack(filesMaxBytes int64) {
 		})
 	s.asst.SetSecrets(s.secrets)
 	s.conv.WithAssistant(s.asst)
+	s.bindSecretRequests()
+}
+
+// bindSecretRequests joins the secret service and the requests service.
+func (s *Server) bindSecretRequests() {
+	if s.secrets == nil || s.requests == nil {
+		return
+	}
+	s.secrets.SetTrebiActions(config.SecretActionStore{})
+	requests.NewSecretBridge(s.requests, s.secrets).Wire()
 }
 
 // freshConfigSource re-reads config.yaml per call, so settings writes land
@@ -434,6 +444,7 @@ func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service,
 	bind(&s.hooks, hooksSvc)
 	bind(&s.launch, launcher)
 	bind(&s.requests, reqSvc)
+	s.bindSecretRequests()
 	s.bindMachines()
 }
 
@@ -448,6 +459,7 @@ func (s *Server) BindSecrets(x *secretsvc.Service) {
 	if s.runs != nil {
 		s.runs.WithSecrets(x)
 	}
+	s.bindSecretRequests()
 	s.bindMachines()
 }
 

@@ -542,6 +542,36 @@ func BuildSecretSourceRefresh(source string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/secrets/sources/" + url.PathEscape(source) + "/refresh"}
 }
 
+// BuildSecretRequest builds POST /v1/secrets/requests. The user types the
+// value in the Inbox, and the caller never sees it.
+func BuildSecretRequest(name, reason, source string) HTTPRequest {
+	body := map[string]string{"name": name, "reason": reason}
+	if source != "" {
+		body["source"] = source
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/secrets/requests", Body: body}
+}
+
+// BuildSecretActionsPath builds GET /v1/secrets/sources/{source}/actions.
+func BuildSecretActionsPath(source string) string {
+	return "/v1/secrets/sources/" + url.PathEscape(source) + "/actions"
+}
+
+// BuildSecretActionState builds PUT /v1/secrets/sources/{source}/actions/{action}.
+func BuildSecretActionState(source, action, state string) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: BuildSecretActionsPath(source) + "/" + url.PathEscape(action),
+		Body: map[string]any{"state": state}}
+}
+
+// BuildSecretFolders builds PUT /v1/secrets/sources/{source}/folders.
+func BuildSecretFolders(source string, folders []string) HTTPRequest {
+	if folders == nil {
+		folders = []string{}
+	}
+	return HTTPRequest{Method: "PUT", Path: "/v1/secrets/sources/" + url.PathEscape(source) + "/folders",
+		Body: map[string]any{"folders": folders}}
+}
+
 // BuildSkillPut builds PUT /v1/skills/{name}.
 func BuildSkillPut(r SkillRef, skillMD string, harnesses map[string]string, ifMatch string) HTTPRequest {
 	body := map[string]any{"skill_md": skillMD}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/secrets"
 )
 
 type Type string
@@ -20,6 +21,9 @@ const (
 	TypeReview  Type = "review"
 	TypeChoose  Type = "choose"
 	TypeForm    Type = "form"
+	// TypeSecret asks the user to type a secret value. The daemon makes it
+	// for the secret source only, and the value never goes through a request.
+	TypeSecret Type = "secret"
 )
 
 type Decision string
@@ -103,6 +107,8 @@ type Payload struct {
 	Options []Option        `json:"options,omitempty"`
 	Multi   bool            `json:"multi,omitempty"`
 	Schema  json.RawMessage `json:"schema,omitempty"`
+	// Secret describes a secret request or a secret approval. It holds no value.
+	Secret *secrets.Ask `json:"secret,omitempty"`
 }
 
 // FormAnswer is the answer of a person to one form.
@@ -195,6 +201,8 @@ func (t Type) decisions() []Decision {
 		return []Decision{DecisionChoose, DecisionReject, DecisionRespond}
 	case TypeForm:
 		return []Decision{DecisionSubmit, DecisionReject, DecisionRespond}
+	case TypeSecret:
+		return []Decision{DecisionSubmit, DecisionReject}
 	}
 	return nil
 }
@@ -218,7 +226,11 @@ func (r *Request) Validate() error {
 		return invalid("forms", "has more than %d forms", maxForms)
 	}
 	for i := range r.Forms {
-		if err := r.Forms[i].Validate(); err != nil {
+		err := r.Forms[i].validateSource(r.Source)
+		if err == nil {
+			err = r.Forms[i].Validate()
+		}
+		if err != nil {
 			var fe *FieldError
 			if errors.As(err, &fe) {
 				return invalid(fmt.Sprintf("forms[%d].%s", r.Forms[i].Idx, fe.Field), "%s", fe.Reason)
@@ -227,6 +239,22 @@ func (r *Request) Validate() error {
 		}
 	}
 	return nil
+}
+
+// refusesSubmit reports whether an answer submits a secret form. Only the
+// daemon closes a secret form that way.
+func (r *Request) refusesSubmit(in []FormAnswerIn) bool {
+	for _, a := range in {
+		if a.Decision != DecisionSubmit {
+			continue
+		}
+		for _, f := range r.Forms {
+			if f.Idx == a.Idx && f.Type == TypeSecret {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ValidateAnswers checks that in has exactly one valid answer for each form.
@@ -287,7 +315,24 @@ func (f *Form) Validate() error {
 	}
 	return nil
 }
+
+// validateSource refuses a secret form that the secret source did not make.
+func (f Form) validateSource(source string) error {
+	if (f.Type == TypeSecret || f.Payload.Secret != nil) && source != SourceSecret {
+		return invalid("secret", "only the daemon makes a secret form")
+	}
+	return nil
+}
+
 func (p Payload) validate(t Type) error {
+	if p.Secret != nil && t != TypeSecret && t != TypeConfirm {
+		return invalid("secret", "is only for a secret form or a confirm form")
+	}
+	if t == TypeSecret {
+		if p.Secret == nil || len(p.Secret.Names) != 1 {
+			return invalid("secret", "needs one name")
+		}
+	}
 	if p.Draft != nil && t != TypeReview {
 		return invalid("draft", "is only for a review form")
 	}
@@ -373,6 +418,9 @@ func (a FormAnswer) ValidateFor(f Form) error {
 	case DecisionChoose:
 		return a.validateChoices(f.Payload)
 	case DecisionSubmit:
+		if f.Type == TypeSecret {
+			return nil
+		}
 		s, err := ParseSchema(f.Payload.Schema)
 		if err != nil {
 			return err

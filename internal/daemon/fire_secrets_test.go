@@ -95,3 +95,6 @@ func TestFireQueuesWhenLocked(t *testing.T) {
 		t.Fatalf("queue row = %s/%s, want blocked/secrets_locked", status, reason)
 	}
 }
+
+func (lockedSource) SetActions(context.Context, string, map[string]string) error { return nil }
+func (lockedSource) SetFolders(context.Context, string, []string) error          { return nil }

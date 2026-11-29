@@ -22,6 +22,8 @@ type memVault struct {
 	mu      sync.Mutex
 	items   map[string]string
 	updates []string
+	actions map[string]string
+	folders []string
 }
 
 func newMemVault(refs ...string) *memVault {
@@ -33,7 +35,24 @@ func newMemVault(refs ...string) *memVault {
 }
 
 func (v *memVault) Sources(context.Context) ([]secrets.Source, error) {
-	return []secrets.Source{{ID: "vault", Title: "Vault", Kind: secrets.KindConnector, State: secrets.StateReady, CacheSeconds: 60}}, nil
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return []secrets.Source{{ID: "vault", Title: "Vault", Kind: secrets.KindConnector, State: secrets.StateReady, CacheSeconds: 60,
+		Actions: v.actions, Folders: v.folders}}, nil
+}
+
+func (v *memVault) SetActions(_ context.Context, _ string, a map[string]string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.actions = a
+	return nil
+}
+
+func (v *memVault) SetFolders(_ context.Context, _ string, f []string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.folders = f
+	return nil
 }
 
 func (v *memVault) Resolve(_ context.Context, _ string, refs []string) (map[string]string, []string, error) {

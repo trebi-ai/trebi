@@ -102,7 +102,7 @@ func (d Delivery) prompt(truncate bool) string {
 				a = *f.Answer
 			}
 			fmt.Fprintf(&b, "Form %d %q (%s)\n", f.Idx+1, f.Title, f.Type)
-			fmt.Fprintf(&b, "Decision: %s. %s\n", a.Decision, instruction(f.Type, a.Decision))
+			fmt.Fprintf(&b, "Decision: %s. %s\n", a.Decision, instruction(f.Type, a.Decision, r.Source))
 			j := answerJSON{RequestID: r.ID, Idx: f.Idx, Decision: a.Decision, Truncated: truncate}
 			if !truncate {
 				j = answerJSON{
@@ -119,7 +119,17 @@ func (d Delivery) prompt(truncate bool) string {
 }
 
 // instruction is the fixed line for one decision (plan B.2).
-func instruction(t Type, d Decision) string {
+func instruction(t Type, d Decision, source string) string {
+	if source == SourceSecret {
+		switch {
+		case d == DecisionSubmit:
+			return "The user saved the secret in Trebi. You do not get the value. Use the name in the JSON below."
+		case d == DecisionApprove:
+			return "The user approved. Trebi saved the change. Do not send it again."
+		case d == DecisionReject:
+			return "The user declined. Do not try again. Tell the user what you need."
+		}
+	}
 	switch d {
 	case DecisionApprove:
 		if t == TypeReview {

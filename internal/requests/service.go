@@ -45,14 +45,14 @@ const (
 var _ runs.ParkGate = (*Service)(nil)
 
 type Service struct {
-	st      *store.Store
-	runs    Runs
-	grant   Grant
-	reports *ReportStore
-	decider Decider
-	opts    Options
-	now     func() time.Time
-	log     *slog.Logger
+	st       *store.Store
+	runs     Runs
+	grant    Grant
+	reports  *ReportStore
+	deciders map[string]Decider
+	opts     Options
+	now      func() time.Time
+	log      *slog.Logger
 }
 
 func NewService(st *store.Store, rs Runs, g Grant, reports *ReportStore, o Options) *Service {
@@ -109,16 +109,26 @@ type AnswerIn struct {
 	Via   string
 }
 
-// SourceChain marks a chain limit request.
-const SourceChain = "chain"
+// Sources of the requests that the daemon raises.
+const (
+	// SourceChain marks a chain limit request.
+	SourceChain = "chain"
+	// SourceSecret marks a secret request or a secret approval.
+	SourceSecret = "secret"
+)
 
 // Decider gets the decision of a request that the daemon raised.
 type Decider interface {
 	RequestDecided(ctx context.Context, r Request) error
 }
 
-// WithDecider sets the receiver of chain request decisions.
-func (s *Service) WithDecider(d Decider) { s.decider = d }
+// WithDecider sets the receiver of the decisions of the requests of one source.
+func (s *Service) WithDecider(source string, d Decider) {
+	if s.deciders == nil {
+		s.deciders = map[string]Decider{}
+	}
+	s.deciders[source] = d
+}
 
 // Create opens a request for the run of actor. Only a run can ask, and only
 // when the cloud plan grants requests.
@@ -128,6 +138,45 @@ func (s *Service) Create(ctx context.Context, actor tools.Actor, o CreateOpts) (
 	}
 	o.Source, o.HopID, o.TraceID = "", "", ""
 	return s.create(ctx, actor.RunID, o)
+}
+
+// CreateSecret opens a secret request or a secret approval for the run of
+// actor. Each one is a request of its own: it never joins another.
+func (s *Service) CreateSecret(ctx context.Context, actor tools.Actor, o CreateOpts) (Request, error) {
+	if actor.RunID == "" {
+		return Request{}, ErrNotRun
+	}
+	o.Source, o.HopID, o.TraceID = SourceSecret, "", ""
+	return s.create(ctx, actor.RunID, o)
+}
+
+// Conclude closes an open request with a decision that the daemon makes. It
+// takes the answer of a secret form, which Answer refuses. (Settle is the
+// park gate method.)
+func (s *Service) Conclude(ctx context.Context, id string, d Decision, values map[string]any) (Request, error) {
+	r, err := s.Get(ctx, id)
+	if err != nil {
+		return Request{}, err
+	}
+	if !r.Open() {
+		return r, ErrClosed
+	}
+	in := make([]FormAnswerIn, len(r.Forms))
+	for i, f := range r.Forms {
+		a := FormAnswer{Decision: d}
+		if d == DecisionSubmit && len(values) > 0 {
+			a.Values, _ = json.Marshal(values) // plain values always encode
+		}
+		if err := a.ValidateFor(f); err != nil {
+			return Request{}, err
+		}
+		in[i] = FormAnswerIn{Idx: f.Idx, FormAnswer: a}
+	}
+	if r, err = s.close(ctx, r, StatusAnswered, &Answered{By: ByUser, Via: ViaDaemon, At: s.now()}, in); err != nil {
+		return r, err
+	}
+	s.afterClose(ctx, r)
+	return r, nil
 }
 
 // CreateSystem creates a request that the daemon raises for a run, with no
@@ -164,6 +213,7 @@ type ListOpts struct {
 	RunID     string
 	JobID     string
 	Workspace string
+	Source    string
 	After     string // the id cursor: rows older than this id
 	Limit     int
 }
@@ -178,6 +228,7 @@ func (s *Service) List(ctx context.Context, o ListOpts) ([]Request, string, erro
 	var args []any
 	for _, f := range []struct{ col, v string }{
 		{"status", string(o.Status)}, {"run_id", o.RunID}, {"job_id", o.JobID}, {"workspace_id", o.Workspace},
+		{"source", o.Source},
 	} {
 		if f.v != "" {
 			where = append(where, f.col+"=?")
@@ -215,6 +266,9 @@ func (s *Service) Answer(ctx context.Context, id string, in AnswerIn, ifRevision
 	}
 	if err := r.ValidateAnswers(in.Forms); err != nil {
 		return Request{}, err
+	}
+	if r.refusesSubmit(in.Forms) {
+		return Request{}, invalid("decision", "answer a secret request in Settings or with PUT /v1/secrets/{name}")
 	}
 	if r, err = s.close(ctx, r, StatusAnswered, &Answered{By: in.By, Via: in.Via, At: s.now()}, in.Forms); err != nil {
 		return r, err
@@ -344,9 +398,12 @@ func (s *Service) runEvent(ctx context.Context, r Request) {
 // openOrNew returns the open request of the run and source with a bumped
 // revision, or a new request.
 func (s *Service) openOrNew(ctx context.Context, run *runs.Run, o CreateOpts, now time.Time) (Request, bool, error) {
-	open, err := s.query(ctx, `WHERE run_id=? AND source=? AND status=?`, run.ID, o.Source, string(StatusPending))
-	if err != nil {
-		return Request{}, false, err
+	var open []Request
+	var err error
+	if o.Source != SourceSecret {
+		if open, err = s.query(ctx, `WHERE run_id=? AND source=? AND status=?`, run.ID, o.Source, string(StatusPending)); err != nil {
+			return Request{}, false, err
+		}
 	}
 	if len(open) > 0 {
 		r := open[0]
@@ -407,7 +464,7 @@ func (r Request) write(ctx context.Context, tx *sql.Tx, added []Form, joined boo
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if (joined && cur != r.ID) || (!joined && cur != "") {
+	if r.Source != SourceSecret && ((joined && cur != r.ID) || (!joined && cur != "")) {
 		return errOpenChanged
 	}
 	if joined {
@@ -578,12 +635,22 @@ func topicFor(st Status) string {
 	return "request.created"
 }
 
+// decides reports whether the decider of the source gets r. A chain request
+// reaches it when it is answered or expired. A secret request reaches it on
+// any close, because a dismiss must remove the pending value.
+func (s *Service) decides(r Request) bool {
+	if r.Source == SourceSecret {
+		return true
+	}
+	return r.Status == StatusAnswered || r.Status == StatusExpired
+}
+
 // afterClose delivers what the run can get now. A dismiss that leaves the
 // run with nothing to wait for completes the parked run.
 func (s *Service) afterClose(ctx context.Context, r Request) {
-	if r.Source == SourceChain && s.decider != nil && (r.Status == StatusAnswered || r.Status == StatusExpired) {
-		if err := s.decider.RequestDecided(ctx, r); err != nil {
-			s.log.Warn("chain request decided", "request_id", r.ID, "err", err)
+	if d := s.deciders[r.Source]; d != nil && s.decides(r) {
+		if err := d.RequestDecided(ctx, r); err != nil {
+			s.log.Warn("request decided", "source", r.Source, "request_id", r.ID, "err", err)
 		}
 	}
 	if _, err := s.runs.Deliver(ctx, r.RunID); err != nil {

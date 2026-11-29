@@ -1,11 +1,15 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 
+	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/entitle"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/secretsvc"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -16,24 +20,63 @@ func (s *Server) routeSecrets(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/secrets", s.handleSecrets)
 	mux.HandleFunc("PUT /v1/secrets/{name}", s.handleSecretPut)
 	mux.HandleFunc("DELETE /v1/secrets/{name}", s.handleSecretDelete)
+	mux.HandleFunc("POST /v1/secrets/requests", s.handleSecretRequest)
 	mux.HandleFunc("GET /v1/secrets/sources", s.handleSecretSources)
+	mux.HandleFunc("GET /v1/secrets/sources/{source}/actions", s.handleSecretActions)
+	mux.HandleFunc("PUT /v1/secrets/sources/{source}/actions/{action}", s.handleSecretActionState)
+	mux.HandleFunc("PUT /v1/secrets/sources/{source}/folders", s.handleSecretFolders)
 	mux.HandleFunc("GET /v1/secrets/sources/{source}/items", s.handleSecretItems)
 	mux.HandleFunc("POST /v1/secrets/sources/{source}/refresh", s.handleSecretRefresh)
 	mux.HandleFunc("GET /v1/secrets/activity", s.handleSecretActivity)
 }
 
-// secretUse names the caller for the activity log.
-func secretUse(r *http.Request) secrets.Use {
+// secretActor names the caller. No actor, or a phone, is the user.
+func secretActor(r *http.Request) secretsvc.Actor {
 	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind != "" {
-		return secrets.Use{Actor: a.Kind, RunID: a.RunID}
+		return secretsvc.Actor{Kind: a.Kind, RunID: a.RunID, Name: cmp.Or(a.Job, a.Name)}
 	}
-	return secrets.Use{Actor: "user"}
+	return secretsvc.Actor{}
+}
+
+// settingsLink is the page where the user adds a secret by hand.
+func settingsLink(name string) string { return "/settings/secrets?add=" + url.QueryEscape(name) }
+
+// writeSecretNoRun tells a caller with no run to ask the user in Settings.
+func writeSecretNoRun(w http.ResponseWriter, name string) {
+	writeErrDetails(w, http.StatusForbidden, "forbidden", "Ask the user to add "+name+" in Settings › Secrets.",
+		map[string]string{"link": settingsLink(name)})
+}
+
+// writeSecretPlan tells a caller on the free plan to send the user to Settings.
+func writeSecretPlan(w http.ResponseWriter, name string) {
+	writeErrDetails(w, http.StatusPaymentRequired, "plan_required",
+		"Asking the user for a secret needs Trebi Pro. Ask the user to add "+name+" in Settings › Secrets.",
+		map[string]string{"feature": string(entitle.Requests), "link": settingsLink(name)})
+}
+
+// userOnly refuses every caller except the user and the phone.
+func userOnly(w http.ResponseWriter, r *http.Request, msg string) bool {
+	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind != tools.ActorMobile {
+		writeForbidden(w, msg)
+		return true
+	}
+	return false
 }
 
 // writeSecretErr maps an error of the secret service to a reply.
 func writeSecretErr(w http.ResponseWriter, err error) {
 	var locked *secrets.LockedError
 	switch {
+	case errors.Is(err, secrets.ErrActionOff):
+		writeErr(w, http.StatusForbidden, "secret_action_off", err.Error())
+	case errors.Is(err, secretsvc.ErrFixedAction), errors.Is(err, secretsvc.ErrBadAction), errors.Is(err, secretsvc.ErrBadState),
+		errors.Is(err, secretsvc.ErrNoFolders), errors.Is(err, secretsvc.ErrUnknownFolder),
+		errors.Is(err, secretsvc.ErrNeedReason), errors.Is(err, secretsvc.ErrNotAsk):
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+	case errors.Is(err, secretsvc.ErrNoRequest):
+		writeErr(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, secretsvc.ErrRequestClosed):
+		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.As(err, &locked):
 		writeErrDetails(w, http.StatusConflict, "source_locked", err.Error(),
 			map[string]any{"sources": locked.Sources, "names": locked.Names})
@@ -56,7 +99,7 @@ func (s *Server) handleSecrets(w http.ResponseWriter, r *http.Request) {
 	page, err := s.secrets.List(r.Context(), secrets.Filter{
 		Query: q.Get("query"), Source: q.Get("source"), Folder: q.Get("folder"),
 		Limit: parseLimit(r), Page: q.Get("cursor"), Managed: managed,
-	})
+	}, secretActor(r))
 	if err != nil {
 		writeSecretErr(w, err)
 		return
@@ -68,9 +111,6 @@ func (s *Server) handleSecrets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSecretPut(w http.ResponseWriter, r *http.Request) {
-	if rejectAnyAgentScope(w, r) {
-		return
-	}
 	name := r.PathValue("name")
 	if err := secrets.CheckUserName(name); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
@@ -80,11 +120,13 @@ func (s *Server) handleSecretPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Value  string `json:"value"`
-		Source string `json:"source"`
-		Ref    string `json:"ref"`
-		Folder string `json:"folder"`
-		Field  string `json:"field"`
+		Value       string `json:"value"`
+		Source      string `json:"source"`
+		Ref         string `json:"ref"`
+		Folder      string `json:"folder"`
+		Field       string `json:"field"`
+		RequestID   string `json:"request_id"`
+		UseExisting string `json:"use_existing"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
@@ -94,24 +136,75 @@ func (s *Server) handleSecretPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", "ref needs a source")
 		return
 	}
-	b, err := s.secrets.Save(r.Context(), name, secretsvc.SaveIn{
-		Value: secrets.Secret(body.Value), Source: body.Source, Ref: body.Ref, Folder: body.Folder, Field: body.Field,
-	}, secretUse(r))
+	in := secretsvc.SaveIn{Value: secrets.Secret(body.Value), Source: body.Source, Ref: body.Ref, Folder: body.Folder, Field: body.Field}
+	if body.RequestID != "" || body.UseExisting != "" {
+		s.answerSecretRequest(w, r, name, body.RequestID, body.UseExisting, in)
+		return
+	}
+	out, err := s.secrets.Save(r.Context(), name, in, secretActor(r))
 	if err != nil {
-		writeSecretErr(w, err)
+		s.writeSecretWriteErr(w, err, name)
+		return
+	}
+	if out.State == secrets.OutcomePending {
+		s.writeSecretPending(w, r, name, cmp.Or(body.Source, secrets.SourceTrebi), out.RequestID)
 		return
 	}
 	s.appendBus(r.Context(), store.BusEvent{
 		Topic: "secret.updated", Entity: "secret", EntityID: name, Action: "updated",
-		Attrs: map[string]any{"name": name, "source": b.Source},
+		Attrs: map[string]any{"name": name, "source": out.Binding.Source},
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"name": name, "source": b.Source, "ref": b.Ref})
+	writeJSON(w, http.StatusOK, map[string]any{"name": name, "source": out.Binding.Source, "ref": out.Binding.Ref})
+}
+
+// answerSecretRequest saves the value of a secret request. Only the user answers.
+func (s *Server) answerSecretRequest(w http.ResponseWriter, r *http.Request, name, requestID, useExisting string, in secretsvc.SaveIn) {
+	if userOnly(w, r, "only the user can answer a secret request") {
+		return
+	}
+	if requestID == "" {
+		writeErr(w, http.StatusBadRequest, "validation", "use_existing needs a request_id")
+		return
+	}
+	if err := s.secrets.Fulfil(r.Context(), requestID, name, in, useExisting); err != nil {
+		writeSecretErr(w, err)
+		return
+	}
+	b := s.secrets.Bindings(r.Context(), []string{name})[name]
+	source, ref := secrets.SourceTrebi, name
+	if b.Name != "" {
+		source, ref = b.Source, b.Ref
+	}
+	s.appendBus(r.Context(), store.BusEvent{
+		Topic: "secret.updated", Entity: "secret", EntityID: name, Action: "updated",
+		Attrs: map[string]any{"name": name, "source": source},
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"name": name, "source": source, "ref": ref})
+}
+
+// writeSecretWriteErr maps the error of a save or a delete. A caller with no
+// run, or on the free plan, gets the Settings link.
+func (s *Server) writeSecretWriteErr(w http.ResponseWriter, err error, name string) {
+	switch {
+	case errors.Is(err, secretsvc.ErrNoRun):
+		writeSecretNoRun(w, name)
+	case errors.Is(err, secretsvc.ErrPlan):
+		writeSecretPlan(w, name)
+	default:
+		writeSecretErr(w, err)
+	}
+}
+
+// writeSecretPending answers 202 and tells the bus that a name waits.
+func (s *Server) writeSecretPending(w http.ResponseWriter, r *http.Request, name, source, requestID string) {
+	s.appendBus(r.Context(), store.BusEvent{
+		Topic: "secret.pending", Entity: "secret", EntityID: name, Action: "pending",
+		Attrs: map[string]any{"name": name, "source": source, "request_id": requestID},
+	})
+	writeJSON(w, http.StatusAccepted, map[string]any{"name": name, "state": "pending", "request_id": requestID})
 }
 
 func (s *Server) handleSecretDelete(w http.ResponseWriter, r *http.Request) {
-	if rejectAnyAgentScope(w, r) {
-		return
-	}
 	name := r.PathValue("name")
 	if err := secrets.CheckUserName(name); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
@@ -125,8 +218,13 @@ func (s *Server) handleSecretDelete(w http.ResponseWriter, r *http.Request) {
 	if b, ok := s.secrets.Bindings(r.Context(), []string{name})[name]; ok {
 		source = b.Source
 	}
-	if err := s.secrets.Delete(r.Context(), name, removeValue, secretUse(r)); err != nil {
-		writeSecretErr(w, err)
+	out, err := s.secrets.Delete(r.Context(), name, removeValue, secretActor(r))
+	if err != nil {
+		s.writeSecretWriteErr(w, err, name)
+		return
+	}
+	if out.State == secrets.OutcomePending {
+		s.writeSecretPending(w, r, name, source, out.RequestID)
 		return
 	}
 	s.appendBus(r.Context(), store.BusEvent{
@@ -134,6 +232,92 @@ func (s *Server) handleSecretDelete(w http.ResponseWriter, r *http.Request) {
 		Attrs: map[string]any{"name": name, "source": source},
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": name})
+}
+
+func (s *Server) handleSecretRequest(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name   string `json:"name"`
+		Reason string `json:"reason"`
+		Source string `json:"source"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	if err := secrets.CheckUserName(body.Name); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	if refuseOwnedSecret(w, body.Name) {
+		return
+	}
+	id, err := s.secrets.Request(r.Context(), secretActor(r), body.Name, body.Reason, body.Source)
+	if err != nil {
+		s.writeSecretWriteErr(w, err, body.Name)
+		return
+	}
+	s.appendBus(r.Context(), store.BusEvent{
+		Topic: "secret.requested", Entity: "secret", EntityID: body.Name, Action: "requested",
+		Attrs: map[string]any{"name": body.Name, "request_id": id},
+	})
+	writeJSON(w, http.StatusCreated, map[string]any{"name": body.Name, "request_id": id, "state": "waiting"})
+}
+
+func (s *Server) handleSecretActions(w http.ResponseWriter, r *http.Request) {
+	list, err := s.secrets.Actions(r.Context(), r.PathValue("source"))
+	if err != nil {
+		writeSecretErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"actions": list})
+}
+
+func (s *Server) handleSecretActionState(w http.ResponseWriter, r *http.Request) {
+	if userOnly(w, r, "only the user can change what agents can do") {
+		return
+	}
+	var body struct {
+		State manifest.OpState `json:"state"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	source := r.PathValue("source")
+	if err := s.secrets.SetAction(r.Context(), source, secrets.Action(r.PathValue("action")), body.State); err != nil {
+		writeSecretErr(w, err)
+		return
+	}
+	list, err := s.secrets.Actions(r.Context(), source)
+	if err != nil {
+		writeSecretErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"actions": list})
+}
+
+func (s *Server) handleSecretFolders(w http.ResponseWriter, r *http.Request) {
+	if userOnly(w, r, "only the user can change what agents can do") {
+		return
+	}
+	var body struct {
+		Folders []string `json:"folders"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	source := r.PathValue("source")
+	if err := s.secrets.SetFolders(r.Context(), source, body.Folders); err != nil {
+		writeSecretErr(w, err)
+		return
+	}
+	src, err := s.secrets.Refresh(r.Context(), source)
+	if err != nil {
+		writeSecretErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, src)
 }
 
 func (s *Server) handleSecretSources(w http.ResponseWriter, r *http.Request) {
@@ -147,9 +331,11 @@ func (s *Server) handleSecretSources(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSecretItems(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	unscoped, _ := strconv.ParseBool(q.Get("all"))
 	page, err := s.secrets.Items(r.Context(), r.PathValue("source"), secrets.ItemFilter{
 		Query: q.Get("query"), Folder: q.Get("folder"), Limit: parseLimit(r), Page: q.Get("cursor"),
-	})
+		Unscoped: unscoped,
+	}, secretActor(r))
 	if err != nil {
 		writeSecretErr(w, err)
 		return

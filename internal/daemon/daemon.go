@@ -309,7 +309,9 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	}
 	reqSvc := requests.NewService(st, r, cl, requests.NewReportStore(home.RequestsDir()), reqOpts)
 	chainSvc := chains.NewService(st, ws, conv, r, reqSvc, slog.Default().With("source", "chains"))
-	reqSvc.WithDecider(chainSvc)
+	reqSvc.WithDecider(requests.SourceChain, chainSvc)
+	sec.SetTrebiActions(config.SecretActionStore{})
+	requests.NewSecretBridge(reqSvc, sec).Wire()
 	sched := schedule.New(st, schedule.WithDefaultTimeZone(userTimeZone))
 	onb := onboarding.New(st)
 	artCfg := artifacts.ConfigFrom(cfg)
@@ -932,6 +934,7 @@ func (c *ControlPlane) requestsSweep(ctx context.Context) {
 	}
 	t := time.NewTicker(every)
 	defer t.Stop()
+	c.sweepSecretPending(ctx)
 	for {
 		select {
 		case <-ctx.Done():
@@ -940,7 +943,15 @@ func (c *ControlPlane) requestsSweep(ctx context.Context) {
 			if err := c.Requests.Sweep(ctx); err != nil {
 				c.log.Warn("requests sweep", "err", err)
 			}
+			c.sweepSecretPending(ctx)
 		}
+	}
+}
+
+// sweepSecretPending settles the values that wait for a closed request.
+func (c *ControlPlane) sweepSecretPending(ctx context.Context) {
+	if err := c.Secrets.SweepPending(ctx); err != nil {
+		c.log.Warn("secret pending sweep", "err", err)
 	}
 }
 
@@ -977,6 +988,11 @@ func (c *ControlPlane) busPrune(ctx context.Context) {
 			}
 			if _, err := c.Store.PruneIdempotent(ctx, 24*time.Hour); err != nil {
 				c.log.Warn("idempotency prune", "error", err)
+			}
+			if n, err := c.Secrets.PruneActivity(ctx, secretsvc.ActivityKeep); err != nil {
+				c.log.Warn("secret activity prune", "error", err)
+			} else if n > 0 {
+				c.log.Info("secret activity pruned", "rows", n)
 			}
 			if c.Connectors != nil {
 				if _, err := c.Connectors.PruneEventCounts(ctx, time.Now().UTC()); err != nil {
