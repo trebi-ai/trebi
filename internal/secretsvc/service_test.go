@@ -107,6 +107,20 @@ func (f *fakeProvider) Delete(_ context.Context, source, ref string) error {
 	return nil
 }
 
+func (f *fakeProvider) SetActions(_ context.Context, source string, a map[string]string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sources[source].src.Actions = a
+	return nil
+}
+
+func (f *fakeProvider) SetFolders(_ context.Context, source string, folders []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sources[source].src.Folders = folders
+	return nil
+}
+
 func (f *fakeProvider) set(source, ref, value string) {
 	f.mu.Lock()
 	f.sources[source].items[ref] = value
@@ -157,6 +171,12 @@ func newService(t *testing.T, p Provider) (*Service, *clock) {
 	clk := &clock{t: time.Date(2026, 11, 29, 6, 0, 0, 0, time.UTC)}
 	s.now = clk.now
 	return s, clk
+}
+
+// saveB saves as the user and returns the binding.
+func saveB(s *Service, ctx context.Context, name string, in SaveIn) (secrets.Binding, error) {
+	o, err := s.Save(ctx, name, in, Actor{})
+	return o.Binding, err
 }
 
 func env(kv ...string) map[string]string {
@@ -266,7 +286,7 @@ func TestSaveTrebiDropsBinding(t *testing.T) {
 	if err := s.Bind(ctx, "A", "bitwarden", "Dev/A", secrets.Use{}); err != nil {
 		t.Fatal(err)
 	}
-	b, err := s.Save(ctx, "A", SaveIn{Value: "local"}, secrets.Use{})
+	b, err := saveB(s, ctx, "A", SaveIn{Value: "local"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +305,7 @@ func TestSaveProviderSetsAndBinds(t *testing.T) {
 	f := newFake("bitwarden")
 	s, _ := newService(t, f)
 	ctx := context.Background()
-	b, err := s.Save(ctx, "A", SaveIn{Value: "v1", Source: "bitwarden", Folder: "Dev", Field: "password"}, secrets.Use{})
+	b, err := saveB(s, ctx, "A", SaveIn{Value: "v1", Source: "bitwarden", Folder: "Dev", Field: "password"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,14 +318,14 @@ func TestSaveProviderSetsAndBinds(t *testing.T) {
 	if s.dir.Has("A") {
 		t.Fatal("a file stays")
 	}
-	b, err = s.Save(ctx, "A", SaveIn{Value: "v2", Source: "bitwarden", Ref: "Dev/A#password"}, secrets.Use{})
+	b, err = saveB(s, ctx, "A", SaveIn{Value: "v2", Source: "bitwarden", Ref: "Dev/A#password"})
 	if err != nil || b.Revision != 2 || f.sources["bitwarden"].items["Dev/A#password"] != "v2" {
 		t.Fatalf("update: %+v %v", b, err)
 	}
-	if _, err := s.Save(ctx, "A", SaveIn{Source: "bitwarden"}, secrets.Use{}); !errors.Is(err, ErrNeedValue) {
+	if _, err := s.Save(ctx, "A", SaveIn{Source: "bitwarden"}, Actor{}); !errors.Is(err, ErrNeedValue) {
 		t.Fatalf("no value: %v", err)
 	}
-	if _, err := s.Save(ctx, "A", SaveIn{Value: "x", Source: "nope"}, secrets.Use{}); !errors.Is(err, ErrUnknownSource) {
+	if _, err := s.Save(ctx, "A", SaveIn{Value: "x", Source: "nope"}, Actor{}); !errors.Is(err, ErrUnknownSource) {
 		t.Fatalf("unknown source: %v", err)
 	}
 }
@@ -353,46 +373,46 @@ func TestListFilters(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	page, err := s.List(ctx, secrets.Filter{})
+	page, err := s.List(ctx, secrets.Filter{}, Actor{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(page.Items) != 25 || page.Total != 33 || page.Next == "" {
 		t.Fatalf("default: %d items, total %d, next %q", len(page.Items), page.Total, page.Next)
 	}
-	page2, err := s.List(ctx, secrets.Filter{Page: page.Next})
+	page2, err := s.List(ctx, secrets.Filter{Page: page.Next}, Actor{})
 	if err != nil || len(page2.Items) != 8 || page2.Next != "" || page2.Items[0].Name <= page.Items[24].Name {
 		t.Fatalf("page 2: %d items, next %q, err %v", len(page2.Items), page2.Next, err)
 	}
-	if page, _ = s.List(ctx, secrets.Filter{Limit: 500}); len(page.Items) != 33 {
+	if page, _ = s.List(ctx, secrets.Filter{Limit: 500}, Actor{}); len(page.Items) != 33 {
 		t.Fatalf("limit 500: %d", len(page.Items))
 	}
-	if page, _ = s.List(ctx, secrets.Filter{Limit: 5}); len(page.Items) != 5 {
+	if page, _ = s.List(ctx, secrets.Filter{Limit: 5}, Actor{}); len(page.Items) != 5 {
 		t.Fatalf("limit 5: %d", len(page.Items))
 	}
-	if page, _ = s.List(ctx, secrets.Filter{Query: "gh"}); len(page.Items) != 1 || page.Items[0].Name != "GH" || page.Total != 1 {
+	if page, _ = s.List(ctx, secrets.Filter{Query: "gh"}, Actor{}); len(page.Items) != 1 || page.Items[0].Name != "GH" || page.Total != 1 {
 		t.Fatalf("query: %+v", page)
 	}
-	if page, _ = s.List(ctx, secrets.Filter{Query: "n1"}); page.Total != 10 {
+	if page, _ = s.List(ctx, secrets.Filter{Query: "n1"}, Actor{}); page.Total != 10 {
 		t.Fatalf("query case: total %d", page.Total)
 	}
-	if page, _ = s.List(ctx, secrets.Filter{Source: "bitwarden"}); page.Total != 3 || page.Items[0].SourceTitle != "BITWARDEN" {
+	if page, _ = s.List(ctx, secrets.Filter{Source: "bitwarden"}, Actor{}); page.Total != 3 || page.Items[0].SourceTitle != "BITWARDEN" {
 		t.Fatalf("source: %+v", page)
 	}
-	if page, _ = s.List(ctx, secrets.Filter{Source: secrets.SourceTrebi}); page.Total != 30 {
+	if page, _ = s.List(ctx, secrets.Filter{Source: secrets.SourceTrebi}, Actor{}); page.Total != 30 {
 		t.Fatalf("trebi source: %d", page.Total)
 	}
-	if page, _ = s.List(ctx, secrets.Filter{Folder: "Dev"}); page.Total != 2 {
+	if page, _ = s.List(ctx, secrets.Filter{Folder: "Dev"}, Actor{}); page.Total != 2 {
 		t.Fatalf("folder prefix: %d", page.Total)
 	}
-	if page, _ = s.List(ctx, secrets.Filter{Folder: "Dev/api"}); page.Total != 1 {
+	if page, _ = s.List(ctx, secrets.Filter{Folder: "Dev/api"}, Actor{}); page.Total != 1 {
 		t.Fatalf("folder: %d", page.Total)
 	}
 }
 
 func TestListBadCursor(t *testing.T) {
 	s, _ := newService(t, nil)
-	_, err := s.List(context.Background(), secrets.Filter{Page: "!!not base64!!"})
+	_, err := s.List(context.Background(), secrets.Filter{Page: "!!not base64!!"}, Actor{})
 	if !errors.Is(err, secrets.ErrBadPage) {
 		t.Fatalf("got %v", err)
 	}
@@ -409,11 +429,11 @@ func TestListManagedOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	page, _ := s.List(ctx, secrets.Filter{})
+	page, _ := s.List(ctx, secrets.Filter{}, Actor{})
 	if page.Total != 1 || page.Items[0].Name != "MINE" {
 		t.Fatalf("unmanaged: %+v", page)
 	}
-	page, _ = s.List(ctx, secrets.Filter{Managed: true})
+	page, _ = s.List(ctx, secrets.Filter{Managed: true}, Actor{})
 	if page.Total != 2 || page.Items[0].Owner == nil {
 		t.Fatalf("managed: %+v", page)
 	}
@@ -429,7 +449,7 @@ func TestListUsedByAndLastUsed(t *testing.T) {
 	if _, err := s.Expand(ctx, env("X", "secret:A"), secrets.Use{RunID: "r1"}); err != nil {
 		t.Fatal(err)
 	}
-	page, _ := s.List(ctx, secrets.Filter{})
+	page, _ := s.List(ctx, secrets.Filter{}, Actor{})
 	if it := page.Items[0]; it.UsedBy != 2 || it.LastUsed == nil {
 		t.Fatalf("%+v", it)
 	}
@@ -440,16 +460,16 @@ func TestActivityNoValue(t *testing.T) {
 	s, _ := newService(t, f)
 	ctx := context.Background()
 	const secretValue = "hunter2-very-secret"
-	if _, err := s.Save(ctx, "A", SaveIn{Value: secretValue, Source: "bitwarden", Folder: "Dev"}, secrets.Use{Actor: "user"}); err != nil {
+	if _, err := s.Save(ctx, "A", SaveIn{Value: secretValue, Source: "bitwarden", Folder: "Dev"}, Actor{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Save(ctx, "B", SaveIn{Value: secretValue}, secrets.Use{Actor: "user"}); err != nil {
+	if _, err := s.Save(ctx, "B", SaveIn{Value: secretValue}, Actor{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Expand(ctx, env("X", "secret:A", "Y", "secret:B"), secrets.Use{RunID: "r1"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Delete(ctx, "B", false, secrets.Use{Actor: "user"}); err != nil {
+	if _, err := s.Delete(ctx, "B", false, Actor{}); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.st.DB().Query(`SELECT * FROM secret_activity`)
@@ -557,7 +577,7 @@ func TestCacheForgetOnSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _ = s.Expand(ctx, env("X", "secret:A"), secrets.Use{})
-	if _, err := s.Save(ctx, "A", SaveIn{Value: "new", Source: "bitwarden", Ref: "Dev/A"}, secrets.Use{}); err != nil {
+	if _, err := s.Save(ctx, "A", SaveIn{Value: "new", Source: "bitwarden", Ref: "Dev/A"}, Actor{}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := s.Expand(ctx, env("X", "secret:A"), secrets.Use{})
@@ -670,7 +690,7 @@ func TestFoldersLimitBindAndResolve(t *testing.T) {
 	if f.calls("bitwarden")-before > 1 {
 		t.Fatal("the outside ref reached the provider")
 	}
-	if _, err := s.Save(ctx, "D", SaveIn{Value: "v", Source: "bitwarden", Folder: "Private"}, secrets.Use{}); !errors.Is(err, ErrFolderShared) {
+	if _, err := s.Save(ctx, "D", SaveIn{Value: "v", Source: "bitwarden", Folder: "Private"}, Actor{}); !errors.Is(err, ErrFolderShared) {
 		t.Fatalf("save outside: %v", err)
 	}
 }

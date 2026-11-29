@@ -39,6 +39,7 @@ type Config struct {
 	Mobile     MobileConfig     `yaml:"mobile,omitempty"`
 	Connectors ConnectorsConfig `yaml:"connectors,omitempty"`
 	Requests   RequestsConfig   `yaml:"requests,omitempty"`
+	Secrets    SecretsConfig    `yaml:"secrets,omitempty"`
 	Inbox      InboxConfig      `yaml:"inbox,omitempty"`
 	Decisions  DecisionsConfig  `yaml:"decisions,omitempty"`
 	Artifacts  ArtifactsConfig  `yaml:"artifacts,omitempty"`
@@ -1222,6 +1223,7 @@ func (c *Config) Validate() error {
 		ce.add("defaults.keep_runs", "must be >= 0")
 	}
 	ce.checkRequests(c.Requests)
+	ce.checkSecrets(c.Secrets)
 	ce.checkInbox(c.Inbox)
 	ce.checkDecisions(c.Decisions, c.Artifacts)
 	c.UI.check(ce)

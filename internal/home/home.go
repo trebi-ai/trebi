@@ -54,7 +54,10 @@ func LinkedWorkspacesPath() string {
 	return filepath.Join(Base(), "linked-workspaces.yaml")
 }
 func SecretsDir() string { return filepath.Join(Base(), "secrets") }
-func SkillsDir() string  { return filepath.Join(Base(), "skills") }
+
+// SecretsPendingDir holds the secret values that wait for the user (mode 0700).
+func SecretsPendingDir() string { return filepath.Join(SecretsDir(), ".pending") }
+func SkillsDir() string         { return filepath.Join(Base(), "skills") }
 
 // CloudLinkPendingPath holds the open link request (cloudlink, link by email).
 func CloudLinkPendingPath() string { return filepath.Join(Base(), "cloud", "pending.json") }
@@ -189,7 +192,9 @@ func ensureSecretsDir() error {
 		return err
 	}
 	if fi.Mode().Perm() != 0o700 {
-		return os.Chmod(d, 0o700)
+		if err := os.Chmod(d, 0o700); err != nil {
+			return err
+		}
 	}
-	return nil
+	return os.MkdirAll(SecretsPendingDir(), 0o700)
 }

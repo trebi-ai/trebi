@@ -356,6 +356,8 @@ func sampleSetValue(key string) string {
 		return "5m"
 	case key == "requests.expire_after", key == "requests.retain", key == "inbox.done_retention", key == "decisions.timeout", key == "artifacts.keep_snapshots":
 		return "24h"
+	case key == "secrets.actions":
+		return `{"set":"ask"}`
 	case key == "decisions.decider":
 		return "native"
 	case key == "decisions.samples", key == "artifacts.keep_versions", key == "artifacts.max_bytes":

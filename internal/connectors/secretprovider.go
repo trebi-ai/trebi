@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/secrets"
 )
@@ -27,7 +28,7 @@ func (p *SecretProvider) Sources(_ context.Context) ([]secrets.Source, error) {
 		if c.SecretCacheTTL != nil {
 			ttl = *c.SecretCacheTTL
 		}
-		out = append(out, secrets.Source{
+		src := secrets.Source{
 			ID:           c.ID,
 			Title:        r.Title,
 			Kind:         secrets.KindConnector,
@@ -36,8 +37,17 @@ func (p *SecretProvider) Sources(_ context.Context) ([]secrets.Source, error) {
 			State:        p.state(c.ID),
 			Fields:       slices.Clone(sec.Fields),
 			HasFolders:   sec.Folders,
+			Folders:      slices.Clone(c.SecretFolders),
 			CacheSeconds: ttl,
-		})
+			Actions:      map[string]string{},
+		}
+		for name, st := range c.SecretActions {
+			src.Actions[name] = string(st)
+		}
+		if src.HasFolders && len(src.Folders) == 0 && src.State == secrets.StateReady {
+			src.State, src.Reason = secrets.StateLogin, secrets.ReasonPickFolders
+		}
+		out = append(out, src)
 	}
 	return out, nil
 }
@@ -101,4 +111,40 @@ func (p *SecretProvider) Update(ctx context.Context, source, ref string, v secre
 // Delete removes one ref.
 func (p *SecretProvider) Delete(ctx context.Context, source, ref string) error {
 	return p.svc.SecretsDelete(ctx, source, protocol.SecretsDeleteParams{Ref: ref})
+}
+
+// SetActions replaces the action states of a source.
+func (p *SecretProvider) SetActions(ctx context.Context, source string, actions map[string]string) error {
+	return p.mutate(ctx, source, func(c *Connection) {
+		c.SecretActions = nil
+		if len(actions) == 0 {
+			return
+		}
+		c.SecretActions = map[string]manifest.OpState{}
+		for k, v := range actions {
+			c.SecretActions[k] = manifest.OpState(v)
+		}
+	})
+}
+
+// SetFolders replaces the folder list of a source.
+func (p *SecretProvider) SetFolders(ctx context.Context, source string, folders []string) error {
+	return p.mutate(ctx, source, func(c *Connection) { c.SecretFolders = slices.Clone(folders) })
+}
+
+// mutate changes the connection file of a source.
+func (p *SecretProvider) mutate(ctx context.Context, source string, fn func(*Connection)) error {
+	svc := p.svc
+	if err := svc.GuardMutate(source); err != nil {
+		return err
+	}
+	svc.writeMu.Lock()
+	defer svc.writeMu.Unlock()
+	old, err := svc.Lookup(source)
+	if err != nil {
+		return err
+	}
+	c := old.clone()
+	fn(&c)
+	return svc.commit(ctx, c, &old, nil)
 }
