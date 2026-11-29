@@ -48,8 +48,8 @@ func (s *Server) routeConnectors(mux *http.ServeMux) {
 
 func (s *Server) handleConnectors(w http.ResponseWriter, r *http.Request) {
 	capability := r.URL.Query().Get("capability")
-	if capability != "" && capability != "actions" && capability != "events" && capability != "channel" {
-		writeErr(w, http.StatusBadRequest, "validation", "capability must be actions, events, or channel")
+	if capability != "" && capability != "actions" && capability != "events" && capability != "channel" && capability != "secrets" {
+		writeErr(w, http.StatusBadRequest, "validation", "capability must be actions, events, channel, or secrets")
 		return
 	}
 	provenance := r.URL.Query().Get("provenance")
