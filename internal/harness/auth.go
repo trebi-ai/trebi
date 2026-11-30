@@ -507,16 +507,23 @@ func (s *Service) BlockedNames(ctx context.Context) ([]string, error) {
 	return names, rows.Err()
 }
 
-// visorToken gives OK when the visor keeps a login token of the harness in
-// its env, for example the token of a terminal login. The visor gives only
-// the env keys, not the values.
+// visorToken gives OK when the visor keeps a login token of the harness.
 func (s *Service) visorToken(ctx context.Context, name string, st AuthStatus) AuthStatus {
-	keys := s.driver.AuthCaps(name).TokenEnvKeys
-	if len(keys) == 0 || s.opts.Visor == nil {
+	if s.opts.Visor == nil {
 		return st
 	}
 	v, err := s.visor(ctx)
 	if err != nil {
+		return st
+	}
+	return VisorToken(ctx, v, name, s.driver.AuthCaps(name).TokenEnvKeys, st)
+}
+
+// VisorToken gives OK when the visor keeps one of keys in the env of the
+// harness, for example the token of a terminal login. The visor gives only
+// the env keys, not the values. Each probe that gates a run must use it.
+func VisorToken(ctx context.Context, v Visor, name string, keys []string, st AuthStatus) AuthStatus {
+	if len(keys) == 0 {
 		return st
 	}
 	h, err := v.Harness(ctx, name)
