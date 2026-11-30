@@ -350,14 +350,15 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		st := tool.ProbeAuth(probeCtx)
 		if !st.OK() {
 			if v, err := s.HarnessVisor(probeCtx); err == nil {
-				st = harness.VisorToken(probeCtx, v, tool.Name(), tool.AuthCapabilities().TokenEnvKeys, st)
+				// A variant tool has the base name; the visor keeps the token under the harness name.
+				st = harness.VisorToken(probeCtx, v, opts.Harness, tool.AuthCapabilities().TokenEnvKeys, st)
 			}
 		}
 		cancel()
 		if !st.OK() {
 			hint := st.Hint
 			if hint == "" {
-				hint = "trebi harness auth login " + tool.Name()
+				hint = "trebi harness auth login " + opts.Harness
 			}
 			return s.FailBeforeLaunch(ctx, opts, EndAuth, map[string]string{
 				"message": "harness auth is not usable",
