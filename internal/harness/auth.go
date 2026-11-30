@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -179,6 +180,9 @@ func (s *Service) Probe(ctx context.Context, name, source string) (AuthStatus, e
 		return AuthStatus{Tool: name, Status: AuthUnknown}, fmt.Errorf("no auth driver")
 	}
 	st := s.driver.ProbeAuth(ctx, name)
+	if !st.OK() {
+		st = s.visorToken(ctx, name, st)
+	}
 	st.Tool = name
 	if st.Mode == "" {
 		st.Mode = currentMode(name)
@@ -501,6 +505,31 @@ func (s *Service) BlockedNames(ctx context.Context) ([]string, error) {
 		names = append(names, n)
 	}
 	return names, rows.Err()
+}
+
+// visorToken gives OK when the visor keeps a login token of the harness in
+// its env, for example the token of a terminal login. The visor gives only
+// the env keys, not the values.
+func (s *Service) visorToken(ctx context.Context, name string, st AuthStatus) AuthStatus {
+	keys := s.driver.AuthCaps(name).TokenEnvKeys
+	if len(keys) == 0 || s.opts.Visor == nil {
+		return st
+	}
+	v, err := s.visor(ctx)
+	if err != nil {
+		return st
+	}
+	h, err := v.Harness(ctx, name)
+	if err != nil {
+		return st
+	}
+	for _, k := range keys {
+		if slices.Contains(h.EnvKeys, k) {
+			st.Status, st.Detail, st.Hint = AuthOK, "key ("+k+")", ""
+			return st
+		}
+	}
+	return st
 }
 
 // persistModeIfChanged persists mode when config.yaml has another one.

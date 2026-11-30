@@ -112,6 +112,46 @@ func TestVisorLogoutSeparate(t *testing.T) {
 	}
 }
 
+// tokenDriver finds no login of its own and takes a Claude token key.
+type tokenDriver struct{}
+
+func (tokenDriver) ProbeAuth(_ context.Context, name string) AuthStatus {
+	return AuthStatus{Tool: name, Status: AuthMissing, Hint: "log in"}
+}
+
+func (tokenDriver) AuthCaps(string) AuthCaps {
+	return AuthCaps{TokenEnvKeys: []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"}}
+}
+
+func (tokenDriver) LoginAPIKey(context.Context, string, TokenLogin) error { return nil }
+
+// TestProbeFindsVisorToken checks that a token of a terminal login, which
+// the visor keeps in the harness env, counts as a login.
+func TestProbeFindsVisorToken(t *testing.T) {
+	r := newVisorRig(t)
+	r.svc.driver = tokenDriver{}
+	ctx := t.Context()
+	if st, err := r.svc.Probe(ctx, "claude", SourceProbe); err != nil || st.Status != AuthMissing {
+		t.Fatalf("no token: %+v %v", st, err)
+	}
+	if err := r.v.SetHarnessEnv(ctx, "claude", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-x"}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := r.svc.Probe(ctx, "claude", SourceLogin)
+	if err != nil || st.Status != AuthOK || st.Detail != "key (CLAUDE_CODE_OAUTH_TOKEN)" || st.Hint != "" {
+		t.Fatalf("visor token: %+v %v", st, err)
+	}
+	if got, _ := r.svc.GetState(ctx, "claude"); !got.AuthOK.Valid || got.AuthOK.Int64 != 1 {
+		t.Fatalf("stamp: %+v", got)
+	}
+	if err := r.v.SetHarnessEnv(ctx, "claude", nil); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := r.svc.Probe(ctx, "claude", SourceProbe); st.Status != AuthMissing {
+		t.Fatalf("token removed: %+v", st)
+	}
+}
+
 func TestVisorSyncGivesConfigModes(t *testing.T) {
 	r := newVisorRig(t)
 	ctx := t.Context()
