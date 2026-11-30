@@ -1307,7 +1307,7 @@ func (s *Service) waitHarnessReady(ctx context.Context, run *Run, wsRef string, 
 	err := agentcli.WaitReadyTool(ctx, s.panes.Pane(wsRef), tool, rt)
 	if err == nil {
 		time.Sleep(tool.PostReadyDelay())
-		s.stampHarnessAuthOK(ctx, tool.Name())
+		s.stampHarnessAuthOK(ctx, cmp.Or(run.Harness, tool.Name()))
 		return true, ""
 	}
 	var dw *agentcli.DialogWaitingError
@@ -1322,10 +1322,10 @@ func (s *Service) waitHarnessReady(ctx context.Context, run *Run, wsRef string, 
 	switch {
 	case errors.Is(err, agentcli.ErrAuthMissing):
 		end = EndAuth
-		s.emitAuthProbeFailed(ctx, tool.Name(), runID, harness.SourceProbe)
+		s.emitAuthProbeFailed(ctx, cmp.Or(run.Harness, tool.Name()), runID, harness.SourceProbe)
 	case errors.Is(err, agentcli.ErrLimitExceeded):
 		end = EndLimit
-		s.emitLimitExceeded(ctx, tool.Name(), runID)
+		s.emitLimitExceeded(ctx, cmp.Or(run.Harness, tool.Name()), runID)
 	}
 	red := s.Redactor(runID)
 	_ = s.TerminateTurn(ctx, runID, run.TurnCount, StatusFailed, end, nil)
