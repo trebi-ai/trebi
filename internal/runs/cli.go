@@ -348,6 +348,11 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		// be recorded as an auth failure.
 		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		st := tool.ProbeAuth(probeCtx)
+		if !st.OK() {
+			if v, err := s.HarnessVisor(probeCtx); err == nil {
+				st = harness.VisorToken(probeCtx, v, tool.Name(), tool.AuthCapabilities().TokenEnvKeys, st)
+			}
+		}
 		cancel()
 		if !st.OK() {
 			hint := st.Hint
