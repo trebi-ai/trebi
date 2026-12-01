@@ -69,6 +69,7 @@ var consumeTopics = []string{
 	"harness.updated",
 	"harness.limit_exceeded",
 	"harness.limit_cleared",
+	"harness.backup_used",
 	"approval.created",
 	"approval.decided",
 	"proposal.created",
@@ -543,6 +544,9 @@ func (s *Service) handleEvent(ctx context.Context, ev store.StreamEvent) {
 	case "harness.limit_cleared":
 		name := firstNonEmpty(attrs["harness"], ev.ID)
 		s.autoResolve(ctx, KindLimitExceeded, "harness/"+name, "auto")
+		s.autoResolve(ctx, KindHarnessBackup, "backup/"+name, "auto")
+	case "harness.backup_used":
+		s.onBackupUsed(ctx, ev, attrs)
 	case "approval.created":
 		s.onApprovalCreated(ctx, ev, attrs)
 	case "approval.decided":
@@ -1099,6 +1103,9 @@ func (s *Service) onHarnessUpdated(ctx context.Context, ev store.StreamEvent, at
 		s.resolveHarness(ctx, name)
 		return
 	}
+	if _, ok := attrs["backup"]; ok {
+		s.autoResolve(ctx, KindHarnessBackup, "backup/"+name, "auto")
+	}
 	switch attrs["update_ok"] {
 	case "false":
 		app := appLabel(name)
@@ -1128,7 +1135,7 @@ func (s *Service) harnessOn(name string) bool {
 
 // resolveHarness closes the open alerts of a harness that is off.
 func (s *Service) resolveHarness(ctx context.Context, name string) {
-	for _, k := range []Kind{KindAuthMissing, KindLimitExceeded, KindUsageWarning} {
+	for _, k := range []Kind{KindAuthMissing, KindLimitExceeded, KindUsageWarning, KindHarnessBackup} {
 		s.autoResolve(ctx, k, "harness/"+name, "auto")
 	}
 	s.autoResolve(ctx, KindHarnessUpdateFailed, "harness-update/"+name, "auto")
@@ -1149,6 +1156,9 @@ func (s *Service) resolveHarnessesOff(ctx context.Context) {
 
 func (s *Service) onLimitExceeded(ctx context.Context, ev store.StreamEvent, attrs map[string]string) {
 	name := firstNonEmpty(attrs["harness"], ev.ID)
+	if s.opts.BackupTakes != nil && s.opts.BackupTakes(ctx, name, attrs["run_id"]) {
+		return
+	}
 	app := appLabel(name)
 	body := app + " reached its usage limit. Jobs that use " + app + " wait until the limit resets"
 	if u := s.usage(ctx, name); !u.resets.IsZero() {
@@ -1159,6 +1169,40 @@ func (s *Service) onLimitExceeded(ctx context.Context, ev store.StreamEvent, att
 	})
 	if err != nil {
 		s.log.Warn("raise limit_exceeded", "harness", name, "error", err)
+	}
+}
+
+// onBackupUsed keeps one item for a harness whose jobs run on a backup. The
+// body counts the runs that used the backup since the limit pause began.
+func (s *Service) onBackupUsed(ctx context.Context, ev store.StreamEvent, attrs map[string]string) {
+	name := firstNonEmpty(attrs["harness"], ev.ID)
+	var pauseID, since string
+	var until sql.NullString
+	err := s.st.DB().QueryRowContext(ctx, `SELECT id, until_at, created_at FROM pauses
+		WHERE scope='harness' AND target=? AND source='limit' AND ended_at IS NULL ORDER BY created_at DESC LIMIT 1`, name).
+		Scan(&pauseID, &until, &since)
+	if err != nil {
+		since = s.opts.Now().Add(-24 * time.Hour).UTC().Format(time.RFC3339)
+	}
+	var n int
+	_ = s.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM runs WHERE backup_for=? AND started_at >= ?`, name, since).Scan(&n)
+	n = max(n, 1)
+	u := s.usage(ctx, name)
+	end := "the limit resets"
+	if t := parseTime(until.String); !t.IsZero() {
+		end = s.when(t)
+	} else if !u.resets.IsZero() {
+		end = s.when(u.resets)
+	}
+	used := "1 run used"
+	if n > 1 {
+		used = fmt.Sprintf("%d runs used", n)
+	}
+	body := fmt.Sprintf("%s reached its %s. New runs go to %s until %s. %s the backup so far.",
+		appLabel(name), u.window(), appLabel(attrs["backup"]), end, used)
+	if _, err := s.Raise(ctx, RaiseOpts{Kind: KindHarnessBackup, Harness: name, PauseID: pauseID, RunID: attrs["run_id"],
+		TraceID: ev.TraceID, Body: body}); err != nil {
+		s.log.Warn("raise harness_backup", "harness", name, "error", err)
 	}
 }
 
@@ -1273,6 +1317,17 @@ type usageWindow struct {
 	resets time.Time
 }
 
+// window names the window for a sentence.
+func (u usageWindow) window() string {
+	switch {
+	case u.weekly:
+		return "weekly limit"
+	case u.pct > 0:
+		return "5-hour limit"
+	}
+	return "usage limit"
+}
+
 // usage is the fullest open usage window of an AI app.
 func (s *Service) usage(ctx context.Context, name string) usageWindow {
 	var u usageWindow
@@ -1290,13 +1345,7 @@ func (s *Service) usage(ctx context.Context, name string) usageWindow {
 // usageWarning is the alert of an AI app close to its limit.
 func (s *Service) usageWarning(ctx context.Context, name string, pct float64) RaiseOpts {
 	app, u := appLabel(name), s.usage(ctx, name)
-	window := "usage limit"
-	switch {
-	case u.weekly:
-		window = "weekly limit"
-	case u.pct > 0:
-		window = "5-hour limit"
-	}
+	window := u.window()
 	title := fmt.Sprintf("%s used %.0f%% of its %s", app, pct, window)
 	body := title + "."
 	if !u.resets.IsZero() {

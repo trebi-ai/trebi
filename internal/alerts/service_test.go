@@ -179,6 +179,99 @@ func TestAuthMissingAutoResolve(t *testing.T) {
 	}
 }
 
+// TestBackupUsedRaisesOnce: runs on a backup keep one item for the harness.
+func TestBackupUsedRaisesOnce(t *testing.T) {
+	t.Parallel()
+	svc, st := testSvc(t, alerts.Options{})
+	ctx := context.Background()
+	limitPause(t, st)
+	backupEvent(t, st, "r1")
+	backupEvent(t, st, "r2")
+	svc.Consume(ctx)
+	items, err := listAll(ctx, svc, alerts.ListOpts{})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("%v %v", items, err)
+	}
+	it := items[0]
+	if it.AlertKind != string(alerts.KindHarnessBackup) || it.Subject != "backup/claude" || !strings.HasPrefix(it.Title, "Claude Code uses its backup") {
+		t.Fatalf("item %+v", it)
+	}
+	full, err := svc.Get(ctx, it.ID)
+	if err != nil || !strings.Contains(full.Body, "reached its usage limit. New runs go to Codex until") || !strings.Contains(full.Body, "run used the backup so far.") {
+		t.Fatalf("body %+v %v", full, err)
+	}
+}
+
+// TestBackupActions: the item opens the harness and can hold the jobs.
+func TestBackupActions(t *testing.T) {
+	t.Parallel()
+	svc, st := testSvc(t, alerts.Options{})
+	ctx := context.Background()
+	limitPause(t, st)
+	backupEvent(t, st, "r1")
+	svc.Consume(ctx)
+	items, _ := listAll(ctx, svc, alerts.ListOpts{})
+	if len(items) != 1 {
+		t.Fatalf("items %v", items)
+	}
+	a := items[0].Actions
+	if len(a) != 2 || a[0].Kind != alerts.ActionReview || a[0].Route != "/settings/harnesses?configure=claude&tab=limits" ||
+		a[1].Kind != alerts.ActionHold || a[1].Route != "/v1/pauses/p1/hold" || a[1].Label != "Pause instead" {
+		t.Fatalf("actions %+v", a)
+	}
+}
+
+// TestLimitExceededSkippedWithBackup: a backup that takes the jobs makes no
+// limit_exceeded item.
+func TestLimitExceededSkippedWithBackup(t *testing.T) {
+	t.Parallel()
+	takes := true
+	svc, st := testSvc(t, alerts.Options{BackupTakes: func(context.Context, string, string) bool { return takes }})
+	ctx := context.Background()
+	limit := func() {
+		if _, err := st.Append(ctx, store.BusEvent{
+			Topic: "harness.limit_exceeded", Entity: "harness", EntityID: "claude", Action: "updated",
+			Attrs: map[string]string{"harness": "claude", "run_id": "r1"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		svc.Consume(ctx)
+	}
+	limit()
+	if items, _ := listAll(ctx, svc, alerts.ListOpts{}); len(items) != 0 {
+		t.Fatalf("items %v", items)
+	}
+	takes = false
+	limit()
+	items, _ := listAll(ctx, svc, alerts.ListOpts{})
+	if len(items) != 1 || items[0].AlertKind != string(alerts.KindLimitExceeded) {
+		t.Fatalf("items %v", items)
+	}
+}
+
+// TestBackupResolvedOnBackupCleared: the item closes when the backup setting
+// clears, and when the limit resets.
+func TestBackupResolvedOnBackupCleared(t *testing.T) {
+	t.Parallel()
+	for _, ev := range []store.BusEvent{
+		{Topic: "harness.updated", Entity: "harness", EntityID: "claude", Action: "updated", Attrs: map[string]string{"harness": "claude", "backup": ""}},
+		{Topic: "harness.limit_cleared", Entity: "harness", EntityID: "claude", Action: "updated", Attrs: map[string]string{"harness": "claude"}},
+	} {
+		svc, st := testSvc(t, alerts.Options{})
+		ctx := context.Background()
+		backupEvent(t, st, "r1")
+		svc.Consume(ctx)
+		if _, err := st.Append(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+		svc.Consume(ctx)
+		items, err := listAll(ctx, svc, alerts.ListOpts{})
+		if err != nil || len(items) != 1 || items[0].DoneBy != alerts.DoneBySystem {
+			t.Fatalf("after %s: %+v %v", ev.Topic, items, err)
+		}
+	}
+}
+
 func TestAutoResolve(t *testing.T) {
 	t.Parallel()
 	svc, st := testSvc(t, alerts.Options{})
@@ -1915,5 +2008,25 @@ func secretSourceHandler(t *testing.T, svc *alerts.Service, st *store.Store) fun
 			t.Fatalf("frames %v %v", frames, err)
 		}
 		svc.HandleEvent(ctx, frames[len(frames)-1])
+	}
+}
+
+// backupEvent appends harness.backup_used for a run of claude on codex.
+func backupEvent(t *testing.T, st *store.Store, run string) {
+	t.Helper()
+	if _, err := st.Append(context.Background(), store.BusEvent{
+		Topic: "harness.backup_used", Entity: "harness", EntityID: "claude", Action: "updated",
+		Attrs: map[string]string{"harness": "claude", "backup": "codex", "run_id": run, "job_id": "j1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// limitPause makes the open limit pause of claude with its end time.
+func limitPause(t *testing.T, st *store.Store) {
+	t.Helper()
+	if _, err := st.DB().Exec(`INSERT INTO pauses (id, scope, target, until_at, missed, source, note, created_by, created_at, updated_at)
+		VALUES ('p1', 'harness', 'claude', '2026-08-28T15:00:00Z', 'skip', 'limit', '', 'trebi', '2026-08-28T11:00:00Z', '2026-08-28T11:00:00Z')`); err != nil {
+		t.Fatal(err)
 	}
 }
