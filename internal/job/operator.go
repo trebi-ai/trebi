@@ -4,18 +4,20 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"net/mail"
 	"net/url"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/trebi-ai/trebi/internal/contacts"
+	"gopkg.in/yaml.v3"
 )
 
-// EmailYAML is the inbound-mail gate shared by agents and the workspace
-// assistant (2026-09-24 plan B.1/B.2).
+// EmailYAML is the email block of AGENT.md. Accept is a probe for the old
+// key: the parse refuses it and names the fix.
 type EmailYAML struct {
-	Accept []string   `yaml:"accept"`
+	Accept yaml.Node  `yaml:"accept,omitempty"`
 	Style  *StyleYAML `yaml:"style,omitempty"`
 }
 
@@ -154,113 +156,56 @@ type ReportYAML struct {
 	To    []string `yaml:"to,omitempty"`
 }
 
-// AcceptEntry is one parsed accept line: a keyword, an exact address, or a
-// whole domain. Exactly one field is populated.
-type AcceptEntry struct {
-	Keyword string
-	Address string
-	Domain  string
-}
-
-// ParseAccept validates and normalizes an email.accept list. Wildcards are
-// intentionally not supported (plan A.5).
-func ParseAccept(lines []string) ([]AcceptEntry, error) {
-	out := make([]AcceptEntry, 0, len(lines))
-	for i, raw := range lines {
-		value := strings.TrimSpace(raw)
-		if value == "" {
-			return nil, fmt.Errorf("email.accept[%d]: empty entry", i)
-		}
-		switch strings.ToLower(value) {
-		case "admins":
-			out = append(out, AcceptEntry{Keyword: "admins"})
-			continue
-		case "operators":
-			return nil, fmt.Errorf(`email.accept[%d]: unknown accept token "operators"; use "admins"`, i)
-		case "allowlist":
-			out = append(out, AcceptEntry{Keyword: "allowlist"})
-			continue
-		case "*":
-			return nil, fmt.Errorf("email.accept[%d]: wildcards are not supported", i)
-		}
-		value = strings.ToLower(value)
-		if strings.HasPrefix(value, "@") {
-			domain := strings.TrimPrefix(value, "@")
-			if err := validDomain(domain); err != nil {
-				return nil, fmt.Errorf("email.accept[%d]: %w", i, err)
-			}
-			out = append(out, AcceptEntry{Domain: domain})
-			continue
-		}
-		addr, err := mail.ParseAddress(value)
-		if err != nil || !strings.EqualFold(addr.Address, value) || strings.ContainsAny(addr.Address, " \t") {
-			return nil, fmt.Errorf("email.accept[%d]: want admins, allowlist, an address, or @domain", i)
-		}
-		out = append(out, AcceptEntry{Address: strings.ToLower(addr.Address)})
-	}
-	return out, nil
-}
-
-func validDomain(domain string) error {
-	if domain == "" || strings.ContainsAny(domain, " \t@*") {
-		return fmt.Errorf("invalid domain %q", domain)
-	}
-	labels := strings.Split(domain, ".")
-	if len(labels) < 2 {
-		return fmt.Errorf("invalid domain %q", domain)
-	}
-	for _, label := range labels {
-		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
-			return fmt.Errorf("invalid domain %q", domain)
-		}
-		for _, r := range label {
-			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
-				return fmt.Errorf("invalid domain %q", domain)
-			}
-		}
-	}
-	return nil
-}
-
-// normalizeOperatorKeys parses email.accept and rejects operator-only keys
-// where they do not belong. Job files cannot carry any operator key.
-func normalizeOperatorKeys(path string, fm *Frontmatter) (accept []AcceptEntry, raw []string, acceptSet bool, err error) {
+// normalizeOperatorKeys checks the operator-only keys and rejects them where
+// they do not belong. Job files cannot carry any operator key.
+func normalizeOperatorKeys(path string, fm *Frontmatter) error {
 	kind := kindFromPath(path)
 	if kind == "job" && (fm.Email != nil || fm.Kit != nil || fm.Budget != nil || fm.Report != nil) {
-		return nil, nil, false, fmt.Errorf("operator keys email, kit, budget, and report are not allowed in JOB.md")
+		return fmt.Errorf("operator keys email, kit, budget, and report are not allowed in JOB.md")
 	}
 	if fm.Budget != nil {
 		if fm.Budget.MonthlyUSD <= 0 {
-			return nil, nil, false, fmt.Errorf("budget.monthly_usd must be greater than zero")
+			return fmt.Errorf("budget.monthly_usd must be greater than zero")
 		}
 		if fm.Budget.OnExceed == "" {
 			fm.Budget.OnExceed = "pause"
 		}
 		if fm.Budget.OnExceed != "pause" && fm.Budget.OnExceed != "alert" {
-			return nil, nil, false, fmt.Errorf("budget.on_exceed must be pause or alert")
+			return fmt.Errorf("budget.on_exceed must be pause or alert")
 		}
 	}
 	if fm.Report != nil {
 		if (fm.Report.Cron == "") == (fm.Report.Every == "") {
-			return nil, nil, false, fmt.Errorf("report: set exactly one of cron or every")
+			return fmt.Errorf("report: set exactly one of cron or every")
 		}
-		if _, err := ParseAccept(fm.Report.To); err != nil {
-			return nil, nil, false, fmt.Errorf("report.to: %w", err)
+		if _, err := fm.Report.Recipients(); err != nil {
+			return err
 		}
 	}
 	if fm.Email == nil {
-		return nil, nil, false, nil
+		return nil
+	}
+	if !fm.Email.Accept.IsZero() {
+		return errors.New("email.accept: renamed to contacts")
 	}
 	if fm.Email.Style != nil {
-		if err := fm.Email.Style.Validate(); err != nil {
-			return nil, fm.Email.Accept, true, err
-		}
+		return fm.Email.Style.Validate()
 	}
-	accept, err = ParseAccept(fm.Email.Accept)
-	if err != nil {
-		return nil, fm.Email.Accept, true, err
+	return nil
+}
+
+// Recipients parses report.to. A report goes by email, so a channel entry is
+// an error.
+func (r *ReportYAML) Recipients() (contacts.List, error) {
+	list, err := contacts.Parse(r.To)
+	if err == nil {
+		err = list.EmailOnly()
 	}
-	return accept, fm.Email.Accept, true, nil
+	var le *contacts.ListError
+	if errors.As(err, &le) {
+		return nil, le.In("report.to")
+	}
+	return list, err
 }
 
 var artifactNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
