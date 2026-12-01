@@ -101,18 +101,33 @@ Alerts are a log, not a queue — reading them does not drain the inbox.
 
 An alert goes along a route: an ordered list of steps `{via, to}`. `via` is `email` or a connector with a `channel` block. The first step that sends stops the route. A failed step moves the alert to the next step. When no step is left, the item stays in the inbox with `delivery: failed` and a `view_outbox` action. `inbox show` lists the `deliveries` of the item.
 
-The route comes from the first layer that sets `notify`: the job, the owner agent, the workspace, then the global config. With no layer set, the route mails the contact. `notify: []` sends nothing. The contact follows the same order. With no contact set in any layer, the contact is the admins of the workspace (`trebi.yaml` `admins`). An alert with no workspace, such as a harness or machine alert, goes to the admins of each workspace that it affects. A connection alert goes to the workspaces that see the connection. Each address gets one mail, and that mail shows all addresses to each reader. Doctor reports `workspace_no_admin` for a workspace with no admin.
+The route comes from the first layer that sets `notify`: the job, the owner agent, the workspace, then the global config. With no layer set, the route mails the recipients. `notify: []` sends nothing. The recipients are the `alerts.to` list. They follow the same order. With no `alerts.to` in any layer, the recipients are the admins of the workspace (`trebi.yaml` `admins`). The word `admins` in `alerts.to` stands for those admins. An alert with no workspace, such as a harness or machine alert, goes to the admins of each workspace that it affects. A connection alert goes to the workspaces that see the connection. Each address gets one mail, and that mail shows all addresses to each reader. Doctor reports `workspace_no_admin` for a workspace with no admin.
 
 ```bash
 trebi notify route --workspace <ws> --job <job> --json
+trebi notify route --workspace <ws> --kind usage_warning   # is this kind muted?
+trebi notify groups
 trebi notify test --workspace <ws>
 trebi notify test --workspace <ws> --step 1
 trebi config set notify.route '[{"via":"whatsapp","to":"+15551234567"},{"via":"email"}]'
-trebi workspace set <ws> --notify '[{"via":"email","to":"admins"}]' --contact '["ops@acme.com"]'
+trebi workspace set <ws> --notify '[{"via":"email","to":"admins"}]' --alerts '{"to":["ops@acme.com"]}'
 trebi job patch <job> 'notify=[]' --workspace <ws>
 ```
 
-For email, `to` is `contact` (the default), `admins` (the admins of the workspace), or one address. For a connector, `to` is the channel ref. A step with a `problem` (`email_off`, `no_contact`, `unknown_connector`, `no_channel`) is skipped, and doctor reports `notify_route_invalid`. `notify test` sends one message per usable step, with one attempt each, and does not stop at a failure.
+For email, `to` is `recipients` (the default), `admins` (the admins of the workspace), or one address. For a connector, `to` is the channel ref. A step with a `problem` (`email_off`, `no_contact`, `unknown_connector`, `no_channel`) is skipped, and doctor reports `notify_route_invalid`. `notify test` sends one message per usable step, with one attempt each, and does not stop at a failure.
+
+## Alert groups
+
+An alert kind belongs to one of six groups: `failures`, `waiting`, `health`, `usage`, `updates`, `email`. `trebi notify groups` lists each group with its kinds. A layer turns a group off or on with the `alerts` key: `{to: [...], off: [...], on: [...]}`. The key works in `trebi.yaml`, `AGENT.md`, and `JOB.md`. The first layer that names a group decides it: the job, then the owner agent, then the workspace. With no layer, the group is on. The global config has no group switch.
+
+```bash
+trebi workspace set <ws> --alerts '{"off":["updates","usage"]}'
+trebi workspace set <ws> --alerts null                  # remove the key
+trebi job patch <job> 'alerts={"on":["usage"]}' --workspace <ws>
+trebi agent patch <agent> 'alerts={"off":["health"]}' --workspace <ws>
+```
+
+A muted alert still opens an inbox item. Trebi sends no mail or message for it. The item shows `delivery: muted`, and the bus event `alert.delivered` has `status: muted`, `muted_by`, and `muted_group`. The phone push is not muted. `alerts` is a protected key: an agent run that patches itself gets a proposal for a person to decide. The old `contact` key is an error: use `alerts.to`.
 
 ## Outbox
 

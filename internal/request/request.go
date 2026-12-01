@@ -1142,7 +1142,7 @@ func BuildWorkspaceAdd(path, name, handle string, admins []string, create bool) 
 }
 
 // BuildWorkspacePatch builds PATCH /v1/workspaces/{id}.
-// route holds contact and notify as raw values; a nil value removes the key.
+// route holds alerts and notify as raw values; a nil value removes the key.
 func BuildWorkspacePatch(id string, name *string, gitEnabled *bool, route map[string]any) HTTPRequest {
 	body := map[string]any{}
 	if name != nil {
@@ -3886,13 +3886,17 @@ func BuildOutboxCancel(id string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/outbox/" + url.PathEscape(id) + "/cancel"}
 }
 
-// NotifyScope selects the layers of a notify route.
-type NotifyScope struct{ Workspace, Agent, Job string }
+// NotifyScope selects the layers of a notify route. Kind is an alert kind;
+// it is read by the route only, not by the test.
+type NotifyScope struct{ Workspace, Agent, Job, Kind string }
 
 // BuildNotifyRoutePath builds GET /v1/notify/route for sc.
 func BuildNotifyRoutePath(sc NotifyScope) string {
-	return withQuery("/v1/notify/route", map[string]string{"workspace": sc.Workspace, "agent": sc.Agent, "job": sc.Job})
+	return withQuery("/v1/notify/route", map[string]string{"workspace": sc.Workspace, "agent": sc.Agent, "job": sc.Job, "kind": sc.Kind})
 }
+
+// BuildNotifyGroupsPath builds GET /v1/notify/groups.
+func BuildNotifyGroupsPath() string { return "/v1/notify/groups" }
 
 // BuildNotifyTest builds POST /v1/notify/test. A nil step tests every step.
 func BuildNotifyTest(sc NotifyScope, step *int) HTTPRequest {

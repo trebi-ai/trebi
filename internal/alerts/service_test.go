@@ -1315,23 +1315,7 @@ func TestNotifyDoctorFindings(t *testing.T) {
 // nil worker leaves email off; a nil channel sender knows no connector.
 func routeSvc(t *testing.T, opts alerts.Options, route []notify.Step, w *sendWorker, ch *chanSender) (*alerts.Service, *store.Store) {
 	t.Helper()
-	st := openAlertsStore(t)
-	addAdminWorkspace(t, st)
-	ob := outbox.New(st)
-	one := outbox.Policy{Base: time.Second, Max: time.Second, Attempts: 1}
-	var em *email.Service
-	if w != nil {
-		em = mailService(t, st, ob, w, one)
-	}
-	if ch != nil {
-		ob.Register(outbox.KindChannel, ch, one)
-	}
-	opts.Email, opts.Outbox = em, ob
-	opts.Router = notify.NewResolver(testLayers{route: route}, ch, func() bool { return em != nil && em.Configured() })
-	if opts.Now == nil {
-		opts.Now = time.Now
-	}
-	return alerts.New(st, opts), st
+	return routeSvcLayers(t, opts, testLayers{route: route}, w, ch)
 }
 
 // settle consumes the bus until each route step frame is handled.
@@ -1777,7 +1761,7 @@ func TestDoctorJobRouteWithEmailOffStillReports(t *testing.T) {
 	if _, err := st.DB().Exec(`INSERT INTO job_index (id,workspace_id,name,path,kind,active,updated_at) VALUES ('jb_1','ws','daily','/x/daily/JOB.md','job',1,datetime())`); err != nil {
 		t.Fatal(err)
 	}
-	layers := scopedLayers{job: []notify.Step{{Via: notify.ViaEmail, To: notify.TokenContact}}}
+	layers := scopedLayers{job: []notify.Step{{Via: notify.ViaEmail, To: notify.TokenRecipients}}}
 	svc := alerts.New(st, alerts.Options{Router: notify.NewResolver(layers, nil, func() bool { return false }), Now: time.Now})
 	if codes := notifyCodes(svc); !slices.Equal(codes, []string{"notify_route_invalid"}) {
 		t.Fatalf("job layer reported %v", codes)

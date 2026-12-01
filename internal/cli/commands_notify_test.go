@@ -1,0 +1,85 @@
+package cli
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestNotifyGroupsCommand(t *testing.T) {
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		_, _ = io.WriteString(w, `{"groups":[{"group":"failures","label":"Failures","description":"d","kinds":["run_failed","send_failed"]}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	out, err := runCLI(t, client, "notify", "groups")
+	if err != nil || path != "/v1/notify/groups" {
+		t.Fatalf("groups: %v %s\n%s", err, path, out)
+	}
+	for _, want := range []string{"failures", "Failures", "run_failed, send_failed"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if out, err = runCLI(t, client, "notify", "groups", "--json"); err != nil || !strings.Contains(out, `"groups"`) {
+		t.Fatalf("json: %v\n%s", err, out)
+	}
+}
+
+func TestNotifyRouteKindFlag(t *testing.T) {
+	var query string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+		_, _ = io.WriteString(w, `{"steps":[],"source":"global","recipients":["a@b.co"],"recipients_source":"workspace",`+
+			`"alerts":[{"group":"usage","on":false,"source":"workspace"}],"muted":true,"muted_by":"workspace","muted_group":"usage"}`)
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	out, err := runCLI(t, client, "notify", "route", "--kind", "usage_warning")
+	if err != nil || !strings.Contains(query, "kind=usage_warning") {
+		t.Fatalf("route: %v %q\n%s", err, query, out)
+	}
+	for _, want := range []string{"Recipients: a@b.co (workspace)", "usage", "Muted by workspace (usage off)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestWorkspaceSetAlertsFlag(t *testing.T) {
+	a := newAgentTestServer(t)
+	if _, err := runCLI(t, a.client(), "workspace", "set", "ws1", "--alerts", `{"to":["ops@x.io"],"off":["updates"]}`); err != nil {
+		t.Fatal(err)
+	}
+	req := a.last()
+	body, _ := req.Body.(map[string]any)
+	got, _ := body["alerts"].(map[string]any)
+	if req.Method != "PATCH" || got["off"] == nil {
+		t.Fatalf("set request %+v", req)
+	}
+	if _, err := runCLI(t, a.client(), "workspace", "set", "ws1", "--alerts", "null"); err != nil {
+		t.Fatal(err)
+	}
+	body, _ = a.last().Body.(map[string]any)
+	if v, ok := body["alerts"]; !ok || v != nil {
+		t.Fatalf("clear body %v", body)
+	}
+	if _, err := runCLI(t, a.client(), "workspace", "set", "ws1", "--contact", "a@x.io"); err == nil {
+		t.Fatal("--contact must fail")
+	}
+}
+
+func TestPatchValueAlerts(t *testing.T) {
+	t.Parallel()
+	got, ok := patchValue("alerts", `{"off":["usage"]}`).(map[string]any)
+	if !ok || got["off"] == nil {
+		t.Fatalf("object: %#v", got)
+	}
+	if v := patchValue("alerts", "null"); v != nil {
+		t.Fatalf("null: %#v", v)
+	}
+}

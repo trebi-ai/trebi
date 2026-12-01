@@ -45,11 +45,12 @@ type Workspace struct {
 	Revision   int64     `json:"revision"`
 	// Admins is the admins list of trebi.yaml. It is always present.
 	Admins []string `json:"admins"`
-	// Contact and Notify are the workspace route layer from trebi.yaml.
-	// NotifySet is true when the file holds notify, also as an empty list.
-	Contact   []string      `json:"contact,omitempty"`
-	Notify    []notify.Step `json:"notify,omitempty"`
-	NotifySet bool          `json:"notify_set"`
+	// Alerts and Notify are the workspace route layer from trebi.yaml. Alerts
+	// is the own setting of the workspace, not the resolved view. NotifySet is
+	// true when the file holds notify, also as an empty list.
+	Alerts    *notify.Alerts `json:"alerts,omitempty"`
+	Notify    []notify.Step  `json:"notify,omitempty"`
+	NotifySet bool           `json:"notify_set"`
 	// Chains is the resolved agents.chains block of trebi.yaml.
 	Chains ChainConfig `json:"chains"`
 	// Contacts is the workspace contact list (trebi.yaml contacts). The
@@ -148,12 +149,12 @@ type AddOpts struct {
 // Patch is a partial workspace update. Nil fields are left unchanged. A
 // Clear flag removes the key from trebi.yaml, so the layer inherits.
 type Patch struct {
-	Name         *string
-	GitEnabled   *bool
-	Contact      *[]string
-	Notify       *[]notify.Step
-	ClearContact bool
-	ClearNotify  bool
+	Name        *string
+	GitEnabled  *bool
+	Alerts      *notify.Alerts
+	Notify      *[]notify.Step
+	ClearAlerts bool
+	ClearNotify bool
 	// Contacts replaces the workspace contacts; an empty list removes it.
 	// ClearContacts does the same as a null body value.
 	Contacts      *[]string
@@ -166,45 +167,40 @@ type Patch struct {
 }
 
 func (p Patch) touchesRoute() bool {
-	return p.Contact != nil || p.Notify != nil || p.ClearContact || p.ClearNotify || p.Chains != nil ||
+	return p.Alerts != nil || p.Notify != nil || p.ClearAlerts || p.ClearNotify || p.Chains != nil ||
 		p.Contacts != nil || p.ClearContacts || p.Admins != nil
 }
 
 // trebiYAML is the on-disk workspace config (B26).
 type trebiYAML struct {
-	ID         string                       `yaml:"id"`
-	Name       string                       `yaml:"name"`
-	GitEnabled bool                         `yaml:"git_enabled"`
-	Admins     []string                     `yaml:"admins,omitempty"`
-	Contacts   []string                     `yaml:"contacts,omitempty"`
-	Email      *trebiYAMLEmail              `yaml:"email,omitempty" json:"email,omitempty"`
-	Assistant  *wire.Override               `yaml:"assistant,omitempty" json:"assistant,omitempty"`
+	ID         string          `yaml:"id"`
+	Name       string          `yaml:"name"`
+	GitEnabled bool            `yaml:"git_enabled"`
+	Admins     []string        `yaml:"admins,omitempty"`
+	Contacts   []string        `yaml:"contacts,omitempty"`
+	Email      *trebiYAMLEmail `yaml:"email,omitempty" json:"email,omitempty"`
+	Assistant  *wire.Override  `yaml:"assistant,omitempty" json:"assistant,omitempty"`
+	Alerts     yaml.Node       `yaml:"alerts,omitempty"`
+	Notify     yaml.Node       `yaml:"notify,omitempty"`
+	// Contact is the removed key; loading refuses it.
 	Contact    yaml.Node                    `yaml:"contact,omitempty"`
-	Notify     yaml.Node                    `yaml:"notify,omitempty"`
 	Connectors map[string]ConnectorOverride `yaml:"connectors,omitempty"`
 	Agents     *trebiYAMLAgents             `yaml:"agents,omitempty"`
-}
-
-// route parses the contact and the notify route.
-func (y *trebiYAML) route() (route []notify.Step, set bool, contact []string, err error) {
-	if route, err = notify.ParseSteps(&y.Notify); err != nil {
-		return nil, false, nil, fmt.Errorf("trebi.yaml: %w", err)
-	}
-	if contact, err = notify.ParseContact(&y.Contact); err != nil {
-		return nil, false, nil, fmt.Errorf("trebi.yaml: %w", err)
-	}
-	return route, route != nil, contact, nil
 }
 
 // applyRoute writes the route fields of p.
 func (y *trebiYAML) applyRoute(p Patch) error {
 	switch {
-	case p.ClearContact:
-		y.Contact = yaml.Node{}
-	case p.Contact != nil:
-		y.Contact = yaml.Node{}
-		if len(*p.Contact) > 0 {
-			if err := y.Contact.Encode(*p.Contact); err != nil {
+	case p.ClearAlerts:
+		y.Alerts = yaml.Node{}
+	case p.Alerts != nil:
+		alerts, _, err := notify.ParseAlerts(p.Alerts)
+		if err != nil {
+			return err
+		}
+		y.Alerts = yaml.Node{}
+		if !alerts.Empty() {
+			if err := y.Alerts.Encode(alerts); err != nil {
 				return err
 			}
 		}
@@ -260,9 +256,23 @@ func (y *trebiYAML) UnmarshalYAML(n *yaml.Node) error {
 	if p.Email != nil && !p.Email.Allowlist.IsZero() {
 		return errors.New("email.allowlist: renamed to contacts")
 	}
+	if !p.Contact.IsZero() {
+		return errors.New("contact: moved to alerts.to")
+	}
 	p.Email = nil
 	*y = trebiYAML(p)
 	return nil
+}
+
+// route parses the alerts and the notify route.
+func (y *trebiYAML) route() (route []notify.Step, set bool, alerts notify.Alerts, alertsSet bool, err error) {
+	if route, err = notify.ParseSteps(&y.Notify); err != nil {
+		return nil, false, notify.Alerts{}, false, fmt.Errorf("trebi.yaml: %w", err)
+	}
+	if alerts, alertsSet, err = notify.ParseAlerts(&y.Alerts); err != nil {
+		return nil, false, notify.Alerts{}, false, fmt.Errorf("trebi.yaml: %w", err)
+	}
+	return route, route != nil, alerts, alertsSet, nil
 }
 
 // applyContacts writes the contacts of p. A clear, or an empty list, drops the
@@ -704,8 +714,11 @@ func (s *Service) decorateWorkspaces(ctx context.Context, list []Workspace) ([]W
 	}
 	for i := range list {
 		list[i].JobCount = counts[list[i].ID]
-		if route, set, contact, rerr := s.Route(&list[i]); rerr == nil {
-			list[i].Notify, list[i].NotifySet, list[i].Contact = route, set, contact
+		if route, set, alerts, alertsSet, rerr := s.Route(&list[i]); rerr == nil {
+			list[i].Notify, list[i].NotifySet = route, set
+			if alertsSet && !alerts.Empty() {
+				list[i].Alerts = &alerts
+			}
 		}
 		if l, cerr := s.Contacts(&list[i]); cerr == nil {
 			list[i].Contacts = l.Strings()
@@ -1381,7 +1394,7 @@ func writeTrebiYAML(dir, id, name string, git bool, p Patch) error {
 		y.Admins = old.Admins
 		y.Contacts = old.Contacts
 		y.Assistant = old.Assistant
-		y.Contact = old.Contact
+		y.Alerts = old.Alerts
 		y.Notify = old.Notify
 		y.Connectors = old.Connectors
 		y.Agents = old.Agents
@@ -1405,19 +1418,20 @@ func mintID() string {
 	return "ws_" + hex.EncodeToString(b[:])
 }
 
-// Route reads the contact and the notify route of trebi.yaml. set is true
-// when the file holds notify, also as an empty list.
-func (s *Service) Route(ws *Workspace) (route []notify.Step, set bool, contact []string, err error) {
+// Route reads the notify route and the alerts of trebi.yaml. set is true
+// when the file holds notify, also as an empty list. alertsSet is true when
+// the file holds alerts.
+func (s *Service) Route(ws *Workspace) (route []notify.Step, set bool, alerts notify.Alerts, alertsSet bool, err error) {
 	data, err := os.ReadFile(filepath.Join(ws.Path, "trebi.yaml"))
 	if os.IsNotExist(err) {
-		return nil, false, nil, nil
+		return nil, false, notify.Alerts{}, false, nil
 	}
 	if err != nil {
-		return nil, false, nil, err
+		return nil, false, notify.Alerts{}, false, err
 	}
 	var y trebiYAML
 	if err := yaml.Unmarshal(data, &y); err != nil {
-		return nil, false, nil, fmt.Errorf("trebi.yaml: %w", err)
+		return nil, false, notify.Alerts{}, false, fmt.Errorf("trebi.yaml: %w", err)
 	}
 	return y.route()
 }
@@ -1507,7 +1521,7 @@ func (s *Service) AdminsOf(ctx context.Context, ids []string) ([]string, error) 
 
 func isAdminAddr(v string) bool {
 	switch v {
-	case notify.TokenAdmins, notify.TokenContact, "workspace":
+	case notify.TokenAdmins, notify.TokenRecipients, "workspace":
 		return false
 	}
 	a, err := mail.ParseAddress(v)

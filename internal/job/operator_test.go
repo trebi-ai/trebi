@@ -80,6 +80,24 @@ func TestReportToContactsGrammar(t *testing.T) {
 	}
 }
 
+func TestProtectedChangeAlerts(t *testing.T) {
+	t.Parallel()
+	parse := func(doc string) *Job {
+		j, err := ParseBytes("/ws/agents/research/AGENT.md", []byte(doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	old := parse("---\nalerts: {to: [a@b.co]}\n---\n\nGo.\n")
+	if got := old.ProtectedChange(parse("---\nalerts: {to: [a@b.co], off: [usage]}\n---\n\nGo.\n")); !reflect.DeepEqual(got, []string{"alerts"}) {
+		t.Fatalf("group switch = %v", got)
+	}
+	if got := old.ProtectedChange(parse("---\nalerts: {to: [a@b.co]}\ntitle: T\n---\n\nGo.\n")); len(got) != 0 {
+		t.Fatalf("same = %v", got)
+	}
+}
+
 func TestProtectedChangeContacts(t *testing.T) {
 	t.Parallel()
 	parse := func(doc string) *Job {

@@ -167,7 +167,10 @@ func MergePatchFrontmatter(path string, patch map[string]any) error {
 
 // checkPatchKeys rejects a key the writer does not honor.
 func checkPatchKeys(patch map[string]any) error {
-	known := map[string]bool{"disabled": true, "harness": true, "contact": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "inputs": true, "triggers": true, "team.handoff": true}
+	if _, ok := patch["contact"]; ok {
+		return errors.New("contact: moved to alerts.to")
+	}
+	known := map[string]bool{"disabled": true, "harness": true, "alerts": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "inputs": true, "triggers": true, "team.handoff": true}
 	for k := range patchHarnessFields {
 		known[k] = true
 	}
@@ -188,7 +191,7 @@ func checkPatchKeys(patch map[string]any) error {
 	}
 	sort.Strings(unknown)
 	valid := append([]string{"disabled", "harness", "model", "effort", "backup"}, patchScalars...)
-	valid = append(valid, "contact", "notify", "contacts", "contacts_other", "folder", "env_file", "inputs", "triggers", "session", "team.handoff")
+	valid = append(valid, "alerts", "notify", "contacts", "contacts_other", "folder", "env_file", "inputs", "triggers", "session", "team.handoff")
 	return fmt.Errorf("unknown patch field(s) %s; valid fields are %s",
 		strings.Join(unknown, ", "), strings.Join(valid, ", "))
 }
@@ -484,10 +487,11 @@ func blockText(block []byte) string {
 	return "\n" + strings.Join(lines, "\n")
 }
 
-// applyRoutePatch writes contact and notify as flow sequences. A null value
-// removes the key, so the file inherits the route or the contact.
+// applyRoutePatch writes notify as a flow sequence and alerts as a flow map.
+// A null value removes the key, so the file inherits the route or the
+// alerts. An empty alerts map removes the key too.
 func applyRoutePatch(path string, patch map[string]any) error {
-	for _, k := range []string{"contact", "notify"} {
+	for _, k := range []string{"alerts", "notify"} {
 		v, ok := patch[k]
 		if !ok {
 			continue
@@ -566,19 +570,17 @@ func applyContactsOtherPatch(path string, patch map[string]any) error {
 	return setTopLevelField(path, "contacts_other", string(other))
 }
 
-// routeFieldText validates a contact or notify value and renders it.
+// routeFieldText validates an alerts or notify value and renders it. An
+// empty alerts value renders as "", which removes the key.
 func routeFieldText(key string, v any) (string, error) {
-	var items []string
-	if key == "contact" {
-		contact, err := notify.ParseContact(v)
-		if err != nil {
+	if key == "alerts" {
+		alerts, _, err := notify.ParseAlerts(v)
+		if err != nil || alerts.Empty() {
 			return "", err
 		}
-		for _, c := range contact {
-			items = append(items, strconv.Quote(c))
-		}
-		return "[" + strings.Join(items, ", ") + "]", nil
+		return alerts.Text(), nil
 	}
+	var items []string
 	steps, err := notify.ParseSteps(v)
 	if err != nil {
 		return "", err
@@ -1009,7 +1011,8 @@ type Spec struct {
 	Inputs  Inputs
 	Session SessionYAML
 	Env     map[string]string
-	Contact []string
+	// Alerts nil or empty leaves the key out.
+	Alerts *notify.Alerts
 	// Notify nil leaves the key out; an empty list writes notify: [].
 	Notify []notify.Step
 }
@@ -1052,9 +1055,15 @@ func (s Spec) Render() (string, error) {
 	if other == contacts.OtherBlock {
 		fm.ContactsOther = string(other)
 	}
-	if len(s.Contact) > 0 {
-		if err := fm.Contact.Encode(s.Contact); err != nil {
+	if s.Alerts != nil {
+		alerts, _, err := notify.ParseAlerts(s.Alerts)
+		if err != nil {
 			return "", err
+		}
+		if !alerts.Empty() {
+			if err := fm.Alerts.Encode(alerts); err != nil {
+				return "", err
+			}
 		}
 	}
 	if s.Notify != nil {

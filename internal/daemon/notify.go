@@ -37,7 +37,7 @@ func (l *notifyLayers) JobLayer(ctx context.Context, ws, name string) notify.Lay
 	if j == nil {
 		return notify.LayerValues{}
 	}
-	return notify.LayerValues{Route: j.Notify, RouteSet: j.NotifySet, Contact: j.Contact, Owner: j.Owner}
+	return notify.LayerValues{Route: j.Notify, RouteSet: j.NotifySet, Alerts: j.Alerts, AlertsSet: j.AlertsSet, Owner: j.Owner, Agent: j.Kind == runs.KindAgent}
 }
 
 func (l *notifyLayers) AgentLayer(ctx context.Context, ws, name string) notify.LayerValues {
@@ -45,7 +45,7 @@ func (l *notifyLayers) AgentLayer(ctx context.Context, ws, name string) notify.L
 	if j == nil {
 		return notify.LayerValues{}
 	}
-	return notify.LayerValues{Route: j.Notify, RouteSet: j.NotifySet, Contact: j.Contact}
+	return notify.LayerValues{Route: j.Notify, RouteSet: j.NotifySet, Alerts: j.Alerts, AlertsSet: j.AlertsSet}
 }
 
 func (l *notifyLayers) WorkspaceLayer(ctx context.Context, id string) notify.LayerValues {
@@ -54,12 +54,12 @@ func (l *notifyLayers) WorkspaceLayer(ctx context.Context, id string) notify.Lay
 		return notify.LayerValues{}
 	}
 	admins := l.c.Workspaces.Admins(w)
-	route, set, contact, err := l.c.Workspaces.Route(w)
+	route, set, alerts, alertsSet, err := l.c.Workspaces.Route(w)
 	if err != nil {
 		l.c.log.Warn("notify workspace layer", "workspace", id, "error", err)
 		return notify.LayerValues{Admins: admins}
 	}
-	return notify.LayerValues{Route: route, RouteSet: set, Contact: contact, Admins: admins}
+	return notify.LayerValues{Route: route, RouteSet: set, Alerts: alerts, AlertsSet: alertsSet, Admins: admins}
 }
 
 // Global re-reads config.yaml when its mod time or size changes, so a config

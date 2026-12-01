@@ -8,12 +8,14 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -1376,9 +1378,9 @@ func TestPatchAdmins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contact := []string{"c@example.com"}
+	alerts := notify.Alerts{To: []string{"c@example.com"}, Off: []notify.Group{notify.GroupUpdates}}
 	allow := []string{"ext@example.com"}
-	if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Contact: &contact, Contacts: &allow}); err != nil {
+	if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Alerts: &alerts, Contacts: &allow}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -1408,8 +1410,8 @@ func TestPatchAdmins(t *testing.T) {
 	if !slices.Equal(got.Admins, []string{"b@example.com", "a@example.com"}) {
 		t.Fatalf("admins = %v", got.Admins)
 	}
-	if !slices.Equal(got.Contact, contact) || !slices.Equal(got.Contacts, allow) {
-		t.Fatalf("other blocks lost: contact %v contacts %v", got.Contact, got.Contacts)
+	if got.Alerts == nil || !reflect.DeepEqual(*got.Alerts, alerts) || !slices.Equal(got.Contacts, allow) {
+		t.Fatalf("other blocks lost: alerts %v contacts %v", got.Alerts, got.Contacts)
 	}
 	evs, err := st.ListBus(ctx, seq, []string{"workspace.updated"}, 10)
 	if err != nil || len(evs) != 1 {
@@ -1419,6 +1421,72 @@ func TestPatchAdmins(t *testing.T) {
 	name := "beta"
 	if got, err = svc.Patch(ctx, ws.ID, workspaces.Patch{Name: &name}); err != nil || !slices.Equal(got.Admins, []string{"b@example.com", "a@example.com"}) {
 		t.Fatalf("rename lost admins: %+v %v", got, err)
+	}
+}
+
+func TestPatchAlerts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openTest(t)
+	svc := workspaces.New(st)
+	root := t.TempDir()
+	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "alpha", Admins: []string{"a@example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws.Alerts != nil {
+		t.Fatalf("fresh workspace has alerts: %+v", ws.Alerts)
+	}
+	set := notify.Alerts{To: []string{"c@example.com"}, Off: []notify.Group{notify.GroupUsage}}
+	got, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Alerts: &set})
+	if err != nil || got.Alerts == nil || !reflect.DeepEqual(*got.Alerts, set) {
+		t.Fatalf("set: %+v %v", got, err)
+	}
+	// A route patch keeps the alerts block, and the admins patch too.
+	steps := []notify.Step{{Via: "email"}}
+	if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Notify: &steps}); err != nil {
+		t.Fatal(err)
+	}
+	admins := []string{"b@example.com"}
+	if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Admins: &admins}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "trebi.yaml"))
+	if err != nil || !strings.Contains(string(raw), "alerts:") || !strings.Contains(string(raw), "c@example.com") {
+		t.Fatalf("trebi.yaml lost the alerts: %s %v", raw, err)
+	}
+	route, rset, alerts, aset, err := svc.Route(ws)
+	if err != nil || !rset || len(route) != 1 || !aset || !reflect.DeepEqual(alerts, set) {
+		t.Fatalf("route: %v %v %+v %v %v", route, rset, alerts, aset, err)
+	}
+	got, err = svc.Patch(ctx, ws.ID, workspaces.Patch{ClearAlerts: true})
+	if err != nil || got.Alerts != nil {
+		t.Fatalf("clear: %+v %v", got, err)
+	}
+	if raw, _ = os.ReadFile(filepath.Join(root, "trebi.yaml")); strings.Contains(string(raw), "alerts:") {
+		t.Fatalf("alerts key stays: %s", raw)
+	}
+}
+
+func TestTrebiYAMLOldContactKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openTest(t)
+	svc := workspaces.New(st)
+	root := t.TempDir()
+	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "alpha", Admins: []string{"a@example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "trebi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "trebi.yaml"), append(raw, []byte("contact: [x@example.com]\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, err := svc.Route(ws); err == nil || !strings.Contains(err.Error(), "contact: moved to alerts.to") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

@@ -117,9 +117,11 @@ type Frontmatter struct {
 	Team           *TeamYAML         `yaml:"team,omitempty"`
 	Artifacts      []ArtifactYAML    `yaml:"artifacts,omitempty"`
 	KeepRuns       *int              `yaml:"keep_runs,omitempty"`
-	// Notify is the alert route; Contact is the owner address list. See
-	// internal/notify.
+	// Notify is the alert route; Alerts holds the recipients and the group
+	// switches. See internal/notify. Contact is the removed key; Parse
+	// refuses it.
 	Notify  yaml.Node `yaml:"notify,omitempty"`
+	Alerts  yaml.Node `yaml:"alerts,omitempty"`
 	Contact yaml.Node `yaml:"contact,omitempty"`
 }
 
@@ -355,7 +357,10 @@ type Job struct {
 	// key, also as an empty list (no notification).
 	Notify    []notify.Step
 	NotifySet bool
-	Contact   []string
+	// Alerts is the alerts key: the recipients and the group switches.
+	// AlertsSet is true when the file holds the key.
+	Alerts    notify.Alerts
+	AlertsSet bool
 }
 
 // ProtectedChange reports identity, trust, and spend keys changed from this
@@ -387,8 +392,8 @@ func (j *Job) ProtectedChange(next *Job) []string {
 	if !reflect.DeepEqual(j.Team, next.Team) {
 		out = append(out, "team")
 	}
-	if !slices.Equal(j.Contact, next.Contact) {
-		out = append(out, "contact")
+	if j.AlertsSet != next.AlertsSet || !reflect.DeepEqual(j.Alerts, next.Alerts) {
+		out = append(out, "alerts")
 	}
 	if j.NotifySet != next.NotifySet || !reflect.DeepEqual(j.Notify, next.Notify) {
 		out = append(out, "notify")
@@ -1063,7 +1068,10 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 	if err != nil {
 		return parseFail(filePath, data, hash, err)
 	}
-	contact, err := notify.ParseContact(&fm.Contact)
+	if !fm.Contact.IsZero() {
+		return parseFail(filePath, data, hash, errors.New("contact: moved to alerts.to"))
+	}
+	alerts, alertsSet, err := notify.ParseAlerts(&fm.Alerts)
 	if err != nil {
 		return parseFail(filePath, data, hash, err)
 	}
@@ -1117,7 +1125,8 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		Folder:         folder,
 		Notify:         route,
 		NotifySet:      route != nil,
-		Contact:        contact,
+		Alerts:         alerts,
+		AlertsSet:      alertsSet,
 	}
 	j.setID(fm.ID)
 	return j, nil

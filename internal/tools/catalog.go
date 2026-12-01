@@ -1531,9 +1531,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				route := in.pick("contact", "notify", "contacts", "chains", "handle", "admins")
+				route := in.pick("alerts", "notify", "contacts", "chains", "handle", "admins")
 				if name == nil && gitEnabled == nil && len(route) == 0 {
-					return request.HTTPRequest{}, fmt.Errorf("give at least one of name, handle, git_enabled, admins, contact, notify, contacts, chains")
+					return request.HTTPRequest{}, fmt.Errorf("give at least one of name, handle, git_enabled, admins, alerts, notify, contacts, chains")
 				}
 				return request.BuildWorkspacePatch(id, name, gitEnabled, route), nil
 			}),
@@ -3161,11 +3161,14 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 
 		"notify": {
 			"route": act("GET /v1/notify/route", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("workspace", "agent", "job")
+				v, err := in.strs("workspace", "agent", "job", "kind")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				return mcpGet(request.BuildNotifyRoutePath(request.NotifyScope{Workspace: v[0], Agent: v[1], Job: v[2]})), nil
+				return mcpGet(request.BuildNotifyRoutePath(request.NotifyScope{Workspace: v[0], Agent: v[1], Job: v[2], Kind: v[3]})), nil
+			}),
+			"groups": act("GET /v1/notify/groups", Input{}, func(Input) (request.HTTPRequest, error) {
+				return mcpGet(request.BuildNotifyGroupsPath()), nil
 			}),
 			"test": act("POST /v1/notify/test", Input{"workspace": "ws1", "step": float64(0)}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.strs("workspace", "agent", "job")
@@ -3932,9 +3935,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 // jobPatchFields are the flat fields job.patch accepts. They mirror the keys
 // job.MergePatchFrontmatter honors; an unknown key is a validation error.
 // connectors is a list.
-// contact, contacts, notify, env_file, backup, keep_runs, and team.handoff take null to remove the key (inherit).
+// alerts, contacts, notify, env_file, backup, keep_runs, and team.handoff take null to remove the key (inherit).
 var jobPatchFields = []string{ //nolint:gochecknoglobals // static field list, never mutated
-	"disabled", "harness", "model", "effort", "backup", "title", "description", "working_dir", "env_file", "connectors", "followup_prompt", "folder", "session", "contact", "contacts", "notify", "inputs", "triggers", "keep_runs", "team.handoff",
+	"disabled", "harness", "model", "effort", "backup", "title", "description", "working_dir", "env_file", "connectors", "followup_prompt", "folder", "session", "alerts", "contacts", "notify", "inputs", "triggers", "keep_runs", "team.handoff",
 }
 
 // agentPatchFields add kit, which only an agent self-patch accepts: the
@@ -4437,7 +4440,7 @@ func logLinesTransform(in Input, _ int, body []byte) ([]byte, error) {
 // routeKey names the patch keys where null is a value: it removes the key so
 // the layer inherits.
 func routeKey(k string) bool {
-	return k == "contact" || k == "notify" || k == "env_file" || k == "contacts" || k == "contacts_other" || k == "backup" || k == "admins"
+	return k == "alerts" || k == "notify" || k == "env_file" || k == "contacts" || k == "contacts_other" || k == "backup" || k == "admins"
 }
 
 // buildRequestCreate reads the create input of the request tool.

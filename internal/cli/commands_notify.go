@@ -21,9 +21,18 @@ func notifyCommand() *cli.Command {
 	}
 	return &cli.Command{
 		Name:  "notify",
-		Usage: "alert routes: show the route of a scope, send a test along it",
+		Usage: "alert routes and groups: show the route of a scope, send a test along it, list the groups",
 		Commands: []*cli.Command{
-			{Name: "route", Usage: "show the resolved alert route", Flags: scopeFlags(), Action: runNotifyRoute},
+			{
+				Name: "route", Usage: "show the resolved alert route and the state of each alert group",
+				Flags:  scopeFlags(&cli.StringFlag{Name: "kind", Usage: "alert kind; say if its group is off in the scope"}),
+				Action: runNotifyRoute,
+			},
+			{
+				Name: "groups", Usage: "list the alert groups and their kinds",
+				Flags:  []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Action: runNotifyGroups,
+			},
 			{
 				Name: "test", Usage: "send one test message per usable step",
 				Flags:  scopeFlags(&cli.IntFlag{Name: "step", Value: -1, Usage: "test only this step index"}),
@@ -34,7 +43,7 @@ func notifyCommand() *cli.Command {
 }
 
 func notifyScope(c *cli.Command) request.NotifyScope {
-	sc := request.NotifyScope{Agent: c.String("agent"), Job: c.String("job")}
+	sc := request.NotifyScope{Agent: c.String("agent"), Job: c.String("job"), Kind: c.String("kind")}
 	if w := c.String("workspace"); w != "" {
 		sc.Workspace = resolveWorkspaceHint(c, w)
 	}
@@ -55,7 +64,7 @@ func runNotifyRoute(_ context.Context, c *cli.Command) error {
 	}
 	w := outWriter(c)
 	fmt.Fprintf(w, "Source:  %s\n", dash(mapStr(body, "source")))
-	fmt.Fprintf(w, "Contact: %s (%s)\n", dash(joinAny(body["contact"])), mapStr(body, "contact_source"))
+	fmt.Fprintf(w, "Recipients: %s (%s)\n", dash(joinAny(body["recipients"])), mapStr(body, "recipients_source"))
 	tbl := newTable(w, []string{"Step", "Via", "To", "Targets", "Problem"})
 	steps, _ := body["steps"].([]any)
 	for i, s := range steps {
@@ -66,6 +75,38 @@ func runNotifyRoute(_ context.Context, c *cli.Command) error {
 	if len(steps) == 0 {
 		fmt.Fprintln(w, "no steps: alerts stay in the inbox")
 	}
+	groups := newTable(w, []string{"Group", "On", "Source"})
+	list, _ := body["alerts"].([]any)
+	for _, g := range list {
+		gm, _ := g.(map[string]any)
+		groups.AppendRow(table.Row{mapStr(gm, "group"), gm["on"], mapStr(gm, "source")})
+	}
+	renderTable(groups)
+	if muted, _ := body["muted"].(bool); muted {
+		fmt.Fprintf(w, "Muted by %s (%s off)\n", mapStr(body, "muted_by"), mapStr(body, "muted_group"))
+	}
+	return nil
+}
+
+func runNotifyGroups(_ context.Context, c *cli.Command) error {
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body map[string]any
+	if err := client.GetJSON(request.BuildNotifyGroupsPath(), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	tbl := newTable(outWriter(c), []string{"Group", "Label", "Kinds"})
+	list, _ := body["groups"].([]any)
+	for _, g := range list {
+		gm, _ := g.(map[string]any)
+		tbl.AppendRow(table.Row{mapStr(gm, "group"), mapStr(gm, "label"), joinAny(gm["kinds"])})
+	}
+	renderTable(tbl)
 	return nil
 }
 

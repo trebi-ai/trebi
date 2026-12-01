@@ -1008,7 +1008,7 @@ tools:
 # notify:
 #   route:                 # tried in order; the first sent message stops it
 #     - {via: whatsapp, to: "+15551234567"}   # a connector with a channel block
-#     - {via: email, to: contact}             # contact | admins (of the workspace) | an address
+#     - {via: email, to: recipients}          # recipients | admins (of the workspace) | an address
 #   waiting_after: 5m      # "0" or "off" disables the waiting escalation
 #   approval_after: 5m     # tray first, mail after; "0" mails at once; "off" never
 #   usage_warn_at: 80      # percent

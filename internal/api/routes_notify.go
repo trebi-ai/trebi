@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 
 	"github.com/trebi-ai/trebi/internal/notify"
@@ -12,6 +13,7 @@ import (
 
 func (s *Server) routeNotify(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/notify/route", s.handleNotifyRoute)
+	mux.HandleFunc("GET /v1/notify/groups", s.handleNotifyGroups)
 	mux.HandleFunc("POST /v1/notify/test", s.handleNotifyTest)
 }
 
@@ -29,26 +31,39 @@ type notifyTestResult struct {
 
 // notifyScope reads the scope of a notify request. An assistant sees only
 // its own workspace. A request with no workspace fans out to every live
-// workspace.
-func (s *Server) notifyScope(ctx context.Context, ws, agent, job string) notify.Scope {
-	sc := notify.Scope{WorkspaceID: s.workspaceID(ctx, ws), Agent: agent, Job: job}
+// workspace. A kind must be an alert kind that has a group.
+func (s *Server) notifyScope(ctx context.Context, ws, agent, job, kind string) (notify.Scope, error) {
+	if _, ok := notify.GroupOf(kind); !ok && kind != "" {
+		return notify.Scope{}, fmt.Errorf("unknown alert kind %q", kind)
+	}
+	sc := notify.Scope{WorkspaceID: s.workspaceID(ctx, ws), Agent: agent, Job: job, Kind: kind}
 	if a, ok := tools.ActorFrom(ctx); ok && a.Kind == "assistant" && a.WorkspaceID != "" {
 		sc.WorkspaceID = a.WorkspaceID
 	}
 	if sc.WorkspaceID == "" {
 		sc.Workspaces, _ = s.ws.LiveIDs(ctx) //nolint:errcheck // an unreadable list shows no admins
 	}
-	return sc
+	return sc, nil
 }
 
-// handleNotifyRoute returns the resolved route of a scope (plan 2026-09-28 E.2).
+// handleNotifyGroups lists the alert groups with their kinds.
+func (s *Server) handleNotifyGroups(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"groups": notify.Groups()})
+}
+
+// handleNotifyRoute returns the resolved route of a scope (plan 2026-09-28
+// E.2). With kind, it also says whether the group of that kind is off.
 func (s *Server) handleNotifyRoute(w http.ResponseWriter, r *http.Request) {
 	if s.router == nil {
 		writeErr(w, http.StatusServiceUnavailable, "internal", "notify router is not running")
 		return
 	}
 	q := r.URL.Query()
-	sc := s.notifyScope(r.Context(), q.Get("workspace"), q.Get("agent"), q.Get("job"))
+	sc, err := s.notifyScope(r.Context(), q.Get("workspace"), q.Get("agent"), q.Get("job"), q.Get("kind"))
+	if err != nil {
+		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "kind"})
+		return
+	}
 	writeJSON(w, http.StatusOK, s.router.Resolve(r.Context(), sc))
 }
 
@@ -72,7 +87,7 @@ func (s *Server) handleNotifyTest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ctx := r.Context()
-	sc := s.notifyScope(ctx, body.Workspace, body.Agent, body.Job)
+	sc, _ := s.notifyScope(ctx, body.Workspace, body.Agent, body.Job, "") //nolint:errcheck // an empty kind never fails
 	route := s.router.Resolve(ctx, sc)
 	if body.Step != nil && (*body.Step < 0 || *body.Step >= len(route.Steps)) {
 		writeErr(w, http.StatusBadRequest, "validation", "step is out of range")
