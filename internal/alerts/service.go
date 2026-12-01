@@ -95,6 +95,9 @@ const (
 	// KindHarnessPaused is a harness that Trebi paused near its usage
 	// limit. It closes when the pause ends.
 	KindHarnessPaused Kind = "harness_paused"
+	// KindHarnessBackup is a harness near its limit whose jobs run on its
+	// backup. It closes when the limit resets or the jobs are held.
+	KindHarnessBackup Kind = "harness_backup"
 	// KindPauseEnded is a pause that reached its end time.
 	KindPauseEnded Kind = "pause_ended"
 	// KindRouteWait is a message that waits for a person to choose a route.
@@ -137,6 +140,8 @@ const (
 	ActionStopRun     = "stop_run"
 	// ActionResume is a POST route that ends a pause now.
 	ActionResume = "resume"
+	// ActionHold is a POST route that keeps the jobs of a harness on it.
+	ActionHold = "hold"
 	// ActionApprove is a POST route that approves the subject.
 	ActionApprove = "approve"
 	// ActionChangeScope opens the change scope dialog of a skill.
@@ -222,7 +227,7 @@ type RaiseOpts struct {
 	TrayOnly bool
 	// Pending is a skill that waits for approval.
 	Pending bool
-	// PauseID is the pause of a harness_paused item.
+	// PauseID is the pause of a harness_paused or harness_backup item.
 	PauseID string
 	// Actions replace the default actions of the kind.
 	Actions []InboxAction
@@ -283,6 +288,9 @@ type Options struct {
 	// HarnessOn reports whether a harness is on. A harness that is off
 	// raises no auth alert. Nil treats each harness as on.
 	HarnessOn func(name string) bool
+	// BackupTakes reports whether the backup of a harness takes the jobs of
+	// a run that hit its limit. Nil raises limit_exceeded as before.
+	BackupTakes func(ctx context.Context, harness, runID string) bool
 	// HarnessVersion gives the version state of a harness for the doctor.
 	// Nil skips the version findings.
 	HarnessVersion func(ctx context.Context, name string) (agentvisor.Harness, error)
@@ -804,6 +812,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindHarnessPaused: {
 			Kind: KindHarnessPaused, Severity: SeverityAttention, InboxKind: InboxHealth,
 		},
+		KindHarnessBackup: {
+			Kind: KindHarnessBackup, Severity: SeverityAttention, InboxKind: InboxHealth,
+		},
 		KindPauseEnded: {
 			Kind: KindPauseEnded, Severity: SeverityAttention, InboxKind: InboxHealth,
 		},
@@ -916,6 +927,8 @@ func (o RaiseOpts) defaultSubject() string {
 		return "request-reminder/" + o.RequestID
 	case KindHarnessPaused:
 		return "pause/" + o.Harness
+	case KindHarnessBackup:
+		return "backup/" + o.Harness
 	}
 	return o.Kind.String()
 }
@@ -990,6 +1003,8 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return who + " still waits for your answer"
 	case KindHarnessPaused:
 		return app + " is paused near its usage limit"
+	case KindHarnessBackup:
+		return app + " uses its backup"
 	case KindPauseEnded:
 		return "A pause ended"
 	case KindAgentEscalation:
@@ -1043,6 +1058,13 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 			{Kind: ActionResume, Route: "/v1/pauses/" + url.PathEscape(o.PauseID) + "/resume", Label: "Resume now"},
 			{Kind: ActionReview, Route: "/settings/harnesses", Label: "Change the end"},
 		}
+	case KindHarnessBackup:
+		acts := []InboxAction{{Kind: ActionReview, Route: "/settings/harnesses?configure=" + url.QueryEscape(o.Harness) + "&tab=limits",
+			Label: "Open " + appLabel(o.Harness)}}
+		if o.PauseID != "" {
+			acts = append(acts, InboxAction{Kind: ActionHold, Route: "/v1/pauses/" + url.PathEscape(o.PauseID) + "/hold", Label: "Pause instead"})
+		}
+		return acts
 	case KindArtifactSources:
 		id, n, _ := strings.Cut(strings.TrimPrefix(o.Subject, "artifact/"), "/")
 		return []InboxAction{{Kind: ActionReview, Route: "/artifacts/" + url.PathEscape(id) + "?v=" + n, Label: "Review"}}
