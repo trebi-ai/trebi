@@ -20,6 +20,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/api"
+	"github.com/trebi-ai/trebi/internal/connectors/protocol/fakeadapter"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -32,6 +33,9 @@ import (
 func TestMain(m *testing.M) {
 	if code, ok := visor.Hold(os.Args); ok {
 		os.Exit(code)
+	}
+	if fakeadapter.Enabled() {
+		os.Exit(fakeadapter.Main())
 	}
 	hometest.Main(m)
 }
