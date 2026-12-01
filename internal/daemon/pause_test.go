@@ -3,10 +3,12 @@ package daemon_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/daemon"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -187,7 +189,242 @@ func TestAutoPauseNearLimit(t *testing.T) {
 	}
 }
 
+const backupJob = "---\nharness: claude\n---\n\nTick.\n"
+
+const backupCfg = "  claude: {enabled: true, backup: codex}\n  codex: {enabled: true}\n"
+
+// limitPause opens a limit pause on a harness, as the pause worker does.
+func (e pauseEnv) limitPause(t *testing.T, harness string) pauses.Pause {
+	t.Helper()
+	until := time.Now().UTC().Add(2 * time.Hour)
+	p, _, err := e.cp.Pauses.Set(context.Background(), pauses.SetOpts{Scope: pauses.ScopeHarness, Target: harness,
+		Until: &until, Source: pauses.SourceLimit, CreatedBy: pauses.CreatedByTrebi})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func (e pauseEnv) enqueue(t *testing.T, launch *dispatch.LaunchRequest) *dispatch.QueueItem {
+	t.Helper()
+	item := &dispatch.QueueItem{Connector: "test-src", WorkspaceID: e.ws.ID, JobID: e.jobID, JobName: "ops/tick",
+		Kind: runs.KindJob, EventRaw: `{"n":1}`, Status: dispatch.QueuePending, Launch: launch}
+	if err := dispatch.NewQueue(e.st).Enqueue(context.Background(), item); err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+func (e pauseEnv) start(t *testing.T) {
+	t.Helper()
+	runCtx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	e.cp.Start(runCtx)
+	t.Cleanup(e.cp.Stop)
+}
+
+func (e pauseEnv) runOf(t *testing.T, where string) (harness, backupFor string) {
+	t.Helper()
+	waittest.Until(t, "a run where "+where, func() bool {
+		return e.count(t, `SELECT COUNT(*) FROM runs WHERE job_id=? AND `+where, e.jobID) > 0
+	})
+	err := e.st.DB().QueryRow(`SELECT harness, COALESCE(backup_for,'') FROM runs WHERE job_id=? AND `+where, e.jobID).Scan(&harness, &backupFor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return harness, backupFor
+}
+
+// TestDispatchRoutesToBackup: a queue row of a job whose harness has a limit
+// pause runs on the backup, and the run names the harness it stands in for.
+func TestDispatchRoutesToBackup(t *testing.T) {
+	e := newPauseEnvJob(t, daemon.Options{QueueInterval: 50 * time.Millisecond}, backupJob)
+	writeTools(t, backupCfg)
+	e.limitPause(t, "claude")
+	e.enqueue(t, nil)
+	e.start(t)
+	h, bf := e.runOf(t, "1=1")
+	if h != "codex" || bf != "claude" {
+		t.Fatalf("harness=%q backup_for=%q", h, bf)
+	}
+	if n := e.count(t, `SELECT COUNT(*) FROM event_log WHERE topic='harness.backup_used'`); n != 1 {
+		t.Fatalf("backup_used events = %d", n)
+	}
+}
+
+// TestDispatchOptOutHeld: a job with backup false stays on its harness, and
+// the limit pause holds the row.
+func TestDispatchOptOutHeld(t *testing.T) {
+	e := newPauseEnvJob(t, daemon.Options{QueueInterval: 50 * time.Millisecond}, "---\nharness: {name: claude, backup: false}\n---\n\nTick.\n")
+	writeTools(t, backupCfg)
+	e.limitPause(t, "claude")
+	item := e.enqueue(t, nil)
+	e.start(t)
+	waittest.Until(t, "the row to be held", func() bool {
+		return e.count(t, `SELECT COUNT(*) FROM event_queue WHERE id=? AND status='pending' AND error_message=?`,
+			item.ID, dispatch.DeferPaused) == 1
+	})
+	if n := e.count(t, `SELECT COUNT(*) FROM runs WHERE job_id=?`, e.jobID); n != 0 {
+		t.Fatalf("runs = %d", n)
+	}
+}
+
+// TestLaunchDeferredExplicitHarnessNotRouted: a deferred row with no Routed
+// flag keeps its harness, and the limit pause holds it.
+func TestLaunchDeferredExplicitHarnessNotRouted(t *testing.T) {
+	e := newPauseEnvJob(t, daemon.Options{QueueInterval: 50 * time.Millisecond}, backupJob)
+	writeTools(t, backupCfg)
+	e.limitPause(t, "claude")
+	item := e.enqueue(t, &dispatch.LaunchRequest{Reason: string(runs.ReasonTrigger), Harness: "claude"})
+	e.start(t)
+	waittest.Until(t, "the row to be held", func() bool {
+		return e.count(t, `SELECT COUNT(*) FROM event_queue WHERE id=? AND status='pending' AND error_message=?`,
+			item.ID, dispatch.DeferPaused) == 1
+	})
+	if n := e.count(t, `SELECT COUNT(*) FROM runs WHERE job_id=?`, e.jobID); n != 0 {
+		t.Fatalf("runs = %d", n)
+	}
+}
+
+// TestFireRoutesToBackup: a schedule fire of a job near its limit runs on the
+// backup.
+func TestFireRoutesToBackup(t *testing.T) {
+	e := newPauseEnvJob(t, daemon.Options{}, "---\nharness: claude\ntriggers:\n  - every: 1h\n---\n\nTick.\n")
+	writeTools(t, backupCfg)
+	e.limitPause(t, "claude")
+	e.makeDue(t)
+	e.cp.FireDue(context.Background())
+	h, bf := e.runOf(t, "reason='schedule'")
+	if h != "codex" || bf != "claude" {
+		t.Fatalf("harness=%q backup_for=%q", h, bf)
+	}
+}
+
+// TestFireAllLimitedHeld: with the backup limited too, the fire stays on its
+// harness and the pause holds it.
+func TestFireAllLimitedHeld(t *testing.T) {
+	e := newPauseEnvJob(t, daemon.Options{}, "---\nharness: claude\ntriggers:\n  - every: 1h\n---\n\nTick.\n")
+	writeTools(t, backupCfg)
+	e.limitPause(t, "claude")
+	e.limitPause(t, "codex")
+	e.makeDue(t)
+	e.cp.FireDue(context.Background())
+	if n := e.count(t, `SELECT COUNT(*) FROM runs WHERE job_id=?`, e.jobID); n != 0 {
+		t.Fatalf("runs = %d", n)
+	}
+}
+
+// TestAutoPauseBackupPauseAtOff: a harness with a backup pauses at its hard
+// limit even when pause_at is off, and it raises no harness_paused alert.
+func TestAutoPauseBackupPauseAtOff(t *testing.T) {
+	e := newPauseEnvJob(t, daemon.Options{PauseInterval: 50 * time.Millisecond}, backupJob)
+	writeTools(t, "  claude: {enabled: true, backup: codex, pause_at: off}\n  codex: {enabled: true}\n  grok: {enabled: true, pause_at: off}\n")
+	if _, err := e.st.DB().Exec(`INSERT INTO harness_state (name, limit_exceeded, updated_at) VALUES ('claude', 1, ?), ('grok', 1, ?)`,
+		time.Now().UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	e.start(t)
+	waittest.Until(t, "the claude limit pause", func() bool {
+		return e.count(t, `SELECT COUNT(*) FROM pauses WHERE source='limit' AND target='claude' AND ended_at IS NULL`) == 1
+	})
+	time.Sleep(200 * time.Millisecond)
+	if n := e.count(t, `SELECT COUNT(*) FROM pauses WHERE target='grok'`); n != 0 {
+		t.Fatal("grok paused with pause_at off and no backup")
+	}
+	if n := e.count(t, `SELECT COUNT(*) FROM inbox_items WHERE alert_kind='harness_paused'`); n != 0 {
+		t.Fatalf("harness_paused alerts = %d", n)
+	}
+}
+
+// TestPauseEndedResolvesBackupAlert: the end of a limit pause closes the
+// backup alert.
+func TestPauseEndedResolvesBackupAlert(t *testing.T) {
+	e := newPauseEnvJob(t, daemon.Options{}, backupJob)
+	writeTools(t, backupCfg)
+	ctx := context.Background()
+	p := e.limitPause(t, "claude")
+	if _, err := e.cp.Alerts.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindHarnessBackup, Harness: "claude", PauseID: p.ID, Body: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.cp.Pauses.Resume(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.cp.PauseEnded(ctx, p)
+	if n := e.count(t, `SELECT COUNT(*) FROM inbox_items WHERE alert_kind='harness_backup' AND done_at IS NULL`); n != 0 {
+		t.Fatalf("open backup alerts = %d", n)
+	}
+}
+
+// limitedRun makes an ended run of the job that a limit stopped, on claude.
+func (e pauseEnv) limitedRun(t *testing.T) *runs.Run {
+	t.Helper()
+	ctx := context.Background()
+	r, err := e.cp.Runs.Create(ctx, runs.CreateOpts{WorkspaceID: e.ws.ID, JobID: e.jobID, JobName: "ops/tick",
+		Kind: runs.KindJob, Harness: "claude", Reason: runs.ReasonTrigger, WorkingDir: e.jobDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.DB().Exec(`UPDATE runs SET status='failed', end_reason='limit', ended_at=? WHERE id=?`,
+		time.Now().UTC().Format(time.RFC3339), r.ID); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// TestRunLimitedRerunsOnBackup: the hook queues a launch that routes to the
+// backup and links the new run to the stopped one.
+func TestRunLimitedRerunsOnBackup(t *testing.T) {
+	e := newPauseEnvJob(t, daemon.Options{QueueInterval: 50 * time.Millisecond}, backupJob)
+	writeTools(t, backupCfg)
+	e.limitPause(t, "claude")
+	r := e.limitedRun(t)
+	e.cp.RunLimited(context.Background(), r)
+	e.start(t)
+	h, bf := e.runOf(t, "previous_run_id='"+r.ID+"'")
+	if h != "codex" || bf != "claude" {
+		t.Fatalf("harness=%q backup_for=%q", h, bf)
+	}
+}
+
+// TestRunLimitedOptOut: a job with backup false makes no rerun.
+func TestRunLimitedOptOut(t *testing.T) {
+	e := newPauseEnvJob(t, daemon.Options{}, "---\nharness: {name: claude, backup: false}\n---\n\nTick.\n")
+	writeTools(t, backupCfg)
+	e.limitPause(t, "claude")
+	e.cp.RunLimited(context.Background(), e.limitedRun(t))
+	if n := e.count(t, `SELECT COUNT(*) FROM event_queue`); n != 0 {
+		t.Fatalf("queue rows = %d", n)
+	}
+}
+
+// TestRunLimitedHopCap: a chain of reruns that ran on backups stops at the
+// length of the backup chain.
+func TestRunLimitedHopCap(t *testing.T) {
+	e := newPauseEnvJob(t, daemon.Options{}, backupJob)
+	writeTools(t, backupCfg)
+	e.limitPause(t, "claude")
+	ctx := context.Background()
+	prev := e.limitedRun(t)
+	for range 2 {
+		r, err := e.cp.Runs.Create(ctx, runs.CreateOpts{WorkspaceID: e.ws.ID, JobID: e.jobID, JobName: "ops/tick",
+			Kind: runs.KindJob, Harness: "codex", BackupFor: "claude", PreviousRunID: prev.ID, Reason: runs.ReasonTrigger, WorkingDir: e.jobDir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev = r
+	}
+	e.cp.RunLimited(ctx, prev)
+	if n := e.count(t, `SELECT COUNT(*) FROM event_queue`); n != 0 {
+		t.Fatalf("queue rows = %d", n)
+	}
+}
+
 func newPauseEnv(t *testing.T, opts daemon.Options) pauseEnv {
+	t.Helper()
+	return newPauseEnvJob(t, opts, "---\nharness: fake\ntriggers:\n  - every: 1h\n---\n\nTick.\n")
+}
+
+func newPauseEnvJob(t *testing.T, opts daemon.Options, jobMD string) pauseEnv {
 	t.Helper()
 	dir := t.TempDir()
 	home.SetBase(dir)
@@ -196,7 +433,7 @@ func newPauseEnv(t *testing.T, opts daemon.Options) pauseEnv {
 	t.Cleanup(func() { home.SetBase("") })
 	wsPath := filepath.Join(dir, "ws")
 	jobDir := opsJobDir(t, wsPath, "tick")
-	writeFileAt(t, filepath.Join(jobDir, "JOB.md"), "---\nharness: fake\ntriggers:\n  - every: 1h\n---\n\nTick.\n")
+	writeFileAt(t, filepath.Join(jobDir, "JOB.md"), jobMD)
 	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -212,4 +449,12 @@ func newPauseEnv(t *testing.T, opts daemon.Options) pauseEnv {
 		t.Fatal(err)
 	}
 	return pauseEnv{st: st, cp: cp, ws: ws, jobID: indexID(t, st, ws.ID, "ops/tick"), jobDir: jobDir}
+}
+
+// writeTools writes a config.yaml with the given tools entries.
+func writeTools(t *testing.T, tools string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(os.Getenv("TREBI_HOME"), "config.yaml"), []byte("tools:\n"+tools), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
