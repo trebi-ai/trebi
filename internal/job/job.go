@@ -39,13 +39,17 @@ import (
 //	  name: claude
 //	  model: opus
 //	  effort: xhigh
+//	  backup: false
 //
 // Model and effort are job-level overrides of the harness default; empty
-// values fall through to tools.<name>.model|effort in config.yaml.
+// values fall through to tools.<name>.model|effort in config.yaml. Backup
+// false keeps the job on its harness near a usage limit; nil takes the
+// owner agent value, then true.
 type HarnessSpec struct {
 	Name   string `yaml:"name,omitempty"`
 	Model  string `yaml:"model,omitempty"`
 	Effort string `yaml:"effort,omitempty"`
+	Backup *bool  `yaml:"backup,omitempty"`
 }
 
 // UnmarshalYAML accepts a scalar name or a mapping.
@@ -53,7 +57,7 @@ func (h *HarnessSpec) UnmarshalYAML(value *yaml.Node) error {
 	switch value.Kind {
 	case yaml.ScalarNode:
 		h.Name = strings.TrimSpace(value.Value)
-		h.Model, h.Effort = "", ""
+		h.Model, h.Effort, h.Backup = "", "", nil
 		return nil
 	case yaml.MappingNode:
 		type raw HarnessSpec
@@ -64,7 +68,7 @@ func (h *HarnessSpec) UnmarshalYAML(value *yaml.Node) error {
 		*h = HarnessSpec(r)
 		return nil
 	default:
-		return fmt.Errorf("harness: want a name or a {name, model, effort} map")
+		return fmt.Errorf("harness: want a name or a {name, model, effort, backup} map")
 	}
 }
 
@@ -74,7 +78,7 @@ func (h HarnessSpec) IsZero() bool { return h == HarnessSpec{} }
 // MarshalYAML writes the plain scalar while no override is set, so existing
 // files keep their one-line form.
 func (h HarnessSpec) MarshalYAML() (any, error) {
-	if h.Model == "" && h.Effort == "" {
+	if h.Model == "" && h.Effort == "" && h.Backup == nil {
 		return h.Name, nil
 	}
 	type plain HarnessSpec
@@ -296,8 +300,10 @@ type Job struct {
 	Harness string
 	// Model and Effort are job-level overrides of the harness default. Empty
 	// falls through to tools.<harness>.model|effort in config.yaml.
-	Model      string
-	Effort     string
+	Model  string
+	Effort string
+	// Backup false keeps the job on its harness near a limit; nil is not set.
+	Backup     *bool
 	Runtime    string
 	Title      string
 	Memory     bool
@@ -476,7 +482,7 @@ func (j *Job) ExpandPath(p string) string {
 // agent env_file wins over kit.env_file. It is nil when the agent sets none
 // of them.
 func (j *Job) OwnerKit() *KitYAML {
-	if j == nil || (j.Kit == nil && j.WorkingDir == "" && j.EnvFile == nil && j.Harness == "" && j.Model == "" && j.Effort == "") {
+	if j == nil || (j.Kit == nil && j.WorkingDir == "" && j.EnvFile == nil && j.Harness == "" && j.Model == "" && j.Effort == "" && j.Backup == nil) {
 		return nil
 	}
 	var kit KitYAML
@@ -489,15 +495,17 @@ func (j *Job) OwnerKit() *KitYAML {
 	if j.EnvFile != nil {
 		kit.EnvFile = j.EnvFile
 	}
-	kit.Harness, kit.Model, kit.Effort = j.Harness, j.Model, j.Effort
+	kit.Harness, kit.Model, kit.Effort, kit.Backup = j.Harness, j.Model, j.Effort, j.Backup
 	return &kit
 }
 
-// Sources of a resolved harness, model, or effort value.
+// Sources of a resolved harness, model, or effort value. A model or effort
+// of a backup harness has the source ChoiceBackup.
 const (
 	ChoiceJob     = "job"
 	ChoiceAgent   = "agent"
 	ChoiceDefault = "default"
+	ChoiceBackup  = "backup"
 )
 
 // HarnessChoice is the harness, model, and effort of a launch, each with its
@@ -506,6 +514,9 @@ type HarnessChoice struct {
 	Harness, HarnessSource string
 	Model, ModelSource     string
 	Effort, EffortSource   string
+	// Backup tells if the job may move to a backup harness near a limit.
+	Backup       bool
+	BackupSource string
 }
 
 // Choice resolves the harness, model, and effort with the owner agent kit.
@@ -549,6 +560,49 @@ func (j *Job) Choice(kit *KitYAML) HarnessChoice {
 	}
 	c.Model, c.ModelSource = pick(own.Model, agentModel, func(p *config.ToolPin) string { return p.Model })
 	c.Effort, c.EffortSource = pick(own.Effort, agentEffort, func(p *config.ToolPin) string { return p.Effort })
+	switch {
+	case j != nil && j.Backup != nil:
+		c.Backup, c.BackupSource = *j.Backup, ChoiceJob
+	case kit != nil && kit.Backup != nil:
+		c.Backup, c.BackupSource = *kit.Backup, ChoiceAgent
+	default:
+		c.Backup, c.BackupSource = true, ChoiceDefault
+	}
+	return c
+}
+
+// BackupAllowed reports whether the job may run on a backup harness.
+func (j *Job) BackupAllowed(kit *KitYAML) bool { return j.Choice(kit).Backup }
+
+// ChoiceOn is Choice for a launch that runs on harness h. A job or agent
+// model and effort stay when h has the same base as the chosen harness. The
+// default of h replaces a default, and any value on another base: that
+// harness has its own models.
+func (j *Job) ChoiceOn(kit *KitYAML, h string) HarnessChoice {
+	c := j.Choice(kit)
+	if h == "" || h == c.Harness {
+		return c
+	}
+	cfg, _ := config.Load()
+	sameBase := cfg.HarnessBase(h) == cfg.HarnessBase(c.Harness)
+	c.Harness = h
+	pin := &config.ToolPin{}
+	if cfg != nil {
+		if p := cfg.Tools.Pin(h); p != nil {
+			pin = p
+		}
+	}
+	other := func(val, src, def string) (string, string) {
+		switch {
+		case sameBase && (src == ChoiceJob || src == ChoiceAgent):
+			return val, src
+		case sameBase:
+			return def, ChoiceDefault
+		}
+		return def, ChoiceBackup
+	}
+	c.Model, c.ModelSource = other(c.Model, c.ModelSource, pin.Model)
+	c.Effort, c.EffortSource = other(c.Effort, c.EffortSource, pin.Effort)
 	return c
 }
 
@@ -653,6 +707,22 @@ func (j *Job) FolderEnvSummary(kit *KitYAML) folderenv.Summary {
 // LaunchDefaults returns the four-line launch seam (cwd / if_running / env / knobs).
 func (j *Job) LaunchDefaults() LaunchDefaults {
 	return j.launchDefaults(nil)
+}
+
+// LaunchDefaultsOn is LaunchDefaultsWithKit for a launch that runs on harness
+// h: the harness, its env, and the model and effort follow ChoiceOn. An empty
+// h is the harness of the job.
+func (j *Job) LaunchDefaultsOn(kit *KitYAML, h string) LaunchDefaults {
+	if j == nil || h == "" {
+		return j.LaunchDefaultsWithKit(kit)
+	}
+	merged := *j
+	if kit != nil {
+		merged = *j.withKit(kit)
+	}
+	c := j.ChoiceOn(kit, h)
+	merged.Harness, merged.Model, merged.Effort = c.Harness, c.Model, c.Effort
+	return merged.launchDefaults(kit)
 }
 
 // LaunchDefaultsWithKit returns launch defaults with the owning agent's kit
@@ -983,6 +1053,7 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		Harness:        fm.Harness.Name,
 		Model:          fm.Harness.Model,
 		Effort:         fm.Harness.Effort,
+		Backup:         fm.Harness.Backup,
 		Runtime:        fm.Runtime,
 		Title:          fm.Title,
 		Memory:         memCfg.Enabled,
