@@ -33,6 +33,9 @@ type Purpose string
 const (
 	KindEmail   Kind = "email"
 	KindChannel Kind = "channel"
+	// KindOperation is a held call of a connector operation that messages
+	// people. The call runs once, when a person releases the row.
+	KindOperation Kind = "operation"
 
 	StatusPending  Status = "pending"
 	StatusSending  Status = "sending"

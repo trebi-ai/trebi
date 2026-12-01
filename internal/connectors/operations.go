@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/contacts"
+	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
 )
 
@@ -86,14 +88,23 @@ func (e *GrantError) Unwrap() error { return ErrConnectorNotKit }
 
 // Operations runs the named operations of a connection (D13).
 type Operations struct {
-	svc *Service
-	kit RunKit
-	ask Asker
-	log *slog.Logger
+	svc   *Service
+	kit   RunKit
+	ask   Asker
+	sends SendGate
+	queue HeldQueue
+	log   *slog.Logger
 }
 
-func NewOperations(svc *Service, kit RunKit, ask Asker) *Operations {
-	return &Operations{svc: svc, kit: kit, ask: ask, log: slog.Default().With("source", "operations")}
+// HeldQueue stores a held call. The outbox is the queue.
+type HeldQueue interface {
+	Enqueue(ctx context.Context, r outbox.Row) (outbox.Row, error)
+}
+
+// NewOperations builds the runner. The gate and the queue check and hold the
+// calls that name a recipient; without them, such a call is not checked.
+func NewOperations(svc *Service, kit RunKit, ask Asker, sends SendGate, queue HeldQueue) *Operations {
+	return &Operations{svc: svc, kit: kit, ask: ask, sends: sends, queue: queue, log: slog.Default().With("source", "operations")}
 }
 
 // OperationView is one operation with its effective state.
@@ -171,7 +182,8 @@ func (o *Operations) SetState(ctx context.Context, ref, name string, st manifest
 }
 
 // CallOpts is one call. RunID is the run that calls; Agent marks a call of
-// an agent with no run (an assistant session).
+// an agent with no run (an assistant session). Caller is the sender that the
+// contact gate checks for an operation with a recipient; nil is a person.
 type CallOpts struct {
 	Workspace       string
 	Connection      string
@@ -180,6 +192,7 @@ type CallOpts struct {
 	RunID           string
 	Agent           bool
 	RequireReadOnly bool
+	Caller          *Caller
 }
 
 // Rows is the parsed CSV output.
@@ -234,10 +247,118 @@ func (o *Operations) Call(ctx context.Context, c CallOpts) (CallResult, error) {
 	if err != nil {
 		return CallResult{}, err
 	}
+	if err := o.checkRecipients(ctx, c, r, op); err != nil {
+		return CallResult{}, err
+	}
 	if err := o.gate(ctx, c, r, conn.opState(op), argv); err != nil {
 		return CallResult{}, err
 	}
 	return o.run(ctx, r, op, argv, stdin)
+}
+
+// heldCall is the stored form of a held operation call.
+type heldCall struct {
+	Connection string         `json:"connection"`
+	Operation  string         `json:"operation"`
+	Input      map[string]any `json:"input,omitempty"`
+}
+
+// Register installs the sender of held operation calls on ob. A release is
+// the approval, so the sender skips the ask state. It runs the call once.
+func (o *Operations) Register(ob *outbox.Service) {
+	ob.Register(outbox.KindOperation, operationSender{o}, outbox.Policy{Base: time.Minute, Max: time.Minute, Attempts: 1})
+}
+
+// Sender returns the outbox sender of held operation calls.
+func (o *Operations) Sender() outbox.Sender { return operationSender{o} }
+
+// checkRecipients runs the contact gate for an operation with a recipient.
+// A recipient that the input leaves out counts as one unknown target.
+func (o *Operations) checkRecipients(ctx context.Context, c CallOpts, r Resolved, op manifest.Operation) error {
+	if op.Recipient == nil || c.Caller == nil || o.sends == nil {
+		return nil
+	}
+	values := op.Recipients(c.Input)
+	if len(values) == 0 {
+		values = []string{"(unknown)"}
+	}
+	targets := make([]contacts.Target, 0, len(values))
+	for _, v := range values {
+		t := contacts.Target{Via: r.Slug, To: v}
+		t.Addr = op.Recipient.Kind == manifest.RecipientAddress
+		targets = append(targets, t)
+	}
+	policy, v, err := o.sends.CheckSend(ctx, c.Workspace, c.Caller.Sender, targets)
+	if err != nil {
+		return err
+	}
+	switch v.Decision {
+	case contacts.DecisionRefuse:
+		return &RecipientError{WorkspaceID: c.Workspace, Caller: *c.Caller, Policy: policy, Outside: v.Outside}
+	case contacts.DecisionHold:
+		return o.hold(ctx, c, r, op.Recipients(c.Input))
+	}
+	return nil
+}
+
+// hold stores the call as a held row and raises the approval item.
+func (o *Operations) hold(ctx context.Context, c CallOpts, r Resolved, recipients []string) error {
+	if o.queue == nil {
+		return errors.New("a person must approve this call, and no queue is available")
+	}
+	parts, err := json.Marshal(heldCall{Connection: r.ID, Operation: c.Operation, Input: c.Input})
+	if err != nil {
+		return err
+	}
+	row, err := o.queue.Enqueue(ctx, outbox.Row{
+		Kind: outbox.KindOperation, Purpose: outbox.PurposeSend,
+		WorkspaceID: c.Workspace, Instance: r.ID, Recipients: strings.Join(recipients, ", "),
+		Subject: c.Operation, Parts: parts, RunID: c.RunID,
+		HoldReason: outbox.HoldNotInContacts, MaxAttempts: 1,
+	})
+	if err != nil {
+		return err
+	}
+	inbox, err := o.sends.RaiseHeld(ctx, HeldSend{OutboxID: row.ID, WorkspaceID: c.Workspace, RunID: c.RunID, JobName: c.Caller.JobName()})
+	if err != nil {
+		o.log.WarnContext(ctx, "operation held", "outbox_id", row.ID, "error", err.Error())
+	}
+	return &HeldError{OutboxID: row.ID, InboxID: inbox}
+}
+
+type operationSender struct{ ops *Operations }
+
+func (s operationSender) Deliver(ctx context.Context, row outbox.Row) error {
+	var h heldCall
+	if err := json.Unmarshal(row.Parts, &h); err != nil {
+		return outbox.Permanent{Err: fmt.Errorf("held call: %w", err)}
+	}
+	o := s.ops
+	r, err := o.svc.Resolve(h.Connection, row.WorkspaceID)
+	if err != nil {
+		return outbox.Permanent{Err: err}
+	}
+	op, ok := r.Manifest.Operation(h.Operation)
+	if !ok {
+		return outbox.Permanent{Err: fmt.Errorf("%w: %s has no operation %s", ErrNoOperation, r.Slug, h.Operation)}
+	}
+	conn, err := o.svc.Lookup(r.ID)
+	if err != nil {
+		return outbox.Permanent{Err: err}
+	}
+	if conn.opState(op) == manifest.OpOff {
+		return outbox.Permanent{Err: fmt.Errorf("%w: %s of %s; the user can turn it on in the connection settings", ErrOperationOff, h.Operation, r.Slug)}
+	}
+	argv, err := op.Argv(h.Input)
+	if err != nil {
+		return outbox.Permanent{Err: err}
+	}
+	stdin, err := op.StdinBytes(h.Input)
+	if err != nil {
+		return outbox.Permanent{Err: err}
+	}
+	_, err = o.run(ctx, r, op, argv, stdin)
+	return err
 }
 
 // gate applies the state. A person passes ask; an agent needs an approved

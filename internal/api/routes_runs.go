@@ -253,7 +253,7 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 	// One launch path: CreateAndLaunch (a real pane when the binary is present; harness=fake for CI).
 	lopts := launchOpts(body, reason, rt, prompt, spec, kit)
 	lopts.JobSkills = spec.Skills
-	lopts.JobConnectors = spec.Connectors
+	lopts.JobConnectors, lopts.JobSend = spec.Connectors, spec.ConnectorSend
 	lopts.Wake = wake
 	lopts.Memory = mem
 	lopts.Kit = kit

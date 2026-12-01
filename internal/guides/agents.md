@@ -123,7 +123,7 @@ trebi runs list --workspace reports --job cmo/weekly-digest --json
 
 ## In a chat
 
-Trebi sends each text block that the agent writes to the chat. Do not post to the chat with the connector CLI. When a message needs no reply, write only `TREBI_NO_REPLY`. Narration that came before it was already sent. Do not write `TREBI_RUN_COMPLETE` in a body: the runtime adds it, and `job validate` warns with `completion_sentinel`. A body that tells the agent to post with a connector CLI gives the warning `channel_send_tool`.
+Trebi sends each text block that the agent writes to the chat. Do not post to the chat with the connector CLI. When a message needs no reply, write only `TREBI_NO_REPLY`. Narration that came before it was already sent. Do not write `TREBI_RUN_COMPLETE` in a body: the runtime adds it, and `job validate` warns with `completion_sentinel`. Use `trebi channel send --via <slug> --to <room> --text <text>` to write to any other room. A kit entry can set how the agent sends: `kit.connectors: [{name: slack, send: trebi}]`. With `send: trebi`, Trebi checks each recipient against the contacts, and the agent uses `trebi channel send`, `rooms`, `threads` and `history`. With `send: direct`, the agent uses the own tools of the connector, and Trebi cannot check the recipient: `job validate` warns with `send_unchecked`. A channel that lists rooms and reads history sends through Trebi by default; any other channel sends directly. Only a person can set `send: direct`. When send is `trebi` and a body tells the agent to post with a connector CLI, `job validate` warns with `send_tool_hidden`. A send to a recipient outside the contacts waits as a held send in the inbox, and the agent must not send it again.
 
 ## Ask and hand off
 

@@ -1,0 +1,34 @@
+schema: trebi-connector/1
+name: mailer
+title: Mailer
+description: Send mail and post in rooms.
+version: 1.0.0
+install: {catalog: true, bin: mailer}
+actions:
+  operations:
+    - name: send
+      label: Send mail
+      readonly: false
+      command: [mailer, op, send]
+      stdin: json
+      recipient: {fields: [to, cc, bcc], kind: address}
+      input:
+        type: object
+        properties:
+          to: {type: array, items: {type: string}}
+          cc: {type: array, items: {type: string}}
+          bcc: {type: string}
+          subject: {type: string}
+        required: [to]
+    - name: post
+      label: Post in a room
+      readonly: false
+      command: [mailer, op, post]
+      stdin: json
+      recipient: {fields: [room], kind: room}
+      input:
+        type: object
+        properties:
+          room: {type: string}
+          text: {type: string}
+        required: [room, text]

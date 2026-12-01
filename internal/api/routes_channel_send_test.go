@@ -1,0 +1,145 @@
+package api_test
+
+import (
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// kitToken is a run token whose run has chat in its kit.
+func (f contactsFixture) kitToken(t *testing.T, run, kind, name string) string {
+	t.Helper()
+	tok := f.token(t, run, kind, name)
+	if _, err := f.e.st.DB().Exec(`UPDATE runs SET connectors_json = ? WHERE id = ?`, `["chat"]`, run); err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+func (f contactsFixture) channelSend(t *testing.T, tok, room string) (int, map[string]any) {
+	t.Helper()
+	return doScoped(t, http.MethodPost, f.e.base+"/v1/connectors/chat/send", tok, map[string]any{
+		"workspace": f.ws, "room": room, "text": "hello",
+	})
+}
+
+// TestChannelSendRoute proves the actor rules of the channel send route.
+func TestChannelSendRoute(t *testing.T) {
+	f := newChatFixture(t)
+	t.Run("agent outside contacts is held", func(t *testing.T) {
+		code, m := f.channelSend(t, f.kitToken(t, "run-held", "agent", "asker"), "stranger")
+		if code != http.StatusAccepted || m["held"] != true || m["sent"] != false || m["status"] != "held" ||
+			m["inbox_id"] == "" || m["outbox_id"] == "" || len(anyStrings(m["outside"])) != 1 {
+			t.Fatalf("held: %d %v", code, m)
+		}
+		if items := f.heldItems(t); len(items) != 1 {
+			t.Fatalf("items %+v", items)
+		}
+	})
+	t.Run("job sends as the owner agent", func(t *testing.T) {
+		code, m := f.channelSend(t, f.kitToken(t, "run-job", "job", "asker/digest"), "stranger")
+		if code != http.StatusAccepted || m["held"] != true {
+			t.Fatalf("job: %d %v", code, m)
+		}
+	})
+	t.Run("block refuses", func(t *testing.T) {
+		code, m := f.channelSend(t, f.kitToken(t, "run-block", "agent", "block"), "stranger")
+		if code != http.StatusBadRequest {
+			t.Fatalf("block: %d %v", code, m)
+		}
+		if msg, _ := m["error"].(map[string]any)["message"].(string); !strings.Contains(msg, "recipient") {
+			t.Fatalf("message %v", m)
+		}
+	})
+	t.Run("agent outside the kit is refused", func(t *testing.T) {
+		code, m := f.channelSend(t, f.token(t, "run-loose", "agent", "loose"), "friend")
+		if code != http.StatusForbidden || !strings.Contains(m["error"].(map[string]any)["message"].(string), "no access to this connection") {
+			t.Fatalf("loose: %d %v", code, m)
+		}
+	})
+	t.Run("unknown connection", func(t *testing.T) {
+		code, _ := doScoped(t, http.MethodPost, f.e.base+"/v1/connectors/nope/send", f.kitToken(t, "run-nope", "agent", "asker"),
+			map[string]any{"workspace": f.ws, "room": "x", "text": "t"})
+		if code != http.StatusNotFound && code != http.StatusBadRequest {
+			t.Fatalf("nope: %d", code)
+		}
+	})
+	t.Run("history outside the kit is refused", func(t *testing.T) {
+		code, _ := doScoped(t, http.MethodGet, f.e.base+"/v1/connectors/chat/rooms/r1/messages?workspace="+f.ws, f.token(t, "run-loose2", "agent", "loose"), nil)
+		if code != http.StatusForbidden {
+			t.Fatalf("history: %d", code)
+		}
+	})
+}
+
+// TestAgentGetSends proves that the agent row lists the send path of each
+// kit connection with its default mode.
+func TestAgentGetSends(t *testing.T) {
+	f := newChatFixture(t)
+	code, m := f.e.do(t, http.MethodGet, "/v1/workspaces/"+f.ws+"/agents/asker", nil)
+	if code != http.StatusOK {
+		t.Fatalf("agent %d %v", code, m)
+	}
+	sends, _ := m["sends"].([]any)
+	var p map[string]any
+	for _, v := range sends {
+		if e, _ := v.(map[string]any); e["slug"] == "chat" {
+			p = e
+		}
+	}
+	if len(sends) != 2 || p == nil {
+		t.Fatalf("sends %v", m["sends"])
+	}
+	if p["slug"] != "chat" || p["kind"] != "room" || p["send_mode"] != "trebi" || p["default_mode"] != "trebi" ||
+		p["set"] != false || p["checked"] != true || p["from"] != "kit" {
+		t.Fatalf("send path %v", p)
+	}
+}
+
+// TestJobWriteSendModeGuard proves that a run cannot loosen a send mode and
+// that a person can.
+func TestJobWriteSendModeGuard(t *testing.T) {
+	f := newChatFixture(t)
+	md := "---\nharness: fake\nconnectors:\n  - name: chat\n    send: direct\n---\n\nDo work.\n"
+	put := func(tok string) int {
+		code, _ := doScoped(t, http.MethodPut, f.e.base+"/v1/jobs/asker%2Fdigest?workspace="+f.ws, tok, map[string]any{"markdown": md})
+		return code
+	}
+	if code := put(f.kitToken(t, "run-guard", "agent", "asker")); code != http.StatusForbidden {
+		t.Fatalf("agent put = %d, want 403", code)
+	}
+	if code := put(""); code != http.StatusOK {
+		t.Fatalf("person put = %d, want 200", code)
+	}
+}
+
+// chatFixture is a workspace with a channel connection in the kit of the
+// agent asker. The agent blocked has no kit.
+func newChatFixture(t *testing.T) contactsFixture {
+	t.Helper()
+	e := startEmailAPI(t)
+	def := map[string]any{"type": "chat", "slug": "chat", "from": "inline", "manifest": map[string]any{
+		"schema": "trebi-connector/1", "name": "chat", "title": "chat", "description": "Test connector", "version": "1.0.0",
+		"events":  map[string]any{"command": "sleep 30", "protocol": "trebi-connector/1", "types": []map[string]any{{"type": "message"}}},
+		"channel": map[string]any{"features": []string{"history", "rooms.list", "typing"}},
+		"actions": map[string]any{"sends": true, "cli": map[string]any{"commands": []string{"chat-cli"}}},
+	}}
+	if code, body := e.do(t, http.MethodPost, "/v1/connectors", def); code != http.StatusCreated {
+		t.Fatalf("connector %d %v", code, body)
+	}
+	wsPath := filepath.Join(t.TempDir(), "ws")
+	writeTestFile(t, filepath.Join(wsPath, "TREBI.md"), "---\nharness: fake\n---\n\nAssistant.\n")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "asker", "AGENT.md"),
+		"---\ndescription: Test agent.\ncontacts: [\"chat:friend\"]\nkit:\n  connectors: [chat]\n---\n\nAsker.\n")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "asker", "digest", "JOB.md"), "---\nharness: fake\n---\n\nDo work.\n")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "loose", "AGENT.md"), "---\ndescription: Test agent.\n---\n\nLoose.\n")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "block", "AGENT.md"),
+		"---\ndescription: Test agent.\ncontacts_other: block\nkit:\n  connectors: [chat]\n---\n\nBlock.\n")
+	code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "chatws", "admins": []string{"ops@example.com"}})
+	if code != http.StatusCreated {
+		t.Fatalf("workspace %d %v", code, body)
+	}
+	id, _ := body["id"].(string)
+	return contactsFixture{e: e, ws: id, path: wsPath}
+}

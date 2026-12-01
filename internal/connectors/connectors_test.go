@@ -577,7 +577,7 @@ func TestConnectorsWorkspaceOverride(t *testing.T) {
 	if row, _ := svc.GetFor("chat", w.ID); row["disabled"] != true {
 		t.Fatalf("row %v", row)
 	}
-	if _, err := svc.ResolveActions(ctx, w.ID, []string{"chat"}); err == nil {
+	if _, err := svc.ResolveActions(ctx, w.ID, []string{"chat"}, nil); err == nil {
 		t.Fatal("disabled connector gave actions")
 	}
 
@@ -1487,14 +1487,14 @@ func TestResolveActionsSkill(t *testing.T) {
 	if _, err := svc.Create(ctx, fileConn("psql", filepath.Join(dir, manifest.FileName))); err != nil {
 		t.Fatal(err)
 	}
-	acts, err := svc.ResolveActions(ctx, "", []string{"psql"})
+	acts, err := svc.ResolveActions(ctx, "", []string{"psql"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(acts) != 1 || acts[0].Skill != "psql" || acts[0].SkillDir != filepath.Join(dir, "skill") {
 		t.Fatalf("actions = %+v", acts)
 	}
-	if _, err := svc.ResolveActions(ctx, "", []string{"nope"}); err == nil {
+	if _, err := svc.ResolveActions(ctx, "", []string{"nope"}, nil); err == nil {
 		t.Fatal("unknown name resolved")
 	}
 }
@@ -1962,10 +1962,10 @@ func TestResolveActionsCLIConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ResolveActions(ctx, "", []string{"gh", work.Slug}); err == nil || !strings.Contains(err.Error(), "are both gh connections") {
+	if _, err := svc.ResolveActions(ctx, "", []string{"gh", work.Slug}, nil); err == nil || !strings.Contains(err.Error(), "are both gh connections") {
 		t.Fatalf("conflict err = %v", err)
 	}
-	acts, err := svc.ResolveActions(ctx, "", []string{work.Slug})
+	acts, err := svc.ResolveActions(ctx, "", []string{work.Slug}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

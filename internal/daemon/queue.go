@@ -441,7 +441,7 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 		Memory:       c.memoryLaunch(ctx, item.WorkspaceID, j),
 		StateDecl:    j.State,
 		Kit:          kit,
-		JobSkills:    j.Skills, JobConnectors: j.Connectors,
+		JobSkills:    j.Skills, JobConnectors: j.Connectors, JobSend: j.ConnectorSend,
 		// A message of a conversation goes into its live run (plan A.6).
 		Conversation: convKey != "",
 		ContinueMS:   d.ContinueMS,
@@ -611,7 +611,7 @@ func (c *ControlPlane) launchDeferred(ctx context.Context, item *dispatch.QueueI
 		Memory:    c.memoryLaunch(ctx, item.WorkspaceID, j),
 		StateDecl: j.State,
 		Kit:       kit,
-		JobSkills: j.Skills, JobConnectors: j.Connectors,
+		JobSkills: j.Skills, JobConnectors: j.Connectors, JobSend: j.ConnectorSend,
 		IfRunning: d.IfRunning,
 		Env:       d.Env,
 		Effort:    d.Effort,

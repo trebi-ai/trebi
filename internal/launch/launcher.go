@@ -86,7 +86,7 @@ func (l *Launcher) FromRun(ctx context.Context, prev *runs.Run, reason runs.RunR
 	lopts.StateDecl = j.State
 	lopts.Kit = kit
 	lopts.JobSkills = j.Skills
-	lopts.JobConnectors = j.Connectors
+	lopts.JobConnectors, lopts.JobSend = j.Connectors, j.ConnectorSend
 	return lopts, nil
 }
 

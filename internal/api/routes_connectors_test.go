@@ -866,9 +866,9 @@ func TestJobValidateTriggerAccess(t *testing.T) {
 	}
 }
 
-// TestJobValidateChannelSendTool proves that validate warns when the body of
+// TestJobValidateSendToolHidden proves that validate warns when the body of
 // an agent tells it to post with the CLI of a channel connector in its kit.
-func TestJobValidateChannelSendTool(t *testing.T) {
+func TestJobValidateSendToolHidden(t *testing.T) {
 	cases := []struct {
 		name string
 		body string
@@ -882,8 +882,8 @@ func TestJobValidateChannelSendTool(t *testing.T) {
 			do := startConnectorAPI(t)
 			def := inlineEntry("chat", map[string]any{
 				"events":  map[string]any{"command": "sleep 30", "protocol": "trebi-connector/1", "types": []map[string]any{{"type": "message"}}},
-				"channel": map[string]any{"features": []string{"typing"}},
-				"actions": map[string]any{"cli": map[string]any{"commands": []string{"chat-cli"}}},
+				"channel": map[string]any{"features": []string{"history", "rooms.list", "typing"}},
+				"actions": map[string]any{"sends": true, "cli": map[string]any{"commands": []string{"chat-cli"}}},
 			})
 			if code, body := do("POST", "/v1/connectors", def); code != 201 {
 				t.Fatalf("create %d %v", code, body)
@@ -907,7 +907,7 @@ func TestJobValidateChannelSendTool(t *testing.T) {
 			var got bool
 			issues, _ := body["issues"].([]any)
 			for _, is := range issues {
-				if m, _ := is.(map[string]any); m["code"] == "channel_send_tool" {
+				if m, _ := is.(map[string]any); m["code"] == "send_tool_hidden" {
 					got = true
 					if m["severity"] != "warning" || m["path"] != "prompt" {
 						t.Fatalf("issue = %v", m)
@@ -915,7 +915,7 @@ func TestJobValidateChannelSendTool(t *testing.T) {
 				}
 			}
 			if got != tc.want {
-				t.Fatalf("channel_send_tool = %v, want %v: %v", got, tc.want, issues)
+				t.Fatalf("send_tool_hidden = %v, want %v: %v", got, tc.want, issues)
 			}
 		})
 	}

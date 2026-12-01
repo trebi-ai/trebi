@@ -25,14 +25,22 @@ func (s *Server) routeConnectorOperations(mux *http.ServeMux) {
 
 // operations builds the operations runner over the current services.
 func (s *Server) operations() *connectors.Operations {
-	return connectors.NewOperations(s.connectors, s.runs, opAsker{s})
+	return connectors.NewOperations(s.connectors, s.runs, opAsker{s}, s.sendGate, s.outbox)
 }
 
 func writeOperationErr(w http.ResponseWriter, s *Server, err error) {
 	var appr *connectors.ApprovalError
 	var call *connectors.CallError
 	var in *manifest.InputError
+	var held *connectors.HeldError
+	var refused *connectors.RecipientError
 	switch {
+	case errors.As(err, &held):
+		body := heldBody(held.OutboxID, held.InboxID, nil)
+		body["status"] = "held"
+		writeJSON(w, http.StatusAccepted, body)
+	case errors.As(err, &refused):
+		s.writeOperationRefusal(w, refused)
 	case errors.As(err, &appr):
 		writeErrDetails(w, http.StatusConflict, "approval_required", err.Error(), map[string]any{"request_id": appr.RequestID})
 	case errors.As(err, &call):
@@ -59,6 +67,21 @@ func writeOperationErr(w http.ResponseWriter, s *Server, err error) {
 			writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		}
 	}
+}
+
+// writeOperationRefusal writes the refusal of an operation recipient. The
+// error text of a call names no workspace, so the answer looks it up.
+func (s *Server) writeOperationRefusal(w http.ResponseWriter, e *connectors.RecipientError) {
+	ctx := context.Background()
+	ws, err := s.ws.Get(ctx, e.WorkspaceID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", e.Error())
+		return
+	}
+	f := s.newRecipientRefusal(ws, e.Caller.Sender, e.Caller.RunID, e.Policy, e.Outside)
+	f.channel = true
+	s.raiseRecipientRefusal(ctx, f)
+	f.write(w)
 }
 
 func (s *Server) handleOperationsList(w http.ResponseWriter, r *http.Request) {
@@ -90,6 +113,7 @@ func (s *Server) handleOperationCall(w http.ResponseWriter, r *http.Request) {
 		}
 		c.RunID = a.RunID
 		c.Agent = a.Kind != tools.ActorMobile
+		c.Caller = callerOf(a, true)
 	}
 	res, err := s.operations().Call(r.Context(), c)
 	if err != nil {

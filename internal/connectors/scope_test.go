@@ -85,10 +85,10 @@ func TestScopeHidesConnection(t *testing.T) {
 	if _, err := s.svc.Resolve("src", s.b.ID); !errors.Is(err, connectors.ErrNotInScope) {
 		t.Fatalf("resolve: %v", err)
 	}
-	if _, err := s.svc.ResolveActions(ctx, s.b.ID, []string{"src"}); !errors.Is(err, connectors.ErrNotInScope) {
+	if _, err := s.svc.ResolveActions(ctx, s.b.ID, []string{"src"}, nil); !errors.Is(err, connectors.ErrNotInScope) {
 		t.Fatalf("job run actions: %v", err)
 	}
-	if _, err := s.svc.ResolveActions(ctx, s.a.ID, []string{"src"}); err != nil {
+	if _, err := s.svc.ResolveActions(ctx, s.a.ID, []string{"src"}, nil); err != nil {
 		t.Fatalf("job run actions in scope: %v", err)
 	}
 	row, err := s.svc.GetFor("src", s.b.ID)
@@ -100,7 +100,7 @@ func TestScopeHidesConnection(t *testing.T) {
 	}
 
 	// Operations: a live source and an operation call are refused.
-	ops := connectors.NewOperations(s.svc, nil, nil)
+	ops := connectors.NewOperations(s.svc, nil, nil, nil, nil)
 	if _, err := ops.List(ctx, s.b.ID, "src"); !errors.Is(err, connectors.ErrNotInScope) {
 		t.Fatalf("operation list: %v", err)
 	}

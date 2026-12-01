@@ -91,7 +91,7 @@ func TestMCPProxyForward(t *testing.T) {
 		t.Fatalf("initialize: session %q, upstream body %s", resp.Header.Get("Mcp-Session-Id"), initBody)
 	}
 	ctx := context.Background()
-	ops := connectors.NewOperations(ps.svc, nil, nil)
+	ops := connectors.NewOperations(ps.svc, nil, nil, nil, nil)
 	if err := ops.SetState(ctx, ps.c.ID, "drop", manifest.OpOff); err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestMCPProxyRefreshAndLogin(t *testing.T) {
 
 func TestMCPProxyAsk(t *testing.T) {
 	ps := newProxyStack(t, connectors.MCPCall{RunID: "run1", Agent: true}, nil)
-	if err := connectors.NewOperations(ps.svc, nil, nil).SetState(context.Background(), ps.c.ID, "echo", manifest.OpAsk); err != nil {
+	if err := connectors.NewOperations(ps.svc, nil, nil, nil, nil).SetState(context.Background(), ps.c.ID, "echo", manifest.OpAsk); err != nil {
 		t.Fatal(err)
 	}
 	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"}}}`
@@ -160,14 +160,14 @@ func TestMCPProxyAsk(t *testing.T) {
 
 func TestMCPProxyAccess(t *testing.T) {
 	svc, srv, c := onlineStack(t, oauthtest.Options{DCR: true})
-	p := connectors.NewMCPProxy(connectors.NewOperations(svc, fakeKit{"run1": {Connectors: []string{"other"}}}, nil), nil, nil)
+	p := connectors.NewMCPProxy(connectors.NewOperations(svc, fakeKit{"run1": {Connectors: []string{"other"}}}, nil, nil, nil), nil, nil)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/connectors/x/mcp", strings.NewReader(`{}`))
 	if err := p.Serve(rec, req, connectors.MCPCall{Ref: c.ID, RunID: "run1"}); !errors.Is(err, connectors.ErrConnectorNotKit) {
 		t.Fatalf("other run: %v", err)
 	}
 	// The event read grant gives no MCP access.
-	p = connectors.NewMCPProxy(connectors.NewOperations(svc, fakeKit{"run1": {Trigger: c.ID}}, nil), nil, nil)
+	p = connectors.NewMCPProxy(connectors.NewOperations(svc, fakeKit{"run1": {Trigger: c.ID}}, nil, nil, nil), nil, nil)
 	if err := p.Serve(rec, req, connectors.MCPCall{Ref: c.ID, RunID: "run1"}); !errors.Is(err, connectors.ErrConnectorNotKit) {
 		t.Fatalf("grant: %v", err)
 	}
@@ -310,14 +310,14 @@ func TestMCPProxyCancel(t *testing.T) {
 func TestOnlineRunModes(t *testing.T) {
 	svc, srv, c := onlineStack(t, oauthtest.Options{DCR: true})
 	ctx := context.Background()
-	if _, err := svc.ResolveActions(ctx, "", []string{c.ID}); !errors.Is(err, runs.ErrConnectorLogin) {
+	if _, err := svc.ResolveActions(ctx, "", []string{c.ID}, nil); !errors.Is(err, runs.ErrConnectorLogin) {
 		t.Fatalf("launch before login: %v", err)
 	}
 	_, ret := startOAuth(ctx, t, svc, srv, c.ID)
 	if _, err := svc.FinishLogin(ctx, returnOf(ret)); err != nil {
 		t.Fatal(err)
 	}
-	acts, err := svc.ResolveActions(ctx, "", []string{c.ID})
+	acts, err := svc.ResolveActions(ctx, "", []string{c.ID}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,7 +328,7 @@ func TestOnlineRunModes(t *testing.T) {
 	if _, err := svc.Patch(ctx, c.ID, connectors.ConnectionPatch{OAuth: json.RawMessage(`{"mode":"header"}`)}); err != nil {
 		t.Fatal(err)
 	}
-	acts, err = svc.ResolveActions(ctx, "", []string{c.ID})
+	acts, err = svc.ResolveActions(ctx, "", []string{c.ID}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func newProxyStack(t *testing.T, call connectors.MCPCall, elicit connectors.Elic
 		t.Fatal(err)
 	}
 	ps := &proxyStack{svc: svc, srv: srv, c: c, ask: &fakeAsker{approved: map[string]bool{}}}
-	p := connectors.NewMCPProxy(connectors.NewOperations(svc, fakeKit{"run1": {Connectors: []string{c.ID}}}, ps.ask), elicit, nil).WithElicitWait(5 * time.Second)
+	p := connectors.NewMCPProxy(connectors.NewOperations(svc, fakeKit{"run1": {Connectors: []string{c.ID}}}, ps.ask, nil, nil), elicit, nil).WithElicitWait(5 * time.Second)
 	if call.Ref == "" {
 		call.Ref = c.ID
 	}

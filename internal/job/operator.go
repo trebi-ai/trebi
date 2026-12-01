@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"path"
 	"regexp"
@@ -70,6 +71,9 @@ type KitYAML struct {
 	Env        map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
 	Skills     []string          `yaml:"skills,omitempty" json:"skills,omitempty"`
 	Connectors []string          `yaml:"connectors,omitempty" json:"connectors,omitempty"`
+	// Send holds the send mode of each connection that the kit sets. A
+	// connection with no entry takes its default.
+	Send map[string]SendMode `yaml:"-" json:"send,omitempty"`
 	// EnvFile false stops the working dir .env load for owned jobs.
 	EnvFile *bool `yaml:"env_file,omitempty" json:"env_file,omitempty"`
 	// SkillPolicy controls the skills that the agent and its jobs make.
@@ -83,6 +87,87 @@ type KitYAML struct {
 	Model   string `yaml:"-" json:"-"`
 	Effort  string `yaml:"-" json:"-"`
 	Backup  *bool  `yaml:"-" json:"-"`
+}
+
+// SendMode says how a run messages people through a connection. In trebi
+// mode the run sends through Trebi, which checks the contacts. In direct mode
+// the run uses the tools of the connection, and Trebi cannot check them.
+type SendMode string
+
+// Send modes.
+const (
+	SendTrebi  SendMode = "trebi"
+	SendDirect SendMode = "direct"
+)
+
+// Valid reports whether m is a known send mode.
+func (m SendMode) Valid() bool { return m == SendTrebi || m == SendDirect }
+
+// UnmarshalYAML reads the connectors list: each item is a connection slug or
+// a {name, send} map.
+func (k *KitYAML) UnmarshalYAML(n *yaml.Node) error {
+	type plain KitYAML
+	var out plain
+	var list any
+	rest := *n
+	rest.Content = nil
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value != "connectors" {
+			rest.Content = append(rest.Content, n.Content[i], n.Content[i+1])
+			continue
+		}
+		if err := n.Content[i+1].Decode(&list); err != nil {
+			return err
+		}
+	}
+	if err := rest.Decode(&out); err != nil {
+		return err
+	}
+	var err error
+	if out.Connectors, out.Send, err = connectorEntries("kit.connectors", list); err != nil {
+		return err
+	}
+	*k = KitYAML(out)
+	return nil
+}
+
+// MarshalYAML writes a connection with a send mode as {name, send} and the
+// others as scalars.
+func (k KitYAML) MarshalYAML() (any, error) {
+	type plain KitYAML
+	var n yaml.Node
+	if err := n.Encode(plain(k)); err != nil {
+		return nil, err
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value != "connectors" {
+			continue
+		}
+		seq := n.Content[i+1]
+		for j, item := range seq.Content {
+			mode, ok := k.Send[item.Value]
+			if !ok {
+				continue
+			}
+			var entry yaml.Node
+			if err := entry.Encode(map[string]string{"name": item.Value, "send": string(mode)}); err != nil {
+				return nil, err
+			}
+			seq.Content[j] = &entry
+		}
+	}
+	return &n, nil
+}
+
+// SendLoosened reports the first connection (in name order) that next sets
+// to direct and old did not. Only a person may make that change.
+func SendLoosened(old, next map[string]SendMode) (string, bool) {
+	for _, slug := range slices.Sorted(maps.Keys(next)) {
+		if next[slug] == SendDirect && old[slug] != SendDirect {
+			return slug, true
+		}
+	}
+	return "", false
 }
 
 // SkillPolicyYAML is kit.skill_policy. kit is a protected key, so an agent

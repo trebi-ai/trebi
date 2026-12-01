@@ -693,9 +693,9 @@ func TestTriggerAccessFindings(t *testing.T) {
 }
 
 // TestPromptFindings proves the doctor warns about the completion sentinel in
-// a body, and about a send step for a channel in the kit of an agent.
+// a body, and about a send step for a channel that sends through Trebi.
 func TestPromptFindings(t *testing.T) {
-	chatYAML := "events:\n  command: cat\n  protocol: trebi-connector/1\n  types:\n    - type: message\nchannel:\n  features: [typing]\nactions:\n  cli:\n    commands: [chat-cli]\n"
+	chatYAML := "events:\n  command: cat\n  protocol: trebi-connector/1\n  types:\n    - type: message\nchannel:\n  features: [history, rooms.list, typing]\nactions:\n  sends: true\n  cli:\n    commands: [chat-cli]\n"
 	conn := inlineYAML("chat", chatYAML)
 	connID := strings.TrimPrefix(strings.SplitN(conn, "\n", 2)[0], "id: ")
 	const send = "---\nkit:\n  connectors: [%s]\n---\n\nPost the answer with chat-cli send.\n"
@@ -711,8 +711,10 @@ func TestPromptFindings(t *testing.T) {
 		{name: "sentinel in JOB.md", kit: "chat", job: "---\n---\n\nSay TREBI_RUN_COMPLETE.\n",
 			want: []string{"completion-sentinel-ws-research/duty-prompt/completion_sentinel/warn"}},
 		{name: "send line with a slug", kit: "chat", agent: fmt.Sprintf(send, "chat"),
-			want: []string{"channel-send-tool-ws-research/channel_send_tool/warn"}},
+			want: []string{"send-tool-hidden-ws-research/send_tool_hidden/warn"}},
 		{name: "send line with an id", kit: connID, agent: fmt.Sprintf(send, connID)},
+		{name: "direct mode is not a finding", kit: "chat",
+			agent: "---\nkit:\n  connectors:\n    - {name: chat, send: direct}\n---\n\nPost the answer with chat-cli send.\n"},
 		{name: "clean", kit: "chat"},
 	}
 	for _, tc := range cases {
@@ -729,7 +731,7 @@ func TestPromptFindings(t *testing.T) {
 			}
 			var got []string
 			for _, f := range agentKitFindings(st, nil, nil) {
-				if f.Code == "completion_sentinel" || f.Code == "channel_send_tool" {
+				if f.Code == "completion_sentinel" || f.Code == "send_tool_hidden" {
 					got = append(got, f.ID+"/"+f.Code+"/"+f.Severity)
 				}
 			}

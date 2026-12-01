@@ -122,7 +122,7 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 				WorkingDir: cwd, Runtime: j.Runtime, FolderEnv: d.FolderEnv,
 			},
 			Wake: &runs.WakeOpts{Message: block}, Memory: c.memoryLaunch(ctx, r.WorkspaceID, j), StateDecl: j.State,
-			Kit: kit, JobSkills: j.Skills, JobConnectors: j.Connectors,
+			Kit: kit, JobSkills: j.Skills, JobConnectors: j.Connectors, JobSend: j.ConnectorSend,
 			IfRunning: d.IfRunning, Env: d.Env, Effort: d.Effort, Routed: true,
 		}
 		_, _, err = c.Runs.CreateAndLaunch(ctx, lopts)
@@ -181,7 +181,7 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 		Memory:    c.memoryLaunch(ctx, r.WorkspaceID, j),
 		StateDecl: j.State,
 		Kit:       kit,
-		JobSkills: j.Skills, JobConnectors: j.Connectors,
+		JobSkills: j.Skills, JobConnectors: j.Connectors, JobSend: j.ConnectorSend,
 		IfRunning: d.IfRunning,
 		Env:       d.Env,
 		Effort:    d.Effort,

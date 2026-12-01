@@ -14,7 +14,7 @@ func TestSendHeldItem(t *testing.T) {
 	t.Parallel()
 	svc, _ := testSvc(t, alerts.Options{})
 	ctx := context.Background()
-	if err := svc.RaiseSendHeld(ctx, alerts.HeldSend{OutboxID: "ob1", WorkspaceID: "ws"}); err != nil {
+	if _, err := svc.RaiseSendHeld(ctx, alerts.HeldSend{OutboxID: "ob1", WorkspaceID: "ws"}); err != nil {
 		t.Fatal(err)
 	}
 	items, err := listAll(ctx, svc, alerts.ListOpts{InboxFilter: alerts.InboxFilter{View: alerts.ViewInbox, Kind: alerts.InboxApproval}})

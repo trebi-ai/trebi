@@ -18,6 +18,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/agents"
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/chains"
+	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
@@ -282,6 +283,7 @@ func (s *Server) handleAgentGet(w http.ResponseWriter, r *http.Request) {
 		sum := j.FolderEnvSummary(j.OwnerKit())
 		p.FolderEnv = &sum
 		p.Readiness = s.readiness(r.Context(), ws.ID, j, j.OwnerKit())
+		p.Sends, _ = s.connectors.SendPaths(r.Context(), ws.ID, j.OwnerKit(), nil)
 		choice := j.Choice(nil)
 		p.Backup, p.ResolvedBackup, p.BackupSource = j.Backup, &choice.Backup, choice.BackupSource
 		p.RunsOnNow = s.runsOnNow(r.Context(), ws.ID, row.ID, dispatch.KindAgent, j, nil)
@@ -899,6 +901,9 @@ type agentPayload struct {
 	ResolvedBackup *bool      `json:"resolved_backup,omitempty"`
 	BackupSource   string     `json:"backup_source,omitempty"`
 	RunsOnNow      *runsOnNow `json:"runs_on_now,omitempty"`
+	// Sends lists the connections that can message people and their send
+	// mode; the single GET fills it.
+	Sends []connectors.SendPath `json:"sends,omitempty"`
 	// FolderEnv is the working dir .env; the single GET fills it.
 	FolderEnv *folderenv.Summary `json:"folder_env,omitempty"`
 	// Readiness is what the agent needs on its machine; the single GET fills it.

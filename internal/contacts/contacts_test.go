@@ -144,6 +144,12 @@ func TestRuleAllows(t *testing.T) {
 		{"channel other id", contacts.NewRule(mustList(t, "slack-x:U1")), contacts.Target{Via: "slack-x", To: "u1"}, false},
 		{"channel not email", contacts.NewRule(mustList(t, "slack-x:U1")), contacts.Email("U1"), false},
 		{"empty address", contacts.NewRule().WithAdmins(), contacts.Email(" "), false},
+		{"address on a connection", contacts.NewRule(mustList(t, "a@b.co")), contacts.Address("gmail-1", "A@b.co"), true},
+		{"domain on a connection", contacts.NewRule(mustList(t, "@b.co")), contacts.Address("gmail-1", "x@b.co"), true},
+		{"slug address same", contacts.NewRule(mustList(t, "gmail-1:a@b.co")), contacts.Address("gmail-1", "a@b.co"), true},
+		{"slug address other via", contacts.NewRule(mustList(t, "gmail-1:a@b.co")), contacts.Address("gmail-2", "a@b.co"), false},
+		{"admins on a connection", contacts.NewRule(mustList(t, "admins")), contacts.Address("gmail-1", "boss@acme.com"), true},
+		{"room id is not an address", contacts.NewRule(mustList(t, "a@b.co")), contacts.Target{Via: "gmail-1", To: "a@b.co"}, false},
 		{"zero rule", contacts.Rule{}, contacts.Email("boss@acme.com"), false},
 	} {
 		if got := tc.rule.Allows(tc.target, env); got != tc.want {
@@ -225,6 +231,9 @@ func TestTargetEntry(t *testing.T) {
 	t.Parallel()
 	if got := contacts.Email(" A@B.co ").Entry().String(); got != "a@b.co" {
 		t.Fatalf("email entry = %q", got)
+	}
+	if got := contacts.Address("gmail-1", "A@b.co").Entry().String(); got != "gmail-1:a@b.co" {
+		t.Errorf("address entry = %q", got)
 	}
 	if got := (contacts.Target{Via: "slack-x", To: "U1"}).Entry().String(); got != "slack-x:U1" {
 		t.Fatalf("channel entry = %q", got)

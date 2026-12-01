@@ -2600,6 +2600,47 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return mcpGet(request.BuildConnectorThreadsPath(c, v[0], v[1], limit)), nil
 			}),
+			"history": act("GET /v1/connectors/{ref}/rooms/{room}/messages", Input{"connector": "whatsapp", "room": "123@g.us", "limit": float64(20)}, func(in Input) (request.HTTPRequest, error) {
+				c, err := in.connectorRef()
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				v, err := in.strs("room", "thread", "before")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if v[0] == "" {
+					return request.HTTPRequest{}, errors.New("room is required")
+				}
+				limit, _, err := in.num("limit")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildConnectorHistoryPath(c, v[0], v[1], v[2], limit)), nil
+			}),
+			"send": actSamples("POST /v1/connectors/{ref}/send",
+				Input{"connector": "whatsapp", "workspace": "ws1", "room": "123@g.us", "text": "Done.", "key": "daily-1"},
+				[]Input{
+					{"connector": "whatsapp", "person": "5511999990000", "text": "Hi", "thread": "t1", "format": "markdown"},
+					{"connector": "whatsapp", "room": "123@g.us", "attachments": []any{map[string]any{"path": "reports/digest.pdf"}}},
+				},
+				func(in Input) (request.HTTPRequest, error) {
+					c, err := in.connectorRef()
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					v, err := in.strs("workspace", "room", "person", "thread", "text", "format", "key")
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					files, err := in.emailFiles()
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					return request.ChannelSendSpec{
+						Ref: c, Workspace: v[0], Room: v[1], Person: v[2], Thread: v[3], Text: v[4], Format: v[5], Key: v[6], Attachments: files,
+					}.Build()
+				}),
 			"bind": act("POST /v1/connectors/{ref}/rooms/{room}/bind", Input{
 				"connector": "whatsapp", "room": "123@g.us", "workspace": "ws1", "operator": "triage",
 			}, func(in Input) (request.HTTPRequest, error) {

@@ -39,7 +39,7 @@ func TestOutboxWorkerExpiresHeld(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := cp.Alerts.RaiseSendHeld(ctx, alerts.HeldSend{OutboxID: r.ID, WorkspaceID: "ws1"}); err != nil {
+		if _, err := cp.Alerts.RaiseSendHeld(ctx, alerts.HeldSend{OutboxID: r.ID, WorkspaceID: "ws1"}); err != nil {
 			t.Fatal(err)
 		}
 		return r

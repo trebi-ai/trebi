@@ -539,19 +539,24 @@ type recipientRefusal struct {
 	outside   []contacts.Target // never empty
 	wsID      string
 	workspace contacts.List // the current workspace contacts
-	actor     tools.Actor   // the sender; zero for a person
+	sender    workspaces.Sender
+	runID     string // the run of the sender; "" for a person
 	policy    contacts.Policy
+	channel   bool // a message or operation of a connection, not email
 }
 
-func (s *Server) newRecipientRefusal(ws *workspaces.Workspace, actor tools.Actor, policy contacts.Policy,
+func (s *Server) newRecipientRefusal(ws *workspaces.Workspace, who workspaces.Sender, runID string, policy contacts.Policy,
 	outside []contacts.Target,
 ) recipientRefusal {
 	list, _ := s.ws.Contacts(ws)
-	return recipientRefusal{outside: outside, wsID: ws.ID, workspace: list, actor: actor, policy: policy}
+	return recipientRefusal{outside: outside, wsID: ws.ID, workspace: list, sender: who, runID: runID, policy: policy}
 }
 
 // label is the text of a target: the address, or <connection>:<id>.
 func targetLabel(t contacts.Target) string { return t.Entry().String() }
+
+// jobName is the index name of the job or agent that sends.
+func (f recipientRefusal) jobName() string { return cmp.Or(f.sender.Job, f.sender.Agent) }
 
 // fix lists the ways to allow the first refused target. The workspace
 // contacts are in the list only when the policy uses them. The command keeps
@@ -559,14 +564,13 @@ func targetLabel(t contacts.Target) string { return t.Entry().String() }
 func (f recipientRefusal) fix() []string {
 	entry := targetLabel(f.outside[0])
 	var out []string
-	sender := senderOf(f.actor).Kind
-	switch sender {
+	switch f.sender.Kind {
 	case workspaces.SenderJob, workspaces.SenderAgent:
 		out = append(out, "Add "+entry+" to contacts in AGENT.md of "+f.policy.Agent+", or ask a person to send it.")
 	case workspaces.SenderAssistant:
 		out = append(out, "Add "+entry+" to the assistant email.accept list in trebi.yaml.")
 	}
-	if sender == workspaces.SenderPerson || f.policy.Rule.UsesWorkspace() {
+	if f.sender.Kind == workspaces.SenderPerson || f.policy.Rule.UsesWorkspace() {
 		list, _ := json.Marshal(append(f.workspace.Strings(), entry)) //nolint:errchkjson // a string list always encodes
 		out = append(out, "Add "+entry+" to the workspace contacts: trebi workspace set "+f.wsID+" --contacts '"+string(list)+"'")
 	}
@@ -577,17 +581,28 @@ func (f recipientRefusal) fix() []string {
 // assistant to make the change and names no file or command. who is the
 // title of the sender.
 func (f recipientRefusal) hint(who string) string {
+	if f.channel {
+		return "Ask the assistant to let " + who + " send messages to this recipient."
+	}
 	return "Ask the assistant to let " + who + " send mail to this address."
 }
 
 // subject keys one inbox item per workspace, sender, and target.
 func (f recipientRefusal) subject(t contacts.Target) string {
-	return "email/refused/" + f.wsID + "/" + f.actor.Job + "/" + targetLabel(t)
+	kind := "email"
+	if f.channel {
+		kind = "send"
+	}
+	return kind + "/refused/" + f.wsID + "/" + f.jobName() + "/" + targetLabel(t)
 }
 
 func (f recipientRefusal) write(w http.ResponseWriter) {
 	first := targetLabel(f.outside[0])
-	writeErrDetails(w, http.StatusBadRequest, "validation", "email recipient "+first+" is not allowed",
+	noun := "email recipient "
+	if f.channel {
+		noun = "recipient "
+	}
+	writeErrDetails(w, http.StatusBadRequest, "validation", noun+first+" is not allowed",
 		map[string]any{"recipient": first, "fix": f.fix()})
 }
 
@@ -596,22 +611,26 @@ func (f recipientRefusal) write(w http.ResponseWriter) {
 // run updates the same item. A CLI or person send gets the error only, so
 // a person is not paged for a typo in the shell.
 func (s *Server) raiseRecipientRefusal(ctx context.Context, f recipientRefusal) {
-	if s.alerts == nil || f.actor.RunID == "" || (f.actor.Kind != "job" && f.actor.Kind != "agent") {
+	if s.alerts == nil || f.runID == "" || (f.sender.Kind != workspaces.SenderJob && f.sender.Kind != workspaces.SenderAgent) {
 		return
 	}
-	who := s.alerts.OwnerTitle(ctx, f.wsID, f.actor.Job)
+	who := s.alerts.OwnerTitle(ctx, f.wsID, f.jobName())
+	what := "mail"
+	if f.channel {
+		what = "a message"
+	}
 	for _, t := range f.outside {
 		if _, err := s.alerts.Raise(ctx, alerts.RaiseOpts{
 			Kind:        alerts.KindRecipientRefused,
 			Subject:     f.subject(t),
-			Title:       who + " cannot send mail to " + targetLabel(t),
+			Title:       who + " cannot send " + what + " to " + targetLabel(t),
 			Hint:        f.hint(who),
-			RunID:       f.actor.RunID,
+			RunID:       f.runID,
 			WorkspaceID: f.wsID,
-			JobName:     f.actor.Job,
+			JobName:     f.jobName(),
 			TrayOnly:    true,
 		}); err != nil {
-			s.log.Warn("alerts.recipient_refused", "job", f.actor.Job, "err", err.Error())
+			s.log.Warn("alerts.recipient_refused", "job", f.jobName(), "err", err.Error())
 		}
 	}
 }

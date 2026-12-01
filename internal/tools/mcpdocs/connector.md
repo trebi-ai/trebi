@@ -345,6 +345,27 @@ List the threads of one room. The reply is `{id, threads, next_cursor}`. Each th
 - `cursor` (string, optional): opaque cursor from a prior page (`next_cursor`).
 - `limit` (number, optional): page size.
 
+### history
+Read the messages of one room, newest first. The connection must have the `history` feature; else the answer is 400 `feature`. The reply is `{id, events, next_cursor}`. Each event has `id`, `type`, `ts`, `room`, `thread`, `sender`, and `text`. A run can read only a connection in its kit.
+- `connector` (string, required): connection slug or id.
+- `room` (string, required): room id from `rooms`.
+- `thread` (string, optional): read one thread of the room.
+- `before` (string, optional): opaque cursor from a prior page (`next_cursor`).
+- `limit` (number, optional): page size.
+
+### send
+Send one message through a channel connection. Trebi checks the recipient against the contacts of the sender, and sends the message through the outbox. Give exactly one of `room` and `person`. Give `text`, `attachments`, or both.
+The reply for a sent message is `{outbox_id, status, sent, message_ids, error}`. A message that waits for a person is held: the answer is 202 with `{held: true, status: "held", outbox_id, inbox_id}`. Do not send it again. A recipient that the contacts refuse is 400 with `details.recipient` and `details.fix`. A connection with no channel is 400 `not_channel`. A send that the channel cannot do (a person without `rooms.open`, a thread without `threads`, files without `attachments.out`, or a format that the limits do not list) is 400 `feature`. A run can send only through a connection in its kit.
+- `connector` (string, required): connection slug or id.
+- `workspace` (string, optional): workspace id or name. A run uses its own workspace.
+- `room` (string, optional): room id from `rooms`.
+- `person` (string, optional): person id. Trebi opens the room.
+- `thread` (string, optional): post in this thread of the room.
+- `text` (string, optional): message text.
+- `format` (string, optional): text format, for example `markdown`. It must be in the limits of the channel.
+- `attachments` (array, optional): files as `{path}` (a file in the workspace) or `{name, content}` (base64), with optional `type`.
+- `key` (string, optional): a repeat of the same key in one run is one message.
+
 ### bind
 Bind one room, or one thread of a room, to the assistant or to an agent of a workspace. New messages in that room then go to that operator. The connection must be a channel. The reply is the conversation binding.
 - `connector` (string, required): connection slug or id.
@@ -359,7 +380,7 @@ List the operations of a connection. An operation is a named command of the conn
 - `workspace` (string, optional): resolve the connection with the layer of this workspace.
 
 ### call
-Run one operation. The reply is `{format, output, rows, text, took_ms}`: `output` for JSON, `rows{columns, values}` for CSV, and `text` for text. A run can call only the connections of its job or agent. An operation in state `ask` called by an agent opens a request for the user and fails with `approval_required` and `details.request_id`; call again with the same input after the user approves. A state `off` fails with `operation_off`. A program that fails returns `operation_failed` with `details.exit_code` and `details.stderr`.
+Run one operation. The reply is `{format, output, rows, text, took_ms}`: `output` for JSON, `rows{columns, values}` for CSV, and `text` for text. A run can call only the connections of its job or agent. An operation that names a recipient (`recipient` in its manifest) goes through the contact gate of the sender, as `send` does; a call that waits for a person returns 202 with `held: true` and `inbox_id`. An operation in state `ask` called by an agent opens a request for the user and fails with `approval_required` and `details.request_id`; call again with the same input after the user approves. A state `off` fails with `operation_off`. A program that fails returns `operation_failed` with `details.exit_code` and `details.stderr`.
 - `connector` (string, required): connection slug or id.
 - `operation` (string, required): operation name from `operations`.
 - `workspace` (string, optional): workspace id or name. A run uses its own workspace.

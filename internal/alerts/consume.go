@@ -1668,15 +1668,14 @@ type HeldSend struct {
 	JobName string
 }
 
-// RaiseSendHeld opens the approval item of a held send. The detail of the
-// message stays in the outbox row, not in the item.
-func (s *Service) RaiseSendHeld(ctx context.Context, h HeldSend) error {
-	_, err := s.Raise(ctx, RaiseOpts{
+// RaiseSendHeld opens the approval item of a held send and returns its id.
+// The detail of the message stays in the outbox row, not in the item.
+func (s *Service) RaiseSendHeld(ctx context.Context, h HeldSend) (string, error) {
+	return s.Raise(ctx, RaiseOpts{
 		Kind: KindSendHeld, Subject: "send/held/" + h.OutboxID,
 		WorkspaceID: h.WorkspaceID, RunID: h.RunID, JobName: h.JobName,
 		Hint: "The run did not wait. If nobody decides in 7 days, Trebi does not send it.",
 	})
-	return err
 }
 
 // EmailInboxItem records the low-severity item for one inbound-mail

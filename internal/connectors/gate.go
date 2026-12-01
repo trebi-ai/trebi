@@ -379,12 +379,45 @@ var (
 	sendBan = regexp.MustCompile(`(?i)\b(do not|don't|never|must not)\b`)
 )
 
-// sendIssues gives one channel_send_tool warning when r is a channel
-// connector (its manifest Modes() holds ModeReply) and a line of prompt names
-// one of its CLI commands as a word and holds a send verb as a word. A line
-// that forbids the send does not count. The caller sets Path.
-func (r Resolved) sendIssues(prompt string) job.IssueList {
-	if r.Manifest.Actions == nil || r.Manifest.Actions.CLI == nil || !slices.Contains(r.Manifest.Modes(), manifest.ModeReply) {
+// RawSends reports that the run tools of r can message people on their own.
+func (r Resolved) RawSends() bool { return r.Manifest.RawSends() }
+
+// CanSend reports that r can message people by any path.
+func (r Resolved) CanSend() bool { return r.Manifest.CanSend() }
+
+// DefaultSend is the send mode of r when the kit sets none. A channel that
+// can list rooms and read history sends through Trebi, because the run can
+// then do all of its work with the Trebi tool.
+func (r Resolved) DefaultSend() job.SendMode {
+	ch := r.Manifest.Channel
+	if ch != nil && slices.Contains(ch.Features, manifest.FeatureHistory) && slices.Contains(ch.Features, manifest.FeatureRoomsList) {
+		return job.SendTrebi
+	}
+	return job.SendDirect
+}
+
+// SendMode is the effective mode of r. set maps a slug or an id to a mode.
+func (r Resolved) SendMode(set map[string]job.SendMode) job.SendMode {
+	if m, ok := r.setMode(set); ok {
+		return m
+	}
+	return r.DefaultSend()
+}
+
+func (r Resolved) setMode(set map[string]job.SendMode) (job.SendMode, bool) {
+	for _, k := range []string{r.Slug, r.ID} {
+		if m, ok := set[k]; ok && m.Valid() {
+			return m, true
+		}
+	}
+	return "", false
+}
+
+// sendToolLine gives send_tool_hidden when r sends through Trebi and a line
+// of prompt names one of its CLI commands as a word and holds a send verb as
+// a word. A line that forbids the send does not count. The caller sets Path.
+func (r Resolved) sendToolLine(prompt string) job.IssueList {
+	if !r.RawSends() || r.Manifest.Actions.CLI == nil {
 		return nil
 	}
 	lines := strings.Split(prompt, "\n")
@@ -392,16 +425,45 @@ func (r Resolved) sendIssues(prompt string) job.IssueList {
 		word := regexp.MustCompile(`(?i)(^|[^\w-])` + regexp.QuoteMeta(cmd) + `($|[^\w-])`)
 		for i, l := range lines {
 			if word.MatchString(l) && sendVerb.MatchString(l) && !sendBan.MatchString(l) {
-				return job.IssueList{{Code: job.CodeChannelSendTool, Severity: job.SeverityWarning,
-					Message: fmt.Sprintf("line %d tells the agent to post with %s; Trebi already sends the text reply to the %s chat. Remove the send step, or write %s when no reply is needed.",
-						i+1, cmd, r.Title, job.NoReplyToken)}}
+				return job.IssueList{{Code: job.CodeSendToolHidden, Severity: job.SeverityWarning,
+					Message: fmt.Sprintf("line %d tells the agent to send with %s. %s sends through Trebi in this run. Use trebi channel send --via %s.",
+						i+1, cmd, r.Slug, r.Slug)}}
 			}
 		}
 	}
 	return nil
 }
 
-// KitSendIssues gives the channel_send_tool warnings of an agent.
+// sendIssues gives the send warnings of one kit connection. set holds the
+// send modes of the kit. The Path of an issue about the prompt is set by
+// the caller.
+func (r Resolved) sendIssues(set map[string]job.SendMode, agent string, prompts ...string) job.IssueList {
+	mode, isSet := r.setMode(set)
+	switch {
+	case isSet && !r.CanSend():
+		return job.IssueList{{Path: "kit.connectors", Code: job.CodeSendModeUnused, Severity: job.SeverityWarning,
+			Message: fmt.Sprintf("%s cannot message people, so send has no effect. Remove send from %s.", r.Slug, r.Slug)}}
+	case !r.RawSends():
+		return nil
+	case !isSet:
+		mode = r.DefaultSend()
+	}
+	if mode == job.SendDirect {
+		return job.IssueList{{Path: "kit.connectors", Code: job.CodeSendUnchecked, Severity: job.SeverityWarning,
+			Message: fmt.Sprintf("%s sends with its own tools, so Trebi cannot check who %s writes to. Set send: trebi on %s, or remove %s from the kit.",
+				r.Slug, agent, r.Slug, r.Slug)}}
+	}
+	var out job.IssueList
+	for i, p := range prompts {
+		for _, is := range r.sendToolLine(p) {
+			is.Path = []string{"prompt", "followup_prompt"}[i]
+			out = append(out, is)
+		}
+	}
+	return out
+}
+
+// KitSendIssues gives the send warnings of an agent.
 func (s *Service) KitSendIssues(ctx context.Context, wsID string, j *job.Job) job.IssueList {
 	return kitSendIssues(j, func(ref string) (Resolved, bool) {
 		r, err := s.Resolve(ref, wsID)
@@ -659,9 +721,9 @@ func handRouteError(n int, routeID, target string, last GateResult) error {
 	return fmt.Errorf("%w: %s has no route that takes this event", ErrNotAccepted, target)
 }
 
-// kitSendIssues runs sendIssues for each kit connector of an agent on the
-// body and the followup_prompt. A job gives no issues: a scheduled job can
-// post with a CLI on purpose. Entries that resolve returns false for are skipped.
+// kitSendIssues runs sendIssues for each kit connector of an agent. A job
+// gives no issues: a scheduled job can post with a CLI on purpose. Entries
+// that resolve returns false for are skipped.
 func kitSendIssues(j *job.Job, resolve func(ref string) (Resolved, bool)) job.IssueList {
 	if j == nil || j.Kind != "agent" || j.Kit == nil {
 		return nil
@@ -672,12 +734,84 @@ func kitSendIssues(j *job.Job, resolve func(ref string) (Resolved, bool)) job.Is
 		if !ok {
 			continue
 		}
-		for _, f := range []struct{ path, text string }{{"prompt", j.Prompt}, {"followup_prompt", j.FollowupPrompt}} {
-			for _, is := range r.sendIssues(f.text) {
-				is.Path = f.path
-				out = append(out, is)
-			}
-		}
+		out = append(out, r.sendIssues(j.Kit.Send, j.Name, j.Prompt, j.FollowupPrompt)...)
 	}
 	return out
+}
+
+// SendPath is one way that an agent or a job can message people, with the
+// mode that Trebi uses for it.
+type SendPath struct {
+	ID      string       `json:"id"`
+	Slug    string       `json:"slug"`
+	Title   string       `json:"title"`
+	Type    string       `json:"type"`
+	Icon    string       `json:"icon,omitempty"`
+	Account string       `json:"account,omitempty"`
+	Kind    string       `json:"kind"`         // address or room
+	Mode    job.SendMode `json:"send_mode"`    // effective mode
+	Default job.SendMode `json:"default_mode"` // mode when none is set
+	Set     bool         `json:"set"`          // the kit or the job sets the mode
+	Checked bool         `json:"checked"`      // Trebi checks the recipients
+	From    string       `json:"from"`         // kit or job: where the mode comes from
+}
+
+// SendPaths lists the connections in the kit and in the job that can
+// message people, and the email path. The mode of the job wins over the
+// mode of the kit. kit and j can be nil.
+func (s *Service) SendPaths(_ context.Context, wsID string, kit *job.KitYAML, j *job.Job) ([]SendPath, error) {
+	out := []SendPath{{
+		ID: job.EmailConnector, Slug: job.EmailConnector, Title: "Email", Type: job.EmailConnector, Icon: "mail",
+		Kind: "address", Mode: job.SendTrebi, Default: job.SendTrebi, Checked: true, From: "kit",
+	}}
+	var kitNames, jobNames []string
+	kitSet, jobSet := map[string]job.SendMode{}, map[string]job.SendMode{}
+	if kit != nil {
+		kitNames, kitSet = kit.Connectors, kit.Send
+	}
+	if j != nil {
+		jobNames, jobSet = j.Connectors, j.ConnectorSend
+	}
+	seen := map[string]bool{job.EmailConnector: true}
+	for _, name := range slices.Concat(kitNames, jobNames) {
+		r, err := s.Resolve(name, wsID)
+		if err != nil || seen[r.ID] || !r.CanSend() {
+			continue
+		}
+		seen[r.ID] = true
+		p := SendPath{
+			ID: r.ID, Slug: r.Slug, Title: r.Title, Type: r.Type, Icon: r.Manifest.Icon,
+			Kind: r.recipientKind(), Default: r.DefaultSend(), From: "kit",
+		}
+		if acct := s.AuthState(r.ID).Account; acct != nil {
+			p.Account = cmp.Or(acct.Name, acct.ID)
+		}
+		mode, set := r.setMode(jobSet)
+		if set {
+			p.From = "job"
+		} else {
+			mode, set = r.setMode(kitSet)
+		}
+		p.Set, p.Mode = set, cmp.Or(mode, p.Default)
+		p.Checked = !r.RawSends() || p.Mode == job.SendTrebi
+		if !r.Named(kitNames) {
+			p.From = "job"
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// recipientKind is room for a channel, else the kind of the first
+// operation that names a recipient, else address.
+func (r Resolved) recipientKind() string {
+	if r.Manifest.Channel != nil {
+		return string(manifest.RecipientRoom)
+	}
+	for _, op := range r.Manifest.Operations() {
+		if op.Recipient != nil {
+			return string(op.Recipient.Kind)
+		}
+	}
+	return string(manifest.RecipientAddress)
 }

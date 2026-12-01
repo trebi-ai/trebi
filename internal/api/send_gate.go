@@ -49,7 +49,7 @@ func (s *Server) gateSend(ctx context.Context, w http.ResponseWriter, ws *worksp
 		return verdict, false
 	}
 	if verdict.Decision == contacts.DecisionRefuse {
-		f := s.newRecipientRefusal(ws, actor, policy, verdict.Outside)
+		f := s.newRecipientRefusal(ws, senderOf(actor), actor.RunID, policy, verdict.Outside)
 		s.raiseRecipientRefusal(ctx, f)
 		f.write(w)
 		return verdict, false
@@ -60,26 +60,42 @@ func (s *Server) gateSend(ctx context.Context, w http.ResponseWriter, ws *worksp
 // holdSend raises the inbox item of a held row and answers 202. The run does
 // not wait for the decision.
 func (s *Server) holdSend(ctx context.Context, w http.ResponseWriter, ws *workspaces.Workspace, actor tools.Actor, outboxID string, v contacts.Verdict) {
+	var inboxID string
 	if s.alerts != nil {
-		if err := s.alerts.RaiseSendHeld(ctx, alerts.HeldSend{
+		id, err := s.alerts.RaiseSendHeld(ctx, alerts.HeldSend{
 			OutboxID: outboxID, WorkspaceID: ws.ID, RunID: actor.RunID, JobName: actor.Job,
-		}); err != nil {
+		})
+		if err != nil {
 			s.log.Warn("alerts.send_held", "outbox_id", outboxID, "err", err.Error())
 		}
+		inboxID = id
 	}
-	writeHeld(w, outboxID, v)
+	writeHeld(w, outboxID, inboxID, v)
 }
 
 // writeHeld is the 202 body of a held send. Agents read the message.
-func writeHeld(w http.ResponseWriter, outboxID string, v contacts.Verdict) {
+func writeHeld(w http.ResponseWriter, outboxID, inboxID string, v contacts.Verdict) {
 	outside := make([]string, len(v.Outside))
 	for i, t := range v.Outside {
 		outside[i] = targetLabel(t)
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{
-		"sent": false, "held": true, "outbox_id": outboxID, "status": outbox.StatusPending,
+	writeJSON(w, http.StatusAccepted, heldBody(outboxID, inboxID, outside))
+}
+
+// heldBody is the answer of a held send. A list of recipients names them in
+// the message.
+func heldBody(outboxID, inboxID string, outside []string) map[string]any {
+	if outside == nil {
+		outside = []string{}
+	}
+	who := "a recipient"
+	if len(outside) > 0 {
+		who = strings.Join(outside, ", ")
+	}
+	return map[string]any{
+		"sent": false, "held": true, "outbox_id": outboxID, "inbox_id": inboxID, "status": outbox.StatusPending,
 		"hold_reason": outbox.HoldNotInContacts, "outside": outside,
-		"message": "A person must approve this message because " + strings.Join(outside, ", ") +
+		"message": "A person must approve this message because " + who +
 			" is not in your contacts. Trebi holds it in the inbox. Do not send it again. Continue with your task.",
-	})
+	}
 }

@@ -72,6 +72,7 @@ func NewApp(opts Options) *cli.Command {
 			proposalsCommand(),
 			requestCommand(),
 			connectorCommand(),
+			channelCommand(),
 			harnessCommand(),
 			pauseCommand(),
 			skillCommand(),
