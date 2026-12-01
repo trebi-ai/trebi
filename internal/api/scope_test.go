@@ -126,7 +126,7 @@ func TestAgentRunTokenScopesWrites(t *testing.T) {
 
 	// Protected identity/trust/spend keys are human-only.
 	code, body = doScoped(t, "PATCH", base+"/v1/workspaces/"+wsID+"/agents/cmo", live,
-		map[string]any{"email": map[string]any{"accept": []string{"ops@example.com"}}})
+		map[string]any{"contacts": []string{"ops@example.com"}})
 	if code != http.StatusAccepted || body["status"] != "pending" {
 		t.Fatalf("protected patch: %d %v", code, body)
 	}

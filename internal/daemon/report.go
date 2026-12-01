@@ -4,8 +4,10 @@ import (
 	"context"
 	"strings"
 
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 // sendReportIfDue mails the final assistant turn of a portfolio report run.
@@ -18,9 +20,29 @@ func (c *ControlPlane) sendReportIfDue(ctx context.Context, run *runs.Run) {
 	if agent == nil || agent.Report == nil {
 		return
 	}
-	recipients, err := c.Email.ResolveRecipients(ctx, run.Workspace, agent.Report.To)
+	to, err := agent.Report.Recipients()
+	if err != nil {
+		c.log.Warn("report recipients", "job_id", run.JobID, "error", err)
+		return
+	}
+	recipients, err := c.Email.ResolveRecipients(ctx, run.Workspace, to)
 	if err != nil || len(recipients) == 0 {
 		c.log.Warn("report recipients", "job_id", run.JobID, "error", err)
+		return
+	}
+	ws, err := c.Workspaces.Get(ctx, run.Workspace)
+	if err != nil {
+		c.log.Warn("report workspace", "job_id", run.JobID, "error", err)
+		return
+	}
+	targets := make([]contacts.Target, len(recipients))
+	for i, addr := range recipients {
+		targets[i] = contacts.Email(addr)
+	}
+	// A report keeps the default gate: the admins and the workspace contacts.
+	_, verdict, err := c.Workspaces.CheckSend(ctx, ws, workspaces.Sender{Kind: workspaces.SenderPerson}, targets)
+	if err != nil || verdict.Decision != contacts.DecisionSend {
+		c.log.Warn("report send refused", "job_id", run.JobID, "outside", verdict.Outside, "error", err)
 		return
 	}
 	turn, err := c.Conversations.LastAssistantTurn(ctx, run.ConversationID, run.ID)

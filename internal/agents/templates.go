@@ -96,7 +96,7 @@ type RenderOpts struct {
 	Title    string
 	// Description overrides the template default agent description.
 	Description string
-	Accept      []string
+	Contacts    []string
 	Inputs      map[string]string
 }
 
@@ -123,7 +123,7 @@ func (c *Catalog) Render(o RenderOpts) ([]File, error) {
 			return err
 		}
 		rel := strings.TrimPrefix(p, path.Join("templates", id)+"/")
-		files = append(files, File{Rel: filepath.ToSlash(rel), Content: renderContent(string(data), o.Title, desc, o.Accept, o.Inputs)})
+		files = append(files, File{Rel: filepath.ToSlash(rel), Content: renderContent(string(data), o.Title, desc, o.Contacts, o.Inputs)})
 		return nil
 	})
 	if err != nil {
@@ -149,7 +149,7 @@ func (c *Catalog) Render(o RenderOpts) ([]File, error) {
 	return files, nil
 }
 
-func renderContent(text, title, description string, accept []string, inputs map[string]string) []byte {
+func renderContent(text, title, description string, list []string, inputs map[string]string) []byte {
 	display := title
 	if display == "" {
 		display = "Agent"
@@ -159,35 +159,19 @@ func renderContent(text, title, description string, accept []string, inputs map[
 	for key, value := range inputs {
 		text = strings.ReplaceAll(text, "{{input."+key+"}}", value)
 	}
-	if idx := strings.Index(text, "email:\n"); idx >= 0 {
-		// Replace through the next top-level key or frontmatter terminator.
-		if end := nextTopLevel(text, idx+len("email:\n")); end >= 0 {
-			text = text[:idx] + acceptYAML(accept) + "\n" + text[end:]
-		}
+	if len(list) > 0 {
+		text = strings.Replace(text, "contacts: []", contactsYAML(list), 1)
 	}
 	return []byte(text)
 }
 
-func acceptYAML(accept []string) string {
-	if len(accept) == 0 {
-		return "email:\n  accept: [] # admins always pass; add more senders here"
-	}
+func contactsYAML(list []string) string {
 	var b strings.Builder
-	b.WriteString("email:\n  accept:\n")
-	for _, entry := range accept {
-		fmt.Fprintf(&b, "    - %q\n", entry)
+	b.WriteString("contacts:\n")
+	for _, entry := range list {
+		fmt.Fprintf(&b, "  - %q\n", entry)
 	}
 	return strings.TrimRight(b.String(), "\n")
-}
-
-func nextTopLevel(text string, from int) int {
-	for i := from; i < len(text); i++ {
-		lineStart := i == 0 || text[i-1] == '\n'
-		if lineStart && (text[i] == '-' || (text[i] >= 'a' && text[i] <= 'z')) {
-			return i
-		}
-	}
-	return -1
 }
 
 func forceDisabled(data []byte) []byte {

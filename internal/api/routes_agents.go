@@ -17,6 +17,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/agents"
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/chains"
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/files"
@@ -319,6 +320,14 @@ func (s *Server) handleAgentPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
+	list, err := contacts.Parse(body.Contacts)
+	if err != nil {
+		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "contacts"})
+		return
+	}
+	if body.Contacts != nil {
+		body.Contacts = list.Strings()
+	}
 	rel := job.Dir(name) + "/AGENT.md"
 	exists := true
 	if _, err := s.files.Stat(r.Context(), ws.Path, rel); err != nil {
@@ -337,7 +346,7 @@ func (s *Server) handleAgentPut(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusConflict, "conflict", "agent exists")
 			return
 		}
-		rendered, err := s.templates.Render(agents.RenderOpts{Template: body.Template, AgentID: name, Title: body.Title, Description: body.Description, Accept: body.EmailAccept, Inputs: body.Inputs})
+		rendered, err := s.templates.Render(agents.RenderOpts{Template: body.Template, AgentID: name, Title: body.Title, Description: body.Description, Contacts: body.Contacts, Inputs: body.Inputs})
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, "validation", err.Error())
 			return
@@ -372,7 +381,7 @@ func (s *Server) handleAgentPut(w http.ResponseWriter, r *http.Request) {
 		// Structured identity fields seed a new agent only. Replacing an
 		// existing agent requires complete content.
 		if !exists {
-			md = seededAgentMarkdown(name, body.Title, body.Description, body.EmailAccept)
+			md = seededAgentMarkdown(name, body.Title, body.Description, body.Contacts)
 		}
 	}
 	if !exists {
@@ -859,7 +868,7 @@ type agentPayload struct {
 	Description       string              `json:"description"`
 	Title             string              `json:"title,omitempty"`
 	Team              agentTeam           `json:"team"`
-	EmailAccept       []string            `json:"email_accept,omitempty"`
+	Contacts          []string            `json:"contacts"`
 	Status            string              `json:"status"`
 	ArchivedAt        string              `json:"archived_at"`
 	HeldBy            *pauses.Hold        `json:"held_by,omitempty"`
@@ -967,7 +976,7 @@ func buildAgentPayload(row workspaces.JobRow, jobs []string, withDocs bool) agen
 		if p.Title == "" {
 			p.Title = p.Name
 		}
-		p.EmailAccept = j.EmailAccept
+		p.Contacts = j.Contacts
 		p.Kit = j.Kit
 		p.Report = j.Report
 		if j.Budget != nil {
@@ -984,6 +993,9 @@ func buildAgentPayload(row workspaces.JobRow, jobs []string, withDocs bool) agen
 		p.Triggers = j.Triggers
 		p.Session = j.Session
 	}
+	if p.Contacts == nil {
+		p.Contacts = []string{}
+	}
 	if !withDocs && p.Triggers == nil {
 		p.Triggers = []job.Trigger{}
 	}
@@ -998,7 +1010,7 @@ type agentPutRequest struct {
 	Prompt      string            `json:"prompt"`
 	Harness     string            `json:"harness"`
 	Description string            `json:"description"`
-	EmailAccept []string          `json:"email_accept"`
+	Contacts    []string          `json:"contacts"`
 	Cron        string            `json:"cron"`
 	Every       string            `json:"every"`
 	Template    string            `json:"template"`
@@ -1012,9 +1024,9 @@ func (b agentPutRequest) markdown() (string, error) {
 	spec := job.Spec{
 		Content: b.Content, Title: b.Title, Prompt: b.Prompt, Harness: b.Harness,
 		Description: b.Description, Cron: b.Cron, Every: b.Every,
-		EmailAccept: b.EmailAccept, Contact: b.Contact, Notify: b.Notify,
+		Contacts: b.Contacts, Contact: b.Contact, Notify: b.Notify,
 	}
-	// Identity fields alone (title, description, accept) seed a new agent.
+	// Identity fields alone (title, description, contacts) seed a new agent.
 	if spec.Content == "" && spec.Prompt == "" && spec.Harness == "" &&
 		spec.Cron == "" && spec.Every == "" &&
 		spec.Contact == nil && spec.Notify == nil {
@@ -1072,7 +1084,7 @@ func agentNameFault(name string) string {
 // seededAgentMarkdown is the default AGENT.md of a bare create. It names
 // {{agent_dir}} so the agent finds its ledger from the workspace root (C.3).
 // The kit attaches email, so the agent and its jobs can send mail.
-func seededAgentMarkdown(name, title, description string, accept []string) string {
+func seededAgentMarkdown(name, title, description string, list []string) string {
 	display := title
 	if display == "" {
 		display = name
@@ -1082,12 +1094,11 @@ func seededAgentMarkdown(name, title, description string, accept []string) strin
 	fmt.Fprintf(&b, "title: %q\n", display)
 	fmt.Fprintf(&b, "description: %q\n", strings.TrimSpace(description))
 	b.WriteString("memory: true\n")
-	if len(accept) == 0 {
-		b.WriteString("email:\n")
-		b.WriteString("  accept: [] # admins always pass; add more senders here\n")
+	if len(list) == 0 {
+		b.WriteString("contacts: [] # admins always pass; add more contacts here\n")
 	} else {
-		b.WriteString("email:\n  accept:\n")
-		for _, entry := range accept {
+		b.WriteString("contacts:\n")
+		for _, entry := range list {
 			fmt.Fprintf(&b, "    - %q\n", entry)
 		}
 	}

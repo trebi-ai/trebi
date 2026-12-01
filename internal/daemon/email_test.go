@@ -442,7 +442,7 @@ done`)
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(agentPath, "AGENT.md"),
-		[]byte("---\nharness: fake\nemail:\n  accept:\n    - alice@example.com\n---\n\nResearch things.\n"), 0o644); err != nil {
+		[]byte("---\nharness: fake\ncontacts:\n  - alice@example.com\n---\n\nResearch things.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

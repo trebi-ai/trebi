@@ -435,8 +435,9 @@ func (c *ControlPlane) fireArtifact(ctx context.Context, r schedule.Row) {
 		c.log.Warn("artifact delivery skipped: the job has no owner agent", "artifact_id", a.ID)
 		return
 	}
+	// No gate: the user set the recipients.
 	opts := email.SendOpts{
-		WorkspaceID: ws.ID, To: a.Deliver.Email.To, Subject: a.Deliver.Email.Subject, ByUser: true, // the user set the recipients
+		WorkspaceID: ws.ID, To: a.Deliver.Email.To, Subject: a.Deliver.Email.Subject,
 		Artifact: &email.ArtifactRef{ID: a.ID, Version: snap.VersionN, SnapshotID: snap.ID,
 			URL: artifacts.PageURL(a.ID, snap.VersionN, snap.ID)},
 		Agent: agent,

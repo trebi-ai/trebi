@@ -11,13 +11,13 @@ import (
 	"mime"
 	"net/http"
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/oklog/ulid/v2"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/decisions"
 	"github.com/trebi-ai/trebi/internal/decisions/policies"
 	"github.com/trebi-ai/trebi/internal/email"
@@ -97,7 +97,7 @@ const emailSendBodyCap = 8 << 20
 
 // handleEmailSend is the explicit send (plan I.3): one message from the
 // workspace address, or the agent subaddress when agent is set. Recipients
-// outside the workspace admins and the workspace allowlist are a 400.
+// outside the contacts of the sender are a 400.
 // emailArtifact resolves the artifact of a send in the workspace of the
 // caller.
 func (s *Server) emailArtifact(r *http.Request, ws string, in request.EmailArtifact) (*email.ArtifactRef, error) {
@@ -154,7 +154,6 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var recipientRule *email.AcceptRule
 	if actor, ok := tools.ActorFrom(r.Context()); ok && actor.Kind == "agent" {
 		if actor.WorkspaceID != ws.ID {
 			writeForbidden(w, "agent may send only from its own workspace")
@@ -165,10 +164,6 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body.Agent = actor.Job
-		if env, err := s.email.RouteEnvFor(r.Context(), ws.ID); err == nil {
-			rule := env.Agents[body.Agent]
-			recipientRule = &rule
-		}
 	} else if actor, ok := tools.ActorFrom(r.Context()); ok && actor.Kind == "job" {
 		if actor.WorkspaceID != ws.ID {
 			writeForbidden(w, "job may send only from its own workspace")
@@ -185,28 +180,10 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body.Agent = owner
-		// A job accepts admins, the workspace allowlist, the senders of its
-		// own email triggers, and what its owner agent accepts (TREBI-510).
-		// A parse error must not fail the send: the recipient check then
-		// falls back to admins and the workspace allowlist.
-		senders, err := s.ws.JobEmailSenders(r.Context(), ws.ID, actor.Job)
-		if err != nil {
-			s.log.Warn("email.job_senders", "job", actor.Job, "err", err.Error())
-			senders = nil
-		}
-		rule := email.NewJobRecipientRule(senders)
-		if env, err := s.email.RouteEnvFor(r.Context(), ws.ID); err == nil {
-			rule = rule.Union(env.Agents[owner])
-		}
-		recipientRule = &rule
 	} else if actor, ok := tools.ActorFrom(r.Context()); ok && actor.Kind == "assistant" {
 		if actor.WorkspaceID != ws.ID {
 			writeForbidden(w, "assistant may send only from its own workspace")
 			return
-		}
-		if env, err := s.email.RouteEnvFor(r.Context(), ws.ID); err == nil {
-			rule := env.Assistant
-			recipientRule = &rule
 		}
 	}
 	if s.email.Configured() {
@@ -214,6 +191,10 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 			return
 		}
+	}
+	actor, _ := tools.ActorFrom(r.Context())
+	if !s.gateSend(r.Context(), w, ws, actor, body.To) {
+		return
 	}
 	files, err := s.emailFiles(r.Context(), ws, body.Attachments)
 	if err != nil {
@@ -223,7 +204,7 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 	opts := email.SendOpts{
 		WorkspaceID: ws.ID, Agent: body.Agent, To: body.To,
 		Subject: body.Subject, Text: body.Text, HTML: body.HTML, Attachments: files,
-		InReplyTo: body.InReplyTo, Recipients: recipientRule,
+		InReplyTo: body.InReplyTo,
 	}
 	if body.Artifact != nil {
 		ref, err := s.emailArtifact(r, ws.ID, *body.Artifact)
@@ -233,9 +214,7 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 		}
 		opts.Artifact = ref
 	}
-	if actor, ok := tools.ActorFrom(r.Context()); ok {
-		opts.RunID = actor.RunID
-	}
+	opts.RunID = actor.RunID
 	if body.Agent != "" {
 		opts.FromName = body.Agent
 		if row, err := s.findAgentRow(r.Context(), ws.ID, body.Agent); err == nil {
@@ -248,14 +227,6 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 	}
 	queued, err := s.email.Send(r.Context(), opts)
 	if err != nil {
-		var refused email.RecipientError
-		if errors.As(err, &refused) {
-			actor, _ := tools.ActorFrom(r.Context())
-			f := s.newRecipientRefusal(ws, actor, recipientRule, refused)
-			s.raiseRecipientRefusal(r.Context(), f)
-			f.write(w)
-			return
-		}
 		writeEmailErr(w, err)
 		return
 	}
@@ -557,41 +528,77 @@ func writeEmailErr(w http.ResponseWriter, err error) {
 	}
 }
 
-// recipientRefusal is one refused send recipient and the gate that refused
-// it. It names the fix for that gate (TREBI-510).
-type recipientRefusal struct {
-	addr      string
-	wsID      string
-	allowlist []string          // the current workspace allowlist
-	actor     tools.Actor       // the sender; zero for an operator send
-	rule      *email.AcceptRule // nil is the default gate: the workspace admins and the allowlist
-}
-
-func (s *Server) newRecipientRefusal(ws *workspaces.Workspace, actor tools.Actor, rule *email.AcceptRule,
-	refused email.RecipientError,
-) recipientRefusal {
-	return recipientRefusal{addr: refused.Addr, wsID: ws.ID, allowlist: s.ws.EmailAllowlist(ws), actor: actor, rule: rule}
-}
-
-// fix lists the ways to allow the address. The workspace allowlist is in
-// the list only when the gate uses it. The command keeps the current
-// entries, because the flag replaces the full list.
-func (f recipientRefusal) fix() []string {
-	var out []string
-	if f.rule != nil {
-		switch f.actor.Kind {
-		case "job":
-			out = append(out, "If job "+f.actor.Job+" has a route in routes/email.yaml, add "+f.addr+" to the allowlist of that route.",
-				"Add "+f.addr+" to the email.accept list of agent "+job.OwnerOf(f.actor.Job)+".")
-		case "agent":
-			out = append(out, "Add "+f.addr+" to the email.accept list of agent "+f.actor.Job+".")
-		case "assistant":
-			out = append(out, "Add "+f.addr+" to the assistant email.accept list in trebi.yaml.")
-		}
+// senderOf maps the caller of a send to the sender of the gate. Every actor
+// that is not a run or the assistant is a person.
+func senderOf(actor tools.Actor) workspaces.Sender {
+	switch actor.Kind {
+	case "agent":
+		return workspaces.Sender{Kind: workspaces.SenderAgent, Agent: actor.Job}
+	case "job":
+		return workspaces.Sender{Kind: workspaces.SenderJob, Agent: job.OwnerOf(actor.Job), Job: actor.Job}
+	case "assistant":
+		return workspaces.Sender{Kind: workspaces.SenderAssistant}
 	}
-	if f.rule == nil || f.rule.UsesAllowlist() {
-		list, _ := json.Marshal(append(slices.Clone(f.allowlist), f.addr)) //nolint:errchkjson // a string list always encodes
-		out = append(out, "Add "+f.addr+" to the workspace allowlist: trebi workspace set "+f.wsID+" --email-allowlist '"+string(list)+"'")
+	return workspaces.Sender{Kind: workspaces.SenderPerson}
+}
+
+// gateSend runs the send gate for the addresses of one email. It writes the
+// answer and returns false when the send must stop.
+func (s *Server) gateSend(ctx context.Context, w http.ResponseWriter, ws *workspaces.Workspace, actor tools.Actor, to []string) bool {
+	targets := make([]contacts.Target, len(to))
+	for i, addr := range to {
+		targets[i] = contacts.Email(addr)
+	}
+	policy, verdict, err := s.ws.CheckSend(ctx, ws, senderOf(actor), targets)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return false
+	}
+	if verdict.Decision == contacts.DecisionSend {
+		return true
+	}
+	f := s.newRecipientRefusal(ws, actor, policy, verdict.Outside)
+	s.raiseRecipientRefusal(ctx, f)
+	f.write(w)
+	return false
+}
+
+// recipientRefusal is the refusal of one or more send targets and the
+// policy that refused them. It names the fix for that policy (TREBI-510).
+type recipientRefusal struct {
+	outside   []contacts.Target // never empty
+	wsID      string
+	workspace contacts.List // the current workspace contacts
+	actor     tools.Actor   // the sender; zero for a person
+	policy    contacts.Policy
+}
+
+func (s *Server) newRecipientRefusal(ws *workspaces.Workspace, actor tools.Actor, policy contacts.Policy,
+	outside []contacts.Target,
+) recipientRefusal {
+	list, _ := s.ws.Contacts(ws)
+	return recipientRefusal{outside: outside, wsID: ws.ID, workspace: list, actor: actor, policy: policy}
+}
+
+// label is the text of a target: the address, or <connection>:<id>.
+func targetLabel(t contacts.Target) string { return t.Entry().String() }
+
+// fix lists the ways to allow the first refused target. The workspace
+// contacts are in the list only when the policy uses them. The command keeps
+// the current entries, because the flag replaces the full list.
+func (f recipientRefusal) fix() []string {
+	entry := targetLabel(f.outside[0])
+	var out []string
+	sender := senderOf(f.actor).Kind
+	switch sender {
+	case workspaces.SenderJob, workspaces.SenderAgent:
+		out = append(out, "Add "+entry+" to contacts in AGENT.md of "+f.policy.Agent+", or ask a person to send it.")
+	case workspaces.SenderAssistant:
+		out = append(out, "Add "+entry+" to the assistant email.accept list in trebi.yaml.")
+	}
+	if sender == workspaces.SenderPerson || f.policy.Rule.UsesWorkspace() {
+		list, _ := json.Marshal(append(f.workspace.Strings(), entry)) //nolint:errchkjson // a string list always encodes
+		out = append(out, "Add "+entry+" to the workspace contacts: trebi workspace set "+f.wsID+" --contacts '"+string(list)+"'")
 	}
 	return out
 }
@@ -603,36 +610,39 @@ func (f recipientRefusal) hint(who string) string {
 	return "Ask the assistant to let " + who + " send mail to this address."
 }
 
-// subject keys one inbox item per workspace, sender, and address.
-func (f recipientRefusal) subject() string {
-	return "email/refused/" + f.wsID + "/" + f.actor.Job + "/" + f.addr
+// subject keys one inbox item per workspace, sender, and target.
+func (f recipientRefusal) subject(t contacts.Target) string {
+	return "email/refused/" + f.wsID + "/" + f.actor.Job + "/" + targetLabel(t)
 }
 
 func (f recipientRefusal) write(w http.ResponseWriter) {
-	writeErrDetails(w, http.StatusBadRequest, "validation", "email recipient "+f.addr+" is not allowed",
-		map[string]any{"recipient": f.addr, "fix": f.fix()})
+	first := targetLabel(f.outside[0])
+	writeErrDetails(w, http.StatusBadRequest, "validation", "email recipient "+first+" is not allowed",
+		map[string]any{"recipient": first, "fix": f.fix()})
 }
 
 // raiseRecipientRefusal opens one inbox item per workspace, sender, and
-// address when a run is refused a recipient (TREBI-513). A refusal on each
-// run updates the same item. A CLI or operator send gets the error only, so
-// an operator is not paged for a typo in the shell.
+// target when a run is refused a recipient (TREBI-513). A refusal on each
+// run updates the same item. A CLI or person send gets the error only, so
+// a person is not paged for a typo in the shell.
 func (s *Server) raiseRecipientRefusal(ctx context.Context, f recipientRefusal) {
 	if s.alerts == nil || f.actor.RunID == "" || (f.actor.Kind != "job" && f.actor.Kind != "agent") {
 		return
 	}
 	who := s.alerts.OwnerTitle(ctx, f.wsID, f.actor.Job)
-	if _, err := s.alerts.Raise(ctx, alerts.RaiseOpts{
-		Kind:        alerts.KindRecipientRefused,
-		Subject:     f.subject(),
-		Title:       who + " cannot send mail to " + f.addr,
-		Hint:        f.hint(who),
-		RunID:       f.actor.RunID,
-		WorkspaceID: f.wsID,
-		JobName:     f.actor.Job,
-		TrayOnly:    true,
-	}); err != nil {
-		s.log.Warn("alerts.recipient_refused", "job", f.actor.Job, "err", err.Error())
+	for _, t := range f.outside {
+		if _, err := s.alerts.Raise(ctx, alerts.RaiseOpts{
+			Kind:        alerts.KindRecipientRefused,
+			Subject:     f.subject(t),
+			Title:       who + " cannot send mail to " + targetLabel(t),
+			Hint:        f.hint(who),
+			RunID:       f.actor.RunID,
+			WorkspaceID: f.wsID,
+			JobName:     f.actor.Job,
+			TrayOnly:    true,
+		}); err != nil {
+			s.log.Warn("alerts.recipient_refused", "job", f.actor.Job, "err", err.Error())
+		}
 	}
 }
 
@@ -702,7 +712,7 @@ func (s *Server) handleEmailRelease(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	entry, err := email.AcceptEntry(scope, m.Sender)
+	entry, err := email.ContactEntry(scope, m.Sender)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
@@ -714,8 +724,12 @@ func (s *Server) handleEmailRelease(w http.ResponseWriter, r *http.Request) {
 			strings.Join(d.Reasons, ", "), m.AgentName), map[string]any{"confirm_required": true, "reasons": d.Reasons, "agent": m.AgentName})
 		return
 	}
-	if entry != "" {
-		if err := s.addEmailAccept(r.Context(), m.WorkspaceID, m.AgentName, entry); err != nil {
+	if entry.Kind != "" {
+		ws, err := s.ws.Get(r.Context(), m.WorkspaceID)
+		if err == nil {
+			err = s.addAgentContacts(r.Context(), ws, m.AgentName, []contacts.Entry{entry})
+		}
+		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 			return
 		}
@@ -760,13 +774,10 @@ func (s *Server) closeHeld(ctx context.Context, m email.Message, decided bool, f
 	}
 }
 
-// addEmailAccept adds entry to email.accept of the agent.
-func (s *Server) addEmailAccept(ctx context.Context, wsID, agent, entry string) error {
-	ws, err := s.ws.Get(ctx, wsID)
-	if err != nil {
-		return err
-	}
-	row, err := s.findAgentRow(ctx, wsID, agent)
+// addAgentContacts adds entries to contacts of the agent. An entry that the
+// list holds is skipped.
+func (s *Server) addAgentContacts(ctx context.Context, ws *workspaces.Workspace, agent string, add []contacts.Entry) error {
+	row, err := s.findAgentRow(ctx, ws.ID, agent)
 	if err != nil {
 		return err
 	}
@@ -774,12 +785,12 @@ func (s *Server) addEmailAccept(ctx context.Context, wsID, agent, entry string) 
 	if err != nil {
 		return err
 	}
-	if slices.Contains(j.EmailAccept, entry) {
+	next := j.ContactList.Add(add...)
+	if len(next) == len(j.ContactList) {
 		return nil
 	}
-	accept := append(slices.Clone(j.EmailAccept), entry)
-	if err := job.MergePatchFrontmatter(row.Path, map[string]any{"email_accept": accept}); err != nil {
-		return fmt.Errorf("agent %s email.accept: %w", agent, err)
+	if err := job.MergePatchFrontmatter(row.Path, map[string]any{"contacts": next.Strings()}); err != nil {
+		return fmt.Errorf("agent %s contacts: %w", agent, err)
 	}
 	return s.ws.RebuildIndex(ctx, ws)
 }
