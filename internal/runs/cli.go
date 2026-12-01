@@ -1489,6 +1489,44 @@ func (s *Service) RecoverCLI(ctx context.Context) {
 			s.parkRestart(ctx, run, nil, "daemon restart (recovered)")
 		}
 	}
+	s.endStaleSessions(ctx)
+}
+
+// endStaleSessions ends each suspended or lost visor session that its run no
+// longer uses: the run moved to another session, or it ended. The visor
+// forgets an exited session after some days, but never a suspended one.
+func (s *Service) endStaleSessions(ctx context.Context) {
+	host, err := s.SessionHost(ctx)
+	if err != nil {
+		return
+	}
+	list, err := host.Sessions(ctx, agentvisor.Filter{States: []agentvisor.State{agentvisor.StateSuspended, agentvisor.StateLost}})
+	if err != nil {
+		s.log.Warn("list old visor sessions", "error", err)
+		return
+	}
+	ended := 0
+	for _, sess := range list {
+		runID := sess.Labels[LabelRun]
+		if runID == "" {
+			continue
+		}
+		run, err := s.Get(ctx, runID)
+		if err != nil {
+			continue
+		}
+		if id, _, err := s.runVisor(ctx, runID); err != nil || (id == sess.ID && (run.Status == StatusRunning || run.Status == StatusParked)) {
+			continue
+		}
+		if err := host.Stop(ctx, sess.ID); err != nil && !errors.Is(err, agentvisor.ErrNotFound) && !errors.Is(err, agentvisor.ErrState) {
+			s.log.Warn("end an old visor session", "run_id", runID, "visor_session", sess.ID, "error", err)
+			continue
+		}
+		ended++
+	}
+	if ended > 0 {
+		s.log.Info("ended old visor sessions", "count", ended)
+	}
 }
 
 // attachCLI follows the live visor session of run again.
