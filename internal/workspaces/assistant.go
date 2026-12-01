@@ -11,6 +11,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
 	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -87,6 +88,11 @@ func (s *Service) SetAssistantOverride(ctx context.Context, id string, o wire.Ov
 	if o.Email != nil && o.Email.Style != nil {
 		if err := o.Email.Style.Validate(); err != nil {
 			return current, err
+		}
+	}
+	if o.Email != nil {
+		if _, err := contacts.Parse(o.Email.Accept); err != nil {
+			return current, fmt.Errorf("assistant email accept: %w", err)
 		}
 	}
 	y.Assistant = &o

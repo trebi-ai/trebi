@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/store"
 )
@@ -173,26 +173,15 @@ func TestRouteAcceptRules(t *testing.T) {
 	t.Parallel()
 	s := testService(openEmailStore(t))
 	configureTest(s, "https://worker.example")
-	accept := func(lines ...string) AcceptRule {
-		entries, err := job.ParseAccept(lines)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return NewAcceptRule(entries)
-	}
-	agentAccept := func(lines ...string) AcceptRule {
-		entries, err := job.ParseAccept(lines)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return NewAgentAcceptRule(entries)
-	}
-	closed := RouteEnv{Admins: []string{"ops@example.com"}, Agents: map[string]AcceptRule{"closed": agentAccept()}, Assistant: accept("admins", "allowlist"), Allowlist: []string{"friend@example.com"}}
+	accept := func(lines ...string) contacts.Rule { return testRule(lines...) }
+	agentAccept := func(lines ...string) contacts.Rule { return testRule(lines...).WithAdmins() }
+	friends := contacts.List{{Kind: contacts.KindAddress, Value: "friend@example.com"}}
+	closed := RouteEnv{Admins: []string{"ops@example.com"}, Agents: map[string]contacts.Rule{"closed": agentAccept()}, Assistant: accept("admins", "workspace"), Workspace: friends}
 	open := RouteEnv{
 		Admins:    []string{"ops@example.com"},
-		Agents:    map[string]AcceptRule{"research": agentAccept("@acme.com")},
+		Agents:    map[string]contacts.Rule{"research": agentAccept("@acme.com")},
 		Assistant: accept("@assistant.com"),
-		Allowlist: []string{"friend@example.com"},
+		Workspace: friends,
 	}
 	cases := []struct {
 		name         string
@@ -208,7 +197,7 @@ func TestRouteAcceptRules(t *testing.T) {
 		{"known trusted not accepted", open, IngressMessage{LocalPart: routeLocal, To: routeTo, Tag: "research", From: "friend@example.com", Dmarc: "pass"}, RouteMisrouted, false, ReasonNotAccepted},
 		{"empty agent admin", closed, IngressMessage{LocalPart: routeLocal, To: routeTo, Tag: "closed", From: "ops@example.com", Dmarc: "pass"}, RouteAgent, true, ""},
 		{"empty agent allowlist", closed, IngressMessage{LocalPart: routeLocal, To: routeTo, Tag: "closed", From: "friend@example.com", Dmarc: "pass"}, RouteMisrouted, false, ReasonNotAccepted},
-		{"agent admin not listed", RouteEnv{Admins: []string{"ops@example.com"}, Agents: map[string]AcceptRule{"research": NewAgentAcceptRule(nil)}}, IngressMessage{LocalPart: routeLocal, To: routeTo, Tag: "research", From: "OPS@example.com", Dmarc: "pass"}, RouteAgent, true, ""},
+		{"agent admin not listed", RouteEnv{Admins: []string{"ops@example.com"}, Agents: map[string]contacts.Rule{"research": testRule().WithAdmins()}}, IngressMessage{LocalPart: routeLocal, To: routeTo, Tag: "research", From: "OPS@example.com", Dmarc: "pass"}, RouteAgent, true, ""},
 		{"assistant domain only", open, IngressMessage{LocalPart: routeLocal, To: routeTo, From: "any@assistant.com", Dmarc: "pass"}, RouteAssistant, true, ""},
 		{"assistant default operator", closed, IngressMessage{LocalPart: routeLocal, To: routeTo, From: "ops@example.com", Dmarc: "pass"}, RouteAssistant, true, ""},
 		{"assistant default allowlist", closed, IngressMessage{LocalPart: routeLocal, To: routeTo, From: "friend@example.com", Dmarc: "pass"}, RouteAssistant, true, ""},
@@ -601,12 +590,8 @@ func TestDeliverMisroutedNeedsAssistantAccept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admins, err := job.ParseAccept([]string{"admins"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	env := testRouteEnv()
-	env.Assistant = NewAcceptRule(admins)
+	env.Assistant = testRule("admins")
 	acts := &fakeActions{env: env}
 	s.AttachIngress(NewIngress(s, connectors.New(st, nil, nil), acts, time.Minute, false))
 	for _, msg := range []IngressMessage{
@@ -639,18 +624,20 @@ func indexAgent(t *testing.T, st *store.Store, wsID, name string) {
 	}
 }
 
-func testRouteEnv() RouteEnv {
-	mustRule := func(lines ...string) AcceptRule {
-		entries, err := job.ParseAccept(lines)
-		if err != nil {
-			panic(err)
-		}
-		return NewAcceptRule(entries)
+// testRule parses lines into a rule. It panics on a bad line.
+func testRule(lines ...string) contacts.Rule {
+	list, err := contacts.Parse(lines)
+	if err != nil {
+		panic(err)
 	}
+	return contacts.NewRule(list)
+}
+
+func testRouteEnv() RouteEnv {
 	return RouteEnv{
 		Admins:    []string{"ops@example.com"},
-		Agents:    map[string]AcceptRule{"research": mustRule("@example.net")},
-		Assistant: mustRule("ops@example.com", "friend@example.com", "@example.net"),
-		Allowlist: []string{"friend@example.com"},
+		Agents:    map[string]contacts.Rule{"research": testRule("@example.net")},
+		Assistant: testRule("ops@example.com", "friend@example.com", "@example.net"),
+		Workspace: contacts.List{{Kind: contacts.KindAddress, Value: "friend@example.com"}},
 	}
 }

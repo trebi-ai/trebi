@@ -299,7 +299,7 @@ func (g *Ingress) dispatchReply(ctx context.Context, msg IngressMessage, d Route
 			}
 			rule = found
 		}
-		if !rule.Accepts(msg.From, env.Admins, env.Allowlist) {
+		if !env.Accepts(rule, msg.From) {
 			g.log.Warn("email.reply rejected", "id", msg.ID, "operator", t.operator, "sender", msg.From)
 			return true
 		}

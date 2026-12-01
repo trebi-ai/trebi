@@ -83,7 +83,7 @@ func BaseHarness(h string) string {
 }
 
 // DefaultAccept is the gate of an absent email block: only admins may
-// write. The allowlist must be named to reach the assistant.
+// write. The keyword "workspace" must be named to reach the assistant.
 var DefaultAccept = []string{"admins"} //nolint:gochecknoglobals // read-only default, copied by callers
 
 // Settings are the effective assistant settings for one workspace (plan

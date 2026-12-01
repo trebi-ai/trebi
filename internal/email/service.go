@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/oklog/ulid/v2"
 
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/notify"
@@ -24,29 +26,15 @@ import (
 // ErrNotConfigured means the email block is absent: nothing to act on.
 var ErrNotConfigured = errors.New("email is not configured")
 
-// ErrRecipient means one send recipient is neither a workspace admin nor on the
-// workspace allowlist (plan I.3: an agent cannot mail a third party).
-var ErrRecipient = errors.New("email recipient is not a workspace admin or allowlisted address")
+// ErrRecipient means the gate refused a recipient. The outbox keeps it a
+// permanent failure.
+var ErrRecipient = errors.New("email recipient is not on the contact list")
 
 // ErrNoRecipient means a test mail has no admin to mail.
 var ErrNoRecipient = errors.New("no admin to mail; add admins on a workspace")
 
 // ErrContent means the HTML part or a file breaks the send contract limits.
 var ErrContent = errors.New("email content is not valid")
-
-// RecipientError is the refusal of one send recipient. It names the address,
-// so the API can name the fix and open one inbox item per address (TREBI-513).
-type RecipientError struct {
-	Addr string
-}
-
-func (e RecipientError) Error() string {
-	return "email recipient " + e.Addr + " is not allowed"
-}
-
-// Is keeps errors.Is(err, ErrRecipient) true for the refusal, so the outbox
-// keeps it a permanent failure.
-func (e RecipientError) Is(target error) bool { return target == ErrRecipient }
 
 // WorkspaceRef is the (id, handle) pair address minting needs. The caller
 // owns the workspace list; email never reads the workspaces table.
@@ -352,13 +340,10 @@ type SendOpts struct {
 	RunID          string
 	ConversationID string
 	FromName       string
-	Recipients     *AcceptRule
 	Purpose        string
 	// Artifact renders a saved version into the mail (D8). Text is then an
 	// optional lead paragraph.
 	Artifact *ArtifactRef
-	// ByUser is a send that the user clicked; it skips the recipient check (D9).
-	ByUser bool
 }
 
 // sendParts is the outbox Parts value of an email row.
@@ -398,9 +383,9 @@ type Queued struct {
 }
 
 // Send enqueues one explicit message and returns the minted Message-ID and
-// the outbox row id (plan I.3). Every recipient must be a workspace admin or
-// on the workspace allowlist. The envelope row and the outbox row are written
-// in one transaction; the outbox worker sends.
+// the outbox row id (plan I.3). It does not check the recipients: the caller
+// runs workspaces.Service.CheckSend first. The envelope row and the outbox
+// row are written in one transaction; the outbox worker sends.
 func (s *Service) Send(ctx context.Context, opts SendOpts) (Queued, error) {
 	cfg, err := s.Settings()
 	if err != nil {
@@ -409,11 +394,6 @@ func (s *Service) Send(ctx context.Context, opts SendOpts) (Queued, error) {
 	addr, err := s.Address(ctx, opts.WorkspaceID)
 	if err != nil {
 		return Queued{}, err
-	}
-	if !opts.ByUser {
-		if err := s.checkRecipients(ctx, opts); err != nil {
-			return Queued{}, err
-		}
 	}
 	switch {
 	case opts.Artifact != nil:
@@ -1080,34 +1060,43 @@ func (s *Service) RouteEnvFor(ctx context.Context, workspaceID string) (RouteEnv
 	return s.ingress.act.RouteEnvFor(ctx, workspaceID)
 }
 
-// checkRecipients applies the v1 trust dial (plan I.3): every recipient
-// must be an admin or on the allowlist of the workspace. Both come from the
-// routing environment. Without an ingress, no recipient passes.
-func (s *Service) checkRecipients(ctx context.Context, opts SendOpts) error {
+// ResolveRecipients expands report.to against the workspace admins and the
+// addresses in the workspace contacts. It returns the concrete addresses
+// only. With no workspace env, the admins are empty.
+func (s *Service) ResolveRecipients(ctx context.Context, workspaceID string, to contacts.List) ([]string, error) {
+	rule := contacts.NewRule(to)
+	if rule.Empty() {
+		return nil, nil
+	}
 	var env RouteEnv
 	if s.ingress != nil {
-		if e, err := s.ingress.act.RouteEnvFor(ctx, opts.WorkspaceID); err == nil {
+		if e, err := s.ingress.act.RouteEnvFor(ctx, workspaceID); err == nil {
 			env = e
 		}
 	}
-	if opts.Recipients != nil {
-		for _, to := range opts.To {
-			if !opts.Recipients.Accepts(to, env.Admins, env.Allowlist) {
-				return RecipientError{Addr: strings.TrimSpace(to)}
-			}
+	out := make([]string, 0)
+	seen := map[string]bool{}
+	candidates := slices.Concat(env.Admins, workspaceAddresses(env.Workspace))
+	for _, addr := range candidates {
+		addr = strings.TrimSpace(addr)
+		if addr == "" || seen[strings.ToLower(addr)] || !env.Accepts(rule, addr) {
+			continue
 		}
-		return nil
+		seen[strings.ToLower(addr)] = true
+		out = append(out, addr)
 	}
-	allowed := map[string]bool{}
-	for _, a := range append(append([]string(nil), env.Admins...), env.Allowlist...) {
-		allowed[strings.ToLower(strings.TrimSpace(a))] = true
-	}
-	for _, to := range opts.To {
-		if !allowed[strings.ToLower(strings.TrimSpace(to))] {
-			return RecipientError{Addr: strings.TrimSpace(to)}
+	return out, nil
+}
+
+// workspaceAddresses returns the single addresses of a contact list.
+func workspaceAddresses(l contacts.List) []string {
+	var out []string
+	for _, e := range l {
+		if e.Kind == contacts.KindAddress {
+			out = append(out, e.Value)
 		}
 	}
-	return nil
+	return out
 }
 
 // threadOnto resolves the thread an explicit reply joins: the root of the
