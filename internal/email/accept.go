@@ -105,8 +105,9 @@ func slicesContains(values []string, want string) bool {
 	return false
 }
 
-// ResolveRecipients expands report.to against the configured admins and the
-// workspace allowlist. It returns the concrete addresses only.
+// ResolveRecipients expands report.to against the workspace admins and the
+// workspace allowlist. It returns the concrete addresses only. With no
+// workspace env, the admins are empty.
 func (s *Service) ResolveRecipients(ctx context.Context, workspaceID string, entries []string) ([]string, error) {
 	parsed, err := job.ParseAccept(entries)
 	if err != nil {
@@ -116,22 +117,18 @@ func (s *Service) ResolveRecipients(ctx context.Context, workspaceID string, ent
 	if rule.Empty() {
 		return nil, nil
 	}
-	cfg, err := s.Settings()
-	if err != nil {
-		return nil, err
-	}
-	var allowlist []string
+	var admins, allowlist []string
 	if s.ingress != nil {
 		if env, err := s.ingress.act.RouteEnvFor(ctx, workspaceID); err == nil {
-			allowlist = env.Allowlist
+			admins, allowlist = env.Admins, env.Allowlist
 		}
 	}
 	out := make([]string, 0)
 	seen := map[string]bool{}
-	for _, group := range [][]string{cfg.Admins, allowlist} {
+	for _, group := range [][]string{admins, allowlist} {
 		for _, addr := range group {
 			addr = strings.TrimSpace(addr)
-			if addr == "" || seen[strings.ToLower(addr)] || !rule.Accepts(addr, cfg.Admins, allowlist) {
+			if addr == "" || seen[strings.ToLower(addr)] || !rule.Accepts(addr, admins, allowlist) {
 				continue
 			}
 			seen[strings.ToLower(addr)] = true

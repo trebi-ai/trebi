@@ -31,14 +31,13 @@ const (
 // URL enables the channel; there is no enabled flag. An absent block
 // disables polling, the notifier channel, and every address surface.
 type EmailConfig struct {
-	Worker       string   `yaml:"worker,omitempty"`
-	Token        string   `yaml:"token,omitempty"` // secret:<name>, resolved at load
-	Domain       string   `yaml:"domain,omitempty"`
-	Admins       []string `yaml:"admins,omitempty"`
-	PollInterval string   `yaml:"poll_interval,omitempty"` // empty → 30s
-	RequireDMARC *bool    `yaml:"require_dmarc,omitempty"` // nil → true
-	FromName     string   `yaml:"from_name,omitempty"`     // empty → Trebi
-	ContentDays  *int     `yaml:"content_days,omitempty"`  // nil → 45; 0 → do not keep
+	Worker       string `yaml:"worker,omitempty"`
+	Token        string `yaml:"token,omitempty"` // secret:<name>, resolved at load
+	Domain       string `yaml:"domain,omitempty"`
+	PollInterval string `yaml:"poll_interval,omitempty"` // empty → 30s
+	RequireDMARC *bool  `yaml:"require_dmarc,omitempty"` // nil → true
+	FromName     string `yaml:"from_name,omitempty"`     // empty → Trebi
+	ContentDays  *int   `yaml:"content_days,omitempty"`  // nil → 45; 0 → do not keep
 }
 
 // Enabled reports whether the email channel is on: worker URL present.
@@ -118,8 +117,8 @@ func (e *EmailConfig) setContentDays(value string) error {
 // checkEmail validates the email block. It checks the token reference form,
 // not the stored secret; a missing secret is a doctor finding, not a config
 // error, so the daemon still boots. Without a Worker URL the block is
-// hosted mail tuning: the cloud link carries the mail, so domain and
-// admins are optional there (plan 2026-09-22 Part D). The link is on by
+// hosted mail tuning: the cloud link carries the mail, so the domain is
+// optional there (plan 2026-09-22 Part D). The link is on by
 // default, so only cloud.enabled: false makes the worker required.
 func (e *ConfigError) checkEmail(c Config) {
 	ec := c.Email
@@ -136,7 +135,6 @@ func (e *ConfigError) checkEmail(c Config) {
 	// The bearer path fixes the domain in config; the hosted path learns
 	// it from the address the cloud mints, so it is optional there.
 	e.checkEmailDomain(ec, bearer)
-	e.checkEmailAdmins(ec.Admins, bearer)
 	e.checkEmailPollInterval(ec)
 	if d := ec.ContentDaysOrDefault(); d < 0 || d > MaxEmailContentDays {
 		e.add("email.content_days", fmt.Sprintf("must be between 0 and %d", MaxEmailContentDays))
@@ -169,22 +167,6 @@ func (e *ConfigError) checkEmailDomain(ec EmailConfig, required bool) {
 	}
 }
 
-// checkEmailAdmins validates the operator addresses. The bearer path
-// needs at least one; the hosted path may leave the list empty.
-func (e *ConfigError) checkEmailAdmins(admins []string, required bool) {
-	if len(admins) == 0 {
-		if required {
-			e.add("email.admins", "at least one admin address is required")
-		}
-		return
-	}
-	for _, op := range admins {
-		if !strings.Contains(strings.TrimSpace(op), "@") {
-			e.add("email.admins", fmt.Sprintf("%q is not an email address", op))
-		}
-	}
-}
-
 func (e *ConfigError) checkEmailPollInterval(ec EmailConfig) {
 	d, err := ec.PollIntervalDuration()
 	if err != nil {
@@ -197,6 +179,6 @@ func (e *ConfigError) checkEmailPollInterval(ec EmailConfig) {
 
 // emailBlockSet reports whether any email key besides worker is set.
 func emailBlockSet(ec EmailConfig) bool {
-	return ec.Token != "" || ec.Domain != "" || len(ec.Admins) > 0 ||
+	return ec.Token != "" || ec.Domain != "" ||
 		ec.PollInterval != "" || ec.RequireDMARC != nil || ec.FromName != "" || ec.ContentDays != nil
 }

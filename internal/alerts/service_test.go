@@ -31,6 +31,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 // TestMain lets the test binary run as the holder of a visor session.
@@ -1104,23 +1105,23 @@ func TestDeliverSkipsResolvedItem(t *testing.T) {
 	}
 }
 
-// testLayers sets only the global layer.
+// testLayers sets the global route. Every workspace has one admin.
 type testLayers struct{ route []notify.Step }
 
-func (testLayers) JobLayer(context.Context, string, string) ([]notify.Step, bool, []string, string) {
-	return nil, false, nil, ""
+func (testLayers) JobLayer(context.Context, string, string) notify.LayerValues {
+	return notify.LayerValues{}
 }
 
-func (testLayers) AgentLayer(context.Context, string, string) ([]notify.Step, bool, []string) {
-	return nil, false, nil
+func (testLayers) AgentLayer(context.Context, string, string) notify.LayerValues {
+	return notify.LayerValues{}
 }
 
-func (testLayers) WorkspaceLayer(context.Context, string) ([]notify.Step, bool, []string) {
-	return nil, false, nil
+func (testLayers) WorkspaceLayer(context.Context, string) notify.LayerValues {
+	return notify.LayerValues{Admins: []string{"ops@example.com"}}
 }
 
-func (l testLayers) Global() ([]notify.Step, bool, []string) {
-	return l.route, l.route != nil, []string{"ops@example.com"}
+func (l testLayers) Global() notify.LayerValues {
+	return notify.LayerValues{Route: l.route, RouteSet: l.route != nil}
 }
 
 // chanSender is a connector send command that knows only whatsapp.
@@ -1314,6 +1315,7 @@ func TestNotifyDoctorFindings(t *testing.T) {
 func routeSvc(t *testing.T, opts alerts.Options, route []notify.Step, w *sendWorker, ch *chanSender) (*alerts.Service, *store.Store) {
 	t.Helper()
 	st := openAlertsStore(t)
+	addAdminWorkspace(t, st)
 	ob := outbox.New(st)
 	one := outbox.Policy{Base: time.Second, Max: time.Second, Attempts: 1}
 	var em *email.Service
@@ -1358,7 +1360,7 @@ func mailService(t *testing.T, st *store.Store, ob *outbox.Service, w *sendWorke
 	s.WithOutbox(ob)
 	s.Configure(&email.Settings{
 		Worker: srv.URL, Token: w.token, Domain: "mail.example.com",
-		Admins: []string{"ops@example.com"}, FromName: "Trebi",
+		FromName: "Trebi",
 	}, email.NewClient(srv.URL, w.token))
 	return s
 }
@@ -1747,18 +1749,15 @@ func TestConnectorStatusOutage(t *testing.T) {
 	}
 }
 
-// scopedLayers sets a job route and the global admins.
+// scopedLayers sets a job route. Every workspace has one admin.
 type scopedLayers struct {
 	testLayers
-	job    []notify.Step
-	admins []string
+	job []notify.Step
 }
 
-func (l scopedLayers) JobLayer(context.Context, string, string) ([]notify.Step, bool, []string, string) {
-	return l.job, l.job != nil, nil, ""
+func (l scopedLayers) JobLayer(context.Context, string, string) notify.LayerValues {
+	return notify.LayerValues{Route: l.job, RouteSet: l.job != nil}
 }
-
-func (l scopedLayers) Global() ([]notify.Step, bool, []string) { return nil, false, l.admins }
 
 func TestDoctorDefaultRouteWithEmailOffIsQuiet(t *testing.T) {
 	t.Parallel()
@@ -1777,39 +1776,133 @@ func TestDoctorJobRouteWithEmailOffStillReports(t *testing.T) {
 	if _, err := st.DB().Exec(`INSERT INTO job_index (id,workspace_id,name,path,kind,active,updated_at) VALUES ('jb_1','ws','daily','/x/daily/JOB.md','job',1,datetime())`); err != nil {
 		t.Fatal(err)
 	}
-	layers := scopedLayers{job: []notify.Step{{Via: notify.ViaEmail, To: notify.TokenContact}}, admins: []string{"ops@example.com"}}
+	layers := scopedLayers{job: []notify.Step{{Via: notify.ViaEmail, To: notify.TokenContact}}}
 	svc := alerts.New(st, alerts.Options{Router: notify.NewResolver(layers, nil, func() bool { return false }), Now: time.Now})
 	if codes := notifyCodes(svc); !slices.Equal(codes, []string{"notify_route_invalid"}) {
 		t.Fatalf("job layer reported %v", codes)
 	}
 }
 
-func TestDoctorNoContactWaitsForSetup(t *testing.T) {
+// adminLayers gives each workspace its own admins.
+type adminLayers struct {
+	testLayers
+	admins map[string][]string
+}
+
+func (l adminLayers) WorkspaceLayer(_ context.Context, ws string) notify.LayerValues {
+	return notify.LayerValues{Admins: l.admins[ws]}
+}
+
+// TestAlertScopeFanOut: an alert with no workspace mails the admins of each
+// affected workspace once, in one mail.
+func TestAlertScopeFanOut(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
+	const conn = "con_01k6a0000000000000000000ab"
+	cases := []struct {
 		name string
-		done func() bool
-		want bool
+		opts alerts.RaiseOpts
+		sees func(ref, ws string) bool
+		want []string
 	}{
-		{"before setup", func() bool { return false }, false},
-		{"after setup", func() bool { return true }, true},
-		{"no setup hook", nil, true},
-	} {
+		{"every live workspace", alerts.RaiseOpts{Kind: alerts.KindWaiting, RunID: "r1", Title: "t"}, nil,
+			[]string{"a@example.com", "b@example.com", "c@example.com", "shared@example.com"}},
+		{"connection scope", alerts.RaiseOpts{Kind: alerts.KindWaiting, RunID: "r1", Title: "t", Connector: conn},
+			func(_, ws string) bool { return ws != "c" },
+			[]string{"a@example.com", "b@example.com", "shared@example.com"}},
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			w := &sendWorker{token: "test-token-0000"}
 			st := openAlertsStore(t)
 			ob := outbox.New(st)
+			w := &sendWorker{token: "test-token-0000"}
 			em := mailService(t, st, ob, w, outbox.Policy{Base: time.Second, Max: time.Second, Attempts: 1})
+			ws := workspaces.New(st)
+			ctx := context.Background()
+			byName := map[string][]string{
+				"a": {"a@example.com", "shared@example.com"},
+				"b": {"b@example.com", "shared@example.com"},
+				"c": {"c@example.com"},
+			}
+			ids := map[string][]string{}
+			names := map[string]string{}
+			for _, name := range []string{"a", "b", "c"} {
+				row, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: name, Admins: byName[name]})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ids[row.ID] = byName[name]
+				names[row.ID] = name
+			}
+			var sees func(ref, ws string) bool
+			if tc.sees != nil {
+				sees = func(ref, id string) bool { return tc.sees(ref, names[id]) }
+			}
 			svc := alerts.New(st, alerts.Options{
-				Email: em, Outbox: ob, SetupDone: tc.done, Now: time.Now,
-				Router: notify.NewResolver(scopedLayers{}, nil, em.Configured),
+				Email: em, Outbox: ob, Now: time.Now, ConnectionSees: sees,
+				Router: notify.NewResolver(adminLayers{admins: ids}, nil, func() bool { return em.Configured() }),
 			})
-			if got := slices.Contains(notifyCodes(svc), "notify_no_contact"); got != tc.want {
-				t.Fatalf("notify_no_contact = %v, want %v", got, tc.want)
+			if _, err := svc.Raise(ctx, tc.opts); err != nil {
+				t.Fatal(err)
+			}
+			svc.Consume(ctx)
+			sends := w.sent()
+			if len(sends) != 1 {
+				t.Fatalf("sends = %d, want 1", len(sends))
+			}
+			got := slices.Clone(sends[0].To)
+			sort.Strings(got)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("to = %v, want %v", got, tc.want)
 			}
 		})
 	}
+}
+
+func TestWorkspaceNoAdminFinding(t *testing.T) {
+	t.Parallel()
+	noAdmin := func(svc *alerts.Service) []string {
+		var msgs []string
+		for _, f := range svc.CollectDoctorFindings() {
+			if f.Code == "workspace_no_admin" {
+				msgs = append(msgs, f.ID+"|"+f.Severity+"|"+f.Message)
+			}
+		}
+		return msgs
+	}
+	t.Run("clean install", func(t *testing.T) {
+		t.Parallel()
+		svc, _ := routeSvc(t, alerts.Options{}, nil, nil, nil)
+		if got := noAdmin(svc); len(got) != 0 {
+			t.Fatalf("findings on a clean install: %v", got)
+		}
+	})
+	t.Run("one finding for each workspace with no admin", func(t *testing.T) {
+		t.Parallel()
+		st := openAlertsStore(t)
+		ws := workspaces.New(st)
+		ctx := context.Background()
+		if _, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "has", Admins: []string{"a@example.com"}}); err != nil {
+			t.Fatal(err)
+		}
+		bare, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "bare"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		orphan, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "orphan"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.DB().ExecContext(ctx, `UPDATE workspaces SET orphaned=1 WHERE id=?`, orphan.ID); err != nil {
+			t.Fatal(err)
+		}
+		// Email is off: the finding does not depend on it.
+		got := noAdmin(alerts.New(st, alerts.Options{Now: time.Now}))
+		if len(got) != 1 || !strings.HasPrefix(got[0], "workspace-no-admin-"+bare.ID+"|warn|workspace \"bare\" has no admin") ||
+			!strings.Contains(got[0], "trebi workspace set bare --admins") {
+			t.Fatalf("findings %v", got)
+		}
+	})
 }
 
 func notifyCodes(svc *alerts.Service) []string {
@@ -2027,6 +2120,14 @@ func limitPause(t *testing.T, st *store.Store) {
 	t.Helper()
 	if _, err := st.DB().Exec(`INSERT INTO pauses (id, scope, target, until_at, missed, source, note, created_by, created_at, updated_at)
 		VALUES ('p1', 'harness', 'claude', '2026-08-28T15:00:00Z', 'skip', 'limit', '', 'trebi', '2026-08-28T11:00:00Z', '2026-08-28T11:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// addAdminWorkspace gives workspace-less alerts one workspace to fan out to.
+func addAdminWorkspace(t *testing.T, st *store.Store) {
+	t.Helper()
+	if _, err := workspaces.New(st).AddWith(context.Background(), workspaces.AddOpts{Path: t.TempDir(), Name: "ops", Admins: []string{"ops@example.com"}}); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -472,7 +472,7 @@ func writeJobFile(t *testing.T, wsDir, jobName string) string {
 
 func addWorkspace(t *testing.T, base, path, name string) string {
 	t.Helper()
-	code, ws, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{"path": path, "name": name})
+	code, ws, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{"path": path, "name": name, "admins": []string{"ops@example.com"}})
 	if code != 201 {
 		t.Fatalf("workspace add %d %v", code, ws)
 	}

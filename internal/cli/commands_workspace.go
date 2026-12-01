@@ -19,6 +19,8 @@ type wsRow struct {
 	Path   string `json:"path"`
 	Origin string `json:"origin"`
 	Active string `json:"active"`
+	// Admins is set for a local workspace only.
+	Admins []string `json:"admins,omitempty"`
 }
 
 func workspaceCommand() *cli.Command {
@@ -43,6 +45,7 @@ func workspaceCommand() *cli.Command {
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "name", Usage: "display name (default: basename of path)"},
 					&cli.StringFlag{Name: "handle", Usage: "fixed name in the email address, 2-20 of a-z 0-9 - (default: from the name)"},
+					&cli.StringSliceFlag{Name: "admin", Usage: "email address of an admin; repeat for more (required, except with --url --id); admins get the alerts of the workspace"},
 					&cli.BoolFlag{Name: "mkdir", Aliases: []string{"create"}, Usage: "make the folder if missing; path optional with --name"},
 					&cli.StringFlag{Name: "url", Aliases: []string{"remote"}, Usage: "remote trebid base URL"},
 					&cli.StringFlag{Name: "id", Usage: "existing remote workspace id to link (with --url)"},
@@ -101,7 +104,7 @@ func workspaceCommand() *cli.Command {
 			},
 			{
 				Name:      "set",
-				Usage:     "update workspace name, handle, git_enabled, contact, notify route, or agent chain limits",
+				Usage:     "update workspace name, handle, git_enabled, admins, contact, notify route, or agent chain limits",
 				ArgsUsage: "<id>",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "name", Usage: "display name"},
@@ -112,6 +115,7 @@ func workspaceCommand() *cli.Command {
 					&cli.FloatFlag{Name: "chain-max-usd", Usage: "chain cost limit in USD; 0 is no limit"},
 					&cli.IntFlag{Name: "chain-pair-per-hour", Usage: "asks from one agent to another in one hour, 1 to 1000"},
 					&cli.BoolFlag{Name: "git-enabled", Usage: "write git_enabled to trebi.yaml"},
+					&cli.StringFlag{Name: "admins", Usage: `admin addresses as a JSON list; at least one (e.g. '["you@acme.com"]')`},
 					&cli.StringFlag{Name: "contact", Usage: `contact address, JSON list, or null to inherit (e.g. '["ops@acme.com","admins"]')`},
 					&cli.StringFlag{Name: "notify", Usage: `notify route as JSON, or null to inherit (e.g. '[{"via":"email","to":"contact"}]')`},
 					&cli.StringFlag{Name: "email-allowlist", Usage: `addresses that may send to and receive from the workspace, as a JSON list, or null to clear (e.g. '["ops@acme.com"]')`},
@@ -371,10 +375,10 @@ func runWorkspaceSet(_ context.Context, c *cli.Command) error {
 		id = workspaceFlag(c)
 	}
 	if id == "" {
-		return fmt.Errorf("usage: trebi workspace set <id> [--name] [--git-enabled] [--contact] [--notify] [--email-allowlist]")
+		return fmt.Errorf("usage: trebi workspace set <id> [--name] [--git-enabled] [--admins] [--contact] [--notify] [--email-allowlist]")
 	}
 	route := map[string]any{}
-	for flag, key := range map[string]string{"contact": "contact", "notify": "notify", "email-allowlist": "email_allowlist"} {
+	for flag, key := range map[string]string{"admins": "admins", "contact": "contact", "notify": "notify", "email-allowlist": "email_allowlist"} {
 		if c.IsSet(flag) {
 			route[key] = patchValue(key, c.String(flag))
 		}
@@ -398,7 +402,7 @@ func runWorkspaceSet(_ context.Context, c *cli.Command) error {
 		route["chains"] = chains
 	}
 	if !c.IsSet("name") && !c.IsSet("git-enabled") && len(route) == 0 {
-		return fmt.Errorf("set --name, --handle, --git-enabled, --contact, --notify, --email-allowlist, or a --chain flag")
+		return fmt.Errorf("set --name, --handle, --git-enabled, --admins, --contact, --notify, --email-allowlist, or a --chain flag")
 	}
 	var name *string
 	var git *bool
@@ -517,9 +521,9 @@ func runWorkspaceList(_ context.Context, c *cli.Command) error {
 		return nil
 	}
 	w := outWriter(c)
-	tbl := newTable(w, []string{"*", "ID", "Name", "Path", "Origin"})
+	tbl := newTable(w, []string{"*", "ID", "Name", "Path", "Origin", "Admins"})
 	for _, r := range rows {
-		tbl.AppendRow(table.Row{r.Active, r.ID, dash(r.Name), dash(r.Path), r.Origin})
+		tbl.AppendRow(table.Row{r.Active, r.ID, dash(r.Name), dash(r.Path), r.Origin, dash(strings.Join(r.Admins, ", "))})
 	}
 	renderTable(tbl)
 	return nil
@@ -547,9 +551,15 @@ func localWorkspaceRows(sticky *StickyContext, client *APIClient, limit int) []w
 		if id == activeID && (sticky == nil || !sticky.IsRemote()) {
 			act = "*"
 		}
+		var admins []string
+		if list, ok := ws["admins"].([]any); ok {
+			for _, a := range list {
+				admins = append(admins, fmt.Sprint(a))
+			}
+		}
 		rows = append(rows, wsRow{
 			ID: id, Name: mapStr(ws, "name"), Path: mapStr(ws, "path"),
-			Origin: "local", Active: act,
+			Origin: "local", Active: act, Admins: admins,
 		})
 	}
 	return rows
@@ -570,8 +580,15 @@ func linkedWorkspaceRows(sticky *StickyContext, linked []LinkedWorkspace) []wsRo
 	return rows
 }
 
+// errAdminRequired is the usage error of a create with no --admin.
+var errAdminRequired = fmt.Errorf("add at least one --admin; admins get the alerts of this workspace")
+
 func runWorkspaceAdd(_ context.Context, c *cli.Command) error {
 	remoteURL := strings.TrimSpace(c.String("url"))
+	// Linking an existing remote workspace (--url --id) makes no workspace.
+	if len(c.StringSlice("admin")) == 0 && (remoteURL == "" || c.String("id") == "") {
+		return errAdminRequired
+	}
 	if remoteURL == "" {
 		path := c.Args().Get(0)
 		if path == "" && (!c.Bool("mkdir") || c.String("name") == "") {
@@ -592,7 +609,7 @@ func workspaceAddLocal(c *cli.Command, path string) error {
 		name = filepath.Base(path)
 	}
 	var out map[string]any
-	if err := client.DoHTTP(request.BuildWorkspaceAdd(path, name, c.String("handle"), c.Bool("mkdir")), &out); err != nil {
+	if err := client.DoHTTP(request.BuildWorkspaceAdd(path, name, c.String("handle"), c.StringSlice("admin"), c.Bool("mkdir")), &out); err != nil {
 		return err
 	}
 	id := mapStr(out, "id")
@@ -680,7 +697,7 @@ func registerRemoteWorkspace(c *cli.Command, client *APIClient) (id, name, path 
 		name = filepath.Base(path)
 	}
 	var out map[string]any
-	if err := client.DoHTTP(request.BuildWorkspaceAdd(path, name, c.String("handle"), create), &out); err != nil {
+	if err := client.DoHTTP(request.BuildWorkspaceAdd(path, name, c.String("handle"), c.StringSlice("admin"), create), &out); err != nil {
 		return "", "", "", err
 	}
 	id = mapStr(out, "id")

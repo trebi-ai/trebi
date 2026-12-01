@@ -259,7 +259,7 @@ func TestConnectorSlugRewrite(t *testing.T) {
 	}
 	routesOld := routingtest.WriteRaw(t, wsPath, "feed", "mode: off\nroutes: []\n")
 	routesNew := filepath.Join(wsPath, routing.Dir, "news.yaml")
-	if code, body := do("POST", "/v1/workspaces", map[string]string{"name": "rw", "path": wsPath}); code != http.StatusCreated && code != http.StatusOK {
+	if code, body := do("POST", "/v1/workspaces", map[string]any{"name": "rw", "path": wsPath, "admins": []string{"ops@example.com"}}); code != http.StatusCreated && code != http.StatusOK {
 		t.Fatalf("workspace = %d %v", code, body)
 	}
 	// The index writes the job ID first; the rewrite keeps that line.
@@ -429,7 +429,7 @@ func TestRulesFireConnection(t *testing.T) {
 	id := row["id"].(string)
 	wsDir := t.TempDir()
 	writeJobFile(t, wsDir, "ops/j")
-	code, ws := do("POST", "/v1/workspaces", map[string]string{"name": "ws", "path": wsDir})
+	code, ws := do("POST", "/v1/workspaces", map[string]any{"name": "ws", "path": wsDir, "admins": []string{"ops@example.com"}})
 	if code != http.StatusCreated {
 		t.Fatalf("workspace = %d %v", code, ws)
 	}
@@ -537,7 +537,7 @@ func TestConnectorThreadsGuard(t *testing.T) {
 	if code != 400 || e["code"] != "unsupported" || e["message"] != "connector flat has no threads" {
 		t.Fatalf("threads %d %v", code, body)
 	}
-	code, body = do("POST", "/v1/workspaces", map[string]any{"path": t.TempDir(), "name": "flatws"})
+	code, body = do("POST", "/v1/workspaces", map[string]any{"path": t.TempDir(), "name": "flatws", "admins": []string{"ops@example.com"}})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, body)
 	}
@@ -838,7 +838,7 @@ func TestJobValidateTriggerAccess(t *testing.T) {
 	jobPath := filepath.Join(wsPath, "agents", "ops", "watch", "JOB.md")
 	writeTestFile(t, jobPath, "---\nharness: fake\n---\n\nRun.\n")
 	routingtest.Write(t, wsPath, "mail", routing.File{Routes: []routing.Route{{Job: "ops/watch", Gets: routing.GetsEveryMessage}}})
-	code, ws := do("POST", "/v1/workspaces", map[string]string{"name": "acc", "path": wsPath})
+	code, ws := do("POST", "/v1/workspaces", map[string]any{"name": "acc", "path": wsPath, "admins": []string{"ops@example.com"}})
 	if code != http.StatusCreated && code != http.StatusOK {
 		t.Fatalf("workspace = %d %v", code, ws)
 	}
@@ -897,7 +897,7 @@ func TestJobValidateChannelSendTool(t *testing.T) {
 			if err := os.WriteFile(p, []byte(md), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if code, body := do("POST", "/v1/workspaces", map[string]any{"path": wsDir, "name": "send-tool"}); code != 201 {
+			if code, body := do("POST", "/v1/workspaces", map[string]any{"path": wsDir, "name": "send-tool", "admins": []string{"ops@example.com"}}); code != 201 {
 				t.Fatalf("workspace %d %v", code, body)
 			}
 			code, body := do("POST", "/v1/jobs/cmo/validate", nil)

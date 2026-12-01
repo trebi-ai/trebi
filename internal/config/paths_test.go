@@ -390,8 +390,6 @@ func sampleSetValue(key string) string {
 		return "secret:trebi_mail"
 	case key == "email.domain":
 		return "mail.example.com"
-	case key == "email.admins":
-		return "ops@example.com"
 	case key == "email.content_days":
 		return "30"
 	case key == "email.poll_interval":

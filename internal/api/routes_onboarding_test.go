@@ -51,7 +51,7 @@ func TestOnboardingDefaults(t *testing.T) {
 	root := t.TempDir()
 	_, base := startTestServerSeeded(t, api.Options{WorkspacesRoot: root}, seedHarnessLogins())
 
-	code, d, _ := doJSON(t, "POST", base+"/v1/onboarding/defaults", nil)
+	code, d, _ := doJSON(t, "POST", base+"/v1/onboarding/defaults", map[string]any{"admin": "me@example.com"})
 	ws, _ := d["workspace"].(map[string]any)
 	if code != 200 || ws["name"] != "Personal" || d["harness"] != "fake" || d["choose"] != false {
 		t.Fatalf("defaults: %d %v", code, d)
@@ -60,7 +60,7 @@ func TestOnboardingDefaults(t *testing.T) {
 	if filepath.Dir(path) != root || !strings.HasSuffix(path, "Personal") {
 		t.Fatalf("path %q is not under %q", path, root)
 	}
-	code, again, _ := doJSON(t, "POST", base+"/v1/onboarding/defaults", nil)
+	code, again, _ := doJSON(t, "POST", base+"/v1/onboarding/defaults", map[string]any{"admin": "me@example.com"})
 	if w, _ := again["workspace"].(map[string]any); code != 200 || w["id"] != ws["id"] {
 		t.Fatalf("second call: %d %v", code, again)
 	}
@@ -73,9 +73,29 @@ func TestOnboardingDefaults(t *testing.T) {
 	}
 }
 
+// TestOnboardingDefaultsAdmin: the admin of the new workspace is the address
+// in the body, and a call with no valid address creates nothing.
+func TestOnboardingDefaultsAdmin(t *testing.T) {
+	root := t.TempDir()
+	_, base := startTestServerSeeded(t, api.Options{WorkspacesRoot: root}, seedHarnessLogins())
+	for _, bad := range []any{nil, map[string]any{"admin": ""}, map[string]any{"admin": "admins"}, map[string]any{"admin": "not an address"}} {
+		if code, body, _ := doJSON(t, "POST", base+"/v1/onboarding/defaults", bad); code != http.StatusBadRequest {
+			t.Fatalf("admin %v: %d %v", bad, code, body)
+		}
+	}
+	code, d, _ := doJSON(t, "POST", base+"/v1/onboarding/defaults", map[string]any{"admin": "Me@Example.com"})
+	ws, _ := d["workspace"].(map[string]any)
+	if code != http.StatusOK {
+		t.Fatalf("defaults: %d %v", code, d)
+	}
+	if admins, _ := ws["admins"].([]any); len(admins) != 1 || admins[0] != "me@example.com" {
+		t.Fatalf("admins %v", ws["admins"])
+	}
+}
+
 func TestOnboardingDefaultsChoose(t *testing.T) {
 	_, base := startTestServerSeeded(t, api.Options{WorkspacesRoot: t.TempDir()}, seedHarnessLogins("claude"))
-	code, d, _ := doJSON(t, "POST", base+"/v1/onboarding/defaults", nil)
+	code, d, _ := doJSON(t, "POST", base+"/v1/onboarding/defaults", map[string]any{"admin": "me@example.com"})
 	if code != http.StatusOK || d["choose"] != true || d["harness"] != nil {
 		t.Fatalf("two logged in: %d %v", code, d)
 	}

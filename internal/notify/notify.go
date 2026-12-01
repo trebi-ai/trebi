@@ -55,6 +55,8 @@ type Resolved struct {
 	Source        Layer          `json:"source,omitempty"`
 	Contact       []string       `json:"contact"`
 	ContactSource Layer          `json:"contact_source"`
+	// Admins are the addresses that the admins token stands for in the scope.
+	Admins []string `json:"admins"`
 }
 
 // Usable reports whether any step can send.
@@ -81,16 +83,31 @@ type ResolvedStep struct {
 }
 
 // Scope selects the layers of one resolution. Empty fields skip a layer.
-type Scope struct{ WorkspaceID, Agent, Job string }
+// Workspaces is the fan-out set of a scope with no WorkspaceID: its admins
+// are the admins of each workspace in the set.
+type Scope struct {
+	WorkspaceID, Agent, Job string
+	Workspaces              []string
+}
 
-// Layers reads the route and the contact of each layer. set is true when the
-// layer holds a notify key, also when the list is empty. The daemon control
+// LayerValues is what one layer holds. RouteSet is true when the layer holds
+// a notify key, also when the list is empty. Owner is the owner agent of a
+// job layer. Admins is set by the workspace layer only.
+type LayerValues struct {
+	Route    []Step
+	RouteSet bool
+	Contact  []string
+	Owner    string
+	Admins   []string
+}
+
+// Layers reads the route and the contact of each layer. The daemon control
 // plane implements it.
 type Layers interface {
-	JobLayer(ctx context.Context, ws, job string) (route []Step, set bool, contact []string, owner string)
-	AgentLayer(ctx context.Context, ws, agent string) (route []Step, set bool, contact []string)
-	WorkspaceLayer(ctx context.Context, ws string) (route []Step, set bool, contact []string)
-	Global() (route []Step, set bool, admins []string)
+	JobLayer(ctx context.Context, ws, job string) LayerValues
+	AgentLayer(ctx context.Context, ws, agent string) LayerValues
+	WorkspaceLayer(ctx context.Context, ws string) LayerValues
+	Global() LayerValues
 }
 
 // Channels returns the problem of a via connector in a workspace:
@@ -118,7 +135,9 @@ func DefaultRoute() []Step { return []Step{{Via: ViaEmail, To: TokenContact}} }
 
 // Resolve returns the route of sc. The first layer that sets notify wins, in
 // the order job, owner agent, workspace, global. The contact follows the same
-// order on its own; the global contact is email.admins.
+// order on its own. When no layer sets a contact, it is the admins: those of
+// the workspace, or those of each workspace of sc.Workspaces for an alert
+// with no workspace.
 func (r *Resolver) Resolve(ctx context.Context, sc Scope) Resolved {
 	return r.resolve(ctx, sc, nil)
 }
@@ -142,43 +161,48 @@ func (r *Resolver) resolve(ctx context.Context, sc Scope, frozen []Step) Resolve
 		contact       []string
 		contactSource Layer
 	)
-	take := func(layer Layer, rt []Step, set bool, ct []string) {
-		if set && !routeSet {
-			route, routeSet, source = rt, true, layer
+	take := func(layer Layer, v LayerValues) {
+		if v.RouteSet && !routeSet {
+			route, routeSet, source = v.Route, true, layer
 		}
-		if len(ct) > 0 && contact == nil {
-			contact, contactSource = ct, layer
+		if len(v.Contact) > 0 && contact == nil {
+			contact, contactSource = v.Contact, layer
 		}
 	}
 	agent := sc.Agent
 	if sc.WorkspaceID != "" && sc.Job != "" {
-		rt, set, ct, owner := r.layers.JobLayer(ctx, sc.WorkspaceID, sc.Job)
-		take(LayerJob, rt, set, ct)
+		v := r.layers.JobLayer(ctx, sc.WorkspaceID, sc.Job)
+		take(LayerJob, v)
 		if agent == "" {
-			agent = owner
+			agent = v.Owner
 		}
 	}
 	if sc.WorkspaceID != "" && agent != "" {
-		rt, set, ct := r.layers.AgentLayer(ctx, sc.WorkspaceID, agent)
-		take(LayerAgent, rt, set, ct)
+		take(LayerAgent, r.layers.AgentLayer(ctx, sc.WorkspaceID, agent))
 	}
+	var admins []string
 	if sc.WorkspaceID != "" {
-		rt, set, ct := r.layers.WorkspaceLayer(ctx, sc.WorkspaceID)
-		take(LayerWorkspace, rt, set, ct)
+		v := r.layers.WorkspaceLayer(ctx, sc.WorkspaceID)
+		take(LayerWorkspace, v)
+		admins = dedupAddrs(v.Admins)
+	} else {
+		for _, id := range sc.Workspaces {
+			admins = append(admins, r.layers.WorkspaceLayer(ctx, id).Admins...)
+		}
+		admins = dedupAddrs(admins)
 	}
-	rt, set, admins := r.layers.Global()
-	take(LayerGlobal, rt, set, admins)
+	take(LayerGlobal, r.layers.Global())
 	switch {
 	case frozen != nil:
 		route, source = frozen, ""
 	case !routeSet:
 		route, source = DefaultRoute(), LayerDefault
 	}
-	contact = expandContact(contact, admins)
 	if contactSource == "" {
-		contactSource = LayerGlobal
+		contactSource = LayerDefault
 	}
-	out := Resolved{Steps: make([]ResolvedStep, 0, len(route)), Source: source, Contact: contact, ContactSource: contactSource}
+	contact = expandContact(contact, admins)
+	out := Resolved{Steps: make([]ResolvedStep, 0, len(route)), Source: source, Contact: contact, ContactSource: contactSource, Admins: admins}
 	for _, s := range route {
 		out.Steps = append(out.Steps, r.expand(s, sc.WorkspaceID, contact, admins))
 	}
@@ -345,26 +369,30 @@ func isAddress(s string) bool {
 }
 
 // expandContact replaces the admins token with the admin addresses, folds
-// case, and drops repeats.
+// case, and drops repeats. A nil contact stands for the admins.
 func expandContact(contact, admins []string) []string {
+	if contact == nil {
+		contact = []string{TokenAdmins}
+	}
+	var all []string
+	for _, c := range contact {
+		if strings.EqualFold(strings.TrimSpace(c), TokenAdmins) {
+			all = append(all, admins...)
+			continue
+		}
+		all = append(all, c)
+	}
+	return dedupAddrs(all)
+}
+
+// dedupAddrs trims and lowercases the addresses and keeps the first of each.
+func dedupAddrs(in []string) []string {
 	out := []string{}
-	add := func(a string) {
+	for _, a := range in {
 		a = strings.ToLower(strings.TrimSpace(a))
 		if a != "" && !slices.Contains(out, a) {
 			out = append(out, a)
 		}
-	}
-	if contact == nil {
-		contact = []string{TokenAdmins}
-	}
-	for _, c := range contact {
-		if strings.EqualFold(strings.TrimSpace(c), TokenAdmins) {
-			for _, a := range admins {
-				add(a)
-			}
-			continue
-		}
-		add(c)
 	}
 	return out
 }

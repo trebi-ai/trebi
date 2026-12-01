@@ -24,9 +24,12 @@ import (
 // ErrNotConfigured means the email block is absent: nothing to act on.
 var ErrNotConfigured = errors.New("email is not configured")
 
-// ErrRecipient means one send recipient is neither an operator nor on the
+// ErrRecipient means one send recipient is neither a workspace admin nor on the
 // workspace allowlist (plan I.3: an agent cannot mail a third party).
-var ErrRecipient = errors.New("email recipient is not an operator or allowlisted address")
+var ErrRecipient = errors.New("email recipient is not a workspace admin or allowlisted address")
+
+// ErrNoRecipient means a test mail has no admin to mail.
+var ErrNoRecipient = errors.New("no admin to mail; add admins on a workspace")
 
 // ErrContent means the HTML part or a file breaks the send contract limits.
 var ErrContent = errors.New("email content is not valid")
@@ -176,21 +179,20 @@ func (s *Service) SetPollState(st PollState) {
 
 // Status is the one-call channel view. It works with the block absent.
 type Status struct {
-	Configured     bool     `json:"configured"`
-	Worker         string   `json:"worker,omitempty"`
-	Domain         string   `json:"domain,omitempty"`
-	Admins         []string `json:"admins,omitempty"`
-	PollIntervalMS int64    `json:"poll_interval_ms,omitempty"`
-	RequireDMARC   bool     `json:"require_dmarc,omitempty"`
-	Entitlement    string   `json:"entitlement"` // ok | missing
-	Addresses      int      `json:"addresses"`
-	WorkerHealth   *Health  `json:"worker_health,omitempty"`
-	WorkerError    string   `json:"worker_error,omitempty"`
-	Position       int64    `json:"position"`
-	LastPoll       string   `json:"last_poll,omitempty"`
-	LastError      string   `json:"last_error,omitempty"`
-	Failures       int      `json:"failures"`
-	SendError      string   `json:"send_error,omitempty"` // last permanent send failure
+	Configured     bool    `json:"configured"`
+	Worker         string  `json:"worker,omitempty"`
+	Domain         string  `json:"domain,omitempty"`
+	PollIntervalMS int64   `json:"poll_interval_ms,omitempty"`
+	RequireDMARC   bool    `json:"require_dmarc,omitempty"`
+	Entitlement    string  `json:"entitlement"` // ok | missing
+	Addresses      int     `json:"addresses"`
+	WorkerHealth   *Health `json:"worker_health,omitempty"`
+	WorkerError    string  `json:"worker_error,omitempty"`
+	Position       int64   `json:"position"`
+	LastPoll       string  `json:"last_poll,omitempty"`
+	LastError      string  `json:"last_error,omitempty"`
+	Failures       int     `json:"failures"`
+	SendError      string  `json:"send_error,omitempty"` // last permanent send failure
 }
 
 // Status collects settings, entitlement, address count, a live transport
@@ -215,7 +217,6 @@ func (s *Service) Status(ctx context.Context) Status {
 	if cfg != nil {
 		out.Worker = cfg.Worker
 		out.Domain = cfg.Domain
-		out.Admins = cfg.Admins
 		out.PollIntervalMS = cfg.PollInterval.Milliseconds()
 		out.RequireDMARC = cfg.RequireDMARC
 	}
@@ -235,13 +236,16 @@ func (s *Service) Status(ctx context.Context) Status {
 	return out
 }
 
-// Test sends one fixed message to the admins and logs the envelope.
+// Test sends one fixed message to the given admins and logs the envelope.
 // It is the "does the pipe work" action for the route and the CLI. The row
 // gets one attempt, made now.
-func (s *Service) Test(ctx context.Context) (string, error) {
+func (s *Service) Test(ctx context.Context, to []string) (string, error) {
 	cfg, err := s.Settings()
 	if err != nil {
 		return "", err
+	}
+	if len(to) == 0 {
+		return "", ErrNoRecipient
 	}
 	domain, err := s.domain(ctx)
 	if err != nil {
@@ -254,7 +258,7 @@ func (s *Service) Test(ctx context.Context) (string, error) {
 		return "", err
 	}
 	row, err := s.enqueue(ctx, envelope{
-		messageID: msgID, recipients: cfg.Admins, subject: "trebi email test",
+		messageID: msgID, recipients: to, subject: "trebi email test",
 	}, outbox.Row{
 		Purpose: outbox.PurposeTest, MaxAttempts: 1, Body: body, Parts: parts,
 		Env: fromEnv("trebi@"+domain, cfg.FromName),
@@ -394,8 +398,8 @@ type Queued struct {
 }
 
 // Send enqueues one explicit message and returns the minted Message-ID and
-// the outbox row id (plan I.3). Every recipient must be an operator or on
-// the workspace allowlist. The envelope row and the outbox row are written
+// the outbox row id (plan I.3). Every recipient must be a workspace admin or
+// on the workspace allowlist. The envelope row and the outbox row are written
 // in one transaction; the outbox worker sends.
 func (s *Service) Send(ctx context.Context, opts SendOpts) (Queued, error) {
 	cfg, err := s.Settings()
@@ -407,7 +411,7 @@ func (s *Service) Send(ctx context.Context, opts SendOpts) (Queued, error) {
 		return Queued{}, err
 	}
 	if !opts.ByUser {
-		if err := s.checkRecipients(ctx, cfg, opts); err != nil {
+		if err := s.checkRecipients(ctx, opts); err != nil {
 			return Queued{}, err
 		}
 	}
@@ -1077,27 +1081,26 @@ func (s *Service) RouteEnvFor(ctx context.Context, workspaceID string) (RouteEnv
 }
 
 // checkRecipients applies the v1 trust dial (plan I.3): every recipient
-// must be an operator or on the workspace allowlist. The allowlist comes
-// from the routing environment; without an ingress only admins pass.
-func (s *Service) checkRecipients(ctx context.Context, cfg Settings, opts SendOpts) error {
+// must be an admin or on the allowlist of the workspace. Both come from the
+// routing environment. Without an ingress, no recipient passes.
+func (s *Service) checkRecipients(ctx context.Context, opts SendOpts) error {
+	var env RouteEnv
+	if s.ingress != nil {
+		if e, err := s.ingress.act.RouteEnvFor(ctx, opts.WorkspaceID); err == nil {
+			env = e
+		}
+	}
 	if opts.Recipients != nil {
 		for _, to := range opts.To {
-			if !opts.Recipients.Accepts(to, cfg.Admins, s.workspaceAllowlist(ctx, opts.WorkspaceID)) {
+			if !opts.Recipients.Accepts(to, env.Admins, env.Allowlist) {
 				return RecipientError{Addr: strings.TrimSpace(to)}
 			}
 		}
 		return nil
 	}
 	allowed := map[string]bool{}
-	for _, o := range append([]string(nil), cfg.Admins...) {
-		allowed[strings.ToLower(strings.TrimSpace(o))] = true
-	}
-	if s.ingress != nil {
-		if env, err := s.ingress.act.RouteEnvFor(ctx, opts.WorkspaceID); err == nil {
-			for _, a := range env.Allowlist {
-				allowed[strings.ToLower(strings.TrimSpace(a))] = true
-			}
-		}
+	for _, a := range append(append([]string(nil), env.Admins...), env.Allowlist...) {
+		allowed[strings.ToLower(strings.TrimSpace(a))] = true
 	}
 	for _, to := range opts.To {
 		if !allowed[strings.ToLower(strings.TrimSpace(to))] {
@@ -1105,17 +1108,6 @@ func (s *Service) checkRecipients(ctx context.Context, cfg Settings, opts SendOp
 		}
 	}
 	return nil
-}
-
-func (s *Service) workspaceAllowlist(ctx context.Context, workspaceID string) []string {
-	if s.ingress == nil {
-		return nil
-	}
-	env, err := s.ingress.act.RouteEnvFor(ctx, workspaceID)
-	if err != nil {
-		return nil
-	}
-	return env.Allowlist
 }
 
 // threadOnto resolves the thread an explicit reply joins: the root of the

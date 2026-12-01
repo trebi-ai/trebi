@@ -289,11 +289,6 @@ func (g *Ingress) dispatchReply(ctx context.Context, msg IngressMessage, d Route
 			g.log.Warn("email.reply env", "id", msg.ID, "error", err)
 			return true
 		}
-		cfg, err := g.svc.Settings()
-		if err != nil {
-			g.log.Warn("email.reply settings", "id", msg.ID, "error", err)
-			return true
-		}
 		rule := env.Assistant
 		if t.operator != "" {
 			found, ok := env.Agents[t.operator]
@@ -304,7 +299,7 @@ func (g *Ingress) dispatchReply(ctx context.Context, msg IngressMessage, d Route
 			}
 			rule = found
 		}
-		if !rule.Accepts(msg.From, cfg.Admins, env.Allowlist) {
+		if !rule.Accepts(msg.From, env.Admins, env.Allowlist) {
 			g.log.Warn("email.reply rejected", "id", msg.ID, "operator", t.operator, "sender", msg.From)
 			return true
 		}

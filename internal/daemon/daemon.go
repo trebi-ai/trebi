@@ -381,10 +381,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	em.WithStyles(c.Workspaces)
 	c.Router = notify.NewResolver(c.notify, connectorChannels{conn: connector}, em.Configured)
 	c.Alerts = newAlerts(st, opts, cfg, alerts.Options{Email: em, Push: cl, Router: c.Router, Outbox: ob, Actions: r, Skills: sk, ApprovalQuestion: approvalQuestion, Request: reqSvc.Get, HarnessVersion: c.Harness.Version, BackupTakes: c.backupTakesRun,
-		ConnectionTitle: connector.Title, SecretSource: c.secretSource, SetupDone: func() bool {
-			st, err := onb.Get(context.Background())
-			return err == nil && st.CompletedAt != nil
-		}})
+		ConnectionTitle: connector.Title, ConnectionSees: func(ref, ws string) bool { return connector.HiddenIn(ref, ws) == nil }, SecretSource: c.secretSource})
 	c.Alerts.SetDoctor(c.Alerts.CollectDoctorFindings)
 	chainSvc.WithAlerts(c.Alerts)
 	artGate.WithAlerts(c.Alerts)
@@ -754,7 +751,6 @@ func (c *ControlPlane) configureEmail(cfg *config.Config) {
 	}
 	settings := &email.Settings{
 		Domain:           cfg.Email.Domain,
-		Admins:           cfg.Email.Admins,
 		PollInterval:     interval,
 		RequireDMARC:     cfg.Email.DMARCRequired(),
 		FromName:         cfg.Email.FromSenderName(),

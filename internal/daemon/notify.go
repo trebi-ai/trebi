@@ -21,9 +21,8 @@ import (
 type notifyLayers struct {
 	c *ControlPlane
 
-	mu     sync.RWMutex
-	route  []notify.Step
-	admins []string
+	mu    sync.RWMutex
+	route []notify.Step
 
 	// cfgMod and cfgSize identify the config.yaml of the last load.
 	cfgMod  time.Time
@@ -32,40 +31,41 @@ type notifyLayers struct {
 
 var _ notify.Layers = (*notifyLayers)(nil)
 
-func (l *notifyLayers) JobLayer(ctx context.Context, ws, name string) ([]notify.Step, bool, []string, string) {
+func (l *notifyLayers) JobLayer(ctx context.Context, ws, name string) notify.LayerValues {
 	// An agent run names the agent itself; it has no owner.
 	j, _ := l.c.findJob(ctx, ws, name)
 	if j == nil {
-		return nil, false, nil, ""
+		return notify.LayerValues{}
 	}
-	return j.Notify, j.NotifySet, j.Contact, j.Owner
+	return notify.LayerValues{Route: j.Notify, RouteSet: j.NotifySet, Contact: j.Contact, Owner: j.Owner}
 }
 
-func (l *notifyLayers) AgentLayer(ctx context.Context, ws, name string) ([]notify.Step, bool, []string) {
+func (l *notifyLayers) AgentLayer(ctx context.Context, ws, name string) notify.LayerValues {
 	j, _ := l.c.findJobKind(ctx, ws, name, runs.KindAgent)
 	if j == nil {
-		return nil, false, nil
+		return notify.LayerValues{}
 	}
-	return j.Notify, j.NotifySet, j.Contact
+	return notify.LayerValues{Route: j.Notify, RouteSet: j.NotifySet, Contact: j.Contact}
 }
 
-func (l *notifyLayers) WorkspaceLayer(ctx context.Context, id string) ([]notify.Step, bool, []string) {
+func (l *notifyLayers) WorkspaceLayer(ctx context.Context, id string) notify.LayerValues {
 	w, err := l.c.Workspaces.Get(ctx, id)
 	if err != nil || w == nil {
-		return nil, false, nil
+		return notify.LayerValues{}
 	}
+	admins := l.c.Workspaces.Admins(w)
 	route, set, contact, err := l.c.Workspaces.Route(w)
 	if err != nil {
 		l.c.log.Warn("notify workspace layer", "workspace", id, "error", err)
-		return nil, false, nil
+		return notify.LayerValues{Admins: admins}
 	}
-	return route, set, contact
+	return notify.LayerValues{Route: route, RouteSet: set, Contact: contact, Admins: admins}
 }
 
 // Global re-reads config.yaml when its mod time or size changes, so a config
 // PATCH changes the route without a restart. A read error keeps the last good
 // values.
-func (l *notifyLayers) Global() ([]notify.Step, bool, []string) {
+func (l *notifyLayers) Global() notify.LayerValues {
 	fi, statErr := os.Stat(home.ConfigPath())
 	l.mu.RLock()
 	same := statErr == nil && fi.ModTime().Equal(l.cfgMod) && fi.Size() == l.cfgSize
@@ -82,17 +82,17 @@ func (l *notifyLayers) Global() ([]notify.Step, bool, []string) {
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	return l.route, l.route != nil, l.admins
+	return notify.LayerValues{Route: l.route, RouteSet: l.route != nil}
 }
 
-// setGlobal takes notify.route and email.admins from cfg.
+// setGlobal takes notify.route from cfg.
 func (l *notifyLayers) setGlobal(cfg *config.Config) {
 	if cfg == nil {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.route, l.admins = cfg.Notify.Route, cfg.Email.Admins
+	l.route = cfg.Notify.Route
 }
 
 // connectorChannels tells the resolver which connectors can send.

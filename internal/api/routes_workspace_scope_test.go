@@ -61,8 +61,8 @@ func scopeFixture(t *testing.T) (*store.Store, string, string, string) {
 		}
 		return m
 	}
-	wsA := post("/v1/workspaces", map[string]any{"path": filepath.Join(dir, "alpha"), "name": "alpha"})["id"].(string)
-	wsB := post("/v1/workspaces", map[string]any{"path": filepath.Join(dir, "beta"), "name": "beta"})["id"].(string)
+	wsA := post("/v1/workspaces", map[string]any{"path": filepath.Join(dir, "alpha"), "name": "alpha", "admins": []string{"ops@example.com"}})["id"].(string)
+	wsB := post("/v1/workspaces", map[string]any{"path": filepath.Join(dir, "beta"), "name": "beta", "admins": []string{"ops@example.com"}})["id"].(string)
 	return st, base, wsA, wsB
 }
 

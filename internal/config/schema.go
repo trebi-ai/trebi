@@ -321,7 +321,6 @@ func schemaMetas() map[string]keyMeta {
 		"email.worker":                         restart(keyMeta{typ: TypeString}),
 		"email.token":                          restart(keyMeta{typ: TypeString}),
 		"email.domain":                         restart(keyMeta{typ: TypeString}),
-		"email.admins":                         restart(keyMeta{typ: TypeList}),
 		"email.poll_interval":                  restart(dur),
 		"email.require_dmarc":                  restart(keyMeta{typ: TypeBool}),
 		"email.from_name":                      restart(keyMeta{typ: TypeString}),

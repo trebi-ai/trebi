@@ -29,6 +29,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/waittest"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 // mailWorkerFake serves the trebi-mail contract the poller drives: ingress
@@ -466,7 +467,7 @@ done`)
 		EmailInterval:     time.Minute,
 	})
 	ctx := context.Background()
-	added, err := cp.Workspaces.Add(ctx, wsPath, "ellis")
+	added, err := cp.Workspaces.AddWith(ctx, workspaces.AddOpts{Path: wsPath, Name: "ellis", Admins: []string{"ops@example.com"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +488,7 @@ done`)
 	}
 	cp.Email.Configure(&email.Settings{
 		Worker: wsSrv.URL, Token: "test-token-0000", Domain: "mail.example.com",
-		Admins: []string{"ops@example.com"}, PollInterval: time.Minute,
+		PollInterval: time.Minute,
 		RequireDMARC: true, FromName: "Trebi",
 	}, email.NewClient(wsSrv.URL, "test-token-0000"))
 	addr, err := cp.Email.EnsureAddress(ctx, added.ID, "ellis")
@@ -759,7 +760,7 @@ func (p *mailPlane) restart(t *testing.T) *daemon.ControlPlane {
 	})
 	cp.Email.Configure(&email.Settings{
 		Worker: p.url, Token: "test-token-0000", Domain: "mail.example.com",
-		Admins: []string{"ops@example.com"}, PollInterval: time.Minute,
+		PollInterval: time.Minute,
 		RequireDMARC: true, FromName: "Trebi",
 	}, email.NewClient(p.url, "test-token-0000"))
 	runCtx, cancel := context.WithCancel(t.Context())

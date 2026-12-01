@@ -17,7 +17,7 @@ func TestArtifactRoutes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wsPath, "agents", "research", "AGENT.md"), []byte("---\ndescription: Test agent.\n---\n\nResearch.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]string{"path": wsPath, "name": "arts"})
+	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "arts", "admins": []string{"ops@example.com"}})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, wsBody)
 	}

@@ -115,7 +115,7 @@ func liveRestart(t *testing.T, bin, name, sig string) {
 		t.Fatal(err)
 	}
 	var wsResp struct{ ID string }
-	d.do("POST", "/v1/workspaces", map[string]any{"path": ws, "name": "live"}, &wsResp)
+	d.do("POST", "/v1/workspaces", map[string]any{"path": ws, "name": "live", "admins": []string{"ops@example.com"}}, &wsResp)
 
 	word := liveWord(t)
 	prompt := "Remember the code word " + word + ". First run the shell command `sleep 20`. Then write the numbers from 1 to 20 in English words, one number on each line. After the last number, write the code word on its own line."

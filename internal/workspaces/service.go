@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -41,6 +42,8 @@ type Workspace struct {
 	Orphaned   bool      `json:"orphaned,omitempty"`
 	Assistant  *string   `json:"assistant,omitempty"` // nickname from trebi.yaml assistant.name
 	Revision   int64     `json:"revision"`
+	// Admins is the admins list of trebi.yaml. It is always present.
+	Admins []string `json:"admins"`
 	// Contact and Notify are the workspace route layer from trebi.yaml.
 	// NotifySet is true when the file holds notify, also as an empty list.
 	Contact   []string      `json:"contact,omitempty"`
@@ -136,6 +139,9 @@ type AddOpts struct {
 	Name   string
 	Handle string // empty derives one from the name
 	Create bool
+	// Admins are merged into the admins of trebi.yaml. An empty list is
+	// valid here; the API, CLI, and MCP boundary requires one.
+	Admins []string
 }
 
 // Patch is a partial workspace update. Nil fields are left unchanged. A
@@ -154,11 +160,13 @@ type Patch struct {
 	Chains              *ChainPatch
 	// Handle replaces the handle of a workspace that has no email address.
 	Handle *string
+	// Admins replaces the admins. An empty list is ErrAdminsRequired.
+	Admins *[]string
 }
 
 func (p Patch) touchesRoute() bool {
 	return p.Contact != nil || p.Notify != nil || p.ClearContact || p.ClearNotify || p.Chains != nil ||
-		p.EmailAllowlist != nil || p.ClearEmailAllowlist
+		p.EmailAllowlist != nil || p.ClearEmailAllowlist || p.Admins != nil
 }
 
 // trebiYAML is the on-disk workspace config (B26).
@@ -166,6 +174,7 @@ type trebiYAML struct {
 	ID         string                       `yaml:"id"`
 	Name       string                       `yaml:"name"`
 	GitEnabled bool                         `yaml:"git_enabled"`
+	Admins     []string                     `yaml:"admins,omitempty"`
 	Email      *trebiYAMLEmail              `yaml:"email,omitempty" json:"email,omitempty"`
 	Assistant  *wire.Override               `yaml:"assistant,omitempty" json:"assistant,omitempty"`
 	Contact    yaml.Node                    `yaml:"contact,omitempty"`
@@ -211,7 +220,26 @@ func (y *trebiYAML) applyRoute(p Patch) error {
 			return err
 		}
 	}
+	if err := y.applyAdmins(p); err != nil {
+		return err
+	}
 	return y.applyEmail(p)
+}
+
+// applyAdmins writes the admins of p.
+func (y *trebiYAML) applyAdmins(p Patch) error {
+	if p.Admins == nil {
+		return nil
+	}
+	admins, err := NormalizeAdmins(*p.Admins)
+	if err != nil {
+		return err
+	}
+	if len(admins) == 0 {
+		return ErrAdminsRequired
+	}
+	y.Admins = admins
+	return nil
 }
 
 // applyEmail writes the email.allowlist of p. A clear, or a list that holds
@@ -265,6 +293,10 @@ var (
 	// ErrEmailAllowlistInvalid reports a workspace email.allowlist entry that
 	// is not an exact address.
 	ErrEmailAllowlistInvalid = errors.New("email allowlist entry is not an address")
+	// ErrAdminsRequired reports an empty admins list on a patch.
+	ErrAdminsRequired = errors.New("admins: add at least one admin; admins get the alerts of this workspace")
+	// ErrAdminInvalid reports an admin that is not one email address.
+	ErrAdminInvalid = errors.New("admins: not an email address")
 	// ErrOrphaned reports a move of a history-only workspace with no folder.
 	ErrOrphaned = errors.New("orphaned workspace has no folder")
 	// ErrMissing reports both the current path and the destination are absent.
@@ -326,6 +358,10 @@ func (s *Service) AddWith(ctx context.Context, opts AddOpts) (*Workspace, error)
 			return nil, err
 		}
 	}
+	admins, err := NormalizeAdmins(opts.Admins)
+	if err != nil {
+		return nil, err
+	}
 	abs, err := s.resolveAddPath(opts)
 	if err != nil {
 		return nil, err
@@ -337,7 +373,7 @@ func (s *Service) AddWith(ctx context.Context, opts AddOpts) (*Workspace, error)
 		return nil, err
 	}
 
-	id, dispName, gitEn, err := ensureTrebiYAML(abs, opts.Name)
+	id, dispName, gitEn, err := ensureTrebiYAML(abs, opts.Name, admins)
 	if err != nil {
 		return nil, err
 	}
@@ -377,6 +413,9 @@ func (s *Service) AddWith(ctx context.Context, opts AddOpts) (*Workspace, error)
 	ws := &Workspace{ID: id, Name: dispName, Handle: handle, Path: abs, GitEnabled: gitEn, CreatedAt: now, Watching: true, Revision: 1}
 	if w, err := scanWorkspace(s.st.DB().QueryRowContext(ctx, workspaceSelect+` WHERE w.id=?`, id)); err == nil {
 		ws.Machine = w.Machine
+	}
+	if ws.Admins = s.Admins(ws); ws.Admins == nil {
+		ws.Admins = []string{}
 	}
 	if err := s.RebuildIndex(ctx, ws); err != nil {
 		return ws, err // still registered
@@ -651,6 +690,10 @@ func (s *Service) decorateWorkspaces(ctx context.Context, list []Workspace) ([]W
 			list[i].Notify, list[i].NotifySet, list[i].Contact = route, set, contact
 		}
 		list[i].EmailAllowlist = s.EmailAllowlist(&list[i])
+		list[i].Admins = s.Admins(&list[i])
+		if list[i].Admins == nil {
+			list[i].Admins = []string{}
+		}
 		if c, cerr := s.chainConfig(&list[i]); cerr == nil {
 			list[i].Chains = c
 		} else {
@@ -1242,7 +1285,26 @@ func (r JobRow) AgentID() string {
 	return r.OwnerID
 }
 
-func ensureTrebiYAML(dir, name string) (id, dispName string, git bool, err error) {
+// NormalizeAdmins trims, lowercases, and dedups the admins. Each value must
+// be one bare address; the tokens and domain entries are errors.
+func NormalizeAdmins(in []string) ([]string, error) {
+	var out []string
+	for _, v := range in {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v == "" {
+			continue
+		}
+		if !isAdminAddr(v) {
+			return nil, fmt.Errorf("%w: %q", ErrAdminInvalid, v)
+		}
+		out = mergeAdmins(out, []string{v})
+	}
+	return out, nil
+}
+
+// ensureTrebiYAML reads trebi.yaml, or writes a new one. The admins merge
+// into the admins of an existing file.
+func ensureTrebiYAML(dir, name string, admins []string) (id, dispName string, git bool, err error) {
 	path := filepath.Join(dir, "trebi.yaml")
 	data, readErr := os.ReadFile(path)
 	if readErr == nil {
@@ -1256,6 +1318,17 @@ func ensureTrebiYAML(dir, name string) (id, dispName string, git bool, err error
 		if y.Name == "" {
 			y.Name = filepath.Base(dir)
 		}
+		base := mergeAdmins(nil, y.Admins)
+		if merged := mergeAdmins(base, admins); len(merged) > len(base) {
+			y.Admins = merged
+			b, err := yaml.Marshal(&y)
+			if err != nil {
+				return "", "", false, err
+			}
+			if err := job.WriteAtomic(path, b); err != nil {
+				return "", "", false, err
+			}
+		}
 		return y.ID, y.Name, y.GitEnabled, nil
 	}
 	if !os.IsNotExist(readErr) {
@@ -1265,7 +1338,7 @@ func ensureTrebiYAML(dir, name string) (id, dispName string, git bool, err error
 	if name == "" {
 		name = filepath.Base(dir)
 	}
-	y := trebiYAML{ID: id, Name: name, GitEnabled: false}
+	y := trebiYAML{ID: id, Name: name, GitEnabled: false, Admins: admins}
 	b, err := yaml.Marshal(&y)
 	if err != nil {
 		return "", "", false, err
@@ -1283,6 +1356,7 @@ func writeTrebiYAML(dir, id, name string, git bool, p Patch) error {
 	if data, err := os.ReadFile(filepath.Join(dir, "trebi.yaml")); err == nil {
 		var old trebiYAML
 		if yaml.Unmarshal(data, &old) == nil {
+			y.Admins = old.Admins
 			y.Email = old.Email
 			y.Assistant = old.Assistant
 			y.Contact = old.Contact
@@ -1343,6 +1417,87 @@ func (s *Service) EmailAllowlist(ws *Workspace) []string {
 		return nil
 	}
 	return y.Email.Allowlist
+}
+
+// Admins reads the admins of trebi.yaml. A missing file or block gives nil.
+// A value that is not one address is dropped.
+func (s *Service) Admins(ws *Workspace) []string {
+	if ws == nil {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(ws.Path, "trebi.yaml"))
+	if err != nil {
+		return nil
+	}
+	var y trebiYAML
+	if yaml.Unmarshal(data, &y) != nil {
+		return nil
+	}
+	return mergeAdmins(nil, y.Admins)
+}
+
+// LiveIDs lists the ids of the workspaces that this machine serves: not
+// orphaned and not moved away.
+func (s *Service) LiveIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT id FROM workspaces WHERE orphaned=0 AND archived_at IS NULL ORDER BY name, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// AdminsOf is the union of the admins of the given workspaces, each address
+// once, in order. No ids means every live workspace.
+func (s *Service) AdminsOf(ctx context.Context, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		var err error
+		if ids, err = s.LiveIDs(ctx); err != nil {
+			return nil, err
+		}
+	}
+	var out []string
+	for _, id := range ids {
+		ws, err := s.Get(ctx, id)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return nil, err
+		}
+		out = mergeAdmins(out, s.Admins(ws))
+	}
+	return out, nil
+}
+
+func isAdminAddr(v string) bool {
+	switch v {
+	case notify.TokenAdmins, notify.TokenContact, "allowlist":
+		return false
+	}
+	a, err := mail.ParseAddress(v)
+	return err == nil && a.Name == "" && a.Address == v && !strings.HasPrefix(v, "@")
+}
+
+// mergeAdmins appends the valid new addresses that base does not hold.
+func mergeAdmins(base, add []string) []string {
+	out := append([]string(nil), base...)
+	for _, v := range add {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v == "" || !isAdminAddr(v) || slices.Contains(out, v) {
+			continue
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // normalizeEmailAllowlist lowercases and trims each entry. The allowlist

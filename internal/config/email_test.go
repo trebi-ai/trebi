@@ -22,8 +22,6 @@ func TestEmailValidate(t *testing.T) {
 		{"empty secret name", func(e *EmailConfig) { e.Token = "secret:" }, "email.token"},
 		{"missing domain", func(e *EmailConfig) { e.Domain = "" }, "email.domain"},
 		{"domain with scheme", func(e *EmailConfig) { e.Domain = "https://mail.example.com" }, "email.domain"},
-		{"no operators", func(e *EmailConfig) { e.Admins = nil }, "email.admins"},
-		{"operator not address", func(e *EmailConfig) { e.Admins = []string{"ops"} }, "email.admins"},
 		{"poll too fast", func(e *EmailConfig) { e.PollInterval = "1s" }, "email.poll_interval"},
 		{"poll too slow", func(e *EmailConfig) { e.PollInterval = "11m" }, "email.poll_interval"},
 		{"poll unparsable", func(e *EmailConfig) { e.PollInterval = "fast" }, "email.poll_interval"},
@@ -67,7 +65,7 @@ func TestEmailPartialBlock(t *testing.T) {
 	t.Parallel()
 	cfg := defaultConfig()
 	cfg.applyDefaults()
-	cfg.Email = EmailConfig{Admins: []string{"ops@example.com"}}
+	cfg.Email = EmailConfig{FromName: "Ops"}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("hosted tuning must validate: %v", err)
 	}
@@ -86,7 +84,8 @@ func TestRemovedNotifyKeys(t *testing.T) {
 	for src, want := range map[string]string{
 		"notify:\n  email: echo hi\n":         "notify.email: removed; add a connector",
 		"notify:\n  whatsapp: echo hi\n":      "notify.whatsapp: removed",
-		"email:\n  operators: [a@acme.com]\n": "email.operators: renamed to email.admins",
+		"email:\n  operators: [a@acme.com]\n": "email.operators: removed; set admins on each workspace",
+		"email:\n  admins: [a@acme.com]\n":    "email.admins: removed; set admins on each workspace",
 	} {
 		var cfg Config
 		if err := decodeConfig([]byte(src), &cfg); err == nil || !strings.Contains(err.Error(), want) {
@@ -94,11 +93,11 @@ func TestRemovedNotifyKeys(t *testing.T) {
 		}
 	}
 	var cfg Config
-	src := "defaults:\n  workspace: ops\nemail:\n  admins: [a@acme.com]\nnotify:\n  route:\n    - {via: whatsapp, to: '+1555'}\n    - {via: email}\n"
+	src := "defaults:\n  workspace: ops\nnotify:\n  route:\n    - {via: whatsapp, to: '+1555'}\n    - {via: email}\n"
 	if err := decodeConfig([]byte(src), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Defaults.Workspace != "ops" || len(cfg.Email.Admins) != 1 || len(cfg.Notify.Route) != 2 || cfg.Notify.Route[0].To != "+1555" {
+	if cfg.Defaults.Workspace != "ops" || len(cfg.Notify.Route) != 2 || cfg.Notify.Route[0].To != "+1555" {
 		t.Fatalf("decoded %+v %+v %+v", cfg.Defaults, cfg.Email, cfg.Notify)
 	}
 }
@@ -151,7 +150,6 @@ func TestEmailSetPathAndShow(t *testing.T) {
 	set("email.worker", "https://trebi-mail.example.workers.dev")
 	set("email.token", "secret:trebi_mail")
 	set("email.domain", "mail.example.com")
-	set("email.admins", "a@example.com,b@example.com")
 	set("email.poll_interval", "45s")
 	set("email.require_dmarc", "false")
 	set("email.from_name", "Ops")
@@ -174,9 +172,6 @@ func TestEmailSetPathAndShow(t *testing.T) {
 	if by["email.worker"].Value != "https://trebi-mail.example.workers.dev" {
 		t.Fatalf("show worker: %+v", by["email.worker"])
 	}
-	if by["email.admins"].Value != "a@example.com,b@example.com" {
-		t.Fatalf("show admins: %+v", by["email.admins"])
-	}
 	if by["email.require_dmarc"].Value != "false" {
 		t.Fatalf("show dmarc: %+v", by["email.require_dmarc"])
 	}
@@ -190,6 +185,17 @@ func validEmailBlock() EmailConfig {
 		Worker: "https://trebi-mail.example.workers.dev",
 		Token:  "secret:trebi_mail",
 		Domain: "mail.example.com",
-		Admins: []string{"ops@example.com"},
+	}
+}
+
+// TestCheckEmailBearerNoAdmins: the bearer path needs no admin address. The
+// workspaces hold the admins.
+func TestCheckEmailBearerNoAdmins(t *testing.T) {
+	t.Parallel()
+	cfg := defaultConfig()
+	cfg.applyDefaults()
+	cfg.Email = EmailConfig{Worker: "https://trebi-mail.example.workers.dev", Token: "secret:trebi_mail", Domain: "mail.example.com"}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("bearer block with no admins must validate: %v", err)
 	}
 }

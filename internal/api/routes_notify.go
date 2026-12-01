@@ -28,11 +28,15 @@ type notifyTestResult struct {
 }
 
 // notifyScope reads the scope of a notify request. An assistant sees only
-// its own workspace.
+// its own workspace. A request with no workspace fans out to every live
+// workspace.
 func (s *Server) notifyScope(ctx context.Context, ws, agent, job string) notify.Scope {
 	sc := notify.Scope{WorkspaceID: s.workspaceID(ctx, ws), Agent: agent, Job: job}
 	if a, ok := tools.ActorFrom(ctx); ok && a.Kind == "assistant" && a.WorkspaceID != "" {
 		sc.WorkspaceID = a.WorkspaceID
+	}
+	if sc.WorkspaceID == "" {
+		sc.Workspaces, _ = s.ws.LiveIDs(ctx) //nolint:errcheck // an unreadable list shows no admins
 	}
 	return sc
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 // ErrNotFound is returned when an inbox item id does not exist.
@@ -282,9 +283,6 @@ type Options struct {
 	// Push sends approval and request alerts to the paired phones through
 	// the cloud. Nil sends no push.
 	Push Pusher
-	// SetupDone reports whether onboarding is complete. Until then the
-	// doctor does not report a missing contact. Nil treats setup as done.
-	SetupDone func() bool
 	// HarnessOn reports whether a harness is on. A harness that is off
 	// raises no auth alert. Nil treats each harness as on.
 	HarnessOn func(name string) bool
@@ -303,6 +301,9 @@ type Options struct {
 	// ConnectionTitle gives the display title of a connection ID or slug,
 	// or "". Nil shows the slug.
 	ConnectionTitle func(ref string) string
+	// ConnectionSees reports whether a workspace can use a connection. Nil
+	// or an unknown ref reaches every workspace.
+	ConnectionSees func(ref, workspaceID string) bool
 	// SecretSource tells whether a connection is a secret source, and which
 	// jobs read secrets from it. Nil means that no connection is one.
 	SecretSource func(ctx context.Context, ref string) (bool, []secrets.JobUse)
@@ -1177,9 +1178,29 @@ func (o RaiseOpts) pushText(link, label string) string {
 	return text
 }
 
-// scope is the notify scope of the alert.
-func (o RaiseOpts) scope() notify.Scope {
-	return notify.Scope{WorkspaceID: o.WorkspaceID, Job: o.JobName}
+// scope is the notify scope of the alert. An alert with no workspace fans
+// out to the workspaces that it affects: those that see its connection, or
+// else every live workspace.
+func (s *Service) scope(ctx context.Context, o RaiseOpts) notify.Scope {
+	sc := notify.Scope{WorkspaceID: o.WorkspaceID, Job: o.JobName}
+	if o.WorkspaceID != "" {
+		return sc
+	}
+	live, err := workspaces.New(s.st).LiveIDs(ctx)
+	if err != nil {
+		s.log.Warn("alert scope", "error", err)
+		return sc
+	}
+	if o.Connector == "" || s.opts.ConnectionSees == nil {
+		sc.Workspaces = live
+		return sc
+	}
+	for _, id := range live {
+		if s.opts.ConnectionSees(o.Connector, id) {
+			sc.Workspaces = append(sc.Workspaces, id)
+		}
+	}
+	return sc
 }
 
 // emailSubject is the mail subject. The thread comes from the inbox item,

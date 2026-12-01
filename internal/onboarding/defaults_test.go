@@ -2,8 +2,10 @@ package onboarding_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -79,11 +81,11 @@ func TestApplyDefaultsIsIdempotent(t *testing.T) {
 	svc := onboarding.New(st)
 	h := &fakeHarnesses{}
 
-	first, err := svc.ApplyDefaults(ctx, ws, h)
+	first, err := svc.ApplyDefaults(ctx, ws, h, "me@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := svc.ApplyDefaults(ctx, ws, h)
+	second, err := svc.ApplyDefaults(ctx, ws, h, "me@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +104,7 @@ func TestApplyDefaultsIsIdempotent(t *testing.T) {
 	if err := ws.Remove(ctx, first.Workspace.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	third, err := svc.ApplyDefaults(ctx, ws, h)
+	third, err := svc.ApplyDefaults(ctx, ws, h, "me@example.com")
 	if err != nil || third.Workspace == nil {
 		t.Fatalf("after remove: %+v %v", third, err)
 	}
@@ -122,9 +124,56 @@ func applyDefaults(t *testing.T, root string, loggedIn ...string) (onboarding.De
 	}
 	ws := workspaces.New(st).WithRoot(root)
 	h := &fakeHarnesses{loggedIn: loggedIn}
-	out, err := onboarding.New(st).ApplyDefaults(context.Background(), ws, h)
+	out, err := onboarding.New(st).ApplyDefaults(context.Background(), ws, h, "me@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
 	return out, h
+}
+
+func TestApplyDefaultsAdmin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name    string
+		first   string // admin of the first call
+		second  string // admin of the second call
+		wantErr error
+		admins  []string
+	}{
+		{"new workspace takes the admin", "Me@Example.com", "", nil, []string{"me@example.com"}},
+		{"no admin", "", "", onboarding.ErrInvalid, nil},
+		{"bad admin", "admins", "", workspaces.ErrAdminInvalid, nil},
+		{"existing workspace keeps the admin", "me@example.com", "", nil, []string{"me@example.com"}},
+		{"second admin moves to the front", "me@example.com", "you@example.com", nil, []string{"you@example.com", "me@example.com"}},
+		{"same admin again", "me@example.com", "ME@example.com", nil, []string{"me@example.com"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := openTest(t)
+			ws := workspaces.New(st).WithRoot(filepath.Join(t.TempDir(), "trebi"))
+			svc := onboarding.New(st)
+			out, err := svc.ApplyDefaults(ctx, ws, &fakeHarnesses{}, tc.first)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+				if list, _ := ws.List(ctx); len(list) != 0 {
+					t.Fatalf("a workspace was made: %+v", list)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.second != "" {
+				if out, err = svc.ApplyDefaults(ctx, ws, &fakeHarnesses{}, tc.second); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !reflect.DeepEqual(out.Workspace.Admins, tc.admins) {
+				t.Fatalf("admins = %v, want %v", out.Workspace.Admins, tc.admins)
+			}
+		})
+	}
 }
