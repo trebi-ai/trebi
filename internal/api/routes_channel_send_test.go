@@ -114,6 +114,23 @@ func TestJobWriteSendModeGuard(t *testing.T) {
 	}
 }
 
+// TestAgentPutKitSend proves that a person writes a kit entry with a send
+// mode and that the agent row reads it back.
+func TestAgentPutKitSend(t *testing.T) {
+	f := newChatFixture(t)
+	md := "---\ndescription: Test agent.\nkit:\n  connectors:\n    - name: chat\n      send: direct\n---\n\nAsker.\n"
+	code, m := f.e.do(t, http.MethodPut, "/v1/workspaces/"+f.ws+"/agents/asker", map[string]any{"content": md})
+	if code != http.StatusOK {
+		t.Fatalf("put %d %v", code, m)
+	}
+	code, m = f.e.do(t, http.MethodGet, "/v1/workspaces/"+f.ws+"/agents/asker", nil)
+	kit, _ := m["kit"].(map[string]any)
+	send, _ := kit["send"].(map[string]any)
+	if code != http.StatusOK || send["chat"] != "direct" {
+		t.Fatalf("kit %d %v", code, m["kit"])
+	}
+}
+
 // chatFixture is a workspace with a channel connection in the kit of the
 // agent asker. The agent blocked has no kit.
 func newChatFixture(t *testing.T) contactsFixture {
