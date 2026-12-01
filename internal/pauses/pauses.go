@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -92,6 +93,9 @@ type Pause struct {
 	SkippedFires int     `json:"skipped_fires"`
 	Revision     int64   `json:"revision"`
 	Active       bool    `json:"active"`
+	// NoBackup keeps the jobs of a limit pause on the harness: no run
+	// moves to its backup until the pause ends.
+	NoBackup bool `json:"no_backup,omitempty"`
 }
 
 // Hold is the short form of a pause on a job or agent row (held_by).
@@ -197,7 +201,7 @@ func (s *Service) SetEndHook(h EndHook) { s.onEnd = h }
 func (s *Service) SetClock(now func() time.Time) { s.now = now }
 
 const pauseCols = `p.id, p.scope, p.target, p.until_at, p.missed, p.source, p.note, p.created_by, p.created_at,
-	p.ended_at, COALESCE(p.ended_by,''), p.skipped_fires, p.revision,
+	p.ended_at, COALESCE(p.ended_by,''), p.skipped_fires, p.revision, p.no_backup,
 	CASE p.scope WHEN 'all' THEN 'Everything'
 		WHEN 'workspace' THEN COALESCE((SELECT w.name FROM workspaces w WHERE w.id = p.target), p.target)
 		WHEN 'agent' THEN COALESCE((SELECT j.name FROM job_index j WHERE j.id = p.target), p.target)
@@ -397,6 +401,32 @@ func (s *Service) Resume(ctx context.Context, id string) (Pause, error) {
 	return s.end(ctx, cur, EndedByUser)
 }
 
+// HoldJobs keeps the jobs of a limit pause on their harness: no run moves
+// to the backup until the pause ends. by names who asked.
+func (s *Service) HoldJobs(ctx context.Context, id, by string) (Pause, error) {
+	cur, err := s.Get(ctx, id)
+	if err != nil {
+		return Pause{}, err
+	}
+	if !cur.Active || cur.Scope != ScopeHarness || cur.Source != SourceLimit {
+		return Pause{}, fmt.Errorf("%w: only a pause near a usage limit can hold all jobs", ErrInvalid)
+	}
+	if cur.NoBackup {
+		return cur, nil
+	}
+	var rev int64
+	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+		return tx.QueryRowContext(ctx, `UPDATE pauses SET no_backup = 1, revision = revision + 1, updated_at = ?
+			WHERE id = ? AND ended_at IS NULL RETURNING revision`, s.now().UTC().Format(time.RFC3339), id).Scan(&rev)
+	}, store.BusEvent{Topic: "pause.updated", Entity: "pause", EntityID: id, Action: "updated", Revision: rev,
+		Attrs: map[string]any{"scope": cur.Scope, "target": cur.Target, "source": cur.Source}})
+	if err != nil {
+		return Pause{}, err
+	}
+	s.log.InfoContext(ctx, "pause.updated", "id", id, "target", cur.Target, "no_backup", true, "by", by)
+	return s.Get(ctx, id)
+}
+
 // ExpireDue ends each open pause whose end time is past.
 func (s *Service) ExpireDue(ctx context.Context) ([]Pause, error) {
 	open, err := s.query(ctx, `WHERE p.ended_at IS NULL AND p.until_at IS NOT NULL`)
@@ -586,7 +616,7 @@ func (s *Service) scan(sc interface{ Scan(...any) error }) (Pause, error) {
 	var p Pause
 	var until, ended sql.NullString
 	if err := sc.Scan(&p.ID, &p.Scope, &p.Target, &until, &p.Missed, &p.Source, &p.Note, &p.CreatedBy, &p.CreatedAt,
-		&ended, &p.EndedBy, &p.SkippedFires, &p.Revision, &p.Label); err != nil {
+		&ended, &p.EndedBy, &p.SkippedFires, &p.Revision, &p.NoBackup, &p.Label); err != nil {
 		return Pause{}, err
 	}
 	if until.Valid {
@@ -659,4 +689,88 @@ func newID() string {
 		panic(err)
 	}
 	return "pse_" + hex.EncodeToString(b[:])
+}
+
+// RouteOpts names the launch that Route sends to a harness.
+type RouteOpts struct {
+	WorkspaceID, JobID, Kind, Harness string
+	// NoBackup is the job opt-out: the run stays on Harness.
+	NoBackup bool
+}
+
+// Route is the harness that runs a launch. BackupFor is the harness that the
+// run stands in for; it is empty when the run stays. Until and PauseID come
+// from the limit pause of BackupFor.
+type Route struct {
+	Harness, BackupFor string
+	Until              *string
+	PauseID            string
+}
+
+// Near returns the limit pause of a harness, and whether the harness is near
+// its limit: it has that pause, or its last run hit a hard limit.
+func (s *Service) Near(ctx context.Context, harness string) (p *Pause, near bool, err error) {
+	open, err := s.query(ctx, `WHERE p.scope = 'harness' AND p.target = ? AND p.source = 'limit' AND p.ended_at IS NULL`, harness)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(open) > 0 && open[0].Active {
+		return &open[0], true, nil
+	}
+	_, limited, err := s.state(ctx, harness)
+	return nil, limited, err
+}
+
+// Route sends a launch to the first usable harness of the backup chain when
+// its harness is near a limit. The launch stays when the harness has no
+// backup, the job opted out, a person held the jobs, or no backup is usable.
+func (s *Service) Route(ctx context.Context, cfg *config.Config, o RouteOpts) (Route, error) {
+	stay := Route{Harness: o.Harness}
+	if o.NoBackup || o.Kind == dispatch.KindAssistant || cfg.HarnessBackup(o.Harness) == "" {
+		return stay, nil
+	}
+	p, near, err := s.Near(ctx, o.Harness)
+	if err != nil || !near || (p != nil && p.NoBackup) {
+		return stay, err
+	}
+	chain, err := cfg.BackupChain(o.Harness)
+	if err != nil {
+		return stay, nil //nolint:nilerr // a loop is a config error that Validate refuses
+	}
+	for _, h := range chain {
+		if ok, err := s.usable(ctx, cfg, o, h); err != nil {
+			return stay, err
+		} else if ok {
+			r := Route{Harness: h, BackupFor: o.Harness}
+			if p != nil {
+				r.Until, r.PauseID = p.Until, p.ID
+			}
+			return r, nil
+		}
+	}
+	return stay, nil
+}
+
+// usable reports whether h is on, logged in, below its limit, and not held.
+func (s *Service) usable(ctx context.Context, cfg *config.Config, o RouteOpts, h string) (bool, error) {
+	if !cfg.HarnessEnabled(h) {
+		return false, nil
+	}
+	loggedOut, limited, err := s.state(ctx, h)
+	if err != nil || loggedOut || limited {
+		return false, err
+	}
+	held, err := s.Cover(ctx, o.WorkspaceID, o.JobID, o.Kind, h)
+	return held == nil, err
+}
+
+// state reads the login and the hard limit of a harness. No row is a
+// harness with a login that nobody checked.
+func (s *Service) state(ctx context.Context, harness string) (loggedOut, limited bool, err error) {
+	var authOK, limit sql.NullInt64
+	err = s.st.DB().QueryRowContext(ctx, `SELECT auth_ok, limit_exceeded FROM harness_state WHERE name = ?`, harness).Scan(&authOK, &limit)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	return authOK.Valid && authOK.Int64 == 0, limit.Valid && limit.Int64 == 1, err
 }

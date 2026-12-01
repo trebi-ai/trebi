@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 81
+const SchemaVersion = 82
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -36,6 +36,10 @@ func migrations() []string {
 		);
 		CREATE INDEX secret_activity_name_at ON secret_activity(name, at);
 		CREATE INDEX secret_activity_source_at ON secret_activity(source, at);`,
+		// 82: a run records the harness it stands in for. A pause can hold the jobs of a harness near its limit.
+		`ALTER TABLE runs ADD COLUMN backup_for TEXT NOT NULL DEFAULT '';
+		ALTER TABLE pauses ADD COLUMN no_backup INTEGER NOT NULL DEFAULT 0;
+		CREATE INDEX idx_runs_backup_for ON runs(backup_for, started_at) WHERE backup_for != '';`,
 	}
 }
 

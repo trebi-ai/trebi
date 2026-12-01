@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
@@ -463,6 +464,9 @@ type ToolPin struct {
 	// (1 to 100), until the window resets. Empty is DefaultPauseAt; "off"
 	// turns it off.
 	PauseAt string `yaml:"pause_at,omitempty"`
+	// Backup is the harness that runs the jobs of this harness when it is
+	// near a usage limit. A variant does not inherit it from its base.
+	Backup string `yaml:"backup,omitempty"`
 	// Bridge overrides global tools.bridge for this tool.
 	Bridge *BridgeConfig `yaml:"bridge,omitempty"`
 	// Compat holds the Claude file switches of Grok and OpenCode.
@@ -538,6 +542,12 @@ func HarnessAsksApproval(tool string) bool {
 	return tool != "grok"
 }
 
+// HarnessReportsUsage reports whether Trebi reads the usage windows of tool.
+// Only claude and codex have a usage source today.
+func HarnessReportsUsage(tool string) bool {
+	return tool == "claude" || tool == "codex"
+}
+
 // HarnessApproval is the approval setting of tool: "auto" (the default) or
 // "ask". A variant with no setting uses the setting of its base.
 func (c *Config) HarnessApproval(tool string) string {
@@ -576,6 +586,46 @@ func (c *Config) HarnessPauseAt(tool string) int {
 		return DefaultPauseAt
 	}
 	return n
+}
+
+// HarnessBackup is the backup harness of name, or "". A variant does not
+// use the backup of its base.
+func (c *Config) HarnessBackup(name string) string {
+	if c == nil {
+		return ""
+	}
+	if p := c.Tools.Pin(name); p != nil {
+		return strings.TrimSpace(p.Backup)
+	}
+	return ""
+}
+
+// BackupLoopError reports a backup chain that returns to a harness it
+// already visited. Path starts at Harness and ends at the repeated name.
+type BackupLoopError struct {
+	Harness string
+	Path    []string
+}
+
+func (e *BackupLoopError) Error() string {
+	next := ""
+	if len(e.Path) > 1 {
+		next = e.Path[1]
+	}
+	return fmt.Sprintf("tools.%s.backup: %s makes a loop: %s", e.Harness, next, strings.Join(e.Path, " → "))
+}
+
+// BackupChain follows the backups of name and returns the harnesses after
+// name, in order. It returns *BackupLoopError when a name repeats.
+func (c *Config) BackupChain(name string) ([]string, error) {
+	path := []string{name}
+	for next := c.HarnessBackup(name); next != ""; next = c.HarnessBackup(next) {
+		path = append(path, next)
+		if slices.Contains(path[:len(path)-1], next) {
+			return nil, &BackupLoopError{Harness: name, Path: path}
+		}
+	}
+	return path[1:], nil
 }
 
 // HarnessSupportsModel reports whether tool takes a --model launch flag.
@@ -1266,6 +1316,7 @@ func (c *Config) Validate() error {
 		if _, ok := parsePauseAt(p.PauseAt); !ok {
 			ce.add(prefix+".pause_at", fmt.Sprintf("%q is not off or a number from 1 to 100", p.PauseAt))
 		}
+		c.checkBackup(ce, name)
 		if err := validateEffort(name, c.HarnessBase(name), p.Effort); err != nil {
 			ce.add(prefix+".effort", strings.TrimPrefix(err.Error(), "tools."+name+".effort: "))
 		}
@@ -1350,6 +1401,25 @@ func (e *ConfigError) checkVariant(prefix, name string, p *ToolPin) {
 	}
 	if p.Updates != "" || p.Version != "" || p.Path != "" {
 		e.add(prefix, "a variant uses the program and the updates of its base")
+	}
+}
+
+// checkBackup checks that the backup of name is another known harness and
+// that its chain has no loop.
+func (c *Config) checkBackup(e *ConfigError, name string) {
+	b := c.HarnessBackup(name)
+	switch {
+	case b == "":
+		return
+	case b == name:
+		e.add("tools."+name+".backup", "a harness cannot be its own backup")
+	case !slices.Contains(c.Tools.Names(), b):
+		e.add("tools."+name+".backup", "no harness named "+b)
+	default:
+		var loop *BackupLoopError
+		if _, err := c.BackupChain(name); errors.As(err, &loop) && loop.Path[len(loop.Path)-1] == name {
+			e.add("tools."+name+".backup", fmt.Sprintf("%s makes a loop: %s", b, strings.Join(loop.Path, " → ")))
+		}
 	}
 }
 

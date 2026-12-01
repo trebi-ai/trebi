@@ -91,3 +91,14 @@ func TestToolApproval(t *testing.T) {
 		t.Fatal("only grok cannot ask")
 	}
 }
+
+func TestSchemaMetaBackup(t *testing.T) {
+	t.Parallel()
+	k, ok := NewSchema().Key("tools.codex.backup")
+	if !ok || k.Type != TypeString || len(k.Enum) != 0 {
+		t.Fatalf("tools.codex.backup = %+v, %v", k, ok)
+	}
+	if schemaMeta("tools.claude-sling.backup").typ != TypeString {
+		t.Fatal("variant backup is a string")
+	}
+}

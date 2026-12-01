@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const goldenPath = "testdata/schema-v81.sql"
+const goldenPath = "testdata/schema-v82.sql"
 
 func TestBaseSchemaMatchesGolden(t *testing.T) {
 	t.Parallel()
@@ -108,8 +108,8 @@ func TestMigration81(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if v, err := s.SchemaVersion(); err != nil || v != 81 {
-		t.Fatalf("version: got %d (err %v) want 81", v, err)
+	if v, err := s.SchemaVersion(); err != nil || v != SchemaVersion {
+		t.Fatalf("version: got %d (err %v) want %d", v, err, SchemaVersion)
 	}
 	if _, err := s.DB().Exec(`INSERT INTO secret_bindings (name, source, ref, created_at, updated_at) VALUES ('A', 'bitwarden', 'x#password', 't', 't')`); err != nil {
 		t.Fatal(err)
@@ -122,6 +122,50 @@ func TestMigration81(t *testing.T) {
 		t.Fatal(err)
 	}
 	if baks, _ := filepath.Glob(path + ".v80.bak"); len(baks) != 1 {
+		t.Fatalf("backup files: %v", baks)
+	}
+}
+
+func TestMigration82(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion+1, migrations()[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO pauses (id, scope, target, created_at, updated_at) VALUES ('p1', 'harness', 'codex', 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var noBackup int
+	if err := s.DB().QueryRow(`SELECT no_backup FROM pauses WHERE id = 'p1'`).Scan(&noBackup); err != nil || noBackup != 0 {
+		t.Fatalf("no_backup: got %d (err %v) want 0", noBackup, err)
+	}
+	var col string
+	if err := s.DB().QueryRow(`SELECT name FROM pragma_table_info('runs') WHERE name = 'backup_for'`).Scan(&col); err != nil {
+		t.Fatalf("runs.backup_for: %v", err)
+	}
+	var idx string
+	if err := s.DB().QueryRow(`SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_runs_backup_for'`).Scan(&idx); err != nil {
+		t.Fatalf("idx_runs_backup_for index: %v", err)
+	}
+	if baks, _ := filepath.Glob(path + ".v81.bak"); len(baks) != 1 {
 		t.Fatalf("backup files: %v", baks)
 	}
 }

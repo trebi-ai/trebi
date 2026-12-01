@@ -247,6 +247,8 @@ func schemaMeta(key string) keyMeta {
 			return keyMeta{typ: TypeString, enum: []string{"ask", "auto"}}
 		case rest == "pause_at":
 			return keyMeta{typ: TypeString} // "off" or a number from 1 to 100
+		case rest == "backup":
+			return keyMeta{typ: TypeString} // a harness name, or empty
 		case rest == "effort":
 			return keyMeta{typ: TypeString, enum: HarnessEffortLevels(tool)}
 		case rest == "bridge.inherit":
