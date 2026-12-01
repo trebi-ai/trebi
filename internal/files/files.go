@@ -31,6 +31,8 @@ type Info struct {
 	Hash      string    `json:"hash,omitempty"`
 	Oversize  bool      `json:"oversize,omitempty"`
 	Dir       bool      `json:"dir,omitempty"`
+	// Items is the count of direct children of a folder row in a Children list.
+	Items int `json:"items,omitempty"`
 }
 
 // ListOpts filters a directory walk. AfterPath is the last path from a
@@ -41,6 +43,9 @@ type ListOpts struct {
 	Limit     int
 	// Tree adds a row per directory, so a client sees the folder shape.
 	Tree bool
+	// Children lists only the direct children of the Prefix folder: folders
+	// first, then files. Paging stays in that folder.
+	Children bool
 }
 
 // MoveOpts guards a move. IfMatch applies to a file source. Overwrite
@@ -101,6 +106,7 @@ func New(maxBytes int64) *Service {
 func (s *Service) MaxBytes() int64 { return s.maxBytes }
 
 // List returns files under root, sorted by path, after AfterPath, up to Limit.
+// Children lists one folder instead, with its folders first.
 func (s *Service) List(ctx context.Context, root string, opts ListOpts) ([]Info, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
@@ -110,34 +116,44 @@ func (s *Service) List(ctx context.Context, root string, opts ListOpts) ([]Info,
 		return nil, "", err
 	}
 	root = filepath.Clean(root)
-	all, err := s.walkFiles(ctx, root, prefix, opts.Tree)
+	less := func(a, b Info) bool { return a.Path < b.Path }
+	var all []Info
+	if opts.Children {
+		less = func(a, b Info) bool {
+			if a.Dir != b.Dir {
+				return a.Dir
+			}
+			return a.Path < b.Path
+		}
+		all, err = s.readChildren(root, prefix)
+	} else {
+		all, err = s.walkFiles(ctx, root, prefix, opts.Tree)
+	}
 	if err != nil {
 		return nil, "", err
 	}
-	sort.Slice(all, func(i, j int) bool { return all[i].Path < all[j].Path })
+	sort.Slice(all, func(i, j int) bool { return less(all[i], all[j]) })
+	start := 0
+	if opts.AfterPath != "" {
+		// A cursor that is gone sorts as a file.
+		after := Info{Path: opts.AfterPath}
+		for _, it := range all {
+			if it.Path == opts.AfterPath {
+				after = it
+				break
+			}
+		}
+		start = sort.Search(len(all), func(i int) bool { return less(after, all[i]) })
+	}
 	limit := opts.Limit
 	if limit <= 0 {
 		limit = defaultListLimit
 	}
-	out := make([]Info, 0, limit)
-	for _, it := range all {
-		if opts.AfterPath != "" && it.Path <= opts.AfterPath {
-			continue
-		}
-		out = append(out, it)
-		if len(out) == limit {
-			break
-		}
-	}
+	end := min(start+limit, len(all))
+	out := append(make([]Info, 0, end-start), all[start:end]...)
 	next := ""
-	if len(out) == limit {
-		last := out[len(out)-1].Path
-		for _, it := range all {
-			if it.Path > last {
-				next = last
-				break
-			}
-		}
+	if end < len(all) && len(out) > 0 {
+		next = out[len(out)-1].Path
 	}
 	return out, next, nil
 }
@@ -525,6 +541,74 @@ func (s *Service) walkFiles(ctx context.Context, root, prefix string, tree bool)
 		all = []Info{}
 	}
 	return all, nil
+}
+
+// readChildren lists the direct children of the prefix folder. A folder row
+// carries the count of its own direct children.
+func (s *Service) readChildren(root, prefix string) ([]Info, error) {
+	dir := root
+	if prefix != "" {
+		if isProtected(prefix) {
+			return nil, fmt.Errorf("%w: %s", ErrProtectedPath, prefix)
+		}
+		joined, err := joinRoot(root, prefix)
+		if err != nil {
+			return nil, err
+		}
+		dir = joined
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		return nil, mapReadErr(err)
+	}
+	if !st.IsDir() {
+		return nil, ErrNotDir
+	}
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, mapReadErr(err)
+	}
+	all := []Info{}
+	for _, d := range ents {
+		if listSkip(d) {
+			continue
+		}
+		fi, err := d.Info()
+		if err != nil {
+			continue
+		}
+		item := Info{Path: path.Join(prefix, d.Name()), MTime: fi.ModTime().UTC()}
+		if d.IsDir() {
+			item.Dir = true
+			item.Items = countChildren(filepath.Join(dir, d.Name()))
+		} else {
+			item.SizeBytes = fi.Size()
+			item.Oversize = fi.Size() > s.maxBytes
+		}
+		all = append(all, item)
+	}
+	return all, nil
+}
+
+func countChildren(dir string) int {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, d := range ents {
+		if !listSkip(d) {
+			n++
+		}
+	}
+	return n
+}
+
+func listSkip(d fs.DirEntry) bool {
+	if d.IsDir() {
+		return skipListDir(d.Name())
+	}
+	return skipListFile(d.Name())
 }
 
 func checkIfMatch(joined, ifMatch string, exists bool) error {

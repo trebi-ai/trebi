@@ -28,6 +28,7 @@ List files of one owner.
 - `skill_scope`, `skill_owner` (string, optional): pick one skill of the name for owner `skill`.
 - `prefix` (string, optional): path prefix filter.
 - `recursive` (boolean, optional): add a row per folder, marked `dir: true`, so the tree shape is visible. Files are always listed at full depth.
+- `children` (boolean, optional): list only the files and folders directly in the `prefix` folder (the root when empty). Folders come first, and each folder row has `items`, the count of its direct children. Use it to browse a large folder: a full-depth list can fill its pages with one big folder.
 - `cursor` (string, optional): pagination cursor from a prior page.
 - `limit` (number, optional): page size.
 

@@ -109,7 +109,7 @@ func TestMatchConversation(t *testing.T) {
 
 func TestFileRootPaths(t *testing.T) {
 	t.Parallel()
-	list := WorkspaceFiles("ws1").ListPath("reports/", "reports/a.py", 20, true)
+	list := WorkspaceFiles("ws1").ListPath(FileList{Prefix: "reports/", Cursor: "reports/a.py", Limit: 20, Recursive: true})
 	if !strings.HasPrefix(list, "/v1/workspaces/ws1/files?") {
 		t.Fatalf("list %s", list)
 	}
@@ -132,11 +132,11 @@ func TestFileRootPaths(t *testing.T) {
 
 func TestFileRootJobPaths(t *testing.T) {
 	t.Parallel()
-	list := JobFiles("report", "ws1").ListPath("tools/", "tools/a.py", 20, false)
+	list := JobFiles("report", "ws1").ListPath(FileList{Prefix: "tools/", Cursor: "tools/a.py", Limit: 20, Children: true})
 	if !strings.HasPrefix(list, "/v1/jobs/report/files?") {
 		t.Fatalf("list %s", list)
 	}
-	for _, want := range []string{"prefix=tools", "cursor=tools", "limit=20", "workspace=ws1"} {
+	for _, want := range []string{"prefix=tools", "cursor=tools", "limit=20", "workspace=ws1", "children=1"} {
 		if !strings.Contains(list, want) {
 			t.Fatalf("missing %q in %s", want, list)
 		}
@@ -155,7 +155,7 @@ func TestFileRootJobPaths(t *testing.T) {
 
 func TestFileRootSkillPaths(t *testing.T) {
 	t.Parallel()
-	list := SkillFiles(SkillRef{Name: "demo"}).ListPath("scripts/", "scripts/a.py", 20, false)
+	list := SkillFiles(SkillRef{Name: "demo"}).ListPath(FileList{Prefix: "scripts/", Cursor: "scripts/a.py", Limit: 20})
 	if !strings.HasPrefix(list, "/v1/skills/demo/files?") {
 		t.Fatalf("list %s", list)
 	}

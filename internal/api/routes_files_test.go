@@ -498,6 +498,17 @@ func TestJobFilesResolveAgentFolder(t *testing.T) {
 	if !paths["AGENT.md"] || !paths["duty"] {
 		t.Fatalf("agent list missing AGENT.md or duty/: %v", paths)
 	}
+	code, list, _ = doJSON(t, "GET", base+"/v1/jobs/cmo/files?workspace="+wsID+"&children=1", nil)
+	rows, _ = list["files"].([]any)
+	first, _ := rows[0].(map[string]any)
+	if code != 200 || first["path"] != "duty" || first["dir"] != true || first["items"] == nil {
+		t.Fatalf("children list %d %v", code, list)
+	}
+	for _, r := range rows {
+		if p, _ := r.(map[string]any)["path"].(string); strings.Contains(p, "/") {
+			t.Fatalf("children list holds a nested path %q", p)
+		}
+	}
 
 	code, body, _ := doRaw(t, "PUT", base+"/v1/jobs/cmo/files/tools/run.py?workspace="+wsID, nil, []byte("print(1)\n"))
 	if code != 201 || body["path"] != "tools/run.py" {

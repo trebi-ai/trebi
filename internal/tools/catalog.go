@@ -480,11 +480,17 @@ func (in Input) buildFileList() (request.HTTPRequest, error) {
 	if err != nil {
 		return request.HTTPRequest{}, err
 	}
+	children, err := in.flag("children")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
 	root, err := in.fileRoot()
 	if err != nil {
 		return request.HTTPRequest{}, err
 	}
-	return mcpGet(root.ListPath(v[0], v[1], limit, recursive)), nil
+	return mcpGet(root.ListPath(request.FileList{
+		Prefix: v[0], Cursor: v[1], Limit: limit, Recursive: recursive, Children: children,
+	})), nil
 }
 
 // buildFileGet reads one file for one owner. stat returns JSON metadata only.

@@ -1399,15 +1399,29 @@ func SkillFiles(r SkillRef) FileRoot {
 	return FileRoot{files: base + "/files", folders: base + "/folders", q: q}
 }
 
-// ListPath builds GET {files}?prefix=&cursor=&limit=. recursive adds a row
-// per directory, so a client sees the folder shape.
-func (f FileRoot) ListPath(prefix, afterPath string, limit int, recursive bool) string {
-	kv := map[string]string{"prefix": prefix, "cursor": afterPath}
-	if limit > 0 {
-		kv["limit"] = strconv.Itoa(limit)
+// FileList is the query of one file list page.
+type FileList struct {
+	Prefix string
+	// Cursor is the last path of the previous page.
+	Cursor string
+	Limit  int
+	// Recursive adds a row per folder, so a client sees the tree shape.
+	Recursive bool
+	// Children lists only the direct children of the Prefix folder.
+	Children bool
+}
+
+// ListPath builds GET {files}?prefix=&cursor=&limit=&recursive=&children=.
+func (f FileRoot) ListPath(l FileList) string {
+	kv := map[string]string{"prefix": l.Prefix, "cursor": l.Cursor}
+	if l.Limit > 0 {
+		kv["limit"] = strconv.Itoa(l.Limit)
 	}
-	if recursive {
+	if l.Recursive {
 		kv["recursive"] = "1"
+	}
+	if l.Children {
+		kv["children"] = "1"
 	}
 	return withQuery(f.files, mergeQ(f.q, kv))
 }
