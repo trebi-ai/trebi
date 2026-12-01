@@ -10,6 +10,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/pauses"
 	"github.com/trebi-ai/trebi/internal/runs"
 )
 
@@ -81,7 +82,7 @@ func TestLaunchOptsWorkingDirCoversG5(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lopts := launchOpts(runCreateRequest{Kind: runs.KindAgent, Job: "cmo"}, runs.ReasonManual, "", "", spec, nil)
+	lopts := launchOpts(runCreateRequest{Kind: runs.KindAgent, Job: "cmo"}, runs.ReasonManual, pauses.Route{}, "", spec, nil)
 	if lopts.WorkingDir != wsDir {
 		t.Fatalf("agent cwd=%q want workspace root %q", lopts.WorkingDir, wsDir)
 	}

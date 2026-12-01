@@ -21,6 +21,7 @@ import (
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/chains"
+	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -212,6 +213,8 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 	}
 	kit := s.ws.OwnerKit(r.Context(), body.Workspace, body.Job)
 	harness, prompt, spec := runSpec(row.Path, body.Harness, body.PromptOverride, kit)
+	rt := s.routeRun(r.Context(), body, harness, spec, kit)
+	harness = rt.Harness
 	if !s.fillRun(w, r, &body, spec) {
 		return
 	}
@@ -233,7 +236,7 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 				prompt = composed
 			}
 		}
-		s.handleRunsDryRun(w, r, body, reason, harness, prompt)
+		s.handleRunsDryRun(w, r, body, reason, rt, prompt)
 		return
 	}
 	var budgetWarning string
@@ -248,7 +251,7 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 	}
 
 	// One launch path: CreateAndLaunch (a real pane when the binary is present; harness=fake for CI).
-	lopts := launchOpts(body, reason, harness, prompt, spec, kit)
+	lopts := launchOpts(body, reason, rt, prompt, spec, kit)
 	lopts.JobSkills = spec.Skills
 	lopts.JobConnectors = spec.Connectors
 	lopts.Wake = wake
@@ -483,6 +486,23 @@ func runSpec(path, harness, prompt string, kit *job.KitYAML) (string, string, *j
 	return harness, prompt, spec
 }
 
+// routeRun is the harness of a launch: the one the body names, or the job
+// harness, or its backup when that harness is near a limit.
+func (s *Server) routeRun(ctx context.Context, body runCreateRequest, harness string, spec *job.Job, kit *job.KitYAML) pauses.Route {
+	stay := pauses.Route{Harness: harness}
+	if body.Harness != "" || spec == nil || s.pauses == nil {
+		return stay
+	}
+	cfg, _ := config.Load()
+	rt, err := s.pauses.Route(ctx, cfg, pauses.RouteOpts{WorkspaceID: body.Workspace, JobID: body.jobID, Kind: body.Kind,
+		Harness: harness, NoBackup: !spec.BackupAllowed(kit)})
+	if err != nil {
+		s.log.Warn("backup route", "job", body.Job, "error", err)
+		return stay
+	}
+	return rt
+}
+
 // expandLaunchPrompt fills {{job_dir}}/{{workspace_dir}} and caller inputs.
 // Operator wakes still go through the composer for {{agent_dir}}.
 func (s *Server) expandLaunchPrompt(ctx context.Context, wsID string, spec *job.Job, prompt string, extra map[string]string) string {
@@ -500,7 +520,8 @@ func (s *Server) expandLaunchPrompt(ctx context.Context, wsID string, spec *job.
 
 // launchOpts builds the launch options: cwd and session knobs from the spec,
 // plus the fake harness override for tests/e2e.
-func launchOpts(body runCreateRequest, reason runs.RunReason, harness, prompt string, spec *job.Job, kit *job.KitYAML) runs.LaunchOpts {
+func launchOpts(body runCreateRequest, reason runs.RunReason, rt pauses.Route, prompt string, spec *job.Job, kit *job.KitYAML) runs.LaunchOpts {
+	harness := rt.Harness
 	lopts := runs.LaunchOpts{
 		CreateOpts: runs.CreateOpts{
 			WorkspaceID:     body.Workspace,
@@ -509,6 +530,7 @@ func launchOpts(body runCreateRequest, reason runs.RunReason, harness, prompt st
 			Kind:            body.Kind,
 			Reason:          reason,
 			Harness:         harness,
+			BackupFor:       rt.BackupFor,
 			PromptPreview:   prompt,
 			Inputs:          body.inputs,
 			Trigger:         body.trigger,
@@ -516,10 +538,11 @@ func launchOpts(body runCreateRequest, reason runs.RunReason, harness, prompt st
 			ConversationKey: body.conversationKey,
 		},
 		Prompt: prompt,
+		Routed: body.Harness == "",
 	}
 	if spec != nil {
 		// Agents resolve to the workspace root unless working_dir: is set (G.5).
-		d := spec.LaunchDefaultsWithKit(kit)
+		d := spec.LaunchDefaultsOn(kit, harness)
 		lopts.WorkingDir = d.WorkingDir
 		lopts.IfRunning = d.IfRunning
 		lopts.Env, lopts.FolderEnv = d.Env, d.FolderEnv
@@ -702,8 +725,9 @@ func (s *Server) handleRunKill(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleRunsDryRun evaluates when: gates on schedule triggers without launching (B25).
-func (s *Server) handleRunsDryRun(w http.ResponseWriter, r *http.Request, body runCreateRequest, reason runs.RunReason, harness, prompt string) {
+func (s *Server) handleRunsDryRun(w http.ResponseWriter, r *http.Request, body runCreateRequest, reason runs.RunReason, rt pauses.Route, prompt string) {
 	ctx := r.Context()
+	harness := rt.Harness
 	workspace, jobName, kind := body.Workspace, body.Job, body.Kind
 	// Resolve job file through the A4 resolver.
 	var j *job.Job
@@ -751,6 +775,9 @@ func (s *Server) handleRunsDryRun(w http.ResponseWriter, r *http.Request, body r
 		"path":           path,
 		"when":           verdicts,
 		"vars":           vars,
+	}
+	if rt.BackupFor != "" {
+		out["backup_for"] = rt.BackupFor
 	}
 	if body.filled != nil {
 		out["missing"] = body.filled.Missing

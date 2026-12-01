@@ -24,7 +24,13 @@ harness:
   name: claude
   model: opus
   effort: xhigh
+  backup: false
 ```
+
+`backup: false` keeps the job on its harness when that harness is near a usage
+limit. Without it, the job moves to the backup harness of its harness (see the
+`harness` tool, `patch`, `backup`). It falls through to the agent value, then
+to `true`.
 
 `model` and `effort` fall through to the agent `model` and `effort` when the job
 and its agent use the same harness, then to `tools.<harness>.model|effort` in
@@ -72,7 +78,7 @@ or `default`.
 - `archived` (string, optional): `false` (the default) hides archived jobs, `true` shows only archived jobs, `all` shows both. Each row carries `archived_at`, `archived_with_agent`, and `run_count`. The reply carries `counts` (`current`, `archived`).
 
 ### show
-Read one job definition. `description` is the description of the job file. `inputs` lists the inputs in form order: `name`, `label`, `help`, `type`, `required`, `default`, `enum`, `format`, `min`, `max`, and `declared` (`false` for a `{{placeholder}}` that the `inputs` block does not declare; it is free text). `folder_env` describes the `.env` file in the working dir: `found`, `enabled`, `path`, `keys`, `skipped` (`line`, `reason`), `error`, and `overridden` (keys that `env` replaces). It never holds a value. `env_file` is the JOB.md key, or null. `harness`, `model`, and `effort` are the values of the job file. `resolved_harness`, `resolved_model`, and `resolved_effort` are the values that a run uses, and `harness_source`, `model_source`, and `effort_source` tell where each comes from: `job`, `agent`, or `default`. `archived_skills` lists the archived skills that the job asks for (`name`, `ref`, `scope`): the skills of its job and agent scopes, and the global skills that `skills:` names. A run does not use them. `routes` lists the routes that send messages to the job: each has `connection`, `id`, `gets`, `use_for`, `filters`, and `problems`. Change a route with `connector.routing_set`. `triggers` holds the schedules only. `handoff` has `setting` (the `team.handoff` key, or null), `routed` (a route sends messages to the job), and `allowed` (a run of the job may hand work to agents).
+Read one job definition. `description` is the description of the job file. `inputs` lists the inputs in form order: `name`, `label`, `help`, `type`, `required`, `default`, `enum`, `format`, `min`, `max`, and `declared` (`false` for a `{{placeholder}}` that the `inputs` block does not declare; it is free text). `folder_env` describes the `.env` file in the working dir: `found`, `enabled`, `path`, `keys`, `skipped` (`line`, `reason`), `error`, and `overridden` (keys that `env` replaces). It never holds a value. `env_file` is the JOB.md key, or null. `harness`, `model`, and `effort` are the values of the job file. `resolved_harness`, `resolved_model`, and `resolved_effort` are the values that a run uses, and `harness_source`, `model_source`, and `effort_source` tell where each comes from: `job`, `agent`, or `default` (a model or effort of a backup harness has the source `backup`). `backup` is the job file value (`true`, `false`, or null), `resolved_backup` is the value that a run uses, `backup_source` tells where it comes from (`job`, `agent`, or `default`), and `runs_on_now` is `{harness, backup_for}` while a launch goes to a backup, else null. `archived_skills` lists the archived skills that the job asks for (`name`, `ref`, `scope`): the skills of its job and agent scopes, and the global skills that `skills:` names. A run does not use them. `routes` lists the routes that send messages to the job: each has `connection`, `id`, `gets`, `use_for`, `filters`, and `problems`. Change a route with `connector.routing_set`. `triggers` holds the schedules only. `handoff` has `setting` (the `team.handoff` key, or null), `routed` (a route sends messages to the job), and `allowed` (a run of the job may hand work to agents).
 - `name` (string, required): job name.
 - `workspace` (string, optional): workspace id.
 
@@ -140,6 +146,7 @@ field returns `validation`; it is never a silent success.
 - `harness` (string, optional): agent tool that runs the job; empty clears it, and the job uses the harness of its agent.
 - `model` (string, optional): job model override; empty clears it.
 - `effort` (string, optional): job effort override; empty clears it.
+- `backup` (boolean or null, optional): `false` keeps the job on its harness near a usage limit; `true` or `null` removes the key, so the agent value or the default (move to the backup) applies.
 - `title` (string, optional): display title.
 - `description` (string, optional): description text.
 - `working_dir` (string, optional): run directory.

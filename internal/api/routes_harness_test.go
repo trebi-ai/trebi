@@ -237,6 +237,70 @@ func TestHarnessPatchSettings(t *testing.T) {
 	}
 }
 
+func TestHarnessPatchBackup(t *testing.T) {
+	_, base := startTestServer(t)
+	for _, n := range []string{"claude", "codex"} {
+		if code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/"+n, map[string]any{"enabled": true}); code != 200 {
+			t.Fatalf("enable %s: %d %v", n, code, body)
+		}
+	}
+	code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/claude", map[string]any{"backup": "codex"})
+	if code != 200 || body["backup"] != "codex" {
+		t.Fatalf("set backup: %d %v", code, body)
+	}
+	for _, c := range []struct {
+		name, backup string
+	}{{"codex", "claude"}, {"claude", "claude"}, {"claude", "nope"}} {
+		code, body, _ = doJSON(t, "PATCH", base+"/v1/harnesses/"+c.name, map[string]any{"backup": c.backup})
+		if code != 400 {
+			t.Fatalf("%s backup %s: %d %v", c.name, c.backup, code, body)
+		}
+	}
+	_, list, _ := doJSON(t, "GET", base+"/v1/harnesses", nil)
+	rows := map[string]map[string]any{}
+	for _, h := range list["harnesses"].([]any) {
+		m := h.(map[string]any)
+		rows[m["name"].(string)] = m
+	}
+	if rows["claude"]["backup"] != "codex" || rows["claude"]["backup_active"] != nil || rows["claude"]["reports_usage"] != true {
+		t.Fatalf("claude row: %v", rows["claude"])
+	}
+	if rows["codex"]["backup"] != nil || rows["fake"]["reports_usage"] != false {
+		t.Fatalf("other rows: %v %v", rows["codex"], rows["fake"])
+	}
+	code, body, _ = doJSON(t, "PATCH", base+"/v1/harnesses/claude", map[string]any{"backup": ""})
+	if code != 200 || body["backup"] != nil {
+		t.Fatalf("clear backup: %d %v", code, body)
+	}
+}
+
+func TestDeleteVariantRelinksBackup(t *testing.T) {
+	_, base := startTestServer(t)
+	for _, n := range []string{"claude", "codex"} {
+		doJSON(t, "PATCH", base+"/v1/harnesses/"+n, map[string]any{"enabled": true})
+	}
+	if code, body, _ := doJSON(t, "POST", base+"/v1/harnesses", map[string]any{"name": "claude-zai", "base": "claude"}); code != http.StatusCreated {
+		t.Fatalf("create %d %v", code, body)
+	}
+	for n, b := range map[string]string{"claude-zai": "codex", "codex": ""} {
+		if code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/"+n, map[string]any{"backup": b}); code != 200 {
+			t.Fatalf("backup of %s: %d %v", n, code, body)
+		}
+	}
+	if code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/claude", map[string]any{"backup": "claude-zai"}); code != 200 {
+		t.Fatalf("claude backup: %d %v", code, body)
+	}
+	if code, body, _ := doJSON(t, "DELETE", base+"/v1/harnesses/claude-zai", nil); code != http.StatusNoContent {
+		t.Fatalf("delete %d %v", code, body)
+	}
+	_, list, _ := doJSON(t, "GET", base+"/v1/harnesses", nil)
+	for _, h := range list["harnesses"].([]any) {
+		if m := h.(map[string]any); m["name"] == "claude" && m["backup"] != "codex" {
+			t.Fatalf("claude backup after delete: %v", m["backup"])
+		}
+	}
+}
+
 func TestHarnessFilesRoutes(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	_, base := startTestServer(t)

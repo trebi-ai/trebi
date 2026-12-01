@@ -19,6 +19,7 @@ func (s *Server) routePauses(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/pauses/{id}", s.handlePauseGet)
 	mux.HandleFunc("PATCH /v1/pauses/{id}", s.handlePauseUpdate)
 	mux.HandleFunc("POST /v1/pauses/{id}/resume", s.handlePauseResume)
+	mux.HandleFunc("POST /v1/pauses/{id}/hold", s.handlePauseHold)
 }
 
 // activePauses returns the open pauses, or none when the read fails.
@@ -278,6 +279,29 @@ func (s *Server) handlePauseResume(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writePauseErr(w, err)
 		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+// handlePauseHold keeps the jobs of a harness near its limit on that harness:
+// no run moves to the backup until the pause ends.
+func (s *Server) handlePauseHold(w http.ResponseWriter, r *http.Request) {
+	if !requirePauseWriter(w, r) {
+		return
+	}
+	p, err := s.pauses.HoldJobs(r.Context(), r.PathValue("id"), pauseCreator(r))
+	if errors.Is(err, pauses.ErrInvalid) {
+		writeErr(w, http.StatusBadRequest, "invalid", err.Error())
+		return
+	}
+	if err != nil {
+		writePauseErr(w, err)
+		return
+	}
+	if s.alerts != nil {
+		if err := s.alerts.ResolveSubject(r.Context(), "backup/"+p.Target, "held"); err != nil {
+			s.log.Warn("close harness_backup", "harness", p.Target, "error", err)
+		}
 	}
 	writeJSON(w, http.StatusOK, p)
 }

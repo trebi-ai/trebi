@@ -1,10 +1,13 @@
 package api_test
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/trebi-ai/trebi/internal/store"
 )
 
 func TestPauseRoutes(t *testing.T) {
@@ -102,5 +105,78 @@ func TestPauseRoutes(t *testing.T) {
 	_, all, _ := doJSON(t, "GET", base+"/v1/pauses?all=true", nil)
 	if len(open["pauses"].([]any)) != 2 || len(all["pauses"].([]any)) != 3 {
 		t.Fatalf("list: open=%v all=%v", open, all)
+	}
+}
+
+func TestPauseHold(t *testing.T) {
+	_, base, dir := startAPI(t)
+	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
+	limitPause(t, st, "pse_limit", "fake")
+	code, p, _ := doJSON(t, "POST", base+"/v1/pauses/pse_limit/hold", nil)
+	if code != 200 || p["no_backup"] != true || p["active"] != true {
+		t.Fatalf("hold: %d %v", code, p)
+	}
+	code, p, _ = doJSON(t, "POST", base+"/v1/pauses", map[string]any{"scope": "all"})
+	if code != 201 || p["no_backup"] != nil {
+		t.Fatalf("user pause: %d %v", code, p)
+	}
+	if code, out, _ := doJSON(t, "POST", base+"/v1/pauses/"+p["id"].(string)+"/hold", nil); code != 400 {
+		t.Fatalf("hold of a user pause: %d %v", code, out)
+	}
+	if code, _, _ := doJSON(t, "POST", base+"/v1/pauses/pse_missing/hold", nil); code != 404 {
+		t.Fatalf("missing: %d", code)
+	}
+}
+
+// TestManualRunRoutesWhenNoHarness: a manual run with no harness goes to the
+// backup of a harness near its limit. An explicit harness stays.
+func TestManualRunRoutesWhenNoHarness(t *testing.T) {
+	_, base, dir := startAPI(t)
+	for _, n := range []string{"claude", "codex"} {
+		doJSON(t, "PATCH", base+"/v1/harnesses/"+n, map[string]any{"enabled": true})
+	}
+	if code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/claude", map[string]any{"backup": "codex"}); code != 200 {
+		t.Fatalf("backup: %d %v", code, body)
+	}
+	wsDir := t.TempDir()
+	jobPath := writeJobFile(t, wsDir, "ops/demo")
+	if err := os.WriteFile(jobPath, []byte("---\nharness: claude\n---\n\nDo work.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wsID := addWorkspace(t, base, wsDir, "bk-ws")
+	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
+	limitPause(t, st, "pse_limit", "claude")
+	if _, err := st.DB().Exec(`UPDATE harness_state SET auth_ok = 1 WHERE name = 'codex'`); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := doJSON(t, "POST", base+"/v1/jobs/ops%2Fdemo/run", map[string]any{"workspace": wsID, "dry_run": true})
+	if code != 200 || out["harness"] != "codex" || out["backup_for"] != "claude" {
+		t.Fatalf("routed dry run: %d %v", code, out)
+	}
+	code, out, _ = doJSON(t, "POST", base+"/v1/jobs/ops%2Fdemo/run", map[string]any{"workspace": wsID, "dry_run": true, "harness": "claude"})
+	if code != 200 || out["harness"] != "claude" || out["backup_for"] != nil {
+		t.Fatalf("explicit dry run: %d %v", code, out)
+	}
+	code, out, _ = doJSON(t, "PATCH", base+"/v1/jobs/ops%2Fdemo?workspace="+wsID, map[string]any{"backup": false})
+	if code != 200 {
+		t.Fatalf("patch backup: %d %v", code, out)
+	}
+	code, out, _ = doJSON(t, "GET", base+"/v1/jobs/ops%2Fdemo?workspace="+wsID, nil)
+	if code != 200 || out["backup"] != false || out["resolved_backup"] != false || out["backup_source"] != "job" || out["runs_on_now"] != nil {
+		t.Fatalf("job detail: %d %v", code, out)
+	}
+	code, out, _ = doJSON(t, "POST", base+"/v1/jobs/ops%2Fdemo/run", map[string]any{"workspace": wsID, "dry_run": true})
+	if code != 200 || out["harness"] != "claude" || out["backup_for"] != nil {
+		t.Fatalf("opt-out dry run: %d %v", code, out)
+	}
+}
+
+func limitPause(t *testing.T, st *store.Store, id, harness string) {
+	t.Helper()
+	now := time.Now().UTC().Format(time.RFC3339)
+	until := time.Now().UTC().Add(2 * time.Hour).Format(time.RFC3339)
+	if _, err := st.DB().Exec(`INSERT INTO pauses (id, scope, target, until_at, source, created_by, created_at, updated_at)
+		VALUES (?, 'harness', ?, ?, 'limit', 'trebi', ?, ?)`, id, harness, until, now, now); err != nil {
+		t.Fatal(err)
 	}
 }

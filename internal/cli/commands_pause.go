@@ -69,6 +69,13 @@ func pauseCommand() *cli.Command {
 				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
 				Action:    runPauseResume,
 			},
+			{
+				Name:      "hold",
+				Usage:     "keep the jobs of a harness near its limit on it, with no backup",
+				ArgsUsage: "<pause-id>",
+				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Action:    runPauseHold,
+			},
 		},
 	}
 }
@@ -196,6 +203,22 @@ func runPauseResume(_ context.Context, c *cli.Command) error {
 	}
 	var p pauses.Pause
 	if err := client.DoHTTP(request.BuildPauseResume(id), &p); err != nil {
+		return err
+	}
+	return printPause(c, p)
+}
+
+func runPauseHold(_ context.Context, c *cli.Command) error {
+	id := c.Args().First()
+	if id == "" {
+		return fmt.Errorf("pause id required")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var p pauses.Pause
+	if err := client.DoHTTP(request.BuildPauseHold(id), &p); err != nil {
 		return err
 	}
 	return printPause(c, p)

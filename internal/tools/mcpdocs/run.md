@@ -6,7 +6,7 @@ Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error
 
 A launch blocks until the queue accepts the run. Poll `show` for status changes.
 
-A run is one harness session. Resume reopens the same run as a new turn: the run id stays, and `turn_count` goes up. A run between turns shows the status of its last turn. `duration_ms` is the active time of all turns, and the cost is the sum of all turns. `previous_run_id` names the run that a new session follows, for example a rerun.
+A run is one harness session. Resume reopens the same run as a new turn: the run id stays, and `turn_count` goes up. A run between turns shows the status of its last turn. `duration_ms` is the active time of all turns, and the cost is the sum of all turns. `previous_run_id` names the run that a new session follows, for example a rerun. `backup_for` names the harness that a run stands in for, when a usage limit moved the job to its backup; it is absent otherwise.
 
 ## Actions
 
