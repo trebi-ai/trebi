@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const goldenPath = "testdata/schema-v82.sql"
+const goldenPath = "testdata/schema-v83.sql"
 
 func TestBaseSchemaMatchesGolden(t *testing.T) {
 	t.Parallel()
@@ -166,6 +166,41 @@ func TestMigration82(t *testing.T) {
 		t.Fatalf("idx_runs_backup_for index: %v", err)
 	}
 	if baks, _ := filepath.Glob(path + ".v81.bak"); len(baks) != 1 {
+		t.Fatalf("backup files: %v", baks)
+	}
+}
+
+func TestMigration83(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if err := applyStep(d, baseVersion+1+i, migrations()[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var def string
+	if err := s.DB().QueryRow(`SELECT dflt_value FROM pragma_table_info('runs') WHERE name = 'send_json'`).Scan(&def); err != nil || def != "'{}'" {
+		t.Fatalf("runs.send_json default: got %q (err %v)", def, err)
+	}
+	if baks, _ := filepath.Glob(path + ".v82.bak"); len(baks) != 1 {
 		t.Fatalf("backup files: %v", baks)
 	}
 }

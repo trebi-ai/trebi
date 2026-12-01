@@ -18,7 +18,13 @@ const webhookConnector = "webhook"
 type Access struct {
 	Connectors []string // kit: connection ids and slugs
 	Trigger    string   // connection id or slug of the read grant; "" when none
+	// Send is the send mode of each connection id that can send.
+	Send map[string]job.SendMode
 }
+
+// Checked reports that Trebi checks the recipients of the connection in
+// this run: the run has no tool of it that sends on its own.
+func (a Access) Checked(connID string) bool { return a.Send[connID] == job.SendTrebi }
 
 // InKit reports whether the kit names the connection.
 func (a Access) InKit(id, slug string) bool {
@@ -44,11 +50,14 @@ func grantable(connector string) bool {
 // RunAccess reads the access of a run from its row. The grant is not
 // stored: it comes from the trigger connector on each check.
 func (s *Service) RunAccess(ctx context.Context, runID string) Access {
-	var conns, trig sql.NullString
-	if err := s.st.DB().QueryRowContext(ctx, `SELECT connectors_json, trigger_connector FROM runs WHERE id = ?`, runID).Scan(&conns, &trig); err != nil {
+	var conns, trig, send sql.NullString
+	if err := s.st.DB().QueryRowContext(ctx, `SELECT connectors_json, trigger_connector, send_json FROM runs WHERE id = ?`, runID).Scan(&conns, &trig, &send); err != nil {
 		return Access{}
 	}
 	var a Access
+	if send.Valid {
+		_ = json.Unmarshal([]byte(send.String), &a.Send) // a bad row has no modes
+	}
 	if conns.Valid {
 		_ = json.Unmarshal([]byte(conns.String), &a.Connectors) // a bad row has no kit
 	}

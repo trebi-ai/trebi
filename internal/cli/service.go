@@ -782,6 +782,7 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	srv.BindPauses(cp.Pauses)
 	srv.BindLinks(cp.Links)
 	srv.BindOutbox(cp.Outbox)
+	srv.BindChannels(cp.Channels)
 	srv.BindRouter(cp.Router)
 	srv.BindAssistant(cp)
 	srv.Skills().WithUserHome(harness.UserHome())

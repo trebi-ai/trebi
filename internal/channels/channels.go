@@ -47,6 +47,8 @@ type Sessions interface {
 	ConnectionFor(ref, workspaceID string) string
 	// IsChannel reports whether a connector holds conversations.
 	IsChannel(name string) bool
+	// SlugOf returns the slug of a connection id.
+	SlugOf(id string) string
 }
 
 // LiveTurns tells which conversations have a live turn. The channels
@@ -63,10 +65,12 @@ type Service struct {
 	conn  Sessions
 	convs *conversations.Service
 	turns LiveTurns
+	gate  SendGate
 	log   *slog.Logger
 
 	mu     sync.Mutex
 	typing map[string]*typingState
+	sent   map[string][]string // message ids of a send row, until Send reads them
 }
 
 // typingState tracks one live conversation's typing pulse. expired stays
@@ -78,12 +82,14 @@ type typingState struct {
 	expired   bool
 }
 
-// New creates a channels service. Replies go to ob.
-func New(st *store.Store, ob *outbox.Service, conn Sessions, convs *conversations.Service) *Service {
+// New creates a channels service. Replies go to ob. The gate checks the
+// contacts of a run that sends; without it, a send is not checked.
+func New(st *store.Store, ob *outbox.Service, conn Sessions, convs *conversations.Service, gate SendGate) *Service {
 	return &Service{
-		st: st, ob: ob, conn: conn, convs: convs,
+		st: st, ob: ob, conn: conn, convs: convs, gate: gate,
 		log:    slog.Default().With("source", "channels"),
 		typing: map[string]*typingState{},
+		sent:   map[string][]string{},
 	}
 }
 
@@ -165,19 +171,45 @@ func (s *Service) Deliver(ctx context.Context, r outbox.Row) error {
 	} else if len(limits.Formats) > 0 {
 		format = limits.Formats[0]
 	}
+	var extra sendParts
+	if r.Purpose == outbox.PurposeSend {
+		if err := extra.decode(r.Parts); err != nil {
+			return outbox.Permanent{Err: err}
+		}
+		format = cmp.Or(extra.Format, format)
+	}
+	room := r.Room
+	if room == "" && r.Recipients != "" {
+		var res protocol.RoomResult
+		if err := s.conn.Call(ctx, instance, protocol.MethodRoomsOpen, protocol.RoomOpenParams{User: r.Recipients}, &res); err != nil {
+			return deliverErr(err)
+		}
+		room = res.Room.ID
+	}
+	files, cleanup, err := extra.files()
+	if err != nil {
+		return outbox.Permanent{Err: err}
+	}
+	defer cleanup()
 	parts := splitText(r.Body, limits.MaxText)
+	ids := make([]string, 0, len(parts))
 	for i, part := range parts {
 		key := r.ID
 		if len(parts) > 1 {
 			key = fmt.Sprintf("%s:%d", r.ID, i+1)
 		}
+		p := protocol.SendParams{Room: room, Thread: r.Thread, Text: part, Format: format, Key: key}
+		if i == 0 {
+			p.Attachments = files
+		}
 		var res protocol.SendResult
-		err := s.conn.Call(ctx, instance, protocol.MethodMessagesSend, protocol.SendParams{
-			Room: r.Room, Thread: r.Thread, Text: part, Format: format, Key: key,
-		}, &res)
-		if err != nil {
+		if err := s.conn.Call(ctx, instance, protocol.MethodMessagesSend, p, &res); err != nil {
 			return deliverErr(err)
 		}
+		ids = append(ids, res.MessageID)
+	}
+	if r.Purpose == outbox.PurposeSend {
+		s.remember(r.ID, ids)
 	}
 	return nil
 }

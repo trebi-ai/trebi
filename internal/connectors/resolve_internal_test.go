@@ -131,7 +131,7 @@ func TestTriggerAccess(t *testing.T) {
 	}
 }
 
-// TestSendIssues checks the channel_send_tool warning of an agent kit.
+// TestSendIssues checks the send warnings of an agent kit.
 func TestSendIssues(t *testing.T) {
 	t.Parallel()
 	conn := func(channel bool) Resolved {
@@ -144,42 +144,53 @@ func TestSendIssues(t *testing.T) {
 		}
 		return r
 	}
+	trebi := map[string]job.SendMode{"slack": job.SendTrebi}
 	cases := []struct {
 		name     string
 		channel  bool
 		kind     string
+		send     map[string]job.SendMode
 		body     string
 		followup string
-		want     []string // path and message start
+		want     []string // code, path, and message part
 	}{
-		{"send line", true, "agent", "Hello.\nPost the answer with `slack-cli send`.\n", "",
-			[]string{"prompt line 2 tells the agent to post with slack-cli;"}},
-		{"followup line", true, "agent", "Hello.", "Reply with slack-cli.",
-			[]string{"followup_prompt line 1 tells the agent to post with slack-cli;"}},
-		{"not a channel", false, "agent", "Post the answer with slack-cli send.", "", nil},
-		{"no send verb", true, "agent", "Use slack-cli to read the history.", "", nil},
-		{"no command", true, "agent", "Send the answer to the room.", "", nil},
-		{"command as part of a word", true, "agent", "Send it with slack-cli-extra now.", "", nil},
-		{"job", true, "job", "Post the answer with slack-cli send.", "", nil},
-		{"line forbids the send", true, "agent", "Trebi sends it. Do not post it with `slack-cli send`.", "", nil},
+		{"direct by default", true, "agent", nil, "Hello.", "",
+			[]string{"send_unchecked kit.connectors slack sends with its own tools"}},
+		{"direct set", true, "agent", map[string]job.SendMode{"slack": job.SendDirect}, "Hello.", "",
+			[]string{"send_unchecked kit.connectors Set send: trebi on slack"}},
+		{"send line", true, "agent", trebi, "Hello.\nPost the answer with `slack-cli send`.\n", "",
+			[]string{"send_tool_hidden prompt line 2 tells the agent to send with slack-cli"}},
+		{"followup line", true, "agent", trebi, "Hello.", "Reply with slack-cli.",
+			[]string{"send_tool_hidden followup_prompt line 1 tells the agent to send with slack-cli"}},
+		{"cli without sends", false, "agent", nil, "Post the answer with slack-cli send.", "", nil},
+		{"mode on a connection that cannot send", false, "agent", trebi, "Hello.", "",
+			[]string{"send_mode_unused kit.connectors slack cannot message people"}},
+		{"no send verb", true, "agent", trebi, "Use slack-cli to read the history.", "", nil},
+		{"no command", true, "agent", trebi, "Send the answer to the room.", "", nil},
+		{"command as part of a word", true, "agent", trebi, "Send it with slack-cli-extra now.", "", nil},
+		{"job", true, "job", trebi, "Post the answer with slack-cli send.", "", nil},
+		{"line forbids the send", true, "agent", trebi, "Trebi sends it. Do not post it with `slack-cli send`.", "", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			j := &job.Job{Kind: tc.kind, Prompt: tc.body, FollowupPrompt: tc.followup, Kit: &job.KitYAML{Connectors: []string{"slack", "missing"}}}
+			j := &job.Job{Kind: tc.kind, Name: "ellis", Prompt: tc.body, FollowupPrompt: tc.followup,
+				Kit: &job.KitYAML{Connectors: []string{"slack", "missing"}, Send: tc.send}}
 			resolve := func(ref string) (Resolved, bool) { return conn(tc.channel), ref == "slack" }
 			var got []string
 			for _, is := range kitSendIssues(j, resolve) {
-				if is.Code != job.CodeChannelSendTool || is.Severity != job.SeverityWarning {
+				if is.Severity != job.SeverityWarning {
 					t.Errorf("issue = %+v", is)
 				}
-				got = append(got, is.Path+" "+is.Message)
+				got = append(got, is.Code+" "+is.Path+" "+is.Message)
 			}
 			if len(got) != len(tc.want) {
 				t.Fatalf("issues = %q, want %q", got, tc.want)
 			}
 			for i, w := range tc.want {
-				if !strings.HasPrefix(got[i], strings.Split(w, " ")[0]+" ") || !strings.Contains(got[i], strings.SplitN(w, " ", 2)[1]) {
+				code, rest, _ := strings.Cut(w, " ")
+				path, text, _ := strings.Cut(rest, " ")
+				if !strings.HasPrefix(got[i], code+" "+path+" ") || !strings.Contains(got[i], text) {
 					t.Errorf("issue %d = %q, want %q", i, got[i], w)
 				}
 			}
@@ -262,5 +273,57 @@ func TestFingerprintUsesRevision(t *testing.T) {
 	stub.rev = 2
 	if svc.fingerprint(r) == a {
 		t.Fatal("a rebind did not change the fingerprint")
+	}
+}
+
+func TestSlugRewriteNamedEntry(t *testing.T) {
+	t.Parallel()
+	w := &slugRewrite{old: "gmail-3", new: "gmail"}
+	cases := []struct{ name, path, in, want string }{
+		{"agent kit", "AGENT.md",
+			"---\nkit:\n  connectors:\n    - email\n    - {name: gmail-3, send: direct}\n    - gmail-3-x\n---\n\nBody gmail-3.\n",
+			"---\nkit:\n  connectors:\n    - email\n    - {name: gmail, send: direct}\n    - gmail-3-x\n---\n\nBody gmail-3.\n"},
+		{"job block map", "JOB.md",
+			"---\nconnectors:\n  - name: \"gmail-3\"\n    send: trebi\n  - gmail-3\n---\n\nRun.\n",
+			"---\nconnectors:\n  - name: \"gmail\"\n    send: trebi\n  - gmail\n---\n\nRun.\n"},
+		{"scalars as before", "JOB.md", "---\nconnectors: [gmail-3]\n---\n\nRun.\n", "---\nconnectors: [gmail]\n---\n\nRun.\n"},
+		{"name outside connectors", "JOB.md", "---\ntitle: x\nname: gmail-3\n---\n\nRun.\n", "---\ntitle: x\nname: gmail-3\n---\n\nRun.\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, _ := w.rewrite(tc.path, []byte(tc.in))
+			if string(got) != tc.want {
+				t.Fatalf("got %q\nwant %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestResolvedSendMode checks the default and the set send mode.
+func TestResolvedSendMode(t *testing.T) {
+	t.Parallel()
+	chan2 := func(f ...string) Resolved {
+		return Resolved{ID: "con_1", Slug: "chat", Manifest: manifest.Manifest{Channel: &manifest.Channel{Features: f}}}
+	}
+	cases := []struct {
+		name string
+		r    Resolved
+		set  map[string]job.SendMode
+		want job.SendMode
+	}{
+		{"history and rooms go through Trebi", chan2(manifest.FeatureHistory, manifest.FeatureRoomsList), nil, job.SendTrebi},
+		{"no history is direct", chan2(manifest.FeatureRoomsList), nil, job.SendDirect},
+		{"no channel is direct", Resolved{Slug: "x"}, nil, job.SendDirect},
+		{"slug sets direct", chan2(manifest.FeatureHistory, manifest.FeatureRoomsList), map[string]job.SendMode{"chat": job.SendDirect}, job.SendDirect},
+		{"id sets trebi", chan2(), map[string]job.SendMode{"con_1": job.SendTrebi}, job.SendTrebi},
+		{"invalid mode is ignored", chan2(), map[string]job.SendMode{"chat": "bogus"}, job.SendDirect},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.r.SendMode(tc.set); got != tc.want {
+				t.Fatalf("mode = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

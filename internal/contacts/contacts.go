@@ -166,16 +166,29 @@ func (l List) EmailOnly() error {
 }
 
 // Target is one place a message goes to. Via is ViaEmail or a connection
-// slug. To is an address, or a person or room id on the connection.
-type Target struct{ Via, To string }
+// slug. To is an address, or a person or room id on the connection. Addr
+// marks an email address that goes through a connection: a plain address or
+// domain entry allows it on any connection.
+type Target struct {
+	Via, To string
+	Addr    bool
+}
 
 // Email returns the target of one address.
 func Email(addr string) Target { return Target{Via: ViaEmail, To: strings.TrimSpace(addr)} }
 
+// Address returns the target of one address that goes through a connection.
+func Address(via, addr string) Target {
+	return Target{Via: via, To: strings.TrimSpace(addr), Addr: true}
+}
+
 // Entry is the entry that "Send and add" writes for the target.
 func (t Target) Entry() Entry {
-	if t.Via == ViaEmail {
+	switch {
+	case t.Via == ViaEmail:
 		return Entry{Kind: KindAddress, Value: strings.ToLower(t.To)}
+	case t.Addr:
+		return Entry{Kind: KindChannel, Value: strings.ToLower(t.To), Via: t.Via}
 	}
 	return Entry{Kind: KindChannel, Value: t.To, Via: t.Via}
 }
@@ -225,9 +238,11 @@ func (r Rule) Empty() bool { return !r.admins && !r.workspace && len(r.entries) 
 func (r Rule) UsesWorkspace() bool { return r.workspace }
 
 // Allows reports whether the rule lets t pass. An address matches without
-// case. A channel target matches the same connection and the same id.
+// case. A channel target matches the same connection and the same id. An
+// address that goes through a connection matches like an email address, and
+// also a <connection>:<address> entry of the same connection.
 func (r Rule) Allows(t Target, env Env) bool {
-	if t.Via == ViaEmail {
+	if t.Via == ViaEmail || t.Addr {
 		addr := strings.ToLower(strings.TrimSpace(t.To))
 		if addr == "" {
 			return false
@@ -325,7 +340,7 @@ func matches(l List, t Target, addr string) bool {
 				return true
 			}
 		case KindChannel:
-			if e.Via == t.Via && e.Value == t.To {
+			if e.Via == t.Via && (e.Value == t.To || (t.Addr && addr != "" && strings.EqualFold(e.Value, addr))) {
 				return true
 			}
 		}

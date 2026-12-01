@@ -1,0 +1,33 @@
+schema: trebi-connector/1
+name: bad-recipient
+title: Bad
+description: Recipient problems.
+version: 1.0.0
+actions:
+  operations:
+    - name: unknown
+      label: Unknown field
+      command: [tool]
+      recipient: {fields: [nope], kind: address}
+      input: {type: object, properties: {to: {type: string}}}
+    - name: integer
+      label: Integer field
+      command: [tool]
+      recipient: {fields: [count], kind: address}
+      input: {type: object, properties: {count: {type: integer}}}
+    - name: duplicate
+      label: Duplicate field
+      command: [tool]
+      recipient: {fields: [to, to], kind: address}
+      input: {type: object, properties: {to: {type: string}}}
+    - name: readonly
+      label: Read only
+      readonly: true
+      command: [tool]
+      recipient: {fields: [to], kind: address}
+      input: {type: object, properties: {to: {type: string}}}
+    - name: kind
+      label: Bad kind
+      command: [tool]
+      recipient: {fields: [to], kind: person}
+      input: {type: object, properties: {to: {type: string}}}

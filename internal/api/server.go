@@ -80,6 +80,8 @@ type Server struct {
 	files      *files.Service
 	uploads    *uploads.Store
 	alerts     *alerts.Service
+	sendGate   *alerts.SendGate
+	channels   *channels.Service
 	skills     *skills.Service
 	connectors *connectors.Service
 	secrets    *secretsvc.Service
@@ -249,7 +251,7 @@ func New(st *store.Store, opts Options) *Server {
 	artCfg := artifacts.ConfigFrom(artConf)
 	artBlobs := artifacts.NewBlobs(home.ArtifactBlobsDir(), artCfg.MaxBytes)
 	s.artifacts = artifacts.NewService(st, artBlobs, r, ws, artCfg).
-		WithContinuer(artContinuer{s}).WithSources(connectors.NewOperations(s.connectors, r, opAsker{s})).
+		WithContinuer(artContinuer{s}).WithSources(connectors.NewOperations(s.connectors, r, opAsker{s}, nil, nil)).
 		WithSchedule(s.sched).WithAlerts(s.alerts)
 	s.email.WithArtifacts(s.artifacts)
 	s.decisions = decisions.NewService(st, artBlobs, func() config.DecisionsConfig {
@@ -267,8 +269,10 @@ func New(st *store.Store, opts Options) *Server {
 	s.outbox = outbox.New(st)
 	s.email.WithOutbox(s.outbox)
 	s.outbox.Register(outbox.KindEmail, s.email.Outbound(), outbox.Policy{Base: 30 * time.Second, Max: 10 * time.Minute, Attempts: 5})
-	s.outbox.Register(outbox.KindChannel, channels.New(st, s.outbox, s.connectors, s.conv),
-		outbox.Policy{Base: 5 * time.Second, Max: 5 * time.Minute, Attempts: 5})
+	s.sendGate = alerts.NewSendGate(func() *workspaces.Service { return s.ws }, func() *alerts.Service { return s.alerts })
+	s.channels = channels.New(st, s.outbox, s.connectors, s.conv, s.sendGate)
+	s.outbox.Register(outbox.KindChannel, s.channels, outbox.Policy{Base: 5 * time.Second, Max: 5 * time.Minute, Attempts: 5})
+	s.operations().Register(s.outbox)
 	s.toolsReg = tools.NewRegistry(s)
 	s.buildAssistantStack(opts.FilesMaxBytes)
 	s.mcpHTTP = s.newMCPHandler()

@@ -198,6 +198,8 @@ type Actions struct {
 	CLI        *CLIAction  `yaml:"cli,omitempty" json:"cli,omitempty"`
 	MCP        *MCPAction  `yaml:"mcp,omitempty" json:"mcp,omitempty"`
 	Operations []Operation `yaml:"operations,omitempty" json:"operations,omitempty"`
+	// Sends says that the MCP server or the CLI can message people.
+	Sends bool `yaml:"sends,omitempty" json:"sends,omitempty"`
 }
 
 // CLIAction gives a run local commands; the skill teaches them.
@@ -638,6 +640,29 @@ func (m Manifest) Capabilities() []string {
 	return out
 }
 
+// RawSends reports that the run tools of the connector can message people
+// with no check by Trebi: an MCP server or CLI next to a channel block or
+// actions.sends.
+func (m Manifest) RawSends() bool {
+	a := m.Actions
+	if a == nil || (a.MCP == nil && a.CLI == nil) {
+		return false
+	}
+	return m.Channel != nil || a.Sends
+}
+
+// CanSend reports that the connector can message people in any way: a
+// channel block, an operation with a recipient, or actions.sends.
+func (m Manifest) CanSend() bool {
+	if m.Channel != nil {
+		return true
+	}
+	if m.Actions == nil {
+		return false
+	}
+	return m.Actions.Sends || slices.ContainsFunc(m.Actions.Operations, func(op Operation) bool { return op.Recipient != nil })
+}
+
 // NeedsAccount reports whether a connection holds an account of its own: a
 // secret input or a login method.
 func (m Manifest) NeedsAccount() bool {
@@ -1008,6 +1033,9 @@ func (v *validator) actions(m Manifest) {
 	}
 	if a.MCP == nil && a.CLI == nil && len(a.Operations) == 0 {
 		v.add("actions", "at least one of mcp, cli, operations is required")
+	}
+	if a.Sends && a.MCP == nil && a.CLI == nil {
+		v.add("actions.sends", "needs actions.mcp or actions.cli")
 	}
 	if c := a.CLI; c != nil && len(c.Commands) == 0 {
 		v.add("actions.cli.commands", "needs at least one entry")

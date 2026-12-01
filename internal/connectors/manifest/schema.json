@@ -150,7 +150,8 @@
           "type": "array",
           "minItems": 1,
           "items": {"$ref": "#/$defs/operation"}
-        }
+        },
+        "sends": {"type": "boolean", "description": "The MCP server or CLI of this connector can message people."}
       }
     },
     "events": {
@@ -330,7 +331,16 @@
           }
         },
         "env": {"$ref": "#/$defs/stringMap"},
-        "timeout": {"type": "string"}
+        "timeout": {"type": "string"},
+        "recipient": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["fields", "kind"],
+          "properties": {
+            "fields": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string"}},
+            "kind": {"enum": ["address", "room"]}
+          }
+        }
       }
     },
     "inputField": {

@@ -13,6 +13,7 @@ import (
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/oauth"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 )
 
@@ -21,47 +22,77 @@ import (
 // name, a disabled name, or a connector with no actions block is an error;
 // runs turns it into ErrActionsInvalid. A CLI action gets the state and
 // cache folders of its connection (D10), so one run can use the CLI actions
-// of one connection per type only.
-func (s *Service) ResolveActions(ctx context.Context, workspaceID string, names []string) ([]runs.ConnectorAction, error) {
+// of one connection per type only. modes maps a slug or an id to its send
+// mode. A connection that sends through Trebi gets no tool of its own for
+// that; the run sends with trebi channel send.
+func (s *Service) ResolveActions(ctx context.Context, workspaceID string, names []string, modes map[string]job.SendMode) ([]runs.ConnectorAction, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}
 	out := make([]runs.ConnectorAction, 0, len(names))
 	cliTypes := map[string]string{}
 	for _, name := range names {
-		r, err := s.Resolve(name, workspaceID)
-		if errors.Is(err, ErrNotFound) {
-			if row, gerr := s.Get(name); gerr == nil && fmt.Sprint(row["provenance"]) == "inherited" {
-				return nil, fmt.Errorf("connector %q is an inherited MCP server; the harness bridge already gives it to the run", name)
-			}
-			return nil, fmt.Errorf("connector %q not found", name)
-		}
+		act, err := s.resolveAction(ctx, workspaceID, name, modes, cliTypes)
 		if err != nil {
-			return nil, fmt.Errorf("connector %q: %w", name, err)
-		}
-		a := r.Manifest.Actions
-		if a == nil {
-			return nil, fmt.Errorf("connector %q has no actions block", name)
-		}
-		act := runs.ConnectorAction{ID: r.ID, Slug: r.Slug, Title: r.Title, BinDir: r.BinDir()}
-		if a.MCP == nil && a.CLI == nil && len(a.Operations) > 0 {
-			// The daemon runs the operations; the run gets no binary and no secret (D13).
-			act.BinDir, act.Hint = "", operationsHint(r, false)
-			if dir := r.SkillDir(); dir != "" {
-				act.Skill, act.SkillDir = r.Type, dir
-			}
-			out = append(out, act)
-			continue
-		}
-		if err := s.mcpAction(ctx, name, r, &act); err != nil {
-			return nil, err
-		}
-		if err := s.cliAction(ctx, name, r, &act, cliTypes); err != nil {
 			return nil, err
 		}
 		out = append(out, act)
 	}
 	return out, nil
+}
+
+// resolveKit resolves a kit name and checks that it has an actions block.
+func (s *Service) resolveKit(name, workspaceID string) (Resolved, error) {
+	r, err := s.Resolve(name, workspaceID)
+	if errors.Is(err, ErrNotFound) {
+		if row, gerr := s.Get(name); gerr == nil && fmt.Sprint(row["provenance"]) == "inherited" {
+			return Resolved{}, fmt.Errorf("connector %q is an inherited MCP server; the harness bridge already gives it to the run", name)
+		}
+		return Resolved{}, fmt.Errorf("connector %q not found", name)
+	}
+	if err != nil {
+		return Resolved{}, fmt.Errorf("connector %q: %w", name, err)
+	}
+	if r.Manifest.Actions == nil {
+		return Resolved{}, fmt.Errorf("connector %q has no actions block", name)
+	}
+	return r, nil
+}
+
+// resolveAction resolves one kit name into an action.
+func (s *Service) resolveAction(ctx context.Context, workspaceID, name string, modes map[string]job.SendMode, cliTypes map[string]string) (runs.ConnectorAction, error) {
+	r, err := s.resolveKit(name, workspaceID)
+	if err != nil {
+		return runs.ConnectorAction{}, err
+	}
+	a := r.Manifest.Actions
+	act := runs.ConnectorAction{ID: r.ID, Slug: r.Slug, Title: r.Title, BinDir: r.BinDir()}
+	mode := r.SendMode(modes)
+	if r.CanSend() {
+		act.Send = mode
+	}
+	act.Checked = !r.RawSends() || mode == job.SendTrebi
+	if r.RawSends() && mode == job.SendTrebi {
+		act.BinDir, act.Hint = "", r.trebiSendHint()
+		act.Env = map[string]string{"TREBI_WORKSPACE": workspaceID}
+		act.Note = r.Slug + ": sends through Trebi"
+		return act, nil
+	}
+	if a.MCP == nil && a.CLI == nil && len(a.Operations) > 0 {
+		// The daemon runs the operations; the run gets no binary and no secret (D13).
+		act.BinDir, act.Hint = "", operationsHint(r, false)
+		if dir := r.SkillDir(); dir != "" {
+			act.Skill, act.SkillDir = r.Type, dir
+		}
+		return act, nil
+	}
+	if err := s.mcpAction(ctx, name, r, &act); err != nil {
+		return runs.ConnectorAction{}, err
+	}
+	if err := s.cliAction(ctx, name, r, &act, cliTypes); err != nil {
+		return runs.ConnectorAction{}, err
+	}
+	return act, nil
 }
 
 // cliAction sets the env, the commands, and the skill of a CLI action.
@@ -164,6 +195,28 @@ func (s *Service) GrantActions(_ context.Context, workspaceID, connector string)
 		act.Skill, act.SkillDir = r.Type, dir
 	}
 	return act, nil
+}
+
+// channelSendHint lists the Trebi commands of a channel connection.
+func channelSendHint(slug string) string {
+	return fmt.Sprintf("Send with `trebi channel send --via %[1]s --to <room> --text \"...\"` (or --person <user>, --thread, --attach <file>). "+
+		"Find a room with `trebi channel rooms --via %[1]s`, a thread with `trebi channel threads --via %[1]s --room <room>`, "+
+		"and read messages with `trebi channel history --via %[1]s --room <room>`.", slug)
+}
+
+// trebiSendHint is the prompt text of a connection that sends through Trebi.
+func (r Resolved) trebiSendHint() string {
+	var parts []string
+	if r.Manifest.Channel != nil {
+		parts = append(parts, r.Title+": "+channelSendHint(r.Slug))
+	}
+	if len(r.Manifest.Operations()) > 0 {
+		parts = append(parts, operationsHint(r, false))
+	}
+	if len(parts) == 0 {
+		return r.Title + ": Trebi sends for this connection."
+	}
+	return strings.Join(parts, "\n")
 }
 
 // operationsHint tells the agent how to call the operations of r. With

@@ -5,6 +5,7 @@ package request
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -3023,6 +3024,48 @@ func BuildConnectorThreadsPath(c ConnectorRef, room, cursor string, limit int) s
 		kv["limit"] = strconv.Itoa(limit)
 	}
 	return c.path("/rooms/"+url.PathEscape(room)+"/threads", kv)
+}
+
+// BuildConnectorHistoryPath builds GET /v1/connectors/{ref}/rooms/{room}/messages.
+func BuildConnectorHistoryPath(c ConnectorRef, room, thread, before string, limit int) string {
+	kv := map[string]string{"thread": thread, "before": before}
+	if limit > 0 {
+		kv["limit"] = strconv.Itoa(limit)
+	}
+	return c.path("/rooms/"+url.PathEscape(room)+"/messages", kv)
+}
+
+// ChannelSendSpec is POST /v1/connectors/{ref}/send: one message through a
+// channel connection. Exactly one of Room and Person names the recipient.
+type ChannelSendSpec struct {
+	Ref                                                ConnectorRef
+	Workspace, Room, Person, Thread, Text, Format, Key string
+	Attachments                                        []EmailFile
+}
+
+// Build renders the spec as POST /v1/connectors/{ref}/send.
+func (s ChannelSendSpec) Build() (HTTPRequest, error) {
+	switch {
+	case s.Room != "" && s.Person != "":
+		return HTTPRequest{}, errors.New("use --to or --person, not both")
+	case s.Room == "" && s.Person == "":
+		return HTTPRequest{}, errors.New("add --to or --person")
+	case strings.TrimSpace(s.Text) == "" && len(s.Attachments) == 0:
+		return HTTPRequest{}, errors.New("add --text or --attach")
+	}
+	body := map[string]any{}
+	for k, v := range map[string]string{
+		"workspace": s.Workspace, "room": s.Room, "person": s.Person, "thread": s.Thread,
+		"text": s.Text, "format": s.Format, "key": s.Key,
+	} {
+		if v != "" {
+			body[k] = v
+		}
+	}
+	if len(s.Attachments) > 0 {
+		body["attachments"] = s.Attachments
+	}
+	return HTTPRequest{Method: "POST", Path: s.Ref.path("/send", nil), Body: body}, nil
 }
 
 // BuildConnectorBind builds POST /v1/connectors/{ref}/rooms/{room}/bind.

@@ -325,10 +325,13 @@ type Job struct {
 	FollowupPrompt  string
 	Skills          []string
 	Connectors      []string
-	Prompt          string
-	Kind            string // job | assistant | agent
-	Owner           string // owning agent name for jobs under an agent folder
-	Folder          string // group label under the owner agent; one level, no slash
+	// ConnectorSend holds the send mode of each connection that the
+	// connectors key sets with {name, send}.
+	ConnectorSend map[string]SendMode
+	Prompt        string
+	Kind          string // job | assistant | agent
+	Owner         string // owning agent name for jobs under an agent folder
+	Folder        string // group label under the owner agent; one level, no slash
 	// Contacts are the lines of the contacts key, as written. ContactList
 	// is the parsed list. A job holds its own list; the owner agent list
 	// is separate.
@@ -371,6 +374,9 @@ func (j *Job) ProtectedChange(next *Job) []string {
 	}
 	if !reflect.DeepEqual(j.Kit, next.Kit) {
 		out = append(out, "kit")
+	}
+	if !maps.Equal(j.ConnectorSend, next.ConnectorSend) {
+		out = append(out, "connectors")
 	}
 	if !equalBudget(j.Budget, next.Budget) {
 		out = append(out, "budget")
@@ -1065,6 +1071,10 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 	if err != nil {
 		return parseFail(filePath, data, hash, fmt.Errorf("artifacts: %w", err))
 	}
+	connNames, connSend, err := connectorEntries("connectors", fm.Connectors)
+	if err != nil {
+		return parseFail(filePath, data, hash, err)
+	}
 	j := &Job{
 		Name:           name,
 		FilePath:       filePath,
@@ -1088,7 +1098,8 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		ArchivedAt:     fm.ArchivedAt,
 		FollowupPrompt: fm.FollowupPrompt,
 		Skills:         stringList(fm.Skills),
-		Connectors:     stringList(fm.Connectors),
+		Connectors:     connNames,
+		ConnectorSend:  connSend,
 		Prompt:         string(bytes.TrimSpace(body)),
 		Kind:           kindFromPath(filePath),
 		Contacts:       fm.Contacts,
@@ -1559,6 +1570,90 @@ func NormalizeFolder(v string) (string, error) {
 		return "", fmt.Errorf("folder %q: remove control characters", v)
 	}
 	return v, nil
+}
+
+// SendModesOf reads the send modes of a raw connectors value, for example
+// the connectors key of a patch. A bad value has no modes.
+func SendModesOf(raw any) map[string]SendMode {
+	_, send, _ := connectorEntries("connectors", raw)
+	return send
+}
+
+// connectorEntries reads a connectors list: each item is a connection slug or
+// a {name, send} map. prefix names the key in an error. A single scalar is a
+// list of one.
+func connectorEntries(prefix string, raw any) (names []string, send map[string]SendMode, err error) {
+	var items []any
+	switch v := raw.(type) {
+	case nil:
+		return nil, nil, nil
+	case []any:
+		items = v
+	case []string:
+		return v, nil, nil
+	default:
+		items = []any{v}
+	}
+	seen := map[string]bool{}
+	for i, item := range items {
+		name, mode, err := connectorEntry(prefix, i, item)
+		if err != nil {
+			return nil, nil, err
+		}
+		if name == "" {
+			continue
+		}
+		if seen[name] {
+			return nil, nil, fmt.Errorf("%s: %s is listed twice", prefix, name)
+		}
+		seen[name] = true
+		names = append(names, name)
+		if mode != "" {
+			if name == EmailConnector {
+				return nil, nil, fmt.Errorf("%s[%s].send: email always sends through Trebi; remove send", prefix, name)
+			}
+			if send == nil {
+				send = map[string]SendMode{}
+			}
+			send[name] = mode
+		}
+	}
+	return names, send, nil
+}
+
+// connectorEntry reads one item of a connectors list.
+func connectorEntry(prefix string, i int, item any) (string, SendMode, error) {
+	var m map[string]any
+	switch t := item.(type) {
+	case nil:
+		return "", "", nil
+	case []any:
+		return "", "", fmt.Errorf("%s[%d]: use a connection slug or {name, send}", prefix, i)
+	case map[string]any:
+		m = t
+	default:
+		return strings.TrimSpace(fmt.Sprint(t)), "", nil
+	}
+	var name string
+	var mode SendMode
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		v := m[k]
+		switch k {
+		case "name":
+			name = strings.TrimSpace(fmt.Sprint(v))
+		case "send":
+			mode = SendMode(strings.TrimSpace(fmt.Sprint(v)))
+		default:
+			return "", "", fmt.Errorf("%s[%d]: unknown key %q", prefix, i, k)
+		}
+	}
+	if name == "" {
+		return "", "", fmt.Errorf("%s[%d]: use a connection slug or {name, send}", prefix, i)
+	}
+	if _, set := m["send"]; set && !mode.Valid() {
+		return "", "", fmt.Errorf("%s[%s].send: use trebi or direct", prefix, name)
+	}
+	return name, mode, nil
 }
 
 func parseFail(path string, data []byte, hash string, err error) (*Job, error) {

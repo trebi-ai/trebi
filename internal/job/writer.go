@@ -345,7 +345,11 @@ func applyScalarPatch(path string, patch map[string]any) error {
 		if patchListFields[k] {
 			set = setTopLevelField
 		}
-		if err := set(path, k, patchFieldText(k, v)); err != nil {
+		text, err := patchFieldText(k, v)
+		if err != nil {
+			return err
+		}
+		if err := set(path, k, text); err != nil {
 			return err
 		}
 	}
@@ -357,12 +361,24 @@ func applyScalarPatch(path string, patch map[string]any) error {
 var patchListFields = map[string]bool{"connectors": true} //nolint:gochecknoglobals // static key set, never mutated
 
 // patchFieldText renders one patch value as frontmatter text. connectors is
-// a flow sequence. Every other field is a plain scalar.
-func patchFieldText(key string, v any) string {
-	if key == "connectors" {
-		return "[" + strings.Join(stringList(v), ", ") + "]"
+// a flow sequence; an item with a send mode is a {name, send} map. Every
+// other field is a plain scalar.
+func patchFieldText(key string, v any) (string, error) {
+	if key != "connectors" {
+		return fmt.Sprint(v), nil
 	}
-	return fmt.Sprint(v)
+	names, send, err := connectorEntries("connectors", v)
+	if err != nil {
+		return "", err
+	}
+	items := make([]string, len(names))
+	for i, n := range names {
+		items[i] = n
+		if mode, ok := send[n]; ok {
+			items[i] = "{name: " + n + ", send: " + string(mode) + "}"
+		}
+	}
+	return "[" + strings.Join(items, ", ") + "]", nil
 }
 
 // applyBlockPatch replaces the inputs block and the triggers list. inputs is

@@ -191,8 +191,9 @@ func (w *slugRewrite) rewrite(path string, data []byte) ([]byte, bool) {
 	return out, changed
 }
 
-// collect finds the scalars that name old: items of a connectors: list, keys
-// of a connectors: map, and via: values.
+// collect finds the scalars that name old: items of a connectors: list, the
+// name: value of a map item in that list, keys of a connectors: map, and via:
+// values.
 func (w *slugRewrite) collect(n *yaml.Node, key string, hits *[]*yaml.Node) {
 	switch n.Kind {
 	case yaml.DocumentNode:
@@ -205,11 +206,25 @@ func (w *slugRewrite) collect(n *yaml.Node, key string, hits *[]*yaml.Node) {
 				*hits = append(*hits, c)
 				continue
 			}
+			if key == "connectors" && c.Kind == yaml.MappingNode && w.collectNamed(c, hits) {
+				continue
+			}
 			w.collect(c, "", hits)
 		}
 	case yaml.MappingNode:
 		w.collectMap(n, key, hits)
 	}
+}
+
+// collectNamed finds the name: value of a {name, send} item. It reports a hit.
+func (w *slugRewrite) collectNamed(n *yaml.Node, hits *[]*yaml.Node) bool {
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if k, v := n.Content[i], n.Content[i+1]; k.Value == "name" && v.Kind == yaml.ScalarNode && v.Value == w.old {
+			*hits = append(*hits, v)
+			return true
+		}
+	}
+	return false
 }
 
 // collectMap finds the keys of a connectors: map and the via: values of one

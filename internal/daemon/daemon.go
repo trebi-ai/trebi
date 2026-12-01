@@ -275,7 +275,9 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	ob := outbox.New(st)
 	em := email.New(st).WithConversations(conv).WithOutbox(ob)
 	r.WithEmail(em)
-	ch := channels.New(st, ob, connector, conv)
+	var alertsSvc *alerts.Service // set below; the gate reads it on use
+	sendGate := alerts.NewSendGate(func() *workspaces.Service { return ws }, func() *alerts.Service { return alertsSvc })
+	ch := channels.New(st, ob, connector, conv, sendGate)
 	connector.OnStatus(func(ctx context.Context, instance, state string) {
 		if state != protocol.StateConnected {
 			sec.Forget(instance)
@@ -287,6 +289,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	})
 	ob.Register(outbox.KindEmail, em.Outbound(), emailPolicy)
 	ob.Register(outbox.KindChannel, ch, channelPolicy)
+	connectors.NewOperations(connector, r, nil, sendGate, ob).Register(ob)
 	cl := cloudlink.New(st).WithMail(em)
 	cloudAPI := config.DefaultCloudAPIURL
 	if cfg != nil {
@@ -317,7 +320,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	artCfg := artifacts.ConfigFrom(cfg)
 	artBlobs := artifacts.NewBlobs(home.ArtifactBlobsDir(), artCfg.MaxBytes)
 	artSvc := artifacts.NewService(st, artBlobs, r, ws, artCfg).
-		WithSources(connectors.NewOperations(connector, r, nil)).WithSchedule(sched)
+		WithSources(connectors.NewOperations(connector, r, nil, nil, nil)).WithSchedule(sched)
 	artGate := artifacts.NewRunGate(artSvc, r, nil)
 	em.WithArtifacts(artSvc)
 	parker := runs.NewParker(r, launcher, reqSvc, chainSvc, artGate, runs.NewRestartGate(r))
@@ -382,6 +385,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	c.Router = notify.NewResolver(c.notify, connectorChannels{conn: connector}, em.Configured)
 	c.Alerts = newAlerts(st, opts, cfg, alerts.Options{Email: em, Push: cl, Router: c.Router, Outbox: ob, Actions: r, Skills: sk, ApprovalQuestion: approvalQuestion, Request: reqSvc.Get, HarnessVersion: c.Harness.Version, BackupTakes: c.backupTakesRun,
 		ConnectionTitle: connector.Title, ConnectionSees: func(ref, ws string) bool { return connector.HiddenIn(ref, ws) == nil }, SecretSource: c.secretSource})
+	alertsSvc = c.Alerts
 	c.Alerts.SetDoctor(c.Alerts.CollectDoctorFindings)
 	chainSvc.WithAlerts(c.Alerts)
 	artGate.WithAlerts(c.Alerts)

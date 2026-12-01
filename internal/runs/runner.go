@@ -155,6 +155,8 @@ type LaunchOpts struct {
 	// JobConnectors is the job's own connector list. It adds to the kit
 	// list.
 	JobConnectors []string
+	// JobSend is the send mode of the job connectors. It wins over the kit.
+	JobSend map[string]job.SendMode
 	// Actions are the connector actions resolved for this launch (Part F.3).
 	Actions []ConnectorAction
 	// Command override (bare harness name or full argv string). Empty → harness name.
@@ -688,7 +690,12 @@ func (s *Service) resolveActions(ctx context.Context, opts *LaunchOpts) error {
 		if s.actions == nil {
 			return fmt.Errorf("%w: no connector resolver is wired", ErrActionsInvalid)
 		}
-		resolved, err := s.actions.ResolveActions(ctx, opts.WorkspaceID, managed)
+		modes := map[string]job.SendMode{}
+		if opts.Kit != nil {
+			maps.Copy(modes, opts.Kit.Send)
+		}
+		maps.Copy(modes, opts.JobSend)
+		resolved, err := s.actions.ResolveActions(ctx, opts.WorkspaceID, managed, modes)
 		if errors.Is(err, secrets.ErrSourceLocked) {
 			return err
 		}
@@ -715,8 +722,15 @@ func (s *Service) resolveActions(ctx context.Context, opts *LaunchOpts) error {
 		}
 	}
 	opts.Connectors = make([]string, 0, len(actions))
+	opts.SendModes = nil
 	for _, a := range actions {
 		opts.Connectors = append(opts.Connectors, a.ID)
+		if a.Send != "" {
+			if opts.SendModes == nil {
+				opts.SendModes = map[string]job.SendMode{}
+			}
+			opts.SendModes[a.ID] = a.Send
+		}
 	}
 	if g := s.grantAction(ctx, *opts, trigger, actions); g != nil {
 		actions = append(actions, *g)
@@ -1649,6 +1663,7 @@ func (s *Service) Resume(ctx context.Context, fromID string, base LaunchOpts, o 
 		// Resolve the names again: the run gets the current definitions
 		// and fresh secrets.
 		opts.JobConnectors = s.RunConnectors(ctx, fromID)
+		opts.JobSend = s.RunSendModes(ctx, fromID)
 	}
 	run, _, err := s.CreateAndLaunch(ctx, opts)
 	if err != nil {
@@ -1670,6 +1685,17 @@ func (s *Service) RunConnectors(ctx context.Context, runID string) []string {
 	var names []string
 	_ = json.Unmarshal([]byte(raw.String), &names) // a bad row resumes without actions
 	return names
+}
+
+// RunSendModes reads the send modes of a run, by connection id.
+func (s *Service) RunSendModes(ctx context.Context, runID string) map[string]job.SendMode {
+	var raw sql.NullString
+	if err := s.st.DB().QueryRowContext(ctx, `SELECT send_json FROM runs WHERE id = ?`, runID).Scan(&raw); err != nil || !raw.Valid {
+		return nil
+	}
+	var modes map[string]job.SendMode
+	_ = json.Unmarshal([]byte(raw.String), &modes) // a bad row has no modes
+	return modes
 }
 
 // commandUnavailable reports a bare command whose binary is not on PATH.

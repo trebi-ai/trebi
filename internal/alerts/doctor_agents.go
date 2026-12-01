@@ -519,7 +519,8 @@ func kitRefFindings(wsID, short string, parsed *job.Job, skillNames map[string]b
 }
 
 // promptFindings turns SentinelIssues (jobs and agents) and, for agents,
-// defs.KitSendIssues into doctor findings with Severity "warn".
+// the send_tool_hidden issues of defs.KitSendIssues into doctor findings with
+// Severity "warn". send_unchecked shows in the row and in the job issues only.
 func promptFindings(wsID, name, kind string, parsed *job.Job, defs connectors.Offline) []DoctorFinding {
 	file := "JOB.md"
 	if kind == "agent" {
@@ -536,15 +537,17 @@ func promptFindings(wsID, name, kind string, parsed *job.Job, defs connectors.Of
 	if kind != "agent" {
 		return out
 	}
-	var send []string
+	var hidden []string
 	for _, is := range defs.KitSendIssues(parsed) {
-		send = append(send, is.Path+" "+is.Message)
+		if is.Code == job.CodeSendToolHidden {
+			hidden = append(hidden, is.Path+" "+is.Message)
+		}
 	}
-	if len(send) > 0 {
+	if len(hidden) > 0 {
 		out = append(out, DoctorFinding{
-			ID:       "channel-send-tool-" + wsID + "-" + name,
-			Severity: "warn", Code: job.CodeChannelSendTool,
-			Message: fmt.Sprintf("%s of %s: %s", file, name, strings.Join(send, " ")),
+			ID:       "send-tool-hidden-" + wsID + "-" + name,
+			Severity: "warn", Code: job.CodeSendToolHidden,
+			Message: fmt.Sprintf("%s of %s: %s", file, name, strings.Join(hidden, " ")),
 		})
 	}
 	return out

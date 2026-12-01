@@ -43,6 +43,8 @@ func (s *Server) routeConnectorSessions(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/connectors/{ref}/conformance", s.handleConnectorConformance)
 	mux.HandleFunc("GET /v1/connectors/{ref}/rooms", s.handleConnectorRooms)
 	mux.HandleFunc("GET /v1/connectors/{ref}/rooms/{room}/threads", s.handleConnectorThreads)
+	mux.HandleFunc("GET /v1/connectors/{ref}/rooms/{room}/messages", s.handleConnectorHistory)
+	mux.HandleFunc("POST /v1/connectors/{ref}/send", s.handleConnectorSend)
 	mux.HandleFunc("POST /v1/connectors/{ref}/rooms/{room}/bind", s.handleConnectorBind)
 	mux.HandleFunc("GET /v1/connectors/{ref}/senders", s.handleConnectorSenders)
 	mux.HandleFunc("GET /v1/connectors/{ref}/dependents", s.handleConnectorDependents)
@@ -352,6 +354,9 @@ func (s *Server) handleConnectorRooms(w http.ResponseWriter, r *http.Request) {
 		s.writeAnyConnectorErr(w, err)
 		return
 	}
+	if s.refuseOutsideKit(w, r, inst) {
+		return
+	}
 	var page protocol.RoomPage
 	params := protocol.RoomsListParams{Query: q.Get("q"), Kind: q.Get("kind"), Page: q.Get("cursor"), Limit: parseLimit(r)}
 	if err := s.connectors.Call(r.Context(), inst, protocol.MethodRoomsList, params, &page); err != nil {
@@ -374,6 +379,9 @@ func (s *Server) handleConnectorThreads(w http.ResponseWriter, r *http.Request) 
 		var err error
 		if inst, err = s.connectionID(r); err != nil {
 			s.writeAnyConnectorErr(w, err)
+			return
+		}
+		if s.refuseOutsideKit(w, r, inst) {
 			return
 		}
 		if s.rejectNoThreads(w, inst) {

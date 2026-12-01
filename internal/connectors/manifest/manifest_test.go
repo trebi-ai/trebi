@@ -147,6 +147,10 @@ func TestValidateRules(t *testing.T) {
 		{"mcp registry ref", func(m *manifest.Manifest) {
 			m.Actions.MCP = &manifest.MCPAction{Registry: "official", Name: "io.github.acme/tool", Version: "1.2.0"}
 		}, nil},
+		{"sends without mcp or cli", func(m *manifest.Manifest) {
+			m.Actions = &manifest.Actions{Sends: true, Operations: []manifest.Operation{{Name: "x", Label: "X", Command: []string{"x"}}}}
+		}, []string{"actions.sends"}},
+		{"sends with cli", func(m *manifest.Manifest) { m.Actions.Sends = true }, nil},
 		{"schema platform", func(m *manifest.Manifest) { m.Platforms = []string{"Darwin ARM"} }, []string{"platforms"}},
 		{"schema format", func(m *manifest.Manifest) { m.Channel.Limits.Formats = []string{"rtf"} }, []string{"channel.limits.formats"}},
 		{"input name", func(m *manifest.Manifest) {
@@ -628,4 +632,59 @@ func secretsManifest(t *testing.T, block string) manifest.Manifest {
 		t.Fatal(err)
 	}
 	return m
+}
+
+func TestManifestSendCapability(t *testing.T) {
+	t.Parallel()
+	recipientOp := manifest.Operation{Name: "send", Label: "Send", Command: []string{"x"}, Recipient: &manifest.Recipient{Fields: []string{"to"}, Kind: manifest.RecipientAddress}}
+	cases := []struct {
+		name         string
+		m            manifest.Manifest
+		raw, canSend bool
+	}{
+		{"channel and cli", manifest.Manifest{Channel: &manifest.Channel{}, Actions: &manifest.Actions{CLI: &manifest.CLIAction{Commands: []string{"x"}}}}, true, true},
+		{"channel without run tools", manifest.Manifest{Channel: &manifest.Channel{}}, false, true},
+		{"operations with a recipient", manifest.Manifest{Actions: &manifest.Actions{Operations: []manifest.Operation{recipientOp}}}, false, true},
+		{"mcp and sends", manifest.Manifest{Actions: &manifest.Actions{MCP: &manifest.MCPAction{URL: "https://x"}, Sends: true}}, true, true},
+		{"mcp alone", manifest.Manifest{Actions: &manifest.Actions{MCP: &manifest.MCPAction{URL: "https://x"}}}, false, false},
+		{"no actions", manifest.Manifest{}, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.m.RawSends(); got != tc.raw {
+				t.Errorf("RawSends = %v, want %v", got, tc.raw)
+			}
+			if got := tc.m.CanSend(); got != tc.canSend {
+				t.Errorf("CanSend = %v, want %v", got, tc.canSend)
+			}
+		})
+	}
+}
+
+func TestOperationRecipients(t *testing.T) {
+	t.Parallel()
+	op := manifest.Operation{Recipient: &manifest.Recipient{Fields: []string{"to", "cc"}, Kind: manifest.RecipientAddress}}
+	cases := []struct {
+		name  string
+		op    manifest.Operation
+		input map[string]any
+		want  []string
+	}{
+		{"string", op, map[string]any{"to": " a@b.co "}, []string{"a@b.co"}},
+		{"array of any", op, map[string]any{"to": []any{"a@b.co", "c@d.co"}, "cc": "e@f.co"}, []string{"a@b.co", "c@d.co", "e@f.co"}},
+		{"array of strings", op, map[string]any{"cc": []string{"a@b.co"}}, []string{"a@b.co"}},
+		{"missing", op, map[string]any{"subject": "x"}, nil},
+		{"empty string", op, map[string]any{"to": "  "}, nil},
+		{"non-string items", op, map[string]any{"to": []any{1, "a@b.co", nil}}, []string{"a@b.co"}},
+		{"no recipient", manifest.Operation{}, map[string]any{"to": "a@b.co"}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.op.Recipients(tc.input); !slices.Equal(got, tc.want) {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
 }

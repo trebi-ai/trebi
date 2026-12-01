@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/hometest"
+	"github.com/trebi-ai/trebi/internal/job"
 
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
@@ -1055,7 +1056,7 @@ func (d *captureDriver) last(t *testing.T) agentwire.StartRequest {
 // mcpResolver gives every name one stdio MCP server.
 type mcpResolver struct{}
 
-func (mcpResolver) ResolveActions(_ context.Context, _ string, names []string) ([]runs.ConnectorAction, error) {
+func (mcpResolver) ResolveActions(_ context.Context, _ string, names []string, _ map[string]job.SendMode) ([]runs.ConnectorAction, error) {
 	out := make([]runs.ConnectorAction, 0, len(names))
 	for _, n := range names {
 		out = append(out, runs.ConnectorAction{ID: n, Slug: n, MCP: &agentwire.MCPServer{
@@ -1098,12 +1099,12 @@ type proxyResolver struct{}
 // loginResolver gives a connection that needs a login.
 type loginResolver struct{}
 
-func (proxyResolver) ResolveActions(_ context.Context, _ string, names []string) ([]runs.ConnectorAction, error) {
+func (proxyResolver) ResolveActions(_ context.Context, _ string, names []string, _ map[string]job.SendMode) ([]runs.ConnectorAction, error) {
 	return []runs.ConnectorAction{{ID: names[0], Slug: names[0], RunToken: true, Note: "The token of Granola expires at noon.",
 		MCP: &agentwire.MCPServer{Name: names[0], URL: "http://127.0.0.1:7433/v1/connectors/" + names[0] + "/mcp"}}}, nil
 }
 
-func (loginResolver) ResolveActions(context.Context, string, []string) ([]runs.ConnectorAction, error) {
+func (loginResolver) ResolveActions(context.Context, string, []string, map[string]job.SendMode) ([]runs.ConnectorAction, error) {
 	return nil, &runs.ConnectorLoginError{Connector: "con_1", Title: "Granola"}
 }
 
@@ -1123,7 +1124,7 @@ func (loginResolver) GrantActions(context.Context, string, string) (*runs.Connec
 // Other names have none; con_bad fails.
 type grantResolver struct{ calls *[]string }
 
-func (grantResolver) ResolveActions(_ context.Context, _ string, names []string) ([]runs.ConnectorAction, error) {
+func (grantResolver) ResolveActions(_ context.Context, _ string, names []string, _ map[string]job.SendMode) ([]runs.ConnectorAction, error) {
 	out := make([]runs.ConnectorAction, 0, len(names))
 	for _, n := range names {
 		id, slug := n, n

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,12 +15,15 @@ import (
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/channels"
+	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 // call is one request the fake sessions received.
@@ -46,8 +51,11 @@ func (f *fakeSessions) Call(_ context.Context, instance, method string, params, 
 	if err := f.errs[instance]; err != nil {
 		return err
 	}
-	if r, ok := result.(*protocol.SendResult); ok {
+	switch r := result.(type) {
+	case *protocol.SendResult:
 		r.MessageID = "m" + ulid.Make().String()
+	case *protocol.RoomResult:
+		r.Room.ID = "room-of-" + params.(protocol.RoomOpenParams).User
 	}
 	return nil
 }
@@ -72,6 +80,18 @@ func (f *fakeSessions) ConnectionFor(ref, _ string) string {
 		return id
 	}
 	return ref
+}
+
+// SlugOf maps a known id back to its slug; any other id is its own slug.
+func (f *fakeSessions) SlugOf(id string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for slug, cid := range f.slugs {
+		if cid == id {
+			return slug
+		}
+	}
+	return id
 }
 
 func (f *fakeSessions) IsChannel(name string) bool {
@@ -107,6 +127,7 @@ type fixture struct {
 	sess  *fakeSessions
 	ob    *outbox.Service
 	svc   *channels.Service
+	gate  *fakeGate
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -124,9 +145,10 @@ func newFixture(t *testing.T) *fixture {
 		slugs: map[string]string{},
 	}
 	ob := outbox.New(st)
-	svc := channels.New(st, ob, sess, convs)
+	gate := &fakeGate{decision: contacts.DecisionSend}
+	svc := channels.New(st, ob, sess, convs, gate)
 	ob.Register(outbox.KindChannel, svc, outbox.Policy{Base: 5 * time.Second, Max: 5 * time.Minute, Attempts: 5})
-	return &fixture{t: t, dir: dir, st: st, convs: convs, sess: sess, ob: ob, svc: svc}
+	return &fixture{t: t, dir: dir, st: st, convs: convs, sess: sess, ob: ob, svc: svc, gate: gate}
 }
 
 func (f *fixture) conv(workspace string) string {
@@ -1017,3 +1039,210 @@ func (f *fixture) setSessionStatus(convID, status string) {
 }
 
 var errSend = errors.New("send failed")
+
+// fakeGate answers every check with one decision.
+type fakeGate struct {
+	mu       sync.Mutex
+	decision contacts.Decision
+	checks   [][]contacts.Target
+	senders  []workspaces.Sender
+	held     []connectors.HeldSend
+}
+
+func (g *fakeGate) CheckSend(_ context.Context, _ string, who workspaces.Sender, t []contacts.Target) (contacts.Policy, contacts.Verdict, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.checks = append(g.checks, t)
+	g.senders = append(g.senders, who)
+	v := contacts.Verdict{Decision: g.decision}
+	if g.decision != contacts.DecisionSend {
+		v.Outside = t
+	}
+	return contacts.Policy{Agent: who.Agent}, v, nil
+}
+
+func (g *fakeGate) RaiseHeld(_ context.Context, h connectors.HeldSend) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.held = append(g.held, h)
+	return "inbox-1", nil
+}
+
+func (f *fixture) sendChannel(feature ...string) {
+	f.addChannel("wa-id", nil)
+	f.sess.mu.Lock()
+	f.sess.slugs["whatsapp-ellis"] = "wa-id"
+	f.sess.features["wa-id"] = feature
+	f.sess.limits["wa-id"] = manifest.Limits{Formats: []string{"text", "markdown"}}
+	f.sess.mu.Unlock()
+}
+
+func TestChannelSendQueues(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sendChannel(manifest.FeatureThreads)
+	ctx := context.Background()
+	o := channels.SendOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Room: "r@g", Text: "hi", Key: "k1", RunID: "r1", Caller: agentCaller()}
+	res, err := f.svc.Send(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Sent || res.Status != outbox.StatusSent || len(res.MessageIDs) != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	row, err := f.ob.Get(ctx, res.OutboxID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.Kind != outbox.KindChannel || row.Purpose != outbox.PurposeSend || row.Instance != "wa-id" || row.Room != "r@g" || row.DedupeKey != "send:r1:k1" {
+		t.Fatalf("row = %+v", row)
+	}
+	again, err := f.svc.Send(ctx, o)
+	if err != nil || again.OutboxID != res.OutboxID {
+		t.Fatalf("same key gave %+v, %v", again, err)
+	}
+	if n := len(f.sess.count(protocol.MethodMessagesSend)); n != 1 {
+		t.Fatalf("messages/send calls = %d, want 1", n)
+	}
+}
+
+func TestChannelSendFeatures(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sendChannel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		o    channels.SendOpts
+		want string
+	}{
+		{"person", channels.SendOpts{Person: "u1", Text: "x"}, "cannot open a room with a person"},
+		{"thread", channels.SendOpts{Room: "r", Thread: "t", Text: "x"}, "cannot post in a thread"},
+		{"files", channels.SendOpts{Room: "r", Attachments: []channels.File{{Name: "a.txt"}}}, "cannot send files"},
+		{"format", channels.SendOpts{Room: "r", Text: "x", Format: "html"}, "cannot send html"},
+	} {
+		tc.o.WorkspaceID, tc.o.Connection = "ws1", "whatsapp-ellis"
+		_, err := f.svc.Send(ctx, tc.o)
+		if !errors.Is(err, channels.ErrFeature) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v", tc.name, err)
+		}
+	}
+	if _, err := f.svc.Send(ctx, channels.SendOpts{WorkspaceID: "ws1", Connection: "nochannel", Room: "r", Text: "x"}); !errors.Is(err, channels.ErrNotChannel) {
+		t.Errorf("not a channel: err = %v", err)
+	}
+	for name, o := range map[string]channels.SendOpts{
+		"both": {Room: "r", Person: "p", Text: "x"}, "neither": {Text: "x"}, "empty": {Room: "r"},
+	} {
+		o.WorkspaceID, o.Connection = "ws1", "whatsapp-ellis"
+		if _, err := f.svc.Send(ctx, o); !errors.Is(err, channels.ErrInvalid) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
+
+func TestChannelSendGate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	base := channels.SendOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Room: "r@g", Text: "hi", RunID: "r1"}
+	t.Run("hold", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.sendChannel()
+		f.gate.decision = contacts.DecisionHold
+		o := base
+		o.Caller = agentCaller()
+		res, err := f.svc.Send(ctx, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, _ := f.ob.Get(ctx, res.OutboxID)
+		if res.Status != outbox.StatusPending || res.InboxID != "inbox-1" || row.HoldReason != outbox.HoldNotInContacts {
+			t.Fatalf("result = %+v row = %+v", res, row)
+		}
+		if len(f.gate.held) != 1 || f.gate.held[0].JobName != "ellis" || f.gate.held[0].OutboxID != res.OutboxID {
+			t.Fatalf("held = %+v", f.gate.held)
+		}
+		if n := len(f.sess.count(protocol.MethodMessagesSend)); n != 0 {
+			t.Fatalf("messages/send calls = %d, want 0", n)
+		}
+	})
+	t.Run("refuse", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.sendChannel()
+		f.gate.decision = contacts.DecisionRefuse
+		o := base
+		o.Caller = agentCaller()
+		_, err := f.svc.Send(ctx, o)
+		var re *connectors.RecipientError
+		if !errors.As(err, &re) || re.Outside[0].To != "r@g" || re.Outside[0].Via != "whatsapp-ellis" {
+			t.Fatalf("err = %v", err)
+		}
+		rows, _, _ := f.ob.List(ctx, outbox.Filter{})
+		if len(rows) != 0 {
+			t.Fatalf("rows = %d, want 0", len(rows))
+		}
+	})
+	t.Run("person", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.sendChannel()
+		f.gate.decision = contacts.DecisionRefuse
+		res, err := f.svc.Send(ctx, base)
+		if err != nil || !res.Sent || len(f.gate.checks) != 0 {
+			t.Fatalf("res = %+v err = %v checks = %d", res, err, len(f.gate.checks))
+		}
+	})
+}
+
+func TestDeliverSendOpensRoom(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sendChannel(manifest.FeatureRoomsOpen)
+	res, err := f.svc.Send(context.Background(), channels.SendOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Person: "u7", Text: "hi"})
+	if err != nil || !res.Sent {
+		t.Fatalf("res = %+v err = %v", res, err)
+	}
+	open := f.sess.count(protocol.MethodRoomsOpen)
+	send := f.sess.count(protocol.MethodMessagesSend)
+	if len(open) != 1 || len(send) != 1 {
+		t.Fatalf("open = %d send = %d", len(open), len(send))
+	}
+	if got := send[0].Params.(protocol.SendParams).Room; got != "room-of-u7" {
+		t.Fatalf("room = %q", got)
+	}
+}
+
+func TestDeliverSendFormatAndAttachments(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sendChannel(manifest.FeatureAttachmentsOut)
+	f.sess.mu.Lock()
+	f.sess.limits["wa-id"] = manifest.Limits{Formats: []string{"text", "markdown"}, MaxText: 5}
+	f.sess.mu.Unlock()
+	res, err := f.svc.Send(context.Background(), channels.SendOpts{
+		WorkspaceID: "ws1", Connection: "whatsapp-ellis", Room: "r", Text: "aaaaa\n\nbbbbb", Format: "text",
+		Attachments: []channels.File{{Name: "a.txt", Mime: "text/plain", Content: []byte("data")}},
+	})
+	if err != nil || !res.Sent {
+		t.Fatalf("res = %+v err = %v", res, err)
+	}
+	send := f.sess.count(protocol.MethodMessagesSend)
+	if len(send) != 2 {
+		t.Fatalf("send calls = %d, want 2", len(send))
+	}
+	first, second := send[0].Params.(protocol.SendParams), send[1].Params.(protocol.SendParams)
+	if first.Format != "text" || len(first.Attachments) != 1 || first.Attachments[0].Name != "a.txt" || first.Attachments[0].Size != 4 {
+		t.Fatalf("first = %+v", first)
+	}
+	if len(second.Attachments) != 0 || first.Key != res.OutboxID+":1" || second.Key != res.OutboxID+":2" {
+		t.Fatalf("second = %+v", second)
+	}
+	if _, err := os.Stat(first.Attachments[0].Path); err == nil {
+		t.Fatal("temporary file is not removed")
+	}
+}
+
+func agentCaller() *connectors.Caller {
+	return &connectors.Caller{Sender: workspaces.Sender{Kind: workspaces.SenderAgent, Agent: "ellis"}, RunID: "r1"}
+}

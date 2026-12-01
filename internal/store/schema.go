@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 82
+const SchemaVersion = 83
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -40,6 +40,8 @@ func migrations() []string {
 		`ALTER TABLE runs ADD COLUMN backup_for TEXT NOT NULL DEFAULT '';
 		ALTER TABLE pauses ADD COLUMN no_backup INTEGER NOT NULL DEFAULT 0;
 		CREATE INDEX idx_runs_backup_for ON runs(backup_for, started_at) WHERE backup_for != '';`,
+		// 83: a run records the send mode of each connection (a JSON map of connection id to trebi or direct).
+		`ALTER TABLE runs ADD COLUMN send_json TEXT NOT NULL DEFAULT '{}';`,
 	}
 }
 

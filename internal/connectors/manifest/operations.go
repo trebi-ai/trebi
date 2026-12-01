@@ -27,6 +27,24 @@ type Operation struct {
 	Expand      *Expand           `yaml:"expand,omitempty" json:"expand,omitempty"`
 	Env         map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
 	Timeout     Duration          `yaml:"timeout,omitempty" json:"timeout,omitempty"`
+	Recipient   *Recipient        `yaml:"recipient,omitempty" json:"recipient,omitempty"`
+}
+
+// RecipientKind says what the recipient fields of an operation name.
+type RecipientKind string
+
+// Recipient kinds.
+const (
+	RecipientAddress RecipientKind = "address"
+	RecipientRoom    RecipientKind = "room"
+)
+
+// Recipient names the inputs of an operation that hold the people or rooms
+// the operation messages. Trebi checks them against the contacts of the
+// caller before the operation runs.
+type Recipient struct {
+	Fields []string      `yaml:"fields" json:"fields"`
+	Kind   RecipientKind `yaml:"kind" json:"kind"`
 }
 
 // OpState is the state of one operation: on, ask, or off.
@@ -234,6 +252,37 @@ func (m Manifest) Operation(name string) (Operation, bool) {
 		}
 	}
 	return Operation{}, false
+}
+
+// Recipients returns the recipient values in input: a string field gives one
+// value, a string array gives each item. Other items are skipped. It returns
+// nil when the operation has no recipient or the input holds no value.
+func (o Operation) Recipients(input map[string]any) []string {
+	if o.Recipient == nil {
+		return nil
+	}
+	var out []string
+	for _, f := range o.Recipient.Fields {
+		switch t := input[f].(type) {
+		case string:
+			if t = strings.TrimSpace(t); t != "" {
+				out = append(out, t)
+			}
+		case []string:
+			for _, s := range t {
+				if s = strings.TrimSpace(s); s != "" {
+					out = append(out, s)
+				}
+			}
+		case []any:
+			for _, item := range t {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+					out = append(out, strings.TrimSpace(s))
+				}
+			}
+		}
+	}
+	return out
 }
 
 // Operations returns the operations of the manifest.
@@ -455,6 +504,7 @@ func (v *validator) operation(base string, op Operation) {
 		}
 	}
 	v.operationInput(base, op)
+	v.operationRecipient(base, op)
 	v.operationExpand(base, op)
 	v.operationCommand(base, op)
 }
@@ -488,6 +538,34 @@ func (v *validator) operationInput(base string, op Operation) {
 	for _, r := range in.Required {
 		if _, ok := in.Properties[r]; !ok {
 			v.add(base+".input.required", "unknown field "+strconv.Quote(r))
+		}
+	}
+}
+
+func (v *validator) operationRecipient(base string, op Operation) {
+	r := op.Recipient
+	if r == nil {
+		return
+	}
+	if r.Kind != RecipientAddress && r.Kind != RecipientRoom {
+		v.add(base+".recipient.kind", "use address or room")
+	}
+	if op.ReadOnly {
+		v.add(base+".recipient", "a readonly operation cannot have a recipient")
+	}
+	for _, name := range r.Fields {
+		field := base + ".recipient.fields"
+		var f InputField
+		var ok bool
+		if op.Input != nil {
+			f, ok = op.Input.Properties[name]
+		}
+		switch {
+		case !ok:
+			v.add(field, fmt.Sprintf("%q is not an input of %s", name, op.Name))
+		case f.Type == "string" || (f.Type == "array" && (f.Items == nil || f.Items.Type == "string")):
+		default:
+			v.add(field, fmt.Sprintf("%q has type %s; a recipient input is a string or an array of strings", name, f.Type))
 		}
 	}
 }

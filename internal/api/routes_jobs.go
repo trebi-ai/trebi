@@ -255,7 +255,9 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 	if j.Team != nil {
 		handoff.Setting = j.Team.Handoff
 	}
+	sends, _ := s.connectors.SendPaths(r.Context(), row.WorkspaceID, kit, j)
 	writeJSON(w, http.StatusOK, map[string]any{
+		"sends":           orEmpty(sends),
 		"archived_skills": s.archivedSkillNotes(r.Context(), skills.RunScope{WorkspaceID: row.WorkspaceID, JobID: row.ID}, names),
 		"id":              row.ID, "name": row.Name, "workspace": row.WorkspaceID, "path": row.Path,
 		"owner_id": row.OwnerID, "owner_name": row.OwnerName, "folder": j.Folder,
@@ -1169,7 +1171,8 @@ func (s *Server) handleJobsCreate(w http.ResponseWriter, r *http.Request) {
 	rel := filepath.ToSlash(filepath.Join(job.Dir(agentRow.Name), body.Name, "JOB.md"))
 	newPath := filepath.Join(ws.Path, filepath.FromSlash(rel))
 	if !s.guardHandoffKey(w, r, "", handoffOf(newPath, md), true) ||
-		!s.guardContactsKey(w, r, "", contactsOf(newPath, md), true) {
+		!s.guardContactsKey(w, r, "", contactsOf(newPath, md), true) ||
+		!s.guardSendKey(w, r, "", sendModesOf(newPath, md), true) {
 		return
 	}
 	if _, err := s.files.Stat(r.Context(), ws.Path, rel); err == nil {
@@ -1306,6 +1309,39 @@ func (s *Server) guardContactsKey(w http.ResponseWriter, r *http.Request, path s
 	return false
 }
 
+// sendModesOf reads the connector send modes of a JOB.md text, or of the
+// file at path when md is empty.
+func sendModesOf(path, md string) map[string]job.SendMode {
+	var j *job.Job
+	if md != "" {
+		j, _ = job.ParseBytes(path, []byte(md))
+	} else if path != "" {
+		j, _ = job.ParseFile(path)
+	}
+	if j == nil {
+		return nil
+	}
+	return j.ConnectorSend
+}
+
+// guardSendKey refuses a change to send: direct that a run token makes.
+// Only a person, the assistant, or a remote client can take the check of
+// Trebi from a connection. path is the current file, or "" for a new job.
+// next is the mode map that the file gets, and set is false when the request
+// leaves the key alone.
+func (s *Server) guardSendKey(w http.ResponseWriter, r *http.Request, path string, next map[string]job.SendMode, set bool) bool {
+	a, ok := tools.ActorFrom(r.Context())
+	if !set || !ok || a.Kind == "assistant" || a.Kind == tools.ActorRemote || a.Kind == tools.ActorMobile {
+		return true
+	}
+	slug, loosened := job.SendLoosened(sendModesOf(path, ""), next)
+	if !loosened {
+		return true
+	}
+	writeForbidden(w, "only a person can set "+slug+" to send directly")
+	return false
+}
+
 func (s *Server) handleJobPut(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Content  string `json:"content"`
@@ -1336,7 +1372,8 @@ func (s *Server) handleJobPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.guardHandoffKey(w, r, row.Path, handoffOf(row.Path, md), true) ||
-		!s.guardContactsKey(w, r, row.Path, contactsOf(row.Path, md), true) {
+		!s.guardContactsKey(w, r, row.Path, contactsOf(row.Path, md), true) ||
+		!s.guardSendKey(w, r, row.Path, sendModesOf(row.Path, md), true) {
 		return
 	}
 	info, _, err := s.files.Write(r.Context(), ws.Path, rel, []byte(md), ifMatchHeader(r))
@@ -1383,6 +1420,9 @@ func (s *Server) handleJobPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if next, set := contactsPatchValue(body); !s.guardContactsKey(w, r, row.Path, next, set) {
+		return
+	}
+	if raw, set := body["connectors"]; !s.guardSendKey(w, r, row.Path, job.SendModesOf(raw), set) {
 		return
 	}
 	hash, ok := s.patchIndexedMarkdown(w, r, ws, row.Path, rel, body)

@@ -32,7 +32,9 @@ const (
 	CodeTriggerAccessNone     = "trigger_access_none"
 	CodeArchivedAtInvalid     = "archived_at_invalid"
 	CodeCompletionSentinel    = "completion_sentinel"
-	CodeChannelSendTool       = "channel_send_tool"
+	CodeSendUnchecked         = "send_unchecked"
+	CodeSendToolHidden        = "send_tool_hidden"
+	CodeSendModeUnused        = "send_mode_unused"
 )
 
 // Issue is one problem of a job file. Path names the key, for example

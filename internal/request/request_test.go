@@ -385,6 +385,41 @@ func TestBuildConnectorInstall(t *testing.T) {
 	}
 }
 
+func TestBuildChannelSend(t *testing.T) {
+	t.Parallel()
+	wa := ConnectorRef{Ref: "whatsapp"}
+	file := EmailFile{Path: "out/a.pdf"}
+	cases := []struct {
+		name string
+		spec ChannelSendSpec
+		body string
+		err  string
+	}{
+		{"room", ChannelSendSpec{Ref: wa, Workspace: "ws1", Room: "r 1", Text: "hi", Key: "k"}, `{"key":"k","room":"r 1","text":"hi","workspace":"ws1"}`, ""},
+		{"person with thread and format", ChannelSendSpec{Ref: wa, Person: "u1", Thread: "t1", Text: "hi", Format: "md"}, `{"format":"md","person":"u1","text":"hi","thread":"t1"}`, ""},
+		{"files only", ChannelSendSpec{Ref: wa, Room: "r1", Attachments: []EmailFile{file}}, `{"attachments":[{"path":"out/a.pdf"}],"room":"r1"}`, ""},
+		{"room and person", ChannelSendSpec{Ref: wa, Room: "r1", Person: "u1", Text: "hi"}, "", "use --to or --person, not both"},
+		{"neither", ChannelSendSpec{Ref: wa, Text: "hi"}, "", "add --to or --person"},
+		{"empty", ChannelSendSpec{Ref: wa, Room: "r1", Text: " "}, "", "add --text or --attach"},
+	}
+	for _, c := range cases {
+		req, err := c.spec.Build()
+		if c.err != "" {
+			if err == nil || err.Error() != c.err {
+				t.Errorf("%s: err %v, want %q", c.name, err, c.err)
+			}
+			continue
+		}
+		b, _ := json.Marshal(req.Body)
+		if err != nil || req.Method != "POST" || req.Path != "/v1/connectors/whatsapp/send" || string(b) != c.body {
+			t.Errorf("%s: %v %s %s %s", c.name, err, req.Method, req.Path, b)
+		}
+	}
+	if p := BuildConnectorHistoryPath(wa, "r 1", "t1", "B1", 20); p != "/v1/connectors/whatsapp/rooms/r%201/messages?before=B1&limit=20&thread=t1" {
+		t.Errorf("history %s", p)
+	}
+}
+
 func TestBuildConnectorSessions(t *testing.T) {
 	t.Parallel()
 	wa := ConnectorRef{Ref: "whatsapp"}

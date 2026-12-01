@@ -22,6 +22,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/folderenv"
 	"github.com/trebi-ai/trebi/internal/harness"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/pricing"
 	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -394,6 +395,9 @@ type CreateOpts struct {
 	// Connectors are the connector names the launch resolved. A resume
 	// resolves them again.
 	Connectors []string
+	// SendModes are the send modes of those connections, by id. A resume
+	// reads them again.
+	SendModes map[string]job.SendMode
 	// MemoryHash is the launch-time MEMORY.md hash; empty when memory is off.
 	MemoryHash string
 	// Prompt is the final prompt submitted to the harness (memory injected,
@@ -1762,6 +1766,11 @@ func insertRunRow(tx *sql.Tx, run *Run, opts CreateOpts, nowStr string) error {
 		s := string(b)
 		connectorsJSON = &s
 	}
+	sendJSON := "{}"
+	if len(opts.SendModes) > 0 {
+		b, _ := json.Marshal(opts.SendModes)
+		sendJSON = string(b)
+	}
 	var folderEnvJSON *string
 	if opts.FolderEnv != nil {
 		b, _ := json.Marshal(opts.FolderEnv)
@@ -1776,15 +1785,15 @@ func insertRunRow(tx *sql.Tx, run *Run, opts CreateOpts, nowStr string) error {
 		attach_kind, runtime_pid, actor_token_hash,
 		started_at, max_duration_ms, idle_timeout_ms, keep_alive_ms, nudge_ms,
 		previous_run_id, resume_attempts, queue_id, trace_id, memory_hash, revision, updated_at,
-		connectors_json, turn_count, turn_started_at, tokens_model, folder_env, backup_for
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		connectors_json, turn_count, turn_started_at, tokens_model, folder_env, backup_for, send_json
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		run.ID, opts.WorkspaceID, opts.JobID, opts.Kind, string(opts.Reason), string(StatusRunning),
 		run.PromptPreview, inputsJSON, trigEventID, trigInteg, capJSON, varsJSON, batchJSON,
 		store.NullStr(opts.ConversationKey), store.NullStr(opts.ConversationID), store.NullStr(opts.WorkingDir), store.NullStr(opts.SessionID), opts.Runtime, opts.Harness, store.NullStr(opts.PaneSession),
 		store.NullStr(attachKindFor(opts)), nil, opts.ActorTokenHash,
 		nowStr, opts.MaxDurationMS, opts.IdleTimeoutMS, opts.KeepAliveMS, opts.NudgeMS,
 		store.NullStr(opts.PreviousRunID), opts.ResumeAttempts, queueID, opts.TraceID, opts.MemoryHash, 1, nowStr,
-		connectorsJSON, 1, nowStr, store.NullStr(opts.Model), folderEnvJSON, opts.BackupFor,
+		connectorsJSON, 1, nowStr, store.NullStr(opts.Model), folderEnvJSON, opts.BackupFor, sendJSON,
 	)
 	if err != nil {
 		return err

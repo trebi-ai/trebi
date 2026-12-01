@@ -73,7 +73,7 @@ func TestOperations(t *testing.T) {
 		t.Fatalf("no read-only operation: %+v %v", g, err)
 	}
 	ask := &fakeAsker{approved: map[string]bool{}}
-	ops := connectors.NewOperations(svc, fakeKit{"run_in": {Connectors: []string{"warehouse"}}, "run_ev": {Trigger: "warehouse"}}, ask)
+	ops := connectors.NewOperations(svc, fakeKit{"run_in": {Connectors: []string{"warehouse"}}, "run_ev": {Trigger: "warehouse"}}, ask, nil, nil)
 	call := func(c connectors.CallOpts) (connectors.CallResult, error) {
 		c.Connection = "warehouse"
 		return ops.Call(ctx, c)

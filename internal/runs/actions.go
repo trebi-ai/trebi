@@ -32,11 +32,17 @@ type ConnectorAction struct {
 	RunToken bool                 // the MCP server is the Trebi proxy; it gets the run token
 	Note     string               // run log line at launch
 	ReadOnly bool                 // the event read grant; not in connectors_json
+	// Send is the effective send mode; empty when the connection cannot send.
+	Send job.SendMode
+	// Checked reports that Trebi checks the recipients of the run: the run has
+	// no tool that sends on its own.
+	Checked bool
 }
 
 // ActionResolver resolves connector names to run actions.
 type ActionResolver interface {
-	ResolveActions(ctx context.Context, workspaceID string, names []string) ([]ConnectorAction, error)
+	// modes maps a slug or an id to its send mode.
+	ResolveActions(ctx context.Context, workspaceID string, names []string, modes map[string]job.SendMode) ([]ConnectorAction, error)
 	// GrantActions is the read-only action of the trigger connection. It
 	// is nil when the connection has no read-only operation.
 	GrantActions(ctx context.Context, workspaceID, connector string) (*ConnectorAction, error)

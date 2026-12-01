@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/trebi-ai/trebi/internal/channels"
+	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/outbox"
@@ -28,6 +30,14 @@ func (s *Server) BindOutbox(ob *outbox.Service) {
 	if ob != nil {
 		s.outbox = ob
 		s.email.WithOutbox(ob)
+	}
+}
+
+// BindChannels swaps in the daemon's channel sender. It keeps the sent-id
+// cache of the registered outbox sender and the send route in one place.
+func (s *Server) BindChannels(ch *channels.Service) {
+	if ch != nil {
+		s.channels = ch
 	}
 }
 
@@ -165,7 +175,7 @@ func (s *Server) addHeldContacts(ctx context.Context, w http.ResponseWriter, row
 		writeErr(w, http.StatusBadRequest, "validation", msg)
 		return nil, false
 	}
-	if row.Kind != outbox.KindEmail || row.RunID == "" {
+	if row.RunID == "" {
 		return fail("this send has no agent that can add the recipient to its contacts. Use scope=once.")
 	}
 	run, err := s.runs.Get(ctx, row.RunID)
@@ -182,11 +192,9 @@ func (s *Server) addHeldContacts(ctx context.Context, w http.ResponseWriter, row
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return nil, false
 	}
-	var targets []contacts.Target
-	for _, addr := range strings.Split(row.Recipients, ",") {
-		if addr = strings.TrimSpace(addr); addr != "" {
-			targets = append(targets, contacts.Email(addr))
-		}
+	targets := s.heldTargets(row)
+	if len(targets) == 0 {
+		return fail("this send names no recipient to add. Use scope=once.")
 	}
 	_, v, err := s.ws.CheckSend(ctx, ws, workspaces.Sender{Kind: workspaces.SenderAgent, Agent: agent}, targets)
 	if err != nil {
@@ -203,6 +211,35 @@ func (s *Server) addHeldContacts(ctx context.Context, w http.ResponseWriter, row
 		return nil, false
 	}
 	return added, true
+}
+
+// heldTargets lists the recipients of a held row as gate targets.
+func (s *Server) heldTargets(row outbox.Row) []contacts.Target {
+	slug := s.connectors.SlugOf(row.Instance)
+	var out []contacts.Target
+	switch row.Kind {
+	case outbox.KindChannel:
+		out = append(out, contacts.Target{Via: slug, To: cmp.Or(row.Room, row.Recipients)})
+	case outbox.KindOperation:
+		var addr bool
+		if r, err := s.connectors.Resolve(row.Instance, row.WorkspaceID); err == nil {
+			if op, ok := r.Manifest.Operation(row.Subject); ok && op.Recipient != nil {
+				addr = op.Recipient.Kind == manifest.RecipientAddress
+			}
+		}
+		for _, to := range strings.Split(row.Recipients, ",") {
+			if to = strings.TrimSpace(to); to != "" {
+				out = append(out, contacts.Target{Via: slug, To: to, Addr: addr})
+			}
+		}
+	case outbox.KindEmail:
+		for _, addr := range strings.Split(row.Recipients, ",") {
+			if addr = strings.TrimSpace(addr); addr != "" {
+				out = append(out, contacts.Email(addr))
+			}
+		}
+	}
+	return out
 }
 
 // resolveHeld closes the inbox item of a held send.

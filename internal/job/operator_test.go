@@ -1,6 +1,7 @@
 package job
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/contacts"
+	"gopkg.in/yaml.v3"
 )
 
 func TestParseAgentContacts(t *testing.T) {
@@ -270,5 +272,144 @@ func TestEmailStyle(t *testing.T) {
 		if bad.Validate() == nil {
 			t.Errorf("Validate(%+v) accepted", bad)
 		}
+	}
+}
+
+func TestKitConnectorsParse(t *testing.T) {
+	t.Parallel()
+	agent := func(kit string) (*Job, error) {
+		return ParseBytes("/ws/agents/a/AGENT.md", []byte("---\nkit:\n  connectors:\n"+kit+"---\n\nGo.\n"))
+	}
+	cases := []struct {
+		name  string
+		kit   string
+		names []string
+		send  map[string]SendMode
+		err   string
+	}{
+		{"scalars", "    - email\n    - gmail-3\n", []string{"email", "gmail-3"}, nil, ""},
+		{"named", "    - email\n    - {name: whatsapp-ellis, send: direct}\n    - gmail-3\n", []string{"email", "whatsapp-ellis", "gmail-3"}, map[string]SendMode{"whatsapp-ellis": SendDirect}, ""},
+		{"block map", "    - name: slack-x\n      send: trebi\n", []string{"slack-x"}, map[string]SendMode{"slack-x": SendTrebi}, ""},
+		{"bad mode", "    - {name: gmail-3, send: maybe}\n", nil, nil, "kit.connectors[gmail-3].send: use trebi or direct"},
+		{"unknown key", "    - {name: gmail-3, mode: direct}\n", nil, nil, `kit.connectors[0]: unknown key "mode"`},
+		{"no name", "    - {send: direct}\n", nil, nil, "kit.connectors[0]: use a connection slug or {name, send}"},
+		{"nested list", "    - [a]\n", nil, nil, "kit.connectors[0]: use a connection slug or {name, send}"},
+		{"duplicate", "    - gmail-3\n    - {name: gmail-3, send: direct}\n", nil, nil, "kit.connectors: gmail-3 is listed twice"},
+		{"email send", "    - {name: email, send: direct}\n", nil, nil, "kit.connectors[email].send: email always sends through Trebi; remove send"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			j, err := agent(tc.kit)
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("error = %v, want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(j.Kit.Connectors, tc.names) || !reflect.DeepEqual(j.Kit.Send, tc.send) {
+				t.Fatalf("kit = %v %v", j.Kit.Connectors, j.Kit.Send)
+			}
+		})
+	}
+}
+
+func TestKitConnectorsEncode(t *testing.T) {
+	t.Parallel()
+	kit := KitYAML{Connectors: []string{"email", "whatsapp-ellis", "gmail-3"}, Send: map[string]SendMode{"whatsapp-ellis": SendDirect}, Skills: []string{"s"}}
+	out, err := yaml.Marshal(map[string]any{"kit": kit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "kit:\n    skills:\n        - s\n    connectors:\n        - email\n        - name: whatsapp-ellis\n          send: direct\n        - gmail-3\n"
+	if string(out) != want {
+		t.Fatalf("yaml:\n%s\nwant:\n%s", out, want)
+	}
+	var back struct{ Kit KitYAML }
+	if err := yaml.Unmarshal(out, &back); err != nil || !reflect.DeepEqual(back.Kit, kit) {
+		t.Fatalf("round trip %+v %v", back.Kit, err)
+	}
+	plain, err := yaml.Marshal(map[string]any{"kit": KitYAML{Connectors: []string{"email"}}})
+	if err != nil || string(plain) != "kit:\n    connectors:\n        - email\n" {
+		t.Fatalf("scalars %q %v", plain, err)
+	}
+	js, err := json.Marshal(kit)
+	if err != nil || !strings.Contains(string(js), `"send":{"whatsapp-ellis":"direct"}`) {
+		t.Fatalf("json %s %v", js, err)
+	}
+}
+
+func TestJobConnectorEntries(t *testing.T) {
+	t.Parallel()
+	j, err := ParseBytes("/ws/agents/a/digest/JOB.md", []byte("---\nconnectors: [gmail-3, {name: whatsapp-ellis, send: direct}]\n---\n\nRun.\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(j.Connectors, []string{"gmail-3", "whatsapp-ellis"}) || !reflect.DeepEqual(j.ConnectorSend, map[string]SendMode{"whatsapp-ellis": SendDirect}) {
+		t.Fatalf("connectors = %v %v", j.Connectors, j.ConnectorSend)
+	}
+	_, err = ParseBytes("/ws/agents/a/digest/JOB.md", []byte("---\nconnectors: [{name: x, send: no}]\n---\n\nRun.\n"))
+	if err == nil || !strings.Contains(err.Error(), "connectors[x].send: use trebi or direct") {
+		t.Fatalf("error = %v", err)
+	}
+	one, err := ParseBytes("/ws/agents/a/digest/JOB.md", []byte("---\nconnectors: gmail-3\n---\n\nRun.\n"))
+	if err != nil || !reflect.DeepEqual(one.Connectors, []string{"gmail-3"}) {
+		t.Fatalf("scalar = %v %v", one, err)
+	}
+}
+
+func TestProtectedChangeSendMode(t *testing.T) {
+	t.Parallel()
+	agent := func(kit string) *Job {
+		j, err := ParseBytes("/ws/agents/a/AGENT.md", []byte("---\nkit:\n  connectors: ["+kit+"]\n---\n\nGo.\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	if got := agent("gmail-3").ProtectedChange(agent("{name: gmail-3, send: direct}")); !reflect.DeepEqual(got, []string{"kit"}) {
+		t.Fatalf("to direct = %v", got)
+	}
+	job := func(c string) *Job {
+		j, err := ParseBytes("/ws/agents/a/AGENT.md", []byte("---\nconnectors: ["+c+"]\n---\n\nGo.\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	if got := job("gmail-3").ProtectedChange(job("{name: gmail-3, send: direct}")); !reflect.DeepEqual(got, []string{"connectors"}) {
+		t.Fatalf("job to direct = %v", got)
+	}
+	if got := job("gmail-3").ProtectedChange(job("gmail-3")); got != nil {
+		t.Fatalf("no change = %v", got)
+	}
+}
+
+func TestSendLoosened(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		old, next map[string]SendMode
+		slug      string
+		ok        bool
+	}{
+		{"none", nil, nil, "", false},
+		{"to direct", nil, map[string]SendMode{"b": SendDirect}, "b", true},
+		{"stays direct", map[string]SendMode{"b": SendDirect}, map[string]SendMode{"b": SendDirect}, "", false},
+		{"trebi to direct", map[string]SendMode{"b": SendTrebi}, map[string]SendMode{"b": SendDirect}, "b", true},
+		{"to trebi", map[string]SendMode{"b": SendDirect}, map[string]SendMode{"b": SendTrebi}, "", false},
+		{"first in name order", nil, map[string]SendMode{"z": SendDirect, "a": SendDirect}, "a", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			slug, ok := SendLoosened(tc.old, tc.next)
+			if slug != tc.slug || ok != tc.ok {
+				t.Fatalf("got %q %v", slug, ok)
+			}
+		})
 	}
 }
