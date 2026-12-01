@@ -284,6 +284,57 @@ func TestTimelineCoalescesToolCalls(t *testing.T) {
 	}
 }
 
+// TestCreateBackupFor: a run on a backup stores backup_for and raises one
+// harness.backup_used event.
+func TestCreateBackupFor(t *testing.T) {
+	t.Parallel()
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := runs.New(st, nil, nil)
+	ctx := context.Background()
+	run, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws1", JobID: "demo", JobName: "demo", Harness: "codex", BackupFor: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.Get(ctx, run.ID)
+	if err != nil || got.BackupFor != "claude" {
+		t.Fatalf("backup_for=%q err=%v", got.BackupFor, err)
+	}
+	var n int
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM event_log WHERE topic='harness.backup_used' AND entity_id='claude'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("backup_used events=%d err=%v", n, err)
+	}
+	plain, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws1", JobID: "demo", JobName: "demo", Harness: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM event_log WHERE topic='harness.backup_used'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("a plain run %s raised backup_used: %d", plain.ID, n)
+	}
+}
+
+// TestRunJSONOmitsEmptyBackupFor: backup_for shows only when it is set.
+func TestRunJSONOmitsEmptyBackupFor(t *testing.T) {
+	t.Parallel()
+	plain, err := json.Marshal(runs.Run{ID: "r1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain), "backup_for") {
+		t.Fatalf("empty backup_for in %s", plain)
+	}
+	set, err := json.Marshal(runs.Run{ID: "r1", BackupFor: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(set), `"backup_for":"claude"`) {
+		t.Fatalf("backup_for missing in %s", set)
+	}
+}
+
 func TestCreateTerminateTimeline(t *testing.T) {
 	t.Parallel()
 	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))

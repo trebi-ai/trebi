@@ -66,11 +66,12 @@ func (l *Launcher) FromRun(ctx context.Context, prev *runs.Run, reason runs.RunR
 			Inputs:          prev.Inputs,
 			Trigger:         prev.Trigger,
 			ConversationKey: prev.ConversationKey,
+			BackupFor:       prev.BackupFor,
 		},
 		Prompt: prompt,
 	}
 	kit := l.ws.OwnerKit(ctx, prev.Workspace, prev.JobName)
-	d := j.LaunchDefaultsWithKit(kit)
+	d := j.LaunchDefaultsOn(kit, prev.Harness)
 	lopts.WorkingDir = d.WorkingDir
 	lopts.Env, lopts.FolderEnv = d.Env, d.FolderEnv
 	lopts.Model, lopts.Effort = d.Model, d.Effort

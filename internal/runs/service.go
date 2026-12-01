@@ -190,6 +190,7 @@ type Service struct {
 	briefer    StateBriefer
 	budgetGate BudgetGate
 	pauseGate  PauseGate
+	limitHook  LimitHook
 	actions    ActionResolver
 	secrets    secretExpander
 	grants     runForgetter
@@ -387,6 +388,9 @@ type CreateOpts struct {
 	// PreviousRunID links a new session to the run it follows (a rerun).
 	PreviousRunID  string
 	ResumeAttempts int
+	// BackupFor is the harness that this run stands in for, when a limit
+	// moved the job to its backup. Create appends harness.backup_used.
+	BackupFor string
 	// Connectors are the connector names the launch resolved. A resume
 	// resolves them again.
 	Connectors []string
@@ -491,7 +495,17 @@ func (s *Service) Create(ctx context.Context, opts CreateOpts) (*Run, error) {
 	run := newRun(id, now, opts)
 
 	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
-		return insertRunRow(tx, run, opts, nowStr)
+		if err := insertRunRow(tx, run, opts, nowStr); err != nil {
+			return err
+		}
+		if opts.BackupFor == "" {
+			return nil
+		}
+		_, err := store.AppendInTx(tx, store.BusEvent{
+			Topic: "harness.backup_used", TraceID: opts.TraceID, Entity: "harness", EntityID: opts.BackupFor, Action: "updated",
+			Attrs: map[string]string{"harness": opts.BackupFor, "backup": opts.Harness, "run_id": id, "job_id": opts.JobID},
+		})
+		return err
 	}, store.BusEvent{
 		Topic:    "run.created",
 		TraceID:  opts.TraceID,
@@ -561,7 +575,7 @@ const runCols = `SELECT id, workspace_id, job_id, ` + jobNameSQL + `, kind, COAL
 	trigger_event_id, trigger_connector, trigger_capture_json, trigger_vars_json, inputs_json,
 	COALESCE(memory_hash,''), COALESCE(runtime_pid,0), COALESCE(attach_kind,''),
 	outcome, COALESCE(outcome_note,''), outcome_at, turn_count, turn_started_at, active_ms,
-	COALESCE(harness_version,''), trigger_batch_json, folder_env, trigger_route_id, COALESCE(trigger_source,''), pruned_at`
+	COALESCE(harness_version,''), trigger_batch_json, folder_env, trigger_route_id, COALESCE(trigger_source,''), pruned_at, backup_for`
 
 // HarnessActive reports whether a running run uses the harness name.
 func (s *Service) HarnessActive(ctx context.Context, name string) bool {
@@ -1709,6 +1723,7 @@ func newRun(id string, now time.Time, opts CreateOpts) *Run {
 		WorkingDir:      opts.WorkingDir,
 		QueueID:         opts.QueueID,
 		TraceID:         opts.TraceID,
+		BackupFor:       opts.BackupFor,
 		Revision:        1,
 		MemoryHash:      opts.MemoryHash,
 		PreviousRunID:   opts.PreviousRunID,
@@ -1761,15 +1776,15 @@ func insertRunRow(tx *sql.Tx, run *Run, opts CreateOpts, nowStr string) error {
 		attach_kind, runtime_pid, actor_token_hash,
 		started_at, max_duration_ms, idle_timeout_ms, keep_alive_ms, nudge_ms,
 		previous_run_id, resume_attempts, queue_id, trace_id, memory_hash, revision, updated_at,
-		connectors_json, turn_count, turn_started_at, tokens_model, folder_env
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		connectors_json, turn_count, turn_started_at, tokens_model, folder_env, backup_for
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		run.ID, opts.WorkspaceID, opts.JobID, opts.Kind, string(opts.Reason), string(StatusRunning),
 		run.PromptPreview, inputsJSON, trigEventID, trigInteg, capJSON, varsJSON, batchJSON,
 		store.NullStr(opts.ConversationKey), store.NullStr(opts.ConversationID), store.NullStr(opts.WorkingDir), store.NullStr(opts.SessionID), opts.Runtime, opts.Harness, store.NullStr(opts.PaneSession),
 		store.NullStr(attachKindFor(opts)), nil, opts.ActorTokenHash,
 		nowStr, opts.MaxDurationMS, opts.IdleTimeoutMS, opts.KeepAliveMS, opts.NudgeMS,
 		store.NullStr(opts.PreviousRunID), opts.ResumeAttempts, queueID, opts.TraceID, opts.MemoryHash, 1, nowStr,
-		connectorsJSON, 1, nowStr, store.NullStr(opts.Model), folderEnvJSON,
+		connectorsJSON, 1, nowStr, store.NullStr(opts.Model), folderEnvJSON, opts.BackupFor,
 	)
 	if err != nil {
 		return err
@@ -2182,7 +2197,7 @@ func (s *Service) scanRun(row rowScanner) (*Run, error) {
 		&previousRunID, &resumeAtt, &qid, &trace, &rev,
 		&convKey, &convID, &workingDir, &trigEvent, &trigInteg, &capJSON, &varsJSON, &inputsJSON,
 		&memoryHash, &runtimePID, &attachKind, &outcomeStatus, &outcomeNote, &outcomeAt, &turnCount, &turnStarted, &activeMS,
-		&harnessVersion, &batchJSON, &folderEnvJSON, &trigRoute, &trigSource, &prunedAt,
+		&harnessVersion, &batchJSON, &folderEnvJSON, &trigRoute, &trigSource, &prunedAt, &r.BackupFor,
 	)
 	if err != nil {
 		return nil, err

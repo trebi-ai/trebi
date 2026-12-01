@@ -129,7 +129,7 @@ func (o *LaunchOpts) holdsFor() bool {
 	if o.ActorToken == "" && (o.Reason == ReasonManual || o.Reason == ReasonReplay) {
 		return false
 	}
-	return o.ResumeSessionID == "" && o.PreviousRunID == "" && o.ReopenRunID == ""
+	return o.ResumeSessionID == "" && (o.PreviousRunID == "" || o.BackupFor != "") && o.ReopenRunID == ""
 }
 
 // checkPause refuses a launch that a pause holds.

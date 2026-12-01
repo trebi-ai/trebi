@@ -1256,6 +1256,9 @@ func (s *Service) failCLIResult(ctx context.Context, runID string, opts LaunchOp
 		s.emitLimitExceeded(ctx, opts.Harness, runID)
 	}
 	s.terminateCLI(ctx, runID, cr, StatusFailed, end, tokens)
+	if end == EndLimit {
+		s.limitStopped(runID)
+	}
 }
 
 // endReasonFor maps a CLI failure class to the runs vocabulary.
@@ -1362,6 +1365,9 @@ func (s *Service) afterCLIExit(ctx context.Context, runID string, opts LaunchOpt
 		s.emitLimitExceeded(ctx, opts.Harness, runID)
 	}
 	_ = s.TerminateTurn(ctx, runID, cr.turn, StatusFailed, end, cr.usageSoFar())
+	if end == EndLimit {
+		s.limitStopped(runID)
+	}
 }
 
 // stopCLIRun interrupts and closes a live CLI session (kill/replace/reaper).

@@ -197,6 +197,9 @@ type LaunchOpts struct {
 	// Files are written to home.RunDir(ID) just before the launch, by file
 	// name. A skipped or coalesced launch writes none. They need ID.
 	Files map[string][]byte
+	// Routed marks a harness that came from the job, not from a person. A
+	// deferred launch then routes again to a backup at launch time.
+	Routed bool
 
 	// cfg is the config of this launch. CreateAndLaunch loads it once.
 	cfg *config.Config
@@ -243,6 +246,10 @@ func (o *LaunchOpts) QueueItem(connector string) *dispatch.QueueItem {
 		lr.Event = &dispatch.LaunchEvent{ID: t.EventID, Connector: t.Connector, RouteID: t.RouteID, Vars: t.Vars}
 	}
 	lr.ChainPath = o.ChainPath
+	if o.Routed {
+		lr.Routed = true
+		lr.Harness = cmp.Or(o.BackupFor, o.Harness)
+	}
 	return &dispatch.QueueItem{
 		Connector:       connector,
 		TraceID:         o.TraceID,
@@ -1982,6 +1989,32 @@ func (s *Service) stampHarnessAuthOK(ctx context.Context, name string) {
 		return
 	}
 	_, _ = harness.New(s.st, nil, harness.Options{}).Stamp(ctx, harness.AuthStatus{Tool: name, Status: harness.AuthOK}, harness.SourceLaunch)
+}
+
+// LimitHook hears about a run that a usage limit stopped partway.
+type LimitHook interface {
+	RunLimited(ctx context.Context, run *Run)
+}
+
+// SetLimitHook wires the hook. Nil disables it.
+func (s *Service) SetLimitHook(h LimitHook) { s.limitHook = h }
+
+// limitStopped tells the hook about a run that a limit stopped. Call it
+// after the run ends. The hook runs on its own goroutine.
+func (s *Service) limitStopped(runID string) {
+	h := s.limitHook
+	if h == nil || runID == "" {
+		return
+	}
+	go func() {
+		ctx := context.Background()
+		run, err := s.Get(ctx, runID)
+		if err != nil {
+			s.log.Warn("limit hook", "run_id", runID, "error", err)
+			return
+		}
+		h.RunLimited(ctx, run)
+	}()
 }
 
 func (s *Service) emitLimitExceeded(ctx context.Context, harness, runID string) {
