@@ -104,7 +104,7 @@ func workspaceCommand() *cli.Command {
 			},
 			{
 				Name:      "set",
-				Usage:     "update workspace name, handle, git_enabled, admins, contact, notify route, or agent chain limits",
+				Usage:     "update workspace name, handle, git_enabled, admins, alert settings, notify route, or agent chain limits",
 				ArgsUsage: "<id>",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "name", Usage: "display name"},
@@ -116,8 +116,8 @@ func workspaceCommand() *cli.Command {
 					&cli.IntFlag{Name: "chain-pair-per-hour", Usage: "asks from one agent to another in one hour, 1 to 1000"},
 					&cli.BoolFlag{Name: "git-enabled", Usage: "write git_enabled to trebi.yaml"},
 					&cli.StringFlag{Name: "admins", Usage: `admin addresses as a JSON list; at least one (e.g. '["you@acme.com"]')`},
-					&cli.StringFlag{Name: "contact", Usage: `contact address, JSON list, or null to inherit (e.g. '["ops@acme.com","admins"]')`},
-					&cli.StringFlag{Name: "notify", Usage: `notify route as JSON, or null to inherit (e.g. '[{"via":"email","to":"contact"}]')`},
+					&cli.StringFlag{Name: "alerts", Usage: `alert settings as a JSON object, or null to clear (e.g. '{"to":["ops@acme.com","admins"],"off":["updates"]}'); it replaces the whole key`},
+					&cli.StringFlag{Name: "notify", Usage: `notify route as JSON, or null to inherit (e.g. '[{"via":"email","to":"recipients"}]')`},
 					&cli.StringFlag{Name: "contacts", Usage: `people that agents and jobs may send to and receive from, as a JSON list of addresses, @domains, or <connection>:<id>, or null to clear (e.g. '["ops@acme.com","@acme.com"]')`},
 				},
 				Action: runWorkspaceSet,
@@ -375,10 +375,10 @@ func runWorkspaceSet(_ context.Context, c *cli.Command) error {
 		id = workspaceFlag(c)
 	}
 	if id == "" {
-		return fmt.Errorf("usage: trebi workspace set <id> [--name] [--git-enabled] [--admins] [--contact] [--notify] [--contacts]")
+		return fmt.Errorf("usage: trebi workspace set <id> [--name] [--git-enabled] [--admins] [--alerts] [--notify] [--contacts]")
 	}
 	route := map[string]any{}
-	for flag, key := range map[string]string{"admins": "admins", "contact": "contact", "notify": "notify", "contacts": "contacts"} {
+	for flag, key := range map[string]string{"admins": "admins", "alerts": "alerts", "notify": "notify", "contacts": "contacts"} {
 		if c.IsSet(flag) {
 			route[key] = patchValue(key, c.String(flag))
 		}
@@ -402,7 +402,7 @@ func runWorkspaceSet(_ context.Context, c *cli.Command) error {
 		route["chains"] = chains
 	}
 	if !c.IsSet("name") && !c.IsSet("git-enabled") && len(route) == 0 {
-		return fmt.Errorf("set --name, --handle, --git-enabled, --admins, --contact, --notify, --contacts, or a --chain flag")
+		return fmt.Errorf("set --name, --handle, --git-enabled, --admins, --alerts, --notify, --contacts, or a --chain flag")
 	}
 	var name *string
 	var git *bool

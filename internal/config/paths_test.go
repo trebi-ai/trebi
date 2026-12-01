@@ -355,7 +355,7 @@ func sampleSetValue(key string) string {
 	case key == "harness.runtime":
 		return "cli"
 	case key == "notify.route":
-		return `[{"via":"email","to":"contact"}]`
+		return `[{"via":"email","to":"recipients"}]`
 	case key == "notify.approval_after":
 		return "5m"
 	case key == "requests.expire_after", key == "requests.retain", key == "inbox.done_retention", key == "decisions.timeout", key == "artifacts.keep_snapshots":

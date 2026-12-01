@@ -323,6 +323,14 @@ func (s *Server) handleAgentPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
+	if body.Contact != nil {
+		writeErrDetails(w, http.StatusBadRequest, "validation", "contact: moved to alerts.to", map[string]any{"field": "contact"})
+		return
+	}
+	if _, _, err := notify.ParseAlerts(body.Alerts); err != nil {
+		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "alerts"})
+		return
+	}
 	list, err := contacts.Parse(body.Contacts)
 	if err != nil {
 		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "contacts"})
@@ -1038,8 +1046,11 @@ type agentPutRequest struct {
 	Every         string            `json:"every"`
 	Template      string            `json:"template"`
 	Inputs        map[string]string `json:"inputs"`
-	Contact       []string          `json:"contact"`
-	Notify        []notify.Step     `json:"notify"`
+	// Alerts holds the recipients and the group switches. Contact is the
+	// removed field; the handler refuses it.
+	Alerts  *notify.Alerts  `json:"alerts"`
+	Contact json.RawMessage `json:"contact"`
+	Notify  []notify.Step   `json:"notify"`
 }
 
 // markdown composes the AGENT.md text. Empty means no field was set.
@@ -1047,12 +1058,12 @@ func (b agentPutRequest) markdown() (string, error) {
 	spec := job.Spec{
 		Content: b.Content, Title: b.Title, Prompt: b.Prompt, Harness: b.Harness,
 		Description: b.Description, Cron: b.Cron, Every: b.Every,
-		Contacts: b.Contacts, Contact: b.Contact, Notify: b.Notify, ContactsOther: b.ContactsOther,
+		Contacts: b.Contacts, Alerts: b.Alerts, Notify: b.Notify, ContactsOther: b.ContactsOther,
 	}
 	// Identity fields alone (title, description, contacts) seed a new agent.
 	if spec.Content == "" && spec.Prompt == "" && spec.Harness == "" &&
 		spec.Cron == "" && spec.Every == "" &&
-		spec.Contact == nil && spec.Notify == nil {
+		spec.Alerts == nil && spec.Notify == nil {
 		return "", nil
 	}
 	return spec.Render()

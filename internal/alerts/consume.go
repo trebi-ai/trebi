@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -1471,6 +1472,12 @@ func (s *Service) runDeliver(ctx context.Context, job deliverJob) {
 	if job.route != nil {
 		r = s.opts.Router.ResolveRoute(ctx, sc, job.route)
 	}
+	if r.Muted {
+		s.setDelivery(ctx, job.id, DeliveryMuted)
+		s.appendDelivered(ctx, job.opts, job.id, "inbox", job.from, DeliveryMuted, "", "",
+			map[string]string{"muted_by": string(r.MutedBy), "muted_group": string(r.MutedGroup)})
+		return
+	}
 	plain := r.Plain()
 	for i := job.from; i < len(r.Steps); i++ {
 		st := r.Steps[i]
@@ -1601,11 +1608,16 @@ func (s *Service) setDelivery(ctx context.Context, id, state string) {
 	}
 }
 
-func (s *Service) appendDelivered(ctx context.Context, opts RaiseOpts, id, channel string, index int, status, msgID, errMsg string) {
+// appendDelivered writes the alert.delivered frame of one step. extra adds
+// attrs to the frame.
+func (s *Service) appendDelivered(ctx context.Context, opts RaiseOpts, id, channel string, index int, status, msgID, errMsg string, extra ...map[string]string) {
 	attrs := alertAttrs(opts, map[string]string{
 		"kind": string(opts.Kind), "channel": channel,
 		"index": strconv.Itoa(index), "status": status,
 	})
+	for _, m := range extra {
+		maps.Copy(attrs, m)
+	}
 	if msgID != "" {
 		attrs["message_id"] = msgID
 	}

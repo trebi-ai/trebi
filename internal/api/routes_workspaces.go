@@ -219,7 +219,8 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		Name       *string                `json:"name"`
 		Handle     *string                `json:"handle"`
 		GitEnabled *bool                  `json:"git_enabled"`
-		Contact    json.RawMessage        `json:"contact"`
+		Alerts     json.RawMessage        `json:"alerts"`
+		Contact    json.RawMessage        `json:"contact"` // removed; refused below
 		Notify     json.RawMessage        `json:"notify"`
 		Contacts   json.RawMessage        `json:"contacts"`
 		Chains     *workspaces.ChainPatch `json:"chains"`
@@ -230,8 +231,16 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 	if body.Name != nil && strings.TrimSpace(*body.Name) == "" {
 		body.Name = nil
 	}
+	if body.Contact != nil {
+		writeErrDetails(w, http.StatusBadRequest, "validation", "contact: moved to alerts.to", map[string]any{"field": "contact"})
+		return
+	}
 	p := workspaces.Patch{Name: body.Name, Handle: body.Handle, GitEnabled: body.GitEnabled, Chains: body.Chains}
-	if err := routePatch(&p, body.Contact, body.Notify); err != nil {
+	if err := alertsPatch(&p, body.Alerts); err != nil {
+		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "alerts"})
+		return
+	}
+	if err := routePatch(&p, body.Notify); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
@@ -243,7 +252,7 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		writeWorkspaceAddErr(w, err)
 		return
 	}
-	if body.Name == nil && body.Handle == nil && body.GitEnabled == nil && body.Contact == nil && body.Notify == nil &&
+	if body.Name == nil && body.Handle == nil && body.GitEnabled == nil && body.Alerts == nil && body.Notify == nil &&
 		body.Contacts == nil && body.Chains == nil && body.Admins == nil {
 		ws, err := s.ws.Get(r.Context(), id)
 		if err != nil {
@@ -321,40 +330,46 @@ func adminsPatch(p *workspaces.Patch, raw json.RawMessage) error {
 	return nil
 }
 
-// routePatch decodes contact and notify into p. A JSON null clears the key.
-func routePatch(p *workspaces.Patch, contact, route json.RawMessage) error {
-	decode := func(raw json.RawMessage) (any, bool, error) {
-		var v any
-		if err := json.Unmarshal(raw, &v); err != nil {
-			return nil, false, err
-		}
-		return v, v == nil, nil
+// alertsPatch decodes the alerts body value into p. An object replaces the
+// whole key; null clears it.
+func alertsPatch(p *workspaces.Patch, raw json.RawMessage) error {
+	if raw == nil {
+		return nil
 	}
-	if contact != nil {
-		v, clear, err := decode(contact)
-		if err != nil {
-			return err
-		}
-		list, err := notify.ParseContact(v)
-		if err != nil {
-			return err
-		}
-		p.Contact, p.ClearContact = &list, clear
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return errors.New("alerts: want an object with to, off, and on, or null")
 	}
-	if route != nil {
-		v, clear, err := decode(route)
-		if err != nil {
-			return err
-		}
-		steps, err := notify.ParseSteps(v)
-		if err != nil {
-			return err
-		}
-		if steps == nil && !clear {
-			steps = []notify.Step{}
-		}
-		p.Notify, p.ClearNotify = &steps, clear
+	if v == nil {
+		p.ClearAlerts = true
+		return nil
 	}
+	alerts, _, err := notify.ParseAlerts(v)
+	if err != nil {
+		return err
+	}
+	p.Alerts = &alerts
+	return nil
+}
+
+// routePatch decodes notify into p. A JSON null clears the key.
+func routePatch(p *workspaces.Patch, route json.RawMessage) error {
+	if route == nil {
+		return nil
+	}
+	var v any
+	if err := json.Unmarshal(route, &v); err != nil {
+		return err
+	}
+	steps, err := notify.ParseSteps(v)
+	if err != nil {
+		return err
+	}
+	clear := v == nil
+	if steps == nil && !clear {
+		steps = []notify.Step{}
+	}
+	p.Notify, p.ClearNotify = &steps, clear
 	return nil
 }
 

@@ -108,6 +108,13 @@ const (
 	KindRouteWait Kind = "route_wait"
 )
 
+// Group is the alert group of the kind. It is empty for a kind that is in no
+// group; a test keeps every kind in one.
+func (k Kind) Group() notify.Group {
+	g, _ := notify.GroupOf(string(k))
+	return g
+}
+
 // InboxKind is the inbox bucket an alert lands in.
 type InboxKind string
 
@@ -172,6 +179,9 @@ const (
 	DeliveryDelivered = "delivered"
 	DeliveryFailed    = "failed"
 	DeliveryInboxOnly = "inbox_only"
+	// DeliveryMuted is an item whose alert group is off in its scope. Trebi
+	// queues no email and no message for it.
+	DeliveryMuted = "muted"
 )
 
 // Delivery is one outbox row of an alert route.
@@ -1222,7 +1232,7 @@ func (o RaiseOpts) pushText(link, label string) string {
 // out to the workspaces that it affects: those that see its connection, or
 // else every live workspace.
 func (s *Service) scope(ctx context.Context, o RaiseOpts) notify.Scope {
-	sc := notify.Scope{WorkspaceID: o.WorkspaceID, Job: o.JobName}
+	sc := notify.Scope{WorkspaceID: o.WorkspaceID, Job: o.JobName, Kind: string(o.Kind)}
 	if o.WorkspaceID != "" {
 		return sc
 	}

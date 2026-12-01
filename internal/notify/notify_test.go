@@ -11,15 +11,22 @@ import (
 )
 
 type layer struct {
-	route   []notify.Step
-	set     bool
+	route []notify.Step
+	set   bool
+	// contact is the alerts.to list; alerts holds the group switches.
 	contact []string
+	alerts  notify.Alerts
 	owner   string
 	admins  []string
+	isAgent bool
 }
 
 func (l layer) values() notify.LayerValues {
-	return notify.LayerValues{Route: l.route, RouteSet: l.set, Contact: l.contact, Owner: l.owner, Admins: l.admins}
+	a := l.alerts
+	if len(l.contact) > 0 {
+		a.To = l.contact
+	}
+	return notify.LayerValues{Route: l.route, RouteSet: l.set, Alerts: a, AlertsSet: !a.Empty(), Owner: l.owner, Agent: l.isAgent, Admins: l.admins}
 }
 
 type fakeLayers struct {
@@ -81,7 +88,7 @@ func TestResolve(t *testing.T) {
 		{
 			name: "default route mails the workspace admins", layers: fakeLayers{ws: admins},
 			sc: notify.Scope{WorkspaceID: "ws"}, emailOn: on, source: notify.LayerDefault,
-			steps:   []notify.ResolvedStep{{Step: notify.Step{Via: "email", To: "contact"}, Targets: []string{"root@example.com"}}},
+			steps:   []notify.ResolvedStep{{Step: notify.Step{Via: "email", To: "recipients"}, Targets: []string{"root@example.com"}}},
 			contact: []string{"root@example.com"}, csource: notify.LayerDefault,
 		},
 		{
@@ -118,10 +125,10 @@ func TestResolve(t *testing.T) {
 			contact: []string{}, csource: notify.LayerDefault,
 		},
 		{
-			name:   "no contact",
+			name:   "no recipient",
 			layers: fakeLayers{},
 			sc:     notify.Scope{WorkspaceID: "ws"}, emailOn: on, source: notify.LayerDefault,
-			steps:   []notify.ResolvedStep{{Step: notify.Step{Via: "email", To: "contact"}, Targets: []string{}, Problem: notify.ProblemNoAddr}},
+			steps:   []notify.ResolvedStep{{Step: notify.Step{Via: "email", To: "recipients"}, Targets: []string{}, Problem: notify.ProblemNoAddr}},
 			contact: []string{}, csource: notify.LayerDefault,
 		},
 	} {
@@ -129,14 +136,14 @@ func TestResolve(t *testing.T) {
 			t.Parallel()
 			r := notify.NewResolver(tc.layers, fakeChannels{"whatsapp": "chat", "discord": "", "telegram": "down", "signal": "scope"}, tc.emailOn)
 			got := r.Resolve(context.Background(), tc.sc)
-			if got.Source != tc.source || got.ContactSource != tc.csource {
-				t.Errorf("source %s/%s, want %s/%s", got.Source, got.ContactSource, tc.source, tc.csource)
+			if got.Source != tc.source || got.RecipientsSource != tc.csource {
+				t.Errorf("source %s/%s, want %s/%s", got.Source, got.RecipientsSource, tc.source, tc.csource)
 			}
 			if !reflect.DeepEqual(got.Steps, tc.steps) {
 				t.Errorf("steps %+v\nwant  %+v", got.Steps, tc.steps)
 			}
-			if !reflect.DeepEqual(got.Contact, tc.contact) {
-				t.Errorf("contact %v, want %v", got.Contact, tc.contact)
+			if !reflect.DeepEqual(got.Recipients, tc.contact) {
+				t.Errorf("contact %v, want %v", got.Recipients, tc.contact)
 			}
 		})
 	}
@@ -153,21 +160,21 @@ func TestResolveAdmins(t *testing.T) {
 		contact []string
 		csource notify.Layer
 	}{
-		{"contact unset gives the workspace admins", fakeLayers{ws: ws}, notify.Scope{WorkspaceID: "ws"}, "contact",
+		{"recipients unset gives the workspace admins", fakeLayers{ws: ws}, notify.Scope{WorkspaceID: "ws"}, "recipients",
 			[]string{"a@example.com", "b@example.com"}, notify.LayerDefault},
 		{"to admins gives the workspace admins", fakeLayers{ws: layer{admins: ws.admins, contact: []string{"c@example.com"}}},
 			notify.Scope{WorkspaceID: "ws"}, "admins", []string{"c@example.com"}, notify.LayerWorkspace},
-		{"agent contact wins", fakeLayers{ws: ws, agent: layer{contact: []string{"agent@example.com"}}},
-			notify.Scope{WorkspaceID: "ws", Agent: "cmo"}, "contact", []string{"agent@example.com"}, notify.LayerAgent},
-		{"job contact wins", fakeLayers{ws: ws, agent: layer{contact: []string{"agent@example.com"}}, job: layer{contact: []string{"job@example.com"}}},
-			notify.Scope{WorkspaceID: "ws", Job: "j", Agent: "cmo"}, "contact", []string{"job@example.com"}, notify.LayerJob},
+		{"agent recipients win", fakeLayers{ws: ws, agent: layer{contact: []string{"agent@example.com"}}},
+			notify.Scope{WorkspaceID: "ws", Agent: "cmo"}, "recipients", []string{"agent@example.com"}, notify.LayerAgent},
+		{"job recipients win", fakeLayers{ws: ws, agent: layer{contact: []string{"agent@example.com"}}, job: layer{contact: []string{"job@example.com"}}},
+			notify.Scope{WorkspaceID: "ws", Job: "j", Agent: "cmo"}, "recipients", []string{"job@example.com"}, notify.LayerJob},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tc.layers.global = layer{route: []notify.Step{{Via: "email", To: tc.to}}, set: true}
 			got := notify.NewResolver(tc.layers, nil, on).Resolve(context.Background(), tc.sc)
-			if !reflect.DeepEqual(got.Contact, tc.contact) || got.ContactSource != tc.csource {
-				t.Errorf("contact %v from %s, want %v from %s", got.Contact, got.ContactSource, tc.contact, tc.csource)
+			if !reflect.DeepEqual(got.Recipients, tc.contact) || got.RecipientsSource != tc.csource {
+				t.Errorf("contact %v from %s, want %v from %s", got.Recipients, got.RecipientsSource, tc.contact, tc.csource)
 			}
 			if want := []string{"a@example.com", "b@example.com"}; !reflect.DeepEqual(got.Admins, want) {
 				t.Errorf("admins %v, want %v", got.Admins, want)
@@ -203,11 +210,11 @@ func TestResolveFanOut(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got := notify.NewResolver(fakeLayers{byWS: byWS, global: global}, nil, on).Resolve(context.Background(), tc.sc)
-			if !reflect.DeepEqual(got.Admins, tc.admins) || !reflect.DeepEqual(got.Contact, tc.admins) {
-				t.Errorf("admins %v contact %v, want %v", got.Admins, got.Contact, tc.admins)
+			if !reflect.DeepEqual(got.Admins, tc.admins) || !reflect.DeepEqual(got.Recipients, tc.admins) {
+				t.Errorf("admins %v contact %v, want %v", got.Admins, got.Recipients, tc.admins)
 			}
-			if got.Source != tc.source || got.ContactSource != notify.LayerDefault {
-				t.Errorf("source %s/%s", got.Source, got.ContactSource)
+			if got.Source != tc.source || got.RecipientsSource != notify.LayerDefault {
+				t.Errorf("source %s/%s", got.Source, got.RecipientsSource)
 			}
 			if got.Steps[0].Problem != tc.problem {
 				t.Errorf("problem %q, want %q", got.Steps[0].Problem, tc.problem)
@@ -238,25 +245,13 @@ func TestParseSteps(t *testing.T) {
 		"- {via: Bad_Name, to: x}":            "want email or a connector name",
 		"- {via: whatsapp}":                   "to is required",
 		"- {via: email, to: nobody}":          "want an address",
+		"- {via: email, to: contact}":         "renamed to recipients",
 		"- {via: email, cc: a@b.co}":          "unknown key",
 		strings.Repeat("- {via: email}\n", 9): "at most 8",
 	} {
 		if _, err := notify.ParseSteps(node(src)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: err %v, want %q", src, err, want)
 		}
-	}
-}
-
-func TestParseContact(t *testing.T) {
-	t.Parallel()
-	if got, err := notify.ParseContact("Ops@Example.com"); err != nil || !reflect.DeepEqual(got, []string{"ops@example.com"}) {
-		t.Fatalf("string %v %v", got, err)
-	}
-	if got, err := notify.ParseContact([]any{"a@b.co", "Admins"}); err != nil || !reflect.DeepEqual(got, []string{"a@b.co", "admins"}) {
-		t.Fatalf("list %v %v", got, err)
-	}
-	if _, err := notify.ParseContact([]string{"nobody"}); err == nil {
-		t.Fatal("bad address must fail")
 	}
 }
 

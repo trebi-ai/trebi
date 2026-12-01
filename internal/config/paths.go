@@ -1392,7 +1392,7 @@ func pathKeyDescriptions() map[string]string {
 		"terminal":                      "macOS app for trebi run attach (Terminal|iTerm|Ghostty)",
 		"tools.fallback":                "When pin missing: require (fail) or path (use PATH)",
 		"harness.runtime":               "Vendor run runtime: cli (subprocess wire, default) or tui (incident kill switch)",
-		"notify.route":                  `Global alert route as JSON, e.g. [{"via":"whatsapp","to":"+1555"},{"via":"email","to":"contact"}]`,
+		"notify.route":                  `Global alert route as JSON, e.g. [{"via":"whatsapp","to":"+1555"},{"via":"email","to":"recipients"}]`,
 		"notify.waiting_after":          "Escalate waiting tasks through the notify route (default 5m; off/0 disables)",
 		"notify.approval_after":         "Delay before an approval request pages (default 5m; 0 at once; off never)",
 		"defaults.workspace":            "System sender workspace (id or name) for alerts with no workspace",

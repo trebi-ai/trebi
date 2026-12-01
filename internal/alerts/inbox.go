@@ -79,10 +79,12 @@ type InboxItem struct {
 	Actions        []InboxAction `json:"actions"`
 	CreatedAt      time.Time     `json:"created_at"`
 	TraceID        string        `json:"trace_id"`
-	Delivery       string        `json:"delivery,omitempty"`
-	Deliveries     []Delivery    `json:"deliveries,omitempty"`
-	Revision       int64         `json:"revision"`
-	UpdatedAt      time.Time     `json:"updated_at,omitempty"`
+	// Delivery is pending, delivered, failed, inbox_only, or muted (the alert
+	// group is off in the scope, so Trebi sent nothing).
+	Delivery   string     `json:"delivery,omitempty"`
+	Deliveries []Delivery `json:"deliveries,omitempty"`
+	Revision   int64      `json:"revision"`
+	UpdatedAt  time.Time  `json:"updated_at,omitempty"`
 }
 
 // InboxFilter selects items for List and for Apply. A zero View is the inbox.
