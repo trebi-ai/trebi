@@ -13,7 +13,7 @@ List workspaces. Each row carries `job_count` and `running_count`.
 - `limit` (number, optional): maximum rows to return.
 
 ### show
-Read one workspace. The row carries the resolved `email_allowlist` of the workspace, so it shows what `patch` wrote.
+Read one workspace. The row carries the `contacts` of the workspace, so it shows what `patch` wrote.
 - `id` (string, required): workspace id.
 
 ### create
@@ -36,7 +36,7 @@ Change one workspace.
 - `notify` (list, optional): the workspace alert route; `null` inherits.
 - `admins` (array, optional): the email addresses of the admins of the workspace, in `trebi.yaml` `admins`. The list replaces the old one. An empty list returns `validation` with `field: admins`, because a workspace needs at least one admin. The workspace row carries `admins`.
 - `chains` (object, optional): the agent chain settings in `trebi.yaml` `agents.chains`. Give only the keys to change: `enabled` (agents can ask each other; default true), `max_hops` (depth limit, 1 to 20; default 5), `max_turns` (turn limit, 1 to 500; default 20), `max_usd` (cost limit; 0, the default, is no limit), `pair_per_hour` (asks from one agent to another in one hour, 1 to 1000; default 10). A value out of range returns `validation`. The workspace row carries the resolved `chains` block.
-- `email_allowlist` (list or null, optional): the addresses that may receive mail from the workspace and send mail to it, in `trebi.yaml` `email.allowlist`. Each entry is one exact address; Trebi lowercases it and trims it. A domain entry, or an entry without `@`, returns `validation` with `field: email_allowlist`. `null` clears the list. The workspace row carries the resolved `email_allowlist`.
+- `contacts` (list or null, optional): the people that agents and jobs of the workspace may send to and receive from, in `trebi.yaml` `contacts`. Each entry is an address, a `@domain` (exact domain, no subdomains), or `<connection>:<id>`. Trebi lowercases an address and a domain. The words `admins` and `workspace` return `validation` with `field: contacts`. `null` clears the list. The list replaces the old one. The workspace row carries `contacts`.
 
 ### handle_check
 Check a handle before `create` or `patch` uses it. The reply is `{"ok": bool, "reason": string}`. `reason` is `format` (not 2 to 20 characters of a-z, 0-9, and inner dashes), `taken` (another workspace on this machine has it), or `locked` (the workspace has an email address already).

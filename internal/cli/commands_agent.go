@@ -70,7 +70,7 @@ func agentManageSubcommands() []*cli.Command {
 				&cli.StringFlag{Name: "cron", Usage: "cron trigger, for example \"0 3 * * *\""},
 				&cli.StringFlag{Name: "every", Usage: "interval trigger, for example 15m"},
 				&cli.StringFlag{Name: "title", Usage: "display name"},
-				&cli.StringFlag{Name: "accept", Usage: "comma-separated email.accept entries"},
+				&cli.StringSliceFlag{Name: "contacts", Usage: "who the agent can send to: admins, workspace, an address, @domain, or <connection>:<id> (repeatable, or comma list)"},
 				&cli.StringFlag{Name: "template", Usage: "embedded agent template id"},
 				&cli.StringSliceFlag{Name: "input", Usage: "KEY=VALUE template input (repeatable)"},
 				&cli.StringFlag{Name: "file", Usage: "AGENT.md path (full control)"},
@@ -242,8 +242,12 @@ func runAgentCreate(_ context.Context, c *cli.Command) error {
 		Cron: c.String("cron"), Every: c.String("every"),
 		Title: c.String("title"), Template: c.String("template"),
 	}
-	if raw := c.String("accept"); raw != "" {
-		spec.EmailAccept = strings.Split(raw, ",")
+	for _, raw := range c.StringSlice("contacts") {
+		for _, entry := range strings.Split(raw, ",") {
+			if entry = strings.TrimSpace(entry); entry != "" {
+				spec.Contacts = append(spec.Contacts, entry)
+			}
+		}
 	}
 	if inputs, err := parseKeyValues(c.StringSlice("input")); err == nil {
 		spec.Inputs = inputs

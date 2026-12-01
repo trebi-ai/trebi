@@ -118,7 +118,7 @@ func workspaceCommand() *cli.Command {
 					&cli.StringFlag{Name: "admins", Usage: `admin addresses as a JSON list; at least one (e.g. '["you@acme.com"]')`},
 					&cli.StringFlag{Name: "contact", Usage: `contact address, JSON list, or null to inherit (e.g. '["ops@acme.com","admins"]')`},
 					&cli.StringFlag{Name: "notify", Usage: `notify route as JSON, or null to inherit (e.g. '[{"via":"email","to":"contact"}]')`},
-					&cli.StringFlag{Name: "email-allowlist", Usage: `addresses that may send to and receive from the workspace, as a JSON list, or null to clear (e.g. '["ops@acme.com"]')`},
+					&cli.StringFlag{Name: "contacts", Usage: `people that agents and jobs may send to and receive from, as a JSON list of addresses, @domains, or <connection>:<id>, or null to clear (e.g. '["ops@acme.com","@acme.com"]')`},
 				},
 				Action: runWorkspaceSet,
 			},
@@ -375,10 +375,10 @@ func runWorkspaceSet(_ context.Context, c *cli.Command) error {
 		id = workspaceFlag(c)
 	}
 	if id == "" {
-		return fmt.Errorf("usage: trebi workspace set <id> [--name] [--git-enabled] [--admins] [--contact] [--notify] [--email-allowlist]")
+		return fmt.Errorf("usage: trebi workspace set <id> [--name] [--git-enabled] [--admins] [--contact] [--notify] [--contacts]")
 	}
 	route := map[string]any{}
-	for flag, key := range map[string]string{"admins": "admins", "contact": "contact", "notify": "notify", "email-allowlist": "email_allowlist"} {
+	for flag, key := range map[string]string{"admins": "admins", "contact": "contact", "notify": "notify", "contacts": "contacts"} {
 		if c.IsSet(flag) {
 			route[key] = patchValue(key, c.String(flag))
 		}
@@ -402,7 +402,7 @@ func runWorkspaceSet(_ context.Context, c *cli.Command) error {
 		route["chains"] = chains
 	}
 	if !c.IsSet("name") && !c.IsSet("git-enabled") && len(route) == 0 {
-		return fmt.Errorf("set --name, --handle, --git-enabled, --admins, --contact, --notify, --email-allowlist, or a --chain flag")
+		return fmt.Errorf("set --name, --handle, --git-enabled, --admins, --contact, --notify, --contacts, or a --chain flag")
 	}
 	var name *string
 	var git *bool

@@ -1022,7 +1022,7 @@ type AgentSpec struct {
 	Cron        string
 	Every       string
 	Title       string
-	EmailAccept []string
+	Contacts    []string
 	Template    string
 	Inputs      map[string]string
 }
@@ -1043,8 +1043,8 @@ func (a AgentSpec) Build() HTTPRequest {
 			body[k] = v
 		}
 	}
-	if len(a.EmailAccept) > 0 {
-		body["email_accept"] = a.EmailAccept
+	if len(a.Contacts) > 0 {
+		body["contacts"] = a.Contacts
 	}
 	if len(a.Inputs) > 0 {
 		body["inputs"] = a.Inputs

@@ -60,6 +60,7 @@ Create one agent. Give `prompt` and the daemon composes the document, or give `c
 - `template` (string, optional): template id from `templates`; the template gives a default description.
 - `cron` (string, optional): cron trigger, for example `0 3 * * *`.
 - `every` (string, optional): interval trigger, for example `15m`.
+- `contacts` (array, optional): who the agent can send to. Each entry is `admins`, `workspace`, an address, a `@domain`, or `<connection>:<id>`. Trebi lowercases an address and a domain. A bad entry returns `validation` with `field: contacts`. The admins of the workspace always pass. An empty list adds nobody.
 
 ### set
 Replace the document of one agent. For an agent run writing its own document, this returns a pending human proposal instead of writing.
@@ -79,6 +80,7 @@ Change front matter fields of one agent. For an agent run patching itself, the r
 - `working_dir` (string, optional): run directory.
 - `env_file` (boolean or null, optional): `false` stops the load of the `.env` file in the working dir; `true` loads it; `null` removes the key, so `kit.env_file` or the default (on) applies. Owned jobs inherit it like `working_dir`.
 - `connectors` (list, optional): connector names for the agent's own runs. A list that is not empty replaces the kit list; `[]` clears it.
+- `contacts` (list or null, optional): who the agent can send to (see `create`). The list replaces the old one. An agent run that patches itself gets a pending human proposal.
 - `followup_prompt` (string, optional): prompt sent after the run.
 - `keep_runs` (integer or null, optional): the count of finished runs of this agent that keep their details (events, log, and session files). Older runs keep only their summary row. `0` keeps all. `null` removes the key, so the setting `defaults.keep_runs` (default 30) applies.
 - `session` (object, optional): session fields `max_duration`, `idle_timeout`, `keep_alive`, `nudge`, `resumable`, `if_running` (`queue` (default), `skip`, or `replace`), `continue` (a duration such as `12h` or `7d`: a message in the same conversation continues the session of the last run as a new turn when that run ended inside this window; empty is off, and a new run gets a recap).

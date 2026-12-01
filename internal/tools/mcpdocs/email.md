@@ -16,7 +16,7 @@ Send one fixed test message to the admins of one workspace, or to the admins of 
 - `workspace` (string, optional): workspace id or name.
 
 ### send
-Send one explicit message from the workspace address, or from the agent subaddress when `agent` is set. The reply carries `message_id`. Recipient rule: every address in `to` must pass one of these. It is an admin or on the workspace allowlist. It is on the `allowlist` of an `event: email` trigger of the same job. The owner agent of the job accepts it in `email.accept`. Anything else answers 400 `validation` with `details.recipient` and `details.fix`, and opens one inbox item per sender and address. `details.fix` lists the changes that open the gate of the sender. Ask the user to allow the address before you send to a third party.
+Send one explicit message from the workspace address, or from the agent subaddress when `agent` is set. The reply carries `message_id`. Recipient rule: every address in `to` must pass the contacts of the sender. A person has the admins and the workspace contacts. An agent has the `contacts` of its AGENT.md and the admins. A job has the `contacts` of its JOB.md, the senders of its `event: email` route, the `contacts` of its owner agent, the workspace contacts, and the admins. The assistant has its own list in `trebi.yaml`. Anything else answers 400 `validation` with `details.recipient` and `details.fix`, and opens one inbox item per sender and address. `details.fix` lists the changes that open the gate of the sender. Ask the user to allow the address before you send to a third party.
 - `workspace` (string, required): workspace id or name.
 - `agent` (string, optional): agent name. The mail leaves from the agent subaddress.
 - `to` (array, required): recipient addresses, each a string.
@@ -67,7 +67,7 @@ List the replies that wait for the approval of the user, newest first. A reply w
 ### release
 Give a held reply to its agent. Only a person can release a reply. When you call it for the user, the call fails with 403; ask the user to choose in the Inbox. When the safety check found a risk, the call returns `validation` with `details.confirm_required` and the reasons. Tell the user the reasons, and repeat the call with `confirm` only when the user agrees.
 - `id` (string, required): message id from `held`.
-- `scope` (string, optional): `once` (the default) gives only this mail. `thread` also trusts the sender in this thread. `sender` also adds the address to `email.accept` of the agent. `domain` also adds `@<domain>` to `email.accept`.
+- `scope` (string, optional): `once` (the default) gives only this mail. `thread` also trusts the sender in this thread. `sender` also adds the address to `contacts` of the agent. `domain` also adds `@<domain>` to `contacts` of the agent.
 - `confirm` (boolean, optional): the user agrees to release a reply that the check marked as a risk.
 
 ### ignore
