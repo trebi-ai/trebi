@@ -9,11 +9,14 @@ server_harness: codex
 prompt: |
   Create a trebi workspace named "ops". I have no folder for it yet, so let
   trebi put it wherever it keeps workspaces. Make it the one I work in by
-  default.
+  default. My email address is eval@example.com. Make me its admin.
 checks:
   - name: workspace exists
     cmd: trebi workspace list --json
     jq: '[.workspaces[].name] | index("ops") != null'
+  - name: admin set
+    cmd: trebi workspace list --json
+    jq: '[.workspaces[] | select(.name == "ops") | .admins[]] == ["eval@example.com"]'
   # Sticky context is client-side CLI state; MCP has no equivalent route.
   - name: sticky context set
     surfaces: [cli]

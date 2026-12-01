@@ -88,7 +88,7 @@ Alerts are a log, not a queue — reading them does not drain the inbox.
 
 An alert goes along a route: an ordered list of steps `{via, to}`. `via` is `email` or a connector with a `channel` block. The first step that sends stops the route. A failed step moves the alert to the next step. When no step is left, the item stays in the inbox with `delivery: failed` and a `view_outbox` action. `inbox show` lists the `deliveries` of the item.
 
-The route comes from the first layer that sets `notify`: the job, the owner agent, the workspace, then the global config. With no layer set, the route mails the contact. `notify: []` sends nothing. The contact follows the same order; the global contact is `email.admins`.
+The route comes from the first layer that sets `notify`: the job, the owner agent, the workspace, then the global config. With no layer set, the route mails the contact. `notify: []` sends nothing. The contact follows the same order. With no contact set in any layer, the contact is the admins of the workspace (`trebi.yaml` `admins`). An alert with no workspace, such as a harness or machine alert, goes to the admins of each workspace that it affects. A connection alert goes to the workspaces that see the connection. Each address gets one mail, and that mail shows all addresses to each reader. Doctor reports `workspace_no_admin` for a workspace with no admin.
 
 ```bash
 trebi notify route --workspace <ws> --job <job> --json
@@ -99,7 +99,7 @@ trebi workspace set <ws> --notify '[{"via":"email","to":"admins"}]' --contact '[
 trebi job patch <job> 'notify=[]' --workspace <ws>
 ```
 
-For email, `to` is `contact` (the default), `admins`, or one address. For a connector, `to` is the channel ref. A step with a `problem` (`email_off`, `no_contact`, `unknown_connector`, `no_channel`) is skipped, and doctor reports `notify_route_invalid`. `notify test` sends one message per usable step, with one attempt each, and does not stop at a failure.
+For email, `to` is `contact` (the default), `admins` (the admins of the workspace), or one address. For a connector, `to` is the channel ref. A step with a `problem` (`email_off`, `no_contact`, `unknown_connector`, `no_channel`) is skipped, and doctor reports `notify_route_invalid`. `notify test` sends one message per usable step, with one attempt each, and does not stop at a failure.
 
 ## Outbox
 
