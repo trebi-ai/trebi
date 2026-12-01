@@ -71,6 +71,7 @@ func agentManageSubcommands() []*cli.Command {
 				&cli.StringFlag{Name: "every", Usage: "interval trigger, for example 15m"},
 				&cli.StringFlag{Name: "title", Usage: "display name"},
 				&cli.StringSliceFlag{Name: "contacts", Usage: "who the agent can send to: admins, workspace, an address, @domain, or <connection>:<id> (repeatable, or comma list)"},
+				&cli.StringFlag{Name: "contacts-other", Usage: "a send to someone outside the contacts: ask (a person decides, the default) or block"},
 				&cli.StringFlag{Name: "template", Usage: "embedded agent template id"},
 				&cli.StringSliceFlag{Name: "input", Usage: "KEY=VALUE template input (repeatable)"},
 				&cli.StringFlag{Name: "file", Usage: "AGENT.md path (full control)"},
@@ -240,7 +241,7 @@ func runAgentCreate(_ context.Context, c *cli.Command) error {
 		Name: name, Workspace: wsID,
 		Prompt: c.String("prompt"), Harness: c.String("harness"), Description: c.String("description"),
 		Cron: c.String("cron"), Every: c.String("every"),
-		Title: c.String("title"), Template: c.String("template"),
+		Title: c.String("title"), Template: c.String("template"), ContactsOther: c.String("contacts-other"),
 	}
 	for _, raw := range c.StringSlice("contacts") {
 		for _, entry := range strings.Split(raw, ",") {

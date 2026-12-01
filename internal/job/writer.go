@@ -151,6 +151,9 @@ func MergePatchFrontmatter(path string, patch map[string]any) error {
 	if err := applyContactsPatch(path, patch); err != nil {
 		return err
 	}
+	if err := applyContactsOtherPatch(path, patch); err != nil {
+		return err
+	}
 	if err := applyBlockPatch(path, patch); err != nil {
 		return err
 	}
@@ -164,7 +167,7 @@ func MergePatchFrontmatter(path string, patch map[string]any) error {
 
 // checkPatchKeys rejects a key the writer does not honor.
 func checkPatchKeys(patch map[string]any) error {
-	known := map[string]bool{"disabled": true, "harness": true, "contact": true, "notify": true, "contacts": true, "folder": true, "env_file": true, "keep_runs": true, "inputs": true, "triggers": true, "team.handoff": true}
+	known := map[string]bool{"disabled": true, "harness": true, "contact": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "inputs": true, "triggers": true, "team.handoff": true}
 	for k := range patchHarnessFields {
 		known[k] = true
 	}
@@ -185,7 +188,7 @@ func checkPatchKeys(patch map[string]any) error {
 	}
 	sort.Strings(unknown)
 	valid := append([]string{"disabled", "harness", "model", "effort", "backup"}, patchScalars...)
-	valid = append(valid, "contact", "notify", "contacts", "folder", "env_file", "inputs", "triggers", "session", "team.handoff")
+	valid = append(valid, "contact", "notify", "contacts", "contacts_other", "folder", "env_file", "inputs", "triggers", "session", "team.handoff")
 	return fmt.Errorf("unknown patch field(s) %s; valid fields are %s",
 		strings.Join(unknown, ", "), strings.Join(valid, ", "))
 }
@@ -521,6 +524,30 @@ func applyContactsPatch(path string, patch map[string]any) error {
 		items = append(items, strconv.Quote(e))
 	}
 	return setTopLevelField(path, "contacts", "["+strings.Join(items, ", ")+"]")
+}
+
+// applyContactsOtherPatch writes the top-level contacts_other value. A null
+// value removes the key. Only an AGENT.md holds the key.
+func applyContactsOtherPatch(path string, patch map[string]any) error {
+	v, ok := patch["contacts_other"]
+	if !ok {
+		return nil
+	}
+	if !isAgentFile(path) {
+		return errors.New("contacts_other: belongs in AGENT.md")
+	}
+	if v == nil {
+		return setTopLevelField(path, "contacts_other", "")
+	}
+	text, isStr := v.(string)
+	if !isStr {
+		return errors.New("contacts_other: use ask or block")
+	}
+	other, err := contacts.ParseOther(text)
+	if err != nil {
+		return err
+	}
+	return setTopLevelField(path, "contacts_other", string(other))
 }
 
 // routeFieldText validates a contact or notify value and renders it.
@@ -958,8 +985,10 @@ type Spec struct {
 	Description string
 	Folder      string
 	Contacts    []string
-	Cron        string
-	Every       string
+	// ContactsOther is written only when it is block: ask is the default.
+	ContactsOther string
+	Cron          string
+	Every         string
 	// Inputs is the inputs block in order.
 	Inputs  Inputs
 	Session SessionYAML
@@ -999,6 +1028,13 @@ func (s Spec) Render() (string, error) {
 		Env:         s.Env,
 		Triggers:    s.triggers(),
 		Inputs:      s.Inputs,
+	}
+	other, err := contacts.ParseOther(s.ContactsOther)
+	if err != nil {
+		return "", err
+	}
+	if other == contacts.OtherBlock {
+		fm.ContactsOther = string(other)
 	}
 	if len(s.Contact) > 0 {
 		if err := fm.Contact.Encode(s.Contact); err != nil {

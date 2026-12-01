@@ -193,7 +193,8 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	actor, _ := tools.ActorFrom(r.Context())
-	if !s.gateSend(r.Context(), w, ws, actor, body.To) {
+	verdict, ok := s.gateSend(r.Context(), w, ws, actor, body.To)
+	if !ok {
 		return
 	}
 	files, err := s.emailFiles(r.Context(), ws, body.Attachments)
@@ -204,7 +205,7 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 	opts := email.SendOpts{
 		WorkspaceID: ws.ID, Agent: body.Agent, To: body.To,
 		Subject: body.Subject, Text: body.Text, HTML: body.HTML, Attachments: files,
-		InReplyTo: body.InReplyTo,
+		InReplyTo: body.InReplyTo, Hold: holdReason(verdict),
 	}
 	if body.Artifact != nil {
 		ref, err := s.emailArtifact(r, ws.ID, *body.Artifact)
@@ -228,6 +229,10 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 	queued, err := s.email.Send(r.Context(), opts)
 	if err != nil {
 		writeEmailErr(w, err)
+		return
+	}
+	if verdict.Decision == contacts.DecisionHold {
+		s.holdSend(r.Context(), w, ws, actor, queued.OutboxID, verdict)
 		return
 	}
 	// One attempt now, so the caller sees the first error at once. A failed
@@ -526,41 +531,6 @@ func writeEmailErr(w http.ResponseWriter, err error) {
 	default:
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 	}
-}
-
-// senderOf maps the caller of a send to the sender of the gate. Every actor
-// that is not a run or the assistant is a person.
-func senderOf(actor tools.Actor) workspaces.Sender {
-	switch actor.Kind {
-	case "agent":
-		return workspaces.Sender{Kind: workspaces.SenderAgent, Agent: actor.Job}
-	case "job":
-		return workspaces.Sender{Kind: workspaces.SenderJob, Agent: job.OwnerOf(actor.Job), Job: actor.Job}
-	case "assistant":
-		return workspaces.Sender{Kind: workspaces.SenderAssistant}
-	}
-	return workspaces.Sender{Kind: workspaces.SenderPerson}
-}
-
-// gateSend runs the send gate for the addresses of one email. It writes the
-// answer and returns false when the send must stop.
-func (s *Server) gateSend(ctx context.Context, w http.ResponseWriter, ws *workspaces.Workspace, actor tools.Actor, to []string) bool {
-	targets := make([]contacts.Target, len(to))
-	for i, addr := range to {
-		targets[i] = contacts.Email(addr)
-	}
-	policy, verdict, err := s.ws.CheckSend(ctx, ws, senderOf(actor), targets)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
-		return false
-	}
-	if verdict.Decision == contacts.DecisionSend {
-		return true
-	}
-	f := s.newRecipientRefusal(ws, actor, policy, verdict.Outside)
-	s.raiseRecipientRefusal(ctx, f)
-	f.write(w)
-	return false
 }
 
 // recipientRefusal is the refusal of one or more send targets and the

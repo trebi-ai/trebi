@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -328,6 +329,11 @@ func (s *Server) handleAgentPut(w http.ResponseWriter, r *http.Request) {
 	if body.Contacts != nil {
 		body.Contacts = list.Strings()
 	}
+	other, err := contacts.ParseOther(body.ContactsOther)
+	if err != nil {
+		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "contacts_other"})
+		return
+	}
 	rel := job.Dir(name) + "/AGENT.md"
 	exists := true
 	if _, err := s.files.Stat(r.Context(), ws.Path, rel); err != nil {
@@ -362,6 +368,13 @@ func (s *Server) handleAgentPut(w http.ResponseWriter, r *http.Request) {
 				hash = info.Hash
 			}
 		}
+		if other == contacts.OtherBlock {
+			path := filepath.Join(ws.Path, filepath.FromSlash(rel))
+			if err := job.MergePatchFrontmatter(path, map[string]any{"contacts_other": string(other)}); err != nil {
+				writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+				return
+			}
+		}
 		_ = s.ws.RebuildIndex(r.Context(), ws)
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"name": name, "template": body.Template, "hash": hash,
@@ -381,7 +394,7 @@ func (s *Server) handleAgentPut(w http.ResponseWriter, r *http.Request) {
 		// Structured identity fields seed a new agent only. Replacing an
 		// existing agent requires complete content.
 		if !exists {
-			md = seededAgentMarkdown(name, body.Title, body.Description, body.Contacts)
+			md = seededAgentMarkdown(name, body.Title, body.Description, body.Contacts, other)
 		}
 	}
 	if !exists {
@@ -869,6 +882,7 @@ type agentPayload struct {
 	Title             string              `json:"title,omitempty"`
 	Team              agentTeam           `json:"team"`
 	Contacts          []string            `json:"contacts"`
+	ContactsOther     string              `json:"contacts_other"`
 	Status            string              `json:"status"`
 	ArchivedAt        string              `json:"archived_at"`
 	HeldBy            *pauses.Hold        `json:"held_by,omitempty"`
@@ -977,6 +991,7 @@ func buildAgentPayload(row workspaces.JobRow, jobs []string, withDocs bool) agen
 			p.Title = p.Name
 		}
 		p.Contacts = j.Contacts
+		p.ContactsOther = string(j.ContactsOther)
 		p.Kit = j.Kit
 		p.Report = j.Report
 		if j.Budget != nil {
@@ -996,6 +1011,7 @@ func buildAgentPayload(row workspaces.JobRow, jobs []string, withDocs bool) agen
 	if p.Contacts == nil {
 		p.Contacts = []string{}
 	}
+	p.ContactsOther = cmp.Or(p.ContactsOther, string(contacts.OtherAsk))
 	if !withDocs && p.Triggers == nil {
 		p.Triggers = []job.Trigger{}
 	}
@@ -1005,18 +1021,20 @@ func buildAgentPayload(row workspaces.JobRow, jobs []string, withDocs bool) agen
 // agentPutRequest is the PUT agent body: full text (content) or the
 // structured fields the server composes into front matter.
 type agentPutRequest struct {
-	Content     string            `json:"content"`
-	Title       string            `json:"title"`
-	Prompt      string            `json:"prompt"`
-	Harness     string            `json:"harness"`
-	Description string            `json:"description"`
-	Contacts    []string          `json:"contacts"`
-	Cron        string            `json:"cron"`
-	Every       string            `json:"every"`
-	Template    string            `json:"template"`
-	Inputs      map[string]string `json:"inputs"`
-	Contact     []string          `json:"contact"`
-	Notify      []notify.Step     `json:"notify"`
+	Content     string   `json:"content"`
+	Title       string   `json:"title"`
+	Prompt      string   `json:"prompt"`
+	Harness     string   `json:"harness"`
+	Description string   `json:"description"`
+	Contacts    []string `json:"contacts"`
+	// ContactsOther is ask or block. Empty keeps the default, ask.
+	ContactsOther string            `json:"contacts_other"`
+	Cron          string            `json:"cron"`
+	Every         string            `json:"every"`
+	Template      string            `json:"template"`
+	Inputs        map[string]string `json:"inputs"`
+	Contact       []string          `json:"contact"`
+	Notify        []notify.Step     `json:"notify"`
 }
 
 // markdown composes the AGENT.md text. Empty means no field was set.
@@ -1024,7 +1042,7 @@ func (b agentPutRequest) markdown() (string, error) {
 	spec := job.Spec{
 		Content: b.Content, Title: b.Title, Prompt: b.Prompt, Harness: b.Harness,
 		Description: b.Description, Cron: b.Cron, Every: b.Every,
-		Contacts: b.Contacts, Contact: b.Contact, Notify: b.Notify,
+		Contacts: b.Contacts, Contact: b.Contact, Notify: b.Notify, ContactsOther: b.ContactsOther,
 	}
 	// Identity fields alone (title, description, contacts) seed a new agent.
 	if spec.Content == "" && spec.Prompt == "" && spec.Harness == "" &&
@@ -1084,7 +1102,7 @@ func agentNameFault(name string) string {
 // seededAgentMarkdown is the default AGENT.md of a bare create. It names
 // {{agent_dir}} so the agent finds its ledger from the workspace root (C.3).
 // The kit attaches email, so the agent and its jobs can send mail.
-func seededAgentMarkdown(name, title, description string, list []string) string {
+func seededAgentMarkdown(name, title, description string, list []string, other contacts.Other) string {
 	display := title
 	if display == "" {
 		display = name
@@ -1101,6 +1119,9 @@ func seededAgentMarkdown(name, title, description string, list []string) string 
 		for _, entry := range list {
 			fmt.Fprintf(&b, "    - %q\n", entry)
 		}
+	}
+	if other == contacts.OtherBlock {
+		b.WriteString("contacts_other: block\n")
 	}
 	b.WriteString("kit:\n  connectors:\n    - email\n")
 	b.WriteString("---\n\n")

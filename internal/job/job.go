@@ -110,6 +110,7 @@ type Frontmatter struct {
 	Connectors     any               `yaml:"connectors,omitempty"`
 	Email          *EmailYAML        `yaml:"email,omitempty"`
 	Contacts       []string          `yaml:"contacts,omitempty"`
+	ContactsOther  string            `yaml:"contacts_other,omitempty"`
 	Kit            *KitYAML          `yaml:"kit,omitempty"`
 	Budget         *BudgetYAML       `yaml:"budget,omitempty"`
 	Report         *ReportYAML       `yaml:"report,omitempty"`
@@ -333,12 +334,15 @@ type Job struct {
 	// is separate.
 	Contacts    []string
 	ContactList contacts.List
-	EmailStyle  *StyleYAML
-	Kit         *KitYAML
-	Budget      *BudgetYAML
-	Report      *ReportYAML
-	Team        *TeamYAML
-	Artifacts   []ArtifactYAML
+	// ContactsOther is what happens to a send outside the contact list. An
+	// agent sets it; it is always set after a parse.
+	ContactsOther contacts.Other
+	EmailStyle    *StyleYAML
+	Kit           *KitYAML
+	Budget        *BudgetYAML
+	Report        *ReportYAML
+	Team          *TeamYAML
+	Artifacts     []ArtifactYAML
 	// KeepRuns overrides defaults.keep_runs; nil is not set, 0 keeps all.
 	KeepRuns    *int
 	ParseError  string
@@ -361,6 +365,9 @@ func (j *Job) ProtectedChange(next *Job) []string {
 	var out []string
 	if !slices.Equal(j.Contacts, next.Contacts) {
 		out = append(out, "contacts")
+	}
+	if j.ContactsOther != next.ContactsOther {
+		out = append(out, "contacts_other")
 	}
 	if !reflect.DeepEqual(j.Kit, next.Kit) {
 		out = append(out, "kit")
@@ -988,6 +995,13 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 	if err != nil {
 		return parseFail(filePath, data, hash, err)
 	}
+	if fm.ContactsOther != "" && !isAgentFile(filePath) {
+		return parseFail(filePath, data, hash, errors.New("contacts_other: belongs in AGENT.md"))
+	}
+	contactsOther, err := contacts.ParseOther(fm.ContactsOther)
+	if err != nil {
+		return parseFail(filePath, data, hash, err)
+	}
 	var style *StyleYAML
 	if fm.Email != nil {
 		style = fm.Email.Style
@@ -1079,6 +1093,7 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		Kind:           kindFromPath(filePath),
 		Contacts:       fm.Contacts,
 		ContactList:    contactList,
+		ContactsOther:  contactsOther,
 		EmailStyle:     style,
 		Kit:            fm.Kit,
 		Budget:         fm.Budget,

@@ -17,6 +17,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors"
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/outbox"
@@ -684,11 +685,15 @@ func (s *Server) sendDraftNative(w http.ResponseWriter, r *http.Request, a artif
 	// The native channel has no Cc header; Cc joins To.
 	to := append(slices.Clone(d.To), d.Cc...)
 	// A person sends with no gate. A run sends under the gate of its sender.
-	if !byUser && !s.gateSend(r.Context(), w, ws, *artifactActor(r), to) {
-		return
+	var verdict contacts.Verdict
+	if !byUser {
+		var ok bool
+		if verdict, ok = s.gateSend(r.Context(), w, ws, *artifactActor(r), to); !ok {
+			return
+		}
 	}
 	opts := email.SendOpts{WorkspaceID: ws.ID, To: to, Subject: d.Subject,
-		InReplyTo: d.InReplyTo, Artifact: ref}
+		InReplyTo: d.InReplyTo, Artifact: ref, Hold: holdReason(verdict)}
 	if actor := artifactActor(r); actor != nil {
 		opts.RunID, opts.ConversationID = actor.RunID, actor.Conversation
 	}
@@ -701,6 +706,10 @@ func (s *Server) sendDraftNative(w http.ResponseWriter, r *http.Request, a artif
 	q, err := s.email.Send(r.Context(), opts)
 	if err != nil {
 		writeEmailErr(w, err)
+		return
+	}
+	if verdict.Decision == contacts.DecisionHold {
+		s.holdSend(r.Context(), w, ws, *artifactActor(r), q.OutboxID, verdict)
 		return
 	}
 	row, err := s.outbox.SendNow(r.Context(), q.OutboxID)

@@ -1,12 +1,17 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
+	"github.com/trebi-ai/trebi/internal/contacts"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/tools"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 func (s *Server) routeOutbox(mux *http.ServeMux) {
@@ -14,6 +19,7 @@ func (s *Server) routeOutbox(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/outbox/{id}", s.handleOutboxGet)
 	mux.HandleFunc("POST /v1/outbox/{id}/retry", s.handleOutboxRetry)
 	mux.HandleFunc("POST /v1/outbox/{id}/cancel", s.handleOutboxCancel)
+	mux.HandleFunc("POST /v1/outbox/{id}/release", s.handleOutboxRelease)
 }
 
 // BindOutbox replaces the default outbox with the daemon's shared
@@ -38,7 +44,7 @@ func (s *Server) handleOutboxList(w http.ResponseWriter, r *http.Request) {
 		Kind: outbox.Kind(q.Get("kind")), Status: outbox.Status(q.Get("status")),
 		Purpose: outbox.Purpose(q.Get("purpose")), WorkspaceID: s.workspaceID(r.Context(), q.Get("workspace")),
 		ConversationID: q.Get("conversation"), InboxID: q.Get("inbox"),
-		Query: q.Get("q"), Cursor: cursor, Limit: parseLimit(r),
+		Query: q.Get("q"), Cursor: cursor, Limit: parseLimit(r), Held: q.Get("held") == "1",
 	}
 	if run := q.Get("run"); run != "" {
 		f.RunIDs = []string{run}
@@ -84,15 +90,129 @@ func (s *Server) handleOutboxRetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row, err := s.outbox.Retry(r.Context(), r.PathValue("id"))
+	if errors.Is(err, outbox.ErrHeld) {
+		writeErr(w, http.StatusConflict, "send_held", "a person must release this held send")
+		return
+	}
 	writeOutboxResult(w, row, err, "outbox row is not failed or canceled")
 }
 
+// handleOutboxCancel stops a row. Only a person cancels a held send.
 func (s *Server) handleOutboxCancel(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.outboxRowFor(w, r); !ok {
+	cur, ok := s.outboxRowFor(w, r)
+	if !ok {
 		return
 	}
-	row, err := s.outbox.Cancel(r.Context(), r.PathValue("id"))
+	held := cur.HoldReason == outbox.HoldNotInContacts
+	if held && personOnly(w, r, "only a person can cancel a held send") {
+		return
+	}
+	row, err := s.outbox.Cancel(r.Context(), cur.ID)
+	if err == nil && held {
+		s.resolveHeld(r.Context(), cur.ID, "canceled")
+	}
 	writeOutboxResult(w, row, err, "outbox row is not pending or failed")
+}
+
+// handleOutboxRelease sends a held row. With scope contacts it first adds
+// the outside recipients to the contacts of the sending agent.
+func (s *Server) handleOutboxRelease(w http.ResponseWriter, r *http.Request) {
+	if personOnly(w, r, "only a person can release a held send") {
+		return
+	}
+	scope := r.URL.Query().Get("scope")
+	if scope != "once" && scope != "contacts" {
+		writeErr(w, http.StatusBadRequest, "validation", "scope must be once or contacts")
+		return
+	}
+	cur, ok := s.outboxRowFor(w, r)
+	if !ok {
+		return
+	}
+	if cur.Status != outbox.StatusPending || cur.HoldReason != outbox.HoldNotInContacts {
+		writeErr(w, http.StatusConflict, "not_held", "outbox row is not held for a person")
+		return
+	}
+	added := []string{}
+	if scope == "contacts" {
+		if added, ok = s.addHeldContacts(r.Context(), w, cur); !ok {
+			return
+		}
+	}
+	row, err := s.outbox.ReleaseHeld(r.Context(), cur.ID)
+	if errors.Is(err, outbox.ErrNotHeld) {
+		writeErr(w, http.StatusConflict, "not_held", "outbox row is not held for a person")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	s.resolveHeld(r.Context(), row.ID, "released")
+	// One attempt now. A failed attempt stays queued for the worker.
+	if row, err = s.outbox.SendNow(r.Context(), row.ID); err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"row": row, "added": added})
+}
+
+// addHeldContacts adds the outside recipients of a held row to the contacts
+// of the agent that sent it. It writes the answer and returns false on a
+// fault. The agent comes from the run of the row.
+func (s *Server) addHeldContacts(ctx context.Context, w http.ResponseWriter, row outbox.Row) ([]string, bool) {
+	fail := func(msg string) ([]string, bool) {
+		writeErr(w, http.StatusBadRequest, "validation", msg)
+		return nil, false
+	}
+	if row.Kind != outbox.KindEmail || row.RunID == "" {
+		return fail("this send has no agent that can add the recipient to its contacts. Use scope=once.")
+	}
+	run, err := s.runs.Get(ctx, row.RunID)
+	if err != nil {
+		return fail("the run of this send is gone, so Trebi cannot find the agent. Use scope=once.")
+	}
+	jr, err := s.ws.JobByID(ctx, run.JobID)
+	if err != nil {
+		return fail("the agent of this send is gone. Use scope=once.")
+	}
+	agent := cmp.Or(job.OwnerOf(jr.Name), jr.Name)
+	ws, err := s.ws.Resolve(ctx, row.WorkspaceID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return nil, false
+	}
+	var targets []contacts.Target
+	for _, addr := range strings.Split(row.Recipients, ",") {
+		if addr = strings.TrimSpace(addr); addr != "" {
+			targets = append(targets, contacts.Email(addr))
+		}
+	}
+	_, v, err := s.ws.CheckSend(ctx, ws, workspaces.Sender{Kind: workspaces.SenderAgent, Agent: agent}, targets)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return nil, false
+	}
+	entries := make([]contacts.Entry, len(v.Outside))
+	added := make([]string, len(v.Outside))
+	for i, t := range v.Outside {
+		entries[i], added[i] = t.Entry(), targetLabel(t)
+	}
+	if err := s.addAgentContacts(ctx, ws, agent, entries); err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return nil, false
+	}
+	return added, true
+}
+
+// resolveHeld closes the inbox item of a held send.
+func (s *Server) resolveHeld(ctx context.Context, outboxID, how string) {
+	if s.alerts == nil {
+		return
+	}
+	if err := s.alerts.ResolveSubject(ctx, "send/held/"+outboxID, how); err != nil {
+		s.log.Warn("send.held.resolve", "outbox_id", outboxID, "err", err.Error())
+	}
 }
 
 // outboxRowFor loads the row of the path and applies the caller scope.

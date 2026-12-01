@@ -1659,6 +1659,26 @@ func (s *Service) upsertDoctor(ctx context.Context, f DoctorFinding) {
 	}
 }
 
+// HeldSend is a send that waits for a person: the outbox row and its owner.
+type HeldSend struct {
+	OutboxID    string
+	WorkspaceID string
+	RunID       string
+	// JobName is the index name of the job or agent that sends.
+	JobName string
+}
+
+// RaiseSendHeld opens the approval item of a held send. The detail of the
+// message stays in the outbox row, not in the item.
+func (s *Service) RaiseSendHeld(ctx context.Context, h HeldSend) error {
+	_, err := s.Raise(ctx, RaiseOpts{
+		Kind: KindSendHeld, Subject: "send/held/" + h.OutboxID,
+		WorkspaceID: h.WorkspaceID, RunID: h.RunID, JobName: h.JobName,
+		Hint: "The run did not wait. If nobody decides in 7 days, Trebi does not send it.",
+	})
+	return err
+}
+
 // EmailInboxItem records the low-severity item for one inbound-mail
 // event: a misrouted tag from a trusted sender, or a spoof suspect
 // (plan A.8, A.10). One open item per subject; a repeat bumps the

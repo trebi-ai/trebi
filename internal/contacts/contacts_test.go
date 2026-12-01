@@ -175,6 +175,52 @@ func TestPolicyCheck(t *testing.T) {
 	}
 }
 
+func TestParseOther(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		in      string
+		want    contacts.Other
+		wantErr bool
+	}{
+		{"", contacts.OtherAsk, false},
+		{"ask", contacts.OtherAsk, false},
+		{" Block ", contacts.OtherBlock, false},
+		{"maybe", "", true},
+	} {
+		got, err := contacts.ParseOther(tc.in)
+		if got != tc.want || (err != nil) != tc.wantErr {
+			t.Errorf("ParseOther(%q) = %q, %v", tc.in, got, err)
+		}
+		if err != nil && err.Error() != "contacts_other: use ask or block" {
+			t.Errorf("ParseOther(%q) error = %q", tc.in, err)
+		}
+	}
+}
+
+func TestPolicyCheckHold(t *testing.T) {
+	t.Parallel()
+	rule := contacts.NewRule(mustList(t, "a@b.co"))
+	outside := []contacts.Target{contacts.Email("a@b.co"), contacts.Email("x@y.co")}
+	for _, tc := range []struct {
+		name   string
+		policy contacts.Policy
+		want   contacts.Decision
+	}{
+		{"ask with an agent", contacts.Policy{Rule: rule, Agent: "research", Other: contacts.OtherAsk}, contacts.DecisionHold},
+		{"ask with no agent", contacts.Policy{Rule: rule, Other: contacts.OtherAsk}, contacts.DecisionRefuse},
+		{"block with an agent", contacts.Policy{Rule: rule, Agent: "research", Other: contacts.OtherBlock}, contacts.DecisionRefuse},
+	} {
+		v := tc.policy.Check(outside, contacts.Env{})
+		if v.Decision != tc.want || !reflect.DeepEqual(v.Outside, []contacts.Target{contacts.Email("x@y.co")}) {
+			t.Errorf("%s: verdict = %+v, want %s", tc.name, v, tc.want)
+		}
+	}
+	inside := contacts.Policy{Rule: rule, Agent: "research", Other: contacts.OtherAsk}.Check(outside[:1], contacts.Env{})
+	if inside.Decision != contacts.DecisionSend {
+		t.Errorf("inside = %+v", inside)
+	}
+}
+
 func TestTargetEntry(t *testing.T) {
 	t.Parallel()
 	if got := contacts.Email(" A@B.co ").Entry().String(); got != "a@b.co" {

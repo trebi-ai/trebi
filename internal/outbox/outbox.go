@@ -54,6 +54,10 @@ var (
 	ErrConflict = errors.New("outbox row status does not allow this action")
 	// ErrNoSender is a row whose Kind has no registered Sender.
 	ErrNoSender = errors.New("outbox kind has no sender")
+	// ErrHeld is an action that a row held for a person does not allow.
+	ErrHeld = errors.New("outbox row waits for a person to decide")
+	// ErrNotHeld is a release of a row that no person holds.
+	ErrNotHeld = errors.New("outbox row is not held for a person")
 )
 
 const (
@@ -142,8 +146,17 @@ type Canceled struct{ Reason string }
 
 func (c Canceled) Error() string { return "canceled: " + c.Reason }
 
-// HoldAuthRequired is the hold reason of a channel that needs a login.
-const HoldAuthRequired = "auth_required"
+const (
+	// HoldAuthRequired is the hold reason of a channel that needs a login.
+	HoldAuthRequired = "auth_required"
+	// HoldNotInContacts is the hold reason of a send to a person outside the
+	// contacts of the sender. Only ReleaseHeld clears it.
+	HoldNotInContacts = "not_in_contacts"
+	// ReasonExpired is the error of a held row that nobody decided.
+	ReasonExpired = "expired"
+	// HeldTTL is how long a held row waits for a person.
+	HeldTTL = 7 * 24 * time.Hour
+)
 
 // Policy is the retry shape of one Kind.
 type Policy struct {
@@ -171,10 +184,12 @@ type Filter struct {
 	WorkspaceID    string
 	ConversationID string
 	InboxID        string
-	RunIDs         []string // any of; used for the agent-token scope
-	Query          string   // text in room, recipients, instance, subject, or body
-	Cursor         string
-	Limit          int
+	// Held keeps the pending rows that wait for a person to decide.
+	Held   bool
+	RunIDs []string // any of; used for the agent-token scope
+	Query  string   // text in room, recipients, instance, subject, or body
+	Cursor string
+	Limit  int
 }
 
 // Service owns the outbox table.
@@ -212,9 +227,9 @@ func (s *Service) Register(k Kind, snd Sender, p Policy) {
 	s.policies[k] = p
 }
 
-// Enqueue writes one pending row and emits outbox.queued. A row with a
-// DedupeKey that already exists is not written again: Enqueue returns the
-// stored row and no frame.
+// Enqueue writes one pending row and emits outbox.queued, or outbox.held for
+// a row with a HoldReason. A row with a DedupeKey that already exists is not
+// written again: Enqueue returns the stored row and no frame.
 func (s *Service) Enqueue(ctx context.Context, r Row) (Row, error) {
 	return s.EnqueueTx(ctx, nil, r)
 }
@@ -255,13 +270,13 @@ func (s *Service) EnqueueTx(ctx context.Context, write func(tx *sql.Tx, r Row) e
 		res, err := tx.ExecContext(ctx, `
 INSERT INTO outbox (id, kind, purpose, workspace_id, instance, room, thread, recipients, subject, body,
   parts, env_json, conversation_id, run_id, inbox_id, email_row_id, dedupe_key, route_step, route_json,
-  status, attempts, max_attempts, created_at, revision)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,1)
+  status, hold_reason, attempts, max_attempts, created_at, revision)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,1)
 ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
 			r.ID, string(r.Kind), string(r.Purpose), r.WorkspaceID, r.Instance, r.Room, r.Thread,
 			r.Recipients, r.Subject, r.Body, store.NullStr(string(r.Parts)), string(env), store.NullStr(r.ConversationID), store.NullStr(r.RunID),
 			store.NullStr(r.InboxID), store.NullStr(r.EmailRowID), store.NullStr(r.DedupeKey),
-			routeStep, route, string(StatusPending), r.MaxAttempts, fmtTS(r.CreatedAt))
+			routeStep, route, string(StatusPending), r.HoldReason, r.MaxAttempts, fmtTS(r.CreatedAt))
 		if err != nil {
 			return Row{}, "", fmt.Errorf("outbox insert: %w", err)
 		}
@@ -269,6 +284,9 @@ ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
 			return Row{}, "", errNoChange
 		}
 		inserted = true
+		if r.HoldReason != "" {
+			return r, "outbox.held", nil
+		}
 		return r, "outbox.queued", nil
 	})
 	if errors.Is(err, errNoChange) {
@@ -278,7 +296,11 @@ ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
 		return Row{}, err
 	}
 	if inserted {
-		s.log.InfoContext(ctx, "outbox.queued", "row", r.ID, "kind", r.Kind, "purpose", r.Purpose)
+		topic := "outbox.queued"
+		if r.HoldReason != "" {
+			topic = "outbox.held"
+		}
+		s.log.InfoContext(ctx, topic, "row", r.ID, "kind", r.Kind, "purpose", r.Purpose)
 	}
 	return s.Get(ctx, r.ID)
 }
@@ -315,12 +337,72 @@ func (s *Service) SendNow(ctx context.Context, id string) (Row, error) {
 	return r, err
 }
 
-// Retry sets a failed or canceled row back to pending with attempts 0.
+// Retry sets a failed or canceled row back to pending with attempts 0. A row
+// that was held for a person is ErrHeld, also after a cancel or an expiry:
+// only ReleaseHeld lets it go.
 func (s *Service) Retry(ctx context.Context, id string) (Row, error) {
+	r, err := s.Get(ctx, id)
+	if err != nil {
+		return Row{}, err
+	}
+	if r.HoldReason == HoldNotInContacts {
+		return Row{}, ErrHeld
+	}
 	return s.transition(ctx, id, "outbox.queued", []Status{StatusFailed, StatusCanceled}, `
 UPDATE outbox SET status='pending', attempts=0, next_attempt_at=NULL, claimed_at=NULL,
   error_message=NULL, hold_reason='', revision=revision+1
-WHERE id=? AND status IN ('failed','canceled')`)
+WHERE id=? AND status IN ('failed','canceled') AND hold_reason<>'`+HoldNotInContacts+`'`)
+}
+
+// ReleaseHeld clears the hold of a pending row that waits for a person. The
+// caller sends the row after it.
+func (s *Service) ReleaseHeld(ctx context.Context, id string) (Row, error) {
+	row, err := s.transition(ctx, id, "outbox.released", []Status{StatusPending}, `
+UPDATE outbox SET hold_reason='', next_attempt_at=NULL, revision=revision+1
+WHERE id=? AND status='pending' AND hold_reason='`+HoldNotInContacts+`'`)
+	if errors.Is(err, ErrConflict) {
+		return Row{}, ErrNotHeld
+	}
+	return row, err
+}
+
+// ExpireHeld cancels the held rows that wait longer than HeldTTL, with the
+// error "expired", and returns them. The hold reason stays on the row.
+func (s *Service) ExpireHeld(ctx context.Context, now time.Time) ([]Row, error) {
+	rows, err := s.st.DB().QueryContext(ctx, `
+SELECT id FROM outbox WHERE status='pending' AND hold_reason=? AND created_at < ? ORDER BY id`,
+		HoldNotInContacts, fmtTS(now.Add(-HeldTTL)))
+	if err != nil {
+		return nil, fmt.Errorf("outbox expire held: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close() // the scan error wins
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	var out []Row
+	for _, id := range ids {
+		row, err := s.transition(ctx, id, "outbox.canceled", []Status{StatusPending}, `
+UPDATE outbox SET status='canceled', error_message='`+ReasonExpired+`', next_attempt_at=NULL, claimed_at=NULL, revision=revision+1
+WHERE id=? AND status='pending' AND hold_reason='`+HoldNotInContacts+`'`)
+		switch {
+		case errors.Is(err, ErrConflict), errors.Is(err, ErrNotFound):
+			// A person decided in the meantime.
+		case err != nil:
+			return out, err
+		default:
+			s.log.InfoContext(ctx, "outbox.canceled", "row", id, "reason", ReasonExpired)
+			out = append(out, row)
+		}
+	}
+	return out, nil
 }
 
 // Cancel stops a pending or failed row. A sent row cannot be canceled.
@@ -361,6 +443,10 @@ func (s *Service) List(ctx context.Context, f Filter) ([]Row, string, error) {
 	add(` AND conversation_id=?`, f.ConversationID)
 	add(` AND inbox_id=?`, f.InboxID)
 	add(` AND id < ?`, f.Cursor)
+	if f.Held {
+		q += ` AND status='pending' AND hold_reason=?`
+		args = append(args, HoldNotInContacts)
+	}
 	if text := strings.TrimSpace(f.Query); text != "" {
 		cond, likes := store.ContainsSQL(text, "room", "recipients", "instance", "subject", "body")
 		q += ` AND ` + cond
@@ -417,7 +503,7 @@ var errNoChange = errors.New("outbox row unchanged")
 // attempt claims one pending due row, delivers it, and marks the result.
 func (s *Service) attempt(ctx context.Context, id string, now time.Time) (Row, error) {
 	res, err := s.st.DB().ExecContext(ctx,
-		`UPDATE outbox SET status='sending', claimed_at=? WHERE id=? AND status='pending'`, fmtTS(now), id)
+		`UPDATE outbox SET status='sending', claimed_at=? WHERE id=? AND status='pending' AND hold_reason<>'`+HoldNotInContacts+`'`, fmtTS(now), id)
 	if err != nil {
 		return Row{}, fmt.Errorf("outbox claim: %w", err)
 	}
@@ -486,11 +572,11 @@ WHERE id=?`, h.Reason, truncate(h.Error()), r.ID); err != nil {
 }
 
 // Release wakes the rows of a connector instance that wait for a login. It
-// returns the count of rows it woke.
+// returns the count of rows it woke. A row held for a person stays held.
 func (s *Service) Release(ctx context.Context, instance string) (int, error) {
 	res, err := s.st.DB().ExecContext(ctx, `
 UPDATE outbox SET hold_reason='', next_attempt_at=NULL, revision=revision+1
-WHERE status='pending' AND hold_reason <> '' AND instance=?`, instance)
+WHERE status='pending' AND hold_reason=? AND instance=?`, HoldAuthRequired, instance)
 	if err != nil {
 		return 0, fmt.Errorf("outbox release: %w", err)
 	}
@@ -670,8 +756,14 @@ func frame(r Row, topic string) store.BusEvent {
 	if topic == "outbox.failed" && r.ErrorMessage != "" {
 		attrs["error"] = r.ErrorMessage
 	}
+	if r.HoldReason != "" {
+		attrs["hold_reason"] = r.HoldReason
+	}
+	if topic == "outbox.canceled" && r.ErrorMessage == ReasonExpired {
+		attrs["reason"] = ReasonExpired
+	}
 	action := "updated"
-	if topic == "outbox.queued" && r.Revision == 1 {
+	if (topic == "outbox.queued" || topic == "outbox.held") && r.Revision == 1 {
 		action = "created"
 	}
 	return store.BusEvent{

@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/trebi-ai/trebi/internal/contacts"
 )
 
 func TestParseAgentContacts(t *testing.T) {
@@ -91,6 +93,57 @@ func TestProtectedChangeContacts(t *testing.T) {
 	}
 	if got := old.ProtectedChange(parse("---\ncontacts: [admins]\ntitle: T\n---\n\nGo.\n")); len(got) != 0 {
 		t.Fatalf("same = %v", got)
+	}
+}
+
+func TestParseContactsOther(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		doc     string
+		want    contacts.Other
+		wantErr string
+	}{
+		{"---\ntitle: T\n---\n\nGo.\n", contacts.OtherAsk, ""},
+		{"---\ncontacts_other: ask\n---\n\nGo.\n", contacts.OtherAsk, ""},
+		{"---\ncontacts_other: Block\n---\n\nGo.\n", contacts.OtherBlock, ""},
+		{"---\ncontacts_other: maybe\n---\n\nGo.\n", "", "contacts_other: use ask or block"},
+	} {
+		j, err := ParseBytes("/ws/agents/research/AGENT.md", []byte(tc.doc))
+		if tc.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || j.ParseError == "" {
+				t.Errorf("%q: error = %v", tc.doc, err)
+			}
+			continue
+		}
+		if err != nil || j.ContactsOther != tc.want {
+			t.Errorf("%q: other = %q, %v", tc.doc, j.ContactsOther, err)
+		}
+	}
+}
+
+func TestJobContactsOtherRefused(t *testing.T) {
+	t.Parallel()
+	j, err := ParseBytes("/ws/agents/research/digest/JOB.md", []byte("---\ncontacts_other: block\n---\n\nRun.\n"))
+	if err == nil || !strings.Contains(err.Error(), "contacts_other: belongs in AGENT.md") || j.ParseError == "" {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestProtectedChangeContactsOther(t *testing.T) {
+	t.Parallel()
+	parse := func(doc string) *Job {
+		j, err := ParseBytes("/ws/agents/research/AGENT.md", []byte(doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	old := parse("---\ntitle: T\n---\n\nGo.\n")
+	if got := old.ProtectedChange(parse("---\ncontacts_other: block\n---\n\nGo.\n")); !reflect.DeepEqual(got, []string{"contacts_other"}) {
+		t.Fatalf("block = %v", got)
+	}
+	if got := old.ProtectedChange(parse("---\ncontacts_other: ask\n---\n\nGo.\n")); len(got) != 0 {
+		t.Fatalf("explicit ask = %v", got)
 	}
 }
 

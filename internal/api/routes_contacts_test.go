@@ -232,7 +232,11 @@ func newContactsFixture(t *testing.T) contactsFixture {
 	wsPath := filepath.Join(t.TempDir(), "ws")
 	writeTestFile(t, filepath.Join(wsPath, "TREBI.md"), "---\nharness: fake\n---\n\nAssistant.\n")
 	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "AGENT.md"),
-		"---\ndescription: Test agent.\ncontacts: [a@x.io]\n---\n\nResearch.\n")
+		"---\ndescription: Test agent.\ncontacts: [a@x.io]\ncontacts_other: block\n---\n\nResearch.\n")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "asker", "AGENT.md"),
+		"---\ndescription: Test agent.\ncontacts: [a@x.io]\n---\n\nAsker.\n")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "asker", "digest", "JOB.md"),
+		"---\nharness: fake\ncontacts: [j@x.io]\n---\n\nDo work.\n")
 	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "digest", "JOB.md"),
 		"---\nharness: fake\ncontacts: [j@x.io]\n---\n\nDo work.\n")
 	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "sibling", "JOB.md"),

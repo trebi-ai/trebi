@@ -1023,8 +1023,10 @@ type AgentSpec struct {
 	Every       string
 	Title       string
 	Contacts    []string
-	Template    string
-	Inputs      map[string]string
+	// ContactsOther is ask or block. Empty keeps the default, ask.
+	ContactsOther string
+	Template      string
+	Inputs        map[string]string
 }
 
 // Build renders the spec as PUT /v1/workspaces/{id}/agents/{name} (upsert).
@@ -1045,6 +1047,9 @@ func (a AgentSpec) Build() HTTPRequest {
 	}
 	if len(a.Contacts) > 0 {
 		body["contacts"] = a.Contacts
+	}
+	if a.ContactsOther != "" {
+		body["contacts_other"] = a.ContactsOther
 	}
 	if len(a.Inputs) > 0 {
 		body["inputs"] = a.Inputs
@@ -3798,6 +3803,8 @@ func mergeQ(maps ...map[string]string) map[string]string {
 type OutboxQuery struct {
 	Kind, Status, Purpose, Workspace, Conversation, Inbox, Run, Query, Cursor string
 	Limit                                                                     int
+	// Held keeps the sends that wait for a person.
+	Held bool
 }
 
 // BuildOutboxListPath builds GET /v1/outbox with the filter of q.
@@ -3808,6 +3815,9 @@ func BuildOutboxListPath(q OutboxQuery) string {
 	}
 	if q.Limit > 0 {
 		kv["limit"] = strconv.Itoa(q.Limit)
+	}
+	if q.Held {
+		kv["held"] = "1"
 	}
 	return withQuery("/v1/outbox", kv)
 }
@@ -3820,6 +3830,12 @@ func BuildOutboxGet(id string) HTTPRequest {
 // BuildOutboxRetry builds POST /v1/outbox/{id}/retry.
 func BuildOutboxRetry(id string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/outbox/" + url.PathEscape(id) + "/retry"}
+}
+
+// BuildOutboxRelease builds POST /v1/outbox/{id}/release. scope is once or
+// contacts.
+func BuildOutboxRelease(id, scope string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: withQuery("/v1/outbox/"+url.PathEscape(id)+"/release", map[string]string{"scope": scope})}
 }
 
 // BuildOutboxCancel builds POST /v1/outbox/{id}/cancel.

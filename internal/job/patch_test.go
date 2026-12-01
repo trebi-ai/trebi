@@ -128,6 +128,60 @@ func TestMergePatchContacts(t *testing.T) {
 	}
 }
 
+func TestMergePatchContactsOther(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, src, value, want string }{
+		{"no key", "---\ntitle: T\n---\n", "block", "title: T\ncontacts_other: block\n"},
+		{"replace", "---\ncontacts_other: block\ncontacts: [admins]\n---\n", "Ask", "contacts_other: ask\ncontacts: [admins]\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "AGENT.md")
+			if err := os.WriteFile(path, []byte(tc.src), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := job.MergePatchFrontmatter(path, map[string]any{"contacts_other": tc.value}); err != nil {
+				t.Fatal(err)
+			}
+			data, _ := os.ReadFile(path)
+			if got := strings.SplitN(string(data), "---\n", 3)[1]; got != tc.want {
+				t.Fatalf("got\n%s\nwant\n%s", got, tc.want)
+			}
+		})
+	}
+	path := filepath.Join(t.TempDir(), "AGENT.md")
+	_ = os.WriteFile(path, []byte("---\ncontacts_other: block\ntitle: T\n---\n"), 0o644)
+	if err := job.MergePatchFrontmatter(path, map[string]any{"contacts_other": nil}); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(path); strings.Contains(string(data), "contacts_other") {
+		t.Fatalf("null kept the key: %s", data)
+	}
+	for _, bad := range []any{"maybe", 1, []any{"ask"}} {
+		if err := job.MergePatchFrontmatter(path, map[string]any{"contacts_other": bad}); err == nil {
+			t.Fatalf("%v passed", bad)
+		}
+	}
+	jobPath := filepath.Join(t.TempDir(), "JOB.md")
+	_ = os.WriteFile(jobPath, []byte("---\ntitle: T\n---\n"), 0o644)
+	if err := job.MergePatchFrontmatter(jobPath, map[string]any{"contacts_other": "block"}); err == nil || !strings.Contains(err.Error(), "AGENT.md") {
+		t.Fatalf("job file: %v", err)
+	}
+}
+
+func TestSpecRenderContactsOther(t *testing.T) {
+	t.Parallel()
+	for value, want := range map[string]bool{"": false, "ask": false, "block": true} {
+		out, err := job.Spec{Prompt: "Go.", Harness: "claude", ContactsOther: value}.Render()
+		if err != nil || strings.Contains(out, "contacts_other: block") != want {
+			t.Errorf("%q: %v\n%s", value, err, out)
+		}
+	}
+	if _, err := (job.Spec{Prompt: "Go.", ContactsOther: "maybe"}).Render(); err == nil {
+		t.Fatal("maybe passed")
+	}
+}
+
 func TestMergePatchEmailAcceptUnknownKey(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "AGENT.md")

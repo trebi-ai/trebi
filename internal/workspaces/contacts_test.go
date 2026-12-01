@@ -222,8 +222,31 @@ func TestContactPolicyAgent(t *testing.T) {
 	})
 	policy, v, err := svc.CheckSend(context.Background(), ws, workspaces.Sender{Kind: workspaces.SenderAgent, Agent: "ops"},
 		[]contacts.Target{contacts.Email("boss@x.io"), contacts.Email("stranger@y.io")})
-	if err != nil || v.Decision != contacts.DecisionRefuse || len(v.Outside) != 1 || v.Outside[0].To != "stranger@y.io" || policy.Agent != "ops" {
+	if err != nil || v.Decision != contacts.DecisionHold || len(v.Outside) != 1 || v.Outside[0].To != "stranger@y.io" || policy.Agent != "ops" {
 		t.Fatalf("verdict = %+v, %+v, %v", policy, v, err)
+	}
+}
+
+func TestContactPolicyOther(t *testing.T) {
+	t.Parallel()
+	svc, ws := policyFixture(t)
+	stranger := []contacts.Target{contacts.Email("stranger@y.io")}
+	for _, tc := range []struct {
+		name   string
+		sender workspaces.Sender
+		want   contacts.Decision
+	}{
+		{"agent asks by default", workspaces.Sender{Kind: workspaces.SenderAgent, Agent: "ops"}, contacts.DecisionHold},
+		{"job uses the owner value", workspaces.Sender{Kind: workspaces.SenderJob, Agent: "ops", Job: "ops/plain"}, contacts.DecisionHold},
+		{"agent with block", workspaces.Sender{Kind: workspaces.SenderAgent, Agent: "strict"}, contacts.DecisionRefuse},
+		{"job of an agent with block", workspaces.Sender{Kind: workspaces.SenderJob, Agent: "strict", Job: "strict/plain"}, contacts.DecisionRefuse},
+		{"assistant never asks", workspaces.Sender{Kind: workspaces.SenderAssistant}, contacts.DecisionRefuse},
+		{"person never asks", workspaces.Sender{Kind: workspaces.SenderPerson}, contacts.DecisionRefuse},
+	} {
+		_, v, err := svc.CheckSend(context.Background(), ws, tc.sender, stranger)
+		if err != nil || v.Decision != tc.want {
+			t.Errorf("%s: decision = %q, %v; want %q", tc.name, v.Decision, err, tc.want)
+		}
 	}
 }
 
@@ -337,6 +360,8 @@ func policyFixture(t *testing.T) (*workspaces.Service, *workspaces.Workspace) {
 	writeFile(t, filepath.Join(root, "agents", "ops", "digest", "JOB.md"), "---\nharness: fake\ncontacts: [job@x.io, \"@jobs.io\"]\n---\n\nDo work.\n")
 	writeFile(t, filepath.Join(root, "agents", "ops", "routed", "JOB.md"), "---\nharness: fake\n---\n\nDo work.\n")
 	writeFile(t, filepath.Join(root, "agents", "ops", "plain", "JOB.md"), "---\nharness: fake\n---\n\nDo work.\n")
+	writeFile(t, filepath.Join(root, "agents", "strict", "AGENT.md"), "---\ndescription: Strict agent.\ncontacts_other: block\n---\n\nStrict.\n")
+	writeFile(t, filepath.Join(root, "agents", "strict", "plain", "JOB.md"), "---\nharness: fake\n---\n\nDo work.\n")
 	routingtest.Write(t, root, "email", routing.File{Mode: routing.ModeOff, Routes: []routing.Route{
 		{Job: "ops/routed", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Allowlist: []string{"route@x.io"}}},
 	}})
