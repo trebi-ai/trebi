@@ -57,6 +57,7 @@ func fileActionCommands(owner string, list, get, put, remove cli.ActionFunc) []*
 				&cli.IntFlag{Name: "limit", Usage: "page size"},
 				&cli.StringFlag{Name: "cursor", Usage: "path of the last row from the previous page"},
 				&cli.BoolFlag{Name: "recursive", Usage: "add a row per folder, so the tree shape is visible"},
+				&cli.BoolFlag{Name: "children", Usage: "list only the files and folders directly in the prefix folder"},
 			},
 			Action: list,
 		},
@@ -204,7 +205,7 @@ func runFileList(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return fileListAction(c, client, request.WorkspaceFiles(wsID).ListPath(c.Args().Get(0), c.String("cursor"), c.Int("limit"), c.Bool("recursive")))
+	return fileListAction(c, client, request.WorkspaceFiles(wsID).ListPath(fileListQuery(c, c.Args().Get(0))))
 }
 
 func runFileGet(_ context.Context, c *cli.Command) error {
@@ -256,7 +257,7 @@ func runJobFileList(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return fileListAction(c, client, request.JobFiles(name, workspaceFor(c)).ListPath(c.Args().Get(1), c.String("cursor"), c.Int("limit"), c.Bool("recursive")))
+	return fileListAction(c, client, request.JobFiles(name, workspaceFor(c)).ListPath(fileListQuery(c, c.Args().Get(1))))
 }
 
 func runJobFileGet(_ context.Context, c *cli.Command) error {
@@ -295,6 +296,13 @@ func runJobFileRemove(_ context.Context, c *cli.Command) error {
 	return fileRemoveAction(c, client, request.JobFiles(name, workspaceFor(c)).Delete(rel, c.String("if-match"), false))
 }
 
+func fileListQuery(c *cli.Command, prefix string) request.FileList {
+	return request.FileList{
+		Prefix: prefix, Cursor: c.String("cursor"), Limit: c.Int("limit"),
+		Recursive: c.Bool("recursive"), Children: c.Bool("children"),
+	}
+}
+
 func fileListAction(c *cli.Command, client *APIClient, path string) error {
 	var body struct {
 		Files      []map[string]any `json:"files"`
@@ -309,9 +317,21 @@ func fileListAction(c *cli.Command, client *APIClient, path string) error {
 	}
 	tbl := newTable(outWriter(c), []string{"Path", "Size", "Mtime"})
 	for _, f := range body.Files {
+		if dir, _ := f["dir"].(bool); dir {
+			n, _ := f["items"].(float64)
+			size := fmt.Sprintf("%d items", int(n))
+			if n == 1 {
+				size = "1 item"
+			}
+			tbl.AppendRow(table.Row{mapStr(f, "path") + "/", size, mapStr(f, "mtime")})
+			continue
+		}
 		tbl.AppendRow(table.Row{mapStr(f, "path"), f["size_bytes"], mapStr(f, "mtime")})
 	}
 	renderTable(tbl)
+	if body.NextCursor != "" {
+		fmt.Fprintf(outWriter(c), "more rows: --cursor %s\n", body.NextCursor)
+	}
 	return nil
 }
 
@@ -410,7 +430,7 @@ func runSkillFileList(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	return fileListAction(c, client, request.SkillFiles(skillFileRef(c, name)).ListPath(c.Args().Get(1), c.String("cursor"), c.Int("limit"), c.Bool("recursive")))
+	return fileListAction(c, client, request.SkillFiles(skillFileRef(c, name)).ListPath(fileListQuery(c, c.Args().Get(1))))
 }
 
 func runSkillFileGet(_ context.Context, c *cli.Command) error {

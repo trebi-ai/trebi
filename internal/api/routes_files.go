@@ -261,11 +261,13 @@ func (s *Server) handleSkillFilesDelete(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) filesList(scope fileScope, w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
 	items, next, err := s.files.List(r.Context(), scope.root, files.ListOpts{
-		Prefix:    r.URL.Query().Get("prefix"),
-		AfterPath: r.URL.Query().Get("cursor"),
+		Prefix:    q.Get("prefix"),
+		AfterPath: q.Get("cursor"),
 		Limit:     parseLimit(r),
-		Tree:      r.URL.Query().Get("recursive") == "1",
+		Tree:      q.Get("recursive") == "1",
+		Children:  q.Get("children") == "1",
 	})
 	if err != nil {
 		writeFilesErr(w, err)

@@ -422,6 +422,65 @@ func TestListPagination(t *testing.T) {
 	}
 }
 
+// A big folder must not hide a sibling folder: Children reads one folder at a time.
+func TestListChildren(t *testing.T) {
+	t.Parallel()
+	s := New(4)
+	ctx := context.Background()
+	root := t.TempDir()
+	rels := []string{"JOB.md", "scripts/run.py", "scripts/lib/x.py", "z.txt"}
+	for i := range 30 {
+		rels = append(rels, "data/cache/f"+string(rune('a'+i%26))+string(rune('a'+i/26))+".pdf")
+	}
+	for _, rel := range rels {
+		if _, _, err := s.Write(ctx, root, rel, []byte("ok"), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{".git", "node_modules", "empty"} {
+		if err := os.Mkdir(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	top, next, err := s.List(ctx, root, ListOpts{Children: true, Limit: 10})
+	if err != nil || next != "" {
+		t.Fatalf("root: next=%q err=%v", next, err)
+	}
+	if got := strings.Join(names(top), ","); got != "data,empty,scripts,JOB.md,z.txt" {
+		t.Fatalf("root order: %s", got)
+	}
+	if !top[2].Dir || top[2].Items != 2 || top[1].Items != 0 || top[3].SizeBytes != 2 {
+		t.Fatalf("rows: %+v", top)
+	}
+
+	sub, _, err := s.List(ctx, root, ListOpts{Children: true, Prefix: "scripts"})
+	if err != nil || strings.Join(names(sub), ",") != "scripts/lib,scripts/run.py" {
+		t.Fatalf("scripts: %v %v", names(sub), err)
+	}
+
+	page1, next, err := s.List(ctx, root, ListOpts{Children: true, Prefix: "data/cache", Limit: 20})
+	if err != nil || len(page1) != 20 || next != page1[19].Path {
+		t.Fatalf("page1: n=%d next=%q err=%v", len(page1), next, err)
+	}
+	page2, next2, err := s.List(ctx, root, ListOpts{Children: true, Prefix: "data/cache", Limit: 20, AfterPath: next})
+	if err != nil || len(page2) != 10 || next2 != "" {
+		t.Fatalf("page2: n=%d next=%q err=%v", len(page2), next2, err)
+	}
+
+	// The cursor of a folder row keeps the folders-first order.
+	afterDir, _, err := s.List(ctx, root, ListOpts{Children: true, AfterPath: "empty"})
+	if err != nil || strings.Join(names(afterDir), ",") != "scripts,JOB.md,z.txt" {
+		t.Fatalf("after folder: %v %v", names(afterDir), err)
+	}
+
+	for prefix, want := range map[string]error{"JOB.md": ErrNotDir, "missing": ErrNotFound, ".git": ErrProtectedPath, "../x": ErrEscapesRoot} {
+		if _, _, err := s.List(ctx, root, ListOpts{Children: true, Prefix: prefix}); !errors.Is(err, want) {
+			t.Fatalf("prefix %q: err=%v want %v", prefix, err, want)
+		}
+	}
+}
+
 func TestStatHashMatchesContentHash(t *testing.T) {
 	t.Parallel()
 	s := New(1 << 20)
