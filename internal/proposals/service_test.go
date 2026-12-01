@@ -56,8 +56,8 @@ func (fakeIndex) JobByName(_ context.Context, ws, name string) (*workspaces.JobR
 
 const agentID = "agt_0000000001"
 
-const baseAgent = "---\nid: " + agentID + "\ntitle: Research\ndescription: Market research.\nemail:\n  accept: []\n---\n\nRead only.\n"
-const nextAgent = "---\nid: " + agentID + "\ntitle: Research\ndescription: Market research.\nemail:\n  accept:\n    - \"ops@example.com\"\n---\n\nRead less.\n"
+const baseAgent = "---\nid: " + agentID + "\ntitle: Research\ndescription: Market research.\ncontacts: []\n---\n\nRead only.\n"
+const nextAgent = "---\nid: " + agentID + "\ntitle: Research\ndescription: Market research.\ncontacts:\n  - \"ops@example.com\"\n---\n\nRead less.\n"
 
 func seedFile(t *testing.T, dir, content string) string {
 	t.Helper()
@@ -80,7 +80,7 @@ func TestProposalLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.BaseHash == "" || p.BaseContent != baseAgent || len(p.ProtectedKeys) != 1 || p.ProtectedKeys[0] != "email.accept" {
+	if p.BaseHash == "" || p.BaseContent != baseAgent || len(p.ProtectedKeys) != 1 || p.ProtectedKeys[0] != "contacts" {
 		t.Fatalf("proposal=%+v", p)
 	}
 	if len(bus.topics) != 1 || bus.topics[0] != "proposal.created" {

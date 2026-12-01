@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/notify"
 )
 
@@ -91,12 +90,17 @@ func TestWorkspacePatchAdmins(t *testing.T) {
 // workspace and refuses the admins of another.
 func TestEmailSendGateWorkspaceAdmins(t *testing.T) {
 	e := startEmailAPI(t)
-	a := newEmailWorkspace(t, e, "alpha")
-	b := newEmailWorkspace(t, e, "beta")
-	e.acts.envByWS = map[string]email.RouteEnv{
-		a: {Admins: []string{"a@example.com"}},
-		b: {Admins: []string{"b@example.com"}},
+	mk := func(name, admin string) string {
+		code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{
+			"path": t.TempDir(), "name": name, "admins": []string{admin},
+		})
+		if code != http.StatusCreated {
+			t.Fatalf("workspace %s: %d %v", name, code, body)
+		}
+		return fmt.Sprint(body["id"])
 	}
+	a := mk("alpha", "a@example.com")
+	mk("beta", "b@example.com")
 	send := func(ws, to string) int {
 		code, _ := e.do(t, http.MethodPost, "/v1/email/send", map[string]any{
 			"workspace": ws, "to": []string{to}, "subject": "s", "text": "t",

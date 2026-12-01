@@ -682,8 +682,13 @@ func (s *Server) sendDraftNative(w http.ResponseWriter, r *http.Request, a artif
 		}
 	}
 	// The native channel has no Cc header; Cc joins To.
-	opts := email.SendOpts{WorkspaceID: ws.ID, To: append(slices.Clone(d.To), d.Cc...), Subject: d.Subject,
-		InReplyTo: d.InReplyTo, Artifact: ref, ByUser: byUser}
+	to := append(slices.Clone(d.To), d.Cc...)
+	// A person sends with no gate. A run sends under the gate of its sender.
+	if !byUser && !s.gateSend(r.Context(), w, ws, *artifactActor(r), to) {
+		return
+	}
+	opts := email.SendOpts{WorkspaceID: ws.ID, To: to, Subject: d.Subject,
+		InReplyTo: d.InReplyTo, Artifact: ref}
 	if actor := artifactActor(r); actor != nil {
 		opts.RunID, opts.ConversationID = actor.RunID, actor.Conversation
 	}
@@ -695,11 +700,6 @@ func (s *Server) sendDraftNative(w http.ResponseWriter, r *http.Request, a artif
 	}
 	q, err := s.email.Send(r.Context(), opts)
 	if err != nil {
-		var refused email.RecipientError
-		if errors.As(err, &refused) {
-			s.newRecipientRefusal(ws, tools.Actor{}, nil, refused).write(w)
-			return
-		}
 		writeEmailErr(w, err)
 		return
 	}

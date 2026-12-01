@@ -76,3 +76,35 @@ func TestGuardHandoffKeyActors(t *testing.T) {
 		}
 	}
 }
+
+// TestGuardContactsKeyActors: the assistant, a remote client, and a person
+// can change contacts. A run actor cannot, except for the same list.
+func TestGuardContactsKeyActors(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		actor *tools.Actor
+		want  bool
+	}{
+		{"person", nil, true},
+		{"assistant", &tools.Actor{Kind: "assistant"}, true},
+		{"remote", &tools.Actor{Kind: tools.ActorRemote}, true},
+		{"mobile", &tools.Actor{Kind: tools.ActorMobile}, true},
+		{"agent", &tools.Actor{Kind: "agent"}, false},
+		{"job", &tools.Actor{Kind: "job"}, false},
+	}
+	for _, tc := range tests {
+		r := httptest.NewRequest(http.MethodPatch, "/v1/jobs/x", nil)
+		if tc.actor != nil {
+			r = r.WithContext(tools.WithActor(r.Context(), *tc.actor))
+		}
+		w := httptest.NewRecorder()
+		if got := (&Server{}).guardContactsKey(w, r, "", []string{"a@b.co"}, true); got != tc.want || (!got && w.Code != http.StatusForbidden) {
+			t.Errorf("%s: got %v code %d", tc.name, got, w.Code)
+		}
+		// A request that leaves the key alone always passes.
+		if got := (&Server{}).guardContactsKey(httptest.NewRecorder(), r, "", nil, false); !got {
+			t.Errorf("%s: an untouched key was refused", tc.name)
+		}
+	}
+}

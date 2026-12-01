@@ -22,6 +22,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/connectors"
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -548,25 +549,19 @@ func TestEmailSendJobSendsAsOwner(t *testing.T) {
 	}
 }
 
-// TestEmailSendJobTriggerAllowlist: a job accepts the senders of its own
-// route in routes/email.yaml, and the addresses its owner agent accepts. An empty
+// TestEmailSendJobContactsAllowed: a job accepts the senders of its own
+// route in routes/email.yaml, and the contacts of its owner agent. An empty
 // trigger allowlist opens nothing, and a non-email trigger adds no address.
-func TestEmailSendJobTriggerAllowlist(t *testing.T) {
+func TestEmailSendJobContactsAllowed(t *testing.T) {
 	e := startEmailAPI(t)
-	// The owner agents of the jobs below. The inbound gate is the same list
-	// (internal/workspaces.AcceptRules), so the fake routing env carries it.
-	e.acts.env.Agents["ops"] = email.NewAgentAcceptRule([]job.AcceptEntry{{Address: "c@x.io"}})
-	e.acts.env.Agents["marketing"] = email.NewAgentAcceptRule([]job.AcceptEntry{{Domain: "x.io"}})
-	e.acts.env.Allowlist = []string{"friend@example.com"}
-
 	wsPath := filepath.Join(t.TempDir(), "ws")
 	if err := os.MkdirAll(wsPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(wsPath, "TREBI.md"), "---\nharness: fake\n---\n\nAssistant.\n")
 	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "AGENT.md"), "---\ndescription: Test agent.\n---\n\nResearch.\n")
-	writeTestFile(t, filepath.Join(wsPath, "agents", "ops", "AGENT.md"), "---\ndescription: Test agent.\n---\n\nOps.\n")
-	writeTestFile(t, filepath.Join(wsPath, "agents", "marketing", "AGENT.md"), "---\ndescription: Test agent.\n---\n\nMarketing.\n")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "ops", "AGENT.md"), "---\ndescription: Test agent.\ncontacts: [c@x.io]\n---\n\nOps.\n")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "marketing", "AGENT.md"), "---\ndescription: Test agent.\ncontacts: [\"@x.io\"]\n---\n\nMarketing.\n")
 
 	for _, name := range []string{"research/digest", "research/quiet", "research/chatty", "research/plain", "ops/digest", "marketing/digest"} {
 		writeTestFile(t, filepath.Join(wsPath, "agents", name, "JOB.md"), "---\nharness: fake\n---\n\nDo work.\n")
@@ -587,6 +582,9 @@ func TestEmailSendJobTriggerAllowlist(t *testing.T) {
 		t.Fatalf("workspace %d %v", code, wsBody)
 	}
 	wsID, _ := wsBody["id"].(string)
+	if code, m := e.do(t, http.MethodPatch, "/v1/workspaces/"+wsID, map[string]any{"contacts": []string{"friend@example.com"}}); code != 200 {
+		t.Fatalf("workspace contacts: %d %v", code, m)
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	token := func(run, name string) string {
 		tok := "job-token-" + run + "-000000000000000000"
@@ -635,7 +633,7 @@ func TestEmailSendJobTriggerAllowlist(t *testing.T) {
 	if code, m := send(plain, "b@x.io"); code != 400 {
 		t.Fatalf("stranger for a plain job: %d %v", code, m)
 	}
-	// The owner agent email.accept rule adds addresses and domains.
+	// The owner agent contacts add addresses and domains.
 	if code, m := send(token("run-owner", "ops/digest"), "c@x.io"); code != 200 {
 		t.Fatalf("owner accept address: %d %v", code, m)
 	}
@@ -956,8 +954,8 @@ func startEmailAPI(t *testing.T) *emailAPIServer {
 
 	acts := &emailAPIActions{env: email.RouteEnv{
 		Admins:    []string{"ops@example.com"},
-		Agents:    map[string]email.AcceptRule{"research": email.NewAcceptRule([]job.AcceptEntry{{Address: "ops@example.com"}})},
-		Assistant: email.NewAcceptRule([]job.AcceptEntry{{Address: "ops@example.com"}}),
+		Agents:    map[string]contacts.Rule{"research": contacts.NewRule(contacts.List{{Kind: contacts.KindAddress, Value: "ops@example.com"}})},
+		Assistant: contacts.NewRule(contacts.List{{Kind: contacts.KindAddress, Value: "ops@example.com"}}),
 	}}
 	s.Email().Configure(&email.Settings{
 		Worker: ws.URL, Token: "test-token-0000", Domain: "mail.example.com",
@@ -1030,8 +1028,8 @@ func TestEmailHeldRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if j, err := job.ParseFile(row.Path); err != nil || !slices.Contains(j.EmailAccept, "newbie@acme.com") {
-		t.Fatalf("email.accept: %v %v", j, err)
+	if j, err := job.ParseFile(row.Path); err != nil || !slices.Contains(j.Contacts, "newbie@acme.com") {
+		t.Fatalf("agent contacts: %v %v", j, err)
 	}
 	if code, m = e.do(t, http.MethodGet, "/v1/decisions/dec_1", nil); code != 200 || m["feedback"] != "disagree" {
 		t.Fatalf("feedback: %d %v", code, m)
@@ -1050,7 +1048,7 @@ func TestEmailHeldRoutes(t *testing.T) {
 // TestEmailRecipientRefused: a refused run send answers 400 with the address
 // and the fix for the gate of the sender, and opens one inbox item per
 // workspace, sender, and address. The fix keeps the current workspace
-// allowlist, and the inbox hint names no command.
+// contacts, and the inbox hint names no command.
 func TestEmailRecipientRefused(t *testing.T) {
 	e := startEmailAPI(t)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -1120,8 +1118,8 @@ func TestEmailRecipientRefused(t *testing.T) {
 	}
 
 	wsA := workspace("refuse-a")
-	if code, m := e.do(t, http.MethodPatch, "/v1/workspaces/"+wsA, map[string]any{"email_allowlist": []string{"ops@x.io"}}); code != 200 {
-		t.Fatalf("set allowlist: %d %v", code, m)
+	if code, m := e.do(t, http.MethodPatch, "/v1/workspaces/"+wsA, map[string]any{"contacts": []string{"ops@x.io"}}); code != 200 {
+		t.Fatalf("set contacts: %d %v", code, m)
 	}
 	jobA := token(wsA, "run-a", "job", "research/digest")
 	code, m := send(wsA, jobA)
@@ -1131,9 +1129,8 @@ func TestEmailRecipientRefused(t *testing.T) {
 	// The command keeps the current entry: the flag replaces the full list.
 	got := fix(m)
 	for _, want := range []string{
-		"job research/digest has a route in routes/email.yaml",
-		"email.accept list of agent research",
-		"trebi workspace set " + wsA + ` --email-allowlist '["ops@x.io","emma@example.com"]'`,
+		"Add emma@example.com to contacts in AGENT.md of research, or ask a person to send it.",
+		"trebi workspace set " + wsA + ` --contacts '["ops@x.io","emma@example.com"]'`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("job fix = %q, want %q", got, want)
@@ -1147,7 +1144,7 @@ func TestEmailRecipientRefused(t *testing.T) {
 		t.Fatalf("item = %+v", items[0])
 	}
 	if h := items[0].Hint; h != "Ask the assistant to let digest send mail to this address." || strings.Contains(h, "trebi ") ||
-		strings.Contains(h, "event:") || strings.Contains(h, "allowlist") {
+		strings.Contains(h, "event:") || strings.Contains(h, "contacts") {
 		t.Errorf("hint = %q, want plain words", h)
 	}
 
@@ -1168,22 +1165,22 @@ func TestEmailRecipientRefused(t *testing.T) {
 		t.Errorf("two workspaces share the subject %q", items[0].Subject)
 	}
 
-	// An agent without the allowlist keyword: only its email.accept helps.
+	// An agent has no workspace keyword: only its own contacts help.
 	code, m = send(wsA, token(wsA, "run-agent", "agent", "research"))
 	if code != 400 {
 		t.Fatalf("agent send: %d %v", code, m)
 	}
-	if got := fix(m); !strings.Contains(got, "email.accept list of agent research") ||
-		strings.Contains(got, "workspace allowlist") || strings.Contains(got, "trigger") {
+	if got := fix(m); !strings.Contains(got, "contacts in AGENT.md of research") ||
+		strings.Contains(got, "trebi workspace set") || strings.Contains(got, "trigger") {
 		t.Errorf("agent fix = %q", got)
 	}
 
-	// An operator send gets the default gate fix and raises nothing.
+	// A person send gets the workspace fix and raises nothing.
 	code, m = send(wsA, "")
 	if code != 400 {
 		t.Fatalf("operator send: %d %v", code, m)
 	}
-	if got := fix(m); strings.Contains(got, "trigger") || !strings.Contains(got, "workspace allowlist") {
+	if got := fix(m); strings.Contains(got, "trigger") || !strings.Contains(got, "trebi workspace set") {
 		t.Errorf("operator fix = %q", got)
 	}
 	if items := refusals(); len(items) != 3 {

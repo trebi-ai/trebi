@@ -111,9 +111,9 @@ func TestWorkspaceMove(t *testing.T) {
 	}
 }
 
-// TestWorkspaceEmailAllowlist: the patch writes, reads, and clears the
-// workspace trebi.yaml email.allowlist, folds case, and keeps the other keys.
-func TestWorkspaceEmailAllowlist(t *testing.T) {
+// TestWorkspacePatchContacts: the patch writes, reads, and clears the
+// workspace trebi.yaml contacts, folds case, and keeps the other keys.
+func TestWorkspacePatchContacts(t *testing.T) {
 	_, base := startTestServer(t)
 	wsDir := t.TempDir()
 	wsID := addWorkspace(t, base, wsDir, "allow-ws")
@@ -123,13 +123,13 @@ func TestWorkspaceEmailAllowlist(t *testing.T) {
 	}
 
 	code, body, _ := doJSON(t, "PATCH", base+"/v1/workspaces/"+wsID,
-		map[string]any{"email_allowlist": []string{" Emma@Example.com ", "ops@example.com"}})
+		map[string]any{"contacts": []string{" Emma@Example.com ", "@Partner.io", "slack-ocral:U0ABC"}})
 	if code != 200 {
 		t.Fatalf("patch %d %v", code, body)
 	}
-	got := body["email_allowlist"].([]any)
-	if len(got) != 2 || got[0] != "emma@example.com" || got[1] != "ops@example.com" {
-		t.Fatalf("email_allowlist = %v", got)
+	got := body["contacts"].([]any)
+	if len(got) != 3 || got[0] != "emma@example.com" || got[1] != "@partner.io" || got[2] != "slack-ocral:U0ABC" {
+		t.Fatalf("contacts = %v", got)
 	}
 	raw, err := os.ReadFile(filepath.Join(wsDir, "trebi.yaml"))
 	if err != nil {
@@ -143,35 +143,35 @@ func TestWorkspaceEmailAllowlist(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("get %d %v", code, body)
 	}
-	if got := body["email_allowlist"].([]any); len(got) != 2 || got[0] != "emma@example.com" {
-		t.Fatalf("get email_allowlist = %v", got)
+	if got := body["contacts"].([]any); len(got) != 3 || got[0] != "emma@example.com" {
+		t.Fatalf("get contacts = %v", got)
 	}
 
-	// A domain entry cannot match an exact-address allowlist.
-	code, body, _ = doJSON(t, "PATCH", base+"/v1/workspaces/"+wsID,
-		map[string]any{"email_allowlist": []string{"@example.com"}})
-	if code != 400 {
-		t.Fatalf("domain entry %d %v", code, body)
+	// The keywords and the old name stay out of the workspace list.
+	for _, bad := range []any{[]string{"admins"}, []string{"workspace"}, []string{"allowlist"}, []string{"not an address"}} {
+		code, body, _ = doJSON(t, "PATCH", base+"/v1/workspaces/"+wsID, map[string]any{"contacts": bad})
+		if code != 400 {
+			t.Fatalf("contacts %v: %d %v", bad, code, body)
+		}
+		if details := body["error"].(map[string]any)["details"].(map[string]any); details["field"] != "contacts" {
+			t.Fatalf("details = %v", details)
+		}
 	}
-	if details := body["error"].(map[string]any)["details"].(map[string]any); details["field"] != "email_allowlist" {
-		t.Fatalf("details = %v", details)
-	}
-
 	// null clears the list and keeps the rest of the file.
 	code, body, _ = doJSON(t, "PATCH", base+"/v1/workspaces/"+wsID,
-		map[string]any{"email_allowlist": nil})
+		map[string]any{"contacts": nil})
 	if code != 200 {
 		t.Fatalf("clear %d %v", code, body)
 	}
-	if got, ok := body["email_allowlist"]; ok && got != nil && len(got.([]any)) != 0 {
-		t.Fatalf("cleared email_allowlist = %v", got)
+	if got, ok := body["contacts"]; ok && got != nil && len(got.([]any)) != 0 {
+		t.Fatalf("cleared contacts = %v", got)
 	}
 	raw, err = os.ReadFile(filepath.Join(wsDir, "trebi.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), "allowlist") {
-		t.Fatalf("trebi.yaml keeps the allowlist: %s", raw)
+	if strings.Contains(string(raw), "contacts") {
+		t.Fatalf("trebi.yaml keeps the contacts: %s", raw)
 	}
 	if !strings.Contains(string(raw), "name: Ellis") {
 		t.Fatalf("trebi.yaml lost the assistant block: %s", raw)

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -267,6 +268,7 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 		"active":      !j.Disabled, "hash": doc.Hash,
 		"parse_error": parseErr, "prompt": j.Prompt, "description": j.Description,
 		"inputs":   j.InputList(routed),
+		"contacts": orEmpty(j.Contacts),
 		"triggers": j.Triggers, "routes": s.targetRoutes(r.Context(), row.WorkspaceID, row.Name), "session": j.Session,
 		"kit_source":  kitSourceFrom(ownerKit, j),
 		"working_dir": workingDir, "working_dir_source": workingDirSource,
@@ -1165,7 +1167,9 @@ func (s *Server) handleJobsCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	wireName := agentRow.Name + "/" + body.Name
 	rel := filepath.ToSlash(filepath.Join(job.Dir(agentRow.Name), body.Name, "JOB.md"))
-	if !s.guardHandoffKey(w, r, "", handoffOf(filepath.Join(ws.Path, filepath.FromSlash(rel)), md), true) {
+	newPath := filepath.Join(ws.Path, filepath.FromSlash(rel))
+	if !s.guardHandoffKey(w, r, "", handoffOf(newPath, md), true) ||
+		!s.guardContactsKey(w, r, "", contactsOf(newPath, md), true) {
 		return
 	}
 	if _, err := s.files.Stat(r.Context(), ws.Path, rel); err == nil {
@@ -1238,6 +1242,70 @@ func (s *Server) guardHandoffKey(w http.ResponseWriter, r *http.Request, path st
 	return false
 }
 
+// contactsOf reads the contacts of a JOB.md text, or of the file at path
+// when md is empty. The list is in canonical form.
+func contactsOf(path, md string) []string {
+	var j *job.Job
+	if md != "" {
+		j, _ = job.ParseBytes(path, []byte(md))
+	} else if path != "" {
+		j, _ = job.ParseFile(path)
+	}
+	if j == nil {
+		return nil
+	}
+	return canonicalContacts(j.Contacts)
+}
+
+// canonicalContacts folds the entries of a list. A list that does not parse
+// stays as written.
+func canonicalContacts(list []string) []string {
+	if parsed, err := contacts.Parse(list); err == nil {
+		return parsed.Strings()
+	}
+	return list
+}
+
+// contactsPatchValue reads contacts of a patch body. A value that is not a
+// list of strings or null is not a change: the writer refuses it.
+func contactsPatchValue(body map[string]any) (next []string, set bool) {
+	v, ok := body["contacts"]
+	if !ok {
+		return nil, false
+	}
+	if v == nil {
+		return nil, true
+	}
+	items, isList := v.([]any)
+	if !isList {
+		return nil, false
+	}
+	for _, item := range items {
+		str, isStr := item.(string)
+		if !isStr {
+			return nil, false
+		}
+		next = append(next, str)
+	}
+	return canonicalContacts(next), true
+}
+
+// guardContactsKey refuses a change of contacts that a run token makes. Only
+// a person or the assistant can widen who a job can contact. path is the
+// current file, or "" for a new job. set is false when the request leaves the
+// key alone; otherwise next is the list that the file gets.
+func (s *Server) guardContactsKey(w http.ResponseWriter, r *http.Request, path string, next []string, set bool) bool {
+	a, ok := tools.ActorFrom(r.Context())
+	if !set || !ok || a.Kind == "assistant" || a.Kind == tools.ActorRemote || a.Kind == tools.ActorMobile {
+		return true
+	}
+	if slices.Equal(contactsOf(path, ""), next) {
+		return true
+	}
+	writeForbidden(w, "Only a person or the assistant can change who a job can contact.")
+	return false
+}
+
 func (s *Server) handleJobPut(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Content  string `json:"content"`
@@ -1267,7 +1335,8 @@ func (s *Server) handleJobPut(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.guardHandoffKey(w, r, row.Path, handoffOf(row.Path, md), true) {
+	if !s.guardHandoffKey(w, r, row.Path, handoffOf(row.Path, md), true) ||
+		!s.guardContactsKey(w, r, row.Path, contactsOf(row.Path, md), true) {
 		return
 	}
 	info, _, err := s.files.Write(r.Context(), ws.Path, rel, []byte(md), ifMatchHeader(r))
@@ -1311,6 +1380,9 @@ func (s *Server) handleJobPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if next, set := handoffPatch(body); !s.guardHandoffKey(w, r, row.Path, next, set) {
+		return
+	}
+	if next, set := contactsPatchValue(body); !s.guardContactsKey(w, r, row.Path, next, set) {
 		return
 	}
 	hash, ok := s.patchIndexedMarkdown(w, r, ws, row.Path, rel, body)

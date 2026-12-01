@@ -18,7 +18,7 @@ func TestAgentMarkdownProposals(t *testing.T) {
 	insertAgentCaller(t, st, wsID, "cmo", live, "running")
 
 	agentPath := filepath.Join(wsDir, "agents", "cmo", "AGENT.md")
-	next := "---\ntitle: CMO\ndescription: Growth.\nemail:\n  accept:\n    - \"ops@example.com\"\n---\n\nRun growth safely.\n"
+	next := "---\ntitle: CMO\ndescription: Growth.\ncontacts:\n  - \"ops@example.com\"\n---\n\nRun growth safely.\n"
 
 	// Three write paths create proposals. Files and agent PUT/PATCH never write.
 	code, body, _ := doRaw(t, "PUT", base+"/v1/workspaces/"+wsID+"/files/agents/cmo/AGENT.md", map[string]string{"X-Trebi-Run-Token": live}, []byte(next))
@@ -35,7 +35,7 @@ func TestAgentMarkdownProposals(t *testing.T) {
 		t.Fatalf("agent put proposal: %d %v", code, body)
 	}
 
-	code, body = doScoped(t, "PATCH", base+"/v1/workspaces/"+wsID+"/agents/cmo", live, map[string]any{"title": "Growth CMO", "email": map[string]any{"accept": []string{"ops@example.com"}}})
+	code, body = doScoped(t, "PATCH", base+"/v1/workspaces/"+wsID+"/agents/cmo", live, map[string]any{"title": "Growth CMO", "contacts": []string{"ops@example.com"}})
 	if code != http.StatusAccepted || body["proposal_id"] == "" || body["protected_keys"] == nil {
 		t.Fatalf("agent patch proposal: %d %v", code, body)
 	}
@@ -62,7 +62,7 @@ func TestAgentMarkdownProposals(t *testing.T) {
 	if err := st.DB().QueryRow(`SELECT protected_keys FROM agent_proposals WHERE id=?`, pendingID).Scan(&protected); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(protected, "email.accept") {
+	if !strings.Contains(protected, "contacts") {
 		t.Fatalf("protected keys=%q", protected)
 	}
 

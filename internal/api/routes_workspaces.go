@@ -216,14 +216,14 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name           *string                `json:"name"`
-		Handle         *string                `json:"handle"`
-		GitEnabled     *bool                  `json:"git_enabled"`
-		Contact        json.RawMessage        `json:"contact"`
-		Notify         json.RawMessage        `json:"notify"`
-		EmailAllowlist json.RawMessage        `json:"email_allowlist"`
-		Chains         *workspaces.ChainPatch `json:"chains"`
-		Admins         json.RawMessage        `json:"admins"`
+		Name       *string                `json:"name"`
+		Handle     *string                `json:"handle"`
+		GitEnabled *bool                  `json:"git_enabled"`
+		Contact    json.RawMessage        `json:"contact"`
+		Notify     json.RawMessage        `json:"notify"`
+		Contacts   json.RawMessage        `json:"contacts"`
+		Chains     *workspaces.ChainPatch `json:"chains"`
+		Admins     json.RawMessage        `json:"admins"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body) // empty body is a no-op get
 	id := r.PathValue("id")
@@ -235,7 +235,7 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
-	if err := emailAllowlistPatch(&p, body.EmailAllowlist); err != nil {
+	if err := contactsPatch(&p, body.Contacts); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
@@ -244,7 +244,7 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Name == nil && body.Handle == nil && body.GitEnabled == nil && body.Contact == nil && body.Notify == nil &&
-		body.EmailAllowlist == nil && body.Chains == nil && body.Admins == nil {
+		body.Contacts == nil && body.Chains == nil && body.Admins == nil {
 		ws, err := s.ws.Get(r.Context(), id)
 		if err != nil {
 			writeErr(w, http.StatusNotFound, "not_found", "workspace not found")
@@ -270,8 +270,9 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "handle"})
 		return
 	}
-	if errors.Is(err, workspaces.ErrEmailAllowlistInvalid) {
-		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "email_allowlist"})
+	if errors.Is(err, workspaces.ErrContactsInvalid) {
+		writeErrDetails(w, http.StatusBadRequest, "validation", strings.TrimPrefix(err.Error(), workspaces.ErrContactsInvalid.Error()+": "),
+			map[string]any{"field": "contacts"})
 		return
 	}
 	if errors.Is(err, workspaces.ErrAdminsRequired) || errors.Is(err, workspaces.ErrAdminInvalid) {
@@ -285,21 +286,21 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ws)
 }
 
-// emailAllowlistPatch decodes the email_allowlist body value into p. A JSON
-// list sets it; null clears the block.
-func emailAllowlistPatch(p *workspaces.Patch, raw json.RawMessage) error {
+// contactsPatch decodes the contacts body value into p. A JSON list sets it;
+// null clears the key.
+func contactsPatch(p *workspaces.Patch, raw json.RawMessage) error {
 	if raw == nil {
 		return nil
 	}
 	var list []string
 	if err := json.Unmarshal(raw, &list); err != nil {
-		return errors.New("email_allowlist must be a list of addresses or null")
+		return errors.New("contacts must be a list of entries or null")
 	}
 	if list == nil {
-		p.ClearEmailAllowlist = true
+		p.ClearContacts = true
 		return nil
 	}
-	p.EmailAllowlist = &list
+	p.Contacts = &list
 	return nil
 }
 

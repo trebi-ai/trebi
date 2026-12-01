@@ -2,8 +2,7 @@
 title: {{agent_title}}
 description: {{agent_description}}
 memory: true
-email:
-  accept: []
+contacts: []
 kit:
   connectors:
     - email
