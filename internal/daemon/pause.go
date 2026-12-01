@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/pauses"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/schedule"
 )
 
@@ -83,15 +85,26 @@ func (c *ControlPlane) autoPause(ctx context.Context) {
 	}
 	_ = rows.Close() // read-only rows
 	for name, l := range limits {
-		p, changed, err := c.Pauses.AutoPause(ctx, *l, cfg.HarnessPauseAt(name))
+		pauseAt := cfg.HarnessPauseAt(name)
+		if pauseAt == 0 && cfg.HarnessBackup(name) != "" {
+			pauseAt = 100
+		}
+		p, changed, err := c.Pauses.AutoPause(ctx, *l, pauseAt)
 		if err != nil {
 			c.log.Warn("auto pause", "harness", name, "error", err)
 			continue
 		}
-		if changed {
+		if changed && !c.backupTakes(ctx, cfg, p) {
 			c.raiseHarnessPaused(ctx, p)
 		}
 	}
+}
+
+// backupTakes reports whether a backup of the paused harness can run its
+// jobs now. The jobs then move, and the pause needs no alert of its own.
+func (c *ControlPlane) backupTakes(ctx context.Context, cfg *config.Config, p pauses.Pause) bool {
+	rt, err := c.Pauses.Route(ctx, cfg, pauses.RouteOpts{Kind: runs.KindJob, Harness: p.Target})
+	return err == nil && rt.BackupFor != ""
 }
 
 func (c *ControlPlane) raiseHarnessPaused(ctx context.Context, p pauses.Pause) {
@@ -127,6 +140,11 @@ func (c *ControlPlane) PauseEnded(ctx context.Context, p pauses.Pause) {
 	if p.Scope == pauses.ScopeHarness {
 		if err := c.Alerts.ResolveSubject(ctx, "pause/"+p.Target, "auto"); err != nil {
 			c.log.Warn("close harness_paused", "harness", p.Target, "error", err)
+		}
+		if p.Source == pauses.SourceLimit {
+			if err := c.Alerts.ResolveSubject(ctx, "backup/"+p.Target, "auto"); err != nil {
+				c.log.Warn("close harness_backup", "harness", p.Target, "error", err)
+			}
 		}
 	}
 	if p.EndedBy == pauses.EndedByExpiry {
@@ -214,3 +232,78 @@ func (c *ControlPlane) heldItem(ctx context.Context, item *dispatch.QueueItem, k
 }
 
 var _ pauses.EndHook = (*ControlPlane)(nil)
+
+// backupTakesRun reports whether the backup of harness takes the jobs of the
+// run that hit its limit.
+func (c *ControlPlane) backupTakesRun(ctx context.Context, harness, runID string) bool {
+	run, err := c.Runs.Get(ctx, runID)
+	if err != nil || run.JobID == "" {
+		return false
+	}
+	kind := cmp.Or(run.Kind, dispatch.KindJob)
+	j, _ := c.findJobKind(ctx, run.Workspace, run.JobID, kind)
+	if j == nil {
+		return false
+	}
+	kit := c.Workspaces.OwnerKit(ctx, run.Workspace, run.JobName)
+	rt := c.route(ctx, pauses.RouteOpts{WorkspaceID: run.Workspace, JobID: run.JobID, Kind: kind, Harness: harness}, j, kit)
+	return rt.BackupFor != ""
+}
+
+// RunLimited reruns a run that a usage limit stopped partway on the backup
+// of its harness. It queues a launch that routes when it starts. The hop
+// count stops a chain of limited backups.
+func (c *ControlPlane) RunLimited(ctx context.Context, run *runs.Run) {
+	kind := cmp.Or(run.Kind, dispatch.KindJob)
+	j, _ := c.findJobKind(ctx, run.Workspace, run.JobID, kind)
+	if run.JobID == "" || j == nil || outsideAgent(j) {
+		return
+	}
+	kit := c.Workspaces.OwnerKit(ctx, run.Workspace, run.JobName)
+	rt := c.route(ctx, pauses.RouteOpts{WorkspaceID: run.Workspace, JobID: run.JobID, Kind: kind, Harness: j.ResolvedHarness(kit)}, j, kit)
+	if rt.BackupFor == "" || rt.Harness == run.Harness {
+		return
+	}
+	cfg, _ := config.Load()
+	chain, _ := cfg.BackupChain(rt.BackupFor)
+	if c.backupHops(ctx, run) > len(chain) {
+		c.log.Info("backup rerun stopped: hop limit", "run_id", run.ID, "job", run.JobName)
+		return
+	}
+	lopts, err := c.Launcher.FromRun(ctx, run, run.Reason)
+	if err != nil {
+		c.log.Warn("backup rerun", "run_id", run.ID, "error", err)
+		return
+	}
+	if kind != runs.KindJob {
+		lopts.Wake = &runs.WakeOpts{Body: lopts.Prompt}
+		if run.Trigger != nil {
+			lopts.Wake.Message = run.Trigger.Vars["text"]
+		}
+		lopts.Prompt = ""
+	}
+	lopts.Routed, lopts.BackupFor, lopts.Harness = true, "", ""
+	lopts.TraceID = run.TraceID
+	item := lopts.QueueItem(dispatch.ConnectorManual)
+	item.Launch.PreviousRunID = run.ID
+	if err := c.queue.Enqueue(ctx, item); err != nil {
+		c.log.Warn("backup rerun queue", "run_id", run.ID, "error", err)
+	}
+}
+
+// backupHops counts the runs of a rerun chain that ran on a backup.
+func (c *ControlPlane) backupHops(ctx context.Context, run *runs.Run) int {
+	n := 0
+	for i := 0; run != nil && i < 16; i++ {
+		if run.BackupFor != "" {
+			n++
+		}
+		if run.PreviousRunID == "" {
+			break
+		}
+		run, _ = c.Runs.Get(ctx, run.PreviousRunID)
+	}
+	return n
+}
+
+var _ runs.LimitHook = (*ControlPlane)(nil)

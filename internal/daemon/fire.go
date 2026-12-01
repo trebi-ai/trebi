@@ -15,6 +15,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/pauses"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/schedule"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -77,7 +78,8 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 		return
 	}
 	kit := c.Workspaces.OwnerKit(ctx, r.WorkspaceID, r.JobName)
-	if c.heldFire(ctx, r, j.Kind, j.ResolvedHarness(kit)) {
+	rt := c.route(ctx, pauses.RouteOpts{WorkspaceID: r.WorkspaceID, JobID: r.JobID, Kind: j.Kind, Harness: j.ResolvedHarness(kit)}, j, kit)
+	if c.heldFire(ctx, r, j.Kind, rt.Harness) {
 		return
 	}
 	if r.Idx == -1 {
@@ -105,7 +107,7 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 				}
 			}
 		}
-		d := j.LaunchDefaultsWithKit(kit)
+		d := j.LaunchDefaultsOn(kit, rt.Harness)
 		cwd := d.WorkingDir
 		if cwd == "" {
 			cwd = dirOf(path)
@@ -113,7 +115,7 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 		lopts := runs.LaunchOpts{
 			CreateOpts: runs.CreateOpts{
 				WorkspaceID: r.WorkspaceID, JobID: r.JobID, JobName: r.JobName, Kind: j.Kind,
-				Reason: runs.ReasonReport, Harness: d.Harness, Model: d.Model,
+				Reason: runs.ReasonReport, Harness: d.Harness, BackupFor: rt.BackupFor, Model: d.Model,
 				ConversationID: convID, ConversationKey: convKey,
 				MaxDurationMS: d.MaxDurationMS, IdleTimeoutMS: d.IdleTimeoutMS,
 				KeepAliveMS: d.KeepAliveMS, NudgeMS: d.NudgeMS,
@@ -121,7 +123,7 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 			},
 			Wake: &runs.WakeOpts{Message: block}, Memory: c.memoryLaunch(ctx, r.WorkspaceID, j), StateDecl: j.State,
 			Kit: kit, JobSkills: j.Skills, JobConnectors: j.Connectors,
-			IfRunning: d.IfRunning, Env: d.Env, Effort: d.Effort,
+			IfRunning: d.IfRunning, Env: d.Env, Effort: d.Effort, Routed: true,
 		}
 		_, _, err = c.Runs.CreateAndLaunch(ctx, lopts)
 		if errors.Is(err, runs.ErrRunActive) {
@@ -141,7 +143,7 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 	if gateSkip {
 		return
 	}
-	d := j.LaunchDefaultsWithKit(kit)
+	d := j.LaunchDefaultsOn(kit, rt.Harness)
 	harness := d.Harness
 	cwd := d.WorkingDir
 	if cwd == "" {
@@ -162,6 +164,7 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 			Kind:          j.Kind,
 			Reason:        runs.ReasonSchedule,
 			Harness:       harness,
+			BackupFor:     rt.BackupFor,
 			Model:         d.Model,
 			PromptPreview: trunc(prompt, 200),
 			Inputs:        inputs,
@@ -182,6 +185,7 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 		IfRunning: d.IfRunning,
 		Env:       d.Env,
 		Effort:    d.Effort,
+		Routed:    true,
 	}
 	if reason := c.harnessBlocked(ctx, harness); reason != "" {
 		end := runs.EndAuth

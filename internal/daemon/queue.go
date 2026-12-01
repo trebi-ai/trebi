@@ -21,6 +21,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/outbox"
+	"github.com/trebi-ai/trebi/internal/pauses"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -142,15 +143,13 @@ func (c *ControlPlane) releaseAuthBlocks(ctx context.Context) {
 	for _, r := range list {
 		j, _ := c.findJobKind(ctx, r.ws, r.job, r.kind)
 		name := "claude"
+		kind := cmp.Or(r.kind, "job")
 		var refs []string
 		if j != nil {
 			kit := c.Workspaces.OwnerKit(ctx, r.ws, r.name)
 			name = j.ResolvedHarness(kit)
+			name = c.route(ctx, pauses.RouteOpts{WorkspaceID: r.ws, JobID: r.job, Kind: kind, Harness: name}, j, kit).Harness
 			refs = j.SecretRefs(kit)
-		}
-		kind := r.kind
-		if kind == "" {
-			kind = "job"
 		}
 		if r.reason == string(dispatch.BlockSecretsLocked) {
 			if !c.secretsReleased(ctx, refs, r.updated) {
@@ -163,6 +162,19 @@ func (c *ControlPlane) releaseAuthBlocks(ctx context.Context) {
 			c.log.Warn("requeue after auth", "queue_id", r.id, "error", err)
 		}
 	}
+}
+
+// route is the harness that runs a launch of j: its own, or its backup when
+// it is near a limit. A failure keeps the harness of the job.
+func (c *ControlPlane) route(ctx context.Context, o pauses.RouteOpts, j *job.Job, kit *job.KitYAML) pauses.Route {
+	o.NoBackup = !j.BackupAllowed(kit)
+	cfg, _ := config.Load()
+	rt, err := c.Pauses.Route(ctx, cfg, o)
+	if err != nil {
+		c.log.Warn("backup route", "job", o.JobID, "harness", o.Harness, "error", err)
+		return pauses.Route{Harness: o.Harness}
+	}
+	return rt
 }
 
 // secretsRetryAfter is how long a secrets_locked row waits before one retry,
@@ -345,7 +357,8 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 		coalesceText = wake.Message
 	}
 	kit := c.Workspaces.OwnerKit(ctx, item.WorkspaceID, item.JobName)
-	harness := j.ResolvedHarness(kit)
+	rt := c.route(ctx, pauses.RouteOpts{WorkspaceID: item.WorkspaceID, JobID: item.JobID, Kind: kind, Harness: j.ResolvedHarness(kit)}, j, kit)
+	harness := rt.Harness
 	if c.heldItem(ctx, item, kind, harness, false) {
 		return
 	}
@@ -359,7 +372,7 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 	if !c.markAttempt(ctx, item) {
 		return
 	}
-	d := j.LaunchDefaultsWithKit(kit)
+	d := j.LaunchDefaultsOn(kit, harness)
 	cwd := d.WorkingDir
 	if cwd == "" {
 		cwd = dirOf(path)
@@ -384,6 +397,7 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 			Kind:            item.Kind,
 			Reason:          runsReasonFor(item, frame),
 			Harness:         harness,
+			BackupFor:       rt.BackupFor,
 			Model:           d.Model,
 			PromptPreview:   trunc(strings.TrimPrefix(prompt, chat+"\n\n"), 200),
 			QueueID:         item.ID,
@@ -452,6 +466,9 @@ func (c *ControlPlane) finishLaunch(ctx context.Context, item *dispatch.QueueIte
 		reason := dispatch.BlockAuthMissing
 		switch run.EndReason {
 		case runs.EndLimit:
+			if c.requeueToBackup(ctx, item, run) {
+				return false
+			}
 			reason = dispatch.BlockLimitExceeded
 		case runs.EndSecretsLocked:
 			reason = dispatch.BlockSecretsLocked
@@ -471,6 +488,31 @@ func (c *ControlPlane) finishLaunch(ctx context.Context, item *dispatch.QueueIte
 	return true
 }
 
+// requeueToBackup puts a row back to pending when a limit stopped its launch
+// and a backup can take it now. The next claim routes the row. It reports
+// whether the row went back.
+func (c *ControlPlane) requeueToBackup(ctx context.Context, item *dispatch.QueueItem, run *runs.Run) bool {
+	kind := cmp.Or(item.Kind, dispatch.KindJob)
+	j, _ := c.findJobKind(ctx, item.WorkspaceID, item.JobID, kind)
+	if j == nil || (item.Launch != nil && !item.Launch.Routed) {
+		return false
+	}
+	kit := c.Workspaces.OwnerKit(ctx, item.WorkspaceID, item.JobName)
+	base := j.ResolvedHarness(kit)
+	if item.Launch != nil && item.Launch.Harness != "" {
+		base = item.Launch.Harness
+	}
+	rt := c.route(ctx, pauses.RouteOpts{WorkspaceID: item.WorkspaceID, JobID: item.JobID, Kind: kind, Harness: base}, j, kit)
+	if rt.BackupFor == "" || rt.Harness == run.Harness {
+		return false
+	}
+	if err := c.queue.Requeue(ctx, item.ID); err != nil {
+		c.log.Warn("requeue to backup", "queue_id", item.ID, "error", err)
+		return false
+	}
+	return true
+}
+
 // launchDeferred launches a manual or scheduled request that waited for a
 // live run. The launch options come from the current job file; the request
 // adds the reason, prompt, wake, inputs, and conversation. The trigger limit
@@ -484,6 +526,11 @@ func (c *ControlPlane) launchDeferred(ctx context.Context, item *dispatch.QueueI
 	}
 	kit := c.Workspaces.OwnerKit(ctx, item.WorkspaceID, item.JobName)
 	harness := cmp.Or(lr.Harness, j.ResolvedHarness(kit))
+	var rt pauses.Route
+	if lr.Routed {
+		rt = c.route(ctx, pauses.RouteOpts{WorkspaceID: item.WorkspaceID, JobID: item.JobID, Kind: cmp.Or(item.Kind, dispatch.KindJob), Harness: harness}, j, kit)
+		harness = rt.Harness
+	}
 	manual := lr.Reason == string(runs.ReasonManual) || lr.Reason == string(runs.ReasonReplay)
 	if c.heldItem(ctx, item, cmp.Or(item.Kind, dispatch.KindJob), harness, manual) {
 		return
@@ -498,7 +545,7 @@ func (c *ControlPlane) launchDeferred(ctx context.Context, item *dispatch.QueueI
 	if !c.markAttempt(ctx, item) {
 		return
 	}
-	d := j.LaunchDefaultsWithKit(kit)
+	d := j.LaunchDefaultsOn(kit, harness)
 	cwd := cmp.Or(d.WorkingDir, dirOf(path))
 	var wake *runs.WakeOpts
 	if lr.Wake != nil {
@@ -521,6 +568,8 @@ func (c *ControlPlane) launchDeferred(ctx context.Context, item *dispatch.QueueI
 			Kind:            item.Kind,
 			Reason:          runs.RunReason(lr.Reason),
 			Harness:         harness,
+			BackupFor:       rt.BackupFor,
+			PreviousRunID:   lr.PreviousRunID,
 			Model:           d.Model,
 			PromptPreview:   trunc(lr.Prompt, 200),
 			Inputs:          lr.Inputs,

@@ -356,6 +356,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	}
 	c.Usage = harness.NewUsagePoller(harness.NewUsageStore(st), r, c.Harness, harness.UsagePollEvery)
 	pz.SetEndHook(c)
+	r.SetLimitHook(c)
 	ch.WithLiveTurns(c)
 	conv.BindChatHandlers(c)
 	chainSvc.WithTranscripts(c)
@@ -379,7 +380,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	em.WithWorkspacePicker(c.picker)
 	em.WithStyles(c.Workspaces)
 	c.Router = notify.NewResolver(c.notify, connectorChannels{conn: connector}, em.Configured)
-	c.Alerts = newAlerts(st, opts, cfg, alerts.Options{Email: em, Push: cl, Router: c.Router, Outbox: ob, Actions: r, Skills: sk, ApprovalQuestion: approvalQuestion, Request: reqSvc.Get, HarnessVersion: c.Harness.Version,
+	c.Alerts = newAlerts(st, opts, cfg, alerts.Options{Email: em, Push: cl, Router: c.Router, Outbox: ob, Actions: r, Skills: sk, ApprovalQuestion: approvalQuestion, Request: reqSvc.Get, HarnessVersion: c.Harness.Version, BackupTakes: c.backupTakesRun,
 		ConnectionTitle: connector.Title, SecretSource: c.secretSource, SetupDone: func() bool {
 			st, err := onb.Get(context.Background())
 			return err == nil && st.CompletedAt != nil
