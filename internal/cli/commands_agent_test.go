@@ -415,3 +415,55 @@ func TestAgentListAllReturnsRouteError(t *testing.T) {
 		t.Fatal("agent list --all fell back to the workspace walk")
 	}
 }
+
+// TestAgentCreateContactsOther: --contacts-other rides the create body.
+func TestAgentCreateContactsOther(t *testing.T) {
+	a := newAgentTestServer(t)
+	if _, err := runCLI(t, a.client(), "agent", "create", "cmo", "--workspace", "ws1", "--contacts-other", "block"); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := a.last().Body.(map[string]any)
+	if body["contacts_other"] != "block" {
+		t.Fatalf("body %v", body)
+	}
+	if _, err := runCLI(t, a.client(), "agent", "create", "scout", "--workspace", "ws1"); err != nil {
+		t.Fatal(err)
+	}
+	if body, _ = a.last().Body.(map[string]any); body["contacts_other"] != nil {
+		t.Fatalf("default body %v", body)
+	}
+}
+
+// TestOutboxReleaseCommand: release posts the scope in the query.
+func TestOutboxReleaseCommand(t *testing.T) {
+	for _, tc := range []struct {
+		args  []string
+		query string
+	}{
+		{[]string{"outbox", "release", "01R"}, "scope=once"},
+		{[]string{"outbox", "release", "01R", "--add-contact"}, "scope=contacts"},
+	} {
+		a := newAgentTestServer(t)
+		if _, err := runCLI(t, a.client(), tc.args...); err != nil {
+			t.Fatal(err)
+		}
+		req := a.last()
+		if req.Method != "POST" || req.Path != "/v1/outbox/01R/release" || a.query != tc.query {
+			t.Fatalf("%v: %+v query %q", tc.args, req, a.query)
+		}
+	}
+	if _, err := runCLI(t, newAgentTestServer(t).client(), "outbox", "release"); err == nil {
+		t.Fatal("release needs an id")
+	}
+}
+
+// TestOutboxListHeld: --held adds held=1 to the query.
+func TestOutboxListHeld(t *testing.T) {
+	a := newAgentTestServer(t)
+	if _, err := runCLI(t, a.client(), "outbox", "list", "--held", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	if req := a.last(); req.Path != "/v1/outbox" || a.query != "held=1" {
+		t.Fatalf("%+v query %q", req, a.query)
+	}
+}

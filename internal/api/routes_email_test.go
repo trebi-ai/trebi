@@ -559,9 +559,9 @@ func TestEmailSendJobContactsAllowed(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(wsPath, "TREBI.md"), "---\nharness: fake\n---\n\nAssistant.\n")
-	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "AGENT.md"), "---\ndescription: Test agent.\n---\n\nResearch.\n")
-	writeTestFile(t, filepath.Join(wsPath, "agents", "ops", "AGENT.md"), "---\ndescription: Test agent.\ncontacts: [c@x.io]\n---\n\nOps.\n")
-	writeTestFile(t, filepath.Join(wsPath, "agents", "marketing", "AGENT.md"), "---\ndescription: Test agent.\ncontacts: [\"@x.io\"]\n---\n\nMarketing.\n")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "AGENT.md"), "---\ndescription: Test agent.\ncontacts_other: block\n---\n\nResearch.\n")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "ops", "AGENT.md"), "---\ndescription: Test agent.\ncontacts_other: block\ncontacts: [c@x.io]\n---\n\nOps.\n")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "marketing", "AGENT.md"), "---\ndescription: Test agent.\ncontacts_other: block\ncontacts: [\"@x.io\"]\n---\n\nMarketing.\n")
 
 	for _, name := range []string{"research/digest", "research/quiet", "research/chatty", "research/plain", "ops/digest", "marketing/digest"} {
 		writeTestFile(t, filepath.Join(wsPath, "agents", name, "JOB.md"), "---\nharness: fake\n---\n\nDo work.\n")
@@ -1056,7 +1056,7 @@ func TestEmailRecipientRefused(t *testing.T) {
 	workspace := func(name string) string {
 		wsPath := filepath.Join(t.TempDir(), name)
 		writeTestFile(t, filepath.Join(wsPath, "TREBI.md"), "---\nharness: fake\n---\n\nAssistant.\n")
-		writeTestFile(t, filepath.Join(wsPath, "agents", "research", "AGENT.md"), "---\ndescription: Test agent.\n---\n\nResearch.\n")
+		writeTestFile(t, filepath.Join(wsPath, "agents", "research", "AGENT.md"), "---\ndescription: Test agent.\ncontacts_other: block\n---\n\nResearch.\n")
 		writeTestFile(t, filepath.Join(wsPath, "agents", "research", "digest", "JOB.md"), "---\nharness: fake\n---\n\nDo work.\n")
 		routingtest.Write(t, wsPath, "email", routing.File{Routes: []routing.Route{
 			{Job: "research/digest", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Allowlist: []string{"a@x.io"}}},

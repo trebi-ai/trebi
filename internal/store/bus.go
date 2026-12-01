@@ -421,6 +421,8 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "conversation.demarcated", Bus: false, Log: true},
 		// outbox (plan 2026-09-28 A.2)
 		{Name: "outbox.queued", Bus: true, Log: true},
+		{Name: "outbox.held", Bus: true, Log: true},
+		{Name: "outbox.released", Bus: true, Log: true},
 		{Name: "outbox.sent", Bus: true, Log: true},
 		{Name: "outbox.failed", Bus: true, Log: true},
 		{Name: "outbox.canceled", Bus: true, Log: true},

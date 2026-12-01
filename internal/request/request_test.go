@@ -1408,8 +1408,11 @@ func TestOutboxBuilders(t *testing.T) {
 			t.Fatalf("list %s misses %s", got, want)
 		}
 	}
-	if strings.Contains(got, "purpose=") {
+	if strings.Contains(got, "purpose=") || strings.Contains(got, "held=") {
 		t.Fatalf("empty field in %s", got)
+	}
+	if got := BuildOutboxListPath(OutboxQuery{Held: true}); got != "/v1/outbox?held=1" {
+		t.Fatalf("held list %s", got)
 	}
 	for _, tc := range []struct {
 		req  HTTPRequest
@@ -1418,6 +1421,8 @@ func TestOutboxBuilders(t *testing.T) {
 		{BuildOutboxGet("01R"), "GET /v1/outbox/01R"},
 		{BuildOutboxRetry("01R"), "POST /v1/outbox/01R/retry"},
 		{BuildOutboxCancel("01R"), "POST /v1/outbox/01R/cancel"},
+		{BuildOutboxRelease("01R", "once"), "POST /v1/outbox/01R/release?scope=once"},
+		{BuildOutboxRelease("01R", "contacts"), "POST /v1/outbox/01R/release?scope=contacts"},
 	} {
 		if tc.req.Method+" "+tc.req.Path != tc.want {
 			t.Fatalf("%+v, want %s", tc.req, tc.want)

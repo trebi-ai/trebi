@@ -97,6 +97,7 @@ func TestRegistry(t *testing.T) {
 		{alerts.KindRunFailed, alerts.SeverityError, alerts.InboxFailure, time.Hour, "auth", false},
 		{alerts.KindResumeExhausted, alerts.SeverityError, alerts.InboxFailure, 0, "", true},
 		{alerts.KindMachineDown, alerts.SeverityCritical, alerts.InboxWatchdog, 0, "", true},
+		{alerts.KindSendHeld, alerts.SeverityAttention, alerts.InboxApproval, 0, "", true},
 	}
 	for _, tc := range cases {
 		spec, ok := alerts.Lookup(tc.kind)

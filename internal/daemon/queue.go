@@ -99,7 +99,26 @@ func (c *ControlPlane) outboxWorker(ctx context.Context) {
 					c.log.Warn("outbox prune", "error", err)
 				}
 				c.pruneEmailContent(ctx, now)
+				c.expireHeldSends(ctx, now)
 			}
+		}
+	}
+}
+
+// expireHeldSends cancels the held sends that nobody decided in time and
+// closes their inbox items. The hourly tick makes an expiry late by up to
+// one hour.
+func (c *ControlPlane) expireHeldSends(ctx context.Context, now time.Time) {
+	rows, err := c.Outbox.ExpireHeld(ctx, now)
+	if err != nil {
+		c.log.Warn("outbox expire held", "error", err)
+	}
+	if c.Alerts == nil {
+		return
+	}
+	for _, r := range rows {
+		if err := c.Alerts.ResolveSubject(ctx, "send/held/"+r.ID, outbox.ReasonExpired); err != nil {
+			c.log.Warn("send held resolve", "row", r.ID, "error", err)
 		}
 	}
 }

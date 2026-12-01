@@ -408,3 +408,115 @@ func TestLaterSent(t *testing.T) {
 		})
 	}
 }
+
+// TestHeldRow: a held row emits outbox.held, is never claimed, survives
+// Release(instance), and goes out after ReleaseHeld.
+func TestHeldRow(t *testing.T) {
+	t.Parallel()
+	snd := &scripted{}
+	ob, st := newService(t, snd)
+	ctx := t.Context()
+	r := enqueueHeld(t, ob)
+	if r.HoldReason != outbox.HoldNotInContacts || topics(t, st, "outbox.held") != 1 || topics(t, st, "outbox.queued") != 0 {
+		t.Fatalf("row %+v", r)
+	}
+	if err := ob.SendDue(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := ob.Release(ctx, "email"); err != nil || n != 0 {
+		t.Fatalf("Release = %d, %v; want 0", n, err)
+	}
+	if snd.calls != 0 {
+		t.Fatalf("calls = %d, want 0", snd.calls)
+	}
+	held, _, err := ob.List(ctx, outbox.Filter{Held: true})
+	if err != nil || len(held) != 1 {
+		t.Fatalf("held list = %v, %v", held, err)
+	}
+	rel, err := ob.ReleaseHeld(ctx, r.ID)
+	if err != nil || rel.HoldReason != "" || rel.Status != outbox.StatusPending {
+		t.Fatalf("ReleaseHeld = %+v, %v", rel, err)
+	}
+	if topics(t, st, "outbox.released") != 1 {
+		t.Fatal("want one outbox.released frame")
+	}
+	if _, err := ob.ReleaseHeld(ctx, r.ID); !errors.Is(err, outbox.ErrNotHeld) {
+		t.Fatalf("second release = %v, want not held", err)
+	}
+	if err := ob.SendDue(ctx, time.Now()); err != nil || snd.calls != 1 {
+		t.Fatalf("SendDue = %v, calls %d", err, snd.calls)
+	}
+	if held, _, _ = ob.List(ctx, outbox.Filter{Held: true}); len(held) != 0 {
+		t.Fatalf("held list after send = %v", held)
+	}
+}
+
+// TestHeldAuthRelease: Release(instance) clears auth_required holds only.
+func TestHeldAuthRelease(t *testing.T) {
+	t.Parallel()
+	ob, st := newService(t, &scripted{})
+	ctx := t.Context()
+	auth := enqueue(t, ob, "")
+	if _, err := st.DB().ExecContext(ctx, `UPDATE outbox SET hold_reason=? WHERE id=?`, outbox.HoldAuthRequired, auth.ID); err != nil {
+		t.Fatal(err)
+	}
+	contact := enqueueHeld(t, ob)
+	if n, err := ob.Release(ctx, "telegram"); err != nil || n != 1 {
+		t.Fatalf("Release = %d, %v; want 1", n, err)
+	}
+	if r, _ := ob.Get(ctx, auth.ID); r.HoldReason != "" {
+		t.Fatalf("auth row = %+v", r)
+	}
+	if r, _ := ob.Get(ctx, contact.ID); r.HoldReason != outbox.HoldNotInContacts {
+		t.Fatalf("contact row = %+v", r)
+	}
+}
+
+// TestHeldCancelExpire: cancel keeps the hold, Retry refuses the row, and
+// ExpireHeld cancels only held rows older than HeldTTL.
+func TestHeldCancelExpire(t *testing.T) {
+	t.Parallel()
+	ob, st := newService(t, &scripted{})
+	ctx := t.Context()
+	old, fresh := enqueueHeld(t, ob), enqueueHeld(t, ob)
+	plain := enqueue(t, ob, "")
+	if _, err := st.DB().ExecContext(ctx, `UPDATE outbox SET created_at=? WHERE id IN (?,?)`,
+		time.Now().Add(-outbox.HeldTTL-time.Hour).UTC().Format("2006-01-02T15:04:05.000Z07:00"), old.ID, plain.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ob.ExpireHeld(ctx, time.Now())
+	if err != nil || len(got) != 1 || got[0].ID != old.ID || got[0].ErrorMessage != outbox.ReasonExpired {
+		t.Fatalf("ExpireHeld = %+v, %v", got, err)
+	}
+	if r, _ := ob.Get(ctx, plain.ID); r.Status != outbox.StatusPending {
+		t.Fatalf("plain row = %+v", r)
+	}
+	if r, _ := ob.Get(ctx, fresh.ID); r.Status != outbox.StatusPending {
+		t.Fatalf("fresh row = %+v", r)
+	}
+	if _, err := ob.Retry(ctx, old.ID); !errors.Is(err, outbox.ErrHeld) {
+		t.Fatalf("retry expired = %v, want held", err)
+	}
+	if _, err := ob.ReleaseHeld(ctx, old.ID); !errors.Is(err, outbox.ErrNotHeld) {
+		t.Fatalf("release expired = %v, want not held", err)
+	}
+	c, err := ob.Cancel(ctx, fresh.ID)
+	if err != nil || c.HoldReason != outbox.HoldNotInContacts {
+		t.Fatalf("cancel = %+v, %v", c, err)
+	}
+	if _, err := ob.Retry(ctx, fresh.ID); !errors.Is(err, outbox.ErrHeld) {
+		t.Fatalf("retry canceled = %v, want held", err)
+	}
+}
+
+func enqueueHeld(t *testing.T, ob *outbox.Service) outbox.Row {
+	t.Helper()
+	r, err := ob.Enqueue(t.Context(), outbox.Row{
+		Kind: outbox.KindChannel, Purpose: outbox.PurposeReply, WorkspaceID: "ws1",
+		Instance: "email", Room: "chat1", Body: "hello", HoldReason: outbox.HoldNotInContacts,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}

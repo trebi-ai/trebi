@@ -67,8 +67,12 @@ func TestAlertActionsReachCatalog(t *testing.T) {
 		}
 	}
 	mux := mcpTestMux()
-	for _, kind := range []alerts.Kind{alerts.KindJobStalled, alerts.KindRunStuck, alerts.KindSkipBlocked, alerts.KindRequestReminder} {
-		id, err := svc.Raise(t.Context(), alerts.RaiseOpts{Kind: kind, WorkspaceID: "ws", JobID: "job_1", RunID: "01ABC", RequestID: "req_1"})
+	for _, kind := range []alerts.Kind{alerts.KindJobStalled, alerts.KindRunStuck, alerts.KindSkipBlocked, alerts.KindRequestReminder, alerts.KindSendHeld} {
+		opts := alerts.RaiseOpts{Kind: kind, WorkspaceID: "ws", JobID: "job_1", RunID: "01ABC", RequestID: "req_1"}
+		if kind == alerts.KindSendHeld {
+			opts.Subject = "send/held/ob1"
+		}
+		id, err := svc.Raise(t.Context(), opts)
 		if err != nil {
 			t.Fatal(err)
 		}

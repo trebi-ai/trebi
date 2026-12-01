@@ -246,6 +246,70 @@ func (r Rule) Allows(t Target, env Env) bool {
 	return matches(r.entries, t, "")
 }
 
+// Other is what the gate does with a target outside the contacts of an agent.
+type Other string
+
+const (
+	// OtherAsk holds the send until a person decides.
+	OtherAsk Other = "ask"
+	// OtherBlock refuses the send.
+	OtherBlock Other = "block"
+)
+
+// ParseOther parses the contacts_other value. An empty value is ask.
+func ParseOther(s string) (Other, error) {
+	switch Other(strings.ToLower(strings.TrimSpace(s))) {
+	case "", OtherAsk:
+		return OtherAsk, nil
+	case OtherBlock:
+		return OtherBlock, nil
+	}
+	return "", errors.New("contacts_other: use ask or block")
+}
+
+// Decision is what the gate does with a send.
+type Decision string
+
+const (
+	DecisionSend   Decision = "send"
+	DecisionRefuse Decision = "refuse"
+	// DecisionHold stores the send until a person decides.
+	DecisionHold Decision = "hold"
+)
+
+// Policy is the send rule of one sender.
+type Policy struct {
+	Rule  Rule
+	Agent string // owner agent name; "" for the assistant or a person
+	Job   string // sending job; "" unless a job run sends
+	Other Other  // what happens to a target outside the rule
+}
+
+// Verdict is the answer of the gate. Outside holds the targets that the
+// rule does not allow.
+type Verdict struct {
+	Decision Decision
+	Outside  []Target
+}
+
+// Check decides one send to targets. One outside target holds or refuses the
+// message to every target.
+func (p Policy) Check(targets []Target, env Env) Verdict {
+	var outside []Target
+	for _, t := range targets {
+		if !p.Rule.Allows(t, env) {
+			outside = append(outside, t)
+		}
+	}
+	switch {
+	case len(outside) == 0:
+		return Verdict{Decision: DecisionSend}
+	case p.Other == OtherAsk && p.Agent != "":
+		return Verdict{Decision: DecisionHold, Outside: outside}
+	}
+	return Verdict{Decision: DecisionRefuse, Outside: outside}
+}
+
 // matches checks the address, domain, and channel entries of l. Keywords
 // are skipped. addr is the lowercase address of an email target.
 func matches(l List, t Target, addr string) bool {
@@ -267,42 +331,6 @@ func matches(l List, t Target, addr string) bool {
 		}
 	}
 	return false
-}
-
-// Decision is what the gate does with a send.
-type Decision string
-
-const (
-	DecisionSend   Decision = "send"
-	DecisionRefuse Decision = "refuse"
-)
-
-// Policy is the send rule of one sender.
-type Policy struct {
-	Rule  Rule
-	Agent string // owner agent name; "" for the assistant or a person
-	Job   string // sending job; "" unless a job run sends
-}
-
-// Verdict is the answer of the gate. Outside holds the targets that the
-// rule does not allow.
-type Verdict struct {
-	Decision Decision
-	Outside  []Target
-}
-
-// Check decides one send to targets.
-func (p Policy) Check(targets []Target, env Env) Verdict {
-	var outside []Target
-	for _, t := range targets {
-		if !p.Rule.Allows(t, env) {
-			outside = append(outside, t)
-		}
-	}
-	if len(outside) == 0 {
-		return Verdict{Decision: DecisionSend}
-	}
-	return Verdict{Decision: DecisionRefuse, Outside: outside}
 }
 
 func parseChannel(value string) (Entry, error) {

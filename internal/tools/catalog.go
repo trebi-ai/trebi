@@ -711,7 +711,7 @@ func (in Input) agentSpec() (request.AgentSpec, error) {
 	if err != nil {
 		return request.AgentSpec{}, err
 	}
-	m, err := in.strs("title", "template")
+	m, err := in.strs("title", "template", "contacts_other")
 	if err != nil {
 		return request.AgentSpec{}, err
 	}
@@ -723,7 +723,7 @@ func (in Input) agentSpec() (request.AgentSpec, error) {
 	return request.AgentSpec{
 		Name: v[0], Workspace: v[1], Content: v[2], Prompt: v[3], Harness: v[4], Description: v[5],
 		Cron: t[0], Every: t[1],
-		Title: m[0], Template: m[1], Contacts: list, Inputs: inputs,
+		Title: m[0], Template: m[1], ContactsOther: m[2], Contacts: list, Inputs: inputs,
 	}, nil
 }
 
@@ -2895,14 +2895,33 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
+				held, err := in.flag("held")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
 				return mcpGet(request.BuildOutboxListPath(request.OutboxQuery{
 					Kind: v[0], Status: v[1], Purpose: v[2], Workspace: v[3],
-					Conversation: v[4], Inbox: v[5], Run: v[6], Cursor: v[7], Query: v[8], Limit: limit,
+					Conversation: v[4], Inbox: v[5], Run: v[6], Cursor: v[7], Query: v[8], Limit: limit, Held: held,
 				})), nil
 			}),
 			"get":    idReq("GET /v1/outbox/{id}", "id", "01ROW", request.BuildOutboxGet),
 			"retry":  idReq("POST /v1/outbox/{id}/retry", "id", "01ROW", request.BuildOutboxRetry),
 			"cancel": idReq("POST /v1/outbox/{id}/cancel", "id", "01ROW", request.BuildOutboxCancel),
+			"release": act("POST /v1/outbox/{id}/release", Input{"id": "01ROW"}, func(in Input) (request.HTTPRequest, error) {
+				id, err := in.reqStr("id")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				add, err := in.flag("add_contact")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				scope := "once"
+				if add {
+					scope = "contacts"
+				}
+				return request.BuildOutboxRelease(id, scope), nil
+			}),
 		},
 
 		"artifact": artifactActions(),
@@ -3563,8 +3582,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			// Plan I.3: recipients must pass the send gate of the actor. For
 			// a job that is the workspace admins, the workspace contacts, its own
 			// contacts, its email route senders, and the contacts of its owner
-			// agent; the API answers 400 for anyone else. Give text (Markdown) or html,
-			// not both: Trebi makes the other part.
+			// agent. An agent or job send outside that list is held for a person and
+			// answers 202 (contacts_other: ask) or 400 (block). Give text (Markdown)
+			// or html, not both: Trebi makes the other part.
 			"send": actSamples("POST /v1/email/send",
 				Input{"workspace": "ws1", "agent": "research", "to": []any{"ops@example.com"},
 					"subject": "digest ready", "text": "The digest is **ready**.",
@@ -3877,8 +3897,9 @@ var jobPatchFields = []string{ //nolint:gochecknoglobals // static field list, n
 }
 
 // agentPatchFields add kit, which only an agent self-patch accepts: the
-// daemon renders it into a proposal. folder, inputs, triggers, and team.handoff apply only to a job.
-var agentPatchFields = append(slices.DeleteFunc(slices.Clone(jobPatchFields), func(f string) bool { return f == "folder" || f == "inputs" || f == "triggers" || f == "team.handoff" }), "kit") //nolint:gochecknoglobals // static field list, never mutated
+// daemon renders it into a proposal, and contacts_other, which belongs in
+// AGENT.md. folder, inputs, triggers, and team.handoff apply only to a job.
+var agentPatchFields = append(slices.DeleteFunc(slices.Clone(jobPatchFields), func(f string) bool { return f == "folder" || f == "inputs" || f == "triggers" || f == "team.handoff" }), "kit", "contacts_other") //nolint:gochecknoglobals // static field list, never mutated
 
 // assistantSetFields are the flat fields assistant.set accepts. They mirror
 // the assistant.Override keys; email and triggers stay YAML-only in
@@ -4375,7 +4396,7 @@ func logLinesTransform(in Input, _ int, body []byte) ([]byte, error) {
 // routeKey names the patch keys where null is a value: it removes the key so
 // the layer inherits.
 func routeKey(k string) bool {
-	return k == "contact" || k == "notify" || k == "env_file" || k == "contacts" || k == "backup" || k == "admins"
+	return k == "contact" || k == "notify" || k == "env_file" || k == "contacts" || k == "contacts_other" || k == "backup" || k == "admins"
 }
 
 // buildRequestCreate reads the create input of the request tool.

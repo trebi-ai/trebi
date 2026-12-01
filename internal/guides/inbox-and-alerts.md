@@ -76,6 +76,19 @@ trebi email ignore <id>
 
 Only the user releases or ignores held mail. When the check found a risk, the release needs `--yes`: tell the user the reasons first. A release records `disagree` on the decision, and an ignore records `agree`. `trebi decisions stats` shows how often the check agrees with the user.
 
+## Held sends (messages to a new person)
+
+An agent that sends mail to a person outside its `contacts` does not get a refusal when `contacts_other` is `ask` (the default). The send waits in the outbox, and the inbox shows a "Message to a new person" item (`send_held`). The agent gets an answer at once and continues its task. It must not send the message again.
+
+```bash
+trebi outbox ls --held --json
+trebi outbox release <id>                 # send this message once
+trebi outbox release <id> --add-contact   # send it and add the person to contacts of the agent
+trebi outbox cancel <id>                  # do not send
+```
+
+Only the user decides. If nobody decides in 7 days, Trebi does not send the message. An agent with `contacts_other: block` gets a refusal and nothing waits.
+
 ## Alerts
 
 ```bash

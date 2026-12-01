@@ -3,6 +3,7 @@ package cli
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jedib0t/go-pretty/v6/table"
@@ -56,6 +57,7 @@ func outboxCommand() *cli.Command {
 					&cli.StringFlag{Name: "query", Aliases: []string{"q"}, Usage: "text in room, recipients, connection, subject, or body"},
 					&cli.StringFlag{Name: "cursor", Usage: "pagination cursor (row id)"},
 					&cli.IntFlag{Name: "limit", Aliases: []string{"l"}, Usage: "max rows"},
+					&cli.BoolFlag{Name: "held", Usage: "only the sends that wait for a person"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				},
 				Action: runOutboxList,
@@ -63,8 +65,46 @@ func outboxCommand() *cli.Command {
 			{Name: "show", Usage: "show one outbox row", ArgsUsage: "<id>", Flags: jsonFlag, Action: idAction("show", request.BuildOutboxGet)},
 			{Name: "retry", Usage: "send a failed or canceled row again", ArgsUsage: "<id>", Flags: jsonFlag, Action: idAction("retry", request.BuildOutboxRetry)},
 			{Name: "cancel", Usage: "stop a pending or failed row", ArgsUsage: "<id>", Flags: jsonFlag, Action: idAction("cancel", request.BuildOutboxCancel)},
+			{
+				Name:      "release",
+				Usage:     "send a held message (a person only)",
+				ArgsUsage: "<id>",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{Name: "add-contact", Usage: "also add the recipients to the contacts of the sending agent"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: runOutboxRelease,
+			},
 		},
 	}
+}
+
+func runOutboxRelease(_ context.Context, c *cli.Command) error {
+	id := c.Args().Get(0)
+	if id == "" {
+		return errors.New("usage: trebi outbox release <id> [--add-contact]")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	scope := "once"
+	if c.Bool("add-contact") {
+		scope = "contacts"
+	}
+	var body map[string]any
+	if err := client.DoHTTP(request.BuildOutboxRelease(id, scope), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	row, _ := body["row"].(map[string]any)
+	fmt.Fprintf(outWriter(c), "outbox %s %s\n", mapStr(row, "id"), mapStr(row, "status"))
+	if added, _ := body["added"].([]any); len(added) > 0 {
+		fmt.Fprintf(outWriter(c), "added to contacts: %v\n", added)
+	}
+	return nil
 }
 
 func runOutboxList(_ context.Context, c *cli.Command) error {
@@ -75,7 +115,7 @@ func runOutboxList(_ context.Context, c *cli.Command) error {
 	q := request.OutboxQuery{
 		Kind: c.String("kind"), Status: c.String("status"), Purpose: c.String("purpose"),
 		Conversation: c.String("conversation"), Inbox: c.String("inbox"), Run: c.String("run"),
-		Query: c.String("query"), Cursor: c.String("cursor"), Limit: c.Int("limit"),
+		Query: c.String("query"), Cursor: c.String("cursor"), Limit: c.Int("limit"), Held: c.Bool("held"),
 	}
 	if w := c.String("workspace"); w != "" {
 		q.Workspace = resolveWorkspaceHint(c, w)

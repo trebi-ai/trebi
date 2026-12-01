@@ -81,6 +81,9 @@ const (
 	KindArtifactSources Kind = "artifact_sources"
 	// KindEmailHeld is a reply to an agent thread that waits for the user.
 	KindEmailHeld Kind = "email_held"
+	// KindSendHeld is a send to a person outside the contacts that waits for
+	// the user.
+	KindSendHeld Kind = "send_held"
 	// KindRecipientRefused is a send whose recipient is outside the send gate.
 	KindRecipientRefused Kind = "email_recipient_refused"
 	// KindSkillCreated is a skill that an agent or job run made.
@@ -153,6 +156,10 @@ const (
 	ActionEmailReleaseSender = "email_release_sender"
 	ActionEmailReleaseDomain = "email_release_domain"
 	ActionEmailIgnore        = "email_ignore"
+	// Held send actions; the routes are POST on the outbox row.
+	ActionSendRelease         = "send_release"
+	ActionSendReleaseContacts = "send_release_contacts"
+	ActionSendCancel          = "send_cancel"
 	// ActionRouteChoose is a POST that sends a waiting message to one route.
 	ActionRouteChoose = "route_choose"
 	// ActionRouteReview opens the routing page of a connection.
@@ -476,6 +483,9 @@ func (s *Service) Raise(ctx context.Context, opts RaiseOpts) (string, error) {
 	if opts.Title == "" {
 		opts.Title = opts.defaultTitle()
 	}
+	if opts.Body == "" {
+		opts.Body = opts.defaultBody()
+	}
 	opts.Title = sanitizeText(opts.Title)
 	opts.Body = sanitizeText(opts.Body)
 	opts.Hint = sanitizeText(opts.Hint)
@@ -789,6 +799,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindEmailHeld: {
 			Kind: KindEmailHeld, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
+		KindSendHeld: {
+			Kind: KindSendHeld, Severity: SeverityAttention, InboxKind: InboxApproval,
+		},
 		KindRouteWait: {
 			Kind: KindRouteWait, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
@@ -934,6 +947,14 @@ func (o RaiseOpts) defaultSubject() string {
 	return o.Kind.String()
 }
 
+// defaultBody is the item body of a kind that has one by default.
+func (o RaiseOpts) defaultBody() string {
+	if o.Kind == KindSendHeld {
+		return "The person is not on the contact list of " + cmp.Or(o.names.Agent, "the agent") + "."
+	}
+	return ""
+}
+
 // defaultTitle is the item title and the mail subject: one sentence that
 // starts with a name.
 func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one row per kind
@@ -990,6 +1011,8 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return "An artifact wants to read new data"
 	case KindEmailHeld:
 		return "A reply waits for you"
+	case KindSendHeld:
+		return "Message to a new person"
 	case KindRouteWait:
 		return "Choose who gets a " + conn + " message"
 	case KindSkillCreated:
@@ -1071,6 +1094,8 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 		return []InboxAction{{Kind: ActionReview, Route: "/artifacts/" + url.PathEscape(id) + "?v=" + n, Label: "Review"}}
 	case KindEmailHeld:
 		return emailHeldActions(strings.TrimPrefix(o.Subject, "email/held/"))
+	case KindSendHeld:
+		return sendHeldActions(strings.TrimPrefix(o.Subject, "send/held/"), o.names.Agent)
 	case KindConnectorAuthRequired:
 		route := "/connectors/" + url.PathEscape(o.Connector) + "?tab=login"
 		return []InboxAction{{Kind: ActionLogIn, Route: route, Label: "Log in"}}
@@ -1146,6 +1171,21 @@ func emailHeldActions(msgID string) []InboxAction {
 		{Kind: ActionEmailReleaseSender, Route: base + "/release?scope=sender", Label: "Always allow this sender"},
 		{Kind: ActionEmailReleaseDomain, Route: base + "/release?scope=domain", Label: "Always allow this domain"},
 		{Kind: ActionEmailIgnore, Route: base + "/ignore", Label: "Ignore"},
+	}
+}
+
+// sendHeldActions are the decisions on a held send. The routes carry the
+// scope in the query, because the UI posts only the route.
+func sendHeldActions(outboxID, agent string) []InboxAction {
+	base := "/v1/outbox/" + url.PathEscape(outboxID)
+	add := "Send and add to contacts"
+	if agent != "" {
+		add = "Send and add to " + agent + " contacts"
+	}
+	return []InboxAction{
+		{Kind: ActionSendRelease, Route: base + "/release?scope=once", Label: "Send once"},
+		{Kind: ActionSendReleaseContacts, Route: base + "/release?scope=contacts", Label: add},
+		{Kind: ActionSendCancel, Route: base + "/cancel", Label: "Do not send"},
 	}
 }
 

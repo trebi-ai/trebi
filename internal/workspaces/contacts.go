@@ -31,13 +31,19 @@ type Sender struct {
 	Job   string
 }
 
+// agentContacts is what AGENT.md says about who the agent may send to.
+type agentContacts struct {
+	list  contacts.List
+	other contacts.Other
+}
+
 // agentLists reads the contacts of each active agent from AGENT.md.
-func (s *Service) agentLists(ctx context.Context, ws *Workspace) (map[string]contacts.List, error) {
+func (s *Service) agentLists(ctx context.Context, ws *Workspace) (map[string]agentContacts, error) {
 	rows, err := s.ListJobs(ctx, ws.ID)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]contacts.List)
+	out := make(map[string]agentContacts)
 	for _, row := range rows {
 		if row.Kind != "agent" || !row.Active || row.Archived() {
 			continue
@@ -53,7 +59,7 @@ func (s *Service) agentLists(ctx context.Context, ws *Workspace) (map[string]con
 			s.log.Warn("agent contacts invalid", "path", row.Path, "error", perr.Error())
 			continue
 		}
-		out[row.Name] = j.ContactList
+		out[row.Name] = agentContacts{list: j.ContactList, other: j.ContactsOther}
 	}
 	return out, nil
 }
@@ -90,8 +96,8 @@ func (s *Service) ContactRules(ctx context.Context, workspaceID string) (agents 
 		return nil, contacts.Rule{}, err
 	}
 	agents = make(map[string]contacts.Rule, len(lists))
-	for name, l := range lists {
-		agents[name] = contacts.NewRule(l).WithAdmins()
+	for name, c := range lists {
+		agents[name] = contacts.NewRule(c.list).WithAdmins()
 	}
 	list, err := s.assistantList(ctx, ws)
 	if err != nil {
@@ -106,6 +112,10 @@ func (s *Service) ContactRules(ctx context.Context, workspaceID string) (agents 
 // list and the admins. A job gets what its owner agent gets, its own JOB.md
 // list, the senders of its email routes, and the workspace contacts. The
 // assistant gets its settings list.
+//
+// An agent or a job asks for a target outside its rule when the agent says
+// contacts_other: ask. The assistant and a person never ask: "Send and add
+// to contacts" needs an agent.
 func (s *Service) ContactPolicy(ctx context.Context, ws *Workspace, sender Sender) (contacts.Policy, error) {
 	workspaceKeyword := contacts.List{{Kind: contacts.KindWorkspace}}
 	switch sender.Kind {
@@ -114,13 +124,14 @@ func (s *Service) ContactPolicy(ctx context.Context, ws *Workspace, sender Sende
 		if err != nil {
 			return contacts.Policy{}, err
 		}
-		return contacts.Policy{Rule: contacts.NewRule(list)}, nil
+		return contacts.Policy{Rule: contacts.NewRule(list), Other: contacts.OtherBlock}, nil
 	case SenderAgent:
 		lists, err := s.agentLists(ctx, ws)
 		if err != nil {
 			return contacts.Policy{}, err
 		}
-		return contacts.Policy{Rule: contacts.NewRule(lists[sender.Agent]).WithAdmins(), Agent: sender.Agent}, nil
+		owner := lists[sender.Agent]
+		return contacts.Policy{Rule: contacts.NewRule(owner.list).WithAdmins(), Agent: sender.Agent, Other: owner.other}, nil
 	case SenderJob:
 		lists, err := s.agentLists(ctx, ws)
 		if err != nil {
@@ -142,10 +153,11 @@ func (s *Service) ContactPolicy(ctx context.Context, ws *Workspace, sender Sende
 		for _, addr := range senders {
 			routed = routed.Add(contacts.Email(addr).Entry())
 		}
-		rule := contacts.NewRule(lists[sender.Agent], own, routed, workspaceKeyword).WithAdmins()
-		return contacts.Policy{Rule: rule, Agent: sender.Agent, Job: sender.Job}, nil
+		owner := lists[sender.Agent]
+		rule := contacts.NewRule(owner.list, own, routed, workspaceKeyword).WithAdmins()
+		return contacts.Policy{Rule: rule, Agent: sender.Agent, Job: sender.Job, Other: owner.other}, nil
 	}
-	return contacts.Policy{Rule: contacts.NewRule(workspaceKeyword).WithAdmins()}, nil
+	return contacts.Policy{Rule: contacts.NewRule(workspaceKeyword).WithAdmins(), Other: contacts.OtherBlock}, nil
 }
 
 // CheckSend is the gate of every outbound message. It returns the policy of
