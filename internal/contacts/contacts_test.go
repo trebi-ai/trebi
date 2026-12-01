@@ -116,15 +116,6 @@ func TestListEmailOnly(t *testing.T) {
 	}
 }
 
-func mustList(t *testing.T, lines ...string) contacts.List {
-	t.Helper()
-	l, err := contacts.Parse(lines)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return l
-}
-
 func TestRuleAllows(t *testing.T) {
 	t.Parallel()
 	env := contacts.Env{
@@ -192,4 +183,13 @@ func TestTargetEntry(t *testing.T) {
 	if got := (contacts.Target{Via: "slack-x", To: "U1"}).Entry().String(); got != "slack-x:U1" {
 		t.Fatalf("channel entry = %q", got)
 	}
+}
+
+func mustList(t *testing.T, lines ...string) contacts.List {
+	t.Helper()
+	l, err := contacts.Parse(lines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
 }

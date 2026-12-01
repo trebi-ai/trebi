@@ -22,25 +22,6 @@ type contactsFixture struct {
 	path string
 }
 
-func newContactsFixture(t *testing.T) contactsFixture {
-	t.Helper()
-	e := startEmailAPI(t)
-	wsPath := filepath.Join(t.TempDir(), "ws")
-	writeTestFile(t, filepath.Join(wsPath, "TREBI.md"), "---\nharness: fake\n---\n\nAssistant.\n")
-	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "AGENT.md"),
-		"---\ndescription: Test agent.\ncontacts: [a@x.io]\n---\n\nResearch.\n")
-	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "digest", "JOB.md"),
-		"---\nharness: fake\ncontacts: [j@x.io]\n---\n\nDo work.\n")
-	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "sibling", "JOB.md"),
-		"---\nharness: fake\n---\n\nDo work.\n")
-	code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "contacts", "admins": []string{"ops@example.com"}})
-	if code != http.StatusCreated {
-		t.Fatalf("workspace %d %v", code, body)
-	}
-	id, _ := body["id"].(string)
-	return contactsFixture{e: e, ws: id, path: wsPath}
-}
-
 // token inserts a running run of kind and returns its token.
 func (f contactsFixture) token(t *testing.T, run, kind, name string) string {
 	t.Helper()
@@ -243,4 +224,23 @@ func anyStrings(v any) []string {
 		out[i], _ = item.(string)
 	}
 	return out
+}
+
+func newContactsFixture(t *testing.T) contactsFixture {
+	t.Helper()
+	e := startEmailAPI(t)
+	wsPath := filepath.Join(t.TempDir(), "ws")
+	writeTestFile(t, filepath.Join(wsPath, "TREBI.md"), "---\nharness: fake\n---\n\nAssistant.\n")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "AGENT.md"),
+		"---\ndescription: Test agent.\ncontacts: [a@x.io]\n---\n\nResearch.\n")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "digest", "JOB.md"),
+		"---\nharness: fake\ncontacts: [j@x.io]\n---\n\nDo work.\n")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "sibling", "JOB.md"),
+		"---\nharness: fake\n---\n\nDo work.\n")
+	code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "contacts", "admins": []string{"ops@example.com"}})
+	if code != http.StatusCreated {
+		t.Fatalf("workspace %d %v", code, body)
+	}
+	id, _ := body["id"].(string)
+	return contactsFixture{e: e, ws: id, path: wsPath}
 }
