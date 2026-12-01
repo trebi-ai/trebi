@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"gopkg.in/yaml.v3"
 )
@@ -148,7 +148,7 @@ func MergePatchFrontmatter(path string, patch map[string]any) error {
 	if err := applyRoutePatch(path, patch); err != nil {
 		return err
 	}
-	if err := applyEmailAcceptPatch(path, patch); err != nil {
+	if err := applyContactsPatch(path, patch); err != nil {
 		return err
 	}
 	if err := applyBlockPatch(path, patch); err != nil {
@@ -164,7 +164,7 @@ func MergePatchFrontmatter(path string, patch map[string]any) error {
 
 // checkPatchKeys rejects a key the writer does not honor.
 func checkPatchKeys(patch map[string]any) error {
-	known := map[string]bool{"disabled": true, "harness": true, "contact": true, "notify": true, "email_accept": true, "folder": true, "env_file": true, "keep_runs": true, "inputs": true, "triggers": true, "team.handoff": true}
+	known := map[string]bool{"disabled": true, "harness": true, "contact": true, "notify": true, "contacts": true, "folder": true, "env_file": true, "keep_runs": true, "inputs": true, "triggers": true, "team.handoff": true}
 	for k := range patchHarnessFields {
 		known[k] = true
 	}
@@ -185,7 +185,7 @@ func checkPatchKeys(patch map[string]any) error {
 	}
 	sort.Strings(unknown)
 	valid := append([]string{"disabled", "harness", "model", "effort", "backup"}, patchScalars...)
-	valid = append(valid, "contact", "notify", "email_accept", "folder", "env_file", "inputs", "triggers", "session", "team.handoff")
+	valid = append(valid, "contact", "notify", "contacts", "folder", "env_file", "inputs", "triggers", "session", "team.handoff")
 	return fmt.Errorf("unknown patch field(s) %s; valid fields are %s",
 		strings.Join(unknown, ", "), strings.Join(valid, ", "))
 }
@@ -487,89 +487,40 @@ func applyRoutePatch(path string, patch map[string]any) error {
 	return nil
 }
 
-// applyEmailAcceptPatch replaces the accept list under the email: node of an
-// operator document. Other email keys stay.
-func applyEmailAcceptPatch(path string, patch map[string]any) error {
-	v, ok := patch["email_accept"]
+// applyContactsPatch writes the top-level contacts list. A null value
+// removes the key.
+func applyContactsPatch(path string, patch map[string]any) error {
+	v, ok := patch["contacts"]
 	if !ok {
 		return nil
 	}
-	raw, _ := v.([]any)
-	if s, isStrs := v.([]string); isStrs {
-		raw = make([]any, len(s))
-		for i, e := range s {
-			raw[i] = e
+	if v == nil {
+		return setTopLevelField(path, "contacts", "")
+	}
+	var lines []string
+	switch list := v.(type) {
+	case []string:
+		lines = list
+	case []any:
+		for _, e := range list {
+			str, isStr := e.(string)
+			if !isStr {
+				return fmt.Errorf("contacts must be a list of strings")
+			}
+			lines = append(lines, str)
 		}
+	default:
+		return fmt.Errorf("contacts must be a list of strings")
 	}
-	if v != nil && raw == nil {
-		return fmt.Errorf("email_accept must be a list of strings")
-	}
-	items := make([]string, 0, len(raw))
-	lines := make([]string, 0, len(raw))
-	for _, e := range raw {
-		str, isStr := e.(string)
-		if !isStr {
-			return fmt.Errorf("email_accept must be a list of strings")
-		}
-		lines = append(lines, str)
-		items = append(items, strconv.Quote(str))
-	}
-	if _, err := ParseAccept(lines); err != nil {
-		return fmt.Errorf("email_accept: %w", err)
-	}
-	data, err := os.ReadFile(path)
+	list, err := contacts.Parse(lines)
 	if err != nil {
 		return err
 	}
-	fmStart, fmEnd, err := locateFrontmatter(data)
-	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+	items := make([]string, 0, len(list))
+	for _, e := range list.Strings() {
+		items = append(items, strconv.Quote(e))
 	}
-	var fm []string
-	if body := strings.TrimRight(string(data[fmStart:fmEnd]), "\n"); body != "" {
-		fm = strings.Split(body, "\n")
-	}
-	fm, ok = setEmailAccept(fm, "  accept: ["+strings.Join(items, ", ")+"]")
-	if !ok {
-		return fmt.Errorf("%s: email is a one-line map; write it as a block to change accept", path)
-	}
-	out := make([]byte, 0, len(data)+64)
-	out = append(out, data[:fmStart]...)
-	out = append(out, strings.Join(fm, "\n")+"\n"...)
-	out = append(out, data[fmEnd:]...)
-	return WriteAtomic(path, out)
-}
-
-// setEmailAccept replaces the accept child of the email: block, with its
-// list lines, or adds it. A one-line email: map is not changed.
-func setEmailAccept(fm []string, entry string) ([]string, bool) {
-	parent := slices.IndexFunc(fm, func(l string) bool { return l == "email:" || strings.HasPrefix(l, "email: ") })
-	if parent < 0 {
-		return append(fm, "email:", entry), true
-	}
-	if strings.TrimSpace(strings.TrimPrefix(fm[parent], "email:")) != "" {
-		return fm, false
-	}
-	end := childEnd(fm, parent+1, 0)
-	for i := parent + 1; i < end; i++ {
-		trim := strings.TrimLeft(fm[i], " \t")
-		if trim == "accept:" || strings.HasPrefix(trim, "accept: ") {
-			return slices.Replace(fm, i, childEnd(fm[:end], i+1, len(fm[i])-len(trim)), entry), true
-		}
-	}
-	return slices.Insert(fm, parent+1, entry), true
-}
-
-// childEnd returns the index after the lines from i on that are blank, list
-// items, or indented deeper than indent.
-func childEnd(fm []string, i, indent int) int {
-	for ; i < len(fm); i++ {
-		trim := strings.TrimLeft(fm[i], " \t")
-		if trim != "" && len(fm[i])-len(trim) <= indent && !strings.HasPrefix(trim, "-") {
-			break
-		}
-	}
-	return i
+	return setTopLevelField(path, "contacts", "["+strings.Join(items, ", ")+"]")
 }
 
 // routeFieldText validates a contact or notify value and renders it.
@@ -1006,7 +957,7 @@ type Spec struct {
 	Effort      string
 	Description string
 	Folder      string
-	EmailAccept []string
+	Contacts    []string
 	Cron        string
 	Every       string
 	// Inputs is the inputs block in order.
@@ -1043,7 +994,7 @@ func (s Spec) Render() (string, error) {
 		Harness:     HarnessSpec{Name: s.Harness, Model: s.Model, Effort: s.Effort},
 		Description: s.Description,
 		Folder:      folder,
-		Email:       emailSpec(s.EmailAccept),
+		Contacts:    s.Contacts,
 		Session:     s.Session,
 		Env:         s.Env,
 		Triggers:    s.triggers(),
@@ -1067,13 +1018,6 @@ func (s Spec) Render() (string, error) {
 		return "", err
 	}
 	return "---\n" + string(block) + "---\n\n" + strings.TrimSpace(s.Prompt) + "\n", nil
-}
-
-func emailSpec(accept []string) *EmailYAML {
-	if accept == nil {
-		return nil
-	}
-	return &EmailYAML{Accept: accept}
 }
 
 func (s Spec) triggers() []TriggerYAML {

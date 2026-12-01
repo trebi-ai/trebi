@@ -1,0 +1,341 @@
+// Package contacts owns the contact list: who an agent, a job, or a
+// workspace may send to and receive from. It is a leaf package: it imports
+// only the standard library.
+package contacts
+
+import (
+	"errors"
+	"fmt"
+	"net/mail"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Kind is the type of one entry.
+type Kind string
+
+const (
+	// KindAdmins is the keyword for the workspace admins.
+	KindAdmins Kind = "admins"
+	// KindWorkspace is the keyword for the contacts of trebi.yaml.
+	KindWorkspace Kind = "workspace"
+	// KindAddress is one email address, lowercase.
+	KindAddress Kind = "address"
+	// KindDomain is one domain, lowercase and without the "@". It does not
+	// match subdomains.
+	KindDomain Kind = "domain"
+	// KindChannel is one person or room on a connection: <slug>:<id>.
+	KindChannel Kind = "channel"
+)
+
+// ViaEmail is the Via of an email target.
+const ViaEmail = "email"
+
+var slugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+
+// Entry is one parsed line of a contact list.
+type Entry struct {
+	Kind  Kind
+	Value string // address, domain, or target id (case kept for KindChannel)
+	Via   string // connection slug; KindChannel only
+}
+
+// ParseEntry parses one line. The error has no position: List.Parse adds it.
+func ParseEntry(s string) (Entry, error) {
+	value := strings.TrimSpace(s)
+	lower := strings.ToLower(value)
+	switch {
+	case value == "":
+		return Entry{}, errors.New("empty entry")
+	case lower == "admins":
+		return Entry{Kind: KindAdmins}, nil
+	case lower == "workspace":
+		return Entry{Kind: KindWorkspace}, nil
+	case lower == "allowlist":
+		return Entry{}, errors.New(`"allowlist" is renamed; use "workspace"`)
+	case lower == "operators":
+		return Entry{}, errors.New(`unknown token "operators"; use "admins"`)
+	case lower == "*":
+		return Entry{}, errors.New(`"*" is not allowed; list each contact`)
+	case strings.HasPrefix(lower, ViaEmail+":"):
+		return Entry{}, errors.New(`write the address without "email:"`)
+	case strings.HasPrefix(lower, "@"):
+		domain := strings.TrimPrefix(lower, "@")
+		if err := validDomain(domain); err != nil {
+			return Entry{}, err
+		}
+		return Entry{Kind: KindDomain, Value: domain}, nil
+	case strings.Contains(value, ":"):
+		return parseChannel(value)
+	case strings.Contains(value, "@"):
+		addr, err := mail.ParseAddress(lower)
+		if err != nil || !strings.EqualFold(addr.Address, lower) || strings.ContainsAny(addr.Address, " \t") {
+			return Entry{}, fmt.Errorf("%q is not an address", value)
+		}
+		return Entry{Kind: KindAddress, Value: strings.ToLower(addr.Address)}, nil
+	}
+	return Entry{}, errors.New(`want "admins", "workspace", an address, a @domain, or <connection>:<id>`)
+}
+
+func parseChannel(value string) (Entry, error) {
+	via, id, _ := strings.Cut(value, ":")
+	id = strings.TrimSpace(id)
+	switch {
+	case !slugRE.MatchString(via):
+		return Entry{}, fmt.Errorf("%q is not a connection name; use lowercase letters, digits, and dashes", via)
+	case id == "":
+		return Entry{}, fmt.Errorf("%q has no person or room id after the colon", value)
+	}
+	return Entry{Kind: KindChannel, Value: id, Via: via}, nil
+}
+
+func validDomain(domain string) error {
+	if domain == "" || strings.ContainsAny(domain, " \t@*") {
+		return fmt.Errorf("invalid domain %q", domain)
+	}
+	labels := strings.Split(domain, ".")
+	if len(labels) < 2 {
+		return fmt.Errorf("invalid domain %q", domain)
+	}
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return fmt.Errorf("invalid domain %q", domain)
+		}
+		for _, r := range label {
+			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+				return fmt.Errorf("invalid domain %q", domain)
+			}
+		}
+	}
+	return nil
+}
+
+// String is the canonical form, as written to files.
+func (e Entry) String() string {
+	switch e.Kind {
+	case KindDomain:
+		return "@" + e.Value
+	case KindChannel:
+		return e.Via + ":" + e.Value
+	case KindAdmins, KindWorkspace:
+		return string(e.Kind)
+	}
+	return e.Value
+}
+
+// ListError is a refused entry of a list. Field names the list in the text.
+type ListError struct {
+	Field string
+	Index int
+	Msg   string
+}
+
+func (e *ListError) Error() string { return fmt.Sprintf("%s[%d]: %s", e.Field, e.Index, e.Msg) }
+
+// In returns the error with another list name.
+func (e *ListError) In(field string) *ListError {
+	c := *e
+	c.Field = field
+	return &c
+}
+
+func listError(i int, msg string) error { return &ListError{Field: "contacts", Index: i, Msg: msg} }
+
+// List is a contact list.
+type List []Entry
+
+// Parse parses the lines of a list. An error names the index of the entry.
+func Parse(lines []string) (List, error) {
+	out := make(List, 0, len(lines))
+	for i, line := range lines {
+		e, err := ParseEntry(line)
+		if err != nil {
+			return nil, listError(i, err.Error())
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// Strings returns the canonical lines of the list.
+func (l List) Strings() []string {
+	out := make([]string, len(l))
+	for i, e := range l {
+		out[i] = e.String()
+	}
+	return out
+}
+
+// Add returns the list with each new entry appended. An entry that the list
+// already holds is skipped.
+func (l List) Add(more ...Entry) List {
+	out := slices.Clone(l)
+	for _, e := range more {
+		if !slices.Contains(out, e) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// CheckWorkspace refuses the keywords: the list of trebi.yaml holds
+// addresses, domains, and channel entries only.
+func (l List) CheckWorkspace() error {
+	for i, e := range l {
+		if e.Kind == KindAdmins || e.Kind == KindWorkspace {
+			return listError(i, fmt.Sprintf("%q is not allowed in the workspace list; list addresses, domains, or channel contacts", e.Kind))
+		}
+	}
+	return nil
+}
+
+// EmailOnly refuses the channel entries: a report goes by email.
+func (l List) EmailOnly() error {
+	for i, e := range l {
+		if e.Kind == KindChannel {
+			return listError(i, "a report goes by email")
+		}
+	}
+	return nil
+}
+
+// Target is one place a message goes to. Via is ViaEmail or a connection
+// slug. To is an address, or a person or room id on the connection.
+type Target struct{ Via, To string }
+
+// Email returns the target of one address.
+func Email(addr string) Target { return Target{Via: ViaEmail, To: strings.TrimSpace(addr)} }
+
+// Entry is the entry that "Send and add" writes for the target.
+func (t Target) Entry() Entry {
+	if t.Via == ViaEmail {
+		return Entry{Kind: KindAddress, Value: strings.ToLower(t.To)}
+	}
+	return Entry{Kind: KindChannel, Value: t.To, Via: t.Via}
+}
+
+// Env is what the keywords of a list stand for.
+type Env struct {
+	Admins    []string // workspace admin addresses
+	Workspace List     // contacts of trebi.yaml
+}
+
+// Rule is the compiled form of one or more lists. The zero value allows
+// nothing.
+type Rule struct {
+	admins    bool
+	workspace bool
+	entries   List // addresses, domains, and channel entries
+}
+
+// NewRule compiles lists into one rule.
+func NewRule(lists ...List) Rule {
+	var r Rule
+	for _, l := range lists {
+		for _, e := range l {
+			switch e.Kind {
+			case KindAdmins:
+				r.admins = true
+			case KindWorkspace:
+				r.workspace = true
+			default:
+				r.entries = r.entries.Add(e)
+			}
+		}
+	}
+	return r
+}
+
+// WithAdmins returns the rule with the workspace admins added.
+func (r Rule) WithAdmins() Rule {
+	r.admins = true
+	return r
+}
+
+// Empty reports a rule with no entry at all.
+func (r Rule) Empty() bool { return !r.admins && !r.workspace && len(r.entries) == 0 }
+
+// UsesWorkspace reports that the contacts of trebi.yaml pass the rule.
+func (r Rule) UsesWorkspace() bool { return r.workspace }
+
+// Allows reports whether the rule lets t pass. An address matches without
+// case. A channel target matches the same connection and the same id.
+func (r Rule) Allows(t Target, env Env) bool {
+	if t.Via == ViaEmail {
+		addr := strings.ToLower(strings.TrimSpace(t.To))
+		if addr == "" {
+			return false
+		}
+		if r.admins && slices.ContainsFunc(env.Admins, func(a string) bool { return strings.EqualFold(strings.TrimSpace(a), addr) }) {
+			return true
+		}
+		if r.workspace && matches(env.Workspace, t, addr) {
+			return true
+		}
+		return matches(r.entries, t, addr)
+	}
+	if r.workspace && matches(env.Workspace, t, "") {
+		return true
+	}
+	return matches(r.entries, t, "")
+}
+
+// matches checks the address, domain, and channel entries of l. Keywords
+// are skipped. addr is the lowercase address of an email target.
+func matches(l List, t Target, addr string) bool {
+	_, domain, _ := strings.Cut(addr, "@")
+	for _, e := range l {
+		switch e.Kind {
+		case KindAddress:
+			if addr != "" && e.Value == addr {
+				return true
+			}
+		case KindDomain:
+			if domain != "" && e.Value == domain {
+				return true
+			}
+		case KindChannel:
+			if e.Via == t.Via && e.Value == t.To {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Decision is what the gate does with a send.
+type Decision string
+
+const (
+	DecisionSend   Decision = "send"
+	DecisionRefuse Decision = "refuse"
+)
+
+// Policy is the send rule of one sender.
+type Policy struct {
+	Rule  Rule
+	Agent string // owner agent name; "" for the assistant or a person
+	Job   string // sending job; "" unless a job run sends
+}
+
+// Verdict is the answer of the gate. Outside holds the targets that the
+// rule does not allow.
+type Verdict struct {
+	Decision Decision
+	Outside  []Target
+}
+
+// Check decides one send to targets.
+func (p Policy) Check(targets []Target, env Env) Verdict {
+	var outside []Target
+	for _, t := range targets {
+		if !p.Rule.Allows(t, env) {
+			outside = append(outside, t)
+		}
+	}
+	if len(outside) == 0 {
+		return Verdict{Decision: DecisionSend}
+	}
+	return Verdict{Decision: DecisionRefuse, Outside: outside}
+}

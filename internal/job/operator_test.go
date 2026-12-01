@@ -8,34 +8,100 @@ import (
 	"testing"
 )
 
-func TestParseAcceptGrammar(t *testing.T) {
+func TestParseAgentContacts(t *testing.T) {
 	t.Parallel()
-	got, err := ParseAccept([]string{" Admins ", "ALLOWLIST", "Alice@ACME.com", "@Acme.com"})
+	j, err := ParseBytes("/ws/agents/research/AGENT.md", []byte("---\ncontacts: [admins, Alice@ACME.com, \"@acme.com\", slack-x:U1]\n---\n\nGo.\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []AcceptEntry{
-		{Keyword: "admins"}, {Keyword: "allowlist"},
-		{Address: "alice@acme.com"}, {Domain: "acme.com"},
+	if want := []string{"admins", "Alice@ACME.com", "@acme.com", "slack-x:U1"}; !reflect.DeepEqual(j.Contacts, want) {
+		t.Fatalf("Contacts = %v", j.Contacts)
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %+v want %+v", got, want)
+	if want := []string{"admins", "alice@acme.com", "@acme.com", "slack-x:U1"}; !reflect.DeepEqual(j.ContactList.Strings(), want) {
+		t.Fatalf("ContactList = %v", j.ContactList.Strings())
 	}
-	for _, bad := range []string{"", "*", "@", "alice", "@acme", "a b@c.com", "operators"} {
-		if _, err := ParseAccept([]string{bad}); err == nil {
-			t.Errorf("ParseAccept(%q) accepted", bad)
+	bad, err := ParseBytes("/ws/agents/research/AGENT.md", []byte("---\ncontacts: [admins, allowlist]\n---\n\nGo.\n"))
+	if err == nil || !strings.Contains(err.Error(), `contacts[1]: "allowlist" is renamed; use "workspace"`) || bad.ParseError == "" {
+		t.Fatalf("allowlist: %v", err)
+	}
+}
+
+func TestParseJobContacts(t *testing.T) {
+	t.Parallel()
+	j, err := ParseBytes("/ws/agents/research/digest/JOB.md", []byte("---\ncontacts: [x@y.co]\n---\n\nRun.\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(j.Contacts, []string{"x@y.co"}) || len(j.ContactList) != 1 {
+		t.Fatalf("job contacts = %v %v", j.Contacts, j.ContactList)
+	}
+}
+
+func TestParseEmailAcceptRemoved(t *testing.T) {
+	t.Parallel()
+	for _, doc := range []string{
+		"---\nemail:\n  accept: [admins]\n---\n\nGo.\n",
+		"---\nemail:\n  accept: []\n---\n\nGo.\n",
+	} {
+		j, err := ParseBytes("/ws/agents/research/AGENT.md", []byte(doc))
+		if err == nil || !strings.Contains(err.Error(), "email.accept: renamed to contacts") || j.ParseError == "" {
+			t.Fatalf("error = %v", err)
 		}
+	}
+}
+
+func TestParseEmailStyleStays(t *testing.T) {
+	t.Parallel()
+	j, err := ParseBytes("/ws/agents/research/AGENT.md", []byte("---\nemail:\n  style:\n    accent: \"#123456\"\n---\n\nGo.\n"))
+	if err != nil || j.EmailStyle == nil || j.EmailStyle.Accent != "#123456" {
+		t.Fatalf("style = %+v, %v", j.EmailStyle, err)
+	}
+}
+
+func TestReportToContactsGrammar(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ to, want string }{
+		{"[slack-x:U1]", "report.to[0]: a report goes by email"},
+		{"[admins, allowlist]", `report.to[1]: "allowlist" is renamed; use "workspace"`},
+		{"[admins, workspace, a@b.co]", ""},
+	} {
+		doc := "---\nreport:\n  every: 168h\n  to: " + tc.to + "\n---\n\nGo.\n"
+		_, err := ParseBytes("/ws/agents/research/AGENT.md", []byte(doc))
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: %v", tc.to, err)
+		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("%s: error = %v", tc.to, err)
+		}
+	}
+}
+
+func TestProtectedChangeContacts(t *testing.T) {
+	t.Parallel()
+	parse := func(doc string) *Job {
+		j, err := ParseBytes("/ws/agents/research/AGENT.md", []byte(doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	old := parse("---\ncontacts: [admins]\n---\n\nGo.\n")
+	if got := old.ProtectedChange(parse("---\ncontacts: [admins, a@b.co]\n---\n\nGo.\n")); !reflect.DeepEqual(got, []string{"contacts"}) {
+		t.Fatalf("widen = %v", got)
+	}
+	if got := old.ProtectedChange(parse("---\ncontacts: [admins]\ntitle: T\n---\n\nGo.\n")); len(got) != 0 {
+		t.Fatalf("same = %v", got)
 	}
 }
 
 func TestOperatorFrontmatterByDocument(t *testing.T) {
 	t.Parallel()
-	agent := "---\ntitle: Research\nemail:\n  accept: [admins]\nkit:\n  skills: [research]\nbudget:\n  monthly_usd: 10\nreport:\n  every: 168h\n  to: [admins]\n---\n\nResearch.\n"
+	agent := "---\ntitle: Research\ncontacts: [admins]\nkit:\n  skills: [research]\nbudget:\n  monthly_usd: 10\nreport:\n  every: 168h\n  to: [admins]\n---\n\nResearch.\n"
 	j, err := ParseBytes("/ws/agents/research/AGENT.md", []byte(agent))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if j.Title != "Research" || !j.AcceptSet || !reflect.DeepEqual(j.EmailAccept, []string{"admins"}) {
+	if j.Title != "Research" || !reflect.DeepEqual(j.Contacts, []string{"admins"}) {
 		t.Fatalf("identity/email = %+v", j)
 	}
 	if j.Kit == nil || len(j.Kit.Skills) != 1 || j.Budget == nil || j.Budget.MonthlyUSD != 10 || j.Report == nil || j.Report.Every != "168h" {
@@ -43,7 +109,7 @@ func TestOperatorFrontmatterByDocument(t *testing.T) {
 	}
 
 	for name, doc := range map[string]string{
-		"job email":     "---\nemail:\n  accept: [admins]\n---\n\nNo.\n",
+		"job email":     "---\nemail:\n  style: {accent: \"#123456\"}\n---\n\nNo.\n",
 		"job kit":       "---\nkit:\n  skills: [x]\n---\n\nNo.\n",
 		"job budget":    "---\nbudget:\n  monthly_usd: 1\n---\n\nNo.\n",
 		"job report":    "---\nreport:\n  every: 1h\n---\n\nNo.\n",

@@ -24,6 +24,7 @@ import (
 
 	"github.com/adrg/frontmatter"
 	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/folderenv"
 	"github.com/trebi-ai/trebi/internal/memory"
@@ -108,6 +109,7 @@ type Frontmatter struct {
 	Skills         any               `yaml:"skills,omitempty"`
 	Connectors     any               `yaml:"connectors,omitempty"`
 	Email          *EmailYAML        `yaml:"email,omitempty"`
+	Contacts       []string          `yaml:"contacts,omitempty"`
 	Kit            *KitYAML          `yaml:"kit,omitempty"`
 	Budget         *BudgetYAML       `yaml:"budget,omitempty"`
 	Report         *ReportYAML       `yaml:"report,omitempty"`
@@ -326,15 +328,17 @@ type Job struct {
 	Kind            string // job | assistant | agent
 	Owner           string // owning agent name for jobs under an agent folder
 	Folder          string // group label under the owner agent; one level, no slash
-	EmailAccept     []string
-	EmailStyle      *StyleYAML
-	AcceptSet       bool
-	Accept          []AcceptEntry
-	Kit             *KitYAML
-	Budget          *BudgetYAML
-	Report          *ReportYAML
-	Team            *TeamYAML
-	Artifacts       []ArtifactYAML
+	// Contacts are the lines of the contacts key, as written. ContactList
+	// is the parsed list. A job holds its own list; the owner agent list
+	// is separate.
+	Contacts    []string
+	ContactList contacts.List
+	EmailStyle  *StyleYAML
+	Kit         *KitYAML
+	Budget      *BudgetYAML
+	Report      *ReportYAML
+	Team        *TeamYAML
+	Artifacts   []ArtifactYAML
 	// KeepRuns overrides defaults.keep_runs; nil is not set, 0 keeps all.
 	KeepRuns    *int
 	ParseError  string
@@ -355,8 +359,8 @@ func (j *Job) ProtectedChange(next *Job) []string {
 		return nil
 	}
 	var out []string
-	if !slices.Equal(j.EmailAccept, next.EmailAccept) {
-		out = append(out, "email.accept")
+	if !slices.Equal(j.Contacts, next.Contacts) {
+		out = append(out, "contacts")
 	}
 	if !reflect.DeepEqual(j.Kit, next.Kit) {
 		out = append(out, "kit")
@@ -977,7 +981,10 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		return parseFail(filePath, data, hash, fmt.Errorf("agent name %q is reserved for routing rules", ReservedAgentNobody))
 	}
 
-	accept, rawAccept, acceptSet, err := normalizeOperatorKeys(filePath, &fm)
+	if err := normalizeOperatorKeys(filePath, &fm); err != nil {
+		return parseFail(filePath, data, hash, err)
+	}
+	contactList, err := contacts.Parse(fm.Contacts)
 	if err != nil {
 		return parseFail(filePath, data, hash, err)
 	}
@@ -1070,10 +1077,9 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		Connectors:     stringList(fm.Connectors),
 		Prompt:         string(bytes.TrimSpace(body)),
 		Kind:           kindFromPath(filePath),
-		EmailAccept:    rawAccept,
+		Contacts:       fm.Contacts,
+		ContactList:    contactList,
 		EmailStyle:     style,
-		AcceptSet:      acceptSet,
-		Accept:         accept,
 		Kit:            fm.Kit,
 		Budget:         fm.Budget,
 		Report:         fm.Report,

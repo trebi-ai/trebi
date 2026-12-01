@@ -91,13 +91,12 @@ func TestMergePatchFrontmatterConnectors(t *testing.T) {
 	}
 }
 
-func TestMergePatchFrontmatterEmailAccept(t *testing.T) {
+func TestMergePatchContacts(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, src, want string }{
-		{"block list", "---\nemail:\n  accept:\n    - admins\n    - \"@acme.com\"\n  style:\n    accent: \"#123456\"\ntitle: T\n---\n",
-			"email:\n  accept: [\"admins\", \"a@b.com\"]\n  style:\n    accent: \"#123456\"\ntitle: T\n"},
-		{"flow list", "---\nemail:\n  accept: [admins]\n---\n", "email:\n  accept: [\"admins\", \"a@b.com\"]\n"},
-		{"no email", "---\ntitle: T\n---\n", "title: T\nemail:\n  accept: [\"admins\", \"a@b.com\"]\n"},
+		{"block list", "---\ncontacts:\n  - admins\n  - \"@acme.com\"\ntitle: T\n---\n", "contacts: [\"admins\", \"a@b.com\"]\ntitle: T\n"},
+		{"flow list", "---\ncontacts: [admins]\n---\n", "contacts: [\"admins\", \"a@b.com\"]\n"},
+		{"no key", "---\ntitle: T\n---\n", "title: T\ncontacts: [\"admins\", \"a@b.com\"]\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -105,7 +104,7 @@ func TestMergePatchFrontmatterEmailAccept(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.src), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := job.MergePatchFrontmatter(path, map[string]any{"email_accept": []string{"admins", "a@b.com"}}); err != nil {
+			if err := job.MergePatchFrontmatter(path, map[string]any{"contacts": []string{"admins", "A@b.com"}}); err != nil {
 				t.Fatal(err)
 			}
 			data, _ := os.ReadFile(path)
@@ -115,12 +114,27 @@ func TestMergePatchFrontmatterEmailAccept(t *testing.T) {
 		})
 	}
 	path := filepath.Join(t.TempDir(), "AGENT.md")
-	_ = os.WriteFile(path, []byte("---\nemail: {accept: [admins]}\n---\n"), 0o644)
-	if err := job.MergePatchFrontmatter(path, map[string]any{"email_accept": []any{"x@y.com"}}); err == nil {
-		t.Fatal("a one-line email map changed")
+	_ = os.WriteFile(path, []byte("---\ncontacts: [admins]\ntitle: T\n---\n"), 0o644)
+	if err := job.MergePatchFrontmatter(path, map[string]any{"contacts": nil}); err != nil {
+		t.Fatal(err)
 	}
-	if err := job.MergePatchFrontmatter(path, map[string]any{"email_accept": []any{"not an address"}}); err == nil {
-		t.Fatal("a bad entry passed")
+	if data, _ := os.ReadFile(path); strings.Contains(string(data), "contacts") {
+		t.Fatalf("null kept the key: %s", data)
+	}
+	for _, bad := range []any{[]any{"not an address"}, []any{"allowlist"}, []any{1}, "admins"} {
+		if err := job.MergePatchFrontmatter(path, map[string]any{"contacts": bad}); err == nil {
+			t.Fatalf("%v passed", bad)
+		}
+	}
+}
+
+func TestMergePatchEmailAcceptUnknownKey(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "AGENT.md")
+	_ = os.WriteFile(path, []byte("---\ntitle: T\n---\n"), 0o644)
+	err := job.MergePatchFrontmatter(path, map[string]any{"email_accept": []any{"x@y.com"}})
+	if err == nil || !strings.Contains(err.Error(), "unknown patch field") || !strings.Contains(err.Error(), "contacts") {
+		t.Fatalf("error = %v", err)
 	}
 }
 
