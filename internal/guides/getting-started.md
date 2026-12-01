@@ -20,16 +20,18 @@ If the daemon was never installed: `trebi service install` then `trebi service s
 ## Register a workspace
 
 ```bash
-trebi workspace add --name reports --create
+trebi workspace add --name reports --create --admin you@acme.com
 trebi workspace use reports
 ```
+
+A workspace needs at least one admin. Repeat `--admin` for more. Admins get the alerts of the workspace, and they can write to its assistant and agents. Change them later with `trebi workspace set reports --admins '["you@acme.com"]'`. The list cannot be empty.
 
 `workspace use` is **local only**; remote: pass `--workspace reports` (MCP: `workspace` in `input`) on every workspace-scoped call.
 
 Pathless `--create --name` mkdirs `<workspaces.root>/<name>` (default `~/trebi`). Register an existing folder with an absolute path:
 
 ```bash
-trebi workspace add /path/to/repo --name reports
+trebi workspace add /path/to/repo --name reports --admin you@acme.com
 ```
 
 ```bash

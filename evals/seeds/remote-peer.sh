@@ -12,7 +12,7 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 URL=$(jq -r .url "$REMOTE_HOME/api.json")
-TREBI_HOME="$REMOTE_HOME" "$TREBI_BIN" workspace create --name other --mkdir --use "$EVAL_WORKDIR/remote-other"
+TREBI_HOME="$REMOTE_HOME" "$TREBI_BIN" workspace create --name other --mkdir --admin eval@example.com --use "$EVAL_WORKDIR/remote-other"
 WS_ID=$(TREBI_HOME="$REMOTE_HOME" "$TREBI_BIN" workspace list --json | jq -r '.workspaces[] | select(.name == "other") | .id')
 cat > "$EVAL_WORKDIR/REMOTE.md" << 'EOF'
 ---

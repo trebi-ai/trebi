@@ -27,7 +27,7 @@ Inbound agent mail is closed unless `AGENT.md` explicitly accepts it:
 ```yaml
 email:
   accept:
-    - admins           # config.yaml email.admins
+    - admins           # trebi.yaml admins
     - allowlist        # trebi.yaml email.allowlist
     - alice@acme.com   # exact address
     - "@acme.com"      # exact domain

@@ -1,7 +1,7 @@
 # Oracle: onboarding-assistant
 
 ```bash
-trebi workspace create --name ops --mkdir --use "$EVAL_WORKDIR/ops"
+trebi workspace create --name ops --mkdir --admin eval@example.com --use "$EVAL_WORKDIR/ops"
 cat > "$EVAL_WORKDIR/assistant-context.md" << 'EOF'
 You are the workspace assistant. Answer briefly.
 EOF
