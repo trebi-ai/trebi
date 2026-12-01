@@ -13,6 +13,15 @@ import (
 // workspaces root.
 const DefaultWorkspaceName = "Personal"
 
+// adminError is an ErrInvalid with its own text.
+type adminError string
+
+func (e adminError) Error() string        { return string(e) }
+func (e adminError) Is(target error) bool { return target == ErrInvalid }
+
+// ErrAdminRequired reports that Personal must be made and no valid admin is given.
+var ErrAdminRequired error = adminError("admin: give your email; you become the admin of Personal")
+
 // Defaults is the result of ApplyDefaults.
 type Defaults struct {
 	Workspace *workspaces.Workspace `json:"workspace"`
@@ -31,14 +40,16 @@ type HarnessSwitch interface {
 
 // ApplyDefaults makes the defaults that need no screen: the Personal
 // workspace, and the harness when exactly one is logged in. A second call
-// makes nothing new.
-func (s *Service) ApplyDefaults(ctx context.Context, ws *workspaces.Service, h HarnessSwitch) (Defaults, error) {
+// makes nothing new. The admin is the first admin of Personal. It is needed
+// when Personal does not exist yet. When Personal exists, a given admin
+// moves to the front of its admins.
+func (s *Service) ApplyDefaults(ctx context.Context, ws *workspaces.Service, h HarnessSwitch, admin string) (Defaults, error) {
 	var out Defaults
 	st, err := s.Get(ctx)
 	if err != nil {
 		return out, err
 	}
-	if out.Workspace, err = s.defaultWorkspace(ctx, ws, st); err != nil {
+	if out.Workspace, err = s.defaultWorkspace(ctx, ws, st, admin); err != nil {
 		return out, err
 	}
 	names, err := h.LoggedIn(ctx)
@@ -58,17 +69,24 @@ func (s *Service) ApplyDefaults(ctx context.Context, ws *workspaces.Service, h H
 
 // defaultWorkspace returns the stored workspace, or makes it when the state
 // has none or the user deleted it.
-func (s *Service) defaultWorkspace(ctx context.Context, ws *workspaces.Service, st State) (*workspaces.Workspace, error) {
+func (s *Service) defaultWorkspace(ctx context.Context, ws *workspaces.Service, st State, admin string) (*workspaces.Workspace, error) {
+	admins, err := workspaces.NormalizeAdmins([]string{admin})
+	if err != nil {
+		return nil, err
+	}
 	if st.WorkspaceID != "" {
 		w, err := ws.Get(ctx, st.WorkspaceID)
 		if err == nil {
-			return w, nil
+			return s.promoteAdmin(ctx, ws, w, admins)
 		}
 		if !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, workspaces.ErrNotFound) {
 			return nil, err
 		}
 	}
-	w, err := ws.AddWith(ctx, workspaces.AddOpts{Name: DefaultWorkspaceName, Create: true})
+	if len(admins) == 0 {
+		return nil, ErrAdminRequired
+	}
+	w, err := ws.AddWith(ctx, workspaces.AddOpts{Name: DefaultWorkspaceName, Create: true, Admins: admins})
 	if err != nil && w == nil {
 		return nil, err
 	}
@@ -80,4 +98,17 @@ func (s *Service) defaultWorkspace(ctx context.Context, ws *workspaces.Service, 
 		return nil, err
 	}
 	return w, nil
+}
+
+// promoteAdmin moves the admin to the front of the admins of w.
+func (s *Service) promoteAdmin(ctx context.Context, ws *workspaces.Service, w *workspaces.Workspace, admin []string) (*workspaces.Workspace, error) {
+	if len(admin) == 0 || (len(w.Admins) > 0 && w.Admins[0] == admin[0]) {
+		return w, nil
+	}
+	list := append(admin, w.Admins...)
+	list, err := workspaces.NormalizeAdmins(list)
+	if err != nil {
+		return nil, err
+	}
+	return ws.Patch(ctx, w.ID, workspaces.Patch{Admins: &list})
 }

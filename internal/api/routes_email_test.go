@@ -79,6 +79,7 @@ func (f *emailWorkerFake) handler() http.Handler {
 // emailAPIActions counts the routing side effects; ids carry the count.
 type emailAPIActions struct {
 	env       email.RouteEnv
+	envByWS   map[string]email.RouteEnv // overrides env for a workspace id
 	wakes     int
 	asks      int
 	inbox     int
@@ -88,7 +89,10 @@ type emailAPIActions struct {
 	ambiguous int
 }
 
-func (a *emailAPIActions) RouteEnvFor(context.Context, string) (email.RouteEnv, error) {
+func (a *emailAPIActions) RouteEnvFor(_ context.Context, ws string) (email.RouteEnv, error) {
+	if env, ok := a.envByWS[ws]; ok {
+		return env, nil
+	}
 	return a.env, nil
 }
 
@@ -274,6 +278,7 @@ func TestEmailRoutes(t *testing.T) {
 	}
 
 	// The test send writes the outbound side of the log.
+	newEmailWorkspace(t, e, "ellis")
 	if code, m := e.do(t, http.MethodPost, "/v1/email/test", nil); code != 200 || m["sent"] != true || e.fw.sends != 1 {
 		t.Fatalf("test send: %d %v sends=%d", code, m, e.fw.sends)
 	}
@@ -332,7 +337,7 @@ func TestEmailWorkspaceAddress(t *testing.T) {
 		[]byte("---\nharness: fake\n---\n\nAssistant.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]string{"path": wsPath, "name": "Ellis Labs", "handle": "ellis"})
+	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "Ellis Labs", "handle": "ellis", "admins": []string{"ops@example.com"}})
 	if code != 201 || wsBody["handle"] != "ellis" {
 		t.Fatalf("workspace %d %v", code, wsBody)
 	}
@@ -407,7 +412,7 @@ func TestEmailSendRoute(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wsPath, "agents", "research", "AGENT.md"), []byte("---\ndescription: Test agent.\n---\n\nResearch.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]string{"path": wsPath, "name": "ellis"})
+	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "ellis", "admins": []string{"ops@example.com"}})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, wsBody)
 	}
@@ -487,7 +492,7 @@ func TestEmailSendJobSendsAsOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeLooseJobFile(t, wsPath, "jobs/loose")
-	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]string{"path": wsPath, "name": "owned"})
+	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "owned", "admins": []string{"ops@example.com"}})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, wsBody)
 	}
@@ -577,7 +582,7 @@ func TestEmailSendJobTriggerAllowlist(t *testing.T) {
 		{Job: "research/chatty", Gets: every, Filter: job.TriggerYAML{Allowlist: []string{"a@x.io"}}},
 	}})
 
-	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]string{"path": wsPath, "name": "gated"})
+	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "gated", "admins": []string{"ops@example.com"}})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, wsBody)
 	}
@@ -653,7 +658,7 @@ func TestEmailSendParts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wsPath, "reports", "q3.csv"), []byte("week,runs\n39,42\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]string{"path": wsPath, "name": "ellis"})
+	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "ellis", "admins": []string{"ops@example.com"}})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, wsBody)
 	}
@@ -776,7 +781,7 @@ func newEmailWorkspace(t *testing.T, e *emailAPIServer, name string) string {
 		[]byte("---\nharness: fake\n---\n\nAssistant.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]string{"path": wsPath, "name": name})
+	code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": name, "admins": []string{"ops@example.com"}})
 	if code != 201 {
 		t.Fatalf("workspace %s: %d %v", name, code, body)
 	}
@@ -950,12 +955,13 @@ func startEmailAPI(t *testing.T) *emailAPIServer {
 	t.Cleanup(ws.Close)
 
 	acts := &emailAPIActions{env: email.RouteEnv{
+		Admins:    []string{"ops@example.com"},
 		Agents:    map[string]email.AcceptRule{"research": email.NewAcceptRule([]job.AcceptEntry{{Address: "ops@example.com"}})},
 		Assistant: email.NewAcceptRule([]job.AcceptEntry{{Address: "ops@example.com"}}),
 	}}
 	s.Email().Configure(&email.Settings{
 		Worker: ws.URL, Token: "test-token-0000", Domain: "mail.example.com",
-		Admins: []string{"ops@example.com"}, PollInterval: time.Minute,
+		PollInterval: time.Minute,
 		RequireDMARC: true, FromName: "Trebi",
 	}, email.NewClient(ws.URL, "test-token-0000"))
 	s.Email().AttachIngress(email.NewIngress(s.Email(), connectors.New(st, nil, nil), acts, time.Minute, false))
@@ -1057,7 +1063,7 @@ func TestEmailRecipientRefused(t *testing.T) {
 		routingtest.Write(t, wsPath, "email", routing.File{Routes: []routing.Route{
 			{Job: "research/digest", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Allowlist: []string{"a@x.io"}}},
 		}})
-		code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]string{"path": wsPath, "name": name})
+		code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": name, "admins": []string{"ops@example.com"}})
 		if code != 201 {
 			t.Fatalf("workspace %d %v", code, wsBody)
 		}

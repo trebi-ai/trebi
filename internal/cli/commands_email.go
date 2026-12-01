@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 
@@ -28,14 +27,17 @@ func emailCommand() *cli.Command {
 				Action: runEmailStatus,
 			},
 			{
-				Name:   "test",
-				Usage:  "send a fixed test message to the admins",
-				Flags:  []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Name:  "test",
+				Usage: "send a fixed test message to the admins of a workspace, or of every workspace",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "workspace", Usage: "workspace id or name; default: every workspace"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
 				Action: runEmailTest,
 			},
 			{
 				Name:  "send",
-				Usage: "send one message from the workspace address (admins or allowlist only)",
+				Usage: "send one message from the workspace address (workspace admins or allowlist only)",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "workspace", Required: true, Sources: cli.EnvVars("TREBI_WORKSPACE"), Usage: "workspace id or name"},
 					&cli.StringFlag{Name: "agent", Sources: cli.EnvVars("TREBI_AGENT"), Usage: "send from the agent subaddress"},
@@ -130,13 +132,6 @@ func runEmailStatus(_ context.Context, c *cli.Command) error {
 	fmt.Fprintf(w, "Configured:  %s\n", mapStr(body, "configured"))
 	fmt.Fprintf(w, "Worker:      %s\n", dash(mapStr(body, "worker")))
 	fmt.Fprintf(w, "Domain:      %s\n", dash(mapStr(body, "domain")))
-	if ops, ok := body["admins"].([]any); ok && len(ops) > 0 {
-		parts := make([]string, len(ops))
-		for i, o := range ops {
-			parts[i] = fmt.Sprint(o)
-		}
-		fmt.Fprintf(w, "Admins:      %s\n", strings.Join(parts, ", "))
-	}
 	if ms := mapStr(body, "poll_interval_ms"); ms != "" {
 		fmt.Fprintf(w, "Poll:        %sms\n", ms)
 	}
@@ -172,7 +167,7 @@ func runEmailTest(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	var body map[string]any
-	if err := client.DoHTTP(request.BuildEmailTest(), &body); err != nil {
+	if err := client.DoHTTP(request.BuildEmailTest(c.String("workspace")), &body); err != nil {
 		return err
 	}
 	if c.Bool("json") {

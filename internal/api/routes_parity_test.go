@@ -22,7 +22,8 @@ func TestWorkspaceCreateBootstrap(t *testing.T) {
 	fresh := filepath.Join(parent, "fresh")
 
 	code, ws, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
-		"path": fresh, "name": "fresh", "create": true,
+		"admins": []string{"ops@example.com"},
+		"path":   fresh, "name": "fresh", "create": true,
 	})
 	if code != 201 {
 		t.Fatalf("create %d %v", code, ws)
@@ -32,7 +33,8 @@ func TestWorkspaceCreateBootstrap(t *testing.T) {
 	}
 
 	code, _, _ = doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
-		"path": fresh, "name": "fresh", "create": true,
+		"admins": []string{"ops@example.com"},
+		"path":   fresh, "name": "fresh", "create": true,
 	})
 	if code != 201 {
 		t.Fatalf("idempotent %d", code)
@@ -43,7 +45,8 @@ func TestWorkspaceCreateBootstrap(t *testing.T) {
 	}
 
 	code, body, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
-		"path": filepath.Join(fresh, "nested"), "name": "nested", "create": true,
+		"admins": []string{"ops@example.com"},
+		"path":   filepath.Join(fresh, "nested"), "name": "nested", "create": true,
 	})
 	if code != 409 || errCode(body) != "conflict" {
 		t.Fatalf("nested %d %v", code, body)
@@ -54,7 +57,8 @@ func TestWorkspaceCreateBootstrap(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, body, _ = doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
-		"path": filepath.Join(filePath, "sub"), "name": "bad", "create": true,
+		"admins": []string{"ops@example.com"},
+		"path":   filepath.Join(filePath, "sub"), "name": "bad", "create": true,
 	})
 	if code != 400 || errCode(body) != "validation" {
 		t.Fatalf("ancestor file %d %v", code, body)
@@ -81,7 +85,8 @@ func TestWorkspacePathlessCreate(t *testing.T) {
 	base := "http://" + addr
 
 	code, ws, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
-		"name": "reports", "create": true,
+		"admins": []string{"ops@example.com"},
+		"name":   "reports", "create": true,
 	})
 	if code != 201 {
 		t.Fatalf("pathless %d %v", code, ws)
@@ -95,7 +100,8 @@ func TestWorkspacePathlessCreate(t *testing.T) {
 	}
 
 	code, body, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
-		"name": "nope", "create": false,
+		"admins": []string{"ops@example.com"},
+		"name":   "nope", "create": false,
 	})
 	if code != 400 || errCode(body) != "validation" {
 		t.Fatalf("no create %d %v", code, body)
@@ -105,7 +111,8 @@ func TestWorkspacePathlessCreate(t *testing.T) {
 func TestWorkspacePathlessMissingRoot(t *testing.T) {
 	_, base := startTestServer(t)
 	code, body, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
-		"name": "reports", "create": true,
+		"admins": []string{"ops@example.com"},
+		"name":   "reports", "create": true,
 	})
 	if code != 400 || errCode(body) != "validation" {
 		t.Fatalf("missing root %d %v", code, body)

@@ -24,11 +24,12 @@ import (
 )
 
 // RouteEnv is what the router must know about one workspace: the tags its
-// agents answer to and its own allowlist extension (plan F).
+// agents answer to, its admins, and its own allowlist extension (plan F).
 type RouteEnv struct {
 	Agents    map[string]AcceptRule // short id → rule
 	Assistant AcceptRule
 	Allowlist []string
+	Admins    []string
 }
 
 // RouteClass is the closed set of routing verdicts (plan A.8).
@@ -153,8 +154,8 @@ func (s *Service) Route(msg IngressMessage, wsID string, env RouteEnv) RouteDeci
 		d.Class, d.Reason = RouteDropped, ReasonNotConfigured
 		return d
 	}
-	d.Trusted = addrListed(cfg.Admins, msg.From) || addrListed(env.Allowlist, msg.From)
-	d.ToAssistant = env.Assistant.Accepts(msg.From, cfg.Admins, env.Allowlist)
+	d.Trusted = addrListed(env.Admins, msg.From) || addrListed(env.Allowlist, msg.From)
+	d.ToAssistant = env.Assistant.Accepts(msg.From, env.Admins, env.Allowlist)
 	if cfg.RequireDMARC && msg.Dmarc != "pass" {
 		d.Class, d.Reason = RouteDropped, ReasonDMARCFail
 		if d.Trusted {
@@ -176,7 +177,7 @@ func (s *Service) Route(msg IngressMessage, wsID string, env RouteEnv) RouteDeci
 		d.Class, d.Accepted = RouteAssistant, true
 	case msg.Tag == "":
 		d.Class, d.Reason = RouteDropped, ReasonNotAccepted
-	case known && !rule.Empty() && rule.Accepts(msg.From, cfg.Admins, env.Allowlist):
+	case known && !rule.Empty() && rule.Accepts(msg.From, env.Admins, env.Allowlist):
 		d.Class, d.Agent, d.Accepted = RouteAgent, msg.Tag, true
 	case known && d.Trusted:
 		d.Class, d.Reason = RouteMisrouted, ReasonNotAccepted

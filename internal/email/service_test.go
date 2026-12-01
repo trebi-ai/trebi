@@ -174,7 +174,7 @@ func TestTestSendsAndLogs(t *testing.T) {
 	s := testService(st)
 	configureTest(s, srv.URL)
 
-	msgID, err := s.Test(t.Context())
+	msgID, err := s.Test(t.Context(), []string{"ops@example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestTestSendsAndLogs(t *testing.T) {
 	}))
 	t.Cleanup(dead.Close)
 	configureTest(s, dead.URL)
-	if _, err := s.Test(t.Context()); err == nil {
+	if _, err := s.Test(t.Context(), []string{"ops@example.com"}); err == nil {
 		t.Error("send to a dead worker must fail")
 	}
 	var d2 string
@@ -543,7 +543,7 @@ func TestSendStyle(t *testing.T) {
 			t.Errorf("send html misses %q", w)
 		}
 	}
-	if _, err := s.Test(t.Context()); err != nil {
+	if _, err := s.Test(t.Context(), []string{"ops@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(fw.lastSend, &sent); err != nil {
@@ -571,7 +571,7 @@ func TestSendRecipientMatrix(t *testing.T) {
 	}
 	// The allowlist rides the routing environment; only a wired ingress has it.
 	s.AttachIngress(NewIngress(s, connectors.New(st, nil, nil),
-		&fakeActions{env: RouteEnv{Allowlist: []string{"Friend@Example.com"}}}, time.Minute, false))
+		&fakeActions{env: RouteEnv{Admins: []string{"ops@example.com"}, Allowlist: []string{"Friend@Example.com"}}}, time.Minute, false))
 
 	// An operator passes; the mail carries the plain workspace address.
 	q, err := s.Send(t.Context(), SendOpts{
@@ -866,7 +866,11 @@ func testService(st *store.Store) *Service {
 	s := New(st)
 	ob := outbox.New(st)
 	ob.Register(outbox.KindEmail, s.Outbound(), outbox.Policy{Base: time.Millisecond, Max: time.Millisecond, Attempts: 5})
-	return s.WithOutbox(ob)
+	s.WithOutbox(ob)
+	// Every workspace has the admin ops@example.com.
+	s.AttachIngress(NewIngress(s, connectors.New(st, nil, nil),
+		&fakeActions{env: RouteEnv{Admins: []string{"ops@example.com"}}}, time.Minute, false))
+	return s
 }
 
 // flush makes one outbox pass over every pending row.
@@ -920,7 +924,6 @@ func testSettings(worker string) *Settings {
 		Worker:           worker,
 		Token:            "test-token-0000",
 		Domain:           "mail.example.com",
-		Admins:           []string{"ops@example.com"},
 		PollInterval:     30 * time.Second,
 		RequireDMARC:     true,
 		FromName:         "Trebi",

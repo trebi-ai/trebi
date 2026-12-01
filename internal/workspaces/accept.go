@@ -11,7 +11,7 @@ import (
 )
 
 // AcceptRules returns the resolved inbound-mail gates. Agents read AGENT.md;
-// the assistant reads the trebi.yaml override with the operators-plus-
+// the assistant reads the trebi.yaml override with the admins-plus-
 // allowlist default (plan 2026-09-26 B.2).
 func (s *Service) AcceptRules(ctx context.Context, workspaceID string) (agents map[string][]job.AcceptEntry, assistant []job.AcceptEntry, err error) {
 	ws, err := s.Get(ctx, workspaceID)

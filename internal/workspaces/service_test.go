@@ -1293,3 +1293,168 @@ func TestFindJob(t *testing.T) {
 		}
 	}
 }
+
+func TestAddWithAdmins(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name     string
+		existing string // trebi.yaml before the add; empty is a new folder
+		admins   []string
+		want     []string
+		wantErr  error
+	}{
+		{name: "new file writes admins", admins: []string{"a@example.com"}, want: []string{"a@example.com"}},
+		{name: "normalize", admins: []string{" A@Example.com ", "a@example.com", "b@example.com", ""}, want: []string{"a@example.com", "b@example.com"}},
+		{name: "empty list is allowed", admins: nil, want: []string{}},
+		{name: "existing file merges", existing: "id: ws_keep\nname: keep\ngit_enabled: false\nadmins: [x@example.com]\n",
+			admins: []string{"Y@example.com", "x@example.com"}, want: []string{"x@example.com", "y@example.com"}},
+		{name: "existing file stays with no admins", existing: "id: ws_keep\nname: keep\ngit_enabled: false\nadmins: [x@example.com]\n",
+			want: []string{"x@example.com"}},
+		{name: "token", admins: []string{"admins"}, wantErr: workspaces.ErrAdminInvalid},
+		{name: "contact token", admins: []string{"contact"}, wantErr: workspaces.ErrAdminInvalid},
+		{name: "domain", admins: []string{"@example.com"}, wantErr: workspaces.ErrAdminInvalid},
+		{name: "display name", admins: []string{"Ann <a@example.com>"}, wantErr: workspaces.ErrAdminInvalid},
+		{name: "two addresses", admins: []string{"a@example.com, b@example.com"}, wantErr: workspaces.ErrAdminInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc := workspaces.New(openTest(t))
+			root := t.TempDir()
+			if tc.existing != "" {
+				writeFile(t, filepath.Join(root, "trebi.yaml"), tc.existing)
+			}
+			ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "alpha", Admins: tc.admins})
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+				if _, statErr := os.Stat(filepath.Join(root, "trebi.yaml")); statErr == nil {
+					t.Fatal("trebi.yaml written on error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(ws.Admins, tc.want) {
+				t.Fatalf("reply admins = %v, want %v", ws.Admins, tc.want)
+			}
+			got, err := svc.Get(ctx, ws.ID)
+			if err != nil || !slices.Equal(got.Admins, tc.want) {
+				t.Fatalf("stored admins = %v (%v), want %v", got.Admins, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestWorkspaceJSONAdmins(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc := workspaces.New(openTest(t))
+	ws, err := svc.Add(ctx, t.TempDir(), "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.Get(ctx, ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(got)
+	if err != nil || !strings.Contains(string(b), `"admins":[]`) {
+		t.Fatalf("json %s (%v)", b, err)
+	}
+}
+
+func TestPatchAdmins(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openTest(t)
+	svc := workspaces.New(st)
+	root := t.TempDir()
+	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "alpha", Admins: []string{"a@example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contact := []string{"c@example.com"}
+	allow := []string{"ext@example.com"}
+	if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Contact: &contact, EmailAllowlist: &allow}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		admins  []string
+		wantErr error
+	}{
+		{"empty list", []string{}, workspaces.ErrAdminsRequired},
+		{"blank values", []string{" "}, workspaces.ErrAdminsRequired},
+		{"invalid", []string{"nope"}, workspaces.ErrAdminInvalid},
+		{"token", []string{"admins"}, workspaces.ErrAdminInvalid},
+	} {
+		if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Admins: &tc.admins}); !errors.Is(err, tc.wantErr) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.wantErr)
+		}
+	}
+	if cur, _ := svc.Get(ctx, ws.ID); !slices.Equal(cur.Admins, []string{"a@example.com"}) {
+		t.Fatalf("a refused patch changed the admins: %v", cur.Admins)
+	}
+
+	seq := mustSeq(t, st)
+	next := []string{"B@example.com", "a@example.com"}
+	got, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Admins: &next})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Admins, []string{"b@example.com", "a@example.com"}) {
+		t.Fatalf("admins = %v", got.Admins)
+	}
+	if !slices.Equal(got.Contact, contact) || !slices.Equal(got.EmailAllowlist, allow) {
+		t.Fatalf("other blocks lost: contact %v allowlist %v", got.Contact, got.EmailAllowlist)
+	}
+	evs, err := st.ListBus(ctx, seq, []string{"workspace.updated"}, 10)
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("bus %d %v", len(evs), err)
+	}
+	// A patch of another key keeps the admins.
+	name := "beta"
+	if got, err = svc.Patch(ctx, ws.ID, workspaces.Patch{Name: &name}); err != nil || !slices.Equal(got.Admins, []string{"b@example.com", "a@example.com"}) {
+		t.Fatalf("rename lost admins: %+v %v", got, err)
+	}
+}
+
+func TestAdminsOf(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openTest(t)
+	svc := workspaces.New(st)
+	add := func(name string, admins ...string) *workspaces.Workspace {
+		t.Helper()
+		ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: name, Admins: admins})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ws
+	}
+	a := add("a", "x@example.com", "shared@example.com")
+	b := add("b", "shared@example.com", "y@example.com")
+	gone := add("gone", "gone@example.com")
+	add("empty")
+	if _, err := st.DB().ExecContext(ctx, `UPDATE workspaces SET orphaned=1 WHERE id=?`, gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		ids  []string
+		want []string
+	}{
+		{"nil ids give every live workspace", nil, []string{"x@example.com", "shared@example.com", "y@example.com"}},
+		{"order of the ids", []string{b.ID, a.ID}, []string{"shared@example.com", "y@example.com", "x@example.com"}},
+		{"one workspace", []string{b.ID}, []string{"shared@example.com", "y@example.com"}},
+		{"unknown id", []string{"ws_none"}, nil},
+	} {
+		got, err := svc.AdminsOf(ctx, tc.ids)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v (%v), want %v", tc.name, got, err, tc.want)
+		}
+	}
+}

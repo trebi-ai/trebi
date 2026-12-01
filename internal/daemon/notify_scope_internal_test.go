@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/config"
@@ -53,24 +54,62 @@ func TestNotifyGlobalReloadsOnChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Email.Admins = []string{"a@example.com"}
+	cfg.Notify.Route = []notify.Step{{Via: "email", To: "a@example.com"}}
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
 	l := &notifyLayers{}
-	if _, _, admins := l.Global(); len(admins) != 1 || admins[0] != "a@example.com" {
-		t.Fatalf("first load: %v", admins)
+	if g := l.Global(); !g.RouteSet || len(g.Route) != 1 || g.Route[0].To != "a@example.com" {
+		t.Fatalf("first load: %+v", g)
 	}
 	// A sentinel survives a call with no file change: Global did not load.
-	l.setGlobal(&config.Config{Email: config.EmailConfig{Admins: []string{"sentinel"}}})
-	if _, _, admins := l.Global(); len(admins) != 1 || admins[0] != "sentinel" {
-		t.Fatalf("unchanged file reloaded: %v", admins)
+	l.setGlobal(&config.Config{Notify: config.NotifyConfig{Route: []notify.Step{{Via: "email", To: "sentinel@example.com"}}}})
+	if g := l.Global(); len(g.Route) != 1 || g.Route[0].To != "sentinel@example.com" {
+		t.Fatalf("unchanged file reloaded: %+v", g)
 	}
-	cfg.Email.Admins = []string{"b@example.com", "c@example.com"}
+	cfg.Notify.Route = []notify.Step{{Via: "email", To: "b@example.com"}, {Via: "email", To: "c@example.com"}}
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, admins := l.Global(); len(admins) != 2 || admins[0] != "b@example.com" {
-		t.Fatalf("changed file not reloaded: %v", admins)
+	if g := l.Global(); len(g.Route) != 2 || g.Route[0].To != "b@example.com" {
+		t.Fatalf("changed file not reloaded: %+v", g)
+	}
+}
+
+// TestNotifyLayersWorkspaceAdmins proves the workspace layer carries the
+// admins of that workspace.
+func TestNotifyLayersWorkspaceAdmins(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := store.OpenPath(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cp := New(st, Options{Shadow: true})
+	ctx := context.Background()
+	a, err := cp.Workspaces.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "a", Admins: []string{"a@example.com", "x@example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := cp.Workspaces.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "b", Admins: []string{"b@example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &notifyLayers{c: cp}
+	if got := l.WorkspaceLayer(ctx, a.ID).Admins; !slices.Equal(got, []string{"a@example.com", "x@example.com"}) {
+		t.Errorf("a admins %v", got)
+	}
+	if got := l.WorkspaceLayer(ctx, b.ID).Admins; !slices.Equal(got, []string{"b@example.com"}) {
+		t.Errorf("b admins %v", got)
+	}
+	if got := l.WorkspaceLayer(ctx, "ws_missing").Admins; len(got) != 0 {
+		t.Errorf("missing admins %v", got)
+	}
+	env, err := cp.RouteEnvFor(ctx, b.ID)
+	if err != nil || !slices.Equal(env.Admins, []string{"b@example.com"}) {
+		t.Errorf("route env admins %v %v", env.Admins, err)
 	}
 }

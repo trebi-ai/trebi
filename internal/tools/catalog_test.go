@@ -349,3 +349,34 @@ func TestMemoryActionsSameRequests(t *testing.T) {
 
 // builtReq is the method, path, and If-Match of one built request.
 type builtReq struct{ Method, Path, IfMatch string }
+
+// TestWorkspaceAdminsFields proves the admins reach the workspace, setup, and
+// email requests. An empty patch list passes through; the API refuses it.
+func TestWorkspaceAdminsFields(t *testing.T) {
+	t.Parallel()
+	cat := NewCatalog()
+	cases := []struct {
+		tool, action string
+		in           Input
+		want         string
+	}{
+		{"workspace", "create", Input{"path": "/tmp/a", "name": "a", "admins": []any{"ops@example.com"}}, `"admins":["ops@example.com"]`},
+		{"workspace", "patch", Input{"id": "ws1", "admins": []any{"ops@example.com"}}, `{"admins":["ops@example.com"]}`},
+		{"workspace", "patch", Input{"id": "ws1", "admins": []any{}}, `{"admins":[]}`},
+		{"setup", "defaults", Input{"admin": "me@example.com"}, `{"admin":"me@example.com"}`},
+		{"email", "test", Input{"workspace": "ws1"}, `{"workspace":"ws1"}`},
+	}
+	for _, tc := range cases {
+		req, err := cat[tc.tool][tc.action].Build(tc.in)
+		if err != nil {
+			t.Errorf("%s.%s: %v", tc.tool, tc.action, err)
+			continue
+		}
+		if b, _ := json.Marshal(req.Body); !strings.Contains(string(b), tc.want) {
+			t.Errorf("%s.%s body %s, want %s", tc.tool, tc.action, b, tc.want)
+		}
+	}
+	if _, err := cat["workspace"]["create"].Build(Input{"path": "/tmp/a", "admins": "ops@example.com"}); err == nil {
+		t.Error("admins as a string must fail")
+	}
+}

@@ -795,11 +795,11 @@ func runJobTail(_ context.Context, c *cli.Command) error {
 	return nil
 }
 
-// patchValue decodes contact, notify, env_file, keep_runs, backup, email_allowlist,
+// patchValue decodes contact, notify, env_file, keep_runs, backup, email_allowlist, admins,
 // and team.handoff from JSON, so notify='[{"via":"email"}]' sends a list and
 // null removes the key. A plain address stays a string.
 func patchValue(key, v string) any {
-	if key != "contact" && key != "notify" && key != "env_file" && key != "keep_runs" && key != "backup" && key != "email_allowlist" && key != "team.handoff" {
+	if key != "contact" && key != "notify" && key != "env_file" && key != "keep_runs" && key != "backup" && key != "email_allowlist" && key != "admins" && key != "team.handoff" {
 		return v
 	}
 	var out any

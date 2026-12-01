@@ -22,6 +22,7 @@ Register one directory as a workspace.
 - `name` (string, optional): display name. Required for a pathless add.
 - `handle` (string, optional): the fixed name in the workspace email address, `<handle>-<token>@<domain>`. 2 to 20 characters: a-z, 0-9, and inner dashes. When absent, the daemon derives it from the name. After the workspace has an email address, it cannot change, except with `email.workspace_rotate`. Ask the user for it when they care how the address reads.
 - `mkdir` (boolean, optional): create the directory when absent.
+- `admins` (array, optional): the email addresses of the admins of the workspace. Give at least one. Each entry is one exact address; Trebi lowercases it and trims it. The words `admins`, `contact`, and `allowlist` and a domain entry return `validation` with `field: admins`. Admins get the alerts of the workspace and can send mail to its assistant and agents.
 
 Pass `create: true` with `name` and no `path` to mint a folder under the trebi home.
 
@@ -33,6 +34,7 @@ Change one workspace.
 - `git_enabled` (boolean, optional): enable or disable git tracking.
 - `contact` (string or list, optional): the workspace contact addresses; `null` inherits.
 - `notify` (list, optional): the workspace alert route; `null` inherits.
+- `admins` (array, optional): the email addresses of the admins of the workspace, in `trebi.yaml` `admins`. The list replaces the old one. An empty list returns `validation` with `field: admins`, because a workspace needs at least one admin. The workspace row carries `admins`.
 - `chains` (object, optional): the agent chain settings in `trebi.yaml` `agents.chains`. Give only the keys to change: `enabled` (agents can ask each other; default true), `max_hops` (depth limit, 1 to 20; default 5), `max_turns` (turn limit, 1 to 500; default 20), `max_usd` (cost limit; 0, the default, is no limit), `pair_per_hour` (asks from one agent to another in one hour, 1 to 1000; default 10). A value out of range returns `validation`. The workspace row carries the resolved `chains` block.
 - `email_allowlist` (list or null, optional): the addresses that may receive mail from the workspace and send mail to it, in `trebi.yaml` `email.allowlist`. Each entry is one exact address; Trebi lowercases it and trims it. A domain entry, or an entry without `@`, returns `validation` with `field: email_allowlist`. `null` clears the list. The workspace row carries the resolved `email_allowlist`.
 

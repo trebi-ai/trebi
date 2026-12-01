@@ -95,7 +95,7 @@ func TestRemoteMCPToolCall(t *testing.T) {
 func TestRemoteGateReadOnly(t *testing.T) {
 	srv, _ := startTestServer(t)
 	cs := remoteSession(t, srv, remoteTransport{scope: []string{"mcp:read"}})
-	res, text := mcpCall(t, cs, "workspace", "create", map[string]any{"path": t.TempDir(), "name": "ro", "create": true})
+	res, text := mcpCall(t, cs, "workspace", "create", map[string]any{"admins": []string{"ops@example.com"}, "path": t.TempDir(), "name": "ro", "create": true})
 	if !res.IsError || !strings.Contains(text, "read only") {
 		t.Fatalf("read-only create = %v %s", res.IsError, text)
 	}
@@ -111,7 +111,7 @@ func TestRemoteMCPHeaderAllowlist(t *testing.T) {
 	cs := remoteSession(t, srv, remoteTransport{scope: fullScope, extra: map[string]string{
 		"x-trebi-run-token": "forged", "x-trebi-actor": "human", "cookie": "a=b",
 	}})
-	res, text := mcpCall(t, cs, "workspace", "create", map[string]any{"path": t.TempDir(), "name": "rw", "create": true})
+	res, text := mcpCall(t, cs, "workspace", "create", map[string]any{"admins": []string{"ops@example.com"}, "path": t.TempDir(), "name": "rw", "create": true})
 	mcpOK(t, "workspace.create", res, text)
 }
 

@@ -62,7 +62,8 @@ func TestMCPJobRoundTrip(t *testing.T) {
 	cs := mcpSession(t, base)
 
 	res, text := mcpCall(t, cs, "workspace", "create", map[string]any{
-		"path": t.TempDir(), "name": "mcp-jobs", "create": true,
+		"admins": []string{"ops@example.com"},
+		"path":   t.TempDir(), "name": "mcp-jobs", "create": true,
 	})
 	wsID := fmt.Sprint(mcpOK(t, "workspace.create", res, text)["id"])
 	mcpAgent(t, cs, wsID, "ops")
@@ -140,7 +141,8 @@ func TestMCPErrorMapping(t *testing.T) {
 func TestNativeConfirmGate(t *testing.T) {
 	s, base := startTestServer(t)
 	code, ws, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
-		"path": t.TempDir(), "name": "confirm-ws", "create": true,
+		"admins": []string{"ops@example.com"},
+		"path":   t.TempDir(), "name": "confirm-ws", "create": true,
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("workspace %d %v", code, ws)
@@ -204,7 +206,8 @@ func TestMCPFilePlane(t *testing.T) {
 	cs := mcpSession(t, base)
 
 	res, text := mcpCall(t, cs, "workspace", "create", map[string]any{
-		"path": t.TempDir(), "name": "mcp-files", "create": true,
+		"admins": []string{"ops@example.com"},
+		"path":   t.TempDir(), "name": "mcp-files", "create": true,
 	})
 	ws := mcpOK(t, "workspace.create", res, text)
 	wsID := fmt.Sprint(ws["id"])
@@ -240,7 +243,8 @@ func TestMCPBusPoll(t *testing.T) {
 	cs := mcpSession(t, base)
 
 	res, text := mcpCall(t, cs, "workspace", "create", map[string]any{
-		"path": t.TempDir(), "name": "mcp-poll", "create": true,
+		"admins": []string{"ops@example.com"},
+		"path":   t.TempDir(), "name": "mcp-poll", "create": true,
 	})
 	wsID := fmt.Sprint(mcpOK(t, "workspace.create", res, text)["id"])
 	mcpAgent(t, cs, wsID, "ops")
@@ -398,7 +402,8 @@ func TestMCPTraversalIsError(t *testing.T) {
 	cs := mcpSession(t, base)
 
 	res, text := mcpCall(t, cs, "workspace", "create", map[string]any{
-		"path": t.TempDir(), "name": "mcp-traversal", "create": true,
+		"admins": []string{"ops@example.com"},
+		"path":   t.TempDir(), "name": "mcp-traversal", "create": true,
 	})
 	ws := mcpOK(t, "workspace.create", res, text)
 	wsID := fmt.Sprint(ws["id"])
@@ -424,7 +429,8 @@ func TestMCPWorkspacePathlessCreate(t *testing.T) {
 	cs := mcpSession(t, base)
 
 	res, text := mcpCall(t, cs, "workspace", "create", map[string]any{
-		"name": "ops", "mkdir": true,
+		"admins": []string{"ops@example.com"},
+		"name":   "ops", "mkdir": true,
 	})
 	ws := mcpOK(t, "workspace.create", res, text)
 	if fmt.Sprint(ws["name"]) != "ops" {

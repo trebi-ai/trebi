@@ -12,7 +12,7 @@ func TestConnectorScopeRoutes(t *testing.T) {
 	do := startConnectorAPI(t)
 	ids := map[string]string{}
 	for _, name := range []string{"wa", "wb"} {
-		code, body := do("POST", "/v1/workspaces", map[string]any{"path": t.TempDir(), "name": name})
+		code, body := do("POST", "/v1/workspaces", map[string]any{"path": t.TempDir(), "name": name, "admins": []string{"ops@example.com"}})
 		if code != http.StatusCreated {
 			t.Fatalf("workspace %d %v", code, body)
 		}

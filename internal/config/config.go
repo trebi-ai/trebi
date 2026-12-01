@@ -1008,7 +1008,7 @@ tools:
 # notify:
 #   route:                 # tried in order; the first sent message stops it
 #     - {via: whatsapp, to: "+15551234567"}   # a connector with a channel block
-#     - {via: email, to: contact}             # contact | admins | an address
+#     - {via: email, to: contact}             # contact | admins (of the workspace) | an address
 #   waiting_after: 5m      # "0" or "off" disables the waiting escalation
 #   approval_after: 5m     # tray first, mail after; "0" mails at once; "off" never
 #   usage_warn_at: 80      # percent
@@ -1069,7 +1069,6 @@ tools:
 #   worker: ""               # Worker URL; present enables the channel
 #   token: ""                # secret:<name> holding the shared Worker token
 #   domain: ""               # bare hostname the addresses live on
-#   admins: []               # alert contact and default inbound allowlist
 #   poll_interval: 30s       # 5s to 10m
 #   require_dmarc: true
 #   from_name: Trebi
@@ -1607,8 +1606,10 @@ func removedKeys(data []byte) []string {
 			out = append(out, "notify."+k+": removed; add a connector with a channel block and list it in notify.route")
 		}
 	}
-	if _, ok := raw.Email["operators"]; ok {
-		out = append(out, "email.operators: renamed to email.admins")
+	for _, k := range []string{"admins", "operators"} {
+		if _, ok := raw.Email[k]; ok {
+			out = append(out, "email."+k+": removed; set admins on each workspace")
+		}
 	}
 	if _, ok := raw.Assistant["api_key"]; ok {
 		out = append(out, "assistant.api_key: removed; set the key again with `trebi config set assistant.api_key`")

@@ -1498,8 +1498,12 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				return mcpGet(request.BuildWorkspacesListPath(limit)), nil
 			}),
 			"show": idGet("GET /v1/workspaces/{id}", "id", "ws1", request.BuildWorkspaceGetPath),
-			"create": act("POST /v1/workspaces", Input{"path": "/tmp/reports", "name": "reports", "handle": "reports"}, func(in Input) (request.HTTPRequest, error) {
+			"create": act("POST /v1/workspaces", Input{"path": "/tmp/reports", "name": "reports", "handle": "reports", "admins": []any{"you@example.com"}}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.strs("path", "name", "handle")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				admins, err := in.strList("admins")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
@@ -1512,7 +1516,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if v[0] == "" && (!mkdir || v[1] == "") {
 					return request.HTTPRequest{}, fmt.Errorf(`input field "path" is required (or pass "mkdir": true with "name" to mint one)`)
 				}
-				return request.BuildWorkspaceAdd(v[0], v[1], v[2], mkdir), nil
+				return request.BuildWorkspaceAdd(v[0], v[1], v[2], admins, mkdir), nil
 			}),
 			"patch": act("PATCH /v1/workspaces/{id}", Input{"id": "ws1", "git_enabled": true}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
@@ -1527,9 +1531,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				route := in.pick("contact", "notify", "email_allowlist", "chains", "handle")
+				route := in.pick("contact", "notify", "email_allowlist", "chains", "handle", "admins")
 				if name == nil && gitEnabled == nil && len(route) == 0 {
-					return request.HTTPRequest{}, fmt.Errorf("give at least one of name, handle, git_enabled, contact, notify, email_allowlist, chains")
+					return request.HTTPRequest{}, fmt.Errorf("give at least one of name, handle, git_enabled, admins, contact, notify, email_allowlist, chains")
 				}
 				return request.BuildWorkspacePatch(id, name, gitEnabled, route), nil
 			}),
@@ -3549,11 +3553,15 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"status": act("GET /v1/email/status", Input{}, func(Input) (request.HTTPRequest, error) {
 				return mcpGet(request.BuildEmailStatusPath()), nil
 			}),
-			"test": act("POST /v1/email/test", Input{}, func(Input) (request.HTTPRequest, error) {
-				return request.BuildEmailTest(), nil
+			"test": act("POST /v1/email/test", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
+				ws, err := in.str("workspace")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildEmailTest(ws), nil
 			}),
 			// Plan I.3: recipients must pass the send gate of the actor. For
-			// a job that is admins, the workspace allowlist, its own email
+			// a job that is the workspace admins, the workspace allowlist, its own email
 			// trigger allowlist, and the owner agent email.accept rule; the
 			// API answers 400 for anyone else. Give text (Markdown) or html,
 			// not both: Trebi makes the other part.
@@ -3706,8 +3714,12 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildOnboardingPatch(fields), nil
 			}),
-			"defaults": act("POST /v1/onboarding/defaults", Input{}, func(Input) (request.HTTPRequest, error) {
-				return request.BuildOnboardingDefaults(), nil
+			"defaults": act("POST /v1/onboarding/defaults", Input{"admin": "you@example.com"}, func(in Input) (request.HTTPRequest, error) {
+				admin, err := in.str("admin")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildOnboardingDefaults(admin), nil
 			}),
 			"restart": act("POST /v1/onboarding/restart", Input{}, func(Input) (request.HTTPRequest, error) {
 				return request.BuildOnboardingRestart(), nil
@@ -4363,7 +4375,7 @@ func logLinesTransform(in Input, _ int, body []byte) ([]byte, error) {
 // routeKey names the patch keys where null is a value: it removes the key so
 // the layer inherits.
 func routeKey(k string) bool {
-	return k == "contact" || k == "notify" || k == "env_file" || k == "email_allowlist" || k == "backup"
+	return k == "contact" || k == "notify" || k == "env_file" || k == "email_allowlist" || k == "backup" || k == "admins"
 }
 
 // buildRequestCreate reads the create input of the request tool.

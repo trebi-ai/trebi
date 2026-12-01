@@ -79,7 +79,7 @@ func TestRunAttachCLIEvents(t *testing.T) {
 		return resp.StatusCode, m
 	}
 
-	code, ws := do("POST", "/v1/workspaces", map[string]any{"name": "cli-ws", "path": wsPath})
+	code, ws := do("POST", "/v1/workspaces", map[string]any{"name": "cli-ws", "path": wsPath, "admins": []string{"ops@example.com"}})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, ws)
 	}
@@ -208,7 +208,7 @@ func TestAgentHookAdvisoryOnCLI(t *testing.T) {
 		_ = json.Unmarshal(raw, &m)
 		return resp.StatusCode, m
 	}
-	code, ws := do("POST", "/v1/workspaces", map[string]any{"name": "hook-ws", "path": wsPath})
+	code, ws := do("POST", "/v1/workspaces", map[string]any{"name": "hook-ws", "path": wsPath, "admins": []string{"ops@example.com"}})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, ws)
 	}

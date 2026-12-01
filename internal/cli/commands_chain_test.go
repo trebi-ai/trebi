@@ -122,7 +122,7 @@ func TestChainEndToEnd(t *testing.T) {
 	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
 	base := "http://" + addr
 	var ws map[string]any
-	e2eJSON(t, "POST", base+"/v1/workspaces", map[string]any{"path": wsDir, "name": "chain-e2e"}, &ws)
+	e2eJSON(t, "POST", base+"/v1/workspaces", map[string]any{"path": wsDir, "name": "chain-e2e", "admins": []string{"ops@example.com"}}, &ws)
 	wsID, _ := ws["id"].(string)
 
 	// Each agent asks the agent that its prompt names, then ends the turn.

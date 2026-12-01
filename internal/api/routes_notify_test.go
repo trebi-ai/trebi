@@ -11,20 +11,20 @@ import (
 // globalRoute sets only the global layer.
 type globalRoute []notify.Step
 
-func (globalRoute) JobLayer(context.Context, string, string) ([]notify.Step, bool, []string, string) {
-	return nil, false, nil, ""
+func (globalRoute) JobLayer(context.Context, string, string) notify.LayerValues {
+	return notify.LayerValues{}
 }
 
-func (globalRoute) AgentLayer(context.Context, string, string) ([]notify.Step, bool, []string) {
-	return nil, false, nil
+func (globalRoute) AgentLayer(context.Context, string, string) notify.LayerValues {
+	return notify.LayerValues{}
 }
 
-func (globalRoute) WorkspaceLayer(context.Context, string) ([]notify.Step, bool, []string) {
-	return nil, false, nil
+func (globalRoute) WorkspaceLayer(context.Context, string) notify.LayerValues {
+	return notify.LayerValues{}
 }
 
-func (g globalRoute) Global() ([]notify.Step, bool, []string) {
-	return g, true, []string{"ops@example.com"}
+func (g globalRoute) Global() notify.LayerValues {
+	return notify.LayerValues{Route: g, RouteSet: true}
 }
 
 type noChannels struct{}

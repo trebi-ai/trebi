@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -77,17 +78,27 @@ func (s *Server) handleWorkspacesList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWorkspacesAdd(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Path   string `json:"path"`
-		Name   string `json:"name"`
-		Handle string `json:"handle"`
-		Create bool   `json:"create"`
+		Path   string   `json:"path"`
+		Name   string   `json:"name"`
+		Handle string   `json:"handle"`
+		Create bool     `json:"create"`
+		Admins []string `json:"admins"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
+	// A new workspace needs an admin. The check runs before AddWith makes a folder.
+	admins, err := workspaces.NormalizeAdmins(body.Admins)
+	if err == nil && len(admins) == 0 {
+		err = workspaces.ErrAdminsRequired
+	}
+	if err != nil {
+		writeWorkspaceAddErr(w, err)
+		return
+	}
 	ws, err := s.ws.AddWith(r.Context(), workspaces.AddOpts{
-		Path: body.Path, Name: body.Name, Handle: body.Handle, Create: body.Create,
+		Path: body.Path, Name: body.Name, Handle: body.Handle, Create: body.Create, Admins: admins,
 	})
 	if err != nil {
 		writeWorkspaceAddErr(w, err)
@@ -101,6 +112,8 @@ func writeWorkspaceAddErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, workspaces.ErrNested), errors.Is(err, workspaces.ErrContains):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, workspaces.ErrAdminsRequired), errors.Is(err, workspaces.ErrAdminInvalid):
+		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "admins"})
 	default:
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	}
@@ -210,6 +223,7 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		Notify         json.RawMessage        `json:"notify"`
 		EmailAllowlist json.RawMessage        `json:"email_allowlist"`
 		Chains         *workspaces.ChainPatch `json:"chains"`
+		Admins         json.RawMessage        `json:"admins"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body) // empty body is a no-op get
 	id := r.PathValue("id")
@@ -225,8 +239,12 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
+	if err := adminsPatch(&p, body.Admins); err != nil {
+		writeWorkspaceAddErr(w, err)
+		return
+	}
 	if body.Name == nil && body.Handle == nil && body.GitEnabled == nil && body.Contact == nil && body.Notify == nil &&
-		body.EmailAllowlist == nil && body.Chains == nil {
+		body.EmailAllowlist == nil && body.Chains == nil && body.Admins == nil {
 		ws, err := s.ws.Get(r.Context(), id)
 		if err != nil {
 			writeErr(w, http.StatusNotFound, "not_found", "workspace not found")
@@ -256,6 +274,10 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "email_allowlist"})
 		return
 	}
+	if errors.Is(err, workspaces.ErrAdminsRequired) || errors.Is(err, workspaces.ErrAdminInvalid) {
+		writeWorkspaceAddErr(w, err)
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -278,6 +300,23 @@ func emailAllowlistPatch(p *workspaces.Patch, raw json.RawMessage) error {
 		return nil
 	}
 	p.EmailAllowlist = &list
+	return nil
+}
+
+// adminsPatch decodes the admins body value into p. A null or an empty list
+// is an error: a workspace keeps at least one admin.
+func adminsPatch(p *workspaces.Patch, raw json.RawMessage) error {
+	if raw == nil {
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return fmt.Errorf("%w: admins must be a list of addresses", workspaces.ErrAdminInvalid)
+	}
+	if len(list) == 0 {
+		return workspaces.ErrAdminsRequired
+	}
+	p.Admins = &list
 	return nil
 }
 

@@ -21,8 +21,9 @@ import (
 // fakeActions records every routing side effect the ingress loop causes.
 type fakeActions struct {
 	env               RouteEnv
-	asks              []string // assistant texts, in ask order
-	askOperators      []string // agent names of the asks; empty is the assistant
+	envByWS           map[string]RouteEnv // overrides env for a workspace id
+	asks              []string            // assistant texts, in ask order
+	askOperators      []string            // agent names of the asks; empty is the assistant
 	askErr            error
 	inbox             []string // drop or misroute reasons, in item order
 	decisions         []string // approval decisions, in decide order
@@ -34,7 +35,10 @@ type fakeActions struct {
 	answers           []requests.AnswerIn // request answers, in answer order
 }
 
-func (f *fakeActions) RouteEnvFor(_ context.Context, _ string) (RouteEnv, error) {
+func (f *fakeActions) RouteEnvFor(_ context.Context, ws string) (RouteEnv, error) {
+	if env, ok := f.envByWS[ws]; ok {
+		return env, nil
+	}
 	return f.env, nil
 }
 
@@ -183,8 +187,9 @@ func TestRouteAcceptRules(t *testing.T) {
 		}
 		return NewAgentAcceptRule(entries)
 	}
-	closed := RouteEnv{Agents: map[string]AcceptRule{"closed": agentAccept()}, Assistant: accept("admins", "allowlist"), Allowlist: []string{"friend@example.com"}}
+	closed := RouteEnv{Admins: []string{"ops@example.com"}, Agents: map[string]AcceptRule{"closed": agentAccept()}, Assistant: accept("admins", "allowlist"), Allowlist: []string{"friend@example.com"}}
 	open := RouteEnv{
+		Admins:    []string{"ops@example.com"},
 		Agents:    map[string]AcceptRule{"research": agentAccept("@acme.com")},
 		Assistant: accept("@assistant.com"),
 		Allowlist: []string{"friend@example.com"},
@@ -203,7 +208,7 @@ func TestRouteAcceptRules(t *testing.T) {
 		{"known trusted not accepted", open, IngressMessage{LocalPart: routeLocal, To: routeTo, Tag: "research", From: "friend@example.com", Dmarc: "pass"}, RouteMisrouted, false, ReasonNotAccepted},
 		{"empty agent admin", closed, IngressMessage{LocalPart: routeLocal, To: routeTo, Tag: "closed", From: "ops@example.com", Dmarc: "pass"}, RouteAgent, true, ""},
 		{"empty agent allowlist", closed, IngressMessage{LocalPart: routeLocal, To: routeTo, Tag: "closed", From: "friend@example.com", Dmarc: "pass"}, RouteMisrouted, false, ReasonNotAccepted},
-		{"agent admin not listed", RouteEnv{Agents: map[string]AcceptRule{"research": NewAgentAcceptRule(nil)}}, IngressMessage{LocalPart: routeLocal, To: routeTo, Tag: "research", From: "OPS@example.com", Dmarc: "pass"}, RouteAgent, true, ""},
+		{"agent admin not listed", RouteEnv{Admins: []string{"ops@example.com"}, Agents: map[string]AcceptRule{"research": NewAgentAcceptRule(nil)}}, IngressMessage{LocalPart: routeLocal, To: routeTo, Tag: "research", From: "OPS@example.com", Dmarc: "pass"}, RouteAgent, true, ""},
 		{"assistant domain only", open, IngressMessage{LocalPart: routeLocal, To: routeTo, From: "any@assistant.com", Dmarc: "pass"}, RouteAssistant, true, ""},
 		{"assistant default operator", closed, IngressMessage{LocalPart: routeLocal, To: routeTo, From: "ops@example.com", Dmarc: "pass"}, RouteAssistant, true, ""},
 		{"assistant default allowlist", closed, IngressMessage{LocalPart: routeLocal, To: routeTo, From: "friend@example.com", Dmarc: "pass"}, RouteAssistant, true, ""},
@@ -643,6 +648,7 @@ func testRouteEnv() RouteEnv {
 		return NewAcceptRule(entries)
 	}
 	return RouteEnv{
+		Admins:    []string{"ops@example.com"},
 		Agents:    map[string]AcceptRule{"research": mustRule("@example.net")},
 		Assistant: mustRule("ops@example.com", "friend@example.com", "@example.net"),
 		Allowlist: []string{"friend@example.com"},

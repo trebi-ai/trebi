@@ -56,7 +56,13 @@ func (s *Server) handleOnboardingRestart(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleOnboardingDefaults(w http.ResponseWriter, r *http.Request) {
-	d, err := s.onboarding.ApplyDefaults(r.Context(), s.ws, onboardingHarness{s.harness})
+	var body struct {
+		Admin string `json:"admin"`
+	}
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	d, err := s.onboarding.ApplyDefaults(r.Context(), s.ws, onboardingHarness{s.harness}, body.Admin)
 	if err != nil {
 		writeOnboardingErr(w, err)
 		return
@@ -68,7 +74,7 @@ func writeOnboardingErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, onboarding.ErrRevision):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
-	case errors.Is(err, onboarding.ErrInvalid), errors.Is(err, workspaces.ErrHandle):
+	case errors.Is(err, onboarding.ErrInvalid), errors.Is(err, workspaces.ErrHandle), errors.Is(err, workspaces.ErrAdminInvalid):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	default:
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())

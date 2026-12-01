@@ -57,8 +57,34 @@ func (s *Server) handleEmailStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
+// handleEmailTest mails the admins of one workspace, or of every workspace
+// when the body names none.
 func (s *Server) handleEmailTest(w http.ResponseWriter, r *http.Request) {
-	msgID, err := s.email.Test(r.Context())
+	var body struct {
+		Workspace string `json:"workspace"`
+	}
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	var to []string
+	if ref := strings.TrimSpace(body.Workspace); ref != "" {
+		ws, ok := s.findWorkspace(r.Context(), w, ref)
+		if !ok {
+			return
+		}
+		to = s.ws.Admins(ws)
+	} else {
+		var err error
+		if to, err = s.ws.AdminsOf(r.Context(), nil); err != nil {
+			writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+	}
+	msgID, err := s.email.Test(r.Context(), to)
+	if errors.Is(err, email.ErrNoRecipient) {
+		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "workspace"})
+		return
+	}
 	if err != nil {
 		writeEmailErr(w, err)
 		return
@@ -71,7 +97,7 @@ const emailSendBodyCap = 8 << 20
 
 // handleEmailSend is the explicit send (plan I.3): one message from the
 // workspace address, or the agent subaddress when agent is set. Recipients
-// outside the operator list and the workspace allowlist are a 400.
+// outside the workspace admins and the workspace allowlist are a 400.
 // emailArtifact resolves the artifact of a send in the workspace of the
 // caller.
 func (s *Server) emailArtifact(r *http.Request, ws string, in request.EmailArtifact) (*email.ArtifactRef, error) {
@@ -538,7 +564,7 @@ type recipientRefusal struct {
 	wsID      string
 	allowlist []string          // the current workspace allowlist
 	actor     tools.Actor       // the sender; zero for an operator send
-	rule      *email.AcceptRule // nil is the default gate: admins and the allowlist
+	rule      *email.AcceptRule // nil is the default gate: the workspace admins and the allowlist
 }
 
 func (s *Server) newRecipientRefusal(ws *workspaces.Workspace, actor tools.Actor, rule *email.AcceptRule,

@@ -36,10 +36,13 @@ func setupCommand() *cli.Command {
 			{
 				Name:  "defaults",
 				Usage: "make the Personal workspace and turn on the only AI app that has a login",
-				Flags: []cli.Flag{jsonFlag},
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "admin", Usage: "your email address; you become the admin of Personal (needed when Personal does not exist yet)"},
+					jsonFlag,
+				},
 				Action: func(_ context.Context, c *cli.Command) error {
 					var d onboarding.Defaults
-					return runSetupCall(c, request.BuildOnboardingDefaults(), &d, func() string {
+					return runSetupCall(c, request.BuildOnboardingDefaults(c.String("admin")), &d, func() string {
 						out := "workspace: " + d.Workspace.Name + " (" + d.Workspace.Path + ")"
 						switch {
 						case d.Harness != "":

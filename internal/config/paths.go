@@ -558,7 +558,6 @@ func (l *pathEntryList) addEmail(cfg *Config) {
 	l.add("email.worker", e.Worker, "")
 	l.add("email.token", e.Token, "")
 	l.add("email.domain", e.Domain, "")
-	l.add("email.admins", joinCSV(e.Admins), "")
 	pi := strings.TrimSpace(e.PollInterval)
 	if pi == "" {
 		pi = DefaultEmailPollInterval.String()
@@ -921,12 +920,6 @@ func (c *Config) setEmailKey(path, value string) (handled bool, err error) {
 		c.Email.Token = clearOrValue(value)
 	case "email.domain":
 		c.Email.Domain = clearOrValue(value)
-	case "email.admins":
-		ops, err := parseStringSlice(value, true)
-		if err != nil {
-			return true, fmt.Errorf("email.admins: %w", err)
-		}
-		c.Email.Admins = ops
 	case "email.poll_interval":
 		return true, setDurationOrEmpty(&c.Email.PollInterval, value, path)
 	case "email.require_dmarc":
@@ -1440,7 +1433,6 @@ func pathKeyDescriptions() map[string]string {
 		"email.worker":                  "trebi-mail Worker URL; present enables the email channel",
 		"email.token":                   "secret:<name> holding the shared Worker token",
 		"email.domain":                  "Bare hostname the workspace addresses live on",
-		"email.admins":                  "Comma-separated alert contact and default inbound allowlist",
 		"email.poll_interval":           "Ingress poll period (default 30s; 5s to 10m)",
 		"email.require_dmarc":           "Reject inbound mail without a DMARC pass (default true)",
 		"email.from_name":               "Display name on outbound mail (default Trebi)",

@@ -15,8 +15,8 @@ import (
 
 var _ email.Actions = (*ControlPlane)(nil)
 
-// RouteEnvFor gathers one workspace's routing facts: agent tags and the
-// workspace's own allowlist extension (plan F, A.6).
+// RouteEnvFor gathers one workspace's routing facts: agent tags, the
+// workspace admins, and the workspace's own allowlist extension (plan F, A.6).
 func (c *ControlPlane) RouteEnvFor(ctx context.Context, workspaceID string) (email.RouteEnv, error) {
 	ws, err := c.Workspaces.Get(ctx, workspaceID)
 	if err != nil {
@@ -34,6 +34,7 @@ func (c *ControlPlane) RouteEnvFor(ctx context.Context, workspaceID string) (ema
 		Agents:    agents,
 		Assistant: email.NewAcceptRule(assistantEntries),
 		Allowlist: c.Workspaces.EmailAllowlist(ws),
+		Admins:    c.Workspaces.Admins(ws),
 	}, nil
 }
 

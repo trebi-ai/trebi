@@ -1114,9 +1114,12 @@ func BuildWorkspaceDelete(id string, confirm, deleteFolder bool) HTTPRequest {
 }
 
 // BuildWorkspaceAdd builds POST /v1/workspaces. An empty handle lets the
-// daemon derive one from the name.
-func BuildWorkspaceAdd(path, name, handle string, create bool) HTTPRequest {
+// daemon derive one from the name. The daemon refuses an empty admins list.
+func BuildWorkspaceAdd(path, name, handle string, admins []string, create bool) HTTPRequest {
 	body := map[string]any{}
+	if len(admins) > 0 {
+		body["admins"] = admins
+	}
 	if name != "" {
 		body["name"] = name
 	}
@@ -1171,9 +1174,14 @@ func BuildOnboardingPatch(fields map[string]any) HTTPRequest {
 	return HTTPRequest{Method: "PATCH", Path: "/v1/onboarding", Body: fields}
 }
 
-// BuildOnboardingDefaults builds POST /v1/onboarding/defaults.
-func BuildOnboardingDefaults() HTTPRequest {
-	return HTTPRequest{Method: "POST", Path: "/v1/onboarding/defaults"}
+// BuildOnboardingDefaults builds POST /v1/onboarding/defaults. The admin
+// is the address of the first admin of Personal.
+func BuildOnboardingDefaults(admin string) HTTPRequest {
+	req := HTTPRequest{Method: "POST", Path: "/v1/onboarding/defaults"}
+	if admin != "" {
+		req.Body = map[string]any{"admin": admin}
+	}
+	return req
 }
 
 // BuildOnboardingRestart builds POST /v1/onboarding/restart.
@@ -1191,9 +1199,14 @@ func BuildEmailStatusPath() string {
 	return "/v1/email/status"
 }
 
-// BuildEmailTest builds POST /v1/email/test (fixed message to the admins).
-func BuildEmailTest() HTTPRequest {
-	return HTTPRequest{Method: "POST", Path: "/v1/email/test"}
+// BuildEmailTest builds POST /v1/email/test (fixed message to the admins of
+// a workspace, or of every workspace when none is named).
+func BuildEmailTest(workspace string) HTTPRequest {
+	req := HTTPRequest{Method: "POST", Path: "/v1/email/test"}
+	if workspace != "" {
+		req.Body = map[string]any{"workspace": workspace}
+	}
+	return req
 }
 
 // BuildWorkspaceEmailGetPath builds GET /v1/workspaces/{id}/email. The local

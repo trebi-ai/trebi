@@ -25,7 +25,6 @@ type Settings struct {
 	Worker       string
 	Token        string
 	Domain       string
-	Admins       []string
 	PollInterval time.Duration
 	RequireDMARC bool
 	FromName     string

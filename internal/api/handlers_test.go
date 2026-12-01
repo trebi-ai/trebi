@@ -79,7 +79,7 @@ func TestGapHandlers_RealNotStubs(t *testing.T) {
 	}
 
 	// Register workspace
-	code, wsBody := do("POST", "/v1/workspaces", map[string]string{"path": wsPath, "name": "gaps-ws"})
+	code, wsBody := do("POST", "/v1/workspaces", map[string]any{"path": wsPath, "name": "gaps-ws", "admins": []string{"ops@example.com"}})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, wsBody)
 	}

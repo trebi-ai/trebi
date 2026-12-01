@@ -173,7 +173,7 @@ func TestFileRootSkillPaths(t *testing.T) {
 
 func TestBuildWorkspaceAdd(t *testing.T) {
 	t.Parallel()
-	req := BuildWorkspaceAdd("/tmp/ws", "reports", "acme", true)
+	req := BuildWorkspaceAdd("/tmp/ws", "reports", "acme", []string{"a@example.com", "b@example.com"}, true)
 	if req.Method != "POST" || req.Path != "/v1/workspaces" {
 		t.Fatalf("%+v", req)
 	}
@@ -181,8 +181,14 @@ func TestBuildWorkspaceAdd(t *testing.T) {
 	if body["path"] != "/tmp/ws" || body["name"] != "reports" || body["handle"] != "acme" || body["create"] != true {
 		t.Fatalf("body %+v", body)
 	}
-	req = BuildWorkspaceAdd("", "reports", "", true)
+	if got, _ := body["admins"].([]string); !reflect.DeepEqual(got, []string{"a@example.com", "b@example.com"}) {
+		t.Fatalf("admins %+v", body["admins"])
+	}
+	req = BuildWorkspaceAdd("", "reports", "", nil, true)
 	body, _ = req.Body.(map[string]any)
+	if _, ok := body["admins"]; ok {
+		t.Fatalf("no admins should be omitted: %+v", body)
+	}
 	if _, ok := body["path"]; ok {
 		t.Fatalf("pathless should omit path: %+v", body)
 	}
@@ -1100,6 +1106,17 @@ func TestBuildWorkspaceAndAssistantRequests(t *testing.T) {
 	if p := BuildWorkspaceGetPath("ws1"); p != "/v1/workspaces/ws1" {
 		t.Fatalf("get %s", p)
 	}
+	defaults := BuildOnboardingDefaults("")
+	if defaults.Path != "/v1/onboarding/defaults" || defaults.Body != nil {
+		t.Fatalf("defaults %+v", defaults)
+	}
+	if body, _ := BuildOnboardingDefaults("me@example.com").Body.(map[string]any); body["admin"] != "me@example.com" {
+		t.Fatalf("defaults admin %+v", body)
+	}
+	patch := BuildWorkspacePatch("ws1", nil, nil, map[string]any{"admins": []string{"a@example.com"}})
+	if body, _ := patch.Body.(map[string]any); body["admins"] == nil {
+		t.Fatalf("patch admins %+v", patch)
+	}
 	if p := BuildAssistantGetPath("ws1"); p != "/v1/workspaces/ws1/assistant" {
 		t.Fatalf("asst %s", p)
 	}
@@ -1320,9 +1337,12 @@ func TestBuildEmailRequests(t *testing.T) {
 	if p := BuildEmailStatusPath(); p != "/v1/email/status" {
 		t.Fatalf("status %s", p)
 	}
-	test := BuildEmailTest()
-	if test.Method != "POST" || test.Path != "/v1/email/test" {
+	test := BuildEmailTest("")
+	if test.Method != "POST" || test.Path != "/v1/email/test" || test.Body != nil {
 		t.Fatalf("test %+v", test)
+	}
+	if body, _ := BuildEmailTest("ws1").Body.(map[string]any); body["workspace"] != "ws1" {
+		t.Fatalf("test workspace %+v", body)
 	}
 	rot := BuildWorkspaceEmailRotate("ws_1", "", true)
 	if rot.Method != "POST" || rot.Path != "/v1/workspaces/ws_1/email/rotate?confirm=1" || rot.Body != nil {

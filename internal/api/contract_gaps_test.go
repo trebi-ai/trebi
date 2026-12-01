@@ -125,8 +125,9 @@ Do it.
 	if err := os.WriteFile(filepath.Join(jobDir, "JOB.md"), []byte(md), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, ws, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]string{
-		"path": wsPath, "name": "dry-ws",
+	code, ws, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
+		"admins": []string{"ops@example.com"},
+		"path":   wsPath, "name": "dry-ws",
 	})
 	if code != 201 {
 		t.Fatalf("ws %d %v", code, ws)
@@ -191,8 +192,9 @@ func TestJobMarkdownCreatePutGetPatch(t *testing.T) {
 	if err := os.MkdirAll(wsPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	code, ws, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]string{
-		"path": wsPath, "name": "edit-ws",
+	code, ws, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
+		"admins": []string{"ops@example.com"},
+		"path":   wsPath, "name": "edit-ws",
 	})
 	if code != 201 {
 		t.Fatalf("%d %v", code, ws)

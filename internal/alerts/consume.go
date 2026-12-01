@@ -29,6 +29,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 const (
@@ -1465,7 +1466,7 @@ func (s *Service) runDeliver(ctx context.Context, job deliverJob) {
 	if err := s.st.DB().QueryRowContext(ctx, `SELECT done_at IS NOT NULL FROM inbox_items WHERE id=?`, job.id).Scan(&done); err == nil && done {
 		return
 	}
-	sc := job.opts.scope()
+	sc := s.scope(ctx, job.opts)
 	r := s.opts.Router.Resolve(ctx, sc)
 	if job.route != nil {
 		r = s.opts.Router.ResolveRoute(ctx, sc, job.route)
@@ -1845,13 +1846,15 @@ func (s *Service) CollectDoctorFindings() []DoctorFinding {
 	return append(out, s.harnessVersionFindings(context.Background(), cfg)...)
 }
 
-// notifyFindings reports each layer whose route holds a problem step, and a
-// configured email channel with no address to mail.
+// notifyFindings reports each layer whose route holds a problem step. The
+// global scope fans out to every live workspace. A workspace with no admin
+// is reported by workspaceAdminFindings.
 func (s *Service) notifyFindings(ctx context.Context) []DoctorFinding {
 	if s.opts.Router == nil {
 		return nil
 	}
 	scopes := []notify.Scope{{}}
+	var live []string
 	rows, err := s.st.DB().QueryContext(ctx, `SELECT w.id, COALESCE(j.name,'') FROM workspaces w
 		LEFT JOIN job_index j ON j.workspace_id=w.id AND j.active=1 AND j.retired_at IS NULL AND j.id NOT IN (`+store.ArchivedJobIDsSQL+`) WHERE w.orphaned=0 ORDER BY w.id, j.name`)
 	if err != nil {
@@ -1866,20 +1869,18 @@ func (s *Service) notifyFindings(ctx context.Context) []DoctorFinding {
 		}
 		if !seenWS[ws] {
 			seenWS[ws] = true
+			live = append(live, ws)
 			scopes = append(scopes, notify.Scope{WorkspaceID: ws})
 		}
 		if job != "" {
 			scopes = append(scopes, notify.Scope{WorkspaceID: ws, Job: job})
 		}
 	}
+	scopes[0].Workspaces = live
 	var out []DoctorFinding
 	seen := map[string]bool{}
-	noContact := s.emailOn() && (s.opts.SetupDone == nil || s.opts.SetupDone())
 	for _, sc := range scopes {
 		r := s.opts.Router.Resolve(ctx, sc)
-		if len(r.Contact) > 0 {
-			noContact = false
-		}
 		// Report a route once, at the layer that sets it.
 		key := string(r.Source)
 		switch r.Source {
@@ -1897,7 +1898,7 @@ func (s *Service) notifyFindings(ctx context.Context) []DoctorFinding {
 				continue
 			}
 			// The tray notifies first. Mail follows after the escalation delay.
-			if r.Source == notify.LayerDefault && st.Problem == notify.ProblemEmail {
+			if r.Source == notify.LayerDefault && (st.Problem == notify.ProblemEmail || st.Problem == notify.ProblemNoAddr) {
 				continue
 			}
 			code := "notify_route_invalid"
@@ -1910,12 +1911,6 @@ func (s *Service) notifyFindings(ctx context.Context) []DoctorFinding {
 			})
 			break
 		}
-	}
-	if noContact {
-		out = append(out, DoctorFinding{
-			ID: "notify-no-contact", Severity: "info", Code: "notify_no_contact",
-			Message: "email is on, but no contact and no email.admins are set; alerts stay in the inbox",
-		})
 	}
 	return out
 }
@@ -1966,6 +1961,7 @@ func collectDoctorFindings(st *store.Store, sk *skills.Service, actions ActionsC
 		findings = append(findings, f)
 	}
 	findings = append(findings, alertChannelFindings(context.Background(), st.DB())...)
+	findings = append(findings, workspaceAdminFindings(context.Background(), workspaces.New(st))...)
 	if findings == nil {
 		return []DoctorFinding{}
 	}
