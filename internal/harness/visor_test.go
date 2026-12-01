@@ -144,6 +144,12 @@ func TestProbeFindsVisorToken(t *testing.T) {
 	if got, _ := r.svc.GetState(ctx, "claude"); !got.AuthOK.Valid || got.AuthOK.Int64 != 1 {
 		t.Fatalf("stamp: %+v", got)
 	}
+	if err := r.v.SetHarnessEnv(ctx, "claude", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-bad"}); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := r.svc.Probe(ctx, "claude", SourceProbe); st.Status != AuthExpired {
+		t.Fatalf("rejected token: %+v", st)
+	}
 	if err := r.v.SetHarnessEnv(ctx, "claude", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -363,6 +369,12 @@ func newVisorRig(t *testing.T) *visorRig {
 						return agentwire.AuthOK, nil
 					}
 					return agentwire.AuthMissing, nil
+				},
+				CheckToken: func(_ context.Context, _ agentwire.Harness, token string) (agentwire.AuthState, error) {
+					if token == "sk-ant-oat01-bad" {
+						return agentwire.AuthExpired, nil
+					}
+					return agentwire.AuthOK, nil
 				},
 			},
 		},
