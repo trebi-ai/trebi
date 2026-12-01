@@ -34,6 +34,13 @@ const apiVersion = "dev"
 // inserted, session not yet registered) as a gone session.
 const cliLaunchGrace = 5 * time.Second
 
+// staleRetry and staleTries pace the retry of endStaleSessions while the
+// visor starts: about five minutes.
+const (
+	staleRetry = 15 * time.Second
+	staleTries = 20
+)
+
 // cliRun is the per-run subprocess runtime state owned by the event pump.
 type cliRun struct {
 	sess      *visor.Session
@@ -1489,21 +1496,42 @@ func (s *Service) RecoverCLI(ctx context.Context) {
 			s.parkRestart(ctx, run, nil, "daemon restart (recovered)")
 		}
 	}
-	s.endStaleSessions(ctx)
+	if err := s.endStaleSessions(ctx); err != nil {
+		s.log.Info("old visor sessions: the visor does not answer; try again later", "error", err)
+		go s.retryStaleSessions(ctx)
+	}
+}
+
+// retryStaleSessions tries endStaleSessions again while the visor starts. It
+// stops at success, after staleTries, or when ctx ends.
+func (s *Service) retryStaleSessions(ctx context.Context) {
+	t := time.NewTicker(s.staleRetry)
+	defer t.Stop()
+	for range staleTries {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if s.endStaleSessions(ctx) == nil {
+			return
+		}
+	}
+	s.log.Warn("old visor sessions: the visor did not answer")
 }
 
 // endStaleSessions ends each suspended or lost visor session that its run no
 // longer uses: the run moved to another session, or it ended. The visor
-// forgets an exited session after some days, but never a suspended one.
-func (s *Service) endStaleSessions(ctx context.Context) {
+// forgets an exited session after some days, but never a suspended one. It
+// returns an error only when it cannot list the sessions.
+func (s *Service) endStaleSessions(ctx context.Context) error {
 	host, err := s.SessionHost(ctx)
 	if err != nil {
-		return
+		return err
 	}
 	list, err := host.Sessions(ctx, agentvisor.Filter{States: []agentvisor.State{agentvisor.StateSuspended, agentvisor.StateLost}})
 	if err != nil {
-		s.log.Warn("list old visor sessions", "error", err)
-		return
+		return err
 	}
 	ended := 0
 	for _, sess := range list {
@@ -1527,6 +1555,7 @@ func (s *Service) endStaleSessions(ctx context.Context) {
 	if ended > 0 {
 		s.log.Info("ended old visor sessions", "count", ended)
 	}
+	return nil
 }
 
 // attachCLI follows the live visor session of run again.
