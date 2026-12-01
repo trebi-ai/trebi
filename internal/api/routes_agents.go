@@ -280,6 +280,9 @@ func (s *Server) handleAgentGet(w http.ResponseWriter, r *http.Request) {
 		sum := j.FolderEnvSummary(j.OwnerKit())
 		p.FolderEnv = &sum
 		p.Readiness = s.readiness(r.Context(), ws.ID, j, j.OwnerKit())
+		choice := j.Choice(nil)
+		p.Backup, p.ResolvedBackup, p.BackupSource = j.Backup, &choice.Backup, choice.BackupSource
+		p.RunsOnNow = s.runsOnNow(r.Context(), ws.ID, row.ID, dispatch.KindAgent, j, nil)
 	}
 	routes := s.targetRoutes(r.Context(), ws.ID, row.Name)
 	p.Routes = &routes
@@ -867,6 +870,12 @@ type agentPayload struct {
 	OpenConversations int                 `json:"open_conversations"`
 	Budget            *agentBudget        `json:"budget,omitempty"`
 	Kit               *job.KitYAML        `json:"kit,omitempty"`
+	// Backup is the own setting of the agent; the single GET fills it with
+	// ResolvedBackup, BackupSource, and RunsOnNow.
+	Backup         *bool      `json:"backup,omitempty"`
+	ResolvedBackup *bool      `json:"resolved_backup,omitempty"`
+	BackupSource   string     `json:"backup_source,omitempty"`
+	RunsOnNow      *runsOnNow `json:"runs_on_now,omitempty"`
 	// FolderEnv is the working dir .env; the single GET fills it.
 	FolderEnv *folderenv.Summary `json:"folder_env,omitempty"`
 	// Readiness is what the agent needs on its machine; the single GET fills it.

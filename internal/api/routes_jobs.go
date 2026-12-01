@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -261,7 +262,9 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 		"resolved_harness": choice.Harness, "harness_source": choice.HarnessSource,
 		"resolved_model": choice.Model, "model_source": choice.ModelSource,
 		"resolved_effort": choice.Effort, "effort_source": choice.EffortSource,
-		"active": !j.Disabled, "hash": doc.Hash,
+		"backup": j.Backup, "resolved_backup": choice.Backup, "backup_source": choice.BackupSource,
+		"runs_on_now": s.runsOnNow(r.Context(), row.WorkspaceID, row.ID, row.Kind, j, kit),
+		"active":      !j.Disabled, "hash": doc.Hash,
 		"parse_error": parseErr, "prompt": j.Prompt, "description": j.Description,
 		"inputs":   j.InputList(routed),
 		"triggers": j.Triggers, "routes": s.targetRoutes(r.Context(), row.WorkspaceID, row.Name), "session": j.Session,
@@ -275,6 +278,27 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 		"run_count": runCount,
 		"handoff":   map[string]any{"setting": handoff.Setting, "routed": routed, "allowed": handoff.Allowed(false)},
 	})
+}
+
+// runsOnNow tells where a launch of a job or agent goes now.
+type runsOnNow struct {
+	Harness   string `json:"harness"`
+	BackupFor string `json:"backup_for"`
+}
+
+// runsOnNow is nil while the job runs on its own harness. It names the
+// backup while the harness is near a limit.
+func (s *Server) runsOnNow(ctx context.Context, wsID, jobID, kind string, j *job.Job, kit *job.KitYAML) *runsOnNow {
+	if s.pauses == nil {
+		return nil
+	}
+	cfg, _ := config.Load()
+	rt, err := s.pauses.Route(ctx, cfg, pauses.RouteOpts{WorkspaceID: wsID, JobID: jobID, Kind: kind,
+		Harness: j.ResolvedHarness(kit), NoBackup: !j.BackupAllowed(kit)})
+	if err != nil || rt.BackupFor == "" {
+		return nil
+	}
+	return &runsOnNow{Harness: rt.Harness, BackupFor: rt.BackupFor}
 }
 
 // agentKitsFrom parses the agent rows once and returns each kit by agent

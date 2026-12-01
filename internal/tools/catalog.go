@@ -1906,14 +1906,14 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"list": act("GET /v1/harnesses", Input{}, func(Input) (request.HTTPRequest, error) {
 				return mcpGet(request.BuildHarnessesListPath()), nil
 			}),
-			"patch": act("PATCH /v1/harnesses/{name}", Input{"name": "claude", "enabled": true, "auth_mode": "shared", "model": "opus", "effort": "high", "approval": "ask", "pause_at": 99, "updates": "auto", "version": "2.1.4", "compat": map[string]any{"claude": map[string]any{"hooks": false}}}, func(in Input) (request.HTTPRequest, error) {
+			"patch": act("PATCH /v1/harnesses/{name}", Input{"name": "claude", "enabled": true, "auth_mode": "shared", "model": "opus", "effort": "high", "approval": "ask", "pause_at": 99, "backup": "claude-sling", "updates": "auto", "version": "2.1.4", "compat": map[string]any{"claude": map[string]any{"hooks": false}}}, func(in Input) (request.HTTPRequest, error) {
 				name, err := in.reqStr("name")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				body := in.pick("enabled", "auth_mode", "model", "effort", "approval", "pause_at", "updates", "version", "compat", "label", "env")
+				body := in.pick("enabled", "auth_mode", "model", "effort", "approval", "pause_at", "backup", "updates", "version", "compat", "label", "env")
 				if len(body) == 0 {
-					return request.HTTPRequest{}, fmt.Errorf("set at least one of enabled, auth_mode, model, effort, approval, pause_at, updates, version, compat, label, env")
+					return request.HTTPRequest{}, fmt.Errorf("set at least one of enabled, auth_mode, model, effort, approval, pause_at, backup, updates, version, compat, label, env")
 				}
 				if err := in.checkHarnessEnv("/settings/harnesses?configure=" + url.QueryEscape(name) + "&tab=auth"); err != nil {
 					return request.HTTPRequest{}, err
@@ -2802,6 +2802,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				return request.BuildPauseUpdate(id, spec), nil
 			}),
 			"resume": idReq("POST /v1/pauses/{id}/resume", "id", "pse_0123456789abcdef", request.BuildPauseResume),
+			"hold":   idReq("POST /v1/pauses/{id}/hold", "id", "pse_0123456789abcdef", request.BuildPauseHold),
 		},
 
 		"queue": {
@@ -3858,9 +3859,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 // jobPatchFields are the flat fields job.patch accepts. They mirror the keys
 // job.MergePatchFrontmatter honors; an unknown key is a validation error.
 // connectors is a list.
-// contact, notify, env_file, keep_runs, and team.handoff take null to remove the key (inherit).
+// contact, notify, env_file, backup, keep_runs, and team.handoff take null to remove the key (inherit).
 var jobPatchFields = []string{ //nolint:gochecknoglobals // static field list, never mutated
-	"disabled", "harness", "model", "effort", "title", "description", "working_dir", "env_file", "connectors", "followup_prompt", "folder", "session", "contact", "notify", "inputs", "triggers", "keep_runs", "team.handoff",
+	"disabled", "harness", "model", "effort", "backup", "title", "description", "working_dir", "env_file", "connectors", "followup_prompt", "folder", "session", "contact", "notify", "inputs", "triggers", "keep_runs", "team.handoff",
 }
 
 // agentPatchFields add kit, which only an agent self-patch accepts: the
@@ -4362,7 +4363,7 @@ func logLinesTransform(in Input, _ int, body []byte) ([]byte, error) {
 // routeKey names the patch keys where null is a value: it removes the key so
 // the layer inherits.
 func routeKey(k string) bool {
-	return k == "contact" || k == "notify" || k == "env_file" || k == "email_allowlist"
+	return k == "contact" || k == "notify" || k == "env_file" || k == "email_allowlist" || k == "backup"
 }
 
 // buildRequestCreate reads the create input of the request tool.

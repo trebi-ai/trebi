@@ -13,7 +13,7 @@ What a pause holds:
 
 Trebi pauses a harness itself when one of its usage windows reaches `pause_at` percent (see `harness.patch`), until the window resets. Such a pause has `source: limit` and `created_by: trebi`. When a person resumes it early, Trebi does not pause that harness again until that reset.
 
-A pause row has `id`, `scope` (`all`, `workspace`, `harness`, or `agent`), `target` (the workspace ID, the harness name, or the agent ID; empty for `all`), `label` (the name to show the user), `until` (RFC 3339, or `null` for "until resumed"), `missed` (`skip` or `once`), `source` (`user` or `limit`), `note`, `created_by`, `created_at`, `ended_at`, `ended_by` (`user` or `expiry`), `skipped_fires` (the number of scheduled runs skipped), `revision`, and `active`.
+A pause row has `id`, `scope` (`all`, `workspace`, `harness`, or `agent`), `target` (the workspace ID, the harness name, or the agent ID; empty for `all`), `label` (the name to show the user), `until` (RFC 3339, or `null` for "until resumed"), `missed` (`skip` or `once`), `source` (`user` or `limit`), `note`, `created_by`, `created_at`, `ended_at`, `ended_by` (`user` or `expiry`), `skipped_fires` (the number of scheduled runs skipped), `revision`, `active`, and `no_backup` (only when `true`: the jobs stay on the harness, see `hold`).
 
 Jobs and agents in a list have `held_by` (`{pause_id, scope, target, label, until}`) when a pause holds them, and the status `held` when no run is live.
 
@@ -44,6 +44,10 @@ Change the end, the missed runs, or the note of an open pause. The scope cannot 
 - `for` (string, optional): as in `set`, from now.
 - `missed` (string, optional): `skip` or `once`.
 - `note` (string, optional): the note. `""` clears it.
+
+### hold
+Keep the jobs of a harness near its usage limit on that harness. Trebi then moves no run to the backup harness (see `harness.patch`, `backup`) until the pause ends, and the jobs wait for the reset. The backup setting stays. Only an open pause with `source: limit` can hold; any other pause answers 400. A held pause has `no_backup: true`.
+- `id` (string, required): pause id.
 
 ### resume
 End a pause now. The waiting event runs start, and with `missed: once` each job that missed a run runs one time.

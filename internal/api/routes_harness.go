@@ -20,6 +20,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/pauses"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -137,11 +138,27 @@ func (s *Server) harnessRow(ctx context.Context, cfg *config.Config, info harnes
 	row["effort"] = effort
 	row["approval"] = cfg.HarnessApproval(info.Name)
 	row["pause_at"] = cfg.HarnessPauseAt(info.Name)
+	row["backup"] = emptyNil(cfg.HarnessBackup(info.Name))
+	row["backup_active"] = s.backupActive(ctx, cfg, info.Name)
+	row["reports_usage"] = config.HarnessReportsUsage(kind)
 	row["asks_approval"] = config.HarnessAsksApproval(kind)
 	row["effort_levels"] = config.HarnessEffortLevels(kind)
 	row["own_files"] = s.harness.OwnCount(ctx, info.Name)
 	s.versionRow(ctx, cfg, info.Name, row)
 	return row
+}
+
+// backupActive tells where the jobs of a harness run now: its backup, while
+// the harness is near a limit. It is nil when they run on the harness.
+func (s *Server) backupActive(ctx context.Context, cfg *config.Config, name string) map[string]any {
+	if s.pauses == nil || cfg.HarnessBackup(name) == "" {
+		return nil
+	}
+	rt, err := s.pauses.Route(ctx, cfg, pauses.RouteOpts{Harness: name, Kind: "job"})
+	if err != nil || rt.BackupFor == "" {
+		return nil
+	}
+	return map[string]any{"harness": rt.Harness, "until": rt.Until, "pause_id": emptyNil(rt.PauseID)}
 }
 
 // harnessRowFor builds the row of one harness after a change.
@@ -237,11 +254,48 @@ func (s *Server) handleHarnessDelete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := s.relinkBackups(r.Context(), cfg, name); err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
 	if err := s.harness.DeleteVariant(r.Context(), name); err != nil {
 		writeHarnessErr(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// relinkBackups gives each harness that uses gone as its backup the backup of
+// gone. A uses V and V uses B: A then uses B.
+func (s *Server) relinkBackups(ctx context.Context, cfg *config.Config, gone string) error {
+	next := cfg.HarnessBackup(gone)
+	var users []string
+	for _, t := range cfg.Tools.Names() {
+		if t != gone && cfg.HarnessBackup(t) == gone {
+			users = append(users, t)
+		}
+	}
+	if len(users) == 0 {
+		return nil
+	}
+	for _, t := range users {
+		to := next
+		if to == t {
+			to = ""
+		}
+		if err := cfg.SetPath("tools."+t+".backup", to); err != nil {
+			return err
+		}
+	}
+	if err := cfg.Save(); err != nil {
+		return err
+	}
+	for _, t := range users {
+		if err := s.harness.PublishUpdated(ctx, t, map[string]string{"backup": cfg.HarnessBackup(t)}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // moveHarnessUsers points the jobs, the default, and the assistant that use

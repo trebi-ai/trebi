@@ -2468,6 +2468,11 @@ func BuildHarnessUpdate(name string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/harnesses/" + url.PathEscape(name) + "/update"}
 }
 
+// BuildPauseHold builds POST /v1/pauses/{id}/hold.
+func BuildPauseHold(id string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/pauses/" + url.PathEscape(id) + "/hold"}
+}
+
 // BuildHarnessVersionsCheck builds POST /v1/harnesses/{name}/versions/check.
 func BuildHarnessVersionsCheck(name string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/harnesses/" + url.PathEscape(name) + "/versions/check"}
@@ -2475,7 +2480,7 @@ func BuildHarnessVersionsCheck(name string) HTTPRequest {
 
 // BuildHarnessPatch builds PATCH /v1/harnesses/{name}. body holds any of
 // enabled, auth_mode, model, effort, updates, version, compat, label, env,
-// and pause_at.
+// pause_at, and backup.
 func BuildHarnessPatch(name string, body map[string]any) HTTPRequest {
 	return HTTPRequest{
 		Method: "PATCH",

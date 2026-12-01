@@ -184,6 +184,7 @@ trebi pause resume <pause-id> | all | workspace reports | harness claude
 - A run that you start by hand runs, with a warning. A live run continues. The assistant is never paused.
 - `trebi job list --json` and `trebi agent list --json` give `held_by` and the status `held`.
 - Trebi pauses a harness itself when a usage window reaches its `pause_at` percent (default 99), until the window resets. `trebi harness set claude --pause-at 95` changes it; `--pause-at off` turns it off. Resume such a pause early and Trebi does not pause that harness again until that reset.
+- `trebi harness set claude --backup codex` sends new runs to `codex` while `claude` is near its limit. A run that a limit stops partway starts again on `codex`. `trebi job patch <job> backup=false` keeps one job on its harness. `trebi pause hold <id>` stops the backup for one pause. `--backup ""` clears the setting.
 - An agent run cannot pause or resume. The MCP `pause` tool has the same actions.
 
 ## Rename
