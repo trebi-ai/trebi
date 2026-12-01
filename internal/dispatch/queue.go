@@ -107,6 +107,11 @@ type LaunchRequest struct {
 	ConversationID string            `json:"conversation_id,omitempty"`
 	Event          *LaunchEvent      `json:"event,omitempty"`
 	ChainPath      []string          `json:"chain_path,omitempty"`
+	// Routed: the harness came from the job. The launch routes to a backup.
+	// Harness then holds the job harness, or is empty.
+	Routed bool `json:"routed,omitempty"`
+	// PreviousRunID is the run that a limit stopped. The new run follows it.
+	PreviousRunID string `json:"previous_run_id,omitempty"`
 }
 
 // LaunchEvent is the stored event of a run that a person starts from it.

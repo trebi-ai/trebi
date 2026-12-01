@@ -241,6 +241,29 @@ func TestCLIFailingResultClassifies(t *testing.T) {
 	}
 }
 
+type limitRecorder struct{ ch chan string }
+
+func (r limitRecorder) RunLimited(_ context.Context, run *runs.Run) { r.ch <- run.ID }
+
+// TestCLILimitCallsHook: a limit that stops a run partway calls the limit hook
+// with the ended run.
+func TestCLILimitCallsHook(t *testing.T) {
+	svc, _, _ := cliFixture(t, agentwire.FakeDriver{
+		Script: `read -r line; echo '{"type":"result","subtype":"error_during_execution","is_error":true,"text":"You have hit your session limit","end_reason":"limit"}'`,
+	})
+	rec := limitRecorder{ch: make(chan string, 1)}
+	svc.SetLimitHook(rec)
+	run := launchCLIJob(t, svc)
+	select {
+	case id := <-rec.ch:
+		if id != run.ID {
+			t.Fatalf("hook run %s, want %s", id, run.ID)
+		}
+	case <-time.After(waittest.D(10 * time.Second)):
+		t.Fatal("limit hook not called")
+	}
+}
+
 // TestCLIReportedFailure ends a job run as failed when its last message has
 // the failure line.
 func TestCLIReportedFailure(t *testing.T) {

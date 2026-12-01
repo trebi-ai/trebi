@@ -333,6 +333,9 @@ type Run struct {
 	BlockedBy *SkipBlock `json:"blocked_by,omitempty"`
 	QueueID   string     `json:"queue_id,omitempty"`
 	TraceID   string     `json:"trace_id"`
+	// BackupFor is the harness that this run stands in for: its limit moved
+	// the job to this harness.
+	BackupFor string `json:"backup_for,omitempty"`
 	// MemoryHash is the launch-time MEMORY.md hash; empty when memory is off.
 	MemoryHash string `json:"memory_hash,omitempty"`
 	// RuntimePID is the subprocess child pid for runtime=cli runs.

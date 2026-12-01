@@ -249,6 +249,7 @@ func (r *Reaper) checkOne(ctx context.Context, run *Run, now time.Time, sessions
 		if n >= 2 {
 			r.svc.emitLimitExceeded(ctx, run.Harness, run.ID)
 			r.finish(ctx, run, StatusFailed, EndLimit)
+			r.svc.limitStopped(run.ID)
 		}
 		return
 	}
