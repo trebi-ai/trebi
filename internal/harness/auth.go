@@ -520,8 +520,9 @@ func (s *Service) visorToken(ctx context.Context, name string, st AuthStatus) Au
 }
 
 // VisorToken gives OK when the visor keeps one of keys in the env of the
-// harness, for example the token of a terminal login. The visor gives only
-// the env keys, not the values. Each probe that gates a run must use it.
+// harness, for example the token of a terminal login, and the vendor accepts
+// it. The visor gives only the env keys and its check, not the values. Each
+// probe that gates a run must use it.
 func VisorToken(ctx context.Context, v Visor, name string, keys []string, st AuthStatus) AuthStatus {
 	if len(keys) == 0 {
 		return st
@@ -531,10 +532,15 @@ func VisorToken(ctx context.Context, v Visor, name string, keys []string, st Aut
 		return st
 	}
 	for _, k := range keys {
-		if slices.Contains(h.EnvKeys, k) {
-			st.Status, st.Detail, st.Hint = AuthOK, "key ("+k+")", ""
+		if !slices.Contains(h.EnvKeys, k) {
+			continue
+		}
+		if h.Auth == agentvisor.AuthExpired {
+			st.Status, st.Detail = AuthExpired, "the saved login was not accepted; log in again"
 			return st
 		}
+		st.Status, st.Detail, st.Hint = AuthOK, "key ("+k+")", ""
+		return st
 	}
 	return st
 }
