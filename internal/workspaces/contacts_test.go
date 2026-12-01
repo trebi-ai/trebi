@@ -204,43 +204,6 @@ func TestContactRulesSkipsArchivedAgent(t *testing.T) {
 	}
 }
 
-// policyFixture makes a workspace with one agent (ops) and two jobs, one
-// with its own contacts and one with a route sender.
-func policyFixture(t *testing.T) (*workspaces.Service, *workspaces.Workspace) {
-	t.Helper()
-	svc := workspaces.New(openTest(t))
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "agents", "ops", "AGENT.md"), "---\ndescription: Test agent.\ncontacts: [agent@x.io]\n---\n\nOps.\n")
-	writeFile(t, filepath.Join(root, "agents", "ops", "digest", "JOB.md"), "---\nharness: fake\ncontacts: [job@x.io, \"@jobs.io\"]\n---\n\nDo work.\n")
-	writeFile(t, filepath.Join(root, "agents", "ops", "routed", "JOB.md"), "---\nharness: fake\n---\n\nDo work.\n")
-	writeFile(t, filepath.Join(root, "agents", "ops", "plain", "JOB.md"), "---\nharness: fake\n---\n\nDo work.\n")
-	routingtest.Write(t, root, "email", routing.File{Mode: routing.ModeOff, Routes: []routing.Route{
-		{Job: "ops/routed", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Allowlist: []string{"route@x.io"}}},
-	}})
-	ws, err := svc.AddWith(context.Background(), workspaces.AddOpts{Path: root, Name: "demo", Admins: []string{"boss@x.io"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	list := []string{"ws@x.io", "@partner.io"}
-	if ws, err = svc.Patch(context.Background(), ws.ID, workspaces.Patch{Contacts: &list}); err != nil {
-		t.Fatal(err)
-	}
-	return svc, ws
-}
-
-func checkAddrs(t *testing.T, svc *workspaces.Service, ws *workspaces.Workspace, sender workspaces.Sender, want map[string]bool) {
-	t.Helper()
-	for addr, ok := range want {
-		_, v, err := svc.CheckSend(context.Background(), ws, sender, []contacts.Target{contacts.Email(addr)})
-		if err != nil {
-			t.Fatalf("%+v %s: %v", sender, addr, err)
-		}
-		if got := v.Decision == contacts.DecisionSend; got != ok {
-			t.Errorf("%+v to %s: send = %v, want %v", sender, addr, got, ok)
-		}
-	}
-}
-
 func TestContactPolicyPersonDefault(t *testing.T) {
 	t.Parallel()
 	svc, ws := policyFixture(t)
@@ -361,5 +324,42 @@ func TestJobHandoffSetting(t *testing.T) {
 	}
 	if _, err := svc.JobHandoff(ctx, ws.ID, owner.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("agent id: %v", err)
+	}
+}
+
+// policyFixture makes a workspace with one agent (ops) and two jobs, one
+// with its own contacts and one with a route sender.
+func policyFixture(t *testing.T) (*workspaces.Service, *workspaces.Workspace) {
+	t.Helper()
+	svc := workspaces.New(openTest(t))
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "agents", "ops", "AGENT.md"), "---\ndescription: Test agent.\ncontacts: [agent@x.io]\n---\n\nOps.\n")
+	writeFile(t, filepath.Join(root, "agents", "ops", "digest", "JOB.md"), "---\nharness: fake\ncontacts: [job@x.io, \"@jobs.io\"]\n---\n\nDo work.\n")
+	writeFile(t, filepath.Join(root, "agents", "ops", "routed", "JOB.md"), "---\nharness: fake\n---\n\nDo work.\n")
+	writeFile(t, filepath.Join(root, "agents", "ops", "plain", "JOB.md"), "---\nharness: fake\n---\n\nDo work.\n")
+	routingtest.Write(t, root, "email", routing.File{Mode: routing.ModeOff, Routes: []routing.Route{
+		{Job: "ops/routed", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Allowlist: []string{"route@x.io"}}},
+	}})
+	ws, err := svc.AddWith(context.Background(), workspaces.AddOpts{Path: root, Name: "demo", Admins: []string{"boss@x.io"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := []string{"ws@x.io", "@partner.io"}
+	if ws, err = svc.Patch(context.Background(), ws.ID, workspaces.Patch{Contacts: &list}); err != nil {
+		t.Fatal(err)
+	}
+	return svc, ws
+}
+
+func checkAddrs(t *testing.T, svc *workspaces.Service, ws *workspaces.Workspace, sender workspaces.Sender, want map[string]bool) {
+	t.Helper()
+	for addr, ok := range want {
+		_, v, err := svc.CheckSend(context.Background(), ws, sender, []contacts.Target{contacts.Email(addr)})
+		if err != nil {
+			t.Fatalf("%+v %s: %v", sender, addr, err)
+		}
+		if got := v.Decision == contacts.DecisionSend; got != ok {
+			t.Errorf("%+v to %s: send = %v, want %v", sender, addr, got, ok)
+		}
 	}
 }

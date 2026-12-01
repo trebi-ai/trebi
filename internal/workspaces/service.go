@@ -244,6 +244,27 @@ func (y *trebiYAML) applyAdmins(p Patch) error {
 	return nil
 }
 
+// trebiYAMLEmail is a probe for the removed email block. A trebi.yaml that
+// holds email.allowlist fails to load and names the fix.
+type trebiYAMLEmail struct {
+	Allowlist yaml.Node `yaml:"allowlist,omitempty"`
+}
+
+// UnmarshalYAML refuses the removed email.allowlist key.
+func (y *trebiYAML) UnmarshalYAML(n *yaml.Node) error {
+	type plain trebiYAML
+	var p plain
+	if err := n.Decode(&p); err != nil {
+		return err
+	}
+	if p.Email != nil && !p.Email.Allowlist.IsZero() {
+		return errors.New("email.allowlist: renamed to contacts")
+	}
+	p.Email = nil
+	*y = trebiYAML(p)
+	return nil
+}
+
 // applyContacts writes the contacts of p. A clear, or an empty list, drops the
 // key; every other key of trebi.yaml stays.
 func (y *trebiYAML) applyContacts(p Patch) error {
@@ -265,27 +286,6 @@ func (y *trebiYAML) applyContacts(p Patch) error {
 	if len(y.Contacts) == 0 {
 		y.Contacts = nil
 	}
-	return nil
-}
-
-// trebiYAMLEmail is a probe for the removed email block. A trebi.yaml that
-// holds email.allowlist fails to load and names the fix.
-type trebiYAMLEmail struct {
-	Allowlist yaml.Node `yaml:"allowlist,omitempty"`
-}
-
-// UnmarshalYAML refuses the removed email.allowlist key.
-func (y *trebiYAML) UnmarshalYAML(n *yaml.Node) error {
-	type plain trebiYAML
-	var p plain
-	if err := n.Decode(&p); err != nil {
-		return err
-	}
-	if p.Email != nil && !p.Email.Allowlist.IsZero() {
-		return errors.New("email.allowlist: renamed to contacts")
-	}
-	p.Email = nil
-	*y = trebiYAML(p)
 	return nil
 }
 

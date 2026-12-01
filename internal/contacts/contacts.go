@@ -78,39 +78,6 @@ func ParseEntry(s string) (Entry, error) {
 	return Entry{}, errors.New(`want "admins", "workspace", an address, a @domain, or <connection>:<id>`)
 }
 
-func parseChannel(value string) (Entry, error) {
-	via, id, _ := strings.Cut(value, ":")
-	id = strings.TrimSpace(id)
-	switch {
-	case !slugRE.MatchString(via):
-		return Entry{}, fmt.Errorf("%q is not a connection name; use lowercase letters, digits, and dashes", via)
-	case id == "":
-		return Entry{}, fmt.Errorf("%q has no person or room id after the colon", value)
-	}
-	return Entry{Kind: KindChannel, Value: id, Via: via}, nil
-}
-
-func validDomain(domain string) error {
-	if domain == "" || strings.ContainsAny(domain, " \t@*") {
-		return fmt.Errorf("invalid domain %q", domain)
-	}
-	labels := strings.Split(domain, ".")
-	if len(labels) < 2 {
-		return fmt.Errorf("invalid domain %q", domain)
-	}
-	for _, label := range labels {
-		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
-			return fmt.Errorf("invalid domain %q", domain)
-		}
-		for _, r := range label {
-			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
-				return fmt.Errorf("invalid domain %q", domain)
-			}
-		}
-	}
-	return nil
-}
-
 // String is the canonical form, as written to files.
 func (e Entry) String() string {
 	switch e.Kind {
@@ -139,8 +106,6 @@ func (e *ListError) In(field string) *ListError {
 	c.Field = field
 	return &c
 }
-
-func listError(i int, msg string) error { return &ListError{Field: "contacts", Index: i, Msg: msg} }
 
 // List is a contact list.
 type List []Entry
@@ -339,3 +304,38 @@ func (p Policy) Check(targets []Target, env Env) Verdict {
 	}
 	return Verdict{Decision: DecisionRefuse, Outside: outside}
 }
+
+func parseChannel(value string) (Entry, error) {
+	via, id, _ := strings.Cut(value, ":")
+	id = strings.TrimSpace(id)
+	switch {
+	case !slugRE.MatchString(via):
+		return Entry{}, fmt.Errorf("%q is not a connection name; use lowercase letters, digits, and dashes", via)
+	case id == "":
+		return Entry{}, fmt.Errorf("%q has no person or room id after the colon", value)
+	}
+	return Entry{Kind: KindChannel, Value: id, Via: via}, nil
+}
+
+func validDomain(domain string) error {
+	if domain == "" || strings.ContainsAny(domain, " \t@*") {
+		return fmt.Errorf("invalid domain %q", domain)
+	}
+	labels := strings.Split(domain, ".")
+	if len(labels) < 2 {
+		return fmt.Errorf("invalid domain %q", domain)
+	}
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return fmt.Errorf("invalid domain %q", domain)
+		}
+		for _, r := range label {
+			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+				return fmt.Errorf("invalid domain %q", domain)
+			}
+		}
+	}
+	return nil
+}
+
+func listError(i int, msg string) error { return &ListError{Field: "contacts", Index: i, Msg: msg} }

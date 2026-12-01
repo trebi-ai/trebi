@@ -156,44 +156,6 @@ type ReportYAML struct {
 	To    []string `yaml:"to,omitempty"`
 }
 
-// normalizeOperatorKeys checks the operator-only keys and rejects them where
-// they do not belong. Job files cannot carry any operator key.
-func normalizeOperatorKeys(path string, fm *Frontmatter) error {
-	kind := kindFromPath(path)
-	if kind == "job" && (fm.Email != nil || fm.Kit != nil || fm.Budget != nil || fm.Report != nil) {
-		return fmt.Errorf("operator keys email, kit, budget, and report are not allowed in JOB.md")
-	}
-	if fm.Budget != nil {
-		if fm.Budget.MonthlyUSD <= 0 {
-			return fmt.Errorf("budget.monthly_usd must be greater than zero")
-		}
-		if fm.Budget.OnExceed == "" {
-			fm.Budget.OnExceed = "pause"
-		}
-		if fm.Budget.OnExceed != "pause" && fm.Budget.OnExceed != "alert" {
-			return fmt.Errorf("budget.on_exceed must be pause or alert")
-		}
-	}
-	if fm.Report != nil {
-		if (fm.Report.Cron == "") == (fm.Report.Every == "") {
-			return fmt.Errorf("report: set exactly one of cron or every")
-		}
-		if _, err := fm.Report.Recipients(); err != nil {
-			return err
-		}
-	}
-	if fm.Email == nil {
-		return nil
-	}
-	if !fm.Email.Accept.IsZero() {
-		return errors.New("email.accept: renamed to contacts")
-	}
-	if fm.Email.Style != nil {
-		return fm.Email.Style.Validate()
-	}
-	return nil
-}
-
 // Recipients parses report.to. A report goes by email, so a channel entry is
 // an error.
 func (r *ReportYAML) Recipients() (contacts.List, error) {
@@ -268,4 +230,58 @@ func parseArtifacts(in []ArtifactYAML) ([]ArtifactYAML, error) {
 		return nil, nil
 	}
 	return out, nil
+}
+
+// normalizeOperatorKeys checks the operator-only keys and rejects them where
+// they do not belong. Job files cannot carry any operator key.
+func normalizeOperatorKeys(path string, fm *Frontmatter) error {
+	kind := kindFromPath(path)
+	if kind == "job" && (fm.Email != nil || fm.Kit != nil || fm.Budget != nil || fm.Report != nil) {
+		return fmt.Errorf("operator keys email, kit, budget, and report are not allowed in JOB.md")
+	}
+	if err := fm.Budget.normalize(); err != nil {
+		return err
+	}
+	if fm.Report != nil {
+		if (fm.Report.Cron == "") == (fm.Report.Every == "") {
+			return fmt.Errorf("report: set exactly one of cron or every")
+		}
+		if _, err := fm.Report.Recipients(); err != nil {
+			return err
+		}
+	}
+	return fm.Email.validate()
+}
+
+// normalize checks the budget and fills the default on_exceed. A nil budget
+// is valid.
+func (b *BudgetYAML) normalize() error {
+	if b == nil {
+		return nil
+	}
+	if b.MonthlyUSD <= 0 {
+		return fmt.Errorf("budget.monthly_usd must be greater than zero")
+	}
+	if b.OnExceed == "" {
+		b.OnExceed = "pause"
+	}
+	if b.OnExceed != "pause" && b.OnExceed != "alert" {
+		return fmt.Errorf("budget.on_exceed must be pause or alert")
+	}
+	return nil
+}
+
+// validate refuses the removed accept key and checks the style. A nil block
+// is valid.
+func (e *EmailYAML) validate() error {
+	if e == nil {
+		return nil
+	}
+	if !e.Accept.IsZero() {
+		return errors.New("email.accept: renamed to contacts")
+	}
+	if e.Style != nil {
+		return e.Style.Validate()
+	}
+	return nil
 }
