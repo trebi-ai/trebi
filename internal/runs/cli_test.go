@@ -557,6 +557,71 @@ while read -r l; do case "$l" in *"go on"*) echo '{"type":"result","subtype":"su
 	}
 }
 
+// staleHost is a visor host with fixed sessions that records the stops.
+type staleHost struct {
+	visor.Host
+	list    []agentvisor.Session
+	mu      sync.Mutex
+	stopped []string
+}
+
+func (h *staleHost) Sessions(context.Context, agentvisor.Filter) ([]agentvisor.Session, error) {
+	return h.list, nil
+}
+
+func (h *staleHost) Session(_ context.Context, id string) (agentvisor.Session, error) {
+	return agentvisor.Session{}, agentvisor.ErrNotFound
+}
+
+func (h *staleHost) Stop(_ context.Context, id string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stopped = append(h.stopped, id)
+	return nil
+}
+
+// TestRecoverEndsStaleSessions: at boot, a suspended or lost visor session
+// ends when its run uses another session or has ended.
+func TestRecoverEndsStaleSessions(t *testing.T) {
+	svc, st, _ := cliFixture(t, agentwire.FakeDriver{})
+	ctx := context.Background()
+	row := func(status runs.Status, visorID string) string {
+		r, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "claude"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.DB().ExecContext(ctx, `UPDATE runs SET status=?, visor_session_id=? WHERE id=?`, string(status), visorID, r.ID); err != nil {
+			t.Fatal(err)
+		}
+		return r.ID
+	}
+	moved := row(runs.StatusComplete, "ses_new")
+	ended := row(runs.StatusComplete, "ses_ended")
+	parked := row(runs.StatusParked, "ses_parked")
+	running := row(runs.StatusRunning, "ses_now")
+	sess := func(id string, st agentvisor.State, run string) agentvisor.Session {
+		s := agentvisor.Session{ID: id, State: st}
+		if run != "" {
+			s.Labels = map[string]string{runs.LabelRun: run}
+		}
+		return s
+	}
+	host := &staleHost{list: []agentvisor.Session{
+		sess("ses_moved", agentvisor.StateSuspended, moved),
+		sess("ses_ended", agentvisor.StateLost, ended),
+		sess("ses_parked", agentvisor.StateSuspended, parked),
+		sess("ses_old", agentvisor.StateSuspended, running),
+		sess("ses_other", agentvisor.StateSuspended, ""),
+		sess("ses_norun", agentvisor.StateSuspended, "01NORUN"),
+	}}
+	svc.SetSessionHost(host)
+	svc.RecoverCLI(ctx)
+	slices.Sort(host.stopped)
+	if want := []string{"ses_ended", "ses_moved", "ses_old"}; !slices.Equal(host.stopped, want) {
+		t.Fatalf("stopped %q, want %q", host.stopped, want)
+	}
+}
+
 // TestCLIConcurrentApprovals pins the keyed approval path (A.10): two wire
 // permissions each open their own row, and each decision reaches the session.
 func TestCLIConcurrentApprovals(t *testing.T) {
