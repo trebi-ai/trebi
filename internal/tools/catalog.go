@@ -715,15 +715,15 @@ func (in Input) agentSpec() (request.AgentSpec, error) {
 	if err != nil {
 		return request.AgentSpec{}, err
 	}
-	var accept []string
-	if raw, _ := in.str("accept"); raw != "" {
-		accept = strings.Split(raw, ",")
+	list, err := in.strList("contacts")
+	if err != nil {
+		return request.AgentSpec{}, err
 	}
 	inputs, _ := in["inputs"].(map[string]string)
 	return request.AgentSpec{
 		Name: v[0], Workspace: v[1], Content: v[2], Prompt: v[3], Harness: v[4], Description: v[5],
 		Cron: t[0], Every: t[1],
-		Title: m[0], Template: m[1], EmailAccept: accept, Inputs: inputs,
+		Title: m[0], Template: m[1], Contacts: list, Inputs: inputs,
 	}, nil
 }
 
@@ -1531,9 +1531,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				route := in.pick("contact", "notify", "email_allowlist", "chains", "handle", "admins")
+				route := in.pick("contact", "notify", "contacts", "chains", "handle", "admins")
 				if name == nil && gitEnabled == nil && len(route) == 0 {
-					return request.HTTPRequest{}, fmt.Errorf("give at least one of name, handle, git_enabled, admins, contact, notify, email_allowlist, chains")
+					return request.HTTPRequest{}, fmt.Errorf("give at least one of name, handle, git_enabled, admins, contact, notify, contacts, chains")
 				}
 				return request.BuildWorkspacePatch(id, name, gitEnabled, route), nil
 			}),
@@ -3561,9 +3561,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				return request.BuildEmailTest(ws), nil
 			}),
 			// Plan I.3: recipients must pass the send gate of the actor. For
-			// a job that is the workspace admins, the workspace allowlist, its own email
-			// trigger allowlist, and the owner agent email.accept rule; the
-			// API answers 400 for anyone else. Give text (Markdown) or html,
+			// a job that is the workspace admins, the workspace contacts, its own
+			// contacts, its email route senders, and the contacts of its owner
+			// agent; the API answers 400 for anyone else. Give text (Markdown) or html,
 			// not both: Trebi makes the other part.
 			"send": actSamples("POST /v1/email/send",
 				Input{"workspace": "ws1", "agent": "research", "to": []any{"ops@example.com"},
@@ -3871,9 +3871,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 // jobPatchFields are the flat fields job.patch accepts. They mirror the keys
 // job.MergePatchFrontmatter honors; an unknown key is a validation error.
 // connectors is a list.
-// contact, notify, env_file, backup, keep_runs, and team.handoff take null to remove the key (inherit).
+// contact, contacts, notify, env_file, backup, keep_runs, and team.handoff take null to remove the key (inherit).
 var jobPatchFields = []string{ //nolint:gochecknoglobals // static field list, never mutated
-	"disabled", "harness", "model", "effort", "backup", "title", "description", "working_dir", "env_file", "connectors", "followup_prompt", "folder", "session", "contact", "notify", "inputs", "triggers", "keep_runs", "team.handoff",
+	"disabled", "harness", "model", "effort", "backup", "title", "description", "working_dir", "env_file", "connectors", "followup_prompt", "folder", "session", "contact", "contacts", "notify", "inputs", "triggers", "keep_runs", "team.handoff",
 }
 
 // agentPatchFields add kit, which only an agent self-patch accepts: the
@@ -4375,7 +4375,7 @@ func logLinesTransform(in Input, _ int, body []byte) ([]byte, error) {
 // routeKey names the patch keys where null is a value: it removes the key so
 // the layer inherits.
 func routeKey(k string) bool {
-	return k == "contact" || k == "notify" || k == "env_file" || k == "email_allowlist" || k == "backup" || k == "admins"
+	return k == "contact" || k == "notify" || k == "env_file" || k == "contacts" || k == "backup" || k == "admins"
 }
 
 // buildRequestCreate reads the create input of the request tool.

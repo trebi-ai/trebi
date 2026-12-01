@@ -37,7 +37,7 @@ func emailCommand() *cli.Command {
 			},
 			{
 				Name:  "send",
-				Usage: "send one message from the workspace address (workspace admins or allowlist only)",
+				Usage: "send one message from the workspace address (only to contacts of the sender)",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "workspace", Required: true, Sources: cli.EnvVars("TREBI_WORKSPACE"), Usage: "workspace id or name"},
 					&cli.StringFlag{Name: "agent", Sources: cli.EnvVars("TREBI_AGENT"), Usage: "send from the agent subaddress"},
@@ -178,7 +178,7 @@ func runEmailTest(_ context.Context, c *cli.Command) error {
 }
 
 // runEmailSend sends one explicit message (plan I.3). Recipients must be
-// admins or on the workspace allowlist; the API answers 400 otherwise.
+// in the contacts of the sender; the API answers 400 otherwise.
 func runEmailSend(_ context.Context, c *cli.Command) error {
 	client, err := clientFor(c)
 	if err != nil {

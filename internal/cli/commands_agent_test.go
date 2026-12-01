@@ -149,6 +149,55 @@ func TestAgentCreateCLI(t *testing.T) {
 	}
 }
 
+// TestAgentCreateContactsFlag: --contacts takes repeated and comma flags.
+func TestAgentCreateContactsFlag(t *testing.T) {
+	a := newAgentTestServer(t)
+	if _, err := runCLI(t, a.client(), "agent", "create", "cmo", "--workspace", "ws1",
+		"--contacts", "admins,a@x.io", "--contacts", "@x.io"); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := a.last().Body.(map[string]any)
+	got, _ := body["contacts"].([]any)
+	if len(got) != 3 || got[0] != "admins" || got[1] != "a@x.io" || got[2] != "@x.io" {
+		t.Fatalf("contacts = %v", body)
+	}
+	if _, old := body["email_accept"]; old {
+		t.Fatalf("body keeps email_accept: %v", body)
+	}
+}
+
+// TestAgentCreateAcceptFlagRemoved: the old flag is gone.
+func TestAgentCreateAcceptFlagRemoved(t *testing.T) {
+	a := newAgentTestServer(t)
+	if _, err := runCLI(t, a.client(), "agent", "create", "cmo", "--workspace", "ws1", "--accept", "a@x.io"); err == nil {
+		t.Fatal("--accept must fail")
+	}
+}
+
+// TestWorkspaceSetContacts: --contacts rides the patch as a list, and null clears it.
+func TestWorkspaceSetContacts(t *testing.T) {
+	a := newAgentTestServer(t)
+	if _, err := runCLI(t, a.client(), "workspace", "set", "ws1", "--contacts", `["ops@x.io","@x.io"]`); err != nil {
+		t.Fatal(err)
+	}
+	req := a.last()
+	body, _ := req.Body.(map[string]any)
+	got, _ := body["contacts"].([]any)
+	if req.Method != "PATCH" || len(got) != 2 || got[0] != "ops@x.io" {
+		t.Fatalf("set request %+v", req)
+	}
+	if _, err := runCLI(t, a.client(), "workspace", "set", "ws1", "--contacts", "null"); err != nil {
+		t.Fatal(err)
+	}
+	body, _ = a.last().Body.(map[string]any)
+	if v, ok := body["contacts"]; !ok || v != nil {
+		t.Fatalf("clear body %v", body)
+	}
+	if _, err := runCLI(t, a.client(), "workspace", "set", "ws1", "--email-allowlist", `["a@x.io"]`); err == nil {
+		t.Fatal("--email-allowlist must fail")
+	}
+}
+
 // TestJobCreateAgentFlag: --agent rides the POST /v1/jobs body.
 func TestJobCreateAgentFlag(t *testing.T) {
 	a := newAgentTestServer(t)

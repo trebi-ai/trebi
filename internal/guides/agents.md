@@ -22,20 +22,24 @@ trebi job validate cmo --workspace reports --json
 
 `create` is an upsert: PUT on a new name creates the agent. Give `--prompt` and a schedule flag (`--cron` or `--every`), and the daemon composes the front matter. An agent gets the messages of a connection through a route: see `trebi guide routing`. Give `--file` for full control (**local only**; remote: pass `content`). With neither, the daemon seeds a default document and a memory ledger. Set `harness` only to a harness that `trebi harness list` reports with `enabled: true` and `auth_ok: true`.
 
-Inbound agent mail is closed unless `AGENT.md` explicitly accepts it:
+Inbound agent mail is closed unless `AGENT.md` lists the sender in `contacts`:
 
 ```yaml
-email:
-  accept:
-    - admins           # trebi.yaml admins
-    - allowlist        # trebi.yaml email.allowlist
-    - alice@acme.com   # exact address
-    - "@acme.com"      # exact domain
+contacts:
+  - admins           # admins of trebi.yaml
+  - workspace        # contacts of trebi.yaml
+  - alice@acme.com   # exact address
+  - "@acme.com"      # exact domain, no subdomains
+  - slack-ocral:U0ABC  # one person or room on a connection
 ```
 
-The assistant has the same `email.accept` key in the `assistant:` block of the workspace `trebi.yaml`. If it is absent, the assistant accepts `admins` only. Add `allowlist` to let allowlisted senders write to it.
+The admins of the workspace can always write to an agent. The list is closed: an agent with no `contacts` accepts the admins only.
 
-The same list is also the send rule of the agent: an agent sends to admins, the workspace allowlist, and the addresses its `email.accept` accepts. An owned job sends to those and to the `allowlist` of its own routes on the email connection. An empty route `allowlist` adds no address.
+The assistant has the `email.accept` key in the `assistant:` block of the workspace `trebi.yaml`. If it is absent, the assistant accepts `admins` only. Add `workspace` to let the workspace contacts write to it.
+
+The same list is also the send rule of the agent: an agent sends to its `contacts` and to the admins. An owned job sends to the `contacts` of its owner agent, to its own `contacts`, to the workspace contacts, and to the `allowlist` of its own routes on the email connection. An empty route `allowlist` adds no address. A run cannot change `contacts`: an agent that changes its own list makes a proposal, and only a person or the assistant changes the list of a job.
+
+The workspace list is the `contacts` key of `trebi.yaml`. It holds addresses, `@domain` entries, and `<connection>:<id>` entries. Set it with `trebi workspace set <ws> --contacts '["ops@acme.com"]'`.
 
 Mail from Trebi has the house style. `email.style` changes it:
 
@@ -64,7 +68,7 @@ List onboarding templates or create a disabled starter portfolio:
 ```bash
 trebi agent templates
 trebi agent create research --workspace reports --template research \
-  --title "Research" --accept admins --input competitors="acme,beta"
+  --title "Research" --contacts admins --input competitors="acme,beta"
 ```
 
 `AGENT.md kit:` carries reusable `env`, `skills`, and `connectors` values. Owned jobs inherit it; their own `env` wins, and their own `connectors` adds to the kit list. `skills` stays a prompt hint and a doctor check; `skill_policy` (`create: false` refuses the skill writes of the agent and its jobs, `review: true` keeps a new skill pending until a person approves it) controls the skills that the agent makes; `connectors` names managed connectors whose actions are injected into each run (see `trebi guide connectors-and-rules`). The built-in name `email` gives each run the `trebi email send` command and the sender: an agent sends as itself, and an owned job sends as its owner agent. A new agent has `email` in its kit. Do not repeat the send command in a job; write only the recipients, the subject, and the body the job wants.

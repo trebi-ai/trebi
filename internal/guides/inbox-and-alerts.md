@@ -69,8 +69,8 @@ trebi email held --json
 trebi decisions show <decision_id>
 trebi email release <id> --scope once      # this mail only
 trebi email release <id> --scope thread    # also trust the sender in this thread
-trebi email release <id> --scope sender    # also add the address to email.accept of the agent
-trebi email release <id> --scope domain    # also add @domain to email.accept
+trebi email release <id> --scope sender    # also add the address to contacts of the agent
+trebi email release <id> --scope domain    # also add @domain to contacts of the agent
 trebi email ignore <id>
 ```
 

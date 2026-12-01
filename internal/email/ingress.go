@@ -87,7 +87,7 @@ type RouteDecision struct {
 	WorkspaceID string
 	Agent       string // short agent name; RouteAgent only
 	AgentID     string // job_index ID of Agent; set by deliver
-	Trusted     bool   // sender is an operator or on the workspace allowlist
+	Trusted     bool   // sender is an admin or a workspace contact
 	ToAssistant bool   // the assistant accepts the sender; gates a misrouted ask
 	DMARC       string
 	TraceID     string
@@ -653,7 +653,7 @@ func (d RouteDecision) misroutedNote(tag string) string {
 		return ""
 	case d.Reason == ReasonNotAccepted:
 		return "Misrouted email for +" + tag + ": the agent with that ID does not accept this sender. " +
-			"Its email.accept list is empty or does not name the sender. The original tag is kept.\n\n"
+			"Its contacts list is empty or does not name the sender. The original tag is kept.\n\n"
 	default:
 		return "Misrouted email for +" + tag + ": no agent in this workspace has that tag. The original tag is kept.\n\n"
 	}
