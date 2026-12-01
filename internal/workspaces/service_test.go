@@ -1378,7 +1378,7 @@ func TestPatchAdmins(t *testing.T) {
 	}
 	contact := []string{"c@example.com"}
 	allow := []string{"ext@example.com"}
-	if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Contact: &contact, EmailAllowlist: &allow}); err != nil {
+	if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Contact: &contact, Contacts: &allow}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -1408,8 +1408,8 @@ func TestPatchAdmins(t *testing.T) {
 	if !slices.Equal(got.Admins, []string{"b@example.com", "a@example.com"}) {
 		t.Fatalf("admins = %v", got.Admins)
 	}
-	if !slices.Equal(got.Contact, contact) || !slices.Equal(got.EmailAllowlist, allow) {
-		t.Fatalf("other blocks lost: contact %v allowlist %v", got.Contact, got.EmailAllowlist)
+	if !slices.Equal(got.Contact, contact) || !slices.Equal(got.Contacts, allow) {
+		t.Fatalf("other blocks lost: contact %v contacts %v", got.Contact, got.Contacts)
 	}
 	evs, err := st.ListBus(ctx, seq, []string{"workspace.updated"}, 10)
 	if err != nil || len(evs) != 1 {

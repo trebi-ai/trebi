@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -176,29 +177,30 @@ func (s *Service) HeldMessage(ctx context.Context, id string) (Message, error) {
 	return m, nil
 }
 
-// AcceptEntry is the email.accept entry of a sender or domain release.
-func AcceptEntry(scope, sender string) (string, error) {
+// ContactEntry is the contacts entry of a sender or domain release. The
+// once and thread scopes give the zero entry.
+func ContactEntry(scope, sender string) (contacts.Entry, error) {
 	addr := strings.ToLower(strings.TrimSpace(sender))
 	switch scope {
 	case ReleaseSender:
-		return addr, nil
+		return contacts.Email(addr).Entry(), nil
 	case ReleaseDomain:
 		_, domain, ok := strings.Cut(addr, "@")
 		if !ok || domain == "" {
-			return "", fmt.Errorf("sender %q has no domain", sender)
+			return contacts.Entry{}, fmt.Errorf("sender %q has no domain", sender)
 		}
-		return "@" + domain, nil
+		return contacts.Entry{Kind: contacts.KindDomain, Value: domain}, nil
 	case ReleaseOnce, ReleaseThread:
-		return "", nil
+		return contacts.Entry{}, nil
 	}
-	return "", errBadRelease
+	return contacts.Entry{}, errBadRelease
 }
 
 // Release gives a held mail to its agent as a participant reply. The
 // thread scope and wider also add the sender to the thread. The caller
-// writes email.accept for the sender and domain scopes.
+// writes contacts for the sender and domain scopes.
 func (s *Service) Release(ctx context.Context, id, scope string) (Message, error) {
-	if _, err := AcceptEntry(scope, "a@b"); err != nil {
+	if _, err := ContactEntry(scope, "a@b"); err != nil {
 		return Message{}, err
 	}
 	m, err := s.HeldMessage(ctx, id)

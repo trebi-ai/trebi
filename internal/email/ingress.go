@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,18 +17,34 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/connectors"
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
 // RouteEnv is what the router must know about one workspace: the tags its
-// agents answer to, its admins, and its own allowlist extension (plan F).
+// agents answer to, its admins, and its own contact list.
 type RouteEnv struct {
-	Agents    map[string]AcceptRule // short id → rule
-	Assistant AcceptRule
-	Allowlist []string
+	Agents    map[string]contacts.Rule // short id → rule
+	Assistant contacts.Rule
 	Admins    []string
+	Workspace contacts.List
+}
+
+// Contacts is what the keywords of a rule stand for in this workspace.
+func (e RouteEnv) Contacts() contacts.Env {
+	return contacts.Env{Admins: e.Admins, Workspace: e.Workspace}
+}
+
+// Accepts reports whether the rule lets an inbound sender pass.
+func (e RouteEnv) Accepts(rule contacts.Rule, from string) bool {
+	return rule.Allows(contacts.Email(from), e.Contacts())
+}
+
+// trusted reports an admin or a workspace contact.
+func (e RouteEnv) trusted(from string) bool {
+	return e.Accepts(contacts.NewRule(contacts.List{{Kind: contacts.KindWorkspace}}).WithAdmins(), from)
 }
 
 // RouteClass is the closed set of routing verdicts (plan A.8).
@@ -154,8 +169,8 @@ func (s *Service) Route(msg IngressMessage, wsID string, env RouteEnv) RouteDeci
 		d.Class, d.Reason = RouteDropped, ReasonNotConfigured
 		return d
 	}
-	d.Trusted = addrListed(env.Admins, msg.From) || addrListed(env.Allowlist, msg.From)
-	d.ToAssistant = env.Assistant.Accepts(msg.From, env.Admins, env.Allowlist)
+	d.Trusted = env.trusted(msg.From)
+	d.ToAssistant = env.Accepts(env.Assistant, msg.From)
 	if cfg.RequireDMARC && msg.Dmarc != "pass" {
 		d.Class, d.Reason = RouteDropped, ReasonDMARCFail
 		if d.Trusted {
@@ -177,7 +192,7 @@ func (s *Service) Route(msg IngressMessage, wsID string, env RouteEnv) RouteDeci
 		d.Class, d.Accepted = RouteAssistant, true
 	case msg.Tag == "":
 		d.Class, d.Reason = RouteDropped, ReasonNotAccepted
-	case known && !rule.Empty() && rule.Accepts(msg.From, env.Admins, env.Allowlist):
+	case known && !rule.Empty() && env.Accepts(rule, msg.From):
 		d.Class, d.Agent, d.Accepted = RouteAgent, msg.Tag, true
 	case known && d.Trusted:
 		d.Class, d.Reason = RouteMisrouted, ReasonNotAccepted
@@ -617,13 +632,6 @@ func (g *Ingress) noteSuccess() {
 		g.svc.emitConnectorState("connector.recovered", "ok")
 	}
 	g.svc.SetPollState(PollState{Position: pos, LastPoll: time.Now().UTC().Format(time.RFC3339)})
-}
-
-// addrListed matches one address against a list, case-insensitive.
-func addrListed(list []string, addr string) bool {
-	return slices.ContainsFunc(list, func(a string) bool {
-		return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(addr))
-	})
 }
 
 // untrustedFor maps one inbound message to the wake fence block (A.11).

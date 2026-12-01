@@ -133,16 +133,16 @@ func TestReleaseAndIgnore(t *testing.T) {
 	}
 }
 
-func TestAcceptEntry(t *testing.T) {
+func TestContactEntry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ scope, want string }{
 		{ReleaseSender, "a@acme.com"}, {ReleaseDomain, "@acme.com"}, {ReleaseOnce, ""}, {ReleaseThread, ""},
 	} {
-		if got, err := AcceptEntry(tc.scope, " A@Acme.com "); err != nil || got != tc.want {
+		if got, err := ContactEntry(tc.scope, " A@Acme.com "); err != nil || got.String() != tc.want {
 			t.Fatalf("%s: %q %v", tc.scope, got, err)
 		}
 	}
-	if _, err := AcceptEntry("all", "a@acme.com"); err == nil {
+	if _, err := ContactEntry("all", "a@acme.com"); err == nil {
 		t.Fatal("bad scope accepted")
 	}
 	if title, body := (RouteDecision{Reason: ReasonDecisionHold, HoldReasons: []string{"Asks for data"}}).HeldItem(

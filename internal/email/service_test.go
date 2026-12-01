@@ -554,10 +554,9 @@ func TestSendStyle(t *testing.T) {
 	}
 }
 
-// TestSendRecipientMatrix drives the explicit send (plan I.3): operators
-// pass, the workspace allowlist passes through a wired ingress, and anyone
-// else is refused before an envelope row or a Worker call exists.
-func TestSendRecipientMatrix(t *testing.T) {
+// TestSendDoesNotGate drives the explicit send (plan I.3): Send enqueues the
+// mail for any recipient. The gate is workspaces.Service.CheckSend.
+func TestSendDoesNotGate(t *testing.T) {
 	t.Parallel()
 	fw := &fakeWorker{token: "test-token-0000"}
 	srv := httptest.NewServer(fw.handler())
@@ -569,11 +568,8 @@ func TestSendRecipientMatrix(t *testing.T) {
 	if _, err := s.EnsureAddress(t.Context(), "ws_1", "ellis-labs"); err != nil {
 		t.Fatal(err)
 	}
-	// The allowlist rides the routing environment; only a wired ingress has it.
-	s.AttachIngress(NewIngress(s, connectors.New(st, nil, nil),
-		&fakeActions{env: RouteEnv{Admins: []string{"ops@example.com"}, Allowlist: []string{"Friend@Example.com"}}}, time.Minute, false))
-
-	// An operator passes; the mail carries the plain workspace address.
+	// Send does not gate: workspaces.Service.CheckSend decides before it.
+	// The mail carries the plain workspace address.
 	q, err := s.Send(t.Context(), SendOpts{
 		WorkspaceID: "ws_1", To: []string{"ops@example.com"},
 		Subject: "digest", Text: "ready",
@@ -595,14 +591,6 @@ func TestSendRecipientMatrix(t *testing.T) {
 	}
 	if inReplyTo, root, disp := envelopeOf(t, st, first); inReplyTo != "" || root != first || disp != "sent" {
 		t.Errorf("envelope = %q/%q/%s", inReplyTo, root, disp)
-	}
-
-	// The allowlist folds case and trims, like the operator list.
-	if _, err := s.Send(t.Context(), SendOpts{
-		WorkspaceID: "ws_1", To: []string{" friend@example.com "},
-		Subject: "digest", Text: "ready",
-	}); err != nil {
-		t.Fatalf("allowlisted recipient: %v", err)
 	}
 
 	// An agent send rides the agent subaddress.
@@ -640,21 +628,12 @@ func TestSendRecipientMatrix(t *testing.T) {
 		t.Errorf("threaded envelope = %q/%q", inReplyTo, root)
 	}
 
-	// A stranger mixed into the recipient list refuses the whole send.
+	// A stranger passes: Send only enqueues.
 	if _, err := s.Send(t.Context(), SendOpts{
 		WorkspaceID: "ws_1", To: []string{"ops@example.com", "stranger@example.net"},
 		Subject: "digest", Text: "ready",
-	}); !errors.Is(err, ErrRecipient) {
-		t.Fatalf("stranger = %v, want ErrRecipient", err)
-	}
-	var rows int
-	if err := st.DB().QueryRowContext(t.Context(),
-		`SELECT COUNT(*) FROM email_messages WHERE recipients LIKE '%stranger%'`).Scan(&rows); err != nil || rows != 0 {
-		t.Errorf("refused send wrote %d envelope rows, err %v", rows, err)
-	}
-	if err := st.DB().QueryRowContext(t.Context(),
-		`SELECT COUNT(*) FROM email_messages WHERE direction='out'`).Scan(&rows); err != nil || rows != 4 {
-		t.Errorf("out rows = %d err %v, want the 4 accepted sends", rows, err)
+	}); err != nil {
+		t.Fatalf("stranger = %v, want queued", err)
 	}
 }
 

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/notify"
@@ -51,9 +52,9 @@ type Workspace struct {
 	NotifySet bool          `json:"notify_set"`
 	// Chains is the resolved agents.chains block of trebi.yaml.
 	Chains ChainConfig `json:"chains"`
-	// EmailAllowlist is the workspace extension of the send and inbound
-	// allowlist (trebi.yaml email.allowlist).
-	EmailAllowlist []string `json:"email_allowlist,omitempty"`
+	// Contacts is the workspace contact list (trebi.yaml contacts). The
+	// keyword "workspace" in an agent list stands for it.
+	Contacts []string `json:"contacts,omitempty"`
 	// JobCount and RunningCount are filled by list reads only.
 	JobCount     int `json:"job_count"`
 	RunningCount int `json:"running_count"`
@@ -153,11 +154,11 @@ type Patch struct {
 	Notify       *[]notify.Step
 	ClearContact bool
 	ClearNotify  bool
-	// EmailAllowlist replaces the workspace email.allowlist; an empty list
-	// removes it. ClearEmailAllowlist does the same as a null body value.
-	EmailAllowlist      *[]string
-	ClearEmailAllowlist bool
-	Chains              *ChainPatch
+	// Contacts replaces the workspace contacts; an empty list removes it.
+	// ClearContacts does the same as a null body value.
+	Contacts      *[]string
+	ClearContacts bool
+	Chains        *ChainPatch
 	// Handle replaces the handle of a workspace that has no email address.
 	Handle *string
 	// Admins replaces the admins. An empty list is ErrAdminsRequired.
@@ -166,7 +167,7 @@ type Patch struct {
 
 func (p Patch) touchesRoute() bool {
 	return p.Contact != nil || p.Notify != nil || p.ClearContact || p.ClearNotify || p.Chains != nil ||
-		p.EmailAllowlist != nil || p.ClearEmailAllowlist || p.Admins != nil
+		p.Contacts != nil || p.ClearContacts || p.Admins != nil
 }
 
 // trebiYAML is the on-disk workspace config (B26).
@@ -175,6 +176,7 @@ type trebiYAML struct {
 	Name       string                       `yaml:"name"`
 	GitEnabled bool                         `yaml:"git_enabled"`
 	Admins     []string                     `yaml:"admins,omitempty"`
+	Contacts   []string                     `yaml:"contacts,omitempty"`
 	Email      *trebiYAMLEmail              `yaml:"email,omitempty" json:"email,omitempty"`
 	Assistant  *wire.Override               `yaml:"assistant,omitempty" json:"assistant,omitempty"`
 	Contact    yaml.Node                    `yaml:"contact,omitempty"`
@@ -223,7 +225,7 @@ func (y *trebiYAML) applyRoute(p Patch) error {
 	if err := y.applyAdmins(p); err != nil {
 		return err
 	}
-	return y.applyEmail(p)
+	return y.applyContacts(p)
 }
 
 // applyAdmins writes the admins of p.
@@ -242,33 +244,49 @@ func (y *trebiYAML) applyAdmins(p Patch) error {
 	return nil
 }
 
-// applyEmail writes the email.allowlist of p. A clear, or a list that holds
-// no address, drops the block; every other key of trebi.yaml stays.
-func (y *trebiYAML) applyEmail(p Patch) error {
+// applyContacts writes the contacts of p. A clear, or an empty list, drops the
+// key; every other key of trebi.yaml stays.
+func (y *trebiYAML) applyContacts(p Patch) error {
 	switch {
-	case p.ClearEmailAllowlist:
-		y.Email = nil
+	case p.ClearContacts:
+		y.Contacts = nil
 		return nil
-	case p.EmailAllowlist == nil:
+	case p.Contacts == nil:
 		return nil
 	}
-	entries, err := normalizeEmailAllowlist(*p.EmailAllowlist)
+	list, err := contacts.Parse(*p.Contacts)
+	if err == nil {
+		err = list.CheckWorkspace()
+	}
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrContactsInvalid, err)
 	}
-	if len(entries) == 0 {
-		y.Email = nil
-		return nil
+	y.Contacts = list.Strings()
+	if len(y.Contacts) == 0 {
+		y.Contacts = nil
 	}
-	y.Email = &trebiYAMLEmail{Allowlist: entries}
 	return nil
 }
 
-// trebiYAMLEmail carries the workspace's own email additions (plan F):
-// allowlist extends the operator list for inbound mail. Not a secret, so
-// it travels with the folder.
+// trebiYAMLEmail is a probe for the removed email block. A trebi.yaml that
+// holds email.allowlist fails to load and names the fix.
 type trebiYAMLEmail struct {
-	Allowlist []string `yaml:"allowlist,omitempty" json:"allowlist,omitempty"`
+	Allowlist yaml.Node `yaml:"allowlist,omitempty"`
+}
+
+// UnmarshalYAML refuses the removed email.allowlist key.
+func (y *trebiYAML) UnmarshalYAML(n *yaml.Node) error {
+	type plain trebiYAML
+	var p plain
+	if err := n.Decode(&p); err != nil {
+		return err
+	}
+	if p.Email != nil && !p.Email.Allowlist.IsZero() {
+		return errors.New("email.allowlist: renamed to contacts")
+	}
+	p.Email = nil
+	*y = trebiYAML(p)
+	return nil
 }
 
 var (
@@ -290,9 +308,9 @@ var (
 	ErrSrcInsideDest = errors.New("destination contains the workspace")
 	// ErrSamePath reports a move to the current path.
 	ErrSamePath = errors.New("destination is the current path")
-	// ErrEmailAllowlistInvalid reports a workspace email.allowlist entry that
-	// is not an exact address.
-	ErrEmailAllowlistInvalid = errors.New("email allowlist entry is not an address")
+	// ErrContactsInvalid reports a workspace contacts entry that the grammar
+	// refuses. It wraps the contacts[n] error.
+	ErrContactsInvalid = errors.New("contacts invalid")
 	// ErrAdminsRequired reports an empty admins list on a patch.
 	ErrAdminsRequired = errors.New("admins: add at least one admin; admins get the alerts of this workspace")
 	// ErrAdminInvalid reports an admin that is not one email address.
@@ -689,7 +707,9 @@ func (s *Service) decorateWorkspaces(ctx context.Context, list []Workspace) ([]W
 		if route, set, contact, rerr := s.Route(&list[i]); rerr == nil {
 			list[i].Notify, list[i].NotifySet, list[i].Contact = route, set, contact
 		}
-		list[i].EmailAllowlist = s.EmailAllowlist(&list[i])
+		if l, cerr := s.Contacts(&list[i]); cerr == nil {
+			list[i].Contacts = l.Strings()
+		}
 		list[i].Admins = s.Admins(&list[i])
 		if list[i].Admins == nil {
 			list[i].Admins = []string{}
@@ -1351,19 +1371,20 @@ func ensureTrebiYAML(dir, name string, admins []string) (id, dispName string, gi
 
 func writeTrebiYAML(dir, id, name string, git bool, p Patch) error {
 	y := trebiYAML{ID: id, Name: name, GitEnabled: git}
-	// Patch edits the email, route, and chain blocks; carry the assistant and
-	// connector blocks forward.
+	// Patch edits the contacts, route, and chain blocks; carry the assistant
+	// and connector blocks forward.
 	if data, err := os.ReadFile(filepath.Join(dir, "trebi.yaml")); err == nil {
 		var old trebiYAML
-		if yaml.Unmarshal(data, &old) == nil {
-			y.Admins = old.Admins
-			y.Email = old.Email
-			y.Assistant = old.Assistant
-			y.Contact = old.Contact
-			y.Notify = old.Notify
-			y.Connectors = old.Connectors
-			y.Agents = old.Agents
+		if err := yaml.Unmarshal(data, &old); err != nil {
+			return fmt.Errorf("trebi.yaml: %w", err)
 		}
+		y.Admins = old.Admins
+		y.Contacts = old.Contacts
+		y.Assistant = old.Assistant
+		y.Contact = old.Contact
+		y.Notify = old.Notify
+		y.Connectors = old.Connectors
+		y.Agents = old.Agents
 	}
 	if err := y.applyRoute(p); err != nil {
 		return err
@@ -1401,22 +1422,28 @@ func (s *Service) Route(ws *Workspace) (route []notify.Step, set bool, contact [
 	return y.route()
 }
 
-// EmailAllowlist reads the workspace's own inbound allowlist extension from
-// trebi.yaml (plan F). Not a secret; it travels with the folder. A missing
-// file or block means no extension.
-func (s *Service) EmailAllowlist(ws *Workspace) []string {
+// Contacts reads the workspace contact list from trebi.yaml. A missing file
+// or key gives an empty list.
+func (s *Service) Contacts(ws *Workspace) (contacts.List, error) {
 	if ws == nil {
-		return nil
+		return nil, nil
 	}
 	data, err := os.ReadFile(filepath.Join(ws.Path, "trebi.yaml"))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var y trebiYAML
-	if yaml.Unmarshal(data, &y) != nil || y.Email == nil {
-		return nil
+	if err := yaml.Unmarshal(data, &y); err != nil {
+		return nil, fmt.Errorf("trebi.yaml: %w", err)
 	}
-	return y.Email.Allowlist
+	list, err := contacts.Parse(y.Contacts)
+	if err != nil {
+		return nil, fmt.Errorf("trebi.yaml: %w", err)
+	}
+	return list, nil
 }
 
 // Admins reads the admins of trebi.yaml. A missing file or block gives nil.
@@ -1480,7 +1507,7 @@ func (s *Service) AdminsOf(ctx context.Context, ids []string) ([]string, error) 
 
 func isAdminAddr(v string) bool {
 	switch v {
-	case notify.TokenAdmins, notify.TokenContact, "allowlist":
+	case notify.TokenAdmins, notify.TokenContact, "workspace":
 		return false
 	}
 	a, err := mail.ParseAddress(v)
@@ -1498,25 +1525,6 @@ func mergeAdmins(base, add []string) []string {
 		out = append(out, v)
 	}
 	return out
-}
-
-// normalizeEmailAllowlist lowercases and trims each entry. The allowlist
-// matches exact addresses only (email.AcceptRule.Accepts), so a domain entry
-// and an entry without "@" are a validation error.
-func normalizeEmailAllowlist(in []string) ([]string, error) {
-	out := make([]string, 0, len(in))
-	for _, entry := range in {
-		entry = strings.ToLower(strings.TrimSpace(entry))
-		if entry == "" {
-			continue
-		}
-		local, domain, found := strings.Cut(entry, "@")
-		if !found || local == "" || domain == "" || strings.Contains(domain, "@") {
-			return nil, fmt.Errorf("%w: %q", ErrEmailAllowlistInvalid, entry)
-		}
-		out = append(out, entry)
-	}
-	return out, nil
 }
 
 func boolInt(v bool) int {
@@ -1605,7 +1613,7 @@ func (s *Service) writeAgentWake(ctx context.Context, b *strings.Builder, ws *Wo
 		"- You can read the whole workspace.",
 		"- You can create and change jobs only under agents/" + short + "/. Use `trebi job create <name> --agent " + short + "` or the MCP `job` tool.",
 		"- When a human asks for repeated work, propose a job in the conversation. Create it after the human agrees.",
-		"- You cannot change your own `email.accept`, `kit`, `budget`, or `team`.",
+		"- You cannot change your own `contacts`, `kit`, `budget`, or `team`.",
 		"- To pass a problem up, use `agent escalate`.",
 		"- " + opts.Chat.StyleLine(),
 	}, "\n"))
