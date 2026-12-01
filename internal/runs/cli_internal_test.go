@@ -2,14 +2,20 @@ package runs
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
+	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/visor"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 // TestWantsCLI pins the runtime selection (Part F/J).
@@ -155,5 +161,66 @@ func TestCLIPermissionPolicy(t *testing.T) {
 		if got := cliPermissionPolicy(tc.tool, tc.command, tc.approval).Mode; got != tc.want {
 			t.Errorf("%s %q approval=%s: mode %q, want %q", tc.tool, tc.command, tc.approval, got, tc.want)
 		}
+	}
+}
+
+// startingHost fails to list the sessions until fails reaches 0.
+type startingHost struct {
+	visor.Host
+	mu      sync.Mutex
+	fails   int
+	list    []agentvisor.Session
+	stopped chan string
+}
+
+func (h *startingHost) Sessions(context.Context, agentvisor.Filter) ([]agentvisor.Session, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.fails > 0 {
+		h.fails--
+		return nil, errors.New("dial unix visor.sock: no such file")
+	}
+	return h.list, nil
+}
+
+func (h *startingHost) Stop(_ context.Context, id string) error {
+	h.stopped <- id
+	return nil
+}
+
+// While the visor starts, the cleanup of old run sessions tries again.
+func TestStaleSessionsRetry(t *testing.T) {
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := New(st, nil, nil)
+	s.staleRetry = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	run, err := s.Create(ctx, CreateOpts{WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().ExecContext(ctx, `UPDATE runs SET status=?, visor_session_id=? WHERE id=?`, string(StatusComplete), "ses_new", run.ID); err != nil {
+		t.Fatal(err)
+	}
+	host := &startingHost{fails: 2, stopped: make(chan string, 1), list: []agentvisor.Session{
+		{ID: "ses_old", State: agentvisor.StateSuspended, Labels: map[string]string{LabelRun: run.ID}},
+	}}
+	s.SetSessionHost(host)
+	s.RecoverCLI(ctx)
+	var stopped string
+	waittest.Until(t, "a stop after the visor answers", func() bool {
+		select {
+		case stopped = <-host.stopped:
+			return true
+		default:
+			return false
+		}
+	})
+	if stopped != "ses_old" {
+		t.Fatalf("stopped %s", stopped)
 	}
 }

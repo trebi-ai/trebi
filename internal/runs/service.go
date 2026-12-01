@@ -203,6 +203,8 @@ type Service struct {
 	redactMu    sync.Mutex
 	redactors   map[string]*heldSecrets
 	redactGrace time.Duration
+	// staleRetry paces the retry of endStaleSessions.
+	staleRetry time.Duration
 
 	// host runs the cli sessions: the visor service, or ownHost, a visor in
 	// this process (tests). rt gives the drivers and the plan limits;
@@ -280,6 +282,7 @@ func New(st *store.Store, composer WakeComposer, fs *files.Service) *Service {
 		cliRuns:     make(map[string]*cliRun),
 		redactors:   make(map[string]*heldSecrets),
 		redactGrace: redactGrace,
+		staleRetry:  staleRetry,
 		life:        context.Background(),
 		composer:    composer,
 		usage:       harness.NewUsageStore(st),
