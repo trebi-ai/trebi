@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -556,4 +557,103 @@ func TestHarnessVariant(t *testing.T) {
 	if err := decodeConfig([]byte("tools:\n  claude-x:\n    base: claude\n    nope: 1\n"), defaultConfig()); err == nil {
 		t.Error("an unknown key of a variant must fail")
 	}
+}
+
+const backupYAML = `tools:
+  claude:
+    enabled: true
+    backup: claude-sling
+  claude-sling:
+    base: claude
+    label: Claude (Sling)
+    enabled: true
+  codex:
+    enabled: true
+    backup: claude
+`
+
+func TestHarnessBackupNotInherited(t *testing.T) {
+	t.Parallel()
+	cfg := backupConfig(t, backupYAML)
+	if cfg.HarnessBackup("claude") != "claude-sling" {
+		t.Fatalf("claude backup = %q", cfg.HarnessBackup("claude"))
+	}
+	if got := cfg.HarnessBackup("claude-sling"); got != "" {
+		t.Fatalf("a variant must not take the backup of its base: %q", got)
+	}
+	if cfg.HarnessBackup("grok") != "" || (*Config)(nil).HarnessBackup("claude") != "" {
+		t.Fatal("no backup is empty")
+	}
+}
+
+func TestBackupChain(t *testing.T) {
+	t.Parallel()
+	cfg := backupConfig(t, backupYAML)
+	chain, err := cfg.BackupChain("codex")
+	if err != nil || !slices.Equal(chain, []string{"claude", "claude-sling"}) {
+		t.Fatalf("chain = %v, %v", chain, err)
+	}
+	chain, err = cfg.BackupChain("claude-sling")
+	if err != nil || len(chain) != 0 {
+		t.Fatalf("chain = %v, %v", chain, err)
+	}
+}
+
+func TestValidateBackupLoop(t *testing.T) {
+	t.Parallel()
+	cfg := backupConfig(t, backupYAML)
+	cfg.Tools.Variants["claude-sling"].Backup = "codex"
+	_, err := cfg.BackupChain("codex")
+	var loop *BackupLoopError
+	if !errors.As(err, &loop) {
+		t.Fatalf("want a loop error, got %v", err)
+	}
+	want := "tools.codex.backup: claude makes a loop: codex → claude → claude-sling → codex"
+	if loop.Error() != want {
+		t.Fatalf("loop text = %q", loop.Error())
+	}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "makes a loop: codex → claude → claude-sling → codex") {
+		t.Fatalf("Validate = %v", err)
+	}
+	// A harness that leads into a loop is not in it.
+	cfg = backupConfig(t, backupYAML+"  grok:\n    backup: codex\n")
+	cfg.Tools.Variants["claude-sling"].Backup = "claude"
+	var ce *ConfigError
+	if err := cfg.Validate(); !errors.As(err, &ce) {
+		t.Fatalf("Validate = %v", err)
+	}
+	for _, fe := range ce.Errors {
+		if fe.Field == "tools.grok.backup" {
+			t.Fatalf("grok is outside the loop: %+v", fe)
+		}
+	}
+}
+
+func TestValidateBackupSelf(t *testing.T) {
+	t.Parallel()
+	cfg := backupConfig(t, backupYAML)
+	cfg.Tools.Codex.Backup = "codex"
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "tools.codex.backup: a harness cannot be its own backup") {
+		t.Fatalf("Validate = %v", err)
+	}
+}
+
+func TestValidateBackupUnknown(t *testing.T) {
+	t.Parallel()
+	cfg := backupConfig(t, backupYAML)
+	cfg.Tools.Codex.Backup = "nope"
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "tools.codex.backup: no harness named nope") {
+		t.Fatalf("Validate = %v", err)
+	}
+}
+
+func backupConfig(t *testing.T, y string) *Config {
+	t.Helper()
+	cfg := defaultConfig()
+	if err := decodeConfig([]byte(y), cfg); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
 }

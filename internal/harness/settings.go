@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,6 +25,9 @@ type Patch struct {
 	// PauseAt is the usage percent that pauses the jobs of the harness
 	// (1 to 100); 0 turns the pause off.
 	PauseAt *int `json:"pause_at,omitempty"`
+	// Backup is the harness that runs the jobs of this harness near a
+	// limit. An empty value clears it.
+	Backup *string `json:"backup,omitempty"`
 	// Label is the display name of a variant.
 	Label *string `json:"label,omitempty"`
 	// Env changes the env: {KEY: {value, secret} | null}.
@@ -41,6 +45,40 @@ var ErrNoConfigField = errors.New("this harness has no settings in config.yaml")
 // ErrVariantProgram refuses an update setting on a variant: a variant runs
 // the program of its base.
 var ErrVariantProgram = errors.New("a variant uses the program of its base harness")
+
+// backupError is a refused backup. Its text is for the user.
+type backupError string
+
+func (e backupError) Error() string { return string(e) }
+
+func (backupError) Is(target error) bool { return target == ErrInvalid }
+
+// checkBackup refuses a backup that is unknown, is the harness itself, or
+// makes a loop.
+func checkBackup(cfg *config.Config, name, backup string) error {
+	if backup == "" {
+		return nil
+	}
+	switch {
+	case backup == name:
+		return backupError(Label(name) + " cannot be its own backup.")
+	case !slices.Contains(cfg.Tools.Names(), backup):
+		return backupError("No harness named " + backup + ".")
+	}
+	var loop *config.BackupLoopError
+	if _, err := cfg.BackupChain(name); errors.As(err, &loop) && loop.Path[len(loop.Path)-1] == name {
+		msg := fmt.Sprintf("%s already uses %s as a backup", Label(backup), Label(name))
+		if mid := loop.Path[2 : len(loop.Path)-1]; len(mid) > 0 {
+			labels := make([]string, len(mid))
+			for i, m := range mid {
+				labels[i] = Label(m)
+			}
+			msg += ", through " + strings.Join(labels, ", ")
+		}
+		return backupError(msg + ". Choose another harness, or pause.")
+	}
+	return nil
+}
 
 // Apply writes p to config.yaml, applies the auth mode, and publishes
 // harness.updated. Turning a harness on runs a probe.
@@ -108,6 +146,15 @@ func (s *Service) Apply(ctx context.Context, name string, p Patch) error {
 		}
 		if err := set("pause_at", v); err != nil {
 			return fmt.Errorf("%w: pause_at must be 0 (off) or a number from 1 to 100", ErrInvalid)
+		}
+	}
+	if p.Backup != nil {
+		b := strings.TrimSpace(*p.Backup)
+		if err := set("backup", b); err != nil {
+			return err
+		}
+		if err := checkBackup(cfg, name, b); err != nil {
+			return err
 		}
 	}
 	if p.Updates != nil {

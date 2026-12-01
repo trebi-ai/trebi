@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -256,4 +257,209 @@ func newTestService(t *testing.T) (*Service, *time.Time) {
 func at(now time.Time, d time.Duration) *time.Time {
 	t := now.Add(d)
 	return &t
+}
+
+func TestRouteStaysWhenNotNear(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestService(t)
+	if r := route(t, s, backupCfg(), RouteOpts{}); r.Harness != "codex" || r.BackupFor != "" {
+		t.Fatalf("route = %+v", r)
+	}
+	// A harness with no backup stays, near its limit or not.
+	cfg := backupCfg()
+	cfg.Tools.Codex.Backup = ""
+	setState(t, s, "codex", 1, 1)
+	if r := route(t, s, cfg, RouteOpts{}); r.Harness != "codex" {
+		t.Fatalf("no backup: %+v", r)
+	}
+}
+
+func TestRouteOnLimitPause(t *testing.T) {
+	t.Parallel()
+	s, now := newTestService(t)
+	p := limitPause(t, s, *now, "codex")
+	r := route(t, s, backupCfg(), RouteOpts{})
+	if r.Harness != "claude" || r.BackupFor != "codex" || r.PauseID != p.ID || r.Until == nil || *r.Until != *p.Until {
+		t.Fatalf("route = %+v", r)
+	}
+	if r := route(t, s, backupCfg(), RouteOpts{Kind: dispatch.KindAssistant}); r.Harness != "codex" {
+		t.Fatalf("the assistant stays: %+v", r)
+	}
+}
+
+func TestRouteOnLimitExceeded(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestService(t)
+	setState(t, s, "codex", 1, 1)
+	r := route(t, s, backupCfg(), RouteOpts{})
+	if r.Harness != "claude" || r.BackupFor != "codex" || r.PauseID != "" || r.Until != nil {
+		t.Fatalf("route = %+v", r)
+	}
+}
+
+func TestRouteSkipsLimitedBackup(t *testing.T) {
+	t.Parallel()
+	s, now := newTestService(t)
+	limitPause(t, s, *now, "codex")
+	limitPause(t, s, *now, "claude")
+	if r := route(t, s, backupCfg(), RouteOpts{}); r.Harness != "claude-sling" || r.BackupFor != "codex" {
+		t.Fatalf("pause on the first backup: %+v", r)
+	}
+	setState(t, s, "claude-sling", 1, 1)
+	if r := route(t, s, backupCfg(), RouteOpts{}); r.Harness != "codex" || r.BackupFor != "" {
+		t.Fatalf("every backup limited: %+v", r)
+	}
+}
+
+func TestRouteAllLimited(t *testing.T) {
+	t.Parallel()
+	s, now := newTestService(t)
+	for _, h := range []string{"codex", "claude", "claude-sling"} {
+		limitPause(t, s, *now, h)
+	}
+	if r := route(t, s, backupCfg(), RouteOpts{}); r.Harness != "codex" || r.BackupFor != "" {
+		t.Fatalf("route = %+v", r)
+	}
+}
+
+func TestRouteSkipsOffAndLoggedOut(t *testing.T) {
+	t.Parallel()
+	s, now := newTestService(t)
+	limitPause(t, s, *now, "codex")
+	cfg := backupCfg()
+	off := false
+	cfg.Tools.Claude.Enabled = &off
+	// claude is off, so its variant is off too: nothing is usable.
+	if r := route(t, s, cfg, RouteOpts{}); r.Harness != "codex" {
+		t.Fatalf("off: %+v", r)
+	}
+	cfg = backupCfg()
+	setState(t, s, "claude", 0, 0)
+	if r := route(t, s, cfg, RouteOpts{}); r.Harness != "claude-sling" {
+		t.Fatalf("logged out: %+v", r)
+	}
+}
+
+func TestRouteUserPauseHolds(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestService(t)
+	if _, _, err := s.Set(context.Background(), SetOpts{Scope: ScopeHarness, Target: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := route(t, s, backupCfg(), RouteOpts{}); r.Harness != "codex" || r.BackupFor != "" {
+		t.Fatalf("a pause of a person never routes: %+v", r)
+	}
+	// A pause on the backup holds the backup too.
+	s2, now := newTestService(t)
+	limitPause(t, s2, *now, "codex")
+	if _, _, err := s2.Set(context.Background(), SetOpts{Scope: ScopeHarness, Target: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := route(t, s2, backupCfg(), RouteOpts{}); r.Harness != "claude-sling" {
+		t.Fatalf("held backup: %+v", r)
+	}
+}
+
+func TestRouteNoBackupOptOut(t *testing.T) {
+	t.Parallel()
+	s, now := newTestService(t)
+	limitPause(t, s, *now, "codex")
+	if r := route(t, s, backupCfg(), RouteOpts{NoBackup: true}); r.Harness != "codex" || r.BackupFor != "" {
+		t.Fatalf("route = %+v", r)
+	}
+}
+
+func TestRouteHeldPause(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, now := newTestService(t)
+	p := limitPause(t, s, *now, "codex")
+	held, err := s.HoldJobs(ctx, p.ID, "test")
+	if err != nil || !held.NoBackup || held.Revision != p.Revision+1 {
+		t.Fatalf("hold = %+v, %v", held, err)
+	}
+	if r := route(t, s, backupCfg(), RouteOpts{}); r.Harness != "codex" || r.BackupFor != "" {
+		t.Fatalf("route = %+v", r)
+	}
+	// A longer pause from the next tick keeps the hold.
+	ext, _, _ := s.Set(ctx, SetOpts{Scope: ScopeHarness, Target: "codex", Until: at(*now, 5*time.Hour), Source: SourceLimit})
+	if !ext.NoBackup {
+		t.Fatalf("the hold must survive an extension: %+v", ext)
+	}
+}
+
+func TestRouteBackAfterReset(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, now := newTestService(t)
+	limitPause(t, s, *now, "codex")
+	if r := route(t, s, backupCfg(), RouteOpts{}); r.Harness != "claude" {
+		t.Fatalf("before reset: %+v", r)
+	}
+	*now = now.Add(4 * time.Hour)
+	if _, err := s.ExpireDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := route(t, s, backupCfg(), RouteOpts{}); r.Harness != "codex" || r.BackupFor != "" {
+		t.Fatalf("after reset: %+v", r)
+	}
+}
+
+func TestHoldOnlyLimitPause(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, now := newTestService(t)
+	if _, err := s.HoldJobs(ctx, "pse_missing", "test"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+	user, _, _ := s.Set(ctx, SetOpts{Scope: ScopeHarness, Target: "grok"})
+	if _, err := s.HoldJobs(ctx, user.ID, "test"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("user pause: %v", err)
+	}
+	lim := limitPause(t, s, *now, "codex")
+	ended, _ := s.Resume(ctx, lim.ID)
+	if _, err := s.HoldJobs(ctx, ended.ID, "test"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("ended pause: %v", err)
+	}
+}
+
+// backupCfg is codex -> claude -> claude-sling, all on.
+func backupCfg() *config.Config {
+	on := true
+	return &config.Config{Tools: config.ToolsConfig{
+		Codex:    &config.ToolPin{Enabled: &on, Backup: "claude"},
+		Claude:   &config.ToolPin{Enabled: &on, Backup: "claude-sling"},
+		Variants: map[string]*config.ToolPin{"claude-sling": {Base: "claude", Enabled: &on}},
+	}}
+}
+
+func limitPause(t *testing.T, s *Service, now time.Time, harness string) Pause {
+	t.Helper()
+	p, _, err := s.Set(context.Background(), SetOpts{Scope: ScopeHarness, Target: harness, Until: at(now, 3*time.Hour),
+		Source: SourceLimit, CreatedBy: CreatedByTrebi})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func setState(t *testing.T, s *Service, name string, authOK, limit int) {
+	t.Helper()
+	_, err := s.st.DB().Exec(`INSERT INTO harness_state (name, auth_ok, limit_exceeded, updated_at) VALUES (?, ?, ?, 't')
+		ON CONFLICT (name) DO UPDATE SET auth_ok = excluded.auth_ok, limit_exceeded = excluded.limit_exceeded`, name, authOK, limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func route(t *testing.T, s *Service, cfg *config.Config, o RouteOpts) Route {
+	t.Helper()
+	if o.Harness == "" {
+		o.Harness = "codex"
+	}
+	r, err := s.Route(context.Background(), cfg, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }

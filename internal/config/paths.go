@@ -107,6 +107,8 @@ func PathKeyDescription(key string) string {
 			return fmt.Sprintf("%s tool approval: ask (Trebi asks you) or auto (no approval)", tool)
 		case "pause_at":
 			return fmt.Sprintf("Pause %s jobs when a usage window reaches this percent (1-100, off; empty = %d)", tool, DefaultPauseAt)
+		case "backup":
+			return fmt.Sprintf("The harness that runs the jobs of %s when it is near a usage limit (empty = no backup)", tool)
 		case "model":
 			return fmt.Sprintf("Default %s model, passed as a launch flag (empty = vendor default)", tool)
 		case "effort":
@@ -648,6 +650,12 @@ func (l *pathEntryList) addTool(cfg *Config, tool string) {
 	}
 	l.add(prefix+".runtime", rt, "")
 	l.add(prefix+".approval", cfg.HarnessApproval(tool), "auto")
+	pauseAt := ""
+	if p != nil {
+		pauseAt = p.PauseAt
+	}
+	l.add(prefix+".pause_at", pauseAt, "")
+	l.add(prefix+".backup", cfg.HarnessBackup(tool), "")
 
 	model, effort := "", ""
 	if p != nil {
@@ -1198,6 +1206,8 @@ func (c *Config) setToolKey(tool, rest, value string) error {
 			return fmt.Errorf("tools.%s.pause_at: want off or a number from 1 to 100", tool)
 		}
 		pin.PauseAt = v
+	case "backup":
+		pin.Backup = strings.TrimSpace(value)
 	case "model":
 		if value != "" && !HarnessSupportsModel(kind) {
 			return fmt.Errorf("tools.%s.model: %s takes no model flag", tool, tool)

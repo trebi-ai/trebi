@@ -395,6 +395,7 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "harness.pinned", Bus: false, Log: true},
 		{Name: "harness.limit_exceeded", Bus: true, Log: true},
 		{Name: "harness.limit_cleared", Bus: true, Log: true},
+		{Name: "harness.backup_used", Bus: true, Log: true},
 		{Name: "harness.usage_updated", Bus: true, Log: true},
 		{Name: "auth.probe.failed", Bus: true, Log: true},
 		{Name: "harness.login.updated", Bus: true, Log: true},

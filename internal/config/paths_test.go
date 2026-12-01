@@ -348,6 +348,10 @@ func sampleSetValue(key string) string {
 		return "true"
 	case strings.HasPrefix(key, "tools.") && strings.HasSuffix(key, ".updates"):
 		return "keep"
+	case strings.HasPrefix(key, "tools.") && strings.HasSuffix(key, ".pause_at"):
+		return "90"
+	case strings.HasPrefix(key, "tools.") && strings.HasSuffix(key, ".backup"):
+		return ""
 	case key == "harness.runtime":
 		return "cli"
 	case key == "notify.route":
@@ -536,5 +540,29 @@ func TestUserKeysSaveRoundTrip(t *testing.T) {
 	}
 	if got.User.Name != "Ana" || got.User.TimeZone != "Europe/Berlin" || !slices.Equal(got.User.Interests, []string{"email", "reports"}) {
 		t.Fatalf("user = %+v", got.User)
+	}
+}
+
+func TestSetPathBackup(t *testing.T) {
+	t.Parallel()
+	cfg := defaultConfig()
+	cfg.applyDefaults()
+	if err := cfg.SetPath("tools.codex.backup", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HarnessBackup("codex") != "claude" {
+		t.Fatalf("backup = %q", cfg.HarnessBackup("codex"))
+	}
+	var row string
+	for _, e := range cfg.PathEntries(nil) {
+		if e.Key == "tools.codex.backup" {
+			row = e.Value
+		}
+	}
+	if row != "claude" {
+		t.Fatalf("show row = %q", row)
+	}
+	if err := cfg.SetPath("tools.codex.backup", ""); err != nil || cfg.HarnessBackup("codex") != "" {
+		t.Fatalf("clear: %v %q", err, cfg.HarnessBackup("codex"))
 	}
 }
