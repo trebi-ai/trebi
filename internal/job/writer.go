@@ -95,7 +95,7 @@ func SetName(path, name string) error {
 var patchScalars = []string{"title", "connectors", "description", "working_dir", "followup_prompt"} //nolint:gochecknoglobals // static field list, never mutated
 
 // patchHarnessFields are keys of the nested harness: node.
-var patchHarnessFields = map[string]bool{"harness": true, "model": true, "effort": true} //nolint:gochecknoglobals // static key set, never mutated
+var patchHarnessFields = map[string]bool{"harness": true, "model": true, "effort": true, "backup": true} //nolint:gochecknoglobals // static key set, never mutated
 
 // patchSessionFields map a dotted session key to its frontmatter field.
 var patchSessionFields = map[string]string{ //nolint:gochecknoglobals // static field table, never mutated
@@ -184,7 +184,7 @@ func checkPatchKeys(patch map[string]any) error {
 		return nil
 	}
 	sort.Strings(unknown)
-	valid := append([]string{"disabled", "harness", "model", "effort"}, patchScalars...)
+	valid := append([]string{"disabled", "harness", "model", "effort", "backup"}, patchScalars...)
 	valid = append(valid, "contact", "notify", "email_accept", "folder", "env_file", "inputs", "triggers", "session", "team.handoff")
 	return fmt.Errorf("unknown patch field(s) %s; valid fields are %s",
 		strings.Join(unknown, ", "), strings.Join(valid, ", "))
@@ -613,11 +613,44 @@ func applySessionPatch(path string, patch map[string]any) error {
 	return nil
 }
 
-// applyHarnessPatch writes harness/model/effort into the one harness: node.
-// The node stays a plain scalar while no override is set, so files that only
-// name a harness keep their one-line form. A null or empty value clears the
-// field; with no field left, the node goes and the owner agent value applies.
+// backupPatch reads the backup patch value. False is the opt-out and is the
+// only value that the file keeps: true and null remove the key, so the owner
+// agent value applies.
+func backupPatch(patch map[string]any) (b *bool, set bool, err error) {
+	v, ok := patch["backup"]
+	if !ok {
+		return nil, false, nil
+	}
+	switch t := v.(type) {
+	case nil:
+		return nil, true, nil
+	case bool:
+		b = &t
+	case string:
+		if t != "true" && t != "false" {
+			return nil, false, errors.New("backup: must be true, false, or null")
+		}
+		v := t == "true"
+		b = &v
+	default:
+		return nil, false, errors.New("backup: must be true, false, or null")
+	}
+	if *b {
+		return nil, true, nil
+	}
+	return b, true, nil
+}
+
+// applyHarnessPatch writes harness/model/effort/backup into the one harness:
+// node. The node stays a plain scalar while no override is set, so files that
+// only name a harness keep their one-line form. A null or empty value clears
+// the field; with no field left, the node goes and the owner agent value
+// applies.
 func applyHarnessPatch(path string, patch map[string]any) error {
+	backup, backupSet, err := backupPatch(patch)
+	if err != nil {
+		return err
+	}
 	field := func(key string) *string {
 		v, ok := patch[key]
 		if !ok {
@@ -630,10 +663,10 @@ func applyHarnessPatch(path string, patch map[string]any) error {
 		return &s
 	}
 	name, model, effort := field("harness"), field("model"), field("effort")
-	if name == nil && model == nil && effort == nil {
+	if name == nil && model == nil && effort == nil && !backupSet {
 		return nil
 	}
-	return setHarnessSpec(path, name, model, effort)
+	return setHarnessSpec(path, name, model, effort, backup, backupSet)
 }
 
 // harnessSpecValue is the mutable scalar view of the harness node.
@@ -641,25 +674,13 @@ type harnessSpecValue struct {
 	Name   string
 	Model  string
 	Effort string
+	Backup *bool
 }
 
-func setHarnessSpec(path string, name, model, effort *string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	fmStart, fmEnd, err := locateFrontmatter(data)
-	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
-	}
-	fmContent := string(data[fmStart:fmEnd])
-	var fmLines []string
-	if fmContent != "" {
-		fmLines = strings.Split(strings.TrimRight(fmContent, "\n"), "\n")
-	}
-
-	idx, children := -1, 0
-	var cur harnessSpecValue
+// findHarnessNode finds the harness key in the frontmatter lines. It returns
+// the line index (-1 when absent), the count of child lines, and the value.
+func findHarnessNode(fmLines []string) (idx, children int, cur harnessSpecValue) {
+	idx = -1
 	for i, line := range fmLines {
 		trim := strings.TrimSpace(line)
 		if !strings.HasPrefix(trim, "harness:") {
@@ -693,10 +714,35 @@ func setHarnessSpec(path string, name, model, effort *string) error {
 				cur.Model = v
 			case "effort":
 				cur.Effort = v
+			case "backup":
+				if b, err := strconv.ParseBool(v); err == nil {
+					cur.Backup = &b
+				}
 			}
 		}
 		break
 	}
+	return idx, children, cur
+}
+
+// setHarnessSpec writes the harness node. A nil name, model, or effort keeps
+// the value; backupSet with a nil backup removes the backup key.
+func setHarnessSpec(path string, name, model, effort *string, backup *bool, backupSet bool) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	fmStart, fmEnd, err := locateFrontmatter(data)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	fmContent := string(data[fmStart:fmEnd])
+	var fmLines []string
+	if fmContent != "" {
+		fmLines = strings.Split(strings.TrimRight(fmContent, "\n"), "\n")
+	}
+
+	idx, children, cur := findHarnessNode(fmLines)
 
 	apply := func(dst *string, src *string) {
 		if src != nil {
@@ -706,6 +752,9 @@ func setHarnessSpec(path string, name, model, effort *string) error {
 	apply(&cur.Name, name)
 	apply(&cur.Model, model)
 	apply(&cur.Effort, effort)
+	if backupSet {
+		cur.Backup = backup
+	}
 
 	var block []string
 	if cur != (harnessSpecValue{}) {
@@ -732,7 +781,7 @@ func parseHarnessScalar(raw string) harnessSpecValue {
 	if strings.HasPrefix(raw, "{") {
 		var spec HarnessSpec
 		if err := yaml.Unmarshal([]byte(raw), &spec); err == nil {
-			return harnessSpecValue{Name: spec.Name, Model: spec.Model, Effort: spec.Effort}
+			return harnessSpecValue(spec)
 		}
 	}
 	return harnessSpecValue{Name: strings.Trim(raw, `"'`)}
@@ -741,7 +790,7 @@ func parseHarnessScalar(raw string) harnessSpecValue {
 // renderHarnessSpec returns the harness node lines: a scalar when only the
 // name is set, otherwise a two-space-indented block.
 func renderHarnessSpec(v harnessSpecValue) []string {
-	if v.Model == "" && v.Effort == "" {
+	if v.Model == "" && v.Effort == "" && v.Backup == nil {
 		return []string{"harness: " + v.Name}
 	}
 	out := []string{"harness:"}
@@ -753,6 +802,9 @@ func renderHarnessSpec(v harnessSpecValue) []string {
 	}
 	if v.Effort != "" {
 		out = append(out, "  effort: "+v.Effort)
+	}
+	if v.Backup != nil {
+		out = append(out, "  backup: "+strconv.FormatBool(*v.Backup))
 	}
 	return out
 }

@@ -223,3 +223,71 @@ func TestPatchRefusesArchivedAt(t *testing.T) {
 		t.Fatal("patch of archived_at must fail")
 	}
 }
+
+func TestPatchBackupFalseScalarToMap(t *testing.T) {
+	t.Parallel()
+	s, j := patchJob(t, "---\nharness: claude-btd\ntitle: T\n---\nbody\n", map[string]any{"backup": false})
+	if !strings.Contains(s, "harness:\n  name: claude-btd\n  backup: false\n") || !strings.Contains(s, "title: T") {
+		t.Fatalf("file: %s", s)
+	}
+	if j.Harness != "claude-btd" || j.Backup == nil || *j.Backup {
+		t.Fatalf("parsed: %q %v", j.Harness, j.Backup)
+	}
+	// A string value works, and a node with no name stays valid.
+	s, j = patchJob(t, "---\ntitle: T\n---\nbody\n", map[string]any{"backup": "false"})
+	if !strings.Contains(s, "harness:\n  backup: false\n") || j.Harness != "" || j.Backup == nil {
+		t.Fatalf("no name: %s", s)
+	}
+}
+
+func TestPatchBackupNullRemoves(t *testing.T) {
+	t.Parallel()
+	src := "---\nharness:\n  name: claude-btd\n  backup: false\n---\nbody\n"
+	for _, v := range []any{nil, true} {
+		s, j := patchJob(t, src, map[string]any{"backup": v})
+		if strings.Contains(s, "backup") || !strings.Contains(s, "harness: claude-btd\n") || j.Backup != nil {
+			t.Fatalf("value %v: %s", v, s)
+		}
+	}
+	// A node that holds only the opt-out goes away.
+	s, _ := patchJob(t, "---\nharness:\n  backup: false\ntitle: T\n---\nbody\n", map[string]any{"backup": nil})
+	if strings.Contains(s, "harness") || !strings.Contains(s, "title: T") {
+		t.Fatalf("empty node: %s", s)
+	}
+	path := filepath.Join(t.TempDir(), "JOB.md")
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.MergePatchFrontmatter(path, map[string]any{"backup": "maybe"}); err == nil {
+		t.Fatal("a bad backup value was accepted")
+	}
+}
+
+func TestPatchUnknownKeyListsBackup(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "JOB.md")
+	if err := os.WriteFile(path, []byte("---\nharness: claude\n---\nbody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := job.MergePatchFrontmatter(path, map[string]any{"nope": 1})
+	if err == nil || !strings.Contains(err.Error(), "model, effort, backup") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func patchJob(t *testing.T, src string, patch map[string]any) (string, *job.Job) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "JOB.md")
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.MergePatchFrontmatter(path, patch); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	j, err := job.ParseFile(path)
+	if err != nil {
+		t.Fatalf("parse %s: %v", data, err)
+	}
+	return string(data), j
+}

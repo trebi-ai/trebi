@@ -14,6 +14,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/notify"
+	"gopkg.in/yaml.v3"
 )
 
 const canonicalJob = `---
@@ -737,12 +738,118 @@ func TestChoiceOrder(t *testing.T) {
 		{"agent model only", job.Job{}, &job.KitYAML{Model: "gpt-5-pro"}, job.HarnessChoice{
 			Harness: "codex", HarnessSource: "default", Model: "gpt-5-pro", ModelSource: "agent", Effort: "low", EffortSource: "default"}},
 	} {
+		tc.want.Backup, tc.want.BackupSource = true, job.ChoiceDefault
 		if got := tc.j.Choice(tc.kit); got != tc.want {
 			t.Errorf("%s: got %+v want %+v", tc.name, got, tc.want)
 		}
 	}
 	if d := (&job.Job{Kind: "job"}).LaunchDefaultsWithKit(agent); d.Harness != "claude" || d.Model != "opus" || d.Effort != "high" {
 		t.Fatalf("launch defaults with kit: %+v", d)
+	}
+}
+
+func TestChoiceBackupInherit(t *testing.T) {
+	writeConfig(t, "")
+	off, on := false, true
+	for _, tc := range []struct {
+		name string
+		j    job.Job
+		kit  *job.KitYAML
+		want bool
+		src  string
+	}{
+		{"default", job.Job{}, nil, true, job.ChoiceDefault},
+		{"agent opt-out", job.Job{}, &job.KitYAML{Backup: &off}, false, job.ChoiceAgent},
+		{"job opt-out", job.Job{Backup: &off}, nil, false, job.ChoiceJob},
+		{"job beats agent", job.Job{Backup: &on}, &job.KitYAML{Backup: &off}, true, job.ChoiceJob},
+	} {
+		c := tc.j.Choice(tc.kit)
+		if c.Backup != tc.want || c.BackupSource != tc.src || tc.j.BackupAllowed(tc.kit) != tc.want {
+			t.Errorf("%s: backup=%v source=%q", tc.name, c.Backup, c.BackupSource)
+		}
+	}
+}
+
+func TestChoiceOn(t *testing.T) {
+	writeConfig(t, `defaults:
+  command: claude
+tools:
+  claude:
+    enabled: true
+    model: sonnet
+    effort: low
+  claude-sling:
+    base: claude
+    label: Sling
+    enabled: true
+    model: glm
+  codex:
+    enabled: true
+    model: gpt-5
+    effort: medium
+`)
+	agent := &job.KitYAML{Harness: "claude", Model: "opus", Effort: "high"}
+	j := job.Job{Kind: "job"}
+	// The same harness changes nothing.
+	if got, want := j.ChoiceOn(agent, "claude"), j.Choice(agent); got != want {
+		t.Fatalf("same harness: %+v want %+v", got, want)
+	}
+	// Same base: the agent values stay.
+	got := j.ChoiceOn(agent, "claude-sling")
+	if got.Harness != "claude-sling" || got.Model != "opus" || got.ModelSource != job.ChoiceAgent || got.Effort != "high" {
+		t.Fatalf("same base: %+v", got)
+	}
+	// Same base, default values: the backup has its own default.
+	got = j.ChoiceOn(nil, "claude-sling")
+	if got.Model != "glm" || got.ModelSource != job.ChoiceDefault || got.Effort != "" {
+		t.Fatalf("same base default: %+v", got)
+	}
+	// Other base: the values of the backup, with the source backup.
+	withModel := job.Job{Model: "haiku"}
+	got = withModel.ChoiceOn(agent, "codex")
+	if got.Harness != "codex" || got.Model != "gpt-5" || got.ModelSource != job.ChoiceBackup ||
+		got.Effort != "medium" || got.EffortSource != job.ChoiceBackup {
+		t.Fatalf("other base: %+v", got)
+	}
+	d := j.LaunchDefaultsOn(agent, "codex")
+	if d.Harness != "codex" || d.Model != "gpt-5" || d.Effort != "medium" {
+		t.Fatalf("launch defaults on: %+v", d)
+	}
+}
+
+func TestHarnessSpecBackupYAML(t *testing.T) {
+	t.Parallel()
+	j, err := job.ParseBytes("/ws/x/JOB.md", []byte("---\nharness:\n  name: claude-btd\n  backup: false\n---\nbody\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Harness != "claude-btd" || j.Backup == nil || *j.Backup {
+		t.Fatalf("parsed: %q %v", j.Harness, j.Backup)
+	}
+	// A scalar has no backup value, and writes back as a scalar.
+	j, err = job.ParseBytes("/ws/x/JOB.md", []byte("---\nharness: claude\n---\nbody\n"))
+	if err != nil || j.Backup != nil {
+		t.Fatalf("scalar: %v %v", j.Backup, err)
+	}
+	off := false
+	for _, tc := range []struct {
+		spec job.HarnessSpec
+		want string
+	}{
+		{job.HarnessSpec{Name: "claude"}, "claude\n"},
+		{job.HarnessSpec{Name: "claude", Backup: &off}, "name: claude\nbackup: false\n"},
+	} {
+		out, err := yaml.Marshal(tc.spec)
+		if err != nil || string(out) != tc.want {
+			t.Errorf("marshal %+v = %q, %v", tc.spec, out, err)
+		}
+	}
+	if (job.HarnessSpec{Backup: &off}).IsZero() {
+		t.Fatal("a spec with an opt-out is not empty")
+	}
+	if a, err := job.ParseBytes("agents/x/AGENT.md", []byte("---\ndescription: D.\nharness:\n  backup: false\n---\n\nA.\n")); err != nil ||
+		a.OwnerKit() == nil || a.OwnerKit().Backup == nil || *a.OwnerKit().Backup {
+		t.Fatalf("agent kit: %v", err)
 	}
 }
 
