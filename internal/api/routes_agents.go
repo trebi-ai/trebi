@@ -909,6 +909,8 @@ type agentPayload struct {
 	ResolvedBackup *bool      `json:"resolved_backup,omitempty"`
 	BackupSource   string     `json:"backup_source,omitempty"`
 	RunsOnNow      *runsOnNow `json:"runs_on_now,omitempty"`
+	// noBackup is the opt-out of the agent; the list routes with it.
+	noBackup bool
 	// Sends lists the connections that can message people and their send
 	// mode; the single GET fills it.
 	Sends []connectors.SendPath `json:"sends,omitempty"`
@@ -990,6 +992,7 @@ func buildAgentPayload(row workspaces.JobRow, jobs []string, withDocs bool) agen
 		p.Effort = j.Effort
 		p.Active = !j.Disabled
 		p.Disabled = j.Disabled
+		p.noBackup = !j.BackupAllowed(nil)
 		// Layout errors live only on the index row; keep them beside the
 		// live parse result so a broken layout stays visible.
 		p.ParseError = job.JoinParseError(row.ParseError, j.ParseError)
@@ -1202,12 +1205,19 @@ func (s *Server) setAgentListMetadata(ctx context.Context, wsID string, rows []w
 	}
 	r.setRuns(act, withRuns)
 	active := s.activePauses(ctx)
+	routes := s.launchRoutes()
+	fallback := job.DefaultHarness()
 	for i := range list {
 		p := &list[i]
 		if p.Disabled {
 			continue
 		}
-		cover := active.Cover(pauses.Subject{WorkspaceID: wsID, AgentID: p.ID, Harness: p.Harness, Kind: dispatch.KindAgent})
+		harness := cmp.Or(p.Harness, fallback)
+		rn := routes.on(ctx, launchKey{ws: wsID, owner: p.ID, kind: dispatch.KindAgent, harness: harness, noBackup: p.noBackup}, p.ID)
+		if p.RunsOnNow == nil {
+			p.RunsOnNow = rn
+		}
+		cover := active.Cover(pauses.Subject{WorkspaceID: wsID, AgentID: p.ID, Harness: rn.harnessOr(harness), Kind: dispatch.KindAgent})
 		if cover == nil {
 			continue
 		}

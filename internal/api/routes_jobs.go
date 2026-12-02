@@ -92,6 +92,7 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 	fallback := job.DefaultHarness()
 	enrich := s.jobEnrichment(r.Context(), wsID)
 	active := s.activePauses(r.Context())
+	routes := s.launchRoutes()
 	out := make([]map[string]any, 0, len(rows))
 	var counts archiveCounts
 	for _, row := range rows {
@@ -125,18 +126,23 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 			"triggers": []string{}, "run_count": 0, "description": "",
 			"archived_at": row.EffectiveArchivedAt(), "archived_with_agent": row.ArchivedAt == "" && row.OwnerArchivedAt != "",
 		}
+		var parsed *job.Job
+		if j, err := job.ParseFile(row.Path); err == nil {
+			parsed = j
+			item["description"] = j.Description
+		}
 		if row.Active && !row.Archived() {
-			if p := active.Cover(pauses.Subject{WorkspaceID: row.WorkspaceID, AgentID: row.OwnerID, Harness: harness, Kind: dispatch.KindJob}); p != nil {
+			rn := routes.on(r.Context(), launchKey{ws: row.WorkspaceID, owner: cmp.Or(row.OwnerID, row.ID), kind: row.Kind,
+				harness: harness, noBackup: !parsed.BackupAllowed(kits[row.OwnerName])}, row.ID)
+			if rn != nil {
+				item["runs_on_now"] = rn
+			}
+			if p := active.Cover(pauses.Subject{WorkspaceID: row.WorkspaceID, AgentID: row.OwnerID, Harness: rn.harnessOr(harness), Kind: dispatch.KindJob}); p != nil {
 				item["held_by"] = p.Hold()
 				if len(live[key]) == 0 {
 					item["status"] = runs.JobDisplayHeld
 				}
 			}
-		}
-		var parsed *job.Job
-		if j, err := job.ParseFile(row.Path); err == nil {
-			parsed = j
-			item["description"] = j.Description
 		}
 		enrich(key, parsed, item)
 		item["kit_source"] = kitSourceFrom(kits[row.OwnerName], parsed)
@@ -236,9 +242,10 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 	}
 	workingDir, workingDirSource := j.ResolvedWorkingDir(kit)
 	choice := j.Choice(kit)
+	runsOn := s.runsOnNow(r.Context(), row.WorkspaceID, row.ID, row.Kind, j, kit)
 	var heldBy *pauses.Hold
 	if !j.Disabled {
-		if p := s.activePauses(r.Context()).Cover(pauses.Subject{WorkspaceID: row.WorkspaceID, AgentID: row.AgentID(), Harness: choice.Harness, Kind: row.Kind}); p != nil {
+		if p := s.activePauses(r.Context()).Cover(pauses.Subject{WorkspaceID: row.WorkspaceID, AgentID: row.AgentID(), Harness: runsOn.harnessOr(choice.Harness), Kind: row.Kind}); p != nil {
 			heldBy = p.Hold()
 		}
 	}
@@ -266,7 +273,7 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 		"resolved_model": choice.Model, "model_source": choice.ModelSource,
 		"resolved_effort": choice.Effort, "effort_source": choice.EffortSource,
 		"backup": j.Backup, "resolved_backup": choice.Backup, "backup_source": choice.BackupSource,
-		"runs_on_now": s.runsOnNow(r.Context(), row.WorkspaceID, row.ID, row.Kind, j, kit),
+		"runs_on_now": runsOn,
 		"active":      !j.Disabled, "hash": doc.Hash,
 		"parse_error": parseErr, "prompt": j.Prompt, "description": j.Description,
 		"inputs":   j.InputList(routed),
@@ -284,25 +291,66 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// runsOnNow tells where a launch of a job or agent goes now.
+// runsOnNow tells where a launch of a job or agent goes now. Until is the
+// end of the limit pause of BackupFor, when it has one.
 type runsOnNow struct {
-	Harness   string `json:"harness"`
-	BackupFor string `json:"backup_for"`
+	Harness   string  `json:"harness"`
+	BackupFor string  `json:"backup_for"`
+	Until     *string `json:"until,omitempty"`
+}
+
+// harnessOr is the harness that runs the launch now; own while it stays.
+func (rn *runsOnNow) harnessOr(own string) string {
+	if rn == nil {
+		return own
+	}
+	return rn.Harness
 }
 
 // runsOnNow is nil while the job runs on its own harness. It names the
 // backup while the harness is near a limit.
 func (s *Server) runsOnNow(ctx context.Context, wsID, jobID, kind string, j *job.Job, kit *job.KitYAML) *runsOnNow {
-	if s.pauses == nil {
-		return nil
-	}
+	return s.launchRoutes().on(ctx, launchKey{ws: wsID, owner: jobID, kind: kind,
+		harness: j.ResolvedHarness(kit), noBackup: !j.BackupAllowed(kit)}, jobID)
+}
+
+// launchRoutes tells where the launches of one list go now. It loads the
+// config once and keeps one answer per key.
+type launchRoutes struct {
+	pauses *pauses.Service
+	cfg    *config.Config
+	seen   map[launchKey]*runsOnNow
+}
+
+// launchKey is all that a route reads: a pause on the workspace or the
+// agent, the harness, and the opt-out of the job. owner is the agent that
+// owns the job, or the job itself when no agent owns it.
+type launchKey struct {
+	ws, owner, kind, harness string
+	noBackup                 bool
+}
+
+func (s *Server) launchRoutes() *launchRoutes {
 	cfg, _ := config.Load()
-	rt, err := s.pauses.Route(ctx, cfg, pauses.RouteOpts{WorkspaceID: wsID, JobID: jobID, Kind: kind,
-		Harness: j.ResolvedHarness(kit), NoBackup: !j.BackupAllowed(kit)})
-	if err != nil || rt.BackupFor == "" {
+	return &launchRoutes{pauses: s.pauses, cfg: cfg, seen: map[launchKey]*runsOnNow{}}
+}
+
+// on is nil while the launch of jobID stays on its harness.
+func (l *launchRoutes) on(ctx context.Context, k launchKey, jobID string) *runsOnNow {
+	if l.pauses == nil || l.cfg == nil || l.cfg.HarnessBackup(k.harness) == "" {
 		return nil
 	}
-	return &runsOnNow{Harness: rt.Harness, BackupFor: rt.BackupFor}
+	if rn, ok := l.seen[k]; ok {
+		return rn
+	}
+	var rn *runsOnNow
+	rt, err := l.pauses.Route(ctx, l.cfg, pauses.RouteOpts{WorkspaceID: k.ws, JobID: jobID, Kind: k.kind,
+		Harness: k.harness, NoBackup: k.noBackup})
+	if err == nil && rt.BackupFor != "" {
+		rn = &runsOnNow{Harness: rt.Harness, BackupFor: rt.BackupFor, Until: rt.Until}
+	}
+	l.seen[k] = rn
+	return rn
 }
 
 // agentKitsFrom parses the agent rows once and returns each kit by agent

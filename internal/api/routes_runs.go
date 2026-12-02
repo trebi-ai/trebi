@@ -1889,6 +1889,7 @@ func (s *Server) fireSubjects(ctx context.Context, fires []schedule.Fire) map[st
 	out := map[string]pauses.Subject{}
 	seen := map[string]bool{}
 	fallback := job.DefaultHarness()
+	routes := s.launchRoutes()
 	for _, f := range fires {
 		if seen[f.WorkspaceID] {
 			continue
@@ -1900,7 +1901,13 @@ func (s *Server) fireSubjects(ctx context.Context, fires []schedule.Fire) map[st
 		}
 		kits := agentKitsFrom(rows)
 		for _, row := range rows {
-			harness, _ := job.HarnessFrom(row.Harness, kits[row.OwnerName], fallback)
+			kit := kits[row.OwnerName]
+			harness, _ := job.HarnessFrom(row.Harness, kit, fallback)
+			if routes.cfg != nil && routes.cfg.HarnessBackup(harness) != "" {
+				j, _ := job.ParseFile(row.Path)
+				harness = routes.on(ctx, launchKey{ws: row.WorkspaceID, owner: cmp.Or(row.AgentID(), row.ID), kind: row.Kind,
+					harness: harness, noBackup: !j.BackupAllowed(kit)}, row.ID).harnessOr(harness)
+			}
 			out[row.ID] = pauses.Subject{WorkspaceID: row.WorkspaceID, AgentID: row.AgentID(), Harness: harness, Kind: row.Kind}
 		}
 	}

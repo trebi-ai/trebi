@@ -180,3 +180,53 @@ func limitPause(t *testing.T, st *store.Store, id, harness string) {
 		t.Fatal(err)
 	}
 }
+
+// TestBackupJobNotHeld: a job that a backup takes is not held. The list and
+// the detail name the backup; a job that opts out stays held.
+func TestBackupJobNotHeld(t *testing.T) {
+	_, base, dir := startAPI(t)
+	for _, n := range []string{"claude", "codex"} {
+		doJSON(t, "PATCH", base+"/v1/harnesses/"+n, map[string]any{"enabled": true})
+	}
+	if code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/claude", map[string]any{"backup": "codex"}); code != 200 {
+		t.Fatalf("backup: %d %v", code, body)
+	}
+	wsDir := t.TempDir()
+	jobPath := writeJobFile(t, wsDir, "ops/demo")
+	if err := os.WriteFile(jobPath, []byte("---\nharness: claude\n---\n\nDo work.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wsID := addWorkspace(t, base, wsDir, "bk-held-ws")
+	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
+	limitPause(t, st, "pse_limit", "claude")
+	if _, err := st.DB().Exec(`UPDATE harness_state SET auth_ok = 1 WHERE name = 'codex'`); err != nil {
+		t.Fatal(err)
+	}
+
+	listed := func() map[string]any {
+		t.Helper()
+		code, out, _ := doJSON(t, "GET", base+"/v1/jobs?workspace="+wsID, nil)
+		list, _ := out["jobs"].([]any)
+		if code != 200 || len(list) != 1 {
+			t.Fatalf("jobs: %d %v", code, out)
+		}
+		return list[0].(map[string]any)
+	}
+	j := listed()
+	on, _ := j["runs_on_now"].(map[string]any)
+	if j["status"] == "held" || j["held_by"] != nil || on["harness"] != "codex" || on["backup_for"] != "claude" || on["until"] == nil {
+		t.Fatalf("list on backup: %v", j)
+	}
+	code, out, _ := doJSON(t, "GET", base+"/v1/jobs/ops%2Fdemo?workspace="+wsID, nil)
+	if code != 200 || out["held_by"] != nil || out["runs_on_now"] == nil {
+		t.Fatalf("detail on backup: %d %v", code, out)
+	}
+
+	if code, out, _ := doJSON(t, "PATCH", base+"/v1/jobs/ops%2Fdemo?workspace="+wsID, map[string]any{"backup": false}); code != 200 {
+		t.Fatalf("patch backup: %d %v", code, out)
+	}
+	j = listed()
+	if j["status"] != "held" || j["held_by"] == nil || j["runs_on_now"] != nil {
+		t.Fatalf("list opt-out: %v", j)
+	}
+}
