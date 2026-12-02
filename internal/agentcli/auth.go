@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -564,25 +565,38 @@ func (t opencodeTool) AuthCapabilities() harness.AuthCaps {
 	}
 }
 
-// ProbeAuth reads the providers in the active auth.json, then asks `auth
-// list` (L2) with the same data folder.
+// ProbeAuth asks `auth list` for the providers with a login. OpenCode 1.x
+// has no JSON list, so it falls back to the text list and the auth.json.
 func (t opencodeTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
 	st := authBase(t.name)
+	logins, err := opencodeLogins(ctx, t.name)
+	if err == nil {
+		names := make([]string, 0, len(logins))
+		for _, l := range logins {
+			names = append(names, l.Name)
+		}
+		st.Account = strings.Join(names, ", ")
+		if len(logins) > 0 {
+			st.Status = harness.AuthOK
+			return st
+		}
+		st.Status = harness.AuthMissing
+		st.Hint = loginHint(t.name)
+		return st
+	}
 	ids := opencodeProviderIDs(opencodeAuthPath(t.name))
 	st.Account = opencodeAccount(ids)
-	if bin := lookPathTool(t.name); bin != "" {
-		out, err := runVendor(ctx, bin, []string{"auth", "list"},
+	if errors.Is(err, agentwire.ErrUnsupported) {
+		out, err := runVendor(ctx, lookPathTool(t.name), []string{"auth", "list"},
 			[]string{"XDG_DATA_HOME=" + opencodeDataHome(t.name)})
-		if err == nil {
-			if n, ok := opencodeCredentialCount(out); ok {
-				if n > 0 {
-					st.Status = harness.AuthOK
-					return st
-				}
-				st.Status = harness.AuthMissing
-				st.Hint = loginHint(t.name)
+		if n, ok := opencodeCredentialCount(out); err == nil && ok {
+			if n > 0 {
+				st.Status = harness.AuthOK
 				return st
 			}
+			st.Status = harness.AuthMissing
+			st.Hint = loginHint(t.name)
+			return st
 		}
 	}
 	if len(ids) > 0 {

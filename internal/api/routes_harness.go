@@ -432,7 +432,7 @@ func (s *Server) handleHarnessProviders(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusUnprocessableEntity, "precondition_failed", "only OpenCode has providers")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"providers": agentcli.OpenCodeProviders(name)})
+	writeJSON(w, http.StatusOK, map[string]any{"providers": agentcli.OpenCodeProviders(r.Context(), name)})
 }
 
 func (s *Server) handleHarnessAuthGet(w http.ResponseWriter, r *http.Request) {

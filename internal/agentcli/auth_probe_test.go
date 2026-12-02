@@ -2,6 +2,7 @@ package agentcli
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -107,11 +108,19 @@ func TestProbeCodexRejected(t *testing.T) {
 	}
 }
 
+// opencodeJSON is the 2.x `auth list --format json`. It fails on other args,
+// so a probe without --standalone fails the test.
+const opencodeJSON = `[ "$*" = "auth list --standalone --format json" ] || exit 3
+echo '[{"id":"anthropic","name":"Anthropic","connections":[{"id":"a"}]},{"id":"openrouter","name":"OpenRouter","connections":[{"id":"b"}]},{"id":"opencode-go","name":"OpenCode Go","connections":[]}]'`
+
 func TestProbeOpenCode(t *testing.T) {
 	cases := []struct {
 		name, fixture, script, want string
 	}{
-		{"ok", "opencode/two.json", `echo "2 credentials"`, harness.AuthOK},
+		{"ok json", "", opencodeJSON, harness.AuthOK},
+		{"empty json", "opencode/two.json", `[ "$*" = "auth list --standalone --format json" ] && echo '[]'`, harness.AuthMissing},
+		{"failed json", "opencode/two.json", `echo "Managed service port 49374 is already in use" >&2; exit 1`, harness.AuthUnknown},
+		{"ok 1.x", "opencode/two.json", `echo "2 credentials"`, harness.AuthOK},
 		{"ok table", "opencode/two.json", `printf 'Anthropic         default      stored\nOpenRouter        OpenRouter   stored\n'`, harness.AuthOK},
 		{"old service", "opencode/two.json", `echo "Background service uses an incompatible health protocol."`, harness.AuthUnknown},
 		{"empty store", "", `echo "0 credentials"`, harness.AuthMissing},
@@ -130,7 +139,7 @@ func TestProbeOpenCode(t *testing.T) {
 			if st.Status != tc.want {
 				t.Fatalf("got %+v", st)
 			}
-			if tc.fixture != "" && st.Account != "Anthropic, OpenRouter" {
+			if (tc.fixture != "" || tc.name == "ok json") && st.Status != harness.AuthMissing && st.Account != "Anthropic, OpenRouter" {
 				t.Fatalf("account %q", st.Account)
 			}
 		})
@@ -168,13 +177,31 @@ func TestOpenCodeKeyAndArgs(t *testing.T) {
 		t.Fatalf("count %d %v", n, ok)
 	}
 	var have []string
-	for _, p := range OpenCodeProviders(OpenCode) {
+	for _, p := range OpenCodeProviders(context.Background(), OpenCode) {
 		if p.LoggedIn {
 			have = append(have, p.ID)
 		}
 	}
 	if len(have) != 3 {
 		t.Fatalf("logged in %v", have)
+	}
+}
+
+// OpenCode 2.x keeps logins in opencode.db, so the list comes from the vendor,
+// not from auth.json.
+func TestOpenCodeProvidersFromVendor(t *testing.T) {
+	probeEnv(t, OpenCode, harness.AuthModeSeparate, `[ "$*" = "auth list --standalone --format json" ] || exit 3
+echo '[{"id":"opencode-go","name":"OpenCode Go","connections":[{"id":"a"}]},{"id":"zai-coding-plan","name":"Z.AI Coding Plan","connections":[{"id":"b"}]}]'`)
+	copyFixture(t, "opencode/two.json", opencodeAuthPath(OpenCode))
+	got := map[string]string{}
+	for _, p := range OpenCodeProviders(context.Background(), OpenCode) {
+		if p.LoggedIn {
+			got[p.ID] = p.Label
+		}
+	}
+	want := map[string]string{"opencode-go": "OpenCode Go", "zai-coding-plan": "Z.AI Coding Plan"}
+	if !maps.Equal(got, want) {
+		t.Fatalf("logged in %v", got)
 	}
 }
 
