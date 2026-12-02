@@ -41,10 +41,12 @@ const (
 
 // Recipient names the inputs of an operation that hold the people or rooms
 // the operation messages. Trebi checks them against the contacts of the
-// caller before the operation runs.
+// caller before the operation runs. Mime names a string input that holds a
+// base64 MIME message; Trebi reads the To, Cc, and Bcc headers of it.
 type Recipient struct {
 	Fields []string      `yaml:"fields" json:"fields"`
 	Kind   RecipientKind `yaml:"kind" json:"kind"`
+	Mime   string        `yaml:"mime,omitempty" json:"mime,omitempty"`
 }
 
 // OpState is the state of one operation: on, ask, or off.
@@ -567,6 +569,23 @@ func (v *validator) operationRecipient(base string, op Operation) {
 		default:
 			v.add(field, fmt.Sprintf("%q has type %s; a recipient input is a string or an array of strings", name, f.Type))
 		}
+	}
+	if r.Mime == "" {
+		return
+	}
+	field := base + ".recipient.mime"
+	var f InputField
+	var ok bool
+	if op.Input != nil {
+		f, ok = op.Input.Properties[r.Mime]
+	}
+	switch {
+	case r.Kind != RecipientAddress:
+		v.add(field, "use mime only with kind address")
+	case !ok:
+		v.add(field, fmt.Sprintf("%q is not an input of %s", r.Mime, op.Name))
+	case f.Type != "string":
+		v.add(field, fmt.Sprintf("%q has type %s; a mime input is a string", r.Mime, f.Type))
 	}
 }
 

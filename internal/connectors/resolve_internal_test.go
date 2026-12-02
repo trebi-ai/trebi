@@ -358,6 +358,32 @@ func TestResolvedSendMode(t *testing.T) {
 	}
 }
 
+func TestResolvedSpeaksAsBot(t *testing.T) {
+	t.Parallel()
+	ch := func(from, speaks string) Resolved {
+		return Resolved{From: from, Manifest: manifest.Manifest{Channel: &manifest.Channel{SpeaksAs: speaks}}}
+	}
+	cases := []struct {
+		name string
+		r    Resolved
+		want bool
+	}{
+		{"catalog bot", ch(FromCatalog, manifest.SpeaksBot), true},
+		{"catalog you", ch(FromCatalog, manifest.SpeaksYou), false},
+		{"github bot", ch(FromGitHub, manifest.SpeaksBot), false},
+		{"inline bot", ch(FromInline, manifest.SpeaksBot), false},
+		{"absent", ch(FromCatalog, ""), false},
+		{"no channel", Resolved{From: FromCatalog}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.r.SpeaksAsBot(); got != tc.want {
+				t.Fatalf("SpeaksAsBot = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestWriteCheckedCommands proves that a connection that sends through Trebi
 // gets a stub of each CLI command that refuses and names trebi channel send.
 func TestWriteCheckedCommands(t *testing.T) {

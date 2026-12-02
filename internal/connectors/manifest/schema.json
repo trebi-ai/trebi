@@ -266,6 +266,15 @@
             "max_text": {"type": "integer", "minimum": 1},
             "formats": {"type": "array", "items": {"enum": ["text", "markdown", "html"]}}
           }
+        },
+        "speaks_as": {"enum": ["bot", "you"]},
+        "words": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "room": {"type": "string", "maxLength": 24, "pattern": "^[a-z]+( [a-z]+)*$"},
+            "parent": {"type": "string", "maxLength": 24, "pattern": "^[a-z]+( [a-z]+)*$"}
+          }
         }
       }
     },
@@ -338,7 +347,8 @@
           "required": ["fields", "kind"],
           "properties": {
             "fields": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string"}},
-            "kind": {"enum": ["address", "room"]}
+            "kind": {"enum": ["address", "room"]},
+            "mime": {"type": "string", "minLength": 1}
           }
         }
       }

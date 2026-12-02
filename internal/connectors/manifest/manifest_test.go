@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
@@ -41,6 +42,21 @@ func TestParseUnknownKey(t *testing.T) {
 	_, err := manifest.Parse([]byte("schema: trebi-connector/1\nname: a\nsend: x\n"))
 	if err == nil {
 		t.Fatal("want an unknown-key error")
+	}
+}
+
+func TestParseChannelKnownFields(t *testing.T) {
+	t.Parallel()
+	doc := "schema: trebi-connector/1\nname: a\nchannel:\n  speaks_as: bot\n  words: {room: channel}\n"
+	m, err := manifest.Parse([]byte(doc))
+	if err != nil || m.Channel.SpeaksAs != manifest.SpeaksBot || m.Channel.Words.RoomWord() != "channel" || m.Channel.Words.ParentWord() != "group" {
+		t.Fatalf("parse %+v %v", m.Channel, err)
+	}
+	if _, err := manifest.Parse([]byte(doc + "  bogus: 1\n")); err == nil {
+		t.Fatal("want an unknown-key error under channel")
+	}
+	if _, err := manifest.Parse([]byte(strings.Replace(doc, "room: channel", "room: a, bogus: b", 1))); err == nil {
+		t.Fatal("want an unknown-key error under channel.words")
 	}
 }
 
@@ -81,6 +97,13 @@ func TestValidateRules(t *testing.T) {
 		}, []string{"events.thread"}},
 		{"unknown feature", func(m *manifest.Manifest) { m.Channel.Features = append(m.Channel.Features, "fly") }, []string{"channel.features"}},
 		{"replies feature", func(m *manifest.Manifest) { m.Channel.Features = append(m.Channel.Features, manifest.FeatureReplies) }, nil},
+		{"speaks bot", func(m *manifest.Manifest) { m.Channel.SpeaksAs = manifest.SpeaksBot }, nil},
+		{"speaks you", func(m *manifest.Manifest) { m.Channel.SpeaksAs = manifest.SpeaksYou }, nil},
+		{"speaks robot", func(m *manifest.Manifest) { m.Channel.SpeaksAs = "robot" }, []string{"channel.speaks_as"}},
+		{"words valid", func(m *manifest.Manifest) { m.Channel.Words = manifest.Words{Room: "channel", Parent: "server"} }, nil},
+		{"words with space", func(m *manifest.Manifest) { m.Channel.Words.Room = "direct message" }, nil},
+		{"words punctuation", func(m *manifest.Manifest) { m.Channel.Words.Room = "Channel!" }, []string{"channel.words.room"}},
+		{"words too long", func(m *manifest.Manifest) { m.Channel.Words.Parent = strings.Repeat("a", 25) }, []string{"channel.words.parent"}},
 		{"unknown login type", func(m *manifest.Manifest) { m.Setup.Login[0].Type = "sms" }, []string{"setup.login[0].type"}},
 		{"bad login id", func(m *manifest.Manifest) { m.Setup.Login[0].ID = "QR" }, []string{"setup.login[0].id"}},
 		{"duplicate login id", func(m *manifest.Manifest) {

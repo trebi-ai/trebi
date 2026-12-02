@@ -32,3 +32,15 @@ actions:
           room: {type: string}
           text: {type: string}
         required: [room, text]
+    - name: send_raw
+      label: Send a raw message
+      readonly: false
+      command: [mailer, op, send-raw]
+      stdin: json
+      recipient: {fields: [to], kind: address, mime: mime_base64}
+      input:
+        type: object
+        properties:
+          to: {type: array, items: {type: string}}
+          mime_base64: {type: string}
+        required: [mime_base64]

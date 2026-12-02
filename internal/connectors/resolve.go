@@ -63,6 +63,12 @@ func (r Resolved) BinDir() string {
 	return filepath.Join(r.Dir, "bin")
 }
 
+// SpeaksAsBot reports whether the connection speaks as a bot. A connector
+// from a link counts as you, whatever its manifest says.
+func (r Resolved) SpeaksAsBot() bool {
+	return r.From == FromCatalog && r.Manifest.Channel != nil && r.Manifest.Channel.SpeaksAs == manifest.SpeaksBot
+}
+
 // Folder is the connection folder.
 func (r Resolved) Folder() Folder { return NewFolder(r.ID) }
 

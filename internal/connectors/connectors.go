@@ -1331,7 +1331,7 @@ func (s *Service) connectionRow(c Connection, workspaceID string, stats map[stri
 	row["manifest"] = m
 	row["capabilities"] = m.Capabilities()
 	s.fillActions(row, r, env, missing)
-	s.fillLive(row, c.ID, m, stats[c.ID])
+	s.fillLive(row, c.ID, m, r.SpeaksAsBot(), stats[c.ID])
 	fillReceive(row, c, m, stats[c.ID].types, trigs)
 	row["login"] = s.loginRow(r, env, row["auth"])
 	return row
@@ -1653,7 +1653,7 @@ func (c *Connection) takeSecrets(m manifest.Manifest) map[string]string {
 
 // fillLive adds the events, channel, and auth fields of a connection row:
 // the live session when the process runs, else the manifest.
-func (s *Service) fillLive(row map[string]any, id string, m manifest.Manifest, stats eventStats) {
+func (s *Service) fillLive(row map[string]any, id string, m manifest.Manifest, speaksBot bool, stats eventStats) {
 	p := s.procByName(id)
 	if m.Events != nil {
 		row["events"] = eventsRow(*m.Events)
@@ -1676,10 +1676,19 @@ func (s *Service) fillLive(row map[string]any, id string, m manifest.Manifest, s
 		row["counters"].(map[string]any)["events_total"] = stats.total
 	}
 	if m.Channel != nil {
+		speaksAs := manifest.SpeaksYou
+		if speaksBot {
+			speaksAs = manifest.SpeaksBot
+		}
 		row["channel"] = map[string]any{
-			"features": orEmptySlice(m.Channel.Features),
-			"limits":   m.Channel.Limits,
-			"modes":    m.Modes(),
+			"features":  orEmptySlice(m.Channel.Features),
+			"limits":    m.Channel.Limits,
+			"modes":     m.Modes(),
+			"speaks_as": speaksAs,
+			"words": map[string]string{
+				"room":   m.Channel.Words.RoomWord(),
+				"parent": m.Channel.Words.ParentWord(),
+			},
 		}
 	}
 	if p != nil {

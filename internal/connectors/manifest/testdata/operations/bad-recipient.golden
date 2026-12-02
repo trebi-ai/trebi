@@ -3,3 +3,6 @@ actions.operations[0].recipient.fields: "nope" is not an input of unknown
 actions.operations[1].recipient.fields: "count" has type integer; a recipient input is a string or an array of strings
 actions.operations[3].recipient: a readonly operation cannot have a recipient
 actions.operations[4].recipient.kind: use address or room
+actions.operations[5].recipient.mime: "raw" is not an input of mimemissing
+actions.operations[6].recipient.mime: "raw" has type integer; a mime input is a string
+actions.operations[7].recipient.mime: use mime only with kind address
