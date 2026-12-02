@@ -346,12 +346,45 @@ List the threads of one room. The reply is `{id, threads, next_cursor}`. Each th
 - `limit` (number, optional): page size.
 
 ### history
-Read the messages of one room, newest first. The connection must have the `history` feature; else the answer is 400 `feature`. The reply is `{id, events, next_cursor}`. Each event has `id`, `type`, `ts`, `room`, `thread`, `sender`, and `text`. A run can read only a connection in its kit.
+Read the messages of one room, newest first. The connection must have the `history` feature; else the answer is 400 `feature`. The reply is `{id, events, next_cursor}`. Each event has `id`, `type`, `ts`, `room`, `thread`, `sender`, `text`, and `attachments` (`{id, name, mime, size}` for each file; get a file with `download`). A run can read only a connection in its kit.
 - `connector` (string, required): connection slug or id.
 - `room` (string, required): room id from `rooms`.
 - `thread` (string, optional): read one thread of the room.
 - `before` (string, optional): opaque cursor from a prior page (`next_cursor`).
 - `limit` (number, optional): page size.
+
+### react
+Add a reaction to one message. The connection must have the `reactions` feature; else the answer is 400 `feature`. A reaction sends no text, so the contacts do not check it. The reply is `{ok: true}`. A run can react only through a connection in its kit.
+- `connector` (string, required): connection slug or id.
+- `workspace` (string, optional): workspace id or name. A run uses its own workspace.
+- `room` (string, required): room id from `rooms`. In Discord, a message in a thread has the thread id as its room.
+- `message` (string, required): message id from `history`.
+- `emoji` (string, required): the emoji, for example `👀`. A Discord custom emoji is `name:id`.
+
+### thread_start
+Make a thread in a room. The connection must have the `threads.create` feature. The title shows in the room, so Trebi checks the room against the contacts of the sender, as for `send`. A room that the contacts refuse or hold is 400 with `details.recipient`. The reply is 201 `{thread: {id, title}}`.
+- `connector` (string, required): connection slug or id.
+- `workspace` (string, optional): workspace id or name. A run uses its own workspace.
+- `room` (string, required): room id from `rooms`.
+- `title` (string, optional): thread title.
+- `message` (string, optional): start the thread from this message.
+
+### thread_archive
+Archive one thread of a room. The connection must have the `threads.archive` feature. The reply is `{ok: true}`.
+- `connector` (string, required): connection slug or id.
+- `workspace` (string, optional): workspace id or name. A run uses its own workspace.
+- `room` (string, required): room id from `rooms`.
+- `thread` (string, required): thread id from `threads`.
+
+### download
+Save one file of a message in the workspace. The connection must have the `attachments.get` feature. The connector gets the file, and Trebi writes it to `path`, or to `downloads/<connection>/<message>/<name>`. The reply is `{path, abs_path, name, mime, size}`; `path` is relative to the workspace. A file over the workspace file limit is 413.
+- `connector` (string, required): connection slug or id.
+- `workspace` (string, optional): workspace id or name. A run uses its own workspace.
+- `room` (string, required): room id from `rooms`.
+- `thread` (string, optional): thread id of the message.
+- `message` (string, required): message id from `history`.
+- `attachment` (string, required): file id from the `attachments` of the message.
+- `path` (string, optional): workspace path for the file.
 
 ### send
 Send one message through a channel connection. Trebi checks the recipient against the contacts of the sender, and sends the message through the outbox. Give exactly one of `room` and `person`. Give `text`, `attachments`, or both.

@@ -256,7 +256,7 @@
         "features": {
           "type": "array",
           "items": {
-            "enum": ["rooms.list", "rooms.open", "threads", "threads.create", "history", "replay", "typing", "seen", "reactions", "edit", "attachments.in", "attachments.out", "replies"]
+            "enum": ["rooms.list", "rooms.open", "threads", "threads.create", "threads.archive", "history", "replay", "typing", "seen", "reactions", "edit", "attachments.in", "attachments.out", "attachments.get", "replies"]
           }
         },
         "limits": {

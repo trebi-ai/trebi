@@ -3082,6 +3082,62 @@ func (s ChannelSendSpec) Build() (HTTPRequest, error) {
 	return HTTPRequest{Method: "POST", Path: s.Ref.path("/send", nil), Body: body}, nil
 }
 
+// ChannelRoomSpec is one action on a room of a channel connection: a
+// reaction, a new thread, a thread archive, or a file download.
+type ChannelRoomSpec struct {
+	Ref                                     ConnectorRef
+	Workspace, Room, Thread, Message, Emoji string
+	Title, Attachment, Path                 string
+}
+
+// React builds POST .../rooms/{room}/messages/{message}/reactions.
+func (s ChannelRoomSpec) React() (HTTPRequest, error) {
+	if s.Room == "" || s.Message == "" || strings.TrimSpace(s.Emoji) == "" {
+		return HTTPRequest{}, errors.New("room, message, and emoji are required")
+	}
+	return s.post("/rooms/"+url.PathEscape(s.Room)+"/messages/"+url.PathEscape(s.Message)+"/reactions", map[string]string{"emoji": s.Emoji}), nil
+}
+
+// StartThread builds POST .../rooms/{room}/threads. Message starts the
+// thread from that message.
+func (s ChannelRoomSpec) StartThread() (HTTPRequest, error) {
+	if s.Room == "" {
+		return HTTPRequest{}, errors.New("room is required")
+	}
+	return s.post("/rooms/"+url.PathEscape(s.Room)+"/threads", map[string]string{"title": s.Title, "from_message": s.Message}), nil
+}
+
+// ArchiveThread builds POST .../rooms/{room}/threads/{thread}/archive.
+func (s ChannelRoomSpec) ArchiveThread() (HTTPRequest, error) {
+	if s.Room == "" || s.Thread == "" {
+		return HTTPRequest{}, errors.New("room and thread are required")
+	}
+	return s.post("/rooms/"+url.PathEscape(s.Room)+"/threads/"+url.PathEscape(s.Thread)+"/archive", nil), nil
+}
+
+// Download builds POST .../messages/{message}/attachments/{attachment}/download.
+func (s ChannelRoomSpec) Download() (HTTPRequest, error) {
+	if s.Room == "" || s.Message == "" || s.Attachment == "" {
+		return HTTPRequest{}, errors.New("room, message, and attachment are required")
+	}
+	p := "/rooms/" + url.PathEscape(s.Room) + "/messages/" + url.PathEscape(s.Message) + "/attachments/" + url.PathEscape(s.Attachment) + "/download"
+	return s.post(p, map[string]string{"thread": s.Thread, "path": s.Path}), nil
+}
+
+// post builds a POST to the sub path with the workspace and the set fields.
+func (s ChannelRoomSpec) post(sub string, fields map[string]string) HTTPRequest {
+	body := map[string]any{}
+	if s.Workspace != "" {
+		body["workspace"] = s.Workspace
+	}
+	for k, v := range fields {
+		if v != "" {
+			body[k] = v
+		}
+	}
+	return HTTPRequest{Method: "POST", Path: s.Ref.path(sub, nil), Body: body}
+}
+
 // BuildConnectorBind builds POST /v1/connectors/{ref}/rooms/{room}/bind.
 // The operator is "assistant" or an agent name; the workspace is required.
 func BuildConnectorBind(c ConnectorRef, workspace, room, thread, operator string) HTTPRequest {

@@ -391,8 +391,10 @@ func (s *Sandbox) handle(m protocol.Message) (any, *protocol.Error) {
 		return s.history(m.Params)
 	case protocol.MethodRoomsList:
 		return protocol.RoomPage{Rooms: s.rooms()}, nil
-	case protocol.MethodRoomsOpen, protocol.MethodRoomsGet, protocol.MethodThreadsList, protocol.MethodThreadsCreate:
+	case protocol.MethodRoomsOpen, protocol.MethodRoomsGet, protocol.MethodThreadsList, protocol.MethodThreadsCreate, protocol.MethodThreadsArchive:
 		return s.roomCall(m)
+	case protocol.MethodAttachmentsGet:
+		return s.attachment(m.Params)
 	}
 	return nil, protocol.NewError(protocol.CodeUnsupported, m.Method)
 }
@@ -807,8 +809,34 @@ func (s *Sandbox) roomCall(m protocol.Message) (any, *protocol.Error) {
 		var p protocol.ThreadCreateParams
 		_ = json.Unmarshal(m.Params, &p) //nolint:errcheck // a bad params creates an untitled thread
 		return protocol.ThreadResult{Thread: protocol.Thread{ID: "t-" + p.Room, Title: p.Title}}, nil
+	case protocol.MethodThreadsArchive:
+		return protocol.Empty{}, nil
 	}
 	return nil, protocol.NewError(protocol.CodeUnsupported, m.Method)
+}
+
+// attachment writes the file "<message>-<attachment>.txt" to the state
+// folder and returns it.
+func (s *Sandbox) attachment(raw json.RawMessage) (any, *protocol.Error) {
+	var p protocol.AttachmentGetParams
+	if err := json.Unmarshal(raw, &p); err != nil || p.MessageID == "" || p.AttachmentID == "" {
+		return nil, protocol.NewError(protocol.CodeInvalid, "message_id and attachment_id are required")
+	}
+	if p.AttachmentID == "missing" {
+		return nil, protocol.NewError(protocol.CodeNotFound, "no such file")
+	}
+	name := p.MessageID + "-" + p.AttachmentID + ".txt"
+	path := filepath.Join(s.stateDir, "files", name)
+	body := []byte("file " + p.AttachmentID + " of " + p.MessageID + "\n")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, protocol.NewError(protocol.CodeTransient, err.Error())
+	}
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		return nil, protocol.NewError(protocol.CodeTransient, err.Error())
+	}
+	return protocol.AttachmentResult{Attachment: protocol.Attachment{
+		ID: p.AttachmentID, Name: name, Mime: "text/plain", Size: int64(len(body)), Path: path,
+	}}, nil
 }
 
 // sync answers one state for each subscription. With a hook, a target

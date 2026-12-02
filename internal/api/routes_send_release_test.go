@@ -221,13 +221,21 @@ func TestRunTokenKitRoutes(t *testing.T) {
 
 func newSendFixture(t *testing.T) sendFixture {
 	t.Helper()
+	return newSendFixtureWith(t, []string{"history", "rooms.list"}, nil)
+}
+
+// newSendFixtureWith starts chat with the channel features and the history
+// events.
+func newSendFixtureWith(t *testing.T, features []string, events []protocol.Event) sendFixture {
+	t.Helper()
 	e := startEmailAPI(t)
 	dir := t.TempDir()
 	f := sendFixture{record: filepath.Join(dir, "record.jsonl"), count: filepath.Join(dir, "count.txt")}
 	sb := &fakeadapter.Sandbox{
-		Result:   protocol.InitializeResult{Features: []string{"history", "rooms.list"}},
+		Result:   protocol.InitializeResult{Features: features},
 		LoggedIn: true,
 		Rooms:    []protocol.Room{{ID: "r1", Name: "General", Kind: protocol.RoomGroup}},
+		Events:   events,
 		Record:   f.record,
 	}
 	sbPath := filepath.Join(dir, "sandbox.json")
@@ -247,7 +255,7 @@ func newSendFixture(t *testing.T) sendFixture {
 	chat := map[string]any{"type": "chat", "slug": "chat", "from": "inline", "inputs": map[string]string{fakeadapter.Env: "sandbox:" + sbPath}, "manifest": map[string]any{
 		"schema": "trebi-connector/1", "name": "chat", "title": "chat", "description": "Test connector", "version": "1.0.0",
 		"events":  map[string]any{"command": `"` + os.Args[0] + `"`, "protocol": "trebi-connector/1", "types": []map[string]any{{"type": "message"}}},
-		"channel": map[string]any{"features": []string{"history", "rooms.list"}},
+		"channel": map[string]any{"features": features},
 	}}
 	shop := map[string]any{"type": "shop", "slug": "shop", "from": "inline", "manifest": map[string]any{
 		"schema": "trebi-connector/1", "name": "shop", "title": "shop", "description": "Test connector", "version": "1.0.0",

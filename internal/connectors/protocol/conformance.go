@@ -255,8 +255,15 @@ func (c *Checker) Run(ctx context.Context, conn Caller) []CheckResult {
 			w.room = c.writeRoom(room)
 			continue
 		}
+		if f == "attachments.get" {
+			continue
+		}
 		skip, err := c.feature(ctx, conn, f, room, w)
 		r.add("feature "+f, err, skip)
+	}
+	if slices.Contains(features, "attachments.get") {
+		skip, err := c.attachmentGet(ctx, conn)
+		r.add("feature attachments.get", err, skip)
 	}
 	w.room = c.writeRoom(room)
 	skip, err = c.unsupported(ctx, conn, init.Features)
@@ -475,10 +482,11 @@ func (c *Checker) writeRoom(room string) string {
 // writer runs the write features on one room. It sends one message the
 // first time a feature needs a message id.
 type writer struct {
-	c    *Checker
-	conn Caller
-	room string
-	msg  string
+	c      *Checker
+	conn   Caller
+	room   string
+	msg    string
+	thread string
 }
 
 func (w *writer) message(ctx context.Context) (string, error) {
@@ -553,7 +561,17 @@ func (w *writer) feature(ctx context.Context, f string) (string, error) {
 		if res.Thread.ID == "" {
 			return "", errors.New("threads/create: the thread has no id")
 		}
+		w.thread = res.Thread.ID
 		return "", nil
+	case "threads.archive":
+		if w.thread == "" {
+			var res ThreadResult
+			if err := w.conn.Call(ctx, MethodThreadsCreate, ThreadCreateParams{Room: w.room, Title: "Trebi conformance"}, &res); err != nil || res.Thread.ID == "" {
+				return "no thread to archive", nil //nolint:nilerr // archive needs a thread that threads.create makes
+			}
+			w.thread = res.Thread.ID
+		}
+		return "", w.conn.Call(ctx, MethodThreadsArchive, ThreadArchiveParams{Room: w.room, Thread: w.thread}, nil)
 	case "attachments.out":
 		return "", w.attachment(ctx)
 	case "replies":
@@ -653,6 +671,8 @@ var probes = []probe{ //nolint:gochecknoglobals // immutable probe table
 	{MethodReactionsAdd, ReactionParams{Room: "conformance", MessageID: "conformance", Emoji: "+1"}},
 	{MethodMessagesSeen, SeenParams{Room: "conformance", MessageID: "conformance"}},
 	{MethodThreadsCreate, ThreadCreateParams{Room: "conformance"}},
+	{MethodThreadsArchive, ThreadArchiveParams{Room: "conformance", Thread: "conformance"}},
+	{MethodAttachmentsGet, AttachmentGetParams{Room: "conformance", MessageID: "conformance", AttachmentID: "conformance"}},
 	{MethodRoomsOpen, RoomOpenParams{User: "conformance"}},
 	{MethodEventsReplay, ReplayParams{Limit: 1}},
 	{MethodMessagesHistory, HistoryParams{Room: "conformance", Limit: 1}},
@@ -1006,19 +1026,7 @@ func (c *Checker) attachmentsIn() (string, error) {
 	if len(c.Dirs) == 0 {
 		return "the state folder is not known", nil
 	}
-	var roots []string
-	for _, d := range c.Dirs {
-		roots = append(roots, filepath.Clean(d))
-		if real, err := filepath.EvalSymlinks(d); err == nil {
-			roots = append(roots, real)
-		}
-	}
-	inside := func(p string) bool {
-		return slices.ContainsFunc(roots, func(root string) bool {
-			rel, err := filepath.Rel(root, p)
-			return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-		})
-	}
+	inside := c.inside
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	seen := 0
@@ -1029,11 +1037,7 @@ func (c *Checker) attachmentsIn() (string, error) {
 				continue
 			}
 			seen++
-			p := filepath.Clean(a.Path)
-			if real, err := filepath.EvalSymlinks(p); err == nil {
-				p = real
-			}
-			if !filepath.IsAbs(a.Path) || !inside(p) {
+			if !inside(a.Path) {
 				errs = append(errs, fmt.Sprintf("event %s: attachment path %s is not inside TREBI_STATE_DIR or TREBI_CACHE_DIR", e.ID, a.Path))
 			}
 		}
@@ -1043,6 +1047,61 @@ func (c *Checker) attachmentsIn() (string, error) {
 		return "", errors.New(strings.Join(errs, "; "))
 	case seen == 0:
 		return "no event had an attachment path", nil
+	}
+	return "", nil
+}
+
+// inside reports whether the absolute path p is inside a folder of c.Dirs.
+func (c *Checker) inside(p string) bool {
+	if !filepath.IsAbs(p) {
+		return false
+	}
+	p = filepath.Clean(p)
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
+	for _, d := range c.Dirs {
+		roots := []string{filepath.Clean(d)}
+		if real, err := filepath.EvalSymlinks(d); err == nil {
+			roots = append(roots, real)
+		}
+		for _, root := range roots {
+			rel, err := filepath.Rel(root, p)
+			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// attachmentGet gets the first file of a kept event and checks its path.
+func (c *Checker) attachmentGet(ctx context.Context, conn Caller) (string, error) {
+	c.mu.Lock()
+	var p AttachmentGetParams
+	for _, e := range c.events {
+		if e.Room != nil && len(e.Attachments) > 0 && e.Attachments[0].ID != "" {
+			p = AttachmentGetParams{Room: e.Room.ID, MessageID: e.ID, AttachmentID: e.Attachments[0].ID}
+			if e.Thread != nil {
+				p.Thread = e.Thread.ID
+			}
+			break
+		}
+	}
+	c.mu.Unlock()
+	if p.Room == "" {
+		return "no event had a file", nil
+	}
+	var res AttachmentResult
+	if err := conn.Call(ctx, MethodAttachmentsGet, p, &res); err != nil {
+		return "", err
+	}
+	path := res.Attachment.Path
+	if _, err := os.Stat(path); path == "" || err != nil {
+		return "", fmt.Errorf("attachments/get: no file at %q", path)
+	}
+	if len(c.Dirs) > 0 && !c.inside(path) {
+		return "", fmt.Errorf("attachments/get: path %s is not inside TREBI_STATE_DIR or TREBI_CACHE_DIR", path)
 	}
 	return "", nil
 }

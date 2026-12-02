@@ -254,6 +254,21 @@ func (in Input) connectorRef() (request.ConnectorRef, error) {
 	return request.ConnectorRef{Ref: ref}, err
 }
 
+// roomSpec reads a room action of a channel connection.
+func (in Input) roomSpec() (request.ChannelRoomSpec, error) {
+	c, err := in.connectorRef()
+	if err != nil {
+		return request.ChannelRoomSpec{}, err
+	}
+	v, err := in.strs("workspace", "room", "thread", "message", "emoji", "title", "attachment", "path")
+	if err != nil {
+		return request.ChannelRoomSpec{}, err
+	}
+	return request.ChannelRoomSpec{
+		Ref: c, Workspace: v[0], Room: v[1], Thread: v[2], Message: v[3], Emoji: v[4], Title: v[5], Attachment: v[6], Path: v[7],
+	}, nil
+}
+
 // scope reads the scope of a connection: "global", or a list of workspace
 // names or ids. nil when absent.
 func (in Input) scope() ([]string, error) {
@@ -2623,6 +2638,42 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					return request.HTTPRequest{}, err
 				}
 				return mcpGet(request.BuildConnectorHistoryPath(c, v[0], v[1], v[2], limit)), nil
+			}),
+			"react": act("POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/reactions", Input{
+				"connector": "discord", "workspace": "ws1", "room": "1180000000000000001", "message": "1290114512345678901", "emoji": "👀",
+			}, func(in Input) (request.HTTPRequest, error) {
+				s, err := in.roomSpec()
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return s.React()
+			}),
+			"thread_start": act("POST /v1/connectors/{ref}/rooms/{room}/threads", Input{
+				"connector": "discord", "workspace": "ws1", "room": "1180000000000000001", "title": "Daily report", "message": "1290114512345678901",
+			}, func(in Input) (request.HTTPRequest, error) {
+				s, err := in.roomSpec()
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return s.StartThread()
+			}),
+			"thread_archive": act("POST /v1/connectors/{ref}/rooms/{room}/threads/{thread}/archive", Input{
+				"connector": "discord", "workspace": "ws1", "room": "1180000000000000001", "thread": "1290114500000000002",
+			}, func(in Input) (request.HTTPRequest, error) {
+				s, err := in.roomSpec()
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return s.ArchiveThread()
+			}),
+			"download": act("POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/attachments/{attachment}/download", Input{
+				"connector": "whatsapp", "workspace": "ws1", "room": "123@g.us", "message": "3EB0C431B3A2", "attachment": "a1",
+			}, func(in Input) (request.HTTPRequest, error) {
+				s, err := in.roomSpec()
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return s.Download()
 			}),
 			"send": actSamples("POST /v1/connectors/{ref}/send",
 				Input{"connector": "whatsapp", "workspace": "ws1", "room": "123@g.us", "text": "Done.", "key": "daily-1"},
