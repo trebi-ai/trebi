@@ -1,6 +1,7 @@
 package manifest_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -709,5 +710,34 @@ func TestOperationRecipients(t *testing.T) {
 				t.Fatalf("got %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestOperationRecipientValuesMime(t *testing.T) {
+	t.Parallel()
+	op := manifest.Operation{Recipient: &manifest.Recipient{Fields: []string{"to"}, Kind: manifest.RecipientAddress, Mime: "raw"}}
+	msg := "From: me@x.co\r\nTo: A <a@b.co>, c@d.co\r\nCc: e@f.co\r\nBcc: a@b.co\r\nSubject: hi\r\n\r\nbody"
+	for name, enc := range map[string]*base64.Encoding{"std": base64.StdEncoding, "url": base64.URLEncoding, "raw": base64.RawURLEncoding} {
+		got, err := op.RecipientValues(map[string]any{"to": "z@z.co", "raw": enc.EncodeToString([]byte(msg))})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if want := []string{"z@z.co", "a@b.co", "c@d.co", "e@f.co"}; !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", name, got, want)
+		}
+	}
+	if got, err := op.RecipientValues(map[string]any{}); err != nil || got != nil {
+		t.Errorf("empty mime = %v, %v", got, err)
+	}
+	for name, raw := range map[string]string{
+		"not base64": "!!!",
+		"bad header": base64.StdEncoding.EncodeToString([]byte("To: not an address <<\r\n\r\nx")),
+		"no headers": base64.StdEncoding.EncodeToString([]byte("no header here")),
+	} {
+		_, err := op.RecipientValues(map[string]any{"raw": raw})
+		var me *manifest.MimeError
+		if !errors.As(err, &me) || me.Field != "raw" {
+			t.Errorf("%s: err = %v", name, err)
+		}
 	}
 }

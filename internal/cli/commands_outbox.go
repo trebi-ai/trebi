@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/request"
@@ -70,7 +71,7 @@ func outboxCommand() *cli.Command {
 				Usage:     "send a held message (a person only)",
 				ArgsUsage: "<id>",
 				Flags: []cli.Flag{
-					&cli.BoolFlag{Name: "add-contact", Usage: "also add the recipients to the contacts of the sending agent"},
+					&cli.StringFlag{Name: "allow", Usage: "also add an entry to the contacts of the sending agent: contact, parent, or connection"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				},
 				Action: runOutboxRelease,
@@ -82,18 +83,14 @@ func outboxCommand() *cli.Command {
 func runOutboxRelease(_ context.Context, c *cli.Command) error {
 	id := c.Args().Get(0)
 	if id == "" {
-		return errors.New("usage: trebi outbox release <id> [--add-contact]")
+		return errors.New("usage: trebi outbox release <id> [--allow contact|parent|connection]")
 	}
 	client, err := clientFor(c)
 	if err != nil {
 		return err
 	}
-	scope := "once"
-	if c.Bool("add-contact") {
-		scope = "contacts"
-	}
 	var body map[string]any
-	if err := client.DoHTTP(request.BuildOutboxRelease(id, scope), &body); err != nil {
+	if err := client.DoHTTP(request.BuildOutboxRelease(id, cmp.Or(c.String("allow"), "once")), &body); err != nil {
 		return err
 	}
 	if c.Bool("json") {
@@ -102,7 +99,15 @@ func runOutboxRelease(_ context.Context, c *cli.Command) error {
 	row, _ := body["row"].(map[string]any)
 	fmt.Fprintf(outWriter(c), "outbox %s %s\n", mapStr(row, "id"), mapStr(row, "status"))
 	if added, _ := body["added"].([]any); len(added) > 0 {
-		fmt.Fprintf(outWriter(c), "added to contacts: %v\n", added)
+		fmt.Fprintf(outWriter(c), "sent and allowed: %v\n", added)
+	}
+	if also, _ := body["also_sent"].([]any); len(also) > 0 {
+		ids := make([]string, 0, len(also))
+		for _, a := range also {
+			m, _ := a.(map[string]any)
+			ids = append(ids, mapStr(m, "id"))
+		}
+		fmt.Fprintf(outWriter(c), "also sent %d: %s\n", len(ids), strings.Join(ids, ", "))
 	}
 	return nil
 }

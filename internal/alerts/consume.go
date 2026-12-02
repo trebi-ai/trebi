@@ -17,6 +17,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/harness"
@@ -1018,6 +1019,9 @@ func sendFailedText(channel bool, row outbox.Row, n Names, errText string) (titl
 	what := "the mail"
 	if channel {
 		what = "the message"
+		if row.Place != nil && row.Place.RoomName != "" {
+			what += " to " + row.Place.RoomName
+		}
 		if n.Connection != "" {
 			what += " through " + n.Connection
 		}
@@ -1671,23 +1675,35 @@ func (s *Service) upsertDoctor(ctx context.Context, f DoctorFinding) {
 	}
 }
 
-// HeldSend is a send that waits for a person: the outbox row and its owner.
-type HeldSend struct {
-	OutboxID    string
-	WorkspaceID string
-	RunID       string
-	// JobName is the index name of the job or agent that sends.
-	JobName string
-}
-
 // RaiseSendHeld opens the approval item of a held send and returns its id.
 // The detail of the message stays in the outbox row, not in the item.
-func (s *Service) RaiseSendHeld(ctx context.Context, h HeldSend) (string, error) {
-	return s.Raise(ctx, RaiseOpts{
+func (s *Service) RaiseSendHeld(ctx context.Context, h connectors.HeldSend) (string, error) {
+	opts := RaiseOpts{
 		Kind: KindSendHeld, Subject: "send/held/" + h.OutboxID,
 		WorkspaceID: h.WorkspaceID, RunID: h.RunID, JobName: h.JobName,
-		Hint: "The run did not wait. If nobody decides in 7 days, Trebi does not send it.",
-	})
+		Actions: sendHeldActions(h),
+		Hint:    "The run did not wait. If nobody decides in 7 days, Trebi does not send it.",
+	}
+	if err := s.named(ctx, &opts); err != nil {
+		return "", err
+	}
+	opts.Title, opts.Body = sendHeldText(h.Names, opts.names)
+	return s.Raise(ctx, opts)
+}
+
+// sendHeldText is the title and the body of a held send item.
+func sendHeldText(h connectors.HeldNames, n Names) (title, body string) {
+	agent := cmp.Or(n.Agent, "the agent")
+	what := "The person"
+	if !h.DM && !h.Email {
+		what = "The " + cmp.Or(h.RoomWord, "chat")
+	}
+	body = what + " is not on the contact list of " + agent + "."
+	contact := cutName(sanitizeText(h.Contact))
+	if contact == "" {
+		return "Message to a new person", body
+	}
+	return cmp.Or(n.Owner(), "A job") + " wants to send a message to " + contact, body
 }
 
 // EmailInboxItem records the low-severity item for one inbound-mail

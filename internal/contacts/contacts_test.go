@@ -21,6 +21,8 @@ func TestParseEntry(t *testing.T) {
 		{" Workspace ", contacts.Entry{Kind: contacts.KindWorkspace}},
 		{"slack-ocral:U0ABC", contacts.Entry{Kind: contacts.KindChannel, Via: "slack-ocral", Value: "U0ABC"}},
 		{"wa:123@s.whatsapp.net", contacts.Entry{Kind: contacts.KindChannel, Via: "wa", Value: "123@s.whatsapp.net"}},
+		{"discord:@123", contacts.Entry{Kind: contacts.KindParent, Via: "discord", Value: "123"}},
+		{"discord:*", contacts.Entry{Kind: contacts.KindConnection, Via: "discord"}},
 	}
 	for _, tc := range ok {
 		got, err := contacts.ParseEntry(tc.in)
@@ -35,6 +37,8 @@ func TestParseEntry(t *testing.T) {
 		{"email:a@b.c", `without "email:"`},
 		{"Slack:U1", "connection name"},
 		{"x:", "no person or room id"},
+		{"discord:@", "no group id after the @"},
+		{"discord:@ ", "no group id after the @"},
 		{"@bad", "invalid domain"},
 		{"", "empty entry"},
 		{"plain", "want"},
@@ -68,6 +72,8 @@ func TestEntryStringRoundTrip(t *testing.T) {
 		{Kind: contacts.KindAddress, Value: "a@b.co"},
 		{Kind: contacts.KindDomain, Value: "b.co"},
 		{Kind: contacts.KindChannel, Via: "slack-x", Value: "U1a"},
+		{Kind: contacts.KindParent, Via: "discord", Value: "G9"},
+		{Kind: contacts.KindConnection, Via: "discord"},
 	} {
 		got, err := contacts.ParseEntry(e.String())
 		if err != nil || got != e {
@@ -247,4 +253,133 @@ func mustList(t *testing.T, lines ...string) contacts.List {
 		t.Fatal(err)
 	}
 	return l
+}
+
+func TestParentAndConnectionEntries(t *testing.T) {
+	t.Parallel()
+	if _, err := contacts.Parse([]string{"discord:@1", "discord:*"}); err != nil {
+		t.Fatal(err)
+	}
+	list := contacts.List{{Kind: contacts.KindParent, Via: "discord", Value: "g1"}, {Kind: contacts.KindConnection, Via: "discord"}}
+	if err := list.CheckWorkspace(); err == nil || !strings.Contains(err.Error(), `"discord:*" is allowed only in the contacts of an agent`) {
+		t.Fatalf("CheckWorkspace = %v", err)
+	}
+	if err := list[:1].CheckWorkspace(); err != nil {
+		t.Fatalf("a parent entry is allowed in the workspace list: %v", err)
+	}
+	for _, l := range []contacts.List{list[:1], list[1:]} {
+		if err := l.EmailOnly(); err == nil {
+			t.Errorf("EmailOnly(%v) = nil", l)
+		}
+	}
+}
+
+func TestParentAndConnectionMatch(t *testing.T) {
+	t.Parallel()
+	parent := contacts.NewRule(contacts.List{{Kind: contacts.KindParent, Via: "discord", Value: "g1"}})
+	conn := contacts.NewRule(contacts.List{{Kind: contacts.KindConnection, Via: "discord"}})
+	exact := contacts.NewRule(contacts.List{{Kind: contacts.KindChannel, Via: "discord", Value: "c1"}})
+	room := func(kind, parentID string, bot bool) contacts.Target {
+		return contacts.Target{Via: "discord", To: "c1", RoomKind: kind, Parent: parentID, Bot: bot}
+	}
+	for _, tc := range []struct {
+		name string
+		rule contacts.Rule
+		t    contacts.Target
+		want bool
+	}{
+		{"parent channel", parent, room(contacts.RoomChannel, "g1", true), true},
+		{"parent group", parent, room(contacts.RoomGroup, "g1", false), true},
+		{"parent dm", parent, room(contacts.RoomDM, "g1", true), false},
+		{"parent unknown kind", parent, room("", "g1", true), false},
+		{"parent other group", parent, room(contacts.RoomChannel, "g2", true), false},
+		{"parent no parent", parent, room(contacts.RoomChannel, "", true), false},
+		{"parent other via", parent, contacts.Target{Via: "slack", To: "c1", RoomKind: contacts.RoomChannel, Parent: "g1"}, false},
+		{"parent address", parent, contacts.Address("discord", "a@b.co"), false},
+		{"connection bot channel", conn, room(contacts.RoomChannel, "g1", true), true},
+		{"connection bot dm", conn, room(contacts.RoomDM, "", true), false},
+		{"connection you channel", conn, room(contacts.RoomChannel, "g1", false), false},
+		{"connection unknown kind", conn, room("", "", true), false},
+		{"connection other via", conn, contacts.Target{Via: "slack", To: "c1", RoomKind: contacts.RoomChannel, Bot: true}, false},
+		{"exact unchanged", exact, room("", "", false), true},
+		{"exact dm", exact, room(contacts.RoomDM, "", false), true},
+		{"exact other room", exact, contacts.Target{Via: "discord", To: "c2"}, false},
+	} {
+		if got := tc.rule.Allows(tc.t, contacts.Env{}); got != tc.want {
+			t.Errorf("%s: Allows = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestLevels(t *testing.T) {
+	t.Parallel()
+	botRoom := func(to, parent string) contacts.Target {
+		return contacts.Target{Via: "discord", To: to, RoomKind: contacts.RoomChannel, Parent: parent, Bot: true}
+	}
+	scopes := func(ls []contacts.Level) []contacts.Scope {
+		var out []contacts.Scope
+		for _, l := range ls {
+			out = append(out, l.Scope)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name    string
+		outside []contacts.Target
+		want    []contacts.Scope
+		entries []string // strings of all level entries, in order
+		def     contacts.Scope
+	}{
+		{"dm", []contacts.Target{{Via: "discord", To: "u1", RoomKind: contacts.RoomDM, Bot: true}}, []contacts.Scope{contacts.ScopeContact}, []string{"discord:u1"}, contacts.ScopeContact},
+		{"bot channel", []contacts.Target{botRoom("c1", "g1")}, []contacts.Scope{contacts.ScopeContact, contacts.ScopeParent, contacts.ScopeConnection}, []string{"discord:c1", "discord:@g1", "discord:*"}, contacts.ScopeParent},
+		{"you channel", []contacts.Target{{Via: "slack", To: "c1", RoomKind: contacts.RoomChannel, Parent: "g1"}}, []contacts.Scope{contacts.ScopeContact, contacts.ScopeParent}, []string{"slack:c1", "slack:@g1"}, contacts.ScopeParent},
+		{"same parent", []contacts.Target{botRoom("c1", "g1"), botRoom("c2", "g1")}, []contacts.Scope{contacts.ScopeContact, contacts.ScopeParent, contacts.ScopeConnection}, []string{"discord:c1", "discord:c2", "discord:@g1", "discord:*"}, contacts.ScopeParent},
+		{"two parents", []contacts.Target{botRoom("c1", "g1"), botRoom("c2", "g2")}, []contacts.Scope{contacts.ScopeContact, contacts.ScopeConnection}, []string{"discord:c1", "discord:c2", "discord:*"}, contacts.ScopeContact},
+		{"unknown room", []contacts.Target{{Via: "discord", To: "c1", Bot: true}}, []contacts.Scope{contacts.ScopeContact}, []string{"discord:c1"}, contacts.ScopeContact},
+		{"gmail", []contacts.Target{contacts.Email("a@gmail.com")}, []contacts.Scope{contacts.ScopeContact}, []string{"a@gmail.com"}, contacts.ScopeContact},
+		{"company", []contacts.Target{contacts.Email("a@Acme.com")}, []contacts.Scope{contacts.ScopeContact, contacts.ScopeParent}, []string{"a@acme.com", "@acme.com"}, contacts.ScopeParent},
+		{"two companies", []contacts.Target{contacts.Email("a@acme.com"), contacts.Email("b@other.com")}, []contacts.Scope{contacts.ScopeContact}, []string{"a@acme.com", "b@other.com"}, contacts.ScopeContact},
+		{"address on a connection", []contacts.Target{{Via: "gmail", To: "a@acme.com", Addr: true, Bot: true}}, []contacts.Scope{contacts.ScopeContact, contacts.ScopeParent}, []string{"gmail:a@acme.com", "@acme.com"}, contacts.ScopeParent},
+		{"none", nil, nil, nil, contacts.ScopeContact},
+	} {
+		levels := contacts.Levels(tc.outside)
+		if got := scopes(levels); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: scopes = %v, want %v", tc.name, got, tc.want)
+		}
+		var entries []string
+		for _, l := range levels {
+			for _, e := range l.Entries {
+				entries = append(entries, e.String())
+			}
+		}
+		if !reflect.DeepEqual(entries, tc.entries) {
+			t.Errorf("%s: entries = %v, want %v", tc.name, entries, tc.entries)
+		}
+		if got := contacts.DefaultScope(levels); got != tc.def {
+			t.Errorf("%s: DefaultScope = %v, want %v", tc.name, got, tc.def)
+		}
+	}
+}
+
+func TestParseScope(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{"once", "contact", "Parent", " connection "} {
+		if _, err := contacts.ParseScope(in); err != nil {
+			t.Errorf("ParseScope(%q) = %v", in, err)
+		}
+	}
+	for _, in := range []string{"", "contacts", "all"} {
+		if _, err := contacts.ParseScope(in); err == nil || err.Error() != "scope must be once, contact, parent, or connection" {
+			t.Errorf("ParseScope(%q) = %v", in, err)
+		}
+	}
+}
+
+func TestPublicMailDomain(t *testing.T) {
+	t.Parallel()
+	for domain, want := range map[string]bool{"gmail.com": true, "Outlook.com": true, "icloud.com": true, "163.com": true, "acme.com": false, "gmail.co": false} {
+		if got := contacts.PublicMailDomain(domain); got != want {
+			t.Errorf("PublicMailDomain(%q) = %v, want %v", domain, got, want)
+		}
+	}
 }

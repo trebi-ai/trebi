@@ -164,6 +164,7 @@ func (s *Server) writeSendErr(w http.ResponseWriter, r *http.Request, ws *worksp
 	case errors.As(err, &refused):
 		f := s.newRecipientRefusal(ws, refused.Caller.Sender, refused.Caller.RunID, refused.Policy, refused.Outside)
 		f.channel = true
+		f.heldThread = refused.Held && refused.Thread
 		s.raiseRecipientRefusal(r.Context(), f)
 		f.write(w)
 	case errors.Is(err, channels.ErrNotChannel):

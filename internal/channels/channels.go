@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/conversations"
@@ -28,6 +29,8 @@ import (
 const (
 	ackTimeout    = 10 * time.Second
 	typingTimeout = 10 * time.Second
+	// roomLookupTimeout bounds the rooms/get call of the contact gate.
+	roomLookupTimeout = 3 * time.Second
 	// typingInterval and typingMax pace the typing pulse (Part D.5).
 	typingInterval = 8 * time.Second
 	typingMax      = 15 * time.Minute
@@ -49,6 +52,8 @@ type Sessions interface {
 	IsChannel(name string) bool
 	// SlugOf returns the slug of a connection id.
 	SlugOf(id string) string
+	// ChannelInfo returns the title, the speaker, and the words of a connection.
+	ChannelInfo(ref string) connectors.ChannelInfo
 }
 
 // LiveTurns tells which conversations have a live turn. The channels

@@ -3010,15 +3010,11 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				add, err := in.flag("add_contact")
+				allow, err := in.str("allow")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				scope := "once"
-				if add {
-					scope = "contacts"
-				}
-				return request.BuildOutboxRelease(id, scope), nil
+				return request.BuildOutboxRelease(id, cmp.Or(allow, "once")), nil
 			}),
 		},
 

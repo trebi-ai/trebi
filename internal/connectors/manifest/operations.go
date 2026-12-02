@@ -1,9 +1,13 @@
 package manifest
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"net/mail"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -285,6 +289,69 @@ func (o Operation) Recipients(input map[string]any) []string {
 		}
 	}
 	return out
+}
+
+// MimeError is a recipient mime input that does not decode or parse.
+type MimeError struct {
+	Field string
+	Err   error
+}
+
+func (e *MimeError) Error() string {
+	return fmt.Sprintf("%s is not a base64 MIME message: %v", e.Field, e.Err)
+}
+
+func (e *MimeError) Unwrap() error { return e.Err }
+
+// RecipientValues returns Recipients plus the addresses in the To, Cc, and
+// Bcc headers of the mime input. A mime value that does not decode or parse
+// gives a *MimeError.
+func (o Operation) RecipientValues(input map[string]any) ([]string, error) {
+	out := o.Recipients(input)
+	if o.Recipient == nil || o.Recipient.Mime == "" {
+		return out, nil
+	}
+	field := o.Recipient.Mime
+	raw, _ := input[field].(string)
+	raw = strings.Join(strings.Fields(raw), "")
+	if raw == "" {
+		return out, nil
+	}
+	data, err := decodeBase64(raw)
+	if err != nil {
+		return nil, &MimeError{Field: field, Err: err}
+	}
+	msg, err := mail.ReadMessage(bytes.NewReader(data))
+	if err != nil {
+		return nil, &MimeError{Field: field, Err: err}
+	}
+	for _, h := range []string{"To", "Cc", "Bcc"} {
+		list, err := msg.Header.AddressList(h)
+		if errors.Is(err, mail.ErrHeaderNotPresent) {
+			continue
+		}
+		if err != nil {
+			return nil, &MimeError{Field: field, Err: fmt.Errorf("%s header: %w", h, err)}
+		}
+		for _, a := range list {
+			if !slices.Contains(out, a.Address) {
+				out = append(out, a.Address)
+			}
+		}
+	}
+	return out, nil
+}
+
+// decodeBase64 reads standard and URL-safe base64, with or without padding.
+func decodeBase64(s string) ([]byte, error) {
+	var err error
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		var b []byte
+		if b, err = enc.DecodeString(s); err == nil {
+			return b, nil
+		}
+	}
+	return nil, err
 }
 
 // Operations returns the operations of the manifest.

@@ -1,12 +1,15 @@
 package api_test
 
 import (
+	"encoding/base64"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol/fakeadapter"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -120,7 +123,7 @@ func TestReleaseContactsChannelAndOperation(t *testing.T) {
 	if n := f.sentMessages(t); n != 0 {
 		t.Fatalf("held message left: %d", n)
 	}
-	if code, m := f.release(t, chanID, "contacts"); code != http.StatusOK {
+	if code, m := f.release(t, chanID, "contact"); code != http.StatusOK {
 		t.Fatalf("release channel: %d %v", code, m)
 	}
 	if row := f.outboxRow(t, chanID); row["status"] != "sent" {
@@ -141,7 +144,7 @@ func TestReleaseContactsChannelAndOperation(t *testing.T) {
 	if code != http.StatusAccepted || opID == "" {
 		t.Fatalf("operation hold: %d %v", code, m)
 	}
-	if code, m := f.release(t, opID, "contacts"); code != http.StatusOK {
+	if code, m := f.release(t, opID, "contact"); code != http.StatusOK {
 		t.Fatalf("release operation: %d %v", code, m)
 	}
 	if row := f.outboxRow(t, opID); row["status"] != "sent" {
@@ -228,13 +231,19 @@ func newSendFixture(t *testing.T) sendFixture {
 // events.
 func newSendFixtureWith(t *testing.T, features []string, events []protocol.Event) sendFixture {
 	t.Helper()
+	return newSendFixtureRooms(t, features, events, []protocol.Room{{ID: "r1", Name: "General", Kind: protocol.RoomGroup}})
+}
+
+// newSendFixtureRooms is newSendFixtureWith with the rooms of the adapter.
+func newSendFixtureRooms(t *testing.T, features []string, events []protocol.Event, rooms []protocol.Room) sendFixture {
+	t.Helper()
 	e := startEmailAPI(t)
 	dir := t.TempDir()
 	f := sendFixture{record: filepath.Join(dir, "record.jsonl"), count: filepath.Join(dir, "count.txt")}
 	sb := &fakeadapter.Sandbox{
 		Result:   protocol.InitializeResult{Features: features},
 		LoggedIn: true,
-		Rooms:    []protocol.Room{{ID: "r1", Name: "General", Kind: protocol.RoomGroup}},
+		Rooms:    rooms,
 		Events:   events,
 		Record:   f.record,
 	}
@@ -252,6 +261,11 @@ func newSendFixtureWith(t *testing.T, features []string, events []protocol.Event
 			"recipient": map[string]any{"fields": []string{"to"}, "kind": "address"},
 		}
 	}
+	mailOp := map[string]any{
+		"name": "mail", "label": "mail", "default": "on", "command": []string{"sh", "-c", `echo mail >> "$COUNT"`}, "env": map[string]string{"COUNT": f.count},
+		"input":     map[string]any{"type": "object", "properties": map[string]any{"raw": map[string]any{"type": "string"}, "to": map[string]any{"type": "string"}}, "required": []string{"raw"}},
+		"recipient": map[string]any{"fields": []string{"to"}, "kind": "address", "mime": "raw"},
+	}
 	chat := map[string]any{"type": "chat", "slug": "chat", "from": "inline", "inputs": map[string]string{fakeadapter.Env: "sandbox:" + sbPath}, "manifest": map[string]any{
 		"schema": "trebi-connector/1", "name": "chat", "title": "chat", "description": "Test connector", "version": "1.0.0",
 		"events":  map[string]any{"command": `"` + os.Args[0] + `"`, "protocol": "trebi-connector/1", "types": []map[string]any{{"type": "message"}}},
@@ -259,7 +273,7 @@ func newSendFixtureWith(t *testing.T, features []string, events []protocol.Event
 	}}
 	shop := map[string]any{"type": "shop", "slug": "shop", "from": "inline", "manifest": map[string]any{
 		"schema": "trebi-connector/1", "name": "shop", "title": "shop", "description": "Test connector", "version": "1.0.0",
-		"actions": map[string]any{"operations": []map[string]any{op("notify", ""), op("fail", "; exit 3")}},
+		"actions": map[string]any{"operations": []map[string]any{op("notify", ""), op("fail", "; exit 3"), mailOp}},
 	}}
 	for _, def := range []map[string]any{chat, shop} {
 		if code, body := e.do(t, http.MethodPost, "/v1/connectors", def); code != http.StatusCreated {
@@ -278,6 +292,8 @@ func newSendFixtureWith(t *testing.T, features []string, events []protocol.Event
 	writeTestFile(t, filepath.Join(wsPath, "TREBI.md"), "---\nharness: fake\n---\n\nAssistant.\n")
 	writeTestFile(t, filepath.Join(wsPath, "agents", "asker", "AGENT.md"),
 		"---\ndescription: Test agent.\ncontacts: [\"chat:friend\", friend@x.io]\nkit:\n  connectors: [chat, shop]\n---\n\nAsker.\n")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "other", "AGENT.md"),
+		"---\ndescription: Test agent.\ncontacts: [\"chat:friend\"]\nkit:\n  connectors: [chat, shop]\n---\n\nOther.\n")
 	writeTestFile(t, filepath.Join(wsPath, "agents", "block", "AGENT.md"),
 		"---\ndescription: Test agent.\ncontacts_other: block\nkit:\n  connectors: [chat, shop]\n---\n\nBlock.\n")
 	code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "sendws", "admins": []string{"ops@example.com"}})
@@ -287,4 +303,170 @@ func newSendFixtureWith(t *testing.T, features []string, events []protocol.Event
 	id, _ := body["id"].(string)
 	f.contactsFixture = contactsFixture{e: e, ws: id, path: wsPath}
 	return f
+}
+
+// TestReleaseParentChannelSendsPeers: the parent level writes chat:@id, sends
+// the held rows of the same agent in that parent, and keeps the others. The
+// row keeps the names of the room and the parent.
+func TestReleaseParentChannelSendsPeers(t *testing.T) {
+	rooms := []protocol.Room{
+		{ID: "c1", Name: "#general", Kind: protocol.RoomChannel, Parent: "Acme", ParentID: "g1"},
+		{ID: "c2", Name: "#random", Kind: protocol.RoomChannel, Parent: "Acme", ParentID: "g1"},
+		{ID: "c3", Name: "#ops", Kind: protocol.RoomChannel, Parent: "Other", ParentID: "g2"},
+	}
+	f := newSendFixtureRooms(t, []string{"history", "rooms.list", "rooms.open"}, nil, rooms)
+	asker := f.runToken(t, "run-asker", "agent", "asker")
+	hold := func(tok, room string) string {
+		code, m := f.channelSend(t, tok, room)
+		if code != http.StatusAccepted || m["outbox_id"] == nil {
+			t.Fatalf("hold %s: %d %v", room, code, m)
+		}
+		return m["outbox_id"].(string)
+	}
+	c1, c2, c3 := hold(asker, "c1"), hold(asker, "c2"), hold(asker, "c3")
+	other := hold(f.runToken(t, "run-other", "agent", "other"), "c2")
+
+	row := f.outboxRow(t, c1)
+	place, _ := row["place"].(map[string]any)
+	if row["agent"] != "asker" || place["room_name"] != "#general" || place["parent_name"] != "Acme" || place["parent_id"] != "g1" || place["room_kind"] != "channel" || row["waiting"] != float64(2) {
+		t.Fatalf("row %v", row)
+	}
+	found := false
+	for _, it := range f.heldItems(t) {
+		if it.Subject == "send/held/"+c1 {
+			if !strings.Contains(it.Title, "#general") {
+				t.Fatalf("title %q", it.Title)
+			}
+			var kinds []string
+			for _, a := range it.Actions {
+				kinds = append(kinds, a.Kind)
+			}
+			if strings.Join(kinds, ",") != "send_release,send_allow_contact,send_allow_parent,send_cancel" || !it.Actions[2].Default {
+				t.Fatalf("actions %+v", it.Actions)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no held item for c1")
+	}
+
+	code, m := f.release(t, c1, "parent")
+	also, _ := m["also_sent"].([]any)
+	if code != http.StatusOK || len(anyStrings(m["added"])) != 1 || anyStrings(m["added"])[0] != "chat:@g1" ||
+		len(also) != 1 || also[0].(map[string]any)["id"] != c2 || also[0].(map[string]any)["status"] != "sent" {
+		t.Fatalf("release: %d %v", code, m)
+	}
+	if n := f.sentMessages(t); n != 2 {
+		t.Fatalf("messages = %d, want 2", n)
+	}
+	for id, status := range map[string]string{c1: "sent", c2: "sent", c3: "pending", other: "pending"} {
+		if r := f.outboxRow(t, id); r["status"] != status {
+			t.Errorf("row %s status %v, want %s", id, r["status"], status)
+		}
+	}
+	if !strings.Contains(f.agentFile(t, "asker"), "chat:@g1") {
+		t.Fatalf("contacts:\n%s", f.agentFile(t, "asker"))
+	}
+	if code, m := f.release(t, c3, "connection"); code != http.StatusBadRequest || errCode(m) != "validation" {
+		t.Fatalf("connection of a connection that speaks as you: %d %v", code, m)
+	}
+}
+
+// TestReleaseParentOnDirectMessage: a direct message has no parent level.
+func TestReleaseParentOnDirectMessage(t *testing.T) {
+	f := newSendFixtureRooms(t, []string{"history", "rooms.list", "rooms.open"}, nil, nil)
+	code, m := doScoped(t, http.MethodPost, f.e.base+"/v1/connectors/chat/send", f.runToken(t, "run-asker", "agent", "asker"),
+		map[string]any{"workspace": f.ws, "person": "u1", "text": "hi"})
+	id, _ := m["outbox_id"].(string)
+	if code != http.StatusAccepted || id == "" {
+		t.Fatalf("hold: %d %v", code, m)
+	}
+	if code, m = f.release(t, id, "parent"); code != http.StatusBadRequest || errCode(m) != "validation" {
+		t.Fatalf("parent on a dm: %d %v", code, m)
+	}
+	if code, m = f.release(t, id, "contacts"); code != http.StatusBadRequest {
+		t.Fatalf("old scope: %d %v", code, m)
+	}
+	if code, m = f.release(t, id, "contact"); code != http.StatusOK {
+		t.Fatalf("contact: %d %v", code, m)
+	}
+}
+
+// TestThreadCreateHeld: a thread create in a room outside the contacts
+// raises no refused item. It tells the agent to send into a thread, and the
+// refused case names the room.
+func TestThreadCreateHeld(t *testing.T) {
+	rooms := []protocol.Room{{ID: "c1", Name: "#general", Kind: protocol.RoomChannel, Parent: "Acme", ParentID: "g1"}}
+	f := newSendFixtureRooms(t, []string{"history", "rooms.list", "threads.create"}, nil, rooms)
+	base := f.e.base + "/v1/connectors/chat/rooms/c1/threads"
+	refusedItems := func() int {
+		page, err := f.e.api.Alerts().List(t.Context(), alerts.ListOpts{Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, it := range page.Items {
+			if it.AlertKind == string(alerts.KindRecipientRefused) {
+				n++
+				if !strings.Contains(it.Title, "#general") {
+					t.Errorf("refused title %q does not name the room", it.Title)
+				}
+			}
+		}
+		return n
+	}
+
+	code, m := doScoped(t, http.MethodPost, base, f.runToken(t, "run-asker", "agent", "asker"), map[string]any{"title": "x"})
+	msg, _ := m["error"].(map[string]any)["message"].(string)
+	details, _ := m["error"].(map[string]any)["details"].(map[string]any)
+	if code != http.StatusBadRequest || errCode(m) != "validation" || msg != connectors.ThreadHeldText || details["held"] != true {
+		t.Fatalf("held thread: %d %v", code, m)
+	}
+	if refusedItems() != 0 || len(f.heldItems(t)) != 0 {
+		t.Fatalf("held thread raised an item: refused %d held %d", refusedItems(), len(f.heldItems(t)))
+	}
+
+	code, m = doScoped(t, http.MethodPost, base, f.runToken(t, "run-block", "agent", "block"), map[string]any{"title": "x"})
+	if code != http.StatusBadRequest || errCode(m) != "validation" {
+		t.Fatalf("refused thread: %d %v", code, m)
+	}
+	if refusedItems() != 1 {
+		t.Fatalf("refused items = %d, want 1", refusedItems())
+	}
+}
+
+// TestOperationMimeRecipients: the gate reads the To, Cc, and Bcc headers of
+// the mime input. A bad mime value is a 400 that names the field.
+func TestOperationMimeRecipients(t *testing.T) {
+	f := newSendFixture(t)
+	asker := f.runToken(t, "run-asker", "agent", "asker")
+	mail := func(tok, raw string) (int, map[string]any) {
+		return doScoped(t, http.MethodPost, f.e.base+"/v1/connectors/shop/operations/mail/call", tok,
+			map[string]any{"workspace": f.ws, "input": map[string]any{"raw": raw}})
+	}
+	enc := func(msg string) string { return base64.URLEncoding.EncodeToString([]byte(msg)) }
+
+	if code, m := mail(asker, enc("To: friend@x.io\r\n\r\nhi")); code != http.StatusOK {
+		t.Fatalf("inside contacts: %d %v", code, m)
+	}
+	code, m := mail(asker, enc("To: friend@x.io\r\nBcc: stranger@x.io\r\n\r\nhi"))
+	id, _ := m["outbox_id"].(string)
+	if code != http.StatusAccepted || id == "" {
+		t.Fatalf("bcc outside contacts: %d %v", code, m)
+	}
+	if row := f.outboxRow(t, id); row["recipients"] != "friend@x.io, stranger@x.io" {
+		t.Fatalf("row %v", row)
+	}
+	if code, m = f.release(t, id, "contact"); code != http.StatusOK || len(anyStrings(m["added"])) != 1 || anyStrings(m["added"])[0] != "shop:stranger@x.io" {
+		t.Fatalf("release: %d %v", code, m)
+	}
+	if code, m = mail(f.runToken(t, "run-block", "agent", "block"), enc("Cc: stranger@x.io\r\n\r\nhi")); code != http.StatusBadRequest || errCode(m) != "validation" {
+		t.Fatalf("block: %d %v", code, m)
+	}
+	code, m = mail(asker, "!!!")
+	details, _ := m["error"].(map[string]any)["details"].(map[string]any)
+	if code != http.StatusBadRequest || errCode(m) != "validation" || details["field"] != "raw" {
+		t.Fatalf("bad mime: %d %v", code, m)
+	}
 }

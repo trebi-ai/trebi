@@ -273,17 +273,22 @@ func (o *Operations) Register(ob *outbox.Service) {
 func (o *Operations) Sender() outbox.Sender { return operationSender{o} }
 
 // checkRecipients runs the contact gate for an operation with a recipient.
-// A recipient that the input leaves out counts as one unknown target.
+// A recipient that the input leaves out counts as one unknown target. The To,
+// Cc, and Bcc headers of a recipient mime input count as address targets.
 func (o *Operations) checkRecipients(ctx context.Context, c CallOpts, r Resolved, op manifest.Operation) error {
 	if op.Recipient == nil || c.Caller == nil || o.sends == nil {
 		return nil
 	}
-	values := op.Recipients(c.Input)
-	if len(values) == 0 {
-		values = []string{"(unknown)"}
+	values, err := op.RecipientValues(c.Input)
+	if err != nil {
+		return err
 	}
-	targets := make([]contacts.Target, 0, len(values))
-	for _, v := range values {
+	shown := values
+	if len(values) == 0 {
+		shown = []string{"(unknown)"}
+	}
+	targets := make([]contacts.Target, 0, len(shown))
+	for _, v := range shown {
 		t := contacts.Target{Via: r.Slug, To: v}
 		t.Addr = op.Recipient.Kind == manifest.RecipientAddress
 		targets = append(targets, t)
@@ -296,13 +301,13 @@ func (o *Operations) checkRecipients(ctx context.Context, c CallOpts, r Resolved
 	case contacts.DecisionRefuse:
 		return &RecipientError{WorkspaceID: c.Workspace, Caller: *c.Caller, Policy: policy, Outside: v.Outside}
 	case contacts.DecisionHold:
-		return o.hold(ctx, c, r, op.Recipients(c.Input))
+		return o.hold(ctx, c, r, policy, v.Outside, values)
 	}
 	return nil
 }
 
 // hold stores the call as a held row and raises the approval item.
-func (o *Operations) hold(ctx context.Context, c CallOpts, r Resolved, recipients []string) error {
+func (o *Operations) hold(ctx context.Context, c CallOpts, r Resolved, policy contacts.Policy, outside []contacts.Target, recipients []string) error {
 	if o.queue == nil {
 		return errors.New("a person must approve this call, and no queue is available")
 	}
@@ -313,17 +318,36 @@ func (o *Operations) hold(ctx context.Context, c CallOpts, r Resolved, recipient
 	row, err := o.queue.Enqueue(ctx, outbox.Row{
 		Kind: outbox.KindOperation, Purpose: outbox.PurposeSend,
 		WorkspaceID: c.Workspace, Instance: r.ID, Recipients: strings.Join(recipients, ", "),
-		Subject: c.Operation, Parts: parts, RunID: c.RunID,
+		Subject: c.Operation, Parts: parts, RunID: c.RunID, Agent: policy.Agent,
 		HoldReason: outbox.HoldNotInContacts, MaxAttempts: 1,
 	})
 	if err != nil {
 		return err
 	}
-	inbox, err := o.sends.RaiseHeld(ctx, HeldSend{OutboxID: row.ID, WorkspaceID: c.Workspace, RunID: c.RunID, JobName: c.Caller.JobName()})
+	inbox, err := o.sends.RaiseHeld(ctx, NewHeldSend(row, c.Caller.JobName(), outside, ChannelInfo{Title: r.Title}))
 	if err != nil {
 		o.log.WarnContext(ctx, "operation held", "outbox_id", row.ID, "error", err.Error())
 	}
 	return &HeldError{OutboxID: row.ID, InboxID: inbox}
+}
+
+// HeldRecipients returns the recipient values of a held operation row: the
+// fields and the mime headers of the stored input. A row whose input does not
+// read gives the stored recipient text.
+func HeldRecipients(row outbox.Row, op manifest.Operation) []string {
+	var h heldCall
+	if json.Unmarshal(row.Parts, &h) == nil {
+		if values, err := op.RecipientValues(h.Input); err == nil && len(values) > 0 {
+			return values
+		}
+	}
+	var out []string
+	for _, v := range strings.Split(row.Recipients, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 type operationSender struct{ ops *Operations }

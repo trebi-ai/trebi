@@ -17,6 +17,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/decisions"
 	"github.com/trebi-ai/trebi/internal/decisions/policies"
@@ -193,7 +194,7 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	actor, _ := tools.ActorFrom(r.Context())
-	verdict, ok := s.gateSend(r.Context(), w, ws, actor, body.To)
+	policy, verdict, ok := s.gateSend(r.Context(), w, ws, actor, body.To)
 	if !ok {
 		return
 	}
@@ -205,7 +206,7 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 	opts := email.SendOpts{
 		WorkspaceID: ws.ID, Agent: body.Agent, To: body.To,
 		Subject: body.Subject, Text: body.Text, HTML: body.HTML, Attachments: files,
-		InReplyTo: body.InReplyTo, Hold: holdReason(verdict),
+		InReplyTo: body.InReplyTo, Hold: holdReason(verdict), HoldAgent: policy.Agent,
 	}
 	if body.Artifact != nil {
 		ref, err := s.emailArtifact(r, ws.ID, *body.Artifact)
@@ -543,6 +544,9 @@ type recipientRefusal struct {
 	runID     string // the run of the sender; "" for a person
 	policy    contacts.Policy
 	channel   bool // a message or operation of a connection, not email
+	// heldThread is a thread create that the gate holds: the agent sends
+	// with --thread instead.
+	heldThread bool
 }
 
 func (s *Server) newRecipientRefusal(ws *workspaces.Workspace, who workspaces.Sender, runID string, policy contacts.Policy,
@@ -598,6 +602,11 @@ func (f recipientRefusal) subject(t contacts.Target) string {
 
 func (f recipientRefusal) write(w http.ResponseWriter) {
 	first := targetLabel(f.outside[0])
+	if f.heldThread {
+		writeErrDetails(w, http.StatusBadRequest, "validation", connectors.ThreadHeldText,
+			map[string]any{"recipient": first, "held": true})
+		return
+	}
 	noun := "email recipient "
 	if f.channel {
 		noun = "recipient "
@@ -611,7 +620,7 @@ func (f recipientRefusal) write(w http.ResponseWriter) {
 // run updates the same item. A CLI or person send gets the error only, so
 // a person is not paged for a typo in the shell.
 func (s *Server) raiseRecipientRefusal(ctx context.Context, f recipientRefusal) {
-	if s.alerts == nil || f.runID == "" || (f.sender.Kind != workspaces.SenderJob && f.sender.Kind != workspaces.SenderAgent) {
+	if s.alerts == nil || f.runID == "" || f.heldThread || (f.sender.Kind != workspaces.SenderJob && f.sender.Kind != workspaces.SenderAgent) {
 		return
 	}
 	who := s.alerts.OwnerTitle(ctx, f.wsID, f.jobName())
@@ -623,7 +632,7 @@ func (s *Server) raiseRecipientRefusal(ctx context.Context, f recipientRefusal) 
 		if _, err := s.alerts.Raise(ctx, alerts.RaiseOpts{
 			Kind:        alerts.KindRecipientRefused,
 			Subject:     f.subject(t),
-			Title:       who + " cannot send " + what + " to " + targetLabel(t),
+			Title:       who + " cannot send " + what + " to " + cmp.Or(t.Name, targetLabel(t)),
 			Hint:        f.hint(who),
 			RunID:       f.runID,
 			WorkspaceID: f.wsID,

@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/trebi-ai/trebi/internal/channels"
+	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -92,6 +94,11 @@ func (s *Server) handleOutboxGet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if row.Agent != "" && row.Status == outbox.StatusPending && row.HoldReason == outbox.HoldNotInContacts {
+		if n, err := s.outbox.CountHeld(r.Context(), row.WorkspaceID, row.Agent); err == nil {
+			row.Waiting = max(n-1, 0)
+		}
+	}
 	writeJSON(w, http.StatusOK, row)
 }
 
@@ -124,15 +131,16 @@ func (s *Server) handleOutboxCancel(w http.ResponseWriter, r *http.Request) {
 	writeOutboxResult(w, row, err, "outbox row is not pending or failed")
 }
 
-// handleOutboxRelease sends a held row. With scope contacts it first adds
-// the outside recipients to the contacts of the sending agent.
+// handleOutboxRelease sends a held row. With a scope other than once it
+// first adds the entry of that level to the contacts of the sending agent,
+// then it sends the other held rows of the agent that the new entry allows.
 func (s *Server) handleOutboxRelease(w http.ResponseWriter, r *http.Request) {
 	if personOnly(w, r, "only a person can release a held send") {
 		return
 	}
-	scope := r.URL.Query().Get("scope")
-	if scope != "once" && scope != "contacts" {
-		writeErr(w, http.StatusBadRequest, "validation", "scope must be once or contacts")
+	scope, err := contacts.ParseScope(r.URL.Query().Get("scope"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
 	cur, ok := s.outboxRowFor(w, r)
@@ -143,9 +151,10 @@ func (s *Server) handleOutboxRelease(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "not_held", "outbox row is not held for a person")
 		return
 	}
+	var agent string
 	added := []string{}
-	if scope == "contacts" {
-		if added, ok = s.addHeldContacts(r.Context(), w, cur); !ok {
+	if scope != contacts.ScopeOnce {
+		if agent, added, ok = s.addHeldContacts(r.Context(), w, cur, scope); !ok {
 			return
 		}
 	}
@@ -164,33 +173,42 @@ func (s *Server) handleOutboxRelease(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"row": row, "added": added})
+	also := []releasedRow{}
+	if len(added) > 0 && agent != "" {
+		if ws, err := s.ws.Resolve(r.Context(), row.WorkspaceID); err == nil {
+			also = s.releaseAllowed(r.Context(), ws, agent, row.ID)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"row": row, "added": added, "also_sent": also})
 }
 
-// addHeldContacts adds the outside recipients of a held row to the contacts
+// addHeldContacts adds the entry of one level of a held row to the contacts
 // of the agent that sent it. It writes the answer and returns false on a
-// fault. The agent comes from the run of the row.
-func (s *Server) addHeldContacts(ctx context.Context, w http.ResponseWriter, row outbox.Row) ([]string, bool) {
-	fail := func(msg string) ([]string, bool) {
+// fault. The agent is the owner of the row, else the agent of its run.
+func (s *Server) addHeldContacts(ctx context.Context, w http.ResponseWriter, row outbox.Row, scope contacts.Scope) (agent string, added []string, ok bool) {
+	fail := func(msg string) (string, []string, bool) {
 		writeErr(w, http.StatusBadRequest, "validation", msg)
-		return nil, false
+		return "", nil, false
 	}
-	if row.RunID == "" {
-		return fail("this send has no agent that can add the recipient to its contacts. Use scope=once.")
+	agent = row.Agent
+	if agent == "" {
+		if row.RunID == "" {
+			return fail("this send has no agent that can add the recipient to its contacts. Use scope=once.")
+		}
+		run, err := s.runs.Get(ctx, row.RunID)
+		if err != nil {
+			return fail("the run of this send is gone, so Trebi cannot find the agent. Use scope=once.")
+		}
+		jr, err := s.ws.JobByID(ctx, run.JobID)
+		if err != nil {
+			return fail("the agent of this send is gone. Use scope=once.")
+		}
+		agent = cmp.Or(job.OwnerOf(jr.Name), jr.Name)
 	}
-	run, err := s.runs.Get(ctx, row.RunID)
-	if err != nil {
-		return fail("the run of this send is gone, so Trebi cannot find the agent. Use scope=once.")
-	}
-	jr, err := s.ws.JobByID(ctx, run.JobID)
-	if err != nil {
-		return fail("the agent of this send is gone. Use scope=once.")
-	}
-	agent := cmp.Or(job.OwnerOf(jr.Name), jr.Name)
 	ws, err := s.ws.Resolve(ctx, row.WorkspaceID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
-		return nil, false
+		return "", nil, false
 	}
 	targets := s.heldTargets(row)
 	if len(targets) == 0 {
@@ -199,35 +217,101 @@ func (s *Server) addHeldContacts(ctx context.Context, w http.ResponseWriter, row
 	_, v, err := s.ws.CheckSend(ctx, ws, workspaces.Sender{Kind: workspaces.SenderAgent, Agent: agent}, targets)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
-		return nil, false
+		return "", nil, false
 	}
-	entries := make([]contacts.Entry, len(v.Outside))
-	added := make([]string, len(v.Outside))
-	for i, t := range v.Outside {
-		entries[i], added[i] = t.Entry(), targetLabel(t)
+	added = []string{}
+	if len(v.Outside) == 0 {
+		return agent, added, true
 	}
-	if err := s.addAgentContacts(ctx, ws, agent, entries); err != nil {
+	levels := contacts.Levels(v.Outside)
+	i := slices.IndexFunc(levels, func(l contacts.Level) bool { return l.Scope == scope })
+	if i < 0 {
+		return fail("this send cannot allow " + string(scope) + "; choose once or contact")
+	}
+	level := levels[i]
+	for _, e := range level.Entries {
+		added = append(added, e.String())
+	}
+	if err := s.addAgentContacts(ctx, ws, agent, level.Entries); err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
-		return nil, false
+		return "", nil, false
 	}
-	return added, true
+	return agent, added, true
 }
 
-// heldTargets lists the recipients of a held row as gate targets.
+// releasedRow is a held row that a release sent too.
+type releasedRow struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
+// maxAlsoSent bounds the held rows that one release re-checks.
+const maxAlsoSent = 20
+
+// releaseAllowed re-checks the other held rows of an agent after a release
+// added an entry, oldest first. It sends each row that the new list allows,
+// closes its inbox item, and returns the ids with the new status. A row that
+// the list still holds stays held. A send that fails stays queued for the
+// worker. A row of an old daemon has no agent and is never listed.
+func (s *Server) releaseAllowed(ctx context.Context, ws *workspaces.Workspace, agent, skip string) []releasedRow {
+	rows, _, err := s.outbox.List(ctx, outbox.Filter{WorkspaceID: ws.ID, Agent: agent, Held: true, Oldest: true, Limit: maxAlsoSent + 1})
+	if err != nil {
+		s.log.Warn("send.held.recheck", "agent", agent, "err", err.Error())
+		return []releasedRow{}
+	}
+	sender := workspaces.Sender{Kind: workspaces.SenderAgent, Agent: agent}
+	out := []releasedRow{}
+	for _, row := range rows[:min(len(rows), maxAlsoSent)] {
+		if row.ID == skip {
+			continue
+		}
+		targets := s.heldTargets(row)
+		if len(targets) == 0 {
+			continue
+		}
+		if _, v, err := s.ws.CheckSend(ctx, ws, sender, targets); err != nil || v.Decision != contacts.DecisionSend {
+			continue
+		}
+		released, err := s.outbox.ReleaseHeld(ctx, row.ID)
+		if err != nil {
+			continue // a person decided in the meantime
+		}
+		s.resolveHeld(ctx, row.ID, "released")
+		sent, err := s.outbox.SendNow(ctx, released.ID)
+		if err != nil {
+			s.log.Warn("send.held.recheck", "outbox_id", row.ID, "err", err.Error())
+			sent = released
+		}
+		out = append(out, releasedRow{ID: sent.ID, Status: string(sent.Status)})
+	}
+	return out
+}
+
+// heldTargets lists the recipients of a held row as gate targets. A channel
+// target carries the room kind, the parent, and the name of the hold time.
 func (s *Server) heldTargets(row outbox.Row) []contacts.Target {
 	slug := s.connectors.SlugOf(row.Instance)
 	var out []contacts.Target
 	switch row.Kind {
 	case outbox.KindChannel:
-		out = append(out, contacts.Target{Via: slug, To: cmp.Or(row.Room, row.Recipients)})
+		t := contacts.Target{Via: slug, To: cmp.Or(row.Room, row.Recipients), Bot: s.connectors.ChannelInfo(row.Instance).Bot}
+		switch {
+		case row.Room == "":
+			t.RoomKind = contacts.RoomDM
+		case row.Place != nil:
+			t.RoomKind, t.Parent, t.Name = row.Place.RoomKind, row.Place.ParentID, row.Place.RoomName
+		}
+		out = append(out, t)
 	case outbox.KindOperation:
 		var addr bool
+		recipients := strings.Split(row.Recipients, ",")
 		if r, err := s.connectors.Resolve(row.Instance, row.WorkspaceID); err == nil {
 			if op, ok := r.Manifest.Operation(row.Subject); ok && op.Recipient != nil {
 				addr = op.Recipient.Kind == manifest.RecipientAddress
+				recipients = connectors.HeldRecipients(row, op)
 			}
 		}
-		for _, to := range strings.Split(row.Recipients, ",") {
+		for _, to := range recipients {
 			if to = strings.TrimSpace(to); to != "" {
 				out = append(out, contacts.Target{Via: slug, To: to, Addr: addr})
 			}
