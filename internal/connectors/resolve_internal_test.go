@@ -2,8 +2,10 @@ package connectors
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -131,7 +133,28 @@ func TestTriggerAccess(t *testing.T) {
 	}
 }
 
-// TestSendIssues checks the send warnings of an agent kit.
+// TestJobSendIssuesJobModeWins proves that the mode of a job wins over the
+// kit of its owner, and that a job connection counts once.
+func TestJobSendIssuesJobModeWins(t *testing.T) {
+	t.Parallel()
+	r := Resolved{ID: "con_1", Slug: "slack", Manifest: manifest.Manifest{
+		Actions: &manifest.Actions{CLI: &manifest.CLIAction{Commands: []string{"slack-cli"}}},
+		Channel: &manifest.Channel{},
+		Events:  &manifest.Events{Types: []manifest.EventType{{Type: manifest.EventMessage}}},
+	}}
+	resolve := func(string) (Resolved, bool) { return r, true }
+	owner := &job.KitYAML{Connectors: []string{"slack"}, Send: map[string]job.SendMode{"slack": job.SendTrebi}}
+	j := &job.Job{Kind: "job", Prompt: "Send it with slack-cli send.", Connectors: []string{"slack"}}
+	if got := kitSendIssues(j, owner, resolve); len(got) != 1 {
+		t.Fatalf("issues = %+v, want one", got)
+	}
+	j.ConnectorSend = map[string]job.SendMode{"slack": job.SendDirect}
+	if got := kitSendIssues(j, owner, resolve); len(got) != 0 {
+		t.Fatalf("issues = %+v, want none: the job sends directly", got)
+	}
+}
+
+// TestSendIssues checks the send warnings of an agent kit and of an owned job.
 func TestSendIssues(t *testing.T) {
 	t.Parallel()
 	conn := func(channel bool) Resolved {
@@ -168,17 +191,24 @@ func TestSendIssues(t *testing.T) {
 		{"no send verb", true, "agent", trebi, "Use slack-cli to read the history.", "", nil},
 		{"no command", true, "agent", trebi, "Send the answer to the room.", "", nil},
 		{"command as part of a word", true, "agent", trebi, "Send it with slack-cli-extra now.", "", nil},
-		{"job", true, "job", trebi, "Post the answer with slack-cli send.", "", nil},
+		{"job reads the owner kit", true, "job", trebi, "Post the answer with slack-cli send.", "",
+			[]string{"send_tool_hidden prompt line 1 tells the agent to send with slack-cli"}},
+		{"job of a kit with no mode", true, "job", nil, "Post the answer with slack-cli send.", "", nil},
+		{"job of a direct kit", true, "job", map[string]job.SendMode{"slack": job.SendDirect}, "Post the answer with slack-cli send.", "", nil},
 		{"line forbids the send", true, "agent", trebi, "Trebi sends it. Do not post it with `slack-cli send`.", "", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			j := &job.Job{Kind: tc.kind, Name: "ellis", Prompt: tc.body, FollowupPrompt: tc.followup,
-				Kit: &job.KitYAML{Connectors: []string{"slack", "missing"}, Send: tc.send}}
+			kit := &job.KitYAML{Connectors: []string{"slack", "missing"}, Send: tc.send}
+			j := &job.Job{Kind: tc.kind, Name: "ellis", Prompt: tc.body, FollowupPrompt: tc.followup, Kit: kit}
+			var owner *job.KitYAML
+			if tc.kind == "job" {
+				j.Kit, owner = nil, kit
+			}
 			resolve := func(ref string) (Resolved, bool) { return conn(tc.channel), ref == "slack" }
 			var got []string
-			for _, is := range kitSendIssues(j, resolve) {
+			for _, is := range kitSendIssues(j, owner, resolve) {
 				if is.Severity != job.SeverityWarning {
 					t.Errorf("issue = %+v", is)
 				}
@@ -325,5 +355,40 @@ func TestResolvedSendMode(t *testing.T) {
 				t.Fatalf("mode = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestWriteCheckedCommands proves that a connection that sends through Trebi
+// gets a stub of each CLI command that refuses and names trebi channel send.
+func TestWriteCheckedCommands(t *testing.T) {
+	t.Parallel()
+	r := Resolved{ID: "con_checked", Slug: "chat", Title: "Chat", Manifest: manifest.Manifest{
+		Actions: &manifest.Actions{CLI: &manifest.CLIAction{Commands: []string{"chat-cli", "../x", ""}}},
+		Channel: &manifest.Channel{},
+	}}
+	dir, err := r.writeCheckedCommands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 || entries[0].Name() != "chat-cli" {
+		t.Fatalf("stubs = %v, want chat-cli only", entries)
+	}
+	if again, err := r.writeCheckedCommands(); err != nil || again != dir {
+		t.Fatalf("second write = %q, %v", again, err)
+	}
+	var stderr strings.Builder
+	cmd := exec.Command(filepath.Join(dir, "chat-cli"), "send", "text")
+	cmd.Stderr = &stderr
+	var exit *exec.ExitError
+	if err := cmd.Run(); !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("run = %v, want exit 1", err)
+	}
+	if !strings.Contains(stderr.String(), "chat sends through Trebi in this run; use trebi channel send --via chat") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+	none := Resolved{ID: "con_mcp", Manifest: manifest.Manifest{Actions: &manifest.Actions{}}}
+	if dir, err := none.writeCheckedCommands(); dir != "" || err != nil {
+		t.Fatalf("no CLI = %q, %v", dir, err)
 	}
 }

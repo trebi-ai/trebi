@@ -563,7 +563,7 @@ func (s *Server) jobIssues(ctx context.Context, wsID, name string, j *job.Job) j
 	}
 	out := slices.Concat(j.Issues(routed), route)
 	if s.connectors != nil {
-		out = append(out, s.connectors.KitSendIssues(ctx, wsID, j)...)
+		out = append(out, s.connectors.KitSendIssues(ctx, wsID, name, j)...)
 	}
 	return out
 }

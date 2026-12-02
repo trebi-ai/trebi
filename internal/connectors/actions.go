@@ -1,11 +1,14 @@
 package connectors
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +16,7 @@ import (
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/oauth"
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 )
@@ -76,6 +80,11 @@ func (s *Service) resolveAction(ctx context.Context, workspaceID, name string, m
 		act.BinDir, act.Hint = "", r.trebiSendHint()
 		act.Env = map[string]string{"TREBI_WORKSPACE": workspaceID}
 		act.Note = r.Slug + ": sends through Trebi"
+		dir, err := r.writeCheckedCommands()
+		if err != nil {
+			return runs.ConnectorAction{}, fmt.Errorf("connector %q: %w", name, err)
+		}
+		act.CheckedDir = dir
 		return act, nil
 	}
 	if a.MCP == nil && a.CLI == nil && len(a.Operations) > 0 {
@@ -202,6 +211,36 @@ func channelSendHint(slug string) string {
 	return fmt.Sprintf("Send with `trebi channel send --via %[1]s --to <room> --text \"...\"` (or --person <user>, --thread, --attach <file>). "+
 		"Find a room with `trebi channel rooms --via %[1]s`, a thread with `trebi channel threads --via %[1]s --room <room>`, "+
 		"and read messages with `trebi channel history --via %[1]s --room <room>`.", slug)
+}
+
+// writeCheckedCommands writes one stub for each CLI command of r into
+// home.CheckedCommandsDir. A stub refuses and prints the Trebi commands, so
+// a copy of the command elsewhere on PATH does not send for the run.
+func (r Resolved) writeCheckedCommands() (string, error) {
+	a := r.Manifest.Actions
+	if a == nil || a.CLI == nil {
+		return "", nil
+	}
+	cmds := slices.DeleteFunc(slices.Clone(a.CLI.Commands), func(c string) bool { return !bareCommand(c) })
+	if len(cmds) == 0 {
+		return "", nil
+	}
+	dir := home.CheckedCommandsDir(r.ID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	msg := (&CheckedError{Slug: r.Slug}).Error() + "\n" + r.trebiSendHint()
+	body := []byte("#!/bin/sh\ncat >&2 <<'TREBI_CHECKED'\n" + strings.ReplaceAll(msg, "\nTREBI_CHECKED", "\n TREBI_CHECKED") + "\nTREBI_CHECKED\nexit 1\n")
+	for _, c := range cmds {
+		path := filepath.Join(dir, c)
+		if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, body) {
+			continue
+		}
+		if err := writeFileAtomicMode(path, body, 0o755); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
 }
 
 // trebiSendHint is the prompt text of a connection that sends through Trebi.

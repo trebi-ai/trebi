@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -463,18 +464,24 @@ func (r Resolved) sendIssues(set map[string]job.SendMode, agent string, prompts 
 	return out
 }
 
-// KitSendIssues gives the send warnings of an agent.
-func (s *Service) KitSendIssues(ctx context.Context, wsID string, j *job.Job) job.IssueList {
-	return kitSendIssues(j, func(ref string) (Resolved, bool) {
+// KitSendIssues gives the send warnings of the agent or job at the index
+// name. A job reads the kit of its owner agent.
+func (s *Service) KitSendIssues(ctx context.Context, wsID, name string, j *job.Job) job.IssueList {
+	var owner *job.KitYAML
+	if s.ws != nil && j != nil && j.Kind != "agent" {
+		owner = s.ws.OwnerKit(ctx, wsID, name)
+	}
+	return kitSendIssues(j, owner, func(ref string) (Resolved, bool) {
 		r, err := s.Resolve(ref, wsID)
 		return r, err == nil
 	})
 }
 
-// KitSendIssues is the offline form for the doctor. It resolves kit entries
-// by slug only, so an entry written as an id gives none.
-func (o Offline) KitSendIssues(j *job.Job) job.IssueList {
-	return kitSendIssues(j, o.Resolve)
+// KitSendIssues is the offline form for the doctor. owner is the kit of the
+// owner agent of a job. It resolves kit entries by slug only, so an entry
+// written as an id gives none.
+func (o Offline) KitSendIssues(j *job.Job, owner *job.KitYAML) job.IssueList {
+	return kitSendIssues(j, owner, o.Resolve)
 }
 
 // accessIssues tells the access of the runs that the route at path starts.
@@ -722,19 +729,49 @@ func handRouteError(n int, routeID, target string, last GateResult) error {
 }
 
 // kitSendIssues runs sendIssues for each kit connector of an agent. A job
-// gives no issues: a scheduled job can post with a CLI on purpose. Entries
-// that resolve returns false for are skipped.
-func kitSendIssues(j *job.Job, resolve func(ref string) (Resolved, bool)) job.IssueList {
-	if j == nil || j.Kind != "agent" || j.Kit == nil {
+// gets only send_tool_hidden: its prompt names a raw command that its runs do
+// not have. The job reads the connections of owner and its own; the mode of
+// the job wins. Entries that resolve returns false for are skipped.
+func kitSendIssues(j *job.Job, owner *job.KitYAML, resolve func(ref string) (Resolved, bool)) job.IssueList {
+	if j == nil {
 		return nil
 	}
+	if j.Kind == "agent" {
+		if j.Kit == nil {
+			return nil
+		}
+		var out job.IssueList
+		for _, ref := range j.Kit.Connectors {
+			if r, ok := resolve(ref); ok {
+				out = append(out, r.sendIssues(j.Kit.Send, j.Name, j.Prompt, j.FollowupPrompt)...)
+			}
+		}
+		return out
+	}
+	names := slices.Clone(j.Connectors)
+	modes := maps.Clone(j.ConnectorSend)
+	if owner != nil {
+		names = append(slices.Clone(owner.Connectors), names...)
+		modes = maps.Clone(owner.Send)
+		if modes == nil {
+			modes = map[string]job.SendMode{}
+		}
+		maps.Copy(modes, j.ConnectorSend)
+	}
+	seen := map[string]bool{}
 	var out job.IssueList
-	for _, ref := range j.Kit.Connectors {
+	for _, ref := range names {
 		r, ok := resolve(ref)
-		if !ok {
+		if !ok || seen[r.ID] || !r.RawSends() || r.SendMode(modes) != job.SendTrebi {
 			continue
 		}
-		out = append(out, r.sendIssues(j.Kit.Send, j.Name, j.Prompt, j.FollowupPrompt)...)
+		seen[r.ID] = true
+		for i, p := range []string{j.Prompt, j.FollowupPrompt} {
+			for _, is := range r.sendToolLine(p) {
+				is.Path = []string{"prompt", "followup_prompt"}[i]
+				out = append(out, is)
+			}
+		}
 	}
 	return out
 }

@@ -715,6 +715,10 @@ func TestPromptFindings(t *testing.T) {
 		{name: "send line with an id", kit: connID, agent: fmt.Sprintf(send, connID)},
 		{name: "direct mode is not a finding", kit: "chat",
 			agent: "---\nkit:\n  connectors:\n    - {name: chat, send: direct}\n---\n\nPost the answer with chat-cli send.\n"},
+		{name: "send line in an owned job", kit: "chat", job: "---\n---\n\nPost the answer with chat-cli send.\n",
+			want: []string{"send-tool-hidden-ws-research/duty/send_tool_hidden/warn"}},
+		{name: "owned job that sends directly", kit: "chat",
+			job: "---\nconnectors:\n  - {name: chat, send: direct}\n---\n\nPost the answer with chat-cli send.\n"},
 		{name: "clean", kit: "chat"},
 	}
 	for _, tc := range cases {

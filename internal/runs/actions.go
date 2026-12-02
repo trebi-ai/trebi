@@ -32,6 +32,9 @@ type ConnectorAction struct {
 	RunToken bool                 // the MCP server is the Trebi proxy; it gets the run token
 	Note     string               // run log line at launch
 	ReadOnly bool                 // the event read grant; not in connectors_json
+	// CheckedDir holds stubs that refuse the raw commands of a connection
+	// that sends through Trebi. It goes on PATH after every BinDir.
+	CheckedDir string
 	// Send is the effective send mode; empty when the connection cannot send.
 	Send job.SendMode
 	// Checked reports that Trebi checks the recipients of the run: the run has
@@ -133,7 +136,7 @@ func actionEnv(actions []ConnectorAction) map[string]string {
 		return nil
 	}
 	out := map[string]string{}
-	var bins []string
+	var bins, checked []string
 	for _, a := range actions {
 		for k, v := range a.Env {
 			out[k] = v
@@ -141,7 +144,12 @@ func actionEnv(actions []ConnectorAction) map[string]string {
 		if a.BinDir != "" {
 			bins = append(bins, a.BinDir)
 		}
+		if a.CheckedDir != "" {
+			checked = append(checked, a.CheckedDir)
+		}
 	}
+	// A real command of a direct connection wins over a stub of the same name.
+	bins = append(bins, checked...)
 	if len(bins) > 0 {
 		out["PATH"] = strings.Join(append(bins, os.Getenv("PATH")), string(os.PathListSeparator))
 	}
