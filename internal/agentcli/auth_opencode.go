@@ -1,6 +1,7 @@
 package agentcli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	agentwire "github.com/trebi-ai/agent-wire"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/harness"
 )
@@ -45,17 +47,24 @@ var (
 	ansiEscapeRe  = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 )
 
-// OpenCodeProviders lists the fixed providers plus the ones that the active
-// auth.json has, with LoggedIn set.
-func OpenCodeProviders(name string) []harness.Provider {
-	have := map[string]bool{}
-	for _, id := range opencodeProviderIDs(opencodeAuthPath(name)) {
-		have[id] = true
+// OpenCodeProviders lists the fixed providers plus the ones with a login,
+// with LoggedIn set. OpenCode 2.x keeps logins in opencode.db, so it asks
+// `auth list`; without an answer it reads the active auth.json.
+func OpenCodeProviders(ctx context.Context, name string) []harness.Provider {
+	have := map[string]string{} // id to label
+	if logins, err := opencodeLogins(ctx, name); err == nil {
+		for _, l := range logins {
+			have[l.Provider] = l.Name
+		}
+	} else {
+		for _, id := range opencodeProviderIDs(opencodeAuthPath(name)) {
+			have[id] = id
+		}
 	}
 	out := make([]harness.Provider, 0, len(opencodeProviders)+len(have))
 	known := map[string]bool{}
 	for _, p := range opencodeProviders {
-		p.LoggedIn = have[p.ID]
+		_, p.LoggedIn = have[p.ID]
 		known[p.ID] = true
 		out = append(out, p)
 	}
@@ -67,9 +76,19 @@ func OpenCodeProviders(name string) []harness.Provider {
 	}
 	sort.Strings(extra)
 	for _, id := range extra {
-		out = append(out, harness.Provider{ID: id, Label: id, Group: "other", LoggedIn: true, Methods: []string{MethodKey}})
+		out = append(out, harness.Provider{ID: id, Label: have[id], Group: "other", LoggedIn: true, Methods: []string{MethodKey}})
 	}
 	return out
+}
+
+// opencodeLogins asks the vendor for the providers with a login, in the data
+// folder of the active login mode.
+func opencodeLogins(ctx context.Context, name string) ([]agentwire.OpenCodeLogin, error) {
+	bin := lookPathTool(name)
+	if bin == "" {
+		return nil, fmt.Errorf("%s is not installed", name)
+	}
+	return agentwire.OpenCodeLogins(ctx, bin, []string{"XDG_DATA_HOME=" + opencodeDataHome(name)})
 }
 
 // opencodeDataHome is XDG_DATA_HOME for every Trebi run, login, and probe. A
