@@ -582,19 +582,26 @@ func (j *Job) Choice(kit *KitYAML) HarnessChoice {
 	}
 	c.Model, c.ModelSource = pick(own.Model, agentModel, func(p *config.ToolPin) string { return p.Model })
 	c.Effort, c.EffortSource = pick(own.Effort, agentEffort, func(p *config.ToolPin) string { return p.Effort })
-	switch {
-	case j != nil && j.Backup != nil:
-		c.Backup, c.BackupSource = *j.Backup, ChoiceJob
-	case kit != nil && kit.Backup != nil:
-		c.Backup, c.BackupSource = *kit.Backup, ChoiceAgent
-	default:
-		c.Backup, c.BackupSource = true, ChoiceDefault
-	}
+	c.Backup, c.BackupSource = j.BackupChoice(kit)
 	return c
 }
 
+// BackupChoice is the backup setting of the job and where it comes from.
+func (j *Job) BackupChoice(kit *KitYAML) (bool, string) {
+	switch {
+	case j != nil && j.Backup != nil:
+		return *j.Backup, ChoiceJob
+	case kit != nil && kit.Backup != nil:
+		return *kit.Backup, ChoiceAgent
+	}
+	return true, ChoiceDefault
+}
+
 // BackupAllowed reports whether the job may run on a backup harness.
-func (j *Job) BackupAllowed(kit *KitYAML) bool { return j.Choice(kit).Backup }
+func (j *Job) BackupAllowed(kit *KitYAML) bool {
+	ok, _ := j.BackupChoice(kit)
+	return ok
+}
 
 // ChoiceOn is Choice for a launch that runs on harness h. A job or agent
 // model and effort stay when h has the same base as the chosen harness. The
