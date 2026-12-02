@@ -5,6 +5,7 @@ package manifest
 
 import (
 	"bytes"
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -331,7 +332,22 @@ type HandshakeAnswer struct {
 type Channel struct {
 	Features []string `yaml:"features,omitempty" json:"features,omitempty"`
 	Limits   Limits   `yaml:"limits,omitempty" json:"limits,omitzero"`
+	SpeaksAs string   `yaml:"speaks_as,omitempty" json:"speaks_as,omitempty"` // bot or you; empty means you
+	Words    Words    `yaml:"words,omitempty" json:"words,omitzero"`
 }
+
+// Words are the nouns that the texts of a channel use for its rooms and the
+// groups of rooms.
+type Words struct {
+	Room   string `yaml:"room,omitempty" json:"room,omitempty"`
+	Parent string `yaml:"parent,omitempty" json:"parent,omitempty"`
+}
+
+// RoomWord returns the noun for one room.
+func (w Words) RoomWord() string { return cmp.Or(w.Room, "chat") }
+
+// ParentWord returns the noun for the group of a room.
+func (w Words) ParentWord() string { return cmp.Or(w.Parent, "group") }
 
 // Secrets is the block of a connector that keeps secret values.
 type Secrets struct {
@@ -404,11 +420,18 @@ const (
 	EventMessage = "message"
 
 	defaultSkillPath       = "skill"
+	maxWordLen             = 24
 	defaultMaxEvents       = 500
 	defaultCatchupTimeout  = 2 * time.Minute
 	defaultSecretsCacheTTL = 60
 	maxSecretsCacheTTL     = 3600
 	minPoll                = 10 * time.Second
+)
+
+// Channel speaks_as values.
+const (
+	SpeaksBot = "bot"
+	SpeaksYou = "you"
 )
 
 // Channel features (Part D.5).
@@ -465,6 +488,7 @@ var (
 	templateRE = regexp.MustCompile(`\{([a-z]+)\}`)
 	fieldRE    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 	headerRE   = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+	wordRE     = regexp.MustCompile(`^[a-z]+( [a-z]+)*$`)
 	ruleRE     = regexp.MustCompile(`^(query_echo:[A-Za-z0-9_.]{1,64}|json_echo:[A-Za-z0-9_]{1,64}|header_echo:[a-z0-9-]{1,64}|ok:(GET|HEAD))$`)
 )
 
@@ -1436,6 +1460,14 @@ func (v *validator) channel(m Manifest) {
 	}
 	if c.Limits.MaxText < 0 {
 		v.add("channel.limits.max_text", "must not be negative")
+	}
+	if c.SpeaksAs != "" && c.SpeaksAs != SpeaksBot && c.SpeaksAs != SpeaksYou {
+		v.add("channel.speaks_as", "use "+SpeaksBot+" or "+SpeaksYou)
+	}
+	for _, w := range []struct{ field, val string }{{"room", c.Words.Room}, {"parent", c.Words.Parent}} {
+		if w.val != "" && (len(w.val) > maxWordLen || !wordRE.MatchString(w.val)) {
+			v.add("channel.words."+w.field, fmt.Sprintf("use lowercase words, at most %d characters, no punctuation", maxWordLen))
+		}
 	}
 }
 

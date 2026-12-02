@@ -62,6 +62,23 @@ func TestContractFixtures(t *testing.T) {
 	}
 }
 
+func TestRoomParentID(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("testdata/contract/rooms.get.result.parent.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Result RoomResult `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Result.Room.Parent != "Ocral" || m.Result.Room.ParentID == "" {
+		t.Fatalf("room %+v", m.Result.Room)
+	}
+}
+
 func TestFeatureOfSecrets(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
@@ -136,6 +153,7 @@ func fixtureTypes() map[string]func() any {
 		"rooms.list.result":        func() any { return &RoomPage{} },
 		"rooms.get.request":        func() any { return &RoomParams{} },
 		"rooms.get.result":         func() any { return &RoomResult{} },
+		"rooms.get.result.parent":  func() any { return &RoomResult{} },
 		"rooms.open.request":       func() any { return &RoomOpenParams{} },
 		"rooms.open.result":        func() any { return &RoomResult{} },
 		"threads.list.request":     func() any { return &ThreadsListParams{} },

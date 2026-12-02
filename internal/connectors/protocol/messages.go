@@ -238,6 +238,7 @@ type Room struct {
 	Name           string `json:"name,omitempty"`
 	Kind           string `json:"kind,omitempty"`
 	Parent         string `json:"parent,omitempty"`
+	ParentID       string `json:"parent_id,omitempty"`
 	LastActivityAt string `json:"last_activity_at,omitempty"`
 }
 

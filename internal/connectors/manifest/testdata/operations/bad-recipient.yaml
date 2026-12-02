@@ -31,3 +31,18 @@ actions:
       command: [tool]
       recipient: {fields: [to], kind: person}
       input: {type: object, properties: {to: {type: string}}}
+    - name: mimemissing
+      label: Mime not an input
+      command: [tool]
+      recipient: {fields: [to], kind: address, mime: raw}
+      input: {type: object, properties: {to: {type: string}}}
+    - name: mimeint
+      label: Mime not a string
+      command: [tool]
+      recipient: {fields: [to], kind: address, mime: raw}
+      input: {type: object, properties: {to: {type: string}, raw: {type: integer}}}
+    - name: mimeroom
+      label: Mime with room kind
+      command: [tool]
+      recipient: {fields: [room], kind: room, mime: raw}
+      input: {type: object, properties: {room: {type: string}, raw: {type: string}}}
