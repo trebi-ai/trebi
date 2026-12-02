@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -176,8 +179,8 @@ func (s *Server) writeSendErr(w http.ResponseWriter, r *http.Request, ws *worksp
 	}
 }
 
-// handleConnectorHistory reads the messages of a room. The connection must
-// have the history feature.
+// handleConnectorHistory reads the messages of a room, newest first. An
+// adapter page is oldest first. The connection must have the history feature.
 func (s *Server) handleConnectorHistory(w http.ResponseWriter, r *http.Request) {
 	inst, err := s.connectionID(r)
 	if err != nil {
@@ -198,9 +201,167 @@ func (s *Server) handleConnectorHistory(w http.ResponseWriter, r *http.Request) 
 		s.writeAnyConnectorErr(w, err)
 		return
 	}
+	slices.Reverse(page.Events)
 	resp := map[string]any{"id": inst, "events": nonNil(page.Events)}
 	if page.Next != "" {
 		resp["next_cursor"] = page.Next
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// roomAction decodes the body of a room action into v, resolves the
+// workspace, and checks the actor and the kit. It writes the refusal and
+// returns false when the action may not run.
+func (s *Server) roomAction(w http.ResponseWriter, r *http.Request, v any) (channels.RoomOpts, bool) {
+	var head struct {
+		Workspace string `json:"workspace"`
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<16))
+	if err == nil && len(raw) > 0 {
+		err = errors.Join(json.Unmarshal(raw, &head), json.Unmarshal(raw, v))
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return channels.RoomOpts{}, false
+	}
+	actor, hasActor := tools.ActorFrom(r.Context())
+	ref := cmp.Or(head.Workspace, actor.WorkspaceID)
+	if strings.TrimSpace(ref) == "" {
+		writeErr(w, http.StatusBadRequest, "validation", "workspace is required")
+		return channels.RoomOpts{}, false
+	}
+	ws, ok := s.findWorkspace(r.Context(), w, ref)
+	if !ok || !sendActor(w, actor, hasActor, ws) {
+		return channels.RoomOpts{}, false
+	}
+	if inst := s.connectors.IDOf(r.PathValue("ref")); inst != "" && s.refuseOutsideKit(w, r, inst) {
+		return channels.RoomOpts{}, false
+	}
+	return channels.RoomOpts{
+		WorkspaceID: ws.ID, Connection: r.PathValue("ref"), Room: r.PathValue("room"),
+		Thread: r.PathValue("thread"), MessageID: r.PathValue("message"), AttachmentID: r.PathValue("attachment"),
+		Caller: callerOf(actor, hasActor),
+	}, true
+}
+
+// handleConnectorReact adds a reaction to a message.
+func (s *Server) handleConnectorReact(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Emoji string `json:"emoji"`
+	}
+	o, ok := s.roomAction(w, r, &body)
+	if !ok {
+		return
+	}
+	o.Emoji = body.Emoji
+	if err := s.channels.React(r.Context(), o); err != nil {
+		s.writeRoomErr(w, r, o, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleConnectorThreadStart makes a thread in a room. The contact gate
+// checks the room.
+func (s *Server) handleConnectorThreadStart(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Title       string `json:"title"`
+		FromMessage string `json:"from_message"`
+	}
+	o, ok := s.roomAction(w, r, &body)
+	if !ok {
+		return
+	}
+	o.Title, o.MessageID = body.Title, body.FromMessage
+	th, err := s.channels.StartThread(r.Context(), o)
+	if err != nil {
+		s.writeRoomErr(w, r, o, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"thread": th})
+}
+
+// handleConnectorThreadArchive archives a thread of a room.
+func (s *Server) handleConnectorThreadArchive(w http.ResponseWriter, r *http.Request) {
+	var body struct{}
+	o, ok := s.roomAction(w, r, &body)
+	if !ok {
+		return
+	}
+	if err := s.channels.ArchiveThread(r.Context(), o); err != nil {
+		s.writeRoomErr(w, r, o, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleConnectorDownload saves one file of a message in the workspace,
+// at path or at downloads/<connection>/<message>/<name>.
+func (s *Server) handleConnectorDownload(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Thread string `json:"thread"`
+		Path   string `json:"path"`
+	}
+	o, ok := s.roomAction(w, r, &body)
+	if !ok {
+		return
+	}
+	o.Thread = body.Thread
+	at, err := s.channels.Attachment(r.Context(), o)
+	if err != nil {
+		s.writeRoomErr(w, r, o, err)
+		return
+	}
+	data, err := os.ReadFile(at.Path)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", "read the file: "+err.Error())
+		return
+	}
+	ws, err := s.ws.Get(r.Context(), o.WorkspaceID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	name := safeFileName(cmp.Or(at.Name, filepath.Base(at.Path)))
+	rel := cmp.Or(body.Path, path.Join("downloads", safeFileName(s.connectors.SlugOf(s.connectors.IDOf(o.Connection))), safeFileName(o.MessageID), name))
+	info, _, err := s.files.Write(r.Context(), ws.Path, rel, data, "")
+	switch {
+	case errors.Is(err, files.ErrEscapesRoot):
+		writeErr(w, http.StatusBadRequest, "validation", "path is outside the workspace")
+		return
+	case errors.Is(err, files.ErrTooLarge):
+		writeErr(w, http.StatusRequestEntityTooLarge, "validation", "the file is larger than the workspace file limit")
+		return
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path": info.Path, "abs_path": filepath.Join(ws.Path, filepath.FromSlash(info.Path)),
+		"name": name, "mime": at.Mime, "size": info.SizeBytes,
+	})
+}
+
+// writeRoomErr writes the error of a room action.
+func (s *Server) writeRoomErr(w http.ResponseWriter, r *http.Request, o channels.RoomOpts, err error) {
+	ws, werr := s.ws.Get(r.Context(), o.WorkspaceID)
+	if werr != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	s.writeSendErr(w, r, ws, err)
+}
+
+// safeFileName keeps one path element: no separators, no dot names.
+func safeFileName(name string) string {
+	name = strings.Map(func(c rune) rune {
+		if c == '/' || c == '\\' || c < ' ' {
+			return '_'
+		}
+		return c
+	}, name)
+	if name == "" || name == "." || name == ".." {
+		return "file"
+	}
+	return name
 }

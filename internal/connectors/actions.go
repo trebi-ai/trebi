@@ -207,10 +207,21 @@ func (s *Service) GrantActions(_ context.Context, workspaceID, connector string)
 }
 
 // channelSendHint lists the Trebi commands of a channel connection.
-func channelSendHint(slug string) string {
-	return fmt.Sprintf("Send with `trebi channel send --via %[1]s --to <room> --text \"...\"` (or --person <user>, --thread, --attach <file>). "+
+func channelSendHint(slug string, features []string) string {
+	hint := fmt.Sprintf("Send with `trebi channel send --via %[1]s --to <room> --text \"...\"` (or --person <user>, --thread, --attach <file>). "+
 		"Find a room with `trebi channel rooms --via %[1]s`, a thread with `trebi channel threads --via %[1]s --room <room>`, "+
-		"and read messages with `trebi channel history --via %[1]s --room <room>`.", slug)
+		"and read messages, newest first, with `trebi channel history --via %[1]s --room <room>`.", slug)
+	for _, f := range []struct{ feature, line string }{
+		{manifest.FeatureReactions, "React with `trebi channel react --via %[1]s --room <room> --message <id> <emoji>`."},
+		{manifest.FeatureThreadsCreate, "Make a thread with `trebi channel new-thread --via %[1]s --room <room> --title <title> [--message <id>]`."},
+		{manifest.FeatureThreadsArchive, "Archive a thread with `trebi channel archive --via %[1]s --room <room> --thread <thread>`."},
+		{manifest.FeatureAttachmentsGet, "Save a file of a message with `trebi channel download --via %[1]s --room <room> --message <id> --attachment <file id>`; it prints the path."},
+	} {
+		if slices.Contains(features, f.feature) {
+			hint += " " + fmt.Sprintf(f.line, slug)
+		}
+	}
+	return hint
 }
 
 // writeCheckedCommands writes one stub for each CLI command of r into
@@ -247,7 +258,7 @@ func (r Resolved) writeCheckedCommands() (string, error) {
 func (r Resolved) trebiSendHint() string {
 	var parts []string
 	if r.Manifest.Channel != nil {
-		parts = append(parts, r.Title+": "+channelSendHint(r.Slug))
+		parts = append(parts, r.Title+": "+channelSendHint(r.Slug, r.Manifest.Channel.Features))
 	}
 	if len(r.Manifest.Operations()) > 0 {
 		parts = append(parts, operationsHint(r, false))

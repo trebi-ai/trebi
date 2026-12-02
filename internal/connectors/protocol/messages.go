@@ -73,8 +73,10 @@ const (
 	MethodRoomsOpen       = "rooms/open"
 	MethodThreadsList     = "threads/list"
 	MethodThreadsCreate   = "threads/create"
+	MethodThreadsArchive  = "threads/archive"
 	MethodTyping          = "typing"
 	MethodReactionsAdd    = "reactions/add"
+	MethodAttachmentsGet  = "attachments/get"
 
 	// An adapter never writes a secret value to stdout, stderr, or its state
 	// folder. A locked vault sends status auth_required with ReasonLocked,
@@ -161,6 +163,7 @@ const (
 	ReplayTimeout  = 60 * time.Second
 	SyncTimeout    = 60 * time.Second
 	SubmitTimeout  = 30 * time.Second
+	FileTimeout    = 5 * time.Minute
 )
 
 // Empty is the params or result of a message with no fields.
@@ -629,6 +632,12 @@ type ThreadCreateParams struct {
 	FromMessage string `json:"from_message,omitempty"`
 }
 
+// ThreadArchiveParams archives a thread of a room.
+type ThreadArchiveParams struct {
+	Room   string `json:"room"`
+	Thread string `json:"thread"`
+}
+
 // ThreadResult carries one thread.
 type ThreadResult struct {
 	Thread Thread `json:"thread"`
@@ -651,6 +660,21 @@ type ReactionParams struct {
 	Room      string `json:"room"`
 	MessageID string `json:"message_id"`
 	Emoji     string `json:"emoji"`
+}
+
+// AttachmentGetParams asks for one file of a message. Thread is set for a
+// message in a thread.
+type AttachmentGetParams struct {
+	Room         string `json:"room"`
+	Thread       string `json:"thread,omitempty"`
+	MessageID    string `json:"message_id"`
+	AttachmentID string `json:"attachment_id"`
+}
+
+// AttachmentResult carries one file. Path is a local file inside
+// TREBI_STATE_DIR or TREBI_CACHE_DIR.
+type AttachmentResult struct {
+	Attachment Attachment `json:"attachment"`
 }
 
 // OptionsParams asks for the options of one dynamic field. Values is the
@@ -761,6 +785,8 @@ func Timeout(method string) time.Duration {
 		return SyncTimeout
 	case MethodSubscriptionsSubmit:
 		return SubmitTimeout
+	case MethodAttachmentsGet:
+		return FileTimeout
 	case MethodAuthBegin:
 		return 0
 	}
@@ -784,6 +810,10 @@ func FeatureOf(method string) string {
 		return "threads"
 	case MethodThreadsCreate:
 		return "threads.create"
+	case MethodThreadsArchive:
+		return "threads.archive"
+	case MethodAttachmentsGet:
+		return "attachments.get"
 	case MethodTyping:
 		return "typing"
 	case MethodMessagesSeen:

@@ -144,6 +144,9 @@ func fixtureTypes() map[string]func() any {
 		"threads.create.result":    func() any { return &ThreadResult{} },
 		"typing.request":           func() any { return &TypingParams{} },
 		"reactions.add.request":    func() any { return &ReactionParams{} },
+		"threads.archive.request":  func() any { return &ThreadArchiveParams{} },
+		"attachments.get.request":  func() any { return &AttachmentGetParams{} },
+		"attachments.get.result":   func() any { return &AttachmentResult{} },
 		"empty.result":             func() any { return &Empty{} },
 
 		"initialize.request.webhook":    func() any { return &InitializeParams{} },

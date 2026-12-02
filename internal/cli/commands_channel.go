@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/urfave/cli/v3"
@@ -24,6 +25,9 @@ func channelCommand() *cli.Command {
 		return &cli.IntFlag{Name: "limit", Aliases: []string{"l"}, Usage: "max rows"}
 	}
 	asJSON := func() cli.Flag { return &cli.BoolFlag{Name: "json", Usage: "emit JSON"} }
+	workspace := func() cli.Flag {
+		return &cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Sources: cli.EnvVars("TREBI_WORKSPACE"), Usage: "workspace id or name"}
+	}
 	return &cli.Command{
 		Name:  "channel",
 		Usage: "send and read messages through a channel connection",
@@ -32,8 +36,7 @@ func channelCommand() *cli.Command {
 				Name:  "send",
 				Usage: "send one message to a room or a person (Trebi checks the recipient)",
 				Flags: []cli.Flag{
-					via(),
-					&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Sources: cli.EnvVars("TREBI_WORKSPACE"), Usage: "workspace id or name"},
+					via(), workspace(),
 					&cli.StringFlag{Name: "to", Usage: "room id"},
 					&cli.StringFlag{Name: "person", Usage: "person id; Trebi opens the room"},
 					&cli.StringFlag{Name: "thread", Usage: "post in this thread of the room"},
@@ -70,8 +73,109 @@ func channelCommand() *cli.Command {
 				},
 				Action: runChannelHistory,
 			},
+			{
+				Name:      "react",
+				Usage:     "add a reaction to a message",
+				ArgsUsage: "<emoji>",
+				Flags: []cli.Flag{
+					via(), workspace(),
+					&cli.StringFlag{Name: "room", Required: true, Usage: "room id; in Discord, a thread id for a message in a thread"},
+					&cli.StringFlag{Name: "message", Required: true, Usage: "message id"},
+					asJSON(),
+				},
+				Action: func(_ context.Context, c *cli.Command) error {
+					s := roomSpec(c)
+					s.Emoji = c.Args().First()
+					return runRoomAction(c, s.React, "reacted")
+				},
+			},
+			{
+				Name:  "new-thread",
+				Usage: "make a thread in a room",
+				Flags: []cli.Flag{
+					via(), workspace(),
+					&cli.StringFlag{Name: "room", Required: true, Usage: "room id"},
+					&cli.StringFlag{Name: "title", Usage: "thread title"},
+					&cli.StringFlag{Name: "message", Usage: "start the thread from this message"},
+					asJSON(),
+				},
+				Action: func(_ context.Context, c *cli.Command) error {
+					s := roomSpec(c)
+					s.Title = c.String("title")
+					return runRoomAction(c, s.StartThread, "")
+				},
+			},
+			{
+				Name:  "archive",
+				Usage: "archive a thread of a room",
+				Flags: []cli.Flag{
+					via(), workspace(),
+					&cli.StringFlag{Name: "room", Required: true, Usage: "room id"},
+					&cli.StringFlag{Name: "thread", Required: true, Usage: "thread id"},
+					asJSON(),
+				},
+				Action: func(_ context.Context, c *cli.Command) error {
+					return runRoomAction(c, roomSpec(c).ArchiveThread, "archived")
+				},
+			},
+			{
+				Name:  "download",
+				Usage: "save a file of a message in the workspace and print its path",
+				Flags: []cli.Flag{
+					via(), workspace(),
+					&cli.StringFlag{Name: "room", Required: true, Usage: "room id"},
+					&cli.StringFlag{Name: "thread", Usage: "thread id of the message"},
+					&cli.StringFlag{Name: "message", Required: true, Usage: "message id"},
+					&cli.StringFlag{Name: "attachment", Required: true, Usage: "file id (see history --json)"},
+					&cli.StringFlag{Name: "path", Usage: "workspace path (default downloads/<connection>/<message>/<name>)"},
+					asJSON(),
+				},
+				Action: func(_ context.Context, c *cli.Command) error {
+					s := roomSpec(c)
+					s.Attachment, s.Path = c.String("attachment"), c.String("path")
+					return runRoomAction(c, s.Download, "")
+				},
+			},
 		},
 	}
+}
+
+// roomSpec reads the shared flags of a room action.
+func roomSpec(c *cli.Command) request.ChannelRoomSpec {
+	return request.ChannelRoomSpec{
+		Ref: request.ConnectorRef{Ref: c.String("via")}, Workspace: c.String("workspace"),
+		Room: c.String("room"), Thread: c.String("thread"), Message: c.String("message"),
+	}
+}
+
+// runRoomAction sends one room action. done is the plain output; an empty
+// done prints the thread id or the saved path.
+func runRoomAction(c *cli.Command, build func() (request.HTTPRequest, error), done string) error {
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	req, err := build()
+	if err != nil {
+		return err
+	}
+	var body map[string]any
+	if err := client.DoHTTP(req, &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	w := outWriter(c)
+	switch th, _ := body["thread"].(map[string]any); {
+	case done != "":
+		fmt.Fprintln(w, done)
+	case th != nil:
+		fmt.Fprintln(w, mapStr(th, "id"))
+	default:
+		fmt.Fprintln(w, mapStr(body, "abs_path"))
+	}
+	return nil
 }
 
 func runChannelSend(_ context.Context, c *cli.Command) error {
@@ -189,7 +293,7 @@ func runChannelHistory(_ context.Context, c *cli.Command) error {
 		return encodeJSON(c, body)
 	}
 	events, _ := body["events"].([]any)
-	tbl := newTable(outWriter(c), []string{"Time", "From", "Text"})
+	tbl := newTable(outWriter(c), []string{"ID", "Time", "From", "Text", "Files"})
 	for _, raw := range events {
 		m, _ := raw.(map[string]any)
 		sender, _ := m["sender"].(map[string]any)
@@ -197,7 +301,13 @@ func runChannelHistory(_ context.Context, c *cli.Command) error {
 		if from == "-" {
 			from = dash(mapStr(sender, "id"))
 		}
-		tbl.AppendRow(table.Row{dash(mapStr(m, "ts")), from, dash(mapStr(m, "text"))})
+		var files []string
+		atts, _ := m["attachments"].([]any)
+		for _, a := range atts {
+			at, _ := a.(map[string]any)
+			files = append(files, mapStr(at, "id")+" "+mapStr(at, "name"))
+		}
+		tbl.AppendRow(table.Row{mapStr(m, "id"), dash(mapStr(m, "ts")), from, dash(mapStr(m, "text")), dash(strings.Join(files, ", "))})
 	}
 	renderTable(tbl)
 	printNextCursor(c, body)

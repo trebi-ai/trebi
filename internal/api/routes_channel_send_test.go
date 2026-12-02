@@ -2,9 +2,12 @@ package api_test
 
 import (
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 )
 
 // kitToken is a run token whose run has chat in its kit.
@@ -159,4 +162,67 @@ func newChatFixture(t *testing.T) contactsFixture {
 	}
 	id, _ := body["id"].(string)
 	return contactsFixture{e: e, ws: id, path: wsPath}
+}
+
+// TestChannelRoomActions proves the room actions: the gate on a new thread,
+// a reaction and an archive with no gate, a download into the workspace,
+// and the newest-first history.
+func TestChannelRoomActions(t *testing.T) {
+	events := []protocol.Event{
+		{ID: "m1", Type: "message", TS: "2026-12-01T10:00:00Z", Room: &protocol.Room{ID: "r1"}, Text: "old"},
+		{ID: "m2", Type: "message", TS: "2026-12-01T11:00:00Z", Room: &protocol.Room{ID: "r1"}, Text: "new"},
+	}
+	f := newSendFixtureWith(t, []string{"history", "rooms.list", "reactions", "threads.create", "threads.archive", "attachments.get"}, events)
+	asker := f.kitToken(t, "run-room", "agent", "asker")
+	block := f.kitToken(t, "run-room-block", "agent", "block")
+	base := f.e.base + "/v1/connectors/chat/rooms/"
+	ws := map[string]any{"workspace": f.ws}
+
+	code, m := doScoped(t, http.MethodGet, base+"r1/messages", asker, nil)
+	evs, _ := m["events"].([]any)
+	if code != http.StatusOK || len(evs) != 2 || evs[0].(map[string]any)["id"] != "m2" {
+		t.Fatalf("history: %d %v", code, m)
+	}
+	if code, m := doScoped(t, http.MethodPost, base+"stranger/messages/m1/reactions", block, map[string]any{"emoji": "👀"}); code != http.StatusOK {
+		t.Fatalf("react: %d %v", code, m)
+	}
+	if code, m := doScoped(t, http.MethodPost, base+"stranger/threads", block, map[string]any{"title": "x"}); code != http.StatusBadRequest {
+		t.Fatalf("thread outside contacts: %d %v", code, m)
+	}
+	code, m = doScoped(t, http.MethodPost, base+"friend/threads", asker, map[string]any{"title": "Daily"})
+	if th, _ := m["thread"].(map[string]any); code != http.StatusCreated || th["id"] != "t-friend" {
+		t.Fatalf("thread: %d %v", code, m)
+	}
+	if code, m := doScoped(t, http.MethodPost, base+"friend/threads/t-friend/archive", asker, ws); code != http.StatusOK {
+		t.Fatalf("archive: %d %v", code, m)
+	}
+	code, m = doScoped(t, http.MethodPost, base+"r1/messages/m1/attachments/a1/download", asker, ws)
+	if code != http.StatusOK || m["path"] != "downloads/chat/m1/m1-a1.txt" {
+		t.Fatalf("download: %d %v", code, m)
+	}
+	if raw, err := os.ReadFile(m["abs_path"].(string)); err != nil || string(raw) != "file a1 of m1\n" {
+		t.Fatalf("file %q %v", raw, err)
+	}
+	if code, m := doScoped(t, http.MethodPost, base+"r1/messages/m1/attachments/missing/download", asker, ws); code != http.StatusNotFound {
+		t.Fatalf("missing file: %d %v", code, m)
+	}
+	if code, m := doScoped(t, http.MethodPost, base+"r1/messages/m1/attachments/a1/download", f.token(t, "run-room-loose", "agent", "asker"), ws); code != http.StatusForbidden {
+		t.Fatalf("outside the kit: %d %v", code, m)
+	}
+	raw, _ := os.ReadFile(f.record)
+	for _, method := range []string{protocol.MethodReactionsAdd, protocol.MethodThreadsCreate, protocol.MethodThreadsArchive, protocol.MethodAttachmentsGet} {
+		if !strings.Contains(string(raw), `"`+method+`"`) {
+			t.Fatalf("chat got no %s", method)
+		}
+	}
+}
+
+// TestChannelRoomActionFeature proves that a channel without the feature
+// answers 400 feature.
+func TestChannelRoomActionFeature(t *testing.T) {
+	f := newSendFixture(t)
+	code, m := doScoped(t, http.MethodPost, f.e.base+"/v1/connectors/chat/rooms/r1/messages/m1/reactions", f.kitToken(t, "run-nofeat", "agent", "asker"), map[string]any{"emoji": "👀"})
+	if e, _ := m["error"].(map[string]any); code != http.StatusBadRequest || e["code"] != "feature" {
+		t.Fatalf("react: %d %v", code, m)
+	}
 }

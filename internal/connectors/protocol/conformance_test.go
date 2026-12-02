@@ -64,7 +64,7 @@ func TestConformanceSandboxReference(t *testing.T) {
 	sb := sandbox()
 	sb.Reference = true
 	sb.LoggedIn = false
-	sb.Result.Features = []string{"rooms.list", "rooms.open", "threads", "threads.create", "history", "replay", "typing", "seen", "reactions", "edit", "attachments.out", "replies"}
+	sb.Result.Features = []string{"rooms.list", "rooms.open", "threads", "threads.create", "threads.archive", "history", "replay", "typing", "seen", "reactions", "edit", "attachments.out", "replies"}
 	sb.Result.Limits = protocol.Limits{MaxText: 1000, Formats: []string{"text"}}
 	c := &protocol.Checker{
 		Features: sb.Result.Features, EventTypes: []string{"message"}, Methods: declared(),

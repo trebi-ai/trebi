@@ -121,3 +121,60 @@ func TestChannelReadCommands(t *testing.T) {
 		t.Fatalf("paths = %v, want %v", paths, want)
 	}
 }
+
+func TestChannelRoomCommands(t *testing.T) {
+	cases := []struct {
+		name, reply, wantPath, wantOut string
+		args                           []string
+		wantBody                       map[string]any
+	}{
+		{
+			name: "react", args: []string{"react", "--via", "dc", "--room", "r1", "--message", "m1", "-w", "ws1", "👀"},
+			reply: `{"ok":true}`, wantPath: "/v1/connectors/dc/rooms/r1/messages/m1/reactions",
+			wantBody: map[string]any{"workspace": "ws1", "emoji": "👀"}, wantOut: "reacted",
+		},
+		{
+			name: "new thread", args: []string{"new-thread", "--via", "dc", "--room", "r1", "--title", "Daily", "--message", "m1"},
+			reply: `{"thread":{"id":"t9","title":"Daily"}}`, wantPath: "/v1/connectors/dc/rooms/r1/threads",
+			wantBody: map[string]any{"title": "Daily", "from_message": "m1"}, wantOut: "t9",
+		},
+		{
+			name: "archive", args: []string{"archive", "--via", "dc", "--room", "r1", "--thread", "t9"},
+			reply: `{"ok":true}`, wantPath: "/v1/connectors/dc/rooms/r1/threads/t9/archive",
+			wantBody: map[string]any{}, wantOut: "archived",
+		},
+		{
+			name: "download", args: []string{"download", "--via", "wa", "--room", "r1", "--message", "m1", "--attachment", "a1", "--path", "in/a.pdf"},
+			reply: `{"path":"in/a.pdf","abs_path":"/ws/in/a.pdf"}`, wantPath: "/v1/connectors/wa/rooms/r1/messages/m1/attachments/a1/download",
+			wantBody: map[string]any{"path": "in/a.pdf"}, wantOut: "/ws/in/a.pdf",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got map[string]any
+			var path string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				path = r.Method + " " + r.URL.Path
+				b, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(b, &got)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.reply))
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv("TREBI_WORKSPACE", "")
+			client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+			out, err := runCLI(t, client, append([]string{"channel"}, tc.args...)...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if path != "POST "+tc.wantPath || strings.TrimSpace(out) != tc.wantOut {
+				t.Fatalf("path = %q out = %q", path, out)
+			}
+			gb, _ := json.Marshal(got)
+			wb, _ := json.Marshal(tc.wantBody)
+			if string(gb) != string(wb) {
+				t.Fatalf("body = %s, want %s", gb, wb)
+			}
+		})
+	}
+}

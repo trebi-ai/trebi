@@ -417,6 +417,7 @@ const (
 	FeatureRoomsOpen      = "rooms.open"
 	FeatureThreads        = "threads"
 	FeatureThreadsCreate  = "threads.create"
+	FeatureThreadsArchive = "threads.archive"
 	FeatureHistory        = "history"
 	FeatureReplay         = "replay"
 	FeatureTyping         = "typing"
@@ -425,6 +426,7 @@ const (
 	FeatureEdit           = "edit"
 	FeatureAttachmentsIn  = "attachments.in"
 	FeatureAttachmentsOut = "attachments.out"
+	FeatureAttachmentsGet = "attachments.get"
 	FeatureReplies        = "replies"
 
 	FeatureSubscriptions = "subscriptions"
@@ -1466,9 +1468,9 @@ func SecretFeatures() []string {
 // ChannelFeatures lists every channel feature (Part D.5).
 func ChannelFeatures() []string {
 	return []string{
-		FeatureRoomsList, FeatureRoomsOpen, FeatureThreads, FeatureThreadsCreate, FeatureHistory,
+		FeatureRoomsList, FeatureRoomsOpen, FeatureThreads, FeatureThreadsCreate, FeatureThreadsArchive, FeatureHistory,
 		FeatureReplay, FeatureTyping, FeatureSeen, FeatureReactions, FeatureEdit,
-		FeatureAttachmentsIn, FeatureAttachmentsOut, FeatureReplies,
+		FeatureAttachmentsIn, FeatureAttachmentsOut, FeatureAttachmentsGet, FeatureReplies,
 	}
 }
 
