@@ -867,15 +867,18 @@ func TestJobValidateTriggerAccess(t *testing.T) {
 }
 
 // TestJobValidateSendToolHidden proves that validate warns when the body of
-// an agent tells it to post with the CLI of a channel connector in its kit.
+// an agent or of its owned job tells it to post with the CLI of a channel
+// connector in the kit.
 func TestJobValidateSendToolHidden(t *testing.T) {
 	cases := []struct {
 		name string
 		body string
+		job  bool // the body is the prompt of the owned job cmo/duty
 		want bool
 	}{
-		{"send line", "Answer.\nPost the answer with `chat-cli send`.\n", true},
-		{"read only line", "Answer.\nRead the history with `chat-cli history`.\n", false},
+		{"send line", "Answer.\nPost the answer with `chat-cli send`.\n", false, true},
+		{"read only line", "Answer.\nRead the history with `chat-cli history`.\n", false, false},
+		{"send line in an owned job", "Answer.\nPost the answer with `chat-cli send`.\n", true, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -889,7 +892,18 @@ func TestJobValidateSendToolHidden(t *testing.T) {
 				t.Fatalf("create %d %v", code, body)
 			}
 			wsDir := t.TempDir()
-			md := "---\ndescription: Test agent.\nharness: fake\nkit:\n  connectors: [chat]\n---\n\n" + tc.body
+			agentBody, name := tc.body, "cmo"
+			if tc.job {
+				agentBody, name = "Answer.\n", "cmo/duty"
+				jp := filepath.Join(wsDir, "agents", "cmo", "duty", "JOB.md")
+				if err := os.MkdirAll(filepath.Dir(jp), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(jp, []byte("---\ntitle: Duty\n---\n\n"+tc.body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			md := "---\ndescription: Test agent.\nharness: fake\nkit:\n  connectors: [chat]\n---\n\n" + agentBody
 			p := filepath.Join(wsDir, "agents", "cmo", "AGENT.md")
 			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 				t.Fatal(err)
@@ -900,7 +914,7 @@ func TestJobValidateSendToolHidden(t *testing.T) {
 			if code, body := do("POST", "/v1/workspaces", map[string]any{"path": wsDir, "name": "send-tool", "admins": []string{"ops@example.com"}}); code != 201 {
 				t.Fatalf("workspace %d %v", code, body)
 			}
-			code, body := do("POST", "/v1/jobs/cmo/validate", nil)
+			code, body := do("POST", "/v1/jobs/"+name+"/validate", nil)
 			if code != 200 || body["ok"] != true {
 				t.Fatalf("validate %d %v", code, body)
 			}

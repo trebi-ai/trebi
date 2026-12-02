@@ -1465,6 +1465,39 @@ func TestConnectorsEditRestarts(t *testing.T) {
 	}
 }
 
+// TestResolveActionsChecked proves that a channel that sends through Trebi
+// gives the run stubs of its CLI commands, and that direct mode gives none.
+func TestResolveActionsChecked(t *testing.T) {
+	st, ws, _ := openStack(t)
+	svc := connectors.New(st, ws, skills.New(st))
+	ctx := context.Background()
+	c, err := svc.Create(ctx, inline("chat", func(m *manifest.Manifest) {
+		m.Actions = &manifest.Actions{CLI: &manifest.CLIAction{Commands: []string{"chat-cli"}}}
+		m.Channel = &manifest.Channel{Features: []string{manifest.FeatureHistory, manifest.FeatureRoomsList}}
+		m.Events = &manifest.Events{Protocol: manifest.ProtocolConnector, Command: "chat-cli serve", Types: []manifest.EventType{{Type: "message"}}}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	acts, err := svc.ResolveActions(ctx, "", []string{"chat"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acts) != 1 || acts[0].BinDir != "" || acts[0].CheckedDir != home.CheckedCommandsDir(c.ID) {
+		t.Fatalf("actions = %+v", acts)
+	}
+	if _, err := os.Stat(filepath.Join(acts[0].CheckedDir, "chat-cli")); err != nil {
+		t.Fatal(err)
+	}
+	acts, err = svc.ResolveActions(ctx, "", []string{"chat"}, map[string]job.SendMode{"chat": job.SendDirect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acts) != 1 || acts[0].CheckedDir != "" {
+		t.Fatalf("direct actions = %+v", acts)
+	}
+}
+
 // TestResolveActionsSkill proves the skill folder of a file entry projects
 // with the connector name.
 func TestResolveActionsSkill(t *testing.T) {

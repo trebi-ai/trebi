@@ -214,6 +214,11 @@ func (f Folder) secretsDir() string { return filepath.Join(f.dir, secretsSub) }
 // writeFileAtomic writes a file with mode 0600 through a temp file and a
 // rename, so a crash never leaves half a file.
 func writeFileAtomic(path string, data []byte) error {
+	return writeFileAtomicMode(path, data, 0o600)
+}
+
+// writeFileAtomicMode is writeFileAtomic with the mode of the new file.
+func writeFileAtomicMode(path string, data []byte, mode os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return err
@@ -222,6 +227,9 @@ func writeFileAtomic(path string, data []byte) error {
 	_, werr := tmp.Write(data)
 	if cerr := tmp.Close(); werr == nil {
 		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Chmod(name, mode)
 	}
 	if werr == nil {
 		werr = os.Rename(name, path)

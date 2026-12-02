@@ -89,9 +89,13 @@ func declaredCommands(m manifest.Manifest) []string {
 		out = append(out, m.Events.Command)
 	}
 	out = append(out, m.OperationBinaries()...)
-	return slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values(out))), func(c string) bool {
-		return c == "" || c == "trebi" || c != filepath.Base(c) || c[0] == '.'
-	})
+	return slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values(out))), func(c string) bool { return !bareCommand(c) })
+}
+
+// bareCommand reports that c is a plain command name that Trebi can put in
+// a folder: not empty, not trebi, no path, and not hidden.
+func bareCommand(c string) bool {
+	return c != "" && c != "trebi" && c == filepath.Base(c) && c[0] != '.'
 }
 
 // apply makes dir match the plan. It removes each link that is not wanted

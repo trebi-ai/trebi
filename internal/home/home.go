@@ -111,6 +111,10 @@ func BinDir() string { return filepath.Join(Base(), "bin") }
 // connector. A user adds it to the PATH of the shell once.
 func ConnectorCommandsDir() string { return filepath.Join(BinDir(), "connectors") }
 
+// CheckedCommandsDir holds the stub commands of one connection that sends
+// through Trebi. A run puts it on its PATH, so a raw command refuses.
+func CheckedCommandsDir(id string) string { return filepath.Join(BinDir(), "checked", id) }
+
 func LibexecDir() string { return filepath.Join(Base(), "libexec") }
 func LogsDir() string    { return filepath.Join(Base(), "logs") }
 func RunsLogDir() string { return filepath.Join(Base(), "logs", "runs") }

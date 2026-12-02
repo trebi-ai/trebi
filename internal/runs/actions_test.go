@@ -34,6 +34,20 @@ func TestActionEnvMergesConnectorEnv(t *testing.T) {
 	}
 }
 
+// TestActionEnvPutsStubsAfterBins proves that a real command of a direct
+// connection wins over a stub, and that a stub wins over the daemon PATH.
+func TestActionEnvPutsStubsAfterBins(t *testing.T) {
+	t.Parallel()
+	env := actionEnv([]ConnectorAction{
+		{Slug: "chat", CheckedDir: "/checked/chat"},
+		{Slug: "db", BinDir: "/bin/db"},
+	})
+	want := "/bin/db" + string(os.PathListSeparator) + "/checked/chat" + string(os.PathListSeparator)
+	if !strings.HasPrefix(env["PATH"], want) {
+		t.Fatalf("PATH = %q, want prefix %q", env["PATH"], want)
+	}
+}
+
 // TestActionEnvIsNilForMCPOnly proves an MCP-only connector leaks no secret
 // into the run shell.
 func TestActionEnvIsNilForMCPOnly(t *testing.T) {

@@ -95,10 +95,20 @@ func agentKitFindings(st *store.Store, sk *skills.Service, actions ActionsChecke
 	ops := newChannelOperators()
 	team := teamRefs{}
 	access := triggerAccess{defs: defs, kits: map[string][]string{}}
-	for _, r := range index {
+	parsedRows := make([]*job.Job, len(index))
+	ownerKits := map[string]*job.KitYAML{} // workspace id + "/" + agent name
+	for i, r := range index {
+		if parsed, err := job.ParseFile(r.path); err == nil && parsed != nil {
+			parsedRows[i] = parsed
+			if r.kind == "agent" {
+				ownerKits[r.wsID+"/"+r.name] = parsed.OwnerKit()
+			}
+		}
+	}
+	for i, r := range index {
 		id, wsID, name, kind := r.id, r.wsID, r.name, r.kind
-		parsed, err := job.ParseFile(r.path)
-		if err != nil || parsed == nil {
+		parsed := parsedRows[i]
+		if parsed == nil {
 			continue
 		}
 		if kind == "agent" {
@@ -109,7 +119,7 @@ func agentKitFindings(st *store.Store, sk *skills.Service, actions ActionsChecke
 			findings = append(findings, kitRefFindings(wsID, name, parsed, resolvedNames(snap, wsID, id, kind, kitSkills(parsed)))...)
 		}
 		findings = append(findings, workingDirFindings(wsID, name, kind, parsed)...)
-		findings = append(findings, promptFindings(wsID, name, kind, parsed, defs)...)
+		findings = append(findings, promptFindings(wsID, name, kind, parsed, defs, ownerKits[wsID+"/"+job.OwnerOf(name)])...)
 		if actions != nil {
 			spec := *parsed
 			spec.Name = name
@@ -518,10 +528,11 @@ func kitRefFindings(wsID, short string, parsed *job.Job, skillNames map[string]b
 	return out
 }
 
-// promptFindings turns SentinelIssues (jobs and agents) and, for agents,
-// the send_tool_hidden issues of defs.KitSendIssues into doctor findings with
-// Severity "warn". send_unchecked shows in the row and in the job issues only.
-func promptFindings(wsID, name, kind string, parsed *job.Job, defs connectors.Offline) []DoctorFinding {
+// promptFindings turns SentinelIssues and the send_tool_hidden issues of
+// defs.KitSendIssues into doctor findings with Severity "warn". owner is the
+// kit of the owner agent of a job. send_unchecked shows in the row and in the
+// job issues only.
+func promptFindings(wsID, name, kind string, parsed *job.Job, defs connectors.Offline, owner *job.KitYAML) []DoctorFinding {
 	file := "JOB.md"
 	if kind == "agent" {
 		file = "AGENT.md"
@@ -534,11 +545,8 @@ func promptFindings(wsID, name, kind string, parsed *job.Job, defs connectors.Of
 			Message: fmt.Sprintf("%s of %s, %s: %s", file, name, is.Path, is.Message),
 		})
 	}
-	if kind != "agent" {
-		return out
-	}
 	var hidden []string
-	for _, is := range defs.KitSendIssues(parsed) {
+	for _, is := range defs.KitSendIssues(parsed, owner) {
 		if is.Code == job.CodeSendToolHidden {
 			hidden = append(hidden, is.Path+" "+is.Message)
 		}
