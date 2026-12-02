@@ -441,7 +441,9 @@ func TestOutboxReleaseCommand(t *testing.T) {
 		query string
 	}{
 		{[]string{"outbox", "release", "01R"}, "scope=once"},
-		{[]string{"outbox", "release", "01R", "--add-contact"}, "scope=contacts"},
+		{[]string{"outbox", "release", "01R", "--allow", "contact"}, "scope=contact"},
+		{[]string{"outbox", "release", "01R", "--allow", "parent"}, "scope=parent"},
+		{[]string{"outbox", "release", "01R", "--allow", "connection"}, "scope=connection"},
 	} {
 		a := newAgentTestServer(t)
 		if _, err := runCLI(t, a.client(), tc.args...); err != nil {

@@ -36,5 +36,5 @@ func (g *SendGate) RaiseHeld(ctx context.Context, h connectors.HeldSend) (string
 	if al == nil {
 		return "", nil
 	}
-	return al.RaiseSendHeld(ctx, HeldSend{OutboxID: h.OutboxID, WorkspaceID: h.WorkspaceID, RunID: h.RunID, JobName: h.JobName})
+	return al.RaiseSendHeld(ctx, h)
 }

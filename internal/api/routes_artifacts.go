@@ -686,14 +686,15 @@ func (s *Server) sendDraftNative(w http.ResponseWriter, r *http.Request, a artif
 	to := append(slices.Clone(d.To), d.Cc...)
 	// A person sends with no gate. A run sends under the gate of its sender.
 	var verdict contacts.Verdict
+	var policy contacts.Policy
 	if !byUser {
 		var ok bool
-		if verdict, ok = s.gateSend(r.Context(), w, ws, *artifactActor(r), to); !ok {
+		if policy, verdict, ok = s.gateSend(r.Context(), w, ws, *artifactActor(r), to); !ok {
 			return
 		}
 	}
 	opts := email.SendOpts{WorkspaceID: ws.ID, To: to, Subject: d.Subject,
-		InReplyTo: d.InReplyTo, Artifact: ref, Hold: holdReason(verdict)}
+		InReplyTo: d.InReplyTo, Artifact: ref, Hold: holdReason(verdict), HoldAgent: policy.Agent}
 	if actor := artifactActor(r); actor != nil {
 		opts.RunID, opts.ConversationID = actor.RunID, actor.Conversation
 	}

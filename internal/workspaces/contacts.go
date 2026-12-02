@@ -76,6 +76,9 @@ func (s *Service) assistantList(ctx context.Context, ws *Workspace) (contacts.Li
 		accept = ov.Email.Accept
 	}
 	list, perr := contacts.Parse(accept)
+	if perr == nil {
+		perr = list.NoConnection()
+	}
 	if perr != nil {
 		s.log.Warn("assistant accept invalid", "workspace", ws.ID, "error", perr.Error())
 		return contacts.Parse(wire.DefaultAccept)

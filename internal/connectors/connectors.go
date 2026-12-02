@@ -696,6 +696,20 @@ func (s *Service) IsChannel(ref string) bool {
 	return err == nil && slices.Contains(r.Manifest.Modes(), manifest.ModeReply)
 }
 
+// ChannelInfo returns the title, the speaker, and the words of a connection.
+// A connection that does not resolve gives the zero value, which is not a bot.
+func (s *Service) ChannelInfo(ref string) ChannelInfo {
+	r, err := s.Resolve(ref, "")
+	if err != nil {
+		return ChannelInfo{}
+	}
+	info := ChannelInfo{Title: r.Title, Bot: r.SpeaksAsBot()}
+	if r.Manifest.Channel != nil {
+		info.Words = r.Manifest.Channel.Words
+	}
+	return info
+}
+
 // GuardReserved refuses record and lifecycle writes against a native
 // connector name. The native service still owns its event and cursor rows,
 // so InjectEvent and PutCursor do not call it.

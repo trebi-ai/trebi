@@ -1454,6 +1454,9 @@ func (s *Service) Contacts(ws *Workspace) (contacts.List, error) {
 		return nil, fmt.Errorf("trebi.yaml: %w", err)
 	}
 	list, err := contacts.Parse(y.Contacts)
+	if err == nil {
+		err = list.NoConnection()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("trebi.yaml: %w", err)
 	}

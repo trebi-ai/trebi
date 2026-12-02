@@ -154,6 +154,7 @@ func TestPatchContactsInvalid(t *testing.T) {
 		{"workspace", "workspace", `"workspace" is not allowed in the workspace list`},
 		{"allowlist", "allowlist", `use "workspace"`},
 		{"bad address", "not an@address", "not an address"},
+		{"connection", "discord:*", `"discord:*" is allowed only in the contacts of an agent`},
 	} {
 		bad := []string{"a@b.co", tc.entry}
 		_, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Contacts: &bad})

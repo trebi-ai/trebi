@@ -45,7 +45,7 @@ func (s *Service) StartThread(ctx context.Context, o RoomOpts) (protocol.Thread,
 	if err != nil {
 		return protocol.Thread{}, err
 	}
-	if err := s.checkRoom(ctx, o, slug); err != nil {
+	if err := s.checkRoom(ctx, o, id, slug); err != nil {
 		return protocol.Thread{}, err
 	}
 	var res protocol.ThreadResult
@@ -112,17 +112,23 @@ func (s *Service) roomConnection(o RoomOpts, feature, what string) (string, stri
 }
 
 // checkRoom runs the contact gate on the room. A room action cannot wait
-// for a person, so a hold refuses too.
-func (s *Service) checkRoom(ctx context.Context, o RoomOpts, slug string) error {
+// for a person, so a hold refuses too. The error of a hold tells the agent to
+// send with --thread, which waits for a person.
+func (s *Service) checkRoom(ctx context.Context, o RoomOpts, id, slug string) error {
 	if o.Caller == nil || s.gate == nil {
 		return nil
 	}
-	policy, v, err := s.gate.CheckSend(ctx, o.WorkspaceID, o.Caller.Sender, []contacts.Target{{Via: slug, To: o.Room}})
+	target, _ := s.lookupRoom(ctx, id, slug, o.Room, "")
+	policy, v, err := s.gate.CheckSend(ctx, o.WorkspaceID, o.Caller.Sender, []contacts.Target{target})
 	if err != nil {
 		return err
 	}
-	if v.Decision == contacts.DecisionRefuse || v.Decision == contacts.DecisionHold {
-		return &connectors.RecipientError{WorkspaceID: o.WorkspaceID, Caller: *o.Caller, Policy: policy, Outside: v.Outside}
+	switch v.Decision {
+	case contacts.DecisionRefuse, contacts.DecisionHold:
+		return &connectors.RecipientError{
+			WorkspaceID: o.WorkspaceID, Caller: *o.Caller, Policy: policy, Outside: v.Outside,
+			Held: v.Decision == contacts.DecisionHold, Thread: true,
+		}
 	}
 	return nil
 }

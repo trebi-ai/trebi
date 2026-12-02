@@ -91,7 +91,11 @@ func (s *Service) SetAssistantOverride(ctx context.Context, id string, o wire.Ov
 		}
 	}
 	if o.Email != nil {
-		if _, err := contacts.Parse(o.Email.Accept); err != nil {
+		list, err := contacts.Parse(o.Email.Accept)
+		if err == nil {
+			err = list.NoConnection()
+		}
+		if err != nil {
 			return current, fmt.Errorf("assistant email accept: %w", err)
 		}
 	}

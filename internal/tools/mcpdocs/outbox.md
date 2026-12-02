@@ -33,9 +33,9 @@ Send a `failed` or `canceled` row again. Attempts go back to zero. Any other sta
 - `id` (string, required): row id.
 
 ### release
-Send a held row. Only a person can do it: an agent run or the assistant gets `forbidden`. A row that is not held returns 409 `not_held`. The reply is `{"row", "added"}`; `added` lists the addresses that the call put in the contacts of the agent.
+Send a held row. Only a person can do it: an agent run or the assistant gets `forbidden`. A row that is not held returns 409 `not_held`. The reply is `{"row", "added", "also_sent"}`. `added` lists the entries that the call put in the contacts of the agent. `also_sent` lists the other held rows of the same agent that the new entries allow: Trebi sends them too, and each item is `{"id", "status"}`. The row has `waiting`, the count of other held rows of the same agent.
 - `id` (string, required): row id.
-- `add_contact` (boolean, optional): also add the outside recipients to the `contacts` of the agent that sent the message. Without it, the call sends this message only.
+- `allow` (string, optional): `once` (the default) sends this message only. `contact` adds the room, the person, or the address to the `contacts` of the agent. `parent` adds the whole group of the room (`<slug>:@<group id>`) or the whole domain of the address. `connection` adds every room of the connection (`<slug>:*`); it works only for a connection that speaks as a bot. A level that the row does not have returns 400 `validation`. Read the levels of a row from the actions of its inbox item.
 
 ### cancel
 Stop a `pending` or `failed` row. Any other status returns 409 `conflict`. Only a person can cancel a held row.

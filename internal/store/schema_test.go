@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const goldenPath = "testdata/schema-v83.sql"
+const goldenPath = "testdata/schema-v84.sql"
 
 func TestBaseSchemaMatchesGolden(t *testing.T) {
 	t.Parallel()
@@ -202,5 +202,67 @@ func TestMigration83(t *testing.T) {
 	}
 	if baks, _ := filepath.Glob(path + ".v82.bak"); len(baks) != 1 {
 		t.Fatalf("backup files: %v", baks)
+	}
+}
+
+func TestMigration84(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		if err := applyStep(d, baseVersion+1+i, migrations()[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const old = `[{"kind":"send_release","route":"/v1/outbox/o1/release?scope=once","label":"Send once"},` +
+		`{"kind":"send_release_contacts","route":"/v1/outbox/o1/release?scope=contacts","label":"Send and add to contacts"}]`
+	for _, r := range []struct{ id, kind, done string }{{"i1", "send_held", ""}, {"i2", "send_held", "2026-01-01T00:00:00Z"}, {"i3", "other", ""}} {
+		var done any
+		if r.done != "" {
+			done = r.done
+		}
+		if _, err := d.Exec(`INSERT INTO inbox_items (id, kind, alert_kind, created_at, updated_at, actions, done_at) VALUES (?, 'approval', ?, 't', 't', ?, ?)`,
+			r.id, r.kind, old, done); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	actions := func(id string) string {
+		var a string
+		if err := s.DB().QueryRow(`SELECT actions FROM inbox_items WHERE id = ?`, id).Scan(&a); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	if a := actions("i1"); strings.Contains(a, "scope=contacts") || strings.Contains(a, "send_release_contacts") ||
+		!strings.Contains(a, "scope=contact\"") || !strings.Contains(a, `"send_allow_contact"`) {
+		t.Fatalf("open send_held actions: %s", a)
+	}
+	for _, id := range []string{"i2", "i3"} {
+		if actions(id) != old {
+			t.Errorf("item %s changed: %s", id, actions(id))
+		}
+	}
+	for _, col := range []string{"agent", "place_json"} {
+		var n int
+		if err := s.DB().QueryRow(`SELECT count(*) FROM pragma_table_info('outbox') WHERE name = ?`, col).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("outbox.%s missing (err %v)", col, err)
+		}
 	}
 }

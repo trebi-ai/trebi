@@ -3945,8 +3945,8 @@ func BuildOutboxRetry(id string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/outbox/" + url.PathEscape(id) + "/retry"}
 }
 
-// BuildOutboxRelease builds POST /v1/outbox/{id}/release. scope is once or
-// contacts.
+// BuildOutboxRelease builds POST /v1/outbox/{id}/release. scope is once,
+// contact, parent, or connection.
 func BuildOutboxRelease(id, scope string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: withQuery("/v1/outbox/"+url.PathEscape(id)+"/release", map[string]string{"scope": scope})}
 }

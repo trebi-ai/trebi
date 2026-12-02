@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
@@ -145,7 +146,7 @@ func (s *Service) Send(ctx context.Context, o SendOpts) (SendResult, error) {
 	if err := s.checkFeatures(id, slug, o); err != nil {
 		return SendResult{}, err
 	}
-	hold, outside, err := s.checkRecipient(ctx, o, slug)
+	gate, err := s.checkRecipient(ctx, o, id, slug)
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -156,7 +157,7 @@ func (s *Service) Send(ctx context.Context, o SendOpts) (SendResult, error) {
 	row := outbox.Row{
 		Kind: outbox.KindChannel, Purpose: outbox.PurposeSend,
 		WorkspaceID: o.WorkspaceID, Instance: id, Room: o.Room, Thread: o.Thread, Recipients: o.Person,
-		Body: o.Text, Parts: parts, RunID: o.RunID, HoldReason: hold,
+		Body: o.Text, Parts: parts, RunID: o.RunID, HoldReason: gate.Hold, Agent: gate.Agent, Place: gate.Place,
 	}
 	if o.Key != "" {
 		row.DedupeKey = "send:" + o.RunID + ":" + o.Key
@@ -165,12 +166,14 @@ func (s *Service) Send(ctx context.Context, o SendOpts) (SendResult, error) {
 	if err != nil {
 		return SendResult{}, err
 	}
-	if hold != "" && queued.HoldReason == hold {
-		inbox, err := s.gate.RaiseHeld(ctx, connectors.HeldSend{
-			OutboxID: queued.ID, WorkspaceID: o.WorkspaceID, RunID: o.RunID, JobName: o.Caller.JobName(),
-		})
+	if gate.Hold != "" && queued.HoldReason == gate.Hold {
+		inbox, err := s.gate.RaiseHeld(ctx, connectors.NewHeldSend(queued, o.Caller.JobName(), gate.Outside, s.conn.ChannelInfo(id)))
 		if err != nil {
 			s.log.WarnContext(ctx, "channel send held", "outbox_id", queued.ID, "error", err.Error())
+		}
+		outside := make([]string, len(gate.Outside))
+		for i, t := range gate.Outside {
+			outside[i] = t.Entry().String()
 		}
 		return SendResult{OutboxID: queued.ID, Status: queued.Status, Held: true, InboxID: inbox, Outside: outside}, nil
 	}
@@ -194,28 +197,55 @@ func (o SendOpts) validate() error {
 	return nil
 }
 
-// checkRecipient runs the contact gate. It returns the hold reason and the
-// outside labels when the send must wait.
-func (s *Service) checkRecipient(ctx context.Context, o SendOpts, slug string) (string, []string, error) {
+// gateResult is the answer of the contact gate for one send. Hold is the hold
+// reason when the send must wait; then Agent, Outside, and Place describe it.
+type gateResult struct {
+	Hold, Agent string
+	Outside     []contacts.Target
+	Place       *outbox.Place
+}
+
+// checkRecipient runs the contact gate.
+func (s *Service) checkRecipient(ctx context.Context, o SendOpts, id, slug string) (gateResult, error) {
 	if o.Caller == nil || s.gate == nil {
-		return "", nil, nil
+		return gateResult{}, nil
 	}
-	target := contacts.Target{Via: slug, To: cmp.Or(o.Room, o.Person)}
+	target, place := s.lookupRoom(ctx, id, slug, o.Room, o.Person)
 	policy, v, err := s.gate.CheckSend(ctx, o.WorkspaceID, o.Caller.Sender, []contacts.Target{target})
 	if err != nil {
-		return "", nil, err
+		return gateResult{}, err
 	}
 	switch v.Decision {
 	case contacts.DecisionRefuse:
-		return "", nil, &connectors.RecipientError{WorkspaceID: o.WorkspaceID, Caller: *o.Caller, Policy: policy, Outside: v.Outside}
+		return gateResult{}, &connectors.RecipientError{WorkspaceID: o.WorkspaceID, Caller: *o.Caller, Policy: policy, Outside: v.Outside}
 	case contacts.DecisionHold:
-		var outside []string
-		for _, t := range v.Outside {
-			outside = append(outside, t.Entry().String())
-		}
-		return outbox.HoldNotInContacts, outside, nil
+		return gateResult{Hold: outbox.HoldNotInContacts, Agent: policy.Agent, Outside: v.Outside, Place: place}, nil
 	}
-	return "", nil, nil
+	return gateResult{}, nil
+}
+
+// lookupRoom builds the gate target of a room or a person. A room needs one
+// rooms/get call for its kind and parent. A failed call leaves both empty, so
+// only exact entries match.
+func (s *Service) lookupRoom(ctx context.Context, id, slug, room, person string) (contacts.Target, *outbox.Place) {
+	t := contacts.Target{Via: slug, To: cmp.Or(room, person), Bot: s.conn.ChannelInfo(id).Bot}
+	if person != "" {
+		t.RoomKind = contacts.RoomDM
+		return t, nil
+	}
+	if !slices.Contains(s.conn.Features(id), manifest.FeatureRoomsList) {
+		return t, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, roomLookupTimeout)
+	defer cancel()
+	var res protocol.RoomResult
+	if err := s.conn.Call(ctx, id, protocol.MethodRoomsGet, protocol.RoomParams{Room: room}, &res); err != nil {
+		s.log.DebugContext(ctx, "room lookup", "connection", slug, "error", err.Error())
+		return t, nil
+	}
+	r := res.Room
+	t.RoomKind, t.Parent, t.Name = r.Kind, r.ParentID, r.Name
+	return t, &outbox.Place{RoomName: r.Name, RoomKind: r.Kind, ParentID: r.ParentID, ParentName: r.Parent}
 }
 
 // checkFeatures refuses a send that the channel cannot do.

@@ -41,6 +41,8 @@ type fakeSessions struct {
 	limits   map[string]manifest.Limits
 	errs     map[string]error  // instance → error of every call
 	slugs    map[string]string // slug → connection id; "" is turned off
+	info     map[string]connectors.ChannelInfo
+	rooms    map[string]protocol.Room // room id → answer of rooms/get
 	calls    []call
 }
 
@@ -55,7 +57,16 @@ func (f *fakeSessions) Call(_ context.Context, instance, method string, params, 
 	case *protocol.SendResult:
 		r.MessageID = "m" + ulid.Make().String()
 	case *protocol.RoomResult:
-		r.Room.ID = "room-of-" + params.(protocol.RoomOpenParams).User
+		switch p := params.(type) {
+		case protocol.RoomOpenParams:
+			r.Room.ID = "room-of-" + p.User
+		case protocol.RoomParams:
+			room, ok := f.rooms[p.Room]
+			if !ok {
+				return errors.New("room not found")
+			}
+			r.Room = room
+		}
 	}
 	return nil
 }
@@ -92,6 +103,12 @@ func (f *fakeSessions) SlugOf(id string) string {
 		}
 	}
 	return id
+}
+
+func (f *fakeSessions) ChannelInfo(ref string) connectors.ChannelInfo {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.info[ref]
 }
 
 func (f *fakeSessions) IsChannel(name string) bool {
@@ -142,7 +159,7 @@ func newFixture(t *testing.T) *fixture {
 	sess := &fakeSessions{
 		channels: map[string]bool{}, features: map[string][]string{},
 		limits: map[string]manifest.Limits{}, errs: map[string]error{},
-		slugs: map[string]string{},
+		slugs: map[string]string{}, info: map[string]connectors.ChannelInfo{}, rooms: map[string]protocol.Room{},
 	}
 	ob := outbox.New(st)
 	gate := &fakeGate{decision: contacts.DecisionSend}
@@ -1245,4 +1262,83 @@ func TestDeliverSendFormatAndAttachments(t *testing.T) {
 
 func agentCaller() *connectors.Caller {
 	return &connectors.Caller{Sender: workspaces.Sender{Kind: workspaces.SenderAgent, Agent: "ellis"}, RunID: "r1"}
+}
+
+func TestChannelLookupRoom(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.sendChannel(manifest.FeatureRoomsList, manifest.FeatureRoomsOpen)
+	f.sess.mu.Lock()
+	f.sess.info["wa-id"] = connectors.ChannelInfo{Title: "Discord", Bot: true}
+	f.sess.rooms["c1"] = protocol.Room{ID: "c1", Name: "general", Kind: "channel", Parent: "Acme", ParentID: "g1"}
+	f.sess.mu.Unlock()
+	base := channels.SendOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Text: "hi", RunID: "r1", Caller: agentCaller()}
+
+	t.Run("room fills the target", func(t *testing.T) {
+		f.gate.decision = contacts.DecisionHold
+		o := base
+		o.Room = "c1"
+		res, err := f.svc.Send(ctx, o)
+		if err != nil || !res.Held {
+			t.Fatalf("res = %+v err = %v", res, err)
+		}
+		got := f.gate.checks[len(f.gate.checks)-1][0]
+		want := contacts.Target{Via: "whatsapp-ellis", To: "c1", RoomKind: "channel", Parent: "g1", Name: "general", Bot: true}
+		if got != want {
+			t.Fatalf("target = %+v, want %+v", got, want)
+		}
+		row, _ := f.ob.Get(ctx, res.OutboxID)
+		wantPlace := outbox.Place{RoomName: "general", RoomKind: "channel", ParentID: "g1", ParentName: "Acme"}
+		if row.Agent != "ellis" || row.Place == nil || *row.Place != wantPlace {
+			t.Fatalf("row agent %q place %+v", row.Agent, row.Place)
+		}
+		h := f.gate.held[len(f.gate.held)-1]
+		if h.Names.Contact != "general" || h.Names.Parent != "Acme" || h.Names.Connection != "Discord" || h.Default != contacts.ScopeParent ||
+			!slices.Equal(h.Scopes, []contacts.Scope{contacts.ScopeContact, contacts.ScopeParent, contacts.ScopeConnection}) {
+			t.Fatalf("held = %+v", h)
+		}
+	})
+	t.Run("failed lookup leaves an exact target", func(t *testing.T) {
+		o := base
+		o.Room = "unknown"
+		if _, err := f.svc.Send(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+		got := f.gate.checks[len(f.gate.checks)-1][0]
+		if got.RoomKind != "" || got.Parent != "" || got.To != "unknown" {
+			t.Fatalf("target = %+v", got)
+		}
+	})
+	t.Run("person is a dm with no call", func(t *testing.T) {
+		before := len(f.sess.count(protocol.MethodRoomsGet))
+		o := base
+		o.Person = "u1"
+		if _, err := f.svc.Send(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.gate.checks[len(f.gate.checks)-1][0]; got.RoomKind != contacts.RoomDM || got.To != "u1" || !got.Bot {
+			t.Fatalf("target = %+v", got)
+		}
+		if n := len(f.sess.count(protocol.MethodRoomsGet)); n != before {
+			t.Fatalf("rooms/get calls grew from %d to %d", before, n)
+		}
+	})
+}
+
+func TestChannelThreadHold(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.sendChannel(manifest.FeatureThreadsCreate)
+	f.gate.decision = contacts.DecisionHold
+	_, err := f.svc.StartThread(context.Background(), channels.RoomOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Room: "r1", Caller: agentCaller()})
+	var re *connectors.RecipientError
+	if !errors.As(err, &re) || !re.Held || !re.Thread || !strings.Contains(err.Error(), "trebi channel send --via <slug> --to <room> --thread <message id>") {
+		t.Fatalf("err = %v", err)
+	}
+	f.gate.decision = contacts.DecisionRefuse
+	_, err = f.svc.StartThread(context.Background(), channels.RoomOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Room: "r1", Caller: agentCaller()})
+	if !errors.As(err, &re) || re.Held || !re.Thread {
+		t.Fatalf("refuse err = %v", err)
+	}
 }

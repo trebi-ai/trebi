@@ -46,8 +46,9 @@ func TestEmailSendAgentOutsideContactsHeld(t *testing.T) {
 		t.Fatalf("transport calls = %d, want 0", f.e.fw.sends)
 	}
 	items := f.heldItems(t)
-	if len(items) != 1 || items[0].Subject != "send/held/"+m["outbox_id"].(string) || len(items[0].Actions) != 3 ||
-		!strings.HasPrefix(items[0].Actions[1].Label, "Send and add to ") {
+	if len(items) != 1 || items[0].Subject != "send/held/"+m["outbox_id"].(string) || len(items[0].Actions) != 4 ||
+		items[0].Actions[1].Kind != alerts.ActionSendAllowContact || items[0].Actions[2].Kind != alerts.ActionSendAllowParent ||
+		!items[0].Actions[2].Default || items[0].Actions[2].Label != "Anyone at example.net" {
 		t.Fatalf("items %+v", items)
 	}
 	code, list := f.e.do(t, http.MethodGet, "/v1/outbox?held=1", nil)
@@ -98,16 +99,77 @@ func TestOutboxReleaseOnce(t *testing.T) {
 	if code, m = f.e.do(t, http.MethodPost, "/v1/outbox/"+id+"/release?scope=once", nil); code != http.StatusConflict || errCode(m) != "not_held" {
 		t.Fatalf("second release: %d %v", code, m)
 	}
-	if code, m = f.e.do(t, http.MethodPost, "/v1/outbox/"+id+"/release?scope=bogus", nil); code != http.StatusBadRequest {
-		t.Fatalf("bad scope: %d %v", code, m)
+	for _, scope := range []string{"bogus", "contacts", ""} {
+		if code, m = f.e.do(t, http.MethodPost, "/v1/outbox/"+id+"/release?scope="+scope, nil); code != http.StatusBadRequest || errCode(m) != "validation" {
+			t.Fatalf("scope %q: %d %v", scope, code, m)
+		}
 	}
 }
 
-func TestOutboxReleaseContactsWritesAgent(t *testing.T) {
+func (f contactsFixture) heldTo(t *testing.T, tok, addr string) string {
+	t.Helper()
+	code, m := f.send(t, tok, addr)
+	if code != http.StatusAccepted || m["held"] != true {
+		t.Fatalf("held send to %s: %d %v", addr, code, m)
+	}
+	return m["outbox_id"].(string)
+}
+
+// TestOutboxReleaseParentSendsPeers: the domain level writes @domain, sends
+// the held rows of the same agent that it now allows, and keeps other rows.
+func TestOutboxReleaseParentSendsPeers(t *testing.T) {
+	f := newContactsFixture(t)
+	tok := f.token(t, "run-asker", "agent", "asker")
+	first := f.heldTo(t, tok, "a@example.net")
+	peer := f.heldTo(t, tok, "b@example.net")
+	elsewhere := f.heldTo(t, tok, "c@example.org")
+	foreign := f.heldTo(t, f.token(t, "run-other", "agent", "other"), "d@example.net")
+
+	if m := f.outboxRow(t, peer); m["waiting"] != float64(2) || m["agent"] != "asker" {
+		t.Fatalf("peer row %v", m)
+	}
+	code, m := f.e.do(t, http.MethodPost, "/v1/outbox/"+first+"/release?scope=parent", nil)
+	if code != http.StatusOK || len(anyStrings(m["added"])) != 1 || anyStrings(m["added"])[0] != "@example.net" {
+		t.Fatalf("release: %d %v", code, m)
+	}
+	also, _ := m["also_sent"].([]any)
+	if len(also) != 1 || also[0].(map[string]any)["id"] != peer || also[0].(map[string]any)["status"] != "sent" {
+		t.Fatalf("also_sent %v", m["also_sent"])
+	}
+	if f.e.fw.sends != 2 {
+		t.Fatalf("transport calls = %d, want 2", f.e.fw.sends)
+	}
+	for id, status := range map[string]string{first: "sent", peer: "sent", elsewhere: "pending", foreign: "pending"} {
+		if row := f.outboxRow(t, id); row["status"] != status {
+			t.Errorf("row %s status %v, want %s", id, row["status"], status)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(f.path, "agents", "asker", "AGENT.md"))
+	if err != nil || !strings.Contains(string(raw), "@example.net") {
+		t.Fatalf("AGENT.md = %q, %v", raw, err)
+	}
+	if n := len(f.heldItems(t)); n != 2 {
+		t.Fatalf("open held items = %d, want 2", n)
+	}
+}
+
+func TestOutboxReleaseConnectionNeedsLevel(t *testing.T) {
+	f := newContactsFixture(t)
+	id := f.heldSend(t, f.token(t, "run-asker", "agent", "asker"))["outbox_id"].(string)
+	code, m := f.e.do(t, http.MethodPost, "/v1/outbox/"+id+"/release?scope=connection", nil)
+	if code != http.StatusBadRequest || errCode(m) != "validation" || !strings.Contains(m["error"].(map[string]any)["message"].(string), "choose once or contact") {
+		t.Fatalf("connection scope on mail: %d %v", code, m)
+	}
+	if row := f.outboxRow(t, id); row["status"] != "pending" {
+		t.Fatalf("row %v", row)
+	}
+}
+
+func TestOutboxReleaseContactWritesAgent(t *testing.T) {
 	f := newContactsFixture(t)
 	tok := f.token(t, "run-asker", "agent", "asker")
 	id := f.heldSend(t, tok)["outbox_id"].(string)
-	code, m := f.e.do(t, http.MethodPost, "/v1/outbox/"+id+"/release?scope=contacts", nil)
+	code, m := f.e.do(t, http.MethodPost, "/v1/outbox/"+id+"/release?scope=contact", nil)
 	if code != http.StatusOK || len(anyStrings(m["added"])) != 1 || anyStrings(m["added"])[0] != "stranger@example.net" {
 		t.Fatalf("release: %d %v", code, m)
 	}

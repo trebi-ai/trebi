@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/daemon"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/outbox"
@@ -39,7 +39,7 @@ func TestOutboxWorkerExpiresHeld(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := cp.Alerts.RaiseSendHeld(ctx, alerts.HeldSend{OutboxID: r.ID, WorkspaceID: "ws1"}); err != nil {
+		if _, err := cp.Alerts.RaiseSendHeld(ctx, connectors.HeldSend{OutboxID: r.ID, WorkspaceID: "ws1"}); err != nil {
 			t.Fatal(err)
 		}
 		return r

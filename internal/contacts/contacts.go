@@ -27,6 +27,19 @@ const (
 	KindDomain Kind = "domain"
 	// KindChannel is one person or room on a connection: <slug>:<id>.
 	KindChannel Kind = "channel"
+	// KindParent is every group or channel room under one parent on a
+	// connection: <slug>:@<parent id>. It never matches a dm.
+	KindParent Kind = "parent"
+	// KindConnection is every group or channel room of a connection that
+	// speaks as a bot: <slug>:*. It never matches a dm.
+	KindConnection Kind = "connection"
+)
+
+// Room kinds of a room target. They match the protocol room kinds.
+const (
+	RoomDM      = "dm"
+	RoomGroup   = "group"
+	RoomChannel = "channel"
 )
 
 // ViaEmail is the Via of an email target.
@@ -37,8 +50,8 @@ var slugRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 // Entry is one parsed line of a contact list.
 type Entry struct {
 	Kind  Kind
-	Value string // address, domain, or target id (case kept for KindChannel)
-	Via   string // connection slug; KindChannel only
+	Value string // address, domain, parent id, or target id (case kept for KindChannel and KindParent)
+	Via   string // connection slug; KindChannel, KindParent, and KindConnection only
 }
 
 // ParseEntry parses one line. The error has no position: List.Parse adds it.
@@ -57,7 +70,7 @@ func ParseEntry(s string) (Entry, error) {
 	case lower == "operators":
 		return Entry{}, errors.New(`unknown token "operators"; use "admins"`)
 	case lower == "*":
-		return Entry{}, errors.New(`"*" is not allowed; list each contact`)
+		return Entry{}, errors.New(`"*" is not allowed; list each contact, or use <connection>:*`)
 	case strings.HasPrefix(lower, ViaEmail+":"):
 		return Entry{}, errors.New(`write the address without "email:"`)
 	case strings.HasPrefix(lower, "@"):
@@ -85,6 +98,10 @@ func (e Entry) String() string {
 		return "@" + e.Value
 	case KindChannel:
 		return e.Via + ":" + e.Value
+	case KindParent:
+		return e.Via + ":@" + e.Value
+	case KindConnection:
+		return e.Via + ":*"
 	case KindAdmins, KindWorkspace:
 		return string(e.Kind)
 	}
@@ -144,21 +161,34 @@ func (l List) Add(more ...Entry) List {
 	return out
 }
 
-// CheckWorkspace refuses the keywords: the list of trebi.yaml holds
-// addresses, domains, and channel entries only.
+// CheckWorkspace refuses the keywords and the connection entries: the list
+// of trebi.yaml holds addresses, domains, channel entries, and parent entries
+// only.
 func (l List) CheckWorkspace() error {
 	for i, e := range l {
 		if e.Kind == KindAdmins || e.Kind == KindWorkspace {
 			return listError(i, fmt.Sprintf("%q is not allowed in the workspace list; list addresses, domains, or channel contacts", e.Kind))
 		}
 	}
+	return l.NoConnection()
+}
+
+// NoConnection refuses the <connection>:* entries. Only the contacts of an
+// agent can hold one.
+func (l List) NoConnection() error {
+	for i, e := range l {
+		if e.Kind == KindConnection {
+			return listError(i, fmt.Sprintf("%q is allowed only in the contacts of an agent", e.String()))
+		}
+	}
 	return nil
 }
 
-// EmailOnly refuses the channel entries: a report goes by email.
+// EmailOnly refuses the channel, parent, and connection entries: a report
+// goes by email.
 func (l List) EmailOnly() error {
 	for i, e := range l {
-		if e.Kind == KindChannel {
+		if e.Kind == KindChannel || e.Kind == KindParent || e.Kind == KindConnection {
 			return listError(i, "a report goes by email")
 		}
 	}
@@ -168,11 +198,20 @@ func (l List) EmailOnly() error {
 // Target is one place a message goes to. Via is ViaEmail or a connection
 // slug. To is an address, or a person or room id on the connection. Addr
 // marks an email address that goes through a connection: a plain address or
-// domain entry allows it on any connection.
+// domain entry allows it on any connection. RoomKind (RoomDM, RoomGroup, or
+// RoomChannel), Parent, and Bot feed the parent and connection entries: an
+// empty RoomKind is unknown and matches only exact entries. Name is for texts
+// and the gate never reads it.
 type Target struct {
-	Via, To string
-	Addr    bool
+	Via, To  string
+	Addr     bool
+	RoomKind string
+	Parent   string
+	Name     string
+	Bot      bool
 }
+
+func (t Target) isRoom() bool { return t.RoomKind == RoomGroup || t.RoomKind == RoomChannel }
 
 // Email returns the target of one address.
 func Email(addr string) Target { return Target{Via: ViaEmail, To: strings.TrimSpace(addr)} }
@@ -343,6 +382,14 @@ func matches(l List, t Target, addr string) bool {
 			if e.Via == t.Via && (e.Value == t.To || (t.Addr && addr != "" && strings.EqualFold(e.Value, addr))) {
 				return true
 			}
+		case KindParent:
+			if e.Via == t.Via && !t.Addr && t.isRoom() && t.Parent != "" && e.Value == t.Parent {
+				return true
+			}
+		case KindConnection:
+			if e.Via == t.Via && !t.Addr && t.isRoom() && t.Bot {
+				return true
+			}
 		}
 	}
 	return false
@@ -356,6 +403,14 @@ func parseChannel(value string) (Entry, error) {
 		return Entry{}, fmt.Errorf("%q is not a connection name; use lowercase letters, digits, and dashes", via)
 	case id == "":
 		return Entry{}, fmt.Errorf("%q has no person or room id after the colon", value)
+	case id == "*":
+		return Entry{Kind: KindConnection, Via: via}, nil
+	case strings.HasPrefix(id, "@"):
+		parent := strings.TrimSpace(strings.TrimPrefix(id, "@"))
+		if parent == "" {
+			return Entry{}, fmt.Errorf("%q has no group id after the @", value)
+		}
+		return Entry{Kind: KindParent, Value: parent, Via: via}, nil
 	}
 	return Entry{Kind: KindChannel, Value: id, Via: via}, nil
 }
@@ -382,3 +437,109 @@ func validDomain(domain string) error {
 }
 
 func listError(i int, msg string) error { return &ListError{Field: "contacts", Index: i, Msg: msg} }
+
+// Scope is how far a "Send and allow" reaches.
+type Scope string
+
+const (
+	ScopeOnce       Scope = "once"
+	ScopeContact    Scope = "contact"
+	ScopeParent     Scope = "parent"
+	ScopeConnection Scope = "connection"
+)
+
+// ParseScope parses a release scope.
+func ParseScope(s string) (Scope, error) {
+	switch sc := Scope(strings.ToLower(strings.TrimSpace(s))); sc {
+	case ScopeOnce, ScopeContact, ScopeParent, ScopeConnection:
+		return sc, nil
+	}
+	return "", errors.New("scope must be once, contact, parent, or connection")
+}
+
+// Level is one scope that a held send offers, with the entries it writes.
+type Level struct {
+	Scope   Scope
+	Entries []Entry
+}
+
+// Levels returns the scopes that allow all the outside targets, contact
+// first. A parent level needs one shared parent that is not unknown. For an
+// address, the parent is its domain, except for a public mail service. A
+// connection level needs group or channel rooms of one bot connection.
+func Levels(outside []Target) []Level {
+	if len(outside) == 0 {
+		return nil
+	}
+	var contact List
+	for _, t := range outside {
+		contact = contact.Add(t.Entry())
+	}
+	levels := []Level{{Scope: ScopeContact, Entries: contact}}
+	if e, ok := sharedParent(outside); ok {
+		levels = append(levels, Level{Scope: ScopeParent, Entries: []Entry{e}})
+	}
+	if e, ok := sharedConnection(outside); ok {
+		levels = append(levels, Level{Scope: ScopeConnection, Entries: []Entry{e}})
+	}
+	return levels
+}
+
+func sharedParent(outside []Target) (Entry, bool) {
+	var first Entry
+	for i, t := range outside {
+		var e Entry
+		switch {
+		case t.Via == ViaEmail || t.Addr:
+			_, domain, _ := strings.Cut(strings.ToLower(strings.TrimSpace(t.To)), "@")
+			if domain == "" || PublicMailDomain(domain) {
+				return Entry{}, false
+			}
+			e = Entry{Kind: KindDomain, Value: domain}
+		case t.isRoom() && t.Parent != "":
+			e = Entry{Kind: KindParent, Value: t.Parent, Via: t.Via}
+		default:
+			return Entry{}, false
+		}
+		if i == 0 {
+			first = e
+		} else if e != first {
+			return Entry{}, false
+		}
+	}
+	return first, true
+}
+
+func sharedConnection(outside []Target) (Entry, bool) {
+	via := outside[0].Via
+	for _, t := range outside {
+		if t.Via != via || t.Via == ViaEmail || t.Addr || !t.isRoom() || !t.Bot {
+			return Entry{}, false
+		}
+	}
+	return Entry{Kind: KindConnection, Via: via}, true
+}
+
+// DefaultScope is the level that the inbox button picks first: parent when
+// the levels have one, else contact.
+func DefaultScope(levels []Level) Scope {
+	for _, l := range levels {
+		if l.Scope == ScopeParent {
+			return ScopeParent
+		}
+	}
+	return ScopeContact
+}
+
+// PublicMailDomain reports a public mail service. It has no parent level,
+// because the domain says nothing about the person.
+func PublicMailDomain(domain string) bool {
+	switch strings.ToLower(domain) {
+	case "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com",
+		"yahoo.com", "icloud.com", "me.com", "mac.com", "aol.com", "proton.me", "protonmail.com",
+		"gmx.com", "gmx.de", "mail.com", "yandex.com", "zoho.com", "fastmail.com", "hey.com",
+		"qq.com", "163.com":
+		return true
+	}
+	return false
+}

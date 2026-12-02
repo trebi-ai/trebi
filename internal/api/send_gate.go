@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/outbox"
@@ -38,7 +38,7 @@ func holdReason(v contacts.Verdict) string {
 // gateSend runs the send gate for the addresses of one email. A refusal
 // writes the answer and returns false. A hold returns true: the caller
 // enqueues the row with the hold reason and calls holdSend.
-func (s *Server) gateSend(ctx context.Context, w http.ResponseWriter, ws *workspaces.Workspace, actor tools.Actor, to []string) (contacts.Verdict, bool) {
+func (s *Server) gateSend(ctx context.Context, w http.ResponseWriter, ws *workspaces.Workspace, actor tools.Actor, to []string) (contacts.Policy, contacts.Verdict, bool) {
 	targets := make([]contacts.Target, len(to))
 	for i, addr := range to {
 		targets[i] = contacts.Email(addr)
@@ -46,15 +46,15 @@ func (s *Server) gateSend(ctx context.Context, w http.ResponseWriter, ws *worksp
 	policy, verdict, err := s.ws.CheckSend(ctx, ws, senderOf(actor), targets)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
-		return verdict, false
+		return policy, verdict, false
 	}
 	if verdict.Decision == contacts.DecisionRefuse {
 		f := s.newRecipientRefusal(ws, senderOf(actor), actor.RunID, policy, verdict.Outside)
 		s.raiseRecipientRefusal(ctx, f)
 		f.write(w)
-		return verdict, false
+		return policy, verdict, false
 	}
-	return verdict, true
+	return policy, verdict, true
 }
 
 // holdSend raises the inbox item of a held row and answers 202. The run does
@@ -62,13 +62,15 @@ func (s *Server) gateSend(ctx context.Context, w http.ResponseWriter, ws *worksp
 func (s *Server) holdSend(ctx context.Context, w http.ResponseWriter, ws *workspaces.Workspace, actor tools.Actor, outboxID string, v contacts.Verdict) {
 	var inboxID string
 	if s.alerts != nil {
-		id, err := s.alerts.RaiseSendHeld(ctx, alerts.HeldSend{
-			OutboxID: outboxID, WorkspaceID: ws.ID, RunID: actor.RunID, JobName: actor.Job,
-		})
+		row, err := s.outbox.Get(ctx, outboxID)
+		if err == nil {
+			var id string
+			id, err = s.alerts.RaiseSendHeld(ctx, connectors.NewHeldSend(row, actor.Job, v.Outside, connectors.ChannelInfo{}))
+			inboxID = id
+		}
 		if err != nil {
 			s.log.Warn("alerts.send_held", "outbox_id", outboxID, "err", err.Error())
 		}
-		inboxID = id
 	}
 	writeHeld(w, outboxID, inboxID, v)
 }

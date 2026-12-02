@@ -97,6 +97,9 @@ type Row struct {
 	Route          []notify.Step     `json:"route,omitempty"`
 	Status         Status            `json:"status"`
 	HoldReason     string            `json:"hold_reason,omitempty"`
+	Agent          string            `json:"agent,omitempty"`   // owner agent of a held send; "" for an old row
+	Place          *Place            `json:"place,omitempty"`   // names at hold time, for the inbox texts
+	Waiting        int               `json:"waiting,omitempty"` // other held rows of the agent; the API sets it
 	Attempts       int               `json:"attempts"`
 	MaxAttempts    int               `json:"max_attempts"`
 	NextAttemptAt  *time.Time        `json:"next_attempt_at,omitempty"`
@@ -105,6 +108,15 @@ type Row struct {
 	CreatedAt      time.Time         `json:"created_at"`
 	SentAt         *time.Time        `json:"sent_at,omitempty"`
 	Revision       int64             `json:"revision"`
+}
+
+// Place is the room, and the parent of the room, that a held send goes to. It
+// holds the names at hold time, so the texts do not call the connection again.
+type Place struct {
+	RoomName   string `json:"room_name,omitempty"`
+	RoomKind   string `json:"room_kind,omitempty"`
+	ParentID   string `json:"parent_id,omitempty"`
+	ParentName string `json:"parent_name,omitempty"`
 }
 
 // Sender delivers one row. email.Service and channels.Service implement it.
@@ -187,8 +199,11 @@ type Filter struct {
 	WorkspaceID    string
 	ConversationID string
 	InboxID        string
+	Agent          string // owner agent of a held send
 	// Held keeps the pending rows that wait for a person to decide.
-	Held   bool
+	Held bool
+	// Oldest lists the oldest row first.
+	Oldest bool
 	RunIDs []string // any of; used for the agent-token scope
 	Query  string   // text in room, recipients, instance, subject, or body
 	Cursor string
@@ -263,6 +278,11 @@ func (s *Service) EnqueueTx(ctx context.Context, write func(tx *sql.Tx, r Row) e
 	if r.RouteStep != nil {
 		routeStep = *r.RouteStep
 	}
+	var place any
+	if r.Place != nil {
+		b, _ := json.Marshal(r.Place)
+		place = string(b)
+	}
 	inserted := false
 	err := s.commit(ctx, func(tx *sql.Tx) (Row, string, error) {
 		if write != nil {
@@ -273,13 +293,13 @@ func (s *Service) EnqueueTx(ctx context.Context, write func(tx *sql.Tx, r Row) e
 		res, err := tx.ExecContext(ctx, `
 INSERT INTO outbox (id, kind, purpose, workspace_id, instance, room, thread, recipients, subject, body,
   parts, env_json, conversation_id, run_id, inbox_id, email_row_id, dedupe_key, route_step, route_json,
-  status, hold_reason, attempts, max_attempts, created_at, revision)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,1)
+  status, hold_reason, attempts, max_attempts, created_at, revision, agent, place_json)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,1,?,?)
 ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
 			r.ID, string(r.Kind), string(r.Purpose), r.WorkspaceID, r.Instance, r.Room, r.Thread,
 			r.Recipients, r.Subject, r.Body, store.NullStr(string(r.Parts)), string(env), store.NullStr(r.ConversationID), store.NullStr(r.RunID),
 			store.NullStr(r.InboxID), store.NullStr(r.EmailRowID), store.NullStr(r.DedupeKey),
-			routeStep, route, string(StatusPending), r.HoldReason, r.MaxAttempts, fmtTS(r.CreatedAt))
+			routeStep, route, string(StatusPending), r.HoldReason, r.MaxAttempts, fmtTS(r.CreatedAt), r.Agent, place)
 		if err != nil {
 			return Row{}, "", fmt.Errorf("outbox insert: %w", err)
 		}
@@ -369,6 +389,19 @@ WHERE id=? AND status='pending' AND hold_reason='`+HoldNotInContacts+`'`)
 	return row, err
 }
 
+// CountHeld counts the pending rows that wait for a person to decide, for one
+// agent of a workspace.
+func (s *Service) CountHeld(ctx context.Context, workspaceID, agent string) (int, error) {
+	var n int
+	err := s.st.DB().QueryRowContext(ctx, `
+SELECT count(*) FROM outbox WHERE workspace_id=? AND agent=? AND status='pending' AND hold_reason=?`,
+		workspaceID, agent, HoldNotInContacts).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("outbox count held: %w", err)
+	}
+	return n, nil
+}
+
 // ExpireHeld cancels the held rows that wait longer than HeldTTL, with the
 // error "expired", and returns them. The hold reason stays on the row.
 func (s *Service) ExpireHeld(ctx context.Context, now time.Time) ([]Row, error) {
@@ -445,7 +478,12 @@ func (s *Service) List(ctx context.Context, f Filter) ([]Row, string, error) {
 	add(` AND workspace_id=?`, f.WorkspaceID)
 	add(` AND conversation_id=?`, f.ConversationID)
 	add(` AND inbox_id=?`, f.InboxID)
-	add(` AND id < ?`, f.Cursor)
+	add(` AND agent=?`, f.Agent)
+	if f.Oldest {
+		add(` AND id > ?`, f.Cursor)
+	} else {
+		add(` AND id < ?`, f.Cursor)
+	}
 	if f.Held {
 		q += ` AND status='pending' AND hold_reason=?`
 		args = append(args, HoldNotInContacts)
@@ -464,7 +502,11 @@ func (s *Service) List(ctx context.Context, f Filter) ([]Row, string, error) {
 			args = append(args, id)
 		}
 	}
-	q += ` ORDER BY id DESC LIMIT ?`
+	if f.Oldest {
+		q += ` ORDER BY id ASC LIMIT ?`
+	} else {
+		q += ` ORDER BY id DESC LIMIT ?`
+	}
 	args = append(args, limit+1)
 	rows, err := s.st.DB().QueryContext(ctx, q, args...)
 	if err != nil {
@@ -816,19 +858,25 @@ const rowCols = `id, kind, purpose, workspace_id, instance, room, thread, recipi
 COALESCE(conversation_id,''), COALESCE(run_id,''), COALESCE(inbox_id,''), COALESCE(email_row_id,''),
 COALESCE(dedupe_key,''), route_step, COALESCE(route_json,''), status, hold_reason, attempts, max_attempts,
 COALESCE(next_attempt_at,''), COALESCE(claimed_at,''), COALESCE(error_message,''), created_at,
-COALESCE(sent_at,''), revision`
+COALESCE(sent_at,''), revision, agent, COALESCE(place_json,'')`
 
 type scanner interface{ Scan(dest ...any) error }
 
 func scanRow(sc scanner) (Row, error) {
 	var r Row
-	var kind, purpose, status, parts, env, route, next, claimed, created, sent string
+	var kind, purpose, status, parts, env, route, next, claimed, created, sent, place string
 	var step sql.NullInt64
 	if err := sc.Scan(&r.ID, &kind, &purpose, &r.WorkspaceID, &r.Instance, &r.Room, &r.Thread,
 		&r.Recipients, &r.Subject, &r.Body, &parts, &env, &r.ConversationID, &r.RunID, &r.InboxID, &r.EmailRowID,
 		&r.DedupeKey, &step, &route, &status, &r.HoldReason, &r.Attempts, &r.MaxAttempts, &next, &claimed, &r.ErrorMessage,
-		&created, &sent, &r.Revision); err != nil {
+		&created, &sent, &r.Revision, &r.Agent, &place); err != nil {
 		return Row{}, err
+	}
+	if place != "" {
+		var p Place
+		if json.Unmarshal([]byte(place), &p) == nil { // a bad value degrades to none, as env_json
+			r.Place = &p
+		}
 	}
 	r.Kind, r.Purpose, r.Status = Kind(kind), Purpose(purpose), Status(status)
 	if parts != "" {

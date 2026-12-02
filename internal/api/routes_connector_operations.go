@@ -34,7 +34,10 @@ func writeOperationErr(w http.ResponseWriter, s *Server, err error) {
 	var in *manifest.InputError
 	var held *connectors.HeldError
 	var refused *connectors.RecipientError
+	var mime *manifest.MimeError
 	switch {
+	case errors.As(err, &mime):
+		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": mime.Field})
 	case errors.As(err, &held):
 		body := heldBody(held.OutboxID, held.InboxID, nil)
 		body["status"] = "held"

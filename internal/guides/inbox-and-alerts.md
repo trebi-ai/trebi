@@ -83,11 +83,13 @@ An agent that sends mail to a person outside its `contacts` does not get a refus
 ```bash
 trebi outbox ls --held --json
 trebi outbox release <id>                 # send this message once
-trebi outbox release <id> --add-contact   # send it and add the person to contacts of the agent
+trebi outbox release <id> --allow contact     # send it and add the room, person, or address to contacts of the agent
+trebi outbox release <id> --allow parent      # also allow the whole group (<slug>:@<id>) or the whole domain
+trebi outbox release <id> --allow connection  # also allow every room of the connection (<slug>:*, bot connections only)
 trebi outbox cancel <id>                  # do not send
 ```
 
-Only the user decides. If nobody decides in 7 days, Trebi does not send the message. An agent with `contacts_other: block` gets a refusal and nothing waits.
+The inbox item offers one button for each level that fits the held send. The default button is the group or the domain when the row has one, else the contact. A release with a level also sends the other held messages of the same agent that the new entry allows. Only the user decides. If nobody decides in 7 days, Trebi does not send the message. An agent with `contacts_other: block` gets a refusal and nothing waits.
 
 ## Alerts
 

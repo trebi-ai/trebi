@@ -1457,7 +1457,9 @@ func TestOutboxBuilders(t *testing.T) {
 		{BuildOutboxRetry("01R"), "POST /v1/outbox/01R/retry"},
 		{BuildOutboxCancel("01R"), "POST /v1/outbox/01R/cancel"},
 		{BuildOutboxRelease("01R", "once"), "POST /v1/outbox/01R/release?scope=once"},
-		{BuildOutboxRelease("01R", "contacts"), "POST /v1/outbox/01R/release?scope=contacts"},
+		{BuildOutboxRelease("01R", "contact"), "POST /v1/outbox/01R/release?scope=contact"},
+		{BuildOutboxRelease("01R", "parent"), "POST /v1/outbox/01R/release?scope=parent"},
+		{BuildOutboxRelease("01R", "connection"), "POST /v1/outbox/01R/release?scope=connection"},
 	} {
 		if tc.req.Method+" "+tc.req.Path != tc.want {
 			t.Fatalf("%+v, want %s", tc.req, tc.want)

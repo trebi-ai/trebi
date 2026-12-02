@@ -6,15 +6,18 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/connectors"
+	"github.com/trebi-ai/trebi/internal/contacts"
 )
 
-// TestSendHeldItem: the held send opens an approval item with three actions
+// TestSendHeldItem: the held send opens an approval item with one action per level
 // on the outbox row, and a resolve closes it.
 func TestSendHeldItem(t *testing.T) {
 	t.Parallel()
 	svc, _ := testSvc(t, alerts.Options{})
 	ctx := context.Background()
-	if _, err := svc.RaiseSendHeld(ctx, alerts.HeldSend{OutboxID: "ob1", WorkspaceID: "ws"}); err != nil {
+	if _, err := svc.RaiseSendHeld(ctx, connectors.HeldSend{OutboxID: "ob1", WorkspaceID: "ws",
+		Scopes: []contacts.Scope{contacts.ScopeContact}, Default: contacts.ScopeContact}); err != nil {
 		t.Fatal(err)
 	}
 	items, err := listAll(ctx, svc, alerts.ListOpts{InboxFilter: alerts.InboxFilter{View: alerts.ViewInbox, Kind: alerts.InboxApproval}})
@@ -27,7 +30,7 @@ func TestSendHeldItem(t *testing.T) {
 	}
 	want := []alerts.InboxAction{
 		{Kind: alerts.ActionSendRelease, Route: "/v1/outbox/ob1/release?scope=once", Label: "Send once"},
-		{Kind: alerts.ActionSendReleaseContacts, Route: "/v1/outbox/ob1/release?scope=contacts", Label: "Send and add to contacts"},
+		{Kind: alerts.ActionSendAllowContact, Route: "/v1/outbox/ob1/release?scope=contact", Label: "This chat"},
 		{Kind: alerts.ActionSendCancel, Route: "/v1/outbox/ob1/cancel", Label: "Do not send"},
 	}
 	if !slices.EqualFunc(it.Actions, want, func(a, b alerts.InboxAction) bool {

@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 83
+const SchemaVersion = 84
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -42,6 +42,11 @@ func migrations() []string {
 		CREATE INDEX idx_runs_backup_for ON runs(backup_for, started_at) WHERE backup_for != '';`,
 		// 83: a run records the send mode of each connection (a JSON map of connection id to trebi or direct).
 		`ALTER TABLE runs ADD COLUMN send_json TEXT NOT NULL DEFAULT '{}';`,
+		// 84: a held send keeps its owner agent and the room names at hold time. An open send_held item keeps a working action after the scope rename.
+		`ALTER TABLE outbox ADD COLUMN agent TEXT NOT NULL DEFAULT '';
+		ALTER TABLE outbox ADD COLUMN place_json TEXT;
+		UPDATE inbox_items SET actions = REPLACE(REPLACE(actions, 'scope=contacts', 'scope=contact'), '"send_release_contacts"', '"send_allow_contact"')
+		WHERE alert_kind = 'send_held' AND done_at IS NULL;`,
 	}
 }
 

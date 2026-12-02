@@ -341,8 +341,9 @@ type SendOpts struct {
 	ConversationID string
 	FromName       string
 	Purpose        string
-	// Hold is the outbox hold reason: the row waits for a person.
-	Hold string
+	// Hold is the outbox hold reason: the row waits for a person. HoldAgent
+	// is the owner agent of the held send.
+	Hold, HoldAgent string
 	// Artifact renders a saved version into the mail (D8). Text is then an
 	// optional lead paragraph.
 	Artifact *ArtifactRef
@@ -445,7 +446,7 @@ func (s *Service) Send(ctx context.Context, opts SendOpts) (Queued, error) {
 		inReplyTo: opts.InReplyTo, threadRoot: root, recipients: opts.To, subject: opts.Subject,
 		conversationID: opts.ConversationID, runID: opts.RunID, purpose: opts.Purpose, artifact: opts.Artifact,
 	}, outbox.Row{
-		Purpose: purpose, Body: opts.Text, Parts: parts, HoldReason: opts.Hold,
+		Purpose: purpose, Body: opts.Text, Parts: parts, HoldReason: opts.Hold, Agent: opts.HoldAgent,
 		Env: fromEnv(from, cmp.Or(opts.FromName, cfg.FromName)),
 	})
 	if err != nil {

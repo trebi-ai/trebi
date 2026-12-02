@@ -39,7 +39,7 @@ The assistant has the `email.accept` key in the `assistant:` block of the worksp
 
 The same list is also the send rule of the agent: an agent sends to its `contacts` and to the admins. An owned job sends to the `contacts` of its owner agent, to its own `contacts`, to the workspace contacts, and to the `allowlist` of its own routes on the email connection. An empty route `allowlist` adds no address. A run cannot change `contacts`: an agent that changes its own list makes a proposal, and only a person or the assistant changes the list of a job.
 
-The workspace list is the `contacts` key of `trebi.yaml`. It holds addresses, `@domain` entries, and `<connection>:<id>` entries. Set it with `trebi workspace set <ws> --contacts '["ops@acme.com"]'`.
+The workspace list is the `contacts` key of `trebi.yaml`. It holds addresses, `@domain` entries, `<connection>:<id>` entries, and `<connection>:@<group id>` entries (every room in one group). `<connection>:*` is not allowed here. Set it with `trebi workspace set <ws> --contacts '["ops@acme.com"]'`.
 
 Mail from Trebi has the house style. `email.style` changes it:
 

@@ -21,6 +21,8 @@ import (
 	agentvisor "github.com/trebi-ai/agent-visor"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/connectors"
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/notify"
@@ -165,7 +167,9 @@ const (
 	ActionEmailIgnore        = "email_ignore"
 	// Held send actions; the routes are POST on the outbox row.
 	ActionSendRelease         = "send_release"
-	ActionSendReleaseContacts = "send_release_contacts"
+	ActionSendAllowContact    = "send_allow_contact"
+	ActionSendAllowParent     = "send_allow_parent"
+	ActionSendAllowConnection = "send_allow_connection"
 	ActionSendCancel          = "send_cancel"
 	// ActionRouteChoose is a POST that sends a waiting message to one route.
 	ActionRouteChoose = "route_choose"
@@ -206,6 +210,10 @@ type InboxAction struct {
 	Label string `json:"label"`
 	// Body is the JSON body of the POST. Empty means no body.
 	Body json.RawMessage `json:"body,omitempty"`
+	// Button is the short text of a button, when it differs from the label.
+	Button string `json:"button,omitempty"`
+	// Default marks the action that the UI picks first.
+	Default bool `json:"default,omitempty"`
 }
 
 // KindSpec is one row of the §7 registry.
@@ -1105,7 +1113,10 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 	case KindEmailHeld:
 		return emailHeldActions(strings.TrimPrefix(o.Subject, "email/held/"))
 	case KindSendHeld:
-		return sendHeldActions(strings.TrimPrefix(o.Subject, "send/held/"), o.names.Agent)
+		return sendHeldActions(connectors.HeldSend{
+			OutboxID: strings.TrimPrefix(o.Subject, "send/held/"),
+			Scopes:   []contacts.Scope{contacts.ScopeContact}, Default: contacts.ScopeContact,
+		})
 	case KindConnectorAuthRequired:
 		route := "/connectors/" + url.PathEscape(o.Connector) + "?tab=login"
 		return []InboxAction{{Kind: ActionLogIn, Route: route, Label: "Log in"}}
@@ -1184,19 +1195,84 @@ func emailHeldActions(msgID string) []InboxAction {
 	}
 }
 
-// sendHeldActions are the decisions on a held send. The routes carry the
-// scope in the query, because the UI posts only the route.
-func sendHeldActions(outboxID, agent string) []InboxAction {
-	base := "/v1/outbox/" + url.PathEscape(outboxID)
-	add := "Send and add to contacts"
-	if agent != "" {
-		add = "Send and add to " + agent + " contacts"
+// sendHeldActions are the decisions on a held send: once, each level that
+// the send offers, then cancel. The routes carry the scope in the query,
+// because the UI posts only the route. Trebi writes the labels and the
+// buttons, so every surface shows the same words.
+func sendHeldActions(h connectors.HeldSend) []InboxAction {
+	base := "/v1/outbox/" + url.PathEscape(h.OutboxID)
+	n := h.Names
+	contact, parent, conn := cutName(n.Contact), cutName(n.Parent), cutName(n.Connection)
+	room, group := cmp.Or(n.RoomWord, "chat"), cmp.Or(n.ParentWord, "group")
+	acts := []InboxAction{{Kind: ActionSendRelease, Route: base + "/release?scope=once", Label: "Send once", Button: "Send once"}}
+	for _, sc := range h.Scopes {
+		a := InboxAction{Route: base + "/release?scope=" + string(sc), Default: sc == h.Default}
+		switch sc {
+		case contacts.ScopeContact:
+			a.Kind = ActionSendAllowContact
+			switch {
+			case n.DM:
+				a.Label = "This person"
+			case n.Email:
+				a.Label = "This address"
+			default:
+				a.Label = "This " + room
+			}
+			a.Label += paren(contact)
+			a.Button = allowButton(contact, "Send and add to contacts")
+		case contacts.ScopeParent:
+			a.Kind = ActionSendAllowParent
+			a.Label = "All " + plural(room) + " in " + cmp.Or(parent, "this "+group)
+			if n.Email {
+				a.Label = "Anyone at " + cmp.Or(parent, "this domain")
+			}
+			a.Button = allowButton(parent, "Send and allow the "+group)
+		case contacts.ScopeConnection:
+			a.Kind = ActionSendAllowConnection
+			a.Label = "All " + plural(room) + " of " + cmp.Or(conn, "this connection")
+			a.Button = allowButton(conn, "Send and allow the connection")
+		default:
+			continue
+		}
+		acts = append(acts, a)
 	}
-	return []InboxAction{
-		{Kind: ActionSendRelease, Route: base + "/release?scope=once", Label: "Send once"},
-		{Kind: ActionSendReleaseContacts, Route: base + "/release?scope=contacts", Label: add},
-		{Kind: ActionSendCancel, Route: base + "/cancel", Label: "Do not send"},
+	return append(acts, InboxAction{Kind: ActionSendCancel, Route: base + "/cancel", Label: "Do not send", Button: "Do not send"})
+}
+
+func allowButton(name, fallback string) string {
+	if name == "" {
+		return fallback
 	}
+	return "Send and allow " + name
+}
+
+func paren(name string) string {
+	if name == "" {
+		return ""
+	}
+	return " (" + name + ")"
+}
+
+// cutName shortens a name to 40 runes for a label.
+func cutName(s string) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) > 40 {
+		return string(r[:40]) + "…"
+	}
+	return string(r)
+}
+
+// plural adds the English plural to a noun of a manifest.
+func plural(w string) string {
+	if w == "" {
+		return w
+	}
+	for _, end := range []string{"s", "x", "ch", "sh"} {
+		if strings.HasSuffix(w, end) {
+			return w + "es"
+		}
+	}
+	return w + "s"
 }
 
 // notifyEnv is the extra env of a connector alert send.

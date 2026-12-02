@@ -520,3 +520,47 @@ func enqueueHeld(t *testing.T, ob *outbox.Service) outbox.Row {
 	}
 	return r
 }
+
+// TestHeldAgentAndPlace: the agent and the room snapshot survive a round
+// trip. The agent filter, CountHeld, and Oldest read them.
+func TestHeldAgentAndPlace(t *testing.T) {
+	t.Parallel()
+	ob, _ := newService(t, &scripted{})
+	ctx := t.Context()
+	place := &outbox.Place{RoomName: "#general", RoomKind: "channel", ParentID: "g1", ParentName: "Acme"}
+	var ids []string
+	for _, agent := range []string{"scout", "scout", "other"} {
+		r, err := ob.Enqueue(ctx, outbox.Row{
+			Kind: outbox.KindChannel, Purpose: outbox.PurposeReply, WorkspaceID: "ws1", Instance: "chat",
+			Room: "c-" + agent, Body: "hi", HoldReason: outbox.HoldNotInContacts, Agent: agent, Place: place,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, r.ID)
+	}
+	got, err := ob.Get(ctx, ids[0])
+	if err != nil || got.Agent != "scout" || got.Place == nil || *got.Place != *place {
+		t.Fatalf("Get = %+v, %v", got, err)
+	}
+	rows, _, err := ob.List(ctx, outbox.Filter{Held: true, Agent: "scout", Oldest: true})
+	if err != nil || len(rows) != 2 || rows[0].ID != ids[0] || rows[1].ID != ids[1] {
+		t.Fatalf("oldest scout rows = %+v, %v", rows, err)
+	}
+	if n, err := ob.CountHeld(ctx, "ws1", "scout"); err != nil || n != 2 {
+		t.Fatalf("CountHeld = %d, %v", n, err)
+	}
+	if _, err := ob.ReleaseHeld(ctx, ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := ob.CountHeld(ctx, "ws1", "scout"); n != 1 {
+		t.Fatalf("CountHeld after release = %d", n)
+	}
+	if n, _ := ob.CountHeld(ctx, "ws2", "scout"); n != 0 {
+		t.Fatalf("other workspace = %d", n)
+	}
+	plain := enqueueHeld(t, ob)
+	if r, _ := ob.Get(ctx, plain.ID); r.Place != nil || r.Agent != "" {
+		t.Fatalf("plain row = %+v", r)
+	}
+}

@@ -60,7 +60,7 @@ Create one agent. Give `prompt` and the daemon composes the document, or give `c
 - `template` (string, optional): template id from `templates`; the template gives a default description.
 - `cron` (string, optional): cron trigger, for example `0 3 * * *`.
 - `every` (string, optional): interval trigger, for example `15m`.
-- `contacts` (array, optional): who the agent can send to. Each entry is `admins`, `workspace`, an address, a `@domain`, or `<connection>:<id>`. Trebi lowercases an address and a domain. A bad entry returns `validation` with `field: contacts`. The admins of the workspace always pass. An empty list adds nobody.
+- `contacts` (array, optional): who the agent can send to. Each entry is `admins`, `workspace`, an address, a `@domain`, `<connection>:<id>` (one room or person), `<connection>:@<group id>` (every room in one group), or `<connection>:*` (every room of the connection, for a connection that speaks as a bot). Trebi lowercases an address and a domain. A bad entry returns `validation` with `field: contacts`. The admins of the workspace always pass. An empty list adds nobody.
 - `contacts_other` (string, optional): what happens when the agent or one of its jobs sends to an address outside its contacts. `ask` (the default) holds the message in the inbox for a person to send or refuse. `block` refuses the send with 400. Any other value returns `validation` with `field: contacts_other`.
 
 ### set
