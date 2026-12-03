@@ -368,14 +368,14 @@ Every service sets `log` in `New` with `slog.Default().With("source", "<service>
 New code must pass:
 
 ```bash
-# On a branch (only files changed vs main):
+# On a branch (only the code that is new against main):
 golangci-lint run --new-from-merge-base=main ./...
 
-# On main, or in CI (the merge-base flag lints nothing when HEAD is main):
+# On main (the merge-base flag lints nothing when HEAD is main):
 golangci-lint run ./...
 ```
 
-See `.golangci.yaml`. CI runs `go test ./...` and `golangci-lint run ./...` on every push. It also runs `go test -race` on the race list on `mini`, in two shards.
+See `.golangci.yaml`. CI runs `go test ./...` on each pull request and on each push to main. CI lints only the new code: the commits of the push to main (`--new-from-rev` with the previous head) or of the pull request. A manual run on main lints all code. CI also runs `go test -race` on the race list on `mini`, in two shards.
 
 `.github/quarantine` lists one test-name regex per line. CI skips these tests with `go test -skip`, and `nightly-tests` runs them five times. Add a line only while the fix of a flaky test is open, and record a defect for each line.
 
