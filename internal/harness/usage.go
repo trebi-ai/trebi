@@ -142,61 +142,10 @@ func (s *UsageStore) Record(ctx context.Context, harness string, l agentwire.Lim
 	return err
 }
 
-// settleOthers handles the stored windows that a read does not name.
-func (s *UsageStore) settleOthers(ctx context.Context, tx *sql.Tx, harness string, named []agentwire.LimitWindow, source, observed string) error {
-	if len(named) == 0 {
-		return nil
-	}
-	onlyBelow, maxBelow := true, 0.0
-	belowOf := map[string]float64{}
-	for _, w := range named {
-		onlyBelow = onlyBelow && w.Below > 0
-		maxBelow = max(maxBelow, w.Below)
-		belowOf[w.Key] = max(belowOf[w.Key], w.Below)
-	}
-	if source != UsageSourceProbe && !onlyBelow {
-		return nil
-	}
-	type pk struct {
-		key, scope string
-		minutes    int
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT window_key, scope, minutes FROM harness_usage WHERE harness=?`, harness)
-	if err != nil {
-		return err
-	}
-	var others []pk
-	for rows.Next() {
-		var k pk
-		if err := rows.Scan(&k.key, &k.scope, &k.minutes); err != nil {
-			rows.Close()
-			return err
-		}
-		if !slices.ContainsFunc(named, func(w agentwire.LimitWindow) bool {
-			return w.Key == k.key && w.Scope == k.scope && w.Minutes == k.minutes
-		}) {
-			others = append(others, k)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-	for _, k := range others {
-		var err error
-		if source == UsageSourceProbe {
-			_, err = tx.ExecContext(ctx, `DELETE FROM harness_usage WHERE harness=? AND window_key=? AND scope=? AND minutes=?`, harness, k.key, k.scope, k.minutes)
-		} else {
-			level := cmp.Or(belowOf[k.key], maxBelow)
-			_, err = tx.ExecContext(ctx, `UPDATE harness_usage SET used_percent=0, below_percent=?, source=?, observed_at=?
-				WHERE harness=? AND window_key=? AND scope=? AND minutes=?`, level, source, observed, harness, k.key, k.scope, k.minutes)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+// usageKey names one stored window.
+type usageKey struct {
+	key, scope string
+	minutes    int
 }
 
 // windowOrder is the display order of window keys.
@@ -359,17 +308,6 @@ func (p *UsagePoller) Run(ctx context.Context) {
 		case <-time.After(p.untilNext()):
 		}
 	}
-}
-
-// untilNext is the time to the earliest due read, at most one interval.
-func (p *UsagePoller) untilNext() time.Duration {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	now, wait := p.usage.now(), p.every
-	for _, r := range p.reads {
-		wait = min(wait, r.next.Sub(now))
-	}
-	return max(wait, time.Second)
 }
 
 // Refresh reads one harness now, or each target outside its gap when name is
@@ -662,4 +600,72 @@ func (r rolloutRateLimits) limits(at time.Time) agentwire.Limits {
 		l.Windows = append(l.Windows, lw)
 	}
 	return l
+}
+
+// untilNext is the time to the earliest due read, at most one interval.
+func (p *UsagePoller) untilNext() time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now, wait := p.usage.now(), p.every
+	for _, r := range p.reads {
+		wait = min(wait, r.next.Sub(now))
+	}
+	return max(wait, time.Second)
+}
+
+// settleOthers handles the stored windows that a read does not name.
+func (s *UsageStore) settleOthers(ctx context.Context, tx *sql.Tx, harness string, named []agentwire.LimitWindow, source, observed string) error {
+	if len(named) == 0 {
+		return nil
+	}
+	onlyBelow, maxBelow := true, 0.0
+	belowOf := map[string]float64{}
+	for _, w := range named {
+		onlyBelow = onlyBelow && w.Below > 0
+		maxBelow = max(maxBelow, w.Below)
+		belowOf[w.Key] = max(belowOf[w.Key], w.Below)
+	}
+	if source != UsageSourceProbe && !onlyBelow {
+		return nil
+	}
+	others, err := s.unnamed(ctx, tx, harness, named)
+	if err != nil {
+		return err
+	}
+	for _, k := range others {
+		var err error
+		if source == UsageSourceProbe {
+			_, err = tx.ExecContext(ctx, `DELETE FROM harness_usage WHERE harness=? AND window_key=? AND scope=? AND minutes=?`, harness, k.key, k.scope, k.minutes)
+		} else {
+			level := cmp.Or(belowOf[k.key], maxBelow)
+			_, err = tx.ExecContext(ctx, `UPDATE harness_usage SET used_percent=0, below_percent=?, source=?, observed_at=?
+				WHERE harness=? AND window_key=? AND scope=? AND minutes=?`, level, source, observed, harness, k.key, k.scope, k.minutes)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// unnamed returns the stored windows of harness that named does not hold.
+func (s *UsageStore) unnamed(ctx context.Context, tx *sql.Tx, harness string, named []agentwire.LimitWindow) ([]usageKey, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT window_key, scope, minutes FROM harness_usage WHERE harness=?`, harness)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []usageKey
+	for rows.Next() {
+		var k usageKey
+		if err := rows.Scan(&k.key, &k.scope, &k.minutes); err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(named, func(w agentwire.LimitWindow) bool {
+			return w.Key == k.key && w.Scope == k.scope && w.Minutes == k.minutes
+		}) {
+			out = append(out, k)
+		}
+	}
+	return out, rows.Err()
 }
