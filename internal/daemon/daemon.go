@@ -357,7 +357,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		log:           slog.Default().With("source", "daemon"),
 		queue:         q,
 	}
-	c.Usage = harness.NewUsagePoller(harness.NewUsageStore(st), c.Harness, harness.UsagePollEvery)
+	c.Usage = harness.NewUsagePoller(harness.NewUsageStore(st), c.Harness, harness.UsagePollEvery).WithReadHook(c)
 	pz.SetEndHook(c)
 	r.SetLimitHook(c)
 	ch.WithLiveTurns(c)

@@ -543,9 +543,12 @@ func HarnessAsksApproval(tool string) bool {
 }
 
 // HarnessReportsUsage reports whether Trebi reads the usage windows of tool.
-// Only claude and codex have a usage source today.
 func HarnessReportsUsage(tool string) bool {
-	return tool == "claude" || tool == "codex"
+	switch tool {
+	case "claude", "codex", "grok", "omp":
+		return true
+	}
+	return false
 }
 
 // HarnessApproval is the approval setting of tool: "auto" (the default) or

@@ -194,13 +194,19 @@ func (f fakeUsageSource) Version(context.Context, string) (agentvisor.Harness, e
 	return agentvisor.Harness{}, nil
 }
 
+// resumeHook says that a read of each named harness ended its pause.
+type resumeHook map[string]bool
+
+func (h resumeHook) LimitsRead(_ context.Context, name string) bool { return h[name] }
+
 func TestHarnessUsageRoutes(t *testing.T) {
 	var st *store.Store
 	srv, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
 	src := fakeUsageSource{reads: map[string]error{
 		"codex": nil, "fake": nil, "claude": harness.ErrLimitsUnavailable, "grok": errors.New("child died"),
 	}}
-	srv.BindUsage(harness.NewUsagePoller(harness.NewUsageStore(st), src, time.Hour).WithSessionDirs(t.TempDir()))
+	srv.BindUsage(harness.NewUsagePoller(harness.NewUsageStore(st), src, time.Hour).WithSessionDirs(t.TempDir()).
+		WithReadHook(resumeHook{"fake": true}))
 
 	rows := func() map[string]map[string]any {
 		_, list, _ := doJSON(t, "GET", base+"/v1/harnesses", nil)
@@ -263,6 +269,9 @@ func TestHarnessUsageRoutes(t *testing.T) {
 	if list, _ := body["harnesses"].([]any); len(list) != 2 {
 		t.Fatalf("harnesses after refresh all: %v", body)
 	}
+	if resumed, _ := body["resumed"].([]any); len(resumed) != 1 || resumed[0] != "fake" {
+		t.Fatalf("resumed: %v", body["resumed"])
+	}
 	code, body, _ = doJSON(t, "POST", base+"/v1/harnesses/usage/refresh", map[string]any{})
 	if code != 429 {
 		t.Fatalf("all in the gap: %d %v", code, body)
@@ -275,7 +284,7 @@ func TestHarnessUsageRoutes(t *testing.T) {
 	if r["claude"]["limits_read"] != "unavailable" || r["claude"]["reports_usage"] != true {
 		t.Fatalf("claude row: %v", r["claude"])
 	}
-	if r["grok"]["limits_read"] != "failed" || r["grok"]["reports_usage"] != false {
+	if r["grok"]["limits_read"] != "failed" || r["grok"]["reports_usage"] != true {
 		t.Fatalf("grok row: %v", r["grok"])
 	}
 }
