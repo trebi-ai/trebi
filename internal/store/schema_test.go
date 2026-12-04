@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const goldenPath = "testdata/schema-v84.sql"
+const goldenPath = "testdata/schema-v85.sql"
 
 func TestBaseSchemaMatchesGolden(t *testing.T) {
 	t.Parallel()

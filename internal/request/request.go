@@ -2438,9 +2438,14 @@ func BuildHarnessUsage() HTTPRequest {
 	return HTTPRequest{Method: "GET", Path: "/v1/harnesses/usage"}
 }
 
-// BuildHarnessUsageRefresh builds POST /v1/harnesses/usage/refresh.
-func BuildHarnessUsageRefresh() HTTPRequest {
-	return HTTPRequest{Method: "POST", Path: "/v1/harnesses/usage/refresh"}
+// BuildHarnessUsageRefresh builds POST /v1/harnesses/usage/refresh. An empty
+// harness reads each logged-in harness.
+func BuildHarnessUsageRefresh(harness string) HTTPRequest {
+	req := HTTPRequest{Method: "POST", Path: "/v1/harnesses/usage/refresh"}
+	if harness != "" {
+		req.Body = map[string]any{"harness": harness}
+	}
+	return req
 }
 
 // BuildHarnessLoginCancel builds DELETE /v1/harnesses/{name}/login.

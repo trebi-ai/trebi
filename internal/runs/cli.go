@@ -1629,11 +1629,6 @@ func (s *Service) onApprovalDecided(ctx context.Context, runID, key, decision st
 	s.applyCLIState(ctx, runID, cr, snap)
 }
 
-// Limits reads the plan limits of a harness account without a run.
-func (s *Service) Limits(ctx context.Context, h agentwire.Harness, q agentwire.ModelQuery) (agentwire.Limits, error) {
-	return s.agentwireRuntime().Limits(ctx, h, q)
-}
-
 // AgentwireRuntime exposes the shared subprocess runtime for callers that
 // must reach library-level state, such as the detect cache.
 func (s *Service) AgentwireRuntime() *agentwire.Runtime {

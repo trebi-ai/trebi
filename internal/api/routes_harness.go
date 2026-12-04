@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -51,31 +52,52 @@ func (s *Server) routeHarness(mux *http.ServeMux) {
 }
 
 func (s *Server) handleHarnessUsage(w http.ResponseWriter, r *http.Request) {
-	s.writeHarnessUsage(w, r, "")
+	s.writeHarnessUsage(w, r, nil)
 }
 
-// handleHarnessUsageRefresh reads the Codex limits now. A failed read still
-// returns the stored values, with refresh_error.
+// handleHarnessUsageRefresh reads the plan limits of one harness, or of each
+// logged-in harness when the body has no name. A failed read still returns
+// the stored values, with refresh_errors and the first one as refresh_error.
 func (s *Server) handleHarnessUsageRefresh(w http.ResponseWriter, r *http.Request) {
-	refreshErr := ""
-	if err := s.usage.Refresh(r.Context()); errors.Is(err, harness.ErrRefreshTooSoon) {
+	var body struct {
+		Harness string `json:"harness"`
+	}
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if cfg, _ := config.Load(); body.Harness != "" && !slices.Contains(harness.AllNames(cfg), body.Harness) {
+		writeErr(w, http.StatusNotFound, "not_found", "Harness not found: "+body.Harness)
+		return
+	}
+	res, err := s.usage.Refresh(r.Context(), body.Harness)
+	switch {
+	case errors.Is(err, harness.ErrRefreshTooSoon):
 		writeErr(w, http.StatusTooManyRequests, "rate_limited", "Limits were read less than a minute ago")
 		return
-	} else if err != nil {
-		refreshErr = err.Error()
+	case errors.Is(err, harness.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "not_found", "Harness not found: "+body.Harness)
+		return
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
 	}
-	s.writeHarnessUsage(w, r, refreshErr)
+	s.writeHarnessUsage(w, r, &res)
 }
 
-func (s *Server) writeHarnessUsage(w http.ResponseWriter, r *http.Request, refreshErr string) {
+// writeHarnessUsage writes the stored usage. A refresh adds its result.
+func (s *Server) writeHarnessUsage(w http.ResponseWriter, r *http.Request, refresh *harness.RefreshResult) {
 	list, err := s.usage.Store().List(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
 	out := map[string]any{"harnesses": list}
-	if refreshErr != "" {
-		out["refresh_error"] = refreshErr
+	if refresh != nil {
+		out["refresh_errors"] = refresh.Errors
+		out["resumed"] = refresh.Resumed
+		if names := slices.Sorted(maps.Keys(refresh.Errors)); len(names) > 0 {
+			out["refresh_error"] = refresh.Errors[names[0]]
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -140,7 +162,9 @@ func (s *Server) harnessRow(ctx context.Context, cfg *config.Config, info harnes
 	row["pause_at"] = cfg.HarnessPauseAt(info.Name)
 	row["backup"] = emptyNil(cfg.HarnessBackup(info.Name))
 	row["backup_active"] = s.backupActive(ctx, cfg, info.Name)
-	row["reports_usage"] = config.HarnessReportsUsage(kind)
+	limits := s.usage.ReadState(info.Name)
+	row["limits_read"] = emptyNil(string(limits))
+	row["reports_usage"] = config.HarnessReportsUsage(kind) || limits == harness.LimitsOK
 	row["asks_approval"] = config.HarnessAsksApproval(kind)
 	row["effort_levels"] = config.HarnessEffortLevels(kind)
 	row["own_files"] = s.harness.OwnCount(ctx, info.Name)
