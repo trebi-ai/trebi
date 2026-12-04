@@ -83,6 +83,7 @@ Start from the symptom. Each line is a read first, then the fix. Read the matchi
 | a job cannot run on this machine | `job show <job> --json` (`readiness`), `machine show --json` | fix each item that is not `ready` with its `action`: `harness auth login`, `connector add` or `connector login`, `secret set` |
 | a harness cannot log in | `harness auth status --json`, `doctor --json` | `harness auth login` (ask the user) |
 | a harness program is missing or old | `harness list --json` (`installed`, `version`, `last_update`) | `harness install <name> [--version]` or `harness update <name>` (ask the user); agent-visor installs its own copy and keeps the user's copy as it is |
+| a usage number is old or missing | `harness usage --json`, `harness list --json` (`limits_read`, `reports_usage`) | `harness usage --refresh [--harness <name>]` reads the limits now, with a gap of one minute for each harness; `limits_read` `unavailable` means that the login (for example a saved key) gives no numbers |
 
 ## Cloud link and hosted webhooks
 

@@ -128,7 +128,7 @@ type ControlPlane struct {
 	// Router resolves alert and test routes.
 	Router  *notify.Resolver
 	Harness *harness.Service
-	// Usage reads the Codex plan limits while Codex is logged in.
+	// Usage reads the plan limits of each logged-in harness.
 	Usage     *harness.UsagePoller
 	Email     *email.Service
 	Proposals *proposals.Service
@@ -357,7 +357,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		log:           slog.Default().With("source", "daemon"),
 		queue:         q,
 	}
-	c.Usage = harness.NewUsagePoller(harness.NewUsageStore(st), r, c.Harness, harness.UsagePollEvery)
+	c.Usage = harness.NewUsagePoller(harness.NewUsageStore(st), c.Harness, harness.UsagePollEvery)
 	pz.SetEndHook(c)
 	r.SetLimitHook(c)
 	ch.WithLiveTurns(c)
