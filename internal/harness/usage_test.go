@@ -387,27 +387,27 @@ func TestUsagePollerTargets(t *testing.T) {
 	if calls() != [4]int{1, 1, 1, 1} {
 		t.Fatalf("early poll %v", calls())
 	}
-	// After 15 minutes the working and unavailable targets are due. A failed
-	// or unsupported read waits for the backoff.
+	// After 15 minutes the working target is due. An unavailable, failed or
+	// unsupported read waits for the backoff.
 	*now = now.Add(6 * time.Minute)
 	p.poll(ctx)
-	if calls() != [4]int{2, 2, 1, 1} {
+	if calls() != [4]int{2, 1, 1, 1} {
 		t.Fatalf("interval poll %v", calls())
 	}
 	// A new version clears the unsupported state at once.
 	src.version["grok"] = "1.1.0"
 	p.poll(ctx)
-	if calls() != [4]int{2, 2, 2, 1} {
+	if calls() != [4]int{2, 1, 2, 1} {
 		t.Fatalf("version poll %v", calls())
 	}
 	p.poll(ctx)
 	if calls()[2] != 2 {
 		t.Fatalf("same version read again %v", calls())
 	}
-	// After the backoff the failed read runs again.
+	// After the backoff the unavailable and failed reads run again.
 	*now = now.Add(usagePollBackoff)
 	p.poll(ctx)
-	if calls()[3] != 2 {
+	if calls()[1] != 2 || calls()[3] != 2 {
 		t.Fatalf("backoff poll %v", calls())
 	}
 	if d := p.untilNext(); d < time.Second || d > 15*time.Minute {
