@@ -284,7 +284,7 @@ func TestHarnessUsageRoutes(t *testing.T) {
 	if r["claude"]["limits_read"] != "unavailable" || r["claude"]["reports_usage"] != true {
 		t.Fatalf("claude row: %v", r["claude"])
 	}
-	if r["grok"]["limits_read"] != "failed" || r["grok"]["reports_usage"] != false {
+	if r["grok"]["limits_read"] != "failed" || r["grok"]["reports_usage"] != true {
 		t.Fatalf("grok row: %v", r["grok"])
 	}
 }
