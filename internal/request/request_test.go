@@ -510,6 +510,18 @@ func TestBuildConfigBridgeSet(t *testing.T) {
 	}
 }
 
+func TestBuildHarnessUsageRefresh(t *testing.T) {
+	t.Parallel()
+	all := BuildHarnessUsageRefresh("")
+	if all.Method != "POST" || all.Path != "/v1/harnesses/usage/refresh" || all.Body != nil {
+		t.Fatalf("%+v", all)
+	}
+	one := BuildHarnessUsageRefresh("claude-btd")
+	if one.Path != all.Path || one.Body.(map[string]any)["harness"] != "claude-btd" {
+		t.Fatalf("%+v", one)
+	}
+}
+
 func TestBuildHarnessEnsureAndAuth(t *testing.T) {
 	t.Parallel()
 	e := BuildHarnessEnsure("claude")

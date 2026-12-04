@@ -1990,8 +1990,12 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"usage": act("GET /v1/harnesses/usage", Input{}, func(Input) (request.HTTPRequest, error) {
 				return request.BuildHarnessUsage(), nil
 			}),
-			"usage_refresh": act("POST /v1/harnesses/usage/refresh", Input{}, func(Input) (request.HTTPRequest, error) {
-				return request.BuildHarnessUsageRefresh(), nil
+			"usage_refresh": act("POST /v1/harnesses/usage/refresh", Input{"harness": "claude"}, func(in Input) (request.HTTPRequest, error) {
+				name, err := in.str("harness")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildHarnessUsageRefresh(name), nil
 			}),
 			"login_start": act("POST /v1/harnesses/{name}/login", Input{"name": "claude", "mode": "shared"}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.head("name", "mode", "provider")

@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,7 +107,8 @@ func harnessCommand() *cli.Command {
 				Name:  "usage",
 				Usage: "show the plan limits of each harness account",
 				Flags: []cli.Flag{
-					&cli.BoolFlag{Name: "refresh", Usage: "read the Codex limits now"},
+					&cli.BoolFlag{Name: "refresh", Usage: "read the limits now"},
+					&cli.StringFlag{Name: "harness", Usage: "with --refresh, read this harness only"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				},
 				Action: runHarnessUsage,
@@ -289,21 +292,23 @@ func runHarnessUsage(_ context.Context, c *cli.Command) error {
 	}
 	req := request.BuildHarnessUsage()
 	if c.Bool("refresh") {
-		req = request.BuildHarnessUsageRefresh()
+		req = request.BuildHarnessUsageRefresh(c.String("harness"))
 	}
 	var body struct {
 		Harnesses []struct {
 			Harness string `json:"harness"`
 			Plan    string `json:"plan"`
 			Windows []struct {
-				Key         string  `json:"key"`
-				Scope       string  `json:"scope"`
-				UsedPercent float64 `json:"used_percent"`
-				ResetsAt    string  `json:"resets_at"`
-				ObservedAt  string  `json:"observed_at"`
+				Key          string  `json:"key"`
+				Scope        string  `json:"scope"`
+				UsedPercent  float64 `json:"used_percent"`
+				BelowPercent float64 `json:"below_percent"`
+				ResetsAt     string  `json:"resets_at"`
+				ObservedAt   string  `json:"observed_at"`
 			} `json:"windows"`
 		} `json:"harnesses"`
-		RefreshError string `json:"refresh_error,omitempty"`
+		RefreshErrors map[string]string `json:"refresh_errors,omitempty"`
+		Resumed       []string          `json:"resumed,omitempty"`
 	}
 	if err := client.DoHTTP(req, &body); err != nil {
 		return err
@@ -312,8 +317,11 @@ func runHarnessUsage(_ context.Context, c *cli.Command) error {
 		return encodeJSON(c, body)
 	}
 	w := outWriter(c)
-	if body.RefreshError != "" {
-		fmt.Fprintf(w, "refresh failed: %s\n", body.RefreshError)
+	for _, name := range slices.Sorted(maps.Keys(body.RefreshErrors)) {
+		fmt.Fprintf(w, "refresh failed for %s: %s\n", name, body.RefreshErrors[name])
+	}
+	if len(body.Resumed) > 0 {
+		fmt.Fprintf(w, "resumed: %s\n", strings.Join(body.Resumed, ", "))
 	}
 	tbl := newTable(w, []string{"Harness", "Window", "Used", "Resets in", "As of"})
 	for _, h := range body.Harnesses {
@@ -330,7 +338,11 @@ func runHarnessUsage(_ context.Context, c *cli.Command) error {
 			if t, err := time.Parse(time.RFC3339, win.ObservedAt); err == nil {
 				asOf = t.Local().Format("Jan 2 15:04")
 			}
-			tbl.AppendRow(table.Row{h.Harness, name, fmt.Sprintf("%.0f%%", win.UsedPercent), resets, asOf})
+			used := fmt.Sprintf("%.0f%%", win.UsedPercent)
+			if win.BelowPercent > 0 {
+				used = fmt.Sprintf("<%.0f%%", win.BelowPercent)
+			}
+			tbl.AppendRow(table.Row{h.Harness, name, used, resets, asOf})
 		}
 	}
 	renderTable(tbl)
