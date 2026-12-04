@@ -367,7 +367,7 @@ Make a thread in a room. The connection must have the `threads.create` feature. 
 - `workspace` (string, optional): workspace id or name. A run uses its own workspace.
 - `room` (string, required): room id from `rooms`.
 - `title` (string, optional): thread title.
-- `message` (string, optional): start the thread from this message.
+- `message` (string, optional): start the thread from this message. The message must be in the room itself, not in a thread.
 
 ### thread_archive
 Archive one thread of a room. The connection must have the `threads.archive` feature. The reply is `{ok: true}`.
@@ -388,12 +388,12 @@ Save one file of a message in the workspace. The connection must have the `attac
 
 ### send
 Send one message through a channel connection. Trebi checks the recipient against the contacts of the sender, and sends the message through the outbox. Give exactly one of `room` and `person`. Give `text`, `attachments`, or both.
-The reply for a sent message is `{outbox_id, status, sent, message_ids, error}`. A message that waits for a person is held: the answer is 202 with `{held: true, status: "held", outbox_id, inbox_id}`. Do not send it again. A recipient that the contacts refuse is 400 with `details.recipient` and `details.fix`. A connection with no channel is 400 `not_channel`. A send that the channel cannot do (a person without `rooms.open`, a thread without `threads`, files without `attachments.out`, or a format that the limits do not list) is 400 `feature`. A run can send only through a connection in its kit.
+The reply for a sent message is `{outbox_id, status, sent, message_ids, error}`. A message that waits for a person is held: the answer is 202 with `{held: true, status: "held", outbox_id, inbox_id}`. Do not send it again. A recipient that the contacts refuse is 400 with `details.recipient` and `details.fix`. A connection with no channel is 400 `not_channel`. A send that the channel cannot do (a person without `rooms.open`, a thread without `threads`, files without `attachments.out`, or a format that the limits do not list) is 400 `feature`. A `thread` that is a message in another thread is 400 `validation`; the message names the thread id to use. A run can send only through a connection in its kit.
 - `connector` (string, required): connection slug or id.
 - `workspace` (string, optional): workspace id or name. A run uses its own workspace.
 - `room` (string, optional): room id from `rooms`.
 - `person` (string, optional): person id. Trebi opens the room.
-- `thread` (string, optional): post in this thread of the room.
+- `thread` (string, optional): thread id. For a new thread, give the id of a message in the room itself, not of a message in a thread.
 - `text` (string, optional): message text.
 - `format` (string, optional): text format, for example `markdown`. It must be in the limits of the channel.
 - `attachments` (array, optional): files as `{path}` (a file in the workspace) or `{name, content}` (base64), with optional `type`.
