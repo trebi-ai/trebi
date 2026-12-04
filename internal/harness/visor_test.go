@@ -344,62 +344,6 @@ func newVisorRig(t *testing.T) *visorRig {
 	return newVisorRigWith(t, agentwire.FakeDriver{})
 }
 
-// newVisorRigWith runs the claude harness on the driver given.
-func newVisorRigWith(t *testing.T, claude agentwire.Driver) *visorRig {
-	t.Helper()
-	base := t.TempDir()
-	home.SetBase(base)
-	t.Setenv("TREBI_HOME", base)
-	t.Cleanup(func() { home.SetBase("") })
-	user := t.TempDir()
-	t.Setenv("HOME", user)
-	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(fakeNPM), 0o755); err != nil { //nolint:gosec // a test program
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+":/usr/bin:/bin")
-	v, err := agentvisor.New(t.Context(), agentvisor.Options{
-		Home: home.VisorDir(), Client: "test",
-		Drivers: map[string]agentwire.Driver{"claude": claude},
-		Harness: agentvisor.HarnessOptions{
-			Names: []string{"claude"}, Path: bin, UserHome: user,
-			Facts: agentvisor.HarnessFacts{
-				Recipe: func(h agentwire.Harness) (agentwire.InstallRecipe, bool) {
-					return agentwire.InstallRecipe{Harness: h, Method: agentwire.InstallNPM, Package: "fake-claude", Bin: "claude"}, true
-				},
-				LogoutCommand: func(agentwire.Harness) []string { return []string{"claude", "logout"} },
-				LoginEnv: func(_ agentwire.Harness, home string) map[string]string {
-					return map[string]string{"FAKE_HOME": home}
-				},
-				AuthStatus: func(_ context.Context, _ agentwire.Harness, home string) (agentwire.AuthState, error) {
-					if _, err := os.Stat(filepath.Join(home, "cred")); err == nil {
-						return agentwire.AuthOK, nil
-					}
-					return agentwire.AuthMissing, nil
-				},
-				CheckToken: func(_ context.Context, _ agentwire.Harness, token string) (agentwire.AuthState, error) {
-					if token == "sk-ant-oat01-bad" {
-						return agentwire.AuthExpired, nil
-					}
-					return agentwire.AuthOK, nil
-				},
-			},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = v.Close(context.Background()) })
-	st := openStore(t)
-	svc := New(st, nil, Options{Visor: func(context.Context) (Visor, error) { return v, nil }})
-	return &visorRig{svc: svc, st: st, v: v, user: user}
-}
-
-func fileExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
-}
-
 func TestReadLimitsThroughVisor(t *testing.T) {
 	want := agentwire.Limits{Plan: "max", Windows: []agentwire.LimitWindow{
 		{Key: agentwire.WindowFiveHour, Minutes: 300, Below: 90, ResetsAt: time.Unix(1791471600, 0).UTC()},
@@ -459,4 +403,60 @@ func TestLimitTargets(t *testing.T) {
 	if err != nil || !slices.Equal(got, []string{"claude", "claude-btd"}) {
 		t.Fatalf("targets %v err %v", got, err)
 	}
+}
+
+// newVisorRigWith runs the claude harness on the driver given.
+func newVisorRigWith(t *testing.T, claude agentwire.Driver) *visorRig {
+	t.Helper()
+	base := t.TempDir()
+	home.SetBase(base)
+	t.Setenv("TREBI_HOME", base)
+	t.Cleanup(func() { home.SetBase("") })
+	user := t.TempDir()
+	t.Setenv("HOME", user)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(fakeNPM), 0o755); err != nil { //nolint:gosec // a test program
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	v, err := agentvisor.New(t.Context(), agentvisor.Options{
+		Home: home.VisorDir(), Client: "test",
+		Drivers: map[string]agentwire.Driver{"claude": claude},
+		Harness: agentvisor.HarnessOptions{
+			Names: []string{"claude"}, Path: bin, UserHome: user,
+			Facts: agentvisor.HarnessFacts{
+				Recipe: func(h agentwire.Harness) (agentwire.InstallRecipe, bool) {
+					return agentwire.InstallRecipe{Harness: h, Method: agentwire.InstallNPM, Package: "fake-claude", Bin: "claude"}, true
+				},
+				LogoutCommand: func(agentwire.Harness) []string { return []string{"claude", "logout"} },
+				LoginEnv: func(_ agentwire.Harness, home string) map[string]string {
+					return map[string]string{"FAKE_HOME": home}
+				},
+				AuthStatus: func(_ context.Context, _ agentwire.Harness, home string) (agentwire.AuthState, error) {
+					if _, err := os.Stat(filepath.Join(home, "cred")); err == nil {
+						return agentwire.AuthOK, nil
+					}
+					return agentwire.AuthMissing, nil
+				},
+				CheckToken: func(_ context.Context, _ agentwire.Harness, token string) (agentwire.AuthState, error) {
+					if token == "sk-ant-oat01-bad" {
+						return agentwire.AuthExpired, nil
+					}
+					return agentwire.AuthOK, nil
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = v.Close(context.Background()) })
+	st := openStore(t)
+	svc := New(st, nil, Options{Visor: func(context.Context) (Visor, error) { return v, nil }})
+	return &visorRig{svc: svc, st: st, v: v, user: user}
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }

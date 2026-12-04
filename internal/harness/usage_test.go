@@ -106,10 +106,6 @@ type fakeRead struct {
 	err error
 }
 
-func newFakeSource(reads map[string]fakeRead) *fakeSource {
-	return &fakeSource{reads: reads, calls: map[string]int{}, version: map[string]string{}}
-}
-
 func (f *fakeSource) LimitTargets(context.Context) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -143,19 +139,6 @@ func (f *fakeSource) count(name string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls[name]
-}
-
-func okRead(used float64) fakeRead {
-	return fakeRead{l: agentwire.Limits{Plan: "max", Windows: []agentwire.LimitWindow{{Key: agentwire.WindowWeekly, Minutes: 10080, UsedPercent: used, ResetsAt: usageNow.Add(48 * time.Hour)}}}}
-}
-
-// clockedUsage gives a usage store with a clock that a test moves.
-func clockedUsage(t *testing.T) (*UsageStore, *time.Time) {
-	t.Helper()
-	u := NewUsageStore(openStore(t))
-	now := usageNow
-	u.now = func() time.Time { return now }
-	return u, &now
 }
 
 type fakeHook struct {
@@ -495,4 +478,21 @@ func TestUsageReadHook(t *testing.T) {
 	if !slices.Equal(hook.seen, []string{"claude", "codex"}) {
 		t.Fatalf("hook saw %v (a failed read must not call it)", hook.seen)
 	}
+}
+
+func newFakeSource(reads map[string]fakeRead) *fakeSource {
+	return &fakeSource{reads: reads, calls: map[string]int{}, version: map[string]string{}}
+}
+
+func okRead(used float64) fakeRead {
+	return fakeRead{l: agentwire.Limits{Plan: "max", Windows: []agentwire.LimitWindow{{Key: agentwire.WindowWeekly, Minutes: 10080, UsedPercent: used, ResetsAt: usageNow.Add(48 * time.Hour)}}}}
+}
+
+// clockedUsage gives a usage store with a clock that a test moves.
+func clockedUsage(t *testing.T) (*UsageStore, *time.Time) {
+	t.Helper()
+	u := NewUsageStore(openStore(t))
+	now := usageNow
+	u.now = func() time.Time { return now }
+	return u, &now
 }

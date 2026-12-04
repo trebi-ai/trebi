@@ -53,11 +53,6 @@ func (idleLimits) Version(context.Context, string) (agentvisor.Harness, error) {
 	return agentvisor.Harness{}, nil
 }
 
-// quietUsage makes the limits poller of a plane read no harness.
-func quietUsage(cp *daemon.ControlPlane, st *store.Store) {
-	cp.Usage = harness.NewUsagePoller(harness.NewUsageStore(st), idleLimits{}, time.Hour)
-}
-
 // enableHarnesses writes a config.yaml that turns names on.
 func enableHarnesses(t *testing.T, dir string, names ...string) {
 	t.Helper()
@@ -381,4 +376,9 @@ type namedProbe struct {
 func (p *namedProbe) ProbeAuth(ctx context.Context, name string) harness.AuthStatus {
 	p.seen(name)
 	return harness.AuthStatus{Tool: name, Status: harness.AuthMissing}
+}
+
+// quietUsage makes the limits poller of a plane read no harness.
+func quietUsage(cp *daemon.ControlPlane, st *store.Store) {
+	cp.Usage = harness.NewUsagePoller(harness.NewUsageStore(st), idleLimits{}, time.Hour)
 }
