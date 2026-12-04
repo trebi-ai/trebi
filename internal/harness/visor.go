@@ -11,6 +11,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	agentvisor "github.com/trebi-ai/agent-visor"
+	agentwire "github.com/trebi-ai/agent-wire"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/store"
 )
@@ -24,6 +25,7 @@ type Visor interface {
 	SetHarnessAuth(ctx context.Context, name string, mode agentvisor.AuthMode) (agentvisor.Harness, error)
 	SetHarnessUpdates(ctx context.Context, name string, mode agentvisor.UpdateMode, version string) (agentvisor.Harness, error)
 	CheckHarnesses(ctx context.Context) error
+	HarnessLimits(ctx context.Context, name string) (agentvisor.Limits, error)
 	LoginHarness(ctx context.Context, name string, spec agentvisor.LoginSpec) (agentvisor.Login, error)
 	HarnessLogin(ctx context.Context, name string) (agentvisor.Login, error)
 	HarnessLoginCode(ctx context.Context, name, code string) (agentvisor.Login, error)
@@ -121,6 +123,54 @@ func (s *Service) visor(ctx context.Context) (Visor, error) {
 		return nil, ErrNoVisor
 	}
 	return s.opts.Visor(ctx)
+}
+
+// ReadLimits reads the plan limits of a harness through the visor. A live
+// session of the harness reads them when one exists. It returns ErrNoVisor,
+// ErrLimitsUnavailable, ErrLimitsUnsupported, or ErrNotFound.
+func (s *Service) ReadLimits(ctx context.Context, name string) (agentwire.Limits, error) {
+	v, err := s.visor(ctx)
+	if err != nil {
+		return agentwire.Limits{}, err
+	}
+	got, err := v.HarnessLimits(ctx, name)
+	switch {
+	case errors.Is(err, agentvisor.ErrLimitsUnavailable):
+		return agentwire.Limits{}, fmt.Errorf("%s: %w", name, ErrLimitsUnavailable)
+	case errors.Is(err, agentvisor.ErrUnsupported):
+		return agentwire.Limits{}, fmt.Errorf("%s: %w", name, ErrLimitsUnsupported)
+	case errors.Is(err, agentvisor.ErrNotFound):
+		return agentwire.Limits{}, fmt.Errorf("%s: %w", name, ErrNotFound)
+	case err != nil:
+		return agentwire.Limits{}, err
+	}
+	out := agentwire.Limits{Plan: got.Plan, Rejected: got.Rejected}
+	for _, w := range got.Windows {
+		out.Windows = append(out.Windows, agentwire.LimitWindow{
+			Key: w.Key, Scope: w.Scope, Minutes: w.Minutes, UsedPercent: w.UsedPercent, Below: w.Below, ResetsAt: w.ResetsAt,
+		})
+	}
+	return out, nil
+}
+
+// LimitTargets lists the enabled harnesses, bases and variants, whose login
+// is ok. They are the harnesses whose limits Trebi reads.
+func (s *Service) LimitTargets(ctx context.Context) ([]string, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
+	states, err := s.States(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, name := range AllNames(cfg) {
+		if st := states[name]; cfg.HarnessEnabled(name) && st.AuthOK.Valid && st.AuthOK.Int64 == 1 {
+			out = append(out, name)
+		}
+	}
+	return out, nil
 }
 
 // Sync gives the visor the auth mode and the update mode of each harness in

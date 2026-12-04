@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	agentvisor "github.com/trebi-ai/agent-visor"
+	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/daemon"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -39,6 +41,22 @@ func (p *probeStub) LoginAPIKey(context.Context, string, harness.TokenLogin) err
 func (p *probeStub) SendKey(string, string) error { return nil }
 func (p *probeStub) KillSession(string) error     { return nil }
 func (p *probeStub) HasSession(string) bool       { return false }
+
+// idleLimits is a limits source with no target, so that a test plane reads no limits.
+type idleLimits struct{}
+
+func (idleLimits) LimitTargets(context.Context) ([]string, error) { return nil, nil }
+func (idleLimits) ReadLimits(context.Context, string) (agentwire.Limits, error) {
+	return agentwire.Limits{}, harness.ErrNotFound
+}
+func (idleLimits) Version(context.Context, string) (agentvisor.Harness, error) {
+	return agentvisor.Harness{}, nil
+}
+
+// quietUsage makes the limits poller of a plane read no harness.
+func quietUsage(cp *daemon.ControlPlane, st *store.Store) {
+	cp.Usage = harness.NewUsagePoller(harness.NewUsageStore(st), idleLimits{}, time.Hour)
+}
 
 // enableHarnesses writes a config.yaml that turns names on.
 func enableHarnesses(t *testing.T, dir string, names ...string) {
@@ -82,6 +100,7 @@ func TestAuthProbeExpiryWakes(t *testing.T) {
 	cp.Harness = harness.New(st, stub, harness.Options{})
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	quietUsage(cp, st)
 	cp.Start(runCtx)
 	defer cp.Stop()
 
@@ -118,6 +137,7 @@ func TestAuthProbeExpiryRefreshStaysOK(t *testing.T) {
 	cp.Harness = harness.New(st, stub, harness.Options{})
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	quietUsage(cp, st)
 	cp.Start(runCtx)
 	defer cp.Stop()
 
@@ -163,6 +183,7 @@ func TestAuthProbeCredWatcher(t *testing.T) {
 	cp.Harness = harness.New(st, stub, harness.Options{})
 	runCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	quietUsage(cp, st)
 	cp.Start(runCtx)
 	defer cp.Stop()
 
@@ -202,6 +223,7 @@ func TestAuthProbeCredWatcherDirCred(t *testing.T) {
 	cp.Harness = harness.New(st, stub, harness.Options{})
 	runCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	quietUsage(cp, st)
 	cp.Start(runCtx)
 	defer cp.Stop()
 
@@ -248,6 +270,7 @@ func TestAuthProbeCredWatcherSkipsHome(t *testing.T) {
 	cp.Harness = harness.New(st, stub, harness.Options{})
 	runCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	quietUsage(cp, st)
 	cp.Start(runCtx)
 	defer cp.Stop()
 
@@ -291,6 +314,7 @@ func TestAuthProbeExpiredDoesNotSpin(t *testing.T) {
 	cp.Harness = harness.New(st, stub, harness.Options{})
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	quietUsage(cp, st)
 	cp.Start(runCtx)
 	defer cp.Stop()
 
@@ -332,6 +356,7 @@ func TestAuthProbeSkipsHarnessOff(t *testing.T) {
 	}}, harness.Options{})
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	quietUsage(cp, st)
 	cp.Start(runCtx)
 	defer cp.Stop()
 

@@ -241,7 +241,7 @@ func New(st *store.Store, opts Options) *Server {
 			CheckOrigin: checkWSOrigin,
 		},
 	}
-	s.usage = harness.NewUsagePoller(harness.NewUsageStore(st), r, s.harness, harness.UsagePollEvery)
+	s.usage = harness.NewUsagePoller(harness.NewUsageStore(st), s.harness, harness.UsagePollEvery)
 	s.links = machines.NewLinks(st, cl, Version)
 	s.bindMachines()
 	s.chains = chains.NewService(st, ws, s.conv, r, s.requests, slog.Default().With("source", "chains"))

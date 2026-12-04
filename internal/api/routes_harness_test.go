@@ -1,12 +1,16 @@
 package api_test
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -169,41 +173,110 @@ func TestHarnessEnsureInstallError(t *testing.T) {
 	}
 }
 
-type fakeLimitsReader struct{ l agentwire.Limits }
+// fakeUsageSource is the limits source of the poller: a result for each name.
+type fakeUsageSource struct{ reads map[string]error }
 
-func (f fakeLimitsReader) Limits(context.Context, agentwire.Harness, agentwire.ModelQuery) (agentwire.Limits, error) {
-	return f.l, nil
+func (f fakeUsageSource) LimitTargets(context.Context) ([]string, error) {
+	return slices.Sorted(maps.Keys(f.reads)), nil
+}
+
+func (f fakeUsageSource) ReadLimits(_ context.Context, name string) (agentwire.Limits, error) {
+	if err, ok := f.reads[name]; !ok || err != nil {
+		return agentwire.Limits{}, cmp.Or(err, harness.ErrNotFound)
+	}
+	return agentwire.Limits{Plan: "plus", Windows: []agentwire.LimitWindow{
+		{Key: agentwire.WindowWeekly, Minutes: 10080, UsedPercent: 42, ResetsAt: time.Now().Add(time.Hour)},
+		{Key: agentwire.WindowFiveHour, Minutes: 300, Below: 90},
+	}}, nil
+}
+
+func (f fakeUsageSource) Version(context.Context, string) (agentvisor.Harness, error) {
+	return agentvisor.Harness{}, nil
 }
 
 func TestHarnessUsageRoutes(t *testing.T) {
 	var st *store.Store
 	srv, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
-	reader := fakeLimitsReader{l: agentwire.Limits{Plan: "plus", Windows: []agentwire.LimitWindow{
-		{Key: agentwire.WindowWeekly, Minutes: 10080, UsedPercent: 42, ResetsAt: time.Now().Add(time.Hour)},
-	}}}
-	srv.BindUsage(harness.NewUsagePoller(harness.NewUsageStore(st), reader, nil, time.Hour).WithSessionDirs(t.TempDir()))
+	src := fakeUsageSource{reads: map[string]error{
+		"codex": nil, "fake": nil, "claude": harness.ErrLimitsUnavailable, "grok": errors.New("child died"),
+	}}
+	srv.BindUsage(harness.NewUsagePoller(harness.NewUsageStore(st), src, time.Hour).WithSessionDirs(t.TempDir()))
 
+	rows := func() map[string]map[string]any {
+		_, list, _ := doJSON(t, "GET", base+"/v1/harnesses", nil)
+		out := map[string]map[string]any{}
+		for _, h := range list["harnesses"].([]any) {
+			m := h.(map[string]any)
+			out[m["name"].(string)] = m
+		}
+		return out
+	}
+	if r := rows(); r["codex"]["limits_read"] != nil || r["fake"]["reports_usage"] != false {
+		t.Fatalf("before a read: %v %v", r["codex"], r["fake"])
+	}
 	code, body, _ := doJSON(t, "GET", base+"/v1/harnesses/usage", nil)
 	if list, _ := body["harnesses"].([]any); code != 200 || list == nil || len(list) != 0 {
 		t.Fatalf("empty: %d %v", code, body)
 	}
-	code, body, _ = doJSON(t, "POST", base+"/v1/harnesses/usage/refresh", nil)
+	if _, has := body["refresh_errors"]; has {
+		t.Fatalf("a plain read has no refresh_errors: %v", body)
+	}
+
+	// A named read: 404, then the read, then the gap.
+	code, body, _ = doJSON(t, "POST", base+"/v1/harnesses/usage/refresh", map[string]any{"harness": "nope"})
+	if code != 404 || errCode(body) != "not_found" {
+		t.Fatalf("unknown harness: %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, "POST", base+"/v1/harnesses/usage/refresh", map[string]any{"harness": "codex"})
 	if code != 200 {
-		t.Fatalf("refresh: %d %v", code, body)
+		t.Fatalf("refresh codex: %d %v", code, body)
 	}
 	list, _ := body["harnesses"].([]any)
-	if len(list) != 1 {
+	if len(list) != 1 || len(body["refresh_errors"].(map[string]any)) != 0 || len(body["resumed"].([]any)) != 0 {
 		t.Fatalf("refresh body %v", body)
 	}
 	h, _ := list[0].(map[string]any)
 	wins, _ := h["windows"].([]any)
-	w0, _ := wins[0].(map[string]any)
-	if h["harness"] != "codex" || h["plan"] != "plus" || w0["key"] != "weekly" || w0["used_percent"] != 42.0 || w0["source"] != "probe" {
+	if h["harness"] != "codex" || h["plan"] != "plus" || len(wins) != 2 {
 		t.Fatalf("usage %v", h)
 	}
+	five, _ := wins[0].(map[string]any)
+	weekly, _ := wins[1].(map[string]any)
+	if weekly["key"] != "weekly" || weekly["used_percent"] != 42.0 || weekly["below_percent"] != 0.0 || weekly["source"] != "probe" ||
+		five["key"] != "five_hour" || five["used_percent"] != 0.0 || five["below_percent"] != 90.0 {
+		t.Fatalf("windows %v", wins)
+	}
+	code, body, _ = doJSON(t, "POST", base+"/v1/harnesses/usage/refresh", map[string]any{"harness": "codex"})
+	if code != 429 || errCode(body) != "rate_limited" {
+		t.Fatalf("second named refresh: %d %v", code, body)
+	}
+
+	// No name: the other targets are read; codex is in its gap.
 	code, body, _ = doJSON(t, "POST", base+"/v1/harnesses/usage/refresh", nil)
+	if code != 200 {
+		t.Fatalf("refresh all: %d %v", code, body)
+	}
+	errs, _ := body["refresh_errors"].(map[string]any)
+	if len(errs) != 1 || errs["grok"] != "child died" || body["refresh_error"] != "child died" {
+		t.Fatalf("errors: %v", body)
+	}
+	if list, _ := body["harnesses"].([]any); len(list) != 2 {
+		t.Fatalf("harnesses after refresh all: %v", body)
+	}
+	code, body, _ = doJSON(t, "POST", base+"/v1/harnesses/usage/refresh", map[string]any{})
 	if code != 429 {
-		t.Fatalf("second refresh: %d %v", code, body)
+		t.Fatalf("all in the gap: %d %v", code, body)
+	}
+
+	r := rows()
+	if r["codex"]["limits_read"] != "ok" || r["fake"]["limits_read"] != "ok" || r["fake"]["reports_usage"] != true {
+		t.Fatalf("ok rows: %v %v", r["codex"], r["fake"])
+	}
+	if r["claude"]["limits_read"] != "unavailable" || r["claude"]["reports_usage"] != true {
+		t.Fatalf("claude row: %v", r["claude"])
+	}
+	if r["grok"]["limits_read"] != "failed" || r["grok"]["reports_usage"] != false {
+		t.Fatalf("grok row: %v", r["grok"])
 	}
 }
 
@@ -262,11 +335,11 @@ func TestHarnessPatchBackup(t *testing.T) {
 		m := h.(map[string]any)
 		rows[m["name"].(string)] = m
 	}
-	if rows["claude"]["backup"] != "codex" || rows["claude"]["backup_active"] != nil || rows["claude"]["reports_usage"] != true {
+	if rows["claude"]["backup"] != "codex" || rows["claude"]["backup_active"] != nil {
 		t.Fatalf("claude row: %v", rows["claude"])
 	}
-	if rows["codex"]["backup"] != nil || rows["fake"]["reports_usage"] != false {
-		t.Fatalf("other rows: %v %v", rows["codex"], rows["fake"])
+	if rows["codex"]["backup"] != nil {
+		t.Fatalf("other row: %v", rows["codex"])
 	}
 	code, body, _ = doJSON(t, "PATCH", base+"/v1/harnesses/claude", map[string]any{"backup": ""})
 	if code != 200 || body["backup"] != nil {
