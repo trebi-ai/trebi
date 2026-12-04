@@ -540,7 +540,8 @@ func (p *UsagePoller) finish(ctx context.Context, name string, state LimitsState
 		}
 	}
 	wait := p.every
-	if state == LimitsFailed || state == LimitsUnsupported {
+	// An unavailable login (a saved key) does not change between reads.
+	if state != LimitsOK {
 		wait = usagePollBackoff
 	}
 	p.mu.Lock()
