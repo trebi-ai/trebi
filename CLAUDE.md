@@ -382,6 +382,7 @@ See `.golangci.yaml`. CI runs `go test ./...` and `golangci-lint run ./...` on e
 - Format with the project formatters (`gofmt` / `goimports`). Do not hand-format imports.
 - After edits, run the linter on the packages you touched.
 - Do not sprinkle `//nolint` without a reason on the same line.
+- `go.mod` pins Go with the line `toolchain go1.26.5`. `mise.toml` sets `GOTOOLCHAIN` to the same version, so a shell with mise always runs that Go and downloads it when it is missing. Run `mise trust` once in each new clone or worktree. Without mise, an older local Go downloads and runs the pin, but a newer local Go wins over the line. CI reads the same line (`actions/setup-go@v6`, `go-version-file: go.mod`). To change the version, change the `toolchain` line and `mise.toml` together.
 
 ```go
 var defaultTimeout = 5 * time.Second //nolint:gochecknoglobals // process-wide default, never mutated
