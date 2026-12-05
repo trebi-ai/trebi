@@ -341,6 +341,73 @@ func waitTopic(t *testing.T, st *store.Store, topic string, n int) {
 // claude, with fake vendor facts and a fake npm.
 func newVisorRig(t *testing.T) *visorRig {
 	t.Helper()
+	return newVisorRigWith(t, agentwire.FakeDriver{})
+}
+
+func TestReadLimitsThroughVisor(t *testing.T) {
+	want := agentwire.Limits{Plan: "max", Windows: []agentwire.LimitWindow{
+		{Key: agentwire.WindowFiveHour, Minutes: 300, Below: 90, ResetsAt: time.Unix(1791471600, 0).UTC()},
+		{Key: agentwire.WindowWeekly, Minutes: 10080, UsedPercent: 42},
+	}}
+	r := newVisorRigWith(t, agentwire.FakeDriver{Limits: &want})
+	ctx := t.Context()
+	if _, err := r.svc.Install(ctx, "claude", ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.svc.ReadLimits(ctx, "claude")
+	if err != nil || got.Plan != "max" || len(got.Windows) != 2 || got.Windows[0].Below != 90 || got.Windows[1].UsedPercent != 42 || !got.Windows[0].ResetsAt.Equal(want.Windows[0].ResetsAt) {
+		t.Fatalf("limits %+v err %v", got, err)
+	}
+	if _, err := r.svc.ReadLimits(ctx, "nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown harness: %v", err)
+	}
+
+	r = newVisorRigWith(t, agentwire.FakeDriver{})
+	if _, err := r.svc.Install(ctx, "claude", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.ReadLimits(ctx, "claude"); !errors.Is(err, ErrLimitsUnsupported) {
+		t.Fatalf("no limits: %v", err)
+	}
+	t.Setenv(agentwire.FakeLimitsEnv, "unavailable")
+	r = newVisorRigWith(t, agentwire.FakeDriver{})
+	if _, err := r.svc.Install(ctx, "claude", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.svc.ReadLimits(ctx, "claude"); !errors.Is(err, ErrLimitsUnavailable) {
+		t.Fatalf("unavailable: %v", err)
+	}
+	if _, err := New(r.st, nil, Options{}).ReadLimits(ctx, "claude"); !errors.Is(err, ErrNoVisor) {
+		t.Fatalf("no visor: %v", err)
+	}
+}
+
+func TestLimitTargets(t *testing.T) {
+	base := t.TempDir()
+	home.SetBase(base)
+	t.Setenv("TREBI_HOME", base)
+	t.Cleanup(func() { home.SetBase("") })
+	cfg := "tools:\n  claude:\n    enabled: true\n  codex:\n    enabled: true\n  claude-btd:\n    base: claude\n    enabled: true\n  claude-sling:\n    base: claude\n    enabled: true\n"
+	if err := os.WriteFile(home.ConfigPath(), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	svc := New(openStore(t), nil, Options{})
+	for name, status := range map[string]string{"claude": AuthOK, "claude-btd": AuthOK, "claude-sling": AuthMissing, "codex": AuthExpired, "grok": AuthOK} {
+		if _, err := svc.Stamp(ctx, AuthStatus{Tool: name, Status: status}, SourceProbe); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := svc.LimitTargets(ctx)
+	// grok has a login, but it is not enabled.
+	if err != nil || !slices.Equal(got, []string{"claude", "claude-btd"}) {
+		t.Fatalf("targets %v err %v", got, err)
+	}
+}
+
+// newVisorRigWith runs the claude harness on the driver given.
+func newVisorRigWith(t *testing.T, claude agentwire.Driver) *visorRig {
+	t.Helper()
 	base := t.TempDir()
 	home.SetBase(base)
 	t.Setenv("TREBI_HOME", base)
@@ -354,6 +421,7 @@ func newVisorRig(t *testing.T) *visorRig {
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	v, err := agentvisor.New(t.Context(), agentvisor.Options{
 		Home: home.VisorDir(), Client: "test",
+		Drivers: map[string]agentwire.Driver{"claude": claude},
 		Harness: agentvisor.HarnessOptions{
 			Names: []string{"claude"}, Path: bin, UserHome: user,
 			Facts: agentvisor.HarnessFacts{

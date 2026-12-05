@@ -459,3 +459,60 @@ func writeTools(t *testing.T, tools string) {
 		t.Fatal(err)
 	}
 }
+
+// lowRead stores a read of harness below its pause percent, observed after
+// the start of a pause.
+func (e pauseEnv) lowRead(t *testing.T, harness string) {
+	t.Helper()
+	at := time.Now().UTC().Add(time.Second).Format(time.RFC3339)
+	if _, err := e.st.DB().Exec(`INSERT INTO harness_usage (harness, window_key, scope, minutes, used_percent, below_percent, plan, source, observed_at)
+		VALUES (?,'five_hour','',300,0,90,'max','probe',?), (?,'weekly','',10080,12,0,'max','probe',?)`, harness, at, harness, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAutoPauseEndsOnRead: the pause worker ends a limit pause when a read
+// after its start is below the pause percent, and raises pause_ended.
+func TestAutoPauseEndsOnRead(t *testing.T) {
+	e := newPauseEnvJob(t, daemon.Options{PauseInterval: 50 * time.Millisecond}, backupJob)
+	writeTools(t, "  claude: {enabled: true}\n")
+	p := e.limitPause(t, "claude")
+	e.lowRead(t, "claude")
+	e.start(t)
+	waittest.Until(t, "the pause to end by a read", func() bool {
+		return e.count(t, `SELECT COUNT(*) FROM pauses WHERE id=? AND ended_by='read'`, p.ID) == 1
+	})
+	waittest.Until(t, "the pause_ended alert", func() bool {
+		return e.count(t, `SELECT COUNT(*) FROM inbox_items WHERE alert_kind='pause_ended'`) == 1
+	})
+	if n := e.count(t, `SELECT COUNT(*) FROM pauses WHERE target='claude' AND ended_at IS NULL`); n != 0 {
+		t.Fatalf("open claude pauses = %d", n)
+	}
+}
+
+// TestLimitsReadHook: a read through the hook ends the pause at once and
+// releases the held queue row.
+func TestLimitsReadHook(t *testing.T) {
+	e := newPauseEnvJob(t, daemon.Options{}, "---\nharness: {name: claude, backup: false}\n---\n\nTick.\n")
+	writeTools(t, "  claude: {enabled: true}\n")
+	ctx := context.Background()
+	p := e.limitPause(t, "claude")
+	if e.cp.LimitsRead(ctx, "claude") {
+		t.Fatal("ended with no read")
+	}
+	item := e.enqueue(t, nil)
+	if _, err := e.st.DB().Exec(`UPDATE event_queue SET error_message=?, next_attempt_at=? WHERE id=?`, dispatch.DeferPaused,
+		time.Now().UTC().Add(time.Hour).Format(time.RFC3339), item.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.lowRead(t, "claude")
+	if !e.cp.LimitsRead(ctx, "claude") {
+		t.Fatal("the read did not end the pause")
+	}
+	if n := e.count(t, `SELECT COUNT(*) FROM pauses WHERE id=? AND ended_by='read'`, p.ID); n != 1 {
+		t.Fatal("pause not ended by read")
+	}
+	if n := e.count(t, `SELECT COUNT(*) FROM event_queue WHERE id=? AND next_attempt_at IS NOT NULL`, item.ID); n != 0 {
+		t.Fatal("queue row still held")
+	}
+}

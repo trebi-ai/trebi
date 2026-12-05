@@ -185,6 +185,65 @@ func TestAutoPause(t *testing.T) {
 	}
 }
 
+func TestEndOnRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	reset := time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	for _, c := range []struct {
+		name    string
+		windows []harness.UsageWindow
+		hit     bool
+		pauseAt int
+		user    bool
+		ends    bool
+	}{
+		{name: "below", windows: []harness.UsageWindow{{UsedPercent: 20}, {UsedPercent: 98}}, pauseAt: 99, ends: true},
+		{name: "at the percent", windows: []harness.UsageWindow{{UsedPercent: 20}, {UsedPercent: 99}}, pauseAt: 99},
+		{name: "bound at the percent", windows: []harness.UsageWindow{{BelowPercent: 75}, {BelowPercent: 90}}, pauseAt: 90, ends: true},
+		{name: "bound above the percent", windows: []harness.UsageWindow{{BelowPercent: 90}}, pauseAt: 80},
+		{name: "read before the pause", windows: []harness.UsageWindow{{UsedPercent: 10, ObservedAt: "2026-11-07T11:59:00Z"}}, pauseAt: 99},
+		{name: "hard limit", windows: []harness.UsageWindow{{UsedPercent: 10}}, hit: true, pauseAt: 99},
+		{name: "user pause", windows: []harness.UsageWindow{{UsedPercent: 10}}, pauseAt: 99, user: true},
+		{name: "off is 100", windows: []harness.UsageWindow{{UsedPercent: 99.5}}, ends: true},
+		{name: "no windows", pauseAt: 99},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s, now := newTestService(t)
+			until, _ := time.Parse(time.RFC3339, reset)
+			set := SetOpts{Scope: ScopeHarness, Target: "claude", Until: &until, Source: SourceLimit, CreatedBy: CreatedByTrebi}
+			if c.user {
+				set.Source, set.CreatedBy = SourceUser, "user"
+			}
+			p, _, err := s.Set(ctx, set)
+			if err != nil {
+				t.Fatal(err)
+			}
+			*now = now.Add(time.Minute)
+			for i := range c.windows {
+				if c.windows[i].ObservedAt == "" {
+					c.windows[i].ObservedAt = now.Format(time.RFC3339)
+				}
+			}
+			got, ended, err := s.EndOnRead(ctx, Limit{Harness: "claude", Windows: c.windows, Hit: c.hit}, c.pauseAt)
+			if err != nil || ended != c.ends {
+				t.Fatalf("ended=%v err=%v", ended, err)
+			}
+			if c.ends && (got.ID != p.ID || got.EndedBy != EndedByRead) {
+				t.Fatalf("pause %+v", got)
+			}
+			if !c.ends {
+				return
+			}
+			// A read does not hold off the next automatic pause, as a user resume does.
+			again, ok, err := s.AutoPause(ctx, Limit{Harness: "claude", Windows: []harness.UsageWindow{{UsedPercent: 100, ResetsAt: reset}}}, 99)
+			if err != nil || !ok || again.ID == p.ID {
+				t.Fatalf("pause after a read: %+v ok=%v err=%v", again, ok, err)
+			}
+		})
+	}
+}
+
 func TestCoverAgentJobs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -1212,6 +1212,48 @@ func TestChannelSendGate(t *testing.T) {
 	})
 }
 
+func TestChannelSendThreadOfMessage(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newFixture(t)
+	f.sendChannel(manifest.FeatureThreads)
+	for _, e := range []struct{ instance, thread, source string }{
+		{"wa-id", "t1", "m-in"}, {"wa-id", "", "m-top"}, {"wa-id", "t1", "t1"}, {"other-id", "t9", "m-other"},
+	} {
+		if _, err := f.st.DB().Exec(`INSERT INTO events
+			(id, connector, instance, received_at, raw_json, trace_id, room, thread, source_id)
+			VALUES (?,?,?,?,?,?,?,NULLIF(?,''),?)`,
+			ulid.Make().String(), e.instance, e.instance, time.Now().UTC().Format(time.RFC3339Nano), "{}", "tr", "r@g", e.thread, e.source); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send := func(thread string, caller *connectors.Caller) (channels.SendResult, error) {
+		return f.svc.Send(ctx, channels.SendOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Room: "r@g", Thread: thread, Text: "hi", Caller: caller})
+	}
+
+	f.gate.decision = contacts.DecisionHold
+	for name, caller := range map[string]*connectors.Caller{"agent": agentCaller(), "person": nil} {
+		_, err := send("m-in", caller)
+		if !errors.Is(err, channels.ErrInvalid) || !strings.Contains(err.Error(), "in thread t1") || !strings.Contains(err.Error(), "use thread t1") {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+	}
+	rows, _, _ := f.ob.List(ctx, outbox.Filter{})
+	if len(rows) != 0 || len(f.gate.checks) != 0 || len(f.gate.held) != 0 || len(f.sess.count(protocol.MethodMessagesSend)) != 0 {
+		t.Fatalf("refused send left rows = %d checks = %d held = %d", len(rows), len(f.gate.checks), len(f.gate.held))
+	}
+
+	res, err := send("m-top", agentCaller())
+	if err != nil || res.Status != outbox.StatusPending {
+		t.Fatalf("top-level message: res = %+v err = %v", res, err)
+	}
+	for _, thread := range []string{"t1", "m-top", "zzz", "m-other"} {
+		if res, err := send(thread, nil); err != nil || !res.Sent {
+			t.Errorf("%s: res = %+v err = %v", thread, res, err)
+		}
+	}
+}
+
 func TestDeliverSendOpensRoom(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -1333,7 +1375,8 @@ func TestChannelThreadHold(t *testing.T) {
 	f.gate.decision = contacts.DecisionHold
 	_, err := f.svc.StartThread(context.Background(), channels.RoomOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Room: "r1", Caller: agentCaller()})
 	var re *connectors.RecipientError
-	if !errors.As(err, &re) || !re.Held || !re.Thread || !strings.Contains(err.Error(), "trebi channel send --via <slug> --to <room> --thread <message id>") {
+	if !errors.As(err, &re) || !re.Held || !re.Thread || !strings.Contains(err.Error(), "trebi channel send --via <slug> --to <room> --thread <id>") ||
+		!strings.Contains(err.Error(), "use the thread id") || !strings.Contains(err.Error(), "a message in the room itself") {
 		t.Fatalf("err = %v", err)
 	}
 	f.gate.decision = contacts.DecisionRefuse

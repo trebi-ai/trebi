@@ -1269,20 +1269,21 @@ func (s *Service) checkUsage(ctx context.Context) {
 	// its reset time counts as 0, so it re-arms the warning.
 	now := time.Now().UTC().Format(time.RFC3339)
 	rows, err := s.st.DB().QueryContext(ctx, `
-		SELECT harness, MAX(CASE WHEN resets_at IS NULL OR resets_at > ? THEN used_percent ELSE 0 END)
+		SELECT harness, MAX(CASE WHEN resets_at IS NULL OR resets_at > ? THEN used_percent ELSE 0 END),
+			MAX(CASE WHEN resets_at IS NULL OR resets_at > ? THEN below_percent ELSE 0 END)
 		FROM harness_usage WHERE window_key IN ('five_hour','weekly')
-		GROUP BY harness`, now)
+		GROUP BY harness`, now, now)
 	if err != nil {
 		return
 	}
 	type usageRow struct {
-		name string
-		pct  float64
+		name       string
+		pct, below float64
 	}
 	var usage []usageRow
 	for rows.Next() {
 		var u usageRow
-		if rows.Scan(&u.name, &u.pct) == nil {
+		if rows.Scan(&u.name, &u.pct, &u.below) == nil {
 			usage = append(usage, u)
 		}
 	}
@@ -1292,6 +1293,10 @@ func (s *Service) checkUsage(ctx context.Context) {
 		name, pct := u.name, u.pct
 		subj := "harness/" + name
 		_, warned, _ := s.st.GetFlag(usageWarnedFlag + name)
+		// A bound above warn_at does not show that the use went down.
+		if pct < float64(s.opts.UsageWarnAt) && u.below > float64(s.opts.UsageWarnAt) {
+			continue
+		}
 		if pct < float64(s.opts.UsageWarnAt) {
 			s.autoResolve(ctx, KindUsageWarning, subj, "auto")
 			if warned {

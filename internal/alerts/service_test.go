@@ -1218,6 +1218,52 @@ func TestUsageWarningOncePerCrossing(t *testing.T) {
 	}
 }
 
+// TestUsageWarningKeptByBound: a bound above warn_at does not show that the
+// use went down, so the warning stays. A bound at or below it clears it.
+func TestUsageWarningKeptByBound(t *testing.T) {
+	t.Parallel()
+	svc, st := testSvc(t, alerts.Options{})
+	ctx := context.Background()
+	set := func(used, below float64) {
+		t.Helper()
+		if _, err := st.DB().ExecContext(ctx, `INSERT INTO harness_usage
+			(harness, window_key, used_percent, below_percent, source, observed_at) VALUES ('claude', 'five_hour', ?, ?, 'test', '')
+			ON CONFLICT (harness, window_key, scope, minutes) DO UPDATE SET used_percent=excluded.used_percent,
+			below_percent=excluded.below_percent`, used, below); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := func() int {
+		t.Helper()
+		got, err := svc.List(ctx, alerts.ListOpts{Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, it := range got.Items {
+			if it.AlertKind == string(alerts.KindUsageWarning) && it.DoneAt == nil {
+				n++
+			}
+		}
+		return n
+	}
+	set(85, 0)
+	svc.Tick(ctx)
+	if n := open(); n != 1 {
+		t.Fatalf("warnings = %d", n)
+	}
+	set(0, 90)
+	svc.Tick(ctx)
+	if n := open(); n != 1 {
+		t.Fatalf("a bound of 90 closed the warning: %d", n)
+	}
+	set(0, 75)
+	svc.Tick(ctx)
+	if n := open(); n != 0 {
+		t.Fatalf("a bound of 75 kept the warning: %d", n)
+	}
+}
+
 func delivered(t *testing.T, st *store.Store) []store.StreamEvent {
 	t.Helper()
 	events, err := st.ListBus(context.Background(), 0, []string{"alert.delivered"}, 50)
