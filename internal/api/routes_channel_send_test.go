@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 )
@@ -74,6 +75,37 @@ func TestChannelSendRoute(t *testing.T) {
 			t.Fatalf("history: %d", code)
 		}
 	})
+}
+
+// TestChannelSendThreadInThread: a thread value that is a message in another
+// thread is a 400 that names the thread, and no person gets a held item.
+func TestChannelSendThreadInThread(t *testing.T) {
+	f := newSendFixtureWith(t, []string{"history", "rooms.list", "threads"}, nil)
+	code, conn := f.e.do(t, http.MethodGet, "/v1/connectors/chat", nil)
+	id, _ := conn["id"].(string)
+	if code != http.StatusOK || id == "" {
+		t.Fatalf("connection: %d %v", code, conn)
+	}
+	if _, err := f.e.st.DB().Exec(`INSERT INTO events (id, connector, instance, received_at, raw_json, trace_id, room, thread, source_id)
+		VALUES ('ev-in', 'chat', ?, ?, '{}', 'tr', 'stranger', 't1', 'm-in')`, id, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	send := func(thread string) (int, map[string]any) {
+		return doScoped(t, http.MethodPost, f.e.base+"/v1/connectors/chat/send", f.runToken(t, "run-"+thread, "agent", "asker"),
+			map[string]any{"workspace": f.ws, "room": "stranger", "thread": thread, "text": "hello"})
+	}
+
+	code, m := send("m-in")
+	msg, _ := m["error"].(map[string]any)["message"].(string)
+	if code != http.StatusBadRequest || errCode(m) != "validation" || !strings.Contains(msg, "use thread t1") {
+		t.Fatalf("message in a thread: %d %v", code, m)
+	}
+	if len(f.heldItems(t)) != 0 || f.sentMessages(t) != 0 {
+		t.Fatalf("refused send raised %d held items, sent %d", len(f.heldItems(t)), f.sentMessages(t))
+	}
+	if code, m := send("t1"); code != http.StatusAccepted || m["held"] != true {
+		t.Fatalf("thread id: %d %v", code, m)
+	}
 }
 
 // TestAgentGetSends proves that the agent row lists the send path of each

@@ -3,6 +3,7 @@ package channels
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -127,7 +128,8 @@ func (s *Service) recall(id string) []string {
 
 // Send checks the contacts, writes one outbox row, and makes one attempt to
 // deliver it. A hold returns a held result and no attempt. A refusal is a
-// *connectors.RecipientError.
+// *connectors.RecipientError. A thread value that is a stored message in
+// another thread is ErrInvalid.
 func (s *Service) Send(ctx context.Context, o SendOpts) (SendResult, error) {
 	if s.conn == nil || s.ob == nil {
 		return SendResult{}, errors.New("connectors are not available")
@@ -144,6 +146,9 @@ func (s *Service) Send(ctx context.Context, o SendOpts) (SendResult, error) {
 		return SendResult{}, err
 	}
 	if err := s.checkFeatures(id, slug, o); err != nil {
+		return SendResult{}, err
+	}
+	if err := s.checkThread(ctx, o, id); err != nil {
 		return SendResult{}, err
 	}
 	gate, err := s.checkRecipient(ctx, o, id, slug)
@@ -246,6 +251,26 @@ func (s *Service) lookupRoom(ctx context.Context, id, slug, room, person string)
 	r := res.Room
 	t.RoomKind, t.Parent, t.Name = r.Kind, r.ParentID, r.Name
 	return t, &outbox.Place{RoomName: r.Name, RoomKind: r.Kind, ParentID: r.ParentID, ParentName: r.Parent}
+}
+
+// checkThread refuses a thread value that is a stored message in another
+// thread: the connection cannot start a thread there. An unknown value passes.
+func (s *Service) checkThread(ctx context.Context, o SendOpts, id string) error {
+	if o.Thread == "" {
+		return nil
+	}
+	var thread string
+	err := s.st.DB().QueryRowContext(ctx,
+		`SELECT COALESCE(thread,'') FROM events WHERE instance=? AND source_id=?`, id, o.Thread).Scan(&thread)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("thread of message %s: %w", o.Thread, err)
+	case thread != "" && thread != o.Thread:
+		return fmt.Errorf("%w: message %s is in thread %s, not in the room itself; to send into this thread, use thread %s", ErrInvalid, o.Thread, thread, thread)
+	}
+	return nil
 }
 
 // checkFeatures refuses a send that the channel cannot do.

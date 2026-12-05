@@ -39,7 +39,7 @@ func channelCommand() *cli.Command {
 					via(), workspace(),
 					&cli.StringFlag{Name: "to", Usage: "room id"},
 					&cli.StringFlag{Name: "person", Usage: "person id; Trebi opens the room"},
-					&cli.StringFlag{Name: "thread", Usage: "post in this thread of the room"},
+					&cli.StringFlag{Name: "thread", Usage: "thread id; for a new thread, the id of a message in the room itself"},
 					&cli.StringFlag{Name: "text", Usage: "message text"},
 					&cli.StringFlag{Name: "text-file", Usage: "read the message text from a local file"},
 					&cli.StringSliceFlag{Name: "attach", Usage: "attach a local file (repeatable)"},
