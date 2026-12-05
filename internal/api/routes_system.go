@@ -205,7 +205,7 @@ func (s *Server) handleRestart(w http.ResponseWriter, _ *http.Request) {
 
 func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
 	info := home.DoctorDaemon()
-	findings := s.doctorFindings()
+	findings := s.doctorFindings(r.Context())
 	if info.APIJSONURL != "" && !info.APIJSONReachable {
 		findings = append(findings, map[string]any{
 			"id": "api-json-stale", "severity": "warn", "code": "api_json_stale",
@@ -233,7 +233,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"uptime_ms":      time.Since(s.startedAt).Milliseconds(),
 		"drain_state":    map[string]any{"draining": s.isDraining(), "running_count": running},
 		"shadow":         s.shadow,
-		"doctor":         s.cachedDoctorSummary(),
+		"doctor":         s.cachedDoctorSummary(ctx),
 		"harnesses":      s.harnessAuthTable(ctx),
 		"workspaces":     s.workspaceCount(ctx),
 		"runs":           map[string]any{"running": running, "waiting": s.runs.WaitingCount()},
@@ -246,17 +246,19 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
-// startDoctorRefresher computes the doctor summary once, then refreshes it
-// every minute and on every config change. The request path never spawns a
-// probe process (plan 2026-09-26 H).
+// startDoctorRefresher computes the doctor summary in the background, then
+// refreshes it every minute and on every config change. The request path never
+// spawns a probe process (plan 2026-09-26 H). Shutdown stops it and waits.
 func (s *Server) startDoctorRefresher() {
 	s.doctorMu.Lock()
 	if s.doctorKick == nil {
 		s.doctorKick = make(chan struct{}, 1)
 	}
 	s.doctorMu.Unlock()
-	s.refreshDoctor()
+	s.bg.Add(1)
 	go func() {
+		defer s.bg.Done()
+		s.refreshDoctor(s.ctx)
 		t := time.NewTicker(time.Minute)
 		defer t.Stop()
 		for {
@@ -264,17 +266,20 @@ func (s *Server) startDoctorRefresher() {
 			case <-s.done:
 				return
 			case <-t.C:
-				s.refreshDoctor()
+				s.refreshDoctor(s.ctx)
 			case <-s.doctorKick:
-				s.refreshDoctor()
+				s.refreshDoctor(s.ctx)
 			}
 		}
 	}()
 }
 
 // refreshDoctor runs one doctor round into the cache.
-func (s *Server) refreshDoctor() {
-	summary := s.doctorSummary()
+func (s *Server) refreshDoctor(ctx context.Context) {
+	summary := s.doctorSummary(ctx)
+	if ctx.Err() != nil {
+		return
+	}
 	s.doctorMu.Lock()
 	s.doctorCached = summary
 	s.doctorMu.Unlock()
@@ -294,15 +299,15 @@ func (s *Server) kickDoctor() {
 	}
 }
 
-// cachedDoctorSummary serves the background value. Before the refresher runs
-// (a handler test, or a request before serve), it computes once, exactly as
-// the old request-path behavior did.
-func (s *Server) cachedDoctorSummary() map[string]int {
+// cachedDoctorSummary serves the background value. Before the first round ends
+// (a handler test, or an early request), it computes once, exactly as the old
+// request-path behavior did.
+func (s *Server) cachedDoctorSummary(ctx context.Context) map[string]int {
 	s.doctorMu.Lock()
 	cached := s.doctorCached
 	s.doctorMu.Unlock()
 	if cached == nil {
-		s.refreshDoctor()
+		s.refreshDoctor(ctx)
 		s.doctorMu.Lock()
 		cached = s.doctorCached
 		s.doctorMu.Unlock()
@@ -315,9 +320,9 @@ func (s *Server) cachedDoctorSummary() map[string]int {
 }
 
 // doctorSummary counts findings by severity.
-func (s *Server) doctorSummary() map[string]int {
+func (s *Server) doctorSummary(ctx context.Context) map[string]int {
 	out := map[string]int{"ok": 0, "warn": 0, "error": 0}
-	for _, f := range s.doctorFindings() {
+	for _, f := range s.doctorFindings(ctx) {
 		if sev, _ := f["severity"].(string); sev != "" {
 			out[sev]++
 		}
@@ -401,13 +406,17 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	// Resolve cursor=latest before the headers go out, so no event that a
+	// client causes after it sees the headers falls before the cursor.
+	cursor, topics, reset := s.streamOpts(r)
 	w.WriteHeader(http.StatusOK)
 	// WebKit holds a fetch until the first body byte, so a quiet bus would
 	// look offline until the keepalive.
 	fmt.Fprint(w, ": ok\n\n")
+	if reset > 0 {
+		fmt.Fprintf(w, "data: %s\n\n", mustJSON(map[string]any{"topic": store.TopicSystemReset, "seq": reset}))
+	}
 	flusher.Flush()
-
-	cursor, topics := s.streamOpts(w, r, flusher)
 	follow := r.URL.Query().Get("follow") != "0"
 
 	// Catch-up, then poll until the client disconnects or the server stops.
@@ -452,11 +461,11 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// streamOpts parses cursor/topics and emits a synthetic reset when the
-// cursor fell behind the retained bus window. cursor=latest skips the
-// retained history: a client that loads state over REST needs only new frames.
-func (s *Server) streamOpts(w http.ResponseWriter, r *http.Request, flusher http.Flusher) (int64, []string) {
-	cursor := int64(0)
+// streamOpts reads the cursor and the topics of a stream request. reset is
+// the oldest retained seq when the cursor fell behind the bus window, else 0;
+// the caller then sends a synthetic reset. cursor=latest skips the retained
+// history: a client that loads state over REST needs only new frames.
+func (s *Server) streamOpts(r *http.Request) (cursor int64, topics []string, reset int64) {
 	switch c := r.URL.Query().Get("cursor"); c {
 	case "":
 	case "latest":
@@ -464,18 +473,14 @@ func (s *Server) streamOpts(w http.ResponseWriter, r *http.Request, flusher http
 	default:
 		cursor, _ = strconv.ParseInt(c, 10, 64)
 	}
-	var topics []string
 	if t := r.URL.Query().Get("topics"); t != "" {
 		topics = strings.Split(t, ",")
 	}
 	oldest, _ := s.st.OldestSeq(r.Context())
 	if cursor > 0 && oldest > 0 && cursor < oldest {
-		// synthetic reset
-		fmt.Fprintf(w, "data: %s\n\n", mustJSON(map[string]any{"topic": store.TopicSystemReset, "seq": oldest}))
-		flusher.Flush()
-		cursor = oldest - 1
+		return oldest - 1, topics, oldest
 	}
-	return cursor, topics
+	return cursor, topics, 0
 }
 
 // handleDoctorFix runs the automatic fix of one finding, found by its exact
@@ -516,7 +521,7 @@ func (s *Server) handleDoctorFix(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"fixed": id, "action": action})
 }
 
-func (s *Server) doctorFindings() []map[string]any {
+func (s *Server) doctorFindings(ctx context.Context) []map[string]any {
 	src := s.alerts.DoctorFindings()
 	src = append(src, s.assistantDoctor()...)
 	src = append(src, s.apiBindDoctor()...)
@@ -525,8 +530,8 @@ func (s *Server) doctorFindings() []map[string]any {
 	src = append(src, s.emailDoctor()...)
 	src = append(src, s.connectorDoctor()...)
 	src = append(src, s.cloudDoctor()...)
-	src = append(src, s.harnessRuntimeDoctor(context.Background())...)
-	src = append(src, s.chains.Doctor(context.Background())...)
+	src = append(src, s.harnessRuntimeDoctor(ctx)...)
+	src = append(src, s.chains.Doctor(ctx)...)
 	out := make([]map[string]any, 0, len(src))
 	for _, f := range src {
 		m := map[string]any{"id": f.ID, "severity": f.Severity, "code": f.Code, "message": f.Message}

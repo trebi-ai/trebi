@@ -8,7 +8,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -19,7 +19,7 @@ func TestCloudLoginReturnGone(t *testing.T) {
 	home.SetBase(dir)
 	t.Setenv("TREBI_HOME", dir)
 	t.Cleanup(func() { home.SetBase("") })
-	st, err := store.OpenPath(filepath.Join(dir, "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

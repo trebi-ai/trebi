@@ -365,8 +365,8 @@ const (
 // provider when set, else the live store snapshot. One walk runs at a time.
 func (s *Service) DoctorFindings() []DoctorFinding {
 	collect := s.CollectDoctorFindings
-	if s.opts.Doctor != nil {
-		collect = s.opts.Doctor
+	if fn := s.doctorProvider(); fn != nil {
+		collect = fn
 	}
 	return s.doctor.run(collect)
 }
@@ -413,6 +413,8 @@ type Service struct {
 	running       atomic.Bool
 	failureRouter FailureRouter
 	doctor        doctorWalk
+	// provMu guards opts.Doctor: SetDoctor can run after the readers start.
+	provMu sync.RWMutex
 }
 
 // FailureRouter lets the owner of a job take a failure before the inbox.
@@ -429,7 +431,11 @@ type RunFailure struct {
 func (s *Service) SetFailureRouter(r FailureRouter) { s.failureRouter = r }
 
 // SetDoctor wires the doctor snapshot provider to this service's store.
-func (s *Service) SetDoctor(fn func() []DoctorFinding) { s.opts.Doctor = fn }
+func (s *Service) SetDoctor(fn func() []DoctorFinding) {
+	s.provMu.Lock()
+	s.opts.Doctor = fn
+	s.provMu.Unlock()
+}
 
 func (s *Service) SetProposalContent(fn func(ctx context.Context, id string) (string, string, bool)) {
 	s.opts.ProposalContent = fn
@@ -1413,4 +1419,10 @@ func (o RaiseOpts) emailText() string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+func (s *Service) doctorProvider() func() []DoctorFinding {
+	s.provMu.RLock()
+	defer s.provMu.RUnlock()
+	return s.opts.Doctor
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/moves"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -213,7 +214,7 @@ func newMoveRig(t *testing.T, failRestore bool) *moveRig {
 	g.tgtHome = t.TempDir()
 	g.tgtRoot = filepath.Join(g.tgtHome, "workspaces")
 	g.tgtSecrets = secrets.Dir(filepath.Join(g.tgtHome, "secrets"))
-	tst, err := store.OpenPath(filepath.Join(g.tgtHome, "trebi.db"))
+	tst, err := storetest.OpenPath(filepath.Join(g.tgtHome, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

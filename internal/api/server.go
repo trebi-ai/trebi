@@ -124,6 +124,11 @@ type Server struct {
 	log           *slog.Logger
 	queue         *dispatch.Queue
 
+	// ctx ends in Shutdown. Background rounds use it, and bg tracks them.
+	ctx    context.Context
+	cancel context.CancelFunc
+	bg     sync.WaitGroup
+
 	// The doctor summary cache. A background refresher computes it every
 	// minute and on a config change; the request path only reads it
 	// (plan 2026-09-26 H).
@@ -203,7 +208,10 @@ func New(st *store.Store, opts Options) *Server {
 	stateStore := state.NewStore(st.DB(), stateLimits(), r, nil)
 	r.SetStateBriefer(stateStore)
 	ws.SetStateBriefer(stateStore)
+	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
+		ctx:          ctx,
+		cancel:       cancel,
 		st:           st,
 		runs:         r,
 		ownRuns:      r,
@@ -716,6 +724,15 @@ func (s *Server) boundMCPURL() string {
 // Shutdown stops the HTTP server and closes open streams.
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.doneOnce.Do(func() { close(s.done) })
+	s.cancel()
+	// A probe that hangs in exec must not hang the shutdown. The waiter ends
+	// when the round ends.
+	bgDone := make(chan struct{})
+	go func() { s.bg.Wait(); close(bgDone) }()
+	select {
+	case <-bgDone:
+	case <-ctx.Done():
+	}
 	if s.moves != nil {
 		s.moves.Close()
 	}

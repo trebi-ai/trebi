@@ -32,6 +32,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 // emailWorkerFake serves the trebi-mail contract endpoints the routes need:
@@ -714,7 +715,7 @@ func TestEmailUnconfigured(t *testing.T) {
 	home.SetBase(dir)
 	t.Setenv("TREBI_HOME", dir)
 	t.Cleanup(func() { home.SetBase("") })
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -936,7 +937,7 @@ func startEmailAPI(t *testing.T) *emailAPIServer {
 	t.Setenv("TREBI_FAKE_HARNESS", "1")
 	t.Cleanup(func() { home.SetBase("") })
 
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

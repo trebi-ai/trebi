@@ -25,6 +25,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -321,7 +322,7 @@ func TestShadowAllowsManualBlocksTrigger(t *testing.T) {
 	t.Setenv("TREBI_HOME", dir)
 	t.Setenv("TREBI_FAKE_HARNESS", "1")
 	t.Cleanup(func() { home.SetBase("") })
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,6 +522,39 @@ func TestStreamCursorLatestSkipsHistory(t *testing.T) {
 	}
 	if got := dump("latest"); strings.Contains(got, "data:") {
 		t.Fatalf("cursor=latest replayed history: %q", got)
+	}
+}
+
+// TestStreamOldCursorSendsResetAfterHeaders: a cursor older than the retained
+// log gets a system.reset frame with the oldest seq, after the ": ok" line.
+func TestStreamOldCursorSendsResetAfterHeaders(t *testing.T) {
+	var st *store.Store
+	_, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
+	for _, path := range []string{"/v1/system/drain", "/v1/system/undrain"} {
+		resp, err := http.Post(base+path, "application/json", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	var oldest int64
+	if err := st.DB().QueryRow(`SELECT MAX(seq) FROM event_log`).Scan(&oldest); err != nil || oldest < 2 {
+		t.Fatalf("max seq = %d, %v", oldest, err)
+	}
+	if _, err := st.DB().Exec(`DELETE FROM event_log WHERE seq < ?`, oldest); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(base + "/v1/stream?follow=0&cursor=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	want := fmt.Sprintf(`: ok
+
+data: {"seq":%d,"topic":"system.reset"}`, oldest)
+	if !strings.HasPrefix(string(b), want) {
+		t.Fatalf("stream = %q, want prefix %q", b, want)
 	}
 }
 
@@ -945,7 +979,7 @@ func TestWriteAPIJSON_UnspecifiedHost(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
 	t.Cleanup(func() { home.SetBase("") })
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1048,7 +1082,7 @@ func startTestServerSeeded(t *testing.T, opts api.Options, seed func(*store.Stor
 	t.Cleanup(func() { home.SetBase("") })
 	enableHarnesses(t, dir)
 
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1069,4 +1103,37 @@ func startTestServerSeeded(t *testing.T, opts api.Options, seed func(*store.Stor
 	}
 	t.Cleanup(func() { _ = s.Shutdown(t.Context()) })
 	return s, "http://" + addr
+}
+
+// TestDoctorBeforeFirstRound checks that /v1/system/doctor answers in full when the
+// background doctor round has not ended yet.
+func TestDoctorBeforeFirstRound(t *testing.T) {
+	_, base := startTestServer(t)
+	resp, err := http.Get(base + "/v1/system/doctor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Findings []map[string]any `json:"findings"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&body) != nil || body.Findings == nil {
+		t.Fatalf("doctor: status %d, findings %v", resp.StatusCode, body.Findings)
+	}
+	resp2, err := http.Get(base + "/v1/system/overview")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	var ov struct {
+		Doctor map[string]int `json:"doctor"`
+	}
+	if err := json.NewDecoder(resp2.Body).Decode(&ov); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"ok", "warn", "error"} {
+		if _, ok := ov.Doctor[k]; !ok {
+			t.Fatalf("overview doctor summary misses %q: %v", k, ov.Doctor)
+		}
+	}
 }

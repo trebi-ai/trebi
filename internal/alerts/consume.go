@@ -172,7 +172,7 @@ func (s *Service) Tick(ctx context.Context) {
 	s.sweepHealth(ctx)
 	s.checkUsage(ctx)
 	s.prune(ctx)
-	if s.opts.Doctor != nil && s.doctorDue() {
+	if s.doctorProvider() != nil && s.doctorDue() {
 		s.SyncDoctor(ctx, s.DoctorFindings())
 	}
 }
