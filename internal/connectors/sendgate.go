@@ -104,7 +104,7 @@ type SendGate interface {
 }
 
 // ThreadHeldText is the refusal of a thread create that the gate holds.
-const ThreadHeldText = "this room is outside the contacts, so Trebi cannot make a thread now; send with trebi channel send --via <slug> --to <room> --thread <message id> instead: Trebi holds the send for a person, and the connection makes the thread when the person allows it"
+const ThreadHeldText = "this room is outside the contacts, so Trebi cannot make a thread now. Send with trebi channel send --via <slug> --to <room> --thread <id> instead. To send into a thread that exists, use the thread id as <id>. To make a new thread, use the id of a message in the room itself as <id>, not the id of a message in a thread. Trebi holds the send for a person. When the person allows it, the connection sends the message. For a new thread, the connection makes the thread first."
 
 // RecipientError is a send that the contacts of the sender refuse.
 type RecipientError struct {
