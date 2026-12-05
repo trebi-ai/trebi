@@ -18,7 +18,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 	"github.com/trebi-ai/trebi/internal/runs"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -44,7 +44,7 @@ func TestAgentChannelItemQueuesReply(t *testing.T) {
 		[]byte("---\ntitle: Ops\nharness: fake\n---\n\nAnswer the message.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestChannelPointerIsWorkspaceScoped(t *testing.T) {
 	t.Setenv("TREBI_HOME", dir)
 	t.Cleanup(func() { home.SetBase("") })
 
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestJobFollowUpPrompt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(jobDir, "JOB.md"), []byte(md), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestReplyJobBindsOwnerConversation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestChannelWakeNamesRoom(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

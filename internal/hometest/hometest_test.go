@@ -42,3 +42,17 @@ func TestGuardRejectsRealHome(t *testing.T) {
 		}
 	}
 }
+
+func TestDirIsTempDir(t *testing.T) {
+	d := Dir()
+	if d == "" {
+		t.Fatal("Dir is empty in an isolated run")
+	}
+	rel, err := filepath.Rel(os.TempDir(), d)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		t.Fatalf("Dir %s is not under %s", d, os.TempDir())
+	}
+	if _, err := os.Stat(filepath.Join(d, "bin")); err != nil {
+		t.Fatalf("Dir is not the isolation dir: %v", err)
+	}
+}
