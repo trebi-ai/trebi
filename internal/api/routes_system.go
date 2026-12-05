@@ -408,11 +408,14 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	// Resolve cursor=latest before the headers go out, so no event that a
 	// client causes after it sees the headers falls before the cursor.
-	cursor, topics := s.streamOpts(w, r, flusher)
+	cursor, topics, reset := s.streamOpts(r)
 	w.WriteHeader(http.StatusOK)
 	// WebKit holds a fetch until the first body byte, so a quiet bus would
 	// look offline until the keepalive.
 	fmt.Fprint(w, ": ok\n\n")
+	if reset > 0 {
+		fmt.Fprintf(w, "data: %s\n\n", mustJSON(map[string]any{"topic": store.TopicSystemReset, "seq": reset}))
+	}
 	flusher.Flush()
 	follow := r.URL.Query().Get("follow") != "0"
 
@@ -458,11 +461,11 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// streamOpts parses cursor/topics and emits a synthetic reset when the
-// cursor fell behind the retained bus window. cursor=latest skips the
-// retained history: a client that loads state over REST needs only new frames.
-func (s *Server) streamOpts(w http.ResponseWriter, r *http.Request, flusher http.Flusher) (int64, []string) {
-	cursor := int64(0)
+// streamOpts reads the cursor and the topics of a stream request. reset is
+// the oldest retained seq when the cursor fell behind the bus window, else 0;
+// the caller then sends a synthetic reset. cursor=latest skips the retained
+// history: a client that loads state over REST needs only new frames.
+func (s *Server) streamOpts(r *http.Request) (cursor int64, topics []string, reset int64) {
 	switch c := r.URL.Query().Get("cursor"); c {
 	case "":
 	case "latest":
@@ -470,18 +473,14 @@ func (s *Server) streamOpts(w http.ResponseWriter, r *http.Request, flusher http
 	default:
 		cursor, _ = strconv.ParseInt(c, 10, 64)
 	}
-	var topics []string
 	if t := r.URL.Query().Get("topics"); t != "" {
 		topics = strings.Split(t, ",")
 	}
 	oldest, _ := s.st.OldestSeq(r.Context())
 	if cursor > 0 && oldest > 0 && cursor < oldest {
-		// synthetic reset
-		fmt.Fprintf(w, "data: %s\n\n", mustJSON(map[string]any{"topic": store.TopicSystemReset, "seq": oldest}))
-		flusher.Flush()
-		cursor = oldest - 1
+		return oldest - 1, topics, oldest
 	}
-	return cursor, topics
+	return cursor, topics, 0
 }
 
 // handleDoctorFix runs the automatic fix of one finding, found by its exact

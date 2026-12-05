@@ -725,7 +725,14 @@ func (s *Server) boundMCPURL() string {
 func (s *Server) Shutdown(ctx context.Context) error {
 	s.doneOnce.Do(func() { close(s.done) })
 	s.cancel()
-	s.bg.Wait()
+	// A probe that hangs in exec must not hang the shutdown. The waiter ends
+	// when the round ends.
+	bgDone := make(chan struct{})
+	go func() { s.bg.Wait(); close(bgDone) }()
+	select {
+	case <-bgDone:
+	case <-ctx.Done():
+	}
 	if s.moves != nil {
 		s.moves.Close()
 	}

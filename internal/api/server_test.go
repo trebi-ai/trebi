@@ -525,6 +525,39 @@ func TestStreamCursorLatestSkipsHistory(t *testing.T) {
 	}
 }
 
+// TestStreamOldCursorSendsResetAfterHeaders: a cursor older than the retained
+// log gets a system.reset frame with the oldest seq, after the ": ok" line.
+func TestStreamOldCursorSendsResetAfterHeaders(t *testing.T) {
+	var st *store.Store
+	_, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
+	for _, path := range []string{"/v1/system/drain", "/v1/system/undrain"} {
+		resp, err := http.Post(base+path, "application/json", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	var oldest int64
+	if err := st.DB().QueryRow(`SELECT MAX(seq) FROM event_log`).Scan(&oldest); err != nil || oldest < 2 {
+		t.Fatalf("max seq = %d, %v", oldest, err)
+	}
+	if _, err := st.DB().Exec(`DELETE FROM event_log WHERE seq < ?`, oldest); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(base + "/v1/stream?follow=0&cursor=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	want := fmt.Sprintf(`: ok
+
+data: {"seq":%d,"topic":"system.reset"}`, oldest)
+	if !strings.HasPrefix(string(b), want) {
+		t.Fatalf("stream = %q, want prefix %q", b, want)
+	}
+}
+
 // TestOpenAPI pins the local-API contract: the daemon answers every route
 // without a credential. A stray Authorization header or ?token= is ignored, so
 // a client that still sends one is not refused. The bind address and the
