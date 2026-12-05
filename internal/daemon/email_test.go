@@ -28,6 +28,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -446,7 +447,7 @@ done`)
 		t.Fatal(err)
 	}
 
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

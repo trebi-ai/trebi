@@ -25,6 +25,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -321,7 +322,7 @@ func TestShadowAllowsManualBlocksTrigger(t *testing.T) {
 	t.Setenv("TREBI_HOME", dir)
 	t.Setenv("TREBI_FAKE_HARNESS", "1")
 	t.Cleanup(func() { home.SetBase("") })
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -945,7 +946,7 @@ func TestWriteAPIJSON_UnspecifiedHost(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
 	t.Cleanup(func() { home.SetBase("") })
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1048,7 +1049,7 @@ func startTestServerSeeded(t *testing.T, opts api.Options, seed func(*store.Stor
 	t.Cleanup(func() { home.SetBase("") })
 	enableHarnesses(t, dir)
 
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

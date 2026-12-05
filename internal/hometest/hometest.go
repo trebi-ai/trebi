@@ -53,6 +53,16 @@ func Run(m *testing.M) int {
 	return code
 }
 
+// Dir is the temp dir of this test binary and the child binaries that share
+// its env. It is "" when the run is not isolated or is live.
+func Dir() string {
+	d := os.Getenv(isolatedEnv)
+	if live || d == "1" {
+		return ""
+	}
+	return d
+}
+
 // vendorBins are the programs that a test must never start: the name and the
 // binary of each harness, "agent" (the Cursor binary), npm, which installs
 // packages over the network (the pi MCP adapter), and security, which reads
@@ -103,7 +113,7 @@ func isolate() (string, error) {
 		{"GOMODCACHE", cmp.Or(os.Getenv("GOMODCACHE"), filepath.Join(filepath.SplitList(gopath)[0], "pkg", "mod"))},
 		{"HOME", tmpUser},
 		{"TREBI_HOME", trebi},
-		{isolatedEnv, "1"},
+		{isolatedEnv, dir},
 		{"PATH", bin + string(os.PathListSeparator) + os.Getenv("PATH")},
 	}
 	for _, kv := range env {

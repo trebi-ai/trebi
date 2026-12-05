@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 const benchJobMD = "---\nharness: claude\ntriggers:\n  - cron: \"0 9 * * *\"\n---\n\nDo the task.\n"
@@ -41,7 +41,7 @@ func BenchmarkRebuildAll(b *testing.B) {
 		}
 	}
 
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		b.Fatal(err)
 	}

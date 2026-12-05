@@ -22,6 +22,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -65,7 +66,7 @@ func openQueuePlaneAt(t *testing.T, jobName, md string, now func() time.Time) (*
 	} else {
 		writeFileAt(t, filepath.Join(dir, "ws", jobName, "JOB.md"), md)
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +434,7 @@ func TestAgentCoalesceKeepsMessage(t *testing.T) {
 		[]byte("---\ntitle: Ops\nharness: fake\n---\n\nAnswer the message.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +521,7 @@ func TestJobCoalesceSendsMessage(t *testing.T) {
 			t.Setenv("TREBI_FAKE_HARNESS", "1")
 			t.Cleanup(func() { home.SetBase("") })
 			writeOpsJob(t, filepath.Join(dir, "ws"), "triage", "---\ntitle: Triage\nharness: fake\n---\n\nLong job prompt for {{sender}}.\n")
-			st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+			st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 			if err != nil {
 				t.Fatal(err)
 			}
