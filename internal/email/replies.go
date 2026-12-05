@@ -156,7 +156,7 @@ func (s *Service) sendReply(ctx context.Context, opts ReplyOpts, root string, du
 	if err != nil {
 		return err
 	}
-	_, err = s.enqueue(ctx, envelope{
+	_, _, err = s.enqueue(ctx, envelope{
 		workspaceID: in.workspaceID, agent: opts.Agent, messageID: MintMessageID(addr.Domain),
 		inReplyTo: in.messageID, threadRoot: root, recipients: []string{in.sender}, subject: subject,
 		conversationID: opts.ConversationID, runID: opts.RunID, coveredTurn: &turn,

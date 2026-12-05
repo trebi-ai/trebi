@@ -2,6 +2,7 @@ package connectors
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -157,7 +158,15 @@ func TestReceivePipeline(t *testing.T) {
 		return pos.LastEventID
 	}
 	appendLines(t, file, `{"id":"m1","kind":"message","channel":{"id":"c1"}}`, `{"id":"t1","kind":"typing","channel":{"id":"c1"}}`)
-	waitFor(t, func() bool { return cursor() == "t1" }, "the cursor did not move past the skipped event")
+	skippedTyping := func() int {
+		var n int
+		err := st.DB().QueryRow(`SELECT skipped FROM connection_event_counts WHERE instance=? AND type='typing'`, created.ID).Scan(&n)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		return n
+	}
+	waitFor(t, func() bool { return cursor() == "t1" && skippedTyping() == 1 }, "the skipped event was not counted")
 	if n := count(`SELECT COUNT(*) FROM events WHERE source_id='m1'`); n != 1 {
 		t.Fatalf("kept rows = %d", n)
 	}

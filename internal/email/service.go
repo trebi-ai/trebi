@@ -245,7 +245,7 @@ func (s *Service) Test(ctx context.Context, to []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	row, err := s.enqueue(ctx, envelope{
+	row, _, err := s.enqueue(ctx, envelope{
 		messageID: msgID, recipients: to, subject: "trebi email test",
 	}, outbox.Row{
 		Purpose: outbox.PurposeTest, MaxAttempts: 1, Body: body, Parts: parts,
@@ -284,12 +284,13 @@ func (s *Service) SendTest(ctx context.Context, workspaceID string, to []string)
 	if err != nil {
 		return outbox.Row{}, err
 	}
-	return s.enqueue(ctx, envelope{
+	row, _, err := s.enqueue(ctx, envelope{
 		workspaceID: workspaceID, messageID: MintMessageID(dom), recipients: to, subject: "trebi notify test",
 	}, outbox.Row{
 		Purpose: outbox.PurposeTest, MaxAttempts: 1, Body: body, Parts: parts,
 		Env: fromEnv(s.alertFrom(ctx, workspaceID), cfg.FromName),
 	})
+	return row, err
 }
 
 // WorkspacePicker names the workspace that sends a system alert: the
@@ -341,6 +342,8 @@ type SendOpts struct {
 	ConversationID string
 	FromName       string
 	Purpose        string
+	// DedupeKey makes a repeat send return the stored mail. Empty queues every send.
+	DedupeKey string
 	// Hold is the outbox hold reason: the row waits for a person. HoldAgent
 	// is the owner agent of the held send.
 	Hold, HoldAgent string
@@ -441,18 +444,23 @@ func (s *Service) Send(ctx context.Context, opts SendOpts) (Queued, error) {
 	if opts.Purpose == string(outbox.PurposeReport) {
 		purpose = outbox.PurposeReport
 	}
-	row, err := s.enqueue(ctx, envelope{
+	row, rowID, err := s.enqueue(ctx, envelope{
 		workspaceID: opts.WorkspaceID, agent: opts.Agent, messageID: msgID,
 		inReplyTo: opts.InReplyTo, threadRoot: root, recipients: opts.To, subject: opts.Subject,
 		conversationID: opts.ConversationID, runID: opts.RunID, purpose: opts.Purpose, artifact: opts.Artifact,
 	}, outbox.Row{
 		Purpose: purpose, Body: opts.Text, Parts: parts, HoldReason: opts.Hold, Agent: opts.HoldAgent,
-		Env: fromEnv(from, cmp.Or(opts.FromName, cfg.FromName)),
+		DedupeKey: opts.DedupeKey,
+		Env:       fromEnv(from, cmp.Or(opts.FromName, cfg.FromName)),
 	})
 	if err != nil {
 		return Queued{}, err
 	}
-	return Queued{MessageID: msgID, OutboxID: row.ID}, nil
+	stored, err := s.storedMessageID(ctx, row, rowID, msgID)
+	if err != nil {
+		return Queued{}, err
+	}
+	return Queued{MessageID: stored, OutboxID: row.ID}, nil
 }
 
 // AlertMail is the email step of an alert route. Text is the body. Link
@@ -531,7 +539,7 @@ func (s *Service) SendAlert(ctx context.Context, a AlertMail) (outbox.Row, strin
 	if err != nil {
 		return outbox.Row{}, "", err
 	}
-	row, err := s.enqueue(ctx, envelope{
+	row, rowID, err := s.enqueue(ctx, envelope{
 		workspaceID: workspaceID, messageID: msgID, inReplyTo: inReplyTo, threadRoot: root,
 		recipients: a.To, subject: a.Subject, inboxID: a.InboxID,
 	}, outbox.Row{
@@ -539,7 +547,11 @@ func (s *Service) SendAlert(ctx context.Context, a AlertMail) (outbox.Row, strin
 		DedupeKey: fmt.Sprintf("alert/%s/%d", a.InboxID, step), RouteStep: &step, Route: a.Route,
 		Env: fromEnv(s.alertFrom(ctx, workspaceID), cfg.FromName),
 	})
-	return row, msgID, err
+	if err != nil {
+		return row, "", err
+	}
+	stored, err := s.storedMessageID(ctx, row, rowID, msgID)
+	return row, stored, err
 }
 
 // envelope is the email_messages row of one outbound mail.
@@ -1283,10 +1295,11 @@ func fromEnv(from, name string) map[string]string {
 
 // enqueue writes the envelope row and its outbox row in one transaction.
 // An alert envelope also links its inbox item. A dedupe hit writes nothing
-// and returns the stored row.
-func (s *Service) enqueue(ctx context.Context, e envelope, r outbox.Row) (outbox.Row, error) {
+// and returns the stored row. The second result is the email row ID that
+// this call tried to create. It differs from the stored row ID on a dedupe hit.
+func (s *Service) enqueue(ctx context.Context, e envelope, r outbox.Row) (outbox.Row, string, error) {
 	if s.ob == nil {
-		return outbox.Row{}, errNoOutbox
+		return outbox.Row{}, "", errNoOutbox
 	}
 	if e.threadRoot == "" {
 		e.threadRoot = e.messageID
@@ -1298,6 +1311,7 @@ func (s *Service) enqueue(ctx context.Context, e envelope, r outbox.Row) (outbox
 	r.Subject = e.subject
 	r.ConversationID, r.RunID = e.conversationID, e.runID
 	r.EmailRowID = ulid.Make().String()
+	minted := r.EmailRowID
 	var parts sendParts
 	if len(r.Parts) > 0 {
 		// Parts is always json.Marshal output; a failed parse keeps the text only.
@@ -1336,7 +1350,21 @@ VALUES (?,?,?,`+agentIDSQL+`,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 	if err == nil {
 		s.touchThread(ctx, r.Room, r.Thread, e.subject, e.recipients)
 	}
-	return row, err
+	return row, minted, err
+}
+
+// storedMessageID returns the Message-ID of the stored mail of row. A dedupe
+// hit returns another row than this call wrote, so minted is not in the DB.
+func (s *Service) storedMessageID(ctx context.Context, row outbox.Row, mintedRowID, minted string) (string, error) {
+	if row.EmailRowID == mintedRowID {
+		return minted, nil
+	}
+	var id string
+	if err := s.st.DB().QueryRowContext(ctx,
+		`SELECT message_id FROM email_messages WHERE id=?`, row.EmailRowID).Scan(&id); err != nil {
+		return "", fmt.Errorf("stored message id: %w", err)
+	}
+	return id, nil
 }
 
 func splitRecipients(target string) []string {

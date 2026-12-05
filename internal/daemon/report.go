@@ -67,7 +67,7 @@ ORDER BY created_at DESC, id DESC LIMIT 1`, run.Workspace, run.JobID).Scan(&inRe
 		WorkspaceID: run.Workspace, Agent: run.JobName,
 		To: recipients, Subject: subject, Text: turn.Text,
 		InReplyTo: inReplyTo, RunID: run.ID, ConversationID: run.ConversationID,
-		FromName: agent.Title, Purpose: "report",
+		FromName: agent.Title, Purpose: "report", DedupeKey: "report/" + run.ID,
 	}); err != nil {
 		c.log.Warn("report send", "job_id", run.JobID, "error", err)
 	}

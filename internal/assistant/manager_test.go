@@ -933,12 +933,21 @@ func TestShutdownPausesTurnAndBootContinuesIt(t *testing.T) {
 	var ends1 turnEnds
 	env.mgr.OnTurnEnd(ends1.hook)
 	startTurn(t, env, env.mgr, before, convID, "summarize the sales")
+	sub, stop := env.mgr.Subscribe(convID)
+	defer stop()
 	before.emit(agentwire.Event{Type: agentwire.EventAssistant, Delta: true, Text: "Reading the sheet"})
-	waittest.Until(t, "delta", func() bool {
-		evs, _ := env.mgr.Events(ctx, convID, 0, 100)
-		return len(evs) > 0
+	// The delta frame goes out after the session buffers the delta.
+	var buffered bool
+	waittest.Until(t, "delta frame", func() bool {
+		for {
+			select {
+			case e := <-sub:
+				buffered = buffered || (e.Type == "assistant" && e.Delta && e.Text == "Reading the sheet")
+			default:
+				return buffered
+			}
+		}
 	})
-	time.Sleep(20 * time.Millisecond)
 
 	if err := env.mgr.Shutdown(ctx); err != nil {
 		t.Fatal(err)

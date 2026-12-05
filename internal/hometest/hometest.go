@@ -54,11 +54,11 @@ func Run(m *testing.M) int {
 }
 
 // vendorBins are the programs that a test must never start: the name and the
-// binary of each harness, "agent" (the Cursor binary), and security, which
-// reads and writes the keychain. A new harness gets a stub without an edit
-// here.
+// binary of each harness, "agent" (the Cursor binary), npm, which installs
+// packages over the network (the pi MCP adapter), and security, which reads
+// and writes the keychain. A new harness gets a stub without an edit here.
 func vendorBins() []string {
-	bins := []string{"agent", "security"}
+	bins := []string{"agent", "npm", "security"}
 	for _, h := range agentwire.Harnesses() {
 		if h == agentwire.Fake || h == agentwire.Native {
 			continue
