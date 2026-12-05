@@ -2,6 +2,8 @@ module github.com/trebi-ai/trebi
 
 go 1.26.1
 
+toolchain go1.26.5
+
 require (
 	github.com/BurntSushi/toml v1.5.0
 	github.com/adrg/frontmatter v0.2.0
