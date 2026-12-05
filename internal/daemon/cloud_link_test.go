@@ -12,7 +12,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/daemon"
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 // TestControlPlane_CloudLinkUsesBootConfig proves the daemon hands the
@@ -40,7 +40,7 @@ func TestControlPlane_CloudLinkUsesBootConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

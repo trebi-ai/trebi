@@ -254,6 +254,7 @@ func (s *Service) Create(ctx context.Context, opts CreateOpts) (*Skill, error) {
 		return nil, err
 	}
 	s.folders.forget(dir)
+	// A read can index the new folder before this insert, so the insert upserts.
 	var srcKind, srcRef string
 	if opts.Source != nil {
 		srcKind, srcRef = opts.Source.Kind, opts.Source.ref()
@@ -280,7 +281,11 @@ func (s *Service) Create(ctx context.Context, opts CreateOpts) (*Skill, error) {
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO skill_index (ref, name, scope, owner_id, workspace_id, provenance, path, hash, used_30d, updated_at,
 				source_kind, source_ref, created_by_kind, created_by_job, created_by_run, status, note)
-			VALUES (?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?)`,
+			VALUES (?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?)
+			ON CONFLICT(ref) DO UPDATE SET name=excluded.name, scope=excluded.scope, owner_id=excluded.owner_id, workspace_id=excluded.workspace_id,
+				provenance=excluded.provenance, path=excluded.path, hash=excluded.hash, used_30d=0, updated_at=excluded.updated_at,
+				source_kind=excluded.source_kind, source_ref=excluded.source_ref, created_by_kind=excluded.created_by_kind,
+				created_by_job=excluded.created_by_job, created_by_run=excluded.created_by_run, status=excluded.status, note=excluded.note`,
 			opts.Ref.String(), opts.Ref.Name, string(opts.Ref.Scope), opts.Ref.Owner, o.WorkspaceID, string(prov), dir, hashDir(dir), now,
 			store.NullStr(srcKind), store.NullStr(srcRef), store.NullStr(by.ActorKind), store.NullStr(by.Job), store.NullStr(by.RunID),
 			string(status), store.NullStr(opts.Note))

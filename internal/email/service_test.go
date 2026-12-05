@@ -930,6 +930,67 @@ func sendAlert(t *testing.T, s *Service, inboxID, subject string, step int) (str
 	return msgID, nil
 }
 
+// TestSendAlertDedupeReturnsStoredMessageID: a repeat of one inbox item and
+// step returns the Message-ID that is stored and linked to the item.
+func TestSendAlertDedupeReturnsStoredMessageID(t *testing.T) {
+	t.Parallel()
+	st := openEmailStore(t)
+	s := testService(st)
+	configureTest(s, "http://127.0.0.1:1")
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := st.DB().ExecContext(t.Context(),
+		`INSERT INTO inbox_items (id, kind, title, alert_kind, subject, revision, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)`,
+		"inbox-1", "failure", "Run failed", "run_failed", "job/ws-1/deploy", 1, now, now); err != nil {
+		t.Fatal(err)
+	}
+	mail := AlertMail{InboxID: "inbox-1", Subject: "[Trebi] deploy failed", Text: "kind: run_failed", To: []string{"ops@example.com"}}
+	row1, id1, err := s.SendAlert(t.Context(), mail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row2, id2, err := s.SendAlert(t.Context(), mail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id1 != id2 || row1.ID != row2.ID {
+		t.Fatalf("repeat = %s/%s, first = %s/%s", row2.ID, id2, row1.ID, id1)
+	}
+	var link string
+	if err := st.DB().QueryRowContext(t.Context(),
+		`SELECT email_message_id FROM inbox_items WHERE id='inbox-1'`).Scan(&link); err != nil || link != id2 {
+		t.Fatalf("inbox link = %q, %v; want %q", link, err, id2)
+	}
+}
+
+// TestSendDedupeKeyQueuesOnce: two sends with one DedupeKey write one mail.
+func TestSendDedupeKeyQueuesOnce(t *testing.T) {
+	t.Parallel()
+	st := openEmailStore(t)
+	s := testService(st)
+	configureTest(s, "http://127.0.0.1:1")
+	if _, err := s.EnsureAddress(t.Context(), "ws_1", "ellis-labs"); err != nil {
+		t.Fatal(err)
+	}
+	opts := SendOpts{
+		WorkspaceID: "ws_1", To: []string{"ops@example.com"}, Subject: "digest", Text: "ready", DedupeKey: "report/run-1",
+	}
+	q1, err := s.Send(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q2, err := s.Send(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q1 != q2 {
+		t.Fatalf("second send = %+v, first = %+v", q2, q1)
+	}
+	var n int
+	if err := st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM email_messages WHERE direction='out'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("email rows = %d, %v", n, err)
+	}
+}
+
 // TestListMessagesMixedCaseIDs proves that lowercase inbound ids and
 // uppercase outbound ids sort and page together by time.
 func TestListMessagesMixedCaseIDs(t *testing.T) {

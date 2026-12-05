@@ -16,6 +16,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/pauses"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -434,7 +435,7 @@ func newPauseEnvJob(t *testing.T, opts daemon.Options, jobMD string) pauseEnv {
 	wsPath := filepath.Join(dir, "ws")
 	jobDir := opsJobDir(t, wsPath, "tick")
 	writeFileAt(t, filepath.Join(jobDir, "JOB.md"), jobMD)
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

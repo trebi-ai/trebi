@@ -160,7 +160,9 @@ return fmt.Errorf("save user %s: %w", id, err)
 - Prefer fakes injected via constructors over monkey-patching or package-level setters.
 - Assert behavior, not log text, unless the log line is the API.
 - External test package (`package foo_test`) only when testing the public API as a client.
-- Race-detect packages that start goroutines: `go test -race ./...`.
+- Test only the packages that you changed: `scripts/test.changed.sh`. Add `--deps` when you change an exported name or the behavior of a package that other packages use. Add `-- -race -count=3` when you change a test that waits or a package that starts goroutines.
+- Do not run `go test ./...` for one change. CI runs all packages.
+- Race-detect the packages that you changed and that start goroutines: `scripts/test.changed.sh -- -race`.
 - A test waits with `waittest.Until` or `waittest.UntilWake` (`internal/waittest`). A timeout or a wall-time bound uses `waittest.D`. A test never sets a fixed deadline of its own. The base deadline is 30 s. A race build doubles it, and `TREBI_TEST_SCALE` scales it.
 - A test never touches the real `~/.trebi`, the real user home, or a real vendor program. Each package whose tests reach `internal/home` has `func TestMain(m *testing.M) { hometest.Main(m) }`. It sets a temporary `HOME` and `TREBI_HOME`, puts failing stubs of the vendor programs first on `PATH`, and fails the run when `home.Base()` is the real Trebi home. The `live` and `live_tui` tags turn this off.
 
@@ -368,14 +370,14 @@ Every service sets `log` in `New` with `slog.Default().With("source", "<service>
 New code must pass:
 
 ```bash
-# On a branch (only files changed vs main):
+# On a branch (only the code that is new against main):
 golangci-lint run --new-from-merge-base=main ./...
 
-# On main, or in CI (the merge-base flag lints nothing when HEAD is main):
+# On main (the merge-base flag lints nothing when HEAD is main):
 golangci-lint run ./...
 ```
 
-See `.golangci.yaml`. CI runs `go test ./...` and `golangci-lint run ./...` on every push. It also runs `go test -race` on the race list on `mini`, in two shards.
+See `.golangci.yaml`. CI runs `go test ./...` on each pull request and on each push to main. CI lints only the new code: the commits of the push to main (`--new-from-rev` with the previous head) or of the pull request. A manual run on main lints all code. CI also runs `go test -race` on the race list on `mini`, in two shards.
 
 `.github/quarantine` lists one test-name regex per line. CI skips these tests with `go test -skip`, and `nightly-tests` runs them five times. Add a line only while the fix of a flaky test is open, and record a defect for each line.
 

@@ -28,6 +28,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -110,7 +111,7 @@ func (f *mailWorkerFake) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // mailPlane is a live control plane with the email channel pointed at the
-// fake Worker. Shadow keeps every ticker quiet; polls run by hand.
+// fake Worker. Slow tickers keep the producers quiet; polls run by hand.
 type mailPlane struct {
 	cp     *daemon.ControlPlane
 	fw     *mailWorkerFake
@@ -206,7 +207,7 @@ func TestEmailPollerWakeApproveReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Shadow skips route delivery, so the test mails the alert itself.
+	// The route may already deliver the alert. SendAlert then returns the stored Message-ID.
 	row, alertMsgID, err := p.cp.Email.SendAlert(ctx, email.AlertMail{
 		InboxID: inbox, Subject: "[trebi] approval requested", Text: "Reply approve or deny.",
 		To: []string{"ops@example.com"},
@@ -446,7 +447,7 @@ done`)
 		t.Fatal(err)
 	}
 
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,8 +457,8 @@ done`)
 	wsSrv := httptest.NewServer(http.HandlerFunc(fw.serve))
 	t.Cleanup(wsSrv.Close)
 
-	// Shadow keeps every producer quiet; a minute keeps every ticker slow.
-	// The test drives the poller by hand.
+	// A minute keeps every ticker slow. The test drives the poller by hand.
+	// Shadow is off, so alert routes deliver.
 	cp := daemon.New(st, daemon.Options{
 		Shadow:            false,
 		ScheduleInterval:  time.Minute,
@@ -629,11 +630,10 @@ func TestAssistantMailTurnContinuesAfterRestart(t *testing.T) {
 	}
 }
 
-// TestReportRunMailsAgentReport: the turn watch reads the owner of a finished
-// report run from the store and mails the last assistant turn to the report
-// recipients once.
-func TestReportRunMailsAgentReport(t *testing.T) {
-	p := startMailPlane(t)
+// finishedReportRun makes a finished report run of the research agent with
+// one assistant turn. The counter reads its report mails.
+func (p *mailPlane) finishedReportRun(t *testing.T) func() int {
+	t.Helper()
 	ctx := t.Context()
 	agentFile := filepath.Join(p.wsPath, "agents", "research", "AGENT.md")
 	body := "---\ntitle: Research\nharness: fake\nreport:\n  every: 168h\n  to: [admins]\n---\n\nResearch things.\n"
@@ -679,6 +679,15 @@ func TestReportRunMailsAgentReport(t *testing.T) {
 		}
 		return n
 	}
+	return reports
+}
+
+// TestReportRunMailsAgentReport: the turn watch reads the owner of a finished
+// report run from the store and mails the last assistant turn to the report
+// recipients once.
+func TestReportRunMailsAgentReport(t *testing.T) {
+	p := startMailPlane(t)
+	reports := p.finishedReportRun(t)
 	p.restart(t)
 	waittest.Until(t, "the report mail", func() bool { return reports() == 1 })
 	p.waitSends(t, 1)
@@ -690,6 +699,30 @@ func TestReportRunMailsAgentReport(t *testing.T) {
 	}
 	// Later ticks send no second mail.
 	time.Sleep(500 * time.Millisecond)
+	if n := reports(); n != 1 {
+		t.Fatalf("report rows = %d, want 1", n)
+	}
+}
+
+// TestSendReportIfDueOnce: two control planes on one store, with ticks that
+// overlap, queue one report mail.
+func TestSendReportIfDueOnce(t *testing.T) {
+	p := startMailPlane(t)
+	ctx := t.Context()
+	reports := p.finishedReportRun(t)
+	other := p.restart(t)
+	var wg sync.WaitGroup
+	for range 4 {
+		for _, cp := range []*daemon.ControlPlane{p.cp, other} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				cp.TurnWatchTick(ctx)
+			}()
+		}
+	}
+	// Each tick runs to its end, so the count is final here.
+	wg.Wait()
 	if n := reports(); n != 1 {
 		t.Fatalf("report rows = %d, want 1", n)
 	}
@@ -751,7 +784,8 @@ echo '{"type":"assistant","text":"finished"}'; echo '{"type":"result","subtype":
 done`
 
 // restart starts a second control plane on the same store, as a daemon
-// restart does. Its watcher runs fast.
+// restart does. Its watcher runs fast. The first plane stays up on purpose:
+// both watchers then test the dedupe of the report mail.
 func (p *mailPlane) restart(t *testing.T) *daemon.ControlPlane {
 	t.Helper()
 	cp := daemon.New(p.st, daemon.Options{

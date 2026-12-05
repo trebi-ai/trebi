@@ -3,15 +3,14 @@ name: check
 # The gate. This repository does not release: trebi-pro tags the version and
 # creates the release on this repository (see ../CLAUDE.md).
 #
-# On main the gate runs inside dispatch.yml, which calls this workflow, so a
-# push to main is excluded here and does not run it twice. Tags are excluded
-# too: trebi-pro tags a commit this gate already passed.
+# On main the gate runs inside dispatch.yml, which calls this workflow. A
+# branch runs it through its pull request; a branch push alone does not, so
+# one commit does not run the gate twice. Run it by hand on a branch with no
+# pull request.
 on:
-  push:
-    branches-ignore: [main]
-    tags-ignore: ["**"]
   pull_request:
   workflow_call:
+  workflow_dispatch:
 
 concurrency:
   group: check-${{ github.ref }}
@@ -46,11 +45,12 @@ jobs:
   # so a rerun of failed jobs repeats only the shard that failed. Run them on
   # mini. A fork PR runs them on mpc. The repository variable
   # TREBI_RACE_RUNS_ON (a JSON array of labels) overrides the default.
-  # On mini (2026-11-18): daemon 5.2 min, other 2.1 min. On mpc: about 14 and 20.
+  # On mini (2026-12-03): daemon about 2 min, other about 1.5 min. On mpc
+  # (2026-11-18): about 14 and 20, so the timeout follows the host.
   race:
     name: race (${{ matrix.shard }})
     runs-on: ${{ fromJSON(github.event.pull_request.head.repo.fork && '["self-hosted","Linux","X64"]' || vars.TREBI_RACE_RUNS_ON || '["self-hosted","macOS","ARM64"]') }}
-    timeout-minutes: 25
+    timeout-minutes: ${{ (github.event.pull_request.head.repo.fork || vars.TREBI_RACE_RUNS_ON) && 30 || 12 }}
     strategy:
       fail-fast: false
       matrix:
@@ -71,20 +71,21 @@ jobs:
       - name: go test -race
         env:
           PKGS: ${{ matrix.pkgs }}
+          RACE_TIMEOUT: ${{ (github.event.pull_request.head.repo.fork || vars.TREBI_RACE_RUNS_ON) && '25m' || '8m' }}
         run: |
           skip=$(grep -v '^[[:space:]]*$' .github/quarantine | paste -sd'|' - || true)
           args=()
           [ -n "$skip" ] && args=(-skip "$skip")
           # shellcheck disable=SC2086
-          go test -race -timeout 20m "${args[@]}" $PKGS
+          go test -race -timeout "$RACE_TIMEOUT" "${args[@]}" $PKGS
 
   lint:
     runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
-          # Full history: --new-from-merge-base needs the merge base with origin/main.
+          # Full history: --new-from-rev and --new-from-merge-base need old commits.
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
@@ -92,17 +93,39 @@ jobs:
           # The self-hosted runners keep the module cache on disk; uploading
           # it as an Actions cache takes longer than the build.
           cache: false
+      # Lint only the new code: the commits of this push, of the PR, or of the
+      # branch. A run on main with no usable base lints all code.
+      - name: Pick the lint base
+        id: base
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base=""
+          case "$EVENT" in
+            pull_request) base="$PR_BASE" ;;
+            push) base="$BEFORE" ;;
+          esac
+          if [[ -n "$base" && ! "$base" =~ ^0+$ ]] && git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "args=--new-from-rev=$base" >>"$GITHUB_OUTPUT"
+          elif [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
+            echo "args=--new-from-merge-base=origin/main" >>"$GITHUB_OUTPUT"
+          else
+            echo "args=" >>"$GITHUB_OUTPUT"
+          fi
       - uses: golangci/golangci-lint-action@v8
         with:
           version: v2.13
-          args: --new-from-merge-base=origin/main ./...
+          args: ${{ steps.base.outputs.args }} ./...
 
   # The ui build tag embeds internal/ui/dist, which is git-ignored. The
   # committed fixture makes this runnable on every push and on fork PRs with
   # no secret and no network. See docs/plans/2026-09-18-release-versioning.md.
   tagged-build:
     runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -117,5 +140,8 @@ jobs:
           cp -R internal/ui/testdata/dist/. internal/ui/dist/
       - name: go build -tags ui
         run: go build -tags ui ./cmd/trebi
+      # TestRootServesUI is the one ui-tag test in api. The test job runs the rest.
       - name: go test -tags ui
-        run: go test -tags ui ./internal/ui/... ./internal/api/...
+        run: |
+          go test -tags ui ./internal/ui/...
+          go test -tags ui -run '^TestRootServesUI$' ./internal/api

@@ -99,6 +99,10 @@ func (s *Service) HarnessFindings(ctx context.Context) []Finding {
 		if err != nil {
 			return nil, err
 		}
+		// A cancelled round holds partial results: do not cache them.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		doctorCache.mu.Lock()
 		doctorCache.key = key
 		doctorCache.at = time.Now()

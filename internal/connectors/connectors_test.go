@@ -28,32 +28,16 @@ import (
 	"github.com/trebi-ai/trebi/internal/secretsvc"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
-
-// templateDB is a migrated store that openStack copies: the migrations are slow under -race.
-var templateDB string //nolint:gochecknoglobals // set once in TestMain, read only
 
 func TestMain(m *testing.M) {
 	if fakeadapter.Enabled() {
 		os.Exit(fakeadapter.Main())
 	}
-	dir, err := os.MkdirTemp("", "connectors-test")
-	if err != nil {
-		panic(err)
-	}
-	templateDB = filepath.Join(dir, "t.db")
-	st, err := store.OpenPath(templateDB)
-	if err != nil {
-		panic(err)
-	}
-	if err := st.Close(); err != nil {
-		panic(err)
-	}
-	code := hometest.Run(m)
-	_ = os.RemoveAll(dir) // a leftover temp dir is harmless
-	os.Exit(code)
+	hometest.Main(m)
 }
 
 // spec is a short form of an inline connection with an events block. The
@@ -2047,15 +2031,7 @@ func openStack(t *testing.T) (*store.Store, *workspaces.Service, *connectors.Ser
 	home.SetBase(dir)
 	t.Setenv("TREBI_HOME", dir)
 	t.Cleanup(func() { home.SetBase("") })
-	db, err := os.ReadFile(templateDB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "t.db")
-	if err := os.WriteFile(path, db, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	st, err := store.OpenPath(path)
+	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
