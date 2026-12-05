@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 84
+const SchemaVersion = 85
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -47,6 +47,8 @@ func migrations() []string {
 		ALTER TABLE outbox ADD COLUMN place_json TEXT;
 		UPDATE inbox_items SET actions = REPLACE(REPLACE(actions, 'scope=contacts', 'scope=contact'), '"send_release_contacts"', '"send_allow_contact"')
 		WHERE alert_kind = 'send_held' AND done_at IS NULL;`,
+		// 85: a usage window can say that the use is below a level, with no exact number.
+		`ALTER TABLE harness_usage ADD COLUMN below_percent REAL NOT NULL DEFAULT 0;`,
 	}
 }
 

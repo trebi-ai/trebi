@@ -10,6 +10,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/dispatch"
+	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/pauses"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/schedule"
@@ -51,10 +52,23 @@ func (c *ControlPlane) pauseTick(ctx context.Context) {
 	c.autoPause(ctx)
 }
 
-// autoPause pauses each harness with a usage window at its pause_at
+// autoPause ends the limit pauses that a new read shows below their
+// percent, and pauses each harness with a usage window at its pause_at
 // percent, or with a hard limit.
 func (c *ControlPlane) autoPause(ctx context.Context) {
 	cfg, _ := config.Load()
+	limits, err := c.harnessLimits(ctx)
+	if err != nil {
+		c.log.Warn("auto pause", "error", err)
+		return
+	}
+	for _, l := range limits {
+		c.limitStep(ctx, cfg, *l)
+	}
+}
+
+// harnessLimits reads the stored usage windows and hard limits by harness.
+func (c *ControlPlane) harnessLimits(ctx context.Context) (map[string]*pauses.Limit, error) {
 	limits := map[string]*pauses.Limit{}
 	get := func(name string) *pauses.Limit {
 		if limits[name] == nil {
@@ -65,8 +79,7 @@ func (c *ControlPlane) autoPause(ctx context.Context) {
 	if c.Usage != nil {
 		usage, err := c.Usage.Store().List(ctx)
 		if err != nil {
-			c.log.Warn("auto pause usage", "error", err)
-			return
+			return nil, fmt.Errorf("usage: %w", err)
 		}
 		for _, u := range usage {
 			get(u.Harness).Windows = u.Windows
@@ -74,30 +87,58 @@ func (c *ControlPlane) autoPause(ctx context.Context) {
 	}
 	rows, err := c.Store.DB().QueryContext(ctx, `SELECT name FROM harness_state WHERE limit_exceeded = 1`)
 	if err != nil {
-		c.log.Warn("auto pause limits", "error", err)
-		return
+		return nil, fmt.Errorf("limits: %w", err)
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var name string
 		if rows.Scan(&name) == nil {
 			get(name).Hit = true
 		}
 	}
-	_ = rows.Close() // read-only rows
-	for name, l := range limits {
-		pauseAt := cfg.HarnessPauseAt(name)
-		if pauseAt == 0 && cfg.HarnessBackup(name) != "" {
-			pauseAt = 100
-		}
-		p, changed, err := c.Pauses.AutoPause(ctx, *l, pauseAt)
-		if err != nil {
-			c.log.Warn("auto pause", "harness", name, "error", err)
-			continue
-		}
-		if changed && !c.backupTakes(ctx, cfg, p) {
-			c.raiseHarnessPaused(ctx, p)
-		}
+	return limits, rows.Err()
+}
+
+// limitStep ends the limit pause of one harness when its read is below the
+// pause percent, else pauses it near its limit. It reports whether a pause
+// ended.
+func (c *ControlPlane) limitStep(ctx context.Context, cfg *config.Config, l pauses.Limit) (ended bool) {
+	pauseAt := cfg.HarnessPauseAt(l.Harness)
+	if pauseAt == 0 && cfg.HarnessBackup(l.Harness) != "" {
+		pauseAt = 100
 	}
+	if _, ended, err := c.Pauses.EndOnRead(ctx, l, pauseAt); err != nil {
+		c.log.Warn("end pause on read", "harness", l.Harness, "error", err)
+	} else if ended {
+		return true
+	}
+	p, changed, err := c.Pauses.AutoPause(ctx, l, pauseAt)
+	if err != nil {
+		c.log.Warn("auto pause", "harness", l.Harness, "error", err)
+		return false
+	}
+	if changed && !c.backupTakes(ctx, cfg, p) {
+		c.raiseHarnessPaused(ctx, p)
+	}
+	return false
+}
+
+var _ harness.ReadHook = (*ControlPlane)(nil)
+
+// LimitsRead runs the pause rules for one harness after a limits read. It
+// returns true when the read ended a pause.
+func (c *ControlPlane) LimitsRead(ctx context.Context, name string) bool {
+	limits, err := c.harnessLimits(ctx)
+	if err != nil {
+		c.log.Warn("limits read", "harness", name, "error", err)
+		return false
+	}
+	l := limits[name]
+	if l == nil {
+		return false
+	}
+	cfg, _ := config.Load()
+	return c.limitStep(ctx, cfg, *l)
 }
 
 // backupTakes reports whether a backup of the paused harness can run its
@@ -147,7 +188,7 @@ func (c *ControlPlane) PauseEnded(ctx context.Context, p pauses.Pause) {
 			}
 		}
 	}
-	if p.EndedBy == pauses.EndedByExpiry {
+	if p.EndedBy == pauses.EndedByExpiry || p.EndedBy == pauses.EndedByRead {
 		c.raisePauseEnded(ctx, p, misses)
 	}
 }

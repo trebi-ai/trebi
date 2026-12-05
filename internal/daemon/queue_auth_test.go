@@ -72,6 +72,7 @@ func TestQueueDrain_AuthMissingBlocks(t *testing.T) {
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	quietUsage(cp, st)
 	cp.Start(runCtx)
 	defer cp.Stop()
 
@@ -150,6 +151,7 @@ func TestQueueDrain_IfRunningSkipResult(t *testing.T) {
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	quietUsage(cp, st)
 	cp.Start(runCtx)
 	defer cp.Stop()
 

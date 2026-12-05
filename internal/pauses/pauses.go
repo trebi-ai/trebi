@@ -56,6 +56,8 @@ type EndedBy string
 const (
 	EndedByUser   EndedBy = "user"
 	EndedByExpiry EndedBy = "expiry"
+	// EndedByRead is a limits read that shows the harness below its pause percent.
+	EndedByRead EndedBy = "read"
 )
 
 // CreatedByTrebi is the created_by of an automatic pause.
@@ -585,6 +587,39 @@ func (s *Service) AutoPause(ctx context.Context, l Limit, pauseAt int) (Pause, b
 	p, _, err := s.Set(ctx, SetOpts{Scope: ScopeHarness, Target: l.Harness, Until: &until, Missed: MissedSkip,
 		Source: SourceLimit, Note: "Near the usage limit", CreatedBy: CreatedByTrebi})
 	return p, err == nil, err
+}
+
+// EndOnRead ends the open limit pause of l.Harness that Trebi made when a
+// read after the start of the pause shows each window below pauseAt
+// percent and no hard limit. pauseAt 0 counts as 100. The bool is true
+// when the pause ended.
+func (s *Service) EndOnRead(ctx context.Context, l Limit, pauseAt int) (Pause, bool, error) {
+	if l.Hit || l.Harness == "" || len(l.Windows) == 0 {
+		return Pause{}, false, nil
+	}
+	if pauseAt <= 0 {
+		pauseAt = 100
+	}
+	open, err := s.query(ctx, `WHERE p.scope = 'harness' AND p.target = ? AND p.ended_at IS NULL`, l.Harness)
+	if err != nil || len(open) == 0 {
+		return Pause{}, false, err
+	}
+	p := open[0]
+	if !p.Active || p.Source != SourceLimit || p.CreatedBy != CreatedByTrebi {
+		return Pause{}, false, nil
+	}
+	start := store.ParseTS(p.CreatedAt)
+	for _, w := range l.Windows {
+		below := w.UsedPercent < float64(pauseAt)
+		if w.BelowPercent > 0 {
+			below = w.BelowPercent <= float64(pauseAt)
+		}
+		if !below || !store.ParseTS(w.ObservedAt).After(start) {
+			return Pause{}, false, nil
+		}
+	}
+	ended, err := s.end(ctx, p, EndedByRead)
+	return ended, err == nil, err
 }
 
 // ParseFor reads the length of a pause: a Go duration ("90m", "3h") or a
