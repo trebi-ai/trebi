@@ -26,7 +26,7 @@ jobs:
       TREBI_TEST_SCALE: "2"
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           # The self-hosted runners keep the module cache on disk; uploading
@@ -64,7 +64,7 @@ jobs:
       TREBI_TEST_SCALE: "2"
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: false
@@ -86,7 +86,7 @@ jobs:
         with:
           # Full history: --new-from-merge-base needs the merge base with origin/main.
           fetch-depth: 0
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           # The self-hosted runners keep the module cache on disk; uploading
@@ -105,7 +105,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           # The self-hosted runners keep the module cache on disk; uploading
