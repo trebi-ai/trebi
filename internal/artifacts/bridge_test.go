@@ -180,18 +180,18 @@ func TestContractFixtures(t *testing.T) {
 	mark("dataset-index.v1")
 	var idx DatasetIndex
 	strictRoundTrip(t, "dataset-index.v1", readFixture(t, "dataset-index.v1"), &idx)
-	require.Equal(t, IndexVersion, idx.V)
-	require.NoError(t, idx.Schema.check())
+	expectEqual(t, IndexVersion, idx.V)
+	mustNoErr(t, idx.Schema.check())
 	var rows int64
 	for _, f := range idx.Files {
 		rows += f.Rows
-		require.Len(t, f.SHA256, 64)
-		require.NotEmpty(t, f.Min)
-		require.NotEmpty(t, f.Max)
+		expectEqual(t, 64, len(f.SHA256))
+		expectTrue(t, f.Min != nil, "file has no min")
+		expectTrue(t, f.Max != nil, "file has no max")
 	}
-	require.Equal(t, idx.Rows, rows)
+	expectEqual(t, idx.Rows, rows)
 	for _, r := range idx.Head {
-		require.Len(t, r, len(idx.Schema))
+		expectEqual(t, len(idx.Schema), len(r))
 	}
 
 	// No file without a check.
