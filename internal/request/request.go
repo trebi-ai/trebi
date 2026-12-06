@@ -3501,7 +3501,7 @@ func listQuery(path, cursor string, limit int) string {
 // job:<name>, or agent:<name>.
 type ArtifactFilter struct {
 	Workspace, Owner, Kind, Query, Cursor, Conversation string
-	Live                                                *bool
+	Data                                                *bool // true: only artifacts with datasets
 	Limit                                               int
 }
 
@@ -3509,8 +3509,8 @@ type ArtifactFilter struct {
 func BuildArtifactListPath(f ArtifactFilter) string {
 	q := map[string]string{"workspace": f.Workspace, "owner": f.Owner, "kind": f.Kind, "q": f.Query, "cursor": f.Cursor,
 		"conversation": f.Conversation}
-	if f.Live != nil {
-		q["live"] = strconv.FormatBool(*f.Live)
+	if f.Data != nil {
+		q["data"] = strconv.FormatBool(*f.Data)
 	}
 	if f.Limit > 0 {
 		q["limit"] = strconv.Itoa(f.Limit)
@@ -3542,22 +3542,16 @@ func (a ArtifactRef) VersionsPath() string { return a.path("/versions", nil) }
 // VersionPath builds GET /v1/artifacts/{id}/versions/{n}; n is a number or latest.
 func (a ArtifactRef) VersionPath(n string) string { return a.path("/versions/"+url.PathEscape(n), nil) }
 
-// ContentOpts are the query of the content route. A live version binds
-// Snapshot (default the newest); Raw gives the template.
+// ContentOpts are the query of the content route.
 type ContentOpts struct {
 	Download bool
-	Raw      bool
-	Snapshot string
 }
 
 // ContentPath builds GET /v1/artifacts/{id}/versions/{n}/content.
 func (a ArtifactRef) ContentPath(n string, o ContentOpts) string {
-	q := map[string]string{"snapshot": o.Snapshot}
+	q := map[string]string{}
 	if o.Download {
 		q["download"] = "1"
-	}
-	if o.Raw {
-		q["raw"] = "1"
 	}
 	return a.path("/versions/"+url.PathEscape(n)+"/content", q)
 }
@@ -3666,25 +3660,6 @@ func (a ArtifactRef) DatasetVersionsPath(name string, limit int) string {
 func (a ArtifactRef) DatasetAppend(name string, columns []string, rows [][]string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: a.path("/datasets/"+url.PathEscape(name)+"/rows", nil),
 		Body: map[string]any{"columns": columns, "rows": rows}}
-}
-
-// SnapshotsPath builds GET /v1/artifacts/{id}/snapshots.
-func (a ArtifactRef) SnapshotsPath(limit int) string {
-	q := map[string]string{}
-	if limit > 0 {
-		q["limit"] = strconv.Itoa(limit)
-	}
-	return a.path("/snapshots", q)
-}
-
-// SnapshotPath builds GET /v1/artifacts/{id}/snapshots/{sid}, or its /data
-// route.
-func (a ArtifactRef) SnapshotPath(sid string, data bool) string {
-	tail := "/snapshots/" + url.PathEscape(sid)
-	if data {
-		tail += "/data"
-	}
-	return a.path(tail, nil)
 }
 
 // ArtifactSchedule is the body of PUT /v1/artifacts/{id}/schedule.
@@ -3851,7 +3826,6 @@ type ArtifactPutSpec struct {
 	Remove        []string
 	Mode          string // patch (default) or replace
 	FromDir       string // a folder in the working dir of a run
-	Live          any    // {params, sources} of a live template
 }
 
 // ArtifactFileSpec is one file of a bundle save. Give Content,
@@ -3897,9 +3871,6 @@ func (p ArtifactPutSpec) Build() HTTPRequest {
 	}
 	if len(p.Remove) > 0 {
 		body["remove"] = p.Remove
-	}
-	if p.Live != nil {
-		body["live"] = p.Live
 	}
 	return HTTPRequest{Method: "POST", Path: "/v1/artifacts", Body: body}
 }

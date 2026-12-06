@@ -1409,7 +1409,7 @@ func pathKeyDescriptions() map[string]string {
 		"decisions.samples":             "Calls for each check; above 1 the answers are a vote (default 1)",
 		"artifacts.max_bytes":           "Size cap of one artifact file in bytes (default 26214400)",
 		"artifacts.keep_versions":       "Versions to keep for each artifact (default 10)",
-		"artifacts.keep_snapshots":      "Keep a snapshot of a live artifact this long (default 2160h)",
+		"artifacts.keep_snapshots":      "Keep an old data version of a dataset this long (default 2160h)",
 		"ui.public_url":                 "Base URL of the links in alert mail (default: the daemon listener URL)",
 		"user.name":                     "Your name, as the assistant and mail use it",
 		"user.timezone":                 "Your time zone for schedules with no zone, for example Europe/Berlin (default: the zone of this machine)",

@@ -181,6 +181,12 @@ func NewService(st *store.Store, blobs *Blobs, rs Runs, jobs Jobs, cfg Config) *
 	}
 }
 
+// WithOperations wires the connection operations that the datasets read.
+func (s *Service) WithOperations(ops Operations) *Service {
+	s.ops = ops
+	return s
+}
+
 // WithAlerts wires the inbox item of an artifact that waits for access.
 func (s *Service) WithAlerts(a Alerter) *Service {
 	s.alerts = a
@@ -220,7 +226,7 @@ type Artifact struct {
 	Name          string   `json:"name"`
 	Title         string   `json:"title"`
 	Kind          Kind     `json:"kind"`
-	Live          bool     `json:"live"`
+	DatasetCount  int      `json:"dataset_count"`
 	LatestVersion int      `json:"latest_version"`
 	KeepVersions  *int     `json:"keep_versions,omitempty"`
 	Schedule      string   `json:"schedule,omitempty"`
@@ -269,7 +275,6 @@ type Version struct {
 	ConversationID string    `json:"conversation_id,omitempty"`
 	Author         string    `json:"author,omitempty"`
 	BaseN          *int      `json:"base_n,omitempty"`
-	Live           *Live     `json:"live,omitempty"`
 	Pinned         bool      `json:"pinned"`
 	Delivered      bool      `json:"delivered"`
 	CreatedAt      time.Time `json:"created_at"`
@@ -289,7 +294,6 @@ type VersionRef struct {
 type Delivery struct {
 	EmailID     string    `json:"email_id"`
 	Version     int       `json:"version"`
-	SnapshotID  string    `json:"snapshot_id,omitempty"`
 	Recipients  string    `json:"recipients"`
 	Subject     string    `json:"subject"`
 	Disposition string    `json:"disposition"`
@@ -331,7 +335,6 @@ type PutOpts struct {
 	Base       *int
 	BaseRev    *int
 	Origin     Origin
-	Live       *Live // optional: the sources of a live template
 	// OneFile is the one-file shorthand: the artifact must hold at most one
 	// file, and a file with no Path takes the path of the current entry.
 	OneFile bool
@@ -384,14 +387,6 @@ func (s *Service) Put(ctx context.Context, o PutOpts) (Version, error) {
 	default:
 		return Version{}, invalid("mode", "must be patch or replace")
 	}
-	if o.Live != nil {
-		if errs := o.Live.Check(); len(errs) > 0 {
-			return Version{}, &InvalidError{Fields: errs}
-		}
-		if err := s.checkOps(ctx, o.Workspace, liveOps(o.Live)); err != nil {
-			return Version{}, err
-		}
-	}
 	in, err := s.stage(ctx, o)
 	if err != nil {
 		return Version{}, err
@@ -412,7 +407,11 @@ func SkipDirFile(rel string) bool {
 	return strings.HasPrefix(path.Base(rel), ".trebi-write-")
 }
 
-const artifactSelect = `SELECT id, workspace_id, owner_kind, owner_id, name, title, kind, live, latest_version,
+// datasetCountSQL counts the datasets that the manifest of the newest version declares.
+const datasetCountSQL = `COALESCE((SELECT COUNT(*) FROM artifact_versions dv, json_each(CASE WHEN dv.manifest_json = '' THEN '{}'
+  ELSE dv.manifest_json END, '$.datasets') WHERE dv.artifact_id = artifacts.id AND dv.n = artifacts.latest_version), 0)`
+
+const artifactSelect = `SELECT id, workspace_id, owner_kind, owner_id, name, title, kind, ` + datasetCountSQL + `, latest_version,
   keep_versions, schedule, deliver_json, conversation_id, chat_version, revision, created_at, updated_at FROM artifacts`
 
 type scanner interface{ Scan(dest ...any) error }
@@ -421,7 +420,7 @@ func scanArtifact(row scanner) (Artifact, error) {
 	var a Artifact
 	var kind, deliver, created, updated string
 	var keep sql.NullInt64
-	if err := row.Scan(&a.ID, &a.Workspace, &a.OwnerKind, &a.OwnerID, &a.Name, &a.Title, &kind, &a.Live, &a.LatestVersion,
+	if err := row.Scan(&a.ID, &a.Workspace, &a.OwnerKind, &a.OwnerID, &a.Name, &a.Title, &kind, &a.DatasetCount, &a.LatestVersion,
 		&keep, &a.Schedule, &deliver, &a.ConversationID, &a.chatVersion, &a.Revision, &created, &updated); err != nil {
 		return Artifact{}, err
 	}
@@ -514,7 +513,7 @@ type ListFilter struct {
 	OwnerKind    string
 	OwnerID      string
 	Kind         Kind
-	Live         *bool
+	Data         *bool // true: only artifacts with datasets; false: only artifacts with none
 	Query        string
 	Cursor       string
 	Limit        int
@@ -573,7 +572,7 @@ func decodeCursor(c string) (at, id string, err error) {
 }
 
 const versionSelect = `SELECT v.artifact_id, v.n, COALESCE(f.sha256, ''), v.size_bytes, COALESCE(f.mime, ''), v.entry,
-  v.note, v.origin_kind, v.run_id, v.conversation_id, v.author, v.base_n, v.sources_json, v.params_json,
+  v.note, v.origin_kind, v.run_id, v.conversation_id, v.author, v.base_n,
   v.pinned, v.created_at, v.manifest_json, v.rev, v.updated_at,
   (SELECT COUNT(*) FROM artifact_files c WHERE c.artifact_id = v.artifact_id AND c.n = v.n),
   EXISTS (SELECT 1 FROM email_messages e WHERE e.artifact_id = v.artifact_id AND e.artifact_version = v.n)
@@ -582,15 +581,14 @@ const versionSelect = `SELECT v.artifact_id, v.n, COALESCE(f.sha256, ''), v.size
 func scanVersion(row scanner) (Version, error) {
 	var v Version
 	var base sql.NullInt64
-	var sources, params, created, manifest, updated string
+	var created, manifest, updated string
 	if err := row.Scan(&v.ArtifactID, &v.N, &v.SHA256, &v.SizeBytes, &v.MIME, &v.Entry, &v.Note, &v.OriginKind, &v.RunID,
-		&v.ConversationID, &v.Author, &base, &sources, &params, &v.Pinned, &created,
+		&v.ConversationID, &v.Author, &base, &v.Pinned, &created,
 		&manifest, &v.Rev, &updated, &v.FileCount, &v.Delivered); err != nil {
 		return Version{}, err
 	}
 	v.FileName = path.Base(v.Entry)
 	v.BaseN = intPtr(base)
-	v.Live = decodeLive(sources, params)
 	if manifest != "" {
 		v.Manifest, _ = ParseManifest([]byte(manifest)) // the service wrote a valid manifest
 	}
@@ -710,8 +708,8 @@ func (s *Service) Body(ctx context.Context, ref email.ArtifactRef) (email.Artifa
 		d, _ := ParseDraft(data)
 		b.Content = []byte(d.Body)
 	}
-	if v.Live != nil {
-		return s.liveBody(ctx, b, a, ref.SnapshotID)
+	if v.Manifest != nil && len(v.Manifest.Datasets) > 0 {
+		return s.dataBody(ctx, b, a)
 	}
 	return b, nil
 }
@@ -788,7 +786,7 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if s.sched != nil && a.Schedule != "" {
+	if s.sched != nil {
 		if err := s.sched.DeleteArtifact(ctx, id); err != nil {
 			return err
 		}
@@ -826,7 +824,7 @@ func (s *Service) Deliveries(ctx context.Context, id string) ([]Delivery, error)
 	if _, err := s.Get(ctx, id); err != nil {
 		return nil, err
 	}
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT id, COALESCE(artifact_version, 0), snapshot_id, recipients, subject, disposition, created_at
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT id, COALESCE(artifact_version, 0), recipients, subject, disposition, created_at
   FROM email_messages WHERE artifact_id=? ORDER BY created_at DESC`, id)
 	if err != nil {
 		return nil, err
@@ -836,7 +834,7 @@ func (s *Service) Deliveries(ctx context.Context, id string) ([]Delivery, error)
 	for rows.Next() {
 		var d Delivery
 		var created string
-		if err := rows.Scan(&d.EmailID, &d.Version, &d.SnapshotID, &d.Recipients, &d.Subject, &d.Disposition, &created); err != nil {
+		if err := rows.Scan(&d.EmailID, &d.Version, &d.Recipients, &d.Subject, &d.Disposition, &created); err != nil {
 			return nil, err
 		}
 		d.CreatedAt = parseTime(created)
@@ -878,14 +876,9 @@ func (s *Service) Prune(ctx context.Context, now time.Time) (PruneStats, error) 
 	}
 	n, _ = res.RowsAffected()
 	st.DataVersions = int(n)
-	if _, err := s.st.DB().ExecContext(ctx, `DELETE FROM artifact_snapshots WHERE pinned = 0 AND created_at < ?
-  AND NOT EXISTS (SELECT 1 FROM email_messages e WHERE e.snapshot_id = artifact_snapshots.id)`,
-		fmtTime(now.Add(-s.cfg.KeepSnapshots))); err != nil {
-		return st, err
-	}
 	used := map[string]bool{}
 	var shas []string
-	if err := s.ids(ctx, &shas, `SELECT sha256 FROM artifact_files UNION SELECT data_sha256 FROM artifact_snapshots
+	if err := s.ids(ctx, &shas, `SELECT sha256 FROM artifact_files
   UNION SELECT raw_sha256 FROM decisions UNION SELECT sha256 FROM dataset_files
   UNION SELECT index_sha256 FROM dataset_versions`); err != nil {
 		return st, err
@@ -1124,6 +1117,8 @@ type bundle struct {
 	entry    string
 	manifest string
 	ops      []OpRef
+	datasets int
+	refresh  map[string]string // dataset name → refresh schedule, for the datasets with a source
 	total    int64
 }
 
@@ -1135,6 +1130,7 @@ func (s *Service) insert(ctx context.Context, o PutOpts, in []staged) (Version, 
 	var v Version
 	var a *Artifact
 	var pending []OpRef
+	var refresh map[string]string
 	err := s.st.WithTx(ctx, func(tx *sql.Tx) error {
 		cur, h, err := s.currentHead(ctx, tx, o)
 		if err != nil {
@@ -1144,13 +1140,9 @@ func (s *Service) insert(ctx context.Context, o PutOpts, in []staged) (Version, 
 		if err != nil {
 			return err
 		}
-		spec, err := liveSpec(ctx, tx, cur, o.Live, b.kind)
-		if err != nil {
-			return err
-		}
-		inPlace := cur != nil && h != nil && spec == nil && h.open(o.Origin, now, s.cfg.SessionGap)
+		inPlace := cur != nil && h != nil && h.open(o.Origin, now, s.cfg.SessionGap)
 		a = nextArtifact(cur, o, b.kind, inPlace)
-		a.Live = a.Live || spec != nil
+		a.DatasetCount, refresh = b.datasets, b.refresh
 		was := a.LatestVersion
 		if cur != nil && !inPlace {
 			was--
@@ -1161,12 +1153,12 @@ func (s *Service) insert(ctx context.Context, o PutOpts, in []staged) (Version, 
 		if inPlace {
 			err = s.updateVersion(ctx, tx, a, h, b, o, ts)
 		} else {
-			err = s.insertVersion(ctx, tx, a, b, o, spec, ts)
+			err = s.insertVersion(ctx, tx, a, b, o, ts)
 		}
 		if err != nil {
 			return err
 		}
-		if pending, err = s.requestAccess(ctx, tx, a, a.LatestVersion, append(b.ops, liveOps(spec)...), o.Origin); err != nil {
+		if pending, err = s.requestAccess(ctx, tx, a, a.LatestVersion, b.ops, o.Origin); err != nil {
 			return err
 		}
 		v, err = s.finishVersion(ctx, tx, a, b, cur == nil)
@@ -1176,6 +1168,7 @@ func (s *Service) insert(ctx context.Context, o PutOpts, in []staged) (Version, 
 		return Version{}, err
 	}
 	s.st.NotifyBus()
+	s.scheduleDatasets(ctx, a, refresh)
 	if o.Origin.Kind == OriginUser {
 		s.resolveAccess(ctx, a.ID)
 	} else if len(pending) > 0 {
@@ -1241,13 +1234,12 @@ func (s *Service) finishVersion(ctx context.Context, tx *sql.Tx, a *Artifact, b 
 	return v, err
 }
 
-func (s *Service) insertVersion(ctx context.Context, tx *sql.Tx, a *Artifact, b bundle, o PutOpts, spec *Live, ts string) error {
-	sources, params := encodeLive(spec)
+func (s *Service) insertVersion(ctx context.Context, tx *sql.Tx, a *Artifact, b bundle, o PutOpts, ts string) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO artifact_versions (artifact_id, n, size_bytes, note, origin_kind, run_id,
-  conversation_id, author, base_n, sources_json, params_json, created_at, entry, manifest_json, rev, updated_at)
-  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)`,
+  conversation_id, author, base_n, created_at, entry, manifest_json, rev, updated_at)
+  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?)`,
 		a.ID, a.LatestVersion, b.total, o.Note, o.Origin.Kind, o.Origin.RunID, o.Origin.ConversationID, o.Origin.Author,
-		nullInt(o.Base), sources, params, ts, b.entry, b.manifest, ts)
+		nullInt(o.Base), ts, b.entry, b.manifest, ts)
 	return err
 }
 
@@ -1301,6 +1293,14 @@ func (s *Service) build(ctx context.Context, tx *sql.Tx, cur *Artifact, h *head,
 			return bundle{}, &InvalidError{Fields: errs}
 		}
 		b.manifest = string(raw)
+		b.datasets = len(m.Datasets)
+		specs, _ := m.datasets() // ParseManifest checked the manifest
+		b.refresh = map[string]string{}
+		for name, spec := range specs {
+			if spec.Refresh != "" && spec.Source != nil {
+				b.refresh[name] = spec.Refresh
+			}
+		}
 		b.ops = RequiredOps(*m)
 		curID := ""
 		if cur != nil {
@@ -1313,9 +1313,6 @@ func (s *Service) build(ctx context.Context, tx *sql.Tx, cur *Artifact, h *head,
 		if err := s.checkOps(ctx, o.Workspace, fresh); err != nil {
 			return bundle{}, err
 		}
-	}
-	if o.Live != nil && (m != nil || len(paths) > 1) {
-		return bundle{}, invalid("live", "a live template is one file")
 	}
 	var errs []FieldError
 	if b.entry, errs = resolveEntry(m, paths); len(errs) > 0 {
@@ -1440,12 +1437,12 @@ func (s *Service) readBlob(sha string) ([]byte, error) {
 func writeArtifactRow(ctx context.Context, tx *sql.Tx, a *Artifact, create bool, ts string, was int) error {
 	if create {
 		_, err := tx.ExecContext(ctx, `INSERT INTO artifacts (id, workspace_id, owner_kind, owner_id, name, title, kind,
-  live, latest_version, revision, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,1,1,?,?)`,
-			a.ID, a.Workspace, a.OwnerKind, a.OwnerID, a.Name, a.Title, string(a.Kind), a.Live, ts, ts)
+  latest_version, revision, created_at, updated_at) VALUES (?,?,?,?,?,?,?,1,1,?,?)`,
+			a.ID, a.Workspace, a.OwnerKind, a.OwnerID, a.Name, a.Title, string(a.Kind), ts, ts)
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE artifacts SET latest_version=?, title=?, kind=?, live=?, revision=?,
-  updated_at=? WHERE id=? AND latest_version=?`, a.LatestVersion, a.Title, string(a.Kind), a.Live,
+	res, err := tx.ExecContext(ctx, `UPDATE artifacts SET latest_version=?, title=?, kind=?, revision=?,
+  updated_at=? WHERE id=? AND latest_version=?`, a.LatestVersion, a.Title, string(a.Kind),
 		a.Revision, ts, a.ID, was)
 	if err != nil {
 		return err
@@ -1501,7 +1498,7 @@ func (s *Service) event(topic, action string, a *Artifact, n int) store.BusEvent
 		Topic: topic, Entity: "artifact", EntityID: a.ID, Action: action, Revision: a.Revision,
 		Attrs: map[string]any{
 			"workspace": a.Workspace, "artifact_id": a.ID, "name": a.Name, "version": n, "kind": string(a.Kind),
-			"live": a.Live,
+			"dataset_count": a.DatasetCount,
 		},
 	}
 }
@@ -1571,8 +1568,12 @@ func (f ListFilter) where() (string, []any, error) {
 	if f.Kind != "" {
 		add("kind=?", string(f.Kind))
 	}
-	if f.Live != nil {
-		add("live=?", *f.Live)
+	if f.Data != nil {
+		if *f.Data {
+			q += " AND " + datasetCountSQL + " > 0"
+		} else {
+			q += " AND " + datasetCountSQL + " = 0"
+		}
 	}
 	if f.Query != "" {
 		like := "%" + strings.ToLower(f.Query) + "%"

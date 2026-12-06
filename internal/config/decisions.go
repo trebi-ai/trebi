@@ -52,7 +52,7 @@ type ArtifactsConfig struct {
 	KeepSnapshots string `yaml:"keep_snapshots,omitempty"`
 }
 
-// KeepSnapshotsDuration is how long a snapshot that is not pinned stays.
+// KeepSnapshotsDuration is how long an old data version of a dataset stays.
 func (a ArtifactsConfig) KeepSnapshotsDuration() time.Duration {
 	return positiveDuration(a.KeepSnapshots, DefaultArtifactsSnaps)
 }

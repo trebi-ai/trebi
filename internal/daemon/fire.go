@@ -398,8 +398,10 @@ func (c *ControlPlane) evalWhenGate(ctx context.Context, j *job.Job, r schedule.
 	return prompt, nil, false
 }
 
-// fireArtifact refreshes a live artifact with no LLM and sends the snapshot
-// when the schedule names a delivery (D18). A deleted artifact drops its row.
+// fireArtifact refreshes the datasets of an artifact with no LLM. A dataset
+// row refreshes that dataset alone and sends nothing. The send row refreshes
+// all datasets with a source, then mails the page when the schedule names a
+// delivery. A deleted artifact drops its rows.
 func (c *ControlPlane) fireArtifact(ctx context.Context, r schedule.Row) {
 	defer c.markFired(ctx, r)
 	a, err := c.Artifacts.Get(ctx, r.ArtifactID)
@@ -413,12 +415,19 @@ func (c *ControlPlane) fireArtifact(ctx context.Context, r schedule.Row) {
 		c.log.Warn("artifact schedule", "artifact_id", r.ArtifactID, "error", err)
 		return
 	}
-	snap, err := c.Artifacts.Refresh(ctx, artifacts.RefreshOpts{ID: a.ID, Reason: artifacts.ReasonSchedule, Actor: "schedule"})
-	if err != nil {
-		c.log.Warn("artifact refresh", "artifact_id", a.ID, "error", err)
-		return
+	ro := artifacts.RefreshOpts{ID: a.ID, Dataset: r.Dataset, Reason: artifacts.ReasonSchedule, Actor: "schedule"}
+	if r.Dataset == "" {
+		ro.Reason = artifacts.ReasonSend
 	}
-	if a.Deliver == nil || a.Deliver.Email == nil || c.Email == nil {
+	var invalid *artifacts.InvalidError
+	if r.Dataset != "" || a.DatasetCount > 0 {
+		// An artifact with datasets but no source has nothing to refresh before it sends.
+		if _, err := c.Artifacts.Refresh(ctx, ro); err != nil && (r.Dataset != "" || !errors.As(err, &invalid)) {
+			c.log.Warn("artifact refresh", "artifact_id", a.ID, "dataset", r.Dataset, "error", err)
+			return
+		}
+	}
+	if r.Dataset != "" || a.Deliver == nil || a.Deliver.Email == nil || c.Email == nil {
 		return
 	}
 	ws, err := c.Workspaces.Get(ctx, a.Workspace)
@@ -438,9 +447,8 @@ func (c *ControlPlane) fireArtifact(ctx context.Context, r schedule.Row) {
 	// No gate: the user set the recipients.
 	opts := email.SendOpts{
 		WorkspaceID: ws.ID, To: a.Deliver.Email.To, Subject: a.Deliver.Email.Subject,
-		Artifact: &email.ArtifactRef{ID: a.ID, Version: snap.VersionN, SnapshotID: snap.ID,
-			URL: artifacts.PageURL(a.ID, snap.VersionN, snap.ID)},
-		Agent: agent,
+		Artifact: &email.ArtifactRef{ID: a.ID, Version: a.LatestVersion, URL: artifacts.PageURL(a.ID, a.LatestVersion)},
+		Agent:    agent,
 	}
 	if _, err := c.Email.Send(ctx, opts); err != nil {
 		c.log.Warn("artifact delivery", "artifact_id", a.ID, "error", err)

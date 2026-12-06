@@ -4060,13 +4060,13 @@ func artifactActions() map[string]Action {
 	out := map[string]Action{
 		"list": act("GET /v1/artifacts", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
 			v, err := in.strs("workspace", "owner", "kind", "q", "cursor", "conversation")
-			live, liveErr := in.optBool("live")
+			data, dataErr := in.optBool("data")
 			limit, _, limitErr := in.num("limit")
-			if err := errors.Join(err, liveErr, limitErr); err != nil {
+			if err := errors.Join(err, dataErr, limitErr); err != nil {
 				return request.HTTPRequest{}, err
 			}
 			return mcpGet(request.BuildArtifactListPath(request.ArtifactFilter{
-				Workspace: v[0], Owner: v[1], Kind: v[2], Query: v[3], Cursor: v[4], Conversation: v[5], Live: live, Limit: limit,
+				Workspace: v[0], Owner: v[1], Kind: v[2], Query: v[3], Cursor: v[4], Conversation: v[5], Data: data, Limit: limit,
 			})), nil
 		}),
 		"get": ref("GET /v1/artifacts/{id}", one, func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
@@ -4078,13 +4078,8 @@ func artifactActions() map[string]Action {
 		"version": ref("GET /v1/artifacts/{id}/versions/{n}", withV, func(a request.ArtifactRef, n string, _ Input) (request.HTTPRequest, error) {
 			return mcpGet(a.VersionPath(n)), nil
 		}),
-		"content": bound(ref("GET /v1/artifacts/{id}/versions/{n}/content", withV, func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
-			sid, err := in.str("snapshot")
-			raw, rawErr := in.flag("raw")
-			if err := errors.Join(err, rawErr); err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return mcpGet(a.ContentPath(n, request.ContentOpts{Snapshot: sid, Raw: raw})), nil
+		"content": bound(ref("GET /v1/artifacts/{id}/versions/{n}/content", withV, func(a request.ArtifactRef, n string, _ Input) (request.HTTPRequest, error) {
+			return mcpGet(a.ContentPath(n, request.ContentOpts{})), nil
 		}), false),
 		"files": ref("GET /v1/artifacts/{id}/versions/{n}/files", withV, func(a request.ArtifactRef, n string, _ Input) (request.HTTPRequest, error) {
 			return mcpGet(a.FilesPath(n)), nil
@@ -4129,25 +4124,16 @@ func artifactActions() map[string]Action {
 		"run_artifacts": idGet("GET /v1/runs/{id}/artifacts", "run_id", "01JRUN", request.BuildRunArtifactsPath),
 	}
 	maps.Copy(out, artifactWriteActions())
-	maps.Copy(out, artifactLiveActions())
+	maps.Copy(out, artifactDataActions())
 	return out
 }
 
-// artifactLiveActions read and refresh the data of a live artifact.
-func artifactLiveActions() map[string]Action { //nolint:funlen // static action table
+// artifactDataActions read, refresh and write the datasets of an artifact, and
+// manage its access, records, and schedule.
+func artifactDataActions() map[string]Action { //nolint:funlen // static action table
 	ref := artifactAction
 	one := Input{"artifact": "weekly-sales", "workspace": "ws1"}
-	snap := Input{"artifact": "weekly-sales", "workspace": "ws1", "snapshot": "snp_01j"}
 	dataset := Input{"artifact": "weekly-sales", "workspace": "ws1", "dataset": "deals"}
-	snapshot := func(data bool) func(request.ArtifactRef, string, Input) (request.HTTPRequest, error) {
-		return func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-			sid, err := in.reqStr("snapshot")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return mcpGet(a.SnapshotPath(sid, data)), nil
-		}
-	}
 	return map[string]Action{
 		"refresh": ref("POST /v1/artifacts/{id}/refresh", Input{"artifact": "weekly-sales", "workspace": "ws1", "dataset": "deals", "inputs": map[string]any{"period": "30d"}},
 			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
@@ -4205,15 +4191,6 @@ func artifactLiveActions() map[string]Action { //nolint:funlen // static action 
 				}
 				return a.DatasetAppend(name, cols, rows), nil
 			}),
-		"snapshots": ref("GET /v1/artifacts/{id}/snapshots", one, func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-			limit, _, err := in.num("limit")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return mcpGet(a.SnapshotsPath(limit)), nil
-		}),
-		"snapshot":      ref("GET /v1/artifacts/{id}/snapshots/{sid}", snap, snapshot(false)),
-		"snapshot_data": bound(ref("GET /v1/artifacts/{id}/snapshots/{sid}/data", snap, snapshot(true)), false),
 		"access": ref("GET /v1/artifacts/{id}/access", Input{"artifact": "weekly-sales", "workspace": "ws1"},
 			func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
 				return mcpGet(a.AccessPath()), nil
@@ -4287,11 +4264,6 @@ func artifactWriteActions() map[string]Action { //nolint:funlen // static action
 				return request.HTTPRequest{}, err
 			} else if ok {
 				spec.Base = &b
-			}
-			if live, err := in.obj("live"); err != nil {
-				return request.HTTPRequest{}, err
-			} else if live != nil {
-				spec.Live = live
 			}
 			return spec.Build(), nil
 		}),

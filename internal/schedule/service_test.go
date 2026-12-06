@@ -305,3 +305,73 @@ func scheduleCount(t *testing.T, st *store.Store) int {
 	}
 	return n
 }
+
+func TestSetDatasets(t *testing.T) {
+	t.Parallel()
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := schedule.New(st)
+	ctx := context.Background()
+	rows := func() map[int]string {
+		t.Helper()
+		out := map[int]string{}
+		q, err := st.DB().Query(`SELECT idx, dataset || '@' || spec FROM schedules WHERE job_id='art_1'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer q.Close()
+		for q.Next() {
+			var idx int
+			var v string
+			if err := q.Scan(&idx, &v); err != nil {
+				t.Fatal(err)
+			}
+			out[idx] = v
+		}
+		return out
+	}
+
+	if err := svc.SetArtifact(ctx, "ws1", "art_1", "@every 1h", "UTC"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetDatasets(ctx, "ws1", "art_1", map[string]string{"b": "@every 2h", "a": "@every 1h"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := rows(); len(got) != 3 || got[0] != "@@every 1h" || got[1] != "a@@every 1h" || got[2] != "b@@every 2h" {
+		t.Fatalf("rows = %v", got)
+	}
+
+	// A row that keeps its dataset and spec keeps its due time.
+	if _, err := st.DB().Exec(`UPDATE schedules SET next_due_at='2030-01-01T00:00:00Z' WHERE idx=1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetDatasets(ctx, "ws1", "art_1", map[string]string{"a": "@every 1h"}); err != nil {
+		t.Fatal(err)
+	}
+	var due string
+	if err := st.DB().QueryRow(`SELECT next_due_at FROM schedules WHERE idx=1`).Scan(&due); err != nil || due != "2030-01-01T00:00:00Z" {
+		t.Fatalf("due = %q, %v", due, err)
+	}
+	if got := rows(); len(got) != 2 || got[0] != "@@every 1h" {
+		t.Fatalf("rows after shrink = %v", got)
+	}
+
+	if err := svc.SetDatasets(ctx, "ws1", "art_1", map[string]string{"a": "nonsense"}); err == nil {
+		t.Fatal("a bad spec must fail")
+	}
+	if err := svc.DeleteSend(ctx, "art_1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := rows(); len(got) != 1 || got[1] != "a@@every 1h" {
+		t.Fatalf("rows after DeleteSend = %v", got)
+	}
+	if err := svc.SetDatasets(ctx, "ws1", "art_1", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := rows(); len(got) != 0 {
+		t.Fatalf("rows after clear = %v", got)
+	}
+}

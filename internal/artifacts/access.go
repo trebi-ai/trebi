@@ -197,18 +197,6 @@ func (m *Manifest) connectorOp(op OpRef) (read, write bool) {
 	return read, write
 }
 
-// liveOps lists the sources of a live template as read operations.
-func liveOps(l *Live) []OpRef {
-	if l == nil {
-		return nil
-	}
-	out := make([]OpRef, len(l.Sources))
-	for i, src := range l.Sources {
-		out[i] = OpRef{Connection: src.Connection, Operation: src.Operation, field: fmt.Sprintf("sources[%d]", i)}
-	}
-	return out
-}
-
 // checkOps checks that each operation exists and that each read operation is
 // read-only.
 func (s *Service) checkOps(ctx context.Context, ws string, ops []OpRef) error {

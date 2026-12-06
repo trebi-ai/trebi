@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
+	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -36,14 +37,70 @@ const (
 	// IndexPath is the name of the index file of a dataset.
 	IndexPath = "_dataset.json"
 
-	// ReasonWrite is the reason of a version that a page or a person wrote.
-	ReasonWrite = "write"
+	// Reasons of a data version.
+	ReasonRefresh  = "refresh"
+	ReasonSchedule = "schedule"
+	ReasonSend     = "send"
+	ReasonWrite    = "write"
 
 	defaultRowsLimit = 100
 	maxRowsLimit     = 1000
 	maxSourceTime    = 10 * time.Minute
 	mismatchPercent  = 10 // a column fails above this share of bad values
+
+	userRefreshGap  = 10 * time.Second
+	agentRefreshGap = 60 * time.Second
 )
+
+// Operations runs and lists connection operations, and names a connection.
+type Operations interface {
+	Call(ctx context.Context, c connectors.CallOpts) (connectors.CallResult, error)
+	List(ctx context.Context, ws, ref string) ([]connectors.OperationView, error)
+	Title(ref string) string
+}
+
+// refreshLimiter keeps the time of the last refresh of each dataset.
+type refreshLimiter struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+func (l *refreshLimiter) allow(key string, gap time.Duration, now time.Time) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.last == nil {
+		l.last = map[string]time.Time{}
+	}
+	if t, ok := l.last[key]; ok && now.Sub(t) < gap {
+		return &RateLimitError{RetryAfter: gap - now.Sub(t)}
+	}
+	l.last[key] = now
+	return nil
+}
+
+// bindInput returns a copy of input with each {param.x} replaced.
+func bindInput(v any, values map[string]string) any {
+	switch t := v.(type) {
+	case string:
+		if m := paramRefRE.FindStringSubmatch(t); m != nil {
+			return values[m[1]]
+		}
+		return t
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, x := range t {
+			out[k] = bindInput(x, values)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, x := range t {
+			out[i] = bindInput(x, values)
+		}
+		return out
+	}
+	return v
+}
 
 // Dataset is one dataset of an artifact.
 type Dataset struct {
@@ -119,10 +176,10 @@ func (i *DatasetIndex) SetHead(rows [][]any) error {
 	return nil
 }
 
-// DatasetRefreshOpts is one refresh of the datasets of an artifact. An empty
-// Dataset means all datasets that have a source. Agent marks a refresh that an
-// agent asked for.
-type DatasetRefreshOpts struct {
+// RefreshOpts is one refresh of the datasets of an artifact. An empty Dataset
+// means all datasets that have a source. Agent marks a refresh that an agent
+// asked for.
+type RefreshOpts struct {
 	ID, Dataset string
 	Inputs      map[string]string
 	Reason      string
@@ -176,24 +233,44 @@ func (l *datasetLocks) lock(key string) func() {
 	return m.Unlock
 }
 
-// specs returns the dataset entries of the newest version of a.
-func (s *Service) specs(ctx context.Context, a Artifact) (map[string]DatasetSpec, error) {
+// scheduleDatasets writes the refresh rows of the datasets of a. It runs after
+// each save of the newest version.
+func (s *Service) scheduleDatasets(ctx context.Context, a *Artifact, specs map[string]string) {
+	if s.sched == nil {
+		return
+	}
+	if err := s.sched.SetDatasets(ctx, a.Workspace, a.ID, specs); err != nil {
+		s.log.ErrorContext(ctx, "artifacts.dataset_schedule_lost", "artifact_id", a.ID, "err", err)
+	}
+}
+
+// manifestOf returns the manifest of the newest version of a. A version with
+// no manifest gives an empty one.
+func (s *Service) manifestOf(ctx context.Context, a Artifact) (*Manifest, error) {
 	v, err := s.Version(ctx, a.ID, a.LatestVersion)
 	if err != nil {
 		return nil, err
 	}
 	if v.Manifest == nil {
-		return map[string]DatasetSpec{}, nil
+		return &Manifest{}, nil
 	}
-	specs, _ := v.Manifest.datasets() // the save checked the manifest
+	return v.Manifest, nil
+}
+
+// specs returns the dataset entries of the newest version of a.
+func (s *Service) specs(ctx context.Context, a Artifact) (map[string]DatasetSpec, error) {
+	m, err := s.manifestOf(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	specs, _ := m.datasets() // the save checked the manifest
 	return specs, nil
 }
 
-// RefreshDatasets runs the sources of the datasets with no LLM and writes a
-// new data version for each. A failed source keeps the old data and records
-// its error: the version of that item has Error set. It never changes
-// artifact_versions.
-func (s *Service) RefreshDatasets(ctx context.Context, o DatasetRefreshOpts) ([]DatasetVersion, error) {
+// Refresh runs the sources of the datasets with no LLM and writes a new data
+// version for each. A failed source keeps the old data and records its error:
+// the version of that item has Error set. It never changes artifact_versions.
+func (s *Service) Refresh(ctx context.Context, o RefreshOpts) ([]DatasetVersion, error) {
 	if s.ops == nil {
 		return nil, errors.New("datasets are not wired")
 	}
@@ -201,24 +278,31 @@ func (s *Service) RefreshDatasets(ctx context.Context, o DatasetRefreshOpts) ([]
 	if err != nil {
 		return nil, err
 	}
-	specs, err := s.specs(ctx, a)
+	m, err := s.manifestOf(ctx, a)
 	if err != nil {
 		return nil, err
 	}
+	specs, _ := m.datasets() // the save checked the manifest
+	params, _ := m.params()
+	given, values, err := paramInputs(params, o.Inputs)
+	if err != nil {
+		return nil, err
+	}
+	o.Inputs = given
 	names, err := s.refreshNames(ctx, a, specs, o)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]DatasetVersion, 0, len(names))
 	for _, name := range names {
-		out = append(out, s.refreshOne(ctx, a, name, specs[name], o))
+		out = append(out, s.refreshOne(ctx, a, name, specs[name], values, o))
 	}
 	return out, nil
 }
 
 // refreshNames picks the datasets to refresh and checks the access and the
 // rate limit of each before any source runs.
-func (s *Service) refreshNames(ctx context.Context, a Artifact, specs map[string]DatasetSpec, o DatasetRefreshOpts) ([]string, error) {
+func (s *Service) refreshNames(ctx context.Context, a Artifact, specs map[string]DatasetSpec, o RefreshOpts) ([]string, error) {
 	var names []string
 	for _, name := range slices.Sorted(maps.Keys(specs)) {
 		if o.Dataset == "" && specs[name].Source != nil || o.Dataset == name {
@@ -246,7 +330,7 @@ func (s *Service) refreshNames(ctx context.Context, a Artifact, specs map[string
 }
 
 // refreshGap applies the minimum gap between two refreshes of a dataset.
-func (s *Service) refreshGap(id string, names []string, o DatasetRefreshOpts) error {
+func (s *Service) refreshGap(id string, names []string, o RefreshOpts) error {
 	for _, name := range names {
 		var err error
 		switch {
@@ -263,13 +347,13 @@ func (s *Service) refreshGap(id string, names []string, o DatasetRefreshOpts) er
 	return nil
 }
 
-func (s *Service) refreshOne(ctx context.Context, a Artifact, name string, spec DatasetSpec, o DatasetRefreshOpts) DatasetVersion {
+func (s *Service) refreshOne(ctx context.Context, a Artifact, name string, spec DatasetSpec, values map[string]string, o RefreshOpts) DatasetVersion {
 	start := time.Now()
 	reason := cmp.Or(o.Reason, ReasonRefresh)
 	dv, err := func() (DatasetVersion, error) {
 		cctx, cancel := context.WithTimeout(ctx, maxSourceTime)
 		defer cancel()
-		input, _ := bindInput(spec.Source.Input, o.Inputs).(map[string]any)
+		input, _ := bindInput(spec.Source.Input, values).(map[string]any)
 		res, err := s.ops.Call(cctx, connectors.CallOpts{Workspace: a.Workspace, Connection: spec.Source.Connection,
 			Operation: spec.Source.Operation, Input: input, Agent: o.Agent, RequireReadOnly: true, MaxOutput: MaxSourceBytes})
 		if err != nil {
@@ -289,7 +373,7 @@ func (s *Service) refreshOne(ctx context.Context, a Artifact, name string, spec 
 }
 
 // failDataset records the error of a refresh. The data stays.
-func (s *Service) failDataset(ctx context.Context, a Artifact, name, reason string, o DatasetRefreshOpts, cause error, start time.Time) DatasetVersion {
+func (s *Service) failDataset(ctx context.Context, a Artifact, name, reason string, o RefreshOpts, cause error, start time.Time) DatasetVersion {
 	dv := DatasetVersion{ArtifactID: a.ID, Name: name, Reason: reason, Actor: o.Actor, Inputs: o.Inputs, Error: cause.Error(),
 		TookMS: time.Since(start).Milliseconds(), CreatedAt: s.now()}
 	// A dataset with no data yet has no row: the error text stays 0 and "".
@@ -338,6 +422,32 @@ func (s *Service) Append(ctx context.Context, o AppendOpts) (DatasetVersion, err
 	}
 	return s.writeDataset(ctx, dataWrite{a: a, name: o.Dataset, spec: spec, columns: o.Columns, rows: o.Rows,
 		reason: ReasonWrite, actor: o.Actor, appendTo: true, started: time.Now()})
+}
+
+// SaveRows adds the rows of an operation result to a dataset with
+// write: true. It reads CSV, or JSON that is an array of flat objects.
+func (s *Service) SaveRows(ctx context.Context, id, name string, res connectors.CallResult, reason, actor string) (DatasetVersion, error) {
+	a, err := s.Get(ctx, id)
+	if err != nil {
+		return DatasetVersion{}, err
+	}
+	specs, err := s.specs(ctx, a)
+	if err != nil {
+		return DatasetVersion{}, err
+	}
+	spec, ok := specs[name]
+	if !ok || !spec.Write {
+		return DatasetVersion{}, &NotDeclaredError{Capability: "datasets", Name: name + ".write"}
+	}
+	cols, rows, err := resultRows(res)
+	if err != nil {
+		return DatasetVersion{}, err
+	}
+	if len(rows) == 0 {
+		return DatasetVersion{}, invalid("rows", "the result has no rows")
+	}
+	return s.writeDataset(ctx, dataWrite{a: a, name: name, spec: spec, columns: cols, rows: rows,
+		reason: cmp.Or(reason, ReasonWrite), actor: actor, appendTo: true, started: time.Now()})
 }
 
 // dataWrite is one write of rows as a new data version.
@@ -734,6 +844,43 @@ func flatObject(raw json.RawMessage) (map[string]string, []string, error) {
 	return out, keys, nil
 }
 
+// dataBody is the mail content of an artifact that has datasets: a short
+// summary with one line for each dataset.
+func (s *Service) dataBody(ctx context.Context, b email.ArtifactBody, a Artifact) (email.ArtifactBody, error) {
+	list, err := s.Datasets(ctx, a.ID)
+	if err != nil {
+		return email.ArtifactBody{}, err
+	}
+	var md strings.Builder
+	fmt.Fprintf(&md, "%s has new data.\n\n```status\n", a.Title)
+	for _, d := range list {
+		if d.AsOf == nil {
+			fmt.Fprintf(&md, "%s: no data yet\n", d.Name)
+			continue
+		}
+		fmt.Fprintf(&md, "%s: %s rows, as of %s\n", d.Name, groupDigits(d.Rows), d.AsOf.Format("Jan 2, 2006 15:04 UTC"))
+		if d.Error != "" {
+			fmt.Fprintf(&md, "%s: last refresh failed, %s\n", d.Name, strings.ReplaceAll(d.Error, "\n", " "))
+		}
+	}
+	md.WriteString("```\n")
+	b.Kind, b.Content = string(KindMarkdown), []byte(md.String())
+	return b, nil
+}
+
+// groupDigits writes n with a comma for each group of three digits.
+func groupDigits(n int64) string {
+	raw := strconv.FormatInt(n, 10)
+	var out []byte
+	for i, c := range []byte(raw) {
+		if i > 0 && (len(raw)-i)%3 == 0 && c != '-' && raw[i-1] != '-' {
+			out = append(out, ',')
+		}
+		out = append(out, c)
+	}
+	return string(out)
+}
+
 // Datasets lists the datasets of id: the ones that trebi.json declares and
 // the ones that hold data.
 func (s *Service) Datasets(ctx context.Context, id string) ([]Dataset, error) {
@@ -936,7 +1083,7 @@ func (b *Bridge) data(ctx context.Context, p page, req *Request) (any, error) {
 		if args.Dataset == "" {
 			return nil, invalid("args", "dataset is required")
 		}
-		out, err := b.svc.RefreshDatasets(ctx, DatasetRefreshOpts{ID: p.a.ID, Dataset: args.Dataset, Inputs: args.Inputs,
+		out, err := b.svc.Refresh(ctx, RefreshOpts{ID: p.a.ID, Dataset: args.Dataset, Inputs: args.Inputs,
 			Reason: ReasonRefresh, Actor: pageActor})
 		if err != nil {
 			return nil, err

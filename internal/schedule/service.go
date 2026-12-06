@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -189,13 +191,13 @@ func reportUnchanged(rows map[int]Row, spec string) bool {
 	return ok && old.Spec == spec
 }
 
-const scheduleCols = `workspace_id, job_id, COALESCE((SELECT ji.name FROM job_index ji WHERE ji.id = schedules.job_id), ''), idx, spec, timezone, catch_up, next_due_at, last_fired_at, artifact_id`
+const scheduleCols = `workspace_id, job_id, COALESCE((SELECT ji.name FROM job_index ji WHERE ji.id = schedules.job_id), ''), idx, spec, timezone, catch_up, next_due_at, last_fired_at, artifact_id, dataset`
 
 func scanSchedule(rows *sql.Rows) (Row, error) {
 	var r Row
 	var next, last sql.NullString
 	var catch int
-	if err := rows.Scan(&r.WorkspaceID, &r.JobID, &r.JobName, &r.Idx, &r.Spec, &r.Timezone, &catch, &next, &last, &r.ArtifactID); err != nil {
+	if err := rows.Scan(&r.WorkspaceID, &r.JobID, &r.JobName, &r.Idx, &r.Spec, &r.Timezone, &catch, &next, &last, &r.ArtifactID, &r.Dataset); err != nil {
 		return Row{}, err
 	}
 	r.CatchUp = catch == 1
@@ -325,7 +327,8 @@ type Row struct {
 	CatchUp     bool
 	NextDueAt   string
 	LastFiredAt string
-	ArtifactID  string // a live artifact refresh; JobID is the artifact id
+	ArtifactID  string // an artifact row; JobID is the artifact id
+	Dataset     string // set: the refresh of this dataset; empty: the send schedule
 }
 
 // MarkFired updates last_fired_at and next_due_at after a fire.
@@ -544,8 +547,8 @@ func appendFires(out []Fire, row Row, start, to time.Time, perRow int) []Fire {
 	return out
 }
 
-// SetArtifact writes the one schedule row of a live artifact. The row uses
-// the artifact id as its job id.
+// SetArtifact writes the send schedule row of an artifact, at index 0. The
+// row uses the artifact id as its job id.
 func (s *Service) SetArtifact(ctx context.Context, workspaceID, artifactID, spec, tz string) error {
 	if err := ParseSpec(spec); err != nil {
 		return err
@@ -564,10 +567,57 @@ func (s *Service) SetArtifact(ctx context.Context, workspaceID, artifactID, spec
 	return err
 }
 
-// DeleteArtifact removes the schedule row of a live artifact.
+// DeleteSend removes the send schedule row of an artifact and keeps the
+// dataset rows.
+func (s *Service) DeleteSend(ctx context.Context, artifactID string) error {
+	_, err := s.st.DB().ExecContext(ctx, `DELETE FROM schedules WHERE artifact_id=? AND idx=0`, artifactID)
+	return err
+}
+
+// DeleteArtifact removes every schedule row of an artifact.
 func (s *Service) DeleteArtifact(ctx context.Context, artifactID string) error {
 	_, err := s.st.DB().ExecContext(ctx, `DELETE FROM schedules WHERE artifact_id=?`, artifactID)
 	return err
+}
+
+// SetDatasets makes the refresh rows of the datasets of an artifact. specs maps
+// a dataset name to its spec. The rows take the indexes 1 and up, in the order
+// of the names. A row that keeps its dataset and spec keeps its due time. Other
+// rows of index 1 and up go. The send row at index 0 stays.
+func (s *Service) SetDatasets(ctx context.Context, workspaceID, artifactID string, specs map[string]string) error {
+	for name, spec := range specs {
+		if err := ParseSpec(spec); err != nil {
+			return fmt.Errorf("dataset %s: %w", name, err)
+		}
+	}
+	names := slices.Sorted(maps.Keys(specs))
+	now := time.Now().UTC()
+	return s.st.WithTx(ctx, func(tx *sql.Tx) error {
+		old, err := loadRows(tx, workspaceID, artifactID)
+		if err != nil {
+			return err
+		}
+		for i, name := range names {
+			idx, spec := i+1, specs[name]
+			if r, ok := old[idx]; ok && r.Dataset == name && r.Spec == spec {
+				continue
+			}
+			var nextStr *string
+			if next := s.due(spec, now, ""); !next.IsZero() {
+				v := next.Format(time.RFC3339)
+				nextStr = &v
+			}
+			if _, err := tx.Exec(`INSERT INTO schedules (workspace_id, job_id, idx, spec, timezone, catch_up, next_due_at,
+  updated_at, artifact_id, dataset) VALUES (?,?,?,?,'',0,?,?,?,?)
+  ON CONFLICT (workspace_id, job_id, idx) DO UPDATE SET spec=excluded.spec, timezone=excluded.timezone,
+  next_due_at=excluded.next_due_at, updated_at=excluded.updated_at, dataset=excluded.dataset`,
+				workspaceID, artifactID, idx, spec, nextStr, now.Format(time.RFC3339), artifactID, name); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(`DELETE FROM schedules WHERE workspace_id=? AND job_id=? AND idx > ?`, workspaceID, artifactID, len(names))
+		return err
+	})
 }
 
 // zone resolves the stored zone of a row. An empty zone follows the default.

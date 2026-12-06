@@ -156,49 +156,21 @@ trebi artifact put weekly-report --from report.md --base 3
 
 Trebi keeps the newest 10 versions of each artifact. It never deletes a pinned version or a version that a mail sent. Those versions do not count toward the 10. All saves of one run make one version. Saves of one writer less than 30 minutes apart make one version too. `trebi artifact pin <name>@<n>` keeps a version; `--off` removes the pin. Only the user can pin. Each save returns a `rev` that counts the saves into one version. A save with `--base-rev` fails when the `rev` of the latest version is different.
 
-## Live artifacts
+## Refresh and send on a schedule
 
-A live artifact is a Markdown or HTML template plus data sources. A source is a read-only operation of a connection with fixed input. A refresh runs the sources with no AI model and stores the result as a snapshot. The user opens the artifact and sees the newest data.
-
-Write the sources in a YAML file:
-
-```yaml
-params:
-  - name: period
-    label: Period
-    type: enum              # enum | date | number
-    options: [7d, 30d]
-    values: {7d: "7", 30d: "30"}
-    default: 7d
-sources:
-  - name: sales             # lowercase letters, digits, and _
-    connection: warehouse
-    operation: query
-    input:
-      sql: select day, total from daily_sales order by day
-      days: "{param.period}" # a parameter fills a whole value only
-```
-
-Then save the template with the sources:
+A dataset with a `source` gets its rows from a read-only connection operation. A refresh runs the source with no AI model and writes a new data version. See "Datasets" for the manifest.
 
 ```bash
-trebi artifact put sales-dashboard --from dashboard.md --sources sources.yaml
-trebi artifact refresh sales-dashboard --input period=30d
-trebi artifact get sales-dashboard            # the template with the newest data
-trebi artifact get sales-dashboard --raw      # the template only
-trebi artifact snapshots sales-dashboard      # the snapshots, newest first
+trebi artifact refresh sales-dashboard                     # all datasets with a source
+trebi artifact refresh sales-dashboard --dataset deals --input period=30d
 ```
 
-- A Markdown template uses Go template syntax. `.sales.rows` is the list of records, `.sales.columns` the column names, `.sales.error` the error text, and `.params.period` the value of a parameter.
-- The functions are `table`, `kpi`, `num`, `money`, `pct`, `delta`, `date`, `first`, `last`, and `sum`. For example: `{{ table .sales 20 }}` and `{{ kpi "Revenue" (money (sum .sales.rows "total")) "" }}`.
-- An HTML template reads `window.trebi.data` and `window.trebi.inputs`. The page has no network access.
-- A new version with no `--sources` keeps the sources of the latest version.
+- A `params` list in `trebi.json` names the values that a person can change. A source input uses a parameter as a whole value: `"days": "{param.period}"`. Each param has `name`, `label`, `type` (`enum`, `date`, or `number`), and for an enum `options`, `values`, and `default`.
+- A dataset with `"refresh": "@every 1h"` (or a 5-field cron line) refreshes on that schedule. Trebi sets the schedule when it saves the version.
+- Until the user allows a source, a refresh fails with `pending_access`. See "Apps: what a page can use".
+- An agent can refresh one dataset once a minute. A sooner refresh fails with `rate_limited`.
 
-See "Apps: what a page can use" for the access of an artifact to its sources. Until the user allows a source, a refresh fails with `pending_access`.
-
-An agent can refresh one artifact once a minute. A sooner refresh fails with `rate_limited`.
-
-The user can refresh an artifact on a schedule and send each snapshot by email:
+The user can send an artifact by email on a schedule. Each send refreshes the datasets with a source first. A mail of an artifact with datasets has one line for each dataset and a link to the page.
 
 ```bash
 trebi artifact schedule sales-dashboard --cron "0 9 * * 1" --timezone Europe/Berlin --email ops@example.com
@@ -264,6 +236,8 @@ A dataset holds rows as Parquet files. The daemon writes them. A page reads them
 - Each write makes a new data version. A data version is not an artifact version. A refresh that fails keeps the old version and shows the error. One dataset has one writer at a time.
 - The page reads `data/<name>/_dataset.json` and then the data files that it lists. See `trebi-artifact/1` for the layout.
 - `trebi artifact refresh <name> [--dataset <dataset>]` runs the sources.
+- `connectors.call` with `save_as: "<dataset>"` adds the rows of the result to a dataset with `write: true`. The result must be CSV or a JSON array of flat objects.
+- The host sends the event `dataset.changed` with `{dataset, version}` to the page after each data version.
 - `trebi artifact data <name>` lists the datasets. `trebi artifact data show <name> <dataset>` shows the index. `trebi artifact data rows <name> <dataset> [--columns a,b] [--offset N] [--limit N] [--version N]` reads rows. `trebi artifact data history <name> <dataset>` lists the data versions.
 - `trebi artifact data append <name> <dataset> --file rows.csv` adds the rows of a CSV file that has a header line. A dataset without `write: true` gives `not_declared`.
 

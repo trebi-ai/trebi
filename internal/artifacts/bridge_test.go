@@ -710,6 +710,33 @@ type bridgeRig struct {
 	now time.Time
 }
 
+func TestBridgeSaveAs(t *testing.T) {
+	t.Parallel()
+	const manifest = `{"entry":"index.html","capabilities":{"data":{},"connectors":{"read":[{"connection":"db","operation":"query"}]}},
+"datasets":{"notes":{"write":true},"plain":{}}}`
+	r := newBridgeRig(t, nil, user, manifest)
+	save := func(as string) error {
+		raw, err := json.Marshal(ConnectorsCallArgs{Connection: "db", Operation: "query", SaveAs: as})
+		mustNoErr(t, err)
+		_, err = r.request(CapConnectors, "call", raw)
+		return err
+	}
+
+	mustNoErr(t, save("notes"))
+	dv, err := r.s.DatasetVersions(context.Background(), r.id, "notes", 10)
+	mustNoErr(t, err)
+	expectEqual(t, 1, len(dv))
+	expectEqual(t, int64(1), dv[0].Rows)
+	expectEqual(t, "page", dv[0].Actor)
+
+	// The check runs before the operation: a bad name makes no call.
+	calls := len(r.ops.calls)
+	var nd *NotDeclaredError
+	mustErrorAs(t, save("plain"), &nd)
+	mustErrorAs(t, save("nope"), &nd)
+	expectEqual(t, calls, len(r.ops.calls))
+}
+
 func newBridgeRig(t *testing.T, jobs Jobs, o Origin, manifest string) *bridgeRig {
 	t.Helper()
 	src := &fakeSources{}

@@ -10,7 +10,7 @@ The `kind` sets how Trebi shows and sends the artifact: `markdown`, `email`, `ht
 
 An `email` artifact is a draft. Its content starts with a header block (`kind: email`, `from`, `to`, `cc`, `subject`, `in_reply_to`) between two `---` lines, then the body in Markdown. `from` is `trebi` (the email channel of the workspace) or the slug of a mailbox connection.
 
-A live artifact is a Markdown or HTML template plus data sources. A source is a read-only operation of a connection, with fixed input. A refresh runs the sources with no AI model and stores the result as a snapshot. A Markdown template uses Go template syntax on the data, for example `{{ table .sales }}`; an HTML template reads `window.trebi.data`. The user must allow each operation that an artifact uses. Access belongs to the artifact, not to a version. A save of the user allows the operations of the save. A save of an agent, job, or the assistant adds each new operation as `pending` and raises an inbox item. Until the user allows an operation, a refresh fails with `pending_access`.
+An app can have datasets. A dataset is a table that Trebi keeps as Parquet files. `trebi.json` declares each dataset under `datasets`. A dataset can have a `source`, which is a read-only operation of a connection with fixed input. A refresh runs the sources with no AI model and writes a new data version. A data version is not an artifact version. A source can read the `params` of the manifest as a whole input value, for example `"{param.period}"`. A dataset can have `refresh`, a schedule such as `@every 1h` or a cron line, and `write: true`, which lets the page add rows. The user must allow each operation that an artifact uses. Access belongs to the artifact, not to a version. A save of the user allows the operations of the save. A save of an agent, job, or the assistant adds each new operation as `pending` and raises an inbox item. Until the user allows an operation, a refresh fails with `pending_access`.
 
 Inside a run, the artifact belongs to the job or agent of the run. Only the run that made an artifact, or a later run of the same owner, can save a new version. A save that does not start from the latest version fails with `stale` (409); `details.latest` gives the latest number. A save with a `base_rev` that is not the `rev` of the latest version fails the same way, and `details.rev` gives the newest `rev`. Read that version, merge, and save again with `base` set to it.
 
@@ -19,12 +19,12 @@ A bundle is a version with many files, for example a page with `index.html`, `ap
 ## Actions
 
 ### list
-List the artifacts of a workspace, newest first. The reply is `{"items": [...], "next_cursor"}`. Each item has `id`, `name`, `title`, `kind`, `owner_kind`, `owner_id`, `live`, `latest_version`, `conversation_id` (the chat of the artifact, when it has one), `revision`, and `latest`.
+List the artifacts of a workspace, newest first. The reply is `{"items": [...], "next_cursor"}`. Each item has `id`, `name`, `title`, `kind`, `owner_kind`, `owner_id`, `dataset_count`, `latest_version`, `conversation_id` (the chat of the artifact, when it has one), `revision`, and `latest`.
 - `workspace` (string, optional): workspace id or name.
 - `conversation` (string, optional): only the artifacts whose chat is this conversation, or that have a version that this conversation saved.
 - `owner` (string, optional): `assistant`, `job:<name>`, or `agent:<name>`.
 - `kind` (string, optional): one kind.
-- `live` (boolean, optional): only live artifacts, or with false, only the others.
+- `data` (boolean, optional): only artifacts that have datasets, or with false, only the others.
 - `q` (string, optional): text to find in the name or the title.
 - `cursor` (string, optional): the `next_cursor` of a prior page.
 - `limit` (number, optional): page size.
@@ -50,8 +50,6 @@ Read the content of one version. Text comes back as is. Use it before you save a
 - `artifact` (string, required): artifact id, name, or `name@n`.
 - `workspace` (string, optional): workspace id or name. Required with a name.
 - `version` (number, optional): version number. The default is the version in `name@n`, else the latest.
-- `snapshot` (string, optional): for a live artifact, the snapshot whose data fills the template. The default is the newest snapshot.
-- `raw` (boolean, optional): for a live artifact, read the template with no data.
 - `max_bytes` (number, optional): cap the body at this size; default 64 KB. A cut body returns `{"content": "…", "truncated": true}`.
 
 ### files
@@ -82,7 +80,6 @@ Save a new version. Give `name` for a new or existing artifact, or `artifact_id`
 - `note` (string, optional): what changed in this version.
 - `base` (number, optional): the version that this save starts from. A stale base fails with `stale`.
 - `owner` (string, optional): `assistant`, `job:<name>`, or `agent:<name>`, for a new artifact outside a run.
-- `live` (object, optional): makes the content a live template (kind `markdown` or `html`). The object is `{"params": [...], "sources": [...]}`. Each source is `{"name", "connection", "operation", "input"}`; `name` is lowercase letters, digits, and `_`. Each parameter is `{"name", "label", "type", "options", "values", "default"}`; `type` is `enum`, `date`, or `number`, and `values` maps an enum option to the value that the source gets. Put a parameter into a source input only as a whole value, such as `"{param.period}"`. A new version with no `live` keeps the sources of the latest version. Each source is a read operation that needs the access of the user: see `access`.
 
 ### put_files
 Save the files of a bundle. Give `name` for a new or existing artifact, or `artifact_id` for an existing one. Give `files`, `remove`, or `from_dir`. The new file set is the files of the current version, plus `files` and the files of `from_dir`, minus `remove`. With `mode` `replace`, the current files do not count. The reply is `{"artifact", "version"}`.
@@ -115,7 +112,7 @@ Change the title or the version limit of one artifact. The reply is the artifact
 - `artifact` (string, required): artifact id or name.
 - `workspace` (string, optional): workspace id or name. Required with a name.
 - `title` (string, optional): new title.
-- `keep_versions` (number, optional): how many versions to keep. Trebi deletes older versions that are not pinned, live, or sent.
+- `keep_versions` (number, optional): how many versions to keep. Trebi deletes older versions that are not pinned or sent.
 - `revision` (number, optional): the `revision` that you read. A different revision fails with `precondition_failed`.
 
 ### delete
@@ -145,11 +142,11 @@ Send an email draft. A draft with `from: trebi` goes through the email channel o
 - `mode` (string, optional): `send` (the default) or `draft`, which saves the mail to the drafts of the mailbox.
 
 ### refresh
-Run the sources of the datasets of an app, or of a live template. For datasets, give `dataset` to refresh one, or leave it out to refresh every dataset that has a source. The reply is `{"items": [...]}` with one data version for each dataset: `name`, `version`, `rows`, `bytes`, `warnings`, `error`, and `took_ms`. A source that fails keeps the old data. Its item has `error` and the old `version`. For a live template the reply is the snapshot: `id`, `version`, `inputs`, `errors` (per source), and `took_ms`. When an operation of a source is not allowed, the call fails with `pending_access` (409) or `not_allowed` (403). An agent can refresh one dataset once a minute; a sooner call fails with `rate_limited` (429) and `details.retry_after_ms`.
+Run the sources of the datasets of an app. Give `dataset` to refresh one, or leave it out to refresh every dataset that has a source. The reply is `{"items": [...]}` with one data version for each dataset: `name`, `version`, `rows`, `bytes`, `warnings`, `error`, and `took_ms`. A source that fails keeps the old data. Its item has `error` and the old `version`. When an operation of a source is not allowed, the call fails with `pending_access` (409) or `not_allowed` (403). An agent can refresh one dataset once a minute; a sooner call fails with `rate_limited` (429) and `details.retry_after_ms`.
 - `artifact` (string, required): artifact id or name.
 - `workspace` (string, optional): workspace id or name. Required with a name.
 - `dataset` (string, optional): one dataset of `trebi.json`.
-- `inputs` (object, optional): parameter name to value, for example `{"period": "30d"}`. A parameter that you do not give uses its default.
+- `inputs` (object, optional): `params` name to value, for example `{"period": "30d"}`. A param that you do not give uses its default. An unknown param fails with `invalid`.
 
 ### datasets
 List the datasets of an app: the ones that `trebi.json` declares and the ones that hold data. The reply is `{"items": [...]}`. Each item has `name`, `version` (0 when it has no data), `rows`, `bytes`, `files`, `as_of`, `error`, `source`, `refresh`, and `writable`.
@@ -188,25 +185,6 @@ Add rows to a dataset. `trebi.json` must mark the dataset with `"write": true`, 
 - `columns` (array, required): the column names.
 - `rows` (array, required): one array of text values for each row.
 
-### snapshots
-List the snapshots of a live artifact, newest first.
-- `artifact` (string, required): artifact id or name.
-- `workspace` (string, optional): workspace id or name. Required with a name.
-- `limit` (number, optional): page size; default 50.
-
-### snapshot
-Read the record of one snapshot.
-- `artifact` (string, required): artifact id or name.
-- `workspace` (string, optional): workspace id or name. Required with a name.
-- `snapshot` (string, required): snapshot id.
-
-### snapshot_data
-Read the data of one snapshot: `{"snapshot_id", "sources": {"<name>": {"rows": {"columns", "values"}, "json", "text", "error"}}}`.
-- `artifact` (string, required): artifact id or name.
-- `workspace` (string, optional): workspace id or name. Required with a name.
-- `snapshot` (string, required): snapshot id.
-- `max_bytes` (number, optional): cap the body at this size; default 64 KB.
-
 ### access
 List the connection operations that an artifact uses and the access of the user to each. The reply is `{"items": [...]}`. Each item has `connection`, `connection_label`, `operation`, `operation_label`, `write` (true when the operation can change data), `state` (`pending`, `allowed`, or `denied`), `mode` (`ask` or `allow`; only a write operation uses it), `gate` (the state of the operation of the connection: `on`, `ask`, or `off`), `requested_version`, `decided_by`, and `decided_at`. A manifest names the operations in `capabilities.connectors.read`, `capabilities.connectors.write`, and in the `source` of a dataset. Each entry is `{"connection", "operation"}` or the text `connection.operation`. An operation under `read` must be read-only.
 - `artifact` (string, required): artifact id or name.
@@ -237,12 +215,12 @@ List the documents that the page of an artifact keeps with its `db` capability. 
 - `limit` (number, optional): page size, 500 at most.
 
 ### schedule
-Refresh a live artifact on a schedule, and send each snapshot by email. With `off`, remove the schedule. Only the user can set a schedule; an agent gets `forbidden`.
+Send an artifact by email on a schedule. Each send refreshes the datasets that have a source first. With `off`, remove the schedule. The `refresh` of a dataset in `trebi.json` sets the schedule of that dataset. Only the user can set a schedule; an agent gets `forbidden`.
 - `artifact` (string, required): artifact id or name.
 - `workspace` (string, optional): workspace id or name. Required with a name.
 - `schedule` (string, optional): `@every 24h`, or a cron line such as `0 9 * * 1`. Required unless `off`.
 - `timezone` (string, optional): the time zone of a cron line, for example `Europe/Berlin`. The default is UTC.
-- `email_to` (array, optional): send each snapshot to these addresses.
+- `email_to` (array, optional): send the artifact to these addresses.
 - `subject` (string, optional): the subject of the mail. The default is the title.
 - `off` (boolean, optional): remove the schedule.
 
