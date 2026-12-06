@@ -5,16 +5,27 @@
   "description": "The manifest of an artifact bundle.",
   "type": "object",
   "additionalProperties": false,
-  "if": {"properties": {"type": {"const": "doc"}}, "required": ["type"]},
-  "then": {"properties": {"entry": {"pattern": "\\.md$"}}},
-  "else": {"required": ["entry"]},
+  "allOf": [
+    {
+      "if": {"properties": {"type": {"const": "doc"}}, "required": ["type"]},
+      "then": {"properties": {"entry": {"pattern": "\\.md$"}}}
+    },
+    {
+      "if": {"properties": {"type": {"const": "canvas"}}, "required": ["type"]},
+      "then": {"properties": {"entry": {"pattern": "\\.json$"}}}
+    },
+    {
+      "if": {"properties": {"type": {"enum": ["doc", "canvas"]}}, "required": ["type"]},
+      "else": {"required": ["entry"]}
+    }
+  ],
   "properties": {
     "type": {
-      "description": "The kind of the bundle. app and doc are open. canvas comes later.",
-      "enum": ["app", "doc"]
+      "description": "The kind of the bundle: app, doc, or canvas.",
+      "enum": ["app", "doc", "canvas"]
     },
     "entry": {
-      "description": "The path of the file that the viewer opens. A doc defaults to doc.md and needs a .md file.",
+      "description": "The path of the file that the viewer opens. A doc defaults to doc.md and needs a .md file. A canvas defaults to canvas.json and needs a .json file.",
       "type": "string",
       "minLength": 1,
       "maxLength": 256

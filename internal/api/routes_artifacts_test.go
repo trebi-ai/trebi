@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -385,6 +386,44 @@ func TestArtifactShorthandOnBundle(t *testing.T) {
 	f := errDetails(m)["fields"].([]any)[0].(map[string]any)
 	if f["field"] != "content" || !strings.Contains(f["message"].(string), "3 files") {
 		t.Fatalf("field = %v", f)
+	}
+}
+
+// TestManifestCanvas saves a canvas. A bad canvas.json fails with the fields,
+// and a patch that removes a board breaks the canvas too.
+func TestManifestCanvas(t *testing.T) {
+	_, base := startTestServerSeeded(t, api.Options{}, nil)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "canvas")
+	put := func(body map[string]any) (int, map[string]any) {
+		body["workspace"], body["name"] = wsID, "plan"
+		code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", body)
+		return code, m
+	}
+	fields := func(m map[string]any) []string {
+		var out []string
+		list, _ := errDetails(m)["fields"].([]any)
+		for _, f := range list {
+			out = append(out, f.(map[string]any)["field"].(string))
+		}
+		return out
+	}
+	manifest := map[string]any{"path": "trebi.json", "content": `{"type":"canvas"}`}
+	bad := map[string]any{"path": "canvas.json", "content": `{"boards":{"a.html":{"x":0,"y":0,"w":0,"h":10},"gone.html":{"w":10,"h":10}},"order":["x.html"]}`}
+	code, m := put(map[string]any{"files": []any{manifest, bad, map[string]any{"path": "a.html", "content": "<p>A</p>"}}})
+	if got := fields(m); code != 422 || errCode(m) != "invalid" ||
+		!slices.Equal(got, []string{"canvas.boards.a.html.w", "canvas.boards.gone.html", "canvas.order[0]"}) {
+		t.Fatalf("bad canvas: %d %v", code, m)
+	}
+	good := map[string]any{"path": "canvas.json", "content": `{"v":1,"title":"Plan","boards":{"a.html":{"x":0,"y":0,"w":1440,"h":900,"title":"A"}}}`}
+	code, m = put(map[string]any{"files": []any{manifest, good, map[string]any{"path": "a.html", "content": "<p>A</p>"}}})
+	if code != 201 || m["artifact"].(map[string]any)["kind"] != "canvas" {
+		t.Fatalf("good canvas: %d %v", code, m)
+	}
+	code, m = put(map[string]any{"remove": []any{"a.html"}, "base": 1})
+	if got := fields(m); code != 422 || !slices.Equal(got, []string{"canvas.boards.a.html"}) {
+		t.Fatalf("remove a board: %d %v", code, m)
 	}
 }
 

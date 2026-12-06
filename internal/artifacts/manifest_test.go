@@ -52,7 +52,9 @@ func TestParseManifest(t *testing.T) {
 		{"doc", `{"type":"doc"}`, ""},
 		{"doc entry", `{"type":"doc","entry":"notes/a.md"}`, ""},
 		{"doc html entry", `{"type":"doc","entry":"index.html"}`, "manifest.entry"},
-		{"canvas", `{"type":"canvas","entry":"index.html"}`, "manifest.type"},
+		{"canvas", `{"type":"canvas"}`, ""},
+		{"canvas entry", `{"type":"canvas","entry":"plan/board.json"}`, ""},
+		{"canvas html entry", `{"type":"canvas","entry":"index.html"}`, "manifest.entry"},
 		{"unknown type", `{"type":"x","entry":"index.html"}`, "manifest.type"},
 		{"elements", `{"entry":"index.html","elements":"x"}`, "manifest.elements"},
 		{"capability", `{"entry":"index.html","capabilities":{"teleport":{}}}`, "manifest.capabilities.teleport"},
@@ -64,7 +66,7 @@ func TestParseManifest(t *testing.T) {
 	for _, c := range cases {
 		m, errs := ParseManifest([]byte(c.body))
 		if c.field == "" {
-			if len(errs) != 0 || m == nil || (m.Type != KindApp && m.Type != KindDoc) {
+			if len(errs) != 0 || m == nil || !slices.Contains([]Kind{KindApp, KindDoc, KindCanvas}, m.Type) {
 				t.Errorf("%s: %+v %v", c.name, m, errs)
 			}
 			continue

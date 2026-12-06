@@ -1441,13 +1441,16 @@ func (s *Service) entryKind(b *bundle, m *Manifest, o PutOpts, set map[string]Fi
 			return invalid("kind", "a bundle with %s is %s", ManifestPath, m.Type)
 		}
 		b.kind = m.Type
-		if m.Type == KindDoc {
+		switch m.Type {
+		case KindDoc:
 			return s.checkDoc(set[b.entry], fresh)
+		case KindCanvas:
+			return s.checkCanvas(set[b.entry], set)
 		}
 		return nil
 	}
-	if o.Kind == KindDoc {
-		return invalid("kind", "a doc needs %s with type doc", ManifestPath)
+	if o.Kind == KindDoc || o.Kind == KindCanvas {
+		return invalid("kind", "a %s needs %s with type %s", o.Kind, ManifestPath, o.Kind)
 	}
 	var head []byte
 	if st, ok := fresh[b.entry]; ok {
@@ -1497,6 +1500,23 @@ func (s *Service) checkDoc(entry File, fresh map[string]staged) error {
 		return err
 	}
 	if _, errs := ParseDoc(raw); len(errs) > 0 {
+		return &InvalidError{Fields: errs}
+	}
+	return nil
+}
+
+// checkCanvas parses the entry of a canvas against the files of the save. It
+// runs on each save, because a save that removes a board breaks the canvas.
+func (s *Service) checkCanvas(entry File, set map[string]File) error {
+	raw, err := s.readBlob(entry.SHA256)
+	if err != nil {
+		return err
+	}
+	files := make(map[string]string, len(set))
+	for p, f := range set {
+		files[p] = f.MIME
+	}
+	if _, errs := ParseCanvas(raw, files); len(errs) > 0 {
 		return &InvalidError{Fields: errs}
 	}
 	return nil

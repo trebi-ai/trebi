@@ -364,6 +364,38 @@ trebi artifact export plan --format docx --out plan.docx
 
 `html` and `docx` show each element block as a picture. The CLI has no picture, so it shows the first rows of the dataset as a table. The doc viewer sends the pictures of its blocks when a person exports, so the file looks like the screen. A PDF is the print of the app window.
 
+## Canvas
+
+A canvas shows many artboards on one surface with pan and zoom. Use it for designs, screen mockups, and plans: work that a person compares side by side. A canvas has the type `canvas` in `trebi.json`. Its entry is `canvas.json`. Each artboard is one HTML file of the bundle, in its own sandboxed frame. A double-click opens one artboard in the full window.
+
+```json
+{
+  "v": 1,
+  "title": "Checkout redesign",
+  "boards": {
+    "boards/cart.html": {"x": 0, "y": 0, "w": 1440, "h": 1000, "title": "Cart"},
+    "boards/pay.html": {"x": 1520, "y": 0, "w": 1440, "h": 1000, "title": "Payment"}
+  },
+  "order": ["boards/cart.html", "boards/pay.html"],
+  "notes": {
+    "row1": {"x": 0, "y": -300, "text": "Checkout", "kind": "title1", "maxW": 2960}
+  }
+}
+```
+
+Save a folder with `trebi.json` (`{"type": "canvas"}`), `canvas.json`, and the boards:
+
+```bash
+trebi artifact put checkout --dir ./checkout
+```
+
+- Make one HTML file for each artboard. Make each artboard 1440 px wide. Put 80 px between two artboards.
+- Put a row title as a note with `kind` `title1`, about 300 px above its row. A plain note has `kind` `note`.
+- `order` sets the order of the artboards for the keyboard. A board that `order` does not list goes at the end.
+- A board must be an HTML file of the bundle. `w` and `h` are more than 0 and at most 20,000. A canvas has at most 200 boards and 500 notes. A save that breaks a rule fails with `invalid` and names the field, for example `canvas.boards.cart.html.w`.
+- To change one artboard, save only that file with a patch: `trebi artifact put checkout --from cart.html --path boards/cart.html --base 3`. To move or resize one, `edit` `canvas.json`.
+- An artboard file can load the other files of the bundle with relative paths, as a page does.
+
 ## Connection operations
 
 An operation is a named command of a connection, for example `query` on a warehouse. Trebi runs it with the secrets of the connection, so a run never sees them:

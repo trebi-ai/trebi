@@ -68,10 +68,14 @@ func ParseManifest(data []byte) (*Manifest, []FieldError) {
 		} else if !strings.HasSuffix(m.Entry, ".md") {
 			errs = append(errs, FieldError{Field: "manifest.entry", Message: fmt.Sprintf("%q must be a .md file for a doc", m.Entry)})
 		}
-	case "canvas":
-		errs = append(errs, FieldError{Field: "manifest.type", Message: "canvas comes later; use app or doc"})
+	case KindCanvas:
+		if m.Entry == "" {
+			m.Entry = CanvasEntry
+		} else if !strings.HasSuffix(m.Entry, ".json") {
+			errs = append(errs, FieldError{Field: "manifest.entry", Message: fmt.Sprintf("%q must be a .json file for a canvas", m.Entry)})
+		}
 	default:
-		errs = append(errs, FieldError{Field: "manifest.type", Message: fmt.Sprintf("unknown type %q; use app or doc", m.Type)})
+		errs = append(errs, FieldError{Field: "manifest.type", Message: fmt.Sprintf("unknown type %q; use app, doc, or canvas", m.Type)})
 	}
 	if m.Entry == "" {
 		errs = append(errs, FieldError{Field: "manifest.entry", Message: "is required"})
