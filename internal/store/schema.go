@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 88
+const SchemaVersion = 89
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -101,6 +101,13 @@ func migrations() []string {
 			revision    INTEGER NOT NULL DEFAULT 1,
 			updated_at  TEXT NOT NULL,
 			PRIMARY KEY (artifact_id, collection, viewer, key)
+		);`,
+		// 89: the model tokens that the ask capability of a page used each day. The daily cap reads it.
+		`CREATE TABLE artifact_ask_usage (
+			artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+			day         TEXT NOT NULL,
+			tokens      INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (artifact_id, day)
 		);`,
 	}
 }

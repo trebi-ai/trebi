@@ -121,7 +121,10 @@ func tryWriteAccessErr(w http.ResponseWriter, err error) bool {
 	var undeclared *artifacts.NotDeclaredError
 	var confirm *artifacts.ConfirmRequiredError
 	var revision *artifacts.RevisionError
+	var model *artifacts.ModelError
 	switch {
+	case errors.As(err, &model):
+		writeErr(w, http.StatusBadGateway, "operation_failed", err.Error())
 	case errors.As(err, &revision):
 		writeErrDetails(w, http.StatusPreconditionFailed, "conflict", err.Error(), map[string]any{"revision": revision.Revision})
 	case errors.As(err, &rate):
@@ -1088,7 +1091,7 @@ func (s *Server) handleArtifactBridge(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", "send one of hello and request")
 		return
 	}
-	b := s.artifacts.Bridge(s.operations())
+	b := s.artifacts.Bridge(s.operations(), s.artModel)
 	var out any
 	var err error
 	if body.Hello != nil {
@@ -1115,7 +1118,7 @@ func (s *Server) handleArtifactBridgeConfirm(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
-	res, err := s.artifacts.Bridge(s.operations()).Confirm(r.Context(), r.PathValue("id"), body)
+	res, err := s.artifacts.Bridge(s.operations(), s.artModel).Confirm(r.Context(), r.PathValue("id"), body)
 	switch {
 	case errors.Is(err, artifacts.ErrDenied):
 		writeJSON(w, http.StatusOK, artifacts.ConfirmDenied{Decision: artifacts.DecisionDeny})

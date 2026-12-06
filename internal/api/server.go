@@ -106,6 +106,7 @@ type Server struct {
 	requests   *requests.Service
 	chains     *chains.Service
 	artifacts  *artifacts.Service
+	artModel   artifacts.Model // answers the ask capability of a page; nil until bound
 	decisions  *decisions.Service
 	launch     *launch.Launcher
 	state      *state.Store
@@ -429,7 +430,7 @@ func (s *Server) BindCatalog(c *registry.Live) {
 	}
 }
 
-func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service, connectors *connectors.Service, sched *schedule.Service, alertsSvc *alerts.Service, filesSvc *files.Service, skillsSvc *skills.Service, conv *conversations.Service, harnessSvc *harness.Service, emailSvc *email.Service, cloudSvc *cloudlink.Service, hooksSvc *webhooks.Service, launcher *launch.Launcher, reqSvc *requests.Service) {
+func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service, connectors *connectors.Service, sched *schedule.Service, alertsSvc *alerts.Service, filesSvc *files.Service, skillsSvc *skills.Service, conv *conversations.Service, harnessSvc *harness.Service, emailSvc *email.Service, cloudSvc *cloudlink.Service, hooksSvc *webhooks.Service, launcher *launch.Launcher, reqSvc *requests.Service, artModel artifacts.Model) {
 	bind(&s.runs, runsSvc)
 	bind(&s.ws, ws)
 	bind(&s.connectors, connectors)
@@ -452,6 +453,9 @@ func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service,
 	bind(&s.hooks, hooksSvc)
 	bind(&s.launch, launcher)
 	bind(&s.requests, reqSvc)
+	if artModel != nil {
+		s.artModel = artModel
+	}
 	s.bindSecretRequests()
 	s.bindMachines()
 }

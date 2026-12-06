@@ -576,12 +576,13 @@ func (c *confirms) take(id, artifact string, now time.Time) (*pendingCall, bool)
 // artifact. ops runs the connection operations. Build one for each request;
 // the limits and the open confirms live on the Service.
 type Bridge struct {
-	svc *Service
-	ops Operations
+	svc   *Service
+	ops   Operations
+	model Model // nil: ask is unavailable
 }
 
-// Bridge returns a bridge over ops.
-func (s *Service) Bridge(ops Operations) *Bridge { return &Bridge{svc: s, ops: ops} }
+// Bridge returns a bridge over ops. m answers the ask capability.
+func (s *Service) Bridge(ops Operations, m Model) *Bridge { return &Bridge{svc: s, ops: ops, model: m} }
 
 // Hello opens the page of artifact id and returns the Ready frame. The
 // capabilities are the ones that trebi.json declares.
@@ -633,6 +634,8 @@ func (b *Bridge) Call(ctx context.Context, artifactID string, c BridgeCall) (Res
 		result, err = b.connectors(ctx, p, req)
 	case CapDB:
 		result, err = b.db(ctx, p, req)
+	case CapAsk:
+		result, err = b.ask(ctx, p, req)
 	case CapDownloads:
 		return Response{}, invalid("capability", "the host shell handles downloads; the daemon has no method for it")
 	default:
@@ -1018,24 +1021,44 @@ func (pc *pendingCall) calledOp() calledEvent {
 		Method: "call", Connection: pc.ref.Connection, Operation: pc.ref.Operation}
 }
 
+// ownerRow is the job row of the owner agent or job of a. It is nil for the
+// assistant and for an owner that is gone.
+func (s *Service) ownerRow(ctx context.Context, a Artifact) *workspaces.JobRow {
+	if (a.OwnerKind != OwnerAgent && a.OwnerKind != OwnerJob) || s.jobs == nil {
+		return nil
+	}
+	row, err := s.jobs.JobByID(ctx, a.OwnerID)
+	if err != nil {
+		return nil
+	}
+	return row
+}
+
+// ownerName is the name of the owner agent of a, or "".
+func (s *Service) ownerName(ctx context.Context, a Artifact) string {
+	row := s.ownerRow(ctx, a)
+	switch {
+	case row == nil:
+		return ""
+	case a.OwnerKind == OwnerJob:
+		return row.OwnerName
+	}
+	return row.Name
+}
+
 // ownerSender is the sender that the contact gate checks for a write of the
 // page: the owner of the artifact. An owner that is gone gets an agent with
 // no name, which has an empty contact list.
 func (s *Service) ownerSender(ctx context.Context, a Artifact) workspaces.Sender {
-	switch a.OwnerKind {
-	case OwnerAssistant:
+	if a.OwnerKind == OwnerAssistant {
 		return workspaces.Sender{Kind: workspaces.SenderAssistant}
-	case OwnerAgent, OwnerJob:
-		if s.jobs == nil {
-			break
-		}
-		row, err := s.jobs.JobByID(ctx, a.OwnerID)
-		if err != nil || row == nil {
-			break
-		}
-		if a.OwnerKind == OwnerJob {
-			return workspaces.Sender{Kind: workspaces.SenderJob, Agent: row.OwnerName, Job: row.Name}
-		}
+	}
+	row := s.ownerRow(ctx, a)
+	switch {
+	case row == nil:
+	case a.OwnerKind == OwnerJob:
+		return workspaces.Sender{Kind: workspaces.SenderJob, Agent: row.OwnerName, Job: row.Name}
+	default:
 		return workspaces.Sender{Kind: workspaces.SenderAgent, Agent: row.Name}
 	}
 	return workspaces.Sender{Kind: workspaces.SenderAgent}

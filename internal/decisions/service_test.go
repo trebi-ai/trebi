@@ -290,6 +290,46 @@ func TestHarnessDecider(t *testing.T) {
 	}
 }
 
+func TestHarnessAsk(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	env := `{"type":"result","result":"Deal 7 is at risk.","total_cost_usd":0.001,"usage":{"input_tokens":20,"output_tokens":8}}`
+	tests := []struct {
+		name, harness, script string
+		want                  string
+		tokens                int64
+		wantErr               bool
+	}{
+		{name: "claude envelope", harness: "claude", script: "printf '%s' '" + env + "'", want: "Deal 7 is at risk.", tokens: 28},
+		{name: "codex reply file", harness: "codex", script: `while [ "$1" != --output-last-message ]; do shift; done; printf 'from codex' > "$2"`, want: "from codex"},
+		{name: "exit", harness: "claude", script: "echo fail >&2; exit 3", wantErr: true},
+	}
+	for i, tc := range tests {
+		bin := filepath.Join(dir, "bin"+string(rune('0'+i)))
+		// The script copies stdin to a file, so the test sees the prompt.
+		script := "#!/bin/sh\ncat > '" + bin + ".in'\n" + tc.script + "\n"
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		res, err := decisions.NewHarness(tc.harness, bin, "", nil).Ask(context.Background(), "Which deal is at risk?")
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("%s: err %v", tc.name, err)
+		}
+		if tc.wantErr {
+			continue
+		}
+		if string(res.Raw) != tc.want || res.Tokens.Input+res.Tokens.Output != tc.tokens {
+			t.Fatalf("%s: %q tokens %+v", tc.name, res.Raw, res.Tokens)
+		}
+		if in, _ := os.ReadFile(bin + ".in"); string(in) != "Which deal is at risk?" {
+			t.Fatalf("%s: stdin %q", tc.name, in)
+		}
+	}
+	if _, err := decisions.NewHarness("gemini", "/bin/true", "", nil).Ask(context.Background(), "x"); err == nil {
+		t.Fatal("gemini has no print mode")
+	}
+}
+
 func TestPromptFencesUntrusted(t *testing.T) {
 	t.Parallel()
 	p := decisions.BuildPrompt(decisions.Request{

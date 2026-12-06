@@ -61,6 +61,7 @@ A `request` names a `capability` and a `method`. `args` is the object of the tab
 - A record is `{collection, key, doc, revision, updated_at}`. The viewer of a record comes from the content link, never from a frame.
 - `if_revision` on `db.put` must match the stored revision, or the call fails with `conflict`. The value 0 means that the document must not exist.
 - `format` of `ask` is `text` (the default) or `json`. With `json`, the result has `json` and no `text`.
+- `ask` runs the harness of the owner agent with no tools (the default harness for the assistant). The prompt and the data are at most 256 KiB together, else `too_large`. The limit is 10 asks each minute and a daily token cap for each artifact, else `rate_limited`. A harness that reports no token count is not counted. A model failure, or an answer that is not JSON for the format `json`, gives `operation_failed`. A daemon with no usable harness gives `unavailable`.
 - `access` of an operation is `pending`, `allowed` or `denied`. `gate` is the state of the operation of the connection: `on`, `ask` or `off`.
 - `display` of `connectors.call` has the hints `subject` and `before` for the confirm dialog. They are text from the page. The host never trusts them for a decision.
 - `save_as` names a dataset that keeps the rows of the result.

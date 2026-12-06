@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -468,6 +470,134 @@ func TestBridgeCallerIsOwner(t *testing.T) {
 	}
 }
 
+type fakeModel struct {
+	mu     sync.Mutex
+	asks   []ModelAsk
+	answer ModelAnswer
+	err    error
+}
+
+func (f *fakeModel) Ask(_ context.Context, o ModelAsk) (ModelAnswer, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asks = append(f.asks, o)
+	return f.answer, f.err
+}
+
+func TestBridgeAsk(t *testing.T) {
+	t.Parallel()
+	const askManifest = `{"entry":"index.html","capabilities":{"ask":{}}}`
+	agent := Origin{Kind: OriginUser, OwnerKind: OwnerAgent, OwnerID: "agent1"}
+	newRig := func(t *testing.T, m *fakeModel) *bridgeRig {
+		r := newBridgeRig(t, fakeJobs{row: workspaces.JobRow{Name: "research"}}, agent, askManifest)
+		r.b = r.s.Bridge(bridgeOps{r.ops}, m)
+		r.s.cfg.AskDailyTokens = 100
+		return r
+	}
+	ask := func(r *bridgeRig, args AskArgs) (Response, error) {
+		raw, err := json.Marshal(args)
+		require.NoError(t, err)
+		return r.request(CapAsk, "ask", raw)
+	}
+
+	t.Run("text", func(t *testing.T) {
+		t.Parallel()
+		m := &fakeModel{answer: ModelAnswer{Text: "Deal 7 is at risk.", Tokens: 10, TookMS: 120}}
+		r := newRig(t, m)
+		res, err := ask(r, AskArgs{Prompt: "Which deal?", Data: json.RawMessage(`{"deals":[7]}`)})
+		require.NoError(t, err)
+		require.Equal(t, AskReply{Text: "Deal 7 is at risk.", TookMS: 120}, resultOf[AskReply](t, res))
+		require.Equal(t, ModelAsk{Workspace: "ws1", Owner: "research", Prompt: "Which deal?", Data: json.RawMessage(`{"deals":[7]}`), Format: AskText}, m.asks[0])
+	})
+
+	t.Run("json", func(t *testing.T) {
+		t.Parallel()
+		for name, ans := range map[string]ModelAnswer{
+			"json field": {JSON: json.RawMessage(`["5521"]`)},
+			"text":       {Text: `["5521"]`},
+			"fence":      {Text: "```json\n[\"5521\"]\n```"},
+		} {
+			r := newRig(t, &fakeModel{answer: ans})
+			res, err := ask(r, AskArgs{Prompt: "Which?", Format: AskJSON})
+			require.NoError(t, err, name)
+			reply := resultOf[AskReply](t, res)
+			require.JSONEq(t, `["5521"]`, string(reply.JSON), name)
+			require.Empty(t, reply.Text, name)
+		}
+	})
+
+	t.Run("answer is not json", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, &fakeModel{answer: ModelAnswer{Text: "I think deal 7."}})
+		_, err := ask(r, AskArgs{Prompt: "Which?", Format: AskJSON})
+		var me *ModelError
+		require.ErrorAs(t, err, &me)
+	})
+
+	t.Run("model fails", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, &fakeModel{err: errors.New("exit status 1")})
+		_, err := ask(r, AskArgs{Prompt: "Which?"})
+		var me *ModelError
+		require.ErrorAs(t, err, &me)
+		r = newRig(t, &fakeModel{err: fmt.Errorf("%w: harness x is not installed", ErrUnavailable)})
+		_, err = ask(r, AskArgs{Prompt: "Which?"})
+		require.ErrorIs(t, err, ErrUnavailable)
+		r = newRig(t, nil)
+		r.b = r.s.Bridge(bridgeOps{r.ops}, nil)
+		_, err = ask(r, AskArgs{Prompt: "Which?"})
+		require.ErrorIs(t, err, ErrUnavailable, "no model is bound")
+	})
+
+	t.Run("invalid", func(t *testing.T) {
+		t.Parallel()
+		m := &fakeModel{}
+		r := newRig(t, m)
+		var inv *InvalidError
+		_, err := ask(r, AskArgs{Prompt: "  "})
+		require.ErrorAs(t, err, &inv)
+		_, err = ask(r, AskArgs{Prompt: "x", Format: "xml"})
+		require.ErrorAs(t, err, &inv)
+		_, err = r.request(CapAsk, "other", nil)
+		require.ErrorAs(t, err, &inv)
+		var lim *LimitError
+		_, err = ask(r, AskArgs{Prompt: strings.Repeat("x", MaxAskBytes+1)})
+		require.ErrorAs(t, err, &lim)
+		require.Empty(t, m.asks)
+	})
+
+	t.Run("per minute", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, &fakeModel{answer: ModelAnswer{Text: "ok"}})
+		for range askPerMinute {
+			_, err := ask(r, AskArgs{Prompt: "x"})
+			require.NoError(t, err)
+		}
+		var rl *RateLimitError
+		_, err := ask(r, AskArgs{Prompt: "x"})
+		require.ErrorAs(t, err, &rl)
+		r.now = r.now.Add(time.Minute + time.Second)
+		_, err = ask(r, AskArgs{Prompt: "x"})
+		require.NoError(t, err)
+	})
+
+	t.Run("daily cap", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, &fakeModel{answer: ModelAnswer{Text: "ok", Tokens: 60}})
+		for range 2 {
+			_, err := ask(r, AskArgs{Prompt: "x"})
+			require.NoError(t, err)
+		}
+		var rl *RateLimitError
+		_, err := ask(r, AskArgs{Prompt: "x"})
+		require.ErrorAs(t, err, &rl)
+		require.Equal(t, 12*time.Hour, rl.RetryAfter)
+		r.now = r.now.Add(12*time.Hour + time.Second)
+		_, err = ask(r, AskArgs{Prompt: "x"})
+		require.NoError(t, err, "a new day starts with no usage")
+	})
+}
+
 func mapValues(m map[string]string) []string {
 	out := make([]string, 0, len(m))
 	for _, v := range m {
@@ -573,7 +703,7 @@ func newBridgeRig(t *testing.T, jobs Jobs, o Origin, manifest string) *bridgeRig
 	v, err := putApp(t, r.s, o, manifest)
 	require.NoError(t, err)
 	r.id = v.ArtifactID
-	r.b = r.s.Bridge(bridgeOps{src})
+	r.b = r.s.Bridge(bridgeOps{src}, nil)
 	return r
 }
 

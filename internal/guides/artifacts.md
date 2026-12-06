@@ -245,6 +245,15 @@ A page keeps its own documents with the `db` capability. The manifest declares e
 - A put with `if_revision` fails with `conflict` when the stored revision differs. The value `0` means that the document must not exist.
 - `trebi artifact records <name> [--collection <name>] [--viewer <id>]` lists the documents. Only the page changes them.
 
+### Ask (the ask capability)
+
+A page asks a model with `trebi.use("ask")`. Declare it with `"ask": {}` in `capabilities`. The daemon runs the harness of the owner agent with no tools, so the page has no key and no secret. The assistant uses the default harness.
+
+- `format` is `text` (the default) or `json`. With `json`, the page gets the parsed value.
+- A page can ask 10 times each minute. Each artifact has a daily cap of tokens. A page over a limit gets `rate_limited`.
+- The prompt and the data are at most 256 KiB together.
+- A harness that reports no token count, such as codex, is not counted for the daily cap.
+
 ## Connection operations
 
 An operation is a named command of a connection, for example `query` on a warehouse. Trebi runs it with the secrets of the connection, so a run never sees them:

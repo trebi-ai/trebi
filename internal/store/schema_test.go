@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const goldenPath = "testdata/schema-v88.sql"
+const goldenPath = "testdata/schema-v89.sql"
 
 func TestBaseSchemaMatchesGolden(t *testing.T) {
 	t.Parallel()
@@ -433,5 +433,34 @@ func TestMigration88(t *testing.T) {
 	var left int
 	if err := s.DB().QueryRow(`SELECT count(*) FROM artifact_records`).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("records after an artifact delete: %d (err %v)", left, err)
+	}
+}
+
+func TestMigration89(t *testing.T) {
+	t.Parallel()
+	s, err := OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, q := range []string{
+		`INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES ('w', 'w', '/w', 't', 't')`,
+		`INSERT INTO artifacts (id, workspace_id, owner_kind, owner_id, name, title, kind, latest_version, created_at, updated_at)
+		 VALUES ('art_1', 'w', 'assistant', '', 'r', 'R', 'html', 1, 't', 't')`,
+		`INSERT INTO artifact_ask_usage (artifact_id, day, tokens) VALUES ('art_1', '2026-12-05', 10)`,
+	} {
+		if _, err := s.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.DB().Exec(`INSERT INTO artifact_ask_usage (artifact_id, day, tokens) VALUES ('art_1', '2026-12-05', 5)`); err == nil {
+		t.Fatal("a second row for the same day must fail")
+	}
+	if _, err := s.DB().Exec(`DELETE FROM artifacts WHERE id = 'art_1'`); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM artifact_ask_usage`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("usage rows after an artifact delete: %d (err %v)", left, err)
 	}
 }
