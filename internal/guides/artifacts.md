@@ -198,25 +198,58 @@ Only the user can schedule.
 
 ## Share on a link
 
-The user can share an artifact on a link that needs no Trebi account. The cloud holds a copy of the files. A viewer needs the link and the password. Sharing needs the Pro Cloud plan and a linked machine. Without them, the call fails with `plan_required` (402) or `not_linked` (409).
+The user can share an artifact on a link that needs no Trebi account. The cloud holds a copy of the files. Sharing needs the Pro Cloud plan and a linked machine. Without them, the call fails with `plan_required` (402) or `not_linked` (409).
 
 ```bash
+trebi artifact share sales-dashboard --public                        # anyone with the link
 printf '%s' "$PASSWORD" | trebi artifact share sales-dashboard --password-stdin --expires 30d
+trebi artifact share sales-dashboard --generate                      # print a new password once
+trebi artifact share sales-dashboard --saved-password Clients        # use a saved password
 trebi artifact share show sales-dashboard
-trebi artifact share sales-dashboard --version 3 --data live    # change the settings
+trebi artifact share message sales-dashboard                         # the text to send to a viewer
+trebi artifact share sales-dashboard --version 3 --data live         # change the settings
 trebi artifact share sync sales-dashboard
 trebi artifact share stop sales-dashboard
 ```
 
 - Each artifact has one share. `share` makes it, or changes it when it exists.
-- The password has at least 8 characters. Read it from stdin, never from an argument. Trebi keeps no copy. A new password ends the open sessions of the viewers.
+- The access is `public`, `password`, or `saved`. A new share needs one access flag: `--public`, `--password-stdin`, `--generate`, or `--saved-password <name>`. A change with no access flag keeps the access.
+- `public`: anyone with the link can read the page. A public share takes no actions; set `--actions` to none first.
+- `password`: a one-time password. It has at least 8 characters. Read it from stdin, never from an argument. Trebi keeps no copy. `--generate` makes one and prints it once, with a link that holds the password after `#pw=`. The page fills the password field from that link, and the part after `#` never goes to a server.
+- `saved`: a saved password that many shares can use. Trebi keeps it on this machine.
+- A new password ends the open sessions of the viewers.
+- `share message` prints the title, the link, and the password. For a one-time password, give it with `--password-stdin`.
 - A share follows the newest version. `--version N` shows only version N, and that version is never pruned.
 - `--data copy` (default) shows the data copy that Trebi sends after each data change. `--data live` reads this machine while it is online and falls back to the copy.
 - `--actions` lists the changes that a viewer can make: `data:<dataset>`, `db:<collection>`, `<connection>.<operation>`, `comments` (add comments), or `assets` (add pictures and files). The page must declare each one; a doc has `comments` with no declaration. A connection operation must be allowed by the user first. The default is none. The `ask` capability is always off on a share.
 - `--expires` is `7d`, `30d`, or `never` (default).
 - A share makes a page public. An assistant or an agent must ask the user first, and then repeat the call with `--confirm` (`confirm: true` in MCP). Stopping a share also needs it.
-- The state is `active`, `syncing`, `failed`, or `stopping`. Trebi syncs after each new version and each data change. A failed sync tries again every 5 minutes.
+- The state is `active`, `syncing`, `failed`, or `stopping`. Trebi syncs after each new version and each data change. A failed sync tries again every 5 minutes. An upload can take up to 15 minutes; it continues when the caller goes away.
 - `share stop` ends the link at once. When the cloud does not answer, the state is `stopping` and Trebi tries again. Deleting the artifact waits for the stop.
+
+### Saved passwords
+
+A saved password has a name, for example `Clients`. Many shares can use it. Change it once, and all its shares need the new password.
+
+```bash
+trebi artifact share password list
+trebi artifact share password add Clients                 # Trebi generates the password
+printf '%s' "$PASSWORD" | trebi artifact share password add Partners --password-stdin
+trebi artifact share password change Clients --generate --yes
+trebi artifact share password rename Clients "Key clients"
+trebi artifact share password reveal Clients
+trebi artifact share password delete Clients --yes
+trebi artifact share password generate                    # print a new password; save nothing
+```
+
+- The name has 1 to 60 characters and is unique, with no difference between upper and lower case. A command takes the name or the id (`spw_...`).
+- `add` with no flag generates the password and does not show it. Use `reveal` to read it.
+- `change` ends the sessions of the viewers of all its shares. An assistant or an agent must ask the user first.
+- `delete` fails with `in_use` (409) while a share uses the password. Change those shares first. An assistant or an agent must ask the user first.
+- Only the user can reveal a saved password, in the UI, the CLI, or the phone app. An assistant or an agent gets 403. The MCP surface has no reveal action.
+- The value is a secret of this machine (`share_password_<id>`). The user cannot edit it on the Secrets page.
+- MCP actions: `share_passwords`, `share_password_add`, `share_password_change`, `share_password_delete`, and `share_password_generate`. `share` and `share_update` take `access` and `saved_password`.
+- Events: `share_password.created`, `share_password.updated`, and `share_password.deleted`. A change of the password also emits `artifact_share.updated` for each share that uses it.
 
 ## Apps: what a page can use
 
