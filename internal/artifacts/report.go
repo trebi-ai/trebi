@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"slices"
@@ -363,6 +364,10 @@ func reportFuncs(locale string) template.FuncMap {
 		"date":    l.date,
 		"default": reportDefault,
 		"join":    reportJoin,
+		"bytes": func(v any) (string, error) {
+			return l.scaled(v, 1024, []string{" B", " KiB", " MiB", " GiB", " TiB", " PiB"})
+		},
+		"short":   func(v any) (string, error) { return l.scaled(v, 1000, []string{"", "K", "M", "B", "T"}) },
 		"lower":   func(v any) string { return strings.ToLower(dataText(v)) },
 		"upper":   func(v any) string { return strings.ToUpper(dataText(v)) },
 		"replace": func(v any, old, repl string) string { return strings.ReplaceAll(dataText(v), old, repl) },
@@ -385,6 +390,24 @@ func (l reportLocale) num(v any, dec ...int) (string, error) {
 		return l.p.Sprint(number.Decimal(f, number.Scale(dec[0]))), nil
 	}
 	return l.p.Sprint(number.Decimal(f)), nil
+}
+
+// scaled writes v divided by the largest power of base that it reaches,
+// with one decimal and the unit of that power. Below base it writes a whole
+// number with units[0].
+func (l reportLocale) scaled(v any, base float64, units []string) (string, error) {
+	f, err := toFloat(v)
+	if err != nil {
+		return "", err
+	}
+	step, i := 1.0, 0
+	for i+1 < len(units) && math.Abs(f) >= step*base {
+		step, i = step*base, i+1
+	}
+	if i == 0 {
+		return l.p.Sprint(number.Decimal(f, number.Scale(0))) + units[0], nil
+	}
+	return l.p.Sprint(number.Decimal(f/step, number.Scale(1))) + units[i], nil
 }
 
 // money writes v in a currency: the ISO code cur, else the currency of the
