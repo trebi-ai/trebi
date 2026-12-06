@@ -163,6 +163,7 @@ type Service struct {
 	sched   Scheduler
 	alerts  Alerter
 	linker  *Linker
+	majors  elementMajors // nil skips the elements check of a manifest
 	limit   refreshLimiter
 	dsLocks datasetLocks // one writer at a time for each dataset
 	lim     limiter      // the limits of the bridge
@@ -184,6 +185,17 @@ func NewService(st *store.Store, blobs *Blobs, rs Runs, jobs Jobs, cfg Config) *
 // WithOperations wires the connection operations that the datasets read.
 func (s *Service) WithOperations(ops Operations) *Service {
 	s.ops = ops
+	return s
+}
+
+// elementMajors tells which builds of trebi-elements this Trebi serves.
+type elementMajors interface {
+	Has(lib, major string) bool
+}
+
+// WithElements wires the check of the elements major of a manifest.
+func (s *Service) WithElements(e elementMajors) *Service {
+	s.majors = e
 	return s
 }
 
@@ -1291,6 +1303,9 @@ func (s *Service) build(ctx context.Context, tx *sql.Tx, cur *Artifact, h *head,
 		var errs []FieldError
 		if m, errs = ParseManifest(raw); len(errs) > 0 {
 			return bundle{}, &InvalidError{Fields: errs}
+		}
+		if m.Elements != "" && s.majors != nil && !s.majors.Has("elements", m.Elements) {
+			return bundle{}, &InvalidError{Fields: []FieldError{{Field: "manifest.elements", Message: "Trebi has no elements version " + m.Elements}}}
 		}
 		b.manifest = string(raw)
 		b.datasets = len(m.Datasets)

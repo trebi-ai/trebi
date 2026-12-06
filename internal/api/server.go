@@ -34,6 +34,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/decisions"
 	"github.com/trebi-ai/trebi/internal/decisions/policies"
 	"github.com/trebi-ai/trebi/internal/dispatch"
+	"github.com/trebi-ai/trebi/internal/elements"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/harness"
@@ -106,7 +107,8 @@ type Server struct {
 	requests   *requests.Service
 	chains     *chains.Service
 	artifacts  *artifacts.Service
-	artModel   artifacts.Model // answers the ask capability of a page; nil until bound
+	elements   *elements.Library // nil answers 404 at /_t/
+	artModel   artifacts.Model   // answers the ask capability of a page; nil until bound
 	decisions  *decisions.Service
 	launch     *launch.Launcher
 	state      *state.Store
@@ -183,6 +185,8 @@ type Options struct {
 	// Restarter is set only when the service manager runs this daemon.
 	// Nil makes POST /v1/system/restart answer 501.
 	Restarter DaemonRestarter
+	// Elements holds the embedded trebi-elements builds. Nil serves none.
+	Elements *elements.Library
 }
 
 // New builds an API server.
@@ -246,6 +250,7 @@ func New(st *store.Store, opts Options) *Server {
 		ext:          opts.Ext,
 		lookupLatest: opts.LookupLatest,
 		restarter:    opts.Restarter,
+		elements:     opts.Elements,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: checkWSOrigin,
 		},
@@ -262,6 +267,7 @@ func New(st *store.Store, opts Options) *Server {
 	s.artifacts = artifacts.NewService(st, artBlobs, r, ws, artCfg).
 		WithContinuer(artContinuer{s}).WithOperations(connectors.NewOperations(s.connectors, r, opAsker{s}, nil, nil)).
 		WithSchedule(s.sched).WithAlerts(s.alerts)
+	s.bindElements()
 	if key, err := artifacts.LoadLinkKey(home.ArtifactLinkKeyPath()); err != nil {
 		s.log.Error("artifacts.link_key", "err", err)
 	} else {
@@ -496,6 +502,7 @@ func (s *Server) BindChains(c *chains.Service) { bind(&s.chains, c) }
 func (s *Server) BindArtifacts(a *artifacts.Service) {
 	if a != nil {
 		s.artifacts = a.WithContinuer(artContinuer{s})
+		s.bindElements()
 	}
 }
 
@@ -622,9 +629,20 @@ func (s *Server) Handler() http.Handler {
 	s.apiMux = mux
 	s.apiWrapped = s.actorMiddleware(s.auditMiddleware(s.forwardMachine(noTraversalMiddleware(newRemoteGate(mux).wrap(newScopeGate(mux).wrap(s.archivedGate(newConfirmGate().wrap(mux))))))))
 	// A content link skips the whole chain: its cap is the credential. A
-	// plain handler, not a mux, so that every other path reaches the chain
-	// uncleaned, with its traversal guard.
+	// library file (/_t/) skips it too: the files are public and the frame
+	// of a page sends no credential. A plain handler, not a mux, so that
+	// every other path reaches the chain uncleaned, with its traversal guard.
 	top := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rest, ok := strings.CutPrefix(r.URL.Path, "/_t/"); ok {
+			switch r.Method {
+			case http.MethodGet, http.MethodHead:
+				s.handleElementsAsset(w, r, rest)
+				return
+			case http.MethodOptions:
+				contentPreflight(w)
+				return
+			}
+		}
 		if rest, ok := strings.CutPrefix(r.URL.Path, "/a/"); ok {
 			if token, p, ok := strings.Cut(rest, "/"); ok {
 				switch r.Method {
@@ -773,6 +791,14 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	return s.httpServer.Shutdown(ctx)
+}
+
+// bindElements lets the artifacts service check the elements major of a
+// manifest. With no library the check is off.
+func (s *Server) bindElements() {
+	if s.elements != nil {
+		s.artifacts.WithElements(s.elements)
+	}
 }
 
 // bindSecretRequests joins the secret service and the requests service.

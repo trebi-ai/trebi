@@ -1,0 +1,120 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://catalog.trebi.ai/schema/trebi-chart-1.schema.json",
+	"title": "trebi-chart/1",
+	"description": "The chart spec of Trebi pages. Mark and channel names follow Vega-Lite.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": ["mark"],
+	"properties": {
+		"$schema": { "const": "trebi-chart/1" },
+		"mark": {
+			"description": "line, area, bar, point, rect, arc, funnel. Aliases: scatter, heatmap, donut, histogram.",
+			"oneOf": [
+				{ "$ref": "#/$defs/mark" },
+				{
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["type"],
+					"properties": {
+						"type": { "$ref": "#/$defs/mark" },
+						"innerRadius": { "type": "number", "minimum": 0, "maximum": 1 }
+					}
+				}
+			]
+		},
+		"data": { "type": "string", "minLength": 1, "description": "The name of a dataset or query." },
+		"filter": {
+			"type": "object",
+			"description": "Column to value, or to a list of values.",
+			"additionalProperties": {
+				"oneOf": [
+					{ "$ref": "#/$defs/scalar" },
+					{ "type": "array", "items": { "$ref": "#/$defs/scalar" } }
+				]
+			}
+		},
+		"x": { "$ref": "#/$defs/encoding" },
+		"y": { "$ref": "#/$defs/encoding" },
+		"color": { "$ref": "#/$defs/encoding" },
+		"size": { "$ref": "#/$defs/encoding" },
+		"theta": { "$ref": "#/$defs/encoding" },
+		"stack": { "oneOf": [{ "type": "boolean" }, { "const": "normalize" }] },
+		"annotate": {
+			"type": "array",
+			"items": { "$ref": "#/$defs/annotation" }
+		},
+		"title": { "type": "string" },
+		"option": {
+			"type": "object",
+			"description": "A raw Apache ECharts option. It wins over the spec. It does not upgrade with the spec."
+		}
+	},
+	"$defs": {
+		"scalar": { "type": ["string", "number", "boolean", "null"] },
+		"mark": {
+			"type": "string",
+			"enum": [
+				"line",
+				"area",
+				"bar",
+				"point",
+				"rect",
+				"arc",
+				"funnel",
+				"scatter",
+				"heatmap",
+				"donut",
+				"histogram"
+			]
+		},
+		"encoding": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["field"],
+			"properties": {
+				"field": { "type": "string", "minLength": 1 },
+				"type": { "enum": ["quantitative", "temporal", "nominal", "ordinal"] },
+				"aggregate": { "enum": ["sum", "mean", "count", "min", "max", "median", "distinct"] },
+				"timeUnit": { "enum": ["year", "quarter", "month", "week", "day", "hour"] },
+				"bin": {
+					"oneOf": [
+						{ "type": "boolean" },
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"properties": { "maxbins": { "type": "integer", "minimum": 2 } }
+						}
+					]
+				},
+				"format": {
+					"type": "string",
+					"description": "money, money:<currency>, pct, compact, number, date, datetime, month, year."
+				},
+				"title": { "type": "string" },
+				"sort": {
+					"type": "string",
+					"description": "ascending (the default), descending, data (the order of the rows), or a channel with an optional minus: x, -x, y, -y."
+				},
+				"scale": {
+					"type": "object",
+					"additionalProperties": false,
+					"properties": {
+						"zero": { "type": "boolean" },
+						"type": { "enum": ["linear", "log"] }
+					}
+				}
+			}
+		},
+		"annotation": {
+			"type": "object",
+			"additionalProperties": false,
+			"anyOf": [{ "required": ["x"] }, { "required": ["y"] }],
+			"properties": {
+				"x": { "$ref": "#/$defs/scalar" },
+				"y": { "$ref": "#/$defs/scalar" },
+				"text": { "type": "string" }
+			}
+		}
+	}
+}

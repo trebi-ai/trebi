@@ -65,7 +65,7 @@ The page runs in a sandbox with no origin. Use relative paths to load the other 
 
 - Scripts, styles, and fonts can load from these hosts: `cdnjs.cloudflare.com`, `cdn.jsdelivr.net`, `unpkg.com`, `cdn.tailwindcss.com`, `fonts.googleapis.com`, and `fonts.gstatic.com`. Images and media load only from `data:`, `blob:`, and the files of the bundle.
 - `fetch` and `XMLHttpRequest` reach only the files of the bundle. The page cannot call another host, submit a form, or open a frame.
-- The folder `/_t/` of the daemon is allowed for the libraries that Trebi serves. It is empty for now.
+- The folder `/_t/` of the daemon is allowed for the libraries that Trebi serves. See "Elements".
 
 ## Change an artifact
 
@@ -249,6 +249,35 @@ A page asks a model with `trebi.use("ask")`. Declare it with `"ask": {}` in `cap
 - A page can ask 10 times each minute. Each artifact has a daily cap of tokens. A page over a limit gets `rate_limited`.
 - The prompt and the data are at most 256 KiB together.
 - A harness that reports no token count, such as codex, is not counted for the daily cap.
+
+## Elements
+
+Trebi serves a library of web components, `trebi-elements`, at `/_t/elements@1/`. A page loads it with one script tag. The script loads the runtime file `trebi.js` as well. The manifest names the major version with `"elements": "1"`. A save fails when Trebi has no such version.
+
+```html
+<script type="module" src="/_t/elements@1/index.js"></script>
+<t-dataset name="deals"></t-dataset>
+<t-chart data="deals" height="240">
+  <script type="application/json">
+  {"mark": "bar", "x": {"field": "amount", "aggregate": "sum", "format": "money"}, "y": {"field": "owner", "sort": "-x"}}
+  </script>
+</t-chart>
+```
+
+- `t-dataset`: `name`, `src`. It reads one dataset of the manifest.
+- `t-query`: `name`, `from`, `where`, `group`, `aggregate`, `sort`, `limit`, `sql`. It makes a named result that other elements use as `data`. With `sql`, the page loads DuckDB-WASM. Without `sql`, DuckDB does not load.
+- `t-param`: `name`, `dataset`, `column`, `type` (`select`, `multi`, `date-range`, `number`), `default`, `label`. A person changes it, and each element on that dataset reads the filter.
+- `t-chart`: `data`, `spec` (or a child `<script type="application/json">`), `option`, `height`.
+- `t-table`: `data`, `columns`, `page-size`, `search`, `sort`.
+- `t-kpi`: `data`, `value`, `format`, `label`, `trend`.
+- `t-form`: `connection`, `operation`, `row-from`, `fields`, `submit-label`, `refresh`. It calls a connection operation that the manifest declares.
+- `t-button`: `action` (`refresh`, `download`, `call`), `data`, `format` (`csv`, `parquet`), `connection`, `operation`, `input`.
+
+A chart spec uses the names of Vega-Lite: `mark` (`line`, `area`, `bar`, `point`, `rect`, `arc`, `funnel`), the channels `x`, `y`, `color`, `size`, and `theta`, `filter`, `stack`, `annotate`, and `title`. `option` is a raw Apache ECharts option. It wins over the spec. The JSON Schema is at `/_t/elements@1/trebi-chart-1.schema.json`.
+
+- Each build has one folder, `<library>@<major>`. A change that breaks a page is a new major, and Trebi keeps the older major.
+- The files are part of the `trebi` program, so a page works with no network. The health answer of the daemon lists the version of each build under `elements`.
+- A page cannot save a file under `_t/`.
 
 ## Connection operations
 
