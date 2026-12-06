@@ -233,7 +233,7 @@ A dataset holds rows as Parquet files. The daemon writes them. A page reads them
 
 - `source` is a read-only connection operation, as under `connectors`. `write: true` lets the page and the CLI add rows. A dataset with neither has no writer.
 - `columns` gives the type of a column: `string`, `int64`, `float64`, `bool`, `date`, `timestamp`, or `decimal(p,s)`. A column with no type is read from the first 10,000 rows. A column fails the write when more than 10% of its values do not fit the type. Fewer values become null and give a warning.
-- Each write makes a new data version. A data version is not an artifact version. A refresh that fails keeps the old version and shows the error. One dataset has one writer at a time.
+- Each write makes a new data version. A data version is not an artifact version. A refresh that fails keeps the old version and shows the error. One dataset has one writer at a time. Trebi also merges the small files of a dataset in the background. That makes a data version with the same rows.
 - The page reads `data/<name>/_dataset.json` and then the data files that it lists. See `trebi-artifact/1` for the layout.
 - `trebi artifact refresh <name> [--dataset <dataset>]` runs the sources.
 - `connectors.call` with `save_as: "<dataset>"` adds the rows of the result to a dataset with `write: true`. The result must be CSV or a JSON array of flat objects.
