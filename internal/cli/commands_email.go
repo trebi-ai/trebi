@@ -167,7 +167,7 @@ func runEmailTest(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	var body map[string]any
-	if err := client.DoHTTP(request.BuildEmailTest(c.String("workspace")), &body); err != nil {
+	if err := client.DoHTTP(request.BuildEmailTest(workspaceArg(c)), &body); err != nil {
 		return err
 	}
 	if c.Bool("json") {
@@ -185,7 +185,7 @@ func runEmailSend(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	spec := request.EmailSendSpec{
-		Workspace: c.String("workspace"), Agent: c.String("agent"), To: c.StringSlice("to"),
+		Workspace: workspaceArg(c), Agent: c.String("agent"), To: c.StringSlice("to"),
 		Subject: c.String("subject"), Text: c.String("text"), HTML: c.String("html"),
 		InReplyTo: c.String("in-reply-to"),
 	}
@@ -251,7 +251,7 @@ func runEmailMessages(_ context.Context, c *cli.Command) error {
 		Messages   []map[string]any `json:"messages"`
 		NextCursor string           `json:"next_cursor"`
 	}
-	path := request.BuildEmailMessagesPath(c.String("direction"), c.String("workspace"),
+	path := request.BuildEmailMessagesPath(c.String("direction"), workspaceArg(c),
 		c.String("thread"), c.String("query"), c.String("cursor"), c.Int("limit"))
 	if err := client.GetJSON(path, &body); err != nil {
 		return err
@@ -390,7 +390,7 @@ func runEmailHeld(_ context.Context, c *cli.Command) error {
 	var body struct {
 		Items []map[string]any `json:"items"`
 	}
-	if err := client.GetJSON(request.BuildEmailHeldPath(c.String("workspace")), &body); err != nil {
+	if err := client.GetJSON(request.BuildEmailHeldPath(workspaceArg(c)), &body); err != nil {
 		return err
 	}
 	if c.Bool("json") {

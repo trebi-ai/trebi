@@ -89,7 +89,7 @@ func runDecisionList(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	f := request.DecisionFilter{Workspace: c.String("workspace"), Kind: c.String("kind"), Outcome: c.String("outcome"),
+	f := request.DecisionFilter{Workspace: workspaceArg(c), Kind: c.String("kind"), Outcome: c.String("outcome"),
 		Status: c.String("status"), Cursor: c.String("cursor"), Limit: c.Int("limit"),
 		Scope: c.String("connection"), Feedback: c.String("feedback"), Waiting: c.Bool("waiting")}
 	if subj := c.String("subject"); subj != "" {
@@ -236,7 +236,7 @@ func runDecisionStats(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	var body map[string]any
-	if err := client.GetJSON(request.BuildDecisionStatsPath(c.String("workspace"), c.String("kind"), c.String("connection"), c.String("since")), &body); err != nil {
+	if err := client.GetJSON(request.BuildDecisionStatsPath(workspaceArg(c), c.String("kind"), c.String("connection"), c.String("since")), &body); err != nil {
 		return err
 	}
 	if c.Bool("json") {

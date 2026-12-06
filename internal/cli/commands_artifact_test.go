@@ -20,6 +20,7 @@ type artifactServer struct {
 	mu     sync.Mutex
 	posts  []map[string]any
 	paths  []string
+	spaces []string // the workspace query of each request
 	status int
 	reply  string
 }
@@ -219,6 +220,7 @@ func newArtifactServer(t *testing.T) *artifactServer {
 		s.mu.Lock()
 		s.posts = append(s.posts, body)
 		s.paths = append(s.paths, r.Method+" "+r.URL.Path)
+		s.spaces = append(s.spaces, r.URL.Query().Get("workspace"))
 		status, reply := s.status, s.reply
 		s.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -376,6 +378,24 @@ func TestArtifactRender(t *testing.T) {
 	}
 	if out, err = runCLI(t, s.client(), "artifact", "render", "cars", "--json"); err != nil || !strings.Contains(out, `"subject": "Cars"`) {
 		t.Fatalf("json: %q %v", out, err)
+	}
+}
+
+// TestArtifactRootWorkspace: the -w before "artifact" reaches the request,
+// and the -w after the command wins over it.
+func TestArtifactRootWorkspace(t *testing.T) {
+	t.Setenv("TREBI_RUN_TOKEN", "")
+	t.Setenv("TREBI_WORKSPACE", "")
+	s := newArtifactServer(t)
+	s.status, s.reply = http.StatusOK, `{"format":"md","version":1,"content":"# Cars\n"}`
+	if _, err := runCLI(t, s.client(), "-w", "ws1", "artifact", "render", "cars"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLI(t, s.client(), "-w", "ws1", "artifact", "render", "cars", "-w", "ws2"); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.spaces) != 2 || s.spaces[0] != "ws1" || s.spaces[1] != "ws2" {
+		t.Fatalf("workspaces = %v", s.spaces)
 	}
 }
 

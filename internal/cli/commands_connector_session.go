@@ -925,7 +925,7 @@ func runConnectorBind(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	var body map[string]any
-	if err := client.DoHTTP(request.BuildConnectorBind(ref, c.String("workspace"), room, c.String("thread"), c.String("operator")), &body); err != nil {
+	if err := client.DoHTTP(request.BuildConnectorBind(ref, workspaceArg(c), room, c.String("thread"), c.String("operator")), &body); err != nil {
 		return err
 	}
 	if c.Bool("json") {
@@ -945,7 +945,7 @@ func runConnectorOverrideShow(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	var body map[string]any
-	if err := client.DoHTTP(request.BuildConnectorOverrideGet(c.String("workspace"), name), &body); err != nil {
+	if err := client.DoHTTP(request.BuildConnectorOverrideGet(workspaceArg(c), name), &body); err != nil {
 		return err
 	}
 	return encodeJSON(c, body)
@@ -960,7 +960,7 @@ func runConnectorOverrideSet(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	ws := c.String("workspace")
+	ws := workspaceArg(c)
 	var cur struct {
 		Override map[string]any `json:"override"`
 	}
@@ -1007,10 +1007,10 @@ func runConnectorOverrideDelete(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	if err := client.DoHTTP(request.BuildConnectorOverrideDelete(c.String("workspace"), name), nil); err != nil {
+	if err := client.DoHTTP(request.BuildConnectorOverrideDelete(workspaceArg(c), name), nil); err != nil {
 		return err
 	}
-	fmt.Fprintf(outWriter(c), "connector %s has no layer in workspace %s\n", name, c.String("workspace"))
+	fmt.Fprintf(outWriter(c), "connector %s has no layer in workspace %s\n", name, workspaceArg(c))
 	return nil
 }
 

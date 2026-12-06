@@ -306,7 +306,7 @@ func artifactArg(c *cli.Command, usage string) (request.ArtifactRef, string, err
 		return request.ArtifactRef{}, "", fmt.Errorf("usage: trebi artifact %s", usage)
 	}
 	name, n := request.SplitArtifactRef(c.Args().First())
-	return request.ArtifactRef{Ref: name, Workspace: c.String("workspace")}, n, nil
+	return request.ArtifactRef{Ref: name, Workspace: workspaceArg(c)}, n, nil
 }
 
 func runArtifactList(_ context.Context, c *cli.Command) error {
@@ -321,7 +321,7 @@ func runArtifactList(_ context.Context, c *cli.Command) error {
 		}
 		return encodeJSON(c, body)
 	}
-	f := request.ArtifactFilter{Workspace: c.String("workspace"), Owner: c.String("owner"), Kind: c.String("kind"),
+	f := request.ArtifactFilter{Workspace: workspaceArg(c), Owner: c.String("owner"), Kind: c.String("kind"),
 		Query: c.String("q"), Conversation: c.String("conversation"), Limit: c.Int("limit")}
 	if c.IsSet("data") {
 		data := c.Bool("data")
@@ -409,7 +409,7 @@ func runArtifactGet(_ context.Context, c *cli.Command) error {
 
 func runArtifactPut(_ context.Context, c *cli.Command) error {
 	name := c.Args().First()
-	spec := request.ArtifactPutSpec{Workspace: c.String("workspace"), Name: name, ArtifactID: c.String("artifact"),
+	spec := request.ArtifactPutSpec{Workspace: workspaceArg(c), Name: name, ArtifactID: c.String("artifact"),
 		Title: c.String("title"), Kind: c.String("kind"), Note: c.String("note"), Owner: c.String("owner"),
 		Mode: c.String("mode"), Remove: c.StringSlice("remove")}
 	if spec.Name == "" && spec.ArtifactID == "" {
@@ -1172,7 +1172,7 @@ func datasetArg(c *cli.Command, usage string) (request.ArtifactRef, string, erro
 		return request.ArtifactRef{}, "", fmt.Errorf("usage: trebi artifact data %s", usage)
 	}
 	name, _ := request.SplitArtifactRef(c.Args().First())
-	return request.ArtifactRef{Ref: name, Workspace: c.String("workspace")}, c.Args().Get(1), nil
+	return request.ArtifactRef{Ref: name, Workspace: workspaceArg(c)}, c.Args().Get(1), nil
 }
 
 func runArtifactDataShow(_ context.Context, c *cli.Command) error {

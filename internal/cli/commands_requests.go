@@ -51,7 +51,7 @@ func requestListCommand() *cli.Command {
 				Requests   []requests.Request `json:"requests"`
 				NextCursor string             `json:"next_cursor,omitempty"`
 			}
-			path := request.BuildRequestListPath(c.String("status"), c.String("run"), c.String("job"), c.String("workspace"), "", c.Int("limit"))
+			path := request.BuildRequestListPath(c.String("status"), c.String("run"), c.String("job"), workspaceArg(c), "", c.Int("limit"))
 			if err := client.GetJSON(path, &body); err != nil {
 				return err
 			}
