@@ -494,6 +494,7 @@ type pendingCall struct {
 	ref       OpRef
 	read      bool
 	input     map[string]any
+	saveAs    string
 	sender    workspaces.Sender
 	expires   time.Time
 	created   time.Time
@@ -654,6 +655,9 @@ func (b *Bridge) Confirm(ctx context.Context, artifactID string, c ConfirmCall) 
 	if err != nil {
 		return Response{}, err
 	}
+	if err := b.save(ctx, pc, res); err != nil {
+		return Response{}, err
+	}
 	return respond(pc.requestID, res)
 }
 
@@ -768,12 +772,18 @@ func (b *Bridge) call(ctx context.Context, p page, req *Request) (any, error) {
 		return nil, &NotDeclaredError{Capability: string(CapConnectors), Name: ref.key()}
 	}
 	ref.Write = write && !read
+	if args.SaveAs != "" {
+		specs, _ := p.manifest.datasets() // the save checked the manifest
+		if spec, ok := specs[args.SaveAs]; !ok || !spec.Write {
+			return nil, &NotDeclaredError{Capability: string(CapData), Name: args.SaveAs + ".write"}
+		}
+	}
 	grant, err := b.svc.allowed(ctx, p.a.ID, ref)
 	if err != nil {
 		return nil, err
 	}
 	pc := &pendingCall{artifact: p.a.ID, requestID: req.ID, version: p.cap.N, workspace: p.a.Workspace,
-		ref: ref, read: read, input: args.Input, sender: b.svc.ownerSender(ctx, p.a)}
+		ref: ref, read: read, input: args.Input, saveAs: args.SaveAs, sender: b.svc.ownerSender(ctx, p.a)}
 	now := b.svc.now()
 	if ref.Write {
 		err = b.svc.lim.allow(p.a.ID+"|write", now, rate{writesPerMinute, time.Minute}, rate{writesPerDay, 24 * time.Hour})
@@ -791,7 +801,19 @@ func (b *Bridge) call(ctx context.Context, p page, req *Request) (any, error) {
 	if errors.As(err, &need) {
 		return nil, b.keep(ctx, p, pc, need, grant, args.Display)
 	}
-	return res, err
+	if err != nil {
+		return res, err
+	}
+	return res, b.save(ctx, pc, res)
+}
+
+// save keeps the rows of a result in the dataset that save_as names.
+func (b *Bridge) save(ctx context.Context, pc *pendingCall, res connectors.CallResult) error {
+	if pc.saveAs == "" {
+		return nil
+	}
+	_, err := b.svc.SaveRows(ctx, pc.artifact, pc.saveAs, res, ReasonWrite, pageActor)
+	return err
 }
 
 // dbCall holds what the methods of one db request share.

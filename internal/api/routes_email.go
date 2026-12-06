@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/oklog/ulid/v2"
@@ -114,19 +115,26 @@ func (s *Server) emailArtifact(r *http.Request, ws string, in request.EmailArtif
 	if _, err := s.artifacts.Version(r.Context(), a.ID, n); err != nil {
 		return nil, err
 	}
-	if !a.Live {
-		return &email.ArtifactRef{ID: a.ID, Version: n, URL: artifacts.PageURL(a.ID, n, "")}, nil
+	if a.DatasetCount > 0 {
+		if err := s.refreshEmpty(r.Context(), a.ID); err != nil {
+			return nil, err
+		}
 	}
-	// A live artifact sends its newest snapshot; with none, it refreshes once.
-	sn, err := s.artifacts.LatestSnapshot(r.Context(), a.ID)
-	if errors.Is(err, artifacts.ErrNotFound) {
-		sn, err = s.artifacts.Refresh(r.Context(), artifacts.RefreshOpts{ID: a.ID, Reason: artifacts.ReasonSend,
-			Actor: artifacts.OriginUser})
-	}
+	return &email.ArtifactRef{ID: a.ID, Version: n, URL: artifacts.PageURL(a.ID, n)}, nil
+}
+
+// refreshEmpty refreshes the datasets once when none of them has data.
+func (s *Server) refreshEmpty(ctx context.Context, id string) error {
+	list, err := s.artifacts.Datasets(ctx, id)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return &email.ArtifactRef{ID: a.ID, Version: sn.VersionN, SnapshotID: sn.ID, URL: artifacts.PageURL(a.ID, sn.VersionN, sn.ID)}, nil
+	if slices.ContainsFunc(list, func(d artifacts.Dataset) bool { return d.Version > 0 }) ||
+		!slices.ContainsFunc(list, func(d artifacts.Dataset) bool { return d.Source != "" }) {
+		return nil
+	}
+	_, err = s.artifacts.Refresh(ctx, artifacts.RefreshOpts{ID: id, Reason: artifacts.ReasonSend, Actor: artifacts.OriginUser})
+	return err
 }
 
 func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {

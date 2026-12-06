@@ -57,9 +57,6 @@ func (s *Server) routeArtifacts(mux *http.ServeMux) { //nolint:dupl // a route t
 	mux.HandleFunc("GET /v1/artifacts/{id}/datasets/{name}/versions", s.handleArtifactDatasetVersions)
 	mux.HandleFunc("POST /v1/artifacts/{id}/datasets/{name}/rows", s.handleArtifactDatasetAppend)
 	mux.HandleFunc("POST /v1/artifacts/{id}/refresh", s.handleArtifactRefresh)
-	mux.HandleFunc("GET /v1/artifacts/{id}/snapshots", s.handleArtifactSnapshots)
-	mux.HandleFunc("GET /v1/artifacts/{id}/snapshots/{sid}", s.handleArtifactSnapshot)
-	mux.HandleFunc("GET /v1/artifacts/{id}/snapshots/{sid}/data", s.handleArtifactSnapshotData)
 	mux.HandleFunc("PUT /v1/artifacts/{id}/schedule", s.handleArtifactSchedule)
 	mux.HandleFunc("DELETE /v1/artifacts/{id}/schedule", s.handleArtifactSchedule)
 	mux.HandleFunc("GET /v1/runs/{id}/artifacts", s.handleRunArtifacts)
@@ -264,9 +261,9 @@ func (s *Server) handleArtifactList(w http.ResponseWriter, r *http.Request) {
 	}
 	f := artifacts.ListFilter{Workspace: ws, Conversation: q.Get("conversation"), Kind: artifacts.Kind(q.Get("kind")),
 		Query: q.Get("q"), Cursor: q.Get("cursor"), Limit: parseLimit(r)}
-	if v := q.Get("live"); v != "" {
-		live := v == "1" || v == "true"
-		f.Live = &live
+	if v := q.Get("data"); v != "" {
+		data := v == "1" || v == "true"
+		f.Data = &data
 	}
 	if o := q.Get("owner"); o != "" {
 		var err error
@@ -295,24 +292,23 @@ type fileBody struct {
 // and file_name are the one-file shorthand. Files, remove, mode and from_dir
 // save a bundle.
 type artifactPutBody struct {
-	Workspace     string          `json:"workspace"`
-	Name          string          `json:"name"`
-	ArtifactID    string          `json:"artifact_id"`
-	Title         string          `json:"title"`
-	Kind          string          `json:"kind"`
-	FileName      string          `json:"file_name"`
-	Content       string          `json:"content"`
-	ContentBase64 string          `json:"content_base64"`
-	FromPath      string          `json:"from_path"`
-	Files         []fileBody      `json:"files"`
-	Remove        []string        `json:"remove"`
-	Mode          string          `json:"mode"`
-	FromDir       string          `json:"from_dir"`
-	Note          string          `json:"note"`
-	Base          *int            `json:"base"`
-	BaseRev       *int            `json:"base_rev"`
-	Owner         string          `json:"owner"`
-	Live          *artifacts.Live `json:"live"`
+	Workspace     string     `json:"workspace"`
+	Name          string     `json:"name"`
+	ArtifactID    string     `json:"artifact_id"`
+	Title         string     `json:"title"`
+	Kind          string     `json:"kind"`
+	FileName      string     `json:"file_name"`
+	Content       string     `json:"content"`
+	ContentBase64 string     `json:"content_base64"`
+	FromPath      string     `json:"from_path"`
+	Files         []fileBody `json:"files"`
+	Remove        []string   `json:"remove"`
+	Mode          string     `json:"mode"`
+	FromDir       string     `json:"from_dir"`
+	Note          string     `json:"note"`
+	Base          *int       `json:"base"`
+	BaseRev       *int       `json:"base_rev"`
+	Owner         string     `json:"owner"`
 }
 
 func (b artifactPutBody) isBundle() bool {
@@ -371,8 +367,7 @@ func (s *Server) artifactPutOpts(r *http.Request, ws string, actor *tools.Actor,
 		return artifacts.PutOpts{}, err
 	}
 	o := artifacts.PutOpts{Workspace: ws, ArtifactID: body.ArtifactID, Name: body.Name, Title: body.Title,
-		Kind: artifacts.Kind(body.Kind), Note: body.Note, Base: body.Base, BaseRev: body.BaseRev, Origin: origin,
-		Live: body.Live}
+		Kind: artifacts.Kind(body.Kind), Note: body.Note, Base: body.Base, BaseRev: body.BaseRev, Origin: origin}
 	if o.ArtifactID == "" && body.Owner == "" && person {
 		// A person who saves by name saves to the artifact of that name.
 		a, _, err := s.artifacts.Resolve(r.Context(), ws, artifacts.Origin{}, body.Name)
@@ -771,11 +766,6 @@ func (s *Server) handleArtifactContent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	q := r.URL.Query()
-	if a.Live && q.Get("raw") != "1" {
-		s.artifactBound(w, r, a.ID, n, q.Get("snapshot"))
-		return
-	}
 	rc, f, v, err := s.artifacts.Open(r.Context(), a.ID, n)
 	if err != nil {
 		writeArtifactErr(w, err)
@@ -811,29 +801,6 @@ func artifactHeaders(w http.ResponseWriter, r *http.Request, etag, fileName stri
 		return true
 	}
 	return false
-}
-
-// artifactBound writes a live version with the data of a snapshot bound.
-func (s *Server) artifactBound(w http.ResponseWriter, r *http.Request, id string, n int, snapshot string) {
-	data, v, sn, err := s.artifacts.Bound(r.Context(), id, n, snapshot)
-	if err != nil {
-		writeArtifactErr(w, err)
-		return
-	}
-	etag := `"` + v.SHA256
-	if sn != nil {
-		etag += "." + sn.ID
-		w.Header().Set("X-Trebi-Snapshot", sn.ID)
-	}
-	if artifactHeaders(w, r, etag+`"`, v.FileName) {
-		return
-	}
-	w.Header().Set("Content-Type", v.MIME)
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.WriteHeader(http.StatusOK)
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(data) // the client went away
-	}
 }
 
 func (s *Server) handleArtifactPin(w http.ResponseWriter, r *http.Request) {
@@ -980,7 +947,7 @@ func (s *Server) handleArtifactSend(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := artifactActor(r)
 	byUser := actor == nil || actor.Kind == tools.ActorMobile
-	ref := &email.ArtifactRef{ID: a.ID, Version: v.N, URL: artifacts.PageURL(a.ID, v.N, "")}
+	ref := &email.ArtifactRef{ID: a.ID, Version: v.N, URL: artifacts.PageURL(a.ID, v.N)}
 	if d.From == artifacts.FromTrebi {
 		s.sendDraftNative(w, r, a, d, ref, byUser)
 		return
@@ -1282,8 +1249,8 @@ func (s *Server) handleArtifactAccessSet(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, g)
 }
 
-// handleArtifactRefresh refreshes the datasets of an artifact. A live
-// template with no dataset in the body still stores a snapshot.
+// handleArtifactRefresh refreshes the datasets of an artifact: the one that
+// the body names, else all datasets that have a source.
 func (s *Server) handleArtifactRefresh(w http.ResponseWriter, r *http.Request) {
 	a, ok := s.artifactFor(w, r)
 	if !ok {
@@ -1301,17 +1268,7 @@ func (s *Server) handleArtifactRefresh(w http.ResponseWriter, r *http.Request) {
 	if act := artifactActor(r); act != nil && act.Kind != tools.ActorMobile {
 		agent, actor = true, cmp.Or(act.Job, act.Kind)
 	}
-	if a.Live && body.Dataset == "" {
-		snap, err := s.artifacts.Refresh(r.Context(), artifacts.RefreshOpts{ID: a.ID, Inputs: body.Inputs,
-			Reason: artifacts.ReasonRefresh, Actor: actor, Agent: agent})
-		if err != nil {
-			writeArtifactErr(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, snap)
-		return
-	}
-	items, err := s.artifacts.RefreshDatasets(r.Context(), artifacts.DatasetRefreshOpts{ID: a.ID, Dataset: body.Dataset,
+	items, err := s.artifacts.Refresh(r.Context(), artifacts.RefreshOpts{ID: a.ID, Dataset: body.Dataset,
 		Inputs: body.Inputs, Reason: artifacts.ReasonRefresh, Actor: actor, Agent: agent})
 	if err != nil {
 		writeArtifactErr(w, err)
@@ -1431,53 +1388,8 @@ func (s *Server) handleArtifactDatasetAppend(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusCreated, dv)
 }
 
-func (s *Server) handleArtifactSnapshots(w http.ResponseWriter, r *http.Request) {
-	a, ok := s.artifactFor(w, r)
-	if !ok {
-		return
-	}
-	list, err := s.artifacts.Snapshots(r.Context(), a.ID, parseLimit(r))
-	if err != nil {
-		writeArtifactErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": list})
-}
-
-func (s *Server) handleArtifactSnapshot(w http.ResponseWriter, r *http.Request) {
-	a, ok := s.artifactFor(w, r)
-	if !ok {
-		return
-	}
-	sn, err := s.artifacts.Snapshot(r.Context(), a.ID, r.PathValue("sid"))
-	if err != nil {
-		writeArtifactErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, sn)
-}
-
-func (s *Server) handleArtifactSnapshotData(w http.ResponseWriter, r *http.Request) {
-	a, ok := s.artifactFor(w, r)
-	if !ok {
-		return
-	}
-	sn, err := s.artifacts.Snapshot(r.Context(), a.ID, r.PathValue("sid"))
-	if err != nil {
-		writeArtifactErr(w, err)
-		return
-	}
-	data, err := s.artifacts.SnapshotData(r.Context(), sn)
-	if err != nil {
-		writeArtifactErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"snapshot_id": sn.ID, "sources": data})
-}
-
-// handleArtifactSchedule sets (PUT) or removes (DELETE) the scheduled
-// refresh. Only a person sets it, because the delivery skips the recipient
-// check.
+// handleArtifactSchedule sets (PUT) or removes (DELETE) the scheduled send.
+// Only a person sets it, because the delivery skips the recipient check.
 func (s *Server) handleArtifactSchedule(w http.ResponseWriter, r *http.Request) {
 	if personOnly(w, r, "only a person can schedule an artifact") {
 		return

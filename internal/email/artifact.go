@@ -19,10 +19,9 @@ import (
 
 // ArtifactRef names the artifact version that a mail carries (D8).
 type ArtifactRef struct {
-	ID         string
-	Version    int
-	SnapshotID string
-	URL        string // the UI page of the version; "" adds no link
+	ID      string
+	Version int
+	URL     string // the UI page of the version; "" adds no link
 }
 
 // ArtifactBody is the content of one artifact version.
@@ -184,11 +183,11 @@ func (s *Service) RecordSent(ctx context.Context, m SentByConnector) (string, er
 	}
 	_, err := s.st.DB().ExecContext(ctx, `INSERT INTO email_messages
   (id, direction, workspace_id, message_id, in_reply_to, thread_root, recipients, subject, disposition, run_id,
-   purpose, created_at, artifact_id, artifact_version, snapshot_id)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+   purpose, created_at, artifact_id, artifact_version)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		id, "out", m.WorkspaceID, m.MessageID, m.InReplyTo, m.MessageID, strings.Join(m.To, ","), m.Subject,
 		dispositionSent, store.NullStr(m.RunID), "artifact", time.Now().UTC().Format(time.RFC3339),
-		art.ID, version, art.SnapshotID)
+		art.ID, version)
 	if err != nil {
 		return "", fmt.Errorf("record connector mail: %w", err)
 	}

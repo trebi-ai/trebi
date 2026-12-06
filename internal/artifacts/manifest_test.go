@@ -46,7 +46,7 @@ func TestParseManifest(t *testing.T) {
 		name, body, field string
 	}{
 		{"full", `{"type":"app","entry":"index.html","elements":"1","capabilities":{"data":{},"ask":{},"files":{}},
-			"datasets":{"sales":{"q":1}},"params":[{"name":"p"}]}`, ""},
+			"datasets":{"sales":{"q":1}},"params":[{"name":"p","type":"number","default":"1"}]}`, ""},
 		{"no type", `{"entry":"index.html"}`, ""},
 		{"doc", `{"type":"doc","entry":"index.html"}`, "manifest.type"},
 		{"canvas", `{"type":"canvas","entry":"index.html"}`, "manifest.type"},

@@ -163,9 +163,9 @@ func TestArtifactRoutes(t *testing.T) {
 		t.Fatalf("send report: %d %v", code, m)
 	}
 
-	// The live routes refuse an artifact with no sources.
+	// An artifact with no datasets has nothing to refresh.
 	if code, m = e.do(t, http.MethodPost, "/v1/artifacts/"+id+"/refresh", map[string]any{}); code != 422 {
-		t.Fatalf("refresh not live: %d %v", code, m)
+		t.Fatalf("refresh with no datasets: %d %v", code, m)
 	}
 	if code, m = e.do(t, http.MethodGet, "/v1/artifacts/"+id+"/access", nil); code != 200 || len(m["items"].([]any)) != 0 {
 		t.Fatalf("access of an artifact with no operations: %d %v", code, m)
@@ -173,15 +173,11 @@ func TestArtifactRoutes(t *testing.T) {
 	if code, m = e.do(t, http.MethodPost, "/v1/artifacts/"+id+"/access/decide", map[string]any{"decision": "maybe"}); code != 400 {
 		t.Fatalf("decide bad value: %d %v", code, m)
 	}
-	if code, m = e.do(t, http.MethodPut, "/v1/artifacts/"+id+"/schedule", map[string]any{"schedule": "@every 1h"}); code != 422 {
-		t.Fatalf("schedule not live: %d %v", code, m)
+	if code, m = e.do(t, http.MethodPut, "/v1/artifacts/"+id+"/schedule", map[string]any{"schedule": "@every 1h"}); code != 200 {
+		t.Fatalf("schedule: %d %v", code, m)
 	}
-	if code, m = e.do(t, http.MethodGet, "/v1/artifacts/"+id+"/snapshots", nil); code != 200 || len(m["items"].([]any)) != 0 {
-		t.Fatalf("snapshots: %d %v", code, m)
-	}
-	live := map[string]any{"sources": []map[string]any{{"name": "orders", "connection": "nope", "operation": "query"}}}
-	if code, m = put(map[string]any{"name": "live-report", "content": "{{ table .orders }}", "file_name": "r.md", "owner": "assistant", "live": live}); code != 422 {
-		t.Fatalf("live with no connection: %d %v", code, m)
+	if code, _ = e.do(t, http.MethodGet, "/v1/artifacts/"+id+"/snapshots", nil); code != 404 {
+		t.Fatalf("snapshots route: %d", code)
 	}
 
 	// Delete needs confirm.

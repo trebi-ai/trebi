@@ -18,7 +18,7 @@ func TestAccessOnSave(t *testing.T) {
 
 	t.Run("user", func(t *testing.T) {
 		t.Parallel()
-		s, _, al := newLiveService(t)
+		s, _, al := newOpsService(t)
 		if _, err := putApp(t, s, Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}, accessManifest); err != nil {
 			t.Fatal(err)
 		}
@@ -30,7 +30,7 @@ func TestAccessOnSave(t *testing.T) {
 
 	t.Run("agent", func(t *testing.T) {
 		t.Parallel()
-		s, _, al := newLiveService(t)
+		s, _, al := newOpsService(t)
 		if _, err := putApp(t, s, agent, accessManifest); err != nil {
 			t.Fatal(err)
 		}
@@ -58,7 +58,7 @@ func TestAccessOnSave(t *testing.T) {
 
 	t.Run("user decides by saving", func(t *testing.T) {
 		t.Parallel()
-		s, _, al := newLiveService(t)
+		s, _, al := newOpsService(t)
 		if _, err := putApp(t, s, agent, accessManifest); err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +78,7 @@ func TestAccessOnSave(t *testing.T) {
 func TestAccessDecide(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	s, _, al := newLiveService(t)
+	s, _, al := newOpsService(t)
 	if _, err := putApp(t, s, Origin{Kind: OriginRun, RunID: "r1", OwnerKind: OwnerJob, OwnerID: "job1"}, accessManifest); err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestAccessDecide(t *testing.T) {
 func TestSetAccess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	s, _, _ := newLiveService(t)
+	s, _, _ := newOpsService(t)
 	if _, err := putApp(t, s, Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}, accessManifest); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestSetAccess(t *testing.T) {
 
 func TestCheckOpsRejectsWriteAsRead(t *testing.T) {
 	t.Parallel()
-	s, _, _ := newLiveService(t)
+	s, _, _ := newOpsService(t)
 	user := Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}
 	cases := []struct{ name, manifest, field string }{
 		{"read list", `{"entry":"index.html","capabilities":{"connectors":{"read":["db.send"]}}}`,
@@ -215,4 +215,11 @@ func grantStates(t *testing.T, s *Service, id string) map[string]string {
 		out[g.Connection+"."+g.Operation] = g.State
 	}
 	return out
+}
+
+func newOpsService(t *testing.T) (*Service, *fakeSources, *fakeAlerts) {
+	t.Helper()
+	src, al := &fakeSources{}, &fakeAlerts{}
+	s := newTestService(t, nil, nil).WithOperations(src).WithAlerts(al)
+	return s, src, al
 }

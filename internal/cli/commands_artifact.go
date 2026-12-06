@@ -16,7 +16,6 @@ import (
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/urfave/cli/v3"
-	"gopkg.in/yaml.v3"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/request"
@@ -40,7 +39,7 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 					&cli.StringFlag{Name: "owner", Usage: "assistant | job:<name> | agent:<name>"},
 					&cli.StringFlag{Name: "kind", Usage: "markdown | email | html | table | json | code | svg | image | pdf | file"},
 					&cli.StringFlag{Name: "q", Usage: "text to find in the name or the title"},
-					&cli.BoolFlag{Name: "live", Usage: "only live artifacts"},
+					&cli.BoolFlag{Name: "data", Usage: "only artifacts that have datasets"},
 					&cli.StringFlag{Name: "run", Usage: "only the versions that this run saved"},
 					&cli.StringFlag{Name: "conversation", Usage: "only the artifacts of this conversation"},
 					&cli.IntFlag{Name: "limit", Usage: "page size"},
@@ -59,10 +58,8 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 				Name:      "get",
 				ArgsUsage: "<artifact>[@n]",
 				Usage:     "print the content of a version (the latest by default)",
-				Flags: []cli.Flag{ws(), &cli.StringFlag{Name: "out", Aliases: []string{"o"}, Usage: "write the content to this file"},
-					&cli.StringFlag{Name: "snapshot", Usage: "for a live artifact, the snapshot whose data fills the template"},
-					&cli.BoolFlag{Name: "raw", Usage: "for a live artifact, print the template with no data"}},
-				Action: runArtifactGet,
+				Flags:     []cli.Flag{ws(), &cli.StringFlag{Name: "out", Aliases: []string{"o"}, Usage: "write the content to this file"}},
+				Action:    runArtifactGet,
 			},
 			{
 				Name:      "put",
@@ -71,7 +68,6 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 				Flags: []cli.Flag{
 					ws(),
 					&cli.StringFlag{Name: "from", Aliases: []string{"f", "template"}, Usage: "file to save; - or no flag reads stdin"},
-					&cli.StringFlag{Name: "sources", Usage: "YAML file with the params and sources of a live template"},
 					&cli.StringFlag{Name: "title", Usage: "the title that the user sees"},
 					&cli.StringFlag{Name: "kind", Usage: "the kind; the default comes from the file name"},
 					&cli.StringFlag{Name: "note", Usage: "what changed in this version"},
@@ -149,7 +145,7 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 			{
 				Name:      "refresh",
 				ArgsUsage: "<artifact>",
-				Usage:     "run the sources of a live artifact or its datasets",
+				Usage:     "run the sources of the datasets of an artifact",
 				Flags: []cli.Flag{ws(), &cli.StringFlag{Name: "dataset", Usage: "refresh this dataset only; the default is all datasets with a source"},
 					&cli.StringSliceFlag{Name: "input", Usage: "parameter value as name=value; repeat it"}, jsonFlag()},
 				Action: runArtifactRefresh,
@@ -192,14 +188,6 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 						Action:    runArtifactDataAppend,
 					},
 				},
-			},
-			{
-				Name:      "snapshots",
-				ArgsUsage: "<artifact> [snapshot]",
-				Usage:     "list the snapshots of a live artifact, or show one",
-				Flags: []cli.Flag{ws(), &cli.IntFlag{Name: "limit", Usage: "page size"},
-					&cli.BoolFlag{Name: "data", Usage: "print the data of the snapshot"}, jsonFlag()},
-				Action: runArtifactSnapshots,
 			},
 			{
 				Name:      "access",
@@ -247,12 +235,12 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 			{
 				Name:      "schedule",
 				ArgsUsage: "<artifact>",
-				Usage:     "refresh a live artifact on a schedule and send it by email",
+				Usage:     "send an artifact by email on a schedule; each send refreshes its datasets first",
 				Flags: []cli.Flag{ws(),
 					&cli.StringFlag{Name: "every", Usage: "interval, for example 24h"},
 					&cli.StringFlag{Name: "cron", Usage: "5-field cron line, for example '0 9 * * 1'"},
 					&cli.StringFlag{Name: "timezone", Usage: "time zone of the cron line"},
-					&cli.StringSliceFlag{Name: "email", Usage: "send each snapshot to this address; repeat it"},
+					&cli.StringSliceFlag{Name: "email", Usage: "send the artifact to this address; repeat it"},
 					&cli.StringFlag{Name: "subject", Usage: "subject of the mail; the default is the title"},
 					&cli.BoolFlag{Name: "off", Usage: "remove the schedule"}, jsonFlag()},
 				Action: runArtifactSchedule,
@@ -313,9 +301,9 @@ func runArtifactList(_ context.Context, c *cli.Command) error {
 	}
 	f := request.ArtifactFilter{Workspace: c.String("workspace"), Owner: c.String("owner"), Kind: c.String("kind"),
 		Query: c.String("q"), Conversation: c.String("conversation"), Limit: c.Int("limit")}
-	if c.IsSet("live") {
-		live := c.Bool("live")
-		f.Live = &live
+	if c.IsSet("data") {
+		data := c.Bool("data")
+		f.Data = &data
 	}
 	var body struct {
 		Items      []artifacts.Artifact `json:"items"`
@@ -386,7 +374,7 @@ func runArtifactGet(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	raw, err := client.GetRaw(a.ContentPath(n, request.ContentOpts{Snapshot: c.String("snapshot"), Raw: c.Bool("raw")}))
+	raw, err := client.GetRaw(a.ContentPath(n, request.ContentOpts{}))
 	if err != nil {
 		return err
 	}
@@ -413,17 +401,6 @@ func runArtifactPut(_ context.Context, c *cli.Command) error {
 		b := c.Int("base-rev")
 		spec.BaseRev = &b
 	}
-	if src := c.String("sources"); src != "" {
-		raw, err := os.ReadFile(src)
-		if err != nil {
-			return err
-		}
-		var live artifacts.Live
-		if err := yaml.Unmarshal(raw, &live); err != nil {
-			return fmt.Errorf("read %s: %w", src, err)
-		}
-		spec.Live = live
-	}
 	client, err := clientFor(c)
 	if err != nil {
 		return err
@@ -437,7 +414,7 @@ func runArtifactPut(_ context.Context, c *cli.Command) error {
 		if i > 0 {
 			// Later batches add to the version that the first one made.
 			n := res.Version.N
-			b.Base, b.BaseRev, b.Mode, b.Remove, b.Live = &n, nil, string(artifacts.SavePatch), nil, nil
+			b.Base, b.BaseRev, b.Mode, b.Remove = &n, nil, string(artifacts.SavePatch), nil
 		}
 		res = artifactSaved{}
 		if err := client.DoHTTP(b.Build(), &res); err != nil {
@@ -979,71 +956,25 @@ func runArtifactRefresh(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	var raw json.RawMessage
-	if err := client.DoHTTP(a.Refresh(c.String("dataset"), inputs), &raw); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, raw)
-	}
 	var data struct {
 		Items []artifacts.DatasetVersion `json:"items"`
 	}
-	if err := json.Unmarshal(raw, &data); err == nil && data.Items != nil {
-		for _, dv := range data.Items {
-			if dv.Error != "" {
-				fmt.Fprintf(outWriter(c), "%s: failed, the data stays at version %d: %s\n", dv.Name, dv.Version, dv.Error)
-				continue
-			}
-			fmt.Fprintf(outWriter(c), "%s: version %d, %d rows (%d ms)\n", dv.Name, dv.Version, dv.Rows, dv.TookMS)
-			for _, w := range dv.Warnings {
-				fmt.Fprintf(outWriter(c), "  %s\n", w)
-			}
-		}
-		return nil
-	}
-	var snap artifacts.Snapshot
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		return err
-	}
-	fmt.Fprintf(outWriter(c), "snapshot %s of %s@%d (%d ms)\n", snap.ID, a.Ref, snap.VersionN, snap.TookMS)
-	for name, msg := range snap.Errors {
-		fmt.Fprintf(outWriter(c), "  %s: %s\n", name, msg)
-	}
-	return nil
-}
-
-func runArtifactSnapshots(_ context.Context, c *cli.Command) error {
-	a, _, err := artifactArg(c, "snapshots <artifact> [snapshot]")
-	if err != nil {
-		return err
-	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	if sid := c.Args().Get(1); sid != "" {
-		var body map[string]any
-		if err := client.GetJSON(a.SnapshotPath(sid, c.Bool("data")), &body); err != nil {
-			return err
-		}
-		return encodeJSON(c, body)
-	}
-	var body struct {
-		Items []artifacts.Snapshot `json:"items"`
-	}
-	if err := client.GetJSON(a.SnapshotsPath(c.Int("limit")), &body); err != nil {
+	if err := client.DoHTTP(a.Refresh(c.String("dataset"), inputs), &data); err != nil {
 		return err
 	}
 	if c.Bool("json") {
-		return encodeJSON(c, body)
+		return encodeJSON(c, data)
 	}
-	tbl := newTable(outWriter(c), []string{"ID", "Version", "Reason", "Errors", "Took", "Created"})
-	for _, s := range body.Items {
-		tbl.AppendRow(table.Row{s.ID, s.VersionN, s.Reason, len(s.Errors), fmt.Sprintf("%dms", s.TookMS),
-			s.CreatedAt.Local().Format("2006-01-02 15:04")})
+	for _, dv := range data.Items {
+		if dv.Error != "" {
+			fmt.Fprintf(outWriter(c), "%s: failed, the data stays at version %d: %s\n", dv.Name, dv.Version, dv.Error)
+			continue
+		}
+		fmt.Fprintf(outWriter(c), "%s: version %d, %d rows (%d ms)\n", dv.Name, dv.Version, dv.Rows, dv.TookMS)
+		for _, w := range dv.Warnings {
+			fmt.Fprintf(outWriter(c), "  %s\n", w)
+		}
 	}
-	renderTable(tbl)
 	return nil
 }
 
@@ -1176,7 +1107,7 @@ func runArtifactSchedule(_ context.Context, c *cli.Command) error {
 		fmt.Fprintf(outWriter(c), "removed the schedule of %s\n", a.Ref)
 		return nil
 	}
-	fmt.Fprintf(outWriter(c), "%s refreshes on %s\n", a.Ref, art.Schedule)
+	fmt.Fprintf(outWriter(c), "%s sends on %s\n", a.Ref, art.Schedule)
 	return nil
 }
 

@@ -1331,12 +1331,12 @@ func (s *Service) enqueue(ctx context.Context, e envelope, r outbox.Row) (outbox
 INSERT INTO email_messages
   (id, direction, workspace_id, agent_id, message_id, in_reply_to, thread_root, recipients,
    subject, disposition, conversation_id, run_id, inbox_id, purpose, covered_turn, outbox_id, created_at,
-   body_text, body_html, artifact_id, artifact_version, snapshot_id)
-VALUES (?,?,?,`+agentIDSQL+`,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+   body_text, body_html, artifact_id, artifact_version)
+VALUES (?,?,?,`+agentIDSQL+`,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			r.EmailRowID, "out", e.workspaceID, e.workspaceID, e.agent, e.messageID, e.inReplyTo, e.threadRoot,
 			r.Recipients, e.subject, dispositionQueued, store.NullStr(e.conversationID),
 			store.NullStr(e.runID), store.NullStr(e.inboxID), e.purpose, turn, r.ID,
-			time.Now().UTC().Format(time.RFC3339), text, html, art.ID, artVersion, art.SnapshotID); err != nil {
+			time.Now().UTC().Format(time.RFC3339), text, html, art.ID, artVersion); err != nil {
 			return fmt.Errorf("email envelope: %w", err)
 		}
 		if e.inboxID != "" {

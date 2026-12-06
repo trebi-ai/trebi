@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 90
+const SchemaVersion = 91
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -151,6 +151,15 @@ func migrations() []string {
 		);
 		CREATE INDEX dataset_files_path ON dataset_files(artifact_id, name, path);
 		CREATE INDEX dataset_files_sha ON dataset_files(sha256);`,
+		// 91: datasets replace the live templates. The snapshots and the live columns go with no copy. Existing artifacts stay as plain files, and their schedules go. A dataset row of a schedule names the dataset to refresh.
+		`DROP TABLE artifact_snapshots;
+		ALTER TABLE artifact_versions DROP COLUMN sources_json;
+		ALTER TABLE artifact_versions DROP COLUMN params_json;
+		ALTER TABLE artifacts DROP COLUMN live;
+		ALTER TABLE email_messages DROP COLUMN snapshot_id;
+		ALTER TABLE schedules ADD COLUMN dataset TEXT NOT NULL DEFAULT '';
+		DELETE FROM schedules WHERE artifact_id <> '';
+		UPDATE artifacts SET schedule = '', deliver_json = '';`,
 	}
 }
 

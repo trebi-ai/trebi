@@ -10,7 +10,11 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
+
+	"github.com/trebi-ai/trebi/internal/schedule"
 )
 
 // ManifestPath is the path of the manifest in a bundle.
@@ -25,8 +29,9 @@ const (
 // Manifest is the parsed trebi.json of a bundle. The connectors capability
 // and the dataset sources name the operations that need the access of the
 // user (see RequiredOps). The db capability names the collections of the
-// page. Trebi stores the other capabilities and datasets and does not use
-// them yet.
+// page. Params are the values that a person can change; a dataset source
+// takes them as "{param.x}". Trebi stores the other capabilities and does not
+// use them yet.
 type Manifest struct {
 	Type         Kind                       `json:"type"`
 	Entry        string                     `json:"entry"`
@@ -79,8 +84,11 @@ func ParseManifest(data []byte) (*Manifest, []FieldError) {
 	errs = append(errs, opErrs...)
 	_, colErrs := m.collections()
 	errs = append(errs, colErrs...)
-	_, dsErrs := m.datasets()
+	specs, dsErrs := m.datasets()
 	errs = append(errs, dsErrs...)
+	params, paramErrs := m.params()
+	errs = append(errs, paramErrs...)
+	errs = append(errs, checkSourceRefs(specs, params)...)
 	slices.SortFunc(errs, func(a, b FieldError) int { return strings.Compare(a.Field, b.Field) })
 	if len(errs) > 0 {
 		return nil, errs
@@ -146,9 +154,9 @@ type DatasetSource struct {
 	Input      map[string]any `json:"input,omitempty"`
 }
 
-// DatasetSpec is one entry of datasets in trebi.json. Columns maps a column
-// name to its declared type. Sort and Partition name a column. Write lets the
-// page append rows.
+// DatasetSpec is one entry of datasets in trebi.json. Refresh is a schedule:
+// "@every 1h" or a 5-field cron. Columns maps a column name to its declared
+// type. Sort and Partition name a column. Write lets the page append rows.
 type DatasetSpec struct {
 	Source    *DatasetSource    `json:"source,omitempty"`
 	Refresh   string            `json:"refresh,omitempty"`
@@ -185,6 +193,11 @@ func (m *Manifest) datasets() (map[string]DatasetSpec, []FieldError) {
 				spec.Source = &src
 			}
 		}
+		if spec.Refresh != "" {
+			if err := schedule.ParseSpec(spec.Refresh); err != nil {
+				errs = append(errs, FieldError{Field: field + ".refresh", Message: err.Error()})
+			}
+		}
 		for col, typ := range spec.Columns {
 			if _, err := ParseColumnType(typ); err != nil {
 				errs = append(errs, FieldError{Field: field + ".columns." + col, Message: err.Error()})
@@ -193,6 +206,177 @@ func (m *Manifest) datasets() (map[string]DatasetSpec, []FieldError) {
 		out[name] = spec
 	}
 	return out, errs
+}
+
+// Param is one value that a person can change on a page. A dataset source
+// reads it as "{param.<name>}".
+type Param struct {
+	Name    string            `json:"name"`
+	Label   string            `json:"label,omitempty"`
+	Type    string            `json:"type"`
+	Options []string          `json:"options,omitempty"` // enum
+	Values  map[string]string `json:"values,omitempty"`  // enum option → source value; default the option
+	Default string            `json:"default,omitempty"` // an enum without one starts at its first option
+}
+
+// initial is the input of p when the person gives none.
+func (p Param) initial() string {
+	if p.Default == "" && p.Type == ParamEnum && len(p.Options) > 0 {
+		return p.Options[0]
+	}
+	return p.Default
+}
+
+// Param types.
+const (
+	ParamEnum   = "enum"
+	ParamDate   = "date"
+	ParamNumber = "number"
+)
+
+var paramRefRE = regexp.MustCompile(`^\{param\.([a-z][a-z0-9_]{0,31})\}$`)
+
+const paramsField = "manifest.params"
+
+// params reads and checks the params entry.
+func (m *Manifest) params() ([]Param, []FieldError) {
+	if len(m.Params) == 0 {
+		return nil, nil
+	}
+	var out []Param
+	dec := json.NewDecoder(bytes.NewReader(m.Params))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&out); err != nil {
+		return nil, []FieldError{{Field: paramsField, Message: "must be a list of params with name, label, type, options, values and default"}}
+	}
+	var errs []FieldError
+	seen := map[string]bool{}
+	for i, p := range out {
+		f := fmt.Sprintf("%s[%d]", paramsField, i)
+		if !datasetNameRE.MatchString(p.Name) || seen[p.Name] {
+			errs = append(errs, FieldError{Field: f + ".name", Message: fmt.Sprintf("must match %s and be unique", datasetNameRE)})
+		}
+		seen[p.Name] = true
+		errs = append(errs, p.check(f)...)
+	}
+	return out, errs
+}
+
+func (p Param) check(f string) []FieldError {
+	var errs []FieldError
+	switch p.Type {
+	case ParamEnum:
+		if len(p.Options) == 0 {
+			errs = append(errs, FieldError{Field: f + ".options", Message: "an enum needs at least one option"})
+		}
+		for k := range p.Values {
+			if !slices.Contains(p.Options, k) {
+				errs = append(errs, FieldError{Field: f + ".values", Message: fmt.Sprintf("%q is not an option", k)})
+			}
+		}
+	case ParamDate, ParamNumber:
+	default:
+		errs = append(errs, FieldError{Field: f + ".type", Message: "must be enum, date, or number"})
+	}
+	if p.Default != "" {
+		if _, err := p.value(p.Default); err != nil {
+			errs = append(errs, FieldError{Field: f + ".default", Message: err.Error()})
+		}
+	}
+	return errs
+}
+
+// value checks one input of p and returns the text that goes to a source.
+func (p Param) value(in string) (string, error) {
+	switch p.Type {
+	case ParamEnum:
+		if !slices.Contains(p.Options, in) {
+			return "", fmt.Errorf("%q is not one of %s", in, strings.Join(p.Options, ", "))
+		}
+		if v, ok := p.Values[in]; ok {
+			return v, nil
+		}
+		return in, nil
+	case ParamDate:
+		if _, err := time.Parse(time.DateOnly, in); err != nil {
+			return "", fmt.Errorf("%q is not a date such as 2026-10-10", in)
+		}
+	case ParamNumber:
+		if _, err := strconv.ParseFloat(in, 64); err != nil {
+			return "", fmt.Errorf("%q is not a number", in)
+		}
+	}
+	return in, nil
+}
+
+// paramInputs merges the inputs of the user over the defaults and checks them.
+// given maps each param to its input; values maps it to the source value.
+func paramInputs(params []Param, in map[string]string) (given, values map[string]string, err error) {
+	given, values = map[string]string{}, map[string]string{}
+	for k := range in {
+		if !slices.ContainsFunc(params, func(p Param) bool { return p.Name == k }) {
+			return nil, nil, invalid("inputs", "unknown parameter %s", k)
+		}
+	}
+	for _, p := range params {
+		v := p.initial()
+		if x, ok := in[p.Name]; ok {
+			v = x
+		}
+		sv, err := p.value(v)
+		if err != nil {
+			return nil, nil, invalid("inputs."+p.Name, "%v", err)
+		}
+		given[p.Name], values[p.Name] = v, sv
+	}
+	return given, values, nil
+}
+
+// checkSourceRefs finds a {param.x} in a dataset source that is not a whole
+// value or names no param.
+func checkSourceRefs(specs map[string]DatasetSpec, params []Param) []FieldError {
+	names := map[string]bool{}
+	for _, p := range params {
+		names[p.Name] = true
+	}
+	var errs []FieldError
+	for _, name := range slices.Sorted(maps.Keys(specs)) {
+		if src := specs[name].Source; src != nil {
+			if msg := checkRefs(src.Input, names); msg != "" {
+				errs = append(errs, FieldError{Field: "manifest.datasets." + name + ".source.input", Message: msg})
+			}
+		}
+	}
+	return errs
+}
+
+// checkRefs finds a {param.x} that is not a whole value or names no param.
+func checkRefs(v any, params map[string]bool) string {
+	switch t := v.(type) {
+	case string:
+		if m := paramRefRE.FindStringSubmatch(t); m != nil {
+			if !params[m[1]] {
+				return "unknown parameter " + m[1]
+			}
+			return ""
+		}
+		if strings.Contains(t, "{param.") {
+			return "a parameter must be a whole value, such as \"{param.period}\""
+		}
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(t)) {
+			if msg := checkRefs(t[k], params); msg != "" {
+				return msg
+			}
+		}
+	case []any:
+		for _, x := range t {
+			if msg := checkRefs(x, params); msg != "" {
+				return msg
+			}
+		}
+	}
+	return ""
 }
 
 // resolveEntry finds the entry of a bundle. The manifest names it. Without

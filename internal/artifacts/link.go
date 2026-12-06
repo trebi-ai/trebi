@@ -1,13 +1,11 @@
 package artifacts
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -178,7 +176,7 @@ func (s *Service) Link(ctx context.Context, id string, n int, viewer string, ttl
 }
 
 // OpenLink returns one file of the version that token names. An empty path
-// is the entry file. A live entry comes with its data bound.
+// is the entry file.
 func (s *Service) OpenLink(ctx context.Context, token, path string) (io.ReadCloser, File, Cap, error) {
 	if s.linker == nil {
 		return nil, File{}, Cap{}, ErrBadCap
@@ -193,15 +191,6 @@ func (s *Service) OpenLink(ctx context.Context, token, path string) (io.ReadClos
 	}
 	if path == "" {
 		path = v.Entry
-	}
-	if v.Live != nil && path == v.Entry {
-		data, _, _, err := s.Bound(ctx, c.ArtifactID, c.N, "")
-		if err != nil {
-			return nil, File{}, Cap{}, err
-		}
-		sum := sha256.Sum256(data)
-		f := File{Path: path, SHA256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(data)), MIME: v.MIME}
-		return io.NopCloser(bytes.NewReader(data)), f, c, nil
 	}
 	rc, f, err := s.OpenFile(ctx, c.ArtifactID, c.N, path)
 	if err != nil {

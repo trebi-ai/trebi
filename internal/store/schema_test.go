@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const goldenPath = "testdata/schema-v90.sql"
+const goldenPath = "testdata/schema-v91.sql"
 
 func TestBaseSchemaMatchesGolden(t *testing.T) {
 	t.Parallel()
@@ -495,5 +495,73 @@ func TestMigration90(t *testing.T) {
 		if err := s.DB().QueryRow(`SELECT count(*) FROM ` + table).Scan(&left); err != nil || left != 0 {
 			t.Fatalf("%s rows after an artifact delete: %d (err %v)", table, left, err)
 		}
+	}
+}
+
+func TestMigration91(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 10 {
+		if err := applyStep(d, baseVersion+1+i, migrations()[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		`INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES ('w', 'w', '/w', 't', 't')`,
+		`INSERT INTO artifacts (id, workspace_id, owner_kind, owner_id, name, title, kind, live, latest_version, schedule, deliver_json, created_at, updated_at)
+		 VALUES ('art_1', 'w', 'assistant', '', 'r', 'R', 'html', 1, 1, '@every 24h', '{"email":{"to":["a@b.c"]}}', 't', 't')`,
+		`INSERT INTO artifact_versions (artifact_id, n, size_bytes, origin_kind, sources_json, params_json, created_at, entry)
+		 VALUES ('art_1', 1, 5, 'user', '[{"name":"s"}]', '[{"name":"p"}]', 't', 'r.html')`,
+		`INSERT INTO artifact_snapshots (id, artifact_id, version_n, reason, created_at) VALUES ('snp_1', 'art_1', 1, 'refresh', 't')`,
+		`INSERT INTO email_messages (id, direction, disposition, created_at, artifact_id, snapshot_id) VALUES ('e1', 'out', 'sent', 't', 'art_1', 'snp_1')`,
+		`INSERT INTO schedules (workspace_id, job_id, idx, spec, updated_at, artifact_id) VALUES ('w', 'art_1', 0, '@every 24h', 't', 'art_1')`,
+		`INSERT INTO schedules (workspace_id, job_id, idx, spec, updated_at) VALUES ('w', 'job_1', 0, '@every 1h', 't')`,
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var n int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = 'artifact_snapshots'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("artifact_snapshots still exists (err %v)", err)
+	}
+	for _, c := range []struct{ table, col string }{
+		{"artifact_versions", "sources_json"}, {"artifact_versions", "params_json"}, {"artifacts", "live"}, {"email_messages", "snapshot_id"},
+	} {
+		if err := s.DB().QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.col).Scan(&n); err != nil || n != 0 {
+			t.Errorf("column %s.%s still exists (err %v)", c.table, c.col, err)
+		}
+	}
+	if err := s.DB().QueryRow(`SELECT count(*) FROM pragma_table_info('schedules') WHERE name = 'dataset'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("schedules.dataset is missing (err %v)", err)
+	}
+	var schedule, deliver string
+	if err := s.DB().QueryRow(`SELECT schedule, deliver_json FROM artifacts WHERE id = 'art_1'`).Scan(&schedule, &deliver); err != nil || schedule != "" || deliver != "" {
+		t.Fatalf("artifact schedule: %q %q (err %v)", schedule, deliver, err)
+	}
+	var left string
+	if err := s.DB().QueryRow(`SELECT group_concat(job_id) FROM schedules`).Scan(&left); err != nil || left != "job_1" {
+		t.Fatalf("schedule rows after the migration: %q (err %v), want only the job row", left, err)
+	}
+	if err := s.DB().QueryRow(`SELECT count(*) FROM email_messages WHERE id = 'e1'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("the mail row must stay (err %v)", err)
 	}
 }

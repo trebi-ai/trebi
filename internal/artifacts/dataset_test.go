@@ -12,7 +12,34 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
+	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/email"
 )
+
+type fakeSources struct {
+	mu    sync.Mutex
+	calls []connectors.CallOpts
+}
+
+func (f *fakeSources) Call(_ context.Context, c connectors.CallOpts) (connectors.CallResult, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, c)
+	f.mu.Unlock()
+	if c.Operation == "broken" {
+		return connectors.CallResult{}, errors.New("timeout")
+	}
+	return connectors.CallResult{Rows: &connectors.Rows{Columns: []string{"day", "total"}, Values: [][]string{{"mon", "1200.5"}}}}, nil
+}
+
+func (f *fakeSources) Title(ref string) string { return strings.ToUpper(ref) }
+
+func (f *fakeSources) List(context.Context, string, string) ([]connectors.OperationView, error) {
+	return []connectors.OperationView{
+		{Operation: manifest.Operation{Name: "query", Label: "Run query", ReadOnly: true}, State: manifest.OpOn},
+		{Operation: manifest.Operation{Name: "broken", ReadOnly: true}, State: manifest.OpOn},
+		{Operation: manifest.Operation{Name: "send", Label: "Send message"}, State: manifest.OpAsk},
+	}, nil
+}
 
 // dataOps answers every call with one fixed result.
 type dataOps struct {
@@ -49,7 +76,7 @@ type dataRig struct {
 func (r *dataRig) refresh(t *testing.T, dataset string) []DatasetVersion {
 	t.Helper()
 	r.now = r.now.Add(time.Minute)
-	out, err := r.s.RefreshDatasets(context.Background(), DatasetRefreshOpts{ID: r.id, Dataset: dataset})
+	out, err := r.s.Refresh(context.Background(), RefreshOpts{ID: r.id, Dataset: dataset})
 	mustNoErr(t, err)
 	return out
 }
@@ -125,10 +152,10 @@ func TestRefreshWritesDataVersion(t *testing.T) {
 	_, err = r.s.DatasetIndex(ctx, r.id, "deals", 9)
 	expectTrue(t, errors.Is(err, ErrNotFound), "unknown version: %v", err)
 
-	_, err = r.s.RefreshDatasets(ctx, DatasetRefreshOpts{ID: r.id, Dataset: "plain"})
+	_, err = r.s.Refresh(ctx, RefreshOpts{ID: r.id, Dataset: "plain"})
 	mustErrorAs(t, err, &inv)
 	var nd *NotDeclaredError
-	_, err = r.s.RefreshDatasets(ctx, DatasetRefreshOpts{ID: r.id, Dataset: "other"})
+	_, err = r.s.Refresh(ctx, RefreshOpts{ID: r.id, Dataset: "other"})
 	mustErrorAs(t, err, &nd)
 }
 
@@ -192,19 +219,19 @@ func TestRefreshNeedsAccess(t *testing.T) {
 			id = a.ID
 		}
 	}
-	_, err = r.s.RefreshDatasets(context.Background(), DatasetRefreshOpts{ID: id})
+	_, err = r.s.Refresh(context.Background(), RefreshOpts{ID: id})
 	expectTrue(t, errors.Is(err, ErrPendingAccess), "refresh before the decision: %v", err)
 }
 
 func TestRefreshLimit(t *testing.T) {
 	t.Parallel()
 	r := newDataRig(t, dealsManifest)
-	_, err := r.s.RefreshDatasets(context.Background(), DatasetRefreshOpts{ID: r.id})
+	_, err := r.s.Refresh(context.Background(), RefreshOpts{ID: r.id})
 	mustNoErr(t, err)
-	_, err = r.s.RefreshDatasets(context.Background(), DatasetRefreshOpts{ID: r.id})
+	_, err = r.s.Refresh(context.Background(), RefreshOpts{ID: r.id})
 	var rate *RateLimitError
 	mustErrorAs(t, err, &rate)
-	_, err = r.s.RefreshDatasets(context.Background(), DatasetRefreshOpts{ID: r.id, Reason: ReasonSchedule})
+	_, err = r.s.Refresh(context.Background(), RefreshOpts{ID: r.id, Reason: ReasonSchedule})
 	mustNoErr(t, err)
 }
 
@@ -379,7 +406,14 @@ func TestResultRowsJSON(t *testing.T) {
 func TestDatasetManifest(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ name, body, field string }{
-		{"source with input", `{"entry":"i.html","datasets":{"d":{"source":{"connection":"c","operation":"o","input":{"p":"{param.x}"}},"refresh":"1h"}}}`, ""},
+		{"source with input", `{"entry":"i.html","params":[{"name":"x","type":"number","default":"1"}],
+"datasets":{"d":{"source":{"connection":"c","operation":"o","input":{"p":"{param.x}"}},"refresh":"@every 1h"}}}`, ""},
+		{"unknown param", `{"entry":"i.html","datasets":{"d":{"source":{"connection":"c","operation":"o","input":{"p":"{param.x}"}}}}}`, "manifest.datasets.d.source.input"},
+		{"part of a value", `{"entry":"i.html","params":[{"name":"x","type":"number"}],
+"datasets":{"d":{"source":{"connection":"c","operation":"o","input":{"p":"a{param.x}"}}}}}`, "manifest.datasets.d.source.input"},
+		{"bad param type", `{"entry":"i.html","params":[{"name":"x","type":"color"}]}`, "manifest.params[0].type"},
+		{"duplicate param", `{"entry":"i.html","params":[{"name":"x","type":"date"},{"name":"x","type":"date"}]}`, "manifest.params[1].name"},
+		{"bad refresh", `{"entry":"i.html","datasets":{"d":{"refresh":"1h"}}}`, "manifest.datasets.d.refresh"},
 		{"bad name", `{"entry":"i.html","datasets":{"Bad-Name":{}}}`, "manifest.datasets.Bad-Name"},
 		{"bad column type", `{"entry":"i.html","datasets":{"d":{"columns":{"a":"money"}}}}`, "manifest.datasets.d.columns.a"},
 		{"not an object", `{"entry":"i.html","datasets":{"d":5}}`, "manifest.datasets.d"},
@@ -402,6 +436,71 @@ func TestDatasetManifest(t *testing.T) {
 		if len(errs) == 0 || errs[0].Field != c.field {
 			t.Errorf("%s: errors %v, want field %s", c.name, errs, c.field)
 		}
+	}
+}
+
+func TestRefreshParams(t *testing.T) {
+	t.Parallel()
+	const manifest = `{"entry":"index.html","params":[{"name":"period","type":"enum","options":["7d","30d"],"values":{"7d":"7","30d":"30"}}],
+"datasets":{"deals":{"source":{"connection":"db","operation":"query","input":{"days":"{param.period}"}}}}}`
+	r := newDataRig(t, manifest)
+	r.refresh(t, "")
+	expectEqual(t, "7", r.ops.calls[0].Input["days"], "an enum starts at its first option")
+	r.now = r.now.Add(time.Minute)
+	out, err := r.s.Refresh(context.Background(), RefreshOpts{ID: r.id, Inputs: map[string]string{"period": "30d"}})
+	mustNoErr(t, err)
+	expectEqual(t, "30", r.ops.calls[1].Input["days"])
+	expectEqual(t, map[string]string{"period": "30d"}, out[0].Inputs)
+	_, err = r.s.Refresh(context.Background(), RefreshOpts{ID: r.id, Inputs: map[string]string{"period": "1y"}})
+	var inv *InvalidError
+	mustErrorAs(t, err, &inv)
+	_, err = r.s.Refresh(context.Background(), RefreshOpts{ID: r.id, Inputs: map[string]string{"nope": "1"}})
+	mustErrorAs(t, err, &inv)
+}
+
+func TestDatasetCount(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newDataRig(t, dealsManifest)
+	a, err := r.s.Get(ctx, r.id)
+	mustNoErr(t, err)
+	expectEqual(t, 2, a.DatasetCount)
+	_, err = r.s.Put(ctx, PutOpts{Workspace: "ws1", Name: "plain", Origin: user, Files: []FileInput{{Path: "p.md", Data: []byte("# x")}}})
+	mustNoErr(t, err)
+	yes, no := true, false
+	list, _, err := r.s.List(ctx, ListFilter{Workspace: "ws1", Data: &yes})
+	mustNoErr(t, err)
+	expectEqual(t, 1, len(list))
+	expectEqual(t, r.id, list[0].ID)
+	expectEqual(t, 2, list[0].DatasetCount)
+	list, _, err = r.s.List(ctx, ListFilter{Workspace: "ws1", Data: &no})
+	mustNoErr(t, err)
+	expectEqual(t, 1, len(list))
+	expectEqual(t, "plain", list[0].Name)
+}
+
+func TestArtifactBodyData(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newDataRig(t, dealsManifest)
+	body, err := r.s.Body(ctx, email.ArtifactRef{ID: r.id})
+	mustNoErr(t, err)
+	expectTrue(t, strings.Contains(string(body.Content), "deals: no data yet"), "body %q", body.Content)
+	r.refresh(t, "")
+	body, err = r.s.Body(ctx, email.ArtifactRef{ID: r.id})
+	mustNoErr(t, err)
+	expectEqual(t, string(KindMarkdown), body.Kind)
+	expectTrue(t, strings.Contains(string(body.Content), "deals: 3 rows, as of Dec 5, 2026 12:01 UTC"), "body %q", body.Content)
+	expectTrue(t, strings.Contains(string(body.Content), "plain: no data yet"), "body %q", body.Content)
+	ds, err := r.s.Deliveries(ctx, r.id)
+	mustNoErr(t, err)
+	expectEqual(t, 0, len(ds))
+}
+
+func TestGroupDigits(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[int64]string{0: "0", 999: "999", 1000: "1,000", 18234: "18,234", 1234567: "1,234,567"} {
+		expectEqual(t, want, groupDigits(in))
 	}
 }
 
