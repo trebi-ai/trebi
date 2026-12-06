@@ -181,6 +181,32 @@ func TestVisorSyncGivesConfigModes(t *testing.T) {
 	}
 }
 
+// A hidden harness has no tools.<name> field, so a mode change keeps config.yaml valid.
+func TestPersistModeHiddenHarness(t *testing.T) {
+	r := newVisorRig(t)
+	ctx := t.Context()
+	if err := os.WriteFile(home.ConfigPath(), []byte("tools:\n  claude:\n    enabled: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The rig visor knows only claude.
+	if err := New(r.st, nil, Options{}).persistMode(ctx, "fake", AuthModeSeparate); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tools.Pin("fake") != nil || slices.Contains(cfg.Tools.Names(), "fake") {
+		t.Fatal("config.yaml must not get tools.fake")
+	}
+	if err := r.svc.persistMode(ctx, "claude", AuthModeSeparate); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ = config.Load(); cfg.Tools.AuthMode("claude") != AuthModeSeparate {
+		t.Fatal("a built-in harness keeps its mode in config.yaml")
+	}
+}
+
 func TestVisorFiles(t *testing.T) {
 	r := newVisorRig(t)
 	ctx := t.Context()
