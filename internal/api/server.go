@@ -261,6 +261,11 @@ func New(st *store.Store, opts Options) *Server {
 	s.artifacts = artifacts.NewService(st, artBlobs, r, ws, artCfg).
 		WithContinuer(artContinuer{s}).WithSources(connectors.NewOperations(s.connectors, r, opAsker{s}, nil, nil)).
 		WithSchedule(s.sched).WithAlerts(s.alerts)
+	if key, err := artifacts.LoadLinkKey(home.ArtifactLinkKeyPath()); err != nil {
+		s.log.Error("artifacts.link_key", "err", err)
+	} else {
+		s.artifacts.WithLinker(artifacts.NewLinker(key))
+	}
 	s.email.WithArtifacts(s.artifacts)
 	s.decisions = decisions.NewService(st, artBlobs, func() config.DecisionsConfig {
 		if c, err := config.Load(); err == nil && c != nil {
@@ -612,14 +617,26 @@ func (s *Server) Handler() http.Handler {
 	// noTraversal-wrapped. MCP and native dispatch share that path.
 	s.apiMux = mux
 	s.apiWrapped = s.actorMiddleware(s.auditMiddleware(s.forwardMachine(noTraversalMiddleware(newRemoteGate(mux).wrap(newScopeGate(mux).wrap(s.archivedGate(newConfirmGate().wrap(mux))))))))
+	// A content link skips the whole chain: its cap is the credential. A
+	// plain handler, not a mux, so that every other path reaches the chain
+	// uncleaned, with its traversal guard.
+	top := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rest, ok := strings.CutPrefix(r.URL.Path, "/a/"); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			if token, p, ok := strings.Cut(rest, "/"); ok {
+				s.contentLinks(w, r, token, p)
+				return
+			}
+		}
+		s.apiWrapped.ServeHTTP(w, r)
+	})
 	if s.ext.UI != nil {
 		// The SPA sits beside the API on one mux.
-		return ui.Handler(s.ext.UI, s.apiWrapped)
+		return ui.Handler(s.ext.UI, top)
 	}
 	if fsys, ok := ui.FS(); ok {
-		return ui.Handler(fsys, s.apiWrapped)
+		return ui.Handler(fsys, top)
 	}
-	return s.apiWrapped
+	return top
 }
 
 // Root is the one handler of the loopback listener. The relay hub serves

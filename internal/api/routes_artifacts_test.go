@@ -386,3 +386,81 @@ func TestArtifactShorthandOnBundle(t *testing.T) {
 		t.Fatalf("field = %v", f)
 	}
 }
+
+// TestArtifactContentLink mints a content link and loads the files of a
+// bundle through it, as a page in a sandboxed frame does.
+func TestArtifactContentLink(t *testing.T) {
+	var st *store.Store
+	_, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "links")
+	files := []any{
+		map[string]any{"path": "index.html", "content": `<script src="app.js"></script>`},
+		map[string]any{"path": "app.js", "content": "let a=1"},
+		map[string]any{"path": "styles.css", "content": "p{}"},
+		map[string]any{"path": "assets/logo.svg", "content": "<svg/>"},
+	}
+	if code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "site", "files": files}); code != 201 {
+		t.Fatalf("put: %d %v", code, m)
+	}
+	code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts/site/versions/latest/link?workspace="+wsID, map[string]any{})
+	url, _ := m["url"].(string)
+	if code != 200 || !strings.HasPrefix(url, "/a/") || !strings.HasSuffix(url, "/") || m["entry"] != "index.html" || m["expires_at"] == nil {
+		t.Fatalf("link: %d %v", code, m)
+	}
+	// A run may ask for a link.
+	insertAgentCaller(t, st, wsID, "ops", "link-token-0000000000000000000000000", "running")
+	if code, m = doScoped(t, http.MethodPost, base+"/v1/artifacts/site/versions/1/link?workspace="+wsID, "link-token-0000000000000000000000000", map[string]any{}); code != 200 {
+		t.Fatalf("link from a run: %d %v", code, m)
+	}
+
+	get := func(path string, hdr ...string) (int, http.Header, string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, base+path, nil)
+		for i := 0; i+1 < len(hdr); i += 2 {
+			req.Header.Set(hdr[i], hdr[i+1])
+		}
+		c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header, string(b)
+	}
+	code, h, body := get(url)
+	csp := h.Get("Content-Security-Policy")
+	if code != 200 || body != `<script src="app.js"></script>` || h.Get("X-Content-Type-Options") != "nosniff" ||
+		h.Get("Access-Control-Allow-Origin") != "*" || h.Get("ETag") == "" || h.Get("Content-Type") != "text/html; charset=utf-8" ||
+		!strings.Contains(csp, "connect-src "+base+url+" "+base+"/_t/;") {
+		t.Fatalf("entry: %d %v %q", code, h, body)
+	}
+	for path, mime := range map[string]string{"app.js": "text/javascript", "styles.css": "text/css", "assets/logo.svg": "image/svg+xml"} {
+		if code, h, _ = get(url + path); code != 200 || !strings.HasPrefix(h.Get("Content-Type"), mime) {
+			t.Fatalf("%s: %d %v", path, code, h)
+		}
+	}
+	_, h, _ = get(url + "app.js")
+	if code, _, _ = get(url+"app.js", "If-None-Match", h.Get("ETag")); code != http.StatusNotModified {
+		t.Fatalf("etag: %d", code)
+	}
+	if code, _, _ = get(url + "missing.js"); code != 404 {
+		t.Fatalf("missing: %d", code)
+	}
+	if code, _, _ = get(url + "../x"); code != 404 {
+		t.Fatalf("dotdot: %d", code)
+	}
+
+	// A changed cap and an expired cap give 403.
+	tampered := strings.Replace(url, "/a/", "/a/x", 1)
+	if code, _, body = get(tampered); code != 403 || !strings.Contains(body, `"forbidden"`) {
+		t.Fatalf("tampered: %d %s", code, body)
+	}
+	// A /v1 raw route has no origin for the page.
+	code, h, _ = get("/v1/artifacts/site/versions/latest/files/app.js?workspace=" + wsID)
+	if code != 200 || !strings.Contains(h.Get("Content-Security-Policy"), "connect-src 'none'") {
+		t.Fatalf("raw route: %d %v", code, h)
+	}
+}

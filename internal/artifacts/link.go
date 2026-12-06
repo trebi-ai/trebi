@@ -1,0 +1,260 @@
+package artifacts
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+var (
+	// ErrBadCap is a content link that is malformed or has a wrong signature.
+	ErrBadCap = errors.New("content link is not valid")
+	// ErrCapExpired is a content link that is past its expiry.
+	ErrCapExpired = errors.New("content link has expired")
+)
+
+// DefaultLinkTTL is how long a content link works.
+const DefaultLinkTTL = 12 * time.Hour
+
+const linkKeyBytes = 32
+
+// cdnHosts are the script, style and font hosts that a page may use.
+const cdnHosts = "https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com https://cdn.tailwindcss.com https://fonts.googleapis.com https://fonts.gstatic.com"
+
+// Cap is what a content link signs: one version of one artifact, for one
+// viewer, until Expires.
+type Cap struct {
+	ArtifactID string
+	N          int
+	Viewer     string
+	Expires    time.Time
+}
+
+type capWire struct {
+	A string `json:"a"`
+	N int    `json:"n"`
+	V string `json:"v,omitempty"`
+	X int64  `json:"x"`
+}
+
+// Linker signs and checks content links.
+type Linker struct {
+	key []byte
+	now func() time.Time
+}
+
+func NewLinker(key []byte) *Linker {
+	return &Linker{key: key, now: func() time.Time { return time.Now().UTC() }}
+}
+
+// Mint returns the token of c: base64url(json) "." base64url(HMAC-SHA256).
+func (l *Linker) Mint(c Cap) string {
+	raw, _ := json.Marshal(capWire{A: c.ArtifactID, N: c.N, V: c.Viewer, X: c.Expires.Unix()}) // plain struct
+	enc := base64.RawURLEncoding
+	return enc.EncodeToString(raw) + "." + enc.EncodeToString(l.sign(raw))
+}
+
+// Verify checks the signature and the expiry of token.
+func (l *Linker) Verify(token string) (Cap, error) {
+	body, sig, ok := strings.Cut(token, ".")
+	if !ok {
+		return Cap{}, ErrBadCap
+	}
+	enc := base64.RawURLEncoding
+	raw, err := enc.DecodeString(body)
+	if err != nil {
+		return Cap{}, ErrBadCap
+	}
+	want, err := enc.DecodeString(sig)
+	if err != nil || !hmac.Equal(want, l.sign(raw)) {
+		return Cap{}, ErrBadCap
+	}
+	var w capWire
+	if err := json.Unmarshal(raw, &w); err != nil || w.A == "" || w.N < 1 {
+		return Cap{}, ErrBadCap
+	}
+	c := Cap{ArtifactID: w.A, N: w.N, Viewer: w.V, Expires: time.Unix(w.X, 0).UTC()}
+	if !l.now().Before(c.Expires) {
+		return Cap{}, ErrCapExpired
+	}
+	return c, nil
+}
+
+func (l *Linker) sign(payload []byte) []byte {
+	m := hmac.New(sha256.New, l.key)
+	m.Write(payload)
+	return m.Sum(nil)
+}
+
+// LoadLinkKey reads the signing key at path. It creates the file with 32
+// random bytes and mode 0600 when it is missing.
+func LoadLinkKey(path string) ([]byte, error) {
+	if key, err := readLinkKey(path); !errors.Is(err, os.ErrNotExist) {
+		return key, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("make link key folder: %w", err)
+	}
+	key := make([]byte, linkKeyBytes)
+	if _, err := rand.Read(key); err != nil {
+		return nil, fmt.Errorf("make link key: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".link.key.*")
+	if err != nil {
+		return nil, fmt.Errorf("write link key: %w", err)
+	}
+	defer os.Remove(tmp.Name()) //nolint:errcheck // the temp file may be gone
+	if _, err := tmp.Write(key); err != nil {
+		tmp.Close()
+		return nil, fmt.Errorf("write link key: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, fmt.Errorf("write link key: %w", err)
+	}
+	// Link fails when another process made the file first. Then read its key.
+	if err := os.Link(tmp.Name(), path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return readLinkKey(path)
+		}
+		return nil, fmt.Errorf("write link key: %w", err)
+	}
+	return key, nil
+}
+
+// Link is a content link that a viewer opens. URL is a path on the daemon.
+type Link struct {
+	URL       string    `json:"url"`
+	Entry     string    `json:"entry"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// WithLinker sets the signer of content links.
+func (s *Service) WithLinker(l *Linker) *Service {
+	s.linker = l
+	return s
+}
+
+// Link makes a content link to version n of id. n 0 is the newest version.
+// A zero ttl is DefaultLinkTTL. The URL ends with the entry file when it is
+// in a folder, so the relative paths of the page resolve.
+func (s *Service) Link(ctx context.Context, id string, n int, viewer string, ttl time.Duration) (Link, error) {
+	if s.linker == nil {
+		return Link{}, errors.New("content links are not set up")
+	}
+	n, err := s.versionN(ctx, id, n)
+	if err != nil {
+		return Link{}, err
+	}
+	v, err := s.Version(ctx, id, n)
+	if err != nil {
+		return Link{}, err
+	}
+	if ttl <= 0 {
+		ttl = DefaultLinkTTL
+	}
+	exp := s.linker.now().Add(ttl).Truncate(time.Second)
+	u := "/a/" + s.linker.Mint(Cap{ArtifactID: id, N: n, Viewer: viewer, Expires: exp}) + "/"
+	if strings.Contains(v.Entry, "/") {
+		segs := strings.Split(v.Entry, "/")
+		for i, seg := range segs {
+			segs[i] = url.PathEscape(seg)
+		}
+		u += strings.Join(segs, "/")
+	}
+	return Link{URL: u, Entry: v.Entry, ExpiresAt: exp}, nil
+}
+
+// OpenLink returns one file of the version that token names. An empty path
+// is the entry file. A live entry comes with its data bound.
+func (s *Service) OpenLink(ctx context.Context, token, path string) (io.ReadCloser, File, Cap, error) {
+	if s.linker == nil {
+		return nil, File{}, Cap{}, ErrBadCap
+	}
+	c, err := s.linker.Verify(token)
+	if err != nil {
+		return nil, File{}, Cap{}, err
+	}
+	v, err := s.Version(ctx, c.ArtifactID, c.N)
+	if err != nil {
+		return nil, File{}, Cap{}, err
+	}
+	if path == "" {
+		path = v.Entry
+	}
+	if v.Live != nil && path == v.Entry {
+		data, _, _, err := s.Bound(ctx, c.ArtifactID, c.N, "")
+		if err != nil {
+			return nil, File{}, Cap{}, err
+		}
+		sum := sha256.Sum256(data)
+		f := File{Path: path, SHA256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(data)), MIME: v.MIME}
+		return io.NopCloser(bytes.NewReader(data)), f, c, nil
+	}
+	rc, f, err := s.OpenFile(ctx, c.ArtifactID, c.N, path)
+	if err != nil {
+		return nil, File{}, Cap{}, err
+	}
+	return rc, f, c, nil
+}
+
+// ContentCSP is the policy of a content response. base is
+// scheme://host/a/<cap>/, the folder of the page. The runtime folder
+// <origin>/_t/ is allowed from the start. An empty base gives a page no
+// files of its own: the /v1 routes use it.
+func ContentCSP(base string) string {
+	var runtime string
+	if u, err := url.Parse(base); err == nil && u.Host != "" {
+		runtime = u.Scheme + "://" + u.Host + "/_t/"
+	}
+	src := func(first string, rest ...string) string {
+		out := []string{first}
+		for _, r := range rest {
+			if r != "" {
+				out = append(out, r)
+			}
+		}
+		return strings.Join(out, " ")
+	}
+	connect := src(base, runtime)
+	if connect == "" {
+		connect = "'none'"
+	}
+	return strings.Join([]string{
+		"sandbox allow-scripts",
+		"default-src 'none'",
+		"script-src " + src("'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'", base, runtime, cdnHosts),
+		"style-src " + src("'unsafe-inline'", base, runtime, cdnHosts),
+		"font-src " + src("data:", base, runtime, cdnHosts),
+		"img-src " + src("data: blob:", base),
+		"media-src " + src("data: blob:", base),
+		"worker-src " + src("blob:", base, runtime),
+		"connect-src " + connect,
+		"form-action 'none'",
+		"base-uri 'none'",
+		"frame-src 'none'",
+	}, "; ")
+}
+
+func readLinkKey(path string) ([]byte, error) {
+	key, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(key) != linkKeyBytes {
+		return nil, fmt.Errorf("link key %s must be %d bytes", path, linkKeyBytes)
+	}
+	return key, nil
+}

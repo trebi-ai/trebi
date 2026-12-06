@@ -124,6 +124,12 @@ Delete one artifact and every version of it. An agent run cannot delete an artif
 - `workspace` (string, optional): workspace id or name. Required with a name.
 - `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required` and a message that names what it deletes.
 
+### link
+Make a content link that opens one version in a browser. The reply is `{"url": "/a/<cap>/…", "entry", "expires_at"}`. The `url` is a path on the daemon. The link works for 12 hours and needs no login. A page loads its other files with relative paths, and it can use only the CDN hosts and the files of its bundle.
+- `artifact` (string, required): artifact id, name, or `name@n`.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `version` (number, optional): version number. The default is the version in `name@n`, else the latest.
+
 ### pin
 Pin one version, so that the version limit never deletes it. With `off`, remove the pin. A run cannot pin.
 - `artifact` (string, required): artifact id, name, or `name@n`.
