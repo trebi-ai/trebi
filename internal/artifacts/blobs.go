@@ -84,24 +84,47 @@ func (b *Blobs) Put(r io.Reader) (sha string, size int64, err error) {
 	return sha, size, nil
 }
 
+// Adopt hashes the finished file at path and moves it into the store, so a big
+// file is not copied. The file must be on the same file system as the store.
+// An existing blob with the same hash makes Adopt remove the file. On an error
+// the file stays, and the caller removes it.
+func (b *Blobs) Adopt(path string) (sha string, size int64, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	h := sha256.New()
+	size, err = io.Copy(h, f)
+	_ = f.Close() // read only
+	if err != nil {
+		return "", 0, err
+	}
+	if size > b.max {
+		return "", 0, ErrTooLarge
+	}
+	sha = hex.EncodeToString(h.Sum(nil))
+	dst := b.path(sha)
+	if _, err := os.Stat(dst); err == nil {
+		_ = os.Remove(path) // the same bytes are already there
+		return sha, size, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return "", 0, err
+	}
+	if err := b.rename(path, dst); err != nil {
+		return "", 0, fmt.Errorf("adopt blob: %w", err)
+	}
+	return sha, size, nil
+}
+
+// OpenSeeker returns the bytes of sha and their size, for range reads.
+func (b *Blobs) OpenSeeker(sha string) (io.ReadSeekCloser, int64, error) {
+	return b.openFile(sha)
+}
+
 // Open returns the bytes of sha and their size.
 func (b *Blobs) Open(sha string) (io.ReadCloser, int64, error) {
-	if !shaRE.MatchString(sha) {
-		return nil, 0, ErrBadSHA
-	}
-	f, err := os.Open(b.path(sha))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, 0, ErrNoBlob
-	}
-	if err != nil {
-		return nil, 0, err
-	}
-	st, err := f.Stat()
-	if err != nil {
-		_ = f.Close() // already failed
-		return nil, 0, err
-	}
-	return f, st.Size(), nil
+	return b.openFile(sha)
 }
 
 func (b *Blobs) Has(sha string) bool {
@@ -154,6 +177,25 @@ func (b *Blobs) Walk(fn func(sha string, size int64, mtime time.Time) error) err
 		}
 	}
 	return nil
+}
+
+func (b *Blobs) openFile(sha string) (*os.File, int64, error) {
+	if !shaRE.MatchString(sha) {
+		return nil, 0, ErrBadSHA
+	}
+	f, err := os.Open(b.path(sha))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, 0, ErrNoBlob
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		_ = f.Close() // already failed
+		return nil, 0, err
+	}
+	return f, st.Size(), nil
 }
 
 func (b *Blobs) path(sha string) string { return filepath.Join(b.dir, sha[:2], sha) }

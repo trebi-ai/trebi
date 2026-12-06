@@ -320,7 +320,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	sched := schedule.New(st, schedule.WithDefaultTimeZone(userTimeZone))
 	onb := onboarding.New(st)
 	artCfg := artifacts.ConfigFrom(cfg)
-	artBlobs := artifacts.NewBlobs(home.ArtifactBlobsDir(), artCfg.MaxBytes)
+	artBlobs := artifacts.NewBlobs(home.ArtifactBlobsDir(), max(artCfg.MaxBytes, artifacts.MaxDataFileBytes))
 	artSvc := artifacts.NewService(st, artBlobs, r, ws, artCfg).
 		WithOperations(connectors.NewOperations(connector, r, nil, nil, nil)).WithSchedule(sched)
 	if key, err := artifacts.LoadLinkKey(home.ArtifactLinkKeyPath()); err != nil {
