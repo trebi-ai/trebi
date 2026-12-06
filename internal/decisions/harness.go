@@ -30,6 +30,28 @@ func NewHarness(name, bin, model string, env map[string]string) *Harness {
 func (h *Harness) Name() string { return "harness:" + h.name }
 
 func (h *Harness) Decide(ctx context.Context, r Request) (Result, error) {
+	p := BuildPrompt(r, "")
+	res, err := h.run(ctx, p.System+"\n\n"+p.User)
+	if err != nil {
+		return res, err
+	}
+	answers, err := ParseAnswers(res.Raw)
+	if err != nil {
+		return res, checkErr{err}
+	}
+	res.Answers, res.Method = answers, MethodVerbal
+	return res, nil
+}
+
+// Ask sends one free prompt and returns the reply text in Raw. It runs with
+// no tools, as Decide does.
+func (h *Harness) Ask(ctx context.Context, prompt string) (Result, error) {
+	return h.run(ctx, prompt)
+}
+
+// run sends input on stdin. The reply text is in Raw; the token usage is set
+// when the harness reports it.
+func (h *Harness) run(ctx context.Context, input string) (Result, error) {
 	dir, err := os.MkdirTemp("", "trebi-decide-")
 	if err != nil {
 		return Result{}, err
@@ -40,10 +62,9 @@ func (h *Harness) Decide(ctx context.Context, r Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	p := BuildPrompt(r, "")
 	cmd := exec.CommandContext(ctx, h.bin, args...)
 	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader(p.System + "\n\n" + p.User)
+	cmd.Stdin = strings.NewReader(input)
 	cmd.Env = os.Environ()
 	for k, v := range h.env {
 		cmd.Env = append(cmd.Env, k+"="+v)
@@ -65,11 +86,6 @@ func (h *Harness) Decide(ctx context.Context, r Request) (Result, error) {
 	} else {
 		res = claudeEnvelope(res.Raw)
 	}
-	answers, err := ParseAnswers(res.Raw)
-	if err != nil {
-		return res, checkErr{err}
-	}
-	res.Answers, res.Method = answers, MethodVerbal
 	return res, nil
 }
 

@@ -145,9 +145,11 @@ type ControlPlane struct {
 	Requests  *requests.Service
 	Chains    *chains.Service
 	Artifacts *artifacts.Service
-	Decisions *decisions.Service
-	Parker    *runs.Parker
-	State     *state.Store
+	// ArtifactModel answers the ask capability of a page.
+	ArtifactModel artifacts.Model
+	Decisions     *decisions.Service
+	Parker        *runs.Parker
+	State         *state.Store
 	// Pauses holds new work of a harness, a workspace, an agent, or all.
 	Pauses *pauses.Service
 	// Onboarding holds the setup state of a first run.

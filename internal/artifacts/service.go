@@ -49,7 +49,7 @@ func (e *StaleError) Error() string {
 }
 
 // LimitError is a save over a limit of the store. What is "files",
-// "version_bytes", "records" or "record_bytes".
+// "version_bytes", "records", "record_bytes" or "ask_bytes".
 type LimitError struct {
 	What  string
 	Limit int64
@@ -63,6 +63,8 @@ func (e *LimitError) Error() string {
 		return fmt.Sprintf("an artifact holds at most %d records", e.Limit)
 	case "record_bytes":
 		return fmt.Sprintf("the records of an artifact hold at most %d bytes", e.Limit)
+	case "ask_bytes":
+		return fmt.Sprintf("a prompt and its data hold at most %d bytes", e.Limit)
 	}
 	return fmt.Sprintf("a version holds at most %d bytes", e.Limit)
 }
@@ -92,6 +94,7 @@ type Config struct {
 	MaxFiles        int
 	MaxVersionBytes int64
 	SessionGap      time.Duration
+	AskDailyTokens  int // tokens of the ask capability for each artifact and day
 }
 
 const (
@@ -101,6 +104,7 @@ const (
 	DefaultKeepVersions    = 10
 	DefaultKeepSnapshots   = 90 * 24 * time.Hour
 	DefaultSessionGap      = 30 * time.Minute
+	DefaultAskDailyTokens  = 200_000
 	orphanAge              = time.Hour
 )
 
@@ -131,6 +135,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.SessionGap <= 0 {
 		c.SessionGap = DefaultSessionGap
+	}
+	if c.AskDailyTokens <= 0 {
+		c.AskDailyTokens = DefaultAskDailyTokens
 	}
 	return c
 }
