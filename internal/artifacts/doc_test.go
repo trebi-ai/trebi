@@ -1,8 +1,12 @@
 package artifacts
 
 import (
+	"bytes"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/trebi-ai/trebi/internal/elements"
 )
 
 const sampleDoc = "# Title\n\nSome **bold** text and `code` here.\n\n```t-chart #revenue\n{\"type\":\"bar\"}\n```\n\nSome text. Some text.\n\n- item\n  ```t-x #inner\n  {}\n  ```\n\n~~~t-kpi #k1 extra\n{\"v\":1}\n~~~\n\n```go\nfmt.Println()\n```\n\n```t-empty #e\n```\n"
@@ -82,5 +86,115 @@ func TestAnchorFind(t *testing.T) {
 				t.Fatalf("got %q at %d, want %q at %d", src[start:end], start, tc.want, tc.wantAt)
 			}
 		})
+	}
+}
+
+func TestDocPreview(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		src       string
+		want, not []string
+	}{
+		{name: "markdown renders", src: "# Plan\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
+			want: []string{"<h1", "Plan</h1>", "<li>one</li>", "<table>", "<td>1</td>"}},
+		{name: "chart height", src: "```t-chart #c\n{\"mark\":\"bar\",\"height\":420}\n```\n",
+			want: []string{`<div class="t-skel" data-el="t-chart" style="height:420px"></div>`}},
+		{name: "chart default height", src: "```t-chart #c\n{\"mark\":\"bar\"}\n```\n", want: []string{`style="height:280px"`}},
+		{name: "kpi and table", src: "```t-kpi #k\n{}\n```\n\n```t-table #t\n{}\n```\n",
+			want: []string{`data-el="t-kpi" style="height:88px"`, `data-el="t-table" style="height:240px"`}},
+		{name: "dataset gives nothing", src: "Text\n\n```t-dataset #d\n{\"name\":\"deals\"}\n```\n", want: []string{"<p>Text</p>"}, not: []string{"t-skel", "deals"}},
+		{name: "script and javascript links go", src: "<script>alert(1)</script>\n\n[x](javascript:alert(1))\n\n<img src=x onerror=alert(1)>\n",
+			not: []string{"<script", "javascript:", "onerror"}},
+		{name: "a fence in a list stays code", src: "- item\n  ```t-chart #in\n  {}\n  ```\n", want: []string{"<code"}, not: []string{"t-skel"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := string(docPreview([]byte(tc.src)))
+			if !strings.HasPrefix(got, "<div data-prerender>") || !strings.HasSuffix(got, "</div>") || strings.Contains(got, "<t-") {
+				t.Fatalf("got %q", got)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("no %q in %q", w, got)
+				}
+			}
+			for _, n := range tc.not {
+				if strings.Contains(got, n) {
+					t.Errorf("%q in %q", n, got)
+				}
+			}
+		})
+	}
+	if got := docPreview(bytes.Repeat([]byte("a"), maxDocPreview+1)); got != nil {
+		t.Fatalf("a doc over 1 MiB: %d bytes", len(got))
+	}
+}
+
+func TestDocPreloads(t *testing.T) {
+	t.Parallel()
+	g := elements.Preload{V: 1,
+		Entries: map[string][]string{"doc.js": {"doc.js", "index.js", "chunks/registry.js", "trebi.js"}},
+		Lazy: map[string][]string{
+			"markdown":    {"chunks/markdown.js"},
+			"data":        {"chunks/hyparquet.js", "chunks/registry.js"},
+			"chart":       {"chunks/core.js", "chunks/helper.js"},
+			"chart:bar":   {"chunks/bar.js", "chunks/helper.js"},
+			"chart:arc":   {"chunks/arc.js"},
+			"chart:donut": {"chunks/arc.js"},
+		}}
+	mod := func(p string) string { return `<link rel="modulepreload" href="/_t/elements@1/` + p + `">` }
+	fetch := func(p string) string {
+		return `<link rel="preload" as="fetch" crossorigin="anonymous" href="` + p + `">`
+	}
+	blocks := func(src string) []Block {
+		b, errs := ParseDoc([]byte(src))
+		if len(errs) > 0 {
+			t.Fatal(errs)
+		}
+		return b
+	}
+	bar := blocks("```t-chart #c\n{\"mark\":\"bar\",\"data\":\"deals\"}\n```\n\n```t-kpi #k\n{\"data\":\"gone\"}\n```\n")
+	got := docPreloads(bar, g, "1", []string{"deals", "other"})
+	want := []string{mod("doc.js"), mod("index.js"), mod("chunks/registry.js"), mod("trebi.js"), mod("chunks/markdown.js"),
+		mod("chunks/hyparquet.js"), mod("chunks/core.js"), mod("chunks/helper.js"), mod("chunks/bar.js"),
+		fetch("doc.md"), fetch("data/deals/_dataset.json")}
+	if !slices.Equal(got, want) {
+		t.Fatalf("bar and kpi:\n got %q\nwant %q", got, want)
+	}
+	if again := docPreloads(bar, g, "1", []string{"deals", "other"}); !slices.Equal(again, got) {
+		t.Fatal("the order is not stable")
+	}
+
+	donut := docPreloads(blocks("```t-chart #c\n{\"mark\":{\"type\":\"donut\"}}\n```\n"), g, "1", nil)
+	if !slices.Contains(donut, mod("chunks/arc.js")) || slices.Contains(donut, mod("chunks/bar.js")) {
+		t.Fatalf("donut: %q", donut)
+	}
+	unknown := docPreloads(blocks("```t-chart #c\n{\"mark\":\"spiral\"}\n```\n"), g, "1", nil)
+	if !slices.Contains(unknown, mod("chunks/core.js")) || slices.Contains(unknown, mod("chunks/bar.js")) || slices.Contains(unknown, mod("chunks/arc.js")) {
+		t.Fatalf("unknown mark: %q", unknown)
+	}
+	text := docPreloads(nil, g, "1", []string{"deals"})
+	if slices.Contains(text, mod("chunks/hyparquet.js")) || slices.Contains(text, mod("chunks/core.js")) || len(text) != 6 {
+		t.Fatalf("plain text: %q", text)
+	}
+}
+
+func TestDocViewerPage(t *testing.T) {
+	t.Parallel()
+	head := []string{`<link rel="modulepreload" href="/_t/elements@1/doc.js">`}
+	page := []byte(`<!doctype html><html><head lang="en"><title>d</title></head><body><t-markdown src="doc.md"><!--trebi:doc--></t-markdown></body></html>`)
+	got := string(docViewerPage(page, []byte("<div data-prerender><p>Hi</p></div>"), head))
+	want := `<!doctype html><html><head lang="en">` + head[0] + `<title>d</title></head><body><t-markdown src="doc.md"><div data-prerender><p>Hi</p></div></t-markdown></body></html>`
+	if got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	old := []byte(`<!doctype html><html><head><title>d</title></head><body><t-markdown src="doc.md"></t-markdown></body></html>`)
+	if got := string(docViewerPage(old, []byte("<p>Hi</p>"), head)); got != `<!doctype html><html><head>`+head[0]+`<title>d</title></head><body><t-markdown src="doc.md"></t-markdown></body></html>` {
+		t.Fatalf("no marker: %s", got)
+	}
+	if got := docViewerPage(page, nil, nil); !bytes.Equal(got, page) {
+		t.Fatalf("no preview and no tags: %s", got)
 	}
 }

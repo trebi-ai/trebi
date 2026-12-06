@@ -1,6 +1,7 @@
 package artifacts
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -395,6 +397,40 @@ func TestShareCanvasSendsViewer(t *testing.T) {
 	}
 	_, ok := cloud.Runtime("elements@1")
 	expectTrue(t, ok, "the build of the viewer page goes up")
+}
+
+// TestShareDocViewerFile sends the same doc viewer page as the content link.
+func TestShareDocViewerFile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib, err := elements.New(elements.FS())
+	mustNoErr(t, err)
+	s := newTestService(t, mapRuns{}, nil).WithLinker(NewLinker(bytes.Repeat([]byte{6}, 32))).WithElements(lib)
+	v, err := putFiles(t, s, PutOpts{Name: "plan", Files: fset("trebi.json", `{"type":"doc"}`, DocEntry, "# Plan\n\n```t-kpi #k\n{}\n```\n")})
+	mustNoErr(t, err)
+	l, err := s.Link(ctx, v.ArtifactID, 0, "ui", 0)
+	mustNoErr(t, err)
+	rc, _, _, err := s.OpenLink(ctx, strings.Split(l.URL, "/")[2], "")
+	mustNoErr(t, err)
+	want, err := io.ReadAll(rc)
+	mustNoErr(t, err)
+	rc.Close()
+	expectTrue(t, bytes.Contains(want, []byte("<div data-prerender>")), "the link page has the text")
+
+	cloud := sharetest.New()
+	_, err = NewShares(s.st, s, cloud).WithRuntime(lib).Share(ctx, ShareOpts{ArtifactID: v.ArtifactID, Access: AccessPublic})
+	mustNoErr(t, err)
+	var found bool
+	for _, f := range cloud.Creates()[0].Files {
+		if f.Path != "doc.html" {
+			continue
+		}
+		raw, ok := cloud.Blob(f.SHA256)
+		expectTrue(t, ok, "the viewer page goes up")
+		expectEqual(t, string(want), string(raw), "the share page is the link page")
+		found = true
+	}
+	expectTrue(t, found, "doc.html goes up")
 }
 
 func TestDeleteRefusesSharedArtifact(t *testing.T) {

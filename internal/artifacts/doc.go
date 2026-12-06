@@ -2,14 +2,23 @@ package artifacts
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/yuin/goldmark/v2/ast"
 	"github.com/yuin/goldmark/v2/extension"
 	"github.com/yuin/goldmark/v2/parser"
+	ghtml "github.com/yuin/goldmark/v2/renderer/html"
+	"github.com/yuin/goldmark/v2/text"
+
+	"github.com/trebi-ai/trebi/internal/elements"
+	"github.com/trebi-ai/trebi/internal/email"
 )
 
 // DocEntry is the entry file of a doc when the manifest names none.
@@ -232,4 +241,200 @@ func projectText(src []byte) (string, []int) {
 		out, pos = append(out, c), append(pos, i)
 	}
 	return string(out), pos
+}
+
+// maxDocPreview is the largest doc that the daemon renders into the viewer page.
+const maxDocPreview = 1 << 20
+
+// docMarker is the place in doc.html where the rendered text goes.
+const docMarker = "<!--trebi:doc-->"
+
+// skelHeights is the height in pixels of the skeleton of each element that
+// draws a box. An element that is not here, such as t-dataset, draws nothing.
+//
+//nolint:gochecknoglobals // static table, never mutated
+var skelHeights = map[string]int{
+	"t-chart": 280, "t-kpi": 88, "t-table": 240, "t-form": 120, "t-ask": 120, "t-param": 40, "t-button": 40,
+}
+
+// docPreview renders the Markdown of a doc into the light DOM of the viewer
+// page, so the text shows before the elements load. Each element block
+// becomes a skeleton of its height. The HTML passes the sanitizer of the
+// export and never holds a t-* tag, so no element upgrades twice. It returns
+// nil for a doc larger than maxDocPreview.
+func docPreview(src []byte) []byte {
+	if len(src) > maxDocPreview {
+		return nil
+	}
+	root := docParser.Parse(src)
+	var nonce [8]byte
+	_, _ = rand.Read(nonce[:]) // crypto/rand never fails
+	prefix := "trebi-skel-" + hex.EncodeToString(nonce[:]) + "-"
+	var skels []string
+	var olds, news []ast.Node
+	for n := root.FirstChild(); n != nil; n = n.NextSibling() {
+		cb, ok := n.(*ast.CodeBlock)
+		if !ok {
+			continue
+		}
+		element, _, ok := elementFence(cb, src)
+		if !ok {
+			continue
+		}
+		olds = append(olds, n)
+		h, ok := skelHeight(element, cb.Value.Bytes(src))
+		if !ok {
+			news = append(news, nil)
+			continue
+		}
+		p := ast.NewParagraph()
+		p.AppendChild(ast.NewText(text.NewSingleLineValueFromString(prefix+strconv.Itoa(len(skels)), nil)))
+		news = append(news, p)
+		skels = append(skels, `<div class="t-skel" data-el="`+element+`" style="height:`+strconv.Itoa(h)+`px"></div>`)
+	}
+	for i, old := range olds {
+		if news[i] == nil {
+			root.RemoveChild(old)
+		} else {
+			root.ReplaceChild(old, news[i])
+		}
+	}
+	var raw bytes.Buffer
+	if err := ghtml.New(ghtml.WithExtensions(extension.GFMHTMLRenderer)).Render(&raw, src, root); err != nil {
+		return nil
+	}
+	body := email.SanitizeHTML(raw.String())
+	for i, skel := range skels {
+		body = strings.Replace(body, "<p>"+prefix+strconv.Itoa(i)+"</p>", skel, 1)
+	}
+	return []byte("<div data-prerender>" + body + "</div>")
+}
+
+// skelHeight gives the skeleton height of a block. A chart takes a numeric
+// height from its body.
+func skelHeight(element string, body []byte) (int, bool) {
+	h, ok := skelHeights[element]
+	if !ok || element != "t-chart" {
+		return h, ok
+	}
+	var spec struct {
+		Height json.Number `json:"height"`
+	}
+	if json.Unmarshal(body, &spec) == nil {
+		if v, err := spec.Height.Float64(); err == nil && v >= 40 && v <= 2000 {
+			h = int(v)
+		}
+	}
+	return h, true
+}
+
+// dataElements are the elements that read a dataset.
+//
+//nolint:gochecknoglobals // static table, never mutated
+var dataElements = []string{"t-chart", "t-table", "t-kpi", "t-dataset", "t-query", "t-param"}
+
+// docPreloads gives the head tags that start the downloads of a doc viewer
+// page early: modulepreload for the doc closure, the markdown part, the data
+// part when a block reads data, and the chart parts of each chart mark; and a
+// fetch preload of doc.md and of the index of each dataset that a block names
+// and the artifact has. g is the preload graph of build elements@major.
+func docPreloads(blocks []Block, g elements.Preload, major string, datasets []string) []string {
+	var mods, fetches []string
+	add := func(list *[]string, paths ...string) {
+		for _, p := range paths {
+			if !slices.Contains(*list, p) {
+				*list = append(*list, p)
+			}
+		}
+	}
+	add(&mods, g.Entries["doc.js"]...)
+	add(&mods, g.Lazy["markdown"]...)
+	add(&fetches, DocEntry)
+	var marks []string
+	data, chart := false, false
+	for _, b := range blocks {
+		data = data || slices.Contains(dataElements, b.Element)
+		names, mark := blockRefs(b)
+		for _, n := range names {
+			if n != "" && slices.Contains(datasets, n) {
+				add(&fetches, "data/"+n+"/_dataset.json")
+			}
+		}
+		if b.Element == "t-chart" {
+			chart = true
+			if mark != "" {
+				add(&marks, mark)
+			}
+		}
+	}
+	if data {
+		add(&mods, g.Lazy["data"]...)
+	}
+	if chart {
+		add(&mods, g.Lazy["chart"]...)
+	}
+	for _, m := range marks {
+		add(&mods, g.Lazy["chart:"+m]...)
+	}
+	tags := make([]string, 0, len(mods)+len(fetches))
+	for _, p := range mods {
+		tags = append(tags, `<link rel="modulepreload" href="/_t/elements@`+major+`/`+p+`">`)
+	}
+	for _, p := range fetches {
+		tags = append(tags, `<link rel="preload" as="fetch" crossorigin="anonymous" href="`+p+`">`)
+	}
+	return tags
+}
+
+// blockRefs reads the dataset names that a block body can name, and the mark
+// of a chart. A name can also be a t-query result; the caller keeps only the
+// datasets of the artifact.
+func blockRefs(b Block) (names []string, mark string) {
+	var body struct {
+		Data    string          `json:"data"`
+		Dataset string          `json:"dataset"`
+		From    string          `json:"from"`
+		Name    string          `json:"name"`
+		Mark    json.RawMessage `json:"mark"`
+	}
+	_ = json.Unmarshal(b.Body, &body) // an invalid body names nothing
+	names = []string{body.Data, body.Dataset, body.From}
+	if b.Element == "t-dataset" {
+		names = append(names, body.Name)
+	}
+	if b.Element == "t-chart" {
+		mark = chartMark(body.Mark)
+	}
+	return names, mark
+}
+
+// chartMark reads the mark of a chart spec: a name, or an object with a type.
+func chartMark(raw json.RawMessage) string {
+	var name string
+	if json.Unmarshal(raw, &name) == nil {
+		return name
+	}
+	var obj struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal(raw, &obj) // an invalid mark gives the core chart part only
+	return obj.Type
+}
+
+// docViewerPage puts the head tags into the doc viewer page and the
+// rendered text in place of its marker. A page with no marker (an older
+// build) gets only the head tags.
+func docViewerPage(page, preview []byte, head []string) []byte {
+	if len(preview) > 0 {
+		if i := bytes.Index(page, []byte(docMarker)); i >= 0 {
+			out := make([]byte, 0, len(page)+len(preview))
+			out = append(out, page[:i]...)
+			out = append(out, preview...)
+			page = append(out, page[i+len(docMarker):]...)
+		}
+	}
+	if len(head) == 0 {
+		return page
+	}
+	return injectHead(page, []byte(strings.Join(head, "")))
 }

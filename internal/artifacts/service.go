@@ -22,6 +22,7 @@ import (
 	"github.com/oklog/ulid/v2"
 
 	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/elements"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -194,6 +195,7 @@ func (s *Service) WithOperations(ops Operations) *Service {
 type elementMajors interface {
 	Has(lib, major string) bool
 	ReadFile(key, name string) ([]byte, error)
+	Preload(key string) (elements.Preload, bool)
 }
 
 // WithElements wires the check of the elements major of a manifest.

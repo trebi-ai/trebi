@@ -285,9 +285,48 @@ func (s *Service) openViewer(ctx context.Context, v Version, p string) (rc io.Re
 	if err != nil {
 		return nil, File{}, true, fmt.Errorf("%w: the viewer of elements %s", ErrNotFound, major)
 	}
+	if kind == KindDoc {
+		if body, err = s.docViewer(ctx, v, body, major); err != nil {
+			return nil, File{}, true, err
+		}
+	}
 	sum := sha256.Sum256(body)
 	f = File{Path: vp.page, MIME: "text/html; charset=utf-8", SHA256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(body)), Frames: vp.frames, Popups: vp.popups}
 	return io.NopCloser(bytes.NewReader(body)), f, true, nil
+}
+
+// docViewer gives the doc viewer page of v: the rendered text of the doc in
+// place of the marker, and the preload tags of the build in the head. An
+// older build with no preload graph gets no tags.
+func (s *Service) docViewer(ctx context.Context, v Version, page []byte, major string) ([]byte, error) {
+	rc, _, err := s.OpenFile(ctx, v.ArtifactID, v.N, v.Entry)
+	if err != nil {
+		return nil, err
+	}
+	src, err := io.ReadAll(io.LimitReader(rc, maxDocPreview+1))
+	rc.Close()
+	if err != nil {
+		return nil, err
+	}
+	var blocks []Block
+	var preview []byte
+	if len(src) <= maxDocPreview {
+		var errs []FieldError
+		if blocks, errs = ParseDoc(src); len(errs) == 0 {
+			preview = docPreview(src)
+		}
+	}
+	var head []string
+	if g, ok := s.majors.Preload("elements@" + major); ok {
+		var names []string
+		if sets, err := s.Datasets(ctx, v.ArtifactID); err == nil { // the preload of a dataset is an extra
+			for _, d := range sets {
+				names = append(names, d.Name)
+			}
+		}
+		head = docPreloads(blocks, g, major, names)
+	}
+	return docViewerPage(page, preview, head), nil
 }
 
 // maxBoardPage is the largest board page that gets the board script. A
