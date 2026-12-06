@@ -206,6 +206,10 @@ func shareAccessSpec(c *cli.Command, client *APIClient, spec *request.ArtifactSh
 	switch {
 	case c.Bool("public"):
 		access(artifacts.AccessPublic)
+		if !c.IsSet("actions") {
+			none := []string{}
+			spec.Actions = &none
+		}
 	case c.Bool("password-stdin"):
 		pw, err := readSharePassword(c)
 		if err != nil {

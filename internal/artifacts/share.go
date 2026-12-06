@@ -584,7 +584,7 @@ func (s *Shares) checkAccess(ctx context.Context, sh *Share, prev ShareAccess, p
 	case AccessPublic:
 		sh.PasswordID, sh.PasswordName = "", ""
 		if len(sh.Actions) > 0 {
-			return invalid("actions", "a link with no password cannot let viewers change data")
+			return invalid("actions", "a link with no password cannot let viewers change data; send no actions")
 		}
 	case AccessPassword:
 		sh.PasswordID, sh.PasswordName = "", ""
