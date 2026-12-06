@@ -262,7 +262,7 @@ const (
 )
 
 // ShareRequest is the body of POST /v1/shares and PUT /v1/shares/{id}.
-// Password is empty on an update that keeps the password.
+// Password is used only with auth kind password. It is empty on an update that keeps the password.
 type ShareRequest struct {
 	ArtifactID string         `json:"artifact_id"`
 	Title      string         `json:"title"`
@@ -279,9 +279,40 @@ type ShareRequest struct {
 	DataAt     string         `json:"data_at,omitempty"`
 }
 
-// ShareAuth is how a viewer proves access. Only kind password exists.
+// ShareAuth is how a viewer proves access. Kind saved names a saved password
+// of the machine in PasswordID.
 type ShareAuth struct {
-	Kind string `json:"kind"`
+	Kind       string `json:"kind"`
+	PasswordID string `json:"password_id,omitempty"`
+}
+
+// The kinds of ShareAuth.
+const (
+	ShareAuthNone     = "none"
+	ShareAuthPassword = "password"
+	ShareAuthSaved    = "saved"
+)
+
+// CodeInUse is the 409 code of a saved password that a share names.
+const CodeInUse = "in_use"
+
+// SharePasswordRequest is the body of POST /v1/shares/passwords and PUT /v1/shares/passwords/{id}.
+type SharePasswordRequest struct {
+	Password string `json:"password"`
+}
+
+// SharePasswordRecord is the cloud answer for a saved password. Shares lists
+// each share that names it, with its new password version after a change.
+type SharePasswordRecord struct {
+	ID              string               `json:"id"`
+	PasswordVersion int                  `json:"password_version"`
+	Shares          []SharePasswordShare `json:"shares"`
+}
+
+// SharePasswordShare is one share of a saved password.
+type SharePasswordShare struct {
+	ID              string `json:"id"`
+	PasswordVersion int    `json:"password_version"`
 }
 
 // ShareFile is one file of the shared version, stored by content hash.

@@ -862,6 +862,33 @@ func (s *Service) DeleteShare(ctx context.Context, id string) error {
 	return c.DeleteShare(ctx, id)
 }
 
+// CreateSharePassword saves a password that the shares of this machine can name.
+func (s *Service) CreateSharePassword(ctx context.Context, req SharePasswordRequest) (SharePasswordRecord, error) {
+	c, err := s.client()
+	if err != nil {
+		return SharePasswordRecord{}, err
+	}
+	return c.CreateSharePassword(ctx, req)
+}
+
+// ChangeSharePassword sets a new value of a saved password.
+func (s *Service) ChangeSharePassword(ctx context.Context, id string, req SharePasswordRequest) (SharePasswordRecord, error) {
+	c, err := s.client()
+	if err != nil {
+		return SharePasswordRecord{}, err
+	}
+	return c.ChangeSharePassword(ctx, id, req)
+}
+
+// DeleteSharePassword removes a saved password.
+func (s *Service) DeleteSharePassword(ctx context.Context, id string) error {
+	c, err := s.client()
+	if err != nil {
+		return err
+	}
+	return c.DeleteSharePassword(ctx, id)
+}
+
 // MissingBlobs returns the hashes that the cloud does not hold.
 func (s *Service) MissingBlobs(ctx context.Context, shas []string) ([]string, error) {
 	c, err := s.client()

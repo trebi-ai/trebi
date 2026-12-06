@@ -68,6 +68,35 @@ func (c *Client) DeleteShare(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodDelete, "/v1/shares/"+url.PathEscape(id), nil, nil, true)
 }
 
+// CreateSharePassword saves a password that many shares can name (POST /v1/shares/passwords).
+func (c *Client) CreateSharePassword(ctx context.Context, req SharePasswordRequest) (SharePasswordRecord, error) {
+	return c.sharePassword(ctx, http.MethodPost, "/v1/shares/passwords", req)
+}
+
+// ChangeSharePassword sets a new value of a saved password (PUT /v1/shares/passwords/{id}).
+// It ends the viewer tokens of each share that names it.
+func (c *Client) ChangeSharePassword(ctx context.Context, id string, req SharePasswordRequest) (SharePasswordRecord, error) {
+	return c.sharePassword(ctx, http.MethodPut, "/v1/shares/passwords/"+url.PathEscape(id), req)
+}
+
+// DeleteSharePassword removes a saved password (DELETE /v1/shares/passwords/{id}).
+// The cloud answers 409 in_use while a share names it.
+func (c *Client) DeleteSharePassword(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodDelete, "/v1/shares/passwords/"+url.PathEscape(id), nil, nil, true)
+}
+
+func (c *Client) sharePassword(ctx context.Context, method, path string, req SharePasswordRequest) (SharePasswordRecord, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return SharePasswordRecord{}, err
+	}
+	var out SharePasswordRecord
+	if err := c.call(ctx, method, path, body, &out, true); err != nil {
+		return SharePasswordRecord{}, err
+	}
+	return out, nil
+}
+
 // MissingBlobs returns the hashes that the cloud does not hold
 // (POST /v1/shares/blobs/check, at most 500 hashes for each call).
 func (c *Client) MissingBlobs(ctx context.Context, shas []string) ([]string, error) {
