@@ -193,6 +193,17 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 				},
 			},
 			{
+				Name:      "records",
+				ArgsUsage: "<artifact>",
+				Usage:     "list the documents that the page of an artifact keeps with its db capability",
+				Flags: []cli.Flag{ws(),
+					&cli.StringFlag{Name: "collection", Usage: "show one collection; the default is all"},
+					&cli.StringFlag{Name: "viewer", Usage: "show the documents of one viewer, for example owner"},
+					&cli.StringFlag{Name: "after", Usage: "start after this key or cursor"},
+					&cli.IntFlag{Name: "limit", Usage: "page size"}, jsonFlag()},
+				Action: runArtifactRecords,
+			},
+			{
 				Name:      "schedule",
 				ArgsUsage: "<artifact>",
 				Usage:     "refresh a live artifact on a schedule and send it by email",
@@ -1002,6 +1013,36 @@ func runArtifactAccess(_ context.Context, c *cli.Command) error {
 		tbl.AppendRow(table.Row{g.ConnectionLabel, g.OperationLabel, use, g.State, mode, cmp.Or(string(g.Gate), "-")})
 	}
 	renderTable(tbl)
+	return nil
+}
+
+func runArtifactRecords(_ context.Context, c *cli.Command) error {
+	a, _, err := artifactArg(c, "records <artifact> [--collection <name>]")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Items     []artifacts.Record `json:"items"`
+		NextAfter string             `json:"next_after"`
+	}
+	if err := client.GetJSON(a.RecordsPath(c.String("collection"), c.String("viewer"), c.String("after"), c.Int("limit")), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	tbl := newTable(outWriter(c), []string{"Collection", "Viewer", "Key", "Revision", "Updated", "Document"})
+	for _, r := range body.Items {
+		tbl.AppendRow(table.Row{r.Collection, cmp.Or(r.Viewer, "-"), r.Key, r.Revision, r.UpdatedAt.Local().Format("2006-01-02 15:04"), truncateDisplay(string(r.Doc), 60)})
+	}
+	renderTable(tbl)
+	if body.NextAfter != "" {
+		fmt.Fprintf(outWriter(c), "more: --after %s\n", body.NextAfter)
+	}
 	return nil
 }
 

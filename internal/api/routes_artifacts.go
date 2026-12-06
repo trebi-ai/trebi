@@ -48,6 +48,7 @@ func (s *Server) routeArtifacts(mux *http.ServeMux) { //nolint:dupl // a route t
 	mux.HandleFunc("GET /v1/artifacts/{id}/access", s.handleArtifactAccess)
 	mux.HandleFunc("POST /v1/artifacts/{id}/access/decide", s.handleArtifactAccessDecide)
 	mux.HandleFunc("PATCH /v1/artifacts/{id}/access", s.handleArtifactAccessSet)
+	mux.HandleFunc("GET /v1/artifacts/{id}/records", s.handleArtifactRecords)
 	mux.HandleFunc("POST /v1/artifacts/{id}/refresh", s.handleArtifactRefresh)
 	mux.HandleFunc("GET /v1/artifacts/{id}/snapshots", s.handleArtifactSnapshots)
 	mux.HandleFunc("GET /v1/artifacts/{id}/snapshots/{sid}", s.handleArtifactSnapshot)
@@ -119,7 +120,10 @@ func tryWriteAccessErr(w http.ResponseWriter, err error) bool {
 	var rate *artifacts.RateLimitError
 	var undeclared *artifacts.NotDeclaredError
 	var confirm *artifacts.ConfirmRequiredError
+	var revision *artifacts.RevisionError
 	switch {
+	case errors.As(err, &revision):
+		writeErrDetails(w, http.StatusPreconditionFailed, "conflict", err.Error(), map[string]any{"revision": revision.Revision})
 	case errors.As(err, &rate):
 		w.Header().Set("Retry-After", strconv.Itoa(int(rate.RetryAfter.Seconds())+1))
 		writeErrDetails(w, http.StatusTooManyRequests, "rate_limited", err.Error(),
@@ -1120,6 +1124,36 @@ func (s *Server) handleArtifactBridgeConfirm(w http.ResponseWriter, r *http.Requ
 	default:
 		writeJSON(w, http.StatusOK, res)
 	}
+}
+
+// handleArtifactRecords lists the documents that the page of an artifact
+// keeps. A person or an agent of the workspace reads them; no write route
+// exists, because a page writes through the bridge.
+func (s *Server) handleArtifactRecords(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	o := artifacts.RecordListOpts{Collection: q.Get("collection"), After: q.Get("after")}
+	if q.Has("viewer") {
+		v := q.Get("viewer")
+		o.Viewer = &v
+	}
+	if raw := q.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			writeErr(w, http.StatusBadRequest, "validation", "limit must be a positive number")
+			return
+		}
+		o.Limit = n
+	}
+	items, next, err := s.artifacts.RecordList(r.Context(), a.ID, o)
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_after": next})
 }
 
 func (s *Server) handleArtifactAccess(w http.ResponseWriter, r *http.Request) {

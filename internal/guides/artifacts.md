@@ -232,6 +232,19 @@ An app is a bundle with a `trebi.json` manifest. The manifest names the connecti
 - `trebi artifact access set <name> <connection.operation> --mode allow` lets the page run that write with no dialog, for this artifact only. The gate of the operation of the connection does not change. `--state denied` takes the access back. A read operation has no mode.
 - Only the user can allow, deny, or change the access. An agent gets `forbidden`.
 
+### Records (the db capability)
+
+A page keeps its own documents with the `db` capability. The manifest declares each collection and its scope. A `shared` collection has one set of documents. A `viewer` collection has one set for each viewer.
+
+```json
+{"capabilities": {"db": {"collections": {"notes": {"scope": "viewer"}, "settings": {"scope": "shared"}}}}}
+```
+
+- A collection name starts with a letter and uses `a` to `z`, `0` to `9`, `_` and `-`. A page cannot use an undeclared collection.
+- A document is JSON of at most 64 KiB. An artifact holds at most 10,000 documents and 16 MiB. The page gets `too_large` over these limits.
+- A put with `if_revision` fails with `conflict` when the stored revision differs. The value `0` means that the document must not exist.
+- `trebi artifact records <name> [--collection <name>] [--viewer <id>]` lists the documents. Only the page changes them.
+
 ## Connection operations
 
 An operation is a named command of a connection, for example `query` on a warehouse. Trebi runs it with the secrets of the connection, so a run never sees them:

@@ -428,12 +428,13 @@ func (e *ConfirmRequiredError) Error() string {
 
 // Limits of one artifact.
 const (
-	readsPerMinute  = 60
-	writesPerMinute = 10
-	writesPerDay    = 100
-	denyLimit       = 3 // denials within denyWindow that stop the writes for denyOff
-	denyWindow      = 10 * time.Minute
-	denyOff         = 10 * time.Minute
+	readsPerMinute    = 60
+	writesPerMinute   = 10
+	writesPerDay      = 100
+	dbWritesPerMinute = 120
+	denyLimit         = 3 // denials within denyWindow that stop the writes for denyOff
+	denyWindow        = 10 * time.Minute
+	denyOff           = 10 * time.Minute
 
 	confirmTTL  = 5 * time.Minute
 	maxConfirms = 20 // open confirms of one artifact
@@ -630,6 +631,8 @@ func (b *Bridge) Call(ctx context.Context, artifactID string, c BridgeCall) (Res
 	switch req.Capability {
 	case CapConnectors:
 		result, err = b.connectors(ctx, p, req)
+	case CapDB:
+		result, err = b.db(ctx, p, req)
 	case CapDownloads:
 		return Response{}, invalid("capability", "the host shell handles downloads; the daemon has no method for it")
 	default:
@@ -660,7 +663,7 @@ func (b *Bridge) Confirm(ctx context.Context, artifactID string, c ConfirmCall) 
 	if c.Decision == DecisionDeny {
 		b.svc.lim.strike(p.a.ID+"|write", b.svc.now(), denyLimit, denyWindow, denyOff)
 		if !pc.read {
-			b.svc.called(ctx, pc.artifact, pc.workspace, pc.version, "call", pc.ref, "denied", 0)
+			b.svc.called(ctx, pc.calledOp(), "denied", 0)
 		}
 		return Response{}, ErrDenied
 	}
@@ -778,10 +781,8 @@ func (b *Bridge) list(ctx context.Context, p page) (ConnectorsListResult, error)
 // answered with *ConfirmRequiredError.
 func (b *Bridge) call(ctx context.Context, p page, req *Request) (any, error) {
 	var args ConnectorsCallArgs
-	dec := json.NewDecoder(bytes.NewReader(req.Args))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&args); err != nil {
-		return nil, invalid("args", "%s", err.Error())
+	if err := decodeArgs(req.Args, &args); err != nil {
+		return nil, err
 	}
 	if args.Connection == "" || args.Operation == "" {
 		return nil, invalid("args", "connection and operation are required")
@@ -796,6 +797,8 @@ func (b *Bridge) call(ctx context.Context, p page, req *Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	pc := &pendingCall{artifact: p.a.ID, requestID: req.ID, version: p.cap.N, workspace: p.a.Workspace,
+		ref: ref, read: read, input: args.Input, sender: b.svc.ownerSender(ctx, p.a)}
 	now := b.svc.now()
 	if ref.Write {
 		err = b.svc.lim.allow(p.a.ID+"|write", now, rate{writesPerMinute, time.Minute}, rate{writesPerDay, 24 * time.Hour})
@@ -804,18 +807,142 @@ func (b *Bridge) call(ctx context.Context, p page, req *Request) (any, error) {
 	}
 	if err != nil {
 		if ref.Write {
-			b.svc.called(ctx, p.a.ID, p.a.Workspace, p.cap.N, "call", ref, "rate_limited", 0)
+			b.svc.called(ctx, pc.calledOp(), "rate_limited", 0)
 		}
 		return nil, err
 	}
-	pc := &pendingCall{artifact: p.a.ID, requestID: req.ID, version: p.cap.N, workspace: p.a.Workspace,
-		ref: ref, read: read, input: args.Input, sender: b.svc.ownerSender(ctx, p.a)}
 	res, err := b.run(ctx, pc, grant.Mode == ModeAllow)
 	var need *connectors.ConfirmError
 	if errors.As(err, &need) {
 		return nil, b.keep(ctx, p, pc, need, grant, args.Display)
 	}
 	return res, err
+}
+
+// dbCall holds what the methods of one db request share.
+type dbCall struct {
+	b      *Bridge
+	p      page
+	ev     calledEvent
+	coll   string
+	viewer string
+	write  bool
+}
+
+// scope checks name against the manifest and sets the viewer of the records.
+func (c *dbCall) scope(name string) error {
+	scopes, _ := c.p.manifest.collections()
+	sc, ok := scopes[name]
+	if !ok {
+		return &NotDeclaredError{Capability: string(CapDB), Name: name}
+	}
+	c.coll, c.ev.Operation = name, name
+	if sc == ScopeViewer {
+		c.viewer = c.p.viewer().ID
+	}
+	return nil
+}
+
+// allow takes one call from the limit of the artifact.
+func (c *dbCall) allow(ctx context.Context) error {
+	var err error
+	if c.write {
+		err = c.b.svc.lim.allow(c.p.a.ID+"|dbwrite", c.b.svc.now(), rate{dbWritesPerMinute, time.Minute})
+		if err != nil {
+			c.b.svc.called(ctx, c.ev, "rate_limited", 0)
+		}
+		return err
+	}
+	return c.b.svc.lim.allow(c.p.a.ID+"|read", c.b.svc.now(), rate{readsPerMinute, time.Minute})
+}
+
+// done records the outcome of a write.
+func (c *dbCall) done(ctx context.Context, start time.Time, err error) {
+	if !c.write {
+		return
+	}
+	outcome := "ok"
+	if err != nil {
+		outcome = "failed"
+	}
+	c.b.svc.called(ctx, c.ev, outcome, time.Since(start))
+}
+
+// dbRun reads the args of a request, checks the collection and the limit,
+// and runs fn.
+func dbRun[A any](ctx context.Context, c *dbCall, req *Request, collection func(A) string, fn func(A) (any, error)) (any, error) {
+	var a A
+	if err := decodeArgs(req.Args, &a); err != nil {
+		return nil, err
+	}
+	if err := c.scope(collection(a)); err != nil {
+		return nil, err
+	}
+	if err := c.allow(ctx); err != nil {
+		return nil, err
+	}
+	start := time.Now()
+	res, err := fn(a)
+	c.done(ctx, start, err)
+	return res, err
+}
+
+// db runs one method of the db capability.
+func (b *Bridge) db(ctx context.Context, p page, req *Request) (any, error) {
+	c := &dbCall{b: b, p: p, write: req.Method == "put" || req.Method == "delete",
+		ev: calledEvent{Artifact: p.a.ID, Workspace: p.a.Workspace, Viewer: p.viewer().ID, Version: p.cap.N, Capability: CapDB, Method: req.Method}}
+	id := p.a.ID
+	switch req.Method {
+	case "get":
+		return dbRun(ctx, c, req, func(a DBGetArgs) string { return a.Collection }, func(a DBGetArgs) (any, error) {
+			r, err := b.svc.RecordGet(ctx, id, c.coll, c.viewer, a.Key)
+			if errors.Is(err, ErrNotFound) {
+				return DBGetResult{}, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			rec := r.dbRecord()
+			return DBGetResult{Record: &rec}, nil
+		})
+	case "put":
+		return dbRun(ctx, c, req, func(a DBPutArgs) string { return a.Collection }, func(a DBPutArgs) (any, error) {
+			rev := AnyRevision
+			if a.IfRevision != nil {
+				rev = *a.IfRevision
+			}
+			r, err := b.svc.RecordPut(ctx, id, Record{Collection: c.coll, Viewer: c.viewer, Key: a.Key, Doc: a.Doc}, rev)
+			return r.dbRecord(), err
+		})
+	case "list":
+		return dbRun(ctx, c, req, func(a DBListArgs) string { return a.Collection }, func(a DBListArgs) (any, error) {
+			recs, next, err := b.svc.RecordList(ctx, id, RecordListOpts{Collection: c.coll, Viewer: &c.viewer, After: a.After, Limit: a.Limit})
+			out := DBListResult{Items: make([]DBRecord, len(recs)), NextAfter: next}
+			for i, r := range recs {
+				out.Items[i] = r.dbRecord()
+			}
+			return out, err
+		})
+	case "delete":
+		return dbRun(ctx, c, req, func(a DBDeleteArgs) string { return a.Collection }, func(a DBDeleteArgs) (any, error) {
+			err := b.svc.RecordDelete(ctx, id, c.coll, c.viewer, a.Key)
+			if errors.Is(err, ErrNotFound) {
+				return DBDeleteResult{}, nil
+			}
+			return DBDeleteResult{Deleted: err == nil}, err
+		})
+	}
+	return nil, invalid("method", "db has no method %q", req.Method)
+}
+
+// decodeArgs reads the args of a request and refuses an unknown field.
+func decodeArgs(raw json.RawMessage, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return invalid("args", "%s", err.Error())
+	}
+	return nil
 }
 
 // run calls the operation of pc and records the outcome of a write.
@@ -839,7 +966,7 @@ func (b *Bridge) run(ctx context.Context, pc *pendingCall, confirmed bool) (conn
 		outcome = "failed"
 	}
 	if pc.ref.Write {
-		b.svc.called(ctx, pc.artifact, pc.workspace, pc.version, "call", pc.ref, outcome, time.Since(start))
+		b.svc.called(ctx, pc.calledOp(), outcome, time.Since(start))
 	}
 	return res, err
 }
@@ -863,16 +990,32 @@ func (b *Bridge) keep(ctx context.Context, p page, pc *pendingCall, need *connec
 	return &ConfirmRequiredError{Confirm: c}
 }
 
+// calledEvent names one write of a page for artifact.called. For a db write,
+// Operation is the collection and Connection is empty.
+type calledEvent struct {
+	Artifact, Workspace, Viewer string
+	Version                     int
+	Capability                  Capability
+	Method                      string
+	Connection, Operation       string
+}
+
 // called puts artifact.called on the bus.
-func (s *Service) called(ctx context.Context, id, workspace string, version int, method string, ref OpRef, outcome string, took time.Duration) {
-	_, err := s.st.Append(ctx, store.BusEvent{Topic: "artifact.called", Entity: "artifact", EntityID: id, Action: "called",
+func (s *Service) called(ctx context.Context, e calledEvent, outcome string, took time.Duration) {
+	_, err := s.st.Append(ctx, store.BusEvent{Topic: "artifact.called", Entity: "artifact", EntityID: e.Artifact, Action: "called",
 		Attrs: map[string]any{
-			"workspace": workspace, "artifact_id": id, "version": version, "viewer": "owner", "capability": string(CapConnectors),
-			"method": method, "connection": ref.Connection, "operation": ref.Operation, "outcome": outcome, "took_ms": took.Milliseconds(),
+			"workspace": e.Workspace, "artifact_id": e.Artifact, "version": e.Version, "viewer": e.Viewer, "capability": string(e.Capability),
+			"method": e.Method, "connection": e.Connection, "operation": e.Operation, "outcome": outcome, "took_ms": took.Milliseconds(),
 		}})
 	if err != nil {
-		s.log.Warn("artifact called event", "artifact_id", id, "err", err)
+		s.log.Warn("artifact called event", "artifact_id", e.Artifact, "err", err)
 	}
+}
+
+// calledOp is the event of a connector write.
+func (pc *pendingCall) calledOp() calledEvent {
+	return calledEvent{Artifact: pc.artifact, Workspace: pc.workspace, Viewer: "owner", Version: pc.version, Capability: CapConnectors,
+		Method: "call", Connection: pc.ref.Connection, Operation: pc.ref.Operation}
 }
 
 // ownerSender is the sender that the contact gate checks for a write of the

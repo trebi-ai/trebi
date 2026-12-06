@@ -4169,6 +4169,15 @@ func artifactLiveActions() map[string]Action { //nolint:funlen // static action 
 			func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
 				return mcpGet(a.AccessPath()), nil
 			}),
+		"records": ref("GET /v1/artifacts/{id}/records", Input{"artifact": "weekly-sales", "workspace": "ws1", "collection": "notes"},
+			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
+				v, err := in.strs("collection", "viewer", "after")
+				limit, _, limErr := in.num("limit")
+				if err := errors.Join(err, limErr); err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(a.RecordsPath(v[0], v[1], v[2], limit)), nil
+			}),
 		"access_decide": ref("POST /v1/artifacts/{id}/access/decide", Input{"artifact": "weekly-sales", "workspace": "ws1", "decision": "allow", "operations": []any{"hubspot.deals"}},
 			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
 				d, err := in.reqStr("decision") // the API checks allow or deny

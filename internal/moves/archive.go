@@ -130,6 +130,7 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "artifact_files", where: inArtifact},
 	{name: "artifact_snapshots", where: inArtifact},
 	{name: "artifact_access", where: inArtifact},
+	{name: "artifact_records", where: inArtifact},
 	{name: "uploads", where: byWS},
 	{name: "outbox", where: byWS, clear: map[string]any{"claimed_at": nil}},
 	{name: "email_addresses", where: byWS},

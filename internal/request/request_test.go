@@ -1531,6 +1531,8 @@ func TestArtifactBuilders(t *testing.T) {
 		{"list", HTTPRequest{Method: "GET", Path: BuildArtifactListPath(ArtifactFilter{Workspace: "ws1", Live: &live, Limit: 5})}, "GET /v1/artifacts?limit=5&live=true&workspace=ws1"},
 		{"content", HTTPRequest{Method: "GET", Path: a.ContentPath("3", ContentOpts{Download: true})}, "GET /v1/artifacts/weekly/versions/3/content?download=1&workspace=ws1"},
 		{"access", HTTPRequest{Method: "GET", Path: a.AccessPath()}, "GET /v1/artifacts/weekly/access?workspace=ws1"},
+		{"records", HTTPRequest{Method: "GET", Path: a.RecordsPath("notes", "owner", "k1", 20)}, "GET /v1/artifacts/weekly/records?after=k1&collection=notes&limit=20&viewer=owner&workspace=ws1"},
+		{"records all", HTTPRequest{Method: "GET", Path: a.RecordsPath("", "", "", 0)}, "GET /v1/artifacts/weekly/records?workspace=ws1"},
 		{"access allow", a.AccessDecide("allow", nil), `POST /v1/artifacts/weekly/access/decide?workspace=ws1 {"decision":"allow"}`},
 		{"access deny some", a.AccessDecide("deny", []string{"hubspot.deals", "bad"}),
 			`POST /v1/artifacts/weekly/access/decide?workspace=ws1 {"decision":"deny","operations":[{"connection":"hubspot","operation":"deals"},"bad"]}`},

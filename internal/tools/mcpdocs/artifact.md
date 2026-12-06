@@ -189,6 +189,15 @@ Change the state or the mode of one operation of an artifact. Mode `allow` lets 
 - `state` (string, optional): `allowed` or `denied`.
 - `mode` (string, optional): `ask` or `allow`.
 
+### records
+List the documents that the page of an artifact keeps with its `db` capability. The reply is `{"items": [...], "next_after": "..."}`. Each item has `collection`, `viewer` (empty in a shared collection), `key`, `doc`, `revision`, and `updated_at`. The call reads only; a page writes its documents through the bridge. Pass `next_after` as `after` to get the next page.
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `collection` (string, optional): one collection. The default is all.
+- `viewer` (string, optional): the documents of one viewer, for example `owner`. The default is all.
+- `after` (string, optional): the key or cursor to start after.
+- `limit` (number, optional): page size, 500 at most.
+
 ### schedule
 Refresh a live artifact on a schedule, and send each snapshot by email. With `off`, remove the schedule. Only the user can set a schedule; an agent gets `forbidden`.
 - `artifact` (string, required): artifact id or name.

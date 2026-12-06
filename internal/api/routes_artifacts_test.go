@@ -668,3 +668,59 @@ func TestArtifactBridgeRoutes(t *testing.T) {
 		t.Fatalf("decide from a person: %d %v", code, m)
 	}
 }
+
+func TestArtifactRecordsRoute(t *testing.T) {
+	e := startEmailAPI(t)
+	wsPath := filepath.Join(t.TempDir(), "ws")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "AGENT.md"), "---\ndescription: Test agent.\n---\n\nResearch.\n")
+	code, m := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "records", "admins": []string{"ops@example.com"}})
+	if code != 201 {
+		t.Fatalf("workspace %d %v", code, m)
+	}
+	wsID, _ := m["id"].(string)
+	manifest := `{"entry":"index.html","capabilities":{"db":{"collections":{"notes":{"scope":"viewer"}}}}}`
+	code, m = e.do(t, http.MethodPost, "/v1/artifacts", map[string]any{"workspace": wsID, "name": "board",
+		"files": []any{map[string]any{"path": "index.html", "content": "<p>hi</p>"}, map[string]any{"path": "trebi.json", "content": manifest}}})
+	if code != 201 {
+		t.Fatalf("put: %d %v", code, m)
+	}
+	id, _ := m["artifact"].(map[string]any)["id"].(string)
+	code, m = e.do(t, http.MethodPost, "/v1/artifacts/"+id+"/versions/latest/link", map[string]any{})
+	if code != 200 {
+		t.Fatalf("link: %d %v", code, m)
+	}
+	cap := strings.Split(strings.TrimPrefix(m["url"].(string), "/a/"), "/")[0]
+	bridge := "/v1/artifacts/" + id + "/bridge"
+	db := func(method string, args map[string]any) (int, map[string]any) {
+		return e.do(t, http.MethodPost, bridge, map[string]any{"cap": cap, "request": map[string]any{"v": "trebi-artifact/1", "type": "request",
+			"id": "d1", "capability": "db", "method": method, "args": args}})
+	}
+
+	if code, m = db("put", map[string]any{"collection": "notes", "key": "k1", "doc": map[string]any{"text": "one"}}); code != 200 {
+		t.Fatalf("put: %d %v", code, m)
+	}
+	code, m = db("put", map[string]any{"collection": "notes", "key": "k1", "doc": map[string]any{"text": "two"}, "if_revision": 0})
+	if code != 412 || errCode(m) != "conflict" || errDetails(m)["revision"] != float64(1) {
+		t.Fatalf("stale put: %d %v", code, m)
+	}
+	if code, m = db("put", map[string]any{"collection": "notes", "key": "k2", "doc": 1}); code != 200 {
+		t.Fatalf("put 2: %d %v", code, m)
+	}
+	if code, m = db("get", map[string]any{"collection": "notes", "key": "none"}); code != 200 || fmt.Sprint(m["result"]) != "map[record:<nil>]" {
+		t.Fatalf("missing get: %d %v", code, m)
+	}
+
+	code, m = e.do(t, http.MethodGet, "/v1/artifacts/"+id+"/records?collection=notes&viewer=owner&limit=1", nil)
+	items, _ := m["items"].([]any)
+	if code != 200 || len(items) != 1 || m["next_after"] != "k1" || items[0].(map[string]any)["viewer"] != "owner" {
+		t.Fatalf("records page 1: %d %v", code, m)
+	}
+	code, m = e.do(t, http.MethodGet, "/v1/artifacts/"+id+"/records?collection=notes&viewer=owner&after=k1", nil)
+	items, _ = m["items"].([]any)
+	if code != 200 || len(items) != 1 || items[0].(map[string]any)["key"] != "k2" || m["next_after"] != "" {
+		t.Fatalf("records page 2: %d %v", code, m)
+	}
+	if code, m = e.do(t, http.MethodGet, "/v1/artifacts/"+id+"/records?limit=x", nil); code != 400 {
+		t.Fatalf("bad limit: %d %v", code, m)
+	}
+}

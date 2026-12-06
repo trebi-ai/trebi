@@ -48,16 +48,21 @@ func (e *StaleError) Error() string {
 	return fmt.Sprintf("version %d is newer; read it and save again with base %d", e.Latest, e.Latest)
 }
 
-// LimitError is a save over a limit of the store. What is "files" or
-// "version_bytes".
+// LimitError is a save over a limit of the store. What is "files",
+// "version_bytes", "records" or "record_bytes".
 type LimitError struct {
 	What  string
 	Limit int64
 }
 
 func (e *LimitError) Error() string {
-	if e.What == "files" {
+	switch e.What {
+	case "files":
 		return fmt.Sprintf("a version holds at most %d files", e.Limit)
+	case "records":
+		return fmt.Sprintf("an artifact holds at most %d records", e.Limit)
+	case "record_bytes":
+		return fmt.Sprintf("the records of an artifact hold at most %d bytes", e.Limit)
 	}
 	return fmt.Sprintf("a version holds at most %d bytes", e.Limit)
 }
