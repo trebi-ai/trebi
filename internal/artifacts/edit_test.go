@@ -87,6 +87,20 @@ func TestEdit(t *testing.T) {
 	}
 }
 
+func TestEditWrongWorkspace(t *testing.T) {
+	t.Parallel()
+	s := newTestService(t, nil, nil)
+	first, err := putFiles(t, s, PutOpts{Files: fset("index.html", "<p>1</p>")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Edit(context.Background(), EditOpts{Workspace: "other", ArtifactID: first.ArtifactID, Base: 1,
+		Edits: []TextEdit{{Old: "1", New: "2"}}})
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("got %v", err)
+	}
+}
+
 // assertUnchanged checks that a failed edit left the version as it was.
 func assertUnchanged(t *testing.T, s *Service, first Version, js string) {
 	t.Helper()
@@ -111,18 +125,4 @@ func readFile(t *testing.T, s *Service, id string, n int, p string) string {
 		t.Fatal(err)
 	}
 	return string(b)
-}
-
-func TestEditWrongWorkspace(t *testing.T) {
-	t.Parallel()
-	s := newTestService(t, nil, nil)
-	first, err := putFiles(t, s, PutOpts{Files: fset("index.html", "<p>1</p>")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.Edit(context.Background(), EditOpts{Workspace: "other", ArtifactID: first.ArtifactID, Base: 1,
-		Edits: []TextEdit{{Old: "1", New: "2"}}})
-	if !errors.Is(err, ErrNotFound) {
-		t.Fatalf("got %v", err)
-	}
 }

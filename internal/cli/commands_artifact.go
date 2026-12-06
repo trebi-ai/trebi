@@ -405,39 +405,12 @@ func putBatches(c *cli.Command, spec *request.ArtifactPutSpec) ([]request.Artifa
 		to = filepath.Base(from)
 	}
 	switch {
-	case dir != "" && (from != "" || to != ""):
-		return nil, errors.New("use --dir, or --from with --path, not both")
 	case dir != "":
-		if inRun {
-			abs, err := filepath.Abs(dir)
-			if err != nil {
-				return nil, err
-			}
-			spec.FromDir = abs
-			return []request.ArtifactPutSpec{*spec}, nil
-		}
-		files, err := readDirFiles(dir)
+		return dirBatches(spec, dir, from != "" || to != "", inRun)
+	case to != "":
+		f, err := putFileSpec(from, to, inRun)
 		if err != nil {
 			return nil, err
-		}
-		return splitBatches(*spec, files, artifactBatchBytes), nil
-	case to != "":
-		f := request.ArtifactFileSpec{Path: to}
-		if from != "" && from != "-" && inRun {
-			abs, err := filepath.Abs(from)
-			if err != nil {
-				return nil, err
-			}
-			f.FromPath = abs
-		} else {
-			if from == "-" {
-				from = ""
-			}
-			raw, err := readBytesOrStdin(from)
-			if err != nil {
-				return nil, err
-			}
-			f.ContentBase64 = base64.StdEncoding.EncodeToString(raw)
 		}
 		spec.Files = []request.ArtifactFileSpec{f}
 	case from == "" && len(spec.Remove) > 0:
@@ -450,6 +423,50 @@ func putBatches(c *cli.Command, spec *request.ArtifactPutSpec) ([]request.Artifa
 		}
 	}
 	return []request.ArtifactPutSpec{*spec}, nil
+}
+
+// dirBatches returns the save requests of a folder. In a run, the daemon
+// reads the folder, so the result is one request.
+func dirBatches(spec *request.ArtifactPutSpec, dir string, withFile, inRun bool) ([]request.ArtifactPutSpec, error) {
+	if withFile {
+		return nil, errors.New("use --dir, or --from with --path, not both")
+	}
+	if inRun {
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return nil, err
+		}
+		spec.FromDir = abs
+		return []request.ArtifactPutSpec{*spec}, nil
+	}
+	files, err := readDirFiles(dir)
+	if err != nil {
+		return nil, err
+	}
+	return splitBatches(*spec, files, artifactBatchBytes), nil
+}
+
+// putFileSpec makes the file entry of one --path. In a run, a named source
+// file goes by path; otherwise the bytes go in the request.
+func putFileSpec(from, to string, inRun bool) (request.ArtifactFileSpec, error) {
+	f := request.ArtifactFileSpec{Path: to}
+	if from != "" && from != "-" && inRun {
+		abs, err := filepath.Abs(from)
+		if err != nil {
+			return f, err
+		}
+		f.FromPath = abs
+		return f, nil
+	}
+	if from == "-" {
+		from = ""
+	}
+	raw, err := readBytesOrStdin(from)
+	if err != nil {
+		return f, err
+	}
+	f.ContentBase64 = base64.StdEncoding.EncodeToString(raw)
+	return f, nil
 }
 
 // readDirFiles reads the regular files of a folder, small files first. The

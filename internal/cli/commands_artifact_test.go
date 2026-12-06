@@ -23,31 +23,6 @@ type artifactServer struct {
 	reply  string
 }
 
-func newArtifactServer(t *testing.T) *artifactServer {
-	t.Helper()
-	s := &artifactServer{status: http.StatusCreated,
-		reply: `{"artifact":{"id":"art_1","name":"site"},"version":{"n":1,"rev":1}}`}
-	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		var body map[string]any
-		_ = json.Unmarshal(raw, &body)
-		s.mu.Lock()
-		s.posts = append(s.posts, body)
-		s.paths = append(s.paths, r.Method+" "+r.URL.Path)
-		status, reply := s.status, s.reply
-		s.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(reply))
-	}))
-	t.Cleanup(s.srv.Close)
-	return s
-}
-
-func (s *artifactServer) client() *APIClient {
-	return &APIClient{base: s.srv.URL, httpClient: s.srv.Client()}
-}
-
 func TestArtifactPutDirBatches(t *testing.T) {
 	t.Setenv("TREBI_RUN_TOKEN", "")
 	prev := artifactBatchBytes
@@ -143,24 +118,6 @@ func TestArtifactPutOneFileForms(t *testing.T) {
 	}
 }
 
-// stdin makes os.Stdin read text until the end of the test.
-func stdin(t *testing.T, text string) {
-	t.Helper()
-	f, err := os.Create(filepath.Join(t.TempDir(), "stdin"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.WriteString(text); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		t.Fatal(err)
-	}
-	prev := os.Stdin
-	os.Stdin = f
-	t.Cleanup(func() { os.Stdin = prev; _ = f.Close() })
-}
-
 func TestArtifactEditFlags(t *testing.T) {
 	s := newArtifactServer(t)
 	edits := filepath.Join(t.TempDir(), "edits.json")
@@ -248,4 +205,47 @@ func TestArtifactLink(t *testing.T) {
 		s.paths[1] != "POST /v1/artifacts/site/versions/latest/link" {
 		t.Fatalf("json %q paths %v err %v", out, s.paths, err)
 	}
+}
+
+func newArtifactServer(t *testing.T) *artifactServer {
+	t.Helper()
+	s := &artifactServer{status: http.StatusCreated,
+		reply: `{"artifact":{"id":"art_1","name":"site"},"version":{"n":1,"rev":1}}`}
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		s.mu.Lock()
+		s.posts = append(s.posts, body)
+		s.paths = append(s.paths, r.Method+" "+r.URL.Path)
+		status, reply := s.status, s.reply
+		s.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(reply))
+	}))
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+func (s *artifactServer) client() *APIClient {
+	return &APIClient{base: s.srv.URL, httpClient: s.srv.Client()}
+}
+
+// stdin makes os.Stdin read text until the end of the test.
+func stdin(t *testing.T, text string) {
+	t.Helper()
+	f, err := os.Create(filepath.Join(t.TempDir(), "stdin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(text); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	prev := os.Stdin
+	os.Stdin = f
+	t.Cleanup(func() { os.Stdin = prev; _ = f.Close() })
 }
