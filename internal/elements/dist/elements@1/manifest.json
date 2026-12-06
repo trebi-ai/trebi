@@ -1,7 +1,7 @@
 {
 	"lib": "elements",
 	"major": "1",
-	"version": "1.2.0",
+	"version": "1.2.1",
 	"files": {
 		"assets/duckdb-browser-eh.worker-CwdVMcbT.js": {
 			"sha256": "2ff841811020e72e0388e95a56e1ea16f95751f53a6857ed61a4d43b9a48a762",
@@ -30,8 +30,8 @@
 			"immutable": false
 		},
 		"canvas.js": {
-			"sha256": "549ab7917b9c0859d868c538b35845e4d4df64576f101c2be219e3b673077711",
-			"size": 14376,
+			"sha256": "b8567865e3952207b689d08216029ab6cd48fa9011cf7993319bda34e77b56a1",
+			"size": 14396,
 			"immutable": false
 		},
 		"chunks/CoordinateSystem-DPDKRjj9.js": {
