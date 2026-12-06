@@ -379,8 +379,8 @@ func (s *Service) Put(ctx context.Context, o PutOpts) (Version, error) {
 	return s.insert(ctx, o, in)
 }
 
-// skipDirFile reports whether a file of a folder save stays out of the bundle.
-func skipDirFile(rel string) bool {
+// SkipDirFile reports whether a file of a folder save stays out of the bundle.
+func SkipDirFile(rel string) bool {
 	for _, seg := range strings.Split(rel, "/") {
 		if seg == ".git" || seg == "node_modules" || seg == ".trebi" {
 			return true
@@ -906,7 +906,7 @@ func (s *Service) stageDir(ctx context.Context, o PutOpts) ([]staged, error) {
 	var out []staged
 	for _, full := range paths {
 		rel := strings.TrimPrefix(full, dir+"/")
-		if skipDirFile(rel) {
+		if SkipDirFile(rel) {
 			continue
 		}
 		data, _, err := s.files.Read(ctx, o.WorkingDir, full)

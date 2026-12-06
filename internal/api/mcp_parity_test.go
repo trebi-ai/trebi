@@ -325,6 +325,8 @@ var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe li
 	{Name: "query", Type: "string"}, {Name: "source", Type: "string"}, {Name: "folder", Type: "string"},
 	{Name: "managed", Type: "boolean"}, {Name: "ref", Type: "string"}, {Name: "remove_value", Type: "boolean"},
 	{Name: "folders", Type: "array"}, {Name: "admins", Type: "array"}, {Name: "admin", Type: "string"},
+	{Name: "files", Type: "array"}, {Name: "remove", Type: "array"}, {Name: "edits", Type: "array"},
+	{Name: "path", Type: "string"}, {Name: "from_dir", Type: "string"}, {Name: "base_rev", Type: "number"},
 }
 
 // probeValue returns a value that differs from what the sample carries, so a
@@ -529,6 +531,12 @@ func probeValue(f tools.DocField, sample tools.Input) any {
 		}
 		if f.Name == "routes" || f.Name == "rules" {
 			return []any{map[string]any{"probe": "1"}}
+		}
+		if f.Name == "files" {
+			return []any{map[string]any{"path": "probe.txt", "content": "probe"}}
+		}
+		if f.Name == "edits" {
+			return []any{map[string]any{"old": "probe", "new": "probe"}}
 		}
 		if f.Name == "forms" {
 			return []any{map[string]any{"idx": float64(7), "type": "probe", "title": "probe", "decision": "probe"}}
