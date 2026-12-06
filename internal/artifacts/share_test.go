@@ -19,6 +19,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/artifacts/sharetest"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/elements"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -64,10 +65,10 @@ func TestShareRefusesWithoutGrant(t *testing.T) {
 	r.refresh(t, "")
 
 	r.cloud.SetGrant(true, false)
-	_, err := r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Password: "correct horse"})
+	_, err := r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Access: AccessPassword, Password: "correct horse"})
 	expectTrue(t, errors.Is(err, ErrNotGranted), "err %v", err)
 	r.cloud.SetGrant(false, false)
-	_, err = r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Password: "correct horse"})
+	_, err = r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Access: AccessPassword, Password: "correct horse"})
 	expectTrue(t, errors.Is(err, cloudlink.ErrNotLinked), "err %v", err)
 	expectEqual(t, 0, len(r.cloud.TakePuts()))
 	expectEqual(t, 0, len(r.cloud.Creates()))
@@ -75,12 +76,110 @@ func TestShareRefusesWithoutGrant(t *testing.T) {
 	expectTrue(t, errors.Is(err, ErrNotFound), "no row after a refusal: %v", err)
 
 	r.cloud.SetGrant(true, true)
-	_, err = r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Password: "short"})
+	_, err = r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Access: AccessPassword, Password: "short"})
 	var inv *InvalidError
 	mustErrorAs(t, err, &inv)
 	r.share(t, ShareOpts{})
-	_, err = r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Password: "correct horse"})
+	_, err = r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Access: AccessPassword, Password: "correct horse"})
 	expectTrue(t, errors.Is(err, ErrShareExists), "err %v", err)
+}
+
+func TestShareAccessRequired(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newShareRig(t, dealsManifest)
+	var inv *InvalidError
+	for _, access := range []ShareAccess{"", "open"} {
+		_, err := r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Access: access, Password: "correct horse"})
+		mustErrorAs(t, err, &inv, "access %q", access)
+		expectEqual(t, "access", inv.Fields[0].Field, "access %q", access)
+	}
+	_, err := r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Access: AccessPassword})
+	mustErrorAs(t, err, &inv)
+	expectEqual(t, "password", inv.Fields[0].Field, "access password needs a password")
+	_, err = r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Access: AccessSaved})
+	mustErrorAs(t, err, &inv)
+	expectEqual(t, "saved_password", inv.Fields[0].Field, "access saved needs a saved password")
+	_, err = r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Access: AccessSaved, SavedPassword: "nope"})
+	mustErrorAs(t, err, &inv)
+	expectEqual(t, "saved_password", inv.Fields[0].Field, "an unknown saved password")
+	expectEqual(t, 0, len(r.cloud.Creates()), "no refused share reaches the cloud")
+}
+
+func TestSharePublicRefusesActions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newShareRig(t, dealsManifest)
+	r.refresh(t, "")
+	var inv *InvalidError
+	_, err := r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Access: AccessPublic, Actions: []string{"data:deals"}})
+	mustErrorAs(t, err, &inv)
+	expectEqual(t, "actions", inv.Fields[0].Field)
+	_, err = r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Access: AccessPublic, Password: "correct horse"})
+	mustErrorAs(t, err, &inv)
+	expectEqual(t, "password", inv.Fields[0].Field, "a public link takes no password")
+
+	sh := r.share(t, ShareOpts{Access: AccessPublic})
+	expectEqual(t, AccessPublic, sh.Access)
+	req := r.cloud.Creates()[0]
+	expectEqual(t, cloudlink.ShareAuth{Kind: cloudlink.ShareAuthNone}, req.Auth)
+	expectEqual(t, "", req.Password)
+	got, err := r.shares.Get(ctx, r.id)
+	mustNoErr(t, err)
+	expectEqual(t, AccessPublic, got.Access, "the row keeps the access")
+
+	pw, actions := AccessPassword, []string{"data:deals"}
+	_, err = r.shares.Update(ctx, r.id, SharePatch{Access: &pw}, 0)
+	mustErrorAs(t, err, &inv)
+	expectEqual(t, "password", inv.Fields[0].Field, "a change to password needs a password")
+	horse := "correct horse"
+	got, err = r.shares.Update(ctx, r.id, SharePatch{Access: &pw, Password: &horse, Actions: &actions}, 0)
+	mustNoErr(t, err)
+	expectEqual(t, AccessPassword, got.Access)
+	upd := r.cloud.Updates()[len(r.cloud.Updates())-1]
+	expectEqual(t, cloudlink.ShareAuthPassword, upd.Auth.Kind)
+	expectEqual(t, "correct horse", upd.Password)
+
+	public := AccessPublic
+	_, err = r.shares.Update(ctx, r.id, SharePatch{Access: &public}, 0)
+	mustErrorAs(t, err, &inv)
+	expectEqual(t, "actions", inv.Fields[0].Field, "the service never clears the actions by itself")
+	got, err = r.shares.Update(ctx, r.id, SharePatch{Access: &public, Actions: &[]string{}}, 0)
+	mustNoErr(t, err)
+	expectEqual(t, AccessPublic, got.Access)
+	upd = r.cloud.Updates()[len(r.cloud.Updates())-1]
+	expectEqual(t, cloudlink.ShareAuth{Kind: cloudlink.ShareAuthNone}, upd.Auth)
+	expectEqual(t, "", upd.Password)
+	_, err = r.shares.Update(ctx, r.id, SharePatch{Password: &horse}, 0)
+	mustErrorAs(t, err, &inv)
+	expectEqual(t, "password", inv.Fields[0].Field, "a password needs access password")
+}
+
+// TestShareDetachedContext checks that a client that drops the request does
+// not stop a create halfway: the row is written and the cloud share stays.
+func TestShareDetachedContext(t *testing.T) {
+	t.Parallel()
+	r := newShareRig(t, dealsManifest)
+	gate, entered := r.cloud.GateCreate()
+	ctx, cancel := context.WithCancel(context.Background())
+	type result struct {
+		sh  Share
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		sh, err := r.shares.Share(ctx, ShareOpts{ArtifactID: r.id, Access: AccessPassword, Password: "correct horse"})
+		done <- result{sh, err}
+	}()
+	<-entered
+	cancel()
+	close(gate)
+	res := <-done
+	mustNoErr(t, res.err, "a dropped client does not stop the create")
+	got, err := r.shares.Get(context.Background(), r.id)
+	mustNoErr(t, err)
+	expectEqual(t, res.sh.ID, got.ID)
+	expectEqual(t, 0, len(r.cloud.Deleted()), "no rollback delete")
 }
 
 func TestShareFollow(t *testing.T) {
@@ -211,6 +310,10 @@ func TestShareCallRules(t *testing.T) {
 	none.Actions = nil
 	mustErrorAs(t, call(none, CapData, "append", appendRow), &refused)
 	expectEqual(t, "not_picked", refused.Code)
+	public := sh
+	public.Access = AccessPublic
+	mustErrorAs(t, call(public, CapData, "append", appendRow), &refused)
+	expectEqual(t, "not_picked", refused.Code, "a public share refuses each write")
 
 	live := sh
 	live.Data = DataLive
@@ -235,7 +338,7 @@ func TestShareDocSendsViewer(t *testing.T) {
 	t.Parallel()
 	s, _, id, _ := docBridge(t)
 	cloud := sharetest.New()
-	_, err := NewShares(s.st, s, cloud).Share(context.Background(), ShareOpts{ArtifactID: id, Password: "correct horse"})
+	_, err := NewShares(s.st, s, cloud).Share(context.Background(), ShareOpts{ArtifactID: id, Access: AccessPassword, Password: "correct horse"})
 	mustNoErr(t, err)
 	req := cloud.Creates()[0]
 	expectEqual(t, "doc", req.Type)
@@ -269,7 +372,7 @@ func TestShareCanvasSendsViewer(t *testing.T) {
 		"plan/layout.json", `{"boards":{"a.html":{"w":1440,"h":900}}}`, "a.html", "<p>A</p>")})
 	mustNoErr(t, err)
 	cloud := sharetest.New()
-	_, err = NewShares(s.st, s, cloud).WithRuntime(lib).Share(context.Background(), ShareOpts{ArtifactID: v.ArtifactID, Password: "correct horse"})
+	_, err = NewShares(s.st, s, cloud).WithRuntime(lib).Share(context.Background(), ShareOpts{ArtifactID: v.ArtifactID, Access: AccessPassword, Password: "correct horse"})
 	mustNoErr(t, err)
 	req := cloud.Creates()[0]
 	expectEqual(t, "canvas", req.Type)
@@ -367,18 +470,26 @@ type shareRig struct {
 	*dataRig
 	cloud  *sharetest.Cloud
 	shares *Shares
+	pw     *SharePasswords
+	dir    secrets.Dir
 }
 
 func newShareRig(t *testing.T, manifest string) *shareRig {
 	t.Helper()
-	r := &shareRig{dataRig: newDataRig(t, manifest), cloud: sharetest.New()}
+	r := &shareRig{dataRig: newDataRig(t, manifest), cloud: sharetest.New(), dir: secrets.Dir(t.TempDir())}
 	r.shares = NewShares(r.s.st, r.s, r.cloud)
+	r.pw = NewSharePasswords(r.shares, r.dir)
+	r.shares.WithPasswords(r.pw)
 	return r
 }
 
+// share shares the artifact of the rig. The access defaults to password, with the password correct horse.
 func (r *shareRig) share(t *testing.T, o ShareOpts) Share {
 	t.Helper()
-	o.ArtifactID, o.Password = r.id, "correct horse"
+	o.ArtifactID, o.Access = r.id, cmpShare(o.Access, AccessPassword)
+	if o.Access == AccessPassword && o.Password == "" {
+		o.Password = "correct horse"
+	}
 	sh, err := r.shares.Share(context.Background(), o)
 	mustNoErr(t, err)
 	return sh
@@ -430,7 +541,7 @@ func TestShareSessionFixture(t *testing.T) {
 	shares := NewShares(s.st, s, cloud)
 	shares.now = s.now
 	const password = "correct horse battery"
-	sh, err := shares.Share(ctx, ShareOpts{ArtifactID: v.ArtifactID, Password: password, Data: DataLive})
+	sh, err := shares.Share(ctx, ShareOpts{ArtifactID: v.ArtifactID, Access: AccessPassword, Password: password, Data: DataLive})
 	mustNoErr(t, err)
 	got := shareSession{Password: password, Request: cloud.Creates()[0], Blobs: map[string]string{}}
 	for _, sha := range cloud.TakePuts() {
@@ -472,7 +583,7 @@ func putShared(t *testing.T, s *Service, shares *Shares, ws, name string) string
 	v, err := s.Put(context.Background(), PutOpts{Workspace: ws, Name: name, Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant},
 		Files: fset("index.html", "<p>"+name+"</p>")})
 	mustNoErr(t, err)
-	_, err = shares.Share(context.Background(), ShareOpts{ArtifactID: v.ArtifactID, Password: "correct horse"})
+	_, err = shares.Share(context.Background(), ShareOpts{ArtifactID: v.ArtifactID, Access: AccessPassword, Password: "correct horse"})
 	mustNoErr(t, err)
 	return v.ArtifactID
 }

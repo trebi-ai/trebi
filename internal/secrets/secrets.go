@@ -68,6 +68,7 @@ const (
 	OwnerMobile    OwnerKind = "mobile"
 	OwnerMachine   OwnerKind = "machine"
 	OwnerAssistant OwnerKind = "assistant"
+	OwnerSharing   OwnerKind = "sharing"
 )
 
 // Owner is the part of Trebi that writes a secret. Link is a UI path.
@@ -78,7 +79,8 @@ type Owner struct {
 }
 
 // OwnerOf reports the part of Trebi that writes name. The names come from
-// the harness env, cloudlink, mobile, machines, and the assistant key.
+// the harness env, cloudlink, mobile, machines, the assistant key, and the
+// saved passwords of shares.
 // harnessLabel gives the display name of a harness id.
 func OwnerOf(name string, harnessLabel func(id string) string) (Owner, bool) {
 	switch {
@@ -98,6 +100,8 @@ func OwnerOf(name string, harnessLabel func(id string) string) (Owner, bool) {
 		return Owner{Kind: OwnerMachine, Label: "Machines", Link: "/settings/machines"}, true
 	case name == "assistant.api_key":
 		return Owner{Kind: OwnerAssistant, Label: "Assistant", Link: "/settings/assistant"}, true
+	case strings.HasPrefix(name, "share_password_"):
+		return Owner{Kind: OwnerSharing, Label: "Saved passwords", Link: "/settings/sharing"}, true
 	}
 	return Owner{}, false
 }

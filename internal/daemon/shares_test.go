@@ -21,7 +21,7 @@ func TestShareWorker(t *testing.T) {
 	cp.Shares = artifacts.NewShares(cp.Store, cp.Artifacts, cloud)
 	addWorkspaceRow(t, cp, "ws1")
 	v := putManifest(t, cp, `{"entry":"index.html","datasets":{"notes":{"write":true}}}`)
-	if _, err := cp.Shares.Share(ctx, artifacts.ShareOpts{ArtifactID: v.ArtifactID, Password: "correct horse"}); err != nil {
+	if _, err := cp.Shares.Share(ctx, artifacts.ShareOpts{ArtifactID: v.ArtifactID, Access: artifacts.AccessPassword, Password: "correct horse"}); err != nil {
 		t.Fatal(err)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
@@ -76,7 +76,7 @@ func TestShareWorkerStopsWorkspaceShares(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := cp.Shares.Share(ctx, artifacts.ShareOpts{ArtifactID: v.ArtifactID, Password: "correct horse"}); err != nil {
+		if _, err := cp.Shares.Share(ctx, artifacts.ShareOpts{ArtifactID: v.ArtifactID, Access: artifacts.AccessPassword, Password: "correct horse"}); err != nil {
 			t.Fatal(err)
 		}
 		return v.ArtifactID

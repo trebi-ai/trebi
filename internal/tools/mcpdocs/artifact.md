@@ -231,15 +231,17 @@ Send an artifact by email on a schedule. Each send refreshes the datasets that h
 - `off` (boolean, optional): remove the schedule.
 
 ### share_get
-Read the share of an artifact. The reply has `id`, `url`, `follow` (`newest` or `version`), `version`, `data` (`copy` or `live`), `actions`, `expires_at`, `state` (`active`, `syncing`, `failed`, or `stopping`), `error`, `uploaded_version`, `data_at`, and `revision`. It never has the password. An artifact with no share gives `not_found`.
+Read the share of an artifact. The reply has `id`, `url`, `access` (`public`, `password`, or `saved`), `password_id` and `password_name` (the saved password of access `saved`), `follow` (`newest` or `version`), `version`, `data` (`copy` or `live`), `actions`, `expires_at`, `state` (`active`, `syncing`, `failed`, or `stopping`), `error`, `uploaded_version`, `data_at`, and `revision`. It never has the password. An artifact with no share gives `not_found`.
 - `artifact` (string, required): artifact id or name.
 - `workspace` (string, optional): workspace id or name. Required with a name.
 
 ### share
-Share an artifact on a public link. A viewer needs the link and the password. The page and its data go to the cloud. The reply is the share. It fails with `plan_required` (402) without the Pro Cloud plan, `not_linked` (409) when this machine has no cloud link, and `exists` (409) when the artifact has a share; use `share_update`. This call makes a page public: ask the user first, then pass `confirm: true`.
+Share an artifact on a link. The page and its data go to the cloud. The reply is the share. It fails with `plan_required` (402) without the Pro Cloud plan, `not_linked` (409) when this machine has no cloud link, and `exists` (409) when the artifact has a share; use `share_update`. This call makes a page public: ask the user first, then pass `confirm: true`.
 - `artifact` (string, required): artifact id or name.
 - `workspace` (string, optional): workspace id or name. Required with a name.
-- `password` (string, required): at least 8 characters. Ask the user for it. Trebi keeps no copy.
+- `access` (string, required): `public` (anyone with the link can read the page), `password` (the link has its own password), or `saved` (the link uses a saved password). A `public` link takes no `actions`.
+- `password` (string, optional): with `access` `password`, at least 8 characters. Ask the user for it. Trebi keeps no copy.
+- `saved_password` (string, optional): with `access` `saved`, the id or the name of a saved password. See `share_passwords`.
 - `follow` (string, optional): `newest` (default) or `version`.
 - `version` (number, optional): with `follow` `version`, the version to show. The default is the latest.
 - `data` (string, optional): `copy` (default) shows the data copy. `live` reads this machine while it is online.
@@ -248,10 +250,12 @@ Share an artifact on a public link. A viewer needs the link and the password. Th
 - `confirm` (boolean, required for an agent): the user agreed.
 
 ### share_update
-Change the share of an artifact. A field that you leave out keeps its value. A new `password` ends the open sessions of the viewers. `expires_at` `""` removes the end. The reply is the share. A `revision` that is not the current one fails with `precondition_failed` (412). Ask the user first, then pass `confirm: true`.
+Change the share of an artifact. A field that you leave out keeps its value. A new `password`, or a new `access` or `saved_password`, ends the open sessions of the viewers. `expires_at` `""` removes the end. A change to `public` fails while the share has `actions`; send `actions` `[]` with it. The reply is the share. A `revision` that is not the current one fails with `precondition_failed` (412). Ask the user first, then pass `confirm: true`.
 - `artifact` (string, required): artifact id or name.
 - `workspace` (string, optional): workspace id or name. Required with a name.
-- `password` (string, optional): a new password, at least 8 characters.
+- `access` (string, optional): `public`, `password`, or `saved`. A change to `password` needs `password`; a change to `saved` needs `saved_password`.
+- `password` (string, optional): a new password, at least 8 characters. Only with access `password`.
+- `saved_password` (string, optional): the id or the name of a saved password. Only with access `saved`.
 - `follow` (string, optional): `newest` or `version`.
 - `version` (number, optional): with `follow` `version`, the version to show.
 - `data` (string, optional): `copy` or `live`.
@@ -270,6 +274,30 @@ Stop the share of an artifact. The link stops at once. The reply is empty (204),
 Send the newest files and data of the shared version to the cloud now. Trebi does this after each new version and each data change; use this call after a failed sync. The reply is the share.
 - `artifact` (string, required): artifact id or name.
 - `workspace` (string, optional): workspace id or name. Required with a name.
+
+### share_passwords
+List the saved passwords of this machine. A saved password is one password that many shares can use; a viewer who types it once opens each of these shares. The reply is `{"items": [...]}`. Each item has `id`, `name`, `used_by` (the number of shares that use it), `password_version`, `revision`, `changed_at`, `created_at`, and `updated_at`. It never has the value. You cannot read the value: share with a saved password by its name, and tell the user to copy it in Trebi.
+
+### share_password_add
+Save a password that shares can use. With no `password`, Trebi generates one, such as `plum-orbit-carpet-41`, and you never see it. The reply is the saved password. A name that another saved password has, with any case, fails with `conflict` (409). It needs no cloud link.
+- `name` (string, required): a name for the user, such as `Clients`. 1 to 60 characters.
+- `password` (string, optional): 8 to 256 characters. Leave it out so that Trebi generates one.
+
+### share_password_change
+Rename a saved password, or set a new value. A rename changes nothing for the viewers. A new value ends the open sessions of the viewers of each share that uses it; they must type the new password. A new value of a password that shares use needs the cloud link. Ask the user first, then pass `confirm: true`. A `revision` that is not the current one fails with `precondition_failed` (412).
+- `saved_password` (string, required): the id or the name of the saved password.
+- `name` (string, optional): the new name.
+- `password` (string, optional): the new value, 8 to 256 characters.
+- `revision` (number, optional): the revision that you read. The call fails when it changed.
+- `confirm` (boolean, required for an agent): the user agreed to a new value.
+
+### share_password_delete
+Delete a saved password. It fails with `in_use` (409) while a share uses it; `details.used_by` gives the number of shares. Change or stop these shares first.
+- `saved_password` (string, required): the id or the name of the saved password.
+- `confirm` (boolean, required): the user agreed.
+
+### share_password_generate
+Generate a password such as `plum-orbit-carpet-41`: four words and two digits. The reply is `{"password"}`. Trebi does not save it. To save a password that you do not see, use `share_password_add` with no `password`.
 
 ### deliveries
 List the mails that sent a version of this artifact.

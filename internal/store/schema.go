@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 94
+const SchemaVersion = 95
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -201,6 +201,20 @@ func migrations() []string {
 			created_at       TEXT NOT NULL,
 			updated_at       TEXT NOT NULL
 		);`,
+		// 95: a share is public, has its own password, or uses a saved password. The secrets folder holds the value of a saved password; cloud_id is its row in the cloud, made on first use.
+		`CREATE TABLE share_passwords (
+			id               TEXT PRIMARY KEY,
+			name             TEXT NOT NULL,
+			cloud_id         TEXT NOT NULL DEFAULT '',
+			password_version INTEGER NOT NULL DEFAULT 1,
+			revision         INTEGER NOT NULL DEFAULT 1,
+			changed_at       TEXT NOT NULL,
+			created_at       TEXT NOT NULL,
+			updated_at       TEXT NOT NULL
+		);
+		CREATE UNIQUE INDEX share_passwords_name ON share_passwords(lower(name));
+		ALTER TABLE artifact_shares ADD COLUMN access TEXT NOT NULL DEFAULT 'password';
+		ALTER TABLE artifact_shares ADD COLUMN password_id TEXT NOT NULL DEFAULT '';`,
 	}
 }
 
