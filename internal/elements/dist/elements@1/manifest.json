@@ -1,7 +1,7 @@
 {
 	"lib": "elements",
 	"major": "1",
-	"version": "1.2.2",
+	"version": "1.3.0",
 	"files": {
 		"assets/duckdb-browser-eh.worker-CwdVMcbT.js": {
 			"sha256": "2ff841811020e72e0388e95a56e1ea16f95751f53a6857ed61a4d43b9a48a762",
@@ -25,18 +25,18 @@
 			"encoding": "gzip"
 		},
 		"board.js": {
-			"sha256": "3752d3fda7906410f3ed9a3365bb414ad1217245700108c0031f8c174a007a88",
-			"size": 388,
+			"sha256": "58f20c7c5b3be0c174fcc24bbfa1305eabdd0cf394a859b241206d7f7b9b339b",
+			"size": 1748,
 			"immutable": false
 		},
 		"canvas.html": {
-			"sha256": "c259f79e0ea3b7ab31379c1c0b96580085de5ff1328ae87c3b023308d6c87406",
-			"size": 488,
+			"sha256": "3c72cabe985d104e917c9c38916785f6d093323e638d3c6f7083097257985050",
+			"size": 514,
 			"immutable": false
 		},
 		"canvas.js": {
-			"sha256": "58f5fb1bb2508f6d4878f84361272d2bf97c2a5a77f560f07beef86388c5f782",
-			"size": 16168,
+			"sha256": "36dc73f34f216c478f91d4abd98c0eaa3e8b00141380bfbe38b4ba3d1d3011ab",
+			"size": 27403,
 			"immutable": false
 		},
 		"chunks/CoordinateSystem-DPDKRjj9.js": {
@@ -100,11 +100,11 @@
 			"size": 1586,
 			"immutable": true
 		},
-		"chunks/duckdb-CnXkZa80.js": {
-			"sha256": "fdcc1d7626c29281e9245557620244d6f6077a870f070f1065887e6bd069f346",
-			"size": 57443,
+		"chunks/duckdb-DFyWMofo.js": {
+			"sha256": "bd2235576de007ca63ad70e488b72ebe1a62a0f74d7b0317bcf396576045fdcc",
+			"size": 57444,
 			"immutable": true,
-			"raw_sha256": "705e4d92dc42d66fcd859127bfa852e0f22094c5e720c31e693c8d04d05b5b2c",
+			"raw_sha256": "0c18a0c40d09c5753f289c3b22c333cf3a003b1bd7c027e3b4d05bfb2d8a6d47",
 			"encoding": "gzip"
 		},
 		"chunks/extension-D_WX6s5S.js": {
@@ -124,11 +124,11 @@
 			"size": 5924,
 			"immutable": true
 		},
-		"chunks/hyparquet-CxxKYjMl.js": {
-			"sha256": "efbd80e1f222dd6f40bec2c719c011f701bc7256511b5aa4b0f393373cabec96",
-			"size": 24956,
+		"chunks/hyparquet-DrVD8AnA.js": {
+			"sha256": "0e7e8d7e60e9e3b4c4551ae5f5f9149bf7981eb6f1acdbef4a6fbdae68120d03",
+			"size": 25335,
 			"immutable": true,
-			"raw_sha256": "578cf6968142e3eaa596984666cf1438793c53715c65dd1e78201144ebacfebc",
+			"raw_sha256": "849ad27f443c77bf04133701bb0db7f810ee3566cca89746d9faa506a7b39fcc",
 			"encoding": "gzip"
 		},
 		"chunks/installSimple-Ba51iKHG.js": {
@@ -177,8 +177,8 @@
 			"raw_sha256": "b267f2558a2518aa6ef71405d5876dec4b226c33c4db90c6e5646c0debbd1052",
 			"encoding": "gzip"
 		},
-		"chunks/registry-Dx_0tfD6.js": {
-			"sha256": "60d919d351e545f08bb07dea870d01a6db60b051acbb08e1f6c5eaa960544f36",
+		"chunks/registry-BWO-glrF.js": {
+			"sha256": "5afebfaf86ad5ac4adb8f6eb8189e3756180c798ecf342573353a7346bc659ff",
 			"size": 14300,
 			"immutable": true
 		},
@@ -188,21 +188,26 @@
 			"immutable": true
 		},
 		"doc.html": {
-			"sha256": "7b902a16e2bd4f34ef7227ecfd1c01c00e5def0b9302650c062df2360ee3edca",
-			"size": 693,
+			"sha256": "afd7bfe9df169a6e27962bf2aea2f38b0a26c875e9f01b63b8f46cea9f4b4086",
+			"size": 3697,
 			"immutable": false
 		},
 		"doc.js": {
-			"sha256": "bbb91c4ad68345d7e140de70f3b0dfc3acd4683e2bff1f31e4e37643ab87064e",
-			"size": 643,
+			"sha256": "99eb81a0f9a84a3839c1387f74903e2dd539a852237c3ba1ad05f08f6005cc58",
+			"size": 688,
 			"immutable": false
 		},
 		"index.js": {
-			"sha256": "63061c47a1c8ded35002d8cf9b39ee5e0b01121e95b23776600de5741e7878db",
-			"size": 28460,
+			"sha256": "352b59311a53872923592d269fc738a236b7a2a8ee182684e4546b87f58a92ff",
+			"size": 28848,
 			"immutable": false,
-			"raw_sha256": "903c0d622ede24a1231e7a7d9acf838f4a794ce0cee9526e33a5c316cb0fcafa",
+			"raw_sha256": "9b271acef6267c49143e5a2c64cab052171bfc65e208ad2aa0f23e9e2221c65b",
 			"encoding": "gzip"
+		},
+		"preload.json": {
+			"sha256": "4c6cf278fc96f9c2f717a0ad93e50a3deccb7cd60af975fe96197e79e8031b7e",
+			"size": 4929,
+			"immutable": false
 		},
 		"trebi-chart-1.schema.json": {
 			"sha256": "2035d327a67a98844d2d5c2160165fe94f39f72aafa248214c01ebd9b723f032",
@@ -210,8 +215,8 @@
 			"immutable": false
 		},
 		"trebi.js": {
-			"sha256": "063e64137f4d96d5a42cc9a2bd83584500d770a01a7cfd4ddc2b1a1b9586d430",
-			"size": 13589,
+			"sha256": "a37d2363cca87a36d0e6e01d200c86eac00c61bc8aecffd81c1d5ba2f825818e",
+			"size": 13891,
 			"immutable": false
 		}
 	}
