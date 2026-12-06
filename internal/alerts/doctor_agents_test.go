@@ -719,6 +719,9 @@ func TestPromptFindings(t *testing.T) {
 			want: []string{"send-tool-hidden-ws-research/duty/send_tool_hidden/warn"}},
 		{name: "owned job that sends directly", kit: "chat",
 			job: "---\nconnectors:\n  - {name: chat, send: direct}\n---\n\nPost the answer with chat-cli send.\n"},
+		{name: "own email HTML in JOB.md", kit: "chat", job: "---\n---\n\nSend it with trebi email send --html-file out.html.\n",
+			want: []string{"email-html-by-hand-ws-research/duty-prompt/email_html_by_hand/warn"}},
+		{name: "report send is not a finding", kit: "chat", job: "---\n---\n\nRun trebi email send --artifact weekly.\n"},
 		{name: "clean", kit: "chat"},
 	}
 	for _, tc := range cases {
@@ -735,7 +738,7 @@ func TestPromptFindings(t *testing.T) {
 			}
 			var got []string
 			for _, f := range agentKitFindings(st, nil, nil) {
-				if f.Code == "completion_sentinel" || f.Code == "send_tool_hidden" {
+				if f.Code == "completion_sentinel" || f.Code == "send_tool_hidden" || f.Code == job.CodeEmailHTMLByHand {
 					got = append(got, f.ID+"/"+f.Code+"/"+f.Severity)
 				}
 			}
