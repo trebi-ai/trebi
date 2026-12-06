@@ -95,6 +95,12 @@ func (g *RunGate) RunEnded(ctx context.Context, runID string, st runs.Status) {
 		if saved[e.Name] {
 			continue
 		}
+		if a, ok := g.reportFor(ctx, run.Workspace, origin, e.Name); ok {
+			if err := g.fill(ctx, a, run.WorkingDir, e.Path, origin); err != nil {
+				notes = append(notes, gateNote(e, err))
+			}
+			continue
+		}
 		o := PutOpts{Workspace: run.Workspace, Name: e.Name, Title: e.Title, Origin: origin, Mode: SaveReplace,
 			WorkingDir: run.WorkingDir, Files: []FileInput{{Path: filepath.Base(e.Path), FromPath: e.Path}}}
 		o.Base = g.runBase(ctx, run.Workspace, origin, e.Name)
@@ -105,6 +111,30 @@ func (g *RunGate) RunEnded(ctx context.Context, runID string, st runs.Status) {
 	if len(notes) > 0 {
 		g.report(ctx, run, strings.Join(notes, " "))
 	}
+}
+
+// reportFor finds the report that an entry names. A report keeps its
+// template, so the run fills its data and does not replace its files.
+func (g *RunGate) reportFor(ctx context.Context, ws string, origin Origin, name string) (Artifact, bool) {
+	a, _, err := g.svc.Resolve(ctx, ws, origin, name)
+	if err != nil || !a.IsReport() {
+		return Artifact{}, false
+	}
+	return a, true
+}
+
+// fill reads the data file of an entry from the working dir and fills the report.
+func (g *RunGate) fill(ctx context.Context, a Artifact, dir, p string, origin Origin) error {
+	rel, err := g.svc.jailPath(dir, p, "from_path")
+	if err != nil {
+		return err
+	}
+	data, _, err := g.svc.files.Read(ctx, dir, rel)
+	if err != nil {
+		return g.svc.mapFilesErr(err, "from_path", rel)
+	}
+	_, err = g.svc.Fill(ctx, FillOpts{ID: a.ID, Data: data, Origin: origin})
+	return err
 }
 
 // entries reads the artifacts: key of the JOB.md of a job.

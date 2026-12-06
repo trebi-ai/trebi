@@ -17,6 +17,10 @@
     {
       "if": {"properties": {"type": {"enum": ["doc", "canvas"]}}, "required": ["type"]},
       "else": {"required": ["entry"]}
+    },
+    {
+      "if": {"required": ["report"]},
+      "then": {"properties": {"type": {"const": "doc"}}, "required": ["type"]}
     }
   ],
   "properties": {
@@ -48,6 +52,30 @@
     },
     "params": {
       "description": "The parameters of the page."
+    },
+    "report": {
+      "description": "Makes a doc a report: Trebi checks the data file against the schema and fills the template into the entry on each save. Only a doc can be a report.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "template": {"description": "The Go text/template file that writes the Markdown. The default is report.md.tmpl.", "type": "string", "minLength": 1, "maxLength": 256},
+        "schema": {"description": "The JSON Schema of the data. The default is schema.json.", "type": "string", "minLength": 1, "maxLength": 256},
+        "data": {"description": "The data file that a run fills. The default is data.json.", "type": "string", "minLength": 1, "maxLength": 256},
+        "example": {"description": "Example data that Trebi fills on each save of the template.", "type": "string", "minLength": 1, "maxLength": 256},
+        "subject": {"description": "The mail subject: a template on the data.", "type": "string"},
+        "to": {"description": "The mail addresses of the report.", "type": "array", "items": {"type": "string", "minLength": 3}},
+        "locale": {"description": "The locale of numbers, money, and dates, such as en-US or pt-BR. The default is en-US.", "type": "string", "minLength": 2},
+        "theme": {
+          "description": "The look of the mail.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "accent": {"type": "string", "pattern": "^#(?:[0-9a-fA-F]{3}){1,2}$"},
+            "logo": {"type": "string", "pattern": "^https://"},
+            "footer": {"type": "string", "maxLength": 200}
+          }
+        }
+      }
     }
   }
 }

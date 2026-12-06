@@ -428,7 +428,7 @@ func TestRunOrigin(t *testing.T) {
 		{"assistant in a conversation", tools.Actor{Kind: OwnerAssistant, RunID: "ra"}, OriginConversation, "c1", OwnerAssistant, ""},
 		{"agent in a conversation", tools.Actor{Kind: OwnerAgent, RunID: "rb", JobID: "agt_e"}, OriginConversation, "c2", OwnerAgent, "agt_e"},
 		{"agent with no conversation", tools.Actor{Kind: OwnerAgent, RunID: "rc", JobID: "agt_e"}, OriginRun, "", OwnerAgent, "agt_e"},
-		{"plain job", tools.Actor{Kind: "job", RunID: "rd", JobID: "job1"}, OriginRun, "", OwnerJob, "job1"},
+		{"plain job", tools.Actor{Kind: runs.KindJob, RunID: "rd", JobID: "job1"}, OriginRun, "", OwnerJob, "job1"},
 	}
 	s := newTestService(t, rs, nil)
 	for _, c := range cases {
@@ -436,9 +436,163 @@ func TestRunOrigin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if o.Kind != c.kind || o.RunID != c.actor.RunID || o.ConversationID != c.conv || o.OwnerKind != c.owner || o.OwnerID != c.ownerID {
+		if o.Kind != c.kind || o.RunID != c.actor.RunID || o.ConversationID != c.conv || o.OwnerKind != c.owner || o.OwnerID != c.ownerID ||
+			o.RunKind != c.actor.Kind {
 			t.Errorf("%s: %+v", c.name, o)
 		}
+	}
+}
+
+// mapJobs is a Jobs fake with one row for each id.
+type mapJobs map[string]workspaces.JobRow
+
+func (m mapJobs) JobByID(_ context.Context, id string) (*workspaces.JobRow, error) {
+	r, ok := m[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	return &r, nil
+}
+
+// carJobs has agent ellis and its job ellis/car-hunt.
+var carJobs = mapJobs{ //nolint:gochecknoglobals // test fixture, never mutated
+	"agt_e": {ID: "agt_e", Name: "ellis", Kind: "agent"},
+	"job1":  {ID: "job1", Name: "ellis/car-hunt", OwnerID: "agt_e", OwnerName: "ellis"},
+}
+
+func TestReportGuard(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	user := Origin{Kind: OriginUser, Author: OriginUser, OwnerKind: OwnerAgent, OwnerID: "agt_e"}
+	jobRun := Origin{Kind: OriginRun, RunKind: runs.KindJob, RunID: "r1", OwnerKind: OwnerAgent, OwnerID: "agt_e"}
+	agentRun := Origin{Kind: OriginRun, RunKind: runs.KindAgent, RunID: "r2", OwnerKind: OwnerAgent, OwnerID: "agt_e"}
+	otherAgent := Origin{Kind: OriginRun, RunKind: runs.KindAgent, RunID: "r3", OwnerKind: OwnerAgent, OwnerID: "agt_x"}
+	assistant := Origin{Kind: OriginConversation, ConversationID: "c1", Author: OwnerAssistant, OwnerKind: OwnerAssistant}
+	assistantRun := Origin{Kind: OriginConversation, RunKind: OwnerAssistant, RunID: "r4", ConversationID: "c2", Author: OwnerAssistant, OwnerKind: OwnerAssistant}
+	cases := []struct {
+		name   string
+		origin Origin
+		files  []FileInput
+		mode   SaveMode
+		locked bool
+	}{
+		{"job run fills data", jobRun, fset(ReportData, carData), SavePatch, false},
+		{"job run changes the template", jobRun, fset(ReportTemplate, "# {{.city}}\n"), SavePatch, true},
+		{"job run saves data and template", jobRun, fset(ReportData, carData, ReportTemplate, "# {{.city}}\n"), SavePatch, true},
+		{"job run replaces the files", jobRun, fset(ReportData, carData), SaveReplace, true},
+		{"owner agent changes the schema", agentRun, fset(ReportSchema, `{"type":"object"}`), SavePatch, false},
+		{"another agent changes the schema", otherAgent, fset(ReportSchema, `{"type":"object"}`), SavePatch, true},
+		{"user changes the template", user, fset(ReportTemplate, "# {{.city}}\n"), SavePatch, false},
+		{"assistant changes the template", assistant, fset(ReportTemplate, "# {{.city}}\n"), SavePatch, false},
+		{"assistant run changes the template", assistantRun, fset(ReportTemplate, "# {{.city}}\n"), SavePatch, false},
+	}
+	for _, c := range cases {
+		s := newTestService(t, nil, carJobs)
+		v, err := putFiles(t, s, PutOpts{Name: "cars", Files: reportFiles(carData), Origin: user})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = s.Put(ctx, PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID, Files: c.files, Mode: c.mode, Base: &v.N, Origin: c.origin})
+		if errors.Is(err, ErrReportLocked) != c.locked || (!c.locked && err != nil) {
+			t.Errorf("%s: %v, want locked=%v", c.name, err, c.locked)
+		}
+		if c.locked && c.origin.RunKind == runs.KindJob && !strings.Contains(err.Error(), "agent ellis") {
+			t.Errorf("%s: %v names no owner agent", c.name, err)
+		}
+	}
+	// A job run cannot make a report or add a report block.
+	s := newTestService(t, nil, carJobs)
+	if _, err := putFiles(t, s, PutOpts{Name: "cars", Files: reportFiles(carData), Origin: jobRun}); !errors.Is(err, ErrReportLocked) {
+		t.Fatalf("job run makes a report: %v", err)
+	}
+	v, err := putFiles(t, s, PutOpts{Name: "notes", Files: fset(ManifestPath, `{"type":"doc"}`, DocEntry, "# Notes\n"), Origin: user})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID, Files: reportFiles(carData), Base: &v.N, Origin: jobRun}); !errors.Is(err, ErrReportLocked) {
+		t.Fatalf("job run adds a report block: %v", err)
+	}
+	// Edit and the run of the owner job go through the same guard.
+	r, err := putFiles(t, s, PutOpts{Name: "cars", Files: reportFiles(carData), Origin: user})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Edit(ctx, EditOpts{Workspace: "ws1", ArtifactID: r.ArtifactID, Base: r.N, Path: ReportTemplate, Origin: jobRun,
+		Edits: []TextEdit{{Old: "# Cars in", New: "# Autos in"}}})
+	if !errors.Is(err, ErrReportLocked) {
+		t.Fatalf("edit of the template: %v", err)
+	}
+}
+
+func TestRunGateFillsReport(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	jobPath := filepath.Join(dir, "JOB.md")
+	md := "---\nharness: claude\nartifacts:\n  - {path: out/cars.json, name: cars}\n---\nbody\n"
+	if err := os.WriteFile(jobPath, []byte(md), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "out"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "out", "cars.json"), []byte(`{"city":"Lapa","cars":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	jobs := mapJobs{"agt_e": carJobs["agt_e"], "job1": {ID: "job1", Name: "ellis/car-hunt", Path: jobPath, OwnerID: "agt_e", OwnerName: "ellis"}}
+	run := runs.Run{ID: "run1", Workspace: "ws1", JobID: "job1", JobName: "ellis/car-hunt", Kind: runs.KindJob, WorkingDir: dir}
+	s := newTestService(t, fakeRuns{run}, jobs)
+	v, err := putFiles(t, s, PutOpts{Name: "cars", Files: reportFiles(carData), Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAgent, OwnerID: "agt_e"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &fakeMark{}
+	NewRunGate(s, m, &fakeAlerts{}).RunEnded(ctx, "run1", runs.StatusComplete)
+	if len(m.got) != 0 {
+		t.Fatalf("notes %+v", m.got)
+	}
+	a, err := s.Get(ctx, v.ArtifactID)
+	if err != nil || a.LatestVersion != 2 {
+		t.Fatalf("artifact %+v %v", a, err)
+	}
+	if got := readFile(t, s, a.ID, 2, ReportTemplate); got != carTemplate {
+		t.Fatalf("template %q", got)
+	}
+	if got := readFile(t, s, a.ID, 2, DocEntry); !strings.Contains(got, "# Cars in Lapa") {
+		t.Fatalf("doc %q", got)
+	}
+	if got := readFile(t, s, a.ID, 2, ReportData); got != `{"city":"Lapa","cars":[]}` {
+		t.Fatalf("data %q", got)
+	}
+}
+
+func TestFillResolvesUserOwnedReport(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newTestService(t, nil, carJobs)
+	v, err := putFiles(t, s, PutOpts{Name: "cars", Files: reportFiles(""), Origin: Origin{Kind: OriginUser, OwnerKind: OwnerJob, OwnerID: "job1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The run of ellis/car-hunt saves as agent ellis, so the owner lookup
+	// misses and the workspace lookup finds the report of the job.
+	origin, err := s.OriginFor(ctx, &tools.Actor{Kind: runs.KindJob, RunID: "r1", JobID: "job1", Job: "ellis/car-hunt"}, "", "")
+	if err != nil || origin.OwnerKind != OwnerAgent || origin.RunKind != runs.KindJob {
+		t.Fatalf("origin %+v %v", origin, err)
+	}
+	a, _, err := s.Resolve(ctx, "ws1", origin, "cars")
+	if err != nil || a.ID != v.ArtifactID {
+		t.Fatalf("resolve %+v %v", a, err)
+	}
+	fv, err := s.Fill(ctx, FillOpts{ID: a.ID, Data: []byte(carData), Origin: origin})
+	if err != nil || fv.ArtifactID != v.ArtifactID || fv.N != 2 {
+		t.Fatalf("fill %+v %v", fv, err)
+	}
+	if n := countRows(t, s, `SELECT COUNT(*) FROM artifacts`); n != 1 {
+		t.Fatalf("artifacts %d", n)
+	}
+	if _, err := s.Fill(ctx, FillOpts{ID: a.ID, Data: []byte(`[1]`), Origin: origin}); err == nil {
+		t.Fatal("a list is not data")
 	}
 }
 

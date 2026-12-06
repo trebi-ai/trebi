@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net/http"
 	"path"
 	"path/filepath"
 	"slices"
@@ -171,6 +172,7 @@ type Service struct {
 	dsLocks datasetLocks // one writer at a time for each dataset
 	lim     limiter      // the limits of the bridge
 	pending confirms     // the calls that wait for the person
+	photos  *http.Client // the card photo downloads of a report
 	cfg     Config
 	now     func() time.Time
 	log     *slog.Logger
@@ -179,7 +181,7 @@ type Service struct {
 func NewService(st *store.Store, blobs *Blobs, rs Runs, jobs Jobs, cfg Config) *Service {
 	cfg = cfg.withDefaults()
 	return &Service{
-		st: st, blobs: blobs, files: files.New(cfg.MaxBytes), runs: rs, jobs: jobs, cfg: cfg,
+		st: st, blobs: blobs, files: files.New(cfg.MaxBytes), runs: rs, jobs: jobs, cfg: cfg, photos: newPhotoClient(),
 		now: func() time.Time { return time.Now().UTC() },
 		log: slog.Default().With("source", "artifacts"),
 	}
@@ -216,9 +218,12 @@ func (s *Service) WithAlerts(a Alerter) *Service {
 	return s
 }
 
-// Origin is who saves a version and who owns the artifact.
+// Origin is who saves a version and who owns the artifact. RunKind is the
+// kind of the run that saves (runs.KindJob, runs.KindAgent, or the
+// assistant); it is empty when no run saves.
 type Origin struct {
 	Kind           string
+	RunKind        string
 	RunID          string
 	ConversationID string
 	Author         string
@@ -365,6 +370,8 @@ type PutOpts struct {
 	// OneFile is the one-file shorthand: the artifact must hold at most one
 	// file, and a file with no Path takes the path of the current entry.
 	OneFile bool
+	// photos are the card photos of a report that Put downloaded, by URL.
+	photos map[string]staged
 }
 
 // OriginFor builds the origin of a caller. A nil actor is the user; the
@@ -421,6 +428,7 @@ func (s *Service) Put(ctx context.Context, o PutOpts) (Version, error) {
 	if len(in) == 0 && len(o.Remove) == 0 {
 		return Version{}, invalid("files", "is required")
 	}
+	o.photos = s.reportPhotos(ctx, o, in)
 	return s.insert(ctx, o, in)
 }
 
@@ -1117,17 +1125,18 @@ type head struct {
 	originKind        string
 	runID, convID     string
 	note, entry       string
+	manifest          string
 	updated           time.Time
 }
 
-func (s *Service) latestHead(ctx context.Context, tx *sql.Tx, a *Artifact) (*head, error) {
+func (s *Service) latestHead(ctx context.Context, q rowQuerier, a *Artifact) (*head, error) {
 	h := head{n: a.LatestVersion}
 	var updated string
-	err := tx.QueryRowContext(ctx, `SELECT v.rev, v.pinned,
+	err := q.QueryRowContext(ctx, `SELECT v.rev, v.pinned,
   EXISTS (SELECT 1 FROM email_messages e WHERE e.artifact_id = v.artifact_id AND e.artifact_version = v.n),
-  v.origin_kind, v.run_id, v.conversation_id, v.note, v.entry, v.updated_at
+  v.origin_kind, v.run_id, v.conversation_id, v.note, v.entry, v.manifest_json, v.updated_at
   FROM artifact_versions v WHERE v.artifact_id=? AND v.n=?`, a.ID, a.LatestVersion).
-		Scan(&h.rev, &h.pinned, &h.delivered, &h.originKind, &h.runID, &h.convID, &h.note, &h.entry, &updated)
+		Scan(&h.rev, &h.pinned, &h.delivered, &h.originKind, &h.runID, &h.convID, &h.note, &h.entry, &h.manifest, &updated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil // the newest version was pruned
 	}
@@ -1305,6 +1314,13 @@ func (s *Service) build(ctx context.Context, tx *sql.Tx, cur *Artifact, h *head,
 	if err != nil {
 		return bundle{}, err
 	}
+	m, raw, err := s.setManifest(set)
+	if err != nil {
+		return bundle{}, err
+	}
+	if err := s.applyReport(ctx, cur, h, m, o, set, fresh); err != nil {
+		return bundle{}, err
+	}
 	paths := slices.Sorted(maps.Keys(set))
 	if errs := checkPaths(paths); len(errs) > 0 {
 		return bundle{}, &InvalidError{Fields: errs}
@@ -1320,16 +1336,7 @@ func (s *Service) build(ctx context.Context, tx *sql.Tx, cur *Artifact, h *head,
 	if b.total > s.cfg.MaxVersionBytes {
 		return bundle{}, &LimitError{What: "version_bytes", Limit: s.cfg.MaxVersionBytes}
 	}
-	var m *Manifest
-	if f, ok := set[ManifestPath]; ok {
-		raw, err := s.readBlob(f.SHA256)
-		if err != nil {
-			return bundle{}, err
-		}
-		var errs []FieldError
-		if m, errs = ParseManifest(raw); len(errs) > 0 {
-			return bundle{}, &InvalidError{Fields: errs}
-		}
+	if m != nil {
 		if m.Elements != "" && s.majors != nil && !s.majors.Has("elements", m.Elements) {
 			return bundle{}, &InvalidError{Fields: []FieldError{{Field: "manifest.elements", Message: "Trebi has no elements version " + m.Elements}}}
 		}
@@ -1364,6 +1371,24 @@ func (s *Service) build(ctx context.Context, tx *sql.Tx, cur *Artifact, h *head,
 	}
 	b.buildSHA, err = s.buildPage(ctx, b, set)
 	return b, err
+}
+
+// setManifest reads and checks the manifest of a file set. Both results are
+// nil when the set has none.
+func (s *Service) setManifest(set map[string]File) (*Manifest, []byte, error) {
+	f, ok := set[ManifestPath]
+	if !ok {
+		return nil, nil, nil
+	}
+	raw, err := s.readBlob(f.SHA256)
+	if err != nil {
+		return nil, nil, err
+	}
+	m, errs := ParseManifest(raw)
+	if len(errs) > 0 {
+		return nil, nil, &InvalidError{Fields: errs}
+	}
+	return m, raw, nil
 }
 
 // buildPage compiles a React page and stores its build as a blob. It returns
@@ -1412,11 +1437,11 @@ func (s *Service) storeBuild(ctx context.Context, files map[string][]byte, entry
 // mergeFiles joins the files of the newest version (unless the save
 // replaces them), the new files, and Remove. It returns the set and the
 // new files by path.
-func (s *Service) mergeFiles(ctx context.Context, tx *sql.Tx, cur *Artifact, h *head, o PutOpts, in []staged) (map[string]File, map[string]staged, error) {
+func (s *Service) mergeFiles(ctx context.Context, q rowsQuerier, cur *Artifact, h *head, o PutOpts, in []staged) (map[string]File, map[string]staged, error) {
 	var base []File
 	if cur != nil && h != nil {
 		var err error
-		if base, err = s.versionFiles(ctx, tx, cur.ID, h.n); err != nil {
+		if base, err = s.versionFiles(ctx, q, cur.ID, h.n); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1587,12 +1612,12 @@ func writeArtifactRow(ctx context.Context, tx *sql.Tx, a *Artifact, create bool,
 }
 
 // current finds the artifact that o adds a version to, or nil.
-func (s *Service) current(ctx context.Context, tx *sql.Tx, o PutOpts) (*Artifact, error) {
+func (s *Service) current(ctx context.Context, q rowQuerier, o PutOpts) (*Artifact, error) {
 	var row *sql.Row
 	if o.ArtifactID != "" {
-		row = tx.QueryRowContext(ctx, artifactSelect+` WHERE id=? AND workspace_id=?`, o.ArtifactID, o.Workspace)
+		row = q.QueryRowContext(ctx, artifactSelect+` WHERE id=? AND workspace_id=?`, o.ArtifactID, o.Workspace)
 	} else {
-		row = tx.QueryRowContext(ctx, artifactSelect+` WHERE workspace_id=? AND owner_kind=? AND owner_id=? AND name=?`,
+		row = q.QueryRowContext(ctx, artifactSelect+` WHERE workspace_id=? AND owner_kind=? AND owner_id=? AND name=?`,
 			o.Workspace, o.Origin.OwnerKind, o.Origin.OwnerID, o.Name)
 	}
 	a, err := scanArtifact(row)
@@ -1656,7 +1681,7 @@ func (s *Service) ids(ctx context.Context, out *[]string, q string, args ...any)
 // agent; only a job whose owner agent row is gone keeps the job as owner. A
 // run inside a conversation saves with a conversation origin (C6).
 func (s *Service) runOrigin(ctx context.Context, a *tools.Actor) Origin {
-	o := Origin{Kind: OriginRun, RunID: a.RunID, Author: a.Job, OwnerKind: OwnerJob, OwnerID: a.JobID}
+	o := Origin{Kind: OriginRun, RunKind: a.Kind, RunID: a.RunID, Author: a.Job, OwnerKind: OwnerJob, OwnerID: a.JobID}
 	if s.runs != nil {
 		if run, err := s.runs.Get(ctx, a.RunID); err == nil && run.ConversationID != "" {
 			o.Kind, o.ConversationID = OriginConversation, run.ConversationID

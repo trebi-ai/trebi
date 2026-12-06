@@ -2,11 +2,13 @@ package artifacts
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"mime"
 	"net/http"
+	"net/mail"
 	"path"
 	"regexp"
 	"slices"
@@ -14,6 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/language"
+
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/schedule"
 )
 
@@ -39,6 +44,7 @@ type Manifest struct {
 	Capabilities map[string]json.RawMessage `json:"capabilities,omitempty"`
 	Datasets     map[string]json.RawMessage `json:"datasets,omitempty"`
 	Params       json.RawMessage            `json:"params,omitempty"`
+	Report       *ReportSpec                `json:"report,omitempty"`
 }
 
 var elementsRE = regexp.MustCompile(`^[0-9]+$`)
@@ -99,11 +105,84 @@ func ParseManifest(data []byte) (*Manifest, []FieldError) {
 	params, paramErrs := m.params()
 	errs = append(errs, paramErrs...)
 	errs = append(errs, checkSourceRefs(specs, params)...)
+	errs = append(errs, m.checkReport()...)
 	slices.SortFunc(errs, func(a, b FieldError) int { return strings.Compare(a.Field, b.Field) })
 	if len(errs) > 0 {
 		return nil, errs
 	}
 	return &m, nil
+}
+
+// ReportSpec is the report block of a doc. The daemon fills Template with
+// the data at Data, checks the data against Schema, and stores the result as
+// the entry of the version. ParseManifest sets the defaults.
+type ReportSpec struct {
+	Template string         `json:"template,omitempty"`
+	Schema   string         `json:"schema,omitempty"`
+	Data     string         `json:"data,omitempty"`
+	Example  string         `json:"example,omitempty"`
+	Subject  string         `json:"subject,omitempty"`
+	To       []string       `json:"to,omitempty"`
+	Locale   string         `json:"locale,omitempty"`
+	Theme    *job.StyleYAML `json:"theme,omitempty"`
+}
+
+// Default paths and locale of a report.
+const (
+	ReportTemplate = "report.md.tmpl"
+	ReportSchema   = "schema.json"
+	ReportData     = "data.json"
+	ReportLocale   = "en-US"
+)
+
+const reportField = "manifest.report"
+
+// checkReport checks the report block and sets its defaults.
+func (m *Manifest) checkReport() []FieldError {
+	r := m.Report
+	if r == nil {
+		return nil
+	}
+	var errs []FieldError
+	if m.Type != KindDoc {
+		errs = append(errs, FieldError{Field: reportField, Message: "a report must be a doc; set type to doc"})
+	}
+	r.Template, r.Schema, r.Data = cmp.Or(r.Template, ReportTemplate), cmp.Or(r.Schema, ReportSchema), cmp.Or(r.Data, ReportData)
+	r.Locale = cmp.Or(r.Locale, ReportLocale)
+	seen := map[string]string{m.Entry: "entry", ManifestPath: "manifest"}
+	for _, f := range []struct{ key, path string }{{"template", r.Template}, {"schema", r.Schema}, {"data", r.Data}, {"example", r.Example}} {
+		if f.path == "" {
+			continue
+		}
+		field := reportField + "." + f.key
+		if msg := pathProblem(f.path); msg != "" {
+			errs = append(errs, FieldError{Field: field, Message: fmt.Sprintf("%q %s", f.path, msg)})
+			continue
+		}
+		if other, ok := seen[f.path]; ok {
+			errs = append(errs, FieldError{Field: field, Message: fmt.Sprintf("%q is also the %s; use another path", f.path, other)})
+			continue
+		}
+		seen[f.path] = f.key
+	}
+	if _, err := language.Parse(r.Locale); err != nil {
+		errs = append(errs, FieldError{Field: reportField + ".locale", Message: fmt.Sprintf("%q is not a locale such as en-US or pt-BR", r.Locale)})
+	} else if r.Subject != "" {
+		if _, err := newReportTemplate("subject", r.Locale).Parse(r.Subject); err != nil {
+			errs = append(errs, FieldError{Field: reportField + ".subject", Message: templateMessage(err)})
+		}
+	}
+	for _, to := range r.To {
+		if _, err := mail.ParseAddress(to); err != nil {
+			errs = append(errs, FieldError{Field: reportField + ".to", Message: fmt.Sprintf("%q is not an email address", to)})
+		}
+	}
+	if r.Theme != nil {
+		if err := r.Theme.Validate(); err != nil {
+			errs = append(errs, FieldError{Field: reportField + ".theme", Message: strings.TrimPrefix(err.Error(), "email.style.")})
+		}
+	}
+	return errs
 }
 
 // Scopes of a db collection. A shared collection has one set of documents.

@@ -80,8 +80,15 @@ func (s *Service) Export(ctx context.Context, o ExportOpts) (ExportFile, error) 
 	if err != nil {
 		return ExportFile{}, err
 	}
-	x := exporter{s: s, ctx: ctx, a: a, n: n, src: src, images: o.Images}
-	switch o.Format {
+	return s.ExportSource(ctx, a, n, src, o.Format, o.Images)
+}
+
+// ExportSource writes the doc text src as if it were version n of a, in one
+// format: a report fill that is not saved uses it. The assets come from
+// version n.
+func (s *Service) ExportSource(ctx context.Context, a Artifact, n int, src []byte, f ExportFormat, images map[string]BlockImage) (ExportFile, error) {
+	x := exporter{s: s, ctx: ctx, a: a, n: n, src: src, images: images}
+	switch f {
 	case ExportMarkdown:
 		return x.markdown()
 	case ExportHTML:
