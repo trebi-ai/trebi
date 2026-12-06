@@ -3,6 +3,7 @@
   "type": "hello",
   "caps": [
     "mcp",
-    "mobile"
+    "mobile",
+    "shares"
   ]
 }

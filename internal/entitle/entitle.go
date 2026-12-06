@@ -16,6 +16,7 @@ const (
 	HostedIngress Feature = "hosted_ingress"
 	Backup        Feature = "backup"
 	Requests      Feature = "requests"
+	HostedShares  Feature = "hosted_shares"
 )
 
 // State is the grant cached in the cloud_link row. It gates what the UI

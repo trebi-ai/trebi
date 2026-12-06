@@ -37,10 +37,11 @@ A network can block the Cloudflare IPs of `trebi.ai` and leave the `workers.dev`
 | `relay_close` | `relay-close.v1.json` | `v`, `type`, `sid`, `reason` |
 | `mcp_response` | `mcp-response.v1.json` | `v`, `type`, `id`, `status`, `headers`, `body` |
 | `login_result` | `login-result.v1.json` | `v`, `type`, `id`, `status`, `title`, `message` |
+| `share_result` | `share-result.v1.json` | `v`, `type`, `id`, `status`, `result`, `error` |
 
 `heartbeat.capabilities` is optional. The daemon sends it on the first heartbeat of a socket and again only when the summary changes. It has `os`, `arch`, `version`, `time_zone`, `harnesses`, and `connectors`. `time_zone` is optional. It is the IANA name of the time zone of the machine, for example `America/Sao_Paulo`. The cloud uses it for the times in alert mail. When it is absent or not valid, the cloud uses UTC. Each harness or connector item has `name`, `state`, and an optional `version`; a connector item also has `type`. A state is `ready`, `missing`, `not_installed`, `off`, `logged_out`, `error`, or `unknown`. The summary has names and states only, never a secret. The cloud keeps the last summary for the roster (see "Machines"). It drops unknown fields, items with a bad name or state, and each value that looks like a secret. It drops a summary of more than 16 KiB.
 
-`hello.caps` is optional. An absent or empty list means no remote MCP and no phone access. The cap `mcp` turns on remote MCP. The cap `mobile` turns on phone access. `alert.summary` is notification text, not a run log. `alert.kind` is `approval` or `request` (`alert-request.v1.json`). The cloud sends a push for both kinds. `message_id` is the inbox item id. The daemon stores the item before it sends the frame. The push opens `/inbox/<message_id>` in the app. `ack.id` is the ingress id. See "Relay" for `relay_frame` and `relay_close`.
+`hello.caps` is optional. An absent or empty list means no remote MCP and no phone access. The cap `mcp` turns on remote MCP. The cap `mobile` turns on phone access. The cap `shares` turns on live calls of hosted shares. `alert.summary` is notification text, not a run log. `alert.kind` is `approval` or `request` (`alert-request.v1.json`). The cloud sends a push for both kinds. `message_id` is the inbox item id. The daemon stores the item before it sends the frame. The push opens `/inbox/<message_id>` in the app. `ack.id` is the ingress id. See "Relay" for `relay_frame` and `relay_close`.
 
 ## Socket frames, cloud to daemon
 
@@ -55,6 +56,7 @@ A network can block the Cloudflare IPs of `trebi.ai` and leave the `workers.dev`
 | `entitlement` | `entitlement.v1.json` | `v`, `type`, `plan`, `features` |
 | `mcp_request` | `mcp-request.v1.json` | `v`, `type`, `id`, `client`, `scope`, `headers`, `body` |
 | `login_return` | `login-return.v1.json` | `v`, `type`, `id`, `state`, `code`, `iss`, `error`, `error_description` |
+| `share_call` | `share-call.v1.json` | `v`, `type`, `id`, `share_id`, `artifact_id`, `version`, `call` |
 
 `hello_ok.features` is a cache hint. The worker checks the plan again before every granted action. Kind `email` carries `ingress-message.v1.json`. Kind `webhook` carries `webhook-ingress.v1.json`. An approval reply is an `ingress` frame of kind `email`. There is no decision frame.
 
@@ -194,6 +196,42 @@ The `handshake` rules are `query_echo:<param>`, `json_echo:<field>`, `header_ech
 - `ok:GET`, `ok:HEAD`: the method matches and no echo rule matched. Answer 200 with no body.
 
 The cloud forwards an echo match with `handshake: true`. It does not forward an `ok` match. A request that matches no rule is a normal delivery: its method must be `POST`, `PUT`, or `PATCH`, else the cloud answers 405. The cloud answers a normal delivery with 204 and buffers it. `hook-handshake.v1.json` holds the cases that the cloud and the daemon both run.
+
+## Shares
+
+A share is a copy of one artifact version on the cloud, behind a password. A viewer opens it at the share host (`share.trebi.ai/<id>`). The page files come from the content host. The plan grant `hosted_shares` gates sharing. The worker checks the grant on each signed call and on each open of a share. A share is paused while the grant is lapsed.
+
+The daemon uploads files to the cloud. The cloud stores each file by its sha256, so the daemon uploads only the files that the cloud does not hold.
+
+| Method | Route | Auth | Body | Reply |
+|---|---|---|---|---|
+| `POST` | `/v1/shares` | device signature | `share-request.v1.json` | `201 share-record.v1.json` |
+| `PUT` | `/v1/shares/{id}` | device signature | `share-request.v1.json` | `share-record.v1.json` |
+| `DELETE` | `/v1/shares/{id}` | device signature | | `204` |
+| `POST` | `/v1/shares/blobs/check` | device signature | `share-blobs-check-request.v1.json` | `share-blobs-check-response.v1.json` |
+| `PUT` | `/v1/shares/blobs/{sha256}` | device signature | the raw file bytes, at most 64 MiB | `204` |
+| `POST` | `/v1/shares/blobs/{sha256}/uploads` | device signature | | `201 {"upload_id"}` |
+| `PUT` | `/v1/shares/blobs/{sha256}/uploads/{upload_id}/parts/{n}` | device signature | one part of the file, 32 MiB except the last | `{"etag"}` |
+| `POST` | `/v1/shares/blobs/{sha256}/uploads/{upload_id}/complete` | device signature | `{"parts":[{"n","etag"}]}` | `204` |
+
+- `POST /v1/shares` makes a share for `artifact_id` and answers with the share id and the link. The daemon owns one share for each artifact. A second `POST` for the same `artifact_id` from the same machine answers 409 `exists`.
+- `PUT /v1/shares/{id}` replaces the settings and the file list of the share. A `password` raises `password_version` and ends each open viewer token. A request with no `password` keeps the password. A `password` has at least 8 characters. The cloud stores only a hash of it.
+- `follow` is `newest` or `version`. With `version`, `version` is the version number that the share holds. `data` is `copy` or `live`. With `live`, the cloud forwards calls to the machine. `actions` lists the page actions that a viewer can run and that change data. `expires_at` is RFC3339. An absent value means that the link does not expire. `auth.kind` is `password`.
+- `files` lists each file of the shared version by `path`, `sha256` (64 lowercase hex chars), `mime`, and `size` in bytes. Parquet files of datasets are files under `data/`. `datasets` names each dataset with the path of its index file in `index_path`.
+- `PUT /v1/shares/{id}` answers 409 `missing_blobs` (`share-missing-error.v1.json`) when a file of the request is not in storage. `missing` lists the hashes. The daemon uploads them and sends the request again.
+- `POST /v1/shares/blobs/check` takes at most 500 hashes and answers the hashes that the cloud does not hold. A file above 64 MiB goes in parts. The cloud checks the sha256 and the size when the upload completes. A mismatch answers 422 `blob_mismatch`.
+- `DELETE /v1/shares/{id}` ends the share. The cloud removes its rows. A later open of the link is a 404. A machine that leaves the account loses its shares.
+- An error is `{"error":{"code","message"}}`. The codes are `shares_required` (403, the plan has no `hosted_shares`), `not_found`, `exists`, `missing_blobs`, `blob_mismatch`, `quota_exceeded` (413), `rate_limited`, and `validation`.
+
+### Live calls
+
+When a viewer page calls a live dataset, a connection operation, or a picked action, the cloud sends one `share_call`. The daemon answers with exactly one `share_result` with the same `id`. A result with an unknown `id` is dropped and counted. The cloud sends `share_call` only when the last `hello` had the cap `shares`.
+
+- `call` is one `trebi-artifact/1` request. `result` is the `trebi-artifact/1` response. Each is at most 4 MiB.
+- `status` is `ok`, `refused`, `error`, or `busy`. `ok` carries `result`. The other values carry `error` with `code` and `message`.
+- The daemon refuses a call with `refused` when the share does not exist, has expired, or does not match `version`. It also refuses a write that the owner did not pick in `actions`. `off` means that the machine has no handler for shares.
+- The cloud answers the viewer with an error when the machine is offline (`offline`), when the hello had no cap `shares` (`off`), when the wait passes 30 seconds, and when 32 calls are open (`busy`).
+- The cloud never decodes, logs, or stores `call` or `result`. It reads only `id` and `status`.
 
 ## Versioning
 

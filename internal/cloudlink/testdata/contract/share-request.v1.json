@@ -1,0 +1,38 @@
+{
+  "artifact_id": "01JA4000000000000000000001",
+  "title": "Weekly sales",
+  "type": "html",
+  "password": "correct horse battery",
+  "follow": "version",
+  "version": 3,
+  "data": "copy",
+  "actions": [
+    "notes.add"
+  ],
+  "expires_at": "2027-01-05T12:00:00Z",
+  "auth": {
+    "kind": "password"
+  },
+  "files": [
+    {
+      "path": "index.html",
+      "sha256": "3f786850e387550fdab836ed7e6dc881de23001b9e4f4b3b1c8a5f6e5c1a2b3d",
+      "mime": "text/html; charset=utf-8",
+      "size": 18342
+    },
+    {
+      "path": "data/sales.parquet",
+      "sha256": "9b74c9897bac770ffc029102a200c5de3a0b1d6e8f4a7c2d5e9f1a3b6c8d0e2f",
+      "mime": "application/vnd.apache.parquet",
+      "size": 904211
+    }
+  ],
+  "datasets": [
+    {
+      "name": "sales",
+      "index_path": "data/sales.parquet",
+      "updated_at": "2026-12-05T09:30:00Z"
+    }
+  ],
+  "data_at": "2026-12-05T09:30:00Z"
+}

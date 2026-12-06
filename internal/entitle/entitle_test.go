@@ -24,7 +24,7 @@ func TestFeatureNamesMatchContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	local := []Feature{Watchdog, RemoteAccess, HostedIngress, Backup, Requests}
+	local := []Feature{Watchdog, RemoteAccess, HostedIngress, Backup, Requests, HostedShares}
 	if len(local) != len(fixture.Features) {
 		t.Fatalf("contract has %d features, entitle declares %d", len(fixture.Features), len(local))
 	}

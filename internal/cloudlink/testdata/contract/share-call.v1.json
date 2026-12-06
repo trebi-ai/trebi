@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "type": "share_call",
+  "id": "01JA5000000000000000000001",
+  "share_id": "k3q8m2x7v9n4p6t1w5y0z8bc",
+  "artifact_id": "01JA4000000000000000000001",
+  "version": 3,
+  "call": {
+    "v": "trebi-artifact/1",
+    "type": "request",
+    "id": "r1",
+    "capability": "data",
+    "method": "data.list",
+    "args": {
+      "dataset": "sales"
+    }
+  }
+}

@@ -515,6 +515,8 @@ var frameDecoders = map[string]func([]byte) (any, error){
 	"mcp_response":   decodeAs[McpResponse],
 	"login_return":   decodeAs[LoginReturn],
 	"login_result":   decodeAs[LoginResult],
+	"share_call":     decodeAs[ShareCall],
+	"share_result":   decodeAs[ShareResult],
 }
 
 func decodeAs[T any](raw []byte) (any, error) {

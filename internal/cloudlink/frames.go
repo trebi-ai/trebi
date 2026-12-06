@@ -22,6 +22,8 @@ const (
 	CapMCP = "mcp"
 	// CapMobile tells the cloud that phone access is on for this machine.
 	CapMobile = "mobile"
+	// CapShares tells the cloud that the machine answers calls of hosted shares.
+	CapShares = "shares"
 )
 
 // Heartbeat re-arms the device alarm. Capabilities is set only when the
@@ -221,3 +223,106 @@ const (
 	LoginFailed = "failed"
 	LoginGone   = "gone"
 )
+
+// ShareCall is one live call from a hosted share viewer. Call is a
+// trebi-artifact/1 request. The cloud does not store or log it.
+type ShareCall struct {
+	V          int             `json:"v"`
+	Type       string          `json:"type"`
+	ID         string          `json:"id"`
+	ShareID    string          `json:"share_id"`
+	ArtifactID string          `json:"artifact_id"`
+	Version    int             `json:"version"`
+	Call       json.RawMessage `json:"call"`
+}
+
+// ShareResult is the daemon reply to the ShareCall with the same ID.
+// Result is a trebi-artifact/1 response. The cloud does not store or log it.
+type ShareResult struct {
+	V      int             `json:"v"`
+	Type   string          `json:"type"`
+	ID     string          `json:"id"`
+	Status string          `json:"status"` // ok | refused | error | busy
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *ShareError     `json:"error,omitempty"`
+}
+
+// ShareError says why a ShareResult is not ok.
+type ShareError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// Share result statuses.
+const (
+	ShareOK      = "ok"
+	ShareRefused = "refused"
+	ShareFailed  = "error"
+	ShareBusy    = "busy"
+)
+
+// ShareRequest is the body of POST /v1/shares and PUT /v1/shares/{id}.
+// Password is empty on an update that keeps the password.
+type ShareRequest struct {
+	ArtifactID string         `json:"artifact_id"`
+	Title      string         `json:"title"`
+	Type       string         `json:"type"`
+	Password   string         `json:"password,omitempty"`
+	Follow     string         `json:"follow"` // newest | version
+	Version    int            `json:"version,omitempty"`
+	Data       string         `json:"data"` // copy | live
+	Actions    []string       `json:"actions"`
+	ExpiresAt  string         `json:"expires_at,omitempty"`
+	Auth       ShareAuth      `json:"auth"`
+	Files      []ShareFile    `json:"files"`
+	Datasets   []ShareDataset `json:"datasets"`
+	DataAt     string         `json:"data_at,omitempty"`
+}
+
+// ShareAuth is how a viewer proves access. Only kind password exists.
+type ShareAuth struct {
+	Kind string `json:"kind"`
+}
+
+// ShareFile is one file of the shared version, stored by content hash.
+type ShareFile struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+	MIME   string `json:"mime"`
+	Size   int64  `json:"size"`
+}
+
+// ShareDataset is one dataset of the share. IndexPath names its Parquet index file.
+type ShareDataset struct {
+	Name      string `json:"name"`
+	IndexPath string `json:"index_path"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+// ShareRecord is the cloud answer to a create or an update.
+type ShareRecord struct {
+	ID              string `json:"id"`
+	URL             string `json:"url"`
+	PasswordVersion int    `json:"password_version"`
+	ExpiresAt       string `json:"expires_at,omitempty"`
+}
+
+// ShareBlobsRequest is the body of POST /v1/shares/blobs/check.
+type ShareBlobsRequest struct {
+	SHAs []string `json:"shas"`
+}
+
+// ShareBlobsResponse lists the hashes that the cloud does not hold.
+type ShareBlobsResponse struct {
+	Missing []string `json:"missing"`
+}
+
+// CodeMissingBlobs is the 409 code of a share that names files the cloud lacks.
+const CodeMissingBlobs = "missing_blobs"
+
+// ShareMissingBody is the error object of a 409 missing_blobs answer.
+type ShareMissingBody struct {
+	Code    string   `json:"code"`
+	Message string   `json:"message"`
+	Missing []string `json:"missing"`
+}

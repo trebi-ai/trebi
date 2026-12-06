@@ -17,7 +17,7 @@ func TestContractFixtures(t *testing.T) {
 
 	var hello Hello
 	mustDecode(t, dir, "hello.v1.json", &hello)
-	if hello.V != ContractV || hello.Type != "hello" || len(hello.Caps) != 2 || hello.Caps[0] != CapMCP || hello.Caps[1] != CapMobile {
+	if hello.V != ContractV || hello.Type != "hello" || len(hello.Caps) != 3 || hello.Caps[0] != CapMCP || hello.Caps[1] != CapMobile || hello.Caps[2] != CapShares {
 		t.Errorf("hello = %+v", hello)
 	}
 
@@ -117,7 +117,7 @@ func TestContractFixtures(t *testing.T) {
 
 	var ent Entitlement
 	mustDecode(t, dir, "entitlement.v1.json", &ent)
-	if ent.V != ContractV || ent.Plan != "pro_cloud" || len(ent.Features) != 5 {
+	if ent.V != ContractV || ent.Plan != "pro_cloud" || len(ent.Features) != 6 || ent.Features[5] != "hosted_shares" {
 		t.Errorf("entitlement = %+v", ent)
 	}
 
@@ -160,6 +160,60 @@ func TestContractFixtures(t *testing.T) {
 	mustDecode(t, dir, "login-result.v1.json", &lres)
 	if lres.V != ContractV || lres.Type != "login_result" || lres.ID != lret.ID || lres.Status != LoginDone || lres.Title == "" {
 		t.Errorf("login_result = %+v", lres)
+	}
+
+	var scall ShareCall
+	mustDecodeStrict(t, dir, "share-call.v1.json", &scall)
+	if scall.V != ContractV || scall.Type != "share_call" || scall.ID == "" || scall.ShareID == "" || scall.ArtifactID == "" || scall.Version != 3 {
+		t.Errorf("share_call = %+v", scall)
+	}
+	var sreq struct {
+		V      string `json:"v"`
+		Type   string `json:"type"`
+		Method string `json:"method"`
+	}
+	if err := json.Unmarshal(scall.Call, &sreq); err != nil || sreq.V != "trebi-artifact/1" || sreq.Type != "request" || sreq.Method == "" {
+		t.Errorf("share_call call = %s %v", scall.Call, err)
+	}
+	var sres ShareResult
+	mustDecodeStrict(t, dir, "share-result.v1.json", &sres)
+	if sres.V != ContractV || sres.Type != "share_result" || sres.ID != scall.ID || sres.Status != ShareOK || len(sres.Result) == 0 || sres.Error != nil {
+		t.Errorf("share_result = %+v", sres)
+	}
+
+	var share ShareRequest
+	mustDecodeStrict(t, dir, "share-request.v1.json", &share)
+	if share.ArtifactID != scall.ArtifactID || share.Title == "" || share.Type == "" || len(share.Password) < 8 || share.Follow != "version" || share.Version != 3 ||
+		share.Data != "copy" || len(share.Actions) != 1 || share.ExpiresAt == "" || share.Auth.Kind != "password" || len(share.Files) != 2 ||
+		len(share.Datasets) != 1 || share.Datasets[0].Name == "" || share.Datasets[0].IndexPath != share.Files[1].Path || share.DataAt == "" {
+		t.Errorf("share request = %+v", share)
+	}
+	for _, f := range share.Files {
+		if f.Path == "" || len(f.SHA256) != 64 || f.MIME == "" || f.Size < 1 {
+			t.Errorf("share file = %+v", f)
+		}
+	}
+	var record ShareRecord
+	mustDecodeStrict(t, dir, "share-record.v1.json", &record)
+	if record.ID == "" || !strings.HasSuffix(record.URL, "/"+record.ID) || record.PasswordVersion != 1 || record.ExpiresAt != share.ExpiresAt {
+		t.Errorf("share record = %+v", record)
+	}
+	var missingErr struct {
+		Error ShareMissingBody `json:"error"`
+	}
+	mustDecodeStrict(t, dir, "share-missing-error.v1.json", &missingErr)
+	if missingErr.Error.Code != CodeMissingBlobs || missingErr.Error.Message == "" || len(missingErr.Error.Missing) != 1 || missingErr.Error.Missing[0] != share.Files[1].SHA256 {
+		t.Errorf("share missing error = %+v", missingErr)
+	}
+	var check ShareBlobsRequest
+	mustDecodeStrict(t, dir, "share-blobs-check-request.v1.json", &check)
+	if len(check.SHAs) != 2 || check.SHAs[0] != share.Files[0].SHA256 || check.SHAs[1] != share.Files[1].SHA256 {
+		t.Errorf("share blobs check request = %+v", check)
+	}
+	var checked ShareBlobsResponse
+	mustDecodeStrict(t, dir, "share-blobs-check-response.v1.json", &checked)
+	if len(checked.Missing) != 1 || checked.Missing[0] != check.SHAs[1] {
+		t.Errorf("share blobs check response = %+v", checked)
 	}
 
 	var roster Roster
@@ -210,7 +264,7 @@ func TestContractFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	for _, needle := range []string{"workspace-move-request.v1.json", "workspace-move-response.v1.json", "workspace-move-error.v1.json", "X-Trebi-Device", "X-Trebi-Signature", "webhook-ingress.v1.json", "hook-handshake.v1.json", "hook-mint-request.v1.json", "ingress-message.v1.json", "mcp-request.v1.json", "mcp-response.v1.json", "login-return.v1.json", "login-result.v1.json", "relay-open.v1.json", "relay-close.v1.json", "client-revoked.v1.json", "claim-mint-request.v1.json", "phone-api.v1.json", "machines-response.v1.json", "workspace-index-request.v1.json", "machine-limit-error.v1.json", "time_zone", "4409", "4410"} {
+	for _, needle := range []string{"workspace-move-request.v1.json", "workspace-move-response.v1.json", "workspace-move-error.v1.json", "X-Trebi-Device", "X-Trebi-Signature", "webhook-ingress.v1.json", "hook-handshake.v1.json", "hook-mint-request.v1.json", "ingress-message.v1.json", "mcp-request.v1.json", "mcp-response.v1.json", "login-return.v1.json", "login-result.v1.json", "relay-open.v1.json", "relay-close.v1.json", "client-revoked.v1.json", "claim-mint-request.v1.json", "phone-api.v1.json", "machines-response.v1.json", "workspace-index-request.v1.json", "machine-limit-error.v1.json", "time_zone", "4409", "4410", "share-call.v1.json", "share-result.v1.json", "share-request.v1.json", "share-record.v1.json", "share-missing-error.v1.json", "share-blobs-check-request.v1.json", "share-blobs-check-response.v1.json", "hosted_shares", "never decodes, logs, or stores"} {
 		if !strings.Contains(text, needle) {
 			t.Errorf("CONTRACT.md missing %s", needle)
 		}
@@ -270,6 +324,11 @@ func TestDecodeFrameRoundTrip(t *testing.T) {
 	mustDecode(t, dir, "login-return.v1.json", &lret)
 	var lres LoginResult
 	mustDecode(t, dir, "login-result.v1.json", &lres)
+	var scall ShareCall
+	mustDecode(t, dir, "share-call.v1.json", &scall)
+	var sres ShareResult
+	mustDecode(t, dir, "share-result.v1.json", &sres)
+	refused := ShareResult{V: ContractV, Type: "share_result", ID: scall.ID, Status: ShareRefused, Error: &ShareError{Code: "off", Message: "Sharing is off."}}
 
 	for _, tc := range []struct {
 		name string
@@ -291,6 +350,9 @@ func TestDecodeFrameRoundTrip(t *testing.T) {
 		{"mcp_response", "mcp_response", mres},
 		{"login_return", "login_return", lret},
 		{"login_result", "login_result", lres},
+		{"share_call", "share_call", scall},
+		{"share_result", "share_result", sres},
+		{"share_result/refused", "share_result", refused},
 		{"ingress/email", "ingress", emailIngress},
 		{"ingress/webhook", "ingress", hookIngress},
 	} {

@@ -1,0 +1,9 @@
+{
+  "error": {
+    "code": "missing_blobs",
+    "message": "The share names files that the cloud does not hold.",
+    "missing": [
+      "9b74c9897bac770ffc029102a200c5de3a0b1d6e8f4a7c2d5e9f1a3b6c8d0e2f"
+    ]
+  }
+}
