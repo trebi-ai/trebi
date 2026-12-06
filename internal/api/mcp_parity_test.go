@@ -67,10 +67,13 @@ func TestAlertActionsReachCatalog(t *testing.T) {
 		}
 	}
 	mux := mcpTestMux()
-	for _, kind := range []alerts.Kind{alerts.KindJobStalled, alerts.KindRunStuck, alerts.KindSkipBlocked, alerts.KindRequestReminder, alerts.KindSendHeld} {
+	for _, kind := range []alerts.Kind{alerts.KindJobStalled, alerts.KindRunStuck, alerts.KindSkipBlocked, alerts.KindRequestReminder, alerts.KindSendHeld, alerts.KindArtifactAccess} {
 		opts := alerts.RaiseOpts{Kind: kind, WorkspaceID: "ws", JobID: "job_1", RunID: "01ABC", RequestID: "req_1"}
-		if kind == alerts.KindSendHeld {
+		switch kind {
+		case alerts.KindSendHeld:
 			opts.Subject = "send/held/ob1"
+		case alerts.KindArtifactAccess:
+			opts.Subject = "artifact/art_1/access"
 		}
 		id, err := svc.Raise(t.Context(), opts)
 		if err != nil {
@@ -327,6 +330,7 @@ var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe li
 	{Name: "folders", Type: "array"}, {Name: "admins", Type: "array"}, {Name: "admin", Type: "string"},
 	{Name: "files", Type: "array"}, {Name: "remove", Type: "array"}, {Name: "edits", Type: "array"},
 	{Name: "path", Type: "string"}, {Name: "from_dir", Type: "string"}, {Name: "base_rev", Type: "number"},
+	{Name: "decision", Type: "string"}, {Name: "operations", Type: "array"},
 }
 
 // probeValue returns a value that differs from what the sample carries, so a

@@ -154,7 +154,7 @@ trebi artifact put weekly-report --from report.md --base 3
 
 ## Versions and pins
 
-Trebi keeps the newest 10 versions of each artifact. It never deletes a pinned version, the live version, or a version that a mail sent. Those versions do not count toward the 10. All saves of one run make one version. Saves of one writer less than 30 minutes apart make one version too. `trebi artifact pin <name>@<n>` keeps a version; `--off` removes the pin. Only the user can pin. Each save returns a `rev` that counts the saves into one version. A save with `--base-rev` fails when the `rev` of the latest version is different.
+Trebi keeps the newest 10 versions of each artifact. It never deletes a pinned version or a version that a mail sent. Those versions do not count toward the 10. All saves of one run make one version. Saves of one writer less than 30 minutes apart make one version too. `trebi artifact pin <name>@<n>` keeps a version; `--off` removes the pin. Only the user can pin. Each save returns a `rev` that counts the saves into one version. A save with `--base-rev` fails when the `rev` of the latest version is different.
 
 ## Live artifacts
 
@@ -194,7 +194,7 @@ trebi artifact snapshots sales-dashboard      # the snapshots, newest first
 - An HTML template reads `window.trebi.data` and `window.trebi.inputs`. The page has no network access.
 - A new version with no `--sources` keeps the sources of the latest version.
 
-When a run adds or changes a source, the user must allow it first. The save prints a line about it, and the user gets an inbox item. Until the user allows it, a refresh uses the last allowed version. The user decides with `trebi artifact approve <name>@<n>` or `trebi artifact deny <name>@<n>`.
+See "Apps: what a page can use" for the access of an artifact to its sources. Until the user allows a source, a refresh fails with `pending_access`.
 
 An agent can refresh one artifact once a minute. A sooner refresh fails with `rate_limited`.
 
@@ -206,7 +206,31 @@ trebi artifact schedule sales-dashboard --every 24h
 trebi artifact schedule sales-dashboard --off
 ```
 
-Only the user can approve, deny, or schedule.
+Only the user can schedule.
+
+## Apps: what a page can use
+
+An app is a bundle with a `trebi.json` manifest. The manifest names the connection operations that the page uses. The user must allow each operation for the artifact. The access belongs to the artifact, not to one version.
+
+```json
+{
+  "entry": "index.html",
+  "capabilities": {
+    "connectors": {
+      "read": [{"connection": "hubspot", "operation": "deals"}],
+      "write": ["hubspot.update_deal"]
+    }
+  },
+  "datasets": {"deals": {"source": {"connection": "hubspot", "operation": "deals"}}}
+}
+```
+
+- Each entry is `{"connection", "operation"}` or the text `connection.operation`. An operation under `read`, and the `source` of a dataset, must be read-only. An operation under `write` can change data.
+- A save of the user allows all operations of the save. A save of a run, a job, or the assistant adds each new operation as `pending`. The user gets one inbox item for the artifact, with the buttons Allow and Deny. An operation that is already allowed or denied keeps its state.
+- `trebi artifact access <name>` lists the operations with their state, the mode, and the gate of the connection.
+- `trebi artifact access allow <name>` and `trebi artifact access deny <name>` decide every pending operation. Add `--op <connection.operation>` (repeat it) to decide only some.
+- `trebi artifact access set <name> <connection.operation> --mode allow` lets the page run that write with no dialog, for this artifact only. The gate of the operation of the connection does not change. `--state denied` takes the access back. A read operation has no mode.
+- Only the user can allow, deny, or change the access. An agent gets `forbidden`.
 
 ## Connection operations
 

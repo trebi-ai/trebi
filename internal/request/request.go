@@ -3562,11 +3562,40 @@ func (a ArtifactRef) ContentPath(n string, o ContentOpts) string {
 	return a.path("/versions/"+url.PathEscape(n)+"/content", q)
 }
 
-// Decide builds POST /v1/artifacts/{id}/versions/{n}/decide. decision is
-// approve or deny.
-func (a ArtifactRef) Decide(n, decision string) HTTPRequest {
-	return HTTPRequest{Method: "POST", Path: a.path("/versions/"+url.PathEscape(n)+"/decide", nil),
-		Body: map[string]any{"decision": decision}}
+// AccessPath builds GET /v1/artifacts/{id}/access.
+func (a ArtifactRef) AccessPath() string { return a.path("/access", nil) }
+
+// AccessDecide builds POST /v1/artifacts/{id}/access/decide. decision is
+// allow or deny. Each op is "connection.operation"; none means every
+// pending operation.
+func (a ArtifactRef) AccessDecide(decision string, ops []string) HTTPRequest {
+	body := map[string]any{"decision": decision}
+	if len(ops) > 0 {
+		list := make([]any, len(ops))
+		for i, op := range ops {
+			conn, name, ok := strings.Cut(op, ".")
+			list[i] = op // the API refuses a text that is not connection.operation
+			if ok {
+				list[i] = map[string]any{"connection": conn, "operation": name}
+			}
+		}
+		body["operations"] = list
+	}
+	return HTTPRequest{Method: "POST", Path: a.path("/access/decide", nil), Body: body}
+}
+
+// AccessSet builds PATCH /v1/artifacts/{id}/access. op is "connection.operation".
+// An empty state or mode stays out of the body.
+func (a ArtifactRef) AccessSet(op, state, mode string) HTTPRequest {
+	conn, name, _ := strings.Cut(op, ".")
+	body := map[string]any{"connection": conn, "operation": name}
+	if state != "" {
+		body["state"] = state
+	}
+	if mode != "" {
+		body["mode"] = mode
+	}
+	return HTTPRequest{Method: "PATCH", Path: a.path("/access", nil), Body: body}
 }
 
 // Refresh builds POST /v1/artifacts/{id}/refresh.

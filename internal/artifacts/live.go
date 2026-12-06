@@ -17,7 +17,6 @@ import (
 
 	"github.com/oklog/ulid/v2"
 
-	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/email"
 )
@@ -59,9 +58,6 @@ var (
 	sourceNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 	paramRefRE   = regexp.MustCompile(`^\{param\.([a-z][a-z0-9_]{0,31})\}$`)
 )
-
-// ErrPendingApproval is a refresh of a live artifact with no approved version.
-var ErrPendingApproval = errors.New("the sources of this artifact wait for the approval of the user")
 
 // RateLimitError is a refresh that comes too soon after the last one.
 type RateLimitError struct{ RetryAfter time.Duration }
@@ -213,18 +209,6 @@ func (l *Live) Inputs(in map[string]string) (given, values map[string]string, er
 	return given, values, nil
 }
 
-// canonical compares the sources and the parameters: a new enum value also
-// changes what a source can read.
-func (l *Live) canonical() string {
-	if l == nil {
-		return ""
-	}
-	p := slices.Clone(l.Params)
-	slices.SortFunc(p, func(a, b Param) int { return strings.Compare(a.Name, b.Name) })
-	b, _ := json.Marshal(p)
-	return CanonicalSources(l.Sources) + string(b)
-}
-
 // Check validates the parameters and the sources. Each error names its field.
 
 // bindInput returns a copy of input with each {param.x} replaced.
@@ -251,111 +235,17 @@ func bindInput(v any, values map[string]string) any {
 	return v
 }
 
-// Sources runs and lists connection operations.
+// Sources runs and lists connection operations, and names a connection.
 type Sources interface {
 	Call(ctx context.Context, c connectors.CallOpts) (connectors.CallResult, error)
 	List(ctx context.Context, ws, ref string) ([]connectors.OperationView, error)
+	Title(ref string) string
 }
 
 // WithSources wires the connection operations that a live artifact reads.
 func (s *Service) WithSources(src Sources) *Service {
 	s.src = src
 	return s
-}
-
-// WithAlerts wires the inbox item of a version that waits for approval.
-func (s *Service) WithAlerts(a Alerter) *Service {
-	s.alerts = a
-	return s
-}
-
-// checkSources checks that each source names a read-only operation.
-func (s *Service) checkSources(ctx context.Context, ws string, l *Live) error {
-	if errs := l.Check(); len(errs) > 0 {
-		return &InvalidError{Fields: errs}
-	}
-	if s.src == nil {
-		return nil
-	}
-	var errs []FieldError
-	for i, src := range l.Sources {
-		ops, err := s.src.List(ctx, ws, src.Connection)
-		if err != nil {
-			errs = append(errs, FieldError{Field: fmt.Sprintf("sources[%d].connection", i), Message: err.Error()})
-			continue
-		}
-		at := slices.IndexFunc(ops, func(o connectors.OperationView) bool { return o.Name == src.Operation })
-		switch {
-		case at < 0:
-			errs = append(errs, FieldError{Field: fmt.Sprintf("sources[%d].operation", i),
-				Message: fmt.Sprintf("%s has no operation %s", src.Connection, src.Operation)})
-		case !ops[at].ReadOnly:
-			errs = append(errs, FieldError{Field: fmt.Sprintf("sources[%d].operation", i),
-				Message: fmt.Sprintf("%s of %s is not read-only", src.Operation, src.Connection)})
-		}
-	}
-	if len(errs) > 0 {
-		return &InvalidError{Fields: errs}
-	}
-	return nil
-}
-
-// sourceLabels names each source as "connection label: operation label".
-func (s *Service) sourceLabels(ctx context.Context, ws string, list []Source) []string {
-	out := make([]string, 0, len(list))
-	for _, src := range list {
-		label := src.Connection + ": " + src.Operation
-		if s.src != nil {
-			if ops, err := s.src.List(ctx, ws, src.Connection); err == nil {
-				if at := slices.IndexFunc(ops, func(o connectors.OperationView) bool { return o.Name == src.Operation }); at >= 0 {
-					label = src.Connection + ": " + ops[at].Label
-				}
-			}
-		}
-		out = append(out, label)
-	}
-	return out
-}
-
-// changedSources lists the sources of next that are new or differ from prev.
-func changedSources(prev, next *Live) []Source {
-	old := map[string]string{}
-	if prev != nil {
-		for _, s := range prev.Sources {
-			old[s.Name] = CanonicalSources([]Source{s})
-		}
-	}
-	var out []Source
-	for _, s := range next.Sources {
-		if old[s.Name] != CanonicalSources([]Source{s}) {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-// askApproval raises the inbox item of a pending version (E2).
-func (s *Service) askApproval(ctx context.Context, a *Artifact, n int, prev, next *Live) {
-	if s.alerts == nil {
-		return
-	}
-	changed := changedSources(prev, next)
-	if len(changed) == 0 {
-		changed = next.Sources // only the parameters changed
-	}
-	body := fmt.Sprintf("Version %d of %s reads data that you did not allow before: %s.",
-		n, a.Title, strings.Join(s.sourceLabels(ctx, a.Workspace, changed), ", "))
-	opts := alerts.RaiseOpts{Kind: alerts.KindArtifactSources, Subject: approvalSubject(a.ID, n),
-		Title: a.Title + " wants to read new data", Body: body, WorkspaceID: a.Workspace}
-	if n > 1 {
-		opts.Hint = fmt.Sprintf("Allow it, or keep version %d.", n-1)
-	}
-	if a.OwnerKind != OwnerAssistant {
-		opts.JobID = a.OwnerID
-	}
-	if _, err := s.alerts.Raise(ctx, opts); err != nil {
-		s.log.Warn("artifact approval item", "artifact_id", a.ID, "err", err)
-	}
 }
 
 // liveSpec is the live spec of the next version: the given one, else the
@@ -373,30 +263,6 @@ func liveSpec(ctx context.Context, tx *sql.Tx, cur *Artifact, given *Live, kind 
 		return nil, invalid("kind", "a live template must be markdown or html")
 	}
 	return spec, nil
-}
-
-// approve applies D7 to the next version of a. A save of the user, or a
-// spec equal to the spec of the live version, is approved and becomes the
-// live version. It returns the spec of the live version before the save.
-func approve(ctx context.Context, tx *sql.Tx, a *Artifact, spec *Live, o Origin) (string, *Live, error) {
-	if spec == nil {
-		return ApprovalNone, nil, nil
-	}
-	a.Live = true
-	var prev *Live
-	if a.LiveVersion != nil {
-		p, err := versionLive(ctx, tx, a.ID, *a.LiveVersion)
-		if err != nil {
-			return "", nil, err
-		}
-		prev = p
-	}
-	if o.Kind != OriginUser && (prev == nil || prev.canonical() != spec.canonical()) {
-		return ApprovalPending, prev, nil
-	}
-	n := a.LatestVersion
-	a.LiveVersion = &n
-	return ApprovalApproved, prev, nil
 }
 
 func versionLive(ctx context.Context, tx *sql.Tx, id string, n int) (*Live, error) {
@@ -434,58 +300,6 @@ func decodeLive(sources, params string) *Live {
 		_ = json.Unmarshal([]byte(params), &l.Params)
 	}
 	return l
-}
-
-func approvalSubject(id string, n int) string { return fmt.Sprintf("artifact/%s/%d", id, n) }
-
-// Approval states of a version.
-const (
-	ApprovalNone     = "none"
-	ApprovalPending  = "pending"
-	ApprovalApproved = "approved"
-	ApprovalDenied   = "denied"
-)
-
-// Decide approves or denies the sources of version n. An approved version
-// becomes the live version when it is newer than the current one.
-func (s *Service) Decide(ctx context.Context, id string, n int, approve bool, by string) (Artifact, error) {
-	a, err := s.Get(ctx, id)
-	if err != nil {
-		return Artifact{}, err
-	}
-	v, err := s.Version(ctx, id, n)
-	if err != nil {
-		return Artifact{}, err
-	}
-	if v.Approval == ApprovalNone {
-		return Artifact{}, invalid("version", "version %d has no data sources", n)
-	}
-	state := ApprovalDenied
-	if approve {
-		state = ApprovalApproved
-	}
-	live := a.LiveVersion
-	if approve && (live == nil || n > *live) {
-		live = &n
-	}
-	a.Revision++
-	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE artifact_versions SET approval=?, decided_by=?, decided_at=? WHERE artifact_id=? AND n=?`,
-			state, by, fmtTime(s.now()), id, n); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `UPDATE artifacts SET live_version=?, revision=? WHERE id=?`, nullInt(live), a.Revision, id)
-		return err
-	}, s.event("artifact.updated", "updated", &a, n))
-	if err != nil {
-		return Artifact{}, err
-	}
-	if s.alerts != nil {
-		if err := s.alerts.ResolveSubject(ctx, approvalSubject(id, n), "decided"); err != nil {
-			s.log.Warn("artifact approval resolve", "artifact_id", id, "err", err)
-		}
-	}
-	return s.Get(ctx, id)
 }
 
 // Snapshot is the data of one refresh of a live artifact. It never changes.
@@ -567,12 +381,17 @@ func (s *Service) Refresh(ctx context.Context, o RefreshOpts) (Snapshot, error) 
 	if !a.Live {
 		return Snapshot{}, invalid("artifact", "%s is not a live artifact", a.Name)
 	}
-	if a.LiveVersion == nil {
-		return Snapshot{}, ErrPendingApproval
-	}
-	v, err := s.Version(ctx, a.ID, *a.LiveVersion)
+	v, err := s.Version(ctx, a.ID, a.LatestVersion)
 	if err != nil {
 		return Snapshot{}, err
+	}
+	if v.Live == nil {
+		return Snapshot{}, invalid("artifact", "%s is not a live artifact", a.Name)
+	}
+	for _, op := range liveOps(v.Live) {
+		if _, err := s.allowed(ctx, a.ID, op); err != nil {
+			return Snapshot{}, err
+		}
 	}
 	given, values, err := v.Live.Inputs(o.Inputs)
 	if err != nil {

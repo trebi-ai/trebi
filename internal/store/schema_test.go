@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const goldenPath = "testdata/schema-v86.sql"
+const goldenPath = "testdata/schema-v87.sql"
 
 func TestBaseSchemaMatchesGolden(t *testing.T) {
 	t.Parallel()
@@ -331,5 +331,73 @@ func TestMigration86(t *testing.T) {
 		if err := s.DB().QueryRow(`SELECT count(*) FROM pragma_table_info('artifact_versions') WHERE name = ?`, col).Scan(&c); err != nil || c != 0 {
 			t.Errorf("column %s still exists (err %v)", col, err)
 		}
+	}
+}
+
+func TestMigration87(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 6 {
+		if err := applyStep(d, baseVersion+1+i, migrations()[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		`INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES ('w', 'w', '/w', 't', 't')`,
+		`INSERT INTO artifacts (id, workspace_id, owner_kind, owner_id, name, title, kind, latest_version, live_version, created_at, updated_at)
+		 VALUES ('art_1', 'w', 'assistant', '', 'r', 'R', 'html', 1, 1, 't', 't')`,
+		`INSERT INTO artifact_versions (artifact_id, n, size_bytes, origin_kind, approval, decided_by, decided_at, created_at, entry)
+		 VALUES ('art_1', 1, 5, 'user', 'approved', 'user', 't', 't', 'r.html')`,
+		`INSERT INTO inbox_items (id, kind, alert_kind, subject, created_at, updated_at)
+		 VALUES ('i1', 'approval', 'artifact_sources', 'artifact/art_1/1', 't', 't'), ('i2', 'approval', 'send_held', 'send/held/x', 't', 't')`,
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, c := range []struct{ table, col string }{
+		{"artifact_versions", "approval"}, {"artifact_versions", "decided_by"}, {"artifact_versions", "decided_at"}, {"artifacts", "live_version"},
+	} {
+		var n int
+		if err := s.DB().QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.col).Scan(&n); err != nil || n != 0 {
+			t.Errorf("column %s.%s still exists (err %v)", c.table, c.col, err)
+		}
+	}
+	if _, err := s.DB().Exec(`INSERT INTO artifact_access (artifact_id, connection, operation, state, requested_version, created_at, updated_at)
+		VALUES ('art_1', 'hubspot', 'deals', 'pending', 1, 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	var mode string
+	if err := s.DB().QueryRow(`SELECT mode FROM artifact_access WHERE artifact_id = 'art_1'`).Scan(&mode); err != nil || mode != "ask" {
+		t.Fatalf("default mode: %q (err %v)", mode, err)
+	}
+	var kinds string
+	if err := s.DB().QueryRow(`SELECT group_concat(alert_kind) FROM inbox_items`).Scan(&kinds); err != nil || kinds != "send_held" {
+		t.Fatalf("inbox kinds after the migration: %q (err %v)", kinds, err)
+	}
+	if _, err := s.DB().Exec(`DELETE FROM artifacts WHERE id = 'art_1'`); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM artifact_access`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("access rows after an artifact delete: %d (err %v)", left, err)
 	}
 }

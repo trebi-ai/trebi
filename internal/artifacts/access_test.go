@@ -1,0 +1,218 @@
+package artifacts
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const accessManifest = `{"entry":"index.html","capabilities":{"connectors":{
+	"read":[{"connection":"db","operation":"query"}],"write":["db.send"]}}}`
+
+func TestAccessOnSave(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	agent := Origin{Kind: OriginRun, RunID: "r1", OwnerKind: OwnerJob, OwnerID: "job1"}
+
+	t.Run("user", func(t *testing.T) {
+		t.Parallel()
+		s, _, al := newLiveService(t)
+		if _, err := putApp(t, s, Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}, accessManifest); err != nil {
+			t.Fatal(err)
+		}
+		got := grantStates(t, s, mustID(t, s))
+		if got["db.query"] != AccessAllowed || got["db.send"] != AccessAllowed || len(al.got) != 0 {
+			t.Fatalf("a user save must allow each operation: %v, items %+v", got, al.got)
+		}
+	})
+
+	t.Run("agent", func(t *testing.T) {
+		t.Parallel()
+		s, _, al := newLiveService(t)
+		if _, err := putApp(t, s, agent, accessManifest); err != nil {
+			t.Fatal(err)
+		}
+		id := mustID(t, s)
+		got := grantStates(t, s, id)
+		if got["db.query"] != AccessPending || got["db.send"] != AccessPending {
+			t.Fatalf("an agent save must leave each operation pending: %v", got)
+		}
+		if len(al.got) != 1 || al.got[0].Title != "Allow Pipeline review to use DB?" || al.got[0].Subject != "artifact/"+id+"/access" {
+			t.Fatalf("access item: %+v", al.got)
+		}
+		if !strings.Contains(al.got[0].Body, "Can read: DB, Run query") || !strings.Contains(al.got[0].Body, "Can change: DB, Send message") {
+			t.Fatalf("item body: %q", al.got[0].Body)
+		}
+		if a, _ := s.Get(ctx, id); a.PendingAccess != 2 {
+			t.Fatalf("pending count %d", a.PendingAccess)
+		}
+		if _, err := putApp(t, s, agent, accessManifest); err != nil {
+			t.Fatal(err)
+		}
+		if len(al.got) != 1 {
+			t.Fatalf("the same list must raise no new item: %+v", al.got)
+		}
+	})
+
+	t.Run("user decides by saving", func(t *testing.T) {
+		t.Parallel()
+		s, _, al := newLiveService(t)
+		if _, err := putApp(t, s, agent, accessManifest); err != nil {
+			t.Fatal(err)
+		}
+		id := mustID(t, s)
+		base := 1
+		if _, err := s.Put(ctx, PutOpts{Workspace: "ws1", ArtifactID: id, Base: &base, Origin: Origin{Kind: OriginUser},
+			Files: []FileInput{{Path: "index.html", Data: []byte("<p>edit</p>")}}}); err != nil {
+			t.Fatal(err)
+		}
+		got := grantStates(t, s, id)
+		if got["db.query"] != AccessAllowed || got["db.send"] != AccessAllowed || len(al.resolved) != 1 {
+			t.Fatalf("a user save must allow the pending operations: %v, resolved %v", got, al.resolved)
+		}
+	})
+}
+
+func TestAccessDecide(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _, al := newLiveService(t)
+	if _, err := putApp(t, s, Origin{Kind: OriginRun, RunID: "r1", OwnerKind: OwnerJob, OwnerID: "job1"}, accessManifest); err != nil {
+		t.Fatal(err)
+	}
+	id := mustID(t, s)
+	before, _ := s.Get(ctx, id)
+
+	grants, err := s.DecideAccess(ctx, id, DecideAccessOpts{Allow: true, Ops: []OpRef{{Connection: "db", Operation: "query"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(grants) != 2 || len(al.resolved) != 0 {
+		t.Fatalf("one operation is still pending: %+v, resolved %v", grants, al.resolved)
+	}
+	if got := grantStates(t, s, id); got["db.query"] != AccessAllowed || got["db.send"] != AccessPending {
+		t.Fatalf("states %v", got)
+	}
+	if _, err := s.allowed(ctx, id, OpRef{Connection: "db", Operation: "send"}); !errors.Is(err, ErrPendingAccess) {
+		t.Fatalf("a pending operation: %v", err)
+	}
+	if _, err := s.DecideAccess(ctx, id, DecideAccessOpts{Allow: false}); err != nil {
+		t.Fatal(err)
+	}
+	if got := grantStates(t, s, id); got["db.query"] != AccessAllowed || got["db.send"] != AccessDenied {
+		t.Fatalf("deny with no list must touch only the pending operations: %v", got)
+	}
+	if len(al.resolved) != 1 || al.resolved[0] != "artifact/"+id+"/access" {
+		t.Fatalf("the item must close when nothing is pending: %v", al.resolved)
+	}
+	after, _ := s.Get(ctx, id)
+	if after.Revision != before.Revision+2 {
+		t.Fatalf("revision %d, want %d", after.Revision, before.Revision+2)
+	}
+	if _, err := s.allowed(ctx, id, OpRef{Connection: "db", Operation: "send"}); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("a denied operation: %v", err)
+	}
+	var nd *NotDeclaredError
+	if _, err := s.allowed(ctx, id, OpRef{Connection: "db", Operation: "other"}); !errors.As(err, &nd) {
+		t.Fatalf("an operation with no row: %v", err)
+	}
+	var inv *InvalidError
+	if _, err := s.DecideAccess(ctx, id, DecideAccessOpts{Allow: true, Ops: []OpRef{{Connection: "db", Operation: "other"}}}); !errors.As(err, &inv) {
+		t.Fatalf("an unknown operation: %v", err)
+	}
+}
+
+func TestSetAccess(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _, _ := newLiveService(t)
+	if _, err := putApp(t, s, Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}, accessManifest); err != nil {
+		t.Fatal(err)
+	}
+	id := mustID(t, s)
+	g, err := s.SetAccess(ctx, id, SetAccessOpts{Connection: "db", Operation: "send", Mode: ModeAllow})
+	if err != nil || g.Mode != ModeAllow || g.State != AccessAllowed || !g.Write || g.Gate != "ask" {
+		t.Fatalf("set mode: %+v %v", g, err)
+	}
+	var inv *InvalidError
+	if _, err := s.SetAccess(ctx, id, SetAccessOpts{Connection: "db", Operation: "query", Mode: ModeAllow}); !errors.As(err, &inv) {
+		t.Fatalf("a mode on a read: %v", err)
+	}
+	if _, err := s.SetAccess(ctx, id, SetAccessOpts{Connection: "db", Operation: "send", State: "pending"}); !errors.As(err, &inv) {
+		t.Fatalf("a pending state: %v", err)
+	}
+	g, err = s.SetAccess(ctx, id, SetAccessOpts{Connection: "db", Operation: "query", State: AccessDenied})
+	if err != nil || g.State != AccessDenied {
+		t.Fatalf("deny: %+v %v", g, err)
+	}
+	if _, err := s.SetAccess(ctx, id, SetAccessOpts{Connection: "db", Operation: "nope", State: AccessDenied}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unknown operation: %v", err)
+	}
+}
+
+func TestCheckOpsRejectsWriteAsRead(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newLiveService(t)
+	user := Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}
+	cases := []struct{ name, manifest, field string }{
+		{"read list", `{"entry":"index.html","capabilities":{"connectors":{"read":["db.send"]}}}`,
+			"manifest.capabilities.connectors.read[0].operation"},
+		{"dataset source", `{"entry":"index.html","datasets":{"sales":{"source":{"connection":"db","operation":"send"}}}}`,
+			"manifest.datasets.sales.source.operation"},
+		{"no operation", `{"entry":"index.html","capabilities":{"connectors":{"write":["db.nope"]}}}`,
+			"manifest.capabilities.connectors.write[0].operation"},
+		{"bad reference", `{"entry":"index.html","capabilities":{"connectors":{"read":["db"]}}}`,
+			"manifest.capabilities.connectors.read[0]"},
+		{"bad list", `{"entry":"index.html","capabilities":{"connectors":{"change":[]}}}`,
+			"manifest.capabilities.connectors.change"},
+	}
+	for _, c := range cases {
+		_, err := putApp(t, s, user, c.manifest)
+		var inv *InvalidError
+		if !errors.As(err, &inv) || !slices.ContainsFunc(inv.Fields, func(f FieldError) bool { return f.Field == c.field }) {
+			t.Errorf("%s: want a field error at %s, got %v", c.name, c.field, err)
+		}
+	}
+	if _, err := putApp(t, s, user, `{"entry":"index.html","capabilities":{"connectors":{"write":["db.query"]}},
+		"datasets":{"sales":{"source":"db","query":"select 1"}}}`); err != nil {
+		t.Fatalf("a read operation as a write, and a text dataset source: %v", err)
+	}
+}
+
+func TestRequiredOps(t *testing.T) {
+	t.Parallel()
+	m, errs := ParseManifest([]byte(`{"entry":"index.html","capabilities":{"connectors":{"read":["a.x",{"connection":"b","operation":"y"}],
+		"write":["c.z"]}},"datasets":{"s":{"source":{"connection":"d","operation":"w"}},"t":{"source":"text"}}}`))
+	if len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	var got []string
+	for _, op := range RequiredOps(*m) {
+		got = append(got, op.key()+map[bool]string{true: ":write", false: ":read"}[op.Write])
+	}
+	want := []string{"a.x:read", "b.y:read", "c.z:write", "d.w:read"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+}
+
+func putApp(t *testing.T, s *Service, o Origin, manifest string) (Version, error) {
+	t.Helper()
+	return s.Put(context.Background(), PutOpts{Workspace: "ws1", Name: "review", Title: "Pipeline review", Origin: o,
+		Files: []FileInput{{Path: "index.html", Data: []byte("<p>hi</p>")}, {Path: "trebi.json", Data: []byte(manifest)}}})
+}
+
+func grantStates(t *testing.T, s *Service, id string) map[string]string {
+	t.Helper()
+	grants, err := s.Access(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, g := range grants {
+		out[g.Connection+"."+g.Operation] = g.State
+	}
+	return out
+}

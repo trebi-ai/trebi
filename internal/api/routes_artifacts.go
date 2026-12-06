@@ -43,7 +43,9 @@ func (s *Server) routeArtifacts(mux *http.ServeMux) { //nolint:dupl // a route t
 	mux.HandleFunc("GET /v1/artifacts/{id}/deliveries", s.handleArtifactDeliveries)
 	mux.HandleFunc("POST /v1/artifacts/{id}/ask", s.handleArtifactAsk)
 	mux.HandleFunc("POST /v1/artifacts/{id}/chat", s.handleArtifactChat)
-	mux.HandleFunc("POST /v1/artifacts/{id}/versions/{n}/decide", s.handleArtifactDecide)
+	mux.HandleFunc("GET /v1/artifacts/{id}/access", s.handleArtifactAccess)
+	mux.HandleFunc("POST /v1/artifacts/{id}/access/decide", s.handleArtifactAccessDecide)
+	mux.HandleFunc("PATCH /v1/artifacts/{id}/access", s.handleArtifactAccessSet)
 	mux.HandleFunc("POST /v1/artifacts/{id}/refresh", s.handleArtifactRefresh)
 	mux.HandleFunc("GET /v1/artifacts/{id}/snapshots", s.handleArtifactSnapshots)
 	mux.HandleFunc("GET /v1/artifacts/{id}/snapshots/{sid}", s.handleArtifactSnapshot)
@@ -68,6 +70,7 @@ func writeArtifactErr(w http.ResponseWriter, err error) {
 	var inv *artifacts.InvalidError
 	var in inputError
 	var rate *artifacts.RateLimitError
+	var undeclared *artifacts.NotDeclaredError
 	switch {
 	case errors.As(err, &in):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
@@ -75,8 +78,17 @@ func writeArtifactErr(w http.ResponseWriter, err error) {
 		w.Header().Set("Retry-After", strconv.Itoa(int(rate.RetryAfter.Seconds())+1))
 		writeErrDetails(w, http.StatusTooManyRequests, "rate_limited", err.Error(),
 			map[string]any{"retry_after_ms": rate.RetryAfter.Milliseconds()})
-	case errors.Is(err, artifacts.ErrPendingApproval):
-		writeErr(w, http.StatusConflict, "pending_approval", err.Error())
+	case errors.Is(err, artifacts.ErrPendingAccess):
+		writeErr(w, http.StatusConflict, "pending_access", err.Error())
+	case errors.Is(err, artifacts.ErrNotAllowed):
+		writeErr(w, http.StatusForbidden, "not_allowed", err.Error())
+	case errors.Is(err, artifacts.ErrDenied):
+		writeErr(w, http.StatusForbidden, "denied", err.Error())
+	case errors.As(err, &undeclared):
+		writeErrDetails(w, http.StatusForbidden, "not_declared", err.Error(),
+			map[string]any{"capability": undeclared.Capability, "name": undeclared.Name})
+	case errors.Is(err, artifacts.ErrUnauthorized):
+		writeErr(w, http.StatusUnauthorized, "unauthorized", err.Error())
 	case errors.As(err, &stale):
 		details := map[string]any{"latest": stale.Latest}
 		if stale.Rev > 0 {
@@ -1018,31 +1030,73 @@ func personOnly(w http.ResponseWriter, r *http.Request, msg string) bool {
 	return false
 }
 
-func (s *Server) handleArtifactDecide(w http.ResponseWriter, r *http.Request) {
-	if personOnly(w, r, "only a person can allow the data sources of a version") {
+func (s *Server) handleArtifactAccess(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.artifacts.Access(r.Context(), a.ID)
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleArtifactAccessDecide(w http.ResponseWriter, r *http.Request) {
+	if personOnly(w, r, "only a person can allow an artifact to use a connection") {
 		return
 	}
 	a, ok := s.artifactFor(w, r)
 	if !ok {
 		return
 	}
-	n, ok := versionFor(w, r, a)
-	if !ok {
-		return
-	}
 	var body struct {
-		Decision string `json:"decision"` // approve | deny
+		Decision   string            `json:"decision"` // allow | deny
+		Operations []artifacts.OpRef `json:"operations"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || (body.Decision != "approve" && body.Decision != "deny") {
-		writeErr(w, http.StatusBadRequest, "validation", "decision must be approve or deny")
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
-	out, err := s.artifacts.Decide(r.Context(), a.ID, n, body.Decision == "approve", artifacts.OriginUser)
+	if body.Decision != "allow" && body.Decision != "deny" {
+		writeErr(w, http.StatusBadRequest, "validation", "decision must be allow or deny")
+		return
+	}
+	items, err := s.artifacts.DecideAccess(r.Context(), a.ID, artifacts.DecideAccessOpts{
+		Allow: body.Decision == "allow", Ops: body.Operations, By: artifacts.OriginUser})
 	if err != nil {
 		writeArtifactErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleArtifactAccessSet(w http.ResponseWriter, r *http.Request) {
+	if personOnly(w, r, "only a person can change the access of an artifact") {
+		return
+	}
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Connection string `json:"connection"`
+		Operation  string `json:"operation"`
+		State      string `json:"state"`
+		Mode       string `json:"mode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Connection == "" || body.Operation == "" {
+		writeErr(w, http.StatusBadRequest, "validation", "connection and operation are required")
+		return
+	}
+	g, err := s.artifacts.SetAccess(r.Context(), a.ID, artifacts.SetAccessOpts{
+		Connection: body.Connection, Operation: body.Operation, State: body.State, Mode: body.Mode, By: artifacts.OriginUser})
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, g)
 }
 
 func (s *Server) handleArtifactRefresh(w http.ResponseWriter, r *http.Request) {
