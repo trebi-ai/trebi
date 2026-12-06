@@ -18,6 +18,8 @@ A React page is one `.jsx` or `.tsx` file with a default export component. Trebi
 
 A doc has `"type": "doc"` in `trebi.json`. Its entry is a Markdown file; the default is `doc.md`. Trebi shows a doc in the doc viewer. An element block is a top-level fence such as ```` ```t-chart #revenue ```` with a JSON body; each block needs a unique `id`. A doc can have comments. A comment points at a block (`block`), at a quote of the text (`quote`, with `prefix` and `suffix` to tell equal quotes apart), or at both. Use `comments` to read them, `comment` to add one or to reply, and `export` to get the doc as a file.
 
+A canvas has `"type": "canvas"` in `trebi.json`. Its entry is `canvas.json`: `{"v", "title", "boards": {<path>: {"x", "y", "w", "h", "title"}}, "order": [<path>], "notes": {<id>: {"x", "y", "text", "kind", "maxW"}}}`. Each board is one HTML file of the bundle, 1440 px wide by default; Trebi shows each one in its own frame on a surface with pan and zoom. A note of `kind` `title1` is the title of a row of boards. A board that is not an HTML file of the bundle, a `w` or `h` of 0 or more than 20,000, or an `order` entry that is not a board fails with `invalid`. To change one board, save that file with `put_files` in `patch` mode, or `edit` it.
+
 A bundle is a version with many files, for example a page with `index.html`, `app.js`, and `style.css`. A file has a path with `/` as separator, with no `..`, no leading `/`, and at most 256 bytes. A bundle holds at most 512 files, 25 MiB for each file, and 256 MiB in all; a save over a limit fails with `too_large` (413). The optional file `trebi.json` is the manifest: `{"type": "app", "entry": "index.html"}`. The entry is the file that Trebi shows first. With no manifest, the entry is the only file, else `index.html`. A save with `put` keeps the one-file form. On an artifact with many files, `put` fails with `invalid`; use `put_files`.
 
 ## Actions
@@ -91,7 +93,7 @@ Save the files of a bundle. Give `name` for a new or existing artifact, or `arti
 - `name` (string, optional): artifact name, for example `site`.
 - `artifact_id` (string, optional): the id of an existing artifact.
 - `title` (string, optional): the title that the user sees.
-- `kind` (string, optional): the kind. The default comes from the entry file.
+- `kind` (string, optional): the kind. The default comes from the entry file. A bundle with `trebi.json` takes its `type`: `app`, `doc`, or `canvas`.
 - `files` (array, optional): the files to save. Each file is `{"path", "content", "content_base64", "from_path"}`. Give `path` and one of `content` (text) or `content_base64` (binary). A run can give `from_path` (a file in its working folder) instead; the default `path` is the file name.
 - `remove` (array, optional): paths to remove from the version. A path that is not in the version fails with `invalid`.
 - `mode` (string, optional): `patch` (the default) keeps the files that the save does not name. `replace` drops them.
@@ -107,7 +109,7 @@ Change the text of one file with exact replacements, and save the result as a pa
 - `workspace` (string, optional): workspace id or name. Required with a name.
 - `base` (number, required): the version that the edit starts from. A version that is not the latest fails with `stale`.
 - `base_rev` (number, optional): the `rev` of that version that the edit starts from.
-- `path` (string, optional): the path of the file. The default is the entry file.
+- `path` (string, optional): the path of the file. The default is the entry file, for example `canvas.json` of a canvas or `doc.md` of a doc.
 - `edits` (array, required): the edits, each `{"old", "new"}`.
 - `note` (string, optional): what changed in this version.
 

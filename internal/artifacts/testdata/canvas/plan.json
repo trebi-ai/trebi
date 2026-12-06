@@ -1,0 +1,150 @@
+{
+  "v": 3,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-05T12:00:00Z"
+  },
+  "title": "Trebi artifacts: local alternative plan",
+  "launch": {
+    "view": "canvas"
+  },
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1440,
+      "h": 1100,
+      "title": "Overview"
+    },
+    "Architecture.dc.html": {
+      "x": 1520,
+      "y": 0,
+      "w": 1600,
+      "h": 1000,
+      "title": "Structure"
+    },
+    "Bundle.dc.html": {
+      "x": 0,
+      "y": 1500,
+      "w": 1440,
+      "h": 1140,
+      "title": "Bundle and manifest"
+    },
+    "Bridge.dc.html": {
+      "x": 1520,
+      "y": 1500,
+      "w": 1440,
+      "h": 1200,
+      "title": "Runtime bridge"
+    },
+    "Data.dc.html": {
+      "x": 3040,
+      "y": 1500,
+      "w": 1440,
+      "h": 1160,
+      "title": "Data: Parquet datasets"
+    },
+    "Elements.dc.html": {
+      "x": 0,
+      "y": 3060,
+      "w": 1440,
+      "h": 1120,
+      "title": "Elements"
+    },
+    "Charts.dc.html": {
+      "x": 1520,
+      "y": 3060,
+      "w": 1440,
+      "h": 1040,
+      "title": "Charts"
+    },
+    "App.dc.html": {
+      "x": 0,
+      "y": 4540,
+      "w": 1440,
+      "h": 980,
+      "title": "App type · full window"
+    },
+    "Doc.dc.html": {
+      "x": 1520,
+      "y": 4540,
+      "w": 1440,
+      "h": 1000,
+      "title": "Doc type · Trebi UI"
+    },
+    "Cloud.dc.html": {
+      "x": 0,
+      "y": 5940,
+      "w": 1440,
+      "h": 1100,
+      "title": "Share on Trebi Cloud"
+    },
+    "Plan.dc.html": {
+      "x": 1520,
+      "y": 5940,
+      "w": 1440,
+      "h": 1440,
+      "title": "Changes and phases"
+    },
+    "Types.dc.html": {
+      "x": 3040,
+      "y": 4540,
+      "w": 1440,
+      "h": 1140,
+      "title": "Types and views"
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "Architecture.dc.html",
+    "Bundle.dc.html",
+    "Bridge.dc.html",
+    "Data.dc.html",
+    "Elements.dc.html",
+    "Charts.dc.html",
+    "App.dc.html",
+    "Doc.dc.html",
+    "Types.dc.html",
+    "Cloud.dc.html",
+    "Plan.dc.html"
+  ],
+  "notes": {
+    "row1": {
+      "x": 0,
+      "y": -300,
+      "text": "Overview",
+      "kind": "title1",
+      "maxW": 3120
+    },
+    "row2": {
+      "x": 0,
+      "y": 1200,
+      "text": "Core platform",
+      "kind": "title1",
+      "maxW": 4480
+    },
+    "row3": {
+      "x": 0,
+      "y": 2760,
+      "text": "Building blocks",
+      "kind": "title1",
+      "maxW": 2960
+    },
+    "row4": {
+      "x": 0,
+      "y": 4240,
+      "text": "Priority types: apps and docs",
+      "kind": "title1",
+      "maxW": 4480
+    },
+    "row5": {
+      "x": 0,
+      "y": 5640,
+      "text": "Cloud and rollout",
+      "kind": "title1",
+      "maxW": 2960
+    }
+  },
+  "designSystems": []
+}

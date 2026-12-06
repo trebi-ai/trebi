@@ -35,7 +35,7 @@ Each frame is a JSON object with `v` (always `"trebi-artifact/1"`) and `type`. A
 | `theme` | host to page | `{mode}`, `light` or `dark` |
 | `params` | host to page | `{<name>: <value>}`, the new values of the params |
 | `page.error` | page to host | `{message, stack?}` |
-| `canvas.open` | page to host | `{board}`, the path of a board |
+| `canvas.open` | page to host | `{board}`, the path of a board; see "Canvases" |
 | `comment.focus` | page to host | `{comment}` or `{block}`: the person clicked a comment mark or a block |
 | `comments.changed` | host to page | none; the page asks `comments.list` again |
 | `snapshot` | host to page | `{request, blocks?}`: make an image of each element block, or of the listed blocks |
@@ -86,6 +86,15 @@ A doc is a bundle with `trebi.json` `{"type":"doc"}`. The entry is `doc.md` unle
 - A comment has `state` `open`, `sent` or `resolved`. A comment of the user with `send: true` goes to the owner agent in the artifact chat, and its state becomes `sent`. A reply has `parent_id`, copies the anchor of its parent, and has no replies of its own. `orphaned` is true when the anchor is not in the version that the page shows. The limit is 30 comments each minute and 10 sends each minute.
 - A comment of a viewer of a share is not part of this version of the contract.
 - The host sends `snapshot` before an export. The page answers with `snapshot.result`: an image for each block id that it can draw. The host posts the images with the export request, `POST /v1/artifacts/{id}/versions/{n}/export` with `{format, images?}` where `images` is `{<block id>: {png?, svg?}}`. The host sends `theme` light before it asks.
+
+## Canvases
+
+A canvas is a bundle with `trebi.json` `{"type":"canvas"}`. The entry is `canvas.json` unless the manifest names another `.json` file. `canvas.json` has the shape of the Claude canvas file: `{v, title, boards: {<path>: {x, y, w, h, title}}, order: [<path>], notes: {<id>: {x, y, text, kind, maxW}}}`. A reader ignores the other keys.
+
+- Each board is an HTML file of the bundle. `w` and `h` are more than 0 and at most 20,000. Each number is finite. A canvas has at most 200 boards and 500 notes. Each entry of `order` is a board. A board that `order` does not list goes at the end, in path order. A save that breaks one of these rules gets 422 `invalid`.
+- `kind` of a note is `title1` (the title of a row of boards) or `note`.
+- The content link of a canvas opens the viewer page of trebi-elements (`canvas.html`, from the `/_t/elements@<major>/` build that the manifest names, else 1) at the root of the link. The viewer reads `canvas.json` from the link. When the entry has another name, `canvas.json` still returns it. The CSP of the viewer page adds `frame-src <base>`, so the viewer shows each board in a sandboxed frame at `<base><board path>`.
+- A double-click on a board, or Enter on a focused board, sends the page event `canvas.open` `{board}`. The host shows that board in the full window, with a way back to the canvas. The host checks that `board` is a relative path with no `..`.
 
 ## Datasets
 

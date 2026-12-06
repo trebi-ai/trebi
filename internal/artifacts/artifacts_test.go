@@ -711,7 +711,7 @@ func TestPutBundle(t *testing.T) {
 			second: PutOpts{Mode: SaveReplace, Files: fset("index.html", "<p>1</p>", "a.css", "x")}, want: []string{"a.css", "index.html"}},
 		{name: "a bad manifest is invalid",
 			first:  PutOpts{Files: fset("index.html", "<p>1</p>")},
-			second: PutOpts{Files: fset("trebi.json", `{"type":"canvas","entry":"index.html"}`)}, wantErr: "manifest.type"},
+			second: PutOpts{Files: fset("trebi.json", `{"type":"slides","entry":"index.html"}`)}, wantErr: "manifest.type"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

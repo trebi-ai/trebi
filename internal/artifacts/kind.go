@@ -33,6 +33,7 @@ const (
 	KindFile     Kind = "file"
 	KindApp      Kind = "app"
 	KindDoc      Kind = "doc"
+	KindCanvas   Kind = "canvas"
 )
 
 // MaxGridRows is the largest table that the UI shows as a grid.
@@ -40,7 +41,7 @@ const MaxGridRows = 10_000
 
 func (k Kind) Valid() bool {
 	switch k {
-	case KindMarkdown, KindEmail, KindHTML, KindTable, KindJSON, KindCode, KindSVG, KindImage, KindPDF, KindFile, KindApp, KindDoc:
+	case KindMarkdown, KindEmail, KindHTML, KindTable, KindJSON, KindCode, KindSVG, KindImage, KindPDF, KindFile, KindApp, KindDoc, KindCanvas:
 		return true
 	}
 	return false
