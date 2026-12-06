@@ -1,13 +1,21 @@
 package artifacts
 
 import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 // Protocol is the version string of every bridge frame. The contract is
@@ -398,4 +406,494 @@ type DownloadsSaveArgs struct {
 type DownloadsSaveResult struct {
 	Name  string `json:"name"`
 	Bytes int64  `json:"bytes"`
+}
+
+// ErrUnavailable is a call to a capability that this daemon does not serve yet.
+var ErrUnavailable = errors.New("this capability is not available")
+
+// RateLimitError is a call that comes too soon after the last ones.
+type RateLimitError struct{ RetryAfter time.Duration }
+
+func (e *RateLimitError) Error() string {
+	return fmt.Sprintf("too many calls; try again in %s", e.RetryAfter.Round(time.Second))
+}
+
+// ConfirmRequiredError is a call that waits for the person. The host shows
+// Confirm in its dialog and answers with Bridge.Confirm.
+type ConfirmRequiredError struct{ Confirm Confirm }
+
+func (e *ConfirmRequiredError) Error() string {
+	return fmt.Sprintf("operation %s.%s needs the confirmation of the user", e.Confirm.Connection, e.Confirm.Operation)
+}
+
+// Limits of one artifact.
+const (
+	readsPerMinute  = 60
+	writesPerMinute = 10
+	writesPerDay    = 100
+	denyLimit       = 3 // denials within denyWindow that stop the writes for denyOff
+	denyWindow      = 10 * time.Minute
+	denyOff         = 10 * time.Minute
+
+	confirmTTL  = 5 * time.Minute
+	maxConfirms = 20 // open confirms of one artifact
+)
+
+type rate struct {
+	n   int
+	per time.Duration
+}
+
+// limiter counts the calls of each key in sliding windows.
+type limiter struct {
+	mu   sync.Mutex
+	hits map[string][]time.Time
+	off  map[string]time.Time
+}
+
+// allow records a call of key when every rule has room. Else it returns a
+// *RateLimitError. A key in a lockout (see strike) allows nothing.
+func (l *limiter) allow(key string, now time.Time, rules ...rate) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.hits == nil {
+		l.hits = map[string][]time.Time{}
+	}
+	if until, ok := l.off[key]; ok {
+		if now.Before(until) {
+			return &RateLimitError{RetryAfter: until.Sub(now)}
+		}
+		delete(l.off, key)
+	}
+	var longest time.Duration
+	for _, r := range rules {
+		longest = max(longest, r.per)
+	}
+	h := slices.DeleteFunc(l.hits[key], func(t time.Time) bool { return now.Sub(t) >= longest })
+	for _, r := range rules {
+		in := 0
+		var oldest time.Time
+		for _, t := range h {
+			if now.Sub(t) < r.per {
+				if in == 0 {
+					oldest = t
+				}
+				in++
+			}
+		}
+		if in >= r.n {
+			l.hits[key] = h
+			return &RateLimitError{RetryAfter: oldest.Add(r.per).Sub(now)}
+		}
+	}
+	l.hits[key] = append(h, now)
+	return nil
+}
+
+// strike records one denial for key. After n denials within the window, the
+// key allows nothing for off.
+func (l *limiter) strike(key string, now time.Time, n int, within, off time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	sk := key + "#strike"
+	h := slices.DeleteFunc(l.hits[sk], func(t time.Time) bool { return now.Sub(t) >= within })
+	h = append(h, now)
+	if l.hits == nil {
+		l.hits = map[string][]time.Time{}
+	}
+	if len(h) < n {
+		l.hits[sk] = h
+		return
+	}
+	delete(l.hits, sk)
+	if l.off == nil {
+		l.off = map[string]time.Time{}
+	}
+	l.off[key] = now.Add(off)
+}
+
+// pendingCall is a call that waits for the person. The input stays here, so
+// the page cannot change the call after the person decides.
+type pendingCall struct {
+	id        string
+	artifact  string
+	requestID string
+	version   int
+	workspace string
+	ref       OpRef
+	read      bool
+	input     map[string]any
+	sender    workspaces.Sender
+	expires   time.Time
+	created   time.Time
+}
+
+// confirms holds the open confirms of every artifact.
+type confirms struct {
+	mu   sync.Mutex
+	byID map[string]*pendingCall
+}
+
+// put stores p and drops the expired confirms. An artifact keeps at most
+// maxConfirms; the oldest goes first.
+func (c *confirms) put(p *pendingCall, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.byID == nil {
+		c.byID = map[string]*pendingCall{}
+	}
+	var mine []*pendingCall
+	for id, q := range c.byID {
+		switch {
+		case !now.Before(q.expires):
+			delete(c.byID, id)
+		case q.artifact == p.artifact:
+			mine = append(mine, q)
+		}
+	}
+	slices.SortFunc(mine, func(a, b *pendingCall) int { return a.created.Compare(b.created) })
+	for len(mine) >= maxConfirms {
+		delete(c.byID, mine[0].id)
+		mine = mine[1:]
+	}
+	c.byID[p.id] = p
+}
+
+// take removes and returns the confirm id of artifact. A confirm answers once.
+func (c *confirms) take(id, artifact string, now time.Time) (*pendingCall, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok := c.byID[id]
+	if !ok || p.artifact != artifact {
+		return nil, false
+	}
+	delete(c.byID, id)
+	return p, now.Before(p.expires)
+}
+
+// Bridge answers the calls that the host shell makes for the page of an
+// artifact. ops runs the connection operations. Build one for each request;
+// the limits and the open confirms live on the Service.
+type Bridge struct {
+	svc *Service
+	ops Operations
+}
+
+// Bridge returns a bridge over ops.
+func (s *Service) Bridge(ops Operations) *Bridge { return &Bridge{svc: s, ops: ops} }
+
+// Hello opens the page of artifact id and returns the Ready frame. The
+// capabilities are the ones that trebi.json declares.
+func (b *Bridge) Hello(ctx context.Context, artifactID string, c BridgeCall) (Ready, error) {
+	p, err := b.open(ctx, artifactID, c.Cap)
+	if err != nil {
+		return Ready{}, err
+	}
+	if c.Hello == nil {
+		return Ready{}, invalid("hello", "is required")
+	}
+	if err := checkFrame(c.Hello.V, c.Hello.Type, FrameHello); err != nil {
+		return Ready{}, err
+	}
+	kind := string(p.manifest.Type)
+	if kind == "" {
+		kind = string(p.a.Kind)
+	}
+	return Ready{V: Protocol, Type: FrameReady, Capabilities: p.declared(), Viewer: p.viewer(),
+		Artifact: ReadyArtifact{ID: p.a.ID, Version: p.cap.N, Title: p.a.Title, Type: kind}}, nil
+}
+
+// Call runs one request of the page. The checks run in this order: the link,
+// the capability, the operation, the access, the limit.
+func (b *Bridge) Call(ctx context.Context, artifactID string, c BridgeCall) (Response, error) {
+	p, err := b.open(ctx, artifactID, c.Cap)
+	if err != nil {
+		return Response{}, err
+	}
+	req := c.Request
+	if req == nil {
+		return Response{}, invalid("request", "is required")
+	}
+	if err := checkFrame(req.V, req.Type, FrameRequest); err != nil {
+		return Response{}, err
+	}
+	if req.ID == "" {
+		return Response{}, invalid("id", "is required")
+	}
+	if !slices.Contains([]Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownloads}, req.Capability) {
+		return Response{}, invalid("capability", "unknown capability %q", req.Capability)
+	}
+	if !slices.Contains(p.declared(), req.Capability) {
+		return Response{}, &NotDeclaredError{Capability: string(req.Capability)}
+	}
+	var result any
+	switch req.Capability {
+	case CapConnectors:
+		result, err = b.connectors(ctx, p, req)
+	case CapDownloads:
+		return Response{}, invalid("capability", "the host shell handles downloads; the daemon has no method for it")
+	default:
+		return Response{}, ErrUnavailable
+	}
+	if err != nil {
+		return Response{}, err
+	}
+	return respond(req.ID, result)
+}
+
+// Confirm answers a call that waits for the person. once runs the stored
+// call. always does the same and sets the mode of the operation to allow for
+// this artifact. deny runs nothing and returns ErrDenied. An unknown or
+// expired confirm gives ErrNotFound.
+func (b *Bridge) Confirm(ctx context.Context, artifactID string, c ConfirmCall) (Response, error) {
+	p, err := b.open(ctx, artifactID, c.Cap)
+	if err != nil {
+		return Response{}, err
+	}
+	if !slices.Contains([]string{DecisionOnce, DecisionAlways, DecisionDeny}, c.Decision) {
+		return Response{}, invalid("decision", "must be %s, %s or %s", DecisionOnce, DecisionAlways, DecisionDeny)
+	}
+	pc, ok := b.svc.pending.take(c.ConfirmID, p.a.ID, b.svc.now())
+	if !ok {
+		return Response{}, fmt.Errorf("%w: the confirm is unknown or has expired", ErrNotFound)
+	}
+	if c.Decision == DecisionDeny {
+		b.svc.lim.strike(p.a.ID+"|write", b.svc.now(), denyLimit, denyWindow, denyOff)
+		if !pc.read {
+			b.svc.called(ctx, pc.artifact, pc.workspace, pc.version, "call", pc.ref, "denied", 0)
+		}
+		return Response{}, ErrDenied
+	}
+	if _, err := b.svc.allowed(ctx, p.a.ID, pc.ref); err != nil {
+		return Response{}, err
+	}
+	if c.Decision == DecisionAlways && pc.ref.Write {
+		if _, err := b.svc.SetAccess(ctx, p.a.ID, SetAccessOpts{Connection: pc.ref.Connection, Operation: pc.ref.Operation, Mode: ModeAllow, By: OriginUser}); err != nil {
+			return Response{}, err
+		}
+	}
+	res, err := b.run(ctx, pc, true)
+	if err != nil {
+		return Response{}, err
+	}
+	return respond(pc.requestID, res)
+}
+
+// page is what a content link opens: the artifact, the version that the page
+// runs, and its manifest.
+type page struct {
+	a        Artifact
+	cap      Cap
+	manifest Manifest
+}
+
+// viewer is the owner for every link of this release.
+func (p page) viewer() Viewer { return Viewer{Kind: "owner", ID: "owner"} }
+
+// declared lists the capabilities that the manifest names.
+func (p page) declared() []Capability {
+	out := []Capability{}
+	for _, c := range []Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownloads} {
+		if _, ok := p.manifest.Capabilities[string(c)]; ok {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// open checks the content link token for artifact id and loads the page.
+func (b *Bridge) open(ctx context.Context, id, token string) (page, error) {
+	if b.svc.linker == nil || token == "" {
+		return page{}, ErrUnauthorized
+	}
+	c, err := b.svc.linker.Verify(token)
+	if err != nil || c.ArtifactID != id {
+		return page{}, ErrUnauthorized
+	}
+	a, err := b.svc.Get(ctx, id)
+	if err != nil {
+		return page{}, err
+	}
+	v, err := b.svc.Version(ctx, id, c.N)
+	if err != nil {
+		return page{}, err
+	}
+	p := page{a: a, cap: c}
+	if v.Manifest != nil {
+		p.manifest = *v.Manifest
+	}
+	return p, nil
+}
+
+func checkFrame(v, typ, want string) error {
+	if err := (Head{V: v}).Check(); err != nil {
+		return invalid("v", "%s", err.Error())
+	}
+	if typ != want {
+		return invalid("type", "must be %s", want)
+	}
+	return nil
+}
+
+func respond(id string, result any) (Response, error) {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return Response{}, err
+	}
+	return Response{V: Protocol, Type: FrameResponse, ID: id, Result: raw}, nil
+}
+
+func (b *Bridge) connectors(ctx context.Context, p page, req *Request) (any, error) {
+	switch req.Method {
+	case "list":
+		return b.list(ctx, p)
+	case "call":
+		return b.call(ctx, p, req)
+	}
+	return nil, invalid("method", "connectors has no method %q", req.Method)
+}
+
+// list returns the operations of the manifest with their access.
+func (b *Bridge) list(ctx context.Context, p page) (ConnectorsListResult, error) {
+	if err := b.svc.lim.allow(p.a.ID+"|read", b.svc.now(), rate{readsPerMinute, time.Minute}); err != nil {
+		return ConnectorsListResult{}, err
+	}
+	grants, err := b.svc.Access(ctx, p.a.ID)
+	if err != nil {
+		return ConnectorsListResult{}, err
+	}
+	out := ConnectorsListResult{Operations: []DeclaredOp{}}
+	for _, ref := range p.manifest.connectorOps() {
+		d := DeclaredOp{Connection: ref.Connection, Operation: ref.Operation, Label: ref.Operation, Write: ref.Write, Access: AccessPending}
+		if at := slices.IndexFunc(grants, func(g Grant) bool { return g.Connection == ref.Connection && g.Operation == ref.Operation }); at >= 0 {
+			g := grants[at]
+			d.Label, d.Access, d.Gate = g.OperationLabel, g.State, g.Gate
+		}
+		out.Operations = append(out.Operations, d)
+	}
+	return out, nil
+}
+
+// call runs connectors.call. A write that needs the person is stored and
+// answered with *ConfirmRequiredError.
+func (b *Bridge) call(ctx context.Context, p page, req *Request) (any, error) {
+	var args ConnectorsCallArgs
+	dec := json.NewDecoder(bytes.NewReader(req.Args))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&args); err != nil {
+		return nil, invalid("args", "%s", err.Error())
+	}
+	if args.Connection == "" || args.Operation == "" {
+		return nil, invalid("args", "connection and operation are required")
+	}
+	ref := OpRef{Connection: args.Connection, Operation: args.Operation}
+	read, write := p.manifest.connectorOp(ref)
+	if !read && !write {
+		return nil, &NotDeclaredError{Capability: string(CapConnectors), Name: ref.key()}
+	}
+	ref.Write = write && !read
+	grant, err := b.svc.allowed(ctx, p.a.ID, ref)
+	if err != nil {
+		return nil, err
+	}
+	now := b.svc.now()
+	if ref.Write {
+		err = b.svc.lim.allow(p.a.ID+"|write", now, rate{writesPerMinute, time.Minute}, rate{writesPerDay, 24 * time.Hour})
+	} else {
+		err = b.svc.lim.allow(p.a.ID+"|read", now, rate{readsPerMinute, time.Minute})
+	}
+	if err != nil {
+		if ref.Write {
+			b.svc.called(ctx, p.a.ID, p.a.Workspace, p.cap.N, "call", ref, "rate_limited", 0)
+		}
+		return nil, err
+	}
+	pc := &pendingCall{artifact: p.a.ID, requestID: req.ID, version: p.cap.N, workspace: p.a.Workspace,
+		ref: ref, read: read, input: args.Input, sender: b.svc.ownerSender(ctx, p.a)}
+	res, err := b.run(ctx, pc, grant.Mode == ModeAllow)
+	var need *connectors.ConfirmError
+	if errors.As(err, &need) {
+		return nil, b.keep(ctx, p, pc, need, grant, args.Display)
+	}
+	return res, err
+}
+
+// run calls the operation of pc and records the outcome of a write.
+func (b *Bridge) run(ctx context.Context, pc *pendingCall, confirmed bool) (connectors.CallResult, error) {
+	start := time.Now()
+	res, err := b.ops.Call(ctx, connectors.CallOpts{
+		Workspace: pc.workspace, Connection: pc.ref.Connection, Operation: pc.ref.Operation, Input: pc.input,
+		RequireReadOnly: pc.read,
+		Artifact:        &connectors.ArtifactCaller{ID: pc.artifact, Version: pc.version, Viewer: "owner", Confirmed: confirmed},
+		Caller:          &connectors.Caller{Sender: pc.sender},
+	})
+	var need *connectors.ConfirmError
+	var held *connectors.HeldError
+	outcome := "ok"
+	switch {
+	case errors.As(err, &need):
+		outcome = "confirm"
+	case errors.As(err, &held):
+		outcome = "held"
+	case err != nil:
+		outcome = "failed"
+	}
+	if pc.ref.Write {
+		b.svc.called(ctx, pc.artifact, pc.workspace, pc.version, "call", pc.ref, outcome, time.Since(start))
+	}
+	return res, err
+}
+
+// keep stores the call that waits for the person and returns the error for
+// the host. The values of the dialog come from the daemon; display only
+// repeats the hints of the page.
+func (b *Bridge) keep(ctx context.Context, p page, pc *pendingCall, need *connectors.ConfirmError, g Grant, display *Display) error {
+	now := b.svc.now()
+	var raw [10]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return err
+	}
+	pc.id, pc.created, pc.expires = "cf_"+hex.EncodeToString(raw[:]), now, now.Add(confirmTTL)
+	b.svc.pending.put(pc, now)
+	labels := []Grant{g}
+	b.svc.label(ctx, p.a.Workspace, labels)
+	c := Confirm{ConfirmID: pc.id, Title: need.Title, Summary: need.Summary, Connection: pc.ref.Connection,
+		ConnectionLabel: labels[0].ConnectionLabel, Operation: pc.ref.Operation, OperationLabel: labels[0].OperationLabel,
+		Input: pc.input, Display: display, ExpiresAt: pc.expires}
+	return &ConfirmRequiredError{Confirm: c}
+}
+
+// called puts artifact.called on the bus.
+func (s *Service) called(ctx context.Context, id, workspace string, version int, method string, ref OpRef, outcome string, took time.Duration) {
+	_, err := s.st.Append(ctx, store.BusEvent{Topic: "artifact.called", Entity: "artifact", EntityID: id, Action: "called",
+		Attrs: map[string]any{
+			"workspace": workspace, "artifact_id": id, "version": version, "viewer": "owner", "capability": string(CapConnectors),
+			"method": method, "connection": ref.Connection, "operation": ref.Operation, "outcome": outcome, "took_ms": took.Milliseconds(),
+		}})
+	if err != nil {
+		s.log.Warn("artifact called event", "artifact_id", id, "err", err)
+	}
+}
+
+// ownerSender is the sender that the contact gate checks for a write of the
+// page: the owner of the artifact. An owner that is gone gets an agent with
+// no name, which has an empty contact list.
+func (s *Service) ownerSender(ctx context.Context, a Artifact) workspaces.Sender {
+	switch a.OwnerKind {
+	case OwnerAssistant:
+		return workspaces.Sender{Kind: workspaces.SenderAssistant}
+	case OwnerAgent, OwnerJob:
+		if s.jobs == nil {
+			break
+		}
+		row, err := s.jobs.JobByID(ctx, a.OwnerID)
+		if err != nil || row == nil {
+			break
+		}
+		if a.OwnerKind == OwnerJob {
+			return workspaces.Sender{Kind: workspaces.SenderJob, Agent: row.OwnerName, Job: row.Name}
+		}
+		return workspaces.Sender{Kind: workspaces.SenderAgent, Agent: row.Name}
+	}
+	return workspaces.Sender{Kind: workspaces.SenderAgent}
 }

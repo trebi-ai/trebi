@@ -44,7 +44,7 @@ var (
 type NotDeclaredError struct{ Capability, Name string }
 
 func (e *NotDeclaredError) Error() string {
-	return fmt.Sprintf("trebi.json does not declare %s %s", e.Capability, e.Name)
+	return strings.TrimSpace(fmt.Sprintf("trebi.json does not declare %s %s", e.Capability, e.Name))
 }
 
 // OpRef names one connection operation. Write is true for an operation that
@@ -157,6 +157,39 @@ func (m *Manifest) ops() ([]OpRef, []FieldError) {
 	return out, errs
 }
 
+// connectorField is the prefix of the manifest fields of the connectors lists.
+const connectorField = "manifest.capabilities.connectors."
+
+// connectorOps lists the operations of the connectors lists, each one once.
+// Write is true for an operation in the write list only.
+func (m *Manifest) connectorOps() []OpRef {
+	ops, _ := m.ops()
+	var out []OpRef
+	for _, op := range ops {
+		if !strings.HasPrefix(op.field, connectorField) {
+			continue
+		}
+		read, write := m.connectorOp(op)
+		op.Write = write && !read
+		if !slices.ContainsFunc(out, func(o OpRef) bool { return o.key() == op.key() }) {
+			out = append(out, op)
+		}
+	}
+	return out
+}
+
+// connectorOp reports whether the read list and the write list name op.
+func (m *Manifest) connectorOp(op OpRef) (read, write bool) {
+	ops, _ := m.ops()
+	for _, o := range ops {
+		if o.key() != op.key() || !strings.HasPrefix(o.field, connectorField) {
+			continue
+		}
+		read, write = read || !o.Write, write || o.Write
+	}
+	return read, write
+}
+
 // liveOps lists the sources of a live template as read operations.
 func liveOps(l *Live) []OpRef {
 	if l == nil {
@@ -172,7 +205,7 @@ func liveOps(l *Live) []OpRef {
 // checkOps checks that each operation exists and that each read operation is
 // read-only.
 func (s *Service) checkOps(ctx context.Context, ws string, ops []OpRef) error {
-	if s.src == nil {
+	if s.ops == nil {
 		return nil
 	}
 	var errs []FieldError
@@ -186,7 +219,7 @@ func (s *Service) checkOps(ctx context.Context, ws string, ops []OpRef) error {
 		list, seen := lists[op.Connection]
 		if !seen && listErr[op.Connection] == nil {
 			var err error
-			if list, err = s.src.List(ctx, ws, op.Connection); err != nil {
+			if list, err = s.ops.List(ctx, ws, op.Connection); err != nil {
 				listErr[op.Connection] = err
 			}
 			lists[op.Connection] = list
@@ -378,15 +411,15 @@ func (s *Service) Access(ctx context.Context, id string) ([]Grant, error) {
 // label sets the labels and the gate of each grant. A connection that does
 // not resolve keeps its names.
 func (s *Service) label(ctx context.Context, ws string, grants []Grant) {
-	if s.src == nil {
+	if s.ops == nil {
 		return
 	}
 	for i := range grants {
 		g := &grants[i]
-		if t := s.src.Title(g.Connection); t != "" {
+		if t := s.ops.Title(g.Connection); t != "" {
 			g.ConnectionLabel = t
 		}
-		ops, err := s.src.List(ctx, ws, g.Connection)
+		ops, err := s.ops.List(ctx, ws, g.Connection)
 		if err != nil {
 			continue
 		}

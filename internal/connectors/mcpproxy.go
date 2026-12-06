@@ -192,7 +192,7 @@ func (p *MCPProxy) gate(ctx context.Context, w http.ResponseWriter, t *mcpTarget
 		}
 		_ = json.Unmarshal(m.Params, &params) // a bad call goes out; the server answers it
 		c := CallOpts{Operation: params.Name, RunID: t.call.RunID, Agent: t.call.Agent}
-		blocked = p.ops.gate(ctx, c, t.r, t.conn.toolState(params.Name), []string{params.Name, string(params.Arguments)})
+		blocked = p.ops.gate(ctx, c, t.r, params.Name, t.conn.toolState(params.Name), []string{params.Name, string(params.Arguments)})
 	}
 	if blocked == nil {
 		return false

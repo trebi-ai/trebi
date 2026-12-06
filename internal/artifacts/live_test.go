@@ -213,7 +213,7 @@ func liveSpecFor(ops ...string) *Live {
 func newLiveService(t *testing.T) (*Service, *fakeSources, *fakeAlerts) {
 	t.Helper()
 	src, al := &fakeSources{}, &fakeAlerts{}
-	s := newTestService(t, nil, nil).WithSources(src).WithAlerts(al)
+	s := newTestService(t, nil, nil).WithOperations(src).WithAlerts(al)
 	return s, src, al
 }
 

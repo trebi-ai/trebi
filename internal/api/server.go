@@ -259,7 +259,7 @@ func New(st *store.Store, opts Options) *Server {
 	artCfg := artifacts.ConfigFrom(artConf)
 	artBlobs := artifacts.NewBlobs(home.ArtifactBlobsDir(), artCfg.MaxBytes)
 	s.artifacts = artifacts.NewService(st, artBlobs, r, ws, artCfg).
-		WithContinuer(artContinuer{s}).WithSources(connectors.NewOperations(s.connectors, r, opAsker{s}, nil, nil)).
+		WithContinuer(artContinuer{s}).WithOperations(connectors.NewOperations(s.connectors, r, opAsker{s}, nil, nil)).
 		WithSchedule(s.sched).WithAlerts(s.alerts)
 	if key, err := artifacts.LoadLinkKey(home.ArtifactLinkKeyPath()); err != nil {
 		s.log.Error("artifacts.link_key", "err", err)

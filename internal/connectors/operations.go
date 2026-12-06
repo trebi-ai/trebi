@@ -64,6 +64,9 @@ const maxOpOutput = 10 << 20
 // maxOpStderr caps the stderr text in a CallError.
 const maxOpStderr = 2000
 
+// maxConfirmSummary caps the summary text of a ConfirmError.
+const maxConfirmSummary = 300
+
 // Asker makes and reads the confirm request of a call in state ask.
 type Asker interface {
 	Approved(ctx context.Context, runID, target string) (bool, error)
@@ -187,6 +190,7 @@ func (o *Operations) SetState(ctx context.Context, ref, name string, st manifest
 // CallOpts is one call. RunID is the run that calls; Agent marks a call of
 // an agent with no run (an assistant session). Caller is the sender that the
 // contact gate checks for an operation with a recipient; nil is a person.
+// Artifact marks a call of the page of an artifact.
 type CallOpts struct {
 	Workspace       string
 	Connection      string
@@ -196,6 +200,39 @@ type CallOpts struct {
 	Agent           bool
 	RequireReadOnly bool
 	Caller          *Caller
+	Artifact        *ArtifactCaller
+}
+
+// ArtifactCaller names the page that makes a call. Confirmed is true after
+// the person agreed to this call. Only artifacts.Bridge sets it.
+type ArtifactCaller struct {
+	ID        string
+	Version   int
+	Viewer    string
+	Confirmed bool
+}
+
+// CallerKind is artifact, run, agent or person. The log line of a call has it.
+func (c CallOpts) CallerKind() string {
+	switch {
+	case c.Artifact != nil:
+		return "artifact"
+	case c.RunID != "":
+		return "run"
+	case c.Agent:
+		return "agent"
+	}
+	return "person"
+}
+
+// ConfirmError is a call of a page in state ask that waits for the person.
+// Target names the call, as the target of a confirm request does.
+type ConfirmError struct {
+	Operation, Title, Summary, Target string
+}
+
+func (e *ConfirmError) Error() string {
+	return fmt.Sprintf("operation %s needs the confirmation of the user", e.Operation)
 }
 
 // Rows is the parsed CSV output.
@@ -253,10 +290,10 @@ func (o *Operations) Call(ctx context.Context, c CallOpts) (CallResult, error) {
 	if err := o.checkRecipients(ctx, c, r, op); err != nil {
 		return CallResult{}, err
 	}
-	if err := o.gate(ctx, c, r, conn.opState(op), argv); err != nil {
+	if err := o.gate(ctx, c, r, cmp.Or(op.Label, op.Name), conn.opState(op), argv); err != nil {
 		return CallResult{}, err
 	}
-	return o.run(ctx, r, op, argv, stdin)
+	return o.run(ctx, c.CallerKind(), r, op, argv, stdin)
 }
 
 // heldCall is the stored form of a held operation call.
@@ -384,18 +421,29 @@ func (s operationSender) Deliver(ctx context.Context, row outbox.Row) error {
 	if err != nil {
 		return outbox.Permanent{Err: err}
 	}
-	_, err = o.run(ctx, r, op, argv, stdin)
+	_, err = o.run(ctx, "person", r, op, argv, stdin)
 	return err
 }
 
 // gate applies the state. A person passes ask; an agent needs an approved
-// confirm request for the same call.
-func (o *Operations) gate(ctx context.Context, c CallOpts, r Resolved, st manifest.OpState, argv []string) error {
+// confirm request for the same call. A page needs the confirmation of the
+// person in the host shell.
+func (o *Operations) gate(ctx context.Context, c CallOpts, r Resolved, label string, st manifest.OpState, argv []string) error {
 	switch st {
 	case manifest.OpOn:
 		return nil
 	case manifest.OpOff:
 		return fmt.Errorf("%w: %s of %s; the user can turn it on in the connection settings", ErrOperationOff, c.Operation, r.Slug)
+	}
+	sum := sha256.Sum256([]byte(strings.Join(argv, "\x00")))
+	target := "operation:" + r.ID + "/" + c.Operation + "/" + hex.EncodeToString(sum[:8])
+	if c.Artifact != nil {
+		if c.Artifact.Confirmed {
+			return nil
+		}
+		return &ConfirmError{Operation: c.Operation, Target: target,
+			Title:   fmt.Sprintf("Allow %s: %s?", r.Title, label),
+			Summary: shorten(fmt.Sprintf("A page wants to run %s on %s with: %s", label, r.Title, strings.Join(argv[1:], " ")), maxConfirmSummary)}
 	}
 	if c.RunID == "" && !c.Agent {
 		return nil
@@ -403,8 +451,6 @@ func (o *Operations) gate(ctx context.Context, c CallOpts, r Resolved, st manife
 	if c.RunID == "" || o.ask == nil {
 		return &ApprovalError{Operation: c.Operation}
 	}
-	sum := sha256.Sum256([]byte(strings.Join(argv, "\x00")))
-	target := "operation:" + r.ID + "/" + c.Operation + "/" + hex.EncodeToString(sum[:8])
 	ok, err := o.ask.Approved(ctx, c.RunID, target)
 	if err != nil || ok {
 		return err
@@ -417,7 +463,8 @@ func (o *Operations) gate(ctx context.Context, c CallOpts, r Resolved, st manife
 	return &ApprovalError{Operation: c.Operation, RequestID: id}
 }
 
-func (o *Operations) run(ctx context.Context, r Resolved, op manifest.Operation, argv []string, stdin []byte) (CallResult, error) {
+// run starts the program of op. kind is the caller kind of the log line.
+func (o *Operations) run(ctx context.Context, kind string, r Resolved, op manifest.Operation, argv []string, stdin []byte) (CallResult, error) {
 	env, missing, err := o.svc.Env(ctx, r)
 	if err != nil {
 		return CallResult{}, err
@@ -467,7 +514,7 @@ func (o *Operations) run(ctx context.Context, r Resolved, op manifest.Operation,
 		return CallResult{}, err
 	}
 	res.TookMS = took
-	o.log.InfoContext(ctx, "connector.operation_called", "conn_id", r.ID, "operation", op.Name, "took_ms", took)
+	o.log.InfoContext(ctx, "connector.operation_called", "conn_id", r.ID, "operation", op.Name, "caller_kind", kind, "took_ms", took)
 	return res, nil
 }
 
@@ -542,4 +589,12 @@ func (c *capped) Write(p []byte) (int, error) {
 // notKit is the error of a call on a connection that the run cannot use.
 func notKit(r Resolved) error {
 	return fmt.Errorf("%w: %s. Add %s to the connectors of the job or agent", ErrConnectorNotKit, r.Title, r.Slug)
+}
+
+// shorten cuts s to n bytes at a character boundary and marks the cut.
+func shorten(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "") + "..."
 }

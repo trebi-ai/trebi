@@ -320,7 +320,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	artCfg := artifacts.ConfigFrom(cfg)
 	artBlobs := artifacts.NewBlobs(home.ArtifactBlobsDir(), artCfg.MaxBytes)
 	artSvc := artifacts.NewService(st, artBlobs, r, ws, artCfg).
-		WithSources(connectors.NewOperations(connector, r, nil, nil, nil)).WithSchedule(sched)
+		WithOperations(connectors.NewOperations(connector, r, nil, nil, nil)).WithSchedule(sched)
 	if key, err := artifacts.LoadLinkKey(home.ArtifactLinkKeyPath()); err != nil {
 		slog.Error("artifacts.link_key", "source", "daemon", "err", err)
 	} else {
