@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "share_result",
+  "id": "01JA5000000000000000000001",
+  "status": "ok",
+  "result": {
+    "v": "trebi-artifact/1",
+    "type": "response",
+    "id": "r1",
+    "result": {
+      "rows": []
+    }
+  }
+}
