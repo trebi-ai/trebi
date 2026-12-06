@@ -775,6 +775,7 @@ func (c *ControlPlane) Stop() {
 func (c *ControlPlane) configureEmail(cfg *config.Config) {
 	c.notify.setGlobal(cfg)
 	c.picker.setDefault(cfg)
+	c.Email.SetPublicURL(cfg.UI.PublicURL)
 	mode, _ := emailTransportMode(cfg, c.Cloud.Entitlement())
 	if mode == emailOff {
 		c.Email.Configure(nil, nil)

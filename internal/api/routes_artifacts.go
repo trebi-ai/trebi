@@ -1067,7 +1067,6 @@ func (s *Server) handleRunArtifacts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": list})
 }
 
-// artifactURL is the UI page of a version, for the link in a mail.
 // handleArtifactSend sends an email draft (C3): through the native channel
 // for from: trebi, else through the send or draft operation of the
 // mailbox connection.
@@ -1111,7 +1110,7 @@ func (s *Server) handleArtifactSend(w http.ResponseWriter, r *http.Request) {
 	}
 	actor := artifactActor(r)
 	byUser := actor == nil || actor.Kind == tools.ActorMobile
-	ref := &email.ArtifactRef{ID: a.ID, Version: v.N, URL: artifacts.PageURL(a.ID, v.N)}
+	ref := &email.ArtifactRef{ID: a.ID, Version: v.N}
 	if d.From == artifacts.FromTrebi {
 		s.sendDraftNative(w, r, a, d, ref, byUser)
 		return
@@ -1121,7 +1120,11 @@ func (s *Server) handleArtifactSend(w http.ResponseWriter, r *http.Request) {
 
 // sendDraftConnection sends or saves a draft through the mailbox connection of d.From.
 func (s *Server) sendDraftConnection(w http.ResponseWriter, r *http.Request, a artifacts.Artifact, d artifacts.Draft, ref *email.ArtifactRef, byUser bool, mode string) {
-	mimeBytes, msgID, err := s.email.BuildMIME(email.Draft{To: d.To, Cc: d.Cc, Subject: d.Subject, InReplyTo: d.InReplyTo, Text: d.Body})
+	draft := email.Draft{To: d.To, Cc: d.Cc, Subject: d.Subject, InReplyTo: d.InReplyTo, Text: d.Body}
+	if actor := artifactActor(r); actor != nil && !byUser {
+		draft.Trace = email.Trace{Sender: mailSender(*actor), RunID: actor.RunID, ConversationID: actor.Conversation, Artifact: ref}
+	}
+	mimeBytes, msgID, err := s.email.BuildMIME(draft)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -1185,6 +1188,9 @@ func (s *Server) sendDraftNative(w http.ResponseWriter, r *http.Request, a artif
 		InReplyTo: d.InReplyTo, Artifact: ref, Hold: holdReason(verdict), HoldAgent: policy.Agent}
 	if actor := artifactActor(r); actor != nil {
 		opts.RunID, opts.ConversationID = actor.RunID, actor.Conversation
+		if !byUser {
+			opts.By = mailSender(*actor)
+		}
 	}
 	if a.OwnerKind == artifacts.OwnerAgent {
 		if row, err := s.ws.JobByID(r.Context(), a.OwnerID); err == nil {

@@ -523,6 +523,11 @@ func TestEmailSendJobSendsAsOwner(t *testing.T) {
 	if last := m["messages"].([]any)[0].(map[string]any); last["agent_name"] != "research" || last["agent_id"] == "" {
 		t.Fatalf("job send must use the owner agent: %v", last)
 	}
+	// The mail names the job and its run.
+	if !strings.Contains(e.fw.last.HTML, "Job research/digest") || !strings.Contains(e.fw.last.HTML, "Run ") ||
+		!strings.Contains(e.fw.last.Text, "--\nJob: research/digest\nRun: run-job") {
+		t.Fatalf("job send trace: html %q, text %q", e.fw.last.HTML, e.fw.last.Text)
+	}
 
 	code, m = doScoped(t, http.MethodPost, e.base+"/v1/email/send", token, map[string]any{
 		"workspace": wsID, "agent": "other", "to": []string{"ops@example.com"},

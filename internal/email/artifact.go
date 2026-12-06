@@ -21,7 +21,6 @@ import (
 type ArtifactRef struct {
 	ID      string
 	Version int
-	URL     string // the UI page of the version; "" adds no link
 }
 
 // ArtifactBody is the content of one artifact version.
@@ -63,8 +62,10 @@ func (s *Service) artifactParts(ctx context.Context, cfg Settings, o *SendOpts) 
 	}
 	o.Subject = cmp.Or(strings.TrimSpace(o.Subject), b.Title, b.Name)
 	lead := strings.TrimSpace(o.Text)
+	links := s.links()
+	trace := o.trace().lines(links, b.Kind)
 	page := Page{Layout: LayoutReport, Title: o.Subject, Brand: cmp.Or(o.FromName, cfg.FromName),
-		Link: o.Artifact.URL, LinkLabel: ArtifactLinkLabel}
+		Link: links.ArtifactURL(o.Artifact.ID, o.Artifact.Version), LinkLabel: ArtifactLinkLabel, Trace: trace}
 	copyName := fmt.Sprintf("%s-v%d.html", b.Name, o.Artifact.Version)
 	var md string
 	switch b.Kind {
@@ -74,8 +75,9 @@ func (s *Service) artifactParts(ctx context.Context, cfg Settings, o *SendOpts) 
 		md = strings.TrimSpace(lead + "\n\n" + string(b.Content))
 	case "html":
 		if len(b.Content) <= ClipBytes {
-			o.HTML = string(b.Content)
-			o.Text = cmp.Or(lead, PlainText(o.HTML), o.Subject)
+			// The page goes as it is, so the trace block is its only link.
+			o.Text = trace.appendText(cmp.Or(lead, PlainText(string(b.Content)), o.Subject))
+			o.HTML = trace.inject(string(b.Content), DefaultTheme())
 			return nil
 		}
 		md = cmp.Or(lead, fmt.Sprintf("%s is too large for one mail. The full report is attached.", b.Title))
@@ -88,7 +90,7 @@ func (s *Service) artifactParts(ctx context.Context, cfg Settings, o *SendOpts) 
 	if err != nil {
 		return err
 	}
-	o.Text = md
+	o.Text = trace.appendText(md)
 	if r.Full == "" {
 		o.HTML = r.HTML
 		return nil
@@ -110,17 +112,20 @@ type Draft struct {
 	Subject   string
 	InReplyTo string
 	Text      string // Markdown
+	Trace     Trace  // the run that sends; zero for a person
 }
 
 // BuildMIME renders d as one RFC 5322 message with a text and an HTML part.
 // The From header is d.From; a mailbox connector replaces it with its own
 // account when it is not an address.
 func (s *Service) BuildMIME(d Draft) ([]byte, string, error) {
-	r, err := s.render.Markdown(d.Text, Page{Layout: LayoutReply, Title: d.Subject})
+	trace := d.Trace.lines(s.links(), "email")
+	r, err := s.render.Markdown(d.Text, Page{Layout: LayoutReply, Title: d.Subject, Trace: trace})
 	if err != nil {
 		return nil, "", err
 	}
 	html := cmp.Or(r.Full, r.HTML)
+	text := trace.appendText(d.Text)
 	domain := "trebi.local"
 	if a, err := mail.ParseAddress(d.From); err == nil {
 		if _, host, ok := strings.Cut(a.Address, "@"); ok {
@@ -146,7 +151,7 @@ func (s *Service) BuildMIME(d Draft) ([]byte, string, error) {
 	hdr("MIME-Version", "1.0")
 	hdr("Content-Type", `multipart/alternative; boundary="`+boundary+`"`)
 	b.WriteString("\r\n")
-	for _, p := range [][2]string{{"text/plain", d.Text}, {"text/html", html}} {
+	for _, p := range [][2]string{{"text/plain", text}, {"text/html", html}} {
 		fmt.Fprintf(&b, "--%s\r\nContent-Type: %s; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", boundary, p[0])
 		w := quotedprintable.NewWriter(&b)
 		if _, err := w.Write([]byte(p[1])); err != nil {

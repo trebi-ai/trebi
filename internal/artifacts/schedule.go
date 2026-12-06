@@ -6,10 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/mail"
-	"strings"
-
-	"github.com/trebi-ai/trebi/internal/config"
-	"github.com/trebi-ai/trebi/internal/home"
 )
 
 // Deliver is where a scheduled send mails the artifact.
@@ -99,16 +95,4 @@ func (d *Deliver) check() error {
 		}
 	}
 	return nil
-}
-
-// PageURL is the UI page of version n, or "" when the daemon has no address.
-func PageURL(id string, n int) string {
-	base := home.APIJSONURL()
-	if cfg, err := config.Load(); err == nil && cfg != nil && cfg.UI.PublicURL != "" {
-		base = cfg.UI.PublicURL
-	}
-	if base == "" {
-		return ""
-	}
-	return fmt.Sprintf("%s/artifacts/%s?v=%d", strings.TrimRight(base, "/"), id, n)
 }

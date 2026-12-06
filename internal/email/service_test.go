@@ -508,6 +508,49 @@ func TestSendParts(t *testing.T) {
 	}
 }
 
+// TestSendTraceFooter: a send from a run names the job and links the run in
+// both parts, in the frame and in own HTML. A person send has no block.
+func TestSendTraceFooter(t *testing.T) {
+	t.Parallel()
+	fw := &fakeWorker{token: "test-token-0000"}
+	srv := httptest.NewServer(fw.handler())
+	t.Cleanup(srv.Close)
+	s := testService(openEmailStore(t))
+	configureTest(s, srv.URL)
+	s.SetPublicURL("http://mbp:7433")
+	if _, err := s.EnsureAddress(t.Context(), "ws_1", "ellis-labs"); err != nil {
+		t.Fatal(err)
+	}
+	by := Sender{Kind: SenderJob, Name: "ellis/car-hunt"}
+	cases := []struct {
+		name      string
+		opts      SendOpts
+		traced    bool
+		htmlStart string
+	}{
+		{"markdown", SendOpts{Text: "Cars are **cheap**.", RunID: "run_1", By: by}, true, "<!DOCTYPE html>"},
+		{"own html with body", SendOpts{HTML: "<html><body><p>cars</p></body></html>", RunID: "run_1", By: by}, true, "<html><body><p>cars</p><table"},
+		{"own html no body", SendOpts{HTML: "<p>cars</p>", RunID: "run_1", By: by}, true, "<p>cars</p><table"},
+		{"person", SendOpts{Text: "Cars are **cheap**."}, false, "<!DOCTYPE html>"},
+	}
+	for _, c := range cases {
+		c.opts.WorkspaceID, c.opts.To, c.opts.Subject = "ws_1", []string{"ops@example.com"}, "cars"
+		if _, err := s.Send(t.Context(), c.opts); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		flush(t, s)
+		var sent SendRequest
+		if err := json.Unmarshal(fw.lastSend, &sent); err != nil {
+			t.Fatal(err)
+		}
+		hasHTML := strings.Contains(sent.HTML, "Job ellis/car-hunt") && strings.Contains(sent.HTML, `href="http://mbp:7433/run/run_1"`)
+		hasText := strings.Contains(sent.Text, "\n--\nJob: ellis/car-hunt\nRun: run_1 http://mbp:7433/run/run_1")
+		if hasHTML != c.traced || hasText != c.traced || !strings.HasPrefix(sent.HTML, c.htmlStart) {
+			t.Errorf("%s: html %v, text %v, want %v\nhtml %q\ntext %q", c.name, hasHTML, hasText, c.traced, sent.HTML, sent.Text)
+		}
+	}
+}
+
 type fakeStyles map[string]job.StyleYAML
 
 func (f fakeStyles) EmailStyle(_ context.Context, workspaceID, agent string) (job.StyleYAML, error) {

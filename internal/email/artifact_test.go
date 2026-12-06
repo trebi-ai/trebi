@@ -31,13 +31,14 @@ func TestSendArtifact(t *testing.T) {
 		"art_csv":  {Kind: "table", Name: "sales", Title: "Sales", FileName: "sales.csv", MIME: "text/csv", Content: []byte("a,b\n")},
 	})
 	configureTest(s, srv.URL)
+	s.SetPublicURL("https://trebi.example")
 	if _, err := s.EnsureAddress(t.Context(), "ws_1", "ellis-labs"); err != nil {
 		t.Fatal(err)
 	}
 	send := func(id, subject string) SendRequest {
 		t.Helper()
 		q, err := s.Send(t.Context(), SendOpts{WorkspaceID: "ws_1", To: []string{"ops@example.com"}, Subject: subject,
-			Artifact: &ArtifactRef{ID: id, Version: 2, URL: "https://trebi.example/artifacts/" + id + "?v=2"}})
+			Artifact: &ArtifactRef{ID: id, Version: 2}})
 		if err != nil {
 			t.Fatalf("%s: %v", id, err)
 		}
@@ -58,6 +59,7 @@ func TestSendArtifact(t *testing.T) {
 		!strings.Contains(sent.HTML, "art_md?v=2") || !strings.Contains(sent.HTML, "<strong") {
 		t.Errorf("markdown: %q %q", sent.Subject, sent.HTML)
 	}
+	// A draft that a person sends carries no trace block.
 	if sent := send("art_mail", "Hi"); sent.Subject != "Hi" || strings.Contains(sent.HTML, ArtifactLinkLabel) || sent.Text != "Hello **team**." {
 		t.Errorf("draft: %q %q", sent.Subject, sent.HTML)
 	}
@@ -66,6 +68,96 @@ func TestSendArtifact(t *testing.T) {
 	}
 	if sent := send("art_csv", ""); len(sent.Attachments) != 1 || sent.Attachments[0].Name != "sales.csv" || !strings.Contains(sent.Text, "Sales is attached.") {
 		t.Errorf("table: %q %+v", sent.Text, sent.Attachments)
+	}
+}
+
+// TestSendArtifactHTMLHasLink: a small html artifact keeps its page and
+// gets the trace block with the artifact link before </body>.
+func TestSendArtifactHTMLHasLink(t *testing.T) {
+	t.Parallel()
+	fw := &fakeWorker{token: "test-token-0000"}
+	srv := httptest.NewServer(fw.handler())
+	t.Cleanup(srv.Close)
+	page := "<html><body><p>" + strings.Repeat("y", 2<<10) + "</p></BODY></html>"
+	s := testService(openEmailStore(t)).WithArtifacts(fakeArtifacts{
+		"art_html": {Kind: "html", Name: "cars", Title: "Cars", Content: []byte(page)},
+	})
+	configureTest(s, srv.URL)
+	s.SetPublicURL("http://mbp:7433/")
+	if _, err := s.EnsureAddress(t.Context(), "ws_1", "ellis-labs"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Send(t.Context(), SendOpts{WorkspaceID: "ws_1", To: []string{"ops@example.com"},
+		Artifact: &ArtifactRef{ID: "art_html", Version: 3}, RunID: "run_1",
+		By: Sender{Kind: SenderJob, Name: "ellis/car-hunt"}}); err != nil {
+		t.Fatal(err)
+	}
+	flush(t, s)
+	var sent SendRequest
+	if err := json.Unmarshal(fw.lastSend, &sent); err != nil {
+		t.Fatal(err)
+	}
+	art := "http://mbp:7433/artifacts/art_html?v=3"
+	block := strings.Index(sent.HTML, "<table")
+	if !strings.HasPrefix(sent.HTML, "<html><body><p>yyy") || block < 0 || !strings.HasSuffix(sent.HTML, "</BODY></html>") {
+		t.Fatalf("html = %q", sent.HTML)
+	}
+	for _, want := range []string{"Job ellis/car-hunt", "http://mbp:7433/run/run_1", art} {
+		if !strings.Contains(sent.HTML[block:], want) {
+			t.Errorf("trace block lacks %q: %q", want, sent.HTML[block:])
+		}
+	}
+	if !strings.HasSuffix(sent.Text, "--\nJob: ellis/car-hunt\nRun: run_1 http://mbp:7433/run/run_1\nReport: "+art) {
+		t.Errorf("text = %q", sent.Text)
+	}
+}
+
+// TestBuildMIMETrace: a draft that a run sends has the trace block in both
+// parts, with no artifact line; a draft that a person sends has none.
+func TestBuildMIMETrace(t *testing.T) {
+	t.Parallel()
+	s := New(openEmailStore(t))
+	s.SetPublicURL("http://mbp:7433")
+	parts := func(d Draft) (text, html string) {
+		t.Helper()
+		raw, _, err := s.BuildMIME(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := mail.ReadMessage(strings.NewReader(string(raw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, params, _ := mime.ParseMediaType(m.Header.Get("Content-Type"))
+		r := multipart.NewReader(m.Body, params["boundary"])
+		for {
+			p, err := r.NextPart()
+			if err == io.EOF {
+				return text, html
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, _ := io.ReadAll(p)
+			if strings.HasPrefix(p.Header.Get("Content-Type"), "text/html") {
+				html = string(b)
+			} else {
+				text = strings.ReplaceAll(string(b), "\r\n", "\n")
+			}
+		}
+	}
+	d := Draft{From: "me@example.com", To: []string{"a@example.com"}, Subject: "Hi", Text: "Hello **team**.",
+		Trace: Trace{Sender: Sender{Kind: SenderAgent, Name: "ellis"}, RunID: "run_1", Artifact: &ArtifactRef{ID: "art_1", Version: 1}}}
+	text, html := parts(d)
+	if !strings.HasSuffix(text, "Hello **team**.\n\n--\nAgent: ellis\nRun: run_1 http://mbp:7433/run/run_1") {
+		t.Errorf("text = %q", text)
+	}
+	if !strings.Contains(html, "Agent ellis") || !strings.Contains(html, `href="http://mbp:7433/run/run_1"`) || strings.Contains(html, "art_1") {
+		t.Errorf("html = %q", html)
+	}
+	d.Trace = Trace{Artifact: d.Trace.Artifact}
+	if text, html := parts(d); text != "Hello **team**." || strings.Contains(html, "/run/") {
+		t.Errorf("person draft: text %q", text)
 	}
 }
 

@@ -305,10 +305,10 @@ func TestEmailPollerWakeApproveReply(t *testing.T) {
 	if len(last.References) == 0 || last.References[0] != "<ask@x>" {
 		t.Fatalf("reply references = %v", last.References)
 	}
-	if !strings.Contains(last.Text, turnText) || !strings.Contains(last.Text, convID) {
+	if !strings.Contains(last.Text, turnText) || !strings.Contains(last.Text, "\n--\nAssistant\nRun: "+run.ID) {
 		t.Fatalf("reply text = %q", last.Text)
 	}
-	if !strings.Contains(last.HTML, "<p style=") || !strings.Contains(last.HTML, "Trebi conversation "+convID) {
+	if !strings.Contains(last.HTML, "<p style=") || !strings.Contains(last.HTML, "Run ") || !strings.Contains(last.HTML, run.ID) {
 		t.Fatalf("reply html = %q", last.HTML)
 	}
 
@@ -555,7 +555,7 @@ FROM email_messages WHERE direction='out'`).Scan(&convID, &disposition, &runID, 
 	}
 	sent := p.fw.sent()
 	last := sent[len(sent)-1]
-	if last.To[0] != "ops@example.com" || !strings.Contains(last.Text, "--\ntrebi conversation "+convID) {
+	if last.To[0] != "ops@example.com" || !strings.HasSuffix(last.Text, "--\nAssistant\nConversation: "+convID) {
 		t.Fatalf("reply mail = %+v", last)
 	}
 	// The mail went out once; a repeat of the hook covers the same turn.
