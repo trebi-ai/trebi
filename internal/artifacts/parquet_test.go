@@ -3,6 +3,7 @@ package artifacts
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -363,4 +364,57 @@ func readAll(t *testing.T, f FileOut, columns ...string) (Schema, [][]any) {
 		t.Fatal(err)
 	}
 	return s, rows
+}
+
+// TestContractDataset reads the dataset fixture that trebi-elements vendors.
+// Its files are the output of WriteParquet and its index is the P1b shape.
+func TestContractDataset(t *testing.T) {
+	t.Parallel()
+	const dir = "testdata/contract/dataset"
+	raw, err := os.ReadFile(dir + "/_dataset.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var idx DatasetIndex
+	if err := json.Unmarshal(raw, &idx); err != nil {
+		t.Fatal(err)
+	}
+	if idx.V != IndexVersion || idx.Rows != 1200 || len(idx.Schema) != 9 || len(idx.Files) != 2 {
+		t.Fatalf("index: v=%d rows=%d schema=%d files=%d", idx.V, idx.Rows, len(idx.Schema), len(idx.Files))
+	}
+	var total int64
+	for _, f := range idx.Files {
+		data, err := os.ReadFile(dir + "/" + f.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != f.SHA256 || int64(len(data)) != f.Bytes {
+			t.Fatalf("%s: digest or size differs from the index", f.Path)
+		}
+		schema, rows, err := ReadParquet(t.Context(), bytes.NewReader(data), int64(len(data)), nil, 0, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", f.Path, err)
+		}
+		if !slices.Equal(schema, idx.Schema) {
+			t.Fatalf("%s: schema %v, index %v", f.Path, schema, idx.Schema)
+		}
+		if int64(len(rows)) != f.Rows {
+			t.Fatalf("%s: %d rows, index %d", f.Path, len(rows), f.Rows)
+		}
+		if f.Path == idx.Files[0].Path {
+			got, _ := json.Marshal(rows[0])
+			want, _ := json.Marshal(idx.Head[0])
+			if string(got) != string(want) {
+				t.Fatalf("first row %s, head %s", got, want)
+			}
+		}
+		if id := rows[0][0]; id != f.Min["id"] {
+			t.Fatalf("%s: first id %v, min %v", f.Path, id, f.Min["id"])
+		}
+		total += int64(len(rows))
+	}
+	if total != idx.Rows {
+		t.Fatalf("files hold %d rows, index %d", total, idx.Rows)
+	}
 }
