@@ -496,7 +496,8 @@ func (s *Shares) target(ctx context.Context, a Artifact, sh *Share) (int, error)
 }
 
 // checkActions checks that each picked action names a write that the page
-// declares and, for an operation, that the owner allowed it.
+// declares and, for an operation, that the owner allowed it. comments and
+// assets let viewers add comments and files to a page that has them.
 func (s *Shares) checkActions(ctx context.Context, id string, v Version, actions []string) error {
 	var m Manifest
 	if v.Manifest != nil {
@@ -506,8 +507,13 @@ func (s *Shares) checkActions(ctx context.Context, id string, v Version, actions
 	bad := func(action, msg string) {
 		errs = append(errs, FieldError{Field: "actions", Message: fmt.Sprintf("%s %s", action, msg)})
 	}
+	declared := page{manifest: m}.declared()
 	for _, action := range actions {
 		switch {
+		case action == string(CapComments) || action == string(CapAssets):
+			if !slices.Contains(declared, Capability(action)) {
+				bad(action, "is not a capability of the page")
+			}
 		case strings.HasPrefix(action, "db:"):
 			scopes, _ := m.collections()
 			if _, ok := scopes[strings.TrimPrefix(action, "db:")]; !ok {

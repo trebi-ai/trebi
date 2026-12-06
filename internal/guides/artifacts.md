@@ -212,7 +212,7 @@ trebi artifact share stop sales-dashboard
 - The password has at least 8 characters. Read it from stdin, never from an argument. Trebi keeps no copy. A new password ends the open sessions of the viewers.
 - A share follows the newest version. `--version N` shows only version N, and that version is never pruned.
 - `--data copy` (default) shows the data copy that Trebi sends after each data change. `--data live` reads this machine while it is online and falls back to the copy.
-- `--actions` lists the changes that a viewer can make: `data:<dataset>`, `db:<collection>`, or `<connection>.<operation>`. The page must declare each one. A connection operation must be allowed by the user first. The default is none. The `ask` capability is always off on a share.
+- `--actions` lists the changes that a viewer can make: `data:<dataset>`, `db:<collection>`, `<connection>.<operation>`, `comments` (add comments), or `assets` (add pictures and files). The page must declare each one; a doc has `comments` with no declaration. A connection operation must be allowed by the user first. The default is none. The `ask` capability is always off on a share.
 - `--expires` is `7d`, `30d`, or `never` (default).
 - A share makes a page public. An assistant or an agent must ask the user first, and then repeat the call with `--confirm` (`confirm: true` in MCP). Stopping a share also needs it.
 - The state is `active`, `syncing`, `failed`, or `stopping`. Trebi syncs after each new version and each data change. A failed sync tries again every 5 minutes.

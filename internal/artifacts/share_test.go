@@ -236,6 +236,15 @@ func TestShareDocSendsViewer(t *testing.T) {
 	}
 	expectTrue(t, slices.Contains(paths, "doc.html"), "the viewer page goes up: %v", paths)
 	expectTrue(t, slices.Contains(paths, DocEntry), "the doc goes up: %v", paths)
+
+	shares := NewShares(s.st, s, cloud)
+	both := []string{"comments", "assets"}
+	_, err = shares.Update(context.Background(), id, SharePatch{Actions: &both}, 0)
+	mustNoErr(t, err, "a doc with assets offers both writes")
+	other := []string{"downloads"}
+	_, err = shares.Update(context.Background(), id, SharePatch{Actions: &other}, 0)
+	var invalidErr *InvalidError
+	mustErrorAs(t, err, &invalidErr, "an unknown action is refused")
 }
 
 type shareRig struct {
