@@ -1,7 +1,7 @@
 {
 	"lib": "elements",
 	"major": "1",
-	"version": "0.0.0",
+	"version": "1.0.0",
 	"files": {
 		"assets/duckdb-browser-eh.worker-CwdVMcbT.js": {
 			"sha256": "c2f68af84d26d679498af89dcac74efa482053f1e5d087bd0bf94a3cee5faa60",
