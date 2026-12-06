@@ -794,11 +794,24 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 // bindElements lets the artifacts service check the elements major of a
-// manifest. With no library the check is off.
+// manifest and build React pages with the import map of the react build.
+// With no library the check and the build are off.
 func (s *Server) bindElements() {
-	if s.elements != nil {
-		s.artifacts.WithElements(s.elements)
+	if s.elements == nil {
+		return
 	}
+	s.artifacts.WithElements(s.elements)
+	raw, err := s.elements.ReadFile("react@1", "importmap.json")
+	if err != nil {
+		s.log.Error("artifacts.import_map", "err", err)
+		return
+	}
+	var m artifacts.ImportMap
+	if err := json.Unmarshal(raw, &m); err != nil {
+		s.log.Error("artifacts.import_map", "err", err)
+		return
+	}
+	s.artifacts.WithJSX(artifacts.NewJSXBuilder(m))
 }
 
 // bindSecretRequests joins the secret service and the requests service.

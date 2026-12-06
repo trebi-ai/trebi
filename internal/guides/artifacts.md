@@ -44,7 +44,7 @@ trebi artifact put site --dir ./site --mode replace --base 3
 ```
 
 - A save has a mode. `patch` (the default) keeps the files that the save does not name. `replace` drops them. `--remove <path>` drops one file, and you can repeat it.
-- A path uses `/`, has no `..`, no leading `/`, and at most 256 bytes. Two paths cannot differ only by case. The prefix `_t/` is reserved.
+- A path uses `/`, has no `..`, no leading `/`, and at most 256 bytes. Two paths cannot differ only by case. The prefixes `_t/` and `__build/` are reserved.
 - A bundle holds at most 512 files, 25 MiB for each file, and 256 MiB in all. A save over a limit fails with `too_large`.
 - The optional file `trebi.json` is the manifest: `{"type": "app", "entry": "index.html"}`. The entry is the file that Trebi shows first. With no manifest, the entry is the only file, else `index.html`. Without a manifest, a bundle is a page with no extra rights.
 - `--dir` skips `.git`, `node_modules`, and `.trebi`. Inside a run, `--dir` reads the folder from the working folder of the run. Outside a run, the command sends the files in requests of at most 32 MiB. All requests go into one version.
@@ -66,6 +66,22 @@ The page runs in a sandbox with no origin. Use relative paths to load the other 
 - Scripts, styles, and fonts can load from these hosts: `cdnjs.cloudflare.com`, `cdn.jsdelivr.net`, `unpkg.com`, `cdn.tailwindcss.com`, `fonts.googleapis.com`, and `fonts.gstatic.com`. Images and media load only from `data:`, `blob:`, and the files of the bundle.
 - `fetch` and `XMLHttpRequest` reach only the files of the bundle. The page cannot call another host, submit a form, or open a frame.
 - The folder `/_t/` of the daemon is allowed for the libraries that Trebi serves. See "Elements".
+
+## React pages
+
+A React page is one `.jsx` or `.tsx` file with a default export component that needs no props. Save it as one file. Trebi makes it an app.
+
+```bash
+trebi artifact put dashboard --from Dashboard.jsx --title "Dashboard"
+```
+
+- Trebi builds the page when you save. A compile error fails the save. The error names the file, the line, and the column, for example `files.Dashboard.jsx:12:5`. Fix the line and save again.
+- A bundle can hold more files. Add `trebi.json` with `"entry": "src/App.jsx"`. A relative import (`./chart.jsx`, `./data.json`, `./app.css`) joins the build.
+- A bare import must be one of these packages: `react`, `react-dom`, `lucide-react`, `recharts`, `lodash`, `d3`, `mathjs`, `papaparse`, `xlsx`, `chart.js`, the shadcn/ui components at `@/components/ui/<name>` (`button`, `card`, `dialog`, `table`, `tabs`, and more) with `@/lib/utils`, `@trebi/runtime`, and `@trebi/elements`. The packages `three`, `plotly`, `@tensorflow/tfjs`, `tone`, and `mammoth` load from `cdn.jsdelivr.net`, so they need a network. Any other package fails the save, and the error lists the packages that you can use.
+- Style with Tailwind classes. Trebi embeds Tailwind, so the page works with no network.
+- The `t-*` elements work in JSX. See "Elements". Import `@trebi/elements` once, for example `import "@trebi/elements"`.
+- A render error shows its message and stack in the page and goes to the host as the `page.error` event.
+- The files that you list with `trebi artifact files` are your source files. The build is not one of them. The path prefix `__build/` is reserved.
 
 ## Change an artifact
 

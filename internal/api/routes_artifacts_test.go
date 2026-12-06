@@ -972,6 +972,67 @@ func TestHealthElements(t *testing.T) {
 	}
 }
 
+func TestArtifactContentLinkJSX(t *testing.T) {
+	_, base := startTestServerSeeded(t, api.Options{Elements: newElementsLibrary(t)}, nil)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "jsx")
+	const app = `import { useState } from "react";
+import { LineChart, Line } from "recharts";
+import { Plus } from "lucide-react";
+import { Card } from "@/components/ui/card";
+export default function App() {
+  const [n, setN] = useState(0);
+  return <Card><button onClick={() => setN(n + 1)}><Plus /> {n}</button><LineChart width={200} height={100} data={[{ v: n }]}><Line dataKey="v" /></LineChart></Card>;
+}
+`
+	files := []any{map[string]any{"path": "App.jsx", "content": app}}
+	if code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "dash", "files": files}); code != 201 || m["artifact"].(map[string]any)["kind"] != "app" {
+		t.Fatalf("put: %d %v", code, m)
+	}
+	bad := []any{map[string]any{"path": "App.jsx", "content": "import x from \"left-pad\";\nexport default x;\n"}}
+	code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "bad", "files": bad})
+	f, _ := errDetails(m)["fields"].([]any)
+	if code != 422 || len(f) != 1 || f[0].(map[string]any)["field"] != "files.App.jsx:1:15" ||
+		!strings.Contains(f[0].(map[string]any)["message"].(string), "package left-pad is not available in Trebi") {
+		t.Fatalf("bad import: %d %v", code, m)
+	}
+	code, m, _ = doJSON(t, http.MethodPost, base+"/v1/artifacts/dash/versions/latest/link?workspace="+wsID, map[string]any{})
+	url, _ := m["url"].(string)
+	if code != 200 || !strings.HasSuffix(url, "/") {
+		t.Fatalf("link: %d %v", code, m)
+	}
+	get := func(path string) (int, http.Header, string) {
+		t.Helper()
+		resp, err := http.Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header, string(b)
+	}
+	code, h, body := get(url)
+	if code != 200 || h.Get("Content-Type") != "text/html; charset=utf-8" || !strings.Contains(h.Get("Content-Security-Policy"), "sandbox allow-scripts") {
+		t.Fatalf("shell: %d %v", code, h)
+	}
+	for _, want := range []string{`<script type="importmap">`, `"recharts":"/_t/react@1/recharts.js"`, `/_t/react@1/boot.js`, `./__build/app.js`, `<div id="root">`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("shell misses %s:\n%s", want, body)
+		}
+	}
+	code, h, body = get(url + "__build/app.js")
+	if code != 200 || h.Get("Content-Type") != "text/javascript" || !strings.Contains(body, `from "recharts"`) || !strings.Contains(body, "export") {
+		t.Fatalf("app.js: %d %v", code, h)
+	}
+	if code, _, _ = get(url + "__build/app.css"); code != 404 {
+		t.Fatalf("app.css: %d", code)
+	}
+	if code, h, body = get("/_t/react@1/boot.js"); code != 200 || h.Get("Content-Type") != "text/javascript" || !strings.Contains(body, "mount") {
+		t.Fatalf("boot.js: %d %v", code, h)
+	}
+}
+
 func TestManifestElementsMajor(t *testing.T) {
 	_, base := startTestServerSeeded(t, api.Options{Elements: newElementsLibrary(t)}, nil)
 	wsDir := t.TempDir()

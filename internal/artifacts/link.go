@@ -1,11 +1,13 @@
 package artifacts
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -165,7 +167,12 @@ func (s *Service) Link(ctx context.Context, id string, n int, viewer string, ttl
 	}
 	exp := s.linker.now().Add(ttl).Truncate(time.Second)
 	u := "/a/" + s.linker.Mint(Cap{ArtifactID: id, N: n, Viewer: viewer, Expires: exp}) + "/"
-	if strings.Contains(v.Entry, "/") {
+	page, err := s.isPage(ctx, id, v)
+	if err != nil {
+		return Link{}, err
+	}
+	// The shell page of a React page is at the root, so __build/ resolves from it.
+	if strings.Contains(v.Entry, "/") && !page {
 		segs := strings.Split(v.Entry, "/")
 		for i, seg := range segs {
 			segs[i] = url.PathEscape(seg)
@@ -189,6 +196,9 @@ func (s *Service) OpenLink(ctx context.Context, token, path string) (io.ReadClos
 	if err != nil {
 		return nil, File{}, Cap{}, err
 	}
+	if rc, f, ok, err := s.openPage(ctx, v, path); ok || err != nil {
+		return rc, f, c, err
+	}
 	if path == "" {
 		path = v.Entry
 	}
@@ -197,6 +207,86 @@ func (s *Service) OpenLink(ctx context.Context, token, path string) (io.ReadClos
 		return nil, File{}, Cap{}, err
 	}
 	return rc, f, c, nil
+}
+
+// isPage reports whether version v is a React page that Trebi builds.
+func (s *Service) isPage(ctx context.Context, id string, v Version) (bool, error) {
+	if s.jsx == nil || !isJSXEntry(v.Entry) {
+		return false, nil
+	}
+	var kind string
+	if err := s.st.DB().QueryRowContext(ctx, `SELECT kind FROM artifacts WHERE id=?`, id).Scan(&kind); err != nil {
+		return false, err
+	}
+	return Kind(kind) == KindApp, nil
+}
+
+// openPage serves the shell page and the build files of a React page. It
+// reports ok false when v is not a React page or p names a bundle file.
+func (s *Service) openPage(ctx context.Context, v Version, p string) (rc io.ReadCloser, f File, ok bool, err error) {
+	if p != "" && !strings.HasPrefix(p, buildFolder) {
+		return nil, File{}, false, nil
+	}
+	if ok, err = s.isPage(ctx, v.ArtifactID, v); !ok || err != nil {
+		return nil, File{}, false, err
+	}
+	build, err := s.pageBuild(ctx, v)
+	if err != nil {
+		return nil, File{}, true, err
+	}
+	var body []byte
+	switch p {
+	case "":
+		a, err := s.Get(ctx, v.ArtifactID)
+		if err != nil {
+			return nil, File{}, true, err
+		}
+		body = s.jsx.Page(a.Title, build)
+		f = File{Path: v.Entry, MIME: "text/html; charset=utf-8"}
+	case buildJS:
+		body, f = build.JS, File{Path: p, MIME: "text/javascript"}
+	case buildCSS:
+		body, f = build.CSS, File{Path: p, MIME: "text/css"}
+	}
+	if len(body) == 0 {
+		return nil, File{}, true, fmt.Errorf("%w: file %s is not in version %d", ErrNotFound, p, v.N)
+	}
+	sum := sha256.Sum256(body)
+	f.SHA256, f.SizeBytes = hex.EncodeToString(sum[:]), int64(len(body))
+	return io.NopCloser(bytes.NewReader(body)), f, true, nil
+}
+
+// pageBuild reads the build of version v. A version saved before the build
+// existed is built on its first read and stored.
+func (s *Service) pageBuild(ctx context.Context, v Version) (Build, error) {
+	var sha string
+	if err := s.st.DB().QueryRowContext(ctx, `SELECT build_sha256 FROM artifact_versions WHERE artifact_id=? AND n=?`,
+		v.ArtifactID, v.N).Scan(&sha); err != nil {
+		return Build{}, err
+	}
+	if sha == "" {
+		list, err := s.Files(ctx, v.ArtifactID, v.N)
+		if err != nil {
+			return Build{}, err
+		}
+		files, err := s.sources(list)
+		if err != nil {
+			return Build{}, err
+		}
+		if sha, err = s.storeBuild(ctx, files, v.Entry); err != nil {
+			return Build{}, err
+		}
+		if _, err := s.st.DB().ExecContext(ctx, `UPDATE artifact_versions SET build_sha256=? WHERE artifact_id=? AND n=?`,
+			sha, v.ArtifactID, v.N); err != nil {
+			return Build{}, err
+		}
+	}
+	raw, err := s.readBlob(sha)
+	if err != nil {
+		return Build{}, err
+	}
+	var b Build
+	return b, json.Unmarshal(raw, &b)
 }
 
 // ContentCSP is the policy of a content response. base is

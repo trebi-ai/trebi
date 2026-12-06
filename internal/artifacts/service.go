@@ -164,6 +164,7 @@ type Service struct {
 	alerts  Alerter
 	linker  *Linker
 	majors  elementMajors // nil skips the elements check of a manifest
+	jsx     *JSXBuilder   // nil leaves a React page unbuilt
 	limit   refreshLimiter
 	dsLocks datasetLocks // one writer at a time for each dataset
 	lim     limiter      // the limits of the bridge
@@ -196,6 +197,12 @@ type elementMajors interface {
 // WithElements wires the check of the elements major of a manifest.
 func (s *Service) WithElements(e elementMajors) *Service {
 	s.majors = e
+	return s
+}
+
+// WithJSX wires the build of React pages.
+func (s *Service) WithJSX(b *JSXBuilder) *Service {
+	s.jsx = b
 	return s
 }
 
@@ -892,7 +899,7 @@ func (s *Service) Prune(ctx context.Context, now time.Time) (PruneStats, error) 
 	var shas []string
 	if err := s.ids(ctx, &shas, `SELECT sha256 FROM artifact_files
   UNION SELECT raw_sha256 FROM decisions UNION SELECT sha256 FROM dataset_files
-  UNION SELECT index_sha256 FROM dataset_versions`); err != nil {
+  UNION SELECT index_sha256 FROM dataset_versions UNION SELECT build_sha256 FROM artifact_versions WHERE build_sha256 <> ''`); err != nil {
 		return st, err
 	}
 	for _, sha := range shas {
@@ -1132,6 +1139,7 @@ type bundle struct {
 	datasets int
 	refresh  map[string]string // dataset name → refresh schedule, for the datasets with a source
 	total    int64
+	buildSHA string // the blob of the JSX build; empty for other pages
 }
 
 func (s *Service) insert(ctx context.Context, o PutOpts, in []staged) (Version, error) {
@@ -1248,10 +1256,10 @@ func (s *Service) finishVersion(ctx context.Context, tx *sql.Tx, a *Artifact, b 
 
 func (s *Service) insertVersion(ctx context.Context, tx *sql.Tx, a *Artifact, b bundle, o PutOpts, ts string) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO artifact_versions (artifact_id, n, size_bytes, note, origin_kind, run_id,
-  conversation_id, author, base_n, created_at, entry, manifest_json, rev, updated_at)
-  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?)`,
+  conversation_id, author, base_n, created_at, entry, manifest_json, rev, updated_at, build_sha256)
+  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
 		a.ID, a.LatestVersion, b.total, o.Note, o.Origin.Kind, o.Origin.RunID, o.Origin.ConversationID, o.Origin.Author,
-		nullInt(o.Base), ts, b.entry, b.manifest, ts)
+		nullInt(o.Base), ts, b.entry, b.manifest, ts, b.buildSHA)
 	return err
 }
 
@@ -1259,8 +1267,8 @@ func (s *Service) insertVersion(ctx context.Context, tx *sql.Tx, a *Artifact, b 
 // the same revision fails as stale.
 func (s *Service) updateVersion(ctx context.Context, tx *sql.Tx, a *Artifact, h *head, b bundle, o PutOpts, ts string) error {
 	res, err := tx.ExecContext(ctx, `UPDATE artifact_versions SET rev=rev+1, entry=?, manifest_json=?, size_bytes=?, note=?,
-  run_id=?, conversation_id=?, author=?, updated_at=? WHERE artifact_id=? AND n=? AND rev=?`,
-		b.entry, b.manifest, b.total, cmp.Or(o.Note, h.note), o.Origin.RunID, o.Origin.ConversationID, o.Origin.Author, ts,
+  run_id=?, conversation_id=?, author=?, updated_at=?, build_sha256=? WHERE artifact_id=? AND n=? AND rev=?`,
+		b.entry, b.manifest, b.total, cmp.Or(o.Note, h.note), o.Origin.RunID, o.Origin.ConversationID, o.Origin.Author, ts, b.buildSHA,
 		a.ID, a.LatestVersion, h.rev)
 	if err != nil {
 		return err
@@ -1333,7 +1341,54 @@ func (s *Service) build(ctx context.Context, tx *sql.Tx, cur *Artifact, h *head,
 	if b.entry, errs = resolveEntry(m, paths); len(errs) > 0 {
 		return bundle{}, &InvalidError{Fields: errs}
 	}
-	return b, s.entryKind(&b, m, o, set, fresh)
+	if err := s.entryKind(&b, m, o, set, fresh); err != nil {
+		return bundle{}, err
+	}
+	b.buildSHA, err = s.buildPage(ctx, b, set)
+	return b, err
+}
+
+// buildPage compiles a React page and stores its build as a blob. It returns
+// the sha of the blob, or "" when the entry is not a React page.
+func (s *Service) buildPage(ctx context.Context, b bundle, set map[string]File) (string, error) {
+	if s.jsx == nil || b.kind != KindApp || !isJSXEntry(b.entry) {
+		return "", nil
+	}
+	files, err := s.sources(slices.Collect(maps.Values(set)))
+	if err != nil {
+		return "", err
+	}
+	return s.storeBuild(ctx, files, b.entry)
+}
+
+// sources reads the files that a build can import.
+func (s *Service) sources(in []File) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	for _, f := range in {
+		if !isBuildInput(f.Path) {
+			continue
+		}
+		raw, err := s.readBlob(f.SHA256)
+		if err != nil {
+			return nil, err
+		}
+		out[f.Path] = raw
+	}
+	return out, nil
+}
+
+// storeBuild builds the files and writes the build as one blob.
+func (s *Service) storeBuild(ctx context.Context, files map[string][]byte, entry string) (string, error) {
+	out, err := s.jsx.Build(ctx, files, entry)
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return "", err
+	}
+	sha, _, err := s.blobs.Put(bytes.NewReader(raw))
+	return sha, err
 }
 
 // mergeFiles joins the files of the newest version (unless the save
@@ -1396,6 +1451,9 @@ func (s *Service) entryKind(b *bundle, m *Manifest, o PutOpts, set map[string]Fi
 		head = raw[:min(len(raw), 4096)]
 	}
 	b.kind, entry.MIME = DetectKind(b.entry, head)
+	if isJSXEntry(b.entry) && o.Kind == "" {
+		b.kind = KindApp // one .jsx or .tsx file is a React page
+	}
 	if o.Kind != "" && o.Kind != b.kind {
 		b.kind, entry.MIME = o.Kind, o.Kind.MIME()
 	}
