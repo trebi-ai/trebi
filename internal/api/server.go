@@ -107,6 +107,7 @@ type Server struct {
 	requests   *requests.Service
 	chains     *chains.Service
 	artifacts  *artifacts.Service
+	shares     *artifacts.Shares // nil until bound
 	elements   *elements.Library // nil answers 404 at /_t/
 	artModel   artifacts.Model   // answers the ask capability of a page; nil until bound
 	decisions  *decisions.Service
@@ -454,7 +455,7 @@ func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service,
 		s.proposals = proposals.NewService(s.st, s.files, s.ws, s.st, s.runs)
 	}
 	if cloudSvc != nil {
-		s.cloud = cloudSvc.WithMCP(s)
+		s.cloud = cloudSvc.WithMCP(s).WithShares(s)
 	}
 	bind(&s.hooks, hooksSvc)
 	bind(&s.launch, launcher)

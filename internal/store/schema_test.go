@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const goldenPath = "testdata/schema-v93.sql"
+const goldenPath = "testdata/schema-v94.sql"
 
 func TestBaseSchemaMatchesGolden(t *testing.T) {
 	t.Parallel()
@@ -605,5 +605,35 @@ func TestMigration92(t *testing.T) {
 	var sha string
 	if err := s.DB().QueryRow(`SELECT build_sha256 FROM artifact_versions WHERE artifact_id = 'art_1'`).Scan(&sha); err != nil || sha != "" {
 		t.Fatalf("build_sha256 of an old version: %q (err %v)", sha, err)
+	}
+}
+
+func TestMigration94(t *testing.T) {
+	t.Parallel()
+	s, err := OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, q := range []string{
+		`INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES ('w', 'w', '/w', 't', 't')`,
+		`INSERT INTO artifacts (id, workspace_id, owner_kind, owner_id, name, title, kind, latest_version, created_at, updated_at)
+		 VALUES ('art_1', 'w', 'assistant', '', 'r', 'R', 'html', 1, 't', 't')`,
+		`INSERT INTO artifact_shares (artifact_id, follow, data_mode, state, created_at, updated_at) VALUES ('art_1', 'newest', 'copy', 'syncing', 't', 't')`,
+	} {
+		if _, err := s.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var revision, uploaded int
+	if err := s.DB().QueryRow(`SELECT revision, uploaded_version FROM artifact_shares WHERE artifact_id = 'art_1'`).Scan(&revision, &uploaded); err != nil || revision != 1 || uploaded != 0 {
+		t.Fatalf("defaults: revision %d, uploaded %d (err %v)", revision, uploaded, err)
+	}
+	if _, err := s.DB().Exec(`DELETE FROM artifacts WHERE id = 'art_1'`); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM artifact_shares`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("share rows after the artifact is gone: %d (err %v)", n, err)
 	}
 }

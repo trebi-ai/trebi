@@ -49,6 +49,9 @@ func newConfirmGate() *confirmGate {
 		"DELETE /v1/artifacts/{id}": {2, func(n string, _ *http.Request) string {
 			return "deletes artifact " + n + " and every version of it"
 		}, false},
+		"DELETE /v1/artifacts/{id}/share": {2, func(n string, _ *http.Request) string {
+			return "ends the share of artifact " + n + "; its link stops working"
+		}, false},
 		"DELETE /v1/jobs/{name}/memory": {2, func(n string, _ *http.Request) string {
 			return "erases the memory file of job " + n
 		}, false},

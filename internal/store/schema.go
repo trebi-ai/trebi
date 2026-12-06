@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 93
+const SchemaVersion = 94
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -182,6 +182,25 @@ func migrations() []string {
 			updated_at      TEXT NOT NULL
 		);
 		CREATE INDEX artifact_comments_artifact ON artifact_comments(artifact_id, created_at);`,
+		// 94: the hosted share of an artifact. The cloud holds the password hash; Trebi keeps no password. uploaded_version is the version that the cloud holds, and the version prune keeps it.
+		`CREATE TABLE artifact_shares (
+			artifact_id      TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,
+			share_id         TEXT NOT NULL DEFAULT '',
+			url              TEXT NOT NULL DEFAULT '',
+			follow           TEXT NOT NULL,
+			version_n        INTEGER NOT NULL DEFAULT 0,
+			data_mode        TEXT NOT NULL,
+			actions_json     TEXT NOT NULL DEFAULT '[]',
+			expires_at       TEXT NOT NULL DEFAULT '',
+			password_version INTEGER NOT NULL DEFAULT 0,
+			uploaded_version INTEGER NOT NULL DEFAULT 0,
+			data_at          TEXT NOT NULL DEFAULT '',
+			state            TEXT NOT NULL,
+			error            TEXT NOT NULL DEFAULT '',
+			revision         INTEGER NOT NULL DEFAULT 1,
+			created_at       TEXT NOT NULL,
+			updated_at       TEXT NOT NULL
+		);`,
 	}
 }
 

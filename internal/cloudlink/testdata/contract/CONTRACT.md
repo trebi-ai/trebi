@@ -233,6 +233,20 @@ When a viewer page calls a live dataset, a connection operation, or a picked act
 - The cloud answers the viewer with an error when the machine is offline (`offline`), when the hello had no cap `shares` (`off`), when the wait passes 30 seconds, and when 32 calls are open (`busy`).
 - The cloud never decodes, logs, or stores `call` or `result`. It reads only `id` and `status`.
 
+### Shared runtime
+
+A shared page loads the `trebi-elements` builds from the content host: `GET` or `HEAD` `content.trebi.ai/_t/<lib>@<major>/<path>`. The route needs no token. The files are public and are the same for each share. One build for each `<lib>@<major>` serves all shares. `lib` is `elements` or `react`.
+
+| Method | Route | Auth | Body | Reply |
+|---|---|---|---|---|
+| `PUT` | `/v1/shares/runtime/{lib}@{major}` | device signature | `share-runtime-request.v1.json` | `share-runtime-response.v1.json` |
+
+- The daemon uploads the missing files with the blob routes, then sends the manifest. The cloud answers 409 `missing_blobs` when a file is not in storage, as for a share.
+- `files` lists each file of the build by `path`, `sha256`, and `size` of the stored bytes. `immutable` marks a file with a hashed name. `encoding` is `gzip` when the stored bytes are gzip. Then `raw_sha256` is the sha256 of the decoded bytes.
+- The cloud keeps the newest semver for each `<lib>@<major>`. A manifest with a version that is not newer changes nothing. The reply has `updated: false` and the stored `version`.
+- The cloud answers 403 `shares_required` when the plan has no `hosted_shares`, and 400 `validation` for another lib name, a bad version, or a bad path.
+- An immutable file has `Cache-Control: public, max-age=31536000, immutable`. Another file has `no-cache` and an `ETag`. The cloud sends gzip files as stored to a client that accepts gzip, and decodes them for another client. A file that a newer build drops keeps serving for one day if it is immutable.
+
 ## Versioning
 
 `v` is 1. Add a field only in a coordinated release that updates both repositories. Never remove or repurpose a field.

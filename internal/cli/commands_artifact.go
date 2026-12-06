@@ -245,6 +245,7 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 					&cli.BoolFlag{Name: "off", Usage: "remove the schedule"}, jsonFlag()},
 				Action: runArtifactSchedule,
 			},
+			artifactShareCommand(ws, jsonFlag),
 			{
 				Name:      "deliveries",
 				ArgsUsage: "<artifact>",

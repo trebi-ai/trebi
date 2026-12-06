@@ -228,6 +228,47 @@ Send an artifact by email on a schedule. Each send refreshes the datasets that h
 - `subject` (string, optional): the subject of the mail. The default is the title.
 - `off` (boolean, optional): remove the schedule.
 
+### share_get
+Read the share of an artifact. The reply has `id`, `url`, `follow` (`newest` or `version`), `version`, `data` (`copy` or `live`), `actions`, `expires_at`, `state` (`active`, `syncing`, `failed`, or `stopping`), `error`, `uploaded_version`, `data_at`, and `revision`. It never has the password. An artifact with no share gives `not_found`.
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+
+### share
+Share an artifact on a public link. A viewer needs the link and the password. The page and its data go to the cloud. The reply is the share. It fails with `plan_required` (402) without the Pro Cloud plan, `not_linked` (409) when this machine has no cloud link, and `exists` (409) when the artifact has a share; use `share_update`. This call makes a page public: ask the user first, then pass `confirm: true`.
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `password` (string, required): at least 8 characters. Ask the user for it. Trebi keeps no copy.
+- `follow` (string, optional): `newest` (default) or `version`.
+- `version` (number, optional): with `follow` `version`, the version to show. The default is the latest.
+- `data` (string, optional): `copy` (default) shows the data copy. `live` reads this machine while it is online.
+- `actions` (array, optional): the changes that a viewer can make: `data:<dataset>`, `db:<collection>`, or `<connection>.<operation>`. The default is none.
+- `expires_at` (string, optional): a time such as `2027-01-05T12:00:00Z`. The default is no end.
+- `confirm` (boolean, required for an agent): the user agreed.
+
+### share_update
+Change the share of an artifact. A field that you leave out keeps its value. A new `password` ends the open sessions of the viewers. `expires_at` `""` removes the end. The reply is the share. A `revision` that is not the current one fails with `precondition_failed` (412). Ask the user first, then pass `confirm: true`.
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `password` (string, optional): a new password, at least 8 characters.
+- `follow` (string, optional): `newest` or `version`.
+- `version` (number, optional): with `follow` `version`, the version to show.
+- `data` (string, optional): `copy` or `live`.
+- `actions` (array, optional): the changes that a viewer can make. An empty array removes them all.
+- `expires_at` (string, optional): a time such as `2027-01-05T12:00:00Z`, or `""` for no end.
+- `revision` (number, optional): the revision that you read. The call fails when it changed.
+- `confirm` (boolean, required for an agent): the user agreed.
+
+### unshare
+Stop the share of an artifact. The link stops at once. The reply is empty (204), or the share with state `stopping` (202) when the cloud does not answer. Trebi tries again until the cloud answers.
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `confirm` (boolean, required): the user agreed.
+
+### share_sync
+Send the newest files and data of the shared version to the cloud now. Trebi does this after each new version and each data change; use this call after a failed sync. The reply is the share.
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+
 ### deliveries
 List the mails that sent a version of this artifact.
 - `artifact` (string, required): artifact id or name.

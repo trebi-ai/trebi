@@ -196,6 +196,28 @@ trebi artifact schedule sales-dashboard --off
 
 Only the user can schedule.
 
+## Share on a link
+
+The user can share an artifact on a link that needs no Trebi account. The cloud holds a copy of the files. A viewer needs the link and the password. Sharing needs the Pro Cloud plan and a linked machine. Without them, the call fails with `plan_required` (402) or `not_linked` (409).
+
+```bash
+printf '%s' "$PASSWORD" | trebi artifact share sales-dashboard --password-stdin --expires 30d
+trebi artifact share show sales-dashboard
+trebi artifact share sales-dashboard --version 3 --data live    # change the settings
+trebi artifact share sync sales-dashboard
+trebi artifact share stop sales-dashboard
+```
+
+- Each artifact has one share. `share` makes it, or changes it when it exists.
+- The password has at least 8 characters. Read it from stdin, never from an argument. Trebi keeps no copy. A new password ends the open sessions of the viewers.
+- A share follows the newest version. `--version N` shows only version N, and that version is never pruned.
+- `--data copy` (default) shows the data copy that Trebi sends after each data change. `--data live` reads this machine while it is online and falls back to the copy.
+- `--actions` lists the changes that a viewer can make: `data:<dataset>`, `db:<collection>`, or `<connection>.<operation>`. The page must declare each one. A connection operation must be allowed by the user first. The default is none. The `ask` capability is always off on a share.
+- `--expires` is `7d`, `30d`, or `never` (default).
+- A share makes a page public. An assistant or an agent must ask the user first, and then repeat the call with `--confirm` (`confirm: true` in MCP). Stopping a share also needs it.
+- The state is `active`, `syncing`, `failed`, or `stopping`. Trebi syncs after each new version and each data change. A failed sync tries again every 5 minutes.
+- `share stop` ends the link at once. When the cloud does not answer, the state is `stopping` and Trebi tries again. Deleting the artifact waits for the stop.
+
 ## Apps: what a page can use
 
 An app is a bundle with a `trebi.json` manifest. The manifest names the connection operations that the page uses. The user must allow each operation for the artifact. The access belongs to the artifact, not to one version.

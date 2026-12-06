@@ -41,8 +41,9 @@ type socket struct {
 	unknown      int64
 	drops        int64
 
-	mcpSlots chan struct{}       // bounds concurrent MCP requests
-	sids     map[string]struct{} // phone sessions open on this connection
+	mcpSlots   chan struct{}       // bounds concurrent MCP requests
+	shareSlots chan struct{}       // bounds concurrent share calls
+	sids       map[string]struct{} // phone sessions open on this connection
 }
 
 // run redials until the context is cancelled or the dial is rejected as
@@ -94,6 +95,9 @@ func (sk *socket) session(ctx context.Context) (helloOK, unauthorized bool) {
 	}
 	if sk.svc.mobile() {
 		hello.Caps = append(hello.Caps, CapMobile)
+	}
+	if sk.svc.shareSink() != nil {
+		hello.Caps = append(hello.Caps, CapShares)
 	}
 	if err := sk.writeFrame(hello); err != nil {
 		return false, false
@@ -149,6 +153,8 @@ func (sk *socket) handleFrame(ctx, sessCtx context.Context, raw []byte) bool {
 		go sk.handleMcp(sessCtx, f) // stop: the sink returns or the timeout ends
 	case LoginReturn:
 		go sk.handleLogin(sessCtx, f) // stop: the sink returns
+	case ShareCall:
+		go sk.handleShare(sessCtx, f) // stop: the sink returns or the timeout ends
 	default:
 		sk.bumpUnknown()
 		sk.svc.log.Debug("cloudlink.frame", "type", typ)

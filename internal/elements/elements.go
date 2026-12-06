@@ -106,6 +106,26 @@ func (l *Library) Has(lib, major string) bool {
 	return ok
 }
 
+// Build returns the manifest of build key, such as "elements@1".
+func (l *Library) Build(key string) (Build, bool) {
+	if l == nil {
+		return Build{}, false
+	}
+	b, ok := l.builds[key]
+	return b, ok
+}
+
+// OpenStored opens the stored bytes of file name of build key. A gzip file stays gzip.
+func (l *Library) OpenStored(key, name string) (io.ReadCloser, error) {
+	if l == nil {
+		return nil, ErrNotFound
+	}
+	if _, ok := l.builds[key].Files[name]; !ok || !fs.ValidPath(name) {
+		return nil, ErrNotFound
+	}
+	return l.fsys.Open(path.Join(key, name))
+}
+
 // ReadFile returns the decoded bytes of file name of build key.
 func (l *Library) ReadFile(key, name string) ([]byte, error) {
 	if l == nil {

@@ -206,11 +206,13 @@ type CallOpts struct {
 }
 
 // ArtifactCaller names the page that makes a call. Confirmed is true after
-// the person agreed to this call. Only artifacts.Bridge sets it.
+// the person agreed to this call. Only artifacts.Bridge sets it. Share is the
+// id of the hosted share of a viewer, or empty for a page on this machine.
 type ArtifactCaller struct {
 	ID        string
 	Version   int
 	Viewer    string
+	Share     string
 	Confirmed bool
 }
 
