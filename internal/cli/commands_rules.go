@@ -181,7 +181,7 @@ func runRulesFire(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	ws := c.String("workspace")
+	ws := workspaceArg(c)
 	if ws == "" {
 		ws = workspaceFor(c)
 	}

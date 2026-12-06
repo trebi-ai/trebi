@@ -77,7 +77,7 @@ func inboxOpCommand(op, usage string, wsFlag cli.Flag, kinds string) *cli.Comman
 				if k := c.String("kind"); k != "" {
 					filter["kind"] = k
 				}
-				if w := c.String("workspace"); w != "" {
+				if w := workspaceArg(c); w != "" {
 					filter["workspace"] = resolveWorkspaceHint(c, w)
 				}
 				body.Filter = filter
@@ -115,7 +115,7 @@ func runInboxList(_ context.Context, c *cli.Command) error {
 	if c.Bool("done") {
 		q.View = "done"
 	}
-	if w := c.String("workspace"); w != "" {
+	if w := workspaceArg(c); w != "" {
 		q.Workspace = resolveWorkspaceHint(c, w)
 	}
 	var body struct {

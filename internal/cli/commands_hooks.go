@@ -53,7 +53,7 @@ func runHookCreate(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	var body map[string]any
-	if err := client.DoHTTP(request.BuildHookCreate(c.String("workspace"), c.String("label")), &body); err != nil {
+	if err := client.DoHTTP(request.BuildHookCreate(workspaceArg(c), c.String("label")), &body); err != nil {
 		return err
 	}
 	if c.Bool("json") {

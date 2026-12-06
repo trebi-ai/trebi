@@ -160,7 +160,7 @@ func skillRefFor(c *cli.Command) (request.SkillRef, error) {
 	if name == "" {
 		return request.SkillRef{}, fmt.Errorf("skill name required")
 	}
-	return request.SkillRef{Name: name, Scope: c.String("scope"), Owner: c.String("owner"), Workspace: c.String("workspace")}, nil
+	return request.SkillRef{Name: name, Scope: c.String("scope"), Owner: c.String("owner"), Workspace: workspaceArg(c)}, nil
 }
 
 // skillDo sends one skill request and prints the JSON reply.
@@ -193,7 +193,7 @@ func runSkillList(_ context.Context, c *cli.Command) error {
 		Skills []map[string]any `json:"skills"`
 	}
 	l := request.SkillList{
-		Scope: c.String("scope"), Owner: c.String("owner"), Workspace: c.String("workspace"),
+		Scope: c.String("scope"), Owner: c.String("owner"), Workspace: workspaceArg(c),
 		EffectiveFor: c.String("effective-for"), Archived: archived, Limit: c.Int("limit"),
 	}
 	if err := client.GetJSON(l.Path(), &body); err != nil {
@@ -245,7 +245,7 @@ func runSkillCreate(_ context.Context, c *cli.Command) error {
 		SourceFolder: c.String("source-folder"),
 		Scope:        c.String("scope"),
 		Owner:        c.String("owner"),
-		Workspace:    c.String("workspace"),
+		Workspace:    workspaceArg(c),
 		Note:         c.String("note"),
 	}
 	if spec.SourceGit == "" && spec.SourceFolder == "" {

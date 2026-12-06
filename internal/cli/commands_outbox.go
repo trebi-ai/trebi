@@ -122,7 +122,7 @@ func runOutboxList(_ context.Context, c *cli.Command) error {
 		Conversation: c.String("conversation"), Inbox: c.String("inbox"), Run: c.String("run"),
 		Query: c.String("query"), Cursor: c.String("cursor"), Limit: c.Int("limit"), Held: c.Bool("held"),
 	}
-	if w := c.String("workspace"); w != "" {
+	if w := workspaceArg(c); w != "" {
 		q.Workspace = resolveWorkspaceHint(c, w)
 	}
 	var body map[string]any

@@ -212,7 +212,7 @@ func runRoutingShow(_ context.Context, c *cli.Command) error {
 	if c.Bool("json") {
 		return encodeJSON(c, raw)
 	}
-	printRoutingView(outWriter(c), v, c.String("workspace"))
+	printRoutingView(outWriter(c), v, workspaceArg(c))
 	return nil
 }
 
@@ -576,7 +576,7 @@ func runConnectorRouteTest(_ context.Context, c *cli.Command) error {
 	if c.Bool("json") {
 		return encodeJSON(c, rep)
 	}
-	printRouteTest(outWriter(c), rep.Results, rep.Problems, c.String("workspace"))
+	printRouteTest(outWriter(c), rep.Results, rep.Problems, workspaceArg(c))
 	return nil
 }
 

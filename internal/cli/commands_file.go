@@ -402,7 +402,7 @@ func jobFileArgs(c *cli.Command) (name, rel string, err error) {
 // skillFileRef is the skill of a skill file command, with the --scope and
 // --owner flags of the skill command.
 func skillFileRef(c *cli.Command, name string) request.SkillRef {
-	return request.SkillRef{Name: name, Scope: c.String("scope"), Owner: c.String("owner"), Workspace: c.String("workspace")}
+	return request.SkillRef{Name: name, Scope: c.String("scope"), Owner: c.String("owner"), Workspace: workspaceArg(c)}
 }
 
 func skillFileArgs(c *cli.Command) (name, rel string, err error) {

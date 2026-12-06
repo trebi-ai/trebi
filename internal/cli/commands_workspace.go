@@ -353,7 +353,7 @@ func runWorkspaceHandleCheck(_ context.Context, c *cli.Command) error {
 		OK     bool   `json:"ok"`
 		Reason string `json:"reason"`
 	}
-	req := request.HTTPRequest{Method: "GET", Path: request.BuildWorkspaceHandleCheckPath(handle, c.String("workspace"))}
+	req := request.HTTPRequest{Method: "GET", Path: request.BuildWorkspaceHandleCheckPath(handle, workspaceArg(c))}
 	if err := client.DoHTTP(req, &out); err != nil {
 		return err
 	}

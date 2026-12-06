@@ -239,6 +239,15 @@ func workspaceFlag(c *cli.Command) string {
 	return workspaceFor(c)
 }
 
+// workspaceArg is the -w after the command, else the -w before it. A command
+// that defines its own -w hides the root flag from c.String.
+func workspaceArg(c *cli.Command) string {
+	if w := c.String("workspace"); w != "" {
+		return w
+	}
+	return c.Root().String("workspace")
+}
+
 // resolveWorkspaceHint maps a name or id to a workspace id via sticky/linked
 // context, then the daemon's workspace list.
 func resolveWorkspaceHint(c *cli.Command, hint string) string {

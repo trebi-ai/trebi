@@ -410,7 +410,7 @@ func runConnectorList(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	path := request.BuildConnectorsListPath(c.Int("limit"), c.String("capability"), c.String("provenance"), c.String("workspace"))
+	path := request.BuildConnectorsListPath(c.Int("limit"), c.String("capability"), c.String("provenance"), workspaceArg(c))
 	var body map[string]any
 	if err := client.GetJSON(path, &body); err != nil {
 		return err
@@ -487,7 +487,7 @@ func runConnectorShow(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	var body map[string]any
-	if err := client.GetJSON(request.BuildConnectorGetPath(ref.Ref, c.String("workspace")), &body); err != nil {
+	if err := client.GetJSON(request.BuildConnectorGetPath(ref.Ref, workspaceArg(c)), &body); err != nil {
 		return err
 	}
 	if c.Bool("json") {
@@ -921,7 +921,7 @@ func runConnectorCapabilities(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	var body map[string]any
-	if err := client.DoHTTP(request.BuildConnectorCapabilities(ref, c.String("workspace")), &body); err != nil {
+	if err := client.DoHTTP(request.BuildConnectorCapabilities(ref, workspaceArg(c)), &body); err != nil {
 		return err
 	}
 	if c.Bool("json") {
@@ -1538,7 +1538,7 @@ func runEventsList(ctx context.Context, c *cli.Command) error {
 		Connector: c.String("connector"), Since: c.String("since"), Q: c.String("search"), Limit: c.Int("limit"),
 		Outcome: c.String("outcome"), Accepts: c.String("accepts"),
 	}
-	if ws := strings.TrimSpace(c.String("workspace")); ws != "" {
+	if ws := strings.TrimSpace(workspaceArg(c)); ws != "" {
 		q.Workspace = resolveWorkspaceHint(c, ws)
 	}
 	if q.Follow {

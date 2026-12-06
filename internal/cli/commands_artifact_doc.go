@@ -262,7 +262,7 @@ func runArtifactFill(c *cli.Command, ref string) error {
 		return err
 	}
 	var res artifactSaved
-	if err := client.DoHTTP(request.ArtifactRef{Ref: ref, Workspace: c.String("workspace")}.Fill(data, c.String("note")), &res); err != nil {
+	if err := client.DoHTTP(request.ArtifactRef{Ref: ref, Workspace: workspaceArg(c)}.Fill(data, c.String("note")), &res); err != nil {
 		return staleHint(err, ref)
 	}
 	if c.Bool("json") {

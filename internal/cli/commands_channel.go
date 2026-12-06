@@ -143,7 +143,7 @@ func channelCommand() *cli.Command {
 // roomSpec reads the shared flags of a room action.
 func roomSpec(c *cli.Command) request.ChannelRoomSpec {
 	return request.ChannelRoomSpec{
-		Ref: request.ConnectorRef{Ref: c.String("via")}, Workspace: c.String("workspace"),
+		Ref: request.ConnectorRef{Ref: c.String("via")}, Workspace: workspaceArg(c),
 		Room: c.String("room"), Thread: c.String("thread"), Message: c.String("message"),
 	}
 }
@@ -184,7 +184,7 @@ func runChannelSend(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	spec := request.ChannelSendSpec{
-		Ref: request.ConnectorRef{Ref: c.String("via")}, Workspace: c.String("workspace"),
+		Ref: request.ConnectorRef{Ref: c.String("via")}, Workspace: workspaceArg(c),
 		Room: c.String("to"), Person: c.String("person"), Thread: c.String("thread"),
 		Text: c.String("text"), Format: c.String("format"), Key: c.String("key"),
 	}

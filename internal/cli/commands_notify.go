@@ -44,7 +44,7 @@ func notifyCommand() *cli.Command {
 
 func notifyScope(c *cli.Command) request.NotifyScope {
 	sc := request.NotifyScope{Agent: c.String("agent"), Job: c.String("job"), Kind: c.String("kind")}
-	if w := c.String("workspace"); w != "" {
+	if w := workspaceArg(c); w != "" {
 		sc.Workspace = resolveWorkspaceHint(c, w)
 	}
 	return sc

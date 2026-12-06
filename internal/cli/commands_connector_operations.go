@@ -60,7 +60,7 @@ func runConnectorOperations(_ context.Context, c *cli.Command) error {
 	var body struct {
 		Items []connectors.OperationView `json:"items"`
 	}
-	if err := client.GetJSON(request.BuildOperationsListPath(c.Args().First(), c.String("workspace")), &body); err != nil {
+	if err := client.GetJSON(request.BuildOperationsListPath(c.Args().First(), workspaceArg(c)), &body); err != nil {
 		return err
 	}
 	if c.Bool("json") {
@@ -99,7 +99,7 @@ func runConnectorCall(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	var res connectors.CallResult
-	req := request.BuildOperationCall(c.Args().Get(0), c.Args().Get(1), c.String("workspace"), input)
+	req := request.BuildOperationCall(c.Args().Get(0), c.Args().Get(1), workspaceArg(c), input)
 	if err := client.DoHTTP(req, &res); err != nil {
 		return err
 	}
