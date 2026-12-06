@@ -85,6 +85,10 @@ func TestContentCSP(t *testing.T) {
 			t.Errorf("%s misses %s: %s", name, runtime, dirs[name])
 		}
 	}
+	// DuckDB-WASM compiles WASM and starts its worker from a blob: URL.
+	if !strings.Contains(dirs["script-src"], "'wasm-unsafe-eval'") || !strings.Contains(dirs["worker-src"], "blob:") {
+		t.Errorf("wasm or worker source is missing: %v", dirs)
+	}
 	if dirs["connect-src"] != base+" "+runtime {
 		t.Errorf("connect-src = %q", dirs["connect-src"])
 	}
