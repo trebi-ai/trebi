@@ -135,13 +135,24 @@ var emailHTMLRE = regexp.MustCompile(`(?i)(?:^|[^\w-])--html(?:-file)?\b` +
 	`|` + reWrite + reGap + `{0,40}` + reHTML + reGap + `*` + reEmail +
 	`|` + reWrite + reGap + `{0,40}` + reEmail + reGap + `{0,40}` + reHTML)
 
+// negatedRE ends a text before a match that forbids it: "Do not write HTML"
+// and "Never use --html" are rules against hand HTML, not hand HTML.
+var negatedRE = regexp.MustCompile(`(?i)\b(?:not|never|don't)(?:\s+use)?\s*$`)
+
 // ReportIssues gives one warning for each prompt field that tells the run to
 // write its own email HTML. Such a mail changes from run to run; a report
 // template does not.
 func (j *Job) ReportIssues() IssueList {
 	var out IssueList
 	for _, f := range []struct{ path, text string }{{"prompt", j.Prompt}, {"followup_prompt", j.FollowupPrompt}} {
-		if emailHTMLRE.MatchString(f.text) {
+		hit := false
+		for _, m := range emailHTMLRE.FindAllStringIndex(f.text, -1) {
+			if !negatedRE.MatchString(f.text[max(0, m[0]-20):m[0]]) {
+				hit = true
+				break
+			}
+		}
+		if hit {
 			out = append(out, Issue{Path: f.path, Code: CodeEmailHTMLByHand, Severity: SeverityWarning,
 				Message: "the job writes its own email HTML; use a report template: trebi guide reports"})
 		}

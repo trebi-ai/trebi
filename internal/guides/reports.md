@@ -105,14 +105,21 @@ Each partial starts and ends with a new line. Put each call on its own line. Tre
 | `md` | `md .name` | the text with the Markdown marks and `\|` escaped, on one line |
 | `num` | `num 1234.5`, `num 1234.5 2` | `1,234.5`, `1,234.50` in en-US. The second number is the decimals |
 | `money` | `money 12.5`, `money 12.5 "EUR"` | `$12.50`, `€12.50` in en-US. The default currency comes from the locale |
-| `brl` | `brl 1234.5` | `R$ 1.234,50` in each locale |
+| `brl` | `brl 1234.5`, `brl 198900 0` | `R$ 1.234,50`, `R$ 198.900` in each locale. The second number is the decimals |
 | `int` | `int 3.9` | `3` |
 | `pct` | `pct 0.125`, `pct -0.031 2` | `+12.5%`, `-3.10%`. The value is a ratio |
 | `date` | `date "Mon, 2 Jan" .day` | the date with a Go layout. pt-BR gives `seg, 7 dez`. The value is RFC 3339 or `YYYY-MM-DD` |
 | `default` | `default "none" .note` | `.note`, or `none` when `.note` is empty. Zero and false stay |
 | `join` | `join ", " .tags` | the items of a list as one text |
+| `lower`, `upper` | `lower .tier` | the text in lower or upper case |
+| `replace` | `replace .repo "/" " / "` | the text with each `/` replaced |
 | `add`, `sub`, `mul`, `div` | `div .total .count` | the result as a number. `div` by zero is an error |
 | `tone` | `tone .late 3 10` | `good` below 3, `warn` from 3, `bad` from 10. When the second number is larger than the third, a lower value is worse |
+
+### Numbers and zero
+
+- `add`, `sub`, `mul`, and `div` give a decimal number. Put `int` around the result before `printf "%d"`.
+- `if`, `with`, `and`, and `or` treat 0 as empty. To show a value that can be 0, test the key, not the value: `{{if ne (index . "count") nil}}{{.count}}{{end}}`.
 
 ### Change a partial or the theme
 
