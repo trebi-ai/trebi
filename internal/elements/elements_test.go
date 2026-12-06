@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -146,6 +147,70 @@ func TestLibraryHasAndBuilds(t *testing.T) {
 	}
 }
 
+func TestLibraryPreload(t *testing.T) {
+	t.Parallel()
+	graph := `{"v":1,"entries":{"index.js":["index.js","chunks/x-abc.js","trebi.js"]},"lazy":{"chart":["chunks/x-abc.js"]}}`
+	fsys, _ := testFS(t, map[string][]byte{preloadName: []byte(graph)})
+	lib, err := New(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ok := lib.Preload("elements@1")
+	if !ok || p.V != 1 || strings.Join(p.Entries["index.js"], ",") != "index.js,chunks/x-abc.js,trebi.js" || len(p.Lazy["chart"]) != 1 {
+		t.Fatalf("preload = %+v, %v", p, ok)
+	}
+	if _, ok := lib.Preload("react@1"); ok {
+		t.Fatal("an unknown build has no preload")
+	}
+
+	plain, _ := testFS(t)
+	if lib, err = New(plain); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := lib.Preload("elements@1"); ok {
+		t.Fatal("a build with no preload.json gives false")
+	}
+	var none *Library
+	if _, ok := none.Preload("elements@1"); ok {
+		t.Fatal("a nil library has no preload")
+	}
+
+	for name, bad := range map[string]string{
+		"not json":      `{`,
+		"wrong version": `{"v":2,"entries":{},"lazy":{}}`,
+		"unlisted file": `{"v":1,"entries":{"index.js":["index.js","chunks/gone.js"]},"lazy":{}}`,
+	} {
+		fsys, _ := testFS(t, map[string][]byte{preloadName: []byte(bad)})
+		if _, err := New(fsys); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+// TestEmbeddedPreloadMatchesFiles checks that each path of the embedded
+// preload.json is a file of the manifest of its build.
+func TestEmbeddedPreloadMatchesFiles(t *testing.T) {
+	t.Parallel()
+	lib, err := New(FS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, ok := lib.Preload("elements@1")
+	if !ok || len(p.Entries["doc.js"]) == 0 || len(p.Lazy["markdown"]) == 0 || len(p.Lazy["chart:bar"]) == 0 {
+		t.Fatalf("elements@1 preload = %+v, %v", p, ok)
+	}
+	b, _ := lib.Build("elements@1")
+	for _, group := range []map[string][]string{p.Entries, p.Lazy} {
+		for name, list := range group {
+			for _, f := range list {
+				if _, ok := b.Files[f]; !ok {
+					t.Errorf("%s names %s, which is not in the manifest", name, f)
+				}
+			}
+		}
+	}
+}
+
 // TestEmbeddedManifestMatchesFiles checks each embedded file against its
 // manifest: the hash and the size of the stored bytes, and the hash of the
 // decoded bytes of a gzip file.
@@ -238,8 +303,8 @@ func gz(t *testing.T, b []byte) []byte {
 }
 
 // testFS holds one build, elements@1, with a plain entry, a gzip entry, a
-// hashed chunk and a gzip WASM file.
-func testFS(t *testing.T) (fs.FS, map[string][]byte) {
+// hashed chunk and a gzip WASM file, plus the extra files.
+func testFS(t *testing.T, extra ...map[string][]byte) (fs.FS, map[string][]byte) {
 	t.Helper()
 	raw := map[string][]byte{
 		"trebi.js":           []byte("export const a = 1;\n"),
@@ -247,12 +312,15 @@ func testFS(t *testing.T) (fs.FS, map[string][]byte) {
 		"chunks/x-abc.js":    []byte("export const c = 3;\n"),
 		"assets/engine.wasm": bytes.Repeat([]byte{0, 'a', 's', 'm'}, 500),
 	}
+	for _, e := range extra {
+		maps.Copy(raw, e)
+	}
 	b := Build{Lib: "elements", Major: "1", Version: "1.0.0", Files: map[string]File{}}
 	m := fstest.MapFS{}
 	for name, data := range raw {
 		f := File{SHA256: hexSum(data), Size: int64(len(data)), Immutable: strings.HasPrefix(name, "chunks/") || strings.HasPrefix(name, "assets/")}
 		stored := data
-		if name == "index.js" || strings.HasSuffix(name, ".wasm") {
+		if name == "index.js" || strings.HasSuffix(name, ".wasm") || name == preloadName {
 			stored = gz(t, data)
 			f = File{SHA256: hexSum(stored), RawSHA256: hexSum(data), Size: int64(len(stored)), Encoding: "gzip", Immutable: f.Immutable}
 		}

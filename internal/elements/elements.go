@@ -35,7 +35,10 @@ func FS() fs.FS {
 // ErrNotFound means an unknown build, an unknown file, or a path that leaves the build.
 var ErrNotFound = errors.New("elements: not found")
 
-const manifestName = "manifest.json"
+const (
+	manifestName = "manifest.json"
+	preloadName  = "preload.json"
+)
 
 // File is one entry of a manifest. SHA256 and Size describe the stored bytes.
 // A gzip file also has RawSHA256, the hash of the bytes after decoding.
@@ -58,20 +61,32 @@ type Build struct {
 // Key is the folder name and the URL segment: <lib>@<major>.
 func (b Build) Key() string { return b.Lib + "@" + b.Major }
 
-// Library serves a set of builds.
-type Library struct {
-	fsys   fs.FS
-	builds map[string]Build
+// Preload is the preload.json of a build: the static import closure of each
+// entry and of each lazy part, such as "markdown" or "chart:bar". Each list
+// starts with the file itself. The paths are relative to the build folder.
+type Preload struct {
+	V       int                 `json:"v"`
+	Entries map[string][]string `json:"entries"`
+	Lazy    map[string][]string `json:"lazy"`
 }
 
-// New reads the manifest of each <lib>@<major> folder of fsys. It fails when a
-// manifest does not parse, does not match its folder, or lists a missing file.
+// Library serves a set of builds.
+type Library struct {
+	fsys     fs.FS
+	builds   map[string]Build
+	preloads map[string]Preload
+}
+
+// New reads the manifest of each <lib>@<major> folder of fsys, and its
+// preload.json when the manifest lists one. It fails when a manifest does not
+// parse, does not match its folder, or lists a missing file, and when a
+// preload.json does not parse or names a file that the manifest does not list.
 func New(fsys fs.FS) (*Library, error) {
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
 		return nil, fmt.Errorf("elements: %w", err)
 	}
-	l := &Library{fsys: fsys, builds: map[string]Build{}}
+	l := &Library{fsys: fsys, builds: map[string]Build{}, preloads: map[string]Preload{}}
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -93,6 +108,13 @@ func New(fsys fs.FS) (*Library, error) {
 			}
 		}
 		l.builds[b.Key()] = b
+		if _, ok := b.Files[preloadName]; ok {
+			p, err := l.readPreload(b)
+			if err != nil {
+				return nil, err
+			}
+			l.preloads[b.Key()] = p
+		}
 	}
 	return l, nil
 }
@@ -113,6 +135,16 @@ func (l *Library) Build(key string) (Build, bool) {
 	}
 	b, ok := l.builds[key]
 	return b, ok
+}
+
+// Preload returns the preload.json of build key. ok is false for an older
+// build with no such file.
+func (l *Library) Preload(key string) (Preload, bool) {
+	if l == nil {
+		return Preload{}, false
+	}
+	p, ok := l.preloads[key]
+	return p, ok
 }
 
 // OpenStored opens the stored bytes of file name of build key. A gzip file stays gzip.
@@ -275,4 +307,28 @@ func matchesETag(header, etag string) bool {
 		}
 	}
 	return false
+}
+
+func (l *Library) readPreload(b Build) (Preload, error) {
+	raw, err := l.ReadFile(b.Key(), preloadName)
+	if err != nil {
+		return Preload{}, fmt.Errorf("elements: %s %s: %w", b.Key(), preloadName, err)
+	}
+	var p Preload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return Preload{}, fmt.Errorf("elements: %s %s: %w", b.Key(), preloadName, err)
+	}
+	if p.V != 1 {
+		return Preload{}, fmt.Errorf("elements: %s %s has version %d, want 1", b.Key(), preloadName, p.V)
+	}
+	for _, group := range []map[string][]string{p.Entries, p.Lazy} {
+		for name, list := range group {
+			for _, f := range list {
+				if _, ok := b.Files[f]; !ok {
+					return Preload{}, fmt.Errorf("elements: %s %s: %q names %s, which the manifest does not list", b.Key(), preloadName, name, f)
+				}
+			}
+		}
+	}
+	return p, nil
 }
