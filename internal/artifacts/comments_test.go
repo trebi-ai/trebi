@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/elements"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -190,6 +191,13 @@ func (f fakeViewer) ReadFile(key, name string) ([]byte, error) {
 		return b, nil
 	}
 	return nil, ErrNotFound
+}
+
+// Preload parses the entry <key>/preload.json when the fake has one.
+func (f fakeViewer) Preload(key string) (elements.Preload, bool) {
+	var g elements.Preload
+	raw, ok := f[key+"/preload.json"]
+	return g, ok && json.Unmarshal(raw, &g) == nil
 }
 
 func TestBridgeDocCapabilities(t *testing.T) {

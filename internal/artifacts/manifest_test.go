@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/google/jsonschema-go/jsonschema"
+
+	"github.com/trebi-ai/trebi/internal/elements"
 )
 
 func TestCheckPaths(t *testing.T) {
@@ -193,6 +195,8 @@ type fakeMajors map[string]bool
 func (f fakeMajors) Has(lib, major string) bool { return f[lib+"@"+major] }
 
 func (f fakeMajors) ReadFile(string, string) ([]byte, error) { return nil, ErrNotFound }
+
+func (f fakeMajors) Preload(string) (elements.Preload, bool) { return elements.Preload{}, false }
 
 func TestManifestElementsMajor(t *testing.T) {
 	t.Parallel()

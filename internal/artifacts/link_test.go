@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/trebi-ai/trebi/internal/elements"
 )
 
 func TestLinker(t *testing.T) {
@@ -158,6 +160,49 @@ func TestOpenLinkPopups(t *testing.T) {
 	canvas := fset("trebi.json", `{"type":"canvas"}`, CanvasEntry, `{"boards":{"a.html":{"x":0,"y":0,"w":10,"h":10}}}`, "a.html", "<p>A</p>")
 	if f := open(canvas, ""); f.Popups || !f.Frames {
 		t.Errorf("canvas viewer: %+v", f)
+	}
+}
+
+// TestOpenLinkDocViewer serves the doc viewer page of the embedded build with
+// the rendered text and the preload tags.
+func TestOpenLinkDocViewer(t *testing.T) {
+	t.Parallel()
+	lib, err := elements.New(elements.FS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestService(t, nil, nil).WithLinker(NewLinker(bytes.Repeat([]byte{5}, 32))).WithElements(lib)
+	ctx := context.Background()
+	v, err := putFiles(t, s, PutOpts{Name: "plan", Files: fset("trebi.json", `{"type":"doc"}`,
+		DocEntry, "# Launch plan\n\nRevenue grows.\n\n```t-chart #c\n{\"mark\":\"bar\",\"data\":\"deals\"}\n```\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := s.Link(ctx, v.ArtifactID, 0, "ui", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, f, _, err := s.OpenLink(ctx, strings.Split(l.URL, "/")[2], "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(rc)
+	rc.Close()
+	g, _ := lib.Preload("elements@1")
+	sum := sha256.Sum256(body)
+	for _, want := range []string{
+		`<div data-prerender><h1>Launch plan</h1>`,
+		`<div class="t-skel" data-el="t-chart" style="height:280px"></div>`,
+		`<link rel="modulepreload" href="/_t/elements@1/doc.js">`,
+		`<link rel="modulepreload" href="/_t/elements@1/` + g.Lazy["chart:bar"][0] + `">`,
+		`<link rel="preload" as="fetch" crossorigin="anonymous" href="doc.md">`,
+	} {
+		if !bytes.Contains(body, []byte(want)) {
+			t.Errorf("no %s in the viewer page", want)
+		}
+	}
+	if bytes.Contains(body, []byte(docMarker)) || f.SHA256 != hex.EncodeToString(sum[:]) || f.SizeBytes != int64(len(body)) {
+		t.Fatalf("file %+v for %d bytes", f, len(body))
 	}
 }
 
