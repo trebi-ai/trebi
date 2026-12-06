@@ -340,7 +340,21 @@ func reportFuncs(locale string) template.FuncMap {
 		"money": func(v any, cur ...string) (string, error) {
 			return l.money(v, cur...)
 		},
-		"brl": func(v any) (string, error) { return br.money(v, "BRL") },
+		"brl": func(v any, dec ...int) (string, error) {
+			if len(dec) == 0 {
+				return br.money(v, "BRL")
+			}
+			f, err := toFloat(v)
+			if err != nil {
+				return "", err
+			}
+			sign := ""
+			if f < 0 {
+				sign, f = "-", -f
+			}
+			n, err := br.num(f, dec[0])
+			return sign + "R$ " + n, err
+		},
 		"int": func(v any) (int64, error) {
 			f, err := toFloat(v)
 			return int64(f), err
@@ -349,6 +363,9 @@ func reportFuncs(locale string) template.FuncMap {
 		"date":    l.date,
 		"default": reportDefault,
 		"join":    reportJoin,
+		"lower":   func(v any) string { return strings.ToLower(dataText(v)) },
+		"upper":   func(v any) string { return strings.ToUpper(dataText(v)) },
+		"replace": func(v any, old, repl string) string { return strings.ReplaceAll(dataText(v), old, repl) },
 		"add":     func(a, b any) (float64, error) { return reportMath(a, b, func(x, y float64) float64 { return x + y }) },
 		"sub":     func(a, b any) (float64, error) { return reportMath(a, b, func(x, y float64) float64 { return x - y }) },
 		"mul":     func(a, b any) (float64, error) { return reportMath(a, b, func(x, y float64) float64 { return x * y }) },

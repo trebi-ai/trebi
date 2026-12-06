@@ -30,6 +30,9 @@ func TestReportIssues(t *testing.T) {
 		{name: "html element flag", prompt: "Use the --html5 parser."},
 		{name: "rewrite", prompt: "Rewrite the HTML of the email."},
 		{name: "html page", prompt: "1. Write an HTML report to `./reports/<host>-health.html`. Keep it clean. Send one short email when a host is down."},
+		{name: "rule against hand html", prompt: "The report layout is fixed. Do not write HTML or Markdown for the email."},
+		{name: "never use the html flag", prompt: "Never use --html-file. Run trebi email send --artifact weekly."},
+		{name: "negation and a real send", prompt: "Do not write HTML by hand. Then send /tmp/x.html with --html-file.", want: []string{"prompt"}},
 		{name: "html field of a draft", prompt: "Save a reply draft in Gmail.\n- Write the body as HTML in the `html` field."},
 	}
 	for _, c := range cases {

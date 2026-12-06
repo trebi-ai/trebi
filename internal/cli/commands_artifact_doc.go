@@ -268,7 +268,7 @@ func runArtifactFill(c *cli.Command, ref string) error {
 	if c.Bool("json") {
 		return encodeJSON(c, res)
 	}
-	fmt.Fprintf(outWriter(c), "saved %s@%d (%s)\n", res.Artifact.Name, res.Version.N, res.Artifact.ID)
+	fmt.Fprintln(outWriter(c), res.line())
 	return nil
 }
 

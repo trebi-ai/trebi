@@ -449,7 +449,7 @@ func runArtifactPut(_ context.Context, c *cli.Command) error {
 	if c.Bool("json") {
 		return encodeJSON(c, res)
 	}
-	fmt.Fprintf(outWriter(c), "saved %s@%d (%s)\n", res.Artifact.Name, res.Version.N, res.Artifact.ID)
+	fmt.Fprintln(outWriter(c), res.line())
 	if res.Artifact.PendingAccess > 0 {
 		fmt.Fprintf(outWriter(c), "%d operations wait for the user to allow them: trebi artifact access allow %s\n", res.Artifact.PendingAccess, res.Artifact.Name)
 	}
@@ -460,6 +460,16 @@ func runArtifactPut(_ context.Context, c *cli.Command) error {
 type artifactSaved struct {
 	Artifact artifacts.Artifact `json:"artifact"`
 	Version  artifacts.Version  `json:"version"`
+}
+
+// line is the output of a save. A save in the open edit session changes the
+// version in place, so the line names its revision too.
+func (s artifactSaved) line() string {
+	out := fmt.Sprintf("saved %s@%d (%s)", s.Artifact.Name, s.Version.N, s.Artifact.ID)
+	if s.Version.Rev > 1 {
+		out += fmt.Sprintf(", revision %d: this edit session updates version %d", s.Version.Rev, s.Version.N)
+	}
+	return out
 }
 
 // artifactBatchBytes is the size of the bytes in one save request. A folder
@@ -638,7 +648,7 @@ func runArtifactEdit(_ context.Context, c *cli.Command) error {
 	if c.Bool("json") {
 		return encodeJSON(c, res)
 	}
-	fmt.Fprintf(outWriter(c), "saved %s@%d (%s)\n", res.Artifact.Name, res.Version.N, res.Artifact.ID)
+	fmt.Fprintln(outWriter(c), res.line())
 	return nil
 }
 
