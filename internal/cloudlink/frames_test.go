@@ -227,6 +227,23 @@ func TestContractFixtures(t *testing.T) {
 		t.Errorf("share runtime response = %+v", runtimeRes)
 	}
 
+	var auths []ShareAuth
+	mustDecodeStrict(t, dir, "share-auth.v1.json", &auths)
+	if len(auths) != 3 || auths[0] != (ShareAuth{Kind: ShareAuthNone}) || auths[1] != (ShareAuth{Kind: ShareAuthPassword}) ||
+		auths[2].Kind != ShareAuthSaved || len(auths[2].PasswordID) != 24 {
+		t.Errorf("share auth = %+v", auths)
+	}
+	var pwReq SharePasswordRequest
+	mustDecodeStrict(t, dir, "share-password-request.v1.json", &pwReq)
+	if len(pwReq.Password) < 8 {
+		t.Errorf("share password request = %+v", pwReq)
+	}
+	var pwRec SharePasswordRecord
+	mustDecodeStrict(t, dir, "share-password-record.v1.json", &pwRec)
+	if pwRec.ID != auths[2].PasswordID || pwRec.PasswordVersion != 2 || len(pwRec.Shares) != 1 || pwRec.Shares[0].ID != record.ID || pwRec.Shares[0].PasswordVersion != 3 {
+		t.Errorf("share password record = %+v", pwRec)
+	}
+
 	var roster Roster
 	mustDecodeStrict(t, dir, "machines-response.v1.json", &roster)
 	if roster.Limit < 1 || len(roster.Machines) != 2 {
@@ -275,7 +292,7 @@ func TestContractFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	for _, needle := range []string{"workspace-move-request.v1.json", "workspace-move-response.v1.json", "workspace-move-error.v1.json", "X-Trebi-Device", "X-Trebi-Signature", "webhook-ingress.v1.json", "hook-handshake.v1.json", "hook-mint-request.v1.json", "ingress-message.v1.json", "mcp-request.v1.json", "mcp-response.v1.json", "login-return.v1.json", "login-result.v1.json", "relay-open.v1.json", "relay-close.v1.json", "client-revoked.v1.json", "claim-mint-request.v1.json", "phone-api.v1.json", "machines-response.v1.json", "workspace-index-request.v1.json", "machine-limit-error.v1.json", "time_zone", "4409", "4410", "share-call.v1.json", "share-result.v1.json", "share-request.v1.json", "share-record.v1.json", "share-missing-error.v1.json", "share-blobs-check-request.v1.json", "share-blobs-check-response.v1.json", "share-runtime-request.v1.json", "share-runtime-response.v1.json", "share-session.v1.json", "runtime_unverified", "hosted_shares", "never decodes, logs, or stores"} {
+	for _, needle := range []string{"workspace-move-request.v1.json", "workspace-move-response.v1.json", "workspace-move-error.v1.json", "X-Trebi-Device", "X-Trebi-Signature", "webhook-ingress.v1.json", "hook-handshake.v1.json", "hook-mint-request.v1.json", "ingress-message.v1.json", "mcp-request.v1.json", "mcp-response.v1.json", "login-return.v1.json", "login-result.v1.json", "relay-open.v1.json", "relay-close.v1.json", "client-revoked.v1.json", "claim-mint-request.v1.json", "phone-api.v1.json", "machines-response.v1.json", "workspace-index-request.v1.json", "machine-limit-error.v1.json", "time_zone", "4409", "4410", "share-call.v1.json", "share-result.v1.json", "share-request.v1.json", "share-record.v1.json", "share-missing-error.v1.json", "share-blobs-check-request.v1.json", "share-blobs-check-response.v1.json", "share-runtime-request.v1.json", "share-runtime-response.v1.json", "share-session.v1.json", "share-auth.v1.json", "share-password-request.v1.json", "share-password-record.v1.json", "share-saved-session.v1.json", "/v1/shares/passwords", "in_use", "X-Robots-Tag", "runtime_unverified", "hosted_shares", "never decodes, logs, or stores"} {
 		if !strings.Contains(text, needle) {
 			t.Errorf("CONTRACT.md missing %s", needle)
 		}

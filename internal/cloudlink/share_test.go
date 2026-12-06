@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -244,6 +245,59 @@ func TestShareClient(t *testing.T) {
 	}
 	if len(parts) != 3 || parts[0] != blobPartSize || parts[1] != blobPartSize || parts[2] != 1 {
 		t.Errorf("part sizes = %v", parts)
+	}
+}
+
+// TestSharePasswordClient checks the method, the path, and the body of the saved password calls.
+func TestSharePasswordClient(t *testing.T) {
+	t.Parallel()
+	var (
+		mu    sync.Mutex
+		calls []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		calls = append(calls, r.Method+" "+r.URL.Path+" "+string(raw)+" "+strconv.FormatBool(r.Header.Get(headerSignature) != ""))
+		mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/shares/passwords":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"pw1","password_version":1,"shares":[]}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/shares/passwords/pw1":
+			_, _ = w.Write([]byte(`{"id":"pw1","password_version":2,"shares":[{"id":"sh1","password_version":4}]}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1/shares/passwords/pw1":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":{"code":"in_use","message":"a share uses the password"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(newEndpoints([]string{srv.URL}), Identity{deviceID: "dev-1", key: ed25519.NewKeyFromSeed(knownSeed)})
+	ctx := context.Background()
+
+	rec, err := c.CreateSharePassword(ctx, SharePasswordRequest{Password: "plum-orbit-carpet-41"})
+	if err != nil || rec.ID != "pw1" || rec.PasswordVersion != 1 || rec.Shares == nil || len(rec.Shares) != 0 {
+		t.Fatalf("CreateSharePassword = (%+v, %v)", rec, err)
+	}
+	rec, err = c.ChangeSharePassword(ctx, "pw1", SharePasswordRequest{Password: "fig-lamp-river-hill-07"})
+	if err != nil || rec.PasswordVersion != 2 || len(rec.Shares) != 1 || rec.Shares[0] != (SharePasswordShare{ID: "sh1", PasswordVersion: 4}) {
+		t.Fatalf("ChangeSharePassword = (%+v, %v)", rec, err)
+	}
+	var api *APIError
+	if err := c.DeleteSharePassword(ctx, "pw1"); !errors.As(err, &api) || api.Status != http.StatusConflict || api.Code != CodeInUse {
+		t.Fatalf("DeleteSharePassword = %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{
+		`POST /v1/shares/passwords {"password":"plum-orbit-carpet-41"} true`,
+		`PUT /v1/shares/passwords/pw1 {"password":"fig-lamp-river-hill-07"} true`,
+		`DELETE /v1/shares/passwords/pw1  true`,
+	}
+	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("calls:\n%s", strings.Join(calls, "\n"))
 	}
 }
 

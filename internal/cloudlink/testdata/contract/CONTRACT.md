@@ -199,7 +199,7 @@ The cloud forwards an echo match with `handshake: true`. It does not forward an 
 
 ## Shares
 
-A share is a copy of one artifact version on the cloud, behind a password. A viewer opens it at the share host (`share.trebi.ai/<id>`). The page files come from the content host. The plan grant `hosted_shares` gates sharing. The worker checks the grant on each signed call and on each open of a share. A share is paused while the grant is lapsed.
+A share is a copy of one artifact version on the cloud. It is public, or it is behind a password. A viewer opens it at the share host (`share.trebi.ai/<id>`). The page files come from the content host. The plan grant `hosted_shares` gates sharing. The worker checks the grant on each signed call and on each open of a share. A share is paused while the grant is lapsed.
 
 The daemon uploads files to the cloud. The cloud stores each file by its sha256, so the daemon uploads only the files that the cloud does not hold.
 
@@ -208,6 +208,9 @@ The daemon uploads files to the cloud. The cloud stores each file by its sha256,
 | `POST` | `/v1/shares` | device signature | `share-request.v1.json` | `201 share-record.v1.json` |
 | `PUT` | `/v1/shares/{id}` | device signature | `share-request.v1.json` | `share-record.v1.json` |
 | `DELETE` | `/v1/shares/{id}` | device signature | | `204` |
+| `POST` | `/v1/shares/passwords` | device signature | `share-password-request.v1.json` | `201 share-password-record.v1.json` with `shares: []` |
+| `PUT` | `/v1/shares/passwords/{id}` | device signature | `share-password-request.v1.json` | `share-password-record.v1.json` |
+| `DELETE` | `/v1/shares/passwords/{id}` | device signature | | `204` |
 | `POST` | `/v1/shares/blobs/check` | device signature | `share-blobs-check-request.v1.json` | `share-blobs-check-response.v1.json` |
 | `PUT` | `/v1/shares/blobs/{sha256}` | device signature | the raw file bytes, at most 64 MiB | `204` |
 | `POST` | `/v1/shares/blobs/{sha256}/uploads` | device signature | | `201 {"upload_id"}` |
@@ -216,12 +219,28 @@ The daemon uploads files to the cloud. The cloud stores each file by its sha256,
 
 - `POST /v1/shares` makes a share for `artifact_id` and answers with the share id and the link. The daemon owns one share for each artifact. A second `POST` for the same `artifact_id` from the same machine answers 409 `exists`.
 - `PUT /v1/shares/{id}` replaces the settings and the file list of the share. A `password` raises `password_version` and ends each open viewer token. A request with no `password` keeps the password. A `password` has at least 8 characters. The cloud stores only a hash of it.
-- `follow` is `newest` or `version`. With `version`, `version` is the version number that the share holds. `data` is `copy` or `live`. With `live`, the cloud forwards calls to the machine. `actions` lists the page actions that a viewer can run and that change data. `expires_at` is RFC3339. An absent value means that the link does not expire. `auth.kind` is `password`.
+- `follow` is `newest` or `version`. With `version`, `version` is the version number that the share holds. `data` is `copy` or `live`. With `live`, the cloud forwards calls to the machine. `actions` lists the page actions that a viewer can run and that change data. `expires_at` is RFC3339. An absent value means that the link does not expire.
+- `auth` is how a viewer gets access (`share-auth.v1.json`). `auth.kind` is `none`, `password`, or `saved`.
+- `none`: the share is public. Anyone with the link can read it. The request has no `password`, and `actions` must be empty (400 `validation`).
+- `password`: the share has its own password. `password` is required on create and when the kind changes to `password`.
+- `saved`: the share uses a saved password. `auth.password_id` must name a saved password of the signing machine (400 `validation` otherwise). The request has no `password`.
+- Each change of `auth.kind` or `auth.password_id` raises `password_version` and ends each open viewer token.
+- The share host sends `X-Robots-Tag: noindex, nofollow` on each answer.
 - `files` lists each file of the shared version by `path`, `sha256` (64 lowercase hex chars), `mime`, and `size` in bytes. Parquet files of datasets are files under `data/`. `datasets` names each dataset with the path of its index file in `index_path`.
 - `PUT /v1/shares/{id}` answers 409 `missing_blobs` (`share-missing-error.v1.json`) when a file of the request is not in storage. `missing` lists the hashes. The daemon uploads them and sends the request again.
 - `POST /v1/shares/blobs/check` takes at most 500 hashes and answers the hashes that the cloud does not hold. A file above 64 MiB goes in parts. The cloud checks the sha256 and the size when the upload completes. A mismatch answers 422 `blob_mismatch`.
 - `DELETE /v1/shares/{id}` ends the share. The cloud removes its rows. A later open of the link is a 404. A machine that leaves the account loses its shares.
-- An error is `{"error":{"code","message"}}`. The codes are `shares_required` (403, the plan has no `hosted_shares`), `not_found`, `exists`, `missing_blobs`, `blob_mismatch`, `quota_exceeded` (413), `rate_limited`, and `validation`.
+- An error is `{"error":{"code","message"}}`. The codes are `shares_required` (403, the plan has no `hosted_shares`), `not_found`, `exists`, `missing_blobs`, `blob_mismatch`, `quota_exceeded` (413), `rate_limited`, `validation`, and `in_use` (409).
+
+### Saved passwords
+
+A saved password is one password that many shares of one machine can use. A viewer who types it once can open each share of that machine that uses it, for 12 hours. The machine keeps the plain value. The cloud stores only a hash of it.
+
+- A saved password belongs to the signing machine. Another machine of the account cannot name it, change it, or delete it (404 `not_found`).
+- `POST /v1/shares/passwords` saves a password and answers 201 with its `id`, `password_version` 1, and `shares: []`. The plan grant `hosted_shares` gates it (403 `shares_required`). A `password` has 8 to 256 characters (400 `validation`).
+- `PUT /v1/shares/passwords/{id}` sets a new value. It raises the `password_version` of the saved password and of each share that names it. It ends each viewer token of those shares. The answer lists each such share with its new `password_version` in `shares`.
+- `DELETE /v1/shares/passwords/{id}` removes the saved password and answers 204. It answers 409 `in_use` while a share names it. It needs the machine, not the grant.
+- A machine that leaves the account loses its saved passwords.
 
 ### Live calls
 
@@ -252,6 +271,8 @@ A shared page loads the `trebi-elements` builds from the content host: `GET` or 
 ### Share session
 
 `share-session.v1.json` is one share of a doc with one picture, from upload to one live call. It holds the `password`, the create `request` (`share-request.v1.json`), the `blobs` (each sha256 of the request with the base64 bytes), one `call` (`share-call.v1.json`, `comments.list`), and its `result` (`share-result.v1.json`). `TestShareSessionFixture` in `internal/artifacts/share_test.go` writes it (`go test ./internal/artifacts -run TestShareSessionFixture -update`). The trebi-cloud test replays it: it uploads the blobs, creates the share, opens it with the password, and answers the live call with `result`. The replay puts the share id that the cloud gives in place of `call.share_id`.
+
+`share-saved-session.v1.json` is two shares of one machine that use one saved password. It holds the plain `password`, the `password_request` (`share-password-request.v1.json`), the two create requests in `shares` (`share-request.v1.json` with `auth.kind` `saved`), the `blobs`, and `new_password`. `auth.password_id` is empty in the fixture. `TestShareSavedSessionFixture` in `internal/artifacts/sharepw_test.go` writes it (`go test ./internal/artifacts -run TestShareSavedSessionFixture -update`). The trebi-cloud test replays it: it saves the password, puts the `id` that the cloud gives in each `auth.password_id`, uploads the blobs, and creates the two shares. It opens the first share with the password, then opens the second share with no password form. Then it changes the saved password to `new_password` and checks that the old viewer token stops working.
 
 ## Versioning
 
