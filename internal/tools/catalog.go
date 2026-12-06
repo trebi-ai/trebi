@@ -4041,6 +4041,16 @@ func artifactAction(route string, sample Input, build func(request.ArtifactRef, 
 	})
 }
 
+// fileSpec reads one file object of put_files.
+func fileSpec(m map[string]any) (request.ArtifactFileSpec, error) {
+	in := Input(m)
+	v, err := in.strs("path", "content", "content_base64", "from_path")
+	if err != nil {
+		return request.ArtifactFileSpec{}, fmt.Errorf("each of %q: %w", "files", err)
+	}
+	return request.ArtifactFileSpec{Path: v[0], Content: v[1], ContentBase64: v[2], FromPath: v[3]}, nil
+}
+
 // artifactActions is the artifact tool; artifactWriteActions adds the
 // actions that save, change, send, or delete an artifact.
 func artifactActions() map[string]Action {
@@ -4076,6 +4086,17 @@ func artifactActions() map[string]Action {
 			}
 			return mcpGet(a.ContentPath(n, request.ContentOpts{Snapshot: sid, Raw: raw})), nil
 		}), false),
+		"files": ref("GET /v1/artifacts/{id}/versions/{n}/files", withV, func(a request.ArtifactRef, n string, _ Input) (request.HTTPRequest, error) {
+			return mcpGet(a.FilesPath(n)), nil
+		}),
+		"read_file": bound(ref("GET /v1/artifacts/{id}/versions/{n}/files/{path...}", Input{"artifact": "weekly-report", "workspace": "ws1", "path": "app.js"},
+			func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
+				p, err := in.reqStr("path")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(a.FilePath(n, p)), nil
+			}), false),
 		"deliveries": ref("GET /v1/artifacts/{id}/deliveries", one, func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
 			return mcpGet(a.DeliveriesPath()), nil
 		}),
@@ -4199,6 +4220,71 @@ func artifactWriteActions() map[string]Action { //nolint:funlen // static action
 			}
 			return spec.Build(), nil
 		}),
+		"put_files": act("POST /v1/artifacts", Input{"workspace": "ws1", "name": "site", "files": []any{map[string]any{"path": "index.html", "content": "<p>Hi</p>"}}},
+			func(in Input) (request.HTTPRequest, error) {
+				v, err := in.strs("workspace", "name", "artifact_id", "title", "kind", "mode", "from_dir", "note", "owner")
+				remove, rmErr := in.strList("remove")
+				files, hasFiles, filesErr := in.objList("files")
+				if err := errors.Join(err, rmErr, filesErr); err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if v[1] == "" && v[2] == "" {
+					return request.HTTPRequest{}, fmt.Errorf("give %q or %q", "name", "artifact_id")
+				}
+				if !hasFiles && len(remove) == 0 && v[6] == "" {
+					return request.HTTPRequest{}, fmt.Errorf("give %q, %q, or %q", "files", "remove", "from_dir")
+				}
+				spec := request.ArtifactPutSpec{Workspace: v[0], Name: v[1], ArtifactID: v[2], Title: v[3], Kind: v[4],
+					Mode: v[5], FromDir: v[6], Note: v[7], Owner: v[8], Remove: remove}
+				for _, f := range files {
+					fs, err := fileSpec(f)
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					spec.Files = append(spec.Files, fs)
+				}
+				if b, ok, err := in.num("base"); err != nil {
+					return request.HTTPRequest{}, err
+				} else if ok {
+					spec.Base = &b
+				}
+				if b, ok, err := in.num("base_rev"); err != nil {
+					return request.HTTPRequest{}, err
+				} else if ok {
+					spec.BaseRev = &b
+				}
+				return spec.Build(), nil
+			}),
+		"edit": ref("POST /v1/artifacts/{id}/edit", Input{"artifact": "weekly-report", "workspace": "ws1", "base": 2.0, "path": "app.js",
+			"edits": []any{map[string]any{"old": "a", "new": "b"}}},
+			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
+				v, err := in.strs("path", "note")
+				edits, _, editsErr := in.objList("edits")
+				base, hasBase, baseErr := in.num("base")
+				rev, hasRev, revErr := in.num("base_rev")
+				if err := errors.Join(err, editsErr, baseErr, revErr); err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if !hasBase {
+					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "base")
+				}
+				if len(edits) == 0 {
+					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "edits")
+				}
+				e := request.ArtifactEdit{Base: base, Path: v[0], Note: v[1]}
+				if hasRev {
+					e.BaseRev = &rev
+				}
+				for _, m := range edits {
+					old, oldOK := m["old"].(string)
+					repl, newOK := m["new"].(string)
+					if !oldOK || !newOK {
+						return request.HTTPRequest{}, fmt.Errorf("each of %q needs the text fields %q and %q", "edits", "old", "new")
+					}
+					e.Edits = append(e.Edits, map[string]string{"old": old, "new": repl})
+				}
+				return a.Edit(e), nil
+			}),
 		"update": ref("PATCH /v1/artifacts/{id}", Input{"artifact": "weekly-report", "workspace": "ws1", "title": "Weekly report"},
 			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
 				title, err := in.optStr("title")

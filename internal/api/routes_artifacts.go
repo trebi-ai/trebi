@@ -33,6 +33,9 @@ func (s *Server) routeArtifacts(mux *http.ServeMux) { //nolint:dupl // a route t
 	mux.HandleFunc("GET /v1/artifacts/{id}/versions", s.handleArtifactVersions)
 	mux.HandleFunc("GET /v1/artifacts/{id}/versions/{n}", s.handleArtifactVersion)
 	mux.HandleFunc("GET /v1/artifacts/{id}/versions/{n}/content", s.handleArtifactContent)
+	mux.HandleFunc("GET /v1/artifacts/{id}/versions/{n}/files", s.handleArtifactFiles)
+	mux.HandleFunc("GET /v1/artifacts/{id}/versions/{n}/files/{path...}", s.handleArtifactFile)
+	mux.HandleFunc("POST /v1/artifacts/{id}/edit", s.handleArtifactEdit)
 	mux.HandleFunc("POST /v1/artifacts/{id}/versions/{n}/pin", s.handleArtifactPin)
 	mux.HandleFunc("DELETE /v1/artifacts/{id}/versions/{n}/pin", s.handleArtifactPin)
 	mux.HandleFunc("POST /v1/artifacts/{id}/versions/{n}/send", s.handleArtifactSend)
@@ -49,8 +52,9 @@ func (s *Server) routeArtifacts(mux *http.ServeMux) { //nolint:dupl // a route t
 	mux.HandleFunc("GET /v1/runs/{id}/artifacts", s.handleRunArtifacts)
 }
 
-// artifactBodyCap fits the largest artifact as base64 plus the JSON fields.
-const artifactBodyCap = artifacts.DefaultMaxBytes*4/3 + 1<<20
+// artifactBodyCap is the size of one save request. The CLI sends a larger
+// version as several patch saves of at most 32 MiB.
+const artifactBodyCap = 64 << 20
 
 // artifactCSP sandboxes every content response (D19).
 const artifactCSP = "sandbox allow-scripts; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:"
@@ -76,7 +80,11 @@ func writeArtifactErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, artifacts.ErrPendingApproval):
 		writeErr(w, http.StatusConflict, "pending_approval", err.Error())
 	case errors.As(err, &stale):
-		writeErrDetails(w, http.StatusConflict, "stale", err.Error(), map[string]any{"latest": stale.Latest})
+		details := map[string]any{"latest": stale.Latest}
+		if stale.Rev > 0 {
+			details["rev"] = stale.Rev
+		}
+		writeErrDetails(w, http.StatusConflict, "stale", err.Error(), details)
 	case errors.As(err, &inv):
 		writeErrDetails(w, http.StatusUnprocessableEntity, "invalid", err.Error(), map[string]any{"fields": inv.Fields})
 	case errors.As(err, &limit):
@@ -221,6 +229,17 @@ func (s *Server) handleArtifactList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": list, "next_cursor": next})
 }
 
+// fileBody is one file of a bundle save.
+type fileBody struct {
+	Path          string `json:"path"`
+	Content       string `json:"content"`
+	ContentBase64 string `json:"content_base64"`
+	FromPath      string `json:"from_path"`
+}
+
+// artifactPutBody is a save. The fields content, content_base64, from_path
+// and file_name are the one-file shorthand. Files, remove, mode and from_dir
+// save a bundle.
 type artifactPutBody struct {
 	Workspace     string          `json:"workspace"`
 	Name          string          `json:"name"`
@@ -231,10 +250,23 @@ type artifactPutBody struct {
 	Content       string          `json:"content"`
 	ContentBase64 string          `json:"content_base64"`
 	FromPath      string          `json:"from_path"`
+	Files         []fileBody      `json:"files"`
+	Remove        []string        `json:"remove"`
+	Mode          string          `json:"mode"`
+	FromDir       string          `json:"from_dir"`
 	Note          string          `json:"note"`
 	Base          *int            `json:"base"`
+	BaseRev       *int            `json:"base_rev"`
 	Owner         string          `json:"owner"`
 	Live          *artifacts.Live `json:"live"`
+}
+
+func (b artifactPutBody) isBundle() bool {
+	return len(b.Files) > 0 || len(b.Remove) > 0 || b.Mode != "" || b.FromDir != ""
+}
+
+func (b artifactPutBody) hasShorthand() bool {
+	return b.Content != "" || b.ContentBase64 != "" || b.FromPath != "" || b.FileName != ""
 }
 
 func (s *Server) handleArtifactPut(w http.ResponseWriter, r *http.Request) {
@@ -285,7 +317,7 @@ func (s *Server) artifactPutOpts(r *http.Request, ws string, actor *tools.Actor,
 		return artifacts.PutOpts{}, err
 	}
 	o := artifacts.PutOpts{Workspace: ws, ArtifactID: body.ArtifactID, Name: body.Name, Title: body.Title,
-		Kind: artifacts.Kind(body.Kind), Note: body.Note, Base: body.Base, Origin: origin,
+		Kind: artifacts.Kind(body.Kind), Note: body.Note, Base: body.Base, BaseRev: body.BaseRev, Origin: origin,
 		Live: body.Live}
 	if o.ArtifactID == "" && body.Owner == "" && person {
 		// A person who saves by name saves to the artifact of that name.
@@ -309,34 +341,189 @@ func (s *Server) artifactPutOpts(r *http.Request, ws string, actor *tools.Actor,
 	return o, nil
 }
 
-// artifactSave saves a file of the run folder, or the content of the body,
-// as the one-file shorthand.
+// runDir returns the working folder of the run that calls. Only a run has
+// one; what names the field that needs it.
+func (s *Server) runDir(r *http.Request, actor *tools.Actor, what string) (string, error) {
+	if actor == nil || actor.RunID == "" {
+		return "", inputError(what + " is accepted only from a run; send content")
+	}
+	run, err := s.runs.Get(r.Context(), actor.RunID)
+	if err != nil {
+		return "", err
+	}
+	return run.WorkingDir, nil
+}
+
+// artifactSave saves a bundle, or the one-file shorthand of the body.
 func (s *Server) artifactSave(r *http.Request, actor *tools.Actor, o artifacts.PutOpts, body artifactPutBody) (artifacts.Version, error) {
+	if body.isBundle() {
+		if body.hasShorthand() {
+			return artifacts.Version{}, inputError("send files, or content, not both")
+		}
+		if err := s.bundleOpts(r, actor, &o, body); err != nil {
+			return artifacts.Version{}, err
+		}
+		return s.artifacts.Put(r.Context(), o)
+	}
 	o.Mode, o.OneFile = artifacts.SaveReplace, true
 	var in artifacts.FileInput
 	if body.FileName != "" {
 		in.Path = path.Base(body.FileName)
 	}
 	if body.FromPath != "" {
-		if actor == nil || actor.RunID == "" {
-			return artifacts.Version{}, inputError("from_path is accepted only from a run; send content")
-		}
-		run, err := s.runs.Get(r.Context(), actor.RunID)
+		dir, err := s.runDir(r, actor, "from_path")
 		if err != nil {
 			return artifacts.Version{}, err
 		}
-		o.WorkingDir, in.FromPath = run.WorkingDir, body.FromPath
+		o.WorkingDir, in.FromPath = dir, body.FromPath
 	} else {
-		in.Data = []byte(body.Content)
-		if body.ContentBase64 != "" {
-			var err error
-			if in.Data, err = base64.StdEncoding.DecodeString(body.ContentBase64); err != nil {
-				return artifacts.Version{}, inputError("content_base64 is not valid base64")
-			}
+		var err error
+		if in.Data, err = fileData(body.Content, body.ContentBase64); err != nil {
+			return artifacts.Version{}, err
 		}
 	}
 	o.Files = []artifacts.FileInput{in}
 	return s.artifacts.Put(r.Context(), o)
+}
+
+// bundleOpts fills the save options of a bundle save.
+func (s *Server) bundleOpts(r *http.Request, actor *tools.Actor, o *artifacts.PutOpts, body artifactPutBody) error {
+	switch body.Mode {
+	case "", string(artifacts.SavePatch), string(artifacts.SaveReplace):
+		o.Mode = artifacts.SaveMode(body.Mode)
+	default:
+		return &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: "mode", Message: "must be patch or replace"}}}
+	}
+	o.Remove, o.FromDir = body.Remove, body.FromDir
+	needDir := body.FromDir != ""
+	for i, f := range body.Files {
+		field := "files[" + strconv.Itoa(i) + "]"
+		in := artifacts.FileInput{Path: f.Path}
+		switch {
+		case f.FromPath != "":
+			needDir = true
+			in.FromPath = f.FromPath
+			if in.Path == "" {
+				in.Path = path.Base(f.FromPath)
+			}
+		case f.Path == "":
+			return &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: field + ".path", Message: "is required"}}}
+		default:
+			var err error
+			if in.Data, err = fileData(f.Content, f.ContentBase64); err != nil {
+				return &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: field + ".content_base64", Message: "is not valid base64"}}}
+			}
+		}
+		o.Files = append(o.Files, in)
+	}
+	if needDir {
+		what := "from_path"
+		if body.FromDir != "" {
+			what = "from_dir"
+		}
+		dir, err := s.runDir(r, actor, what)
+		if err != nil {
+			return err
+		}
+		o.WorkingDir = dir
+	}
+	return nil
+}
+
+// fileData reads the text, or the base64 bytes, of a file body.
+func fileData(content, b64 string) ([]byte, error) {
+	if b64 == "" {
+		return []byte(content), nil
+	}
+	data, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return nil, inputError("content_base64 is not valid base64")
+	}
+	return data, nil
+}
+
+func (s *Server) handleArtifactEdit(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Base    int                  `json:"base"`
+		BaseRev *int                 `json:"base_rev"`
+		Path    string               `json:"path"`
+		Note    string               `json:"note"`
+		Edits   []artifacts.TextEdit `json:"edits"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactBodyCap)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	origin, err := s.artifacts.OriginFor(r.Context(), artifactActor(r), "", "")
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	v, err := s.artifacts.Edit(r.Context(), artifacts.EditOpts{Workspace: a.Workspace, ArtifactID: a.ID, Base: body.Base,
+		BaseRev: body.BaseRev, Path: body.Path, Note: body.Note, Edits: body.Edits, Origin: origin})
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	out, err := s.artifacts.Get(r.Context(), a.ID)
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"artifact": out, "version": v})
+}
+
+func (s *Server) handleArtifactFiles(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	n, ok := versionFor(w, r, a)
+	if !ok {
+		return
+	}
+	v, err := s.artifacts.Version(r.Context(), a.ID, n)
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	files, err := s.artifacts.Files(r.Context(), a.ID, n)
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": files, "entry": v.Entry, "manifest": v.Manifest})
+}
+
+func (s *Server) handleArtifactFile(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	n, ok := versionFor(w, r, a)
+	if !ok {
+		return
+	}
+	p := r.PathValue("path")
+	rc, f, err := s.artifacts.OpenFile(r.Context(), a.ID, n, p)
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	defer rc.Close()
+	if artifactHeaders(w, r, `"`+f.SHA256+`"`, path.Base(p)) {
+		return
+	}
+	w.Header().Set("Content-Type", f.MIME)
+	w.Header().Set("Content-Length", strconv.FormatInt(f.SizeBytes, 10))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = io.Copy(w, rc) // the client went away
+	}
 }
 
 func (s *Server) handleArtifactGet(w http.ResponseWriter, r *http.Request) {

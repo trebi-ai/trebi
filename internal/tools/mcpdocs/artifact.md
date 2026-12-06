@@ -1,10 +1,10 @@
 # artifact
 
-Artifact operations: save, read, version, send, and ask about the documents that agents, jobs, and the assistant make.
+Artifact operations: save, edit, read, version, send, and ask about the documents and pages that agents, jobs, and the assistant make.
 
 Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error envelope `{"error":{"code","message","details"}}` unchanged, with `isError: true`.
 
-An artifact is one named document in a workspace, for example a weekly report or an email draft. Each save makes a new numbered version. A version never changes. An artifact has a stable `id` (`art_` plus a ULID) and a `name` (lowercase letters, digits, and dashes). Each owner (the assistant, a job, or an agent) has its own names in a workspace. When two owners use the same name, use the id. Each action that takes `artifact` accepts the id, the name, or `name@n` for version `n`. A name needs `workspace`.
+An artifact is one named document in a workspace, for example a weekly report or an email draft. A version holds one file or many files. Saves of one edit session go into one numbered version: all saves of one run, or saves of one writer less than 30 minutes apart. A new version starts when the session ends, or when the version is pinned, sent, or waits for approval. `rev` counts the saves into one version. Trebi keeps the 10 newest versions that are not pinned, live, or sent. An artifact has a stable `id` (`art_` plus a ULID) and a `name` (lowercase letters, digits, and dashes). Each owner (the assistant, a job, or an agent) has its own names in a workspace. When two owners use the same name, use the id. Each action that takes `artifact` accepts the id, the name, or `name@n` for version `n`. A name needs `workspace`.
 
 The `kind` sets how Trebi shows and sends the artifact: `markdown`, `email`, `html`, `table` (CSV), `json`, `code`, `svg`, `image`, `pdf`, or `file`. Trebi finds the kind from the file name when you do not give it.
 
@@ -12,7 +12,9 @@ An `email` artifact is a draft. Its content starts with a header block (`kind: e
 
 A live artifact is a Markdown or HTML template plus data sources. A source is a read-only operation of a connection, with fixed input. A refresh runs the sources with no AI model and stores the result as a snapshot. A Markdown template uses Go template syntax on the data, for example `{{ table .sales }}`; an HTML template reads `window.trebi.data`. When a version adds or changes a source, the user must allow it first. Until then, a refresh uses the last allowed version.
 
-Inside a run, the artifact belongs to the job or agent of the run. Only the run that made an artifact, or a later run of the same owner, can save a new version. A save that does not start from the latest version fails with `stale` (409); `details.latest` gives the latest number. Read that version, merge, and save again with `base` set to it.
+Inside a run, the artifact belongs to the job or agent of the run. Only the run that made an artifact, or a later run of the same owner, can save a new version. A save that does not start from the latest version fails with `stale` (409); `details.latest` gives the latest number. A save with a `base_rev` that is not the `rev` of the latest version fails the same way, and `details.rev` gives the newest `rev`. Read that version, merge, and save again with `base` set to it.
+
+A bundle is a version with many files, for example a page with `index.html`, `app.js`, and `style.css`. A file has a path with `/` as separator, with no `..`, no leading `/`, and at most 256 bytes. A bundle holds at most 512 files, 25 MiB for each file, and 256 MiB in all; a save over a limit fails with `too_large` (413). The optional file `trebi.json` is the manifest: `{"type": "app", "entry": "index.html"}`. The entry is the file that Trebi shows first. With no manifest, the entry is the only file, else `index.html`. A save with `put` keeps the one-file form. On an artifact with many files, `put` fails with `invalid`; use `put_files`.
 
 ## Actions
 
@@ -33,7 +35,7 @@ Read one artifact with its latest version, `version_count`, and `delivery_count`
 - `workspace` (string, optional): workspace id or name. Required with a name.
 
 ### versions
-List the versions of one artifact, newest first. Each version has `n`, `sha256`, `size_bytes`, `mime`, `file_name`, `note`, `origin_kind`, `run_id`, `author`, `base_n`, `pinned`, and `delivered`.
+List the versions of one artifact, newest first. Each version has `n`, `rev`, `entry`, `file_count`, `sha256`, `size_bytes` (the total of all files), `mime`, `file_name` (these three describe the entry file), `note`, `origin_kind`, `run_id`, `author`, `base_n`, `pinned`, and `delivered`.
 - `artifact` (string, required): artifact id or name.
 - `workspace` (string, optional): workspace id or name. Required with a name.
 
@@ -52,6 +54,20 @@ Read the content of one version. Text comes back as is. Use it before you save a
 - `raw` (boolean, optional): for a live artifact, read the template with no data.
 - `max_bytes` (number, optional): cap the body at this size; default 64 KB. A cut body returns `{"content": "…", "truncated": true}`.
 
+### files
+List the files of one version. The reply is `{"items": [{"path", "sha256", "size_bytes", "mime"}], "entry", "manifest"}`.
+- `artifact` (string, required): artifact id, name, or `name@n`.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `version` (number, optional): version number. The default is the version in `name@n`, else the latest.
+
+### read_file
+Read one file of one version. Use it before you change a file. Text comes back as is.
+- `artifact` (string, required): artifact id, name, or `name@n`.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `version` (number, optional): version number. The default is the version in `name@n`, else the latest.
+- `path` (string, required): the path of the file in the bundle, for example `app.js`.
+- `max_bytes` (number, optional): cap the body at this size; default 64 KB. A cut body returns `{"content": "…", "truncated": true}`.
+
 ### put
 Save a new version. Give `name` for a new or existing artifact, or `artifact_id` for an existing one. A run saves to the artifact of that name of its job or agent. A person saves to the artifact of that name, or makes a new one for `owner`. Give the content in one of `content`, `content_base64`, or `from_path`. The reply is `{"artifact", "version"}`.
 - `workspace` (string, optional): workspace id or name. A run uses its own workspace.
@@ -67,6 +83,32 @@ Save a new version. Give `name` for a new or existing artifact, or `artifact_id`
 - `base` (number, optional): the version that this save starts from. A stale base fails with `stale`.
 - `owner` (string, optional): `assistant`, `job:<name>`, or `agent:<name>`, for a new artifact outside a run.
 - `live` (object, optional): makes the content a live template (kind `markdown` or `html`). The object is `{"params": [...], "sources": [...]}`. Each source is `{"name", "connection", "operation", "input"}`; `name` is lowercase letters, digits, and `_`. Each parameter is `{"name", "label", "type", "options", "values", "default"}`; `type` is `enum`, `date`, or `number`, and `values` maps an enum option to the value that the source gets. Put a parameter into a source input only as a whole value, such as `"{param.period}"`. A new version with no `live` keeps the sources of the latest version. The reply `version.approval` is `approved` or `pending`.
+
+### put_files
+Save the files of a bundle. Give `name` for a new or existing artifact, or `artifact_id` for an existing one. Give `files`, `remove`, or `from_dir`. The new file set is the files of the current version, plus `files` and the files of `from_dir`, minus `remove`. With `mode` `replace`, the current files do not count. The reply is `{"artifact", "version"}`.
+- `workspace` (string, optional): workspace id or name. A run uses its own workspace.
+- `name` (string, optional): artifact name, for example `site`.
+- `artifact_id` (string, optional): the id of an existing artifact.
+- `title` (string, optional): the title that the user sees.
+- `kind` (string, optional): the kind. The default comes from the entry file.
+- `files` (array, optional): the files to save. Each file is `{"path", "content", "content_base64", "from_path"}`. Give `path` and one of `content` (text) or `content_base64` (binary). A run can give `from_path` (a file in its working folder) instead; the default `path` is the file name.
+- `remove` (array, optional): paths to remove from the version. A path that is not in the version fails with `invalid`.
+- `mode` (string, optional): `patch` (the default) keeps the files that the save does not name. `replace` drops them.
+- `from_dir` (string, optional): a folder in the working folder of the run. Trebi saves each file in it, except `.git`, `node_modules`, and `.trebi`. Only a run can use it.
+- `note` (string, optional): what changed in this version.
+- `base` (number, optional): the version that this save starts from. A stale base fails with `stale`.
+- `base_rev` (number, optional): the `rev` of that version that this save starts from. A stale `rev` fails with `stale`.
+- `owner` (string, optional): `assistant`, `job:<name>`, or `agent:<name>`, for a new artifact outside a run.
+
+### edit
+Change the text of one file with exact replacements, and save the result as a patch of that file. Each `old` text must occur exactly once in the file. The edits apply in order. When one edit fails, nothing saves. A `not found` or `occurs N times` failure returns `invalid` (422) with the field `edits[i].old`. A file that is not text returns `invalid` with the field `path`. A file that is not in the version returns `not_found`. The reply is `{"artifact", "version"}`.
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `base` (number, required): the version that the edit starts from. A version that is not the latest fails with `stale`.
+- `base_rev` (number, optional): the `rev` of that version that the edit starts from.
+- `path` (string, optional): the path of the file. The default is the entry file.
+- `edits` (array, required): the edits, each `{"old", "new"}`.
+- `note` (string, optional): what changed in this version.
 
 ### update
 Change the title or the version limit of one artifact. The reply is the artifact.

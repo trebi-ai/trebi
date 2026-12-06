@@ -52,8 +52,8 @@ func TestMCPToolsList(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("tools = %v; want %v", got, want)
 	}
-	if total > 23*1024 {
-		t.Fatalf("serialized tool definitions are %d bytes; budget is %d", total, 23*1024)
+	if total > 24*1024 {
+		t.Fatalf("serialized tool definitions are %d bytes; budget is %d", total, 24*1024)
 	}
 }
 

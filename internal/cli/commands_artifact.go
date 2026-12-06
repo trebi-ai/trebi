@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -65,7 +66,7 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 			{
 				Name:      "put",
 				ArgsUsage: "<name>",
-				Usage:     "save a new version from a file or stdin",
+				Usage:     "save a new version from a file, a folder, or stdin",
 				Flags: []cli.Flag{
 					ws(),
 					&cli.StringFlag{Name: "from", Aliases: []string{"f", "template"}, Usage: "file to save; - or no flag reads stdin"},
@@ -73,12 +74,48 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 					&cli.StringFlag{Name: "title", Usage: "the title that the user sees"},
 					&cli.StringFlag{Name: "kind", Usage: "the kind; the default comes from the file name"},
 					&cli.StringFlag{Name: "note", Usage: "what changed in this version"},
+					&cli.StringFlag{Name: "dir", Usage: "folder to save as the files of the artifact"},
+					&cli.StringFlag{Name: "path", Usage: "path of the file in the artifact; with --from or stdin, saves that one file"},
+					&cli.StringFlag{Name: "mode", Usage: "patch keeps the files that you do not name (default); replace drops them"},
+					&cli.StringSliceFlag{Name: "remove", Usage: "path of a file to remove from the artifact; repeat it"},
 					&cli.IntFlag{Name: "base", Usage: "the version that this save starts from"},
+					&cli.IntFlag{Name: "base-rev", Usage: "the revision of that version that this save starts from"},
 					&cli.StringFlag{Name: "artifact", Usage: "save to this artifact id instead of a name"},
 					&cli.StringFlag{Name: "owner", Usage: "assistant | job:<name> | agent:<name>, for a new artifact outside a run"},
 					jsonFlag(),
 				},
 				Action: runArtifactPut,
+			},
+			{
+				Name:      "edit",
+				ArgsUsage: "<artifact>[@n]",
+				Usage:     "change the text of one file: each --old text must occur once",
+				Flags: []cli.Flag{
+					ws(),
+					&cli.StringFlag{Name: "path", Usage: "path of the file in the artifact; the default is the entry file"},
+					&cli.IntFlag{Name: "base", Usage: "the version that this edit starts from; the default is the n of <artifact>@n"},
+					&cli.IntFlag{Name: "base-rev", Usage: "the revision of that version that this edit starts from"},
+					&cli.StringSliceFlag{Name: "old", Usage: "the text to replace; pair each --old with a --new"},
+					&cli.StringSliceFlag{Name: "new", Usage: "the new text"},
+					&cli.StringFlag{Name: "edits", Usage: "JSON file with a list of {old, new} edits"},
+					&cli.StringFlag{Name: "note", Usage: "what changed in this version"},
+					jsonFlag(),
+				},
+				Action: runArtifactEdit,
+			},
+			{
+				Name:      "files",
+				ArgsUsage: "<artifact>[@n]",
+				Usage:     "list the files of a version",
+				Flags:     []cli.Flag{ws(), jsonFlag()},
+				Action:    runArtifactFiles,
+			},
+			{
+				Name:      "cat",
+				ArgsUsage: "<artifact>[@n] <path>",
+				Usage:     "print one file of a version",
+				Flags:     []cli.Flag{ws(), &cli.StringFlag{Name: "out", Aliases: []string{"o"}, Usage: "write the file to this path"}},
+				Action:    runArtifactCat,
 			},
 			{
 				Name:      "versions",
@@ -286,16 +323,18 @@ func runArtifactGet(_ context.Context, c *cli.Command) error {
 func runArtifactPut(_ context.Context, c *cli.Command) error {
 	name := c.Args().First()
 	spec := request.ArtifactPutSpec{Workspace: c.String("workspace"), Name: name, ArtifactID: c.String("artifact"),
-		Title: c.String("title"), Kind: c.String("kind"), Note: c.String("note"), Owner: c.String("owner")}
+		Title: c.String("title"), Kind: c.String("kind"), Note: c.String("note"), Owner: c.String("owner"),
+		Mode: c.String("mode"), Remove: c.StringSlice("remove")}
 	if spec.Name == "" && spec.ArtifactID == "" {
-		return errors.New("usage: trebi artifact put <name> --from <file>")
+		return errors.New("usage: trebi artifact put <name> --from <file> | --dir <folder>")
 	}
 	if c.IsSet("base") {
 		b := c.Int("base")
 		spec.Base = &b
 	}
-	if err := putContent(&spec, c.String("from")); err != nil {
-		return err
+	if c.IsSet("base-rev") {
+		b := c.Int("base-rev")
+		spec.BaseRev = &b
 	}
 	if src := c.String("sources"); src != "" {
 		raw, err := os.ReadFile(src)
@@ -312,16 +351,21 @@ func runArtifactPut(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	var res struct {
-		Artifact artifacts.Artifact `json:"artifact"`
-		Version  artifacts.Version  `json:"version"`
-	}
-	if err := client.DoHTTP(spec.Build(), &res); err != nil {
-		if latest, ok := staleLatest(err); ok {
-			ref := cmp.Or(name, spec.ArtifactID)
-			return fmt.Errorf("version %d is newer. Read it with `trebi artifact get %s`, then save with `--base %d`", latest, ref, latest)
-		}
+	batches, err := putBatches(c, &spec)
+	if err != nil {
 		return err
+	}
+	var res artifactSaved
+	for i, b := range batches {
+		if i > 0 {
+			// Later batches add to the version that the first one made.
+			n := res.Version.N
+			b.Base, b.BaseRev, b.Mode, b.Remove, b.Live = &n, nil, string(artifacts.SavePatch), nil, nil
+		}
+		res = artifactSaved{}
+		if err := client.DoHTTP(b.Build(), &res); err != nil {
+			return staleHint(err, cmp.Or(name, spec.ArtifactID))
+		}
 	}
 	if c.Bool("json") {
 		return encodeJSON(c, res)
@@ -331,6 +375,255 @@ func runArtifactPut(_ context.Context, c *cli.Command) error {
 		fmt.Fprintf(outWriter(c), "the sources need approval: trebi artifact approve %s@%d\n", res.Artifact.Name, res.Version.N)
 	}
 	return nil
+}
+
+// artifactSaved is the reply of a save or an edit.
+type artifactSaved struct {
+	Artifact artifacts.Artifact `json:"artifact"`
+	Version  artifacts.Version  `json:"version"`
+}
+
+// artifactBatchBytes is the size of the bytes in one save request. A folder
+// that is larger goes in several saves of one session version.
+var artifactBatchBytes = 32 << 20 //nolint:gochecknoglobals // a test sets a small value
+
+// putBatches fills spec from the flags and returns the save requests. Most
+// saves are one request. Outside a run, a folder is read here and split into
+// requests of at most artifactBatchBytes.
+func putBatches(c *cli.Command, spec *request.ArtifactPutSpec) ([]request.ArtifactPutSpec, error) {
+	inRun := os.Getenv("TREBI_RUN_TOKEN") != ""
+	dir, from, to := c.String("dir"), c.String("from"), c.String("path")
+	bundle := spec.Mode != "" || len(spec.Remove) > 0
+	if to == "" && dir == "" && bundle && from != "" && from != "-" {
+		to = filepath.Base(from)
+	}
+	switch {
+	case dir != "" && (from != "" || to != ""):
+		return nil, errors.New("use --dir, or --from with --path, not both")
+	case dir != "":
+		if inRun {
+			abs, err := filepath.Abs(dir)
+			if err != nil {
+				return nil, err
+			}
+			spec.FromDir = abs
+			return []request.ArtifactPutSpec{*spec}, nil
+		}
+		files, err := readDirFiles(dir)
+		if err != nil {
+			return nil, err
+		}
+		return splitBatches(*spec, files, artifactBatchBytes), nil
+	case to != "":
+		f := request.ArtifactFileSpec{Path: to}
+		if from != "" && from != "-" && inRun {
+			abs, err := filepath.Abs(from)
+			if err != nil {
+				return nil, err
+			}
+			f.FromPath = abs
+		} else {
+			if from == "-" {
+				from = ""
+			}
+			raw, err := readBytesOrStdin(from)
+			if err != nil {
+				return nil, err
+			}
+			f.ContentBase64 = base64.StdEncoding.EncodeToString(raw)
+		}
+		spec.Files = []request.ArtifactFileSpec{f}
+	case from == "" && len(spec.Remove) > 0:
+		// A save that only removes files reads no content.
+	case spec.Mode != "":
+		return nil, errors.New("--mode needs --dir, or --path with --from")
+	default:
+		if err := putContent(spec, from); err != nil {
+			return nil, err
+		}
+	}
+	return []request.ArtifactPutSpec{*spec}, nil
+}
+
+// readDirFiles reads the regular files of a folder, small files first. The
+// paths are relative and use "/".
+func readDirFiles(dir string) ([]request.ArtifactFileSpec, error) {
+	var out []request.ArtifactFileSpec
+	sizes := map[string]int{}
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil || rel == "." {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if artifacts.SkipDirFile(rel) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		sizes[rel] = len(raw)
+		out = append(out, request.ArtifactFileSpec{Path: rel, ContentBase64: base64.StdEncoding.EncodeToString(raw)})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%s has no files to save", dir)
+	}
+	slices.SortFunc(out, func(a, b request.ArtifactFileSpec) int {
+		return cmp.Or(cmp.Compare(sizes[a.Path], sizes[b.Path]), strings.Compare(a.Path, b.Path))
+	})
+	return out, nil
+}
+
+// splitBatches cuts files into saves of at most limit bytes of content. A
+// file over the limit goes alone. The first save keeps the mode, the remove
+// list, and the live sources of spec.
+func splitBatches(spec request.ArtifactPutSpec, files []request.ArtifactFileSpec, limit int) []request.ArtifactPutSpec {
+	var out []request.ArtifactPutSpec
+	cur := spec
+	size := 0
+	for _, f := range files {
+		n := base64.StdEncoding.DecodedLen(len(f.ContentBase64))
+		if len(cur.Files) > 0 && size+n > limit {
+			out = append(out, cur)
+			cur, size = spec, 0
+			cur.Files = nil
+		}
+		cur.Files = append(cur.Files, f)
+		size += n
+	}
+	return append(out, cur)
+}
+
+func runArtifactEdit(_ context.Context, c *cli.Command) error {
+	a, n, err := artifactArg(c, "edit <artifact>[@n] --path <file> --base <n> --old <text> --new <text>")
+	if err != nil {
+		return err
+	}
+	e := request.ArtifactEdit{Path: c.String("path"), Note: c.String("note")}
+	switch {
+	case c.IsSet("base"):
+		e.Base = c.Int("base")
+	case n != "latest":
+		if e.Base, err = strconv.Atoi(n); err != nil {
+			return fmt.Errorf("version %q must be a number", n)
+		}
+	default:
+		return errors.New("give --base: the version that the edit starts from")
+	}
+	if c.IsSet("base-rev") {
+		r := c.Int("base-rev")
+		e.BaseRev = &r
+	}
+	if e.Edits, err = editPairs(c.String("edits"), c.StringSlice("old"), c.StringSlice("new")); err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var res artifactSaved
+	if err := client.DoHTTP(a.Edit(e), &res); err != nil {
+		return staleHint(err, a.Ref)
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, res)
+	}
+	fmt.Fprintf(outWriter(c), "saved %s@%d (%s)\n", res.Artifact.Name, res.Version.N, res.Artifact.ID)
+	return nil
+}
+
+// editPairs joins the edits of a JSON file and the --old and --new pairs, in
+// that order.
+func editPairs(file string, olds, news []string) ([]map[string]string, error) {
+	var out []map[string]string
+	if file != "" {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, fmt.Errorf("read %s: %w", file, err)
+		}
+	}
+	if len(olds) != len(news) {
+		return nil, errors.New("give one --new for each --old")
+	}
+	for i := range olds {
+		out = append(out, map[string]string{"old": olds[i], "new": news[i]})
+	}
+	if len(out) == 0 {
+		return nil, errors.New("give --old and --new, or --edits <file>")
+	}
+	return out, nil
+}
+
+func runArtifactFiles(_ context.Context, c *cli.Command) error {
+	a, n, err := artifactArg(c, "files <artifact>[@n]")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Items    []artifacts.File    `json:"items"`
+		Entry    string              `json:"entry"`
+		Manifest *artifacts.Manifest `json:"manifest,omitempty"`
+	}
+	if err := client.GetJSON(a.FilesPath(n), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	tbl := newTable(outWriter(c), []string{"Path", "Size", "Type", "Entry"})
+	for _, f := range body.Items {
+		entry := ""
+		if f.Path == body.Entry {
+			entry = "yes"
+		}
+		tbl.AppendRow(table.Row{f.Path, f.SizeBytes, f.MIME, entry})
+	}
+	renderTable(tbl)
+	return nil
+}
+
+func runArtifactCat(_ context.Context, c *cli.Command) error {
+	if c.Args().Len() != 2 {
+		return errors.New("usage: trebi artifact cat <artifact>[@n] <path>")
+	}
+	a, n, err := artifactArg(c, "cat <artifact>[@n] <path>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	raw, err := client.GetRaw(a.FilePath(n, c.Args().Get(1)))
+	if err != nil {
+		return err
+	}
+	if out := c.String("out"); out != "" {
+		return os.WriteFile(out, raw, 0o600)
+	}
+	_, err = outWriter(c).Write(raw)
+	return err
 }
 
 // putContent sets the content of spec from a file or stdin. Inside a run,
@@ -358,25 +651,40 @@ func putContent(spec *request.ArtifactPutSpec, from string) error {
 	return nil
 }
 
-// staleLatest reads details.latest from a 409 stale reply.
-func staleLatest(err error) (int, bool) {
+// staleHint turns a stale reply into the line that tells what to do. Any
+// other error stays as it is.
+func staleHint(err error, ref string) error {
+	latest, rev, ok := staleDetails(err)
+	if !ok {
+		return err
+	}
+	if rev > 0 {
+		return fmt.Errorf("version %d changed to revision %d. Read it with `trebi artifact get %s`, then save with `--base %d --base-rev %d`",
+			latest, rev, ref, latest, rev)
+	}
+	return fmt.Errorf("version %d is newer. Read it with `trebi artifact get %s`, then save with `--base %d`", latest, ref, latest)
+}
+
+// staleDetails reads details.latest and details.rev from a 409 stale reply.
+func staleDetails(err error) (latest, rev int, ok bool) {
 	msg := err.Error()
 	i := strings.Index(msg, "{")
 	if i < 0 {
-		return 0, false
+		return 0, 0, false
 	}
 	var env struct {
 		Error struct {
 			Code    string `json:"code"`
 			Details struct {
 				Latest int `json:"latest"`
+				Rev    int `json:"rev"`
 			} `json:"details"`
 		} `json:"error"`
 	}
 	if json.Unmarshal([]byte(msg[i:]), &env) != nil || env.Error.Code != "stale" {
-		return 0, false
+		return 0, 0, false
 	}
-	return env.Error.Details.Latest, true
+	return env.Error.Details.Latest, env.Error.Details.Rev, true
 }
 
 func runArtifactVersions(_ context.Context, c *cli.Command) error {

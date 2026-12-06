@@ -80,6 +80,7 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		// The artifact and operation handlers limit a run to its workspace.
 		"POST /v1/artifacts":                                                                          true,
 		"PATCH /v1/artifacts/{id}":                                                                    true,
+		"POST /v1/artifacts/{id}/edit":                                                                true,
 		"POST /v1/artifacts/{id}/versions/{n}/send":                                                   true,
 		"POST /v1/artifacts/{id}/refresh":                                                             true,
 		"POST /v1/connectors/{ref}/operations/{op}/call":                                              true,

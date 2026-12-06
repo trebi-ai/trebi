@@ -6,7 +6,7 @@ description: Save reports and email drafts as versioned artifacts, send them, an
 
 # Artifacts
 
-An artifact is one named document in a workspace: a weekly report, a table, a chart, or an email draft. Each save makes a new numbered version. A version never changes, so a link in an old mail always shows what that mail said. The user reads artifacts in the Artifacts screen of the UI.
+An artifact is one named document in a workspace: a weekly report, a table, a chart, or an email draft. Each edit session makes one numbered version. A pinned or sent version never changes, so a link in an old mail always shows what that mail said. The user reads artifacts in the Artifacts screen of the UI.
 
 ## Save from a run
 
@@ -32,6 +32,31 @@ artifacts:
 
 A file that is missing at the end of the run sets the outcome note of the run and opens an inbox item. The run status does not change.
 
+## Pages with many files
+
+A version can hold many files, for example a page with `index.html`, `app.js`, and `style.css`. Save a folder, or name each file:
+
+```bash
+trebi artifact put site --dir ./site --title "Site"
+trebi artifact put site --from app.js --path app.js --base 3
+trebi artifact put site --remove old.js --base 3
+trebi artifact put site --dir ./site --mode replace --base 3
+```
+
+- A save has a mode. `patch` (the default) keeps the files that the save does not name. `replace` drops them. `--remove <path>` drops one file, and you can repeat it.
+- A path uses `/`, has no `..`, no leading `/`, and at most 256 bytes. Two paths cannot differ only by case. The prefix `_t/` is reserved.
+- A bundle holds at most 512 files, 25 MiB for each file, and 256 MiB in all. A save over a limit fails with `too_large`.
+- The optional file `trebi.json` is the manifest: `{"type": "app", "entry": "index.html"}`. The entry is the file that Trebi shows first. With no manifest, the entry is the only file, else `index.html`. Without a manifest, a bundle is a page with no extra rights.
+- `--dir` skips `.git`, `node_modules`, and `.trebi`. Inside a run, `--dir` reads the folder from the working folder of the run. Outside a run, the command sends the files in requests of at most 32 MiB. All requests go into one version.
+- `--from` with no `--path` is the one-file form. It replaces the one file of the artifact. On an artifact with many files it fails: add `--path`.
+
+List and read the files of a version:
+
+```bash
+trebi artifact files site@3              # path, size, type
+trebi artifact cat site@3 app.js         # print one file; -o <file> writes it
+```
+
 ## Change an artifact
 
 Read the latest version before you change it. Then save with `--base`:
@@ -43,6 +68,20 @@ trebi artifact put weekly-report --from report.md --base 3 --note "Fix the total
 ```
 
 When a newer version exists, the save fails: "Version N is newer. Read it with `trebi artifact get <name>`, then save with `--base N`." Merge your change into version N and save again.
+
+## Change one file
+
+To change a few lines of one text file, use `edit`. It needs no download and no full save:
+
+```bash
+trebi artifact edit site --path app.js --base 3 --old "const rate = 1" --new "const rate = 2"
+trebi artifact edit site --base 3 --edits changes.json     # a list of {"old": "...", "new": "..."}
+```
+
+- Each `--old` text must occur exactly once in the file. When it occurs 0 or 2 or more times, the edit fails and tells which edit. Add more text around it.
+- The edits apply in order. When one edit fails, nothing saves.
+- `--path` defaults to the entry file. A file that is not text fails.
+- The edit starts from `--base`. When a newer version or revision exists, it fails as `put` does. Add `--base-rev` to check the revision of the version too.
 
 ## Read
 
@@ -99,12 +138,13 @@ The owner reads the version and saves a change from the chat:
 
 ```bash
 trebi artifact get weekly-report@3
+trebi artifact edit weekly-report --base 3 --old "Q2" --new "Q3"
 trebi artifact put weekly-report --from report.md --base 3
 ```
 
 ## Versions and pins
 
-Trebi keeps the newest 10 versions of each artifact. It never deletes a pinned version, the live version, or a version that a mail sent. Those versions do not count toward the 10. All saves of one run make one version. Saves of one writer less than 30 minutes apart make one version too. `trebi artifact pin <name>@<n>` keeps a version; `--off` removes the pin. Only the user can pin.
+Trebi keeps the newest 10 versions of each artifact. It never deletes a pinned version, the live version, or a version that a mail sent. Those versions do not count toward the 10. All saves of one run make one version. Saves of one writer less than 30 minutes apart make one version too. `trebi artifact pin <name>@<n>` keeps a version; `--off` removes the pin. Only the user can pin. Each save returns a `rev` that counts the saves into one version. A save with `--base-rev` fails when the `rev` of the latest version is different.
 
 ## Live artifacts
 

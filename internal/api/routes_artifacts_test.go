@@ -1,11 +1,17 @@
 package api_test
 
 import (
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/trebi-ai/trebi/internal/api"
+	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/store"
 )
 
 func TestArtifactRoutes(t *testing.T) {
@@ -184,5 +190,199 @@ func TestArtifactRoutes(t *testing.T) {
 	}
 	if code, _ = e.do(t, http.MethodGet, "/v1/artifacts/"+id, nil); code != 404 {
 		t.Fatalf("after delete: %d", code)
+	}
+}
+
+// TestArtifactBundleRoutes covers the save modes, the files routes, the
+// edit route, and the limit and shorthand errors.
+func TestArtifactBundleRoutes(t *testing.T) {
+	var st *store.Store
+	_, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) {
+		st = s
+		f, err := os.OpenFile(filepath.Join(home.Base(), "config.yaml"), os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.WriteString("artifacts:\n  max_bytes: 64\n"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "bundles")
+	q := "?workspace=" + wsID
+	post := func(path string, body map[string]any) (int, map[string]any) {
+		code, m, _ := doJSON(t, http.MethodPost, base+path, body)
+		return code, m
+	}
+	save := func(body map[string]any) (int, map[string]any) {
+		body["workspace"], body["name"] = wsID, "site"
+		return post("/v1/artifacts", body)
+	}
+	file := func(p, content string) map[string]any { return map[string]any{"path": p, "content": content} }
+	paths := func() []string {
+		code, m, _ := doJSON(t, http.MethodGet, base+"/v1/artifacts/site/versions/latest/files"+q, nil)
+		if code != 200 {
+			t.Fatalf("files: %d %v", code, m)
+		}
+		var out []string
+		for _, f := range m["items"].([]any) {
+			out = append(out, f.(map[string]any)["path"].(string))
+		}
+		return out
+	}
+	same := func(got []string, want ...string) {
+		t.Helper()
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("files = %v, want %v", got, want)
+		}
+	}
+
+	// A patch save makes the bundle, a second patch keeps the other files.
+	code, m := save(map[string]any{"files": []any{file("index.html", "<p>1</p>"), file("app.js", "let a=1")}})
+	if code != 201 {
+		t.Fatalf("put_files: %d %v", code, m)
+	}
+	same(paths(), "app.js", "index.html")
+	if code, m = save(map[string]any{"files": []any{file("style.css", "p{}")}, "base": 1}); code != 201 {
+		t.Fatalf("patch: %d %v", code, m)
+	}
+	same(paths(), "app.js", "index.html", "style.css")
+	ver, _ := m["version"].(map[string]any)
+	if ver["file_count"] != float64(3) || ver["entry"] != "index.html" || ver["rev"] != float64(2) {
+		t.Fatalf("version = %v", ver)
+	}
+	if code, m = save(map[string]any{"remove": []string{"style.css"}, "base": 1}); code != 201 {
+		t.Fatalf("remove: %d %v", code, m)
+	}
+	same(paths(), "app.js", "index.html")
+	if code, m = save(map[string]any{"mode": "replace", "files": []any{file("index.html", "<p>2</p>")}, "base": 1}); code != 201 {
+		t.Fatalf("replace: %d %v", code, m)
+	}
+	same(paths(), "index.html")
+	if code, m = save(map[string]any{"mode": "merge", "files": []any{file("a.js", "1")}, "base": 1}); code != 422 || errCode(m) != "invalid" {
+		t.Fatalf("bad mode: %d %v", code, m)
+	}
+	if code, m = save(map[string]any{"files": []any{map[string]any{"content": "x"}}, "base": 1}); code != 422 {
+		t.Fatalf("file with no path: %d %v", code, m)
+	}
+	if code, m = save(map[string]any{"files": []any{file("a.js", "1")}, "content": "x", "base": 1}); code != 400 {
+		t.Fatalf("files and content: %d %v", code, m)
+	}
+	if code, m = save(map[string]any{"from_dir": "dist", "base": 1}); code != 400 {
+		t.Fatalf("from_dir from a person: %d %v", code, m)
+	}
+
+	// The file routes list, read, and 404.
+	if code, m, _ = doJSON(t, http.MethodGet, base+"/v1/artifacts/site/versions/1/files"+q, nil); code != 200 ||
+		m["entry"] != "index.html" || len(m["items"].([]any)) != 1 {
+		t.Fatalf("files: %d %v", code, m)
+	}
+	req, _ := http.NewRequest(http.MethodGet, base+"/v1/artifacts/site/versions/1/files/index.html"+q, nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") ||
+		resp.Header.Get("X-Content-Type-Options") != "nosniff" || resp.Header.Get("ETag") == "" {
+		t.Fatalf("file: %d %v", resp.StatusCode, resp.Header)
+	}
+	if code, m, _ = doJSON(t, http.MethodGet, base+"/v1/artifacts/site/versions/1/files/nope.js"+q, nil); code != 404 {
+		t.Fatalf("missing file: %d %v", code, m)
+	}
+
+	// An edit saves, a missing text is 422, an old base is 409 stale.
+	if code, m = save(map[string]any{"files": []any{file("app.js", "let a=1;let b=2;")}, "base": 1}); code != 201 {
+		t.Fatalf("app.js: %d %v", code, m)
+	}
+	code, m = post("/v1/artifacts/site/edit"+q, map[string]any{"base": 1, "path": "app.js", "edits": []any{map[string]any{"old": "a=1", "new": "a=9"}}})
+	if code != 200 {
+		t.Fatalf("edit: %d %v", code, m)
+	}
+	ver, _ = m["version"].(map[string]any)
+	if ver["n"] != float64(1) || ver["rev"].(float64) < 2 {
+		t.Fatalf("edit version = %v", ver)
+	}
+	appJS, err := http.Get(base + "/v1/artifacts/site/versions/1/files/app.js" + q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(appJS.Body)
+	appJS.Body.Close()
+	if string(got) != "let a=9;let b=2;" {
+		t.Fatalf("app.js = %q", got)
+	}
+	if code, m = post("/v1/artifacts/site/edit"+q, map[string]any{"base": 1, "path": "app.js", "edits": []any{map[string]any{"old": "zzz", "new": "x"}}}); code != 422 {
+		t.Fatalf("missing old: %d %v", code, m)
+	} else if f := errDetails(m)["fields"].([]any)[0].(map[string]any); f["field"] != "edits[0].old" {
+		t.Fatalf("field = %v", f)
+	}
+	if code, m = post("/v1/artifacts/site/edit"+q, map[string]any{"base": 1, "path": "nope.js", "edits": []any{map[string]any{"old": "a", "new": "b"}}}); code != 404 {
+		t.Fatalf("unknown path: %d %v", code, m)
+	}
+	if code, m = post("/v1/artifacts/site/edit"+q, map[string]any{"base": 7, "path": "app.js", "edits": []any{map[string]any{"old": "a", "new": "b"}}}); code != 409 ||
+		errCode(m) != "stale" || errDetails(m)["latest"] != float64(1) {
+		t.Fatalf("stale base: %d %v", code, m)
+	}
+	if code, m = post("/v1/artifacts/site/edit"+q, map[string]any{"base": 1, "base_rev": 1, "path": "app.js", "edits": []any{map[string]any{"old": "a", "new": "b"}}}); code != 409 ||
+		errCode(m) != "stale" || errDetails(m)["rev"] == nil {
+		t.Fatalf("stale rev: %d %v", code, m)
+	}
+
+	// An agent run can edit: the route is on the scope allowlist.
+	token := "bundle-token-00000000000000000000000"
+	insertAgentCaller(t, st, wsID, "cmo", token, "running")
+	if code, m = doScoped(t, http.MethodPost, base+"/v1/artifacts/site/edit"+q, token,
+		map[string]any{"base": 1, "path": "app.js", "edits": []any{map[string]any{"old": "a=9", "new": "a=8"}}}); code != 200 {
+		t.Fatalf("edit from a run: %d %v", code, m)
+	}
+
+	// One file over the file limit is 413 too_large.
+	if code, m = save(map[string]any{"files": []any{file("big.txt", strings.Repeat("x", 100))}, "base": 2}); code != 413 || errCode(m) != "too_large" {
+		t.Fatalf("big file: %d %v", code, m)
+	}
+	// 513 files go over the count limit: 413 with the limit in the details.
+	many := make([]any, 0, 513)
+	for i := range 513 {
+		many = append(many, file(fmt.Sprintf("f/%03d.txt", i), "x"))
+	}
+	if code, m = save(map[string]any{"files": many, "mode": "replace", "base": 2}); code != 413 || errCode(m) != "too_large" ||
+		errDetails(m)["what"] != "files" || errDetails(m)["limit"] != float64(512) {
+		t.Fatalf("too many files: %d %v", code, m)
+	}
+}
+
+// TestArtifactShorthandOnBundle checks that the one-file form fails on an
+// artifact with many files, and replaces the one file of a one-file artifact.
+func TestArtifactShorthandOnBundle(t *testing.T) {
+	_, base := startTestServerSeeded(t, api.Options{}, nil)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "shorthand")
+	put := func(body map[string]any) (int, map[string]any) {
+		body["workspace"], body["name"] = wsID, "multi"
+		code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", body)
+		return code, m
+	}
+	if code, m := put(map[string]any{"content": "# One\n", "file_name": "one.md"}); code != 201 {
+		t.Fatalf("one file: %d %v", code, m)
+	}
+	if code, m := put(map[string]any{"content": "# Two\n", "base": 1}); code != 201 {
+		t.Fatalf("shorthand on one file: %d %v", code, m)
+	}
+	files := []any{map[string]any{"path": "index.html", "content": "<p>"}, map[string]any{"path": "a.js", "content": "1"},
+		map[string]any{"path": "b.js", "content": "2"}}
+	if code, m := put(map[string]any{"files": files, "mode": "replace", "base": 1}); code != 201 {
+		t.Fatalf("bundle: %d %v", code, m)
+	}
+	code, m := put(map[string]any{"content": "# Three\n", "base": 1})
+	if code != 422 || errCode(m) != "invalid" {
+		t.Fatalf("shorthand on a bundle: %d %v", code, m)
+	}
+	f := errDetails(m)["fields"].([]any)[0].(map[string]any)
+	if f["field"] != "content" || !strings.Contains(f["message"].(string), "3 files") {
+		t.Fatalf("field = %v", f)
 	}
 }

@@ -3688,6 +3688,46 @@ func (a ArtifactRef) Chat(version int) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: a.path("/chat", nil), Body: body}
 }
 
+// ArtifactEdit is the body of POST /v1/artifacts/{id}/edit. Path defaults to
+// the entry file.
+type ArtifactEdit struct {
+	Base    int
+	BaseRev *int
+	Path    string
+	Note    string
+	Edits   []map[string]string // each has old and new
+}
+
+// Edit builds POST /v1/artifacts/{id}/edit.
+func (a ArtifactRef) Edit(e ArtifactEdit) HTTPRequest {
+	body := map[string]any{"base": e.Base, "edits": e.Edits}
+	if e.BaseRev != nil {
+		body["base_rev"] = *e.BaseRev
+	}
+	if e.Path != "" {
+		body["path"] = e.Path
+	}
+	if e.Note != "" {
+		body["note"] = e.Note
+	}
+	return HTTPRequest{Method: "POST", Path: a.path("/edit", nil), Body: body}
+}
+
+// FilesPath builds GET /v1/artifacts/{id}/versions/{n}/files.
+func (a ArtifactRef) FilesPath(n string) string {
+	return a.path("/versions/"+url.PathEscape(n)+"/files", nil)
+}
+
+// FilePath builds GET /v1/artifacts/{id}/versions/{n}/files/{path...}. Each
+// segment of path is escaped; the slashes stay.
+func (a ArtifactRef) FilePath(n, path string) string {
+	segs := strings.Split(path, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	return a.path("/versions/"+url.PathEscape(n)+"/files/"+strings.Join(segs, "/"), nil)
+}
+
 func (a ArtifactRef) path(tail string, q map[string]string) string {
 	if q == nil {
 		q = map[string]string{}
@@ -3711,7 +3751,21 @@ type ArtifactPutSpec struct {
 	Note          string
 	Owner         string
 	Base          *int
-	Live          any // {params, sources} of a live template
+	BaseRev       *int
+	Files         []ArtifactFileSpec
+	Remove        []string
+	Mode          string // patch (default) or replace
+	FromDir       string // a folder in the working dir of a run
+	Live          any    // {params, sources} of a live template
+}
+
+// ArtifactFileSpec is one file of a bundle save. Give Content,
+// ContentBase64, or FromPath.
+type ArtifactFileSpec struct {
+	Path          string
+	Content       string
+	ContentBase64 string
+	FromPath      string
 }
 
 // Build renders the spec as POST /v1/artifacts.
@@ -3720,7 +3774,7 @@ func (p ArtifactPutSpec) Build() HTTPRequest {
 	for k, v := range map[string]string{
 		"workspace": p.Workspace, "name": p.Name, "artifact_id": p.ArtifactID, "title": p.Title, "kind": p.Kind,
 		"file_name": p.FileName, "content": p.Content, "content_base64": p.ContentBase64, "from_path": p.FromPath,
-		"note": p.Note, "owner": p.Owner,
+		"note": p.Note, "owner": p.Owner, "mode": p.Mode, "from_dir": p.FromDir,
 	} {
 		if v != "" {
 			body[k] = v
@@ -3728,6 +3782,26 @@ func (p ArtifactPutSpec) Build() HTTPRequest {
 	}
 	if p.Base != nil {
 		body["base"] = *p.Base
+	}
+	if p.BaseRev != nil {
+		body["base_rev"] = *p.BaseRev
+	}
+	if len(p.Files) > 0 {
+		files := make([]map[string]string, 0, len(p.Files))
+		for _, f := range p.Files {
+			m := map[string]string{}
+			for k, v := range map[string]string{"path": f.Path, "content": f.Content,
+				"content_base64": f.ContentBase64, "from_path": f.FromPath} {
+				if v != "" {
+					m[k] = v
+				}
+			}
+			files = append(files, m)
+		}
+		body["files"] = files
+	}
+	if len(p.Remove) > 0 {
+		body["remove"] = p.Remove
 	}
 	if p.Live != nil {
 		body["live"] = p.Live

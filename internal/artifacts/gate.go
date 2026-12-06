@@ -346,7 +346,8 @@ func (s *Service) chatContext(ctx context.Context, a *Artifact, convID string, n
 		return nil
 	}
 	line := fmt.Sprintf("This chat is about artifact %s (%s), version %d. Read it with `trebi artifact get %s@%d`. "+
-		"Save a change with `trebi artifact put %s --from <file> --base %d`.", a.Title, a.Name, n, a.Name, n, a.Name, n)
+		"Change text with `trebi artifact edit %s --path <file> --base %d --old <text> --new <text>`. "+
+		"Save files with `trebi artifact put %s --dir <folder> --base %d`.", a.Title, a.Name, n, a.Name, n, a.Name, n, a.Name, n)
 	if err := s.cont.AppendSystem(ctx, convID, line); err != nil {
 		return err
 	}
@@ -376,7 +377,9 @@ func askPrompt(name string, n int, selection, text string) string {
 	} else {
 		b.WriteString("\n")
 	}
-	fmt.Fprintf(&b, "Request: %s\nRead it with `trebi artifact get %s@%d` and save the change with `trebi artifact put %s --from <file> --base %d`.",
-		text, name, n, name, n)
+	fmt.Fprintf(&b, "Request: %s\nRead it with `trebi artifact get %s@%d`. "+
+		"Change text with `trebi artifact edit %s --path <file> --base %d --old <text> --new <text>`. "+
+		"Save files with `trebi artifact put %s --dir <folder> --base %d`.",
+		text, name, n, name, n, name, n)
 	return b.String()
 }
