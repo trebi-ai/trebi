@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,8 +15,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/stretchr/testify/require"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -61,7 +60,7 @@ var (
 func TestContractFixtures(t *testing.T) {
 	t.Parallel()
 	entries, err := os.ReadDir(frameDir)
-	require.NoError(t, err)
+	mustNoErr(t, err)
 	var files []string
 	for _, e := range entries {
 		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") && e.Name() != "manifest.schema.json" {
@@ -78,8 +77,8 @@ func TestContractFixtures(t *testing.T) {
 
 	// Every method has a request fixture and a response fixture.
 	for key := range methods {
-		require.Contains(t, mapValues(requestFiles), key, "no request fixture for "+key)
-		require.Contains(t, mapValues(responseFiles), key, "no response fixture for "+key)
+		expectTrue(t, slices.Contains(mapValues(requestFiles), key), "no request fixture for "+key)
+		expectTrue(t, slices.Contains(mapValues(responseFiles), key), "no response fixture for "+key)
 	}
 
 	for name, key := range requestFiles {
@@ -87,14 +86,14 @@ func TestContractFixtures(t *testing.T) {
 		raw := readFixture(t, name)
 		var r Request
 		strictRoundTrip(t, name, raw, &r)
-		require.Equal(t, Protocol, r.V, name)
-		require.Equal(t, FrameRequest, r.Type, name)
-		require.Equal(t, key, string(r.Capability)+"."+r.Method, name)
+		expectEqual(t, Protocol, r.V, name)
+		expectEqual(t, FrameRequest, r.Type, name)
+		expectEqual(t, key, string(r.Capability)+"."+r.Method, name)
 		m := methods[key]
 		if args := m.args(); args != nil {
 			strictRoundTrip(t, name+" args", r.Args, args)
 		} else {
-			require.Empty(t, r.Args, name)
+			expectTrue(t, len(r.Args) == 0, "%s: args %s", name, r.Args)
 		}
 	}
 	for name, key := range responseFiles {
@@ -102,8 +101,8 @@ func TestContractFixtures(t *testing.T) {
 		raw := readFixture(t, name)
 		var r Response
 		strictRoundTrip(t, name, raw, &r)
-		require.Equal(t, Protocol, r.V, name)
-		require.Equal(t, FrameResponse, r.Type, name)
+		expectEqual(t, Protocol, r.V, name)
+		expectEqual(t, FrameResponse, r.Type, name)
 		strictRoundTrip(t, name+" result", r.Result, methods[key].result())
 	}
 
@@ -112,16 +111,16 @@ func TestContractFixtures(t *testing.T) {
 	}
 	var hello Hello
 	strictRoundTrip(t, "hello", readFixture(t, "hello"), &hello)
-	require.Equal(t, Hello{V: Protocol, Type: FrameHello, Runtime: "trebi.js/1"}, hello)
+	expectEqual(t, Hello{V: Protocol, Type: FrameHello, Runtime: "trebi.js/1"}, hello)
 	var ready Ready
 	strictRoundTrip(t, "ready", readFixture(t, "ready"), &ready)
-	require.Equal(t, FrameReady, ready.Type)
+	expectEqual(t, FrameReady, ready.Type)
 	for _, c := range ready.Capabilities {
-		require.Contains(t, []Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownloads}, c)
+		expectTrue(t, slices.Contains([]Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownloads}, c), "unknown capability %q", c)
 	}
 	var cancel Cancel
 	strictRoundTrip(t, "cancel", readFixture(t, "cancel"), &cancel)
-	require.Equal(t, FrameCancel, cancel.Type)
+	expectEqual(t, FrameCancel, cancel.Type)
 
 	// Every event name has a fixture. The name decides the data type.
 	for name, data := range eventData {
@@ -129,11 +128,11 @@ func TestContractFixtures(t *testing.T) {
 		mark(file)
 		var e Event
 		strictRoundTrip(t, file, readFixture(t, file), &e)
-		require.Equal(t, Protocol, e.V, file)
-		require.Equal(t, FrameEvent, e.Type, file)
-		require.Equal(t, name, e.Name, file)
+		expectEqual(t, Protocol, e.V, file)
+		expectEqual(t, FrameEvent, e.Type, file)
+		expectEqual(t, name, e.Name, file)
 		if data == nil {
-			require.Empty(t, e.Data, file)
+			expectTrue(t, len(e.Data) == 0, "%s: data %s", file, e.Data)
 		} else {
 			strictRoundTrip(t, file+" data", e.Data, data())
 		}
@@ -145,13 +144,13 @@ func TestContractFixtures(t *testing.T) {
 		mark(file)
 		var e ErrorFrame
 		strictRoundTrip(t, file, readFixture(t, file), &e)
-		require.Equal(t, Protocol, e.V, file)
-		require.Equal(t, FrameError, e.Type, file)
-		require.Equal(t, code, e.Error.Code, file)
-		require.NotEmpty(t, e.ID, file)
+		expectEqual(t, Protocol, e.V, file)
+		expectEqual(t, FrameError, e.Type, file)
+		expectEqual(t, code, e.Error.Code, file)
+		expectTrue(t, e.ID != "", "%s: empty id", file)
 	}
 	var confirmFrame ErrorFrame
-	require.NoError(t, json.Unmarshal(readFixture(t, "error."+CodeConfirmNeeded), &confirmFrame))
+	mustNoErr(t, json.Unmarshal(readFixture(t, "error."+CodeConfirmNeeded), &confirmFrame))
 	checkConfirmDetails(t, confirmFrame.Error)
 
 	// Host to daemon.
@@ -159,50 +158,50 @@ func TestContractFixtures(t *testing.T) {
 		mark(name)
 		var c BridgeCall
 		strictRoundTrip(t, name, readFixture(t, name), &c)
-		require.NotEmpty(t, c.Cap, name)
-		require.True(t, (c.Hello == nil) != (c.Request == nil), "%s: exactly one of hello and request", name)
+		expectTrue(t, c.Cap != "", "%s: empty cap", name)
+		expectTrue(t, (c.Hello == nil) != (c.Request == nil), "%s: exactly one of hello and request", name)
 	}
 	mark("bridge-confirm")
 	var cc ConfirmCall
 	strictRoundTrip(t, "bridge-confirm", readFixture(t, "bridge-confirm"), &cc)
-	require.Contains(t, []string{DecisionOnce, DecisionAlways, DecisionDeny}, cc.Decision)
+	expectTrue(t, slices.Contains([]string{DecisionOnce, DecisionAlways, DecisionDeny}, cc.Decision), "unknown decision %q", cc.Decision)
 	mark("bridge-confirm-denied")
 	var denied ConfirmDenied
 	strictRoundTrip(t, "bridge-confirm-denied", readFixture(t, "bridge-confirm-denied"), &denied)
-	require.Equal(t, DecisionDeny, denied.Decision)
+	expectEqual(t, DecisionDeny, denied.Decision)
 	mark("bridge-confirm-required")
 	var env struct {
 		Error BridgeError `json:"error"`
 	}
 	strictRoundTrip(t, "bridge-confirm-required", readFixture(t, "bridge-confirm-required"), &env)
-	require.Equal(t, CodeConfirmNeeded, env.Error.Code)
+	expectEqual(t, CodeConfirmNeeded, env.Error.Code)
 	checkConfirmDetails(t, env.Error)
 
 	// No file without a check.
 	for _, f := range files {
-		require.True(t, known[f], "fixture %s has no check", f)
+		expectTrue(t, known[f], "fixture %s has no check", f)
 	}
 	for f := range known {
-		require.Contains(t, files, f, "check without fixture")
+		expectTrue(t, slices.Contains(files, f), "check without fixture: %s", f)
 	}
 }
 
 func TestHeadCheck(t *testing.T) {
 	t.Parallel()
-	require.NoError(t, Head{V: Protocol}.Check())
+	mustNoErr(t, Head{V: Protocol}.Check())
 	for _, v := range []string{"", "trebi-artifact/2", "trebi-artifact"} {
-		require.True(t, errors.Is(Head{V: v}.Check(), ErrUnknownProtocol), v)
+		expectTrue(t, errors.Is(Head{V: v}.Check(), ErrUnknownProtocol), "version %q", v)
 	}
 }
 
 func TestProtocolNames(t *testing.T) {
 	t.Parallel()
 	for _, c := range []Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownloads} {
-		require.Contains(t, capabilityKeys, string(c))
+		expectTrue(t, slices.Contains(capabilityKeys, string(c)), "unknown capability key %q", c)
 	}
 	codes := ErrorCodes()
-	require.Len(t, slices.Compact(slices.Sorted(slices.Values(codes))), len(codes), "duplicate error code")
-	require.EqualValues(t, 64<<20, MaxDownloadBytes)
+	expectEqual(t, len(codes), len(slices.Compact(slices.Sorted(slices.Values(codes)))), "duplicate error code")
+	expectEqual(t, 64<<20, MaxDownloadBytes)
 }
 
 func TestBridgeNotDeclared(t *testing.T) {
@@ -211,32 +210,32 @@ func TestBridgeNotDeclared(t *testing.T) {
 
 	r := newBridgeRig(t, nil, user, `{"entry":"index.html","capabilities":{"downloads":{}}}`)
 	_, err := r.request(CapConnectors, "list", nil)
-	require.ErrorAs(t, err, &nd)
-	require.Equal(t, "connectors", nd.Capability)
+	mustErrorAs(t, err, &nd)
+	expectEqual(t, "connectors", nd.Capability)
 	ready, err := r.b.Hello(context.Background(), r.id, BridgeCall{Cap: r.token(r.id, time.Now().Add(time.Hour)),
 		Hello: &Hello{V: Protocol, Type: FrameHello, Runtime: "trebi.js/1"}})
-	require.NoError(t, err)
-	require.Equal(t, []Capability{CapDownloads}, ready.Capabilities)
-	require.Equal(t, Viewer{Kind: "owner", ID: "owner"}, ready.Viewer)
+	mustNoErr(t, err)
+	expectEqual(t, []Capability{CapDownloads}, ready.Capabilities)
+	expectEqual(t, Viewer{Kind: "owner", ID: "owner"}, ready.Viewer)
 
 	r = newBridgeRig(t, nil, user, `{"entry":"index.html","capabilities":{"connectors":{"read":["db.query"],"write":["db.send"]}}}`)
 	_, err = r.call(t, "broken", nil)
-	require.ErrorAs(t, err, &nd)
-	require.Equal(t, "db.broken", nd.Name)
+	mustErrorAs(t, err, &nd)
+	expectEqual(t, "db.broken", nd.Name)
 	_, err = r.request(CapDB, "get", nil)
-	require.ErrorAs(t, err, &nd)
-	require.Equal(t, 0, r.ops.count(), "a refused call must not reach the operation")
+	mustErrorAs(t, err, &nd)
+	expectEqual(t, 0, r.ops.count(), "a refused call must not reach the operation")
 	ready, err = r.b.Hello(context.Background(), r.id, BridgeCall{Cap: r.token(r.id, time.Now().Add(time.Hour)),
 		Hello: &Hello{V: Protocol, Type: FrameHello, Runtime: "trebi.js/1"}})
-	require.NoError(t, err)
-	require.Equal(t, []Capability{CapConnectors}, ready.Capabilities)
-	require.Equal(t, ReadyArtifact{ID: r.id, Version: 1, Title: "Pipeline review", Type: "app"}, ready.Artifact)
+	mustNoErr(t, err)
+	expectEqual(t, []Capability{CapConnectors}, ready.Capabilities)
+	expectEqual(t, ReadyArtifact{ID: r.id, Version: 1, Title: "Pipeline review", Type: "app"}, ready.Artifact)
 
 	res, err := r.request(CapConnectors, "list", nil)
-	require.NoError(t, err)
+	mustNoErr(t, err)
 	var list ConnectorsListResult
-	require.NoError(t, json.Unmarshal(res.Result, &list))
-	require.Equal(t, []DeclaredOp{
+	mustNoErr(t, json.Unmarshal(res.Result, &list))
+	expectEqual(t, []DeclaredOp{
 		{Connection: "db", Operation: "query", Label: "Run query", Access: AccessAllowed, Gate: "on"},
 		{Connection: "db", Operation: "send", Label: "Send message", Write: true, Access: AccessAllowed, Gate: "ask"},
 	}, list.Operations)
@@ -248,16 +247,16 @@ func TestBridgeFrameChecks(t *testing.T) {
 	tok := r.token(r.id, time.Now().Add(time.Hour))
 	var inv *InvalidError
 	_, err := r.b.Call(context.Background(), r.id, BridgeCall{Cap: tok, Request: &Request{V: "trebi-artifact/9", Type: FrameRequest, ID: "c1", Capability: CapConnectors, Method: "list"}})
-	require.ErrorAs(t, err, &inv)
+	mustErrorAs(t, err, &inv)
 	_, err = r.b.Call(context.Background(), r.id, BridgeCall{Cap: tok})
-	require.ErrorAs(t, err, &inv)
+	mustErrorAs(t, err, &inv)
 	_, err = r.request(CapConnectors, "nope", nil)
-	require.ErrorAs(t, err, &inv)
+	mustErrorAs(t, err, &inv)
 	_, err = r.request(CapConnectors, "call", json.RawMessage(`{"connection":"db","operation":"query","extra":1}`))
-	require.ErrorAs(t, err, &inv)
+	mustErrorAs(t, err, &inv)
 	r = newBridgeRig(t, nil, user, `{"entry":"index.html","capabilities":{"data":{}}}`)
 	_, err = r.request(CapData, "list", nil)
-	require.ErrorIs(t, err, ErrUnavailable, "a declared capability that the daemon does not serve yet")
+	mustErrorIs(t, err, ErrUnavailable, "a declared capability that the daemon does not serve yet")
 }
 
 func TestBridgeCapMismatch(t *testing.T) {
@@ -265,7 +264,7 @@ func TestBridgeCapMismatch(t *testing.T) {
 	r := newBridgeRig(t, nil, user, accessManifest)
 	other, err := r.s.Put(context.Background(), PutOpts{Workspace: "ws1", Name: "other", Origin: user,
 		Files: []FileInput{{Path: "index.html", Data: []byte("<p>o</p>")}}})
-	require.NoError(t, err)
+	mustNoErr(t, err)
 	req := &Request{V: Protocol, Type: FrameRequest, ID: "c1", Capability: CapConnectors, Method: "list"}
 	hello := &Hello{V: Protocol, Type: FrameHello}
 	for name, token := range map[string]string{
@@ -275,13 +274,13 @@ func TestBridgeCapMismatch(t *testing.T) {
 		"empty":          "",
 	} {
 		_, err := r.b.Call(context.Background(), r.id, BridgeCall{Cap: token, Request: req})
-		require.ErrorIs(t, err, ErrUnauthorized, name)
+		mustErrorIs(t, err, ErrUnauthorized, name)
 		_, err = r.b.Hello(context.Background(), r.id, BridgeCall{Cap: token, Hello: hello})
-		require.ErrorIs(t, err, ErrUnauthorized, name)
+		mustErrorIs(t, err, ErrUnauthorized, name)
 		_, err = r.b.Confirm(context.Background(), r.id, ConfirmCall{Cap: token, ConfirmID: "cf_x", Decision: DecisionOnce})
-		require.ErrorIs(t, err, ErrUnauthorized, name)
+		mustErrorIs(t, err, ErrUnauthorized, name)
 	}
-	require.Equal(t, 0, r.ops.count())
+	expectEqual(t, 0, r.ops.count())
 }
 
 func TestBridgeAccessStates(t *testing.T) {
@@ -289,12 +288,12 @@ func TestBridgeAccessStates(t *testing.T) {
 	agent := Origin{Kind: OriginRun, RunID: "r1", OwnerKind: OwnerJob, OwnerID: "job1"}
 	r := newBridgeRig(t, nil, agent, accessManifest)
 	_, err := r.call(t, "query", nil)
-	require.ErrorIs(t, err, ErrPendingAccess)
+	mustErrorIs(t, err, ErrPendingAccess)
 	_, err = r.s.DecideAccess(context.Background(), r.id, DecideAccessOpts{Allow: false})
-	require.NoError(t, err)
+	mustNoErr(t, err)
 	_, err = r.call(t, "query", nil)
-	require.ErrorIs(t, err, ErrNotAllowed)
-	require.Equal(t, 0, r.ops.count())
+	mustErrorIs(t, err, ErrNotAllowed)
+	expectEqual(t, 0, r.ops.count())
 }
 
 func TestBridgeConfirm(t *testing.T) {
@@ -304,69 +303,69 @@ func TestBridgeConfirm(t *testing.T) {
 	input := map[string]any{"to": "a@example.com"}
 
 	_, err := r.call(t, "query", nil)
-	require.NoError(t, err, "a read runs with no confirm")
-	require.False(t, r.ops.last().Artifact.Confirmed)
-	require.True(t, r.ops.last().RequireReadOnly)
+	mustNoErr(t, err, "a read runs with no confirm")
+	expectTrue(t, !r.ops.last().Artifact.Confirmed, "a read is not confirmed")
+	expectTrue(t, r.ops.last().RequireReadOnly, "a read requires read only")
 
 	cf := r.needConfirm(t, "send", input)
-	require.Equal(t, "db", cf.Connection)
-	require.Equal(t, "DB", cf.ConnectionLabel)
-	require.Equal(t, "Send message", cf.OperationLabel)
-	require.Equal(t, "Allow DB: Send message?", cf.Title)
-	require.Equal(t, input, cf.Input)
-	require.Equal(t, &Display{Subject: "Acme"}, cf.Display)
-	require.True(t, strings.HasPrefix(cf.ConfirmID, "cf_"))
-	require.Equal(t, r.now.Add(confirmTTL), cf.ExpiresAt)
+	expectEqual(t, "db", cf.Connection)
+	expectEqual(t, "DB", cf.ConnectionLabel)
+	expectEqual(t, "Send message", cf.OperationLabel)
+	expectEqual(t, "Allow DB: Send message?", cf.Title)
+	expectEqual(t, input, cf.Input)
+	expectEqual(t, &Display{Subject: "Acme"}, cf.Display)
+	expectTrue(t, strings.HasPrefix(cf.ConfirmID, "cf_"), "confirm id %q", cf.ConfirmID)
+	expectEqual(t, r.now.Add(confirmTTL), cf.ExpiresAt)
 
 	before := r.ops.count()
 	res, err := r.confirm(cf.ConfirmID, DecisionOnce)
-	require.NoError(t, err)
-	require.Equal(t, "c1", res.ID, "the answer carries the id of the original request")
-	require.Equal(t, before+1, r.ops.count())
+	mustNoErr(t, err)
+	expectEqual(t, "c1", res.ID, "the answer carries the id of the original request")
+	expectEqual(t, before+1, r.ops.count())
 	got := r.ops.last()
-	require.True(t, got.Artifact.Confirmed)
-	require.Equal(t, input, got.Input, "the stored input runs")
-	require.False(t, got.RequireReadOnly)
+	expectTrue(t, got.Artifact.Confirmed, "the stored call is confirmed")
+	expectEqual(t, input, got.Input, "the stored input runs")
+	expectTrue(t, !got.RequireReadOnly, "the confirmed call is not read only")
 	_, err = r.confirm(cf.ConfirmID, DecisionOnce)
-	require.ErrorIs(t, err, ErrNotFound, "a confirm answers once")
+	mustErrorIs(t, err, ErrNotFound, "a confirm answers once")
 
 	cf = r.needConfirm(t, "send", input)
 	_, err = r.confirm(cf.ConfirmID, "maybe")
 	var inv *InvalidError
-	require.ErrorAs(t, err, &inv)
+	mustErrorAs(t, err, &inv)
 	_, err = r.confirm(cf.ConfirmID, DecisionAlways)
-	require.NoError(t, err)
+	mustNoErr(t, err)
 	grants, err := r.s.Access(ctx, r.id)
-	require.NoError(t, err)
+	mustNoErr(t, err)
 	for _, g := range grants {
-		require.Equal(t, g.Write, g.Mode == ModeAllow, "only the write operation gets mode allow: %+v", g)
+		expectEqual(t, g.Write, g.Mode == ModeAllow, "only the write operation gets mode allow: %+v", g)
 		if g.Write {
-			require.Equal(t, "ask", string(g.Gate), "the gate of the operation never changes")
+			expectEqual(t, "ask", string(g.Gate), "the gate of the operation never changes")
 		}
 	}
 	_, err = r.call(t, "send", input)
-	require.NoError(t, err, "after always the next call needs no confirm")
-	require.True(t, r.ops.last().Artifact.Confirmed)
+	mustNoErr(t, err, "after always the next call needs no confirm")
+	expectTrue(t, r.ops.last().Artifact.Confirmed, "the call is confirmed")
 
 	_, err = r.s.SetAccess(ctx, r.id, SetAccessOpts{Connection: "db", Operation: "send", Mode: ModeAsk})
-	require.NoError(t, err)
+	mustNoErr(t, err)
 	cf = r.needConfirm(t, "send", input)
 	before = r.ops.count()
 	_, err = r.confirm(cf.ConfirmID, DecisionDeny)
-	require.ErrorIs(t, err, ErrDenied)
-	require.Equal(t, before, r.ops.count(), "a denial runs nothing")
-	require.Equal(t, []string{"send:confirm", "send:ok", "send:confirm", "send:ok", "send:ok", "send:confirm", "send:denied"}, r.calledOutcomes(t))
+	mustErrorIs(t, err, ErrDenied)
+	expectEqual(t, before, r.ops.count(), "a denial runs nothing")
+	expectEqual(t, []string{"send:confirm", "send:ok", "send:confirm", "send:ok", "send:ok", "send:confirm", "send:denied"}, r.calledOutcomes(t))
 
 	cf = r.needConfirm(t, "send", input)
 	r.now = r.now.Add(confirmTTL + time.Second)
 	_, err = r.confirm(cf.ConfirmID, DecisionOnce)
-	require.ErrorIs(t, err, ErrNotFound, "a confirm after the TTL")
+	mustErrorIs(t, err, ErrNotFound, "a confirm after the TTL")
 
 	cf = r.needConfirm(t, "send", input)
 	_, err = r.s.SetAccess(ctx, r.id, SetAccessOpts{Connection: "db", Operation: "send", State: AccessDenied})
-	require.NoError(t, err)
+	mustNoErr(t, err)
 	_, err = r.confirm(cf.ConfirmID, DecisionOnce)
-	require.ErrorIs(t, err, ErrNotAllowed, "a denial of the access between the call and the answer")
+	mustErrorIs(t, err, ErrNotAllowed, "a denial of the access between the call and the answer")
 }
 
 func TestBridgeConfirmLimit(t *testing.T) {
@@ -379,7 +378,7 @@ func TestBridgeConfirmLimit(t *testing.T) {
 		r.needConfirm(t, "send", map[string]any{"i": i})
 	}
 	_, err := r.confirm(first.ConfirmID, DecisionOnce)
-	require.ErrorIs(t, err, ErrNotFound, "the oldest confirm goes when an artifact holds more than %d", maxConfirms)
+	mustErrorIs(t, err, ErrNotFound, "the oldest confirm goes when an artifact holds more than %d", maxConfirms)
 }
 
 func TestBridgeWriteRateLimit(t *testing.T) {
@@ -390,20 +389,20 @@ func TestBridgeWriteRateLimit(t *testing.T) {
 		t.Parallel()
 		r := newBridgeRig(t, nil, user, accessManifest)
 		_, err := r.s.SetAccess(ctx, r.id, SetAccessOpts{Connection: "db", Operation: "send", Mode: ModeAllow})
-		require.NoError(t, err)
+		mustNoErr(t, err)
 		for range writesPerMinute {
 			_, err := r.call(t, "send", nil)
-			require.NoError(t, err)
+			mustNoErr(t, err)
 		}
 		_, err = r.call(t, "send", nil)
 		var rl *RateLimitError
-		require.ErrorAs(t, err, &rl)
-		require.Positive(t, rl.RetryAfter)
+		mustErrorAs(t, err, &rl)
+		expectTrue(t, rl.RetryAfter > 0, "retry after %s", rl.RetryAfter)
 		_, err = r.call(t, "query", nil)
-		require.NoError(t, err, "reads have their own limit")
+		mustNoErr(t, err, "reads have their own limit")
 		r.now = r.now.Add(time.Minute + time.Second)
 		_, err = r.call(t, "send", nil)
-		require.NoError(t, err)
+		mustNoErr(t, err)
 	})
 
 	t.Run("denials", func(t *testing.T) {
@@ -412,14 +411,14 @@ func TestBridgeWriteRateLimit(t *testing.T) {
 		for range denyLimit {
 			cf := r.needConfirm(t, "send", nil)
 			_, err := r.confirm(cf.ConfirmID, DecisionDeny)
-			require.ErrorIs(t, err, ErrDenied)
+			mustErrorIs(t, err, ErrDenied)
 		}
 		_, err := r.call(t, "send", nil)
 		var rl *RateLimitError
-		require.ErrorAs(t, err, &rl)
-		require.InDelta(t, denyOff.Seconds(), rl.RetryAfter.Seconds(), 1)
+		mustErrorAs(t, err, &rl)
+		expectTrue(t, math.Abs(denyOff.Seconds()-rl.RetryAfter.Seconds()) <= 1, "retry after %s, want about %s", rl.RetryAfter, denyOff)
 		_, err = r.call(t, "query", nil)
-		require.NoError(t, err, "reads still pass")
+		mustNoErr(t, err, "reads still pass")
 		r.now = r.now.Add(denyOff + time.Second)
 		r.needConfirm(t, "send", nil)
 	})
@@ -430,14 +429,14 @@ func TestLimiterWindows(t *testing.T) {
 	var l limiter
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	rules := []rate{{2, time.Minute}, {3, time.Hour}}
-	require.NoError(t, l.allow("k", now, rules...))
-	require.NoError(t, l.allow("k", now.Add(time.Second), rules...))
+	mustNoErr(t, l.allow("k", now, rules...))
+	mustNoErr(t, l.allow("k", now.Add(time.Second), rules...))
 	var rl *RateLimitError
-	require.ErrorAs(t, l.allow("k", now.Add(2*time.Second), rules...), &rl)
-	require.Equal(t, 58*time.Second, rl.RetryAfter)
-	require.NoError(t, l.allow("k", now.Add(61*time.Second), rules...))
-	require.ErrorAs(t, l.allow("k", now.Add(2*time.Minute), rules...), &rl, "the hour rule")
-	require.NoError(t, l.allow("other", now, rules...), "keys are separate")
+	mustErrorAs(t, l.allow("k", now.Add(2*time.Second), rules...), &rl)
+	expectEqual(t, 58*time.Second, rl.RetryAfter)
+	mustNoErr(t, l.allow("k", now.Add(61*time.Second), rules...))
+	mustErrorAs(t, l.allow("k", now.Add(2*time.Minute), rules...), &rl, "the hour rule")
+	mustNoErr(t, l.allow("other", now, rules...), "keys are separate")
 }
 
 func TestBridgeCallerIsOwner(t *testing.T) {
@@ -460,12 +459,12 @@ func TestBridgeCallerIsOwner(t *testing.T) {
 			t.Parallel()
 			r := newBridgeRig(t, c.jobs, c.origin, accessManifest)
 			_, err := r.call(t, "query", nil)
-			require.NoError(t, err)
+			mustNoErr(t, err)
 			got := r.ops.last()
-			require.Equal(t, &connectors.ArtifactCaller{ID: r.id, Version: 1, Viewer: "owner"}, got.Artifact)
-			require.Equal(t, c.want, got.Caller.Sender)
-			require.Equal(t, "ws1", got.Workspace)
-			require.Equal(t, "db", got.Connection)
+			expectEqual(t, &connectors.ArtifactCaller{ID: r.id, Version: 1, Viewer: "owner"}, got.Artifact)
+			expectEqual(t, c.want, got.Caller.Sender)
+			expectEqual(t, "ws1", got.Workspace)
+			expectEqual(t, "db", got.Connection)
 		})
 	}
 }
@@ -496,7 +495,7 @@ func TestBridgeAsk(t *testing.T) {
 	}
 	ask := func(r *bridgeRig, args AskArgs) (Response, error) {
 		raw, err := json.Marshal(args)
-		require.NoError(t, err)
+		mustNoErr(t, err)
 		return r.request(CapAsk, "ask", raw)
 	}
 
@@ -505,9 +504,9 @@ func TestBridgeAsk(t *testing.T) {
 		m := &fakeModel{answer: ModelAnswer{Text: "Deal 7 is at risk.", Tokens: 10, TookMS: 120}}
 		r := newRig(t, m)
 		res, err := ask(r, AskArgs{Prompt: "Which deal?", Data: json.RawMessage(`{"deals":[7]}`)})
-		require.NoError(t, err)
-		require.Equal(t, AskReply{Text: "Deal 7 is at risk.", TookMS: 120}, resultOf[AskReply](t, res))
-		require.Equal(t, ModelAsk{Workspace: "ws1", Owner: "research", Prompt: "Which deal?", Data: json.RawMessage(`{"deals":[7]}`), Format: AskText}, m.asks[0])
+		mustNoErr(t, err)
+		expectEqual(t, AskReply{Text: "Deal 7 is at risk.", TookMS: 120}, resultOf[AskReply](t, res))
+		expectEqual(t, ModelAsk{Workspace: "ws1", Owner: "research", Prompt: "Which deal?", Data: json.RawMessage(`{"deals":[7]}`), Format: AskText}, m.asks[0])
 	})
 
 	t.Run("json", func(t *testing.T) {
@@ -519,10 +518,10 @@ func TestBridgeAsk(t *testing.T) {
 		} {
 			r := newRig(t, &fakeModel{answer: ans})
 			res, err := ask(r, AskArgs{Prompt: "Which?", Format: AskJSON})
-			require.NoError(t, err, name)
+			mustNoErr(t, err, name)
 			reply := resultOf[AskReply](t, res)
-			require.JSONEq(t, `["5521"]`, string(reply.JSON), name)
-			require.Empty(t, reply.Text, name)
+			expectJSONEq(t, `["5521"]`, string(reply.JSON), name)
+			expectTrue(t, reply.Text == "", "%s: text %q", name, reply.Text)
 		}
 	})
 
@@ -531,7 +530,7 @@ func TestBridgeAsk(t *testing.T) {
 		r := newRig(t, &fakeModel{answer: ModelAnswer{Text: "I think deal 7."}})
 		_, err := ask(r, AskArgs{Prompt: "Which?", Format: AskJSON})
 		var me *ModelError
-		require.ErrorAs(t, err, &me)
+		mustErrorAs(t, err, &me)
 	})
 
 	t.Run("model fails", func(t *testing.T) {
@@ -539,14 +538,14 @@ func TestBridgeAsk(t *testing.T) {
 		r := newRig(t, &fakeModel{err: errors.New("exit status 1")})
 		_, err := ask(r, AskArgs{Prompt: "Which?"})
 		var me *ModelError
-		require.ErrorAs(t, err, &me)
+		mustErrorAs(t, err, &me)
 		r = newRig(t, &fakeModel{err: fmt.Errorf("%w: harness x is not installed", ErrUnavailable)})
 		_, err = ask(r, AskArgs{Prompt: "Which?"})
-		require.ErrorIs(t, err, ErrUnavailable)
+		mustErrorIs(t, err, ErrUnavailable)
 		r = newRig(t, nil)
 		r.b = r.s.Bridge(bridgeOps{r.ops}, nil)
 		_, err = ask(r, AskArgs{Prompt: "Which?"})
-		require.ErrorIs(t, err, ErrUnavailable, "no model is bound")
+		mustErrorIs(t, err, ErrUnavailable, "no model is bound")
 	})
 
 	t.Run("invalid", func(t *testing.T) {
@@ -555,15 +554,15 @@ func TestBridgeAsk(t *testing.T) {
 		r := newRig(t, m)
 		var inv *InvalidError
 		_, err := ask(r, AskArgs{Prompt: "  "})
-		require.ErrorAs(t, err, &inv)
+		mustErrorAs(t, err, &inv)
 		_, err = ask(r, AskArgs{Prompt: "x", Format: "xml"})
-		require.ErrorAs(t, err, &inv)
+		mustErrorAs(t, err, &inv)
 		_, err = r.request(CapAsk, "other", nil)
-		require.ErrorAs(t, err, &inv)
+		mustErrorAs(t, err, &inv)
 		var lim *LimitError
 		_, err = ask(r, AskArgs{Prompt: strings.Repeat("x", MaxAskBytes+1)})
-		require.ErrorAs(t, err, &lim)
-		require.Empty(t, m.asks)
+		mustErrorAs(t, err, &lim)
+		expectTrue(t, len(m.asks) == 0, "the model got %d asks", len(m.asks))
 	})
 
 	t.Run("per minute", func(t *testing.T) {
@@ -571,14 +570,14 @@ func TestBridgeAsk(t *testing.T) {
 		r := newRig(t, &fakeModel{answer: ModelAnswer{Text: "ok"}})
 		for range askPerMinute {
 			_, err := ask(r, AskArgs{Prompt: "x"})
-			require.NoError(t, err)
+			mustNoErr(t, err)
 		}
 		var rl *RateLimitError
 		_, err := ask(r, AskArgs{Prompt: "x"})
-		require.ErrorAs(t, err, &rl)
+		mustErrorAs(t, err, &rl)
 		r.now = r.now.Add(time.Minute + time.Second)
 		_, err = ask(r, AskArgs{Prompt: "x"})
-		require.NoError(t, err)
+		mustNoErr(t, err)
 	})
 
 	t.Run("daily cap", func(t *testing.T) {
@@ -586,15 +585,15 @@ func TestBridgeAsk(t *testing.T) {
 		r := newRig(t, &fakeModel{answer: ModelAnswer{Text: "ok", Tokens: 60}})
 		for range 2 {
 			_, err := ask(r, AskArgs{Prompt: "x"})
-			require.NoError(t, err)
+			mustNoErr(t, err)
 		}
 		var rl *RateLimitError
 		_, err := ask(r, AskArgs{Prompt: "x"})
-		require.ErrorAs(t, err, &rl)
-		require.Equal(t, 12*time.Hour, rl.RetryAfter)
+		mustErrorAs(t, err, &rl)
+		expectEqual(t, 12*time.Hour, rl.RetryAfter)
 		r.now = r.now.Add(12*time.Hour + time.Second)
 		_, err = ask(r, AskArgs{Prompt: "x"})
-		require.NoError(t, err, "a new day starts with no usage")
+		mustNoErr(t, err, "a new day starts with no usage")
 	})
 }
 
@@ -629,30 +628,30 @@ func strictRoundTrip(t *testing.T, name string, raw []byte, v any) {
 	t.Helper()
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	require.NoError(t, dec.Decode(v), name)
+	mustNoErr(t, dec.Decode(v), name)
 	back, err := json.Marshal(v)
-	require.NoError(t, err, name)
+	mustNoErr(t, err, name)
 	var want, got any
-	require.NoError(t, json.Unmarshal(raw, &want), name)
-	require.NoError(t, json.Unmarshal(back, &got), name)
-	require.True(t, reflect.DeepEqual(want, got), "%s: round trip differs\nfile: %s\ngo:   %s", name, raw, back)
+	mustNoErr(t, json.Unmarshal(raw, &want), name)
+	mustNoErr(t, json.Unmarshal(back, &got), name)
+	expectTrue(t, reflect.DeepEqual(want, got), "%s: round trip differs\nfile: %s\ngo:   %s", name, raw, back)
 }
 
 func readFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(frameDir, name+".json"))
-	require.NoError(t, err)
+	mustNoErr(t, err)
 	return raw
 }
 
 func checkConfirmDetails(t *testing.T, e BridgeError) {
 	t.Helper()
 	raw, err := json.Marshal(e.Details)
-	require.NoError(t, err)
+	mustNoErr(t, err)
 	var c Confirm
 	strictRoundTrip(t, "confirm details", raw, &c)
-	require.NotEmpty(t, c.ConfirmID)
-	require.True(t, c.ExpiresAt.After(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)))
+	expectTrue(t, c.ConfirmID != "", "empty confirm id")
+	expectTrue(t, c.ExpiresAt.After(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), "expiry %s", c.ExpiresAt)
 }
 
 // bridgeOps is fakeSources with the gate of an operation in state ask: the
@@ -701,7 +700,7 @@ func newBridgeRig(t *testing.T, jobs Jobs, o Origin, manifest string) *bridgeRig
 	r.s = newTestService(t, nil, jobs).WithOperations(src).WithAlerts(&fakeAlerts{}).WithLinker(NewLinker(bytes.Repeat([]byte{7}, 32)))
 	r.s.now = func() time.Time { return r.now }
 	v, err := putApp(t, r.s, o, manifest)
-	require.NoError(t, err)
+	mustNoErr(t, err)
 	r.id = v.ArtifactID
 	r.b = r.s.Bridge(bridgeOps{src}, nil)
 	return r
@@ -716,7 +715,7 @@ func (r *bridgeRig) token(id string, expires time.Time) string {
 func (r *bridgeRig) call(t *testing.T, op string, input map[string]any) (Response, error) {
 	t.Helper()
 	args, err := json.Marshal(ConnectorsCallArgs{Connection: "db", Operation: op, Input: input, Display: &Display{Subject: "Acme"}})
-	require.NoError(t, err)
+	mustNoErr(t, err)
 	return r.request(CapConnectors, "call", args)
 }
 
@@ -734,22 +733,75 @@ func (r *bridgeRig) needConfirm(t *testing.T, op string, input map[string]any) C
 	t.Helper()
 	_, err := r.call(t, op, input)
 	var need *ConfirmRequiredError
-	require.ErrorAs(t, err, &need)
+	mustErrorAs(t, err, &need)
 	return need.Confirm
 }
 
 func (r *bridgeRig) calledOutcomes(t *testing.T) []string {
 	t.Helper()
 	evs, err := r.s.st.ListBus(context.Background(), 0, []string{"artifact.called"}, 100)
-	require.NoError(t, err)
+	mustNoErr(t, err)
 	var out []string
 	for _, ev := range evs {
 		var a struct {
 			Outcome   string `json:"outcome"`
 			Operation string `json:"operation"`
 		}
-		require.NoError(t, json.Unmarshal(ev.Attrs, &a))
+		mustNoErr(t, json.Unmarshal(ev.Attrs, &a))
 		out = append(out, a.Operation+":"+a.Outcome)
 	}
 	return out
+}
+
+func note(msg []any) string {
+	switch len(msg) {
+	case 0:
+		return ""
+	case 1:
+		return ": " + fmt.Sprint(msg[0])
+	}
+	return ": " + fmt.Sprintf(fmt.Sprint(msg[0]), msg[1:]...)
+}
+
+func mustNoErr(t *testing.T, err error, msg ...any) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("unexpected error%s: %v", note(msg), err)
+	}
+}
+
+func mustErrorAs(t *testing.T, err error, target any, msg ...any) {
+	t.Helper()
+	if !errors.As(err, target) {
+		t.Fatalf("error %v is not %T%s", err, target, note(msg))
+	}
+}
+
+func mustErrorIs(t *testing.T, err, target error, msg ...any) {
+	t.Helper()
+	if !errors.Is(err, target) {
+		t.Fatalf("error %v is not %v%s", err, target, note(msg))
+	}
+}
+
+func expectEqual(t *testing.T, want, got any, msg ...any) {
+	t.Helper()
+	if !reflect.DeepEqual(want, got) {
+		t.Fatalf("got %+v, want %+v%s", got, want, note(msg))
+	}
+}
+
+func expectTrue(t *testing.T, ok bool, msg ...any) {
+	t.Helper()
+	if !ok {
+		t.Fatalf("condition is false%s", note(msg))
+	}
+}
+
+func expectJSONEq(t *testing.T, want, got string, msg ...any) {
+	t.Helper()
+	var w, g any
+	mustNoErr(t, json.Unmarshal([]byte(want), &w), msg...)
+	mustNoErr(t, json.Unmarshal([]byte(got), &g), msg...)
+	expectEqual(t, w, g, msg...)
 }
