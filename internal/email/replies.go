@@ -150,8 +150,13 @@ func (s *Service) sendReply(ctx context.Context, opts ReplyOpts, root string, du
 		from = tagged + "@" + addr.Domain
 	}
 	turn := due.turn
+	by := Sender{Kind: SenderAssistant}
+	if opts.Agent != "" {
+		by = Sender{Kind: SenderAgent, Name: opts.Agent}
+	}
+	trace := Trace{Sender: by, RunID: opts.RunID, ConversationID: opts.ConversationID}.lines(s.links(), "")
 	parts, err := s.htmlParts(ctx, in.workspaceID, opts.Agent, due.text, Page{
-		Layout: LayoutReply, Title: subject, Footer: "Trebi conversation " + opts.ConversationID,
+		Layout: LayoutReply, Title: subject, Trace: trace,
 	})
 	if err != nil {
 		return err
@@ -162,7 +167,7 @@ func (s *Service) sendReply(ctx context.Context, opts ReplyOpts, root string, du
 		conversationID: opts.ConversationID, runID: opts.RunID, coveredTurn: &turn,
 	}, outbox.Row{
 		Purpose:   outbox.PurposeReply,
-		Body:      due.text + "\n\n--\ntrebi conversation " + opts.ConversationID,
+		Body:      trace.appendText(due.text),
 		Parts:     parts,
 		Env:       fromEnv(from, cmp.Or(opts.FromName, cfg.FromName)),
 		DedupeKey: "email:" + opts.ConversationID + ":" + opts.RunID + ":" + strconv.Itoa(turn),

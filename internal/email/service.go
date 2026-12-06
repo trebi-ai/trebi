@@ -61,6 +61,7 @@ type Service struct {
 	transport   Transport
 	client      *Client // the bearer transport, when that is the one in use
 	hosted      HostedMint
+	publicURL   string // base of the links in a mail; see SetPublicURL
 	state       PollState
 	ingress     *Ingress // set by the daemon; manual polls reach it
 	sendFailure string   // last permanent send failure; empty when healthy
@@ -350,6 +351,13 @@ type SendOpts struct {
 	// Artifact renders a saved version into the mail (D8). Text is then an
 	// optional lead paragraph.
 	Artifact *ArtifactRef
+	// By is the job, agent, or assistant that sends; zero for a person.
+	By Sender
+}
+
+// trace is what the mail tells about its sender, run, and artifact.
+func (o *SendOpts) trace() Trace {
+	return Trace{Sender: o.By, RunID: o.RunID, ConversationID: o.ConversationID, Artifact: o.Artifact}
 }
 
 // sendParts is the outbox Parts value of an email row.
@@ -410,18 +418,22 @@ func (s *Service) Send(ctx context.Context, opts SendOpts) (Queued, error) {
 		return Queued{}, fmt.Errorf("%w: send text or html, not both", ErrContent)
 	case strings.TrimSpace(opts.HTML) != "":
 		// The text part is the HTML as text, so it never drifts from it.
-		opts.Text = cmp.Or(PlainText(opts.HTML), opts.Subject)
+		trace := opts.trace().lines(s.links(), "")
+		opts.Text = trace.appendText(cmp.Or(PlainText(opts.HTML), opts.Subject))
+		opts.HTML = trace.inject(opts.HTML, DefaultTheme())
 	case strings.TrimSpace(opts.Text) == "":
 		return Queued{}, fmt.Errorf("%w: text or html is required", ErrContent)
 	default:
 		// Text is Markdown: the HTML part is Text in the sender style.
+		trace := opts.trace().lines(s.links(), "")
 		r, err := s.htmlPart(ctx, opts.WorkspaceID, opts.Agent, opts.Text, Page{
-			Layout: LayoutReport, Title: opts.Subject, Brand: cmp.Or(opts.FromName, cfg.FromName),
+			Layout: LayoutReport, Title: opts.Subject, Brand: cmp.Or(opts.FromName, cfg.FromName), Trace: trace,
 		})
 		if err != nil {
 			return Queued{}, err
 		}
 		opts.HTML, opts.Attachments = r.attach(opts.Attachments)
+		opts.Text = trace.appendText(opts.Text)
 	}
 	parts, err := opts.parts()
 	if err != nil {

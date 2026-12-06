@@ -447,8 +447,11 @@ func (c *ControlPlane) fireArtifact(ctx context.Context, r schedule.Row) {
 	// No gate: the user set the recipients.
 	opts := email.SendOpts{
 		WorkspaceID: ws.ID, To: a.Deliver.Email.To, Subject: a.Deliver.Email.Subject,
-		Artifact: &email.ArtifactRef{ID: a.ID, Version: a.LatestVersion, URL: artifacts.PageURL(a.ID, a.LatestVersion)},
-		Agent:    agent,
+		Artifact: &email.ArtifactRef{ID: a.ID, Version: a.LatestVersion},
+		Agent:    agent, By: email.Sender{Kind: email.SenderAssistant},
+	}
+	if agent != "" {
+		opts.By = email.Sender{Kind: email.SenderAgent, Name: agent}
 	}
 	if _, err := c.Email.Send(ctx, opts); err != nil {
 		c.log.Warn("artifact delivery", "artifact_id", a.ID, "error", err)

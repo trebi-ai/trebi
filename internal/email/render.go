@@ -78,7 +78,9 @@ type Page struct {
 	Link   string // an http(s) URL; it adds an "Open in Trebi" button below the body
 	// LinkLabel replaces the "Open in Trebi" button text.
 	LinkLabel string
-	Theme     Theme
+	// Trace is the block below Footer: who sent the mail, and from which run.
+	Trace TraceLines
+	Theme Theme
 }
 
 // alertColors maps a GitHub alert kind to its accent and its tint.
@@ -222,7 +224,7 @@ func (r *Renderer) page(p Page, body, pre string) (string, error) {
 	var out bytes.Buffer
 	err := r.layout.Execute(&out, map[string]any{
 		"T": p.Theme, "Page": p, "Body": template.HTML(body), //nolint:gosec // goldmark output, raw HTML disabled
-		"Preheader": pre,
+		"Preheader": pre, "Trace": p.Trace.inline(p.Theme),
 		"MsoOpen": template.HTML(fmt.Sprintf( //nolint:gosec // constant markup
 			`<!--[if mso]><table role="presentation" width="%d" align="center" cellpadding="0" cellspacing="0"><tr><td><![endif]-->`, p.Theme.Width)),
 		"MsoClose": template.HTML(`<!--[if mso]></td></tr></table><![endif]-->`),
@@ -791,6 +793,7 @@ const layoutHTML = `<!DOCTYPE html>
 {{if .Page.Link}}<p style="margin:20px 0 0"><a href="{{.Page.Link}}" style="display:inline-block;padding:10px 18px;border-radius:6px;background:{{.T.Accent}};color:#ffffff;font-weight:600;text-decoration:none">{{or .Page.LinkLabel "Open in Trebi"}}</a></p>
 {{end}}</div>
 {{if .Page.Footer}}<div style="max-width:{{.T.Width}}px;margin:12px auto 0;font-family:{{.T.Font}};font-size:12px;line-height:18px;color:{{.T.Muted}};text-align:{{if $min}}left;padding:0 4px{{else}}center{{end}}">{{.Page.Footer}}</div>
+{{end}}{{if .Page.Trace}}<div style="max-width:{{.T.Width}}px;margin:{{if .Page.Footer}}4px{{else}}12px{{end}} auto 0;font-family:{{.T.Font}};font-size:12px;line-height:18px;color:{{.T.Muted}};text-align:{{if $min}}left;padding:0 4px{{else}}center{{end}}">{{.Trace}}</div>
 {{end}}{{.MsoClose}}
 </div>
 </body>

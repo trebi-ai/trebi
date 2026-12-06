@@ -120,7 +120,7 @@ func (s *Server) emailArtifact(r *http.Request, ws string, in request.EmailArtif
 			return nil, err
 		}
 	}
-	return &email.ArtifactRef{ID: a.ID, Version: n, URL: artifacts.PageURL(a.ID, n)}, nil
+	return &email.ArtifactRef{ID: a.ID, Version: n}, nil
 }
 
 // refreshEmpty refreshes the datasets once when none of them has data.
@@ -224,7 +224,7 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 		}
 		opts.Artifact = ref
 	}
-	opts.RunID = actor.RunID
+	opts.RunID, opts.ConversationID, opts.By = actor.RunID, actor.Conversation, mailSender(actor)
 	if body.Agent != "" {
 		opts.FromName = body.Agent
 		if row, err := s.findAgentRow(r.Context(), ws.ID, body.Agent); err == nil {
@@ -259,6 +259,19 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 		resp["error"] = row.ErrorMessage
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// mailSender is the sender that the trace block of a mail names; zero for a person.
+func mailSender(a tools.Actor) email.Sender {
+	switch a.Kind {
+	case "job":
+		return email.Sender{Kind: email.SenderJob, Name: a.Job}
+	case "agent":
+		return email.Sender{Kind: email.SenderAgent, Name: a.Job}
+	case "assistant":
+		return email.Sender{Kind: email.SenderAssistant}
+	}
+	return email.Sender{}
 }
 
 // emailFiles resolves the files of one send. A path reads a file inside
