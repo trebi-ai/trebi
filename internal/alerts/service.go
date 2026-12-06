@@ -355,6 +355,12 @@ type DoctorFinding struct {
 	Connector string `json:"connector,omitempty"`
 }
 
+// inInbox reports whether the doctor sweep writes f to the Inbox. A harness
+// home that the first launch makes is no problem for the user.
+func (f DoctorFinding) inInbox() bool {
+	return f.Code != "harness_home_missing"
+}
+
 // Automatic doctor fixes.
 const (
 	FixWriteConfig = "write_config"

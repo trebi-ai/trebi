@@ -438,17 +438,22 @@ func TestDoctorFixAction(t *testing.T) {
 	svc, _ := testSvc(t, alerts.Options{})
 	ctx := context.Background()
 	svc.SyncDoctor(ctx, []alerts.DoctorFinding{
-		{ID: "harness-claude", Severity: "warn", Code: "harness_home_missing", Message: "no home", Fix: alerts.FixHarnessHome, Harness: "claude"},
+		{ID: "config-missing", Severity: "info", Code: "config_missing", Message: "no config", Fix: alerts.FixWriteConfig},
 		{ID: "harness-update-failed-claude", Severity: "warn", Code: "harness_update_failed", Message: "update failed"},
+		{ID: "harness-claude", Severity: "info", Code: "harness_home_missing", Message: "no home", Fix: alerts.FixHarnessHome, Harness: "claude"},
 	})
 	items, _ := listAll(ctx, svc, alerts.ListOpts{})
 	bySubject := map[string]alerts.InboxItem{}
 	for _, it := range items {
 		bySubject[it.Subject] = it
 	}
-	fix := bySubject["doctor/harness-claude"].Actions
-	if len(fix) != 1 || fix[0].Kind != alerts.ActionFix || fix[0].Route != "/v1/system/doctor/harness-claude/fix" || fix[0].Label != "Fix" {
+	fix := bySubject["doctor/config-missing"].Actions
+	if len(fix) != 1 || fix[0].Kind != alerts.ActionFix || fix[0].Route != "/v1/system/doctor/config-missing/fix" || fix[0].Label != "Fix" {
 		t.Fatalf("fix actions %+v", fix)
+	}
+	// A harness home that the first launch makes is no inbox item.
+	if _, ok := bySubject["doctor/harness-claude"]; ok || len(items) != 2 {
+		t.Fatalf("harness_home_missing in the inbox: %+v", items)
 	}
 	if a := bySubject["doctor/harness-update-failed-claude"].Actions; len(a) != 0 {
 		t.Fatalf("no-fix finding has actions %+v", a)
