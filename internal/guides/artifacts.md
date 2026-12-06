@@ -341,6 +341,8 @@ Trebi serves a library of web components, `trebi-elements`, at `/_t/elements@1/`
 - `t-chart`: `data`, `spec` (or a child `<script type="application/json">`), `option`, `height`.
 - `t-table`: `data`, `columns`, `page-size`, `search`, `sort`.
 - `t-kpi`: `data`, `value`, `format`, `label`, `trend`.
+- `t-kpi` with no `data`: `text` (the value as text), `label`, `delta`, `tone` (`good`, `warn`, `bad`). A mail shows this literal form as a tile.
+- `t-card`: `heading`, `href`, `subtitle`, `badge`, `tone` (`good`, `warn`, `bad`, `info`), `tag`, `facts` (a list of text or of `{"label", "value"}`), `image`, `image-source`, `text` (Markdown). A report makes cards with the `card` partial (`trebi guide reports`).
 - `t-form`: `connection`, `operation`, `row-from`, `fields`, `submit-label`, `refresh`. It calls a connection operation that the manifest declares.
 - `t-button`: `action` (`refresh`, `download`, `call`), `data`, `format` (`csv`, `parquet`), `connection`, `operation`, `input`.
 
@@ -376,7 +378,7 @@ An element block is a top-level code fence. The info string has the element name
 
 ### Reports
 
-A report is a doc that Trebi fills from data. Add a `report` block to `trebi.json`. The agent that owns the report writes the template and the schema. The job that runs each day saves only the data.
+`trebi guide reports` has the full workflow. A report is a doc that Trebi fills from data. Add a `report` block to `trebi.json`. The agent that owns the report writes the template and the schema. The job that runs each day saves only the data.
 
 ```json
 {"type": "doc", "report": {"subject": "Cars in {{.city}}", "to": ["ana@example.com"], "locale": "pt-BR"}}

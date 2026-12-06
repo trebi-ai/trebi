@@ -70,10 +70,25 @@ email:
 
 `accent` is a color such as `#0f766e`. `footer` is one line of at most 200 characters. A bad value fails the save.
 
+## Reports
+
+A job that sends the same kind of mail on each run sends a report artifact. It does not write HTML or a Markdown layout. The owner writes the template and the schema one time. Each run saves only the data and sends the report:
+
+```bash
+trebi artifact put weekly --data data.json
+trebi email send --artifact weekly
+```
+
+With no `--to`, the mail goes to the `to` of the report. A job run always uses the subject of the report. The `theme` of the report changes the `email.style` fields that it sets. A `t-card` and a literal `t-kpi` show as static parts of the mail. `trebi artifact render weekly --format email` shows the mail and sends nothing. `trebi guide reports` has the full workflow. A job text that tells the run to write the mail HTML gives the doctor finding `email_html_by_hand`.
+
+## Trace footer
+
+Trebi adds a trace footer to each mail from a run or a conversation. The footer names the job, the agent, or the assistant. It links the run and the artifact version that the mail carries. The text part ends with the same lines after `--`. An email draft that a person sends gets no footer. Do not write these links yourself. The links start with `ui.public_url`, else with the address of the daemon.
+
 ## Your own HTML
 
-`trebi email send --html` or `--html-file` sends your own HTML instead of Markdown. Use it only for a layout that Markdown cannot give. Give `--text` or the HTML, never both. Trebi makes the plain-text part from the HTML, so do not write a separate text version. Use inline styles, and do not link scripts or stylesheets.
+`trebi email send --html` or `--html-file` sends your own HTML instead of Markdown. Use it only for a mail that you send one time with a layout that Markdown cannot give. For a mail that a job sends again and again, use a report. Give `--text` or the HTML, never both. Trebi makes the plain-text part from the HTML, so do not write a separate text version. Use inline styles, and do not link scripts or stylesheets.
 
 ## Related guides
 
-`agents`
+`agents`, `reports`
