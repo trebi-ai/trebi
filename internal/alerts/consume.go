@@ -481,6 +481,9 @@ func formMail(b *strings.Builder, f requests.Form) {
 func (s *Service) SyncDoctor(ctx context.Context, findings []DoctorFinding) {
 	want := map[string]struct{}{}
 	for _, f := range findings {
+		if !f.inInbox() {
+			continue
+		}
 		want[f.ID] = struct{}{}
 		s.upsertDoctor(ctx, f)
 	}
