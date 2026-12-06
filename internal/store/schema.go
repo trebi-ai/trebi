@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 91
+const SchemaVersion = 92
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -160,6 +160,8 @@ func migrations() []string {
 		ALTER TABLE schedules ADD COLUMN dataset TEXT NOT NULL DEFAULT '';
 		DELETE FROM schedules WHERE artifact_id <> '';
 		UPDATE artifacts SET schedule = '', deliver_json = '';`,
+		// 92: the build of a React page. A derived blob holds the JS and CSS that esbuild makes from the entry. It is empty for other pages.
+		`ALTER TABLE artifact_versions ADD COLUMN build_sha256 TEXT NOT NULL DEFAULT '';`,
 	}
 }
 
