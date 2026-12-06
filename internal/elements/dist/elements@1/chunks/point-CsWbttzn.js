@@ -1,18 +1,18 @@
-import { _ as v, t as _, S as D, G as w, a9 as C, b as I, aa as b, c as x, j as L, a6 as A, C as P, B as y } from "./extension-BzMhdOlg.js";
-import { c as R } from "./createSeriesData-CkZaOLeW.js";
-import { p as m, S as z } from "./points-D2yrYdxc.js";
-import { f as T } from "./createClipPathFromCoordSys-C6-pA0ry.js";
-import { i as M } from "./installSimple-BbXOD7Pu.js";
-var N = (
+import { _ as v, t as _, S as D, G as w, a7 as C, b as I, c as b, j as x, a4 as L, C as P, B as g } from "./extension-D_WX6s5S.js";
+import { c as A } from "./createSeriesData-BKqGgsHs.js";
+import { p as m, S as z } from "./points-CbKlRiE9.js";
+import { f as R } from "./createClipPathFromCoordSys-ykKZmHbK.js";
+import { i as T } from "./installSimple-Ba51iKHG.js";
+var M = (
   /** @class */
-  (function(i) {
-    v(e, i);
+  (function(n) {
+    v(e, n);
     function e() {
-      var t = i !== null && i.apply(this, arguments) || this;
+      var t = n !== null && n.apply(this, arguments) || this;
       return t.type = e.type, t.hasSymbolVisual = !0, t;
     }
     return e.prototype.getInitialData = function(t, r) {
-      return R(null, this, {
+      return A(null, this, {
         useEncodeDefaulter: !0
       });
     }, e.prototype.getProgressive = function() {
@@ -57,16 +57,16 @@ var N = (
 ), S = 4, B = (
   /** @class */
   /* @__PURE__ */ (function() {
-    function i() {
+    function n() {
     }
-    return i;
+    return n;
   })()
-), V = (
+), N = (
   /** @class */
-  (function(i) {
-    v(e, i);
+  (function(n) {
+    v(e, n);
     function e(t) {
-      var r = i.call(this, t) || this;
+      var r = n.call(this, t) || this;
       return r._off = 0, r.hoverDataIdx = -1, r;
     }
     return e.prototype.getDefaultShape = function() {
@@ -76,27 +76,27 @@ var N = (
     }, e.prototype.beforeBrush = function(t) {
       t && !t.contentRetained && this.reset();
     }, e.prototype.buildPath = function(t, r) {
-      var a = r.points, o = r.size, n = this.symbolProxy, s = n.shape, h = t.getContext ? t.getContext() : t, p = h && o[0] < S, u = this.softClipShape, l;
+      var a = r.points, o = r.size, i = this.symbolProxy, s = i.shape, h = t.getContext ? t.getContext() : t, p = h && o[0] < S, u = this.softClipShape, l;
       if (p) {
         this._ctx = h;
         return;
       }
       for (this._ctx = null, l = this._off; l < a.length; ) {
         var c = a[l++], f = a[l++];
-        isNaN(c) || isNaN(f) || u && !u.contain(c, f) || (s.x = c - o[0] / 2, s.y = f - o[1] / 2, s.width = o[0], s.height = o[1], n.buildPath(t, s, !0));
+        isNaN(c) || isNaN(f) || u && !u.contain(c, f) || (s.x = c - o[0] / 2, s.y = f - o[1] / 2, s.width = o[0], s.height = o[1], i.buildPath(t, s, !0));
       }
       this.incremental && (this._off = l, this.notClear = !0);
     }, e.prototype.afterBrush = function() {
-      var t = this.shape, r = t.points, a = t.size, o = this._ctx, n = this.softClipShape, s;
+      var t = this.shape, r = t.points, a = t.size, o = this._ctx, i = this.softClipShape, s;
       if (o) {
         for (s = this._off; s < r.length; ) {
           var h = r[s++], p = r[s++];
-          isNaN(h) || isNaN(p) || n && !n.contain(h, p) || o.fillRect(h - a[0] / 2, p - a[1] / 2, a[0], a[1]);
+          isNaN(h) || isNaN(p) || i && !i.contain(h, p) || o.fillRect(h - a[0] / 2, p - a[1] / 2, a[0], a[1]);
         }
         this.incremental && (this._off = s, this.notClear = !0);
       }
     }, e.prototype.findDataIndex = function(t, r) {
-      for (var a = this.shape, o = a.points, n = a.size, s = Math.max(n[0], 4), h = Math.max(n[1], 4), p = o.length / 2 - 1; p >= 0; p--) {
+      for (var a = this.shape, o = a.points, i = a.size, s = Math.max(i[0], 4), h = Math.max(i[1], 4), p = o.length / 2 - 1; p >= 0; p--) {
         var u = p * 2, l = o[u] - s / 2, c = o[u + 1] - h / 2;
         if (t >= l && r >= c && t <= l + s && r <= c + h)
           return p;
@@ -105,114 +105,114 @@ var N = (
     }, e.prototype.contain = function(t, r) {
       var a = this.transformCoordToLocal(t, r), o = this.getBoundingRect();
       if (t = a[0], r = a[1], o.contain(t, r)) {
-        var n = this.hoverDataIdx = this.findDataIndex(t, r);
-        return n >= 0;
+        var i = this.hoverDataIdx = this.findDataIndex(t, r);
+        return i >= 0;
       }
       return this.hoverDataIdx = -1, !1;
     }, e.prototype.getBoundingRect = function() {
       var t = this._rect;
       if (!t) {
-        for (var r = this.shape, a = r.points, o = r.size, n = o[0], s = o[1], h = 1 / 0, p = 1 / 0, u = -1 / 0, l = -1 / 0, c = 0; c < a.length; ) {
-          var f = a[c++], g = a[c++];
-          h = Math.min(f, h), u = Math.max(f, u), p = Math.min(g, p), l = Math.max(g, l);
+        for (var r = this.shape, a = r.points, o = r.size, i = o[0], s = o[1], h = 1 / 0, p = 1 / 0, u = -1 / 0, l = -1 / 0, c = 0; c < a.length; ) {
+          var f = a[c++], y = a[c++];
+          h = Math.min(f, h), u = Math.max(f, u), p = Math.min(y, p), l = Math.max(y, l);
         }
-        t = this._rect = new C(h - n / 2, p - s / 2, u - h + n, l - p + s);
+        t = this._rect = new C(h - i / 2, p - s / 2, u - h + i, l - p + s);
       }
       return t;
     }, e;
   })(I)
-), O = (
+), V = (
   /** @class */
   (function() {
-    function i() {
+    function n() {
       this.group = new w();
     }
-    return i.prototype.updateData = function(e, t) {
+    return n.prototype.updateData = function(e, t) {
       this._clear(), this._data = e;
       var r = this._create();
       r.setShape({
         points: e.getLayout("points")
       }), this._setCommon(r, e, t);
-    }, i.prototype.updateLayout = function(e) {
+    }, n.prototype.updateLayout = function(e) {
       var t = this._data;
       if (t) {
         var r = t.getLayout("points");
         this.group.eachChild(function(a) {
           if (a.startIndex != null) {
-            var o = (a.endIndex - a.startIndex) * 2, n = a.startIndex * 4 * 2;
-            r = new Float32Array(r.buffer, n, o);
+            var o = (a.endIndex - a.startIndex) * 2, i = a.startIndex * 4 * 2;
+            r = new Float32Array(r.buffer, i, o);
           }
           a.setShape("points", r), a.reset(), a.stopAnimation();
         });
       }
-    }, i.prototype.incrementalPrepareUpdate = function(e) {
+    }, n.prototype.incrementalPrepareUpdate = function(e) {
       this._clear();
-    }, i.prototype.incrementalUpdate = function(e, t, r, a) {
-      var o = this._newAdded[0], n = t.getLayout("points"), s = o && o.shape.points;
-      if (process.env.NODE_ENV !== "production" && b(t.getLayout("pointsRange"), e), s && s.length < 2e4) {
-        var h = s.length, p = new Float32Array(h + n.length);
-        p.set(s), p.set(n, h), o.endIndex = e.end, o.setShape({
+    }, n.prototype.incrementalUpdate = function(e, t, r, a) {
+      var o = this._newAdded[0], i = t.getLayout("points"), s = o && o.shape.points;
+      if (s && s.length < 2e4) {
+        var h = s.length, p = new Float32Array(h + i.length);
+        p.set(s), p.set(i, h), o.endIndex = e.end, o.setShape({
           points: p
         });
       } else {
         this._newAdded = [];
         var u = this._create();
         u.startIndex = e.start, u.endIndex = e.end, u.incremental = r, u.setShape({
-          points: n
+          points: i
         }), this._setCommon(u, t, a);
       }
-    }, i.prototype.eachRendered = function(e) {
+    }, n.prototype.eachRendered = function(e) {
       this._newAdded[0] && e(this._newAdded[0]);
-    }, i.prototype._create = function() {
-      var e = new V({
+    }, n.prototype._create = function() {
+      var e = new N({
         cursor: "default"
       });
       return e.ignoreCoarsePointer = !0, this.group.add(e), this._newAdded.push(e), e;
-    }, i.prototype._setCommon = function(e, t, r) {
+    }, n.prototype._setCommon = function(e, t, r) {
       var a = t.hostModel;
       r = r || {};
       var o = t.getVisual("symbolSize");
-      e.setShape("size", o instanceof Array ? o : [o, o]), e.softClipShape = r.clipShape || null, e.symbolProxy = x(t.getVisual("symbol"), 0, 0, 0, 0), e.setColor = e.symbolProxy.setColor;
-      var n = e.shape.size[0] < S;
+      e.setShape("size", o instanceof Array ? o : [o, o]), e.softClipShape = r.clipShape || null, e.symbolProxy = b(t.getVisual("symbol"), 0, 0, 0, 0), e.setColor = e.symbolProxy.setColor;
+      var i = e.shape.size[0] < S;
       e.useStyle(
         // Draw shadow when doing fillRect is extremely slow.
-        a.getModel("itemStyle").getItemStyle(n ? ["color", "shadowBlur", "shadowColor"] : ["color"])
+        a.getModel("itemStyle").getItemStyle(i ? ["color", "shadowBlur", "shadowColor"] : ["color"])
       );
       var s = t.getVisual("style"), h = s && s.fill;
       h && e.setColor(h);
-      var p = L(e);
+      var p = x(e);
       p.seriesIndex = a.seriesIndex, e.on("mousemove", function(u) {
         p.dataIndex = null;
         var l = e.hoverDataIdx;
         l >= 0 && (p.dataIndex = l + (e.startIndex || 0));
       });
-    }, i.prototype.remove = function() {
+    }, n.prototype.remove = function() {
       this._clear();
-    }, i.prototype._clear = function() {
+    }, n.prototype._clear = function() {
       this._newAdded = [], this.group.removeAll();
-    }, i;
+    }, n;
   })()
-), U = (
+), O = (
   /** @class */
-  (function(i) {
-    v(e, i);
+  (function(n) {
+    v(e, n);
     function e() {
-      var t = i !== null && i.apply(this, arguments) || this;
+      var t = n !== null && n.apply(this, arguments) || this;
       return t.type = e.type, t;
     }
     return e.prototype.render = function(t, r, a) {
-      var o = t.getData(), n = this._updateSymbolDraw(o, t);
-      n.updateData(o, d(t)), this._finished = !0;
+      var o = t.getData(), i = this._updateSymbolDraw(o, t);
+      i.updateData(o, d(t)), this._finished = !0;
     }, e.prototype.incrementalPrepareRender = function(t, r, a) {
-      var o = t.getData(), n = this._updateSymbolDraw(o, t);
-      n.incrementalPrepareUpdate(o), this._finished = !1;
+      var o = t.getData(), i = this._updateSymbolDraw(o, t);
+      i.incrementalPrepareUpdate(o), this._finished = !1;
     }, e.prototype.incrementalRender = function(t, r, a) {
-      this._symbolDraw.incrementalUpdate(t, r.getData(), A(r), d(r)), this._finished = t.end === r.getData().count();
+      this._symbolDraw.incrementalUpdate(t, r.getData(), L(r), d(r)), this._finished = t.end === r.getData().count();
     }, e.prototype.updateTransform = function(t, r, a) {
       var o = t.getData();
       if (this.group.dirty(), this._finished) {
-        var n = m("").reset(t, r, a);
-        n.progress && n.progress({
+        var i = m("").reset(t, r, a);
+        i.progress && i.progress({
           start: 0,
           end: o.count(),
           count: o.count()
@@ -224,24 +224,24 @@ var N = (
     }, e.prototype.eachRendered = function(t) {
       this._symbolDraw && this._symbolDraw.eachRendered(t);
     }, e.prototype._updateSymbolDraw = function(t, r) {
-      var a = this._symbolDraw, o = r.pipelineContext, n = o.large;
-      return (!a || n !== this._isLargeDraw) && (a && a.remove(), a = this._symbolDraw = n ? new O() : new z(), this._isLargeDraw = n, this.group.removeAll()), this.group.add(a.group), a;
+      var a = this._symbolDraw, o = r.pipelineContext, i = o.large;
+      return (!a || i !== this._isLargeDraw) && (a && a.remove(), a = this._symbolDraw = i ? new V() : new z(), this._isLargeDraw = i, this.group.removeAll()), this.group.add(a.group), a;
     }, e.prototype.remove = function(t, r) {
       this._symbolDraw && this._symbolDraw.remove(!0), this._symbolDraw = null;
     }, e.prototype.dispose = function() {
     }, e.type = "scatter", e;
   })(P)
 );
-function d(i) {
+function d(n) {
   return {
     // TODO
     // If this parameter should be a shape or a bounding volume
     // shape will be more general.
     // But bounding volume like bounding rect will be much faster in the contain calculation
-    clipShape: T(i)
+    clipShape: R(n)
   };
 }
-function H(i) {
-  y(M), i.registerSeriesModel(N), i.registerChartView(U), i.registerLayout(m("scatter"));
+function U(n) {
+  g(T), n.registerSeriesModel(M), n.registerChartView(O), n.registerLayout(m("scatter"));
 }
-y([H]);
+g([U]);

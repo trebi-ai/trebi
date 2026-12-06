@@ -1,4 +1,4 @@
-import { a8 as d, n as D } from "./extension-BzMhdOlg.js";
+import { a6 as d, n as D } from "./extension-D_WX6s5S.js";
 var h = {
   average: function(t) {
     for (var n = 0, a = 0, o = 0; o < t.length; o++)

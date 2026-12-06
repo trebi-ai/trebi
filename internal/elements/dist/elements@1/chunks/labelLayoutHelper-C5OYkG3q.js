@@ -1,29 +1,29 @@
-import { dN as y, dO as T, dP as G, dQ as N, dR as O, cO as U, cP as J, cQ as K } from "./extension-BzMhdOlg.js";
-var q = ["label", "labelLine", "layoutOption", "priority", "defaultAttr", "marginForce", "minMarginForce", "marginDefault", "suggestIgnore"], V = 1, E = 2, H = V | E;
-function P(r, n, e) {
+import { dJ as y, dK as O, dL as G, dM as J, dN as T, cK as U, cL as N, cM as Q } from "./extension-D_WX6s5S.js";
+var q = ["label", "labelLine", "layoutOption", "priority", "defaultAttr", "marginForce", "minMarginForce", "marginDefault", "suggestIgnore"], V = 1, L = 2, H = V | L;
+function S(r, n, e) {
   e = e || H, n ? r.dirty |= e : r.dirty &= ~e;
 }
-function Q(r, n) {
+function K(r, n) {
   return n = n || H, r.dirty == null || !!(r.dirty & n);
 }
 function W(r) {
   if (r)
-    return Q(r) && Z(r, r.label, r), r;
+    return K(r) && Z(r, r.label, r), r;
 }
 function Z(r, n, e) {
   var a = n.getComputedTransform();
   r.transform = y(r.transform, a);
-  var u = r.localRect = T(r.localRect, n.getBoundingRect()), s = n.style, c = s.margin, m = e && e.marginForce, h = e && e.minMarginForce, t = e && e.marginDefault, v = s.__marginType;
-  v == null && t && (c = t, v = O.textMargin);
+  var u = r.localRect = O(r.localRect, n.getBoundingRect()), s = n.style, c = s.margin, m = e && e.marginForce, h = e && e.minMarginForce, t = e && e.marginDefault, v = s.__marginType;
+  v == null && t && (c = t, v = T.textMargin);
   for (var o = 0; o < 4; o++)
-    L[o] = v === O.minMargin && h && h[o] != null ? h[o] : m && m[o] != null ? m[o] : c ? c[o] : 0;
-  v === O.textMargin && U(u, L, !1, !1);
-  var _ = r.rect = T(r.rect, u);
-  return a && _.applyTransform(a), v === O.minMargin && U(_, L, !1, !1), r.axisAligned = G(a), (r.label = r.label || {}).ignore = n.ignore, P(r, !1), P(r, !0, E), r;
+    B[o] = v === T.minMargin && h && h[o] != null ? h[o] : m && m[o] != null ? m[o] : c ? c[o] : 0;
+  v === T.textMargin && U(u, B, !1, !1);
+  var M = r.rect = O(r.rect, u);
+  return a && M.applyTransform(a), v === T.minMargin && U(M, B, !1, !1), r.axisAligned = G(a), (r.label = r.label || {}).ignore = n.ignore, S(r, !1), S(r, !0, L), r;
 }
-var L = [0, 0, 0, 0];
+var B = [0, 0, 0, 0];
 function w(r, n, e) {
-  return r.transform = y(r.transform, e), r.localRect = T(r.localRect, n), r.rect = T(r.rect, n), e && r.rect.applyTransform(e), r.axisAligned = G(e), r.obb = void 0, (r.label = r.label || {}).ignore = !1, r;
+  return r.transform = y(r.transform, e), r.localRect = O(r.localRect, n), r.rect = O(r.rect, n), e && r.rect.applyTransform(e), r.axisAligned = G(e), r.obb = void 0, (r.label = r.label || {}).ignore = !1, r;
 }
 function I(r, n) {
   if (r) {
@@ -45,66 +45,66 @@ function rr(r, n) {
 }
 function C(r) {
   var n = r.obb;
-  return (!n || Q(r, E)) && (r.obb = n = n || new N(), n.fromBoundingRect(r.localRect, r.transform), P(r, !1, E)), n;
+  return (!n || K(r, L)) && (r.obb = n = n || new J(), n.fromBoundingRect(r.localRect, r.transform), S(r, !1, L)), n;
 }
 function nr(r, n, e, a, u) {
-  var s = r.length, c = J[n], m = K[n];
+  var s = r.length, c = N[n], m = Q[n];
   if (s < 2)
     return !1;
   r.sort(function(i, R) {
     return i.rect[c] - R.rect[c];
   });
   for (var h = 0, t, v = !1, o = 0; o < s; o++) {
-    var _ = r[o], p = _.rect;
-    t = p[c] - h, t < 0 && (p[c] -= t, _.label[c] -= t, v = !0), h = p[c] + p[m];
+    var M = r[o], b = M.rect;
+    t = b[c] - h, t < 0 && (b[c] -= t, M.label[c] -= t, v = !0), h = b[c] + b[m];
   }
-  var X = r[0], S = r[s - 1], d, A;
-  Y(), d < 0 && x(-d, 0.8), A < 0 && x(A, 0.8), Y(), D(d, A, 1), D(A, d, -1), Y(), d < 0 && F(-d), A < 0 && F(A);
-  function Y() {
-    d = X.rect[c] - e, A = a - S.rect[c] - S.rect[m];
+  var X = r[0], D = r[s - 1], d, A;
+  E(), d < 0 && p(-d, 0.8), A < 0 && p(A, 0.8), E(), F(d, A, 1), F(A, d, -1), E(), d < 0 && k(-d), A < 0 && k(A);
+  function E() {
+    d = X.rect[c] - e, A = a - D.rect[c] - D.rect[m];
   }
-  function D(i, R, g) {
+  function F(i, R, g) {
     if (i < 0) {
       var l = Math.min(R, -i);
       if (l > 0) {
-        b(l * g, 0, s);
+        _(l * g, 0, s);
         var f = l + i;
-        f < 0 && x(-f * g, 1);
+        f < 0 && p(-f * g, 1);
       } else
-        x(-i * g, 1);
+        p(-i * g, 1);
     }
   }
-  function b(i, R, g) {
+  function _(i, R, g) {
     i !== 0 && (v = !0);
     for (var l = R; l < g; l++) {
-      var f = r[l], M = f.rect;
-      M[c] += i, f.label[c] += i;
+      var f = r[l], x = f.rect;
+      x[c] += i, f.label[c] += i;
     }
   }
-  function x(i, R) {
+  function p(i, R) {
     for (var g = [], l = 0, f = 1; f < s; f++) {
-      var M = r[f - 1].rect, k = Math.max(r[f].rect[c] - M[c] - M[m], 0);
-      g.push(k), l += k;
+      var x = r[f - 1].rect, z = Math.max(r[f].rect[c] - x[c] - x[m], 0);
+      g.push(z), l += z;
     }
     if (l) {
-      var z = Math.min(Math.abs(i) / l, R);
+      var P = Math.min(Math.abs(i) / l, R);
       if (i > 0)
         for (var f = 0; f < s - 1; f++) {
-          var B = g[f] * z;
-          b(B, 0, f + 1);
+          var Y = g[f] * P;
+          _(Y, 0, f + 1);
         }
       else
         for (var f = s - 1; f > 0; f--) {
-          var B = g[f - 1] * z;
-          b(-B, f, s);
+          var Y = g[f - 1] * P;
+          _(-Y, f, s);
         }
     }
   }
-  function F(i) {
+  function k(i) {
     var R = i < 0 ? -1 : 1;
     i = Math.abs(i);
     for (var g = Math.ceil(i / (s - 1)), l = 0; l < s - 1; l++)
-      if (R > 0 ? b(g, 0, l + 1) : b(-g, s - l - 1, s), i -= g, i <= 0)
+      if (R > 0 ? _(g, 0, l + 1) : _(-g, s - l - 1, s), i -= g, i <= 0)
         return;
   }
   return v;
@@ -142,7 +142,7 @@ export {
   w as a,
   I as b,
   Z as c,
-  P as d,
+  S as d,
   W as e,
   er as h,
   $ as l,
