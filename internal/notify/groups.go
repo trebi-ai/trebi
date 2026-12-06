@@ -30,7 +30,7 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 		"run_failed", "resume_exhausted", "run_stuck", "job_stalled", "skip_blocked", "send_failed", "artifact_missing", "request_delivery_failed",
 	}},
 	{GroupWaiting, "Waiting for you", "Approvals, questions, and messages to new people.", []string{
-		"waiting", "agent_escalation", "agent_proposal", "request", "request_reminder", "route_wait", "artifact_sources", "skill_created", "send_held",
+		"waiting", "agent_escalation", "agent_proposal", "request", "request_reminder", "route_wait", "artifact_access", "skill_created", "send_held",
 	}},
 	{GroupHealth, "Health", "A connection or an AI login stops working, or a setting is broken.", []string{
 		"auth_missing", "connector_unhealthy", "connector_auth_required", "secret_source_locked", "memory_invalid", "actions_invalid", "trigger_flood", "chain_limited", "machine_down",

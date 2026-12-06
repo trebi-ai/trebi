@@ -21,8 +21,10 @@ const (
 	reservedPrefix = "_t/"
 )
 
-// Manifest is the parsed trebi.json of a bundle. Trebi stores the
-// capabilities and the datasets and does not use them yet.
+// Manifest is the parsed trebi.json of a bundle. The connectors capability
+// and the dataset sources name the operations that need the access of the
+// user (see RequiredOps). Trebi stores the other capabilities and datasets
+// and does not use them yet.
 type Manifest struct {
 	Type         Kind                       `json:"type"`
 	Entry        string                     `json:"entry"`
@@ -71,6 +73,8 @@ func ParseManifest(data []byte) (*Manifest, []FieldError) {
 			errs = append(errs, FieldError{Field: "manifest.capabilities." + key, Message: "unknown capability"})
 		}
 	}
+	_, opErrs := m.ops()
+	errs = append(errs, opErrs...)
 	slices.SortFunc(errs, func(a, b FieldError) int { return strings.Compare(a.Field, b.Field) })
 	if len(errs) > 0 {
 		return nil, errs

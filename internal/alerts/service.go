@@ -78,9 +78,9 @@ const (
 	KindHarnessUpdateFailed Kind = "harness_update_failed"
 	// KindArtifactMissing is a JOB.md artifact that a run did not save.
 	KindArtifactMissing Kind = "artifact_missing"
-	// KindArtifactSources is a live artifact version whose new data sources
-	// wait for the user.
-	KindArtifactSources Kind = "artifact_sources"
+	// KindArtifactAccess is an artifact that waits for the user to allow
+	// the use of a connection.
+	KindArtifactAccess Kind = "artifact_access"
 	// KindEmailHeld is a reply to an agent thread that waits for the user.
 	KindEmailHeld Kind = "email_held"
 	// KindSendHeld is a send to a person outside the contacts that waits for
@@ -157,6 +157,8 @@ const (
 	ActionHold = "hold"
 	// ActionApprove is a POST route that approves the subject.
 	ActionApprove = "approve"
+	// ActionDeny is a POST route that denies the subject.
+	ActionDeny = "deny"
 	// ActionChangeScope opens the change scope dialog of a skill.
 	ActionChangeScope = "change_scope"
 	// Held mail actions; the route is POST with the scope in the query.
@@ -823,8 +825,8 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindArtifactMissing: {
 			Kind: KindArtifactMissing, Severity: SeverityError, InboxKind: InboxFailure,
 		},
-		KindArtifactSources: {
-			Kind: KindArtifactSources, Severity: SeverityAttention, InboxKind: InboxApproval,
+		KindArtifactAccess: {
+			Kind: KindArtifactAccess, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
 		KindEmailHeld: {
 			Kind: KindEmailHeld, Severity: SeverityAttention, InboxKind: InboxApproval,
@@ -1037,8 +1039,8 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return app + " did not update"
 	case KindArtifactMissing:
 		return who + " did not save its report"
-	case KindArtifactSources:
-		return "An artifact wants to read new data"
+	case KindArtifactAccess:
+		return "An artifact wants to use a connection"
 	case KindEmailHeld:
 		return "A reply waits for you"
 	case KindSendHeld:
@@ -1119,9 +1121,8 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 			acts = append(acts, InboxAction{Kind: ActionHold, Route: "/v1/pauses/" + url.PathEscape(o.PauseID) + "/hold", Label: "Pause instead"})
 		}
 		return acts
-	case KindArtifactSources:
-		id, n, _ := strings.Cut(strings.TrimPrefix(o.Subject, "artifact/"), "/")
-		return []InboxAction{{Kind: ActionReview, Route: "/artifacts/" + url.PathEscape(id) + "?v=" + n, Label: "Review"}}
+	case KindArtifactAccess:
+		return artifactAccessActions(strings.TrimSuffix(strings.TrimPrefix(o.Subject, "artifact/"), "/access"))
 	case KindEmailHeld:
 		return emailHeldActions(strings.TrimPrefix(o.Subject, "email/held/"))
 	case KindSendHeld:
@@ -1157,6 +1158,17 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 		return []InboxAction{{Kind: ActionReview, Route: "/inbox?proposal=" + strings.TrimPrefix(o.Subject, "proposal/"), Label: "Review"}}
 	}
 	return []InboxAction{}
+}
+
+// artifactAccessActions let the user allow or deny the pending operations
+// of one artifact, or open its access list.
+func artifactAccessActions(id string) []InboxAction {
+	route := "/v1/artifacts/" + url.PathEscape(id) + "/access/decide"
+	return []InboxAction{
+		{Kind: ActionApprove, Route: route, Label: "Allow", Body: json.RawMessage(`{"decision":"allow"}`), Default: true},
+		{Kind: ActionReview, Route: "/artifacts/" + url.PathEscape(id) + "?details=access", Label: "Review"},
+		{Kind: ActionDeny, Route: route, Label: "Deny", Body: json.RawMessage(`{"decision":"deny"}`)},
+	}
 }
 
 // memoryActions open the memory tab of the job or agent, or start the

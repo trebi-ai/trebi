@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 86
+const SchemaVersion = 87
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -71,6 +71,26 @@ func migrations() []string {
 		ALTER TABLE artifact_versions DROP COLUMN sha256;
 		ALTER TABLE artifact_versions DROP COLUMN mime;
 		ALTER TABLE artifact_versions DROP COLUMN file_name;`,
+		// 87: the access of an artifact to a connection operation replaces the approval of a version. A page can read or change data only through an allowed operation.
+		`CREATE TABLE artifact_access (
+			artifact_id       TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+			connection        TEXT NOT NULL,
+			operation         TEXT NOT NULL,
+			write             INTEGER NOT NULL DEFAULT 0,
+			state             TEXT NOT NULL,
+			mode              TEXT NOT NULL DEFAULT 'ask',
+			requested_version INTEGER NOT NULL,
+			decided_by        TEXT NOT NULL DEFAULT '',
+			decided_at        TEXT NOT NULL DEFAULT '',
+			created_at        TEXT NOT NULL,
+			updated_at        TEXT NOT NULL,
+			PRIMARY KEY (artifact_id, connection, operation)
+		);
+		ALTER TABLE artifact_versions DROP COLUMN approval;
+		ALTER TABLE artifact_versions DROP COLUMN decided_by;
+		ALTER TABLE artifact_versions DROP COLUMN decided_at;
+		ALTER TABLE artifacts DROP COLUMN live_version;
+		DELETE FROM inbox_items WHERE alert_kind = 'artifact_sources';`,
 	}
 }
 

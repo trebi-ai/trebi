@@ -27,11 +27,13 @@ func (f *fakeSources) Call(_ context.Context, c connectors.CallOpts) (connectors
 	return connectors.CallResult{Rows: &connectors.Rows{Columns: []string{"day", "total"}, Values: [][]string{{"mon", "1200.5"}}}}, nil
 }
 
+func (f *fakeSources) Title(ref string) string { return strings.ToUpper(ref) }
+
 func (f *fakeSources) List(context.Context, string, string) ([]connectors.OperationView, error) {
 	return []connectors.OperationView{
-		{Operation: manifest.Operation{Name: "query", ReadOnly: true}},
-		{Operation: manifest.Operation{Name: "broken", ReadOnly: true}},
-		{Operation: manifest.Operation{Name: "send"}},
+		{Operation: manifest.Operation{Name: "query", Label: "Run query", ReadOnly: true}, State: manifest.OpOn},
+		{Operation: manifest.Operation{Name: "broken", ReadOnly: true}, State: manifest.OpOn},
+		{Operation: manifest.Operation{Name: "send", Label: "Send message"}, State: manifest.OpAsk},
 	}, nil
 }
 
@@ -67,58 +69,45 @@ func TestLiveCheck(t *testing.T) {
 	}
 }
 
-func TestLiveApproval(t *testing.T) {
+func TestLiveRefreshNeedsAccess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s, _, al := newLiveService(t)
 	run := Origin{Kind: OriginRun, RunID: "r1", OwnerKind: OwnerJob, OwnerID: "job1"}
 
-	if v := putLive(t, s, run, liveSpecFor("query")); v.Approval != ApprovalPending {
-		t.Fatalf("first agent spec: %s", v.Approval)
-	}
+	putLive(t, s, run, liveSpecFor("query"))
 	id := mustID(t, s)
-	if _, err := s.Refresh(ctx, RefreshOpts{ID: id}); !errors.Is(err, ErrPendingApproval) {
-		t.Fatalf("refresh before approval: %v", err)
+	if _, err := s.Refresh(ctx, RefreshOpts{ID: id}); !errors.Is(err, ErrPendingAccess) {
+		t.Fatalf("refresh before the decision: %v", err)
 	}
-	if len(al.got) != 1 || al.got[0].Subject != approvalSubject(id, 1) {
-		t.Fatalf("approval item: %+v", al.got)
+	if len(al.got) != 1 || al.got[0].Subject != accessSubject(id) {
+		t.Fatalf("access item: %+v", al.got)
 	}
-	a, err := s.Decide(ctx, id, 1, true, OriginUser)
-	if err != nil || a.LiveVersion == nil || *a.LiveVersion != 1 {
-		t.Fatalf("decide: %+v %v", a, err)
-	}
-	if len(al.resolved) != 1 {
-		t.Fatal("decide must resolve the inbox item")
-	}
-
-	// A new template with the same spec inherits the approval.
-	v, err := s.Put(ctx, PutOpts{Workspace: "ws1", Name: "sales", Origin: run,
-		Files: []FileInput{{Path: "sales.md", Data: []byte("# new {{ table .sa }}")}}})
-	if err != nil || v.Approval != ApprovalApproved || v.Live == nil {
-		t.Fatalf("inherit: %+v %v", v, err)
-	}
-
-	// A changed source waits again, and a refresh uses the last allowed version.
-	if v := putLive(t, s, run, liveSpecFor("query", "query")); v.Approval != ApprovalPending {
-		t.Fatalf("changed spec: %s", v.Approval)
-	}
-	sn, err := s.Refresh(ctx, RefreshOpts{ID: id})
-	if err != nil || sn.VersionN != 2 {
-		t.Fatalf("refresh on the live version: %+v %v", sn, err)
-	}
-	if _, err := s.Decide(ctx, id, 3, false, OriginUser); err != nil {
+	if _, err := s.DecideAccess(ctx, id, DecideAccessOpts{Allow: true}); err != nil {
 		t.Fatal(err)
 	}
-	if a, _ := s.Get(ctx, id); *a.LiveVersion != 2 {
-		t.Fatalf("deny moved the live version to %d", *a.LiveVersion)
+	if len(al.resolved) != 1 {
+		t.Fatal("the decision must resolve the inbox item")
+	}
+	if _, err := s.Refresh(ctx, RefreshOpts{ID: id}); err != nil {
+		t.Fatalf("refresh after allow: %v", err)
 	}
 
-	// A save of the user is approved at once.
-	base := 3
-	v, err = s.Put(ctx, PutOpts{Workspace: "ws1", Name: "sales", Base: &base,
-		Files: []FileInput{{Path: "sales.md", Data: []byte("x")}}, Origin: Origin{Kind: OriginUser}, Live: liveSpecFor("query", "query")})
-	if err != nil || v.Approval != ApprovalApproved {
-		t.Fatalf("user spec: %+v %v", v, err)
+	// A new template version keeps the access of the same operation.
+	if _, err := s.Put(ctx, PutOpts{Workspace: "ws1", Name: "sales", Origin: run,
+		Files: []FileInput{{Path: "sales.md", Data: []byte("# new {{ table .sa }}")}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(al.got); got != 1 {
+		t.Fatalf("the same operation must raise no item, got %d items", got)
+	}
+
+	// A denied operation stops the refresh.
+	if _, err := s.DecideAccess(ctx, id, DecideAccessOpts{Allow: false, Ops: []OpRef{{Connection: "db", Operation: "query"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Refresh(ctx, RefreshOpts{ID: id}); !errors.Is(err, ErrNotAllowed) {
+		t.Fatalf("refresh after deny: %v", err)
 	}
 }
 

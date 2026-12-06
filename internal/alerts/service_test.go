@@ -2162,3 +2162,31 @@ func addAdminWorkspace(t *testing.T, st *store.Store) {
 		t.Fatal(err)
 	}
 }
+
+func TestArtifactAccessActions(t *testing.T) {
+	t.Parallel()
+	svc, _ := testSvc(t, alerts.Options{})
+	ctx := context.Background()
+	id, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindArtifactAccess, Subject: "artifact/art_1/access", WorkspaceID: "ws",
+		Title: "Allow Pipeline review to use HubSpot?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, err := svc.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it.Kind != alerts.InboxApproval || len(it.Actions) != 3 {
+		t.Fatalf("item %+v", it)
+	}
+	allow, review, deny := it.Actions[0], it.Actions[1], it.Actions[2]
+	if allow.Kind != alerts.ActionApprove || allow.Route != "/v1/artifacts/art_1/access/decide" || string(allow.Body) != `{"decision":"allow"}` || !allow.Default {
+		t.Errorf("allow action %+v", allow)
+	}
+	if review.Kind != alerts.ActionReview || review.Route != "/artifacts/art_1?details=access" {
+		t.Errorf("review action %+v", review)
+	}
+	if deny.Kind != alerts.ActionDeny || deny.Route != allow.Route || string(deny.Body) != `{"decision":"deny"}` {
+		t.Errorf("deny action %+v", deny)
+	}
+}

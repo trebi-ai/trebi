@@ -134,6 +134,9 @@ func (o *Operations) List(_ context.Context, ws, ref string) ([]OperationView, e
 	return out, nil
 }
 
+// Title returns the display title of a connection.
+func (o *Operations) Title(ref string) string { return o.svc.Title(ref) }
+
 func (c Connection) opState(op manifest.Operation) manifest.OpState {
 	if st, ok := c.Operations[op.Name]; ok && st.Valid() {
 		return st

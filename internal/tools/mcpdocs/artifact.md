@@ -4,13 +4,13 @@ Artifact operations: save, edit, read, version, send, and ask about the document
 
 Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error envelope `{"error":{"code","message","details"}}` unchanged, with `isError: true`.
 
-An artifact is one named document in a workspace, for example a weekly report or an email draft. A version holds one file or many files. Saves of one edit session go into one numbered version: all saves of one run, or saves of one writer less than 30 minutes apart. A new version starts when the session ends, or when the version is pinned, sent, or waits for approval. `rev` counts the saves into one version. Trebi keeps the 10 newest versions that are not pinned, live, or sent. An artifact has a stable `id` (`art_` plus a ULID) and a `name` (lowercase letters, digits, and dashes). Each owner (the assistant, a job, or an agent) has its own names in a workspace. When two owners use the same name, use the id. Each action that takes `artifact` accepts the id, the name, or `name@n` for version `n`. A name needs `workspace`.
+An artifact is one named document in a workspace, for example a weekly report or an email draft. A version holds one file or many files. Saves of one edit session go into one numbered version: all saves of one run, or saves of one writer less than 30 minutes apart. A new version starts when the session ends, or when the version is pinned or sent. `rev` counts the saves into one version. Trebi keeps the 10 newest versions that are not pinned or sent. An artifact has a stable `id` (`art_` plus a ULID) and a `name` (lowercase letters, digits, and dashes). Each owner (the assistant, a job, or an agent) has its own names in a workspace. When two owners use the same name, use the id. Each action that takes `artifact` accepts the id, the name, or `name@n` for version `n`. A name needs `workspace`.
 
 The `kind` sets how Trebi shows and sends the artifact: `markdown`, `email`, `html`, `table` (CSV), `json`, `code`, `svg`, `image`, `pdf`, or `file`. Trebi finds the kind from the file name when you do not give it.
 
 An `email` artifact is a draft. Its content starts with a header block (`kind: email`, `from`, `to`, `cc`, `subject`, `in_reply_to`) between two `---` lines, then the body in Markdown. `from` is `trebi` (the email channel of the workspace) or the slug of a mailbox connection.
 
-A live artifact is a Markdown or HTML template plus data sources. A source is a read-only operation of a connection, with fixed input. A refresh runs the sources with no AI model and stores the result as a snapshot. A Markdown template uses Go template syntax on the data, for example `{{ table .sales }}`; an HTML template reads `window.trebi.data`. When a version adds or changes a source, the user must allow it first. Until then, a refresh uses the last allowed version.
+A live artifact is a Markdown or HTML template plus data sources. A source is a read-only operation of a connection, with fixed input. A refresh runs the sources with no AI model and stores the result as a snapshot. A Markdown template uses Go template syntax on the data, for example `{{ table .sales }}`; an HTML template reads `window.trebi.data`. The user must allow each operation that an artifact uses. Access belongs to the artifact, not to a version. A save of the user allows the operations of the save. A save of an agent, job, or the assistant adds each new operation as `pending` and raises an inbox item. Until the user allows an operation, a refresh fails with `pending_access`.
 
 Inside a run, the artifact belongs to the job or agent of the run. Only the run that made an artifact, or a later run of the same owner, can save a new version. A save that does not start from the latest version fails with `stale` (409); `details.latest` gives the latest number. A save with a `base_rev` that is not the `rev` of the latest version fails the same way, and `details.rev` gives the newest `rev`. Read that version, merge, and save again with `base` set to it.
 
@@ -82,7 +82,7 @@ Save a new version. Give `name` for a new or existing artifact, or `artifact_id`
 - `note` (string, optional): what changed in this version.
 - `base` (number, optional): the version that this save starts from. A stale base fails with `stale`.
 - `owner` (string, optional): `assistant`, `job:<name>`, or `agent:<name>`, for a new artifact outside a run.
-- `live` (object, optional): makes the content a live template (kind `markdown` or `html`). The object is `{"params": [...], "sources": [...]}`. Each source is `{"name", "connection", "operation", "input"}`; `name` is lowercase letters, digits, and `_`. Each parameter is `{"name", "label", "type", "options", "values", "default"}`; `type` is `enum`, `date`, or `number`, and `values` maps an enum option to the value that the source gets. Put a parameter into a source input only as a whole value, such as `"{param.period}"`. A new version with no `live` keeps the sources of the latest version. The reply `version.approval` is `approved` or `pending`.
+- `live` (object, optional): makes the content a live template (kind `markdown` or `html`). The object is `{"params": [...], "sources": [...]}`. Each source is `{"name", "connection", "operation", "input"}`; `name` is lowercase letters, digits, and `_`. Each parameter is `{"name", "label", "type", "options", "values", "default"}`; `type` is `enum`, `date`, or `number`, and `values` maps an enum option to the value that the source gets. Put a parameter into a source input only as a whole value, such as `"{param.period}"`. A new version with no `live` keeps the sources of the latest version. Each source is a read operation that needs the access of the user: see `access`.
 
 ### put_files
 Save the files of a bundle. Give `name` for a new or existing artifact, or `artifact_id` for an existing one. Give `files`, `remove`, or `from_dir`. The new file set is the files of the current version, plus `files` and the files of `from_dir`, minus `remove`. With `mode` `replace`, the current files do not count. The reply is `{"artifact", "version"}`.
@@ -145,7 +145,7 @@ Send an email draft. A draft with `from: trebi` goes through the email channel o
 - `mode` (string, optional): `send` (the default) or `draft`, which saves the mail to the drafts of the mailbox.
 
 ### refresh
-Run the sources of a live artifact and store a new snapshot. The reply is the snapshot: `id`, `version`, `inputs`, `errors` (per source), and `took_ms`. A source that fails keeps its error text; the data of the other sources stays. With no allowed version, the call fails with `pending_approval` (409). An agent can refresh one artifact once a minute; a sooner call fails with `rate_limited` (429) and `details.retry_after_ms`.
+Run the sources of a live artifact and store a new snapshot. The reply is the snapshot: `id`, `version`, `inputs`, `errors` (per source), and `took_ms`. A source that fails keeps its error text; the data of the other sources stays. When an operation of a source is not allowed, the call fails with `pending_access` (409) or `not_allowed` (403). An agent can refresh one artifact once a minute; a sooner call fails with `rate_limited` (429) and `details.retry_after_ms`.
 - `artifact` (string, required): artifact id or name.
 - `workspace` (string, optional): workspace id or name. Required with a name.
 - `inputs` (object, optional): parameter name to value, for example `{"period": "30d"}`. A parameter that you do not give uses its default.
@@ -169,12 +169,25 @@ Read the data of one snapshot: `{"snapshot_id", "sources": {"<name>": {"rows": {
 - `snapshot` (string, required): snapshot id.
 - `max_bytes` (number, optional): cap the body at this size; default 64 KB.
 
-### decide
-Allow or deny the data sources of a pending version. An allowed version becomes the live version. Only the user can decide; an agent gets `forbidden`.
-- `artifact` (string, required): artifact id, name, or `name@n`.
+### access
+List the connection operations that an artifact uses and the access of the user to each. The reply is `{"items": [...]}`. Each item has `connection`, `connection_label`, `operation`, `operation_label`, `write` (true when the operation can change data), `state` (`pending`, `allowed`, or `denied`), `mode` (`ask` or `allow`; only a write operation uses it), `gate` (the state of the operation of the connection: `on`, `ask`, or `off`), `requested_version`, `decided_by`, and `decided_at`. A manifest names the operations in `capabilities.connectors.read`, `capabilities.connectors.write`, and in the `source` of a dataset. Each entry is `{"connection", "operation"}` or the text `connection.operation`. An operation under `read` must be read-only.
+- `artifact` (string, required): artifact id or name.
 - `workspace` (string, optional): workspace id or name. Required with a name.
-- `version` (number, optional): version number. The default is the version in `name@n`, else the latest.
-- `decision` (string, required): `approve` or `deny`.
+
+### access_decide
+Allow or deny operations of an artifact. With no `operations`, the call decides every pending operation. The reply is `{"items": [...]}` as in `access`. Only the user can decide; an agent gets `forbidden`.
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `decision` (string, required): `allow` or `deny`.
+- `operations` (array, optional): operations as `connection.operation` text, for example `["hubspot.deals"]`.
+
+### access_set
+Change the state or the mode of one operation of an artifact. Mode `allow` lets a page run a write with no dialog for this artifact only. It never changes the gate of the operation of the connection. A read operation has no mode. The reply is the changed item. Only the user can change it; an agent gets `forbidden`.
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `operation` (string, required): the operation as `connection.operation`.
+- `state` (string, optional): `allowed` or `denied`.
+- `mode` (string, optional): `ask` or `allow`.
 
 ### schedule
 Refresh a live artifact on a schedule, and send each snapshot by email. With `off`, remove the schedule. Only the user can set a schedule; an agent gets `forbidden`.

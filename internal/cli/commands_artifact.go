@@ -161,18 +161,36 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 				Action: runArtifactSnapshots,
 			},
 			{
-				Name:      "approve",
-				ArgsUsage: "<artifact>[@n]",
-				Usage:     "allow the data sources of a pending version",
-				Flags:     []cli.Flag{ws()},
-				Action:    runArtifactDecide("approve"),
-			},
-			{
-				Name:      "deny",
-				ArgsUsage: "<artifact>[@n]",
-				Usage:     "deny the data sources of a pending version",
-				Flags:     []cli.Flag{ws()},
-				Action:    runArtifactDecide("deny"),
+				Name:      "access",
+				ArgsUsage: "<artifact>",
+				Usage:     "list the connection operations that an artifact uses, or change the access",
+				Flags:     []cli.Flag{ws(), jsonFlag()},
+				Action:    runArtifactAccess,
+				Commands: []*cli.Command{
+					{
+						Name:      "allow",
+						ArgsUsage: "<artifact>",
+						Usage:     "allow the pending operations of an artifact, or only the ones that --op names",
+						Flags:     []cli.Flag{ws(), &cli.StringSliceFlag{Name: "op", Usage: "an operation as connection.operation; repeat it"}},
+						Action:    runArtifactAccessDecide("allow"),
+					},
+					{
+						Name:      "deny",
+						ArgsUsage: "<artifact>",
+						Usage:     "deny the pending operations of an artifact, or only the ones that --op names",
+						Flags:     []cli.Flag{ws(), &cli.StringSliceFlag{Name: "op", Usage: "an operation as connection.operation; repeat it"}},
+						Action:    runArtifactAccessDecide("deny"),
+					},
+					{
+						Name:      "set",
+						ArgsUsage: "<artifact> <connection.operation>",
+						Usage:     "change the mode or the state of one operation",
+						Flags: []cli.Flag{ws(),
+							&cli.StringFlag{Name: "mode", Usage: "allow (a page changes data with no dialog) | ask; a write operation only"},
+							&cli.StringFlag{Name: "state", Usage: "allowed | denied"}},
+						Action: runArtifactAccessSet,
+					},
+				},
 			},
 			{
 				Name:      "schedule",
@@ -378,8 +396,8 @@ func runArtifactPut(_ context.Context, c *cli.Command) error {
 		return encodeJSON(c, res)
 	}
 	fmt.Fprintf(outWriter(c), "saved %s@%d (%s)\n", res.Artifact.Name, res.Version.N, res.Artifact.ID)
-	if res.Version.Approval == artifacts.ApprovalPending {
-		fmt.Fprintf(outWriter(c), "the sources need approval: trebi artifact approve %s@%d\n", res.Artifact.Name, res.Version.N)
+	if res.Artifact.PendingAccess > 0 {
+		fmt.Fprintf(outWriter(c), "%d operations wait for the user to allow them: trebi artifact access allow %s\n", res.Artifact.PendingAccess, res.Artifact.Name)
 	}
 	return nil
 }
@@ -957,9 +975,39 @@ func runArtifactSnapshots(_ context.Context, c *cli.Command) error {
 	return nil
 }
 
-func runArtifactDecide(decision string) cli.ActionFunc {
+func runArtifactAccess(_ context.Context, c *cli.Command) error {
+	a, _, err := artifactArg(c, "access <artifact>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Items []artifacts.Grant `json:"items"`
+	}
+	if err := client.GetJSON(a.AccessPath(), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	tbl := newTable(outWriter(c), []string{"Connection", "Operation", "Use", "State", "Mode", "Gate"})
+	for _, g := range body.Items {
+		use, mode := "read", "-"
+		if g.Write {
+			use, mode = "change", g.Mode
+		}
+		tbl.AppendRow(table.Row{g.ConnectionLabel, g.OperationLabel, use, g.State, mode, cmp.Or(string(g.Gate), "-")})
+	}
+	renderTable(tbl)
+	return nil
+}
+
+func runArtifactAccessDecide(decision string) cli.ActionFunc {
 	return func(_ context.Context, c *cli.Command) error {
-		a, n, err := artifactArg(c, decision+" <artifact>[@n]")
+		a, _, err := artifactArg(c, "access "+decision+" <artifact> [--op connection.operation]")
 		if err != nil {
 			return err
 		}
@@ -967,16 +1015,33 @@ func runArtifactDecide(decision string) cli.ActionFunc {
 		if err != nil {
 			return err
 		}
-		if err := client.DoHTTP(a.Decide(cmp.Or(n, "latest"), decision), nil); err != nil {
+		if err := client.DoHTTP(a.AccessDecide(decision, c.StringSlice("op")), nil); err != nil {
 			return err
 		}
 		verb := "allowed"
 		if decision == "deny" {
 			verb = "denied"
 		}
-		fmt.Fprintf(outWriter(c), "%s the sources of %s@%s\n", verb, a.Ref, cmp.Or(n, "latest"))
+		fmt.Fprintf(outWriter(c), "%s the operations of %s\n", verb, a.Ref)
 		return nil
 	}
+}
+
+func runArtifactAccessSet(_ context.Context, c *cli.Command) error {
+	a, _, err := artifactArg(c, "access set <artifact> <connection.operation> --mode allow|ask [--state allowed|denied]")
+	op := c.Args().Get(1)
+	if err != nil || op == "" || (c.String("mode") == "" && c.String("state") == "") {
+		return errors.New("usage: trebi artifact access set <artifact> <connection.operation> --mode allow|ask [--state allowed|denied]")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	if err := client.DoHTTP(a.AccessSet(op, c.String("state"), c.String("mode")), nil); err != nil {
+		return err
+	}
+	fmt.Fprintf(outWriter(c), "changed %s of %s\n", op, a.Ref)
+	return nil
 }
 
 func runArtifactSchedule(_ context.Context, c *cli.Command) error {

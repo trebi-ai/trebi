@@ -4165,13 +4165,27 @@ func artifactLiveActions() map[string]Action { //nolint:funlen // static action 
 		}),
 		"snapshot":      ref("GET /v1/artifacts/{id}/snapshots/{sid}", snap, snapshot(false)),
 		"snapshot_data": bound(ref("GET /v1/artifacts/{id}/snapshots/{sid}/data", snap, snapshot(true)), false),
-		"decide": ref("POST /v1/artifacts/{id}/versions/{n}/decide", Input{"artifact": "weekly-sales", "workspace": "ws1", "version": 3.0, "decision": "approve"},
-			func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
-				d, err := in.reqStr("decision") // the API checks approve or deny
-				if err != nil {
+		"access": ref("GET /v1/artifacts/{id}/access", Input{"artifact": "weekly-sales", "workspace": "ws1"},
+			func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
+				return mcpGet(a.AccessPath()), nil
+			}),
+		"access_decide": ref("POST /v1/artifacts/{id}/access/decide", Input{"artifact": "weekly-sales", "workspace": "ws1", "decision": "allow", "operations": []any{"hubspot.deals"}},
+			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
+				d, err := in.reqStr("decision") // the API checks allow or deny
+				ops, opsErr := in.strList("operations")
+				if err := errors.Join(err, opsErr); err != nil {
 					return request.HTTPRequest{}, err
 				}
-				return a.Decide(n, d), nil
+				return a.AccessDecide(d, ops), nil
+			}),
+		"access_set": ref("PATCH /v1/artifacts/{id}/access", Input{"artifact": "weekly-sales", "workspace": "ws1", "operation": "hubspot.update", "mode": "allow"},
+			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
+				op, err := in.reqStr("operation")
+				v, vErr := in.strs("state", "mode")
+				if err := errors.Join(err, vErr); err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return a.AccessSet(op, v[0], v[1]), nil
 			}),
 		"schedule": func() Action {
 			e := ref("PUT /v1/artifacts/{id}/schedule", Input{"artifact": "weekly-sales", "workspace": "ws1", "schedule": "0 9 * * 1", "email_to": []any{"ops@example.com"}},

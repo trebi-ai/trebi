@@ -206,7 +206,7 @@ func TestScopeGateFailsClosed(t *testing.T) {
 		"/v1/queue/cancel":                           map[string]any{"ids": []string{"01ABC"}},
 		"/v1/workspaces/" + wsID + "/assistant/wake": map[string]any{},
 		"/v1/workspaces/" + wsID:                     map[string]any{"name": "renamed"},
-		"/v1/artifacts/art_x/versions/1/decide":      map[string]any{"decision": "approve"},
+		"/v1/artifacts/art_x/access/decide":          map[string]any{"decision": "allow"},
 		"/v1/artifacts/art_x/schedule":               map[string]any{"schedule": "@every 1h"},
 		"/v1/email/messages/01ABC/release":           map[string]any{"scope": "sender"},
 		"/v1/email/messages/01ABC/ignore":            map[string]any{},

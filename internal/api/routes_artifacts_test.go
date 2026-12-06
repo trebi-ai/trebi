@@ -164,10 +164,10 @@ func TestArtifactRoutes(t *testing.T) {
 	if code, m = e.do(t, http.MethodPost, "/v1/artifacts/"+id+"/refresh", map[string]any{}); code != 422 {
 		t.Fatalf("refresh not live: %d %v", code, m)
 	}
-	if code, m = e.do(t, http.MethodPost, "/v1/artifacts/"+id+"/versions/1/decide", map[string]any{"decision": "approve"}); code != 422 {
-		t.Fatalf("decide not live: %d %v", code, m)
+	if code, m = e.do(t, http.MethodGet, "/v1/artifacts/"+id+"/access", nil); code != 200 || len(m["items"].([]any)) != 0 {
+		t.Fatalf("access of an artifact with no operations: %d %v", code, m)
 	}
-	if code, m = e.do(t, http.MethodPost, "/v1/artifacts/"+id+"/versions/1/decide", map[string]any{"decision": "maybe"}); code != 400 {
+	if code, m = e.do(t, http.MethodPost, "/v1/artifacts/"+id+"/access/decide", map[string]any{"decision": "maybe"}); code != 400 {
 		t.Fatalf("decide bad value: %d %v", code, m)
 	}
 	if code, m = e.do(t, http.MethodPut, "/v1/artifacts/"+id+"/schedule", map[string]any{"schedule": "@every 1h"}); code != 422 {
@@ -462,5 +462,97 @@ func TestArtifactContentLink(t *testing.T) {
 	code, h, _ = get("/v1/artifacts/site/versions/latest/files/app.js?workspace=" + wsID)
 	if code != 200 || !strings.Contains(h.Get("Content-Security-Policy"), "connect-src 'none'") {
 		t.Fatalf("raw route: %d %v", code, h)
+	}
+}
+
+func TestArtifactAccessRoutes(t *testing.T) {
+	e := startEmailAPI(t)
+	wsPath := filepath.Join(t.TempDir(), "ws")
+	if err := os.MkdirAll(filepath.Join(wsPath, "agents", "research"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsPath, "agents", "research", "AGENT.md"), []byte("---\ndescription: Test agent.\n---\n\nResearch.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, m := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "access", "admins": []string{"ops@example.com"}})
+	if code != 201 {
+		t.Fatalf("workspace %d %v", code, m)
+	}
+	wsID, _ := m["id"].(string)
+	code, m = e.do(t, http.MethodPost, "/v1/artifacts", map[string]any{"workspace": wsID, "name": "review", "content": "# R\n", "owner": "agent:research"})
+	if code != 201 {
+		t.Fatalf("put: %d %v", code, m)
+	}
+	id, _ := m["artifact"].(map[string]any)["id"].(string)
+	for _, op := range []struct {
+		name  string
+		write int
+	}{{"deals", 0}, {"update", 1}} {
+		if _, err := e.st.DB().Exec(`INSERT INTO artifact_access (artifact_id, connection, operation, write, state, requested_version, created_at, updated_at)
+			VALUES (?, 'hubspot', ?, ?, 'pending', 1, 't', 't')`, id, op.name, op.write); err != nil {
+			t.Fatal(err)
+		}
+	}
+	states := func(m map[string]any) string {
+		var out []string
+		for _, it := range m["items"].([]any) {
+			g := it.(map[string]any)
+			out = append(out, fmt.Sprintf("%s=%v", g["operation"], g["state"]))
+		}
+		return strings.Join(out, ",")
+	}
+	path := "/v1/artifacts/" + id + "/access"
+	if code, m = e.do(t, http.MethodGet, path, nil); code != 200 || states(m) != "deals=pending,update=pending" {
+		t.Fatalf("list: %d %v", code, m)
+	}
+	if code, m = e.do(t, http.MethodGet, "/v1/artifacts/"+id, nil); code != 200 || m["pending_access"] != float64(2) {
+		t.Fatalf("pending count: %d %v", code, m)
+	}
+
+	token := "access-token-00000000000000000000000"
+	insertAgentCaller(t, e.st, wsID, "research", token, "running")
+	for _, c := range []struct {
+		method string
+		path   string
+		body   map[string]any
+	}{
+		{http.MethodPost, path + "/decide", map[string]any{"decision": "allow"}},
+		{http.MethodPatch, path, map[string]any{"connection": "hubspot", "operation": "update", "mode": "allow"}},
+	} {
+		if code, m = doScoped(t, c.method, e.base+c.path, token, c.body); code != 403 {
+			t.Fatalf("%s %s from a run: %d %v", c.method, c.path, code, m)
+		}
+	}
+	if code, m = doScoped(t, http.MethodGet, e.base+path, token, nil); code != 200 {
+		t.Fatalf("a run reads the access list: %d %v", code, m)
+	}
+
+	if code, m = e.do(t, http.MethodPost, path+"/decide", map[string]any{"decision": "allow", "operations": []any{"hubspot"}}); code != 400 {
+		t.Fatalf("bad operation text: %d %v", code, m)
+	}
+	if code, m = e.do(t, http.MethodPost, path+"/decide", map[string]any{"decision": "allow", "operations": []any{"hubspot.nope"}}); code != 422 {
+		t.Fatalf("unknown operation: %d %v", code, m)
+	}
+	if code, m = e.do(t, http.MethodPost, path+"/decide", map[string]any{"decision": "allow", "operations": []any{
+		map[string]any{"connection": "hubspot", "operation": "deals"}}}); code != 200 || states(m) != "deals=allowed,update=pending" {
+		t.Fatalf("allow one: %d %v", code, m)
+	}
+	if code, m = e.do(t, http.MethodPost, path+"/decide", map[string]any{"decision": "deny"}); code != 200 || states(m) != "deals=allowed,update=denied" {
+		t.Fatalf("deny the rest: %d %v", code, m)
+	}
+
+	set := func(body map[string]any) (int, map[string]any) { return e.do(t, http.MethodPatch, path, body) }
+	if code, m = set(map[string]any{"connection": "hubspot", "operation": "update", "state": "allowed", "mode": "allow"}); code != 200 ||
+		m["state"] != "allowed" || m["mode"] != "allow" {
+		t.Fatalf("set: %d %v", code, m)
+	}
+	if code, m = set(map[string]any{"connection": "hubspot", "operation": "deals", "mode": "allow"}); code != 422 {
+		t.Fatalf("mode on a read: %d %v", code, m)
+	}
+	if code, m = set(map[string]any{"connection": "hubspot", "operation": "nope", "state": "denied"}); code != 404 {
+		t.Fatalf("set an unknown operation: %d %v", code, m)
+	}
+	if code, m = set(map[string]any{"operation": "update", "mode": "allow"}); code != 400 {
+		t.Fatalf("set with no connection: %d %v", code, m)
 	}
 }

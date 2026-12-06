@@ -1530,6 +1530,12 @@ func TestArtifactBuilders(t *testing.T) {
 	}{
 		{"list", HTTPRequest{Method: "GET", Path: BuildArtifactListPath(ArtifactFilter{Workspace: "ws1", Live: &live, Limit: 5})}, "GET /v1/artifacts?limit=5&live=true&workspace=ws1"},
 		{"content", HTTPRequest{Method: "GET", Path: a.ContentPath("3", ContentOpts{Download: true})}, "GET /v1/artifacts/weekly/versions/3/content?download=1&workspace=ws1"},
+		{"access", HTTPRequest{Method: "GET", Path: a.AccessPath()}, "GET /v1/artifacts/weekly/access?workspace=ws1"},
+		{"access allow", a.AccessDecide("allow", nil), `POST /v1/artifacts/weekly/access/decide?workspace=ws1 {"decision":"allow"}`},
+		{"access deny some", a.AccessDecide("deny", []string{"hubspot.deals", "bad"}),
+			`POST /v1/artifacts/weekly/access/decide?workspace=ws1 {"decision":"deny","operations":[{"connection":"hubspot","operation":"deals"},"bad"]}`},
+		{"access set", a.AccessSet("hubspot.update", "", "allow"), `PATCH /v1/artifacts/weekly/access?workspace=ws1 {"connection":"hubspot","mode":"allow","operation":"update"}`},
+		{"access set state", a.AccessSet("hubspot.deals", "denied", ""), `PATCH /v1/artifacts/weekly/access?workspace=ws1 {"connection":"hubspot","operation":"deals","state":"denied"}`},
 		{"pin off", a.Pin("3", false), "DELETE /v1/artifacts/weekly/versions/3/pin?workspace=ws1"},
 		{"delete", a.Delete(true), "DELETE /v1/artifacts/weekly?confirm=1&workspace=ws1"},
 		{"send", a.Send("latest", "draft"), `POST /v1/artifacts/weekly/versions/latest/send?workspace=ws1 {"mode":"draft"}`},

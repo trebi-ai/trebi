@@ -898,12 +898,6 @@ func TestPutSession(t *testing.T) {
 					t.Fatal(err)
 				}
 			}},
-		{name: "waiting for approval", origin: run, gap: time.Minute, second: run, wantN: 2, wantRv: 1,
-			prep: func(t *testing.T, s *Service, id string) {
-				if _, err := s.st.DB().Exec(`UPDATE artifact_versions SET approval='pending' WHERE artifact_id=?`, id); err != nil {
-					t.Fatal(err)
-				}
-			}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
