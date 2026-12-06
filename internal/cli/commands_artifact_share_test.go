@@ -16,6 +16,7 @@ type shareServer struct {
 	srv    *httptest.Server
 	shared bool
 	access string
+	patch  string // the access of a PATCH answer, when it differs from access
 	calls  []string
 	bodies []map[string]any
 }
@@ -94,6 +95,13 @@ func TestArtifactShareAccessFlags(t *testing.T) {
 	if a, _ := s.bodies[1]["actions"].([]any); len(a) != 1 || a[0] != "data:deals" {
 		t.Fatalf("explicit actions: %v", s.bodies[1])
 	}
+
+	s.calls, s.bodies, s.access, s.shared, s.patch = nil, nil, "", true, "public"
+	out, err = runCLI(t, s.client(), "artifact", "share", "site", "--public", "--json")
+	if err != nil || strings.Contains(out, "spw_1") || strings.Contains(out, "Clients") {
+		t.Fatalf("a public answer must not keep the saved password of the GET: %v %s", err, out)
+	}
+	s.patch = ""
 
 	s.calls, s.bodies, s.access = nil, nil, "password"
 	out, err = runCLI(t, s.client(), "artifact", "share", "site", "--generate")
@@ -254,6 +262,9 @@ func newShareServer(t *testing.T) *shareServer {
 		access := `"access":"saved","password_id":"spw_1","password_name":"Clients"`
 		if s.access != "" {
 			access = `"access":"` + s.access + `"`
+		}
+		if r.Method == http.MethodPatch && s.patch != "" {
+			access = `"access":"` + s.patch + `"`
 		}
 		switch path := r.URL.Path; {
 		case path == "/v1/share-passwords/generate" || strings.HasSuffix(path, "/reveal"):

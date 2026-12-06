@@ -133,6 +133,7 @@ func runArtifactShare(_ context.Context, c *cli.Command) error {
 	case err != nil:
 		return err
 	default:
+		sh = artifacts.Share{} // the answer leaves out empty fields
 		if err := client.DoHTTP(a.SharePatch(spec, 0, c.Bool("yes")), &sh); err != nil {
 			return err
 		}
