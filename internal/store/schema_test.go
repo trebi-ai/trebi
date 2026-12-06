@@ -637,3 +637,36 @@ func TestMigration94(t *testing.T) {
 		t.Fatalf("share rows after the artifact is gone: %d (err %v)", n, err)
 	}
 }
+
+func TestMigration95(t *testing.T) {
+	t.Parallel()
+	s, err := OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, q := range []string{
+		`INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES ('w', 'w', '/w', 't', 't')`,
+		`INSERT INTO artifacts (id, workspace_id, owner_kind, owner_id, name, title, kind, latest_version, created_at, updated_at)
+		 VALUES ('art_1', 'w', 'assistant', '', 'r', 'R', 'html', 1, 't', 't')`,
+		`INSERT INTO artifact_shares (artifact_id, follow, data_mode, state, created_at, updated_at) VALUES ('art_1', 'newest', 'copy', 'active', 't', 't')`,
+		`INSERT INTO share_passwords (id, name, changed_at, created_at, updated_at) VALUES ('spw_1', 'Clients', 't', 't', 't')`,
+	} {
+		if _, err := s.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var access, passwordID string
+	if err := s.DB().QueryRow(`SELECT access, password_id FROM artifact_shares WHERE artifact_id = 'art_1'`).Scan(&access, &passwordID); err != nil || access != "password" || passwordID != "" {
+		t.Fatalf("defaults: access %q, password_id %q (err %v)", access, passwordID, err)
+	}
+	var cloudID string
+	var version, revision int
+	if err := s.DB().QueryRow(`SELECT cloud_id, password_version, revision FROM share_passwords WHERE id = 'spw_1'`).Scan(&cloudID, &version, &revision); err != nil ||
+		cloudID != "" || version != 1 || revision != 1 {
+		t.Fatalf("saved password defaults: %q %d %d (err %v)", cloudID, version, revision, err)
+	}
+	if _, err := s.DB().Exec(`INSERT INTO share_passwords (id, name, changed_at, created_at, updated_at) VALUES ('spw_2', 'clients', 't', 't', 't')`); err == nil {
+		t.Fatal("two names that differ only in case must be refused")
+	}
+}

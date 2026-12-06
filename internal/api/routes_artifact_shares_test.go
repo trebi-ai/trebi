@@ -14,6 +14,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/artifacts/sharetest"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
+	"github.com/trebi-ai/trebi/internal/secrets"
 )
 
 const shareManifest = `{"entry":"index.html","capabilities":{"data":{},"ask":{}},"datasets":{"deals":{"write":true},"plain":{}}}`
@@ -25,28 +26,35 @@ func TestArtifactShareRoutes(t *testing.T) {
 	if code, m := e.do(t, http.MethodGet, path, nil); code != 404 {
 		t.Fatalf("get with no share: %d %v", code, m)
 	}
-	if code, m := e.do(t, http.MethodPut, path, map[string]any{"password": "short"}); code != 422 || errCode(m) != "invalid" {
+	if code, m := e.do(t, http.MethodPut, path, map[string]any{"access": "password", "password": "short"}); code != 422 || errCode(m) != "invalid" {
 		t.Fatalf("short password: %d %v", code, m)
 	}
+	if code, m := e.do(t, http.MethodPut, path, map[string]any{"password": "correct horse"}); code != 422 || !strings.Contains(fmt.Sprint(m), "access") {
+		t.Fatalf("no access: %d %v", code, m)
+	}
+	if code, m := e.do(t, http.MethodPut, path, map[string]any{"access": "public", "actions": []string{"data:deals"}}); code != 422 ||
+		!strings.Contains(fmt.Sprint(m), "actions") {
+		t.Fatalf("public with actions: %d %v", code, m)
+	}
 	cloud.SetGrant(true, false)
-	code, m := e.do(t, http.MethodPut, path, map[string]any{"password": "correct horse"})
+	code, m := e.do(t, http.MethodPut, path, map[string]any{"access": "password", "password": "correct horse"})
 	if code != 402 || errCode(m) != "plan_required" || errDetails(m)["feature"] != "hosted_shares" || errDetails(m)["link"] != "/settings/cloud" {
 		t.Fatalf("no grant: %d %v", code, m)
 	}
 	cloud.SetGrant(false, false)
-	if code, m = e.do(t, http.MethodPut, path, map[string]any{"password": "correct horse"}); code != 409 || errCode(m) != "not_linked" {
+	if code, m = e.do(t, http.MethodPut, path, map[string]any{"access": "password", "password": "correct horse"}); code != 409 || errCode(m) != "not_linked" {
 		t.Fatalf("not linked: %d %v", code, m)
 	}
 	cloud.SetGrant(true, true)
 
-	code, m = e.do(t, http.MethodPut, path, map[string]any{"password": "correct horse", "expires_at": "2099-01-01T00:00:00Z"})
+	code, m = e.do(t, http.MethodPut, path, map[string]any{"access": "password", "password": "correct horse", "expires_at": "2099-01-01T00:00:00Z"})
 	if code != 201 || m["state"] != "active" || m["url"] != "https://share.example/s/shr_1" || m["revision"] != float64(1) {
 		t.Fatalf("share: %d %v", code, m)
 	}
 	if _, has := m["password"]; has || strings.Contains(fmt.Sprint(m), "correct horse") {
 		t.Fatalf("the response has the password: %v", m)
 	}
-	if code, m = e.do(t, http.MethodPut, path, map[string]any{"password": "correct horse"}); code != 409 || errCode(m) != "exists" {
+	if code, m = e.do(t, http.MethodPut, path, map[string]any{"access": "password", "password": "correct horse"}); code != 409 || errCode(m) != "exists" {
 		t.Fatalf("share twice: %d %v", code, m)
 	}
 
@@ -71,7 +79,7 @@ func TestArtifactShareRoutes(t *testing.T) {
 	if code, m = e.do(t, http.MethodPost, path+"/sync", nil); code != 200 || m["state"] != "active" {
 		t.Fatalf("sync: %d %v", code, m)
 	}
-	if code, m = e.do(t, http.MethodGet, path, nil); code != 200 || m["id"] != "shr_1" {
+	if code, m = e.do(t, http.MethodGet, path, nil); code != 200 || m["id"] != "shr_1" || m["access"] != "password" {
 		t.Fatalf("get: %d %v", code, m)
 	}
 
@@ -110,21 +118,8 @@ func TestArtifactShareRoutes(t *testing.T) {
 func TestArtifactShareAssistantConfirm(t *testing.T) {
 	e, _, wsID, id := shareAPI(t, shareManifest)
 	path := e.base + "/v1/artifacts/" + id + "/share"
-	code, conv := e.do(t, http.MethodPost, "/v1/conversations", map[string]any{"workspace": wsID, "origin_channel": "cli", "harness": "fake"})
-	if code != 201 {
-		t.Fatalf("conversation %d %v", code, conv)
-	}
-	tok, hash, err := assistant.MintSessionToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.api.AssistantStore().Update(t.Context(), conv["id"].(string), func(r *assistant.Record) {
-		r.ActorTokenHash = hash
-		r.Status = assistant.StatusRunning
-	}); err != nil {
-		t.Fatal(err)
-	}
-	body := map[string]any{"password": "correct horse"}
+	tok := shareAssistantToken(t, e, wsID)
+	body := map[string]any{"access": "password", "password": "correct horse"}
 	if code, m := doScoped(t, http.MethodPut, path, tok, body); code != 400 || errDetails(m)["confirm_required"] != true {
 		t.Fatalf("assistant share with no confirm: %d %v", code, m)
 	}
@@ -148,7 +143,7 @@ func TestServeShareCall(t *testing.T) {
 	e, _, _, id := shareAPI(t, shareManifest)
 	ctx := t.Context()
 	code, m := e.do(t, http.MethodPut, "/v1/artifacts/"+id+"/share",
-		map[string]any{"password": "correct horse", "data": "live", "actions": []string{"data:deals"}, "expires_at": "2099-01-01T00:00:00Z"})
+		map[string]any{"access": "password", "password": "correct horse", "data": "live", "actions": []string{"data:deals"}, "expires_at": "2099-01-01T00:00:00Z"})
 	if code != 201 {
 		t.Fatalf("share: %d %v", code, m)
 	}
@@ -206,12 +201,126 @@ func TestServeShareCall(t *testing.T) {
 	refused(call("shr_1", 1, "data", "data.list", map[string]any{}), "expired")
 }
 
+// TestSharePasswordRoutes checks the saved password routes, and a share that uses one.
+func TestSharePasswordRoutes(t *testing.T) {
+	e, cloud, wsID, id := shareAPI(t, shareManifest)
+	if code, m := e.do(t, http.MethodGet, "/v1/share-passwords", nil); code != 200 || fmt.Sprint(m["items"]) != "[]" {
+		t.Fatalf("empty list: %d %v", code, m)
+	}
+	code, m := e.do(t, http.MethodPost, "/v1/share-passwords", map[string]any{"name": "Clients"})
+	if code != 201 || m["name"] != "Clients" || m["used_by"] != float64(0) || m["revision"] != float64(1) {
+		t.Fatalf("add: %d %v", code, m)
+	}
+	pwID, _ := m["id"].(string)
+	if _, has := m["password"]; has {
+		t.Fatalf("add answers the value: %v", m)
+	}
+	if code, m = e.do(t, http.MethodPost, "/v1/share-passwords", map[string]any{"name": "clients", "password": "plum-orbit-carpet-41"}); code != 409 || errCode(m) != "conflict" {
+		t.Fatalf("name taken: %d %v", code, m)
+	}
+	req, _ := http.NewRequest(http.MethodPost, e.base+"/v1/share-passwords/Clients/reveal", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var revealed map[string]string
+	_ = json.NewDecoder(resp.Body).Decode(&revealed)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != "no-store" || len(strings.Split(revealed["password"], "-")) != 5 {
+		t.Fatalf("reveal: %d %q %v", resp.StatusCode, resp.Header.Get("Cache-Control"), revealed)
+	}
+	if code, m = e.do(t, http.MethodGet, "/v1/share-passwords/generate", nil); code != 200 || len(strings.Split(fmt.Sprint(m["password"]), "-")) != 5 {
+		t.Fatalf("generate: %d %v", code, m)
+	}
+
+	path := "/v1/artifacts/" + id + "/share"
+	code, m = e.do(t, http.MethodPut, path, map[string]any{"access": "saved", "saved_password": "clients"})
+	if code != 201 || m["access"] != "saved" || m["password_id"] != pwID || m["password_name"] != "Clients" {
+		t.Fatalf("share with a saved password: %d %v", code, m)
+	}
+	if got := cloud.Creates()[0].Auth; got.Kind != "saved" || got.PasswordID != "pw_1" {
+		t.Fatalf("cloud auth %+v", got)
+	}
+	if code, m = e.do(t, http.MethodDelete, "/v1/share-passwords/Clients", nil); code != 400 || errDetails(m)["confirm_required"] != true {
+		t.Fatalf("delete with no confirm: %d %v", code, m)
+	}
+	if code, m = e.do(t, http.MethodDelete, "/v1/share-passwords/Clients?confirm=1", nil); code != 409 || errCode(m) != "in_use" || errDetails(m)["used_by"] != float64(1) {
+		t.Fatalf("delete while used: %d %v", code, m)
+	}
+	code, m = e.do(t, http.MethodPatch, "/v1/share-passwords/"+pwID, map[string]any{"password": "fig-lamp-river-hill-07"})
+	if code != 200 || m["password_version"] != float64(2) || m["revision"] != float64(2) {
+		t.Fatalf("change: %d %v", code, m)
+	}
+	if code, m = e.do(t, http.MethodGet, path, nil); code != 200 || m["password_version"] != float64(2) {
+		t.Fatalf("the share after the change: %d %v", code, m)
+	}
+
+	token := "share-token-00000000000000000000001"
+	insertAgentCaller(t, e.st, wsID, "research", token, "running")
+	for _, c := range []struct{ method, path string }{
+		{http.MethodGet, "/v1/share-passwords"}, {http.MethodPost, "/v1/share-passwords"}, {http.MethodGet, "/v1/share-passwords/generate"},
+		{http.MethodPatch, "/v1/share-passwords/Clients"}, {http.MethodPost, "/v1/share-passwords/Clients/reveal"},
+	} {
+		if code, m = doScoped(t, c.method, e.base+c.path, token, map[string]any{}); code != 403 {
+			t.Fatalf("%s %s from a run: %d %v", c.method, c.path, code, m)
+		}
+	}
+
+	tok := shareAssistantToken(t, e, wsID)
+	if code, m = doScoped(t, http.MethodPatch, e.base+"/v1/share-passwords/Clients", tok, map[string]any{"password": "pear-moon-stone-wave-12"}); code != 400 ||
+		errDetails(m)["confirm_required"] != true || !strings.Contains(fmt.Sprint(m), "1 shares") {
+		t.Fatalf("assistant change with no confirm: %d %v", code, m)
+	}
+	if code, m = doScoped(t, http.MethodPatch, e.base+"/v1/share-passwords/Clients", tok, map[string]any{"name": "Customers"}); code != 200 || m["name"] != "Customers" {
+		t.Fatalf("assistant rename: %d %v", code, m)
+	}
+	if code, m = doScoped(t, http.MethodPost, e.base+"/v1/share-passwords/Customers/reveal", tok, nil); code != 403 {
+		t.Fatalf("assistant reveal: %d %v", code, m)
+	}
+	if code, m = doScoped(t, http.MethodDelete, e.base+"/v1/share-passwords/Customers", tok, nil); code != 400 || errDetails(m)["confirm_required"] != true {
+		t.Fatalf("assistant delete with no confirm: %d %v", code, m)
+	}
+
+	if code, _ = e.do(t, http.MethodDelete, path+"?confirm=1", nil); code != 204 {
+		t.Fatalf("stop: %d", code)
+	}
+	if code, m = e.do(t, http.MethodDelete, "/v1/share-passwords/Customers?confirm=1", nil); code != 204 {
+		t.Fatalf("delete: %d %v", code, m)
+	}
+	if code, m = e.do(t, http.MethodGet, "/v1/share-passwords", nil); code != 200 || fmt.Sprint(m["items"]) != "[]" {
+		t.Fatalf("list after delete: %d %v", code, m)
+	}
+}
+
+// shareAssistantToken starts an assistant session in workspace wsID and returns its token.
+func shareAssistantToken(t *testing.T, e *emailAPIServer, wsID string) string {
+	t.Helper()
+	code, conv := e.do(t, http.MethodPost, "/v1/conversations", map[string]any{"workspace": wsID, "origin_channel": "cli", "harness": "fake"})
+	if code != 201 {
+		t.Fatalf("conversation %d %v", code, conv)
+	}
+	tok, hash, err := assistant.MintSessionToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.api.AssistantStore().Update(t.Context(), conv["id"].(string), func(r *assistant.Record) {
+		r.ActorTokenHash = hash
+		r.Status = assistant.StatusRunning
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
 // shareAPI starts the API with a share service on a fake cloud.
 func shareAPI(t *testing.T, manifest string) (e *emailAPIServer, cloud *sharetest.Cloud, wsID, id string) {
 	t.Helper()
 	e = startEmailAPI(t)
 	cloud = sharetest.New()
-	e.api.BindShares(artifacts.NewShares(e.st, e.api.ArtifactService(), cloud))
+	shares := artifacts.NewShares(e.st, e.api.ArtifactService(), cloud)
+	pws := artifacts.NewSharePasswords(shares, secrets.Dir(t.TempDir()))
+	e.api.BindShares(shares.WithPasswords(pws))
+	e.api.BindSharePasswords(pws)
 	wsPath := filepath.Join(t.TempDir(), "ws")
 	if err := os.MkdirAll(filepath.Join(wsPath, "agents", "research"), 0o755); err != nil {
 		t.Fatal(err)

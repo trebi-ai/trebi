@@ -293,8 +293,13 @@ const (
 	ShareAuthSaved    = "saved"
 )
 
-// CodeInUse is the 409 code of a saved password that a share names.
-const CodeInUse = "in_use"
+// Codes of the saved password routes. CodeInUse is the 409 answer to a delete
+// of a saved password that a share names. CodeUnknownPassword is the 400
+// answer to a share whose auth.password_id is not a saved password of the machine.
+const (
+	CodeInUse           = "in_use"
+	CodeUnknownPassword = "unknown_password"
+)
 
 // SharePasswordRequest is the body of POST /v1/shares/passwords and PUT /v1/shares/passwords/{id}.
 type SharePasswordRequest struct {

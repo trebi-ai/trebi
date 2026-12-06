@@ -3717,18 +3717,26 @@ func (a ArtifactRef) Delete(confirm bool) HTTPRequest {
 // ArtifactShare is the body of PUT and PATCH /v1/artifacts/{id}/share. A nil
 // field stays out of the body. ExpiresAt is a time in RFC 3339; "" means no end.
 type ArtifactShare struct {
-	Password  *string
-	Follow    *string
-	Version   *int
-	Data      *string
-	Actions   *[]string
-	ExpiresAt *string
+	Access        *string // public | password | saved
+	Password      *string
+	SavedPassword *string // the id or the name of a saved password
+	Follow        *string
+	Version       *int
+	Data          *string
+	Actions       *[]string
+	ExpiresAt     *string
 }
 
 func (s ArtifactShare) body() map[string]any {
 	body := map[string]any{}
+	if s.Access != nil {
+		body["access"] = *s.Access
+	}
 	if s.Password != nil {
 		body["password"] = *s.Password
+	}
+	if s.SavedPassword != nil {
+		body["saved_password"] = *s.SavedPassword
 	}
 	if s.Follow != nil {
 		body["follow"] = *s.Follow
@@ -3774,6 +3782,50 @@ func (a ArtifactRef) ShareStop(confirm bool) HTTPRequest {
 func (a ArtifactRef) ShareSync() HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: a.path("/share/sync", nil)}
 }
+
+// SharePasswordsPath builds GET /v1/share-passwords.
+func SharePasswordsPath() string { return "/v1/share-passwords" }
+
+// SharePasswordGeneratePath builds GET /v1/share-passwords/generate.
+func SharePasswordGeneratePath() string { return "/v1/share-passwords/generate" }
+
+// SharePasswordAdd builds POST /v1/share-passwords. A nil password makes Trebi generate one.
+func SharePasswordAdd(name string, password *string) HTTPRequest {
+	body := map[string]any{"name": name}
+	if password != nil {
+		body["password"] = *password
+	}
+	return HTTPRequest{Method: "POST", Path: SharePasswordsPath(), Body: body}
+}
+
+// SharePasswordPatch builds PATCH /v1/share-passwords/{ref}. A nil field keeps
+// its value. ifRevision 0 sends no If-Match.
+func SharePasswordPatch(ref string, name, password *string, ifRevision int, confirm bool) HTTPRequest {
+	body := map[string]any{}
+	if name != nil {
+		body["name"] = *name
+	}
+	if password != nil {
+		body["password"] = *password
+	}
+	req := HTTPRequest{Method: "PATCH", Path: withQuery(sharePasswordPath(ref), confirmQ(confirm)), Body: body}
+	if ifRevision > 0 {
+		req.IfMatch = strconv.Itoa(ifRevision)
+	}
+	return req
+}
+
+// SharePasswordDelete builds DELETE /v1/share-passwords/{ref}.
+func SharePasswordDelete(ref string, confirm bool) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: withQuery(sharePasswordPath(ref), confirmQ(confirm))}
+}
+
+// SharePasswordReveal builds POST /v1/share-passwords/{ref}/reveal.
+func SharePasswordReveal(ref string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: sharePasswordPath(ref) + "/reveal"}
+}
+
+func sharePasswordPath(ref string) string { return "/v1/share-passwords/" + url.PathEscape(ref) }
 
 // Pin builds POST or DELETE /v1/artifacts/{id}/versions/{n}/pin.
 func (a ArtifactRef) Pin(n string, on bool) HTTPRequest {

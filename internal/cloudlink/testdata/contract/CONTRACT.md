@@ -223,14 +223,14 @@ The daemon uploads files to the cloud. The cloud stores each file by its sha256,
 - `auth` is how a viewer gets access (`share-auth.v1.json`). `auth.kind` is `none`, `password`, or `saved`.
 - `none`: the share is public. Anyone with the link can read it. The request has no `password`, and `actions` must be empty (400 `validation`).
 - `password`: the share has its own password. `password` is required on create and when the kind changes to `password`.
-- `saved`: the share uses a saved password. `auth.password_id` must name a saved password of the signing machine (400 `validation` otherwise). The request has no `password`.
+- `saved`: the share uses a saved password. `auth.password_id` must name a saved password of the signing machine (400 `unknown_password` otherwise). The daemon then saves the password again and sends the request once more. The request has no `password`.
 - Each change of `auth.kind` or `auth.password_id` raises `password_version` and ends each open viewer token.
 - The share host sends `X-Robots-Tag: noindex, nofollow` on each answer.
 - `files` lists each file of the shared version by `path`, `sha256` (64 lowercase hex chars), `mime`, and `size` in bytes. Parquet files of datasets are files under `data/`. `datasets` names each dataset with the path of its index file in `index_path`.
 - `PUT /v1/shares/{id}` answers 409 `missing_blobs` (`share-missing-error.v1.json`) when a file of the request is not in storage. `missing` lists the hashes. The daemon uploads them and sends the request again.
 - `POST /v1/shares/blobs/check` takes at most 500 hashes and answers the hashes that the cloud does not hold. A file above 64 MiB goes in parts. The cloud checks the sha256 and the size when the upload completes. A mismatch answers 422 `blob_mismatch`.
 - `DELETE /v1/shares/{id}` ends the share. The cloud removes its rows. A later open of the link is a 404. A machine that leaves the account loses its shares.
-- An error is `{"error":{"code","message"}}`. The codes are `shares_required` (403, the plan has no `hosted_shares`), `not_found`, `exists`, `missing_blobs`, `blob_mismatch`, `quota_exceeded` (413), `rate_limited`, `validation`, and `in_use` (409).
+- An error is `{"error":{"code","message"}}`. The codes are `shares_required` (403, the plan has no `hosted_shares`), `not_found`, `exists`, `missing_blobs`, `blob_mismatch`, `quota_exceeded` (413), `rate_limited`, `validation`, `unknown_password` (400), and `in_use` (409).
 
 ### Saved passwords
 

@@ -31,6 +31,22 @@ var (
 	ErrNotGranted = errors.New("sharing needs the Trebi Pro Cloud plan")
 	// ErrShareExists means that the artifact already has a share.
 	ErrShareExists = errors.New("the artifact is already shared")
+	// ErrPasswordInUse means that a share uses the saved password.
+	ErrPasswordInUse = errors.New("the saved password is in use by a share")
+	// ErrPasswordNameTaken means that another saved password has the name.
+	ErrPasswordNameTaken = errors.New("a saved password has this name")
+)
+
+// ShareAccess is who can open a share.
+type ShareAccess string
+
+// The values of ShareAccess. A public share needs only the link. A password
+// share has its own password, and Trebi keeps no copy of it. A saved share
+// uses a saved password that many shares can use.
+const (
+	AccessPublic   ShareAccess = "public"
+	AccessPassword ShareAccess = "password"
+	AccessSaved    ShareAccess = "saved"
 )
 
 // ShareFollow is which version a share shows.
@@ -69,6 +85,7 @@ const (
 	shareParquet     = "application/vnd.apache.parquet"
 	shareRetryAfter  = 10 * time.Minute // a syncing row older than this is a crash leftover
 	shareErrorMax    = 500
+	shareWorkTimeout = 15 * time.Minute // a dropped client does not stop the work of a share before this
 )
 
 // ShareCloud is the part of the cloud link that a share uses. cloudlink.Service implements it.
@@ -79,15 +96,22 @@ type ShareCloud interface {
 	MissingBlobs(ctx context.Context, shas []string) ([]string, error)
 	PutBlob(ctx context.Context, sha string, size int64, open func() (io.ReadCloser, error)) error
 	PublishRuntime(ctx context.Context, key string, req cloudlink.ShareRuntimeRequest) (cloudlink.ShareRuntimeResponse, error)
+	CreateSharePassword(ctx context.Context, req cloudlink.SharePasswordRequest) (cloudlink.SharePasswordRecord, error)
+	ChangeSharePassword(ctx context.Context, id string, req cloudlink.SharePasswordRequest) (cloudlink.SharePasswordRecord, error)
+	DeleteSharePassword(ctx context.Context, id string) error
 	Entitlement() entitle.State
 }
 
 // Share is the hosted share of one artifact. It never holds the password.
-// The URL is empty while the share stops.
+// The URL is empty while the share stops. PasswordID and PasswordName name
+// the saved password of a share with access saved.
 type Share struct {
 	ArtifactID      string      `json:"artifact_id"`
 	ID              string      `json:"id"`
 	URL             string      `json:"url,omitempty"`
+	Access          ShareAccess `json:"access"`
+	PasswordID      string      `json:"password_id,omitempty"`
+	PasswordName    string      `json:"password_name,omitempty"`
 	Follow          ShareFollow `json:"follow"`
 	Version         int         `json:"version"`
 	Data            ShareData   `json:"data"`
@@ -103,27 +127,35 @@ type Share struct {
 	UpdatedAt       time.Time   `json:"updated_at"`
 }
 
-// ShareOpts is a new share. Password is required. Follow defaults to newest,
-// Data to copy. Version is for follow version; zero is the newest version.
-// A nil ExpiresAt means that the link does not end.
+// ShareOpts is a new share. Access is required, so that a forgotten password
+// never makes a public link. Access password needs Password. Access saved
+// needs SavedPassword, the id or the name of a saved password. Follow defaults
+// to newest, Data to copy. Version is for follow version; zero is the newest
+// version. A nil ExpiresAt means that the link does not end.
 type ShareOpts struct {
-	ArtifactID string
-	Password   string
-	Follow     ShareFollow
+	ArtifactID    string
+	Access        ShareAccess
+	Password      string
+	SavedPassword string
+	Follow        ShareFollow
 	Version    int
 	Data       ShareData
 	Actions    []string
-	ExpiresAt  *time.Time
+	ExpiresAt     *time.Time
 }
 
-// SharePatch changes a share. A nil field keeps its value. Expires "" sets no end.
+// SharePatch changes a share. A nil field keeps its value. Expires "" sets no
+// end. A change to access password needs Password; a change to access saved
+// needs SavedPassword.
 type SharePatch struct {
-	Password  *string
-	Follow    *ShareFollow
-	Version   *int
-	Data      *ShareData
-	Actions   *[]string
-	ExpiresAt *string // RFC3339, or empty for no end
+	Password      *string
+	Follow        *ShareFollow
+	Version       *int
+	Data          *ShareData
+	Actions       *[]string
+	ExpiresAt     *string // RFC3339, or empty for no end
+	Access        *ShareAccess
+	SavedPassword *string
 }
 
 // ShareRefusedError is a live call that this machine does not serve.
@@ -138,6 +170,7 @@ type Shares struct {
 	cloud ShareCloud
 	st    *store.Store
 	lib   *elements.Library // nil leaves the runtime builds to the cloud
+	pw    *SharePasswords   // nil turns off access saved
 	log   *slog.Logger
 	now   func() time.Time
 	locks datasetLocks // one writer for each artifact
@@ -160,18 +193,35 @@ func (s *Shares) WithRuntime(lib *elements.Library) *Shares {
 	return s
 }
 
+// WithPasswords sets the saved passwords that a share with access saved uses.
+func (s *Shares) WithPasswords(p *SharePasswords) *Shares {
+	s.pw = p
+	return s
+}
+
+// Detach returns the context of the work of a share. A client that drops the
+// request does not stop a create halfway, which would leave a share in the
+// cloud with no row. The work still ends after shareWorkTimeout.
+func (s *Shares) Detach(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), shareWorkTimeout)
+}
+
 const shareCols = `artifact_id, share_id, url, follow, version_n, data_mode, actions_json, expires_at, password_version,
-  uploaded_version, data_at, state, error, revision, created_at, updated_at`
+  uploaded_version, data_at, state, error, revision, created_at, updated_at, access, password_id`
+
+const shareSelect = `SELECT h.artifact_id, h.share_id, h.url, h.follow, h.version_n, h.data_mode, h.actions_json, h.expires_at,
+  h.password_version, h.uploaded_version, h.data_at, h.state, h.error, h.revision, h.created_at, h.updated_at, h.access,
+  h.password_id, COALESCE(p.name, '') FROM artifact_shares h LEFT JOIN share_passwords p ON p.id = h.password_id`
 
 func scanShare(row scanner) (Share, error) {
 	var sh Share
-	var follow, data, state, actions, expires, dataAt, created, updated string
+	var follow, data, state, actions, expires, dataAt, created, updated, access string
 	err := row.Scan(&sh.ArtifactID, &sh.ID, &sh.URL, &follow, &sh.Version, &data, &actions, &expires, &sh.PasswordVersion,
-		&sh.UploadedVersion, &dataAt, &state, &sh.Error, &sh.Revision, &created, &updated)
+		&sh.UploadedVersion, &dataAt, &state, &sh.Error, &sh.Revision, &created, &updated, &access, &sh.PasswordID, &sh.PasswordName)
 	if err != nil {
 		return Share{}, err
 	}
-	sh.Follow, sh.Data, sh.State = ShareFollow(follow), ShareData(data), ShareState(state)
+	sh.Follow, sh.Data, sh.State, sh.Access = ShareFollow(follow), ShareData(data), ShareState(state), ShareAccess(access)
 	sh.Actions = []string{}
 	_ = json.Unmarshal([]byte(actions), &sh.Actions) // the service writes this JSON
 	if expires != "" {
@@ -191,7 +241,7 @@ func scanShare(row scanner) (Share, error) {
 
 // Get returns the share of an artifact.
 func (s *Shares) Get(ctx context.Context, artifactID string) (Share, error) {
-	sh, err := scanShare(s.st.DB().QueryRowContext(ctx, `SELECT `+shareCols+` FROM artifact_shares WHERE artifact_id=?`, artifactID))
+	sh, err := scanShare(s.st.DB().QueryRowContext(ctx, shareSelect+` WHERE h.artifact_id=?`, artifactID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Share{}, fmt.Errorf("%w: the artifact is not shared", ErrNotFound)
 	}
@@ -199,7 +249,8 @@ func (s *Shares) Get(ctx context.Context, artifactID string) (Share, error) {
 }
 
 // Share makes the share: it uploads the files, makes the share in the cloud,
-// and keeps the row. A failure leaves no row, because Trebi keeps no password to retry with.
+// and keeps the row. A failure leaves no row, because Trebi keeps no one-time
+// password to retry with. A client that drops the request does not stop the work.
 func (s *Shares) Share(ctx context.Context, o ShareOpts) (Share, error) {
 	a, err := s.svc.Get(ctx, o.ArtifactID)
 	if err != nil {
@@ -209,24 +260,26 @@ func (s *Shares) Share(ctx context.Context, o ShareOpts) (Share, error) {
 		return Share{}, err
 	}
 	defer s.locks.lock(a.ID)()
+	ctx, cancel := s.Detach(ctx)
+	defer cancel()
 	if _, err := s.Get(ctx, a.ID); err == nil {
 		return Share{}, ErrShareExists
 	} else if !errors.Is(err, ErrNotFound) {
 		return Share{}, err
 	}
-	if utf8.RuneCountInString(o.Password) < MinSharePassword {
-		return Share{}, invalid("password", "must have at least %d characters", MinSharePassword)
-	}
 	now := s.now()
 	sh := Share{
-		ArtifactID: a.ID, Follow: cmpShare(o.Follow, FollowNewest), Data: cmpShare(o.Data, DataCopy), Version: o.Version,
+		ArtifactID: a.ID, Access: o.Access, Follow: cmpShare(o.Follow, FollowNewest), Data: cmpShare(o.Data, DataCopy), Version: o.Version,
 		Actions: normalizeActions(o.Actions), ExpiresAt: o.ExpiresAt, State: ShareActive, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := s.checkAccess(ctx, &sh, "", o.Password, o.SavedPassword); err != nil {
+		return Share{}, err
 	}
 	n, err := s.target(ctx, a, &sh)
 	if err != nil {
 		return Share{}, err
 	}
-	rec, err := s.push(ctx, a, &sh, n, o.Password, "")
+	rec, err := s.push(ctx, a, &sh, n, o.Password)
 	if err != nil {
 		return Share{}, err
 	}
@@ -241,13 +294,16 @@ func (s *Shares) Share(ctx context.Context, o ShareOpts) (Share, error) {
 }
 
 // Update changes the settings of a share and sends them to the cloud. A new
-// password ends the open viewer sessions. ifRevision 0 skips the revision check.
+// password or a new access ends the open viewer sessions. ifRevision 0 skips
+// the revision check.
 func (s *Shares) Update(ctx context.Context, artifactID string, p SharePatch, ifRevision int64) (Share, error) {
 	a, err := s.svc.Get(ctx, artifactID)
 	if err != nil {
 		return Share{}, err
 	}
 	defer s.locks.lock(a.ID)()
+	ctx, cancel := s.Detach(ctx)
+	defer cancel()
 	sh, err := s.Get(ctx, a.ID)
 	if err != nil {
 		return Share{}, err
@@ -261,7 +317,7 @@ func (s *Shares) Update(ctx context.Context, artifactID string, p SharePatch, if
 	if err := s.grant(); err != nil {
 		return Share{}, err
 	}
-	password, err := s.apply(&sh, p)
+	password, err := s.apply(ctx, &sh, p)
 	if err != nil {
 		return Share{}, err
 	}
@@ -269,7 +325,7 @@ func (s *Shares) Update(ctx context.Context, artifactID string, p SharePatch, if
 	if err != nil {
 		return Share{}, err
 	}
-	rec, err := s.push(ctx, a, &sh, n, "", password)
+	rec, err := s.push(ctx, a, &sh, n, password)
 	if err != nil {
 		return Share{}, err
 	}
@@ -306,7 +362,7 @@ func (s *Shares) Sync(ctx context.Context, artifactID string) error {
 	if err != nil {
 		return s.fail(ctx, a, sh, err)
 	}
-	if _, err := s.push(ctx, a, &sh, n, "", ""); err != nil {
+	if _, err := s.push(ctx, a, &sh, n, ""); err != nil {
 		return s.fail(ctx, a, sh, err)
 	}
 	sh.State, sh.Error = ShareActive, ""
@@ -465,13 +521,17 @@ func (s *Shares) grant() error {
 }
 
 // apply puts p on sh and returns the new password, or "".
-func (s *Shares) apply(sh *Share, p SharePatch) (string, error) {
-	var password string
+func (s *Shares) apply(ctx context.Context, sh *Share, p SharePatch) (string, error) {
+	prev := sh.Access
+	var password, ref string
 	if p.Password != nil {
-		if utf8.RuneCountInString(*p.Password) < MinSharePassword {
-			return "", invalid("password", "must have at least %d characters", MinSharePassword)
-		}
 		password = *p.Password
+	}
+	if p.SavedPassword != nil {
+		ref = *p.SavedPassword
+	}
+	if p.Access != nil {
+		sh.Access = *p.Access
 	}
 	if p.Follow != nil {
 		sh.Follow = *p.Follow
@@ -495,7 +555,62 @@ func (s *Shares) apply(sh *Share, p SharePatch) (string, error) {
 			sh.ExpiresAt = &t
 		}
 	}
-	return password, nil
+	if p.Password != nil && password == "" {
+		return "", invalid("password", "must have at least %d characters", MinSharePassword)
+	}
+	return password, s.checkAccess(ctx, sh, prev, password, ref)
+}
+
+// checkAccess applies the rules of the access of sh. prev is the access
+// before a change, or "" for a new share. password is a new one-time password
+// and ref a saved password, by id or name. A saved password sets
+// sh.PasswordID. A public share takes no password and no actions: the
+// service never clears the actions of a share by itself.
+func (s *Shares) checkAccess(ctx context.Context, sh *Share, prev ShareAccess, password, ref string) error {
+	switch sh.Access {
+	case AccessPublic, AccessPassword, AccessSaved:
+	case "":
+		return invalid("access", "is required: %s, %s, or %s", AccessPublic, AccessPassword, AccessSaved)
+	default:
+		return invalid("access", "must be %s, %s, or %s", AccessPublic, AccessPassword, AccessSaved)
+	}
+	if password != "" && sh.Access != AccessPassword {
+		return invalid("password", "only a link with access %s takes a password", AccessPassword)
+	}
+	if ref != "" && sh.Access != AccessSaved {
+		return invalid("saved_password", "only a link with access %s takes a saved password", AccessSaved)
+	}
+	switch sh.Access {
+	case AccessPublic:
+		sh.PasswordID, sh.PasswordName = "", ""
+		if len(sh.Actions) > 0 {
+			return invalid("actions", "a link with no password cannot let viewers change data")
+		}
+	case AccessPassword:
+		sh.PasswordID, sh.PasswordName = "", ""
+		if (prev != AccessPassword || password != "") && utf8.RuneCountInString(password) < MinSharePassword {
+			return invalid("password", "must have at least %d characters", MinSharePassword)
+		}
+	case AccessSaved:
+		if ref == "" {
+			if prev != AccessSaved {
+				return invalid("saved_password", "is required: give the name of a saved password")
+			}
+			return nil
+		}
+		if s.pw == nil {
+			return invalid("saved_password", "saved passwords are off on this machine")
+		}
+		pw, err := s.pw.Get(ctx, ref)
+		if errors.Is(err, ErrNotFound) {
+			return invalid("saved_password", "%q is not a saved password", ref)
+		}
+		if err != nil {
+			return err
+		}
+		sh.PasswordID, sh.PasswordName = pw.ID, pw.Name
+	}
+	return nil
 }
 
 // target finds the version that sh shows and checks the settings of sh.
@@ -614,10 +729,12 @@ type sharePayload struct {
 	runtime []runtimeBuild
 }
 
-// push sends the copy of version n to the cloud. A create has no id and sends
-// the password. An update sends a password only when the owner changes it.
-// It updates sh with what the copy holds, and does not write the row.
-func (s *Shares) push(ctx context.Context, a Artifact, sh *Share, n int, createPassword, newPassword string) (cloudlink.ShareRecord, error) {
+// push sends the copy of version n to the cloud. password is a new one-time
+// password: the password of a create, or of an update that changes it. A
+// share with access saved sends the cloud id of its saved password, and makes
+// the cloud row on first use. It updates sh with what the copy holds, and
+// does not write the row.
+func (s *Shares) push(ctx context.Context, a Artifact, sh *Share, n int, password string) (cloudlink.ShareRecord, error) {
 	pl, err := s.payload(ctx, a, *sh, n)
 	if err != nil {
 		return cloudlink.ShareRecord{}, err
@@ -630,24 +747,46 @@ func (s *Shares) push(ctx context.Context, a Artifact, sh *Share, n int, createP
 	if err := s.upload(ctx, pl.files, nil); err != nil {
 		return cloudlink.ShareRecord{}, err
 	}
-	send := func() (cloudlink.ShareRecord, error) {
-		req := pl.req
-		if sh.ID == "" {
-			req.Password = createPassword
-			return s.cloud.CreateShare(ctx, req)
+	pl.req.Password = password
+	if sh.Access == AccessSaved {
+		if s.pw == nil {
+			return cloudlink.ShareRecord{}, invalid("saved_password", "saved passwords are off on this machine")
 		}
-		req.Password = newPassword
-		return s.cloud.UpdateShare(ctx, sh.ID, req)
+		id, err := s.pw.ensureCloud(ctx, sh.PasswordID, "")
+		if err != nil {
+			return cloudlink.ShareRecord{}, s.cloudErr(err)
+		}
+		pl.req.Auth.PasswordID = id
+	}
+	send := func() (cloudlink.ShareRecord, error) {
+		if sh.ID == "" {
+			return s.cloud.CreateShare(ctx, pl.req)
+		}
+		return s.cloud.UpdateShare(ctx, sh.ID, pl.req)
 	}
 	rec, err := send()
-	var missing *cloudlink.MissingBlobsError
-	if errors.As(err, &missing) {
-		if err = s.upload(ctx, pl.files, missing.Missing); err == nil {
-			rec, err = send()
+	// Each fix runs once: the upload of the files that the cloud lacks, and a
+	// new cloud row for a saved password that the cloud does not know, for
+	// example after a link to another account.
+	var uploaded, renewed bool
+	for err != nil {
+		var missing *cloudlink.MissingBlobsError
+		var api *cloudlink.APIError
+		switch {
+		case errors.As(err, &missing) && !uploaded:
+			uploaded = true
+			if err = s.upload(ctx, pl.files, missing.Missing); err != nil {
+				return cloudlink.ShareRecord{}, err
+			}
+		case sh.Access == AccessSaved && !renewed && errors.As(err, &api) && api.Code == cloudlink.CodeUnknownPassword:
+			renewed = true
+			if pl.req.Auth.PasswordID, err = s.pw.ensureCloud(ctx, sh.PasswordID, pl.req.Auth.PasswordID); err != nil {
+				return cloudlink.ShareRecord{}, s.cloudErr(err)
+			}
+		default:
+			return cloudlink.ShareRecord{}, s.cloudErr(err)
 		}
-	}
-	if err != nil {
-		return cloudlink.ShareRecord{}, s.cloudErr(err)
+		rec, err = send()
 	}
 	sh.UploadedVersion = n
 	sh.DataAt = nil
@@ -751,7 +890,7 @@ func (s *Shares) payload(ctx context.Context, a Artifact, sh Share, n int) (shar
 	pl := sharePayload{files: files}
 	pl.req = cloudlink.ShareRequest{
 		ArtifactID: a.ID, Title: a.Title, Type: string(a.Kind), Follow: string(sh.Follow), Version: n, Data: string(sh.Data),
-		Actions: sh.Actions, Auth: cloudlink.ShareAuth{Kind: "password"}, Datasets: datasets,
+		Actions: sh.Actions, Auth: sh.cloudAuth(), Datasets: datasets,
 		Files: make([]cloudlink.ShareFile, len(files)),
 	}
 	if sh.ExpiresAt != nil {
@@ -1007,6 +1146,17 @@ func runtimeKeys(a Artifact, v Version, react bool, files []shareFile) (map[stri
 	return keys, nil
 }
 
+// cloudAuth is the auth of the cloud request. push fills the id of a saved password.
+func (sh Share) cloudAuth() cloudlink.ShareAuth {
+	switch sh.Access {
+	case AccessPublic:
+		return cloudlink.ShareAuth{Kind: cloudlink.ShareAuthNone}
+	case AccessSaved:
+		return cloudlink.ShareAuth{Kind: cloudlink.ShareAuthSaved}
+	}
+	return cloudlink.ShareAuth{Kind: cloudlink.ShareAuthPassword}
+}
+
 // write saves the row and puts the event on the bus.
 func (s *Shares) write(ctx context.Context, a Artifact, sh Share, create bool) error {
 	sh.UpdatedAt = s.now()
@@ -1024,15 +1174,18 @@ func (s *Shares) write(ctx context.Context, a Artifact, sh Share, create bool) e
 	}
 	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		if create {
-			_, err := tx.ExecContext(ctx, `INSERT INTO artifact_shares (`+shareCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			_, err := tx.ExecContext(ctx, `INSERT INTO artifact_shares (`+shareCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				sh.ArtifactID, sh.ID, sh.URL, string(sh.Follow), sh.Version, string(sh.Data), string(actions), expires, sh.PasswordVersion,
-				sh.UploadedVersion, dataAt, string(sh.State), sh.Error, sh.Revision, fmtTime(sh.CreatedAt), fmtTime(sh.UpdatedAt))
+				sh.UploadedVersion, dataAt, string(sh.State), sh.Error, sh.Revision, fmtTime(sh.CreatedAt), fmtTime(sh.UpdatedAt),
+				string(sh.Access), sh.PasswordID)
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE artifact_shares SET share_id=?, url=?, follow=?, version_n=?, data_mode=?, actions_json=?,
-  expires_at=?, password_version=?, uploaded_version=?, data_at=?, state=?, error=?, revision=?, updated_at=? WHERE artifact_id=?`,
+  expires_at=?, password_version=?, uploaded_version=?, data_at=?, state=?, error=?, revision=?, updated_at=?, access=?, password_id=?
+  WHERE artifact_id=?`,
 			sh.ID, sh.URL, string(sh.Follow), sh.Version, string(sh.Data), string(actions), expires, sh.PasswordVersion,
-			sh.UploadedVersion, dataAt, string(sh.State), sh.Error, sh.Revision, fmtTime(sh.UpdatedAt), sh.ArtifactID)
+			sh.UploadedVersion, dataAt, string(sh.State), sh.Error, sh.Revision, fmtTime(sh.UpdatedAt), string(sh.Access), sh.PasswordID,
+			sh.ArtifactID)
 		return err
 	}, s.event(action, a, sh))
 	return err
@@ -1143,6 +1296,8 @@ func (p page) checkShare(req *Request) error {
 		return nil
 	}
 	switch {
+	case !read && sh.Access == AccessPublic:
+		return &ShareRefusedError{Code: "not_picked", Message: "A link with no password does not allow changes."}
 	case read && sh.Data == DataCopy:
 		return &ShareRefusedError{Code: "copy_mode", Message: "This share shows a copy of the data. The page reads the copy, not this machine."}
 	case !read && !slices.Contains(sh.Actions, action):

@@ -107,9 +107,10 @@ type Server struct {
 	requests   *requests.Service
 	chains     *chains.Service
 	artifacts  *artifacts.Service
-	shares     *artifacts.Shares // nil until bound
-	elements   *elements.Library // nil answers 404 at /_t/
-	artModel   artifacts.Model   // answers the ask capability of a page; nil until bound
+	shares     *artifacts.Shares         // nil until bound
+	sharePws   *artifacts.SharePasswords // nil until bound
+	elements   *elements.Library         // nil answers 404 at /_t/
+	artModel   artifacts.Model           // answers the ask capability of a page; nil until bound
 	decisions  *decisions.Service
 	launch     *launch.Launcher
 	state      *state.Store

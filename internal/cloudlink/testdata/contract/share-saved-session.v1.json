@@ -1,0 +1,55 @@
+{
+  "password": "plum-orbit-carpet-41",
+  "password_request": {
+    "password": "plum-orbit-carpet-41"
+  },
+  "shares": [
+    {
+      "artifact_id": "art_01ja4000000000000000000011",
+      "title": "Pricing",
+      "type": "html",
+      "follow": "newest",
+      "version": 1,
+      "data": "copy",
+      "actions": [],
+      "auth": {
+        "kind": "saved"
+      },
+      "files": [
+        {
+          "path": "index.html",
+          "sha256": "2fd68b28f014e69fe394a588c30adf97ed505f80fdd8b3a46de9e568661f0224",
+          "mime": "text/html; charset=utf-8",
+          "size": 16
+        }
+      ],
+      "datasets": []
+    },
+    {
+      "artifact_id": "art_01ja4000000000000000000012",
+      "title": "Roadmap",
+      "type": "html",
+      "follow": "newest",
+      "version": 1,
+      "data": "copy",
+      "actions": [],
+      "auth": {
+        "kind": "saved"
+      },
+      "files": [
+        {
+          "path": "index.html",
+          "sha256": "17c66e4190909d3dadb8a736d6e7820713f08a0ecabb5c6f1699b1eb4a90f441",
+          "mime": "text/html; charset=utf-8",
+          "size": 16
+        }
+      ],
+      "datasets": []
+    }
+  ],
+  "blobs": {
+    "17c66e4190909d3dadb8a736d6e7820713f08a0ecabb5c6f1699b1eb4a90f441": "PGgxPnJvYWRtYXA8L2gxPg==",
+    "2fd68b28f014e69fe394a588c30adf97ed505f80fdd8b3a46de9e568661f0224": "PGgxPnByaWNpbmc8L2gxPg=="
+  },
+  "new_password": "fig-lamp-river-hill-07"
+}

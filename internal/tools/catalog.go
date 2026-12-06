@@ -4453,14 +4453,13 @@ func artifactWriteActions() map[string]Action { //nolint:funlen // static action
 			e.Destructive = true
 			return e
 		}(),
-		"share": ref("PUT /v1/artifacts/{id}/share", Input{"artifact": "weekly-report", "workspace": "ws1", "password": "correct horse", "confirm": true},
+		"share": ref("PUT /v1/artifacts/{id}/share", Input{"artifact": "weekly-report", "workspace": "ws1", "access": "password", "password": "correct horse", "confirm": true},
 			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
-				password, pwErr := in.reqStr("password")
+				_, accessErr := in.reqStr("access")
 				spec, confirm, err := shareFields(in)
-				if err := errors.Join(pwErr, err); err != nil {
+				if err := errors.Join(accessErr, err); err != nil {
 					return request.HTTPRequest{}, err
 				}
-				spec.Password = &password
 				return a.SharePut(spec, confirm), nil
 			}),
 		"share_update": ref("PATCH /v1/artifacts/{id}/share", Input{"artifact": "weekly-report", "workspace": "ws1", "follow": "version", "version": 2.0, "confirm": true},
@@ -4488,6 +4487,40 @@ func artifactWriteActions() map[string]Action { //nolint:funlen // static action
 			func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
 				return a.ShareSync(), nil
 			}),
+		"share_passwords": act("GET /v1/share-passwords", Input{}, func(Input) (request.HTTPRequest, error) {
+			return mcpGet(request.SharePasswordsPath()), nil
+		}),
+		"share_password_generate": act("GET /v1/share-passwords/generate", Input{}, func(Input) (request.HTTPRequest, error) {
+			return mcpGet(request.SharePasswordGeneratePath()), nil
+		}),
+		"share_password_add": act("POST /v1/share-passwords", Input{"name": "Clients", "password": "plum-orbit-carpet-41"}, func(in Input) (request.HTTPRequest, error) {
+			name, err := in.reqStr("name")
+			password, pwErr := in.presentStr("password")
+			if err := errors.Join(err, pwErr); err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return request.SharePasswordAdd(name, password), nil
+		}),
+		"share_password_change": act("PATCH /v1/share-passwords/{ref}", Input{"saved_password": "Clients", "password": "plum-orbit-carpet-41", "confirm": true},
+			func(in Input) (request.HTTPRequest, error) {
+				ref, refErr := in.reqStr("saved_password")
+				name, nameErr := in.presentStr("name")
+				password, pwErr := in.presentStr("password")
+				rev, _, revErr := in.num("revision")
+				confirm, flagErr := in.flag("confirm")
+				if err := errors.Join(refErr, nameErr, pwErr, revErr, flagErr); err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.SharePasswordPatch(ref, name, password, rev, confirm), nil
+			}),
+		"share_password_delete": del("DELETE /v1/share-passwords/{ref}", Input{"saved_password": "Clients", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
+			ref, err := in.reqStr("saved_password")
+			confirm, flagErr := in.flag("confirm")
+			if err := errors.Join(err, flagErr); err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return request.SharePasswordDelete(ref, confirm), nil
+		}),
 		"send": ref("POST /v1/artifacts/{id}/versions/{n}/send", withV, func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
 			mode, err := in.str("mode")
 			if err != nil {
@@ -4501,7 +4534,9 @@ func artifactWriteActions() map[string]Action { //nolint:funlen // static action
 // shareFields reads the fields of share and share_update. A field that the
 // input leaves out stays out of the request. expires_at "" means no end.
 func shareFields(in Input) (spec request.ArtifactShare, confirm bool, err error) {
-	var errs [6]error
+	var errs [8]error
+	spec.Access, errs[6] = in.presentStr("access")
+	spec.SavedPassword, errs[7] = in.presentStr("saved_password")
 	spec.Password, errs[0] = in.presentStr("password")
 	spec.Follow, errs[1] = in.presentStr("follow")
 	spec.Data, errs[2] = in.presentStr("data")

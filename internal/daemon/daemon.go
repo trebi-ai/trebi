@@ -153,6 +153,8 @@ type ControlPlane struct {
 	Artifacts *artifacts.Service
 	// Shares keeps the hosted share of each artifact in the cloud.
 	Shares *artifacts.Shares
+	// SharePasswords keeps the saved passwords that shares use.
+	SharePasswords *artifacts.SharePasswords
 	// ArtifactModel answers the ask capability of a page.
 	ArtifactModel artifacts.Model
 	Decisions     *decisions.Service
@@ -338,41 +340,44 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	}
 	artGate := artifacts.NewRunGate(artSvc, r, nil)
 	shares := artifacts.NewShares(st, artSvc, cl)
+	sharePws := artifacts.NewSharePasswords(shares, secrets.HomeDir())
+	shares.WithPasswords(sharePws)
 	em.WithArtifacts(artSvc)
 	parker := runs.NewParker(r, launcher, reqSvc, chainSvc, artGate, runs.NewRestartGate(r))
 	r.SetParker(parker)
 	c := &ControlPlane{
-		Store:         st,
-		Runs:          r,
-		Workspaces:    ws,
-		Files:         fs,
-		Proposals:     proposalSvc,
-		Skills:        sk,
-		Schedule:      sched,
-		Connectors:    connector,
-		Secrets:       sec,
-		Catalog:       catalog,
-		Policy:        pol,
-		Reaper:        runs.NewReaper(r).WithInterval(opts.ReaperInterval),
-		Conversations: conv,
-		Channels:      ch,
-		Outbox:        ob,
-		Harness:       harness.New(st, agentcli.DefaultDriver{}, harness.Options{Visor: r.HarnessVisor}),
-		Email:         em,
-		Cloud:         cl,
-		Webhooks:      hk,
-		Launcher:      launcher,
-		Requests:      reqSvc,
-		Chains:        chainSvc,
-		Artifacts:     artSvc,
-		Shares:        shares,
-		Parker:        parker,
-		State:         stateStore,
-		Pauses:        pz,
-		Onboarding:    onb,
-		Opts:          opts,
-		log:           slog.Default().With("source", "daemon"),
-		queue:         q,
+		Store:          st,
+		Runs:           r,
+		Workspaces:     ws,
+		Files:          fs,
+		Proposals:      proposalSvc,
+		Skills:         sk,
+		Schedule:       sched,
+		Connectors:     connector,
+		Secrets:        sec,
+		Catalog:        catalog,
+		Policy:         pol,
+		Reaper:         runs.NewReaper(r).WithInterval(opts.ReaperInterval),
+		Conversations:  conv,
+		Channels:       ch,
+		Outbox:         ob,
+		Harness:        harness.New(st, agentcli.DefaultDriver{}, harness.Options{Visor: r.HarnessVisor}),
+		Email:          em,
+		Cloud:          cl,
+		Webhooks:       hk,
+		Launcher:       launcher,
+		Requests:       reqSvc,
+		Chains:         chainSvc,
+		Artifacts:      artSvc,
+		Shares:         shares,
+		SharePasswords: sharePws,
+		Parker:         parker,
+		State:          stateStore,
+		Pauses:         pz,
+		Onboarding:     onb,
+		Opts:           opts,
+		log:            slog.Default().With("source", "daemon"),
+		queue:          q,
 	}
 	c.Usage = harness.NewUsagePoller(harness.NewUsageStore(st), c.Harness, harness.UsagePollEvery).WithReadHook(c)
 	pz.SetEndHook(c)

@@ -75,6 +75,7 @@ func TestOwnerOf(t *testing.T) {
 		"mobile_relay_key":                        {Kind: secrets.OwnerMobile, Label: "Phones and tablets", Link: "/settings/phones"},
 		"machine_link_01ABC":                      {Kind: secrets.OwnerMachine, Label: "Machines", Link: "/settings/machines"},
 		"assistant.api_key":                       {Kind: secrets.OwnerAssistant, Label: "Assistant", Link: "/settings/assistant"},
+		"share_password_spw_1":                    {Kind: secrets.OwnerSharing, Label: "Saved passwords", Link: "/settings/sharing"},
 	} {
 		if got, ok := secrets.OwnerOf(name, label); !ok || got != want {
 			t.Errorf("%s: %+v %v, want %+v", name, got, ok, want)

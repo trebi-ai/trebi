@@ -20,15 +20,20 @@ import (
 // BindShares swaps in the share service of the daemon.
 func (s *Server) BindShares(sh *artifacts.Shares) { bind(&s.shares, sh) }
 
+// BindSharePasswords swaps in the saved passwords of the daemon.
+func (s *Server) BindSharePasswords(p *artifacts.SharePasswords) { bind(&s.sharePws, p) }
+
 // shareBody is the body of PUT and PATCH /v1/artifacts/{id}/share. A nil
 // field keeps its value on a PATCH. ExpiresAt "" means that the link has no end.
 type shareBody struct {
-	Password  *string                `json:"password"`
-	Follow    *artifacts.ShareFollow `json:"follow"`
-	Version   *int                   `json:"version"`
-	Data      *artifacts.ShareData   `json:"data"`
-	Actions   *[]string              `json:"actions"`
-	ExpiresAt *string                `json:"expires_at"`
+	Password      *string                `json:"password"`
+	Follow        *artifacts.ShareFollow `json:"follow"`
+	Version       *int                   `json:"version"`
+	Data          *artifacts.ShareData   `json:"data"`
+	Actions       *[]string              `json:"actions"`
+	ExpiresAt     *string                `json:"expires_at"`
+	Access        *artifacts.ShareAccess `json:"access"`
+	SavedPassword *string                `json:"saved_password"`
 }
 
 // shareFor resolves the artifact of a share route. It answers and returns
@@ -46,12 +51,35 @@ func (s *Server) shareFor(w http.ResponseWriter, r *http.Request) (artifacts.Art
 
 // shareConfirm asks an assistant or a remote client to repeat a change of a
 // share with confirm=1. A person at the UI or the phone needs no confirm.
-func shareConfirm(w http.ResponseWriter, r *http.Request, name, what string) bool {
+func shareConfirm(w http.ResponseWriter, r *http.Request, name, what string, access artifacts.ShareAccess) bool {
+	who := "anyone with the link and the password"
+	if access == artifacts.AccessPublic {
+		who = "anyone with the link"
+	}
+	return agentConfirm(w, r, what+" for artifact "+name+"; "+who+" can then read it")
+}
+
+// agentConfirm asks an assistant or a remote client to repeat a call with confirm=1.
+func agentConfirm(w http.ResponseWriter, r *http.Request, what string) bool {
 	if act := artifactActor(r); act != nil && act.Kind != tools.ActorMobile && !confirmed(r) {
-		writeConfirmRequired(w, what+" for artifact "+name+"; anyone with the link and the password can then read it")
+		writeConfirmRequired(w, what)
 		return true
 	}
 	return false
+}
+
+// ifMatchRevision reads the revision of If-Match. An absent header is 0.
+func ifMatchRevision(w http.ResponseWriter, r *http.Request, what string) (int64, bool) {
+	m := strings.Trim(strings.TrimSpace(r.Header.Get("If-Match")), `"`)
+	if m == "" {
+		return 0, true
+	}
+	rev, err := strconv.ParseInt(m, 10, 64)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", "If-Match must be the "+what+" revision")
+		return 0, false
+	}
+	return rev, true
 }
 
 func (s *Server) handleShareGet(w http.ResponseWriter, r *http.Request) {
@@ -78,8 +106,14 @@ func (s *Server) handleSharePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o := artifacts.ShareOpts{ArtifactID: a.ID}
+	if body.Access != nil {
+		o.Access = *body.Access
+	}
 	if body.Password != nil {
 		o.Password = *body.Password
+	}
+	if body.SavedPassword != nil {
+		o.SavedPassword = *body.SavedPassword
 	}
 	if body.Follow != nil {
 		o.Follow = *body.Follow
@@ -101,7 +135,7 @@ func (s *Server) handleSharePut(w http.ResponseWriter, r *http.Request) {
 		}
 		o.ExpiresAt = &t
 	}
-	if shareConfirm(w, r, a.Name, "puts the artifact on a public link") {
+	if shareConfirm(w, r, a.Name, "puts the artifact on a public link", o.Access) {
 		return
 	}
 	sh, err := s.shares.Share(r.Context(), o)
@@ -122,15 +156,17 @@ func (s *Server) handleSharePatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
-	var rev int64
-	if m := strings.Trim(strings.TrimSpace(r.Header.Get("If-Match")), `"`); m != "" {
-		var err error
-		if rev, err = strconv.ParseInt(m, 10, 64); err != nil {
-			writeErr(w, http.StatusBadRequest, "validation", "If-Match must be the share revision")
-			return
-		}
+	rev, ok := ifMatchRevision(w, r, "share")
+	if !ok {
+		return
 	}
-	if shareConfirm(w, r, a.Name, "changes the link of the artifact") {
+	access := artifacts.AccessPassword
+	if body.Access != nil {
+		access = *body.Access
+	} else if cur, err := s.shares.Get(r.Context(), a.ID); err == nil {
+		access = cur.Access
+	}
+	if shareConfirm(w, r, a.Name, "changes the link of the artifact", access) {
 		return
 	}
 	sh, err := s.shares.Update(r.Context(), a.ID, artifacts.SharePatch(body), rev)
@@ -169,7 +205,9 @@ func (s *Server) handleShareSync(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.shares.Sync(r.Context(), a.ID); err != nil {
+	ctx, cancel := s.shares.Detach(r.Context())
+	defer cancel()
+	if err := s.shares.Sync(ctx, a.ID); err != nil {
 		writeShareErr(w, err)
 		return
 	}
@@ -179,6 +217,150 @@ func (s *Server) handleShareSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sh)
+}
+
+// sharePasswordsOK answers and returns false for a run token or a missing service.
+func (s *Server) sharePasswordsOK(w http.ResponseWriter, r *http.Request) bool {
+	if rejectAnyRunToken(w, r) {
+		return false
+	}
+	if s.sharePws == nil {
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "Sharing is not set up on this machine.")
+		return false
+	}
+	return true
+}
+
+// sharePasswordBody is the body of POST and PATCH /v1/share-passwords. A POST
+// with no password makes Trebi generate one. A nil field keeps its value on a PATCH.
+type sharePasswordBody struct {
+	Name     *string `json:"name"`
+	Password *string `json:"password"`
+}
+
+func (s *Server) handleSharePasswordList(w http.ResponseWriter, r *http.Request) {
+	if !s.sharePasswordsOK(w, r) {
+		return
+	}
+	list, err := s.sharePws.List(r.Context())
+	if err != nil {
+		writeShareErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": list})
+}
+
+func (s *Server) handleSharePasswordAdd(w http.ResponseWriter, r *http.Request) {
+	if !s.sharePasswordsOK(w, r) {
+		return
+	}
+	var body sharePasswordBody
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactSmallBody)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	var name, password string
+	if body.Name != nil {
+		name = *body.Name
+	}
+	if body.Password != nil {
+		password = *body.Password
+	}
+	pw, err := s.sharePws.Add(r.Context(), name, password)
+	if err != nil {
+		writeShareErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, pw)
+}
+
+func (s *Server) handleSharePasswordPatch(w http.ResponseWriter, r *http.Request) {
+	if !s.sharePasswordsOK(w, r) {
+		return
+	}
+	var body sharePasswordBody
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactSmallBody)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	rev, ok := ifMatchRevision(w, r, "saved password")
+	if !ok {
+		return
+	}
+	ref := r.PathValue("ref")
+	if body.Password != nil {
+		pw, err := s.sharePws.Get(r.Context(), ref)
+		if err != nil {
+			writeShareErr(w, err)
+			return
+		}
+		if agentConfirm(w, r, "changes the password of "+strconv.Itoa(pw.UsedBy)+" shares that use saved password "+pw.Name+
+			"; viewers must type the new password") {
+			return
+		}
+	}
+	ctx, cancel := s.shares.Detach(r.Context())
+	defer cancel()
+	pw, err := s.sharePws.Change(ctx, ref, artifacts.SharePasswordPatch(body), rev)
+	if err != nil {
+		writeShareErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, pw)
+}
+
+func (s *Server) handleSharePasswordDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.sharePasswordsOK(w, r) {
+		return
+	}
+	ref := r.PathValue("ref")
+	err := s.sharePws.Delete(r.Context(), ref)
+	if errors.Is(err, artifacts.ErrPasswordInUse) {
+		details := map[string]any{}
+		if pw, gerr := s.sharePws.Get(r.Context(), ref); gerr == nil {
+			details["used_by"] = pw.UsedBy
+		}
+		writeErrDetails(w, http.StatusConflict, "in_use", "A share uses this saved password. Change or stop the share first.", details)
+		return
+	}
+	if err != nil {
+		writeShareErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleSharePasswordReveal gives the value of a saved password to a person
+// who copies it. An assistant, an agent, and a remote client cannot read it:
+// they share with a saved password by its name.
+func (s *Server) handleSharePasswordReveal(w http.ResponseWriter, r *http.Request) {
+	if !s.sharePasswordsOK(w, r) {
+		return
+	}
+	if act := artifactActor(r); act != nil && act.Kind != tools.ActorMobile {
+		writeForbidden(w, "only a person can read a saved password; share with it by its name")
+		return
+	}
+	v, err := s.sharePws.Reveal(r.Context(), r.PathValue("ref"))
+	if err != nil {
+		writeShareErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]string{"password": string(v)})
+}
+
+func (s *Server) handleSharePasswordGenerate(w http.ResponseWriter, r *http.Request) {
+	if !s.sharePasswordsOK(w, r) {
+		return
+	}
+	v, err := artifacts.GeneratePassword()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]string{"password": v})
 }
 
 var errShareLive = errors.New("the share is still on the cloud. Try again when this machine is online")
@@ -215,6 +397,10 @@ func writeShareErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, artifacts.ErrShareExists):
 		writeErr(w, http.StatusConflict, "exists", err.Error())
+	case errors.Is(err, artifacts.ErrPasswordInUse):
+		writeErr(w, http.StatusConflict, "in_use", err.Error())
+	case errors.Is(err, artifacts.ErrPasswordNameTaken):
+		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.As(err, &retry):
 		w.Header().Set("Retry-After", strconv.Itoa(int(retry.After.Seconds())+1))
 		writeErrDetails(w, http.StatusTooManyRequests, "rate_limited", "The cloud is busy. Try again soon.",

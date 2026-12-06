@@ -70,6 +70,12 @@ func (s *Server) routeArtifacts(mux *http.ServeMux) { //nolint:dupl // a route t
 	mux.HandleFunc("PATCH /v1/artifacts/{id}/share", s.handleSharePatch)
 	mux.HandleFunc("DELETE /v1/artifacts/{id}/share", s.handleShareDelete)
 	mux.HandleFunc("POST /v1/artifacts/{id}/share/sync", s.handleShareSync)
+	mux.HandleFunc("GET /v1/share-passwords", s.handleSharePasswordList)
+	mux.HandleFunc("POST /v1/share-passwords", s.handleSharePasswordAdd)
+	mux.HandleFunc("GET /v1/share-passwords/generate", s.handleSharePasswordGenerate)
+	mux.HandleFunc("PATCH /v1/share-passwords/{ref}", s.handleSharePasswordPatch)
+	mux.HandleFunc("DELETE /v1/share-passwords/{ref}", s.handleSharePasswordDelete)
+	mux.HandleFunc("POST /v1/share-passwords/{ref}/reveal", s.handleSharePasswordReveal)
 	mux.HandleFunc("GET /v1/runs/{id}/artifacts", s.handleRunArtifacts)
 }
 
