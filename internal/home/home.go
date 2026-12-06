@@ -130,6 +130,9 @@ func RequestsDir() string { return filepath.Join(Base(), "requests") }
 // ArtifactsDir holds the artifact store.
 func ArtifactsDir() string { return filepath.Join(Base(), "artifacts") }
 
+// ArtifactLinkKeyPath is the key that signs content links.
+func ArtifactLinkKeyPath() string { return filepath.Join(ArtifactsDir(), "link.key") }
+
 // ArtifactBlobsDir holds the artifact bytes, named by their sha256.
 func ArtifactBlobsDir() string { return filepath.Join(ArtifactsDir(), "blobs", "sha256") }
 

@@ -4097,6 +4097,9 @@ func artifactActions() map[string]Action {
 				}
 				return mcpGet(a.FilePath(n, p)), nil
 			}), false),
+		"link": ref("POST /v1/artifacts/{id}/versions/{n}/link", withV, func(a request.ArtifactRef, n string, _ Input) (request.HTTPRequest, error) {
+			return a.Link(n), nil
+		}),
 		"deliveries": ref("GET /v1/artifacts/{id}/deliveries", one, func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
 			return mcpGet(a.DeliveriesPath()), nil
 		}),

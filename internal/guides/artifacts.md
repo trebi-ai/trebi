@@ -57,6 +57,16 @@ trebi artifact files site@3              # path, size, type
 trebi artifact cat site@3 app.js         # print one file; -o <file> writes it
 ```
 
+## Libraries and links
+
+A person opens a page through a content link, `/a/<cap>/`. The link holds a signed token for one version and works for 12 hours. Print one with `trebi artifact link site@3`. The link needs no login, so share it with care.
+
+The page runs in a sandbox with no origin. Use relative paths to load the other files of the bundle: `<script src="app.js">`, `<link href="styles.css">`, `<img src="assets/logo.svg">`.
+
+- Scripts, styles, and fonts can load from these hosts: `cdnjs.cloudflare.com`, `cdn.jsdelivr.net`, `unpkg.com`, `cdn.tailwindcss.com`, `fonts.googleapis.com`, and `fonts.gstatic.com`. Images and media load only from `data:`, `blob:`, and the files of the bundle.
+- `fetch` and `XMLHttpRequest` reach only the files of the bundle. The page cannot call another host, submit a form, or open a frame.
+- The folder `/_t/` of the daemon is allowed for the libraries that Trebi serves. It is empty for now.
+
 ## Change an artifact
 
 Read the latest version before you change it. Then save with `--base`:

@@ -36,6 +36,7 @@ func (s *Server) routeArtifacts(mux *http.ServeMux) { //nolint:dupl // a route t
 	mux.HandleFunc("GET /v1/artifacts/{id}/versions/{n}/files", s.handleArtifactFiles)
 	mux.HandleFunc("GET /v1/artifacts/{id}/versions/{n}/files/{path...}", s.handleArtifactFile)
 	mux.HandleFunc("POST /v1/artifacts/{id}/edit", s.handleArtifactEdit)
+	mux.HandleFunc("POST /v1/artifacts/{id}/versions/{n}/link", s.handleArtifactLink)
 	mux.HandleFunc("POST /v1/artifacts/{id}/versions/{n}/pin", s.handleArtifactPin)
 	mux.HandleFunc("DELETE /v1/artifacts/{id}/versions/{n}/pin", s.handleArtifactPin)
 	mux.HandleFunc("POST /v1/artifacts/{id}/versions/{n}/send", s.handleArtifactSend)
@@ -55,9 +56,6 @@ func (s *Server) routeArtifacts(mux *http.ServeMux) { //nolint:dupl // a route t
 // artifactBodyCap is the size of one save request. The CLI sends a larger
 // version as several patch saves of at most 32 MiB.
 const artifactBodyCap = 64 << 20
-
-// artifactCSP sandboxes every content response (D19).
-const artifactCSP = "sandbox allow-scripts; default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:"
 
 // inputError is a bad request that the handler finds after the decode.
 type inputError string
@@ -92,6 +90,10 @@ func writeArtifactErr(w http.ResponseWriter, err error) {
 			map[string]any{"what": limit.What, "limit": limit.Limit})
 	case errors.Is(err, artifacts.ErrTooLarge):
 		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
+	case errors.Is(err, artifacts.ErrBadCap):
+		writeErr(w, http.StatusForbidden, "forbidden", err.Error())
+	case errors.Is(err, artifacts.ErrCapExpired):
+		writeErr(w, http.StatusForbidden, "link_expired", err.Error())
 	case errors.Is(err, artifacts.ErrNotFound), errors.Is(err, sql.ErrNoRows):
 		writeErr(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, artifacts.ErrAmbiguous):
@@ -526,6 +528,64 @@ func (s *Server) handleArtifactFile(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleArtifactLink makes a content link for a viewer of the UI.
+func (s *Server) handleArtifactLink(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	n, ok := versionFor(w, r, a)
+	if !ok {
+		return
+	}
+	l, err := s.artifacts.Link(r.Context(), a.ID, n, "ui", 0)
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, l)
+}
+
+// contentLinks serves file p of the content link token, from /a/<token>/<p>.
+// It sits outside the /v1 chain: the signed cap in the path is the
+// credential, and a page loads its own files with relative URLs.
+func (s *Server) contentLinks(w http.ResponseWriter, r *http.Request, token, p string) {
+	host := r.Host
+	if host == "" || strings.ContainsAny(host, "; ,'\"") {
+		writeErr(w, http.StatusBadRequest, "validation", "bad host")
+		return
+	}
+	rc, f, _, err := s.artifacts.OpenLink(r.Context(), token, p)
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	defer rc.Close()
+	scheme := "http"
+	if r.TLS != nil || strings.HasPrefix(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	etag := `"` + f.SHA256 + `"`
+	h := w.Header()
+	h.Set("ETag", etag)
+	h.Set("Content-Security-Policy", artifacts.ContentCSP(scheme+"://"+host+"/a/"+token+"/"))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	// A page runs in an opaque origin, so its script, fetch and font loads send Origin: null.
+	h.Set("Access-Control-Allow-Origin", "*")
+	h.Set("Cache-Control", "private, max-age=0, must-revalidate")
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	h.Set("Content-Type", f.MIME)
+	h.Set("Content-Length", strconv.FormatInt(f.SizeBytes, 10))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = io.Copy(w, rc) // the client went away
+	}
+}
+
 func (s *Server) handleArtifactGet(w http.ResponseWriter, r *http.Request) {
 	if a, ok := s.artifactFor(w, r); ok {
 		writeJSON(w, http.StatusOK, a)
@@ -641,7 +701,7 @@ func (s *Server) handleArtifactContent(w http.ResponseWriter, r *http.Request) {
 func artifactHeaders(w http.ResponseWriter, r *http.Request, etag, fileName string) bool {
 	h := w.Header()
 	h.Set("ETag", etag)
-	h.Set("Content-Security-Policy", artifactCSP)
+	h.Set("Content-Security-Policy", artifacts.ContentCSP(""))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "private, max-age=0, must-revalidate")
 	if r.URL.Query().Get("download") == "1" {

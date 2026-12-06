@@ -3713,6 +3713,11 @@ func (a ArtifactRef) Edit(e ArtifactEdit) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: a.path("/edit", nil), Body: body}
 }
 
+// Link builds POST /v1/artifacts/{id}/versions/{n}/link.
+func (a ArtifactRef) Link(n string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: a.path("/versions/"+url.PathEscape(n)+"/link", nil), Body: map[string]any{}}
+}
+
 // FilesPath builds GET /v1/artifacts/{id}/versions/{n}/files.
 func (a ArtifactRef) FilesPath(n string) string {
 	return a.path("/versions/"+url.PathEscape(n)+"/files", nil)

@@ -36,6 +36,9 @@ func (c *APIClient) IsRemote() bool {
 	return c != nil && c.remote
 }
 
+// URL returns the absolute URL of a path on the daemon of this client.
+func (c *APIClient) URL(path string) string { return c.base + path }
+
 // StatusError is an HTTP answer with a status of 400 or more.
 type StatusError struct {
 	Method, Path, Status string

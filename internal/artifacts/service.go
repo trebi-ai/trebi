@@ -150,6 +150,7 @@ type Service struct {
 	src    Sources
 	sched  Scheduler
 	alerts Alerter
+	linker *Linker
 	limit  refreshLimiter
 	cfg    Config
 	now    func() time.Time

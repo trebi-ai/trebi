@@ -235,3 +235,17 @@ func TestArtifactFilesAndCat(t *testing.T) {
 		t.Fatalf("paths %v", gotPaths)
 	}
 }
+
+func TestArtifactLink(t *testing.T) {
+	s := newArtifactServer(t)
+	s.status = http.StatusOK
+	s.reply = `{"url":"/a/tok.sig/","entry":"index.html","expires_at":"2026-12-06T10:00:00Z"}`
+	out, err := runCLI(t, s.client(), "artifact", "link", "site@2")
+	if err != nil || strings.TrimSpace(out) != s.srv.URL+"/a/tok.sig/" || s.paths[0] != "POST /v1/artifacts/site/versions/2/link" {
+		t.Fatalf("out %q paths %v err %v", out, s.paths, err)
+	}
+	if out, err = runCLI(t, s.client(), "artifact", "link", "site", "--json"); err != nil || !strings.Contains(out, s.srv.URL+"/a/tok.sig/") ||
+		s.paths[1] != "POST /v1/artifacts/site/versions/latest/link" {
+		t.Fatalf("json %q paths %v err %v", out, s.paths, err)
+	}
+}

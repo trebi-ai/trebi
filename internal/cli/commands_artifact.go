@@ -118,6 +118,13 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 				Action:    runArtifactCat,
 			},
 			{
+				Name:      "link",
+				ArgsUsage: "<artifact>[@n]",
+				Usage:     "print a link that opens a version in a browser",
+				Flags:     []cli.Flag{ws(), jsonFlag()},
+				Action:    runArtifactLink,
+			},
+			{
 				Name:      "versions",
 				ArgsUsage: "<artifact>",
 				Usage:     "list the versions of an artifact",
@@ -600,6 +607,27 @@ func runArtifactFiles(_ context.Context, c *cli.Command) error {
 		tbl.AppendRow(table.Row{f.Path, f.SizeBytes, f.MIME, entry})
 	}
 	renderTable(tbl)
+	return nil
+}
+
+func runArtifactLink(_ context.Context, c *cli.Command) error {
+	a, n, err := artifactArg(c, "link <artifact>[@n]")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var l artifacts.Link
+	if err := client.DoHTTP(a.Link(n), &l); err != nil {
+		return err
+	}
+	l.URL = client.URL(l.URL)
+	if c.Bool("json") {
+		return encodeJSON(c, l)
+	}
+	fmt.Fprintln(outWriter(c), l.URL)
 	return nil
 }
 
