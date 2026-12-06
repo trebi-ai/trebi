@@ -18,6 +18,8 @@ A React page is one `.jsx` or `.tsx` file with a default export component. Trebi
 
 A doc has `"type": "doc"` in `trebi.json`. Its entry is a Markdown file; the default is `doc.md`. Trebi shows a doc in the doc viewer. An element block is a top-level fence such as ```` ```t-chart #revenue ```` with a JSON body; each block needs a unique `id`. A doc can have comments. A comment points at a block (`block`), at a quote of the text (`quote`, with `prefix` and `suffix` to tell equal quotes apart), or at both. Use `comments` to read them, `comment` to add one or to reply, and `export` to get the doc as a file.
 
+A report is a doc whose `trebi.json` has a `report` block: `{"type": "doc", "report": {"template": "report.md.tmpl", "schema": "schema.json", "data": "data.json", "example": "example.json", "subject": "...", "to": ["..."], "locale": "pt-BR"}}`. The paths shown are the defaults; `example`, `subject`, `to`, and `theme` are optional. On each save, Trebi checks the data file against the JSON Schema and fills the Go template with it into `doc.md`. A save that brings its own `doc.md` fails with `invalid`. A data error names the item, such as `data.cars[2].price`; a template error names the line, such as `report.md.tmpl:14`. The template calls house partials on their own line: `{{template "card" (dict "heading" .name "image" .photo "facts" (list (dict "label" "Year" "value" .year)))}}`, `{{template "kpis" (list (dict "label" "Cars" "value" (len .cars)))}}`, `{{template "table" (dict "columns" (list (dict "key" "name" "label" "Car")) "rows" .cars)}}`, and `{{template "callout" (dict "kind" "warning" "text" "...")}}`. A template `{{define "card"}}` replaces the house card. Functions: `dict`, `list`, `json`, `md`, `num`, `money`, `brl`, `int`, `pct`, `date`, `default`, `join`, `add`, `sub`, `mul`, `div`, `tone`. Trebi copies the `https` `image` of each card into `assets/` and keeps the address in `image-source`. A job run changes only the data: use `fill`. The user, the assistant, or the agent that owns the report changes the template and the schema.
+
 A canvas has `"type": "canvas"` in `trebi.json`. Its entry is `canvas.json`: `{"v", "title", "boards": {<path>: {"x", "y", "w", "h", "title"}}, "order": [<path>], "notes": {<id>: {"x", "y", "text", "kind", "maxW"}}}`. Each board is one HTML file of the bundle, 1440 px wide by default; Trebi shows each one in its own frame on a surface with pan and zoom. A note of `kind` `title1` is the title of a row of boards. A board that is not an HTML file of the bundle, a `w` or `h` of 0 or more than 20,000, or an `order` entry that is not a board fails with `invalid`. To change one board, save that file with `put_files` in `patch` mode, or `edit` it.
 
 A bundle is a version with many files, for example a page with `index.html`, `app.js`, and `style.css`. A file has a path with `/` as separator, with no `..`, no leading `/`, and at most 256 bytes. A bundle holds at most 512 files, 25 MiB for each file, and 256 MiB in all; a save over a limit fails with `too_large` (413). The optional file `trebi.json` is the manifest: `{"type": "app", "entry": "index.html"}`. The entry is the file that Trebi shows first. With no manifest, the entry is the only file, else `index.html`. A save with `put` keeps the one-file form. On an artifact with many files, `put` fails with `invalid`; use `put_files`.
@@ -111,6 +113,13 @@ Change the text of one file with exact replacements, and save the result as a pa
 - `base_rev` (number, optional): the `rev` of that version that the edit starts from.
 - `path` (string, optional): the path of the file. The default is the entry file, for example `canvas.json` of a canvas or `doc.md` of a doc.
 - `edits` (array, required): the edits, each `{"old", "new"}`.
+- `note` (string, optional): what changed in this version.
+
+### fill
+Save new data for a report. Trebi checks it against the schema, fills the template into a new version, and copies the card photos. A job run can only fill; a change of the template or the schema from a job run fails with `forbidden` (403). A job run that names a report that does not exist gets `not_found` with the agent that can make it. The reply is `{"artifact", "version"}`.
+- `artifact` (string, required): artifact id or name of a report.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `data` (object, required): the new data file.
 - `note` (string, optional): what changed in this version.
 
 ### update
@@ -345,6 +354,15 @@ Write a version of a doc as a file. `md` gives the Markdown, or a zip with the f
 - `workspace` (string, optional): workspace id or name. Required with a name.
 - `version` (number, optional): version number. The default is the version in `name@n`, else the latest.
 - `format` (string, required): `md`, `html`, or `docx`.
+- `max_bytes` (number, optional): cap on the reply size.
+
+### render
+Fill a saved version of a report with other data, and save nothing. With no `data`, Trebi uses the data file of the version, else its example. The reply is `{"format", "version", "subject", "to", "no_data", "content"}`; `content` is the Markdown, or one HTML page.
+- `artifact` (string, required): artifact id, name, or `name@n` of a report.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `version` (number, optional): version number. The default is the version in `name@n`, else the latest.
+- `data` (object, optional): data to fill in place of the data file.
+- `format` (string, optional): `md` (the default) or `html`.
 - `max_bytes` (number, optional): cap on the reply size.
 
 ### ask

@@ -81,6 +81,8 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		"POST /v1/artifacts":                                                                          true,
 		"PATCH /v1/artifacts/{id}":                                                                    true,
 		"POST /v1/artifacts/{id}/edit":                                                                true,
+		"POST /v1/artifacts/{id}/fill":                                                                true,
+		"POST /v1/artifacts/{id}/versions/{n}/render":                                                 true,
 		"POST /v1/artifacts/{id}/versions/{n}/send":                                                   true,
 		"POST /v1/artifacts/{id}/versions/{n}/link":                                                   true,
 		"POST /v1/artifacts/{id}/versions/{n}/export":                                                 true,

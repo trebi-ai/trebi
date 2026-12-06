@@ -320,3 +320,61 @@ func TestArtifactExportCommand(t *testing.T) {
 		t.Fatalf("file = %q", b)
 	}
 }
+
+func TestArtifactPutData(t *testing.T) {
+	t.Setenv("TREBI_RUN_TOKEN", "")
+	s := newArtifactServer(t)
+	dir := t.TempDir()
+	yml, list := filepath.Join(dir, "cars.yaml"), filepath.Join(dir, "list.json")
+	if err := os.WriteFile(yml, []byte("city: Lapa\ncars: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(list, []byte("[1]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCLI(t, s.client(), "artifact", "put", "cars", "--data", yml, "--note", "daily")
+	if err != nil || s.paths[0] != "POST /v1/artifacts/cars/fill" || !strings.Contains(out, "saved site@1") {
+		t.Fatalf("fill: %q %v %v", out, s.paths, err)
+	}
+	data, _ := s.posts[0]["data"].(map[string]any)
+	if data["city"] != "Lapa" || s.posts[0]["note"] != "daily" {
+		t.Fatalf("body: %v", s.posts[0])
+	}
+	if _, err = runCLI(t, s.client(), "artifact", "put", "cars", "--data", list); err == nil || !strings.Contains(err.Error(), "object") {
+		t.Fatalf("list data: %v", err)
+	}
+	if _, err = runCLI(t, s.client(), "artifact", "put", "cars", "--data", yml, "--mode", "replace"); err == nil || !strings.Contains(err.Error(), "--mode") {
+		t.Fatalf("data with mode: %v", err)
+	}
+	if len(s.posts) != 1 {
+		t.Fatalf("%d POSTs, want 1", len(s.posts))
+	}
+}
+
+func TestArtifactRender(t *testing.T) {
+	t.Setenv("TREBI_RUN_TOKEN", "")
+	s := newArtifactServer(t)
+	s.status, s.reply = http.StatusOK, `{"format":"md","version":2,"subject":"Cars","to":["ana@example.com"],"no_data":false,"content":"# Cars\n"}`
+	data := filepath.Join(t.TempDir(), "cars.json")
+	if err := os.WriteFile(data, []byte(`{"city":"Sé"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCLI(t, s.client(), "artifact", "render", "cars@2", "--data", data)
+	if err != nil || out != "# Cars\n" || s.paths[0] != "POST /v1/artifacts/cars/versions/2/render" {
+		t.Fatalf("render: %q %v %v", out, s.paths, err)
+	}
+	if d, _ := s.posts[0]["data"].(map[string]any); d["city"] != "Sé" || s.posts[0]["format"] != "md" {
+		t.Fatalf("body: %v", s.posts[0])
+	}
+	file := filepath.Join(t.TempDir(), "cars.html")
+	if _, err = runCLI(t, s.client(), "artifact", "render", "cars", "-f", "html", "-o", file); err != nil ||
+		s.paths[1] != "POST /v1/artifacts/cars/versions/latest/render" || s.posts[1]["format"] != "html" || s.posts[1]["data"] != nil {
+		t.Fatalf("html: %v %v %v", s.paths, s.posts[1], err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "# Cars\n" {
+		t.Fatalf("file = %q", b)
+	}
+	if out, err = runCLI(t, s.client(), "artifact", "render", "cars", "--json"); err != nil || !strings.Contains(out, `"subject": "Cars"`) {
+		t.Fatalf("json: %q %v", out, err)
+	}
+}

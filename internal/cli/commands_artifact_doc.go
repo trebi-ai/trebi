@@ -3,8 +3,10 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -241,5 +243,83 @@ func runArtifactExport(_ context.Context, c *cli.Command) error {
 		return errors.New("the doc links files in assets/, so the export is a zip file; use --out <file>.zip")
 	}
 	_, err = outWriter(c).Write(raw)
+	return err
+}
+
+// runArtifactFill sends the data file of a report: trebi artifact put <name> --data <file>.
+func runArtifactFill(c *cli.Command, ref string) error {
+	for _, f := range []string{"from", "dir", "path", "remove", "mode", "kind"} {
+		if c.IsSet(f) {
+			return fmt.Errorf("--data saves only the data file of a report; do not use it with --%s", f)
+		}
+	}
+	data, err := reportData(c.String("data"))
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var res artifactSaved
+	if err := client.DoHTTP(request.ArtifactRef{Ref: ref, Workspace: c.String("workspace")}.Fill(data, c.String("note")), &res); err != nil {
+		return staleHint(err, ref)
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, res)
+	}
+	fmt.Fprintf(outWriter(c), "saved %s@%d (%s)\n", res.Artifact.Name, res.Version.N, res.Artifact.ID)
+	return nil
+}
+
+// reportData reads the data file of a report, JSON or YAML, as a JSON object.
+func reportData(p string) (json.RawMessage, error) {
+	v, err := readDataFile(p)
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := v.(map[string]any); !ok {
+		return nil, fmt.Errorf("%s: the data of a report must be an object", p)
+	}
+	return json.Marshal(v)
+}
+
+func runArtifactRender(_ context.Context, c *cli.Command) error {
+	a, n, err := artifactArg(c, "render <artifact>[@n]")
+	if err != nil {
+		return err
+	}
+	var data json.RawMessage
+	if p := c.String("data"); p != "" {
+		if data, err = reportData(p); err != nil {
+			return err
+		}
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var res struct {
+		Format  string   `json:"format"`
+		Version int      `json:"version"`
+		Subject string   `json:"subject"`
+		To      []string `json:"to"`
+		NoData  bool     `json:"no_data"`
+		Content string   `json:"content"`
+	}
+	if err := client.DoHTTP(a.Render(n, data, c.String("format")), &res); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, res)
+	}
+	if out := c.String("out"); out != "" {
+		if err := os.WriteFile(out, []byte(res.Content), 0o600); err != nil {
+			return err
+		}
+		fmt.Fprintf(outWriter(c), "wrote %s\n", out)
+		return nil
+	}
+	_, err = io.WriteString(outWriter(c), res.Content)
 	return err
 }

@@ -374,6 +374,36 @@ An element block is a top-level code fence. The info string has the element name
 - A fence inside a list or a quote stays plain code.
 - A doc can keep pictures and files in `assets/`. The page saves them with the `assets` capability. A file is `assets/<hash>-<name>`. The types are PNG, JPEG, GIF, WebP, SVG, and PDF.
 
+### Reports
+
+A report is a doc that Trebi fills from data. Add a `report` block to `trebi.json`. The agent that owns the report writes the template and the schema. The job that runs each day saves only the data.
+
+```json
+{"type": "doc", "report": {"subject": "Cars in {{.city}}", "to": ["ana@example.com"], "locale": "pt-BR"}}
+```
+
+- `report.md.tmpl` is a Go template. `schema.json` is a JSON Schema for the data. `data.json` is the data. `example.json` is optional. The `template`, `schema`, `data`, and `example` keys change these paths.
+- Trebi fills `doc.md` on each save. Do not save `doc.md` yourself. With no data, `doc.md` is a placeholder.
+- A data error names its path, for example `data.cars[2].price: must be a number`. A template error names its line, for example `report.md.tmpl:12`.
+- Functions: `num`, `money`, `brl`, `int`, `pct`, `date`, `default`, `join`, `dict`, `list`, `json`, `md`, `add`, `sub`, `mul`, `div`, `tone`. `brl 1234.5` gives `R$ 1.234,50`.
+- Partials: `card`, `kpi`, `kpis`, `table`, `callout`. Call each one on its own line. A `{{define}}` of the same name in the template replaces it. Trebi gives each block an id (`card-1`, `kpi-2`).
+- Trebi copies the https `image` of each card into `assets/`: at most 30 pictures of 2 MiB each, PNG, JPEG, WebP, or GIF. A picture that fails keeps `image-source` and an empty `image`.
+
+```text
+{{template "kpis" (list (dict "label" "Cars" "value" (len .cars)) (dict "label" "Average" "value" (brl .avg) "tone" "good"))}}
+{{range .cars}}
+{{template "card" (dict "heading" .model "subtitle" (brl .price) "image" .photo "facts" (list (dict "label" "Year" "value" .year)))}}
+{{end}}
+```
+
+```bash
+trebi artifact put cars --data cars.json            # saves only data.json, then fills doc.md
+trebi artifact render cars --data other.json        # fills the template and saves nothing
+trebi artifact render cars@3 --format html --out cars.html
+```
+
+A job run can change only the data. A change to the template or the schema from a job fails with `forbidden`. Ask the user, the assistant, or the owner agent. A JOB.md `artifacts:` entry with the name of a report fills it with the file of the entry.
+
 ### Comments
 
 A comment points at a block (`--block`), at a quote of the text (`--quote`), or at both. `--prefix` and `--suffix` tell equal quotes apart. A reply keeps the anchor of its thread. A comment is orphaned when its anchor is not in the version that you read.

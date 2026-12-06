@@ -4123,6 +4123,15 @@ func artifactActions() map[string]Action {
 		"link": ref("POST /v1/artifacts/{id}/versions/{n}/link", withV, func(a request.ArtifactRef, n string, _ Input) (request.HTTPRequest, error) {
 			return a.Link(n), nil
 		}),
+		"render": bound(ref("POST /v1/artifacts/{id}/versions/{n}/render", Input{"artifact": "car-hunt", "workspace": "ws1", "format": "md"},
+			func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
+				data, err := in.block("data")
+				format, fErr := in.str("format")
+				if err := errors.Join(err, fErr); err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return a.Render(n, data, format), nil
+			}), false),
 		"share_get": ref("GET /v1/artifacts/{id}/share", one, func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
 			return mcpGet(a.SharePath()), nil
 		}),
@@ -4362,6 +4371,22 @@ func artifactWriteActions() map[string]Action { //nolint:funlen // static action
 					e.Edits = append(e.Edits, map[string]string{"old": old, "new": repl})
 				}
 				return a.Edit(e), nil
+			}),
+		"fill": ref("POST /v1/artifacts/{id}/fill", Input{"artifact": "car-hunt", "workspace": "ws1", "data": map[string]any{"cars": []any{}}},
+			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
+				data, err := in.obj("data")
+				note, noteErr := in.str("note")
+				if err := errors.Join(err, noteErr); err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if data == nil {
+					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "data")
+				}
+				raw, err := json.Marshal(data)
+				if err != nil {
+					return request.HTTPRequest{}, fmt.Errorf("input field %q: %w", "data", err)
+				}
+				return a.Fill(raw, note), nil
 			}),
 		"update": ref("PATCH /v1/artifacts/{id}", Input{"artifact": "weekly-report", "workspace": "ws1", "title": "Weekly report"},
 			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {

@@ -79,6 +79,7 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 					&cli.IntFlag{Name: "base-rev", Usage: "the revision of that version that this save starts from"},
 					&cli.StringFlag{Name: "artifact", Usage: "save to this artifact id instead of a name"},
 					&cli.StringFlag{Name: "owner", Usage: "assistant | job:<name> | agent:<name>, for a new artifact outside a run"},
+					&cli.StringFlag{Name: "data", Usage: "the data file of a report"},
 					jsonFlag(),
 				},
 				Action: runArtifactPut,
@@ -278,6 +279,16 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 				Action: runArtifactExport,
 			},
 			{
+				Name:      "render",
+				ArgsUsage: "<artifact>[@n]",
+				Usage:     "fill a report with other data and print it; saves nothing",
+				Flags: []cli.Flag{ws(),
+					&cli.StringFlag{Name: "data", Usage: "the data file to fill; the default is the data of the version, else its example"},
+					&cli.StringFlag{Name: "format", Aliases: []string{"f"}, Value: "md", Usage: "md | html"},
+					&cli.StringFlag{Name: "out", Aliases: []string{"o"}, Usage: "write the content to this file"}, jsonFlag()},
+				Action: runArtifactRender,
+			},
+			{
 				Name:      "rm",
 				Aliases:   []string{"delete"},
 				ArgsUsage: "<artifact>",
@@ -403,6 +414,9 @@ func runArtifactPut(_ context.Context, c *cli.Command) error {
 		Mode: c.String("mode"), Remove: c.StringSlice("remove")}
 	if spec.Name == "" && spec.ArtifactID == "" {
 		return errors.New("usage: trebi artifact put <name> --from <file> | --dir <folder>")
+	}
+	if c.IsSet("data") {
+		return runArtifactFill(c, cmp.Or(spec.ArtifactID, name))
 	}
 	if c.IsSet("base") {
 		b := c.Int("base")
