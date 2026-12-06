@@ -726,7 +726,7 @@ func (s *Shares) payload(ctx context.Context, a Artifact, sh Share, n int) (shar
 	for i, f := range files {
 		pl.req.Files[i] = f.ShareFile
 	}
-	pl.runtime, err = s.runtimeBuilds(v, page, files)
+	pl.runtime, err = s.runtimeBuilds(a, v, page, files)
 	return pl, err
 }
 
@@ -758,11 +758,11 @@ func (s *Shares) versionFiles(ctx context.Context, v Version, list []File) (file
 		}
 		files = append(files, extra...)
 	}
-	doc, err := s.docFiles(ctx, v)
+	viewer, err := s.viewerFiles(ctx, v)
 	if err != nil {
 		return nil, false, err
 	}
-	files = append(files, doc...)
+	files = append(files, viewer...)
 	slices.SortStableFunc(files, func(x, y shareFile) int {
 		switch {
 		case x.Path == v.Entry && y.Path != v.Entry:
@@ -805,18 +805,18 @@ func (s *Shares) pageFiles(ctx context.Context, v Version) ([]shareFile, error) 
 	return out, nil
 }
 
-// docFiles makes the viewer page of a doc and, when the entry has another
-// name, a copy of the entry as doc.md, as the content link serves them. The
-// cloud opens the viewer page of a doc.
-func (s *Shares) docFiles(ctx context.Context, v Version) ([]shareFile, error) {
+// viewerFiles makes the viewer page of a doc or a canvas and, when the entry
+// has another name, a copy of the entry at the name that the viewer reads, as
+// the content link serves them. The cloud opens the viewer page.
+func (s *Shares) viewerFiles(ctx context.Context, v Version) ([]shareFile, error) {
 	var out []shareFile
-	for _, p := range []string{"", DocEntry} {
-		rc, f, ok, err := s.svc.openDoc(ctx, v, p)
+	for _, p := range []string{"", DocEntry, CanvasEntry} {
+		rc, f, ok, err := s.svc.openViewer(ctx, v, p)
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
-			continue // not a doc, or the entry is doc.md already
+			continue // no viewer, or the entry has that name already
 		}
 		raw, err := io.ReadAll(rc)
 		_ = rc.Close() // a read error comes first
@@ -824,8 +824,8 @@ func (s *Shares) docFiles(ctx context.Context, v Version) ([]shareFile, error) {
 			return nil, err
 		}
 		name := f.Path
-		if p == DocEntry {
-			name = DocEntry
+		if p != "" {
+			name = p
 		}
 		out = append(out, bytesFile(name, f.MIME, raw))
 	}
@@ -886,33 +886,14 @@ func (s *Shares) datasetFiles(ctx context.Context, id string) ([]cloudlink.Share
 
 var runtimeRef = regexp.MustCompile(`/_t/([a-z]+@[0-9]+)/`)
 
-// runtimeBuilds lists the builds of trebi-elements that the page loads: the
-// React build for a React page, and each build that the manifest or the entry names.
-func (s *Shares) runtimeBuilds(v Version, react bool, files []shareFile) ([]runtimeBuild, error) {
+// runtimeBuilds lists the builds of trebi-elements that the page loads.
+func (s *Shares) runtimeBuilds(a Artifact, v Version, react bool, files []shareFile) ([]runtimeBuild, error) {
 	if s.lib == nil {
 		return nil, nil
 	}
-	keys := map[string]bool{}
-	if react {
-		keys["react@1"] = true
-		keys["elements@1"] = true
-	}
-	if v.Manifest != nil && v.Manifest.Elements != "" {
-		keys["elements@"+v.Manifest.Elements] = true
-	}
-	if !react && len(files) > 0 && strings.HasPrefix(files[0].MIME, "text/html") && files[0].Size <= 4<<20 {
-		rc, err := files[0].open()
-		if err != nil {
-			return nil, err
-		}
-		raw, err := io.ReadAll(rc)
-		_ = rc.Close()
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range runtimeRef.FindAllSubmatch(raw, -1) {
-			keys[string(m[1])] = true
-		}
+	keys, err := runtimeKeys(a, v, react, files)
+	if err != nil {
+		return nil, err
 	}
 	var out []runtimeBuild
 	for _, key := range slices.Sorted(mapsKeys(keys)) {
@@ -934,6 +915,39 @@ func (s *Shares) runtimeBuilds(v Version, react bool, files []shareFile) ([]runt
 		out = append(out, rb)
 	}
 	return out, nil
+}
+
+// runtimeKeys names the builds that the page loads: the React build for a
+// React page, the build of a viewer page, and each build that the manifest or
+// the entry names.
+func runtimeKeys(a Artifact, v Version, react bool, files []shareFile) (map[string]bool, error) {
+	keys := map[string]bool{}
+	if react {
+		keys["react@1"] = true
+		keys["elements@1"] = true
+	}
+	if v.Manifest != nil && v.Manifest.Elements != "" {
+		keys["elements@"+v.Manifest.Elements] = true
+	}
+	// The viewer page of a doc or a canvas loads its elements build.
+	if _, ok := viewers[a.Kind]; ok {
+		keys["elements@"+viewerMajor(v)] = true
+	}
+	if !react && len(files) > 0 && strings.HasPrefix(files[0].MIME, "text/html") && files[0].Size <= 4<<20 {
+		rc, err := files[0].open()
+		if err != nil {
+			return nil, err
+		}
+		raw, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range runtimeRef.FindAllSubmatch(raw, -1) {
+			keys[string(m[1])] = true
+		}
+	}
+	return keys, nil
 }
 
 // write saves the row and puts the event on the bus.

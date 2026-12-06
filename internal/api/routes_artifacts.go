@@ -630,7 +630,7 @@ func (s *Server) contentLinks(w http.ResponseWriter, r *http.Request, token, p s
 	etag := `"` + f.SHA256 + `"`
 	h := w.Header()
 	h.Set("ETag", etag)
-	h.Set("Content-Security-Policy", artifacts.ContentCSP(scheme+"://"+host+"/a/"+token+"/"))
+	h.Set("Content-Security-Policy", artifacts.ContentCSP(scheme+"://"+host+"/a/"+token+"/", f.Frames))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	// A page runs in an opaque origin, so its script, fetch and font loads send Origin: null.
@@ -820,7 +820,7 @@ func (s *Server) handleArtifactContent(w http.ResponseWriter, r *http.Request) {
 func artifactHeaders(w http.ResponseWriter, r *http.Request, etag, fileName string) bool {
 	h := w.Header()
 	h.Set("ETag", etag)
-	h.Set("Content-Security-Policy", artifacts.ContentCSP(""))
+	h.Set("Content-Security-Policy", artifacts.ContentCSP("", false))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "private, max-age=0, must-revalidate")
 	if r.URL.Query().Get("download") == "1" {

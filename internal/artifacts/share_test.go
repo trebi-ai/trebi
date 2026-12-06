@@ -7,10 +7,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/artifacts/sharetest"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
+	"github.com/trebi-ai/trebi/internal/elements"
 )
 
 func TestShareUploadsOnlyNewFiles(t *testing.T) {
@@ -245,6 +247,34 @@ func TestShareDocSendsViewer(t *testing.T) {
 	_, err = shares.Update(context.Background(), id, SharePatch{Actions: &other}, 0)
 	var invalidErr *InvalidError
 	mustErrorAs(t, err, &invalidErr, "an unknown action is refused")
+}
+
+func TestShareCanvasSendsViewer(t *testing.T) {
+	t.Parallel()
+	const viewer = "<!doctype html><title>canvas</title>"
+	lib, err := elements.New(fstest.MapFS{
+		"elements@1/manifest.json": {Data: []byte(`{"lib":"elements","major":"1","version":"1.2.0","files":{"canvas.html":{"sha256":"x","size":1,"immutable":false}}}`)},
+		"elements@1/canvas.html":   {Data: []byte(viewer)},
+	})
+	mustNoErr(t, err)
+	s := newTestService(t, mapRuns{}, nil).WithElements(fakeViewer{"elements@1/canvas.html": []byte(viewer)})
+	v, err := putFiles(t, s, PutOpts{Name: "plan", Files: fset("trebi.json", `{"type":"canvas","entry":"plan/layout.json"}`,
+		"plan/layout.json", `{"boards":{"a.html":{"w":1440,"h":900}}}`, "a.html", "<p>A</p>")})
+	mustNoErr(t, err)
+	cloud := sharetest.New()
+	_, err = NewShares(s.st, s, cloud).WithRuntime(lib).Share(context.Background(), ShareOpts{ArtifactID: v.ArtifactID, Password: "correct horse"})
+	mustNoErr(t, err)
+	req := cloud.Creates()[0]
+	expectEqual(t, "canvas", req.Type)
+	paths := []string{}
+	for _, f := range req.Files {
+		paths = append(paths, f.Path)
+	}
+	for _, p := range []string{"canvas.html", CanvasEntry, "plan/layout.json", "a.html"} {
+		expectTrue(t, slices.Contains(paths, p), "%s goes up: %v", p, paths)
+	}
+	_, ok := cloud.Runtime("elements@1")
+	expectTrue(t, ok, "the build of the viewer page goes up")
 }
 
 type shareRig struct {

@@ -395,6 +395,7 @@ trebi artifact put checkout --dir ./checkout
 - A board must be an HTML file of the bundle. `w` and `h` are more than 0 and at most 20,000. A canvas has at most 200 boards and 500 notes. A save that breaks a rule fails with `invalid` and names the field, for example `canvas.boards.cart.html.w`.
 - To change one artboard, save only that file with a patch: `trebi artifact put checkout --from cart.html --path boards/cart.html --base 3`. To move or resize one, `edit` `canvas.json`.
 - An artboard file can load the other files of the bundle with relative paths, as a page does.
+- The content link of a canvas opens the canvas viewer of the elements build. A shared canvas opens the same viewer on the link, and a double-click opens one artboard there too.
 
 ## Connection operations
 

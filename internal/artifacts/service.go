@@ -270,6 +270,8 @@ type File struct {
 	SHA256    string `json:"sha256"`
 	SizeBytes int64  `json:"size_bytes"`
 	MIME      string `json:"mime"`
+	// Frames is true for a viewer page that shows the files of its link in frames.
+	Frames bool `json:"-"`
 }
 
 // Version is one saved version. It changes only while its edit session is

@@ -1,8 +1,10 @@
 package artifacts
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,7 +72,7 @@ func TestLoadLinkKey(t *testing.T) {
 func TestContentCSP(t *testing.T) {
 	t.Parallel()
 	const base = "http://127.0.0.1:7433/a/tok.sig/"
-	csp := ContentCSP(base)
+	csp := ContentCSP(base, false)
 	if !strings.HasPrefix(csp, "sandbox allow-scripts; ") || !strings.Contains(csp, "frame-src 'none'") {
 		t.Fatalf("csp = %s", csp)
 	}
@@ -100,9 +102,51 @@ func TestContentCSP(t *testing.T) {
 	if strings.Contains(dirs["img-src"], "https://") {
 		t.Errorf("img-src = %q", dirs["img-src"])
 	}
-	none := ContentCSP("")
-	if !strings.Contains(none, "connect-src 'none'") || strings.Contains(none, "_t/") || strings.Contains(none, "  ") {
+	none := ContentCSP("", true)
+	if !strings.Contains(none, "connect-src 'none'") || strings.Contains(none, "_t/") || strings.Contains(none, "  ") ||
+		!strings.HasSuffix(none, "frame-src 'none'") {
 		t.Errorf("empty base: %s", none)
+	}
+	if framed := ContentCSP(base, true); !strings.HasSuffix(framed, "frame-src "+base) || !strings.HasPrefix(framed, "sandbox allow-scripts; ") {
+		t.Errorf("frames: %s", framed)
+	}
+}
+
+// TestOpenLinkCanvas opens the viewer page of a canvas at the root of its
+// link, and its entry at canvas.json when the entry has another name.
+func TestOpenLinkCanvas(t *testing.T) {
+	t.Parallel()
+	const viewer = "<!doctype html><title>canvas</title>"
+	s := newTestService(t, nil, nil).WithLinker(NewLinker(bytes.Repeat([]byte{3}, 32))).
+		WithElements(fakeViewer{"elements@1/canvas.html": []byte(viewer)})
+	const plan = `{"boards":{"boards/a.html":{"x":0,"y":0,"w":1440,"h":900,"title":"A"}}}`
+	v, err := putFiles(t, s, PutOpts{Name: "plan", Files: fset("trebi.json", `{"type":"canvas","entry":"plan/layout.json"}`,
+		"plan/layout.json", plan, "boards/a.html", "<p>A</p>")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	l, err := s.Link(ctx, v.ArtifactID, 0, "ui", 0)
+	if err != nil || !strings.HasSuffix(l.URL, "/") || strings.Count(l.URL, "/") != 3 {
+		t.Fatalf("the link of a canvas ends at the root: %+v %v", l, err)
+	}
+	tok := strings.Split(l.URL, "/")[2]
+	for path, want := range map[string]struct {
+		body   string
+		frames bool
+	}{"": {viewer, true}, CanvasEntry: {plan, false}, "boards/a.html": {"<p>A</p>", false}} {
+		rc, f, _, err := s.OpenLink(ctx, tok, path)
+		if err != nil {
+			t.Fatalf("%q: %v", path, err)
+		}
+		body, _ := io.ReadAll(rc)
+		rc.Close()
+		if string(body) != want.body || f.Frames != want.frames {
+			t.Errorf("%q: %q frames=%v", path, body, f.Frames)
+		}
+	}
+	if _, _, _, err := s.OpenLink(ctx, tok, DocEntry); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("doc.md of a canvas: %v", err)
 	}
 }
 
