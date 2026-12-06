@@ -64,6 +64,14 @@ func TestParseManifest(t *testing.T) {
 		{"bad entry", `{"entry":"../x"}`, "manifest.entry"},
 		{"unknown field", `{"entry":"index.html","x":1}`, "manifest"},
 		{"not json", `{`, "manifest"},
+		{"report", `{"type":"doc","report":{"subject":"Cars in {{.city}}","to":["ana@example.com"],"locale":"pt-BR","theme":{"accent":"#2563eb"}}}`, ""},
+		{"report on an app", `{"entry":"index.html","report":{}}`, "manifest.report"},
+		{"report bad to", `{"type":"doc","report":{"to":["not an address"]}}`, "manifest.report.to"},
+		{"report bad accent", `{"type":"doc","report":{"theme":{"accent":"blue"}}}`, "manifest.report.theme"},
+		{"report data is the entry", `{"type":"doc","report":{"data":"doc.md"}}`, "manifest.report.data"},
+		{"report same paths", `{"type":"doc","report":{"template":"a.json","schema":"a.json"}}`, "manifest.report.schema"},
+		{"report bad subject", `{"type":"doc","report":{"subject":"{{.city"}}`, "manifest.report.subject"},
+		{"report bad locale", `{"type":"doc","report":{"locale":"not a locale"}}`, "manifest.report.locale"},
 	}
 	for _, c := range cases {
 		m, errs := ParseManifest([]byte(c.body))
@@ -76,6 +84,18 @@ func TestParseManifest(t *testing.T) {
 		if len(errs) == 0 || errs[0].Field != c.field {
 			t.Errorf("%s: errors %v, want field %s", c.name, errs, c.field)
 		}
+	}
+}
+
+func TestReportDefaults(t *testing.T) {
+	t.Parallel()
+	m, errs := ParseManifest([]byte(`{"type":"doc","report":{}}`))
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	want := ReportSpec{Template: ReportTemplate, Schema: ReportSchema, Data: ReportData, Locale: ReportLocale}
+	if r := m.Report; r == nil || r.Template != want.Template || r.Schema != want.Schema || r.Data != want.Data || r.Locale != want.Locale || r.Theme != nil {
+		t.Fatalf("report %+v", m.Report)
 	}
 }
 

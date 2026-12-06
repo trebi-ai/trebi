@@ -1,0 +1,1 @@
+{"type": "doc", "elements": "1", "report": {"template": "report.md.tmpl", "schema": "schema.json", "data": "data.json", "example": "example.json", "subject": "Cars in {{.city}}", "to": ["ana@example.com"], "locale": "pt-BR", "theme": {"accent": "#2563eb", "footer": "Car hunt"}}}
