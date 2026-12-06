@@ -316,11 +316,12 @@ func (s *Service) StartLogin(ctx context.Context, name, mode, provider string) (
 	if err != nil {
 		return LoginSession{}, err
 	}
-	l, err := v.LoginHarness(ctx, name, agentvisor.LoginSpec{Provider: provider})
+	l, err := s.syncLogin(ctx, name, func() (agentvisor.Login, error) {
+		return v.LoginHarness(ctx, name, agentvisor.LoginSpec{Provider: provider})
+	})
 	if err != nil {
 		return LoginSession{}, err
 	}
-	s.loginChanged(ctx, name, l)
 	s.watchLogin(ctx, v, name)
 	return loginWire(l), nil
 }
@@ -357,11 +358,10 @@ func (s *Service) watchLogin(ctx context.Context, v Visor, name string) {
 				return
 			case <-t.C:
 			}
-			l, err := v.HarnessLogin(ctx, name)
+			l, err := s.syncLogin(ctx, name, func() (agentvisor.Login, error) { return v.HarnessLogin(ctx, name) })
 			if err != nil {
 				return
 			}
-			s.loginChanged(ctx, name, l)
 			if loginEnded(l) {
 				return
 			}
@@ -369,12 +369,29 @@ func (s *Service) watchLogin(ctx context.Context, v Visor, name string) {
 	}()
 }
 
-// loginChanged puts a new login state on the bus as harness.login.updated.
+// syncLogin reads a login state from the visor with read and puts a new
+// state on the bus as harness.login.updated. A read and its write hold
+// loginMu, so a slow caller cannot write an older state after a newer one.
 // The first reader of the end probes the auth again, which publishes
 // harness.updated.
-func (s *Service) loginChanged(ctx context.Context, name string, l agentvisor.Login) {
+func (s *Service) syncLogin(ctx context.Context, name string, read func() (agentvisor.Login, error)) (agentvisor.Login, error) {
+	s.loginMu.Lock()
+	l, err := read()
+	ended := err == nil && s.publishLogin(ctx, name, l) && loginEnded(l)
+	s.loginMu.Unlock()
+	if ended {
+		if _, err := s.Probe(ctx, name, SourceLogin); err != nil {
+			s.log.Warn("probe after login", "harness", name, "err", err)
+		}
+	}
+	return l, err
+}
+
+// publishLogin appends harness.login.updated when l differs from the last
+// state on the bus. It reports whether it appended.
+func (s *Service) publishLogin(ctx context.Context, name string, l agentvisor.Login) bool {
 	if l.Phase == "" {
-		return
+		return false
 	}
 	attrs := map[string]string{
 		"harness": name, "phase": string(l.Phase), "url": l.URL, "user_code": l.Code,
@@ -386,7 +403,7 @@ func (s *Service) loginChanged(ctx context.Context, name string, l agentvisor.Lo
 	s.lastLogin[name] = key
 	s.mu.Unlock()
 	if same {
-		return
+		return false
 	}
 	s.log.Info("harness.login.updated", "harness", name, "phase", l.Phase, "error", l.Error, "session", l.Session)
 	if _, err := s.st.Append(ctx, store.BusEvent{
@@ -394,11 +411,7 @@ func (s *Service) loginChanged(ctx context.Context, name string, l agentvisor.Lo
 	}); err != nil {
 		s.log.Warn("harness.login.updated", "harness", name, "err", err)
 	}
-	if loginEnded(l) {
-		if _, err := s.Probe(ctx, name, SourceLogin); err != nil {
-			s.log.Warn("probe after login", "harness", name, "err", err)
-		}
-	}
+	return true
 }
 
 func loginEnded(l agentvisor.Login) bool {
@@ -412,11 +425,10 @@ func (s *Service) GetLogin(ctx context.Context, name string) LoginSession {
 	if err != nil {
 		return LoginSession{Phase: PhaseFailed}
 	}
-	l, err := v.HarnessLogin(ctx, name)
+	l, err := s.syncLogin(ctx, name, func() (agentvisor.Login, error) { return v.HarnessLogin(ctx, name) })
 	if err != nil {
 		return LoginSession{}
 	}
-	s.loginChanged(ctx, name, l)
 	return loginWire(l)
 }
 
@@ -426,10 +438,7 @@ func (s *Service) SubmitCode(ctx context.Context, name, code string) (LoginSessi
 	if err != nil {
 		return LoginSession{}, err
 	}
-	l, err := v.HarnessLoginCode(ctx, name, code)
-	if err == nil {
-		s.loginChanged(ctx, name, l)
-	}
+	l, err := s.syncLogin(ctx, name, func() (agentvisor.Login, error) { return v.HarnessLoginCode(ctx, name, code) })
 	return loginWire(l), err
 }
 
@@ -442,9 +451,7 @@ func (s *Service) CancelLogin(ctx context.Context, name string) error {
 	if err := v.CancelHarnessLogin(ctx, name); err != nil {
 		return err
 	}
-	if l, err := v.HarnessLogin(ctx, name); err == nil {
-		s.loginChanged(ctx, name, l)
-	}
+	_, _ = s.syncLogin(ctx, name, func() (agentvisor.Login, error) { return v.HarnessLogin(ctx, name) }) // the cancel worked; a failed read only skips the bus write
 	return nil
 }
 

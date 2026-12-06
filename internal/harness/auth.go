@@ -146,7 +146,10 @@ type Service struct {
 	log    *slog.Logger
 	opts   Options
 
-	mu sync.Mutex
+	// loginMu holds one visor read of a login and its bus write together,
+	// so the bus gets the login states in the visor order.
+	loginMu sync.Mutex
+	mu      sync.Mutex
 	// lastLogin is the last login state on the bus, by harness.
 	lastLogin map[string]string
 	// watching marks the harnesses whose login a goroutine watches.

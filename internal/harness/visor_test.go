@@ -248,6 +248,11 @@ type loginVisor struct {
 	Visor
 	mu   sync.Mutex
 	code bool
+	// hold keeps HarnessLoginCode open after the login is done, until a
+	// read of the login state or the end of hold. A watch that reads in
+	// this window sees "done" before the code call returns "verifying".
+	hold   time.Duration
+	polled chan struct{}
 }
 
 func (v *loginVisor) LoginHarness(context.Context, string, agentvisor.LoginSpec) (agentvisor.Login, error) {
@@ -257,6 +262,12 @@ func (v *loginVisor) LoginHarness(context.Context, string, agentvisor.LoginSpec)
 func (v *loginVisor) HarnessLogin(context.Context, string) (agentvisor.Login, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if v.code && v.polled != nil {
+		select {
+		case v.polled <- struct{}{}:
+		default:
+		}
+	}
 	return v.state(), nil
 }
 
@@ -265,6 +276,12 @@ func (v *loginVisor) HarnessLoginCode(context.Context, string, string) (agentvis
 	v.mu.Lock()
 	v.code = true
 	v.mu.Unlock()
+	if v.hold > 0 {
+		select {
+		case <-v.polled:
+		case <-time.After(v.hold):
+		}
+	}
 	return l, nil
 }
 
@@ -281,7 +298,7 @@ func (v *loginVisor) state() agentvisor.Login {
 func TestLoginEventsOnBus(t *testing.T) {
 	t.Parallel()
 	st := openStore(t)
-	v := &loginVisor{}
+	v := &loginVisor{hold: 200 * time.Millisecond, polled: make(chan struct{}, 1)}
 	svc := New(st, nil, Options{Visor: func(context.Context) (Visor, error) { return v, nil }, LoginPoll: 10 * time.Millisecond})
 	ctx := t.Context()
 	if _, err := svc.StartLogin(ctx, "claude", "", ""); err != nil {
