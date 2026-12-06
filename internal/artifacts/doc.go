@@ -2,7 +2,7 @@ package artifacts
 
 import (
 	"bytes"
-	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -267,9 +267,9 @@ func docPreview(src []byte) []byte {
 		return nil
 	}
 	root := docParser.Parse(src)
-	var nonce [8]byte
-	_, _ = rand.Read(nonce[:]) // crypto/rand never fails
-	prefix := "trebi-skel-" + hex.EncodeToString(nonce[:]) + "-"
+	// The doc cannot hold its own hash, and the page bytes stay stable.
+	sum := sha256.Sum256(src)
+	prefix := "trebi-skel-" + hex.EncodeToString(sum[:8]) + "-"
 	var skels []string
 	var olds, news []ast.Node
 	for n := root.FirstChild(); n != nil; n = n.NextSibling() {
