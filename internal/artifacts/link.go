@@ -171,12 +171,12 @@ func (s *Service) Link(ctx context.Context, id string, n int, viewer string, ttl
 	if err != nil {
 		return Link{}, err
 	}
-	doc, err := s.isDoc(ctx, id)
+	kind, err := s.kindOf(ctx, id)
 	if err != nil {
 		return Link{}, err
 	}
-	// The shell page of a React page and the viewer of a doc are at the root.
-	if strings.Contains(v.Entry, "/") && !page && !doc {
+	// The shell page of a React page and the viewer of a doc or a canvas are at the root.
+	if _, viewer := viewers[kind]; strings.Contains(v.Entry, "/") && !page && !viewer {
 		segs := strings.Split(v.Entry, "/")
 		for i, seg := range segs {
 			segs[i] = url.PathEscape(seg)
@@ -203,7 +203,7 @@ func (s *Service) OpenLink(ctx context.Context, token, path string) (io.ReadClos
 	if rc, f, ok, err := s.openPage(ctx, v, path); ok || err != nil {
 		return rc, f, c, err
 	}
-	if rc, f, ok, err := s.openDoc(ctx, v, path); ok || err != nil {
+	if rc, f, ok, err := s.openViewer(ctx, v, path); ok || err != nil {
 		return rc, f, c, err
 	}
 	if path == "" {
@@ -231,39 +231,50 @@ func (s *Service) kindOf(ctx context.Context, id string) (Kind, error) {
 	return Kind(kind), err
 }
 
-func (s *Service) isDoc(ctx context.Context, id string) (bool, error) {
-	kind, err := s.kindOf(ctx, id)
-	return kind == KindDoc, err
+// viewerPage is the page of trebi-elements that opens a kind, and the path
+// at which the viewer reads the entry.
+type viewerPage struct {
+	page, entry string
+	frames      bool // the page shows the files of its link in frames
 }
 
-// docViewerMajor is the elements build whose viewer page opens a doc when the
-// manifest names no major.
-const docViewerMajor = "1"
+//nolint:gochecknoglobals // static table, never mutated
+var viewers = map[Kind]viewerPage{
+	KindDoc:    {page: "doc.html", entry: DocEntry},
+	KindCanvas: {page: "canvas.html", entry: CanvasEntry, frames: true},
+}
 
-// openDoc serves the viewer page of a doc at the root of its link. The
-// viewer reads doc.md, so that name gives the entry when the entry is in a
-// folder. It reports ok false when v is not a doc or p names a bundle file.
-func (s *Service) openDoc(ctx context.Context, v Version, p string) (rc io.ReadCloser, f File, ok bool, err error) {
-	if p != "" && p != DocEntry {
+// defaultViewerMajor is the elements build whose viewer page opens a doc or
+// a canvas when the manifest names no major.
+const defaultViewerMajor = "1"
+
+// openViewer serves the viewer page of a doc or a canvas at the root of its
+// link. The viewer reads the entry at a fixed name (doc.md, canvas.json), so
+// that name gives the entry when the entry has another path. It reports ok
+// false when v has no viewer or p names a bundle file.
+func (s *Service) openViewer(ctx context.Context, v Version, p string) (rc io.ReadCloser, f File, ok bool, err error) {
+	if p != "" && p != DocEntry && p != CanvasEntry {
 		return nil, File{}, false, nil
 	}
-	if ok, err = s.isDoc(ctx, v.ArtifactID); !ok || err != nil {
+	kind, err := s.kindOf(ctx, v.ArtifactID)
+	if err != nil {
 		return nil, File{}, false, err
 	}
-	if p == DocEntry {
-		if v.Entry == DocEntry {
+	vp, ok := viewers[kind]
+	if !ok || (p != "" && p != vp.entry) {
+		return nil, File{}, false, nil
+	}
+	if p == vp.entry {
+		if v.Entry == vp.entry {
 			return nil, File{}, false, nil
 		}
 		rc, f, err = s.OpenFile(ctx, v.ArtifactID, v.N, v.Entry)
 		return rc, f, true, err
 	}
-	major := docViewerMajor
-	if v.Manifest != nil && v.Manifest.Elements != "" {
-		major = v.Manifest.Elements
-	}
+	major := viewerMajor(v)
 	var body []byte
 	if s.majors != nil {
-		body, err = s.majors.ReadFile("elements@"+major, "doc.html")
+		body, err = s.majors.ReadFile("elements@"+major, vp.page)
 	} else {
 		err = ErrNotFound
 	}
@@ -271,7 +282,7 @@ func (s *Service) openDoc(ctx context.Context, v Version, p string) (rc io.ReadC
 		return nil, File{}, true, fmt.Errorf("%w: the viewer of elements %s", ErrNotFound, major)
 	}
 	sum := sha256.Sum256(body)
-	f = File{Path: "doc.html", MIME: "text/html; charset=utf-8", SHA256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(body))}
+	f = File{Path: vp.page, MIME: "text/html; charset=utf-8", SHA256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(body)), Frames: vp.frames}
 	return io.NopCloser(bytes.NewReader(body)), f, true, nil
 }
 
@@ -346,8 +357,10 @@ func (s *Service) pageBuild(ctx context.Context, v Version) (Build, error) {
 // ContentCSP is the policy of a content response. base is
 // scheme://host/a/<cap>/, the folder of the page. The runtime folder
 // <origin>/_t/ is allowed from the start. An empty base gives a page no
-// files of its own: the /v1 routes use it.
-func ContentCSP(base string) string {
+// files of its own: the /v1 routes use it. frames lets the page show the
+// files of base in frames: the canvas viewer uses it. A frame keeps the
+// sandbox of the page.
+func ContentCSP(base string, frames bool) string {
 	var runtime string
 	if u, err := url.Parse(base); err == nil && u.Host != "" {
 		runtime = u.Scheme + "://" + u.Host + "/_t/"
@@ -365,6 +378,10 @@ func ContentCSP(base string) string {
 	if connect == "" {
 		connect = "'none'"
 	}
+	frameSrc := "'none'"
+	if frames && base != "" {
+		frameSrc = base
+	}
 	return strings.Join([]string{
 		"sandbox allow-scripts",
 		"default-src 'none'",
@@ -377,7 +394,7 @@ func ContentCSP(base string) string {
 		"connect-src " + connect,
 		"form-action 'none'",
 		"base-uri 'none'",
-		"frame-src 'none'",
+		"frame-src " + frameSrc,
 	}, "; ")
 }
 
@@ -390,4 +407,12 @@ func readLinkKey(path string) ([]byte, error) {
 		return nil, fmt.Errorf("link key %s must be %d bytes", path, linkKeyBytes)
 	}
 	return key, nil
+}
+
+// viewerMajor is the elements major of the viewer page of v.
+func viewerMajor(v Version) string {
+	if v.Manifest != nil && v.Manifest.Elements != "" {
+		return v.Manifest.Elements
+	}
+	return defaultViewerMajor
 }

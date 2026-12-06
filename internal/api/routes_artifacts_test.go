@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/artifacts"
@@ -1069,6 +1070,61 @@ export default function App() {
 	}
 	if code, h, body = get("/_t/react@1/boot.js"); code != 200 || h.Get("Content-Type") != "text/javascript" || !strings.Contains(body, "mount") {
 		t.Fatalf("boot.js: %d %v", code, h)
+	}
+}
+
+// TestArtifactContentLinkCanvas opens a canvas through its content link. The
+// link serves the viewer page of the elements build, and its CSP lets the
+// viewer show the boards of the link in frames. A board keeps frame-src 'none'.
+func TestArtifactContentLinkCanvas(t *testing.T) {
+	const viewer = `<!doctype html><script type="module" src="/_t/elements@1/canvas.js"></script>`
+	lib, err := elements.New(fstest.MapFS{
+		"elements@1/manifest.json": {Data: []byte(`{"lib":"elements","major":"1","version":"1.2.0","files":{"canvas.html":{"sha256":"x","size":1,"immutable":false}}}`)},
+		"elements@1/canvas.html":   {Data: []byte(viewer)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, base := startTestServerSeeded(t, api.Options{Elements: lib}, nil)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "canvas-link")
+	const plan = `{"title":"Plan","boards":{"boards/a.html":{"x":0,"y":0,"w":1440,"h":900,"title":"A"}}}`
+	files := []any{
+		map[string]any{"path": "trebi.json", "content": `{"type":"canvas"}`},
+		map[string]any{"path": "canvas.json", "content": plan},
+		map[string]any{"path": "boards/a.html", "content": "<p>A</p>"},
+	}
+	if code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "plan", "files": files}); code != 201 {
+		t.Fatalf("put: %d %v", code, m)
+	}
+	code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts/plan/versions/latest/link?workspace="+wsID, map[string]any{})
+	url, _ := m["url"].(string)
+	if code != 200 || !strings.HasSuffix(url, "/") || m["entry"] != "canvas.json" {
+		t.Fatalf("link: %d %v", code, m)
+	}
+	get := func(path string) (int, http.Header, string) {
+		t.Helper()
+		resp, err := http.Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header, string(b)
+	}
+	code, h, body := get(url)
+	csp := h.Get("Content-Security-Policy")
+	if code != 200 || body != viewer || h.Get("Content-Type") != "text/html; charset=utf-8" ||
+		!strings.HasPrefix(csp, "sandbox allow-scripts; ") || !strings.HasSuffix(csp, "frame-src "+base+url) {
+		t.Fatalf("shell: %d %q %v", code, body, h)
+	}
+	if code, h, body = get(url + "canvas.json"); code != 200 || body != plan || h.Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("canvas.json: %d %v", code, h)
+	}
+	code, h, body = get(url + "boards/a.html")
+	if code != 200 || body != "<p>A</p>" || !strings.HasSuffix(h.Get("Content-Security-Policy"), "frame-src 'none'") {
+		t.Fatalf("board: %d %v", code, h)
 	}
 }
 
