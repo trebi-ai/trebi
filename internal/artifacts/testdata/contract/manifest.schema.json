@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://trebi.ai/schema/trebi.json",
+  "title": "trebi.json",
+  "description": "The manifest of an artifact bundle.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["entry"],
+  "properties": {
+    "type": {
+      "description": "The kind of the bundle. Only app is open. doc and canvas come later.",
+      "enum": ["app"]
+    },
+    "entry": {
+      "description": "The path of the file that the viewer opens.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "elements": {
+      "description": "The major version of the trebi-elements library.",
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "capabilities": {
+      "description": "The powers that the page asks for. Trebi stores them and does not enforce them yet.",
+      "type": "object",
+      "propertyNames": {
+        "enum": ["data", "connectors", "db", "ask", "downloads", "assets", "comments", "user", "window", "files", "room", "speech"]
+      }
+    },
+    "datasets": {
+      "description": "The named datasets of the page.",
+      "type": "object"
+    },
+    "params": {
+      "description": "The parameters of the page."
+    }
+  }
+}

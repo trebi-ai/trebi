@@ -14,7 +14,7 @@ import (
 const (
 	DefaultDecisionsTimeout = 20 * time.Second
 	DefaultArtifactsBytes   = 25 << 20
-	DefaultArtifactsKeep    = 30
+	DefaultArtifactsKeep    = 10
 	DefaultArtifactsSnaps   = 2160 * time.Hour
 )
 

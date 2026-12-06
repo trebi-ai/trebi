@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const goldenPath = "testdata/schema-v85.sql"
+const goldenPath = "testdata/schema-v86.sql"
 
 func TestBaseSchemaMatchesGolden(t *testing.T) {
 	t.Parallel()
@@ -263,6 +263,73 @@ func TestMigration84(t *testing.T) {
 		var n int
 		if err := s.DB().QueryRow(`SELECT count(*) FROM pragma_table_info('outbox') WHERE name = ?`, col).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("outbox.%s missing (err %v)", col, err)
+		}
+	}
+}
+
+func TestMigration86(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 {
+		if err := applyStep(d, baseVersion+1+i, migrations()[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		`INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES ('w', 'w', '/w', 't', 't')`,
+		`INSERT INTO artifacts (id, workspace_id, owner_kind, owner_id, name, title, kind, latest_version, created_at, updated_at)
+		 VALUES ('art_1', 'w', 'assistant', '', 'r', 'R', 'html', 2, 't', 't')`,
+		`INSERT INTO artifact_versions (artifact_id, n, sha256, size_bytes, mime, file_name, origin_kind, created_at)
+		 VALUES ('art_1', 1, 'aa', 5, 'text/html', 'r.html', 'user', '2026-01-01T00:00:00Z'), ('art_1', 2, 'bb', 7, 'text/html', 'r.html', 'user', '2026-01-02T00:00:00Z')`,
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rows, err := s.DB().Query(`SELECT f.n, f.path, f.sha256, f.size_bytes, f.mime, v.entry, v.updated_at, v.created_at, v.rev
+		FROM artifact_files f JOIN artifact_versions v ON v.artifact_id = f.artifact_id AND v.n = f.n ORDER BY f.n`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	want := map[int]string{1: "aa", 2: "bb"}
+	got := 0
+	for rows.Next() {
+		var n, size, rev int
+		var p, sha, mime, entry, updated, created string
+		if err := rows.Scan(&n, &p, &sha, &size, &mime, &entry, &updated, &created, &rev); err != nil {
+			t.Fatal(err)
+		}
+		if p != "r.html" || entry != "r.html" || sha != want[n] || mime != "text/html" || updated != created || rev != 1 {
+			t.Errorf("version %d: path %q entry %q sha %q mime %q updated %q created %q rev %d", n, p, entry, sha, mime, updated, created, rev)
+		}
+		got++
+	}
+	if got != 2 {
+		t.Fatalf("file rows: got %d want 2", got)
+	}
+	for _, col := range []string{"sha256", "mime", "file_name"} {
+		var c int
+		if err := s.DB().QueryRow(`SELECT count(*) FROM pragma_table_info('artifact_versions') WHERE name = ?`, col).Scan(&c); err != nil || c != 0 {
+			t.Errorf("column %s still exists (err %v)", col, err)
 		}
 	}
 }

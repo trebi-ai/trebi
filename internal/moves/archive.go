@@ -127,6 +127,7 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "agent_proposals", where: byWS},
 	{name: "artifacts", where: byWS},
 	{name: "artifact_versions", where: inArtifact},
+	{name: "artifact_files", where: inArtifact},
 	{name: "artifact_snapshots", where: inArtifact},
 	{name: "uploads", where: byWS},
 	{name: "outbox", where: byWS, clear: map[string]any{"claimed_at": nil}},
@@ -439,7 +440,7 @@ func (p packer) files(wsPath string, dumps []dumped) ([]entry, error) { //nolint
 				if id, _ := r["id"].(string); id != "" {
 					err = add(path.Join(reqs, id))
 				}
-			case "artifact_versions":
+			case "artifact_files":
 				shas[str(r["sha256"])] = true
 			case "artifact_snapshots":
 				shas[str(r["data_sha256"])] = true
@@ -684,6 +685,9 @@ func (u *unpacker) restore(ctx context.Context, r io.Reader, failAt string) (res
 	if failAt == "rows" {
 		return nil, errors.New("injected restore fault")
 	}
+	if m.Schema < artifactFilesSchema {
+		upgradeArtifactRows(rows)
+	}
 	rw := rewriter{{m.Workspace.Path, u.dest}, {m.Home, u.home}}
 	ws := rows["workspaces"][0]
 	if err := u.insert(ctx, m, ws, rows, rw, res); err != nil {
@@ -693,6 +697,21 @@ func (u *unpacker) restore(ctx context.Context, r io.Reader, failAt string) (res
 		_ = u.ws.RebuildIndex(ctx, w) // the rows are in; a parse fault shows on the job
 	}
 	return res, nil
+}
+
+// artifactFilesSchema is the first schema where a version holds a set of files.
+const artifactFilesSchema = 86
+
+// upgradeArtifactRows makes the file rows of an archive from before
+// artifactFilesSchema. Each old version row held one file.
+func upgradeArtifactRows(rows map[string][]map[string]any) {
+	for _, v := range rows["artifact_versions"] {
+		rows["artifact_files"] = append(rows["artifact_files"], map[string]any{
+			"artifact_id": v["artifact_id"], "n": v["n"], "path": v["file_name"],
+			"sha256": v["sha256"], "size_bytes": v["size_bytes"], "mime": v["mime"],
+		})
+		v["entry"], v["updated_at"] = v["file_name"], v["created_at"]
+	}
 }
 
 func (u *unpacker) insert(ctx context.Context, m Manifest, ws map[string]any, rows map[string][]map[string]any, rw rewriter, res *ImportResult) error {

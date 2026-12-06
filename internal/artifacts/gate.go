@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
@@ -94,9 +95,10 @@ func (g *RunGate) RunEnded(ctx context.Context, runID string, st runs.Status) {
 		if saved[e.Name] {
 			continue
 		}
-		o := PutOpts{Workspace: run.Workspace, Name: e.Name, Title: e.Title, Origin: origin}
+		o := PutOpts{Workspace: run.Workspace, Name: e.Name, Title: e.Title, Origin: origin, Mode: SaveReplace,
+			WorkingDir: run.WorkingDir, Files: []FileInput{{Path: filepath.Base(e.Path), FromPath: e.Path}}}
 		o.Base = g.runBase(ctx, run.Workspace, origin, e.Name)
-		if _, err := g.svc.PutFromFile(ctx, o, run.WorkingDir, e.Path); err != nil {
+		if _, err := g.svc.Put(ctx, o); err != nil {
 			notes = append(notes, gateNote(e, err))
 		}
 	}

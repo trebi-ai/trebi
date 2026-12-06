@@ -11,7 +11,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,11 +37,29 @@ var (
 	ErrConflict  = errors.New("artifact revision changed")
 )
 
-// StaleError is a save that would overwrite a newer version (D4).
-type StaleError struct{ Latest int }
+// StaleError is a save that would overwrite a newer version (D4). Rev is
+// set when the version is the same and a newer save changed it.
+type StaleError struct{ Latest, Rev int }
 
 func (e *StaleError) Error() string {
+	if e.Rev > 0 {
+		return fmt.Sprintf("version %d changed to revision %d; read it and save again with base_rev %d", e.Latest, e.Rev, e.Rev)
+	}
 	return fmt.Sprintf("version %d is newer; read it and save again with base %d", e.Latest, e.Latest)
+}
+
+// LimitError is a save over a limit of the store. What is "files" or
+// "version_bytes".
+type LimitError struct {
+	What  string
+	Limit int64
+}
+
+func (e *LimitError) Error() string {
+	if e.What == "files" {
+		return fmt.Sprintf("a version holds at most %d files", e.Limit)
+	}
+	return fmt.Sprintf("a version holds at most %d bytes", e.Limit)
 }
 
 // Origin kinds of a version.
@@ -57,18 +78,25 @@ const (
 
 const idPrefix = "art_"
 
-// Config holds the limits of the store.
+// Config holds the limits of the store. MaxBytes is the limit of one file.
+// The fields after KeepSnapshots are not in the YAML config.
 type Config struct {
-	MaxBytes      int64
-	KeepVersions  int
-	KeepSnapshots time.Duration
+	MaxBytes        int64
+	KeepVersions    int
+	KeepSnapshots   time.Duration
+	MaxFiles        int
+	MaxVersionBytes int64
+	SessionGap      time.Duration
 }
 
 const (
-	DefaultMaxBytes      = 25 << 20
-	DefaultKeepVersions  = 30
-	DefaultKeepSnapshots = 90 * 24 * time.Hour
-	orphanAge            = time.Hour
+	DefaultMaxBytes        = 25 << 20
+	DefaultMaxFiles        = 512
+	DefaultMaxVersionBytes = 256 << 20
+	DefaultKeepVersions    = 10
+	DefaultKeepSnapshots   = 90 * 24 * time.Hour
+	DefaultSessionGap      = 30 * time.Minute
+	orphanAge              = time.Hour
 )
 
 // ConfigFrom reads the artifacts block of cfg. A nil cfg gives the defaults.
@@ -89,6 +117,15 @@ func (c Config) withDefaults() Config {
 	}
 	if c.KeepSnapshots <= 0 {
 		c.KeepSnapshots = DefaultKeepSnapshots
+	}
+	if c.MaxFiles <= 0 {
+		c.MaxFiles = DefaultMaxFiles
+	}
+	if c.MaxVersionBytes <= 0 {
+		c.MaxVersionBytes = DefaultMaxVersionBytes
+	}
+	if c.SessionGap <= 0 {
+		c.SessionGap = DefaultSessionGap
 	}
 	return c
 }
@@ -178,7 +215,18 @@ type Artifact struct {
 	chatVersion    int
 }
 
-// Version is one saved version. It never changes, except pinned.
+// File is one file of a version.
+type File struct {
+	Path      string `json:"path"`
+	SHA256    string `json:"sha256"`
+	SizeBytes int64  `json:"size_bytes"`
+	MIME      string `json:"mime"`
+}
+
+// Version is one saved version. It changes only while its edit session is
+// open: until it is pinned, sent, or decided, and while its writer saves.
+// SHA256, MIME and FileName describe the entry file. SizeBytes is the total
+// of all files.
 type Version struct {
 	ArtifactID     string     `json:"artifact_id"`
 	N              int        `json:"n"`
@@ -186,6 +234,12 @@ type Version struct {
 	SizeBytes      int64      `json:"size_bytes"`
 	MIME           string     `json:"mime"`
 	FileName       string     `json:"file_name"`
+	Entry          string     `json:"entry"`
+	FileCount      int        `json:"file_count"`
+	Rev            int        `json:"rev"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+	Manifest       *Manifest  `json:"manifest,omitempty"`
+	Frozen         bool       `json:"frozen"`
 	Note           string     `json:"note,omitempty"`
 	OriginKind     string     `json:"origin_kind"`
 	RunID          string     `json:"run_id,omitempty"`
@@ -222,19 +276,45 @@ type Delivery struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
-// PutOpts is one save.
+// SaveMode tells Put how the files of a save join the current version.
+type SaveMode string
+
+const (
+	// SavePatch keeps the files that the save does not name.
+	SavePatch SaveMode = "patch"
+	// SaveReplace drops them.
+	SaveReplace SaveMode = "replace"
+)
+
+// FileInput is one file of a save. FromPath is a file in PutOpts.WorkingDir.
+type FileInput struct {
+	Path     string
+	Data     []byte
+	FromPath string
+}
+
+// PutOpts is one save. The new file set is the current files (none for a
+// new artifact or SaveReplace), plus Files and the files of FromDir, minus
+// Remove. FromPath and FromDir read inside WorkingDir.
 type PutOpts struct {
 	Workspace  string
 	ArtifactID string // optional: add a version to this artifact
 	Name       string
 	Title      string
 	Kind       Kind // optional: detect
-	FileName   string
-	Content    io.Reader
+	Files      []FileInput
+	Remove     []string
+	FromDir    string
+	Mode       SaveMode // default patch
+	WorkingDir string
 	Note       string
 	Base       *int
+	BaseRev    *int
 	Origin     Origin
 	Live       *Live // optional: the sources of a live template
+	// OneFile is the one-file shorthand: the artifact must hold at most one
+	// file, and a file with no Path takes the path of the current entry.
+	OneFile bool
 }
 
 // OriginFor builds the origin of a caller. A nil actor is the user; the
@@ -256,8 +336,17 @@ func (s *Service) OriginFor(ctx context.Context, a *tools.Actor, ownerKind, owne
 	return s.runOrigin(ctx, a), nil
 }
 
-// Put saves the next version. It writes the blob first; a failed
-// transaction leaves an orphan blob that Prune removes.
+// staged is one new file with its bytes in the blob store.
+type staged struct {
+	path string
+	sha  string
+	size int64
+	head []byte
+}
+
+// Put saves the files of o as the next version, or into the open session
+// version. It writes the blobs first; a failed transaction leaves orphan
+// blobs that Prune removes.
 func (s *Service) Put(ctx context.Context, o PutOpts) (Version, error) {
 	if o.Workspace == "" {
 		return Version{}, invalid("workspace", "is required")
@@ -268,64 +357,36 @@ func (s *Service) Put(ctx context.Context, o PutOpts) (Version, error) {
 	if o.Kind != "" && !o.Kind.Valid() {
 		return Version{}, invalid("kind", "unknown kind %q", o.Kind)
 	}
-	if o.Content == nil {
-		return Version{}, invalid("content", "is required")
+	switch o.Mode {
+	case "":
+		o.Mode = SavePatch
+	case SavePatch, SaveReplace:
+	default:
+		return Version{}, invalid("mode", "must be patch or replace")
 	}
 	if o.Live != nil {
 		if err := s.checkSources(ctx, o.Workspace, o.Live); err != nil {
 			return Version{}, err
 		}
 	}
-	data, err := io.ReadAll(io.LimitReader(o.Content, s.cfg.MaxBytes+1))
+	in, err := s.stage(ctx, o)
 	if err != nil {
 		return Version{}, err
 	}
-	if int64(len(data)) > s.cfg.MaxBytes {
-		return Version{}, ErrTooLarge
+	if len(in) == 0 && len(o.Remove) == 0 {
+		return Version{}, invalid("files", "is required")
 	}
-	kind, mimeType := DetectKind(o.FileName, data[:min(len(data), 4096)])
-	if o.Kind != "" && o.Kind != kind {
-		kind, mimeType = o.Kind, o.Kind.MIME()
-	}
-	if errs := kind.Validate(data); len(errs) > 0 {
-		return Version{}, &InvalidError{Fields: errs}
-	}
-	sha, size, err := s.blobs.Put(bytes.NewReader(data))
-	if err != nil {
-		return Version{}, err
-	}
-	return s.insert(ctx, o, kind, mimeType, sha, size)
+	return s.insert(ctx, o, in)
 }
 
-// PutFromFile saves rel inside workingDir. The files jail rejects a path
-// outside the folder.
-func (s *Service) PutFromFile(ctx context.Context, o PutOpts, workingDir, rel string) (Version, error) {
-	if workingDir == "" {
-		return Version{}, invalid("from_path", "the run has no working dir")
-	}
-	if filepath.IsAbs(rel) {
-		r, err := filepath.Rel(workingDir, rel)
-		if err != nil || strings.HasPrefix(r, "..") {
-			return Version{}, invalid("from_path", "must be inside the working dir")
+// skipDirFile reports whether a file of a folder save stays out of the bundle.
+func skipDirFile(rel string) bool {
+	for _, seg := range strings.Split(rel, "/") {
+		if seg == ".git" || seg == "node_modules" || seg == ".trebi" {
+			return true
 		}
-		rel = r
 	}
-	data, _, err := s.files.Read(ctx, workingDir, rel)
-	switch {
-	case errors.Is(err, files.ErrTooLarge):
-		return Version{}, ErrTooLarge
-	case errors.Is(err, files.ErrEscapesRoot), errors.Is(err, files.ErrProtectedPath):
-		return Version{}, invalid("from_path", "must be inside the working dir")
-	case errors.Is(err, files.ErrNotFound), errors.Is(err, files.ErrIsDir):
-		return Version{}, invalid("from_path", "file %s not found", rel)
-	case err != nil:
-		return Version{}, fmt.Errorf("read %s: %w", rel, err)
-	}
-	o.Content = bytes.NewReader(data)
-	if o.FileName == "" {
-		o.FileName = filepath.Base(rel)
-	}
-	return s.Put(ctx, o)
+	return strings.HasPrefix(path.Base(rel), ".trebi-write-")
 }
 
 const artifactSelect = `SELECT id, workspace_id, owner_kind, owner_id, name, title, kind, live, latest_version, live_version,
@@ -484,27 +545,34 @@ func decodeCursor(c string) (at, id string, err error) {
 	return at, id, nil
 }
 
-const versionSelect = `SELECT v.artifact_id, v.n, v.sha256, v.size_bytes, v.mime, v.file_name, v.note, v.origin_kind, v.run_id,
-  v.conversation_id, v.author, v.base_n, v.sources_json, v.params_json, v.approval, v.decided_by, v.decided_at, v.pinned, v.created_at,
+const versionSelect = `SELECT v.artifact_id, v.n, COALESCE(f.sha256, ''), v.size_bytes, COALESCE(f.mime, ''), v.entry,
+  v.note, v.origin_kind, v.run_id, v.conversation_id, v.author, v.base_n, v.sources_json, v.params_json, v.approval, v.decided_by,
+  v.decided_at, v.pinned, v.created_at, v.manifest_json, v.rev, v.updated_at,
+  (SELECT COUNT(*) FROM artifact_files c WHERE c.artifact_id = v.artifact_id AND c.n = v.n),
   EXISTS (SELECT 1 FROM email_messages e WHERE e.artifact_id = v.artifact_id AND e.artifact_version = v.n)
-  FROM artifact_versions v`
+  FROM artifact_versions v LEFT JOIN artifact_files f ON f.artifact_id = v.artifact_id AND f.n = v.n AND f.path = v.entry`
 
 func scanVersion(row scanner) (Version, error) {
 	var v Version
 	var base sql.NullInt64
-	var sources, params, decided, created string
-	if err := row.Scan(&v.ArtifactID, &v.N, &v.SHA256, &v.SizeBytes, &v.MIME, &v.FileName, &v.Note, &v.OriginKind, &v.RunID,
+	var sources, params, decided, created, manifest, updated string
+	if err := row.Scan(&v.ArtifactID, &v.N, &v.SHA256, &v.SizeBytes, &v.MIME, &v.Entry, &v.Note, &v.OriginKind, &v.RunID,
 		&v.ConversationID, &v.Author, &base, &sources, &params, &v.Approval, &v.DecidedBy, &decided, &v.Pinned, &created,
-		&v.Delivered); err != nil {
+		&manifest, &v.Rev, &updated, &v.FileCount, &v.Delivered); err != nil {
 		return Version{}, err
 	}
+	v.FileName = path.Base(v.Entry)
 	v.BaseN = intPtr(base)
 	v.Live = decodeLive(sources, params)
 	if decided != "" {
 		t := parseTime(decided)
 		v.DecidedAt = &t
 	}
-	v.CreatedAt = parseTime(created)
+	if manifest != "" {
+		v.Manifest, _ = ParseManifest([]byte(manifest)) // the service wrote a valid manifest
+	}
+	v.CreatedAt, v.UpdatedAt = parseTime(created), parseTime(updated)
+	v.Frozen = v.Pinned || v.Delivered || v.Approval != ApprovalNone
 	return v, nil
 }
 
@@ -531,40 +599,74 @@ func (s *Service) Versions(ctx context.Context, id string) ([]Version, error) {
 
 // Version returns version n of id.
 func (s *Service) Version(ctx context.Context, id string, n int) (Version, error) {
-	v, err := scanVersion(s.st.DB().QueryRowContext(ctx, versionSelect+` WHERE v.artifact_id=? AND v.n=?`, id, n))
-	if errors.Is(err, sql.ErrNoRows) {
-		return Version{}, ErrNotFound
-	}
-	return v, err
+	return s.loadVersion(ctx, s.st.DB(), id, n)
 }
 
-// Open returns the bytes of version n of id. n 0 is the newest version.
-func (s *Service) Open(ctx context.Context, id string, n int) (io.ReadCloser, Version, error) {
-	if n == 0 {
-		a, err := s.Get(ctx, id)
-		if err != nil {
-			return nil, Version{}, err
-		}
-		n = a.LatestVersion
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// Files lists the files of version n of id by path. n 0 is the newest version.
+func (s *Service) Files(ctx context.Context, id string, n int) ([]File, error) {
+	n, err := s.versionN(ctx, id, n)
+	if err != nil {
+		return nil, err
+	}
+	return s.versionFiles(ctx, s.st.DB(), id, n)
+}
+
+type rowsQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// OpenFile returns the bytes of one file of version n of id. n 0 is the
+// newest version.
+func (s *Service) OpenFile(ctx context.Context, id string, n int, p string) (io.ReadCloser, File, error) {
+	n, err := s.versionN(ctx, id, n)
+	if err != nil {
+		return nil, File{}, err
+	}
+	f := File{Path: p}
+	err = s.st.DB().QueryRowContext(ctx, `SELECT sha256, size_bytes, mime FROM artifact_files WHERE artifact_id=? AND n=? AND path=?`,
+		id, n, p).Scan(&f.SHA256, &f.SizeBytes, &f.MIME)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, File{}, fmt.Errorf("%w: file %s is not in version %d", ErrNotFound, p, n)
+	}
+	if err != nil {
+		return nil, File{}, err
+	}
+	rc, _, err := s.blobs.Open(f.SHA256)
+	if errors.Is(err, ErrNoBlob) {
+		return nil, File{}, fmt.Errorf("%w: the bytes of %s in version %d are gone", ErrNotFound, p, n)
+	}
+	return rc, f, err
+}
+
+// Open returns the entry file of version n of id, with the version. n 0 is
+// the newest version.
+func (s *Service) Open(ctx context.Context, id string, n int) (io.ReadCloser, File, Version, error) {
+	n, err := s.versionN(ctx, id, n)
+	if err != nil {
+		return nil, File{}, Version{}, err
 	}
 	v, err := s.Version(ctx, id, n)
 	if err != nil {
-		return nil, Version{}, err
+		return nil, File{}, Version{}, err
 	}
-	rc, _, err := s.blobs.Open(v.SHA256)
-	if errors.Is(err, ErrNoBlob) {
-		return nil, Version{}, fmt.Errorf("%w: the bytes of version %d are gone", ErrNotFound, n)
+	rc, f, err := s.OpenFile(ctx, id, n, v.Entry)
+	if err != nil {
+		return nil, File{}, Version{}, err
 	}
-	return rc, v, err
+	return rc, f, v, nil
 }
 
-// Read returns the bytes of version n of id, with the artifact.
+// Read returns the bytes of the entry file of version n of id, with the artifact.
 func (s *Service) Read(ctx context.Context, id string, n int) ([]byte, Artifact, Version, error) {
 	a, err := s.Get(ctx, id)
 	if err != nil {
 		return nil, Artifact{}, Version{}, err
 	}
-	rc, v, err := s.Open(ctx, id, cmp.Or(n, a.LatestVersion))
+	rc, _, v, err := s.Open(ctx, id, cmp.Or(n, a.LatestVersion))
 	if err != nil {
 		return nil, Artifact{}, Version{}, err
 	}
@@ -726,15 +828,18 @@ type PruneStats struct {
 	Blobs    int
 }
 
-// Prune keeps the newest keep_versions of each artifact, plus pinned,
-// delivered, and live versions. Then it removes each blob that no row names
-// and that is older than one hour.
+// Prune keeps the newest keep_versions of each artifact. Pinned, delivered,
+// and live versions stay too, and they do not count toward that number. Then
+// it removes each blob that no row names and that is older than one hour.
 func (s *Service) Prune(ctx context.Context, now time.Time) (PruneStats, error) {
 	var st PruneStats
-	res, err := s.st.DB().ExecContext(ctx, `DELETE FROM artifact_versions WHERE pinned = 0
-  AND n <= (SELECT a.latest_version - COALESCE(a.keep_versions, ?) FROM artifacts a WHERE a.id = artifact_versions.artifact_id)
-  AND n <> (SELECT COALESCE(a.live_version, 0) FROM artifacts a WHERE a.id = artifact_versions.artifact_id)
-  AND NOT EXISTS (SELECT 1 FROM email_messages e WHERE e.artifact_id = artifact_versions.artifact_id AND e.artifact_version = artifact_versions.n)`,
+	const exempt = `(%[1]s.pinned <> 0
+  OR %[1]s.n = (SELECT COALESCE(a.live_version, 0) FROM artifacts a WHERE a.id = %[1]s.artifact_id)
+  OR EXISTS (SELECT 1 FROM email_messages e WHERE e.artifact_id = %[1]s.artifact_id AND e.artifact_version = %[1]s.n))`
+	res, err := s.st.DB().ExecContext(ctx, `DELETE FROM artifact_versions WHERE NOT `+fmt.Sprintf(exempt, "artifact_versions")+`
+  AND (SELECT COUNT(*) FROM artifact_versions w WHERE w.artifact_id = artifact_versions.artifact_id
+    AND w.n > artifact_versions.n AND NOT `+fmt.Sprintf(exempt, "w")+`) >=
+    COALESCE((SELECT a.keep_versions FROM artifacts a WHERE a.id = artifact_versions.artifact_id), ?)`,
 		s.cfg.KeepVersions)
 	if err != nil {
 		return st, err
@@ -748,7 +853,7 @@ func (s *Service) Prune(ctx context.Context, now time.Time) (PruneStats, error) 
 	}
 	used := map[string]bool{}
 	var shas []string
-	if err := s.ids(ctx, &shas, `SELECT sha256 FROM artifact_versions UNION SELECT data_sha256 FROM artifact_snapshots
+	if err := s.ids(ctx, &shas, `SELECT sha256 FROM artifact_files UNION SELECT data_sha256 FROM artifact_snapshots
   UNION SELECT raw_sha256 FROM decisions`); err != nil {
 		return st, err
 	}
@@ -766,6 +871,155 @@ func (s *Service) Prune(ctx context.Context, now time.Time) (PruneStats, error) 
 		return nil
 	})
 	return st, err
+}
+
+// stage reads the files of o and writes their blobs. The files of FromDir
+// come first, so a file with the same path in Files wins.
+func (s *Service) stage(ctx context.Context, o PutOpts) ([]staged, error) {
+	var out []staged
+	if o.FromDir != "" {
+		dir, err := s.stageDir(ctx, o)
+		if err != nil {
+			return nil, err
+		}
+		out = dir
+	}
+	for i, f := range o.Files {
+		st, err := s.stageFile(ctx, o, i, f)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+func (s *Service) stageDir(ctx context.Context, o PutOpts) ([]staged, error) {
+	dir, err := s.jailPath(o.WorkingDir, o.FromDir, "from_dir")
+	if err != nil {
+		return nil, err
+	}
+	paths, err := s.files.DirFiles(ctx, o.WorkingDir, dir)
+	if err != nil {
+		return nil, s.mapFilesErr(err, "from_dir", dir)
+	}
+	var out []staged
+	for _, full := range paths {
+		rel := strings.TrimPrefix(full, dir+"/")
+		if skipDirFile(rel) {
+			continue
+		}
+		data, _, err := s.files.Read(ctx, o.WorkingDir, full)
+		if err != nil {
+			return nil, s.mapFilesErr(err, "from_path", full)
+		}
+		st, err := s.putBlob(rel, data)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+func (s *Service) stageFile(ctx context.Context, o PutOpts, i int, f FileInput) (staged, error) {
+	p, data := f.Path, f.Data
+	if f.FromPath != "" {
+		rel, err := s.jailPath(o.WorkingDir, f.FromPath, "from_path")
+		if err != nil {
+			return staged{}, err
+		}
+		if data, _, err = s.files.Read(ctx, o.WorkingDir, rel); err != nil {
+			return staged{}, s.mapFilesErr(err, "from_path", rel)
+		}
+		p = cmp.Or(p, path.Base(rel))
+	}
+	if p == "" && !o.OneFile {
+		return staged{}, invalid(fmt.Sprintf("files[%d].path", i), "is required")
+	}
+	return s.putBlob(p, data)
+}
+
+func (s *Service) putBlob(p string, data []byte) (staged, error) {
+	if int64(len(data)) > s.cfg.MaxBytes {
+		return staged{}, ErrTooLarge
+	}
+	sha, size, err := s.blobs.Put(bytes.NewReader(data))
+	if err != nil {
+		return staged{}, err
+	}
+	return staged{path: p, sha: sha, size: size, head: data[:min(len(data), 4096)]}, nil
+}
+
+// jailPath turns p into a path relative to workingDir. The files service
+// still checks the jail on each read.
+func (s *Service) jailPath(workingDir, p, field string) (string, error) {
+	if workingDir == "" {
+		return "", invalid(field, "the run has no working dir")
+	}
+	if filepath.IsAbs(p) {
+		r, err := filepath.Rel(workingDir, p)
+		if err != nil || strings.HasPrefix(r, "..") {
+			return "", invalid(field, "must be inside the working dir")
+		}
+		p = r
+	}
+	return filepath.ToSlash(filepath.Clean(p)), nil
+}
+
+func (s *Service) mapFilesErr(err error, field, rel string) error {
+	switch {
+	case errors.Is(err, files.ErrTooLarge):
+		return ErrTooLarge
+	case errors.Is(err, files.ErrEscapesRoot), errors.Is(err, files.ErrProtectedPath):
+		return invalid(field, "must be inside the working dir")
+	case errors.Is(err, files.ErrNotFound), errors.Is(err, files.ErrIsDir), errors.Is(err, files.ErrNotDir):
+		return invalid(field, "%s not found", rel)
+	}
+	return fmt.Errorf("read %s: %w", rel, err)
+}
+
+func (s *Service) loadVersion(ctx context.Context, q rowQuerier, id string, n int) (Version, error) {
+	v, err := scanVersion(q.QueryRowContext(ctx, versionSelect+` WHERE v.artifact_id=? AND v.n=?`, id, n))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Version{}, ErrNotFound
+	}
+	return v, err
+}
+
+func (s *Service) versionFiles(ctx context.Context, q rowsQuerier, id string, n int) ([]File, error) {
+	rows, err := q.QueryContext(ctx, `SELECT path, sha256, size_bytes, mime FROM artifact_files
+  WHERE artifact_id=? AND n=? ORDER BY path`, id, n)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []File{}
+	for rows.Next() {
+		var f File
+		if err := rows.Scan(&f.Path, &f.SHA256, &f.SizeBytes, &f.MIME); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// versionN turns n 0 into the newest version and checks that n exists.
+func (s *Service) versionN(ctx context.Context, id string, n int) (int, error) {
+	if n == 0 {
+		a, err := s.Get(ctx, id)
+		if err != nil {
+			return 0, err
+		}
+		return a.LatestVersion, nil
+	}
+	var one int
+	err := s.st.DB().QueryRowContext(ctx, `SELECT 1 FROM artifact_versions WHERE artifact_id=? AND n=?`, id, n).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return n, err
 }
 
 func fmtTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
@@ -790,7 +1044,54 @@ func intPtr(n sql.NullInt64) *int {
 	return &v
 }
 
-func (s *Service) insert(ctx context.Context, o PutOpts, kind Kind, mimeType, sha string, size int64) (Version, error) {
+// head is the newest version row of an artifact, as the session rules read it.
+type head struct {
+	n, rev            int
+	pinned, delivered bool
+	approval          string
+	originKind        string
+	runID, convID     string
+	note, entry       string
+	updated           time.Time
+}
+
+func (s *Service) latestHead(ctx context.Context, tx *sql.Tx, a *Artifact) (*head, error) {
+	h := head{n: a.LatestVersion}
+	var updated string
+	err := tx.QueryRowContext(ctx, `SELECT v.rev, v.pinned,
+  EXISTS (SELECT 1 FROM email_messages e WHERE e.artifact_id = v.artifact_id AND e.artifact_version = v.n),
+  v.approval, v.origin_kind, v.run_id, v.conversation_id, v.note, v.entry, v.updated_at
+  FROM artifact_versions v WHERE v.artifact_id=? AND v.n=?`, a.ID, a.LatestVersion).
+		Scan(&h.rev, &h.pinned, &h.delivered, &h.approval, &h.originKind, &h.runID, &h.convID, &h.note, &h.entry, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil // the newest version was pruned
+	}
+	if err != nil {
+		return nil, err
+	}
+	h.updated = parseTime(updated)
+	return &h, nil
+}
+
+// open reports whether a save of o goes into this version. A run has no
+// time limit; any other writer must save within gap of the last save.
+func (h *head) open(o Origin, now time.Time, gap time.Duration) bool {
+	if h.pinned || h.delivered || h.approval != ApprovalNone || !o.same(h.originKind, h.runID, h.convID) {
+		return false
+	}
+	return o.Kind == OriginRun || now.Sub(h.updated) < gap
+}
+
+// bundle is the file set of a save after the checks.
+type bundle struct {
+	files    []File
+	kind     Kind
+	entry    string
+	manifest string
+	total    int64
+}
+
+func (s *Service) insert(ctx context.Context, o PutOpts, in []staged) (Version, error) {
 	now := s.now()
 	ts := fmtTime(now)
 	s.st.LockBus()
@@ -799,61 +1100,41 @@ func (s *Service) insert(ctx context.Context, o PutOpts, kind Kind, mimeType, sh
 	var a *Artifact
 	var prevLive *Live
 	err := s.st.WithTx(ctx, func(tx *sql.Tx) error {
-		cur, err := s.current(ctx, tx, o)
+		cur, h, err := s.currentHead(ctx, tx, o)
 		if err != nil {
 			return err
 		}
-		spec, err := liveSpec(ctx, tx, cur, o.Live, kind)
+		b, err := s.build(ctx, tx, cur, h, o, in)
 		if err != nil {
 			return err
 		}
-		action := "updated"
-		if cur == nil {
-			action = "created"
-			a = &Artifact{
-				ID: idPrefix + strings.ToLower(ulid.Make().String()), Workspace: o.Workspace,
-				OwnerKind: o.Origin.OwnerKind, OwnerID: o.Origin.OwnerID, Name: o.Name,
-				Title: cmp.Or(o.Title, o.Name), Kind: kind, Revision: 1, LatestVersion: 1,
-			}
-		} else {
-			if err := s.checkStale(ctx, tx, cur, o); err != nil {
-				return err
-			}
-			a = cur
-			a.LatestVersion++
-			a.Revision++
-			a.Title = cmp.Or(o.Title, a.Title)
-			a.Kind = kind
+		spec, err := liveSpec(ctx, tx, cur, o.Live, b.kind)
+		if err != nil {
+			return err
+		}
+		inPlace := cur != nil && h != nil && spec == nil && h.open(o.Origin, now, s.cfg.SessionGap)
+		a = nextArtifact(cur, o, b.kind, inPlace)
+		was := a.LatestVersion
+		if cur != nil && !inPlace {
+			was--
 		}
 		approval, prev, err := approve(ctx, tx, a, spec, o.Origin)
 		if err != nil {
 			return err
 		}
 		prevLive = prev
-		if err := writeArtifactRow(ctx, tx, a, cur == nil, ts); err != nil {
+		if err := writeArtifactRow(ctx, tx, a, cur == nil, ts, was); err != nil {
 			return err
 		}
-		fileName := filepath.Base(o.FileName)
-		if o.FileName == "" {
-			fileName = a.Name + kind.Ext()
+		if inPlace {
+			err = s.updateVersion(ctx, tx, a, h, b, o, ts)
+		} else {
+			err = s.insertVersion(ctx, tx, a, b, o, spec, approval, ts)
 		}
-		v = Version{
-			ArtifactID: a.ID, N: a.LatestVersion, SHA256: sha, SizeBytes: size, MIME: mimeType, FileName: fileName,
-			Note: o.Note, OriginKind: o.Origin.Kind, RunID: o.Origin.RunID, ConversationID: o.Origin.ConversationID,
-			Author: o.Origin.Author, BaseN: o.Base, Live: spec, Approval: approval, CreatedAt: now,
-		}
-		sources, params := encodeLive(spec)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO artifact_versions (artifact_id, n, sha256, size_bytes, mime, file_name, note,
-  origin_kind, run_id, conversation_id, author, base_n, sources_json, params_json, approval, created_at)
-  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			v.ArtifactID, v.N, v.SHA256, v.SizeBytes, v.MIME, v.FileName, v.Note, v.OriginKind, v.RunID,
-			v.ConversationID, v.Author, nullInt(v.BaseN), sources, params, approval, ts); err != nil {
+		if err != nil {
 			return err
 		}
-		ev := s.event("artifact."+action, action, a, v.N)
-		attrs, _ := ev.Attrs.(map[string]any)
-		attrs["run_id"], attrs["conversation_id"] = v.RunID, v.ConversationID
-		_, err = store.AppendInTx(tx, ev)
+		v, err = s.finishVersion(ctx, tx, a, b, cur == nil)
 		return err
 	})
 	if err != nil {
@@ -866,9 +1147,248 @@ func (s *Service) insert(ctx context.Context, o PutOpts, kind Kind, mimeType, sh
 	return v, nil
 }
 
+// currentHead finds the artifact that o saves to and its newest version, and
+// checks that the save is not stale. Both are nil for a new artifact.
+func (s *Service) currentHead(ctx context.Context, tx *sql.Tx, o PutOpts) (*Artifact, *head, error) {
+	cur, err := s.current(ctx, tx, o)
+	if err != nil || cur == nil {
+		return nil, nil, err
+	}
+	h, err := s.latestHead(ctx, tx, cur)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cur, h, s.checkStale(cur, h, o)
+}
+
+// nextArtifact is the artifact row after a save: new, or moved to its next
+// revision and, unless the save joins the open session, its next version.
+func nextArtifact(cur *Artifact, o PutOpts, kind Kind, inPlace bool) *Artifact {
+	if cur == nil {
+		return &Artifact{
+			ID: idPrefix + strings.ToLower(ulid.Make().String()), Workspace: o.Workspace,
+			OwnerKind: o.Origin.OwnerKind, OwnerID: o.Origin.OwnerID, Name: o.Name,
+			Title: cmp.Or(o.Title, o.Name), Kind: kind, Revision: 1, LatestVersion: 1,
+		}
+	}
+	if !inPlace {
+		cur.LatestVersion++
+	}
+	cur.Revision++
+	cur.Title = cmp.Or(o.Title, cur.Title)
+	cur.Kind = kind
+	return cur
+}
+
+// finishVersion writes the file rows, reads the saved version back, and
+// appends the bus event.
+func (s *Service) finishVersion(ctx context.Context, tx *sql.Tx, a *Artifact, b bundle, created bool) (Version, error) {
+	for _, f := range b.files {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO artifact_files (artifact_id, n, path, sha256, size_bytes, mime) VALUES (?,?,?,?,?,?)`,
+			a.ID, a.LatestVersion, f.Path, f.SHA256, f.SizeBytes, f.MIME); err != nil {
+			return Version{}, err
+		}
+	}
+	v, err := s.loadVersion(ctx, tx, a.ID, a.LatestVersion)
+	if err != nil {
+		return Version{}, err
+	}
+	action := "updated"
+	if created {
+		action = "created"
+	}
+	ev := s.event("artifact."+action, action, a, v.N)
+	attrs, _ := ev.Attrs.(map[string]any)
+	attrs["run_id"], attrs["conversation_id"], attrs["rev"] = v.RunID, v.ConversationID, v.Rev
+	_, err = store.AppendInTx(tx, ev)
+	return v, err
+}
+
+func (s *Service) insertVersion(ctx context.Context, tx *sql.Tx, a *Artifact, b bundle, o PutOpts, spec *Live, approval, ts string) error {
+	sources, params := encodeLive(spec)
+	_, err := tx.ExecContext(ctx, `INSERT INTO artifact_versions (artifact_id, n, size_bytes, note, origin_kind, run_id,
+  conversation_id, author, base_n, sources_json, params_json, approval, created_at, entry, manifest_json, rev, updated_at)
+  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)`,
+		a.ID, a.LatestVersion, b.total, o.Note, o.Origin.Kind, o.Origin.RunID, o.Origin.ConversationID, o.Origin.Author,
+		nullInt(o.Base), sources, params, approval, ts, b.entry, b.manifest, ts)
+	return err
+}
+
+// updateVersion saves into the open session version. A concurrent save of
+// the same revision fails as stale.
+func (s *Service) updateVersion(ctx context.Context, tx *sql.Tx, a *Artifact, h *head, b bundle, o PutOpts, ts string) error {
+	res, err := tx.ExecContext(ctx, `UPDATE artifact_versions SET rev=rev+1, entry=?, manifest_json=?, size_bytes=?, note=?,
+  run_id=?, conversation_id=?, author=?, updated_at=? WHERE artifact_id=? AND n=? AND rev=?`,
+		b.entry, b.manifest, b.total, cmp.Or(o.Note, h.note), o.Origin.RunID, o.Origin.ConversationID, o.Origin.Author, ts,
+		a.ID, a.LatestVersion, h.rev)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return &StaleError{Latest: a.LatestVersion, Rev: h.rev + 1}
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM artifact_files WHERE artifact_id=? AND n=?`, a.ID, a.LatestVersion)
+	return err
+}
+
+// build makes the file set of a save and checks it: the paths, the limits,
+// the manifest and the entry.
+func (s *Service) build(ctx context.Context, tx *sql.Tx, cur *Artifact, h *head, o PutOpts, in []staged) (bundle, error) {
+	set, fresh, err := s.mergeFiles(ctx, tx, cur, h, o, in)
+	if err != nil {
+		return bundle{}, err
+	}
+	paths := slices.Sorted(maps.Keys(set))
+	if errs := checkPaths(paths); len(errs) > 0 {
+		return bundle{}, &InvalidError{Fields: errs}
+	}
+	if len(paths) > s.cfg.MaxFiles {
+		return bundle{}, &LimitError{What: "files", Limit: int64(s.cfg.MaxFiles)}
+	}
+	b := bundle{files: make([]File, 0, len(paths))}
+	for _, p := range paths {
+		b.files = append(b.files, set[p])
+		b.total += set[p].SizeBytes
+	}
+	if b.total > s.cfg.MaxVersionBytes {
+		return bundle{}, &LimitError{What: "version_bytes", Limit: s.cfg.MaxVersionBytes}
+	}
+	var m *Manifest
+	if f, ok := set[ManifestPath]; ok {
+		raw, err := s.readBlob(f.SHA256)
+		if err != nil {
+			return bundle{}, err
+		}
+		var errs []FieldError
+		if m, errs = ParseManifest(raw); len(errs) > 0 {
+			return bundle{}, &InvalidError{Fields: errs}
+		}
+		b.manifest = string(raw)
+	}
+	if o.Live != nil && (m != nil || len(paths) > 1) {
+		return bundle{}, invalid("live", "a live template is one file")
+	}
+	var errs []FieldError
+	if b.entry, errs = resolveEntry(m, paths); len(errs) > 0 {
+		return bundle{}, &InvalidError{Fields: errs}
+	}
+	return b, s.entryKind(&b, m, o, set, fresh)
+}
+
+// mergeFiles joins the files of the newest version (unless the save
+// replaces them), the new files, and Remove. It returns the set and the
+// new files by path.
+func (s *Service) mergeFiles(ctx context.Context, tx *sql.Tx, cur *Artifact, h *head, o PutOpts, in []staged) (map[string]File, map[string]staged, error) {
+	var base []File
+	if cur != nil && h != nil {
+		var err error
+		if base, err = s.versionFiles(ctx, tx, cur.ID, h.n); err != nil {
+			return nil, nil, err
+		}
+	}
+	if o.OneFile && len(base) > 1 {
+		return nil, nil, invalid("content", "this artifact has %d files; send files and mode", len(base))
+	}
+	set := map[string]File{}
+	if o.Mode != SaveReplace {
+		for _, f := range base {
+			set[f.Path] = f
+		}
+	}
+	fresh := map[string]staged{}
+	for _, st := range in {
+		p := st.path
+		if p == "" {
+			p = s.defaultPath(cur, o, base, st)
+		}
+		fresh[p] = st
+		set[p] = File{Path: p, SHA256: st.sha, SizeBytes: st.size, MIME: fileMIME(p, st.head)}
+	}
+	for _, p := range o.Remove {
+		if _, ok := set[p]; !ok {
+			return nil, nil, invalid("remove", "file %q is not in the version", p)
+		}
+		delete(set, p)
+	}
+	return set, fresh, nil
+}
+
+// entryKind sets the kind of the bundle and the content type of its entry,
+// and checks the entry content.
+func (s *Service) entryKind(b *bundle, m *Manifest, o PutOpts, set map[string]File, fresh map[string]staged) error {
+	entry := set[b.entry]
+	if m != nil {
+		if o.Kind != "" && o.Kind != KindApp {
+			return invalid("kind", "a bundle with %s is an app", ManifestPath)
+		}
+		b.kind = m.Type
+		return nil
+	}
+	var head []byte
+	if st, ok := fresh[b.entry]; ok {
+		head = st.head
+	} else {
+		raw, err := s.readBlob(entry.SHA256)
+		if err != nil {
+			return err
+		}
+		head = raw[:min(len(raw), 4096)]
+	}
+	b.kind, entry.MIME = DetectKind(b.entry, head)
+	if o.Kind != "" && o.Kind != b.kind {
+		b.kind, entry.MIME = o.Kind, o.Kind.MIME()
+	}
+	if _, ok := fresh[b.entry]; ok {
+		switch b.kind {
+		case KindEmail, KindJSON, KindTable:
+			raw, err := s.readBlob(entry.SHA256)
+			if err != nil {
+				return err
+			}
+			if errs := b.kind.Validate(raw); len(errs) > 0 {
+				return &InvalidError{Fields: errs}
+			}
+		}
+	}
+	for i := range b.files {
+		if b.files[i].Path == b.entry {
+			b.files[i].MIME = entry.MIME
+		}
+	}
+	return nil
+}
+
+// defaultPath names the file of a one-file save that has no path: the
+// current file, else the artifact name with the extension of the kind.
+func (s *Service) defaultPath(cur *Artifact, o PutOpts, base []File, st staged) string {
+	if len(base) == 1 {
+		return base[0].Path
+	}
+	name := o.Name
+	if cur != nil {
+		name = cur.Name
+	}
+	k := o.Kind
+	if k == "" {
+		k, _ = DetectKind("", st.head)
+	}
+	return name + k.Ext()
+}
+
+// readBlob returns the bytes of a blob.
+func (s *Service) readBlob(sha string) ([]byte, error) {
+	rc, _, err := s.blobs.Open(sha)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	return io.ReadAll(rc)
+}
+
 // writeArtifactRow inserts a new artifact or moves an artifact to its next
-// version. A concurrent save of the same version fails as stale.
-func writeArtifactRow(ctx context.Context, tx *sql.Tx, a *Artifact, create bool, ts string) error {
+// version. was is the latest version that the save started from. A concurrent
+// save of the same version fails as stale.
+func writeArtifactRow(ctx context.Context, tx *sql.Tx, a *Artifact, create bool, ts string, was int) error {
 	if create {
 		_, err := tx.ExecContext(ctx, `INSERT INTO artifacts (id, workspace_id, owner_kind, owner_id, name, title, kind,
   live, latest_version, live_version, revision, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,1,?,1,?,?)`,
@@ -877,7 +1397,7 @@ func writeArtifactRow(ctx context.Context, tx *sql.Tx, a *Artifact, create bool,
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE artifacts SET latest_version=?, title=?, kind=?, live=?, live_version=?, revision=?,
   updated_at=? WHERE id=? AND latest_version=?`, a.LatestVersion, a.Title, string(a.Kind), a.Live, nullInt(a.LiveVersion),
-		a.Revision, ts, a.ID, a.LatestVersion-1)
+		a.Revision, ts, a.ID, was)
 	if err != nil {
 		return err
 	}
@@ -906,23 +1426,22 @@ func (s *Service) current(ctx context.Context, tx *sql.Tx, o PutOpts) (*Artifact
 	return &a, err
 }
 
-// checkStale applies D4.
-func (s *Service) checkStale(ctx context.Context, tx *sql.Tx, a *Artifact, o PutOpts) error {
-	if o.Base != nil {
-		if *o.Base != a.LatestVersion {
-			return &StaleError{Latest: a.LatestVersion}
-		}
+// checkStale applies D4. A given base or base_rev must match the newest
+// version; with neither, only the writer of the newest version may save.
+func (s *Service) checkStale(a *Artifact, h *head, o PutOpts) error {
+	if h == nil {
 		return nil
 	}
-	var kind, runID, convID string
-	if err := tx.QueryRowContext(ctx, `SELECT origin_kind, run_id, conversation_id FROM artifact_versions WHERE artifact_id=? AND n=?`,
-		a.ID, a.LatestVersion).Scan(&kind, &runID, &convID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil // the newest version was pruned
-		}
-		return err
+	if o.Base != nil && *o.Base != a.LatestVersion {
+		return &StaleError{Latest: a.LatestVersion}
 	}
-	if !o.Origin.same(kind, runID, convID) {
+	if o.BaseRev != nil && *o.BaseRev != h.rev {
+		return &StaleError{Latest: a.LatestVersion, Rev: h.rev}
+	}
+	if o.Base != nil || o.BaseRev != nil {
+		return nil
+	}
+	if !o.Origin.same(h.originKind, h.runID, h.convID) {
 		return &StaleError{Latest: a.LatestVersion}
 	}
 	return nil

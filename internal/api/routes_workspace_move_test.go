@@ -2,6 +2,8 @@ package api_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/moves"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -65,6 +68,19 @@ func TestWorkspaceMoveToMachine(t *testing.T) {
 	}
 	if n := g.count(t, g.tgtSt, `SELECT COUNT(*) FROM inbox_items WHERE id = 'inb_move' AND workspace_id = ?`, g.wsID); n != 1 {
 		t.Fatalf("inbox row: %d", n)
+	}
+	if n := g.count(t, g.tgtSt, `SELECT COUNT(*) FROM artifact_files WHERE artifact_id = 'art_move'`); n != len(bundleBlobs) {
+		t.Fatalf("artifact file rows: %d", n)
+	}
+	blobsRel, err := filepath.Rel(home.Base(), home.ArtifactBlobsDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range bundleBlobs {
+		sha := bundleSHA(content)
+		if b, err := os.ReadFile(filepath.Join(g.tgtHome, blobsRel, sha[:2], sha)); err != nil || string(b) != content {
+			t.Fatalf("artifact blob %s: %v %q", sha, err, b)
+		}
 	}
 	if v, err := g.tgtSecrets.Get("token@" + g.wsID); err != nil || v != "fake-connector-token" {
 		t.Fatalf("connector secret not copied: %v", err)
@@ -268,7 +284,43 @@ func newMoveRig(t *testing.T, failRestore bool) *moveRig {
 	if _, err := g.srcSt.DB().Exec(`INSERT INTO inbox_items (id, kind, title, workspace_id, run_id, created_at, updated_at) VALUES ('inb_move', 'alert', 'Moved item', ?, ?, ?, ?)`, g.wsID, g.runID, now, now); err != nil {
 		t.Fatal(err)
 	}
+	g.seedBundle(t, now)
 	return g
+}
+
+// bundleBlobs are the two files of the bundle that the source holds.
+var bundleBlobs = map[string]string{"index.html": "<script src=app.js></script>", "app.js": "console.log(1)"} //nolint:gochecknoglobals // test data
+
+func bundleSHA(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])
+}
+
+// seedBundle gives the source an artifact with two files in one version.
+func (g *moveRig) seedBundle(t *testing.T, now string) {
+	t.Helper()
+	db := g.srcSt.DB()
+	for _, q := range []string{
+		`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at) VALUES ('art_move', '` + g.wsID + `', 'assistant', 'page', 'Page', 'html', 1, '` + now + `', '` + now + `')`,
+		`INSERT INTO artifact_versions (artifact_id, n, size_bytes, origin_kind, created_at, entry, updated_at) VALUES ('art_move', 1, 40, 'user', '` + now + `', 'index.html', '` + now + `')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for p, content := range bundleBlobs {
+		sha := bundleSHA(content)
+		if _, err := db.Exec(`INSERT INTO artifact_files (artifact_id, n, path, sha256, size_bytes, mime) VALUES ('art_move', 1, ?, ?, ?, 'text/plain')`, p, sha, len(content)); err != nil {
+			t.Fatal(err)
+		}
+		blob := filepath.Join(home.ArtifactBlobsDir(), sha[:2], sha)
+		if err := os.MkdirAll(filepath.Dir(blob), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(blob, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // move starts a move and waits for its last phase.

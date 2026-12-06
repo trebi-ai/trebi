@@ -68,3 +68,18 @@ func TestHomeDirsSkipMachineFolders(t *testing.T) {
 		}
 	}
 }
+
+func TestUpgradeArtifactRows(t *testing.T) {
+	rows := map[string][]map[string]any{"artifact_versions": {
+		{"artifact_id": "art_1", "n": int64(2), "sha256": "aa", "size_bytes": int64(5), "mime": "text/html", "file_name": "r.html", "created_at": "t0"},
+	}}
+	upgradeArtifactRows(rows)
+	v, f := rows["artifact_versions"][0], rows["artifact_files"]
+	if v["entry"] != "r.html" || v["updated_at"] != "t0" || len(f) != 1 {
+		t.Fatalf("version %v files %v", v, f)
+	}
+	if f[0]["artifact_id"] != "art_1" || f[0]["n"] != int64(2) || f[0]["path"] != "r.html" || f[0]["sha256"] != "aa" ||
+		f[0]["size_bytes"] != int64(5) || f[0]["mime"] != "text/html" {
+		t.Fatalf("file row %v", f[0])
+	}
+}

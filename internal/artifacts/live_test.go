@@ -92,8 +92,8 @@ func TestLiveApproval(t *testing.T) {
 	}
 
 	// A new template with the same spec inherits the approval.
-	v, err := s.Put(ctx, PutOpts{Workspace: "ws1", Name: "sales", FileName: "sales.md", Origin: run,
-		Content: strings.NewReader("# new {{ table .sa }}")})
+	v, err := s.Put(ctx, PutOpts{Workspace: "ws1", Name: "sales", Origin: run,
+		Files: []FileInput{{Path: "sales.md", Data: []byte("# new {{ table .sa }}")}}})
 	if err != nil || v.Approval != ApprovalApproved || v.Live == nil {
 		t.Fatalf("inherit: %+v %v", v, err)
 	}
@@ -115,8 +115,8 @@ func TestLiveApproval(t *testing.T) {
 
 	// A save of the user is approved at once.
 	base := 3
-	v, err = s.Put(ctx, PutOpts{Workspace: "ws1", Name: "sales", FileName: "sales.md", Base: &base,
-		Content: strings.NewReader("x"), Origin: Origin{Kind: OriginUser}, Live: liveSpecFor("query", "query")})
+	v, err = s.Put(ctx, PutOpts{Workspace: "ws1", Name: "sales", Base: &base,
+		Files: []FileInput{{Path: "sales.md", Data: []byte("x")}}, Origin: Origin{Kind: OriginUser}, Live: liveSpecFor("query", "query")})
 	if err != nil || v.Approval != ApprovalApproved {
 		t.Fatalf("user spec: %+v %v", v, err)
 	}
@@ -125,14 +125,14 @@ func TestLiveApproval(t *testing.T) {
 func TestLiveRejectsWriteOperation(t *testing.T) {
 	t.Parallel()
 	s, _, _ := newLiveService(t)
-	_, err := s.Put(context.Background(), PutOpts{Workspace: "ws1", Name: "sales", FileName: "sales.md",
-		Content: strings.NewReader("x"), Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}, Live: liveSpecFor("send")})
+	_, err := s.Put(context.Background(), PutOpts{Workspace: "ws1", Name: "sales",
+		Files: []FileInput{{Path: "sales.md", Data: []byte("x")}}, Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}, Live: liveSpecFor("send")})
 	var inv *InvalidError
 	if !errors.As(err, &inv) {
 		t.Fatalf("a write operation must fail: %v", err)
 	}
-	_, err = s.Put(context.Background(), PutOpts{Workspace: "ws1", Name: "data", FileName: "data.csv",
-		Content: strings.NewReader("a,b"), Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}, Live: liveSpecFor("query")})
+	_, err = s.Put(context.Background(), PutOpts{Workspace: "ws1", Name: "data",
+		Files: []FileInput{{Path: "data.csv", Data: []byte("a,b")}}, Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}, Live: liveSpecFor("query")})
 	if !errors.As(err, &inv) {
 		t.Fatalf("a csv template must fail: %v", err)
 	}
@@ -189,7 +189,7 @@ func TestBoundHTMLEscapesScript(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s, _, _ := newLiveService(t)
-	_, err := s.Put(ctx, PutOpts{Workspace: "ws1", Name: "page", FileName: "page.html", Content: strings.NewReader("<p>hi</p>"),
+	_, err := s.Put(ctx, PutOpts{Workspace: "ws1", Name: "page", Files: []FileInput{{Path: "page.html", Data: []byte("<p>hi</p>")}},
 		Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}, Live: liveSpecFor("query")})
 	if err != nil {
 		t.Fatal(err)
@@ -230,10 +230,28 @@ func newLiveService(t *testing.T) (*Service, *fakeSources, *fakeAlerts) {
 
 func putLive(t *testing.T, s *Service, o Origin, l *Live) Version {
 	t.Helper()
-	v, err := s.Put(context.Background(), PutOpts{Workspace: "ws1", Name: "sales", FileName: "sales.md",
-		Content: strings.NewReader("{{ table .sa }}"), Origin: o, Live: l})
+	v, err := s.Put(context.Background(), PutOpts{Workspace: "ws1", Name: "sales",
+		Files: []FileInput{{Path: "sales.md", Data: []byte("{{ table .sa }}")}}, Origin: o, Live: l})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return v
+}
+
+func TestLiveIsOneFile(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newLiveService(t)
+	var ie *InvalidError
+	_, err := s.Put(context.Background(), PutOpts{Workspace: "ws1", Name: "sales", Live: liveSpecFor("query"),
+		Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant},
+		Files:  []FileInput{{Path: "sales.md", Data: []byte("{{ table .sa }}")}, {Path: "b.md", Data: []byte("x")}}})
+	if !errors.As(err, &ie) || ie.Fields[0].Field != "live" {
+		t.Fatalf("a live template with 2 files: %v", err)
+	}
+	_, err = s.Put(context.Background(), PutOpts{Workspace: "ws1", Name: "sales", Live: liveSpecFor("query"),
+		Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant},
+		Files:  []FileInput{{Path: "index.html", Data: []byte("<p>x</p>")}, {Path: "trebi.json", Data: []byte(`{"entry":"index.html"}`)}}})
+	if !errors.As(err, &ie) || ie.Fields[0].Field != "live" {
+		t.Fatalf("a live template with a manifest: %v", err)
+	}
 }

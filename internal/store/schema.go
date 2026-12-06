@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 85
+const SchemaVersion = 86
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -49,6 +49,28 @@ func migrations() []string {
 		WHERE alert_kind = 'send_held' AND done_at IS NULL;`,
 		// 85: a usage window can say that the use is below a level, with no exact number.
 		`ALTER TABLE harness_usage ADD COLUMN below_percent REAL NOT NULL DEFAULT 0;`,
+		// 86: a version holds a set of files. The entry, the manifest, the revision and the update time move to the version row. size_bytes is the total of the version.
+		`CREATE TABLE artifact_files (
+			artifact_id TEXT NOT NULL,
+			n           INTEGER NOT NULL,
+			path        TEXT NOT NULL,
+			sha256      TEXT NOT NULL,
+			size_bytes  INTEGER NOT NULL,
+			mime        TEXT NOT NULL,
+			PRIMARY KEY (artifact_id, n, path),
+			FOREIGN KEY (artifact_id, n) REFERENCES artifact_versions(artifact_id, n) ON DELETE CASCADE
+		);
+		CREATE INDEX artifact_files_sha ON artifact_files(sha256);
+		INSERT INTO artifact_files SELECT artifact_id, n, file_name, sha256, size_bytes, mime FROM artifact_versions;
+		ALTER TABLE artifact_versions ADD COLUMN entry TEXT NOT NULL DEFAULT '';
+		ALTER TABLE artifact_versions ADD COLUMN manifest_json TEXT NOT NULL DEFAULT '';
+		ALTER TABLE artifact_versions ADD COLUMN rev INTEGER NOT NULL DEFAULT 1;
+		ALTER TABLE artifact_versions ADD COLUMN updated_at TEXT NOT NULL DEFAULT '';
+		UPDATE artifact_versions SET entry = file_name, updated_at = created_at;
+		DROP INDEX artifact_versions_sha;
+		ALTER TABLE artifact_versions DROP COLUMN sha256;
+		ALTER TABLE artifact_versions DROP COLUMN mime;
+		ALTER TABLE artifact_versions DROP COLUMN file_name;`,
 	}
 }
 

@@ -1,0 +1,8 @@
+{
+  "type": "app",
+  "entry": "web/index.html",
+  "elements": "1",
+  "capabilities": {"data": {"sales": "read"}, "connectors": {}, "downloads": true, "window": {"fullscreen": true}},
+  "datasets": {"sales": {"source": "db", "query": "select 1"}},
+  "params": [{"name": "period", "type": "enum", "options": ["7d", "30d"]}]
+}
