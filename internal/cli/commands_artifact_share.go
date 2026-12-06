@@ -154,38 +154,9 @@ func shareSpec(c *cli.Command, client *APIClient) (request.ArtifactShare, string
 	if c.Bool("newest") && c.IsSet("version") {
 		return spec, "", errors.New("use --newest or --version, not both")
 	}
-	n := 0
-	for _, f := range []string{"public", "password-stdin", "generate", "saved-password"} {
-		if c.IsSet(f) {
-			n++
-		}
-	}
-	if n > 1 {
-		return spec, "", errors.New("use one of --public, --password-stdin, --generate, and --saved-password")
-	}
-	var shown string
-	access := func(v artifacts.ShareAccess) { s := string(v); spec.Access = &s }
-	switch {
-	case c.Bool("public"):
-		access(artifacts.AccessPublic)
-	case c.Bool("password-stdin"):
-		pw, err := readSharePassword(c)
-		if err != nil {
-			return spec, "", err
-		}
-		access(artifacts.AccessPassword)
-		spec.Password = &pw
-	case c.Bool("generate"):
-		pw, err := generateSharePassword(client)
-		if err != nil {
-			return spec, "", err
-		}
-		access(artifacts.AccessPassword)
-		spec.Password, shown = &pw, pw
-	case c.IsSet("saved-password"):
-		ref := c.String("saved-password")
-		access(artifacts.AccessSaved)
-		spec.SavedPassword = &ref
+	shown, err := shareAccessSpec(c, client, &spec)
+	if err != nil {
+		return spec, "", err
 	}
 	switch {
 	case c.Bool("newest"):
@@ -216,6 +187,45 @@ func shareSpec(c *cli.Command, client *APIClient) (request.ArtifactShare, string
 		spec.ExpiresAt = &at
 	}
 	return spec, shown, nil
+}
+
+// shareAccessSpec reads the access flags into spec. It returns a generated
+// password to print once.
+func shareAccessSpec(c *cli.Command, client *APIClient, spec *request.ArtifactShare) (string, error) {
+	n := 0
+	for _, f := range []string{"public", "password-stdin", "generate", "saved-password"} {
+		if c.IsSet(f) {
+			n++
+		}
+	}
+	if n > 1 {
+		return "", errors.New("use one of --public, --password-stdin, --generate, and --saved-password")
+	}
+	var shown string
+	access := func(v artifacts.ShareAccess) { s := string(v); spec.Access = &s }
+	switch {
+	case c.Bool("public"):
+		access(artifacts.AccessPublic)
+	case c.Bool("password-stdin"):
+		pw, err := readSharePassword(c)
+		if err != nil {
+			return "", err
+		}
+		access(artifacts.AccessPassword)
+		spec.Password = &pw
+	case c.Bool("generate"):
+		pw, err := generateSharePassword(client)
+		if err != nil {
+			return "", err
+		}
+		access(artifacts.AccessPassword)
+		spec.Password, shown = &pw, pw
+	case c.IsSet("saved-password"):
+		ref := c.String("saved-password")
+		access(artifacts.AccessSaved)
+		spec.SavedPassword = &ref
+	}
+	return shown, nil
 }
 
 // readSharePassword reads one password from stdin, with no line end.

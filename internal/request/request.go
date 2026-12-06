@@ -3825,8 +3825,6 @@ func SharePasswordReveal(ref string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: sharePasswordPath(ref) + "/reveal"}
 }
 
-func sharePasswordPath(ref string) string { return "/v1/share-passwords/" + url.PathEscape(ref) }
-
 // Pin builds POST or DELETE /v1/artifacts/{id}/versions/{n}/pin.
 func (a ArtifactRef) Pin(n string, on bool) HTTPRequest {
 	method := "POST"
@@ -4463,3 +4461,5 @@ func BuildPauseUpdate(id string, p PauseSpec) HTTPRequest {
 func BuildPauseResume(id string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/pauses/" + url.PathEscape(id) + "/resume"}
 }
+
+func sharePasswordPath(ref string) string { return "/v1/share-passwords/" + url.PathEscape(ref) }

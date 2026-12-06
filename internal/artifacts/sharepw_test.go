@@ -199,18 +199,6 @@ func TestSharePasswordDeleteInUse(t *testing.T) {
 	expectEqual(t, 1, eventCount(t, r.s, "share_password.deleted"))
 }
 
-// putSaved saves a small page in ws1 and shares it with a saved password.
-func putSaved(t *testing.T, r *shareRig, name, saved string) string {
-	t.Helper()
-	ctx := context.Background()
-	v, err := r.s.Put(ctx, PutOpts{Workspace: "ws1", Name: name, Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant},
-		Files: fset("index.html", "<p>"+name+"</p>")})
-	mustNoErr(t, err)
-	_, err = r.shares.Share(ctx, ShareOpts{ArtifactID: v.ArtifactID, Access: AccessSaved, SavedPassword: saved})
-	mustNoErr(t, err)
-	return v.ArtifactID
-}
-
 // shareSavedSession is share-saved-session.v1.json: two shares of one
 // machine that use one saved password. Blobs maps a sha256 to the base64 bytes.
 type shareSavedSession struct {
@@ -272,4 +260,16 @@ func TestShareSavedSessionFixture(t *testing.T) {
 	}
 	expectTrue(t, strings.Count(text, `"kind": "saved"`) == 2, "both shares use the saved password")
 	expectTrue(t, !strings.Contains(text, `"password_id"`), "the fixture has no cloud id")
+}
+
+// putSaved saves a small page in ws1 and shares it with a saved password.
+func putSaved(t *testing.T, r *shareRig, name, saved string) string {
+	t.Helper()
+	ctx := context.Background()
+	v, err := r.s.Put(ctx, PutOpts{Workspace: "ws1", Name: name, Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant},
+		Files: fset("index.html", "<p>"+name+"</p>")})
+	mustNoErr(t, err)
+	_, err = r.shares.Share(ctx, ShareOpts{ArtifactID: v.ArtifactID, Access: AccessSaved, SavedPassword: saved})
+	mustNoErr(t, err)
+	return v.ArtifactID
 }

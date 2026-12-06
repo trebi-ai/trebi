@@ -138,9 +138,9 @@ type ShareOpts struct {
 	Password      string
 	SavedPassword string
 	Follow        ShareFollow
-	Version    int
-	Data       ShareData
-	Actions    []string
+	Version       int
+	Data          ShareData
+	Actions       []string
 	ExpiresAt     *time.Time
 }
 
@@ -592,24 +592,31 @@ func (s *Shares) checkAccess(ctx context.Context, sh *Share, prev ShareAccess, p
 			return invalid("password", "must have at least %d characters", MinSharePassword)
 		}
 	case AccessSaved:
-		if ref == "" {
-			if prev != AccessSaved {
-				return invalid("saved_password", "is required: give the name of a saved password")
-			}
-			return nil
-		}
-		if s.pw == nil {
-			return invalid("saved_password", "saved passwords are off on this machine")
-		}
-		pw, err := s.pw.Get(ctx, ref)
-		if errors.Is(err, ErrNotFound) {
-			return invalid("saved_password", "%q is not a saved password", ref)
-		}
-		if err != nil {
-			return err
-		}
-		sh.PasswordID, sh.PasswordName = pw.ID, pw.Name
+		return s.resolveSaved(ctx, sh, prev, ref)
 	}
+	return nil
+}
+
+// resolveSaved sets the saved password of sh from ref. An empty ref keeps
+// the saved password of a share that has one.
+func (s *Shares) resolveSaved(ctx context.Context, sh *Share, prev ShareAccess, ref string) error {
+	if ref == "" {
+		if prev != AccessSaved {
+			return invalid("saved_password", "is required: give the name of a saved password")
+		}
+		return nil
+	}
+	if s.pw == nil {
+		return invalid("saved_password", "saved passwords are off on this machine")
+	}
+	pw, err := s.pw.Get(ctx, ref)
+	if errors.Is(err, ErrNotFound) {
+		return invalid("saved_password", "%q is not a saved password", ref)
+	}
+	if err != nil {
+		return err
+	}
+	sh.PasswordID, sh.PasswordName = pw.ID, pw.Name
 	return nil
 }
 
@@ -758,16 +765,30 @@ func (s *Shares) push(ctx context.Context, a Artifact, sh *Share, n int, passwor
 		}
 		pl.req.Auth.PasswordID = id
 	}
-	send := func() (cloudlink.ShareRecord, error) {
+	rec, err := s.send(ctx, *sh, &pl)
+	if err != nil {
+		return cloudlink.ShareRecord{}, err
+	}
+	sh.UploadedVersion = n
+	sh.DataAt = nil
+	if pl.req.DataAt != "" {
+		t := parseTime(pl.req.DataAt)
+		sh.DataAt = &t
+	}
+	return rec, nil
+}
+
+// send creates or updates the cloud share. Each fix runs once: the upload of
+// the files that the cloud lacks, and a new cloud row for a saved password
+// that the cloud does not know, for example after a link to another account.
+func (s *Shares) send(ctx context.Context, sh Share, pl *sharePayload) (cloudlink.ShareRecord, error) {
+	call := func() (cloudlink.ShareRecord, error) {
 		if sh.ID == "" {
 			return s.cloud.CreateShare(ctx, pl.req)
 		}
 		return s.cloud.UpdateShare(ctx, sh.ID, pl.req)
 	}
-	rec, err := send()
-	// Each fix runs once: the upload of the files that the cloud lacks, and a
-	// new cloud row for a saved password that the cloud does not know, for
-	// example after a link to another account.
+	rec, err := call()
 	var uploaded, renewed bool
 	for err != nil {
 		var missing *cloudlink.MissingBlobsError
@@ -786,13 +807,7 @@ func (s *Shares) push(ctx context.Context, a Artifact, sh *Share, n int, passwor
 		default:
 			return cloudlink.ShareRecord{}, s.cloudErr(err)
 		}
-		rec, err = send()
-	}
-	sh.UploadedVersion = n
-	sh.DataAt = nil
-	if pl.req.DataAt != "" {
-		t := parseTime(pl.req.DataAt)
-		sh.DataAt = &t
+		rec, err = call()
 	}
 	return rec, nil
 }
