@@ -319,6 +319,9 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "artifact_comment.created", Bus: true, Log: true},
 		{Name: "artifact_comment.updated", Bus: true, Log: true},
 		{Name: "artifact_comment.deleted", Bus: true, Log: true},
+		{Name: "artifact_share.created", Bus: true, Log: true},
+		{Name: "artifact_share.updated", Bus: true, Log: true},
+		{Name: "artifact_share.deleted", Bus: true, Log: true},
 		{Name: "decision.made", Bus: true, Log: true},
 		// run
 		{Name: "request.created", Bus: true, Log: true},

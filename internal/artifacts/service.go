@@ -870,14 +870,16 @@ type PruneStats struct {
 	Blobs        int
 }
 
-// Prune keeps the newest keep_versions of each artifact. Pinned and delivered
-// versions stay too, and they do not count toward that number. It removes
+// Prune keeps the newest keep_versions of each artifact. Pinned, delivered, and
+// shared versions stay too, and they do not count toward that number. It removes
 // data versions older than keep_snapshots, except the newest of each dataset.
 // Then it removes each blob that no row names and that is older than one hour.
 func (s *Service) Prune(ctx context.Context, now time.Time) (PruneStats, error) {
 	var st PruneStats
 	const exempt = `(%[1]s.pinned <> 0
-  OR EXISTS (SELECT 1 FROM email_messages e WHERE e.artifact_id = %[1]s.artifact_id AND e.artifact_version = %[1]s.n))`
+  OR EXISTS (SELECT 1 FROM email_messages e WHERE e.artifact_id = %[1]s.artifact_id AND e.artifact_version = %[1]s.n)
+  OR EXISTS (SELECT 1 FROM artifact_shares h WHERE h.artifact_id = %[1]s.artifact_id
+    AND (h.uploaded_version = %[1]s.n OR (h.follow = 'version' AND h.version_n = %[1]s.n))))`
 	res, err := s.st.DB().ExecContext(ctx, `DELETE FROM artifact_versions WHERE NOT `+fmt.Sprintf(exempt, "artifact_versions")+`
   AND (SELECT COUNT(*) FROM artifact_versions w WHERE w.artifact_id = artifact_versions.artifact_id
     AND w.n > artifact_versions.n AND NOT `+fmt.Sprintf(exempt, "w")+`) >=

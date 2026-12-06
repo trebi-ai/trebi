@@ -65,6 +65,11 @@ func (s *Server) routeArtifacts(mux *http.ServeMux) { //nolint:dupl // a route t
 	mux.HandleFunc("POST /v1/artifacts/{id}/refresh", s.handleArtifactRefresh)
 	mux.HandleFunc("PUT /v1/artifacts/{id}/schedule", s.handleArtifactSchedule)
 	mux.HandleFunc("DELETE /v1/artifacts/{id}/schedule", s.handleArtifactSchedule)
+	mux.HandleFunc("GET /v1/artifacts/{id}/share", s.handleShareGet)
+	mux.HandleFunc("PUT /v1/artifacts/{id}/share", s.handleSharePut)
+	mux.HandleFunc("PATCH /v1/artifacts/{id}/share", s.handleSharePatch)
+	mux.HandleFunc("DELETE /v1/artifacts/{id}/share", s.handleShareDelete)
+	mux.HandleFunc("POST /v1/artifacts/{id}/share/sync", s.handleShareSync)
 	mux.HandleFunc("GET /v1/runs/{id}/artifacts", s.handleRunArtifacts)
 }
 
@@ -739,6 +744,10 @@ func (s *Server) handleArtifactDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	a, ok := s.artifactFor(w, r)
 	if !ok {
+		return
+	}
+	if err := s.stopShareBeforeDelete(r.Context(), a.ID); err != nil {
+		writeShareErr(w, err)
 		return
 	}
 	if err := s.artifacts.Delete(r.Context(), a.ID); err != nil {

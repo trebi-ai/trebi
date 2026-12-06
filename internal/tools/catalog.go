@@ -4123,6 +4123,9 @@ func artifactActions() map[string]Action {
 		"link": ref("POST /v1/artifacts/{id}/versions/{n}/link", withV, func(a request.ArtifactRef, n string, _ Input) (request.HTTPRequest, error) {
 			return a.Link(n), nil
 		}),
+		"share_get": ref("GET /v1/artifacts/{id}/share", one, func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
+			return mcpGet(a.SharePath()), nil
+		}),
 		"deliveries": ref("GET /v1/artifacts/{id}/deliveries", one, func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
 			return mcpGet(a.DeliveriesPath()), nil
 		}),
@@ -4450,6 +4453,41 @@ func artifactWriteActions() map[string]Action { //nolint:funlen // static action
 			e.Destructive = true
 			return e
 		}(),
+		"share": ref("PUT /v1/artifacts/{id}/share", Input{"artifact": "weekly-report", "workspace": "ws1", "password": "correct horse", "confirm": true},
+			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
+				password, pwErr := in.reqStr("password")
+				spec, confirm, err := shareFields(in)
+				if err := errors.Join(pwErr, err); err != nil {
+					return request.HTTPRequest{}, err
+				}
+				spec.Password = &password
+				return a.SharePut(spec, confirm), nil
+			}),
+		"share_update": ref("PATCH /v1/artifacts/{id}/share", Input{"artifact": "weekly-report", "workspace": "ws1", "follow": "version", "version": 2.0, "confirm": true},
+			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
+				spec, confirm, err := shareFields(in)
+				rev, _, revErr := in.num("revision")
+				if err := errors.Join(err, revErr); err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return a.SharePatch(spec, rev, confirm), nil
+			}),
+		"unshare": func() Action {
+			e := ref("DELETE /v1/artifacts/{id}/share", Input{"artifact": "weekly-report", "workspace": "ws1", "confirm": true},
+				func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
+					confirm, err := in.flag("confirm")
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					return a.ShareStop(confirm), nil
+				})
+			e.Destructive = true
+			return e
+		}(),
+		"share_sync": ref("POST /v1/artifacts/{id}/share/sync", Input{"artifact": "weekly-report", "workspace": "ws1"},
+			func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
+				return a.ShareSync(), nil
+			}),
 		"send": ref("POST /v1/artifacts/{id}/versions/{n}/send", withV, func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
 			mode, err := in.str("mode")
 			if err != nil {
@@ -4458,6 +4496,27 @@ func artifactWriteActions() map[string]Action { //nolint:funlen // static action
 			return a.Send(n, mode), nil
 		}),
 	}
+}
+
+// shareFields reads the fields of share and share_update. A field that the
+// input leaves out stays out of the request. expires_at "" means no end.
+func shareFields(in Input) (spec request.ArtifactShare, confirm bool, err error) {
+	var errs [6]error
+	spec.Password, errs[0] = in.presentStr("password")
+	spec.Follow, errs[1] = in.presentStr("follow")
+	spec.Data, errs[2] = in.presentStr("data")
+	spec.ExpiresAt, errs[3] = in.presentStr("expires_at")
+	if n, ok, nErr := in.num("version"); ok {
+		spec.Version = &n
+	} else {
+		errs[4] = nErr
+	}
+	if _, ok := in["actions"]; ok {
+		list, listErr := in.strList("actions")
+		spec.Actions, errs[5] = &list, listErr
+	}
+	confirm, flagErr := in.flag("confirm")
+	return spec, confirm, errors.Join(append(errs[:], flagErr)...)
 }
 
 // stateActions is the state tool (plan 2026-10-06 B6). In a run, owner

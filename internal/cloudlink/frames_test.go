@@ -216,6 +216,17 @@ func TestContractFixtures(t *testing.T) {
 		t.Errorf("share blobs check response = %+v", checked)
 	}
 
+	var runtimeReq ShareRuntimeRequest
+	mustDecodeStrict(t, dir, "share-runtime-request.v1.json", &runtimeReq)
+	if runtimeReq.Version != "1.0.0" || len(runtimeReq.Files) != 2 || runtimeReq.Files[1].Encoding != "gzip" || runtimeReq.Files[1].RawSHA256 == "" || !runtimeReq.Files[1].Immutable {
+		t.Errorf("share runtime request = %+v", runtimeReq)
+	}
+	var runtimeRes ShareRuntimeResponse
+	mustDecodeStrict(t, dir, "share-runtime-response.v1.json", &runtimeRes)
+	if runtimeRes.Version != runtimeReq.Version || !runtimeRes.Updated {
+		t.Errorf("share runtime response = %+v", runtimeRes)
+	}
+
 	var roster Roster
 	mustDecodeStrict(t, dir, "machines-response.v1.json", &roster)
 	if roster.Limit < 1 || len(roster.Machines) != 2 {
@@ -264,7 +275,7 @@ func TestContractFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	for _, needle := range []string{"workspace-move-request.v1.json", "workspace-move-response.v1.json", "workspace-move-error.v1.json", "X-Trebi-Device", "X-Trebi-Signature", "webhook-ingress.v1.json", "hook-handshake.v1.json", "hook-mint-request.v1.json", "ingress-message.v1.json", "mcp-request.v1.json", "mcp-response.v1.json", "login-return.v1.json", "login-result.v1.json", "relay-open.v1.json", "relay-close.v1.json", "client-revoked.v1.json", "claim-mint-request.v1.json", "phone-api.v1.json", "machines-response.v1.json", "workspace-index-request.v1.json", "machine-limit-error.v1.json", "time_zone", "4409", "4410", "share-call.v1.json", "share-result.v1.json", "share-request.v1.json", "share-record.v1.json", "share-missing-error.v1.json", "share-blobs-check-request.v1.json", "share-blobs-check-response.v1.json", "hosted_shares", "never decodes, logs, or stores"} {
+	for _, needle := range []string{"workspace-move-request.v1.json", "workspace-move-response.v1.json", "workspace-move-error.v1.json", "X-Trebi-Device", "X-Trebi-Signature", "webhook-ingress.v1.json", "hook-handshake.v1.json", "hook-mint-request.v1.json", "ingress-message.v1.json", "mcp-request.v1.json", "mcp-response.v1.json", "login-return.v1.json", "login-result.v1.json", "relay-open.v1.json", "relay-close.v1.json", "client-revoked.v1.json", "claim-mint-request.v1.json", "phone-api.v1.json", "machines-response.v1.json", "workspace-index-request.v1.json", "machine-limit-error.v1.json", "time_zone", "4409", "4410", "share-call.v1.json", "share-result.v1.json", "share-request.v1.json", "share-record.v1.json", "share-missing-error.v1.json", "share-blobs-check-request.v1.json", "share-blobs-check-response.v1.json", "share-runtime-request.v1.json", "share-runtime-response.v1.json", "hosted_shares", "never decodes, logs, or stores"} {
 		if !strings.Contains(text, needle) {
 			t.Errorf("CONTRACT.md missing %s", needle)
 		}

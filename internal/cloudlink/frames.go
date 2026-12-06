@@ -326,3 +326,28 @@ type ShareMissingBody struct {
 	Message string   `json:"message"`
 	Missing []string `json:"missing"`
 }
+
+// ShareRuntimeRequest is the body of PUT /v1/shares/runtime/{lib}@{major}: the
+// manifest of one trebi-elements build. The cloud keeps the newest version.
+type ShareRuntimeRequest struct {
+	Version string             `json:"version"`
+	Files   []ShareRuntimeFile `json:"files"`
+}
+
+// ShareRuntimeFile is one file of a runtime build. SHA256 and Size describe
+// the stored bytes. With Encoding gzip, RawSHA256 is the hash of the decoded bytes.
+type ShareRuntimeFile struct {
+	Path      string `json:"path"`
+	SHA256    string `json:"sha256"`
+	Size      int64  `json:"size"`
+	Immutable bool   `json:"immutable"`
+	Encoding  string `json:"encoding,omitempty"`
+	RawSHA256 string `json:"raw_sha256,omitempty"`
+}
+
+// ShareRuntimeResponse is the cloud answer to a runtime publish. Updated is
+// false when the cloud already holds this version or a newer one.
+type ShareRuntimeResponse struct {
+	Version string `json:"version"`
+	Updated bool   `json:"updated"`
+}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/mail"
@@ -106,15 +107,16 @@ type PendingLink struct {
 // ingress. The row is a cache of cloud truth; the cloud re-checks the plan
 // on every granted action.
 type Service struct {
-	st    *store.Store
-	log   *slog.Logger
-	cfg   Settings
-	mail  MailSink
-	hooks WebhookSink
-	relay RelaySink
-	mcp   McpSink
-	login LoginSink
-	caps  CapabilitySource
+	st     *store.Store
+	log    *slog.Logger
+	cfg    Settings
+	mail   MailSink
+	hooks  WebhookSink
+	relay  RelaySink
+	mcp    McpSink
+	shares ShareSink
+	login  LoginSink
+	caps   CapabilitySource
 
 	onChange []func(ctx context.Context)
 
@@ -833,6 +835,60 @@ func (s *Service) Attachment(ctx context.Context, key string) ([]byte, string, e
 	return c.Attachment(ctx, key)
 }
 
+// CreateShare makes a hosted share.
+func (s *Service) CreateShare(ctx context.Context, req ShareRequest) (ShareRecord, error) {
+	c, err := s.client()
+	if err != nil {
+		return ShareRecord{}, err
+	}
+	return c.CreateShare(ctx, req)
+}
+
+// UpdateShare replaces the settings and the files of a hosted share.
+func (s *Service) UpdateShare(ctx context.Context, id string, req ShareRequest) (ShareRecord, error) {
+	c, err := s.client()
+	if err != nil {
+		return ShareRecord{}, err
+	}
+	return c.UpdateShare(ctx, id, req)
+}
+
+// DeleteShare ends a hosted share.
+func (s *Service) DeleteShare(ctx context.Context, id string) error {
+	c, err := s.client()
+	if err != nil {
+		return err
+	}
+	return c.DeleteShare(ctx, id)
+}
+
+// MissingBlobs returns the hashes that the cloud does not hold.
+func (s *Service) MissingBlobs(ctx context.Context, shas []string) ([]string, error) {
+	c, err := s.client()
+	if err != nil {
+		return nil, err
+	}
+	return c.MissingBlobs(ctx, shas)
+}
+
+// PutBlob uploads one share file by hash.
+func (s *Service) PutBlob(ctx context.Context, sha string, size int64, open func() (io.ReadCloser, error)) error {
+	c, err := s.client()
+	if err != nil {
+		return err
+	}
+	return c.PutBlob(ctx, sha, size, open)
+}
+
+// PublishRuntime sends the manifest of a runtime build for shared pages.
+func (s *Service) PublishRuntime(ctx context.Context, key string, req ShareRuntimeRequest) (ShareRuntimeResponse, error) {
+	c, err := s.client()
+	if err != nil {
+		return ShareRuntimeResponse{}, err
+	}
+	return c.PublishRuntime(ctx, key, req)
+}
+
 // startAwaitLocked starts the poll loop of one request. Callers hold s.mu.
 func (s *Service) startAwaitLocked(row pendingRow) {
 	s.ensureRunLocked()
@@ -1263,7 +1319,7 @@ func (s *Service) launchLocked(id Identity) {
 	if s.sock != nil || s.link == nil || !s.cfg.Enabled {
 		return
 	}
-	sk := &socket{svc: s, id: id, downSince: time.Now(), mcpSlots: make(chan struct{}, mcpSlotCount), sids: map[string]struct{}{}}
+	sk := &socket{svc: s, id: id, downSince: time.Now(), mcpSlots: make(chan struct{}, mcpSlotCount), shareSlots: make(chan struct{}, shareSlotCount), sids: map[string]struct{}{}}
 	s.sock = sk
 	s.done = make(chan struct{})
 	// Stop condition: s.life is cancelled by Stop (directly or via Start).

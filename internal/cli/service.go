@@ -779,6 +779,7 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	srv.BindSecrets(cp.Secrets)
 	srv.BindChains(cp.Chains)
 	srv.BindArtifacts(cp.Artifacts)
+	srv.BindShares(cp.Shares.WithRuntime(lib))
 	srv.BindDecisions(cp.Decisions)
 	srv.BindCatalog(cp.Catalog)
 	srv.BindState(cp.State)

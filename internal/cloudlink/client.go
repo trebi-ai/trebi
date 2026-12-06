@@ -23,9 +23,10 @@ const (
 
 // APIError is a cloud error envelope: {"error":{"code","message"}}.
 type APIError struct {
-	Status  int    `json:"-"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Status  int      `json:"-"`
+	Code    string   `json:"code"`
+	Message string   `json:"message"`
+	Missing []string `json:"missing,omitempty"`
 }
 
 func (e *APIError) Error() string {
@@ -116,14 +117,18 @@ const CodeNotOwner = "not_owner"
 // Client speaks the signed cloud API (testdata/contract/CONTRACT.md).
 // Every route except Register carries the four device signature headers.
 type Client struct {
-	ep   *endpoints
-	id   Identity
-	http *http.Client
+	ep     *endpoints
+	id     Identity
+	http   *http.Client
+	upload *http.Client // no 30 s cap: a file part can take minutes
 }
 
 // NewClient builds a Client against the cloud API addresses in ep.
 func NewClient(ep *endpoints, id Identity) *Client {
-	return &Client{ep: ep, id: id, http: newHTTPClient()}
+	h := newHTTPClient()
+	up := *h
+	up.Timeout = uploadTimeout
+	return &Client{ep: ep, id: id, http: h, upload: &up}
 }
 
 // Register exchanges an enroll code for a device id. It is the only

@@ -1,0 +1,19 @@
+{
+  "version": "1.0.0",
+  "files": [
+    {
+      "path": "index.js",
+      "sha256": "3f786850e387550fdab836ed7e6dc881de23001b9e4f4b3b1c8a5f6e5c1a2b3d",
+      "size": 2048,
+      "immutable": false
+    },
+    {
+      "path": "assets/duckdb-eh-CfdE9-rk.wasm",
+      "sha256": "6e5ba7ff057e90550ee781fa593f066f4abfdde77323da4c969c8aaddc62c147",
+      "size": 8090177,
+      "immutable": true,
+      "encoding": "gzip",
+      "raw_sha256": "3abdec74989dcc54d2f2ea5621f611f3c45db1e7dff2f408476014d82beb2029"
+    }
+  ]
+}

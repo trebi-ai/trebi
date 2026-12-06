@@ -568,6 +568,8 @@ type pendingCall struct {
 	input     map[string]any
 	saveAs    string
 	sender    workspaces.Sender
+	viewer    string // "" is the owner
+	share     string // the id of the share of a viewer
 	expires   time.Time
 	created   time.Time
 }
@@ -655,47 +657,7 @@ func (b *Bridge) Call(ctx context.Context, artifactID string, c BridgeCall) (Res
 	if err != nil {
 		return Response{}, err
 	}
-	req := c.Request
-	if req == nil {
-		return Response{}, invalid("request", "is required")
-	}
-	if err := checkFrame(req.V, req.Type, FrameRequest); err != nil {
-		return Response{}, err
-	}
-	if req.ID == "" {
-		return Response{}, invalid("id", "is required")
-	}
-	if !slices.Contains(bridgeCaps, req.Capability) {
-		return Response{}, invalid("capability", "unknown capability %q", req.Capability)
-	}
-	if !slices.Contains(p.declared(), req.Capability) {
-		return Response{}, &NotDeclaredError{Capability: string(req.Capability)}
-	}
-	var result any
-	switch req.Capability {
-	case CapData:
-		result, err = b.data(ctx, p, req)
-	case CapConnectors:
-		result, err = b.connectors(ctx, p, req)
-	case CapDB:
-		result, err = b.db(ctx, p, req)
-	case CapAsk:
-		result, err = b.ask(ctx, p, req)
-	case CapAssets:
-		result, err = b.assets(ctx, p, req)
-	case CapComments:
-		result, err = b.comments(ctx, p, req)
-	case CapUser:
-		result, err = b.user(p, req)
-	case CapDownloads:
-		return Response{}, invalid("capability", "the host shell handles downloads; the daemon has no method for it")
-	default:
-		return Response{}, ErrUnavailable
-	}
-	if err != nil {
-		return Response{}, err
-	}
-	return respond(req.ID, result)
+	return b.request(ctx, p, c.Request)
 }
 
 // Confirm answers a call that waits for the person. once runs the stored
@@ -739,16 +701,70 @@ func (b *Bridge) Confirm(ctx context.Context, artifactID string, c ConfirmCall) 
 	return respond(pc.requestID, res)
 }
 
+// request checks the frame of one request and runs it.
+func (b *Bridge) request(ctx context.Context, p page, req *Request) (Response, error) {
+	if req == nil {
+		return Response{}, invalid("request", "is required")
+	}
+	if err := checkFrame(req.V, req.Type, FrameRequest); err != nil {
+		return Response{}, err
+	}
+	if req.ID == "" {
+		return Response{}, invalid("id", "is required")
+	}
+	if !slices.Contains(bridgeCaps, req.Capability) {
+		return Response{}, invalid("capability", "unknown capability %q", req.Capability)
+	}
+	if !slices.Contains(p.declared(), req.Capability) {
+		return Response{}, &NotDeclaredError{Capability: string(req.Capability)}
+	}
+	if err := p.checkShare(req); err != nil {
+		return Response{}, err
+	}
+	var result any
+	var err error
+	switch req.Capability {
+	case CapData:
+		result, err = b.data(ctx, p, req)
+	case CapConnectors:
+		result, err = b.connectors(ctx, p, req)
+	case CapDB:
+		result, err = b.db(ctx, p, req)
+	case CapAsk:
+		result, err = b.ask(ctx, p, req)
+	case CapAssets:
+		result, err = b.assets(ctx, p, req)
+	case CapComments:
+		result, err = b.comments(ctx, p, req)
+	case CapUser:
+		result, err = b.user(p, req)
+	case CapDownloads:
+		return Response{}, invalid("capability", "the host shell handles downloads; the daemon has no method for it")
+	default:
+		return Response{}, ErrUnavailable
+	}
+	if err != nil {
+		return Response{}, err
+	}
+	return respond(req.ID, result)
+}
+
 // page is what a content link opens: the artifact, the version that the page
 // runs, and its manifest.
 type page struct {
 	a        Artifact
 	cap      Cap
 	manifest Manifest
+	share    *Share // set for a viewer of a hosted share
 }
 
-// viewer is the owner for every link of this release.
-func (p page) viewer() Viewer { return Viewer{Kind: "owner", ID: "owner"} }
+// viewer is the owner, or the viewers of a hosted share as one viewer.
+func (p page) viewer() Viewer {
+	if p.share != nil {
+		return Viewer{Kind: "share", ID: shareViewer(p.share.ID)}
+	}
+	return Viewer{Kind: "owner", ID: "owner"}
+}
 
 // declared lists the capabilities that the manifest names. A doc page has
 // comments and user with no declaration.
@@ -863,7 +879,10 @@ func (b *Bridge) call(ctx context.Context, p page, req *Request) (any, error) {
 		return nil, err
 	}
 	pc := &pendingCall{artifact: p.a.ID, requestID: req.ID, version: p.cap.N, workspace: p.a.Workspace,
-		ref: ref, read: read, input: args.Input, saveAs: args.SaveAs, sender: b.svc.ownerSender(ctx, p.a)}
+		ref: ref, read: read, input: args.Input, saveAs: args.SaveAs, sender: b.svc.ownerSender(ctx, p.a), viewer: p.viewer().ID}
+	if p.share != nil {
+		pc.share = p.share.ID
+	}
 	now := b.svc.now()
 	if ref.Write {
 		err = b.svc.lim.allow(p.a.ID+"|write", now, rate{writesPerMinute, time.Minute}, rate{writesPerDay, 24 * time.Hour})
@@ -876,8 +895,13 @@ func (b *Bridge) call(ctx context.Context, p page, req *Request) (any, error) {
 		}
 		return nil, err
 	}
-	res, err := b.run(ctx, pc, grant.Mode == ModeAllow)
+	// The owner picked this write for the share, and the shell of the viewer asked the viewer.
+	confirmed := grant.Mode == ModeAllow || (p.share != nil && ref.Write)
+	res, err := b.run(ctx, pc, confirmed)
 	var need *connectors.ConfirmError
+	if errors.As(err, &need) && p.share != nil {
+		return nil, fmt.Errorf("%w: the owner must allow this operation on the machine first", ErrNotAllowed)
+	}
 	if errors.As(err, &need) {
 		return nil, b.keep(ctx, p, pc, need, grant, args.Display)
 	}
@@ -1101,7 +1125,7 @@ func (b *Bridge) run(ctx context.Context, pc *pendingCall, confirmed bool) (conn
 	res, err := b.ops.Call(ctx, connectors.CallOpts{
 		Workspace: pc.workspace, Connection: pc.ref.Connection, Operation: pc.ref.Operation, Input: pc.input,
 		RequireReadOnly: pc.read,
-		Artifact:        &connectors.ArtifactCaller{ID: pc.artifact, Version: pc.version, Viewer: "owner", Confirmed: confirmed},
+		Artifact:        &connectors.ArtifactCaller{ID: pc.artifact, Version: pc.version, Viewer: cmp.Or(pc.viewer, "owner"), Share: pc.share, Confirmed: confirmed},
 		Caller:          &connectors.Caller{Sender: pc.sender},
 	})
 	var need *connectors.ConfirmError
@@ -1164,7 +1188,7 @@ func (s *Service) called(ctx context.Context, e calledEvent, outcome string, too
 
 // calledOp is the event of a connector write.
 func (pc *pendingCall) calledOp() calledEvent {
-	return calledEvent{Artifact: pc.artifact, Workspace: pc.workspace, Viewer: "owner", Version: pc.version, Capability: CapConnectors,
+	return calledEvent{Artifact: pc.artifact, Workspace: pc.workspace, Viewer: cmp.Or(pc.viewer, "owner"), Version: pc.version, Capability: CapConnectors,
 		Method: "call", Connection: pc.ref.Connection, Operation: pc.ref.Operation}
 }
 

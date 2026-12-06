@@ -273,6 +273,10 @@ const ActorRemote = "remote"
 // account, on the relay.
 const ActorMobile = "mobile"
 
+// ActorShare is the Kind of the viewers of a hosted share. A call of a viewer
+// reaches the artifact bridge only; it has no /v1 token.
+const ActorShare = "share"
+
 // WithActor stores the native-loop identity on ctx.
 func WithActor(ctx context.Context, a Actor) context.Context {
 	return context.WithValue(ctx, actorKey{}, a)

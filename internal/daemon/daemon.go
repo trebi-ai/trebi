@@ -101,6 +101,10 @@ type Options struct {
 	PauseInterval time.Duration
 	// CompactInterval is the dataset compaction tick (default 1h).
 	CompactInterval time.Duration
+	// ShareInterval is the tick that follows artifact events for the hosted
+	// shares (default 2s). ShareRetryInterval is the retry of a failed share (default 5m).
+	ShareInterval      time.Duration
+	ShareRetryInterval time.Duration
 	// Now is the queue and trigger policy clock (default time.Now). Tests
 	// replace it to pass rate windows without a real wait.
 	Now func() time.Time
@@ -147,6 +151,8 @@ type ControlPlane struct {
 	Requests  *requests.Service
 	Chains    *chains.Service
 	Artifacts *artifacts.Service
+	// Shares keeps the hosted share of each artifact in the cloud.
+	Shares *artifacts.Shares
 	// ArtifactModel answers the ask capability of a page.
 	ArtifactModel artifacts.Model
 	Decisions     *decisions.Service
@@ -331,6 +337,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		artSvc.WithLinker(artifacts.NewLinker(key))
 	}
 	artGate := artifacts.NewRunGate(artSvc, r, nil)
+	shares := artifacts.NewShares(st, artSvc, cl)
 	em.WithArtifacts(artSvc)
 	parker := runs.NewParker(r, launcher, reqSvc, chainSvc, artGate, runs.NewRestartGate(r))
 	r.SetParker(parker)
@@ -358,6 +365,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		Requests:      reqSvc,
 		Chains:        chainSvc,
 		Artifacts:     artSvc,
+		Shares:        shares,
 		Parker:        parker,
 		State:         stateStore,
 		Pauses:        pz,
@@ -625,6 +633,11 @@ func (c *ControlPlane) Start(parent context.Context) {
 		go func() {
 			defer c.wg.Done()
 			c.machineSync(ctx)
+		}()
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.shareSync(ctx)
 		}()
 	}
 

@@ -3714,6 +3714,67 @@ func (a ArtifactRef) Delete(confirm bool) HTTPRequest {
 	return HTTPRequest{Method: "DELETE", Path: a.path("", confirmQ(confirm))}
 }
 
+// ArtifactShare is the body of PUT and PATCH /v1/artifacts/{id}/share. A nil
+// field stays out of the body. ExpiresAt is a time in RFC 3339; "" means no end.
+type ArtifactShare struct {
+	Password  *string
+	Follow    *string
+	Version   *int
+	Data      *string
+	Actions   *[]string
+	ExpiresAt *string
+}
+
+func (s ArtifactShare) body() map[string]any {
+	body := map[string]any{}
+	if s.Password != nil {
+		body["password"] = *s.Password
+	}
+	if s.Follow != nil {
+		body["follow"] = *s.Follow
+	}
+	if s.Version != nil {
+		body["version"] = *s.Version
+	}
+	if s.Data != nil {
+		body["data"] = *s.Data
+	}
+	if s.Actions != nil {
+		body["actions"] = *s.Actions
+	}
+	if s.ExpiresAt != nil {
+		body["expires_at"] = *s.ExpiresAt
+	}
+	return body
+}
+
+// SharePath builds GET /v1/artifacts/{id}/share.
+func (a ArtifactRef) SharePath() string { return a.path("/share", nil) }
+
+// SharePut builds PUT /v1/artifacts/{id}/share.
+func (a ArtifactRef) SharePut(s ArtifactShare, confirm bool) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: a.path("/share", confirmQ(confirm)), Body: s.body()}
+}
+
+// SharePatch builds PATCH /v1/artifacts/{id}/share. ifRevision 0 sends no If-Match.
+func (a ArtifactRef) SharePatch(s ArtifactShare, ifRevision int, confirm bool) HTTPRequest {
+	req := HTTPRequest{Method: "PATCH", Path: a.path("/share", confirmQ(confirm)), Body: s.body()}
+	if ifRevision > 0 {
+		req.IfMatch = strconv.Itoa(ifRevision)
+	}
+	return req
+}
+
+// ShareStop builds DELETE /v1/artifacts/{id}/share.
+func (a ArtifactRef) ShareStop(confirm bool) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: a.path("/share", confirmQ(confirm))}
+}
+
+// ShareSync builds POST /v1/artifacts/{id}/share/sync.
+func (a ArtifactRef) ShareSync() HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: a.path("/share/sync", nil)}
+}
+
 // Pin builds POST or DELETE /v1/artifacts/{id}/versions/{n}/pin.
 func (a ArtifactRef) Pin(n string, on bool) HTTPRequest {
 	method := "POST"

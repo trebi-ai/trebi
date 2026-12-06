@@ -1,0 +1,1043 @@
+package artifacts
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/trebi-ai/trebi/internal/cloudlink"
+	"github.com/trebi-ai/trebi/internal/elements"
+	"github.com/trebi-ai/trebi/internal/entitle"
+	"github.com/trebi-ai/trebi/internal/store"
+)
+
+// Errors of a share.
+var (
+	// ErrNotGranted means that the plan has no hosted_shares grant.
+	ErrNotGranted = errors.New("sharing needs the Trebi Pro Cloud plan")
+	// ErrShareExists means that the artifact already has a share.
+	ErrShareExists = errors.New("the artifact is already shared")
+)
+
+// ShareFollow is which version a share shows.
+type ShareFollow string
+
+// The values of ShareFollow.
+const (
+	FollowNewest  ShareFollow = "newest"
+	FollowVersion ShareFollow = "version"
+)
+
+// ShareData is how a share gets its data.
+type ShareData string
+
+// The values of ShareData.
+const (
+	DataCopy ShareData = "copy"
+	DataLive ShareData = "live"
+)
+
+// ShareState is the state of the copy in the cloud.
+type ShareState string
+
+// The values of ShareState.
+const (
+	ShareActive   ShareState = "active"
+	ShareSyncing  ShareState = "syncing"
+	ShareFailed   ShareState = "failed"
+	ShareStopping ShareState = "stopping"
+)
+
+const (
+	// MinSharePassword is the least number of characters of a share password.
+	MinSharePassword = 8
+	sharePathData    = "data/"
+	shareParquet     = "application/vnd.apache.parquet"
+	shareRetryAfter  = 10 * time.Minute // a syncing row older than this is a crash leftover
+	shareErrorMax    = 500
+)
+
+// ShareCloud is the part of the cloud link that a share uses. cloudlink.Service implements it.
+type ShareCloud interface {
+	CreateShare(ctx context.Context, req cloudlink.ShareRequest) (cloudlink.ShareRecord, error)
+	UpdateShare(ctx context.Context, id string, req cloudlink.ShareRequest) (cloudlink.ShareRecord, error)
+	DeleteShare(ctx context.Context, id string) error
+	MissingBlobs(ctx context.Context, shas []string) ([]string, error)
+	PutBlob(ctx context.Context, sha string, size int64, open func() (io.ReadCloser, error)) error
+	PublishRuntime(ctx context.Context, key string, req cloudlink.ShareRuntimeRequest) (cloudlink.ShareRuntimeResponse, error)
+	Entitlement() entitle.State
+}
+
+// Share is the hosted share of one artifact. It never holds the password.
+// The URL is empty while the share stops.
+type Share struct {
+	ArtifactID      string      `json:"artifact_id"`
+	ID              string      `json:"id"`
+	URL             string      `json:"url,omitempty"`
+	Follow          ShareFollow `json:"follow"`
+	Version         int         `json:"version"`
+	Data            ShareData   `json:"data"`
+	Actions         []string    `json:"actions"`
+	ExpiresAt       *time.Time  `json:"expires_at,omitempty"`
+	PasswordVersion int         `json:"password_version"`
+	UploadedVersion int         `json:"uploaded_version"`
+	DataAt          *time.Time  `json:"data_at,omitempty"`
+	State           ShareState  `json:"state"`
+	Error           string      `json:"error,omitempty"`
+	Revision        int64       `json:"revision"`
+	CreatedAt       time.Time   `json:"created_at"`
+	UpdatedAt       time.Time   `json:"updated_at"`
+}
+
+// ShareOpts is a new share. Password is required. Follow defaults to newest,
+// Data to copy. Version is for follow version; zero is the newest version.
+// A nil ExpiresAt means that the link does not end.
+type ShareOpts struct {
+	ArtifactID string
+	Password   string
+	Follow     ShareFollow
+	Version    int
+	Data       ShareData
+	Actions    []string
+	ExpiresAt  *time.Time
+}
+
+// SharePatch changes a share. A nil field keeps its value. Expires "" sets no end.
+type SharePatch struct {
+	Password  *string
+	Follow    *ShareFollow
+	Version   *int
+	Data      *ShareData
+	Actions   *[]string
+	ExpiresAt *string // RFC3339, or empty for no end
+}
+
+// ShareRefusedError is a live call that this machine does not serve.
+// The code is gone, expired, stale_version, copy_mode, or not_picked.
+type ShareRefusedError struct{ Code, Message string }
+
+func (e *ShareRefusedError) Error() string { return e.Message }
+
+// Shares keeps the hosted share of each artifact and the copy of it in the cloud.
+type Shares struct {
+	svc   *Service
+	cloud ShareCloud
+	st    *store.Store
+	lib   *elements.Library // nil leaves the runtime builds to the cloud
+	log   *slog.Logger
+	now   func() time.Time
+	locks datasetLocks // one writer for each artifact
+
+	mu        sync.Mutex
+	published map[string]string // runtime key to the version that this process sent
+}
+
+// NewShares builds the share service. cloud is the cloud link.
+func NewShares(st *store.Store, svc *Service, cloud ShareCloud) *Shares {
+	return &Shares{
+		svc: svc, cloud: cloud, st: st, now: func() time.Time { return time.Now().UTC() },
+		log: slog.Default().With("source", "artifact_shares"), published: map[string]string{},
+	}
+}
+
+// WithRuntime sets the builds of trebi-elements that a shared page loads.
+func (s *Shares) WithRuntime(lib *elements.Library) *Shares {
+	s.lib = lib
+	return s
+}
+
+const shareCols = `artifact_id, share_id, url, follow, version_n, data_mode, actions_json, expires_at, password_version,
+  uploaded_version, data_at, state, error, revision, created_at, updated_at`
+
+func scanShare(row scanner) (Share, error) {
+	var sh Share
+	var follow, data, state, actions, expires, dataAt, created, updated string
+	err := row.Scan(&sh.ArtifactID, &sh.ID, &sh.URL, &follow, &sh.Version, &data, &actions, &expires, &sh.PasswordVersion,
+		&sh.UploadedVersion, &dataAt, &state, &sh.Error, &sh.Revision, &created, &updated)
+	if err != nil {
+		return Share{}, err
+	}
+	sh.Follow, sh.Data, sh.State = ShareFollow(follow), ShareData(data), ShareState(state)
+	sh.Actions = []string{}
+	_ = json.Unmarshal([]byte(actions), &sh.Actions) // the service writes this JSON
+	if expires != "" {
+		t := parseTime(expires)
+		sh.ExpiresAt = &t
+	}
+	if dataAt != "" {
+		t := parseTime(dataAt)
+		sh.DataAt = &t
+	}
+	sh.CreatedAt, sh.UpdatedAt = parseTime(created), parseTime(updated)
+	if sh.State == ShareStopping {
+		sh.URL = ""
+	}
+	return sh, nil
+}
+
+// Get returns the share of an artifact.
+func (s *Shares) Get(ctx context.Context, artifactID string) (Share, error) {
+	sh, err := scanShare(s.st.DB().QueryRowContext(ctx, `SELECT `+shareCols+` FROM artifact_shares WHERE artifact_id=?`, artifactID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Share{}, fmt.Errorf("%w: the artifact is not shared", ErrNotFound)
+	}
+	return sh, err
+}
+
+// Share makes the share: it uploads the files, makes the share in the cloud,
+// and keeps the row. A failure leaves no row, because Trebi keeps no password to retry with.
+func (s *Shares) Share(ctx context.Context, o ShareOpts) (Share, error) {
+	a, err := s.svc.Get(ctx, o.ArtifactID)
+	if err != nil {
+		return Share{}, err
+	}
+	if err := s.grant(); err != nil {
+		return Share{}, err
+	}
+	defer s.locks.lock(a.ID)()
+	if _, err := s.Get(ctx, a.ID); err == nil {
+		return Share{}, ErrShareExists
+	} else if !errors.Is(err, ErrNotFound) {
+		return Share{}, err
+	}
+	if utf8.RuneCountInString(o.Password) < MinSharePassword {
+		return Share{}, invalid("password", "must have at least %d characters", MinSharePassword)
+	}
+	now := s.now()
+	sh := Share{
+		ArtifactID: a.ID, Follow: cmpShare(o.Follow, FollowNewest), Data: cmpShare(o.Data, DataCopy), Version: o.Version,
+		Actions: normalizeActions(o.Actions), ExpiresAt: o.ExpiresAt, State: ShareActive, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}
+	n, err := s.target(ctx, a, &sh)
+	if err != nil {
+		return Share{}, err
+	}
+	rec, err := s.push(ctx, a, &sh, n, o.Password, "")
+	if err != nil {
+		return Share{}, err
+	}
+	sh.ID, sh.URL, sh.PasswordVersion = rec.ID, rec.URL, rec.PasswordVersion
+	if err := s.write(ctx, a, sh, true); err != nil {
+		if derr := s.cloud.DeleteShare(ctx, rec.ID); derr != nil {
+			s.log.Warn("share left in the cloud", "artifact_id", a.ID, "share_id", rec.ID, "err", derr)
+		}
+		return Share{}, err
+	}
+	return sh, nil
+}
+
+// Update changes the settings of a share and sends them to the cloud. A new
+// password ends the open viewer sessions. ifRevision 0 skips the revision check.
+func (s *Shares) Update(ctx context.Context, artifactID string, p SharePatch, ifRevision int64) (Share, error) {
+	a, err := s.svc.Get(ctx, artifactID)
+	if err != nil {
+		return Share{}, err
+	}
+	defer s.locks.lock(a.ID)()
+	sh, err := s.Get(ctx, a.ID)
+	if err != nil {
+		return Share{}, err
+	}
+	if sh.State == ShareStopping {
+		return Share{}, fmt.Errorf("%w: the share is ending", ErrConflict)
+	}
+	if ifRevision > 0 && ifRevision != sh.Revision {
+		return Share{}, ErrConflict
+	}
+	if err := s.grant(); err != nil {
+		return Share{}, err
+	}
+	password, err := s.apply(&sh, p)
+	if err != nil {
+		return Share{}, err
+	}
+	n, err := s.target(ctx, a, &sh)
+	if err != nil {
+		return Share{}, err
+	}
+	rec, err := s.push(ctx, a, &sh, n, "", password)
+	if err != nil {
+		return Share{}, err
+	}
+	sh.PasswordVersion, sh.State, sh.Error = rec.PasswordVersion, ShareActive, ""
+	sh.Revision++
+	return sh, s.write(ctx, a, sh, false)
+}
+
+// Sync sends the newest files and data of the shared version to the cloud.
+// A failure keeps the share and sets the state failed. The worker tries again.
+func (s *Shares) Sync(ctx context.Context, artifactID string) error {
+	a, err := s.svc.Get(ctx, artifactID)
+	if err != nil {
+		return err
+	}
+	defer s.locks.lock(a.ID)()
+	sh, err := s.Get(ctx, a.ID)
+	if err != nil {
+		return err
+	}
+	if sh.State == ShareStopping {
+		return nil
+	}
+	if err := s.grant(); err != nil {
+		return s.fail(ctx, a, sh, err)
+	}
+	if sh.State != ShareSyncing {
+		sh.State = ShareSyncing
+		if err := s.mark(ctx, a, &sh); err != nil {
+			return err
+		}
+	}
+	n, err := s.target(ctx, a, &sh)
+	if err != nil {
+		return s.fail(ctx, a, sh, err)
+	}
+	if _, err := s.push(ctx, a, &sh, n, "", ""); err != nil {
+		return s.fail(ctx, a, sh, err)
+	}
+	sh.State, sh.Error = ShareActive, ""
+	sh.Revision++
+	return s.write(ctx, a, sh, false)
+}
+
+// Stop ends the share. When the cloud does not answer, the row stays in the
+// state stopping and Retry sends the delete again.
+func (s *Shares) Stop(ctx context.Context, artifactID string) error {
+	a, err := s.svc.Get(ctx, artifactID)
+	if err != nil {
+		return err
+	}
+	defer s.locks.lock(a.ID)()
+	sh, err := s.Get(ctx, a.ID)
+	if err != nil {
+		return err
+	}
+	err = s.cloud.DeleteShare(ctx, sh.ID)
+	var api *cloudlink.APIError
+	if err == nil || errors.Is(err, cloudlink.ErrNotLinked) || (errors.As(err, &api) && api.Status == 404) {
+		return s.remove(ctx, a, sh)
+	}
+	sh.State, sh.Error = ShareStopping, clip(err.Error())
+	if merr := s.mark(ctx, a, &sh); merr != nil {
+		return merr
+	}
+	return nil
+}
+
+// Retry sends the work again that a failure left: the shares in the state
+// failed or stopping, and a share that stays in syncing after a crash.
+func (s *Shares) Retry(ctx context.Context) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT artifact_id, state FROM artifact_shares
+  WHERE state IN ('failed','stopping') OR (state = 'syncing' AND updated_at < ?)`, fmtTime(s.now().Add(-shareRetryAfter)))
+	if err != nil {
+		s.log.Warn("share retry list", "err", err)
+		return
+	}
+	type item struct{ id, state string }
+	var todo []item
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.id, &it.state); err != nil {
+			s.log.Warn("share retry scan", "err", err)
+			break
+		}
+		todo = append(todo, it)
+	}
+	_ = rows.Close()
+	for _, it := range todo {
+		if ctx.Err() != nil {
+			return
+		}
+		var err error
+		if ShareState(it.state) == ShareStopping {
+			err = s.Stop(ctx, it.id)
+		} else {
+			err = s.Sync(ctx, it.id)
+		}
+		if err != nil {
+			s.log.Warn("share retry", "artifact_id", it.id, "state", it.state, "err", err)
+		}
+	}
+}
+
+// OnVersion syncs a share that follows the newest version after a save of
+// version n. A save that is not newer than the cloud copy does nothing.
+func (s *Shares) OnVersion(ctx context.Context, artifactID string, n int) error {
+	sh, err := s.Get(ctx, artifactID)
+	if err != nil {
+		return nil //nolint:nilerr // an artifact with no share needs no sync
+	}
+	if sh.Follow != FollowNewest || n <= sh.UploadedVersion || sh.State == ShareStopping {
+		return nil
+	}
+	return s.Sync(ctx, artifactID)
+}
+
+// OnData syncs a share after a data change of its artifact.
+func (s *Shares) OnData(ctx context.Context, artifactID string) error {
+	sh, err := s.Get(ctx, artifactID)
+	if err != nil || sh.State == ShareStopping {
+		return nil //nolint:nilerr // an artifact with no share needs no sync
+	}
+	return s.Sync(ctx, artifactID)
+}
+
+// Authorize checks a live call of a viewer. It returns the share when the
+// call names the share, the artifact, and the version that the cloud holds.
+func (s *Shares) Authorize(ctx context.Context, shareID, artifactID string, version int) (Share, error) {
+	sh, err := s.Get(ctx, artifactID)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		return Share{}, &ShareRefusedError{Code: "gone", Message: "This share does not exist on this machine."}
+	case err != nil:
+		return Share{}, err
+	case sh.ID != shareID || sh.State == ShareStopping:
+		return Share{}, &ShareRefusedError{Code: "gone", Message: "This share does not exist on this machine."}
+	case sh.ExpiresAt != nil && !s.now().Before(*sh.ExpiresAt):
+		return Share{}, &ShareRefusedError{Code: "expired", Message: "This share has ended."}
+	case version != 0 && version != sh.UploadedVersion:
+		return Share{}, &ShareRefusedError{Code: "stale_version", Message: "This share shows another version now. Load the page again."}
+	}
+	return sh, nil
+}
+
+// grant checks the link and the grant that sharing needs.
+func (s *Shares) grant() error {
+	st := s.cloud.Entitlement()
+	switch {
+	case !st.Linked:
+		return cloudlink.ErrNotLinked
+	case !st.Has(entitle.HostedShares):
+		return ErrNotGranted
+	}
+	return nil
+}
+
+// apply puts p on sh and returns the new password, or "".
+func (s *Shares) apply(sh *Share, p SharePatch) (string, error) {
+	var password string
+	if p.Password != nil {
+		if utf8.RuneCountInString(*p.Password) < MinSharePassword {
+			return "", invalid("password", "must have at least %d characters", MinSharePassword)
+		}
+		password = *p.Password
+	}
+	if p.Follow != nil {
+		sh.Follow = *p.Follow
+	}
+	if p.Version != nil {
+		sh.Version = *p.Version
+	}
+	if p.Data != nil {
+		sh.Data = *p.Data
+	}
+	if p.Actions != nil {
+		sh.Actions = normalizeActions(*p.Actions)
+	}
+	if p.ExpiresAt != nil {
+		sh.ExpiresAt = nil
+		if *p.ExpiresAt != "" {
+			t, err := time.Parse(time.RFC3339, *p.ExpiresAt)
+			if err != nil {
+				return "", invalid("expires_at", "must be a time such as 2027-01-05T12:00:00Z, or empty")
+			}
+			sh.ExpiresAt = &t
+		}
+	}
+	return password, nil
+}
+
+// target finds the version that sh shows and checks the settings of sh.
+func (s *Shares) target(ctx context.Context, a Artifact, sh *Share) (int, error) {
+	switch sh.Follow {
+	case FollowNewest, FollowVersion:
+	default:
+		return 0, invalid("follow", "must be %s or %s", FollowNewest, FollowVersion)
+	}
+	switch sh.Data {
+	case DataCopy, DataLive:
+	default:
+		return 0, invalid("data", "must be %s or %s", DataCopy, DataLive)
+	}
+	if sh.ExpiresAt != nil && !sh.ExpiresAt.After(s.now()) {
+		return 0, invalid("expires_at", "must be in the future")
+	}
+	n := a.LatestVersion
+	if sh.Follow == FollowVersion {
+		if sh.Version == 0 {
+			sh.Version = a.LatestVersion
+		}
+		n = sh.Version
+	} else {
+		sh.Version = 0
+	}
+	v, err := s.svc.Version(ctx, a.ID, n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, invalid("version", "%d does not exist", n)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return n, s.checkActions(ctx, a.ID, v, sh.Actions)
+}
+
+// checkActions checks that each picked action names a write that the page
+// declares and, for an operation, that the owner allowed it.
+func (s *Shares) checkActions(ctx context.Context, id string, v Version, actions []string) error {
+	var m Manifest
+	if v.Manifest != nil {
+		m = *v.Manifest
+	}
+	var errs []FieldError
+	bad := func(action, msg string) {
+		errs = append(errs, FieldError{Field: "actions", Message: fmt.Sprintf("%s %s", action, msg)})
+	}
+	for _, action := range actions {
+		switch {
+		case strings.HasPrefix(action, "db:"):
+			scopes, _ := m.collections()
+			if _, ok := scopes[strings.TrimPrefix(action, "db:")]; !ok {
+				bad(action, "is not a collection of the page")
+			}
+		case strings.HasPrefix(action, "data:"):
+			specs, _ := m.datasets()
+			if _, ok := specs[strings.TrimPrefix(action, "data:")]; !ok {
+				bad(action, "is not a dataset of the page")
+			}
+		default:
+			conn, op, ok := strings.Cut(action, ".")
+			ref := OpRef{Connection: conn, Operation: op}
+			if read, write := m.connectorOp(ref); !ok || !write || read {
+				bad(action, "is not a write operation of the page")
+				continue
+			}
+			if _, err := s.svc.allowed(ctx, id, ref); err != nil {
+				bad(action, "is not allowed yet: the owner must allow the operation first")
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return &InvalidError{Fields: errs}
+	}
+	return nil
+}
+
+func normalizeActions(in []string) []string {
+	out := slices.Clone(in)
+	slices.Sort(out)
+	out = slices.Compact(out)
+	if out == nil {
+		out = []string{}
+	}
+	return out
+}
+
+func cmpShare[T ~string](v, def T) T {
+	if v == "" {
+		return def
+	}
+	return v
+}
+
+// shareFile is one file of the cloud copy, with the way to read its bytes.
+type shareFile struct {
+	cloudlink.ShareFile
+	open func() (io.ReadCloser, error)
+}
+
+type runtimeBuild struct {
+	key   string
+	req   cloudlink.ShareRuntimeRequest
+	files []shareFile
+}
+
+type sharePayload struct {
+	req     cloudlink.ShareRequest
+	files   []shareFile
+	runtime []runtimeBuild
+}
+
+// push sends the copy of version n to the cloud. A create has no id and sends
+// the password. An update sends a password only when the owner changes it.
+// It updates sh with what the copy holds, and does not write the row.
+func (s *Shares) push(ctx context.Context, a Artifact, sh *Share, n int, createPassword, newPassword string) (cloudlink.ShareRecord, error) {
+	pl, err := s.payload(ctx, a, *sh, n)
+	if err != nil {
+		return cloudlink.ShareRecord{}, err
+	}
+	for _, b := range pl.runtime {
+		if err := s.publishRuntime(ctx, b); err != nil {
+			return cloudlink.ShareRecord{}, err
+		}
+	}
+	if err := s.upload(ctx, pl.files, nil); err != nil {
+		return cloudlink.ShareRecord{}, err
+	}
+	send := func() (cloudlink.ShareRecord, error) {
+		req := pl.req
+		if sh.ID == "" {
+			req.Password = createPassword
+			return s.cloud.CreateShare(ctx, req)
+		}
+		req.Password = newPassword
+		return s.cloud.UpdateShare(ctx, sh.ID, req)
+	}
+	rec, err := send()
+	var missing *cloudlink.MissingBlobsError
+	if errors.As(err, &missing) {
+		if err = s.upload(ctx, pl.files, missing.Missing); err == nil {
+			rec, err = send()
+		}
+	}
+	if err != nil {
+		return cloudlink.ShareRecord{}, s.cloudErr(err)
+	}
+	sh.UploadedVersion = n
+	sh.DataAt = nil
+	if pl.req.DataAt != "" {
+		t := parseTime(pl.req.DataAt)
+		sh.DataAt = &t
+	}
+	return rec, nil
+}
+
+// cloudErr turns the answer of a lapsed grant into ErrNotGranted.
+func (s *Shares) cloudErr(err error) error {
+	var api *cloudlink.APIError
+	if errors.As(err, &api) && api.Code == "shares_required" {
+		return ErrNotGranted
+	}
+	return err
+}
+
+// upload sends the files that the cloud does not hold. force names hashes to send without a check.
+func (s *Shares) upload(ctx context.Context, files []shareFile, force []string) error {
+	byHash := map[string]shareFile{}
+	for _, f := range files {
+		byHash[f.SHA256] = f
+	}
+	missing := force
+	if force == nil {
+		var err error
+		if missing, err = s.cloud.MissingBlobs(ctx, slices.Sorted(mapsKeys(byHash))); err != nil {
+			return s.cloudErr(err)
+		}
+	}
+	for _, sha := range missing {
+		f, ok := byHash[sha]
+		if !ok {
+			continue
+		}
+		if err := s.cloud.PutBlob(ctx, sha, f.Size, f.open); err != nil {
+			return s.cloudErr(err)
+		}
+	}
+	return nil
+}
+
+func mapsKeys[V any](m map[string]V) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for k := range m {
+			if !yield(k) {
+				return
+			}
+		}
+	}
+}
+
+// publishRuntime sends one runtime build. A build that this process sent is not sent again.
+func (s *Shares) publishRuntime(ctx context.Context, b runtimeBuild) error {
+	s.mu.Lock()
+	done := s.published[b.key] == b.req.Version
+	s.mu.Unlock()
+	if done {
+		return nil
+	}
+	if err := s.upload(ctx, b.files, nil); err != nil {
+		return err
+	}
+	_, err := s.cloud.PublishRuntime(ctx, b.key, b.req)
+	var missing *cloudlink.MissingBlobsError
+	if errors.As(err, &missing) {
+		if err = s.upload(ctx, b.files, missing.Missing); err == nil {
+			_, err = s.cloud.PublishRuntime(ctx, b.key, b.req)
+		}
+	}
+	if err != nil {
+		return s.cloudErr(err)
+	}
+	s.mu.Lock()
+	s.published[b.key] = b.req.Version
+	s.mu.Unlock()
+	return nil
+}
+
+// payload collects the files, the datasets, and the runtime builds of version n.
+func (s *Shares) payload(ctx context.Context, a Artifact, sh Share, n int) (sharePayload, error) {
+	v, err := s.svc.Version(ctx, a.ID, n)
+	if err != nil {
+		return sharePayload{}, err
+	}
+	list, err := s.svc.Files(ctx, a.ID, n)
+	if err != nil {
+		return sharePayload{}, err
+	}
+	files, page, err := s.versionFiles(ctx, v, list)
+	if err != nil {
+		return sharePayload{}, err
+	}
+	datasets, data, dataAt, err := s.datasetFiles(ctx, a.ID)
+	if err != nil {
+		return sharePayload{}, err
+	}
+	files = append(files, data...)
+	pl := sharePayload{files: files}
+	pl.req = cloudlink.ShareRequest{
+		ArtifactID: a.ID, Title: a.Title, Type: string(a.Kind), Follow: string(sh.Follow), Version: n, Data: string(sh.Data),
+		Actions: sh.Actions, Auth: cloudlink.ShareAuth{Kind: "password"}, Datasets: datasets,
+		Files: make([]cloudlink.ShareFile, len(files)),
+	}
+	if sh.ExpiresAt != nil {
+		pl.req.ExpiresAt = sh.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	if !dataAt.IsZero() {
+		pl.req.DataAt = fmtTime(dataAt)
+	}
+	for i, f := range files {
+		pl.req.Files[i] = f.ShareFile
+	}
+	pl.runtime, err = s.runtimeBuilds(v, page, files)
+	return pl, err
+}
+
+// versionFiles lists the files of a version. The entry comes first, because
+// the cloud takes it as the entry of a page with no manifest. A React page
+// sends its shell page in place of the entry, and the files that the build made.
+func (s *Shares) versionFiles(ctx context.Context, v Version, list []File) (files []shareFile, react bool, err error) {
+	react, err = s.svc.isPage(ctx, v.ArtifactID, v)
+	if err != nil {
+		return nil, false, err
+	}
+	blob := func(f File) shareFile {
+		sha := f.SHA256
+		return shareFile{
+			ShareFile: cloudlink.ShareFile{Path: f.Path, SHA256: sha, MIME: f.MIME, Size: f.SizeBytes},
+			open:      func() (io.ReadCloser, error) { rc, _, err := s.svc.blobs.Open(sha); return rc, err },
+		}
+	}
+	for _, f := range list {
+		if react && f.Path == v.Entry {
+			continue
+		}
+		files = append(files, blob(f))
+	}
+	if react {
+		extra, err := s.pageFiles(ctx, v)
+		if err != nil {
+			return nil, false, err
+		}
+		files = append(files, extra...)
+	}
+	slices.SortStableFunc(files, func(x, y shareFile) int {
+		switch {
+		case x.Path == v.Entry && y.Path != v.Entry:
+			return -1
+		case y.Path == v.Entry && x.Path != v.Entry:
+			return 1
+		}
+		return strings.Compare(x.Path, y.Path)
+	})
+	return files, react, nil
+}
+
+// pageFiles makes the shell page and the build files of a React page. They
+// sit in the folder of the entry, so the relative paths of the shell resolve.
+func (s *Shares) pageFiles(ctx context.Context, v Version) ([]shareFile, error) {
+	dir := path.Dir(v.Entry)
+	var out []shareFile
+	for _, p := range []string{"", buildJS, buildCSS} {
+		rc, f, ok, err := s.svc.openPage(ctx, v, p)
+		if err != nil {
+			if p == buildCSS && errors.Is(err, ErrNotFound) {
+				continue // the page has no style file
+			}
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("%w: version %d is not a page", ErrNotFound, v.N)
+		}
+		raw, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			return nil, err
+		}
+		name := p
+		if p == "" {
+			name = path.Base(v.Entry)
+		}
+		out = append(out, bytesFile(path.Join(dir, name), f.MIME, raw))
+	}
+	return out, nil
+}
+
+func bytesFile(p, mime string, raw []byte) shareFile {
+	sum := sha256.Sum256(raw)
+	return shareFile{
+		ShareFile: cloudlink.ShareFile{Path: p, SHA256: hex.EncodeToString(sum[:]), MIME: mime, Size: int64(len(raw))},
+		open:      func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(raw)), nil },
+	}
+}
+
+// datasetFiles lists the newest index and the data files of each dataset that holds data.
+// The data of a share is always a copy; a live share uses it when this machine is offline.
+func (s *Shares) datasetFiles(ctx context.Context, id string) ([]cloudlink.ShareDataset, []shareFile, time.Time, error) {
+	list, err := s.svc.Datasets(ctx, id)
+	if err != nil {
+		return nil, nil, time.Time{}, err
+	}
+	datasets := []cloudlink.ShareDataset{}
+	var files []shareFile
+	var newest time.Time
+	for _, d := range list {
+		if d.Version == 0 || d.Error != "" && d.AsOf == nil {
+			continue
+		}
+		idx, err := s.svc.DatasetIndex(ctx, id, d.Name, 0)
+		if err != nil {
+			return nil, nil, time.Time{}, err
+		}
+		rc, f, err := s.svc.OpenDataFile(ctx, id, d.Name, IndexPath)
+		if err != nil {
+			return nil, nil, time.Time{}, err
+		}
+		_ = rc.Close()
+		base := sharePathData + d.Name + "/"
+		index := f.SHA256
+		files = append(files, shareFile{
+			ShareFile: cloudlink.ShareFile{Path: base + IndexPath, SHA256: index, MIME: "application/json", Size: f.Bytes},
+			open:      func() (io.ReadCloser, error) { rc, _, err := s.svc.blobs.Open(index); return rc, err },
+		})
+		for _, df := range idx.Files {
+			sha := df.SHA256
+			files = append(files, shareFile{
+				ShareFile: cloudlink.ShareFile{Path: base + df.Path, SHA256: sha, MIME: shareParquet, Size: df.Bytes},
+				open:      func() (io.ReadCloser, error) { rc, _, err := s.svc.blobs.Open(sha); return rc, err },
+			})
+		}
+		datasets = append(datasets, cloudlink.ShareDataset{Name: d.Name, IndexPath: base + IndexPath, UpdatedAt: fmtTime(idx.AsOf)})
+		if idx.AsOf.After(newest) {
+			newest = idx.AsOf
+		}
+	}
+	return datasets, files, newest, nil
+}
+
+var runtimeRef = regexp.MustCompile(`/_t/([a-z]+@[0-9]+)/`)
+
+// runtimeBuilds lists the builds of trebi-elements that the page loads: the
+// React build for a React page, and each build that the manifest or the entry names.
+func (s *Shares) runtimeBuilds(v Version, react bool, files []shareFile) ([]runtimeBuild, error) {
+	if s.lib == nil {
+		return nil, nil
+	}
+	keys := map[string]bool{}
+	if react {
+		keys["react@1"] = true
+		keys["elements@1"] = true
+	}
+	if v.Manifest != nil && v.Manifest.Elements != "" {
+		keys["elements@"+v.Manifest.Elements] = true
+	}
+	if !react && len(files) > 0 && strings.HasPrefix(files[0].MIME, "text/html") && files[0].Size <= 4<<20 {
+		rc, err := files[0].open()
+		if err != nil {
+			return nil, err
+		}
+		raw, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range runtimeRef.FindAllSubmatch(raw, -1) {
+			keys[string(m[1])] = true
+		}
+	}
+	var out []runtimeBuild
+	for _, key := range slices.Sorted(mapsKeys(keys)) {
+		b, ok := s.lib.Build(key)
+		if !ok {
+			continue
+		}
+		rb := runtimeBuild{key: key, req: cloudlink.ShareRuntimeRequest{Version: b.Version}}
+		for _, name := range slices.Sorted(mapsKeys(b.Files)) {
+			f := b.Files[name]
+			rb.req.Files = append(rb.req.Files, cloudlink.ShareRuntimeFile{
+				Path: name, SHA256: f.SHA256, Size: f.Size, Immutable: f.Immutable, Encoding: f.Encoding, RawSHA256: f.RawSHA256,
+			})
+			rb.files = append(rb.files, shareFile{
+				ShareFile: cloudlink.ShareFile{Path: name, SHA256: f.SHA256, Size: f.Size},
+				open:      func() (io.ReadCloser, error) { return s.lib.OpenStored(key, name) },
+			})
+		}
+		out = append(out, rb)
+	}
+	return out, nil
+}
+
+// write saves the row and puts the event on the bus.
+func (s *Shares) write(ctx context.Context, a Artifact, sh Share, create bool) error {
+	sh.UpdatedAt = s.now()
+	actions, _ := json.Marshal(sh.Actions) // a list of strings
+	var expires, dataAt string
+	if sh.ExpiresAt != nil {
+		expires = fmtTime(*sh.ExpiresAt)
+	}
+	if sh.DataAt != nil {
+		dataAt = fmtTime(*sh.DataAt)
+	}
+	action := "updated"
+	if create {
+		action = "created"
+	}
+	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+		if create {
+			_, err := tx.ExecContext(ctx, `INSERT INTO artifact_shares (`+shareCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				sh.ArtifactID, sh.ID, sh.URL, string(sh.Follow), sh.Version, string(sh.Data), string(actions), expires, sh.PasswordVersion,
+				sh.UploadedVersion, dataAt, string(sh.State), sh.Error, sh.Revision, fmtTime(sh.CreatedAt), fmtTime(sh.UpdatedAt))
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE artifact_shares SET share_id=?, url=?, follow=?, version_n=?, data_mode=?, actions_json=?,
+  expires_at=?, password_version=?, uploaded_version=?, data_at=?, state=?, error=?, revision=?, updated_at=? WHERE artifact_id=?`,
+			sh.ID, sh.URL, string(sh.Follow), sh.Version, string(sh.Data), string(actions), expires, sh.PasswordVersion,
+			sh.UploadedVersion, dataAt, string(sh.State), sh.Error, sh.Revision, fmtTime(sh.UpdatedAt), sh.ArtifactID)
+		return err
+	}, s.event(action, a, sh))
+	return err
+}
+
+// mark saves a state change of the background work, with a new revision.
+func (s *Shares) mark(ctx context.Context, a Artifact, sh *Share) error {
+	sh.Revision++
+	return s.write(ctx, a, *sh, false)
+}
+
+// fail keeps the error of a sync in the row and returns it.
+func (s *Shares) fail(ctx context.Context, a Artifact, sh Share, cause error) error {
+	sh.State, sh.Error = ShareFailed, clip(cause.Error())
+	if err := s.mark(ctx, a, &sh); err != nil {
+		s.log.Warn("share state", "artifact_id", a.ID, "err", err)
+	}
+	return cause
+}
+
+// remove deletes the row after the cloud ended the share.
+func (s *Shares) remove(ctx context.Context, a Artifact, sh Share) error {
+	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM artifact_shares WHERE artifact_id=?`, sh.ArtifactID)
+		return err
+	}, s.event("deleted", a, sh))
+	return err
+}
+
+func (s *Shares) event(action string, a Artifact, sh Share) store.BusEvent {
+	return store.BusEvent{
+		Topic: "artifact_share." + action, Entity: "artifact", EntityID: a.ID, Action: action, Revision: sh.Revision,
+		Attrs: map[string]any{
+			"workspace": a.Workspace, "artifact_id": a.ID, "name": a.Name, "share_id": sh.ID, "state": string(sh.State),
+			"version": sh.UploadedVersion,
+		},
+	}
+}
+
+func clip(s string) string {
+	if len(s) <= shareErrorMax {
+		return s
+	}
+	return strings.ToValidUTF8(s[:shareErrorMax], "") + "..."
+}
+
+// shareViewer is the viewer id of the visitors of a share. The cloud does not tell them apart.
+func shareViewer(shareID string) string { return "share:" + shareID }
+
+// ShareCall runs one request of a viewer of a hosted share. The checks of a
+// page apply, and the share adds its own: no ask, no data read of a copy
+// share, and a write only for an action that the owner picked.
+func (b *Bridge) ShareCall(ctx context.Context, sh Share, req *Request) (Response, error) {
+	a, err := b.svc.Get(ctx, sh.ArtifactID)
+	if err != nil {
+		return Response{}, err
+	}
+	v, err := b.svc.Version(ctx, a.ID, sh.UploadedVersion)
+	if err != nil {
+		return Response{}, err
+	}
+	p := page{a: a, cap: Cap{ArtifactID: a.ID, N: sh.UploadedVersion, Viewer: shareViewer(sh.ID)}, share: &sh}
+	if v.Manifest != nil {
+		p.manifest = *v.Manifest
+	}
+	if req != nil {
+		// The host sends the method with its capability, such as data.list.
+		req.Method = strings.TrimPrefix(req.Method, string(req.Capability)+".")
+	}
+	return b.request(ctx, p, req)
+}
+
+// checkShare applies the rules of a share to a request. A page on this machine has none.
+func (p page) checkShare(req *Request) error {
+	sh := p.share
+	if sh == nil {
+		return nil
+	}
+	var read bool
+	var action string
+	switch req.Capability {
+	case CapAsk:
+		return fmt.Errorf("%w: ask is off on shared links", ErrNotAllowed)
+	case CapData:
+		var args struct {
+			Dataset string `json:"dataset"`
+		}
+		_ = json.Unmarshal(req.Args, &args) // the method checks the args
+		read, action = req.Method == "list", "data:"+args.Dataset
+	case CapDB:
+		var args struct {
+			Collection string `json:"collection"`
+		}
+		_ = json.Unmarshal(req.Args, &args) // the method checks the args
+		read, action = req.Method == "get" || req.Method == "list", "db:"+args.Collection
+	case CapComments, CapAssets:
+		read, action = req.Method == "list", string(req.Capability)
+	case CapConnectors:
+		if req.Method != "call" {
+			return nil
+		}
+		var args ConnectorsCallArgs
+		_ = json.Unmarshal(req.Args, &args) // the method checks the args
+		ref := OpRef{Connection: args.Connection, Operation: args.Operation}
+		isRead, isWrite := p.manifest.connectorOp(ref)
+		read, action = !isWrite || isRead, ref.key()
+	default:
+		return nil
+	}
+	switch {
+	case read && sh.Data == DataCopy:
+		return &ShareRefusedError{Code: "copy_mode", Message: "This share shows a copy of the data. The page reads the copy, not this machine."}
+	case !read && !slices.Contains(sh.Actions, action):
+		return &ShareRefusedError{Code: "not_picked", Message: "The owner of this link does not allow this change."}
+	}
+	return nil
+}
