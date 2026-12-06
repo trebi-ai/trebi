@@ -14,6 +14,8 @@ An app can have datasets. A dataset is a table that Trebi keeps as Parquet files
 
 Inside a run, the artifact belongs to the job or agent of the run. Only the run that made an artifact, or a later run of the same owner, can save a new version. A save that does not start from the latest version fails with `stale` (409); `details.latest` gives the latest number. A save with a `base_rev` that is not the `rev` of the latest version fails the same way, and `details.rev` gives the newest `rev`. Read that version, merge, and save again with `base` set to it.
 
+A React page is one `.jsx` or `.tsx` file with a default export component. Trebi makes it an app and builds it when you save. A compile error fails the save with the field `files.<path>:<line>:<col>`. A bare import must name a package that Trebi serves (react, lucide-react, recharts, lodash, d3, mathjs, papaparse, xlsx, chart.js, shadcn/ui at `@/components/ui/<name>`, and a few more); the error lists them. The build is not a file of the bundle, and the folder `__build/` is reserved.
+
 A bundle is a version with many files, for example a page with `index.html`, `app.js`, and `style.css`. A file has a path with `/` as separator, with no `..`, no leading `/`, and at most 256 bytes. A bundle holds at most 512 files, 25 MiB for each file, and 256 MiB in all; a save over a limit fails with `too_large` (413). The optional file `trebi.json` is the manifest: `{"type": "app", "entry": "index.html"}`. The entry is the file that Trebi shows first. With no manifest, the entry is the only file, else `index.html`. A save with `put` keeps the one-file form. On an artifact with many files, `put` fails with `invalid`; use `put_files`.
 
 ## Actions

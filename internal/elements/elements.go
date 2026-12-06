@@ -4,6 +4,7 @@
 package elements
 
 import (
+	"bytes"
 	"compress/gzip"
 	"embed"
 	"encoding/json"
@@ -103,6 +104,27 @@ func (l *Library) Has(lib, major string) bool {
 	}
 	_, ok := l.builds[lib+"@"+major]
 	return ok
+}
+
+// ReadFile returns the decoded bytes of file name of build key.
+func (l *Library) ReadFile(key, name string) ([]byte, error) {
+	if l == nil {
+		return nil, ErrNotFound
+	}
+	f, ok := l.builds[key].Files[name]
+	if !ok || !fs.ValidPath(name) {
+		return nil, ErrNotFound
+	}
+	raw, err := fs.ReadFile(l.fsys, path.Join(key, name))
+	if err != nil || f.Encoding != "gzip" {
+		return raw, err
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("elements: %s/%s: %w", key, name, err)
+	}
+	defer zr.Close()
+	return io.ReadAll(zr)
 }
 
 // Builds lists the builds, sorted by key.

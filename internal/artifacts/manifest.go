@@ -434,6 +434,8 @@ func pathProblem(p string) string {
 		return "must be relative"
 	case strings.HasPrefix(p, reservedPrefix):
 		return "uses the reserved folder _t/"
+	case strings.HasPrefix(p, buildFolder):
+		return "uses the reserved folder " + buildFolder
 	}
 	for _, seg := range strings.Split(p, "/") {
 		if seg == "" || seg == "." || seg == ".." {
