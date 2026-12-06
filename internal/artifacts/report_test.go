@@ -138,6 +138,8 @@ func TestReportFuncs(t *testing.T) {
 		{"pt-BR", `{{brl 1234.5}}`, "R$ 1.234,50"},
 		{"en-US", `{{brl 1234.5}}`, "R$ 1.234,50"},
 		{"en-US", `{{brl 198900 0}}`, "R$ 198.900"},
+		{"en-US", `{{bytes 512}} {{bytes 1536}} {{bytes 3221225472}}`, "512 B 1.5 KiB 3.0 GiB"},
+		{"pt-BR", `{{short 999}} {{short 1260000}} {{short -4200}}`, "999 1,3M -4,2K"},
 		{"en-US", `{{brl -1234.6 0}}`, "-R$ 1.235"},
 		{"en-US", `{{lower "Honda CR-V"}} {{upper "early"}} {{replace "a/b" "/" " / "}}`, "honda cr-v EARLY a / b"},
 		{"en-US", `{{money 1234.5}}`, "$1,234.50"},

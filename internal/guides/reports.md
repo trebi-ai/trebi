@@ -111,6 +111,8 @@ Each partial starts and ends with a new line. Put each call on its own line. Tre
 | `date` | `date "Mon, 2 Jan" .day` | the date with a Go layout. pt-BR gives `seg, 7 dez`. The value is RFC 3339 or `YYYY-MM-DD` |
 | `default` | `default "none" .note` | `.note`, or `none` when `.note` is empty. Zero and false stay |
 | `join` | `join ", " .tags` | the items of a list as one text |
+| `bytes` | `bytes 1536` | `1.5 KiB`. Steps of 1024 up to PiB |
+| `short` | `short 1250000` | `1.3M`. Steps of 1000: K, M, B, T |
 | `lower`, `upper` | `lower .tier` | the text in lower or upper case |
 | `replace` | `replace .repo "/" " / "` | the text with each `/` replaced |
 | `add`, `sub`, `mul`, `div` | `div .total .count` | the result as a number. `div` by zero is an error |
