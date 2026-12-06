@@ -1,6 +1,6 @@
-import { p as j } from "./createDimensions-Bv0CD-5Y.js";
-import { X as G, a4 as W, b1 as O, b9 as y, bh as M, ab as C, bd as E, h as P, x as I, bi as V, bj as D } from "./extension-BzMhdOlg.js";
-function X(e) {
+import { p as W } from "./createDimensions-DueECXEA.js";
+import { W as G, a2 as j, aZ as O, b5 as y, bd as M, a8 as C, b9 as E, h as P, x as I, be as V, bf as D } from "./extension-D_WX6s5S.js";
+function Y(e) {
   return {
     seriesType: e,
     reset: function(a, t) {
@@ -19,13 +19,13 @@ function X(e) {
     }
   };
 }
-function Y(e, a, t) {
+function Z(e, a, t) {
   a = G(a) && {
     coordDimensions: a
-  } || W({
+  } || j({
     encodeDefine: e.getEncode()
   }, a);
-  var r = e.getSource(), n = j(r, a).dimensions, o = new O(n, e);
+  var r = e.getSource(), n = W(r, a).dimensions, o = new O(n, e);
   return o.initData(r, t), o;
 }
 var k = (
@@ -50,11 +50,11 @@ var k = (
   })()
 );
 function _(e, a, t, r, n, o, v, i) {
-  var d = n - e, c = o - a, f = t - e, h = r - a, b = Math.sqrt(f * f + h * h);
-  f /= b, h /= b;
-  var A = d * f + c * h, m = A / b;
-  m *= b;
-  var S = v[0] = e + m * f, w = v[1] = a + m * h;
+  var d = n - e, c = o - a, f = t - e, h = r - a, m = Math.sqrt(f * f + h * h);
+  f /= m, h /= m;
+  var A = d * f + c * h, b = A / m;
+  b *= m;
+  var S = v[0] = e + b * f, w = v[1] = a + b * h;
   return Math.sqrt((S - n) * (S - n) + (w - o) * (w - o));
 }
 var x = new y(), s = new y(), u = new y(), p = new y(), g = new y(), L = [], l = new y();
@@ -133,10 +133,10 @@ function J(e, a, t) {
   for (var o = a.normal, v = o.get("show"), i = n.ignore, d = 0; d < M.length; d++) {
     var c = M[d], f = a[c], h = c === "normal";
     if (f) {
-      var b = f.get("show"), A = h ? i : C(n.states[c] && n.states[c].ignore, i);
-      if (A || !C(b, v)) {
-        var m = h ? r : r && r.states[c];
-        m && (m.ignore = !0), r && T(r, !0, c, f);
+      var m = f.get("show"), A = h ? i : C(n.states[c] && n.states[c].ignore, i);
+      if (A || !C(m, v)) {
+        var b = h ? r : r && r.states[c];
+        b && (b.ignore = !0), r && T(r, !0, c, f);
         continue;
       }
       r || (r = new E(), e.setTextGuideLine(r), !h && (i || !v) && T(r, !0, "normal", a.normal), e.stateProxy && (r.stateProxy = e.stateProxy)), T(r, !1, c, f);
@@ -161,8 +161,8 @@ function K(e, a) {
 export {
   k as L,
   F as a,
-  Y as c,
-  X as d,
+  Z as c,
+  Y as d,
   K as g,
   B as l,
   J as s

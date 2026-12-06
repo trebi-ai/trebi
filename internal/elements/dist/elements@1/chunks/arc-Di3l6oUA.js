@@ -1,7 +1,7 @@
-import { _ as le, e as ue, a$ as xe, b4 as Te, b5 as Ne, b6 as Ie, S as Ce, b7 as be, b8 as Oe, O as re, w as J, a9 as Ee, b9 as fe, i as ye, ba as ke, bb as Re, bc as Ge, au as Ve, a2 as Se, as as _e, a0 as Be, C as Fe, Z as Ue, a4 as H, g as ne, v as he, a1 as Ye, s as Xe, k as ze, o as He, p as Ze, bd as qe, be as $e, bf as je, B as Je } from "./extension-BzMhdOlg.js";
-import { L as Ke, c as Qe, l as We, a as ea, s as aa, g as ta, d as ra } from "./labelGuideHelper-DxQckbXs.js";
-import { c as na, s as ia } from "./labelLayoutHelper-Du1L9XVS.js";
-import { g as K } from "./sectorHelper-DG5cbASr.js";
+import { _ as le, e as ue, aX as xe, b0 as Ne, b1 as Te, b2 as Ie, S as Ce, b3 as be, b4 as Oe, N as re, w as J, a7 as Ee, b5 as fe, i as ye, b6 as ke, b7 as Re, b8 as Ge, ar as Ve, a0 as Se, ao as _e, Y as Be, C as Ye, Z as Fe, a2 as H, g as ne, v as he, $ as Ue, s as Xe, k as ze, o as He, p as Ze, b9 as qe, ba as $e, bb as je, B as Je } from "./extension-D_WX6s5S.js";
+import { L as Ke, c as Qe, l as We, a as ea, s as aa, g as ta, d as ra } from "./labelGuideHelper-C8cwIjlk.js";
+import { c as na, s as ia } from "./labelLayoutHelper-C5OYkG3q.js";
+import { g as K } from "./sectorHelper-Btf3MoaD.js";
 var _ = "pie", la = be(), Ae = (
   /** @class */
   (function(r) {
@@ -17,7 +17,7 @@ var _ = "pie", la = be(), Ae = (
     }, n.prototype.getInitialData = function() {
       return Qe(this, {
         coordDimensions: ["value"],
-        encodeDefaulter: xe(Te, this)
+        encodeDefaulter: xe(Ne, this)
       });
     }, n.prototype.getDataParams = function(a) {
       var t = this.getData(), l = la(t), v = l.seats;
@@ -25,7 +25,7 @@ var _ = "pie", la = be(), Ae = (
         var e = [];
         t.each(t.mapDimension("value"), function(g) {
           e.push(g);
-        }), v = l.seats = Ne(e, t.hostModel.get("percentPrecision"));
+        }), v = l.seats = Te(e, t.hostModel.get("percentPrecision"));
       }
       var c = r.prototype.getDataParams.call(this, a);
       return c.percent = v[a] || 0, c.$vars.push("percent"), c;
@@ -148,7 +148,7 @@ function pe(r, n, a, t, l, v, e, c, g, p) {
     return;
   function u(o) {
     for (var h = o.rB, S = h * h, b = 0; b < o.list.length; b++) {
-      var m = o.list[b], T = Math.abs(m.label.y - a), M = t + m.len, w = M * M, A = Math.sqrt(Math.abs((1 - T * T / S) * w)), y = n + (A + m.len2) * l, L = y - m.label.x, I = m.targetTextWidth - L * l;
+      var m = o.list[b], N = Math.abs(m.label.y - a), M = t + m.len, w = M * M, A = Math.sqrt(Math.abs((1 - N * N / S) * w)), y = n + (A + m.len2) * l, L = y - m.label.x, I = m.targetTextWidth - L * l;
       Le(m, I, !0), m.label.x = y;
     }
   }
@@ -161,12 +161,12 @@ function pe(r, n, a, t, l, v, e, c, g, p) {
       maxY: 0
     }, b = 0; b < o.length; b++)
       if (o[b].labelAlignTo === "none") {
-        var m = o[b], T = m.label.y > a ? S : h, M = Math.abs(m.label.y - a);
-        if (M >= T.maxY) {
+        var m = o[b], N = m.label.y > a ? S : h, M = Math.abs(m.label.y - a);
+        if (M >= N.maxY) {
           var w = m.label.x - n - m.len2 * l, A = t + m.len, y = Math.abs(w) < A ? Math.sqrt(M * M / (1 - w * w / A / A)) : A;
-          T.rB = y, T.maxY = M;
+          N.rB = y, N.maxY = M;
         }
-        T.list.push(m);
+        N.list.push(m);
       }
     u(h), u(S);
   }
@@ -195,7 +195,7 @@ function oa(r, n, a, t, l, v, e, c) {
   for (var f = 0; f < r.length; f++) {
     var s = r[f];
     if (!ie(s) && s.linePoints) {
-      var i = s.label, o = s.linePoints, S = s.labelAlignTo === "edge", b = i.style.padding, m = b ? b[1] + b[3] : 0, T = i.style.backgroundColor ? 0 : m, M = s.rect.width + T, w = o[1][0] - o[2][0];
+      var i = s.label, o = s.linePoints, S = s.labelAlignTo === "edge", b = i.style.padding, m = b ? b[1] + b[3] : 0, N = i.style.backgroundColor ? 0 : m, M = s.rect.width + N, w = o[1][0] - o[2][0];
       S ? i.x < n ? o[2][0] = e + s.edgeDistance + M + s.labelDistance : o[2][0] = e + l - s.edgeDistance - M - s.labelDistance : (i.x < n ? o[2][0] = i.x + s.labelDistance : o[2][0] = i.x - s.labelDistance, o[1][0] = o[2][0] + w), o[1][1] = o[2][1] = i.y;
     }
   }
@@ -244,7 +244,7 @@ function va(r) {
     return !1;
   }
   n.each(function(w) {
-    var A = n.getItemGraphicEl(w), y = A.shape, L = A.getTextContent(), I = A.getTextGuideLine(), B = n.getItemModel(w), R = B.getModel("label"), G = R.get("position") || B.get(["emphasis", "label", "position"]), C = R.get("distanceToLabelLine"), V = R.get("alignTo"), N = re(R.get("edgeDistance"), p), O = R.get("bleedMargin");
+    var A = n.getItemGraphicEl(w), y = A.shape, L = A.getTextContent(), I = A.getTextGuideLine(), B = n.getItemModel(w), R = B.getModel("label"), G = R.get("position") || B.get(["emphasis", "label", "position"]), C = R.get("distanceToLabelLine"), V = R.get("alignTo"), T = re(R.get("edgeDistance"), p), O = R.get("bleedMargin");
     O == null && (O = Math.min(p, f) > 200 ? 10 : 2);
     var D = B.getModel("labelLine"), P = D.get("length");
     P = re(P, p);
@@ -254,36 +254,36 @@ function va(r) {
       return;
     }
     if (s(L)) {
-      var E = (y.startAngle + y.endAngle) / 2, k = Math.cos(E), F = Math.sin(E), Z, $, se, j;
+      var E = (y.startAngle + y.endAngle) / 2, k = Math.cos(E), Y = Math.sin(E), Z, $, se, j;
       t = y.cx, l = y.cy;
-      var Y = G === "inside" || G === "inner";
+      var U = G === "inside" || G === "inner";
       if (G === "center")
         Z = y.cx, $ = y.cy, j = "center";
       else {
-        var W = (Y ? (y.r + y.r0) / 2 * k : y.r * k) + t, ee = (Y ? (y.r + y.r0) / 2 * F : y.r * F) + l;
-        if (Z = W + k * 3, $ = ee + F * 3, !Y) {
-          var oe = W + k * (P + g - y.r), ge = ee + F * (P + g - y.r), ve = oe + (k < 0 ? -1 : 1) * x, ce = ge;
-          V === "edge" ? Z = k < 0 ? u + N : u + p - N : Z = ve + (k < 0 ? -C : C), $ = ce, se = [[W, ee], [oe, ge], [ve, ce]];
+        var W = (U ? (y.r + y.r0) / 2 * k : y.r * k) + t, ee = (U ? (y.r + y.r0) / 2 * Y : y.r * Y) + l;
+        if (Z = W + k * 3, $ = ee + Y * 3, !U) {
+          var oe = W + k * (P + g - y.r), ge = ee + Y * (P + g - y.r), ve = oe + (k < 0 ? -1 : 1) * x, ce = ge;
+          V === "edge" ? Z = k < 0 ? u + T : u + p - T : Z = ve + (k < 0 ? -C : C), $ = ce, se = [[W, ee], [oe, ge], [ve, ce]];
         }
-        j = Y ? "center" : V === "edge" ? k > 0 ? "right" : "left" : k > 0 ? "left" : "right";
+        j = U ? "center" : V === "edge" ? k > 0 ? "right" : "left" : k > 0 ? "left" : "right";
       }
-      var q = Math.PI, X = 0, U = R.get("rotate");
-      if (ye(U))
-        X = U * (q / 180);
+      var q = Math.PI, X = 0, F = R.get("rotate");
+      if (ye(F))
+        X = F * (q / 180);
       else if (G === "center")
         X = 0;
-      else if (U === "radial" || U === !0) {
+      else if (F === "radial" || F === !0) {
         var we = k < 0 ? -E + q : -E;
         X = we;
-      } else if (U === "tangential" || U === "tangential-noflip" && G !== "outside" && G !== "outer") {
-        var z = Math.atan2(k, F);
+      } else if (F === "tangential" || F === "tangential-noflip" && G !== "outside" && G !== "outer") {
+        var z = Math.atan2(k, Y);
         z < 0 && (z = q * 2 + z);
-        var Pe = F > 0;
-        Pe && U !== "tangential-noflip" && (z = q + z), X = z - q;
+        var Pe = Y > 0;
+        Pe && F !== "tangential-noflip" && (z = q + z), X = z - q;
       }
       if (v = !!X, L.x = Z, L.y = $, L.rotation = X, L.setStyle({
         verticalAlign: "middle"
-      }), Y) {
+      }), U) {
         L.setStyle({
           align: j
         });
@@ -299,12 +299,12 @@ function va(r) {
           len2: x,
           minTurnAngle: D.get("minTurnAngle"),
           maxSurfaceAngle: D.get("maxSurfaceAngle"),
-          surfaceNormal: new fe(k, F),
+          surfaceNormal: new fe(k, Y),
           linePoints: se,
           textAlign: j,
           labelDistance: C,
           labelAlignTo: V,
-          edgeDistance: N,
+          edgeDistance: T,
           bleedMargin: O,
           rect: ae,
           unconstrainedWidth: ae.width,
@@ -312,7 +312,7 @@ function va(r) {
         });
       }
       A.setTextConfig({
-        inside: Y
+        inside: U
       });
     }
   }), !v && r.get("avoidLabelOverlap") && oa(a, t, l, g, p, f, u, d);
@@ -322,8 +322,8 @@ function va(r) {
       S.setStyle({
         align: h.textAlign
       }), m && (J(S.states, i), S.ignore = !0);
-      var T = S.states.select;
-      T && (T.x += S.x, T.y += S.y);
+      var N = S.states.select;
+      N && (N.x += S.x, N.y += S.y);
     }
     if (b) {
       var M = h.linePoints;
@@ -341,10 +341,10 @@ function ua(r, n) {
     var t = a.getData(), l = t.mapDimension("value"), v = Re(a, n), e = v.cx, c = v.cy, g = v.r, p = v.r0, u = v.viewRect, d = -a.get("startAngle") * Q, f = a.get("endAngle"), i = a.get("padAngle") * Q;
     f = f === "auto" ? d - me : -f * Q;
     var s = a.get("minAngle") * Q, o = s + i, h = 0;
-    t.each(l, function(N) {
-      !isNaN(N) && h++;
+    t.each(l, function(T) {
+      !isNaN(T) && h++;
     });
-    var S = t.getSum(l), b = Math.PI / (S || h) * 2, m = a.get("clockwise"), T = a.get("roseType"), M = a.get("stillShowZeroSum"), w = t.getDataExtent(l);
+    var S = t.getSum(l), b = Math.PI / (S || h) * 2, m = a.get("clockwise"), N = a.get("roseType"), M = a.get("stillShowZeroSum"), w = t.getDataExtent(l);
     w[0] = 0;
     var A = m ? 1 : -1, y = [d, f], L = A * i / 2;
     Ge(y, !m), d = y[0], f = y[1];
@@ -354,9 +354,9 @@ function ua(r, n) {
     if (t.setLayout({
       viewRect: u,
       r: g
-    }), t.each(l, function(N, O) {
+    }), t.each(l, function(T, O) {
       var D;
-      if (isNaN(N)) {
+      if (isNaN(T)) {
         t.setItemLayout(O, {
           angle: NaN,
           startAngle: NaN,
@@ -365,11 +365,11 @@ function ua(r, n) {
           cx: e,
           cy: c,
           r0: p,
-          r: T ? NaN : g
+          r: N ? NaN : g
         });
         return;
       }
-      T !== "area" ? D = S === 0 && M ? b : N * b : D = B / h, D < o ? (D = o, R -= o) : G += N;
+      N !== "area" ? D = S === 0 && M ? b : T * b : D = B / h, D < o ? (D = o, R -= o) : G += T;
       var P = C + A * D, x = 0, E = 0;
       i > D ? (x = C + A * D / 2, E = x) : (x = C + L, E = P - L), t.setItemLayout(O, {
         angle: D,
@@ -379,13 +379,13 @@ function ua(r, n) {
         cx: e,
         cy: c,
         r0: p,
-        r: T ? Ve(N, w, [p, g]) : g
+        r: N ? Ve(T, w, [p, g]) : g
       }), C = P;
     }), R < me && h)
       if (R <= 1e-3) {
         var V = B / h;
-        t.each(l, function(N, O) {
-          if (!isNaN(N)) {
+        t.each(l, function(T, O) {
+          if (!isNaN(T)) {
             var D = t.getItemLayout(O);
             D.angle = V;
             var P = 0, x = 0;
@@ -393,9 +393,9 @@ function ua(r, n) {
           }
         });
       } else
-        b = R / G, C = d, t.each(l, function(N, O) {
-          if (!isNaN(N)) {
-            var D = t.getItemLayout(O), P = D.angle === o ? o : N * b, x = 0, E = 0;
+        b = R / G, C = d, t.each(l, function(T, O) {
+          if (!isNaN(T)) {
+            var D = t.getItemLayout(O), P = D.angle === o ? o : T * b, x = 0, E = 0;
             P < i ? (x = C + A * P / 2, E = x) : (x = C + L, E = C + A * P - L), D.startAngle = x, D.endAngle = E, C += A * P;
           }
         });
@@ -408,7 +408,7 @@ var Me = be(), fa = (
     function n(a, t, l) {
       var v = r.call(this) || this;
       v.z2 = 2;
-      var e = new Ue();
+      var e = new Fe();
       return v.setTextContent(e), v.updateData(a, t, l, !0), v;
     }
     return n.prototype.updateData = function(a, t, l, v) {
@@ -444,7 +444,7 @@ var Me = be(), fa = (
           }
         }, c, t));
       } else
-        Ye(e), he(e, {
+        Ue(e), he(e, {
           shape: d
         }, c, t);
       e.useStyle(a.getItemVisual(t, "style")), Xe(e, g);
@@ -534,7 +534,7 @@ var Me = be(), fa = (
         return g <= v.r && g >= v.r0;
       }
     }, n.type = _, n;
-  })(Fe)
+  })(Ye)
 );
 function pa(r) {
   return {
