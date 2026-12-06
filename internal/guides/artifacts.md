@@ -295,6 +295,53 @@ A chart spec uses the names of Vega-Lite: `mark` (`line`, `area`, `bar`, `point`
 - The files are part of the `trebi` program, so a page works with no network. The health answer of the daemon lists the version of each build under `elements`.
 - A page cannot save a file under `_t/`.
 
+## Docs
+
+A doc is a Markdown document with live element blocks, for example a plan with a chart. A doc has the type `doc` in `trebi.json`. Its entry is `doc.md`. The user reads it in the doc viewer, and a person or the assistant can change it.
+
+The manifest is `{"type": "doc"}`. Save a folder with the manifest and `doc.md`:
+
+```bash
+trebi artifact put plan --dir ./plan
+```
+
+An element block is a top-level code fence. The info string has the element name and an id. The body is the JSON of the element:
+
+````markdown
+# Plan
+
+```t-chart #revenue
+{"data": "deals", "spec": {"mark": "bar", "x": {"field": "owner"}, "y": {"field": "amount", "aggregate": "sum"}}}
+```
+````
+
+- Each block needs a unique id of a to z, A to Z, 0 to 9, `_` and `-`. A save fails with `invalid` and a line number when an id is missing, used twice, or when a body is not JSON.
+- A fence inside a list or a quote stays plain code.
+- A doc can keep pictures and files in `assets/`. The page saves them with the `assets` capability. A file is `assets/<hash>-<name>`. The types are PNG, JPEG, GIF, WebP, SVG, and PDF.
+
+### Comments
+
+A comment points at a block (`--block`), at a quote of the text (`--quote`), or at both. `--prefix` and `--suffix` tell equal quotes apart. A reply keeps the anchor of its thread. A comment is orphaned when its anchor is not in the version that you read.
+
+```bash
+trebi artifact comment ls plan --state open
+trebi artifact comment add plan "Is this figure right?" --quote "grew by ten percent" --send
+trebi artifact comment reply plan cmt_01 "Yes. The source is the July close."
+trebi artifact comment resolve plan cmt_01
+```
+
+`--send` hands a comment of the user to the owner agent in the chat of the doc. The prompt has the quote and the command to answer. The owner answers with `comment reply`. An agent comment never goes to the owner. A comment change with a stale revision fails with `precondition_failed` (412).
+
+### Export
+
+```bash
+trebi artifact export plan --format md              # prints doc.md; a zip when the doc links assets
+trebi artifact export plan@3 --format html --out plan.html
+trebi artifact export plan --format docx --out plan.docx
+```
+
+`html` and `docx` show each element block as a picture. The CLI has no picture, so it shows the first rows of the dataset as a table. The doc viewer sends the pictures of its blocks when a person exports, so the file looks like the screen. A PDF is the print of the app window.
+
 ## Connection operations
 
 An operation is a named command of a connection, for example `query` on a warehouse. Trebi runs it with the secrets of the connection, so a run never sees them:

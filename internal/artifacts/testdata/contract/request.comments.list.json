@@ -1,0 +1,11 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "request",
+  "id": "m1",
+  "capability": "comments",
+  "method": "list",
+  "args": {
+    "version": 3,
+    "state": "sent"
+  }
+}

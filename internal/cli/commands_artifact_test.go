@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -248,4 +249,74 @@ func stdin(t *testing.T, text string) {
 	prev := os.Stdin
 	os.Stdin = f
 	t.Cleanup(func() { os.Stdin = prev; _ = f.Close() })
+}
+
+func TestArtifactCommentCommands(t *testing.T) {
+	s := newArtifactServer(t)
+	s.status = http.StatusCreated
+	s.reply = `{"id":"cmt_1","state":"open"}`
+	out, err := runCLI(t, s.client(), "artifact", "comment", "add", "plan@2", "Check this.", "--quote", "ten percent", "--block", "rev", "--send")
+	if err != nil || strings.TrimSpace(out) != "cmt_1" || s.paths[0] != "POST /v1/artifacts/plan/comments" {
+		t.Fatalf("add: %q %v %v", out, s.paths, err)
+	}
+	anchor, _ := s.posts[0]["anchor"].(map[string]any)
+	if s.posts[0]["version"] != float64(2) || s.posts[0]["send"] != true || anchor["quote"] != "ten percent" || anchor["block"] != "rev" {
+		t.Fatalf("add body: %v", s.posts[0])
+	}
+	if _, err = runCLI(t, s.client(), "artifact", "comment", "reply", "plan", "cmt_1", "Fixed."); err != nil ||
+		s.posts[1]["parent_id"] != "cmt_1" || s.posts[1]["text"] != "Fixed." || s.posts[1]["anchor"] != nil {
+		t.Fatalf("reply: %v %v", s.posts[1], err)
+	}
+	s.status, s.reply = http.StatusOK, `{"id":"cmt_1","state":"resolved"}`
+	if out, err = runCLI(t, s.client(), "artifact", "comment", "resolve", "plan", "cmt_1"); err != nil ||
+		!strings.Contains(out, "resolved") || s.paths[2] != "PATCH /v1/artifacts/plan/comments/cmt_1" || s.posts[2]["state"] != "resolved" {
+		t.Fatalf("resolve: %q %v %v", out, s.paths, err)
+	}
+	if _, err = runCLI(t, s.client(), "artifact", "comment", "resolve", "plan", "cmt_1", "--reopen"); err != nil || s.posts[3]["state"] != "open" {
+		t.Fatalf("reopen: %v %v", s.posts[3], err)
+	}
+	s.reply = `{"items":[{"id":"cmt_1","state":"open","author_kind":"user","author":"owner","anchor":{"quote":"ten percent"},"text":"Check this.","orphaned":true},` +
+		`{"id":"cmt_2","parent_id":"cmt_1","state":"open","author_kind":"agent","author":"bot","anchor":{"quote":"ten percent"},"text":"Fixed."}]}`
+	if out, err = runCLI(t, s.client(), "artifact", "comment", "ls", "plan@3", "--state", "open"); err != nil ||
+		s.paths[4] != "GET /v1/artifacts/plan/comments" || !strings.Contains(out, "orphaned") || !strings.Contains(out, "agent:bot") {
+		t.Fatalf("ls: %q %v %v", out, s.paths, err)
+	}
+	s.reply = `{"deleted":"cmt_1"}`
+	if _, err = runCLI(t, s.client(), "artifact", "comment", "rm", "plan", "cmt_1"); err != nil || s.paths[5] != "DELETE /v1/artifacts/plan/comments/cmt_1" {
+		t.Fatalf("rm: %v %v", s.paths, err)
+	}
+	if _, err = runCLI(t, s.client(), "artifact", "comment", "add", "plan"); err == nil {
+		t.Fatal("add without text must fail")
+	}
+}
+
+func TestArtifactExportCommand(t *testing.T) {
+	var gotPath, gotFormat string
+	reply := "# Plan\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotPath, gotFormat = r.Method+" "+r.URL.Path, fmt.Sprint(body["format"])
+		_, _ = w.Write([]byte(reply))
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	out, err := runCLI(t, client, "artifact", "export", "plan@2")
+	if err != nil || out != reply || gotPath != "POST /v1/artifacts/plan/versions/2/export" || gotFormat != "md" {
+		t.Fatalf("md: %q %q %q %v", out, gotPath, gotFormat, err)
+	}
+	if _, err = runCLI(t, client, "artifact", "export", "plan", "--format", "docx"); err == nil {
+		t.Fatal("docx without --out must fail")
+	}
+	reply = "PK\x03\x04zip"
+	if _, err = runCLI(t, client, "artifact", "export", "plan"); err == nil || !strings.Contains(err.Error(), "zip") {
+		t.Fatalf("zip to stdout: %v", err)
+	}
+	file := filepath.Join(t.TempDir(), "plan.docx")
+	if _, err = runCLI(t, client, "artifact", "export", "plan", "--format", "docx", "-o", file); err != nil || gotFormat != "docx" {
+		t.Fatalf("docx: %q %v", gotFormat, err)
+	}
+	if b, _ := os.ReadFile(file); string(b) != reply {
+		t.Fatalf("file = %q", b)
+	}
 }

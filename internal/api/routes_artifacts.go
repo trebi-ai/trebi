@@ -44,6 +44,11 @@ func (s *Server) routeArtifacts(mux *http.ServeMux) { //nolint:dupl // a route t
 	mux.HandleFunc("DELETE /v1/artifacts/{id}/versions/{n}/pin", s.handleArtifactPin)
 	mux.HandleFunc("POST /v1/artifacts/{id}/versions/{n}/send", s.handleArtifactSend)
 	mux.HandleFunc("GET /v1/artifacts/{id}/deliveries", s.handleArtifactDeliveries)
+	mux.HandleFunc("GET /v1/artifacts/{id}/comments", s.handleArtifactComments)
+	mux.HandleFunc("POST /v1/artifacts/{id}/comments", s.handleArtifactCommentAdd)
+	mux.HandleFunc("PATCH /v1/artifacts/{id}/comments/{cid}", s.handleArtifactCommentUpdate)
+	mux.HandleFunc("DELETE /v1/artifacts/{id}/comments/{cid}", s.handleArtifactCommentDelete)
+	mux.HandleFunc("POST /v1/artifacts/{id}/versions/{n}/export", s.handleArtifactExport)
 	mux.HandleFunc("POST /v1/artifacts/{id}/ask", s.handleArtifactAsk)
 	mux.HandleFunc("POST /v1/artifacts/{id}/chat", s.handleArtifactChat)
 	mux.HandleFunc("POST /v1/artifacts/{id}/bridge", s.handleArtifactBridge)
@@ -899,6 +904,132 @@ func (s *Server) handleArtifactChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleArtifactComments(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	f := artifacts.CommentFilter{State: artifacts.CommentState(q.Get("state"))}
+	if v := q.Get("version"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			writeErr(w, http.StatusBadRequest, "validation", "version must be a number from 1")
+			return
+		}
+		f.Version = n
+	}
+	list, err := s.artifacts.Comments(r.Context(), a.ID, f)
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": list})
+}
+
+func (s *Server) handleArtifactCommentAdd(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Text     string           `json:"text"`
+		Version  int              `json:"version"`
+		ParentID string           `json:"parent_id"`
+		Anchor   artifacts.Anchor `json:"anchor"`
+		Send     bool             `json:"send"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	c, err := s.artifacts.AddComment(r.Context(), artifactActor(r), artifacts.CommentOpts{
+		ID: a.ID, Version: body.Version, ParentID: body.ParentID, Anchor: body.Anchor, Text: body.Text, Send: body.Send,
+	})
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, c)
+}
+
+func (s *Server) handleArtifactCommentUpdate(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	var p artifacts.CommentPatch
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	var rev int64
+	if m := strings.Trim(strings.TrimSpace(r.Header.Get("If-Match")), `"`); m != "" {
+		var err error
+		if rev, err = strconv.ParseInt(m, 10, 64); err != nil {
+			writeErr(w, http.StatusBadRequest, "validation", "If-Match must be the comment revision")
+			return
+		}
+	}
+	c, err := s.artifacts.UpdateComment(r.Context(), a.ID, r.PathValue("cid"), p, rev)
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, c)
+}
+
+func (s *Server) handleArtifactCommentDelete(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyAgentScope(w, r) {
+		return
+	}
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	cid := r.PathValue("cid")
+	if err := s.artifacts.DeleteComment(r.Context(), a.ID, cid); err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": cid})
+}
+
+// handleArtifactExport answers with the file. The doc viewer sends the
+// pictures of its element blocks in images.
+func (s *Server) handleArtifactExport(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	n, ok := versionFor(w, r, a)
+	if !ok {
+		return
+	}
+	var body struct {
+		Format string                          `json:"format"`
+		Images map[string]artifacts.BlockImage `json:"images"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactBodyCap)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	f, err := s.artifacts.Export(r.Context(), artifacts.ExportOpts{
+		ID: a.ID, Version: n, Format: artifacts.ExportFormat(body.Format), Images: body.Images,
+	})
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", f.MIME)
+	h.Set("Content-Length", strconv.Itoa(len(f.Body)))
+	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": f.Name}))
+	h.Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(f.Body) // the client went away
 }
 
 func (s *Server) handleRunArtifacts(w http.ResponseWriter, r *http.Request) {

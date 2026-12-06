@@ -20,7 +20,7 @@ Each frame is a JSON object with `v` (always `"trebi-artifact/1"`) and `type`. A
 
 - `id` is a string that the page chooses. It is unique for each open request. A `response` or an `error` carries the `id` of its request.
 - `hello` is the first frame. The page sends it again until it gets `ready`. The host sends no other frame before `ready`.
-- `capabilities` lists only the capabilities that `trebi.json` declares. `trebi.use(name)` returns null for any other name. A request for a capability that is not in the list gets `not_declared`.
+- `capabilities` lists only the capabilities that `trebi.json` declares. A page of a doc (`type: doc`) also has `comments` and `user` with no declaration. `trebi.use(name)` returns null for any other name. A request for a capability that is not in the list gets `not_declared`.
 - `viewer.kind` is `owner`. Later releases add `share`.
 - `error.error` has the shape of the `/v1` error object. `details` is optional.
 - A `cancel` frame withdraws the request. The host answers no more for it. A call that the daemon already runs can still finish.
@@ -36,8 +36,12 @@ Each frame is a JSON object with `v` (always `"trebi-artifact/1"`) and `type`. A
 | `params` | host to page | `{<name>: <value>}`, the new values of the params |
 | `page.error` | page to host | `{message, stack?}` |
 | `canvas.open` | page to host | `{board}`, the path of a board |
+| `comment.focus` | page to host | `{comment}` or `{block}`: the person clicked a comment mark or a block |
+| `comments.changed` | host to page | none; the page asks `comments.list` again |
+| `snapshot` | host to page | `{request, blocks?}`: make an image of each element block, or of the listed blocks |
+| `snapshot.result` | page to host | `{request, images: {<block id>: {png?, svg?}}}`; `png` is base64 text, `svg` is SVG text |
 
-The host sends `dataset.changed` when the bus event `artifact.data_changed` arrives. The host sends `access.changed` when the bus event `artifact.updated` arrives for a change of the access. A page that reads `access.changed` asks `connectors.list` again.
+The host sends `dataset.changed` when the bus event `artifact.data_changed` arrives. The host sends `access.changed` when the bus event `artifact.updated` arrives for a change of the access. A page that reads `access.changed` asks `connectors.list` again. The host sends `comments.changed` when the bus event `artifact_comment.created`, `artifact_comment.updated`, or `artifact_comment.deleted` arrives.
 
 ## Methods
 
@@ -56,6 +60,11 @@ A `request` names a `capability` and a `method`. `args` is the object of the tab
 | `data` | `refresh` | `{dataset, inputs?}` | the dataset version | daemon |
 | `data` | `append` | `{dataset, columns, rows}` | the dataset version | daemon |
 | `downloads` | `save` | `{name, mime, content_base64}` | `{name, bytes}` | host alone |
+| `assets` | `put` | `{name, mime, content_base64}` | `{path}` | daemon |
+| `assets` | `list` | none | `{assets: [{path, name, mime, bytes}]}` | daemon |
+| `comments` | `list` | `{version?, state?}` | `{comments: [Comment]}` | daemon |
+| `comments` | `add` | `{anchor, text, parent_id?, send?}` | the `Comment` | daemon |
+| `user` | `get` | none | `{name, role}`; `role` is `owner`, and `viewer` on a share | daemon |
 
 - `trebi.json` declares each collection: `capabilities.db.collections.<name>.scope` is `shared` (the default) or `viewer`. A call for another collection gets `not_declared`. A document is at most 64 KiB; an artifact holds at most 10,000 documents and 16 MiB, else `too_large`.
 - A record is `{collection, key, doc, revision, updated_at}`. The viewer of a record comes from the content link, never from a frame.
@@ -66,6 +75,17 @@ A `request` names a `capability` and a `method`. `args` is the object of the tab
 - `display` of `connectors.call` has the hints `subject` and `before` for the confirm dialog. They are text from the page. The host never trusts them for a decision.
 - `save_as` names a dataset that keeps the rows of the result.
 - Reads of the rows of a dataset use the content link directly and have no method.
+
+## Docs
+
+A doc is a bundle with `trebi.json` `{"type":"doc"}`. The entry is `doc.md` unless the manifest names another `.md` file. `doc.md` is Markdown. A top-level fence whose info string is `t-<element> #<id>` is an element block, for example ```` ```t-chart #revenue ````. The body is JSON: the chart spec for `t-chart`, the attributes for the other elements. An id uses `A-Z`, `a-z`, `0-9`, `_` and `-`, and is unique in the doc. A save that breaks one of these rules gets 422 `invalid`.
+
+- The content link of a doc opens the viewer page of trebi-elements (`doc.html`, from the `/_t/elements@<major>/` build that the manifest names, else 1) at the root of the link. The viewer reads `doc.md` from the link. When the entry is in a folder, `doc.md` still returns it. The link answers with `Access-Control-Allow-Origin: *`, as for every file of a link.
+- `assets.put` saves `assets/<sha8>-<name>` in the newest version and returns the path. The MIME type is png, jpeg, gif, webp, svg, or pdf, else `invalid`. The extension of the file follows the MIME type. A file with the same bytes and name gives the same path. The limit is 20 uploads each minute and `MaxDownloadBytes` for each file.
+- An anchor is `{block?, quote?, prefix?, suffix?}`. `block` alone points at the whole block. `quote` is text. It matches the source with the Markdown marks (`*`, `_`, backticks, `~`, link syntax) left out and with spaces folded. `prefix` and `suffix` tell equal quotes apart. With `block` set, the quote must be in that block.
+- A comment has `state` `open`, `sent` or `resolved`. A comment of the user with `send: true` goes to the owner agent in the artifact chat, and its state becomes `sent`. A reply has `parent_id`, copies the anchor of its parent, and has no replies of its own. `orphaned` is true when the anchor is not in the version that the page shows. The limit is 30 comments each minute and 10 sends each minute.
+- A comment of a viewer of a share is not part of this version of the contract.
+- The host sends `snapshot` before an export. The page answers with `snapshot.result`: an image for each block id that it can draw. The host posts the images with the export request, `POST /v1/artifacts/{id}/versions/{n}/export` with `{format, images?}` where `images` is `{<block id>: {png?, svg?}}`. The host sends `theme` light before it asks.
 
 ## Datasets
 

@@ -4029,6 +4029,15 @@ func (in Input) artifactRef() (request.ArtifactRef, string, error) {
 	return request.ArtifactRef{Ref: name, Workspace: ws}, n, nil
 }
 
+// versionNum reads the version string of artifactRef: a number, or 0 for latest.
+func versionNum(n string) int {
+	v, err := strconv.Atoi(n)
+	if err != nil {
+		return 0
+	}
+	return v
+}
+
 // artifactAction is an action on one artifact. build gets the version of
 // the input, or "latest".
 func artifactAction(route string, sample Input, build func(request.ArtifactRef, string, Input) (request.HTTPRequest, error)) Action {
@@ -4092,6 +4101,25 @@ func artifactActions() map[string]Action {
 				}
 				return mcpGet(a.FilePath(n, p)), nil
 			}), false),
+		"comments": ref("GET /v1/artifacts/{id}/comments", one, func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
+			state, err := in.str("state")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return mcpGet(a.CommentsPath(request.ArtifactCommentFilter{Version: versionNum(n), State: state})), nil
+		}),
+		"export": func() Action {
+			e := bound(ref("POST /v1/artifacts/{id}/versions/{n}/export", Input{"artifact": "weekly-report", "workspace": "ws1", "format": "md"},
+				func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
+					format, err := in.reqStr("format")
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					return a.Export(n, format, nil), nil
+				}), false)
+			e.Transform = fileGetTransform
+			return e
+		}(),
 		"link": ref("POST /v1/artifacts/{id}/versions/{n}/link", withV, func(a request.ArtifactRef, n string, _ Input) (request.HTTPRequest, error) {
 			return a.Link(n), nil
 		}),
@@ -4372,6 +4400,54 @@ func artifactWriteActions() map[string]Action { //nolint:funlen // static action
 			})
 			e.Routes = append(e.Routes, "DELETE /v1/artifacts/{id}/versions/{n}/pin")
 			e.Samples = []Input{{"artifact": "weekly-report", "workspace": "ws1", "version": 2.0, "off": true}}
+			return e
+		}(),
+		"comment": ref("POST /v1/artifacts/{id}/comments", Input{"artifact": "weekly-report", "workspace": "ws1", "text": "Check this figure.", "quote": "Revenue grew"},
+			func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {
+				text, err := in.reqStr("text")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				v, err := in.strs("parent_id", "block", "quote", "prefix", "suffix")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				send, err := in.flag("send")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return a.CommentAdd(request.ArtifactCommentAdd{Text: text, Version: versionNum(n), ParentID: v[0], Block: v[1], Quote: v[2], Prefix: v[3], Suffix: v[4], Send: send}), nil
+			}),
+		"comment_update": ref("PATCH /v1/artifacts/{id}/comments/{cid}", Input{"artifact": "weekly-report", "workspace": "ws1", "comment": "cmt_01", "state": "resolved"},
+			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
+				cid, err := in.reqStr("comment")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				state, err := in.optStr("state")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				text, err := in.optStr("text")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				rev, _, err := in.num("revision")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return a.CommentUpdate(cid, state, text, rev), nil
+			}),
+		"comment_delete": func() Action {
+			e := ref("DELETE /v1/artifacts/{id}/comments/{cid}", Input{"artifact": "weekly-report", "workspace": "ws1", "comment": "cmt_01"},
+				func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
+					cid, err := in.reqStr("comment")
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					return a.CommentDelete(cid), nil
+				})
+			e.Destructive = true
 			return e
 		}(),
 		"send": ref("POST /v1/artifacts/{id}/versions/{n}/send", withV, func(a request.ArtifactRef, n string, in Input) (request.HTTPRequest, error) {

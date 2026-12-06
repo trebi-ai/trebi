@@ -1,0 +1,16 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "request",
+  "id": "m2",
+  "capability": "comments",
+  "method": "add",
+  "args": {
+    "anchor": {
+      "quote": "grows 12%",
+      "prefix": "Revenue ",
+      "suffix": " in Q4"
+    },
+    "text": "Which quarter is the base?",
+    "send": true
+  }
+}

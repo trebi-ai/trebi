@@ -1,0 +1,15 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "ready",
+  "artifact": {
+    "id": "art_01jh8x5k2m9q4r7t0v3w6y1z2a",
+    "version": 3,
+    "title": "Q4 plan",
+    "type": "doc"
+  },
+  "capabilities": ["assets", "comments", "user"],
+  "viewer": {
+    "kind": "owner",
+    "id": "owner"
+  }
+}

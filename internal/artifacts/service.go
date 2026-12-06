@@ -192,6 +192,7 @@ func (s *Service) WithOperations(ops Operations) *Service {
 // elementMajors tells which builds of trebi-elements this Trebi serves.
 type elementMajors interface {
 	Has(lib, major string) bool
+	ReadFile(key, name string) ([]byte, error)
 }
 
 // WithElements wires the check of the elements major of a manifest.
@@ -1434,11 +1435,17 @@ func (s *Service) mergeFiles(ctx context.Context, tx *sql.Tx, cur *Artifact, h *
 func (s *Service) entryKind(b *bundle, m *Manifest, o PutOpts, set map[string]File, fresh map[string]staged) error {
 	entry := set[b.entry]
 	if m != nil {
-		if o.Kind != "" && o.Kind != KindApp {
-			return invalid("kind", "a bundle with %s is an app", ManifestPath)
+		if o.Kind != "" && o.Kind != m.Type {
+			return invalid("kind", "a bundle with %s is %s", ManifestPath, m.Type)
 		}
 		b.kind = m.Type
+		if m.Type == KindDoc {
+			return s.checkDoc(set[b.entry], fresh)
+		}
 		return nil
+	}
+	if o.Kind == KindDoc {
+		return invalid("kind", "a doc needs %s with type doc", ManifestPath)
 	}
 	var head []byte
 	if st, ok := fresh[b.entry]; ok {
@@ -1473,6 +1480,22 @@ func (s *Service) entryKind(b *bundle, m *Manifest, o PutOpts, set map[string]Fi
 		if b.files[i].Path == b.entry {
 			b.files[i].MIME = entry.MIME
 		}
+	}
+	return nil
+}
+
+// checkDoc parses the entry of a doc. A save that keeps the entry bytes has
+// passed this check before.
+func (s *Service) checkDoc(entry File, fresh map[string]staged) error {
+	if _, ok := fresh[entry.Path]; !ok {
+		return nil
+	}
+	raw, err := s.readBlob(entry.SHA256)
+	if err != nil {
+		return err
+	}
+	if _, errs := ParseDoc(raw); len(errs) > 0 {
+		return &InvalidError{Fields: errs}
 	}
 	return nil
 }

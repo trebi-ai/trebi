@@ -1,0 +1,16 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "event",
+  "name": "snapshot.result",
+  "data": {
+    "request": "snap1",
+    "images": {
+      "revenue": {
+        "png": "iVBORw0KGgo="
+      },
+      "churn": {
+        "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2\" height=\"2\"/>"
+      }
+    }
+  }
+}

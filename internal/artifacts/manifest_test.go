@@ -49,7 +49,9 @@ func TestParseManifest(t *testing.T) {
 		{"full", `{"type":"app","entry":"index.html","elements":"1","capabilities":{"data":{},"ask":{},"files":{}},
 			"datasets":{"sales":{"q":1}},"params":[{"name":"p","type":"number","default":"1"}]}`, ""},
 		{"no type", `{"entry":"index.html"}`, ""},
-		{"doc", `{"type":"doc","entry":"index.html"}`, "manifest.type"},
+		{"doc", `{"type":"doc"}`, ""},
+		{"doc entry", `{"type":"doc","entry":"notes/a.md"}`, ""},
+		{"doc html entry", `{"type":"doc","entry":"index.html"}`, "manifest.entry"},
 		{"canvas", `{"type":"canvas","entry":"index.html"}`, "manifest.type"},
 		{"unknown type", `{"type":"x","entry":"index.html"}`, "manifest.type"},
 		{"elements", `{"entry":"index.html","elements":"x"}`, "manifest.elements"},
@@ -62,7 +64,7 @@ func TestParseManifest(t *testing.T) {
 	for _, c := range cases {
 		m, errs := ParseManifest([]byte(c.body))
 		if c.field == "" {
-			if len(errs) != 0 || m == nil || m.Type != KindApp {
+			if len(errs) != 0 || m == nil || (m.Type != KindApp && m.Type != KindDoc) {
 				t.Errorf("%s: %+v %v", c.name, m, errs)
 			}
 			continue
@@ -187,6 +189,8 @@ func TestManifestSchemaFixtures(t *testing.T) {
 type fakeMajors map[string]bool
 
 func (f fakeMajors) Has(lib, major string) bool { return f[lib+"@"+major] }
+
+func (f fakeMajors) ReadFile(string, string) ([]byte, error) { return nil, ErrNotFound }
 
 func TestManifestElementsMajor(t *testing.T) {
 	t.Parallel()

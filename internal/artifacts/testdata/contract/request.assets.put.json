@@ -1,0 +1,12 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "request",
+  "id": "a1",
+  "capability": "assets",
+  "method": "put",
+  "args": {
+    "name": "logo.png",
+    "mime": "image/png",
+    "content_base64": "iVBORw0KGgo="
+  }
+}

@@ -4,7 +4,12 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
+	"path"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -114,4 +119,86 @@ func applyTextEdits(text, p string, edits []TextEdit) (string, error) {
 		}
 	}
 	return text, nil
+}
+
+// AssetFolder holds the uploaded files of a doc.
+const AssetFolder = "assets/"
+
+// assetTypes maps each MIME type that a page can upload to the extension of
+// its file.
+//
+//nolint:gochecknoglobals // static table, never mutated
+var assetTypes = map[string]string{
+	"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp",
+	"image/svg+xml": ".svg", "application/pdf": ".pdf",
+}
+
+// Asset is one uploaded file of a version.
+type Asset struct {
+	Path  string `json:"path"`
+	Name  string `json:"name"`
+	MIME  string `json:"mime"`
+	Bytes int64  `json:"bytes"`
+}
+
+var assetNameRE = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
+
+// PutAsset saves an uploaded file of a page as assets/<sha8>-<name> in the
+// newest version of id and returns its path. It does nothing when the
+// newest version has the file. mime must be png, jpeg, gif, webp, svg, or pdf.
+func (s *Service) PutAsset(ctx context.Context, id string, o Origin, name, mime string, r io.Reader) (string, error) {
+	ext, ok := assetTypes[strings.ToLower(strings.TrimSpace(mime))]
+	if !ok {
+		return "", invalid("mime", "%q is not allowed; use png, jpeg, gif, webp, svg, or pdf", mime)
+	}
+	base := strings.Trim(assetNameRE.ReplaceAllString(strings.TrimSuffix(path.Base(name), path.Ext(name)), "-"), "-")
+	if base == "" {
+		return "", invalid("name", "is required")
+	}
+	base = base[:min(len(base), 60)]
+	data, err := io.ReadAll(io.LimitReader(r, MaxDownloadBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > MaxDownloadBytes {
+		return "", ErrTooLarge
+	}
+	if len(data) == 0 {
+		return "", invalid("content", "is empty")
+	}
+	sum := sha256.Sum256(data)
+	p := AssetFolder + hex.EncodeToString(sum[:4]) + "-" + base + ext
+	a, err := s.Get(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	files, err := s.Files(ctx, id, a.LatestVersion)
+	if err != nil {
+		return "", err
+	}
+	if slices.ContainsFunc(files, func(f File) bool { return f.Path == p }) {
+		return p, nil
+	}
+	_, err = s.Put(ctx, PutOpts{Workspace: a.Workspace, ArtifactID: id, Mode: SavePatch, Note: "Add " + path.Base(p),
+		Files: []FileInput{{Path: p, Data: data}}, Base: &a.LatestVersion, Origin: o})
+	return p, err
+}
+
+// Assets lists the uploaded files of version n of id. n 0 is the newest.
+func (s *Service) Assets(ctx context.Context, id string, n int) ([]Asset, error) {
+	files, err := s.Files(ctx, id, n)
+	if err != nil {
+		return nil, err
+	}
+	out := []Asset{}
+	for _, f := range files {
+		if rest, ok := strings.CutPrefix(f.Path, AssetFolder); ok {
+			name := rest
+			if _, after, found := strings.Cut(rest, "-"); found {
+				name = after
+			}
+			out = append(out, Asset{Path: f.Path, Name: name, MIME: f.MIME, Bytes: f.SizeBytes})
+		}
+	}
+	return out, nil
 }
