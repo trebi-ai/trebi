@@ -569,14 +569,17 @@ func (s *Service) persistMode(ctx context.Context, name, mode string) error {
 	if err != nil {
 		cfg = &config.Config{}
 	}
-	pin := cfg.Tools.Pin(name)
-	if pin == nil {
-		pin = &config.ToolPin{}
-	}
-	pin.Auth = mode
-	cfg.Tools.SetPin(name, pin)
-	if err := cfg.Save(); err != nil {
-		return err
+	// A hidden harness (fake, gemini) has no tools.<name> field: only the visor keeps its mode.
+	if config.IsFirstClass(name) || IsVariant(cfg, name) {
+		pin := cfg.Tools.Pin(name)
+		if pin == nil {
+			pin = &config.ToolPin{}
+		}
+		pin.Auth = mode
+		cfg.Tools.SetPin(name, pin)
+		if err := cfg.Save(); err != nil {
+			return err
+		}
 	}
 	v, err := s.visor(ctx)
 	if errors.Is(err, ErrNoVisor) {
