@@ -206,6 +206,17 @@ func TestShareCallRules(t *testing.T) {
 	live := sh
 	live.Data = DataLive
 	mustNoErr(t, call(live, CapData, "list", map[string]any{}), "a live share reads this machine")
+
+	doc := page{share: &live}
+	for _, c := range []Capability{CapComments, CapAssets} {
+		mustNoErr(t, doc.checkShare(&Request{Capability: c, Method: "list"}), "a viewer reads the %s of a doc", c)
+		write := "add"
+		if c == CapAssets {
+			write = "put"
+		}
+		mustErrorAs(t, doc.checkShare(&Request{Capability: c, Method: write}), &refused, "a viewer does not write %s", c)
+		expectEqual(t, "not_picked", refused.Code)
+	}
 }
 
 type shareRig struct {

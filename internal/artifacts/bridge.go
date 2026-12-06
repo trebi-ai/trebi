@@ -721,32 +721,35 @@ func (b *Bridge) request(ctx context.Context, p page, req *Request) (Response, e
 	if err := p.checkShare(req); err != nil {
 		return Response{}, err
 	}
-	var result any
-	var err error
-	switch req.Capability {
-	case CapData:
-		result, err = b.data(ctx, p, req)
-	case CapConnectors:
-		result, err = b.connectors(ctx, p, req)
-	case CapDB:
-		result, err = b.db(ctx, p, req)
-	case CapAsk:
-		result, err = b.ask(ctx, p, req)
-	case CapAssets:
-		result, err = b.assets(ctx, p, req)
-	case CapComments:
-		result, err = b.comments(ctx, p, req)
-	case CapUser:
-		result, err = b.user(p, req)
-	case CapDownloads:
-		return Response{}, invalid("capability", "the host shell handles downloads; the daemon has no method for it")
-	default:
-		return Response{}, ErrUnavailable
-	}
+	result, err := b.dispatch(ctx, p, req)
 	if err != nil {
 		return Response{}, err
 	}
 	return respond(req.ID, result)
+}
+
+// dispatch runs the method of the capability that the request names.
+func (b *Bridge) dispatch(ctx context.Context, p page, req *Request) (any, error) {
+	switch req.Capability {
+	case CapData:
+		return b.data(ctx, p, req)
+	case CapConnectors:
+		return b.connectors(ctx, p, req)
+	case CapDB:
+		return b.db(ctx, p, req)
+	case CapAsk:
+		return b.ask(ctx, p, req)
+	case CapAssets:
+		return b.assets(ctx, p, req)
+	case CapComments:
+		return b.comments(ctx, p, req)
+	case CapUser:
+		return b.user(p, req)
+	case CapDownloads:
+		return nil, invalid("capability", "the host shell handles downloads; the daemon has no method for it")
+	default:
+		return nil, ErrUnavailable
+	}
 }
 
 // page is what a content link opens: the artifact, the version that the page
