@@ -206,6 +206,9 @@ func (s *Service) OpenLink(ctx context.Context, token, path string) (io.ReadClos
 	if rc, f, ok, err := s.openViewer(ctx, v, path); ok || err != nil {
 		return rc, f, c, err
 	}
+	if rc, f, ok, err := s.openBoard(ctx, v, path); ok || err != nil {
+		return rc, f, c, err
+	}
 	if path == "" {
 		path = v.Entry
 	}
@@ -284,6 +287,39 @@ func (s *Service) openViewer(ctx context.Context, v Version, p string) (rc io.Re
 	}
 	sum := sha256.Sum256(body)
 	f = File{Path: vp.page, MIME: "text/html; charset=utf-8", SHA256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(body)), Frames: vp.frames, Popups: vp.popups}
+	return io.NopCloser(bytes.NewReader(body)), f, true, nil
+}
+
+// maxBoardPage is the largest board page that gets the board script. A
+// larger page is served as stored.
+const maxBoardPage = 4 << 20
+
+// openBoard serves an HTML file of a canvas with the board script of
+// trebi-elements. It reports ok false for another kind, another file type,
+// or a larger file.
+func (s *Service) openBoard(ctx context.Context, v Version, p string) (rc io.ReadCloser, f File, ok bool, err error) {
+	if p == "" {
+		return nil, File{}, false, nil
+	}
+	kind, err := s.kindOf(ctx, v.ArtifactID)
+	if err != nil || kind != KindCanvas {
+		return nil, File{}, false, err
+	}
+	rc, f, err = s.OpenFile(ctx, v.ArtifactID, v.N, p)
+	if err != nil {
+		return nil, File{}, false, err
+	}
+	defer rc.Close()
+	if !strings.HasPrefix(f.MIME, "text/html") || f.SizeBytes > maxBoardPage {
+		return nil, File{}, false, nil
+	}
+	raw, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, File{}, false, err
+	}
+	body := boardPage(raw, viewerMajor(v))
+	sum := sha256.Sum256(body)
+	f.SHA256, f.SizeBytes = hex.EncodeToString(sum[:]), int64(len(body))
 	return io.NopCloser(bytes.NewReader(body)), f, true, nil
 }
 

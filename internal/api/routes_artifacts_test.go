@@ -2,6 +2,8 @@ package api_test
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1123,8 +1125,11 @@ func TestArtifactContentLinkCanvas(t *testing.T) {
 		t.Fatalf("canvas.json: %d %v", code, h)
 	}
 	code, h, body = get(url + "boards/a.html")
-	if code != 200 || body != "<p>A</p>" || !strings.HasSuffix(h.Get("Content-Security-Policy"), "frame-src 'none'") {
-		t.Fatalf("board: %d %v", code, h)
+	const board = `<script type="module" src="/_t/elements@1/board.js"></script><p>A</p>`
+	sum := sha256.Sum256([]byte(board))
+	if code != 200 || body != board || !strings.HasSuffix(h.Get("Content-Security-Policy"), "frame-src 'none'") ||
+		h.Get("ETag") != `"`+hex.EncodeToString(sum[:])+`"` {
+		t.Fatalf("board: %d %q %v", code, body, h)
 	}
 }
 

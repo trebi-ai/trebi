@@ -2,7 +2,9 @@ package artifacts
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -277,6 +279,16 @@ func TestShareCanvasSendsViewer(t *testing.T) {
 	}
 	for _, p := range []string{"canvas.html", CanvasEntry, "plan/layout.json", "a.html"} {
 		expectTrue(t, slices.Contains(paths, p), "%s goes up: %v", p, paths)
+	}
+	for _, f := range req.Files {
+		if f.Path != "a.html" {
+			continue
+		}
+		raw, ok := cloud.Blob(f.SHA256)
+		expectTrue(t, ok, "the board goes up")
+		sum := sha256.Sum256(raw)
+		expectEqual(t, f.SHA256, hex.EncodeToString(sum[:]), "the hash is of the uploaded bytes")
+		expectEqual(t, `<script type="module" src="/_t/elements@1/board.js"></script><p>A</p>`, string(raw), "the board has the board script")
 	}
 	_, ok := cloud.Runtime("elements@1")
 	expectTrue(t, ok, "the build of the viewer page goes up")

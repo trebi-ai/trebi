@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -200,4 +201,27 @@ func canvasNumber(raw json.RawMessage) (float64, string) {
 		return 0, "must be a finite number"
 	}
 	return v, ""
+}
+
+var (
+	headTag    = regexp.MustCompile(`(?i)<head(\s[^>]*)?>`)
+	doctypeTag = regexp.MustCompile(`(?i)<!doctype[^>]*>`)
+)
+
+// boardPage adds the board script of trebi-elements to a board page. The
+// script posts canvas.close on an Escape that the page does not handle. It
+// goes after the first head tag, else after the doctype, else at the start,
+// so the page stays in standards mode.
+func boardPage(page []byte, major string) []byte {
+	tag := []byte(`<script type="module" src="/_t/elements@` + major + `/board.js"></script>`)
+	at := 0
+	if loc := headTag.FindIndex(page); loc != nil {
+		at = loc[1]
+	} else if loc := doctypeTag.FindIndex(page); loc != nil {
+		at = loc[1]
+	}
+	out := make([]byte, 0, len(page)+len(tag))
+	out = append(out, page[:at]...)
+	out = append(out, tag...)
+	return append(out, page[at:]...)
 }
