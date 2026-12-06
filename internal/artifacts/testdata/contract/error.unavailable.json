@@ -1,0 +1,9 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "error",
+  "id": "c1",
+  "error": {
+    "code": "unavailable",
+    "message": "the model is not available"
+  }
+}

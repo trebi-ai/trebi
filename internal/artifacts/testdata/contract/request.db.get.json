@@ -1,0 +1,11 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "request",
+  "id": "d1",
+  "capability": "db",
+  "method": "get",
+  "args": {
+    "collection": "notes",
+    "key": "deal-5521"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "request",
+  "id": "c1",
+  "capability": "connectors",
+  "method": "call",
+  "args": {
+    "connection": "hubspot",
+    "operation": "deals.update",
+    "input": {
+      "deal_id": "5521",
+      "stage": "won"
+    },
+    "save_as": "deals",
+    "display": {
+      "subject": "Acme renewal",
+      "before": "stage: negotiation"
+    }
+  }
+}

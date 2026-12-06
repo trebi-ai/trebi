@@ -1,0 +1,16 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "response",
+  "id": "d1",
+  "result": {
+    "record": {
+      "collection": "notes",
+      "key": "deal-5521",
+      "doc": {
+        "text": "Call on Monday"
+      },
+      "revision": 2,
+      "updated_at": "2026-12-05T10:15:00Z"
+    }
+  }
+}

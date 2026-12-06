@@ -1,0 +1,13 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "error",
+  "id": "c1",
+  "error": {
+    "code": "operation_failed",
+    "message": "the operation failed",
+    "details": {
+      "exit_code": 1,
+      "stderr": "401 unauthorized"
+    }
+  }
+}

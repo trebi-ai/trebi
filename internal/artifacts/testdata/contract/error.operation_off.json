@@ -1,0 +1,9 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "error",
+  "id": "c1",
+  "error": {
+    "code": "operation_off",
+    "message": "operation hubspot.deals.update is off"
+  }
+}

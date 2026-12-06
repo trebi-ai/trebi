@@ -1,0 +1,126 @@
+# trebi-artifact/1
+
+This document is the published contract between the page of an artifact (`trebi.js`, in a sandboxed frame), the host shell that shows it (`ArtifactHost` in `trebi-ui`, the share page), and `trebid` (`internal/artifacts/bridge.go`). The fixtures in this directory define the exact JSON. `TestContractFixtures` in `bridge_test.go` decodes each fixture into its Go type and writes the same JSON back. A change is a coordinated release: change `trebi` first, then copy the fixtures byte-identical to `trebi-elements` and `trebi-cloud`.
+
+The page never reaches `/v1`. The page posts frames to the host with `postMessage`. The host calls the daemon and posts the answer back. The daemon never talks to the page.
+
+## Frames
+
+Each frame is a JSON object with `v` (always `"trebi-artifact/1"`) and `type`. A reader decodes `v` first and refuses a frame with another `v`. A reader ignores a field that it does not know.
+
+| Type | Direction | Fields |
+|---|---|---|
+| `hello` | page to host | `runtime` (the page runtime and its version, for example `trebi.js/1`) |
+| `ready` | host to page | `artifact {id, version, title, type}`, `capabilities`, `viewer {kind, id}`, `params` |
+| `request` | page to host | `id`, `capability`, `method`, `args` |
+| `response` | host to page | `id`, `result` |
+| `error` | host to page | `id`, `error {code, message, details}` |
+| `event` | both | `name`, `data` |
+| `cancel` | page to host | `id` |
+
+- `id` is a string that the page chooses. It is unique for each open request. A `response` or an `error` carries the `id` of its request.
+- `hello` is the first frame. The page sends it again until it gets `ready`. The host sends no other frame before `ready`.
+- `capabilities` lists only the capabilities that `trebi.json` declares. `trebi.use(name)` returns null for any other name. A request for a capability that is not in the list gets `not_declared`.
+- `viewer.kind` is `owner`. Later releases add `share`.
+- `error.error` has the shape of the `/v1` error object. `details` is optional.
+- A `cancel` frame withdraws the request. The host answers no more for it. A call that the daemon already runs can still finish.
+- An `event` has no answer.
+
+### Events
+
+| Name | Direction | `data` |
+|---|---|---|
+| `dataset.changed` | host to page | `{dataset, version}` |
+| `access.changed` | host to page | none |
+| `theme` | host to page | `{mode}`, `light` or `dark` |
+| `params` | host to page | `{<name>: <value>}`, the new values of the params |
+| `page.error` | page to host | `{message, stack?}` |
+| `canvas.open` | page to host | `{board}`, the path of a board |
+
+The host sends `dataset.changed` when the bus event `artifact.data_changed` arrives. The host sends `access.changed` when the bus event `artifact.updated` arrives for a change of the access. A page that reads `access.changed` asks `connectors.list` again.
+
+## Methods
+
+A `request` names a `capability` and a `method`. `args` is the object of the table below. A method with no args has no `args` field. `result` is the object of the answer.
+
+| Capability | Method | Args | Result | Handled by |
+|---|---|---|---|---|
+| `connectors` | `call` | `{connection, operation, input?, save_as?, display?}` | the `CallResult` of the operation (`format`, `output`, `text`, `rows`, `took_ms`) | daemon |
+| `connectors` | `list` | none | `{operations: [{connection, operation, label, write, access, gate}]}` | daemon |
+| `db` | `get` | `{collection, key}` | `{record}`; `record` is null when the key does not exist | daemon |
+| `db` | `put` | `{collection, key, doc, if_revision?}` | the record | daemon |
+| `db` | `list` | `{collection, after?, limit?}` | `{items, next_after?}` | daemon |
+| `db` | `delete` | `{collection, key}` | `{deleted}` | daemon |
+| `ask` | `ask` | `{prompt, data?, format?}` | `{text?, json?, took_ms}` | daemon |
+| `data` | `list` | none | `{datasets: [Dataset]}` | daemon |
+| `data` | `refresh` | `{dataset, inputs?}` | the dataset version | daemon |
+| `data` | `append` | `{dataset, columns, rows}` | the dataset version | daemon |
+| `downloads` | `save` | `{name, mime, content_base64}` | `{name, bytes}` | host alone |
+
+- A record is `{collection, key, doc, revision, updated_at}`. The viewer of a record comes from the content link, never from a frame.
+- `if_revision` on `db.put` must match the stored revision, or the call fails with `conflict`. The value 0 means that the document must not exist.
+- `format` of `ask` is `text` (the default) or `json`. With `json`, the result has `json` and no `text`.
+- `access` of an operation is `pending`, `allowed` or `denied`. `gate` is the state of the operation of the connection: `on`, `ask` or `off`.
+- `display` of `connectors.call` has the hints `subject` and `before` for the confirm dialog. They are text from the page. The host never trusts them for a decision.
+- `save_as` names a dataset that keeps the rows of the result.
+- Reads of the rows of a dataset use the content link directly and have no method.
+
+## Host to daemon
+
+The host turns a frame into one HTTP call. The body always has `cap`, the content link token of the page (`Linker.Verify`). The daemon reads the artifact, the version, and the viewer from it. A token for another artifact, or an expired token, gets 401 `unauthorized`.
+
+| Method | Path | Request | Answer |
+|---|---|---|---|
+| POST | `/v1/artifacts/{id}/bridge` | `{cap, hello}` (`bridge-call.hello`) | 200, a `ready` frame |
+| POST | `/v1/artifacts/{id}/bridge` | `{cap, request}` (`bridge-call.request`) | 200, a `response` frame |
+| POST | `/v1/artifacts/{id}/bridge/confirm` | `{cap, confirm_id, decision}` (`bridge-confirm`) | 200, a `response` frame for `once` and `always`; 200 `{"decision":"deny"}` for `deny` (`bridge-confirm-denied`); 404 when the confirm expired |
+
+The host turns the error envelope of a failed call into `{v, type:"error", id, error:<envelope.error>}`. The envelope has `{"error":{code, message, details}}`. A run token cannot call these routes.
+
+### Confirm
+
+A write that needs the approval of the person gets 409 `confirm_required`. `details` is a `Confirm` (`bridge-confirm-required`): `confirm_id`, `title`, `summary`, `connection`, `connection_label`, `operation`, `operation_label`, `input`, `display?`, `expires_at`. The daemon keeps the call and its input for 5 minutes. The page never sends the input again, so the page cannot change the call after the person decides.
+
+The host shows the dialog. The person chooses one of three:
+
+- `once` runs the call one time.
+- `always` runs the call and sets the mode of this artifact to allow. It never changes the gate of the operation of the connection.
+- `deny` runs nothing. The host sends the frame `error.denied` to the page.
+
+The dialog shows the values of `Confirm` that the daemon made. It can show `display.subject` and `display.before` as hints, in a separate area. The page cannot draw the dialog or click it.
+
+## Error codes
+
+Each code has a fixture `error.<code>.json`.
+
+| Code | HTTP | Meaning |
+|---|---|---|
+| `not_declared` | 403 | `trebi.json` does not declare the capability, the operation, the collection, or the dataset. `details`: `{capability, name}` |
+| `pending_access` | 409 | The person has not decided the access of this operation yet |
+| `not_allowed` | 403 | The person denied the access |
+| `denied` | 403 | The person chose not to run this call in the confirm dialog |
+| `confirm_required` | 409 | The call waits for the person. The host handles it and never shows it to the page. A host that cannot show a dialog sends the frame |
+| `operation_off` | 409 | The gate of the operation is `off` |
+| `rate_limited` | 429 | The limit of the artifact is full. `details.retry_after_ms`. The answer has `Retry-After` |
+| `held` | 202 | The send gate holds the message. `details`: `{outbox_id, inbox_id}` |
+| `refused` | 403 | The contact gate refuses the recipient |
+| `invalid` | 422 | The args are not valid. `details.fields` lists `{field, message}` |
+| `operation_failed` | 502 | The program of the operation failed. `details`: `{exit_code, stderr}` |
+| `unavailable` | 503 | A needed service is not available, for example the model |
+| `unauthorized` | 401 | The content link is not valid for this artifact, or it has expired |
+| `too_large` | 413 | A size limit. `details`: `{what, limit}` |
+| `conflict` | 412 | `if_revision` does not match. `details.revision` is the stored revision |
+
+## Host duties
+
+- Give the page the token of the content link in the URL of its frame, and send `ready` only after the daemon answers `hello`.
+- Check `event.source` of each message against the frame that the host made. Ignore any other message.
+- Handle `downloads.save` with no daemon call. Refuse a file over 64 MiB (67,108,864 bytes) with `too_large`. Ask the person where to save the file. After 3 saves in one minute, ask the person before each next save. A person who declines gives `denied`.
+- Send `theme` after `ready` and after each change of the theme. Send `params` after each change of the params.
+- Show the confirm dialog (see "Confirm") and send the decision to the daemon.
+- Send `access.changed` and `dataset.changed` as in "Events".
+- Keep the frame sandboxed with an opaque origin (`allow-scripts`, no `allow-same-origin`). The CSP of the content link allows only that origin for `connect-src`.
+
+## Versioning
+
+The version is the string `trebi-artifact/1`. A change that only adds an optional field, a method, an event, or an error code keeps the version, but it is a coordinated release: change `trebi`, copy the fixtures, then release the host and the page runtime. A reader ignores an unknown event name and an unknown field. A change that removes or renames anything, or that changes the meaning of a field, is a new version `trebi-artifact/2`. A page or a host refuses a frame with a `v` that it does not know. The daemon answers 422 `invalid`.

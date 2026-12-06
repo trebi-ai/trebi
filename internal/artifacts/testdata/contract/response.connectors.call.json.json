@@ -1,0 +1,13 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "response",
+  "id": "c2",
+  "result": {
+    "format": "json",
+    "output": {
+      "id": "5521",
+      "stage": "won"
+    },
+    "took_ms": 230
+  }
+}

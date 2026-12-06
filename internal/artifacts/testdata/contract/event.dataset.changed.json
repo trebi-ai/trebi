@@ -1,0 +1,9 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "event",
+  "name": "dataset.changed",
+  "data": {
+    "dataset": "deals",
+    "version": 8
+  }
+}

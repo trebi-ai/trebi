@@ -1,0 +1,12 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "error",
+  "id": "c1",
+  "error": {
+    "code": "conflict",
+    "message": "the revision of the document changed",
+    "details": {
+      "revision": 4
+    }
+  }
+}

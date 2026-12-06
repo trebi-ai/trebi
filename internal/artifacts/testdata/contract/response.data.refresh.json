@@ -1,0 +1,19 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "response",
+  "id": "t2",
+  "result": {
+    "artifact_id": "art_01jh8x5k2m9q4r7t0v3w6y1z2a",
+    "name": "deals",
+    "version": 8,
+    "reason": "refresh",
+    "actor": "owner",
+    "inputs": {
+      "period": "7d"
+    },
+    "rows": 18240,
+    "bytes": 913500,
+    "took_ms": 5400,
+    "created_at": "2026-12-05T10:20:00Z"
+  }
+}

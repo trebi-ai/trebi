@@ -1,0 +1,10 @@
+{
+  "cap": "eyJhIjoiYXJ0XzAxamg4eDVrMm05cTRyN3QwdjN3NnkxejJhIiwibiI6MywidiI6Im93bmVyIiwieCI6MTc2NDk4ODAwMH0.c2ln",
+  "request": {
+    "v": "trebi-artifact/1",
+    "type": "request",
+    "id": "c3",
+    "capability": "connectors",
+    "method": "list"
+  }
+}

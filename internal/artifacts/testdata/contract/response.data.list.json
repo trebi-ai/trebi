@@ -1,0 +1,29 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "response",
+  "id": "t1",
+  "result": {
+    "datasets": [
+      {
+        "name": "deals",
+        "version": 7,
+        "rows": 18234,
+        "bytes": 912004,
+        "files": 2,
+        "as_of": "2026-12-05T09:00:00Z",
+        "source": "hubspot.deals.list",
+        "refresh": "0 * * * *",
+        "writable": false
+      },
+      {
+        "name": "notes",
+        "version": 0,
+        "rows": 0,
+        "bytes": 0,
+        "files": 0,
+        "as_of": null,
+        "writable": true
+      }
+    ]
+  }
+}

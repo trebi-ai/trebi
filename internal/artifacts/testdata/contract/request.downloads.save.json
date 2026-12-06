@@ -1,0 +1,12 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "request",
+  "id": "s1",
+  "capability": "downloads",
+  "method": "save",
+  "args": {
+    "name": "deals.csv",
+    "mime": "text/csv",
+    "content_base64": "aWQsbmFtZQo1NTIxLEFjbWUK"
+  }
+}

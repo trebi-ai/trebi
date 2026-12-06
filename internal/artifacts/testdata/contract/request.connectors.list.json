@@ -1,0 +1,7 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "request",
+  "id": "c3",
+  "capability": "connectors",
+  "method": "list"
+}

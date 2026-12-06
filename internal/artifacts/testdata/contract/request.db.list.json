@@ -1,0 +1,12 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "request",
+  "id": "d3",
+  "capability": "db",
+  "method": "list",
+  "args": {
+    "collection": "notes",
+    "after": "deal-5500",
+    "limit": 50
+  }
+}
