@@ -272,8 +272,8 @@ func TestBridgeFrameChecks(t *testing.T) {
 	_, err = r.request(CapConnectors, "call", json.RawMessage(`{"connection":"db","operation":"query","extra":1}`))
 	mustErrorAs(t, err, &inv)
 	r = newBridgeRig(t, nil, user, `{"entry":"index.html","capabilities":{"data":{}}}`)
-	_, err = r.request(CapData, "list", nil)
-	mustErrorIs(t, err, ErrUnavailable, "a declared capability that the daemon does not serve yet")
+	_, err = r.request(CapData, "nope", nil)
+	mustErrorAs(t, err, &inv)
 }
 
 func TestBridgeCapMismatch(t *testing.T) {

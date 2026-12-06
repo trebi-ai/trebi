@@ -3609,13 +3609,63 @@ func (a ArtifactRef) RecordsPath(collection, viewer, after string, limit int) st
 	return a.path("/records", q)
 }
 
-// Refresh builds POST /v1/artifacts/{id}/refresh.
-func (a ArtifactRef) Refresh(inputs map[string]string) HTTPRequest {
+// Refresh builds POST /v1/artifacts/{id}/refresh. An empty dataset refreshes
+// every dataset that has a source.
+func (a ArtifactRef) Refresh(dataset string, inputs map[string]string) HTTPRequest {
 	body := map[string]any{}
+	if dataset != "" {
+		body["dataset"] = dataset
+	}
 	if len(inputs) > 0 {
 		body["inputs"] = inputs
 	}
 	return HTTPRequest{Method: "POST", Path: a.path("/refresh", nil), Body: body}
+}
+
+// DatasetsPath builds GET /v1/artifacts/{id}/datasets.
+func (a ArtifactRef) DatasetsPath() string { return a.path("/datasets", nil) }
+
+// DatasetPath builds GET /v1/artifacts/{id}/datasets/{name}, the index of a
+// data version. Version 0 is the newest.
+func (a ArtifactRef) DatasetPath(name string, version int) string {
+	q := map[string]string{}
+	if version > 0 {
+		q["version"] = strconv.Itoa(version)
+	}
+	return a.path("/datasets/"+url.PathEscape(name), q)
+}
+
+// DatasetRowsOpts is the query of GET /v1/artifacts/{id}/datasets/{name}/rows.
+// A zero field stays out of the query.
+type DatasetRowsOpts struct {
+	Columns                []string
+	Version, Offset, Limit int
+}
+
+// DatasetRowsPath builds GET /v1/artifacts/{id}/datasets/{name}/rows.
+func (a ArtifactRef) DatasetRowsPath(name string, o DatasetRowsOpts) string {
+	q := map[string]string{"columns": strings.Join(o.Columns, ",")}
+	for key, n := range map[string]int{"version": o.Version, "offset": o.Offset, "limit": o.Limit} {
+		if n > 0 {
+			q[key] = strconv.Itoa(n)
+		}
+	}
+	return a.path("/datasets/"+url.PathEscape(name)+"/rows", q)
+}
+
+// DatasetVersionsPath builds GET /v1/artifacts/{id}/datasets/{name}/versions.
+func (a ArtifactRef) DatasetVersionsPath(name string, limit int) string {
+	q := map[string]string{}
+	if limit > 0 {
+		q["limit"] = strconv.Itoa(limit)
+	}
+	return a.path("/datasets/"+url.PathEscape(name)+"/versions", q)
+}
+
+// DatasetAppend builds POST /v1/artifacts/{id}/datasets/{name}/rows.
+func (a ArtifactRef) DatasetAppend(name string, columns []string, rows [][]string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: a.path("/datasets/"+url.PathEscape(name)+"/rows", nil),
+		Body: map[string]any{"columns": columns, "rows": rows}}
 }
 
 // SnapshotsPath builds GET /v1/artifacts/{id}/snapshots.

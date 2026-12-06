@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"mime"
 	"net/http"
 	"path"
@@ -78,6 +79,8 @@ func ParseManifest(data []byte) (*Manifest, []FieldError) {
 	errs = append(errs, opErrs...)
 	_, colErrs := m.collections()
 	errs = append(errs, colErrs...)
+	_, dsErrs := m.datasets()
+	errs = append(errs, dsErrs...)
 	slices.SortFunc(errs, func(a, b FieldError) int { return strings.Compare(a.Field, b.Field) })
 	if len(errs) > 0 {
 		return nil, errs
@@ -129,6 +132,65 @@ func (m *Manifest) collections() (map[string]string, []FieldError) {
 		default:
 			errs = append(errs, FieldError{Field: field + ".scope", Message: fmt.Sprintf("must be %s or %s", ScopeShared, ScopeViewer)})
 		}
+	}
+	return out, errs
+}
+
+var datasetNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// DatasetSource is the read operation that fills a dataset. Input can name
+// params as "{param.x}".
+type DatasetSource struct {
+	Connection string         `json:"connection"`
+	Operation  string         `json:"operation"`
+	Input      map[string]any `json:"input,omitempty"`
+}
+
+// DatasetSpec is one entry of datasets in trebi.json. Columns maps a column
+// name to its declared type. Sort and Partition name a column. Write lets the
+// page append rows.
+type DatasetSpec struct {
+	Source    *DatasetSource    `json:"source,omitempty"`
+	Refresh   string            `json:"refresh,omitempty"`
+	Write     bool              `json:"write,omitempty"`
+	Columns   map[string]string `json:"columns,omitempty"`
+	Sort      string            `json:"sort,omitempty"`
+	Partition string            `json:"partition,omitempty"`
+}
+
+// datasets reads the dataset entries. Unknown keys stay unused. A source that
+// is not an object is not a connection source and stays out of the spec.
+func (m *Manifest) datasets() (map[string]DatasetSpec, []FieldError) {
+	out := map[string]DatasetSpec{}
+	var errs []FieldError
+	for _, name := range slices.Sorted(maps.Keys(m.Datasets)) {
+		field := "manifest.datasets." + name
+		if !datasetNameRE.MatchString(name) {
+			errs = append(errs, FieldError{Field: field, Message: "must start with a letter and use a to z, 0 to 9 and _ (32 characters at most)"})
+			continue
+		}
+		var raw struct {
+			Source json.RawMessage `json:"source"`
+			DatasetSpec
+		}
+		if err := json.Unmarshal(m.Datasets[name], &raw); err != nil {
+			errs = append(errs, FieldError{Field: field, Message: "must be an object with source, refresh, write, columns, sort and partition"})
+			continue
+		}
+		spec := raw.DatasetSpec
+		spec.Source = nil
+		if len(raw.Source) > 0 && raw.Source[0] == '{' {
+			var src DatasetSource
+			if err := json.Unmarshal(raw.Source, &src); err == nil && src.Connection != "" && src.Operation != "" {
+				spec.Source = &src
+			}
+		}
+		for col, typ := range spec.Columns {
+			if _, err := ParseColumnType(typ); err != nil {
+				errs = append(errs, FieldError{Field: field + ".columns." + col, Message: err.Error()})
+			}
+		}
+		out[name] = spec
 	}
 	return out, errs
 }

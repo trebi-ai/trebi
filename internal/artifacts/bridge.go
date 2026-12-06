@@ -600,6 +600,8 @@ func (b *Bridge) Call(ctx context.Context, artifactID string, c BridgeCall) (Res
 	}
 	var result any
 	switch req.Capability {
+	case CapData:
+		result, err = b.data(ctx, p, req)
 	case CapConnectors:
 		result, err = b.connectors(ctx, p, req)
 	case CapDB:

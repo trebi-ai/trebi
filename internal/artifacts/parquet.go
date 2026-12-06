@@ -201,43 +201,38 @@ func ParseColumnType(s string) (ColumnType, error) {
 // timestamp that fits each value, or string. A blank is null. A value that does
 // not fit the type is null in the file, and the warnings say how many.
 func InferSchema(columns []string, rows [][]string, declared map[string]string) (Schema, []string, error) {
-	for name := range declared {
-		if !slices.Contains(columns, name) {
-			return nil, nil, invalid("columns."+name, "is declared but the data has no such column")
-		}
-	}
-	s := make(Schema, len(columns))
-	for i, name := range columns {
-		s[i].Name = name
-		if d, ok := declared[name]; ok {
-			t, err := ParseColumnType(d)
-			if err != nil {
-				return nil, nil, invalid("columns."+name, "%s", err.Error())
-			}
-			s[i].Type = t
-			continue
-		}
-		s[i].Type = inferColumn(rows, i)
-	}
-	if err := s.check(); err != nil {
+	s, bad, err := inferSchema(columns, rows, declared)
+	if err != nil {
 		return nil, nil, err
 	}
-	var warnings []string
+	return s, s.warnings(bad), nil
+}
+
+// mismatches counts, for each column, the values that do not fit its type.
+func (s Schema) mismatches(rows [][]string) []int {
+	bad := make([]int, len(s))
 	for i, c := range s {
 		if c.Type == TypeString {
 			continue
 		}
-		bad := 0
 		for _, r := range rows {
 			if _, ok := c.Type.parse(rowCell(r, i)); !ok {
-				bad++
+				bad[i]++
 			}
 		}
-		if bad > 0 {
-			warnings = append(warnings, fmt.Sprintf("%d values in %s are not %s", bad, c.Name, c.Type))
+	}
+	return bad
+}
+
+// warnings words the counts of mismatches.
+func (s Schema) warnings(bad []int) []string {
+	var out []string
+	for i, n := range bad {
+		if n > 0 {
+			out = append(out, fmt.Sprintf("%d values in %s are not %s", n, s[i].Name, s[i].Type))
 		}
 	}
-	return s, warnings, nil
+	return out
 }
 
 // WriteParquet writes the rows as Parquet files in dir. It sorts by o.Sort and
@@ -998,4 +993,30 @@ func columnTypeOf(t parquet.Type) (ColumnType, error) {
 		return TypeString, nil
 	}
 	return "", fmt.Errorf("type %s is not supported", t)
+}
+
+// inferSchema is InferSchema with the count of bad values for each column.
+func inferSchema(columns []string, rows [][]string, declared map[string]string) (Schema, []int, error) {
+	for name := range declared {
+		if !slices.Contains(columns, name) {
+			return nil, nil, invalid("columns."+name, "is declared but the data has no such column")
+		}
+	}
+	s := make(Schema, len(columns))
+	for i, name := range columns {
+		s[i].Name = name
+		if d, ok := declared[name]; ok {
+			t, err := ParseColumnType(d)
+			if err != nil {
+				return nil, nil, invalid("columns."+name, "%s", err.Error())
+			}
+			s[i].Type = t
+			continue
+		}
+		s[i].Type = inferColumn(rows, i)
+	}
+	if err := s.check(); err != nil {
+		return nil, nil, err
+	}
+	return s, s.mismatches(rows), nil
 }

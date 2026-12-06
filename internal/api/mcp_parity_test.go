@@ -538,6 +538,9 @@ func probeValue(f tools.DocField, sample tools.Input) any {
 		if f.Name == "routes" || f.Name == "rules" {
 			return []any{map[string]any{"probe": "1"}}
 		}
+		if f.Name == "rows" {
+			return []any{[]any{"probe"}}
+		}
 		if f.Name == "files" {
 			return []any{map[string]any{"path": "probe.txt", "content": "probe"}}
 		}

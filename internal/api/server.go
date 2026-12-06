@@ -625,10 +625,16 @@ func (s *Server) Handler() http.Handler {
 	// plain handler, not a mux, so that every other path reaches the chain
 	// uncleaned, with its traversal guard.
 	top := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if rest, ok := strings.CutPrefix(r.URL.Path, "/a/"); ok && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		if rest, ok := strings.CutPrefix(r.URL.Path, "/a/"); ok {
 			if token, p, ok := strings.Cut(rest, "/"); ok {
-				s.contentLinks(w, r, token, p)
-				return
+				switch r.Method {
+				case http.MethodGet, http.MethodHead:
+					s.contentLinks(w, r, token, p)
+					return
+				case http.MethodOptions:
+					contentPreflight(w)
+					return
+				}
 			}
 		}
 		s.apiWrapped.ServeHTTP(w, r)

@@ -4138,6 +4138,7 @@ func artifactLiveActions() map[string]Action { //nolint:funlen // static action 
 	ref := artifactAction
 	one := Input{"artifact": "weekly-sales", "workspace": "ws1"}
 	snap := Input{"artifact": "weekly-sales", "workspace": "ws1", "snapshot": "snp_01j"}
+	dataset := Input{"artifact": "weekly-sales", "workspace": "ws1", "dataset": "deals"}
 	snapshot := func(data bool) func(request.ArtifactRef, string, Input) (request.HTTPRequest, error) {
 		return func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
 			sid, err := in.reqStr("snapshot")
@@ -4148,13 +4149,61 @@ func artifactLiveActions() map[string]Action { //nolint:funlen // static action 
 		}
 	}
 	return map[string]Action{
-		"refresh": ref("POST /v1/artifacts/{id}/refresh", Input{"artifact": "weekly-sales", "workspace": "ws1", "inputs": map[string]any{"period": "30d"}},
+		"refresh": ref("POST /v1/artifacts/{id}/refresh", Input{"artifact": "weekly-sales", "workspace": "ws1", "dataset": "deals", "inputs": map[string]any{"period": "30d"}},
 			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
 				inputs, err := in.strMap("inputs")
-				if err != nil {
+				dataset, dsErr := in.str("dataset")
+				if err := errors.Join(err, dsErr); err != nil {
 					return request.HTTPRequest{}, err
 				}
-				return a.Refresh(inputs), nil
+				return a.Refresh(dataset, inputs), nil
+			}),
+		"datasets": ref("GET /v1/artifacts/{id}/datasets", one, func(a request.ArtifactRef, _ string, _ Input) (request.HTTPRequest, error) {
+			return mcpGet(a.DatasetsPath()), nil
+		}),
+		"dataset": ref("GET /v1/artifacts/{id}/datasets/{name}", dataset, func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
+			name, err := in.reqStr("dataset")
+			version, _, verErr := in.num("version")
+			if err := errors.Join(err, verErr); err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return mcpGet(a.DatasetPath(name, version)), nil
+		}),
+		"dataset_rows": bound(ref("GET /v1/artifacts/{id}/datasets/{name}/rows", dataset, func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
+			name, err := in.reqStr("dataset")
+			cols, colErr := in.strList("columns")
+			o := request.DatasetRowsOpts{Columns: cols}
+			var verErr, offErr, limErr error
+			o.Version, _, verErr = in.num("version")
+			o.Offset, _, offErr = in.num("offset")
+			o.Limit, _, limErr = in.num("limit")
+			if err := errors.Join(err, colErr, verErr, offErr, limErr); err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return mcpGet(a.DatasetRowsPath(name, o)), nil
+		}), false),
+		"dataset_versions": ref("GET /v1/artifacts/{id}/datasets/{name}/versions", dataset, func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
+			name, err := in.reqStr("dataset")
+			limit, _, limErr := in.num("limit")
+			if err := errors.Join(err, limErr); err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return mcpGet(a.DatasetVersionsPath(name, limit)), nil
+		}),
+		"dataset_append": ref("POST /v1/artifacts/{id}/datasets/{name}/rows",
+			Input{"artifact": "weekly-sales", "workspace": "ws1", "dataset": "notes", "columns": []any{"at", "text"}, "rows": []any{[]any{"2026-12-05", "called"}}},
+			func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
+				name, err := in.reqStr("dataset")
+				cols, colErr := in.strList("columns")
+				if colErr == nil && len(cols) == 0 {
+					colErr = errors.New(`input field "columns" is required`)
+				}
+				var rows [][]string
+				rowErr := in.decode("rows", &rows)
+				if err := errors.Join(err, colErr, rowErr); err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return a.DatasetAppend(name, cols, rows), nil
 			}),
 		"snapshots": ref("GET /v1/artifacts/{id}/snapshots", one, func(a request.ArtifactRef, _ string, in Input) (request.HTTPRequest, error) {
 			limit, _, err := in.num("limit")

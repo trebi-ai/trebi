@@ -1,6 +1,8 @@
 package api_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/api"
+	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/store"
 )
@@ -723,4 +726,147 @@ func TestArtifactRecordsRoute(t *testing.T) {
 	if code, m = e.do(t, http.MethodGet, "/v1/artifacts/"+id+"/records?limit=x", nil); code != 400 {
 		t.Fatalf("bad limit: %d %v", code, m)
 	}
+}
+
+const notesManifest = `{"entry":"index.html","capabilities":{"data":{}},"datasets":{"notes":{"write":true},"plain":{}}}`
+
+func TestDatasetRoutes(t *testing.T) {
+	base, wsID := newDatasetApp(t)
+	u := base + "/v1/artifacts/board/datasets"
+	q := "?workspace=" + wsID
+
+	code, m, _ := doJSON(t, http.MethodGet, u+q, nil)
+	items, _ := m["items"].([]any)
+	if code != 200 || len(items) != 2 {
+		t.Fatalf("list: %d %v", code, m)
+	}
+
+	for i, text := range []string{"a", "b", "c"} {
+		body := map[string]any{"columns": []string{"text"}, "rows": [][]string{{text}}}
+		if code, m, _ = doJSON(t, http.MethodPost, u+"/notes/rows"+q, body); code != 201 || m["version"] != float64(i+1) {
+			t.Fatalf("append %d: %d %v", i, code, m)
+		}
+	}
+
+	code, m, _ = doJSON(t, http.MethodGet, u+"/notes"+q, nil)
+	files, _ := m["files"].([]any)
+	if code != 200 || m["version"] != float64(3) || m["rows"] != float64(3) || len(files) != 3 {
+		t.Fatalf("index: %d %v", code, m)
+	}
+	if code, m, _ = doJSON(t, http.MethodGet, u+"/notes"+q+"&version=2", nil); code != 200 || m["rows"] != float64(2) {
+		t.Fatalf("index v2: %d %v", code, m)
+	}
+
+	code, m, _ = doJSON(t, http.MethodGet, u+"/notes/rows"+q, nil)
+	rows, _ := m["rows"].([]any)
+	if code != 200 || m["total"] != float64(3) || len(rows) != 3 {
+		t.Fatalf("rows: %d %v", code, m)
+	}
+	code, m, _ = doJSON(t, http.MethodGet, u+"/notes/rows"+q+"&offset=1&limit=1&columns=text", nil)
+	rows, _ = m["rows"].([]any)
+	if code != 200 || len(rows) != 1 || fmt.Sprint(rows[0]) != "[b]" {
+		t.Fatalf("page: %d %v", code, m)
+	}
+	if code, m, _ = doJSON(t, http.MethodGet, u+"/notes/rows"+q+"&limit=0", nil); code != 400 {
+		t.Fatalf("bad limit: %d %v", code, m)
+	}
+
+	code, m, _ = doJSON(t, http.MethodGet, u+"/notes/versions"+q, nil)
+	items, _ = m["items"].([]any)
+	if code != 200 || len(items) != 3 {
+		t.Fatalf("versions: %d %v", code, m)
+	}
+
+	// No write: true gives 403, and so does an unknown dataset.
+	body := map[string]any{"columns": []string{"text"}, "rows": [][]string{{"x"}}}
+	for _, name := range []string{"plain", "nope"} {
+		if code, m, _ = doJSON(t, http.MethodPost, u+"/"+name+"/rows"+q, body); code != 403 || errCode(m) != "not_declared" {
+			t.Fatalf("append %s: %d %v", name, code, m)
+		}
+	}
+	// A dataset with no source cannot refresh.
+	if code, m, _ = doJSON(t, http.MethodPost, base+"/v1/artifacts/board/refresh"+q, map[string]any{"dataset": "nope"}); code < 400 {
+		t.Fatalf("refresh unknown: %d %v", code, m)
+	}
+}
+
+func TestContentLinkDataRange(t *testing.T) {
+	base, wsID := newDatasetApp(t)
+	body := map[string]any{"columns": []string{"text"}, "rows": [][]string{{"a"}, {"b"}}}
+	if code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts/board/datasets/notes/rows?workspace="+wsID, body); code != 201 {
+		t.Fatalf("append: %d %v", code, m)
+	}
+	code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts/board/versions/latest/link?workspace="+wsID, map[string]any{})
+	url, _ := m["url"].(string)
+	if code != 200 || url == "" {
+		t.Fatalf("link: %d %v", code, m)
+	}
+	get := func(method, path string, hdr ...string) (int, http.Header, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest(method, base+path, nil)
+		for i := 0; i+1 < len(hdr); i += 2 {
+			req.Header.Set(hdr[i], hdr[i+1])
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header, b
+	}
+
+	code, h, raw := get(http.MethodGet, url+"data/notes/_dataset.json")
+	var idx artifacts.DatasetIndex
+	if err := json.Unmarshal(raw, &idx); err != nil || code != 200 || h.Get("Cache-Control") != "no-cache" ||
+		h.Get("Access-Control-Allow-Origin") != "*" || !strings.Contains(h.Get("Access-Control-Expose-Headers"), "Content-Range") ||
+		idx.Rows != 2 || len(idx.Files) != 1 {
+		t.Fatalf("index: %d %v %s", code, h, raw)
+	}
+
+	file := url + "data/notes/" + idx.Files[0].Path
+	code, h, whole := get(http.MethodGet, file)
+	if code != 200 || h.Get("Accept-Ranges") != "bytes" || !strings.Contains(h.Get("Cache-Control"), "immutable") || len(whole) < 12 ||
+		string(whole[:4]) != "PAR1" {
+		t.Fatalf("file: %d %v", code, h)
+	}
+	code, h, tail := get(http.MethodGet, file, "Range", "bytes=-8")
+	if code != http.StatusPartialContent || !bytes.Equal(tail, whole[len(whole)-8:]) ||
+		h.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", len(whole)-8, len(whole)-1, len(whole)) {
+		t.Fatalf("range: %d %v", code, h)
+	}
+	if code, _, _ = get(http.MethodGet, file, "If-None-Match", h.Get("ETag")); code != http.StatusNotModified {
+		t.Fatalf("etag: %d", code)
+	}
+
+	code, h, _ = get(http.MethodOptions, file, "Origin", "null", "Access-Control-Request-Method", "GET", "Access-Control-Request-Headers", "range")
+	if code != http.StatusNoContent || h.Get("Access-Control-Allow-Origin") != "*" || !strings.Contains(h.Get("Access-Control-Allow-Headers"), "Range") {
+		t.Fatalf("preflight: %d %v", code, h)
+	}
+
+	for _, p := range []string{"data/notes/part-nope.parquet", "data/nope/_dataset.json", "data/notes/../x", "data/notes/"} {
+		if code, _, _ = get(http.MethodGet, url+p); code != 404 {
+			t.Fatalf("%s: %d", p, code)
+		}
+	}
+	if code, _, _ = get(http.MethodGet, strings.Replace(url, "/a/", "/a/x", 1)+"data/notes/_dataset.json"); code != 403 {
+		t.Fatalf("tampered: %d", code)
+	}
+}
+
+// newDatasetApp makes an app artifact with the datasets of notesManifest.
+func newDatasetApp(t *testing.T) (base, wsID string) {
+	t.Helper()
+	_, base = startTestServerSeeded(t, api.Options{}, nil)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID = addWorkspace(t, base, wsDir, "data")
+	files := []any{
+		map[string]any{"path": "index.html", "content": "<p>x</p>"},
+		map[string]any{"path": "trebi.json", "content": notesManifest},
+	}
+	if code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "board", "files": files}); code != 201 {
+		t.Fatalf("put: %d %v", code, m)
+	}
+	return base, wsID
 }

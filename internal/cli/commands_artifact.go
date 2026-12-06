@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/base64"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -148,9 +149,49 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 			{
 				Name:      "refresh",
 				ArgsUsage: "<artifact>",
-				Usage:     "run the sources of a live artifact and store a snapshot",
-				Flags:     []cli.Flag{ws(), &cli.StringSliceFlag{Name: "input", Usage: "parameter value as name=value; repeat it"}, jsonFlag()},
-				Action:    runArtifactRefresh,
+				Usage:     "run the sources of a live artifact or its datasets",
+				Flags: []cli.Flag{ws(), &cli.StringFlag{Name: "dataset", Usage: "refresh this dataset only; the default is all datasets with a source"},
+					&cli.StringSliceFlag{Name: "input", Usage: "parameter value as name=value; repeat it"}, jsonFlag()},
+				Action: runArtifactRefresh,
+			},
+			{
+				Name:      "data",
+				ArgsUsage: "<artifact>",
+				Usage:     "list the datasets of an artifact, or read and write one",
+				Flags:     []cli.Flag{ws(), jsonFlag()},
+				Action:    runArtifactData,
+				Commands: []*cli.Command{
+					{
+						Name:      "show",
+						ArgsUsage: "<artifact> <dataset>",
+						Usage:     "show the index of a dataset: the columns, the files, and the first rows",
+						Flags:     []cli.Flag{ws(), &cli.IntFlag{Name: "version", Usage: "a data version; the default is the newest"}, jsonFlag()},
+						Action:    runArtifactDataShow,
+					},
+					{
+						Name:      "rows",
+						ArgsUsage: "<artifact> <dataset>",
+						Usage:     "read rows of a dataset",
+						Flags: []cli.Flag{ws(), &cli.StringFlag{Name: "columns", Usage: "column names, separated by commas"},
+							&cli.IntFlag{Name: "offset", Usage: "rows to skip"}, &cli.IntFlag{Name: "limit", Usage: "rows to read; 1000 at most"},
+							&cli.IntFlag{Name: "version", Usage: "a data version; the default is the newest"}, jsonFlag()},
+						Action: runArtifactDataRows,
+					},
+					{
+						Name:      "history",
+						ArgsUsage: "<artifact> <dataset>",
+						Usage:     "list the kept data versions of a dataset",
+						Flags:     []cli.Flag{ws(), &cli.IntFlag{Name: "limit", Usage: "page size"}, jsonFlag()},
+						Action:    runArtifactDataHistory,
+					},
+					{
+						Name:      "append",
+						ArgsUsage: "<artifact> <dataset>",
+						Usage:     "add rows from a CSV file with a header line to a dataset that trebi.json marks as writable",
+						Flags:     []cli.Flag{ws(), &cli.StringFlag{Name: "file", Usage: "the CSV file; the default is stdin"}, jsonFlag()},
+						Action:    runArtifactDataAppend,
+					},
+				},
 			},
 			{
 				Name:      "snapshots",
@@ -938,12 +979,32 @@ func runArtifactRefresh(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	var snap artifacts.Snapshot
-	if err := client.DoHTTP(a.Refresh(inputs), &snap); err != nil {
+	var raw json.RawMessage
+	if err := client.DoHTTP(a.Refresh(c.String("dataset"), inputs), &raw); err != nil {
 		return err
 	}
 	if c.Bool("json") {
-		return encodeJSON(c, snap)
+		return encodeJSON(c, raw)
+	}
+	var data struct {
+		Items []artifacts.DatasetVersion `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &data); err == nil && data.Items != nil {
+		for _, dv := range data.Items {
+			if dv.Error != "" {
+				fmt.Fprintf(outWriter(c), "%s: failed, the data stays at version %d: %s\n", dv.Name, dv.Version, dv.Error)
+				continue
+			}
+			fmt.Fprintf(outWriter(c), "%s: version %d, %d rows (%d ms)\n", dv.Name, dv.Version, dv.Rows, dv.TookMS)
+			for _, w := range dv.Warnings {
+				fmt.Fprintf(outWriter(c), "  %s\n", w)
+			}
+		}
+		return nil
+	}
+	var snap artifacts.Snapshot
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return err
 	}
 	fmt.Fprintf(outWriter(c), "snapshot %s of %s@%d (%d ms)\n", snap.ID, a.Ref, snap.VersionN, snap.TookMS)
 	for name, msg := range snap.Errors {
@@ -1116,5 +1177,170 @@ func runArtifactSchedule(_ context.Context, c *cli.Command) error {
 		return nil
 	}
 	fmt.Fprintf(outWriter(c), "%s refreshes on %s\n", a.Ref, art.Schedule)
+	return nil
+}
+
+func runArtifactData(_ context.Context, c *cli.Command) error {
+	a, _, err := artifactArg(c, "data <artifact>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Items []artifacts.Dataset `json:"items"`
+	}
+	if err := client.GetJSON(a.DatasetsPath(), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	tbl := newTable(outWriter(c), []string{"Dataset", "Version", "Rows", "Bytes", "Files", "As of", "Source", "Refresh", "Write", "Error"})
+	for _, d := range body.Items {
+		asOf := "-"
+		if d.AsOf != nil {
+			asOf = d.AsOf.Local().Format("2006-01-02 15:04")
+		}
+		tbl.AppendRow(table.Row{d.Name, d.Version, d.Rows, d.Bytes, d.Files, asOf, cmp.Or(d.Source, "-"), cmp.Or(d.Refresh, "-"),
+			d.Writable, truncateDisplay(d.Error, 60)})
+	}
+	renderTable(tbl)
+	return nil
+}
+
+func datasetArg(c *cli.Command, usage string) (request.ArtifactRef, string, error) {
+	if c.Args().Len() < 2 {
+		return request.ArtifactRef{}, "", fmt.Errorf("usage: trebi artifact data %s", usage)
+	}
+	name, _ := request.SplitArtifactRef(c.Args().First())
+	return request.ArtifactRef{Ref: name, Workspace: c.String("workspace")}, c.Args().Get(1), nil
+}
+
+func runArtifactDataShow(_ context.Context, c *cli.Command) error {
+	a, name, err := datasetArg(c, "show <artifact> <dataset>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var idx artifacts.DatasetIndex
+	if err := client.GetJSON(a.DatasetPath(name, c.Int("version")), &idx); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, idx)
+	}
+	out := outWriter(c)
+	fmt.Fprintf(out, "version %d, %d rows, as of %s\n", idx.Version, idx.Rows, idx.AsOf.Local().Format("2006-01-02 15:04"))
+	cols := make([]string, len(idx.Schema))
+	for i, col := range idx.Schema {
+		cols[i] = col.Name + " (" + string(col.Type) + ")"
+	}
+	fmt.Fprintf(out, "columns: %s\n", strings.Join(cols, ", "))
+	files := newTable(out, []string{"File", "Rows", "Bytes"})
+	for _, f := range idx.Files {
+		files.AppendRow(table.Row{f.Path, f.Rows, f.Bytes})
+	}
+	renderTable(files)
+	return nil
+}
+
+func runArtifactDataRows(_ context.Context, c *cli.Command) error {
+	a, name, err := datasetArg(c, "rows <artifact> <dataset>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	o := request.DatasetRowsOpts{Version: c.Int("version"), Offset: c.Int("offset"), Limit: c.Int("limit")}
+	if cols := c.String("columns"); cols != "" {
+		o.Columns = strings.Split(cols, ",")
+	}
+	var page artifacts.RowsPage
+	if err := client.GetJSON(a.DatasetRowsPath(name, o), &page); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, page)
+	}
+	heads := make([]string, len(page.Schema))
+	for i, col := range page.Schema {
+		heads[i] = col.Name
+	}
+	tbl := newTable(outWriter(c), heads)
+	for _, r := range page.Rows {
+		row := make(table.Row, len(r))
+		for i, v := range r {
+			row[i] = truncateDisplay(fmt.Sprint(cmp.Or(v, "")), 40)
+		}
+		tbl.AppendRow(row)
+	}
+	renderTable(tbl)
+	fmt.Fprintf(outWriter(c), "%d of %d rows, version %d\n", len(page.Rows), page.Total, page.Version)
+	return nil
+}
+
+func runArtifactDataHistory(_ context.Context, c *cli.Command) error {
+	a, name, err := datasetArg(c, "history <artifact> <dataset>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Items []artifacts.DatasetVersion `json:"items"`
+	}
+	if err := client.GetJSON(a.DatasetVersionsPath(name, c.Int("limit")), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	tbl := newTable(outWriter(c), []string{"Version", "Reason", "Actor", "Rows", "Bytes", "Took (ms)", "When", "Warnings"})
+	for _, v := range body.Items {
+		tbl.AppendRow(table.Row{v.Version, v.Reason, cmp.Or(v.Actor, "-"), v.Rows, v.Bytes, v.TookMS,
+			v.CreatedAt.Local().Format("2006-01-02 15:04"), len(v.Warnings)})
+	}
+	renderTable(tbl)
+	return nil
+}
+
+func runArtifactDataAppend(_ context.Context, c *cli.Command) error {
+	a, name, err := datasetArg(c, "append <artifact> <dataset> [--file <csv>]")
+	if err != nil {
+		return err
+	}
+	text, err := readFileOrStdin(c.String("file"))
+	if err != nil {
+		return err
+	}
+	recs, err := csv.NewReader(strings.NewReader(text)).ReadAll()
+	if err != nil {
+		return fmt.Errorf("read CSV: %w", err)
+	}
+	if len(recs) < 2 {
+		return errors.New("the CSV needs a header line and at least one row")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var dv artifacts.DatasetVersion
+	if err := client.DoHTTP(a.DatasetAppend(name, recs[0], recs[1:]), &dv); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, dv)
+	}
+	fmt.Fprintf(outWriter(c), "%s: version %d, %d rows\n", name, dv.Version, dv.Rows)
 	return nil
 }

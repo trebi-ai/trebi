@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const goldenPath = "testdata/schema-v89.sql"
+const goldenPath = "testdata/schema-v90.sql"
 
 func TestBaseSchemaMatchesGolden(t *testing.T) {
 	t.Parallel()
@@ -462,5 +462,38 @@ func TestMigration89(t *testing.T) {
 	var left int
 	if err := s.DB().QueryRow(`SELECT count(*) FROM artifact_ask_usage`).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("usage rows after an artifact delete: %d (err %v)", left, err)
+	}
+}
+
+func TestMigration90(t *testing.T) {
+	t.Parallel()
+	s, err := OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, q := range []string{
+		`INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES ('w', 'w', '/w', 't', 't')`,
+		`INSERT INTO artifacts (id, workspace_id, owner_kind, owner_id, name, title, kind, latest_version, created_at, updated_at)
+		 VALUES ('art_1', 'w', 'assistant', '', 'r', 'R', 'app', 1, 't', 't')`,
+		`INSERT INTO artifact_datasets (artifact_id, name, version) VALUES ('art_1', 'deals', 1)`,
+		`INSERT INTO dataset_versions (artifact_id, name, version, index_sha256, reason, rows, bytes, created_at) VALUES ('art_1', 'deals', 1, 'x', 'refresh', 2, 3, 't')`,
+		`INSERT INTO dataset_files (artifact_id, name, version, path, sha256, rows, bytes) VALUES ('art_1', 'deals', 1, 'part-1.parquet', 'y', 2, 3)`,
+	} {
+		if _, err := s.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.DB().Exec(`INSERT INTO dataset_files (artifact_id, name, version, path, sha256, rows, bytes) VALUES ('art_1', 'deals', 2, 'p', 'z', 1, 1)`); err == nil {
+		t.Fatal("a file of a missing version must fail")
+	}
+	if _, err := s.DB().Exec(`DELETE FROM artifacts WHERE id = 'art_1'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"artifact_datasets", "dataset_versions", "dataset_files"} {
+		var left int
+		if err := s.DB().QueryRow(`SELECT count(*) FROM ` + table).Scan(&left); err != nil || left != 0 {
+			t.Fatalf("%s rows after an artifact delete: %d (err %v)", table, left, err)
+		}
 	}
 }
