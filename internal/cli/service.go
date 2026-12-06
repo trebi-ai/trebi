@@ -23,6 +23,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/api"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/daemon"
+	"github.com/trebi-ai/trebi/internal/elements"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/platform"
@@ -763,7 +764,11 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	drain := drainFlag == "1" || shadow
 	extSet := appStateFor(c).ext
 	cp := daemon.New(st, daemon.Options{Shadow: shadow, Drain: drain, Ext: extSet, Version: api.Version})
-	opts := api.Options{Shadow: shadow, Drain: drain, Ext: extSet}
+	lib, err := elements.New(elements.FS())
+	if err != nil {
+		return err
+	}
+	opts := api.Options{Shadow: shadow, Drain: drain, Ext: extSet, Elements: lib}
 	// Only a daemon that launchd runs can restart itself.
 	if os.Getenv("XPC_SERVICE_NAME") == platform.DaemonLabel {
 		opts.Restarter = appStateFor(c).platform

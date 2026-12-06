@@ -1,0 +1,28 @@
+/* The shadcn/ui variables follow the --t-* tokens of the host, so a page changes with the theme. */
+:root {
+	--background: var(--t-background);
+	--foreground: var(--t-foreground);
+	--card: var(--t-panel);
+	--card-foreground: var(--t-foreground);
+	--popover: var(--t-panel);
+	--popover-foreground: var(--t-foreground);
+	--primary: var(--t-primary);
+	--primary-foreground: var(--t-primary-foreground);
+	--secondary: var(--t-muted);
+	--secondary-foreground: var(--t-foreground);
+	--muted: var(--t-muted);
+	--muted-foreground: var(--t-muted-foreground);
+	--accent: var(--t-accent);
+	--accent-foreground: var(--t-foreground);
+	--destructive: var(--t-fail);
+	--destructive-foreground: var(--t-background);
+	--border: var(--t-border-strong);
+	--input: var(--t-border-strong);
+	--ring: var(--t-primary);
+	--radius: var(--t-radius);
+}
+
+body {
+	background: var(--background);
+	color: var(--foreground);
+}

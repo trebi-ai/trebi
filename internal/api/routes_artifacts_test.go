@@ -14,6 +14,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/elements"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/store"
 )
@@ -875,4 +876,131 @@ func newDatasetApp(t *testing.T) (base, wsID string) {
 		t.Fatalf("put: %d %v", code, m)
 	}
 	return base, wsID
+}
+
+// TestElementsRoute serves the embedded builds at /_t/ outside the /v1 chain.
+func TestElementsRoute(t *testing.T) {
+	lib := newElementsLibrary(t)
+	_, base := startTestServerSeeded(t, api.Options{Elements: lib}, nil)
+	// A plain transport keeps the gzip bytes and does not add Accept-Encoding.
+	client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	get := func(method, path string, hdr ...string) (int, http.Header, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest(method, base+path, nil)
+		for i := 0; i+1 < len(hdr); i += 2 {
+			req.Header.Set(hdr[i], hdr[i+1])
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header, b
+	}
+
+	code, h, body := get(http.MethodGet, "/_t/elements@1/trebi.js")
+	if code != 200 || h.Get("Content-Type") != "text/javascript" || h.Get("Cache-Control") != "no-cache" || h.Get("ETag") == "" ||
+		h.Get("Access-Control-Allow-Origin") != "*" || h.Get("Cross-Origin-Resource-Policy") != "cross-origin" || len(body) == 0 {
+		t.Fatalf("entry: %d %v", code, h)
+	}
+	if code, _, _ = get(http.MethodGet, "/_t/elements@1/trebi.js", "If-None-Match", h.Get("ETag")); code != http.StatusNotModified {
+		t.Fatalf("etag: %d", code)
+	}
+	if code, h, _ = get(http.MethodGet, "/_t/react@1/boot.js"); code != 200 || h.Get("Content-Type") != "text/javascript" {
+		t.Fatalf("react: %d %v", code, h)
+	}
+	if code, h, _ = get(http.MethodGet, "/_t/react@1/importmap.json"); code != 200 || h.Get("Content-Type") != "application/json" {
+		t.Fatalf("import map: %d %v", code, h)
+	}
+	// The DuckDB WASM is a gzip file that goes out as stored, with its own type.
+	var wasm string
+	for _, b := range lib.Builds() {
+		for name := range b.Files {
+			if strings.HasSuffix(name, ".wasm") && b.Key() == "elements@1" {
+				wasm = "/_t/" + b.Key() + "/" + name
+			}
+		}
+	}
+	if wasm == "" {
+		t.Fatal("elements@1 has no wasm file")
+	}
+	code, h, _ = get(http.MethodGet, wasm, "Accept-Encoding", "gzip")
+	if code != 200 || h.Get("Content-Type") != "application/wasm" || h.Get("Content-Encoding") != "gzip" ||
+		!strings.Contains(h.Get("Cache-Control"), "immutable") {
+		t.Fatalf("wasm: %d %v", code, h)
+	}
+	if code, h, _ = get(http.MethodHead, wasm); code != 200 || h.Get("Content-Type") != "application/wasm" || h.Get("Content-Encoding") != "" {
+		t.Fatalf("wasm head: %d %v", code, h)
+	}
+	if code, h, _ = get(http.MethodOptions, "/_t/elements@1/trebi.js", "Origin", "null", "Access-Control-Request-Method", "GET"); code != http.StatusNoContent || h.Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("preflight: %d %v", code, h)
+	}
+	for _, p := range []string{"/_t/elements@9/trebi.js", "/_t/elements@1/nope.js", "/_t/elements@1/", "/_t/elements@1/manifest.json", "/_t/1/trebi.js"} {
+		if code, h, _ = get(http.MethodGet, p); code != 404 || h.Get("Access-Control-Allow-Origin") != "*" {
+			t.Fatalf("%s: %d %v", p, code, h)
+		}
+	}
+	if code, _, _ = get(http.MethodGet, "/_t/elements@1/../x"); code != 404 {
+		t.Fatalf("dotdot: %d", code)
+	}
+}
+
+func TestElementsRouteWithoutLibrary(t *testing.T) {
+	_, base := startTestServerSeeded(t, api.Options{}, nil)
+	resp, err := http.Get(base + "/_t/elements@1/trebi.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Fatalf("code = %d", resp.StatusCode)
+	}
+}
+
+func TestHealthElements(t *testing.T) {
+	lib := newElementsLibrary(t)
+	_, base := startTestServerSeeded(t, api.Options{Elements: lib}, nil)
+	code, body, _ := doJSON(t, http.MethodGet, base+"/v1/system/health", nil)
+	versions, _ := body["elements"].(map[string]any)
+	if code != 200 || len(versions) != 2 || versions["elements@1"] == "" || versions["elements@1"] != lib.Builds()[0].Version || versions["react@1"] == nil {
+		t.Fatalf("health: %d %v", code, body)
+	}
+	_, base = startTestServerSeeded(t, api.Options{}, nil)
+	if _, body, _ = doJSON(t, http.MethodGet, base+"/v1/system/health", nil); body["elements"] != nil {
+		t.Fatalf("no library must omit elements: %v", body)
+	}
+}
+
+func TestManifestElementsMajor(t *testing.T) {
+	_, base := startTestServerSeeded(t, api.Options{Elements: newElementsLibrary(t)}, nil)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "majors")
+	put := func(major string) (int, map[string]any) {
+		files := []any{
+			map[string]any{"path": "index.html", "content": "<p>x</p>"},
+			map[string]any{"path": "trebi.json", "content": `{"entry":"index.html","elements":"` + major + `"}`},
+		}
+		code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "page", "files": files})
+		return code, m
+	}
+	if code, m := put("1"); code != 201 {
+		t.Fatalf("major 1: %d %v", code, m)
+	}
+	code, m := put("9")
+	f, _ := errDetails(m)["fields"].([]any)
+	if code != 422 || len(f) != 1 || f[0].(map[string]any)["field"] != "manifest.elements" ||
+		f[0].(map[string]any)["message"] != "Trebi has no elements version 9" {
+		t.Fatalf("major 9: %d %v", code, m)
+	}
+}
+
+func newElementsLibrary(t *testing.T) *elements.Library {
+	t.Helper()
+	lib, err := elements.New(elements.FS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lib
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/conversations"
+	"github.com/trebi-ai/trebi/internal/elements"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -667,6 +668,21 @@ func (s *Server) contentData(w http.ResponseWriter, r *http.Request, token, rest
 		h.Set("Cache-Control", "private, max-age=31536000, immutable")
 	}
 	http.ServeContent(w, r, "", time.Time{}, rs)
+}
+
+// handleElementsAsset serves /_t/<lib>@<major>/<file> from the embedded
+// trebi-elements builds. It sits outside the /v1 chain, as /a/ does.
+func (s *Server) handleElementsAsset(w http.ResponseWriter, r *http.Request, rest string) {
+	key, name, _ := strings.Cut(rest, "/")
+	err := s.elements.Serve(w, r, key, name)
+	switch {
+	case err == nil:
+	case errors.Is(err, elements.ErrNotFound):
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		writeErr(w, http.StatusNotFound, "not_found", err.Error())
+	default:
+		s.log.Warn("elements.serve", "path", r.URL.Path, "err", err)
+	}
 }
 
 // contentPreflight answers the CORS preflight of a read from a page. It

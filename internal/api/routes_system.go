@@ -144,6 +144,13 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if uv := s.uiVersion(); uv != "" {
 		body["ui_version"] = uv
 	}
+	if builds := s.elements.Builds(); len(builds) > 0 {
+		versions := map[string]string{}
+		for _, b := range builds {
+			versions[b.Key()] = b.Version
+		}
+		body["elements"] = versions
+	}
 	writeJSON(w, http.StatusOK, body)
 }
 

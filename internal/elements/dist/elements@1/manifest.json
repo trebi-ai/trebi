@@ -1,0 +1,186 @@
+{
+	"lib": "elements",
+	"major": "1",
+	"version": "0.0.0",
+	"files": {
+		"assets/duckdb-browser-eh.worker-CwdVMcbT.js": {
+			"sha256": "c2f68af84d26d679498af89dcac74efa482053f1e5d087bd0bf94a3cee5faa60",
+			"size": 188713,
+			"immutable": true,
+			"raw_sha256": "fa889e6068c40426dea67c08cf16ce0cad7404eae94f6a2522adcabb5898eb93",
+			"encoding": "gzip"
+		},
+		"assets/duckdb-eh-CfdE9-rk.wasm": {
+			"sha256": "af3a12e3d76cf37b8ad629f90b50027e7109621998ee136abc584fefe541cc04",
+			"size": 8090177,
+			"immutable": true,
+			"raw_sha256": "3abdec74989dcc54d2f2ea5621f611f3c45db1e7dff2f408476014d82beb2029",
+			"encoding": "gzip"
+		},
+		"assets/duckdb-ext/v1.5.4/wasm_eh/parquet.duckdb_extension.wasm": {
+			"sha256": "e7200c8f59a77d388778e1461ff377a2ab6cab9e019fad42520cce8ac0f69037",
+			"size": 739313,
+			"immutable": true,
+			"raw_sha256": "4845705bbd69fc9ad52878d96a505c73cae4a6c509822079cc2413e5eb437f95",
+			"encoding": "gzip"
+		},
+		"chunks/CoordinateSystem-DPDKRjj9.js": {
+			"sha256": "2a8023bbad91f31705d3f8345ba3cc4568250c403e9f04e1b9b3f24cea90233e",
+			"size": 179,
+			"immutable": true
+		},
+		"chunks/GridModel-CeFGNAMZ.js": {
+			"sha256": "56f76417ea562a2143b54feda2e6eb1201d054b1edbb0d9dcd734de5bcd347cd",
+			"size": 12579,
+			"immutable": true,
+			"raw_sha256": "30479b7cd637eae9bd1ffdf00ac3e49834cbd77c45be3bf1bf6602f551f37d2a",
+			"encoding": "gzip"
+		},
+		"chunks/arc-BjsVB49r.js": {
+			"sha256": "18dc26994d9d5f613b14dd8c8b79eb66c8b830dc72d2853ac9caa4d0540cbb0f",
+			"size": 20456,
+			"immutable": true
+		},
+		"chunks/axisBand-m8CT4Zjv.js": {
+			"sha256": "22a71d53277e98fc1592eddd1dae655bc5471af3be4e1d05df1d957c9e931fa1",
+			"size": 5138,
+			"immutable": true
+		},
+		"chunks/axisHelper-CwzMsHb7.js": {
+			"sha256": "154c631320f653aadfbbe2f869ab92a84dd81fd965d2e2de169bd9017c2b71a7",
+			"size": 25020,
+			"immutable": true
+		},
+		"chunks/bar-DIn-ncuV.js": {
+			"sha256": "f8d95df379a4f28c2a9269f7c7ea408a225d770cf5b35ff3c4a6f6b00db4178b",
+			"size": 10498,
+			"immutable": true,
+			"raw_sha256": "3a491bb2631758d7e4c76a236f1a4fdb75d67c10055560e33fd81a6e84c7120f",
+			"encoding": "gzip"
+		},
+		"chunks/core-Cgksved4.js": {
+			"sha256": "9337d378d049765baf238e47df4d1cd5b0e4f22f37bd630795960dd05bba7409",
+			"size": 36962,
+			"immutable": true,
+			"raw_sha256": "d454b2ebdd12581742453e6312e53a4dc07c7808040bd9f5d05cacf3db3cb999",
+			"encoding": "gzip"
+		},
+		"chunks/createClipPathFromCoordSys-C6-pA0ry.js": {
+			"sha256": "19b4914bb13dcfd716a6264954e97d6aeef17b06e5ac66e7df7a41c7b4b03502",
+			"size": 3028,
+			"immutable": true
+		},
+		"chunks/createDimensions-Bv0CD-5Y.js": {
+			"sha256": "39a510a082acb0cdd118a38640b378ef99ae2e79eec297b62f2c7bcdaec317d1",
+			"size": 3738,
+			"immutable": true
+		},
+		"chunks/createSeriesData-CkZaOLeW.js": {
+			"sha256": "97005a410784bd207c0b9de6b7dc8f6892f1a494e7b2f30c7ec5f558b2b0ba07",
+			"size": 4892,
+			"immutable": true
+		},
+		"chunks/dataSample-DOTvn0kn.js": {
+			"sha256": "82d25ddf0a5f4abb1838957323fde17663657036a1987d70c0a660c676f92037",
+			"size": 1586,
+			"immutable": true
+		},
+		"chunks/duckdb-CnXkZa80.js": {
+			"sha256": "a4c42c1495171b8b453e94556bd0bc581868410731a694fee326e984fcff6e8a",
+			"size": 57443,
+			"immutable": true,
+			"raw_sha256": "705e4d92dc42d66fcd859127bfa852e0f22094c5e720c31e693c8d04d05b5b2c",
+			"encoding": "gzip"
+		},
+		"chunks/extension-BzMhdOlg.js": {
+			"sha256": "118354b3d1a51c9b1830edd0257b05d55dfdea7f08606390e9fd8304f09909b4",
+			"size": 140411,
+			"immutable": true,
+			"raw_sha256": "e6f16f9e504fa3deb110e368b47611a89a29c889e97a25dd8aa91688eceac89b",
+			"encoding": "gzip"
+		},
+		"chunks/funnel-B34-IzuA.js": {
+			"sha256": "00e6592bde300080b70e3d266684e35cf628c8f2d04266f102fb139bc4283668",
+			"size": 10871,
+			"immutable": true
+		},
+		"chunks/helper-DIIpxYC1.js": {
+			"sha256": "5dfe702a64129d4cc81a775a946ffb5d63989f8032609a280a3ea206fa57416c",
+			"size": 6357,
+			"immutable": true
+		},
+		"chunks/hyparquet-CxxKYjMl.js": {
+			"sha256": "791d42a6930dbfc0135fc5c84190da5952f64e34a582b2ef121d5dac8e27b847",
+			"size": 24956,
+			"immutable": true,
+			"raw_sha256": "578cf6968142e3eaa596984666cf1438793c53715c65dd1e78201144ebacfebc",
+			"encoding": "gzip"
+		},
+		"chunks/installSimple-BbXOD7Pu.js": {
+			"sha256": "fd34e528596e83da160e43d57c695c3d55a2730017f74d73db8c1bcb019ec8e7",
+			"size": 12364,
+			"immutable": true,
+			"raw_sha256": "f52229e96f746b3e9c69197c74312ff7d1ea98bfcbe3cbbcfebf3020ae884c28",
+			"encoding": "gzip"
+		},
+		"chunks/labelGuideHelper-DxQckbXs.js": {
+			"sha256": "49822e6301d7c505511dd1c57717734e2d5172b2106b1480c1027eed1df5a2ee",
+			"size": 5414,
+			"immutable": true
+		},
+		"chunks/labelLayoutHelper-Du1L9XVS.js": {
+			"sha256": "1b31360b50eda4082b3723e8273704d5bca4d6472517ba635320625b46eded94",
+			"size": 4625,
+			"immutable": true
+		},
+		"chunks/line-CbwI31wO.js": {
+			"sha256": "b89b3b4d5d1f3d950af55fdf0a73b4a011b3e3ea99d7618acbe1cb29e51cdd59",
+			"size": 32245,
+			"immutable": true
+		},
+		"chunks/point-BKfgr-ib.js": {
+			"sha256": "59d180c4413de3eb4ca2d458189b0dffe84010ccd5d6502c47c025ddfe264259",
+			"size": 9552,
+			"immutable": true
+		},
+		"chunks/points-D2yrYdxc.js": {
+			"sha256": "ef489cff109901ebd0a52f7db758ec3a15d0bb6d31946ad0db50c2bb793c8b3a",
+			"size": 10958,
+			"immutable": true
+		},
+		"chunks/rect-4VCJVGq3.js": {
+			"sha256": "95ca81c8303ea3c543610ee065d4e5163d747a748346582285d8e8922aa4c297",
+			"size": 14763,
+			"immutable": true,
+			"raw_sha256": "b1b31a02734b802529ac0a66b8525602a6506ad1479cae762563fea3b470e4c8",
+			"encoding": "gzip"
+		},
+		"chunks/registry-Dx_0tfD6.js": {
+			"sha256": "60d919d351e545f08bb07dea870d01a6db60b051acbb08e1f6c5eaa960544f36",
+			"size": 14300,
+			"immutable": true
+		},
+		"chunks/sectorHelper-DG5cbASr.js": {
+			"sha256": "08b1fd67d78dec4835405a90e747d17ac727dfc542da87c2ff3d7f49f434917b",
+			"size": 369,
+			"immutable": true
+		},
+		"index.js": {
+			"sha256": "87f57c2b2609300c4a534eee8322d17b3a8d53640da409865844c35d08388911",
+			"size": 24768,
+			"immutable": false,
+			"raw_sha256": "ea8b3056a4a526c2d16ef3488ad6969aee70e4b25e0ed14049161f72d57219a6",
+			"encoding": "gzip"
+		},
+		"trebi-chart-1.schema.json": {
+			"sha256": "2035d327a67a98844d2d5c2160165fe94f39f72aafa248214c01ebd9b723f032",
+			"size": 3456,
+			"immutable": false
+		},
+		"trebi.js": {
+			"sha256": "3b660ceac78d364a995083efb358e476c677530b045da4aec71646ce9b888e7a",
+			"size": 12390,
+			"immutable": false
+		}
+	}
+}

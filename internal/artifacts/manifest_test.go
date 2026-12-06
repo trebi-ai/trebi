@@ -2,6 +2,7 @@ package artifacts
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -180,5 +181,32 @@ func TestManifestSchemaFixtures(t *testing.T) {
 	}
 	if got := slices.Sorted(slices.Values(doc.Properties.Capabilities.PropertyNames.Enum)); !slices.Equal(got, slices.Sorted(slices.Values(capabilityKeys))) {
 		t.Fatalf("schema capabilities %v differ from the parser %v", got, capabilityKeys)
+	}
+}
+
+type fakeMajors map[string]bool
+
+func (f fakeMajors) Has(lib, major string) bool { return f[lib+"@"+major] }
+
+func TestManifestElementsMajor(t *testing.T) {
+	t.Parallel()
+	put := func(s *Service, elements string) error {
+		m := `{"type":"app","entry":"index.html","elements":"` + elements + `"}`
+		_, err := putFiles(t, s, PutOpts{Files: []FileInput{{Path: "index.html", Data: []byte("<p>1</p>")}, {Path: "trebi.json", Data: []byte(m)}}})
+		return err
+	}
+	s := newTestService(t, nil, nil).WithElements(fakeMajors{"elements@1": true})
+	if err := put(s, "1"); err != nil {
+		t.Fatalf("major 1: %v", err)
+	}
+	var ie *InvalidError
+	err := put(s, "9")
+	if !errors.As(err, &ie) || len(ie.Fields) != 1 || ie.Fields[0].Field != "manifest.elements" ||
+		ie.Fields[0].Message != "Trebi has no elements version 9" {
+		t.Fatalf("major 9: %v", err)
+	}
+	// With no library wired, the check is off.
+	if err := put(newTestService(t, nil, nil), "9"); err != nil {
+		t.Fatalf("no library: %v", err)
 	}
 }
