@@ -1,0 +1,13 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "error",
+  "id": "c1",
+  "error": {
+    "code": "too_large",
+    "message": "the file is too large",
+    "details": {
+      "what": "download",
+      "limit": 67108864
+    }
+  }
+}

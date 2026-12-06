@@ -1,0 +1,11 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "request",
+  "id": "d4",
+  "capability": "db",
+  "method": "delete",
+  "args": {
+    "collection": "notes",
+    "key": "deal-5521"
+  }
+}

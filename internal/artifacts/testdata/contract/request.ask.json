@@ -1,0 +1,19 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "request",
+  "id": "a1",
+  "capability": "ask",
+  "method": "ask",
+  "args": {
+    "prompt": "Which deals are at risk? Answer as a JSON list of ids.",
+    "data": {
+      "deals": [
+        {
+          "id": "5521",
+          "days_idle": 41
+        }
+      ]
+    },
+    "format": "json"
+  }
+}

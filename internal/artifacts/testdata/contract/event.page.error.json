@@ -1,0 +1,9 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "event",
+  "name": "page.error",
+  "data": {
+    "message": "Cannot read properties of undefined",
+    "stack": "TypeError: Cannot read properties of undefined\n    at render (app.js:12:5)"
+  }
+}

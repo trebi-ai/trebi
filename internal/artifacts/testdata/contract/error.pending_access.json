@@ -1,0 +1,9 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "error",
+  "id": "c1",
+  "error": {
+    "code": "pending_access",
+    "message": "the user has not allowed this operation yet"
+  }
+}

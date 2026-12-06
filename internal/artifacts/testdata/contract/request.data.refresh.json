@@ -1,0 +1,13 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "request",
+  "id": "t2",
+  "capability": "data",
+  "method": "refresh",
+  "args": {
+    "dataset": "deals",
+    "inputs": {
+      "period": "7d"
+    }
+  }
+}

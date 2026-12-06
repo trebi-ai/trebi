@@ -1,0 +1,25 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "response",
+  "id": "c3",
+  "result": {
+    "operations": [
+      {
+        "connection": "hubspot",
+        "operation": "deals.list",
+        "label": "List deals",
+        "write": false,
+        "access": "allowed",
+        "gate": "on"
+      },
+      {
+        "connection": "hubspot",
+        "operation": "deals.update",
+        "label": "Update a deal",
+        "write": true,
+        "access": "allowed",
+        "gate": "ask"
+      }
+    ]
+  }
+}

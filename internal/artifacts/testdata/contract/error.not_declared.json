@@ -1,0 +1,13 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "error",
+  "id": "c1",
+  "error": {
+    "code": "not_declared",
+    "message": "capability connectors does not list operation hubspot.deals.delete",
+    "details": {
+      "capability": "connectors",
+      "name": "hubspot.deals.delete"
+    }
+  }
+}

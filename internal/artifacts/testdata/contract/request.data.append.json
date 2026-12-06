@@ -1,0 +1,12 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "request",
+  "id": "t3",
+  "capability": "data",
+  "method": "append",
+  "args": {
+    "dataset": "notes",
+    "columns": ["deal_id", "text"],
+    "rows": [["5521", "Call on Tuesday"]]
+  }
+}

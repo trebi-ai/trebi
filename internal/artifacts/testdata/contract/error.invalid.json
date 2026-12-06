@@ -1,0 +1,17 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "error",
+  "id": "c1",
+  "error": {
+    "code": "invalid",
+    "message": "input is not valid",
+    "details": {
+      "fields": [
+        {
+          "field": "stage",
+          "message": "is required"
+        }
+      ]
+    }
+  }
+}

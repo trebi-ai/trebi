@@ -1,0 +1,9 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "error",
+  "id": "c1",
+  "error": {
+    "code": "not_allowed",
+    "message": "the user denied this operation"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "response",
+  "id": "s1",
+  "result": {
+    "name": "deals.csv",
+    "bytes": 18
+  }
+}

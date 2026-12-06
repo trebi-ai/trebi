@@ -1,0 +1,9 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "response",
+  "id": "a2",
+  "result": {
+    "text": "Deal 5521 is at risk: it has been idle for 41 days.",
+    "took_ms": 3100
+  }
+}

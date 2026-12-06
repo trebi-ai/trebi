@@ -1,0 +1,13 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "response",
+  "id": "c1",
+  "result": {
+    "format": "rows",
+    "rows": {
+      "columns": ["id", "name", "amount"],
+      "values": [["5521", "Acme renewal", "12000"], ["5522", "Globex", "4800"]]
+    },
+    "took_ms": 412
+  }
+}

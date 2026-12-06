@@ -1,0 +1,19 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "response",
+  "id": "d3",
+  "result": {
+    "items": [
+      {
+        "collection": "notes",
+        "key": "deal-5521",
+        "doc": {
+          "text": "Call on Tuesday"
+        },
+        "revision": 3,
+        "updated_at": "2026-12-05T10:16:00Z"
+      }
+    ],
+    "next_after": "deal-5521"
+  }
+}

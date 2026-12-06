@@ -1,0 +1,15 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "request",
+  "id": "d2",
+  "capability": "db",
+  "method": "put",
+  "args": {
+    "collection": "notes",
+    "key": "deal-5521",
+    "doc": {
+      "text": "Call on Tuesday"
+    },
+    "if_revision": 2
+  }
+}
