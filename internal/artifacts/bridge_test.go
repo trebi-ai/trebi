@@ -37,6 +37,9 @@ var (
 		"request.ask":       "ask.ask",
 		"request.data.list": "data.list", "request.data.refresh": "data.refresh", "request.data.append": "data.append",
 		"request.downloads.save": "downloads.save",
+		"request.assets.put":     "assets.put", "request.assets.list": "assets.list",
+		"request.comments.list": "comments.list", "request.comments.add": "comments.add",
+		"request.user.get": "user.get",
 	}
 	responseFiles = map[string]string{ //nolint:gochecknoglobals // static test table
 		"response.connectors.call.rows": "connectors.call", "response.connectors.call.json": "connectors.call",
@@ -46,6 +49,9 @@ var (
 		"response.ask.text": "ask.ask", "response.ask.json": "ask.ask",
 		"response.data.list": "data.list", "response.data.refresh": "data.refresh", "response.data.append": "data.append",
 		"response.downloads.save": "downloads.save",
+		"response.assets.put":     "assets.put", "response.assets.list": "assets.list",
+		"response.comments.list": "comments.list", "response.comments.add": "comments.add",
+		"response.user.get": "user.get",
 	}
 	eventData = map[string]func() any{ //nolint:gochecknoglobals // static test table
 		EventDatasetChanged: func() any { return &DatasetChangedData{} },
@@ -54,6 +60,11 @@ var (
 		EventParams:         func() any { return &map[string]string{} },
 		EventPageError:      func() any { return &PageErrorData{} },
 		EventCanvasOpen:     func() any { return &CanvasOpenData{} },
+
+		EventCommentFocus:    func() any { return &CommentFocusData{} },
+		EventCommentsChanged: nil,
+		EventSnapshot:        func() any { return &SnapshotData{} },
+		EventSnapshotResult:  func() any { return &SnapshotResultData{} },
 	}
 )
 
@@ -106,7 +117,7 @@ func TestContractFixtures(t *testing.T) {
 		strictRoundTrip(t, name+" result", r.Result, methods[key].result())
 	}
 
-	for _, name := range []string{"hello", "ready", "cancel"} {
+	for _, name := range []string{"hello", "ready", "ready.doc", "cancel"} {
 		mark(name)
 	}
 	var hello Hello
@@ -116,8 +127,12 @@ func TestContractFixtures(t *testing.T) {
 	strictRoundTrip(t, "ready", readFixture(t, "ready"), &ready)
 	expectEqual(t, FrameReady, ready.Type)
 	for _, c := range ready.Capabilities {
-		expectTrue(t, slices.Contains([]Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownloads}, c), "unknown capability %q", c)
+		expectTrue(t, slices.Contains(bridgeCaps, c), "unknown capability %q", c)
 	}
+	var docReady Ready
+	strictRoundTrip(t, "ready.doc", readFixture(t, "ready.doc"), &docReady)
+	expectEqual(t, "doc", docReady.Artifact.Type)
+	expectEqual(t, []Capability{CapAssets, CapComments, CapUser}, docReady.Capabilities)
 	var cancel Cancel
 	strictRoundTrip(t, "cancel", readFixture(t, "cancel"), &cancel)
 	expectEqual(t, FrameCancel, cancel.Type)
@@ -213,7 +228,7 @@ func TestHeadCheck(t *testing.T) {
 
 func TestProtocolNames(t *testing.T) {
 	t.Parallel()
-	for _, c := range []Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownloads} {
+	for _, c := range bridgeCaps {
 		expectTrue(t, slices.Contains(capabilityKeys, string(c)), "unknown capability key %q", c)
 	}
 	codes := ErrorCodes()
@@ -636,6 +651,11 @@ func methodTable() []method {
 		{"data.refresh", func() any { return &DataRefreshArgs{} }, func() any { return &DatasetVersion{} }},
 		{"data.append", func() any { return &DataAppendArgs{} }, func() any { return &DatasetVersion{} }},
 		{"downloads.save", func() any { return &DownloadsSaveArgs{} }, func() any { return &DownloadsSaveResult{} }},
+		{"assets.put", func() any { return &AssetsPutArgs{} }, func() any { return &AssetsPutResult{} }},
+		{"assets.list", none, func() any { return &AssetsListResult{} }},
+		{"comments.list", func() any { return &CommentsListArgs{} }, func() any { return &CommentsListResult{} }},
+		{"comments.add", func() any { return &CommentsAddArgs{} }, func() any { return &Comment{} }},
+		{"user.get", none, func() any { return &UserGetResult{} }},
 	}
 }
 

@@ -171,8 +171,12 @@ func (s *Service) Link(ctx context.Context, id string, n int, viewer string, ttl
 	if err != nil {
 		return Link{}, err
 	}
-	// The shell page of a React page is at the root, so __build/ resolves from it.
-	if strings.Contains(v.Entry, "/") && !page {
+	doc, err := s.isDoc(ctx, id)
+	if err != nil {
+		return Link{}, err
+	}
+	// The shell page of a React page and the viewer of a doc are at the root.
+	if strings.Contains(v.Entry, "/") && !page && !doc {
 		segs := strings.Split(v.Entry, "/")
 		for i, seg := range segs {
 			segs[i] = url.PathEscape(seg)
@@ -199,6 +203,9 @@ func (s *Service) OpenLink(ctx context.Context, token, path string) (io.ReadClos
 	if rc, f, ok, err := s.openPage(ctx, v, path); ok || err != nil {
 		return rc, f, c, err
 	}
+	if rc, f, ok, err := s.openDoc(ctx, v, path); ok || err != nil {
+		return rc, f, c, err
+	}
 	if path == "" {
 		path = v.Entry
 	}
@@ -214,11 +221,58 @@ func (s *Service) isPage(ctx context.Context, id string, v Version) (bool, error
 	if s.jsx == nil || !isJSXEntry(v.Entry) {
 		return false, nil
 	}
+	kind, err := s.kindOf(ctx, id)
+	return kind == KindApp, err
+}
+
+func (s *Service) kindOf(ctx context.Context, id string) (Kind, error) {
 	var kind string
-	if err := s.st.DB().QueryRowContext(ctx, `SELECT kind FROM artifacts WHERE id=?`, id).Scan(&kind); err != nil {
-		return false, err
+	err := s.st.DB().QueryRowContext(ctx, `SELECT kind FROM artifacts WHERE id=?`, id).Scan(&kind)
+	return Kind(kind), err
+}
+
+func (s *Service) isDoc(ctx context.Context, id string) (bool, error) {
+	kind, err := s.kindOf(ctx, id)
+	return kind == KindDoc, err
+}
+
+// docViewerMajor is the elements build whose viewer page opens a doc when the
+// manifest names no major.
+const docViewerMajor = "1"
+
+// openDoc serves the viewer page of a doc at the root of its link. The
+// viewer reads doc.md, so that name gives the entry when the entry is in a
+// folder. It reports ok false when v is not a doc or p names a bundle file.
+func (s *Service) openDoc(ctx context.Context, v Version, p string) (rc io.ReadCloser, f File, ok bool, err error) {
+	if p != "" && p != DocEntry {
+		return nil, File{}, false, nil
 	}
-	return Kind(kind) == KindApp, nil
+	if ok, err = s.isDoc(ctx, v.ArtifactID); !ok || err != nil {
+		return nil, File{}, false, err
+	}
+	if p == DocEntry {
+		if v.Entry == DocEntry {
+			return nil, File{}, false, nil
+		}
+		rc, f, err = s.OpenFile(ctx, v.ArtifactID, v.N, v.Entry)
+		return rc, f, true, err
+	}
+	major := docViewerMajor
+	if v.Manifest != nil && v.Manifest.Elements != "" {
+		major = v.Manifest.Elements
+	}
+	var body []byte
+	if s.majors != nil {
+		body, err = s.majors.ReadFile("elements@"+major, "doc.html")
+	} else {
+		err = ErrNotFound
+	}
+	if err != nil {
+		return nil, File{}, true, fmt.Errorf("%w: the viewer of elements %s", ErrNotFound, major)
+	}
+	sum := sha256.Sum256(body)
+	f = File{Path: "doc.html", MIME: "text/html; charset=utf-8", SHA256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(body))}
+	return io.NopCloser(bytes.NewReader(body)), f, true, nil
 }
 
 // openPage serves the shell page and the build files of a React page. It

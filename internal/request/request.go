@@ -3798,6 +3798,93 @@ func (a ArtifactRef) FilePath(n, path string) string {
 	return a.path("/versions/"+url.PathEscape(n)+"/files/"+strings.Join(segs, "/"), nil)
 }
 
+// ArtifactCommentFilter is the query of the comment list.
+type ArtifactCommentFilter struct {
+	Version int
+	State   string
+}
+
+// CommentsPath builds GET /v1/artifacts/{id}/comments.
+func (a ArtifactRef) CommentsPath(f ArtifactCommentFilter) string {
+	q := map[string]string{}
+	if f.Version > 0 {
+		q["version"] = strconv.Itoa(f.Version)
+	}
+	if f.State != "" {
+		q["state"] = f.State
+	}
+	return a.path("/comments", q)
+}
+
+// ArtifactCommentAdd is the body of POST /v1/artifacts/{id}/comments. Give
+// Block or Quote for a new thread, or ParentID for a reply.
+type ArtifactCommentAdd struct {
+	Text     string
+	Version  int
+	ParentID string
+	Block    string
+	Quote    string
+	Prefix   string
+	Suffix   string
+	Send     bool
+}
+
+// CommentAdd builds POST /v1/artifacts/{id}/comments.
+func (a ArtifactRef) CommentAdd(c ArtifactCommentAdd) HTTPRequest {
+	body := map[string]any{"text": c.Text}
+	if c.Version > 0 {
+		body["version"] = c.Version
+	}
+	if c.ParentID != "" {
+		body["parent_id"] = c.ParentID
+	}
+	anchor := map[string]string{}
+	for k, v := range map[string]string{"block": c.Block, "quote": c.Quote, "prefix": c.Prefix, "suffix": c.Suffix} {
+		if v != "" {
+			anchor[k] = v
+		}
+	}
+	if len(anchor) > 0 {
+		body["anchor"] = anchor
+	}
+	if c.Send {
+		body["send"] = true
+	}
+	return HTTPRequest{Method: "POST", Path: a.path("/comments", nil), Body: body}
+}
+
+// CommentUpdate builds PATCH /v1/artifacts/{id}/comments/{cid}. A nil state
+// or text stays. ifRevision 0 sends no If-Match.
+func (a ArtifactRef) CommentUpdate(cid string, state, text *string, ifRevision int) HTTPRequest {
+	body := map[string]any{}
+	if state != nil {
+		body["state"] = *state
+	}
+	if text != nil {
+		body["text"] = *text
+	}
+	req := HTTPRequest{Method: "PATCH", Path: a.path("/comments/"+url.PathEscape(cid), nil), Body: body}
+	if ifRevision > 0 {
+		req.IfMatch = strconv.Itoa(ifRevision)
+	}
+	return req
+}
+
+// CommentDelete builds DELETE /v1/artifacts/{id}/comments/{cid}.
+func (a ArtifactRef) CommentDelete(cid string) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: a.path("/comments/"+url.PathEscape(cid), nil)}
+}
+
+// Export builds POST /v1/artifacts/{id}/versions/{n}/export. format is md,
+// html, or docx. images maps a block id to a picture (png base64 or svg).
+func (a ArtifactRef) Export(n, format string, images map[string]any) HTTPRequest {
+	body := map[string]any{"format": format}
+	if len(images) > 0 {
+		body["images"] = images
+	}
+	return HTTPRequest{Method: "POST", Path: a.path("/versions/"+url.PathEscape(n)+"/export", nil), Body: body}
+}
+
 func (a ArtifactRef) path(tail string, q map[string]string) string {
 	if q == nil {
 		q = map[string]string{}

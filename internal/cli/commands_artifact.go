@@ -266,6 +266,16 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 				Flags:     []cli.Flag{ws(), jsonFlag()},
 				Action:    runArtifactChat,
 			},
+			artifactCommentCommand(ws, jsonFlag),
+			{
+				Name:      "export",
+				ArgsUsage: "<artifact>[@n]",
+				Usage:     "write a doc as a Markdown, HTML, or Word file",
+				Flags: []cli.Flag{ws(),
+					&cli.StringFlag{Name: "format", Aliases: []string{"f"}, Value: "md", Usage: "md | html | docx"},
+					&cli.StringFlag{Name: "out", Aliases: []string{"o"}, Usage: "write the file to this path; docx and zip need it"}},
+				Action: runArtifactExport,
+			},
 			{
 				Name:      "rm",
 				Aliases:   []string{"delete"},

@@ -5,14 +5,16 @@
   "description": "The manifest of an artifact bundle.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["entry"],
+  "if": {"properties": {"type": {"const": "doc"}}, "required": ["type"]},
+  "then": {"properties": {"entry": {"pattern": "\\.md$"}}},
+  "else": {"required": ["entry"]},
   "properties": {
     "type": {
-      "description": "The kind of the bundle. Only app is open. doc and canvas come later.",
-      "enum": ["app"]
+      "description": "The kind of the bundle. app and doc are open. canvas comes later.",
+      "enum": ["app", "doc"]
     },
     "entry": {
-      "description": "The path of the file that the viewer opens.",
+      "description": "The path of the file that the viewer opens. A doc defaults to doc.md and needs a .md file.",
       "type": "string",
       "minLength": 1,
       "maxLength": 256

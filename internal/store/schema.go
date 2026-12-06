@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 92
+const SchemaVersion = 93
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -162,6 +162,26 @@ func migrations() []string {
 		UPDATE artifacts SET schedule = '', deliver_json = '';`,
 		// 92: the build of a React page. A derived blob holds the JS and CSS that esbuild makes from the entry. It is empty for other pages.
 		`ALTER TABLE artifact_versions ADD COLUMN build_sha256 TEXT NOT NULL DEFAULT '';`,
+		// 93: the comments of a doc. A comment anchors to a block id or to a quote of one version. A reply names its parent.
+		`CREATE TABLE artifact_comments (
+			id              TEXT PRIMARY KEY,
+			artifact_id     TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+			version_n       INTEGER NOT NULL,
+			parent_id       TEXT NOT NULL DEFAULT '',
+			block_id        TEXT NOT NULL DEFAULT '',
+			quote           TEXT NOT NULL DEFAULT '',
+			prefix          TEXT NOT NULL DEFAULT '',
+			suffix          TEXT NOT NULL DEFAULT '',
+			text            TEXT NOT NULL,
+			author_kind     TEXT NOT NULL,
+			author          TEXT NOT NULL DEFAULT '',
+			state           TEXT NOT NULL DEFAULT 'open',
+			conversation_id TEXT NOT NULL DEFAULT '',
+			revision        INTEGER NOT NULL DEFAULT 1,
+			created_at      TEXT NOT NULL,
+			updated_at      TEXT NOT NULL
+		);
+		CREATE INDEX artifact_comments_artifact ON artifact_comments(artifact_id, created_at);`,
 	}
 }
 

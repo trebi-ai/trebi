@@ -348,6 +348,9 @@ func (s *Service) chatContext(ctx context.Context, a *Artifact, convID string, n
 	line := fmt.Sprintf("This chat is about artifact %s (%s), version %d. Read it with `trebi artifact get %s@%d`. "+
 		"Change text with `trebi artifact edit %s --path <file> --base %d --old <text> --new <text>`. "+
 		"Save files with `trebi artifact put %s --dir <folder> --base %d`.", a.Title, a.Name, n, a.Name, n, a.Name, n, a.Name, n)
+	if a.Kind == KindDoc {
+		line += fmt.Sprintf(" Read the comments with `trebi artifact comment ls %s`. Answer one with `trebi artifact comment reply %s <comment-id> \"<text>\"`.", a.Name, a.Name)
+	}
 	if err := s.cont.AppendSystem(ctx, convID, line); err != nil {
 		return err
 	}

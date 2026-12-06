@@ -16,6 +16,8 @@ Inside a run, the artifact belongs to the job or agent of the run. Only the run 
 
 A React page is one `.jsx` or `.tsx` file with a default export component. Trebi makes it an app and builds it when you save. A compile error fails the save with the field `files.<path>:<line>:<col>`. A bare import must name a package that Trebi serves (react, lucide-react, recharts, lodash, d3, mathjs, papaparse, xlsx, chart.js, shadcn/ui at `@/components/ui/<name>`, and a few more); the error lists them. The build is not a file of the bundle, and the folder `__build/` is reserved.
 
+A doc has `"type": "doc"` in `trebi.json`. Its entry is a Markdown file; the default is `doc.md`. Trebi shows a doc in the doc viewer. An element block is a top-level fence such as ```` ```t-chart #revenue ```` with a JSON body; each block needs a unique `id`. A doc can have comments. A comment points at a block (`block`), at a quote of the text (`quote`, with `prefix` and `suffix` to tell equal quotes apart), or at both. Use `comments` to read them, `comment` to add one or to reply, and `export` to get the doc as a file.
+
 A bundle is a version with many files, for example a page with `index.html`, `app.js`, and `style.css`. A file has a path with `/` as separator, with no `..`, no leading `/`, and at most 256 bytes. A bundle holds at most 512 files, 25 MiB for each file, and 256 MiB in all; a save over a limit fails with `too_large` (413). The optional file `trebi.json` is the manifest: `{"type": "app", "entry": "index.html"}`. The entry is the file that Trebi shows first. With no manifest, the entry is the only file, else `index.html`. A save with `put` keeps the one-file form. On an artifact with many files, `put` fails with `invalid`; use `put_files`.
 
 ## Actions
@@ -230,6 +232,49 @@ Send an artifact by email on a schedule. Each send refreshes the datasets that h
 List the mails that sent a version of this artifact.
 - `artifact` (string, required): artifact id or name.
 - `workspace` (string, optional): workspace id or name. Required with a name.
+
+### comments
+List the comments of a doc. A reply has a `parent_id`. `orphaned` is true when the anchor is not in the version that you read.
+- `artifact` (string, required): artifact id, name, or `name@n` of a doc.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `version` (number, optional): the version that decides `orphaned`. The default is the latest.
+- `state` (string, optional): `open`, `sent`, or `resolved`. Replies follow their thread.
+
+### comment
+Add a comment to a doc, or reply to one. Give `block` or `quote` for a new thread. Give `parent_id` for a reply; the reply takes the anchor of its parent. A comment of an agent or a run never goes to the owner. The reply is the comment.
+- `artifact` (string, required): artifact id, name, or `name@n` of a doc.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `text` (string, required): the comment.
+- `version` (number, optional): the version that the anchor is in. The default is the latest.
+- `block` (string, optional): an element block id.
+- `quote` (string, optional): text of the doc, without Markdown marks. With `block`, the quote must be in that block.
+- `prefix` (string, optional): the text before the quote.
+- `suffix` (string, optional): the text after the quote.
+- `parent_id` (string, optional): the id of the comment to reply to.
+- `send` (boolean, optional): send the comment of the user to the owner agent in the chat of the artifact.
+
+### comment_update
+Resolve or reopen a thread, or change the text of a comment. With `revision`, a change that does not start from that revision fails with `precondition_failed` (412).
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `comment` (string, required): comment id.
+- `state` (string, optional): `open`, `sent`, or `resolved`.
+- `text` (string, optional): the new text.
+- `revision` (number, optional): the revision that you read.
+
+### comment_delete
+Delete a comment and its replies. An agent run cannot delete a comment.
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `comment` (string, required): comment id.
+
+### export
+Write a version of a doc as a file. `md` gives the Markdown, or a zip with the files of `assets/` that the doc links. `html` gives one page. `docx` gives a Word file. In `html` and `docx`, an element block is a table of its dataset, because the assistant makes no pictures. A text result comes back as is. A zip or a Word file comes back as `{"content": "<base64>", "encoding": "base64"}`. A large file is cut at `max_bytes`; use the CLI (`trebi artifact export`) for large files.
+- `artifact` (string, required): artifact id, name, or `name@n` of a doc.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `version` (number, optional): version number. The default is the version in `name@n`, else the latest.
+- `format` (string, required): `md`, `html`, or `docx`.
+- `max_bytes` (number, optional): cap on the reply size.
 
 ### ask
 Ask the owner of an artifact for a change. The text goes to the chat of the artifact as a message of the user, the same chat that `chat` opens. The reply stays in that chat. The reply is `{"via": "conversation", "conversation_id"}`. A run cannot ask.

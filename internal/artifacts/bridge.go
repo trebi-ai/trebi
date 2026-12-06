@@ -2,8 +2,10 @@ package artifacts
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -48,10 +50,21 @@ const (
 	CapDB         Capability = "db"
 	CapAsk        Capability = "ask"
 	CapDownloads  Capability = "downloads"
+	CapAssets     Capability = "assets"
+	CapComments   Capability = "comments"
+	CapUser       Capability = "user"
 )
 
-// Event names. The daemon side or the host sends the first four to the page.
-// The page sends page.error and canvas.open to the host.
+// bridgeCaps lists the capabilities that the daemon or the host answers, in
+// the order of the Ready frame.
+//
+//nolint:gochecknoglobals // static table, never mutated
+var bridgeCaps = []Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownloads, CapAssets, CapComments, CapUser}
+
+// Event names. The daemon side or the host sends dataset.changed,
+// access.changed, theme, params, comments.changed, and snapshot to the page.
+// The page sends page.error, canvas.open, comment.focus, and snapshot.result
+// to the host.
 const (
 	EventDatasetChanged = "dataset.changed"
 	EventAccessChanged  = "access.changed"
@@ -59,6 +72,11 @@ const (
 	EventParams         = "params"
 	EventPageError      = "page.error"
 	EventCanvasOpen     = "canvas.open"
+
+	EventCommentFocus    = "comment.focus"
+	EventCommentsChanged = "comments.changed"
+	EventSnapshot        = "snapshot"
+	EventSnapshotResult  = "snapshot.result"
 )
 
 // Error codes of a bridge error frame. A code is also the code of the /v1
@@ -199,6 +217,22 @@ type (
 	}
 	CanvasOpenData struct {
 		Board string `json:"board"`
+	}
+	// CommentFocusData names a comment, or a block, that the person clicked.
+	CommentFocusData struct {
+		Comment string `json:"comment,omitempty"`
+		Block   string `json:"block,omitempty"`
+	}
+	// SnapshotData asks the page for an image of each block, or of the
+	// blocks that Blocks names.
+	SnapshotData struct {
+		Request string   `json:"request"`
+		Blocks  []string `json:"blocks,omitempty"`
+	}
+	// SnapshotResultData answers a SnapshotData with an image for each block id.
+	SnapshotResultData struct {
+		Request string                `json:"request"`
+		Images  map[string]BlockImage `json:"images"`
 	}
 )
 
@@ -378,6 +412,41 @@ type DownloadsSaveResult struct {
 	Bytes int64  `json:"bytes"`
 }
 
+// Arguments and results of the assets, comments and user methods.
+type (
+	// AssetsPutArgs uploads one file. The content is at most MaxDownloadBytes.
+	AssetsPutArgs struct {
+		Name          string `json:"name"`
+		MIME          string `json:"mime"`
+		ContentBase64 string `json:"content_base64"`
+	}
+	AssetsPutResult struct {
+		Path string `json:"path"`
+	}
+	AssetsListResult struct {
+		Assets []Asset `json:"assets"`
+	}
+	CommentsListArgs struct {
+		Version int          `json:"version,omitempty"`
+		State   CommentState `json:"state,omitempty"`
+	}
+	CommentsListResult struct {
+		Comments []Comment `json:"comments"`
+	}
+	CommentsAddArgs struct {
+		Anchor   Anchor `json:"anchor"`
+		Text     string `json:"text"`
+		ParentID string `json:"parent_id,omitempty"`
+		Send     bool   `json:"send,omitempty"`
+	}
+	// UserGetResult is who looks at the page. Role is owner here and viewer
+	// on a share.
+	UserGetResult struct {
+		Name string `json:"name"`
+		Role string `json:"role"`
+	}
+)
+
 // ErrUnavailable is a call to a capability that this daemon does not serve yet.
 var ErrUnavailable = errors.New("this capability is not available")
 
@@ -402,6 +471,9 @@ const (
 	writesPerMinute   = 10
 	writesPerDay      = 100
 	dbWritesPerMinute = 120
+	assetsPerMinute   = 20
+	commentsPerMinute = 30
+	sendsPerMinute    = 10
 	denyLimit         = 3 // denials within denyWindow that stop the writes for denyOff
 	denyWindow        = 10 * time.Minute
 	denyOff           = 10 * time.Minute
@@ -593,7 +665,7 @@ func (b *Bridge) Call(ctx context.Context, artifactID string, c BridgeCall) (Res
 	if req.ID == "" {
 		return Response{}, invalid("id", "is required")
 	}
-	if !slices.Contains([]Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownloads}, req.Capability) {
+	if !slices.Contains(bridgeCaps, req.Capability) {
 		return Response{}, invalid("capability", "unknown capability %q", req.Capability)
 	}
 	if !slices.Contains(p.declared(), req.Capability) {
@@ -609,6 +681,12 @@ func (b *Bridge) Call(ctx context.Context, artifactID string, c BridgeCall) (Res
 		result, err = b.db(ctx, p, req)
 	case CapAsk:
 		result, err = b.ask(ctx, p, req)
+	case CapAssets:
+		result, err = b.assets(ctx, p, req)
+	case CapComments:
+		result, err = b.comments(ctx, p, req)
+	case CapUser:
+		result, err = b.user(p, req)
 	case CapDownloads:
 		return Response{}, invalid("capability", "the host shell handles downloads; the daemon has no method for it")
 	default:
@@ -672,11 +750,13 @@ type page struct {
 // viewer is the owner for every link of this release.
 func (p page) viewer() Viewer { return Viewer{Kind: "owner", ID: "owner"} }
 
-// declared lists the capabilities that the manifest names.
+// declared lists the capabilities that the manifest names. A doc page has
+// comments and user with no declaration.
 func (p page) declared() []Capability {
 	out := []Capability{}
-	for _, c := range []Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownloads} {
-		if _, ok := p.manifest.Capabilities[string(c)]; ok {
+	for _, c := range bridgeCaps {
+		_, named := p.manifest.Capabilities[string(c)]
+		if named || (p.manifest.Type == KindDoc && (c == CapComments || c == CapUser)) {
 			out = append(out, c)
 		}
 	}
@@ -930,6 +1010,79 @@ func (b *Bridge) db(ctx context.Context, p page, req *Request) (any, error) {
 		})
 	}
 	return nil, invalid("method", "db has no method %q", req.Method)
+}
+
+// assets runs one method of the assets capability.
+func (b *Bridge) assets(ctx context.Context, p page, req *Request) (any, error) {
+	switch req.Method {
+	case "list":
+		if err := b.svc.lim.allow(p.a.ID+"|read", b.svc.now(), rate{readsPerMinute, time.Minute}); err != nil {
+			return nil, err
+		}
+		list, err := b.svc.Assets(ctx, p.a.ID, p.cap.N)
+		return AssetsListResult{Assets: list}, err
+	case "put":
+		var args AssetsPutArgs
+		if err := decodeArgs(req.Args, &args); err != nil {
+			return nil, err
+		}
+		raw, err := base64.StdEncoding.DecodeString(args.ContentBase64)
+		if err != nil {
+			return nil, invalid("args", "content_base64 is not base64")
+		}
+		ev := calledEvent{Artifact: p.a.ID, Workspace: p.a.Workspace, Viewer: p.viewer().ID, Version: p.cap.N, Capability: CapAssets, Method: "put"}
+		if err := b.svc.lim.allow(p.a.ID+"|asset", b.svc.now(), rate{assetsPerMinute, time.Minute}); err != nil {
+			b.svc.called(ctx, ev, "rate_limited", 0)
+			return nil, err
+		}
+		start := time.Now()
+		path, err := b.svc.PutAsset(ctx, p.a.ID, Origin{Kind: OriginUser, Author: pageActor, OwnerKind: OwnerAssistant}, args.Name, args.MIME, bytes.NewReader(raw))
+		b.svc.called(ctx, ev, map[bool]string{true: "ok", false: "failed"}[err == nil], time.Since(start))
+		return AssetsPutResult{Path: path}, err
+	}
+	return nil, invalid("method", "assets has no method %q", req.Method)
+}
+
+// comments runs one method of the comments capability. The page acts for the
+// owner. A comment that it sends goes to the owner agent, so sends have a
+// tighter limit.
+func (b *Bridge) comments(ctx context.Context, p page, req *Request) (any, error) {
+	now := b.svc.now()
+	switch req.Method {
+	case "list":
+		var args CommentsListArgs
+		if err := decodeArgs(req.Args, &args); err != nil {
+			return nil, err
+		}
+		if err := b.svc.lim.allow(p.a.ID+"|read", now, rate{readsPerMinute, time.Minute}); err != nil {
+			return nil, err
+		}
+		list, err := b.svc.Comments(ctx, p.a.ID, CommentFilter{Version: cmp.Or(args.Version, p.cap.N), State: args.State})
+		return CommentsListResult{Comments: list}, err
+	case "add":
+		var args CommentsAddArgs
+		if err := decodeArgs(req.Args, &args); err != nil {
+			return nil, err
+		}
+		if err := b.svc.lim.allow(p.a.ID+"|comment", now, rate{commentsPerMinute, time.Minute}); err != nil {
+			return nil, err
+		}
+		if args.Send {
+			if err := b.svc.lim.allow(p.a.ID+"|commentsend", now, rate{sendsPerMinute, time.Minute}); err != nil {
+				return nil, err
+			}
+		}
+		return b.svc.AddComment(ctx, nil, CommentOpts{ID: p.a.ID, Version: p.cap.N, ParentID: args.ParentID, Anchor: args.Anchor, Text: args.Text, Send: args.Send})
+	}
+	return nil, invalid("method", "comments has no method %q", req.Method)
+}
+
+// user runs the user capability.
+func (b *Bridge) user(p page, req *Request) (any, error) {
+	if req.Method != "get" {
+		return nil, invalid("method", "user has no method %q", req.Method)
+	}
+	return UserGetResult{Name: p.viewer().ID, Role: p.viewer().Kind}, nil
 }
 
 // decodeArgs reads the args of a request and refuses an unknown field.

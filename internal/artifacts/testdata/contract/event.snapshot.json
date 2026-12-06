@@ -1,0 +1,9 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "event",
+  "name": "snapshot",
+  "data": {
+    "request": "snap1",
+    "blocks": ["revenue", "churn"]
+  }
+}

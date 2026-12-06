@@ -1,0 +1,15 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "response",
+  "id": "a2",
+  "result": {
+    "assets": [
+      {
+        "path": "assets/3fa9c1d2-logo.png",
+        "name": "logo.png",
+        "mime": "image/png",
+        "bytes": 8
+      }
+    ]
+  }
+}

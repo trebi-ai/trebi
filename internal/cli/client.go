@@ -440,19 +440,28 @@ func (c *APIClient) FindWorkspace(id, remoteURL string) (name, path string, err 
 // doRaw sends a request that carries an If-Match, a raw body, or both. A
 // request with If-Match and a JSON Body still needs that body encoded.
 func (c *APIClient) doRaw(r request.HTTPRequest, out any) error {
+	raw, err := c.DoBytes(r)
+	if err != nil || out == nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
+}
+
+// DoBytes executes r and returns the response body, whatever its type.
+func (c *APIClient) DoBytes(r request.HTTPRequest) ([]byte, error) {
 	method := strings.ToUpper(r.Method)
 	payload := r.Raw
 	contentType := r.ContentType
 	if payload == nil && r.Body != nil {
 		var err error
 		if payload, err = json.Marshal(r.Body); err != nil {
-			return err
+			return nil, err
 		}
 		contentType = "application/json"
 	}
 	req, err := c.newRequest(context.Background(), method, r.Path, bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if payload != nil {
 		if contentType == "" {
@@ -465,17 +474,14 @@ func (c *APIClient) doRaw(r request.HTTPRequest, out any) error {
 	}
 	resp, err := c.httpFor(method, r.Path).Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
-		return &StatusError{Method: method, Path: r.Path, Status: resp.Status, Code: resp.StatusCode, Body: raw}
+		return nil, &StatusError{Method: method, Path: r.Path, Status: resp.Status, Code: resp.StatusCode, Body: raw}
 	}
-	if out == nil {
-		return nil
-	}
-	return json.Unmarshal(raw, out)
+	return raw, nil
 }
 
 // StreamEvents follows an SSE GET, decoding each `data:` line as a bus frame.
