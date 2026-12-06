@@ -67,16 +67,6 @@ func NewSharePasswords(shares *Shares, dir secrets.Dir) *SharePasswords {
 const sharePasswordCols = `p.id, p.name, p.cloud_id, p.password_version, p.revision, p.changed_at, p.created_at, p.updated_at,
   (SELECT count(*) FROM artifact_shares h WHERE h.password_id = p.id AND h.access = 'saved')`
 
-func scanSharePassword(row scanner) (SharePassword, error) {
-	var pw SharePassword
-	var changed, created, updated string
-	if err := row.Scan(&pw.ID, &pw.Name, &pw.cloudID, &pw.PasswordVersion, &pw.Revision, &changed, &created, &updated, &pw.UsedBy); err != nil {
-		return SharePassword{}, err
-	}
-	pw.ChangedAt, pw.CreatedAt, pw.UpdatedAt = parseTime(changed), parseTime(created), parseTime(updated)
-	return pw, nil
-}
-
 // List returns the saved passwords, sorted by name.
 func (p *SharePasswords) List(ctx context.Context) ([]SharePassword, error) {
 	rows, err := p.shares.st.DB().QueryContext(ctx, `SELECT `+sharePasswordCols+` FROM share_passwords p ORDER BY lower(p.name), p.id`)
@@ -155,16 +145,8 @@ func (p *SharePasswords) Add(ctx context.Context, name, password string) (ShareP
 // the viewer sessions of these shares. A cloud failure keeps the old value.
 // ifRevision 0 skips the revision check.
 func (p *SharePasswords) Change(ctx context.Context, ref string, patch SharePasswordPatch, ifRevision int64) (SharePassword, error) {
-	if patch.Name != nil {
-		*patch.Name = strings.TrimSpace(*patch.Name)
-		if err := checkPasswordName(*patch.Name); err != nil {
-			return SharePassword{}, err
-		}
-	}
-	if patch.Password != nil {
-		if err := checkPasswordValue(*patch.Password); err != nil {
-			return SharePassword{}, err
-		}
+	if err := patch.check(); err != nil {
+		return SharePassword{}, err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -196,61 +178,10 @@ func (p *SharePasswords) Change(ctx context.Context, ref string, patch SharePass
 	if err != nil {
 		return SharePassword{}, err
 	}
-	err = p.shares.st.WithBusTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE share_passwords SET name=?, cloud_id=?, password_version=?, revision=?, changed_at=?, updated_at=?
-  WHERE id=?`, pw.Name, pw.cloudID, pw.PasswordVersion, pw.Revision, fmtTime(pw.ChangedAt), fmtTime(now), pw.ID); err != nil {
-			return err
-		}
-		if _, err := store.AppendInTx(tx, pw.event("updated")); err != nil {
-			return err
-		}
-		for _, t := range targets {
-			if err := tx.QueryRowContext(ctx, `UPDATE artifact_shares SET password_version=?, revision=revision+1, updated_at=?
-  WHERE share_id=? RETURNING revision`, t.version, fmtTime(now), t.share.ID).Scan(&t.share.Revision); err != nil {
-				return err
-			}
-			t.share.PasswordVersion = t.version
-			if _, err := store.AppendInTx(tx, p.shares.event("updated", t.artifact, *t.share)); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
+	if err := p.saveChange(ctx, pw, targets, now); err != nil {
 		return SharePassword{}, err
 	}
 	return pw, nil
-}
-
-// rotate writes the new value of pw and sends it to the cloud when shares use
-// it. It returns the shares that the cloud changed. On a cloud error, the old
-// value stays. A cloud that lost the row (for example after a link to another
-// account) clears the cloud id; the next share that uses it makes a new row.
-func (p *SharePasswords) rotate(ctx context.Context, pw *SharePassword, value string) ([]cloudlink.SharePasswordShare, error) {
-	name := sharePasswordSecret + pw.ID
-	old, err := p.dir.Get(name)
-	if err != nil {
-		return nil, fmt.Errorf("read the saved password: %w", err)
-	}
-	if err := p.dir.Set(name, value); err != nil {
-		return nil, fmt.Errorf("save the saved password: %w", err)
-	}
-	if pw.cloudID == "" {
-		return nil, nil
-	}
-	rec, err := p.shares.cloud.ChangeSharePassword(ctx, pw.cloudID, cloudlink.SharePasswordRequest{Password: value})
-	var api *cloudlink.APIError
-	switch {
-	case err == nil:
-		return rec.Shares, nil
-	case errors.As(err, &api) && api.Status == 404:
-		pw.cloudID = ""
-		return nil, nil
-	}
-	if rerr := p.dir.Set(name, string(old)); rerr != nil {
-		p.log.Error("restore the saved password", "id", pw.ID, "err", rerr)
-	}
-	return nil, p.shares.cloudErr(err)
 }
 
 // rotatedShare is one share row whose password version a change raised.
@@ -258,32 +189,6 @@ type rotatedShare struct {
 	artifact Artifact
 	share    *Share
 	version  int
-}
-
-// rotatedShares finds the rows of the shares that the cloud changed and that use the saved password.
-func (p *SharePasswords) rotatedShares(ctx context.Context, id string, rotated []cloudlink.SharePasswordShare) ([]rotatedShare, error) {
-	var out []rotatedShare
-	for _, r := range rotated {
-		var artifactID string
-		err := p.shares.st.DB().QueryRowContext(ctx, `SELECT artifact_id FROM artifact_shares WHERE share_id=? AND password_id=?`,
-			r.ID, id).Scan(&artifactID)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue // a share that this machine no longer keeps
-		}
-		if err != nil {
-			return nil, err
-		}
-		a, err := p.shares.svc.Get(ctx, artifactID)
-		if err != nil {
-			return nil, err
-		}
-		sh, err := p.shares.Get(ctx, artifactID)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, rotatedShare{artifact: a, share: &sh, version: r.PasswordVersion})
-	}
-	return out, nil
 }
 
 // Delete removes a saved password that no share uses. The cloud row goes first.
@@ -382,23 +287,6 @@ func (pw SharePassword) event(action string) store.BusEvent {
 	}
 }
 
-func checkPasswordName(name string) error {
-	if n := utf8.RuneCountInString(name); n == 0 || n > sharePasswordName {
-		return invalid("name", "must have 1 to %d characters", sharePasswordName)
-	}
-	if strings.ContainsFunc(name, unicode.IsControl) {
-		return invalid("name", "must not have control characters")
-	}
-	return nil
-}
-
-func checkPasswordValue(v string) error {
-	if n := utf8.RuneCountInString(v); n < MinSharePassword || n > sharePasswordMax {
-		return invalid("password", "must have %d to %d characters", MinSharePassword, sharePasswordMax)
-	}
-	return nil
-}
-
 //go:embed sharewords.txt
 var shareWords string
 
@@ -432,4 +320,126 @@ func GeneratePassword() (string, error) {
 		return "", err
 	}
 	return strings.Join(append(parts, fmt.Sprintf("%02d", d)), "-"), nil
+}
+
+func scanSharePassword(row scanner) (SharePassword, error) {
+	var pw SharePassword
+	var changed, created, updated string
+	if err := row.Scan(&pw.ID, &pw.Name, &pw.cloudID, &pw.PasswordVersion, &pw.Revision, &changed, &created, &updated, &pw.UsedBy); err != nil {
+		return SharePassword{}, err
+	}
+	pw.ChangedAt, pw.CreatedAt, pw.UpdatedAt = parseTime(changed), parseTime(created), parseTime(updated)
+	return pw, nil
+}
+
+// rotate writes the new value of pw and sends it to the cloud when shares use
+// it. It returns the shares that the cloud changed. On a cloud error, the old
+// value stays. A cloud that lost the row (for example after a link to another
+// account) clears the cloud id; the next share that uses it makes a new row.
+func (p *SharePasswords) rotate(ctx context.Context, pw *SharePassword, value string) ([]cloudlink.SharePasswordShare, error) {
+	name := sharePasswordSecret + pw.ID
+	old, err := p.dir.Get(name)
+	if err != nil {
+		return nil, fmt.Errorf("read the saved password: %w", err)
+	}
+	if err := p.dir.Set(name, value); err != nil {
+		return nil, fmt.Errorf("save the saved password: %w", err)
+	}
+	if pw.cloudID == "" {
+		return nil, nil
+	}
+	rec, err := p.shares.cloud.ChangeSharePassword(ctx, pw.cloudID, cloudlink.SharePasswordRequest{Password: value})
+	var api *cloudlink.APIError
+	switch {
+	case err == nil:
+		return rec.Shares, nil
+	case errors.As(err, &api) && api.Status == 404:
+		pw.cloudID = ""
+		return nil, nil
+	}
+	if rerr := p.dir.Set(name, string(old)); rerr != nil {
+		p.log.Error("restore the saved password", "id", pw.ID, "err", rerr)
+	}
+	return nil, p.shares.cloudErr(err)
+}
+
+// rotatedShares finds the rows of the shares that the cloud changed and that use the saved password.
+func (p *SharePasswords) rotatedShares(ctx context.Context, id string, rotated []cloudlink.SharePasswordShare) ([]rotatedShare, error) {
+	var out []rotatedShare
+	for _, r := range rotated {
+		var artifactID string
+		err := p.shares.st.DB().QueryRowContext(ctx, `SELECT artifact_id FROM artifact_shares WHERE share_id=? AND password_id=?`,
+			r.ID, id).Scan(&artifactID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue // a share that this machine no longer keeps
+		}
+		if err != nil {
+			return nil, err
+		}
+		a, err := p.shares.svc.Get(ctx, artifactID)
+		if err != nil {
+			return nil, err
+		}
+		sh, err := p.shares.Get(ctx, artifactID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rotatedShare{artifact: a, share: &sh, version: r.PasswordVersion})
+	}
+	return out, nil
+}
+
+func checkPasswordName(name string) error {
+	if n := utf8.RuneCountInString(name); n == 0 || n > sharePasswordName {
+		return invalid("name", "must have 1 to %d characters", sharePasswordName)
+	}
+	if strings.ContainsFunc(name, unicode.IsControl) {
+		return invalid("name", "must not have control characters")
+	}
+	return nil
+}
+
+func checkPasswordValue(v string) error {
+	if n := utf8.RuneCountInString(v); n < MinSharePassword || n > sharePasswordMax {
+		return invalid("password", "must have %d to %d characters", MinSharePassword, sharePasswordMax)
+	}
+	return nil
+}
+
+// check trims the new name and checks the patch.
+func (pt SharePasswordPatch) check() error {
+	if pt.Name != nil {
+		*pt.Name = strings.TrimSpace(*pt.Name)
+		if err := checkPasswordName(*pt.Name); err != nil {
+			return err
+		}
+	}
+	if pt.Password != nil {
+		return checkPasswordValue(*pt.Password)
+	}
+	return nil
+}
+
+// saveChange writes a changed saved password and the shares that its new value changed, with their events.
+func (p *SharePasswords) saveChange(ctx context.Context, pw SharePassword, targets []rotatedShare, now time.Time) error {
+	return p.shares.st.WithBusTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `UPDATE share_passwords SET name=?, cloud_id=?, password_version=?, revision=?, changed_at=?, updated_at=?
+  WHERE id=?`, pw.Name, pw.cloudID, pw.PasswordVersion, pw.Revision, fmtTime(pw.ChangedAt), fmtTime(now), pw.ID); err != nil {
+			return err
+		}
+		if _, err := store.AppendInTx(tx, pw.event("updated")); err != nil {
+			return err
+		}
+		for _, t := range targets {
+			if err := tx.QueryRowContext(ctx, `UPDATE artifact_shares SET password_version=?, revision=revision+1, updated_at=?
+  WHERE share_id=? RETURNING revision`, t.version, fmtTime(now), t.share.ID).Scan(&t.share.Revision); err != nil {
+				return err
+			}
+			t.share.PasswordVersion = t.version
+			if _, err := store.AppendInTx(tx, p.shares.event("updated", t.artifact, *t.share)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

@@ -167,24 +167,6 @@ func (c *Cloud) UpdateShare(_ context.Context, id string, req cloudlink.ShareReq
 	return cloudlink.ShareRecord{ID: id, URL: "https://share.example/s/" + id, PasswordVersion: c.sharePV[id]}, nil
 }
 
-func (c *Cloud) checkAuth(auth cloudlink.ShareAuth) error {
-	if auth.Kind != cloudlink.ShareAuthSaved {
-		return nil
-	}
-	if _, ok := c.passwords[auth.PasswordID]; !ok {
-		return &cloudlink.APIError{Status: 400, Code: cloudlink.CodeUnknownPassword, Message: "password_id is not a saved password of this machine"}
-	}
-	return nil
-}
-
-func (c *Cloud) setAuth(id string, auth cloudlink.ShareAuth) {
-	if auth.Kind == cloudlink.ShareAuthSaved {
-		c.shareAuth[id] = auth.PasswordID
-		return
-	}
-	delete(c.shareAuth, id)
-}
-
 // CreateSharePassword keeps the value. The nth create answers the id pw_<n>.
 func (c *Cloud) CreateSharePassword(_ context.Context, req cloudlink.SharePasswordRequest) (cloudlink.SharePasswordRecord, error) {
 	c.mu.Lock()
@@ -233,17 +215,6 @@ func (c *Cloud) DeleteSharePassword(_ context.Context, id string) error {
 	}
 	delete(c.passwords, id)
 	return nil
-}
-
-func (c *Cloud) sharesOf(id string) []string {
-	var out []string
-	for sid, pid := range c.shareAuth {
-		if pid == id {
-			out = append(out, sid)
-		}
-	}
-	slices.Sort(out)
-	return out
 }
 
 // SetPasswordErr makes ChangeSharePassword return err. A nil err clears it.
@@ -331,4 +302,33 @@ func (c *Cloud) Runtime(key string) (cloudlink.ShareRuntimeRequest, bool) {
 	defer c.mu.Unlock()
 	req, ok := c.runtime[key]
 	return req, ok
+}
+
+func (c *Cloud) checkAuth(auth cloudlink.ShareAuth) error {
+	if auth.Kind != cloudlink.ShareAuthSaved {
+		return nil
+	}
+	if _, ok := c.passwords[auth.PasswordID]; !ok {
+		return &cloudlink.APIError{Status: 400, Code: cloudlink.CodeUnknownPassword, Message: "password_id is not a saved password of this machine"}
+	}
+	return nil
+}
+
+func (c *Cloud) setAuth(id string, auth cloudlink.ShareAuth) {
+	if auth.Kind == cloudlink.ShareAuthSaved {
+		c.shareAuth[id] = auth.PasswordID
+		return
+	}
+	delete(c.shareAuth, id)
+}
+
+func (c *Cloud) sharesOf(id string) []string {
+	var out []string
+	for sid, pid := range c.shareAuth {
+		if pid == id {
+			out = append(out, sid)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
