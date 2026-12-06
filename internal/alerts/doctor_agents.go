@@ -528,8 +528,8 @@ func kitRefFindings(wsID, short string, parsed *job.Job, skillNames map[string]b
 	return out
 }
 
-// promptFindings turns SentinelIssues and the send_tool_hidden issues of
-// defs.KitSendIssues into doctor findings with Severity "warn". owner is the
+// promptFindings turns SentinelIssues, ReportIssues, and the send_tool_hidden
+// issues of defs.KitSendIssues into doctor findings with Severity "warn". owner is the
 // kit of the owner agent of a job. send_unchecked shows in the row and in the
 // job issues only.
 func promptFindings(wsID, name, kind string, parsed *job.Job, defs connectors.Offline, owner *job.KitYAML) []DoctorFinding {
@@ -542,6 +542,13 @@ func promptFindings(wsID, name, kind string, parsed *job.Job, defs connectors.Of
 		out = append(out, DoctorFinding{
 			ID:       "completion-sentinel-" + wsID + "-" + name + "-" + is.Path,
 			Severity: "warn", Code: job.CodeCompletionSentinel,
+			Message: fmt.Sprintf("%s of %s, %s: %s", file, name, is.Path, is.Message),
+		})
+	}
+	for _, is := range parsed.ReportIssues() {
+		out = append(out, DoctorFinding{
+			ID:       "email-html-by-hand-" + wsID + "-" + name + "-" + is.Path,
+			Severity: "warn", Code: job.CodeEmailHTMLByHand,
 			Message: fmt.Sprintf("%s of %s, %s: %s", file, name, is.Path, is.Message),
 		})
 	}

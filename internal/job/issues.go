@@ -2,6 +2,7 @@ package job
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -35,6 +36,7 @@ const (
 	CodeSendUnchecked         = "send_unchecked"
 	CodeSendToolHidden        = "send_tool_hidden"
 	CodeSendModeUnused        = "send_mode_unused"
+	CodeEmailHTMLByHand       = "email_html_by_hand"
 )
 
 // Issue is one problem of a job file. Path names the key, for example
@@ -87,6 +89,7 @@ func (j *Job) Issues(routed bool) IssueList {
 	}
 	out = append(out, j.promptIssues(routed)...)
 	out = append(out, j.SentinelIssues()...)
+	out = append(out, j.ReportIssues()...)
 	return out
 }
 
@@ -106,6 +109,41 @@ func (j *Job) SentinelIssues() IssueList {
 		if strings.Contains(f.text, CompletionPrefix) {
 			out = append(out, Issue{Path: f.path, Code: CodeCompletionSentinel, Severity: SeverityWarning,
 				Message: "the prompt holds " + CompletionPrefix + "; the runtime adds it, so the run can end early or the token can go to a chat. Remove it."})
+		}
+	}
+	return out
+}
+
+// emailHTMLRE finds a prompt that tells the run to make its own mail HTML:
+// a send with --html or --html-file, an inbox-cli send, "email ... as HTML",
+// "HTML email", and "write ... HTML" within 40 characters in a sentence that
+// also says email, Gmail, or by hand. A gap does not cross the end of a
+// sentence, so "Write an HTML report to x.html" and "the page is
+// server-rendered HTML" do not match.
+const (
+	reWrite = `\bwrit(?:e|es|ing|ten)\b`
+	reGap   = `(?:[^\n.!?]|\.\S)` // one character that does not end a sentence
+	reHTML  = `\.?\bhtml\b`
+	reEmail = `(?:\b(?:e-?mail|g?mail)\b|\bby hand\b)`
+)
+
+var emailHTMLRE = regexp.MustCompile(`(?i)(?:^|[^\w-])--html(?:-file)?\b` +
+	`|\binbox-cli\b[^\n]*\bsend\b` +
+	`|\b(?:e-?mail|mail|send)\b` + reGap + `{0,40}\bas (?:an? )?html\b` +
+	`|\bhtml (?:e-?mails?|mails?|newsletters?)\b` +
+	`|` + reEmail + reGap + `*` + reWrite + reGap + `{0,40}` + reHTML +
+	`|` + reWrite + reGap + `{0,40}` + reHTML + reGap + `*` + reEmail +
+	`|` + reWrite + reGap + `{0,40}` + reEmail + reGap + `{0,40}` + reHTML)
+
+// ReportIssues gives one warning for each prompt field that tells the run to
+// write its own email HTML. Such a mail changes from run to run; a report
+// template does not.
+func (j *Job) ReportIssues() IssueList {
+	var out IssueList
+	for _, f := range []struct{ path, text string }{{"prompt", j.Prompt}, {"followup_prompt", j.FollowupPrompt}} {
+		if emailHTMLRE.MatchString(f.text) {
+			out = append(out, Issue{Path: f.path, Code: CodeEmailHTMLByHand, Severity: SeverityWarning,
+				Message: "the job writes its own email HTML; use a report template: trebi guide reports"})
 		}
 	}
 	return out
