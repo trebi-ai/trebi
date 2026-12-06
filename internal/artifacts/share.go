@@ -770,8 +770,13 @@ func (s *Shares) payload(ctx context.Context, a Artifact, sh Share, n int) (shar
 // versionFiles lists the files of a version. The entry comes first, because
 // the cloud takes it as the entry of a page with no manifest. A React page
 // sends its shell page in place of the entry, and the files that the build made.
+// A canvas sends each board page with the board script, as the content link serves it.
 func (s *Shares) versionFiles(ctx context.Context, v Version, list []File) (files []shareFile, react bool, err error) {
 	react, err = s.svc.isPage(ctx, v.ArtifactID, v)
+	if err != nil {
+		return nil, false, err
+	}
+	kind, err := s.svc.kindOf(ctx, v.ArtifactID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -785,6 +790,21 @@ func (s *Shares) versionFiles(ctx context.Context, v Version, list []File) (file
 	for _, f := range list {
 		if react && f.Path == v.Entry {
 			continue
+		}
+		if kind == KindCanvas {
+			rc, bf, ok, err := s.svc.openBoard(ctx, v, f.Path)
+			if err != nil {
+				return nil, false, err
+			}
+			if ok {
+				raw, err := io.ReadAll(rc)
+				_ = rc.Close() // the read error decides
+				if err != nil {
+					return nil, false, err
+				}
+				files = append(files, bytesFile(f.Path, bf.MIME, raw))
+				continue
+			}
 		}
 		files = append(files, blob(f))
 	}

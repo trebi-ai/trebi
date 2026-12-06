@@ -3,6 +3,8 @@ package artifacts
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -140,7 +142,11 @@ func TestOpenLinkPopups(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%q: %v", path, err)
 		}
+		body, _ := io.ReadAll(rc)
 		rc.Close()
+		if bytes.Contains(body, []byte("board.js")) {
+			t.Errorf("%q gets the board script", path)
+		}
 		return f
 	}
 	doc := fset("trebi.json", `{"type":"doc"}`, DocEntry, "# Plan\n\n![a](assets/a.png)\n", "assets/a.png", "png")
@@ -174,18 +180,20 @@ func TestOpenLinkCanvas(t *testing.T) {
 		t.Fatalf("the link of a canvas ends at the root: %+v %v", l, err)
 	}
 	tok := strings.Split(l.URL, "/")[2]
+	board := `<script type="module" src="/_t/elements@1/board.js"></script><p>A</p>`
 	for path, want := range map[string]struct {
 		body   string
 		frames bool
-	}{"": {viewer, true}, CanvasEntry: {plan, false}, "boards/a.html": {"<p>A</p>", false}} {
+	}{"": {viewer, true}, CanvasEntry: {plan, false}, "boards/a.html": {board, false}} {
 		rc, f, _, err := s.OpenLink(ctx, tok, path)
 		if err != nil {
 			t.Fatalf("%q: %v", path, err)
 		}
 		body, _ := io.ReadAll(rc)
 		rc.Close()
-		if string(body) != want.body || f.Frames != want.frames {
-			t.Errorf("%q: %q frames=%v", path, body, f.Frames)
+		sum := sha256.Sum256(body)
+		if string(body) != want.body || f.Frames != want.frames || f.SHA256 != hex.EncodeToString(sum[:]) || f.SizeBytes != int64(len(body)) {
+			t.Errorf("%q: %q %+v", path, body, f)
 		}
 	}
 	if _, _, _, err := s.OpenLink(ctx, tok, DocEntry); !errors.Is(err, ErrNotFound) {
@@ -213,7 +221,11 @@ func TestOpenLink(t *testing.T) {
 		if err != nil || c.ArtifactID != v.ArtifactID || c.N != 1 || f.SizeBytes != int64(len(want)) {
 			t.Fatalf("%q: %+v %+v %v", path, f, c, err)
 		}
+		body, _ := io.ReadAll(rc)
 		rc.Close()
+		if string(body) != want {
+			t.Errorf("%q: an app page gets no board script: %q", path, body)
+		}
 	}
 	if _, _, _, err := s.OpenLink(ctx, tok, "nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing: %v", err)

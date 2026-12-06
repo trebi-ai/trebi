@@ -11,6 +11,23 @@ import (
 
 const htmlMIME = "text/html; charset=utf-8"
 
+func TestBoardPage(t *testing.T) {
+	t.Parallel()
+	const tag = `<script type="module" src="/_t/elements@1/board.js"></script>`
+	for _, tc := range []struct{ name, in, want string }{
+		{"head", "<!doctype html><html><head><title>A</title></head></html>", "<!doctype html><html><head>" + tag + "<title>A</title></head></html>"},
+		{"head with attrs", "<!DOCTYPE html>\n<HEAD lang=en><p>A</p>", "<!DOCTYPE html>\n<HEAD lang=en>" + tag + "<p>A</p>"},
+		{"header is not head", "<!doctype html><header>A</header>", "<!doctype html>" + tag + "<header>A</header>"},
+		{"doctype only", "<!doctype html>\n<p>A</p>", "<!doctype html>" + tag + "\n<p>A</p>"},
+		{"neither", "<p>A</p>", tag + "<p>A</p>"},
+	} {
+		got := string(boardPage([]byte(tc.in), "1"))
+		if got != tc.want || strings.Count(got, tag) != 1 {
+			t.Errorf("%s: %q", tc.name, got)
+		}
+	}
+}
+
 func TestParseCanvas(t *testing.T) {
 	t.Parallel()
 	src, err := os.ReadFile("testdata/canvas/plan.json")
