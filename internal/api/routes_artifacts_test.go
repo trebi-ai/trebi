@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -833,6 +834,15 @@ func TestContentLinkDataRange(t *testing.T) {
 	}
 	if code, _, _ = get(http.MethodGet, file, "If-None-Match", h.Get("ETag")); code != http.StatusNotModified {
 		t.Fatalf("etag: %d", code)
+	}
+	// DuckDB probes a file with HEAD and Range: bytes=0-.
+	code, h, head := get(http.MethodHead, file, "Range", "bytes=0-")
+	if code != http.StatusPartialContent || len(head) != 0 || h.Get("Content-Length") != strconv.Itoa(len(whole)) || h.Get("Accept-Ranges") != "bytes" ||
+		h.Get("Content-Range") != fmt.Sprintf("bytes 0-%d/%d", len(whole)-1, len(whole)) {
+		t.Fatalf("head range: %d %v", code, h)
+	}
+	if code, h, _ = get(http.MethodHead, file); code != 200 || h.Get("Content-Length") != strconv.Itoa(len(whole)) || h.Get("Accept-Ranges") != "bytes" {
+		t.Fatalf("head: %d %v", code, h)
 	}
 
 	code, h, _ = get(http.MethodOptions, file, "Origin", "null", "Access-Control-Request-Method", "GET", "Access-Control-Request-Headers", "range")
