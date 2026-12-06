@@ -652,6 +652,8 @@ func remoteClient(url string) *APIClient {
 const (
 	defaultHTTPTimeout = 30 * time.Second
 	launchHTTPTimeout  = 120 * time.Second
+	// shareHTTPTimeout matches the limit of the share work in the daemon: an upload of a large page takes minutes.
+	shareHTTPTimeout = 15 * time.Minute
 	// waitHTTPSlack covers the round trip on top of the server-side wait_ms.
 	waitHTTPSlack = 30 * time.Second
 )
@@ -664,6 +666,9 @@ func (c *APIClient) httpFor(method, path string) *http.Client {
 	want := time.Duration(0)
 	if strings.EqualFold(method, "POST") && launchHTTPPath(path) {
 		want = launchHTTPTimeout
+	}
+	if shareHTTPPath(method, path) {
+		want = shareHTTPTimeout
 	}
 	if d := waitHTTPTimeout(path); d > want {
 		want = d
@@ -705,6 +710,24 @@ func launchHTTPPath(path string) bool {
 	default:
 		return false
 	}
+}
+
+// shareHTTPPath reports a call that uploads a share: PUT or PATCH
+// /v1/artifacts/{id}/share, POST …/share/sync, and PATCH /v1/share-passwords/{ref}.
+func shareHTTPPath(method, path string) bool {
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		path = path[:i]
+	}
+	method = strings.ToUpper(method)
+	switch {
+	case strings.HasPrefix(path, "/v1/artifacts/") && strings.HasSuffix(path, "/share"):
+		return method == "PUT" || method == "PATCH"
+	case strings.HasPrefix(path, "/v1/artifacts/") && strings.HasSuffix(path, "/share/sync"):
+		return method == "POST"
+	case strings.HasPrefix(path, "/v1/share-passwords/"):
+		return method == "PATCH"
+	}
+	return false
 }
 
 func equalFoldName(a, b string) bool {
