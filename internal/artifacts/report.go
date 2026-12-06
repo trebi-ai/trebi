@@ -696,7 +696,7 @@ func (s *Service) guardReport(ctx context.Context, cur *Artifact, curSpec, newSp
 	if cur != nil {
 		name = cur.Name
 	}
-	if agent := s.ownerAgent(ctx, cur); agent != "" {
+	if agent := s.OwnerAgent(ctx, cur); agent != "" {
 		return fmt.Errorf("%w: ask the user, the assistant, or agent %s to change the template or the schema of %s", ErrReportLocked, agent, name)
 	}
 	return fmt.Errorf("%w: ask the user or the assistant to change the template or the schema of %s", ErrReportLocked, name)
@@ -717,8 +717,8 @@ func (s *Service) agentOwns(ctx context.Context, a *Artifact, agentID string) bo
 	return false
 }
 
-// ownerAgent is the name of the agent that owns a or its job, or "".
-func (s *Service) ownerAgent(ctx context.Context, a *Artifact) string {
+// OwnerAgent is the name of the agent that owns a or its job, or "".
+func (s *Service) OwnerAgent(ctx context.Context, a *Artifact) string {
 	if a == nil || s.jobs == nil || a.OwnerID == "" {
 		return ""
 	}
@@ -917,18 +917,7 @@ func (s *Service) RenderReport(ctx context.Context, o RenderOpts) (ReportOutput,
 	if err != nil {
 		return ReportOutput{}, Version{}, err
 	}
-	if v.Manifest == nil || v.Manifest.Report == nil {
-		return ReportOutput{}, Version{}, invalid("artifact", "%s is not a report", a.Name)
-	}
-	files, err := s.versionFiles(ctx, s.st.DB(), a.ID, v.N)
-	if err != nil {
-		return ReportOutput{}, Version{}, err
-	}
-	set := make(map[string]File, len(files))
-	for _, f := range files {
-		set[f.Path] = f
-	}
-	b, err := s.loadReport(*v.Manifest.Report, set)
+	b, err := s.reportAt(ctx, a, v)
 	if err != nil {
 		return ReportOutput{}, Version{}, err
 	}
@@ -943,6 +932,22 @@ func (s *Service) RenderReport(ctx context.Context, o RenderOpts) (ReportOutput,
 	}
 	out, err := b.render(data)
 	return out, v, err
+}
+
+// reportAt loads the report files of version v of a.
+func (s *Service) reportAt(ctx context.Context, a Artifact, v Version) (reportBundle, error) {
+	if v.Manifest == nil || v.Manifest.Report == nil {
+		return reportBundle{}, invalid("artifact", "%s is not a report", a.Name)
+	}
+	files, err := s.versionFiles(ctx, s.st.DB(), a.ID, v.N)
+	if err != nil {
+		return reportBundle{}, err
+	}
+	set := make(map[string]File, len(files))
+	for _, f := range files {
+		set[f.Path] = f
+	}
+	return s.loadReport(*v.Manifest.Report, set)
 }
 
 // reportSpec is the report block of the newest version of a.

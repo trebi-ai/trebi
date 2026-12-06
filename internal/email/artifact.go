@@ -9,11 +9,13 @@ import (
 	"mime"
 	"mime/quotedprintable"
 	"net/mail"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/oklog/ulid/v2"
 
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -23,14 +25,18 @@ type ArtifactRef struct {
 	Version int
 }
 
-// ArtifactBody is the content of one artifact version.
+// ArtifactBody is the content of one artifact version. Subject, To, and
+// Style come from the report block of a doc.
 type ArtifactBody struct {
-	Kind     string // markdown, email, html, or another artifact kind
+	Kind     string // markdown, email, html, doc, or another artifact kind
 	Name     string
 	Title    string
 	FileName string
 	MIME     string
 	Content  []byte
+	Subject  string
+	To       []string
+	Style    job.StyleYAML
 }
 
 // ArtifactReader reads the version that a mail carries.
@@ -47,61 +53,143 @@ func (s *Service) WithArtifacts(r ArtifactReader) *Service {
 // ArtifactLinkLabel is the button text of an artifact mail.
 const ArtifactLinkLabel = "Open the full report"
 
-// artifactParts fills the text, the HTML, and the files of an artifact mail.
-// A mail that does not fit gets the version as <name>-v<n>.html.
-func (s *Service) artifactParts(ctx context.Context, cfg Settings, o *SendOpts) error {
+// ArtifactLinkMark is the link target that the mail Markdown of a doc uses
+// for its own artifact. The artifacts package has no link builder, so the
+// mail puts the UI link in its place.
+const ArtifactLinkMark = "trebi:artifact"
+
+var artifactLinkRE = regexp.MustCompile(`\[([^\]\n]*)\]\(` + regexp.QuoteMeta(ArtifactLinkMark) + `\)`)
+
+// expandArtifactLink points each ArtifactLinkMark link of md at link. With
+// no link, only the label stays.
+func expandArtifactLink(md, link string) string {
+	if link == "" {
+		return artifactLinkRE.ReplaceAllString(md, "$1")
+	}
+	return artifactLinkRE.ReplaceAllString(md, "[$1]("+strings.ReplaceAll(link, "$", "$$")+")")
+}
+
+// artifactSubject picks the subject of an artifact mail. For a job run the
+// subject of the report wins, and warning names the subject that it ignored.
+// Otherwise the explicit subject wins. The title is the last choice.
+func (o *SendOpts) artifactSubject(b ArtifactBody) (subject, warning string) {
+	given := strings.TrimSpace(o.Subject)
+	if o.By.Kind == SenderJob && b.Subject != "" {
+		if given != "" && given != b.Subject {
+			warning = fmt.Sprintf("the subject %q is not used: a job sends a report with its own subject", given)
+		}
+		return b.Subject, warning
+	}
+	return cmp.Or(given, b.Subject, b.Title, b.Name), ""
+}
+
+// ArtifactMail is the mail of a doc or markdown artifact that is not queued.
+type ArtifactMail struct {
+	Rendered
+	Subject string
+	Text    string // the text part, with the trace block
+	Warning string
+}
+
+// RenderArtifact makes the mail of a doc or markdown body b as Send would,
+// and queues nothing. o gives the sender, the trace, the artifact version,
+// the explicit subject, and the lead paragraph (Text).
+func (s *Service) RenderArtifact(ctx context.Context, o SendOpts, b ArtifactBody) (ArtifactMail, error) {
+	if o.Artifact == nil {
+		return ArtifactMail{}, errors.New("render artifact: no artifact version")
+	}
+	if b.Kind != "doc" && b.Kind != "markdown" {
+		return ArtifactMail{}, fmt.Errorf("%w: a %s artifact has no mail preview", ErrContent, b.Kind)
+	}
+	cfg, _ := s.Settings() // a preview works with the mail channel off
+	m := ArtifactMail{}
+	m.Subject, m.Warning = o.artifactSubject(b)
+	links := s.links()
+	trace := o.trace().lines(links, b.Kind)
+	link := links.ArtifactURL(o.Artifact.ID, o.Artifact.Version)
+	page := Page{Layout: LayoutReport, Title: m.Subject, Brand: cmp.Or(o.FromName, cfg.FromName),
+		Link: link, LinkLabel: ArtifactLinkLabel, Trace: trace}
+	md := strings.TrimSpace(strings.TrimSpace(o.Text) + "\n\n" + string(b.Content))
+	if b.Kind == "doc" {
+		md = expandArtifactLink(md, link)
+	}
+	r, err := s.htmlPart(ctx, o.WorkspaceID, o.Agent, md, page, b.Style)
+	if err != nil {
+		return ArtifactMail{}, err
+	}
+	m.Rendered = r
+	m.Text = trace.appendText(md)
+	if b.Kind == "doc" {
+		// The element fences are JSON, so the text part comes from the HTML.
+		m.Text = PlainText(cmp.Or(r.Full, r.HTML))
+	}
+	return m, nil
+}
+
+// artifactParts fills the subject, the text, the HTML, and the files of an
+// artifact mail. A mail that does not fit gets the version as
+// <name>-v<n>.html. It returns a warning for the sender, or "".
+func (s *Service) artifactParts(ctx context.Context, cfg Settings, o *SendOpts) (string, error) {
 	if s.arts == nil {
-		return errors.New("artifact mail is not wired")
+		return "", errors.New("artifact mail is not wired")
 	}
 	if strings.TrimSpace(o.HTML) != "" {
-		return fmt.Errorf("%w: an artifact mail takes text, not html", ErrContent)
+		return "", fmt.Errorf("%w: an artifact mail takes text, not html", ErrContent)
 	}
 	b, err := s.arts.Body(ctx, *o.Artifact)
 	if err != nil {
-		return err
+		return "", err
 	}
-	o.Subject = cmp.Or(strings.TrimSpace(o.Subject), b.Title, b.Name)
-	lead := strings.TrimSpace(o.Text)
-	links := s.links()
-	trace := o.trace().lines(links, b.Kind)
-	page := Page{Layout: LayoutReport, Title: o.Subject, Brand: cmp.Or(o.FromName, cfg.FromName),
-		Link: links.ArtifactURL(o.Artifact.ID, o.Artifact.Version), LinkLabel: ArtifactLinkLabel, Trace: trace}
 	copyName := fmt.Sprintf("%s-v%d.html", b.Name, o.Artifact.Version)
-	var md string
+	var r Rendered
+	var warning string
 	switch b.Kind {
-	case "email":
-		md, page.Layout, page.Link = string(b.Content), LayoutReply, ""
-	case "markdown":
-		md = strings.TrimSpace(lead + "\n\n" + string(b.Content))
-	case "html":
-		if len(b.Content) <= ClipBytes {
-			// The page goes as it is, so the trace block is its only link.
-			o.Text = trace.appendText(cmp.Or(lead, PlainText(string(b.Content)), o.Subject))
-			o.HTML = trace.inject(string(b.Content), DefaultTheme())
-			return nil
+	case "doc", "markdown":
+		m, err := s.RenderArtifact(ctx, *o, b)
+		if err != nil {
+			return "", err
 		}
-		md = cmp.Or(lead, fmt.Sprintf("%s is too large for one mail. The full report is attached.", b.Title))
-		o.Attachments = append(o.Attachments, SendAttachment{Name: copyName, Type: "text/html", Content: b.Content})
+		r, o.Subject, o.Text, warning = m.Rendered, m.Subject, m.Text, m.Warning
 	default:
-		md = cmp.Or(lead, fmt.Sprintf("%s is attached.", b.Title))
-		o.Attachments = append(o.Attachments, SendAttachment{Name: b.FileName, Type: b.MIME, Content: b.Content})
+		o.Subject, warning = o.artifactSubject(b)
+		lead := strings.TrimSpace(o.Text)
+		links := s.links()
+		trace := o.trace().lines(links, b.Kind)
+		page := Page{Layout: LayoutReport, Title: o.Subject, Brand: cmp.Or(o.FromName, cfg.FromName),
+			Link: links.ArtifactURL(o.Artifact.ID, o.Artifact.Version), LinkLabel: ArtifactLinkLabel, Trace: trace}
+		var md string
+		switch b.Kind {
+		case "email":
+			md, page.Layout, page.Link = string(b.Content), LayoutReply, ""
+		case "html":
+			if len(b.Content) <= ClipBytes {
+				// The page goes as it is, so the trace block is its only link.
+				o.Text = trace.appendText(cmp.Or(lead, PlainText(string(b.Content)), o.Subject))
+				o.HTML = trace.inject(string(b.Content), DefaultTheme())
+				return warning, nil
+			}
+			md = cmp.Or(lead, fmt.Sprintf("%s is too large for one mail. The full report is attached.", b.Title))
+			o.Attachments = append(o.Attachments, SendAttachment{Name: copyName, Type: "text/html", Content: b.Content})
+		default:
+			md = cmp.Or(lead, fmt.Sprintf("%s is attached.", b.Title))
+			o.Attachments = append(o.Attachments, SendAttachment{Name: b.FileName, Type: b.MIME, Content: b.Content})
+		}
+		if r, err = s.htmlPart(ctx, o.WorkspaceID, o.Agent, md, page, job.StyleYAML{}); err != nil {
+			return "", err
+		}
+		o.Text = trace.appendText(md)
 	}
-	r, err := s.htmlPart(ctx, o.WorkspaceID, o.Agent, md, page)
-	if err != nil {
-		return err
-	}
-	o.Text = trace.appendText(md)
 	if r.Full == "" {
 		o.HTML = r.HTML
-		return nil
+		return warning, nil
 	}
 	if len(o.Attachments) >= MaxAttachments {
 		o.HTML = r.Full // no room for the copy; send the whole mail
-		return nil
+		return warning, nil
 	}
 	o.HTML = r.HTML
 	o.Attachments = append(o.Attachments, SendAttachment{Name: copyName, Type: "text/html", Content: []byte(r.Full)})
-	return nil
+	return warning, nil
 }
 
 // Draft is a mail that a connector sends or saves (C3).

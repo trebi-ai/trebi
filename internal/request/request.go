@@ -1313,9 +1313,13 @@ type EmailFile struct {
 	Content string `json:"content,omitempty"`
 }
 
-// Build renders the spec as POST /v1/email/send.
+// Build renders the spec as POST /v1/email/send. An artifact send with no
+// to omits it: the daemon uses the to of the report.
 func (e EmailSendSpec) Build() HTTPRequest {
-	body := map[string]any{"workspace": e.Workspace, "to": e.To}
+	body := map[string]any{"workspace": e.Workspace}
+	if len(e.To) > 0 {
+		body["to"] = e.To
+	}
 	if e.Subject != "" {
 		body["subject"] = e.Subject
 	}
@@ -4007,7 +4011,7 @@ func (a ArtifactRef) Fill(data json.RawMessage, note string) HTTPRequest {
 }
 
 // Render builds POST /v1/artifacts/{id}/versions/{n}/render. data replaces
-// the data file when it is set; format is md or html.
+// the data file when it is set; format is md, html, or email.
 func (a ArtifactRef) Render(n string, data json.RawMessage, format string) HTTPRequest {
 	body := map[string]any{}
 	if len(data) > 0 {

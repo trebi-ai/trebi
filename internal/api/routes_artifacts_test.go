@@ -1286,3 +1286,22 @@ func TestArtifactReportRoutes(t *testing.T) {
 		t.Fatalf("bad data: %d %v", code, m)
 	}
 }
+
+// TestArtifactRenderEmail: format email gives the whole mail with the trace
+// and queues nothing.
+func TestArtifactRenderEmail(t *testing.T) {
+	e := startEmailAPI(t)
+	e.svc.SetPublicURL("http://ui.example")
+	wsID := newEmailWorkspace(t, e, "reports")
+	putReport(t, e, wsID, "cars", []string{"ops@example.com"}, true)
+	code, m := e.do(t, http.MethodPost, "/v1/artifacts/cars/versions/latest/render?workspace="+wsID, map[string]any{"format": "email"})
+	content := fmt.Sprint(m["content"])
+	if code != 200 || m["format"] != "email" || m["subject"] != "Cars in Lapa" || !strings.HasPrefix(content, "<!DOCTYPE html>") ||
+		!strings.Contains(content, ">Uno</div>") || !strings.Contains(content, `/artifacts/`) || !strings.Contains(content, ">Report</a>") {
+		t.Fatalf("render email: %d %v", code, m)
+	}
+	var rows int
+	if err := e.st.DB().QueryRow(`SELECT COUNT(*) FROM outbox`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("outbox rows %d %v", rows, err)
+	}
+}

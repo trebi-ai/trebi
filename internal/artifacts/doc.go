@@ -254,7 +254,7 @@ const docMarker = "<!--trebi:doc-->"
 //
 //nolint:gochecknoglobals // static table, never mutated
 var skelHeights = map[string]int{
-	"t-chart": 280, "t-kpi": 88, "t-table": 240, "t-form": 120, "t-ask": 120, "t-param": 40, "t-button": 40,
+	"t-chart": 280, "t-kpi": 88, "t-table": 240, "t-form": 120, "t-ask": 120, "t-param": 40, "t-button": 40, "t-card": 120,
 }
 
 // docPreview renders the Markdown of a doc into the light DOM of the viewer
@@ -353,7 +353,8 @@ func docPreloads(blocks []Block, g elements.Preload, major string, datasets []st
 	var marks []string
 	data, chart := false, false
 	for _, b := range blocks {
-		data = data || slices.Contains(dataElements, b.Element)
+		// A literal t-kpi (no data) needs no data part.
+		data = data || (slices.Contains(dataElements, b.Element) && (b.Element != "t-kpi" || blockDataset(b.Body) != ""))
 		names, mark := blockRefs(b)
 		for _, n := range names {
 			if n != "" && slices.Contains(datasets, n) {

@@ -634,8 +634,8 @@ func (s *Server) handleArtifactRender(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	format := cmp.Or(body.Format, string(artifacts.ExportMarkdown))
-	if format != string(artifacts.ExportMarkdown) && format != string(artifacts.ExportHTML) {
-		writeErr(w, http.StatusBadRequest, "validation", "format must be md or html")
+	if !slices.Contains([]string{string(artifacts.ExportMarkdown), string(artifacts.ExportHTML), renderEmail}, format) {
+		writeErr(w, http.StatusBadRequest, "validation", "format must be md, html, or email")
 		return
 	}
 	out, v, err := s.artifacts.RenderReport(r.Context(), artifacts.RenderOpts{ID: a.ID, Version: n, Data: body.Data})
@@ -643,21 +643,54 @@ func (s *Server) handleArtifactRender(w http.ResponseWriter, r *http.Request) {
 		writeArtifactErr(w, err)
 		return
 	}
-	content := string(out.Markdown)
-	if format == string(artifacts.ExportHTML) {
+	content, subject := string(out.Markdown), out.Subject
+	switch format {
+	case string(artifacts.ExportHTML):
 		f, err := s.artifacts.ExportSource(r.Context(), a, v.N, out.Markdown, artifacts.ExportHTML, nil)
 		if err != nil {
 			writeArtifactErr(w, err)
 			return
 		}
 		content = string(f.Body)
+	case renderEmail:
+		m, err := s.renderMail(r, a, v.N, out)
+		if err != nil {
+			if !tryWriteArtifactErr(w, err) {
+				writeEmailErr(w, err)
+			}
+			return
+		}
+		content, subject = cmp.Or(m.Full, m.HTML), m.Subject
 	}
 	to := out.To
 	if to == nil {
 		to = []string{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"format": format, "version": v.N, "subject": out.Subject, "to": to,
+	writeJSON(w, http.StatusOK, map[string]any{"format": format, "version": v.N, "subject": subject, "to": to,
 		"no_data": out.NoData, "content": content})
+}
+
+// renderEmail is the render format of the whole mail of a report.
+const renderEmail = "email"
+
+// renderMail makes the mail of a report fill as a send by the caller would
+// make it, in the style of the owner agent. It queues nothing.
+func (s *Server) renderMail(r *http.Request, a artifacts.Artifact, n int, out artifacts.ReportOutput) (email.ArtifactMail, error) {
+	b, err := s.artifacts.MailBody(r.Context(), a, n, out.Markdown, &out)
+	if err != nil {
+		return email.ArtifactMail{}, err
+	}
+	ws, err := s.ws.Resolve(r.Context(), a.Workspace)
+	if err != nil {
+		return email.ArtifactMail{}, err
+	}
+	actor, _ := tools.ActorFrom(r.Context())
+	agent := s.artifacts.OwnerAgent(r.Context(), &a)
+	return s.email.RenderArtifact(r.Context(), email.SendOpts{
+		WorkspaceID: ws.ID, Agent: agent, FromName: s.senderName(r.Context(), ws, agent),
+		RunID: actor.RunID, ConversationID: actor.Conversation, By: mailSender(actor),
+		Artifact: &email.ArtifactRef{ID: a.ID, Version: n},
+	}, b)
 }
 
 func (s *Server) handleArtifactFiles(w http.ResponseWriter, r *http.Request) {

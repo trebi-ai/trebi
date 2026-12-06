@@ -400,7 +400,11 @@ A report is a doc that Trebi fills from data. Add a `report` block to `trebi.jso
 trebi artifact put cars --data cars.json            # saves only data.json, then fills doc.md
 trebi artifact render cars --data other.json        # fills the template and saves nothing
 trebi artifact render cars@3 --format html --out cars.html
+trebi artifact render cars --format email --out mail.html   # the whole mail; sends nothing
+trebi email send --artifact cars                            # to and subject come from the report
 ```
+
+A mail cannot run the elements. A `t-card` and a `t-kpi` with a literal value show in the mail. A `t-table` or a `t-chart` with a dataset becomes a table of its first 20 rows. Another element becomes a link to the report. The mail shows the https address of each card picture (`image-source`), not the copy in `assets/`. A report with no data cannot be sent. A job run always uses the subject of the report.
 
 A job run can change only the data. A change to the template or the schema from a job fails with `forbidden`. Ask the user, the assistant, or the owner agent. A JOB.md `artifacts:` entry with the name of a report fills it with the file of the entry.
 

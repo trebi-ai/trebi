@@ -97,30 +97,23 @@ func (s *Server) handleEmailTest(w http.ResponseWriter, r *http.Request) {
 // emailSendBodyCap fits the base64 of a full-size message plus the JSON.
 const emailSendBodyCap = 8 << 20
 
-// handleEmailSend is the explicit send (plan I.3): one message from the
-// workspace address, or the agent subaddress when agent is set. Recipients
-// outside the contacts of the sender are a 400.
 // emailArtifact resolves the artifact of a send in the workspace of the
-// caller.
-func (s *Server) emailArtifact(r *http.Request, ws string, in request.EmailArtifact) (*email.ArtifactRef, error) {
+// caller, with its version.
+func (s *Server) emailArtifact(r *http.Request, ws string, in request.EmailArtifact) (*email.ArtifactRef, artifacts.Artifact, artifacts.Version, error) {
 	owner, err := s.artifacts.OriginFor(r.Context(), artifactActor(r), "", "")
 	if err != nil {
-		return nil, err
+		return nil, artifacts.Artifact{}, artifacts.Version{}, err
 	}
 	a, n, err := s.artifacts.Resolve(r.Context(), ws, owner, in.Ref)
 	if err != nil {
-		return nil, err
+		return nil, artifacts.Artifact{}, artifacts.Version{}, err
 	}
 	n = cmp.Or(in.Version, n, a.LatestVersion)
-	if _, err := s.artifacts.Version(r.Context(), a.ID, n); err != nil {
-		return nil, err
+	v, err := s.artifacts.Version(r.Context(), a.ID, n)
+	if err != nil {
+		return nil, artifacts.Artifact{}, artifacts.Version{}, err
 	}
-	if a.DatasetCount > 0 {
-		if err := s.refreshEmpty(r.Context(), a.ID); err != nil {
-			return nil, err
-		}
-	}
-	return &email.ArtifactRef{ID: a.ID, Version: n}, nil
+	return &email.ArtifactRef{ID: a.ID, Version: n}, a, v, nil
 }
 
 // refreshEmpty refreshes the datasets once when none of them has data.
@@ -137,6 +130,10 @@ func (s *Server) refreshEmpty(ctx context.Context, id string) error {
 	return err
 }
 
+// handleEmailSend is the explicit send (plan I.3): one message from the
+// workspace address, or the agent subaddress when agent is set. Recipients
+// outside the contacts of the sender are a 400. An artifact send with no to
+// goes to the to of the report.
 func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Workspace   string                 `json:"workspace"`
@@ -153,8 +150,9 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
-	if strings.TrimSpace(body.Workspace) == "" || len(body.To) == 0 ||
-		(strings.TrimSpace(body.Subject) == "" && body.Artifact == nil) {
+	// An artifact send takes its subject, and the to of a report, from the artifact.
+	if strings.TrimSpace(body.Workspace) == "" ||
+		(body.Artifact == nil && (len(body.To) == 0 || strings.TrimSpace(body.Subject) == "")) {
 		writeErr(w, http.StatusBadRequest, "validation",
 			"workspace, to, and subject are required")
 		return
@@ -201,10 +199,36 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The artifact resolves before the gate, because a report can give the to.
+	var ref *email.ArtifactRef
+	refresh := false
+	if body.Artifact != nil {
+		var a artifacts.Artifact
+		var v artifacts.Version
+		var err error
+		if ref, a, v, err = s.emailArtifact(r, ws.ID, *body.Artifact); err != nil {
+			writeArtifactErr(w, err)
+			return
+		}
+		if len(body.To) == 0 && v.Manifest != nil && v.Manifest.Report != nil {
+			body.To = v.Manifest.Report.To
+		}
+		if len(body.To) == 0 {
+			writeErr(w, http.StatusBadRequest, "validation", "to is required; the report has no to")
+			return
+		}
+		refresh = a.DatasetCount > 0
+	}
 	actor, _ := tools.ActorFrom(r.Context())
 	policy, verdict, ok := s.gateSend(r.Context(), w, ws, actor, body.To)
 	if !ok {
 		return
+	}
+	if refresh {
+		if err := s.refreshEmpty(r.Context(), ref.ID); err != nil {
+			writeArtifactErr(w, err)
+			return
+		}
 	}
 	files, err := s.emailFiles(r.Context(), ws, body.Attachments)
 	if err != nil {
@@ -214,30 +238,15 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 	opts := email.SendOpts{
 		WorkspaceID: ws.ID, Agent: body.Agent, To: body.To,
 		Subject: body.Subject, Text: body.Text, HTML: body.HTML, Attachments: files,
-		InReplyTo: body.InReplyTo, Hold: holdReason(verdict), HoldAgent: policy.Agent,
-	}
-	if body.Artifact != nil {
-		ref, err := s.emailArtifact(r, ws.ID, *body.Artifact)
-		if err != nil {
-			writeArtifactErr(w, err)
-			return
-		}
-		opts.Artifact = ref
+		InReplyTo: body.InReplyTo, Hold: holdReason(verdict), HoldAgent: policy.Agent, Artifact: ref,
 	}
 	opts.RunID, opts.ConversationID, opts.By = actor.RunID, actor.Conversation, mailSender(actor)
-	if body.Agent != "" {
-		opts.FromName = body.Agent
-		if row, err := s.findAgentRow(r.Context(), ws.ID, body.Agent); err == nil {
-			if parsed, err := job.ParseFile(row.Path); err == nil && parsed != nil && parsed.Title != "" {
-				opts.FromName = parsed.Title
-			}
-		}
-	} else {
-		opts.FromName = ws.SenderName()
-	}
+	opts.FromName = s.senderName(r.Context(), ws, body.Agent)
 	queued, err := s.email.Send(r.Context(), opts)
 	if err != nil {
-		writeEmailErr(w, err)
+		if !tryWriteArtifactErr(w, err) {
+			writeEmailErr(w, err)
+		}
 		return
 	}
 	if verdict.Decision == contacts.DecisionHold {
@@ -258,7 +267,24 @@ func (s *Server) handleEmailSend(w http.ResponseWriter, r *http.Request) {
 	if row.ErrorMessage != "" {
 		resp["error"] = row.ErrorMessage
 	}
+	if queued.Warning != "" {
+		resp["warning"] = queued.Warning
+	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// senderName is the From name of a mail: the title of the agent, else its
+// name, else the sender name of the workspace.
+func (s *Server) senderName(ctx context.Context, ws *workspaces.Workspace, agent string) string {
+	if agent == "" {
+		return ws.SenderName()
+	}
+	if row, err := s.findAgentRow(ctx, ws.ID, agent); err == nil {
+		if parsed, err := job.ParseFile(row.Path); err == nil && parsed != nil && parsed.Title != "" {
+			return parsed.Title
+		}
+	}
+	return agent
 }
 
 // mailSender is the sender that the trace block of a mail names; zero for a person.

@@ -357,12 +357,12 @@ Write a version of a doc as a file. `md` gives the Markdown, or a zip with the f
 - `max_bytes` (number, optional): cap on the reply size.
 
 ### render
-Fill a saved version of a report with other data, and save nothing. With no `data`, Trebi uses the data file of the version, else its example. The reply is `{"format", "version", "subject", "to", "no_data", "content"}`; `content` is the Markdown, or one HTML page.
+Fill a saved version of a report with other data, and save nothing. With no `data`, Trebi uses the data file of the version, else its example. The reply is `{"format", "version", "subject", "to", "no_data", "content"}`; `content` is the Markdown, one HTML page, or the whole HTML mail that a send would make (`email`). An `email` render queues no mail.
 - `artifact` (string, required): artifact id, name, or `name@n` of a report.
 - `workspace` (string, optional): workspace id or name. Required with a name.
 - `version` (number, optional): version number. The default is the version in `name@n`, else the latest.
 - `data` (object, optional): data to fill in place of the data file.
-- `format` (string, optional): `md` (the default) or `html`.
+- `format` (string, optional): `md` (the default), `html`, or `email`.
 - `max_bytes` (number, optional): cap on the reply size.
 
 ### ask

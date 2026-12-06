@@ -3,6 +3,7 @@ package email
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -10,12 +11,98 @@ import (
 	"net/mail"
 	"strings"
 	"testing"
+
+	"github.com/trebi-ai/trebi/internal/job"
 )
 
 type fakeArtifacts map[string]ArtifactBody
 
 func (f fakeArtifacts) Body(_ context.Context, ref ArtifactRef) (ArtifactBody, error) {
 	return f[ref.ID], nil
+}
+
+// errArtifacts refuses each body, as a report with no data does.
+type errArtifacts struct{ err error }
+
+func (f errArtifacts) Body(context.Context, ArtifactRef) (ArtifactBody, error) {
+	return ArtifactBody{}, f.err
+}
+
+// TestSendArtifactDoc: a report mail takes the report subject and theme,
+// shows the card, links the doc, and attaches nothing.
+func TestSendArtifactDoc(t *testing.T) {
+	t.Parallel()
+	fw := &fakeWorker{token: "test-token-0000"}
+	srv := httptest.NewServer(fw.handler())
+	t.Cleanup(srv.Close)
+	card := "```t-card #card-1\n{\"heading\":\"Civic 2019\",\"image-source\":\"https://img.example/a.jpg\",\"image\":\"assets/a.jpg\"}\n```\n"
+	s := testService(openEmailStore(t)).WithStyles(fakeStyles{
+		"ws_1/ellis": {Accent: "#0f766e", Footer: "Ellis Labs"},
+	}).WithArtifacts(fakeArtifacts{
+		"art_doc": {Kind: "doc", Name: "cars", Title: "Cars", Subject: "3 cars in Campinas", To: []string{"ana@example.com"},
+			Style:   job.StyleYAML{Accent: "#b45309"},
+			Content: []byte("# Cars\n\n" + card + "\nThe chart: [Open in Trebi](" + ArtifactLinkMark + ")\n")},
+	})
+	configureTest(s, srv.URL)
+	s.SetPublicURL("https://trebi.example")
+	if _, err := s.EnsureAddress(t.Context(), "ws_1", "ellis-labs"); err != nil {
+		t.Fatal(err)
+	}
+	send := func(subject string, by Sender) (SendRequest, Queued) {
+		t.Helper()
+		q, err := s.Send(t.Context(), SendOpts{WorkspaceID: "ws_1", Agent: "ellis", To: []string{"ana@example.com"}, Subject: subject,
+			Artifact: &ArtifactRef{ID: "art_doc", Version: 4}, RunID: "run_1", By: by})
+		if err != nil {
+			t.Fatal(err)
+		}
+		flush(t, s)
+		var sent SendRequest
+		if err := json.Unmarshal(fw.lastSend, &sent); err != nil {
+			t.Fatal(err)
+		}
+		return sent, q
+	}
+	run := Sender{Kind: SenderJob, Name: "ellis/car-hunt"}
+	sent, q := send("", run)
+	if sent.Subject != "3 cars in Campinas" || q.Warning != "" || len(sent.Attachments) != 0 {
+		t.Errorf("subject %q, warning %q, files %+v", sent.Subject, q.Warning, sent.Attachments)
+	}
+	for _, w := range []string{"border-top:4px solid #b45309", "Ellis Labs", ">Civic 2019<", `src="https://img.example/a.jpg"`,
+		`href="https://trebi.example/artifacts/art_doc?v=4"`, ArtifactLinkLabel} {
+		if !strings.Contains(sent.HTML, w) {
+			t.Errorf("html misses %q", w)
+		}
+	}
+	for _, n := range []string{"#0f766e", "assets/a.jpg", ArtifactLinkMark, "<pre"} {
+		if strings.Contains(sent.HTML, n) {
+			t.Errorf("html has %q", n)
+		}
+	}
+	if !strings.Contains(sent.Text, "Civic 2019") || strings.Contains(sent.Text, "{") || !strings.Contains(sent.Text, "Job ellis/car-hunt") {
+		t.Errorf("text = %q", sent.Text)
+	}
+	// A job run keeps the report subject; a person picks the subject.
+	if sent, q := send("Other", run); sent.Subject != "3 cars in Campinas" || !strings.Contains(q.Warning, `"Other"`) {
+		t.Errorf("job subject %q, warning %q", sent.Subject, q.Warning)
+	}
+	if sent, q := send("Other", Sender{}); sent.Subject != "Other" || q.Warning != "" {
+		t.Errorf("person subject %q, warning %q", sent.Subject, q.Warning)
+	}
+}
+
+// TestSendArtifactNoData: the refusal of the body fails the send.
+func TestSendArtifactNoData(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("report cars has no data yet")
+	s := testService(openEmailStore(t)).WithArtifacts(errArtifacts{refused})
+	configureTest(s, "http://127.0.0.1:1")
+	if _, err := s.EnsureAddress(t.Context(), "ws_1", "ellis-labs"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.Send(t.Context(), SendOpts{WorkspaceID: "ws_1", To: []string{"ana@example.com"}, Artifact: &ArtifactRef{ID: "art_doc", Version: 1}})
+	if !errors.Is(err, refused) {
+		t.Fatalf("err = %v", err)
+	}
 }
 
 func TestSendArtifact(t *testing.T) {
