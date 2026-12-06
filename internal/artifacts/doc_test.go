@@ -112,6 +112,9 @@ func TestDocPreview(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got := string(docPreview([]byte(tc.src)))
+			if again := string(docPreview([]byte(tc.src))); again != got {
+				t.Fatalf("preview is not stable:\n%s\n%s", got, again)
+			}
 			if !strings.HasPrefix(got, "<div data-prerender>") || !strings.HasSuffix(got, "</div>") || strings.Contains(got, "<t-") {
 				t.Fatalf("got %q", got)
 			}
