@@ -245,6 +245,28 @@ A page keeps its own documents with the `db` capability. The manifest declares e
 - A put with `if_revision` fails with `conflict` when the stored revision differs. The value `0` means that the document must not exist.
 - `trebi artifact records <name> [--collection <name>] [--viewer <id>]` lists the documents. Only the page changes them.
 
+### Datasets (the data capability)
+
+A dataset holds rows as Parquet files. The daemon writes them. A page reads them with HTTP range reads through its content link, so a table of millions of rows needs no download of the whole file. Declare the capability with `"data": {}`.
+
+```json
+{
+  "capabilities": {"data": {}},
+  "datasets": {
+    "deals": {"source": {"connection": "hubspot", "operation": "deals"}, "columns": {"amount": "decimal(18,2)"}, "sort": "created_at", "partition": "month(created_at)"},
+    "notes": {"write": true}
+  }
+}
+```
+
+- `source` is a read-only connection operation, as under `connectors`. `write: true` lets the page and the CLI add rows. A dataset with neither has no writer.
+- `columns` gives the type of a column: `string`, `int64`, `float64`, `bool`, `date`, `timestamp`, or `decimal(p,s)`. A column with no type is read from the first 10,000 rows. A column fails the write when more than 10% of its values do not fit the type. Fewer values become null and give a warning.
+- Each write makes a new data version. A data version is not an artifact version. A refresh that fails keeps the old version and shows the error. One dataset has one writer at a time.
+- The page reads `data/<name>/_dataset.json` and then the data files that it lists. See `trebi-artifact/1` for the layout.
+- `trebi artifact refresh <name> [--dataset <dataset>]` runs the sources.
+- `trebi artifact data <name>` lists the datasets. `trebi artifact data show <name> <dataset>` shows the index. `trebi artifact data rows <name> <dataset> [--columns a,b] [--offset N] [--limit N] [--version N]` reads rows. `trebi artifact data history <name> <dataset>` lists the data versions.
+- `trebi artifact data append <name> <dataset> --file rows.csv` adds the rows of a CSV file that has a header line. A dataset without `write: true` gives `not_declared`.
+
 ### Ask (the ask capability)
 
 A page asks a model with `trebi.use("ask")`. Declare it with `"ask": {}` in `capabilities`. The daemon runs the harness of the owner agent with no tools, so the page has no key and no secret. The assistant uses the default harness.

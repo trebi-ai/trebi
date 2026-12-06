@@ -164,8 +164,9 @@ type Service struct {
 	alerts  Alerter
 	linker  *Linker
 	limit   refreshLimiter
-	lim     limiter  // the limits of the bridge
-	pending confirms // the calls that wait for the person
+	dsLocks datasetLocks // one writer at a time for each dataset
+	lim     limiter      // the limits of the bridge
+	pending confirms     // the calls that wait for the person
 	cfg     Config
 	now     func() time.Time
 	log     *slog.Logger
@@ -846,13 +847,15 @@ func (s *Service) Deliveries(ctx context.Context, id string) ([]Delivery, error)
 
 // PruneStats counts what one Prune removed.
 type PruneStats struct {
-	Versions int
-	Blobs    int
+	Versions     int
+	DataVersions int
+	Blobs        int
 }
 
 // Prune keeps the newest keep_versions of each artifact. Pinned and delivered
-// versions stay too, and they do not count toward that number. Then
-// it removes each blob that no row names and that is older than one hour.
+// versions stay too, and they do not count toward that number. It removes
+// data versions older than keep_snapshots, except the newest of each dataset.
+// Then it removes each blob that no row names and that is older than one hour.
 func (s *Service) Prune(ctx context.Context, now time.Time) (PruneStats, error) {
 	var st PruneStats
 	const exempt = `(%[1]s.pinned <> 0
@@ -867,6 +870,14 @@ func (s *Service) Prune(ctx context.Context, now time.Time) (PruneStats, error) 
 	}
 	n, _ := res.RowsAffected()
 	st.Versions = int(n)
+	res, err = s.st.DB().ExecContext(ctx, `DELETE FROM dataset_versions WHERE created_at < ?
+  AND version < (SELECT d.version FROM artifact_datasets d WHERE d.artifact_id = dataset_versions.artifact_id AND d.name = dataset_versions.name)`,
+		fmtTime(now.Add(-s.cfg.KeepSnapshots)))
+	if err != nil {
+		return st, err
+	}
+	n, _ = res.RowsAffected()
+	st.DataVersions = int(n)
 	if _, err := s.st.DB().ExecContext(ctx, `DELETE FROM artifact_snapshots WHERE pinned = 0 AND created_at < ?
   AND NOT EXISTS (SELECT 1 FROM email_messages e WHERE e.snapshot_id = artifact_snapshots.id)`,
 		fmtTime(now.Add(-s.cfg.KeepSnapshots))); err != nil {
@@ -875,11 +886,15 @@ func (s *Service) Prune(ctx context.Context, now time.Time) (PruneStats, error) 
 	used := map[string]bool{}
 	var shas []string
 	if err := s.ids(ctx, &shas, `SELECT sha256 FROM artifact_files UNION SELECT data_sha256 FROM artifact_snapshots
-  UNION SELECT raw_sha256 FROM decisions`); err != nil {
+  UNION SELECT raw_sha256 FROM decisions UNION SELECT sha256 FROM dataset_files
+  UNION SELECT index_sha256 FROM dataset_versions`); err != nil {
 		return st, err
 	}
 	for _, sha := range shas {
 		used[sha] = true
+	}
+	if err := s.blobs.SweepTemp(now, orphanAge); err != nil {
+		return st, err
 	}
 	err = s.blobs.Walk(func(sha string, _ int64, mtime time.Time) error {
 		if used[sha] || now.Sub(mtime) < orphanAge {

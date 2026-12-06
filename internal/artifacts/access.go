@@ -145,8 +145,15 @@ func (m *Manifest) ops() ([]OpRef, []FieldError) {
 			continue
 		}
 		field := "manifest.datasets." + name + ".source"
+		var src map[string]json.RawMessage
+		if err := json.Unmarshal(ds.Source, &src); err != nil {
+			errs = append(errs, FieldError{Field: field, Message: "must be {connection, operation}"})
+			continue
+		}
+		delete(src, "input") // the input binds at a refresh
+		flat, _ := json.Marshal(src)
 		var op OpRef
-		if err := json.Unmarshal(ds.Source, &op); err != nil {
+		if err := json.Unmarshal(flat, &op); err != nil {
 			errs = append(errs, FieldError{Field: field, Message: err.Error()})
 			continue
 		}

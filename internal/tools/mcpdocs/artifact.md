@@ -145,10 +145,48 @@ Send an email draft. A draft with `from: trebi` goes through the email channel o
 - `mode` (string, optional): `send` (the default) or `draft`, which saves the mail to the drafts of the mailbox.
 
 ### refresh
-Run the sources of a live artifact and store a new snapshot. The reply is the snapshot: `id`, `version`, `inputs`, `errors` (per source), and `took_ms`. A source that fails keeps its error text; the data of the other sources stays. When an operation of a source is not allowed, the call fails with `pending_access` (409) or `not_allowed` (403). An agent can refresh one artifact once a minute; a sooner call fails with `rate_limited` (429) and `details.retry_after_ms`.
+Run the sources of the datasets of an app, or of a live template. For datasets, give `dataset` to refresh one, or leave it out to refresh every dataset that has a source. The reply is `{"items": [...]}` with one data version for each dataset: `name`, `version`, `rows`, `bytes`, `warnings`, `error`, and `took_ms`. A source that fails keeps the old data. Its item has `error` and the old `version`. For a live template the reply is the snapshot: `id`, `version`, `inputs`, `errors` (per source), and `took_ms`. When an operation of a source is not allowed, the call fails with `pending_access` (409) or `not_allowed` (403). An agent can refresh one dataset once a minute; a sooner call fails with `rate_limited` (429) and `details.retry_after_ms`.
 - `artifact` (string, required): artifact id or name.
 - `workspace` (string, optional): workspace id or name. Required with a name.
+- `dataset` (string, optional): one dataset of `trebi.json`.
 - `inputs` (object, optional): parameter name to value, for example `{"period": "30d"}`. A parameter that you do not give uses its default.
+
+### datasets
+List the datasets of an app: the ones that `trebi.json` declares and the ones that hold data. The reply is `{"items": [...]}`. Each item has `name`, `version` (0 when it has no data), `rows`, `bytes`, `files`, `as_of`, `error`, `source`, `refresh`, and `writable`.
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+
+### dataset
+Read the index of one data version: `schema` (name and type of each column), `files` (path, sha256, rows, bytes, min, max), `partition`, `sort`, `rows`, `as_of`, and `head` (the first rows). A data file never changes.
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `dataset` (string, required): the dataset name.
+- `version` (number, optional): a data version. The default is the newest.
+
+### dataset_rows
+Read a page of rows of one data version. The reply is `{"schema", "rows", "total", "version"}`. A date and a timestamp are text; a decimal is text with its full scale; a null is `null`.
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `dataset` (string, required): the dataset name.
+- `columns` (array of strings, optional): the columns to return. The default is all.
+- `offset` (number, optional): rows to skip.
+- `limit` (number, optional): rows to read. The default is 100 and the most is 1000.
+- `version` (number, optional): a data version. The default is the newest.
+
+### dataset_versions
+List the kept data versions of one dataset, newest first. Each item has `version`, `reason` (`refresh`, `schedule`, `send`, or `write`), `actor`, `inputs`, `rows`, `bytes`, `warnings`, `took_ms`, and `created_at`.
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `dataset` (string, required): the dataset name.
+- `limit` (number, optional): page size, 200 at most.
+
+### dataset_append
+Add rows to a dataset. `trebi.json` must mark the dataset with `"write": true`, else the call fails with `not_declared` (403). The reply is the new data version. The columns must be the columns of the dataset, in any order. A column fails with `invalid` (422) when more than 10% of its values do not fit its type. A first write to a dataset with no data sets its types.
+- `artifact` (string, required): artifact id or name.
+- `workspace` (string, optional): workspace id or name. Required with a name.
+- `dataset` (string, required): the dataset name.
+- `columns` (array, required): the column names.
+- `rows` (array, required): one array of text values for each row.
 
 ### snapshots
 List the snapshots of a live artifact, newest first.

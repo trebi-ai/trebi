@@ -132,6 +132,9 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "artifact_access", where: inArtifact},
 	{name: "artifact_records", where: inArtifact},
 	{name: "artifact_ask_usage", where: inArtifact},
+	{name: "artifact_datasets", where: inArtifact},
+	{name: "dataset_versions", where: inArtifact},
+	{name: "dataset_files", where: inArtifact},
 	{name: "uploads", where: byWS},
 	{name: "outbox", where: byWS, clear: map[string]any{"claimed_at": nil}},
 	{name: "email_addresses", where: byWS},
@@ -447,6 +450,10 @@ func (p packer) files(wsPath string, dumps []dumped) ([]entry, error) { //nolint
 				shas[str(r["sha256"])] = true
 			case "artifact_snapshots":
 				shas[str(r["data_sha256"])] = true
+			case "dataset_files":
+				shas[str(r["sha256"])] = true
+			case "dataset_versions":
+				shas[str(r["index_sha256"])] = true
 			case "decisions":
 				shas[str(r["raw_sha256"])] = true
 			}

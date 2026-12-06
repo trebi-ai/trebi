@@ -78,6 +78,8 @@ A dataset is a set of Parquet files that the daemon writes. The page reads them 
 - `head` has at most 200 rows and 64 KiB of JSON, in the order of `schema`.
 - Files hold Snappy pages, row groups of 65,536 to 131,072 rows, the column index and the offset index. They are sorted by the `sort` column. A file is 128 MiB at most.
 - A column type is `string`, `int64`, `float64`, `bool`, `date`, `timestamp`, or `decimal(p,s)` with p up to 18. Every column can be null. In JSON, a date is `YYYY-MM-DD`, a timestamp is RFC 3339 in UTC, and a decimal is text with the full scale.
+- A data file answers `Range` with 206 and `Content-Range`. The response has `Accept-Ranges: bytes` and `ETag`. The origin of the sandboxed page is `null`, so every response has `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length, ETag`. An `OPTIONS` request gets 204 and allows `Range`, `If-None-Match`, and `If-Range`.
+- An unknown dataset, an unknown path, or a path with `..` gives 404. A changed or expired link gives 403.
 - Connector rows are text. The manifest `columns` gives the types. Else the first 10,000 rows decide, and a blank value is null.
 
 ## Host to daemon

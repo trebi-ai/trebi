@@ -106,6 +106,8 @@ func (b *Blobs) Adopt(path string) (sha string, size int64, err error) {
 	dst := b.path(sha)
 	if _, err := os.Stat(dst); err == nil {
 		_ = os.Remove(path) // the same bytes are already there
+		now := time.Now()
+		_ = os.Chtimes(dst, now, now) // best effort: keeps Prune from taking a blob that a commit is about to use
 		return sha, size, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
@@ -120,6 +122,53 @@ func (b *Blobs) Adopt(path string) (sha string, size int64, err error) {
 // OpenSeeker returns the bytes of sha and their size, for range reads.
 func (b *Blobs) OpenSeeker(sha string) (io.ReadSeekCloser, int64, error) {
 	return b.openFile(sha)
+}
+
+// ReadAtCloser reads bytes at any offset, as Parquet readers need.
+type ReadAtCloser interface {
+	io.ReaderAt
+	io.Closer
+}
+
+// OpenReaderAt returns the bytes of sha and their size, for random reads.
+func (b *Blobs) OpenReaderAt(sha string) (ReadAtCloser, int64, error) {
+	return b.openFile(sha)
+}
+
+// workDir is the folder for files that Adopt moves into the store. It is a
+// dot folder, so Walk skips it and a rename stays on one file system.
+const workDir = ".work"
+
+// TempDir makes an empty folder for files that Adopt takes. The caller
+// removes it.
+func (b *Blobs) TempDir() (string, error) {
+	parent := filepath.Join(b.dir, workDir)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(parent, "w-*")
+}
+
+// SweepTemp removes the folders of TempDir that are older than age. A crash
+// leaves them.
+func (b *Blobs) SweepTemp(now time.Time, age time.Duration) error {
+	entries, err := os.ReadDir(filepath.Join(b.dir, workDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || now.Sub(info.ModTime()) < age {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(b.dir, workDir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Open returns the bytes of sha and their size.

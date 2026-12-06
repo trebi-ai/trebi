@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors"
@@ -49,6 +51,11 @@ func (s *Server) routeArtifacts(mux *http.ServeMux) { //nolint:dupl // a route t
 	mux.HandleFunc("POST /v1/artifacts/{id}/access/decide", s.handleArtifactAccessDecide)
 	mux.HandleFunc("PATCH /v1/artifacts/{id}/access", s.handleArtifactAccessSet)
 	mux.HandleFunc("GET /v1/artifacts/{id}/records", s.handleArtifactRecords)
+	mux.HandleFunc("GET /v1/artifacts/{id}/datasets", s.handleArtifactDatasets)
+	mux.HandleFunc("GET /v1/artifacts/{id}/datasets/{name}", s.handleArtifactDataset)
+	mux.HandleFunc("GET /v1/artifacts/{id}/datasets/{name}/rows", s.handleArtifactDatasetRows)
+	mux.HandleFunc("GET /v1/artifacts/{id}/datasets/{name}/versions", s.handleArtifactDatasetVersions)
+	mux.HandleFunc("POST /v1/artifacts/{id}/datasets/{name}/rows", s.handleArtifactDatasetAppend)
 	mux.HandleFunc("POST /v1/artifacts/{id}/refresh", s.handleArtifactRefresh)
 	mux.HandleFunc("GET /v1/artifacts/{id}/snapshots", s.handleArtifactSnapshots)
 	mux.HandleFunc("GET /v1/artifacts/{id}/snapshots/{sid}", s.handleArtifactSnapshot)
@@ -595,6 +602,10 @@ func (s *Server) handleArtifactLink(w http.ResponseWriter, r *http.Request) {
 // It sits outside the /v1 chain: the signed cap in the path is the
 // credential, and a page loads its own files with relative URLs.
 func (s *Server) contentLinks(w http.ResponseWriter, r *http.Request, token, p string) {
+	if rest, ok := strings.CutPrefix(p, "data/"); ok {
+		s.contentData(w, r, token, rest)
+		return
+	}
 	host := r.Host
 	if host == "" || strings.ContainsAny(host, "; ,'\"") {
 		writeErr(w, http.StatusBadRequest, "validation", "bad host")
@@ -629,6 +640,49 @@ func (s *Server) contentLinks(w http.ResponseWriter, r *http.Request, token, p s
 	if r.Method != http.MethodHead {
 		_, _ = io.Copy(w, rc) // the client went away
 	}
+}
+
+// contentData serves data/<name>/<path> of a content link: the index of a
+// dataset, or one of its Parquet files with range reads. The page runs in an
+// opaque origin, so the answer allows any origin and exposes the range headers.
+func (s *Server) contentData(w http.ResponseWriter, r *http.Request, token, rest string) {
+	name, p, ok := strings.Cut(rest, "/")
+	h := w.Header()
+	h.Set("Access-Control-Allow-Origin", "*")
+	h.Set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length, ETag")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	if !ok || name == "" || p == "" {
+		writeErr(w, http.StatusNotFound, "not_found", artifacts.ErrNotFound.Error())
+		return
+	}
+	rs, f, err := s.artifacts.OpenDataLink(r.Context(), token, name, p)
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	defer rs.Close()
+	h.Set("ETag", `"`+f.SHA256+`"`)
+	h.Set("Accept-Ranges", "bytes")
+	if p == artifacts.IndexPath {
+		h.Set("Content-Type", "application/json")
+		h.Set("Cache-Control", "no-cache")
+	} else {
+		h.Set("Content-Type", "application/vnd.apache.parquet")
+		h.Set("Cache-Control", "private, max-age=31536000, immutable")
+	}
+	http.ServeContent(w, r, "", time.Time{}, rs)
+}
+
+// contentPreflight answers the CORS preflight of a read from a page. It
+// carries no data, so it needs no token.
+func contentPreflight(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("Access-Control-Allow-Origin", "*")
+	h.Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+	h.Set("Access-Control-Allow-Headers", "Range, If-None-Match, If-Range")
+	h.Set("Access-Control-Max-Age", "86400")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleArtifactGet(w http.ResponseWriter, r *http.Request) {
@@ -1228,28 +1282,153 @@ func (s *Server) handleArtifactAccessSet(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, g)
 }
 
+// handleArtifactRefresh refreshes the datasets of an artifact. A live
+// template with no dataset in the body still stores a snapshot.
 func (s *Server) handleArtifactRefresh(w http.ResponseWriter, r *http.Request) {
 	a, ok := s.artifactFor(w, r)
 	if !ok {
 		return
 	}
 	var body struct {
-		Inputs map[string]string `json:"inputs"`
+		Dataset string            `json:"dataset"`
+		Inputs  map[string]string `json:"inputs"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
-	o := artifacts.RefreshOpts{ID: a.ID, Inputs: body.Inputs, Reason: artifacts.ReasonRefresh, Actor: artifacts.OriginUser}
+	actor, agent := artifacts.OriginUser, false
 	if act := artifactActor(r); act != nil && act.Kind != tools.ActorMobile {
-		o.Agent, o.Actor = true, cmp.Or(act.Job, act.Kind)
+		agent, actor = true, cmp.Or(act.Job, act.Kind)
 	}
-	snap, err := s.artifacts.Refresh(r.Context(), o)
+	if a.Live && body.Dataset == "" {
+		snap, err := s.artifacts.Refresh(r.Context(), artifacts.RefreshOpts{ID: a.ID, Inputs: body.Inputs,
+			Reason: artifacts.ReasonRefresh, Actor: actor, Agent: agent})
+		if err != nil {
+			writeArtifactErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, snap)
+		return
+	}
+	items, err := s.artifacts.RefreshDatasets(r.Context(), artifacts.DatasetRefreshOpts{ID: a.ID, Dataset: body.Dataset,
+		Inputs: body.Inputs, Reason: artifacts.ReasonRefresh, Actor: actor, Agent: agent})
 	if err != nil {
 		writeArtifactErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, snap)
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleArtifactDatasets(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.artifacts.Datasets(r.Context(), a.ID)
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// numQuery reads a whole number of the query, at least floor. A missing key
+// gives 0. It writes the error and returns false for any other value.
+func numQuery(w http.ResponseWriter, r *http.Request, key string, floor int) (int, bool) {
+	raw := r.URL.Query().Get(key)
+	if raw == "" {
+		return 0, true
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < floor {
+		writeErr(w, http.StatusBadRequest, "validation", fmt.Sprintf("%s must be a number of %d or more", key, floor))
+		return 0, false
+	}
+	return n, true
+}
+
+func (s *Server) handleArtifactDataset(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	n, ok := numQuery(w, r, "version", 1)
+	if !ok {
+		return
+	}
+	idx, err := s.artifacts.DatasetIndex(r.Context(), a.ID, r.PathValue("name"), n)
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, idx)
+}
+
+func (s *Server) handleArtifactDatasetRows(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	o := artifacts.RowsOpts{}
+	if o.Version, ok = numQuery(w, r, "version", 1); !ok {
+		return
+	}
+	if o.Offset, ok = numQuery(w, r, "offset", 0); !ok {
+		return
+	}
+	if o.Limit, ok = numQuery(w, r, "limit", 1); !ok {
+		return
+	}
+	q := r.URL.Query()
+	if raw := q.Get("columns"); raw != "" {
+		o.Columns = strings.Split(raw, ",")
+	}
+	page, err := s.artifacts.DatasetRows(r.Context(), a.ID, r.PathValue("name"), o)
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *Server) handleArtifactDatasetVersions(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.artifacts.DatasetVersions(r.Context(), a.ID, r.PathValue("name"), parseLimit(r))
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleArtifactDatasetAppend(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Columns []string   `json:"columns"`
+		Rows    [][]string `json:"rows"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, bridgeBodyCap)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	actor := artifacts.OriginUser
+	if act := artifactActor(r); act != nil && act.Kind != tools.ActorMobile {
+		actor = cmp.Or(act.Job, act.Kind)
+	}
+	dv, err := s.artifacts.Append(r.Context(), artifacts.AppendOpts{ID: a.ID, Dataset: r.PathValue("name"),
+		Columns: body.Columns, Rows: body.Rows, Actor: actor})
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, dv)
 }
 
 func (s *Server) handleArtifactSnapshots(w http.ResponseWriter, r *http.Request) {

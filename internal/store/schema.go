@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 89
+const SchemaVersion = 90
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -109,6 +109,48 @@ func migrations() []string {
 			tokens      INTEGER NOT NULL DEFAULT 0,
 			PRIMARY KEY (artifact_id, day)
 		);`,
+		// 90: the datasets of an artifact. A data version lists the Parquet files of one index. Files never change, so a version holds the shas of its files.
+		`CREATE TABLE artifact_datasets (
+			artifact_id  TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+			name         TEXT NOT NULL,
+			version      INTEGER NOT NULL DEFAULT 0,
+			index_sha256 TEXT NOT NULL DEFAULT '',
+			rows         INTEGER NOT NULL DEFAULT 0,
+			bytes        INTEGER NOT NULL DEFAULT 0,
+			as_of        TEXT NOT NULL DEFAULT '',
+			error        TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (artifact_id, name)
+		);
+		CREATE TABLE dataset_versions (
+			artifact_id  TEXT NOT NULL,
+			name         TEXT NOT NULL,
+			version      INTEGER NOT NULL,
+			index_sha256 TEXT NOT NULL,
+			reason       TEXT NOT NULL,
+			actor        TEXT NOT NULL DEFAULT '',
+			inputs_json  TEXT NOT NULL DEFAULT '',
+			rows         INTEGER NOT NULL,
+			bytes        INTEGER NOT NULL,
+			warnings_json TEXT NOT NULL DEFAULT '',
+			error        TEXT NOT NULL DEFAULT '',
+			took_ms      INTEGER NOT NULL DEFAULT 0,
+			created_at   TEXT NOT NULL,
+			PRIMARY KEY (artifact_id, name, version),
+			FOREIGN KEY (artifact_id, name) REFERENCES artifact_datasets(artifact_id, name) ON DELETE CASCADE
+		);
+		CREATE TABLE dataset_files (
+			artifact_id TEXT NOT NULL,
+			name        TEXT NOT NULL,
+			version     INTEGER NOT NULL,
+			path        TEXT NOT NULL,
+			sha256      TEXT NOT NULL,
+			rows        INTEGER NOT NULL,
+			bytes       INTEGER NOT NULL,
+			PRIMARY KEY (artifact_id, name, version, path),
+			FOREIGN KEY (artifact_id, name, version) REFERENCES dataset_versions(artifact_id, name, version) ON DELETE CASCADE
+		);
+		CREATE INDEX dataset_files_path ON dataset_files(artifact_id, name, path);
+		CREATE INDEX dataset_files_sha ON dataset_files(sha256);`,
 	}
 }
 

@@ -58,7 +58,7 @@ func (e *CallError) Error() string {
 	return fmt.Sprintf("operation %s failed (exit %d): %s", e.Operation, e.ExitCode, e.Stderr)
 }
 
-// maxOpOutput caps the stdout of one call.
+// maxOpOutput caps the stdout of one call. CallOpts.MaxOutput can raise it.
 const maxOpOutput = 10 << 20
 
 // maxOpStderr caps the stderr text in a CallError.
@@ -190,7 +190,8 @@ func (o *Operations) SetState(ctx context.Context, ref, name string, st manifest
 // CallOpts is one call. RunID is the run that calls; Agent marks a call of
 // an agent with no run (an assistant session). Caller is the sender that the
 // contact gate checks for an operation with a recipient; nil is a person.
-// Artifact marks a call of the page of an artifact.
+// Artifact marks a call of the page of an artifact. MaxOutput is the largest
+// stdout in bytes; the default is 10 MiB.
 type CallOpts struct {
 	Workspace       string
 	Connection      string
@@ -199,6 +200,7 @@ type CallOpts struct {
 	RunID           string
 	Agent           bool
 	RequireReadOnly bool
+	MaxOutput       int
 	Caller          *Caller
 	Artifact        *ArtifactCaller
 }
@@ -293,7 +295,7 @@ func (o *Operations) Call(ctx context.Context, c CallOpts) (CallResult, error) {
 	if err := o.gate(ctx, c, r, cmp.Or(op.Label, op.Name), conn.opState(op), argv); err != nil {
 		return CallResult{}, err
 	}
-	return o.run(ctx, c.CallerKind(), r, op, argv, stdin)
+	return o.run(ctx, c.CallerKind(), r, op, argv, stdin, cmp.Or(c.MaxOutput, maxOpOutput))
 }
 
 // heldCall is the stored form of a held operation call.
@@ -421,7 +423,7 @@ func (s operationSender) Deliver(ctx context.Context, row outbox.Row) error {
 	if err != nil {
 		return outbox.Permanent{Err: err}
 	}
-	_, err = o.run(ctx, "person", r, op, argv, stdin)
+	_, err = o.run(ctx, "person", r, op, argv, stdin, maxOpOutput)
 	return err
 }
 
@@ -464,7 +466,7 @@ func (o *Operations) gate(ctx context.Context, c CallOpts, r Resolved, label str
 }
 
 // run starts the program of op. kind is the caller kind of the log line.
-func (o *Operations) run(ctx context.Context, kind string, r Resolved, op manifest.Operation, argv []string, stdin []byte) (CallResult, error) {
+func (o *Operations) run(ctx context.Context, kind string, r Resolved, op manifest.Operation, argv []string, stdin []byte, maxOut int) (CallResult, error) {
 	env, missing, err := o.svc.Env(ctx, r)
 	if err != nil {
 		return CallResult{}, err
@@ -494,7 +496,7 @@ func (o *Operations) run(ctx context.Context, kind string, r Resolved, op manife
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
 	var stdout capped
-	stdout.max = maxOpOutput
+	stdout.max = maxOut
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := os.MkdirAll(r.StateDir(), 0o700); err != nil {
@@ -504,7 +506,7 @@ func (o *Operations) run(ctx context.Context, kind string, r Resolved, op manife
 	err = cmd.Run()
 	took := time.Since(start).Milliseconds()
 	if stdout.over {
-		return CallResult{}, fmt.Errorf("%w: more than %d bytes", ErrOperationTooLong, maxOpOutput)
+		return CallResult{}, fmt.Errorf("%w: more than %d bytes", ErrOperationTooLong, maxOut)
 	}
 	if err != nil {
 		return CallResult{}, o.callError(ctx, r.ID, op, err, stderr.String())
