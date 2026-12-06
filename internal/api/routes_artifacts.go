@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"database/sql"
@@ -11,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,6 +62,7 @@ func (e inputError) Error() string { return string(e) }
 
 func writeArtifactErr(w http.ResponseWriter, err error) {
 	var stale *artifacts.StaleError
+	var limit *artifacts.LimitError
 	var inv *artifacts.InvalidError
 	var in inputError
 	var rate *artifacts.RateLimitError
@@ -78,6 +79,9 @@ func writeArtifactErr(w http.ResponseWriter, err error) {
 		writeErrDetails(w, http.StatusConflict, "stale", err.Error(), map[string]any{"latest": stale.Latest})
 	case errors.As(err, &inv):
 		writeErrDetails(w, http.StatusUnprocessableEntity, "invalid", err.Error(), map[string]any{"fields": inv.Fields})
+	case errors.As(err, &limit):
+		writeErrDetails(w, http.StatusRequestEntityTooLarge, "too_large", err.Error(),
+			map[string]any{"what": limit.What, "limit": limit.Limit})
 	case errors.Is(err, artifacts.ErrTooLarge):
 		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
 	case errors.Is(err, artifacts.ErrNotFound), errors.Is(err, sql.ErrNoRows):
@@ -281,7 +285,7 @@ func (s *Server) artifactPutOpts(r *http.Request, ws string, actor *tools.Actor,
 		return artifacts.PutOpts{}, err
 	}
 	o := artifacts.PutOpts{Workspace: ws, ArtifactID: body.ArtifactID, Name: body.Name, Title: body.Title,
-		Kind: artifacts.Kind(body.Kind), FileName: body.FileName, Note: body.Note, Base: body.Base, Origin: origin,
+		Kind: artifacts.Kind(body.Kind), Note: body.Note, Base: body.Base, Origin: origin,
 		Live: body.Live}
 	if o.ArtifactID == "" && body.Owner == "" && person {
 		// A person who saves by name saves to the artifact of that name.
@@ -305,8 +309,14 @@ func (s *Server) artifactPutOpts(r *http.Request, ws string, actor *tools.Actor,
 	return o, nil
 }
 
-// artifactSave saves a file of the run folder, or the content of the body.
+// artifactSave saves a file of the run folder, or the content of the body,
+// as the one-file shorthand.
 func (s *Server) artifactSave(r *http.Request, actor *tools.Actor, o artifacts.PutOpts, body artifactPutBody) (artifacts.Version, error) {
+	o.Mode, o.OneFile = artifacts.SaveReplace, true
+	var in artifacts.FileInput
+	if body.FileName != "" {
+		in.Path = path.Base(body.FileName)
+	}
 	if body.FromPath != "" {
 		if actor == nil || actor.RunID == "" {
 			return artifacts.Version{}, inputError("from_path is accepted only from a run; send content")
@@ -315,16 +325,17 @@ func (s *Server) artifactSave(r *http.Request, actor *tools.Actor, o artifacts.P
 		if err != nil {
 			return artifacts.Version{}, err
 		}
-		return s.artifacts.PutFromFile(r.Context(), o, run.WorkingDir, body.FromPath)
-	}
-	data := []byte(body.Content)
-	if body.ContentBase64 != "" {
-		var err error
-		if data, err = base64.StdEncoding.DecodeString(body.ContentBase64); err != nil {
-			return artifacts.Version{}, inputError("content_base64 is not valid base64")
+		o.WorkingDir, in.FromPath = run.WorkingDir, body.FromPath
+	} else {
+		in.Data = []byte(body.Content)
+		if body.ContentBase64 != "" {
+			var err error
+			if in.Data, err = base64.StdEncoding.DecodeString(body.ContentBase64); err != nil {
+				return artifacts.Version{}, inputError("content_base64 is not valid base64")
+			}
 		}
 	}
-	o.Content = bytes.NewReader(data)
+	o.Files = []artifacts.FileInput{in}
 	return s.artifacts.Put(r.Context(), o)
 }
 
@@ -419,19 +430,19 @@ func (s *Server) handleArtifactContent(w http.ResponseWriter, r *http.Request) {
 		s.artifactBound(w, r, a.ID, n, q.Get("snapshot"))
 		return
 	}
-	rc, v, err := s.artifacts.Open(r.Context(), a.ID, n)
+	rc, f, v, err := s.artifacts.Open(r.Context(), a.ID, n)
 	if err != nil {
 		writeArtifactErr(w, err)
 		return
 	}
 	defer rc.Close()
 	h := w.Header()
-	etag := `"` + v.SHA256 + `"`
+	etag := `"` + f.SHA256 + `"`
 	if artifactHeaders(w, r, etag, v.FileName) {
 		return
 	}
-	h.Set("Content-Type", v.MIME)
-	h.Set("Content-Length", strconv.FormatInt(v.SizeBytes, 10))
+	h.Set("Content-Type", f.MIME)
+	h.Set("Content-Length", strconv.FormatInt(f.SizeBytes, 10))
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {
 		_, _ = io.Copy(w, rc) // the client went away

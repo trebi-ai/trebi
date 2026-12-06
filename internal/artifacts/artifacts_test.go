@@ -122,29 +122,44 @@ func TestPutStale(t *testing.T) {
 	s := newTestService(t, nil, nil)
 	runA := Origin{Kind: OriginRun, RunID: "run-a", OwnerKind: OwnerJob, OwnerID: "job1"}
 	user := Origin{Kind: OriginUser, OwnerKind: OwnerJob, OwnerID: "job1"}
-	for i, want := range []int{1, 2} {
+	for i := range 2 {
 		v, err := put(t, s, runA, nil, "v"+string(rune('1'+i)))
-		if err != nil || v.N != want {
-			t.Fatalf("save %d: %v %+v", want, err, v)
+		if err != nil || v.N != 1 || v.Rev != i+1 {
+			t.Fatalf("save %d: %v %+v", i, err, v)
 		}
 	}
 	if _, err := put(t, s, user, nil, "user"); err == nil {
 		t.Fatal("a user save with no base over a run version must be stale")
 	}
-	two := 2
-	if v, err := put(t, s, user, &two, "user"); err != nil || v.N != 3 {
+	one := 1
+	if v, err := put(t, s, user, &one, "user"); err != nil || v.N != 2 {
 		t.Fatalf("user save: %v %+v", err, v)
 	}
 	var se *StaleError
-	if _, err := put(t, s, runA, nil, "again"); !errors.As(err, &se) || se.Latest != 3 {
-		t.Fatalf("want StaleError{3}, got %v", err)
+	if _, err := put(t, s, runA, nil, "again"); !errors.As(err, &se) || se.Latest != 2 {
+		t.Fatalf("want StaleError{2}, got %v", err)
 	}
-	three := 3
-	if v, err := put(t, s, runA, &three, "again"); err != nil || v.N != 4 {
-		t.Fatalf("base 3: %v %+v", err, v)
+	two := 2
+	if v, err := put(t, s, runA, &two, "again"); err != nil || v.N != 3 {
+		t.Fatalf("base 2: %v %+v", err, v)
+	}
+	if _, err := put(t, s, runA, &two, "again"); !errors.As(err, &se) || se.Latest != 3 {
+		t.Fatalf("old base: %v", err)
+	}
+	rev := 1
+	save := func(body string) error {
+		_, err := s.Put(context.Background(), PutOpts{Workspace: "ws1", Name: "weekly", Origin: runA, BaseRev: &rev,
+			Files: []FileInput{{Path: "weekly.md", Data: []byte(body)}}})
+		return err
+	}
+	if err := save("x"); err != nil {
+		t.Fatalf("base_rev 1 is current: %v", err)
+	}
+	if err := save("y"); !errors.As(err, &se) || se.Latest != 3 || se.Rev != 2 {
+		t.Fatalf("a base_rev below the newest rev must be stale: %v", err)
 	}
 	a, n, err := s.Resolve(context.Background(), "ws1", Origin{}, "weekly@2")
-	if err != nil || n != 2 || a.LatestVersion != 4 || a.VersionCount != 4 || a.Latest == nil || a.Latest.N != 4 {
+	if err != nil || n != 2 || a.LatestVersion != 3 || a.VersionCount != 3 || a.Latest == nil || a.Latest.N != 3 || a.Latest.Rev != 2 {
 		t.Fatalf("resolve %+v %d %v", a, n, err)
 	}
 	var topics []string
@@ -155,7 +170,7 @@ func TestPutStale(t *testing.T) {
 		topics = append(topics, tp)
 	}
 	_ = rows.Close()
-	if !slices.Equal(topics, []string{"artifact.created", "artifact.updated", "artifact.updated", "artifact.updated"}) {
+	if !slices.Equal(topics, []string{"artifact.created", "artifact.updated", "artifact.updated", "artifact.updated", "artifact.updated"}) {
 		t.Fatalf("topics %v", topics)
 	}
 }
@@ -182,32 +197,42 @@ func TestPutConcurrent(t *testing.T) {
 		}
 	}
 	vs, err := s.Versions(context.Background(), mustID(t, s))
-	if err != nil || len(vs) != 8 || vs[0].N != 8 || vs[7].N != 1 {
-		t.Fatalf("versions %d %v", len(vs), err)
+	if err != nil || len(vs) != 1 || vs[0].N != 1 || vs[0].Rev != 8 {
+		t.Fatalf("one run is one version: %+v %v", vs, err)
 	}
 }
 
-func TestPutFromFile(t *testing.T) {
+func TestPutFromPath(t *testing.T) {
 	t.Parallel()
 	s := newTestService(t, nil, nil)
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "report.html"), []byte("<p>hi</p>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	o := PutOpts{Workspace: "ws1", Name: "report", Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}}
-	v, err := s.PutFromFile(context.Background(), o, dir, filepath.Join(dir, "report.html"))
-	if err != nil || v.FileName != "report.html" || v.MIME != "text/html; charset=utf-8" {
+	o := PutOpts{Workspace: "ws1", Name: "report", WorkingDir: dir, Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}}
+	from := func(rel string) PutOpts {
+		p := o
+		p.Files = []FileInput{{FromPath: rel}}
+		return p
+	}
+	v, err := s.Put(context.Background(), from(filepath.Join(dir, "report.html")))
+	if err != nil || v.FileName != "report.html" || v.MIME != "text/html; charset=utf-8" || v.Entry != "report.html" {
 		t.Fatalf("put %+v %v", v, err)
 	}
 	for _, rel := range []string{"../x.html", "missing.html", "/etc/hosts"} {
 		var ie *InvalidError
-		if _, err := s.PutFromFile(context.Background(), o, dir, rel); !errors.As(err, &ie) || ie.Fields[0].Field != "from_path" {
+		if _, err := s.Put(context.Background(), from(rel)); !errors.As(err, &ie) || ie.Fields[0].Field != "from_path" {
 			t.Fatalf("%s: %v", rel, err)
 		}
 	}
-	bad := o
+	noDir := from("report.html")
+	noDir.WorkingDir = ""
+	if _, err := s.Put(context.Background(), noDir); err == nil {
+		t.Fatal("a save with no working dir must fail")
+	}
+	bad := from("report.html")
 	bad.Name = "Bad Name"
-	if _, err := s.PutFromFile(context.Background(), bad, dir, "report.html"); err == nil {
+	if _, err := s.Put(context.Background(), bad); err == nil {
 		t.Fatal("a bad name must fail")
 	}
 }
@@ -215,27 +240,39 @@ func TestPutFromFile(t *testing.T) {
 func TestPrune(t *testing.T) {
 	t.Parallel()
 	s := newTestService(t, nil, nil)
-	o := Origin{Kind: OriginRun, RunID: "r", OwnerKind: OwnerAssistant}
-	for i := 1; i <= 6; i++ {
-		if _, err := put(t, s, o, nil, strings.Repeat("v", i)); err != nil {
+	ctx := context.Background()
+	user := Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}
+	for i := 1; i <= 14; i++ {
+		tick(s, time.Hour)
+		if _, err := put(t, s, user, nil, strings.Repeat("v", i)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	id := mustID(t, s)
-	ctx := context.Background()
-	if err := s.Pin(ctx, id, 2, true); err != nil {
-		t.Fatal(err)
+	for _, n := range []int{2, 3} {
+		if err := s.Pin(ctx, id, n, true); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := s.st.DB().Exec(`INSERT INTO email_messages (id, direction, disposition, created_at, artifact_id, artifact_version)
   VALUES ('m1','out','sent','2026-10-10T00:00:00Z',?,4)`, id); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.st.DB().Exec(`UPDATE artifacts SET keep_versions = 4`); err != nil {
+		t.Fatal(err)
+	}
+	// Only a file of version 1 names this blob: pruning version 1 frees it.
+	only := strings.Repeat("v", 1)
 	orphanOld, _, _ := s.blobs.Put(strings.NewReader("orphan-old"))
 	old := time.Now().Add(-2 * time.Hour)
 	if err := os.Chtimes(s.blobs.path(orphanOld), old, old); err != nil {
 		t.Fatal(err)
 	}
 	orphanNew, _, _ := s.blobs.Put(strings.NewReader("orphan-new"))
+	shaOnly, _, _ := s.blobs.Put(strings.NewReader(only))
+	if err := os.Chtimes(s.blobs.path(shaOnly), old, old); err != nil {
+		t.Fatal(err)
+	}
 	stats, err := s.Prune(ctx, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -245,11 +282,18 @@ func TestPrune(t *testing.T) {
 	for _, v := range vs {
 		ns = append(ns, v.N)
 	}
-	if !slices.Equal(ns, []int{6, 5, 4, 2}) || stats.Versions != 2 {
+	// 14, 13, 12, 11 are the 4 newest; 2 and 3 are pinned and 4 was sent.
+	if !slices.Equal(ns, []int{14, 13, 12, 11, 4, 3, 2}) || stats.Versions != 7 {
 		t.Fatalf("kept %v, stats %+v", ns, stats)
 	}
 	if s.blobs.Has(orphanOld) || !s.blobs.Has(orphanNew) {
 		t.Fatal("orphan blobs: the old must go, the new must stay")
+	}
+	if s.blobs.Has(shaOnly) {
+		t.Fatal("a blob of a pruned version must go")
+	}
+	if n := countRows(t, s, `SELECT COUNT(*) FROM artifact_files WHERE n = 1`); n != 0 {
+		t.Fatalf("file rows of a pruned version: %d", n)
 	}
 	d, _ := s.Deliveries(ctx, id)
 	if len(d) != 1 || d[0].Version != 4 {
@@ -414,7 +458,7 @@ func TestConversationRunsShareStale(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, err := put(t, s, origin("rb"), nil, "two")
-	if err != nil || v.N != 2 || v.RunID != "rb" || v.ConversationID != "c1" {
+	if err != nil || v.N != 1 || v.Rev != 2 || v.RunID != "rb" || v.ConversationID != "c1" {
 		t.Fatalf("same conversation %+v %v", v, err)
 	}
 	var se *StaleError
@@ -512,6 +556,7 @@ func TestChatContextPerVersion(t *testing.T) {
 		}
 	}
 	one := 1
+	tick(s, time.Hour)
 	if _, err := put(t, s, user, &one, "two"); err != nil {
 		t.Fatal(err)
 	}
@@ -562,7 +607,7 @@ func TestListByConversation(t *testing.T) {
 	if _, err := put(t, s, Origin{Kind: OriginConversation, ConversationID: "c1", OwnerKind: OwnerAssistant}, nil, "one"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Put(ctx, PutOpts{Workspace: "ws1", Name: "other", FileName: "o.md", Content: strings.NewReader("x"),
+	if _, err := s.Put(ctx, PutOpts{Workspace: "ws1", Name: "other", Files: []FileInput{{Path: "o.md", Data: []byte("x")}},
 		Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}}); err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +661,7 @@ func blobCount(t *testing.T, b *Blobs) int {
 func put(t *testing.T, s *Service, o Origin, base *int, body string) (Version, error) {
 	t.Helper()
 	return s.Put(context.Background(), PutOpts{
-		Workspace: "ws1", Name: "weekly", FileName: "weekly.md", Content: strings.NewReader(body), Origin: o, Base: base,
+		Workspace: "ws1", Name: "weekly", Files: []FileInput{{Path: "weekly.md", Data: []byte(body)}}, Origin: o, Base: base,
 	})
 }
 
@@ -627,4 +672,322 @@ func mustID(t *testing.T, s *Service) string {
 		t.Fatalf("list %v %v", list, err)
 	}
 	return list[0].ID
+}
+
+func TestPutBundle(t *testing.T) {
+	t.Parallel()
+	const manifest = `{"type":"app","entry":"app/index.html"}`
+	cases := []struct {
+		name    string
+		first   PutOpts
+		second  PutOpts
+		want    []string
+		wantErr string // field of the InvalidError
+	}{
+		{name: "patch keeps the files it does not name",
+			first:  PutOpts{Files: fset("index.html", "<p>1</p>", "app.js", "x")},
+			second: PutOpts{Files: fset("app.js", "y")}, want: []string{"app.js", "index.html"}},
+		{name: "replace drops them",
+			first:  PutOpts{Files: fset("index.html", "<p>1</p>", "app.js", "x")},
+			second: PutOpts{Mode: SaveReplace, Files: fset("index.html", "<p>2</p>")}, want: []string{"index.html"}},
+		{name: "remove drops one",
+			first:  PutOpts{Files: fset("index.html", "<p>1</p>", "app.js", "x")},
+			second: PutOpts{Remove: []string{"app.js"}}, want: []string{"index.html"}},
+		{name: "remove of a missing file is invalid",
+			first:  PutOpts{Files: fset("index.html", "<p>1</p>")},
+			second: PutOpts{Remove: []string{"nope.js"}}, wantErr: "remove"},
+		{name: "removing the entry named by the manifest is invalid",
+			first:  PutOpts{Files: fset("trebi.json", manifest, "app/index.html", "<p>1</p>", "app/a.js", "x")},
+			second: PutOpts{Remove: []string{"app/index.html"}}, wantErr: "manifest.entry"},
+		{name: "removing the entry with no manifest leaves no index",
+			first:  PutOpts{Files: fset("index.html", "<p>1</p>", "a.js", "x", "b.js", "y")},
+			second: PutOpts{Remove: []string{"index.html"}}, wantErr: "files"},
+		{name: "a new artifact with patch equals replace",
+			first:  PutOpts{Mode: SavePatch, Files: fset("index.html", "<p>1</p>", "a.css", "x")},
+			second: PutOpts{Mode: SaveReplace, Files: fset("index.html", "<p>1</p>", "a.css", "x")}, want: []string{"a.css", "index.html"}},
+		{name: "a bad manifest is invalid",
+			first:  PutOpts{Files: fset("index.html", "<p>1</p>")},
+			second: PutOpts{Files: fset("trebi.json", `{"type":"doc","entry":"index.html"}`)}, wantErr: "manifest.type"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestService(t, nil, nil)
+			if _, err := putFiles(t, s, c.first); err != nil {
+				t.Fatalf("first save: %v", err)
+			}
+			v, err := putFiles(t, s, c.second)
+			if c.wantErr != "" {
+				var ie *InvalidError
+				if !errors.As(err, &ie) || ie.Fields[0].Field != c.wantErr {
+					t.Fatalf("want invalid %s, got %v", c.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := filePaths(t, s, v.ArtifactID, v.N); !slices.Equal(got, c.want) || v.FileCount != len(c.want) {
+				t.Fatalf("files %v, want %v (count %d)", got, c.want, v.FileCount)
+			}
+		})
+	}
+}
+
+func TestPutBundleFields(t *testing.T) {
+	t.Parallel()
+	s := newTestService(t, nil, nil)
+	ctx := context.Background()
+	v, err := putFiles(t, s, PutOpts{Files: fset("trebi.json", `{"entry":"web/index.html","capabilities":{"data":{}}}`,
+		"web/index.html", "<p>x</p>", "web/app.js", "1;")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Entry != "web/index.html" || v.FileName != "index.html" || v.MIME != "text/html; charset=utf-8" || v.FileCount != 3 ||
+		v.SizeBytes != int64(len("<p>x</p>")+len("1;")+len(`{"entry":"web/index.html","capabilities":{"data":{}}}`)) ||
+		v.Manifest == nil || v.Manifest.Type != KindApp || v.Rev != 1 || v.Frozen {
+		t.Fatalf("version %+v", v)
+	}
+	a, _ := s.Get(ctx, v.ArtifactID)
+	if a.Kind != KindApp {
+		t.Fatalf("kind %s", a.Kind)
+	}
+	data, _, ev, err := s.Read(ctx, v.ArtifactID, 0)
+	if err != nil || string(data) != "<p>x</p>" || ev.Entry != "web/index.html" {
+		t.Fatalf("read the entry: %q %+v %v", data, ev, err)
+	}
+	rc, f, _, err := s.Open(ctx, v.ArtifactID, 0)
+	if err != nil || f.Path != "web/index.html" || f.SizeBytes != int64(len("<p>x</p>")) {
+		t.Fatalf("open %+v %v", f, err)
+	}
+	_ = rc.Close()
+	rc, f, err = s.OpenFile(ctx, v.ArtifactID, 1, "web/app.js")
+	if err != nil || f.MIME != "text/javascript" {
+		t.Fatalf("open file %+v %v", f, err)
+	}
+	_ = rc.Close()
+	if _, _, err := s.OpenFile(ctx, v.ArtifactID, 1, "nope.js"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing file: %v", err)
+	}
+	if _, err := s.Files(ctx, v.ArtifactID, 9); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing version: %v", err)
+	}
+	// A page with no manifest keeps its kind.
+	h, err := putFiles(t, s, PutOpts{Name: "page", Files: fset("index.html", "<p>x</p>", "a.css", "p{}")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pa, _ := s.Get(ctx, h.ArtifactID); pa.Kind != KindHTML || h.Entry != "index.html" || h.Manifest != nil {
+		t.Fatalf("page %+v %+v", pa, h)
+	}
+}
+
+func TestPutFromDir(t *testing.T) {
+	t.Parallel()
+	s := newTestService(t, nil, nil)
+	dir := t.TempDir()
+	for p, c := range map[string]string{"dist/index.html": "<p>x</p>", "dist/js/app.js": "1;", "dist/node_modules/x.js": "no", "dist/.git/c": "no", "other.txt": "no"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(c), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, err := putFiles(t, s, PutOpts{FromDir: "dist", WorkingDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := filePaths(t, s, v.ArtifactID, v.N); !slices.Equal(got, []string{"index.html", "js/app.js"}) {
+		t.Fatalf("files %v", got)
+	}
+	var ie *InvalidError
+	if _, err := putFiles(t, s, PutOpts{FromDir: "../x", WorkingDir: dir}); !errors.As(err, &ie) || ie.Fields[0].Field != "from_dir" {
+		t.Fatalf("folder outside: %v", err)
+	}
+	if _, err := putFiles(t, s, PutOpts{FromDir: "missing", WorkingDir: dir}); !errors.As(err, &ie) || ie.Fields[0].Field != "from_dir" {
+		t.Fatalf("missing folder: %v", err)
+	}
+}
+
+func TestPutOneFileShorthand(t *testing.T) {
+	t.Parallel()
+	s := newTestService(t, nil, nil)
+	one := func(path, body string) (Version, error) {
+		return putFiles(t, s, PutOpts{Name: "doc", OneFile: true, Mode: SaveReplace, Files: []FileInput{{Path: path, Data: []byte(body)}}})
+	}
+	v, err := one("", "# hi")
+	if err != nil || v.Entry != "doc.md" {
+		t.Fatalf("default name: %+v %v", v, err)
+	}
+	if v, err = one("", "# again"); err != nil || v.Entry != "doc.md" || v.FileCount != 1 {
+		t.Fatalf("the current path: %+v %v", v, err)
+	}
+	if v, err = one("index.html", "<p>x</p>"); err != nil || v.Entry != "index.html" || v.FileCount != 1 {
+		t.Fatalf("a new path replaces: %+v %v", v, err)
+	}
+	if _, err := putFiles(t, s, PutOpts{Name: "doc", Files: fset("a.js", "1;")}); err != nil {
+		t.Fatal(err)
+	}
+	var ie *InvalidError
+	if _, err := one("", "x"); !errors.As(err, &ie) || ie.Fields[0].Field != "content" || !strings.Contains(ie.Fields[0].Message, "2 files") {
+		t.Fatalf("a bundle must reject the shorthand: %v", err)
+	}
+	if _, err := putFiles(t, s, PutOpts{Name: "doc", Files: []FileInput{{Data: []byte("x")}}}); !errors.As(err, &ie) {
+		t.Fatalf("a file with no path needs the shorthand: %v", err)
+	}
+}
+
+func TestPutLimits(t *testing.T) {
+	t.Parallel()
+	mk := func(cfg Config) *Service {
+		cfg.MaxBytes = cmpOr(cfg.MaxBytes, 1<<20)
+		return NewService(openStore(t), NewBlobs(t.TempDir(), cfg.MaxBytes), nil, nil, cfg)
+	}
+	var le *LimitError
+	s := mk(Config{MaxFiles: 3})
+	if _, err := putFiles(t, s, PutOpts{Files: fset("index.html", "a", "b.js", "b", "c.js", "c", "d.js", "d")}); !errors.As(err, &le) || le.What != "files" || le.Limit != 3 {
+		t.Fatalf("files: %v", err)
+	}
+	if _, err := putFiles(t, s, PutOpts{Files: fset("index.html", "a", "b.js", "b", "c.js", "c")}); err != nil {
+		t.Fatalf("3 files fit: %v", err)
+	}
+	if _, err := putFiles(t, s, PutOpts{Files: fset("d.js", "d")}); !errors.As(err, &le) || le.What != "files" {
+		t.Fatalf("a patch counts the files that stay: %v", err)
+	}
+	s = mk(Config{MaxBytes: 10})
+	if _, err := putFiles(t, s, PutOpts{Files: fset("index.html", strings.Repeat("x", 11))}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("file: %v", err)
+	}
+	s = mk(Config{MaxBytes: 10, MaxVersionBytes: 15})
+	if _, err := putFiles(t, s, PutOpts{Files: fset("index.html", strings.Repeat("x", 8), "a.js", strings.Repeat("y", 8))}); !errors.As(err, &le) || le.What != "version_bytes" || le.Limit != 15 {
+		t.Fatalf("version: %v", err)
+	}
+}
+
+func TestPutSession(t *testing.T) {
+	t.Parallel()
+	user := Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}
+	run := Origin{Kind: OriginRun, RunID: "r1", OwnerKind: OwnerAssistant}
+	other := Origin{Kind: OriginUser, Author: "x", OwnerKind: OwnerAssistant}
+	otherRun := Origin{Kind: OriginRun, RunID: "r2", OwnerKind: OwnerAssistant}
+	cases := []struct {
+		name   string
+		origin Origin
+		prep   func(t *testing.T, s *Service, id string)
+		gap    time.Duration
+		second Origin
+		wantN  int
+		wantRv int
+	}{
+		{name: "one run, 2 h apart", origin: run, gap: 2 * time.Hour, second: run, wantN: 1, wantRv: 2},
+		{name: "user, 10 min apart", origin: user, gap: 10 * time.Minute, second: user, wantN: 1, wantRv: 2},
+		{name: "user, 31 min apart", origin: user, gap: 31 * time.Minute, second: user, wantN: 2, wantRv: 1},
+		{name: "another run", origin: run, gap: time.Minute, second: otherRun, wantN: 2, wantRv: 1},
+		{name: "another user writer kind is the same user", origin: user, gap: time.Minute, second: other, wantN: 1, wantRv: 2},
+		{name: "pinned", origin: run, gap: time.Minute, second: run, wantN: 2, wantRv: 1,
+			prep: func(t *testing.T, s *Service, id string) {
+				if err := s.Pin(context.Background(), id, 1, true); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "delivered", origin: run, gap: time.Minute, second: run, wantN: 2, wantRv: 1,
+			prep: func(t *testing.T, s *Service, id string) {
+				if _, err := s.st.DB().Exec(`INSERT INTO email_messages (id, direction, disposition, created_at, artifact_id, artifact_version)
+  VALUES ('m1','out','sent','2026-10-10T00:00:00Z',?,1)`, id); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "waiting for approval", origin: run, gap: time.Minute, second: run, wantN: 2, wantRv: 1,
+			prep: func(t *testing.T, s *Service, id string) {
+				if _, err := s.st.DB().Exec(`UPDATE artifact_versions SET approval='pending' WHERE artifact_id=?`, id); err != nil {
+					t.Fatal(err)
+				}
+			}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestService(t, nil, nil)
+			v, err := putFiles(t, s, PutOpts{Origin: c.origin, Files: fset("index.html", "<p>1</p>", "a.js", "1;")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.prep != nil {
+				c.prep(t, s, v.ArtifactID)
+			}
+			tick(s, c.gap)
+			one := 1
+			v2, err := putFiles(t, s, PutOpts{Origin: c.second, Base: &one, Files: fset("a.js", "2;")})
+			if err != nil || v2.N != c.wantN || v2.Rev != c.wantRv {
+				t.Fatalf("second save: %+v %v", v2, err)
+			}
+			if got := filePaths(t, s, v.ArtifactID, v2.N); !slices.Equal(got, []string{"a.js", "index.html"}) {
+				t.Fatalf("files %v", got)
+			}
+			if n := countRows(t, s, `SELECT COUNT(*) FROM artifact_files WHERE artifact_id=?`, v.ArtifactID); n != 2*c.wantN {
+				t.Fatalf("file rows %d for %d versions", n, c.wantN)
+			}
+			if c.wantRv == 2 {
+				if !v2.UpdatedAt.After(v.UpdatedAt) || !v2.CreatedAt.Equal(v.CreatedAt) {
+					t.Fatalf("times: created %v %v updated %v %v", v.CreatedAt, v2.CreatedAt, v.UpdatedAt, v2.UpdatedAt)
+				}
+			}
+		})
+	}
+}
+
+func countRows(t *testing.T, s *Service, q string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := s.st.DB().QueryRow(q, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// tick moves the clock of s forward by d.
+func tick(s *Service, d time.Duration) {
+	prev := s.now
+	s.now = func() time.Time { return prev().Add(d) }
+}
+
+func fset(kv ...string) []FileInput {
+	var out []FileInput
+	for i := 0; i < len(kv); i += 2 {
+		out = append(out, FileInput{Path: kv[i], Data: []byte(kv[i+1])})
+	}
+	return out
+}
+
+func putFiles(t *testing.T, s *Service, o PutOpts) (Version, error) {
+	t.Helper()
+	o.Workspace = "ws1"
+	if o.Name == "" {
+		o.Name = "site"
+	}
+	if o.Origin.Kind == "" {
+		o.Origin = Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}
+	}
+	return s.Put(context.Background(), o)
+}
+
+func filePaths(t *testing.T, s *Service, id string, n int) []string {
+	t.Helper()
+	fs, err := s.Files(context.Background(), id, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, f := range fs {
+		out = append(out, f.Path)
+	}
+	return out
+}
+
+func cmpOr(a, b int64) int64 {
+	if a != 0 {
+		return a
+	}
+	return b
 }

@@ -104,7 +104,7 @@ trebi artifact put weekly-report --from report.md --base 3
 
 ## Versions and pins
 
-Trebi keeps the newest 30 versions of each artifact. It never deletes a pinned version, the live version, or a version that a mail sent. `trebi artifact pin <name>@<n>` keeps a version; `--off` removes the pin. Only the user can pin.
+Trebi keeps the newest 10 versions of each artifact. It never deletes a pinned version, the live version, or a version that a mail sent. Those versions do not count toward the 10. All saves of one run make one version. Saves of one writer less than 30 minutes apart make one version too. `trebi artifact pin <name>@<n>` keeps a version; `--off` removes the pin. Only the user can pin.
 
 ## Live artifacts
 

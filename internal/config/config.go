@@ -1042,8 +1042,8 @@ tools:
 #     email.reply_risk: {decider: "", samples: 0, hold_below: 0}
 
 # artifacts:
-#   max_bytes: 26214400    # 25 MiB for each version
-#   keep_versions: 30
+#   max_bytes: 26214400    # 25 MiB for each file
+#   keep_versions: 10
 #   keep_snapshots: 2160h
 
 # workspaces:

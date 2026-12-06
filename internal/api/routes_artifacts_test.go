@@ -33,7 +33,18 @@ func TestArtifactRoutes(t *testing.T) {
 	if code != 201 || art["kind"] != "markdown" || art["owner_kind"] != "agent" {
 		t.Fatalf("put: %d %v", code, m)
 	}
+	// A second save of the same writer joins the open version.
 	if code, m = put(map[string]any{"name": "weekly-report", "content": "# Week 41\nTotals.\n", "base": 1}); code != 201 {
+		t.Fatalf("put again: %d %v", code, m)
+	}
+	if v, _ := m["version"].(map[string]any); v["n"] != float64(1) || v["rev"] != float64(2) {
+		t.Fatalf("same session = %v", m)
+	}
+	// A pinned version is closed: the next save is version 2.
+	if code, m = e.do(t, http.MethodPost, "/v1/artifacts/weekly-report/versions/1/pin"+q, nil); code != 200 || m["pinned"] != true {
+		t.Fatalf("pin: %d %v", code, m)
+	}
+	if code, m = put(map[string]any{"name": "weekly-report", "content": "# Week 42\n", "base": 1}); code != 201 {
 		t.Fatalf("put v2: %d %v", code, m)
 	}
 	if v, _ := m["version"].(map[string]any); v["n"] != float64(2) {
@@ -61,7 +72,7 @@ func TestArtifactRoutes(t *testing.T) {
 
 	// The content carries the sandbox headers and an ETag.
 	code, h, raw := e.getRaw(t, "/v1/artifacts/"+id+"/versions/1/content")
-	if code != 200 || string(raw) != "# Week 41\n" || h.Get("X-Content-Type-Options") != "nosniff" ||
+	if code != 200 || string(raw) != "# Week 41\nTotals.\n" || h.Get("X-Content-Type-Options") != "nosniff" ||
 		h.Get("Content-Security-Policy") == "" || h.Get("ETag") == "" {
 		t.Fatalf("content: %d %v %q", code, h, raw)
 	}
