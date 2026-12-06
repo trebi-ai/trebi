@@ -1211,3 +1211,78 @@ func newElementsLibrary(t *testing.T) *elements.Library {
 	}
 	return lib
 }
+
+// TestArtifactReportRoutes covers fill and render of a report, and the guard
+// on a job run.
+func TestArtifactReportRoutes(t *testing.T) {
+	var st *store.Store
+	_, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "reports")
+	q := "?workspace=" + wsID
+	file := func(p, content string) map[string]any { return map[string]any{"path": p, "content": content} }
+	files := []any{
+		file("trebi.json", `{"type":"doc","report":{"subject":"Cars in {{.city}}"}}`),
+		file("report.md.tmpl", "# Cars in {{.city}}\n\n{{range .cars}}- {{.model}}: {{brl .price}}\n{{end}}"),
+		file("schema.json", `{"type":"object","required":["city","cars"],"properties":{"city":{"type":"string"},"cars":{"type":"array","items":{"type":"object","properties":{"price":{"type":"number"}}}}}}`),
+	}
+	code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "cars", "owner": "agent:cmo", "files": files})
+	if code != 201 {
+		t.Fatalf("put: %d %v", code, m)
+	}
+	id, _ := m["artifact"].(map[string]any)["id"].(string)
+	doc := func(n string) string {
+		t.Helper()
+		resp, err := http.Get(base + "/v1/artifacts/" + id + "/versions/" + n + "/files/doc.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	if got := doc("1"); !strings.Contains(got, "no data") {
+		t.Fatalf("placeholder: %q", got)
+	}
+
+	token := "report-token-000000000000000000000000"
+	insertRunCaller(t, st, wsID, "cmo/duty", "job", token)
+	data := map[string]any{"city": "Lapa", "cars": []any{map[string]any{"model": "Uno", "price": 1234.5}}}
+	if code, m = doScoped(t, http.MethodPost, base+"/v1/artifacts/cars/fill"+q, token, map[string]any{"data": data}); code != 201 ||
+		m["version"].(map[string]any)["n"] != float64(2) {
+		t.Fatalf("fill from a job run: %d %v", code, m)
+	}
+	if got := doc("2"); !strings.Contains(got, "- Uno: R$ 1.234,50") {
+		t.Fatalf("doc: %q", got)
+	}
+
+	other := map[string]any{"city": "Sé", "cars": []any{}}
+	code, m = doScoped(t, http.MethodPost, base+"/v1/artifacts/"+id+"/versions/latest/render", token, map[string]any{"data": other})
+	if code != 200 || m["subject"] != "Cars in Sé" || m["format"] != "md" || !strings.Contains(fmt.Sprint(m["content"]), "# Cars in Sé") {
+		t.Fatalf("render: %d %v", code, m)
+	}
+	if code, m = doScoped(t, http.MethodPost, base+"/v1/artifacts/"+id+"/versions/2/render", "", map[string]any{"format": "html"}); code != 200 ||
+		!strings.Contains(fmt.Sprint(m["content"]), "Lapa") {
+		t.Fatalf("render html: %d %v", code, m)
+	}
+	if code, m = doScoped(t, http.MethodPost, base+"/v1/artifacts/"+id+"/versions/2/render", "", map[string]any{"format": "pdf"}); code/100 != 4 {
+		t.Fatalf("render pdf: %d %v", code, m)
+	}
+	if code, m, _ = doJSON(t, http.MethodGet, base+"/v1/artifacts/"+id, nil); m["latest_version"] != float64(2) {
+		t.Fatalf("render saves nothing: %d %v", code, m)
+	}
+
+	code, m = doScoped(t, http.MethodPost, base+"/v1/artifacts", token, map[string]any{"workspace": wsID, "name": "cars", "base": 2,
+		"files": []any{file("report.md.tmpl", "# {{.city}}\n")}})
+	if code != 403 || errCode(m) != "forbidden" || !strings.Contains(fmt.Sprint(m["error"]), "agent cmo") {
+		t.Fatalf("template from a job run: %d %v", code, m)
+	}
+	code, m = doScoped(t, http.MethodPost, base+"/v1/artifacts/trucks/fill"+q, token, map[string]any{"data": data})
+	if code != 404 || !strings.Contains(fmt.Sprint(m["error"]), "agent cmo") {
+		t.Fatalf("fill of a missing report: %d %v", code, m)
+	}
+	if code, m = doScoped(t, http.MethodPost, base+"/v1/artifacts/cars/fill"+q, token, map[string]any{"data": map[string]any{"city": 1}}); code != 422 {
+		t.Fatalf("bad data: %d %v", code, m)
+	}
+}

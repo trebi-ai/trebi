@@ -3996,6 +3996,29 @@ func (a ArtifactRef) Export(n, format string, images map[string]any) HTTPRequest
 	return HTTPRequest{Method: "POST", Path: a.path("/versions/"+url.PathEscape(n)+"/export", nil), Body: body}
 }
 
+// Fill builds POST /v1/artifacts/{id}/fill: data is the new data file of a
+// report, a JSON object.
+func (a ArtifactRef) Fill(data json.RawMessage, note string) HTTPRequest {
+	body := map[string]any{"data": data}
+	if note != "" {
+		body["note"] = note
+	}
+	return HTTPRequest{Method: "POST", Path: a.path("/fill", nil), Body: body}
+}
+
+// Render builds POST /v1/artifacts/{id}/versions/{n}/render. data replaces
+// the data file when it is set; format is md or html.
+func (a ArtifactRef) Render(n string, data json.RawMessage, format string) HTTPRequest {
+	body := map[string]any{}
+	if len(data) > 0 {
+		body["data"] = data
+	}
+	if format != "" {
+		body["format"] = format
+	}
+	return HTTPRequest{Method: "POST", Path: a.path("/versions/"+url.PathEscape(n)+"/render", nil), Body: body}
+}
+
 func (a ArtifactRef) path(tail string, q map[string]string) string {
 	if q == nil {
 		q = map[string]string{}

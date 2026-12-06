@@ -24,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/elements"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/outbox"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -39,6 +40,8 @@ func (s *Server) routeArtifacts(mux *http.ServeMux) { //nolint:dupl // a route t
 	mux.HandleFunc("GET /v1/artifacts/{id}/versions/{n}/files", s.handleArtifactFiles)
 	mux.HandleFunc("GET /v1/artifacts/{id}/versions/{n}/files/{path...}", s.handleArtifactFile)
 	mux.HandleFunc("POST /v1/artifacts/{id}/edit", s.handleArtifactEdit)
+	mux.HandleFunc("POST /v1/artifacts/{id}/fill", s.handleArtifactFill)
+	mux.HandleFunc("POST /v1/artifacts/{id}/versions/{n}/render", s.handleArtifactRender)
 	mux.HandleFunc("POST /v1/artifacts/{id}/versions/{n}/link", s.handleArtifactLink)
 	mux.HandleFunc("POST /v1/artifacts/{id}/versions/{n}/pin", s.handleArtifactPin)
 	mux.HandleFunc("DELETE /v1/artifacts/{id}/versions/{n}/pin", s.handleArtifactPin)
@@ -118,7 +121,7 @@ func tryWriteArtifactErr(w http.ResponseWriter, err error) bool {
 			map[string]any{"what": limit.What, "limit": limit.Limit})
 	case errors.Is(err, artifacts.ErrTooLarge):
 		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
-	case errors.Is(err, artifacts.ErrBadCap):
+	case errors.Is(err, artifacts.ErrBadCap), errors.Is(err, artifacts.ErrReportLocked):
 		writeErr(w, http.StatusForbidden, "forbidden", err.Error())
 	case errors.Is(err, artifacts.ErrCapExpired):
 		writeErr(w, http.StatusForbidden, "link_expired", err.Error())
@@ -543,6 +546,118 @@ func (s *Server) handleArtifactEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"artifact": out, "version": v})
+}
+
+// handleArtifactFill saves the data file of a report. A job run that finds
+// no report learns who makes it.
+func (s *Server) handleArtifactFill(w http.ResponseWriter, r *http.Request) {
+	actor := artifactActor(r)
+	a, ok := s.reportFor(w, r, actor)
+	if !ok {
+		return
+	}
+	var body struct {
+		Data json.RawMessage `json:"data"`
+		Note string          `json:"note"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactBodyCap)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	origin, err := s.artifacts.OriginFor(r.Context(), actor, "", "")
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	v, err := s.artifacts.Fill(r.Context(), artifacts.FillOpts{ID: a.ID, Data: body.Data, Note: body.Note, Origin: origin})
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	out, err := s.artifacts.Get(r.Context(), a.ID)
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"artifact": out, "version": v})
+}
+
+// reportFor resolves {id} for a fill. A job run that names a report that
+// does not exist gets the agent that can make it.
+func (s *Server) reportFor(w http.ResponseWriter, r *http.Request, actor *tools.Actor) (artifacts.Artifact, bool) {
+	ref := r.PathValue("id")
+	if actor == nil || actor.Kind != runs.KindJob || strings.HasPrefix(ref, "art_") {
+		return s.artifactFor(w, r)
+	}
+	ws, ok := s.artifactWorkspace(w, r, r.URL.Query().Get("workspace"))
+	if !ok {
+		return artifacts.Artifact{}, false
+	}
+	owner, err := s.artifacts.OriginFor(r.Context(), actor, "", "")
+	if err != nil {
+		writeArtifactErr(w, err)
+		return artifacts.Artifact{}, false
+	}
+	a, _, err := s.artifacts.Resolve(r.Context(), ws, owner, ref)
+	if errors.Is(err, artifacts.ErrNotFound) {
+		msg := "report " + ref + " does not exist; ask the user to make it"
+		if row, jerr := s.ws.JobByID(r.Context(), actor.JobID); jerr == nil && row.OwnerName != "" {
+			msg = "report " + ref + " does not exist; ask the user or agent " + row.OwnerName + " to make it"
+		}
+		writeErr(w, http.StatusNotFound, "not_found", msg)
+		return a, false
+	}
+	if err != nil {
+		writeArtifactErr(w, err)
+		return a, false
+	}
+	return a, true
+}
+
+// handleArtifactRender fills a saved version of a report with other data and
+// saves nothing. format is md or html.
+func (s *Server) handleArtifactRender(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return
+	}
+	n, ok := versionFor(w, r, a)
+	if !ok {
+		return
+	}
+	var body struct {
+		Data   json.RawMessage `json:"data"`
+		Format string          `json:"format"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactBodyCap)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	format := cmp.Or(body.Format, string(artifacts.ExportMarkdown))
+	if format != string(artifacts.ExportMarkdown) && format != string(artifacts.ExportHTML) {
+		writeErr(w, http.StatusBadRequest, "validation", "format must be md or html")
+		return
+	}
+	out, v, err := s.artifacts.RenderReport(r.Context(), artifacts.RenderOpts{ID: a.ID, Version: n, Data: body.Data})
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	content := string(out.Markdown)
+	if format == string(artifacts.ExportHTML) {
+		f, err := s.artifacts.ExportSource(r.Context(), a, v.N, out.Markdown, artifacts.ExportHTML, nil)
+		if err != nil {
+			writeArtifactErr(w, err)
+			return
+		}
+		content = string(f.Body)
+	}
+	to := out.To
+	if to == nil {
+		to = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"format": format, "version": v.N, "subject": out.Subject, "to": to,
+		"no_data": out.NoData, "content": content})
 }
 
 func (s *Server) handleArtifactFiles(w http.ResponseWriter, r *http.Request) {
