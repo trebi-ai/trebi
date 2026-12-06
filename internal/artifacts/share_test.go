@@ -219,6 +219,22 @@ func TestShareCallRules(t *testing.T) {
 	}
 }
 
+func TestShareDocSendsViewer(t *testing.T) {
+	t.Parallel()
+	s, _, id, _ := docBridge(t)
+	cloud := sharetest.New()
+	_, err := NewShares(s.st, s, cloud).Share(context.Background(), ShareOpts{ArtifactID: id, Password: "correct horse"})
+	mustNoErr(t, err)
+	req := cloud.Creates()[0]
+	expectEqual(t, "doc", req.Type)
+	paths := []string{}
+	for _, f := range req.Files {
+		paths = append(paths, f.Path)
+	}
+	expectTrue(t, slices.Contains(paths, "doc.html"), "the viewer page goes up: %v", paths)
+	expectTrue(t, slices.Contains(paths, DocEntry), "the doc goes up: %v", paths)
+}
+
 type shareRig struct {
 	*dataRig
 	cloud  *sharetest.Cloud
