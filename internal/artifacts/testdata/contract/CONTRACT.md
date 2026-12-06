@@ -57,6 +57,7 @@ A `request` names a `capability` and a `method`. `args` is the object of the tab
 | `data` | `append` | `{dataset, columns, rows}` | the dataset version | daemon |
 | `downloads` | `save` | `{name, mime, content_base64}` | `{name, bytes}` | host alone |
 
+- `trebi.json` declares each collection: `capabilities.db.collections.<name>.scope` is `shared` (the default) or `viewer`. A call for another collection gets `not_declared`. A document is at most 64 KiB; an artifact holds at most 10,000 documents and 16 MiB, else `too_large`.
 - A record is `{collection, key, doc, revision, updated_at}`. The viewer of a record comes from the content link, never from a frame.
 - `if_revision` on `db.put` must match the stored revision, or the call fails with `conflict`. The value 0 means that the document must not exist.
 - `format` of `ask` is `text` (the default) or `json`. With `json`, the result has `json` and no `text`.

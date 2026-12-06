@@ -253,8 +253,8 @@ func TestBridgeFrameChecks(t *testing.T) {
 	require.ErrorAs(t, err, &inv)
 	_, err = r.request(CapConnectors, "call", json.RawMessage(`{"connection":"db","operation":"query","extra":1}`))
 	require.ErrorAs(t, err, &inv)
-	r = newBridgeRig(t, nil, user, `{"entry":"index.html","capabilities":{"db":{}}}`)
-	_, err = r.request(CapDB, "get", nil)
+	r = newBridgeRig(t, nil, user, `{"entry":"index.html","capabilities":{"data":{}}}`)
+	_, err = r.request(CapData, "list", nil)
 	require.ErrorIs(t, err, ErrUnavailable, "a declared capability that the daemon does not serve yet")
 }
 

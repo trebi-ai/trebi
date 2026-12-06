@@ -3598,6 +3598,17 @@ func (a ArtifactRef) AccessSet(op, state, mode string) HTTPRequest {
 	return HTTPRequest{Method: "PATCH", Path: a.path("/access", nil), Body: body}
 }
 
+// RecordsPath builds GET /v1/artifacts/{id}/records. An empty collection or
+// viewer stays out of the query and matches all; viewer is the id of one
+// viewer.
+func (a ArtifactRef) RecordsPath(collection, viewer, after string, limit int) string {
+	q := map[string]string{"collection": collection, "viewer": viewer, "after": after}
+	if limit > 0 {
+		q["limit"] = strconv.Itoa(limit)
+	}
+	return a.path("/records", q)
+}
+
 // Refresh builds POST /v1/artifacts/{id}/refresh.
 func (a ArtifactRef) Refresh(inputs map[string]string) HTTPRequest {
 	body := map[string]any{}

@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 87
+const SchemaVersion = 88
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -91,6 +91,17 @@ func migrations() []string {
 		ALTER TABLE artifact_versions DROP COLUMN decided_at;
 		ALTER TABLE artifacts DROP COLUMN live_version;
 		DELETE FROM inbox_items WHERE alert_kind = 'artifact_sources';`,
+		// 88: the documents that the db capability of a page keeps. A viewer is empty in a shared collection.
+		`CREATE TABLE artifact_records (
+			artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+			collection  TEXT NOT NULL,
+			viewer      TEXT NOT NULL DEFAULT '',
+			key         TEXT NOT NULL,
+			doc_json    TEXT NOT NULL,
+			revision    INTEGER NOT NULL DEFAULT 1,
+			updated_at  TEXT NOT NULL,
+			PRIMARY KEY (artifact_id, collection, viewer, key)
+		);`,
 	}
 }
 

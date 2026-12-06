@@ -23,8 +23,9 @@ const (
 
 // Manifest is the parsed trebi.json of a bundle. The connectors capability
 // and the dataset sources name the operations that need the access of the
-// user (see RequiredOps). Trebi stores the other capabilities and datasets
-// and does not use them yet.
+// user (see RequiredOps). The db capability names the collections of the
+// page. Trebi stores the other capabilities and datasets and does not use
+// them yet.
 type Manifest struct {
 	Type         Kind                       `json:"type"`
 	Entry        string                     `json:"entry"`
@@ -75,11 +76,61 @@ func ParseManifest(data []byte) (*Manifest, []FieldError) {
 	}
 	_, opErrs := m.ops()
 	errs = append(errs, opErrs...)
+	_, colErrs := m.collections()
+	errs = append(errs, colErrs...)
 	slices.SortFunc(errs, func(a, b FieldError) int { return strings.Compare(a.Field, b.Field) })
 	if len(errs) > 0 {
 		return nil, errs
 	}
 	return &m, nil
+}
+
+// Scopes of a db collection. A shared collection has one set of documents.
+// A viewer collection has one set for each viewer.
+const (
+	ScopeShared = "shared"
+	ScopeViewer = "viewer"
+)
+
+const dbField = "manifest.capabilities.db"
+
+var collectionRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+
+// collections reads the db capability: the name and the scope of each
+// declared collection.
+func (m *Manifest) collections() (map[string]string, []FieldError) {
+	raw, ok := m.Capabilities[string(CapDB)]
+	if !ok {
+		return nil, nil
+	}
+	var spec struct {
+		Collections map[string]struct {
+			Scope string `json:"scope"`
+		} `json:"collections"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&spec); err != nil {
+		return nil, []FieldError{{Field: dbField, Message: "must be an object with collections"}}
+	}
+	var errs []FieldError
+	out := map[string]string{}
+	for name, c := range spec.Collections {
+		field := dbField + ".collections." + name
+		if !collectionRE.MatchString(name) {
+			errs = append(errs, FieldError{Field: field, Message: "must start with a letter and use a to z, 0 to 9, _ and - (64 characters at most)"})
+			continue
+		}
+		switch c.Scope {
+		case "", ScopeShared:
+			out[name] = ScopeShared
+		case ScopeViewer:
+			out[name] = ScopeViewer
+		default:
+			errs = append(errs, FieldError{Field: field + ".scope", Message: fmt.Sprintf("must be %s or %s", ScopeShared, ScopeViewer)})
+		}
+	}
+	return out, errs
 }
 
 // resolveEntry finds the entry of a bundle. The manifest names it. Without

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const goldenPath = "testdata/schema-v87.sql"
+const goldenPath = "testdata/schema-v88.sql"
 
 func TestBaseSchemaMatchesGolden(t *testing.T) {
 	t.Parallel()
@@ -399,5 +399,39 @@ func TestMigration87(t *testing.T) {
 	var left int
 	if err := s.DB().QueryRow(`SELECT count(*) FROM artifact_access`).Scan(&left); err != nil || left != 0 {
 		t.Fatalf("access rows after an artifact delete: %d (err %v)", left, err)
+	}
+}
+
+func TestMigration88(t *testing.T) {
+	t.Parallel()
+	s, err := OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, q := range []string{
+		`INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES ('w', 'w', '/w', 't', 't')`,
+		`INSERT INTO artifacts (id, workspace_id, owner_kind, owner_id, name, title, kind, latest_version, created_at, updated_at)
+		 VALUES ('art_1', 'w', 'assistant', '', 'r', 'R', 'html', 1, 't', 't')`,
+		`INSERT INTO artifact_records (artifact_id, collection, key, doc_json, updated_at) VALUES ('art_1', 'notes', 'k', '{}', 't')`,
+	} {
+		if _, err := s.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var viewer string
+	var rev int
+	if err := s.DB().QueryRow(`SELECT viewer, revision FROM artifact_records`).Scan(&viewer, &rev); err != nil || viewer != "" || rev != 1 {
+		t.Fatalf("defaults: %q %d (err %v)", viewer, rev, err)
+	}
+	if _, err := s.DB().Exec(`INSERT INTO artifact_records (artifact_id, collection, key, doc_json, updated_at) VALUES ('art_1', 'notes', 'k', '{}', 't')`); err == nil {
+		t.Fatal("a second row with the same key must fail")
+	}
+	if _, err := s.DB().Exec(`DELETE FROM artifacts WHERE id = 'art_1'`); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM artifact_records`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("records after an artifact delete: %d (err %v)", left, err)
 	}
 }
