@@ -67,6 +67,19 @@ A `request` names a `capability` and a `method`. `args` is the object of the tab
 - `save_as` names a dataset that keeps the rows of the result.
 - Reads of the rows of a dataset use the content link directly and have no method.
 
+## Datasets
+
+A dataset is a set of Parquet files that the daemon writes. The page reads them with HTTP range reads through the content link. No bridge method reads rows.
+
+- Paths under the content link: `data/<name>/_dataset.json` is the index of the newest data version, and `data/<name>/<path>` is a data file. `<path>` comes from `files[].path` of an index.
+- The index is `dataset-index.v1.json`: `v`, `version`, `as_of`, `rows`, `schema`, `partition`, `sort`, `files`, `head`. The index is served with `Cache-Control: no-cache` and an ETag. A reader loads it first.
+- A file never changes. The path of a file has a unique id, so a reader that holds an older index still reads its files. A file is `Cache-Control: immutable`.
+- A file has `path`, `sha256`, `rows`, `bytes`, and `min` and `max` for each column that has a value. The path of a file in a month partition looks like `month=2026-11/part-<id>.parquet`. `partition` names the rule, for example `month(created_at)`.
+- `head` has at most 200 rows and 64 KiB of JSON, in the order of `schema`.
+- Files hold Snappy pages, row groups of 65,536 to 131,072 rows, the column index and the offset index. They are sorted by the `sort` column. A file is 128 MiB at most.
+- A column type is `string`, `int64`, `float64`, `bool`, `date`, `timestamp`, or `decimal(p,s)` with p up to 18. Every column can be null. In JSON, a date is `YYYY-MM-DD`, a timestamp is RFC 3339 in UTC, and a decimal is text with the full scale.
+- Connector rows are text. The manifest `columns` gives the types. Else the first 10,000 rows decide, and a blank value is null.
+
 ## Host to daemon
 
 The host turns a frame into one HTTP call. The body always has `cap`, the content link token of the page (`Linker.Verify`). The daemon reads the artifact, the version, and the viewer from it. A token for another artifact, or an expired token, gets 401 `unauthorized`.

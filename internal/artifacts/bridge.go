@@ -348,36 +348,6 @@ type AskReply struct {
 	TookMS int64           `json:"took_ms"`
 }
 
-// Dataset is one dataset of an artifact.
-type Dataset struct {
-	Name     string     `json:"name"`
-	Version  int        `json:"version"`
-	Rows     int64      `json:"rows"`
-	Bytes    int64      `json:"bytes"`
-	Files    int        `json:"files"`
-	AsOf     *time.Time `json:"as_of"`
-	Error    string     `json:"error,omitempty"`
-	Source   string     `json:"source,omitempty"`
-	Refresh  string     `json:"refresh,omitempty"`
-	Writable bool       `json:"writable"`
-}
-
-// DatasetVersion is one version of a dataset.
-type DatasetVersion struct {
-	ArtifactID string            `json:"artifact_id"`
-	Name       string            `json:"name"`
-	Version    int               `json:"version"`
-	Reason     string            `json:"reason"`
-	Actor      string            `json:"actor,omitempty"`
-	Inputs     map[string]string `json:"inputs,omitempty"`
-	Rows       int64             `json:"rows"`
-	Bytes      int64             `json:"bytes"`
-	Warnings   []string          `json:"warnings,omitempty"`
-	Error      string            `json:"error,omitempty"`
-	TookMS     int64             `json:"took_ms"`
-	CreatedAt  time.Time         `json:"created_at"`
-}
-
 // Arguments and results of the data methods. data.list has no args.
 type (
 	DataListResult struct {

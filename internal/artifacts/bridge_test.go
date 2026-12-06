@@ -177,6 +177,23 @@ func TestContractFixtures(t *testing.T) {
 	expectEqual(t, CodeConfirmNeeded, env.Error.Code)
 	checkConfirmDetails(t, env.Error)
 
+	mark("dataset-index.v1")
+	var idx DatasetIndex
+	strictRoundTrip(t, "dataset-index.v1", readFixture(t, "dataset-index.v1"), &idx)
+	require.Equal(t, IndexVersion, idx.V)
+	require.NoError(t, idx.Schema.check())
+	var rows int64
+	for _, f := range idx.Files {
+		rows += f.Rows
+		require.Len(t, f.SHA256, 64)
+		require.NotEmpty(t, f.Min)
+		require.NotEmpty(t, f.Max)
+	}
+	require.Equal(t, idx.Rows, rows)
+	for _, r := range idx.Head {
+		require.Len(t, r, len(idx.Schema))
+	}
+
 	// No file without a check.
 	for _, f := range files {
 		expectTrue(t, known[f], "fixture %s has no check", f)

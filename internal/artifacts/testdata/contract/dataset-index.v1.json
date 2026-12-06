@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "version": 7,
+  "as_of": "2026-12-05T09:00:00Z",
+  "rows": 18234,
+  "schema": [
+    {"name": "id", "type": "string"},
+    {"name": "stage", "type": "string"},
+    {"name": "amount", "type": "decimal(18,2)"},
+    {"name": "created_at", "type": "timestamp"}
+  ],
+  "partition": ["month(created_at)"],
+  "sort": ["created_at"],
+  "files": [
+    {
+      "path": "month=2026-10/part-01jh8x5k2m9q4r7t0v3w6y1z2a.parquet",
+      "sha256": "3f2a9c1b7d5e4a60b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5",
+      "rows": 9120,
+      "bytes": 455210,
+      "min": {"id": "d-0001", "stage": "closed", "amount": "0.00", "created_at": "2026-10-01T00:04:12Z"},
+      "max": {"id": "d-9120", "stage": "won", "amount": "98000.50", "created_at": "2026-10-31T23:58:40Z"}
+    },
+    {
+      "path": "month=2026-11/part-01jh8x5k2m9q4r7t0v3w6y1z2b.parquet",
+      "sha256": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "rows": 9114,
+      "bytes": 456794,
+      "min": {"id": "d-9121", "stage": "closed", "amount": "10.00", "created_at": "2026-11-01T00:01:03Z"},
+      "max": {"id": "d-18234", "stage": "won", "amount": "125000.00", "created_at": "2026-11-30T23:59:01Z"}
+    }
+  ],
+  "head": [
+    ["d-0001", "open", "1200.00", "2026-10-01T00:04:12Z"],
+    ["d-0002", "won", "98000.50", "2026-10-01T00:09:55Z"],
+    ["d-0003", "closed", null, "2026-10-01T00:15:30Z"]
+  ]
+}

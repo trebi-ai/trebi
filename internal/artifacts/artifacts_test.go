@@ -2,8 +2,12 @@ package artifacts
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -984,4 +988,75 @@ func cmpOr(a, b int64) int64 {
 		return a
 	}
 	return b
+}
+
+func TestBlobsAdopt(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	b := NewBlobs(filepath.Join(dir, "blobs"), 10)
+	tmp := func(content string) string {
+		p := filepath.Join(dir, "tmp-"+content)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	want := sha256.Sum256([]byte("hello"))
+	p := tmp("hello")
+	sha, n, err := b.Adopt(p)
+	if err != nil || n != 5 || sha != hex.EncodeToString(want[:]) {
+		t.Fatalf("adopt: %s %d %v", sha, n, err)
+	}
+	if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the temp file must move: %v", err)
+	}
+	rc, _, err := b.Open(sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(got) != "hello" {
+		t.Fatalf("content %q", got)
+	}
+
+	// The same bytes again: the temp file goes and the blob stays.
+	p = filepath.Join(dir, "tmp-again")
+	if err := os.WriteFile(p, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sha2, _, err := b.Adopt(p)
+	if err != nil || sha2 != sha || blobCount(t, b) != 1 {
+		t.Fatalf("again: %s %v", sha2, err)
+	}
+	if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a duplicate temp file must go: %v", err)
+	}
+
+	p = tmp("hello world!")
+	if _, _, err := b.Adopt(p); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("over the cap: %v", err)
+	}
+	if _, err := os.Stat(p); err != nil {
+		t.Fatalf("a refused file stays for the caller: %v", err)
+	}
+	if _, _, err := b.Adopt(filepath.Join(dir, "missing")); err == nil {
+		t.Fatal("a missing file must fail")
+	}
+
+	seek, size, err := b.OpenSeeker(sha)
+	if err != nil || size != 5 {
+		t.Fatalf("seeker: %d %v", size, err)
+	}
+	defer seek.Close()
+	if _, err := seek.Seek(-3, io.SeekEnd); err != nil {
+		t.Fatal(err)
+	}
+	tail, _ := io.ReadAll(seek)
+	if string(tail) != "llo" {
+		t.Fatalf("tail %q", tail)
+	}
+	if _, _, err := b.OpenSeeker("../x"); !errors.Is(err, ErrBadSHA) {
+		t.Fatalf("bad sha: %v", err)
+	}
 }

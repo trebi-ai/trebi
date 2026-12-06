@@ -258,7 +258,7 @@ func New(st *store.Store, opts Options) *Server {
 	s.requests.WithDecider(requests.SourceChain, s.chains)
 	artConf, _ := config.Load()
 	artCfg := artifacts.ConfigFrom(artConf)
-	artBlobs := artifacts.NewBlobs(home.ArtifactBlobsDir(), artCfg.MaxBytes)
+	artBlobs := artifacts.NewBlobs(home.ArtifactBlobsDir(), max(artCfg.MaxBytes, artifacts.MaxDataFileBytes))
 	s.artifacts = artifacts.NewService(st, artBlobs, r, ws, artCfg).
 		WithContinuer(artContinuer{s}).WithOperations(connectors.NewOperations(s.connectors, r, opAsker{s}, nil, nil)).
 		WithSchedule(s.sched).WithAlerts(s.alerts)
