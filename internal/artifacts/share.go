@@ -752,6 +752,11 @@ func (s *Shares) versionFiles(ctx context.Context, v Version, list []File) (file
 		}
 		files = append(files, extra...)
 	}
+	doc, err := s.docFiles(ctx, v)
+	if err != nil {
+		return nil, false, err
+	}
+	files = append(files, doc...)
 	slices.SortStableFunc(files, func(x, y shareFile) int {
 		switch {
 		case x.Path == v.Entry && y.Path != v.Entry:
@@ -790,6 +795,33 @@ func (s *Shares) pageFiles(ctx context.Context, v Version) ([]shareFile, error) 
 			name = path.Base(v.Entry)
 		}
 		out = append(out, bytesFile(path.Join(dir, name), f.MIME, raw))
+	}
+	return out, nil
+}
+
+// docFiles makes the viewer page of a doc and, when the entry has another
+// name, a copy of the entry as doc.md, as the content link serves them. The
+// cloud opens the viewer page of a doc.
+func (s *Shares) docFiles(ctx context.Context, v Version) ([]shareFile, error) {
+	var out []shareFile
+	for _, p := range []string{"", DocEntry} {
+		rc, f, ok, err := s.svc.openDoc(ctx, v, p)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue // not a doc, or the entry is doc.md already
+		}
+		raw, err := io.ReadAll(rc)
+		_ = rc.Close() // a read error comes first
+		if err != nil {
+			return nil, err
+		}
+		name := f.Path
+		if p == DocEntry {
+			name = DocEntry
+		}
+		out = append(out, bytesFile(name, f.MIME, raw))
 	}
 	return out, nil
 }
