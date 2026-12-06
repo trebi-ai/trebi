@@ -60,6 +60,7 @@ var (
 		EventParams:         func() any { return &map[string]string{} },
 		EventPageError:      func() any { return &PageErrorData{} },
 		EventCanvasOpen:     func() any { return &CanvasOpenData{} },
+		EventCanvasClose:    nil,
 
 		EventCommentFocus:    func() any { return &CommentFocusData{} },
 		EventCommentsChanged: nil,

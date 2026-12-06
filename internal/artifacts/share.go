@@ -338,20 +338,57 @@ func (s *Shares) Stop(ctx context.Context, artifactID string) error {
 	return nil
 }
 
+// StopWorkspace stops each share of the artifacts of a workspace. A cloud
+// failure leaves that share in the state stopping, as Stop does.
+func (s *Shares) StopWorkspace(ctx context.Context, wsID string) error {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT h.artifact_id FROM artifact_shares h
+  JOIN artifacts a ON a.id = h.artifact_id WHERE a.workspace_id = ? ORDER BY h.artifact_id`, wsID)
+	if err != nil {
+		return fmt.Errorf("list the shares of workspace %s: %w", wsID, err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close() // the scan error decides
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	var errs []error
+	for _, id := range ids {
+		if err := s.Stop(ctx, id); err != nil && !errors.Is(err, ErrNotFound) {
+			errs = append(errs, fmt.Errorf("stop the share of %s: %w", id, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Retry sends the work again that a failure left: the shares in the state
-// failed or stopping, and a share that stays in syncing after a crash.
+// failed or stopping, and a share that stays in syncing after a crash. It
+// also stops each share whose workspace is deleted or archived, in case the
+// worker missed the event.
 func (s *Shares) Retry(ctx context.Context) {
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT artifact_id, state FROM artifact_shares
-  WHERE state IN ('failed','stopping') OR (state = 'syncing' AND updated_at < ?)`, fmtTime(s.now().Add(-shareRetryAfter)))
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT h.artifact_id, h.state,
+  CASE WHEN a.workspace_id NOT IN (SELECT id FROM workspaces WHERE archived_at IS NULL) THEN 1 ELSE 0 END
+  FROM artifact_shares h JOIN artifacts a ON a.id = h.artifact_id
+  WHERE h.state IN ('failed','stopping') OR (h.state = 'syncing' AND h.updated_at < ?)
+  OR a.workspace_id NOT IN (SELECT id FROM workspaces WHERE archived_at IS NULL)`, fmtTime(s.now().Add(-shareRetryAfter)))
 	if err != nil {
 		s.log.Warn("share retry list", "err", err)
 		return
 	}
-	type item struct{ id, state string }
+	type item struct {
+		id, state string
+		gone      int
+	}
 	var todo []item
 	for rows.Next() {
 		var it item
-		if err := rows.Scan(&it.id, &it.state); err != nil {
+		if err := rows.Scan(&it.id, &it.state, &it.gone); err != nil {
 			s.log.Warn("share retry scan", "err", err)
 			break
 		}
@@ -363,7 +400,7 @@ func (s *Shares) Retry(ctx context.Context) {
 			return
 		}
 		var err error
-		if ShareState(it.state) == ShareStopping {
+		if ShareState(it.state) == ShareStopping || it.gone == 1 {
 			err = s.Stop(ctx, it.id)
 		} else {
 			err = s.Sync(ctx, it.id)

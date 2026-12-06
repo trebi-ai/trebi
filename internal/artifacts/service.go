@@ -35,6 +35,7 @@ var (
 	ErrNotFound  = errors.New("artifact not found")
 	ErrAmbiguous = errors.New("artifact name is ambiguous")
 	ErrConflict  = errors.New("artifact revision changed")
+	ErrShared    = errors.New("the artifact has a share; stop the share first")
 )
 
 // StaleError is a save that would overwrite a newer version (D4). Rev is
@@ -272,6 +273,8 @@ type File struct {
 	MIME      string `json:"mime"`
 	// Frames is true for a viewer page that shows the files of its link in frames.
 	Frames bool `json:"-"`
+	// Popups is true for a viewer page whose links open a new tab.
+	Popups bool `json:"-"`
 }
 
 // Version is one saved version. It changes only while its edit session is
@@ -802,22 +805,30 @@ func (s *Service) Pin(ctx context.Context, id string, n int, on bool) error {
 	return err
 }
 
-// Delete removes the artifact and its versions. Prune removes the bytes.
+// Delete removes the artifact and its versions. Prune removes the bytes. An
+// artifact with a share gives ErrShared: the cascade would drop the share row
+// and leave the cloud copy live.
 func (s *Service) Delete(ctx context.Context, id string) error {
 	a, err := s.Get(ctx, id)
 	if err != nil {
 		return err
 	}
-	if s.sched != nil {
-		if err := s.sched.DeleteArtifact(ctx, id); err != nil {
+	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+		var shared bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifact_shares WHERE artifact_id=?)`, id).Scan(&shared); err != nil {
 			return err
 		}
-	}
-	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+		if shared {
+			return ErrShared
+		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM artifacts WHERE id=?`, id)
 		return err
 	}, s.event("artifact.deleted", "deleted", &a, a.LatestVersion))
-	return err
+	if err != nil || s.sched == nil {
+		return err
+	}
+	// A schedule row that stays fires once, finds no artifact, and goes.
+	return s.sched.DeleteArtifact(ctx, id)
 }
 
 // ByRun lists the versions that runID saved.

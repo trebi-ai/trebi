@@ -63,8 +63,8 @@ var bridgeCaps = []Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownload
 
 // Event names. The daemon side or the host sends dataset.changed,
 // access.changed, theme, params, comments.changed, and snapshot to the page.
-// The page sends page.error, canvas.open, comment.focus, and snapshot.result
-// to the host.
+// The page sends page.error, canvas.open, canvas.close, comment.focus, and
+// snapshot.result to the host.
 const (
 	EventDatasetChanged = "dataset.changed"
 	EventAccessChanged  = "access.changed"
@@ -72,6 +72,7 @@ const (
 	EventParams         = "params"
 	EventPageError      = "page.error"
 	EventCanvasOpen     = "canvas.open"
+	EventCanvasClose    = "canvas.close"
 
 	EventCommentFocus    = "comment.focus"
 	EventCommentsChanged = "comments.changed"

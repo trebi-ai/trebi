@@ -1,0 +1,96 @@
+{
+  "password": "correct horse battery",
+  "request": {
+    "artifact_id": "art_01ja4000000000000000000001",
+    "title": "Launch plan",
+    "type": "doc",
+    "password": "correct horse battery",
+    "follow": "newest",
+    "version": 1,
+    "data": "live",
+    "actions": [],
+    "auth": {
+      "kind": "password"
+    },
+    "files": [
+      {
+        "path": "doc.md",
+        "sha256": "c8139bf64f1fac14d78fad238d733f35d833ed9dffff7ae168c47f55cd06cda0",
+        "mime": "text/markdown; charset=utf-8",
+        "size": 58
+      },
+      {
+        "path": "assets/chart.png",
+        "sha256": "6b7fa434f92a8b80aab02d9bf1a12e49ffcae424e4013a1c4f68b67e3d2bbcd0",
+        "mime": "image/png",
+        "size": 70
+      },
+      {
+        "path": "doc.html",
+        "sha256": "ffe248f3b1a39a510622e1103139d745df8388ac4e87094fb44e4ee79b90b759",
+        "mime": "text/html; charset=utf-8",
+        "size": 36
+      },
+      {
+        "path": "trebi.json",
+        "sha256": "a2cacbda46e7e7abefcbbefb37b99e6fdf137fc738e6bc58b4f259069f36dfb9",
+        "mime": "application/json",
+        "size": 14
+      }
+    ],
+    "datasets": []
+  },
+  "blobs": {
+    "6b7fa434f92a8b80aab02d9bf1a12e49ffcae424e4013a1c4f68b67e3d2bbcd0": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "a2cacbda46e7e7abefcbbefb37b99e6fdf137fc738e6bc58b4f259069f36dfb9": "eyJ0eXBlIjoiZG9jIn0=",
+    "c8139bf64f1fac14d78fad238d733f35d833ed9dffff7ae168c47f55cd06cda0": "IyBMYXVuY2ggcGxhbgoKUmV2ZW51ZSBncm93cy4KCiFbQ2hhcnRdKGFzc2V0cy9jaGFydC5wbmcpCg==",
+    "ffe248f3b1a39a510622e1103139d745df8388ac4e87094fb44e4ee79b90b759": "PCFkb2N0eXBlIGh0bWw+PHRpdGxlPnZpZXdlcjwvdGl0bGU+"
+  },
+  "call": {
+    "v": 1,
+    "type": "share_call",
+    "id": "01JA5000000000000000000001",
+    "share_id": "shr_1",
+    "artifact_id": "art_01ja4000000000000000000001",
+    "version": 1,
+    "call": {
+      "v": "trebi-artifact/1",
+      "type": "request",
+      "id": "r1",
+      "capability": "comments",
+      "method": "comments.list",
+      "args": {}
+    }
+  },
+  "result": {
+    "v": 1,
+    "type": "share_result",
+    "id": "01JA5000000000000000000001",
+    "status": "ok",
+    "result": {
+      "v": "trebi-artifact/1",
+      "type": "response",
+      "id": "r1",
+      "result": {
+        "comments": [
+          {
+            "id": "cmt_01ja6000000000000000000001",
+            "artifact_id": "art_01ja4000000000000000000001",
+            "version": 1,
+            "anchor": {
+              "quote": "Revenue grows"
+            },
+            "text": "Add the source.",
+            "author_kind": "user",
+            "author": "user",
+            "state": "open",
+            "orphaned": false,
+            "revision": 1,
+            "created_at": "2026-12-06T12:00:00Z",
+            "updated_at": "2026-12-06T12:00:00Z"
+          }
+        ]
+      }
+    }
+  }
+}

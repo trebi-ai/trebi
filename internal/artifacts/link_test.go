@@ -72,7 +72,7 @@ func TestLoadLinkKey(t *testing.T) {
 func TestContentCSP(t *testing.T) {
 	t.Parallel()
 	const base = "http://127.0.0.1:7433/a/tok.sig/"
-	csp := ContentCSP(base, false)
+	csp := ContentCSP(base, false, false)
 	if !strings.HasPrefix(csp, "sandbox allow-scripts; ") || !strings.Contains(csp, "frame-src 'none'") {
 		t.Fatalf("csp = %s", csp)
 	}
@@ -102,13 +102,56 @@ func TestContentCSP(t *testing.T) {
 	if strings.Contains(dirs["img-src"], "https://") {
 		t.Errorf("img-src = %q", dirs["img-src"])
 	}
-	none := ContentCSP("", true)
+	none := ContentCSP("", true, false)
 	if !strings.Contains(none, "connect-src 'none'") || strings.Contains(none, "_t/") || strings.Contains(none, "  ") ||
 		!strings.HasSuffix(none, "frame-src 'none'") {
 		t.Errorf("empty base: %s", none)
 	}
-	if framed := ContentCSP(base, true); !strings.HasSuffix(framed, "frame-src "+base) || !strings.HasPrefix(framed, "sandbox allow-scripts; ") {
+	if framed := ContentCSP(base, true, false); !strings.HasSuffix(framed, "frame-src "+base) || !strings.HasPrefix(framed, "sandbox allow-scripts; ") {
 		t.Errorf("frames: %s", framed)
+	}
+	if plain := ContentCSP("", false, false); !strings.HasPrefix(plain, "sandbox allow-scripts; ") {
+		t.Errorf("no popups: %s", plain)
+	}
+	popups := ContentCSP(base, false, true)
+	if !strings.HasPrefix(popups, "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; ") ||
+		strings.TrimPrefix(popups, "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox") != strings.TrimPrefix(csp, "sandbox allow-scripts") {
+		t.Errorf("popups: %s", popups)
+	}
+}
+
+// TestOpenLinkPopups gives only the doc viewer page the right to open a new tab.
+func TestOpenLinkPopups(t *testing.T) {
+	t.Parallel()
+	s := newTestService(t, nil, nil).WithLinker(NewLinker(bytes.Repeat([]byte{4}, 32))).
+		WithElements(fakeViewer{"elements@1/doc.html": []byte("<title>doc</title>"), "elements@1/canvas.html": []byte("<title>canvas</title>")})
+	ctx := context.Background()
+	open := func(files []FileInput, path string) File {
+		t.Helper()
+		v, err := putFiles(t, s, PutOpts{Files: files})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := s.Link(ctx, v.ArtifactID, 0, "ui", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rc, f, _, err := s.OpenLink(ctx, strings.Split(l.URL, "/")[2], path)
+		if err != nil {
+			t.Fatalf("%q: %v", path, err)
+		}
+		rc.Close()
+		return f
+	}
+	doc := fset("trebi.json", `{"type":"doc"}`, DocEntry, "# Plan\n\n![a](assets/a.png)\n", "assets/a.png", "png")
+	for path, want := range map[string]bool{"": true, DocEntry: false, "assets/a.png": false} {
+		if f := open(doc, path); f.Popups != want {
+			t.Errorf("doc %q: popups=%v", path, f.Popups)
+		}
+	}
+	canvas := fset("trebi.json", `{"type":"canvas"}`, CanvasEntry, `{"boards":{"a.html":{"x":0,"y":0,"w":10,"h":10}}}`, "a.html", "<p>A</p>")
+	if f := open(canvas, ""); f.Popups || !f.Frames {
+		t.Errorf("canvas viewer: %+v", f)
 	}
 }
 

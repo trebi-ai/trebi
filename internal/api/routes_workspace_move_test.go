@@ -46,6 +46,11 @@ func TestWorkspaceMoveToMachine(t *testing.T) {
 	if mv["phase"] != moves.PhaseDone || mv["restored"] != true {
 		t.Fatalf("move: %v", mv)
 	}
+	var done string
+	if err := g.srcSt.DB().QueryRow(`SELECT attrs_json FROM event_log WHERE topic = 'workspace.move' AND attrs_json LIKE '%"phase":"done"%'`).Scan(&done); err != nil ||
+		!strings.Contains(done, "Share them again on Studio.") {
+		t.Fatalf("done message: %v %s", err, done)
+	}
 
 	// Target: same id, new path under its root, rows and files there.
 	code, ws, _ := doJSON(t, "GET", g.tgtBase+"/v1/workspaces/"+g.wsID, nil)
