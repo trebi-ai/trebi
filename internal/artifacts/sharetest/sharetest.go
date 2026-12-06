@@ -4,6 +4,7 @@ package sharetest
 import (
 	"context"
 	"io"
+	"strconv"
 	"sync"
 
 	"github.com/trebi-ai/trebi/internal/cloudlink"
@@ -15,7 +16,7 @@ type Cloud struct {
 	mu        sync.Mutex
 	state     entitle.State
 	deleteErr error
-	blobs     map[string]bool
+	blobs     map[string][]byte
 	puts      []string
 	creates   []cloudlink.ShareRequest
 	updates   []cloudlink.ShareRequest
@@ -26,7 +27,7 @@ type Cloud struct {
 // New returns a linked cloud with the grant.
 func New() *Cloud {
 	c := &Cloud{
-		blobs:   map[string]bool{},
+		blobs:   map[string][]byte{},
 		runtime: map[string]cloudlink.ShareRuntimeRequest{},
 	}
 	c.SetGrant(true, true)
@@ -63,33 +64,46 @@ func (c *Cloud) MissingBlobs(_ context.Context, shas []string) ([]string, error)
 	defer c.mu.Unlock()
 	var out []string
 	for _, sha := range shas {
-		if !c.blobs[sha] {
+		if _, ok := c.blobs[sha]; !ok {
 			out = append(out, sha)
 		}
 	}
 	return out, nil
 }
 
-// PutBlob reads the file and keeps its hash.
+// PutBlob reads the file and keeps its bytes.
 func (c *Cloud) PutBlob(_ context.Context, sha string, _ int64, open func() (io.ReadCloser, error)) error {
 	rc, err := open()
 	if err != nil {
 		return err
 	}
-	_ = rc.Close()
+	data, err := io.ReadAll(rc)
+	_ = rc.Close() // the read error decides
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.blobs[sha] = true
+	c.blobs[sha] = data
 	c.puts = append(c.puts, sha)
 	return nil
 }
 
-// CreateShare keeps the request and answers the share shr_1.
+// Blob returns the bytes that PutBlob got for a hash.
+func (c *Cloud) Blob(sha string) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	data, ok := c.blobs[sha]
+	return data, ok
+}
+
+// CreateShare keeps the request. The nth create answers the share shr_<n>.
 func (c *Cloud) CreateShare(_ context.Context, req cloudlink.ShareRequest) (cloudlink.ShareRecord, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.creates = append(c.creates, req)
-	return cloudlink.ShareRecord{ID: "shr_1", URL: "https://share.example/s/shr_1", PasswordVersion: 1}, nil
+	id := "shr_" + strconv.Itoa(len(c.creates))
+	return cloudlink.ShareRecord{ID: id, URL: "https://share.example/s/" + id, PasswordVersion: 1}, nil
 }
 
 // UpdateShare keeps the request. A request with a password makes password version 2.

@@ -236,11 +236,12 @@ func (s *Service) kindOf(ctx context.Context, id string) (Kind, error) {
 type viewerPage struct {
 	page, entry string
 	frames      bool // the page shows the files of its link in frames
+	popups      bool // a link of the page opens a new tab
 }
 
 //nolint:gochecknoglobals // static table, never mutated
 var viewers = map[Kind]viewerPage{
-	KindDoc:    {page: "doc.html", entry: DocEntry},
+	KindDoc:    {page: "doc.html", entry: DocEntry, popups: true},
 	KindCanvas: {page: "canvas.html", entry: CanvasEntry, frames: true},
 }
 
@@ -282,7 +283,7 @@ func (s *Service) openViewer(ctx context.Context, v Version, p string) (rc io.Re
 		return nil, File{}, true, fmt.Errorf("%w: the viewer of elements %s", ErrNotFound, major)
 	}
 	sum := sha256.Sum256(body)
-	f = File{Path: vp.page, MIME: "text/html; charset=utf-8", SHA256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(body)), Frames: vp.frames}
+	f = File{Path: vp.page, MIME: "text/html; charset=utf-8", SHA256: hex.EncodeToString(sum[:]), SizeBytes: int64(len(body)), Frames: vp.frames, Popups: vp.popups}
 	return io.NopCloser(bytes.NewReader(body)), f, true, nil
 }
 
@@ -359,8 +360,9 @@ func (s *Service) pageBuild(ctx context.Context, v Version) (Build, error) {
 // <origin>/_t/ is allowed from the start. An empty base gives a page no
 // files of its own: the /v1 routes use it. frames lets the page show the
 // files of base in frames: the canvas viewer uses it. A frame keeps the
-// sandbox of the page.
-func ContentCSP(base string, frames bool) string {
+// sandbox of the page. popups lets a link of the page open a new tab with no
+// sandbox: the doc viewer uses it.
+func ContentCSP(base string, frames, popups bool) string {
 	var runtime string
 	if u, err := url.Parse(base); err == nil && u.Host != "" {
 		runtime = u.Scheme + "://" + u.Host + "/_t/"
@@ -382,8 +384,12 @@ func ContentCSP(base string, frames bool) string {
 	if frames && base != "" {
 		frameSrc = base
 	}
+	sandbox := "sandbox allow-scripts"
+	if popups {
+		sandbox += " allow-popups allow-popups-to-escape-sandbox"
+	}
 	return strings.Join([]string{
-		"sandbox allow-scripts",
+		sandbox,
 		"default-src 'none'",
 		"script-src " + src("'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'", base, runtime, cdnHosts),
 		"style-src " + src("'unsafe-inline'", base, runtime, cdnHosts),

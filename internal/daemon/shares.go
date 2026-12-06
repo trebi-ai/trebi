@@ -8,10 +8,11 @@ import (
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
-// shareTopics make a hosted share send its files again.
+// shareTopics make a hosted share send its files again, or end the shares
+// of a workspace that is deleted or moved.
 //
 //nolint:gochecknoglobals // static table
-var shareTopics = []string{"artifact.updated", "artifact.data_changed"}
+var shareTopics = []string{"artifact.updated", "artifact.data_changed", "workspace.deleted", "workspace.updated"}
 
 // shareSync follows the artifact events on the bus and keeps each share in
 // step with its artifact. It also tries again the shares that failed or that
@@ -56,19 +57,33 @@ func (c *ControlPlane) shareSync(ctx context.Context) {
 }
 
 // syncShares sends each artifact once for the events of one poll. A data
-// change sends the newest version too.
+// change sends the newest version too. A workspace that is deleted or
+// archived by a move stops its shares once.
 func (c *ControlPlane) syncShares(ctx context.Context, events []store.StreamEvent) {
-	version, data := map[string]int{}, map[string]bool{}
+	version, data, gone := map[string]int{}, map[string]bool{}, map[string]bool{}
 	for _, ev := range events {
-		if ev.Topic == "artifact.data_changed" {
-			data[ev.ID] = true
-			continue
-		}
 		var attrs struct {
-			Version int `json:"version"`
+			Version  int    `json:"version"`
+			Archived string `json:"archived"`
 		}
-		_ = json.Unmarshal(ev.Attrs, &attrs) // the service writes these attrs
-		version[ev.ID] = max(version[ev.ID], attrs.Version)
+		_ = json.Unmarshal(ev.Attrs, &attrs) // the services write these attrs
+		switch ev.Topic {
+		case "artifact.data_changed":
+			data[ev.ID] = true
+		case "workspace.deleted":
+			gone[ev.ID] = true
+		case "workspace.updated":
+			if attrs.Archived == "true" {
+				gone[ev.ID] = true
+			}
+		default:
+			version[ev.ID] = max(version[ev.ID], attrs.Version)
+		}
+	}
+	for ws := range gone {
+		if err := c.Shares.StopWorkspace(ctx, ws); err != nil {
+			c.log.Warn("share stop", "workspace", ws, "err", err)
+		}
 	}
 	for id := range data {
 		if err := c.Shares.OnData(ctx, id); err != nil {

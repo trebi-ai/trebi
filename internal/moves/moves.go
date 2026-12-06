@@ -305,7 +305,8 @@ func (s *Service) run(ctx context.Context, ws *workspaces.Workspace, m machines.
 		fail("The workspace is on "+m.Name+", but its mail address and webhooks still go to this machine. Try the move again", err)
 		return
 	}
-	s.phase(ctx, &mv, PhaseDone, "The workspace moved to "+m.Name+". Log in to its connectors on "+m.Name+" again if they ask.")
+	s.phase(ctx, &mv, PhaseDone, "The workspace moved to "+m.Name+". Log in to its connectors on "+m.Name+" again if they ask. "+
+		"Shared links of this workspace end on this machine. Share them again on "+m.Name+".")
 	log.Info("workspace.move", "phase", PhaseDone)
 }
 

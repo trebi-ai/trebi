@@ -2,8 +2,12 @@ package artifacts
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +17,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/artifacts/sharetest"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/elements"
+	"github.com/trebi-ai/trebi/internal/store"
 )
 
 func TestShareUploadsOnlyNewFiles(t *testing.T) {
@@ -277,6 +282,75 @@ func TestShareCanvasSendsViewer(t *testing.T) {
 	expectTrue(t, ok, "the build of the viewer page goes up")
 }
 
+func TestDeleteRefusesSharedArtifact(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newTestService(t, mapRuns{}, nil)
+	shares := NewShares(s.st, s, sharetest.New())
+	id := putShared(t, s, shares, "ws1", "plan")
+	expectTrue(t, errors.Is(s.Delete(ctx, id), ErrShared), "a shared artifact stays")
+	_, err := s.Get(ctx, id)
+	mustNoErr(t, err)
+	mustNoErr(t, shares.Stop(ctx, id))
+	mustNoErr(t, s.Delete(ctx, id), "a delete after the stop")
+	_, err = s.Get(ctx, id)
+	expectTrue(t, errors.Is(err, ErrNotFound), "err %v", err)
+}
+
+func TestStopWorkspace(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newTestService(t, mapRuns{}, nil)
+	cloud := sharetest.New()
+	shares := NewShares(s.st, s, cloud)
+	a, b := putShared(t, s, shares, "ws1", "a"), putShared(t, s, shares, "ws1", "b")
+	other := putShared(t, s, shares, "ws2", "c")
+
+	cloud.SetDeleteErr(errors.New("offline"))
+	mustNoErr(t, shares.StopWorkspace(ctx, "ws1"))
+	for _, id := range []string{a, b} {
+		sh, err := shares.Get(ctx, id)
+		mustNoErr(t, err)
+		expectEqual(t, ShareStopping, sh.State, "the cloud is down")
+	}
+	expectEqual(t, 0, len(cloud.Deleted()))
+
+	cloud.SetDeleteErr(nil)
+	mustNoErr(t, shares.StopWorkspace(ctx, "ws1"))
+	expectEqual(t, 2, len(cloud.Deleted()))
+	for _, id := range []string{a, b} {
+		_, err := shares.Get(ctx, id)
+		expectTrue(t, errors.Is(err, ErrNotFound), "the share of %s ends: %v", id, err)
+	}
+	sh, err := shares.Get(ctx, other)
+	mustNoErr(t, err)
+	expectEqual(t, ShareActive, sh.State, "a share of another workspace stays")
+	mustNoErr(t, shares.StopWorkspace(ctx, "ws9"), "a workspace with no share")
+}
+
+func TestRetryStopsSharesOfGoneWorkspaces(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newTestService(t, mapRuns{}, nil)
+	cloud := sharetest.New()
+	shares := NewShares(s.st, s, cloud)
+	addWorkspaceRow(t, s, "live", "")
+	addWorkspaceRow(t, s, "old", "2026-12-01T00:00:00Z")
+	live := putShared(t, s, shares, "live", "a")
+	archived := putShared(t, s, shares, "old", "b")
+	deleted := putShared(t, s, shares, "gone", "c")
+
+	shares.Retry(ctx)
+	expectEqual(t, 2, len(cloud.Deleted()))
+	for _, id := range []string{archived, deleted} {
+		_, err := shares.Get(ctx, id)
+		expectTrue(t, errors.Is(err, ErrNotFound), "the share of %s ends: %v", id, err)
+	}
+	sh, err := shares.Get(ctx, live)
+	mustNoErr(t, err)
+	expectEqual(t, ShareActive, sh.State, "a share of a live workspace stays")
+}
+
 type shareRig struct {
 	*dataRig
 	cloud  *sharetest.Cloud
@@ -306,4 +380,95 @@ func (r *shareRig) newVersion(t *testing.T, body string) Version {
 		Files: []FileInput{{Path: "index.html", Data: []byte(body)}}})
 	mustNoErr(t, err)
 	return v
+}
+
+var updateShareSession = flag.Bool("update", false, "rewrite the share session fixture") //nolint:gochecknoglobals // test flag
+
+// shareSession is share-session.v1.json: one share of a doc from the create
+// request to one live call. Blobs maps a sha256 to the base64 bytes.
+type shareSession struct {
+	Password string                 `json:"password"`
+	Request  cloudlink.ShareRequest `json:"request"`
+	Blobs    map[string]string      `json:"blobs"`
+	Call     cloudlink.ShareCall    `json:"call"`
+	Result   cloudlink.ShareResult  `json:"result"`
+}
+
+// TestShareSessionFixture writes the share of a doc with one picture and one
+// live comments.list call, and compares it with the cloudlink fixture that
+// trebi-cloud replays. Run it with -update to write the fixture.
+func TestShareSessionFixture(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	s := newTestService(t, mapRuns{}, nil).WithElements(fakeViewer{"elements@1/doc.html": []byte("<!doctype html><title>viewer</title>")})
+	s.now = func() time.Time { return now }
+	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+	mustNoErr(t, err)
+	v, err := putFiles(t, s, PutOpts{Name: "plan", Title: "Launch plan", Files: []FileInput{
+		{Path: "trebi.json", Data: []byte(`{"type":"doc"}`)},
+		{Path: DocEntry, Data: []byte("# Launch plan\n\nRevenue grows.\n\n![Chart](assets/chart.png)\n")},
+		{Path: "assets/chart.png", Data: png},
+	}})
+	mustNoErr(t, err)
+	c, err := s.AddComment(ctx, nil, CommentOpts{ID: v.ArtifactID, Anchor: Anchor{Quote: "Revenue grows"}, Text: "Add the source."})
+	mustNoErr(t, err)
+
+	cloud := sharetest.New()
+	shares := NewShares(s.st, s, cloud)
+	shares.now = s.now
+	const password = "correct horse battery"
+	sh, err := shares.Share(ctx, ShareOpts{ArtifactID: v.ArtifactID, Password: password, Data: DataLive})
+	mustNoErr(t, err)
+	got := shareSession{Password: password, Request: cloud.Creates()[0], Blobs: map[string]string{}}
+	for _, sha := range cloud.TakePuts() {
+		b, _ := cloud.Blob(sha)
+		got.Blobs[sha] = base64.StdEncoding.EncodeToString(b)
+	}
+
+	req := &Request{V: Protocol, Type: FrameRequest, ID: "r1", Capability: CapComments, Method: "comments.list", Args: json.RawMessage(`{}`)}
+	call, err := json.Marshal(req)
+	mustNoErr(t, err)
+	got.Call = cloudlink.ShareCall{V: cloudlink.ContractV, Type: "share_call", ID: "01JA5000000000000000000001", ShareID: sh.ID,
+		ArtifactID: v.ArtifactID, Version: sh.UploadedVersion, Call: call}
+	resp, err := s.Bridge(nil, nil).ShareCall(ctx, sh, req)
+	mustNoErr(t, err)
+	result, err := json.Marshal(resp)
+	mustNoErr(t, err)
+	got.Result = cloudlink.ShareResult{V: cloudlink.ContractV, Type: "share_result", ID: got.Call.ID, Status: cloudlink.ShareOK, Result: result}
+
+	raw, err := json.MarshalIndent(got, "", "  ")
+	mustNoErr(t, err)
+	// The ids are random. Fixed values keep the fixture stable.
+	text := strings.NewReplacer(v.ArtifactID, "art_01ja4000000000000000000001", c.ID, "cmt_01ja6000000000000000000001").Replace(string(raw)) + "\n"
+	path := filepath.Join("..", "cloudlink", "testdata", "contract", "share-session.v1.json")
+	if *updateShareSession {
+		mustNoErr(t, os.WriteFile(path, []byte(text), 0o600))
+	}
+	want, err := os.ReadFile(path)
+	mustNoErr(t, err)
+	if string(want) != text {
+		t.Fatalf("share-session.v1.json is out of date; run go test ./internal/artifacts -run TestShareSessionFixture -update\n%s", text)
+	}
+	expectTrue(t, strings.Contains(text, `"path": "assets/chart.png"`), "the picture goes up")
+	expectTrue(t, strings.Contains(text, "Add the source."), "the live call answers the comment")
+}
+
+// putShared saves a small page in workspace ws and shares it.
+func putShared(t *testing.T, s *Service, shares *Shares, ws, name string) string {
+	t.Helper()
+	v, err := s.Put(context.Background(), PutOpts{Workspace: ws, Name: name, Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant},
+		Files: fset("index.html", "<p>"+name+"</p>")})
+	mustNoErr(t, err)
+	_, err = shares.Share(context.Background(), ShareOpts{ArtifactID: v.ArtifactID, Password: "correct horse"})
+	mustNoErr(t, err)
+	return v.ArtifactID
+}
+
+// addWorkspaceRow adds a workspace row. A non-empty archivedAt archives it.
+func addWorkspaceRow(t *testing.T, s *Service, id, archivedAt string) {
+	t.Helper()
+	_, err := s.st.DB().Exec(`INSERT INTO workspaces (id, name, path, created_at, updated_at, archived_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		id, id, "/ws/"+id, "2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z", store.NullStr(archivedAt))
+	mustNoErr(t, err)
 }

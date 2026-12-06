@@ -244,8 +244,14 @@ A shared page loads the `trebi-elements` builds from the content host: `GET` or 
 - The daemon uploads the missing files with the blob routes, then sends the manifest. The cloud answers 409 `missing_blobs` when a file is not in storage, as for a share.
 - `files` lists each file of the build by `path`, `sha256`, and `size` of the stored bytes. `immutable` marks a file with a hashed name. `encoding` is `gzip` when the stored bytes are gzip. Then `raw_sha256` is the sha256 of the decoded bytes.
 - The cloud keeps the newest semver for each `<lib>@<major>`. A manifest with a version that is not newer changes nothing. The reply has `updated: false` and the stored `version`.
+- The cloud accepts a newer build only when its files match the manifest of the trebi-elements release of that version (the release file `<lib>-<major>.manifest.json`). Each path, `sha256`, `size`, `encoding`, `raw_sha256`, and `immutable` must be the same. A build that does not match answers 422 `runtime_unverified`.
+- When the cloud cannot read the release manifest, it keeps the stored build. The reply is `updated: false` with the stored `version` when the store has a build of that `<lib>@<major>`, else 503 `unavailable`.
 - The cloud answers 403 `shares_required` when the plan has no `hosted_shares`, and 400 `validation` for another lib name, a bad version, or a bad path.
 - An immutable file has `Cache-Control: public, max-age=31536000, immutable`. Another file has `no-cache` and an `ETag`. The cloud sends gzip files as stored to a client that accepts gzip, and decodes them for another client. A file that a newer build drops keeps serving for one day if it is immutable.
+
+### Share session
+
+`share-session.v1.json` is one share of a doc with one picture, from upload to one live call. It holds the `password`, the create `request` (`share-request.v1.json`), the `blobs` (each sha256 of the request with the base64 bytes), one `call` (`share-call.v1.json`, `comments.list`), and its `result` (`share-result.v1.json`). `TestShareSessionFixture` in `internal/artifacts/share_test.go` writes it (`go test ./internal/artifacts -run TestShareSessionFixture -update`). The trebi-cloud test replays it: it uploads the blobs, creates the share, opens it with the password, and answers the live call with `result`. The replay puts the share id that the cloud gives in place of `call.share_id`.
 
 ## Versioning
 

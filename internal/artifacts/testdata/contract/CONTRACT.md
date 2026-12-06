@@ -36,6 +36,7 @@ Each frame is a JSON object with `v` (always `"trebi-artifact/1"`) and `type`. A
 | `params` | host to page | `{<name>: <value>}`, the new values of the params |
 | `page.error` | page to host | `{message, stack?}` |
 | `canvas.open` | page to host | `{board}`, the path of a board; see "Canvases" |
+| `canvas.close` | page to host | none; the person pressed Escape in a board page, and the host shows the canvas |
 | `comment.focus` | page to host | `{comment}` or `{block}`: the person clicked a comment mark or a block |
 | `comments.changed` | host to page | none; the page asks `comments.list` again |
 | `snapshot` | host to page | `{request, blocks?}`: make an image of each element block, or of the listed blocks |
@@ -81,6 +82,7 @@ A `request` names a `capability` and a `method`. `args` is the object of the tab
 A doc is a bundle with `trebi.json` `{"type":"doc"}`. The entry is `doc.md` unless the manifest names another `.md` file. `doc.md` is Markdown. A top-level fence whose info string is `t-<element> #<id>` is an element block, for example ```` ```t-chart #revenue ````. The body is JSON: the chart spec for `t-chart`, the attributes for the other elements. An id uses `A-Z`, `a-z`, `0-9`, `_` and `-`, and is unique in the doc. A save that breaks one of these rules gets 422 `invalid`.
 
 - The content link of a doc opens the viewer page of trebi-elements (`doc.html`, from the `/_t/elements@<major>/` build that the manifest names, else 1) at the root of the link. The viewer reads `doc.md` from the link. When the entry is in a folder, `doc.md` still returns it. The link answers with `Access-Control-Allow-Origin: *`, as for every file of a link.
+- The CSP of the doc viewer page starts with `sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox`, so a link in a doc opens a new tab. The host frame of a doc has the same flags. All other files keep `sandbox allow-scripts`.
 - `assets.put` saves `assets/<sha8>-<name>` in the newest version and returns the path. The MIME type is png, jpeg, gif, webp, svg, or pdf, else `invalid`. The extension of the file follows the MIME type. A file with the same bytes and name gives the same path. The limit is 20 uploads each minute and `MaxDownloadBytes` for each file.
 - An anchor is `{block?, quote?, prefix?, suffix?}`. `block` alone points at the whole block. `quote` is text. It matches the source with the Markdown marks (`*`, `_`, backticks, `~`, link syntax) left out and with spaces folded. `prefix` and `suffix` tell equal quotes apart. With `block` set, the quote must be in that block.
 - A comment has `state` `open`, `sent` or `resolved`. A comment of the user with `send: true` goes to the owner agent in the artifact chat, and its state becomes `sent`. A reply has `parent_id`, copies the anchor of its parent, and has no replies of its own. `orphaned` is true when the anchor is not in the version that the page shows. The limit is 30 comments each minute and 10 sends each minute.
@@ -95,6 +97,7 @@ A canvas is a bundle with `trebi.json` `{"type":"canvas"}`. The entry is `canvas
 - `kind` of a note is `title1` (the title of a row of boards) or `note`.
 - The content link of a canvas opens the viewer page of trebi-elements (`canvas.html`, from the `/_t/elements@<major>/` build that the manifest names, else 1) at the root of the link. The viewer reads `canvas.json` from the link. When the entry has another name, `canvas.json` still returns it. The CSP of the viewer page adds `frame-src <base>`, so the viewer shows each board in a sandboxed frame at `<base><board path>`.
 - A double-click on a board, or Enter on a focused board, sends the page event `canvas.open` `{board}`. The host shows that board in the full window, with a way back to the canvas. The host checks that `board` is a relative path with no `..`.
+- Each HTML file of a canvas bundle, other than the viewer page, loads `/_t/elements@<major>/board.js`. On an Escape that the page does not handle, the script posts `canvas.close` to its parent.
 
 ## Datasets
 
@@ -167,7 +170,7 @@ Each code has a fixture `error.<code>.json`.
 - Send `theme` after `ready` and after each change of the theme. Send `params` after each change of the params.
 - Show the confirm dialog (see "Confirm") and send the decision to the daemon.
 - Send `access.changed` and `dataset.changed` as in "Events".
-- Keep the frame sandboxed with an opaque origin (`allow-scripts`, no `allow-same-origin`). The CSP of the content link allows only that origin for `connect-src`.
+- Keep the frame sandboxed with an opaque origin (`allow-scripts`, no `allow-same-origin`). The frame of a doc also has `allow-popups allow-popups-to-escape-sandbox` (see "Docs"). The CSP of the content link allows only that origin for `connect-src`.
 
 ## Versioning
 

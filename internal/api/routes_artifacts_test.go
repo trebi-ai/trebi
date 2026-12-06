@@ -1128,6 +1128,52 @@ func TestArtifactContentLinkCanvas(t *testing.T) {
 	}
 }
 
+// TestArtifactContentLinkDoc lets only the doc viewer page open a new tab.
+func TestArtifactContentLinkDoc(t *testing.T) {
+	const viewer = `<!doctype html><script type="module" src="/_t/elements@1/doc.js"></script>`
+	lib, err := elements.New(fstest.MapFS{
+		"elements@1/manifest.json": {Data: []byte(`{"lib":"elements","major":"1","version":"1.2.0","files":{"doc.html":{"sha256":"x","size":1,"immutable":false}}}`)},
+		"elements@1/doc.html":      {Data: []byte(viewer)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, base := startTestServerSeeded(t, api.Options{Elements: lib}, nil)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "doc-link")
+	files := []any{
+		map[string]any{"path": "trebi.json", "content": `{"type":"doc"}`},
+		map[string]any{"path": "doc.md", "content": "# Plan\n\n[site](https://example.com)\n"},
+	}
+	if code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "plan", "files": files}); code != 201 {
+		t.Fatalf("put: %d %v", code, m)
+	}
+	code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts/plan/versions/latest/link?workspace="+wsID, map[string]any{})
+	url, _ := m["url"].(string)
+	if code != 200 || !strings.HasSuffix(url, "/") {
+		t.Fatalf("link: %d %v", code, m)
+	}
+	csp := func(path string) string {
+		t.Helper()
+		resp, err := http.Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: %d", path, resp.StatusCode)
+		}
+		return resp.Header.Get("Content-Security-Policy")
+	}
+	if got := csp(url); !strings.HasPrefix(got, "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; ") {
+		t.Fatalf("viewer: %s", got)
+	}
+	if got := csp(url + "doc.md"); !strings.HasPrefix(got, "sandbox allow-scripts; ") || strings.Contains(got, "allow-popups") {
+		t.Fatalf("doc.md: %s", got)
+	}
+}
+
 func TestManifestElementsMajor(t *testing.T) {
 	_, base := startTestServerSeeded(t, api.Options{Elements: newElementsLibrary(t)}, nil)
 	wsDir := t.TempDir()
