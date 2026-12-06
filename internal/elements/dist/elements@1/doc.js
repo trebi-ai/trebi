@@ -1,7 +1,7 @@
 import "./index.js";
 class i {
-  constructor(t, e) {
-    this.doc = t, this.trebi = e;
+  constructor(t, s) {
+    this.doc = t, this.trebi = s;
   }
   doc;
   trebi;
@@ -14,14 +14,14 @@ class i {
   stop() {
     this.#t?.(), this.#t = null;
   }
-  async answer(t, e) {
-    const o = await this.doc.snapshot(e);
+  async answer(t, s) {
+    const o = await this.doc.snapshot(s);
     this.trebi.emit("snapshot.result", { request: t, images: o });
   }
 }
 if (typeof document < "u" && document.documentElement.hasAttribute("data-trebi-doc")) {
-  const s = document.querySelector("t-markdown");
-  s && window.trebi && new i(s, window.trebi).start();
+  const e = document.querySelector("t-markdown"), t = window.trebi;
+  e && t ? (new i(e, t).start(), e.settled().then(() => t.ready())) : t?.ready();
 }
 export {
   i as DocViewer

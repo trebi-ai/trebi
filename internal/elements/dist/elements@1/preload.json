@@ -1,0 +1,171 @@
+{
+	"v": 1,
+	"entries": {
+		"board.js": [
+			"board.js"
+		],
+		"canvas.js": [
+			"canvas.js"
+		],
+		"doc.js": [
+			"doc.js",
+			"index.js",
+			"chunks/registry-BWO-glrF.js",
+			"trebi.js"
+		],
+		"index.js": [
+			"index.js",
+			"chunks/registry-BWO-glrF.js",
+			"trebi.js"
+		],
+		"trebi.js": [
+			"trebi.js"
+		]
+	},
+	"lazy": {
+		"markdown": [
+			"chunks/markdown-BDiqtNhb.js"
+		],
+		"data": [
+			"chunks/hyparquet-DrVD8AnA.js",
+			"chunks/registry-BWO-glrF.js"
+		],
+		"chart": [
+			"chunks/core-COOhmPC5.js",
+			"chunks/extension-D_WX6s5S.js",
+			"chunks/installSimple-Ba51iKHG.js",
+			"chunks/GridModel-DqrhSPjo.js",
+			"chunks/axisHelper-C4g5CiQv.js",
+			"chunks/helper-CzJ_M5_D.js",
+			"chunks/labelLayoutHelper-C5OYkG3q.js",
+			"chunks/axisBand-DfzaksEF.js",
+			"chunks/CoordinateSystem-DPDKRjj9.js"
+		],
+		"duckdb": [
+			"chunks/duckdb-DFyWMofo.js",
+			"chunks/registry-BWO-glrF.js"
+		],
+		"chart:line": [
+			"chunks/line-B51HKFPj.js",
+			"chunks/extension-D_WX6s5S.js",
+			"chunks/createSeriesData-BKqGgsHs.js",
+			"chunks/createDimensions-DueECXEA.js",
+			"chunks/helper-CzJ_M5_D.js",
+			"chunks/points-CbKlRiE9.js",
+			"chunks/createClipPathFromCoordSys-ykKZmHbK.js",
+			"chunks/CoordinateSystem-DPDKRjj9.js",
+			"chunks/axisHelper-C4g5CiQv.js",
+			"chunks/dataSample-CweSqApe.js"
+		],
+		"chart:area": [
+			"chunks/line-B51HKFPj.js",
+			"chunks/extension-D_WX6s5S.js",
+			"chunks/createSeriesData-BKqGgsHs.js",
+			"chunks/createDimensions-DueECXEA.js",
+			"chunks/helper-CzJ_M5_D.js",
+			"chunks/points-CbKlRiE9.js",
+			"chunks/createClipPathFromCoordSys-ykKZmHbK.js",
+			"chunks/CoordinateSystem-DPDKRjj9.js",
+			"chunks/axisHelper-C4g5CiQv.js",
+			"chunks/dataSample-CweSqApe.js"
+		],
+		"chart:bar": [
+			"chunks/bar-CqGOE3ZN.js",
+			"chunks/extension-D_WX6s5S.js",
+			"chunks/helper-CzJ_M5_D.js",
+			"chunks/createClipPathFromCoordSys-ykKZmHbK.js",
+			"chunks/GridModel-DqrhSPjo.js",
+			"chunks/axisHelper-C4g5CiQv.js",
+			"chunks/labelLayoutHelper-C5OYkG3q.js",
+			"chunks/axisBand-DfzaksEF.js",
+			"chunks/dataSample-CweSqApe.js",
+			"chunks/createSeriesData-BKqGgsHs.js",
+			"chunks/createDimensions-DueECXEA.js",
+			"chunks/CoordinateSystem-DPDKRjj9.js",
+			"chunks/sectorHelper-Btf3MoaD.js"
+		],
+		"chart:point": [
+			"chunks/point-CsWbttzn.js",
+			"chunks/extension-D_WX6s5S.js",
+			"chunks/createSeriesData-BKqGgsHs.js",
+			"chunks/createDimensions-DueECXEA.js",
+			"chunks/helper-CzJ_M5_D.js",
+			"chunks/points-CbKlRiE9.js",
+			"chunks/createClipPathFromCoordSys-ykKZmHbK.js",
+			"chunks/installSimple-Ba51iKHG.js",
+			"chunks/GridModel-DqrhSPjo.js",
+			"chunks/axisHelper-C4g5CiQv.js",
+			"chunks/labelLayoutHelper-C5OYkG3q.js",
+			"chunks/axisBand-DfzaksEF.js"
+		],
+		"chart:rect": [
+			"chunks/rect-DDkQ7HLJ.js",
+			"chunks/extension-D_WX6s5S.js",
+			"chunks/CoordinateSystem-DPDKRjj9.js",
+			"chunks/axisBand-DfzaksEF.js",
+			"chunks/helper-CzJ_M5_D.js",
+			"chunks/createSeriesData-BKqGgsHs.js",
+			"chunks/createDimensions-DueECXEA.js"
+		],
+		"chart:arc": [
+			"chunks/arc-Di3l6oUA.js",
+			"chunks/extension-D_WX6s5S.js",
+			"chunks/labelGuideHelper-C8cwIjlk.js",
+			"chunks/createDimensions-DueECXEA.js",
+			"chunks/labelLayoutHelper-C5OYkG3q.js",
+			"chunks/sectorHelper-Btf3MoaD.js"
+		],
+		"chart:funnel": [
+			"chunks/funnel-1DqszIek.js",
+			"chunks/extension-D_WX6s5S.js",
+			"chunks/labelGuideHelper-C8cwIjlk.js",
+			"chunks/createDimensions-DueECXEA.js"
+		],
+		"chart:scatter": [
+			"chunks/point-CsWbttzn.js",
+			"chunks/extension-D_WX6s5S.js",
+			"chunks/createSeriesData-BKqGgsHs.js",
+			"chunks/createDimensions-DueECXEA.js",
+			"chunks/helper-CzJ_M5_D.js",
+			"chunks/points-CbKlRiE9.js",
+			"chunks/createClipPathFromCoordSys-ykKZmHbK.js",
+			"chunks/installSimple-Ba51iKHG.js",
+			"chunks/GridModel-DqrhSPjo.js",
+			"chunks/axisHelper-C4g5CiQv.js",
+			"chunks/labelLayoutHelper-C5OYkG3q.js",
+			"chunks/axisBand-DfzaksEF.js"
+		],
+		"chart:heatmap": [
+			"chunks/rect-DDkQ7HLJ.js",
+			"chunks/extension-D_WX6s5S.js",
+			"chunks/CoordinateSystem-DPDKRjj9.js",
+			"chunks/axisBand-DfzaksEF.js",
+			"chunks/helper-CzJ_M5_D.js",
+			"chunks/createSeriesData-BKqGgsHs.js",
+			"chunks/createDimensions-DueECXEA.js"
+		],
+		"chart:donut": [
+			"chunks/arc-Di3l6oUA.js",
+			"chunks/extension-D_WX6s5S.js",
+			"chunks/labelGuideHelper-C8cwIjlk.js",
+			"chunks/createDimensions-DueECXEA.js",
+			"chunks/labelLayoutHelper-C5OYkG3q.js",
+			"chunks/sectorHelper-Btf3MoaD.js"
+		],
+		"chart:histogram": [
+			"chunks/bar-CqGOE3ZN.js",
+			"chunks/extension-D_WX6s5S.js",
+			"chunks/helper-CzJ_M5_D.js",
+			"chunks/createClipPathFromCoordSys-ykKZmHbK.js",
+			"chunks/GridModel-DqrhSPjo.js",
+			"chunks/axisHelper-C4g5CiQv.js",
+			"chunks/labelLayoutHelper-C5OYkG3q.js",
+			"chunks/axisBand-DfzaksEF.js",
+			"chunks/dataSample-CweSqApe.js",
+			"chunks/createSeriesData-BKqGgsHs.js",
+			"chunks/createDimensions-DueECXEA.js",
+			"chunks/CoordinateSystem-DPDKRjj9.js",
+			"chunks/sectorHelper-Btf3MoaD.js"
+		]
+	}
+}

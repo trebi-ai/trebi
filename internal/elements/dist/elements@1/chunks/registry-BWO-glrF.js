@@ -354,7 +354,7 @@ class R {
   base;
   #e = null;
   #t() {
-    return this.#e ??= import("./hyparquet-CxxKYjMl.js").then((e) => new e.HyparquetReader(this.base)), this.#e;
+    return this.#e ??= import("./hyparquet-DrVD8AnA.js").then((e) => new e.HyparquetReader(this.base)), this.#e;
   }
   async index(e) {
     return (await this.#t()).index(e);
