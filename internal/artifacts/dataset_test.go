@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -360,6 +361,67 @@ func TestOpenDataFile(t *testing.T) {
 	expectTrue(t, errors.Is(err, ErrNotFound), "unknown dataset: %v", err)
 }
 
+func TestCompactMergesSmallFiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newDataRig(t, dealsManifest)
+	r.refresh(t, "deals")
+	cols := []string{"created_at", "id", "amount", "stage"}
+	// Five appends in December, newest day first, make five small files.
+	for i, day := range []string{"09", "07", "05", "03", "01"} {
+		_, err := r.s.Append(ctx, AppendOpts{ID: r.id, Dataset: "deals", Columns: cols,
+			Rows: [][]string{{"2026-12-" + day + "T00:00:00Z", "n" + day, strconv.Itoa(i) + ".00", "open"}}})
+		mustNoErr(t, err)
+	}
+	before, err := r.s.DatasetIndex(ctx, r.id, "deals", 0)
+	mustNoErr(t, err)
+	oldPath := ""
+	for _, f := range before.Files {
+		if strings.HasPrefix(f.Path, "month=2026-12/") {
+			oldPath = f.Path
+		}
+	}
+	expectEqual(t, 6, len(before.Files))
+	rowsBefore, err := r.s.DatasetRows(ctx, r.id, "deals", RowsOpts{Limit: 100})
+	mustNoErr(t, err)
+
+	st, err := r.s.Compact(ctx, r.now)
+	mustNoErr(t, err)
+	expectEqual(t, CompactStats{Datasets: 1, Merged: 5}, st)
+	after, err := r.s.DatasetIndex(ctx, r.id, "deals", 0)
+	mustNoErr(t, err)
+	expectEqual(t, 7, after.Version)
+	expectEqual(t, before.Rows, after.Rows)
+	expectEqual(t, before.AsOf, after.AsOf, "a compaction keeps the time of the data")
+	expectEqual(t, 2, len(after.Files), "the file of the refresh and one file for December")
+	merged := slices.IndexFunc(after.Files, func(f IndexFile) bool { return strings.HasPrefix(f.Path, "month=2026-12/") })
+	expectTrue(t, merged >= 0, "no merged file: %+v", after.Files)
+	expectEqual(t, int64(5), after.Files[merged].Rows)
+
+	rowsAfter, err := r.s.DatasetRows(ctx, r.id, "deals", RowsOpts{Limit: 100})
+	mustNoErr(t, err)
+	expectEqual(t, rowsBefore.Total, rowsAfter.Total)
+	var days []string
+	for _, row := range rowsAfter.Rows {
+		days = append(days, row[3].(string))
+	}
+	expectTrue(t, slices.IsSorted(days), "rows are not sorted: %v", days)
+
+	// A reader that holds the old index still opens its files.
+	rc, _, err := r.s.OpenDataFile(ctx, r.id, "deals", oldPath)
+	mustNoErr(t, err)
+	_ = rc.Close()
+	versions, err := r.s.DatasetVersions(ctx, r.id, "deals", 1)
+	mustNoErr(t, err)
+	expectEqual(t, ReasonCompact, versions[0].Reason)
+	expectEqual(t, 0, busCount(t, r.s, "artifact.compacted"), "the event stays out of the bus")
+	expectEqual(t, 6, eventCount(t, r.s, "artifact.data_changed"), "a compaction adds no data_changed event")
+
+	st, err = r.s.Compact(ctx, r.now)
+	mustNoErr(t, err)
+	expectEqual(t, CompactStats{}, st, "nothing is left to merge")
+}
+
 func TestPruneDataVersions(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -568,4 +630,11 @@ func eventCount(t *testing.T, s *Service, topic string) int {
 	var n int
 	mustNoErr(t, s.st.DB().QueryRow(`SELECT count(*) FROM event_log WHERE topic=?`, topic).Scan(&n))
 	return n
+}
+
+func busCount(t *testing.T, s *Service, topic string) int {
+	t.Helper()
+	evs, err := s.st.ListBus(context.Background(), 0, []string{topic}, 100)
+	mustNoErr(t, err)
+	return len(evs)
 }

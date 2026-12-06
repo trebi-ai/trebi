@@ -42,6 +42,7 @@ const (
 	ReasonSchedule = "schedule"
 	ReasonSend     = "send"
 	ReasonWrite    = "write"
+	ReasonCompact  = "compact"
 
 	defaultRowsLimit = 100
 	maxRowsLimit     = 1000
@@ -514,7 +515,8 @@ func (s *Service) writeDataset(ctx context.Context, w dataWrite) (DatasetVersion
 	}
 	dv := DatasetVersion{ArtifactID: w.a.ID, Name: w.name, Version: idx.Version, Reason: w.reason, Actor: w.actor, Inputs: w.inputs,
 		Rows: idx.Rows, Bytes: bytesTotal, Warnings: warnings, TookMS: time.Since(w.started).Milliseconds(), CreatedAt: idx.AsOf}
-	return dv, s.commitData(ctx, w.a, dv, cur, sha, idx.Files)
+	ev := s.dataEvent(s.event("artifact.data_changed", "data_changed", &w.a, w.a.LatestVersion), w.name, dv)
+	return dv, s.commitData(ctx, dataCommit{a: w.a, dv: dv, cur: cur, indexSHA: sha, files: idx.Files, ev: ev, asOf: dv.CreatedAt})
 }
 
 // resolve gives the schema, the rows in schema order and the warnings of the
@@ -706,9 +708,22 @@ func (s *Service) fileRows(ctx context.Context, sha string, cols []string, offse
 	return rows, err
 }
 
+// dataCommit is one new data version for commitData. cur is the version that
+// the write saw. asOf is the time of the data.
+type dataCommit struct {
+	a        Artifact
+	dv       DatasetVersion
+	cur      int
+	indexSHA string
+	files    []IndexFile
+	ev       store.BusEvent // an empty topic writes no event
+	asOf     time.Time
+}
+
 // commitData writes the version, its files and the event in one transaction.
-// cur is the version that the write saw; another value gives ErrConflict.
-func (s *Service) commitData(ctx context.Context, a Artifact, dv DatasetVersion, cur int, indexSHA string, files []IndexFile) error {
+// Another version than c.cur gives ErrConflict.
+func (s *Service) commitData(ctx context.Context, c dataCommit) error {
+	a, dv, cur, indexSHA, files := c.a, c.dv, c.cur, c.indexSHA, c.files
 	inputs, warnings := "", ""
 	if len(dv.Inputs) > 0 {
 		b, _ := json.Marshal(dv.Inputs)
@@ -718,8 +733,7 @@ func (s *Service) commitData(ctx context.Context, a Artifact, dv DatasetVersion,
 		b, _ := json.Marshal(dv.Warnings)
 		warnings = string(b)
 	}
-	ev := s.dataEvent(s.event("artifact.data_changed", "data_changed", &a, a.LatestVersion), dv.Name, dv)
-	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+	write := func(tx *sql.Tx) error {
 		var have int
 		err := tx.QueryRowContext(ctx, `SELECT version FROM artifact_datasets WHERE artifact_id=? AND name=?`, a.ID, dv.Name).Scan(&have)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -731,7 +745,7 @@ func (s *Service) commitData(ctx context.Context, a Artifact, dv DatasetVersion,
 		if _, err := tx.ExecContext(ctx, `INSERT INTO artifact_datasets (artifact_id, name, version, index_sha256, rows, bytes, as_of, error)
   VALUES (?,?,?,?,?,?,?,'') ON CONFLICT(artifact_id, name) DO UPDATE SET version=excluded.version,
   index_sha256=excluded.index_sha256, rows=excluded.rows, bytes=excluded.bytes, as_of=excluded.as_of, error=''`,
-			a.ID, dv.Name, dv.Version, indexSHA, dv.Rows, dv.Bytes, fmtTime(dv.CreatedAt)); err != nil {
+			a.ID, dv.Name, dv.Version, indexSHA, dv.Rows, dv.Bytes, fmtTime(c.asOf)); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO dataset_versions (artifact_id, name, version, index_sha256, reason, actor,
@@ -747,7 +761,11 @@ func (s *Service) commitData(ctx context.Context, a Artifact, dv DatasetVersion,
 			}
 		}
 		return nil
-	}, ev)
+	}
+	if c.ev.Topic == "" {
+		return s.st.WithBusTx(ctx, write)
+	}
+	_, err := s.st.AppendEntity(ctx, write, c.ev)
 	return err
 }
 

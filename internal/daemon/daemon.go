@@ -99,6 +99,8 @@ type Options struct {
 	RosterInterval time.Duration
 	// PauseInterval is the pause expiry and auto pause tick (default 10s).
 	PauseInterval time.Duration
+	// CompactInterval is the dataset compaction tick (default 1h).
+	CompactInterval time.Duration
 	// Now is the queue and trigger policy clock (default time.Now). Tests
 	// replace it to pass rate windows without a real wait.
 	Now func() time.Time
@@ -662,6 +664,12 @@ func (c *ControlPlane) Start(parent context.Context) {
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
+		c.datasetCompact(ctx)
+	}()
+
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
 		c.stateSweep(ctx)
 	}()
 
@@ -964,6 +972,29 @@ func (c *ControlPlane) sweepSecretPending(ctx context.Context) {
 	}
 }
 
+// datasetCompact merges the small files of the datasets on each tick. It runs
+// in shadow mode too, like the prune.
+func (c *ControlPlane) datasetCompact(ctx context.Context) {
+	every := c.Opts.CompactInterval
+	if every <= 0 {
+		every = time.Hour
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if st, err := c.Artifacts.Compact(ctx, time.Now().UTC()); err != nil {
+				c.log.Warn("dataset compact", "error", err)
+			} else if st.Merged > 0 {
+				c.log.Info("datasets compacted", "datasets", st.Datasets, "files", st.Merged)
+			}
+		}
+	}
+}
+
 func (c *ControlPlane) busPrune(ctx context.Context) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
@@ -982,8 +1013,8 @@ func (c *ControlPlane) busPrune(ctx context.Context) {
 			}
 			if st, err := c.Artifacts.Prune(ctx, time.Now().UTC()); err != nil {
 				c.log.Warn("artifact prune", "error", err)
-			} else if st.Versions+st.Blobs > 0 {
-				c.log.Info("artifacts pruned", "versions", st.Versions, "blobs", st.Blobs)
+			} else if st.Versions+st.DataVersions+st.Blobs > 0 {
+				c.log.Info("artifacts pruned", "versions", st.Versions, "data_versions", st.DataVersions, "blobs", st.Blobs)
 			}
 			if n, err := c.Decisions.Prune(ctx, time.Now().UTC()); err != nil {
 				c.log.Warn("decision prune", "error", err)
