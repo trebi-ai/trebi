@@ -35,6 +35,7 @@ func writeOperationErr(w http.ResponseWriter, s *Server, err error) {
 	var held *connectors.HeldError
 	var refused *connectors.RecipientError
 	var mime *manifest.MimeError
+	var confirm *connectors.ConfirmError
 	switch {
 	case errors.As(err, &mime):
 		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": mime.Field})
@@ -44,6 +45,9 @@ func writeOperationErr(w http.ResponseWriter, s *Server, err error) {
 		writeJSON(w, http.StatusAccepted, body)
 	case errors.As(err, &refused):
 		s.writeOperationRefusal(w, refused)
+	case errors.As(err, &confirm):
+		writeErrDetails(w, http.StatusConflict, "confirm_required", err.Error(),
+			map[string]any{"operation": confirm.Operation, "title": confirm.Title, "summary": confirm.Summary})
 	case errors.As(err, &appr):
 		writeErrDetails(w, http.StatusConflict, "approval_required", err.Error(), map[string]any{"request_id": appr.RequestID})
 	case errors.As(err, &call):

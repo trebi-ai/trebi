@@ -59,13 +59,6 @@ var (
 	paramRefRE   = regexp.MustCompile(`^\{param\.([a-z][a-z0-9_]{0,31})\}$`)
 )
 
-// RateLimitError is a refresh that comes too soon after the last one.
-type RateLimitError struct{ RetryAfter time.Duration }
-
-func (e *RateLimitError) Error() string {
-	return fmt.Sprintf("refresh again in %s", e.RetryAfter.Round(time.Second))
-}
-
 // CanonicalSources is the stable text of s, for the D7 comparison. The
 // order of the sources and of the keys does not change it.
 func CanonicalSources(s []Source) string {
@@ -235,16 +228,16 @@ func bindInput(v any, values map[string]string) any {
 	return v
 }
 
-// Sources runs and lists connection operations, and names a connection.
-type Sources interface {
+// Operations runs and lists connection operations, and names a connection.
+type Operations interface {
 	Call(ctx context.Context, c connectors.CallOpts) (connectors.CallResult, error)
 	List(ctx context.Context, ws, ref string) ([]connectors.OperationView, error)
 	Title(ref string) string
 }
 
-// WithSources wires the connection operations that a live artifact reads.
-func (s *Service) WithSources(src Sources) *Service {
-	s.src = src
+// WithOperations wires the connection operations that a live artifact reads.
+func (s *Service) WithOperations(ops Operations) *Service {
+	s.ops = ops
 	return s
 }
 
@@ -371,7 +364,7 @@ func (l *refreshLimiter) allow(id string, gap time.Duration, now time.Time) erro
 // result as a snapshot (E3). A failed source keeps its error text; the data
 // of the other sources stays.
 func (s *Service) Refresh(ctx context.Context, o RefreshOpts) (Snapshot, error) {
-	if s.src == nil {
+	if s.ops == nil {
 		return Snapshot{}, errors.New("live artifacts are not wired")
 	}
 	a, err := s.Get(ctx, o.ID)
@@ -441,7 +434,7 @@ func (s *Service) runSources(ctx context.Context, ws string, l *Live, values map
 		go func() { // stops when the call returns; the context limits it to refreshTimeout
 			defer wg.Done()
 			input, _ := bindInput(src.Input, values).(map[string]any)
-			res, err := s.src.Call(ctx, connectors.CallOpts{Workspace: ws, Connection: src.Connection, Operation: src.Operation,
+			res, err := s.ops.Call(ctx, connectors.CallOpts{Workspace: ws, Connection: src.Connection, Operation: src.Operation,
 				Input: input, Agent: agent, RequireReadOnly: true})
 			d := SourceData{Rows: res.Rows, JSON: res.Output, Text: res.Text}
 			if err != nil {

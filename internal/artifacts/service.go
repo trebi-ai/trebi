@@ -141,20 +141,22 @@ type Jobs interface {
 }
 
 type Service struct {
-	st     *store.Store
-	blobs  *Blobs
-	files  *files.Service
-	runs   Runs
-	jobs   Jobs
-	cont   Continuer
-	src    Sources
-	sched  Scheduler
-	alerts Alerter
-	linker *Linker
-	limit  refreshLimiter
-	cfg    Config
-	now    func() time.Time
-	log    *slog.Logger
+	st      *store.Store
+	blobs   *Blobs
+	files   *files.Service
+	runs    Runs
+	jobs    Jobs
+	cont    Continuer
+	ops     Operations
+	sched   Scheduler
+	alerts  Alerter
+	linker  *Linker
+	limit   refreshLimiter
+	lim     limiter  // the limits of the bridge
+	pending confirms // the calls that wait for the person
+	cfg     Config
+	now     func() time.Time
+	log     *slog.Logger
 }
 
 func NewService(st *store.Store, blobs *Blobs, rs Runs, jobs Jobs, cfg Config) *Service {

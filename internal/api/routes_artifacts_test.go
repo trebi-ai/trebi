@@ -556,3 +556,115 @@ func TestArtifactAccessRoutes(t *testing.T) {
 		t.Fatalf("set with no connection: %d %v", code, m)
 	}
 }
+
+func TestArtifactBridgeRoutes(t *testing.T) {
+	e := startEmailAPI(t)
+	dir := t.TempDir()
+	count := filepath.Join(dir, "count.txt")
+	op := func(name string, ro bool, def string) map[string]any {
+		return map[string]any{"name": name, "label": name, "readonly": ro, "default": def, "output": "text", "env": map[string]string{"COUNT": count},
+			"command": []string{"sh", "-c", `echo "` + name + `" >> "$COUNT"; echo done-` + name}}
+	}
+	shop := map[string]any{"type": "shop", "slug": "shop", "from": "inline", "manifest": map[string]any{
+		"schema": "trebi-connector/1", "name": "shop", "title": "Shop", "description": "Test connector", "version": "1.0.0",
+		"actions": map[string]any{"operations": []map[string]any{op("get", true, "on"), op("update", false, "ask")}},
+	}}
+	if code, m := e.do(t, http.MethodPost, "/v1/connectors", shop); code != http.StatusCreated {
+		t.Fatalf("connector %d %v", code, m)
+	}
+	wsPath := filepath.Join(dir, "ws")
+	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "AGENT.md"), "---\ndescription: Test agent.\n---\n\nResearch.\n")
+	code, m := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "bridge", "admins": []string{"ops@example.com"}})
+	if code != 201 {
+		t.Fatalf("workspace %d %v", code, m)
+	}
+	wsID, _ := m["id"].(string)
+	manifest := `{"entry":"index.html","capabilities":{"connectors":{"read":["shop.get"],"write":["shop.update"]}}}`
+	code, m = e.do(t, http.MethodPost, "/v1/artifacts", map[string]any{"workspace": wsID, "name": "board", "owner": "agent:research",
+		"files": []any{map[string]any{"path": "index.html", "content": "<p>hi</p>"}, map[string]any{"path": "trebi.json", "content": manifest}}})
+	if code != 201 {
+		t.Fatalf("put: %d %v", code, m)
+	}
+	id, _ := m["artifact"].(map[string]any)["id"].(string)
+	code, m = e.do(t, http.MethodPost, "/v1/artifacts/"+id+"/versions/latest/link", map[string]any{})
+	if code != 200 {
+		t.Fatalf("link: %d %v", code, m)
+	}
+	cap := strings.Split(strings.TrimPrefix(m["url"].(string), "/a/"), "/")[0]
+	bridge, confirm := "/v1/artifacts/"+id+"/bridge", "/v1/artifacts/"+id+"/bridge/confirm"
+	request := func(method string, args map[string]any) map[string]any {
+		return map[string]any{"cap": cap, "request": map[string]any{"v": "trebi-artifact/1", "type": "request", "id": "c1",
+			"capability": "connectors", "method": method, "args": args}}
+	}
+
+	if code, m = e.do(t, http.MethodPost, bridge, map[string]any{"cap": cap, "hello": map[string]any{"v": "trebi-artifact/1", "type": "hello", "runtime": "trebi.js/1"}}); code != 200 ||
+		m["type"] != "ready" || fmt.Sprint(m["capabilities"]) != "[connectors]" {
+		t.Fatalf("hello: %d %v", code, m)
+	}
+	if code, m = e.do(t, http.MethodPost, bridge, request("call", map[string]any{"connection": "shop", "operation": "get"})); code != 200 ||
+		m["type"] != "response" || m["id"] != "c1" || !strings.Contains(fmt.Sprint(m["result"]), "done-get") {
+		t.Fatalf("read: %d %v", code, m)
+	}
+	if code, m = e.do(t, http.MethodPost, bridge, request("call", map[string]any{"connection": "shop", "operation": "get", "input": map[string]any{"x": 1}, "bad": 1})); code != 422 {
+		t.Fatalf("bad args: %d %v", code, m)
+	}
+	if code, m = e.do(t, http.MethodPost, bridge, request("call", map[string]any{"connection": "shop", "operation": "nope"})); code != 403 ||
+		errCode(m) != "not_declared" {
+		t.Fatalf("not declared: %d %v", code, m)
+	}
+
+	write := request("call", map[string]any{"connection": "shop", "operation": "update", "input": map[string]any{}, "display": map[string]any{"subject": "Deal 7"}})
+	pending := func() string {
+		t.Helper()
+		code, m := e.do(t, http.MethodPost, bridge, write)
+		d, _ := m["error"].(map[string]any)["details"].(map[string]any)
+		id, _ := d["confirm_id"].(string)
+		if code != 409 || errCode(m) != "confirm_required" || id == "" || d["connection_label"] != "Shop" || d["operation_label"] != "update" ||
+			d["display"].(map[string]any)["subject"] != "Deal 7" {
+			t.Fatalf("write: %d %v", code, m)
+		}
+		return id
+	}
+	cf := pending()
+	if b, _ := os.ReadFile(count); strings.Contains(string(b), "update") {
+		t.Fatalf("a write that waits must not run: %q", b)
+	}
+	if code, m = e.do(t, http.MethodPost, confirm, map[string]any{"cap": cap, "confirm_id": cf, "decision": "once"}); code != 200 ||
+		m["id"] != "c1" || !strings.Contains(fmt.Sprint(m["result"]), "done-update") {
+		t.Fatalf("confirm once: %d %v", code, m)
+	}
+	if code, _ = e.do(t, http.MethodPost, confirm, map[string]any{"cap": cap, "confirm_id": cf, "decision": "once"}); code != 404 {
+		t.Fatalf("confirm twice: %d", code)
+	}
+	if code, m = e.do(t, http.MethodPost, confirm, map[string]any{"cap": cap, "confirm_id": pending(), "decision": "deny"}); code != 200 || m["decision"] != "deny" {
+		t.Fatalf("confirm deny: %d %v", code, m)
+	}
+	if code, m = e.do(t, http.MethodPost, bridge, map[string]any{"cap": cap + "x", "request": request("list", nil)["request"]}); code != 401 ||
+		errCode(m) != "unauthorized" {
+		t.Fatalf("bad cap: %d %v", code, m)
+	}
+	if code, m = e.do(t, http.MethodPost, bridge, map[string]any{"cap": cap, "request": map[string]any{"v": "trebi-artifact/1", "type": "request", "id": "c1", "capability": "db", "method": "get"}}); code != 403 ||
+		errCode(m) != "not_declared" {
+		t.Fatalf("capability not declared: %d %v", code, m)
+	}
+
+	token := "bridge-token-0000000000000000000000"
+	insertAgentCaller(t, e.st, wsID, "research", token, "running")
+	for _, c := range []struct {
+		path string
+		body map[string]any
+	}{
+		{bridge, request("list", nil)},
+		{confirm, map[string]any{"cap": cap, "confirm_id": "cf_x", "decision": "once"}},
+	} {
+		if code, m = doScoped(t, http.MethodPost, e.base+c.path, token, c.body); code != 403 {
+			t.Fatalf("%s from a run: %d %v", c.path, code, m)
+		}
+	}
+	if code, m = doScoped(t, http.MethodPost, e.base+"/v1/artifacts/"+id+"/access/decide", token, map[string]any{"decision": "allow"}); code != 403 {
+		t.Fatalf("decide from a run: %d %v", code, m)
+	}
+	if code, m = e.do(t, http.MethodPost, "/v1/artifacts/"+id+"/access/decide", map[string]any{"decision": "allow"}); code != 200 {
+		t.Fatalf("decide from a person: %d %v", code, m)
+	}
+}

@@ -43,6 +43,8 @@ func (s *Server) routeArtifacts(mux *http.ServeMux) { //nolint:dupl // a route t
 	mux.HandleFunc("GET /v1/artifacts/{id}/deliveries", s.handleArtifactDeliveries)
 	mux.HandleFunc("POST /v1/artifacts/{id}/ask", s.handleArtifactAsk)
 	mux.HandleFunc("POST /v1/artifacts/{id}/chat", s.handleArtifactChat)
+	mux.HandleFunc("POST /v1/artifacts/{id}/bridge", s.handleArtifactBridge)
+	mux.HandleFunc("POST /v1/artifacts/{id}/bridge/confirm", s.handleArtifactBridgeConfirm)
 	mux.HandleFunc("GET /v1/artifacts/{id}/access", s.handleArtifactAccess)
 	mux.HandleFunc("POST /v1/artifacts/{id}/access/decide", s.handleArtifactAccessDecide)
 	mux.HandleFunc("PATCH /v1/artifacts/{id}/access", s.handleArtifactAccessSet)
@@ -65,30 +67,22 @@ type inputError string
 func (e inputError) Error() string { return string(e) }
 
 func writeArtifactErr(w http.ResponseWriter, err error) {
+	if !tryWriteArtifactErr(w, err) {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	}
+}
+
+// tryWriteArtifactErr writes the answer for an artifact error. It returns
+// false, and writes nothing, for any other error.
+func tryWriteArtifactErr(w http.ResponseWriter, err error) bool {
 	var stale *artifacts.StaleError
 	var limit *artifacts.LimitError
 	var inv *artifacts.InvalidError
 	var in inputError
-	var rate *artifacts.RateLimitError
-	var undeclared *artifacts.NotDeclaredError
 	switch {
+	case tryWriteAccessErr(w, err):
 	case errors.As(err, &in):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
-	case errors.As(err, &rate):
-		w.Header().Set("Retry-After", strconv.Itoa(int(rate.RetryAfter.Seconds())+1))
-		writeErrDetails(w, http.StatusTooManyRequests, "rate_limited", err.Error(),
-			map[string]any{"retry_after_ms": rate.RetryAfter.Milliseconds()})
-	case errors.Is(err, artifacts.ErrPendingAccess):
-		writeErr(w, http.StatusConflict, "pending_access", err.Error())
-	case errors.Is(err, artifacts.ErrNotAllowed):
-		writeErr(w, http.StatusForbidden, "not_allowed", err.Error())
-	case errors.Is(err, artifacts.ErrDenied):
-		writeErr(w, http.StatusForbidden, "denied", err.Error())
-	case errors.As(err, &undeclared):
-		writeErrDetails(w, http.StatusForbidden, "not_declared", err.Error(),
-			map[string]any{"capability": undeclared.Capability, "name": undeclared.Name})
-	case errors.Is(err, artifacts.ErrUnauthorized):
-		writeErr(w, http.StatusUnauthorized, "unauthorized", err.Error())
 	case errors.As(err, &stale):
 		details := map[string]any{"latest": stale.Latest}
 		if stale.Rev > 0 {
@@ -115,8 +109,40 @@ func writeArtifactErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, artifacts.ErrBadCursor):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	default:
-		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return false
 	}
+	return true
+}
+
+// tryWriteAccessErr writes the errors of the access and the bridge of a page.
+func tryWriteAccessErr(w http.ResponseWriter, err error) bool {
+	var rate *artifacts.RateLimitError
+	var undeclared *artifacts.NotDeclaredError
+	var confirm *artifacts.ConfirmRequiredError
+	switch {
+	case errors.As(err, &rate):
+		w.Header().Set("Retry-After", strconv.Itoa(int(rate.RetryAfter.Seconds())+1))
+		writeErrDetails(w, http.StatusTooManyRequests, "rate_limited", err.Error(),
+			map[string]any{"retry_after_ms": rate.RetryAfter.Milliseconds()})
+	case errors.Is(err, artifacts.ErrPendingAccess):
+		writeErr(w, http.StatusConflict, "pending_access", err.Error())
+	case errors.Is(err, artifacts.ErrNotAllowed):
+		writeErr(w, http.StatusForbidden, "not_allowed", err.Error())
+	case errors.Is(err, artifacts.ErrDenied):
+		writeErr(w, http.StatusForbidden, "denied", err.Error())
+	case errors.As(err, &undeclared):
+		writeErrDetails(w, http.StatusForbidden, "not_declared", err.Error(),
+			map[string]any{"capability": undeclared.Capability, "name": undeclared.Name})
+	case errors.Is(err, artifacts.ErrUnauthorized):
+		writeErr(w, http.StatusUnauthorized, "unauthorized", err.Error())
+	case errors.Is(err, artifacts.ErrUnavailable):
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", err.Error())
+	case errors.As(err, &confirm):
+		writeErrDetails(w, http.StatusConflict, "confirm_required", err.Error(), confirm.Confirm)
+	default:
+		return false
+	}
+	return true
 }
 
 // artifactActor returns the caller, or nil for a person.
@@ -1028,6 +1054,72 @@ func personOnly(w http.ResponseWriter, r *http.Request, msg string) bool {
 		return true
 	}
 	return false
+}
+
+// artifactSmallBody is the size of a small control request.
+const artifactSmallBody = 1 << 20
+
+// bridgeBodyCap is the size of one bridge request. A write can carry a mail with files.
+const bridgeBodyCap = 16 << 20
+
+// writeBridgeErr writes an artifact error, else the error of an operation.
+func (s *Server) writeBridgeErr(w http.ResponseWriter, err error) {
+	if !tryWriteArtifactErr(w, err) {
+		writeOperationErr(w, s, err)
+	}
+}
+
+// handleArtifactBridge answers the hello and the requests of the host shell
+// of a page. The content link in the body is the credential for the page.
+func (s *Server) handleArtifactBridge(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyRunToken(w, r) {
+		return
+	}
+	var body artifacts.BridgeCall
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, bridgeBodyCap)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	if (body.Hello == nil) == (body.Request == nil) {
+		writeErr(w, http.StatusBadRequest, "validation", "send one of hello and request")
+		return
+	}
+	b := s.artifacts.Bridge(s.operations())
+	var out any
+	var err error
+	if body.Hello != nil {
+		out, err = b.Hello(r.Context(), r.PathValue("id"), body)
+	} else {
+		out, err = b.Call(r.Context(), r.PathValue("id"), body)
+	}
+	if err != nil {
+		s.writeBridgeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleArtifactBridgeConfirm answers the decision of the person for a write
+// that waits. A denial is a 200 with the decision; the host sends the error
+// frame to the page.
+func (s *Server) handleArtifactBridgeConfirm(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyRunToken(w, r) {
+		return
+	}
+	var body artifacts.ConfirmCall
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactSmallBody)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	res, err := s.artifacts.Bridge(s.operations()).Confirm(r.Context(), r.PathValue("id"), body)
+	switch {
+	case errors.Is(err, artifacts.ErrDenied):
+		writeJSON(w, http.StatusOK, artifacts.ConfirmDenied{Decision: artifacts.DecisionDeny})
+	case err != nil:
+		s.writeBridgeErr(w, err)
+	default:
+		writeJSON(w, http.StatusOK, res)
+	}
 }
 
 func (s *Server) handleArtifactAccess(w http.ResponseWriter, r *http.Request) {

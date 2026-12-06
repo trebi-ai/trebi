@@ -75,6 +75,8 @@ The host turns a frame into one HTTP call. The body always has `cap`, the conten
 | POST | `/v1/artifacts/{id}/bridge` | `{cap, request}` (`bridge-call.request`) | 200, a `response` frame |
 | POST | `/v1/artifacts/{id}/bridge/confirm` | `{cap, confirm_id, decision}` (`bridge-confirm`) | 200, a `response` frame for `once` and `always`; 200 `{"decision":"deny"}` for `deny` (`bridge-confirm-denied`); 404 when the confirm expired |
 
+A call that the send gate holds gets 202, not an error envelope. The body has `outbox_id` and `inbox_id` at the top level, as the direct route of an operation has. The host turns it into the frame `error.held`.
+
 The host turns the error envelope of a failed call into `{v, type:"error", id, error:<envelope.error>}`. The envelope has `{"error":{code, message, details}}`. A run token cannot call these routes.
 
 ### Confirm

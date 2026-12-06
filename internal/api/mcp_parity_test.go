@@ -210,6 +210,8 @@ var mcpExcluded = map[string]string{
 	"POST /v1/connectors/{ref}/mcp":                 "MCP proxy of an online server; a harness speaks MCP to it, not a tool",
 	"DELETE /v1/connectors/{ref}/mcp":               "MCP proxy of an online server; a harness speaks MCP to it, not a tool",
 	"POST /v1/skills/{name}/update":                 "alias of refresh (same handler)",
+	"POST /v1/artifacts/{id}/bridge":                "a page calls it through the host shell; the assistant uses the connector and data tools",
+	"POST /v1/artifacts/{id}/bridge/confirm":        "the confirm dialog of a page write; only a person in the host shell answers it",
 }
 
 // mcpRouteUniverse extracts every registered /v1 pattern from the route

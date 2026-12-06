@@ -169,3 +169,67 @@ func TestOperations(t *testing.T) {
 		t.Fatalf("unknown op: %v", err)
 	}
 }
+
+func TestGateArtifactCaller(t *testing.T) {
+	ctx := context.Background()
+	_, _, svc := openStack(t)
+	bin := filepath.Join(t.TempDir(), "fakeop")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '{\"ok\":\"1\"}'\n"), 0o755); err != nil { //nolint:gosec // test program
+		t.Fatal(err)
+	}
+	op := func(name string, ro bool, st manifest.OpState) manifest.Operation {
+		return manifest.Operation{Name: name, Label: strings.ToUpper(name), ReadOnly: ro, Default: st, Command: []string{bin, "x"}, Output: manifest.OutputJSON}
+	}
+	e := inline("crm", func(m *manifest.Manifest) {
+		m.Actions = &manifest.Actions{Operations: []manifest.Operation{
+			op("get", true, manifest.OpOn), op("update", false, manifest.OpOn),
+			op("wipe", false, manifest.OpOff), op("send", false, manifest.OpAsk),
+		}}
+	})
+	if _, err := svc.Create(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	ops := connectors.NewOperations(svc, nil, nil, nil, nil)
+	page := func(confirmed bool) *connectors.ArtifactCaller {
+		return &connectors.ArtifactCaller{ID: "art_1", Version: 2, Viewer: "owner", Confirmed: confirmed}
+	}
+	cases := []struct {
+		name string
+		opts connectors.CallOpts
+		want func(error) bool
+	}{
+		{"on runs", connectors.CallOpts{Operation: "update", Artifact: page(false)}, func(err error) bool { return err == nil }},
+		{"off refuses", connectors.CallOpts{Operation: "wipe", Artifact: page(true)}, func(err error) bool { return errors.Is(err, connectors.ErrOperationOff) }},
+		{"ask without confirm", connectors.CallOpts{Operation: "send", Artifact: page(false)}, func(err error) bool {
+			var ce *connectors.ConfirmError
+			return errors.As(err, &ce) && ce.Operation == "send" && ce.Title == "Allow crm: SEND?" && ce.Target != "" && ce.Summary != ""
+		}},
+		{"ask with confirm runs", connectors.CallOpts{Operation: "send", Artifact: page(true)}, func(err error) bool { return err == nil }},
+		{"read list on a write", connectors.CallOpts{Operation: "update", RequireReadOnly: true, Artifact: page(true)}, func(err error) bool { return errors.Is(err, connectors.ErrNotReadOnly) }},
+		{"person passes ask", connectors.CallOpts{Operation: "send"}, func(err error) bool { return err == nil }},
+	}
+	for _, c := range cases {
+		c.opts.Connection = "crm"
+		if _, err := ops.Call(ctx, c.opts); !c.want(err) {
+			t.Errorf("%s: got %v", c.name, err)
+		}
+	}
+}
+
+func TestCallOptsCallerKind(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		opts connectors.CallOpts
+		want string
+	}{
+		{connectors.CallOpts{Artifact: &connectors.ArtifactCaller{ID: "art_1"}, RunID: "run_1"}, "artifact"},
+		{connectors.CallOpts{RunID: "run_1", Agent: true}, "run"},
+		{connectors.CallOpts{Agent: true}, "agent"},
+		{connectors.CallOpts{}, "person"},
+	}
+	for _, c := range cases {
+		if got := c.opts.CallerKind(); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.opts, got, c.want)
+		}
+	}
+}
