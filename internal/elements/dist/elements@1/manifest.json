@@ -1,7 +1,7 @@
 {
 	"lib": "elements",
 	"major": "1",
-	"version": "1.0.0",
+	"version": "1.1.0",
 	"files": {
 		"assets/duckdb-browser-eh.worker-CwdVMcbT.js": {
 			"sha256": "2ff841811020e72e0388e95a56e1ea16f95751f53a6857ed61a4d43b9a48a762",
@@ -138,6 +138,13 @@
 			"size": 31288,
 			"immutable": true
 		},
+		"chunks/markdown-BDiqtNhb.js": {
+			"sha256": "9bbc96ff46e4d9731146b85c79a9794bf7f46c766555e950ae429eb44cb1a1da",
+			"size": 20063,
+			"immutable": true,
+			"raw_sha256": "e96715a20da07c029d41ea8abe9a8165a57814f82287643bb7618d40a689f0a0",
+			"encoding": "gzip"
+		},
 		"chunks/point-CsWbttzn.js": {
 			"sha256": "da08c1b8e399a0ef577cb61304d5ad0ac61b95891a87a777ac30abe55c432754",
 			"size": 9468,
@@ -165,11 +172,21 @@
 			"size": 369,
 			"immutable": true
 		},
+		"doc.html": {
+			"sha256": "7b902a16e2bd4f34ef7227ecfd1c01c00e5def0b9302650c062df2360ee3edca",
+			"size": 693,
+			"immutable": false
+		},
+		"doc.js": {
+			"sha256": "bbb91c4ad68345d7e140de70f3b0dfc3acd4683e2bff1f31e4e37643ab87064e",
+			"size": 643,
+			"immutable": false
+		},
 		"index.js": {
-			"sha256": "da03723f6bfe16e2270323a504d2c14b5802a6d385fec7acdb2d87eaaa619704",
-			"size": 24770,
+			"sha256": "63061c47a1c8ded35002d8cf9b39ee5e0b01121e95b23776600de5741e7878db",
+			"size": 28460,
 			"immutable": false,
-			"raw_sha256": "709d4f2c6a4bae89aae517d7b4bbcffbb621b978efd9128fbff3852583029581",
+			"raw_sha256": "903c0d622ede24a1231e7a7d9acf838f4a794ce0cee9526e33a5c316cb0fcafa",
 			"encoding": "gzip"
 		},
 		"trebi-chart-1.schema.json": {
@@ -178,8 +195,8 @@
 			"immutable": false
 		},
 		"trebi.js": {
-			"sha256": "3b660ceac78d364a995083efb358e476c677530b045da4aec71646ce9b888e7a",
-			"size": 12390,
+			"sha256": "063e64137f4d96d5a42cc9a2bd83584500d770a01a7cfd4ddc2b1a1b9586d430",
+			"size": 13589,
 			"immutable": false
 		}
 	}
