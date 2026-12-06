@@ -1,0 +1,8 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "event",
+  "name": "canvas.link",
+  "data": {
+    "href": "https://content.example/a/k3/boards/settings.html"
+  }
+}

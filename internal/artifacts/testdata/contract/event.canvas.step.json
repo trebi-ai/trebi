@@ -1,0 +1,8 @@
+{
+  "v": "trebi-artifact/1",
+  "type": "event",
+  "name": "canvas.step",
+  "data": {
+    "by": 1
+  }
+}
