@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const goldenPath = "testdata/schema-v91.sql"
+const goldenPath = "testdata/schema-v92.sql"
 
 func TestBaseSchemaMatchesGolden(t *testing.T) {
 	t.Parallel()
@@ -563,5 +563,47 @@ func TestMigration91(t *testing.T) {
 	}
 	if err := s.DB().QueryRow(`SELECT count(*) FROM email_messages WHERE id = 'e1'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("the mail row must stay (err %v)", err)
+	}
+}
+
+func TestMigration92(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 11 {
+		if err := applyStep(d, baseVersion+1+i, migrations()[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		`INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES ('w', 'w', '/w', 't', 't')`,
+		`INSERT INTO artifacts (id, workspace_id, owner_kind, owner_id, name, title, kind, latest_version, created_at, updated_at)
+		 VALUES ('art_1', 'w', 'assistant', '', 'r', 'R', 'app', 1, 't', 't')`,
+		`INSERT INTO artifact_versions (artifact_id, n, size_bytes, origin_kind, created_at, entry) VALUES ('art_1', 1, 5, 'user', 't', 'App.jsx')`,
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var sha string
+	if err := s.DB().QueryRow(`SELECT build_sha256 FROM artifact_versions WHERE artifact_id = 'art_1'`).Scan(&sha); err != nil || sha != "" {
+		t.Fatalf("build_sha256 of an old version: %q (err %v)", sha, err)
 	}
 }
