@@ -1109,6 +1109,9 @@ func (b *Bridge) user(p page, req *Request) (any, error) {
 	if req.Method != "get" {
 		return nil, invalid("method", "user has no method %q", req.Method)
 	}
+	if p.share != nil {
+		return UserGetResult{Name: "viewer", Role: "viewer"}, nil
+	}
 	return UserGetResult{Name: p.viewer().ID, Role: p.viewer().Kind}, nil
 }
 

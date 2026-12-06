@@ -208,6 +208,9 @@ func TestShareCallRules(t *testing.T) {
 	mustNoErr(t, call(live, CapData, "list", map[string]any{}), "a live share reads this machine")
 
 	doc := page{share: &live}
+	who, err := bridge.user(doc, &Request{Method: "get"})
+	mustNoErr(t, err)
+	expectEqual(t, UserGetResult{Name: "viewer", Role: "viewer"}, who.(UserGetResult), "a share viewer is a viewer")
 	for _, c := range []Capability{CapComments, CapAssets} {
 		mustNoErr(t, doc.checkShare(&Request{Capability: c, Method: "list"}), "a viewer reads the %s of a doc", c)
 		write := "add"
