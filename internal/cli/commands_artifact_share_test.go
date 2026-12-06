@@ -84,6 +84,16 @@ func TestArtifactShareAccessFlags(t *testing.T) {
 	if !strings.Contains(out, "access:   anyone with the link") {
 		t.Fatalf("public out %q", out)
 	}
+	if a, ok := s.bodies[1]["actions"].([]any); !ok || len(a) != 0 {
+		t.Fatalf("public must clear the actions: %v", s.bodies[1])
+	}
+	s.calls, s.bodies = nil, nil
+	if _, err = runCLI(t, s.client(), "artifact", "share", "site", "--public", "--actions", "data:deals"); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := s.bodies[1]["actions"].([]any); len(a) != 1 || a[0] != "data:deals" {
+		t.Fatalf("explicit actions: %v", s.bodies[1])
+	}
 
 	s.calls, s.bodies, s.access = nil, nil, "password"
 	out, err = runCLI(t, s.client(), "artifact", "share", "site", "--generate")
