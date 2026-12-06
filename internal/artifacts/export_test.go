@@ -11,6 +11,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/trebi-ai/trebi/internal/email"
 )
 
 const exportDoc = "# Q4\n\nSome **bold** text with a [link](https://example.com).\n\n```t-chart #rev\n{\"data\":\"sales\"}\n```\n\n```t-button #go\n{}\n```\n\n<script>alert(1)</script>\n"
@@ -151,4 +153,75 @@ func exportRig(t *testing.T, body string, files ...string) (*Service, string) {
 		t.Fatal(err)
 	}
 	return s, v.ArtifactID
+}
+
+func TestMailMarkdown(t *testing.T) {
+	t.Parallel()
+	s, id := exportRig(t, "# Q4\n")
+	ctx := context.Background()
+	a, err := s.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := "[Open in Trebi](" + email.ArtifactLinkMark + ")"
+	for _, tc := range []struct {
+		name, src string
+		want, not []string
+	}{
+		{"table with a dataset", "```t-table #t\n{\"data\":\"sales\"}\n```\n",
+			[]string{"| region | total |\n| --- | ---: |\n| north | 10 |\n| south | 20 |\n"}, []string{"t-table", open}},
+		{"chart with a dataset", "Text.\n```t-chart #c\n{\"data\":\"sales\"}\n```\n", []string{"Text.\n\n| region |"}, []string{"t-chart"}},
+		{"chart with no data", "```t-chart #c\n{\"mark\":\"bar\"}\n```\n", []string{open}, []string{"t-chart"}},
+		{"kpi with data", "```t-kpi #k\n{\"data\":\"sales\"}\n```\n", []string{open}, []string{"t-kpi"}},
+		{"literal kpi and card stay", "```t-kpi #k\n{\"text\":\"3\"}\n```\n\n```t-card #c\n{\"heading\":\"A\"}\n```\n",
+			[]string{"```t-kpi #k\n{\"text\":\"3\"}\n```\n", "```t-card #c\n{\"heading\":\"A\"}\n```\n"}, []string{open}},
+		{"form drops", "Before.\n\n```t-form #f\n{}\n```\n\nAfter.\n", []string{"Before.\n\n\nAfter.\n"}, []string{"t-form", open}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b, err := s.MailBody(ctx, a, a.LatestVersion, []byte(tc.src), nil)
+			if err != nil || b.Kind != "doc" {
+				t.Fatalf("body %+v %v", b, err)
+			}
+			got := string(b.Content)
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("no %q in %q", w, got)
+				}
+			}
+			for _, n := range tc.not {
+				if strings.Contains(got, n) {
+					t.Errorf("%q in %q", n, got)
+				}
+			}
+		})
+	}
+	var inv *InvalidError
+	if _, err := s.MailBody(ctx, a, a.LatestVersion, []byte("x"), &ReportOutput{NoData: true}); !errors.As(err, &inv) {
+		t.Fatalf("no data: %v", err)
+	}
+}
+
+func TestExportHTMLStaticBlocks(t *testing.T) {
+	t.Parallel()
+	s, id := exportRig(t, "# Cars\n\n```t-card #c\n{\"heading\":\"Civic\",\"tone\":\"bad\",\"image\":\"assets/x.png\",\"image-source\":\"https://img.example/c.jpg\"}\n```\n\n"+
+		"```t-kpi #k\n{\"text\":\"3\",\"label\":\"Cars\"}\n```\n\n```t-kpi #d\n{\"data\":\"sales\"}\n```\n")
+	page, err := s.Export(context.Background(), ExportOpts{ID: id, Format: ExportHTML})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := string(page.Body)
+	for _, want := range []string{">Civic</div>", "border-left:4px solid #d1242f", "border-radius:6px", `src="https://img.example/c.jpg"`, ">Cars</div>", ">3</div>"} {
+		if !strings.Contains(h, want) {
+			t.Errorf("html lacks %q:\n%s", want, h)
+		}
+	}
+	for _, bad := range []string{"t-card", "t-kpi", "trebi-static", "assets/x.png"} {
+		if strings.Contains(h, bad) {
+			t.Errorf("html has %q:\n%s", bad, h)
+		}
+	}
+	if n := strings.Count(h, `class="tb-tile"`); n != 2 {
+		t.Errorf("static blocks = %d, want 2 (the card and one kpi)", n)
+	}
 }

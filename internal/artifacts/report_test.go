@@ -8,9 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"text/template"
+
+	"github.com/trebi-ai/trebi/internal/email"
 )
 
 const carSchema = `{"type":"object","required":["city","cars"],"properties":{
@@ -293,6 +297,96 @@ func TestPhotoClientRefusesPrivate(t *testing.T) {
 	} {
 		if got := publicAddr(netip.MustParseAddr(addr)); got != public {
 			t.Errorf("%s: public=%v", addr, got)
+		}
+	}
+}
+
+const mailSchema = `{"type":"object","required":["city","cars"],"properties":{"city":{"type":"string"},"avg":{"type":"number"},
+  "cars":{"type":"array","items":{"type":"object","required":["name","price"]}}}}`
+
+const mailTemplate = `# Carros em {{.city}}
+
+Encontrei {{len .cars}} carros novos desde ontem.
+{{template "kpis" (list (dict "label" "Carros" "value" (len .cars)) (dict "label" "Preço médio" "value" (brl .avg) "delta" "-3,2%" "tone" "good") (dict "label" "Dias no ar" "value" 4 "delta" "+1" "tone" "bad"))}}
+{{range .cars}}
+{{template "card" (dict "heading" .name "href" .url "subtitle" (brl .price) "badge" .badge "tone" .tone "tag" .gear "image" .photo "facts" (list (dict "label" "Ano" "value" .year) (dict "label" "Km" "value" (num .km)) .fuel) "text" .note)}}
+{{end}}
+`
+
+const mailData = `{"city":"Campinas","avg":92633.33,"cars":[
+ {"name":"Honda Civic EXL 2.0","url":"https://example.com/civic","price":98900,"badge":"Baixou R$ 4.000","tone":"good","gear":"Automático","photo":"https://picsum.photos/seed/civic/400/300","year":2019,"km":45210,"fuel":"Flex","note":"Único dono, revisões na **concessionária**."},
+ {"name":"Toyota Corolla XEi","url":"https://example.com/corolla","price":104500,"badge":"Novo","tone":"info","gear":"CVT","photo":"https://picsum.photos/seed/corolla/400/300","year":2020,"km":38900,"fuel":"Flex","note":"IPVA 2026 pago."},
+ {"name":"VW Jetta Comfortline","url":"https://example.com/jetta","price":74500,"badge":"Preço alto para o km","tone":"warn","gear":"Automático","photo":"https://picsum.photos/seed/jetta/400/300","year":2017,"km":91000,"fuel":"Gasolina","note":"Pneus novos."}]}`
+
+type refuseTransport struct{}
+
+func (refuseTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("no network in tests")
+}
+
+// TestReportMail: the mail body of a report keeps the cards and the literal
+// kpis, and takes the subject, the to, and the theme of the report. A report
+// with no data has no mail. With TREBI_SAMPLE_DIR set, the test writes the
+// mail and the HTML export there.
+func TestReportMail(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// The photos do not download, so each card keeps its https image-source.
+	s := newTestService(t, nil, nil).WithPhotoClient(&http.Client{Transport: refuseTransport{}})
+	manifest := `{"type":"doc","report":{"locale":"pt-BR","subject":"{{len .cars}} carros em {{.city}}","to":["ana@example.com"],"theme":{"accent":"#b45309"}}}`
+	v, err := putFiles(t, s, PutOpts{Name: "carros", Title: "Carros em Campinas",
+		Files: fset(ManifestPath, manifest, ReportTemplate, mailTemplate, ReportSchema, mailSchema)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inv *InvalidError
+	if _, err := s.Body(ctx, email.ArtifactRef{ID: v.ArtifactID, Version: v.N}); !errors.As(err, &inv) || inv.Fields[0].Field != "data" {
+		t.Fatalf("no data: %v", err)
+	}
+	fv, err := s.Fill(ctx, FillOpts{ID: v.ArtifactID, Data: []byte(mailData), Origin: Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := email.ArtifactRef{ID: v.ArtifactID, Version: fv.N}
+	b, err := s.Body(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Kind != "doc" || b.Subject != "3 carros em Campinas" || len(b.To) != 1 || b.To[0] != "ana@example.com" || b.Style.Accent != "#b45309" {
+		t.Fatalf("body %+v", b)
+	}
+	if n := strings.Count(string(b.Content), "```t-card"); n != 3 || strings.Count(string(b.Content), "```t-kpi") != 3 {
+		t.Fatalf("content:\n%s", b.Content)
+	}
+	es := email.New(s.st)
+	es.SetPublicURL("https://trebi.example")
+	m, err := es.RenderArtifact(ctx, email.SendOpts{Artifact: &ref, RunID: "run_1", FromName: "Ellis",
+		By: email.Sender{Kind: email.SenderJob, Name: "ellis/car-hunt"}}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"border-top:4px solid #b45309", ">Honda Civic EXL 2.0</a>", `src="https://picsum.photos/seed/civic/400/300"`,
+		"R$ 98.900,00", ">Baixou R$ 4.000</span>", `Km <strong style="font-weight:600">45.210</strong>`, ">Preço médio<", `width="33%"`,
+		"Job ellis/car-hunt", "https://trebi.example/artifacts/" + ref.ID} {
+		if !strings.Contains(m.HTML, want) {
+			t.Errorf("mail lacks %q", want)
+		}
+	}
+	if strings.Contains(m.HTML, photoPrefix) || strings.Contains(m.HTML, "<pre") || m.Subject != "3 carros em Campinas" {
+		t.Errorf("mail subject %q, html:\n%s", m.Subject, m.HTML)
+	}
+	doc, err := s.Export(ctx, ExportOpts{ID: ref.ID, Format: ExportHTML})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(doc.Body), "border-left:4px solid") != 3 {
+		t.Errorf("doc export:\n%s", doc.Body)
+	}
+	if dir := os.Getenv("TREBI_SAMPLE_DIR"); dir != "" {
+		for name, body := range map[string][]byte{"sample-mail.html": []byte(m.HTML), "sample-doc.html": doc.Body} {
+			if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

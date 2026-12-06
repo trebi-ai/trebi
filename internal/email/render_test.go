@@ -274,3 +274,90 @@ func TestPlainText(t *testing.T) {
 		}
 	}
 }
+
+func TestRendererElementBlocks(t *testing.T) {
+	t.Parallel()
+	r := NewRenderer()
+	card := "```t-card #card-1\n" + `{"heading":"Civic 2019","href":"https://cars.example/1","badge":"New","tone":"good","tag":"Sedan",` +
+		`"subtitle":"R$ 98.000","facts":["Flex",{"label":"Km","value":45000}],"image":"assets/a.jpg","image-source":"https://img.example/a.jpg","text":"One **owner**."}` + "\n```\n"
+	for _, tc := range []struct {
+		name, src string
+		want, not []string
+		tiles     int
+	}{
+		{
+			name: "card",
+			src:  card,
+			want: []string{`href="https://cars.example/1"`, ">Civic 2019</a>", ">New</span>", ">Sedan</span>", "R$ 98.000",
+				"Flex", `Km <strong style="font-weight:600">45000</strong>`, "<strong", "owner", `src="https://img.example/a.jpg"`,
+				"border-left:4px solid #1a7f37"},
+			not: []string{"<pre", "assets/a.jpg", "t-card"},
+		},
+		{
+			name: "http image drops",
+			src:  "```t-card\n" + `{"heading":"Old","image":"http://img.example/a.jpg"}` + "\n```\n",
+			want: []string{">Old</div>"},
+			not:  []string{"<img", "http://img.example"},
+		},
+		{
+			name:  "adjacent kpis share a row",
+			src:   "```t-kpi #k1\n{\"text\":\"3\",\"label\":\"Cars\"}\n```\n\n```t-kpi #k2\n{\"text\":\"R$ 90\",\"label\":\"Average\",\"delta\":\"-4%\"}\n```\n\n```t-kpi #k3\n{\"text\":\"12\",\"label\":\"Days\",\"delta\":\"+1\",\"tone\":\"bad\"}\n```\n",
+			want:  []string{`width="33%"`, ">Cars<", ">R$ 90<", "color:#d1242f\">-4%", "color:#d1242f\">+1"},
+			not:   []string{"<pre"},
+			tiles: 3,
+		},
+		{
+			name: "other elements drop",
+			src:  "Before.\n\n```t-dataset #d\n{\"name\":\"cars\"}\n```\n\n```t-kpi #k\n{\"data\":\"cars\"}\n```\n\nAfter.",
+			want: []string{"Before.", "After."},
+			not:  []string{"<pre", "t-dataset", "cars", `class="tb-tile"`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := r.Markdown(tc.src, Page{Layout: LayoutReport})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(got.HTML, w) {
+					t.Errorf("missing %q", w)
+				}
+			}
+			for _, n := range tc.not {
+				if strings.Contains(got.HTML, n) {
+					t.Errorf("unexpected %q", n)
+				}
+			}
+			if tc.tiles > 0 {
+				if rows := strings.Count(got.HTML, `style="margin:0 0 12px;border-collapse:collapse"><tr>`); rows != 1 {
+					t.Errorf("rows = %d, want 1", rows)
+				}
+				if n := strings.Count(got.HTML, `class="tb-tile"`); n != tc.tiles {
+					t.Errorf("tiles = %d, want %d", n, tc.tiles)
+				}
+			}
+		})
+	}
+}
+
+func TestStaticBlock(t *testing.T) {
+	t.Parallel()
+	r := NewRenderer()
+	for _, tc := range []struct {
+		element, body string
+		ok            bool
+	}{
+		{"t-kpi", `{"text":"42","label":"Runs"}`, true},
+		{"t-kpi", `{"data":"runs","label":"Runs"}`, false},
+		{"t-kpi", `{"label":"Runs"}`, false},
+		{"t-card", `{"heading":"Civic"}`, true},
+		{"t-card", `{"heading":`, false},
+		{"t-card", `{}`, false},
+		{"t-chart", `{"data":"runs"}`, false},
+	} {
+		if _, ok := r.StaticBlock(tc.element, []byte(tc.body), DefaultTheme()); ok != tc.ok {
+			t.Errorf("%s %s: ok = %v, want %v", tc.element, tc.body, ok, tc.ok)
+		}
+	}
+}

@@ -1204,3 +1204,50 @@ func writeTestFile(t *testing.T, path, body string) {
 		t.Fatal(err)
 	}
 }
+
+// TestEmailSendReportRecipients: an artifact send with no to goes to the to
+// of the report, through the same gate.
+func TestEmailSendReportRecipients(t *testing.T) {
+	e := startEmailAPI(t)
+	wsID := newEmailWorkspace(t, e, "reports")
+	putReport(t, e, wsID, "cars", []string{"ops@example.com"}, true)
+	putReport(t, e, wsID, "far", []string{"stranger@elsewhere.example"}, true)
+	putReport(t, e, wsID, "none", nil, true)
+	putReport(t, e, wsID, "empty", []string{"ops@example.com"}, false)
+	send := func(ref string) (int, map[string]any) {
+		return e.do(t, http.MethodPost, "/v1/email/send", map[string]any{"workspace": wsID, "artifact": map[string]any{"ref": ref}})
+	}
+	code, m := send("cars")
+	if code != 200 || e.fw.sends != 1 || strings.Join(e.fw.last.To, ",") != "ops@example.com" || e.fw.last.Subject != "Cars in Lapa" ||
+		!strings.Contains(e.fw.last.HTML, ">Uno</div>") {
+		t.Fatalf("report to: %d %v %+v", code, m, e.fw.last.To)
+	}
+	if code, m = send("far"); code != 400 || errCode(m) != "validation" || e.fw.sends != 1 {
+		t.Fatalf("outside report to: %d %v", code, m)
+	}
+	if code, m = send("none"); code != 400 || !strings.Contains(fmt.Sprint(m["error"]), "the report has no to") {
+		t.Fatalf("no to: %d %v", code, m)
+	}
+	if code, m = send("empty"); code != 422 || errCode(m) != "invalid" {
+		t.Fatalf("no data: %d %v", code, m)
+	}
+}
+
+// putReport saves a report with one card. to is its report.to; no data
+// leaves the placeholder.
+func putReport(t *testing.T, e *emailAPIServer, wsID, name string, to []string, data bool) {
+	t.Helper()
+	spec, _ := json.Marshal(map[string]any{"type": "doc", "report": map[string]any{"subject": "Cars in {{.city}}", "to": to}})
+	file := func(p, content string) map[string]any { return map[string]any{"path": p, "content": content} }
+	files := []any{
+		file("trebi.json", string(spec)),
+		file("report.md.tmpl", "# Cars in {{.city}}\n{{template \"card\" (dict \"heading\" .model)}}\n"),
+		file("schema.json", `{"type":"object","required":["city","model"]}`),
+	}
+	if data {
+		files = append(files, file("data.json", `{"city":"Lapa","model":"Uno"}`))
+	}
+	if code, m := e.do(t, http.MethodPost, "/v1/artifacts", map[string]any{"workspace": wsID, "name": name, "files": files}); code != 201 {
+		t.Fatalf("put %s: %d %v", name, code, m)
+	}
+}

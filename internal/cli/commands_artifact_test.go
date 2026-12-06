@@ -378,3 +378,22 @@ func TestArtifactRender(t *testing.T) {
 		t.Fatalf("json: %q %v", out, err)
 	}
 }
+
+// TestEmailSendArtifactNoTo: send --artifact with no --to leaves the to to
+// the report; a send with neither fails before the request.
+func TestEmailSendArtifactNoTo(t *testing.T) {
+	t.Setenv("TREBI_RUN_TOKEN", "")
+	s := newArtifactServer(t)
+	s.status, s.reply = http.StatusOK, `{"sent":true,"message_id":"<m@x>","warning":"the subject \"x\" is not used"}`
+	out, err := runCLI(t, s.client(), "email", "send", "--workspace", "ws1", "--artifact", "cars")
+	if err != nil || !strings.Contains(out, "sent <m@x>") || s.paths[0] != "POST /v1/email/send" {
+		t.Fatalf("send: %q %v %v", out, s.paths, err)
+	}
+	if _, ok := s.posts[0]["to"]; ok || s.posts[0]["artifact"] == nil {
+		t.Fatalf("body: %v", s.posts[0])
+	}
+	if _, err := runCLI(t, s.client(), "email", "send", "--workspace", "ws1", "--subject", "Hi", "--text", "x"); err == nil ||
+		!strings.Contains(err.Error(), "--to") || len(s.paths) != 1 {
+		t.Fatalf("no to: %v %v", err, s.paths)
+	}
+}

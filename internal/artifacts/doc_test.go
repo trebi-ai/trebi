@@ -103,6 +103,7 @@ func TestDocPreview(t *testing.T) {
 		{name: "chart default height", src: "```t-chart #c\n{\"mark\":\"bar\"}\n```\n", want: []string{`style="height:280px"`}},
 		{name: "kpi and table", src: "```t-kpi #k\n{}\n```\n\n```t-table #t\n{}\n```\n",
 			want: []string{`data-el="t-kpi" style="height:88px"`, `data-el="t-table" style="height:240px"`}},
+		{name: "card", src: "```t-card #c\n{\"heading\":\"A\"}\n```\n", want: []string{`data-el="t-card" style="height:120px"`}},
 		{name: "dataset gives nothing", src: "Text\n\n```t-dataset #d\n{\"name\":\"deals\"}\n```\n", want: []string{"<p>Text</p>"}, not: []string{"t-skel", "deals"}},
 		{name: "script and javascript links go", src: "<script>alert(1)</script>\n\n[x](javascript:alert(1))\n\n<img src=x onerror=alert(1)>\n",
 			not: []string{"<script", "javascript:", "onerror"}},
@@ -177,6 +178,14 @@ func TestDocPreloads(t *testing.T) {
 	unknown := docPreloads(blocks("```t-chart #c\n{\"mark\":\"spiral\"}\n```\n"), g, "1", nil)
 	if !slices.Contains(unknown, mod("chunks/core.js")) || slices.Contains(unknown, mod("chunks/bar.js")) || slices.Contains(unknown, mod("chunks/arc.js")) {
 		t.Fatalf("unknown mark: %q", unknown)
+	}
+	literal := docPreloads(blocks("```t-kpi #k\n{\"text\":\"3\"}\n```\n\n```t-card #c\n{}\n```\n"), g, "1", nil)
+	if slices.Contains(literal, mod("chunks/hyparquet.js")) {
+		t.Fatalf("literal kpi loads data: %q", literal)
+	}
+	query := docPreloads(blocks("```t-query #q\n{\"sql\":\"select 1\"}\n```\n"), g, "1", nil)
+	if !slices.Contains(query, mod("chunks/hyparquet.js")) {
+		t.Fatalf("query loads no data: %q", query)
 	}
 	text := docPreloads(nil, g, "1", []string{"deals"})
 	if slices.Contains(text, mod("chunks/hyparquet.js")) || slices.Contains(text, mod("chunks/core.js")) || len(text) != 6 {

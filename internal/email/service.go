@@ -390,10 +390,12 @@ func (o *SendOpts) parts() ([]byte, error) {
 	return json.Marshal(sendParts{HTML: o.HTML, Attachments: o.Attachments})
 }
 
-// Queued is the outcome of one enqueued send.
+// Queued is the outcome of one enqueued send. Warning tells the sender
+// about a field that the send did not use.
 type Queued struct {
 	MessageID string
 	OutboxID  string
+	Warning   string
 }
 
 // Send enqueues one explicit message and returns the minted Message-ID and
@@ -409,9 +411,10 @@ func (s *Service) Send(ctx context.Context, opts SendOpts) (Queued, error) {
 	if err != nil {
 		return Queued{}, err
 	}
+	var warning string
 	switch {
 	case opts.Artifact != nil:
-		if err := s.artifactParts(ctx, cfg, &opts); err != nil {
+		if warning, err = s.artifactParts(ctx, cfg, &opts); err != nil {
 			return Queued{}, err
 		}
 	case strings.TrimSpace(opts.Text) != "" && strings.TrimSpace(opts.HTML) != "":
@@ -428,7 +431,7 @@ func (s *Service) Send(ctx context.Context, opts SendOpts) (Queued, error) {
 		trace := opts.trace().lines(s.links(), "")
 		r, err := s.htmlPart(ctx, opts.WorkspaceID, opts.Agent, opts.Text, Page{
 			Layout: LayoutReport, Title: opts.Subject, Brand: cmp.Or(opts.FromName, cfg.FromName), Trace: trace,
-		})
+		}, job.StyleYAML{})
 		if err != nil {
 			return Queued{}, err
 		}
@@ -472,7 +475,7 @@ func (s *Service) Send(ctx context.Context, opts SendOpts) (Queued, error) {
 	if err != nil {
 		return Queued{}, err
 	}
-	return Queued{MessageID: stored, OutboxID: row.ID}, nil
+	return Queued{MessageID: stored, OutboxID: row.ID, Warning: warning}, nil
 }
 
 // AlertMail is the email step of an alert route. Text is the body. Link
@@ -1389,28 +1392,30 @@ func splitRecipients(target string) []string {
 	return out
 }
 
-// htmlPart renders text in the style of the sender. A failed style lookup
-// keeps the house style.
-func (s *Service) htmlPart(ctx context.Context, workspaceID, agent, text string, p Page) (Rendered, error) {
-	p.Theme = DefaultTheme()
+// htmlPart renders text in the style of the sender. Each field of over, such
+// as the theme of a report, wins over the sender style. A failed style
+// lookup keeps the house style.
+func (s *Service) htmlPart(ctx context.Context, workspaceID, agent, text string, p Page, over job.StyleYAML) (Rendered, error) {
+	var st job.StyleYAML
 	if s.styles != nil && workspaceID != "" {
-		st, err := s.styles.EmailStyle(ctx, workspaceID, agent)
-		if err != nil {
+		var err error
+		if st, err = s.styles.EmailStyle(ctx, workspaceID, agent); err != nil {
 			s.log.WarnContext(ctx, "email style", "workspace", workspaceID, "agent", agent, "err", err)
 		}
-		p.Theme, p.Logo = p.Theme.With(st), st.Logo
-		if st.Footer != "" && p.Footer != "" {
-			p.Footer = st.Footer + " · " + p.Footer
-		} else {
-			p.Footer = cmp.Or(p.Footer, st.Footer)
-		}
+	}
+	st = over.Merge(st)
+	p.Theme, p.Logo = DefaultTheme().With(st), st.Logo
+	if st.Footer != "" && p.Footer != "" {
+		p.Footer = st.Footer + " · " + p.Footer
+	} else {
+		p.Footer = cmp.Or(p.Footer, st.Footer)
 	}
 	return s.render.Markdown(text, p)
 }
 
 // htmlParts is htmlPart as the outbox Parts value of a mail with no files.
 func (s *Service) htmlParts(ctx context.Context, workspaceID, agent, text string, p Page) ([]byte, error) {
-	r, err := s.htmlPart(ctx, workspaceID, agent, text, p)
+	r, err := s.htmlPart(ctx, workspaceID, agent, text, p, job.StyleYAML{})
 	if err != nil {
 		return nil, err
 	}

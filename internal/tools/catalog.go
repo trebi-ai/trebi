@@ -3690,7 +3690,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				Input{"workspace": "ws1", "agent": "research", "to": []any{"ops@example.com"},
 					"subject": "digest ready", "text": "The digest is **ready**.",
 					"in_reply_to": "<out-1@x>", "attachments": []any{map[string]any{"path": "reports/digest.csv"}}},
-				[]Input{{"workspace": "ws1", "to": []any{"ops@example.com"}, "artifact": "weekly-report@3"}},
+				[]Input{{"workspace": "ws1", "to": []any{"ops@example.com"}, "artifact": "weekly-report@3"}, {"workspace": "ws1", "artifact": "car-hunt"}},
 				func(in Input) (request.HTTPRequest, error) {
 					ws, err := in.reqStr("workspace")
 					if err != nil {
@@ -3710,7 +3710,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					if err != nil {
 						return request.HTTPRequest{}, err
 					}
-					if len(to) == 0 {
+					if len(to) == 0 && art == nil {
 						return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "to")
 					}
 					files, err := in.emailFiles()

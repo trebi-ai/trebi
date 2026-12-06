@@ -3,10 +3,12 @@ package email
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -165,7 +167,30 @@ func (r *Renderer) Markdown(src string, p Page) (Rendered, error) {
 	var pieces []string
 	var text strings.Builder
 	first := true
+	// Adjacent literal t-kpi blocks share rows of three tiles.
+	var tiles [][]string
+	flush := func() {
+		if len(tiles) > 0 {
+			pieces, tiles, first = append(pieces, sty.kpi(tiles)), nil, false
+		}
+	}
 	for _, n := range nodes {
+		if element, body, ok := elementBlock(n); ok {
+			if tile, ok := kpiTile(body); ok && element == "t-kpi" {
+				tiles = append(tiles, tile)
+				continue
+			}
+			flush()
+			// Mail runs no scripts: an element with no static form drops.
+			if markup, ok := r.staticBlock(sty, element, body); ok {
+				pieces, first = append(pieces, markup), false
+			}
+			continue
+		}
+		if len(tiles) > 0 && n.Type == xhtml.TextNode && strings.TrimSpace(n.Data) == "" {
+			continue
+		}
+		flush()
 		var piece strings.Builder
 		if block := sty.block(n); block != nil {
 			first = false
@@ -188,6 +213,7 @@ func (r *Renderer) Markdown(src string, p Page) (Rendered, error) {
 		}
 		pieces = append(pieces, piece.String())
 	}
+	flush()
 	pre := preheader(text.String())
 	all := strings.Join(pieces, "")
 	full, err := r.page(p, all, pre)
@@ -348,21 +374,15 @@ func (s styler) css(n *xhtml.Node, inPre bool) string {
 // markup. It returns nil for any other node and for a block with no valid
 // line, so that block stays a code block.
 func (s styler) block(n *xhtml.Node) []*xhtml.Node {
-	code := n.FirstChild
-	if n.DataAtom != atom.Pre || code == nil || code.DataAtom != atom.Code || code.FirstChild == nil {
+	kind, body, ok := fence(n)
+	if !ok {
 		return nil
-	}
-	var kind string
-	for _, a := range code.Attr {
-		if a.Key == "class" {
-			kind = strings.TrimPrefix(a.Val, "language-")
-		}
 	}
 	parts := map[string]int{"kpi": 3, "status": 2, "button": 1}[kind]
 	if parts == 0 {
 		return nil
 	}
-	rows := blockRows(code.FirstChild.Data, parts)
+	rows := blockRows(body, parts)
 	var markup string
 	switch kind {
 	case "kpi":
@@ -380,6 +400,267 @@ func (s styler) block(n *xhtml.Node) []*xhtml.Node {
 		return nil
 	}
 	return nodes
+}
+
+// fence reads a top-level fenced block: the language of its info string and
+// its text. ok is false for any other node and for an empty block.
+func fence(n *xhtml.Node) (lang, body string, ok bool) {
+	code := n.FirstChild
+	if n.DataAtom != atom.Pre || code == nil || code.DataAtom != atom.Code || code.FirstChild == nil {
+		return "", "", false
+	}
+	for _, a := range code.Attr {
+		if a.Key == "class" {
+			lang = strings.TrimPrefix(a.Val, "language-")
+		}
+	}
+	var b strings.Builder
+	for c := code.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == xhtml.TextNode {
+			b.WriteString(c.Data)
+		}
+	}
+	return lang, b.String(), true
+}
+
+// elementBlock reads a fenced block of a trebi element, such as t-card.
+func elementBlock(n *xhtml.Node) (element string, body []byte, ok bool) {
+	lang, text, ok := fence(n)
+	if !ok || !strings.HasPrefix(lang, "t-") {
+		return "", nil, false
+	}
+	return lang, []byte(text), true
+}
+
+// StaticBlock is the mail form of one element block: a t-card, or a t-kpi
+// with no data. ok is false for any other element and for a body that is not
+// valid. The doc HTML export uses it too.
+func (r *Renderer) StaticBlock(element string, body []byte, t Theme) (string, bool) {
+	return r.staticBlock(newStyler(t), element, body)
+}
+
+// KPIRow renders literal t-kpi bodies as tiles, three to a row, as a mail
+// shows adjacent t-kpi blocks. A body with data or no value drops; ok is
+// false when none is left.
+func (r *Renderer) KPIRow(bodies [][]byte, t Theme) (string, bool) {
+	var tiles [][]string
+	for _, b := range bodies {
+		if tile, ok := kpiTile(b); ok {
+			tiles = append(tiles, tile)
+		}
+	}
+	if len(tiles) == 0 {
+		return "", false
+	}
+	return newStyler(t).kpi(tiles), true
+}
+
+func (r *Renderer) staticBlock(s styler, element string, body []byte) (string, bool) {
+	switch element {
+	case "t-kpi":
+		if tile, ok := kpiTile(body); ok {
+			return s.kpi([][]string{tile}), true
+		}
+	case "t-card":
+		return r.card(s, body)
+	}
+	return "", false
+}
+
+// elementAttrs decodes the JSON object of an element body. Numbers keep
+// their text.
+func elementAttrs(body []byte) (map[string]any, bool) {
+	var m map[string]any
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(&m); err != nil || m == nil {
+		return nil, false
+	}
+	return m, true
+}
+
+// attrText is an attribute value as text: a string, a number, or a bool.
+func attrText(v any) string {
+	switch t := v.(type) {
+	case string:
+		return strings.TrimSpace(t)
+	case json.Number:
+		return t.String()
+	case bool:
+		return strconv.FormatBool(t)
+	}
+	return ""
+}
+
+// kpiTile reads a literal t-kpi (text, label, delta, tone) as the escaped
+// fields of one kpi tile. A t-kpi that reads data has no static form.
+func kpiTile(body []byte) ([]string, bool) {
+	m, ok := elementAttrs(body)
+	if !ok || m["data"] != nil {
+		return nil, false
+	}
+	value := cmp.Or(attrText(m["text"]), attrText(m["value"]))
+	if value == "" {
+		return nil, false
+	}
+	f := []string{attrText(m["label"]), value, attrText(m["delta"]), attrText(m["tone"])}
+	for i := range f {
+		f[i] = template.HTMLEscapeString(f[i])
+	}
+	return f, true
+}
+
+// toneColors maps the tone of a card to its accent and its tint.
+func (s styler) toneColors(tone string) (accent, tint string) {
+	kind := map[string]string{"good": "tip", "warn": "warning", "bad": "caution", "info": "note"}[strings.ToLower(tone)]
+	if c, ok := alertColors[kind]; ok {
+		return c[0], c[1]
+	}
+	return s.t.Muted, s.t.Code
+}
+
+// httpsURL returns u when it is an https URL with a host, else "".
+func httpsURL(u string) string {
+	p, err := url.Parse(u)
+	if err != nil || p.Scheme != "https" || p.Host == "" {
+		return ""
+	}
+	return u
+}
+
+// card renders a t-card as one table: a tone border on the left, a picture,
+// the heading link, the badge and tag pills, the facts, and the body text.
+// The picture is the https image-source, else an https image; a relative
+// asset path never goes into a mail.
+func (r *Renderer) card(s styler, body []byte) (string, bool) {
+	m, ok := elementAttrs(body)
+	if !ok {
+		return "", false
+	}
+	heading, text, facts := attrText(m["heading"]), attrText(m["text"]), cardFacts(m["facts"])
+	if heading == "" && text == "" && len(facts) == 0 {
+		return "", false
+	}
+	tone := attrText(m["tone"])
+	accent, _ := s.toneColors(tone)
+	border := accent
+	if tone == "" || accent == s.t.Muted {
+		border = s.t.Border
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, `<table role="presentation" class="tb-tile" width="100%%" cellpadding="0" cellspacing="0" style="margin:0 0 12px;border-collapse:separate;border:1px solid %s;border-left:4px solid %s;border-radius:6px;background:%s"><tr>`,
+		s.t.Border, border, s.t.Surface)
+	if img := cmp.Or(httpsURL(attrText(m["image-source"])), httpsURL(attrText(m["image"]))); img != "" {
+		fmt.Fprintf(&b, `<td width="140" style="width:140px;padding:12px 0 12px 12px;vertical-align:top"><img src="%s" alt="%s" width="140" style="display:block;width:140px;max-width:100%%;height:auto;border:0;border-radius:4px"></td>`,
+			template.HTMLEscapeString(img), template.HTMLEscapeString(heading))
+	}
+	b.WriteString(`<td style="padding:12px 16px;vertical-align:top">`)
+	b.WriteString(s.cardHead(m, facts))
+	if text != "" {
+		frag, err := r.fragment(s, text)
+		if err != nil {
+			return "", false
+		}
+		b.WriteString(`<div style="margin:6px 0 0;font-size:15px;line-height:22px">` + frag + `</div>`)
+	}
+	b.WriteString(`</td></tr></table>`)
+	return b.String(), true
+}
+
+// cardHead is the top of a card: the heading, which links an http(s) href,
+// the subtitle, the badge and tag pills, and the facts line.
+func (s styler) cardHead(m map[string]any, facts []string) string {
+	esc := template.HTMLEscapeString
+	var b strings.Builder
+	if heading := attrText(m["heading"]); heading != "" {
+		h := esc(heading)
+		if href := attrText(m["href"]); href != "" {
+			if u, err := url.Parse(href); err == nil && (u.Scheme == "https" || u.Scheme == "http") {
+				h = `<a href="` + esc(href) + `" target="_blank" style="color:` + s.t.Accent + `;text-decoration:none">` + h + `</a>`
+			}
+		}
+		fmt.Fprintf(&b, `<div style="margin:0 0 4px;font-size:17px;line-height:24px;font-weight:600">%s</div>`, h)
+	}
+	if sub := attrText(m["subtitle"]); sub != "" {
+		fmt.Fprintf(&b, `<div style="margin:0 0 6px;font-size:14px;line-height:20px;color:%s">%s</div>`, s.t.Muted, esc(sub))
+	}
+	pill := func(label, color, bg string) string {
+		return `<span style="display:inline-block;margin:0 6px 4px 0;padding:1px 8px;border-radius:10px;font-size:12px;line-height:18px;font-weight:600;color:` +
+			color + `;background:` + bg + `">` + esc(label) + `</span>`
+	}
+	badge, tag := attrText(m["badge"]), attrText(m["tag"])
+	if badge != "" || tag != "" {
+		b.WriteString(`<div style="margin:0 0 4px">`)
+		if badge != "" {
+			accent, tint := s.toneColors(attrText(m["tone"]))
+			b.WriteString(pill(badge, accent, tint))
+		}
+		if tag != "" {
+			b.WriteString(pill(tag, s.t.Muted, s.t.Code))
+		}
+		b.WriteString(`</div>`)
+	}
+	if len(facts) > 0 {
+		fmt.Fprintf(&b, `<div style="margin:0 0 6px;font-size:14px;line-height:20px;color:%s">%s</div>`, s.t.Muted, strings.Join(facts, " &middot; "))
+	}
+	return b.String()
+}
+
+// cardFacts reads the facts of a card, each a text or a {label, value}
+// object, as escaped markup.
+func cardFacts(v any) []string {
+	esc := template.HTMLEscapeString
+	list, _ := v.([]any)
+	var facts []string
+	for _, f := range list {
+		obj, ok := f.(map[string]any)
+		if !ok {
+			if t := attrText(f); t != "" {
+				facts = append(facts, esc(t))
+			}
+			continue
+		}
+		label, value := attrText(obj["label"]), attrText(obj["value"])
+		switch {
+		case label != "" && value != "":
+			facts = append(facts, esc(label)+` <strong style="font-weight:600">`+esc(value)+`</strong>`)
+		case label+value != "":
+			facts = append(facts, esc(label+value))
+		}
+	}
+	return facts
+}
+
+// fragment renders a short Markdown text, such as the body of a card, with
+// the inline styles of s and no frame.
+func (r *Renderer) fragment(s styler, src string) (string, error) {
+	source := []byte(src)
+	var body bytes.Buffer
+	if err := r.html.Render(&body, source, r.parser.Parse(source)); err != nil {
+		return "", fmt.Errorf("render markdown: %w", err)
+	}
+	nodes, err := xhtml.ParseFragment(&body, &xhtml.Node{Type: xhtml.ElementNode, Data: "div", DataAtom: atom.Div})
+	if err != nil {
+		return "", fmt.Errorf("parse rendered markdown: %w", err)
+	}
+	var elems []*xhtml.Node
+	for _, n := range nodes {
+		if n.Type == xhtml.ElementNode {
+			s.style(n, false)
+			elems = append(elems, n)
+		}
+	}
+	if len(elems) > 0 {
+		appendStyle(elems[0], "margin-top:0;")
+		appendStyle(elems[len(elems)-1], "margin-bottom:0;")
+	}
+	var out strings.Builder
+	for _, n := range nodes {
+		if err := xhtml.Render(&out, n); err != nil {
+			return "", err
+		}
+	}
+	return out.String(), nil
 }
 
 // blockRows splits "label: field, field" lines into escaped fields, at

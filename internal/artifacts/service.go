@@ -732,11 +732,26 @@ func (s *Service) Read(ctx context.Context, id string, n int) ([]byte, Artifact,
 }
 
 // Body reads the version that a mail carries. An email draft gives its
-// body without the header block.
+// body without the header block. A doc gives its mail Markdown (MailBody).
 func (s *Service) Body(ctx context.Context, ref email.ArtifactRef) (email.ArtifactBody, error) {
 	data, a, v, err := s.Read(ctx, ref.ID, ref.Version)
 	if err != nil {
 		return email.ArtifactBody{}, err
+	}
+	if a.Kind == KindDoc {
+		var out *ReportOutput
+		if v.Manifest != nil && v.Manifest.Report != nil {
+			rb, err := s.reportAt(ctx, a, v)
+			if err != nil {
+				return email.ArtifactBody{}, err
+			}
+			fill, err := rb.render(rb.data)
+			if err != nil {
+				return email.ArtifactBody{}, err
+			}
+			out = &fill
+		}
+		return s.MailBody(ctx, a, v.N, data, out)
 	}
 	b := email.ArtifactBody{Kind: string(a.Kind), Name: a.Name, Title: a.Title, FileName: v.FileName, MIME: v.MIME, Content: data}
 	if a.Kind == KindEmail {

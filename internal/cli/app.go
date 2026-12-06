@@ -403,6 +403,15 @@ func outWriter(c *cli.Command) io.Writer {
 	return os.Stdout
 }
 
+func errWriter(c *cli.Command) io.Writer {
+	if c != nil {
+		if w := c.Root().ErrWriter; w != nil {
+			return w
+		}
+	}
+	return os.Stderr
+}
+
 // stdinPiped reports whether stdin carries input rather than a terminal.
 func stdinPiped() bool {
 	st, err := os.Stdin.Stat()

@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -169,7 +171,7 @@ func (x exporter) linkedAssets() ([]string, error) {
 }
 
 func (x exporter) html() (ExportFile, error) {
-	root := x.tree(true)
+	root, statics := x.tree(true)
 	swaps := map[string]string{}
 	if err := x.pointAssets(root, swaps); err != nil {
 		return ExportFile{}, err
@@ -194,6 +196,10 @@ func (x exporter) html() (ExportFile, error) {
 	for from, to := range swaps {
 		body = strings.ReplaceAll(body, `src="`+html.EscapeString(from)+`"`, `src="`+to+`"`)
 	}
+	// The sanitizer drops the styles of the static blocks, so they go in after it.
+	for mark, block := range statics {
+		body = strings.Replace(body, "<p>"+mark+"</p>", `<div class="t-static">`+block+`</div>`, 1)
+	}
 	page := "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>" + html.EscapeString(x.a.Title) + "</title>\n" +
 		"<style>" + exportCSS + "</style>\n</head>\n<body>\n<main>\n" + body + "</main>\n</body>\n</html>\n"
 	return ExportFile{Name: x.a.Name + ".html", MIME: "text/html; charset=utf-8", Body: []byte(page)}, nil
@@ -202,10 +208,11 @@ func (x exporter) html() (ExportFile, error) {
 const exportCSS = `body{margin:0;font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#1f2328}` +
 	`main{max-width:820px;margin:0 auto;padding:32px 24px}img{max-width:100%;height:auto}` +
 	`table{border-collapse:collapse}th,td{border:1px solid #d8dee4;padding:4px 10px}pre,code{background:#f1f3f5;border-radius:4px}` +
-	`pre{padding:12px;overflow:auto}code{padding:1px 4px}pre code{padding:0}blockquote{margin-left:0;padding-left:16px;border-left:3px solid #d8dee4;color:#59636e}`
+	`pre{padding:12px;overflow:auto}code{padding:1px 4px}pre code{padding:0}blockquote{margin-left:0;padding-left:16px;border-left:3px solid #d8dee4;color:#59636e}` +
+	`.t-static td{border:0;padding:0}`
 
 func (x exporter) docx() (ExportFile, error) {
-	root := x.tree(false)
+	root, _ := x.tree(false)
 	var buf bytes.Buffer
 	if err := writeDocx(&buf, root, x.src, x.images, x.asset); err != nil {
 		return ExportFile{}, fmt.Errorf("write docx: %w", err)
@@ -215,14 +222,16 @@ func (x exporter) docx() (ExportFile, error) {
 
 // tree parses the doc and swaps each element block for what a file can show:
 // the image of the block, else a table of its dataset, else nothing. The
-// picture is an Image node that points at blockHost.
-func (x exporter) tree(svgOK bool) ast.Node {
+// picture is an Image node that points at blockHost. For a web page (web), a
+// t-card and a t-kpi with no data get the static form of the mail instead
+// (see staticSwaps); statics maps each mark to its HTML.
+func (x exporter) tree(web bool) (ast.Node, map[string]string) {
 	root := docParser.Parse(x.src)
-	type swap struct {
-		old ast.Node
-		new ast.Node
+	var swaps []nodeSwap
+	var st *staticSwaps
+	if web {
+		st = newStaticSwaps(x.src)
 	}
-	var swaps []swap
 	for n := root.FirstChild(); n != nil; n = n.NextSibling() {
 		cb, ok := n.(*ast.CodeBlock)
 		if !ok {
@@ -232,15 +241,24 @@ func (x exporter) tree(svgOK bool) ast.Node {
 		if !ok {
 			continue
 		}
+		body := cb.Value.Bytes(x.src)
+		if st != nil && st.take(n, element, body, &swaps) {
+			continue
+		}
 		img := x.images[id]
 		switch {
-		case len(img.PNG) > 0 || (svgOK && img.SVG != ""):
-			swaps = append(swaps, swap{n, picture(blockHost+id, id)})
+		case len(img.PNG) > 0 || (web && img.SVG != ""):
+			swaps = append(swaps, nodeSwap{n, picture(blockHost+id, id)})
 		case element == "t-chart" || element == "t-table":
-			swaps = append(swaps, swap{n, x.dataTable(cb.Value.Bytes(x.src))})
+			swaps = append(swaps, nodeSwap{n, x.dataTable(body)})
 		default:
-			swaps = append(swaps, swap{n, nil})
+			swaps = append(swaps, nodeSwap{n, nil})
 		}
+	}
+	var statics map[string]string
+	if st != nil {
+		st.flush(&swaps)
+		statics = st.html
 	}
 	for _, sw := range swaps {
 		if sw.new == nil {
@@ -249,7 +267,69 @@ func (x exporter) tree(svgOK bool) ast.Node {
 			root.ReplaceChild(sw.old, sw.new)
 		}
 	}
-	return root
+	return root, statics
+}
+
+// nodeSwap replaces old with new in the doc tree; a nil new removes old.
+type nodeSwap struct{ old, new ast.Node }
+
+// staticSwaps gives the t-card and literal t-kpi blocks of a web export the
+// static form of the mail. Each gets a paragraph with a mark, and html maps
+// the mark to the markup that replaces it after the sanitizer ran. Adjacent
+// literal t-kpi blocks share rows of three tiles, as in a mail.
+type staticSwaps struct {
+	mail        *email.Renderer
+	prefix      string
+	html        map[string]string
+	kpis        [][]byte
+	first, last ast.Node
+}
+
+func newStaticSwaps(src []byte) *staticSwaps {
+	sum := sha256.Sum256(src)
+	return &staticSwaps{mail: email.NewRenderer(), prefix: "trebi-static-" + hex.EncodeToString(sum[:8]) + "-", html: map[string]string{}}
+}
+
+// mark stores html and returns the paragraph that stands for it.
+func (st *staticSwaps) mark(html string) ast.Node {
+	m := st.prefix + strconv.Itoa(len(st.html))
+	st.html[m] = html
+	p := ast.NewParagraph()
+	p.AppendChild(ast.NewText(text.NewSingleLineValueFromString(m, nil)))
+	return p
+}
+
+// take records the swap of block n when it has a static form.
+func (st *staticSwaps) take(n ast.Node, element string, body []byte, swaps *[]nodeSwap) bool {
+	switch {
+	case element == "t-kpi" && blockDataset(body) == "":
+		if _, ok := st.mail.KPIRow([][]byte{body}, email.DefaultTheme()); !ok {
+			return false
+		}
+		if st.last != nil && n.PreviousSibling() == st.last {
+			*swaps = append(*swaps, nodeSwap{n, nil})
+		} else {
+			st.flush(swaps)
+			st.first = n
+		}
+		st.kpis, st.last = append(st.kpis, body), n
+		return true
+	case element == cardElement:
+		block, ok := st.mail.StaticBlock(element, body, email.DefaultTheme())
+		if ok {
+			*swaps = append(*swaps, nodeSwap{n, st.mark(block)})
+		}
+		return ok
+	}
+	return false
+}
+
+// flush swaps the open row of t-kpi blocks for its tiles.
+func (st *staticSwaps) flush(swaps *[]nodeSwap) {
+	if row, ok := st.mail.KPIRow(st.kpis, email.DefaultTheme()); ok {
+		*swaps = append(*swaps, nodeSwap{st.first, st.mark(row)})
+	}
+	st.kpis, st.first, st.last = nil, nil, nil
 }
 
 func picture(dest, alt string) ast.Node {
@@ -263,12 +343,8 @@ func picture(dest, alt string) ast.Node {
 // dataTable makes a table of the head of the dataset that the block names.
 // It returns nil when the block names none or the dataset has no head.
 func (x exporter) dataTable(body []byte) ast.Node {
-	name := blockDataset(body)
-	if name == "" {
-		return nil
-	}
-	idx, err := x.s.DatasetIndex(x.ctx, x.a.ID, name, 0)
-	if err != nil || len(idx.Schema) == 0 || len(idx.Head) == 0 {
+	h, ok := x.head(blockDataset(body))
+	if !ok {
 		return nil
 	}
 	cell := func(v string, align exast.Alignment) ast.Node {
@@ -278,29 +354,133 @@ func (x exporter) dataTable(body []byte) ast.Node {
 	}
 	t := exast.NewTable()
 	head := exast.NewTableHeader()
-	aligns := make([]exast.Alignment, len(idx.Schema))
-	for i, col := range idx.Schema {
+	aligns := make([]exast.Alignment, len(h.cols))
+	for i, col := range h.cols {
 		aligns[i] = exast.AlignNone
-		if col.Type == TypeInt64 || col.Type == TypeFloat64 || strings.HasPrefix(string(col.Type), "decimal") {
+		if h.right[i] {
 			aligns[i] = exast.AlignRight
 		}
-		head.AppendChild(cell(col.Name, aligns[i]))
+		head.AppendChild(cell(col, aligns[i]))
 	}
 	t.AppendChild(head)
 	tb := exast.NewTableBody()
-	for _, r := range idx.Head[:min(len(idx.Head), exportTableRows)] {
+	for _, r := range h.rows {
 		row := exast.NewTableRow()
-		for i := range idx.Schema {
-			v := ""
-			if i < len(r) {
-				v = cellText(r[i])
-			}
+		for i, v := range r {
 			row.AppendChild(cell(v, aligns[i]))
 		}
 		tb.AppendChild(row)
 	}
 	t.AppendChild(tb)
 	return t
+}
+
+// headTable is the head of one dataset as text: the column names, the
+// numeric columns, and at most exportTableRows rows.
+type headTable struct {
+	cols  []string
+	right []bool
+	rows  [][]string
+}
+
+// head reads the head of dataset name. ok is false for no name and for a
+// dataset with no head.
+func (x exporter) head(name string) (headTable, bool) {
+	if name == "" {
+		return headTable{}, false
+	}
+	idx, err := x.s.DatasetIndex(x.ctx, x.a.ID, name, 0)
+	if err != nil || len(idx.Schema) == 0 || len(idx.Head) == 0 {
+		return headTable{}, false
+	}
+	var h headTable
+	for _, col := range idx.Schema {
+		h.cols = append(h.cols, col.Name)
+		h.right = append(h.right, col.Type == TypeInt64 || col.Type == TypeFloat64 || strings.HasPrefix(string(col.Type), "decimal"))
+	}
+	for _, r := range idx.Head[:min(len(idx.Head), exportTableRows)] {
+		row := make([]string, len(idx.Schema))
+		for i := range row {
+			if i < len(r) {
+				row[i] = cellText(r[i])
+			}
+		}
+		h.rows = append(h.rows, row)
+	}
+	return h, true
+}
+
+// gfm writes the table as GitHub Markdown.
+func (h headTable) gfm() string {
+	cell := strings.NewReplacer("|", `\|`, "\r", " ", "\n", " ")
+	var b strings.Builder
+	line := func(cells []string) {
+		for _, c := range cells {
+			b.WriteString("| " + cell.Replace(c) + " ")
+		}
+		b.WriteString("|\n")
+	}
+	line(h.cols)
+	marks := make([]string, len(h.cols))
+	for i, r := range h.right {
+		marks[i] = "---"
+		if r {
+			marks[i] = "---:"
+		}
+	}
+	line(marks)
+	for _, r := range h.rows {
+		line(r)
+	}
+	return b.String()
+}
+
+// MailBody is the mail form of the doc text src as version n of a. out is
+// the fill of a report, or nil. A report with no data cannot be sent.
+func (s *Service) MailBody(ctx context.Context, a Artifact, n int, src []byte, out *ReportOutput) (email.ArtifactBody, error) {
+	b := email.ArtifactBody{Kind: string(KindDoc), Name: a.Name, Title: a.Title, FileName: DocEntry, MIME: mdMIME}
+	if out != nil {
+		if out.NoData {
+			return email.ArtifactBody{}, invalid("data", "report %s has no data yet", a.Name)
+		}
+		b.Subject, b.To, b.Style = out.Subject, out.To, out.Theme
+	}
+	b.Content = exporter{s: s, ctx: ctx, a: a, n: n, src: src}.mail()
+	return b, nil
+}
+
+// mail is the doc text for a mail, which runs no scripts. A t-card and a
+// t-kpi with no data stay: the mail renders them. A t-table or a t-chart
+// with a dataset becomes a table of its head. Another t-table or t-chart,
+// and a t-kpi with data, become a link to the doc. Any other element drops.
+func (x exporter) mail() []byte {
+	blocks, _ := ParseDoc(x.src)
+	open := "\n[Open in Trebi](" + email.ArtifactLinkMark + ")\n"
+	var out bytes.Buffer
+	last := 0
+	for _, b := range blocks {
+		out.Write(x.src[last:b.Start])
+		last = b.End
+		data := blockDataset(b.Body)
+		switch b.Element {
+		case cardElement:
+			out.Write(x.src[b.Start:b.End])
+		case "t-kpi":
+			if data == "" {
+				out.Write(x.src[b.Start:b.End])
+			} else {
+				out.WriteString(open)
+			}
+		case "t-table", "t-chart":
+			if h, ok := x.head(data); ok {
+				out.WriteString("\n" + h.gfm() + "\n")
+			} else {
+				out.WriteString(open)
+			}
+		}
+	}
+	out.Write(x.src[last:])
+	return out.Bytes()
 }
 
 func cellText(v any) string {

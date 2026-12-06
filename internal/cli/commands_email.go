@@ -41,8 +41,8 @@ func emailCommand() *cli.Command {
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "workspace", Required: true, Sources: cli.EnvVars("TREBI_WORKSPACE"), Usage: "workspace id or name"},
 					&cli.StringFlag{Name: "agent", Sources: cli.EnvVars("TREBI_AGENT"), Usage: "send from the agent subaddress"},
-					&cli.StringSliceFlag{Name: "to", Required: true, Usage: "recipient address (repeatable)"},
-					&cli.StringFlag{Name: "subject", Usage: "subject line; the default with --artifact is its title"},
+					&cli.StringSliceFlag{Name: "to", Usage: "recipient address (repeatable); the default with --artifact is the to of the report"},
+					&cli.StringFlag{Name: "subject", Usage: "subject line; the default with --artifact is the subject of the report, else its title"},
 					&cli.StringFlag{Name: "artifact", Usage: "send an artifact: id, name, or name@n; Trebi makes the body from that version"},
 					&cli.StringFlag{Name: "text", Usage: "message body as Markdown; Trebi renders the HTML part"},
 					&cli.StringFlag{Name: "html", Usage: "your own HTML body; Trebi makes the text part from it"},
@@ -205,6 +205,9 @@ func runEmailSend(_ context.Context, c *cli.Command) error {
 	} else if spec.Subject == "" {
 		return errors.New("--subject is required")
 	}
+	if len(spec.To) == 0 && spec.Artifact == nil {
+		return errors.New("give --to, or --artifact of a report with a to")
+	}
 	if f := c.String("html-file"); f != "" {
 		raw, err := os.ReadFile(f)
 		if err != nil {
@@ -231,6 +234,9 @@ func runEmailSend(_ context.Context, c *cli.Command) error {
 	}
 	if c.Bool("json") {
 		return encodeJSON(c, body)
+	}
+	if warn := mapStr(body, "warning"); warn != "" {
+		fmt.Fprintf(errWriter(c), "warning: %s\n", warn)
 	}
 	fmt.Fprintf(outWriter(c), "sent %s\n", mapStr(body, "message_id"))
 	return nil

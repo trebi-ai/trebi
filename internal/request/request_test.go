@@ -1414,6 +1414,20 @@ func TestBuildEmailRequests(t *testing.T) {
 	if poll.Method != "POST" || poll.Path != "/v1/email/poll" {
 		t.Fatalf("poll %+v", poll)
 	}
+	// An artifact send with no to leaves it to the report.
+	for _, tc := range []struct {
+		spec   EmailSendSpec
+		withTo bool
+	}{
+		{EmailSendSpec{Workspace: "ws1", Artifact: &EmailArtifact{Ref: "cars"}}, false},
+		{EmailSendSpec{Workspace: "ws1", To: []string{"a@x.io"}, Artifact: &EmailArtifact{Ref: "cars"}}, true},
+		{EmailSendSpec{Workspace: "ws1", To: []string{"a@x.io"}, Subject: "Hi", Text: "x"}, true},
+	} {
+		body, _ := tc.spec.Build().Body.(map[string]any)
+		if _, ok := body["to"]; ok != tc.withTo {
+			t.Errorf("send %+v: body %v", tc.spec, body)
+		}
+	}
 }
 
 func TestBuildEmailMessagesQuery(t *testing.T) {

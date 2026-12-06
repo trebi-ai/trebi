@@ -284,7 +284,7 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 				Usage:     "fill a report with other data and print it; saves nothing",
 				Flags: []cli.Flag{ws(),
 					&cli.StringFlag{Name: "data", Usage: "the data file to fill; the default is the data of the version, else its example"},
-					&cli.StringFlag{Name: "format", Aliases: []string{"f"}, Value: "md", Usage: "md | html"},
+					&cli.StringFlag{Name: "format", Aliases: []string{"f"}, Value: "md", Usage: "md | html | email (the whole mail, as a send would make it)"},
 					&cli.StringFlag{Name: "out", Aliases: []string{"o"}, Usage: "write the content to this file"}, jsonFlag()},
 				Action: runArtifactRender,
 			},
