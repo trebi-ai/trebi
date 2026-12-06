@@ -76,4 +76,4 @@ Drop a held reply. The agent never reads it. Only a person can ignore a reply.
 
 ## Related guides
 
-`observability`, `email-format`
+`observability`, `email-format`, `reports`
