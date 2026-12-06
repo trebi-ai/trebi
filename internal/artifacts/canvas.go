@@ -209,7 +209,8 @@ var (
 )
 
 // boardPage adds the board script of trebi-elements to a board page. The
-// script posts canvas.close on an Escape that the page does not handle. It
+// script forwards Escape, the arrow keys, and links to other boards to the
+// canvas viewer, and posts page.ready. It
 // goes after the first head tag, else after the doctype, else at the start,
 // so the page stays in standards mode.
 func boardPage(page []byte, major string) []byte {

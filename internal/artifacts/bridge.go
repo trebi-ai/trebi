@@ -62,17 +62,24 @@ const (
 var bridgeCaps = []Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownloads, CapAssets, CapComments, CapUser}
 
 // Event names. The daemon side or the host sends dataset.changed,
-// access.changed, theme, params, comments.changed, and snapshot to the page.
-// The page sends page.error, canvas.open, canvas.close, comment.focus, and
-// snapshot.result to the host.
+// access.changed, theme, params, comments.changed, snapshot, canvas.play, and
+// canvas.stop to the page. The page sends page.ready, page.error, canvas.open,
+// canvas.close, comment.focus, and snapshot.result to the host. A board page
+// (board.js) sends canvas.close, canvas.link, and canvas.step to the canvas
+// viewer that shows it in Play.
 const (
 	EventDatasetChanged = "dataset.changed"
 	EventAccessChanged  = "access.changed"
 	EventTheme          = "theme"
 	EventParams         = "params"
+	EventPageReady      = "page.ready"
 	EventPageError      = "page.error"
 	EventCanvasOpen     = "canvas.open"
 	EventCanvasClose    = "canvas.close"
+	EventCanvasPlay     = "canvas.play"
+	EventCanvasStop     = "canvas.stop"
+	EventCanvasLink     = "canvas.link"
+	EventCanvasStep     = "canvas.step"
 
 	EventCommentFocus    = "comment.focus"
 	EventCommentsChanged = "comments.changed"
@@ -218,6 +225,18 @@ type (
 	}
 	CanvasOpenData struct {
 		Board string `json:"board"`
+	}
+	// CanvasPlayData names the board that Play shows. No board starts at the first board.
+	CanvasPlayData struct {
+		Board string `json:"board,omitempty"`
+	}
+	// CanvasLinkData is the absolute URL of a link that a person clicked in a board.
+	CanvasLinkData struct {
+		Href string `json:"href"`
+	}
+	// CanvasStepData moves Play one board: By is 1 or -1.
+	CanvasStepData struct {
+		By int `json:"by"`
 	}
 	// CommentFocusData names a comment, or a block, that the person clicked.
 	CommentFocusData struct {
