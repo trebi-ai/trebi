@@ -1,7 +1,7 @@
 {
 	"lib": "react",
 	"major": "1",
-	"version": "1.4.0",
+	"version": "1.5.0",
 	"files": {
 		"boot.js": {
 			"sha256": "e56b309d8bc9fb82f10d01eab08642e2ba3f1c6999d25c5bf2a1fba394c01179",

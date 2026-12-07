@@ -290,9 +290,9 @@ func TestRendererElements(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The y axis reaches 1234.5, so a tick label such as 1.200 has the pt-BR group mark.
-	if !regexp.MustCompile(`>1\.\d{3}<`).MatchString(svg) {
-		t.Errorf("the pt-BR svg has no number with a dot group mark")
+	// The y axis reaches 1234.5, so a compact tick label such as 1,2k has the pt-BR decimal mark.
+	if !regexp.MustCompile(`>1,\dk<`).MatchString(svg) {
+		t.Errorf("the pt-BR svg has no compact number with a comma decimal mark: %s", svg)
 	}
 	if _, err := r.PNG(t.Context(), json.RawMessage(`{"mark":"nope"}`), rows, th, 552, 220); !errors.Is(err, ErrSpec) || !strings.Contains(err.Error(), "/mark") {
 		t.Fatalf("bad spec: err = %v", err)
