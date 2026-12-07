@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "trebi": {
+      "args": [
+        "mcp",
+        "serve"
+      ],
+      "command": "/usr/local/bin/trebi"
+    }
+  }
+}

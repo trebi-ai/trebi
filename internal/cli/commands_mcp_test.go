@@ -13,60 +13,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/mcpclient"
 	"github.com/trebi-ai/trebi/internal/request"
 )
-
-func TestMCPConfigBlocks(t *testing.T) {
-	t.Parallel()
-	target := mcpTarget{URL: "http://127.0.0.1:7777/mcp"}
-	for _, client := range []string{"claude", "codex", "opencode", "opencode2", "cursor", "vscode", "json"} {
-		got, err := target.block(client)
-		if err != nil {
-			t.Fatalf("%s: %v", client, err)
-		}
-		golden := filepath.Join("testdata", "mcp", client+".txt")
-		if os.Getenv("UPDATE_GOLDEN") != "" {
-			if err := os.WriteFile(golden, []byte(got), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		want, err := os.ReadFile(golden)
-		if err != nil {
-			t.Fatalf("%s: %v (set UPDATE_GOLDEN=1 to write it)", client, err)
-		}
-		if got != string(want) {
-			t.Errorf("%s config drifted:\ngot:\n%s\nwant:\n%s", client, got, want)
-		}
-		if !strings.Contains(got, target.URL) {
-			t.Errorf("%s block omits the url", client)
-		}
-	}
-	if _, err := target.block("nano"); err == nil {
-		t.Error("an unknown client must be an error")
-	}
-}
-
-func TestMCPAddCommands(t *testing.T) {
-	t.Parallel()
-	target := mcpTarget{URL: "http://127.0.0.1:7777/mcp"}
-	for _, client := range []string{"claude", "codex", "opencode", "opencode2"} {
-		argv, err := target.addCommand(client)
-		if err != nil || len(argv) < 4 {
-			t.Fatalf("%s: %v %v", client, argv, err)
-		}
-		if !strings.Contains(strings.Join(argv, " "), target.URL) {
-			t.Errorf("%s command omits the url: %v", client, argv)
-		}
-		// The client binary is named after the client; a typo here installs
-		// nothing and reports "command not found".
-		if argv[0] != client {
-			t.Errorf("%s command runs %q, want the %s binary", client, argv[0], client)
-		}
-	}
-	if _, err := target.addCommand("vscode"); err == nil {
-		t.Error("vscode has no add command; it must say so")
-	}
-}
 
 func TestMCPServeRoundTrip(t *testing.T) {
 	t.Parallel()
@@ -79,7 +29,7 @@ func TestMCPServeRoundTrip(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	bridge := newMCPBridge(mcpTarget{URL: srv.URL + "/mcp"})
+	bridge := newMCPBridge(mcpclient.Target{URL: srv.URL + "/mcp"})
 	var out strings.Builder
 	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
 	if err := bridge.run(context.Background(), in, &out); err != nil {
@@ -117,10 +67,10 @@ func TestMCPServeRetargetsOnPortChange(t *testing.T) {
 	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	dead.Close()
 
-	bridge := newMCPBridge(mcpTarget{URL: dead.URL + "/mcp"})
+	bridge := newMCPBridge(mcpclient.Target{URL: dead.URL + "/mcp"})
 	bridge.session = "sess-old"
-	bridge.refresh = func() (mcpTarget, error) {
-		return mcpTarget{URL: live.URL + "/mcp"}, nil
+	bridge.refresh = func() (mcpclient.Target, error) {
+		return mcpclient.Target{URL: live.URL + "/mcp"}, nil
 	}
 	var out strings.Builder
 	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
@@ -143,10 +93,10 @@ func TestMCPServeDoesNotRetrySameEndpoint(t *testing.T) {
 	dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	dead.Close()
 	refreshes := 0
-	bridge := newMCPBridge(mcpTarget{URL: dead.URL + "/mcp"})
-	bridge.refresh = func() (mcpTarget, error) {
+	bridge := newMCPBridge(mcpclient.Target{URL: dead.URL + "/mcp"})
+	bridge.refresh = func() (mcpclient.Target, error) {
 		refreshes++
-		return mcpTarget{URL: dead.URL + "/mcp"}, nil
+		return mcpclient.Target{URL: dead.URL + "/mcp"}, nil
 	}
 	err := bridge.run(context.Background(), strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`), io.Discard)
 	if err == nil {
@@ -167,7 +117,7 @@ func TestMCPServeSendsValueFileAsPut(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got request.HTTPRequest
-	bridge := newMCPBridge(mcpTarget{})
+	bridge := newMCPBridge(mcpclient.Target{})
 	bridge.secretPut = func(r request.HTTPRequest) ([]byte, error) {
 		got = r
 		return []byte(`{"name":"API_KEY","source":"trebi","ref":"API_KEY"}`), nil
@@ -204,7 +154,7 @@ func TestMCPServeSendsValueFileAsPut(t *testing.T) {
 // A daemon error comes back as an isError result. A missing file does too.
 func TestMCPServeValueFileErrors(t *testing.T) {
 	t.Parallel()
-	bridge := newMCPBridge(mcpTarget{})
+	bridge := newMCPBridge(mcpclient.Target{})
 	bridge.secretPut = func(request.HTTPRequest) ([]byte, error) {
 		return nil, &StatusError{Method: "PUT", Path: "/v1/secrets/X", Status: "409 Conflict", Code: 409, Body: []byte(`{"error":{"code":"source_locked","message":"locked"}}`)}
 	}
@@ -227,7 +177,7 @@ func TestMCPServeValueFileErrors(t *testing.T) {
 // Other calls, a raw value, and a message that is not a call pass through.
 func TestMCPServeLeavesOtherCallsAlone(t *testing.T) {
 	t.Parallel()
-	bridge := newMCPBridge(mcpTarget{})
+	bridge := newMCPBridge(mcpclient.Target{})
 	for _, msg := range []string{
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"job","arguments":{"action":"list","input":{}}}}`,
@@ -243,7 +193,7 @@ func TestMCPServeLeavesOtherCallsAlone(t *testing.T) {
 // attachmentOut strips the client-side path before the daemon sees the call.
 func TestMCPBridgeAttachmentOut(t *testing.T) {
 	t.Parallel()
-	bridge := newMCPBridge(mcpTarget{})
+	bridge := newMCPBridge(mcpclient.Target{})
 	msg := `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"email","arguments":{"action":"attachment","input":{"message":"01A","attachment":"a1","out":"/tmp/x.pdf"}}}}`
 	path, stripped := bridge.attachmentOut([]byte(msg))
 	if path != "/tmp/x.pdf" {
@@ -297,7 +247,7 @@ func TestMCPBridgeWriteFileReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bridge := newMCPBridge(mcpTarget{})
+	bridge := newMCPBridge(mcpclient.Target{})
 	out, err := bridge.writeFileReply(reply, path)
 	if err != nil {
 		t.Fatal(err)
@@ -324,5 +274,61 @@ func TestMCPBridgeWriteFileReply(t *testing.T) {
 	out, err = bridge.writeFileReply(errReply, path)
 	if err != nil || string(out) != string(errReply) {
 		t.Fatalf("error reply changed: %s %v", out, err)
+	}
+}
+
+func TestMCPInstallDryRun(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Cleanup(func() { home.SetBase("") })
+	if err := os.WriteFile(filepath.Join(dir, "api.json"), []byte(`{"url":"http://127.0.0.1:7777"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCLI(t, nil, "mcp", "install", "--client", "claude-desktop", "--dry-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"claude_desktop_config.json", `"mcpServers"`, `"mcp"`, `"serve"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("claude-desktop dry run omits %q:\n%s", want, out)
+		}
+	}
+	out, err = runCLI(t, nil, "mcp", "install", "--client", "grok", "--dry-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out) != "grok mcp add trebi http://127.0.0.1:7777/mcp" {
+		t.Errorf("grok dry run: %q", out)
+	}
+	if _, err := runCLI(t, nil, "mcp", "install", "--client", "cursor", "--dry-run"); err == nil {
+		t.Error("cursor has no add; it must say so")
+	}
+}
+
+func TestMCPStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != request.BuildMCPClientsPath() {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"clients":[
+			{"client":"claude-desktop","label":"Claude Desktop","present":true,"added":true,"local":true,"entry":"/usr/local/bin/trebi mcp serve","can_add":true},
+			{"client":"grok","label":"Grok CLI","present":false,"added":false,"local":false,"entry":"","can_add":true}
+		],"local_url":"http://127.0.0.1:7433/mcp"}`))
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	out, err := runCLI(t, client, "mcp", "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Claude Desktop", "added", "Grok CLI", "not added", "mcp serve"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status omits %q:\n%s", want, out)
+		}
+	}
+	out, err = runCLI(t, client, "mcp", "status", "--json")
+	if err != nil || !strings.Contains(out, `"local_url"`) {
+		t.Errorf("json passthrough: %v %q", err, out)
 	}
 }
