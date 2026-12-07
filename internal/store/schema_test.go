@@ -670,3 +670,50 @@ func TestMigration95(t *testing.T) {
 		t.Fatal("two names that differ only in case must be refused")
 	}
 }
+
+func TestMigration96(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 95 - baseVersion {
+		if err := applyStep(d, baseVersion+1+i, migrations()[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := []struct{ id, summary, text, eventType, want string }{
+		{"text", `{"id":"1","type":"message"`, "  Hello\nworld  ", "message", "Hello world"},
+		{"json_text", `{"id":"2"`, `{"line":1}`, "state.changed", "State changed"},
+		{"type", `{"id":"3"`, "", "work_item.created", "Work item created"},
+		{"nothing", `{"v":1`, "", "", ""},
+		{"kept", "Already a line", "other", "message", "Already a line"},
+	}
+	for _, r := range rows {
+		if _, err := d.Exec(`INSERT INTO events (id, connector, received_at, summary, trace_id, text, event_type) VALUES (?, 'c', 't', ?, 't', ?, ?)`,
+			r.id, r.summary, r.text, r.eventType); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, r := range rows {
+		var got string
+		if err := s.DB().QueryRow(`SELECT summary FROM events WHERE id = ?`, r.id).Scan(&got); err != nil || got != r.want {
+			t.Errorf("%s: summary %q (err %v), want %q", r.id, got, err, r.want)
+		}
+	}
+}

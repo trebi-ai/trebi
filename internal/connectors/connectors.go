@@ -188,6 +188,7 @@ type NativeMeta struct {
 	Sender   string
 	Type     string
 	Text     string // what a person reads; contains tests it
+	Subject  string // the title of the thread, for example the subject of a mail
 }
 
 // eventRecord is one persisted ingress event. connector is the type and

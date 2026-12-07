@@ -1139,10 +1139,7 @@ func (s *Server) handleRulesFire(w http.ResponseWriter, r *http.Request) {
 	}
 	// Durable event row (same pipeline as connector handleLine)
 	trace := ulid.Make().String()
-	summary := string(raw)
-	if len(summary) > 200 {
-		summary = summary[:200]
-	}
+	summary := connectors.EventSummary(raw)
 	// A connection keeps its type on the event row and its id on the queue.
 	typ, instance := body.Connector, body.Connector
 	if c, err := s.connectors.Lookup(body.Connector); err == nil {
