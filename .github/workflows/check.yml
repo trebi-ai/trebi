@@ -115,10 +115,18 @@ jobs:
           else
             echo "args=" >>"$GITHUB_OUTPUT"
           fi
+      # The runners of a host share HOME. A job HOME gives each job its own binary.
       - uses: golangci/golangci-lint-action@v8
+        env:
+          HOME: ${{ runner.temp }}
         with:
           version: v2.13
-          args: ${{ steps.base.outputs.args }} ./...
+          install-only: true
+          skip-cache: true
+      - name: golangci-lint
+        env:
+          BASE_ARGS: ${{ steps.base.outputs.args }}
+        run: golangci-lint run --allow-parallel-runners $BASE_ARGS ./...
 
   # The ui build tag embeds internal/ui/dist, which is git-ignored. The
   # committed fixture makes this runnable on every push and on fork PRs with
