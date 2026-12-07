@@ -255,8 +255,14 @@ func TestContractFixtures(t *testing.T) {
 	if req.V != 1 || req.From != "ellis-x7k2qm4p@mail.example.com" || req.InReplyTo == "" || req.HTML == "" {
 		t.Errorf("send fixture decoded = %+v", req)
 	}
-	if len(req.Attachments) != 1 || req.Attachments[0].Name != "report.csv" || len(req.Attachments[0].Content) == 0 {
+	if len(req.Attachments) != 2 || req.Attachments[0].Name != "report.csv" || len(req.Attachments[0].Content) == 0 ||
+		req.Attachments[0].ContentID != "" || req.Attachments[1].ContentID != "chart-sleep" || req.Attachments[1].Type != "image/png" {
 		t.Errorf("send fixture attachments = %+v", req.Attachments)
+	}
+	for i := range req.Attachments {
+		if err := req.Attachments[i].normalize(); err != nil {
+			t.Errorf("send fixture attachment %d: %v", i, err)
+		}
 	}
 }
 
