@@ -205,8 +205,8 @@ type Service struct {
 	redactMu    sync.Mutex
 	redactors   map[string]*heldSecrets
 	redactGrace time.Duration
-	// staleRetry paces the retry of endStaleSessions.
-	staleRetry time.Duration
+	// recoverRetry paces the boot reconcile while the visor does not answer.
+	recoverRetry time.Duration
 
 	// host runs the cli sessions: the visor service, or ownHost, a visor in
 	// this process (tests). rt gives the drivers and the plan limits;
@@ -277,17 +277,17 @@ var (
 func New(st *store.Store, composer WakeComposer, fs *files.Service) *Service {
 	s := &Service{
 		st: st, log: slog.Default().With("source", "runs"), fs: fs,
-		sessions:    make(map[string]sessionSnap),
-		launching:   make(map[string]bool),
-		inProcess:   make(map[string]bool),
-		pending:     make(map[string]pendingPrompt),
-		cliRuns:     make(map[string]*cliRun),
-		redactors:   make(map[string]*heldSecrets),
-		redactGrace: redactGrace,
-		staleRetry:  staleRetry,
-		life:        context.Background(),
-		composer:    composer,
-		usage:       harness.NewUsageStore(st),
+		sessions:     make(map[string]sessionSnap),
+		launching:    make(map[string]bool),
+		inProcess:    make(map[string]bool),
+		pending:      make(map[string]pendingPrompt),
+		cliRuns:      make(map[string]*cliRun),
+		redactors:    make(map[string]*heldSecrets),
+		redactGrace:  redactGrace,
+		recoverRetry: recoverRetry,
+		life:         context.Background(),
+		composer:     composer,
+		usage:        harness.NewUsageStore(st),
 	}
 	s.panes = visor.NewPanes(s.SessionHost)
 	return s

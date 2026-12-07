@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,11 +36,11 @@ const apiVersion = "dev"
 // inserted, session not yet registered) as a gone session.
 const cliLaunchGrace = 5 * time.Second
 
-// staleRetry and staleTries pace the retry of endStaleSessions while the
-// visor starts: about five minutes.
+// recoverRetry and recoverTries pace the boot reconcile while the visor
+// starts or replaces itself: about five minutes.
 const (
-	staleRetry = 15 * time.Second
-	staleTries = 20
+	recoverRetry = 15 * time.Second
+	recoverTries = 20
 )
 
 // cliRun is the per-run subprocess runtime state owned by the event pump.
@@ -1486,44 +1488,79 @@ func closeCLISession(sess *visor.Session) {
 // lives gets its pump again. The pump reads the events that the last daemon
 // handled without a write, then continues. Any other live cli run parks with
 // end reason restart (session_gone when it has no session), so that it
-// resumes after boot.
+// resumes after boot. While the visor does not answer, for example during its
+// upgrade, a live run stays live and the reconcile tries again.
 func (s *Service) RecoverCLI(ctx context.Context) {
 	list, err := s.List(ctx, ListOpts{Status: string(StatusRunning), Limit: 500})
 	if err != nil {
 		s.log.Warn("list live runs", "error", err)
 		return
 	}
+	var waiting []*Run
 	for _, run := range list {
-		if run.Runtime != "cli" {
-			continue
-		}
-		if err := s.attachCLI(ctx, run); err != nil {
-			s.log.Info("cli run not attached", "id", run.ID, "reason", err)
-			s.parkRestart(ctx, run, nil, "daemon restart (recovered)")
+		if run.Runtime == "cli" && !s.recoverRun(ctx, run) {
+			waiting = append(waiting, run)
 		}
 	}
-	if err := s.endStaleSessions(ctx); err != nil {
-		s.log.Info("old visor sessions: the visor does not answer; try again later", "error", err)
-		go s.retryStaleSessions(ctx)
+	staleDone := s.endStaleSessions(ctx) == nil
+	if len(waiting) == 0 && staleDone {
+		return
 	}
+	s.log.Info("the visor does not answer; try again later", "waiting_runs", len(waiting), "old_sessions", !staleDone)
+	go s.retryRecover(ctx, waiting, staleDone)
 }
 
-// retryStaleSessions tries endStaleSessions again while the visor starts. It
-// stops at success, after staleTries, or when ctx ends.
-func (s *Service) retryStaleSessions(ctx context.Context) {
-	t := time.NewTicker(s.staleRetry)
+// recoverRun attaches run again, or parks it. It returns false when the visor
+// does not answer, and the run must wait.
+func (s *Service) recoverRun(ctx context.Context, run *Run) bool {
+	err := s.attachCLI(ctx, run)
+	if err == nil {
+		return true
+	}
+	if visorDown(err) {
+		return false
+	}
+	s.log.Info("cli run not attached", "id", run.ID, "reason", err)
+	s.parkRestart(ctx, run, nil, "daemon restart (recovered)")
+	return true
+}
+
+// retryRecover tries again to attach the waiting runs and to end the old
+// sessions. It stops when both are done, after recoverTries, or when ctx
+// ends. At the last try, it parks the runs that still wait.
+func (s *Service) retryRecover(ctx context.Context, waiting []*Run, staleDone bool) {
+	t := time.NewTicker(s.recoverRetry)
 	defer t.Stop()
-	for range staleTries {
+	for range recoverTries {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
-		if s.endStaleSessions(ctx) == nil {
+		waiting = slices.DeleteFunc(waiting, func(run *Run) bool {
+			cur, err := s.Get(ctx, run.ID)
+			return err != nil || cur.Status != StatusRunning || s.recoverRun(ctx, cur)
+		})
+		if !staleDone {
+			staleDone = s.endStaleSessions(ctx) == nil
+		}
+		if len(waiting) == 0 && staleDone {
 			return
 		}
 	}
-	s.log.Warn("old visor sessions: the visor did not answer")
+	s.log.Warn("the visor did not answer", "waiting_runs", len(waiting), "old_sessions", !staleDone)
+	for _, run := range waiting {
+		if cur, err := s.Get(ctx, run.ID); err == nil && cur.Status == StatusRunning {
+			s.parkRestart(ctx, cur, nil, "daemon restart (visor down)")
+		}
+	}
+}
+
+// visorDown reports that err comes from a visor that does not accept a
+// connection.
+func visorDown(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op)
 }
 
 // endStaleSessions ends each suspended or lost visor session that its run no
