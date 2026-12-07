@@ -61,6 +61,8 @@ If the daemon is down: `trebi service start`. If it was never installed: `trebi 
 
 Only these work with the daemon down: `service install|start|stop|status`, `doctor`, `config validate|path|show|set|unset`, `guide`, `mcp config|install` (not `mcp config --remote`), `memory validate|skeleton`, and `workspace list|current|use|unlink`. Everything else fails with a clear message.
 
+To add Trebi to an AI app on this machine, run `trebi mcp status` (which apps have it), then `trebi mcp install --client claude-desktop|claude|codex|grok|opencode|opencode2`. Add `--replace` when the app has a Trebi entry with another address. `claude-desktop` and `opencode` need a restart of the app. The MCP action is `system.mcp_add`, and it works only for a caller on this machine.
+
 Native assistant (no vendor CLI): `trebi config set assistant.native.model claude-sonnet-4-5` and `trebi config set assistant.native.api_key_env ANTHROPIC_API_KEY`. API key only.
 
 ## Troubleshooting map

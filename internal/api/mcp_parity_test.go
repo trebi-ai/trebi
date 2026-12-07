@@ -264,6 +264,7 @@ func mcpTestMux() *http.ServeMux {
 	s.routeHarness(mux)
 	s.routePauses(mux)
 	s.routeMachines(mux)
+	s.routeMCPClients(mux)
 	s.routeOnboarding(mux)
 	s.routeInbox(mux)
 	s.routeOutbox(mux)
@@ -290,7 +291,7 @@ func mcpTestMux() *http.ServeMux {
 // knownFields is every input key the catalog may read. The docs check probes
 // each one against each action: a key that changes the request must be listed.
 var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe list, never mutated
-	{Name: "if_match", Type: "string"}, {Name: "limit", Type: "number"}, {Name: "cursor", Type: "string"},
+	{Name: "if_match", Type: "string"}, {Name: "client", Type: "string"}, {Name: "limit", Type: "number"}, {Name: "cursor", Type: "string"},
 	{Name: "max_bytes", Type: "number"}, {Name: "lines", Type: "number"}, {Name: "encoding", Type: "string"},
 	{Name: "harnesses", Type: "object"}, {Name: "definition", Type: "object"}, {Name: "inputs", Type: "object"},
 	{Name: "harness", Type: "string"}, {Name: "kind", Type: "string"}, {Name: "reason", Type: "string"},

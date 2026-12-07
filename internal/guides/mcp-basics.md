@@ -10,16 +10,18 @@ Trebi's control plane is also an MCP server at `/mcp` (Streamable HTTP, no auth)
 
 Connect with the URL from `~/.trebi/api.json` (`{"url"}`). The daemon serves its whole API without a credential; the bind address is the only gate.
 
-`trebi mcp` writes that config for you. It is **local only** and works with the daemon down:
+`trebi mcp` writes that config for you:
 
 ```bash
 trebi mcp config --client claude          # the config block for one client
 trebi mcp config --client claude --command  # the add command instead
-trebi mcp install --client claude         # runs the add command
+trebi mcp install --client claude         # adds Trebi to the settings of the app
+trebi mcp install --client claude --replace  # replaces an entry with another address
+trebi mcp status                          # which apps on this machine have Trebi
 trebi mcp serve                           # stdio bridge for a client without HTTP
 ```
 
-Every `mcp` command is **local only**, except `trebi mcp config --remote`. Clients: `claude`, `codex`, `opencode`, `cursor`, `vscode`, and `json` for the raw url. `install` covers `claude`, `codex`, and `opencode`.
+Every `mcp` command is **local only**, except `trebi mcp config --remote`. `install` stays local and works with the daemon down. `status` asks the daemon. Clients: `claude-desktop`, `claude`, `codex`, `grok`, `opencode`, `opencode2`, `cursor`, `vscode`, and `json` for the raw url. `install` covers `claude-desktop`, `claude`, `codex`, `grok`, `opencode`, and `opencode2`. `claude-desktop` and `opencode` need a restart of the app. `system.mcp_add` does the same as `install`, but only for a caller on this machine.
 
 ## Remote access (Pro Cloud)
 
@@ -49,6 +51,7 @@ CLI area names that differ from the tool name:
 | `service status` | `system.health` |
 | `service version` | `system.version` |
 | `cloud status` / `link` / `unlink` / `addresses` | `system.cloud_status` / `cloud_link` / `cloud_unlink` / `cloud_addresses` |
+| `mcp status` / `mcp install` | `system.mcp_clients` / `system.mcp_add` |
 | `hooks create` / `list` / `delete` | `system.hook_create` / `hook_list` / `hook_delete` |
 | `harness auth status` / `login` / `logout` / `mode` / `cancel` | `harness.auth` / `login_start` / `logout` / `patch` / `login_cancel` |
 | `job/agent/assistant memory log add` / `log delete` | same tool: `memory_add` / `memory_delete` (on `assistant`, `job`, or `agent`; `system` has no memory actions) |

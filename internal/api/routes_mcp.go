@@ -4,14 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
+	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/mcpclient"
 	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -20,6 +26,119 @@ import (
 // mux, not the outer auth layer.
 func (s *Server) routeMCP(mux *http.ServeMux) {
 	mux.Handle("/mcp", s.mcpHTTP)
+}
+
+// routeMCPClients holds the routes that show and change which AI apps use
+// Trebi. It is apart from routeMCP, which mounts the handler of the protocol.
+func (s *Server) routeMCPClients(mux *http.ServeMux) {
+	mux.HandleFunc("GET /v1/mcp/clients", s.handleMCPClients)
+	mux.HandleFunc("POST /v1/mcp/clients/{client}/add", s.handleMCPClientAdd)
+}
+
+// mcpNetwork tells whether other machines can reach this daemon, so that an
+// app on another machine can use Trebi.
+type mcpNetwork struct {
+	Configured    bool   `json:"configured"`
+	TLS           bool   `json:"tls"`
+	Insecure      bool   `json:"insecure"`
+	On            bool   `json:"on"`
+	URL           string `json:"url"`
+	RestartNeeded bool   `json:"restart_needed"`
+}
+
+// mcpNetwork compares the config with the bound listener.
+func (s *Server) mcpNetwork() mcpNetwork {
+	var n mcpNetwork
+	cfg, err := config.Load()
+	if err != nil || cfg == nil {
+		cfg = &config.Config{}
+	}
+	n.Configured = !cfg.API.Loopback()
+	n.TLS = cfg.API.TLSEnabled()
+	n.Insecure = cfg.API.TLS.Insecure
+	if s.listener == nil {
+		return n
+	}
+	host, port, err := net.SplitHostPort(s.listener.Addr().String())
+	if err != nil {
+		return n
+	}
+	ip := net.ParseIP(host)
+	n.On = ip == nil || !ip.IsLoopback()
+	if ip != nil && n.On && !ip.IsUnspecified() {
+		n.URL = s.boundMCPURL()
+	}
+	n.RestartNeeded = s.bindDiffers(cfg.API, ip, port)
+	return n
+}
+
+// bindDiffers reports whether the config asks for another host, port, or TLS
+// than the listener has. A host name that is not an IP is not compared.
+func (s *Server) bindDiffers(cfg config.APIConfig, bound net.IP, port string) bool {
+	if cfg.TLSEnabled() != (s.scheme == "https") {
+		return true
+	}
+	if p := cfg.PortOrDefault(); p != 0 && strconv.Itoa(p) != port {
+		return true
+	}
+	want := net.ParseIP(cfg.HostOrDefault())
+	if want == nil && cfg.Loopback() {
+		want = net.IPv4(127, 0, 0, 1)
+	}
+	if want == nil || bound == nil {
+		return false
+	}
+	sameLoopback := want.IsLoopback() && bound.IsLoopback()
+	sameWildcard := want.IsUnspecified() && bound.IsUnspecified()
+	return !want.Equal(bound) && !sameLoopback && !sameWildcard
+}
+
+func (s *Server) handleMCPClients(w http.ResponseWriter, r *http.Request) {
+	target := mcpclient.Target{URL: s.boundMCPURL(), Exe: s.exe}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"clients":   s.mcpClients.List(r.Context(), target),
+		"local_url": target.URL,
+		"exe":       s.exe,
+		"network":   s.mcpNetwork(),
+	})
+}
+
+func (s *Server) handleMCPClientAdd(w http.ResponseWriter, r *http.Request) {
+	if !onThisMachine(r) {
+		writeForbidden(w, "Adding Trebi to an app works only on this machine.")
+		return
+	}
+	id, err := mcpclient.ParseID(r.PathValue("client"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	var body struct {
+		Replace bool `json:"replace"`
+	}
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	res, err := s.mcpClients.Add(r.Context(), id, mcpclient.Target{URL: s.boundMCPURL(), Exe: s.exe}, body.Replace)
+	var other *mcpclient.OtherEntryError
+	var cmdErr *mcpclient.CommandError
+	switch {
+	case errors.Is(err, mcpclient.ErrNotPresent):
+		writeErr(w, http.StatusNotFound, "not_found", id.Label()+" is not on this machine. Install "+id.Label()+" first.")
+	case errors.Is(err, mcpclient.ErrNoAdd), errors.Is(err, mcpclient.ErrJSONC):
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+	case errors.As(err, &other):
+		writeErrDetails(w, http.StatusConflict, "conflict", err.Error(), map[string]string{"entry": other.Entry})
+	case errors.As(err, &cmdErr):
+		writeErr(w, http.StatusBadGateway, "unavailable", err.Error())
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	default:
+		if !res.Already {
+			s.appendBus(r.Context(), store.BusEvent{Topic: "system.mcp_client_added", Attrs: map[string]string{"client": string(id)}})
+		}
+		writeJSON(w, http.StatusOK, res)
+	}
 }
 
 // newMCPHandler builds the stateless streamable HTTP handler over the

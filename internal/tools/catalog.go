@@ -3935,6 +3935,20 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildCloudUnlink(confirm), nil
 			}),
+			"mcp_clients": act("GET /v1/mcp/clients", Input{}, func(Input) (request.HTTPRequest, error) {
+				return mcpGet(request.BuildMCPClientsPath()), nil
+			}),
+			"mcp_add": act("POST /v1/mcp/clients/{client}/add", Input{"client": "claude-desktop"}, func(in Input) (request.HTTPRequest, error) {
+				client, err := in.reqStr("client")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				replace, err := in.flag("replace")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildMCPClientAdd(client, replace), nil
+			}),
 			"hook_create": act("POST /v1/hooks", Input{"workspace": "ws1", "label": "deploy"}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.reqStrs("workspace", "label")
 				if err != nil {

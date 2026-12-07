@@ -82,12 +82,13 @@ The daemon also serves Streamable HTTP MCP at `/mcp`. The daemon must be running
 ```bash
 trebi mcp config --client claude             # the config block
 trebi mcp config --client claude --command   # the add command
-trebi mcp install --client claude            # runs the add command
+trebi mcp install --client claude            # adds Trebi to the settings of the app
+trebi mcp status                             # which apps on this machine have Trebi
 trebi mcp serve                              # stdio bridge for a client without HTTP
 trebi mcp config --remote                    # the Trebi Cloud URL for Claude and ChatGPT (Pro Cloud)
 ```
 
-Clients: `claude`, `codex`, `opencode`, `opencode2`, `cursor`, `vscode`, and `json` for the raw url. The sections below show the same blocks, filled in by hand.
+Clients: `claude-desktop`, `claude`, `codex`, `grok`, `opencode`, `opencode2`, `cursor`, `vscode`, and `json` for the raw url. `install` covers all of them except `cursor`, `vscode`, and `json`. `claude-desktop` and `opencode` need a restart of the app. An entry that has another address needs `--replace`. The sections below show the same blocks, filled in by hand.
 
 ```bash
 trebi service status --json          # confirms the API is up
@@ -101,11 +102,11 @@ Tools take `{"action": "<name>", "input": {…}}`. Call `docs` on a tool for its
 ### OpenCode
 
 ```bash
-trebi mcp config --client opencode  --command   # opencode mcp add trebi --url "$URL"
+trebi mcp install --client opencode             # merges the entry into ~/.config/opencode/opencode.json
 trebi mcp config --client opencode2 --command   # opencode2 mcp add trebi --url "$URL"
 ```
 
-Neither binary has a `--global` flag: `mcp add` writes `./opencode.json` in the current directory, so add the printed block to `~/.config/opencode/opencode.json` for a user-wide server. `--client opencode` prints the 1.x shape (`mcp.trebi`); `--client opencode2` prints the 2.x shape (`mcp.servers.trebi`), which is what the beta writes itself. OpenCode defaults remote servers to OAuth; this daemon has none, so both set `"oauth": false`:
+`mcp add` has no `--global` flag: it writes `./opencode.json` in the current directory. So `--client opencode` makes Trebi merge the 1.x shape (`mcp.trebi`) into `~/.config/opencode/opencode.json` itself. It keeps every other key and refuses a file that has comments (`opencode.jsonc`). `--client opencode2` prints the 2.x shape (`mcp.servers.trebi`), which is what the beta writes itself. OpenCode defaults remote servers to OAuth; this daemon has none, so both set `"oauth": false`:
 
 ```jsonc
 {
@@ -159,6 +160,19 @@ url = "http://127.0.0.1:<port>/mcp"
 
 Do not run `codex mcp login trebi`.
 
+### Grok CLI
+
+```bash
+trebi mcp install --client grok     # grok mcp add trebi "$URL"
+```
+
+Or in `~/.grok/config.toml`:
+
+```toml
+[mcp_servers.trebi]
+url = "http://127.0.0.1:<port>/mcp"
+```
+
 ### Cursor
 
 `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` (this project):
@@ -192,7 +206,7 @@ Or **MCP: Add Server** → HTTP, URL `$URL`.
 
 ### Claude Desktop
 
-`~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows). If the app accepts remote HTTP:
+`trebi mcp install --client claude-desktop` adds a stdio entry that runs `trebi mcp serve`. It keeps every other setting and saves the first copy of the file as `claude_desktop_config.json.trebi.bak`. To edit by hand, use `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows). If the app accepts remote HTTP:
 
 ```json
 {
