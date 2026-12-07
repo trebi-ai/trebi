@@ -118,6 +118,13 @@ func TestLinesMappedColumns(t *testing.T) {
 			t.Fatalf("column %d = %q, want NULL", i, c.String)
 		}
 	}
+	// The summary is the text, never the raw JSON that a line without a text path keeps as its text.
+	for eventID, want := range map[string]string{mustEventID(t, st, "m1"): "hi", id: "Event"} {
+		var summary string
+		if err := st.DB().QueryRow(`SELECT summary FROM events WHERE id=?`, eventID).Scan(&summary); err != nil || summary != want {
+			t.Fatalf("summary = %q (err %v), want %q", summary, err, want)
+		}
+	}
 
 	// A stored event gets the built-in vars back.
 	ev, err := svc.StoredGateEvent(ctx, mustEventID(t, st, "m1"))
@@ -546,5 +553,34 @@ func writeAgentFile(t *testing.T, wsPath, name string) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, "AGENT.md"), []byte("---\nharness: fake\n---\n\nRun.\n"), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEventRecordSummary(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("é", eventSummaryMax+10)
+	cases := []struct {
+		name string
+		rec  eventRecord
+		want string
+	}{
+		{"first line", eventRecord{text: "\n  Hello   there\nsecond line", subject: "Subject"}, "Hello there"},
+		{"subject", eventRecord{subject: "Weekly report", eventType: "mail.received"}, "Weekly report"},
+		{"json text", eventRecord{text: `{"id":1,"type":"x"}`, eventType: "state.changed"}, "State changed"},
+		{"type sender room", eventRecord{eventType: "work_item.created", sender: "Ana", roomName: "trebi"}, "Work item created from Ana in trebi"},
+		{"nothing", eventRecord{}, "Event"},
+		{"cut at a rune", eventRecord{text: long}, strings.Repeat("é", eventSummaryMax-1) + "…"},
+	}
+	for _, c := range cases {
+		if got := c.rec.summary(); got != c.want {
+			t.Errorf("%s: summary %q, want %q", c.name, got, c.want)
+		}
+	}
+	raw := []byte(`{"id":"1","type":"message","sender":{"id":"u1","name":"Ana"},"room":{"id":"r","name":"Kids Music"}}`)
+	if got := EventSummary(raw); got != "Message from Ana in Kids Music" {
+		t.Errorf("EventSummary of a protocol event: %q", got)
+	}
+	if got := EventSummary([]byte(`{"anything":true}`)); got != "Event" {
+		t.Errorf("EventSummary of other JSON: %q", got)
 	}
 }

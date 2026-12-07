@@ -197,7 +197,7 @@ func (s *Service) InjectNative(ctx context.Context, name string, payload any, me
 	rec.sourceID, rec.identity = meta.SourceID, meta.Identity
 	rec.room, rec.thread = meta.Room, meta.Thread
 	rec.sender, rec.eventType = meta.Sender, meta.Type
-	rec.text, rec.root = meta.Text, cmp.Or(meta.Thread, meta.SourceID)
+	rec.text, rec.root, rec.subject = meta.Text, cmp.Or(meta.Thread, meta.SourceID), meta.Subject
 	inserted, err := s.recordEvent(ctx, &rec, recordOpts{})
 	if err != nil {
 		return "", err
@@ -289,6 +289,61 @@ func (r *eventRecord) fillProtocol(ev protocol.Event) {
 		r.sender = cmp.Or(ev.Sender.Name, ev.Sender.ID)
 		r.bot, r.self = ev.Sender.Bot, ev.Sender.Self
 	}
+}
+
+// eventSummaryMax caps the summary of an event, in runes.
+const eventSummaryMax = 200
+
+// summary is the one line that a list shows for the event: the first line
+// of the text, else the subject, else the type with the sender and the
+// room. It is never raw JSON.
+func (r eventRecord) summary() string {
+	line := firstLine(r.text)
+	if looksLikeJSON(line) {
+		line = ""
+	}
+	line = cmp.Or(line, r.subject)
+	if line == "" {
+		line = typeWords(r.eventType)
+		if r.sender != "" {
+			line += " from " + r.sender
+		}
+		if r.roomName != "" {
+			line += " in " + r.roomName
+		}
+	}
+	line = strings.Join(strings.Fields(line), " ")
+	if runes := []rune(line); len(runes) > eventSummaryMax {
+		line = string(runes[:eventSummaryMax-1]) + "…"
+	}
+	return line
+}
+
+// EventSummary is the summary of an event that does not pass the ingest,
+// for example a test fire. A trebi-connector/1 event gives its fields.
+func EventSummary(raw []byte) string {
+	var rec eventRecord
+	var ev protocol.Event
+	if json.Unmarshal(raw, &ev) == nil {
+		rec.fillProtocol(ev)
+	}
+	return rec.summary()
+}
+
+// typeWords is "message" → "Message", "state.changed" → "State changed".
+func typeWords(eventType string) string {
+	words := strings.Join(strings.Fields(strings.NewReplacer(".", " ", "_", " ", "-", " ").Replace(eventType)), " ")
+	if words == "" {
+		return "Event"
+	}
+	return strings.ToUpper(words[:1]) + words[1:]
+}
+
+// looksLikeJSON is true for a JSON object or array. A lines connector with
+// no text path keeps the whole line as the text.
+func looksLikeJSON(s string) bool {
+	s = strings.TrimSpace(s)
+	return (strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[")) && json.Valid([]byte(s))
 }
 
 // vars is the built-in var set of a protocol event or a mapped lines event
@@ -472,10 +527,7 @@ type recordOpts struct {
 // the bus lock, so ids commit in order and an `after` reader skips none.
 func (s *Service) recordEvent(ctx context.Context, rec *eventRecord, opts recordOpts) (inserted bool, err error) {
 	name := rec.connector
-	summary := rec.raw
-	if len(summary) > 200 {
-		summary = summary[:200]
-	}
+	summary := rec.summary()
 	s.st.LockBus()
 	rec.id = ulid.Make().String()
 	rec.receivedAt = time.Now().UTC().Format(time.RFC3339Nano)

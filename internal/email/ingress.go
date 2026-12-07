@@ -551,6 +551,7 @@ func (g *Ingress) inject(ctx context.Context, msg IngressMessage, room string) {
 		Identity: strings.ToLower(strings.TrimSpace(msg.From)),
 		Room:     room,
 		Thread:   ThreadRoot(msg),
+		Subject:  msg.Subject,
 	}); err != nil {
 		g.log.Warn("email.inject", "id", msg.ID, "error", err)
 	}

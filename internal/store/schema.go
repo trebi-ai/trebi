@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 95
+const SchemaVersion = 96
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -215,6 +215,15 @@ func migrations() []string {
 		CREATE UNIQUE INDEX share_passwords_name ON share_passwords(lower(name));
 		ALTER TABLE artifact_shares ADD COLUMN access TEXT NOT NULL DEFAULT 'password';
 		ALTER TABLE artifact_shares ADD COLUMN password_id TEXT NOT NULL DEFAULT '';`,
+		// 96: the summary of an event was the start of its raw JSON. It becomes the text on one line, else the type. The quoted line break is a literal newline, so the SQL stays portable.
+		`UPDATE events SET summary = CASE
+			WHEN TRIM(COALESCE(text, '')) <> '' AND SUBSTR(TRIM(text), 1, 1) NOT IN ('{', '[')
+				THEN TRIM(SUBSTR(REPLACE(TRIM(text), '
+', ' '), 1, 200))
+			WHEN COALESCE(event_type, '') <> ''
+				THEN UPPER(SUBSTR(event_type, 1, 1)) || SUBSTR(REPLACE(REPLACE(event_type, '.', ' '), '_', ' '), 2)
+			ELSE '' END
+		WHERE SUBSTR(COALESCE(summary, ''), 1, 1) IN ('{', '[');`,
 	}
 }
 
