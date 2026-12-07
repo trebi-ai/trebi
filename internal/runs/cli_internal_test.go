@@ -3,6 +3,7 @@ package runs
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -196,7 +197,7 @@ func TestStaleSessionsRetry(t *testing.T) {
 	}
 	defer st.Close()
 	s := New(st, nil, nil)
-	s.staleRetry = 10 * time.Millisecond
+	s.recoverRetry = 10 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	run, err := s.Create(ctx, CreateOpts{WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "claude"})
@@ -222,5 +223,83 @@ func TestStaleSessionsRetry(t *testing.T) {
 	})
 	if stopped != "ses_old" {
 		t.Fatalf("stopped %s", stopped)
+	}
+}
+
+// downHost refuses the connection until down reaches 0. Then it has no
+// sessions.
+type downHost struct {
+	visor.Host
+	mu    sync.Mutex
+	down  int
+	calls int
+}
+
+func (h *downHost) Session(context.Context, string) (agentvisor.Session, error) {
+	if err := h.answer(); err != nil {
+		return agentvisor.Session{}, err
+	}
+	return agentvisor.Session{}, agentvisor.ErrNotFound
+}
+
+func (h *downHost) Sessions(context.Context, agentvisor.Filter) ([]agentvisor.Session, error) {
+	return nil, h.answer()
+}
+
+func (h *downHost) answer() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls++
+	if h.down == 0 {
+		return nil
+	}
+	h.down--
+	return &net.OpError{Op: "dial", Net: "unix", Err: os.ErrNotExist}
+}
+
+// A live cli run stays live while the visor does not answer at boot, as
+// during a visor upgrade. It parks when the visor answers without its
+// session, or when the visor does not answer in time.
+func TestRecoverWaitsForVisor(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		down int
+	}{
+		{"the visor answers", 4},
+		{"the visor stays down", 1000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			s := New(st, nil, nil)
+			s.recoverRetry = 10 * time.Millisecond
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			run, err := s.Create(ctx, CreateOpts{WorkspaceID: "ws", JobID: "demo", JobName: "demo", Harness: "codex", Runtime: "cli"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.DB().ExecContext(ctx, `UPDATE runs SET status=?, session_id=?, visor_session_id=? WHERE id=?`, string(StatusRunning), "thread", "ses_live", run.ID); err != nil {
+				t.Fatal(err)
+			}
+			host := &downHost{down: tc.down}
+			s.SetSessionHost(host)
+			s.RecoverCLI(ctx)
+			if got, _ := s.Get(ctx, run.ID); got.Status != StatusRunning {
+				t.Fatalf("at boot: status=%s end=%s", got.Status, got.EndReason)
+			}
+			waittest.Until(t, "the run parks", func() bool {
+				got, _ := s.Get(ctx, run.ID)
+				return got.Status == StatusParked && got.EndReason == EndRestart
+			})
+			host.mu.Lock()
+			defer host.mu.Unlock()
+			if host.calls < min(tc.down, 2*recoverTries) {
+				t.Fatalf("visor calls %d", host.calls)
+			}
+		})
 	}
 }
