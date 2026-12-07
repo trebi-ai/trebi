@@ -91,7 +91,7 @@ func channelCommand() *cli.Command {
 			},
 			{
 				Name:  "new-thread",
-				Usage: "make a thread in a room",
+				Usage: "make a thread in a room and print its id (--json: .thread.id)",
 				Flags: []cli.Flag{
 					via(), workspace(),
 					&cli.StringFlag{Name: "room", Required: true, Usage: "room id"},
