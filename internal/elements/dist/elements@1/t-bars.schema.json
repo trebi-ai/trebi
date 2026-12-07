@@ -1,0 +1,106 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://catalog.trebi.ai/schema/t-bars.schema.json",
+	"title": "t-bars",
+	"description": "The body of a t-bars block: rows of horizontal bars with no dataset. The page element and the mail renderer of trebi draw the same block. Unknown keys are ignored.",
+	"type": "object",
+	"additionalProperties": true,
+	"required": ["rows"],
+	"$defs": {
+		"color": {
+			"description": "A palette index from 1 to 8 (--t-chart-N), or a hex color #rgb or #rrggbb. Any other value is palette 1.",
+			"type": ["integer", "string"]
+		}
+	},
+	"properties": {
+		"title": { "description": "The heading line of the block.", "type": "string" },
+		"min": { "description": "The value at the start of the track. Default 0.", "type": "number" },
+		"max": {
+			"description": "The value at the end of the track. Default: the largest value of the rows that are not stacked. A value outside min to max fills 0% or 100%.",
+			"type": "number"
+		},
+		"unit": {
+			"description": "The text after the number when a row has no text, for example \" h\". It is not separated by a space.",
+			"type": "string"
+		},
+		"format": {
+			"description": "The number of fixed decimals is the count of characters after the last \".\": \"0.0\" gives 1, \"0\" gives 0. With no format, the number shows as it is.",
+			"type": "string"
+		},
+		"band": {
+			"description": "A shaded range on each track, from from to to.",
+			"type": "object",
+			"required": ["from", "to"],
+			"properties": {
+				"from": { "type": "number" },
+				"to": { "type": "number" },
+				"label": { "description": "The key text of the band, next to the title.", "type": "string" }
+			}
+		},
+		"ref": {
+			"description": "A dashed reference line on each track at value.",
+			"type": "object",
+			"required": ["value"],
+			"properties": {
+				"value": { "type": "number" },
+				"label": { "description": "The key text of the line, next to the title.", "type": "string" }
+			}
+		},
+		"color": { "$ref": "#/$defs/color", "description": "The bar color. Default palette 1." },
+		"tones": {
+			"description": "[a, b]: a value below a is warn, a value at or above b is good, a value between is the bar color. A row tone wins.",
+			"type": "array",
+			"items": { "type": "number" },
+			"minItems": 2,
+			"maxItems": 2
+		},
+		"invert": { "description": "true swaps warn and good of tones.", "type": "boolean" },
+		"series": {
+			"description": "The parts of a stacked row, in the order of its values. Series N has palette N when it has no color.",
+			"type": "array",
+			"items": {
+				"type": "object",
+				"required": ["name"],
+				"properties": {
+					"name": { "type": "string" },
+					"color": { "$ref": "#/$defs/color" }
+				}
+			}
+		},
+		"legend": {
+			"description": "false hides the legend of the series. Default true when series is set.",
+			"type": "boolean"
+		},
+		"rows": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"required": ["label"],
+				"properties": {
+					"label": { "type": "string" },
+					"value": {
+						"description": "The value of a plain bar. A row with no value and no values shows \"no data\".",
+						"type": ["number", "null"]
+					},
+					"values": {
+						"description": "A stacked row: one value for each series. The row fills 100% of the track, and each part is its share of the sum. The number of the row is the sum. A null is 0.",
+						"type": "array",
+						"items": { "type": ["number", "null"] }
+					},
+					"text": {
+						"description": "The text at the end of the row. It replaces the number and the unit.",
+						"type": "string"
+					},
+					"tone": {
+						"description": "good, warn, bad, info or neutral. It replaces the bar color and colors the text. An unknown tone is neutral.",
+						"type": "string"
+					},
+					"note": {
+						"description": "A short text in a column between the label and the track.",
+						"type": "string"
+					}
+				}
+			}
+		}
+	}
+}
