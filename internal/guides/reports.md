@@ -40,7 +40,7 @@ The `report` block has these keys. All keys are optional.
     "subject": "Cars in {{.city}}: {{len .cars}} new",
     "to": ["ana@example.com"],
     "locale": "pt-BR",
-    "theme": {"accent": "#0f766e", "logo": "https://acme.com/logo.png", "footer": "Acme Ops"}
+    "theme": {"accent": "#0f766e", "logo": "https://acme.com/logo.png", "footer": "Acme Ops", "palette": ["#4b4fd6", "#1d9a6c"], "font": "Inter", "radius": 8}
   }
 }
 ```
@@ -49,7 +49,7 @@ The `report` block has these keys. All keys are optional.
 - `subject` is a Go template on the data. Trebi puts it on one line. A job run always uses this subject.
 - `to` is the list of recipients when a send gives no `--to`. The send gate checks these addresses too.
 - `locale` sets the number, money, and date format. The default is `en-US`.
-- `theme` has the keys of `email.style` (`accent`, `logo`, `footer`). It changes only the keys that it sets, over the `email.style` of the workspace and of the agent.
+- `theme` has the keys of `email.style` (`accent`, `logo`, `footer`, `palette`, `font`, `radius`). It changes only the keys that it sets, over the `email.style` of the workspace and of the agent. `accent`, `logo`, and `footer` change the mail. `palette` (1 to 8 colors such as `#4b4fd6`) sets the series colors, `font` (one font family name) sets the text font, and `radius` (0 to 24 px) sets the corners. These three change the page and the mail. The chart image in a mail uses `palette`, but it keeps the Inter font.
 
 The schema is a JSON Schema object. The data is one JSON object. Use `required` for each key that the template reads with `.key`.
 
@@ -90,10 +90,30 @@ Each partial starts and ends with a new line. Put each call on its own line. Tre
 | Partial | Call | Result |
 |---|---|---|
 | `card` | `{{template "card" (dict "heading" .name "subtitle" (brl .price) "image" .photo "facts" (list (dict "label" "Year" "value" .year)))}}` | a `t-card` block. The keys are `heading`, `href`, `subtitle`, `badge`, `tone` (`good`, `warn`, `bad`, `info`), `tag`, `facts` (a list of text or of `label` and `value`), `image`, and `text` (Markdown) |
-| `kpi` | `{{template "kpi" (dict "label" "Cars" "value" (len .cars) "delta" "+3" "tone" "good")}}` | one literal `t-kpi` block. The keys are `label`, `value`, `delta`, and `tone` |
+| `kpi` | `{{template "kpi" (dict "label" "Resting HR" "value" 64 "unit" "bpm" "delta" "+3" "tone" "good" "spark" (pluck .days "rhr"))}}` | one literal `t-kpi` tile. The keys are `label`, `value`, `unit` (small text after the value), `delta` (a pill), `tone` (`good`, `warn`, `bad`, `info`; with no tone, `+` is good and `-` is bad), `spark` (a list of numbers for a small trend line on the page; the mail omits it), and `color` (the color of the trend line) |
 | `kpis` | `{{template "kpis" (list (dict "label" "Cars" "value" 12) (dict "label" "Low" "value" (brl 50000)))}}` | one `kpi` for each item. A mail shows them as tiles, three on a row |
 | `table` | `{{template "table" (dict "columns" (list (dict "key" "name" "label" "Car") (dict "key" "price" "label" "Price" "align" "right")) "rows" .cars)}}` | a Markdown table. `label` is optional. `align` is `left`, `right`, or `center`. Trebi escapes each cell |
 | `callout` | `{{template "callout" (dict "kind" "warning" "text" "Prices change each day.")}}` | an alert. `kind` is `note` (the default), `tip`, `important`, `warning`, or `caution` |
+| `bars` | `{{template "bars" (dict "title" "Hours asleep" "rows" .days "key" "hours" "label" "day" "date" "Mon" "format" "0.0" "unit" " h" "max" 9.5 "band" (dict "from" 7 "to" 9 "label" "7–9 h") "tones" (list 6 7))}}` | a `t-bars` block: one colored bar for each item of `rows`. See "Bars" below |
+| `chart` | `{{template "chart" (dict "title" "Resting HR" "spec" (dict "mark" "line" "x" (dict "field" "day") "y" (dict "field" "rhr")) "values" .days "height" 220)}}` | a `t-chart` block with its rows in the block. `spec` is a trebi-chart/1 spec. `values` is a list of objects, `height` is 40 to 2000 px, and `title` fills an empty `spec.title`. A category x axis with no `sort` keeps the order of the rows. A mail shows the chart as an image |
+
+### Bars
+
+The `bars` partial writes one `t-bars` block from a list of items.
+
+- `rows` is the list. `key` names the value field of each item. A field can be a dotted path, such as `stages.deep`. An item with no value shows "no data".
+- `series` makes stacked bars: a list of `name`, `key`, and `color`. Each bar fills the track, and each part is its share of the sum. A legend shows the names.
+- `label` names the label field (the default is `label`). `date` formats that field with a Go layout, for example `"Mon"` or `"Mon 02/01"`.
+- `text`, `note`, and `tone` name item fields. `text` replaces the number at the end of the bar. `note` is a short column between the label and the bar. `tone` is `good`, `warn`, `bad`, or `info`, and it colors the bar.
+- `min` and `max` set the range of the track. The default `max` is the largest value.
+- `unit` comes after the number. `format` sets the decimals: `"0"` or `"0.0"`. It adds no group marks. For a number such as 3,349, put the text in a field and name it with `text`.
+- `band` (`from`, `to`, `label`) shades a range. `ref` (`value`, `label`) draws a dashed line. The labels show next to the title.
+- `color` is a palette index from 1 to 8 or a color such as `#2668b8`. `tones` is `[a, b]`: a value below `a` is warn, a value at or above `b` is good. `invert` true swaps warn and good. `legend` false hides the legend.
+
+```text
+{{template "bars" (dict "title" "Stages" "rows" .nights "label" "day" "date" "Mon 02/01" "text" "hours" "note" "span"
+  "series" (list (dict "name" "Deep" "key" "stages.deep" "color" "#2c3e9e") (dict "name" "REM" "key" "stages.rem") (dict "name" "Light" "key" "stages.light")))}}
+```
 
 ### Functions
 
@@ -117,6 +137,7 @@ Each partial starts and ends with a new line. Put each call on its own line. Tre
 | `replace` | `replace .repo "/" " / "` | the text with each `/` replaced |
 | `add`, `sub`, `mul`, `div` | `div .total .count` | the result as a number. `div` by zero is an error |
 | `tone` | `tone .late 3 10` | `good` below 3, `warn` from 3, `bad` from 10. When the second number is larger than the third, a lower value is worse |
+| `pluck` | `pluck .days "rhr"` | a list of the `rhr` field of each item. An item with no field gives no value. Use it for `spark` |
 
 ### Numbers and zero
 
@@ -134,7 +155,14 @@ A `{{define}}` with the name of a house partial replaces it in this report:
 {{range .cars}}{{template "card" (dict "heading" .name "subtitle" (brl .price))}}{{end}}
 ```
 
-To change the colors, the logo, or the footer of the mail, set `report.theme`. Do not put HTML or a style in the template. Trebi removes raw HTML from the Markdown.
+You can change the look in four layers. Use the first layer that does the change:
+
+1. `report.theme`: the palette, the font, the corners, the accent, the logo, and the footer.
+2. The keys of an element: `color`, `tones`, `band`, and `unit` of `bars`, or the `spec` of `chart`.
+3. A `{{define}}` that replaces a partial.
+4. The `option` key of a chart spec: a raw Apache ECharts option. It changes the page and the chart image of the mail.
+
+Do not put HTML or a style in the template. Trebi removes raw HTML from the Markdown.
 
 ## Save the report
 
@@ -201,7 +229,7 @@ On each fill, Trebi copies the `https` `image` of each card into `assets/` of th
 
 ## The mail
 
-A mail cannot run the elements. A `t-card` and a literal `t-kpi` show as static parts. A `t-table` or a `t-chart` with a dataset becomes a table of its first 20 rows. Another element becomes a link to the report. The mail has a button that opens the full report.
+A mail cannot run the elements. A `t-card`, a `t-bars`, and a literal `t-kpi` show as static parts. A `t-chart` with `values`, or with a dataset of at most 5,000 rows, shows as an image in the mail. A mail has at most 8 chart images. When a chart image fails or the mail has 8 images, the chart becomes a table of its first 20 rows. A `t-table` with a dataset becomes a table of its first 20 rows. Another element becomes a link to the report. The mail has a button that opens the full report.
 
 Trebi adds a trace footer to each mail from a run or a conversation. It names the job, the agent, or the assistant, links the run, and links the report version. The text part ends with the same lines. Do not write a footer, a run link, or a report link in the template. The links use `ui.public_url`, else the address of the daemon.
 

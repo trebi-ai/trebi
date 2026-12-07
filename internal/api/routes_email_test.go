@@ -23,6 +23,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/contacts"
+	"github.com/trebi-ai/trebi/internal/elements"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -947,7 +948,11 @@ func startEmailAPI(t *testing.T) *emailAPIServer {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	s := api.New(st, api.Options{})
+	lib, err := elements.New(elements.FS()) // report mails draw chart images
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := api.New(st, api.Options{Elements: lib})
 	addr, err := s.ListenAndServe("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

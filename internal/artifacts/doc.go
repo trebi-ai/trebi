@@ -19,6 +19,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/elements"
 	"github.com/trebi-ai/trebi/internal/email"
+	"github.com/trebi-ai/trebi/internal/job"
 )
 
 // DocEntry is the entry file of a doc when the manifest names none.
@@ -255,6 +256,7 @@ const docMarker = "<!--trebi:doc-->"
 //nolint:gochecknoglobals // static table, never mutated
 var skelHeights = map[string]int{
 	"t-chart": 280, "t-kpi": 88, "t-table": 240, "t-form": 120, "t-ask": 120, "t-param": 40, "t-button": 40, "t-card": 120,
+	"t-bars": 160,
 }
 
 // docPreview renders the Markdown of a doc into the light DOM of the viewer
@@ -311,21 +313,56 @@ func docPreview(src []byte) []byte {
 }
 
 // skelHeight gives the skeleton height of a block. A chart takes a numeric
-// height from its body.
+// height from its body. A bars block grows with its rows.
 func skelHeight(element string, body []byte) (int, bool) {
 	h, ok := skelHeights[element]
-	if !ok || element != "t-chart" {
+	if !ok {
 		return h, ok
 	}
-	var spec struct {
-		Height json.Number `json:"height"`
-	}
-	if json.Unmarshal(body, &spec) == nil {
-		if v, err := spec.Height.Float64(); err == nil && v >= 40 && v <= 2000 {
-			h = int(v)
+	switch element {
+	case "t-chart":
+		var spec struct {
+			Height json.Number `json:"height"`
+		}
+		if json.Unmarshal(body, &spec) == nil {
+			if v, err := spec.Height.Float64(); err == nil && v >= 40 && v <= 2000 {
+				h = int(v)
+			}
+		}
+	case "t-bars":
+		var bars struct {
+			Rows []json.RawMessage `json:"rows"`
+		}
+		if json.Unmarshal(body, &bars) == nil && len(bars.Rows) > 0 {
+			h = min(32+26*len(bars.Rows), 2000)
 		}
 	}
 	return h, true
+}
+
+// themeTag is the style tag that sets the page tokens of a report theme:
+// the chart palette, the font, and the radius. html:root:root wins over the
+// light and dark rules of the elements CSS. It is "" when t sets none. Save
+// validated the values (a font has no quote), so they go into the CSS as
+// they are.
+func themeTag(t *job.StyleYAML) string {
+	if t == nil {
+		return ""
+	}
+	var css strings.Builder
+	for i, c := range t.Palette {
+		fmt.Fprintf(&css, "--t-chart-%d:%s;", i+1, c)
+	}
+	if t.Font != "" {
+		fmt.Fprintf(&css, `--t-font-sans:"%s","Inter Variable","Inter",ui-sans-serif,system-ui,sans-serif;`, t.Font)
+	}
+	if t.Radius != nil {
+		fmt.Fprintf(&css, "--t-radius:%dpx;", *t.Radius)
+	}
+	if css.Len() == 0 {
+		return ""
+	}
+	return `<style id="trebi-report-theme">html:root:root{` + css.String() + `}</style>`
 }
 
 // dataElements are the elements that read a dataset.

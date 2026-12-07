@@ -90,6 +90,57 @@ func TestSendArtifactDoc(t *testing.T) {
 	}
 }
 
+// TestSendArtifactImages: a report mail sends its chart images inline. A cut
+// mail attaches the full copy with the images as data URIs.
+func TestSendArtifactImages(t *testing.T) {
+	t.Parallel()
+	fw := &fakeWorker{token: "test-token-0000"}
+	srv := httptest.NewServer(fw.handler())
+	t.Cleanup(srv.Close)
+	png := []byte("\x89PNG\r\n\x1a\nchart")
+	img := SendAttachment{Name: "chart-hr.png", Type: "image/png", Content: png, ContentID: "chart-hr"}
+	fence := "```t-chart #hr\n{\"src\":\"cid:chart-hr\",\"alt\":\"Heart rate\",\"width\":552,\"height\":220}\n```\n"
+	long := strings.Repeat("Run "+strings.Repeat("ok and ", 60)+"done.\n\n", 400)
+	s := testService(openEmailStore(t)).WithArtifacts(fakeArtifacts{
+		"short": {Kind: "doc", Name: "health", Title: "Health", Content: []byte("# Health\n\n" + fence), Images: []SendAttachment{img}},
+		"long":  {Kind: "doc", Name: "health", Title: "Health", Content: []byte("# Health\n\n" + fence + long), Images: []SendAttachment{img}},
+	})
+	configureTest(s, srv.URL)
+	if _, err := s.EnsureAddress(t.Context(), "ws_1", "ellis-labs"); err != nil {
+		t.Fatal(err)
+	}
+	send := func(id string) (SendRequest, map[string]any) {
+		t.Helper()
+		if _, err := s.Send(t.Context(), SendOpts{WorkspaceID: "ws_1", To: []string{"ana@example.com"}, Artifact: &ArtifactRef{ID: id, Version: 1}}); err != nil {
+			t.Fatal(err)
+		}
+		flush(t, s)
+		var sent SendRequest
+		var raw map[string]any
+		if err := json.Unmarshal(fw.lastSend, &sent); err != nil {
+			t.Fatal(err)
+		}
+		_ = json.Unmarshal(fw.lastSend, &raw) // the same body
+		return sent, raw
+	}
+	sent, raw := send("short")
+	if len(sent.Attachments) != 1 || sent.Attachments[0].ContentID != "chart-hr" || string(sent.Attachments[0].Content) != string(png) ||
+		!strings.Contains(sent.HTML, `<img src="cid:chart-hr"`) || !strings.Contains(sent.Text, "Heart rate") {
+		t.Fatalf("files %+v\n%s", sent.Attachments, sent.HTML)
+	}
+	if files, _ := raw["attachments"].([]any); len(files) != 1 || files[0].(map[string]any)["content_id"] != "chart-hr" {
+		t.Errorf("wire files %v", raw["attachments"])
+	}
+	sent, _ = send("long")
+	if len(sent.Attachments) != 2 || sent.Attachments[0].ContentID != "chart-hr" || sent.Attachments[1].Name != "health-v1.html" {
+		t.Fatalf("cut mail files %+v", sent.Attachments)
+	}
+	full := string(sent.Attachments[1].Content)
+	if !strings.Contains(full, `src="data:image/png;base64,`) || strings.Contains(full, "cid:chart-hr") || !strings.Contains(sent.HTML, `src="cid:chart-hr"`) {
+		t.Errorf("the full copy keeps cid: links")
+	}
+}
+
 // TestSendArtifactNoData: the refusal of the body fails the send.
 func TestSendArtifactNoData(t *testing.T) {
 	t.Parallel()

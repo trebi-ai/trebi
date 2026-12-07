@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -274,22 +275,34 @@ func TestEmailStyle(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := StyleYAML{Accent: "#0f766e", Logo: "https://acme.com/logo.png", Footer: "Acme Ops"}
-	if j.EmailStyle == nil || *j.EmailStyle != want {
+	if j.EmailStyle == nil || !reflect.DeepEqual(*j.EmailStyle, want) {
 		t.Fatalf("style = %+v", j.EmailStyle)
 	}
 	if got := (&StyleYAML{Footer: "Mine"}).Merge(want); got.Footer != "Mine" || got.Accent != want.Accent {
 		t.Errorf("merge = %+v", got)
 	}
-	if got := (*StyleYAML)(nil).Merge(want); got != want {
+	if got := (*StyleYAML)(nil).Merge(want); !reflect.DeepEqual(got, want) {
 		t.Errorf("nil merge = %+v", got)
 	}
+	r30, r0, r24 := 30, 0, 24
+	nine := slices.Repeat([]string{"#123456"}, 9)
 	for _, bad := range []StyleYAML{
 		{Accent: "teal"}, {Accent: "#12345"}, {Logo: "http://acme.com/l.png"}, {Logo: "javascript:x"},
 		{Footer: "a\nb"}, {Footer: strings.Repeat("x", 201)},
+		{Palette: nine}, {Palette: []string{"#12"}}, {Font: "Inter;}"}, {Font: `"Inter"`}, {Radius: &r30},
 	} {
 		if bad.Validate() == nil {
 			t.Errorf("Validate(%+v) accepted", bad)
 		}
+	}
+	good := StyleYAML{Palette: []string{"#4b4fd6", "#1d9a6c"}, Font: "IBM Plex Sans", Radius: &r24}
+	if err := good.Validate(); err != nil {
+		t.Errorf("Validate(%+v) = %v", good, err)
+	}
+	base := StyleYAML{Palette: []string{"#111111"}, Radius: &r24}
+	got := (&StyleYAML{Radius: &r0}).Merge(base)
+	if !reflect.DeepEqual(got.Palette, base.Palette) || got.Radius == nil || *got.Radius != 0 {
+		t.Errorf("merge palette and radius = %+v", got)
 	}
 }
 

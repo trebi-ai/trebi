@@ -660,7 +660,7 @@ func (s *Server) handleArtifactRender(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		content, subject = cmp.Or(m.Full, m.HTML), m.Subject
+		content, subject = m.Preview(), m.Subject
 	}
 	to := out.To
 	if to == nil {

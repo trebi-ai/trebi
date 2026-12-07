@@ -1,6 +1,7 @@
 package email
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -159,7 +160,7 @@ func TestRendererBlocks(t *testing.T) {
 			name: "kpi tiles",
 			src:  "```kpi\nRuns: 1,234, +12%\nCost: $3.20, -4%, good\nFailed: 2, +1, bad\nSkipped: 0\n```",
 			want: []string{
-				`class="tb-tile"`, ">1,234<", "color:#1a7f37\">+12%", "color:#1a7f37\">-4%", "color:#d1242f\">+1",
+				`class="tb-tile"`, ">1,234<", "background:#e5f4ec;color:#1f7a55;font-size:12px;line-height:16px;font-weight:600\">+12%", "background:#e5f4ec;color:#1f7a55;font-size:12px;line-height:16px;font-weight:600\">-4%", "background:#fdeaea;color:#b42318;font-size:12px;line-height:16px;font-weight:600\">+1",
 				`width="33%"`, `width="100%" style="padding`,
 			},
 			not: []string{"<pre", "```"},
@@ -252,6 +253,19 @@ func TestRendererClip(t *testing.T) {
 	if html, files = got.attach(full); html != got.Full || len(files) != MaxAttachments {
 		t.Errorf("attach with no room sends the cut mail")
 	}
+
+	// Chart images are files, not bytes of the HTML.
+	var charts strings.Builder
+	for i := range 8 {
+		fmt.Fprintf(&charts, "```t-chart #c%d\n{\"src\":\"cid:chart-c%d\",\"alt\":\"Chart %d\",\"width\":552,\"height\":220}\n```\n\n%s", i, i, i, para)
+	}
+	pics, err := r.Markdown(charts.String(), Page{Layout: LayoutReport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pics.Full != "" || len(pics.HTML) > ClipBytes || strings.Count(pics.HTML, `<img src="cid:chart-c`) != 8 {
+		t.Errorf("8 chart images: cut %v, %d bytes", pics.Full != "", len(pics.HTML))
+	}
 }
 
 func TestPlainText(t *testing.T) {
@@ -302,7 +316,7 @@ func TestRendererElementBlocks(t *testing.T) {
 		{
 			name:  "adjacent kpis share a row",
 			src:   "```t-kpi #k1\n{\"text\":\"3\",\"label\":\"Cars\"}\n```\n\n```t-kpi #k2\n{\"text\":\"R$ 90\",\"label\":\"Average\",\"delta\":\"-4%\"}\n```\n\n```t-kpi #k3\n{\"text\":\"12\",\"label\":\"Days\",\"delta\":\"+1\",\"tone\":\"bad\"}\n```\n",
-			want:  []string{`width="33%"`, ">Cars<", ">R$ 90<", "color:#d1242f\">-4%", "color:#d1242f\">+1"},
+			want:  []string{`width="33%"`, ">Cars<", ">R$ 90<", "background:#fdeaea;color:#b42318;font-size:12px;line-height:16px;font-weight:600\">-4%", "background:#fdeaea;color:#b42318;font-size:12px;line-height:16px;font-weight:600\">+1"},
 			not:   []string{"<pre"},
 			tiles: 3,
 		},
@@ -330,7 +344,7 @@ func TestRendererElementBlocks(t *testing.T) {
 				}
 			}
 			if tc.tiles > 0 {
-				if rows := strings.Count(got.HTML, `style="margin:0 0 12px;border-collapse:collapse"><tr>`); rows != 1 {
+				if rows := strings.Count(got.HTML, `style="margin:0 0 12px;border-collapse:separate"><tr>`); rows != 1 {
 					t.Errorf("rows = %d, want 1", rows)
 				}
 				if n := strings.Count(got.HTML, `class="tb-tile"`); n != tc.tiles {

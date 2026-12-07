@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/elements"
+	"github.com/trebi-ai/trebi/internal/job"
 )
 
 const sampleDoc = "# Title\n\nSome **bold** text and `code` here.\n\n```t-chart #revenue\n{\"type\":\"bar\"}\n```\n\nSome text. Some text.\n\n- item\n  ```t-x #inner\n  {}\n  ```\n\n~~~t-kpi #k1 extra\n{\"v\":1}\n~~~\n\n```go\nfmt.Println()\n```\n\n```t-empty #e\n```\n"
@@ -104,6 +105,8 @@ func TestDocPreview(t *testing.T) {
 		{name: "kpi and table", src: "```t-kpi #k\n{}\n```\n\n```t-table #t\n{}\n```\n",
 			want: []string{`data-el="t-kpi" style="height:88px"`, `data-el="t-table" style="height:240px"`}},
 		{name: "card", src: "```t-card #c\n{\"heading\":\"A\"}\n```\n", want: []string{`data-el="t-card" style="height:120px"`}},
+		{name: "bars rows", src: "```t-bars #b\n{\"rows\":[{\"label\":\"a\"},{\"label\":\"b\"},{\"label\":\"c\"}]}\n```\n", want: []string{`data-el="t-bars" style="height:110px"`}},
+		{name: "bars default", src: "```t-bars #b\n{}\n```\n", want: []string{`data-el="t-bars" style="height:160px"`}},
 		{name: "dataset gives nothing", src: "Text\n\n```t-dataset #d\n{\"name\":\"deals\"}\n```\n", want: []string{"<p>Text</p>"}, not: []string{"t-skel", "deals"}},
 		{name: "script and javascript links go", src: "<script>alert(1)</script>\n\n[x](javascript:alert(1))\n\n<img src=x onerror=alert(1)>\n",
 			not: []string{"<script", "javascript:", "onerror"}},
@@ -208,5 +211,13 @@ func TestDocViewerPage(t *testing.T) {
 	}
 	if got := docViewerPage(page, nil, nil); !bytes.Equal(got, page) {
 		t.Fatalf("no preview and no tags: %s", got)
+	}
+	r := 4
+	tag := themeTag(&job.StyleYAML{Accent: "#000000", Palette: []string{"#4b4fd6", "#1d9a6c"}, Font: "IBM Plex Sans", Radius: &r})
+	if want := `<style id="trebi-report-theme">html:root:root{--t-chart-1:#4b4fd6;--t-chart-2:#1d9a6c;--t-font-sans:"IBM Plex Sans","Inter Variable","Inter",ui-sans-serif,system-ui,sans-serif;--t-radius:4px;}</style>`; tag != want {
+		t.Fatalf("theme tag\n got %s\nwant %s", tag, want)
+	}
+	if tag := themeTag(&job.StyleYAML{Accent: "#000000"}); tag != "" || themeTag(nil) != "" {
+		t.Fatalf("a theme with no page key gives %q", tag)
 	}
 }

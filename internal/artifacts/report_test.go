@@ -5,15 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"text/template"
 
+	"github.com/google/jsonschema-go/jsonschema"
+
+	"github.com/trebi-ai/trebi/internal/elements"
 	"github.com/trebi-ai/trebi/internal/email"
 )
 
@@ -174,6 +179,123 @@ func TestReportFuncs(t *testing.T) {
 	}
 }
 
+const healthData = `{"days":[
+  {"day":"2026-11-30","hours":5.92,"rhr":66,"stages":{"deep":51,"rem":86,"light":218,"awake":7},"span":"00:12 → 06:14","t":"5.9 h"},
+  {"day":"2026-12-01","hours":7.03,"rhr":63,"stages":{"deep":53,"rem":83,"light":258,"awake":5},"span":"00:21 → 07:00","t":"6.6 h"},
+  {"day":"2026-12-06","hours":null,"stages":{}}]}`
+
+const healthTemplate = `{{template "kpi" (dict "label" "Resting HR" "value" 64 "unit" "bpm" "delta" "steady" "tone" "info" "spark" (pluck .days "rhr"))}}
+{{template "bars" (dict "title" "Hours asleep" "rows" .days "key" "hours" "label" "day" "date" "Mon" "format" "0.0" "unit" " h"
+  "min" 0 "max" 9.5 "band" (dict "from" 7 "to" 9 "label" "7–9 h") "ref" (dict "value" 6.4 "label" "last week") "color" 3 "tones" (list 6 7) "invert" true)}}
+{{template "bars" (dict "title" "Stages" "rows" .days "label" "day" "date" "Mon 02/01" "text" "t" "note" "span"
+  "series" (list (dict "name" "Deep" "key" "stages.deep" "color" "#2c3e9e") (dict "name" "REM" "key" "stages.rem") (dict "name" "Light" "key" "stages.light") (dict "name" "Awake" "key" "stages.awake")))}}
+{{template "chart" (dict "title" "Resting HR" "spec" (dict "mark" "line" "x" (dict "field" "day" "type" "nominal") "y" (dict "field" "rhr")) "values" .days "height" 200)}}
+`
+
+func TestReportPartials(t *testing.T) {
+	t.Parallel()
+	b := reportBundle{spec: ReportSpec{Template: ReportTemplate, Schema: ReportSchema, Data: ReportData, Locale: "en-US"},
+		template: []byte(healthTemplate), schema: []byte(`{"type":"object"}`)}
+	out, err := b.render([]byte(healthData))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks, errs := ParseDoc(out.Markdown)
+	if len(errs) > 0 || len(blocks) != 4 {
+		t.Fatalf("blocks %v %v\n%s", blocks, errs, out.Markdown)
+	}
+	if out.Locale != "en-US" {
+		t.Errorf("locale %q", out.Locale)
+	}
+	want := []string{
+		`{"label":"Resting HR","spark":[66,63,null],"text":"64","tone":"info","unit":"bpm","delta":"steady"}`,
+		`{"title":"Hours asleep","min":0,"max":9.5,"unit":" h","format":"0.0","band":{"from":7,"to":9,"label":"7–9 h"},"ref":{"value":6.4,"label":"last week"},"color":3,"tones":[6,7],"invert":true,` +
+			`"rows":[{"label":"Mon","value":5.92},{"label":"Tue","value":7.03},{"label":"Sun"}]}`,
+		`{"title":"Stages","series":[{"name":"Deep","color":"#2c3e9e"},{"name":"REM"},{"name":"Light"},{"name":"Awake"}],` +
+			`"rows":[{"label":"Mon 30/11","values":[51,86,218,7],"text":"5.9 h","note":"00:12 → 06:14"},{"label":"Tue 01/12","values":[53,83,258,5],"text":"6.6 h","note":"00:21 → 07:00"},{"label":"Sun 06/12","values":[null,null,null,null]}]}`,
+		`{"height":200,"mark":"line","title":"Resting HR","values":[`,
+	}
+	for i, w := range want[:3] {
+		got := string(bytes.TrimSpace(blocks[i].Body))
+		if i == 0 {
+			// The map keys of json come in sorted order.
+			var g, e map[string]any
+			_ = json.Unmarshal([]byte(got), &g)
+			_ = json.Unmarshal([]byte(w), &e)
+			if !reflect.DeepEqual(g, e) {
+				t.Errorf("kpi %s, want %s", got, w)
+			}
+			continue
+		}
+		if got != w {
+			t.Errorf("block %d\n got %s\nwant %s", i, got, w)
+		}
+	}
+	if got := string(blocks[3].Body); !strings.HasPrefix(got, want[3]) || !strings.Contains(got, `"x":{"field":"day","sort":"data","type":"nominal"}`) {
+		t.Errorf("chart %s", got)
+	}
+
+	// Each bars body is a valid t-bars block.
+	raw, err := fs.ReadFile(elements.FS(), "elements@1/t-bars.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sch jsonschema.Schema
+	if err := json.Unmarshal(raw, &sch); err != nil {
+		t.Fatal(err)
+	}
+	res, err := sch.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, blk := range blocks[1:3] {
+		var v any
+		if err := json.Unmarshal(blk.Body, &v); err != nil {
+			t.Fatal(err)
+		}
+		if err := res.Validate(v); err != nil {
+			t.Errorf("#%s: %v", blk.ID, err)
+		}
+	}
+
+	// A job define still wins over the house partial.
+	b.template = []byte(`{{define "bars"}}
+MY BARS {{.title}}
+{{end}}` + healthTemplate)
+	if out, err := b.render([]byte(healthData)); err != nil || !strings.Contains(string(out.Markdown), "MY BARS Stages") || strings.Contains(string(out.Markdown), "t-bars") {
+		t.Errorf("override %s %v", out.Markdown, err)
+	}
+}
+
+func TestReportPartialErrors(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ expr, want string }{
+		{`{{barsJSON (dict "key" "v")}}`, "bars: rows is required"},
+		{`{{barsJSON (dict "rows" (list))}}`, "bars: give key or series"},
+		{`{{barsJSON (dict "rows" (list) "key" "v" "format" "#,##0")}}`, "bars: format must look like 0 or 0.0"},
+		{`{{barsJSON (dict "rows" (list (dict "v" "x")) "key" "v")}}`, `bars: rows[0].v: "x" is not a number`},
+		{`{{barsJSON (dict "rows" (list) "key" "v" "tones" (list 1))}}`, "bars: tones must be a list of two numbers"},
+		{`{{barsJSON (dict "rows" (list) "key" "v" "band" (dict "from" 1))}}`, "bars: band needs from and to"},
+		{`{{barsJSON (dict "rows" (list) "series" (list (dict "name" "a")))}}`, "bars: series[0] needs a key"},
+		{`{{chartJSON (dict "spec" (dict "x" 1))}}`, "chart: spec.mark is required"},
+		{`{{chartJSON (dict "spec" (dict "mark" "bar") "values" 3)}}`, "chart: values must be a list"},
+		{`{{chartJSON (dict "spec" (dict "mark" "bar") "height" 10)}}`, "chart: height 10 must be a number from 40 to 2000"},
+		{`{{pluck 3 "a"}}`, "pluck: 3 is not a list"},
+	}
+	for _, c := range cases {
+		err := template.Must(newReportTemplate("t", "en-US").Parse(c.expr)).Execute(&bytes.Buffer{}, nil)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", c.expr, err, c.want)
+		}
+	}
+	var buf bytes.Buffer
+	expr := `{{json (pluck (list (dict "a" (dict "b" 1)) (dict "c" 2) 5) "a.b")}} {{chartJSON (dict "spec" (dict "mark" "bar" "title" "Mine" "x" (dict "field" "d" "type" "temporal")) "title" "Other")}}`
+	if err := template.Must(newReportTemplate("t", "en-US").Parse(expr)).Execute(&buf, nil); err != nil ||
+		buf.String() != `[1,null,null] {"mark":"bar","title":"Mine","x":{"field":"d","type":"temporal"}}` {
+		t.Errorf("pluck and chart: %s %v", buf.String(), err)
+	}
+}
+
 func TestReportNoData(t *testing.T) {
 	t.Parallel()
 	s := newTestService(t, nil, nil)
@@ -316,6 +438,7 @@ Encontrei {{len .cars}} carros novos desde ontem.
 {{range .cars}}
 {{template "card" (dict "heading" .name "href" .url "subtitle" (brl .price) "badge" .badge "tone" .tone "tag" .gear "image" .photo "facts" (list (dict "label" "Ano" "value" .year) (dict "label" "Km" "value" (num .km)) .fuel) "text" .note)}}
 {{end}}
+{{template "chart" (dict "title" "Preços" "spec" (dict "mark" "bar" "x" (dict "field" "name") "y" (dict "field" "price")) "values" .cars)}}
 `
 
 const mailData = `{"city":"Campinas","avg":92633.33,"cars":[
@@ -337,7 +460,7 @@ func TestReportMail(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	// The photos do not download, so each card keeps its https image-source.
-	s := newTestService(t, nil, nil).WithPhotoClient(&http.Client{Transport: refuseTransport{}})
+	s := newTestService(t, nil, nil).WithPhotoClient(&http.Client{Transport: refuseTransport{}}).WithCharts(testCharts(t))
 	manifest := `{"type":"doc","report":{"locale":"pt-BR","subject":"{{len .cars}} carros em {{.city}}","to":["ana@example.com"],"theme":{"accent":"#b45309"}}}`
 	v, err := putFiles(t, s, PutOpts{Name: "carros", Title: "Carros em Campinas",
 		Files: fset(ManifestPath, manifest, ReportTemplate, mailTemplate, ReportSchema, mailSchema)})
@@ -363,6 +486,9 @@ func TestReportMail(t *testing.T) {
 	if n := strings.Count(string(b.Content), "```t-card"); n != 3 || strings.Count(string(b.Content), "```t-kpi") != 3 {
 		t.Fatalf("content:\n%s", b.Content)
 	}
+	if len(b.Images) != 1 || b.Images[0].ContentID != "chart-chart-7" || !bytes.HasPrefix(b.Images[0].Content, []byte("\x89PNG")) {
+		t.Fatalf("images %+v\n%s", b.Images, b.Content)
+	}
 	es := email.New(s.st)
 	es.SetPublicURL("https://trebi.example")
 	m, err := es.RenderArtifact(ctx, email.SendOpts{Artifact: &ref, RunID: "run_1", FromName: "Ellis",
@@ -372,7 +498,7 @@ func TestReportMail(t *testing.T) {
 	}
 	for _, want := range []string{"border-top:4px solid #b45309", ">Honda Civic EXL 2.0</a>", `src="https://picsum.photos/seed/civic/400/300"`,
 		"R$ 98.900,00", ">Baixou R$ 4.000</span>", `Km <strong style="font-weight:600">45.210</strong>`, ">Preço médio<", `width="33%"`,
-		"Job ellis/car-hunt", "https://trebi.example/artifacts/" + ref.ID} {
+		"Job ellis/car-hunt", "https://trebi.example/artifacts/" + ref.ID, `<img src="cid:chart-chart-7" width="552" height="220" alt="Preços"`} {
 		if !strings.Contains(m.HTML, want) {
 			t.Errorf("mail lacks %q", want)
 		}

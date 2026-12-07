@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,11 +37,11 @@ func TestEmailStyle(t *testing.T) {
 	}
 
 	got, err := svc.EmailStyle(ctx, ws.ID, "")
-	if err != nil || got != (job.StyleYAML{Accent: "#2563eb", Footer: "Acme"}) {
+	if err != nil || !reflect.DeepEqual(got, job.StyleYAML{Accent: "#2563eb", Footer: "Acme"}) {
 		t.Fatalf("workspace style = %+v, %v", got, err)
 	}
 	got, err = svc.EmailStyle(ctx, ws.ID, "cmo")
-	if err != nil || got != (job.StyleYAML{Accent: "#0f766e", Footer: "Acme"}) {
+	if err != nil || !reflect.DeepEqual(got, job.StyleYAML{Accent: "#0f766e", Footer: "Acme"}) {
 		t.Fatalf("agent style = %+v, %v", got, err)
 	}
 
