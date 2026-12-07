@@ -1871,6 +1871,21 @@ func BuildCloudStatusPath() string {
 	return "/v1/cloud/status"
 }
 
+// BuildMCPClientsPath builds GET /v1/mcp/clients.
+func BuildMCPClientsPath() string {
+	return "/v1/mcp/clients"
+}
+
+// BuildMCPClientAdd builds POST /v1/mcp/clients/{client}/add: write the
+// Trebi entry into the settings of one AI app on this machine.
+func BuildMCPClientAdd(client string, replace bool) HTTPRequest {
+	r := HTTPRequest{Method: "POST", Path: "/v1/mcp/clients/" + url.PathEscape(client) + "/add"}
+	if replace {
+		r.Body = map[string]any{"replace": true}
+	}
+	return r
+}
+
 // BuildCloudAddressesPath builds GET /v1/cloud/addresses. The rows are
 // masked unless reveal is set.
 func BuildCloudAddressesPath(reveal bool) string {

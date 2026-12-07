@@ -1926,3 +1926,21 @@ func TestBuildSecretExec(t *testing.T) {
 		t.Fatalf("%s", got)
 	}
 }
+
+func TestBuildMCPClientAdd(t *testing.T) {
+	t.Parallel()
+	if BuildMCPClientsPath() != "/v1/mcp/clients" {
+		t.Fatal("clients path")
+	}
+	r := BuildMCPClientAdd("claude-desktop", false)
+	if r.Method != "POST" || r.Path != "/v1/mcp/clients/claude-desktop/add" || r.Body != nil {
+		t.Fatalf("%+v", r)
+	}
+	r = BuildMCPClientAdd("a/b c", true)
+	if r.Path != "/v1/mcp/clients/a%2Fb%20c/add" {
+		t.Fatalf("escape: %s", r.Path)
+	}
+	if body, _ := r.Body.(map[string]any); body["replace"] != true {
+		t.Fatalf("body: %+v", r.Body)
+	}
+}

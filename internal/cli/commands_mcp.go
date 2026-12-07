@@ -10,9 +10,12 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 
+	"github.com/jedib0t/go-pretty/v6/table"
+	"github.com/trebi-ai/trebi/internal/agentcli"
+	"github.com/trebi-ai/trebi/internal/mcpclient"
+	"github.com/trebi-ai/trebi/internal/platform"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/urfave/cli/v3"
@@ -27,7 +30,7 @@ func mcpCommand() *cli.Command {
 				Name:  "config",
 				Usage: "print the config block for one client",
 				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "client", Value: "json", Usage: "claude, codex, opencode, opencode2, cursor, vscode, or json"},
+					&cli.StringFlag{Name: "client", Value: "json", Usage: "claude-desktop, claude, codex, grok, opencode, opencode2, cursor, vscode, or json"},
 					&cli.BoolFlag{Name: "command", Usage: "print the add command instead of the config file block"},
 					&cli.BoolFlag{Name: "remote", Usage: "print the Trebi Cloud URL and the steps for Claude and ChatGPT"},
 				},
@@ -35,12 +38,21 @@ func mcpCommand() *cli.Command {
 			},
 			{
 				Name:  "install",
-				Usage: "run the add command of one client",
+				Usage: "add Trebi to the settings of one AI app on this machine",
 				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "client", Value: "claude", Usage: "claude, codex, opencode, or opencode2"},
-					&cli.BoolFlag{Name: "dry-run", Usage: "print the command without running it"},
+					&cli.StringFlag{Name: "client", Value: "claude", Usage: "claude-desktop, claude, codex, grok, opencode, or opencode2"},
+					&cli.BoolFlag{Name: "dry-run", Usage: "print the command or the file change without running it"},
+					&cli.BoolFlag{Name: "replace", Usage: "replace a Trebi entry that has another address"},
 				},
 				Action: runMCPInstall,
+			},
+			{
+				Name:  "status",
+				Usage: "show which AI apps on this machine have Trebi",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{Name: "json", Usage: "print the API payload"},
+				},
+				Action: runMCPStatus,
 			},
 			{
 				Name:   "serve",
@@ -51,85 +63,21 @@ func mcpCommand() *cli.Command {
 	}
 }
 
-// mcpTarget is the daemon endpoint an MCP client must reach.
-type mcpTarget struct {
-	URL string
-}
-
 // mcpConn reads the local daemon endpoint. It is offline-capable: it reads
 // api.json and never calls the daemon.
-func mcpConn() (mcpTarget, error) {
+func mcpConn() (mcpclient.Target, error) {
 	client, err := apiJSONClient()
 	if err != nil {
-		return mcpTarget{}, err
+		return mcpclient.Target{}, err
 	}
 	if client.base == "" {
-		return mcpTarget{}, fmt.Errorf("api.json carries no url (is trebid running?)")
+		return mcpclient.Target{}, fmt.Errorf("api.json carries no url (is trebid running?)")
 	}
-	return mcpTarget{URL: client.base + "/mcp"}, nil
-}
-
-// block returns the config file text for one client.
-func (t mcpTarget) block(client string) (string, error) {
-	switch client {
-	case "codex":
-		return fmt.Sprintf("[mcp_servers.trebi]\nurl = %q\n", t.URL), nil
-	case "claude":
-		return t.jsonBlock(map[string]any{"mcpServers": map[string]any{"trebi": map[string]any{
-			"type": "http", "url": t.URL,
-		}}})
-	case "opencode":
-		// OpenCode 1.x keys MCP servers by name under "mcp" (McpRemoteConfig),
-		// not under a "servers" map. A remote server defaults to OAuth
-		// auto-detection; this daemon has none.
-		return t.jsonBlock(map[string]any{"mcp": map[string]any{"trebi": map[string]any{
-			"type": "remote", "url": t.URL, "oauth": false,
-		}}})
-	case "opencode2":
-		// The 2.x beta writes "mcp.servers.<name>" (its own `mcp add` output)
-		// and reads both shapes. Match what it writes.
-		return t.jsonBlock(map[string]any{"mcp": map[string]any{"servers": map[string]any{"trebi": map[string]any{
-			"type": "remote", "url": t.URL, "oauth": false,
-		}}}})
-	case "cursor":
-		return t.jsonBlock(map[string]any{"mcpServers": map[string]any{"trebi": map[string]any{
-			"url": t.URL,
-		}}})
-	case "vscode":
-		return t.jsonBlock(map[string]any{"servers": map[string]any{"trebi": map[string]any{
-			"type": "http", "url": t.URL,
-		}}})
-	case "json", "":
-		return t.jsonBlock(map[string]any{"url": t.URL})
+	exe, err := mcpclient.RunningExe()
+	if err != nil {
+		return mcpclient.Target{}, err
 	}
-	return "", fmt.Errorf("unknown client %q; use claude, codex, opencode, opencode2, cursor, vscode, or json", client)
-}
-
-func (t mcpTarget) jsonBlock(v any) (string, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetIndent("", "  ")
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return "", err
-	}
-	return buf.String(), nil
-}
-
-// addCommand returns the client add command, argv style.
-func (t mcpTarget) addCommand(client string) ([]string, error) {
-	switch client {
-	case "claude", "":
-		return []string{"claude", "mcp", "add", "--transport", "http", "trebi", t.URL,
-			"--scope", "user"}, nil
-	case "codex":
-		return []string{"codex", "mcp", "add", "trebi", "--url", t.URL}, nil
-	case "opencode", "opencode2":
-		// Non-interactive `mcp add` writes the global config
-		// (XDG_CONFIG_HOME/opencode/opencode.json); there is no --global flag.
-		return []string{client, "mcp", "add", "trebi", "--url", t.URL}, nil
-	}
-	return nil, fmt.Errorf("client %q has no add command; use trebi mcp config --client %s", client, client)
+	return mcpclient.Target{URL: client.base + "/mcp", Exe: exe}, nil
 }
 
 func runMCPConfig(_ context.Context, c *cli.Command) error {
@@ -140,16 +88,19 @@ func runMCPConfig(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	client := c.String("client")
+	id, err := mcpclient.ParseID(c.String("client"))
+	if err != nil {
+		return err
+	}
 	if c.Bool("command") {
-		argv, err := target.addCommand(client)
+		argv, err := target.AddCommand(id)
 		if err != nil {
 			return err
 		}
 		fmt.Fprintln(outWriter(c), strings.Join(argv, " "))
 		return nil
 	}
-	block, err := target.block(client)
+	block, err := target.Block(id)
 	if err != nil {
 		return err
 	}
@@ -185,26 +136,101 @@ func runMCPConfigRemote(c *cli.Command) error {
 	}
 	fmt.Fprintln(w, "\nClaude: Settings > Connectors > Add custom connector > paste the URL.")
 	fmt.Fprintln(w, "Claude Code: claude mcp add --transport http trebi "+st.McpURL)
+	fmt.Fprintln(w, "Grok: grok.com/connectors > New Connector > Custom > paste the URL.")
+	fmt.Fprintln(w, "Grok CLI: grok mcp add trebi "+st.McpURL+", then grok mcp login trebi.")
 	fmt.Fprintln(w, "ChatGPT: Settings > Apps > Advanced > Developer mode > Create app > paste the URL.")
 	return nil
 }
 
-func runMCPInstall(_ context.Context, c *cli.Command) error {
+// runMCPStatus asks the daemon which AI apps on this machine have Trebi.
+func runMCPStatus(_ context.Context, c *cli.Command) error {
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Clients []mcpclient.Status `json:"clients"`
+	}
+	raw, err := client.GetRaw(request.BuildMCPClientsPath())
+	if err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		_, err = fmt.Fprintln(outWriter(c), strings.TrimSpace(string(raw)))
+		return err
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return err
+	}
+	tbl := newTable(outWriter(c), []string{"App", "On this machine", "Trebi", "Address"})
+	for _, s := range body.Clients {
+		present, trebi := "no", "not added"
+		if s.Present {
+			present = "yes"
+		}
+		switch {
+		case s.Local:
+			trebi = "added"
+		case s.Added:
+			trebi = "other address"
+		}
+		tbl.AppendRow(table.Row{s.Label, present, trebi, dash(s.Entry)})
+	}
+	tbl.Render()
+	return nil
+}
+
+// runMCPInstall adds Trebi to one app. It is local and works with the
+// daemon down.
+func runMCPInstall(ctx context.Context, c *cli.Command) error {
 	target, err := mcpConn()
 	if err != nil {
 		return err
 	}
-	argv, err := target.addCommand(c.String("client"))
+	id, err := mcpclient.ParseID(c.String("client"))
 	if err != nil {
 		return err
 	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	in := mcpclient.NewInstaller(mcpclient.Options{
+		Home:       home,
+		ConfigHome: os.Getenv("XDG_CONFIG_HOME"),
+		Path:       platform.UserPath(home, os.Getenv("PATH")),
+		Locator:    agentcli.HarnessLocator{},
+	})
+	w := outWriter(c)
 	if c.Bool("dry-run") {
-		fmt.Fprintln(outWriter(c), strings.Join(argv, " "))
+		plan, err := in.Plan(id, target)
+		if err != nil {
+			return err
+		}
+		if plan.Argv != nil {
+			fmt.Fprintln(w, strings.Join(plan.Argv, " "))
+			return nil
+		}
+		fmt.Fprintf(w, "Merge into %s:\n%s", plan.Path, plan.Block)
 		return nil
 	}
-	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // argv is built from a fixed client table
-	cmd.Stdout, cmd.Stderr = outWriter(c), os.Stderr
-	return cmd.Run()
+	res, err := in.Add(ctx, id, target, c.Bool("replace"))
+	var other *mcpclient.OtherEntryError
+	if errors.As(err, &other) {
+		return fmt.Errorf("%w; run again with --replace to change it", err)
+	}
+	if err != nil {
+		return err
+	}
+	if res.Already {
+		fmt.Fprintf(w, "%s already has Trebi\n", res.Label)
+		return nil
+	}
+	fmt.Fprintf(w, "Added Trebi to %s\n", res.Label)
+	if res.Restart {
+		fmt.Fprintf(w, "Restart %s to load it.\n", res.Label)
+	}
+	return nil
 }
 
 // runMCPServe bridges stdio JSON-RPC to the daemon /mcp endpoint, so a client
@@ -219,16 +245,16 @@ func runMCPServe(ctx context.Context, c *cli.Command) error {
 
 // mcpBridge forwards one JSON-RPC message at a time to the daemon.
 type mcpBridge struct {
-	target  mcpTarget
+	target  mcpclient.Target
 	http    *http.Client
 	session string
 	// secretPut sends the PUT of a secret set. Tests inject a stub.
 	secretPut func(request.HTTPRequest) ([]byte, error)
 	// refresh re-reads api.json. Tests inject a stub; production uses mcpConn.
-	refresh func() (mcpTarget, error)
+	refresh func() (mcpclient.Target, error)
 }
 
-func newMCPBridge(target mcpTarget) *mcpBridge {
+func newMCPBridge(target mcpclient.Target) *mcpBridge {
 	return &mcpBridge{target: target, http: &http.Client{}, refresh: mcpConn}
 }
 
