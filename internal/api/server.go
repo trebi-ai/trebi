@@ -27,6 +27,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
 	"github.com/trebi-ai/trebi/internal/chains"
 	"github.com/trebi-ai/trebi/internal/channels"
+	"github.com/trebi-ai/trebi/internal/chart"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/connectors"
@@ -110,6 +111,7 @@ type Server struct {
 	shares     *artifacts.Shares         // nil until bound
 	sharePws   *artifacts.SharePasswords // nil until bound
 	elements   *elements.Library         // nil answers 404 at /_t/
+	charts     *chart.Renderer           // draws the chart images of a mail; nil without elements
 	artModel   artifacts.Model           // answers the ask capability of a page; nil until bound
 	decisions  *decisions.Service
 	launch     *launch.Launcher
@@ -256,6 +258,9 @@ func New(st *store.Store, opts Options) *Server {
 		upgrader: websocket.Upgrader{
 			CheckOrigin: checkWSOrigin,
 		},
+	}
+	if s.elements != nil {
+		s.charts = chart.New(s.elements)
 	}
 	s.usage = harness.NewUsagePoller(harness.NewUsageStore(st), s.harness, harness.UsagePollEvery)
 	s.links = machines.NewLinks(st, cl, Version)
@@ -796,13 +801,13 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 // bindElements lets the artifacts service check the elements major of a
-// manifest and build React pages with the import map of the react build.
-// With no library the check and the build are off.
+// manifest, draw chart images from the ssr build, and build React pages with
+// the import map of the react build. With no library all three are off.
 func (s *Server) bindElements() {
 	if s.elements == nil {
 		return
 	}
-	s.artifacts.WithElements(s.elements)
+	s.artifacts.WithElements(s.elements).WithCharts(s.charts)
 	raw, err := s.elements.ReadFile("react@1", "importmap.json")
 	if err != nil {
 		s.log.Error("artifacts.import_map", "err", err)

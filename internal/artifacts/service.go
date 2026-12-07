@@ -22,6 +22,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 
+	"github.com/trebi-ai/trebi/internal/chart"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/elements"
 	"github.com/trebi-ai/trebi/internal/email"
@@ -166,8 +167,9 @@ type Service struct {
 	sched   Scheduler
 	alerts  Alerter
 	linker  *Linker
-	majors  elementMajors // nil skips the elements check of a manifest
-	jsx     *JSXBuilder   // nil leaves a React page unbuilt
+	majors  elementMajors   // nil skips the elements check of a manifest
+	jsx     *JSXBuilder     // nil leaves a React page unbuilt
+	charts  *chart.Renderer // nil sends charts as tables
 	limit   refreshLimiter
 	dsLocks datasetLocks // one writer at a time for each dataset
 	lim     limiter      // the limits of the bridge
@@ -209,6 +211,12 @@ func (s *Service) WithElements(e elementMajors) *Service {
 // WithJSX wires the build of React pages.
 func (s *Service) WithJSX(b *JSXBuilder) *Service {
 	s.jsx = b
+	return s
+}
+
+// WithCharts wires the renderer of the chart images of a mail.
+func (s *Service) WithCharts(r *chart.Renderer) *Service {
+	s.charts = r
 	return s
 }
 
