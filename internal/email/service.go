@@ -377,10 +377,17 @@ func (o *SendOpts) parts() ([]byte, error) {
 		return nil, fmt.Errorf("%w: at most %d files", ErrContent, MaxAttachments)
 	}
 	size := len(o.Text) + len(o.HTML)
+	ids := map[string]bool{}
 	for i := range o.Attachments {
 		a := &o.Attachments[i]
 		if err := a.normalize(); err != nil {
 			return nil, err
+		}
+		if a.ContentID != "" {
+			if ids[a.ContentID] {
+				return nil, fmt.Errorf("%w: content_id %q is used by two files", ErrContent, a.ContentID)
+			}
+			ids[a.ContentID] = true
 		}
 		size += len(a.Content)
 	}

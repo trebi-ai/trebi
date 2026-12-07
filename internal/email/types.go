@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/mail"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -122,12 +123,16 @@ type SendRequest struct {
 	References  []string         `json:"references,omitempty"`
 }
 
-// SendAttachment is one outbound file. Content is base64 on the wire.
+// SendAttachment is one outbound file. Content is base64 on the wire. A file
+// with ContentID is an inline image: the HTML shows it as cid:<ContentID>.
 type SendAttachment struct {
-	Name    string `json:"name"`
-	Type    string `json:"type"`
-	Content []byte `json:"content"`
+	Name      string `json:"name"`
+	Type      string `json:"type"`
+	Content   []byte `json:"content"`
+	ContentID string `json:"content_id,omitempty"`
 }
+
+var contentIDRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 // normalize checks the name and sets the media type. An empty type comes
 // from the file extension.
@@ -145,6 +150,16 @@ func (a *SendAttachment) normalize() error {
 		return fmt.Errorf("%w: file %q has no valid media type", ErrContent, a.Name)
 	}
 	a.Type = mt
+	a.ContentID = strings.TrimSpace(a.ContentID)
+	if a.ContentID == "" {
+		return nil
+	}
+	if !contentIDRE.MatchString(a.ContentID) {
+		return fmt.Errorf("%w: file %q: content_id %q must be 1 to 64 of A-Z, a-z, 0-9, '.', '_', '-'", ErrContent, a.Name, a.ContentID)
+	}
+	if !strings.HasPrefix(mt, "image/") {
+		return fmt.Errorf("%w: file %q has a content_id but is not an image", ErrContent, a.Name)
+	}
 	return nil
 }
 

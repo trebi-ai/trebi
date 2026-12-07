@@ -485,18 +485,39 @@ func TestSendParts(t *testing.T) {
 		t.Errorf("long send: html %d bytes, %d files", len(sent.HTML), len(sent.Attachments))
 	}
 
+	png := []byte("\x89PNG\r\n\x1a\n")
+	if _, err := s.Send(t.Context(), SendOpts{
+		WorkspaceID: "ws_1", To: []string{"ops@example.com"}, Subject: "chart", HTML: `<img src="cid:chart-1">`,
+		Attachments: []SendAttachment{{Name: "chart-1.png", Content: png, ContentID: " chart-1 "}, {Name: "q3.csv", Content: []byte("a\n")}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	flush(t, s)
+	if err := json.Unmarshal(fw.lastSend, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent.Attachments) != 2 || sent.Attachments[0].ContentID != "chart-1" || sent.Attachments[0].Type != "image/png" || sent.Attachments[1].ContentID != "" {
+		t.Errorf("inline send attachments = %+v", sent.Attachments)
+	}
+	if strings.Count(string(fw.lastSend), `"content_id"`) != 1 {
+		t.Errorf("content_id must be on the inline file only: %s", fw.lastSend)
+	}
 	tooMany := make([]SendAttachment, MaxAttachments+1)
 	for i := range tooMany {
 		tooMany[i] = SendAttachment{Name: fmt.Sprintf("f%d.txt", i)}
 	}
 	for name, opts := range map[string]SendOpts{
-		"too many files": {Attachments: tooMany},
-		"too large":      {HTML: strings.Repeat("x", MaxSendBytes)},
-		"path in name":   {Text: "ready", Attachments: []SendAttachment{{Name: "../x.txt"}}},
-		"newline":        {Text: "ready", Attachments: []SendAttachment{{Name: "x\r\nBcc: y.txt"}}},
-		"bad type":       {Text: "ready", Attachments: []SendAttachment{{Name: "x.txt", Type: "nonsense"}}},
-		"text and html":  {Text: "ready", HTML: "<p>ready</p>"},
-		"no body":        {Text: " "},
+		"too many files":    {Attachments: tooMany},
+		"too large":         {HTML: strings.Repeat("x", MaxSendBytes)},
+		"path in name":      {Text: "ready", Attachments: []SendAttachment{{Name: "../x.txt"}}},
+		"newline":           {Text: "ready", Attachments: []SendAttachment{{Name: "x\r\nBcc: y.txt"}}},
+		"bad type":          {Text: "ready", Attachments: []SendAttachment{{Name: "x.txt", Type: "nonsense"}}},
+		"text and html":     {Text: "ready", HTML: "<p>ready</p>"},
+		"bad content id":    {Text: "ready", Attachments: []SendAttachment{{Name: "c.png", ContentID: "a b"}}},
+		"long content id":   {Text: "ready", Attachments: []SendAttachment{{Name: "c.png", ContentID: strings.Repeat("a", 65)}}},
+		"content id on csv": {Text: "ready", Attachments: []SendAttachment{{Name: "q.csv", ContentID: "q"}}},
+		"same content id":   {Text: "ready", Attachments: []SendAttachment{{Name: "a.png", ContentID: "c"}, {Name: "b.png", ContentID: "c"}}},
+		"no body":           {Text: " "},
 	} {
 		if name == "too many files" {
 			opts.Text = "ready"
