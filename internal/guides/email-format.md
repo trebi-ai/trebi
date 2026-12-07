@@ -66,9 +66,12 @@ email:
     accent: "#0f766e"                  # links, buttons, report header, and accent bar
     logo: https://acme.com/logo.png    # https image at the top of a report
     footer: Acme Ops · weekly          # one line below each mail
+    palette: ["#4b4fd6", "#1d9a6c"]    # series colors of bars and charts, 1 to 8
+    font: Inter                        # one font family name, before the house fonts
+    radius: 8                          # corners of tiles, bars, and images, 0 to 24 px
 ```
 
-`accent` is a color such as `#0f766e`. `footer` is one line of at most 200 characters. A bad value fails the save.
+`accent` and each `palette` item are a color such as `#0f766e`. `footer` is one line of at most 200 characters. `font` has only letters, digits, spaces, and hyphens. A bad value fails the save.
 
 ## Reports
 
@@ -79,7 +82,7 @@ trebi artifact put weekly --data data.json
 trebi email send --artifact weekly
 ```
 
-With no `--to`, the mail goes to the `to` of the report. A job run always uses the subject of the report. The `theme` of the report changes the `email.style` fields that it sets. A `t-card` and a literal `t-kpi` show as static parts of the mail. `trebi artifact render weekly --format email` shows the mail and sends nothing. `trebi guide reports` has the full workflow. A job text that tells the run to write the mail HTML gives the doctor finding `email_html_by_hand`.
+With no `--to`, the mail goes to the `to` of the report. A job run always uses the subject of the report. The `theme` of the report changes the `email.style` fields that it sets. A `t-card`, a `t-bars`, and a literal `t-kpi` show as static parts of the mail. A `t-chart` with rows shows as an image that the mail carries; a chart that cannot draw becomes a table. `trebi artifact render weekly --format email` shows the mail and sends nothing. `trebi guide reports` has the full workflow. A job text that tells the run to write the mail HTML gives the doctor finding `email_html_by_hand`.
 
 ## Trace footer
 

@@ -40,6 +40,8 @@ type Theme struct {
 	Font           string
 	Mono           string
 	Width          int
+	Palette        []string // series colors of bars; index 1 is Palette[0]
+	Radius         int      // corner radius of tiles, bars, and images, in px
 }
 
 // DefaultTheme is the Trebi house style. It avoids pure black and pure
@@ -49,15 +51,27 @@ func DefaultTheme() Theme {
 		Accent: "#2563eb", Text: "#1f2328", Muted: "#59636e",
 		Background: "#f3f4f6", Surface: "#fdfdfd", Border: "#d8dee4", Code: "#f1f3f5",
 		DarkText: "#e6e8eb", DarkBackground: "#15171a", DarkSurface: "#1f2226", DarkBorder: "#353a40",
-		Font:  "-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif",
-		Mono:  "ui-monospace,SFMono-Regular,Menlo,Consolas,Liberation Mono,monospace",
-		Width: 600,
+		Font:    "-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif",
+		Mono:    "ui-monospace,SFMono-Regular,Menlo,Consolas,Liberation Mono,monospace",
+		Width:   600,
+		Palette: []string{"#4b4fd6", "#1d9a6c", "#2668b8", "#b9801a", "#d0343a", "#2b8fa3", "#a03aa6", "#7f951c"},
+		Radius:  8,
 	}
 }
 
-// With returns t with the accent of st. An empty accent keeps the house one.
+// With returns t with the keys that st sets: the accent, the palette, the
+// font (before the house fonts), and the radius.
 func (t Theme) With(st job.StyleYAML) Theme {
 	t.Accent = cmp.Or(st.Accent, t.Accent)
+	if len(st.Palette) > 0 {
+		t.Palette = st.Palette
+	}
+	if st.Font != "" {
+		t.Font = st.Font + "," + t.Font
+	}
+	if st.Radius != nil {
+		t.Radius = *st.Radius
+	}
 	return t
 }
 
@@ -168,7 +182,7 @@ func (r *Renderer) Markdown(src string, p Page) (Rendered, error) {
 	var text strings.Builder
 	first := true
 	// Adjacent literal t-kpi blocks share rows of three tiles.
-	var tiles [][]string
+	var tiles []kpiTile
 	flush := func() {
 		if len(tiles) > 0 {
 			pieces, tiles, first = append(pieces, sty.kpi(tiles)), nil, false
@@ -176,7 +190,7 @@ func (r *Renderer) Markdown(src string, p Page) (Rendered, error) {
 	}
 	for _, n := range nodes {
 		if element, body, ok := elementBlock(n); ok {
-			if tile, ok := kpiTile(body); ok && element == "t-kpi" {
+			if tile, ok := newKPITile(body); ok && element == "t-kpi" {
 				tiles = append(tiles, tile)
 				continue
 			}
@@ -386,7 +400,17 @@ func (s styler) block(n *xhtml.Node) []*xhtml.Node {
 	var markup string
 	switch kind {
 	case "kpi":
-		markup = s.kpi(rows)
+		tiles := make([]kpiTile, len(rows))
+		for i, f := range rows {
+			tiles[i] = kpiTile{label: f[0], value: f[1]}
+			if len(f) > 2 {
+				tiles[i].delta = f[2]
+			}
+			if len(f) > 3 {
+				tiles[i].tone = f[3]
+			}
+		}
+		markup = s.kpi(tiles)
 	case "status":
 		markup = s.status(rows)
 	case "button":
@@ -432,9 +456,10 @@ func elementBlock(n *xhtml.Node) (element string, body []byte, ok bool) {
 	return lang, []byte(text), true
 }
 
-// StaticBlock is the mail form of one element block: a t-card, or a t-kpi
-// with no data. ok is false for any other element and for a body that is not
-// valid. The doc HTML export uses it too.
+// StaticBlock is the mail form of one element block: a t-card, a t-kpi with
+// no data, a t-bars, or the image of a t-chart that the mail export made
+// (src cid:<id>). ok is false for any other element and for a body that is
+// not valid. The doc HTML export uses it too.
 func (r *Renderer) StaticBlock(element string, body []byte, t Theme) (string, bool) {
 	return r.staticBlock(newStyler(t), element, body)
 }
@@ -443,9 +468,9 @@ func (r *Renderer) StaticBlock(element string, body []byte, t Theme) (string, bo
 // shows adjacent t-kpi blocks. A body with data or no value drops; ok is
 // false when none is left.
 func (r *Renderer) KPIRow(bodies [][]byte, t Theme) (string, bool) {
-	var tiles [][]string
+	var tiles []kpiTile
 	for _, b := range bodies {
-		if tile, ok := kpiTile(b); ok {
+		if tile, ok := newKPITile(b); ok {
 			tiles = append(tiles, tile)
 		}
 	}
@@ -458,13 +483,36 @@ func (r *Renderer) KPIRow(bodies [][]byte, t Theme) (string, bool) {
 func (r *Renderer) staticBlock(s styler, element string, body []byte) (string, bool) {
 	switch element {
 	case "t-kpi":
-		if tile, ok := kpiTile(body); ok {
-			return s.kpi([][]string{tile}), true
+		if tile, ok := newKPITile(body); ok {
+			return s.kpi([]kpiTile{tile}), true
 		}
 	case "t-card":
 		return r.card(s, body)
+	case "t-bars":
+		return s.bars(body)
+	case "t-chart":
+		return s.chartImage(body)
 	}
 	return "", false
+}
+
+// chartImage is the img of a chart that the mail export drew: a body of
+// {"src": "cid:<id>", "alt", "width", "height"}. The image fills the width
+// of the card; the PNG has 2× pixels, so it stays sharp. Any other source
+// gives false, so a t-chart spec drops.
+func (s styler) chartImage(body []byte) (string, bool) {
+	var img struct {
+		Src    string `json:"src"`
+		Alt    string `json:"alt"`
+		Width  int    `json:"width"`
+		Height int    `json:"height"`
+	}
+	if json.Unmarshal(body, &img) != nil || !strings.HasPrefix(img.Src, "cid:") || len(img.Src) == len("cid:") || img.Width <= 0 || img.Height <= 0 {
+		return "", false
+	}
+	esc := template.HTMLEscapeString
+	return fmt.Sprintf(`<img src="%s" width="%d" height="%d" alt="%s" style="display:block;box-sizing:border-box;width:100%%;height:auto;border:1px solid %s;border-radius:%dpx;margin:0 0 16px">`,
+		esc(img.Src), img.Width, img.Height, esc(img.Alt), s.t.Border, s.t.Radius), true
 }
 
 // elementAttrs decodes the JSON object of an element body. Numbers keep
@@ -492,22 +540,26 @@ func attrText(v any) string {
 	return ""
 }
 
-// kpiTile reads a literal t-kpi (text, label, delta, tone) as the escaped
-// fields of one kpi tile. A t-kpi that reads data has no static form.
-func kpiTile(body []byte) ([]string, bool) {
+// kpiTile is one number tile. The fields are escaped.
+type kpiTile struct {
+	label, value, unit, delta, tone string
+}
+
+// newKPITile reads a literal t-kpi (text, label, unit, delta, tone). A t-kpi
+// that reads data has no static form. The mail omits spark and color: it
+// draws no trend line.
+func newKPITile(body []byte) (kpiTile, bool) {
 	m, ok := elementAttrs(body)
 	if !ok || m["data"] != nil {
-		return nil, false
+		return kpiTile{}, false
 	}
 	value := cmp.Or(attrText(m["text"]), attrText(m["value"]))
 	if value == "" {
-		return nil, false
+		return kpiTile{}, false
 	}
-	f := []string{attrText(m["label"]), value, attrText(m["delta"]), attrText(m["tone"])}
-	for i := range f {
-		f[i] = template.HTMLEscapeString(f[i])
-	}
-	return f, true
+	esc := template.HTMLEscapeString
+	return kpiTile{label: esc(attrText(m["label"])), value: esc(value), unit: esc(attrText(m["unit"])),
+		delta: esc(attrText(m["delta"])), tone: esc(attrText(m["tone"]))}, true
 }
 
 // toneColors maps the tone of a card to its accent and its tint.
@@ -685,40 +737,58 @@ func blockRows(text string, parts int) [][]string {
 	return rows
 }
 
-// kpi renders "Label: value, change, tone" lines as number tiles, three to
-// a row. A change that starts with + is good and one with - is bad; the
-// tone good, bad, or neutral overrides the sign.
-func (s styler) kpi(rows [][]string) string {
+// kpi renders number tiles, three to a row: a small upper-case label, the
+// value with its unit, and the change as a pill colored by its tone.
+func (s styler) kpi(tiles []kpiTile) string {
 	var b strings.Builder
-	for start := 0; start < len(rows); start += 3 {
-		row := rows[start:min(start+3, len(rows))]
-		b.WriteString(`<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 12px;border-collapse:collapse"><tr>`)
-		for i, f := range row {
+	for start := 0; start < len(tiles); start += 3 {
+		row := tiles[start:min(start+3, len(tiles))]
+		b.WriteString(`<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 12px;border-collapse:separate"><tr>`)
+		for i, t := range row {
 			if i > 0 {
-				b.WriteString(`<td width="8" style="width:8px"></td>`)
+				b.WriteString(`<td width="10" style="width:10px"></td>`)
 			}
-			fmt.Fprintf(&b, `<td class="tb-tile" width="%d%%" style="padding:12px 14px;background:%s;border-radius:6px;vertical-align:top">`, 100/len(row), s.t.Code)
-			fmt.Fprintf(&b, `<div style="font-size:12px;line-height:16px;color:%s;text-transform:uppercase;letter-spacing:0.04em">%s</div>`, s.t.Muted, f[0])
-			fmt.Fprintf(&b, `<div style="font-size:24px;line-height:32px;font-weight:700">%s</div>`, f[1])
-			if len(f) > 2 && f[2] != "" {
-				tone := ""
-				if len(f) > 3 {
-					tone = strings.ToLower(f[3])
-				}
-				color := s.t.Muted
-				switch {
-				case tone == "good", tone == "" && strings.HasPrefix(f[2], "+"):
-					color = alertColors["tip"][0]
-				case tone == "bad", tone == "" && (strings.HasPrefix(f[2], "-") || strings.HasPrefix(f[2], "−")):
-					color = alertColors["caution"][0]
-				}
-				fmt.Fprintf(&b, `<div style="font-size:13px;line-height:18px;font-weight:600;color:%s">%s</div>`, color, f[2])
+			fmt.Fprintf(&b, `<td class="tb-tile" width="%d%%" style="padding:12px 14px;background:%s;border:1px solid %s;border-radius:%dpx;vertical-align:top">`,
+				100/len(row), s.t.Surface, s.t.Border, s.t.Radius)
+			fmt.Fprintf(&b, `<div style="font-size:11px;line-height:16px;font-weight:600;color:%s;text-transform:uppercase;letter-spacing:0.06em">%s</div>`, s.t.Muted, t.label)
+			unit := ""
+			if t.unit != "" {
+				unit = fmt.Sprintf(`<span style="font-size:13px;font-weight:500;letter-spacing:0;color:%s"> %s</span>`, s.t.Muted, t.unit)
+			}
+			fmt.Fprintf(&b, `<div style="margin:4px 0 0;font-size:26px;line-height:32px;font-weight:700;letter-spacing:-0.02em">%s%s</div>`, t.value, unit)
+			if t.delta != "" {
+				bg, fg := s.pill(t.tone, t.delta)
+				fmt.Fprintf(&b, `<div style="margin:6px 0 0"><span style="display:inline-block;padding:2px 8px;border-radius:999px;background:%s;color:%s;font-size:12px;line-height:16px;font-weight:600">%s</span></div>`,
+					bg, fg, t.delta)
 			}
 			b.WriteString(`</td>`)
 		}
 		b.WriteString(`</tr></table>`)
 	}
 	return b.String()
+}
+
+// pill gives the colors of a change pill. A tone wins. With no tone, a
+// change that starts with + is good and one with - is bad.
+func (s styler) pill(tone, delta string) (bg, fg string) {
+	tone = strings.ToLower(strings.TrimSpace(tone))
+	if tone == "" {
+		switch {
+		case strings.HasPrefix(delta, "+"):
+			tone = "good"
+		case strings.HasPrefix(delta, "-"), strings.HasPrefix(delta, "−"):
+			tone = "bad"
+		}
+	}
+	switch tone {
+	case "good":
+		return "#e5f4ec", "#1f7a55"
+	case "warn":
+		return "#fbf0dc", "#99590c"
+	case "bad":
+		return "#fdeaea", "#b42318"
+	}
+	return "#eef1f5", "#5f6878"
 }
 
 // statusTone maps the first word of a state to ok, warn, or fail.

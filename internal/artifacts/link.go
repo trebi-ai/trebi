@@ -296,8 +296,9 @@ func (s *Service) openViewer(ctx context.Context, v Version, p string) (rc io.Re
 }
 
 // docViewer gives the doc viewer page of v: the rendered text of the doc in
-// place of the marker, and the preload tags of the build in the head. An
-// older build with no preload graph gets no tags.
+// place of the marker, and the report theme and the preload tags of the
+// build in the head. An older build with no preload graph gets no preload
+// tags.
 func (s *Service) docViewer(ctx context.Context, v Version, page []byte, major string) ([]byte, error) {
 	rc, _, err := s.OpenFile(ctx, v.ArtifactID, v.N, v.Entry)
 	if err != nil {
@@ -325,6 +326,11 @@ func (s *Service) docViewer(ctx context.Context, v Version, page []byte, major s
 			}
 		}
 		head = docPreloads(blocks, g, major, names)
+	}
+	if v.Manifest != nil && v.Manifest.Report != nil {
+		if tag := themeTag(v.Manifest.Report.Theme); tag != "" {
+			head = append([]string{tag}, head...)
+		}
 	}
 	return docViewerPage(page, preview, head), nil
 }

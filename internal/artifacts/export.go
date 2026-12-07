@@ -3,6 +3,7 @@ package artifacts
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -11,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -22,6 +24,7 @@ import (
 	ghtml "github.com/yuin/goldmark/v2/renderer/html"
 	"github.com/yuin/goldmark/v2/text"
 
+	"github.com/trebi-ai/trebi/internal/chart"
 	"github.com/trebi-ai/trebi/internal/email"
 )
 
@@ -107,6 +110,7 @@ type exporter struct {
 	n      int
 	src    []byte
 	images map[string]BlockImage
+	theme  chart.Theme // the chart images of a mail
 }
 
 func (x exporter) markdown() (ExportFile, error) {
@@ -223,8 +227,8 @@ func (x exporter) docx() (ExportFile, error) {
 // tree parses the doc and swaps each element block for what a file can show:
 // the image of the block, else a table of its dataset, else nothing. The
 // picture is an Image node that points at blockHost. For a web page (web), a
-// t-card and a t-kpi with no data get the static form of the mail instead
-// (see staticSwaps); statics maps each mark to its HTML.
+// t-card, a t-bars, and a t-kpi with no data get the static form of the mail
+// instead (see staticSwaps); statics maps each mark to its HTML.
 func (x exporter) tree(web bool) (ast.Node, map[string]string) {
 	root := docParser.Parse(x.src)
 	var swaps []nodeSwap
@@ -273,8 +277,8 @@ func (x exporter) tree(web bool) (ast.Node, map[string]string) {
 // nodeSwap replaces old with new in the doc tree; a nil new removes old.
 type nodeSwap struct{ old, new ast.Node }
 
-// staticSwaps gives the t-card and literal t-kpi blocks of a web export the
-// static form of the mail. Each gets a paragraph with a mark, and html maps
+// staticSwaps gives the t-card, t-bars, and literal t-kpi blocks of a web
+// export the static form of the mail. Each gets a paragraph with a mark, and html maps
 // the mark to the markup that replaces it after the sanitizer ran. Adjacent
 // literal t-kpi blocks share rows of three tiles, as in a mail.
 type staticSwaps struct {
@@ -314,7 +318,7 @@ func (st *staticSwaps) take(n ast.Node, element string, body []byte, swaps *[]no
 		}
 		st.kpis, st.last = append(st.kpis, body), n
 		return true
-	case element == cardElement:
+	case element == cardElement || element == "t-bars":
 		block, ok := st.mail.StaticBlock(element, body, email.DefaultTheme())
 		if ok {
 			*swaps = append(*swaps, nodeSwap{n, st.mark(block)})
@@ -445,25 +449,45 @@ func (s *Service) MailBody(ctx context.Context, a Artifact, n int, src []byte, o
 		}
 		b.Subject, b.To, b.Style = out.Subject, out.To, out.Theme
 	}
-	b.Content = exporter{s: s, ctx: ctx, a: a, n: n, src: src}.mail()
+	x := exporter{s: s, ctx: ctx, a: a, n: n, src: src, theme: chart.DefaultTheme()}
+	if out != nil {
+		if len(out.Theme.Palette) > 0 {
+			x.theme.Palette = out.Theme.Palette
+		}
+		x.theme.Locale = cmp.Or(out.Locale, x.theme.Locale)
+	}
+	b.Content, b.Images = x.mail()
 	return b, nil
 }
 
-// mail is the doc text for a mail, which runs no scripts. A t-card and a
-// t-kpi with no data stay: the mail renders them. A t-table or a t-chart
-// with a dataset becomes a table of its head. Another t-table or t-chart,
-// and a t-kpi with data, become a link to the doc. Any other element drops.
-func (x exporter) mail() []byte {
+// The chart images of one mail. 8 images leave room for the full copy of
+// the mail and one more file within email.MaxAttachments.
+const (
+	maxMailCharts    = 8
+	maxMailChartRows = 5000
+	mailChartWidth   = 552
+	mailChartHeight  = 220
+)
+
+// mail is the doc text for a mail, which runs no scripts. A t-card, a t-bars,
+// and a t-kpi with no data stay: the mail renders them. A t-chart with inline
+// values or a small dataset becomes an inline PNG; images holds them. Another
+// t-chart, and a t-table, with a dataset becomes a table of its head; a
+// t-chart with values and no image becomes a table of the values. Any other
+// t-table or t-chart, and a t-kpi with data, become a link to the doc. Any
+// other element drops.
+func (x exporter) mail() ([]byte, []email.SendAttachment) {
 	blocks, _ := ParseDoc(x.src)
 	open := "\n[Open in Trebi](" + email.ArtifactLinkMark + ")\n"
 	var out bytes.Buffer
+	var images []email.SendAttachment
 	last := 0
 	for _, b := range blocks {
 		out.Write(x.src[last:b.Start])
 		last = b.End
 		data := blockDataset(b.Body)
 		switch b.Element {
-		case cardElement:
+		case cardElement, "t-bars":
 			out.Write(x.src[b.Start:b.End])
 		case "t-kpi":
 			if data == "" {
@@ -471,7 +495,22 @@ func (x exporter) mail() []byte {
 			} else {
 				out.WriteString(open)
 			}
-		case "t-table", "t-chart":
+		case "t-chart":
+			if len(images) < maxMailCharts {
+				if fence, img, ok := x.chartImage(b); ok {
+					out.WriteString(fence)
+					images = append(images, img)
+					continue
+				}
+			}
+			if h, ok := x.head(data); ok {
+				out.WriteString("\n" + h.gfm() + "\n")
+			} else if h, ok := x.valuesTable(b.Body); ok {
+				out.WriteString("\n" + h.gfm() + "\n")
+			} else {
+				out.WriteString(open)
+			}
+		case "t-table":
 			if h, ok := x.head(data); ok {
 				out.WriteString("\n" + h.gfm() + "\n")
 			} else {
@@ -480,7 +519,176 @@ func (x exporter) mail() []byte {
 		}
 	}
 	out.Write(x.src[last:])
-	return out.Bytes()
+	return out.Bytes(), images
+}
+
+// chartBody is a t-chart block body: the spec plus the block keys.
+type chartBody struct {
+	spec   map[string]json.RawMessage // without values and height
+	values json.RawMessage
+	height int
+}
+
+func newChartBody(body []byte) (chartBody, bool) {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(body, &m) != nil || m == nil {
+		return chartBody{}, false
+	}
+	c := chartBody{values: m["values"], spec: m}
+	var h float64
+	if json.Unmarshal(m["height"], &h) == nil && h > 0 {
+		c.height = int(h)
+	}
+	delete(m, "values")
+	delete(m, "height")
+	return c, true
+}
+
+// fields are the columns that the spec reads: the field of each encoding,
+// in the channel order x, color, y, size, theta, and then the filter keys.
+func (c chartBody) fields() []string {
+	var out []string
+	add := func(f string) {
+		if f != "" && !slices.Contains(out, f) {
+			out = append(out, f)
+		}
+	}
+	for _, ch := range []string{"x", "color", "y", "size", "theta"} {
+		var e struct {
+			Field string `json:"field"`
+		}
+		if json.Unmarshal(c.spec[ch], &e) == nil {
+			add(e.Field)
+		}
+	}
+	var filter map[string]json.RawMessage
+	if json.Unmarshal(c.spec["filter"], &filter) == nil {
+		keys := slices.Sorted(maps.Keys(filter))
+		for _, k := range keys {
+			add(k)
+		}
+	}
+	return out
+}
+
+// chartImage draws block b as a PNG. It returns the fence that replaces the
+// block and the inline file. ok is false when the block has no rows or the
+// draw fails; a failure is logged.
+func (x exporter) chartImage(b Block) (string, email.SendAttachment, bool) {
+	c, ok := newChartBody(b.Body)
+	if !ok || x.s.charts == nil {
+		return "", email.SendAttachment{}, false
+	}
+	rows, ok := x.chartRows(c)
+	if !ok {
+		return "", email.SendAttachment{}, false
+	}
+	spec, err := json.Marshal(c.spec)
+	if err != nil {
+		return "", email.SendAttachment{}, false
+	}
+	height := mailChartHeight
+	if c.height > 0 {
+		height = min(max(c.height, 60), 800)
+	}
+	png, err := x.s.charts.PNG(x.ctx, spec, rows, x.theme, mailChartWidth, height)
+	if err != nil {
+		x.s.log.WarnContext(x.ctx, "artifacts.chart_png", "artifact_id", x.a.ID, "block", b.ID, "err", err)
+		return "", email.SendAttachment{}, false
+	}
+	id := b.ID
+	if len(id) > 58 {
+		id = id[:58]
+	}
+	cid := "chart-" + id
+	var title string
+	_ = json.Unmarshal(c.spec["title"], &title) // a chart with no title shows its id
+	img, err := json.Marshal(map[string]any{"src": "cid:" + cid, "alt": cmp.Or(title, b.ID), "width": mailChartWidth, "height": height})
+	if err != nil {
+		return "", email.SendAttachment{}, false
+	}
+	fence := "```t-chart #" + b.ID + "\n" + string(img) + "\n```\n"
+	return fence, email.SendAttachment{Name: cid + ".png", Type: "image/png", Content: png, ContentID: cid}, true
+}
+
+// columns are the fields of the chart that the dataset schema has.
+func (c chartBody) columns(schema []Column) []string {
+	var cols []string
+	for _, f := range c.fields() {
+		if slices.ContainsFunc(schema, func(col Column) bool { return col.Name == f }) {
+			cols = append(cols, f)
+		}
+	}
+	return cols
+}
+
+// chartRows gives the rows of a chart as a JSON list of objects: the inline
+// values, else the rows of its dataset. ok is false when the dataset has more
+// than maxMailChartRows rows or does not read.
+func (x exporter) chartRows(c chartBody) (json.RawMessage, bool) {
+	if len(c.values) > 0 && string(c.values) != "null" {
+		return c.values, true
+	}
+	var name string
+	if json.Unmarshal(c.spec["data"], &name) != nil || name == "" {
+		return nil, false
+	}
+	idx, err := x.s.DatasetIndex(x.ctx, x.a.ID, name, 0)
+	if err != nil || idx.Rows > maxMailChartRows {
+		return nil, false
+	}
+	cols := c.columns(idx.Schema)
+	if len(cols) == 0 {
+		return nil, false
+	}
+	rows := make([]map[string]any, 0, idx.Rows)
+	for off := 0; int64(off) < idx.Rows; {
+		page, err := x.s.DatasetRows(x.ctx, x.a.ID, name, RowsOpts{Version: idx.Version, Offset: off, Limit: maxRowsLimit, Columns: cols})
+		if err != nil || len(page.Rows) == 0 {
+			return nil, false
+		}
+		for _, r := range page.Rows {
+			obj := make(map[string]any, len(page.Schema))
+			for i, col := range page.Schema {
+				if i < len(r) {
+					obj[col.Name] = r[i]
+				}
+			}
+			rows = append(rows, obj)
+		}
+		off += len(page.Rows)
+	}
+	out, err := json.Marshal(rows)
+	return out, err == nil
+}
+
+// valuesTable is the table of the inline values of a chart: the spec fields
+// as columns, at most exportTableRows rows. ok is false with no values.
+func (x exporter) valuesTable(body []byte) (headTable, bool) {
+	c, ok := newChartBody(body)
+	if !ok {
+		return headTable{}, false
+	}
+	var rows []map[string]any
+	if json.Unmarshal(c.values, &rows) != nil || len(rows) == 0 {
+		return headTable{}, false
+	}
+	h := headTable{cols: c.fields()}
+	if len(h.cols) == 0 {
+		return headTable{}, false
+	}
+	h.right = make([]bool, len(h.cols))
+	for _, r := range rows[:min(len(rows), exportTableRows)] {
+		row := make([]string, len(h.cols))
+		for i, col := range h.cols {
+			row[i] = cellText(r[col])
+			if _, num := r[col].(float64); num {
+				h.right[i] = true
+			}
+		}
+		h.rows = append(h.rows, row)
+	}
+	return h, true
 }
 
 func cellText(v any) string {

@@ -338,10 +338,11 @@ Trebi serves a library of web components, `trebi-elements`, at `/_t/elements@1/`
 - `t-dataset`: `name`, `src`. It reads one dataset of the manifest.
 - `t-query`: `name`, `from`, `where`, `group`, `aggregate`, `sort`, `limit`, `sql`. It makes a named result that other elements use as `data`. With `sql`, the page loads DuckDB-WASM. Without `sql`, DuckDB does not load.
 - `t-param`: `name`, `dataset`, `column`, `type` (`select`, `multi`, `date-range`, `number`), `default`, `label`. A person changes it, and each element on that dataset reads the filter.
-- `t-chart`: `data`, `spec` (or a child `<script type="application/json">`), `option`, `height`.
+- `t-chart`: `data`, `spec` (or a child `<script type="application/json">`), `option`, `height`, `values` (a JSON list of row objects in place of `data`). In a doc block, the body is the spec, plus the block keys `values` and `height`.
 - `t-table`: `data`, `columns`, `page-size`, `search`, `sort`.
 - `t-kpi`: `data`, `value`, `format`, `label`, `trend`.
-- `t-kpi` with no `data`: `text` (the value as text), `label`, `delta`, `tone` (`good`, `warn`, `bad`). A mail shows this literal form as a tile.
+- `t-kpi` with no `data`: `text` (the value as text), `label`, `unit`, `delta`, `tone` (`good`, `warn`, `bad`, `info`), `spark` (a JSON list of numbers for a trend line), `color` (the color of the trend line: a palette index from 1 to 8 or a color such as `#2668b8`). The delta shows as a pill in the color of the tone. A mail shows this literal form as a tile, with no trend line.
+- `t-bars`: `title`, `rows` (a list of `label`, `value` or `values`, `text`, `tone`, `note`), `min`, `max`, `unit`, `format`, `band`, `ref`, `color`, `tones`, `invert`, `series`, `legend`. It draws rows of colored bars with no dataset. A row with `values` is stacked. A mail shows the same bars. A report makes them with the `bars` partial (`trebi guide reports`). The JSON Schema is at `/_t/elements@1/t-bars.schema.json`.
 - `t-card`: `heading`, `href`, `subtitle`, `badge`, `tone` (`good`, `warn`, `bad`, `info`), `tag`, `facts` (a list of text or of `{"label", "value"}`), `image`, `image-source`, `text` (Markdown). A report makes cards with the `card` partial (`trebi guide reports`).
 - `t-form`: `connection`, `operation`, `row-from`, `fields`, `submit-label`, `refresh`. It calls a connection operation that the manifest declares.
 - `t-button`: `action` (`refresh`, `download`, `call`), `data`, `format` (`csv`, `parquet`), `connection`, `operation`, `input`.
@@ -406,7 +407,7 @@ trebi artifact render cars --format email --out mail.html   # the whole mail; se
 trebi email send --artifact cars                            # to and subject come from the report
 ```
 
-A mail cannot run the elements. A `t-card` and a `t-kpi` with a literal value show in the mail. A `t-table` or a `t-chart` with a dataset becomes a table of its first 20 rows. Another element becomes a link to the report. The mail shows the https address of each card picture (`image-source`), not the copy in `assets/`. A report with no data cannot be sent. A job run always uses the subject of the report.
+A mail cannot run the elements. A `t-card`, a `t-bars`, and a `t-kpi` with a literal value show in the mail. A `t-chart` with `values` or a dataset of at most 5,000 rows shows as an image, up to 8 images in one mail. Another `t-chart`, and a `t-table` with a dataset, become a table of the first 20 rows. Another element becomes a link to the report. The mail shows the https address of each card picture (`image-source`), not the copy in `assets/`. A report with no data cannot be sent. A job run always uses the subject of the report.
 
 A job run can change only the data. A change to the template or the schema from a job fails with `forbidden`. Ask the user, the assistant, or the owner agent. A JOB.md `artifacts:` entry with the name of a report fills it with the file of the entry.
 

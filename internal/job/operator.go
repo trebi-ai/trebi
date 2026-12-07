@@ -28,9 +28,17 @@ type StyleYAML struct {
 	Accent string `yaml:"accent,omitempty" json:"accent,omitempty"` // #rgb or #rrggbb
 	Logo   string `yaml:"logo,omitempty" json:"logo,omitempty"`     // https URL of an image
 	Footer string `yaml:"footer,omitempty" json:"footer,omitempty"` // one line of plain text
+	// Palette, Font, and Radius set the series colors, the font family, and
+	// the corner radius of a report page and mail.
+	Palette []string `yaml:"palette,omitempty" json:"palette,omitempty"`
+	Font    string   `yaml:"font,omitempty" json:"font,omitempty"`
+	Radius  *int     `yaml:"radius,omitempty" json:"radius,omitempty"`
 }
 
-var hexColor = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}){1,2}$`)
+var (
+	hexColor   = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}){1,2}$`)
+	fontFamily = regexp.MustCompile(`^[A-Za-z0-9 -]{1,64}$`) // no quotes: the value goes into CSS as is
+)
 
 func (s StyleYAML) Validate() error {
 	if s.Accent != "" && !hexColor.MatchString(s.Accent) {
@@ -45,6 +53,20 @@ func (s StyleYAML) Validate() error {
 	if len(s.Footer) > 200 || strings.ContainsAny(s.Footer, "\r\n") {
 		return fmt.Errorf("email.style.footer must be one line of at most 200 characters")
 	}
+	if len(s.Palette) > 8 {
+		return fmt.Errorf("email.style.palette has %d colors; the maximum is 8", len(s.Palette))
+	}
+	for _, c := range s.Palette {
+		if !hexColor.MatchString(c) {
+			return fmt.Errorf("email.style.palette color %q must be a color such as #2563eb", c)
+		}
+	}
+	if s.Font != "" && !fontFamily.MatchString(s.Font) {
+		return fmt.Errorf("email.style.font %q must be one font family name of letters, digits, spaces, and hyphens", s.Font)
+	}
+	if s.Radius != nil && (*s.Radius < 0 || *s.Radius > 24) {
+		return fmt.Errorf("email.style.radius %d must be from 0 to 24", *s.Radius)
+	}
 	return nil
 }
 
@@ -53,10 +75,17 @@ func (s *StyleYAML) Merge(base StyleYAML) StyleYAML {
 	if s == nil {
 		return base
 	}
+	palette := s.Palette
+	if len(palette) == 0 {
+		palette = base.Palette
+	}
 	return StyleYAML{
-		Accent: cmp.Or(s.Accent, base.Accent),
-		Logo:   cmp.Or(s.Logo, base.Logo),
-		Footer: cmp.Or(s.Footer, base.Footer),
+		Accent:  cmp.Or(s.Accent, base.Accent),
+		Logo:    cmp.Or(s.Logo, base.Logo),
+		Footer:  cmp.Or(s.Footer, base.Footer),
+		Palette: palette,
+		Font:    cmp.Or(s.Font, base.Font),
+		Radius:  cmp.Or(s.Radius, base.Radius),
 	}
 }
 

@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"html"
 	"mime"
 	"mime/quotedprintable"
 	"net/mail"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,6 +40,7 @@ type ArtifactBody struct {
 	Subject  string
 	To       []string
 	Style    job.StyleYAML
+	Images   []SendAttachment // inline chart PNGs; each has a ContentID
 }
 
 // ArtifactReader reads the version that a mail carries.
@@ -89,6 +93,21 @@ type ArtifactMail struct {
 	Subject string
 	Text    string // the text part, with the trace block
 	Warning string
+	Images  []SendAttachment // the inline images that the HTML names by cid:
+}
+
+// Preview is the whole HTML with each cid: image as a data URI, for a view
+// or a file that has no attachments to resolve the cid: links.
+func (m ArtifactMail) Preview() string {
+	out := cmp.Or(m.Full, m.HTML)
+	for _, img := range m.Images {
+		if img.ContentID == "" {
+			continue
+		}
+		uri := "data:" + cmp.Or(img.Type, "image/png") + ";base64," + base64.StdEncoding.EncodeToString(img.Content)
+		out = strings.ReplaceAll(out, `src="cid:`+html.EscapeString(img.ContentID)+`"`, `src="`+uri+`"`)
+	}
+	return out
 }
 
 // RenderArtifact makes the mail of a doc or markdown body b as Send would,
@@ -117,7 +136,7 @@ func (s *Service) RenderArtifact(ctx context.Context, o SendOpts, b ArtifactBody
 	if err != nil {
 		return ArtifactMail{}, err
 	}
-	m.Rendered = r
+	m.Rendered, m.Images = r, b.Images
 	m.Text = trace.appendText(md)
 	if b.Kind == "doc" {
 		// The element fences are JSON, so the text part comes from the HTML.
@@ -142,7 +161,7 @@ func (s *Service) artifactParts(ctx context.Context, cfg Settings, o *SendOpts) 
 	}
 	copyName := fmt.Sprintf("%s-v%d.html", b.Name, o.Artifact.Version)
 	var r Rendered
-	var warning string
+	var warning, full string
 	switch b.Kind {
 	case "doc", "markdown":
 		m, err := s.RenderArtifact(ctx, *o, b)
@@ -150,6 +169,10 @@ func (s *Service) artifactParts(ctx context.Context, cfg Settings, o *SendOpts) 
 			return "", err
 		}
 		r, o.Subject, o.Text, warning = m.Rendered, m.Subject, m.Text, m.Warning
+		// The images count toward MaxAttachments. The attached full copy
+		// holds them as data URIs, because a file cannot resolve cid: links.
+		o.Attachments = append(slices.Clip(o.Attachments), m.Images...)
+		full = m.Preview()
 	default:
 		o.Subject, warning = o.artifactSubject(b)
 		lead := strings.TrimSpace(o.Text)
@@ -188,7 +211,7 @@ func (s *Service) artifactParts(ctx context.Context, cfg Settings, o *SendOpts) 
 		return warning, nil
 	}
 	o.HTML = r.HTML
-	o.Attachments = append(o.Attachments, SendAttachment{Name: copyName, Type: "text/html", Content: []byte(r.Full)})
+	o.Attachments = append(o.Attachments, SendAttachment{Name: copyName, Type: "text/html", Content: []byte(cmp.Or(full, r.Full))})
 	return warning, nil
 }
 

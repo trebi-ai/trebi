@@ -204,6 +204,30 @@ func TestOpenLinkDocViewer(t *testing.T) {
 	if bytes.Contains(body, []byte(docMarker)) || f.SHA256 != hex.EncodeToString(sum[:]) || f.SizeBytes != int64(len(body)) {
 		t.Fatalf("file %+v for %d bytes", f, len(body))
 	}
+	if bytes.Contains(body, []byte("trebi-report-theme")) {
+		t.Fatal("a doc with no report theme has a theme tag")
+	}
+
+	// The theme of a report goes first in the head.
+	manifest := `{"type":"doc","report":{"locale":"pt-BR","theme":{"palette":["#123456"],"font":"Lora","radius":2}}}`
+	rv, err := putFiles(t, s, PutOpts{Name: "cars", Files: append(fset(ManifestPath, manifest, ReportTemplate, carTemplate, ReportSchema, carSchema),
+		FileInput{Path: ReportData, Data: []byte(carData)})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, err = s.Link(ctx, rv.ArtifactID, 0, "ui", 0); err != nil {
+		t.Fatal(err)
+	}
+	if rc, _, _, err = s.OpenLink(ctx, strings.Split(l.URL, "/")[2], ""); err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(rc)
+	rc.Close()
+	tag := `<style id="trebi-report-theme">html:root:root{--t-chart-1:#123456;--t-font-sans:"Lora",`
+	if i := bytes.Index(body, []byte(tag)); i < 0 || !bytes.Contains(body[i:], []byte("--t-radius:2px;}</style><link")) ||
+		bytes.Contains(body[:i], []byte("<link")) {
+		t.Fatalf("theme tag not first in the head:\n%s", body[:min(len(body), 1200)])
+	}
 }
 
 // TestOpenLinkCanvas opens the viewer page of a canvas at the root of its

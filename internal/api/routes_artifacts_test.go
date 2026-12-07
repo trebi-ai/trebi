@@ -1005,7 +1005,7 @@ func TestHealthElements(t *testing.T) {
 	_, base := startTestServerSeeded(t, api.Options{Elements: lib}, nil)
 	code, body, _ := doJSON(t, http.MethodGet, base+"/v1/system/health", nil)
 	versions, _ := body["elements"].(map[string]any)
-	if code != 200 || len(versions) != 2 || versions["elements@1"] == "" || versions["elements@1"] != lib.Builds()[0].Version || versions["react@1"] == nil {
+	if code != 200 || len(versions) != 3 || versions["ssr@1"] == nil || versions["elements@1"] == "" || versions["elements@1"] != lib.Builds()[0].Version || versions["react@1"] == nil {
 		t.Fatalf("health: %d %v", code, body)
 	}
 	_, base = startTestServerSeeded(t, api.Options{}, nil)
@@ -1299,6 +1299,19 @@ func TestArtifactRenderEmail(t *testing.T) {
 	if code != 200 || m["format"] != "email" || m["subject"] != "Cars in Lapa" || !strings.HasPrefix(content, "<!DOCTYPE html>") ||
 		!strings.Contains(content, ">Uno</div>") || !strings.Contains(content, `/artifacts/`) || !strings.Contains(content, ">Report</a>") {
 		t.Fatalf("render email: %d %v", code, m)
+	}
+
+	// A chart with values shows as an image with a data URI.
+	file := func(p, content string) map[string]any { return map[string]any{"path": p, "content": content} }
+	tmpl := `{{template "chart" (dict "title" "Heart rate" "spec" (dict "mark" "line" "x" (dict "field" "day") "y" (dict "field" "rhr")) "values" .days)}}`
+	files := []any{file("trebi.json", `{"type":"doc","report":{}}`), file("report.md.tmpl", tmpl), file("schema.json", `{"type":"object"}`),
+		file("data.json", `{"days":[{"day":"Mon","rhr":66},{"day":"Tue","rhr":63}]}`)}
+	if code, m := e.do(t, http.MethodPost, "/v1/artifacts", map[string]any{"workspace": wsID, "name": "hr", "files": files}); code != 201 {
+		t.Fatalf("put hr: %d %v", code, m)
+	}
+	code, m = e.do(t, http.MethodPost, "/v1/artifacts/hr/versions/latest/render?workspace="+wsID, map[string]any{"format": "email"})
+	if content := fmt.Sprint(m["content"]); code != 200 || !strings.Contains(content, `<img src="data:image/png;base64,`) || strings.Contains(content, "cid:") {
+		t.Fatalf("render chart email: %d %.2000s", code, content)
 	}
 	var rows int
 	if err := e.st.DB().QueryRow(`SELECT COUNT(*) FROM outbox`).Scan(&rows); err != nil || rows != 0 {

@@ -68,6 +68,7 @@ func TestParseManifest(t *testing.T) {
 		{"report on an app", `{"entry":"index.html","report":{}}`, "manifest.report"},
 		{"report bad to", `{"type":"doc","report":{"to":["not an address"]}}`, "manifest.report.to"},
 		{"report bad accent", `{"type":"doc","report":{"theme":{"accent":"blue"}}}`, "manifest.report.theme"},
+		{"report bad palette", `{"type":"doc","report":{"theme":{"palette":["#4b4fd6","red"]}}}`, "manifest.report.theme"},
 		{"report data is the entry", `{"type":"doc","report":{"data":"doc.md"}}`, "manifest.report.data"},
 		{"report same paths", `{"type":"doc","report":{"template":"a.json","schema":"a.json"}}`, "manifest.report.schema"},
 		{"report bad subject", `{"type":"doc","report":{"subject":"{{.city"}}`, "manifest.report.subject"},

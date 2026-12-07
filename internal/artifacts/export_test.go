@@ -9,10 +9,14 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/chart"
+	"github.com/trebi-ai/trebi/internal/elements"
 	"github.com/trebi-ai/trebi/internal/email"
+	"github.com/trebi-ai/trebi/internal/job"
 )
 
 const exportDoc = "# Q4\n\nSome **bold** text with a [link](https://example.com).\n\n```t-chart #rev\n{\"data\":\"sales\"}\n```\n\n```t-button #go\n{}\n```\n\n<script>alert(1)</script>\n"
@@ -202,21 +206,102 @@ func TestMailMarkdown(t *testing.T) {
 	}
 }
 
+func TestMailChartImages(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, id := exportRig(t, "# Q4\n")
+	s.WithCharts(testCharts(t))
+	a, err := s.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := "```t-chart #hr\n{\"mark\":\"line\",\"title\":\"Heart rate\",\"x\":{\"field\":\"day\",\"sort\":\"data\"},\"y\":{\"field\":\"rhr\"},\"height\":180," +
+		"\"values\":[{\"day\":\"Mon\",\"rhr\":66},{\"day\":\"Tue\",\"rhr\":63}]}\n```\n"
+	data := "```t-chart #sales\n{\"mark\":\"bar\",\"data\":\"sales\",\"x\":{\"field\":\"region\"},\"y\":{\"field\":\"total\"}}\n```\n"
+	bars := "```t-bars #b\n{\"rows\":[{\"label\":\"a\",\"value\":1}]}\n```\n"
+	b, err := s.MailBody(ctx, a, a.LatestVersion, []byte(values+"\n"+data+"\n"+bars), &ReportOutput{Locale: "pt-BR", Theme: job.StyleYAML{Palette: []string{"#123456"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b.Content)
+	for _, w := range []string{
+		"```t-chart #hr\n{\"alt\":\"Heart rate\",\"height\":180,\"src\":\"cid:chart-hr\",\"width\":552}\n```\n",
+		"```t-chart #sales\n{\"alt\":\"sales\",\"height\":220,\"src\":\"cid:chart-sales\",\"width\":552}\n```\n",
+		bars,
+	} {
+		if !strings.Contains(got, w) {
+			t.Errorf("no %q in\n%s", w, got)
+		}
+	}
+	if len(b.Images) != 2 || b.Images[0].ContentID != "chart-hr" || b.Images[0].Name != "chart-hr.png" || b.Images[1].ContentID != "chart-sales" {
+		t.Fatalf("images %+v", b.Images)
+	}
+	for _, img := range b.Images {
+		p, err := png.Decode(bytes.NewReader(img.Content))
+		if err != nil || p.Bounds().Dx() != 2*mailChartWidth {
+			t.Fatalf("%s: %v", img.Name, err)
+		}
+	}
+
+	// Nine charts give eight images and one table.
+	var nine strings.Builder
+	for i := range 9 {
+		nine.WriteString(strings.Replace(values, "#hr", "#c"+strconv.Itoa(i), 1) + "\n")
+	}
+	if b, err = s.MailBody(ctx, a, a.LatestVersion, []byte(nine.String()), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Images) != maxMailCharts || !strings.Contains(string(b.Content), "| day | rhr |\n| --- | ---: |\n| Mon | 66 |\n| Tue | 63 |\n") {
+		t.Errorf("nine charts: %d images\n%s", len(b.Images), b.Content)
+	}
+
+	// A dataset over maxMailChartRows gives the head table.
+	rows := make([][]string, maxMailChartRows)
+	for i := range rows {
+		rows[i] = []string{"r" + strconv.Itoa(i), "1"}
+	}
+	if _, err := s.Append(ctx, AppendOpts{ID: id, Dataset: "sales", Columns: []string{"region", "total"}, Rows: rows}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = s.MailBody(ctx, a, a.LatestVersion, []byte(data), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Images) != 0 || !strings.Contains(string(b.Content), "| region | total |\n") {
+		t.Errorf("big dataset: %d images\n%s", len(b.Images), b.Content)
+	}
+
+	// A renderer with no bundle gives the table of the values.
+	f, fid := exportRig(t, "# Q4\n")
+	f.WithCharts(chart.New(noBundle{}))
+	fa, err := f.Get(ctx, fid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKind := "```t-chart #m\n{\"mark\":\"bar\",\"y\":{\"field\":\"n\"},\"color\":{\"field\":\"kind\"},\"x\":{\"field\":\"day\"},\"values\":[{\"day\":\"Mon\",\"kind\":\"a|b\",\"n\":2}]}\n```\n"
+	if b, err = f.MailBody(ctx, fa, fa.LatestVersion, []byte(byKind), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Images) != 0 || !strings.Contains(string(b.Content), "| day | kind | n |\n| --- | --- | ---: |\n| Mon | a\\|b | 2 |\n") {
+		t.Errorf("no bundle:\n%s", b.Content)
+	}
+}
+
 func TestExportHTMLStaticBlocks(t *testing.T) {
 	t.Parallel()
 	s, id := exportRig(t, "# Cars\n\n```t-card #c\n{\"heading\":\"Civic\",\"tone\":\"bad\",\"image\":\"assets/x.png\",\"image-source\":\"https://img.example/c.jpg\"}\n```\n\n"+
-		"```t-kpi #k\n{\"text\":\"3\",\"label\":\"Cars\"}\n```\n\n```t-kpi #d\n{\"data\":\"sales\"}\n```\n")
+		"```t-kpi #k\n{\"text\":\"3\",\"label\":\"Cars\"}\n```\n\n```t-kpi #d\n{\"data\":\"sales\"}\n```\n\n"+
+		"```t-bars #b\n{\"title\":\"Hours\",\"color\":3,\"rows\":[{\"label\":\"Mon\",\"value\":5}]}\n```\n")
 	page, err := s.Export(context.Background(), ExportOpts{ID: id, Format: ExportHTML})
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := string(page.Body)
-	for _, want := range []string{">Civic</div>", "border-left:4px solid #d1242f", "border-radius:6px", `src="https://img.example/c.jpg"`, ">Cars</div>", ">3</div>"} {
+	for _, want := range []string{">Civic</div>", ">Hours<", "background:#2668b8;", "border-left:4px solid #d1242f", "border-radius:6px", `src="https://img.example/c.jpg"`, ">Cars</div>", ">3</div>"} {
 		if !strings.Contains(h, want) {
 			t.Errorf("html lacks %q:\n%s", want, h)
 		}
 	}
-	for _, bad := range []string{"t-card", "t-kpi", "trebi-static", "assets/x.png"} {
+	for _, bad := range []string{"t-card", "t-kpi", "t-bars", "trebi-static", "assets/x.png"} {
 		if strings.Contains(h, bad) {
 			t.Errorf("html has %q:\n%s", bad, h)
 		}
@@ -225,3 +310,18 @@ func TestExportHTMLStaticBlocks(t *testing.T) {
 		t.Errorf("static blocks = %d, want 2 (the card and one kpi)", n)
 	}
 }
+
+// testCharts is a chart renderer over the embedded elements build.
+func testCharts(t *testing.T) *chart.Renderer {
+	t.Helper()
+	lib, err := elements.New(elements.FS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return chart.New(lib)
+}
+
+// noBundle is an elements source with no chart bundle.
+type noBundle struct{}
+
+func (noBundle) ReadFile(string, string) ([]byte, error) { return nil, ErrNotFound }

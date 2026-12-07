@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"regexp"
@@ -52,13 +53,14 @@ type ReportOutput struct {
 	Subject  string
 	To       []string
 	Theme    job.StyleYAML
+	Locale   string // the number and date format of the chart images
 	NoData   bool
 }
 
 // render checks data against the schema and runs the template on it. Empty
 // data gives the placeholder.
 func (b reportBundle) render(data []byte) (ReportOutput, error) {
-	out := ReportOutput{To: b.spec.To}
+	out := ReportOutput{To: b.spec.To, Locale: b.spec.Locale}
 	if b.spec.Theme != nil {
 		out.Theme = *b.spec.Theme
 	}
@@ -367,15 +369,18 @@ func reportFuncs(locale string) template.FuncMap {
 		"bytes": func(v any) (string, error) {
 			return l.scaled(v, 1024, []string{" B", " KiB", " MiB", " GiB", " TiB", " PiB"})
 		},
-		"short":   func(v any) (string, error) { return l.scaled(v, 1000, []string{"", "K", "M", "B", "T"}) },
-		"lower":   func(v any) string { return strings.ToLower(dataText(v)) },
-		"upper":   func(v any) string { return strings.ToUpper(dataText(v)) },
-		"replace": func(v any, old, repl string) string { return strings.ReplaceAll(dataText(v), old, repl) },
-		"add":     func(a, b any) (float64, error) { return reportMath(a, b, func(x, y float64) float64 { return x + y }) },
-		"sub":     func(a, b any) (float64, error) { return reportMath(a, b, func(x, y float64) float64 { return x - y }) },
-		"mul":     func(a, b any) (float64, error) { return reportMath(a, b, func(x, y float64) float64 { return x * y }) },
-		"div":     reportDiv,
-		"tone":    reportTone,
+		"short":     func(v any) (string, error) { return l.scaled(v, 1000, []string{"", "K", "M", "B", "T"}) },
+		"lower":     func(v any) string { return strings.ToLower(dataText(v)) },
+		"upper":     func(v any) string { return strings.ToUpper(dataText(v)) },
+		"replace":   func(v any, old, repl string) string { return strings.ReplaceAll(dataText(v), old, repl) },
+		"add":       func(a, b any) (float64, error) { return reportMath(a, b, func(x, y float64) float64 { return x + y }) },
+		"sub":       func(a, b any) (float64, error) { return reportMath(a, b, func(x, y float64) float64 { return x - y }) },
+		"mul":       func(a, b any) (float64, error) { return reportMath(a, b, func(x, y float64) float64 { return x * y }) },
+		"div":       reportDiv,
+		"tone":      reportTone,
+		"pluck":     reportPluck,
+		"barsJSON":  l.bars,
+		"chartJSON": reportChart,
 	}
 }
 
@@ -654,6 +659,285 @@ func reportTone(v, warn, bad any) (string, error) {
 		return toneWarn, nil
 	}
 	return toneGood, nil
+}
+
+// reportPluck gives the value at key of each item of list. An item that is
+// not a map or has no key gives nil.
+func reportPluck(list any, key string) ([]any, error) {
+	if list == nil {
+		return nil, nil
+	}
+	items, ok := list.([]any)
+	if !ok {
+		return nil, fmt.Errorf("pluck: %v is not a list", list)
+	}
+	out := make([]any, len(items))
+	for i, it := range items {
+		out[i] = dataPath(it, key)
+	}
+	return out, nil
+}
+
+// dataPath reads a dotted path, such as stages.deep, from a map of the data.
+func dataPath(v any, path string) any {
+	for part := range strings.SplitSeq(path, ".") {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		v = m[part]
+	}
+	return v
+}
+
+// barsBody is the body of a t-bars block. t-bars.schema.json of the elements
+// build is the contract.
+type barsBody struct {
+	Title  string       `json:"title,omitempty"`
+	Min    *float64     `json:"min,omitempty"`
+	Max    *float64     `json:"max,omitempty"`
+	Unit   string       `json:"unit,omitempty"`
+	Format string       `json:"format,omitempty"`
+	Band   *barsBand    `json:"band,omitempty"`
+	Ref    *barsRef     `json:"ref,omitempty"`
+	Color  any          `json:"color,omitempty"`
+	Tones  []float64    `json:"tones,omitempty"`
+	Invert bool         `json:"invert,omitempty"`
+	Series []barsSeries `json:"series,omitempty"`
+	Legend *bool        `json:"legend,omitempty"`
+	Rows   []barsRow    `json:"rows"`
+}
+
+type barsBand struct {
+	From  float64 `json:"from"`
+	To    float64 `json:"to"`
+	Label string  `json:"label,omitempty"`
+}
+
+type barsRef struct {
+	Value float64 `json:"value"`
+	Label string  `json:"label,omitempty"`
+}
+
+type barsSeries struct {
+	Name  string `json:"name"`
+	Color any    `json:"color,omitempty"`
+}
+
+type barsRow struct {
+	Label  string     `json:"label"`
+	Value  *float64   `json:"value,omitempty"`
+	Values []*float64 `json:"values,omitempty"`
+	Text   string     `json:"text,omitempty"`
+	Tone   string     `json:"tone,omitempty"`
+	Note   string     `json:"note,omitempty"`
+}
+
+var barsFormatRE = regexp.MustCompile(`^0(\.0+)?$`)
+
+// barsNum reads the number at key of m; a missing key gives nil.
+func barsNum(m map[string]any, key, name string) (*float64, error) {
+	v := dataPath(m, key)
+	if v == nil {
+		return nil, nil
+	}
+	f, err := toFloat(v)
+	if err != nil {
+		return nil, fmt.Errorf("bars: %s: %w", name, err)
+	}
+	return &f, nil
+}
+
+// barsFields name the row fields of the bars partial. keys holds the value
+// fields of a stacked row; nil means a plain row with the value field key.
+type barsFields struct {
+	key, label, date, text, note, tone string
+	keys                               []string
+}
+
+// bars builds the body of a t-bars block from the keys of the bars partial.
+// rows is a list of maps. key names the value field of a plain row, or series
+// lists the {name, key, color} parts of a stacked row. label, text, note, and
+// tone name row fields; date formats the label. The other keys are the keys
+// of the block.
+func (l reportLocale) bars(in map[string]any) (string, error) {
+	rows, ok := in["rows"].([]any)
+	if !ok {
+		return "", errors.New("bars: rows is required")
+	}
+	b := barsBody{Title: dataText(in["title"]), Unit: dataText(in["unit"]), Format: dataText(in["format"]), Color: in["color"], Rows: []barsRow{}}
+	if err := b.scale(in); err != nil {
+		return "", err
+	}
+	if err := b.marks(in); err != nil {
+		return "", err
+	}
+	f := barsFields{key: dataText(in["key"]), label: cmp.Or(dataText(in["label"]), "label"), date: dataText(in["date"]), text: dataText(in["text"]), note: dataText(in["note"]), tone: dataText(in["tone"])}
+	var err error
+	if f.keys, err = b.series(in); err != nil {
+		return "", err
+	}
+	if f.keys == nil && f.key == "" {
+		return "", errors.New("bars: give key or series")
+	}
+	for i, it := range rows {
+		m, _ := it.(map[string]any)
+		r, err := f.row(l, i, m)
+		if err != nil {
+			return "", err
+		}
+		b.Rows = append(b.Rows, r)
+	}
+	return reportJSON(b)
+}
+
+// scale reads format, min, max, invert, legend, and tones.
+func (b *barsBody) scale(in map[string]any) error {
+	if b.Format != "" && !barsFormatRE.MatchString(b.Format) {
+		return fmt.Errorf("bars: format must look like 0 or 0.0, not %q", b.Format)
+	}
+	var err error
+	if b.Min, err = barsNum(in, "min", "min"); err != nil {
+		return err
+	}
+	if b.Max, err = barsNum(in, "max", "max"); err != nil {
+		return err
+	}
+	b.Invert, _ = in["invert"].(bool)
+	if v, ok := in["legend"].(bool); ok {
+		b.Legend = &v
+	}
+	tones, ok := in["tones"]
+	if !ok || tones == nil {
+		return nil
+	}
+	list, ok := tones.([]any)
+	if !ok || len(list) != 2 {
+		return errors.New("bars: tones must be a list of two numbers")
+	}
+	for _, t := range list {
+		f, err := toFloat(t)
+		if err != nil {
+			return fmt.Errorf("bars: tones: %w", err)
+		}
+		b.Tones = append(b.Tones, f)
+	}
+	return nil
+}
+
+// marks reads the band and the reference line.
+func (b *barsBody) marks(in map[string]any) error {
+	if band, ok := in["band"].(map[string]any); ok {
+		from, err := barsNum(band, "from", "band.from")
+		if err != nil {
+			return err
+		}
+		to, err := barsNum(band, "to", "band.to")
+		if err != nil {
+			return err
+		}
+		if from == nil || to == nil {
+			return errors.New("bars: band needs from and to")
+		}
+		b.Band = &barsBand{From: *from, To: *to, Label: dataText(band["label"])}
+	}
+	if ref, ok := in["ref"].(map[string]any); ok {
+		v, err := barsNum(ref, "value", "ref.value")
+		if err != nil {
+			return err
+		}
+		if v == nil {
+			return errors.New("bars: ref needs a value")
+		}
+		b.Ref = &barsRef{Value: *v, Label: dataText(ref["label"])}
+	}
+	return nil
+}
+
+// series reads the parts of a stacked row and gives their value fields. No
+// series gives nil.
+func (b *barsBody) series(in map[string]any) ([]string, error) {
+	series, _ := in["series"].([]any)
+	var keys []string
+	for i, it := range series {
+		m, ok := it.(map[string]any)
+		if !ok || dataText(m["key"]) == "" {
+			return nil, fmt.Errorf("bars: series[%d] needs a key", i)
+		}
+		keys = append(keys, dataText(m["key"]))
+		b.Series = append(b.Series, barsSeries{Name: dataText(m["name"]), Color: m["color"]})
+	}
+	return keys, nil
+}
+
+// row reads row i of the data.
+func (f barsFields) row(l reportLocale, i int, m map[string]any) (barsRow, error) {
+	lv := dataPath(m, f.label)
+	r := barsRow{Label: dataText(lv)}
+	var err error
+	if f.date != "" && lv != nil {
+		if r.Label, err = l.date(f.date, lv); err != nil {
+			return r, fmt.Errorf("bars: rows[%d]: %w", i, err)
+		}
+	}
+	if f.text != "" {
+		r.Text = dataText(dataPath(m, f.text))
+	}
+	if f.note != "" {
+		r.Note = dataText(dataPath(m, f.note))
+	}
+	if f.tone != "" {
+		r.Tone = dataText(dataPath(m, f.tone))
+	}
+	name := fmt.Sprintf("rows[%d]", i)
+	if f.keys == nil {
+		r.Value, err = barsNum(m, f.key, name+"."+f.key)
+		return r, err
+	}
+	r.Values = make([]*float64, len(f.keys))
+	for k, sk := range f.keys {
+		if r.Values[k], err = barsNum(m, sk, name+"."+sk); err != nil {
+			return r, err
+		}
+	}
+	return r, nil
+}
+
+// reportChart builds the body of a t-chart block: the spec, plus the block
+// keys values (inline rows) and height. title fills an empty spec title. A
+// category x axis with no sort keeps the order of the rows.
+func reportChart(in map[string]any) (string, error) {
+	spec, ok := in["spec"].(map[string]any)
+	if !ok || spec["mark"] == nil {
+		return "", errors.New("chart: spec.mark is required")
+	}
+	body := maps.Clone(spec)
+	if t := dataText(in["title"]); t != "" && dataText(body["title"]) == "" {
+		body["title"] = t
+	}
+	if x, ok := body["x"].(map[string]any); ok && x["sort"] == nil {
+		switch dataText(x["type"]) {
+		case "", "nominal", "ordinal":
+			x = maps.Clone(x)
+			x["sort"] = "data"
+			body["x"] = x
+		}
+	}
+	if v := in["values"]; v != nil {
+		list, ok := v.([]any)
+		if !ok || slices.ContainsFunc(list, func(row any) bool { _, obj := row.(map[string]any); return !obj }) {
+			return "", errors.New("chart: values must be a list of objects")
+		}
+		body["values"] = list
+	}
+	if v := in["height"]; v != nil {
+		h, err := toFloat(v)
+		if err != nil || h < 40 || h > 2000 {
+			return "", fmt.Errorf("chart: height %v must be a number from 40 to 2000", v)
+		}
+		body["height"] = h
+	}
+	return reportJSON(body)
 }
 
 // toFloat reads a number of the data or of a template literal.
