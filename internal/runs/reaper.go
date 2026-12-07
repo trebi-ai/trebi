@@ -147,7 +147,8 @@ func (r *Reaper) checkOne(ctx context.Context, run *Run, now time.Time, sessions
 	// session is done, it lingers for follow-ups until the window closes.
 	if !keeping && run.Runtime == "cli" && run.Session.KeepAliveMS > 0 {
 		if cr := r.svc.cliRunFor(run.ID); cr != nil {
-			keeping = cr.keepAliveWithin(run.Session.KeepAliveMS, now)
+			// An open background task holds the session within max duration.
+			keeping = cr.keepAliveWithin(run.Session.KeepAliveMS, now) && cr.tracker.Snapshot().Background == 0
 		}
 	}
 
@@ -504,21 +505,37 @@ func (r *Reaper) checkCLI(ctx context.Context, run *Run, now time.Time) (finishe
 		cr.setStalled(false)
 	}
 
+	// A background task stops when the session ends, so the session waits for
+	// it. Max duration still applies. The linger window opens when the last
+	// task ends.
+	if snap.LastResult != nil && snap.State == agentwire.StatusIdle && snap.Background > 0 && !r.svc.mustPark(ctx, run.ID) {
+		cr.holdBackground()
+		r.mu.Lock()
+		delete(r.idleSince, "cli-idle:"+run.ID)
+		r.mu.Unlock()
+		return false, false
+	}
 	// Keep-alive: a result landed and the session lingers. The clock starts
-	// at the first idle sweep after the result.
-	if run.Session.KeepAliveMS > 0 && snap.LastResult != nil && snap.State == agentwire.StatusIdle {
-		if cr.keepAliveExpired(run.Session.KeepAliveMS, now) || r.svc.mustPark(ctx, run.ID) {
-			r.finish(ctx, run, StatusComplete, EndKeepAlive)
+	// at the first idle sweep after the result. A session that waited for a
+	// background task lingers too: the harness can start a turn by itself
+	// to report the task.
+	lingerMS := cr.lingerMS(run.Session.KeepAliveMS)
+	if lingerMS > 0 && snap.LastResult != nil && snap.State == agentwire.StatusIdle {
+		parked := r.svc.mustPark(ctx, run.ID)
+		if parked || (snap.InflightTools == 0 && cr.keepAliveExpired(lingerMS, now, snap.LastEventAt)) {
+			end := EndKeepAlive
+			if run.Session.KeepAliveMS <= 0 && !parked {
+				end = EndResult
+			}
+			r.finish(ctx, run, StatusComplete, end)
 			return true, false
 		}
-		if cr.keepAliveSince.IsZero() {
-			cr.markKeepAlive(now)
-		}
+		cr.markKeepAlive(now)
 		return false, true
 	}
 	// Idle timeout: only a genuinely idle session (no turn, no approval); in
 	// flight tools block it. A keep-alive window supersedes it.
-	keepAlive := run.Session.KeepAliveMS > 0 && snap.LastResult != nil
+	keepAlive := lingerMS > 0 && snap.LastResult != nil
 	if run.Session.IdleTimeoutMS > 0 && snap.State == agentwire.StatusIdle && !keepAlive {
 		key := "cli-idle:" + run.ID
 		r.mu.Lock()

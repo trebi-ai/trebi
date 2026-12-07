@@ -849,3 +849,118 @@ func TestPaneLogRedacts(t *testing.T) {
 		t.Fatalf("log %q", data)
 	}
 }
+
+// TestReaperCLIKeepAliveRestartsAtEachResult: a result of a later turn opens a
+// full keep-alive window, not the rest of the window of the first result.
+func TestReaperCLIKeepAliveRestartsAtEachResult(t *testing.T) {
+	svc, run, cr := cliReaperFixture(t, CreateOpts{WorkspaceID: "ws", JobID: "j", JobName: "j", KeepAliveMS: 60_000})
+	ctx := context.Background()
+	cr.turn = run.TurnCount
+	cr.markKeepAlive(time.Now().Add(-10 * time.Minute))
+	ev := agentwire.Event{Type: agentwire.EventResult, Result: &agentwire.Result{Subtype: "success", Text: "done"}}
+	cr.tracker.Observe(ev)
+	svc.finishCLIResult(ctx, run.ID, LaunchOpts{}, cr, ev)
+	r := NewReaper(svc)
+	r.checkOne(ctx, run, time.Now(), nil, false)
+	if got, err := svc.Get(ctx, run.ID); err != nil || got.Status != StatusRunning {
+		t.Fatalf("run ended at the second result: %+v %v", got, err)
+	}
+	r.checkOne(ctx, run, time.Now().Add(2*time.Minute), nil, false)
+	if got, err := svc.Get(ctx, run.ID); err != nil || got.EndReason != EndKeepAlive {
+		t.Fatalf("run after the window: %+v %v", got, err)
+	}
+}
+
+// TestReaperCLIBackgroundTasksHoldSession: an open background task holds the
+// session past the keep-alive window, and the window opens when the task
+// ends. Max duration still ends the run.
+func TestReaperCLIBackgroundTasksHoldSession(t *testing.T) {
+	one, zero := 1, 0
+	ctx := context.Background()
+	t.Run("keep-alive", func(t *testing.T) {
+		svc, run, cr := cliReaperFixture(t, CreateOpts{WorkspaceID: "ws", JobID: "j", JobName: "j", KeepAliveMS: 60_000, IdleTimeoutMS: 1000})
+		r := NewReaper(svc)
+		now := time.Now()
+		cr.restartKeepAlive(now.Add(-10 * time.Minute))
+		cr.tracker.Observe(agentwire.Event{Type: agentwire.EventStatus, Background: &one})
+		for _, at := range []time.Duration{0, 5 * time.Minute, 20 * time.Minute} {
+			r.checkOne(ctx, run, now.Add(at), nil, false)
+			if got, err := svc.Get(ctx, run.ID); err != nil || got.Status != StatusRunning {
+				t.Fatalf("run ended with an open task at +%s: %+v %v", at, got, err)
+			}
+		}
+		cr.tracker.Observe(agentwire.Event{Type: agentwire.EventStatus, Background: &zero})
+		r.checkOne(ctx, run, now.Add(21*time.Minute), nil, false)
+		if got, err := svc.Get(ctx, run.ID); err != nil || got.Status != StatusRunning {
+			t.Fatalf("run ended when the task ended: %+v %v", got, err)
+		}
+		r.checkOne(ctx, run, now.Add(23*time.Minute), nil, false)
+		if got, err := svc.Get(ctx, run.ID); err != nil || got.EndReason != EndKeepAlive {
+			t.Fatalf("run after the window: %+v %v", got, err)
+		}
+	})
+	t.Run("max duration", func(t *testing.T) {
+		svc, run, cr := cliReaperFixture(t, CreateOpts{WorkspaceID: "ws", JobID: "j", JobName: "j", KeepAliveMS: 60_000, MaxDurationMS: 1000})
+		cr.restartKeepAlive(time.Now())
+		cr.tracker.Observe(agentwire.Event{Type: agentwire.EventStatus, Background: &one})
+		NewReaper(svc).checkOne(ctx, run, time.Now().Add(2*time.Second), nil, false)
+		if got, err := svc.Get(ctx, run.ID); err != nil || got.EndReason != EndMaxDuration {
+			t.Fatalf("run: %+v %v", got, err)
+		}
+	})
+}
+
+// TestReaperCLIBackgroundWithoutKeepAlive: a run with no keep_alive does not
+// end at the result while a background task runs. After the task, the
+// session lingers for backgroundGrace, and the run completes with result.
+func TestReaperCLIBackgroundWithoutKeepAlive(t *testing.T) {
+	one, zero := 1, 0
+	ctx := context.Background()
+	svc, run, cr := cliReaperFixture(t, CreateOpts{WorkspaceID: "ws", JobID: "j", JobName: "j"})
+	cr.turn = run.TurnCount
+	cr.tracker.Observe(agentwire.Event{Type: agentwire.EventStatus, Background: &one})
+	ev := agentwire.Event{Type: agentwire.EventResult, Result: &agentwire.Result{Subtype: "success", Text: "started"}}
+	cr.tracker.Observe(ev)
+	svc.finishCLIResult(ctx, run.ID, LaunchOpts{}, cr, ev)
+	r := NewReaper(svc)
+	now := time.Now()
+	r.checkOne(ctx, run, now.Add(10*time.Minute), nil, false)
+	if got, err := svc.Get(ctx, run.ID); err != nil || got.Status != StatusRunning {
+		t.Fatalf("run ended with an open task: %+v %v", got, err)
+	}
+	cr.tracker.Observe(agentwire.Event{Type: agentwire.EventStatus, At: now.Add(11 * time.Minute), Background: &zero})
+	r.checkOne(ctx, run, now.Add(11*time.Minute), nil, false)
+	r.checkOne(ctx, run, now.Add(11*time.Minute+30*time.Second), nil, false)
+	if got, err := svc.Get(ctx, run.ID); err != nil || got.Status != StatusRunning {
+		t.Fatalf("run ended in the grace window: %+v %v", got, err)
+	}
+	r.checkOne(ctx, run, now.Add(13*time.Minute), nil, false)
+	if got, err := svc.Get(ctx, run.ID); err != nil || got.Status != StatusComplete || got.EndReason != EndResult {
+		t.Fatalf("run after the grace window: %+v %v", got, err)
+	}
+}
+
+// TestReaperCLIKeepAliveFollowsActivity: events after the result (a turn
+// that the harness starts by itself) and an open tool keep the window open.
+func TestReaperCLIKeepAliveFollowsActivity(t *testing.T) {
+	ctx := context.Background()
+	svc, run, cr := cliReaperFixture(t, CreateOpts{WorkspaceID: "ws", JobID: "j", JobName: "j", KeepAliveMS: 60_000})
+	r := NewReaper(svc)
+	now := time.Now()
+	cr.restartKeepAlive(now)
+	cr.tracker.Observe(agentwire.Event{Type: agentwire.EventAssistant, At: now.Add(50 * time.Second), Text: "the task ended"})
+	r.checkOne(ctx, run, now.Add(90*time.Second), nil, false)
+	if got, err := svc.Get(ctx, run.ID); err != nil || got.Status != StatusRunning {
+		t.Fatalf("run ended during the report turn: %+v %v", got, err)
+	}
+	cr.tracker.Observe(agentwire.Event{Type: agentwire.EventTool, At: now.Add(100 * time.Second), Tool: &agentwire.ToolEvent{ID: "t1", Name: "Bash", Status: "started"}})
+	r.checkOne(ctx, run, now.Add(10*time.Minute), nil, false)
+	if got, err := svc.Get(ctx, run.ID); err != nil || got.Status != StatusRunning {
+		t.Fatalf("run ended with an open tool: %+v %v", got, err)
+	}
+	cr.tracker.Observe(agentwire.Event{Type: agentwire.EventTool, At: now.Add(11 * time.Minute), Tool: &agentwire.ToolEvent{ID: "t1", Name: "Bash", Status: "completed"}})
+	r.checkOne(ctx, run, now.Add(13*time.Minute), nil, false)
+	if got, err := svc.Get(ctx, run.ID); err != nil || got.EndReason != EndKeepAlive {
+		t.Fatalf("run after the window: %+v %v", got, err)
+	}
+}

@@ -36,6 +36,10 @@ const apiVersion = "dev"
 // inserted, session not yet registered) as a gone session.
 const cliLaunchGrace = 5 * time.Second
 
+// backgroundGrace is the shortest linger after a background task ends, so the
+// harness can start its report turn. It applies also with no keep_alive.
+const backgroundGrace = time.Minute
+
 // recoverRetry and recoverTries pace the boot reconcile while the visor
 // starts or replaces itself: about five minutes.
 const (
@@ -58,6 +62,8 @@ type cliRun struct {
 	mu             sync.Mutex
 	usage          pricing.TokenUsage
 	keepAliveSince time.Time
+	// heldBackground marks a session that waited for a background task.
+	heldBackground bool
 	terminal       bool
 	stalled        bool
 	// lastText is the assistant text since the last tool call.
@@ -143,14 +149,56 @@ func (cr *cliRun) markKeepAlive(now time.Time) {
 	}
 }
 
-// keepAliveExpired reports whether the keep-alive window has elapsed.
-func (cr *cliRun) keepAliveExpired(keepAliveMS int64, now time.Time) bool {
+// restartKeepAlive starts the keep-alive window again: each result opens a
+// full window.
+func (cr *cliRun) restartKeepAlive(now time.Time) {
+	cr.mu.Lock()
+	cr.keepAliveSince = now
+	cr.mu.Unlock()
+}
+
+// stopKeepAlive closes the window when a new turn runs.
+func (cr *cliRun) stopKeepAlive() {
+	cr.mu.Lock()
+	cr.keepAliveSince = time.Time{}
+	cr.heldBackground = false
+	cr.mu.Unlock()
+}
+
+// keepAliveExpired reports whether the keep-alive window has elapsed. An event
+// of the session after the start of the window (a turn that the harness
+// starts by itself) starts it again.
+func (cr *cliRun) keepAliveExpired(keepAliveMS int64, now, lastEvent time.Time) bool {
 	cr.mu.Lock()
 	defer cr.mu.Unlock()
 	if cr.keepAliveSince.IsZero() || keepAliveMS <= 0 {
 		return false
 	}
-	return now.Sub(cr.keepAliveSince) >= time.Duration(keepAliveMS)*time.Millisecond
+	since := cr.keepAliveSince
+	if lastEvent.After(since) {
+		since = lastEvent
+	}
+	return now.Sub(since) >= time.Duration(keepAliveMS)*time.Millisecond
+}
+
+// holdBackground closes the keep-alive window while a background task runs,
+// and marks that the session waited for one.
+func (cr *cliRun) holdBackground() {
+	cr.mu.Lock()
+	cr.keepAliveSince = time.Time{}
+	cr.heldBackground = true
+	cr.mu.Unlock()
+}
+
+// lingerMS is the window that a session stays after a result: keep_alive, or
+// at least backgroundGrace when the session waited for a background task.
+func (cr *cliRun) lingerMS(keepAliveMS int64) int64 {
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	if cr.heldBackground {
+		return max(keepAliveMS, backgroundGrace.Milliseconds())
+	}
+	return keepAliveMS
 }
 
 // keepAliveWithin reports the linger window is still open (max-duration guard).
@@ -533,6 +581,7 @@ func (s *Service) promptCLI(ctx context.Context, runID string, cr *cliRun, p age
 		cr.noteHeld()
 	case agentwire.DeliveryPrompted:
 		cr.tracker.PromptWritten()
+		cr.stopKeepAlive()
 		s.SetSessionState(ctx, runID, SessionRunning, "wire")
 	}
 	detail := map[string]string{"text": s.clip(runID, text, maxMessageEventBytes), "origin": origin, "delivery": string(d)}
@@ -1168,6 +1217,7 @@ func (s *Service) finishCLIResult(ctx context.Context, runID string, opts Launch
 		// agentwire sent the held messages at this result: the session runs
 		// the next vendor turn.
 		cr.tracker.PromptWritten()
+		cr.stopKeepAlive()
 		cr.result = nil
 		return
 	}
@@ -1215,9 +1265,10 @@ func (s *Service) finishCLIResult(ctx context.Context, runID string, opts Launch
 		}
 	}
 	// A run that waits for a request answer parks at once: keep-alive would
-	// hold the session for nothing.
-	if run.Session.KeepAliveMS > 0 && !s.mustPark(ctx, runID) {
-		cr.markKeepAlive(time.Now())
+	// hold the session for nothing. An open background task holds the session
+	// also with no keep_alive: the session end stops the task.
+	if (run.Session.KeepAliveMS > 0 || cr.tracker.Snapshot().Background > 0) && !s.mustPark(ctx, runID) {
+		cr.restartKeepAlive(time.Now())
 		s.AddEvent(ctx, runID, "result", "wire", map[string]string{"keep_alive": "true"})
 		s.SetSessionState(ctx, runID, SessionIdle, "wire")
 		return
