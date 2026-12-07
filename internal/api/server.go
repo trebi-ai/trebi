@@ -42,12 +42,14 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/launch"
 	"github.com/trebi-ai/trebi/internal/machines"
+	"github.com/trebi-ai/trebi/internal/mcpclient"
 	"github.com/trebi-ai/trebi/internal/mobile"
 	"github.com/trebi-ai/trebi/internal/moves"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/onboarding"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/pauses"
+	"github.com/trebi-ai/trebi/internal/platform"
 	"github.com/trebi-ai/trebi/internal/proposals"
 	"github.com/trebi-ai/trebi/internal/registry"
 	"github.com/trebi-ai/trebi/internal/requests"
@@ -160,6 +162,10 @@ type Server struct {
 	apiWrapped http.Handler
 	toolsReg   *tools.Registry
 	mcpHTTP    http.Handler
+	// mcpClients writes the settings of the AI apps on this machine. exe is
+	// the trebi path that a stdio entry runs.
+	mcpClients *mcpclient.Installer
+	exe        string
 
 	ext          ext.Set
 	lookupLatest func() (tag, url, dmgURL string, err error)
@@ -191,6 +197,9 @@ type Options struct {
 	Restarter DaemonRestarter
 	// Elements holds the embedded trebi-elements builds. Nil serves none.
 	Elements *elements.Library
+	// MCPClients writes the settings of the AI apps. Nil builds one for the
+	// user home of this machine. Tests inject one over a temporary home.
+	MCPClients *mcpclient.Installer
 }
 
 // New builds an API server.
@@ -301,6 +310,17 @@ func New(st *store.Store, opts Options) *Server {
 	s.outbox.Register(outbox.KindChannel, s.channels, outbox.Policy{Base: 5 * time.Second, Max: 5 * time.Minute, Attempts: 5})
 	s.operations().Register(s.outbox)
 	s.toolsReg = tools.NewRegistry(s)
+	s.exe, _ = mcpclient.RunningExe() //nolint:errcheck // an empty path makes the Claude Desktop add fail
+	s.mcpClients = opts.MCPClients
+	if s.mcpClients == nil {
+		userHome := harness.UserHome()
+		s.mcpClients = mcpclient.NewInstaller(mcpclient.Options{
+			Home:       userHome,
+			ConfigHome: os.Getenv("XDG_CONFIG_HOME"),
+			Path:       platform.UserPath(userHome, os.Getenv("PATH")),
+			Locator:    agentcli.HarnessLocator{},
+		})
+	}
 	s.buildAssistantStack(opts.FilesMaxBytes)
 	s.mcpHTTP = s.newMCPHandler()
 	return s
@@ -333,14 +353,10 @@ func (s *Server) buildAssistantStack(filesMaxBytes int64) {
 	res := assistant.NewResolver(freshConfigSource{}, s.ws, rt, nativeFn, timing)
 	s.asstResolve = res
 	s.asstDoctor = &assistant.Doctor{Res: res, Workspaces: s.assistantWorkspaces}
-	exe, err := os.Executable()
-	if err != nil {
-		exe = ""
-	}
 	s.asst = assistant.NewManager(rt, s.asstStore, s.conv, res, s.ws, wsMemory{s.ws}, nil,
 		assistant.Options{
 			MCPURL:       s.mcpURLGuess(),
-			TrebiExe:     exe,
+			TrebiExe:     s.exe,
 			SkillsDir:    home.SkillsDir(),
 			Skills:       s.skills,
 			MaxFileBytes: filesMaxBytes,
@@ -630,6 +646,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeDecisions(mux)
 	s.routeConnectorOperations(mux)
 	s.routeMCP(mux)
+	s.routeMCPClients(mux)
 	s.routeLoginReturn(mux)
 	// Dispatch from catalog tools re-enters here, audit-wrapped and
 	// noTraversal-wrapped. MCP and native dispatch share that path.

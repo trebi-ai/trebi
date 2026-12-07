@@ -1,6 +1,6 @@
 # system
 
-System operations: health, doctor, lifecycle, cloud link, and the bus poll.
+System operations: health, doctor, lifecycle, cloud link, AI apps, and the bus poll.
 
 Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error envelope `{"error":{"code","message"}}` unchanged, with `isError: true`.
 
@@ -76,6 +76,16 @@ Drop the open link request. No input fields.
 ### cloud_unlink
 Unlink this daemon from the cloud service. Destructive. Remote clients lose access. This does not revoke the device in the cloud; the account page revokes.
 - `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required`.
+
+### mcp_clients
+List the AI apps on this machine and tell which of them have Trebi. Each row gives `client`, `label`, `present` (the app is on this machine), `added` (the app has a Trebi entry), `local` (the entry points at this Trebi), `entry` (the address of the entry), and `can_add`. The answer also gives `local_url`, the path `exe` of the Trebi binary, and `network` (whether other machines can reach this daemon). No input fields.
+
+### mcp_add
+Add Trebi to the settings of one AI app on this machine. This works only for a caller on this machine. A run, a phone, and a remote client get `forbidden` or `remote_denied`. Some apps need a restart: the answer has `restart: true`. The answer has `already: true` when the app already has Trebi.
+- `client` (string, required): `claude-desktop`, `claude`, `codex`, `grok`, `opencode`, `opencode-desktop`, or `opencode2`.
+- `replace` (boolean, optional): replace a Trebi entry that has another address. Without it, that case returns `conflict` with `details.entry`.
+
+Other codes: `not_found` when the app is not on this machine, and `unavailable` when the add command of the app fails.
 
 ### hook_create
 Mint one hosted webhook and return its public URL once, in full. Post events to that URL with any subpath: the first path segment becomes the event label. Handle the URL like a secret: anyone holding it can post an event.

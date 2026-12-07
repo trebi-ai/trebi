@@ -14,6 +14,11 @@ import (
 // dead token is 401; no header is a human call and remains unscoped.
 func (s *Server) actorMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The mark only turns on. A Dispatch re-entry has no socket and keeps
+		// the mark of the outer /mcp request.
+		if localCaller(r) {
+			r = r.WithContext(withLocalSocket(r.Context()))
+		}
 		token := r.Header.Get(tools.HeaderRunToken)
 		if token == "" {
 			next.ServeHTTP(w, r)
@@ -31,6 +36,29 @@ func (s *Server) actorMiddleware(next http.Handler) http.Handler {
 		actor.Token = token
 		next.ServeHTTP(w, r.WithContext(tools.WithActor(r.Context(), actor)))
 	})
+}
+
+type localSocketKey struct{}
+
+// withLocalSocket marks a context that began on a loopback connection.
+func withLocalSocket(ctx context.Context) context.Context {
+	return context.WithValue(ctx, localSocketKey{}, true)
+}
+
+func fromLocalSocket(ctx context.Context) bool {
+	v, _ := ctx.Value(localSocketKey{}).(bool)
+	return v
+}
+
+// onThisMachine reports whether a person or the assistant on this machine
+// makes the call. A run, a phone, a remote client, and a share never pass.
+// A forwarded call (X-Forwarded-For) and an in-process call with no loopback
+// origin never pass either.
+func onThisMachine(r *http.Request) bool {
+	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind != "assistant" {
+		return false
+	}
+	return localCaller(r) || fromLocalSocket(r.Context())
 }
 
 // assistantActor resolves one live assistant session token (plan D.8). A
