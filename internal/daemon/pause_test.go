@@ -2,13 +2,16 @@ package daemon_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/daemon"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -384,6 +387,48 @@ func TestRunLimitedRerunsOnBackup(t *testing.T) {
 	h, bf := e.runOf(t, "previous_run_id='"+r.ID+"'")
 	if h != "codex" || bf != "claude" {
 		t.Fatalf("harness=%q backup_for=%q", h, bf)
+	}
+}
+
+// TestRunLimitedKeepsChat: the rerun keeps the conversation of the stopped
+// run, so its reply reaches the channel, and it gets the latest message, not
+// the message of the first turn.
+func TestRunLimitedKeepsChat(t *testing.T) {
+	e := newPauseEnvJob(t, daemon.Options{}, backupJob)
+	writeTools(t, backupCfg)
+	e.limitPause(t, "claude")
+	ctx := context.Background()
+	conv, err := e.cp.Conversations.Create(ctx, conversations.CreateOpts{Workspace: e.ws.ID, OriginChannel: "whatsapp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := conversations.Address{Connector: "whatsapp", Room: "g1"}
+	for _, text := range []string{"first question", "follow-up question"} {
+		if _, _, err := e.cp.Conversations.AppendUser(ctx, conv.ID, conversations.UserTurn{Text: text, Address: addr}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := e.cp.Runs.Create(ctx, runs.CreateOpts{WorkspaceID: e.ws.ID, JobID: e.jobID, JobName: "ops/tick",
+		Kind: runs.KindJob, Harness: "claude", Reason: runs.ReasonTrigger, WorkingDir: e.jobDir,
+		ConversationID: conv.ID, ConversationKey: conv.Key,
+		Trigger: &runs.TriggerCapture{EventID: "ev1", Vars: map[string]string{"text": "first question"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.cp.RunLimited(ctx, r)
+	var raw string
+	if err := e.st.DB().QueryRow(`SELECT launch_json FROM event_queue`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var lr dispatch.LaunchRequest
+	if err := json.Unmarshal([]byte(raw), &lr); err != nil {
+		t.Fatal(err)
+	}
+	if lr.ConversationID != conv.ID {
+		t.Fatalf("conversation_id = %q, want %q", lr.ConversationID, conv.ID)
+	}
+	if !strings.HasSuffix(lr.Prompt, "Latest message: follow-up question") {
+		t.Fatalf("prompt = %q", lr.Prompt)
 	}
 }
 
