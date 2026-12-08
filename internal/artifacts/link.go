@@ -238,21 +238,33 @@ func (s *Service) kindOf(ctx context.Context, id string) (Kind, error) {
 // at which the viewer reads the entry.
 type viewerPage struct {
 	page, entry string
+	share       Kind // the type of a share of the kind
 	frames      bool // the page shows the files of its link in frames
 	popups      bool // a link of the page opens a new tab
 }
 
+// A Markdown file opens in the doc viewer, and its share shows as a doc.
+//
 //nolint:gochecknoglobals // static table, never mutated
 var viewers = map[Kind]viewerPage{
-	KindDoc:    {page: "doc.html", entry: DocEntry, popups: true},
-	KindCanvas: {page: "canvas.html", entry: CanvasEntry, frames: true},
+	KindDoc:      {page: "doc.html", entry: DocEntry, share: KindDoc, popups: true},
+	KindMarkdown: {page: "doc.html", entry: DocEntry, share: KindDoc, popups: true},
+	KindCanvas:   {page: "canvas.html", entry: CanvasEntry, share: KindCanvas, frames: true},
+}
+
+// shareType is the type that the cloud shows a share of k as.
+func (k Kind) shareType() string {
+	if vp, ok := viewers[k]; ok {
+		return string(vp.share)
+	}
+	return string(k)
 }
 
 // defaultViewerMajor is the elements build whose viewer page opens a doc or
 // a canvas when the manifest names no major.
 const defaultViewerMajor = "1"
 
-// openViewer serves the viewer page of a doc or a canvas at the root of its
+// openViewer serves the viewer page of a doc, a Markdown file, or a canvas at the root of its
 // link. The viewer reads the entry at a fixed name (doc.md, canvas.json), so
 // that name gives the entry when the entry has another path. It reports ok
 // false when v has no viewer or p names a bundle file.
@@ -285,7 +297,7 @@ func (s *Service) openViewer(ctx context.Context, v Version, p string) (rc io.Re
 	if err != nil {
 		return nil, File{}, true, fmt.Errorf("%w: the viewer of elements %s", ErrNotFound, major)
 	}
-	if kind == KindDoc {
+	if vp.share == KindDoc {
 		if body, err = s.docViewer(ctx, v, body, major); err != nil {
 			return nil, File{}, true, err
 		}
