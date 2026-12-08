@@ -24,7 +24,7 @@ func TestMCPToolsList(t *testing.T) {
 	}
 	want := []string{"agent", "artifact", "assistant", "chain", "config", "connector", "conversation", "decision", "email", "event", "file",
 		"harness", "inbox", "job", "machine", "mobile", "notify", "outbox", "pause", "queue", "request", "run", "secret", "setup",
-		"skill", "state", "system", "workspace"}
+		"skill", "state", "system", "tool", "workspace"}
 	got := make([]string, 0, len(res.Tools))
 	total := 0
 	for _, tool := range res.Tools {
@@ -52,8 +52,9 @@ func TestMCPToolsList(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("tools = %v; want %v", got, want)
 	}
-	if total > 24*1024 {
-		t.Fatalf("serialized tool definitions are %d bytes; budget is %d", total, 24*1024)
+	// 29 tools measured 25071 bytes on 2026-12-08, with the tool group.
+	if total > 26*1024 {
+		t.Fatalf("serialized tool definitions are %d bytes; budget is %d", total, 26*1024)
 	}
 }
 
@@ -324,8 +325,8 @@ func TestGuidesHTTP(t *testing.T) {
 		t.Fatalf("list: %d %v", code, body)
 	}
 	items, _ := body["items"].([]any)
-	if len(items) != 18 {
-		t.Fatalf("list items %d; want 18", len(items))
+	if len(items) != 19 {
+		t.Fatalf("list items %d; want 19", len(items))
 	}
 
 	code, body, _ = doJSON(t, "GET", base+"/v1/system/guides/getting-started", nil)
@@ -352,7 +353,7 @@ func TestMCPGuides(t *testing.T) {
 	res, text := mcpCall(t, cs, "system", "guides", nil)
 	m := mcpOK(t, "system.guides", res, text)
 	items, _ := m["items"].([]any)
-	if len(items) != 18 {
+	if len(items) != 19 {
 		t.Fatalf("guides items %d", len(items))
 	}
 
@@ -381,7 +382,7 @@ func TestMCPDocsAction(t *testing.T) {
 	cs := mcpSession(t, base)
 	tools := []string{"assistant", "config", "conversation", "event", "file",
 		"harness", "inbox", "connector", "job", "queue", "run", "secret",
-		"skill", "state", "system", "workspace"}
+		"skill", "state", "system", "tool", "workspace"}
 	for _, tool := range tools {
 		res, text := mcpCall(t, cs, tool, "docs", nil)
 		if res.IsError {

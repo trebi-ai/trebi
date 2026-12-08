@@ -55,6 +55,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/toolbed"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/uploads"
 	"github.com/trebi-ai/trebi/internal/webhooks"
@@ -105,6 +106,9 @@ type Options struct {
 	// shares (default 2s). ShareRetryInterval is the retry of a failed share (default 5m).
 	ShareInterval      time.Duration
 	ShareRetryInterval time.Duration
+	// ToolsCheckInterval is the tool mismatch check (default
+	// toolbed.check_interval, else 5m).
+	ToolsCheckInterval time.Duration
 	// Now is the queue and trigger policy clock (default time.Now). Tests
 	// replace it to pass rate windows without a real wait.
 	Now func() time.Time
@@ -141,6 +145,8 @@ type ControlPlane struct {
 	Cloud     *cloudlink.Service
 	// Machines keeps the self machine row and the heartbeat summary.
 	Machines *machines.Service
+	// Toolbed owns the tools of runs and the tool asks.
+	Toolbed *toolbed.Service
 	// Links holds the peer links to the other machines of the account.
 	Links     *machines.Links
 	Mobile    *mobile.Service // nil until StartPhones
@@ -282,6 +288,9 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		WithQueue(q).WithBatchClock(dispatch.NewBatchClock(opts.Now())).
 		WithInstall(connectors.InstallConfig{Catalog: catalog, GitHubAPI: os.Getenv(connectors.EnvGitHubAPI), GitHubLogin: connectors.NewGHLogin()})
 	r.WithActions(connector).WithSkills(sk)
+	tb := toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: cfg == nil || cfg.Toolbed.Strict(),
+		Path: os.Getenv("PATH"), Build: opts.Version}).WithWorkspaces(ws).WithRuns(r)
+	r.WithTools(tb)
 	connector.SetSecrets(sec)
 	sec.SetProvider(connector.SecretProvider())
 	ob := outbox.New(st)
@@ -343,7 +352,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	sharePws := artifacts.NewSharePasswords(shares, secrets.HomeDir())
 	shares.WithPasswords(sharePws)
 	em.WithArtifacts(artSvc)
-	parker := runs.NewParker(r, launcher, reqSvc, chainSvc, artGate, runs.NewRestartGate(r))
+	parker := runs.NewParker(r, launcher, reqSvc, chainSvc, artGate, toolbed.NewGate(tb), runs.NewRestartGate(r))
 	r.SetParker(parker)
 	c := &ControlPlane{
 		Store:          st,
@@ -408,6 +417,11 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	c.Alerts = newAlerts(st, opts, cfg, alerts.Options{Email: em, Push: cl, Router: c.Router, Outbox: ob, Actions: r, Skills: sk, ApprovalQuestion: approvalQuestion, Request: reqSvc.Get, HarnessVersion: c.Harness.Version, BackupTakes: c.backupTakesRun,
 		ConnectionTitle: connector.Title, ConnectionSees: func(ref, ws string) bool { return connector.HiddenIn(ref, ws) == nil }, SecretSource: c.secretSource})
 	alertsSvc = c.Alerts
+	tb.WithAlerts(c.Alerts)
+	c.Toolbed = tb
+	if opts.ToolsCheckInterval <= 0 && cfg != nil {
+		c.Opts.ToolsCheckInterval = cfg.Toolbed.CheckIntervalDuration()
+	}
 	c.Alerts.SetDoctor(c.Alerts.CollectDoctorFindings)
 	chainSvc.WithAlerts(c.Alerts)
 	artGate.WithAlerts(c.Alerts)
@@ -578,6 +592,8 @@ func (c *ControlPlane) Start(parent context.Context) {
 		defer c.wg.Done()
 		c.Reaper.Start(ctx)
 	}()
+
+	c.startTools(ctx)
 
 	if !c.Opts.Shadow {
 		// The queue reads the channel connectors, so they load before it starts.

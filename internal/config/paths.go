@@ -302,6 +302,9 @@ func (c *Config) SetPath(path, value string) error {
 	if handled, err := c.setHarnessKey(path, value); handled {
 		return err
 	}
+	if handled, err := c.setToolbedKey(path, value); handled {
+		return err
+	}
 	if handled, err := c.setFilesKey(path, value); handled {
 		return err
 	}
@@ -482,6 +485,7 @@ func (l *pathEntryList) addCore(cfg *Config) {
 		harnessRuntime = "cli"
 	}
 	l.add("harness.runtime", harnessRuntime, "cli")
+	l.addToolbed(cfg)
 	route := ""
 	if cfg.Notify.Route != nil {
 		b, _ := json.Marshal(cfg.Notify.Route) // []notify.Step always marshals
@@ -1392,6 +1396,8 @@ func pathKeyDescriptions() map[string]string {
 		"terminal":                      "macOS app for trebi run attach (Terminal|iTerm|Ghostty)",
 		"tools.fallback":                "When pin missing: require (fail) or path (use PATH)",
 		"harness.runtime":               "Vendor run runtime: cli (subprocess wire, default) or tui (incident kill switch)",
+		"toolbed.strict_path":           "Give each run only the tools of its workspace (default true; false is the incident switch back to the daemon PATH)",
+		"toolbed.check_interval":        "Cadence of the check for tools that changed on this machine (default 5m)",
 		"notify.route":                  `Global alert route as JSON, e.g. [{"via":"whatsapp","to":"+1555"},{"via":"email","to":"recipients"}]`,
 		"notify.waiting_after":          "Escalate waiting tasks through the notify route (default 5m; off/0 disables)",
 		"notify.approval_after":         "Delay before an approval request pages (default 5m; 0 at once; off never)",

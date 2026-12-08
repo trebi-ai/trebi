@@ -20,7 +20,7 @@ import (
 // vendorEnv points a vendor program at a real config folder.
 //
 //nolint:gochecknoglobals // fixed list
-var vendorEnv = []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"}
+var vendorEnv = []string{"AGENT_TOOLBED_HOME", "AGENT_TOOLBED_READ_ONLY", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"}
 
 // Main runs the tests of a package in a temporary home and exits.
 func Main(m *testing.M) { os.Exit(Run(m)) }
@@ -65,10 +65,11 @@ func Dir() string {
 
 // vendorBins are the programs that a test must never start: the name and the
 // binary of each harness, "agent" (the Cursor binary), npm, which installs
-// packages over the network (the pi MCP adapter), and security, which reads
-// and writes the keychain. A new harness gets a stub without an edit here.
+// packages over the network (the pi MCP adapter), security, which reads and
+// writes the keychain, and brew, mise, and agent-toolbed, which install
+// tools. A new harness gets a stub without an edit here.
 func vendorBins() []string {
-	bins := []string{"agent", "npm", "security"}
+	bins := []string{"agent", "agent-toolbed", "brew", "mise", "npm", "security"}
 	for _, h := range agentwire.Harnesses() {
 		if h == agentwire.Fake || h == agentwire.Native {
 			continue

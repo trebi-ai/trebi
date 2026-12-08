@@ -657,3 +657,23 @@ func backupConfig(t *testing.T, y string) *Config {
 	}
 	return cfg
 }
+
+func TestToolbedConfigDefaults(t *testing.T) {
+	t.Parallel()
+	var c ToolbedConfig
+	if !c.Strict() || c.CheckIntervalDuration() != DefaultToolsCheckInterval {
+		t.Fatalf("defaults: strict %v interval %v", c.Strict(), c.CheckIntervalDuration())
+	}
+	off := false
+	c = ToolbedConfig{StrictPath: &off, CheckInterval: "1m"}
+	if c.Strict() || c.CheckIntervalDuration().String() != "1m0s" {
+		t.Fatalf("set: strict %v interval %v", c.Strict(), c.CheckIntervalDuration())
+	}
+	cfg := defaultConfig()
+	if err := cfg.SetPath("toolbed.strict_path", "false"); err != nil || cfg.Toolbed.Strict() {
+		t.Fatalf("set strict_path: %v %v", err, cfg.Toolbed.Strict())
+	}
+	if err := cfg.SetPath("toolbed.check_interval", "-1s"); err == nil {
+		t.Fatal("a negative interval passes")
+	}
+}

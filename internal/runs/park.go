@@ -359,6 +359,8 @@ func (p *Parker) park(ctx context.Context, runID string) EndReason {
 		switch g.Name() {
 		case GateRequest:
 			return EndRequest
+		case GateTool:
+			end = EndTool
 		case GateRestart:
 			end = cmp.Or(end, EndRestart)
 		default:
@@ -373,6 +375,7 @@ const (
 	GateRequest = "request"
 	GateAsk     = "ask"
 	GateRestart = "restart"
+	GateTool    = "tool"
 	GateMessage = "message"
 )
 

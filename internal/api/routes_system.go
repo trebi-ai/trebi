@@ -539,6 +539,7 @@ func (s *Server) doctorFindings(ctx context.Context) []map[string]any {
 	src = append(src, s.cloudDoctor()...)
 	src = append(src, s.harnessRuntimeDoctor(ctx)...)
 	src = append(src, s.chains.Doctor(ctx)...)
+	src = append(src, s.toolbed.Doctor(ctx)...)
 	out := make([]map[string]any, 0, len(src))
 	for _, f := range src {
 		m := map[string]any{"id": f.ID, "severity": f.Severity, "code": f.Code, "message": f.Message}

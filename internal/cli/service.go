@@ -787,6 +787,7 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	srv.BindUsage(cp.Usage)
 	srv.BindOnboarding(cp.Onboarding)
 	srv.BindPauses(cp.Pauses)
+	srv.BindToolbed(cp.Toolbed)
 	srv.BindLinks(cp.Links)
 	srv.BindOutbox(cp.Outbox)
 	srv.BindChannels(cp.Channels)

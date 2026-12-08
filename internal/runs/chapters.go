@@ -37,12 +37,15 @@ const (
 	MilestoneSentToYou MilestoneEvent = "sent_to_you"
 	MilestoneMailSent  MilestoneEvent = "mail_sent"
 	MilestoneEnded     MilestoneEvent = "ended"
+	// MilestoneTools is a tool whose version on this machine differs from
+	// the lock.
+	MilestoneTools MilestoneEvent = "tools"
 )
 
 // MilestoneEvents lists the closed set of milestone events.
 var MilestoneEvents = []MilestoneEvent{ //nolint:gochecknoglobals // closed enum, never mutated
 	MilestoneStarted, MilestoneResumed, MilestoneApproval, MilestoneRequest,
-	MilestoneSentToYou, MilestoneMailSent, MilestoneEnded,
+	MilestoneSentToYou, MilestoneMailSent, MilestoneEnded, MilestoneTools,
 }
 
 // How a work chapter closes (Chapter.Break) and where its title comes from.
@@ -536,6 +539,11 @@ func (b *chapterBuilder) milestones(items []chapterItem) []Chapter {
 			requests[tr.ID] = len(ms)
 			ms = append(ms, Chapter{Kind: ChapterMilestone, At: ev.At, Event: MilestoneRequest,
 				RequestID: tr.ID, Status: tr.Status, Question: tr.Title})
+		case "tools":
+			var d RunTools
+			if json.Unmarshal(ev.Detail, &d) == nil && len(d.Mismatches) > 0 {
+				ms = append(ms, Chapter{Kind: ChapterMilestone, At: ev.At, Event: MilestoneTools, Detail: mismatchDetail(d.Mismatches)})
+			}
 		}
 	}
 	ms = append(ms, b.noticeChapters()...)
@@ -549,6 +557,16 @@ func (b *chapterBuilder) milestones(items []chapterItem) []Chapter {
 		return endLast(a) - endLast(c)
 	})
 	return ms
+}
+
+// mismatchDetail is the line of a tools milestone, for example "himalaya
+// 3.0.0 on this machine; the other machines use 1.2.0".
+func mismatchDetail(ms []ToolMismatch) string {
+	parts := make([]string, 0, len(ms))
+	for _, m := range ms {
+		parts = append(parts, m.Tool+" "+m.Here+" on this machine; the other machines use "+m.Lock)
+	}
+	return strings.Join(parts, ". ")
 }
 
 // noticeChapters makes one milestone for each inbox item or mail of the run.

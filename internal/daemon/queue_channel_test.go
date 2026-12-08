@@ -19,6 +19,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/storetest"
+	"github.com/trebi-ai/trebi/internal/toolbed"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -267,7 +268,8 @@ func TestJobFollowUpPrompt(t *testing.T) {
 		"Messages in this conversation so far:\nann: the deploy\nyou: on it\n\n" +
 		"Earlier messages: connection chat, room r1. Read more with the history command of the connector.\n\n" +
 		"New message in this conversation from bob:\n\nthanks"
-	if string(b) != want {
+	// The tool seed runs at the same time, so the strict hint can follow.
+	if got := strings.TrimSuffix(string(b), "\n\n"+toolbed.StrictHint); got != want {
 		t.Fatalf("prompt =\n%s\nwant\n%s", b, want)
 	}
 }

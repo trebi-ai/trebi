@@ -118,6 +118,7 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "event_queue_batch", where: `queue_id IN (SELECT id FROM event_queue WHERE workspace_id = ?)`},
 	{name: "event_outcomes", where: byWS},
 	{name: "inbox_items", where: byWS},
+	{name: "tool_asks", where: byWS, clear: map[string]any{"claimed_at": nil, "delivery_state": "none"}},
 	{name: "requests", where: byWS, clear: map[string]any{"claimed_at": nil}},
 	{name: "request_forms", where: `request_id IN (SELECT id FROM requests WHERE workspace_id = ?)`},
 	{name: "decisions", where: byWS},

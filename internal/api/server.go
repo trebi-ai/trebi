@@ -60,6 +60,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/toolbed"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/ui"
 	"github.com/trebi-ai/trebi/internal/uploads"
@@ -100,6 +101,7 @@ type Server struct {
 	cloud      *cloudlink.Service
 	links      *machines.Links
 	machines   *machines.Service
+	toolbed    *toolbed.Service
 	moves      *moves.Service
 	mobile     *mobile.Service
 	rootOnce   sync.Once
@@ -299,7 +301,11 @@ func New(st *store.Store, opts Options) *Server {
 	s.decisions.Register(policies.EmailReply())
 	s.decisions.Register(policies.Route())
 	s.connectors.WithRouteDecider(s.decisions)
-	r.SetParker(runs.NewParker(r, l, s.requests, s.chains, artifacts.NewRunGate(s.artifacts, r, s.alerts), runs.NewRestartGate(r)))
+	toolsCfg, _ := config.Load()
+	s.toolbed = toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: toolsCfg == nil || toolsCfg.Toolbed.Strict(),
+		Path: os.Getenv("PATH"), Build: Version}).WithWorkspaces(ws).WithRuns(r).WithAlerts(s.alerts)
+	r.WithTools(s.toolbed)
+	r.SetParker(runs.NewParker(r, l, s.requests, s.chains, artifacts.NewRunGate(s.artifacts, r, s.alerts), toolbed.NewGate(s.toolbed), runs.NewRestartGate(r)))
 	s.connectors.WithInstall(connectors.InstallConfig{Catalog: s.catalog, GitHubAPI: os.Getenv(connectors.EnvGitHubAPI), GitHubLogin: connectors.NewGHLogin()})
 	_ = s.connectors.Load() // the service keeps the error; the list route and the daemon report it
 	s.outbox = outbox.New(st)
@@ -632,6 +638,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeHarness(mux)
 	s.routePauses(mux)
 	s.routeMachines(mux)
+	s.routeTools(mux)
 	s.routeOnboarding(mux)
 	s.routeSettings(mux)
 	s.routeSecrets(mux)

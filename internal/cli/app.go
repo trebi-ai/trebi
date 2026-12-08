@@ -95,6 +95,7 @@ func NewApp(opts Options) *cli.Command {
 			setupCommand(),
 			hooksCommand(),
 			machineCommand(),
+			toolCommand(),
 			visorCommand(),
 			mobileCommand(),
 		},

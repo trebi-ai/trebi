@@ -3,6 +3,7 @@ package api
 import (
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/moves"
+	"github.com/trebi-ai/trebi/internal/toolbed"
 )
 
 // SetMoves rebuilds the move service with test options. Call it before the
@@ -20,3 +21,10 @@ var WriteVisorErr = writeVisorErr
 
 // ArtifactService returns the artifact service that the routes use.
 func (s *Server) ArtifactService() *artifacts.Service { return s.artifacts }
+
+// SetToolbed rebuilds the toolbed service with test options and the
+// services of the server. Call it before the first request.
+func (s *Server) SetToolbed(o toolbed.Options) *toolbed.Service {
+	s.toolbed = toolbed.New(s.st, o).WithWorkspaces(s.ws).WithRuns(s.runs).WithAlerts(s.alerts)
+	return s.toolbed
+}

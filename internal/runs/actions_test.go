@@ -25,12 +25,13 @@ func TestActionEnvMergesConnectorEnv(t *testing.T) {
 		{Slug: "search", MCP: &agentwire.MCPServer{Name: "search", Command: "npx"}, Env: nil},
 		{Slug: "db", Env: map[string]string{"ROOT": "/data", "MODE": "ro"}},
 	}
-	env := actionEnv(actions)
+	env := actionEnv(actions, ToolView{})
+	delete(env, "PATH")
 	if env["ROOT"] != "/data" || env["MODE"] != "ro" || len(env) != 2 {
 		t.Fatalf("env = %v", env)
 	}
-	if actionEnv(nil) != nil {
-		t.Fatal("no actions must give no env")
+	if env := actionEnv(nil, ToolView{}); len(env) != 1 || env["PATH"] == "" {
+		t.Fatalf("no actions must give only PATH: %v", env)
 	}
 }
 
@@ -41,7 +42,7 @@ func TestActionEnvPutsStubsAfterBins(t *testing.T) {
 	env := actionEnv([]ConnectorAction{
 		{Slug: "chat", CheckedDir: "/checked/chat"},
 		{Slug: "db", BinDir: "/bin/db"},
-	})
+	}, ToolView{})
 	want := "/bin/db" + string(os.PathListSeparator) + "/checked/chat" + string(os.PathListSeparator)
 	if !strings.HasPrefix(env["PATH"], want) {
 		t.Fatalf("PATH = %q, want prefix %q", env["PATH"], want)
@@ -56,7 +57,9 @@ func TestActionEnvIsNilForMCPOnly(t *testing.T) {
 		Slug: "gh",
 		MCP:  &agentwire.MCPServer{Name: "gh", Command: "npx", Env: map[string]string{"TOKEN": "secret:x"}},
 	}}
-	if env := actionEnv(actions); len(env) != 0 {
+	env := actionEnv(actions, ToolView{})
+	delete(env, "PATH")
+	if len(env) != 0 {
 		t.Fatalf("env = %v; MCP secrets stay in the MCP config", env)
 	}
 }
@@ -446,7 +449,7 @@ func TestResolveActionsBuildsEmail(t *testing.T) {
 	if len(opts.Actions) != 1 || strings.Join(opts.Connectors, ",") != "email" {
 		t.Fatalf("actions = %+v connectors = %v", opts.Actions, opts.Connectors)
 	}
-	env := actionEnv(opts.Actions)
+	env := actionEnv(opts.Actions, ToolView{})
 	if env["TREBI_WORKSPACE"] != "ws1" || env["TREBI_AGENT"] != "ellis" {
 		t.Fatalf("env = %v", env)
 	}
