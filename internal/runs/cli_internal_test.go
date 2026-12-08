@@ -288,13 +288,20 @@ func TestRecoverWaitsForVisor(t *testing.T) {
 			host := &downHost{down: tc.down}
 			s.SetSessionHost(host)
 			s.RecoverCLI(ctx)
-			if got, _ := s.Get(ctx, run.ID); got.Status != StatusRunning {
+			got, _ := s.Get(ctx, run.ID)
+			if got.Status != StatusRunning {
 				t.Fatalf("at boot: status=%s end=%s", got.Status, got.EndReason)
 			}
+			if !s.isRecovering(run.ID) {
+				t.Fatal("the waiting run has no recovering mark")
+			}
+			// The reaper does not end a waiting run that has no session yet.
+			NewReaper(s).checkOne(ctx, got, time.Now().Add(time.Minute), nil, false)
 			waittest.Until(t, "the run parks", func() bool {
 				got, _ := s.Get(ctx, run.ID)
 				return got.Status == StatusParked && got.EndReason == EndRestart
 			})
+			waittest.Until(t, "the mark clears", func() bool { return !s.isRecovering(run.ID) })
 			host.mu.Lock()
 			defer host.mu.Unlock()
 			if host.calls < min(tc.down, 2*recoverTries) {

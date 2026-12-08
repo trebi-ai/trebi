@@ -134,6 +134,10 @@ func (r *Reaper) livePanes(ctx context.Context) (map[string]struct{}, bool) {
 }
 
 func (r *Reaper) checkOne(ctx context.Context, run *Run, now time.Time, sessions map[string]struct{}, listOK bool) {
+	// The boot reconcile owns the run until it attaches or parks it.
+	if run.Runtime == "cli" && r.svc.isRecovering(run.ID) {
+		return
+	}
 	r.mu.Lock()
 	if r.turns[run.ID] != run.TurnCount {
 		// A new turn starts with clean windows and counts.

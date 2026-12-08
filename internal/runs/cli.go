@@ -906,6 +906,10 @@ func (cr *cliRun) replayEvent(ev agentwire.Event, launchModel string) {
 			cr.result = ev.Result
 			cr.addUsage(cr.tokenUsage(ev.Result, launchModel))
 		}
+		// The keep-alive window continues from the result, not from the attach.
+		if !ev.At.IsZero() {
+			cr.restartKeepAlive(ev.At)
+		}
 	}
 }
 
@@ -1554,7 +1558,8 @@ func closeCLISession(sess *visor.Session) {
 // handled without a write, then continues. Any other live cli run parks with
 // end reason restart (session_gone when it has no session), so that it
 // resumes after boot. While the visor does not answer, for example during its
-// upgrade, a live run stays live and the reconcile tries again.
+// upgrade, a live run stays live, the reaper leaves it alone, and the
+// reconcile tries again.
 func (s *Service) RecoverCLI(ctx context.Context) {
 	list, err := s.List(ctx, ListOpts{Status: string(StatusRunning), Limit: 500})
 	if err != nil {
@@ -1571,8 +1576,29 @@ func (s *Service) RecoverCLI(ctx context.Context) {
 	if len(waiting) == 0 && staleDone {
 		return
 	}
+	for _, run := range waiting {
+		s.markRecovering(run.ID, true)
+	}
 	s.log.Info("the visor does not answer; try again later", "waiting_runs", len(waiting), "old_sessions", !staleDone)
 	go s.retryRecover(ctx, waiting, staleDone)
+}
+
+func (s *Service) markRecovering(id string, on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if on {
+		s.recovering[id] = true
+		return
+	}
+	delete(s.recovering, id)
+}
+
+// isRecovering reports that the boot reconcile waits for the visor to attach
+// the run again. The reaper must not end such a run.
+func (s *Service) isRecovering(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.recovering[id]
 }
 
 // recoverRun attaches run again, or parks it. It returns false when the visor
@@ -1596,6 +1622,13 @@ func (s *Service) recoverRun(ctx context.Context, run *Run) bool {
 func (s *Service) retryRecover(ctx context.Context, waiting []*Run, staleDone bool) {
 	t := time.NewTicker(s.recoverRetry)
 	defer t.Stop()
+	// Runs after the last park, so the reaper never sees a live run with no
+	// mark and no session.
+	defer func() {
+		for _, run := range waiting {
+			s.markRecovering(run.ID, false)
+		}
+	}()
 	for range recoverTries {
 		select {
 		case <-ctx.Done():
@@ -1604,7 +1637,11 @@ func (s *Service) retryRecover(ctx context.Context, waiting []*Run, staleDone bo
 		}
 		waiting = slices.DeleteFunc(waiting, func(run *Run) bool {
 			cur, err := s.Get(ctx, run.ID)
-			return err != nil || cur.Status != StatusRunning || s.recoverRun(ctx, cur)
+			done := err != nil || cur.Status != StatusRunning || s.recoverRun(ctx, cur)
+			if done {
+				s.markRecovering(run.ID, false)
+			}
+			return done
 		})
 		if !staleDone {
 			staleDone = s.endStaleSessions(ctx) == nil

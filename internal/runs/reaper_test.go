@@ -871,6 +871,58 @@ func TestReaperCLIKeepAliveRestartsAtEachResult(t *testing.T) {
 	}
 }
 
+// TestReaperSkipsRecoveringRun: a cli run that the boot reconcile waits for
+// has no session yet. The reaper leaves it alone until the mark is clear.
+func TestReaperSkipsRecoveringRun(t *testing.T) {
+	svc, run, _ := cliReaperFixture(t, CreateOpts{WorkspaceID: "ws", JobID: "j", JobName: "j", MaxDurationMS: 1})
+	ctx := context.Background()
+	svc.unregisterCLIRun(run.ID, svc.cliRunFor(run.ID))
+	r := NewReaper(svc)
+	later := time.Now().Add(time.Minute)
+	svc.markRecovering(run.ID, true)
+	r.checkOne(ctx, run, later, nil, false)
+	if got, err := svc.Get(ctx, run.ID); err != nil || got.Status != StatusRunning {
+		t.Fatalf("recovering run ended: %+v %v", got, err)
+	}
+	svc.markRecovering(run.ID, false)
+	r.checkOne(ctx, run, later, nil, false)
+	if got, err := svc.Get(ctx, run.ID); err != nil || got.Status != StatusExited || got.EndReason != EndSessionGone {
+		t.Fatalf("run after the mark: %+v %v", got, err)
+	}
+}
+
+// TestReaperCLIReplayedKeepAlive: after a daemon restart, the keep-alive
+// window continues from the replayed result, and the run keeps its tokens.
+func TestReaperCLIReplayedKeepAlive(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ago    time.Duration
+		status Status
+	}{
+		{"window open", time.Minute, StatusRunning},
+		{"window over", 10 * time.Minute, StatusComplete},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, run, _ := cliReaperFixture(t, CreateOpts{WorkspaceID: "ws", JobID: "j", JobName: "j", KeepAliveMS: 300_000})
+			ctx := context.Background()
+			cr := &cliRun{sess: newStubCLISession(), tracker: agentwire.NewTracker(), turn: run.TurnCount}
+			cr.replayEvent(agentwire.Event{
+				Type: agentwire.EventResult, At: time.Now().Add(-tc.ago),
+				Result: &agentwire.Result{Subtype: "success", Usage: agentwire.Usage{Input: 100, Output: 10}},
+			}, "claude-sonnet-5-5")
+			svc.registerCLIRun(run.ID, cr)
+			NewReaper(svc).checkOne(ctx, run, time.Now(), nil, false)
+			got, err := svc.Get(ctx, run.ID)
+			if err != nil || got.Status != tc.status {
+				t.Fatalf("run: %+v %v", got, err)
+			}
+			if tc.status == StatusComplete && (got.EndReason != EndKeepAlive || got.Tokens.Input != 100) {
+				t.Fatalf("end=%s tokens=%+v", got.EndReason, got.Tokens)
+			}
+		})
+	}
+}
+
 // TestReaperCLIBackgroundTasksHoldSession: an open background task holds the
 // session past the keep-alive window, and the window opens when the task
 // ends. Max duration still ends the run.
