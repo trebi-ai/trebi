@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
@@ -316,12 +317,24 @@ func (c *ControlPlane) RunLimited(ctx context.Context, run *runs.Run) {
 		c.log.Warn("backup rerun", "run_id", run.ID, "error", err)
 		return
 	}
-	if kind != runs.KindJob {
-		lopts.Wake = &runs.WakeOpts{Body: lopts.Prompt}
-		if run.Trigger != nil {
-			lopts.Wake.Message = run.Trigger.Vars["text"]
+	// The rerun keeps the chat, so its reply goes back to the channel.
+	lopts.ConversationID = run.ConversationID
+	first, latest := "", ""
+	if run.Trigger != nil {
+		first = run.Trigger.Vars["text"]
+	}
+	if run.ConversationID != "" && c.Conversations != nil {
+		// A reopened turn answers a later message than the first trigger.
+		if m, err := c.Conversations.LastUserMessage(ctx, run.ConversationID); err == nil && m != nil {
+			latest = m.Text
 		}
+	}
+	switch {
+	case kind != runs.KindJob:
+		lopts.Wake = &runs.WakeOpts{Body: lopts.Prompt, Message: cmp.Or(latest, first)}
 		lopts.Prompt = ""
+	case latest != "" && latest != first:
+		lopts.Prompt = strings.TrimSpace(lopts.Prompt + "\n\nLatest message: " + latest)
 	}
 	lopts.Routed, lopts.BackupFor, lopts.Harness = true, "", ""
 	lopts.TraceID = run.TraceID
