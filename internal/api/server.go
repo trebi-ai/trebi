@@ -302,7 +302,7 @@ func New(st *store.Store, opts Options) *Server {
 	s.decisions.Register(policies.Route())
 	s.connectors.WithRouteDecider(s.decisions)
 	toolsCfg, _ := config.Load()
-	s.toolbed = toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: toolsCfg == nil || toolsCfg.Toolbed.Strict(),
+	s.toolbed = toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: toolsCfg != nil && toolsCfg.Toolbed.Strict(),
 		Path: os.Getenv("PATH"), Build: Version}).WithWorkspaces(ws).WithRuns(r).WithAlerts(s.alerts)
 	r.WithTools(s.toolbed)
 	r.SetParker(runs.NewParker(r, l, s.requests, s.chains, artifacts.NewRunGate(s.artifacts, r, s.alerts), toolbed.NewGate(s.toolbed), runs.NewRestartGate(r)))

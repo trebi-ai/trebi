@@ -116,7 +116,7 @@ func (s *Service) RunInstalls(ctx context.Context) {
 // has the command or Trebi can get it, it opens one ask for the run and
 // raises tool_needed. A typo finds nothing, and nothing happens.
 func (s *Service) NoteMissing(ctx context.Context, runID, cmd string) {
-	if s.runs == nil || !s.Strict(ctx) {
+	if s.runs == nil || !s.Strict() {
 		return
 	}
 	run, err := s.runs.Get(ctx, runID)
@@ -579,8 +579,8 @@ func (g *Gate) Stale(ctx context.Context) ([]string, error) {
 const StrictHint = "Trebi gives you only the tools of this workspace. When a command is not found, do not install it and do not look for another copy. Name the tool that you need and end your turn. Trebi asks the user and continues this run."
 
 // PromptHint tells a fresh run what to do when a command is not found.
-func (g *Gate) PromptHint(ctx context.Context, _ runs.LaunchOpts) string {
-	if !g.svc.Strict(ctx) {
+func (g *Gate) PromptHint(context.Context, runs.LaunchOpts) string {
+	if !g.svc.Strict() {
 		return ""
 	}
 	return StrictHint

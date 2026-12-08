@@ -453,11 +453,12 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		body += failurePromptSentence(run.sentinelKey())
 	}
 	bin, extra := cliExtraArgs(tool.Name(), plan.Command)
+	env := mergeCLIEnv(opts.Harness, actionEnv(opts.Actions, opts.Tools), opts.SecretEnv, plan.Env, run.ID, opts.ActorToken, tool.Name())
 	req := agentwire.StartRequest{
 		Harness:     agentwire.Harness(tool.Name()),
-		Binary:      bin,
+		Binary:      harnessProgram(bin, env["PATH"], os.Getenv("PATH")),
 		WorkingDir:  opts.WorkingDir,
-		Env:         mergeCLIEnv(opts.Harness, actionEnv(opts.Actions, opts.Tools), opts.SecretEnv, plan.Env, run.ID, opts.ActorToken, tool.Name()),
+		Env:         env,
 		MCPServers:  mcpServers(opts.Actions),
 		Skills:      append(actionSkills(opts.Actions), wireSkills(opts.Skills)...),
 		SessionID:   opts.SessionID,

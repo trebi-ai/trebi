@@ -10,18 +10,18 @@ import (
 // DefaultToolsCheckInterval is the cadence of the tool version check.
 const DefaultToolsCheckInterval = 5 * time.Minute
 
-// ToolbedConfig is the toolbed block: the strict run PATH and the cadence of
+// ToolbedConfig is the toolbed block: the run PATH mode and the cadence of
 // the tool version check. The key is toolbed, because tools holds the
 // harness pins.
 type ToolbedConfig struct {
-	// StrictPath nil is on. false gives a run the PATH of the daemon, an
-	// incident switch like harness.runtime: tui.
+	// StrictPath true gives a run only the tools of its workspace. Nil and
+	// false append the tools after the daemon PATH.
 	StrictPath    *bool  `yaml:"strict_path,omitempty"`
 	CheckInterval string `yaml:"check_interval,omitempty"`
 }
 
 // Strict reports whether a run gets the strict PATH.
-func (c ToolbedConfig) Strict() bool { return c.StrictPath == nil || *c.StrictPath }
+func (c ToolbedConfig) Strict() bool { return c.StrictPath != nil && *c.StrictPath }
 
 // CheckIntervalDuration is the cadence of the tool version check.
 func (c ToolbedConfig) CheckIntervalDuration() time.Duration {
@@ -60,6 +60,6 @@ func (c *Config) setToolbedKey(path, value string) (handled bool, err error) {
 }
 
 func (l *pathEntryList) addToolbed(cfg *Config) {
-	l.add("toolbed.strict_path", strconv.FormatBool(cfg.Toolbed.Strict()), "true")
+	l.add("toolbed.strict_path", strconv.FormatBool(cfg.Toolbed.Strict()), "false")
 	l.add("toolbed.check_interval", cfg.Toolbed.CheckIntervalDuration().String(), DefaultToolsCheckInterval.String())
 }

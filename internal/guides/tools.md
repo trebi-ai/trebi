@@ -6,13 +6,16 @@ description: What a workspace needs, how a run gets its tools, the Inbox questio
 
 # Tools of runs
 
-A run sees only the tools that its workspace needs. It does not see each program of this machine. The run PATH has five parts, in this order:
+A run gets the programs of this machine first, then the tools that its workspace needs. This is append mode, the default. The run PATH has six parts, in this order:
 
 1. The commands of the connections of the run.
 2. The checked commands of a channel in Trebi send mode.
-3. The tools that the workspace needs (a view folder that holds only these tools).
+3. The PATH of the daemon. The copies of the user come first.
 4. `trebi` and `agent-toolbed` (the Trebi binary).
-5. The system folders `/usr/bin:/bin:/usr/sbin:/sbin`.
+5. The tools that the workspace needs (a view folder that holds only these tools), when the workspace has needs.
+6. `<toolbed home>/bin`. A tool that is not on this machine installs at its first call.
+
+Strict mode (`toolbed.strict_path: true`) gives a run only the tools that its workspace needs. Its PATH has parts 1 and 2, then the view folder, `trebi` and `agent-toolbed`, and the system folders `/usr/bin:/bin:/usr/sbin:/sbin`. A restart of the daemon applies the setting. In both modes, Trebi starts the harness program (for example `codex`) by its full path, so a strict run can start the copy of the user.
 
 A job `env: PATH` replaces this PATH. Use it only when a person asks for it.
 
@@ -41,7 +44,9 @@ trebi tool remove ffmpeg
 
 ## When a tool is missing
 
-There are four cases:
+In append mode, a missing tool never stops a launch. A tool that the workspace needs and that is not on this machine installs at its first call, from `<toolbed home>/bin`. A command that no tool has fails in the run as in a shell.
+
+In strict mode, there are four cases:
 
 - The workspace lists the tool and Trebi can get it with no admin rights. Trebi gets it before the run starts.
 - The tool needs a system install. With Homebrew, Trebi installs it in the background and the launch waits. When the install needs admin rights, the Inbox shows the command with "Check again".
@@ -56,7 +61,7 @@ trebi tool ask check tas_01JB8ABC
 trebi tool ask dismiss tas_01JB8ABC
 ```
 
-In a run, do not install a missing tool and do not look for another copy. Name the tool that you need and end your turn.
+In a strict run, do not install a missing tool and do not look for another copy. Name the tool that you need and end your turn.
 
 ## Version changes
 
@@ -77,7 +82,7 @@ trebi tool import --from runs --yes
 trebi tool sync --workspace reports
 ```
 
-Import never installs. `--from runs` reads the commands of past runs and adds each tool to the workspaces whose runs used it. Other values (`claude`, `codex`, `shell`) read the session logs. At the first start, Trebi raises one `tools_found` item ("Trebi found N tools that your jobs use. Add them?"). Its body lists each tool with its version, its run count, and its workspaces. "Review" opens Settings › Tools, where the user checks the tools to add. "Add all" adds the listed tools (`select`). The strict PATH stays off until that item closes. To add some of them, run `trebi tool import --from runs --select <name> --yes`.
+Import never installs. `--from runs` reads the commands of past runs and adds each tool to the workspaces whose runs used it. Other values (`claude`, `codex`, `shell`) read the session logs. At the first start, Trebi raises one `tools_found` item ("Trebi found N tools that your jobs use. Add them?"). Its body lists each tool with its version, its run count, and its workspaces. "Review" opens Settings › Tools, where the user checks the tools to add. "Add all" adds the listed tools (`select`). To add some of them, run `trebi tool import --from runs --select <name> --yes`.
 
 ## Outside Trebi
 
@@ -86,8 +91,4 @@ trebi tool hooks --json
 trebi tool hooks --on
 ```
 
-`hooks --on` adds the hook entry of Claude and Codex, so their sessions outside Trebi also get the tools. Trebi never edits a shell file. For a plain shell, the user runs `agent-toolbed hook add --shell zsh`. In a run, `agent-toolbed which <command>` tells where a command comes from, and `agent-toolbed skills` gives the recipes of the library. A run cannot change the tools.
-
-## Kill switch
-
-`toolbed.strict_path: false` in the config gives runs the PATH of the daemon again. It is for an incident only. A restart of the daemon applies it.
+`hooks --on` adds the hook entry of Claude and Codex, so their sessions outside Trebi also get the tools. Trebi never edits a shell file. For a plain shell, the user runs `agent-toolbed hook add --shell zsh`. In a run, `agent-toolbed which <command>` tells where a command comes from, and `agent-toolbed skills` gives the recipes of the library. A strict run cannot change the tools.

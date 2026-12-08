@@ -59,11 +59,12 @@ func TestNoteMissingIgnoresUnknown(t *testing.T) {
 	if all, _ := f.svc.asks(t.Context(), ``); len(all) != 0 {
 		t.Fatalf("asks = %+v", all)
 	}
-	f.svc.seeded.Store(false)
+	// Append mode never asks.
+	f.svc.opts.Strict = false
 	f.bed.hint = atb.Hint{Sources: []atb.Source{"aqua:FFmpeg/FFmpeg"}}
 	f.svc.NoteMissing(t.Context(), "r1", "ffmpeg")
 	if all, _ := f.svc.asks(t.Context(), ``); len(all) != 0 {
-		t.Fatalf("an ask with the strict PATH off: %+v", all)
+		t.Fatalf("an ask in append mode: %+v", all)
 	}
 }
 
@@ -230,7 +231,7 @@ func TestGateStaleResetsClaims(t *testing.T) {
 	}
 }
 
-func TestGatePromptHintOffWhenNotStrict(t *testing.T) {
+func TestGatePromptHintOnlyStrict(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	g := NewGate(f.svc)
@@ -239,6 +240,6 @@ func TestGatePromptHintOffWhenNotStrict(t *testing.T) {
 	}
 	f.svc.opts.Strict = false
 	if h := g.PromptHint(t.Context(), runs.LaunchOpts{}); h != "" {
-		t.Fatalf("hint with the strict PATH off: %q", h)
+		t.Fatalf("hint in append mode: %q", h)
 	}
 }

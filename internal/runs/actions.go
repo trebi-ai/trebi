@@ -131,7 +131,7 @@ func (s *Service) WithActions(r ActionResolver) *Service {
 }
 
 // actionEnv merges the env of every resolved action and sets the run PATH
-// (strictPath). It has no other key for an MCP-only connector, so MCP
+// (runPath). It has no other key for an MCP-only connector, so MCP
 // secrets never reach the shell of the run.
 func actionEnv(actions []ConnectorAction, v ToolView) map[string]string {
 	out := map[string]string{}
@@ -143,7 +143,7 @@ func actionEnv(actions []ConnectorAction, v ToolView) map[string]string {
 	for k, val := range v.Env {
 		out[k] = val
 	}
-	out["PATH"] = strictPath(actions, v)
+	out["PATH"] = runPath(actions, v)
 	return out
 }
 
