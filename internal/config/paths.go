@@ -1396,7 +1396,7 @@ func pathKeyDescriptions() map[string]string {
 		"terminal":                      "macOS app for trebi run attach (Terminal|iTerm|Ghostty)",
 		"tools.fallback":                "When pin missing: require (fail) or path (use PATH)",
 		"harness.runtime":               "Vendor run runtime: cli (subprocess wire, default) or tui (incident kill switch)",
-		"toolbed.strict_path":           "Give each run only the tools of its workspace (default true; false is the incident switch back to the daemon PATH)",
+		"toolbed.strict_path":           "Give each run only the tools of its workspace. Off (the default): a run uses the programs of this machine first, then the tools of its workspace",
 		"toolbed.check_interval":        "Cadence of the check for tools that changed on this machine (default 5m)",
 		"notify.route":                  `Global alert route as JSON, e.g. [{"via":"whatsapp","to":"+1555"},{"via":"email","to":"recipients"}]`,
 		"notify.waiting_after":          "Escalate waiting tasks through the notify route (default 5m; off/0 disables)",

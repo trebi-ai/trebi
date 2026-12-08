@@ -95,10 +95,10 @@ type runUse struct {
 	workspaces []string
 }
 
-// Seed runs once before the strict PATH turns on: it finds the tools that
-// past runs used and asks to add them. The strict PATH waits for the answer.
+// Seed runs once: it finds the tools that past runs used and asks to add
+// them to the needs of their workspaces.
 func (s *Service) Seed(ctx context.Context) error {
-	if !s.opts.Strict || s.alerts == nil || s.seedDone(ctx) {
+	if s.alerts == nil || s.seedDone(ctx) {
 		return nil
 	}
 	open, err := s.foundItems(ctx)

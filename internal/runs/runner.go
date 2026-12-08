@@ -1135,7 +1135,8 @@ func (s *Service) launchPane(ctx context.Context, opts LaunchOpts) (*Run, error)
 	s.recordAccess(ctx, run.ID, opts.Actions)
 	s.recordTools(ctx, run.ID, opts.Tools)
 
-	sourceLine, envPath, err := paneEnvFile(run.WorkingDir, run.ID, opts.ActorToken, opts.Harness, tool.Name(), actionEnv(opts.Actions, opts.Tools), opts.SecretEnv, plan.Env)
+	actEnv := actionEnv(opts.Actions, opts.Tools)
+	sourceLine, envPath, err := paneEnvFile(run.WorkingDir, run.ID, opts.ActorToken, opts.Harness, tool.Name(), actEnv, opts.SecretEnv, plan.Env)
 	if err != nil {
 		return s.failLaunch(ctx, run, wsRef, err)
 	}
@@ -1143,6 +1144,7 @@ func (s *Service) launchPane(ctx context.Context, opts LaunchOpts) (*Run, error)
 		_ = os.Remove(envPath)
 		return s.failLaunch(ctx, run, wsRef, err)
 	}
+	command = withHarnessPath(command, basePath(actEnv, opts.SecretEnv), os.Getenv("PATH"))
 	if err := s.panes.Send(ctx, wsRef, command+"\n"); err != nil {
 		return s.failLaunch(ctx, run, wsRef, err)
 	}

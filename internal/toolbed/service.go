@@ -1,5 +1,5 @@
 // Package toolbed is the Trebi side of agent-toolbed: the Trebi layer, the
-// tools that a workspace needs, the strict tool view of a run, the asks of a
+// tools that a workspace needs, the tool view of a run, the asks of a strict
 // run that waits for a tool, and the check of the tools that changed.
 package toolbed
 
@@ -161,15 +161,14 @@ func (s *Service) WithWorkspaces(w workspaceDirs) *Service {
 // Home is the toolbed home.
 func (s *Service) Home() string { return s.home.Dir() }
 
-// Strict reports whether runs get the strict PATH: the kill switch is off
-// and the seed of the first start is done.
-func (s *Service) Strict(ctx context.Context) bool { return s.opts.Strict && s.seedDone(ctx) }
+// Strict reports whether runs get the strict PATH. The default is append.
+func (s *Service) Strict() bool { return s.opts.Strict }
 
-// ResolveTools gives the tool view of a launch. It installs the user-space
-// tools of the workspace, and stops the launch with an ask for a tool that
-// needs an admin, a system install, or has no source.
+// ResolveTools gives the tool view of a launch. In strict mode it installs
+// the user-space tools of the workspace, and stops the launch with an ask
+// for a tool that needs an admin, a system install, or has no source.
 func (s *Service) ResolveTools(ctx context.Context, n runs.ToolNeeds) (runs.ToolView, error) {
-	env := map[string]string{envHome: s.home.Dir(), envReadOnly: "1"}
+	env := map[string]string{envHome: s.home.Dir()}
 	wsFile := ""
 	if n.WorkspaceID != "" && s.ws != nil {
 		if f, err := s.needsFile(ctx, n.WorkspaceID); err == nil {
@@ -177,13 +176,18 @@ func (s *Service) ResolveTools(ctx context.Context, n runs.ToolNeeds) (runs.Tool
 		}
 	}
 	needs, err := s.runNeeds(wsFile, n.WorkingDir)
+	if !s.Strict() {
+		if err != nil {
+			s.log.Warn("tool needs", "run_id", n.RunID, "err", err)
+		}
+		return s.appendView(ctx, n, wsFile, needs, env), nil
+	}
 	if err != nil {
 		return runs.ToolView{}, err
 	}
-	if !s.Strict(ctx) {
-		return runs.ToolView{Floor: s.opts.Path, Needs: needs, Env: env}, nil
-	}
-	view := runs.ToolView{SelfDir: home.SelfBinDir(), Floor: Floor, Needs: needs, Env: env}
+	// The stub of a tool in a strict run must not install it.
+	env[envReadOnly] = "1"
+	view := runs.ToolView{Strict: true, SelfDir: home.SelfBinDir(), Floor: Floor, Needs: needs, Env: env}
 	if len(needs) == 0 {
 		return view, nil
 	}
@@ -587,6 +591,25 @@ const (
 // layerFiles are the layer files of Trebi for the library.
 func (s *Service) layerFiles() []atb.LayerFile {
 	return []atb.LayerFile{{Name: atb.LayerProduct, Label: Label, Path: s.layerPath()}}
+}
+
+// appendView is the tools of a launch in append mode: the daemon PATH, then
+// the tool view of the workspace, then <toolbed home>/bin. A stub there
+// installs its tool at the first call. A missing tool never stops the launch.
+func (s *Service) appendView(ctx context.Context, n runs.ToolNeeds, wsFile string, needs []string, env map[string]string) runs.ToolView {
+	view := runs.ToolView{SelfDir: home.SelfBinDir(), Floor: s.opts.Path, BinDir: s.home.Bin(), Needs: needs, Env: env}
+	if len(needs) == 0 {
+		return view
+	}
+	b, err := s.openBed(ctx, n.WorkingDir, nonEmpty(wsFile))
+	if err == nil {
+		view.Dir, err = b.View(ctx, needs)
+	}
+	if err != nil {
+		s.log.Warn("tool view", "run_id", n.RunID, "err", err)
+		view.Dir = ""
+	}
+	return view
 }
 
 // openBed opens the bed of a work folder with the needs files.

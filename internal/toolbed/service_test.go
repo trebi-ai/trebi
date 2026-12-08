@@ -181,7 +181,7 @@ func TestResolveToolsUnionNeeds(t *testing.T) {
 	if !slices.Equal(v.Needs, []string{"jq", "rg"}) {
 		t.Fatalf("needs = %v", v.Needs)
 	}
-	if v.Dir != "/views/jq-rg" || v.Floor != Floor || v.SelfDir != home.SelfBinDir() {
+	if !v.Strict || v.Dir != "/views/jq-rg" || v.Floor != Floor || v.SelfDir != home.SelfBinDir() || v.BinDir != "" {
 		t.Fatalf("view = %+v", v)
 	}
 	if v.Env[atb.EnvReadOnly] != "1" || v.Env[atb.EnvHome] != f.svc.Home() {
@@ -254,16 +254,38 @@ func (f *fixture) items(t *testing.T, kind alerts.Kind, open bool) int {
 	return n
 }
 
-func TestResolveToolsNotStrict(t *testing.T) {
+func TestResolveToolsAppend(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.svc.seeded.Store(false)
+	f.svc.opts.Strict = false
 	v, err := f.svc.ResolveTools(t.Context(), runs.ToolNeeds{RunID: "r1", WorkspaceID: "ws1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Floor != "/usr/bin" || v.Dir != "" || v.SelfDir != "" || len(f.bed.opens) != 0 {
+	bin := filepath.Join(f.svc.Home(), "bin")
+	if v.Strict || v.Floor != "/usr/bin" || v.Dir != "" || v.BinDir != bin || v.SelfDir != home.SelfBinDir() || len(f.bed.opens) != 0 {
 		t.Fatalf("view = %+v opens %d", v, len(f.bed.opens))
+	}
+	// A stub in <toolbed home>/bin installs its tool, so append mode is not read-only.
+	if _, ok := v.Env[atb.EnvReadOnly]; ok || v.Env[atb.EnvHome] != f.svc.Home() {
+		t.Fatalf("env = %v", v.Env)
+	}
+
+	// A tool that needs an admin does not stop the launch and opens no ask.
+	writeFile(t, filepath.Join(f.ws["ws1"], atb.RepoFileName), "needs: [ffmpeg, jq]\n")
+	f.bed.steps = []atb.Step{{Tool: "ffmpeg", Action: atb.ActionNeedsRoot, Argv: []string{"sudo", "apt-get", "install", "ffmpeg"}}}
+	v, err = f.svc.ResolveTools(t.Context(), runs.ToolNeeds{RunID: "r1", WorkspaceID: "ws1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Dir != "/views/ffmpeg-jq" || !slices.Equal(v.Needs, []string{"ffmpeg", "jq"}) {
+		t.Fatalf("view = %+v", v)
+	}
+	if asks, err := f.svc.asks(t.Context(), `WHERE status = ?`, AskOpen); err != nil || len(asks) != 0 {
+		t.Fatalf("asks = %+v err %v", asks, err)
+	}
+	if len(f.bed.syncs) != 0 {
+		t.Fatalf("sync ran: %v", f.bed.syncs)
 	}
 }
 
@@ -557,23 +579,21 @@ func TestSeedListsToolsAndAddsSelection(t *testing.T) {
 	if err != nil || !slices.Equal(got.Needs, []string{"jq"}) {
 		t.Fatalf("needs = %v err %v", got, err)
 	}
-	if f.items(t, alerts.KindToolsFound, true) != 0 || f.items(t, alerts.KindToolsFound, false) != 1 || !f.svc.Strict(ctx) {
+	if f.items(t, alerts.KindToolsFound, true) != 0 || f.items(t, alerts.KindToolsFound, false) != 1 || !f.svc.seedDone(ctx) {
 		t.Fatal("the import must close the item and end the seed")
 	}
 }
 
-func TestSeedNoToolsTurnsStrictOn(t *testing.T) {
+func TestSeedNoToolsEndsSeed(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	f.svc.opts.Strict = false
 	f.svc.seeded.Store(false)
-	if f.svc.Strict(t.Context()) {
-		t.Fatal("strict before the seed")
-	}
 	if err := f.svc.Seed(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if !f.svc.Strict(t.Context()) || f.items(t, alerts.KindToolsFound, true) != 0 {
-		t.Fatal("seed with no runs must turn the strict PATH on with no item")
+	if !f.svc.seedDone(t.Context()) || f.items(t, alerts.KindToolsFound, true) != 0 {
+		t.Fatal("seed with no runs must end with no item")
 	}
 }
 

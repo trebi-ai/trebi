@@ -1,5 +1,5 @@
-// The tool view and the strict PATH of a launch. The consumer owns the seam,
-// so runs declares the types and the interface; toolbed implements it.
+// The tool view and the PATH of a launch. The consumer owns the seam, so
+// runs declares the types and the interface; toolbed implements it.
 package runs
 
 import (
@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/oklog/ulid/v2"
 )
@@ -28,15 +29,18 @@ type ToolNeeds struct {
 }
 
 // ToolView is the tools of one launch. Dir holds only the tools of the
-// workspace. Floor is the system folders, or the daemon PATH when the strict
-// PATH is off.
+// workspace. Floor is the system folders in strict mode, else the daemon
+// PATH. BinDir is <toolbed home>/bin, the last folder in append mode.
 type ToolView struct {
+	Strict     bool
 	Dir        string
 	SelfDir    string
 	Floor      string
+	BinDir     string
 	Needs      []string
 	Mismatches []ToolMismatch
-	// Env is the toolbed env of the run: its home and the read-only switch.
+	// Env is the toolbed env of the run: its home, and in strict mode the
+	// read-only switch.
 	Env map[string]string
 }
 
@@ -142,10 +146,11 @@ func (s *Service) failToolsMissing(ctx context.Context, opts LaunchOpts, err err
 	return run, err
 }
 
-// strictPath is the PATH of a run: the connector bins, the checked stubs,
-// the tool view, the Trebi links, and the floor. With no floor (no
-// resolver), the daemon PATH follows the connector folders.
-func strictPath(actions []ConnectorAction, v ToolView) string {
+// runPath is the PATH of a run. It starts with the connector bins and the
+// checked stubs. Strict mode adds the tool view, the Trebi links, and the
+// system folders. Append mode adds the daemon PATH first, so the copies of
+// the user win, then the Trebi links, the tool view, and <toolbed home>/bin.
+func runPath(actions []ConnectorAction, v ToolView) string {
 	var bins, checked []string
 	for _, a := range actions {
 		if a.BinDir != "" {
@@ -157,13 +162,54 @@ func strictPath(actions []ConnectorAction, v ToolView) string {
 	}
 	// A real command of a direct connection wins over a stub of the same name.
 	parts := append(bins, checked...)
-	if v.Floor == "" {
-		parts = append(parts, os.Getenv("PATH"))
-	} else {
+	if v.Strict {
 		parts = append(parts, v.Dir, v.SelfDir, v.Floor)
+	} else {
+		parts = append(parts, cmp.Or(v.Floor, os.Getenv("PATH")), v.SelfDir, v.Dir, v.BinDir)
 	}
 	parts = slices.DeleteFunc(parts, func(p string) bool { return p == "" })
 	return strings.Join(parts, string(os.PathListSeparator))
+}
+
+// harnessProgram finds a harness program by name in each PATH in turn and
+// gives its full path. The holder of a session looks up a bare name on the
+// run PATH, which in strict mode does not have the copies of the user.
+// A name with a slash, or a name that no PATH has, stays as it is.
+func harnessProgram(name string, paths ...string) string {
+	if name == "" || strings.Contains(name, "/") {
+		return name
+	}
+	for _, p := range paths {
+		for _, dir := range filepath.SplitList(p) {
+			if !filepath.IsAbs(dir) {
+				continue
+			}
+			f := filepath.Join(dir, name)
+			if st, err := os.Stat(f); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
+				return f
+			}
+		}
+	}
+	return name
+}
+
+// withHarnessPath gives a pane command with its first word as a full path.
+func withHarnessPath(command string, paths ...string) string {
+	line := strings.TrimLeft(command, " \t")
+	name, rest := line, ""
+	if i := strings.IndexAny(line, " \t"); i >= 0 {
+		name, rest = line[:i], line[i:]
+	}
+	p := harnessProgram(name, paths...)
+	if p == name {
+		return command
+	}
+	if strings.ContainsFunc(p, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("/._-+@%=:,", r)
+	}) {
+		p = shellQuote(p)
+	}
+	return p + rest
 }
 
 //nolint:gochecknoglobals // compiled once; the three shell forms of "not found"
@@ -186,9 +232,10 @@ func notFoundCommand(output string) (string, bool) {
 	return "", false
 }
 
-// recordTools keeps the tools of one launch on the run.
+// recordTools keeps the tools of one launch on the run. A launch with no
+// resolver has no view.
 func (s *Service) recordTools(ctx context.Context, runID string, v ToolView) {
-	if v.Floor == "" {
+	if v.Floor == "" && v.BinDir == "" {
 		return
 	}
 	s.AddEvent(ctx, runID, "tools", "runner", RunTools{Needs: slices.Clone(v.Needs), Mismatches: v.Mismatches})

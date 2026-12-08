@@ -13,42 +13,85 @@ import (
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
-func TestStrictPathOrder(t *testing.T) {
+func TestRunPathOrder(t *testing.T) {
 	t.Parallel()
 	sep := string(os.PathListSeparator)
-	got := strictPath([]ConnectorAction{
-		{Slug: "chat", CheckedDir: "/checked/chat"},
-		{Slug: "db", BinDir: "/bin/db"},
-	}, ToolView{Dir: "/view", SelfDir: "/self", Floor: "/usr/bin:/bin"})
-	want := strings.Join([]string{"/bin/db", "/checked/chat", "/view", "/self", "/usr/bin:/bin"}, sep)
-	if got != want {
-		t.Fatalf("PATH = %q, want %q", got, want)
+	acts := []ConnectorAction{{Slug: "chat", CheckedDir: "/checked/chat"}, {Slug: "db", BinDir: "/bin/db"}}
+	cases := []struct {
+		name string
+		acts []ConnectorAction
+		view ToolView
+		want []string
+	}{
+		{"strict", acts, ToolView{Strict: true, Dir: "/view", SelfDir: "/self", Floor: "/usr/bin:/bin", BinDir: "/atb/bin"},
+			[]string{"/bin/db", "/checked/chat", "/view", "/self", "/usr/bin:/bin"}},
+		{"strict with no view", nil, ToolView{Strict: true, SelfDir: "/self", Floor: "/usr/bin"},
+			[]string{"/self", "/usr/bin"}},
+		// The user PATH comes before each folder of Trebi.
+		{"append", acts, ToolView{Dir: "/view", SelfDir: "/self", Floor: "/home/me/.local/bin:/usr/bin", BinDir: "/atb/bin"},
+			[]string{"/bin/db", "/checked/chat", "/home/me/.local/bin:/usr/bin", "/self", "/view", "/atb/bin"}},
+		{"append with no needs", nil, ToolView{SelfDir: "/self", Floor: "/home/me/.local/bin", BinDir: "/atb/bin"},
+			[]string{"/home/me/.local/bin", "/self", "/atb/bin"}},
+		{"append with no floor", nil, ToolView{BinDir: "/atb/bin"}, []string{os.Getenv("PATH"), "/atb/bin"}},
+		{"no resolver", []ConnectorAction{{Slug: "db", BinDir: "/bin/db"}}, ToolView{}, []string{"/bin/db", os.Getenv("PATH")}},
 	}
-	if got := strictPath(nil, ToolView{SelfDir: "/self", Floor: "/usr/bin"}); got != "/self"+sep+"/usr/bin" {
-		t.Fatalf("an empty view left a gap: %q", got)
+	for _, c := range cases {
+		if got, want := runPath(c.acts, c.view), strings.Join(c.want, sep); got != want {
+			t.Errorf("%s: PATH = %q, want %q", c.name, got, want)
+		}
 	}
 }
 
-func TestStrictPathNoResolverKeepsDaemonPath(t *testing.T) {
+func TestActionEnvModes(t *testing.T) {
 	t.Parallel()
-	if got := strictPath(nil, ToolView{}); got != os.Getenv("PATH") {
-		t.Fatalf("PATH = %q, want the daemon PATH", got)
+	strict := actionEnv(nil, ToolView{Strict: true, Dir: "/view", SelfDir: "/self", Floor: "/usr/bin",
+		Env: map[string]string{"AGENT_TOOLBED_HOME": "/atb", "AGENT_TOOLBED_READ_ONLY": "1"}})
+	if strict["PATH"] != "/view:/self:/usr/bin" || strict["AGENT_TOOLBED_READ_ONLY"] != "1" {
+		t.Fatalf("strict env = %v", strict)
 	}
-	env := actionEnv([]ConnectorAction{{Slug: "db", BinDir: "/bin/db"}}, ToolView{})
-	if env["PATH"] != "/bin/db"+string(os.PathListSeparator)+os.Getenv("PATH") {
-		t.Fatalf("PATH = %q", env["PATH"])
+	app := actionEnv([]ConnectorAction{{Slug: "db", BinDir: "/bin/db"}}, ToolView{Dir: "/view", Floor: "/home/me/bin:/usr/bin",
+		BinDir: "/atb/bin", Env: map[string]string{"AGENT_TOOLBED_HOME": "/atb"}})
+	if app["PATH"] != "/bin/db:/home/me/bin:/usr/bin:/view:/atb/bin" || app["AGENT_TOOLBED_HOME"] != "/atb" {
+		t.Fatalf("append env = %v", app)
 	}
-}
-
-func TestActionEnvStrictWithNoActions(t *testing.T) {
-	t.Parallel()
-	env := actionEnv(nil, ToolView{Dir: "/view", SelfDir: "/self", Floor: "/usr/bin", Env: map[string]string{"AGENT_TOOLBED_READ_ONLY": "1"}})
-	if env["PATH"] != "/view:/self:/usr/bin" || env["AGENT_TOOLBED_READ_ONLY"] != "1" {
-		t.Fatalf("env = %v", env)
+	if _, ok := app["AGENT_TOOLBED_READ_ONLY"]; ok {
+		t.Fatal("append mode is read-only")
 	}
-	// A job PATH wins over the strict PATH.
-	if got := basePath(env, map[string]string{"PATH": "/job"}); got != "/job" {
+	// A job PATH wins over the run PATH.
+	if got := basePath(strict, map[string]string{"PATH": "/job"}); got != "/job" {
 		t.Fatalf("base = %q", got)
+	}
+}
+
+func TestHarnessProgram(t *testing.T) {
+	t.Parallel()
+	mine, other, spaced := t.TempDir(), t.TempDir(), filepath.Join(t.TempDir(), "my tools")
+	for _, f := range []struct {
+		dir, name string
+		mode      os.FileMode
+	}{{mine, "codex", 0o755}, {other, "codex", 0o755}, {other, "notes", 0o644}, {spaced, "grok", 0o755}} {
+		if err := os.MkdirAll(f.dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(f.dir, f.name), []byte("#!/bin/sh\n"), f.mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	strict := "/nowhere:/usr/bin"
+	cases := []struct{ name, got, want string }{
+		{"strict run, daemon PATH", harnessProgram("codex", strict, mine), filepath.Join(mine, "codex")},
+		{"run PATH first", harnessProgram("codex", other, mine), filepath.Join(other, "codex")},
+		{"not a program", harnessProgram("notes", other), "notes"},
+		{"not found", harnessProgram("opencode", strict, mine), "opencode"},
+		{"full path", harnessProgram("/opt/codex", mine), "/opt/codex"},
+		{"pane", withHarnessPath("codex --model x", strict, mine), filepath.Join(mine, "codex") + " --model x"},
+		{"pane quote", withHarnessPath("grok", strict, spaced), shellQuote(filepath.Join(spaced, "grok"))},
+		{"pane not found", withHarnessPath("opencode --x", strict), "opencode --x"},
+	}
+	for _, c := range cases {
+		if c.got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, c.got, c.want)
+		}
 	}
 }
 

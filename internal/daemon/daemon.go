@@ -288,7 +288,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		WithQueue(q).WithBatchClock(dispatch.NewBatchClock(opts.Now())).
 		WithInstall(connectors.InstallConfig{Catalog: catalog, GitHubAPI: os.Getenv(connectors.EnvGitHubAPI), GitHubLogin: connectors.NewGHLogin()})
 	r.WithActions(connector).WithSkills(sk)
-	tb := toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: cfg == nil || cfg.Toolbed.Strict(),
+	tb := toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: cfg != nil && cfg.Toolbed.Strict(),
 		Path: os.Getenv("PATH"), Build: opts.Version}).WithWorkspaces(ws).WithRuns(r)
 	r.WithTools(tb)
 	connector.SetSecrets(sec)

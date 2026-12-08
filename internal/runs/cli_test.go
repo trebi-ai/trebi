@@ -1800,7 +1800,7 @@ func TestCLIStrictPathReachesChild(t *testing.T) {
 				t.Cleanup(func() { _ = v.Close(context.Background()) })
 				svc.SetSessionHost(v)
 			}
-			view := runs.ToolView{Dir: "/views/v1", SelfDir: "/trebi/bin/self", Floor: "/usr/bin:/bin:/usr/sbin:/sbin",
+			view := runs.ToolView{Strict: true, Dir: "/views/v1", SelfDir: "/trebi/bin/self", Floor: "/usr/bin:/bin:/usr/sbin:/sbin",
 				Env: map[string]string{"AGENT_TOOLBED_READ_ONLY": "1"}}
 			svc.WithTools(viewResolver{view: view})
 			run := launchCLIJob(t, svc)
@@ -1812,6 +1812,75 @@ func TestCLIStrictPathReachesChild(t *testing.T) {
 			lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 			if want := "/views/v1:/trebi/bin/self:/usr/bin:/bin:/usr/sbin:/sbin"; lines[0] != want || lines[1] != "1" {
 				t.Fatalf("PATH = %q, read-only = %q; want %q", lines[0], lines[1], want)
+			}
+		})
+	}
+}
+
+// holderDriver starts req.Binary as the holder of a visor session does: it
+// looks up a bare name on the run PATH only.
+type holderDriver struct{ agentwire.FakeDriver }
+
+func (d holderDriver) Start(ctx context.Context, req agentwire.StartRequest) (agentwire.Session, error) {
+	bin := req.Binary
+	if !filepath.IsAbs(bin) {
+		found := ""
+		for _, dir := range filepath.SplitList(req.Env["PATH"]) {
+			if st, err := os.Stat(filepath.Join(dir, bin)); err == nil && !st.IsDir() {
+				found = filepath.Join(dir, bin)
+				break
+			}
+		}
+		if found == "" {
+			return nil, errors.New(`exec: "` + bin + `": executable file not found in $PATH`)
+		}
+		bin = found
+	}
+	d.Script = "exec '" + bin + "'"
+	return d.FakeDriver.Start(ctx, req)
+}
+
+func (d holderDriver) Resume(ctx context.Context, req agentwire.StartRequest) (agentwire.Session, error) {
+	return d.Start(ctx, req)
+}
+
+// TestCLIStrictRunStartsUserHarness: a harness that is only on the daemon
+// PATH starts in a strict run, because Trebi gives its full path.
+func TestCLIStrictRunStartsUserHarness(t *testing.T) {
+	for _, viaVisor := range []bool{false, true} {
+		t.Run(map[bool]string{false: "direct", true: "visor"}[viaVisor], func(t *testing.T) {
+			drv := holderDriver{}
+			svc, _, _ := cliFixture(t, drv)
+			fakeBinaries(t, "claude")
+			own := t.TempDir()
+			marker := filepath.Join(t.TempDir(), "started")
+			prog := "#!/bin/sh\n[ $# -gt 0 ] && exit 0\nread -r line\necho \"$0\" > '" + marker + "'\n" +
+				`echo '{"type":"result","subtype":"success"}'` + "\n"
+			if err := os.WriteFile(filepath.Join(own, "claude"), []byte(prog), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", own+string(os.PathListSeparator)+os.Getenv("PATH"))
+			if viaVisor {
+				drivers := map[string]agentwire.Driver{}
+				for _, h := range agentwire.Harnesses() {
+					drivers[string(h)] = drv
+				}
+				v, err := agentvisor.New(context.Background(), agentvisor.Options{Home: home.VisorDir(), Drivers: drivers})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = v.Close(context.Background()) })
+				svc.SetSessionHost(v)
+			}
+			svc.WithTools(viewResolver{view: runs.ToolView{Strict: true, SelfDir: "/trebi/bin/self", Floor: "/usr/bin:/bin:/usr/sbin:/sbin"}})
+			run := launchCLIJob(t, svc)
+			done := waitTerminal(t, svc, run.ID)
+			b, err := os.ReadFile(marker)
+			if err != nil {
+				t.Fatalf("the harness did not start: run %s/%s: %v", done.Status, done.EndReason, err)
+			}
+			if got := strings.TrimSpace(string(b)); got != filepath.Join(own, "claude") {
+				t.Fatalf("harness = %q, want the copy of the user", got)
 			}
 		})
 	}

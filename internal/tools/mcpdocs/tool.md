@@ -1,6 +1,6 @@
 # tool
 
-Tool operations: the programs that the runs of this machine can use. A run sees only the tools that its workspace needs, plus the tools of the connections of the run and the system folders. Trebi gets a missing tool before the run starts when it can. A tool that needs admin rights, or that has no download for this machine, makes the launch wait with an Inbox question. When an agent calls a command that is not in the workspace, Trebi asks in the Inbox ("This job needs ffmpeg") and the run waits.
+Tool operations: the programs that the runs of this machine can use. By default a run gets the programs of this machine first, then the tools that its workspace needs; a missing tool installs at its first call and never stops a launch. In strict mode (`toolbed.strict_path: true`), a run sees only the tools that its workspace needs, plus the tools of the connections of the run and the system folders. Then Trebi gets a missing tool before the run starts when it can. A tool that needs admin rights, or that has no download for this machine, makes the launch wait with an Inbox question. When an agent calls a command that is not in the workspace, Trebi asks in the Inbox ("This job needs ffmpeg") and the run waits.
 
 Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error envelope `{"error":{"code","message"}}` unchanged, with `isError: true`.
 
