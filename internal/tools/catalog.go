@@ -1043,6 +1043,13 @@ func NewCatalog() Catalog {
 	return c
 }
 
+// toolAsk is one answer to a tool ask.
+func toolAsk(verb string) Action {
+	return idReq("POST /v1/tools/asks/{id}/"+verb, "id", "tas_01JB8ABC", func(id string) request.HTTPRequest {
+		return request.BuildToolAsk(id, verb)
+	})
+}
+
 // idReq adapts one required field to a request builder.
 func idReq(route, key, sampleVal string, build func(string) request.HTTPRequest) Action {
 	return act(route, Input{key: sampleVal}, func(in Input) (request.HTTPRequest, error) {
@@ -3161,6 +3168,101 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildMachineSession(v[0], v[1]), nil
 			}),
+		},
+
+		"tool": {
+			"list": act("GET /v1/tools", Input{}, func(Input) (request.HTTPRequest, error) {
+				return mcpGet(request.BuildToolsPath()), nil
+			}),
+			"get": idReq("GET /v1/tools/{name}", "name", "ffmpeg", request.BuildToolGet),
+			"add": act("POST /v1/tools", Input{"name": "ffmpeg", "workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
+				name, err := in.reqStr("name")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				v, err := in.strs("from", "workspace")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildToolAdd(request.ToolAddBody{Name: name, From: v[0], Workspace: v[1]}), nil
+			}),
+			"remove": del("DELETE /v1/tools/{name}", Input{"name": "ffmpeg"}, func(in Input) (request.HTTPRequest, error) {
+				name, err := in.reqStr("name")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildToolRemove(name), nil
+			}),
+			"pin": act("POST /v1/tools/{name}/pin", Input{"name": "himalaya", "keep": true}, func(in Input) (request.HTTPRequest, error) {
+				name, err := in.reqStr("name")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				keep, err := in.flag("keep")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildToolPin(name, keep), nil
+			}),
+			"sync": act("POST /v1/tools/sync", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
+				ws, err := in.str("workspace")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildToolSync(ws), nil
+			}),
+			"import": act("POST /v1/tools/import", Input{"from": []any{"runs"}, "used_since": "30d", "dry_run": true}, func(in Input) (request.HTTPRequest, error) {
+				var b request.ToolImportBody
+				for key, dst := range map[string]*[]string{"from": &b.From, "select": &b.Select} {
+					if _, ok := in[key]; !ok {
+						continue
+					}
+					if err := in.decode(key, dst); err != nil {
+						return request.HTTPRequest{}, err
+					}
+				}
+				since, err := in.str("used_since")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				dry, err := in.flag("dry_run")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				b.UsedSince, b.DryRun = since, dry
+				return request.BuildToolImport(b), nil
+			}),
+			"hooks": act("GET /v1/tools/hooks", Input{}, func(Input) (request.HTTPRequest, error) {
+				return request.BuildToolHooks(), nil
+			}),
+			"hooks_set": act("PUT /v1/tools/hooks", Input{"on": true}, func(in Input) (request.HTTPRequest, error) {
+				on, err := in.optBool("on")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if on == nil {
+					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "on")
+				}
+				return request.BuildToolHooksSet(*on), nil
+			}),
+			"needs": idReq("GET /v1/workspaces/{id}/tools", "workspace", "ws1", request.BuildWorkspaceTools),
+			"need_add": act("POST /v1/workspaces/{id}/tools", Input{"workspace": "ws1", "name": "ffmpeg"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("workspace", "name")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildWorkspaceToolAdd(v[0], v[1]), nil
+			}),
+			"need_remove": del("DELETE /v1/workspaces/{id}/tools/{name}", Input{"workspace": "ws1", "name": "ffmpeg"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("workspace", "name")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildWorkspaceToolRemove(v[0], v[1]), nil
+			}),
+			"ask_add":     toolAsk("add"),
+			"ask_check":   toolAsk("check"),
+			"ask_dismiss": toolAsk("dismiss"),
 		},
 
 		"mobile": {

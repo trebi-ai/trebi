@@ -56,3 +56,17 @@ func TestDirIsTempDir(t *testing.T) {
 		t.Fatalf("Dir is not the isolation dir: %v", err)
 	}
 }
+
+func TestVendorBinsHasToolbed(t *testing.T) {
+	for _, name := range []string{"brew", "mise", "agent-toolbed"} {
+		if !slices.Contains(vendorBins(), name) {
+			t.Errorf("vendorBins misses %s: %v", name, vendorBins())
+		}
+	}
+	if os.Getenv("AGENT_TOOLBED_HOME") != "" {
+		t.Fatal("AGENT_TOOLBED_HOME is set in an isolated run")
+	}
+	if got, err := filepath.Rel(os.TempDir(), home.ToolbedDir()); err != nil || strings.HasPrefix(got, "..") {
+		t.Fatalf("ToolbedDir %s is not under %s", home.ToolbedDir(), os.TempDir())
+	}
+}

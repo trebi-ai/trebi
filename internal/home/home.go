@@ -115,6 +115,23 @@ func ConnectorCommandsDir() string { return filepath.Join(BinDir(), "connectors"
 // through Trebi. A run puts it on its PATH, so a raw command refuses.
 func CheckedCommandsDir(id string) string { return filepath.Join(BinDir(), "checked", id) }
 
+// SelfBinDir holds the trebi and agent-toolbed links that a run puts on PATH.
+func SelfBinDir() string { return filepath.Join(BinDir(), "self") }
+
+// ToolbedDir is the home of agent-toolbed: AGENT_TOOLBED_HOME when set, else
+// <Base>/toolbed when Base is not ~/.trebi (a test or a second daemon), else
+// ~/.agent-toolbed, the folder that the standalone binary also reads.
+func ToolbedDir() string {
+	if env := os.Getenv("AGENT_TOOLBED_HOME"); env != "" {
+		return env
+	}
+	h, err := os.UserHomeDir()
+	if err != nil || filepath.Clean(Base()) != filepath.Join(h, ".trebi") {
+		return filepath.Join(Base(), "toolbed")
+	}
+	return filepath.Join(h, ".agent-toolbed")
+}
+
 func LibexecDir() string { return filepath.Join(Base(), "libexec") }
 func LogsDir() string    { return filepath.Join(Base(), "logs") }
 func RunsLogDir() string { return filepath.Join(Base(), "logs", "runs") }
@@ -175,6 +192,7 @@ func EnsureDirs() error {
 		SkillsDir(),
 		filepath.Join(VisorDir(), "harness"),
 		BinDir(),
+		SelfBinDir(),
 		LibexecDir(),
 		LogsDir(),
 		RunsLogDir(),

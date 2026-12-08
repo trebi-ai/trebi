@@ -88,6 +88,8 @@ index|share_passwords_name|share_passwords|CREATE UNIQUE INDEX share_passwords_n
 index|state_rows_at|state_rows|CREATE INDEX state_rows_at ON state_rows(owner_id, collection, at)
 index|state_rows_expires|state_rows|CREATE INDEX state_rows_expires ON state_rows(expires_at) WHERE expires_at IS NOT NULL
 index|state_rows_updated|state_rows|CREATE INDEX state_rows_updated ON state_rows(owner_id, collection, updated_at)
+index|tool_asks_open|tool_asks|CREATE UNIQUE INDEX tool_asks_open ON tool_asks(run_id, tool) WHERE status = 'open'
+index|tool_asks_run|tool_asks|CREATE INDEX tool_asks_run ON tool_asks(run_id, status)
 index|uploads_created|uploads|CREATE INDEX uploads_created ON uploads (created_at)
 index|webhook_deliveries_due|webhook_deliveries|CREATE INDEX webhook_deliveries_due ON webhook_deliveries(connection_id, next_attempt_at)
 table|agent_proposals|agent_proposals|CREATE TABLE "agent_proposals" ( id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, agent_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', rel_path TEXT NOT NULL, base_hash TEXT NOT NULL, base_content TEXT NOT NULL, proposed TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', protected_keys TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'pending', decided_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, decided_at TEXT, revision INTEGER NOT NULL DEFAULT 1 )
@@ -158,6 +160,7 @@ table|state_fts|state_fts|CREATE VIRTUAL TABLE state_fts USING fts5( key, body, 
 table|state_rows|state_rows|CREATE TABLE state_rows ( owner_id TEXT NOT NULL, collection TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, expires_at TEXT, run_id TEXT, UNIQUE (owner_id, collection, key) )
 table|state_run_stats|state_run_stats|CREATE TABLE state_run_stats ( owner_id TEXT NOT NULL, run_id TEXT NOT NULL, collection TEXT NOT NULL, inserted INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (owner_id, run_id, collection) )
 table|system_flags|system_flags|CREATE TABLE system_flags ( key TEXT PRIMARY KEY, value TEXT NOT NULL )
+table|tool_asks|tool_asks|CREATE TABLE tool_asks ( id TEXT PRIMARY KEY, run_id TEXT NOT NULL, workspace_id TEXT NOT NULL, job_id TEXT, job_name TEXT, tool TEXT NOT NULL, ask_case TEXT NOT NULL, command TEXT, status TEXT NOT NULL, delivery_state TEXT NOT NULL DEFAULT 'none', claimed_at TEXT, inbox_id TEXT, revision INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, answered_at TEXT )
 table|uploads|uploads|CREATE TABLE uploads ( id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, created_at TEXT NOT NULL, attached_at TEXT )
 table|webhook_deliveries|webhook_deliveries|CREATE TABLE webhook_deliveries ( id TEXT PRIMARY KEY, connection_id TEXT NOT NULL, request_json TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT NOT NULL, last_error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL )
 table|workspace_moves|workspace_moves|CREATE TABLE workspace_moves ( id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, machine_id TEXT NOT NULL, phase TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', restored INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL )

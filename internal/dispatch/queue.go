@@ -175,6 +175,8 @@ const (
 	BlockGate          BlockReason = "gate"
 	// BlockSecretsLocked waits for a locked secret source to unlock.
 	BlockSecretsLocked BlockReason = "secrets_locked"
+	// BlockToolsMissing waits for the answer to a tool ask of the job.
+	BlockToolsMissing BlockReason = "tools_missing"
 )
 
 // EventOutcome — wire enum (B15).

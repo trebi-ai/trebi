@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 96
+const SchemaVersion = 97
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -224,6 +224,26 @@ func migrations() []string {
 				THEN UPPER(SUBSTR(event_type, 1, 1)) || SUBSTR(REPLACE(REPLACE(event_type, '.', ' '), '_', ' '), 2)
 			ELSE '' END
 		WHERE SUBSTR(COALESCE(summary, ''), 1, 1) IN ('{', '[');`,
+		// 97: a tool ask is a run or a launch that waits for a tool. One open ask per run and tool.
+		`CREATE TABLE tool_asks (
+			id             TEXT PRIMARY KEY,
+			run_id         TEXT NOT NULL,
+			workspace_id   TEXT NOT NULL,
+			job_id         TEXT,
+			job_name       TEXT,
+			tool           TEXT NOT NULL,
+			ask_case       TEXT NOT NULL,
+			command        TEXT,
+			status         TEXT NOT NULL,
+			delivery_state TEXT NOT NULL DEFAULT 'none',
+			claimed_at     TEXT,
+			inbox_id       TEXT,
+			revision       INTEGER NOT NULL DEFAULT 1,
+			created_at     TEXT NOT NULL,
+			answered_at    TEXT
+		);
+		CREATE INDEX tool_asks_run ON tool_asks(run_id, status);
+		CREATE UNIQUE INDEX tool_asks_open ON tool_asks(run_id, tool) WHERE status = 'open';`,
 	}
 }
 

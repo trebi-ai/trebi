@@ -2011,6 +2011,86 @@ func BuildMachineSession(id, session string) HTTPRequest {
 	return HTTPRequest{Method: "GET", Path: "/v1/machines/" + url.PathEscape(id) + "/sessions/" + url.PathEscape(session)}
 }
 
+// BuildToolsPath builds GET /v1/tools.
+func BuildToolsPath() string { return "/v1/tools" }
+
+// BuildToolGet builds GET /v1/tools/{name}.
+func BuildToolGet(name string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/tools/" + url.PathEscape(name)}
+}
+
+// ToolAddBody is the body of POST /v1/tools.
+type ToolAddBody struct {
+	Name      string `json:"name"`
+	From      string `json:"from,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+}
+
+// BuildToolAdd builds POST /v1/tools.
+func BuildToolAdd(b ToolAddBody) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/tools", Body: b}
+}
+
+// BuildToolRemove builds DELETE /v1/tools/{name}.
+func BuildToolRemove(name string) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: "/v1/tools/" + url.PathEscape(name)}
+}
+
+// BuildToolPin builds POST /v1/tools/{name}/pin.
+func BuildToolPin(name string, keep bool) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/tools/" + url.PathEscape(name) + "/pin", Body: map[string]any{"keep": keep}}
+}
+
+// BuildToolSync builds POST /v1/tools/sync. An empty workspace syncs all.
+func BuildToolSync(workspace string) HTTPRequest {
+	body := map[string]any{}
+	if workspace != "" {
+		body["workspace"] = workspace
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/tools/sync", Body: body}
+}
+
+// ToolImportBody is the body of POST /v1/tools/import.
+type ToolImportBody struct {
+	From      []string `json:"from,omitempty"`
+	UsedSince string   `json:"used_since,omitempty"`
+	Select    []string `json:"select,omitempty"`
+	DryRun    bool     `json:"dry_run,omitempty"`
+}
+
+// BuildToolImport builds POST /v1/tools/import.
+func BuildToolImport(b ToolImportBody) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/tools/import", Body: b}
+}
+
+// BuildToolHooks builds GET /v1/tools/hooks.
+func BuildToolHooks() HTTPRequest { return HTTPRequest{Method: "GET", Path: "/v1/tools/hooks"} }
+
+// BuildToolHooksSet builds PUT /v1/tools/hooks.
+func BuildToolHooksSet(on bool) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: "/v1/tools/hooks", Body: map[string]any{"on": on}}
+}
+
+// BuildWorkspaceTools builds GET /v1/workspaces/{id}/tools.
+func BuildWorkspaceTools(ws string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/workspaces/" + url.PathEscape(ws) + "/tools"}
+}
+
+// BuildWorkspaceToolAdd builds POST /v1/workspaces/{id}/tools.
+func BuildWorkspaceToolAdd(ws, name string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/workspaces/" + url.PathEscape(ws) + "/tools", Body: map[string]any{"name": name}}
+}
+
+// BuildWorkspaceToolRemove builds DELETE /v1/workspaces/{id}/tools/{name}.
+func BuildWorkspaceToolRemove(ws, name string) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: "/v1/workspaces/" + url.PathEscape(ws) + "/tools/" + url.PathEscape(name)}
+}
+
+// BuildToolAsk builds POST /v1/tools/asks/{id}/{verb}: add, check, or dismiss.
+func BuildToolAsk(id, verb string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/tools/asks/" + url.PathEscape(id) + "/" + url.PathEscape(verb)}
+}
+
 // BuildMobileClientsPath builds GET /v1/mobile/clients.
 func BuildMobileClientsPath() string { return "/v1/mobile/clients" }
 

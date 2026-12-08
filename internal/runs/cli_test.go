@@ -1771,3 +1771,48 @@ echo '{"type":"result","subtype":"success","usage":` + tc.usage + `}'`,
 		})
 	}
 }
+
+type viewResolver struct{ view runs.ToolView }
+
+func (r viewResolver) ResolveTools(context.Context, runs.ToolNeeds) (runs.ToolView, error) {
+	return r.view, nil
+}
+
+// TestCLIStrictPathReachesChild: the strict PATH and the toolbed env of a
+// launch reach the harness process, also when the visor holds the session.
+func TestCLIStrictPathReachesChild(t *testing.T) {
+	for _, viaVisor := range []bool{false, true} {
+		t.Run(map[bool]string{false: "direct", true: "visor"}[viaVisor], func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "env")
+			drv := agentwire.FakeDriver{Script: `read -r line; ` +
+				`printf '%s\n%s\n' "$PATH" "$AGENT_TOOLBED_READ_ONLY" > ` + out + `; ` +
+				`echo '{"type":"result","subtype":"success"}'`}
+			svc, _, _ := cliFixture(t, drv)
+			if viaVisor {
+				drivers := map[string]agentwire.Driver{}
+				for _, h := range agentwire.Harnesses() {
+					drivers[string(h)] = drv
+				}
+				v, err := agentvisor.New(context.Background(), agentvisor.Options{Home: home.VisorDir(), Drivers: drivers})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = v.Close(context.Background()) })
+				svc.SetSessionHost(v)
+			}
+			view := runs.ToolView{Dir: "/views/v1", SelfDir: "/trebi/bin/self", Floor: "/usr/bin:/bin:/usr/sbin:/sbin",
+				Env: map[string]string{"AGENT_TOOLBED_READ_ONLY": "1"}}
+			svc.WithTools(viewResolver{view: view})
+			run := launchCLIJob(t, svc)
+			waitTerminal(t, svc, run.ID)
+			b, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+			if want := "/views/v1:/trebi/bin/self:/usr/bin:/bin:/usr/sbin:/sbin"; lines[0] != want || lines[1] != "1" {
+				t.Fatalf("PATH = %q, read-only = %q; want %q", lines[0], lines[1], want)
+			}
+		})
+	}
+}

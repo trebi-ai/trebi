@@ -130,6 +130,8 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 			c.queueFire(ctx, &lopts)
 		} else if errors.Is(err, secrets.ErrSourceLocked) {
 			c.queueFireBlocked(ctx, &lopts, dispatch.BlockSecretsLocked)
+		} else if errors.Is(err, runs.ErrToolsMissing) {
+			c.queueFireBlocked(ctx, &lopts, dispatch.BlockToolsMissing)
 		} else if errors.Is(err, runs.ErrJobArchived) {
 			c.log.Debug("report fire skipped: archived", "job", r.JobName)
 		} else if err != nil {
@@ -211,6 +213,11 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 	}
 	if errors.Is(err, secrets.ErrSourceLocked) {
 		c.queueFireBlocked(ctx, &lopts, dispatch.BlockSecretsLocked)
+		c.markFired(ctx, r)
+		return
+	}
+	if errors.Is(err, runs.ErrToolsMissing) {
+		c.queueFireBlocked(ctx, &lopts, dispatch.BlockToolsMissing)
 		c.markFired(ctx, r)
 		return
 	}

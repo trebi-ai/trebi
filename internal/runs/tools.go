@@ -1,0 +1,212 @@
+// The tool view and the strict PATH of a launch. The consumer owns the seam,
+// so runs declares the types and the interface; toolbed implements it.
+package runs
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/oklog/ulid/v2"
+)
+
+// ToolResolver gives the tool view of a launch.
+type ToolResolver interface {
+	ResolveTools(ctx context.Context, n ToolNeeds) (ToolView, error)
+}
+
+// ToolNeeds names the run whose tools the resolver reads.
+type ToolNeeds struct {
+	RunID, WorkspaceID, WorkspaceDir, WorkingDir, JobID, JobName string
+}
+
+// ToolView is the tools of one launch. Dir holds only the tools of the
+// workspace. Floor is the system folders, or the daemon PATH when the strict
+// PATH is off.
+type ToolView struct {
+	Dir        string
+	SelfDir    string
+	Floor      string
+	Needs      []string
+	Mismatches []ToolMismatch
+	// Env is the toolbed env of the run: its home and the read-only switch.
+	Env map[string]string
+}
+
+// ToolMismatch is a tool whose version on this machine differs from the lock.
+type ToolMismatch struct {
+	Tool string `json:"tool"`
+	Here string `json:"here"`
+	Lock string `json:"lock"`
+	Kept bool   `json:"kept,omitempty"`
+}
+
+// RunTools is the tools of the last launch of a run.
+type RunTools struct {
+	Needs      []string       `json:"needs"`
+	Mismatches []ToolMismatch `json:"mismatches,omitempty"`
+}
+
+// Cases of a tool that stops a launch.
+const (
+	ToolCaseNeedsAdmin = "needs_admin"
+	ToolCaseNoSource   = "no_source"
+)
+
+// MissingTool is a tool that a launch waits for. Command is the step that a
+// person with admin rights runs.
+type MissingTool struct {
+	Name, Case, Command string
+}
+
+// ErrToolsMissing is a launch that waits for a tool.
+var ErrToolsMissing = errors.New("a tool of the workspace is not on this machine")
+
+// ToolsMissingError names the tools that a launch waits for.
+type ToolsMissingError struct {
+	Tools []MissingTool
+}
+
+func (e *ToolsMissingError) Error() string {
+	return fmt.Sprintf("%s: %s", ErrToolsMissing.Error(), strings.Join(e.names(), ", "))
+}
+
+func (e *ToolsMissingError) Is(target error) bool { return target == ErrToolsMissing }
+
+func (e *ToolsMissingError) names() []string {
+	out := make([]string, 0, len(e.Tools))
+	for _, t := range e.Tools {
+		out = append(out, t.Name)
+	}
+	return out
+}
+
+// missingNoter hears a command that a run did not find.
+type missingNoter interface {
+	NoteMissing(ctx context.Context, runID, cmd string)
+}
+
+// WithTools wires the tool resolver. A resolver that has NoteMissing also
+// hears the commands that a run does not find.
+func (s *Service) WithTools(r ToolResolver) *Service {
+	s.tools = r
+	if n, ok := r.(missingNoter); ok {
+		s.missing = n
+	}
+	return s
+}
+
+// resolveTools sets the tool view of a launch. A fake launch and a service
+// with no resolver keep the daemon PATH.
+func (s *Service) resolveTools(ctx context.Context, opts *LaunchOpts) error {
+	if s.tools == nil || opts.wantsFake() {
+		return nil
+	}
+	// An ask names the run, so the run id is known before the launch.
+	if opts.ID == "" {
+		opts.ID = cmp.Or(opts.ReopenRunID, ulid.Make().String())
+	}
+	v, err := s.tools.ResolveTools(ctx, ToolNeeds{
+		RunID: opts.ID, WorkspaceID: opts.WorkspaceID, WorkingDir: opts.WorkingDir,
+		JobID: opts.JobID, JobName: opts.JobName,
+	})
+	if err != nil {
+		return err
+	}
+	opts.Tools = v
+	return nil
+}
+
+// failToolsMissing ends a launch that waits for a tool. The queue row waits
+// until the asks of the job close.
+func (s *Service) failToolsMissing(ctx context.Context, opts LaunchOpts, err error) (*Run, error) {
+	var te *ToolsMissingError
+	if !errors.As(err, &te) {
+		return nil, err
+	}
+	opts.QueueID = ""
+	names := strings.Join(te.names(), ", ")
+	run, ferr := s.FailBeforeLaunch(ctx, opts, EndToolsMissing, map[string]string{
+		"tools": strings.Join(te.names(), ","), "message": "Waits for a tool: " + names,
+	})
+	if ferr != nil {
+		return nil, ferr
+	}
+	return run, err
+}
+
+// strictPath is the PATH of a run: the connector bins, the checked stubs,
+// the tool view, the Trebi links, and the floor. With no floor (no
+// resolver), the daemon PATH follows the connector folders.
+func strictPath(actions []ConnectorAction, v ToolView) string {
+	var bins, checked []string
+	for _, a := range actions {
+		if a.BinDir != "" {
+			bins = append(bins, a.BinDir)
+		}
+		if a.CheckedDir != "" {
+			checked = append(checked, a.CheckedDir)
+		}
+	}
+	// A real command of a direct connection wins over a stub of the same name.
+	parts := append(bins, checked...)
+	if v.Floor == "" {
+		parts = append(parts, os.Getenv("PATH"))
+	} else {
+		parts = append(parts, v.Dir, v.SelfDir, v.Floor)
+	}
+	parts = slices.DeleteFunc(parts, func(p string) bool { return p == "" })
+	return strings.Join(parts, string(os.PathListSeparator))
+}
+
+//nolint:gochecknoglobals // compiled once; the three shell forms of "not found"
+var notFoundRe = []*regexp.Regexp{
+	regexp.MustCompile(`(?m)\bcommand not found: ([^\s:]+)`),
+	regexp.MustCompile(`(?m)(?:^|\s)([^\s:]+): command not found`),
+	regexp.MustCompile(`(?m)^(?:/bin/)?(?:sh|dash|bash): (?:\d+: |line \d+: )?([^\s:]+): not found`),
+}
+
+// notFoundCommand finds the command of a "not found" shell error.
+func notFoundCommand(output string) (string, bool) {
+	for _, re := range notFoundRe {
+		if m := re.FindStringSubmatch(output); m != nil {
+			name := filepath.Base(m[1])
+			if name != "" && name != "." && !strings.ContainsAny(name, "'\"`$") {
+				return name, true
+			}
+		}
+	}
+	return "", false
+}
+
+// recordTools keeps the tools of one launch on the run.
+func (s *Service) recordTools(ctx context.Context, runID string, v ToolView) {
+	if v.Floor == "" {
+		return
+	}
+	s.AddEvent(ctx, runID, "tools", "runner", RunTools{Needs: slices.Clone(v.Needs), Mismatches: v.Mismatches})
+}
+
+// fillTools reads the tools of the last launch of a run.
+func (s *Service) fillTools(ctx context.Context, r *Run) {
+	var raw string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT detail_json FROM run_events WHERE run_id = ? AND kind = 'tools'
+		ORDER BY id DESC LIMIT 1`, r.ID).Scan(&raw)
+	if err != nil {
+		return
+	}
+	var d RunTools
+	if json.Unmarshal([]byte(raw), &d) == nil {
+		if d.Needs == nil {
+			d.Needs = []string{}
+		}
+		r.Tools = &d
+	}
+}

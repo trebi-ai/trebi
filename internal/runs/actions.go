@@ -130,36 +130,29 @@ func (s *Service) WithActions(r ActionResolver) *Service {
 	return s
 }
 
-// actionEnv merges the env of every resolved action. It is empty for an
-// MCP-only connector, so MCP secrets never reach the shell of the run.
-func actionEnv(actions []ConnectorAction) map[string]string {
-	if len(actions) == 0 {
-		return nil
-	}
+// actionEnv merges the env of every resolved action and sets the run PATH
+// (strictPath). It has no other key for an MCP-only connector, so MCP
+// secrets never reach the shell of the run.
+func actionEnv(actions []ConnectorAction, v ToolView) map[string]string {
 	out := map[string]string{}
-	var bins, checked []string
 	for _, a := range actions {
-		for k, v := range a.Env {
-			out[k] = v
-		}
-		if a.BinDir != "" {
-			bins = append(bins, a.BinDir)
-		}
-		if a.CheckedDir != "" {
-			checked = append(checked, a.CheckedDir)
+		for k, val := range a.Env {
+			out[k] = val
 		}
 	}
-	// A real command of a direct connection wins over a stub of the same name.
-	bins = append(bins, checked...)
-	if len(bins) > 0 {
-		out["PATH"] = strings.Join(append(bins, os.Getenv("PATH")), string(os.PathListSeparator))
+	for k, val := range v.Env {
+		out[k] = val
 	}
+	out["PATH"] = strictPath(actions, v)
 	return out
 }
 
-// basePath is the PATH a run starts from: the action PATH, else the daemon
-// PATH.
-func basePath(actEnv map[string]string) string {
+// basePath is the PATH a run starts from: a job PATH (the escape hatch of
+// one job), else the action PATH, else the daemon PATH.
+func basePath(actEnv, jobEnv map[string]string) string {
+	if p := jobEnv["PATH"]; p != "" {
+		return p
+	}
 	if p := actEnv["PATH"]; p != "" {
 		return p
 	}

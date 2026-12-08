@@ -58,7 +58,7 @@ func TestGuideCommandDrift(t *testing.T) {
 
 func TestGuideCorpusLoaded(t *testing.T) {
 	t.Parallel()
-	if n := len(guides.List()); n != 18 {
+	if n := len(guides.List()); n != 19 {
 		t.Fatalf("guides.List = %d", n)
 	}
 }

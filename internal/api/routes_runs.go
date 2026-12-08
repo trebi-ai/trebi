@@ -1545,7 +1545,7 @@ func (s *Server) handleRunRetry(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"action": "resume", "run": run})
 		return
-	case runs.EndSessionGone, runs.EndLaunch, runs.EndSkip, runs.EndConnectorLogin, runs.EndSecretsLocked:
+	case runs.EndSessionGone, runs.EndLaunch, runs.EndSkip, runs.EndConnectorLogin, runs.EndSecretsLocked, runs.EndToolsMissing:
 		// Fresh rerun. Skip, a missing login, and a locked secret source never launched, so resume has no session.
 		// Kill is a deliberate user act — it takes the default
 		// resume-with-note path (backend-0808 §D7).

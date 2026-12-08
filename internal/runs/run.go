@@ -71,6 +71,12 @@ const (
 	EndConnectorLogin EndReason = "connector_login"
 	// EndSecretsLocked is a launch that waits for a locked secret source.
 	EndSecretsLocked EndReason = "secrets_locked"
+	// EndToolsMissing is a launch that waits for a tool.
+	EndToolsMissing EndReason = "tools_missing"
+	// EndTool parks a run that waits for an answer about a tool.
+	EndTool EndReason = "tool"
+	// EndToolDeclined completes a parked run whose tool the user did not add.
+	EndToolDeclined EndReason = "tool_declined"
 	// EndRequest parks a run that waits for the answer to a request.
 	EndRequest EndReason = "request"
 	// EndAsk parks a run that waits for the reply of another agent.
@@ -168,7 +174,8 @@ func ValidEndReason(r string) bool {
 	switch EndReason(r) {
 	case EndSentinel, EndResult, EndKeepAlive, EndKeepAliveIdle, EndIdleTimeout, EndMaxDuration,
 		EndAuth, EndLimit, EndKill, EndReplace, EndSkip, EndLaunch, EndFailed, EndSessionGone, EndUpdate,
-		EndRequest, EndAsk, EndRequestDismissed, EndHarnessOff, EndRestart, EndConnectorLogin, EndSecretsLocked:
+		EndRequest, EndAsk, EndRequestDismissed, EndHarnessOff, EndRestart, EndConnectorLogin, EndSecretsLocked,
+		EndToolsMissing, EndTool, EndToolDeclined:
 		return true
 	}
 	return false
@@ -343,8 +350,10 @@ type Run struct {
 	// PrunedAt is when the run lost its events and files to keep_runs.
 	PrunedAt *time.Time `json:"pruned_at,omitempty"`
 	// Access is the connections of the last launch. Only Get fills it.
-	Access   []AccessEntry `json:"access,omitempty"`
-	Revision int64         `json:"revision"`
+	Access []AccessEntry `json:"access,omitempty"`
+	// Tools is the tools of the last launch. Only Get fills it.
+	Tools    *RunTools `json:"tools,omitempty"`
+	Revision int64     `json:"revision"`
 }
 
 // SkipBlock is the run that blocked a skipped run, as it is now.

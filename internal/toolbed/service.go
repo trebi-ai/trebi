@@ -1,0 +1,947 @@
+// Package toolbed is the Trebi side of agent-toolbed: the Trebi layer, the
+// tools that a workspace needs, the strict tool view of a run, the asks of a
+// run that waits for a tool, and the check of the tools that changed.
+package toolbed
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	atb "github.com/trebi-ai/agent-toolbed"
+	"github.com/trebi-ai/agent-toolbed/manager"
+
+	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/workspaces"
+)
+
+// Bed is the part of *atb.Bed that Trebi calls.
+type Bed interface {
+	Lookup(name string) (atb.Declared, bool)
+	List(ctx context.Context, o atb.ListOptions) ([]atb.Row, error)
+	Plan(ctx context.Context, o atb.SyncOptions) (atb.Plan, error)
+	Sync(ctx context.Context, o atb.SyncOptions) (atb.SyncReport, error)
+	Hint(ctx context.Context, command string) (atb.Hint, error)
+	Mismatches(ctx context.Context) ([]atb.Mismatch, error)
+	Pin(ctx context.Context, tool string, o atb.PinOptions) (atb.PinResult, error)
+	Doctor(ctx context.Context, o atb.DoctorOptions) (atb.Report, error)
+	View(ctx context.Context, needs []string) (string, error)
+	PruneViews(maxAge time.Duration, now time.Time) ([]string, error)
+	Owners(ctx context.Context, managers, commands []string) (map[string][]manager.Package, error)
+}
+
+var _ Bed = (*atb.Bed)(nil)
+
+// Floor is the system folders at the end of a strict run PATH.
+const Floor = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+// Label is the name of the Trebi layer in the library output.
+const Label = "Trebi"
+
+// Run env names. The library reads them.
+const (
+	envHome     = atb.EnvHome
+	envReadOnly = atb.EnvReadOnly
+)
+
+var (
+	ErrNotFound = errors.New("tool not found")
+	// ErrLayerOff means that the user config lists layers with no product
+	// layer, so Trebi cannot add a tool.
+	ErrLayerOff = errors.New("your tool config turns off the tools of Trebi")
+	// ErrNoSource means that Trebi finds no download of the tool for this machine.
+	ErrNoSource  = errors.New("no download of this tool for this machine")
+	ErrInUse     = errors.New("a workspace still needs this tool")
+	ErrAskClosed = errors.New("the ask is closed")
+	ErrInvalid   = errors.New("invalid")
+)
+
+// InUseError names the workspaces that still need a tool.
+type InUseError struct{ Workspaces []string }
+
+func (e *InUseError) Error() string {
+	return ErrInUse.Error() + ": " + strings.Join(e.Workspaces, ", ")
+}
+
+func (e *InUseError) Is(target error) bool { return target == ErrInUse }
+
+// workspaceDirs finds the folder of a workspace. *workspaces.Service
+// satisfies it.
+type workspaceDirs interface {
+	Get(ctx context.Context, id string) (*workspaces.Workspace, error)
+	List(ctx context.Context) ([]workspaces.Workspace, error)
+}
+
+// alerter raises and resolves inbox items.
+type alerter interface {
+	Raise(ctx context.Context, o alerts.RaiseOpts) (string, error)
+	ResolveSubject(ctx context.Context, subject, how string) error
+}
+
+// runParker reads a run and resumes or completes a parked run.
+type runParker interface {
+	Get(ctx context.Context, id string) (*runs.Run, error)
+	Unpark(ctx context.Context, runID string, end runs.EndReason) error
+	Deliver(ctx context.Context, runID string, extra ...runs.ParkDelivery) (runs.DeliverResult, error)
+}
+
+// Options configure the service. Path is the daemon PATH, so the library
+// finds the copies of this machine.
+type Options struct {
+	Home   string
+	Strict bool
+	Path   string
+	// Build is the version of this binary, for the library CLI.
+	Build string
+	// Open opens a bed. Nil means atb.Open. Tests set a fake.
+	Open func(context.Context, atb.Options) (Bed, error)
+}
+
+// Service owns the Trebi layer, the workspace needs, and the tool asks.
+type Service struct {
+	st     *store.Store
+	home   atb.Home
+	opts   Options
+	open   func(context.Context, atb.Options) (Bed, error)
+	hooks  []hookTarget
+	ws     workspaceDirs
+	alerts alerter
+	runs   runParker
+	// installs wakes the install worker.
+	installs chan struct{}
+	seeded   atomic.Bool
+	now      func() time.Time
+	log      *slog.Logger
+}
+
+// New builds the service with the library and the Claude and Codex hooks.
+func New(st *store.Store, o Options) *Service {
+	open := o.Open
+	if open == nil {
+		open = func(ctx context.Context, ao atb.Options) (Bed, error) { return atb.Open(ctx, ao) }
+	}
+	s := newWith(st, open, nil, o)
+	s.hooks = s.cliHooks()
+	return s
+}
+
+func newWith(st *store.Store, open func(context.Context, atb.Options) (Bed, error), hooks []hookTarget, o Options) *Service {
+	o.Home = cmp.Or(o.Home, home.ToolbedDir())
+	return &Service{st: st, home: atb.NewHome(o.Home), opts: o, open: open, hooks: hooks,
+		installs: make(chan struct{}, 1), now: time.Now, log: slog.Default().With("source", "toolbed")}
+}
+
+func (s *Service) WithAlerts(a alerter) *Service {
+	s.alerts = a
+	return s
+}
+
+func (s *Service) WithRuns(r runParker) *Service {
+	s.runs = r
+	return s
+}
+
+func (s *Service) WithWorkspaces(w workspaceDirs) *Service {
+	s.ws = w
+	return s
+}
+
+// Home is the toolbed home.
+func (s *Service) Home() string { return s.home.Dir() }
+
+// Strict reports whether runs get the strict PATH: the kill switch is off
+// and the seed of the first start is done.
+func (s *Service) Strict(ctx context.Context) bool { return s.opts.Strict && s.seedDone(ctx) }
+
+// ResolveTools gives the tool view of a launch. It installs the user-space
+// tools of the workspace, and stops the launch with an ask for a tool that
+// needs an admin, a system install, or has no source.
+func (s *Service) ResolveTools(ctx context.Context, n runs.ToolNeeds) (runs.ToolView, error) {
+	env := map[string]string{envHome: s.home.Dir(), envReadOnly: "1"}
+	wsFile := ""
+	if n.WorkspaceID != "" && s.ws != nil {
+		if f, err := s.needsFile(ctx, n.WorkspaceID); err == nil {
+			wsFile = f
+		}
+	}
+	needs, err := s.runNeeds(wsFile, n.WorkingDir)
+	if err != nil {
+		return runs.ToolView{}, err
+	}
+	if !s.Strict(ctx) {
+		return runs.ToolView{Floor: s.opts.Path, Needs: needs, Env: env}, nil
+	}
+	view := runs.ToolView{SelfDir: home.SelfBinDir(), Floor: Floor, Needs: needs, Env: env}
+	if len(needs) == 0 {
+		return view, nil
+	}
+	b, err := s.openBed(ctx, n.WorkingDir, nonEmpty(wsFile))
+	if err != nil {
+		return runs.ToolView{}, fmt.Errorf("open the tools: %w", err)
+	}
+	missing, err := s.prepare(ctx, b, n, needs)
+	if err != nil {
+		return runs.ToolView{}, err
+	}
+	if len(missing) > 0 {
+		return runs.ToolView{}, &runs.ToolsMissingError{Tools: missing}
+	}
+	if view.Dir, err = b.View(ctx, needs); err != nil {
+		return runs.ToolView{}, fmt.Errorf("make the tool view: %w", err)
+	}
+	view.Mismatches = s.mismatches(ctx, b, needs)
+	return view, nil
+}
+
+// Needs reads the needs of a workspace.
+func (s *Service) Needs(ctx context.Context, workspaceID string) (WorkspaceTools, error) {
+	f, err := s.needsFile(ctx, workspaceID)
+	if err != nil {
+		return WorkspaceTools{}, err
+	}
+	rf, err := atb.LoadRepoFile(f)
+	if err != nil {
+		return WorkspaceTools{}, fmt.Errorf("read %s: %w", f, err)
+	}
+	out := WorkspaceTools{Needs: nonNil(rf.Needs), RepositoryNeeds: []string{}}
+	userHome, _ := os.UserHomeDir()
+	if p, ok, err := atb.FindRepoFile(filepath.Dir(f), userHome); err == nil && ok && filepath.Clean(p) != filepath.Clean(f) {
+		if repo, err := atb.LoadRepoFile(p); err == nil {
+			out.RepositoryNeeds = nonNil(repo.Needs)
+		}
+	}
+	return out, nil
+}
+
+// AddNeed adds a tool to the needs of a workspace.
+func (s *Service) AddNeed(ctx context.Context, workspaceID, name string) (WorkspaceTools, error) {
+	return s.editNeeds(ctx, workspaceID, func(rf *atb.RepoFile) (bool, error) { return rf.Add(name) })
+}
+
+// RemoveNeed removes a tool from the needs of a workspace.
+func (s *Service) RemoveNeed(ctx context.Context, workspaceID, name string) (WorkspaceTools, error) {
+	return s.editNeeds(ctx, workspaceID, func(rf *atb.RepoFile) (bool, error) {
+		ok, err := rf.Remove(name)
+		if err == nil && !ok {
+			return false, ErrNotFound
+		}
+		return ok, err
+	})
+}
+
+// List gives each tool that a layer or a workspace declares.
+func (s *Service) List(ctx context.Context) ([]Tool, error) {
+	files, usedBy, err := s.allNeeds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.openBed(ctx, "", files)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := b.List(ctx, atb.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	steps := map[string]atb.Step{}
+	if plan, err := b.Plan(ctx, atb.SyncOptions{}); err == nil {
+		for _, st := range plan.Steps {
+			steps[st.Tool] = st
+		}
+	}
+	out := make([]Tool, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, toolOf(r, steps[r.Name], usedBy[r.Name]))
+	}
+	return out, nil
+}
+
+// Get gives one tool.
+func (s *Service) Get(ctx context.Context, name string) (Tool, error) {
+	list, err := s.List(ctx)
+	if err != nil {
+		return Tool{}, err
+	}
+	for _, t := range list {
+		if t.Name == name {
+			return t, nil
+		}
+	}
+	return Tool{}, fmt.Errorf("%w: %s", ErrNotFound, name)
+}
+
+// Add adds a tool to the Trebi layer when no layer of the person or of a
+// product names it, adds it to the needs of the workspace, and gets it.
+func (s *Service) Add(ctx context.Context, o AddOpts) (Tool, error) {
+	name := strings.TrimSpace(o.Name)
+	if name == "" {
+		return Tool{}, fmt.Errorf("%w: name is required", ErrInvalid)
+	}
+	var src atb.Source
+	if o.From != "" {
+		var err error
+		if src, err = atb.ParseSource(o.From); err != nil {
+			return Tool{}, fmt.Errorf("%w: from: %w", ErrInvalid, err)
+		}
+	}
+	if err := s.layerOn(); err != nil {
+		return Tool{}, err
+	}
+	files, _, err := s.allNeeds(ctx)
+	if err != nil {
+		return Tool{}, err
+	}
+	b, err := s.openBed(ctx, "", files)
+	if err != nil {
+		return Tool{}, err
+	}
+	d, declared := b.Lookup(name)
+	if src != "" || !declared || (!slices.Contains(d.Layers, atb.LayerYours) && !slices.Contains(d.Layers, atb.LayerProduct)) {
+		if err := s.editLayer(func(c *atb.Config) (bool, error) { return c.Add(name, atb.ToolSpec{From: src}) }); err != nil {
+			return Tool{}, err
+		}
+	}
+	if o.WorkspaceID != "" {
+		if _, err := s.AddNeed(ctx, o.WorkspaceID, name); err != nil {
+			return Tool{}, err
+		}
+	}
+	err = s.fetch(ctx, files, name)
+	s.emit(ctx, "tool.updated", "tool", name)
+	if err != nil {
+		return Tool{}, err
+	}
+	return s.Get(ctx, name)
+}
+
+// Remove removes a tool from the Trebi layer. It never uninstalls a copy,
+// and it refuses a tool that a workspace still needs.
+func (s *Service) Remove(ctx context.Context, name string) error {
+	_, usedBy, err := s.allNeeds(ctx)
+	if err != nil {
+		return err
+	}
+	if ws := usedBy[name]; len(ws) > 0 {
+		return &InUseError{Workspaces: ws}
+	}
+	removed := false
+	if err := s.editLayer(func(c *atb.Config) (bool, error) {
+		ok, err := c.Remove(name)
+		removed = ok
+		return ok, err
+	}); err != nil {
+		return err
+	}
+	if !removed {
+		return fmt.Errorf("%w: %s is not a tool of Trebi", ErrNotFound, name)
+	}
+	s.emit(ctx, "tool.updated", "tool", name)
+	return nil
+}
+
+// Pin ends the mismatch of a tool: the lock follows this machine, or with
+// keep the locked version stays for jobs. It resolves the inbox item.
+func (s *Service) Pin(ctx context.Context, name string, keep bool) (Tool, error) {
+	files, _, err := s.allNeeds(ctx)
+	if err != nil {
+		return Tool{}, err
+	}
+	b, err := s.openBed(ctx, "", files)
+	if err != nil {
+		return Tool{}, err
+	}
+	ms, _ := b.Mismatches(ctx) // no mismatch list leaves the item for the check
+	if _, err := b.Pin(ctx, name, atb.PinOptions{Keep: keep}); err != nil {
+		if errors.Is(err, atb.ErrNotFound) {
+			return Tool{}, fmt.Errorf("%w: %s", ErrNotFound, name)
+		}
+		return Tool{}, err
+	}
+	for _, m := range ms {
+		if m.Tool == name {
+			s.resolve(ctx, alerts.ToolChangedSubject+m.ID(), "pinned")
+		}
+	}
+	s.emit(ctx, "tool.updated", "tool", name)
+	return s.Get(ctx, name)
+}
+
+// Sync gets the tools of one workspace, or of all workspaces and the Trebi
+// layer when workspaceID is empty.
+func (s *Service) Sync(ctx context.Context, workspaceID string) (SyncResult, error) {
+	var files []string
+	var tools []string
+	if workspaceID != "" {
+		f, err := s.needsFile(ctx, workspaceID)
+		if err != nil {
+			return SyncResult{}, err
+		}
+		rf, err := atb.LoadRepoFile(f)
+		if err != nil {
+			return SyncResult{}, err
+		}
+		files, tools = []string{f}, rf.Needs
+		if len(tools) == 0 {
+			return SyncResult{Tools: []SyncTool{}}, nil
+		}
+	} else {
+		var err error
+		if files, _, err = s.allNeeds(ctx); err != nil {
+			return SyncResult{}, err
+		}
+	}
+	b, err := s.openBed(ctx, "", files)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	rep, err := b.Sync(ctx, atb.SyncOptions{Tools: tools})
+	if err != nil {
+		return SyncResult{}, err
+	}
+	out := SyncResult{Tools: []SyncTool{}}
+	for _, r := range rep.Results {
+		t := SyncTool{Name: r.Step.Tool, Case: string(r.Step.Action), Version: r.Step.Version, Command: strings.Join(r.Step.Argv, " ")}
+		if r.Err != nil {
+			t.Error = r.Err.Error()
+		}
+		out.Tools = append(out.Tools, t)
+	}
+	s.emit(ctx, "tool.updated", "tool", "")
+	return out, nil
+}
+
+// Check raises one tool_changed item for each change of a tool of Trebi or
+// of a workspace, and resolves the items of the changes that ended. It also
+// removes the old views.
+func (s *Service) Check(ctx context.Context) error {
+	files, usedBy, err := s.allNeeds(ctx)
+	if err != nil {
+		return err
+	}
+	b, err := s.openBed(ctx, "", files)
+	if err != nil {
+		return err
+	}
+	if _, err := b.PruneViews(atb.ViewMaxAge, s.now()); err != nil {
+		s.log.Warn("prune tool views", "err", err)
+	}
+	ms, err := b.Mismatches(ctx)
+	if err != nil {
+		return err
+	}
+	cfg, err := atb.LoadConfig(s.layerPath())
+	if err != nil {
+		return err
+	}
+	seen, err := s.changeItems(ctx)
+	if err != nil {
+		return err
+	}
+	current := map[string]bool{}
+	for _, m := range ms {
+		_, ours := cfg.Tools[m.Tool]
+		if m.Kept || (!ours && len(usedBy[m.Tool]) == 0) {
+			continue
+		}
+		subject := alerts.ToolChangedSubject + m.ID()
+		current[subject] = true
+		if _, ok := seen[subject]; ok {
+			continue
+		}
+		s.raise(ctx, alerts.RaiseOpts{Kind: alerts.KindToolChanged, Subject: subject,
+			Body: fmt.Sprintf("%s changed from %s to %s on this machine. Your other machines use %s.", m.Tool, m.Locked, m.Local, m.Locked)})
+	}
+	for subject, open := range seen {
+		if open && !current[subject] {
+			s.resolve(ctx, subject, "resolved")
+		}
+	}
+	return nil
+}
+
+// WorkspaceTools is the needs of a workspace, and the needs of the
+// repository that holds its folder.
+type WorkspaceTools struct {
+	Needs           []string `json:"needs"`
+	RepositoryNeeds []string `json:"repository_needs"`
+}
+
+// Doctor gives one finding for each problem or note of the library doctor.
+func (s *Service) Doctor(ctx context.Context) []alerts.DoctorFinding {
+	files, _, err := s.allNeeds(ctx)
+	if err != nil {
+		return nil
+	}
+	b, err := s.openBed(ctx, "", files)
+	if err != nil {
+		return []alerts.DoctorFinding{{ID: "toolbed:open", Severity: "warn", Code: "toolbed_open", Message: "Trebi cannot read the tools of this machine: " + err.Error()}}
+	}
+	rep, err := b.Doctor(ctx, atb.DoctorOptions{})
+	if err != nil {
+		s.log.Warn("tool doctor", "err", err)
+		return nil
+	}
+	var out []alerts.DoctorFinding
+	for _, f := range rep.Findings {
+		sev := "info"
+		switch f.Level {
+		case atb.LevelProblem:
+			sev = "warn"
+		case atb.LevelNote:
+		default:
+			continue
+		}
+		out = append(out, alerts.DoctorFinding{
+			ID: "toolbed:" + f.Area + ":" + f.Subject, Severity: sev, Code: "toolbed_" + f.Area,
+			Message: strings.TrimSpace(f.Text + " " + f.Fix),
+		})
+	}
+	return out
+}
+
+// EnsureLinks points the trebi and agent-toolbed links of the run PATH to
+// exe, and <toolbed home>/bin/agent-toolbed too when no file is there. It
+// never replaces a file that is not a link.
+func (s *Service) EnsureLinks(_ context.Context, exe string) error {
+	if err := os.MkdirAll(home.SelfBinDir(), 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(s.home.Bin(), 0o700); err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range []string{
+		filepath.Join(home.SelfBinDir(), "trebi"),
+		filepath.Join(home.SelfBinDir(), atb.SelfCommand),
+		filepath.Join(s.home.Bin(), atb.SelfCommand),
+	} {
+		errs = append(errs, linkTo(p, exe))
+	}
+	return errors.Join(errs...)
+}
+
+// fetch gets one declared tool on this machine.
+func (s *Service) fetch(ctx context.Context, files []string, name string) error {
+	b, err := s.openBed(ctx, "", files)
+	if err != nil {
+		return err
+	}
+	rep, err := b.Sync(ctx, atb.SyncOptions{Tools: []string{name}})
+	if err != nil {
+		return fmt.Errorf("get %s: %w", name, err)
+	}
+	for _, r := range rep.Results {
+		if r.Step.Action == atb.ActionNoSource {
+			return fmt.Errorf("%w: %s", ErrNoSource, name)
+		}
+		if r.Err != nil {
+			return fmt.Errorf("get %s: %w", name, r.Err)
+		}
+	}
+	return nil
+}
+
+// layerPath is the Trebi layer, a product layer in <home>/layers.
+func (s *Service) layerPath() string { return filepath.Join(s.home.Layers(), "trebi.yaml") }
+
+func (s *Service) self() []string { return []string{filepath.Join(s.home.Bin(), atb.SelfCommand)} }
+
+// Tool is one tool of this machine, as the Tools page shows it.
+type Tool struct {
+	Name        string   `json:"name"`
+	Version     string   `json:"version,omitempty"`
+	Here        bool     `json:"here"`
+	State       string   `json:"state"`
+	InstalledBy string   `json:"installed_by,omitempty"`
+	Source      string   `json:"source,omitempty"`
+	Layer       string   `json:"layer,omitempty"`
+	LockVersion string   `json:"lock_version,omitempty"`
+	KeptVersion string   `json:"kept_version,omitempty"`
+	UsedBy      []string `json:"used_by"`
+	StatePaths  []string `json:"state_paths,omitempty"`
+}
+
+// Tool states.
+const (
+	StateReady         = "ready"
+	StateChanged       = "changed"
+	StateTwoCopies     = "two_copies"
+	StateInstallsOnUse = "installs_on_use"
+	StateNeedsAdmin    = "needs_admin"
+	StateNoSource      = "no_source"
+	StateNotHere       = "not_here"
+)
+
+// layerFiles are the layer files of Trebi for the library.
+func (s *Service) layerFiles() []atb.LayerFile {
+	return []atb.LayerFile{{Name: atb.LayerProduct, Label: Label, Path: s.layerPath()}}
+}
+
+// openBed opens the bed of a work folder with the needs files.
+func (s *Service) openBed(ctx context.Context, workDir string, needs []string) (Bed, error) {
+	userHome, _ := os.UserHomeDir()
+	return s.open(ctx, atb.Options{
+		Home: s.home.Dir(), Layers: s.layerFiles(), WorkDir: workDir, UserHome: userHome, Needs: needs,
+		Path: s.opts.Path, Getenv: os.Getenv, Name: atb.SelfCommand, Self: s.self(), Logger: s.log,
+	})
+}
+
+// toolOf maps a library row and its plan step to the wire shape.
+func toolOf(r atb.Row, st atb.Step, usedBy []string) Tool {
+	t := Tool{Name: r.Name, Version: r.Version, Here: r.Path != "", InstalledBy: r.InstalledBy, Source: string(r.Source),
+		Layer: layerWord(r.Layer), LockVersion: r.Locked, UsedBy: nonNil(usedBy)}
+	if r.State != nil {
+		t.StatePaths = []string{r.State.Path}
+	}
+	switch r.Status {
+	case atb.StatusPresent:
+		t.State = StateReady
+	case atb.StatusMismatch:
+		t.State = StateChanged
+	case atb.StatusTwoCopies:
+		t.State, t.KeptVersion = StateTwoCopies, r.Locked
+	case atb.StatusNoSource:
+		t.State = StateNoSource
+	default:
+		t.State = stepState(st.Action)
+	}
+	return t
+}
+
+func stepState(a atb.Action) string {
+	switch a {
+	case atb.ActionInstall, atb.ActionSystem:
+		return StateInstallsOnUse
+	case atb.ActionNeedsRoot:
+		return StateNeedsAdmin
+	case atb.ActionNoSource:
+		return StateNoSource
+	}
+	return StateNotHere
+}
+
+// layerWord is the layer as the Tools page names it.
+func layerWord(l atb.LayerName) string {
+	switch l {
+	case atb.LayerYours:
+		return "yours"
+	case atb.LayerProduct:
+		return "trebi"
+	case atb.LayerRepo:
+		return "repository"
+	case atb.LayerNeeds:
+		return "workspace"
+	}
+	return string(l)
+}
+
+// AddOpts names a tool to add, its source, and a workspace that needs it.
+type AddOpts struct {
+	Name        string `json:"name"`
+	From        string `json:"from,omitempty"`
+	WorkspaceID string `json:"workspace,omitempty"`
+}
+
+// layerOn gives ErrLayerOff when the user config turns off the product
+// layers.
+func (s *Service) layerOn() error {
+	cfg, err := atb.LoadConfig(s.home.Config())
+	if err != nil {
+		return err
+	}
+	if len(cfg.Layers) > 0 && !slices.Contains(cfg.Layers, atb.LayerProduct) {
+		return ErrLayerOff
+	}
+	return nil
+}
+
+// runNeeds is the needs of the workspace and of the repository of the run
+// folder.
+func (s *Service) runNeeds(wsFile, workDir string) ([]string, error) {
+	var needs []string
+	if wsFile != "" {
+		rf, err := atb.LoadRepoFile(wsFile)
+		if err != nil {
+			return nil, err
+		}
+		needs = append(needs, rf.Needs...)
+	}
+	if workDir != "" {
+		userHome, _ := os.UserHomeDir()
+		p, ok, err := atb.FindRepoFile(workDir, userHome)
+		if err != nil {
+			return nil, err
+		}
+		if ok && filepath.Clean(p) != filepath.Clean(wsFile) {
+			rf, err := atb.LoadRepoFile(p)
+			if err != nil {
+				return nil, err
+			}
+			needs = append(needs, rf.Needs...)
+		}
+	}
+	slices.Sort(needs)
+	return slices.Compact(needs), nil
+}
+
+// prepare plans the needs, installs the user-space tools, and gives the
+// tools that stop the launch. A system install goes to the worker.
+func (s *Service) prepare(ctx context.Context, b Bed, n runs.ToolNeeds, needs []string) ([]runs.MissingTool, error) {
+	plan, err := b.Plan(ctx, atb.SyncOptions{Tools: needs})
+	if err != nil {
+		return nil, fmt.Errorf("plan the tools: %w", err)
+	}
+	var missing []runs.MissingTool
+	var syncs []string
+	for _, st := range plan.Steps {
+		switch st.Action {
+		case atb.ActionNeedsRoot, atb.ActionSystem:
+			missing = append(missing, s.launchAsk(ctx, n, st))
+		default:
+			syncs = append(syncs, st.Tool)
+		}
+	}
+	if len(syncs) == 0 {
+		return missing, nil
+	}
+	rep, err := b.Sync(ctx, atb.SyncOptions{Tools: syncs})
+	if err != nil {
+		return nil, fmt.Errorf("get the tools: %w", err)
+	}
+	for _, r := range rep.Results {
+		switch r.Step.Action {
+		case atb.ActionNeedsRoot, atb.ActionNoSource:
+			missing = append(missing, s.launchAsk(ctx, n, r.Step))
+		case atb.ActionSystem:
+			if r.Err != nil {
+				r.Step.Action = atb.ActionNeedsRoot
+				missing = append(missing, s.launchAsk(ctx, n, r.Step))
+			}
+		default:
+			if r.Err != nil {
+				return nil, fmt.Errorf("install %s: %w", r.Step.Tool, r.Err)
+			}
+		}
+	}
+	return missing, nil
+}
+
+// mismatches gives the mismatches of the needs.
+func (s *Service) mismatches(ctx context.Context, b Bed, needs []string) []runs.ToolMismatch {
+	ms, err := b.Mismatches(ctx)
+	if err != nil {
+		s.log.Warn("tool mismatches", "err", err)
+		return nil
+	}
+	var out []runs.ToolMismatch
+	for _, m := range ms {
+		if slices.Contains(needs, m.Tool) {
+			out = append(out, runs.ToolMismatch{Tool: m.Tool, Here: m.Local, Lock: m.Locked, Kept: m.Kept})
+		}
+	}
+	return out
+}
+
+// SyncResult is what a sync did for each tool.
+type SyncResult struct {
+	Tools []SyncTool `json:"tools"`
+}
+
+// SyncTool is one tool of a sync. Case is the plan step.
+type SyncTool struct {
+	Name    string `json:"name"`
+	Case    string `json:"case"`
+	Version string `json:"version,omitempty"`
+	Command string `json:"command,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// needsFile is the needs file of a workspace.
+func (s *Service) needsFile(ctx context.Context, workspaceID string) (string, error) {
+	if s.ws == nil {
+		return "", errors.New("workspaces are not wired")
+	}
+	w, err := s.ws.Get(ctx, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", workspaces.ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if w.Path == "" {
+		return "", fmt.Errorf("workspace %s has no folder", workspaceID)
+	}
+	return filepath.Join(w.Path, atb.RepoFileName), nil
+}
+
+func (s *Service) editNeeds(ctx context.Context, workspaceID string, edit func(*atb.RepoFile) (bool, error)) (WorkspaceTools, error) {
+	f, err := s.needsFile(ctx, workspaceID)
+	if err != nil {
+		return WorkspaceTools{}, err
+	}
+	rf, err := atb.LoadRepoFile(f)
+	if err != nil {
+		return WorkspaceTools{}, fmt.Errorf("read %s: %w", f, err)
+	}
+	changed, err := edit(rf)
+	if err != nil {
+		return WorkspaceTools{}, mapInvalid(err)
+	}
+	if changed {
+		if err := rf.Save(); err != nil {
+			return WorkspaceTools{}, err
+		}
+		s.emit(ctx, "workspace.updated", "workspace", workspaceID)
+	}
+	return s.Needs(ctx, workspaceID)
+}
+
+// allNeeds gives the needs file of each workspace and the workspaces that
+// need each tool.
+func (s *Service) allNeeds(ctx context.Context) (files []string, usedBy map[string][]string, err error) {
+	usedBy = map[string][]string{}
+	if s.ws == nil {
+		return nil, usedBy, nil
+	}
+	list, err := s.ws.List(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, w := range list {
+		if w.Path == "" {
+			continue
+		}
+		f := filepath.Join(w.Path, atb.RepoFileName)
+		rf, err := atb.LoadRepoFile(f)
+		if err != nil {
+			s.log.Warn("read workspace tools", "workspace", w.ID, "err", err)
+			continue
+		}
+		if len(rf.Needs) == 0 {
+			continue
+		}
+		files = append(files, f)
+		for _, n := range rf.Needs {
+			usedBy[n] = append(usedBy[n], w.ID)
+		}
+	}
+	return files, usedBy, nil
+}
+
+// editLayer changes the Trebi layer and saves it.
+func (s *Service) editLayer(edit func(*atb.Config) (bool, error)) error {
+	if err := os.MkdirAll(s.home.Layers(), 0o700); err != nil {
+		return err
+	}
+	cfg, err := atb.LoadConfig(s.layerPath())
+	if err != nil {
+		return err
+	}
+	changed, err := edit(cfg)
+	if err != nil {
+		return mapInvalid(err)
+	}
+	if !changed {
+		return nil
+	}
+	return cfg.Save()
+}
+
+// changeItems gives the subject of each tool_changed item, and whether it
+// is open. A change raises one item, also after a person closes it.
+func (s *Service) changeItems(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT subject, done_at IS NULL FROM inbox_items WHERE alert_kind = ?`,
+		string(alerts.KindToolChanged))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var subject string
+		var open bool
+		if err := rows.Scan(&subject, &open); err != nil {
+			return nil, err
+		}
+		out[subject] = out[subject] || open
+	}
+	return out, rows.Err()
+}
+
+// linkTo points path to target. A file that is not a link stays.
+func linkTo(path, target string) error {
+	fi, err := os.Lstat(path)
+	switch {
+	case err == nil && fi.Mode()&os.ModeSymlink == 0:
+		return nil
+	case err == nil:
+		if cur, _ := os.Readlink(path); cur == target {
+			return nil
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	}
+	tmp := path + ".tmp"
+	_ = os.Remove(tmp) // a leftover of a failed earlier call
+	if err := os.Symlink(target, tmp); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func (s *Service) emit(ctx context.Context, topic, entity, id string) {
+	if _, err := s.st.Append(ctx, store.BusEvent{Topic: topic, Entity: entity, EntityID: id, Action: "updated"}); err != nil {
+		s.log.Warn("tool event", "topic", topic, "err", err)
+	}
+}
+
+func (s *Service) raise(ctx context.Context, o alerts.RaiseOpts) string {
+	if s.alerts == nil {
+		return ""
+	}
+	id, err := s.alerts.Raise(ctx, o)
+	if err != nil {
+		s.log.Warn("tool alert", "kind", o.Kind, "err", err)
+	}
+	return id
+}
+
+func (s *Service) resolve(ctx context.Context, subject, how string) {
+	if s.alerts == nil {
+		return
+	}
+	if err := s.alerts.ResolveSubject(ctx, subject, how); err != nil {
+		s.log.Warn("tool alert resolve", "subject", subject, "err", err)
+	}
+}
+
+// mapInvalid gives ErrInvalid for a name that the library refuses.
+func mapInvalid(err error) error {
+	if errors.Is(err, atb.ErrInvalid) {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	return err
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+func nonEmpty(s ...string) []string {
+	return slices.DeleteFunc(s, func(v string) bool { return v == "" })
+}

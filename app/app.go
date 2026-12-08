@@ -23,6 +23,11 @@ func init() { //nolint:gochecknoinits // NSStatusBar must run on the process mai
 // Main runs the CLI with os.Args and exits the process. Both mains are
 // this one line, so error printing and exit codes cannot drift.
 func Main(set ext.Set) {
+	// The link <toolbed home>/bin/agent-toolbed runs this binary as the
+	// agent-toolbed command.
+	if cli.IsAgentToolbed(os.Args[0]) {
+		os.Exit(cli.RunAgentToolbed(context.Background(), os.Args, os.Stdin, os.Stdout, os.Stderr))
+	}
 	if err := cli.NewApp(cli.Options{Ext: set}).Run(context.Background(), os.Args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

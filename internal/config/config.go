@@ -29,6 +29,7 @@ type Config struct {
 	Terminal   string           `yaml:"terminal,omitempty"` // macOS: Terminal | iTerm | Ghostty
 	Tools      ToolsConfig      `yaml:"tools,omitempty"`
 	Harness    HarnessConfig    `yaml:"harness,omitempty"`
+	Toolbed    ToolbedConfig    `yaml:"toolbed,omitempty"`
 	Notify     NotifyConfig     `yaml:"notify,omitempty"`
 	UI         UIConfig         `yaml:"ui,omitempty"`
 	Files      FilesConfig      `yaml:"files,omitempty"`
@@ -1275,6 +1276,7 @@ func (c *Config) Validate() error {
 		ce.add("defaults.keep_runs", "must be >= 0")
 	}
 	ce.checkRequests(c.Requests)
+	ce.checkToolbed(c.Toolbed)
 	ce.checkSecrets(c.Secrets)
 	ce.checkInbox(c.Inbox)
 	ce.checkDecisions(c.Decisions, c.Artifacts)

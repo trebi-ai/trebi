@@ -259,6 +259,10 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "machine.created", Bus: true, Log: true},
 		{Name: "machine.updated", Bus: true, Log: true},
 		{Name: "machine.deleted", Bus: true, Log: true},
+		// tools of this machine and the asks of runs that wait for a tool
+		{Name: "tool.updated", Bus: true, Log: true},
+		{Name: "tool_ask.created", Bus: true, Log: true},
+		{Name: "tool_ask.updated", Bus: true, Log: true},
 		// assistant sessions (plan 2026-09-26 F.4)
 		{Name: "assistant.settings.updated", Bus: true, Log: true},
 		{Name: "assistant.session.started", Bus: false, Log: true},

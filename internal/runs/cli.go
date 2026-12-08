@@ -442,6 +442,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 	})
 	s.recordSkills(ctx, run.ID, opts.Skills)
 	s.recordAccess(ctx, run.ID, opts.Actions)
+	s.recordTools(ctx, run.ID, opts.Tools)
 
 	body := opts.Prompt
 	if body == "" {
@@ -456,7 +457,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		Harness:     agentwire.Harness(tool.Name()),
 		Binary:      bin,
 		WorkingDir:  opts.WorkingDir,
-		Env:         mergeCLIEnv(opts.Harness, actionEnv(opts.Actions), opts.SecretEnv, plan.Env, run.ID, opts.ActorToken, tool.Name()),
+		Env:         mergeCLIEnv(opts.Harness, actionEnv(opts.Actions, opts.Tools), opts.SecretEnv, plan.Env, run.ID, opts.ActorToken, tool.Name()),
 		MCPServers:  mcpServers(opts.Actions),
 		Skills:      append(actionSkills(opts.Actions), wireSkills(opts.Skills)...),
 		SessionID:   opts.SessionID,
@@ -724,7 +725,7 @@ func mergeCLIEnv(harnessName string, actEnv, optEnv, planEnv map[string]string, 
 	merged["TREBI_HOOK_TOOL"] = tool
 	binCurrent := filepath.Join(config.ToolCurrentLink(tool), "bin")
 	if st, err := os.Stat(binCurrent); err == nil && st.IsDir() {
-		merged["PATH"] = binCurrent + string(os.PathListSeparator) + basePath(actEnv)
+		merged["PATH"] = binCurrent + string(os.PathListSeparator) + basePath(actEnv, optEnv)
 	}
 	return merged
 }
@@ -835,7 +836,7 @@ func (s *Service) pumpCLI(runID string, opts LaunchOpts, cr *cliRun) {
 			}
 		case agentwire.EventTool:
 			cr.noteText(ev)
-			s.addCLIToolEvent(ctx, runID, ev)
+			s.addCLIToolEvent(ctx, runID, ev, opts.Tools.Needs)
 		case agentwire.EventLimits:
 			if ev.Limits != nil {
 				if err := s.usage.Record(ctx, opts.Harness, *ev.Limits, harness.UsageSourceRun, time.Time{}); err != nil {
@@ -935,7 +936,10 @@ func (s *Service) logCLIEvent(runID string, ev agentwire.Event) {
 	}
 }
 
-func (s *Service) addCLIToolEvent(ctx context.Context, runID string, ev agentwire.Event) {
+// addCLIToolEvent records one tool call. An exec call whose full output says
+// that a command that the workspace does not list was not found goes to the
+// missing noter (case d of a missing tool).
+func (s *Service) addCLIToolEvent(ctx context.Context, runID string, ev agentwire.Event, needs []string) {
 	if ev.Tool == nil {
 		return
 	}
@@ -949,6 +953,15 @@ func (s *Service) addCLIToolEvent(ctx context.Context, runID string, ev agentwir
 		detail["kind"] = cmp.Or(string(ev.Tool.Kind), string(agentwire.ClassifyTool(ev.Tool.Name)))
 	}
 	s.AddEvent(ctx, runID, "tool", "wire", detail)
+	if s.missing == nil || ev.Tool.Output == "" {
+		return
+	}
+	if cmp.Or(ev.Tool.Kind, agentwire.ClassifyTool(ev.Tool.Name)) != agentwire.ToolExec {
+		return
+	}
+	if cmd, ok := notFoundCommand(ev.Tool.Output); ok && !slices.Contains(needs, cmd) {
+		s.missing.NoteMissing(ctx, runID, cmd)
+	}
 }
 
 // LabelTurns sets RunTurn on each transcript entry: the last run turn that

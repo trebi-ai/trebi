@@ -67,13 +67,20 @@ func TestAlertActionsReachCatalog(t *testing.T) {
 		}
 	}
 	mux := mcpTestMux()
-	for _, kind := range []alerts.Kind{alerts.KindJobStalled, alerts.KindRunStuck, alerts.KindSkipBlocked, alerts.KindRequestReminder, alerts.KindSendHeld, alerts.KindArtifactAccess} {
+	for _, kind := range []alerts.Kind{alerts.KindJobStalled, alerts.KindRunStuck, alerts.KindSkipBlocked, alerts.KindRequestReminder, alerts.KindSendHeld, alerts.KindArtifactAccess,
+		alerts.KindToolNeeded, alerts.KindToolChanged, alerts.KindToolsFound} {
 		opts := alerts.RaiseOpts{Kind: kind, WorkspaceID: "ws", JobID: "job_1", RunID: "01ABC", RequestID: "req_1"}
 		switch kind {
 		case alerts.KindSendHeld:
 			opts.Subject = "send/held/ob1"
 		case alerts.KindArtifactAccess:
 			opts.Subject = "artifact/art_1/access"
+		case alerts.KindToolNeeded:
+			opts.Subject = "tool/ask/tas_1/ffmpeg"
+		case alerts.KindToolChanged:
+			opts.Subject = "tool/changed/himalaya 1.2.0→3.0.0"
+		case alerts.KindToolsFound:
+			opts.Subject = "tool/found/9"
 		}
 		id, err := svc.Raise(t.Context(), opts)
 		if err != nil {
@@ -264,6 +271,7 @@ func mcpTestMux() *http.ServeMux {
 	s.routeHarness(mux)
 	s.routePauses(mux)
 	s.routeMachines(mux)
+	s.routeTools(mux)
 	s.routeMCPClients(mux)
 	s.routeOnboarding(mux)
 	s.routeInbox(mux)

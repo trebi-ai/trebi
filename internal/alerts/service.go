@@ -108,6 +108,13 @@ const (
 	KindPauseEnded Kind = "pause_ended"
 	// KindRouteWait is a message that waits for a person to choose a route.
 	KindRouteWait Kind = "route_wait"
+	// KindToolNeeded is a job that needs a tool that Trebi must ask about.
+	KindToolNeeded Kind = "tool_needed"
+	// KindToolChanged is a tool on this machine that differs from the lock.
+	KindToolChanged Kind = "tool_changed"
+	// KindToolsFound is the tools that past runs used, before the strict
+	// PATH turns on.
+	KindToolsFound Kind = "tools_found"
 )
 
 // Group is the alert group of the kind. It is empty for a kind that is in no
@@ -177,6 +184,20 @@ const (
 	ActionRouteChoose = "route_choose"
 	// ActionRouteReview opens the routing page of a connection.
 	ActionRouteReview = "route_review"
+	// Tool actions; each route is a POST.
+	ActionToolAdd     = "tool_add"
+	ActionToolDismiss = "tool_dismiss"
+	ActionToolCheck   = "tool_check"
+	ActionToolPin     = "tool_pin"
+	ActionToolKeep    = "tool_keep"
+	ActionToolImport  = "tool_import"
+)
+
+// Subjects of the tool kinds.
+const (
+	ToolAskSubject     = "tool/ask/"
+	ToolChangedSubject = "tool/changed/"
+	ToolsFoundSubject  = "tool/found/"
 )
 
 // Delivery states of an inbox item. Empty means no delivery ran.
@@ -864,6 +885,15 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindPauseEnded: {
 			Kind: KindPauseEnded, Severity: SeverityAttention, InboxKind: InboxHealth,
 		},
+		KindToolNeeded: {
+			Kind: KindToolNeeded, Severity: SeverityAttention, InboxKind: InboxApproval,
+		},
+		KindToolChanged: {
+			Kind: KindToolChanged, Severity: SeverityAttention, InboxKind: InboxHealth, DismissCooldown: true,
+		},
+		KindToolsFound: {
+			Kind: KindToolsFound, Severity: SeverityAttention, InboxKind: InboxApproval,
+		},
 	}
 }
 
@@ -1069,6 +1099,12 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return who + " went over its monthly budget"
 	case KindAgentProposal:
 		return who + " wants to change its instructions"
+	case KindToolNeeded:
+		return "This job needs " + cmp.Or(toolOfAsk(o.Subject), "a tool")
+	case KindToolChanged:
+		return cmp.Or(toolOfChange(o.Subject).tool, "A tool") + " changed on this machine"
+	case KindToolsFound:
+		return "Trebi found " + cmp.Or(strings.TrimPrefix(o.Subject, ToolsFoundSubject), "some") + " tools that your jobs use. Add them?"
 	}
 	return string(o.Kind)
 }
@@ -1151,6 +1187,15 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 		return []InboxAction{{Kind: ActionReAuth, Route: "/v1/harnesses/" + name + "/login", Label: "Log in"}}
 	case KindSkillCreated:
 		return skillCreatedActions(strings.TrimPrefix(o.Subject, "skill/"), o.Pending)
+	case KindToolNeeded:
+		return ToolAskActions(o.Subject, ToolAskUndeclared)
+	case KindToolChanged:
+		return toolChangedActions(o.Subject)
+	case KindToolsFound:
+		return []InboxAction{
+			{Kind: ActionToolImport, Route: "/v1/tools/import", Label: "Add them", Body: json.RawMessage(`{"from":["runs"],"used_since":"30d"}`), Default: true},
+			{Kind: ActionToolDismiss, Route: "/v1/inbox/apply", Label: "Not now", Body: json.RawMessage(`{"op":"archive","ids":["` + id + `"]}`)},
+		}
 	case KindAgentProposal:
 		if o.Subject == "" {
 			return []InboxAction{}
@@ -1158,6 +1203,64 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 		return []InboxAction{{Kind: ActionReview, Route: "/inbox?proposal=" + strings.TrimPrefix(o.Subject, "proposal/"), Label: "Review"}}
 	}
 	return []InboxAction{}
+}
+
+// Cases of a tool ask.
+const (
+	ToolAskUndeclared = "undeclared"
+	ToolAskNeedsAdmin = "needs_admin"
+	ToolAskNoSource   = "no_source"
+)
+
+// ToolAskActions are the actions of one tool ask. The subject is
+// tool/ask/<id>/<tool>.
+func ToolAskActions(subject, askCase string) []InboxAction {
+	id, tool, _ := strings.Cut(strings.TrimPrefix(subject, ToolAskSubject), "/")
+	if id == "" {
+		return []InboxAction{}
+	}
+	base := "/v1/tools/asks/" + url.PathEscape(id)
+	notNow := InboxAction{Kind: ActionToolDismiss, Route: base + "/dismiss", Label: "Not now"}
+	switch askCase {
+	case ToolAskNeedsAdmin:
+		return []InboxAction{{Kind: ActionToolCheck, Route: base + "/check", Label: "Check again", Default: true}, notNow}
+	case ToolAskNoSource:
+		prompt := fmt.Sprintf("A job needs the tool `%s`, but Trebi cannot find a download of it for this machine. Help me get it, then add it to the tools of Trebi.", tool)
+		return []InboxAction{{Kind: ActionFix, Route: "/assistant?prompt=" + url.QueryEscape(prompt), Label: "Ask assistant"}, notNow}
+	}
+	return []InboxAction{{Kind: ActionToolAdd, Route: base + "/add", Label: "Add " + cmp.Or(tool, "the tool"), Default: true}, notNow}
+}
+
+// toolOfAsk reads the tool of a tool/ask/<id>/<tool> subject.
+func toolOfAsk(subject string) string {
+	parts := strings.SplitN(strings.TrimPrefix(subject, ToolAskSubject), "/", 2)
+	if len(parts) != 2 {
+		return ""
+	}
+	return parts[1]
+}
+
+type toolChange struct{ tool, locked, local string }
+
+// toolOfChange reads a tool/changed/<tool> <locked>→<local> subject.
+func toolOfChange(subject string) toolChange {
+	tool, rest, _ := strings.Cut(strings.TrimPrefix(subject, ToolChangedSubject), " ")
+	locked, local, _ := strings.Cut(rest, "→")
+	return toolChange{tool: tool, locked: locked, local: local}
+}
+
+// toolChangedActions let the user follow the version of this machine, or
+// keep the locked version for jobs.
+func toolChangedActions(subject string) []InboxAction {
+	c := toolOfChange(subject)
+	if c.tool == "" {
+		return []InboxAction{}
+	}
+	route := "/v1/tools/" + url.PathEscape(c.tool) + "/pin"
+	return []InboxAction{
+		{Kind: ActionToolPin, Route: route, Label: "Follow this machine", Body: json.RawMessage(`{"keep":false}`), Default: true},
+		{Kind: ActionToolKeep, Route: route, Label: "Keep " + cmp.Or(c.locked, "the earlier version") + " for jobs", Body: json.RawMessage(`{"keep":true}`)},
+	}
 }
 
 // artifactAccessActions let the user allow or deny the pending operations

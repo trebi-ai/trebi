@@ -30,7 +30,7 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 		"run_failed", "resume_exhausted", "run_stuck", "job_stalled", "skip_blocked", "send_failed", "artifact_missing", "request_delivery_failed",
 	}},
 	{GroupWaiting, "Waiting for you", "Approvals, questions, and messages to new people.", []string{
-		"waiting", "agent_escalation", "agent_proposal", "request", "request_reminder", "route_wait", "artifact_access", "skill_created", "send_held",
+		"waiting", "agent_escalation", "agent_proposal", "request", "request_reminder", "route_wait", "artifact_access", "skill_created", "send_held", "tool_needed", "tools_found",
 	}},
 	{GroupHealth, "Health", "A connection or an AI login stops working, or a setting is broken.", []string{
 		"auth_missing", "connector_unhealthy", "connector_auth_required", "secret_source_locked", "memory_invalid", "actions_invalid", "trigger_flood", "chain_limited", "machine_down",
@@ -38,8 +38,8 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 	{GroupUsage, "Usage and budget", "An AI plan is near its limit, or an agent spent its budget.", []string{
 		"usage_warning", "limit_exceeded", "budget_exceeded", "harness_paused", "harness_backup", "pause_ended",
 	}},
-	{GroupUpdates, "Updates", "A connection has a new version, or an update failed.", []string{
-		"connector_update_available", "harness_update_failed", "connector_subscription_failed", "connector_subscription_action",
+	{GroupUpdates, "Updates", "A connection or a tool has a new version, or an update failed.", []string{
+		"connector_update_available", "harness_update_failed", "connector_subscription_failed", "connector_subscription_action", "tool_changed",
 	}},
 	{GroupEmail, "Email held", "Trebi held mail from a new sender for your review.", []string{
 		"email_held", "email_recipient_refused",

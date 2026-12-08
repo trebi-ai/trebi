@@ -159,6 +159,9 @@ type LaunchOpts struct {
 	JobSend map[string]job.SendMode
 	// Actions are the connector actions resolved for this launch (Part F.3).
 	Actions []ConnectorAction
+	// Tools is the tool view of this launch. The zero value keeps the
+	// daemon PATH.
+	Tools ToolView
 	// Command override (bare harness name or full argv string). Empty → harness name.
 	Command string
 	// ResumeSessionID warm-resumes that session.
@@ -399,6 +402,14 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 			}
 			return nil, "", err
 		}
+	}
+	// Tools resolve before the overlap policy too.
+	if err := s.resolveTools(ctx, &opts); err != nil {
+		if errors.Is(err, ErrToolsMissing) {
+			run, ferr := s.failToolsMissing(ctx, opts, err)
+			return run, "", ferr
+		}
+		return nil, "", err
 	}
 	opts.cfg = opts.config()
 	var outcome string
@@ -1122,8 +1133,9 @@ func (s *Service) launchPane(ctx context.Context, opts LaunchOpts) (*Run, error)
 	})
 	s.recordSkills(ctx, run.ID, opts.Skills)
 	s.recordAccess(ctx, run.ID, opts.Actions)
+	s.recordTools(ctx, run.ID, opts.Tools)
 
-	sourceLine, envPath, err := paneEnvFile(run.WorkingDir, run.ID, opts.ActorToken, opts.Harness, tool.Name(), actionEnv(opts.Actions), opts.SecretEnv, plan.Env)
+	sourceLine, envPath, err := paneEnvFile(run.WorkingDir, run.ID, opts.ActorToken, opts.Harness, tool.Name(), actionEnv(opts.Actions, opts.Tools), opts.SecretEnv, plan.Env)
 	if err != nil {
 		return s.failLaunch(ctx, run, wsRef, err)
 	}
@@ -1880,7 +1892,7 @@ func paneEnvFile(runDir, runID, token, harnessName, toolName string, actEnv, opt
 	env["TREBI_HOOK_TOOL"] = toolName
 	binCurrent := filepath.Join(config.BinDir(), toolName, "current")
 	if st, err := os.Stat(binCurrent); err == nil && st.IsDir() {
-		env["PATH"] = binCurrent + ":" + basePath(actEnv)
+		env["PATH"] = binCurrent + ":" + basePath(actEnv, optEnv)
 	}
 	var b strings.Builder
 	for _, k := range slices.Sorted(maps.Keys(env)) {

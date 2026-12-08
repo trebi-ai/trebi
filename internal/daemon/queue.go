@@ -134,14 +134,16 @@ func (c *ControlPlane) drainQueue(ctx context.Context) {
 }
 
 // releaseAuthBlocks requeues items blocked on auth_missing or
-// limit_exceeded once the harness stamp is ok again, and items blocked on
-// secrets_locked once their sources are ready. Recovery must drain without a
-// manual requeue.
+// limit_exceeded once the harness stamp is ok again, items blocked on
+// secrets_locked once their sources are ready, and items blocked on
+// tools_missing once the tool asks of the job close. A "Not now" on the ask
+// cancels the item. Recovery must drain without a manual requeue.
 func (c *ControlPlane) releaseAuthBlocks(ctx context.Context) {
 	rows, err := c.Store.DB().QueryContext(ctx, `
 		SELECT id, workspace_id, job_id, `+store.JobNameSQL("event_queue.job_id")+`, kind, block_reason, COALESCE(updated_at, '') FROM event_queue
-		WHERE status='blocked' AND block_reason IN (?, ?, ?)`,
-		string(dispatch.BlockAuthMissing), string(dispatch.BlockLimitExceeded), string(dispatch.BlockSecretsLocked))
+		WHERE status='blocked' AND block_reason IN (?, ?, ?, ?)`,
+		string(dispatch.BlockAuthMissing), string(dispatch.BlockLimitExceeded), string(dispatch.BlockSecretsLocked),
+		string(dispatch.BlockToolsMissing))
 	if err != nil {
 		c.log.Warn("list auth-blocked queue", "error", err)
 		return
@@ -160,6 +162,10 @@ func (c *ControlPlane) releaseAuthBlocks(ctx context.Context) {
 		return
 	}
 	for _, r := range list {
+		if r.reason == string(dispatch.BlockToolsMissing) {
+			c.releaseToolsBlock(ctx, r.id, r.ws, r.job)
+			continue
+		}
 		j, _ := c.findJobKind(ctx, r.ws, r.job, r.kind)
 		name := "claude"
 		kind := cmp.Or(r.kind, "job")
@@ -179,6 +185,24 @@ func (c *ControlPlane) releaseAuthBlocks(ctx context.Context) {
 		}
 		if err := c.queue.Requeue(ctx, r.id); err != nil {
 			c.log.Warn("requeue after auth", "queue_id", r.id, "error", err)
+		}
+	}
+}
+
+// releaseToolsBlock requeues or cancels an item that waits for a tool.
+func (c *ControlPlane) releaseToolsBlock(ctx context.Context, id, ws, job string) {
+	if c.Toolbed == nil {
+		return
+	}
+	release, drop := c.Toolbed.Released(ctx, ws, job)
+	switch {
+	case drop:
+		if err := c.queue.Cancel(ctx, id); err != nil {
+			c.log.Warn("cancel after tool declined", "queue_id", id, "error", err)
+		}
+	case release:
+		if err := c.queue.Requeue(ctx, id); err != nil {
+			c.log.Warn("requeue after tool", "queue_id", id, "error", err)
 		}
 	}
 }
@@ -481,7 +505,8 @@ func (c *ControlPlane) finishLaunch(ctx context.Context, item *dispatch.QueueIte
 		c.failOrRetry(ctx, item, err, run)
 		return false
 	}
-	if run.Status == runs.StatusFailed && (run.EndReason == runs.EndAuth || run.EndReason == runs.EndLimit || run.EndReason == runs.EndSecretsLocked) {
+	if run.Status == runs.StatusFailed && (run.EndReason == runs.EndAuth || run.EndReason == runs.EndLimit ||
+		run.EndReason == runs.EndSecretsLocked || run.EndReason == runs.EndToolsMissing) {
 		reason := dispatch.BlockAuthMissing
 		switch run.EndReason {
 		case runs.EndLimit:
@@ -491,6 +516,8 @@ func (c *ControlPlane) finishLaunch(ctx context.Context, item *dispatch.QueueIte
 			reason = dispatch.BlockLimitExceeded
 		case runs.EndSecretsLocked:
 			reason = dispatch.BlockSecretsLocked
+		case runs.EndToolsMissing:
+			reason = dispatch.BlockToolsMissing
 		}
 		_ = c.queue.MarkBlocked(ctx, item.ID, reason)
 		return false
@@ -723,7 +750,8 @@ func (c *ControlPlane) bindHop(ctx context.Context, item *dispatch.QueueItem, ru
 	final := done || errors.Is(launchErr, runs.ErrBudgetExceeded) || errors.Is(launchErr, runs.ErrWorkspaceArchived) ||
 		errors.Is(launchErr, runs.ErrJobArchived) || errors.Is(launchErr, runs.ErrActionsInvalid) ||
 		errors.Is(launchErr, runs.ErrActionsUnsupported) || item.Attempts >= dispatch.MaxAttempts
-	if final && !errors.Is(launchErr, runs.ErrRunActive) && !errors.Is(launchErr, secrets.ErrSourceLocked) {
+	if final && !errors.Is(launchErr, runs.ErrRunActive) && !errors.Is(launchErr, secrets.ErrSourceLocked) &&
+		!errors.Is(launchErr, runs.ErrToolsMissing) {
 		if launchErr == nil {
 			launchErr = errors.New("launch skipped")
 		}
@@ -744,6 +772,9 @@ func (c *ControlPlane) failOrRetry(ctx context.Context, item *dispatch.QueueItem
 			return
 		case runs.EndSecretsLocked:
 			_ = c.queue.MarkBlocked(ctx, item.ID, dispatch.BlockSecretsLocked)
+			return
+		case runs.EndToolsMissing:
+			_ = c.queue.MarkBlocked(ctx, item.ID, dispatch.BlockToolsMissing)
 			return
 		}
 	}

@@ -193,6 +193,8 @@ type Service struct {
 	pauseGate  PauseGate
 	limitHook  LimitHook
 	actions    ActionResolver
+	tools      ToolResolver
+	missing    missingNoter
 	secrets    secretExpander
 	grants     runForgetter
 	skills     SkillResolver
@@ -596,6 +598,7 @@ func (s *Service) Get(ctx context.Context, id string) (*Run, error) {
 		return nil, err
 	}
 	s.fillAccess(ctx, r)
+	s.fillTools(ctx, r)
 	return r, s.fillBlockers(ctx, []*Run{r})
 }
 
