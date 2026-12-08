@@ -48,6 +48,11 @@ func TestChannelSendCommand(t *testing.T) {
 			reply:  `{"outbox_id":"ob4","inbox_id":"in1","status":"held","sent":false,"held":true}`,
 			status: 202, wantBody: map[string]any{"room": "r1", "text": "hi"}, wantOut: "Held for an admin: in1",
 		},
+		{
+			name: "failed", args: []string{"--via", "wa", "--to", "r1", "--thread", "1", "--text", "hi"},
+			reply:  `{"outbox_id":"ob5","status":"failed","sent":false,"error":"invalid: thread must be a Discord id"}`,
+			status: 200, wantErr: "not sent ob5: invalid: thread must be a Discord id",
+		},
 		{name: "no recipient", args: []string{"--via", "wa", "--text", "hi"}, wantErr: "add --to or --person"},
 		{name: "both texts", args: []string{"--via", "wa", "--to", "r1", "--text", "a", "--text-file", textFile}, wantErr: "not both"},
 	}

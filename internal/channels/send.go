@@ -199,7 +199,33 @@ func (o SendOpts) validate() error {
 	case strings.TrimSpace(o.Text) == "" && len(o.Attachments) == 0:
 		return fmt.Errorf("%w: add text or a file", ErrInvalid)
 	}
+	for _, f := range []struct{ name, id string }{{"room", o.Room}, {"thread", o.Thread}} {
+		if err := checkID(f.name, f.id); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// checkID refuses a value that no connection uses as an id: an empty
+// placeholder such as "null", or text with quotes, brackets, or line
+// breaks, which is a whole JSON or tool output in place of the id in it.
+func checkID(name, id string) error {
+	if id == "" {
+		return nil
+	}
+	bad := strings.ContainsAny(id, "\t\r\n\"'{}[]")
+	switch strings.ToLower(id) {
+	case "null", "nil", "none", "undefined":
+		bad = true
+	}
+	if !bad {
+		return nil
+	}
+	if r := []rune(id); len(r) > 60 {
+		id = string(r[:60]) + "…"
+	}
+	return fmt.Errorf("%w: %s is not an id, got %q; pass only the id (with new-thread --json, the id is .thread.id)", ErrInvalid, name, id)
 }
 
 // gateResult is the answer of the contact gate for one send. Hold is the hold
