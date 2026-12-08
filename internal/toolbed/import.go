@@ -112,8 +112,41 @@ func (s *Service) Seed(ctx context.Context) error {
 	if len(uses) == 0 {
 		return s.markSeeded()
 	}
-	s.raise(ctx, alerts.RaiseOpts{Kind: alerts.KindToolsFound, Subject: alerts.ToolsFoundSubject + strconv.Itoa(len(uses))})
+	names := make([]string, 0, len(uses))
+	lines := make([]string, 0, len(uses))
+	for _, u := range uses {
+		names = append(names, u.cand.Name)
+		lines = append(lines, s.foundLine(ctx, u))
+	}
+	// The inbox folds new lines, so "; " splits the tools.
+	s.raise(ctx, alerts.RaiseOpts{Kind: alerts.KindToolsFound, Subject: alerts.ToolsFoundSubject + strconv.Itoa(len(uses)),
+		Body: strings.Join(lines, "; "), Tools: names})
 	return nil
+}
+
+// foundLine is one tool of the tools_found item: the name, the version, the
+// run count, and the workspace names.
+func (s *Service) foundLine(ctx context.Context, u runUse) string {
+	line := strings.TrimSpace(u.cand.Name + " " + u.cand.Version)
+	runs := strconv.Itoa(u.cand.Sessions) + " runs"
+	if u.cand.Sessions == 1 {
+		runs = "1 run"
+	}
+	line += " · " + runs
+	ws := make([]string, 0, len(u.workspaces))
+	for _, id := range u.workspaces {
+		name := id
+		if s.ws != nil {
+			if w, err := s.ws.Get(ctx, id); err == nil && w.Name != "" {
+				name = w.Name
+			}
+		}
+		ws = append(ws, name)
+	}
+	if len(ws) > 0 {
+		line += " · " + strings.Join(ws, ", ")
+	}
+	return line
 }
 
 // execScript gives the shell text of an exec tool input: a JSON object

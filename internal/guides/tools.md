@@ -77,7 +77,7 @@ trebi tool import --from runs --yes
 trebi tool sync --workspace reports
 ```
 
-Import never installs. `--from runs` reads the commands of past runs and adds each tool to the workspaces whose runs used it. Other values (`claude`, `codex`, `shell`) read the session logs. At the first start, Trebi raises one `tools_found` item ("Trebi found N tools that your jobs use. Add them?"). The strict PATH stays off until that item closes.
+Import never installs. `--from runs` reads the commands of past runs and adds each tool to the workspaces whose runs used it. Other values (`claude`, `codex`, `shell`) read the session logs. At the first start, Trebi raises one `tools_found` item ("Trebi found N tools that your jobs use. Add them?"). Its body lists each tool with its version, its run count, and its workspaces. "Review" opens Settings › Tools, where the user checks the tools to add. "Add all" adds the listed tools (`select`). The strict PATH stays off until that item closes. To add some of them, run `trebi tool import --from runs --select <name> --yes`.
 
 ## Outside Trebi
 

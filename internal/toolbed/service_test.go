@@ -2,6 +2,7 @@ package toolbed
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -490,6 +491,74 @@ func TestImportRunsDryRunAndAdd(t *testing.T) {
 	got, err := f.svc.Needs(ctx, "ws1")
 	if err != nil || !slices.Equal(got.Needs, []string{"ffmpeg"}) {
 		t.Fatalf("needs = %v err %v", got, err)
+	}
+}
+
+// namedWorkspaces gives each workspace a name: its ID in capitals.
+type namedWorkspaces struct{ fakeWorkspaces }
+
+func (w namedWorkspaces) Get(ctx context.Context, id string) (*workspaces.Workspace, error) {
+	ws, err := w.fakeWorkspaces.Get(ctx, id)
+	if err == nil {
+		ws.Name = strings.ToUpper(id)
+	}
+	return ws, err
+}
+
+func TestSeedListsToolsAndAddsSelection(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	ctx := t.Context()
+	f.svc.WithWorkspaces(namedWorkspaces{f.ws})
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, r := range []struct{ id, cmd string }{{"r1", "ffmpeg -i a.mp4 | jq ."}, {"r2", "ffmpeg -version"}} {
+		if _, err := f.st.DB().ExecContext(ctx, `INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at)
+			VALUES (?, 'ws1', 'jb_1', 'complete', 't', ?, ?)`, r.id, now, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.st.DB().ExecContext(ctx, `INSERT INTO run_events (run_id, at, kind, source, detail_json) VALUES (?, ?, 'tool', 'wire', ?)`,
+			r.id, now, `{"kind":"exec","input":"{\"command\":\"`+r.cmd+`\"}"}`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.bed.owners = map[string][]manager.Package{
+		"ffmpeg": {{Manager: "brew", Name: "ffmpeg", Version: "8.1.1"}},
+		"jq":     {{Manager: "brew", Name: "jq", Version: "1.7.1"}},
+	}
+	f.svc.seeded.Store(false)
+	if err := f.svc.Seed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var body, actionsJSON string
+	if err := f.st.DB().QueryRowContext(ctx, `SELECT body, actions FROM inbox_items WHERE alert_kind = ? AND done_at IS NULL`,
+		string(alerts.KindToolsFound)).Scan(&body, &actionsJSON); err != nil {
+		t.Fatal(err)
+	}
+	if want := "ffmpeg 8.1.1 · 2 runs · WS1; jq 1.7.1 · 1 run · WS1"; body != want {
+		t.Fatalf("body = %q, want %q", body, want)
+	}
+	var actions []alerts.InboxAction
+	if err := json.Unmarshal([]byte(actionsJSON), &actions); err != nil {
+		t.Fatal(err)
+	}
+	if len(actions) != 3 || actions[0].Kind != alerts.ActionReview || actions[0].Route != alerts.ToolsFoundPage || !actions[0].Default ||
+		actions[1].Kind != alerts.ActionToolImport || actions[2].Kind != alerts.ActionToolDismiss {
+		t.Fatalf("actions = %+v", actions)
+	}
+	var add ImportOpts
+	if err := json.Unmarshal(actions[1].Body, &add); err != nil || !slices.Equal(add.Select, []string{"ffmpeg", "jq"}) || !slices.Equal(add.From, []string{FromRuns}) {
+		t.Fatalf("add all body = %s err %v", actions[1].Body, err)
+	}
+	res, err := f.svc.Import(ctx, ImportOpts{From: []string{FromRuns}, Select: []string{"jq"}})
+	if err != nil || !slices.Equal(res.Added, []string{"jq"}) {
+		t.Fatalf("import = %+v err %v", res, err)
+	}
+	got, err := f.svc.Needs(ctx, "ws1")
+	if err != nil || !slices.Equal(got.Needs, []string{"jq"}) {
+		t.Fatalf("needs = %v err %v", got, err)
+	}
+	if f.items(t, alerts.KindToolsFound, true) != 0 || f.items(t, alerts.KindToolsFound, false) != 1 || !f.svc.Strict(ctx) {
+		t.Fatal("the import must close the item and end the seed")
 	}
 }
 

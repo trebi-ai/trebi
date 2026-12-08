@@ -200,6 +200,9 @@ const (
 	ToolsFoundSubject  = "tool/found/"
 )
 
+// ToolsFoundPage is the UI page that lists the found tools with a checkbox each.
+const ToolsFoundPage = "/settings/tools?found=1"
+
 // Delivery states of an inbox item. Empty means no delivery ran.
 const (
 	DeliveryPending   = "pending"
@@ -280,6 +283,9 @@ type RaiseOpts struct {
 	PauseID string
 	// Actions replace the default actions of the kind.
 	Actions []InboxAction
+	// Tools are the found tools of a tools_found item. "Add all" adds only
+	// these. Empty adds all that past runs used.
+	Tools []string
 
 	names Names
 	named bool
@@ -1192,8 +1198,14 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 	case KindToolChanged:
 		return toolChangedActions(o.Subject)
 	case KindToolsFound:
+		add, _ := json.Marshal(struct {
+			From      []string `json:"from"`
+			UsedSince string   `json:"used_since"`
+			Select    []string `json:"select,omitempty"`
+		}{[]string{"runs"}, "30d", o.Tools})
 		return []InboxAction{
-			{Kind: ActionToolImport, Route: "/v1/tools/import", Label: "Add them", Body: json.RawMessage(`{"from":["runs"],"used_since":"30d"}`), Default: true},
+			{Kind: ActionReview, Route: ToolsFoundPage, Label: "Review", Default: true},
+			{Kind: ActionToolImport, Route: "/v1/tools/import", Label: "Add all", Body: add},
 			{Kind: ActionToolDismiss, Route: "/v1/inbox/apply", Label: "Not now", Body: json.RawMessage(`{"op":"archive","ids":["` + id + `"]}`)},
 		}
 	case KindAgentProposal:
