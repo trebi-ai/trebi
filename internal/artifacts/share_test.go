@@ -433,6 +433,47 @@ func TestShareDocViewerFile(t *testing.T) {
 	expectTrue(t, found, "doc.html goes up")
 }
 
+// TestShareMarkdownAsDoc opens a Markdown file in the doc viewer, on the
+// link and on the share.
+func TestShareMarkdownAsDoc(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	lib, err := elements.New(elements.FS())
+	mustNoErr(t, err)
+	s := newTestService(t, mapRuns{}, nil).WithLinker(NewLinker(bytes.Repeat([]byte{6}, 32))).WithElements(lib)
+	const md = "# Trip\n\nDay one.\n"
+	v, err := putFiles(t, s, PutOpts{Name: "trip", Files: fset("trip.md", md)})
+	mustNoErr(t, err)
+	a, err := s.Get(ctx, v.ArtifactID)
+	mustNoErr(t, err)
+	expectEqual(t, KindMarkdown, a.Kind)
+	l, err := s.Link(ctx, v.ArtifactID, 0, "ui", 0)
+	mustNoErr(t, err)
+	rc, f, _, err := s.OpenLink(ctx, strings.Split(l.URL, "/")[2], "")
+	mustNoErr(t, err)
+	want, err := io.ReadAll(rc)
+	mustNoErr(t, err)
+	rc.Close()
+	expectEqual(t, "doc.html", f.Path, "the link opens the doc viewer")
+	expectTrue(t, bytes.Contains(want, []byte("Day one.")), "the viewer page has the text")
+
+	cloud := sharetest.New()
+	_, err = NewShares(s.st, s, cloud).WithRuntime(lib).Share(ctx, ShareOpts{ArtifactID: v.ArtifactID, Access: AccessPublic})
+	mustNoErr(t, err)
+	req := cloud.Creates()[0]
+	expectEqual(t, "doc", req.Type, "the share shows as a doc")
+	got := map[string]string{}
+	for _, f := range req.Files {
+		raw, ok := cloud.Blob(f.SHA256)
+		expectTrue(t, ok, "%s goes up", f.Path)
+		got[f.Path] = string(raw)
+	}
+	expectEqual(t, string(want), got["doc.html"], "the share page is the link page")
+	expectEqual(t, md, got[DocEntry], "the viewer reads the file at doc.md")
+	_, ok := cloud.Runtime("elements@1")
+	expectTrue(t, ok, "the build of the viewer page goes up")
+}
+
 func TestDeleteRefusesSharedArtifact(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

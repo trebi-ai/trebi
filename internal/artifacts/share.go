@@ -904,7 +904,7 @@ func (s *Shares) payload(ctx context.Context, a Artifact, sh Share, n int) (shar
 	files = append(files, data...)
 	pl := sharePayload{files: files}
 	pl.req = cloudlink.ShareRequest{
-		ArtifactID: a.ID, Title: a.Title, Type: string(a.Kind), Follow: string(sh.Follow), Version: n, Data: string(sh.Data),
+		ArtifactID: a.ID, Title: a.Title, Type: a.Kind.shareType(), Follow: string(sh.Follow), Version: n, Data: string(sh.Data),
 		Actions: sh.Actions, Auth: sh.cloudAuth(), Datasets: datasets,
 		Files: make([]cloudlink.ShareFile, len(files)),
 	}
