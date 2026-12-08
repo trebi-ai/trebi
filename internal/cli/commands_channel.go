@@ -215,11 +215,17 @@ func runChannelSend(_ context.Context, c *cli.Command) error {
 	if err := client.DoHTTP(req, &body); err != nil {
 		return err
 	}
+	failed := mapStr(body, "status") == "failed"
 	if c.Bool("json") {
-		return encodeJSON(c, body)
+		if err := encodeJSON(c, body); err != nil || !failed {
+			return err
+		}
+		return cli.Exit("", 1)
 	}
 	w := outWriter(c)
 	switch {
+	case failed:
+		return fmt.Errorf("not sent %s: %s", mapStr(body, "outbox_id"), dash(mapStr(body, "error")))
 	case body["held"] == true:
 		fmt.Fprintf(w, "Held for an admin: %s\n", mapStr(body, "inbox_id"))
 	case body["sent"] == true:

@@ -1149,11 +1149,19 @@ func TestChannelSendFeatures(t *testing.T) {
 	}
 	for name, o := range map[string]channels.SendOpts{
 		"both": {Room: "r", Person: "p", Text: "x"}, "neither": {Text: "x"}, "empty": {Room: "r"},
+		"thread null":   {Room: "r", Thread: "null", Text: "x"},
+		"thread json":   {Room: "r", Thread: "{\n  \"id\": \"1579587388357877832\"\n}", Text: "x"},
+		"thread python": {Room: "r", Thread: "{'thread': {'id': '1579518671171227659'}}", Text: "x"},
+		"room null":     {Room: "undefined", Text: "x"},
 	} {
 		o.WorkspaceID, o.Connection = "ws1", "whatsapp-ellis"
 		if _, err := f.svc.Send(ctx, o); !errors.Is(err, channels.ErrInvalid) {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+	var rows int
+	if err := f.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM outbox`).Scan(&rows); err != nil || rows != 0 {
+		t.Errorf("outbox rows = %d, %v; a refused send writes no row", rows, err)
 	}
 }
 
