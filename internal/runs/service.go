@@ -183,6 +183,7 @@ type Service struct {
 	mu         sync.RWMutex
 	sessions   map[string]sessionSnap // run_id → state
 	launching  map[string]bool
+	recovering map[string]bool // runs that the boot reconcile waits for
 	inProcess  map[string]bool
 	pending    map[string]pendingPrompt
 	life       context.Context
@@ -281,6 +282,7 @@ func New(st *store.Store, composer WakeComposer, fs *files.Service) *Service {
 		st: st, log: slog.Default().With("source", "runs"), fs: fs,
 		sessions:     make(map[string]sessionSnap),
 		launching:    make(map[string]bool),
+		recovering:   make(map[string]bool),
 		inProcess:    make(map[string]bool),
 		pending:      make(map[string]pendingPrompt),
 		cliRuns:      make(map[string]*cliRun),
