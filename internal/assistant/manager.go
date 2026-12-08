@@ -273,6 +273,11 @@ func (m *Manager) openSession(ctx context.Context, conv *conversations.Conversat
 	if harness == "" {
 		return nil, fmt.Errorf("%w: no supported harness and no native model/key", errUnavailable)
 	}
+	// The effective model belongs to the harness the workspace resolved. A
+	// conversation that pins another harness uses the model of that harness
+	// (tools.<name>.model): a model of one vendor is not valid on another,
+	// so a claude model must not reach codex.
+	eff.Model = modelForSession(eff, harness)
 	if err := checkApprovalMode(harness, mode); err != nil {
 		return nil, err
 	}
@@ -307,6 +312,27 @@ func (m *Manager) openSession(ctx context.Context, conv *conversations.Conversat
 		rec.Harness = harness
 	}
 	return m.startSession(ctx, conv, eff, harness, mode, rec.VendorID, in.Headless)
+}
+
+// modelForSession gives the model of a session on harness. The effective
+// model belongs to the harness the workspace resolved. A session that pins
+// another harness takes the model of that harness (tools.<name>.model), so a
+// model of one vendor is not sent to another: claude "opus" on codex fails
+// with modelNotFound. A pin with no model leaves the choice to the harness.
+// Native keeps the effective model: it is the assistant model, not a pin.
+func modelForSession(eff Effective, harness string) string {
+	if harness == "" || harness == eff.Resolved || harness == wire.HarnessNative {
+		return eff.Model
+	}
+	cfg, err := config.Load()
+	if err != nil || cfg == nil {
+		return eff.Model
+	}
+	pin := cfg.Tools.Pin(harness)
+	if pin == nil {
+		return eff.Model
+	}
+	return pin.Model
 }
 
 // evictForCap closes the least recently used idle session when max_live live
