@@ -1269,13 +1269,19 @@ func (s *Service) attachApproval(ctx context.Context, item *InboxItem, question 
 
 func (s *Service) checkUsage(ctx context.Context) {
 	// The highest 5-hour or weekly window of each harness. A window past
-	// its reset time counts as 0, so it re-arms the warning.
+	// its reset time counts as 0, so it re-arms the warning. A warned
+	// harness with no window left counts as 0 too, so its warning closes.
 	now := time.Now().UTC().Format(time.RFC3339)
 	rows, err := s.st.DB().QueryContext(ctx, `
 		SELECT harness, MAX(CASE WHEN resets_at IS NULL OR resets_at > ? THEN used_percent ELSE 0 END),
 			MAX(CASE WHEN resets_at IS NULL OR resets_at > ? THEN below_percent ELSE 0 END)
 		FROM harness_usage WHERE window_key IN ('five_hour','weekly')
-		GROUP BY harness`, now, now)
+		GROUP BY harness
+		UNION ALL
+		SELECT substr(key, ?), 0, 0 FROM system_flags
+		WHERE substr(key, 1, ?) = ? AND substr(key, ?) NOT IN
+			(SELECT harness FROM harness_usage WHERE window_key IN ('five_hour','weekly'))`,
+		now, now, len(usageWarnedFlag)+1, len(usageWarnedFlag), usageWarnedFlag, len(usageWarnedFlag)+1)
 	if err != nil {
 		return
 	}
