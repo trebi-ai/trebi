@@ -47,6 +47,9 @@ const (
 const (
 	DoneBySystem = "system"
 	DoneByUser   = "user"
+	// DoneByOff is an item that Trebi closed at raise time or after a level
+	// change, because the kind is off.
+	DoneByOff = "off"
 )
 
 // InboxItem is the §3.12 wire struct. Read, Done, and NeedsAction are
@@ -79,8 +82,9 @@ type InboxItem struct {
 	Actions        []InboxAction `json:"actions"`
 	CreatedAt      time.Time     `json:"created_at"`
 	TraceID        string        `json:"trace_id"`
-	// Delivery is pending, delivered, failed, inbox_only, or muted (the alert
-	// group is off in the scope, so Trebi sent nothing).
+	// Delivery is pending, delivered, failed, inbox_only, level_inbox (the
+	// level of the kind is inbox, so Trebi sent nothing), or off (the kind is
+	// off in the scope).
 	Delivery   string     `json:"delivery,omitempty"`
 	Deliveries []Delivery `json:"deliveries,omitempty"`
 	Revision   int64      `json:"revision"`
@@ -576,11 +580,16 @@ func selectApplyRows(ctx context.Context, tx *sql.Tx, sel InboxSelector) ([]appl
 // Close marks one open item Done by the system: its source no longer
 // needs the user. The read state stays. how names the cause in the log.
 func (s *Service) Close(ctx context.Context, id, how string) error {
+	return s.closeBy(ctx, id, DoneBySystem, how)
+}
+
+// closeBy marks one open item Done by the given closer.
+func (s *Service) closeBy(ctx context.Context, id, by, how string) error {
 	now := s.opts.Now().UTC().Format(time.RFC3339Nano)
 	var changed bool
 	err := s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE inbox_items SET done_at=?, done_by=?, updated_at=?, revision=revision+1
-			WHERE id=? AND done_at IS NULL`, now, DoneBySystem, now, id)
+			WHERE id=? AND done_at IS NULL`, now, by, now, id)
 		if err != nil {
 			return err
 		}
@@ -592,7 +601,7 @@ func (s *Service) Close(ctx context.Context, id, how string) error {
 			return nil
 		}
 		changed = true
-		_, err = store.AppendInTx(tx, inboxUpdated(OpArchive, []string{id}, DoneBySystem))
+		_, err = store.AppendInTx(tx, inboxUpdated(OpArchive, []string{id}, by))
 		return err
 	})
 	if err == nil && changed {
@@ -722,4 +731,48 @@ func anySlice(ids []string) []any {
 		out[i] = id
 	}
 	return out
+}
+
+// KindStats returns the numbers of each kind: the alerts since local midnight
+// and the newest title. The bus keeps the counts for 7 days.
+func (s *Service) KindStats(ctx context.Context) (map[string]notify.KindStat, error) {
+	midnight := s.localMidnight()
+	counts, err := s.st.CountBus(ctx, store.ListBusOpts{
+		Topics: []string{"alert.raised", "alert.suppressed"}, Exact: true, Since: midnight,
+	}, "kind")
+	if err != nil {
+		return nil, fmt.Errorf("kind stats: %w", err)
+	}
+	out := map[string]notify.KindStat{}
+	for kind, n := range counts {
+		out[kind] = notify.KindStat{Today: n}
+	}
+	// Doctor items do not pass through Raise, so they have no bus row.
+	var doctor int
+	if err := s.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM inbox_items WHERE alert_kind=? AND created_at >= ?`,
+		string(KindDoctor), midnight.UTC().Format(time.RFC3339Nano)).Scan(&doctor); err != nil {
+		return nil, fmt.Errorf("kind stats: %w", err)
+	}
+	if doctor > 0 {
+		out[string(KindDoctor)] = notify.KindStat{Today: doctor}
+	}
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT alert_kind, title FROM inbox_items WHERE id IN (
+		SELECT MAX(id) FROM inbox_items WHERE alert_kind IS NOT NULL AND alert_kind <> '' GROUP BY alert_kind)`)
+	if err != nil {
+		return nil, fmt.Errorf("kind stats: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, title string
+		if err := rows.Scan(&kind, &title); err != nil {
+			return nil, fmt.Errorf("kind stats: %w", err)
+		}
+		st := out[kind]
+		st.LastTitle = baseTitle(title)
+		out[kind] = st
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("kind stats: %w", err)
+	}
+	return out, nil
 }

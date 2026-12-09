@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -73,6 +74,14 @@ func TestNotifyGlobalReloadsOnChange(t *testing.T) {
 	}
 	if g := l.Global(); len(g.Route) != 2 || g.Route[0].To != "b@example.com" {
 		t.Fatalf("changed file not reloaded: %+v", g)
+	}
+	cfg.Notify.Alerts = notify.Levels{Inbox: []string{"usage"}, Off: []string{"pause_ended"}}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	g := l.Global()
+	if !g.AlertsSet || !reflect.DeepEqual(g.Alerts.Levels, cfg.Notify.Alerts) || g.Alerts.To != nil {
+		t.Fatalf("alerts not reloaded: %+v", g)
 	}
 }
 

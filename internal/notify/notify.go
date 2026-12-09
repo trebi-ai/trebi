@@ -60,22 +60,21 @@ type Resolved struct {
 	RecipientsSource Layer    `json:"recipients_source"`
 	// Admins are the addresses that the admins token stands for in the scope.
 	Admins []string `json:"admins"`
-	// Alerts is the state of each group in the scope.
-	Alerts []GroupState `json:"alerts"`
-	// Muted is true when Scope.Kind names a kind whose group is off. A scope
-	// with no workspace is muted when the group is off in every workspace of
-	// the fan-out.
-	Muted      bool  `json:"muted,omitempty"`
-	MutedBy    Layer `json:"muted_by,omitempty"`
-	MutedGroup Group `json:"muted_group,omitempty"`
+	// Kinds is the level of each catalog kind in the scope.
+	Kinds []KindState `json:"kinds"`
+	// Level and LevelSource are the level of Scope.Kind. A scope with no
+	// workspace takes the highest level over the workspaces of the fan-out.
+	Level       Level `json:"level,omitempty"`
+	LevelSource Layer `json:"level_source,omitempty"`
 }
 
-// GroupState is the resolved state of one group and the layer that decides it.
-// Source is default when no layer names the group.
-type GroupState struct {
-	Group  Group `json:"group"`
-	On     bool  `json:"on"`
-	Source Layer `json:"source"`
+// KindState is the resolved level of one kind and the layer that decides it.
+// Source is default when no layer names the kind or its group.
+type KindState struct {
+	Kind   string `json:"kind"`
+	Group  Group  `json:"group"`
+	Level  Level  `json:"level"`
+	Source Layer  `json:"source"`
 }
 
 // Usable reports whether any step can send.
@@ -104,7 +103,7 @@ type ResolvedStep struct {
 // Scope selects the layers of one resolution. Empty fields skip a layer.
 // Workspaces is the fan-out set of a scope with no WorkspaceID: its admins
 // are the admins of each workspace in the set. Kind is the alert kind; with
-// it, Resolved says whether the group of the kind is off.
+// it, Resolved says the level of the kind.
 type Scope struct {
 	WorkspaceID, Agent, Job, Kind string
 	Workspaces                    []string
@@ -125,7 +124,7 @@ type LayerValues struct {
 	Admins    []string
 }
 
-// Layers reads the route, the recipients, and the group switches of each
+// Layers reads the route, the recipients, and the level lists of each
 // layer. The daemon control plane implements it.
 type Layers interface {
 	JobLayer(ctx context.Context, ws, job string) LayerValues
@@ -161,8 +160,9 @@ func DefaultRoute() []Step { return []Step{{Via: ViaEmail, To: TokenRecipients}}
 // the order job, owner agent, workspace, global. The recipients (alerts.to)
 // follow the same order on their own. When no layer sets them, they are the
 // admins: those of the workspace, or those of each workspace of
-// sc.Workspaces for an alert with no workspace. Each group follows the order
-// job, owner agent, workspace; the first layer that names it decides.
+// sc.Workspaces that sends a message for an alert with no workspace. The
+// level of each kind follows the order job, owner agent, workspace, global;
+// the first layer that names the kind or its group decides.
 func (r *Resolver) Resolve(ctx context.Context, sc Scope) Resolved {
 	return r.resolve(ctx, sc, nil)
 }
@@ -176,6 +176,49 @@ func (r *Resolver) ResolveRoute(ctx context.Context, sc Scope, route []Step) Res
 	return r.resolve(ctx, sc, route)
 }
 
+// Level returns the level of sc.Kind. It reads the layers and does not expand
+// the route. An empty or unknown kind is message from default.
+func (r *Resolver) Level(ctx context.Context, sc Scope) KindState {
+	global := r.layers.Global()
+	if sc.WorkspaceID == "" {
+		_, st := r.fanOut(ctx, sc, global.Alerts.Levels)
+		return st
+	}
+	chain := append(r.scoped(ctx, sc), layerValues{LayerGlobal, global})
+	return kindIn(layerStates(chain), sc.Kind)
+}
+
+// layerValues is the values of one layer and its name.
+type layerValues struct {
+	layer Layer
+	v     LayerValues
+}
+
+// scoped reads the job, agent, and workspace layers of sc, nearest first.
+// A job layer that is an agent file takes the agent name.
+func (r *Resolver) scoped(ctx context.Context, sc Scope) []layerValues {
+	if sc.WorkspaceID == "" {
+		return nil
+	}
+	var out []layerValues
+	agent := sc.Agent
+	if sc.Job != "" {
+		v := r.layers.JobLayer(ctx, sc.WorkspaceID, sc.Job)
+		layer := LayerJob
+		if v.Agent {
+			layer = LayerAgent
+		}
+		out = append(out, layerValues{layer, v})
+		if agent == "" {
+			agent = v.Owner
+		}
+	}
+	if agent != "" {
+		out = append(out, layerValues{LayerAgent, r.layers.AgentLayer(ctx, sc.WorkspaceID, agent)})
+	}
+	return append(out, layerValues{LayerWorkspace, r.layers.WorkspaceLayer(ctx, sc.WorkspaceID)})
+}
+
 // resolve applies the layers. A non-nil frozen route replaces the inherited
 // route, and Source is then empty.
 func (r *Resolver) resolve(ctx context.Context, sc Scope, frozen []Step) Resolved {
@@ -185,43 +228,25 @@ func (r *Resolver) resolve(ctx context.Context, sc Scope, frozen []Step) Resolve
 		source           Layer
 		recipients       []string
 		recipientsSource Layer
-		chain            []layerState
+		admins           []string
+		fan              KindState
 	)
-	take := func(layer Layer, v LayerValues) {
-		if layer == LayerJob && v.Agent {
-			layer = LayerAgent
-		}
-		if v.RouteSet && !routeSet {
-			route, routeSet, source = v.Route, true, layer
-		}
-		if len(v.Alerts.To) > 0 && recipients == nil {
-			recipients, recipientsSource = v.Alerts.To, layer
-		}
-		if layer != LayerGlobal {
-			chain = append(chain, layerState{layer, v.Alerts})
-		}
-	}
-	agent := sc.Agent
-	if sc.WorkspaceID != "" && sc.Job != "" {
-		v := r.layers.JobLayer(ctx, sc.WorkspaceID, sc.Job)
-		take(LayerJob, v)
-		if agent == "" {
-			agent = v.Owner
-		}
-	}
-	if sc.WorkspaceID != "" && agent != "" {
-		take(LayerAgent, r.layers.AgentLayer(ctx, sc.WorkspaceID, agent))
-	}
-	var admins []string
-	mutedAll := false
+	global := r.layers.Global()
+	chain := r.scoped(ctx, sc)
 	if sc.WorkspaceID != "" {
-		v := r.layers.WorkspaceLayer(ctx, sc.WorkspaceID)
-		take(LayerWorkspace, v)
-		admins = dedupAddrs(v.Admins)
+		admins = dedupAddrs(chain[len(chain)-1].v.Admins)
 	} else {
-		admins, mutedAll = r.fanOutAdmins(ctx, sc)
+		admins, fan = r.fanOut(ctx, sc, global.Alerts.Levels)
 	}
-	take(LayerGlobal, r.layers.Global())
+	chain = append(chain, layerValues{LayerGlobal, global})
+	for _, l := range chain {
+		if l.v.RouteSet && !routeSet {
+			route, routeSet, source = l.v.Route, true, l.layer
+		}
+		if len(l.v.Alerts.To) > 0 && recipients == nil {
+			recipients, recipientsSource = l.v.Alerts.To, l.layer
+		}
+	}
 	switch {
 	case frozen != nil:
 		route, source = frozen, ""
@@ -232,48 +257,57 @@ func (r *Resolver) resolve(ctx context.Context, sc Scope, frozen []Step) Resolve
 		recipientsSource = LayerDefault
 	}
 	recipients = expandRecipients(recipients, admins)
+	states := layerStates(chain)
 	out := Resolved{
 		Steps: make([]ResolvedStep, 0, len(route)), Source: source,
 		Recipients: recipients, RecipientsSource: recipientsSource, Admins: admins,
-		Alerts: resolveGroups(chain),
+		Kinds: resolveKinds(states),
 	}
 	for _, s := range route {
 		out.Steps = append(out.Steps, r.expand(s, sc.WorkspaceID, recipients, admins))
 	}
-	if g, ok := GroupOf(sc.Kind); ok {
-		for _, st := range out.Alerts {
-			if st.Group == g && !st.On {
-				out.Muted, out.MutedBy, out.MutedGroup = true, st.Source, g
-			}
+	if sc.Kind != "" {
+		st := kindIn(states, sc.Kind)
+		if sc.WorkspaceID == "" {
+			st = fan
 		}
-		if mutedAll {
-			out.Muted, out.MutedBy, out.MutedGroup = true, LayerWorkspace, g
-		}
+		out.Level, out.LevelSource = st.Level, st.Source
 	}
 	return out
 }
 
-// fanOutAdmins merges the admins of the workspaces in sc.Workspaces. A
-// workspace that turned off the group of sc.Kind adds no admin. muted is true
-// when that holds for every workspace of a non-empty set.
-func (r *Resolver) fanOutAdmins(ctx context.Context, sc Scope) (admins []string, muted bool) {
-	g, grouped := GroupOf(sc.Kind)
-	skipped := 0
-	for _, id := range sc.Workspaces {
+// fanOut decides an alert with no workspace. A workspace sees the kind at the
+// nearest of its own level, the global level, and the default. Its admins
+// get the alert only at message. The state is the highest level of the
+// workspaces; with no workspace it comes from the global layer.
+func (r *Resolver) fanOut(ctx context.Context, sc Scope, global Levels) (admins []string, st KindState) {
+	globalOnly := []layerState{{LayerGlobal, Alerts{Levels: global}}}
+	st = kindIn(globalOnly, sc.Kind)
+	for i, id := range sc.Workspaces {
 		v := r.layers.WorkspaceLayer(ctx, id)
-		if on, ok := v.Alerts.Decide(g); grouped && ok && !on {
-			skipped++
-			continue
+		w := kindIn(append([]layerState{{LayerWorkspace, v.Alerts}}, globalOnly...), sc.Kind)
+		if w.Level == LevelMessage {
+			admins = append(admins, v.Admins...)
 		}
-		admins = append(admins, v.Admins...)
+		if i == 0 || w.Level.rank() > st.Level.rank() {
+			st = w
+		}
 	}
-	return dedupAddrs(admins), skipped > 0 && skipped == len(sc.Workspaces)
+	return dedupAddrs(admins), st
 }
 
-// layerState is the alerts value of one layer in the chain, job first.
+// layerState is the alerts value of one layer in the chain, nearest first.
 type layerState struct {
 	layer  Layer
 	alerts Alerts
+}
+
+func layerStates(chain []layerValues) []layerState {
+	out := make([]layerState, len(chain))
+	for i, l := range chain {
+		out[i] = layerState{l.layer, l.v.Alerts}
+	}
+	return out
 }
 
 func (r *Resolver) expand(s Step, workspaceID string, recipients, admins []string) ResolvedStep {
@@ -385,19 +419,31 @@ func ValidateSteps(steps []Step) error {
 	return nil
 }
 
-// resolveGroups decides each group: the first layer of the chain that names
-// it wins; with none, the group is on.
-func resolveGroups(chain []layerState) []GroupState {
-	out := make([]GroupState, 0, len(groupCatalog))
-	for _, spec := range groupCatalog {
-		st := GroupState{Group: spec.Group, On: true, Source: LayerDefault}
-		for _, l := range chain {
-			if on, ok := l.alerts.Decide(spec.Group); ok {
-				st.On, st.Source = on, l.layer
-				break
-			}
+// kindIn decides one kind: the first layer of the chain that names the kind
+// or its group wins; with none, the kind has its default level. An unknown
+// kind has no group and is message from default.
+func kindIn(chain []layerState, kind string) KindState {
+	spec, group, known := KindOf(kind)
+	st := KindState{Kind: kind, Group: group, Level: LevelMessage, Source: LayerDefault}
+	if known {
+		st.Level = spec.defaultLevel()
+	}
+	for _, l := range chain {
+		if lvl, ok := l.alerts.LevelOf(kind); ok {
+			st.Level, st.Source = lvl, l.layer
+			break
 		}
-		out = append(out, st)
+	}
+	return st
+}
+
+// resolveKinds decides each catalog kind, in catalog order.
+func resolveKinds(chain []layerState) []KindState {
+	out := make([]KindState, 0, len(groupCatalog)*8)
+	for _, g := range groupCatalog {
+		for _, k := range g.Kinds {
+			out = append(out, kindIn(chain, k.Kind))
+		}
 	}
 	return out
 }

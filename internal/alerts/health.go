@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -522,6 +524,22 @@ func repeatTitle(title string, n int, created, now time.Time) string {
 		return fmt.Sprintf("%s (%d×)", title, n)
 	}
 	return title
+}
+
+// repeatSuffix matches the repeat count or the age that repeatTitle adds.
+var repeatSuffix = regexp.MustCompile(` \((\d+)×\)$| \(still open for \d+ days\)$`) //nolint:gochecknoglobals // compiled pattern
+
+// baseTitle is the title without the repeat count or the age.
+func baseTitle(title string) string { return repeatSuffix.ReplaceAllString(title, "") }
+
+// titleCount is the repeat count in the title; a title with none counts 1.
+func titleCount(title string) int {
+	if m := repeatSuffix.FindStringSubmatch(title); m != nil && m[1] != "" {
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			return n
+		}
+	}
+	return 1
 }
 
 // dayText is a short date for an alert body.

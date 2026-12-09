@@ -208,6 +208,8 @@ type NotifyConfig struct {
 	WaitingAfter  string        `yaml:"waiting_after,omitempty"`  // empty → 5m; "0"/"off" disables
 	ApprovalAfter string        `yaml:"approval_after,omitempty"` // empty → 5m; "0" mails at once; "off" never
 	UsageWarnAt   int           `yaml:"usage_warn_at,omitempty"`  // 0 → 80
+	// Alerts is the global level layer: groups and kinds in on, inbox, off.
+	Alerts notify.Levels `yaml:"alerts,omitempty"`
 }
 
 // UIConfig is where a person opens the Trebi UI.
@@ -1256,6 +1258,9 @@ func (c *Config) Validate() error {
 	// notify.waiting_after: empty → default 5m; 0/off disables escalate
 	ce.checkNudge("notify.waiting_after", c.Notify.WaitingAfter)
 	ce.checkNudge("notify.approval_after", c.Notify.ApprovalAfter)
+	if err := c.Notify.Alerts.Validate(); err != nil {
+		ce.add("notify.alerts", err.Error())
+	}
 
 	if c.Files.MaxBytes < 0 {
 		ce.add("files.max_bytes", "must be >= 0")

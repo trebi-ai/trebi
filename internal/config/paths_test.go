@@ -1,9 +1,12 @@
 package config
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/trebi-ai/trebi/internal/notify"
 )
 
 func TestPathKeyDescription_Coverage(t *testing.T) {
@@ -199,6 +202,23 @@ func TestSetPath_RoundTrip(t *testing.T) {
 	if err := cfg.SetPath("notify.route", "-"); err != nil || cfg.Notify.Route != nil {
 		t.Fatalf("clear %v %+v", err, cfg.Notify.Route)
 	}
+	if err := cfg.SetPath("notify.alerts", `{"inbox":["Usage"],"off":["pause_ended"]}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Notify.Alerts; !reflect.DeepEqual(got, notify.Levels{Inbox: []string{"usage"}, Off: []string{"pause_ended"}}) {
+		t.Fatalf("%+v", got)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{`{"off":["waiting"]}`, `{"to":["a@b.co"]}`, `{"off":["nope"]}`, `[1]`, `{`} {
+		if err := cfg.SetPath("notify.alerts", bad); err == nil {
+			t.Fatalf("notify.alerts %s must fail", bad)
+		}
+	}
+	if err := cfg.SetPath("notify.alerts", "-"); err != nil || !cfg.Notify.Alerts.Empty() {
+		t.Fatalf("clear %v %+v", err, cfg.Notify.Alerts)
+	}
 	if err := cfg.SetPath("notify.approval_after", "soon"); err == nil {
 		t.Fatal("bad approval_after must fail")
 	}
@@ -360,6 +380,8 @@ func sampleSetValue(key string) string {
 		return "5m"
 	case key == "notify.route":
 		return `[{"via":"email","to":"recipients"}]`
+	case key == "notify.alerts":
+		return `{"off":["pause_ended"]}`
 	case key == "notify.approval_after":
 		return "5m"
 	case key == "requests.expire_after", key == "requests.retain", key == "inbox.done_retention", key == "decisions.timeout", key == "artifacts.keep_snapshots":
