@@ -107,7 +107,7 @@ The route comes from the first layer that sets `notify`: the job, the owner agen
 
 ```bash
 trebi notify route --workspace <ws> --job <job> --json
-trebi notify route --workspace <ws> --kind usage_warning   # is this kind muted?
+trebi notify route --workspace <ws> --kind usage_warning   # the level of this kind
 trebi notify groups
 trebi notify test --workspace <ws>
 trebi notify test --workspace <ws> --step 1
@@ -118,18 +118,28 @@ trebi job patch <job> 'notify=[]' --workspace <ws>
 
 For email, `to` is `recipients` (the default), `admins` (the admins of the workspace), or one address. For a connector, `to` is the channel ref. A step with a `problem` (`email_off`, `no_contact`, `unknown_connector`, `no_channel`) is skipped, and doctor reports `notify_route_invalid`. `notify test` sends one message per usable step, with one attempt each, and does not stop at a failure.
 
-## Alert groups
+## Alert levels
 
-An alert kind belongs to one of six groups: `failures`, `waiting`, `health`, `usage`, `updates`, `email`. `trebi notify groups` lists each group with its kinds. A layer turns a group off or on with the `alerts` key: `{to: [...], off: [...], on: [...]}`. The key works in `trebi.yaml`, `AGENT.md`, and `JOB.md`. The first layer that names a group decides it: the job, then the owner agent, then the workspace. With no layer, the group is on. The global config has no group switch.
+An alert kind belongs to one of six groups: `failures`, `needs_you`, `health`, `usage`, `updates`, `email`. `trebi notify groups` lists each group with its kinds, the alerts of today, and the presets. Each kind has one level:
+
+- `message` (the default): the item shows in the inbox and Trebi sends it along the route.
+- `inbox`: the item shows in the inbox only. The item shows `delivery: level_inbox`, and the bus event `alert.delivered` has `status: level_inbox` and `level_source`.
+- `off`: Trebi shows nothing. It keeps one closed item for the kind, subject, and day (`done_by: off`, `delivery: off`) and sends no mail, message, or push. Repeats fold into that item. An open item of the kind closes.
+
+The `alerts` key sets the levels: `{to: [...], on: [...], inbox: [...], off: [...]}`. The lists hold group names and kind names. The key works in `trebi.yaml`, `AGENT.md`, and `JOB.md`. In one layer, a kind entry beats a group entry. The nearest layer decides: the job, then the owner agent, then the workspace, then the global config key `notify.alerts`. The global key holds only the three lists, no `to`. With no layer, the level is `message`. The phone push follows the item: `message` and `inbox` push, `off` does not.
+
+A kind that needs a person is locked: `waiting`, `request`, `route_wait`, `artifact_access`, `send_held`, `tool_needed`, `email_held`, `agent_proposal`. A kind entry for it in `off` is an error. A group in `off` sets its locked kinds to `inbox`. The kind `doctor` (Trebi finds a problem in its setup) never sends a message; `off` closes its open items and stops new ones.
 
 ```bash
-trebi workspace set <ws> --alerts '{"off":["updates","usage"]}'
+trebi config set notify.alerts '{"inbox":["usage"],"off":["pause_ended"]}'   # all workspaces
+trebi config set notify.alerts -                          # remove the key
+trebi workspace set <ws> --alerts '{"off":["updates"],"inbox":["harness_backup"]}'
 trebi workspace set <ws> --alerts null                  # remove the key
 trebi job patch <job> 'alerts={"on":["usage"]}' --workspace <ws>
 trebi agent patch <agent> 'alerts={"off":["health"]}' --workspace <ws>
 ```
 
-A muted alert still opens an inbox item. Trebi sends no mail or message for it. The item shows `delivery: muted`, and the bus event `alert.delivered` has `status: muted`, `muted_by`, and `muted_group`. The phone push is not muted. `alerts` is a protected key: an agent run that patches itself gets a proposal for a person to decide. The old `contact` key is an error: use `alerts.to`.
+`alerts` is a protected key: an agent run that patches itself gets a proposal for a person to decide. The old `contact` key is an error: use `alerts.to`.
 
 ## Outbox
 
