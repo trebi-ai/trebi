@@ -11,10 +11,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func lv(on, inbox, off []string) notify.Alerts {
-	return notify.Alerts{Levels: notify.Levels{On: on, Inbox: inbox, Off: off}}
-}
-
 func TestGroupsOrderAndLabels(t *testing.T) {
 	t.Parallel()
 	var names, labels []string
@@ -189,12 +185,6 @@ func TestParseAlerts(t *testing.T) {
 	}
 }
 
-// withTo returns a with the recipients set.
-func withTo(a notify.Alerts, to ...string) notify.Alerts {
-	a.To = to
-	return a
-}
-
 func TestParseLevelsRefusesTo(t *testing.T) {
 	t.Parallel()
 	_, _, err := notify.ParseLevels(map[string]any{"to": []any{"a@b.co"}})
@@ -346,6 +336,16 @@ func TestResolveLevelFanOut(t *testing.T) {
 	if got.Level != notify.LevelOff || got.LevelSource != notify.LayerGlobal || len(got.Admins) != 0 {
 		t.Fatalf("global off: %+v", got)
 	}
+}
+
+func lv(on, inbox, off []string) notify.Alerts {
+	return notify.Alerts{Levels: notify.Levels{On: on, Inbox: inbox, Off: off}}
+}
+
+// withTo returns a with the recipients set.
+func withTo(a notify.Alerts, to ...string) notify.Alerts {
+	a.To = to
+	return a
 }
 
 func kindStates(r notify.Resolved) map[string]string {

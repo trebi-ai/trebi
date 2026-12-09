@@ -51,10 +51,6 @@ type GroupSpec struct {
 	Kinds       []KindSpec `json:"kinds"`
 }
 
-func plainKind(name, label string) KindSpec { return KindSpec{Kind: name, Label: label} }
-
-func lockedKind(name, label string) KindSpec { return KindSpec{Kind: name, Label: label, Locked: true} }
-
 // groupCatalog lists the groups in display order. The kinds are alert kind
 // names; a test in internal/alerts checks them against the kind registry.
 var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never mutated
@@ -189,3 +185,7 @@ func Presets() []Preset {
 		}},
 	}
 }
+
+func plainKind(name, label string) KindSpec { return KindSpec{Kind: name, Label: label} }
+
+func lockedKind(name, label string) KindSpec { return KindSpec{Kind: name, Label: label, Locked: true} }

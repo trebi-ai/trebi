@@ -302,14 +302,6 @@ type layerState struct {
 	alerts Alerts
 }
 
-func layerStates(chain []layerValues) []layerState {
-	out := make([]layerState, len(chain))
-	for i, l := range chain {
-		out[i] = layerState{l.layer, l.v.Alerts}
-	}
-	return out
-}
-
 func (r *Resolver) expand(s Step, workspaceID string, recipients, admins []string) ResolvedStep {
 	rs := ResolvedStep{Step: s, Targets: []string{}}
 	if s.Via == ViaEmail {
@@ -417,6 +409,14 @@ func ValidateSteps(steps []Step) error {
 		}
 	}
 	return nil
+}
+
+func layerStates(chain []layerValues) []layerState {
+	out := make([]layerState, len(chain))
+	for i, l := range chain {
+		out[i] = layerState{l.layer, l.v.Alerts}
+	}
+	return out
 }
 
 // kindIn decides one kind: the first layer of the chain that names the kind

@@ -171,21 +171,6 @@ func TestPushFollowsLevel(t *testing.T) {
 	}
 }
 
-func busAttrs(t *testing.T, st *store.Store, topic string) []map[string]string {
-	t.Helper()
-	events, err := st.ListBus(context.Background(), 0, []string{topic}, 50)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []map[string]string
-	for _, ev := range events {
-		var attrs map[string]string
-		_ = json.Unmarshal(ev.Attrs, &attrs)
-		out = append(out, attrs)
-	}
-	return out
-}
-
 func TestRaiseOffCreatesDoneItem(t *testing.T) {
 	t.Parallel()
 	w := &sendWorker{token: "test-token-0000"}
@@ -401,6 +386,21 @@ func TestFanOutSkipsInboxWorkspace(t *testing.T) {
 			}
 		})
 	}
+}
+
+func busAttrs(t *testing.T, st *store.Store, topic string) []map[string]string {
+	t.Helper()
+	events, err := st.ListBus(context.Background(), 0, []string{topic}, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []map[string]string
+	for _, ev := range events {
+		var attrs map[string]string
+		_ = json.Unmarshal(ev.Attrs, &attrs)
+		out = append(out, attrs)
+	}
+	return out
 }
 
 // routeSvcLayers is routeSvc with the layers of the caller.
