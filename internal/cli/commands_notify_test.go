@@ -12,7 +12,7 @@ func TestNotifyGroupsCommand(t *testing.T) {
 	var path string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path = r.URL.Path
-		_, _ = io.WriteString(w, `{"groups":[{"group":"failures","label":"Failures","description":"d","kinds":["run_failed","send_failed"]}]}`)
+		_, _ = io.WriteString(w, `{"groups":[{"group":"failures","label":"Failures","description":"d","kinds":[{"kind":"run_failed","label":"A run fails","today":2},{"kind":"send_failed","label":"Trebi cannot send a message","today":0}]}],"presets":[]}`)
 	}))
 	t.Cleanup(srv.Close)
 	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
@@ -20,7 +20,7 @@ func TestNotifyGroupsCommand(t *testing.T) {
 	if err != nil || path != "/v1/notify/groups" {
 		t.Fatalf("groups: %v %s\n%s", err, path, out)
 	}
-	for _, want := range []string{"failures", "Failures", "run_failed, send_failed"} {
+	for _, want := range []string{"failures", "KIND", "TODAY", "run_failed", "A run fails", "send_failed"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -35,7 +35,8 @@ func TestNotifyRouteKindFlag(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query = r.URL.RawQuery
 		_, _ = io.WriteString(w, `{"steps":[],"source":"global","recipients":["a@b.co"],"recipients_source":"workspace",`+
-			`"alerts":[{"group":"usage","on":false,"source":"workspace"}],"muted":true,"muted_by":"workspace","muted_group":"usage"}`)
+			`"kinds":[{"kind":"usage_warning","group":"usage","level":"inbox","source":"workspace"},{"kind":"run_failed","group":"failures","level":"message","source":"default"}],`+
+			`"level":"inbox","level_source":"workspace"}`)
 	}))
 	t.Cleanup(srv.Close)
 	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
@@ -43,7 +44,7 @@ func TestNotifyRouteKindFlag(t *testing.T) {
 	if err != nil || !strings.Contains(query, "kind=usage_warning") {
 		t.Fatalf("route: %v %q\n%s", err, query, out)
 	}
-	for _, want := range []string{"Recipients: a@b.co (workspace)", "usage", "Muted by workspace (usage off)"} {
+	for _, want := range []string{"Recipients: a@b.co (workspace)", "usage_warning", "Other kinds: message (default)", "Level: inbox (set on workspace)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}

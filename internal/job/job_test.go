@@ -101,9 +101,11 @@ func TestParseNotify(t *testing.T) {
 			want: []notify.Step{{Via: "whatsapp", To: "+1555"}, {Via: "email"}}, set: true, alerts: notify.Alerts{To: []string{"ops@acme.com"}},
 		},
 		{name: "recipient list", fm: "alerts: {to: [a@acme.com, admins]}\n", alerts: notify.Alerts{To: []string{"a@acme.com", "admins"}}},
-		{name: "group switches", fm: "alerts: {off: [updates], on: [usage]}\n", alerts: notify.Alerts{Off: []notify.Group{notify.GroupUpdates}, On: []notify.Group{notify.GroupUsage}}},
+		{name: "group switches", fm: "alerts: {off: [updates], on: [usage]}\n", alerts: notify.Alerts{Levels: notify.Levels{Off: []string{"updates"}, On: []string{"usage"}}}},
+		{name: "level lists", fm: "alerts: {inbox: [usage], off: [pause_ended]}\n", alerts: notify.Alerts{Levels: notify.Levels{Inbox: []string{"usage"}, Off: []string{"pause_ended"}}}},
 		{name: "old contact key", fm: "contact: a@acme.com\n", err: "contact: moved to alerts.to"},
-		{name: "unknown group", fm: "alerts: {off: [nope]}\n", err: "unknown group"},
+		{name: "unknown name", fm: "alerts: {off: [nope]}\n", err: "unknown name"},
+		{name: "locked kind off", fm: "alerts: {off: [waiting]}\n", err: "needs a person"},
 		{name: "same group twice", fm: "alerts: {off: [usage], on: [usage]}\n", err: "usage"},
 		{name: "old list", fm: "notify: [email, whatsapp]\n", err: "the channel list is removed"},
 		{name: "bad recipient", fm: "alerts: {to: nobody}\n", err: "want an address"},
@@ -147,7 +149,7 @@ func TestPatchRoute(t *testing.T) {
 	if err != nil || j.ParseError != "" {
 		t.Fatal(err, j.ParseError)
 	}
-	if len(j.Notify) != 2 || j.Notify[0].To != "+1555" || !reflect.DeepEqual(j.Alerts, notify.Alerts{To: []string{"ops@acme.com"}, Off: []notify.Group{notify.GroupUpdates}}) {
+	if len(j.Notify) != 2 || j.Notify[0].To != "+1555" || !reflect.DeepEqual(j.Alerts, notify.Alerts{To: []string{"ops@acme.com"}, Levels: notify.Levels{Off: []string{"updates"}}}) {
 		t.Fatalf("notify %#v alerts %#v", j.Notify, j.Alerts)
 	}
 	if err := job.MergePatchFrontmatter(path, map[string]any{"notify": nil}); err != nil {

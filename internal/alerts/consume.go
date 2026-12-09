@@ -478,8 +478,12 @@ func formMail(b *strings.Builder, f requests.Form) {
 }
 
 // SyncDoctor upserts health inbox items for findings and auto-resolves stale ones.
+// With the doctor kind off, no finding is wanted, so the open items close.
 func (s *Service) SyncDoctor(ctx context.Context, findings []DoctorFinding) {
 	want := map[string]struct{}{}
+	if s.level(ctx, RaiseOpts{Kind: KindDoctor}).Level == notify.LevelOff {
+		findings = nil
+	}
 	for _, f := range findings {
 		if !f.inInbox() {
 			continue
@@ -1490,10 +1494,16 @@ func (s *Service) runDeliver(ctx context.Context, job deliverJob) {
 	if job.route != nil {
 		r = s.opts.Router.ResolveRoute(ctx, sc, job.route)
 	}
-	if r.Muted {
-		s.setDelivery(ctx, job.id, DeliveryMuted)
-		s.appendDelivered(ctx, job.opts, job.id, "inbox", job.from, DeliveryMuted, "", "",
-			map[string]string{"muted_by": string(r.MutedBy), "muted_group": string(r.MutedGroup)})
+	switch r.Level {
+	case notify.LevelInbox:
+		s.setDelivery(ctx, job.id, DeliveryLevelInbox)
+		s.appendDelivered(ctx, job.opts, job.id, "inbox", job.from, DeliveryLevelInbox, "", "",
+			map[string]string{"level_source": string(r.LevelSource)})
+		return
+	case notify.LevelOff:
+		s.setDelivery(ctx, job.id, DeliveryOff)
+		s.appendDelivered(ctx, job.opts, job.id, "inbox", job.from, DeliveryOff, "", "",
+			map[string]string{"level_source": string(r.LevelSource)})
 		return
 	}
 	plain := r.Plain()
@@ -1678,7 +1688,7 @@ func (s *Service) upsertDoctor(ctx context.Context, f DoctorFinding) {
 			id, kind, subject, title, body, actions, alert_kind, revision, created_at, updated_at
 		) VALUES (?,?,?,?,?,?,?,1,?,?)`,
 			id, string(InboxHealth), subject, f.Message, f.Message,
-			string(actJSON), "doctor", nowStr, nowStr)
+			string(actJSON), string(KindDoctor), nowStr, nowStr)
 		return err
 	}, store.BusEvent{
 		Topic: "inbox.created", Entity: "inbox", EntityID: id, Action: "created",

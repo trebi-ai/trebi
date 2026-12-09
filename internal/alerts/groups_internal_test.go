@@ -13,6 +13,8 @@ import (
 func TestEveryKindHasOneGroup(t *testing.T) {
 	t.Parallel()
 	specs := kindSpecs()
+	// The doctor kind has no registry row: the doctor sync writes its items.
+	const doctor = "doctor"
 	for kind := range specs {
 		if _, ok := notify.GroupOf(string(kind)); !ok {
 			t.Errorf("kind %q has no alert group", kind)
@@ -20,27 +22,28 @@ func TestEveryKindHasOneGroup(t *testing.T) {
 	}
 	seen := map[string]notify.Group{}
 	for _, g := range notify.Groups() {
-		for _, k := range g.Kinds {
+		for _, ks := range g.Kinds {
+			k := ks.Kind
 			if prev, dup := seen[k]; dup {
 				t.Errorf("kind %q in groups %q and %q", k, prev, g.Group)
 			}
 			seen[k] = g.Group
-			if _, ok := specs[Kind(k)]; !ok {
+			if _, ok := specs[Kind(k)]; !ok && k != doctor {
 				t.Errorf("group %q lists %q, which is no alert kind", g.Group, k)
 			}
 		}
 	}
-	if len(seen) != len(specs) {
+	if len(seen) != len(specs)+1 {
 		t.Errorf("%d grouped kinds, %d kind specs", len(seen), len(specs))
 	}
 }
 
-func TestSendHeldIsWaiting(t *testing.T) {
+func TestSendHeldNeedsYou(t *testing.T) {
 	t.Parallel()
-	if g := KindSendHeld.Group(); g != notify.GroupWaiting {
+	if g := KindSendHeld.Group(); g != notify.GroupNeedsYou {
 		t.Fatalf("group %q", g)
 	}
-	if !slices.Contains([]notify.Group{notify.GroupWaiting}, KindWaiting.Group()) {
+	if !slices.Contains([]notify.Group{notify.GroupNeedsYou}, KindWaiting.Group()) {
 		t.Fatalf("waiting group %q", KindWaiting.Group())
 	}
 }
@@ -82,5 +85,22 @@ func TestToolActions(t *testing.T) {
 	o = RaiseOpts{Kind: KindToolNeeded, Subject: "tool/ask/tas_1/ffmpeg"}
 	if o.defaultTitle() != "This job needs ffmpeg" {
 		t.Fatalf("title = %q", o.defaultTitle())
+	}
+}
+
+func TestBaseTitle(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"Claude uses its backup (10×)":                   "Claude uses its backup",
+		"Github stopped working (still open for 3 days)": "Github stopped working",
+		"Plain title":    "Plain title",
+		"Odd (2×) title": "Odd (2×) title",
+	} {
+		if got := baseTitle(in); got != want {
+			t.Errorf("baseTitle(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if titleCount("T (4×)") != 4 || titleCount("T") != 1 || titleCount("T (still open for 3 days)") != 1 {
+		t.Fatal("titleCount")
 	}
 }

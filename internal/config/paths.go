@@ -492,6 +492,12 @@ func (l *pathEntryList) addCore(cfg *Config) {
 		route = string(b)
 	}
 	l.add("notify.route", route, "")
+	levels := ""
+	if !cfg.Notify.Alerts.Empty() {
+		b, _ := json.Marshal(cfg.Notify.Alerts) // string lists always marshal
+		levels = string(b)
+	}
+	l.add("notify.alerts", levels, "")
 	// Effective value: unset → 5m (WaitingAfterDuration); keep source=default when not in YAML.
 	waShow := strings.TrimSpace(cfg.Notify.WaitingAfter)
 	if waShow == "" {
@@ -827,6 +833,20 @@ func (c *Config) setNotifyKey(path, value string) (handled bool, err error) {
 			steps = []notify.Step{}
 		}
 		c.Notify.Route = steps
+	case "notify.alerts":
+		if clearOrValue(value) == "" {
+			c.Notify.Alerts = notify.Levels{}
+			return true, nil
+		}
+		var raw any
+		if err := json.Unmarshal([]byte(value), &raw); err != nil {
+			return true, fmt.Errorf(`notify.alerts: want a JSON object such as {"off":["pause_ended"]}: %w`, err)
+		}
+		levels, _, err := notify.ParseLevels(raw)
+		if err != nil {
+			return true, fmt.Errorf("notify.%w", err)
+		}
+		c.Notify.Alerts = levels
 	case "notify.waiting_after":
 		return true, setNudge(&c.Notify.WaitingAfter, value, path)
 	case "notify.approval_after":
@@ -1399,6 +1419,7 @@ func pathKeyDescriptions() map[string]string {
 		"toolbed.strict_path":           "Give each run only the tools of its workspace. Off (the default): a run uses the programs of this machine first, then the tools of its workspace",
 		"toolbed.check_interval":        "Cadence of the check for tools that changed on this machine (default 5m)",
 		"notify.route":                  `Global alert route as JSON, e.g. [{"via":"whatsapp","to":"+1555"},{"via":"email","to":"recipients"}]`,
+		"notify.alerts":                 `What Trebi tells you about, as JSON: {on, inbox, off} lists of groups or alert kinds. on sends a message, inbox shows only in the inbox, off shows nothing`,
 		"notify.waiting_after":          "Escalate waiting tasks through the notify route (default 5m; off/0 disables)",
 		"notify.approval_after":         "Delay before an approval request pages (default 5m; 0 at once; off never)",
 		"defaults.workspace":            "System sender workspace (id or name) for alerts with no workspace",

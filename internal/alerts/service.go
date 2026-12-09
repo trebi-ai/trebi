@@ -115,6 +115,9 @@ const (
 	// KindToolsFound is the tools that past runs used, before the strict
 	// PATH turns on.
 	KindToolsFound Kind = "tools_found"
+	// KindDoctor is a setup check item. The doctor sync writes it, so it has
+	// no registry row and Raise refuses it.
+	KindDoctor Kind = "doctor"
 )
 
 // Group is the alert group of the kind. It is empty for a kind that is in no
@@ -209,9 +212,11 @@ const (
 	DeliveryDelivered = "delivered"
 	DeliveryFailed    = "failed"
 	DeliveryInboxOnly = "inbox_only"
-	// DeliveryMuted is an item whose alert group is off in its scope. Trebi
+	// DeliveryLevelInbox is an item whose level is inbox in its scope. Trebi
 	// queues no email and no message for it.
-	DeliveryMuted = "muted"
+	DeliveryLevelInbox = "level_inbox"
+	// DeliveryOff is an item whose kind is off in its scope.
+	DeliveryOff = "off"
 )
 
 // Delivery is one outbox row of an alert route.
@@ -548,6 +553,10 @@ func (s *Service) Raise(ctx context.Context, opts RaiseOpts) (string, error) {
 	opts.Title = sanitizeText(opts.Title)
 	opts.Body = sanitizeText(opts.Body)
 	opts.Hint = sanitizeText(opts.Hint)
+	st := s.level(ctx, opts)
+	if st.Level == notify.LevelOff {
+		return s.raiseOff(ctx, spec, opts, st)
+	}
 	active, err := s.findActive(ctx, opts.Kind, opts.Subject)
 	if err != nil {
 		return "", err
@@ -561,7 +570,81 @@ func (s *Service) Raise(ctx context.Context, opts RaiseOpts) (string, error) {
 	if s.inCooldown(spec, opts) {
 		return "", s.suppress(ctx, opts, "cooldown")
 	}
-	return s.insertItem(ctx, spec, opts)
+	return s.insertItem(ctx, spec, opts, st)
+}
+
+// level is the level of the kind of an alert in its scope. With no router,
+// every alert is message.
+func (s *Service) level(ctx context.Context, o RaiseOpts) notify.KindState {
+	if s.opts.Router == nil {
+		return notify.KindState{Kind: string(o.Kind), Level: notify.LevelMessage, Source: notify.LayerDefault}
+	}
+	return s.opts.Router.Level(ctx, s.scope(ctx, o))
+}
+
+// raiseOff handles an alert whose kind is off. An open item of the same kind
+// and subject closes. Repeats of the same day fold into one closed item.
+// Else Trebi writes a closed item, so the kind has a record of its alerts.
+func (s *Service) raiseOff(ctx context.Context, spec KindSpec, opts RaiseOpts, st notify.KindState) (string, error) {
+	active, err := s.findActive(ctx, opts.Kind, opts.Subject)
+	if err != nil {
+		return "", err
+	}
+	if active != nil {
+		if err := s.countOff(ctx, active, opts); err != nil {
+			return "", err
+		}
+		if err := s.closeBy(ctx, active.ID, DoneByOff, "off"); err != nil {
+			return "", err
+		}
+		return active.ID, s.suppress(ctx, opts, "off")
+	}
+	closed, err := s.findClosedOff(ctx, opts.Kind, opts.Subject)
+	if err != nil {
+		return "", err
+	}
+	if closed != nil {
+		if err := s.countOff(ctx, closed, opts); err != nil {
+			return "", err
+		}
+		return closed.ID, s.suppress(ctx, opts, "dedupe")
+	}
+	if s.inCooldown(spec, opts) {
+		return "", s.suppress(ctx, opts, "cooldown")
+	}
+	return s.insertItem(ctx, spec, opts, st)
+}
+
+// countOff gives the item the title with the repeat count.
+func (s *Service) countOff(ctx context.Context, item *InboxItem, opts RaiseOpts) error {
+	title := repeatTitle(opts.Title, titleCount(item.Title)+1, time.Time{}, time.Time{})
+	nowStr := s.opts.Now().UTC().Format(time.RFC3339Nano)
+	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE inbox_items SET title=?, body=?, hint=?, revision=revision+1, updated_at=? WHERE id=?`,
+			title, opts.Body, opts.Hint, nowStr, item.ID)
+		return err
+	}, inboxUpdated(OpUpdate, []string{item.ID}, ""))
+	return err
+}
+
+// findClosedOff returns the item that Trebi closed as off for the kind and
+// subject since local midnight.
+func (s *Service) findClosedOff(ctx context.Context, kind Kind, subject string) (*InboxItem, error) {
+	row := s.st.DB().QueryRowContext(ctx, `
+		SELECT `+inboxCols+`
+		FROM inbox_items WHERE alert_kind=? AND subject=? AND done_by=? AND created_at >= ?
+		ORDER BY created_at DESC LIMIT 1`, string(kind), subject, DoneByOff, s.localMidnight().UTC().Format(time.RFC3339Nano))
+	item, err := scanInbox(row, false)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return item, err
+}
+
+// localMidnight is the start of the local day of this machine.
+func (s *Service) localMidnight() time.Time {
+	y, m, d := s.opts.Now().In(time.Local).Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.Local)
 }
 
 // ListAlerts returns alert.* bus rows, newest first, optionally since.
@@ -657,27 +740,36 @@ func (s *Service) push(ctx context.Context, spec KindSpec, opts RaiseOpts, id st
 	}
 }
 
-func (s *Service) insertItem(ctx context.Context, spec KindSpec, opts RaiseOpts) (string, error) {
+// insertItem writes the item of a raise. An item whose kind is off is born
+// closed and goes nowhere.
+func (s *Service) insertItem(ctx context.Context, spec KindSpec, opts RaiseOpts, st notify.KindState) (string, error) {
 	id := ulid.Make().String()
 	now := s.opts.Now().UTC()
 	nowStr := now.Format(time.RFC3339Nano)
 	actions := opts.defaultActions(id)
 	actJSON, _ := json.Marshal(actions)
+	off := st.Level == notify.LevelOff
+	status := "unread"
+	var doneAt, doneBy, delivery any
+	if off {
+		status, doneAt, doneBy, delivery = "done", nowStr, DoneByOff, DeliveryOff
+	}
 	seq, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO inbox_items (
 			id, kind, subject, title, body, hint, run_id, workspace_id, job_id,
-			alert_kind, connector, actions, trace_id, request_id, revision, created_at, updated_at
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
+			alert_kind, connector, actions, trace_id, request_id, done_at, done_by, delivery, revision, created_at, updated_at
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
 			id, string(spec.InboxKind), opts.Subject, opts.Title, opts.Body, opts.Hint,
 			store.NullStr(opts.RunID), store.NullStr(opts.WorkspaceID), store.NullStr(opts.JobID),
 			string(opts.Kind), store.NullStr(opts.Connector), string(actJSON), store.NullStr(opts.TraceID),
-			store.NullStr(opts.RequestID), nowStr, nowStr)
+			store.NullStr(opts.RequestID), doneAt, doneBy, delivery, nowStr, nowStr)
 		return err
 	}, store.BusEvent{
 		Topic: "alert.raised", Entity: "alert", EntityID: id, Action: "created",
 		TraceID: opts.TraceID, Revision: 1,
 		Attrs: alertAttrs(opts, map[string]string{
 			"kind": string(opts.Kind), "subject": opts.Subject, "message": opts.Title, "hint": opts.Hint,
+			"level": string(st.Level),
 		}),
 	})
 	if err != nil {
@@ -686,11 +778,14 @@ func (s *Service) insertItem(ctx context.Context, spec KindSpec, opts RaiseOpts)
 	if _, err := s.st.Append(ctx, store.BusEvent{
 		Topic: "inbox.created", Entity: "inbox", EntityID: id, Action: "created", Revision: 1,
 		TraceID: opts.TraceID,
-		Attrs:   map[string]string{"kind": string(spec.InboxKind), "status": "unread"},
+		Attrs:   map[string]string{"kind": string(spec.InboxKind), "status": status},
 	}); err != nil {
 		s.log.Warn("bus append", "topic", "inbox.created", "error", err)
 	}
 	s.markRaised(opts)
+	if off {
+		return id, nil
+	}
 	s.push(ctx, spec, opts, id, seq)
 	// An escalation-marked item skips the immediate notify chain: it sits in
 	// the tray and the sweep mails it at EscalateAt (plan M5).

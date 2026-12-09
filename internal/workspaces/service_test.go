@@ -1378,7 +1378,7 @@ func TestPatchAdmins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	alerts := notify.Alerts{To: []string{"c@example.com"}, Off: []notify.Group{notify.GroupUpdates}}
+	alerts := notify.Alerts{To: []string{"c@example.com"}, Levels: notify.Levels{Off: []string{"updates"}}}
 	allow := []string{"ext@example.com"}
 	if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Alerts: &alerts, Contacts: &allow}); err != nil {
 		t.Fatal(err)
@@ -1437,7 +1437,7 @@ func TestPatchAlerts(t *testing.T) {
 	if ws.Alerts != nil {
 		t.Fatalf("fresh workspace has alerts: %+v", ws.Alerts)
 	}
-	set := notify.Alerts{To: []string{"c@example.com"}, Off: []notify.Group{notify.GroupUsage}}
+	set := notify.Alerts{To: []string{"c@example.com"}, Levels: notify.Levels{Off: []string{"usage"}}}
 	got, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Alerts: &set})
 	if err != nil || got.Alerts == nil || !reflect.DeepEqual(*got.Alerts, set) {
 		t.Fatalf("set: %+v %v", got, err)

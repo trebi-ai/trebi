@@ -21,15 +21,15 @@ func notifyCommand() *cli.Command {
 	}
 	return &cli.Command{
 		Name:  "notify",
-		Usage: "alert routes and groups: show the route of a scope, send a test along it, list the groups",
+		Usage: "alert routes and levels: show the route and the levels of a scope, send a test along it, list the groups and kinds",
 		Commands: []*cli.Command{
 			{
-				Name: "route", Usage: "show the resolved alert route and the state of each alert group",
-				Flags:  scopeFlags(&cli.StringFlag{Name: "kind", Usage: "alert kind; say if its group is off in the scope"}),
+				Name: "route", Usage: "show the resolved alert route and the level of each alert kind that a layer sets",
+				Flags:  scopeFlags(&cli.StringFlag{Name: "kind", Usage: "alert kind; show its level in the scope"}),
 				Action: runNotifyRoute,
 			},
 			{
-				Name: "groups", Usage: "list the alert groups and their kinds",
+				Name: "groups", Usage: "list the alert groups, their kinds, and the alerts of today",
 				Flags:  []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
 				Action: runNotifyGroups,
 			},
@@ -75,15 +75,23 @@ func runNotifyRoute(_ context.Context, c *cli.Command) error {
 	if len(steps) == 0 {
 		fmt.Fprintln(w, "no steps: alerts stay in the inbox")
 	}
-	groups := newTable(w, []string{"Group", "On", "Source"})
-	list, _ := body["alerts"].([]any)
-	for _, g := range list {
-		gm, _ := g.(map[string]any)
-		groups.AppendRow(table.Row{mapStr(gm, "group"), gm["on"], mapStr(gm, "source")})
+	kinds := newTable(w, []string{"Kind", "Level", "Source"})
+	list, _ := body["kinds"].([]any)
+	for _, k := range list {
+		km, _ := k.(map[string]any)
+		if mapStr(km, "source") != "default" {
+			kinds.AppendRow(table.Row{mapStr(km, "kind"), mapStr(km, "level"), mapStr(km, "source")})
+		}
 	}
-	renderTable(groups)
-	if muted, _ := body["muted"].(bool); muted {
-		fmt.Fprintf(w, "Muted by %s (%s off)\n", mapStr(body, "muted_by"), mapStr(body, "muted_group"))
+	renderTable(kinds)
+	fmt.Fprintln(w, "Other kinds: message (default)")
+	if level := mapStr(body, "level"); level != "" {
+		src := mapStr(body, "level_source")
+		if src == "default" {
+			fmt.Fprintf(w, "Level: %s (default)\n", level)
+		} else {
+			fmt.Fprintf(w, "Level: %s (set on %s)\n", level, src)
+		}
 	}
 	return nil
 }
@@ -100,11 +108,15 @@ func runNotifyGroups(_ context.Context, c *cli.Command) error {
 	if c.Bool("json") {
 		return encodeJSON(c, body)
 	}
-	tbl := newTable(outWriter(c), []string{"Group", "Label", "Kinds"})
+	tbl := newTable(outWriter(c), []string{"Group", "Kind", "Label", "Today"})
 	list, _ := body["groups"].([]any)
 	for _, g := range list {
 		gm, _ := g.(map[string]any)
-		tbl.AppendRow(table.Row{mapStr(gm, "group"), mapStr(gm, "label"), joinAny(gm["kinds"])})
+		kinds, _ := gm["kinds"].([]any)
+		for _, k := range kinds {
+			km, _ := k.(map[string]any)
+			tbl.AppendRow(table.Row{mapStr(gm, "group"), mapStr(km, "kind"), mapStr(km, "label"), mapStr(km, "today")})
+		}
 	}
 	renderTable(tbl)
 	return nil

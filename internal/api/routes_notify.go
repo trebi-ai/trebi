@@ -31,7 +31,7 @@ type notifyTestResult struct {
 
 // notifyScope reads the scope of a notify request. An assistant sees only
 // its own workspace. A request with no workspace fans out to every live
-// workspace. A kind must be an alert kind that has a group.
+// workspace. A kind must be an alert kind of the catalog.
 func (s *Server) notifyScope(ctx context.Context, ws, agent, job, kind string) (notify.Scope, error) {
 	if _, ok := notify.GroupOf(kind); !ok && kind != "" {
 		return notify.Scope{}, fmt.Errorf("unknown alert kind %q", kind)
@@ -46,13 +46,22 @@ func (s *Server) notifyScope(ctx context.Context, ws, agent, job, kind string) (
 	return sc, nil
 }
 
-// handleNotifyGroups lists the alert groups with their kinds.
-func (s *Server) handleNotifyGroups(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"groups": notify.Groups()})
+// handleNotifyGroups lists the alert groups with their kinds, the numbers of
+// today, and the presets. The numbers are a guide, so an error shows zeros.
+func (s *Server) handleNotifyGroups(w http.ResponseWriter, r *http.Request) {
+	var stats map[string]notify.KindStat
+	if s.alerts != nil {
+		var err error
+		if stats, err = s.alerts.KindStats(r.Context()); err != nil {
+			s.log.Warn("notify.groups", "error", err)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"groups": notify.GroupsWith(stats), "presets": notify.Presets()})
 }
 
 // handleNotifyRoute returns the resolved route of a scope (plan 2026-09-28
-// E.2). With kind, it also says whether the group of that kind is off.
+// E.2). With kind, it also says the level of that kind and the layer that
+// sets it (level and level_source).
 func (s *Server) handleNotifyRoute(w http.ResponseWriter, r *http.Request) {
 	if s.router == nil {
 		writeErr(w, http.StatusServiceUnavailable, "internal", "notify router is not running")

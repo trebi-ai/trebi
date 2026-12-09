@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/notify"
 )
 
@@ -22,16 +24,43 @@ func (l layerAlerts) WorkspaceLayer(context.Context, string) notify.LayerValues 
 }
 
 func TestNotifyGroups(t *testing.T) {
-	_, base := startTestServer(t)
+	s, base := startTestServer(t)
 	code, body, _ := doJSON(t, http.MethodGet, base+"/v1/notify/groups", nil)
 	groups, _ := body["groups"].([]any)
 	if code != http.StatusOK || len(groups) != 6 {
 		t.Fatalf("groups %d %v", code, body)
 	}
+	if presets, _ := body["presets"].([]any); len(presets) != 2 {
+		t.Fatalf("presets %v", body["presets"])
+	}
+	kindOf := func(body map[string]any, name string) map[string]any {
+		for _, g := range body["groups"].([]any) {
+			for _, k := range g.(map[string]any)["kinds"].([]any) {
+				if km := k.(map[string]any); km["kind"] == name {
+					return km
+				}
+			}
+		}
+		t.Fatalf("kind %s missing", name)
+		return nil
+	}
 	first, _ := groups[0].(map[string]any)
 	kinds, _ := first["kinds"].([]any)
 	if first["group"] != "failures" || first["label"] != "Failures" || first["description"] == "" || len(kinds) == 0 {
 		t.Fatalf("first group %v", first)
+	}
+	if k, _ := kinds[0].(map[string]any); k["kind"] != "run_failed" || k["label"] == "" || k["today"] != float64(0) {
+		t.Fatalf("first kind %v", kinds[0])
+	}
+	if kindOf(body, "waiting")["locked"] != true || kindOf(body, "doctor")["no_message"] != true {
+		t.Fatalf("flags: %v %v", kindOf(body, "waiting"), kindOf(body, "doctor"))
+	}
+	if _, err := s.Alerts().Raise(t.Context(), alerts.RaiseOpts{Kind: alerts.KindUsageWarning, Subject: "u/1", Title: "Claude used 83% (2×)"}); err != nil {
+		t.Fatal(err)
+	}
+	_, body, _ = doJSON(t, http.MethodGet, base+"/v1/notify/groups", nil)
+	if k := kindOf(body, "usage_warning"); k["today"] != float64(1) || k["last_title"] != "Claude used 83%" {
+		t.Fatalf("usage_warning %v", k)
 	}
 }
 
@@ -39,27 +68,68 @@ func TestNotifyRouteAlerts(t *testing.T) {
 	s, base := startTestServer(t)
 	s.BindRouter(notify.NewResolver(layerAlerts{
 		globalRoute: globalRoute{{Via: "email"}},
-		alerts:      notify.Alerts{Off: []notify.Group{notify.GroupUsage}},
+		alerts:      notify.Alerts{Levels: notify.Levels{Inbox: []string{"usage"}}},
 	}, noChannels{}, func() bool { return true }))
 
 	wsID := addWorkspace(t, base, t.TempDir(), "route-ws")
 	code, body, _ := doJSON(t, http.MethodGet, base+"/v1/notify/route?workspace="+wsID+"&kind=usage_warning", nil)
-	if code != http.StatusOK || body["muted"] != true || body["muted_group"] != "usage" {
-		t.Fatalf("muted route %d %v", code, body)
+	if code != http.StatusOK || body["level"] != "inbox" || body["level_source"] != "workspace" {
+		t.Fatalf("inbox route %d %v", code, body)
 	}
-	if rows, _ := body["alerts"].([]any); len(rows) != 6 {
-		t.Fatalf("alerts %v", body["alerts"])
+	kinds, _ := body["kinds"].([]any)
+	want := 0
+	for _, g := range notify.Groups() {
+		want += len(g.Kinds)
+	}
+	if len(kinds) != want {
+		t.Fatalf("kinds %d, want %d", len(kinds), want)
 	}
 	if _, ok := body["recipients"]; !ok {
 		t.Fatalf("recipients missing: %v", body)
 	}
+	for _, old := range []string{"alerts", "muted", "muted_by", "muted_group"} {
+		if _, ok := body[old]; ok {
+			t.Fatalf("old field %s: %v", old, body)
+		}
+	}
 	_, body, _ = doJSON(t, http.MethodGet, base+"/v1/notify/route?workspace="+wsID+"&kind=run_failed", nil)
-	if _, ok := body["muted"]; ok {
-		t.Fatalf("run_failed is muted: %v", body)
+	if body["level"] != "message" || body["level_source"] != "default" {
+		t.Fatalf("run_failed %v", body)
 	}
 	code, body, _ = doJSON(t, http.MethodGet, base+"/v1/notify/route?workspace="+wsID+"&kind=nope", nil)
 	if code != http.StatusBadRequest || errDetails(body)["field"] != "kind" {
 		t.Fatalf("bad kind %d %v", code, body)
+	}
+}
+
+// configLayers reads the global alerts from config.yaml on each call.
+type configLayers struct{ layerAlerts }
+
+func (configLayers) Global() notify.LayerValues {
+	cfg, err := config.Load()
+	if err != nil {
+		return notify.LayerValues{}
+	}
+	return notify.LayerValues{Alerts: notify.Alerts{Levels: cfg.Notify.Alerts}, AlertsSet: !cfg.Notify.Alerts.Empty()}
+}
+
+func TestConfigPatchNotifyAlerts(t *testing.T) {
+	s, base := startTestServer(t)
+	s.BindRouter(notify.NewResolver(configLayers{}, noChannels{}, func() bool { return true }))
+	url := base + "/v1/notify/route?kind=pause_ended"
+	if _, body, _ := doJSON(t, http.MethodGet, url, nil); body["level"] != "message" || body["level_source"] != "default" {
+		t.Fatalf("before %v", body)
+	}
+	code, body, _ := doJSON(t, "PATCH", base+"/v1/config", map[string]any{"set": map[string]string{"notify.alerts": `{"off":["pause_ended"]}`}})
+	if code != http.StatusOK {
+		t.Fatalf("patch %d %v", code, body)
+	}
+	if _, body, _ = doJSON(t, http.MethodGet, url, nil); body["level"] != "off" || body["level_source"] != "global" {
+		t.Fatalf("after %v", body)
+	}
+	code, body, _ = doJSON(t, "PATCH", base+"/v1/config", map[string]any{"set": map[string]string{"notify.alerts": `{"off":["request"]}`}})
+	if code != http.StatusBadRequest {
+		t.Fatalf("locked kind %d %v", code, body)
 	}
 }
 
@@ -80,6 +150,14 @@ func TestWorkspacePatchAlerts(t *testing.T) {
 	if off, _ := got["off"].([]any); len(off) != 1 || off[0] != "updates" {
 		t.Fatalf("alerts %v", got)
 	}
+	code, body, _ = doJSON(t, "PATCH", url, map[string]any{"alerts": map[string]any{"inbox": []string{"usage"}, "off": []string{"pause_ended"}}})
+	got, _ = body["alerts"].(map[string]any)
+	if inbox, _ := got["inbox"].([]any); code != http.StatusOK || len(inbox) != 1 || inbox[0] != "usage" {
+		t.Fatalf("levels %d %v", code, body)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(wsDir, "trebi.yaml")); !strings.Contains(string(raw), "inbox:") || !strings.Contains(string(raw), "pause_ended") {
+		t.Fatalf("trebi.yaml %s", raw)
+	}
 	raw, err := os.ReadFile(filepath.Join(wsDir, "trebi.yaml"))
 	if err != nil || !strings.Contains(string(raw), "alerts:") {
 		t.Fatalf("trebi.yaml %s %v", raw, err)
@@ -90,7 +168,8 @@ func TestWorkspacePatchAlerts(t *testing.T) {
 	}
 
 	for name, bad := range map[string]any{
-		"unknown group": map[string]any{"off": []string{"nope"}},
+		"unknown name":  map[string]any{"off": []string{"nope"}},
+		"locked kind":   map[string]any{"off": []string{"waiting"}},
 		"unknown key":   map[string]any{"mute": []string{"usage"}},
 		"both lists":    map[string]any{"off": []string{"usage"}, "on": []string{"usage"}},
 		"not an object": []string{"usage"},

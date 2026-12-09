@@ -95,13 +95,9 @@ func (s *Store) ListBus(ctx context.Context, after int64, topics []string, limit
 	return s.ListBusWith(ctx, ListBusOpts{After: after, Topics: topics, Limit: limit})
 }
 
-// ListBusWith returns event_log rows matching opts.
-func (s *Store) ListBusWith(ctx context.Context, opts ListBusOpts) ([]StreamEvent, error) {
-	if opts.Limit <= 0 {
-		opts.Limit = 100
-	}
-	q := `SELECT seq, event_id, topic, ts, trace_id, entity, entity_id, action, revision, attrs_json
-		FROM event_log WHERE seq > ?`
+// where is the WHERE clause of the topic, time, and workspace filters.
+func (opts ListBusOpts) where() (string, []any) {
+	q := "seq > ?"
 	args := []any{opts.After}
 	if len(opts.Topics) > 0 {
 		// Match exact or family prefix: "run" matches "run.created"
@@ -136,6 +132,40 @@ func (s *Store) ListBusWith(ctx context.Context, opts ListBusOpts) ([]StreamEven
 		q += ` AND (json_extract(attrs_json, '$.workspace') = ? OR json_extract(attrs_json, '$.workspace') IS NULL)`
 		args = append(args, opts.Workspace)
 	}
+	return q, args
+}
+
+// CountBus counts the event_log rows that match opts, grouped by the value of
+// one attribute. Rows without the attribute are not counted.
+func (s *Store) CountBus(ctx context.Context, opts ListBusOpts, attr string) (map[string]int, error) {
+	where, args := opts.where()
+	rows, err := s.db.QueryContext(ctx, `SELECT v, COUNT(*) FROM (
+		SELECT json_extract(attrs_json, ?) AS v FROM event_log WHERE `+where+`
+	) WHERE v IS NOT NULL GROUP BY v`, append([]any{"$." + attr}, args...)...)
+	if err != nil {
+		return nil, fmt.Errorf("count bus: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var v string
+		var n int
+		if err := rows.Scan(&v, &n); err != nil {
+			return nil, fmt.Errorf("count bus: %w", err)
+		}
+		out[v] = n
+	}
+	return out, rows.Err()
+}
+
+// ListBusWith returns event_log rows matching opts.
+func (s *Store) ListBusWith(ctx context.Context, opts ListBusOpts) ([]StreamEvent, error) {
+	if opts.Limit <= 0 {
+		opts.Limit = 100
+	}
+	where, args := opts.where()
+	q := `SELECT seq, event_id, topic, ts, trace_id, entity, entity_id, action, revision, attrs_json
+		FROM event_log WHERE ` + where
 	if opts.Desc {
 		q += " ORDER BY seq DESC LIMIT ?"
 	} else {

@@ -21,8 +21,9 @@ import (
 type notifyLayers struct {
 	c *ControlPlane
 
-	mu    sync.RWMutex
-	route []notify.Step
+	mu     sync.RWMutex
+	route  []notify.Step
+	levels notify.Levels
 
 	// cfgMod and cfgSize identify the config.yaml of the last load.
 	cfgMod  time.Time
@@ -82,17 +83,20 @@ func (l *notifyLayers) Global() notify.LayerValues {
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	return notify.LayerValues{Route: l.route, RouteSet: l.route != nil}
+	return notify.LayerValues{
+		Route: l.route, RouteSet: l.route != nil,
+		Alerts: notify.Alerts{Levels: l.levels}, AlertsSet: !l.levels.Empty(),
+	}
 }
 
-// setGlobal takes notify.route from cfg.
+// setGlobal takes notify.route and notify.alerts from cfg.
 func (l *notifyLayers) setGlobal(cfg *config.Config) {
 	if cfg == nil {
 		return
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.route = cfg.Notify.Route
+	l.route, l.levels = cfg.Notify.Route, cfg.Notify.Alerts
 }
 
 // connectorChannels tells the resolver which connectors can send.

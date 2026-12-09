@@ -93,6 +93,32 @@ defauts:
 	}
 }
 
+func TestLoad_NotifyAlerts(t *testing.T) {
+	for _, tc := range []struct{ name, doc, err string }{
+		{"good", "notify:\n  alerts:\n    inbox: [usage]\n    off: [pause_ended]\n", ""},
+		{"locked kind off", "notify:\n  alerts:\n    off: [request]\n", "notify.alerts"},
+		{"unknown name", "notify:\n  alerts:\n    on: [nope]\n", "unknown name"},
+		{"to is refused", "notify:\n  alerts:\n    to: [a@b.co]\n", "field to not found"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := withTempBase(t)
+			if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(tc.doc), 0644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load()
+			if tc.err == "" {
+				if err != nil || len(cfg.Notify.Alerts.Off) != 1 {
+					t.Fatalf("cfg %+v err %v", cfg, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Fatalf("err %v, want %q", err, tc.err)
+			}
+		})
+	}
+}
+
 func TestLoad_BadEnum(t *testing.T) {
 	dir := withTempBase(t)
 	yaml := `

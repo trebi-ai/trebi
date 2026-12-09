@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -244,6 +246,42 @@ func TestListBusWithSinceAndDesc(t *testing.T) {
 	}
 	if got[0].Seq != asc[4].Seq || got[1].Seq != asc[3].Seq {
 		t.Fatalf("since truncated: %d,%d", got[0].Seq, got[1].Seq)
+	}
+}
+
+func TestCountBus(t *testing.T) {
+	t.Parallel()
+	s := openTest(t)
+	ctx := context.Background()
+	for i, r := range []struct{ topic, ts, attrs string }{
+		{"alert.raised", "2026-01-01T10:00:00.000000Z", `{"kind":"run_failed","workspace":"a"}`},
+		{"alert.raised", "2026-01-02T10:00:00.000000Z", `{"kind":"run_failed","workspace":"b"}`},
+		{"alert.raised", "2026-01-02T11:00:00.000000Z", `{"kind":"pause_ended"}`},
+		{"alert.suppressed", "2026-01-02T12:00:00.000000Z", `{"kind":"run_failed","workspace":"a"}`},
+		{"alert.delivered", "2026-01-02T12:00:00.000000Z", `{"kind":"run_failed"}`},
+		{"alert.raised", "2026-01-02T13:00:00.000000Z", `{"subject":"no kind"}`},
+	} {
+		if _, err := s.DB().Exec(`INSERT INTO event_log (event_id, topic, ts, attrs_json) VALUES (?, ?, ?, ?)`,
+			fmt.Sprintf("e%d", i), r.topic, r.ts, r.attrs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	since, _ := time.Parse(time.RFC3339, "2026-01-02T00:00:00Z")
+	topics := []string{"alert.raised", "alert.suppressed"}
+	for _, tc := range []struct {
+		name string
+		opts store.ListBusOpts
+		want map[string]int
+	}{
+		{"topics", store.ListBusOpts{Topics: topics, Exact: true}, map[string]int{"run_failed": 3, "pause_ended": 1}},
+		{"since", store.ListBusOpts{Topics: topics, Exact: true, Since: since}, map[string]int{"run_failed": 2, "pause_ended": 1}},
+		{"workspace keeps global rows", store.ListBusOpts{Topics: topics, Exact: true, Workspace: "a"}, map[string]int{"run_failed": 2, "pause_ended": 1}},
+		{"one topic", store.ListBusOpts{Topics: []string{"alert.suppressed"}, Exact: true}, map[string]int{"run_failed": 1}},
+	} {
+		got, err := s.CountBus(ctx, tc.opts, "kind")
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %v %v, want %v", tc.name, got, err, tc.want)
+		}
 	}
 }
 
