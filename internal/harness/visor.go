@@ -127,8 +127,16 @@ func (s *Service) visor(ctx context.Context) (Visor, error) {
 
 // ReadLimits reads the plan limits of a harness through the visor. A live
 // session of the harness reads them when one exists. It returns ErrNoVisor,
-// ErrLimitsUnavailable, ErrLimitsUnsupported, or ErrNotFound.
+// ErrLimitsUnavailable, ErrLimitsEnvAccount, ErrLimitsUnsupported, or
+// ErrNotFound.
 func (s *Service) ReadLimits(ctx context.Context, name string) (agentwire.Limits, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return agentwire.Limits{}, err
+	}
+	if envAccount(cfg, name) {
+		return agentwire.Limits{}, fmt.Errorf("%s: %w", name, ErrLimitsEnvAccount)
+	}
 	v, err := s.visor(ctx)
 	if err != nil {
 		return agentwire.Limits{}, err
@@ -151,6 +159,32 @@ func (s *Service) ReadLimits(ctx context.Context, name string) (agentwire.Limits
 		})
 	}
 	return out, nil
+}
+
+// endpointEnvKeys are the env keys, per base harness, that send the harness
+// to another endpoint or account. agentwire.TokenEnvKeys gives the others.
+var endpointEnvKeys = map[string][]string{ //nolint:gochecknoglobals // static table, never mutated
+	"claude": {"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"},
+	"codex":  {"OPENAI_BASE_URL"},
+}
+
+// envAccount reports whether the env of a harness sets its account. The
+// visor probe does not get that env, so it would read the login of the
+// harness home. The vendor reads no plan limits for such an env (claude,
+// 2026-12-09).
+func envAccount(cfg *config.Config, name string) bool {
+	env := cfg.HarnessEnv(name)
+	if len(env) == 0 {
+		return false
+	}
+	base := cfg.HarnessBase(name)
+	keys := append(agentwire.TokenEnvKeys(agentwire.Harness(base)), endpointEnvKeys[base]...)
+	for _, k := range keys {
+		if env[k] != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // LimitTargets lists the enabled harnesses, bases and variants, whose login

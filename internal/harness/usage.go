@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -37,6 +38,9 @@ var (
 	// ErrLimitsUnavailable means that the harness reads limits, but this
 	// login gets no numbers, for example a saved key.
 	ErrLimitsUnavailable = errors.New("plan limits are not available for this login")
+	// ErrLimitsEnvAccount means that the harness env sets the account, so
+	// the probe would read the login of the harness home instead.
+	ErrLimitsEnvAccount = fmt.Errorf("%w: the harness env sets the account", ErrLimitsUnavailable)
 	// ErrLimitsUnsupported means that the harness version reads no limits.
 	ErrLimitsUnsupported = errors.New("this harness reads no plan limits")
 	// ErrNotFound means that the name is not a harness.
@@ -138,6 +142,22 @@ func (s *UsageStore) Record(ctx context.Context, harness string, l agentwire.Lim
 	_, err = s.st.Append(ctx, store.BusEvent{
 		Topic: "harness.usage_updated", Entity: "harness", EntityID: harness, Action: "updated",
 		Attrs: map[string]string{"harness": harness, "source": source},
+	})
+	return err
+}
+
+// DropProbe deletes the probe windows of one harness.
+func (s *UsageStore) DropProbe(ctx context.Context, harness string) error {
+	res, err := s.st.DB().ExecContext(ctx, `DELETE FROM harness_usage WHERE harness=? AND source=?`, harness, UsageSourceProbe)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return nil
+	}
+	_, err = s.st.Append(ctx, store.BusEvent{
+		Topic: "harness.usage_updated", Entity: "harness", EntityID: harness, Action: "updated",
+		Attrs: map[string]string{"harness": harness, "source": UsageSourceProbe},
 	})
 	return err
 }
@@ -434,6 +454,12 @@ func (p *UsagePoller) read(ctx context.Context, name string) (bool, error) {
 	case errors.Is(err, ErrNotFound):
 		p.forget(name)
 		return false, err
+	case errors.Is(err, ErrLimitsEnvAccount):
+		state, err = LimitsUnavailable, nil
+		// The probe rows came from the login of the harness home.
+		if derr := p.usage.DropProbe(ctx, name); derr != nil {
+			p.log.Warn("drop the probe usage", "harness", name, "err", derr)
+		}
 	case errors.Is(err, ErrLimitsUnavailable):
 		state, err = LimitsUnavailable, nil
 	case errors.Is(err, ErrLimitsUnsupported):

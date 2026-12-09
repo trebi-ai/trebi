@@ -1218,6 +1218,46 @@ func TestUsageWarningOncePerCrossing(t *testing.T) {
 	}
 }
 
+// TestUsageWarningClosedWithoutRows: a warned harness whose windows go away
+// (the probe rows were of another account) gets its warning closed.
+func TestUsageWarningClosedWithoutRows(t *testing.T) {
+	t.Parallel()
+	svc, st := testSvc(t, alerts.Options{})
+	ctx := context.Background()
+	if _, err := st.DB().ExecContext(ctx, `INSERT INTO harness_usage
+		(harness, window_key, used_percent, source, observed_at) VALUES ('claude-zai', 'weekly', 88, 'probe', '')`); err != nil {
+		t.Fatal(err)
+	}
+	open := func() int {
+		t.Helper()
+		got, err := svc.List(ctx, alerts.ListOpts{Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, it := range got.Items {
+			if it.AlertKind == string(alerts.KindUsageWarning) && it.DoneAt == nil {
+				n++
+			}
+		}
+		return n
+	}
+	svc.Tick(ctx)
+	if n := open(); n != 1 {
+		t.Fatalf("warnings = %d", n)
+	}
+	if _, err := st.DB().ExecContext(ctx, `DELETE FROM harness_usage WHERE harness='claude-zai'`); err != nil {
+		t.Fatal(err)
+	}
+	svc.Tick(ctx)
+	if n := open(); n != 0 {
+		t.Fatalf("warning stays with no usage row: %d", n)
+	}
+	if _, warned, _ := st.GetFlag("alerts.usage_warned.claude-zai"); warned {
+		t.Fatal("warned flag stays")
+	}
+}
+
 // TestUsageWarningKeptByBound: a bound above warn_at does not show that the
 // use went down, so the warning stays. A bound at or below it clears it.
 func TestUsageWarningKeptByBound(t *testing.T) {

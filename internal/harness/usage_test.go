@@ -14,6 +14,7 @@ import (
 
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
+	config "github.com/trebi-ai/trebi/internal/config"
 )
 
 var usageNow = time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
@@ -495,4 +496,49 @@ func clockedUsage(t *testing.T) (*UsageStore, *time.Time) {
 	now := usageNow
 	u.now = func() time.Time { return now }
 	return u, &now
+}
+
+func TestEnvAccount(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{Tools: config.ToolsConfig{
+		Claude: &config.ToolPin{Env: map[string]string{"GITHUB_TOKEN": "secret:gh"}},
+		Codex:  &config.ToolPin{Env: map[string]string{"OPENAI_BASE_URL": "https://example.com/v1"}},
+		Variants: map[string]*config.ToolPin{
+			"claude-token": {Base: "claude", Env: map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "secret:t"}},
+			"claude-zai":   {Base: "claude", Env: map[string]string{"ANTHROPIC_AUTH_TOKEN": "secret:z", "ANTHROPIC_BASE_URL": "https://api.z.ai/api/anthropic"}},
+			"claude-plain": {Base: "claude"},
+		},
+	}}
+	for name, want := range map[string]bool{
+		"claude": false, "claude-plain": false, "claude-token": true, "claude-zai": true, "codex": true, "grok": false,
+	} {
+		if got := envAccount(cfg, name); got != want {
+			t.Errorf("envAccount(%s) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestUsagePollerEnvAccountDropsProbe(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	u := newTestUsage(t)
+	five := agentwire.LimitWindow{Key: agentwire.WindowFiveHour, Minutes: 300, UsedPercent: 30}
+	if err := u.Record(ctx, "claude-zai", okRead(88).l, UsageSourceProbe, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.Record(ctx, "claude-zai", agentwire.Limits{Windows: []agentwire.LimitWindow{five}}, UsageSourceRun, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	src := newFakeSource(map[string]fakeRead{"claude-zai": {err: ErrLimitsEnvAccount}})
+	p := NewUsagePoller(u, src, time.Hour)
+	if res, err := p.Refresh(ctx, "claude-zai"); err != nil || len(res.Errors) != 0 {
+		t.Fatalf("refresh %+v %v", res, err)
+	}
+	if got := p.ReadState("claude-zai"); got != LimitsUnavailable {
+		t.Fatalf("state = %q", got)
+	}
+	list, _ := u.List(ctx)
+	if len(list) != 1 || len(list[0].Windows) != 1 || list[0].Windows[0].Source != UsageSourceRun {
+		t.Fatalf("want only the run window, got %+v", list)
+	}
 }
