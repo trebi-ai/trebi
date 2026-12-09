@@ -573,6 +573,30 @@ func (s *Service) Raise(ctx context.Context, opts RaiseOpts) (string, error) {
 	return s.insertItem(ctx, spec, opts, st)
 }
 
+// ListAlerts returns alert.* bus rows, newest first, optionally since.
+// A set workspace keeps rows tagged with it plus untagged (global) rows.
+func (s *Service) ListAlerts(ctx context.Context, since time.Time, limit int, workspace string) ([]store.StreamEvent, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	return s.st.ListBusWith(ctx, store.ListBusOpts{
+		Topics:    []string{"alert"},
+		Limit:     limit,
+		Since:     since,
+		Desc:      true,
+		Workspace: workspace,
+	})
+}
+
+// ResolveSubject closes the open item for subject, if any.
+func (s *Service) ResolveSubject(ctx context.Context, subject, how string) error {
+	item, err := s.findActiveBySubject(ctx, subject)
+	if err != nil || item == nil {
+		return err
+	}
+	return s.Close(ctx, item.ID, how)
+}
+
 // level is the level of the kind of an alert in its scope. With no router,
 // every alert is message.
 func (s *Service) level(ctx context.Context, o RaiseOpts) notify.KindState {
@@ -645,30 +669,6 @@ func (s *Service) findClosedOff(ctx context.Context, kind Kind, subject string) 
 func (s *Service) localMidnight() time.Time {
 	y, m, d := s.opts.Now().In(time.Local).Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, time.Local)
-}
-
-// ListAlerts returns alert.* bus rows, newest first, optionally since.
-// A set workspace keeps rows tagged with it plus untagged (global) rows.
-func (s *Service) ListAlerts(ctx context.Context, since time.Time, limit int, workspace string) ([]store.StreamEvent, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	return s.st.ListBusWith(ctx, store.ListBusOpts{
-		Topics:    []string{"alert"},
-		Limit:     limit,
-		Since:     since,
-		Desc:      true,
-		Workspace: workspace,
-	})
-}
-
-// ResolveSubject closes the open item for subject, if any.
-func (s *Service) ResolveSubject(ctx context.Context, subject, how string) error {
-	item, err := s.findActiveBySubject(ctx, subject)
-	if err != nil || item == nil {
-		return err
-	}
-	return s.Close(ctx, item.ID, how)
 }
 
 func (s *Service) cooldownKey(opts RaiseOpts) string {

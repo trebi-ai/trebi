@@ -44,24 +44,6 @@ type Levels struct {
 // Empty reports whether no list holds a name.
 func (l Levels) Empty() bool { return len(l.On) == 0 && len(l.Inbox) == 0 && len(l.Off) == 0 }
 
-// has reports whether the list names the item; case does not matter.
-func has(list []string, name string) bool {
-	return slices.ContainsFunc(list, func(s string) bool { return strings.EqualFold(s, name) })
-}
-
-// level reads the level of a name in these lists.
-func (l Levels) level(name string) (Level, bool) {
-	switch {
-	case has(l.Off, name):
-		return LevelOff, true
-	case has(l.Inbox, name):
-		return LevelInbox, true
-	case has(l.On, name):
-		return LevelMessage, true
-	}
-	return "", false
-}
-
 // LevelOf returns the level that this layer gives to kind. A kind entry beats
 // a group entry. A locked kind never goes off, and a kind that sends no
 // message never goes above inbox. ok is false when the layer names neither
@@ -90,6 +72,19 @@ func (l Levels) LevelOf(kind string) (Level, bool) {
 func (l Levels) Validate() error {
 	_, err := parseLevelLists(l.generic())
 	return err
+}
+
+// level reads the level of a name in these lists.
+func (l Levels) level(name string) (Level, bool) {
+	switch {
+	case has(l.Off, name):
+		return LevelOff, true
+	case has(l.Inbox, name):
+		return LevelInbox, true
+	case has(l.On, name):
+		return LevelMessage, true
+	}
+	return "", false
 }
 
 func (l Levels) generic() map[string]any {
@@ -154,6 +149,11 @@ func ParseLevels(v any) (Levels, bool, error) {
 	}
 	a, set, err := parseAlerts(v, false)
 	return a.Levels, set, err
+}
+
+// has reports whether the list names the item; case does not matter.
+func has(list []string, name string) bool {
+	return slices.ContainsFunc(list, func(s string) bool { return strings.EqualFold(s, name) })
 }
 
 func parseAlerts(v any, allowTo bool) (a Alerts, set bool, err error) {
