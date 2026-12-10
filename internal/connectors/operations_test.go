@@ -10,6 +10,8 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/journal"
+	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
 )
 
@@ -231,5 +233,54 @@ func TestCallOptsCallerKind(t *testing.T) {
 		if got := c.opts.CallerKind(); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.opts, got, c.want)
 		}
+	}
+}
+
+func TestHeldOperationJournal(t *testing.T) {
+	ctx := context.Background()
+	st, _, svc := openStack(t)
+	bin := filepath.Join(t.TempDir(), "fakeop")
+	script := "#!/bin/sh\ncase \"$1\" in\nok) printf '{}' ;;\nfail) exit 3 ;;\nesac\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil { //nolint:gosec // test program
+		t.Fatal(err)
+	}
+	in := &manifest.InputSchema{Type: "object", Properties: map[string]manifest.InputField{"text": {Type: "string"}}}
+	e := inline("mailer", func(m *manifest.Manifest) {
+		m.Actions = &manifest.Actions{Operations: []manifest.Operation{
+			{Name: "send", Label: "Send", Default: manifest.OpAsk, Command: []string{bin, "ok"}, Output: manifest.OutputJSON, Input: in},
+			{Name: "broken", Label: "Broken", Default: manifest.OpAsk, Command: []string{bin, "fail"}, Input: in},
+		}}
+	})
+	if _, err := svc.Create(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO job_index (id, workspace_id, name, path, kind, updated_at) VALUES ('agt_ellis', 'ws1', 'ellis', 'p', 'agent', 't')`,
+		`INSERT INTO job_index (id, workspace_id, name, path, owner_id, updated_at) VALUES ('jb_a', 'ws1', 'ellis/a', 'p', 'agt_ellis', 't')`,
+		`INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at) VALUES ('run_1', 'ws1', 'jb_a', 'running', 't', 't', 't')`,
+	} {
+		if _, err := st.DB().Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	ops := connectors.NewOperations(svc, nil, nil, nil, nil).WithJournal(journal.New(st))
+	held := func(id, op string) outbox.Row {
+		return outbox.Row{ID: id, Kind: outbox.KindOperation, Purpose: outbox.PurposeSend, WorkspaceID: "ws1", RunID: "run_1",
+			Instance: "mailer", Recipients: "ana@example.com", Subject: op,
+			Parts: []byte(`{"connection":"mailer","operation":"` + op + `","input":{"text":"See you at 9."}}`)}
+	}
+	if err := ops.Sender().Deliver(ctx, held("ob_1", "send")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ops.Sender().Deliver(ctx, held("ob_2", "broken")); err == nil {
+		t.Fatal("a failed call must fail")
+	}
+	var n int
+	var dir, run, family, ref, text string
+	if err := st.DB().QueryRow(`SELECT count(*), max(dir), max(run_id), max(family_id), max(ref), max(text) FROM journal`).Scan(&n, &dir, &run, &family, &ref, &text); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || dir != "out" || run != "run_1" || family != "agt_ellis" || ref != "ob_1" || text != "send to ana@example.com: See you at 9." {
+		t.Fatalf("rows = %d %s %s %s %s %q", n, dir, run, family, ref, text)
 	}
 }

@@ -39,7 +39,7 @@ func TestEveryTableHasAMoveRule(t *testing.T) {
 			t.Fatal(err)
 		}
 		have[name] = true
-		if !known[name] && !strings.HasPrefix(name, "state_fts_") {
+		if !known[name] && !strings.HasPrefix(name, "state_fts_") && !strings.HasPrefix(name, "journal_fts_") {
 			t.Errorf("table %s has no move rule", name)
 		}
 	}

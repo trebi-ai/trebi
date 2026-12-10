@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
@@ -18,8 +19,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/contacts"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
 )
@@ -96,6 +99,7 @@ type Operations struct {
 	ask   Asker
 	sends SendGate
 	queue HeldQueue
+	jr    *journal.Service
 	log   *slog.Logger
 }
 
@@ -108,6 +112,13 @@ type HeldQueue interface {
 // calls that name a recipient; without them, such a call is not checked.
 func NewOperations(svc *Service, kit RunKit, ask Asker, sends SendGate, queue HeldQueue) *Operations {
 	return &Operations{svc: svc, kit: kit, ask: ask, sends: sends, queue: queue, log: slog.Default().With("source", "operations")}
+}
+
+// WithJournal sets the journal that records each released held call as an
+// own message of its run. Nil records nothing.
+func (o *Operations) WithJournal(j *journal.Service) *Operations {
+	o.jr = j
+	return o
 }
 
 // OperationView is one operation with its effective state.
@@ -425,8 +436,52 @@ func (s operationSender) Deliver(ctx context.Context, row outbox.Row) error {
 	if err != nil {
 		return outbox.Permanent{Err: err}
 	}
-	_, err = o.run(ctx, "person", r, op, argv, stdin, maxOpOutput)
-	return err
+	if _, err = o.run(ctx, "person", r, op, argv, stdin, maxOpOutput); err != nil {
+		return err
+	}
+	o.journalHeld(ctx, row, r.ID, op, h.Input)
+	return nil
+}
+
+// journalHeld records a released held call as an own message of its run.
+// The outbox row has no body, so the text names the operation, the
+// recipients, and the text input. The call is done, so an error is only
+// logged.
+func (o *Operations) journalHeld(ctx context.Context, row outbox.Row, instance string, op manifest.Operation, input map[string]any) {
+	if o.jr == nil {
+		return
+	}
+	text := op.Name
+	if to := HeldRecipients(row, op); len(to) > 0 {
+		text += " to " + strings.Join(to, ", ")
+	}
+	for _, f := range []string{"text", "body", "message"} {
+		if v, ok := input[f].(string); ok && strings.TrimSpace(v) != "" {
+			text += ": " + strings.TrimSpace(v)
+			break
+		}
+	}
+	err := o.svc.st.WithTx(ctx, func(tx *sql.Tx) error {
+		e := journal.Entry{
+			WorkspaceID: row.WorkspaceID, RunID: row.RunID,
+			Place: audience.Place{Instance: instance, Room: row.Room}, Ref: row.ID, Text: text,
+		}
+		if row.Room != "" {
+			conv, _, err := o.jr.PlaceConversation(ctx, tx, row.WorkspaceID, instance, row.Room, row.Thread)
+			if err != nil {
+				return err
+			}
+			e.ConversationID = conv.ID
+		}
+		if row.RunID == "" {
+			e.OwnerID = row.WorkspaceID
+		}
+		_, err := o.jr.AppendOutTx(ctx, tx, e)
+		return err
+	})
+	if err != nil {
+		o.log.WarnContext(ctx, "journal held call", "outbox_id", row.ID, "run_id", row.RunID, "err", err)
+	}
 }
 
 // gate applies the state. A person passes ask; an agent needs an approved

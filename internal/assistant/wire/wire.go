@@ -49,6 +49,10 @@ type PromptInput struct {
 	Headless bool
 	// Attachments are the images of the turn.
 	Attachments uploads.Attachments
+	// Sender is the raw sender key of a channel turn: <instance>:<identity>.
+	Sender string
+	// NoJournal marks a text that the daemon wrote, which is not a message.
+	NoJournal bool
 }
 
 // PromptResult is the outcome of one Prompt.

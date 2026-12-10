@@ -36,6 +36,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/launch"
 	"github.com/trebi-ai/trebi/internal/machines"
 	"github.com/trebi-ai/trebi/internal/mobile"
@@ -136,6 +137,8 @@ type ControlPlane struct {
 	Conversations *conversations.Service
 	// Audience stamps the people of each room and holds the room shares.
 	Audience *audience.Service
+	// Journal records what happened for each agent family.
+	Journal  *journal.Service
 	Channels *channels.Service
 	Outbox   *outbox.Service
 	// Router resolves alert and test routes.
@@ -276,19 +279,21 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		d := cfg.Defaults.State.Resolved()
 		limits.OwnerRows, limits.OwnerBytes = d.MaxRows, d.MaxBytes
 	}
-	stateStore := state.NewStore(st.DB(), limits, r, nil)
+	jr := journal.New(st)
+	r.WithJournal(jr)
+	stateStore := state.NewStore(st.DB(), limits, r, nil).WithJournal(jr)
 	r.SetStateBriefer(stateStore)
 	ws.SetStateBriefer(stateStore)
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
 	q := dispatch.NewQueueWithClock(st, opts.Now)
-	conv := conversations.New(st).WithRuns(r).WithQueue(q).WithWorkspaces(ws)
+	conv := conversations.New(st).WithRuns(r).WithQueue(q).WithWorkspaces(ws).WithJournal(jr)
 	pol := dispatch.NewPolicy()
 	sk := skills.New(st).WithOwners(ws)
 	catalog := registry.NewLive(nil)
 	connector := connectors.New(st, ws, sk).WithUserHome(harness.UserHome()).WithVersion(opts.Version).WithConversations(r).
-		WithQueue(q).WithBatchClock(dispatch.NewBatchClock(opts.Now())).
+		WithQueue(q).WithBatchClock(dispatch.NewBatchClock(opts.Now())).WithJournal(jr).
 		WithInstall(connectors.InstallConfig{Catalog: catalog, GitHubAPI: os.Getenv(connectors.EnvGitHubAPI), GitHubLogin: connectors.NewGHLogin()})
 	aud := audience.New(st, ws, connector.IDOf)
 	conv.WithAudience(aud)
@@ -305,7 +310,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	r.WithEmail(em)
 	var alertsSvc *alerts.Service // set below; the gate reads it on use
 	sendGate := alerts.NewSendGate(func() *workspaces.Service { return ws }, func() *alerts.Service { return alertsSvc })
-	ch := channels.New(st, ob, connector, conv, sendGate)
+	ch := channels.New(st, ob, connector, conv, sendGate).WithJournal(jr)
 	connector.OnStatus(func(ctx context.Context, instance, state string) {
 		if state != protocol.StateConnected {
 			sec.Forget(instance)
@@ -317,7 +322,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	})
 	ob.Register(outbox.KindEmail, em.Outbound(), emailPolicy)
 	ob.Register(outbox.KindChannel, ch, channelPolicy)
-	connectors.NewOperations(connector, r, nil, sendGate, ob).Register(ob)
+	connectors.NewOperations(connector, r, nil, sendGate, ob).WithJournal(jr).Register(ob)
 	cl := cloudlink.New(st).WithMail(em)
 	cloudAPI := config.DefaultCloudAPIURL
 	if cfg != nil {
@@ -348,7 +353,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	artCfg := artifacts.ConfigFrom(cfg)
 	artBlobs := artifacts.NewBlobs(home.ArtifactBlobsDir(), max(artCfg.MaxBytes, artifacts.MaxDataFileBytes))
 	artSvc := artifacts.NewService(st, artBlobs, r, ws, artCfg).
-		WithOperations(connectors.NewOperations(connector, r, nil, nil, nil)).WithSchedule(sched)
+		WithOperations(connectors.NewOperations(connector, r, nil, nil, nil)).WithSchedule(sched).WithJournal(jr)
 	if key, err := artifacts.LoadLinkKey(home.ArtifactLinkKeyPath()); err != nil {
 		slog.Error("artifacts.link_key", "source", "daemon", "err", err)
 	} else {
@@ -376,6 +381,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		Reaper:         runs.NewReaper(r).WithInterval(opts.ReaperInterval),
 		Conversations:  conv,
 		Audience:       aud,
+		Journal:        jr,
 		Channels:       ch,
 		Outbox:         ob,
 		Harness:        harness.New(st, agentcli.DefaultDriver{}, harness.Options{Visor: r.HarnessVisor}),
@@ -1058,6 +1064,13 @@ func (c *ControlPlane) busPrune(ctx context.Context) {
 				c.log.Warn("artifact prune", "error", err)
 			} else if st.Versions+st.DataVersions+st.Blobs > 0 {
 				c.log.Info("artifacts pruned", "versions", st.Versions, "data_versions", st.DataVersions, "blobs", st.Blobs)
+			}
+			if c.Journal != nil {
+				if n, err := c.Journal.Prune(ctx, time.Now().UTC()); err != nil {
+					c.log.Warn("journal prune", "error", err)
+				} else if n > 0 {
+					c.log.Info("journal pruned", "rows", n)
+				}
 			}
 			if n, err := c.Decisions.Prune(ctx, time.Now().UTC()); err != nil {
 				c.log.Warn("decision prune", "error", err)

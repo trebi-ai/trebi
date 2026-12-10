@@ -19,6 +19,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -530,6 +531,7 @@ func (s *Service) recordEvent(ctx context.Context, rec *eventRecord, opts record
 	name := rec.connector
 	summary := rec.summary()
 	audienceID := s.stampEvent(ctx, rec)
+	selfWS, journalSelf := s.selfJournal(rec)
 	s.st.LockBus()
 	rec.id = ulid.Make().String()
 	rec.receivedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -554,6 +556,9 @@ func (s *Service) recordEvent(ctx context.Context, rec *eventRecord, opts record
 		if err := CountEvent(ctx, tx, rec.instance, rec.eventType, rec.receivedAt); err != nil {
 			return err
 		}
+		if journalSelf {
+			s.journalOwn(ctx, tx, rec, selfWS, audienceID)
+		}
 		_, err = store.AppendInTx(tx, store.BusEvent{
 			Topic: "event.created", Entity: "event", EntityID: rec.id, Action: "created",
 			Attrs: map[string]string{"connector": name, "instance": rec.instance},
@@ -576,6 +581,41 @@ func (s *Service) recordEvent(ctx context.Context, rec *eventRecord, opts record
 		}
 	}
 	return inserted, nil
+}
+
+// selfJournal reports whether an event is an own message that the journal
+// may record, and the workspace of its connection: the one workspace of a
+// scoped connection, else "" (any workspace).
+func (s *Service) selfJournal(rec *eventRecord) (string, bool) {
+	if s.jr == nil || !rec.self || strings.TrimSpace(rec.text) == "" || rec.room == "" {
+		return "", false
+	}
+	c, err := s.Lookup(rec.instance)
+	if err != nil || c.Scope.IsGlobal() || len(c.Scope) != 1 {
+		return "", true
+	}
+	return c.Scope[0], true
+}
+
+// journalOwn records an own message of a connection (the phone, a send:
+// direct run) when its room has a conversation. The echo of a send of Trebi
+// joins the row of that send. An error is only logged, so the event stays.
+func (s *Service) journalOwn(ctx context.Context, tx *sql.Tx, rec *eventRecord, workspaceID, audienceID string) {
+	thread := rec.thread
+	if rec.threadless {
+		thread = ""
+	}
+	conv, ok, err := s.jr.PlaceConversation(ctx, tx, workspaceID, rec.instance, rec.room, thread)
+	if err == nil && ok {
+		_, err = s.jr.AppendOutTx(ctx, tx, journal.Entry{
+			WorkspaceID: conv.WorkspaceID, OwnerID: cmp.Or(conv.OperatorID, conv.WorkspaceID), ConversationID: conv.ID,
+			Place: audience.Place{Instance: rec.instance, Room: rec.room}, Person: rec.identity,
+			AudienceID: audienceID, Ref: rec.sourceID, Text: rec.text,
+		})
+	}
+	if err != nil {
+		s.log.WarnContext(ctx, "journal own message", "connector", rec.instance, "room", rec.room, "err", err)
+	}
 }
 
 // stampEvent returns the audience id of a channel event. An event with no

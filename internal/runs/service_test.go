@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/pricing"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -2182,4 +2183,83 @@ func viewerSvc(t *testing.T) (*runs.Service, *audience.Service, *roomViewers) {
 		"c1": {"con_wa:11@lid", "con_wa:22@lid"},
 	}}
 	return svc.WithViewers(v, aud), aud, v
+}
+
+// TestTerminateTurnJournalsRunEnd: the first terminal write of a turn writes
+// one run row with the job, the status, the end reason, and the state
+// counts. A park and a second terminal write write none; the end of a parked
+// run writes one.
+func TestTerminateTurnJournalsRunEnd(t *testing.T) {
+	t.Parallel()
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := runs.New(st, nil, nil).WithJournal(journal.New(st))
+	gate := &gateStub{}
+	svc.SetParker(runs.NewParker(svc, nil, gate))
+	ctx := context.Background()
+	for _, q := range []string{
+		`INSERT INTO job_index (id, workspace_id, name, path, kind, updated_at) VALUES ('agt_ellis', 'ws1', 'ellis', 'p', 'agent', 't')`,
+		`INSERT INTO job_index (id, workspace_id, name, path, owner_id, updated_at) VALUES ('jb_a', 'ws1', 'ellis/a', 'p', 'agt_ellis', 't')`,
+	} {
+		if _, err := st.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rowsOf := func(runID string) []string {
+		t.Helper()
+		rows, err := st.DB().Query(`SELECT family_id || '|' || text FROM journal WHERE kind = 'run' AND run_id = ? ORDER BY seq`, runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var s string
+			if err := rows.Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, s)
+		}
+		return out
+	}
+
+	run, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws1", JobID: "jb_a", JobName: "ellis/a", Harness: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`INSERT INTO state_run_stats (owner_id, run_id, collection, inserted, updated, deleted) VALUES ('agt_ellis', ?, 'trips', 2, 1, 0)`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.TerminateTurn(ctx, run.ID, 0, runs.StatusComplete, runs.EndResult, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.TerminateTurn(ctx, run.ID, 0, runs.StatusFailed, runs.EndKill, nil); err != nil {
+		t.Fatal(err)
+	}
+	got := rowsOf(run.ID)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "agt_ellis|ellis/a complete (result) after ") || !strings.HasSuffix(got[0], "; state trips +2 ~1 -0") {
+		t.Fatalf("rows = %q", got)
+	}
+
+	gate.open = true
+	parked, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws1", JobID: "jb_a", JobName: "ellis/a", Harness: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.TerminateTurn(ctx, parked.ID, 0, runs.StatusComplete, runs.EndResult, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := rowsOf(parked.ID); len(got) != 0 {
+		t.Fatalf("parked rows = %q", got)
+	}
+	gate.open = false
+	if err := svc.Unpark(ctx, parked.ID, runs.EndRequestDismissed); err != nil {
+		t.Fatal(err)
+	}
+	if got := rowsOf(parked.ID); len(got) != 1 || !strings.Contains(got[0], "ellis/a complete ("+string(runs.EndRequestDismissed)+")") {
+		t.Fatalf("unparked rows = %q", got)
+	}
 }

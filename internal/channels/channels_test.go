@@ -21,6 +21,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -1391,5 +1392,47 @@ func TestChannelThreadHold(t *testing.T) {
 	_, err = f.svc.StartThread(context.Background(), channels.RoomOpts{WorkspaceID: "ws1", Connection: "whatsapp-ellis", Room: "r1", Caller: agentCaller()})
 	if !errors.As(err, &re) || re.Held || !re.Thread {
 		t.Fatalf("refuse err = %v", err)
+	}
+}
+
+func TestDeliverJournalsSend(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.svc.WithJournal(journal.New(f.st))
+	f.sendChannel(manifest.FeatureRoomsOpen)
+	for _, q := range []string{
+		`INSERT INTO job_index (id, workspace_id, name, path, kind, updated_at) VALUES ('agt_ellis', 'ws1', 'ellis', 'p', 'agent', 't')`,
+		`INSERT INTO job_index (id, workspace_id, name, path, owner_id, updated_at) VALUES ('jb_a', 'ws1', 'ellis/a', 'p', 'agt_ellis', 't')`,
+		`INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at) VALUES ('run_1', 'ws1', 'jb_a', 'running', 't', 't', 't')`,
+	} {
+		if _, err := f.st.DB().Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	ctx := context.Background()
+	send := outbox.Row{ID: "o1", WorkspaceID: "ws1", Purpose: outbox.PurposeSend, RunID: "run_1", Instance: "whatsapp-ellis", Recipients: "u7", Body: "The train is booked."}
+	if err := f.svc.Deliver(ctx, send); err != nil {
+		t.Fatal(err)
+	}
+	reply := outbox.Row{ID: "o2", WorkspaceID: "ws1", Purpose: outbox.PurposeReply, RunID: "run_1", Instance: "wa-id", Room: "r9", Body: "A reply."}
+	if err := f.svc.Deliver(ctx, reply); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := f.st.DB().Query(`SELECT dir, run_id, owner_id, family_id, instance, room, text FROM journal ORDER BY seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var dir, run, owner, family, instance, room, text string
+		if err := rows.Scan(&dir, &run, &owner, &family, &instance, &room, &text); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, strings.Join([]string{dir, run, owner, family, instance, room, text}, "|"))
+	}
+	want := []string{"out|run_1|jb_a|agt_ellis|wa-id|room-of-u7|The train is booked."}
+	if !slices.Equal(got, want) {
+		t.Fatalf("rows = %q, want %q", got, want)
 	}
 }

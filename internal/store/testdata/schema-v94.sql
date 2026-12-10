@@ -83,6 +83,11 @@ index|idx_turns_queue|run_turns|CREATE UNIQUE INDEX idx_turns_queue ON run_turns
 index|idx_turns_started|run_turns|CREATE INDEX idx_turns_started ON run_turns(started_at)
 index|idx_workspace_moves_ws|workspace_moves|CREATE INDEX idx_workspace_moves_ws ON workspace_moves(workspace_id, created_at)
 index|idx_ws_path|workspaces|CREATE UNIQUE INDEX idx_ws_path ON workspaces(path)
+index|journal_conv|journal|CREATE INDEX journal_conv ON journal(conversation_id) WHERE conversation_id <> ''
+index|journal_family_at|journal|CREATE INDEX journal_family_at ON journal(family_id, at)
+index|journal_place_at|journal|CREATE INDEX journal_place_at ON journal(instance, room, at)
+index|journal_ref|journal|CREATE INDEX journal_ref ON journal(kind, ref) WHERE ref <> ''
+index|journal_run|journal|CREATE INDEX journal_run ON journal(run_id, kind) WHERE run_id <> ''
 index|requests_open|requests|CREATE UNIQUE INDEX requests_open ON requests(run_id, source) WHERE status = 'pending'
 index|run_turns_trace|run_turns|CREATE INDEX run_turns_trace ON run_turns(trace_id)
 index|secret_activity_name_at|secret_activity|CREATE INDEX secret_activity_name_at ON secret_activity(name, at)
@@ -142,6 +147,9 @@ table|harness_usage|harness_usage|CREATE TABLE harness_usage ( harness TEXT NOT 
 table|idempotency_keys|idempotency_keys|CREATE TABLE idempotency_keys ( scope TEXT NOT NULL, key TEXT NOT NULL, result_id TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (scope, key) )
 table|inbox_items|inbox_items|CREATE TABLE "inbox_items" ( id TEXT PRIMARY KEY, kind TEXT NOT NULL, subject TEXT, title TEXT, body TEXT, hint TEXT, run_id TEXT, workspace_id TEXT, job_id TEXT, alert_kind TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, read_at TEXT, done_at TEXT, done_by TEXT, connector TEXT, actions TEXT, trace_id TEXT, escalates_at TEXT, revision INTEGER NOT NULL DEFAULT 0, email_message_id TEXT NOT NULL DEFAULT '', delivery TEXT, request_id TEXT )
 table|job_index|job_index|CREATE TABLE "job_index" ( id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'job', active INTEGER NOT NULL DEFAULT 1, harness TEXT, hash TEXT, parse_error TEXT, owner_id TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL, retired_at TEXT , folder TEXT NOT NULL DEFAULT '', archived_at TEXT)
+table|journal|journal|CREATE TABLE journal ( seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, workspace_id TEXT NOT NULL, family_id TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, dir TEXT NOT NULL DEFAULT '', run_id TEXT NOT NULL DEFAULT '', conversation_id TEXT NOT NULL DEFAULT '', instance TEXT NOT NULL DEFAULT '', room TEXT NOT NULL DEFAULT '', person TEXT NOT NULL DEFAULT '', audience_id TEXT NOT NULL DEFAULT '', ref TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, at TEXT NOT NULL )
+table|journal_fts|journal_fts|CREATE VIRTUAL TABLE journal_fts USING fts5( text, content='journal', content_rowid='seq', tokenize='unicode61 remove_diacritics 2' )
+table|journal_vocab|journal_vocab|CREATE VIRTUAL TABLE journal_vocab USING fts5vocab(journal_fts, 'row')
 table|machine_links|machine_links|CREATE TABLE machine_links ( machine_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, client_id TEXT NOT NULL, linked_at TEXT NOT NULL )
 table|machines|machines|CREATE TABLE machines ( id TEXT PRIMARY KEY, name TEXT NOT NULL, os TEXT NOT NULL DEFAULT '', arch TEXT NOT NULL DEFAULT '', device_id TEXT, is_self INTEGER NOT NULL DEFAULT 0, last_seen TEXT, visor_build TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL )
 table|mobile_clients|mobile_clients|CREATE TABLE mobile_clients ( id TEXT PRIMARY KEY, cloud_client_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, platform TEXT NOT NULL, public_key BLOB NOT NULL UNIQUE, scope TEXT NOT NULL, created_at TEXT NOT NULL, last_seen_at TEXT )

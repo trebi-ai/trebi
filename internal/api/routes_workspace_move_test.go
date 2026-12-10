@@ -17,6 +17,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/moves"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -41,6 +42,13 @@ func TestWorkspaceMoveToMachine(t *testing.T) {
 	if code, body, _ := doJSON(t, "POST", g.tgtBase+"/v1/workspaces/import", nil); code != 403 {
 		t.Fatalf("import from a person: %d %v", code, body)
 	}
+
+	if _, err := journal.New(g.srcSt).Append(context.Background(), journal.Entry{
+		WorkspaceID: g.wsID, OwnerID: g.wsID, Kind: journal.KindNote, Text: "Ação no trem: the train is booked.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srcRows := g.count(t, g.srcSt, `SELECT COUNT(*) FROM journal WHERE workspace_id = ?`, g.wsID)
 
 	mv := g.move(t)
 	if mv["phase"] != moves.PhaseDone || mv["restored"] != true {
@@ -73,6 +81,12 @@ func TestWorkspaceMoveToMachine(t *testing.T) {
 	}
 	if n := g.count(t, g.tgtSt, `SELECT COUNT(*) FROM inbox_items WHERE id = 'inb_move' AND workspace_id = ?`, g.wsID); n != 1 {
 		t.Fatalf("inbox row: %d", n)
+	}
+	if n := g.count(t, g.tgtSt, `SELECT COUNT(*) FROM journal WHERE workspace_id = ?`, g.wsID); n != srcRows || n < 2 {
+		t.Fatalf("journal rows: %d, source %d", n, srcRows)
+	}
+	if n := g.count(t, g.tgtSt, `SELECT COUNT(*) FROM journal_fts WHERE journal_fts MATCH 'acao'`); n != 1 {
+		t.Fatalf("journal search on the target: %d", n)
 	}
 	if n := g.count(t, g.tgtSt, `SELECT COUNT(*) FROM artifact_files WHERE artifact_id = 'art_move'`); n != len(bundleBlobs) {
 		t.Fatalf("artifact file rows: %d", n)

@@ -599,10 +599,13 @@ func (s *Service) endParked(ctx context.Context, runID string, status Status, en
 		if n, _ := res.RowsAffected(); n == 0 {
 			return fmt.Errorf("end parked %s: %w", runID, ErrNotParked)
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE run_turns SET status = ?, end_reason = ?
+		if _, err = tx.ExecContext(ctx, `UPDATE run_turns SET status = ?, end_reason = ?
 			WHERE run_id = ? AND n = (SELECT turn_count FROM runs WHERE id = ?) AND status = ?`,
-			string(status), string(end), runID, runID, string(StatusParked))
-		return err
+			string(status), string(end), runID, runID, string(StatusParked)); err != nil {
+			return err
+		}
+		s.journalEnd(ctx, tx, runID, status, end)
+		return nil
 	}, store.BusEvent{
 		Topic: topic, Entity: "run", EntityID: runID, Action: "updated",
 		Attrs: map[string]string{

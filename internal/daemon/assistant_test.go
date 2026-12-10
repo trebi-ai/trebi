@@ -211,3 +211,79 @@ func waitForStatus(t *testing.T, cp *daemon.ControlPlane, convID string, statuse
 		return err == nil && want[rec.Status]
 	})
 }
+
+// TestAssistantTriggerSender: a channel trigger to the assistant gives a
+// journal message row with the sender of the event. The fallback text that
+// the daemon writes gives none.
+func TestAssistantTriggerSender(t *testing.T) {
+	dir := t.TempDir()
+	stopHolders(t, dir)
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv(agentwire.FakeScriptEnv, `while IFS= read -r line; do
+echo '{"type":"result","subtype":"success","text":"done"}'
+done`)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cp := daemon.New(st, daemon.Options{QueueInterval: 20 * time.Millisecond})
+	ctx := context.Background()
+	wsPath := filepath.Join(dir, "ws")
+	if err := os.MkdirAll(wsPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := cp.Workspaces.Add(ctx, wsPath, "trig-ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := "fake"
+	if _, err := cp.Workspaces.SetAssistantOverride(ctx, ws.ID, assistant.Override{Harness: &fake}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().ExecContext(ctx, `INSERT INTO events (id, connector, instance, received_at, trace_id, identity, room)
+		VALUES ('evt-s', 'test-conn', 'test-conn', ?, 'tr', 'u1', 'k1')`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cp.Start(runCtx)
+	defer cp.Stop()
+	q := dispatch.NewQueue(st)
+	for _, item := range []*dispatch.QueueItem{
+		{Connector: "test-conn", WorkspaceID: ws.ID, JobID: ws.ID, JobName: "assistant", Kind: dispatch.KindAssistant,
+			EventID: "evt-s", ConversationKey: "k1", Prompt: "Is the train booked?", Status: dispatch.QueuePending},
+		{Connector: "test-conn", WorkspaceID: ws.ID, JobID: ws.ID, JobName: "assistant", Kind: dispatch.KindAssistant,
+			EventID: "evt-f", ConversationKey: "k2", Status: dispatch.QueuePending},
+	} {
+		if err := q.Enqueue(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+		waittest.Until(t, "the assistant item to finish", func() bool {
+			var status string
+			return st.DB().QueryRowContext(ctx, `SELECT status FROM event_queue WHERE id=?`, item.ID).Scan(&status) == nil && status == string(dispatch.QueueDone)
+		})
+	}
+	rows, err := st.DB().QueryContext(ctx, `SELECT person, text FROM journal WHERE kind='message' AND dir='in'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var person, text string
+		if err := rows.Scan(&person, &text); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, person+"|"+text)
+	}
+	if len(got) != 1 || got[0] != "test-conn:u1|Is the train booked?" {
+		t.Fatalf("journal in rows: %v", got)
+	}
+	var fallback int
+	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM conversation_messages WHERE role='user' AND text LIKE 'Event trigger%'`).Scan(&fallback); err != nil || fallback != 1 {
+		t.Fatalf("fallback user rows: %d (err %v)", fallback, err)
+	}
+}

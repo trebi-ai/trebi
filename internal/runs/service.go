@@ -25,6 +25,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/folderenv"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/pricing"
 	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -206,6 +207,7 @@ type Service struct {
 	parker     *Parker
 	viewers    viewerSource      // nil: runs get no viewer
 	aud        *audience.Service // nil: runs get no audience
+	jr         *journal.Service  // nil: run ends get no journal row
 
 	// redactors hide the secret values of each run in its output. A set
 	// outlives its turn by redactGrace, so a late transcript read stays clean.
@@ -368,6 +370,12 @@ type viewerSource interface {
 // audience service. Create and Reopen then stamp the viewer of each run.
 func (s *Service) WithViewers(v viewerSource, a *audience.Service) *Service {
 	s.viewers, s.aud = v, a
+	return s
+}
+
+// WithJournal sets the journal that records the end of each turn.
+func (s *Service) WithJournal(j *journal.Service) *Service {
+	s.jr = j
 	return s
 }
 
@@ -1134,6 +1142,7 @@ func (s *Service) TerminateTurn(ctx context.Context, id string, turn int, status
 		if err := te.write(tx); err != nil {
 			return err
 		}
+		s.journalEnd(ctx, tx, id, status, end)
 		topic := "run.updated"
 		if status == StatusFailed {
 			topic = "run.failed"
@@ -2780,4 +2789,15 @@ func (s *Service) releaseRunSecrets(runID string) {
 // could leave a part of a value.
 func (s *Service) clip(runID, text string, n int) string {
 	return trunc(s.Redactor(runID).String(text), n)
+}
+
+// journalEnd writes the run row of a turn end in tx. The run ends even when
+// the row fails, so an error is only logged.
+func (s *Service) journalEnd(ctx context.Context, tx *sql.Tx, id string, status Status, end EndReason) {
+	if s.jr == nil || status == StatusParked {
+		return
+	}
+	if err := s.jr.RunEndTx(ctx, tx, id, string(status), string(end)); err != nil {
+		s.log.WarnContext(ctx, "journal run end", "id", id, "err", err)
+	}
 }

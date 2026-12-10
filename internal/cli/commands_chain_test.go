@@ -110,7 +110,7 @@ func TestChainEndToEnd(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 	cp := daemon.New(st, daemon.Options{QueueInterval: 50 * time.Millisecond, TurnWatchInterval: 50 * time.Millisecond, ReaperInterval: 50 * time.Millisecond})
 	srv := api.New(st, api.Options{})
-	srv.BindControlPlane(cp.Runs, cp.Workspaces, cp.Connectors, cp.Schedule, cp.Alerts, cp.Files, cp.Skills, cp.Conversations, cp.Audience, cp.Harness, cp.Email, cp.Cloud, cp.Webhooks, cp.Launcher, cp.Requests, cp.ArtifactModel)
+	srv.BindControlPlane(cp.Runs, cp.Workspaces, cp.Connectors, cp.Schedule, cp.Alerts, cp.Files, cp.Skills, cp.Conversations, cp.Audience, cp.Harness, cp.Email, cp.Cloud, cp.Webhooks, cp.Launcher, cp.Requests, cp.ArtifactModel, cp.Journal)
 	srv.BindChains(cp.Chains)
 	ctx, cancel := context.WithCancel(context.Background())
 	cp.Start(ctx)

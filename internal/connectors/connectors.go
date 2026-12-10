@@ -30,6 +30,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -135,6 +136,7 @@ type Service struct {
 
 	convs  conversationProbe // nil: no conversation is open
 	aud    *audience.Service // nil: events get no audience
+	jr     *journal.Service  // nil: own messages get no journal row
 	filled sync.Map          // audience.Place → true: FillLegacy ran for the place
 
 	batchClock dispatch.BatchClock // tick times of batch triggers
@@ -306,6 +308,13 @@ func (s *Service) WithConversations(p conversationProbe) *Service {
 // on each channel event.
 func (s *Service) WithAudience(a *audience.Service) *Service {
 	s.aud = a
+	return s
+}
+
+// WithJournal sets the journal that records the own messages of a
+// connection in a room with a conversation.
+func (s *Service) WithJournal(j *journal.Service) *Service {
+	s.jr = j
 	return s
 }
 

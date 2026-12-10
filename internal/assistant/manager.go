@@ -187,6 +187,8 @@ func (m *Manager) prompt(ctx context.Context, convID string, in wire.PromptInput
 		},
 		IdempotencyKey: in.IdempotencyKey,
 		Attachments:    in.Attachments,
+		Sender:         in.Sender,
+		NoJournal:      in.NoJournal,
 	}
 	msg, dup, aerr := m.conv.AppendUser(ctx, convID, ut)
 	if aerr != nil {

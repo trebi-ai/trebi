@@ -20,6 +20,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 )
@@ -745,4 +746,48 @@ func recordMembers(t *testing.T, svc *Service, id, room string, members ...strin
 		t.Fatal(err)
 	}
 	return got
+}
+
+// TestSelfEventJournal proves that an own message in a room with a
+// conversation gives one journal row, and that a room with no conversation
+// and a duplicate event give none.
+func TestSelfEventJournal(t *testing.T) {
+	st, svc := newInternalService(t)
+	svc.WithJournal(journal.New(st))
+	for _, q := range []string{
+		`INSERT INTO conversations (id, workspace_id, key, created_at, updated_at, audience_id) VALUES ('c1','ws_1','k1','t','t','')`,
+		`INSERT INTO channel_pointers (workspace_id, connector, instance, room, conversation_id, updated_at) VALUES ('ws_1','whatsapp','con_wa','22@lid','c1','t')`,
+	} {
+		if _, err := st.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(id, room, text string) {
+		t.Helper()
+		ev := protocol.Event{ID: id, Type: "message", TS: "2026-12-10T10:00:00Z", Room: &protocol.Room{ID: room, Kind: "dm"},
+			Sender: &protocol.Sender{ID: "me@lid", Self: true}, Text: text}
+		rec := protocolRecord("whatsapp", "con_wa", ev, false)
+		if _, err := svc.recordEvent(t.Context(), &rec, recordOpts{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("m1", "22@lid", "On my way.")
+	record("m1", "22@lid", "On my way.")
+	record("m2", "99@lid", "No conversation here.")
+	rows, err := st.DB().Query(`SELECT dir, owner_id, conversation_id, room, ref, text FROM journal`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var dir, owner, conv, room, ref, text string
+		if err := rows.Scan(&dir, &owner, &conv, &room, &ref, &text); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, strings.Join([]string{dir, owner, conv, room, ref, text}, "|"))
+	}
+	if want := []string{"out|ws_1|c1|22@lid|m1|On my way."}; !slices.Equal(got, want) {
+		t.Fatalf("rows = %q, want %q", got, want)
+	}
 }

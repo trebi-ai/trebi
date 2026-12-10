@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -22,6 +23,7 @@ type Store struct {
 	limits Limits
 	clock  RunClock
 	now    func() time.Time
+	jr     *journal.Service // nil: writes get no journal row
 }
 
 // Limits caps rows, bytes, and scans. A zero field takes its default.
@@ -140,6 +142,15 @@ func NewStore(db *sql.DB, limits Limits, clock RunClock, now func() time.Time) *
 	return &Store{db: db, limits: limits, clock: clock, now: now}
 }
 
+// WithJournal sets the journal that records each write that changes rows.
+func (s *Store) WithJournal(j *journal.Service) *Store {
+	s.jr = j
+	return s
+}
+
+// journalKeys is the most keys that one journal row names.
+const journalKeys = 20
+
 func (e *BatchError) Error() string {
 	bad := map[int]bool{}
 	for _, r := range e.Rows {
@@ -182,10 +193,14 @@ func (s *Store) Put(ctx context.Context, o Owner, coll string, rows []Row, mode 
 		if len(errs) > 0 {
 			return &BatchError{Rows: errs, Total: len(rows)}
 		}
-		if res, err = s.apply(ctx, tx, o, coll, b, writes); err != nil {
+		var changed []string
+		if res, changed, err = s.apply(ctx, tx, o, coll, b, writes); err != nil {
 			return err
 		}
 		if err := s.checkOwner(ctx, tx, o.ID, len(rows)); err != nil {
+			return err
+		}
+		if err := s.journal(ctx, tx, o, "put", coll, changed); err != nil {
 			return err
 		}
 		return s.addStats(ctx, tx, o, coll, res.Inserted, res.Updated, 0)
@@ -269,7 +284,7 @@ func (s *Store) Delete(ctx context.Context, o Owner, coll string, keys []string)
 	if err := checkCollection(coll); err != nil {
 		return 0, err
 	}
-	n := 0
+	var gone []string
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		for _, part := range chunks(keys) {
 			d, err := s.remove(ctx, tx, `owner_id = ? AND collection = ? AND key IN (`+marks(len(part))+`)`,
@@ -277,11 +292,14 @@ func (s *Store) Delete(ctx context.Context, o Owner, coll string, keys []string)
 			if err != nil {
 				return err
 			}
-			n += d
+			gone = append(gone, d...)
 		}
-		return s.addStats(ctx, tx, o, coll, 0, 0, n)
+		if err := s.journal(ctx, tx, o, "delete", coll, gone); err != nil {
+			return err
+		}
+		return s.addStats(ctx, tx, o, coll, 0, 0, len(gone))
 	})
-	return n, err
+	return len(gone), err
 }
 
 // Prune removes the rows in r. Since or Until must be set.
@@ -306,15 +324,18 @@ func (s *Store) Prune(ctx context.Context, o Owner, coll string, r TimeRange) (i
 		where += ` AND ` + col + ` < ?`
 		args = append(args, formatTS(r.Until))
 	}
-	n := 0
+	var gone []string
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		if n, err = s.remove(ctx, tx, where, args...); err != nil {
+		if gone, err = s.remove(ctx, tx, where, args...); err != nil {
 			return err
 		}
-		return s.addStats(ctx, tx, o, coll, 0, 0, n)
+		if err := s.journal(ctx, tx, o, "prune", coll, gone); err != nil {
+			return err
+		}
+		return s.addStats(ctx, tx, o, coll, 0, 0, len(gone))
 	})
-	return n, err
+	return len(gone), err
 }
 
 // Drop removes all rows of a collection.
@@ -322,15 +343,18 @@ func (s *Store) Drop(ctx context.Context, o Owner, coll string) (int, error) {
 	if err := checkCollection(coll); err != nil {
 		return 0, err
 	}
-	n := 0
+	var gone []string
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		if n, err = s.remove(ctx, tx, `owner_id = ? AND collection = ?`, o.ID, coll); err != nil {
+		if gone, err = s.remove(ctx, tx, `owner_id = ? AND collection = ?`, o.ID, coll); err != nil {
 			return err
 		}
-		return s.addStats(ctx, tx, o, coll, 0, 0, n)
+		if err := s.journal(ctx, tx, o, "drop", coll, gone); err != nil {
+			return err
+		}
+		return s.addStats(ctx, tx, o, coll, 0, 0, len(gone))
 	})
-	return n, err
+	return len(gone), err
 }
 
 // Sweep removes rows past expires_at, and the rows of owners retired for more
@@ -338,15 +362,17 @@ func (s *Store) Drop(ctx context.Context, o Owner, coll string) (int, error) {
 func (s *Store) Sweep(ctx context.Context) (expired, purged int, err error) {
 	now := s.now()
 	err = s.tx(ctx, func(tx *sql.Tx) error {
-		var err error
-		if expired, err = s.remove(ctx, tx, `expires_at IS NOT NULL AND expires_at <= ?`, formatTS(now)); err != nil {
+		gone, err := s.remove(ctx, tx, `expires_at IS NOT NULL AND expires_at <= ?`, formatTS(now))
+		if err != nil {
 			return err
 		}
+		expired = len(gone)
 		const retired = `owner_id IN (SELECT id FROM job_index WHERE retired_at IS NOT NULL AND retired_at < ?)`
 		cutoff := formatTS(now.Add(-RetiredGrace))
-		if purged, err = s.remove(ctx, tx, retired, cutoff); err != nil {
+		if gone, err = s.remove(ctx, tx, retired, cutoff); err != nil {
 			return err
 		}
+		purged = len(gone)
 		if _, err := tx.ExecContext(ctx, `DELETE FROM state_run_stats WHERE `+retired, cutoff); err != nil {
 			return fmt.Errorf("state sweep stats: %w", err)
 		}
@@ -396,8 +422,9 @@ WHERE owner_id = ? AND collection = ? AND key IN (` + marks(len(part)) + `)`
 }
 
 // apply writes the planned rows and keeps state_fts in step.
-func (s *Store) apply(ctx context.Context, tx *sql.Tx, o Owner, coll string, b *batch, writes []write) (PutResult, error) {
+func (s *Store) apply(ctx context.Context, tx *sql.Tx, o Owner, coll string, b *batch, writes []write) (PutResult, []string, error) {
 	var res PutResult
+	var changed []string
 	now := formatTS(b.now)
 	expires := b.expires()
 	runID := store.NullStr(o.RunID)
@@ -412,16 +439,17 @@ func (s *Store) apply(ctx context.Context, tx *sql.Tx, o Owner, coll string, b *
 (owner_id, collection, key, value, at, created_at, updated_at, expires_at, run_id)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, o.ID, coll, w.key, w.value, w.at, now, now, expires, runID)
 			if err != nil {
-				return res, fmt.Errorf("state insert %q: %w", w.key, err)
+				return res, nil, fmt.Errorf("state insert %q: %w", w.key, err)
 			}
 			id, err := r.LastInsertId()
 			if err != nil {
-				return res, fmt.Errorf("state insert %q: %w", w.key, err)
+				return res, nil, fmt.Errorf("state insert %q: %w", w.key, err)
 			}
 			if err := s.index(ctx, tx, id, w.key, w.value); err != nil {
-				return res, err
+				return res, nil, err
 			}
 			res.Inserted++
+			changed = append(changed, w.key)
 			continue
 		}
 		created := w.old.created
@@ -429,22 +457,23 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, o.ID, coll, w.key, w.value, w.at, now, now,
 			created = now
 		}
 		if err := s.unindex(ctx, tx, w.old.rowid, w.old.key, w.old.value); err != nil {
-			return res, err
+			return res, nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE state_rows SET value = ?, at = ?, created_at = ?,
 updated_at = ?, expires_at = ?, run_id = ? WHERE rowid = ?`, w.value, w.at, created, now, expires, runID, w.old.rowid); err != nil {
-			return res, fmt.Errorf("state update %q: %w", w.key, err)
+			return res, nil, fmt.Errorf("state update %q: %w", w.key, err)
 		}
 		if err := s.index(ctx, tx, w.old.rowid, w.key, w.value); err != nil {
-			return res, err
+			return res, nil, err
 		}
 		if live {
 			res.Updated++
 		} else {
 			res.Inserted++
 		}
+		changed = append(changed, w.key)
 	}
-	return res, nil
+	return res, changed, nil
 }
 
 // checkOwner fails the Put when the owner is over its row or byte limit.
@@ -484,32 +513,34 @@ deleted = state_run_stats.deleted + excluded.deleted`, o.ID, o.RunID, coll, ins,
 }
 
 // remove deletes the rows that match where, and their state_fts entries.
-func (s *Store) remove(ctx context.Context, tx *sql.Tx, where string, args ...any) (int, error) {
+func (s *Store) remove(ctx context.Context, tx *sql.Tx, where string, args ...any) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT rowid, key, value FROM state_rows WHERE `+where, args...)
 	if err != nil {
-		return 0, fmt.Errorf("state remove: %w", err)
+		return nil, fmt.Errorf("state remove: %w", err)
 	}
 	var gone []stored
 	for rows.Next() {
 		var r stored
 		if err := rows.Scan(&r.rowid, &r.key, &r.value); err != nil {
 			_ = rows.Close() // the scan error wins
-			return 0, fmt.Errorf("state remove: %w", err)
+			return nil, fmt.Errorf("state remove: %w", err)
 		}
 		gone = append(gone, r)
 	}
 	if err := closeRows(rows); err != nil {
-		return 0, fmt.Errorf("state remove: %w", err)
+		return nil, fmt.Errorf("state remove: %w", err)
 	}
+	keys := make([]string, 0, len(gone))
 	for _, r := range gone {
+		keys = append(keys, r.key)
 		if err := s.unindex(ctx, tx, r.rowid, r.key, r.value); err != nil {
-			return 0, err
+			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM state_rows WHERE rowid = ?`, r.rowid); err != nil {
-			return 0, fmt.Errorf("state remove: %w", err)
+			return nil, fmt.Errorf("state remove: %w", err)
 		}
 	}
-	return len(gone), nil
+	return keys, nil
 }
 
 func (s *Store) index(ctx context.Context, tx *sql.Tx, rowid int64, key, value string) error {
@@ -599,4 +630,20 @@ func closeRows(rows *sql.Rows) error {
 		return err
 	}
 	return rows.Close()
+}
+
+// journal records one write that changed rows: op, collection, and keys.
+func (s *Store) journal(ctx context.Context, tx *sql.Tx, o Owner, op, coll string, keys []string) error {
+	if s.jr == nil || len(keys) == 0 {
+		return nil
+	}
+	text := op + " " + coll + ": " + strings.Join(keys[:min(len(keys), journalKeys)], ", ")
+	if len(keys) > journalKeys {
+		text += fmt.Sprintf(" (+%d more)", len(keys)-journalKeys)
+	}
+	_, err := s.jr.AppendTx(ctx, tx, journal.Entry{
+		WorkspaceID: o.WorkspaceID, OwnerID: o.ID, Kind: journal.KindState, RunID: o.RunID,
+		AudienceID: journal.Record, Ref: coll, Text: text, At: s.now(),
+	})
+	return err
 }

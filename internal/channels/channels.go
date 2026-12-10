@@ -7,6 +7,7 @@ package channels
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,11 +17,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -71,6 +74,7 @@ type Service struct {
 	convs *conversations.Service
 	turns LiveTurns
 	gate  SendGate
+	jr    *journal.Service
 	log   *slog.Logger
 
 	mu     sync.Mutex
@@ -102,6 +106,13 @@ func New(st *store.Store, ob *outbox.Service, conn Sessions, convs *conversation
 // every conversation with a live session or run counts as busy.
 func (s *Service) WithLiveTurns(t LiveTurns) *Service {
 	s.turns = t
+	return s
+}
+
+// WithJournal sets the journal that records each send of a run. Nil
+// records nothing.
+func (s *Service) WithJournal(j *journal.Service) *Service {
+	s.jr = j
 	return s
 }
 
@@ -215,6 +226,7 @@ func (s *Service) Deliver(ctx context.Context, r outbox.Row) error {
 	}
 	if r.Purpose == outbox.PurposeSend {
 		s.remember(r.ID, ids)
+		s.journalSend(ctx, r, instance, room, ids)
 	}
 	return nil
 }
@@ -397,4 +409,35 @@ SELECT DISTINCT conversation_id FROM runs WHERE conversation_id IS NOT NULL AND 
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// journalSend records one send of a run as an own message. A reply has its
+// row from the conversation. The send is done, so an error is only logged.
+// The outbox clears the body after the send, and the message ids live only
+// in the sent cache, so the row is written here.
+func (s *Service) journalSend(ctx context.Context, r outbox.Row, instance, room string, ids []string) {
+	if s.jr == nil {
+		return
+	}
+	err := s.st.WithTx(ctx, func(tx *sql.Tx) error {
+		conv, _, err := s.jr.PlaceConversation(ctx, tx, r.WorkspaceID, instance, room, r.Thread)
+		if err != nil {
+			return err
+		}
+		e := journal.Entry{
+			WorkspaceID: r.WorkspaceID, RunID: r.RunID, ConversationID: conv.ID,
+			Place: audience.Place{Instance: instance, Room: room}, Text: r.Body,
+		}
+		if len(ids) > 0 {
+			e.Ref = ids[0]
+		}
+		if r.RunID == "" {
+			e.OwnerID = cmp.Or(conv.OperatorID, r.WorkspaceID)
+		}
+		_, err = s.jr.AppendOutTx(ctx, tx, e)
+		return err
+	})
+	if err != nil {
+		s.log.WarnContext(ctx, "journal send", "outbox_id", r.ID, "run_id", r.RunID, "err", err)
+	}
 }
