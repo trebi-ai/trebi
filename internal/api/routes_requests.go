@@ -222,7 +222,7 @@ func answerer(r *http.Request, via string) (by, surface string) {
 }
 
 func (s *Server) handleRequestAnswer(w http.ResponseWriter, r *http.Request) {
-	if rejectAnyRunToken(w, r) {
+	if rejectAnyRunToken(w, r, "answer a request") {
 		return
 	}
 	var body struct {
@@ -253,7 +253,7 @@ func (s *Server) handleRequestAnswer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRequestDismiss(w http.ResponseWriter, r *http.Request) {
-	if rejectAnyRunToken(w, r) {
+	if rejectAnyRunToken(w, r, "dismiss a request") {
 		return
 	}
 	by, _ := answerer(r, "")

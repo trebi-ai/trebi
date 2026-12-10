@@ -1024,7 +1024,7 @@ func (s *Server) handleArtifactDeliveries(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleArtifactAsk(w http.ResponseWriter, r *http.Request) {
-	if rejectAnyRunToken(w, r) {
+	if rejectAnyRunToken(w, r, "ask the chat of an artifact") {
 		return
 	}
 	a, ok := s.artifactFor(w, r)
@@ -1049,7 +1049,7 @@ func (s *Server) handleArtifactAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleArtifactChat(w http.ResponseWriter, r *http.Request) {
-	if rejectAnyRunToken(w, r) {
+	if rejectAnyRunToken(w, r, "use the chat of an artifact") {
 		return
 	}
 	a, ok := s.artifactFor(w, r)
@@ -1418,7 +1418,7 @@ func (s *Server) writeBridgeErr(w http.ResponseWriter, err error) {
 // handleArtifactBridge answers the hello and the requests of the host shell
 // of a page. The content link in the body is the credential for the page.
 func (s *Server) handleArtifactBridge(w http.ResponseWriter, r *http.Request) {
-	if rejectAnyRunToken(w, r) {
+	if rejectAnyRunToken(w, r, "open the page bridge") {
 		return
 	}
 	var body artifacts.BridgeCall
@@ -1449,7 +1449,7 @@ func (s *Server) handleArtifactBridge(w http.ResponseWriter, r *http.Request) {
 // that waits. A denial is a 200 with the decision; the host sends the error
 // frame to the page.
 func (s *Server) handleArtifactBridgeConfirm(w http.ResponseWriter, r *http.Request) {
-	if rejectAnyRunToken(w, r) {
+	if rejectAnyRunToken(w, r, "confirm a page write") {
 		return
 	}
 	var body artifacts.ConfirmCall

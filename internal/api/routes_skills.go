@@ -453,7 +453,7 @@ func (s *Server) handleSkillMove(w http.ResponseWriter, r *http.Request) {
 // handleSkillApprove makes a pending skill active. Only a person or the
 // assistant approves; a run cannot approve its own skill.
 func (s *Server) handleSkillApprove(w http.ResponseWriter, r *http.Request) {
-	if rejectAnyRunToken(w, r) {
+	if rejectAnyRunToken(w, r, "approve a skill") {
 		return
 	}
 	ref, ok := s.skillRef(w, r, true)

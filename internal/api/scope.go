@@ -132,9 +132,10 @@ func rejectAnyAgentScope(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // rejectAnyRunToken refuses a job or agent run. The assistant and humans pass.
-func rejectAnyRunToken(w http.ResponseWriter, r *http.Request) bool {
+// action names what the run tried, for example "share an artifact".
+func rejectAnyRunToken(w http.ResponseWriter, r *http.Request, action string) bool {
 	if a, ok := tools.ActorFrom(r.Context()); ok && a.RunID != "" && a.Kind != "assistant" {
-		writeForbidden(w, "a job run cannot answer a request")
+		writeForbidden(w, "a run cannot "+action+"; ask the user to do it")
 		return true
 	}
 	return false
