@@ -91,10 +91,25 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 		return nil, err
 	}
 	m.store.Bind(conv.ID, redact.New(used))
+	// The agent can call the trebi API while it starts (codex opens its MCP
+	// clients on thread/start), so the token must be valid first.
+	prevStatus := ""
+	if _, err := m.store.Update(ctx, conv.ID, func(r *Record) {
+		prevStatus = r.Status
+		r.ActorTokenHash = tokenHash
+		r.Status = StatusStarting
+	}); err != nil {
+		m.store.Unbind(conv.ID)
+		return nil, err
+	}
 	started := false
 	defer func() {
 		if !started {
 			m.store.Unbind(conv.ID)
+			_, _ = m.store.Update(context.WithoutCancel(ctx), conv.ID, func(r *Record) {
+				r.ActorTokenHash = ""
+				r.Status = prevStatus
+			})
 		}
 	}()
 
@@ -114,6 +129,11 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 	}
 	if mode == ModeAutoEdit {
 		req.Permissions.AllowTools = []string{"mcp__trebi__*"}
+	}
+	if mode == ModeAuto && wire.BaseHarness(harness) == string(agentwire.Codex) {
+		// The wire default is workspace-write, which blocks the network and
+		// the trebi API. In an ask mode codex asks before it leaves it.
+		req.Raw = map[string]any{"sandbox": "danger-full-access"}
 	}
 	if harness == HarnessNative {
 		// Native runs in-process: no run token, no MCP URL injection. The
@@ -182,8 +202,6 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 		if v := sess.VendorID(); v != "" {
 			r.VendorID = v
 		}
-		r.ActorTokenHash = tokenHash
-		r.Status = StatusStarting
 		r.Model = eff.Model
 		r.Effort = eff.Effort
 		r.Mode = mode
@@ -241,7 +259,7 @@ func (m *Manager) startVisor(ctx context.Context, conv *conversations.Conversati
 	}
 	spec := agentvisor.StartSpec{
 		Kind: agentvisor.KindWire, Harness: string(req.Harness), WorkingDir: req.WorkingDir, Env: req.Env,
-		Model: req.Model, Effort: req.Effort, Instructions: req.Instructions, ResumeID: req.SessionID,
+		Model: req.Model, Effort: req.Effort, Instructions: req.Instructions, ResumeID: req.SessionID, Raw: req.Raw,
 		Permissions: agentvisor.Permissions{Mode: req.Permissions.Mode, AllowTools: req.Permissions.AllowTools},
 		Labels:      map[string]string{LabelAssistant: "true", LabelConversation: conv.ID, LabelWorkspace: conv.Workspace},
 		// A daemon at debug level keeps every stream fragment in the frame log.

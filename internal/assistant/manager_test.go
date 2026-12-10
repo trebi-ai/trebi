@@ -50,10 +50,11 @@ func (f *fakeInbox) calls() []string {
 
 // countingRT counts Start and Resume calls over the real runtime.
 type countingRT struct {
-	inner  agentRuntime
-	starts int
-	resume int
-	mu     sync.Mutex
+	inner   agentRuntime
+	starts  int
+	resume  int
+	onStart func(agentwire.StartRequest)
+	mu      sync.Mutex
 }
 
 // agentRuntime mirrors the manager's consumer interface for tests.
@@ -70,7 +71,11 @@ func (c *countingRT) Detect(ctx context.Context, h agentwire.Harness) (agentwire
 func (c *countingRT) Start(ctx context.Context, req agentwire.StartRequest) (agentwire.Session, error) {
 	c.mu.Lock()
 	c.starts++
+	onStart := c.onStart
 	c.mu.Unlock()
+	if onStart != nil {
+		onStart(req)
+	}
 	return c.inner.Start(ctx, req)
 }
 
@@ -214,6 +219,25 @@ func TestFirstPromptStartsAndSecondReuses(t *testing.T) {
 	rec, _ := env.mgr.Session(ctx, convID)
 	if rec.Prompts != 2 {
 		t.Fatalf("prompts=%d", rec.Prompts)
+	}
+}
+
+// An agent can call the trebi API while it starts, so its token is valid before
+// the start.
+func TestRunTokenValidDuringStart(t *testing.T) {
+	env := newEnv(t, assistant.ResolverTiming{})
+	ctx := context.Background()
+	convID := env.conversation(t)
+	sessions := assistant.NewStore(env.st)
+	var startErr error
+	env.rt.onStart = func(req agentwire.StartRequest) {
+		_, startErr = sessions.ByTokenHash(ctx, runs.HashActorToken(req.Env["TREBI_RUN_TOKEN"]))
+	}
+	if _, err := env.mgr.Prompt(ctx, convID, assistant.PromptInput{Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if startErr != nil {
+		t.Fatalf("token during start: %v", startErr)
 	}
 }
 

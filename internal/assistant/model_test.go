@@ -22,6 +22,8 @@ tools:
   codex:
     model: glm-5.4
   opencode: {}
+  claude-work:
+    base: claude
 `
 	if err := os.WriteFile(filepath.Join(base, "config.yaml"), []byte(config), 0o644); err != nil {
 		t.Fatal(err)
@@ -37,7 +39,7 @@ tools:
 		{"native keeps the assistant model", wire.HarnessNative, "opus"},
 		{"pinned harness uses its own model", "codex", "glm-5.4"},
 		{"pinned harness without a model uses the harness default", "opencode", ""},
-		{"unknown harness keeps the model", "martian", "opus"},
+		{"harness with no tools entry uses the harness default", "opencode2", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -45,5 +47,9 @@ tools:
 				t.Fatalf("modelForSession(%q) = %q, want %q", tc.harness, got, tc.want)
 			}
 		})
+	}
+	variant := Effective{Settings: Settings{Model: "opus"}, Resolved: "claude-work"}
+	if got := modelForSession(variant, "claude"); got != "opus" {
+		t.Fatalf("a harness with the base of the resolved variant: got %q, want opus", got)
 	}
 }
