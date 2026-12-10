@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 98
+const SchemaVersion = 99
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -319,6 +319,34 @@ func migrations() []string {
 		DROP TABLE m98_aud;
 		DROP TABLE m98_ui;
 		DROP TABLE m98_conv;`,
+		// 99: the journal records what happened for an agent family. seq is an explicit INTEGER PRIMARY KEY, so a VACUUM keeps the rowid of journal_fts. The service writes the FTS entries in Go, as for state_fts. FTS5 is SQLite only; state_fts is the precedent.
+		`CREATE TABLE journal (
+			seq             INTEGER PRIMARY KEY,
+			id              TEXT NOT NULL UNIQUE,
+			workspace_id    TEXT NOT NULL,
+			family_id       TEXT NOT NULL,
+			owner_id        TEXT NOT NULL DEFAULT '',
+			kind            TEXT NOT NULL,
+			dir             TEXT NOT NULL DEFAULT '',
+			run_id          TEXT NOT NULL DEFAULT '',
+			conversation_id TEXT NOT NULL DEFAULT '',
+			instance        TEXT NOT NULL DEFAULT '',
+			room            TEXT NOT NULL DEFAULT '',
+			person          TEXT NOT NULL DEFAULT '',
+			audience_id     TEXT NOT NULL DEFAULT '',
+			ref             TEXT NOT NULL DEFAULT '',
+			text            TEXT NOT NULL,
+			at              TEXT NOT NULL
+		);
+		CREATE INDEX journal_family_at ON journal(family_id, at);
+		CREATE INDEX journal_conv ON journal(conversation_id) WHERE conversation_id <> '';
+		CREATE INDEX journal_run ON journal(run_id, kind) WHERE run_id <> '';
+		CREATE INDEX journal_place_at ON journal(instance, room, at);
+		CREATE INDEX journal_ref ON journal(kind, ref) WHERE ref <> '';
+		CREATE VIRTUAL TABLE journal_fts USING fts5(
+			text, content='journal', content_rowid='seq', tokenize='unicode61 remove_diacritics 2'
+		);
+		CREATE VIRTUAL TABLE journal_vocab USING fts5vocab(journal_fts, 'row');`,
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/visor"
@@ -710,4 +711,99 @@ func (f audFixture) audienceOf(t *testing.T, msgID string) string {
 		t.Fatal(err)
 	}
 	return id
+}
+
+// journalRow is one journal row as the writer tests read it.
+type journalRow struct {
+	kind, dir, owner, run, conv, instance, room, person, audience, ref, text string
+}
+
+func (f audFixture) journal(t *testing.T, convID string) []journalRow {
+	t.Helper()
+	rows, err := f.st.DB().Query(`SELECT kind, dir, owner_id, run_id, conversation_id, instance, room, person, audience_id, ref, text
+		FROM journal WHERE conversation_id = ? ORDER BY seq`, convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []journalRow
+	for rows.Next() {
+		var r journalRow
+		if err := rows.Scan(&r.kind, &r.dir, &r.owner, &r.run, &r.conv, &r.instance, &r.room, &r.person, &r.audience, &r.ref, &r.text); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func TestConversationWritesJournal(t *testing.T) {
+	t.Parallel()
+	f := newAudFixture(t)
+	f.svc.WithJournal(journal.New(f.st))
+	ctx := t.Context()
+	emma := f.stamp(t, "22@lid", "con_wa:22@lid")
+	dm := f.conv(t, "22@lid")
+	addr := conversations.Address{Connector: "whatsapp", Instance: "con_wa", Room: "22@lid"}
+
+	in, _, err := f.svc.AppendUser(ctx, dm, conversations.UserTurn{Text: "Is the train booked?", Address: addr, Sender: "con_wa:22@lid", AudienceID: emma})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.AppendUser(ctx, dm, conversations.UserTurn{Text: "Event trigger whatsapp fired.", Address: addr, NoJournal: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.AppendSystem(ctx, dm, "a compaction recap"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.svc.AppendAssistant(ctx, dm, 1, "Yes, for Dec 29.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same own text within 15 minutes is one message (the echo rule).
+	if _, err := f.svc.AppendAssistant(ctx, dm, 2, "Yes, for Dec 29."); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.svc.IngestAssistantTurns(ctx, "run_1", dm, []conversations.IncomingTurn{{Role: "assistant", Text: "Booked."}}); err != nil || n != 1 {
+		t.Fatalf("ingest: %d %v", n, err)
+	}
+	if n, err := f.svc.IngestAssistantTurnsAt(ctx, "run_1", dm, -1, []conversations.IncomingTurn{{Role: "assistant", Text: "Booked."}}); err != nil || n != 0 {
+		t.Fatalf("duplicate ingest: %d %v", n, err)
+	}
+
+	got := f.journal(t, dm)
+	want := []journalRow{
+		{kind: "message", dir: "in", owner: "ws", conv: dm, instance: "con_wa", room: "22@lid", person: "con_wa:22@lid", audience: emma, ref: in.ID, text: "Is the train booked?"},
+		{kind: "message", dir: "out", owner: "ws", conv: dm, instance: "con_wa", room: "22@lid", audience: emma, ref: out.ID, text: "Yes, for Dec 29."},
+		{kind: "message", dir: "out", owner: "ws", run: "run_1", conv: dm, instance: "con_wa", room: "22@lid", audience: emma, text: "Booked."},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("rows: %+v", got)
+	}
+	for i := range want {
+		got[i].ref = map[bool]string{true: got[i].ref, false: ""}[want[i].ref != ""]
+		if got[i] != want[i] {
+			t.Errorf("row %d: %+v, want %+v", i, got[i], want[i])
+		}
+	}
+
+	// A UI chat row is a row of the admins at the UI place.
+	ui := f.conv(t)
+	if _, _, err := f.svc.AppendUser(ctx, ui, conversations.UserTurn{Text: "Plan the trip", Address: conversations.Address{Connector: "ui", Room: "panel"}}); err != nil {
+		t.Fatal(err)
+	}
+	if rows := f.journal(t, ui); len(rows) != 1 || rows[0].instance != audience.InstanceUI || rows[0].room != ui || rows[0].person != "admins" {
+		t.Fatalf("UI row: %+v", rows)
+	}
+
+	if err := f.svc.Delete(ctx, dm); err != nil {
+		t.Fatal(err)
+	}
+	if rows := f.journal(t, dm); len(rows) != 0 {
+		t.Fatalf("after delete: %+v", rows)
+	}
+	var fts int
+	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM journal_fts WHERE journal_fts MATCH 'booked'`).Scan(&fts); err != nil || fts != 0 {
+		t.Fatalf("index after delete: %d (err %v)", fts, err)
+	}
 }

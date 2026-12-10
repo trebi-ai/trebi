@@ -14,6 +14,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/dispatch"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/uploads"
@@ -204,7 +205,7 @@ func (s *Service) Send(ctx context.Context, convID string, opts SendOpts) (*Send
 		}
 		res, err := s.assistant.Prompt(ctx, convID, wire.PromptInput{
 			Text: opts.Text, Connector: opts.Connector, Instance: opts.Instance, Room: opts.Room, Thread: opts.Thread,
-			IdempotencyKey: opts.IdempotencyKey, Attachments: opts.Attachments,
+			IdempotencyKey: opts.IdempotencyKey, Attachments: opts.Attachments, Sender: opts.Sender,
 		})
 		if err != nil {
 			return nil, err
@@ -248,7 +249,7 @@ func (s *Service) AppendUser(ctx context.Context, convID string, in UserTurn) (M
 	}
 	msg, err := s.insertUserMessage(ctx, conv, SendOpts{
 		Text: in.Text, Address: in.Address, IdempotencyKey: in.IdempotencyKey, Attachments: in.Attachments,
-		audienceID: in.AudienceID,
+		audienceID: in.AudienceID, Sender: in.Sender, noJournal: in.NoJournal,
 	}, in.Text)
 	if err != nil {
 		if uniqueViolation(err) && in.IdempotencyKey != "" {
@@ -270,28 +271,54 @@ func (s *Service) AppendAssistant(ctx context.Context, convID string, turn int, 
 	if err != nil {
 		return Message{}, err
 	}
-	viewer := s.viewerOrLegacy(ctx, conv, nil)
-	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
-	id := ulid.Make().String()
-	_, err = s.st.DB().ExecContext(ctx, `INSERT INTO conversation_messages
-		(id, conversation_id, role, text, turn_index, created_at, audience_id)
-		VALUES (?,?,?,?,?,?,?)
-		ON CONFLICT DO NOTHING`,
-		id, convID, RoleAssistant, text, turn, nowStr, viewer)
-	if err != nil {
-		return Message{}, err
-	}
-	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE conversations SET last_activity_at=?, updated_at=?, revision=revision+1,
-			audience_id=COALESCE(NULLIF(?,''), audience_id) WHERE id=?`, nowStr, nowStr, viewer, convID)
-		return err
-	}, store.BusEvent{
-		Topic: "conversation.updated", Entity: "conversation", EntityID: convID, Action: "updated",
-	})
+	id, _, err := s.insertAssistantRow(ctx, conv, "", turn, text)
 	if err != nil {
 		return Message{}, err
 	}
 	return s.messageByID(ctx, id)
+}
+
+// insertAssistantRow stores one assistant row, its journal row, and the
+// conversation update in one transaction. A duplicate (the same run or
+// conversation and turn) writes nothing and reports false.
+func (s *Service) insertAssistantRow(ctx context.Context, conv *Conversation, runID string, turn int, text string) (string, bool, error) {
+	viewer := s.viewerOrLegacy(ctx, conv, nil)
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339Nano)
+	id := ulid.Make().String()
+	inserted := false
+	err := s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `INSERT INTO conversation_messages
+			(id, conversation_id, role, text, run_id, turn_index, created_at, audience_id)
+			VALUES (?,?,?,?,?,?,?,?)
+			ON CONFLICT DO NOTHING`,
+			id, conv.ID, RoleAssistant, text, store.NullStr(runID), turn, nowStr, viewer.ID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
+		}
+		inserted = true
+		if s.jr != nil && strings.TrimSpace(text) != "" {
+			e := journal.Entry{
+				WorkspaceID: conv.Workspace, OwnerID: conv.journalOwner(), RunID: runID, ConversationID: conv.ID,
+				Place: s.outPlace(ctx, conv, viewer), AudienceID: viewer.ID, Ref: id, Text: text, At: now,
+			}
+			if _, err := s.jr.AppendOutTx(ctx, tx, e); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE conversations SET last_activity_at=?, updated_at=?, revision=revision+1,
+			audience_id=COALESCE(NULLIF(?,''), audience_id) WHERE id=?`, nowStr, nowStr, viewer.ID, conv.ID); err != nil {
+			return err
+		}
+		_, err = store.AppendInTx(tx, store.BusEvent{
+			Topic: "conversation.updated", Entity: "conversation", EntityID: conv.ID, Action: "updated",
+		})
+		return err
+	})
+	return id, inserted, err
 }
 
 // LastAssistantRow returns the newest assistant row up to turn.
@@ -350,6 +377,11 @@ func (s *Service) Delete(ctx context.Context, convID string) error {
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM conversation_messages WHERE conversation_id=?`, convID); err != nil {
 			return err
+		}
+		if s.jr != nil {
+			if _, err := s.jr.ForgetTx(ctx, tx, journal.Forget{ConversationID: convID}); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(`DELETE FROM conversation_channels WHERE conversation_id=?`, convID); err != nil {
 			return err
@@ -436,7 +468,7 @@ func (s *Service) AppendSystem(ctx context.Context, convID, text string) error {
 	if err != nil {
 		return err
 	}
-	viewer := s.viewerOrLegacy(ctx, conv, nil)
+	viewer := s.viewerOrLegacy(ctx, conv, nil).ID
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	id := ulid.Make().String()
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
@@ -465,7 +497,7 @@ func (s *Service) insertUserMessage(ctx context.Context, conv *Conversation, opt
 	if len(opts.Attachments) > 0 {
 		msg.Attachments = opts.Attachments.IDs()
 	}
-	viewer := s.viewerOrLegacy(ctx, conv, &opts.Address)
+	viewer := s.viewerOrLegacy(ctx, conv, &opts.Address).ID
 	rowAudience := viewer
 	if s.aud != nil {
 		rowAudience = cmp.Or(opts.audienceID, viewer)
@@ -483,6 +515,11 @@ func (s *Service) insertUserMessage(ctx context.Context, conv *Conversation, opt
 				return err
 			}
 		}
+		if s.jr != nil && !opts.noJournal && text != "" {
+			if _, err := s.jr.AppendTx(ctx, tx, s.userEntry(conv, opts, msg, rowAudience)); err != nil {
+				return err
+			}
+		}
 		_, err := tx.Exec(`UPDATE conversations SET last_activity_at=?, updated_at=?, revision=revision+1,
 			audience_id=COALESCE(NULLIF(?,''), audience_id) WHERE id=?`, nowStr, nowStr, viewer, conv.ID)
 		return err
@@ -490,6 +527,22 @@ func (s *Service) insertUserMessage(ctx context.Context, conv *Conversation, opt
 		Topic: "conversation.updated", Entity: "conversation", EntityID: conv.ID, Action: "updated",
 	})
 	return msg, err
+}
+
+// userEntry is the journal row of a user message: the channel room and its
+// sender, or the UI place and the admins.
+func (s *Service) userEntry(conv *Conversation, opts SendOpts, msg Message, audienceID string) journal.Entry {
+	e := journal.Entry{
+		WorkspaceID: conv.Workspace, OwnerID: conv.journalOwner(), Kind: journal.KindMessage, Dir: journal.DirIn,
+		ConversationID: conv.ID, Person: opts.Sender, AudienceID: audienceID, Ref: msg.ID, Text: msg.Text, At: msg.CreatedAt,
+	}
+	if a := opts.normal(); a.Room != "" && uiWindow(a) == 0 {
+		e.Place = audience.Place{Instance: a.Instance, Room: a.Room}
+	} else {
+		e.Place = audience.UIPlace(conv.ID)
+		e.Person = cmp.Or(e.Person, string(audience.Admins))
+	}
+	return e
 }
 
 func (s *Service) deliver(ctx context.Context, conv *Conversation, text string, atts uploads.Attachments) (delivery, runID, queueID string, err error) {
@@ -614,7 +667,7 @@ func (s *Service) SendHop(ctx context.Context, o HopSend) (*HopResult, error) {
 		return nil, err
 	}
 	msg, err := s.insertUserMessage(ctx, conv, SendOpts{
-		Text: text, Address: o.Address, HopID: o.HopID, audienceID: s.senderViewer(ctx, o),
+		Text: text, Address: o.Address, HopID: o.HopID, audienceID: s.senderViewer(ctx, o), Sender: s.hopSender(ctx, o),
 	}, text)
 	if err != nil {
 		return nil, err
@@ -672,6 +725,18 @@ func (s *Service) senderViewer(ctx context.Context, o HopSend) string {
 	return v.ID
 }
 
+// hopSender is the agent of the run that sends a hop, or "".
+func (s *Service) hopSender(ctx context.Context, o HopSend) string {
+	if o.FromRunID == "" || s.runs == nil {
+		return ""
+	}
+	run, err := s.runs.Get(ctx, o.FromRunID)
+	if err != nil {
+		return ""
+	}
+	return run.JobID
+}
+
 // sameTrace reports whether the open turn of run is in the chain traceID.
 func (s *Service) sameTrace(ctx context.Context, run *runs.Run, traceID string) bool {
 	t, err := s.runs.Turn(ctx, run.ID, run.TurnCount)
@@ -693,33 +758,8 @@ func (s *Service) TurnReply(ctx context.Context, convID, runID string, since tim
 }
 
 func (s *Service) insertAssistantTurn(ctx context.Context, conv *Conversation, runID string, turnIndex int, text string) (bool, error) {
-	convID := conv.ID
-	viewer := s.viewerOrLegacy(ctx, conv, nil)
-	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
-	id := ulid.Make().String()
-	res, err := s.st.DB().ExecContext(ctx, `INSERT INTO conversation_messages
-		(id, conversation_id, role, text, run_id, turn_index, created_at, audience_id)
-		VALUES (?,?,?,?,?,?,?,?)
-		ON CONFLICT DO NOTHING`,
-		id, convID, RoleAssistant, text, runID, turnIndex, nowStr, viewer)
-	if err != nil {
-		return false, err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return false, nil
-	}
-	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE conversations SET last_activity_at=?, updated_at=?, revision=revision+1,
-			audience_id=COALESCE(NULLIF(?,''), audience_id) WHERE id=?`, nowStr, nowStr, viewer, convID)
-		return err
-	}, store.BusEvent{
-		Topic: "conversation.updated", Entity: "conversation", EntityID: convID, Action: "updated",
-	})
-	if err != nil {
-		return false, err
-	}
-	return true, nil
+	_, ok, err := s.insertAssistantRow(ctx, conv, runID, turnIndex, text)
+	return ok, err
 }
 
 // maybeAutoTitle sets an empty title from the first user message

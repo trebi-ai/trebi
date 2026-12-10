@@ -1031,22 +1031,38 @@ func (c *ControlPlane) noteChannelUser(ctx context.Context, item *dispatch.Queue
 	if c.Conversations == nil || convID == "" {
 		return
 	}
+	noJournal := false
 	if strings.TrimSpace(text) == "" {
 		text = "Event trigger " + item.Connector + " fired."
+		noJournal = true
 	}
-	// The row keeps the people who heard the event.
-	var audienceID string
-	if item.EventID != "" {
-		_ = c.Store.DB().QueryRowContext(ctx, `SELECT audience_id FROM events WHERE id=?`, item.EventID).Scan(&audienceID) // no row keeps the viewer
-	}
+	// The row keeps the people who heard the event and its sender.
+	audienceID, sender := c.eventSender(ctx, item.EventID)
 	if _, _, err := c.Conversations.AppendUser(ctx, convID, conversations.UserTurn{
 		Text:           text,
 		Address:        addr,
 		IdempotencyKey: item.EventID,
 		AudienceID:     audienceID,
+		Sender:         sender,
+		NoJournal:      noJournal,
 	}); err != nil {
 		c.log.Warn("channel user turn", "queue_id", item.ID, "error", err)
 	}
+}
+
+// eventSender returns the audience of an event and its raw sender key,
+// <instance>:<identity>. An unknown event gives "" for both.
+func (c *ControlPlane) eventSender(ctx context.Context, eventID string) (audienceID, sender string) {
+	if eventID == "" {
+		return "", ""
+	}
+	var instance, identity string
+	err := c.Store.DB().QueryRowContext(ctx, `SELECT audience_id, instance, COALESCE(identity, '') FROM events WHERE id=?`, eventID).
+		Scan(&audienceID, &instance, &identity)
+	if err != nil || identity == "" {
+		return audienceID, ""
+	}
+	return audienceID, instance + ":" + identity
 }
 
 // ackChannel runs the connector's ack command once for a finished queue item

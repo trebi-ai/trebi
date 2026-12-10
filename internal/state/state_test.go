@@ -5,12 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -414,5 +416,88 @@ func ftsCheck(t *testing.T, db *sql.DB) {
 AND NOT EXISTS (SELECT 1 FROM state_rows r WHERE r.rowid = f.rowid)`).Scan(&stale)
 	if err != nil || stale != 0 {
 		t.Fatalf("stale fts rows = %d, %v", stale, err)
+	}
+}
+
+// TestStateWriteJournal: each write that changes rows is one state row
+// that names the keys. An unchanged Put and Sweep write none.
+func TestStateWriteJournal(t *testing.T) {
+	t.Parallel()
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	tc := &testClock{t: time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)}
+	s := NewStore(st.DB(), Limits{}, nil, tc.now).WithJournal(journal.New(st))
+	ctx := context.Background()
+	o := owner()
+	o.RunID = "run1"
+	cols, err := ParseCollections(map[string]any{"short": map[string]any{"ttl": "1d"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Collections = cols
+	mustPut(t, s, o, "trips", "", Row{Key: "a", At: "2026-01-01", Value: raw(`{}`)}, Row{Key: "b", Value: raw(`{}`)})
+	mustPut(t, s, o, "trips", "", Row{Key: "a", At: "2026-01-01", Value: raw(`{}`)})
+	if _, err := s.Delete(ctx, o, "trips", []string{"b", "zz"}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Range(ctx, o, "", "180d", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Prune(ctx, o, "trips", r); err != nil {
+		t.Fatal(err)
+	}
+	many := make([]Row, 25)
+	for i := range many {
+		many[i] = Row{Key: fmt.Sprintf("k%02d", i), Value: raw(`{}`)}
+	}
+	mustPut(t, s, o, "bulk", "", many...)
+	if _, err := s.Drop(ctx, o, "bulk"); err != nil {
+		t.Fatal(err)
+	}
+	mustPut(t, s, o, "short", "", Row{Key: "x", Value: raw(`{}`)})
+	tc.advance(50 * time.Hour)
+	if _, _, err := s.Sweep(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.DB().Query(`SELECT run_id, audience_id, ref, text FROM journal WHERE kind = 'state' ORDER BY seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var run, aud, ref, text string
+		if err := rows.Scan(&run, &aud, &ref, &text); err != nil {
+			t.Fatal(err)
+		}
+		if run != "run1" || aud != "" {
+			t.Fatalf("row %s: run %q audience %q", text, run, aud)
+		}
+		got = append(got, ref+"|"+text)
+	}
+	keys := make([]string, 20)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("k%02d", i)
+	}
+	list := strings.Join(keys, ", ") + " (+5 more)"
+	want := []string{
+		"trips|put trips: a, b",
+		"trips|delete trips: b",
+		"trips|prune trips: a",
+		"bulk|put bulk: " + list,
+		"bulk|drop bulk: " + list,
+		"short|put short: x",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("rows = %q", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("row %d = %q, want %q", i, got[i], want[i])
+		}
 	}
 }

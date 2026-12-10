@@ -25,7 +25,7 @@ func (s *Server) routeConnectorOperations(mux *http.ServeMux) {
 
 // operations builds the operations runner over the current services.
 func (s *Server) operations() *connectors.Operations {
-	return connectors.NewOperations(s.connectors, s.runs, opAsker{s}, s.sendGate, s.outbox)
+	return connectors.NewOperations(s.connectors, s.runs, opAsker{s}, s.sendGate, s.outbox).WithJournal(s.jr)
 }
 
 func writeOperationErr(w http.ResponseWriter, s *Server, err error) {

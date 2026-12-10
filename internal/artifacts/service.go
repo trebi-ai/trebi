@@ -28,6 +28,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -175,6 +176,7 @@ type Service struct {
 	lim     limiter      // the limits of the bridge
 	pending confirms     // the calls that wait for the person
 	photos  *http.Client // the card photo downloads of a report
+	jr      *journal.Service
 	cfg     Config
 	now     func() time.Time
 	log     *slog.Logger
@@ -187,6 +189,13 @@ func NewService(st *store.Store, blobs *Blobs, rs Runs, jobs Jobs, cfg Config) *
 		now: func() time.Time { return time.Now().UTC() },
 		log: slog.Default().With("source", "artifacts"),
 	}
+}
+
+// WithJournal wires the journal that records each saved version. Nil
+// records nothing.
+func (s *Service) WithJournal(j *journal.Service) *Service {
+	s.jr = j
+	return s
 }
 
 // WithOperations wires the connection operations that the datasets read.
@@ -854,7 +863,13 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		if shared {
 			return ErrShared
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM artifacts WHERE id=?`, id)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM artifacts WHERE id=?`, id); err != nil {
+			return err
+		}
+		if s.jr == nil {
+			return nil
+		}
+		_, err := s.jr.ForgetTx(ctx, tx, journal.Forget{Kind: journal.KindArtifact, RefPrefix: id + "@"})
 		return err
 	}, s.event("artifact.deleted", "deleted", &a, a.LatestVersion))
 	if err != nil || s.sched == nil {
@@ -1293,6 +1308,7 @@ func (s *Service) finishVersion(ctx context.Context, tx *sql.Tx, a *Artifact, b 
 	if err != nil {
 		return Version{}, err
 	}
+	s.journalVersion(ctx, tx, a, b, v)
 	action := "updated"
 	if created {
 		action = "created"
@@ -1302,6 +1318,59 @@ func (s *Service) finishVersion(ctx context.Context, tx *sql.Tx, a *Artifact, b 
 	attrs["run_id"], attrs["conversation_id"], attrs["rev"] = v.RunID, v.ConversationID, v.Rev
 	_, err = store.AppendInTx(tx, ev)
 	return v, err
+}
+
+// journalTextBytes caps the entry text of a version in the journal.
+const journalTextBytes = 8 << 10
+
+// journalVersion records a saved version as a household record. A save in
+// the open session replaces the row of its version. The save stays when the
+// row fails, so an error is only logged.
+func (s *Service) journalVersion(ctx context.Context, tx *sql.Tx, a *Artifact, b bundle, v Version) {
+	if s.jr == nil {
+		return
+	}
+	text := fmt.Sprintf("%s (%s v%d, %s)", a.Title, a.Name, v.N, a.Kind)
+	if v.Note != "" {
+		text += ": " + v.Note
+	}
+	switch a.Kind {
+	case KindMarkdown, KindDoc, KindEmail:
+		if entry := s.entryText(b); entry != "" {
+			text += "\n" + entry
+		}
+	}
+	owner := a.OwnerID
+	if a.OwnerKind == OwnerAssistant || owner == "" {
+		owner = a.Workspace
+	}
+	_, err := s.jr.ReplaceTx(ctx, tx, journal.Entry{
+		WorkspaceID: a.Workspace, OwnerID: owner, Kind: journal.KindArtifact, RunID: v.RunID, ConversationID: v.ConversationID,
+		AudienceID: journal.Record, Ref: fmt.Sprintf("%s@%d", a.ID, v.N), Text: text,
+	})
+	if err != nil {
+		s.log.WarnContext(ctx, "journal version", "artifact", a.ID, "n", v.N, "err", err)
+	}
+}
+
+// entryText reads the first 8 KB of the entry file of a bundle.
+func (s *Service) entryText(b bundle) string {
+	for _, f := range b.files {
+		if f.Path != b.entry || s.blobs == nil {
+			continue
+		}
+		r, _, err := s.blobs.Open(f.SHA256)
+		if err != nil {
+			return ""
+		}
+		defer r.Close()
+		data, err := io.ReadAll(io.LimitReader(r, journalTextBytes))
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(strings.ToValidUTF8(string(data), ""))
+	}
+	return ""
 }
 
 func (s *Service) insertVersion(ctx context.Context, tx *sql.Tx, a *Artifact, b bundle, o PutOpts, ts string) error {

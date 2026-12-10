@@ -800,3 +800,53 @@ func (a channelAgent) start(t *testing.T) {
 	a.cp.Start(ctx)
 	t.Cleanup(func() { cancel(); a.cp.Stop() })
 }
+
+// TestNoteChannelUserSetsSender: the user row of a channel event gives a
+// journal row with the sender of the event. The fallback text gives none.
+func TestNoteChannelUserSetsSender(t *testing.T) {
+	a := newChannelAgent(t)
+	ctx := context.Background()
+	if _, err := a.st.DB().ExecContext(ctx, `INSERT INTO events
+		(id, connector, instance, received_at, raw_json, trace_id, room, identity) VALUES (?,?,?,?,?,?,?,?)`,
+		"evt-s", "chat", a.chatID, time.Now().UTC().Format(time.RFC3339Nano), "{}", "tr", "u1", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	q := dispatch.NewQueue(a.st)
+	items := []*dispatch.QueueItem{
+		{Connector: a.chatID, WorkspaceID: a.wsID, JobID: a.jobID, JobName: "ops", Kind: "agent", ConversationKey: "u1",
+			EventID: "evt-s", EventRaw: `{"chat_id":"u1","text":"status?"}`, Vars: map[string]string{"text": "status?"}, Status: dispatch.QueuePending},
+		{Connector: a.chatID, WorkspaceID: a.wsID, JobID: a.jobID, JobName: "ops", Kind: "agent", ConversationKey: "u2",
+			EventID: "evt-f", EventRaw: `{"chat_id":"u2"}`, Status: dispatch.QueuePending},
+	}
+	for _, item := range items {
+		if err := q.Enqueue(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.start(t)
+	for _, item := range items {
+		if status, _, _ := waitQueue(t, a.st, item.ID, func(s, _, _ string) bool { return s == "done" }); status != "done" {
+			t.Fatalf("item status=%s want done", status)
+		}
+	}
+	rows, err := a.st.DB().QueryContext(ctx, `SELECT person, room, text FROM journal WHERE kind='message' AND dir='in'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var person, room, text string
+		if err := rows.Scan(&person, &room, &text); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, person+"|"+room+"|"+text)
+	}
+	if want := a.chatID + ":u1|u1|status?"; len(got) != 1 || !strings.HasPrefix(got[0], want) {
+		t.Fatalf("journal in rows: %v, want one row %q", got, want)
+	}
+	var fallback int
+	if err := a.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM conversation_messages WHERE role='user' AND text LIKE 'Event trigger%'`).Scan(&fallback); err != nil || fallback != 1 {
+		t.Fatalf("fallback user rows: %d (err %v)", fallback, err)
+	}
+}

@@ -150,6 +150,7 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "cloud_hooks", where: byWS},
 	{name: "state_rows", where: inOwners},
 	{name: "state_run_stats", where: inOwners},
+	{name: "journal", where: byWS, drop: []string{"seq"}},
 }
 
 // skipped are the tables that stay on the source.
@@ -180,6 +181,8 @@ var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written in
 	{"sqlite_sequence", "store bookkeeping"},
 	{"workspace_moves", "move state of the source machine"},
 	{"state_fts", "the target makes the search index again"},
+	{"journal_fts", "the target makes the search index again"},
+	{"journal_vocab", "a view of the search index"},
 	{"secret_bindings", "secret sources are per machine"},
 	{"secret_activity", "secret sources are per machine"},
 	{"audience_fills", "the fill marker of a room of a connection of this machine"},
@@ -806,13 +809,22 @@ func insertRows(ctx context.Context, tx *sql.Tx, sp tableSpec, rows []map[string
 			continue
 		}
 		n++
-		if sp.name == "state_rows" {
+		switch sp.name {
+		case "state_rows":
 			id, err := out.LastInsertId()
 			if err != nil {
 				return n, err
 			}
 			key, value := str(r["key"]), str(r["value"])
 			if _, err := tx.ExecContext(ctx, `INSERT INTO state_fts (rowid, key, body) VALUES (?, ?, ?)`, id, key, state.FTSBody(value)); err != nil {
+				return n, err
+			}
+		case "journal":
+			seq, err := out.LastInsertId()
+			if err != nil {
+				return n, err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO journal_fts (rowid, text) VALUES (?, ?)`, seq, str(r["text"])); err != nil {
 				return n, err
 			}
 		}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -1212,5 +1213,68 @@ func TestBlobsAdopt(t *testing.T) {
 	}
 	if _, _, err := b.OpenSeeker("../x"); !errors.Is(err, ErrBadSHA) {
 		t.Fatalf("bad sha: %v", err)
+	}
+}
+
+// TestArtifactSaveJournal: a version is one household row. A save in the
+// open session replaces the row, a prune keeps it, and Delete removes it.
+func TestArtifactSaveJournal(t *testing.T) {
+	t.Parallel()
+	s := newTestService(t, nil, nil)
+	s.WithJournal(journal.New(s.st))
+	ctx := context.Background()
+	user := Origin{Kind: OriginUser, OwnerKind: OwnerAssistant}
+	save := func(title, body string, base *int) Version {
+		t.Helper()
+		v, err := s.Put(ctx, PutOpts{Workspace: "ws1", Name: "weekly", Title: title, Origin: user, Base: base,
+			Files: []FileInput{{Path: "weekly.md", Data: []byte(body)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	rows := func() []string {
+		t.Helper()
+		r, err := s.st.DB().Query(`SELECT audience_id || '|' || ref || '|' || text FROM journal WHERE kind = 'artifact' ORDER BY ref`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		var out []string
+		for r.Next() {
+			var v string
+			if err := r.Scan(&v); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, v)
+		}
+		return out
+	}
+	v1 := save("Weekly", "# Trip\nTrain on Dec 29.", nil)
+	id := v1.ArtifactID
+	tick(s, 10*time.Minute)
+	one := 1
+	if v := save("Weekly plan", "# Trip\nTrain on Dec 30.", &one); v.N != 1 {
+		t.Fatalf("in-session save gave v%d", v.N)
+	}
+	want := []string{"|" + id + "@1|Weekly plan (weekly v1, markdown)\n# Trip\nTrain on Dec 30."}
+	if got := rows(); !slices.Equal(got, want) {
+		t.Fatalf("rows = %q, want %q", got, want)
+	}
+	tick(s, time.Hour)
+	if v := save("Weekly plan", "# Trip\nBooked.", &one); v.N != 2 {
+		t.Fatalf("new save gave v%d", v.N)
+	}
+	if _, err := s.Prune(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := rows(); len(got) != 2 {
+		t.Fatalf("rows after prune = %q", got)
+	}
+	if err := s.Delete(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := rows(); len(got) != 0 {
+		t.Fatalf("rows after delete = %q", got)
 	}
 }

@@ -41,6 +41,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/launch"
 	"github.com/trebi-ai/trebi/internal/machines"
 	"github.com/trebi-ai/trebi/internal/mcpclient"
@@ -93,6 +94,7 @@ type Server struct {
 	secrets    *secretsvc.Service
 	conv       *conversations.Service
 	aud        *audience.Service
+	jr         *journal.Service
 	outbox     *outbox.Service
 	router     *notify.Resolver
 	harness    *harness.Service
@@ -219,7 +221,9 @@ func New(st *store.Store, opts Options) *Server {
 	q := dispatch.NewQueue(st)
 	sk := skills.New(st).WithOwners(ws)
 	r.WithSkills(sk)
-	conn := connectors.New(st, ws, sk).WithConversations(r)
+	jr := journal.New(st)
+	r.WithJournal(jr)
+	conn := connectors.New(st, ws, sk).WithConversations(r).WithJournal(jr)
 	aud := audience.New(st, ws, conn.IDOf)
 	conn.WithAudience(aud)
 	sec := secretsvc.New(st, secrets.HomeDir(), nil, nil)
@@ -229,10 +233,10 @@ func New(st *store.Store, opts Options) *Server {
 	sec.SetProvider(conn.SecretProvider())
 	cl := cloudlink.New(st)
 	l := launch.NewLauncher(ws, r)
-	stateStore := state.NewStore(st.DB(), stateLimits(), r, nil)
+	stateStore := state.NewStore(st.DB(), stateLimits(), r, nil).WithJournal(jr)
 	r.SetStateBriefer(stateStore)
 	ws.SetStateBriefer(stateStore)
-	conv := conversations.New(st).WithRuns(r).WithQueue(q).WithWorkspaces(ws).WithAudience(aud)
+	conv := conversations.New(st).WithRuns(r).WithQueue(q).WithWorkspaces(ws).WithAudience(aud).WithJournal(jr)
 	r.WithViewers(conv, aud)
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
@@ -250,6 +254,7 @@ func New(st *store.Store, opts Options) *Server {
 		secrets:      sec,
 		conv:         conv,
 		aud:          aud,
+		jr:           jr,
 		harness:      harness.New(st, agentcli.DefaultDriver{}, harness.Options{Visor: r.HarnessVisor}),
 		sched:        schedule.New(st),
 		pauses:       pz,
@@ -291,7 +296,7 @@ func New(st *store.Store, opts Options) *Server {
 	artBlobs := artifacts.NewBlobs(home.ArtifactBlobsDir(), max(artCfg.MaxBytes, artifacts.MaxDataFileBytes))
 	s.artifacts = artifacts.NewService(st, artBlobs, r, ws, artCfg).
 		WithContinuer(artContinuer{s}).WithOperations(connectors.NewOperations(s.connectors, r, opAsker{s}, nil, nil)).
-		WithSchedule(s.sched).WithAlerts(s.alerts)
+		WithSchedule(s.sched).WithAlerts(s.alerts).WithJournal(jr)
 	s.bindElements()
 	if key, err := artifacts.LoadLinkKey(home.ArtifactLinkKeyPath()); err != nil {
 		s.log.Error("artifacts.link_key", "err", err)
@@ -319,7 +324,7 @@ func New(st *store.Store, opts Options) *Server {
 	s.email.WithOutbox(s.outbox)
 	s.outbox.Register(outbox.KindEmail, s.email.Outbound(), outbox.Policy{Base: 30 * time.Second, Max: 10 * time.Minute, Attempts: 5})
 	s.sendGate = alerts.NewSendGate(func() *workspaces.Service { return s.ws }, func() *alerts.Service { return s.alerts })
-	s.channels = channels.New(st, s.outbox, s.connectors, s.conv, s.sendGate)
+	s.channels = channels.New(st, s.outbox, s.connectors, s.conv, s.sendGate).WithJournal(jr)
 	s.outbox.Register(outbox.KindChannel, s.channels, outbox.Policy{Base: 5 * time.Second, Max: 5 * time.Minute, Attempts: 5})
 	s.operations().Register(s.outbox)
 	s.toolsReg = tools.NewRegistry(s)
@@ -472,7 +477,7 @@ func (s *Server) BindCatalog(c *registry.Live) {
 	}
 }
 
-func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service, connectors *connectors.Service, sched *schedule.Service, alertsSvc *alerts.Service, filesSvc *files.Service, skillsSvc *skills.Service, conv *conversations.Service, aud *audience.Service, harnessSvc *harness.Service, emailSvc *email.Service, cloudSvc *cloudlink.Service, hooksSvc *webhooks.Service, launcher *launch.Launcher, reqSvc *requests.Service, artModel artifacts.Model) {
+func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service, connectors *connectors.Service, sched *schedule.Service, alertsSvc *alerts.Service, filesSvc *files.Service, skillsSvc *skills.Service, conv *conversations.Service, aud *audience.Service, harnessSvc *harness.Service, emailSvc *email.Service, cloudSvc *cloudlink.Service, hooksSvc *webhooks.Service, launcher *launch.Launcher, reqSvc *requests.Service, artModel artifacts.Model, jr *journal.Service) {
 	bind(&s.runs, runsSvc)
 	bind(&s.ws, ws)
 	bind(&s.connectors, connectors)
@@ -485,6 +490,7 @@ func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service,
 	bind(&s.skills, skillsSvc)
 	bind(&s.conv, conv)
 	bind(&s.aud, aud)
+	bind(&s.jr, jr)
 	bind(&s.harness, harnessSvc)
 	bind(&s.email, emailSvc)
 	if runsSvc != nil && ws != nil && filesSvc != nil {

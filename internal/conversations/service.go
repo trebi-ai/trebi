@@ -17,6 +17,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/dispatch"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/uploads"
@@ -165,8 +166,12 @@ type SendOpts struct {
 	IdempotencyKey string
 	HopID          string
 	Attachments    uploads.Attachments
+	// Sender is the raw sender key of a channel row: <instance>:<identity>.
+	Sender string
 	// audienceID overrides the viewer of the conversation for this row.
 	audienceID string
+	// noJournal keeps the row out of the journal.
+	noJournal bool
 }
 
 // SendResult is the send-path response. An assistant send reports the
@@ -211,6 +216,10 @@ type UserTurn struct {
 	// AudienceID is the audience of the row, for example the audience of
 	// the channel event. Empty takes the viewer of the conversation.
 	AudienceID string
+	// Sender is the raw sender key of a channel row: <instance>:<identity>.
+	Sender string
+	// NoJournal marks a text that the daemon wrote, which is not a message.
+	NoJournal bool
 }
 
 // IncomingTurn is one parsed transcript turn for the watcher to persist.
@@ -255,6 +264,7 @@ type Service struct {
 	assistant assistantPrompter
 	handlers  ChatHandlers
 	aud       *audience.Service
+	jr        *journal.Service
 }
 
 // New builds a conversations service. Bind runs/queue/workspaces before Send.
@@ -278,6 +288,12 @@ func (s *Service) WithQueue(q *dispatch.Queue) *Service {
 // audiences of the chat rows.
 func (s *Service) WithAudience(a *audience.Service) *Service {
 	s.aud = a
+	return s
+}
+
+// WithJournal injects the journal. Nil writes no journal rows.
+func (s *Service) WithJournal(j *journal.Service) *Service {
+	s.jr = j
 	return s
 }
 
@@ -504,7 +520,7 @@ func (s *Service) PutPointer(ctx context.Context, workspace string, a Address, c
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339Nano)
 	// The new window hears the recap, so its people count for the filter.
-	viewer := s.viewerOrLegacy(ctx, conv, &a)
+	viewer := s.viewerOrLegacy(ctx, conv, &a).ID
 	recap := s.recap(ctx, conv, defaultRecapN, &a)
 	if recap == "" {
 		recap = "Switched to this conversation."
@@ -949,16 +965,37 @@ func (s *Service) emailMembers(ctx context.Context, workspaceID string, a Addres
 	return out, nil
 }
 
-// viewerOrLegacy is the audience id of a new row of conv: its viewer with
-// the window extra added, or legacy when the viewer is unknown. It is ""
+// viewerOrLegacy is the audience of a new row of conv: its viewer with the
+// window extra added, or legacy when the viewer is unknown. Its ID is ""
 // when no audience service is bound.
-func (s *Service) viewerOrLegacy(ctx context.Context, conv *Conversation, extra *Address) string {
+func (s *Service) viewerOrLegacy(ctx context.Context, conv *Conversation, extra *Address) audience.Audience {
 	if s.aud == nil {
-		return ""
+		return audience.Audience{}
 	}
 	v, err := s.viewer(ctx, conv, extra)
 	if err != nil {
 		s.log.WarnContext(ctx, "conversation viewer", "conversation", conv.ID, "err", err)
 	}
-	return cmp.Or(v.ID, audience.Legacy)
+	v.ID = cmp.Or(v.ID, audience.Legacy)
+	return v
+}
+
+// journalOwner is the owner of the journal rows of conv: its operator, or
+// the workspace for the assistant.
+func (c *Conversation) journalOwner() string { return cmp.Or(c.OperatorID, c.Workspace) }
+
+// outPlace is the place of an own message of conv: the place of its viewer,
+// else its first channel window, else its UI place.
+func (s *Service) outPlace(ctx context.Context, conv *Conversation, viewer audience.Audience) audience.Place {
+	if viewer.Place.Room != "" {
+		return viewer.Place
+	}
+	if chans, err := s.listChannels(ctx, conv.ID); err == nil {
+		for _, ch := range chans {
+			if uiWindow(ch.Address) == 0 && ch.Room != "" {
+				return audience.Place{Instance: ch.normal().Instance, Room: ch.Room}
+			}
+		}
+	}
+	return audience.UIPlace(conv.ID)
 }

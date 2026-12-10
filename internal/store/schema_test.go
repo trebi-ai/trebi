@@ -34,7 +34,7 @@ func TestBaseSchemaMatchesGolden(t *testing.T) {
 	if err := s.DB().QueryRow(`PRAGMA auto_vacuum`).Scan(&av); err != nil || av != 2 {
 		t.Fatalf("auto_vacuum: got %d (err %v) want 2", av, err)
 	}
-	rows, err := s.DB().Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'state_fts_%' AND name != 'schema_migrations'`)
+	rows, err := s.DB().Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'state_fts_%' AND name NOT LIKE 'journal_fts_%' AND name != 'schema_migrations'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,6 +68,7 @@ func schemaDump(t *testing.T, db *sql.DB) string {
 	rows, err := db.Query(`SELECT type, name, tbl_name, sql FROM sqlite_master
 		WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
 		AND name NOT IN ('state_fts_data','state_fts_idx','state_fts_content','state_fts_docsize','state_fts_config')
+		AND name NOT LIKE 'journal_fts_%'
 		ORDER BY type, name`)
 	if err != nil {
 		t.Fatal(err)
@@ -853,4 +854,35 @@ func audienceOf(t *testing.T, s *Store, table, id string) string {
 		t.Fatalf("%s %s: %v", table, id, err)
 	}
 	return aud
+}
+
+func TestMigration99(t *testing.T) {
+	t.Parallel()
+	s, err := OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, name := range []string{"journal", "journal_fts", "journal_vocab"} {
+		var n int
+		if err := s.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = ?`, name).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s: %d (err %v)", name, n, err)
+		}
+	}
+	res, err := s.DB().Exec(`INSERT INTO journal (id, workspace_id, family_id, kind, text, at) VALUES ('jr_1', 'ws_1', 'agt_1', 'note', 'Ação no trem', 't')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq, _ := res.LastInsertId()
+	if _, err := s.DB().Exec(`INSERT INTO journal_fts (rowid, text) VALUES (?, 'Ação no trem')`, seq); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := s.DB().QueryRow(`SELECT j.id FROM journal_fts f JOIN journal j ON j.seq = f.rowid WHERE journal_fts MATCH 'acao'`).Scan(&id); err != nil || id != "jr_1" {
+		t.Fatalf("match acao: %q (err %v)", id, err)
+	}
+	var docs int
+	if err := s.DB().QueryRow(`SELECT doc FROM journal_vocab WHERE term = 'trem'`).Scan(&docs); err != nil || docs != 1 {
+		t.Fatalf("vocab trem: %d (err %v)", docs, err)
+	}
 }

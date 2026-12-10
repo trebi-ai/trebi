@@ -123,7 +123,9 @@ func (c *ControlPlane) dispatchAssistant(ctx context.Context, item *dispatch.Que
 		return
 	}
 	text := expandVars(item.Prompt, item.Vars)
+	noJournal := false
 	if strings.TrimSpace(text) == "" {
+		noJournal = true
 		text = "Event trigger " + item.Connector + " fired."
 		if len(item.Vars) > 0 {
 			keys := make([]string, 0, len(item.Vars))
@@ -140,6 +142,7 @@ func (c *ControlPlane) dispatchAssistant(ctx context.Context, item *dispatch.Que
 	if !c.markAttempt(ctx, item) {
 		return
 	}
+	_, sender := c.eventSender(ctx, item.EventID)
 	if _, err := c.asst.Ask(ctx, convID, assistant.PromptInput{
 		Text:           text,
 		Connector:      addr.Connector,
@@ -148,6 +151,8 @@ func (c *ControlPlane) dispatchAssistant(ctx context.Context, item *dispatch.Que
 		Thread:         addr.Thread,
 		IdempotencyKey: item.EventID,
 		Headless:       true,
+		Sender:         sender,
+		NoJournal:      noJournal,
 	}, 0); err != nil {
 		c.log.Warn("assistant trigger prompt", "queue_id", item.ID, "error", err)
 		c.failOrRetry(ctx, item, err, nil)
