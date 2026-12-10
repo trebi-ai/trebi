@@ -223,7 +223,8 @@ trebi artifact share stop sales-dashboard
 - `--data copy` (default) shows the data copy that Trebi sends after each data change. `--data live` reads this machine while it is online and falls back to the copy.
 - `--actions` lists the changes that a viewer can make: `data:<dataset>`, `db:<collection>`, `<connection>.<operation>`, `comments` (add comments), or `assets` (add pictures and files). The page must declare each one; a doc has `comments` with no declaration. A connection operation must be allowed by the user first. The default is none. The `ask` capability is always off on a share.
 - `--expires` is `7d`, `30d`, or `never` (default).
-- A share makes a page public. An assistant or an agent must ask the user first, and then repeat the call with `--confirm` (`confirm: true` in MCP). Stopping a share also needs it.
+- A share makes a page public. The assistant must ask the user first, and then repeat the call with `--confirm` (`confirm: true` in MCP). Stopping a share also needs it.
+- A job run or an agent run cannot share, stop, or change a share (403 `forbidden`). Save the artifact, and then tell the user that it is ready to share, or send it with `trebi email send --artifact <name>`.
 - The state is `active`, `syncing`, `failed`, or `stopping`. Trebi syncs after each new version and each data change. A failed sync tries again every 5 minutes. An upload can take up to 15 minutes; it continues when the caller goes away.
 - `share stop` ends the link at once. When the cloud does not answer, the state is `stopping` and Trebi tries again. Deleting the artifact waits for the stop.
 

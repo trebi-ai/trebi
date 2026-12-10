@@ -39,7 +39,7 @@ type shareBody struct {
 // shareFor resolves the artifact of a share route. It answers and returns
 // false for a run token, a missing share service, or an unknown artifact.
 func (s *Server) shareFor(w http.ResponseWriter, r *http.Request) (artifacts.Artifact, bool) {
-	if rejectAnyRunToken(w, r) {
+	if rejectAnyRunToken(w, r, "share an artifact") {
 		return artifacts.Artifact{}, false
 	}
 	if s.shares == nil {
@@ -221,7 +221,7 @@ func (s *Server) handleShareSync(w http.ResponseWriter, r *http.Request) {
 
 // sharePasswordsOK answers and returns false for a run token or a missing service.
 func (s *Server) sharePasswordsOK(w http.ResponseWriter, r *http.Request) bool {
-	if rejectAnyRunToken(w, r) {
+	if rejectAnyRunToken(w, r, "change saved share passwords") {
 		return false
 	}
 	if s.sharePws == nil {
