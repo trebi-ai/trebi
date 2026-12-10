@@ -75,6 +75,9 @@ func (s *Store) Brief(ctx context.Context, o Owner) (string, error) {
   trebi state delete <collection> <key>...   trebi state prune <collection> --until 180d
 MCP: tool "state" with actions summary, query, get, has, put, delete, prune, drop. Owner "self".
 `)
+	if o.Agent != "" {
+		fmt.Fprintf(&b, "Read only: the records of your agent and its other jobs, with `--owner %s` or `--owner %s/<job>`.\n", o.Agent, o.Agent)
+	}
 	return b.String(), nil
 }
 

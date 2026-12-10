@@ -198,4 +198,4 @@ trebi state --owner cmo --workspace reports
 trebi state query leads --owner cmo --workspace reports --since 7d
 ```
 
-In a wake, the owner is `self` by default. A run cannot read or write the state of another job or agent (`state_scope`). Commands and frontmatter: `trebi guide jobs-and-scheduling`.
+In a wake, the owner is `self` by default. An agent run reads and writes its own state and the state of its jobs. A job run reads the state of its agent and of the other jobs of that agent, but it writes only its own. Another owner returns `state_scope`. Commands and frontmatter: `trebi guide jobs-and-scheduling`.

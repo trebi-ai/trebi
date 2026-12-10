@@ -613,6 +613,31 @@ func TestStateBriefWithoutMemory(t *testing.T) {
 	}
 }
 
+// TestStateBriefOwnerAgent checks that the owner agent of a job reaches the
+// state brief, and that a workspace job has none.
+func TestStateBriefOwnerAgent(t *testing.T) {
+	t.Parallel()
+	svc, _, _ := memoryFixture(t)
+	for name, want := range map[string]string{"cmo/duty": "cmo", "digest": ""} {
+		b := &fakeBriefer{}
+		svc.SetStateBriefer(b)
+		_, _, err := svc.CreateAndLaunch(context.Background(), runs.LaunchOpts{
+			CreateOpts: runs.CreateOpts{
+				WorkspaceID: "ws", JobID: "jb_" + strings.ReplaceAll(name, "/", "_"), JobName: name, Kind: runs.KindJob, Harness: "fake",
+				Reason: runs.ReasonManual, WorkingDir: t.TempDir(),
+			},
+			Prompt:      "run",
+			FakeCommand: []string{"sh", "-c", `echo "$TREBI_RUN_COMPLETE"`},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.owner.Agent != want {
+			t.Fatalf("%s: owner agent %q, want %q", name, b.owner.Agent, want)
+		}
+	}
+}
+
 func busCount(t *testing.T, st *store.Store, topic, runID string) int {
 	t.Helper()
 	var n int
