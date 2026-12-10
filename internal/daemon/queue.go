@@ -449,6 +449,7 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 			TraceID:         item.TraceID,
 			HopID:           item.HopID,
 			ChainPath:       frame.path(),
+			ViewerID:        frame.viewer(ctx, c.Runs),
 			Trigger:         trigger,
 			Inputs:          item.Inputs,
 			MaxDurationMS:   d.MaxDurationMS,
@@ -713,6 +714,23 @@ func (f *chainFrame) path() []string {
 		return nil
 	}
 	return f.Path
+}
+
+// viewer returns the viewer id of the run that sent the hop: the hop run
+// reads with it. "" takes the viewer of the conversation of the hop run.
+func (f *chainFrame) viewer(ctx context.Context, r *runs.Service) string {
+	if f == nil || f.FromRunID == "" || r == nil {
+		return ""
+	}
+	from, err := r.Get(ctx, f.FromRunID)
+	if err != nil {
+		return ""
+	}
+	v, err := r.ViewerOf(ctx, from)
+	if err != nil {
+		return ""
+	}
+	return v.ID
 }
 
 // chainFrame reads the frame of a chain row. A row whose hop closed (a
@@ -1012,10 +1030,16 @@ func (c *ControlPlane) noteChannelUser(ctx context.Context, item *dispatch.Queue
 	if strings.TrimSpace(text) == "" {
 		text = "Event trigger " + item.Connector + " fired."
 	}
+	// The row keeps the people who heard the event.
+	var audienceID string
+	if item.EventID != "" {
+		_ = c.Store.DB().QueryRowContext(ctx, `SELECT audience_id FROM events WHERE id=?`, item.EventID).Scan(&audienceID) // no row keeps the viewer
+	}
 	if _, _, err := c.Conversations.AppendUser(ctx, convID, conversations.UserTurn{
 		Text:           text,
 		Address:        addr,
 		IdempotencyKey: item.EventID,
+		AudienceID:     audienceID,
 	}); err != nil {
 		c.log.Warn("channel user turn", "queue_id", item.ID, "error", err)
 	}
@@ -1190,7 +1214,7 @@ func (c *ControlPlane) recap(ctx context.Context, item *dispatch.QueueItem) stri
 		Scan(&instance, &root); err != nil || root == "" {
 		return ""
 	}
-	lines, err := c.Connectors.Recap(ctx, instance, root, recapN+1)
+	lines, err := c.Connectors.Recap(ctx, item.WorkspaceID, instance, root, recapN+1)
 	if err != nil {
 		c.log.Warn("follow-up recap", "queue_id", item.ID, "error", err)
 		return ""

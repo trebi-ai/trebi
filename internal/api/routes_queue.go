@@ -1,11 +1,17 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"errors"
 	"net/http"
+	"slices"
 
+	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 func (s *Server) routeQueue(mux *http.ServeMux) {
@@ -22,9 +28,14 @@ func (s *Server) handleQueueList(w http.ResponseWriter, r *http.Request) {
 	}
 	limit := parseLimit(r)
 	q := r.URL.Query()
+	workspace := s.workspaceID(r.Context(), q.Get("workspace"))
+	vis, ok := s.visibleTo(w, r, workspace)
+	if !ok {
+		return
+	}
 	items, err := s.queue.List(r.Context(), dispatch.ListOpts{
 		Status:    q.Get("status"),
-		Workspace: s.workspaceID(r.Context(), q.Get("workspace")),
+		Workspace: workspace,
 		Cursor:    cursor,
 		Limit:     limit,
 		// Assistant rows have no job_index row, so they stay empty.
@@ -34,11 +45,49 @@ func (s *Server) handleQueueList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	resp := map[string]any{"items": items}
+	next := ""
 	if len(items) == limit {
-		resp["next_cursor"] = items[len(items)-1].ID
+		next = items[len(items)-1].ID
+	}
+	if vis != nil {
+		self, _ := tools.ActorFrom(r.Context())
+		items = slices.DeleteFunc(items, func(it dispatch.QueueItem) bool {
+			return !s.queueItemCovered(r.Context(), vis, self.RunID, it)
+		})
+	}
+	resp := map[string]any{"items": items}
+	if next != "" {
+		resp["next_cursor"] = next
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// queueItemCovered is true when vis lets the reader see the prompt and the
+// vars of a queue item: the audience of its run, else of its event, else
+// of its conversation must pass. An item with none of these passes.
+func (s *Server) queueItemCovered(ctx context.Context, vis *audience.Visibility, self string, it dispatch.QueueItem) bool {
+	switch {
+	case it.RunID != "":
+		if it.RunID == self {
+			return true
+		}
+		run, err := s.runs.Get(ctx, it.RunID)
+		return err == nil && vis.Allows(run.AudienceID)
+	case it.EventID != "":
+		var aud string
+		err := s.st.DB().QueryRowContext(ctx, `SELECT audience_id FROM events WHERE id=?`, it.EventID).Scan(&aud)
+		if errors.Is(err, sql.ErrNoRows) {
+			return true // an escalation or a schedule id names no stored event
+		}
+		return err == nil && (aud == "" || vis.Allows(aud))
+	case it.ConversationKey != "":
+		c, err := s.conv.GetByKey(ctx, it.WorkspaceID, it.ConversationKey)
+		if errors.Is(err, conversations.ErrNotFound) {
+			return true // a lane key with no conversation, for example a batch lane
+		}
+		return err == nil && vis.Allows(c.AudienceID)
+	}
+	return true
 }
 
 func (s *Server) handleQueueRequeue(w http.ResponseWriter, r *http.Request) {

@@ -362,6 +362,45 @@ func TestWorkspacePeoplePatchRoute(t *testing.T) {
 	}
 }
 
+// TestChannelHistoryAudience: a run reads the history of a room, and
+// downloads from it, only when the room audience covers its viewer.
+func TestChannelHistoryAudience(t *testing.T) {
+	events := []protocol.Event{
+		{ID: "m1", Type: "message", TS: "2026-12-01T10:00:00Z", Room: &protocol.Room{ID: "r1"}, Text: "group"},
+		{ID: "m2", Type: "message", TS: "2026-12-01T11:00:00Z", Room: &protocol.Room{ID: "22@lid"}, Text: "Emma alone"},
+	}
+	f := newSendFixtureRooms(t, []string{"history", "rooms.list", "attachments.get"}, events,
+		[]protocol.Room{{ID: "r1", Name: "Larco Finance", Kind: protocol.RoomGroup}, {ID: "22@lid", Name: "Emma", Kind: protocol.RoomDM}})
+	_, conn := f.e.do(t, http.MethodGet, "/v1/connectors/chat", nil)
+	inst, _ := conn["id"].(string)
+	larco := f.kitToken(t, "run-larco", "agent", "asker")
+	execAll(t, f.e.st,
+		`INSERT INTO audiences (id, instance, room, members, created_at) VALUES
+			('aud_r1', '`+inst+`', 'r1', '`+inst+`:11@lid`+"\n"+inst+`:33@lid', 't'),
+			('aud_dm', '`+inst+`', '22@lid', '`+inst+`:22@lid', 't')`,
+		`UPDATE runs SET viewer_id = 'aud_r1', audience_id = 'aud_r1' WHERE id = 'run-larco'`)
+	base := f.e.base + "/v1/connectors/chat/rooms/"
+	ws := map[string]any{"workspace": f.ws}
+	if code, m := doScoped(t, http.MethodGet, base+"r1/messages", larco, nil); code != http.StatusOK {
+		t.Fatalf("own room history: %d %v", code, m)
+	}
+	if code, m := doScoped(t, http.MethodGet, base+"22@lid/messages", larco, nil); code != http.StatusNotFound {
+		t.Fatalf("Emma's room history: %d %v", code, m)
+	}
+	if code, m := doScoped(t, http.MethodGet, base+"g9/messages", larco, nil); code != http.StatusNotFound {
+		t.Fatalf("a room with no audience: %d %v", code, m)
+	}
+	if code, m := doScoped(t, http.MethodPost, base+"r1/messages/m1/attachments/a1/download", larco, ws); code != http.StatusOK {
+		t.Fatalf("own room download: %d %v", code, m)
+	}
+	if code, m := doScoped(t, http.MethodPost, base+"22@lid/messages/m2/attachments/a1/download", larco, ws); code != http.StatusNotFound {
+		t.Fatalf("Emma's room download: %d %v", code, m)
+	}
+	if code, m := doScoped(t, http.MethodGet, base+"22@lid/messages", "", nil); code != http.StatusOK {
+		t.Fatalf("person history: %d %v", code, m)
+	}
+}
+
 // roomsFixture is the chat fixture with a direct chat, a group, and a UI
 // chat, each with an audience, and the household people.
 func roomsFixture(t *testing.T) (contactsFixture, string) {

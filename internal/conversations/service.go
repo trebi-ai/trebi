@@ -2,11 +2,14 @@
 package conversations
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,6 +69,9 @@ type Conversation struct {
 	// Shared is true when a room of the conversation is shared with the
 	// household. It also opens the earlier rows.
 	Shared bool `json:"shared"`
+	// AudienceID is the viewer of the conversation at its last row. It is
+	// not on the wire.
+	AudienceID string `json:"-"`
 }
 
 // ConversationChannel is one window onto a conversation.
@@ -140,12 +146,16 @@ type ListOpts struct {
 	Channel    string
 	Limit      int
 	Cursor     string
+	// Visible keeps the conversations that the reader may read; nil keeps all.
+	Visible *audience.Visibility
 }
 
 // MessageListOpts pages messages in ascending ULID order.
 type MessageListOpts struct {
 	Limit  int
 	Cursor string
+	// Visible keeps the rows that the reader may read; nil keeps all.
+	Visible *audience.Visibility
 }
 
 // SendOpts is POST /v1/conversations/{id}/messages.
@@ -155,6 +165,8 @@ type SendOpts struct {
 	IdempotencyKey string
 	HopID          string
 	Attachments    uploads.Attachments
+	// audienceID overrides the viewer of the conversation for this row.
+	audienceID string
 }
 
 // SendResult is the send-path response. An assistant send reports the
@@ -196,6 +208,9 @@ type UserTurn struct {
 	Address
 	IdempotencyKey string
 	Attachments    uploads.Attachments
+	// AudienceID is the audience of the row, for example the audience of
+	// the channel event. Empty takes the viewer of the conversation.
+	AudienceID string
 }
 
 // IncomingTurn is one parsed transcript turn for the watcher to persist.
@@ -216,7 +231,7 @@ const convJobSQL = `COALESCE((SELECT r.job_id FROM runs r WHERE r.conversation_i
 const convCols = `id, workspace_id, COALESCE(key,''), COALESCE(title,''), COALESCE(origin_channel,''),
 	COALESCE(summary,''), operator_id, ` + operatorNameSQL + `, ` + convJobSQL + `,
 	COALESCE((SELECT ji.name FROM job_index ji WHERE ji.id = ` + convJobSQL + `), ''),
-	created_at, updated_at, last_activity_at, revision`
+	created_at, updated_at, last_activity_at, revision, audience_id`
 
 // assistantPrompter is the session-manager seam for operator="" sends
 // (plan 2026-09-26 Part E). *assistant.Manager satisfies it. The types live
@@ -301,6 +316,11 @@ func (s *Service) List(ctx context.Context, opts ListOpts) ([]Conversation, erro
 	if opts.Cursor != "" {
 		q += ` AND id < ?`
 		args = append(args, opts.Cursor)
+	}
+	if opts.Visible != nil {
+		cond, vals := opts.Visible.Where("audience_id")
+		q += ` AND ` + cond
+		args = append(args, vals...)
 	}
 	q += ` ORDER BY COALESCE(last_activity_at, created_at) DESC, id DESC LIMIT ?`
 	args = append(args, opts.Limit)
@@ -483,7 +503,9 @@ func (s *Service) PutPointer(ctx context.Context, workspace string, a Address, c
 	}
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339Nano)
-	recap := s.Recap(ctx, convID, defaultRecapN)
+	// The new window hears the recap, so its people count for the filter.
+	viewer := s.viewerOrLegacy(ctx, conv, &a)
+	recap := s.recap(ctx, conv, defaultRecapN, &a)
 	if recap == "" {
 		recap = "Switched to this conversation."
 	}
@@ -493,13 +515,13 @@ func (s *Service) PutPointer(ctx context.Context, workspace string, a Address, c
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO conversation_messages
-			(id, conversation_id, role, connector, instance, room, thread, text, created_at)
-			VALUES (?,?,?,?,?,?,?,?,?)`,
-			msgID, convID, RoleSystem, a.Connector, a.Instance, a.Room, a.Thread, recap, nowStr); err != nil {
+			(id, conversation_id, role, connector, instance, room, thread, text, created_at, audience_id)
+			VALUES (?,?,?,?,?,?,?,?,?,?)`,
+			msgID, convID, RoleSystem, a.Connector, a.Instance, a.Room, a.Thread, recap, nowStr, viewer); err != nil {
 			return err
 		}
-		res, err := tx.Exec(`UPDATE conversations SET last_activity_at=?, updated_at=?, revision=revision+1 WHERE id=?`,
-			nowStr, nowStr, convID)
+		res, err := tx.Exec(`UPDATE conversations SET last_activity_at=?, updated_at=?, revision=revision+1,
+			audience_id=COALESCE(NULLIF(?,''), audience_id) WHERE id=?`, nowStr, nowStr, viewer, convID)
 		if err != nil {
 			return err
 		}
@@ -568,27 +590,34 @@ func (s *Service) GetByKey(ctx context.Context, workspaceID, key string) (*Conve
 }
 
 // Recap is summary plus the last n messages, for wake composition and switch.
+// It leaves out each row whose audience does not cover the current viewer
+// of the conversation.
 func (s *Service) Recap(ctx context.Context, id string, n int) string {
 	conv, err := s.Get(ctx, id)
 	if err != nil {
 		return ""
 	}
-	if n <= 0 {
-		n = defaultRecapN
+	return s.recap(ctx, conv, n, nil)
+}
+
+// Viewer returns the audience that a run of the conversation reads with: the
+// union of the current audience of each window. A UI, CLI, or assistant
+// window gives admins at ui/<conversation id>. An empty convID gives the
+// household. A conversation whose windows have no audience gives a zero
+// audience.
+func (s *Service) Viewer(ctx context.Context, workspaceID, convID string) (audience.Audience, error) {
+	if s.aud == nil {
+		return audience.Audience{}, nil
 	}
-	var b strings.Builder
-	if conv.Summary != "" {
-		b.WriteString(conv.Summary)
-		b.WriteByte('\n')
+	if convID == "" {
+		return s.aud.Household(ctx)
 	}
-	msgs, err := s.lastMessages(ctx, id, n)
+	conv, err := s.Get(ctx, convID)
 	if err != nil {
-		return strings.TrimSpace(b.String())
+		return audience.Audience{}, err
 	}
-	for _, m := range msgs {
-		fmt.Fprintf(&b, "%s: %s\n", m.Role, m.Text)
-	}
-	return strings.TrimSpace(b.String())
+	conv.Workspace = cmp.Or(workspaceID, conv.Workspace)
+	return s.viewer(ctx, conv, nil)
 }
 
 func (s *Service) ensureWorkspace(ctx context.Context, id string) error {
@@ -667,7 +696,7 @@ func scanConv(row convScanner) (Conversation, error) {
 	var created, updated string
 	var last sql.NullString
 	err := row.Scan(&c.ID, &c.Workspace, &c.Key, &c.Title, &c.OriginChannel, &c.Summary, &c.OperatorID, &c.OperatorName,
-		&c.JobID, &c.JobName, &created, &updated, &last, &c.Revision)
+		&c.JobID, &c.JobName, &created, &updated, &last, &c.Revision, &c.AudienceID)
 	if err != nil {
 		return c, err
 	}
@@ -774,4 +803,162 @@ func (s *Service) markShared(ctx context.Context, convs []Conversation) error {
 		}
 	}
 	return nil
+}
+
+// recap is Recap for the viewer of conv with the window extra added.
+func (s *Service) recap(ctx context.Context, conv *Conversation, n int, extra *Address) string {
+	if n <= 0 {
+		n = defaultRecapN
+	}
+	var b strings.Builder
+	if conv.Summary != "" {
+		b.WriteString(conv.Summary)
+		b.WriteByte('\n')
+	}
+	var vis *audience.Visibility
+	if s.aud != nil {
+		viewer, err := s.viewer(ctx, conv, extra)
+		if err == nil {
+			var v audience.Visibility
+			v, err = s.aud.Visible(ctx, conv.Workspace, viewer)
+			vis = &v
+		}
+		if err != nil {
+			s.log.WarnContext(ctx, "recap viewer", "conversation", conv.ID, "err", err)
+			return strings.TrimSpace(b.String())
+		}
+	}
+	msgs, err := s.lastMessages(ctx, conv.ID, n, vis)
+	if err != nil {
+		return strings.TrimSpace(b.String())
+	}
+	for _, m := range msgs {
+		fmt.Fprintf(&b, "%s: %s\n", m.Role, m.Text)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// viewer is Viewer of conv with the window extra added.
+func (s *Service) viewer(ctx context.Context, conv *Conversation, extra *Address) (audience.Audience, error) {
+	chans, err := s.listChannels(ctx, conv.ID)
+	if err != nil {
+		return audience.Audience{}, err
+	}
+	addrs := make([]Address, 0, len(chans)+1)
+	for _, ch := range chans {
+		addrs = append(addrs, ch.Address)
+	}
+	if extra != nil && extra.Connector != "" && extra.Room != "" {
+		addrs = append(addrs, extra.normal())
+	}
+	if len(addrs) == 0 {
+		addrs = append(addrs, Address{Connector: ChannelUI})
+	}
+	// Union stamps at the place of the first id. A UI place goes first: the
+	// next read stamps admins there again, so a channel room keeps its own
+	// current audience.
+	slices.SortStableFunc(addrs, func(x, y Address) int {
+		return cmp.Compare(uiWindow(y), uiWindow(x))
+	})
+	var ids []string
+	for _, a := range addrs {
+		id, err := s.windowAudience(ctx, conv, a)
+		if err != nil {
+			return audience.Audience{}, err
+		}
+		if id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	switch len(ids) {
+	case 0:
+		return audience.Audience{}, nil
+	case 1:
+	default:
+		if ids[0], err = s.aud.Union(ctx, ids); err != nil {
+			return audience.Audience{}, err
+		}
+	}
+	return s.aud.Get(ctx, conv.Workspace, ids[0])
+}
+
+// windowAudience returns the current audience id of one window of conv, or
+// "" when the window has none yet.
+func (s *Service) windowAudience(ctx context.Context, conv *Conversation, a Address) (string, error) {
+	a = a.normal()
+	if uiWindow(a) == 1 {
+		return s.aud.Stamp(ctx, audience.UIPlace(conv.ID), []audience.Member{audience.Admins})
+	}
+	switch a.Instance {
+	case ChannelEmail:
+		members, err := s.emailMembers(ctx, conv.Workspace, a)
+		if err != nil || len(members) == 0 {
+			return "", err
+		}
+		return s.aud.Stamp(ctx, audience.Place{Instance: a.Instance, Room: a.Room}, members)
+	}
+	cur, err := s.aud.Current(ctx, audience.Place{Instance: a.Instance, Room: a.Room})
+	if errors.Is(err, audience.ErrNotFound) {
+		return "", nil
+	}
+	return cur.ID, err
+}
+
+// uiWindow is 1 for a UI, CLI, or assistant window, whose people are the
+// admins, else 0.
+func uiWindow(a Address) int {
+	switch a.normal().Instance {
+	case ChannelUI, ChannelCLI, ChannelAssistant:
+		return 1
+	}
+	return 0
+}
+
+// emailMembers returns the participants of an email thread without the
+// addresses of the workspace and its agents.
+func (s *Service) emailMembers(ctx context.Context, workspaceID string, a Address) ([]audience.Member, error) {
+	var raw string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT participants_json FROM channel_threads WHERE instance=? AND room=? AND thread=?`,
+		a.Instance, a.Room, a.Thread).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("email participants: %w", err)
+	}
+	var parts []string
+	_ = json.Unmarshal([]byte(raw), &parts) // a bad row reads as no participants
+	var ownLocal, ownDomain string
+	err = s.st.DB().QueryRowContext(ctx, `SELECT local_part, domain FROM email_addresses WHERE workspace_id=?`, workspaceID).
+		Scan(&ownLocal, &ownDomain)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("workspace address: %w", err)
+	}
+	var out []audience.Member
+	for _, p := range parts {
+		p = strings.ToLower(strings.TrimSpace(p))
+		local, domain, ok := strings.Cut(p, "@")
+		if !ok {
+			continue
+		}
+		if base, _, _ := strings.Cut(local, "+"); ownLocal != "" && strings.EqualFold(base, ownLocal) && strings.EqualFold(domain, ownDomain) {
+			continue
+		}
+		out = append(out, audience.EmailMember(p))
+	}
+	return out, nil
+}
+
+// viewerOrLegacy is the audience id of a new row of conv: its viewer with
+// the window extra added, or legacy when the viewer is unknown. It is ""
+// when no audience service is bound.
+func (s *Service) viewerOrLegacy(ctx context.Context, conv *Conversation, extra *Address) string {
+	if s.aud == nil {
+		return ""
+	}
+	v, err := s.viewer(ctx, conv, extra)
+	if err != nil {
+		s.log.WarnContext(ctx, "conversation viewer", "conversation", conv.ID, "err", err)
+	}
+	return cmp.Or(v.ID, audience.Legacy)
 }

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/channels"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
@@ -68,20 +69,23 @@ func (s *Server) handleOutboxList(w http.ResponseWriter, r *http.Request) {
 	if scoped {
 		f.WorkspaceID = scope.workspaceID
 	}
+	vis, ok := s.visibleTo(w, r, f.WorkspaceID)
+	if !ok {
+		return
+	}
 	rows, next, err := s.outbox.List(r.Context(), f)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	if scoped {
-		kept := rows[:0]
-		for _, row := range rows {
-			if s.agentOwnsRow(r.Context(), scope, row) {
-				kept = append(kept, row)
-			}
+	self, _ := tools.ActorFrom(r.Context())
+	kept := rows[:0]
+	for _, row := range rows {
+		if (!scoped || s.agentOwnsRow(r.Context(), scope, row)) && s.outboxRowCovered(r.Context(), vis, self.RunID, row) {
+			kept = append(kept, row)
 		}
-		rows = kept
 	}
+	rows = kept
 	resp := map[string]any{"outbox": rows}
 	if next != "" {
 		resp["next_cursor"] = next
@@ -351,10 +355,39 @@ func (s *Server) outboxRowFor(w http.ResponseWriter, r *http.Request) (outbox.Ro
 		writeForbidden(w, "agent may act only on the rows of its own conversations and runs")
 		return row, false
 	}
+	vis, ok := s.visibleTo(w, r, row.WorkspaceID)
+	if !ok {
+		return row, false
+	}
+	if self, _ := tools.ActorFrom(r.Context()); !s.outboxRowCovered(r.Context(), vis, self.RunID, row) {
+		writeErr(w, http.StatusNotFound, "not_found", "outbox row not found")
+		return row, false
+	}
 	if !s.assistantScoped(w, r, row.WorkspaceID) {
 		return row, false
 	}
 	return row, true
+}
+
+// outboxRowCovered is true when vis lets the reader see the row: the
+// audience of its conversation, else of its run, must pass. The rows of the
+// own run of the reader pass, and so does a row with neither. A nil vis
+// passes all.
+func (s *Server) outboxRowCovered(ctx context.Context, vis *audience.Visibility, self string, row outbox.Row) bool {
+	switch {
+	case vis == nil:
+		return true
+	case row.ConversationID != "":
+		c, err := s.conv.Get(ctx, row.ConversationID)
+		return err == nil && vis.Allows(c.AudienceID)
+	case row.RunID != "":
+		if row.RunID == self {
+			return true
+		}
+		run, err := s.runs.Get(ctx, row.RunID)
+		return err == nil && vis.Allows(run.AudienceID)
+	}
+	return true
 }
 
 // agentOwnsRow is true when the row belongs to a conversation the agent

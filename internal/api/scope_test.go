@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -296,4 +297,198 @@ func TestAgentHookAcceptsRunIDQueryWithToken(t *testing.T) {
 	if code, body := doScoped(t, "POST", base+"/v1/agent-hook/running?run_id=other", token, map[string]any{"payload": "{}"}); code != http.StatusForbidden {
 		t.Fatalf("other hook: %d %v", code, body)
 	}
+}
+
+func TestRunTokenReadsByAudience(t *testing.T) {
+	a := newAudienceFixture(t)
+	ws := "?workspace=" + a.ws
+	larcoRuns := a.listIDs(t, a.larco, "/v1/runs"+ws)
+	if slices.Contains(larcoRuns, a.emmaRun) || !slices.Contains(larcoRuns, a.larcoRun) {
+		t.Fatalf("Larco runs %v", larcoRuns)
+	}
+	for _, sub := range []string{"", "/transcript", "/chapters", "/turns", "/timeline", "/log"} {
+		// The audience gate answers, not a missing file.
+		if code, m := a.get(t, a.larco, "/v1/runs/"+a.emmaRun+sub); code != http.StatusNotFound || errMessage(m) != "run not found" {
+			t.Errorf("Larco reads Emma's run%s: %d %v", sub, code, m)
+		}
+	}
+	if ids := a.listIDs(t, a.larco, "/v1/conversations"+ws); slices.Contains(ids, "cdm") || !slices.Contains(ids, a.larcoGrp) {
+		t.Fatalf("Larco conversations %v", ids)
+	}
+	for _, p := range []string{"/v1/conversations/cdm", "/v1/conversations/cdm/messages", "/v1/events/e1"} {
+		if code, m := a.get(t, a.larco, p); code != http.StatusNotFound {
+			t.Errorf("Larco reads %s: %d %v", p, code, m)
+		}
+	}
+	if ids := a.listIDs(t, a.larco, "/v1/events"); slices.Contains(ids, "e1") || !slices.Contains(ids, "e3") || !slices.Contains(ids, "e2") {
+		t.Fatalf("Larco events %v", ids)
+	}
+	// Fritz is in Larco Finance, so his direct-chat run reads its rows.
+	if code, m := a.get(t, a.fritz, "/v1/runs/"+a.larcoRun); code != http.StatusOK {
+		t.Fatalf("Fritz reads the group run: %d %v", code, m)
+	}
+	if ids := a.listIDs(t, a.fritz, "/v1/conversations/"+a.larcoGrp+"/messages"); !slices.Equal(ids, []string{"m2"}) {
+		t.Fatalf("Fritz reads the group messages: %v", ids)
+	}
+	if ids := a.listIDs(t, a.fritz, "/v1/events"); slices.Contains(ids, "e1") || !slices.Contains(ids, "e3") {
+		t.Fatalf("Fritz events %v", ids)
+	}
+	// A person reads all.
+	if code, m := a.get(t, "", "/v1/runs/"+a.emmaRun); code != http.StatusOK {
+		t.Fatalf("person reads Emma's run: %d %v", code, m)
+	}
+	if ids := a.listIDs(t, "", "/v1/conversations/cdm/messages"); !slices.Equal(ids, []string{"m1"}) {
+		t.Fatalf("person reads Emma's messages: %v", ids)
+	}
+	// Dan joins Larco Finance. The run reads with the new viewer, which its
+	// own rows do not cover, but a run always reads itself.
+	execAll(t, a.e.st,
+		`INSERT INTO audiences (id, instance, room, members, created_at) VALUES
+			('aud_lf2', '`+a.inst+`', 'lf', '`+a.inst+`:11@lid`+"\n"+a.inst+`:33@lid`+"\n"+a.inst+`:44@lid', 't')`,
+		`UPDATE runs SET viewer_id = 'aud_lf2' WHERE id = 'run-larco'`)
+	if code, m := a.get(t, a.larco, "/v1/runs/"+a.larcoRun); code != http.StatusOK {
+		t.Fatalf("the run reads itself: %d %v", code, m)
+	}
+	if ids := a.listIDs(t, a.larco, "/v1/runs"+ws); !slices.Equal(ids, []string{a.larcoRun}) {
+		t.Fatalf("Larco runs after a join %v", ids)
+	}
+}
+
+func TestRunTokenReadsSharedRoom(t *testing.T) {
+	a := newAudienceFixture(t)
+	if code, m := a.get(t, a.larco, "/v1/runs/"+a.emmaRun); code != http.StatusNotFound {
+		t.Fatalf("before the share: %d %v", code, m)
+	}
+	share := "/v1/workspaces/" + a.ws + "/rooms/chat/22@lid?confirm=1"
+	if code, m := a.e.do(t, http.MethodPatch, share, map[string]any{"shared": true}); code != http.StatusOK {
+		t.Fatalf("share: %d %v", code, m)
+	}
+	for _, p := range []string{"/v1/runs/" + a.emmaRun, "/v1/conversations/cdm", "/v1/events/e1"} {
+		if code, m := a.get(t, a.larco, p); code != http.StatusOK {
+			t.Errorf("after the share %s: %d %v", p, code, m)
+		}
+	}
+	if ids := a.listIDs(t, a.larco, "/v1/conversations/cdm/messages"); !slices.Equal(ids, []string{"m1"}) {
+		t.Fatalf("shared messages %v", ids)
+	}
+}
+
+func TestQueueAndChainsByAudience(t *testing.T) {
+	a := newAudienceFixture(t)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	execAll(t, a.e.st,
+		`INSERT INTO event_queue (id, connector, workspace_id, job_id, event_id, status, prompt, created_at, updated_at) VALUES
+			('q_emma', 'chat', '`+a.ws+`', 'j', 'e1', 'pending', 'Emma alone', '`+now+`', '`+now+`'),
+			('q_group', 'chat', '`+a.ws+`', 'j', 'e3', 'pending', 'the group', '`+now+`', '`+now+`')`,
+		`INSERT INTO chains (trace_id, workspace_id, root_kind, root_run_id, status, max_hops, max_turns, created_at, updated_at) VALUES
+			('tr_a', '`+a.ws+`', 'run', 'run-emma', 'open', 5, 20, '`+now+`', '`+now+`')`,
+		`INSERT INTO chain_hops (id, trace_id, workspace_id, kind, status, depth, path_json, from_kind, from_run_id, text, created_at, updated_at) VALUES
+			('hop_emma', 'tr_a', '`+a.ws+`', 'ask', 'queued', 1, '[]', 'run', 'run-emma', 'Emma alone', '`+now+`', '`+now+`'),
+			('hop_group', 'tr_a', '`+a.ws+`', 'ask', 'queued', 1, '[]', 'run', 'run-larco', 'the group', '`+now+`', '`+now+`')`,
+	)
+	ws := "?workspace=" + a.ws
+	if ids := a.listIDs(t, a.larco, "/v1/queue"+ws); slices.Contains(ids, "q_emma") || !slices.Contains(ids, "q_group") {
+		t.Fatalf("Larco queue %v", ids)
+	}
+	if ids := a.listIDs(t, "", "/v1/queue"+ws); !slices.Contains(ids, "q_emma") {
+		t.Fatalf("person queue %v", ids)
+	}
+	code, m := a.get(t, a.larco, "/v1/chains/tr_a")
+	if code != http.StatusOK {
+		t.Fatalf("chain: %d %v", code, m)
+	}
+	if raw, _ := json.Marshal(m); strings.Contains(string(raw), "hop_emma") || !strings.Contains(string(raw), "hop_group") {
+		t.Fatalf("Larco chain %s", raw)
+	}
+	if code, m := a.get(t, a.larco, "/v1/hops/hop_emma"); code != http.StatusNotFound {
+		t.Fatalf("Larco reads Emma's hop: %d %v", code, m)
+	}
+	if code, m := a.get(t, a.larco, "/v1/hops/hop_group"); code != http.StatusOK {
+		t.Fatalf("Larco reads its own hop: %d %v", code, m)
+	}
+}
+
+// audienceFixture is the rooms fixture with three people and one run in
+// each room: Emma's direct chat, Fritz's direct chat, and the group Larco
+// Finance of Fritz and Larco.
+type audienceFixture struct {
+	contactsFixture
+	inst                string
+	emma, fritz, larco  string // run tokens
+	emmaRun, larcoRun   string
+	emmaAud, larcoAud   string
+	fritzConv, larcoGrp string
+}
+
+func newAudienceFixture(t *testing.T) audienceFixture {
+	t.Helper()
+	f, inst := roomsFixture(t)
+	a := audienceFixture{contactsFixture: f, inst: inst, emmaRun: "run-emma", larcoRun: "run-larco",
+		emmaAud: "aud_dm", larcoAud: "aud_lf", fritzConv: "cfdm", larcoGrp: "clf"}
+	people := []map[string]any{
+		{"name": "Emma", "ids": []string{"chat:22@lid"}},
+		{"name": "Fritz", "ids": []string{"ops@example.com", "chat:11@lid"}},
+		{"name": "Larco", "ids": []string{"chat:33@lid"}},
+	}
+	if code, m := f.e.do(t, http.MethodPatch, "/v1/workspaces/"+f.ws, map[string]any{"people": people}); code != http.StatusOK {
+		t.Fatalf("people %d %v", code, m)
+	}
+	a.emma = f.token(t, a.emmaRun, "job", "asker/digest")
+	a.larco = f.token(t, a.larcoRun, "agent", "asker")
+	a.fritz = f.token(t, "run-fritz", "agent", "loose")
+	execAll(t, f.e.st,
+		`INSERT INTO audiences (id, instance, room, members, created_at) VALUES
+			('aud_fdm', '`+inst+`', '11@lid', '`+inst+`:11@lid', 't'),
+			('aud_lf', '`+inst+`', 'lf', '`+inst+`:11@lid`+"\n"+inst+`:33@lid', 't')`,
+		`INSERT INTO conversations (id, workspace_id, key, created_at, updated_at, audience_id) VALUES
+			('cfdm', '`+f.ws+`', 'k4', 't', 't', 'aud_fdm'), ('clf', '`+f.ws+`', 'k5', 't', 't', 'aud_lf')`,
+		`UPDATE conversations SET audience_id = 'aud_dm' WHERE id = 'cdm'`,
+		`INSERT INTO conversation_channels (id, conversation_id, connector, instance, room, created_at) VALUES
+			('h4', 'cfdm', 'chat', '`+inst+`', '11@lid', 't'), ('h5', 'clf', 'chat', '`+inst+`', 'lf', 't')`,
+		`INSERT INTO conversation_messages (id, conversation_id, role, text, created_at, audience_id) VALUES
+			('m1', 'cdm', 'user', 'Emma alone', 't', 'aud_dm'), ('m2', 'clf', 'user', 'the group', 't', 'aud_lf')`,
+		`UPDATE events SET audience_id = 'aud_dm' WHERE id = 'e1'`,
+		`INSERT INTO events (id, connector, instance, received_at, trace_id, room, raw_json, audience_id) VALUES
+			('e3', 'chat', '`+inst+`', '2026-12-02', 't', 'lf', '{}', 'aud_lf')`,
+		`UPDATE runs SET conversation_id = 'cdm', audience_id = 'aud_dm', viewer_id = 'aud_dm' WHERE id = 'run-emma'`,
+		`UPDATE runs SET conversation_id = 'clf', audience_id = 'aud_lf', viewer_id = 'aud_lf' WHERE id = 'run-larco'`,
+		`UPDATE runs SET conversation_id = 'cfdm', audience_id = 'aud_fdm', viewer_id = 'aud_fdm' WHERE id = 'run-fritz'`,
+	)
+	return a
+}
+
+func execAll(t *testing.T, st *store.Store, qs ...string) {
+	t.Helper()
+	for _, q := range qs {
+		if _, err := st.DB().Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+}
+
+// get reads path as the caller tok; "" is a person.
+func (a audienceFixture) get(t *testing.T, tok, path string) (int, map[string]any) {
+	t.Helper()
+	return doScoped(t, http.MethodGet, a.e.base+path, tok, nil)
+}
+
+// listIDs reads a list route and returns the ids of its rows.
+func (a audienceFixture) listIDs(t *testing.T, tok, path string) []string {
+	t.Helper()
+	code, m := a.get(t, tok, path)
+	if code != http.StatusOK {
+		t.Fatalf("%s: %d %v", path, code, m)
+	}
+	var ids []string
+	for _, v := range m {
+		rows, _ := v.([]any)
+		for _, r := range rows {
+			if row, ok := r.(map[string]any); ok {
+				if id, _ := row["id"].(string); id != "" {
+					ids = append(ids, id)
+				}
+			}
+		}
+	}
+	return ids
 }

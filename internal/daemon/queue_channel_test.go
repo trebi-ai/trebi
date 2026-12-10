@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/conversations"
@@ -18,6 +19,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -222,6 +224,12 @@ func TestJobFollowUpPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The recap reads only the messages that the people of the room heard.
+	heard, err := cp.Audience.Stamp(ctx, audience.Place{Instance: chat.ID, Room: "r1"},
+		[]audience.Member{audience.Member(chat.ID + ":u1"), audience.Member(chat.ID + ":u2")})
+	if err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, e := range []struct{ id, sender, text, raw string }{
 		{"evt-1", "ann", "the deploy", `{"sender":{"id":"u1"}}`},
@@ -229,8 +237,8 @@ func TestJobFollowUpPrompt(t *testing.T) {
 		{"evt-3", "bob", "thanks", `{"sender":{"id":"u2"}}`},
 	} {
 		if _, err := st.DB().ExecContext(ctx, `INSERT INTO events
-			(id, connector, instance, received_at, summary, raw_json, trace_id, room, sender, text, root, source_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-			e.id, "chat", chat.ID, now, "", e.raw, "tr", "r1", e.sender, e.text, "m1", e.id); err != nil {
+			(id, connector, instance, received_at, summary, raw_json, trace_id, room, sender, text, root, source_id, audience_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			e.id, "chat", chat.ID, now, "", e.raw, "tr", "r1", e.sender, e.text, "m1", e.id, heard); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -549,4 +557,142 @@ func TestChannelWakeNamesRoom(t *testing.T) {
 			t.Fatalf("app prompt:\n%s", got)
 		}
 	})
+}
+
+// TestNoteChannelUserCarriesAudience: the user row of a channel event keeps
+// the audience of the event, not a later audience of the room.
+func TestNoteChannelUserCarriesAudience(t *testing.T) {
+	a := newChannelAgent(t)
+	ctx := context.Background()
+	place := audience.Place{Instance: a.chatID, Room: "u1"}
+	heard, err := a.cp.Audience.Stamp(ctx, place, []audience.Member{audience.Member(a.chatID + ":u1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.st.DB().ExecContext(ctx, `INSERT INTO events
+		(id, connector, instance, received_at, raw_json, trace_id, room, audience_id) VALUES (?,?,?,?,?,?,?,?)`,
+		"evt-1", "chat", a.chatID, time.Now().UTC().Format(time.RFC3339Nano), "{}", "tr", "u1", heard); err != nil {
+		t.Fatal(err)
+	}
+	// A second member joins after the event.
+	if _, err := a.cp.Audience.Stamp(ctx, place, []audience.Member{audience.Member(a.chatID + ":u1"), audience.Member(a.chatID + ":u2")}); err != nil {
+		t.Fatal(err)
+	}
+	item := &dispatch.QueueItem{
+		Connector: a.chatID, WorkspaceID: a.wsID, JobID: a.jobID, JobName: "ops", Kind: "agent",
+		ConversationKey: "u1", EventID: "evt-1", EventRaw: `{"chat_id":"u1","text":"status?"}`, Vars: map[string]string{"text": "status?"},
+		Status: dispatch.QueuePending,
+	}
+	if err := dispatch.NewQueue(a.st).Enqueue(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	a.start(t)
+	if status, _, _ := waitQueue(t, a.st, item.ID, func(s, _, _ string) bool { return s == "done" }); status != "done" {
+		t.Fatalf("item status=%s want done", status)
+	}
+	var got string
+	if err := a.st.DB().QueryRowContext(ctx, `SELECT audience_id FROM conversation_messages WHERE role='user'`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != heard {
+		t.Fatalf("user row audience %q, want the event audience %q", got, heard)
+	}
+}
+
+// TestHopInheritsViewer: a run that takes a hop reads with the viewer of
+// the run that sent it, not with the viewer of the pair conversation.
+func TestHopInheritsViewer(t *testing.T) {
+	a := newChannelAgent(t)
+	ctx := context.Background()
+	emma, err := a.cp.Audience.Stamp(ctx, audience.Place{Instance: a.chatID, Room: "22@lid"}, []audience.Member{audience.Member(a.chatID + ":22@lid")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO runs (id, workspace_id, job_id, kind, status, trace_id, started_at, updated_at, viewer_id, audience_id)
+			VALUES ('run_sender',?,'job_x','agent','running','tr_hop',?,?,?,?)`, []any{a.wsID, now, now, emma, emma}},
+		{`INSERT INTO chains (trace_id, workspace_id, root_kind, root_run_id, status, max_hops, max_turns, created_at, updated_at)
+			VALUES ('tr_hop',?,'run','run_sender','open',5,20,?,?)`, []any{a.wsID, now, now}},
+		{`INSERT INTO chain_hops (id, trace_id, workspace_id, kind, status, depth, path_json, from_kind, from_run_id, to_agent_id, text, created_at, updated_at)
+			VALUES ('hop_1','tr_hop',?,'ask','queued',1,?,'run','run_sender',?,'look at this',?,?)`, []any{a.wsID, `["` + a.jobID + `"]`, a.jobID, now, now}},
+	} {
+		if _, err := a.st.DB().ExecContext(ctx, q.sql, q.args...); err != nil {
+			t.Fatalf("%s: %v", q.sql, err)
+		}
+	}
+	item := &dispatch.QueueItem{
+		Connector: "chain", WorkspaceID: a.wsID, JobID: a.jobID, JobName: "ops", Kind: "agent",
+		Prompt: "look at this", HopID: "hop_1", TraceID: "tr_hop", Status: dispatch.QueuePending,
+	}
+	if err := dispatch.NewQueue(a.st).Enqueue(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	a.start(t)
+	var viewer string
+	waittest.UntilWake(t, a.st.BusWake, "the hop run", func() bool {
+		return a.st.DB().QueryRowContext(ctx, `SELECT viewer_id FROM runs WHERE job_id=?`, a.jobID).Scan(&viewer) == nil
+	})
+	if viewer != emma {
+		t.Fatalf("hop run viewer %q, want the sender viewer %q", viewer, emma)
+	}
+}
+
+type channelAgent struct {
+	cp     *daemon.ControlPlane
+	st     *store.Store
+	chatID string
+	wsID   string
+	jobID  string
+}
+
+// newChannelAgent is a daemon with one chat connection and one agent "ops".
+func newChannelAgent(t *testing.T) channelAgent {
+	t.Helper()
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("TREBI_FAKE_HARNESS", "1")
+	t.Cleanup(func() { home.SetBase("") })
+	agentDir := filepath.Join(dir, "ws", "agents", "ops")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "AGENT.md"),
+		[]byte("---\ntitle: Ops\nharness: fake\n---\n\nAnswer the message.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := context.Background()
+	cp := daemon.New(st, daemon.Options{QueueInterval: 30 * time.Millisecond})
+	chat, err := cp.Connectors.Create(ctx, connectors.Connection{Type: "chat", Slug: "chat", From: connectors.FromInline, Manifest: &manifest.Manifest{
+		Schema: manifest.SchemaID, Name: "chat", Title: "Chat", Description: "Test chat", Version: "1.0.0",
+		Events:  &manifest.Events{Protocol: manifest.ProtocolConnector, Command: "sleep 60", Types: []manifest.EventType{{Type: "message"}}},
+		Channel: &manifest.Channel{},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := cp.Workspaces.Add(ctx, filepath.Join(dir, "ws"), "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.Workspaces.RebuildIndex(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	return channelAgent{cp: cp, st: st, chatID: chat.ID, wsID: ws.ID, jobID: indexID(t, st, ws.ID, "ops")}
+}
+
+func (a channelAgent) start(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	a.cp.Start(ctx)
+	t.Cleanup(func() { cancel(); a.cp.Stop() })
 }

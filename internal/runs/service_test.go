@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/pricing"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -2059,4 +2060,126 @@ func TestWakeChatStyleLine(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCreateStampsViewer(t *testing.T) {
+	t.Parallel()
+	svc, aud, v := viewerSvc(t)
+	ctx := t.Context()
+	run, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws", JobID: "j", ConversationID: "c1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := v.Viewer(ctx, "ws", "c1")
+	if run.ViewerID != want.ID || run.AudienceID != want.ID {
+		t.Fatalf("viewer %q audience %q, want %q", run.ViewerID, run.AudienceID, want.ID)
+	}
+	hop, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws", JobID: "j", ConversationID: "c1", ViewerID: "aud_x"})
+	if err != nil || hop.ViewerID != "aud_x" || hop.AudienceID != "aud_x" {
+		t.Fatalf("override: %+v (err %v)", hop, err)
+	}
+	cron, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws", JobID: "j"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := aud.Household(ctx)
+	if cron.ViewerID != h.ID {
+		t.Fatalf("a run with no conversation reads with %q, want the household %q", cron.ViewerID, h.ID)
+	}
+	got, err := svc.Get(ctx, run.ID)
+	if err != nil || got.ViewerID != want.ID || got.AudienceID != want.ID {
+		t.Fatalf("get %+v (err %v)", got, err)
+	}
+	if b, _ := json.Marshal(got); strings.Contains(string(b), want.ID) {
+		t.Fatalf("the audience must not be on the wire: %s", b)
+	}
+}
+
+func TestRunsListFillsAudience(t *testing.T) {
+	t.Parallel()
+	svc, _, _ := viewerSvc(t)
+	ctx := t.Context()
+	if _, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws", JobID: "j", ConversationID: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	other, err := svc.Create(ctx, runs.CreateOpts{WorkspaceID: "ws", JobID: "j", ViewerID: "aud_x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := svc.List(ctx, runs.ListOpts{Workspace: "ws"})
+	if err != nil || len(all) != 2 {
+		t.Fatalf("list %d (err %v)", len(all), err)
+	}
+	for _, r := range all {
+		if r.ViewerID == "" || r.AudienceID == "" {
+			t.Fatalf("run %s: viewer %q audience %q", r.ID, r.ViewerID, r.AudienceID)
+		}
+	}
+	vis := audience.Visibility{}
+	got, err := svc.List(ctx, runs.ListOpts{Workspace: "ws", Visible: &vis, Self: other.ID})
+	if err != nil || len(got) != 1 || got[0].ID != other.ID {
+		t.Fatalf("no visible audience keeps only the own run: %d (err %v)", len(got), err)
+	}
+}
+
+func TestReopenNarrowsAudience(t *testing.T) {
+	t.Parallel()
+	svc, aud, v := viewerSvc(t)
+	ctx := t.Context()
+	opts := runs.CreateOpts{WorkspaceID: "ws", JobID: "j", ConversationID: "c1", Reason: runs.ReasonManual}
+	run, err := svc.Create(ctx, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Terminate(ctx, run.ID, runs.StatusComplete, runs.EndResult, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Emma leaves the room and Larco joins.
+	v.members["c1"] = []audience.Member{"con_wa:11@lid", "con_wa:33@lid"}
+	opts.Reason = runs.ReasonResume
+	got, err := svc.Reopen(ctx, run.ID, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, _ := v.Viewer(ctx, "ws", "c1")
+	if got.ViewerID != next.ID {
+		t.Fatalf("viewer %q, want the new viewer %q", got.ViewerID, next.ID)
+	}
+	a, err := aud.Get(ctx, "ws", got.AudienceID)
+	if err != nil || !slices.Equal(a.Members, []audience.Member{"con_wa:11@lid"}) {
+		t.Fatalf("audience %+v (err %v), want only the member of both turns", a, err)
+	}
+}
+
+// roomViewers gives each conversation the current audience of one room.
+type roomViewers struct {
+	aud     *audience.Service
+	members map[string][]audience.Member
+}
+
+func (v *roomViewers) Viewer(ctx context.Context, _, convID string) (audience.Audience, error) {
+	if convID == "" {
+		return v.aud.Household(ctx)
+	}
+	id, err := v.aud.Stamp(ctx, audience.Place{Instance: "con_wa", Room: convID}, v.members[convID])
+	if err != nil {
+		return audience.Audience{}, err
+	}
+	return v.aud.Get(ctx, "ws", id)
+}
+
+type noPeople struct{}
+
+func (noPeople) PeopleOf(context.Context, string) ([]audience.Person, []string, error) {
+	return nil, nil, nil
+}
+
+func viewerSvc(t *testing.T) (*runs.Service, *audience.Service, *roomViewers) {
+	t.Helper()
+	svc, st, _ := openTurnSvc(t)
+	aud := audience.New(st, noPeople{}, func(string) string { return "" })
+	v := &roomViewers{aud: aud, members: map[string][]audience.Member{
+		"c1": {"con_wa:11@lid", "con_wa:22@lid"},
+	}}
+	return svc.WithViewers(v, aud), aud, v
 }

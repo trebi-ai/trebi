@@ -14,6 +14,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/outbox"
+	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/uploads"
 )
 
@@ -53,12 +54,17 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 		}
 		operatorID = row.ID
 	}
+	vis, ok := s.visibleTo(w, r, q.Get("workspace"))
+	if !ok {
+		return
+	}
 	list, err := s.conv.List(r.Context(), conversations.ListOpts{
 		Workspace:  q.Get("workspace"),
 		Channel:    q.Get("channel"),
 		OperatorID: operatorID,
 		Limit:      parseLimit(r),
 		Cursor:     cursor,
+		Visible:    vis,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
@@ -82,7 +88,7 @@ func (s *Server) writeConversations(ctx context.Context, w http.ResponseWriter, 
 
 func (s *Server) handleConversationGet(w http.ResponseWriter, r *http.Request) {
 	c, err := s.conv.Get(r.Context(), r.PathValue("id"))
-	if s.convErr(w, err, "conversation not found") {
+	if s.convErr(w, err, "conversation not found") || !s.requireConversationCovered(w, r, c) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.assistantRow(r.Context(), c))
@@ -163,9 +169,13 @@ func (s *Server) handleAgentConversations(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	vis, ok := s.visibleTo(w, r, ws.ID)
+	if !ok {
+		return
+	}
 	list, err := s.conv.List(r.Context(), conversations.ListOpts{
 		Workspace: ws.ID, OperatorID: row.ID,
-		Limit: parseLimit(r), Cursor: cursor,
+		Limit: parseLimit(r), Cursor: cursor, Visible: vis,
 	})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
@@ -203,8 +213,16 @@ func (s *Server) handleConversationMessages(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	limit := parseLimit(r)
-	list, err := s.conv.ListMessages(r.Context(), r.PathValue("id"), conversations.MessageListOpts{
-		Limit: limit, Cursor: cursor,
+	c, err := s.conv.Get(r.Context(), r.PathValue("id"))
+	if s.convErr(w, err, "conversation not found") || !s.requireConversationCovered(w, r, c) {
+		return
+	}
+	vis, ok := s.visibleTo(w, r, c.Workspace)
+	if !ok {
+		return
+	}
+	list, err := s.conv.ListMessages(r.Context(), c.ID, conversations.MessageListOpts{
+		Limit: limit, Cursor: cursor, Visible: vis,
 	})
 	if s.convErr(w, err, "conversation not found") {
 		return
@@ -215,6 +233,17 @@ func (s *Server) handleConversationMessages(w http.ResponseWriter, r *http.Reque
 		resp["next_cursor"] = list[len(list)-1].ID
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// requireConversationCovered writes 404 when a run caller may not read the
+// conversation. The conversation of the run of the caller passes.
+func (s *Server) requireConversationCovered(w http.ResponseWriter, r *http.Request, c *conversations.Conversation) bool {
+	if a, ok := tools.ActorFrom(r.Context()); ok && a.RunID != "" && a.Kind != "assistant" {
+		if run, err := s.runs.Get(r.Context(), a.RunID); err == nil && run.ConversationID == c.ID {
+			return true
+		}
+	}
+	return s.requireCovered(w, r, c.Workspace, c.AudienceID, "", "conversation")
 }
 
 // conversationOwned rejects an agent caller on a conversation it does not
@@ -336,7 +365,7 @@ func (s *Server) handleConversationOutbox(w http.ResponseWriter, r *http.Request
 	if !s.conversationOwned(w, r) {
 		return
 	}
-	if _, err := s.conv.Get(r.Context(), r.PathValue("id")); s.convErr(w, err, "conversation not found") {
+	if c, err := s.conv.Get(r.Context(), r.PathValue("id")); s.convErr(w, err, "conversation not found") || !s.requireConversationCovered(w, r, c) {
 		return
 	}
 	rows, _, err := s.outbox.List(r.Context(), outbox.Filter{ConversationID: r.PathValue("id"), Limit: 500})

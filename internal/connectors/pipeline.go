@@ -1087,20 +1087,25 @@ type RecapLine struct {
 }
 
 // Recap returns the last n stored messages with this root, oldest first.
-func (s *Service) Recap(ctx context.Context, instance, root string, n int) ([]RecapLine, error) {
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT id, COALESCE(sender,''), COALESCE(text,''), COALESCE(raw_json,''), received_at
-		FROM events WHERE instance=? AND root=? ORDER BY id DESC LIMIT ?`, instance, root, n)
+// It leaves out each message whose audience does not cover the current
+// audience of its room in the workspace.
+func (s *Service) Recap(ctx context.Context, workspaceID, instance, root string, n int) ([]RecapLine, error) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT id, COALESCE(sender,''), COALESCE(text,''), COALESCE(raw_json,''), received_at,
+		COALESCE(room,''), audience_id FROM events WHERE instance=? AND root=? ORDER BY id DESC LIMIT ?`, instance, root, n)
 	if err != nil {
 		return nil, fmt.Errorf("recap %s: %w", root, err)
 	}
 	defer rows.Close()
 	var out []RecapLine
+	var audiences []string
+	room := ""
 	for rows.Next() {
 		var l RecapLine
-		var raw, at string
-		if err := rows.Scan(&l.EventID, &l.Sender, &l.Text, &raw, &at); err != nil {
+		var raw, at, aud string
+		if err := rows.Scan(&l.EventID, &l.Sender, &l.Text, &raw, &at, &room, &aud); err != nil {
 			return nil, err
 		}
+		audiences = append(audiences, aud)
 		l.At, _ = time.Parse(time.RFC3339Nano, at) // a bad time reads as zero
 		var ev protocol.Event
 		if json.Unmarshal([]byte(raw), &ev) == nil && ev.Sender != nil {
@@ -1111,8 +1116,30 @@ func (s *Service) Recap(ctx context.Context, instance, root string, n int) ([]Re
 		}
 		out = append(out, l)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	_ = rows.Close() // read-only; the audience reads need the connection
+	if s.aud != nil && len(out) > 0 {
+		// A room with no audience reads nothing.
+		var vis audience.Visibility
+		cur, err := s.aud.Current(ctx, audience.Place{Instance: instance, Room: room})
+		if err == nil {
+			vis, err = s.aud.Visible(ctx, workspaceID, cur)
+		}
+		if err != nil && !errors.Is(err, audience.ErrNotFound) {
+			return nil, fmt.Errorf("recap %s: %w", root, err)
+		}
+		kept := out[:0]
+		for i, l := range out {
+			if vis.Allows(audiences[i]) {
+				kept = append(kept, l)
+			}
+		}
+		out = kept
+	}
 	slices.Reverse(out)
-	return out, rows.Err()
+	return out, nil
 }
 
 // RecordHandRun points the outcome row of an event and a route at the

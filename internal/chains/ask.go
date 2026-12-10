@@ -365,7 +365,7 @@ func (s *Service) send(ctx context.Context, h *Hop, f frame, target string) erro
 	res, err := s.conv.SendHop(ctx, conversations.HopSend{
 		Workspace: h.Workspace, OperatorID: h.To.AgentID, Address: pairAddress(f, h.Workspace, target),
 		Text:  askMessage(h.Kind, h.ID, who, from, f.runID, f.turn, h.Text, h.Context),
-		HopID: h.ID, TraceID: h.TraceID,
+		HopID: h.ID, TraceID: h.TraceID, FromRunID: f.runID,
 	})
 	if err != nil {
 		_, _ = s.updateHop(ctx, h.ID, hopUpdate{"status": string(HopFailed)})

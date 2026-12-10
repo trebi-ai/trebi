@@ -14,6 +14,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/decisions/policies"
 	"github.com/trebi-ai/trebi/internal/dispatch"
@@ -204,6 +205,9 @@ type eventFilter struct {
 	// acceptsJob is the job id of ?accepts=: an event that a trigger of
 	// the job took.
 	acceptsJob string
+	// visible keeps the events that a run caller may read; nil keeps all.
+	// An event with no room has no audience and stays.
+	visible *audience.Visibility
 }
 
 func (s *Server) parseEventFilter(r *http.Request) (eventFilter, error) {
@@ -290,6 +294,10 @@ func (f eventFilter) where() (string, []any) {
 		like := "%" + strings.ToLower(f.text) + "%"
 		add(`(LOWER(COALESCE(summary,'')) LIKE ? OR LOWER(COALESCE(raw_json,'')) LIKE ?)`, like, like)
 	}
+	if f.visible != nil {
+		cond, vals := f.visible.Where("audience_id")
+		add(`(audience_id = '' OR `+cond+`)`, vals...)
+	}
 	return b.String(), args
 }
 
@@ -334,6 +342,10 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	f, err := s.parseEventFilter(r)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	var ok bool
+	if f.visible, ok = s.visibleTo(w, r, f.workspace); !ok {
 		return
 	}
 	q := r.URL.Query()
@@ -669,14 +681,19 @@ func fmtSprint(v any) string {
 func (s *Server) handleEventGet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	e := eventRow{id: id}
+	var audienceID string
 	err := s.st.DB().QueryRowContext(r.Context(), `
 		SELECT connector, received_at, COALESCE(summary,''), COALESCE(raw_json,''), COALESCE(trace_id,''),
 		instance, COALESCE(event_type,''), COALESCE(source_id,''), COALESCE(identity,''),
-		COALESCE(room,''), COALESCE(thread,''), COALESCE(sender,''), catch_up, COALESCE(text,'')
+		COALESCE(room,''), COALESCE(thread,''), COALESCE(sender,''), catch_up, COALESCE(text,''), audience_id
 		FROM events WHERE id=?`, id).Scan(&e.connector, &e.at, &e.sum, &e.raw, &e.trace,
-		&e.instance, &e.eventType, &e.sourceID, &e.identity, &e.room, &e.thread, &e.sender, &e.catchUp, &e.text)
+		&e.instance, &e.eventType, &e.sourceID, &e.identity, &e.room, &e.thread, &e.sender, &e.catchUp, &e.text, &audienceID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "not_found", "event not found")
+		return
+	}
+	// An event with no room is not chat: it has no audience.
+	if audienceID != "" && !s.requireCovered(w, r, "", audienceID, "", "event") {
 		return
 	}
 	e.slug = s.connectors.SlugOf(e.instance)

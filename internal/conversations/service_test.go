@@ -15,6 +15,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -537,4 +538,176 @@ func TestAssistantRowsAfter(t *testing.T) {
 			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
+}
+
+func TestViewerUnion(t *testing.T) {
+	t.Parallel()
+	f := newAudFixture(t)
+	ctx := t.Context()
+	emma := f.stamp(t, "22@lid", "con_wa:22@lid")
+	members := func(convID string) []audience.Member {
+		v, err := f.svc.Viewer(ctx, "ws", convID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Members
+	}
+	dm := f.conv(t, "22@lid")
+	if v, _ := f.svc.Viewer(ctx, "ws", dm); v.ID != emma {
+		t.Fatalf("one window: %q, want %q", v.ID, emma)
+	}
+	f.exec(t, `INSERT INTO conversation_channels (id, conversation_id, connector, instance, room, created_at) VALUES (?,?,'ui','ui','panel',?)`,
+		ulid.Make().String(), dm, time.Now().UTC().Format(time.RFC3339Nano))
+	if got := members(dm); !slices.Equal(got, []audience.Member{audience.Admins, "con_wa:22@lid"}) {
+		t.Fatalf("union %v", got)
+	}
+	if cur, _ := f.aud.Current(ctx, audience.Place{Instance: "con_wa", Room: "22@lid"}); cur.ID != emma {
+		t.Fatalf("the union changed the current audience of the room: %q", cur.ID)
+	}
+	if got := members(f.conv(t)); !slices.Equal(got, []audience.Member{audience.Admins}) {
+		t.Fatalf("no window: %v, want admins", got)
+	}
+	if got := members(""); !slices.Equal(got, []audience.Member{audience.Household}) {
+		t.Fatalf("no conversation: %v, want the household", got)
+	}
+	if v, err := f.svc.Viewer(ctx, "ws", f.conv(t, "g9@g.us")); err != nil || v.ID != "" {
+		t.Fatalf("a room with no audience: %+v (err %v)", v, err)
+	}
+}
+
+func TestRecapSkipsUncoveredRows(t *testing.T) {
+	t.Parallel()
+	f := newAudFixture(t)
+	ctx := t.Context()
+	before := f.stamp(t, "g1@g.us", "con_wa:11@lid")
+	now := f.stamp(t, "g1@g.us", "con_wa:11@lid", "con_wa:22@lid")
+	group := f.conv(t, "g1@g.us")
+	f.row(t, group, "before Emma joined", before)
+	f.row(t, group, "an old group row", audience.Legacy)
+	f.row(t, group, "after Emma joined", now)
+	recap := f.svc.Recap(ctx, group, 10)
+	if !strings.Contains(recap, "after Emma joined") || strings.Contains(recap, "before Emma joined") || strings.Contains(recap, "an old group row") {
+		t.Fatalf("group recap:\n%s", recap)
+	}
+	dm := f.conv(t, "22@lid")
+	f.row(t, dm, "a direct chat row", f.stamp(t, "22@lid", "con_wa:22@lid"))
+	if recap := f.svc.Recap(ctx, dm, 10); !strings.Contains(recap, "a direct chat row") {
+		t.Fatalf("direct chat recap:\n%s", recap)
+	}
+}
+
+func TestSendHopAndPointerAudience(t *testing.T) {
+	t.Parallel()
+	f := newAudFixture(t)
+	ctx := t.Context()
+	emma := f.stamp(t, "22@lid", "con_wa:22@lid")
+	sender, err := f.runs.Create(ctx, runs.CreateOpts{WorkspaceID: "ws", JobID: "j", ViewerID: emma})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := conversations.Address{Connector: "agent", Instance: "agent", Room: "agt_a:agt_b"}
+	res, err := f.svc.SendHop(ctx, conversations.HopSend{
+		Workspace: "ws", OperatorID: "agt_b", Address: pair, Text: "a hop", HopID: "hop_1", FromRunID: sender.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.audienceOf(t, res.Message.ID); got != emma {
+		t.Fatalf("hop row audience %q, want the sender viewer %q", got, emma)
+	}
+
+	// The pointer recap of a chat of Emma and Fritz leaves out Emma's own row.
+	f.stamp(t, "11@lid", "con_wa:11@lid")
+	both := f.stamp(t, "g1@g.us", "con_wa:11@lid", "con_wa:22@lid")
+	target := f.conv(t, "22@lid")
+	f.row(t, target, "only Emma heard this", emma)
+	f.row(t, target, "both heard this", both)
+	if _, err := f.svc.PutPointer(ctx, "ws", conversations.Address{Connector: "whatsapp", Instance: "con_wa", Room: "11@lid"}, target); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := f.svc.ListMessages(ctx, target, conversations.MessageListOpts{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := msgs[len(msgs)-1]
+	if last.Role != conversations.RoleSystem || !strings.Contains(last.Text, "both heard this") || strings.Contains(last.Text, "only Emma") {
+		t.Fatalf("pointer recap %+v", last)
+	}
+	a, err := f.aud.Get(ctx, "ws", f.audienceOf(t, last.ID))
+	if err != nil || !slices.Equal(a.Members, []audience.Member{"con_wa:11@lid", "con_wa:22@lid"}) {
+		t.Fatalf("recap row audience %+v (err %v)", a, err)
+	}
+}
+
+type noPeople struct{}
+
+func (noPeople) PeopleOf(context.Context, string) ([]audience.Person, []string, error) {
+	return nil, nil, nil
+}
+
+type audFixture struct {
+	svc  *conversations.Service
+	st   *store.Store
+	aud  *audience.Service
+	runs *runs.Service
+}
+
+func newAudFixture(t *testing.T) audFixture {
+	t.Helper()
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	aud := audience.New(st, noPeople{}, func(string) string { return "" })
+	r := runs.New(st, nil, nil)
+	svc := conversations.New(st).WithRuns(r).WithQueue(dispatch.NewQueue(st)).WithAudience(aud)
+	r.WithViewers(svc, aud)
+	svc.WithAssistant(stubPrompter{svc: svc})
+	return audFixture{svc: svc, st: st, aud: aud, runs: r}
+}
+
+// conv creates a conversation with one window per room of con_wa.
+func (f audFixture) conv(t *testing.T, rooms ...string) string {
+	t.Helper()
+	c, err := f.svc.Create(t.Context(), conversations.CreateOpts{Workspace: "ws", OriginChannel: "whatsapp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, room := range rooms {
+		f.exec(t, `INSERT INTO conversation_channels (id, conversation_id, connector, instance, room, created_at) VALUES (?,?,?,?,?,?)`,
+			ulid.Make().String(), c.ID, "whatsapp", "con_wa", room, time.Now().UTC().Format(time.RFC3339Nano))
+	}
+	return c.ID
+}
+
+func (f audFixture) stamp(t *testing.T, room string, members ...audience.Member) string {
+	t.Helper()
+	id, err := f.aud.Stamp(t.Context(), audience.Place{Instance: "con_wa", Room: room}, members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func (f audFixture) row(t *testing.T, convID, text, audienceID string) {
+	t.Helper()
+	f.exec(t, `INSERT INTO conversation_messages (id, conversation_id, role, text, created_at, audience_id) VALUES (?,?,?,?,?,?)`,
+		ulid.Make().String(), convID, conversations.RoleUser, text, time.Now().UTC().Format(time.RFC3339Nano), audienceID)
+}
+
+func (f audFixture) exec(t *testing.T, q string, args ...any) {
+	t.Helper()
+	if _, err := f.st.DB().Exec(q, args...); err != nil {
+		t.Fatalf("%s: %v", q, err)
+	}
+}
+
+func (f audFixture) audienceOf(t *testing.T, msgID string) string {
+	t.Helper()
+	var id string
+	if err := f.st.DB().QueryRow(`SELECT audience_id FROM conversation_messages WHERE id=?`, msgID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }

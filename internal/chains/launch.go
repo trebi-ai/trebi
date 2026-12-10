@@ -19,6 +19,9 @@ type LaunchFrame struct {
 	Reason runs.RunReason
 	Path   []string // agent IDs, root first
 	Wake   *runs.WakeChain
+	// FromRunID is the run that sent the hop; empty for a person or the
+	// assistant. The target run reads with its viewer.
+	FromRunID string
 }
 
 // LaunchFrame reads the launch frame of a queued hop.
@@ -38,7 +41,7 @@ func (s *Service) LaunchFrame(ctx context.Context, hopID string) (*LaunchFrame, 
 	if err != nil {
 		return nil, err
 	}
-	lf := &LaunchFrame{Reason: runs.ReasonAsk, Path: h.pathIDs}
+	lf := &LaunchFrame{Reason: runs.ReasonAsk, Path: h.pathIDs, FromRunID: h.From.RunID}
 	if h.Kind == KindHandoff {
 		lf.Reason = runs.ReasonHandoff
 	}

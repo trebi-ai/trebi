@@ -1,7 +1,9 @@
 package api_test
 
 import (
+	"net/http"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -102,5 +104,35 @@ func TestOutboxRoutes(t *testing.T) {
 	}
 	if code, _ = doScoped(t, "POST", base+"/v1/outbox/01ROWA/cancel", token, nil); code != 403 {
 		t.Fatalf("agent cancel = %d, want 403", code)
+	}
+}
+
+// TestOutboxAudienceForRun: the agent scope still holds, and the audience
+// hides the rows of a chat that the run may not read.
+func TestOutboxAudienceForRun(t *testing.T) {
+	a := newAudienceFixture(t)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	execAll(t, a.e.st,
+		`UPDATE conversations SET operator_id = '`+indexedJobID(t, a.e.st, a.ws, "asker")+`' WHERE id IN ('cdm', 'clf')`,
+		`INSERT INTO outbox (id, kind, purpose, workspace_id, instance, room, body, status, conversation_id, created_at) VALUES
+			('o_emma', 'channel', 'reply', '`+a.ws+`', '`+a.inst+`', '22@lid', 'Emma alone', 'pending', 'cdm', '`+now+`'),
+			('o_group', 'channel', 'reply', '`+a.ws+`', '`+a.inst+`', 'lf', 'the group', 'pending', 'clf', '`+now+`'),
+			('o_fritz', 'channel', 'reply', '`+a.ws+`', '`+a.inst+`', '11@lid', 'Fritz', 'pending', 'cfdm', '`+now+`')`,
+	)
+	ws := "?workspace=" + a.ws
+	if ids := a.listIDs(t, a.larco, "/v1/outbox"+ws); !slices.Equal(ids, []string{"o_group"}) {
+		t.Fatalf("Larco outbox %v", ids)
+	}
+	if code, m := a.get(t, a.larco, "/v1/outbox/o_emma"); code != http.StatusNotFound {
+		t.Fatalf("Larco reads Emma's row: %d %v", code, m)
+	}
+	if code, m := a.get(t, a.larco, "/v1/outbox/o_fritz"); code != http.StatusForbidden {
+		t.Fatalf("the agent scope: %d %v", code, m)
+	}
+	if code, m := a.get(t, a.larco, "/v1/conversations/cdm/outbox"); code != http.StatusNotFound {
+		t.Fatalf("Larco reads the outbox of Emma's chat: %d %v", code, m)
+	}
+	if ids := a.listIDs(t, "", "/v1/outbox"+ws); len(ids) != 3 {
+		t.Fatalf("person outbox %v", ids)
 	}
 }
