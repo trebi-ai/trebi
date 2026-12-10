@@ -318,21 +318,25 @@ func (m *Manager) openSession(ctx context.Context, conv *conversations.Conversat
 // model belongs to the harness the workspace resolved. A session that pins
 // another harness takes the model of that harness (tools.<name>.model), so a
 // model of one vendor is not sent to another: claude "opus" on codex fails
-// with modelNotFound. A pin with no model leaves the choice to the harness.
-// Native keeps the effective model: it is the assistant model, not a pin.
+// with modelNotFound. A pin with no model leaves the choice to the harness. So
+// does a harness with no tools entry, unless it has the base of the resolved
+// harness. Native keeps the effective model: it is the assistant model, not a
+// pin.
 func modelForSession(eff Effective, harness string) string {
 	if harness == "" || harness == eff.Resolved || harness == wire.HarnessNative {
 		return eff.Model
 	}
 	cfg, err := config.Load()
 	if err != nil || cfg == nil {
+		return ""
+	}
+	if pin := cfg.Tools.Pin(harness); pin != nil {
+		return pin.Model
+	}
+	if cfg.HarnessBase(harness) == cfg.HarnessBase(eff.Resolved) {
 		return eff.Model
 	}
-	pin := cfg.Tools.Pin(harness)
-	if pin == nil {
-		return eff.Model
-	}
-	return pin.Model
+	return ""
 }
 
 // evictForCap closes the least recently used idle session when max_live live
