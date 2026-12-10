@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/machines"
 	"github.com/trebi-ai/trebi/internal/moves"
@@ -225,6 +226,7 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		Contacts   json.RawMessage        `json:"contacts"`
 		Chains     *workspaces.ChainPatch `json:"chains"`
 		Admins     json.RawMessage        `json:"admins"`
+		People     json.RawMessage        `json:"people"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body) // empty body is a no-op get
 	id := r.PathValue("id")
@@ -252,8 +254,11 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		writeWorkspaceAddErr(w, err)
 		return
 	}
+	if body.People != nil && !s.peopleGate(w, r, &p, body.People) {
+		return
+	}
 	if body.Name == nil && body.Handle == nil && body.GitEnabled == nil && body.Alerts == nil && body.Notify == nil &&
-		body.Contacts == nil && body.Chains == nil && body.Admins == nil {
+		body.Contacts == nil && body.Chains == nil && body.Admins == nil && body.People == nil {
 		ws, err := s.ws.Get(r.Context(), id)
 		if err != nil {
 			writeErr(w, http.StatusNotFound, "not_found", "workspace not found")
@@ -288,11 +293,39 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		writeWorkspaceAddErr(w, err)
 		return
 	}
+	if errors.Is(err, workspaces.ErrPeopleInvalid) {
+		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "people"})
+		return
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, ws)
+}
+
+// peopleGate decodes the people of a workspace patch into p. A run gets
+// 403, and the assistant needs confirm=1, because the people decide which
+// chats each session can read. It writes the refusal and returns false.
+func (s *Server) peopleGate(w http.ResponseWriter, r *http.Request, p *workspaces.Patch, raw json.RawMessage) bool {
+	if rejectAnyRunToken(w, r, "change the people of the household") {
+		return false
+	}
+	var list []audience.Person
+	if err := json.Unmarshal(raw, &list); err != nil {
+		writeErrDetails(w, http.StatusBadRequest, "validation", "people must be a list of {name, ids} or null", map[string]any{"field": "people"})
+		return false
+	}
+	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind == "assistant" && !confirmed(r) {
+		writeConfirmRequired(w, "changes the people of the household; this changes which chats each session can read")
+		return false
+	}
+	if list == nil {
+		p.ClearPeople = true
+		return true
+	}
+	p.People = &list
+	return true
 }
 
 // contactsPatch decodes the contacts body value into p. A JSON list sets it;

@@ -119,6 +119,8 @@ func workspaceCommand() *cli.Command {
 					&cli.StringFlag{Name: "alerts", Usage: `alert settings as a JSON object, or null to clear (e.g. '{"to":["ops@acme.com","admins"],"off":["updates"]}'); it replaces the whole key`},
 					&cli.StringFlag{Name: "notify", Usage: `notify route as JSON, or null to inherit (e.g. '[{"via":"email","to":"recipients"}]')`},
 					&cli.StringFlag{Name: "contacts", Usage: `people that agents and jobs may send to and receive from, as a JSON list of addresses, @domains, or <connection>:<id>, or null to clear (e.g. '["ops@acme.com","@acme.com"]')`},
+					&cli.StringFlag{Name: "people", Usage: `the people of the household, as a JSON list of {name, ids}, or null to clear; it decides which chats each session can read (e.g. '[{"name":"Emma","ids":["whatsapp:123@lid","emma@acme.com"]}]')`},
+					&cli.BoolFlag{Name: "yes", Aliases: []string{"y", "confirm"}, Usage: "the user agreed to the change of --people; the assistant needs it"},
 				},
 				Action: runWorkspaceSet,
 			},
@@ -375,10 +377,10 @@ func runWorkspaceSet(_ context.Context, c *cli.Command) error {
 		id = workspaceFlag(c)
 	}
 	if id == "" {
-		return fmt.Errorf("usage: trebi workspace set <id> [--name] [--git-enabled] [--admins] [--alerts] [--notify] [--contacts]")
+		return fmt.Errorf("usage: trebi workspace set <id> [--name] [--git-enabled] [--admins] [--people] [--alerts] [--notify] [--contacts]")
 	}
 	route := map[string]any{}
-	for flag, key := range map[string]string{"admins": "admins", "alerts": "alerts", "notify": "notify", "contacts": "contacts"} {
+	for flag, key := range map[string]string{"admins": "admins", "alerts": "alerts", "notify": "notify", "contacts": "contacts", "people": "people"} {
 		if c.IsSet(flag) {
 			route[key] = patchValue(key, c.String(flag))
 		}
@@ -402,7 +404,7 @@ func runWorkspaceSet(_ context.Context, c *cli.Command) error {
 		route["chains"] = chains
 	}
 	if !c.IsSet("name") && !c.IsSet("git-enabled") && len(route) == 0 {
-		return fmt.Errorf("set --name, --handle, --git-enabled, --admins, --alerts, --notify, --contacts, or a --chain flag")
+		return fmt.Errorf("set --name, --handle, --git-enabled, --admins, --people, --alerts, --notify, --contacts, or a --chain flag")
 	}
 	var name *string
 	var git *bool
@@ -418,7 +420,7 @@ func runWorkspaceSet(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	if err := client.DoHTTP(request.BuildWorkspacePatch(id, name, git, route), nil); err != nil {
+	if err := client.DoHTTP(request.BuildWorkspacePatch(id, name, git, route, c.Bool("yes")), nil); err != nil {
 		return err
 	}
 	fmt.Fprintf(outWriter(c), "updated %s\n", id)

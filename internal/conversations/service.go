@@ -12,6 +12,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -62,6 +63,9 @@ type Conversation struct {
 	Channels       []ConversationChannel `json:"channels,omitempty"`
 	RunCount       int                   `json:"run_count,omitempty"`
 	Revision       int64                 `json:"revision"`
+	// Shared is true when a room of the conversation is shared with the
+	// household. It also opens the earlier rows.
+	Shared bool `json:"shared"`
 }
 
 // ConversationChannel is one window onto a conversation.
@@ -235,6 +239,7 @@ type Service struct {
 	ws        *workspaces.Service
 	assistant assistantPrompter
 	handlers  ChatHandlers
+	aud       *audience.Service
 }
 
 // New builds a conversations service. Bind runs/queue/workspaces before Send.
@@ -251,6 +256,13 @@ func (s *Service) WithRuns(r *runs.Service) *Service {
 // WithQueue injects the dispatch queue used by the send path.
 func (s *Service) WithQueue(q *dispatch.Queue) *Service {
 	s.queue = q
+	return s
+}
+
+// WithAudience injects the audience service: the room shares and the
+// audiences of the chat rows.
+func (s *Service) WithAudience(a *audience.Service) *Service {
+	s.aud = a
 	return s
 }
 
@@ -308,7 +320,10 @@ func (s *Service) List(ctx context.Context, opts ListOpts) ([]Conversation, erro
 	if out == nil {
 		out = []Conversation{}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, s.markShared(ctx, out)
 }
 
 // Get returns one conversation with channels and run_count.
@@ -327,7 +342,11 @@ func (s *Service) Get(ctx context.Context, id string) (*Conversation, error) {
 	}
 	_ = s.st.DB().QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM runs WHERE conversation_id=?`, id).Scan(&c.RunCount)
-	return &c, nil
+	one := []Conversation{c}
+	if err := s.markShared(ctx, one); err != nil {
+		return nil, err
+	}
+	return &one[0], nil
 }
 
 // Create inserts a conversation and optionally points a channel at it.
@@ -704,4 +723,55 @@ func (s *Service) RoomBindings(ctx context.Context, instance string) ([]RoomBind
 		out = append(out, b)
 	}
 	return out, rows.Err()
+}
+
+// markShared sets Shared on each conversation whose UI place or channel
+// window is shared with the household.
+func (s *Service) markShared(ctx context.Context, convs []Conversation) error {
+	if s.aud == nil || len(convs) == 0 {
+		return nil
+	}
+	shared := map[string]map[audience.Place]bool{} // workspace -> shared places
+	ids := make([]any, len(convs))
+	for i, c := range convs {
+		ids[i] = c.ID
+		if _, ok := shared[c.Workspace]; ok {
+			continue
+		}
+		shares, err := s.aud.Shares(ctx, c.Workspace)
+		if err != nil {
+			return err
+		}
+		places := map[audience.Place]bool{}
+		for _, sh := range shares {
+			places[sh.Place] = true
+		}
+		shared[c.Workspace] = places
+	}
+	windows := map[string][]audience.Place{}
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT conversation_id, instance, room FROM conversation_channels
+		WHERE conversation_id IN (`+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+`)`, ids...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var conv string
+		var p audience.Place
+		if err := rows.Scan(&conv, &p.Instance, &p.Room); err != nil {
+			return err
+		}
+		windows[conv] = append(windows[conv], p)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range convs {
+		places := shared[convs[i].Workspace]
+		convs[i].Shared = places[audience.UIPlace(convs[i].ID)]
+		for _, p := range windows[convs[i].ID] {
+			convs[i].Shared = convs[i].Shared || places[p]
+		}
+	}
+	return nil
 }

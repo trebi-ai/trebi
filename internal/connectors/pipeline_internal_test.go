@@ -13,7 +13,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/routing"
@@ -582,5 +584,67 @@ func TestEventRecordSummary(t *testing.T) {
 	}
 	if got := EventSummary([]byte(`{"anything":true}`)); got != "Event" {
 		t.Errorf("EventSummary of other JSON: %q", got)
+	}
+}
+
+// TestRecordEventStampsAudience proves the audience of a channel event with
+// no room members: the sender of a direct chat, the room of a group, and the
+// current audience for a self message.
+func TestRecordEventStampsAudience(t *testing.T) {
+	st, svc := newInternalService(t)
+	aud := audience.New(st, nil, nil)
+	svc.WithAudience(aud)
+	ctx := t.Context()
+	record := func(id, room, kind, sender string, self bool) string {
+		t.Helper()
+		ev := protocol.Event{ID: id, Type: "message", TS: "2026-12-01T10:00:00Z", Room: &protocol.Room{ID: room, Kind: kind},
+			Sender: &protocol.Sender{ID: sender, Self: self}, Text: "hi"}
+		rec := protocolRecord("whatsapp", "con_wa", ev, false)
+		if _, err := svc.recordEvent(ctx, &rec, recordOpts{}); err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if err := st.DB().QueryRow(`SELECT audience_id FROM events WHERE id = ?`, rec.id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	members := func(id string) []audience.Member {
+		t.Helper()
+		a, err := aud.Get(ctx, "w", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.Members
+	}
+	dm := record("m1", "22@lid", "dm", "22@lid", false)
+	if got := members(dm); len(got) != 1 || got[0] != "con_wa:22@lid" {
+		t.Fatalf("direct chat members %v", got)
+	}
+	if self := record("m2", "22@lid", "dm", "me@lid", true); self != dm {
+		t.Fatalf("self message %s, want the current %s", self, dm)
+	}
+	group := record("m3", "g1@g.us", "group", "22@lid", false)
+	if got := members(group); len(got) != 1 || got[0] != audience.RoomMember("con_wa", "g1@g.us") {
+		t.Fatalf("group members %v", got)
+	}
+	if again := record("m4", "g1@g.us", "group", "11@lid", false); again != group {
+		t.Fatalf("second group message %s, want %s", again, group)
+	}
+	// A self message first, then the person: the person replaces the room member.
+	first := record("m5", "33@lid", "dm", "me@lid", true)
+	if got := members(first); got[0] != audience.RoomMember("con_wa", "33@lid") {
+		t.Fatalf("first self message %v", got)
+	}
+	if got := members(record("m6", "33@lid", "dm", "33@lid", false)); got[0] != "con_wa:33@lid" {
+		t.Fatalf("person after a self message %v", got)
+	}
+	var noRoom string
+	rec := protocolRecord("whatsapp", "con_wa", protocol.Event{ID: "m7", Type: "status"}, false)
+	if _, err := svc.recordEvent(ctx, &rec, recordOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DB().QueryRow(`SELECT audience_id FROM events WHERE id = ?`, rec.id).Scan(&noRoom); err != nil || noRoom != "" {
+		t.Fatalf("event with no room: %q (err %v)", noRoom, err)
 	}
 }

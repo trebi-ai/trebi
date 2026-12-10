@@ -20,6 +20,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/chains"
 	"github.com/trebi-ai/trebi/internal/channels"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
@@ -133,8 +134,10 @@ type ControlPlane struct {
 	Reaper        *runs.Reaper
 	Alerts        *alerts.Service
 	Conversations *conversations.Service
-	Channels      *channels.Service
-	Outbox        *outbox.Service
+	// Audience stamps the people of each room and holds the room shares.
+	Audience *audience.Service
+	Channels *channels.Service
+	Outbox   *outbox.Service
 	// Router resolves alert and test routes.
 	Router  *notify.Resolver
 	Harness *harness.Service
@@ -287,6 +290,9 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	connector := connectors.New(st, ws, sk).WithUserHome(harness.UserHome()).WithVersion(opts.Version).WithConversations(r).
 		WithQueue(q).WithBatchClock(dispatch.NewBatchClock(opts.Now())).
 		WithInstall(connectors.InstallConfig{Catalog: catalog, GitHubAPI: os.Getenv(connectors.EnvGitHubAPI), GitHubLogin: connectors.NewGHLogin()})
+	aud := audience.New(st, ws, connector.IDOf)
+	conv.WithAudience(aud)
+	connector.WithAudience(aud)
 	r.WithActions(connector).WithSkills(sk)
 	tb := toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: cfg != nil && cfg.Toolbed.Strict(),
 		Path: os.Getenv("PATH"), Build: opts.Version}).WithWorkspaces(ws).WithRuns(r)
@@ -368,6 +374,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		Policy:         pol,
 		Reaper:         runs.NewReaper(r).WithInterval(opts.ReaperInterval),
 		Conversations:  conv,
+		Audience:       aud,
 		Channels:       ch,
 		Outbox:         ob,
 		Harness:        harness.New(st, agentcli.DefaultDriver{}, harness.Options{Visor: r.HarnessVisor}),

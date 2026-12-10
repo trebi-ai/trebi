@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/dispatch"
@@ -528,19 +529,20 @@ type recordOpts struct {
 func (s *Service) recordEvent(ctx context.Context, rec *eventRecord, opts recordOpts) (inserted bool, err error) {
 	name := rec.connector
 	summary := rec.summary()
+	audienceID := s.stampEvent(ctx, rec)
 	s.st.LockBus()
 	rec.id = ulid.Make().String()
 	rec.receivedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	err = s.st.WithTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.Exec(`INSERT INTO events
 			(id, connector, instance, received_at, summary, raw_json, trace_id, source_id, identity,
-			room, thread, sender, event_type, catch_up, text, reply_to, root)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+			room, thread, sender, event_type, catch_up, text, reply_to, root, audience_id)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT (instance, source_id) WHERE source_id IS NOT NULL DO NOTHING`,
 			rec.id, name, rec.instance, rec.receivedAt, summary, rec.raw, rec.trace,
 			store.NullStr(rec.sourceID), store.NullStr(rec.identity), store.NullStr(rec.room),
 			store.NullStr(rec.thread), store.NullStr(rec.sender), store.NullStr(rec.eventType), boolInt(rec.catchUp),
-			store.NullStr(rec.text), store.NullStr(rec.replyTo), store.NullStr(rec.root))
+			store.NullStr(rec.text), store.NullStr(rec.replyTo), store.NullStr(rec.root), audienceID)
 		if err != nil {
 			return err
 		}
@@ -571,6 +573,42 @@ func (s *Service) recordEvent(ctx context.Context, rec *eventRecord, opts record
 		}
 	}
 	return inserted, nil
+}
+
+// stampEvent returns the audience id of a channel event. An event with no
+// room is not chat and gets "". The first message from a person of a direct
+// chat stamps that person, and the next ones keep them. A group gets the room
+// pseudo member. A self message gets the current audience of the room. A
+// stamp error gives Legacy, which no run reads.
+func (s *Service) stampEvent(ctx context.Context, rec *eventRecord) string {
+	if s.aud == nil || rec.room == "" {
+		return ""
+	}
+	place := audience.Place{Instance: rec.instance, Room: rec.room}
+	pseudo := audience.RoomMember(rec.instance, rec.room)
+	cur, err := s.aud.Current(ctx, place)
+	if err != nil && !errors.Is(err, audience.ErrNotFound) {
+		s.log.WarnContext(ctx, "audience stamp", "connector", rec.instance, "room", rec.room, "err", err)
+		return audience.Legacy
+	}
+	found := err == nil
+	direct := rec.roomKind == protocol.RoomDM
+	switch {
+	case rec.self && found:
+		return cur.ID
+	case direct && found && !slices.Equal(cur.Members, []audience.Member{pseudo}):
+		return cur.ID
+	}
+	member := pseudo
+	if direct && !rec.self && rec.identity != "" {
+		member = audience.ChannelMember(rec.instance, rec.identity)
+	}
+	id, err := s.aud.Stamp(ctx, place, []audience.Member{member})
+	if err != nil {
+		s.log.WarnContext(ctx, "audience stamp", "connector", rec.instance, "room", rec.room, "err", err)
+		return audience.Legacy
+	}
+	return id
 }
 
 // advanceConnectorCursor moves the connector cursor of a connection to a

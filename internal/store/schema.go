@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 97
+const SchemaVersion = 98
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -244,6 +244,81 @@ func migrations() []string {
 		);
 		CREATE INDEX tool_asks_run ON tool_asks(run_id, status);
 		CREATE UNIQUE INDEX tool_asks_open ON tool_asks(run_id, tool) WHERE status = 'open';`,
+		// 98: the audience of a chat row is the people of its room. Old rows get 'legacy', which no run reads. A direct chat gets its one person, and a UI, CLI, or artifact chat gets admins. An event with no room is not chat and keeps ''. json_extract and randomblob are SQLite only; this one-time step follows the state_fts precedent.
+		`ALTER TABLE conversation_messages ADD COLUMN audience_id TEXT NOT NULL DEFAULT '';
+		ALTER TABLE conversations ADD COLUMN audience_id TEXT NOT NULL DEFAULT '';
+		ALTER TABLE events ADD COLUMN audience_id TEXT NOT NULL DEFAULT '';
+		ALTER TABLE runs ADD COLUMN audience_id TEXT NOT NULL DEFAULT '';
+		ALTER TABLE runs ADD COLUMN viewer_id TEXT NOT NULL DEFAULT '';
+		CREATE TABLE audiences (
+			id         TEXT PRIMARY KEY,
+			instance   TEXT NOT NULL,
+			room       TEXT NOT NULL,
+			members    TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		);
+		CREATE UNIQUE INDEX audiences_members ON audiences(instance, room, members);
+		CREATE INDEX audiences_place ON audiences(instance, room, created_at);
+		CREATE TABLE room_shares (
+			workspace_id TEXT NOT NULL,
+			instance     TEXT NOT NULL,
+			room         TEXT NOT NULL,
+			shared_by    TEXT NOT NULL,
+			created_at   TEXT NOT NULL,
+			revision     INTEGER NOT NULL DEFAULT 1,
+			PRIMARY KEY (workspace_id, instance, room)
+		);
+		CREATE TABLE audience_fills (
+			instance    TEXT NOT NULL,
+			room        TEXT NOT NULL,
+			audience_id TEXT NOT NULL,
+			rows        INTEGER NOT NULL,
+			filled_at   TEXT NOT NULL,
+			PRIMARY KEY (instance, room)
+		);
+		CREATE INDEX idx_convmsg_audience ON conversation_messages(audience_id);
+		UPDATE conversation_messages SET audience_id = 'legacy';
+		UPDATE conversations SET audience_id = 'legacy';
+		UPDATE runs SET audience_id = 'legacy';
+		UPDATE events SET audience_id = 'legacy' WHERE COALESCE(room, '') <> '';
+		CREATE TEMP TABLE m98_dm AS SELECT DISTINCT cc.instance, cc.room FROM conversation_channels cc
+			WHERE EXISTS (SELECT 1 FROM events e WHERE e.instance = cc.instance AND e.room = cc.room
+				AND json_extract(e.raw_json, '$.room.kind') = 'dm');
+		CREATE TEMP TABLE m98_ids AS SELECT DISTINCT d.instance, d.room, d.instance || ':' || e.identity AS k
+			FROM m98_dm d JOIN events e ON e.instance = d.instance AND e.room = d.room
+			WHERE COALESCE(e.identity, '') <> '' AND COALESCE(json_extract(e.raw_json, '$.sender.self'), 0) = 0;
+		INSERT INTO m98_ids SELECT d.instance, d.room, d.instance || ':' || d.room FROM m98_dm d
+			WHERE (d.room LIKE '%@s.whatsapp.net' OR d.room LIKE '%@lid')
+			AND NOT EXISTS (SELECT 1 FROM m98_ids i WHERE i.instance = d.instance AND i.room = d.room);
+		CREATE TEMP TABLE m98_sets AS SELECT instance, room, group_concat(k, char(10) ORDER BY k) AS members
+			FROM m98_ids GROUP BY instance, room;
+		CREATE TEMP TABLE m98_aud AS SELECT 'aud_' || lower(hex(randomblob(10))) AS id, instance, room, members FROM m98_sets;
+		CREATE TEMP TABLE m98_ui AS SELECT 'aud_' || lower(hex(randomblob(10))) AS id, c.id AS conv FROM conversations c
+			WHERE NOT EXISTS (SELECT 1 FROM conversation_channels cc WHERE cc.conversation_id = c.id)
+			AND NOT EXISTS (SELECT 1 FROM channel_pointers p WHERE p.conversation_id = c.id);
+		INSERT INTO audiences (id, instance, room, members, created_at)
+			SELECT id, instance, room, members, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM m98_aud;
+		INSERT INTO audiences (id, instance, room, members, created_at)
+			SELECT id, 'ui', conv, 'admins', strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM m98_ui;
+		UPDATE events SET audience_id = (SELECT a.id FROM m98_aud a WHERE a.instance = events.instance AND a.room = events.room)
+			WHERE EXISTS (SELECT 1 FROM m98_aud a WHERE a.instance = events.instance AND a.room = events.room);
+		CREATE TEMP TABLE m98_conv AS SELECT cc.conversation_id AS conv, MIN(a.id) AS aud
+			FROM conversation_channels cc LEFT JOIN m98_aud a ON a.instance = cc.instance AND a.room = cc.room
+			GROUP BY cc.conversation_id
+			HAVING COUNT(DISTINCT cc.instance || char(31) || cc.room) = 1 AND MIN(a.id) IS NOT NULL;
+		INSERT INTO m98_conv SELECT conv, id FROM m98_ui;
+		UPDATE conversations SET audience_id = (SELECT aud FROM m98_conv WHERE conv = conversations.id)
+			WHERE id IN (SELECT conv FROM m98_conv);
+		UPDATE conversation_messages SET audience_id = (SELECT aud FROM m98_conv WHERE conv = conversation_messages.conversation_id)
+			WHERE conversation_id IN (SELECT conv FROM m98_conv);
+		UPDATE runs SET audience_id = (SELECT aud FROM m98_conv WHERE conv = runs.conversation_id)
+			WHERE conversation_id IN (SELECT conv FROM m98_conv);
+		DROP TABLE m98_dm;
+		DROP TABLE m98_ids;
+		DROP TABLE m98_sets;
+		DROP TABLE m98_aud;
+		DROP TABLE m98_ui;
+		DROP TABLE m98_conv;`,
 	}
 }
 

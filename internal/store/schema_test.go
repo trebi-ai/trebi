@@ -717,3 +717,140 @@ func TestMigration96(t *testing.T) {
 		}
 	}
 }
+
+func TestMigration98(t *testing.T) {
+	t.Parallel()
+	s := openAt97(t, []string{
+		`INSERT INTO conversations (id, workspace_id, key, created_at, updated_at) VALUES ('cg', 'w', 'g', 't', 't')`,
+		`INSERT INTO conversation_channels (id, conversation_id, connector, instance, room, created_at) VALUES ('ch1', 'cg', 'whatsapp', 'con_wa', 'g1@g.us', 't')`,
+		`INSERT INTO conversation_messages (id, conversation_id, role, text, created_at) VALUES ('mg', 'cg', 'user', 'hi', 't')`,
+		`INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at, conversation_id) VALUES ('rg', 'w', 'j', 'ok', 't', 't', 't', 'cg')`,
+		`INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at) VALUES ('rcron', 'w', 'j', 'ok', 't', 't', 't')`,
+		`INSERT INTO events (id, connector, instance, received_at, trace_id, room, raw_json) VALUES ('eg', 'whatsapp', 'con_wa', 't', 't', 'g1@g.us', '{"room":{"id":"g1@g.us","kind":"group"}}')`,
+		`INSERT INTO events (id, connector, instance, received_at, trace_id) VALUES ('enoroom', 'cron', 'cron', 't', 't')`,
+	})
+	for _, c := range []struct{ table, id, want string }{
+		{"conversations", "cg", "legacy"},
+		{"conversation_messages", "mg", "legacy"},
+		{"runs", "rg", "legacy"},
+		{"runs", "rcron", "legacy"},
+		{"events", "eg", "legacy"},
+		{"events", "enoroom", ""},
+	} {
+		if got := audienceOf(t, s, c.table, c.id); got != c.want {
+			t.Errorf("%s %s: audience %q, want %q", c.table, c.id, got, c.want)
+		}
+	}
+	var viewer string
+	if err := s.DB().QueryRow(`SELECT viewer_id FROM runs WHERE id = 'rg'`).Scan(&viewer); err != nil || viewer != "" {
+		t.Fatalf("viewer_id %q (err %v)", viewer, err)
+	}
+	var n int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM audiences`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("audiences %d (err %v), want 0", n, err)
+	}
+}
+
+func TestMigration98StampsDirectChats(t *testing.T) {
+	t.Parallel()
+	s := openAt97(t, []string{
+		// A WhatsApp direct chat: the phone and the LID of one person, and one self message.
+		`INSERT INTO conversations (id, workspace_id, key, created_at, updated_at) VALUES ('cdm', 'w', 'dm', 't', 't')`,
+		`INSERT INTO conversation_channels (id, conversation_id, connector, instance, room, created_at) VALUES ('ch1', 'cdm', 'whatsapp', 'con_wa', '5511@s.whatsapp.net', 't')`,
+		`INSERT INTO channel_pointers (workspace_id, connector, instance, room, conversation_id, updated_at) VALUES ('w', 'whatsapp', 'con_wa', '5511@s.whatsapp.net', 'cdm', 't')`,
+		`INSERT INTO conversation_messages (id, conversation_id, role, text, created_at) VALUES ('mdm', 'cdm', 'user', 'hi', 't')`,
+		`INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at, conversation_id) VALUES ('rdm', 'w', 'j', 'ok', 't', 't', 't', 'cdm')`,
+		`INSERT INTO events (id, connector, instance, received_at, trace_id, room, identity, raw_json) VALUES ('e1', 'whatsapp', 'con_wa', 't', 't', '5511@s.whatsapp.net', '5511@s.whatsapp.net', '{"room":{"id":"5511@s.whatsapp.net","kind":"dm"},"sender":{"id":"5511@s.whatsapp.net"}}')`,
+		`INSERT INTO events (id, connector, instance, received_at, trace_id, room, identity, raw_json) VALUES ('e2', 'whatsapp', 'con_wa', 't', 't', '5511@s.whatsapp.net', '99@lid', '{"room":{"id":"5511@s.whatsapp.net","kind":"dm"},"sender":{"id":"99@lid"}}')`,
+		`INSERT INTO events (id, connector, instance, received_at, trace_id, room, identity, raw_json) VALUES ('e3', 'whatsapp', 'con_wa', 't', 't', '5511@s.whatsapp.net', 'me@s.whatsapp.net', '{"room":{"id":"5511@s.whatsapp.net","kind":"dm"},"sender":{"id":"me@s.whatsapp.net","self":true}}')`,
+		// A UI chat.
+		`INSERT INTO conversations (id, workspace_id, key, created_at, updated_at) VALUES ('cui', 'w', 'ui', 't', 't')`,
+		`INSERT INTO conversation_messages (id, conversation_id, role, text, created_at) VALUES ('mui', 'cui', 'user', 'hello', 't')`,
+		`INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at, conversation_id) VALUES ('rui', 'w', 'j', 'ok', 't', 't', 't', 'cui')`,
+		// A group.
+		`INSERT INTO conversations (id, workspace_id, key, created_at, updated_at) VALUES ('cg', 'w', 'g', 't', 't')`,
+		`INSERT INTO conversation_channels (id, conversation_id, connector, instance, room, created_at) VALUES ('ch2', 'cg', 'whatsapp', 'con_wa', 'g1@g.us', 't')`,
+		`INSERT INTO conversation_messages (id, conversation_id, role, text, created_at) VALUES ('mg', 'cg', 'user', 'all', 't')`,
+		`INSERT INTO events (id, connector, instance, received_at, trace_id, room, identity, raw_json) VALUES ('eg', 'whatsapp', 'con_wa', 't', 't', 'g1@g.us', '5511@s.whatsapp.net', '{"room":{"id":"g1@g.us","kind":"group"},"sender":{"id":"5511@s.whatsapp.net"}}')`,
+	})
+	dm := audienceOf(t, s, "conversations", "cdm")
+	if dm == "" || dm == "legacy" {
+		t.Fatalf("direct chat audience %q", dm)
+	}
+	for _, c := range []struct{ table, id string }{
+		{"conversation_messages", "mdm"}, {"runs", "rdm"}, {"events", "e1"}, {"events", "e2"}, {"events", "e3"},
+	} {
+		if got := audienceOf(t, s, c.table, c.id); got != dm {
+			t.Errorf("%s %s: audience %q, want %q", c.table, c.id, got, dm)
+		}
+	}
+	var instance, room, members string
+	if err := s.DB().QueryRow(`SELECT instance, room, members FROM audiences WHERE id = ?`, dm).Scan(&instance, &room, &members); err != nil {
+		t.Fatal(err)
+	}
+	if instance != "con_wa" || room != "5511@s.whatsapp.net" || members != "con_wa:5511@s.whatsapp.net\ncon_wa:99@lid" {
+		t.Fatalf("direct chat row: %q %q %q", instance, room, members)
+	}
+	ui := audienceOf(t, s, "conversations", "cui")
+	for _, c := range []struct{ table, id string }{{"conversation_messages", "mui"}, {"runs", "rui"}} {
+		if got := audienceOf(t, s, c.table, c.id); got != ui {
+			t.Errorf("%s %s: audience %q, want %q", c.table, c.id, got, ui)
+		}
+	}
+	if err := s.DB().QueryRow(`SELECT instance, room, members FROM audiences WHERE id = ?`, ui).Scan(&instance, &room, &members); err != nil {
+		t.Fatal(err)
+	}
+	if instance != "ui" || room != "cui" || members != "admins" {
+		t.Fatalf("UI chat row: %q %q %q", instance, room, members)
+	}
+	for _, c := range []struct{ table, id string }{{"conversations", "cg"}, {"conversation_messages", "mg"}, {"events", "eg"}} {
+		if got := audienceOf(t, s, c.table, c.id); got != "legacy" {
+			t.Errorf("group %s %s: audience %q, want legacy", c.table, c.id, got)
+		}
+	}
+}
+
+// openAt97 returns a database at version 97. seed writes the old rows, and
+// the returned store runs migration 98 on them.
+func openAt97(t *testing.T, seed []string) *Store {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 97 - baseVersion {
+		if err := applyStep(d, baseVersion+1+i, migrations()[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range seed {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	return s
+}
+
+func audienceOf(t *testing.T, s *Store, table, id string) string {
+	t.Helper()
+	var aud string
+	if err := s.DB().QueryRow(`SELECT audience_id FROM `+table+` WHERE id = ?`, id).Scan(&aud); err != nil {
+		t.Fatalf("%s %s: %v", table, id, err)
+	}
+	return aud
+}

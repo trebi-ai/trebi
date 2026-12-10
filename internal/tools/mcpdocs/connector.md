@@ -399,6 +399,18 @@ The reply for a sent message is `{outbox_id, status, sent, message_ids, error}`.
 - `attachments` (array, optional): files as `{path}` (a file in the workspace) or `{name, content}` (base64), with optional `type`.
 - `key` (string, optional): a repeat of the same key in one run is one message.
 
+### members
+List the chats of a workspace with their people and the shared setting. The reply is `{rooms: [{instance, connection, room, name, kind, members: [{id, person?}], shared, shared_by?, shared_at?}]}`. `kind` is `direct` (a chat with one person), `group`, or `trebi` (a chat in the Trebi app; its `connection` is `ui` and its `room` is the conversation id). `members` are the people who heard the newest messages of the chat; `person` is the name from the `people` of the workspace. A group whose people Trebi does not know has the one member `room:<connection>/<room>`. A session of an agent reads a chat only when each person of its own chat is a member, or when the chat is shared.
+- `workspace` (string, required): workspace id or name.
+
+### share
+Share a chat with the household, or make it private again. A shared chat is readable by each session of the agents of the workspace, also its earlier messages. A private chat is the default. A run gets 403. Ask the user first: a share without `confirm` returns `validation` with `details.confirm_required`. Making a chat private needs no `confirm`.
+- `connector` (string, required): connection slug or id, or `ui` for a chat in the Trebi app.
+- `room` (string, required): room id from `members`; for `ui`, the conversation id.
+- `workspace` (string, required): workspace id or name.
+- `shared` (boolean, required): `true` shares the chat, `false` makes it private.
+- `confirm` (boolean, required for a share): the user agreed.
+
 ### bind
 Bind one room, or one thread of a room, to the assistant or to an agent of a workspace. New messages in that room then go to that operator. The connection must be a channel. The reply is the conversation binding.
 - `connector` (string, required): connection slug or id.

@@ -183,3 +183,45 @@ func TestChannelRoomCommands(t *testing.T) {
 		})
 	}
 }
+
+func TestChannelShareCommand(t *testing.T) {
+	type call struct {
+		method, uri string
+		body        map[string]any
+	}
+	var calls []call
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		calls = append(calls, call{r.Method, r.URL.RequestURI(), body})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"rooms":[{"connection":"wa","room":"22@lid","name":"Emma","kind":"direct","members":[{"id":"con:22@lid","person":"Emma"}],"shared":true}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	out, err := runCLI(t, client, "channel", "members", "-w", "ws1")
+	if err != nil || !strings.Contains(out, "Emma") || !strings.Contains(out, "yes") {
+		t.Fatalf("members: %q (err %v)", out, err)
+	}
+	if _, err := runCLI(t, client, "channel", "share", "--via", "wa", "--room", "22@lid", "--yes", "-w", "ws1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLI(t, client, "channel", "share", "--via", "ui", "--room", "01CONV", "--off", "-w", "ws1"); err != nil {
+		t.Fatal(err)
+	}
+	want := []call{
+		{"GET", "/v1/workspaces/ws1/rooms", nil},
+		{"PATCH", "/v1/workspaces/ws1/rooms/wa/22@lid?confirm=1", map[string]any{"shared": true}},
+		{"PATCH", "/v1/workspaces/ws1/rooms/ui/01CONV", map[string]any{"shared": false}},
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("calls %+v", calls)
+	}
+	for i, w := range want {
+		got := calls[i]
+		if got.method != w.method || got.uri != w.uri || (w.body != nil && got.body["shared"] != w.body["shared"]) {
+			t.Errorf("call %d: %+v, want %+v", i, got, w)
+		}
+	}
+}
