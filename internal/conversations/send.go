@@ -1,6 +1,7 @@
 package conversations
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -33,6 +35,11 @@ func (s *Service) ListMessages(ctx context.Context, convID string, opts MessageL
 	if opts.Cursor != "" {
 		q += ` AND id > ?`
 		args = append(args, opts.Cursor)
+	}
+	if opts.Visible != nil {
+		cond, vals := opts.Visible.Where("audience_id")
+		q += ` AND ` + cond
+		args = append(args, vals...)
 	}
 	q += ` ORDER BY id ASC LIMIT ?`
 	args = append(args, opts.Limit)
@@ -241,6 +248,7 @@ func (s *Service) AppendUser(ctx context.Context, convID string, in UserTurn) (M
 	}
 	msg, err := s.insertUserMessage(ctx, conv, SendOpts{
 		Text: in.Text, Address: in.Address, IdempotencyKey: in.IdempotencyKey, Attachments: in.Attachments,
+		audienceID: in.AudienceID,
 	}, in.Text)
 	if err != nil {
 		if uniqueViolation(err) && in.IdempotencyKey != "" {
@@ -258,19 +266,24 @@ func (s *Service) AppendUser(ctx context.Context, convID string, in UserTurn) (M
 // AppendAssistant stores one assistant reply row of a session turn
 // (plan 2026-09-26 D.6).
 func (s *Service) AppendAssistant(ctx context.Context, convID string, turn int, text string) (Message, error) {
+	conv, err := s.Get(ctx, convID)
+	if err != nil {
+		return Message{}, err
+	}
+	viewer := s.viewerOrLegacy(ctx, conv, nil)
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	id := ulid.Make().String()
-	_, err := s.st.DB().ExecContext(ctx, `INSERT INTO conversation_messages
-		(id, conversation_id, role, text, turn_index, created_at)
-		VALUES (?,?,?,?,?,?)
+	_, err = s.st.DB().ExecContext(ctx, `INSERT INTO conversation_messages
+		(id, conversation_id, role, text, turn_index, created_at, audience_id)
+		VALUES (?,?,?,?,?,?,?)
 		ON CONFLICT DO NOTHING`,
-		id, convID, RoleAssistant, text, turn, nowStr)
+		id, convID, RoleAssistant, text, turn, nowStr, viewer)
 	if err != nil {
 		return Message{}, err
 	}
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE conversations SET last_activity_at=?, updated_at=?, revision=revision+1 WHERE id=?`,
-			nowStr, nowStr, convID)
+		_, err := tx.Exec(`UPDATE conversations SET last_activity_at=?, updated_at=?, revision=revision+1,
+			audience_id=COALESCE(NULLIF(?,''), audience_id) WHERE id=?`, nowStr, nowStr, viewer, convID)
 		return err
 	}, store.BusEvent{
 		Topic: "conversation.updated", Entity: "conversation", EntityID: convID, Action: "updated",
@@ -383,7 +396,8 @@ func (s *Service) IngestAssistantTurnsAt(ctx context.Context, runID, convID stri
 	if runID == "" || convID == "" {
 		return 0, nil
 	}
-	if _, err := s.Get(ctx, convID); err != nil {
+	conv, err := s.Get(ctx, convID)
+	if err != nil {
 		return 0, err
 	}
 	maxIdx := -1
@@ -399,7 +413,7 @@ func (s *Service) IngestAssistantTurnsAt(ctx context.Context, runID, convID stri
 		if t.Role != RoleAssistant || strings.TrimSpace(t.Text) == "" {
 			continue
 		}
-		ok, err := s.insertAssistantTurn(ctx, convID, runID, idx, t.Text)
+		ok, err := s.insertAssistantTurn(ctx, conv, runID, idx, t.Text)
 		if err != nil {
 			return n, err
 		}
@@ -418,19 +432,21 @@ func (s *Service) AppendSystem(ctx context.Context, convID, text string) error {
 	if convID == "" || strings.TrimSpace(text) == "" {
 		return nil
 	}
-	if _, err := s.Get(ctx, convID); err != nil {
+	conv, err := s.Get(ctx, convID)
+	if err != nil {
 		return err
 	}
+	viewer := s.viewerOrLegacy(ctx, conv, nil)
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	id := ulid.Make().String()
-	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO conversation_messages
-			(id, conversation_id, role, text, created_at) VALUES (?,?,?,?,?)`,
-			id, convID, RoleSystem, text, nowStr); err != nil {
+			(id, conversation_id, role, text, created_at, audience_id) VALUES (?,?,?,?,?,?)`,
+			id, convID, RoleSystem, text, nowStr, viewer); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`UPDATE conversations SET updated_at=?, revision=revision+1 WHERE id=?`,
-			nowStr, convID)
+		_, err := tx.Exec(`UPDATE conversations SET updated_at=?, revision=revision+1,
+			audience_id=COALESCE(NULLIF(?,''), audience_id) WHERE id=?`, nowStr, viewer, convID)
 		return err
 	}, store.BusEvent{
 		Topic: "conversation.updated", Entity: "conversation", EntityID: convID, Action: "updated",
@@ -449,12 +465,17 @@ func (s *Service) insertUserMessage(ctx context.Context, conv *Conversation, opt
 	if len(opts.Attachments) > 0 {
 		msg.Attachments = opts.Attachments.IDs()
 	}
+	viewer := s.viewerOrLegacy(ctx, conv, &opts.Address)
+	rowAudience := viewer
+	if s.aud != nil {
+		rowAudience = cmp.Or(opts.audienceID, viewer)
+	}
 	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO conversation_messages
-			(id, conversation_id, role, connector, instance, room, thread, text, idempotency_key, hop_id, created_at, attachments)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+			(id, conversation_id, role, connector, instance, room, thread, text, idempotency_key, hop_id, created_at, attachments, audience_id)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			msg.ID, conv.ID, RoleUser, opts.Connector, opts.Instance, opts.Room, opts.Thread, text,
-			store.NullStr(opts.IdempotencyKey), opts.HopID, nowStr, strings.Join(msg.Attachments, ",")); err != nil {
+			store.NullStr(opts.IdempotencyKey), opts.HopID, nowStr, strings.Join(msg.Attachments, ","), rowAudience); err != nil {
 			return err
 		}
 		if opts.Connector != "" && opts.Room != "" {
@@ -462,8 +483,8 @@ func (s *Service) insertUserMessage(ctx context.Context, conv *Conversation, opt
 				return err
 			}
 		}
-		_, err := tx.Exec(`UPDATE conversations SET last_activity_at=?, updated_at=?, revision=revision+1 WHERE id=?`,
-			nowStr, nowStr, conv.ID)
+		_, err := tx.Exec(`UPDATE conversations SET last_activity_at=?, updated_at=?, revision=revision+1,
+			audience_id=COALESCE(NULLIF(?,''), audience_id) WHERE id=?`, nowStr, nowStr, viewer, conv.ID)
 		return err
 	}, store.BusEvent{
 		Topic: "conversation.updated", Entity: "conversation", EntityID: conv.ID, Action: "updated",
@@ -563,6 +584,9 @@ type HopSend struct {
 	Text       string // the composed message
 	HopID      string
 	TraceID    string
+	// FromRunID is the run that sends the hop. The message takes its
+	// viewer; empty takes the viewer of the pair conversation.
+	FromRunID string
 }
 
 // HopResult is the outcome of SendHop. RunID is set when the message went
@@ -589,7 +613,9 @@ func (s *Service) SendHop(ctx context.Context, o HopSend) (*HopResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	msg, err := s.insertUserMessage(ctx, conv, SendOpts{Text: text, Address: o.Address, HopID: o.HopID}, text)
+	msg, err := s.insertUserMessage(ctx, conv, SendOpts{
+		Text: text, Address: o.Address, HopID: o.HopID, audienceID: s.senderViewer(ctx, o),
+	}, text)
 	if err != nil {
 		return nil, err
 	}
@@ -622,6 +648,30 @@ func (s *Service) SendHop(ctx context.Context, o HopSend) (*HopResult, error) {
 	return res, nil
 }
 
+// senderViewer returns the viewer id of the run that sends a hop, or "".
+// The pair room takes the people of that viewer, so the replies in the
+// pair conversation stay with the same people.
+func (s *Service) senderViewer(ctx context.Context, o HopSend) string {
+	if o.FromRunID == "" || s.runs == nil || s.aud == nil {
+		return ""
+	}
+	run, err := s.runs.Get(ctx, o.FromRunID)
+	if err != nil {
+		s.log.WarnContext(ctx, "hop sender", "run_id", o.FromRunID, "err", err)
+		return audience.Legacy
+	}
+	v, err := s.runs.ViewerOf(ctx, run)
+	if err != nil || v.ID == "" {
+		s.log.WarnContext(ctx, "hop sender viewer", "run_id", o.FromRunID, "err", err)
+		return audience.Legacy
+	}
+	a := o.Address.normal()
+	if _, err := s.aud.Stamp(ctx, audience.Place{Instance: a.Instance, Room: a.Room}, v.Members); err != nil {
+		s.log.WarnContext(ctx, "hop room audience", "room", a.Room, "err", err)
+	}
+	return v.ID
+}
+
 // sameTrace reports whether the open turn of run is in the chain traceID.
 func (s *Service) sameTrace(ctx context.Context, run *runs.Run, traceID string) bool {
 	t, err := s.runs.Turn(ctx, run.ID, run.TurnCount)
@@ -642,14 +692,16 @@ func (s *Service) TurnReply(ctx context.Context, convID, runID string, since tim
 	return strings.TrimSpace(text), err
 }
 
-func (s *Service) insertAssistantTurn(ctx context.Context, convID, runID string, turnIndex int, text string) (bool, error) {
+func (s *Service) insertAssistantTurn(ctx context.Context, conv *Conversation, runID string, turnIndex int, text string) (bool, error) {
+	convID := conv.ID
+	viewer := s.viewerOrLegacy(ctx, conv, nil)
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	id := ulid.Make().String()
 	res, err := s.st.DB().ExecContext(ctx, `INSERT INTO conversation_messages
-		(id, conversation_id, role, text, run_id, turn_index, created_at)
-		VALUES (?,?,?,?,?,?,?)
+		(id, conversation_id, role, text, run_id, turn_index, created_at, audience_id)
+		VALUES (?,?,?,?,?,?,?,?)
 		ON CONFLICT DO NOTHING`,
-		id, convID, RoleAssistant, text, runID, turnIndex, nowStr)
+		id, convID, RoleAssistant, text, runID, turnIndex, nowStr, viewer)
 	if err != nil {
 		return false, err
 	}
@@ -658,8 +710,8 @@ func (s *Service) insertAssistantTurn(ctx context.Context, convID, runID string,
 		return false, nil
 	}
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE conversations SET last_activity_at=?, updated_at=?, revision=revision+1 WHERE id=?`,
-			nowStr, nowStr, convID)
+		_, err := tx.Exec(`UPDATE conversations SET last_activity_at=?, updated_at=?, revision=revision+1,
+			audience_id=COALESCE(NULLIF(?,''), audience_id) WHERE id=?`, nowStr, nowStr, viewer, convID)
 		return err
 	}, store.BusEvent{
 		Topic: "conversation.updated", Entity: "conversation", EntityID: convID, Action: "updated",
@@ -702,10 +754,17 @@ func (s *Service) firstUserText(ctx context.Context, convID string) (string, err
 	return text, nil
 }
 
-func (s *Service) lastMessages(ctx context.Context, convID string, n int) ([]Message, error) {
-	rows, err := s.st.DB().QueryContext(ctx,
-		`SELECT `+msgCols+` FROM conversation_messages WHERE conversation_id=? ORDER BY id DESC LIMIT ?`,
-		convID, n)
+// lastMessages returns the newest n rows of a conversation that vis lets
+// the reader see, oldest first. A nil vis keeps all.
+func (s *Service) lastMessages(ctx context.Context, convID string, n int, vis *audience.Visibility) ([]Message, error) {
+	q := `SELECT ` + msgCols + ` FROM conversation_messages WHERE conversation_id=?`
+	args := []any{convID}
+	if vis != nil {
+		cond, vals := vis.Where("audience_id")
+		q += ` AND ` + cond
+		args = append(args, vals...)
+	}
+	rows, err := s.st.DB().QueryContext(ctx, q+` ORDER BY id DESC LIMIT ?`, append(args, n)...)
 	if err != nil {
 		return nil, err
 	}

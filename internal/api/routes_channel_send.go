@@ -190,7 +190,7 @@ func (s *Server) handleConnectorHistory(w http.ResponseWriter, r *http.Request) 
 		s.writeAnyConnectorErr(w, err)
 		return
 	}
-	if s.refuseOutsideKit(w, r, inst) {
+	if s.refuseOutsideKit(w, r, inst) || !s.requireRoomCovered(w, r, "", inst, r.PathValue("room")) {
 		return
 	}
 	if !slices.Contains(s.connectors.Features(inst), manifest.FeatureHistory) {
@@ -210,6 +210,26 @@ func (s *Server) handleConnectorHistory(w http.ResponseWriter, r *http.Request) 
 		resp["next_cursor"] = page.Next
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// requireRoomCovered writes 404 when a run caller may not read the room:
+// the current audience of the room must cover the viewer of the run. A room
+// with no audience reads as missing.
+func (s *Server) requireRoomCovered(w http.ResponseWriter, r *http.Request, workspaceID, inst, room string) bool {
+	vis, ok := s.visibleTo(w, r, workspaceID)
+	if !ok || vis == nil {
+		return ok
+	}
+	cur, err := s.aud.Current(r.Context(), audience.Place{Instance: inst, Room: room})
+	if err != nil && !errors.Is(err, audience.ErrNotFound) {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return false
+	}
+	if err != nil || !vis.Allows(cur.ID) {
+		writeErr(w, http.StatusNotFound, "not_found", "room not found")
+		return false
+	}
+	return true
 }
 
 // roomAction decodes the body of a room action into v, resolves the
@@ -306,7 +326,7 @@ func (s *Server) handleConnectorDownload(w http.ResponseWriter, r *http.Request)
 		Path   string `json:"path"`
 	}
 	o, ok := s.roomAction(w, r, &body)
-	if !ok {
+	if !ok || !s.requireRoomCovered(w, r, o.WorkspaceID, s.connectors.IDOf(o.Connection), o.Room) {
 		return
 	}
 	o.Thread = body.Thread

@@ -1,11 +1,14 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/chains"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
@@ -95,6 +98,14 @@ func (s *Server) handleChainGet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	vis, ok := s.visibleTo(w, r, c.Workspace)
+	if !ok {
+		return
+	}
+	if vis != nil {
+		self, _ := tools.ActorFrom(ctx)
+		hops = slices.DeleteFunc(hops, func(h chains.Hop) bool { return !s.hopCovered(ctx, vis, self.RunID, h) })
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"chain": c, "hops": hops, "runs": list})
 }
 
@@ -108,7 +119,33 @@ func (s *Server) handleHopGet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	vis, ok := s.visibleTo(w, r, h.Workspace)
+	if !ok {
+		return
+	}
+	if self, _ := tools.ActorFrom(r.Context()); vis != nil && !s.hopCovered(r.Context(), vis, self.RunID, *h) {
+		writeErr(w, http.StatusNotFound, "not_found", "hop not found")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"hop": h})
+}
+
+// hopCovered is true when vis lets the reader see the text of a hop: the
+// audience of its sender run, else of its conversation, must pass. The hops
+// of the own run of the reader pass.
+func (s *Server) hopCovered(ctx context.Context, vis *audience.Visibility, self string, h chains.Hop) bool {
+	switch {
+	case h.From.RunID != "":
+		if h.From.RunID == self || h.To.RunID == self {
+			return true
+		}
+		run, err := s.runs.Get(ctx, h.From.RunID)
+		return err == nil && vis.Allows(run.AudienceID)
+	case h.ConversationID != "":
+		c, err := s.conv.Get(ctx, h.ConversationID)
+		return err == nil && vis.Allows(c.AudienceID)
+	}
+	return true
 }
 
 // writeChainErr maps a chains error to its HTTP status.

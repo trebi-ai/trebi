@@ -128,6 +128,7 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 
 func (g *scopeGate) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A read passes the gate; the handler filters it by audience.
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
 			next.ServeHTTP(w, r)

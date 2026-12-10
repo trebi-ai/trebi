@@ -64,6 +64,11 @@ func RoomMember(instance, room string) Member {
 // ChannelMember is the member of one person on a connection.
 func ChannelMember(instance, id string) Member { return Member(instance + ":" + id) }
 
+// EmailMember is the member of one email address.
+func EmailMember(addr string) Member {
+	return Member(prefixEmail + strings.ToLower(strings.TrimSpace(addr)))
+}
+
 // Place is a room. Instance is the connection id, or ui for a UI, CLI, or
 // artifact conversation (then Room is the conversation id). Both are "" for
 // the household.
@@ -212,6 +217,23 @@ func (v Visibility) IDs() []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// Where returns the SQL condition that keeps the rows of col that the
+// viewer may read. All gives "1=1"; no visible id gives "1=0".
+func (v Visibility) Where(col string) (string, []any) {
+	if v.all {
+		return "1=1", nil
+	}
+	ids := v.IDs()
+	if len(ids) == 0 {
+		return "1=0", nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return col + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ")", args
 }
 
 // peopleSource reads the persons and the admins of a workspace.

@@ -232,6 +232,8 @@ func New(st *store.Store, opts Options) *Server {
 	stateStore := state.NewStore(st.DB(), stateLimits(), r, nil)
 	r.SetStateBriefer(stateStore)
 	ws.SetStateBriefer(stateStore)
+	conv := conversations.New(st).WithRuns(r).WithQueue(q).WithWorkspaces(ws).WithAudience(aud)
+	r.WithViewers(conv, aud)
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
 		ctx:          ctx,
@@ -246,7 +248,7 @@ func New(st *store.Store, opts Options) *Server {
 		skills:       sk,
 		connectors:   conn,
 		secrets:      sec,
-		conv:         conversations.New(st).WithRuns(r).WithQueue(q).WithWorkspaces(ws).WithAudience(aud),
+		conv:         conv,
 		aud:          aud,
 		harness:      harness.New(st, agentcli.DefaultDriver{}, harness.Options{Visor: r.HarnessVisor}),
 		sched:        schedule.New(st),

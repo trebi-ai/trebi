@@ -228,10 +228,14 @@ func newSendFixture(t *testing.T) sendFixture {
 }
 
 // newSendFixtureWith starts chat with the channel features and the history
-// events.
+// events. Its room r1 is a household room, so each run may read it.
 func newSendFixtureWith(t *testing.T, features []string, events []protocol.Event) sendFixture {
 	t.Helper()
-	return newSendFixtureRooms(t, features, events, []protocol.Room{{ID: "r1", Name: "General", Kind: protocol.RoomGroup}})
+	f := newSendFixtureRooms(t, features, events, []protocol.Room{{ID: "r1", Name: "General", Kind: protocol.RoomGroup}})
+	_, conn := f.e.do(t, http.MethodGet, "/v1/connectors/chat", nil)
+	inst, _ := conn["id"].(string)
+	execAll(t, f.e.st, `INSERT INTO audiences (id, instance, room, members, created_at) VALUES ('aud_r1', '`+inst+`', 'r1', 'household', 't')`)
+	return f
 }
 
 // newSendFixtureRooms is newSendFixtureWith with the rooms of the adapter.

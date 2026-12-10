@@ -2,6 +2,7 @@
 package runs
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/agentcli"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/folderenv"
@@ -202,6 +204,8 @@ type Service struct {
 	kits       KitSource
 	email      EmailSource
 	parker     *Parker
+	viewers    viewerSource      // nil: runs get no viewer
+	aud        *audience.Service // nil: runs get no audience
 
 	// redactors hide the secret values of each run in its output. A set
 	// outlives its turn by redactGrace, so a late transcript read stays clean.
@@ -354,6 +358,43 @@ func (s *Service) SetMemoryResolver(r MemoryResolver) {
 	s.memRes = r
 }
 
+// viewerSource gives the viewer audience of a conversation.
+// *conversations.Service satisfies it.
+type viewerSource interface {
+	Viewer(ctx context.Context, workspaceID, convID string) (audience.Audience, error)
+}
+
+// WithViewers sets the source of the viewer of a conversation and the
+// audience service. Create and Reopen then stamp the viewer of each run.
+func (s *Service) WithViewers(v viewerSource, a *audience.Service) *Service {
+	s.viewers, s.aud = v, a
+	return s
+}
+
+// ViewerOf returns the audience that a run reads with: its viewer, else the
+// viewer of its conversation (a run from before v98). An unknown viewer
+// reads with the household, which reads only what each person heard.
+func (s *Service) ViewerOf(ctx context.Context, run *Run) (audience.Audience, error) {
+	if s.aud == nil {
+		return audience.Audience{}, nil
+	}
+	var v audience.Audience
+	var err error
+	switch {
+	case run.ViewerID != "":
+		v, err = s.aud.Get(ctx, run.Workspace, run.ViewerID)
+	case s.viewers != nil:
+		v, err = s.viewers.Viewer(ctx, run.Workspace, run.ConversationID)
+	}
+	if err != nil && !errors.Is(err, audience.ErrNotFound) {
+		return audience.Audience{}, fmt.Errorf("viewer of run %s: %w", run.ID, err)
+	}
+	if len(v.Members) == 0 {
+		return s.aud.Household(ctx)
+	}
+	return v, nil
+}
+
 // CreateOpts for launching a run.
 type CreateOpts struct {
 	// ID is the run id minted before Create, when the launch plan needs it
@@ -376,6 +417,9 @@ type CreateOpts struct {
 	// agent IDs from the chain root to this agent; empty outside a chain.
 	HopID     string
 	ChainPath []string
+	// ViewerID overrides the viewer of the conversation: a hop run reads
+	// with the viewer of the run that sent the hop.
+	ViewerID string
 	// WorkingDir is the directory the session launched in. Persisted because a
 	// harness that mints its own session id finds its transcript by path.
 	WorkingDir string
@@ -500,6 +544,7 @@ func (s *Service) Create(ctx context.Context, opts CreateOpts) (*Run, error) {
 	}
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339Nano)
+	opts.ViewerID = s.viewerFor(ctx, opts)
 	run := newRun(id, now, opts)
 
 	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
@@ -583,7 +628,7 @@ const runCols = `SELECT id, workspace_id, job_id, ` + jobNameSQL + `, kind, COAL
 	trigger_event_id, trigger_connector, trigger_capture_json, trigger_vars_json, inputs_json,
 	COALESCE(memory_hash,''), COALESCE(runtime_pid,0), COALESCE(attach_kind,''),
 	outcome, COALESCE(outcome_note,''), outcome_at, turn_count, turn_started_at, active_ms,
-	COALESCE(harness_version,''), trigger_batch_json, folder_env, trigger_route_id, COALESCE(trigger_source,''), pruned_at, backup_for`
+	COALESCE(harness_version,''), trigger_batch_json, folder_env, trigger_route_id, COALESCE(trigger_source,''), pruned_at, backup_for, audience_id, viewer_id`
 
 // HarnessActive reports whether a running run uses the harness name.
 func (s *Service) HarnessActive(ctx context.Context, name string) bool {
@@ -653,6 +698,10 @@ type ListOpts struct {
 	Trace string
 	// Q matches the prompt preview, the job, and the run id.
 	Q string
+	// Visible keeps the runs whose audience the reader may read; nil keeps
+	// all. Self is the run of the reader, which it always reads.
+	Visible *audience.Visibility
+	Self    string
 	// Owner matches the runs of an agent (id or name) and of the jobs that it owns.
 	Owner string
 	// Since and Until bound started_at; both are optional.
@@ -735,6 +784,11 @@ func (o ListOpts) query() (string, []any) {
 		like := "%" + strings.ToLower(strings.TrimSpace(o.Q)) + "%"
 		q += ` AND (LOWER(COALESCE(prompt_preview,'')) LIKE ? OR LOWER(` + jobNameSQL + `) LIKE ? OR LOWER(id) LIKE ?)`
 		args = append(args, like, like, like)
+	}
+	if o.Visible != nil {
+		cond, vals := o.Visible.Where("audience_id")
+		q += ` AND (` + cond + ` OR id = ?)`
+		args = append(append(args, vals...), o.Self)
 	}
 	if o.Cursor != "" {
 		q += ` AND id < ?`
@@ -1734,6 +1788,8 @@ func newRun(id string, now time.Time, opts CreateOpts) *Run {
 		TraceID:         opts.TraceID,
 		BackupFor:       opts.BackupFor,
 		Revision:        1,
+		ViewerID:        opts.ViewerID,
+		AudienceID:      cmp.Or(opts.ViewerID, audience.Legacy),
 		MemoryHash:      opts.MemoryHash,
 		PreviousRunID:   opts.PreviousRunID,
 		ResumeAttempts:  opts.ResumeAttempts,
@@ -1790,8 +1846,9 @@ func insertRunRow(tx *sql.Tx, run *Run, opts CreateOpts, nowStr string) error {
 		attach_kind, runtime_pid, actor_token_hash,
 		started_at, max_duration_ms, idle_timeout_ms, keep_alive_ms, nudge_ms,
 		previous_run_id, resume_attempts, queue_id, trace_id, memory_hash, revision, updated_at,
-		connectors_json, turn_count, turn_started_at, tokens_model, folder_env, backup_for, send_json
-	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		connectors_json, turn_count, turn_started_at, tokens_model, folder_env, backup_for, send_json,
+		viewer_id, audience_id
+	) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		run.ID, opts.WorkspaceID, opts.JobID, opts.Kind, string(opts.Reason), string(StatusRunning),
 		run.PromptPreview, inputsJSON, trigEventID, trigInteg, capJSON, varsJSON, batchJSON,
 		store.NullStr(opts.ConversationKey), store.NullStr(opts.ConversationID), store.NullStr(opts.WorkingDir), store.NullStr(opts.SessionID), opts.Runtime, opts.Harness, store.NullStr(opts.PaneSession),
@@ -1799,6 +1856,7 @@ func insertRunRow(tx *sql.Tx, run *Run, opts CreateOpts, nowStr string) error {
 		nowStr, opts.MaxDurationMS, opts.IdleTimeoutMS, opts.KeepAliveMS, opts.NudgeMS,
 		store.NullStr(opts.PreviousRunID), opts.ResumeAttempts, queueID, opts.TraceID, opts.MemoryHash, 1, nowStr,
 		connectorsJSON, 1, nowStr, store.NullStr(opts.Model), folderEnvJSON, opts.BackupFor, sendJSON,
+		run.ViewerID, run.AudienceID,
 	)
 	if err != nil {
 		return err
@@ -1847,6 +1905,18 @@ func (s *Service) Reopen(ctx context.Context, id string, opts CreateOpts) (*Run,
 	}
 	nowStr := time.Now().UTC().Format(time.RFC3339Nano)
 	preview := trunc(opts.PromptPreview, 80)
+	// The audience narrows to the people who heard each turn. The stamps
+	// write rows, so they run before the transaction.
+	viewerID, audienceID := "", ""
+	if cur, err := s.Get(ctx, id); err == nil && s.aud != nil {
+		opts.WorkspaceID = cmp.Or(opts.WorkspaceID, cur.Workspace)
+		opts.ConversationID = cmp.Or(opts.ConversationID, cur.ConversationID)
+		viewerID = s.viewerFor(ctx, opts)
+		if audienceID, err = s.aud.Narrow(ctx, cur.AudienceID, cmp.Or(viewerID, audience.Legacy)); err != nil {
+			s.log.WarnContext(ctx, "run audience", "run_id", id, "err", err)
+			audienceID = audience.Legacy
+		}
+	}
 
 	var rev int64
 	var n int
@@ -1866,11 +1936,11 @@ func (s *Service) Reopen(ctx context.Context, id string, opts CreateOpts) (*Run,
 			turn_count=?, turn_started_at=?, actor_token_hash=?, runtime=?, pane_session=?, attach_kind=?,
 			runtime_pid=NULL, session_id=COALESCE(NULLIF(?,''), session_id), memory_hash=?,
 			max_duration_ms=?, idle_timeout_ms=?, keep_alive_ms=?, nudge_ms=?, resume_attempts=?,
-			revision=?, updated_at=? WHERE id=?`,
+			revision=?, updated_at=?, viewer_id=COALESCE(NULLIF(?,''), viewer_id), audience_id=COALESCE(NULLIF(?,''), audience_id) WHERE id=?`,
 			string(StatusRunning), n, nowStr, opts.ActorTokenHash, opts.Runtime, store.NullStr(opts.PaneSession),
 			store.NullStr(attachKindFor(opts)), opts.SessionID, opts.MemoryHash,
 			opts.MaxDurationMS, opts.IdleTimeoutMS, opts.KeepAliveMS, opts.NudgeMS, opts.ResumeAttempts,
-			rev, nowStr, id)
+			rev, nowStr, viewerID, audienceID, id)
 		if err != nil {
 			return err
 		}
@@ -2211,7 +2281,7 @@ func (s *Service) scanRun(row rowScanner) (*Run, error) {
 		&previousRunID, &resumeAtt, &qid, &trace, &rev,
 		&convKey, &convID, &workingDir, &trigEvent, &trigInteg, &capJSON, &varsJSON, &inputsJSON,
 		&memoryHash, &runtimePID, &attachKind, &outcomeStatus, &outcomeNote, &outcomeAt, &turnCount, &turnStarted, &activeMS,
-		&harnessVersion, &batchJSON, &folderEnvJSON, &trigRoute, &trigSource, &prunedAt, &r.BackupFor,
+		&harnessVersion, &batchJSON, &folderEnvJSON, &trigRoute, &trigSource, &prunedAt, &r.BackupFor, &r.AudienceID, &r.ViewerID,
 	)
 	if err != nil {
 		return nil, err
@@ -2616,6 +2686,20 @@ func (s *Service) markInProcess(id string, on bool) {
 // before it sends the values to the CLI of a command.
 func (s *Service) HoldSecrets(runID string, used map[string]secrets.Secret) {
 	s.holdRunSecrets(runID, used)
+}
+
+// viewerFor returns the viewer audience id of a run: the override, else
+// the viewer of its conversation. "" means unknown.
+func (s *Service) viewerFor(ctx context.Context, opts CreateOpts) string {
+	if opts.ViewerID != "" || s.viewers == nil || s.aud == nil {
+		return opts.ViewerID
+	}
+	v, err := s.viewers.Viewer(ctx, opts.WorkspaceID, opts.ConversationID)
+	if err != nil {
+		s.log.WarnContext(ctx, "run viewer", "conversation", opts.ConversationID, "err", err)
+		return ""
+	}
+	return v.ID
 }
 
 func (s *Service) rebuildRedactor(ctx context.Context, runID string) {

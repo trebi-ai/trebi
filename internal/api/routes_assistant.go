@@ -307,7 +307,7 @@ func (s *Server) handleWorkspaceAssistantPreview(w http.ResponseWriter, r *http.
 
 func (s *Server) handleConversationEvents(w http.ResponseWriter, r *http.Request) {
 	conv, err := s.conv.Get(r.Context(), r.PathValue("id"))
-	if s.convErr(w, err, "conversation not found") {
+	if s.convErr(w, err, "conversation not found") || !s.requireConversationCovered(w, r, conv) {
 		return
 	}
 	if conv.OperatorID != "" {

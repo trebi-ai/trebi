@@ -1,11 +1,15 @@
 package api
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"path"
 	"strings"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -139,4 +143,75 @@ func rejectAnyRunToken(w http.ResponseWriter, r *http.Request, action string) bo
 		return true
 	}
 	return false
+}
+
+// viewerOf returns the viewer audience of an agent or job run caller. ok is
+// false for a person, a phone, a remote client, and the workspace assistant:
+// they read with no filter.
+func (s *Server) viewerOf(r *http.Request) (audience.Audience, bool, error) {
+	a, ok := tools.ActorFrom(r.Context())
+	if !ok || a.RunID == "" || a.Kind == "assistant" {
+		return audience.Audience{}, false, nil
+	}
+	run, err := s.runs.Get(r.Context(), a.RunID)
+	if err != nil {
+		return audience.Audience{}, true, fmt.Errorf("caller run %s: %w", a.RunID, err)
+	}
+	v, err := s.runs.ViewerOf(r.Context(), run)
+	return v, true, err
+}
+
+// visibleTo returns the audiences that the caller may read in the
+// workspace, or nil for a reader with no filter. An empty workspace takes
+// the workspace of the run. It writes 500 on an error.
+func (s *Server) visibleTo(w http.ResponseWriter, r *http.Request, workspaceID string) (*audience.Visibility, bool) {
+	viewer, run, err := s.viewerOf(r)
+	if err == nil && run && s.aud == nil {
+		err = errors.New("audience service is not bound")
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return nil, false
+	}
+	if !run {
+		return nil, true
+	}
+	a, _ := tools.ActorFrom(r.Context())
+	vis, err := s.aud.Visible(r.Context(), cmp.Or(workspaceID, a.WorkspaceID), viewer)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return nil, false
+	}
+	return &vis, true
+}
+
+// requireCovered writes 404 when a run caller may not read a row of the
+// audience. A private row reads as missing, with the not-found text of what,
+// so a run cannot learn that it exists. The own run of the caller passes.
+func (s *Server) requireCovered(w http.ResponseWriter, r *http.Request, workspaceID, audienceID, runID, what string) bool {
+	if a, ok := tools.ActorFrom(r.Context()); ok && runID != "" && a.RunID == runID {
+		return true
+	}
+	vis, ok := s.visibleTo(w, r, workspaceID)
+	if !ok {
+		return false
+	}
+	if vis != nil && !vis.Allows(audienceID) {
+		writeErr(w, http.StatusNotFound, "not_found", what+" not found")
+		return false
+	}
+	return true
+}
+
+// requireRunCovered is requireCovered for the run of the path.
+func (s *Server) requireRunCovered(w http.ResponseWriter, r *http.Request, runID string) bool {
+	if a, ok := tools.ActorFrom(r.Context()); !ok || a.RunID == "" || a.Kind == "assistant" || a.RunID == runID {
+		return true
+	}
+	run, err := s.runs.Get(r.Context(), runID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "not_found", "run not found")
+		return false
+	}
+	return s.requireCovered(w, r, run.Workspace, run.AudienceID, run.ID, "run")
 }

@@ -126,8 +126,16 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("unknown kind %q: runs are job or agent; assistant sessions live on conversations", q.Get("kind")))
 		return
 	}
+	workspace := s.workspaceID(r.Context(), q.Get("workspace"))
+	vis, ok := s.visibleTo(w, r, workspace)
+	if !ok {
+		return
+	}
+	self, _ := tools.ActorFrom(r.Context())
 	list, err := s.runs.List(r.Context(), runs.ListOpts{
-		Workspace:    s.workspaceID(r.Context(), q.Get("workspace")),
+		Workspace:    workspace,
+		Visible:      vis,
+		Self:         self.RunID,
 		Job:          q.Get("job"),
 		Owner:        strings.TrimSpace(q.Get("owner")),
 		Status:       q.Get("status"),
@@ -642,6 +650,9 @@ func (s *Server) createRunFromJob(w http.ResponseWriter, r *http.Request, name s
 }
 
 func (s *Server) handleRunGet(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRunCovered(w, r, r.PathValue("id")) {
+		return
+	}
 	run, err := s.runs.WaitFor(r.Context(), r.PathValue("id"), parseWait(r))
 	if err == sql.ErrNoRows {
 		writeErr(w, http.StatusNotFound, "not_found", "run not found")
@@ -663,6 +674,9 @@ func (s *Server) handleRunGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRunTimeline(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRunCovered(w, r, r.PathValue("id")) {
+		return
+	}
 	tl, err := s.runs.Timeline(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
@@ -672,6 +686,9 @@ func (s *Server) handleRunTimeline(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRunTurns(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRunCovered(w, r, r.PathValue("id")) {
+		return
+	}
 	turns, err := s.runs.Turns(r.Context(), r.PathValue("id"))
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, http.StatusNotFound, "not_found", "run not found")
@@ -865,6 +882,9 @@ func truncStr(s string, n int) string {
 // CLI-runtime runs stream normalized wire events instead
 // ({"type":"event","data":{...}} + periodic {"type":"status","data":{...}}).
 func (s *Server) handleRunAttach(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRunCovered(w, r, r.PathValue("id")) {
+		return
+	}
 	run, err := s.runs.Get(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "not_found", "run not found")
@@ -1071,6 +1091,9 @@ func (s *Server) attachScreenLoop(ctx context.Context, conn *websocket.Conn, ses
 var errNoTranscript = errors.New("no transcript")
 
 func (s *Server) handleRunTranscript(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRunCovered(w, r, r.PathValue("id")) {
+		return
+	}
 	run, err := s.runs.Get(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "not_found", "run not found")
@@ -1124,6 +1147,9 @@ func (s *Server) transcriptTurns(ctx context.Context, run *runs.Run) ([]agentcli
 }
 
 func (s *Server) handleRunChapters(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRunCovered(w, r, r.PathValue("id")) {
+		return
+	}
 	ctx := r.Context()
 	run, err := s.runs.Get(ctx, r.PathValue("id"))
 	if err != nil {
@@ -1226,6 +1252,9 @@ const (
 )
 
 func (s *Server) handleRunLog(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRunCovered(w, r, r.PathValue("id")) {
+		return
+	}
 	id := r.PathValue("id")
 	follow := r.URL.Query().Get("follow") == "1"
 	text, source := s.runLogText(r.Context(), id)

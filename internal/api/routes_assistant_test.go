@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -738,5 +739,33 @@ func TestWorkspaceAssistantPutRejectsNative(t *testing.T) {
 	})
 	if code != 400 || !strings.Contains(fmt.Sprint(body["error"]), "Defaults only") {
 		t.Fatalf("native in workspace scope = %d %v", code, body)
+	}
+}
+
+// TestAssistantActorReadsAll: the workspace assistant reads each room; the
+// agent and job tokens of the workspace stay filtered.
+func TestAssistantActorReadsAll(t *testing.T) {
+	a := newAudienceFixture(t)
+	asst := shareAssistantToken(t, a.e, a.ws)
+	ws := "?workspace=" + a.ws
+	if ids := a.listIDs(t, asst, "/v1/runs"+ws); !slices.Contains(ids, a.emmaRun) || !slices.Contains(ids, a.larcoRun) {
+		t.Fatalf("assistant runs %v", ids)
+	}
+	for _, run := range []string{a.emmaRun, a.larcoRun} {
+		if code, m := a.get(t, asst, "/v1/runs/"+run); code != http.StatusOK {
+			t.Fatalf("assistant reads %s: %d %v", run, code, m)
+		}
+	}
+	if ids := a.listIDs(t, asst, "/v1/conversations/cdm/messages"); !slices.Equal(ids, []string{"m1"}) {
+		t.Fatalf("assistant messages %v", ids)
+	}
+	if ids := a.listIDs(t, asst, "/v1/events"); !slices.Contains(ids, "e1") || !slices.Contains(ids, "e3") {
+		t.Fatalf("assistant events %v", ids)
+	}
+	if code, m := a.get(t, a.emma, "/v1/runs/"+a.larcoRun); code != http.StatusNotFound {
+		t.Fatalf("a job token reads the group run: %d %v", code, m)
+	}
+	if code, m := a.get(t, a.larco, "/v1/runs/"+a.emmaRun); code != http.StatusNotFound {
+		t.Fatalf("an agent token reads Emma's run: %d %v", code, m)
 	}
 }

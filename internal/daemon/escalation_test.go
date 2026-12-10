@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,11 +12,13 @@ import (
 
 	"github.com/oklog/ulid/v2"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/daemon"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 type escalationFixture struct {
@@ -194,5 +197,52 @@ func TestDailyJobFailureRaisesAfterTwoHandoffs(t *testing.T) {
 	insertRunFailure(t, f, "day-4", "job", 4)
 	if n := count(`SELECT COUNT(*) FROM event_queue WHERE event_id=?`, "escalation:"+f.jobID+":day-4"); n != 1 {
 		t.Fatalf("after a complete run: hand-off=%d want 1", n)
+	}
+}
+
+// TestEscalationOmitsPrivateTranscript: the owner reads with the household,
+// so the tail of a run that only Emma heard becomes one line.
+func TestEscalationOmitsPrivateTranscript(t *testing.T) {
+	ctx := context.Background()
+	f := newEscalationFixture(t)
+	admins := []string{"ops@example.com"}
+	if _, err := f.cp.Workspaces.Patch(ctx, f.wsID, workspaces.Patch{Admins: &admins}); err != nil {
+		t.Fatal(err)
+	}
+	emma, err := f.cp.Audience.Stamp(ctx, audience.Place{Instance: "con_wa", Room: "22@lid"}, []audience.Member{"con_wa:22@lid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	household, err := f.cp.Audience.Household(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range []struct{ id, audience string }{{"run-emma", emma}, {"run-household", household.ID}} {
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		if _, err := f.st.DB().Exec(`INSERT INTO runs
+			(id,workspace_id,job_id,kind,status,end_reason,trace_id,started_at,updated_at,runtime,audience_id,viewer_id)
+			VALUES (?,?,?,'job','failed','failed',?,?,?,'cli',?,?)`,
+			c.id, f.wsID, f.jobID, ulid.Make().String(), now, now, c.audience, c.audience); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(map[string]string{
+			"workspace": f.wsID, "job_id": f.jobID, "job_name": "keeper/build", "kind": "job",
+			"owner_id": f.ownerID, "end_reason": "failed", "status": "failed",
+		})
+		f.cp.Alerts.HandleEvent(ctx, store.StreamEvent{Seq: int64(i + 1), Topic: "run.failed", ID: c.id, Attrs: raw})
+	}
+	prompt := func(runID string) string {
+		var p string
+		if err := f.st.DB().QueryRowContext(ctx, `SELECT prompt FROM event_queue WHERE event_id=?`,
+			"escalation:"+f.jobID+":"+runID).Scan(&p); err != nil {
+			t.Fatalf("escalation of %s: %v", runID, err)
+		}
+		return p
+	}
+	if p := prompt("run-emma"); !strings.Contains(p, "The transcript is private to the people of") {
+		t.Fatalf("private run prompt:\n%s", p)
+	}
+	if p := prompt("run-household"); strings.Contains(p, "private") {
+		t.Fatalf("household run prompt:\n%s", p)
 	}
 }

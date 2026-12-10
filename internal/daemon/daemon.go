@@ -293,6 +293,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	aud := audience.New(st, ws, connector.IDOf)
 	conv.WithAudience(aud)
 	connector.WithAudience(aud)
+	r.WithViewers(conv, aud)
 	r.WithActions(connector).WithSkills(sk)
 	tb := toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: cfg != nil && cfg.Toolbed.Strict(),
 		Path: os.Getenv("PATH"), Build: opts.Version}).WithWorkspaces(ws).WithRuns(r)

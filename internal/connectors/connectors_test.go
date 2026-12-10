@@ -2208,7 +2208,7 @@ func TestConnectorsConversations(t *testing.T) {
 	if err := st.DB().QueryRow(`SELECT instance FROM events WHERE source_id='e1'`).Scan(&instance); err != nil {
 		t.Fatal(err)
 	}
-	recap, err := svc.Recap(ctx, instance, "e1", 3)
+	recap, err := svc.Recap(ctx, "", instance, "e1", 3)
 	if err != nil {
 		t.Fatal(err)
 	}

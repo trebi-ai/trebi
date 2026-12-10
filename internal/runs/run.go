@@ -354,6 +354,10 @@ type Run struct {
 	// Tools is the tools of the last launch. Only Get fills it.
 	Tools    *RunTools `json:"tools,omitempty"`
 	Revision int64     `json:"revision"`
+	// AudienceID is the audience of what the run heard; ViewerID is the
+	// audience that the run reads with. Neither is on the wire.
+	AudienceID string `json:"-"`
+	ViewerID   string `json:"-"`
 }
 
 // SkipBlock is the run that blocked a skipped run, as it is now.
