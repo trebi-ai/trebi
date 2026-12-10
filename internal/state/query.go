@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/dop251/goja"
+
+	"github.com/trebi-ai/trebi/internal/journal"
+	"github.com/trebi-ai/trebi/internal/store"
 )
 
 type Query struct {
@@ -379,6 +383,65 @@ func parseCursor(c string) (int, error) {
 		}
 	}
 	return 0, fmt.Errorf("%w: cursor %q is not valid", ErrInvalid, c)
+}
+
+// SearchRecords returns the live rows of the owners that match, best BM25
+// first. match is an FTS5 query. Body is the first 300 runes of the indexed
+// text of the value.
+func (s *Store) SearchRecords(ctx context.Context, owners []string, match string, limit int) ([]journal.RecordHit, error) {
+	if len(owners) == 0 || match == "" {
+		return nil, nil
+	}
+	args := append([]any{match}, toAny(owners)...)
+	args = append(args, formatTS(s.now()), limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT r.rowid, r.owner_id, r.collection, r.key, r.value, r.updated_at, bm25(state_fts)
+		FROM state_fts JOIN state_rows r ON r.rowid = state_fts.rowid
+		WHERE state_fts MATCH ? AND r.owner_id IN (`+marks(len(owners))+`) AND (r.expires_at IS NULL OR r.expires_at > ?)
+		ORDER BY bm25(state_fts) LIMIT ?`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("state search: %w", err)
+	}
+	var out []journal.RecordHit
+	for rows.Next() {
+		var h journal.RecordHit
+		var value, updated string
+		if err := rows.Scan(&h.RowID, &h.OwnerID, &h.Collection, &h.Key, &value, &updated, &h.BM25); err != nil {
+			_ = rows.Close() // the scan error wins
+			return nil, fmt.Errorf("state search: %w", err)
+		}
+		h.Body, h.UpdatedAt = recordBody(value), store.ParseTS(updated)
+		out = append(out, h)
+	}
+	if err := closeRows(rows); err != nil {
+		return nil, fmt.Errorf("state search: %w", err)
+	}
+	return out, nil
+}
+
+// RecordByRowID returns one live row. A missing or expired row gives
+// journal.ErrNotFound.
+func (s *Store) RecordByRowID(ctx context.Context, rowid int64) (journal.RecordHit, error) {
+	h := journal.RecordHit{RowID: rowid}
+	var value, updated string
+	err := s.db.QueryRowContext(ctx, `SELECT owner_id, collection, key, value, updated_at FROM state_rows WHERE rowid = ? AND `+liveSQL,
+		rowid, formatTS(s.now())).Scan(&h.OwnerID, &h.Collection, &h.Key, &value, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return h, fmt.Errorf("%w: record sr_%d", journal.ErrNotFound, rowid)
+	}
+	if err != nil {
+		return h, fmt.Errorf("state record %d: %w", rowid, err)
+	}
+	h.Body, h.UpdatedAt = recordBody(value), store.ParseTS(updated)
+	return h, nil
+}
+
+// recordBody is the first 300 runes of the indexed text of a value.
+func recordBody(value string) string {
+	body := FTSBody(value)
+	if utf8.RuneCountInString(body) > cutRunes {
+		body = string([]rune(body)[:cutRunes])
+	}
+	return body
 }
 
 // ftsQuery quotes each term, so text such as "foo-bar" is not FTS5 syntax.

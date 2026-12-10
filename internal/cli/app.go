@@ -84,6 +84,7 @@ func NewApp(opts Options) *cli.Command {
 			fileCommand(),
 			memoryCommand(),
 			noteCommand(),
+			recallCommand(),
 			conversationCommand(),
 			alertsCommand(),
 			agentHookCommand(),

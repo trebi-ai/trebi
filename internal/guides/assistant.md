@@ -69,7 +69,7 @@ trebi conversation switch <id>
 
 ## Assistant memory
 
-The assistant keeps a structured `MEMORY.md` at the workspace root. It holds two sections in a fixed order: Context and Lessons. The assistant reads the memory at every process start. The assistant records what it did or decided with `trebi note` (`trebi guide agents`, "Notes").
+The assistant keeps a structured `MEMORY.md` at the workspace root. It holds two sections in a fixed order: Context and Lessons. The assistant reads the memory at every process start. The assistant records what it did or decided with `trebi note`, and finds earlier work with `trebi recall` (`trebi guide agents`, "Notes and recall").
 
 ```bash
 trebi --workspace reports assistant memory show --json

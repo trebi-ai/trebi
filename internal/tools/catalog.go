@@ -4735,11 +4735,34 @@ func shareFields(in Input) (spec request.ArtifactShare, confirm bool, err error)
 	return spec, confirm, errors.Join(append(errs[:], flagErr)...)
 }
 
-// stateActions is the state tool (plan 2026-10-06 B6). In a run, owner
-// defaults to self.
-// journalActions writes and deletes the notes of the journal.
+// journalActions searches the journal and writes and deletes its notes.
 func journalActions() map[string]Action {
+	query := func(in Input) (request.JournalQuery, error) {
+		v, err := in.strs("q", "workspace", "owner", "kind", "since", "room", "cursor")
+		if err != nil {
+			return request.JournalQuery{}, err
+		}
+		limit, _, err := in.num("limit")
+		return request.JournalQuery{Q: v[0], Workspace: v[1], Owner: v[2], Kind: v[3], Since: v[4], Room: v[5], Cursor: v[6], Limit: limit}, err
+	}
 	return map[string]Action{
+		"recall": act("GET /v1/journal", Input{"q": "serra verde train", "since": "30d"}, func(in Input) (request.HTTPRequest, error) {
+			q, err := query(in)
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			if strings.TrimSpace(q.Q) == "" {
+				return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "q")
+			}
+			q.Cursor = ""
+			return mcpGet(q.Path()), nil
+		}),
+		"list": act("GET /v1/journal", Input{"kind": "asked,decided,booked,done,note", "limit": float64(20)}, func(in Input) (request.HTTPRequest, error) {
+			q, err := query(in)
+			q.Q = ""
+			return mcpGet(q.Path()), err
+		}),
+		"show": idGet("GET /v1/journal/{id}", "id", "jr_01jnote", func(id string) string { return request.BuildJournalGet(id).Path }),
 		"note": act("POST /v1/notes", Input{"text": "Sent the weekly digest to Larco.", "kind": "done"}, func(in Input) (request.HTTPRequest, error) {
 			v, err := in.strs("text", "kind", "ref", "owner", "workspace")
 			if err != nil {
@@ -4764,6 +4787,8 @@ func journalActions() map[string]Action {
 	}
 }
 
+// stateActions is the state tool (plan 2026-10-06 B6). In a run, owner
+// defaults to self.
 func stateActions() map[string]Action { //nolint:funlen // static action table
 	keyed := func(verb string, build func(owner, ws, coll string, keys []string) request.HTTPRequest) Action {
 		return act("POST /v1/state/{owner}/{collection}/"+verb, Input{"collection": "reported", "keys": []any{"doi:10/1"}},

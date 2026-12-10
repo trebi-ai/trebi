@@ -169,9 +169,10 @@ type querier interface {
 
 // Service writes and reads the journal.
 type Service struct {
-	st  *store.Store
-	now func() time.Time
-	log *slog.Logger
+	st      *store.Store
+	records recordSource // nil: recall finds no live state rows
+	now     func() time.Time
+	log     *slog.Logger
 }
 
 // New builds the journal service.

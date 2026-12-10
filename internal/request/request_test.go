@@ -1986,3 +1986,22 @@ func TestBuildNoteAdd(t *testing.T) {
 		t.Fatalf("delete %+v", del)
 	}
 }
+
+func TestJournalQueryPath(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		q    JournalQuery
+		want string
+	}{
+		{JournalQuery{}, "/v1/journal"},
+		{JournalQuery{Q: "serra verde", Since: "7d", Kind: "note,message", Room: "wa/g1@g.us", Limit: 8}, "/v1/journal?kind=note%2Cmessage&limit=8&q=serra+verde&room=wa%2Fg1%40g.us&since=7d"},
+		{JournalQuery{Owner: "ellis", Workspace: "home", Cursor: "jr_9"}, "/v1/journal?cursor=jr_9&owner=ellis&workspace=home"},
+	} {
+		if got := c.q.Path(); got != c.want {
+			t.Errorf("%+v: %s, want %s", c.q, got, c.want)
+		}
+	}
+	if g := BuildJournalGet("sr_12"); g.Method != "GET" || g.Path != "/v1/journal/sr_12" {
+		t.Fatalf("get %+v", g)
+	}
+}

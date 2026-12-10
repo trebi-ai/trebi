@@ -4,20 +4,179 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
-// routeJournal mounts the notes of the journal. A run writes and deletes the
-// notes of its own family; a person writes a note for a named owner.
+// routeJournal mounts the journal: recall, list, and show, and the notes. A
+// run reads and writes the rows of its own family under the audience rule; a
+// person reads all rows and writes a note for a named owner.
 func (s *Server) routeJournal(mux *http.ServeMux) {
+	mux.HandleFunc("GET /v1/journal", s.handleJournalList)
+	mux.HandleFunc("GET /v1/journal/{id}", s.handleJournalGet)
 	mux.HandleFunc("POST /v1/notes", s.handleNoteAdd)
 	mux.HandleFunc("DELETE /v1/notes/{id}", s.handleNoteDelete)
+}
+
+// journalFilter is the parsed query of GET /v1/journal.
+type journalFilter struct {
+	since time.Time
+	kinds []journal.Kind
+	room  string
+	limit int
+}
+
+// handleJournalList is recall with q, and the newest rows first with no q.
+func (s *Server) handleJournalList(w http.ResponseWriter, r *http.Request) {
+	ctx, qv := r.Context(), r.URL.Query()
+	wsID := s.workspaceID(ctx, qv.Get("workspace"))
+	scope, ok := s.journalScope(w, r, wsID)
+	if !ok {
+		return
+	}
+	f, err := s.parseJournalFilter(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	if strings.TrimSpace(qv.Get("q")) == "" {
+		out, next, err := s.jr.List(ctx, journal.ListFilter{
+			WorkspaceID: wsID, Scope: scope, Owner: qv.Get("owner"), Room: f.room, Kinds: f.kinds, Since: f.since, Limit: f.limit, Cursor: qv.Get("cursor"),
+		})
+		if err != nil {
+			writeJournalErr(w, err)
+			return
+		}
+		res := map[string]any{"results": out}
+		if next != "" {
+			res["next_cursor"] = next
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	q := journal.Query{WorkspaceID: wsID, Scope: scope, Text: qv.Get("q"), Since: f.since, Kinds: f.kinds, Room: f.room, Records: true, Group: true, Limit: f.limit}
+	if !s.recallCaller(w, r, qv.Get("owner"), &q) {
+		return
+	}
+	hits, err := s.jr.Search(ctx, q)
+	if err != nil {
+		writeJournalErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": hits})
+}
+
+// parseJournalFilter reads since, kind, room, and limit.
+func (s *Server) parseJournalFilter(r *http.Request) (journalFilter, error) {
+	qv := r.URL.Query()
+	var f journalFilter
+	if v := qv.Get("since"); v != "" {
+		t, err := state.ParseTime(v, time.Now(), nil, nil)
+		if err != nil {
+			return f, err
+		}
+		f.since = t
+	}
+	for _, k := range strings.Split(qv.Get("kind"), ",") {
+		if strings.TrimSpace(k) == "" {
+			continue
+		}
+		kind, err := journal.ParseKind(k)
+		if err != nil {
+			return f, err
+		}
+		f.kinds = append(f.kinds, kind)
+	}
+	if v := qv.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			return f, fmt.Errorf("limit %q: use a positive number", v)
+		}
+		f.limit = n
+	}
+	f.room = qv.Get("room")
+	if slug, room, ok := strings.Cut(f.room, "/"); ok && s.connectors != nil {
+		if id := s.connectors.IDOf(slug); id != "" {
+			f.room = id + "/" + room
+		}
+	}
+	return f, nil
+}
+
+// recallCaller fills the caller of a recall. A run ranks the rows of its
+// room, its person, and its job higher. A person may name an owner, which
+// limits the search to the family of that owner. It writes the error and
+// returns false.
+func (s *Server) recallCaller(w http.ResponseWriter, r *http.Request, owner string, q *journal.Query) bool {
+	ctx := r.Context()
+	a, _ := tools.ActorFrom(ctx)
+	if a.RunID != "" && a.Kind != "assistant" {
+		if owner != "" {
+			writeErr(w, http.StatusBadRequest, "validation", "a run recalls the rows of its own family: owner is not allowed")
+			return false
+		}
+		run, err := s.runs.Get(ctx, a.RunID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+			return false
+		}
+		viewer, err := s.runs.ViewerOf(ctx, run)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+			return false
+		}
+		person, err := s.jr.Speaker(ctx, run.ConversationID)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+			return false
+		}
+		q.Caller = journal.Caller{Place: viewer.Place, Person: person, OwnerID: run.JobID}
+		return true
+	}
+	if owner == "" {
+		return true
+	}
+	id := q.WorkspaceID
+	if owner != "assistant" || id == "" {
+		row, err := s.findFileRow(ctx, q.WorkspaceID, owner)
+		if err != nil {
+			writeResolveErr(w, err, "owner")
+			return false
+		}
+		id = row.ID
+	}
+	_, family, err := s.jr.FamilyOf(ctx, id)
+	if err != nil {
+		writeJournalErr(w, err)
+		return false
+	}
+	q.Scope.Family, q.Caller.OwnerID = family, id
+	return true
+}
+
+// handleJournalGet shows one row, or one live state record, that the caller
+// reads.
+func (s *Server) handleJournalGet(w http.ResponseWriter, r *http.Request) {
+	wsID := s.workspaceID(r.Context(), r.URL.Query().Get("workspace"))
+	scope, ok := s.journalScope(w, r, wsID)
+	if !ok {
+		return
+	}
+	d, err := s.jr.Show(r.Context(), wsID, r.PathValue("id"), scope)
+	if err != nil {
+		writeJournalErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
 }
 
 // noteBody is the body of POST /v1/notes.

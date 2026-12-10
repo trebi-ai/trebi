@@ -55,7 +55,8 @@ CLI area names that differ from the tool name:
 | `hooks create` / `list` / `delete` | `system.hook_create` / `hook_list` / `hook_delete` |
 | `harness auth status` / `login` / `logout` / `mode` / `cancel` | `harness.auth` / `login_start` / `logout` / `patch` / `login_cancel` |
 | `job/agent/assistant memory lesson add` / `lesson delete` | same tool: `memory_lesson_add` / `memory_lesson_delete` (on `assistant`, `job`, or `agent`; `system` has no memory actions) |
-| `note` / `note delete` | `journal.note` / `note_delete` |
+| `note` / `note list` / `note delete` | `journal.note` / `list` / `note_delete` |
+| `recall` / `recall show` | `journal.recall` / `show` |
 
 These CLI commands have no MCP action; they are **local only**: `job status`,
 `job tail`, `job schedule`, `conversation switch`, the offline
