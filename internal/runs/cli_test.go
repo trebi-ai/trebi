@@ -465,8 +465,13 @@ func TestCLIMemoryFixCycle(t *testing.T) {
 	if err := os.WriteFile(fixed, append(memory.Skeleton(), []byte("- [2026-01-01 00:00] ran\n")...), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	broken := filepath.Join(root, "broken.md")
+	if err := os.WriteFile(broken, []byte("# Memory\n\n## Context\n\nNo Lessons.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	svc, _, _ := cliFixture(t, agentwire.FakeDriver{
 		Script: `read -r line
+cp "` + broken + `" "$TREBI_MEMORY_PATH"
 echo '{"type":"result","subtype":"success"}'
 read -r fix
 cp "` + fixed + `" "$TREBI_MEMORY_PATH"
@@ -476,7 +481,7 @@ echo '{"type":"result","subtype":"success"}'`,
 		o.WorkingDir = root
 		o.Memory = &runs.MemoryLaunch{
 			Root: root, Rel: filepath.Join("demo", "MEMORY.md"),
-			Opt: memory.Options{MaxLogs: 100, RequireUpdate: true, InjectLogs: 20},
+			Opt: memory.Options{RequireNote: true},
 		}
 	})
 	done := waitTerminal(t, svc, run.ID)

@@ -1115,7 +1115,7 @@ func (o memoryOwner) entryDel(section string) Action {
 	}))
 }
 
-// memoryActions is the nine memory actions of one owner (job, assistant, or
+// memoryActions is the seven memory actions of one owner (job, assistant, or
 // agent). The owners differ only in the root and the route prefix.
 func memoryActions(o memoryOwner) map[string]Action {
 	return map[string]Action{
@@ -1152,8 +1152,6 @@ func memoryActions(o memoryOwner) map[string]Action {
 		})),
 		"memory_lesson_add":    o.entryAdd("lessons", "The API needs the cursor header."),
 		"memory_lesson_delete": o.entryDel("lessons"),
-		"memory_add":           o.entryAdd("log", "Ran the digest; 412 rows."),
-		"memory_delete":        o.entryDel("log"),
 		"memory_clear": del(o.route("DELETE", ""), o.sampleWith(Input{"confirm": true}), o.on(func(in Input, m request.MemoryRoot) (request.HTTPRequest, error) {
 			ifMatch, err := in.str("if_match")
 			if err != nil {
@@ -3626,6 +3624,8 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 
 		"state": stateActions(),
 
+		"journal": journalActions(),
+
 		"secret": {
 			"list": act("GET /v1/secrets", Input{"query": "github", "source": "bitwarden", "folder": "Development", "limit": float64(25), "cursor": "", "managed": false}, func(in Input) (request.HTTPRequest, error) {
 				f, err := in.secretsFilter()
@@ -4737,6 +4737,33 @@ func shareFields(in Input) (spec request.ArtifactShare, confirm bool, err error)
 
 // stateActions is the state tool (plan 2026-10-06 B6). In a run, owner
 // defaults to self.
+// journalActions writes and deletes the notes of the journal.
+func journalActions() map[string]Action {
+	return map[string]Action{
+		"note": act("POST /v1/notes", Input{"text": "Sent the weekly digest to Larco.", "kind": "done"}, func(in Input) (request.HTTPRequest, error) {
+			v, err := in.strs("text", "kind", "ref", "owner", "workspace")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			if strings.TrimSpace(v[0]) == "" {
+				return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "text")
+			}
+			private, err := in.flag("private")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return request.BuildNoteAdd(request.NoteSpec{Text: v[0], Kind: v[1], Ref: v[2], Owner: v[3], Workspace: v[4], Private: private}), nil
+		}),
+		"note_delete": del("DELETE /v1/notes/{id}", Input{"id": "01JNOTE"}, func(in Input) (request.HTTPRequest, error) {
+			id, err := in.reqStr("id")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return request.BuildNoteDelete(id), nil
+		}),
+	}
+}
+
 func stateActions() map[string]Action { //nolint:funlen // static action table
 	keyed := func(verb string, build func(owner, ws, coll string, keys []string) request.HTTPRequest) Action {
 		return act("POST /v1/state/{owner}/{collection}/"+verb, Input{"collection": "reported", "keys": []any{"doi:10/1"}},

@@ -398,7 +398,7 @@ func TestReaperMaxDurationSkipsMemory(t *testing.T) {
 // gate at its sentinel writes memory.valid.
 func TestReaperSentinelMemoryValid(t *testing.T) {
 	svc, st, run, p := reaperMemoryFixture(t, CreateOpts{})
-	doc := &memory.Doc{Context: "Client sends CSV.", Log: []memory.Entry{{At: "2026-09-14 09:00", Text: "ran"}}}
+	doc := &memory.Doc{Context: "Client sends CSV.", Lessons: []memory.Entry{{At: "2026-09-14 09:00", Text: "ran"}}}
 	if err := os.WriteFile(p, doc.Marshal(), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -736,7 +736,7 @@ func reaperMemoryFixture(t *testing.T, opts CreateOpts) (*Service, *store.Store,
 	svc := New(st, nil, files.New(files.DefaultMaxBytes))
 	svc.SetMemoryResolver(memoryStub{&MemoryLaunch{
 		Root: root, Rel: filepath.Join("demo", "MEMORY.md"),
-		Opt: memory.Options{MaxLogs: 100, RequireUpdate: true, InjectLogs: 20},
+		Opt: memory.Options{RequireNote: true},
 	}})
 	opts.WorkspaceID, opts.JobID, opts.JobName, opts.Harness = "ws", "demo", "demo", "fake"
 	opts.MemoryHash = memory.Hash(memory.Skeleton())

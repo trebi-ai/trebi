@@ -321,13 +321,11 @@ func (d StateDefaults) Resolved() StateDefaults {
 }
 
 // MemoryDefaults are the global structured-memory knobs when job frontmatter
-// omits them. Zero values are meaningful (no cap, no freshness check), so the
+// omits them. Zero values are meaningful (no cap, no note gate), so the
 // fields carry no omitempty and defaultConfig pre-seeds them.
 type MemoryDefaults struct {
-	MaxLogs       int  `yaml:"max_logs"`       // Log entry cap; 0 = no cap
-	RequireUpdate bool `yaml:"require_update"` // a run must rewrite MEMORY.md
-	InjectLogs    int  `yaml:"inject_logs"`    // Log entries in the launch prompt
-	MaxBytes      int  `yaml:"max_bytes"`      // cap on the memory part of the prompt; 0 = no cap
+	RequireNote bool `yaml:"require_note"` // a job run that acted must write a note
+	MaxBytes    int  `yaml:"max_bytes"`    // cap on the memory part of the prompt; 0 = no cap
 }
 
 // DefaultMemoryMaxBytes is defaults.memory.max_bytes when config omits it (16 KiB).
@@ -336,7 +334,7 @@ const DefaultMemoryMaxBytes = 16384
 // DefaultMemory returns the built-in memory defaults (also the seed of
 // defaultConfig), so per-launch resolvers can fall back without a config file.
 func DefaultMemory() MemoryDefaults {
-	return MemoryDefaults{MaxLogs: 100, RequireUpdate: true, InjectLogs: 20, MaxBytes: DefaultMemoryMaxBytes}
+	return MemoryDefaults{RequireNote: true, MaxBytes: DefaultMemoryMaxBytes}
 }
 
 // SessionDefaults are global reaper/session knobs when job frontmatter omits them.
@@ -984,9 +982,7 @@ defaults:
   #   nudge: ""
   #   if_running: ""       # queue (default) | skip | replace
   # memory:                # structured MEMORY.md defaults
-  #   max_logs: 100        # Log entry cap; 0 = no cap
-  #   require_update: true # a run must rewrite MEMORY.md
-  #   inject_logs: 20      # Log entries in the launch prompt
+  #   require_note: true   # a job run that sent, changed a record, or saved must write a note
   #   max_bytes: 16384     # memory bytes in the launch prompt; 0 = no cap
   # state:                 # trebi state limits for each job or agent
   #   max_rows: 100000
@@ -1606,6 +1602,9 @@ func removedKeys(data []byte) []string {
 		Notify    map[string]any `yaml:"notify"`
 		Email     map[string]any `yaml:"email"`
 		Assistant map[string]any `yaml:"assistant"`
+		Defaults  struct {
+			Memory map[string]any `yaml:"memory"`
+		} `yaml:"defaults"`
 	}
 	if yaml.Unmarshal(data, &raw) != nil {
 		return nil
@@ -1623,6 +1622,11 @@ func removedKeys(data []byte) []string {
 	}
 	if _, ok := raw.Assistant["api_key"]; ok {
 		out = append(out, "assistant.api_key: removed; set the key again with `trebi config set assistant.api_key`")
+	}
+	for _, k := range []string{"max_logs", "inject_logs", "require_update"} {
+		if _, ok := raw.Defaults.Memory[k]; ok {
+			out = append(out, "defaults.memory."+k+": removed; notes replace the Log. Delete the key (use require_note)")
+		}
 	}
 	return out
 }

@@ -777,7 +777,7 @@ func (s *Service) setRunSessionID(ctx context.Context, runID string, turn int, s
 // cliFixMessage is the memory fix on the subprocess path: no completion
 // sentinel (the wire owns completion, A.5).
 func cliFixMessage(issues memoryIssues) string {
-	return strings.Join(issues.lines(), "\n") + "\n" + memoryFixAsk + "finish the run."
+	return issues.fix("finish the run.")
 }
 
 // pumpCLI drains the session event stream: it owns session state, the run

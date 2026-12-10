@@ -1692,16 +1692,11 @@ func (s *Server) handleJobsSubtree(w http.ResponseWriter, r *http.Request) {
 		s.handleMemorySectionPut(w, r, memoryJob, "context")
 	case "POST /memory/lessons":
 		s.handleMemoryEntryPost(w, r, memoryJob, "lessons")
-	case "POST /memory/log":
-		s.handleMemoryEntryPost(w, r, memoryJob, "log")
 	default:
 		switch {
 		case r.Method == http.MethodDelete && strings.HasPrefix(tail, "/memory/lessons/"):
 			r.SetPathValue("eid", parts[len(parts)-1])
 			s.handleMemoryEntryDelete(w, r, memoryJob, "lessons")
-		case r.Method == http.MethodDelete && strings.HasPrefix(tail, "/memory/log/"):
-			r.SetPathValue("eid", parts[len(parts)-1])
-			s.handleMemoryEntryDelete(w, r, memoryJob, "log")
 		default:
 			writeErr(w, http.StatusNotFound, "not_found", "job route not found")
 		}

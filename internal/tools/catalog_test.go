@@ -304,7 +304,7 @@ func TestMemoryActionsSameRequests(t *testing.T) {
 				memory++
 			}
 		}
-		if memory != 9 {
+		if memory != 7 {
 			t.Fatalf("%s has %d memory actions", c.tool, memory)
 		}
 		get := func(name string, extra Input) builtReq {
@@ -326,8 +326,6 @@ func TestMemoryActionsSameRequests(t *testing.T) {
 			"memory_set_context":   {"PUT", path(c.base, "/context", c.q), ""},
 			"memory_lesson_add":    {"POST", path(c.base, "/lessons", c.q), ""},
 			"memory_lesson_delete": {"DELETE", path(c.base, "/lessons/e1", c.q), ""},
-			"memory_add":           {"POST", path(c.base, "/log", c.q), ""},
-			"memory_delete":        {"DELETE", path(c.base, "/log/e1", c.q), ""},
 			"memory_clear":         {"DELETE", path(c.base, "", confirm), "h"},
 		}
 		extra := map[string]Input{
@@ -335,8 +333,6 @@ func TestMemoryActionsSameRequests(t *testing.T) {
 			"memory_set_context":   {"body": "b"},
 			"memory_lesson_add":    {"text": "t"},
 			"memory_lesson_delete": {"entry_id": "e1"},
-			"memory_add":           {"text": "t"},
-			"memory_delete":        {"entry_id": "e1"},
 			"memory_clear":         {"confirm": true, "if_match": "h"},
 		}
 		for name, w := range want {

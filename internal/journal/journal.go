@@ -16,7 +16,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/store"
 )
@@ -196,14 +195,16 @@ func (s *Service) Append(ctx context.Context, e Entry) (string, error) {
 }
 
 // AppendTx inserts the row and its journal_fts entry in the transaction of
-// the caller. It fills the owner from the run, and the family and the
+// the caller. An empty ID gets a new one. It fills the owner from the run, and the family and the
 // workspace from the owner, when they are empty.
 func (s *Service) AppendTx(ctx context.Context, tx *sql.Tx, e Entry) (string, error) {
 	e, err := s.fill(ctx, tx, e)
 	if err != nil {
 		return "", err
 	}
-	e.ID = "jr_" + strings.ToLower(ulid.Make().String())
+	if e.ID == "" {
+		e.ID = newID()
+	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO journal (id, workspace_id, family_id, owner_id, kind, dir, run_id, conversation_id,
 		instance, room, person, audience_id, ref, text, at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.ID, e.WorkspaceID, e.FamilyID, e.OwnerID, string(e.Kind), e.Dir, e.RunID, e.ConversationID,

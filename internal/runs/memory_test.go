@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -12,11 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/files"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 func TestMemoryLaunchSeedsSkeleton(t *testing.T) {
@@ -35,22 +39,22 @@ func TestMemoryLaunchSeedsSkeleton(t *testing.T) {
 		t.Fatalf("memory_hash = %s, want %s", run.MemoryHash, memory.Hash(data))
 	}
 	for _, want := range []string{
-		"## Context", "## Lessons", "## Log",
+		"## Context", "## Lessons",
 		"MEMORY.md is next to your job file",
 		"Keep records in `trebi state`",
-		"Keep Log under 100 entries",
-		"Update the file before you print the completion line.",
+		"`trebi note \"<text>\" --kind done|decided|booked|asked|note`",
+		"write at least one note before you print the completion line.",
 		"run the digest",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt missing %q:\n%s", want, prompt)
 		}
 	}
-	if strings.Contains(prompt, "## State") || strings.Contains(prompt, "deprecated") {
-		t.Errorf("skeleton prompt has a State notice:\n%s", prompt)
+	if strings.Contains(prompt, "## State") || strings.Contains(prompt, "deprecated") || strings.Contains(prompt, "## Log") {
+		t.Errorf("skeleton prompt has a State notice or a Log:\n%s", prompt)
 	}
 	// Memory block, then protocol, then the task itself.
-	i := strings.Index(prompt, "## Log")
+	i := strings.Index(prompt, "## Lessons")
 	j := strings.Index(prompt, "MEMORY.md is next to your job file")
 	k := strings.Index(prompt, "run the digest")
 	if i < 0 || j < i || k < j {
@@ -93,7 +97,7 @@ func TestMemoryGatePassesValidUpdate(t *testing.T) {
 func TestMemoryGateFixCycleRecovers(t *testing.T) {
 	t.Parallel()
 	svc, _, root := memoryFixture(t)
-	script := fakeWaitFix() + `echo "$TREBI_RUN_COMPLETE"
+	script := fakeWaitFix() + fakeWriteMemory(brokenMemory) + `echo "$TREBI_RUN_COMPLETE"
 waitfix
 ` + fakeWriteMemory(gateValidMemory) + `echo "$TREBI_RUN_COMPLETE"`
 	run := launchMemoryScript(t, svc, memoryLaunch(root), script)
@@ -102,9 +106,6 @@ waitfix
 	kinds := runEventKinds(t, svc, run.ID)
 	if kinds["memory.fix_requested"] != 1 || kinds["memory.invalid"] != 0 {
 		t.Fatalf("memory events = %v", kinds)
-	}
-	if issues := runEventIssues(t, svc, run.ID, "memory.fix_requested"); !strings.Contains(issues, "unchanged this run") {
-		t.Fatalf("fix issues = %q", issues)
 	}
 }
 
@@ -139,7 +140,7 @@ func TestMemoryGateLogsOpsRecords(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	svc, _, root := memoryFixture(t)
-	script := fakeWaitFix() + fakeExhaustFixes()
+	script := fakeWaitFix() + fakeWriteMemory(brokenMemory) + fakeExhaustFixes()
 	run := launchMemoryScript(t, svc, memoryLaunch(root), script)
 	assertRunComplete(t, run, runs.EndSentinel)
 
@@ -157,8 +158,8 @@ func TestMemoryGateLogsOpsRecords(t *testing.T) {
 
 func TestMemoryGateBudgetExhaustion(t *testing.T) {
 	t.Parallel()
-	svc, st, root := memoryFixture(t)
-	script := fakeWaitFix() + fakeExhaustFixes()
+	svc, _, root := memoryFixture(t)
+	script := fakeWaitFix() + fakeWriteMemory(brokenMemory) + fakeExhaustFixes()
 	run := launchMemoryScript(t, svc, memoryLaunch(root), script)
 
 	assertRunComplete(t, run, runs.EndSentinel)
@@ -166,15 +167,8 @@ func TestMemoryGateBudgetExhaustion(t *testing.T) {
 	if kinds["memory.fix_requested"] != fixBudget {
 		t.Fatalf("fix_requested = %d, want %d", kinds["memory.fix_requested"], fixBudget)
 	}
-	if issues := runEventIssues(t, svc, run.ID, "memory.invalid"); !strings.Contains(issues, "unchanged this run") {
+	if issues := runEventIssues(t, svc, run.ID, "memory.invalid"); !strings.Contains(issues, `missing section "## Lessons"`) {
 		t.Fatalf("invalid issues = %q", issues)
-	}
-	// A sound file that missed its Log entry is not news for the user.
-	if n := busCount(t, st, "memory.invalid", run.ID); n != 0 {
-		t.Fatalf("bus memory.invalid rows = %d, want 0", n)
-	}
-	if n := busCount(t, st, "memory.valid", run.ID); n != 1 {
-		t.Fatalf("bus memory.valid rows = %d, want 1", n)
 	}
 }
 
@@ -183,16 +177,7 @@ func TestMemoryGateBudgetExhaustion(t *testing.T) {
 func TestMemoryGateBrokenAlerts(t *testing.T) {
 	t.Parallel()
 	svc, st, root := memoryFixture(t)
-	broken := `<!-- trebi memory v2. Keep these three sections in this order. Do not add other "## " headings. -->
-# Memory
-
-## Context
-
-Client sends CSV.
-
-## Log
-`
-	script := fakeWaitFix() + fakeWriteMemory(broken) + fakeExhaustFixes()
+	script := fakeWaitFix() + fakeWriteMemory(brokenMemory) + fakeExhaustFixes()
 	run := launchMemoryScript(t, svc, memoryLaunch(root), script)
 
 	assertRunComplete(t, run, runs.EndSentinel)
@@ -222,7 +207,7 @@ Client sends CSV.
 func TestMemoryGateUnreachableFake(t *testing.T) {
 	t.Parallel()
 	svc, _, root := memoryFixture(t)
-	run := launchMemoryScript(t, svc, memoryLaunch(root), `echo "$TREBI_RUN_COMPLETE"`)
+	run := launchMemoryScript(t, svc, memoryLaunch(root), fakeWriteMemory(brokenMemory)+`echo "$TREBI_RUN_COMPLETE"`)
 
 	assertRunComplete(t, run, runs.EndSentinel)
 	kinds := runEventKinds(t, svc, run.ID)
@@ -231,75 +216,139 @@ func TestMemoryGateUnreachableFake(t *testing.T) {
 	}
 }
 
-func TestMemoryGateRequireUpdateOff(t *testing.T) {
+// TestMemoryGateAsksForNote pins require_note: a job run that sent a
+// message and wrote no note gets a note fix; a note closes it. The file stays
+// sound, so the user gets no alert. A run that did not act, or with
+// require_note off, needs no note.
+func TestMemoryGateAsksForNote(t *testing.T) {
 	t.Parallel()
-	svc, _, root := memoryFixture(t)
-	mem := memoryLaunch(root)
-	mem.Opt.RequireUpdate = false
-	run := launchMemoryScript(t, svc, mem, `echo "$TREBI_RUN_COMPLETE"`)
-
-	assertRunComplete(t, run, runs.EndSentinel)
-	kinds := runEventKinds(t, svc, run.ID)
-	if kinds["memory.fix_requested"] != 0 || kinds["memory.invalid"] != 0 {
-		t.Fatalf("memory events = %v", kinds)
+	for _, tc := range []struct {
+		name           string
+		act            journal.Kind // the row of the run; "" for none
+		kind           string
+		requireNote    bool
+		writeNote      bool
+		fixes, invalid int
+	}{
+		{"note after the fix", journal.KindMessage, runs.KindJob, true, true, 1, 0},
+		{"no note", journal.KindMessage, runs.KindJob, true, false, fixBudget, 1},
+		{"state write", journal.KindState, runs.KindJob, true, false, fixBudget, 1},
+		{"did not act", "", runs.KindJob, true, false, 0, 0},
+		{"agent turn", journal.KindMessage, runs.KindAgent, true, false, 0, 0},
+		{"require_note off", journal.KindMessage, runs.KindJob, false, false, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc, st, root := memoryFixture(t)
+			j := journal.New(st)
+			svc.WithJournal(j)
+			addJobRow(t, st, "demo")
+			ctx := context.Background()
+			id := ulid.Make().String()
+			if tc.act != "" {
+				e := journal.Entry{WorkspaceID: "ws", OwnerID: "demo", Kind: tc.act, RunID: id, Text: "Sent the digest."}
+				if tc.act == journal.KindMessage {
+					e.Dir = journal.DirOut
+				}
+				if _, err := j.Append(ctx, e); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mem := memoryLaunch(root)
+			mem.Opt.RequireNote = tc.requireNote
+			gate := filepath.Join(t.TempDir(), "go")
+			script := fakeWriteMemory(gateValidMemory) + fakeExhaustFixes()
+			if tc.writeNote {
+				script = fakeWriteMemory(gateValidMemory) + `echo "$TREBI_RUN_COMPLETE"
+while IFS= read -r l; do case "$l" in *"Write a note for it"*) break;; esac; done
+while [ ! -f "` + gate + `" ]; do sleep 0.05; done
+echo "$TREBI_RUN_COMPLETE"
+`
+				go func() {
+					waittest.Until(t, "the note fix", func() bool {
+						var n int
+						_ = st.DB().QueryRow(`SELECT COUNT(*) FROM run_events WHERE run_id = ? AND kind = 'memory.fix_requested'`, id).Scan(&n)
+						return n > 0
+					})
+					if _, err := j.Note(ctx, journal.NoteInput{WorkspaceID: "ws", OwnerID: "demo", RunID: id, Kind: journal.KindDone, Text: "Sent the digest to Larco."}); err != nil {
+						t.Error(err)
+					}
+					_ = os.WriteFile(gate, nil, 0o644)
+				}()
+			} else {
+				script = strings.ReplaceAll(script, "waitfix", `while IFS= read -r l; do case "$l" in *"Write a note for it"*) break;; esac; done`)
+			}
+			run, _, err := svc.CreateAndLaunch(ctx, runs.LaunchOpts{
+				CreateOpts: runs.CreateOpts{
+					ID: id, WorkspaceID: "ws", JobID: "demo", JobName: "demo", Kind: tc.kind, Harness: "fake",
+					Reason: runs.ReasonManual, WorkingDir: t.TempDir(),
+				},
+				Prompt: "run the digest", Memory: mem, FakeCommand: []string{"sh", "-c", script},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertRunComplete(t, run, runs.EndSentinel)
+			kinds := runEventKinds(t, svc, run.ID)
+			if kinds["memory.fix_requested"] != tc.fixes || kinds["memory.invalid"] != tc.invalid {
+				t.Fatalf("memory events = %v", kinds)
+			}
+			if tc.fixes > 0 {
+				if issues := runEventIssues(t, svc, run.ID, "memory.fix_requested"); !strings.Contains(issues, "wrote no note") {
+					t.Fatalf("fix issues = %q", issues)
+				}
+			}
+			// A sound file with no note is not news for the user.
+			if n := busCount(t, st, "memory.invalid", run.ID); n != 0 {
+				t.Fatalf("bus memory.invalid rows = %d, want 0", n)
+			}
+		})
 	}
 }
 
-func TestMemoryGateLogOverCap(t *testing.T) {
+// TestJobPromptRecentNotes pins the Recent notes block: the newest 10 notes
+// of the family, the legacy notes of the job itself, and no note of another
+// owner.
+func TestJobPromptRecentNotes(t *testing.T) {
 	t.Parallel()
-	svc, _, root := memoryFixture(t)
-	over := &memory.Doc{Context: "Client sends CSV.", Log: []memory.Entry{
-		{At: "2026-09-14 09:00", Text: "first"},
-		{At: "2026-09-14 09:01", Text: "second"},
-		{At: "2026-09-14 09:02", Text: "third"},
-	}}
-	mem := memoryLaunch(root)
-	mem.Opt.MaxLogs = 2
-	run := launchMemoryScript(t, svc, mem, fakeWriteMemory(string(over.Marshal()))+`echo "$TREBI_RUN_COMPLETE"`)
-
-	// Trebi removes the oldest entry itself; the agent gets no fix prompt.
-	assertRunComplete(t, run, runs.EndSentinel)
-	kinds := runEventKinds(t, svc, run.ID)
-	if kinds["memory.trimmed"] != 1 || kinds["memory.fix_requested"] != 0 || kinds["memory.invalid"] != 0 {
-		t.Fatalf("memory events = %v", kinds)
+	svc, st, root := memoryFixture(t)
+	j := journal.New(st)
+	svc.WithJournal(j)
+	addJobRow(t, st, "demo")
+	addJobRow(t, st, "other")
+	ctx := context.Background()
+	note := func(owner, text string) {
+		t.Helper()
+		if _, err := j.Note(ctx, journal.NoteInput{WorkspaceID: "ws", OwnerID: owner, Kind: journal.KindDone, Text: text}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	data, err := os.ReadFile(filepath.Join(root, "demo", "MEMORY.md"))
-	if err != nil {
+	for i := range 12 {
+		note("demo", fmt.Sprintf("own note %02d", i))
+	}
+	note("other", "note of another job")
+	if _, err := j.ImportLegacy(ctx, "demo", "ws", "legacy", []journal.LegacyEntry{{ID: "e1", At: "2026-09-14 09:00", Text: "Next: check the feed"}}); err != nil {
 		t.Fatal(err)
 	}
-	doc, issues := memory.Parse(data)
-	if len(issues) > 0 {
-		t.Fatalf("final file invalid: %v", issues)
+	_, prompt := launchMemoryRun(t, svc, memoryLaunch(root))
+
+	i := strings.Index(prompt, "## Recent notes")
+	if i < 0 || i > strings.Index(prompt, "MEMORY.md is next to your job file") {
+		t.Fatalf("no Recent notes block before the protocol:\n%s", prompt)
 	}
-	if len(doc.Log) != 2 || doc.Log[0].Text != "second" {
-		t.Fatalf("final log = %+v", doc.Log)
+	for _, want := range []string{"- [2026-09-14 09:00] note: Next: check the feed", "done: own note 11", "done: own note 03"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("prompt missing %q:\n%s", want, prompt)
+		}
+	}
+	for _, not := range []string{"own note 02", "note of another job"} {
+		if strings.Contains(prompt, not) {
+			t.Errorf("prompt has %q:\n%s", not, prompt)
+		}
 	}
 }
 
-// TestMemoryGateTrimKeepsUnchanged: a trim is not an update by the agent.
-func TestMemoryGateTrimKeepsUnchanged(t *testing.T) {
-	t.Parallel()
-	svc, _, root := memoryFixture(t)
-	over := &memory.Doc{Context: "Client sends CSV.", Log: []memory.Entry{
-		{At: "2026-09-14 09:00", Text: "first"},
-		{At: "2026-09-14 09:01", Text: "second"},
-	}}
-	p := filepath.Join(root, "demo", "MEMORY.md")
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, over.Marshal(), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	mem := memoryLaunch(root)
-	mem.Opt.MaxLogs = 1
-	run := launchMemoryScript(t, svc, mem, `echo "$TREBI_RUN_COMPLETE"`)
-
-	assertRunComplete(t, run, runs.EndSentinel)
-	if issues := runEventIssues(t, svc, run.ID, "memory.fix_requested"); !strings.Contains(issues, "unchanged this run") {
-		t.Fatalf("fix issues = %q", issues)
-	}
-}
+// addJobRow indexes one job with no owner agent in workspace ws.
 
 func TestMemoryGateMissingFile(t *testing.T) {
 	t.Parallel()
@@ -323,16 +372,7 @@ waitfix
 func TestMemoryGateInvalidShape(t *testing.T) {
 	t.Parallel()
 	svc, _, root := memoryFixture(t)
-	broken := `<!-- trebi memory v2. Keep these three sections in this order. Do not add other "## " headings. -->
-# Memory
-
-## Context
-
-Client sends CSV.
-
-## Log
-`
-	script := fakeWaitFix() + fakeWriteMemory(broken) + `echo "$TREBI_RUN_COMPLETE"
+	script := fakeWaitFix() + fakeWriteMemory(brokenMemory) + `echo "$TREBI_RUN_COMPLETE"
 waitfix
 ` + fakeWriteMemory(gateValidMemory) + `echo "$TREBI_RUN_COMPLETE"`
 	run := launchMemoryScript(t, svc, memoryLaunch(root), script)
@@ -358,7 +398,6 @@ func TestMemoryLaunchOverCapNotice(t *testing.T) {
 	}
 	mem := memoryLaunch(root)
 	mem.Opt.MaxBytes = 1024
-	mem.Opt.RequireUpdate = false
 	script := `printf %s "$TREBI_FAKE_PROMPT" > "$TREBI_MEMORY_PATH.prompt"
 ` + fakeWaitFix() + `echo "$TREBI_RUN_COMPLETE"
 waitfix
@@ -374,7 +413,7 @@ waitfix
 		t.Fatalf("prompt lacks the trim notice:\n%s", prompt)
 	}
 	issues := runEventIssues(t, svc, run.ID, "memory.fix_requested")
-	if !strings.Contains(issues, "(Context 3 KB, Lessons 0 KB, Log 0 KB); the cap is 1 KB. Trim it to 1 KB or less, so that the next runs have room. Trim it in this order") {
+	if !strings.Contains(issues, "(Context 3 KB, Lessons 0 KB); the cap is 1 KB. Trim it to 1 KB or less, so that the next runs have room. Trim it in this order") {
 		t.Fatalf("fix issues = %q", issues)
 	}
 }
@@ -387,7 +426,6 @@ func TestMemoryResumeSkipsPrefix(t *testing.T) {
 	svc, _, root := memoryFixture(t)
 	svc.SetParker(runs.NewParker(svc, nil, &gateStub{open: true, hint: "gate hint"}))
 	mem := memoryLaunch(root)
-	mem.Opt.RequireUpdate = false
 	dir := t.TempDir()
 	fake := []string{"sh", "-c", `printf %s "$TREBI_FAKE_PROMPT" > prompt.txt; echo "$TREBI_RUN_COMPLETE"`}
 	ctx := context.Background()
@@ -458,12 +496,12 @@ func memoryFixture(t *testing.T) (*runs.Service, *store.Store, string) {
 func memoryLaunch(root string) *runs.MemoryLaunch {
 	return &runs.MemoryLaunch{
 		Root: root, Rel: filepath.Join("demo", "MEMORY.md"),
-		Opt: memory.Options{MaxLogs: 100, RequireUpdate: true, InjectLogs: 20},
+		Opt: memory.Options{RequireNote: true},
 	}
 }
 
-// gateValidMemory is a valid, changed MEMORY.md the gate fakes write back.
-const gateValidMemory = `<!-- trebi memory v2. Keep these three sections in this order. Do not add other "## " headings. -->
+// gateValidMemory is a valid MEMORY.md the gate fakes write back.
+const gateValidMemory = `<!-- trebi memory v3. Keep these two sections in this order. Do not add other "## " headings. -->
 # Memory
 
 ## Context
@@ -472,9 +510,16 @@ Client sends CSV.
 
 ## Lessons
 
-## Log
+- [2026-09-14 09:00] The CSV comes zipped.
+`
 
-- [2026-09-14 09:00] ran the digest
+// brokenMemory misses the Lessons section.
+const brokenMemory = `<!-- trebi memory v3. Keep these two sections in this order. Do not add other "## " headings. -->
+# Memory
+
+## Context
+
+Client sends CSV.
 `
 
 // fakeWaitFix defines the shell helper the gate fakes call between sentinels:
@@ -654,4 +699,12 @@ const fixBudget = 5
 // fix prompt, and never fixes the file.
 func fakeExhaustFixes() string {
 	return `echo "$TREBI_RUN_COMPLETE"` + strings.Repeat("\nwaitfix\necho \"$TREBI_RUN_COMPLETE\"", fixBudget) + "\n"
+}
+
+func addJobRow(t *testing.T, st *store.Store, id string) {
+	t.Helper()
+	if _, err := st.DB().Exec(`INSERT INTO job_index (id, workspace_id, name, path, updated_at) VALUES (?, 'ws', ?, 'p', ?)`,
+		id, id, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
 }

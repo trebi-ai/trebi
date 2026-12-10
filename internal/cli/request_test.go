@@ -344,7 +344,7 @@ func TestCommandRegistration(t *testing.T) {
 		t.Fatal("events retrigger missing")
 	}
 	mem := findCmd(findCmd(app.Commands, "job").Commands, "memory")
-	for _, want := range []string{"show", "validate", "set-context", "lesson", "log", "set", "clear"} {
+	for _, want := range []string{"show", "validate", "set-context", "lesson", "set", "clear"} {
 		if findCmd(mem.Commands, want) == nil {
 			t.Fatalf("job memory missing %s", want)
 		}
@@ -352,12 +352,12 @@ func TestCommandRegistration(t *testing.T) {
 	if !hasFlag(findCmd(mem.Commands, "clear"), "force") {
 		t.Fatal("job memory clear missing --force")
 	}
-	logAdd := findCmd(findCmd(mem.Commands, "log").Commands, "add")
-	if logAdd == nil || !hasFlag(logAdd, "text") || !hasFlag(logAdd, "at") {
-		t.Fatal("job memory log add flags")
+	lessonAdd := findCmd(findCmd(mem.Commands, "lesson").Commands, "add")
+	if lessonAdd == nil || !hasFlag(lessonAdd, "text") || !hasFlag(lessonAdd, "at") {
+		t.Fatal("job memory lesson add flags")
 	}
-	if findCmd(findCmd(mem.Commands, "log").Commands, "delete") == nil {
-		t.Fatal("job memory log delete missing")
+	if findCmd(mem.Commands, "log") != nil {
+		t.Fatal("job memory log still exists")
 	}
 	offline := findCmd(app.Commands, "memory")
 	if offline == nil || findCmd(offline.Commands, "validate") == nil || findCmd(offline.Commands, "skeleton") == nil {
@@ -426,7 +426,7 @@ func TestCommandRegistration(t *testing.T) {
 		t.Fatal("workspace move missing --force/--mkdir/--dry-run")
 	}
 	asstMem := findCmd(findCmd(app.Commands, "assistant").Commands, "memory")
-	for _, want := range []string{"show", "validate", "set-context", "lesson", "log", "set", "clear"} {
+	for _, want := range []string{"show", "validate", "set-context", "lesson", "set", "clear"} {
 		if findCmd(asstMem.Commands, want) == nil {
 			t.Fatalf("assistant memory missing %s", want)
 		}

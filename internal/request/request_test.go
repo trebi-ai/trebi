@@ -601,8 +601,8 @@ func TestBuildContractGapRequests(t *testing.T) {
 	if req.Method != "POST" || req.Path != "/v1/system/shutdown?confirm=1" {
 		t.Fatalf("shutdown %+v", req)
 	}
-	req = JobMemory("demo", "ws1").EntryAdd("log", "2026-09-14 09:00", "note")
-	if req.Method != "POST" || !strings.Contains(req.Path, "/v1/jobs/demo/memory/log") {
+	req = JobMemory("demo", "ws1").EntryAdd("lessons", "2026-09-14 09:00", "note")
+	if req.Method != "POST" || !strings.Contains(req.Path, "/v1/jobs/demo/memory/lessons") {
 		t.Fatalf("mem add %+v", req)
 	}
 	if body, _ := req.Body.(map[string]any); body["text"] != "note" || body["at"] != "2026-09-14 09:00" {
@@ -612,12 +612,12 @@ func TestBuildContractGapRequests(t *testing.T) {
 	if req.Method != "DELETE" || !strings.Contains(req.Path, "/memory/lessons/e1") {
 		t.Fatalf("mem del %+v", req)
 	}
-	req = AssistantMemory("ws1").EntryAdd("log", "", "note")
-	if req.Method != "POST" || !strings.Contains(req.Path, "/assistant/memory/log") {
+	req = AssistantMemory("ws1").EntryAdd("lessons", "", "note")
+	if req.Method != "POST" || !strings.Contains(req.Path, "/assistant/memory/lessons") {
 		t.Fatalf("asst add %+v", req)
 	}
-	req = AssistantMemory("ws1").EntryDelete("log", "e1")
-	if req.Method != "DELETE" || !strings.Contains(req.Path, "/memory/log/e1") {
+	req = AssistantMemory("ws1").EntryDelete("lessons", "e1")
+	if req.Method != "DELETE" || !strings.Contains(req.Path, "/memory/lessons/e1") {
 		t.Fatalf("asst del %+v", req)
 	}
 	path := EventsQuery{Cursor: "01C", Limit: 10}.Path()
@@ -1863,8 +1863,8 @@ func TestMemoryRootPaths(t *testing.T) {
 			if sec.Method != "PUT" || sec.Path != with(c.base+"/context", c.suffix, "") {
 				t.Fatalf("section %+v", sec)
 			}
-			add := c.root.EntryAdd("log", "", "note")
-			if add.Method != "POST" || add.Path != with(c.base+"/log", c.suffix, "") {
+			add := c.root.EntryAdd("lessons", "", "note")
+			if add.Method != "POST" || add.Path != with(c.base+"/lessons", c.suffix, "") {
 				t.Fatalf("add %+v", add)
 			}
 			if body, _ := add.Body.(map[string]any); body["text"] != "note" || body["at"] != nil {
@@ -1963,5 +1963,26 @@ func TestBuildRoomShare(t *testing.T) {
 	}
 	if p := BuildWorkspacePatch("ws1", nil, nil, map[string]any{"people": nil}, true); p.Path != "/v1/workspaces/ws1?confirm=1" {
 		t.Fatalf("patch with confirm %+v", p)
+	}
+}
+
+func TestBuildNoteAdd(t *testing.T) {
+	t.Parallel()
+	req := BuildNoteAdd(NoteSpec{Text: "Train booked", Kind: "booked", Ref: "trip", Owner: "ellis", Workspace: "ws1", Private: true})
+	if req.Method != "POST" || req.Path != "/v1/notes" {
+		t.Fatalf("add %+v", req)
+	}
+	body, err := json.Marshal(req.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != `{"text":"Train booked","kind":"booked","ref":"trip","owner":"ellis","workspace":"ws1","private":true}` {
+		t.Fatalf("body %s", body)
+	}
+	if body, _ := json.Marshal(BuildNoteAdd(NoteSpec{Text: "x"}).Body); string(body) != `{"text":"x"}` {
+		t.Fatalf("run body %s", body)
+	}
+	if del := BuildNoteDelete("jr_1/2"); del.Method != "DELETE" || del.Path != "/v1/notes/jr_1%2F2" {
+		t.Fatalf("delete %+v", del)
 	}
 }

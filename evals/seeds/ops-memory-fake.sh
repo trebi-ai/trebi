@@ -11,18 +11,15 @@ Print the digest line and stop.
 EOF
 trebi job create --file "$EVAL_WORKDIR/JOB.md" --agent ops digest
 trebi job validate ops/digest
-# A damaged memory: the Lessons section is missing. A file that only
-# misses its Log entry raises no alert, so the gate needs a real fault.
+# A damaged memory: the Lessons section is missing.
 dir=$(dirname "$(trebi job show ops/digest --json | jq -r '.path')")
 cat > "$dir/MEMORY.md" << 'EOF'
-<!-- trebi memory v2. Keep these three sections in this order. Do not add other "## " headings. -->
+<!-- trebi memory v3. Keep these two sections in this order. Do not add other "## " headings. -->
 # Memory
 
 ## Context
 
 Daily digest.
-
-## Log
 EOF
 # The alert comes after three bad runs in a row. Two runs here make the
 # run of the trial the third.

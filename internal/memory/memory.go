@@ -1,7 +1,7 @@
 // Package memory parses, validates, and renders the structured MEMORY.md
-// file (v2): three fixed H2 sections (Context, Lessons, Log) with stamped
-// bullet entries in Lessons and Log. The parser is line-based and
-// shape-only; it never rewrites the model's entries.
+// file (v3): two fixed H2 sections (Context, Lessons) with stamped bullet
+// entries in Lessons. The parser is line-based and shape-only; it never
+// rewrites the model's entries. Notes in the journal replace the old Log.
 package memory
 
 import (
@@ -17,13 +17,11 @@ import (
 
 // Options are the effective memory options after config defaults.
 type Options struct {
-	MaxLogs       int  `json:"max_logs"`       // 0 = no entry cap
-	RequireUpdate bool `json:"require_update"` // file must change each run
-	InjectLogs    int  `json:"inject_logs"`    // Log entries in the launch prompt; 0 = none
-	MaxBytes      int  `json:"max_bytes"`      // cap on len(Render) for too_large; 0 = no cap
+	RequireNote bool `json:"require_note"` // a job run that acted must write a note
+	MaxBytes    int  `json:"max_bytes"`    // cap on len(Render) for too_large; 0 = no cap
 }
 
-// Entry is one stamped bullet in Lessons or Log.
+// Entry is one stamped bullet in Lessons.
 type Entry struct {
 	ID   string `json:"id"`
 	At   string `json:"at"`   // "YYYY-MM-DD" or "YYYY-MM-DD HH:MM" as written
@@ -35,7 +33,6 @@ type Entry struct {
 type Doc struct {
 	Context string  `json:"context"`
 	Lessons []Entry `json:"lessons"`
-	Log     []Entry `json:"log"`
 }
 
 // Issue is one validation finding. Msg carries no file or line prefix;
@@ -47,21 +44,20 @@ type Issue struct {
 }
 
 const (
-	markerLine   = `<!-- trebi memory v2. Keep these three sections in this order. Do not add other "## " headings. -->`
+	markerLine   = `<!-- trebi memory v3. Keep these two sections in this order. Do not add other "## " headings. -->`
 	markerPrefix = "<!-- trebi memory v"
-	markerMsg    = `missing marker "<!-- trebi memory v2" on line 1`
-	sectionsHint = "(sections in order: Context, Lessons, Log)"
+	markerMsg    = `missing marker "<!-- trebi memory v3" on line 1`
+	sectionsHint = "(sections in order: Context, Lessons)"
 	entryShape   = `"- [YYYY-MM-DD HH:MM] " or "- [YYYY-MM-DD] "`
 )
 
 // sectionNames is the fixed H2 order.
-var sectionNames = []string{"Context", "Lessons", "Log"} //nolint:gochecknoglobals // static data table, never mutated
+var sectionNames = []string{"Context", "Lessons"} //nolint:gochecknoglobals // static data table, never mutated
 
 // sectionComments are re-emitted by Marshal when a section is empty.
 var sectionComments = map[string]string{ //nolint:gochecknoglobals // static data table, never mutated
 	"Context": "<!-- Durable facts about this job: what it does, where things are, how they work. Free form. Rewrite when facts change. -->",
 	"Lessons": "<!-- One bullet per lesson: `- [YYYY-MM-DD HH:MM] text`. Never prune by age. -->",
-	"Log":     "<!-- One bullet per event, observation, or stat: `- [YYYY-MM-DD HH:MM] text`. End each run with a `Next:` entry for the next run. Prune the oldest entries when over the cap. -->",
 }
 
 // entryRe is the entry shape: date-only or date+time stamp, any text.
@@ -84,7 +80,7 @@ func Parse(data []byte) (*Doc, []Issue) {
 		lines = lines[1:]
 		offset = 2
 	}
-	p := &parseState{seen: map[string]bool{}, orderLines: map[string]int{}, openLesson: -1, openLog: -1}
+	p := &parseState{seen: map[string]bool{}, orderLines: map[string]int{}, openLesson: -1}
 	if offset == 1 {
 		p.issues = append(p.issues, Issue{Code: "no_marker", Line: 1, Msg: markerMsg})
 	}
@@ -94,51 +90,17 @@ func Parse(data []byte) (*Doc, []Issue) {
 	return p.finish()
 }
 
-// Validate runs Parse plus the Log cap and the prompt-size cap.
-// It returns nil when the file is valid.
+// Validate runs Parse plus the prompt-size cap. It returns nil when the
+// file is valid.
 func Validate(data []byte, opt Options) []Issue {
 	doc, issues := Parse(data)
-	if opt.MaxLogs > 0 && len(doc.Log) > opt.MaxLogs {
-		issues = append(issues, Issue{Code: "log_over_cap",
-			Msg: fmt.Sprintf("Log has %d entries, cap is %d. Remove the oldest entries.", len(doc.Log), opt.MaxLogs)})
-	}
 	if iss, ok := doc.sizeIssue(opt); ok {
 		issues = append(issues, iss)
 	}
 	return issues
 }
 
-// Trim removes the oldest Log entries that break the caps. It removes the
-// entries over MaxLogs. When the prompt is over MaxBytes, it removes more
-// entries only if that makes it fit, and it keeps the newest entry. A file
-// with structure issues stays as it is. n is the count of removed entries.
-func Trim(data []byte, opt Options) (out []byte, n int) {
-	doc, issues := Parse(data)
-	if len(issues) > 0 {
-		return data, 0
-	}
-	for opt.MaxLogs > 0 && len(doc.Log) > opt.MaxLogs {
-		doc.dropOldestLog()
-		n++
-	}
-	if _, over := doc.sizeIssue(opt); over {
-		trial := *doc
-		trial.Log = append([]Entry{}, doc.Log...)
-		for dropped := 1; len(trial.Log) > 1; dropped++ {
-			trial.dropOldestLog()
-			if _, over := trial.sizeIssue(opt); !over {
-				doc.Log, n = trial.Log, n+dropped
-				break
-			}
-		}
-	}
-	if n == 0 {
-		return data, 0
-	}
-	return doc.Marshal(), n
-}
-
-// Skeleton returns the seeded file: marker, H1, three empty sections with
+// Skeleton returns the seeded file: marker, H1, two empty sections with
 // their rule comments.
 func Skeleton() []byte {
 	var b strings.Builder
@@ -149,17 +111,15 @@ func Skeleton() []byte {
 	return []byte(b.String())
 }
 
-// Render builds the Memory prompt section: full Context, all Lessons, and
-// the newest InjectLogs Log entries plus a count of older ones. Entries print newest first; empty sections print "(empty)".
-func Render(doc *Doc, opt Options) string {
+// Render builds the Memory prompt section: full Context and all Lessons,
+// newest first. Empty sections print "(empty)".
+func Render(doc *Doc) string {
 	if doc == nil {
 		doc = &Doc{}
 	}
-	shown := shownLog(doc.Log, opt)
 	var b strings.Builder
 	b.WriteString("## Context\n" + bodyOrEmpty(doc.Context) + "\n\n")
-	b.WriteString("## Lessons\n" + entriesBlock(sortedEntries(doc.Lessons), 0) + "\n\n")
-	b.WriteString("## Log\n" + entriesBlock(shown, len(doc.Log)-len(shown)))
+	b.WriteString("## Lessons\n" + entriesBlock(sortedEntries(doc.Lessons)))
 	return b.String()
 }
 
@@ -169,27 +129,22 @@ type ProtocolInfo struct {
 }
 
 // NewProtocolInfo measures doc for Protocol.
-func NewProtocolInfo(doc *Doc, opt Options) ProtocolInfo {
-	if doc == nil {
-		doc = &Doc{}
-	}
-	return ProtocolInfo{PromptBytes: len(Render(doc, opt))}
+func NewProtocolInfo(doc *Doc) ProtocolInfo {
+	return ProtocolInfo{PromptBytes: len(Render(doc))}
 }
 
 // Protocol returns the rules paragraph for enabled launches.
 func Protocol(opt Options, p ProtocolInfo) string {
-	capRule := "Log has no entry cap."
-	if opt.MaxLogs > 0 {
-		capRule = fmt.Sprintf("Keep Log under %d entries; prune the oldest.", opt.MaxLogs)
-	}
 	out := "MEMORY.md is next to your job file and is shown above. " +
-		"Keep its three sections in order: Context, Lessons, Log. " +
+		"Keep its two sections in order: Context, Lessons. " +
 		"Context is free form. " +
-		"Lessons and Log take one bullet per entry in the form `- [YYYY-MM-DD HH:MM] text` (`- [YYYY-MM-DD] text` is accepted). " +
-		"Add Log entries for events, observations, and stats. " +
-		"End each run with a Log entry that starts with `Next:`. " +
-		"Keep records in `trebi state`, not in memory. " +
-		capRule + " Never prune Lessons by age. Update the file before you print the completion line."
+		"Lessons take one bullet per entry in the form `- [YYYY-MM-DD HH:MM] text`. " +
+		"Keep records in `trebi state`. " +
+		"Record what this run did, decided, booked, or asked with `trebi note \"<text>\" --kind done|decided|booked|asked|note`. " +
+		"Find what other runs and chats of your agent did with `trebi recall \"<words>\"`."
+	if opt.RequireNote {
+		out += " When this run sends a message, changes a record, or saves an artifact, write at least one note before you print the completion line."
+	}
 	if opt.MaxBytes > 0 && p.PromptBytes > opt.MaxBytes {
 		out += fmt.Sprintf(" Memory is %s in the prompt; the cap is %s. Trim it this run.", kb(p.PromptBytes), kb(opt.MaxBytes))
 	}
@@ -225,9 +180,39 @@ func Inspect(data []byte, opt Options, at time.Time) *Info {
 	}
 }
 
-// Unchanged is the freshness issue for a file not rewritten this run.
-func Unchanged() Issue {
-	return Issue{Code: "unchanged", Msg: "unchanged this run. Add a Log entry for this run."}
+// SplitLegacyLog cuts the "## Log" section out of a v2 file. It returns the
+// file as v3 bytes and the Log entries. Lines outside the Log stay as they
+// are. A file with no Log section returns data unchanged. The daemon uses it
+// once, to import the old Log entries as notes.
+func SplitLegacyLog(data []byte) (rest []byte, entries []Entry) {
+	lines := splitLines(data)
+	start := -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, "## ") && strings.TrimSpace(line[3:]) == "Log" {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return data, nil
+	}
+	end := len(lines)
+	for i := start + 1; i < len(lines); i++ {
+		if strings.HasPrefix(lines[i], "## ") {
+			end = i
+			break
+		}
+	}
+	entries = logEntries(lines[start+1 : end])
+	for i := range entries {
+		entries[i].ID = entryID("Log", entries[i].At, entries[i].Text)
+	}
+	kept := append(append([]string{}, lines[:start]...), lines[end:]...)
+	if len(kept) > 0 && strings.HasPrefix(kept[0], markerPrefix) {
+		kept[0] = markerLine
+	}
+	out := strings.TrimRight(strings.Join(kept, "\n"), "\n") + "\n"
+	return []byte(out), entries
 }
 
 // FormatIssues renders issues one per line: "MEMORY.md:14: msg", or
@@ -244,14 +229,13 @@ func FormatIssues(file string, issues []Issue) []string {
 	return out
 }
 
-// Marshal re-emits the file: Context verbatim, Lessons and Log from
-// entries, skeleton comments only for empty sections.
+// Marshal re-emits the file: Context verbatim, Lessons from entries,
+// skeleton comments only for empty sections.
 func (d *Doc) Marshal() []byte {
 	var b strings.Builder
 	b.WriteString(markerLine + "\n# Memory\n")
 	b.WriteString("\n## Context\n" + bodyOrComment(d.Context, "Context"))
 	b.WriteString("\n## Lessons\n" + entriesOrComment(d.Lessons, "Lessons"))
-	b.WriteString("\n## Log\n" + entriesOrComment(d.Log, "Log"))
 	return []byte(b.String())
 }
 
@@ -261,33 +245,12 @@ func (d *Doc) SetContext(body string) { d.Context = strings.TrimRight(body, "\n"
 // AddLesson appends a lesson; an empty at stamps now UTC to the minute.
 func (d *Doc) AddLesson(at, text string) Entry { return d.addEntry("Lessons", &d.Lessons, at, text) }
 
-// AddLog appends a log entry; an empty at stamps now UTC to the minute.
-func (d *Doc) AddLog(at, text string) Entry { return d.addEntry("Log", &d.Log, at, text) }
-
-// Remove drops the entry with id from Lessons or Log. Unknown: false.
+// Remove drops the lesson with id. Unknown: false.
 func (d *Doc) Remove(section, id string) bool {
-	switch strings.ToLower(strings.TrimSpace(section)) {
-	case "lessons":
-		return removeEntry(&d.Lessons, id)
-	case "log":
-		return removeEntry(&d.Log, id)
+	if strings.ToLower(strings.TrimSpace(section)) != "lessons" {
+		return false
 	}
-	return false
-}
-
-// dropOldestLog removes the Log entry with the earliest stamp. Of equal
-// stamps, the first in the file goes.
-func (d *Doc) dropOldestLog() {
-	if len(d.Log) == 0 {
-		return
-	}
-	oldest := 0
-	for i, e := range d.Log {
-		if e.At < d.Log[oldest].At {
-			oldest = i
-		}
-	}
-	d.Log = append(d.Log[:oldest], d.Log[oldest+1:]...)
+	return removeEntry(&d.Lessons, id)
 }
 
 // sizeIssue reports too_large when the Render output is over opt.MaxBytes.
@@ -296,17 +259,15 @@ func (d *Doc) sizeIssue(opt Options) (Issue, bool) {
 	if opt.MaxBytes <= 0 {
 		return Issue{}, false
 	}
-	total := len(Render(d, opt))
+	total := len(Render(d))
 	if total <= opt.MaxBytes {
 		return Issue{}, false
 	}
-	parts := []string{"Context " + kb(len(d.Context))}
-	parts = append(parts, "Lessons "+kb(entriesSize(d.Lessons)), "Log "+kb(entriesSize(shownLog(d.Log, opt))))
+	parts := []string{"Context " + kb(len(d.Context)), "Lessons " + kb(entriesSize(d.Lessons))}
 	return Issue{Code: "too_large", Msg: fmt.Sprintf("memory is %s in the prompt (%s); the cap is %s. "+
 		"Trim it to %s or less, so that the next runs have room. "+
-		"Trim it in this order: 1. Log: remove the oldest entries. "+
-		"2. Lessons: merge duplicates, make each lesson one short rule, remove lessons that Context or the job file now covers. "+
-		"3. Context: move instructions to the job file. Move records to `trebi state`.",
+		"Trim it in this order: 1. Lessons: merge duplicates, make each lesson one short rule, remove lessons that Context or the job file now covers. "+
+		"2. Context: move instructions to the job file. Move records to `trebi state`.",
 		kb(total), strings.Join(parts, ", "), kb(opt.MaxBytes), kb(opt.MaxBytes*3/4))}, true
 }
 
@@ -342,13 +303,11 @@ type parseState struct {
 	section    string // "", section name, or "unknown"
 	ctx        []string
 	lessons    []Entry
-	log        []Entry
 	seen       map[string]bool
 	order      []string
 	orderLines map[string]int
 	h1         bool
 	openLesson int // index of the entry open for continuations; -1 none
-	openLog    int
 }
 
 func (p *parseState) line(n int, line string) {
@@ -363,8 +322,6 @@ func (p *parseState) line(n int, line string) {
 		p.bodyLine(n, line, &p.ctx)
 	case "Lessons":
 		p.entryLine(n, line, "Lessons", &p.lessons, &p.openLesson)
-	case "Log":
-		p.entryLine(n, line, "Log", &p.log, &p.openLog)
 	}
 	// Content of an unknown section is skipped; the heading was reported.
 }
@@ -461,19 +418,10 @@ func (p *parseState) finish() (*Doc, []Issue) {
 	for i := range p.lessons {
 		p.lessons[i].ID = entryID("Lessons", p.lessons[i].At, p.lessons[i].Text)
 	}
-	for i := range p.log {
-		p.log[i].ID = entryID("Log", p.log[i].At, p.log[i].Text)
-	}
 	if p.lessons == nil {
 		p.lessons = []Entry{}
 	}
-	if p.log == nil {
-		p.log = []Entry{}
-	}
-	return &Doc{
-		Context: trimBody(p.ctx),
-		Lessons: p.lessons, Log: p.log,
-	}, p.issues
+	return &Doc{Context: trimBody(p.ctx), Lessons: p.lessons}, p.issues
 }
 
 // checkOrder reports one section_order at the first heading that breaks the
@@ -528,6 +476,33 @@ func knownSection(title string) bool {
 	return false
 }
 
+// logEntries parses the lines of a v2 Log section. An indented line continues
+// the entry above it.
+func logEntries(lines []string) []Entry {
+	var entries []Entry
+	open := -1
+	for _, line := range lines {
+		if strings.HasPrefix(line, "  ") && open >= 0 {
+			entries[open].Text += "\n" + strings.TrimLeft(line, " ")
+			continue
+		}
+		m := entryRe.FindStringSubmatch(line)
+		if m == nil {
+			if strings.TrimSpace(line) != "" {
+				open = -1
+			}
+			continue
+		}
+		at := m[1]
+		if m[2] != "" {
+			at += " " + m[2]
+		}
+		entries = append(entries, Entry{At: at, Text: m[3]})
+		open = len(entries) - 1
+	}
+	return entries
+}
+
 // splitLines drops the one empty element after a final newline.
 func splitLines(data []byte) []string {
 	s := strings.Split(string(data), "\n")
@@ -579,16 +554,13 @@ func bodyOrEmpty(body string) string {
 	return body
 }
 
-func entriesBlock(entries []Entry, older int) string {
-	if len(entries) == 0 && older == 0 {
+func entriesBlock(entries []Entry) string {
+	if len(entries) == 0 {
 		return "(empty)"
 	}
 	var b strings.Builder
 	for _, e := range entries {
 		b.WriteString(formatEntry(e))
-	}
-	if older > 0 {
-		fmt.Fprintf(&b, "(%d older entries in MEMORY.md)\n", older)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -604,15 +576,6 @@ func entriesSize(entries []Entry) int {
 		n += len(formatEntry(e))
 	}
 	return n
-}
-
-// shownLog returns the newest opt.InjectLogs Log entries, newest first.
-func shownLog(log []Entry, opt Options) []Entry {
-	sorted := sortedEntries(log)
-	if opt.InjectLogs >= 0 && len(sorted) > opt.InjectLogs {
-		return sorted[:opt.InjectLogs]
-	}
-	return sorted
 }
 
 // sortedEntries returns a newest-first copy (stamp strings sort chronologically).

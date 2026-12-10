@@ -76,8 +76,8 @@ func TestRemoteMCPInitializeAndList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Tools) != 29 {
-		t.Fatalf("tools = %d, want 29", len(res.Tools))
+	if len(res.Tools) != 30 {
+		t.Fatalf("tools = %d, want 30", len(res.Tools))
 	}
 }
 

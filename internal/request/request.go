@@ -708,7 +708,7 @@ func (m MemoryRoot) Section(section, body string) HTTPRequest {
 	}
 }
 
-// EntryAdd builds POST {base}/{section} (lessons or log).
+// EntryAdd builds POST {base}/lessons.
 func (m MemoryRoot) EntryAdd(section, at, text string) HTTPRequest {
 	body := map[string]any{"text": text}
 	if at != "" {
@@ -3599,6 +3599,27 @@ func BuildStatePrune(owner, workspace, collection, since, until, by string, conf
 // is not a run needs confirm.
 func BuildStateDrop(owner, workspace, collection string, confirm bool) HTTPRequest {
 	return HTTPRequest{Method: "DELETE", Path: withQuery(StatePath(owner, collection, ""), mergeQ(workspaceQ(workspace), confirmQ(confirm)))}
+}
+
+// NoteSpec is the body of POST /v1/notes. A run leaves Owner, Workspace,
+// and Private empty; a person names the owner and the workspace.
+type NoteSpec struct {
+	Text      string `json:"text"`
+	Kind      string `json:"kind,omitempty"`
+	Ref       string `json:"ref,omitempty"`
+	Owner     string `json:"owner,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+	Private   bool   `json:"private,omitempty"`
+}
+
+// BuildNoteAdd builds POST /v1/notes.
+func BuildNoteAdd(s NoteSpec) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/notes", Body: s}
+}
+
+// BuildNoteDelete builds DELETE /v1/notes/{id}.
+func BuildNoteDelete(id string) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: "/v1/notes/" + url.PathEscape(id)}
 }
 
 func keepJobKind(want, rowKind string) bool {

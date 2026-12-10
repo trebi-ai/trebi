@@ -191,13 +191,8 @@ var exactFolds = map[string]string{
 	"decisions stats":        "decision.stats",
 	"decisions test":         "decision.test",
 	"decisions feedback":     "decision.feedback",
-	// The CLI says `memory log add`; the catalog kept the shorter name.
-	"job memory log add":          "job.memory_add",
-	"job memory log delete":       "job.memory_delete",
-	"agent memory log add":        "agent.memory_add",
-	"agent memory log delete":     "agent.memory_delete",
-	"assistant memory log add":    "assistant.memory_add",
-	"assistant memory log delete": "assistant.memory_delete",
+	"note":                   "journal.note",
+	"note delete":            "journal.note_delete",
 }
 
 func mcpMatch(catalog tools.Catalog, words []string) (tool, action string, local, ok bool) {

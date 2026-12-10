@@ -464,6 +464,7 @@ func (l *pathEntryList) addCore(cfg *Config) {
 	l.add("defaults.session.keep_alive", cfg.Defaults.Session.KeepAlive, "")
 	l.add("defaults.session.nudge", cfg.Defaults.Session.Nudge, "")
 	l.add("defaults.session.if_running", cfg.Defaults.Session.IfRunning, "")
+	l.add("defaults.memory.require_note", strconv.FormatBool(cfg.Defaults.Memory.RequireNote), "true")
 	l.add("defaults.memory.max_bytes", strconv.Itoa(cfg.Defaults.Memory.MaxBytes), strconv.Itoa(DefaultMemoryMaxBytes))
 	st := cfg.Defaults.State.Resolved()
 	l.add("defaults.state.max_rows", strconv.Itoa(st.MaxRows), strconv.Itoa(DefaultStateMaxRows))
@@ -732,6 +733,17 @@ func (c *Config) setDefaultsKey(path, value string) (handled bool, err error) {
 		return true, setNudge(&c.Defaults.Session.Nudge, value, path)
 	case "defaults.session.if_running":
 		return true, setIfRunning(&c.Defaults.Session.IfRunning, value, path)
+	case "defaults.memory.require_note":
+		if strings.TrimSpace(value) == "" {
+			c.Defaults.Memory.RequireNote = DefaultMemory().RequireNote
+			return true, nil
+		}
+		b, err := parseBoolish(value)
+		if err != nil {
+			return true, fmt.Errorf("%s: %w", path, err)
+		}
+		c.Defaults.Memory.RequireNote = b
+		return true, nil
 	case "defaults.memory.max_bytes":
 		if strings.TrimSpace(value) == "" {
 			c.Defaults.Memory.MaxBytes = DefaultMemoryMaxBytes
@@ -1404,6 +1416,7 @@ func pathKeyDescriptions() map[string]string {
 		"defaults.session.keep_alive":   "Hold session after COMPLETE for follow-ups",
 		"defaults.session.nudge":        "Idle delay before typing continue (default off; set e.g. 5m)",
 		"defaults.session.if_running":   "Overlap policy: queue|skip|replace",
+		"defaults.memory.require_note":  "A job run that sends a message, changes a record, or saves an artifact must write a note (default true)",
 		"defaults.memory.max_bytes":     "Cap on MEMORY.md bytes in the launch prompt; 0 = no cap (default 16384)",
 		"defaults.state.max_rows":       "Rows in trebi state for each job or agent (default 100000)",
 		"defaults.state.max_bytes":      "Bytes in trebi state for each job or agent (default 52428800)",

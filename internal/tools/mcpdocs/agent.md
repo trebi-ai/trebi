@@ -174,7 +174,7 @@ Read the structured memory file of one agent. The file lives at `agents/<name>/M
 Replace the whole MEMORY.md of one agent. The daemon returns `validation` with the issues unless `force` is true.
 - `workspace` (string, required): workspace id.
 - `name` (string, required): agent name.
-- `content` (string, required): full file text. Keep the three sections in order: Context, Lessons, Log. Keep records in `trebi state`, not in memory.
+- `content` (string, required): full file text. Keep the two sections in order: Context, Lessons. Record what a run did with `journal.note`. Keep records in `trebi state`, not in memory.
 - `if_match` (string, optional): current hash from `memory_show`; a stale value returns 412.
 - `force` (boolean, optional): write the file even when it has validation issues.
 
@@ -202,19 +202,6 @@ Remove one lesson from agent memory. Destructive.
 - `workspace` (string, required): workspace id.
 - `name` (string, required): agent name.
 - `entry_id` (string, required): lesson id from `memory_show`.
-
-### memory_add
-Append one entry to the Log section of agent memory. The call returns 422 `log_over_cap` when the Log is full.
-- `workspace` (string, required): workspace id.
-- `name` (string, required): agent name.
-- `text` (string, required): entry text.
-- `at` (string, optional): entry stamp, `YYYY-MM-DD HH:MM` or `YYYY-MM-DD`; defaults to now.
-
-### memory_delete
-Remove one Log entry from agent memory. Destructive.
-- `workspace` (string, required): workspace id.
-- `name` (string, required): agent name.
-- `entry_id` (string, required): log entry id from `memory_show`.
 
 ### memory_clear
 Rewrite agent memory as the empty skeleton. Destructive.

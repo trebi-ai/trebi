@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// filledExample is a filled v2 file, byte for byte.
-const filledExample = `<!-- trebi memory v2. Keep these three sections in this order. Do not add other "## " headings. -->
+// filledExample is a filled v3 file, byte for byte.
+const filledExample = `<!-- trebi memory v3. Keep these two sections in this order. Do not add other "## " headings. -->
 # Memory
 
 ## Context
@@ -20,10 +20,23 @@ Topics come from ` + "`topics.yaml`" + ` next to this file.
 ## Lessons
 - [2026-08-02 09:00] Skip duplicate alerts within 24h.
 - [2026-09-01] The API rate limits at 60 req/min. Back off 10s.
+  Retry once.
+`
+
+// legacyV2 is a v2 file with a Log section.
+const legacyV2 = `<!-- trebi memory v2. Keep these three sections in this order. Do not add other "## " headings. -->
+# Memory
+
+## Context
+Daily monitor.
+
+## Lessons
+- [2026-08-02 09:00] Skip duplicate alerts within 24h.
 
 ## Log
+<!-- One bullet per event. -->
 - [2026-09-13 08:00] topic B crossed 0.8 (R 0.83). Alerted.
-- [2026-09-14 08:00] topic A 0.41, topic B 0.85. No alert.
+- [2026-09-14] topic A 0.41, topic B 0.85. No alert.
   Two topics scanned in 4s.
 `
 
@@ -36,12 +49,12 @@ func TestParseSkeleton(t *testing.T) {
 	if len(issues) != 0 {
 		t.Fatalf("skeleton has issues: %v", issues)
 	}
-	if doc.Context != "" || len(doc.Lessons) != 0 || len(doc.Log) != 0 {
+	if doc.Context != "" || len(doc.Lessons) != 0 {
 		t.Fatalf("skeleton not empty: %+v", doc)
 	}
 }
 
-func TestParseFilledExample(t *testing.T) {
+func TestParseTwoSections(t *testing.T) {
 	t.Parallel()
 	doc, issues := Parse([]byte(filledExample))
 	if len(issues) != 0 {
@@ -51,8 +64,8 @@ func TestParseFilledExample(t *testing.T) {
 	if doc.Context != wantCtx {
 		t.Fatalf("Context = %q", doc.Context)
 	}
-	if len(doc.Lessons) != 2 || len(doc.Log) != 2 {
-		t.Fatalf("counts: lessons %d log %d", len(doc.Lessons), len(doc.Log))
+	if len(doc.Lessons) != 2 {
+		t.Fatalf("lessons %d", len(doc.Lessons))
 	}
 	if doc.Lessons[0].At != "2026-08-02 09:00" || doc.Lessons[0].Line != 9 {
 		t.Fatalf("lesson[0] = %+v", doc.Lessons[0])
@@ -60,16 +73,54 @@ func TestParseFilledExample(t *testing.T) {
 	if doc.Lessons[1].At != "2026-09-01" || doc.Lessons[1].Line != 10 {
 		t.Fatalf("lesson[1] = %+v", doc.Lessons[1])
 	}
-	if doc.Log[0].At != "2026-09-13 08:00" || doc.Log[0].Line != 13 {
-		t.Fatalf("log[0] = %+v", doc.Log[0])
-	}
-	if doc.Log[1].Text != "topic A 0.41, topic B 0.85. No alert.\nTwo topics scanned in 4s." {
-		t.Fatalf("log[1].Text = %q", doc.Log[1].Text)
+	if doc.Lessons[1].Text != "The API rate limits at 60 req/min. Back off 10s.\nRetry once." {
+		t.Fatalf("lesson[1].Text = %q", doc.Lessons[1].Text)
 	}
 	// IDs are 8-hex sha256 of section, stamp, text.
-	sum := sha256.Sum256([]byte("Log\x002026-09-14 08:00\x00topic A 0.41, topic B 0.85. No alert.\nTwo topics scanned in 4s."))
-	if doc.Log[1].ID != hex.EncodeToString(sum[:4]) {
-		t.Fatalf("log[1].ID = %s", doc.Log[1].ID)
+	sum := sha256.Sum256([]byte("Lessons\x002026-08-02 09:00\x00Skip duplicate alerts within 24h."))
+	if doc.Lessons[0].ID != hex.EncodeToString(sum[:4]) {
+		t.Fatalf("lesson[0].ID = %s", doc.Lessons[0].ID)
+	}
+}
+
+func TestLogSectionIsUnknown(t *testing.T) {
+	t.Parallel()
+	_, issues := Parse([]byte(legacyV2))
+	if iss := issueByCode(t, issues, "unknown_section"); iss.Line != 10 || !strings.Contains(iss.Msg, `"Log"`) {
+		t.Fatalf("unknown_section = %+v", iss)
+	}
+}
+
+func TestSplitLegacyLog(t *testing.T) {
+	t.Parallel()
+	rest, entries := SplitLegacyLog([]byte(legacyV2))
+	want := markerLine + "\n# Memory\n\n## Context\nDaily monitor.\n\n## Lessons\n- [2026-08-02 09:00] Skip duplicate alerts within 24h.\n"
+	if string(rest) != want {
+		t.Fatalf("rest:\n%q\nwant:\n%q", rest, want)
+	}
+	if issues := Validate(rest, Options{}); len(issues) != 0 {
+		t.Fatalf("v3 bytes have issues: %v", issues)
+	}
+	if len(entries) != 2 || entries[0].At != "2026-09-13 08:00" || entries[1].At != "2026-09-14" {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if entries[1].Text != "topic A 0.41, topic B 0.85. No alert.\nTwo topics scanned in 4s." {
+		t.Fatalf("continuation lost: %q", entries[1].Text)
+	}
+	if entries[0].ID == "" || entries[0].ID == entries[1].ID {
+		t.Fatalf("ids = %q %q", entries[0].ID, entries[1].ID)
+	}
+	// A Log in the middle keeps the section after it.
+	mid := strings.Replace(legacyV2, "## Lessons\n- [2026-08-02 09:00] Skip duplicate alerts within 24h.\n\n", "", 1) +
+		"\n## Lessons\n- [2026-08-02 09:00] keep\n"
+	rest, entries = SplitLegacyLog([]byte(mid))
+	if len(entries) != 2 || !strings.Contains(string(rest), "## Lessons\n- [2026-08-02 09:00] keep\n") || strings.Contains(string(rest), "## Log") {
+		t.Fatalf("mid rest:\n%s\nentries %+v", rest, entries)
+	}
+	// A v3 file is unchanged.
+	rest, entries = SplitLegacyLog([]byte(filledExample))
+	if string(rest) != filledExample || entries != nil {
+		t.Fatalf("v3 changed: %q %+v", rest, entries)
 	}
 }
 
@@ -82,7 +133,7 @@ func TestParseOldLedgerIsNotSpecial(t *testing.T) {
 	}
 	for name, in := range cases {
 		doc, issues := Parse([]byte(in))
-		if len(doc.Lessons) != 0 || len(doc.Log) != 0 {
+		if len(doc.Lessons) != 0 {
 			t.Fatalf("%s: doc=%+v", name, doc)
 		}
 		issueByCode(t, issues, "no_marker")
@@ -90,7 +141,7 @@ func TestParseOldLedgerIsNotSpecial(t *testing.T) {
 		issueByCode(t, Validate([]byte(in), Options{}), "missing_section")
 	}
 	// An old State heading is an unknown section.
-	_, issues := Parse([]byte(head + "## Context\n\n## State\nx\n\n## Lessons\n\n## Log\n"))
+	_, issues := Parse([]byte(head + "## Context\n\n## State\nx\n\n## Lessons\n"))
 	if issueByCode(t, issues, "unknown_section").Line != 5 {
 		t.Fatalf("issues: %v", issues)
 	}
@@ -108,13 +159,13 @@ func TestErrorCodes(t *testing.T) {
 		{"stray_heading_head", head + "# Again\n", "stray_heading", 3},
 		{"stray_heading_section", head + "## Context\n# X\n", "stray_heading", 4},
 		{"stray_text", head + "hello\n", "stray_text", 3},
-		{"missing_section", markerLine + "\n## Context\n## Lessons\n", "missing_section", 3},
+		{"missing_section", markerLine + "\n## Lessons\n", "missing_section", 2},
 		{"unknown_section", head + "## Context\n\n## Notes\nmore\n", "unknown_section", 5},
-		{"duplicate_section", head + "## Context\n\n## Log\n- [2026-09-01] a\n\n## Log\n- [2026-09-02] b\n", "duplicate_section", 8},
-		{"section_order", markerLine + "\n## Context\n\n## Log\n\n## Lessons\n", "section_order", 4},
-		{"bad_entry", head + "## Context\n\n## Lessons\n\n## Log\nplain text\n", "bad_entry", 8},
-		{"empty_entry", head + "## Context\n\n## Lessons\n\n## Log\n- [2026-09-01] \n", "empty_entry", 8},
-		{"continuation_no_entry", head + "## Context\n\n## Lessons\n\n## Log\n  orphan\n", "bad_entry", 8},
+		{"duplicate_section", head + "## Context\n\n## Lessons\n- [2026-09-01] a\n\n## Lessons\n- [2026-09-02] b\n", "duplicate_section", 8},
+		{"section_order", markerLine + "\n## Lessons\n\n## Context\n", "section_order", 2},
+		{"bad_entry", head + "## Context\n\n## Lessons\nplain text\n", "bad_entry", 6},
+		{"empty_entry", head + "## Context\n\n## Lessons\n- [2026-09-01] \n", "empty_entry", 6},
+		{"continuation_no_entry", head + "## Context\n\n## Lessons\n  orphan\n", "bad_entry", 6},
 	}
 	for _, tc := range cases {
 		_, issues := Parse([]byte(tc.in))
@@ -127,37 +178,26 @@ func TestErrorCodes(t *testing.T) {
 
 func TestVerbatimIssueMessages(t *testing.T) {
 	t.Parallel()
-	// The bad Log line lands on line 11.
-	in := markerLine + "\n# Memory\n\n## Context\nc\n\n## Lessons\n- [2026-09-01] l\n\n## Log\nplain text\n"
+	// The bad lesson line lands on line 8.
+	in := markerLine + "\n# Memory\n\n## Context\nc\n\n## Lessons\nplain text\n"
 	_, issues := Parse([]byte(in))
 	got := FormatIssues("MEMORY.md", issues)
-	want := `MEMORY.md:11: log entry must start with "- [YYYY-MM-DD HH:MM] " or "- [YYYY-MM-DD] "`
+	want := `MEMORY.md:8: lessons entry must start with "- [YYYY-MM-DD HH:MM] " or "- [YYYY-MM-DD] "`
 	if len(got) == 0 || got[0] != want {
 		t.Fatalf("bad_entry message = %q", got)
 	}
 
-	_, issues = Parse([]byte(markerLine + "\n## Context\n## Log\n"))
+	_, issues = Parse([]byte(markerLine + "\n## Context\n"))
 	iss := issueByCode(t, issues, "missing_section")
-	if iss.Msg != `missing section "## Lessons" (sections in order: Context, Lessons, Log)` || iss.Line != 3 {
+	if iss.Msg != `missing section "## Lessons" (sections in order: Context, Lessons)` || iss.Line != 2 {
 		t.Fatalf("missing_section = %+v", iss)
-	}
-
-	issues = Validate([]byte(filledExample), Options{MaxLogs: 1})
-	iss = issueByCode(t, issues, "log_over_cap")
-	if iss.Msg != "Log has 2 entries, cap is 1. Remove the oldest entries." {
-		t.Fatalf("log_over_cap = %q", iss.Msg)
-	}
-
-	unchanged := FormatIssues("MEMORY.md", []Issue{Unchanged()})
-	if unchanged[0] != "MEMORY.md: unchanged this run. Add a Log entry for this run." {
-		t.Fatalf("unchanged = %q", unchanged[0])
 	}
 }
 
 func TestValidateCaps(t *testing.T) {
 	t.Parallel()
-	if issues := Validate([]byte(filledExample), Options{MaxLogs: 0}); len(issues) != 0 {
-		t.Fatalf("max_logs 0 reported cap: %v", issues)
+	if issues := Validate([]byte(filledExample), Options{}); len(issues) != 0 {
+		t.Fatalf("valid file reported issues: %v", issues)
 	}
 	// Input with no marker is never valid.
 	issues := Validate([]byte("# Memory\n\n[2026-09-01] x\n"), Options{})
@@ -166,7 +206,7 @@ func TestValidateCaps(t *testing.T) {
 
 func TestCommentsAndH3(t *testing.T) {
 	t.Parallel()
-	in := head + "<!-- a comment -->\n\n## Context\n### Subhead\nText.\n<!-- inline note -->\n\n## Lessons\n<!-- wait -->\n- [2026-09-01] lesson\n\n## Log\n- [2026-09-02] log\n<!-- trailing -->\n"
+	in := head + "<!-- a comment -->\n\n## Context\n### Subhead\nText.\n<!-- inline note -->\n\n## Lessons\n<!-- wait -->\n- [2026-09-01] lesson\n- [2026-09-02] second\n<!-- trailing -->\n"
 	doc, issues := Parse([]byte(in))
 	if len(issues) != 0 {
 		t.Fatalf("issues: %v", issues)
@@ -174,8 +214,8 @@ func TestCommentsAndH3(t *testing.T) {
 	if doc.Context != "### Subhead\nText." {
 		t.Fatalf("Context = %q", doc.Context)
 	}
-	if len(doc.Lessons) != 1 || len(doc.Log) != 1 {
-		t.Fatalf("entries: %+v %+v", doc.Lessons, doc.Log)
+	if len(doc.Lessons) != 2 {
+		t.Fatalf("entries: %+v", doc.Lessons)
 	}
 }
 
@@ -183,7 +223,7 @@ func TestFencedHeadingStillError(t *testing.T) {
 	t.Parallel()
 	// Documented limit: the parser is line-based, so "## " inside a fence
 	// in Context is still a section heading.
-	in := head + "## Context\n```\n## not a section\n```\n\n## Lessons\n\n## Log\n"
+	in := head + "## Context\n```\n## not a section\n```\n\n## Lessons\n"
 	_, issues := Parse([]byte(in))
 	if issueByCode(t, issues, "unknown_section").Line != 5 {
 		t.Fatalf("issues: %v", issues)
@@ -206,8 +246,7 @@ func TestMarshalRoundTrip(t *testing.T) {
 	}
 	// Trailing whitespace inside Context survives the round trip. Empty
 	// sections re-emit their comments, so the input carries them.
-	in := markerLine + "\n# Memory\n\n## Context\nline one  \nline two\n\n## Lessons\n" + sectionComments["Lessons"] +
-		"\n\n## Log\n" + sectionComments["Log"] + "\n"
+	in := markerLine + "\n# Memory\n\n## Context\nline one  \nline two\n\n## Lessons\n" + sectionComments["Lessons"] + "\n"
 	doc, _ := Parse([]byte(in))
 	if doc.Context != "line one  \nline two" {
 		t.Fatalf("Context = %q", doc.Context)
@@ -225,87 +264,74 @@ func TestAddRemove(t *testing.T) {
 	if !stampRe.MatchString(lesson.At) {
 		t.Fatalf("AddLesson stamped %q", lesson.At)
 	}
-	entry := doc.AddLog("", "scanned 2 topics")
-	if !stampRe.MatchString(entry.At) {
-		t.Fatalf("AddLog stamped %q", entry.At)
-	}
-	if len(doc.Lessons) != 1 || len(doc.Log) != 1 {
-		t.Fatalf("counts: %+v", doc)
-	}
-	if !doc.Remove("log", entry.ID) {
-		t.Fatal("Remove log by id failed")
-	}
-	if len(doc.Log) != 0 {
-		t.Fatalf("log after remove: %+v", doc.Log)
-	}
-	if doc.Remove("log", "00000000") {
-		t.Fatal("Remove unknown id returned true")
-	}
-	if doc.Remove("context", lesson.ID) {
-		t.Fatal("Remove context returned true")
-	}
 	// A doc built by hand marshals with comments in empty sections only.
 	out := string(doc.Marshal())
-	if !strings.Contains(out, "## Log\n"+sectionComments["Log"]) {
-		t.Fatalf("empty Log kept no comment:\n%s", out)
+	if !strings.Contains(out, "## Context\n"+sectionComments["Context"]) {
+		t.Fatalf("empty Context kept no comment:\n%s", out)
 	}
 	if !strings.Contains(out, "- ["+lesson.At+"] back off on 429") {
 		t.Fatalf("lesson entry missing:\n%s", out)
 	}
+	if doc.Remove("log", lesson.ID) || doc.Remove("context", lesson.ID) {
+		t.Fatal("Remove of another section returned true")
+	}
+	if doc.Remove("lessons", "00000000") {
+		t.Fatal("Remove unknown id returned true")
+	}
+	if !doc.Remove("lessons", lesson.ID) || len(doc.Lessons) != 0 {
+		t.Fatalf("Remove lesson failed: %+v", doc.Lessons)
+	}
 }
 
-func TestRender(t *testing.T) {
+func TestRenderTwoSections(t *testing.T) {
 	t.Parallel()
 	doc, _ := Parse([]byte(filledExample))
-	out := Render(doc, Options{InjectLogs: 1})
+	out := Render(doc)
 	if !strings.HasPrefix(out, "## Context\nDaily monitor.") {
 		t.Fatalf("prefix:\n%s", out)
 	}
-	if strings.Contains(out, "## State") {
-		t.Fatalf("v2 render has State:\n%s", out)
+	if strings.Contains(out, "## Log") || strings.Contains(out, "## State") {
+		t.Fatalf("v3 render has another section:\n%s", out)
 	}
-	// Both lessons render; InjectLogs does not cap Lessons.
-	if !strings.Contains(out, "[2026-08-02 09:00]") || !strings.Contains(out, "[2026-09-01]") {
-		t.Fatalf("lessons capped or missing:\n%s", out)
+	// Lessons are newest first.
+	if strings.Index(out, "[2026-09-01]") > strings.Index(out, "[2026-08-02 09:00]") {
+		t.Fatalf("lessons not newest first:\n%s", out)
 	}
-	// Log is newest first, capped, with the older count.
-	logIdx := strings.Index(out, "## Log\n")
-	logBlock := out[logIdx:]
-	if !strings.HasPrefix(logBlock, "## Log\n- [2026-09-14 08:00]") {
-		t.Fatalf("log not newest first:\n%s", logBlock)
-	}
-	if !strings.Contains(logBlock, "(1 older entries in MEMORY.md)") {
-		t.Fatalf("older count missing:\n%s", logBlock)
-	}
-	if strings.Contains(logBlock, "2026-09-13 08:00") {
-		t.Fatalf("capped entry shown:\n%s", logBlock)
-	}
-	// Empty doc renders placeholders.
-	empty := Render(&Doc{}, Options{InjectLogs: 20})
-	if strings.Count(empty, "(empty)") != 3 {
+	if empty := Render(&Doc{}); strings.Count(empty, "(empty)") != 2 {
 		t.Fatalf("empty render:\n%s", empty)
 	}
 }
 
-func TestProtocol(t *testing.T) {
+func TestSkeletonV3(t *testing.T) {
 	t.Parallel()
-	if p := Protocol(Options{MaxLogs: 100}, ProtocolInfo{}); !strings.Contains(p, "Keep Log under 100 entries; prune the oldest.") {
-		t.Fatalf("capped protocol: %q", p)
+	sk := string(Skeleton())
+	if !strings.HasPrefix(sk, `<!-- trebi memory v3. Keep these two sections in this order.`) {
+		t.Fatalf("marker:\n%s", sk)
 	}
+	if strings.Contains(sk, "## Log") || !strings.Contains(sk, "## Context\n") || !strings.Contains(sk, "## Lessons\n") {
+		t.Fatalf("sections:\n%s", sk)
+	}
+}
+
+func TestProtocolRequireNote(t *testing.T) {
+	t.Parallel()
 	base := Protocol(Options{}, ProtocolInfo{})
 	for _, want := range []string{
-		"Log has no entry cap.",
-		"Keep its three sections in order: Context, Lessons, Log.",
-		"End each run with a Log entry that starts with `Next:`.",
-		"Keep records in `trebi state`, not in memory.",
-		"Update the file before you print the completion line.",
+		"Keep its two sections in order: Context, Lessons.",
+		"Keep records in `trebi state`.",
+		"`trebi note \"<text>\" --kind done|decided|booked|asked|note`",
+		"`trebi recall \"<words>\"`",
 	} {
 		if !strings.Contains(base, want) {
 			t.Fatalf("protocol lacks %q: %q", want, base)
 		}
 	}
-	if strings.Contains(base, "deprecated") || strings.Contains(base, "Trim it") {
-		t.Fatalf("plain protocol has a notice: %q", base)
+	gate := "When this run sends a message, changes a record, or saves an artifact, write at least one note before you print the completion line."
+	if strings.Contains(base, gate) || strings.Contains(base, "Log") || strings.Contains(base, "Trim it") {
+		t.Fatalf("plain protocol: %q", base)
+	}
+	if p := Protocol(Options{RequireNote: true}, ProtocolInfo{}); !strings.Contains(p, gate) {
+		t.Fatalf("require_note protocol: %q", p)
 	}
 	cases := []struct {
 		name string
@@ -314,7 +340,7 @@ func TestProtocol(t *testing.T) {
 		want []string
 		not  []string
 	}{
-		{"over cap", Options{MaxBytes: 16384}, ProtocolInfo{PromptBytes: 41 * 1024}, []string{"Memory is 41 KB in the prompt; the cap is 16 KB. Trim it this run."}, []string{"deprecated"}},
+		{"over cap", Options{MaxBytes: 16384}, ProtocolInfo{PromptBytes: 41 * 1024}, []string{"Memory is 41 KB in the prompt; the cap is 16 KB. Trim it this run."}, nil},
 		{"under cap", Options{MaxBytes: 16384}, ProtocolInfo{PromptBytes: 100}, nil, []string{"Trim it"}},
 		{"cap off", Options{}, ProtocolInfo{PromptBytes: 1 << 20}, nil, []string{"Trim it"}},
 	}
@@ -332,8 +358,7 @@ func TestProtocol(t *testing.T) {
 		}
 	}
 	doc, _ := Parse([]byte(filledExample))
-	opt := Options{InjectLogs: 20}
-	if got := NewProtocolInfo(doc, opt); got.PromptBytes != len(Render(doc, opt)) {
+	if got := NewProtocolInfo(doc); got.PromptBytes != len(Render(doc)) {
 		t.Fatalf("NewProtocolInfo = %+v", got)
 	}
 }
@@ -341,119 +366,40 @@ func TestProtocol(t *testing.T) {
 func TestV1MarkerPasses(t *testing.T) {
 	t.Parallel()
 	v1 := strings.Replace(filledExample, markerLine,
-		`<!-- trebi memory v1. Keep these four sections in this order. Do not add other "## " headings. -->`, 1)
+		`<!-- trebi memory v2. Keep these three sections in this order. Do not add other "## " headings. -->`, 1)
 	if issues := Validate([]byte(v1), Options{}); len(issues) != 0 {
-		t.Fatalf("v1 marker: %v", issues)
+		t.Fatalf("v2 marker: %v", issues)
 	}
 	doc, _ := Parse([]byte(v1))
 	if !strings.HasPrefix(string(doc.Marshal()), markerLine) {
-		t.Fatal("Marshal does not write the v2 marker")
+		t.Fatal("Marshal does not write the v3 marker")
 	}
 }
 
 func TestPromptSizeCap(t *testing.T) {
 	t.Parallel()
 	doc := &Doc{Context: strings.Repeat("c", 2000)}
-	for i := range 100 {
-		doc.AddLog(fmt.Sprintf("2026-09-%02d 08:%02d", 1+i/60, i%60), strings.Repeat("l", 200))
-	}
 	doc.AddLesson("2026-09-01", strings.Repeat("x", 1000))
 	data := doc.Marshal()
-	opt := Options{InjectLogs: 20, MaxBytes: 1024}
+	opt := Options{MaxBytes: 1024}
 	iss := issueByCode(t, Validate(data, opt), "too_large")
 	parsed, _ := Parse(data)
-	total := len(Render(parsed, opt))
-	if total > len(data)/2 {
-		t.Fatalf("render measured the whole Log: %d of %d", total, len(data))
-	}
-	want := fmt.Sprintf("memory is %d KB in the prompt (Context 2 KB, Lessons 1 KB, Log 5 KB); the cap is 1 KB. "+
+	total := len(Render(parsed))
+	want := fmt.Sprintf("memory is %d KB in the prompt (Context 2 KB, Lessons 1 KB); the cap is 1 KB. "+
 		"Trim it to 1 KB or less, so that the next runs have room. "+
-		"Trim it in this order: 1. Log: remove the oldest entries. "+
-		"2. Lessons: merge duplicates, make each lesson one short rule, remove lessons that Context or the job file now covers. "+
-		"3. Context: move instructions to the job file. Move records to `trebi state`.", (total+1023)/1024)
+		"Trim it in this order: 1. Lessons: merge duplicates, make each lesson one short rule, remove lessons that Context or the job file now covers. "+
+		"2. Context: move instructions to the job file. Move records to `trebi state`.", (total+1023)/1024)
 	if iss.Msg != want {
 		t.Fatalf("too_large:\n%s\nwant:\n%s", iss.Msg, want)
 	}
-	// Twenty Log entries in the prompt fit a cap that the whole file does not.
 	opt.MaxBytes = total
 	if issues := Validate(data, opt); hasCode(issues, "too_large") {
 		t.Fatalf("cap at render size failed: %v", issues)
-	}
-	if len(data) <= total {
-		t.Fatal("file is not larger than the render")
 	}
 	opt.MaxBytes = 0
 	if hasCode(Validate(data, opt), "too_large") {
 		t.Fatal("max_bytes 0 reported too_large")
 	}
-}
-
-func TestTrim(t *testing.T) {
-	t.Parallel()
-	logDoc := func(n int, lesson string) *Doc {
-		doc := &Doc{Context: "ctx"}
-		doc.AddLesson("2026-09-01", lesson)
-		for i := range n {
-			doc.AddLog(fmt.Sprintf("2026-09-%02d 08:00", 1+i), strings.Repeat("l", 100))
-		}
-		return doc
-	}
-	t.Run("entry cap", func(t *testing.T) {
-		t.Parallel()
-		opt := Options{MaxLogs: 3, InjectLogs: 20}
-		out, n := Trim(logDoc(5, "x").Marshal(), opt)
-		if n != 2 {
-			t.Fatalf("removed %d, want 2", n)
-		}
-		doc, _ := Parse(out)
-		if len(doc.Log) != 3 || doc.Log[0].At != "2026-09-03 08:00" {
-			t.Fatalf("log %+v", doc.Log)
-		}
-		if Validate(out, opt) != nil {
-			t.Fatalf("issues after trim: %v", Validate(out, opt))
-		}
-	})
-	t.Run("size", func(t *testing.T) {
-		t.Parallel()
-		data := logDoc(10, "x").Marshal()
-		parsed, _ := Parse(data)
-		opt := Options{InjectLogs: 20, MaxBytes: len(Render(parsed, Options{InjectLogs: 20})) - 150}
-		out, n := Trim(data, opt)
-		if n != 2 {
-			t.Fatalf("removed %d, want 2", n)
-		}
-		if Validate(out, opt) != nil {
-			t.Fatalf("issues after trim: %v", Validate(out, opt))
-		}
-	})
-	t.Run("log cannot fix size", func(t *testing.T) {
-		t.Parallel()
-		data := logDoc(10, strings.Repeat("x", 4000)).Marshal()
-		out, n := Trim(data, Options{InjectLogs: 20, MaxBytes: 2048})
-		if n != 0 || string(out) != string(data) {
-			t.Fatalf("trimmed %d entries for a size that Log cannot fix", n)
-		}
-	})
-	t.Run("keeps newest entry", func(t *testing.T) {
-		t.Parallel()
-		data := logDoc(3, "x").Marshal()
-		parsed, _ := Parse(data)
-		one := &Doc{Context: parsed.Context, Lessons: parsed.Lessons, Log: parsed.Log[2:]}
-		opt := Options{InjectLogs: 20, MaxBytes: len(Render(one, Options{InjectLogs: 20}))}
-		out, n := Trim(data, opt)
-		doc, _ := Parse(out)
-		if n != 2 || len(doc.Log) != 1 || doc.Log[0].At != "2026-09-03 08:00" {
-			t.Fatalf("n %d log %+v", n, doc.Log)
-		}
-	})
-	t.Run("damaged structure", func(t *testing.T) {
-		t.Parallel()
-		data := []byte(head + "\n## Context\nx\n\n## Lessons\nnot an entry\n\n## Log\n- [2026-09-01] a\n- [2026-09-02] b\n")
-		out, n := Trim(data, Options{MaxLogs: 1})
-		if n != 0 || string(out) != string(data) {
-			t.Fatalf("trimmed a damaged file: %d", n)
-		}
-	})
 }
 
 func TestHash(t *testing.T) {
@@ -469,12 +415,14 @@ func FuzzParse(f *testing.F) {
 	f.Add([]byte(filledExample))
 	f.Add(Skeleton())
 	f.Add([]byte("# Memory\n\n[2026-09-01] x\n"))
+	f.Add([]byte(legacyV2))
 	f.Add([]byte("## Log\n- [2026-09-01]\n  cont\n\x00\xff"))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		doc, _ := Parse(data)
-		_ = Validate(data, Options{MaxLogs: 5, MaxBytes: 4096})
-		_ = Render(doc, Options{InjectLogs: 2})
+		_ = Validate(data, Options{MaxBytes: 4096})
+		_ = Render(doc)
 		_ = doc.Marshal()
+		_, _ = SplitLegacyLog(data)
 	})
 }
 

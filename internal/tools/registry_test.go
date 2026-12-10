@@ -44,8 +44,8 @@ func TestRegistryUnknownToolAndAction(t *testing.T) {
 	if strings.Contains(string(res.Body), " is on ") {
 		t.Fatalf("no owner expected: body=%s", res.Body)
 	}
-	res = r.Call(context.Background(), "system", "memory_add", nil)
-	if res.Status != 400 || !strings.Contains(string(res.Body), "memory_add is on agent, assistant, job") {
+	res = r.Call(context.Background(), "system", "memory_lesson_add", nil)
+	if res.Status != 400 || !strings.Contains(string(res.Body), "memory_lesson_add is on agent, assistant, job") {
 		t.Fatalf("owner hint: status=%d body=%s", res.Status, res.Body)
 	}
 }

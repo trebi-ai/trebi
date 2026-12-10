@@ -259,14 +259,13 @@ func TestAgentRunTokenMemoryAndValidate(t *testing.T) {
 		body         any
 		want         int
 	}{
-		{"POST", agent + "cmo/memory/log", map[string]any{"text": "own log"}, http.StatusCreated},
 		{"POST", agent + "cmo/memory/lessons", map[string]any{"text": "own lesson"}, http.StatusCreated},
 		{"POST", agent + "cmo/memory/validate", map[string]any{}, http.StatusOK},
 		{"PUT", agent + "cmo/memory/context", map[string]any{"body": "Own context."}, http.StatusOK},
-		{"POST", owned + "/memory/log?workspace=" + wsID, map[string]any{"text": "job log"}, http.StatusCreated},
+		{"POST", owned + "/memory/lessons?workspace=" + wsID, map[string]any{"text": "job lesson"}, http.StatusCreated},
 		{"POST", owned + "/validate?workspace=" + wsID, nil, http.StatusOK},
 		{"POST", base + "/v1/jobs/validate", map[string]any{"content": "---\nharness: fake\n---\n\nCheck.\n"}, http.StatusOK},
-		{"POST", agent + "beta/memory/log", map[string]any{"text": "no"}, http.StatusForbidden},
+		{"POST", agent + "beta/memory/lessons", map[string]any{"text": "no"}, http.StatusForbidden},
 	}
 	for _, c := range cases {
 		code, body := doScoped(t, c.method, c.path, live, c.body)
@@ -275,7 +274,7 @@ func TestAgentRunTokenMemoryAndValidate(t *testing.T) {
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(wsDir, "agents", "cmo", "duty", "MEMORY.md"))
-	if err != nil || !strings.Contains(string(data), "job log") {
+	if err != nil || !strings.Contains(string(data), "job lesson") {
 		t.Fatalf("owned job ledger: %v %q", err, data)
 	}
 }

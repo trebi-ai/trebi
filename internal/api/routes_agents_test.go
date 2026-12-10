@@ -236,29 +236,29 @@ func TestAgentMemoryRoutes(t *testing.T) {
 		t.Fatalf("memory show: %d %v", code, body)
 	}
 
-	code, body, _ = doJSON(t, "POST", root+"/log", map[string]any{
+	code, body, _ = doJSON(t, "POST", root+"/lessons", map[string]any{
 		"at": "2026-09-12 09:00", "text": "learned the API",
 	})
 	if code != 201 {
-		t.Fatalf("memory log add: %d %v", code, body)
+		t.Fatalf("memory lesson add: %d %v", code, body)
 	}
 	entryID := fmt.Sprint(body["id"])
 	code, body, _ = doJSON(t, "GET", root, nil)
 	if code != 200 {
 		t.Fatalf("memory show after add: %d %v", code, body)
 	}
-	if n := docEntries(t, body, "log"); n != 1 {
+	if n := docEntries(t, body, "lessons"); n != 1 {
 		t.Fatalf("entry not appended: %d", n)
 	}
-	code, body, _ = doJSON(t, "DELETE", root+"/log/"+entryID, nil)
+	code, body, _ = doJSON(t, "DELETE", root+"/lessons/"+entryID, nil)
 	if code != 200 {
-		t.Fatalf("memory log delete: %d %v", code, body)
+		t.Fatalf("memory lesson delete: %d %v", code, body)
 	}
 	code, body, _ = doJSON(t, "GET", root, nil)
 	if code != 200 {
 		t.Fatalf("memory show after delete: %d %v", code, body)
 	}
-	if n := docEntries(t, body, "log"); n != 0 {
+	if n := docEntries(t, body, "lessons"); n != 0 {
 		t.Fatalf("entry survived delete: %d", n)
 	}
 

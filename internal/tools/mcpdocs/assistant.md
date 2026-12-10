@@ -47,7 +47,7 @@ Read the structured assistant memory of one workspace. The response carries `con
 ### memory_set
 Replace the whole assistant MEMORY.md. The daemon returns `validation` with the issues unless `force` is true.
 - `workspace` (string, required): workspace id.
-- `content` (string, required): full file text. Keep the three sections in order: Context, Lessons, Log. Keep records in `trebi state`, not in memory.
+- `content` (string, required): full file text. Keep the two sections in order: Context, Lessons. Record what a run did with `journal.note`. Keep records in `trebi state`, not in memory.
 - `if_match` (string, optional): current hash from `memory_show`; a stale value returns 412.
 - `force` (boolean, optional): write the file even when it has validation issues.
 
@@ -71,17 +71,6 @@ Append one lesson to assistant memory. Lessons carry a stamp and are never prune
 Remove one lesson from assistant memory. Destructive.
 - `workspace` (string, required): workspace id.
 - `entry_id` (string, required): lesson id from `memory_show`.
-
-### memory_add
-Append one entry to the Log section of assistant memory. The call returns 422 `log_over_cap` when the Log is full.
-- `workspace` (string, required): workspace id.
-- `text` (string, required): entry text.
-- `at` (string, optional): entry stamp, `YYYY-MM-DD HH:MM` or `YYYY-MM-DD`; defaults to now.
-
-### memory_delete
-Remove one Log entry from assistant memory. Destructive.
-- `workspace` (string, required): workspace id.
-- `entry_id` (string, required): log entry id from `memory_show`.
 
 ### memory_clear
 Rewrite the assistant memory as the empty skeleton. Destructive.

@@ -5,6 +5,7 @@ package api
 // assistant.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,8 +57,6 @@ func (s *Server) routeMemory(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /v1/jobs/{name}/memory/context", s.memSection(j, "context"))
 	mux.HandleFunc("POST /v1/jobs/{name}/memory/lessons", s.memEntry(j, "lessons"))
 	mux.HandleFunc("DELETE /v1/jobs/{name}/memory/lessons/{eid}", s.memEntryDelete(j, "lessons"))
-	mux.HandleFunc("POST /v1/jobs/{name}/memory/log", s.memEntry(j, "log"))
-	mux.HandleFunc("DELETE /v1/jobs/{name}/memory/log/{eid}", s.memEntryDelete(j, "log"))
 
 	// Agent scope.
 	a := memoryAgent
@@ -68,8 +67,6 @@ func (s *Server) routeMemory(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /v1/workspaces/{id}/agents/{name}/memory/context", s.memSection(a, "context"))
 	mux.HandleFunc("POST /v1/workspaces/{id}/agents/{name}/memory/lessons", s.memEntry(a, "lessons"))
 	mux.HandleFunc("DELETE /v1/workspaces/{id}/agents/{name}/memory/lessons/{eid}", s.memEntryDelete(a, "lessons"))
-	mux.HandleFunc("POST /v1/workspaces/{id}/agents/{name}/memory/log", s.memEntry(a, "log"))
-	mux.HandleFunc("DELETE /v1/workspaces/{id}/agents/{name}/memory/log/{eid}", s.memEntryDelete(a, "log"))
 
 	// Assistant scope.
 	w := memoryAssistant
@@ -80,8 +77,6 @@ func (s *Server) routeMemory(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /v1/workspaces/{id}/assistant/memory/context", s.memSection(w, "context"))
 	mux.HandleFunc("POST /v1/workspaces/{id}/assistant/memory/lessons", s.memEntry(w, "lessons"))
 	mux.HandleFunc("DELETE /v1/workspaces/{id}/assistant/memory/lessons/{eid}", s.memEntryDelete(w, "lessons"))
-	mux.HandleFunc("POST /v1/workspaces/{id}/assistant/memory/log", s.memEntry(w, "log"))
-	mux.HandleFunc("DELETE /v1/workspaces/{id}/assistant/memory/log/{eid}", s.memEntryDelete(w, "log"))
 }
 
 // mem binds a scope-taking handler into an http.HandlerFunc.
@@ -94,12 +89,12 @@ func (s *Server) memSection(sc memoryScope, section string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) { s.handleMemorySectionPut(w, r, sc, section) }
 }
 
-// memEntry binds an entry-add handler (lessons or log).
+// memEntry binds an entry-add handler (lessons).
 func (s *Server) memEntry(sc memoryScope, section string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) { s.handleMemoryEntryPost(w, r, sc, section) }
 }
 
-// memEntryDelete binds an entry-delete handler (lessons or log).
+// memEntryDelete binds an entry-delete handler (lessons).
 func (s *Server) memEntryDelete(sc memoryScope, section string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) { s.handleMemoryEntryDelete(w, r, sc, section) }
 }
@@ -171,34 +166,37 @@ func (s *Server) ownerOptions(path string, def config.MemoryDefaults) memory.Opt
 	return job.MemoryConfig{}.Resolve(def)
 }
 
-// memoryRead loads the file bytes. A missing file returns the skeleton with
-// a zero time, so every handler sees a workable document.
-func (s *Server) memoryRead(ctx context.Context, tgt *memoryTarget) (data []byte, at time.Time, found bool, err error) {
+// memoryRead loads the file bytes and their hash. A missing file returns
+// the skeleton with a zero time and an empty hash, so every handler sees a
+// workable document.
+func (s *Server) memoryRead(ctx context.Context, tgt *memoryTarget) (data []byte, at time.Time, hash string, found bool, err error) {
 	data, info, err := s.files.Read(ctx, tgt.ws.Path, tgt.rel)
 	if errors.Is(err, files.ErrNotFound) {
-		return memory.Skeleton(), time.Time{}, false, nil
+		return memory.Skeleton(), time.Time{}, "", false, nil
 	}
 	if err != nil {
-		return nil, time.Time{}, false, err
+		return nil, time.Time{}, "", false, err
 	}
-	return data, info.MTime, true, nil
+	return data, info.MTime, info.Hash, true, nil
 }
 
-// memoryDoc reads the file into an editable Doc. A missing file starts from
-// the skeleton.
-func (s *Server) memoryDoc(ctx context.Context, tgt *memoryTarget) (*memory.Doc, error) {
-	data, _, _, err := s.memoryRead(ctx, tgt)
+// memoryDoc reads the file into an editable Doc and returns the hash that
+// it read. A missing file starts from the skeleton.
+func (s *Server) memoryDoc(ctx context.Context, tgt *memoryTarget) (*memory.Doc, string, error) {
+	data, _, hash, _, err := s.memoryRead(ctx, tgt)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	doc, _ := memory.Parse(data)
-	return doc, nil
+	return doc, hash, nil
 }
 
-// memoryWrite writes new file bytes with If-Match and sets the ETag. It
-// returns false after writing the error response.
-func (s *Server) memoryWrite(w http.ResponseWriter, r *http.Request, tgt *memoryTarget, data []byte) (files.Info, bool) {
-	info, _, err := s.files.Write(r.Context(), tgt.ws.Path, tgt.rel, data, ifMatchHeader(r))
+// memoryWrite writes new file bytes and sets the ETag. The If-Match header
+// wins; else readHash, the hash that the handler read, so a write between
+// the read and this write gives 412. A full PUT passes "". It returns false
+// after writing the error response.
+func (s *Server) memoryWrite(w http.ResponseWriter, r *http.Request, tgt *memoryTarget, data []byte, readHash string) (files.Info, bool) {
+	info, _, err := s.files.Write(r.Context(), tgt.ws.Path, tgt.rel, data, cmp.Or(ifMatchHeader(r), readHash))
 	if err != nil {
 		writeFilesErr(w, err)
 		return files.Info{}, false
@@ -220,7 +218,7 @@ func (s *Server) handleMemoryGet(w http.ResponseWriter, r *http.Request, scope m
 		writeResolveErr(w, err, "job")
 		return
 	}
-	data, at, found, err := s.memoryRead(r.Context(), tgt)
+	data, at, _, found, err := s.memoryRead(r.Context(), tgt)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -258,7 +256,7 @@ func (s *Server) handleMemoryPut(w http.ResponseWriter, r *http.Request, scope m
 			return
 		}
 	}
-	info, ok := s.memoryWrite(w, r, tgt, []byte(body.Content))
+	info, ok := s.memoryWrite(w, r, tgt, []byte(body.Content), "")
 	if !ok {
 		return
 	}
@@ -276,7 +274,7 @@ func (s *Server) handleMemoryReset(w http.ResponseWriter, r *http.Request, scope
 	if !s.requireAgentMemoryScope(w, r, tgt) {
 		return
 	}
-	info, ok := s.memoryWrite(w, r, tgt, memory.Skeleton())
+	info, ok := s.memoryWrite(w, r, tgt, memory.Skeleton(), "")
 	if !ok {
 		return
 	}
@@ -302,7 +300,7 @@ func (s *Server) handleMemoryValidate(w http.ResponseWriter, r *http.Request, sc
 	var data []byte
 	if body.Content != nil {
 		data = []byte(*body.Content)
-	} else if data, _, _, err = s.memoryRead(r.Context(), tgt); err != nil {
+	} else if data, _, _, _, err = s.memoryRead(r.Context(), tgt); err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
@@ -327,7 +325,7 @@ func (s *Server) handleMemorySectionPut(w http.ResponseWriter, r *http.Request, 
 	if !s.requireAgentMemoryScope(w, r, tgt) {
 		return
 	}
-	doc, err := s.memoryDoc(r.Context(), tgt)
+	doc, hash, err := s.memoryDoc(r.Context(), tgt)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -335,7 +333,7 @@ func (s *Server) handleMemorySectionPut(w http.ResponseWriter, r *http.Request, 
 	if section == "context" {
 		doc.SetContext(body.Body)
 	}
-	info, ok := s.memoryWrite(w, r, tgt, doc.Marshal())
+	info, ok := s.memoryWrite(w, r, tgt, doc.Marshal(), hash)
 	if !ok {
 		return
 	}
@@ -343,8 +341,7 @@ func (s *Server) handleMemorySectionPut(w http.ResponseWriter, r *http.Request, 
 	writeJSON(w, http.StatusOK, map[string]any{"path": tgt.abs, "hash": info.Hash})
 }
 
-// handleMemoryEntryPost appends one Lesson or Log entry. A Log add that
-// crosses the cap returns 422 log_over_cap and writes nothing.
+// handleMemoryEntryPost appends one lesson.
 func (s *Server) handleMemoryEntryPost(w http.ResponseWriter, r *http.Request, scope memoryScope, section string) {
 	var body struct {
 		Text string `json:"text"`
@@ -371,24 +368,13 @@ func (s *Server) handleMemoryEntryPost(w http.ResponseWriter, r *http.Request, s
 	if !s.requireAgentMemoryScope(w, r, tgt) {
 		return
 	}
-	doc, err := s.memoryDoc(r.Context(), tgt)
+	doc, hash, err := s.memoryDoc(r.Context(), tgt)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	var entry memory.Entry
-	if section == "lessons" {
-		entry = doc.AddLesson(body.At, body.Text)
-	} else {
-		entry = doc.AddLog(body.At, body.Text)
-		for _, iss := range memory.Validate(doc.Marshal(), tgt.opt) {
-			if iss.Code == "log_over_cap" {
-				writeErr(w, http.StatusUnprocessableEntity, "log_over_cap", iss.Msg)
-				return
-			}
-		}
-	}
-	info, ok := s.memoryWrite(w, r, tgt, doc.Marshal())
+	entry := doc.AddLesson(body.At, body.Text)
+	info, ok := s.memoryWrite(w, r, tgt, doc.Marshal(), hash)
 	if !ok {
 		return
 	}
@@ -398,7 +384,7 @@ func (s *Server) handleMemoryEntryPost(w http.ResponseWriter, r *http.Request, s
 	})
 }
 
-// handleMemoryEntryDelete removes one Lesson or Log entry by id.
+// handleMemoryEntryDelete removes one lesson by id.
 func (s *Server) handleMemoryEntryDelete(w http.ResponseWriter, r *http.Request, scope memoryScope, section string) {
 	eid := r.PathValue("eid")
 	tgt, err := s.memoryTarget(r, scope)
@@ -409,7 +395,7 @@ func (s *Server) handleMemoryEntryDelete(w http.ResponseWriter, r *http.Request,
 	if !s.requireAgentMemoryScope(w, r, tgt) {
 		return
 	}
-	doc, err := s.memoryDoc(r.Context(), tgt)
+	doc, hash, err := s.memoryDoc(r.Context(), tgt)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -418,7 +404,7 @@ func (s *Server) handleMemoryEntryDelete(w http.ResponseWriter, r *http.Request,
 		writeErr(w, http.StatusNotFound, "not_found", fmt.Sprintf("entry %s not found", eid))
 		return
 	}
-	info, ok := s.memoryWrite(w, r, tgt, doc.Marshal())
+	info, ok := s.memoryWrite(w, r, tgt, doc.Marshal(), hash)
 	if !ok {
 		return
 	}

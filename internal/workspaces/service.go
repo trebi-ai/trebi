@@ -1658,6 +1658,8 @@ func (s *Service) writeAgentWake(ctx context.Context, b *strings.Builder, ws *Wo
 		"- When a human asks for repeated work, propose a job in the conversation. Create it after the human agrees.",
 		"- You cannot change your own `contacts`, `kit`, `budget`, or `team`.",
 		"- To pass a problem up, use `agent escalate`.",
+		"- To find what was said or done in your other chats and jobs, use `trebi recall \"<words>\"`.",
+		"- Record a decision, a booking, a finished task, or a question that you asked with no message, with `trebi note \"<text>\" --kind decided|booked|done|asked`.",
 		"- " + opts.Chat.StyleLine(),
 	}, "\n"))
 	if team != "" && !strings.Contains(body, "{{agent_team}}") {
@@ -1731,7 +1733,7 @@ func wakeMemory(mem *runs.MemoryLaunch) string {
 		data = nil
 	}
 	doc, _ := memory.Parse(data)
-	return memory.Render(doc, mem.Opt)
+	return memory.Render(doc)
 }
 
 // portfolioLine renders one index row for a wake rollup section (Part F):

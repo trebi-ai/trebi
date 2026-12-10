@@ -195,6 +195,229 @@ func TestReadScopeWhere(t *testing.T) {
 	}
 }
 
+func TestNoteValidates(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, j := open(t)
+	long := make([]rune, 2001)
+	for i := range long {
+		long[i] = 'a'
+	}
+	for name, in := range map[string]journal.NoteInput{
+		"message kind": {OwnerID: "jb_a", Kind: journal.KindMessage, Text: "x"},
+		"unknown kind": {OwnerID: "jb_a", Kind: "nope", Text: "x"},
+		"empty text":   {OwnerID: "jb_a", Kind: journal.KindNote, Text: "  "},
+		"long text":    {OwnerID: "jb_a", Kind: journal.KindNote, Text: string(long)},
+		"long ref":     {OwnerID: "jb_a", Kind: journal.KindNote, Text: "x", Ref: string(long[:201])},
+	} {
+		if _, err := j.Note(ctx, in); !errors.Is(err, journal.ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	e, err := j.Note(ctx, journal.NoteInput{OwnerID: "jb_a", Kind: journal.KindBooked, Text: " Train booked for Dec 29 ", Ref: "trip"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Text != "Train booked for Dec 29" || e.FamilyID != "agt_ellis" || e.WorkspaceID != "ws_1" || e.Kind != journal.KindBooked || e.Ref != "trip" {
+		t.Fatalf("entry: %+v", e)
+	}
+	if n := count(t, st, `SELECT COUNT(*) FROM event_log WHERE topic = 'note.created' AND entity = 'note' AND entity_id = ?`, e.ID); n != 1 {
+		t.Fatalf("note.created rows: %d", n)
+	}
+	if got := matches(t, st, "train"); !slices.Equal(got, []string{e.ID}) {
+		t.Fatalf("match: %v", got)
+	}
+}
+
+func TestListAndRecentScope(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, j := open(t)
+	aud := audience.New(st, nil, nil)
+	larcoPlace := audience.Place{Instance: "con_wa", Room: "larco@g.us"}
+	emmaPlace := audience.Place{Instance: "con_wa", Room: "222@s.whatsapp.net"}
+	larco, err := aud.Stamp(ctx, larcoPlace, []audience.Member{"con_wa:111", "con_wa:222"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emma, err := aud.Stamp(ctx, emmaPlace, []audience.Member{"con_wa:222"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer, err := aud.Get(ctx, "ws_1", larco)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vis, err := aud.Visible(ctx, "ws_1", viewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := func(in journal.NoteInput) string {
+		in.Kind = journal.KindNote
+		e, err := j.Note(ctx, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.ID
+	}
+	emmaNote := note(journal.NoteInput{OwnerID: "agt_ellis", AudienceID: emma, Place: emmaPlace, ConversationID: "c_emma", Text: "Emma direct"})
+	larcoNote := note(journal.NoteInput{OwnerID: "jb_a", AudienceID: larco, Place: larcoPlace, ConversationID: "c_larco", Text: "Larco"})
+	jobLegacy := note(journal.NoteInput{OwnerID: "jb_a", AudienceID: audience.Legacy, Text: "legacy of a"})
+	agentLegacy := note(journal.NoteInput{OwnerID: "agt_ellis", AudienceID: audience.Legacy, Text: "legacy of agent"})
+	record := note(journal.NoteInput{OwnerID: "jb_b", Text: "household"})
+	solo := note(journal.NoteInput{OwnerID: "jb_solo", Text: "solo"})
+
+	family := []string{"agt_ellis", "jb_a", "jb_b"}
+	jobScope := journal.ReadScope{Family: family, Visible: &vis, SelfOwner: "jb_a"}
+	agentScope := journal.ReadScope{Family: family, Visible: &vis}
+	ids := func(f journal.ListFilter) []string {
+		t.Helper()
+		out, _, err := j.List(ctx, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range out {
+			got = append(got, e.ID)
+		}
+		return got
+	}
+	for name, c := range map[string]struct {
+		f    journal.ListFilter
+		want []string
+	}{
+		"job":          {journal.ListFilter{Scope: jobScope}, []string{record, jobLegacy, larcoNote}},
+		"agent":        {journal.ListFilter{Scope: agentScope}, []string{record, larcoNote}},
+		"person":       {journal.ListFilter{}, []string{solo, record, agentLegacy, jobLegacy, larcoNote, emmaNote}},
+		"owner":        {journal.ListFilter{WorkspaceID: "ws_1", Owner: "ellis/a"}, []string{jobLegacy, larcoNote}},
+		"conversation": {journal.ListFilter{ConversationID: "c_larco"}, []string{larcoNote}},
+		"room":         {journal.ListFilter{Room: "con_wa/larco@g.us"}, []string{larcoNote}},
+		"room id":      {journal.ListFilter{Room: "222@s.whatsapp.net"}, []string{emmaNote}},
+	} {
+		if got := ids(c.f); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", name, got, c.want)
+		}
+	}
+	if _, _, err := j.List(ctx, journal.ListFilter{WorkspaceID: "ws_1", Owner: "nope"}); !errors.Is(err, journal.ErrNotFound) {
+		t.Fatalf("unknown owner: %v", err)
+	}
+	page, next, err := j.List(ctx, journal.ListFilter{Limit: 4})
+	if err != nil || len(page) != 4 || next != jobLegacy {
+		t.Fatalf("page 1: %d %q %v", len(page), next, err)
+	}
+	if got := ids(journal.ListFilter{Limit: 4, Cursor: next}); !slices.Equal(got, []string{larcoNote, emmaNote}) {
+		t.Fatalf("page 2: %v", got)
+	}
+	if _, _, err := j.List(ctx, journal.ListFilter{Cursor: "jr_nope"}); !errors.Is(err, journal.ErrInvalid) {
+		t.Fatalf("bad cursor: %v", err)
+	}
+	recent, err := j.Recent(ctx, "jb_a", jobScope, 10)
+	if err != nil || len(recent) != 2 || recent[0].ID != jobLegacy || recent[1].ID != larcoNote {
+		t.Fatalf("recent: %+v %v", recent, err)
+	}
+	if recent, _ := j.Recent(ctx, "jb_a", jobScope, 1); len(recent) != 1 {
+		t.Fatalf("recent 1: %d", len(recent))
+	}
+
+	// A run deletes only a note that it reads.
+	if err := j.DeleteNote(ctx, "ws_1", emmaNote, jobScope); !errors.Is(err, journal.ErrNotFound) {
+		t.Fatalf("delete hidden: %v", err)
+	}
+	msg, err := j.Append(ctx, journal.Entry{OwnerID: "jb_a", Kind: journal.KindMessage, Dir: journal.DirIn, Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.DeleteNote(ctx, "", msg, journal.ReadScope{}); !errors.Is(err, journal.ErrNotFound) {
+		t.Fatalf("delete message: %v", err)
+	}
+	if err := j.DeleteNote(ctx, "ws_1", larcoNote, jobScope); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, st, `SELECT COUNT(*) FROM event_log WHERE topic = 'note.deleted' AND entity_id = ?`, larcoNote); n != 1 {
+		t.Fatalf("note.deleted rows: %d", n)
+	}
+	if got := matches(t, st, "larco"); len(got) != 0 {
+		t.Fatalf("deleted note stays indexed: %v", got)
+	}
+}
+
+func TestHasNoteSince(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, j := open(t)
+	at := time.Date(2026, 12, 8, 22, 0, 0, 0, time.UTC)
+	if _, err := j.Note(ctx, journal.NoteInput{OwnerID: "jb_a", RunID: "run_1", Kind: journal.KindDone, Text: "done", At: at}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		run   string
+		since time.Time
+		want  bool
+	}{
+		{"run_1", at, true},
+		{"run_1", at.Add(-time.Hour), true},
+		{"run_1", at.Add(time.Minute), false},
+		{"run_2", at.Add(-time.Hour), false},
+	} {
+		if got, err := j.HasNote(ctx, c.run, c.since); err != nil || got != c.want {
+			t.Errorf("%s since %s: %v (err %v), want %v", c.run, c.since, got, err, c.want)
+		}
+	}
+}
+
+func TestRunActed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, j := open(t)
+	add := func(e journal.Entry) {
+		t.Helper()
+		e.OwnerID = "jb_a"
+		if e.Text == "" {
+			e.Text = "x"
+		}
+		if _, err := j.Append(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(journal.Entry{RunID: "run_1", Kind: journal.KindRun})
+	add(journal.Entry{RunID: "run_1", Kind: journal.KindDone})
+	add(journal.Entry{RunID: "run_1", Kind: journal.KindMessage, Dir: journal.DirIn})
+	add(journal.Entry{RunID: "run_x", Kind: journal.KindMessage, Dir: journal.DirOut})
+	add(journal.Entry{RunID: "run_out", Kind: journal.KindMessage, Dir: journal.DirOut})
+	add(journal.Entry{RunID: "run_state", Kind: journal.KindState})
+	add(journal.Entry{RunID: "run_art", Kind: journal.KindArtifact})
+	for run, want := range map[string]bool{"run_1": false, "run_out": true, "run_state": true, "run_art": true, "run_none": false} {
+		if got, err := j.RunActed(ctx, run); err != nil || got != want {
+			t.Errorf("%s: %v (err %v), want %v", run, got, err, want)
+		}
+	}
+}
+
+func TestImportLegacyIdempotent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, j := open(t)
+	entries := []journal.LegacyEntry{
+		{ID: "aaaa0001", At: "2026-09-13 08:00", Text: "topic B crossed 0.8"},
+		{ID: "aaaa0002", At: "2026-09-14", Text: "Next: check topic A\nTwo topics."},
+		{ID: "aaaa0003", At: "2026-09-15", Text: " "},
+	}
+	n, err := j.ImportLegacy(ctx, "jb_a", "ws_1", audience.Legacy, entries)
+	if err != nil || n != 2 {
+		t.Fatalf("first import: %d %v", n, err)
+	}
+	if n, err := j.ImportLegacy(ctx, "jb_a", "ws_1", audience.Legacy, entries); err != nil || n != 0 {
+		t.Fatalf("second import: %d %v", n, err)
+	}
+	var at, aud, family string
+	if err := st.DB().QueryRow(`SELECT at, audience_id, family_id FROM journal WHERE ref = 'legacy:aaaa0001' AND kind = 'note'`).Scan(&at, &aud, &family); err != nil {
+		t.Fatal(err)
+	}
+	if at != "2026-09-13T08:00:00.000000000Z" || aud != audience.Legacy || family != "agt_ellis" {
+		t.Fatalf("row: %s %s %s", at, aud, family)
+	}
+}
+
 func open(t *testing.T) (*store.Store, *journal.Service) {
 	t.Helper()
 	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))

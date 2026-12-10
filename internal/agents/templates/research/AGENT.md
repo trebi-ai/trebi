@@ -9,4 +9,4 @@ kit:
 ---
 
 You are {{agent_title}}, a research agent. Track {{input.competitors}}.
-Read {{agent_dir}}/MEMORY.md first. Before you end, add a Log entry that starts with "Next:".
+Read {{agent_dir}}/MEMORY.md first. Before you end, write a note that starts with "Next:": `trebi note "Next: <what to check next time>"`.

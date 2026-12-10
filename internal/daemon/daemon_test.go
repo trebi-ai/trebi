@@ -787,3 +787,103 @@ func runCount(t *testing.T, st *store.Store, jobID string) int {
 	}
 	return n
 }
+
+// TestImportMemoryLogs moves the Log of each v2 MEMORY.md into notes one
+// time: job and agent notes are legacy, assistant notes are for the admins.
+func TestImportMemoryLogs(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	const v2 = "<!-- trebi memory v2. Keep these three sections in this order. Do not add other \"## \" headings. -->\n# Memory\n\n## Context\nC.\n\n## Lessons\n\n## Log\n- [2026-09-13 08:00] First.\n- [2026-09-14] Second.\n  More.\n"
+	wsPath := filepath.Join(dir, "ws")
+	for rel, body := range map[string]string{
+		"MEMORY.md":            v2,
+		"agents/a/AGENT.md":    "---\ndescription: A.\n---\n\nA.\n",
+		"agents/a/MEMORY.md":   v2,
+		"agents/a/x/JOB.md":    "---\nharness: fake\n---\n\nX.\n",
+		"agents/a/x/MEMORY.md": v2,
+	} {
+		writeFileAt(t, filepath.Join(wsPath, rel), body)
+	}
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cp := daemon.New(st, daemon.Options{Shadow: true})
+	ctx := context.Background()
+	ws, err := cp.Workspaces.Add(ctx, wsPath, "import")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobDir := filepath.Join(wsPath, "agents", "a", "x")
+
+	// A failed write leaves the flag unset.
+	if err := os.Chmod(jobDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.ImportMemoryLogs(ctx); err == nil {
+		t.Fatal("import with a read-only folder passed")
+	}
+	if err := os.Chmod(jobDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, done, _ := st.GetFlag("journal.logs_imported"); done {
+		t.Fatal("flag set after a failed file")
+	}
+
+	if err := cp.ImportMemoryLogs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, done, _ := st.GetFlag("journal.logs_imported"); !done {
+		t.Fatal("flag not set")
+	}
+	for _, rel := range []string{"MEMORY.md", "agents/a/MEMORY.md", "agents/a/x/MEMORY.md"} {
+		data, err := os.ReadFile(filepath.Join(wsPath, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := string(data); !strings.Contains(s, "trebi memory v3") || strings.Contains(s, "## Log") {
+			t.Fatalf("%s not v3:\n%s", rel, s)
+		}
+	}
+	agent, err := cp.Workspaces.JobByName(ctx, ws.ID, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobRow, err := cp.Workspaces.JobByName(ctx, ws.ID, "a/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(owner, aud string) int {
+		var n int
+		if err := st.DB().QueryRow(`SELECT COUNT(*) FROM journal WHERE owner_id = ? AND kind = 'note' AND audience_id = ? AND ref LIKE 'legacy:%'`, owner, aud).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	var admins string
+	if err := st.DB().QueryRow(`SELECT audience_id FROM journal WHERE owner_id = ?`, ws.ID).Scan(&admins); err != nil {
+		t.Fatal(err)
+	}
+	if admins == "" || admins == "legacy" {
+		t.Fatalf("assistant audience = %q", admins)
+	}
+	if a, j, w := count(agent.ID, "legacy"), count(jobRow.ID, "legacy"), count(ws.ID, admins); a != 2 || j != 2 || w != 2 {
+		t.Fatalf("notes agent=%d job=%d assistant=%d, want 2 each", a, j, w)
+	}
+	var text string
+	if err := st.DB().QueryRow(`SELECT text FROM journal WHERE owner_id = ? AND at LIKE '2026-09-14%'`, jobRow.ID).Scan(&text); err != nil || text != "Second.\nMore." {
+		t.Fatalf("text = %q, %v", text, err)
+	}
+
+	// A second start imports nothing.
+	writeFileAt(t, filepath.Join(jobDir, "MEMORY.md"), v2)
+	if err := cp.ImportMemoryLogs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(jobRow.ID, "legacy"); n != 2 {
+		t.Fatalf("second start added notes: %d", n)
+	}
+}
