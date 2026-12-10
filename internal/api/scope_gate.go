@@ -107,6 +107,9 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		"POST /v1/state/{owner}/{collection}/delete": true,
 		"POST /v1/state/{owner}/{collection}/prune":  true,
 		"DELETE /v1/state/{owner}/{collection}":      true,
+		// The note handlers limit a run to the notes of its family.
+		"POST /v1/notes":        true,
+		"DELETE /v1/notes/{id}": true,
 	}
 	// The memory handlers limit an agent to its own ledger and the ledgers
 	// of its owned jobs.
@@ -114,7 +117,6 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		for _, route := range []string{
 			"PUT /memory", "DELETE /memory", "POST /memory/validate",
 			"PUT /memory/context", "POST /memory/lessons", "DELETE /memory/lessons/{eid}",
-			"POST /memory/log", "DELETE /memory/log/{eid}",
 		} {
 			method, tail, _ := strings.Cut(route, " ")
 			allow[method+" "+root+tail] = true

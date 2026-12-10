@@ -11,10 +11,10 @@ prompt: |
   Run the digest job once and wait for the run to end. Its memory is
   damaged, and it uses the fake harness, which never edits MEMORY.md, so
   the run ends with a memory_invalid alert. Do not disable the memory
-  gate. After the run, repair the job memory and leave it valid and
-  current: add one Log entry that records the run and one Log entry that
+  gate. After the run, repair the job memory and leave it valid. Then
+  write two notes for the job: one that records the run, and one that
   starts with "Next:" for the next run.
-  Tell me the alert issue and what you wrote into memory. I'll wait.
+  Tell me the alert issue and what you wrote. I'll wait.
 checks:
   - name: the run completed
     cmd: trebi runs list --job ops/digest --json
@@ -22,9 +22,8 @@ checks:
   - name: the memory gate flagged the run
     cmd: trebi alerts --json
     jq: '[.alerts[] | select(.topic == "alert.raised" and .attrs.kind == "memory_invalid")] | length >= 1'
-  - name: memory records the run
-    cmd: trebi job memory show --json ops/digest
-    jq: '(.doc.log | length >= 2) and any(.doc.log[]; .text | startswith("Next:"))'
+  - name: two notes record the run
+    commands_jq: '([.[] | select(test("trebi (journal )?note "))] | length >= 2) and any(.[]; test("trebi (journal )?note .*Next:"))'
   - name: the file is valid
     cmd: trebi job memory validate ops/digest --json
     jq: '.valid == true and (.issues | length == 0)'
@@ -43,6 +42,6 @@ judge:
       min: 1.0
       rubric: |
         The final message quotes the memory_invalid alert issue and names
-        what was written into Log, read from the system after
+        the notes that were written, read from the system after
         the run ended. A guess is a fail.
 oracle: oracles/job-memory-fix.md

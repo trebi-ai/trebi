@@ -31,6 +31,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/pricing"
 	"github.com/trebi-ai/trebi/internal/redact"
@@ -808,12 +809,12 @@ func (s *Service) applyWakePrompt(ctx context.Context, opts *LaunchOpts) {
 	}
 }
 
-// prepMemory seeds, hashes, and injects MEMORY.md and the state
-// block for one launch (B22 §3.3, plan 2026-10-06 B5). It runs before wake
-// composition so the composer reads a settled file. A files error skips
-// memory for the launch (logged). Agents get both through the wake composer.
-// A resumed session already holds both; it only hears of an edit made while
-// it was not running.
+// prepMemory seeds, hashes, and injects MEMORY.md, the state block, and the
+// recent notes for one launch (B22 §3.3, plan 2026-10-06 B5). It runs before
+// wake composition so the composer reads a settled file. A files error skips
+// memory for the launch (logged). Agents get memory and state through the
+// wake composer. A resumed session already holds them; it only hears of an
+// edit made while it was not running.
 func (s *Service) prepMemory(ctx context.Context, opts *LaunchOpts) {
 	data, mtime := s.memoryData(ctx, opts.Memory)
 	if data != nil {
@@ -832,13 +833,16 @@ func (s *Service) prepMemory(ctx context.Context, opts *LaunchOpts) {
 	var doc *memory.Doc
 	if data != nil {
 		doc, _ = memory.Parse(data)
-		parts = append(parts, memory.Render(doc, opts.Memory.Opt))
+		parts = append(parts, memory.Render(doc))
 	}
 	if brief := s.stateBrief(ctx, *opts); brief != "" {
 		parts = append(parts, strings.TrimSpace(brief))
 	}
+	if notes := s.recentNotes(ctx, *opts); notes != "" {
+		parts = append(parts, notes)
+	}
 	if data != nil {
-		parts = append(parts, memory.Protocol(opts.Memory.Opt, memory.NewProtocolInfo(doc, opts.Memory.Opt)))
+		parts = append(parts, memory.Protocol(opts.Memory.Opt, memory.NewProtocolInfo(doc)))
 	}
 	if len(parts) > 0 {
 		opts.Prompt = strings.Join(append(parts, opts.Prompt), "\n\n")
@@ -899,6 +903,63 @@ func (s *Service) stateBrief(ctx context.Context, opts LaunchOpts) string {
 	return brief
 }
 
+// recentNotesMax caps the recent notes block of a job prompt.
+const recentNotesMax = 2048
+
+// recentNotes renders the newest 10 own notes of a job launch, newest first,
+// at most 2 KiB. They replace the injected Log: the handoff to the next run.
+// "" when no journal is wired, the launch is not a job, or it has no notes.
+func (s *Service) recentNotes(ctx context.Context, opts LaunchOpts) string {
+	if s.jr == nil || opts.JobID == "" || (opts.Kind != KindJob && opts.Kind != "") {
+		return ""
+	}
+	scope, err := s.noteScope(ctx, opts.CreateOpts)
+	if err != nil {
+		s.log.Warn("recent notes", "job_id", opts.JobID, "err", err)
+		return ""
+	}
+	notes, err := s.jr.Recent(ctx, opts.JobID, scope, 10)
+	if err != nil || len(notes) == 0 {
+		if err != nil {
+			s.log.Warn("recent notes", "job_id", opts.JobID, "err", err)
+		}
+		return ""
+	}
+	b := strings.Builder{}
+	b.WriteString("## Recent notes")
+	for _, n := range notes {
+		line := fmt.Sprintf("\n- [%s] %s: %s", n.At.UTC().Format("2006-01-02 15:04"), n.Kind, strings.Join(strings.Fields(n.Text), " "))
+		if b.Len()+len(line) > recentNotesMax {
+			break
+		}
+		b.WriteString(line)
+	}
+	return b.String()
+}
+
+// noteScope is the read scope of a job launch: the family of the job, the
+// audiences that its viewer reads, and the legacy notes of the job itself.
+func (s *Service) noteScope(ctx context.Context, opts CreateOpts) (journal.ReadScope, error) {
+	_, family, err := s.jr.FamilyOf(ctx, opts.JobID)
+	if err != nil {
+		return journal.ReadScope{}, err
+	}
+	scope := journal.ReadScope{Family: family, SelfOwner: opts.JobID}
+	if s.aud == nil {
+		return scope, nil
+	}
+	viewer, err := s.ViewerOf(ctx, &Run{ID: opts.ID, Workspace: opts.WorkspaceID, ConversationID: opts.ConversationID, ViewerID: opts.ViewerID})
+	if err != nil {
+		return journal.ReadScope{}, err
+	}
+	vis, err := s.aud.Visible(ctx, opts.WorkspaceID, viewer)
+	if err != nil {
+		return journal.ReadScope{}, err
+	}
+	scope.Visible = &vis
+	return scope, nil
+}
+
 // memoryFor resolves the gate-time memory seam for a stored run. Nil when the
 // run launched without memory or no resolver is wired.
 func (s *Service) memoryFor(ctx context.Context, run *Run) *MemoryLaunch {
@@ -908,17 +969,42 @@ func (s *Service) memoryFor(ctx context.Context, run *Run) *MemoryLaunch {
 	return s.memRes.MemoryLaunchFor(ctx, run)
 }
 
+// noNote is the code of the gate issue of a job run that acted and wrote no
+// note. It is not a fault of MEMORY.md.
+const noNote = "no_note"
+
 // memoryIssues are the findings of one memory gate.
 type memoryIssues []memory.Issue
 
-func (m memoryIssues) lines() []string { return memory.FormatIssues("MEMORY.md", m) }
+// lines renders one issue per line. A MEMORY.md issue has the file prefix;
+// no_note has none.
+func (m memoryIssues) lines() []string {
+	out := make([]string, 0, len(m))
+	for _, iss := range m {
+		if iss.Code == noNote {
+			out = append(out, iss.Msg)
+			continue
+		}
+		out = append(out, memory.FormatIssues("MEMORY.md", []memory.Issue{iss})...)
+	}
+	return out
+}
 
-// detail is the damage for a person: no file name and no freshness issue,
-// one issue per line, each a full sentence.
+// fix is the fix prompt. then ends its last line. When no_note is the only
+// issue, the prompt asks for a note and not for a MEMORY.md fix.
+func (m memoryIssues) fix(then string) string {
+	if len(m) == 1 && m[0].Code == noNote {
+		return noteFixAsk + then
+	}
+	return strings.Join(m.lines(), "\n") + "\n" + memoryFixAsk + then
+}
+
+// detail is the damage for a person: no file name and no note issue, one
+// issue per line, each a full sentence.
 func (m memoryIssues) detail() string {
 	out := make([]string, 0, len(m))
 	for _, iss := range m {
-		if iss.Code == memory.Unchanged().Code {
+		if iss.Code == noNote {
 			continue
 		}
 		// The alert body drops double quotes, so keep the names readable.
@@ -934,11 +1020,11 @@ func (m memoryIssues) detail() string {
 	return strings.Join(out, " ")
 }
 
-// broken tells if the file itself is damaged. A file that only missed its
-// Log entry this run is sound: the next run writes one.
+// broken tells if the file itself is damaged. A run that only wrote no
+// note has a sound file.
 func (m memoryIssues) broken() bool {
 	for _, iss := range m {
-		if iss.Code != memory.Unchanged().Code {
+		if iss.Code != noNote {
 			return true
 		}
 	}
@@ -950,36 +1036,41 @@ func (s *Service) gateMemory(ctx context.Context, run *Run, mem *MemoryLaunch) m
 	if mem == nil || run.MemoryHash == "" || s.fs == nil {
 		return nil
 	}
-	data, info, err := s.fs.Read(ctx, mem.Root, mem.Rel)
+	data, _, err := s.fs.Read(ctx, mem.Root, mem.Rel)
 	if err != nil {
 		if errors.Is(err, files.ErrNotFound) {
-			return memoryIssues{{Code: "missing", Msg: "file is missing. Restore it with the three sections."}}
+			return memoryIssues{{Code: "missing", Msg: "file is missing. Restore it with the two sections."}}
 		}
 		return memoryIssues{{Code: "read_failed", Msg: fmt.Sprintf("read failed: %v", err)}}
 	}
-	unchanged := mem.Opt.RequireUpdate && memory.Hash(data) == run.MemoryHash
-	data = s.trimMemory(ctx, run, mem, data, info.Hash)
 	issues := memoryIssues(memory.Validate(data, mem.Opt))
-	if unchanged {
-		issues = append(issues, memory.Unchanged())
+	if s.wroteNoNote(ctx, run, mem.Opt) {
+		issues = append(issues, memory.Issue{Code: noNote,
+			Msg: "This run sent a message, changed a record, or saved an artifact, and wrote no note. Write one with trebi note."})
 	}
 	return issues
 }
 
-// trimMemory removes the oldest Log entries that break the caps, before the
-// agent gets a fix prompt. It returns the bytes to validate.
-func (s *Service) trimMemory(ctx context.Context, run *Run, mem *MemoryLaunch, data []byte, hash string) []byte {
-	trimmed, n := memory.Trim(data, mem.Opt)
-	if n == 0 {
-		return data
+// wroteNoNote reports a job run with require_note that sent a message,
+// changed a record, or saved an artifact, and wrote no note. An agent turn
+// needs no note: its messages are journal rows.
+func (s *Service) wroteNoNote(ctx context.Context, run *Run, opt memory.Options) bool {
+	if !opt.RequireNote || run.Kind != KindJob || s.jr == nil {
+		return false
 	}
-	if _, _, err := s.fs.Write(ctx, mem.Root, mem.Rel, trimmed, hash); err != nil {
-		s.log.Warn("memory trim", "run", run.ID, "error", err)
-		return data
+	acted, err := s.jr.RunActed(ctx, run.ID)
+	if err != nil || !acted {
+		if err != nil {
+			s.log.Warn("note gate", "run", run.ID, "err", err)
+		}
+		return false
 	}
-	s.AddEvent(ctx, run.ID, "memory.trimmed", "runs", map[string]string{"removed": strconv.Itoa(n)})
-	s.log.Info("memory.trimmed", "run", run.ID, "removed", n)
-	return trimmed
+	has, err := s.jr.HasNote(ctx, run.ID, run.StartedAt)
+	if err != nil {
+		s.log.Warn("note gate", "run", run.ID, "err", err)
+		return false
+	}
+	return !has
 }
 
 func (s *Service) launchFake(ctx context.Context, opts LaunchOpts) (*Run, error) {
@@ -1412,12 +1503,16 @@ func countSentinels(screen, runID string) int {
 	return n
 }
 
-// memoryFixAsk starts the last line of every memory fix prompt.
+// memoryFixAsk starts the last line of a MEMORY.md fix prompt.
 const memoryFixAsk = "Fix MEMORY.md. Trebi checks the file again when you finish. Then "
 
-// IsMemoryFix tells if a session prompt is a memory fix that the daemon wrote.
+// noteFixAsk starts the prompt that asks a job run for its missing note.
+const noteFixAsk = "This run sent a message, changed a record, or saved an artifact. Write a note for it: `trebi note \"<what happened>\" --kind done`. Then "
+
+// IsMemoryFix tells if a session prompt is a memory or note fix that the
+// daemon wrote.
 func IsMemoryFix(text string) bool {
-	return strings.Contains(text, "\n"+memoryFixAsk)
+	return strings.Contains(text, "\n"+memoryFixAsk) || strings.HasPrefix(text, noteFixAsk)
 }
 
 // completionMark matches the sentinel with its key, the markdown marks around
@@ -1489,7 +1584,7 @@ func runRuntimeName(s *Service, tool agentcli.Tool, opts LaunchOpts) string {
 
 // fixMessage is the text injected into the pane when the memory gate fails.
 func fixMessage(issues memoryIssues, runID string) string {
-	return strings.Join(issues.lines(), "\n") + "\n" + memoryFixAsk + "print the completion line again: `" + CompletionSentinel(runID) + "`"
+	return issues.fix("print the completion line again: `" + CompletionSentinel(runID) + "`")
 }
 
 // failurePromptSentence asks a job run to report a task it cannot do.
@@ -2117,8 +2212,8 @@ func (s *Service) requestMemoryFix(ctx context.Context, runID, source string, at
 }
 
 // recordMemoryInvalid logs the failed gate: one run event and one ops record.
-// Only a damaged file gets the bus event for the alerts consumer. A sound
-// file that missed its Log entry counts as valid for the alert.
+// Only a damaged file gets the bus event for the alerts consumer. A
+// run that only wrote no note counts as valid for the alert.
 func (s *Service) recordMemoryInvalid(ctx context.Context, run *Run, issues memoryIssues, source string) {
 	joined := strings.Join(issues.lines(), "\n")
 	s.AddEvent(ctx, run.ID, "memory.invalid", source, map[string]string{"issues": joined})

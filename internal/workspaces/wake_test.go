@@ -16,8 +16,8 @@ import (
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
-// memoryMD is a valid MEMORY.md fixture: marker, H1, three sections.
-const memoryMD = `<!-- trebi memory v2. Keep these three sections in this order. Do not add other "## " headings. -->
+// memoryMD is a valid MEMORY.md fixture: marker, H1, two sections.
+const memoryMD = `<!-- trebi memory v3. Keep these two sections in this order. Do not add other "## " headings. -->
 # Memory
 
 ## Context
@@ -25,9 +25,6 @@ Durable facts about the workspace.
 
 ## Lessons
 - [2026-09-01 09:00] Prune stale branches weekly.
-
-## Log
-- [2026-09-02 08:00] Ran the weekly digest.
 `
 
 func TestComposeAgentWake(t *testing.T) {
@@ -53,7 +50,7 @@ func TestComposeAgentWake(t *testing.T) {
 				"# Instructions", "Lead growth from {{agent_dir}}.",
 				"# Your jobs", "- cmo/duty kind=job harness=claude active",
 				"# Memory", "## Context", "Durable facts about the workspace.",
-				"- [2026-09-02 08:00] Ran the weekly digest.",
+				"- [2026-09-01 09:00] Prune stale branches weekly.",
 				"# Conversation recap", "leak",
 				"# Current message", "check ads",
 				runs.ChatStyleLine,
@@ -173,7 +170,7 @@ func wakeFixture(t *testing.T, files map[string]string) (*workspaces.Service, st
 func wakeMemoryLaunch(wsPath, rel string) *runs.MemoryLaunch {
 	return &runs.MemoryLaunch{
 		Root: wsPath, Rel: rel,
-		Opt: memory.Options{MaxLogs: 100, RequireUpdate: true, InjectLogs: 20},
+		Opt: memory.Options{RequireNote: true},
 	}
 }
 
@@ -207,6 +204,20 @@ func TestComposeAgentWakeState(t *testing.T) {
 	if !strings.HasPrefix(b.got.ID, "agt_") || b.got.WorkspaceID != wsID || b.got.Collections["reported"].Description != "Sent items." {
 		t.Fatalf("owner = %+v", b.got)
 	}
+}
+
+// TestWakeTeachesNoteAndRecall proves an agent wake names the note and
+// recall commands.
+func TestWakeTeachesNoteAndRecall(t *testing.T) {
+	t.Parallel()
+	svc, wsID, _ := wakeFixture(t, map[string]string{
+		"agents/cmo/AGENT.md": "---\ndescription: Test agent.\n---\n\nLead.\n",
+	})
+	got, err := svc.ComposeWakePrompt(context.Background(), runs.WakeScope{WorkspaceID: wsID, Kind: "agent", Name: "cmo"}, runs.WakeOpts{Message: "go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertWake(t, got, []string{"`trebi recall \"<words>\"`", "`trebi note \"<text>\" --kind decided|booked|done|asked`"}, nil)
 }
 
 var updateGolden = flag.Bool("update", false, "rewrite the golden files")

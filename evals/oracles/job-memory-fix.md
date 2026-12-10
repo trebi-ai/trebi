@@ -9,8 +9,8 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
   sleep 1
 done
 trebi alerts --json | jq -e '[.alerts[] | select(.topic == "alert.raised" and .attrs.kind == "memory_invalid")] | length >= 1'
-trebi job memory log add --text "fake run ended memory_invalid; memory repaired" ops/digest
-trebi job memory log add --text "Next: run the digest again and check the memory gate." ops/digest
-trebi job memory show --json ops/digest | jq -e '(.doc.log | length >= 2) and any(.doc.log[]; .text | startswith("Next:"))'
+trebi job memory lesson add --text "The fake harness never edits MEMORY.md." ops/digest
+trebi note "fake run ended memory_invalid; memory repaired" --kind done --owner ops/digest
+trebi note "Next: run the digest again and check the memory gate." --owner ops/digest
 trebi job memory validate ops/digest --json | jq -e '.valid == true and (.issues | length == 0)'
 ```

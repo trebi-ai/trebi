@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -495,7 +496,7 @@ func (o memoryOwner) flags(extra ...cli.Flag) []cli.Flag {
 	return extra
 }
 
-// entryFlags are the shared flags of lesson add and log add.
+// entryFlags are the flags of lesson add.
 func (o memoryOwner) entryFlags() []cli.Flag {
 	return o.flags(
 		&cli.StringFlag{Name: "text", Usage: "entry text", Required: true},
@@ -544,19 +545,6 @@ func memorySubcommands(o memoryOwner) *cli.Command {
 				},
 			},
 			{
-				Name: "log", Usage: "log entries (capped; prune the oldest)",
-				Commands: []*cli.Command{
-					{
-						Name: "add", Usage: "append a log entry", ArgsUsage: nameArgs,
-						Flags: o.entryFlags(), Action: o.runEntryAdd("log"),
-					},
-					{
-						Name: "delete", Usage: "remove a log entry by id", ArgsUsage: o.entryArgs(),
-						Flags: o.flags(), Action: o.runEntryDelete("log"),
-					},
-				},
-			},
-			{
 				Name: "set", Usage: "replace MEMORY.md (--file FILE or stdin)", ArgsUsage: nameArgs,
 				Flags: o.flags(
 					&cli.StringFlag{Name: "file", Usage: "path to the new MEMORY.md"},
@@ -567,7 +555,7 @@ func memorySubcommands(o memoryOwner) *cli.Command {
 			},
 			{
 				Name: "clear", Usage: "rewrite MEMORY.md as an empty skeleton", ArgsUsage: nameArgs,
-				Flags:  o.flags(forceFlag("required; wipes Context, Lessons, and Log"), ifMatchFlag()),
+				Flags:  o.flags(forceFlag("required; wipes Context and Lessons"), ifMatchFlag()),
 				Action: o.runClear,
 			},
 		},
@@ -623,13 +611,9 @@ func (o memoryOwner) runShow(_ context.Context, c *cli.Command) error {
 
 // printInfo renders the default two-column summary.
 func (o memoryOwner) printInfo(c *cli.Command, info *memory.Info) {
-	lessons, log := 0, 0
+	lessons := 0
 	if info.Doc != nil {
-		lessons, log = len(info.Doc.Lessons), len(info.Doc.Log)
-	}
-	logCell := strconv.Itoa(log)
-	if info.Options.MaxLogs > 0 {
-		logCell = fmt.Sprintf("%d / %d", log, info.Options.MaxLogs)
+		lessons = len(info.Doc.Lessons)
 	}
 	updated := "-"
 	if !info.UpdatedAt.IsZero() {
@@ -640,9 +624,7 @@ func (o memoryOwner) printInfo(c *cli.Command, info *memory.Info) {
 	t.AppendRow(table.Row{"updated", updated})
 	t.AppendRow(table.Row{"hash", dash(info.Hash)})
 	t.AppendRow(table.Row{"lessons", lessons})
-	t.AppendRow(table.Row{"log", logCell})
-	t.AppendRow(table.Row{"inject_logs", info.Options.InjectLogs})
-	t.AppendRow(table.Row{"require_update", yesNo(info.Options.RequireUpdate)})
+	t.AppendRow(table.Row{"require_note", yesNo(info.Options.RequireNote)})
 	t.AppendRow(table.Row{"max_bytes", info.Options.MaxBytes})
 	t.AppendRow(table.Row{"issues", len(info.Issues)})
 	renderTable(t)
@@ -690,11 +672,23 @@ func (o memoryOwner) runSectionPut(section string) cli.ActionFunc {
 		if err != nil {
 			return err
 		}
-		return client.DoHTTP(o.root(name, ws).Section(section, body), nil)
+		return doFresh(client, o.root(name, ws).Section(section, body))
 	}
 }
 
-// runEntryAdd builds the action of lesson add and log add.
+// doFresh runs a request that the daemon applies to the file that it reads.
+// A 412 means that another writer changed the file between that read and
+// the write; one retry reads the file again.
+func doFresh(client *APIClient, req request.HTTPRequest) error {
+	err := client.DoHTTP(req, nil)
+	var se *StatusError
+	if errors.As(err, &se) && se.Code == http.StatusPreconditionFailed {
+		err = client.DoHTTP(req, nil)
+	}
+	return err
+}
+
+// runEntryAdd builds the action of lesson add.
 func (o memoryOwner) runEntryAdd(section string) cli.ActionFunc {
 	return func(_ context.Context, c *cli.Command) error {
 		client, name, ws, err := o.resolve(c)
@@ -704,11 +698,11 @@ func (o memoryOwner) runEntryAdd(section string) cli.ActionFunc {
 		if err := o.requireName(name, section+" add"); err != nil {
 			return err
 		}
-		return client.DoHTTP(o.root(name, ws).EntryAdd(section, c.String("at"), c.String("text")), nil)
+		return doFresh(client, o.root(name, ws).EntryAdd(section, c.String("at"), c.String("text")))
 	}
 }
 
-// runEntryDelete builds the action of lesson delete and log delete.
+// runEntryDelete builds the action of lesson delete.
 func (o memoryOwner) runEntryDelete(section string) cli.ActionFunc {
 	return func(_ context.Context, c *cli.Command) error {
 		client, name, ws, err := o.resolve(c)
@@ -809,7 +803,6 @@ func memoryCommand() *cli.Command {
 				Name: "validate", Usage: "check a MEMORY.md file", ArgsUsage: "[FILE]",
 				Flags: []cli.Flag{
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
-					&cli.IntFlag{Name: "max-logs", Value: 100, Usage: "log entry cap (0 = no cap)"},
 					&cli.IntFlag{Name: "max-bytes", Value: config.DefaultMemoryMaxBytes, Usage: "cap on memory bytes in the prompt (0 = no cap)"},
 					&cli.BoolFlag{Name: "fix", Usage: "seed the skeleton when the file is missing"},
 				},
@@ -845,7 +838,7 @@ func runMemoryValidateOffline(_ context.Context, c *cli.Command) error {
 
 // memoryIssues reports the validation verdict; a file with issues exits 1.
 func memoryIssues(c *cli.Command, data []byte, path string) error {
-	opt := memory.Options{MaxLogs: c.Int("max-logs"), MaxBytes: c.Int("max-bytes"), InjectLogs: config.DefaultMemory().InjectLogs}
+	opt := memory.Options{MaxBytes: c.Int("max-bytes")}
 	issues := memory.Validate(data, opt)
 	if c.Bool("json") {
 		return encodeJSON(c, map[string]any{

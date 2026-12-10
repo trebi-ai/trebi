@@ -2,8 +2,10 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -39,6 +41,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/launch"
 	"github.com/trebi-ai/trebi/internal/machines"
+	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/mobile"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/onboarding"
@@ -581,6 +584,9 @@ func (c *ControlPlane) Start(parent context.Context) {
 	}
 	c.syncEmailAddresses(ctx)
 	c.syncMachine(ctx) // a new workspace then gets the self machine
+	if err := c.importMemoryLogs(ctx); err != nil {
+		c.log.Warn("journal import", "err", err)
+	}
 
 	// A row left in a turn is paused when it can continue, else closed. A
 	// visor session can still run its turn.
@@ -857,6 +863,87 @@ func (c *ControlPlane) syncEmailAddresses(ctx context.Context) {
 	if err := c.Email.SyncAddresses(ctx, refs); err != nil {
 		c.log.Warn("email sync", "error", err)
 	}
+}
+
+// logsImportedFlag marks that the Log entries of each MEMORY.md are notes.
+const logsImportedFlag = "journal.logs_imported"
+
+// importMemoryLogs moves the Log entries of each v2 MEMORY.md into legacy
+// notes, one time, and writes each file back as v3. A failed file keeps the
+// flag unset, so the next start tries again.
+func (c *ControlPlane) importMemoryLogs(ctx context.Context) error {
+	if _, done, err := c.Store.GetFlag(logsImportedFlag); err != nil || done {
+		return err
+	}
+	list, err := c.Workspaces.List(ctx)
+	if err != nil {
+		return err
+	}
+	admins, err := c.Audience.Stamp(ctx, audience.Place{}, []audience.Member{audience.Admins})
+	if err != nil {
+		return err
+	}
+	var nFiles, notes, failed int
+	for _, ws := range list {
+		type target struct{ owner, dir, aud string }
+		targets := []target{{ws.ID, ws.Path, admins}}
+		rows, err := c.Workspaces.ListJobs(ctx, ws.ID)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			targets = append(targets, target{row.ID, filepath.Dir(row.Path), audience.Legacy})
+		}
+		for _, t := range targets {
+			n, done, err := c.importMemoryLog(ctx, ws.ID, ws.Path, t.dir, t.owner, t.aud)
+			if err != nil {
+				failed++
+				c.log.Warn("journal import file", "workspace", ws.ID, "owner", t.owner, "err", err)
+				continue
+			}
+			if done {
+				nFiles++
+				notes += n
+			}
+		}
+	}
+	c.log.Info("journal.imported", "files", nFiles, "notes", notes, "failed", failed)
+	if failed > 0 {
+		return fmt.Errorf("%d memory files failed", failed)
+	}
+	return c.Store.SetFlag(logsImportedFlag, time.Now().UTC().Format(time.RFC3339))
+}
+
+// importMemoryLog imports the Log of one MEMORY.md. It reports false when
+// the file is missing or has no Log.
+func (c *ControlPlane) importMemoryLog(ctx context.Context, wsID, root, dir, owner, aud string) (int, bool, error) {
+	rel, err := filepath.Rel(root, filepath.Join(dir, "MEMORY.md"))
+	if err != nil {
+		return 0, false, err
+	}
+	data, info, err := c.Files.Read(ctx, root, rel)
+	if errors.Is(err, files.ErrNotFound) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	rest, entries := memory.SplitLegacyLog(data)
+	if bytes.Equal(rest, data) {
+		return 0, false, nil
+	}
+	legacy := make([]journal.LegacyEntry, len(entries))
+	for i, e := range entries {
+		legacy[i] = journal.LegacyEntry{ID: e.ID, At: e.At, Text: e.Text}
+	}
+	n, err := c.Journal.ImportLegacy(ctx, owner, wsID, aud, legacy)
+	if err != nil {
+		return 0, false, err
+	}
+	if _, _, err := c.Files.Write(ctx, root, rel, rest, info.Hash); err != nil {
+		return 0, false, err
+	}
+	return n, true, nil
 }
 
 // draining reports the persisted drain flag. Shadow is a process-lifetime

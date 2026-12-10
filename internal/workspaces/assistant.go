@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
-	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/memory"
@@ -142,12 +141,8 @@ func (s *Service) AssistantMemory(_ context.Context, workspaceID string) (string
 	if err != nil {
 		data = nil
 	}
-	def := config.DefaultMemory()
-	if c, cerr := config.Load(); cerr == nil {
-		def = c.Defaults.Memory
-	}
 	doc, _ := memory.Parse(data)
-	return memory.Render(doc, job.MemoryConfig{}.Resolve(def)), nil
+	return memory.Render(doc), nil
 }
 
 // AssistantSettingsChanged reports whether the watcher must still emit

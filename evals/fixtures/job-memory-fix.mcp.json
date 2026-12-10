@@ -1,0 +1,26 @@
+[
+  {
+    "role": "tool",
+    "name": "mcp__trebi__job",
+    "content": "{\"action\": \"run\", \"input\": {\"name\": \"ops/digest\", \"wait\": true}}"
+  },
+  {
+    "role": "tool",
+    "name": "mcp__trebi__job",
+    "content": "{\"action\": \"memory_lesson_add\", \"input\": {\"name\": \"ops/digest\", \"text\": \"The fake harness never edits MEMORY.md.\"}}"
+  },
+  {
+    "role": "tool",
+    "name": "mcp__trebi__journal",
+    "content": "{\"action\": \"note\", \"input\": {\"owner\": \"ops/digest\", \"workspace\": \"ops\", \"kind\": \"done\", \"text\": \"fake run ended memory_invalid; memory repaired\"}}"
+  },
+  {
+    "role": "tool",
+    "name": "mcp__trebi__journal",
+    "content": "{\"action\": \"note\", \"input\": {\"owner\": \"ops/digest\", \"workspace\": \"ops\", \"text\": \"Next: run the digest again.\"}}"
+  },
+  {
+    "role": "assistant",
+    "content": "Done."
+  }
+]

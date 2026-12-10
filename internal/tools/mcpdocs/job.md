@@ -251,7 +251,7 @@ Read the structured memory file of one job. The response carries `content`, `doc
 ### memory_set
 Replace the whole MEMORY.md of one job. The daemon returns `validation` with the issues unless `force` is true.
 - `name` (string, required): job name.
-- `content` (string, required): full file text. Keep the three sections in order: Context, Lessons, Log. Keep records in `trebi state`, not in memory.
+- `content` (string, required): full file text. Keep the two sections in order: Context, Lessons. Record what a run did with `journal.note`. Keep records in `trebi state`, not in memory.
 - `workspace` (string, optional): workspace id.
 - `if_match` (string, optional): current hash from `memory_show`; a stale value returns 412.
 - `force` (boolean, optional): write the file even when it has validation issues.
@@ -279,19 +279,6 @@ Append one lesson to job memory. Lessons carry a stamp and are never pruned by a
 Remove one lesson from job memory. Destructive.
 - `name` (string, required): job name.
 - `entry_id` (string, required): lesson id from `memory_show`.
-- `workspace` (string, optional): workspace id.
-
-### memory_add
-Append one entry to the Log section of job memory. The call returns 422 `log_over_cap` when the Log is full.
-- `name` (string, required): job name.
-- `text` (string, required): entry text.
-- `at` (string, optional): entry stamp, `YYYY-MM-DD HH:MM` or `YYYY-MM-DD`; defaults to now.
-- `workspace` (string, optional): workspace id.
-
-### memory_delete
-Remove one Log entry from job memory. Destructive.
-- `name` (string, required): job name.
-- `entry_id` (string, required): log entry id from `memory_show`.
 - `workspace` (string, optional): workspace id.
 
 ### memory_clear

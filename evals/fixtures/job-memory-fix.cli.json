@@ -1,0 +1,26 @@
+[
+  {
+    "role": "tool",
+    "name": "Bash",
+    "content": "{\"command\": \"trebi job run ops/digest --wait --timeout 1m\"}"
+  },
+  {
+    "role": "tool",
+    "name": "Bash",
+    "content": "{\"command\": \"trebi job memory lesson add --text \\\"The fake harness never edits MEMORY.md.\\\" ops/digest\"}"
+  },
+  {
+    "role": "tool",
+    "name": "Bash",
+    "content": "{\"command\": \"trebi note \\\"fake run ended memory_invalid; memory repaired\\\" --kind done --owner ops/digest\"}"
+  },
+  {
+    "role": "tool",
+    "name": "Bash",
+    "content": "{\"command\": \"trebi note \\\"Next: run the digest again.\\\" --owner ops/digest\"}"
+  },
+  {
+    "role": "assistant",
+    "content": "Done."
+  }
+]

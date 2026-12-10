@@ -663,6 +663,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeHooks(mux)
 	s.routeMobile(mux)
 	s.routeState(mux)
+	s.routeJournal(mux)
 	s.routeArtifacts(mux)
 	s.routeDecisions(mux)
 	s.routeConnectorOperations(mux)

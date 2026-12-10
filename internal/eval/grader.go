@@ -380,6 +380,8 @@ func cliAliases(tool, action string) []string {
 	switch tool {
 	case "run":
 		return []string{"runs " + action}
+	case "journal":
+		return []string{strings.ReplaceAll(action, "_", " ")}
 	case "event":
 		switch action {
 		case "rules_test", "rules_fire":
@@ -415,11 +417,10 @@ func cliAliases(tool, action string) []string {
 
 // renamedActions maps a canonical action to the CLI alias it replaced (A4).
 var renamedActions = map[string]string{ //nolint:gochecknoglobals // static rename table, never mutated
-	"create":        "add",
-	"delete":        "remove",
-	"memory_delete": "memory remove",
-	"refresh":       "update",
-	"logs":          "log",
+	"create":  "add",
+	"delete":  "remove",
+	"refresh": "update",
+	"logs":    "log",
 }
 
 func jqTruthy(expr string, data []byte) (ok bool, detail string, err error) {

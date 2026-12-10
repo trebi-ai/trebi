@@ -331,11 +331,12 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "memory.context_set", Bus: false, Log: true},
 		{Name: "memory.lesson_added", Bus: false, Log: true},
 		{Name: "memory.lesson_removed", Bus: false, Log: true},
-		{Name: "memory.log_added", Bus: false, Log: true},
-		{Name: "memory.log_removed", Bus: false, Log: true},
-		{Name: "memory.trimmed", Bus: false, Log: true},
 		{Name: "memory.invalid", Bus: true, Log: true},
 		{Name: "memory.valid", Bus: true, Log: true},
+		// journal notes and the one-time import of the old MEMORY.md Log
+		{Name: "note.created", Bus: true, Log: true},
+		{Name: "note.deleted", Bus: true, Log: true},
+		{Name: "journal.imported", Bus: false, Log: true},
 		// state
 		{Name: "state.changed", Bus: true, Log: true},
 		{Name: "state.swept", Bus: false, Log: true},

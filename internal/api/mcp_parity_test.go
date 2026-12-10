@@ -291,6 +291,7 @@ func mcpTestMux() *http.ServeMux {
 	s.routeSecrets(mux)
 	s.routeSkills(mux)
 	s.routeState(mux)
+	s.routeJournal(mux)
 	s.routeSystem(mux)
 	s.routeWorkspaces(mux)
 	return mux

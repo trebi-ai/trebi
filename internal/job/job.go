@@ -409,31 +409,18 @@ func equalBudget(a, b *BudgetYAML) bool {
 }
 
 // MemoryConfig is the parsed memory frontmatter. Nil pointers mean unset;
-// Resolve fills them from config. Explicit zeros stay (max_logs 0 = no cap).
+// Resolve fills them from config. Explicit zeros stay (max_bytes 0 = no cap).
 type MemoryConfig struct {
-	Enabled       bool
-	MaxLogs       *int
-	RequireUpdate *bool
-	InjectLogs    *int
-	MaxBytes      *int
+	Enabled     bool
+	RequireNote *bool
+	MaxBytes    *int
 }
 
 // Resolve returns the effective options after config defaults.
 func (m MemoryConfig) Resolve(cfg config.MemoryDefaults) memory.Options {
-	opt := memory.Options{
-		MaxLogs:       cfg.MaxLogs,
-		RequireUpdate: cfg.RequireUpdate,
-		InjectLogs:    cfg.InjectLogs,
-		MaxBytes:      cfg.MaxBytes,
-	}
-	if m.MaxLogs != nil {
-		opt.MaxLogs = *m.MaxLogs
-	}
-	if m.RequireUpdate != nil {
-		opt.RequireUpdate = *m.RequireUpdate
-	}
-	if m.InjectLogs != nil {
-		opt.InjectLogs = *m.InjectLogs
+	opt := memory.Options{RequireNote: cfg.RequireNote, MaxBytes: cfg.MaxBytes}
+	if m.RequireNote != nil {
+		opt.RequireNote = *m.RequireNote
 	}
 	if m.MaxBytes != nil {
 		opt.MaxBytes = *m.MaxBytes
@@ -1465,30 +1452,23 @@ func memoryFromMap(m map[string]any) (MemoryConfig, error) {
 	cfg := MemoryConfig{Enabled: true}
 	for k, v := range m {
 		switch k {
-		case "max_logs", "inject_logs", "max_bytes":
+		case "max_bytes":
 			n, err := memoryInt(k, v)
 			if err != nil {
 				return MemoryConfig{}, err
 			}
-			switch k {
-			case "max_logs":
-				cfg.MaxLogs = &n
-			case "inject_logs":
-				cfg.InjectLogs = &n
-			default:
-				if n < 0 {
-					return MemoryConfig{}, fmt.Errorf("max_bytes: must be >= 0, got %d", n)
-				}
-				cfg.MaxBytes = &n
+			if n < 0 {
+				return MemoryConfig{}, fmt.Errorf("max_bytes: must be >= 0, got %d", n)
 			}
-		case "require_update":
+			cfg.MaxBytes = &n
+		case "require_note":
 			b, ok := v.(bool)
 			if !ok {
-				return MemoryConfig{}, fmt.Errorf("require_update: expected bool, got %T", v)
+				return MemoryConfig{}, fmt.Errorf("require_note: expected bool, got %T", v)
 			}
-			cfg.RequireUpdate = &b
+			cfg.RequireNote = &b
 		default:
-			return MemoryConfig{}, fmt.Errorf("unknown key %q (known: max_logs, require_update, inject_logs, max_bytes)", k)
+			return MemoryConfig{}, fmt.Errorf("unknown key %q (known: require_note, max_bytes)", k)
 		}
 	}
 	return cfg, nil

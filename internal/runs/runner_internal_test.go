@@ -21,16 +21,17 @@ import (
 func TestMemoryIssues(t *testing.T) {
 	t.Parallel()
 	missing := memory.Issue{Code: "missing_section", Line: 8, Msg: `missing section "## Lessons"`}
+	noteIssue := memory.Issue{Code: noNote, Msg: "wrote no note."}
 	cases := []struct {
 		name   string
 		in     memoryIssues
 		broken bool
 		detail string
 	}{
-		{"unchanged only", memoryIssues{memory.Unchanged()}, false, ""},
-		{"damage and unchanged", memoryIssues{missing, memory.Unchanged()}, true, `Line 8: missing section '## Lessons'.`},
+		{"no note only", memoryIssues{noteIssue}, false, ""},
+		{"damage and no note", memoryIssues{missing, noteIssue}, true, `Line 8: missing section '## Lessons'.`},
 		{"no line", memoryIssues{{Code: "missing", Msg: "file is missing."}}, true, "file is missing."},
-		{"two issues", memoryIssues{missing, {Code: "missing_log", Msg: "no Log entry"}}, true, `Line 8: missing section '## Lessons'. no Log entry.`},
+		{"two issues", memoryIssues{missing, {Code: "too_large", Msg: "too large"}}, true, `Line 8: missing section '## Lessons'. too large.`},
 	}
 	for _, tc := range cases {
 		if got := tc.in.broken(); got != tc.broken {
@@ -39,6 +40,16 @@ func TestMemoryIssues(t *testing.T) {
 		if got := tc.in.detail(); got != tc.detail {
 			t.Errorf("%s: detail = %q, want %q", tc.name, got, tc.detail)
 		}
+	}
+	// A note issue has no file prefix, and alone it asks for a note.
+	if got := (memoryIssues{noteIssue}).lines(); len(got) != 1 || got[0] != noteIssue.Msg {
+		t.Errorf("note lines = %q", got)
+	}
+	if got := (memoryIssues{noteIssue}).fix("end."); got != noteFixAsk+"end." || !IsMemoryFix(got) {
+		t.Errorf("note fix = %q", got)
+	}
+	if got := (memoryIssues{missing, noteIssue}).fix("end."); !strings.Contains(got, "MEMORY.md:8") || !strings.HasSuffix(got, memoryFixAsk+"end.") {
+		t.Errorf("mixed fix = %q", got)
 	}
 }
 

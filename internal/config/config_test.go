@@ -347,8 +347,7 @@ func TestLoad_MemoryDefaults(t *testing.T) {
 	yaml := `
 defaults:
   memory:
-    max_logs: 0
-    require_update: false
+    require_note: false
     max_bytes: 8192
 `
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(yaml), 0644); err != nil {
@@ -359,8 +358,12 @@ defaults:
 		t.Fatal(err)
 	}
 	m := cfg.Defaults.Memory
-	if m.MaxLogs != 0 || m.RequireUpdate || m.InjectLogs != 20 || m.MaxBytes != 8192 {
+	if m.RequireNote || m.MaxBytes != 8192 {
 		t.Fatalf("partial override lost defaults: %+v", m)
+	}
+
+	if err := cfg.SetPath("defaults.memory.require_note", "true"); err != nil || !cfg.Defaults.Memory.RequireNote {
+		t.Fatalf("set require_note: %v %+v", err, cfg.Defaults.Memory)
 	}
 
 	// max_bytes 0 turns the cap off; a negative value is invalid.
@@ -413,7 +416,7 @@ defaults:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := cfg.Defaults.Memory; m.MaxLogs != 100 || !m.RequireUpdate || m.InjectLogs != 20 || m.MaxBytes != 16384 {
+	if m := cfg.Defaults.Memory; !m.RequireNote || m.MaxBytes != 16384 {
 		t.Fatalf("seeded defaults: %+v", m)
 	}
 	if cfg.Defaults.KeepRuns != DefaultKeepRuns {
@@ -432,6 +435,21 @@ defaults:
 	}
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "cap") {
 		t.Fatalf("expected unknown-key error, got %v", err)
+	}
+}
+
+func TestRemovedMemoryKeys(t *testing.T) {
+	for _, key := range []string{"max_logs", "inject_logs", "require_update"} {
+		dir := withTempBase(t)
+		yaml := "defaults:\n  memory:\n    " + key + ": 1\n    max_bytes: 8192\n"
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(yaml), 0644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load()
+		want := "defaults.memory." + key + ": removed; notes replace the Log. Delete the key (use require_note)"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: err = %v", key, err)
+		}
 	}
 }
 

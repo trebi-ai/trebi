@@ -3,5 +3,3 @@
 ## Context
 
 ## Lessons
-
-## Log

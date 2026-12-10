@@ -12,7 +12,7 @@ import (
 )
 
 // memValid is a valid MEMORY.md for PUT bodies.
-const memValid = `<!-- trebi memory v2. Keep these three sections in this order. Do not add other "## " headings. -->
+const memValid = `<!-- trebi memory v3. Keep these two sections in this order. Do not add other "## " headings. -->
 # Memory
 
 ## Context
@@ -21,20 +21,16 @@ Client sends CSV.
 
 ## Lessons
 
-## Log
-
-- [2026-09-14 09:00] ran the digest
+- [2026-09-14 09:00] The CSV comes zipped.
 `
 
 // memBroken misses a section.
-const memBroken = `<!-- trebi memory v2. Keep these three sections in this order. Do not add other "## " headings. -->
+const memBroken = `<!-- trebi memory v3. Keep these two sections in this order. Do not add other "## " headings. -->
 # Memory
 
 ## Context
 
 Client sends CSV.
-
-## Log
 `
 
 // TestMemoryGetPutValidate covers the file plane: GET on a missing file, PUT
@@ -174,69 +170,78 @@ func TestMemorySectionsAndEntries(t *testing.T) {
 		t.Fatalf("unknown lesson %d %v", code, body)
 	}
 
-	// Log: stamp shape is enforced; entries land in the file.
-	code, body = doReq(t, "POST", root+"/log"+q, nil,
-		map[string]any{"text": "ran the digest", "at": "2026-09-14 09:00"})
-	if code != 201 {
-		t.Fatalf("log add %d %v", code, body)
-	}
-	eid, _ := body["id"].(string)
-	code, body = doReq(t, "POST", root+"/log"+q, nil,
+	// The stamp shape is enforced; entries land in the file.
+	code, body = doReq(t, "POST", root+"/lessons"+q, nil,
 		map[string]any{"text": "bad stamp", "at": "09-14"})
 	if code != 400 || errCode(body) != "validation" {
 		t.Fatalf("bad stamp %d %v", code, body)
 	}
-	code, body = doReq(t, "POST", root+"/log"+q, nil, map[string]any{"at": "2026-09-14 09:00"})
+	code, body = doReq(t, "POST", root+"/lessons"+q, nil, map[string]any{"at": "2026-09-14 09:00"})
 	if code != 400 {
 		t.Fatalf("empty text %d %v", code, body)
 	}
-	data, err := os.ReadFile(filepath.Join(wsDir, "agents", "ops", "memo", "MEMORY.md"))
-	if err != nil || !strings.Contains(string(data), "- [2026-09-14 09:00] ran the digest") {
-		t.Fatalf("log line missing: %v %q", err, data)
+	if code, body = doReq(t, "POST", root+"/lessons"+q, nil,
+		map[string]any{"text": "Retry the feed once", "at": "2026-09-14 09:00"}); code != 201 {
+		t.Fatalf("lesson add %d %v", code, body)
 	}
-	code, body = doReq(t, "DELETE", root+"/log/"+eid+q, nil, nil)
-	if code != 200 {
-		t.Fatalf("log delete %d %v", code, body)
+	data, err := os.ReadFile(filepath.Join(wsDir, "agents", "ops", "memo", "MEMORY.md"))
+	if err != nil || !strings.Contains(string(data), "- [2026-09-14 09:00] Retry the feed once") {
+		t.Fatalf("lesson line missing: %v %q", err, data)
 	}
 }
 
-// TestMemoryLogOverCap: a log add that crosses max_logs returns 422
-// log_over_cap and writes nothing.
-func TestMemoryLogOverCap(t *testing.T) {
+// TestMemoryLogRoutesGone: notes replace the Log, so its routes are gone.
+func TestMemoryLogRoutesGone(t *testing.T) {
 	_, base, _ := startAPI(t)
 	wsDir := t.TempDir()
-	writeAgentFile(t, wsDir, "ops")
-	dir := filepath.Join(wsDir, "agents", "ops", "memo")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "JOB.md"),
-		[]byte("---\nharness: fake\nmemory:\n  max_logs: 2\n---\n\nDo work.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	wsID := addWorkspace(t, base, wsDir, "mem-cap")
-	root, q := base+"/v1/jobs/ops%2Fmemo/memory", "?workspace="+wsID
-
-	for i, text := range []string{"one", "two"} {
-		code, body := doReq(t, "POST", root+"/log"+q, nil,
-			map[string]any{"text": text, "at": "2026-09-14 09:0" + string(rune('0'+i))})
-		if code != 201 {
-			t.Fatalf("log add %d: %d %v", i, code, body)
+	writeJobFile(t, wsDir, "ops/memo")
+	wsID := addWorkspace(t, base, wsDir, "mem-log")
+	q := "?workspace=" + wsID
+	for _, c := range []struct{ method, path string }{
+		{"POST", "/v1/jobs/ops%2Fmemo/memory/log" + q},
+		{"DELETE", "/v1/jobs/ops%2Fmemo/memory/log/e1" + q},
+		{"POST", "/v1/workspaces/" + wsID + "/assistant/memory/log"},
+		{"DELETE", "/v1/workspaces/" + wsID + "/assistant/memory/log/e1"},
+		{"POST", "/v1/workspaces/" + wsID + "/agents/ops/memory/log"},
+		{"DELETE", "/v1/workspaces/" + wsID + "/agents/ops/memory/log/e1"},
+	} {
+		if code, body := doReq(t, c.method, base+c.path, nil, map[string]any{"text": "x"}); code < 400 {
+			t.Errorf("%s %s = %d %v", c.method, c.path, code, body)
 		}
 	}
-	code, body := doReq(t, "POST", root+"/log"+q, nil,
-		map[string]any{"text": "three", "at": "2026-09-14 09:05"})
-	if code != 422 || errCode(body) != "log_over_cap" {
-		t.Fatalf("over cap %d %v", code, body)
+}
+
+// TestMemoryLessonAddKeepsOutsideEdit: a lesson add writes with the hash
+// that it read, so an edit between the read and the write is not lost. The
+// edit lands first; the add then reads it and keeps it.
+func TestMemoryLessonAddKeepsOutsideEdit(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsDir := t.TempDir()
+	writeJobFile(t, wsDir, "ops/memo")
+	wsID := addWorkspace(t, base, wsDir, "mem-keep")
+	root, q := base+"/v1/jobs/ops%2Fmemo/memory", "?workspace="+wsID
+	if code, body := doReq(t, "PUT", root+q, nil, map[string]any{"content": memValid}); code != 200 {
+		t.Fatalf("put %d %v", code, body)
 	}
-	_, mem := doReq(t, "GET", root+q, nil, nil)
-	doc, _ := mem["doc"].(map[string]any)
-	if log, _ := doc["log"].([]any); len(log) != 2 {
-		t.Fatalf("over-cap write leaked: %v", doc["log"])
+	p := filepath.Join(wsDir, "agents", "ops", "memo", "MEMORY.md")
+	edited := strings.Replace(memValid, "Client sends CSV.", "Client sends CSV at 06:00.", 1)
+	if err := os.WriteFile(p, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	// The job options shaped the payload.
-	if opt, _ := mem["options"].(map[string]any); opt["max_logs"] != float64(2) {
-		t.Fatalf("options = %v", mem["options"])
+	if code, body := doReq(t, "POST", root+"/lessons"+q, nil, map[string]any{"text": "Check the feed first"}); code != 201 {
+		t.Fatalf("lesson add %d %v", code, body)
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "Client sends CSV at 06:00.") || !strings.Contains(string(data), "Check the feed first") {
+		t.Fatalf("file lost a change:\n%s", data)
+	}
+	// A stale If-Match still gives 412.
+	code, body := doReq(t, "POST", root+"/lessons"+q, map[string]string{"If-Match": `"stale"`}, map[string]any{"text": "x"})
+	if code != 412 {
+		t.Fatalf("stale if-match %d %v", code, body)
 	}
 }
 
@@ -260,9 +265,9 @@ func TestMemoryReset(t *testing.T) {
 	wsID := addWorkspace(t, base, wsDir, "mem-reset")
 	root, q := base+"/v1/jobs/ops%2Fmemo/memory", "?workspace="+wsID
 
-	if code, body := doReq(t, "POST", root+"/log"+q, nil,
-		map[string]any{"text": "one event"}); code != 201 {
-		t.Fatalf("log add %d %v", code, body)
+	if code, body := doReq(t, "POST", root+"/lessons"+q, nil,
+		map[string]any{"text": "one lesson"}); code != 201 {
+		t.Fatalf("lesson add %d %v", code, body)
 	}
 	code, body := doReq(t, "DELETE", root, nil, nil)
 	if code != 400 || errCode(body) != "validation" {
@@ -277,8 +282,8 @@ func TestMemoryReset(t *testing.T) {
 		t.Fatalf("get after reset: %d %v", code, mem)
 	}
 	doc, _ := mem["doc"].(map[string]any)
-	if log, _ := doc["log"].([]any); len(log) != 0 {
-		t.Fatalf("reset kept entries: %v", doc["log"])
+	if lessons, _ := doc["lessons"].([]any); len(lessons) != 0 {
+		t.Fatalf("reset kept entries: %v", doc["lessons"])
 	}
 }
 
@@ -338,7 +343,7 @@ func TestAssistantMemoryFallback(t *testing.T) {
 	if code != 200 || !strings.Contains(mem["content"].(string), "## Context") {
 		t.Fatalf("assistant memory get: %d %v", code, mem)
 	}
-	if opt, _ := mem["options"].(map[string]any); opt["max_logs"] != float64(100) {
+	if opt, _ := mem["options"].(map[string]any); opt["max_bytes"] != float64(16384) {
 		t.Fatalf("assistant options = %v", mem["options"])
 	}
 }

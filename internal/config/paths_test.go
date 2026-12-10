@@ -358,7 +358,7 @@ func sampleSetValue(key string) string {
 		return "0"
 	case key == "api.tls.cert", key == "api.tls.key":
 		return "/tmp/trebi-tls.pem"
-	case key == "api.tls.insecure":
+	case key == "api.tls.insecure", key == "defaults.memory.require_note":
 		return "false"
 	case key == "terminal":
 		return "Terminal"
