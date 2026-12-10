@@ -127,7 +127,7 @@ func channelCommand() *cli.Command {
 					&cli.StringFlag{Name: "room", Required: true, Usage: "room id"},
 					&cli.StringFlag{Name: "thread", Usage: "thread id of the message"},
 					&cli.StringFlag{Name: "message", Required: true, Usage: "message id"},
-					&cli.StringFlag{Name: "attachment", Required: true, Usage: "file id (see history --json)"},
+					&cli.StringFlag{Name: "attachment", Usage: "file id (see history --json; default the first file of the message)"},
 					&cli.StringFlag{Name: "path", Usage: "workspace path (default downloads/<connection>/<message>/<name>)"},
 					asJSON(),
 				},

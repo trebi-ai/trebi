@@ -2,6 +2,8 @@ package channels
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -73,8 +75,13 @@ func (s *Service) Attachment(ctx context.Context, o RoomOpts) (protocol.Attachme
 	if err != nil {
 		return protocol.Attachment{}, err
 	}
-	if o.MessageID == "" || o.AttachmentID == "" {
-		return protocol.Attachment{}, fmt.Errorf("%w: a message id and a file id are required", ErrInvalid)
+	if o.MessageID == "" {
+		return protocol.Attachment{}, fmt.Errorf("%w: a message id is required", ErrInvalid)
+	}
+	if o.AttachmentID == "" {
+		if o.AttachmentID, err = s.firstAttachment(ctx, id, o.MessageID); err != nil {
+			return protocol.Attachment{}, err
+		}
 	}
 	var res protocol.AttachmentResult
 	p := protocol.AttachmentGetParams{Room: o.Room, Thread: o.Thread, MessageID: o.MessageID, AttachmentID: o.AttachmentID}
@@ -86,6 +93,26 @@ func (s *Service) Attachment(ctx context.Context, o RoomOpts) (protocol.Attachme
 		return protocol.Attachment{}, fmt.Errorf("%s gave a file outside its folders: %q", slug, res.Attachment.Path)
 	}
 	return res.Attachment, nil
+}
+
+// firstAttachment is the id of the first file of a stored message.
+func (s *Service) firstAttachment(ctx context.Context, instance, message string) (string, error) {
+	var raw string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT COALESCE(raw_json,'') FROM events WHERE instance=? AND source_id=?
+		ORDER BY received_at DESC LIMIT 1`, instance, message).Scan(&raw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("read message %s: %w", message, err)
+	}
+	var ev struct {
+		Attachments []protocol.Attachment `json:"attachments"`
+	}
+	_ = json.Unmarshal([]byte(raw), &ev) // a bad payload has no files
+	for _, a := range ev.Attachments {
+		if a.ID != "" {
+			return a.ID, nil
+		}
+	}
+	return "", fmt.Errorf("%w: the message has no file", ErrInvalid)
 }
 
 // roomConnection resolves the connection of a room action and checks the

@@ -47,6 +47,7 @@ func (s *Server) routeConnectorSessions(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/connectors/{ref}/rooms/{room}/threads/{thread}/archive", s.handleConnectorThreadArchive)
 	mux.HandleFunc("GET /v1/connectors/{ref}/rooms/{room}/messages", s.handleConnectorHistory)
 	mux.HandleFunc("POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/reactions", s.handleConnectorReact)
+	mux.HandleFunc("POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/download", s.handleConnectorDownload)
 	mux.HandleFunc("POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/attachments/{attachment}/download", s.handleConnectorDownload)
 	mux.HandleFunc("POST /v1/connectors/{ref}/send", s.handleConnectorSend)
 	mux.HandleFunc("POST /v1/connectors/{ref}/rooms/{room}/bind", s.handleConnectorBind)

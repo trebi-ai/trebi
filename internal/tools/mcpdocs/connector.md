@@ -383,7 +383,7 @@ Save one file of a message in the workspace. The connection must have the `attac
 - `room` (string, required): room id from `rooms`.
 - `thread` (string, optional): thread id of the message.
 - `message` (string, required): message id from `history`.
-- `attachment` (string, required): file id from the `attachments` of the message.
+- `attachment` (string, optional): file id from the `attachments` of the message. Without it, Trebi takes the first file of the stored message; a message with no file is 400 `validation`.
 - `path` (string, optional): workspace path for the file.
 
 ### send

@@ -559,6 +559,110 @@ func TestChannelWakeNamesRoom(t *testing.T) {
 	})
 }
 
+// TestAgentChannelPromptCarriesIDs: an agent wake and a job follow-up get
+// the id line of the message after its text. The user row keeps the text.
+func TestAgentChannelPromptCarriesIDs(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("TREBI_FAKE_HARNESS", "1")
+	out := filepath.Join(dir, "prompts")
+	t.Setenv("TREBI_FAKE_HARNESS_CMD", `printf '%s\n=====\n' "$TREBI_FAKE_PROMPT" >> `+out+`; echo "$TREBI_RUN_COMPLETE"`)
+	t.Cleanup(func() { home.SetBase("") })
+
+	for rel, md := range map[string]string{
+		"ws/agents/ops/AGENT.md":       "---\ndescription: Test agent.\nharness: fake\n---\n\nAnswer the message.\n",
+		"ws/agents/ops/finance/JOB.md": "---\nharness: fake\n---\n\nCheck the transfer.\n",
+	} {
+		writeFileAt(t, filepath.Join(dir, rel), md)
+	}
+	routingtest.Write(t, filepath.Join(dir, "ws"), "chat", routing.File{Routes: []routing.Route{{
+		ID: "rt_00000000e1", Job: "ops/finance", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Replies: "continue"},
+	}}})
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := context.Background()
+	cp := daemon.New(st, daemon.Options{QueueInterval: 30 * time.Millisecond})
+	chat, err := cp.Connectors.Create(ctx, connectors.Connection{Type: "chat", Slug: "chat", From: connectors.FromInline, Manifest: &manifest.Manifest{
+		Schema: manifest.SchemaID, Name: "chat", Title: "Chat", Description: "Test chat", Version: "1.0.0",
+		Events:  &manifest.Events{Protocol: manifest.ProtocolConnector, Command: "sleep 60", Types: []manifest.EventType{{Type: "message"}}},
+		Channel: &manifest.Channel{},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := cp.Workspaces.Add(ctx, filepath.Join(dir, "ws"), "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.Workspaces.RebuildIndex(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cp.Start(runCtx)
+	defer cp.Stop()
+
+	q := dispatch.NewQueue(st)
+	run := func(item *dispatch.QueueItem, marker string) string {
+		t.Helper()
+		if _, err := st.DB().ExecContext(ctx, `INSERT INTO events
+			(id, connector, instance, received_at, summary, raw_json, trace_id, room, source_id) VALUES (?,?,?,?,?,?,?,?,?)`,
+			item.EventID, "chat", chat.ID, time.Now().UTC().Format(time.RFC3339Nano), "", item.EventRaw, "tr-"+item.EventID, "r1", item.Vars["message_id"]); err != nil {
+			t.Fatal(err)
+		}
+		if err := q.Enqueue(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+		if status, _, _ := waitQueue(t, st, item.ID, func(s, _, _ string) bool { return s == "done" }); status != "done" {
+			t.Fatalf("item status=%s want done", status)
+		}
+		var found string
+		waittest.Until(quietT{t}, "the prompt of "+marker, func() bool {
+			b, _ := os.ReadFile(out)
+			for _, p := range strings.Split(string(b), "\n=====\n") {
+				if strings.Contains(p, marker) {
+					found = p
+					return true
+				}
+			}
+			return false
+		})
+		return found
+	}
+
+	raw := `{"id":"m2","type":"message","text":"see the receipt","attachments":[{"id":"a1","name":"receipt.pdf"}]}`
+	got := run(&dispatch.QueueItem{
+		Connector: chat.ID, WorkspaceID: ws.ID, JobID: indexID(t, st, ws.ID, "ops"), JobName: "ops",
+		Kind: runs.KindAgent, ConversationKey: "r1", EventID: "evt-agent", EventRaw: raw,
+		Vars:   map[string]string{"text": "see the receipt", "room": "r1", "sender": "ann", "message_id": "m2", "reply_to": "m1"},
+		Status: dispatch.QueuePending,
+	}, "Answer the message.")
+	if want := "see the receipt\n\n(from ann, message m2, reply to m1, files: a1 receipt.pdf)"; !strings.Contains(got, want) {
+		t.Fatalf("agent prompt lacks %q:\n%s", want, got)
+	}
+	var text string
+	if err := st.DB().QueryRowContext(ctx, `SELECT text FROM conversation_messages WHERE role='user'`).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
+	if text != "see the receipt" {
+		t.Fatalf("user row %q, want the plain text", text)
+	}
+
+	got = run(&dispatch.QueueItem{
+		Connector: chat.ID, WorkspaceID: ws.ID, JobID: indexID(t, st, ws.ID, "ops/finance"), JobName: "ops/finance", Kind: runs.KindJob,
+		ConversationKey: "r1/m1", FollowUp: true, EventID: "evt-job", RouteID: "rt_00000000e1", EventRaw: `{"id":"m3","type":"message","text":"thanks"}`,
+		Vars:   map[string]string{"text": "thanks", "sender": "bob", "room": "r1", "connection": "chat", "message_id": "m3", "reply_to": "m2"},
+		Status: dispatch.QueuePending,
+	}, "Check the transfer.")
+	if want := "New message in this conversation from bob:\n\nthanks\n\n(from bob, message m3, reply to m2)"; !strings.Contains(got, want) {
+		t.Fatalf("follow-up prompt lacks %q:\n%s", want, got)
+	}
+}
+
 // TestNoteChannelUserCarriesAudience: the user row of a channel event keeps
 // the audience of the event, not a later audience of the room.
 func TestNoteChannelUserCarriesAudience(t *testing.T) {
