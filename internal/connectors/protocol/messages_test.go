@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,51 @@ func TestRoomParentID(t *testing.T) {
 	}
 }
 
+// TestRoomMembersFixtures proves that the room members decode and that the
+// Go types write the fixture bytes back.
+func TestRoomMembersFixtures(t *testing.T) {
+	t.Parallel()
+	want := []string{"5511988888888@s.whatsapp.net", "5511999999999@s.whatsapp.net"}
+	for _, tc := range []struct {
+		file string
+		room func(Message) (*Room, any, json.RawMessage, error)
+	}{
+		{"rooms.get.result.members.json", func(m Message) (*Room, any, json.RawMessage, error) {
+			var res RoomResult
+			err := json.Unmarshal(m.Result, &res)
+			return &res.Room, &res, m.Result, err
+		}},
+		{"event.message.members.json", func(m Message) (*Room, any, json.RawMessage, error) {
+			var ev Event
+			err := json.Unmarshal(m.Params, &ev)
+			return ev.Room, &ev, m.Params, err
+		}},
+	} {
+		raw, err := os.ReadFile(filepath.Join("testdata", "contract", tc.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m Message
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		room, v, body, err := tc.room(m)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.file, err)
+		}
+		if room == nil || !slices.Equal(room.Members, want) {
+			t.Fatalf("%s: room %+v", tc.file, room)
+		}
+		back, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(back, body) {
+			t.Fatalf("%s: encode\n got %s\nwant %s", tc.file, back, body)
+		}
+	}
+}
+
 func TestFeatureOfSecrets(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
@@ -122,6 +168,7 @@ func fixtureTypes() map[string]func() any {
 		"event.message":            func() any { return &Event{} },
 		"event.message.thread":     func() any { return &Event{} },
 		"event.message.bot":        func() any { return &Event{} },
+		"event.message.members":    func() any { return &Event{} },
 		"event.reaction":           func() any { return &Event{} },
 		"status.connected":         func() any { return &Status{} },
 		"status.auth_required":     func() any { return &Status{} },
@@ -154,6 +201,7 @@ func fixtureTypes() map[string]func() any {
 		"rooms.get.request":        func() any { return &RoomParams{} },
 		"rooms.get.result":         func() any { return &RoomResult{} },
 		"rooms.get.result.parent":  func() any { return &RoomResult{} },
+		"rooms.get.result.members": func() any { return &RoomResult{} },
 		"rooms.open.request":       func() any { return &RoomOpenParams{} },
 		"rooms.open.result":        func() any { return &RoomResult{} },
 		"threads.list.request":     func() any { return &ThreadsListParams{} },

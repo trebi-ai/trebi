@@ -21,6 +21,27 @@ func TestConformancePass(t *testing.T) {
 	}
 }
 
+// TestConformanceRoomMembersWarn proves that the room check warns when the
+// members of a room hold the account.
+func TestConformanceRoomMembersWarn(t *testing.T) {
+	t.Parallel()
+	sb := sandbox()
+	sb.Result.Account = &protocol.Account{ID: "me"}
+	sb.Rooms = []protocol.Room{{ID: "r1", Members: []string{"me", "u1"}}}
+	checker := func() *protocol.Checker {
+		return &protocol.Checker{Features: []string{"rooms.list"}, EventTypes: []string{"message"}, Methods: declared(), Room: "r1"}
+	}
+	if r := runChecker(t, sb, checker())["feature rooms.list"]; r.Status != protocol.CheckWarn || !strings.Contains(r.Message, "me") {
+		t.Fatalf("members with the account: %+v", r)
+	}
+	sb = sandbox()
+	sb.Result.Account = &protocol.Account{ID: "me"}
+	sb.Rooms = []protocol.Room{{ID: "r1", Members: []string{"u1"}}}
+	if r := runChecker(t, sb, checker())["feature rooms.list"]; r.Status != protocol.CheckPass {
+		t.Fatalf("members with no account: %+v", r)
+	}
+}
+
 func TestConformanceFailures(t *testing.T) {
 	t.Parallel()
 	sb := sandbox()

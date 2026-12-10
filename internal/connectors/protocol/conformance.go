@@ -32,6 +32,7 @@ const (
 	CheckPass = "pass"
 	CheckFail = "fail"
 	CheckSkip = "skip"
+	CheckWarn = "warn"
 )
 
 // CheckResult is one row of a conformance run.
@@ -206,6 +207,11 @@ func (r *checkRun) add(check string, err error, skip string) {
 	}
 }
 
+// warn adds a row that does not fail the run.
+func (r *checkRun) warn(check, msg string) {
+	r.out = append(r.out, CheckResult{Check: check, Status: CheckWarn, Message: msg})
+}
+
 // Run runs every check. The conn must already run. An owned adapter (no
 // Init) needs a *Conn. A failed initialize stops the run, because no other
 // check can pass without a session.
@@ -251,7 +257,12 @@ func (c *Checker) Run(ctx context.Context, conn Caller) []CheckResult {
 			continue
 		}
 		if f == "rooms.list" {
-			r.add("feature "+f, c.rooms(ctx, conn, &room), "")
+			warn, err := c.rooms(ctx, conn, &room, c.accountID(init))
+			if err == nil && warn != "" {
+				r.warn("feature "+f, warn)
+			} else {
+				r.add("feature "+f, err, "")
+			}
 			w.room = c.writeRoom(room)
 			continue
 		}
@@ -627,29 +638,54 @@ func (w *writer) attachment(ctx context.Context) error {
 }
 
 // rooms lists rooms and reads the first one. With no test room, the first
-// room becomes the room of the read checks.
-func (c *Checker) rooms(ctx context.Context, conn Caller, room *string) error {
+// room becomes the room of the read checks. It returns a warning when the
+// members of a room hold the account itself.
+func (c *Checker) rooms(ctx context.Context, conn Caller, room *string, account string) (string, error) {
 	var page RoomPage
 	if err := conn.Call(ctx, MethodRoomsList, RoomsListParams{Limit: 5}, &page); err != nil {
-		return err
+		return "", err
 	}
 	if slices.ContainsFunc(page.Rooms, func(r Room) bool { return r.ID == "" }) {
-		return errors.New("rooms/list: a room has no id")
+		return "", errors.New("rooms/list: a room has no id")
 	}
 	if len(page.Rooms) == 0 {
-		return nil
+		return "", nil
 	}
 	if *room == "" {
 		*room = page.Rooms[0].ID
 	}
 	var res RoomResult
 	if err := conn.Call(ctx, MethodRoomsGet, RoomParams{Room: page.Rooms[0].ID}, &res); err != nil {
-		return err
+		return "", err
 	}
 	if res.Room.ID == "" {
-		return errors.New("rooms/get: the room has no id")
+		return "", errors.New("rooms/get: the room has no id")
 	}
-	return nil
+	if account == "" {
+		return "", nil
+	}
+	for _, r := range append(page.Rooms, res.Room) {
+		if slices.Contains(r.Members, account) {
+			return fmt.Sprintf("the members of room %s hold the account %s; leave the account out", r.ID, account), nil
+		}
+	}
+	return "", nil
+}
+
+// accountID is the account of the initialize result, else of the newest
+// status that names one.
+func (c *Checker) accountID(init InitializeResult) string {
+	if init.Account != nil && init.Account.ID != "" {
+		return init.Account.ID
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, st := range slices.Backward(c.statuses) {
+		if st.Account != nil && st.Account.ID != "" {
+			return st.Account.ID
+		}
+	}
+	return ""
 }
 
 // keep adds events that a read returned to the events check.
