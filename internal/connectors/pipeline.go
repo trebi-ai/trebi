@@ -588,21 +588,15 @@ func (s *Service) stampEvent(ctx context.Context, rec *eventRecord) string {
 	if s.aud == nil || rec.room == "" {
 		return ""
 	}
-	place := audience.Place{Instance: rec.instance, Room: rec.room}
 	if len(rec.members) > 0 {
 		members := make([]audience.Member, len(rec.members))
 		for i, m := range rec.members {
 			members[i] = audience.ChannelMember(rec.instance, m)
 		}
-		id, err := s.aud.Stamp(ctx, place, members)
-		if err != nil {
-			s.log.WarnContext(ctx, "audience stamp", "connector", rec.instance, "room", rec.room, "err", err)
-			return audience.Legacy
-		}
-		return id
+		return s.stampRoom(ctx, rec, members)
 	}
 	pseudo := audience.RoomMember(rec.instance, rec.room)
-	cur, err := s.aud.Current(ctx, place)
+	cur, err := s.aud.Current(ctx, audience.Place{Instance: rec.instance, Room: rec.room})
 	if err != nil && !errors.Is(err, audience.ErrNotFound) {
 		s.log.WarnContext(ctx, "audience stamp", "connector", rec.instance, "room", rec.room, "err", err)
 		return audience.Legacy
@@ -619,7 +613,13 @@ func (s *Service) stampEvent(ctx context.Context, rec *eventRecord) string {
 	if direct && !rec.self && rec.identity != "" {
 		member = audience.ChannelMember(rec.instance, rec.identity)
 	}
-	id, err := s.aud.Stamp(ctx, place, []audience.Member{member})
+	return s.stampRoom(ctx, rec, []audience.Member{member})
+}
+
+// stampRoom stamps one member set at the room of an event. A stamp error
+// gives Legacy.
+func (s *Service) stampRoom(ctx context.Context, rec *eventRecord, members []audience.Member) string {
+	id, err := s.aud.Stamp(ctx, audience.Place{Instance: rec.instance, Room: rec.room}, members)
 	if err != nil {
 		s.log.WarnContext(ctx, "audience stamp", "connector", rec.instance, "room", rec.room, "err", err)
 		return audience.Legacy
