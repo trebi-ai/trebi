@@ -249,6 +249,32 @@ func TestChannelRoomActions(t *testing.T) {
 	}
 }
 
+// TestChannelDownloadDefaultsAttachment: the download route with no file id
+// takes the first file of the stored message.
+func TestChannelDownloadDefaultsAttachment(t *testing.T) {
+	f := newSendFixtureWith(t, []string{"history", "rooms.list", "attachments.get"}, nil)
+	_, conn := f.e.do(t, http.MethodGet, "/v1/connectors/chat", nil)
+	inst, _ := conn["id"].(string)
+	execAll(t, f.e.st, `INSERT INTO events (id, connector, instance, received_at, trace_id, room, source_id, raw_json) VALUES
+		('e1', 'chat', '`+inst+`', '2026-12-01', 't', 'r1', 'm1', '{"id":"m1","attachments":[{"name":"no id"},{"id":"a2","name":"b.pdf"}]}'),
+		('e2', 'chat', '`+inst+`', '2026-12-01', 't', 'r1', 'm2', '{"id":"m2","text":"no file"}')`)
+	asker := f.kitToken(t, "run-dl", "agent", "asker")
+	base := f.e.base + "/v1/connectors/chat/rooms/r1/messages/"
+	ws := map[string]any{"workspace": f.ws}
+
+	code, m := doScoped(t, http.MethodPost, base+"m1/download", asker, ws)
+	if code != http.StatusOK || m["path"] != "downloads/chat/m1/m1-a2.txt" {
+		t.Fatalf("first file: %d %v", code, m)
+	}
+	code, m = doScoped(t, http.MethodPost, base+"m2/download", asker, ws)
+	if e, _ := m["error"].(map[string]any); code != http.StatusBadRequest || e["code"] != "validation" || !strings.Contains(e["message"].(string), "the message has no file") {
+		t.Fatalf("no file: %d %v", code, m)
+	}
+	if code, m := doScoped(t, http.MethodPost, base+"m1/attachments/a1/download", asker, ws); code != http.StatusOK || m["path"] != "downloads/chat/m1/m1-a1.txt" {
+		t.Fatalf("named file: %d %v", code, m)
+	}
+}
+
 // TestChannelRoomActionFeature proves that a channel without the feature
 // answers 400 feature.
 func TestChannelRoomActionFeature(t *testing.T) {

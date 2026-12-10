@@ -181,6 +181,8 @@ func TestSendIssues(t *testing.T) {
 			[]string{"send_unchecked kit.connectors slack sends with its own tools"}},
 		{"direct set", true, "agent", map[string]job.SendMode{"slack": job.SendDirect}, "Hello.", "",
 			[]string{"send_unchecked kit.connectors Set send: trebi on slack"}},
+		{"direct warns about privacy", true, "agent", map[string]job.SendMode{"slack": job.SendDirect}, "Hello.", "",
+			[]string{"send_unchecked kit.connectors The privacy rule of chats does not hold for this run"}},
 		{"send line", true, "agent", trebi, "Hello.\nPost the answer with `slack-cli send`.\n", "",
 			[]string{"send_tool_hidden prompt line 2 tells the agent to send with slack-cli"}},
 		{"followup line", true, "agent", trebi, "Hello.", "Reply with slack-cli.",

@@ -3238,12 +3238,17 @@ func (s ChannelRoomSpec) ArchiveThread() (HTTPRequest, error) {
 	return s.post("/rooms/"+url.PathEscape(s.Room)+"/threads/"+url.PathEscape(s.Thread)+"/archive", nil), nil
 }
 
-// Download builds POST .../messages/{message}/attachments/{attachment}/download.
+// Download builds POST .../messages/{message}/attachments/{attachment}/download,
+// or POST .../messages/{message}/download for the first file of the message.
 func (s ChannelRoomSpec) Download() (HTTPRequest, error) {
-	if s.Room == "" || s.Message == "" || s.Attachment == "" {
-		return HTTPRequest{}, errors.New("room, message, and attachment are required")
+	if s.Room == "" || s.Message == "" {
+		return HTTPRequest{}, errors.New("room and message are required")
 	}
-	p := "/rooms/" + url.PathEscape(s.Room) + "/messages/" + url.PathEscape(s.Message) + "/attachments/" + url.PathEscape(s.Attachment) + "/download"
+	p := "/rooms/" + url.PathEscape(s.Room) + "/messages/" + url.PathEscape(s.Message)
+	if s.Attachment != "" {
+		p += "/attachments/" + url.PathEscape(s.Attachment)
+	}
+	p += "/download"
 	return s.post(p, map[string]string{"thread": s.Thread, "path": s.Path}), nil
 }
 

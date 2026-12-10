@@ -153,6 +153,11 @@ func TestChannelRoomCommands(t *testing.T) {
 			reply: `{"path":"in/a.pdf","abs_path":"/ws/in/a.pdf"}`, wantPath: "/v1/connectors/wa/rooms/r1/messages/m1/attachments/a1/download",
 			wantBody: map[string]any{"path": "in/a.pdf"}, wantOut: "/ws/in/a.pdf",
 		},
+		{
+			name: "download first file", args: []string{"download", "--via", "wa", "--room", "r1", "--message", "m1"},
+			reply: `{"path":"downloads/wa/m1/a.pdf","abs_path":"/ws/downloads/wa/m1/a.pdf"}`, wantPath: "/v1/connectors/wa/rooms/r1/messages/m1/download",
+			wantBody: map[string]any{}, wantOut: "/ws/downloads/wa/m1/a.pdf",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

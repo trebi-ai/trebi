@@ -451,7 +451,8 @@ func (r Resolved) sendIssues(set map[string]job.SendMode, agent string, prompts 
 	}
 	if mode == job.SendDirect {
 		return job.IssueList{{Path: "kit.connectors", Code: job.CodeSendUnchecked, Severity: job.SeverityWarning,
-			Message: fmt.Sprintf("%s sends with its own tools, so Trebi cannot check who %s writes to. Set send: trebi on %s, or remove %s from the kit.",
+			Message: fmt.Sprintf("%s sends with its own tools, so Trebi cannot check who %s writes to. Set send: trebi on %s, or remove %s from the kit. "+
+				"The privacy rule of chats does not hold for this run: Trebi cannot keep the chats of one person from other people.",
 				r.Slug, agent, r.Slug, r.Slug)}}
 	}
 	var out job.IssueList

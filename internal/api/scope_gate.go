@@ -96,6 +96,7 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		"POST /v1/connectors/{ref}/rooms/{room}/threads/{thread}/archive":                             true,
 		"POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/reactions":                         true,
 		"POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/attachments/{attachment}/download": true,
+		"POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/download":                          true,
 		"POST /v1/connectors/{ref}/mcp":                                                               true,
 		"DELETE /v1/connectors/{ref}/mcp":                                                             true,
 		// The state handler limits a run to its own owner and an agent to its owned jobs.

@@ -16,6 +16,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/chains"
 	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -388,6 +389,9 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 		}
 		if batch != nil {
 			wake.Body = fillTemplate(j.Prompt, batch.vars)
+		} else if meta := channelMeta(item); meta != "" {
+			// The user turn keeps the plain text; only the agent sees the ids.
+			wake.Message += "\n\n" + meta
 		}
 		if frame != nil {
 			wake.Chain = frame.Wake
@@ -1174,7 +1178,11 @@ func (c *ControlPlane) messageText(ctx context.Context, item *dispatch.QueueItem
 	_ = c.Store.DB().QueryRowContext(ctx, `SELECT COALESCE(event_type,''), instance, COALESCE(raw_json,'') FROM events WHERE id=?`,
 		item.EventID).Scan(&typ, &instance, &raw) // a missing row is a plain message
 	if typ != "reaction" {
-		return fillTemplate(followUpTemplate, item.Vars)
+		msg := fillTemplate(followUpTemplate, item.Vars)
+		if meta := channelMeta(item); meta != "" {
+			msg += "\n\n" + meta
+		}
+		return msg
 	}
 	target := item.Vars["reply_to"]
 	if target == "" {
@@ -1201,6 +1209,37 @@ func (c *ControlPlane) messageText(ctx context.Context, item *dispatch.QueueItem
 		quote = string(r[:recapCut]) + "…"
 	}
 	return msg + ":\n\n> " + strings.ReplaceAll(quote, "\n", "\n> ")
+}
+
+// channelMeta is the id line of a channel message: the sender, the message
+// id, the quoted message, and the files. It is empty without a message id.
+func channelMeta(item *dispatch.QueueItem) string {
+	id := item.Vars["message_id"]
+	if id == "" {
+		return ""
+	}
+	var parts []string
+	if from := item.Vars["sender"]; from != "" {
+		parts = append(parts, "from "+from)
+	}
+	parts = append(parts, "message "+id)
+	if to := item.Vars["reply_to"]; to != "" {
+		parts = append(parts, "reply to "+to)
+	}
+	var ev struct {
+		Attachments []protocol.Attachment `json:"attachments"`
+	}
+	_ = json.Unmarshal([]byte(item.EventRaw), &ev) // a bad payload has no files
+	var files []string
+	for _, a := range ev.Attachments {
+		if f := strings.TrimSpace(a.ID + " " + a.Name); f != "" {
+			files = append(files, f)
+		}
+	}
+	if len(files) > 0 {
+		parts = append(parts, "files: "+strings.Join(files, "; "))
+	}
+	return "(" + strings.Join(parts, ", ") + ")"
 }
 
 // recap formats the last stored messages of the conversation of item, not

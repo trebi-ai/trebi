@@ -215,7 +215,7 @@ func channelSendHint(slug string, features []string) string {
 		{manifest.FeatureReactions, "React with `trebi channel react --via %[1]s --room <room> --message <id> <emoji>`."},
 		{manifest.FeatureThreadsCreate, "Make a thread with `trebi channel new-thread --via %[1]s --room <room> --title <title> [--message <id>]`; the message must be in the room itself, not in a thread."},
 		{manifest.FeatureThreadsArchive, "Archive a thread with `trebi channel archive --via %[1]s --room <room> --thread <thread>`."},
-		{manifest.FeatureAttachmentsGet, "Save a file of a message with `trebi channel download --via %[1]s --room <room> --message <id> --attachment <file id>`; it prints the path."},
+		{manifest.FeatureAttachmentsGet, "Save a file of a message with `trebi channel download --via %[1]s --room <room> --message <id> [--attachment <file id>]`; it prints the path. Without --attachment it saves the first file of the message."},
 	} {
 		if slices.Contains(features, f.feature) {
 			hint += " " + fmt.Sprintf(f.line, slug)

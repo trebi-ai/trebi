@@ -2681,15 +2681,21 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return s.ArchiveThread()
 			}),
-			"download": act("POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/attachments/{attachment}/download", Input{
-				"connector": "whatsapp", "workspace": "ws1", "room": "123@g.us", "message": "3EB0C431B3A2", "attachment": "a1",
-			}, func(in Input) (request.HTTPRequest, error) {
-				s, err := in.roomSpec()
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return s.Download()
-			}),
+			"download": func() Action {
+				e := multiAct(Input{
+					"connector": "whatsapp", "workspace": "ws1", "room": "123@g.us", "message": "3EB0C431B3A2", "attachment": "a1",
+				}, func(in Input) (request.HTTPRequest, error) {
+					s, err := in.roomSpec()
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					return s.Download()
+				},
+					"POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/attachments/{attachment}/download",
+					"POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/download")
+				e.Samples = []Input{{"connector": "whatsapp", "workspace": "ws1", "room": "123@g.us", "message": "3EB0C431B3A2"}}
+				return e
+			}(),
 			"send": actSamples("POST /v1/connectors/{ref}/send",
 				Input{"connector": "whatsapp", "workspace": "ws1", "room": "123@g.us", "text": "Done.", "key": "daily-1"},
 				[]Input{
