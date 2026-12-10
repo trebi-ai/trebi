@@ -280,7 +280,7 @@ func (r *eventRecord) fillProtocol(ev protocol.Event) {
 	r.sourceID, r.eventType, r.ts = ev.ID, ev.Type, ev.TS
 	r.text, r.replyTo = ev.Text, ev.ReplyTo
 	if ev.Room != nil {
-		r.room, r.roomName, r.roomKind = ev.Room.ID, ev.Room.Name, ev.Room.Kind
+		r.room, r.roomName, r.roomKind, r.members = ev.Room.ID, ev.Room.Name, ev.Room.Kind, ev.Room.Members
 	}
 	if ev.Thread != nil {
 		r.thread, r.subject = ev.Thread.ID, ev.Thread.Title
@@ -566,6 +566,9 @@ func (s *Service) recordEvent(ctx context.Context, rec *eventRecord, opts record
 	}
 	if inserted {
 		s.st.NotifyBus()
+		if len(rec.members) > 0 {
+			s.fillLegacy(ctx, rec, audienceID)
+		}
 		if opts.advancePosition {
 			if err := advanceConnectorCursor(rec.instance, rec.sourceID); err != nil {
 				return true, err
@@ -576,15 +579,28 @@ func (s *Service) recordEvent(ctx context.Context, rec *eventRecord, opts record
 }
 
 // stampEvent returns the audience id of a channel event. An event with no
-// room is not chat and gets "". The first message from a person of a direct
-// chat stamps that person, and the next ones keep them. A group gets the room
-// pseudo member. A self message gets the current audience of the room. A
-// stamp error gives Legacy, which no run reads.
+// room is not chat and gets "". The members that the connector reports win.
+// Without them, the first message from a person of a direct chat stamps that
+// person, and the next ones keep them. A group gets the room pseudo member.
+// A self message gets the current audience of the room. A stamp error gives
+// Legacy, which no run reads.
 func (s *Service) stampEvent(ctx context.Context, rec *eventRecord) string {
 	if s.aud == nil || rec.room == "" {
 		return ""
 	}
 	place := audience.Place{Instance: rec.instance, Room: rec.room}
+	if len(rec.members) > 0 {
+		members := make([]audience.Member, len(rec.members))
+		for i, m := range rec.members {
+			members[i] = audience.ChannelMember(rec.instance, m)
+		}
+		id, err := s.aud.Stamp(ctx, place, members)
+		if err != nil {
+			s.log.WarnContext(ctx, "audience stamp", "connector", rec.instance, "room", rec.room, "err", err)
+			return audience.Legacy
+		}
+		return id
+	}
 	pseudo := audience.RoomMember(rec.instance, rec.room)
 	cur, err := s.aud.Current(ctx, place)
 	if err != nil && !errors.Is(err, audience.ErrNotFound) {
@@ -609,6 +625,23 @@ func (s *Service) stampEvent(ctx context.Context, rec *eventRecord) string {
 		return audience.Legacy
 	}
 	return id
+}
+
+// fillLegacy stamps the legacy rows of the room of an event with members,
+// one time per room. An error is logged and does not fail the ingest.
+func (s *Service) fillLegacy(ctx context.Context, rec *eventRecord, audienceID string) {
+	if s.aud == nil || audienceID == "" || audienceID == audience.Legacy {
+		return
+	}
+	place := audience.Place{Instance: rec.instance, Room: rec.room}
+	if _, done := s.filled.Load(place); done {
+		return
+	}
+	if _, err := s.aud.FillLegacy(ctx, place, audienceID); err != nil {
+		s.log.WarnContext(ctx, "audience fill", "connector", rec.instance, "room", rec.room, "err", err)
+		return
+	}
+	s.filled.Store(place, true)
 }
 
 // advanceConnectorCursor moves the connector cursor of a connection to a

@@ -133,8 +133,9 @@ type Service struct {
 	trigByConn map[string][]cachedTrig
 	claims     map[roomClaim]workspaces.JobRow // room → the job that replies in it
 
-	convs conversationProbe // nil: no conversation is open
-	aud   *audience.Service // nil: events get no audience
+	convs  conversationProbe // nil: no conversation is open
+	aud    *audience.Service // nil: events get no audience
+	filled sync.Map          // audience.Place → true: FillLegacy ran for the place
 
 	batchClock dispatch.BatchClock // tick times of batch triggers
 
@@ -219,6 +220,7 @@ type eventRecord struct {
 	self       bool
 	roomName   string
 	roomKind   string
+	members    []string // the people of the room, when the connector reports them
 	ts         string
 	slug       string // the connection slug at dispatch
 	threadless bool   // a channel without the threads feature: the room is the conversation (plan A.8)

@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -72,7 +74,7 @@ func TestFillLinesMeta(t *testing.T) {
 				t.Fatal(err)
 			}
 			rec.payload = nil
-			if rec != tc.want {
+			if !reflect.DeepEqual(rec, tc.want) {
 				t.Fatalf("got  %+v\nwant %+v", rec, tc.want)
 			}
 		})
@@ -647,4 +649,100 @@ func TestRecordEventStampsAudience(t *testing.T) {
 	if err := st.DB().QueryRow(`SELECT audience_id FROM events WHERE id = ?`, rec.id).Scan(&noRoom); err != nil || noRoom != "" {
 		t.Fatalf("event with no room: %q (err %v)", noRoom, err)
 	}
+}
+
+// TestRecordEventMembers proves that the room members of an event set its
+// audience, and that a changed set gives a new id.
+func TestRecordEventMembers(t *testing.T) {
+	st, svc := newInternalService(t)
+	aud := audience.New(st, nil, nil)
+	svc.WithAudience(aud)
+	first := recordMembers(t, svc, "m1", "g1@g.us", "22@s.whatsapp.net", "11@s.whatsapp.net")
+	a, err := aud.Get(t.Context(), "w", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []audience.Member{"con_wa:11@s.whatsapp.net", "con_wa:22@s.whatsapp.net"}; !slices.Equal(a.Members, want) {
+		t.Fatalf("members %v, want %v", a.Members, want)
+	}
+	if again := recordMembers(t, svc, "m2", "g1@g.us", "11@s.whatsapp.net", "22@s.whatsapp.net"); again != first {
+		t.Fatalf("same set: %s, want %s", again, first)
+	}
+	next := recordMembers(t, svc, "m3", "g1@g.us", "11@s.whatsapp.net", "22@s.whatsapp.net", "33@s.whatsapp.net")
+	if next == first || next == audience.Legacy {
+		t.Fatalf("changed set: %s, first %s", next, first)
+	}
+}
+
+// TestRecordEventFillsLegacyOnce proves that the first event with members
+// stamps the legacy rows of its room one time, and that the rows of another
+// room stay legacy.
+func TestRecordEventFillsLegacyOnce(t *testing.T) {
+	st, svc := newInternalService(t)
+	svc.WithAudience(audience.New(st, nil, nil))
+	for _, q := range []string{
+		`INSERT INTO conversations (id, workspace_id, key, created_at, updated_at, audience_id) VALUES ('c1','w','k1','t','t','legacy'), ('c2','w','k2','t','t','legacy')`,
+		`INSERT INTO conversation_channels (id, conversation_id, connector, instance, room, created_at) VALUES
+			('h1','c1','whatsapp','con_wa','g1@g.us','t'), ('h2','c2','whatsapp','con_wa','g2@g.us','t')`,
+		`INSERT INTO conversation_messages (id, conversation_id, role, text, created_at, audience_id) VALUES ('cm1','c1','user','x','t','legacy'), ('cm2','c2','user','y','t','legacy')`,
+		`INSERT INTO events (id, connector, instance, received_at, trace_id, room, audience_id) VALUES
+			('e1','whatsapp','con_wa','t','t','g1@g.us','legacy'), ('e2','whatsapp','con_wa','t','t','g2@g.us','legacy')`,
+	} {
+		if _, err := st.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	audienceOf := func(table, id string) string {
+		t.Helper()
+		var got string
+		if err := st.DB().QueryRow(`SELECT audience_id FROM `+table+` WHERE id = ?`, id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	first := recordMembers(t, svc, "m1", "g1@g.us", "11@s.whatsapp.net", "22@s.whatsapp.net")
+	for _, r := range [][2]string{{"events", "e1"}, {"conversations", "c1"}, {"conversation_messages", "cm1"}} {
+		if got := audienceOf(r[0], r[1]); got != first {
+			t.Fatalf("%s %s: %s, want %s", r[0], r[1], got, first)
+		}
+	}
+	next := recordMembers(t, svc, "m2", "g1@g.us", "11@s.whatsapp.net")
+	if next == first {
+		t.Fatal("a changed set must give a new id")
+	}
+	if got := audienceOf("events", "e1"); got != first {
+		t.Fatalf("second fill changed e1 to %s", got)
+	}
+	// A restart forgets the memo; the fill marker in the store still holds.
+	svc.filled.Clear()
+	recordMembers(t, svc, "m3", "g1@g.us", "22@s.whatsapp.net")
+	if got := audienceOf("events", "e1"); got != first {
+		t.Fatalf("fill after a restart changed e1 to %s", got)
+	}
+	var fills int
+	if err := st.DB().QueryRow(`SELECT count(*) FROM audience_fills WHERE instance = 'con_wa' AND room = 'g1@g.us'`).Scan(&fills); err != nil || fills != 1 {
+		t.Fatalf("fills %d (err %v), want 1", fills, err)
+	}
+	for _, r := range [][2]string{{"events", "e2"}, {"conversations", "c2"}, {"conversation_messages", "cm2"}} {
+		if got := audienceOf(r[0], r[1]); got != audience.Legacy {
+			t.Fatalf("other group %s %s: %s, want legacy", r[0], r[1], got)
+		}
+	}
+}
+
+// recordMembers records a group message with the room members and returns
+// the audience id of its row.
+func recordMembers(t *testing.T, svc *Service, id, room string, members ...string) string {
+	t.Helper()
+	ev := protocol.Event{ID: id, Type: "message", TS: "2026-12-10T10:00:00Z",
+		Room: &protocol.Room{ID: room, Kind: protocol.RoomGroup, Members: members}, Sender: &protocol.Sender{ID: "11@s.whatsapp.net"}, Text: "hi"}
+	rec := protocolRecord("whatsapp", "con_wa", ev, false)
+	if _, err := svc.recordEvent(t.Context(), &rec, recordOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := svc.st.DB().QueryRow(`SELECT audience_id FROM events WHERE id = ?`, rec.id).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	return got
 }
