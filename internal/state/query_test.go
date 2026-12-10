@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/trebi-ai/trebi/internal/journal"
 )
 
 func TestQueryFilters(t *testing.T) {
@@ -185,4 +187,47 @@ func seedQuery(t *testing.T, s *Store, o Owner) {
 		Row{Key: "doi:2", At: "2026-09-01", Value: raw(`{"title":"Bone density","score":1,"topic":"bone"}`)},
 		Row{Key: "topic:alz", At: "2026-10-05", Value: raw(`{"title":"Alzheimer drug","score":5,"topic":"alz","long":"` + strings.Repeat("x", 400) + `"}`)},
 		Row{Key: "topic:none", Value: raw(`{"title":"No score"}`)})
+}
+
+func TestSearchRecordsState(t *testing.T) {
+	t.Parallel()
+	s, db, _ := newTestStore(t, Limits{}, nil)
+	ctx := context.Background()
+	a, b := owner(), Owner{ID: "jb_0000000002", WorkspaceID: "ws_1"}
+	mustPut(t, s, a, "trips", ModeUpsert,
+		Row{Key: "serra", Value: raw(`{"title":"Serra Verde train","day":"Dec 29","note":"Serra Verde express, Serra Verde"}`)},
+		Row{Key: "beach", Value: raw(`{"title":"Beach day, train back"}`)},
+		Row{Key: "old", Value: raw(`{"title":"Old train plan"}`)})
+	mustPut(t, s, b, "trips", ModeUpsert, Row{Key: "other", Value: raw(`{"title":"Train of another owner"}`)})
+	if _, err := db.Exec(`UPDATE state_rows SET expires_at = '2026-10-01T00:00:00Z' WHERE key = 'old'`); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := s.SearchRecords(ctx, []string{a.ID}, `"serra"* OR "train"*`, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, h := range hits {
+		keys = append(keys, h.Key)
+	}
+	if strings.Join(keys, ",") != "serra,beach" {
+		t.Fatalf("keys = %v, want serra first and no expired or other owner row", keys)
+	}
+	if hits[0].BM25 >= hits[1].BM25 || hits[0].Collection != "trips" || hits[0].OwnerID != a.ID || !strings.Contains(hits[0].Body, "Serra Verde train") || hits[0].UpdatedAt.IsZero() {
+		t.Fatalf("hit = %+v", hits[0])
+	}
+	got, err := s.RecordByRowID(ctx, hits[0].RowID)
+	if err != nil || got.Key != "serra" {
+		t.Fatalf("by rowid: %+v %v", got, err)
+	}
+	var oldID int64
+	if err := db.QueryRow(`SELECT rowid FROM state_rows WHERE key = 'old'`).Scan(&oldID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RecordByRowID(ctx, oldID); !errors.Is(err, journal.ErrNotFound) {
+		t.Fatalf("expired by rowid: %v", err)
+	}
+	if hits, err := s.SearchRecords(ctx, nil, `"train"`, 10); err != nil || len(hits) != 0 {
+		t.Fatalf("no owners: %v %v", hits, err)
+	}
 }

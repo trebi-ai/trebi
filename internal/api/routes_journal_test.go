@@ -1,8 +1,14 @@
 package api_test
 
 import (
+	"context"
 	"net/http"
+	"slices"
 	"testing"
+	"time"
+
+	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/journal"
 )
 
 // TestNoteRoutes covers POST and DELETE /v1/notes: a run notes for its own
@@ -96,4 +102,103 @@ func TestScopeGateAllowsNotes(t *testing.T) {
 	if code, m := doScoped(t, http.MethodPost, a.e.base+"/v1/workspaces/"+a.ws+"/agents/asker/memory/log", a.larco, map[string]any{"text": "x"}); code == http.StatusCreated {
 		t.Fatalf("memory log post %d %v", code, m)
 	}
+}
+
+// TestRecallRoutes covers GET /v1/journal and GET /v1/journal/{id}: a run
+// reads only its family under the audience rule, a person reads all, and a
+// list with no q pages newest first.
+func TestRecallRoutes(t *testing.T) {
+	a := newAudienceFixture(t)
+	st, base := a.e.st, a.e.base
+	jr := journal.New(st)
+	asker, digest, loose := indexedJobID(t, st, a.ws, "asker"), indexedJobID(t, st, a.ws, "asker/digest"), indexedJobID(t, st, a.ws, "loose")
+	add := func(e journal.Entry) string {
+		t.Helper()
+		e.WorkspaceID = a.ws
+		id, err := jr.Append(context.Background(), e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	emmaRow := add(journal.Entry{OwnerID: asker, Kind: journal.KindMessage, Dir: journal.DirIn, ConversationID: "cdm", Place: audience.Place{Instance: a.inst, Room: "22@lid"}, Text: "pharmacy order for Emma"})
+	groupRow := add(journal.Entry{OwnerID: asker, Kind: journal.KindMessage, Dir: journal.DirIn, ConversationID: "clf", Place: audience.Place{Instance: a.inst, Room: "lf"}, Text: "pharmacy receipt"})
+	otherFamily := add(journal.Entry{OwnerID: loose, Kind: journal.KindNote, Text: "pharmacy of loose"})
+	record := add(journal.Entry{OwnerID: digest, Kind: journal.KindArtifact, AudienceID: journal.Record, Ref: "art_1@1", Text: "pharmacy list"})
+
+	code, m := doScoped(t, http.MethodGet, base+"/v1/journal?q=pharmacy", a.larco, nil)
+	if got := hitIDs(m); code != http.StatusOK || len(got) != 2 || !slices.Contains(got, groupRow) || !slices.Contains(got, record) {
+		t.Fatalf("run recall %d %v", code, m)
+	}
+	if code, m := doScoped(t, http.MethodGet, base+"/v1/journal/"+emmaRow, a.larco, nil); code != http.StatusNotFound {
+		t.Fatalf("hidden row %d %v", code, m)
+	}
+	if code, m := doScoped(t, http.MethodGet, base+"/v1/journal/"+groupRow, a.larco, nil); code != http.StatusOK || m["entry"] == nil {
+		t.Fatalf("own row %d %v", code, m)
+	}
+	if code, m := doScoped(t, http.MethodGet, base+"/v1/journal?q=pharmacy&owner=loose", a.larco, nil); code != http.StatusBadRequest {
+		t.Fatalf("run with owner %d %v", code, m)
+	}
+
+	code, m = doScoped(t, http.MethodGet, base+"/v1/journal?q=pharmacy", "", nil)
+	if got := hitIDs(m); code != http.StatusOK || len(got) != 4 {
+		t.Fatalf("person recall %d %v", code, m)
+	}
+	code, m = doScoped(t, http.MethodGet, base+"/v1/journal?q=pharmacy&owner=loose&workspace="+a.ws, "", nil)
+	if got := hitIDs(m); code != http.StatusOK || !slices.Equal(got, []string{otherFamily}) {
+		t.Fatalf("person recall of one family %d %v", code, m)
+	}
+
+	code, m = doScoped(t, http.MethodGet, base+"/v1/journal?limit=2", "", nil)
+	next, _ := m["next_cursor"].(string)
+	if got := hitIDs(m); code != http.StatusOK || !slices.Equal(got, []string{record, otherFamily}) || next != otherFamily {
+		t.Fatalf("list page 1 %d %v", code, m)
+	}
+	code, m = doScoped(t, http.MethodGet, base+"/v1/journal?limit=2&cursor="+next, "", nil)
+	if got := hitIDs(m); code != http.StatusOK || !slices.Equal(got, []string{groupRow, emmaRow}) {
+		t.Fatalf("list page 2 %d %v", code, m)
+	}
+	for _, q := range []string{"since=soon", "kind=nope", "limit=x", "cursor=jr_nope", "q=the+a"} {
+		if code, m := doScoped(t, http.MethodGet, base+"/v1/journal?"+q, "", nil); code != http.StatusBadRequest {
+			t.Errorf("%s: %d %v", q, code, m)
+		}
+	}
+}
+
+// TestDec8SerraVerde is the case of the brief: a job run finds the train in
+// the trip artifact save, and not in the private artifact chat.
+func TestDec8SerraVerde(t *testing.T) {
+	a := newAudienceFixture(t)
+	st, base := a.e.st, a.e.base
+	jr := journal.New(st)
+	asker := indexedJobID(t, st, a.ws, "asker")
+	ctx := context.Background()
+	chat, err := jr.Append(ctx, journal.Entry{WorkspaceID: a.ws, OwnerID: asker, Kind: journal.KindMessage, Dir: journal.DirIn, ConversationID: "cui",
+		Place: audience.UIPlace("cui"), Person: "admins", Text: "The Serra Verde train is booked for Dec 29.", At: time.Date(2026, 12, 8, 22, 5, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	save, err := jr.Append(ctx, journal.Entry{WorkspaceID: a.ws, OwnerID: asker, Kind: journal.KindArtifact, AudienceID: journal.Record, Ref: "art_trip@10",
+		Text: "Trip plan (trip, v10, markdown)\n# Trip\n- Dec 29: Serra Verde train, Curitiba to Morretes, booked."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transfer := a.token(t, "run-transfer", "job", "asker/digest") // no room: the household viewer
+	code, m := doScoped(t, http.MethodGet, base+"/v1/journal?q=serra+verde", transfer, nil)
+	got := hitIDs(m)
+	if code != http.StatusOK || len(got) == 0 || got[0] != save || slices.Contains(got, chat) {
+		t.Fatalf("recall %d %v", code, m)
+	}
+}
+
+// hitIDs returns the ids of the results of a journal reply.
+func hitIDs(m map[string]any) []string {
+	out := []string{}
+	list, _ := m["results"].([]any)
+	for _, x := range list {
+		row, _ := x.(map[string]any)
+		id, _ := row["id"].(string)
+		out = append(out, id)
+	}
+	return out
 }

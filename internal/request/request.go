@@ -3617,6 +3617,29 @@ func BuildNoteAdd(s NoteSpec) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/notes", Body: s}
 }
 
+// JournalQuery is the filter of GET /v1/journal. With Q it is a recall;
+// with no Q it lists the newest rows first. Empty fields stay out.
+type JournalQuery struct {
+	Q, Workspace, Owner, Kind, Since, Room, Cursor string
+	Limit                                          int
+}
+
+// Path builds GET /v1/journal with the filter of q.
+func (q JournalQuery) Path() string {
+	kv := map[string]string{
+		"q": q.Q, "workspace": q.Workspace, "owner": q.Owner, "kind": q.Kind, "since": q.Since, "room": q.Room, "cursor": q.Cursor,
+	}
+	if q.Limit > 0 {
+		kv["limit"] = strconv.Itoa(q.Limit)
+	}
+	return withQuery("/v1/journal", kv)
+}
+
+// BuildJournalGet builds GET /v1/journal/{id}.
+func BuildJournalGet(id string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/journal/" + url.PathEscape(id)}
+}
+
 // BuildNoteDelete builds DELETE /v1/notes/{id}.
 func BuildNoteDelete(id string) HTTPRequest {
 	return HTTPRequest{Method: "DELETE", Path: "/v1/notes/" + url.PathEscape(id)}

@@ -285,6 +285,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	jr := journal.New(st)
 	r.WithJournal(jr)
 	stateStore := state.NewStore(st.DB(), limits, r, nil).WithJournal(jr)
+	jr.WithRecords(stateStore)
 	r.SetStateBriefer(stateStore)
 	ws.SetStateBriefer(stateStore)
 	if opts.Now == nil {

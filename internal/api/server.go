@@ -234,6 +234,7 @@ func New(st *store.Store, opts Options) *Server {
 	cl := cloudlink.New(st)
 	l := launch.NewLauncher(ws, r)
 	stateStore := state.NewStore(st.DB(), stateLimits(), r, nil).WithJournal(jr)
+	jr.WithRecords(stateStore)
 	r.SetStateBriefer(stateStore)
 	ws.SetStateBriefer(stateStore)
 	conv := conversations.New(st).WithRuns(r).WithQueue(q).WithWorkspaces(ws).WithAudience(aud).WithJournal(jr)

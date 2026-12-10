@@ -174,7 +174,7 @@ Archive writes `archived_at` in `AGENT.md`. The jobs of the agent show as archiv
 
 ## Agent memory
 
-Each agent keeps a structured `MEMORY.md` at `agents/<name>/MEMORY.md`. It survives between runs and feeds every wake. It holds two sections in a fixed order: Context and Lessons. Keep records in `trebi state`, not in memory. Record what a wake did or decided with `trebi note` (see "Notes"). The daemon validates the file at wake completion, like job memory.
+Each agent keeps a structured `MEMORY.md` at `agents/<name>/MEMORY.md`. It survives between runs and feeds every wake. It holds two sections in a fixed order: Context and Lessons. Keep records in `trebi state`, not in memory. Record what a wake did or decided with `trebi note`, and find earlier work with `trebi recall` (see "Notes and recall"). The daemon validates the file at wake completion, like job memory.
 
 ```bash
 trebi agent memory show cmo --workspace reports --json
@@ -187,7 +187,7 @@ trebi agent memory clear cmo --workspace reports --force
 
 `--body` and `--file` are **local only**; remote: pass `body` / `content`. `memory clear` is destructive — ask first. Offline repair: `trebi memory validate <path> --fix`. Job memory (per job, not the agent): `trebi guide jobs-and-scheduling`.
 
-## Notes
+## Notes and recall
 
 A note records what a run did, decided, booked, or asked. Trebi also records each message, record change, and artifact of a run in the journal. In a run, a note belongs to the job or agent of the run, and the people of its chat read it. Outside a run, name the owner and the workspace; the household reads the note, or only the admins with `--private`.
 
@@ -195,10 +195,22 @@ A note records what a run did, decided, booked, or asked. Trebi also records eac
 trebi note "Booked the dentist for Tuesday 10:00" --kind booked
 trebi note "Next: check the reply from the school"
 trebi note "Moved the deploys to Friday" --kind decided --owner cmo --workspace reports
+trebi note list --owner cmo --workspace reports --since 7d
 trebi note delete <note-id>
 ```
 
 The kinds are `asked`, `decided`, `booked`, `done`, and `note` (the default). Text that is exactly `list` or `delete` needs `--text`. A job with `require_note` (the default) must write at least one note when its run sends a message, changes a record, or saves an artifact. Each job launch shows the newest notes of the job under `## Recent notes`.
+
+Recall searches what the other chats and runs of the agent said, did, and recorded: the messages, the run ends, the record changes, the artifact saves, the notes, and the current state records. Search before you ask a person something that an earlier chat can answer.
+
+```bash
+trebi recall "serra verde train"
+trebi recall "invoice" --since 7d --kind message,note
+trebi recall "dentist" --room whatsapp/120363@g.us
+trebi recall show <id>
+```
+
+One line shows each hit: the id, the kind, the age, the chat or the owner, and the matched words. A message shows only a snippet; `recall show` gives the full row and the messages around it. Words only: case and accents do not matter, and common words are left out. Notes rank first, then records, artifacts, and run ends; newer hits and hits from the same chat rank higher. In a run, recall reads only the rows of the agent family, and a message only when the people of that chat may read the chat of the run. Outside a run, `--owner` limits the search to the family of one job or agent.
 
 ## Agent state
 
