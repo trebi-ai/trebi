@@ -250,7 +250,7 @@ state:
       required: [title]
 ```
 
-An undeclared collection also works. In a run, the owner is `self` by default. Outside a run, pass `--owner <job id or name>`.
+An undeclared collection also works. In a run, the owner is `self` by default. Outside a run, pass `--owner <job id or name>`. A job of an agent can also read the state of its agent and of the other jobs of that agent, for example `trebi state query leads --owner cmo` or `--owner cmo/digest`. It writes only its own state.
 
 ```bash
 trebi state --owner ops/my-job

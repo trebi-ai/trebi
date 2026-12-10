@@ -87,3 +87,23 @@ func TestBriefAgentAndCap(t *testing.T) {
 		t.Fatalf("brief has no cap:\n%s", got)
 	}
 }
+
+func TestBriefNamesFamilyRead(t *testing.T) {
+	t.Parallel()
+	s, _, _ := newTestStore(t, Limits{}, nil)
+	line := "Read only: the records of your agent and its other jobs, with `--owner cmo` or `--owner cmo/<job>`."
+	job := owner()
+	job.Agent = "cmo"
+	agent := Owner{ID: "agt_0000000001", WorkspaceID: "ws_1"}
+	for _, o := range []Owner{job, agent} {
+		mustPut(t, s, o, "seen", "", Row{Key: "k", Value: raw(`{}`)})
+	}
+	got, err := s.Brief(context.Background(), job)
+	if err != nil || !strings.Contains(got, line) {
+		t.Fatalf("job brief has no family line (%v):\n%s", err, got)
+	}
+	got, err = s.Brief(context.Background(), agent)
+	if err != nil || strings.Contains(got, "Read only:") {
+		t.Fatalf("agent brief has a family line (%v):\n%s", err, got)
+	}
+}

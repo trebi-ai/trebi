@@ -41,6 +41,7 @@ type Owner struct {
 	RunID       string
 	Collections map[string]Collection // declared in the frontmatter; may be nil
 	Loc         *time.Location        // workspace time zone for dates with no time; nil = UTC
+	Agent       string                // index name of the owner agent of a job; "" for an agent or a workspace job
 }
 
 type Row struct {

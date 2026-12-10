@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -57,14 +58,20 @@ type stateTarget struct {
 // errStateSelf is a "self" owner with no run actor.
 var errStateSelf = errors.New(`owner "self" needs a run; pass a job or agent ID, or a name with workspace`)
 
-// stateTarget resolves {owner} once at the edge. A run actor may only act on
-// the state of its own job or agent, or of a job that its agent owns. It
-// writes the error and returns false.
-func (s *Server) stateTarget(w http.ResponseWriter, r *http.Request) (stateTarget, bool) {
+// stateAccess says if a state call reads or writes.
+type stateAccess int
+
+const (
+	stateRead stateAccess = iota
+	stateWrite
+)
+
+// stateTarget resolves {owner} once at the edge. It writes the error and
+// returns false.
+func (s *Server) stateTarget(w http.ResponseWriter, r *http.Request, access stateAccess) (stateTarget, bool) {
 	ref := r.PathValue("owner")
 	actor, _ := tools.ActorFrom(r.Context())
 	inRun := actor.RunID != "" && actor.JobID != ""
-	agent, isAgent := scopeFrom(r.Context())
 	if ref == "self" {
 		if !inRun {
 			writeErr(w, http.StatusBadRequest, "validation", errStateSelf.Error())
@@ -83,8 +90,9 @@ func (s *Server) stateTarget(w http.ResponseWriter, r *http.Request) (stateTarge
 	case row.Kind != "job" && row.Kind != "agent":
 		writeErr(w, http.StatusBadRequest, "validation", "state belongs to a job or an agent, not to "+row.Kind+" "+row.Name)
 		return stateTarget{}, false
-	case inRun && row.ID != actor.JobID && (!isAgent || !agent.canWriteJob(*row)):
-		writeErr(w, http.StatusForbidden, "state_scope", "a run reads and writes only the state of its own job or agent, or of a job that its agent owns; use owner self")
+	case inRun && !s.stateInScope(r.Context(), actor, *row, access):
+		writeErr(w, http.StatusForbidden, "state_scope", "a run writes only the state of its own job or agent, or of a job that its agent owns; "+
+			"a job run also reads the state of its agent and of the other jobs of that agent; use owner self")
 		return stateTarget{}, false
 	}
 	o := state.Owner{ID: row.ID, WorkspaceID: row.WorkspaceID}
@@ -95,6 +103,27 @@ func (s *Server) stateTarget(w http.ResponseWriter, r *http.Request) (stateTarge
 		o.Collections = j.State
 	}
 	return stateTarget{owner: o, row: row}, true
+}
+
+// stateInScope is the state rule of a run. A run uses its own state, and an
+// agent run the state of its jobs. A job run also reads the state of its
+// family: its owner agent and the other jobs of that agent. Records belong to
+// the household, so the audience does not limit them.
+func (s *Server) stateInScope(ctx context.Context, actor tools.Actor, row workspaces.JobRow, access stateAccess) bool {
+	if row.ID == actor.JobID {
+		return true
+	}
+	if agent, ok := scopeFrom(ctx); ok {
+		return agent.canWriteJob(row)
+	}
+	if access != stateRead || actor.Kind != runs.KindJob {
+		return false
+	}
+	own, err := s.ws.JobByID(ctx, actor.JobID)
+	if err != nil || own.OwnerID == "" || own.WorkspaceID != row.WorkspaceID {
+		return false
+	}
+	return row.ID == own.OwnerID || row.OwnerID == own.OwnerID
 }
 
 // writeStateErr maps state errors to the envelope.
@@ -122,7 +151,7 @@ func (s *Server) stateChanged(ctx context.Context, t stateTarget, coll string, i
 }
 
 func (s *Server) handleStateSummary(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.stateTarget(w, r)
+	t, ok := s.stateTarget(w, r, stateRead)
 	if !ok {
 		return
 	}
@@ -143,7 +172,7 @@ func (s *Server) handleStateSummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStateQuery(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.stateTarget(w, r)
+	t, ok := s.stateTarget(w, r, stateRead)
 	if !ok {
 		return
 	}
@@ -161,7 +190,7 @@ func (s *Server) handleStateQuery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStateGet(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.stateTarget(w, r)
+	t, ok := s.stateTarget(w, r, stateRead)
 	if !ok {
 		return
 	}
@@ -178,7 +207,7 @@ func (s *Server) handleStateGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStateHas(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.stateTarget(w, r)
+	t, ok := s.stateTarget(w, r, stateRead)
 	if !ok {
 		return
 	}
@@ -201,7 +230,7 @@ func (s *Server) handleStateHas(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStatePut(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.stateTarget(w, r)
+	t, ok := s.stateTarget(w, r, stateWrite)
 	if !ok {
 		return
 	}
@@ -230,7 +259,7 @@ func (s *Server) handleStatePut(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStateDelete(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.stateTarget(w, r)
+	t, ok := s.stateTarget(w, r, stateWrite)
 	if !ok {
 		return
 	}
@@ -244,7 +273,7 @@ func (s *Server) handleStateDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStatePrune(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.stateTarget(w, r)
+	t, ok := s.stateTarget(w, r, stateWrite)
 	if !ok {
 		return
 	}
@@ -263,7 +292,7 @@ func (s *Server) handleStatePrune(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStateDrop(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.stateTarget(w, r)
+	t, ok := s.stateTarget(w, r, stateWrite)
 	if !ok {
 		return
 	}

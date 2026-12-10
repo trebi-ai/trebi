@@ -75,10 +75,10 @@ func TestStateRoutes(t *testing.T) {
 		t.Fatalf("owned job summary: %d %v", code, body)
 	}
 
-	// A job run cannot use the state of its agent.
+	// A job run cannot write the state of its agent.
 	dutyToken := "duty-token-0000000000000000000000000"
 	insertRunCaller(t, st, wsID, "cmo/duty", "job", dutyToken)
-	code, body = doScoped(t, "GET", base+"/v1/state/cmo?workspace="+wsID, dutyToken, nil)
+	code, body = doScoped(t, "POST", base+"/v1/state/cmo/seen/rows?workspace="+wsID, dutyToken, row)
 	if code != http.StatusForbidden || errCode(body) != "state_scope" {
 		t.Fatalf("job to agent: %d %v", code, body)
 	}
@@ -131,5 +131,54 @@ func TestStateRoutes(t *testing.T) {
 	frames := collectBus(t, base, "state.changed", time.Second)
 	if n := countTopic(frames, "state.changed"); n != 5 {
 		t.Fatalf("state.changed frames = %d, want 5", n)
+	}
+}
+
+// TestStateFamilyRead covers the family read: a job run reads the state of
+// its owner agent and of the other jobs of that agent, and writes only its own.
+func TestStateFamilyRead(t *testing.T) {
+	_, base, dir := startAPI(t)
+	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	writeFiles(t, map[string]string{
+		filepath.Join(wsDir, "agents", "cmo", "leads", "JOB.md"): "---\nharness: fake\n---\n\nFind leads.\n",
+	})
+	wsID := addWorkspace(t, base, wsDir, "family")
+	row := map[string]any{"rows": []map[string]any{{"key": "k1", "value": map[string]any{"n": 1}}}}
+	for _, owner := range []string{"cmo", "cmo/leads", "ops/alpha"} {
+		code, body := doScoped(t, "POST", base+"/v1/state/"+url.PathEscape(owner)+"/seen/rows?workspace="+wsID, "", row)
+		if code != http.StatusOK {
+			t.Fatalf("seed %s: %d %v", owner, code, body)
+		}
+	}
+	token := "family-token-00000000000000000000000"
+	insertRunCaller(t, st, wsID, "cmo/duty", "job", token)
+	get := map[string]any{"keys": []string{"k1"}}
+
+	for _, owner := range []string{"cmo", "cmo/leads"} {
+		code, body := doScoped(t, "POST", base+"/v1/state/"+url.PathEscape(owner)+"/seen/get?workspace="+wsID, token, get)
+		if rows, _ := body["rows"].([]any); code != http.StatusOK || len(rows) != 1 {
+			t.Fatalf("read %s: %d %v", owner, code, body)
+		}
+	}
+	code, body := doScoped(t, "GET", base+"/v1/state/"+indexedJobID(t, st, wsID, "cmo"), token, nil)
+	if code != http.StatusOK || body["rows"] != float64(1) {
+		t.Fatalf("agent summary: %d %v", code, body)
+	}
+
+	code, body = doScoped(t, "POST", base+"/v1/state/ops%2Falpha/seen/query?workspace="+wsID, token, map[string]any{})
+	if code != http.StatusForbidden || errCode(body) != "state_scope" {
+		t.Fatalf("job of another agent: %d %v", code, body)
+	}
+	for _, owner := range []string{"cmo", "cmo/leads"} {
+		code, body = doScoped(t, "POST", base+"/v1/state/"+url.PathEscape(owner)+"/seen/rows?workspace="+wsID, token, row)
+		if code != http.StatusForbidden || errCode(body) != "state_scope" {
+			t.Fatalf("write %s: %d %v", owner, code, body)
+		}
+	}
+	code, body = doScoped(t, "POST", base+"/v1/state/cmo/seen/delete?workspace="+wsID, token, get)
+	if code != http.StatusForbidden || errCode(body) != "state_scope" {
+		t.Fatalf("delete agent: %d %v", code, body)
 	}
 }

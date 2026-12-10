@@ -889,7 +889,9 @@ func (s *Service) stateBrief(ctx context.Context, opts LaunchOpts) string {
 	if s.briefer == nil || opts.JobID == "" || (opts.Kind != KindJob && opts.Kind != "") {
 		return ""
 	}
-	brief, err := s.briefer.Brief(ctx, state.Owner{ID: opts.JobID, WorkspaceID: opts.WorkspaceID, Collections: opts.StateDecl})
+	brief, err := s.briefer.Brief(ctx, state.Owner{
+		ID: opts.JobID, WorkspaceID: opts.WorkspaceID, Collections: opts.StateDecl, Agent: job.OwnerOf(opts.JobName),
+	})
 	if err != nil {
 		s.log.Warn("state brief", "job_id", opts.JobID, "err", err)
 		return ""
