@@ -1160,7 +1160,7 @@ func TestBuildWorkspaceAndAssistantRequests(t *testing.T) {
 	if body, _ := BuildOnboardingDefaults("me@example.com").Body.(map[string]any); body["admin"] != "me@example.com" {
 		t.Fatalf("defaults admin %+v", body)
 	}
-	patch := BuildWorkspacePatch("ws1", nil, nil, map[string]any{"admins": []string{"a@example.com"}})
+	patch := BuildWorkspacePatch("ws1", nil, nil, map[string]any{"admins": []string{"a@example.com"}}, false)
 	if body, _ := patch.Body.(map[string]any); body["admins"] == nil {
 		t.Fatalf("patch admins %+v", patch)
 	}
@@ -1942,5 +1942,26 @@ func TestBuildMCPClientAdd(t *testing.T) {
 	}
 	if body, _ := r.Body.(map[string]any); body["replace"] != true {
 		t.Fatalf("body: %+v", r.Body)
+	}
+}
+
+func TestBuildRoomShare(t *testing.T) {
+	t.Parallel()
+	on := BuildRoomShare("ws 1", "whatsapp", "22@lid", true, true)
+	if on.Method != "PATCH" || on.Path != "/v1/workspaces/ws%201/rooms/whatsapp/22@lid?confirm=1" {
+		t.Fatalf("share %+v", on)
+	}
+	if body, _ := on.Body.(map[string]any); body["shared"] != true {
+		t.Fatalf("share body %+v", on.Body)
+	}
+	off := BuildRoomShare("ws1", "ui", "01CONV", false, false)
+	if off.Path != "/v1/workspaces/ws1/rooms/ui/01CONV" || off.Body.(map[string]any)["shared"] != false {
+		t.Fatalf("off %+v", off)
+	}
+	if r := BuildWorkspaceRooms("ws1"); r.Method != "GET" || r.Path != "/v1/workspaces/ws1/rooms" {
+		t.Fatalf("rooms %+v", r)
+	}
+	if p := BuildWorkspacePatch("ws1", nil, nil, map[string]any{"people": nil}, true); p.Path != "/v1/workspaces/ws1?confirm=1" {
+		t.Fatalf("patch with confirm %+v", p)
 	}
 }

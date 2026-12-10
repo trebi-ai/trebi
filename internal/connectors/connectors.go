@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/oauth"
 	"github.com/trebi-ai/trebi/internal/dispatch"
@@ -133,6 +134,7 @@ type Service struct {
 	claims     map[roomClaim]workspaces.JobRow // room → the job that replies in it
 
 	convs conversationProbe // nil: no conversation is open
+	aud   *audience.Service // nil: events get no audience
 
 	batchClock dispatch.BatchClock // tick times of batch triggers
 
@@ -295,6 +297,13 @@ func (s *Service) WithVersion(v string) *Service {
 // reply continues its run (replies: continue).
 func (s *Service) WithConversations(p conversationProbe) *Service {
 	s.convs = p
+	return s
+}
+
+// WithAudience sets the audience service that stamps the people of the room
+// on each channel event.
+func (s *Service) WithAudience(a *audience.Service) *Service {
+	s.aud = a
 	return s
 }
 

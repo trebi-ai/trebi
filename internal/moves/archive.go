@@ -95,6 +95,12 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "job_index", where: byWS},
 	{name: "schedules", where: byWS},
 	{name: "skill_index", where: byWS},
+	{name: "audiences", ignore: true, where: `id IN (SELECT audience_id FROM conversations WHERE workspace_id = ?
+		UNION SELECT audience_id FROM conversation_messages WHERE conversation_id IN (SELECT id FROM conversations WHERE workspace_id = ?)
+		UNION SELECT audience_id FROM runs WHERE workspace_id = ?
+		UNION SELECT viewer_id FROM runs WHERE workspace_id = ?
+		UNION SELECT audience_id FROM events WHERE id IN (SELECT trigger_event_id FROM runs WHERE workspace_id = ?))`},
+	{name: "room_shares", where: byWS},
 	{name: "conversations", where: byWS},
 	{name: "conversation_messages", where: inConvs},
 	{name: "conversation_events", where: inConvs},
@@ -176,6 +182,7 @@ var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written in
 	{"state_fts", "the target makes the search index again"},
 	{"secret_bindings", "secret sources are per machine"},
 	{"secret_activity", "secret sources are per machine"},
+	{"audience_fills", "the fill marker of a room of a connection of this machine"},
 }
 
 // homeDirs are the folders of the Trebi home that an archive can write,

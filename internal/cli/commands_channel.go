@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -136,8 +137,95 @@ func channelCommand() *cli.Command {
 					return runRoomAction(c, s.Download, "")
 				},
 			},
+			{
+				Name:   "members",
+				Usage:  "list the chats of a workspace with their people and the shared setting",
+				Flags:  []cli.Flag{workspace(), asJSON()},
+				Action: runChannelMembers,
+			},
+			{
+				Name:  "share",
+				Usage: "share a chat with the household, so that each session of the agents can read it, also its earlier messages",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "via", Required: true, Usage: "connection slug or id, or ui for a chat in the Trebi app"},
+					&cli.StringFlag{Name: "room", Required: true, Usage: "room id; for ui, the conversation id"},
+					&cli.BoolFlag{Name: "off", Usage: "make the chat private again"},
+					&cli.BoolFlag{Name: "yes", Aliases: []string{"y", "confirm"}, Usage: "the user agreed; a share needs it"},
+					workspace(), asJSON(),
+				},
+				Action: runChannelShare,
+			},
 		},
 	}
+}
+
+// channelWorkspace is the workspace of a members or share call.
+func channelWorkspace(c *cli.Command) (string, error) {
+	if ws := cmp.Or(workspaceArg(c), workspaceFor(c)); ws != "" {
+		return ws, nil
+	}
+	return "", errors.New("workspace required: pass --workspace or set the sticky context with trebi workspace use")
+}
+
+func runChannelMembers(_ context.Context, c *cli.Command) error {
+	ws, err := channelWorkspace(c)
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body map[string]any
+	if err := client.DoHTTP(request.BuildWorkspaceRooms(ws), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	rooms, _ := body["rooms"].([]any)
+	tbl := newTable(outWriter(c), []string{"Connection", "Room", "Name", "Kind", "People", "Shared"})
+	for _, raw := range rooms {
+		m, _ := raw.(map[string]any)
+		var people []string
+		members, _ := m["members"].([]any)
+		for _, rm := range members {
+			mm, _ := rm.(map[string]any)
+			people = append(people, cmp.Or(mapStr(mm, "person"), mapStr(mm, "id")))
+		}
+		shared := "no"
+		if m["shared"] == true {
+			shared = "yes"
+		}
+		tbl.AppendRow(table.Row{mapStr(m, "connection"), mapStr(m, "room"), dash(mapStr(m, "name")), mapStr(m, "kind"),
+			dash(strings.Join(people, ", ")), shared})
+	}
+	renderTable(tbl)
+	return nil
+}
+
+func runChannelShare(_ context.Context, c *cli.Command) error {
+	ws, err := channelWorkspace(c)
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body map[string]any
+	if err := client.DoHTTP(request.BuildRoomShare(ws, c.String("via"), c.String("room"), !c.Bool("off"), c.Bool("yes")), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	if c.Bool("off") {
+		fmt.Fprintf(outWriter(c), "private %s\n", c.String("room"))
+		return nil
+	}
+	fmt.Fprintf(outWriter(c), "shared %s with the household\n", c.String("room"))
+	return nil
 }
 
 // roomSpec reads the shared flags of a room action.

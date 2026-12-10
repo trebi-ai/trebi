@@ -25,6 +25,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/chains"
 	"github.com/trebi-ai/trebi/internal/channels"
 	"github.com/trebi-ai/trebi/internal/chart"
@@ -91,6 +92,7 @@ type Server struct {
 	connectors *connectors.Service
 	secrets    *secretsvc.Service
 	conv       *conversations.Service
+	aud        *audience.Service
 	outbox     *outbox.Service
 	router     *notify.Resolver
 	harness    *harness.Service
@@ -218,6 +220,8 @@ func New(st *store.Store, opts Options) *Server {
 	sk := skills.New(st).WithOwners(ws)
 	r.WithSkills(sk)
 	conn := connectors.New(st, ws, sk).WithConversations(r)
+	aud := audience.New(st, ws, conn.IDOf)
+	conn.WithAudience(aud)
 	sec := secretsvc.New(st, secrets.HomeDir(), nil, nil)
 	sec.SetHarnessLabel(configHarnessLabel)
 	r.WithSecrets(sec)
@@ -242,7 +246,8 @@ func New(st *store.Store, opts Options) *Server {
 		skills:       sk,
 		connectors:   conn,
 		secrets:      sec,
-		conv:         conversations.New(st).WithRuns(r).WithQueue(q).WithWorkspaces(ws),
+		conv:         conversations.New(st).WithRuns(r).WithQueue(q).WithWorkspaces(ws).WithAudience(aud),
+		aud:          aud,
 		harness:      harness.New(st, agentcli.DefaultDriver{}, harness.Options{Visor: r.HarnessVisor}),
 		sched:        schedule.New(st),
 		pauses:       pz,
@@ -465,7 +470,7 @@ func (s *Server) BindCatalog(c *registry.Live) {
 	}
 }
 
-func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service, connectors *connectors.Service, sched *schedule.Service, alertsSvc *alerts.Service, filesSvc *files.Service, skillsSvc *skills.Service, conv *conversations.Service, harnessSvc *harness.Service, emailSvc *email.Service, cloudSvc *cloudlink.Service, hooksSvc *webhooks.Service, launcher *launch.Launcher, reqSvc *requests.Service, artModel artifacts.Model) {
+func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service, connectors *connectors.Service, sched *schedule.Service, alertsSvc *alerts.Service, filesSvc *files.Service, skillsSvc *skills.Service, conv *conversations.Service, aud *audience.Service, harnessSvc *harness.Service, emailSvc *email.Service, cloudSvc *cloudlink.Service, hooksSvc *webhooks.Service, launcher *launch.Launcher, reqSvc *requests.Service, artModel artifacts.Model) {
 	bind(&s.runs, runsSvc)
 	bind(&s.ws, ws)
 	bind(&s.connectors, connectors)
@@ -477,6 +482,7 @@ func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service,
 	bind(&s.files, filesSvc)
 	bind(&s.skills, skillsSvc)
 	bind(&s.conv, conv)
+	bind(&s.aud, aud)
 	bind(&s.harness, harnessSvc)
 	bind(&s.email, emailSvc)
 	if runsSvc != nil && ws != nil && filesSvc != nil {

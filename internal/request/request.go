@@ -1143,7 +1143,8 @@ func BuildWorkspaceAdd(path, name, handle string, admins []string, create bool) 
 
 // BuildWorkspacePatch builds PATCH /v1/workspaces/{id}.
 // route holds alerts and notify as raw values; a nil value removes the key.
-func BuildWorkspacePatch(id string, name *string, gitEnabled *bool, route map[string]any) HTTPRequest {
+// confirm is the consent of the user; the assistant needs it to change people.
+func BuildWorkspacePatch(id string, name *string, gitEnabled *bool, route map[string]any, confirm bool) HTTPRequest {
 	body := map[string]any{}
 	if name != nil {
 		body["name"] = *name
@@ -1156,8 +1157,26 @@ func BuildWorkspacePatch(id string, name *string, gitEnabled *bool, route map[st
 	}
 	return HTTPRequest{
 		Method: "PATCH",
-		Path:   "/v1/workspaces/" + url.PathEscape(id),
+		Path:   withQuery("/v1/workspaces/"+url.PathEscape(id), confirmQ(confirm)),
 		Body:   body,
+	}
+}
+
+// BuildWorkspaceRooms builds GET /v1/workspaces/{id}/rooms: the rooms with
+// their people and the shared setting.
+func BuildWorkspaceRooms(workspace string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/workspaces/" + url.PathEscape(workspace) + "/rooms"}
+}
+
+// BuildRoomShare builds PATCH /v1/workspaces/{id}/rooms/{connection}/{room}.
+// The connection ui takes a conversation id as the room. A share needs
+// confirm.
+func BuildRoomShare(workspace, connection, room string, shared, confirm bool) HTTPRequest {
+	return HTTPRequest{
+		Method: "PATCH",
+		Path: withQuery("/v1/workspaces/"+url.PathEscape(workspace)+"/rooms/"+url.PathEscape(connection)+"/"+url.PathEscape(room),
+			confirmQ(confirm)),
+		Body: map[string]any{"shared": shared},
 	}
 }
 
@@ -1197,7 +1216,7 @@ func BuildOnboardingRestart() HTTPRequest {
 
 // BuildWorkspaceRename builds PATCH /v1/workspaces/{id} with name.
 func BuildWorkspaceRename(id, name string) HTTPRequest {
-	return BuildWorkspacePatch(id, &name, nil, nil)
+	return BuildWorkspacePatch(id, &name, nil, nil, false)
 }
 
 // BuildEmailStatusPath builds GET /v1/email/status.

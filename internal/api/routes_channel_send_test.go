@@ -258,3 +258,140 @@ func TestChannelRoomActionFeature(t *testing.T) {
 		t.Fatalf("react: %d %v", code, m)
 	}
 }
+
+// TestRoomShareRoutes proves the rooms list and the share setting.
+func TestRoomShareRoutes(t *testing.T) {
+	f, inst := roomsFixture(t)
+	rooms := func() map[string]map[string]any {
+		t.Helper()
+		code, m := f.e.do(t, http.MethodGet, "/v1/workspaces/"+f.ws+"/rooms", nil)
+		if code != http.StatusOK {
+			t.Fatalf("rooms %d %v", code, m)
+		}
+		out := map[string]map[string]any{}
+		for _, raw := range m["rooms"].([]any) {
+			r := raw.(map[string]any)
+			out[r["room"].(string)] = r
+		}
+		return out
+	}
+	list := rooms()
+	for room, want := range map[string]string{"22@lid": "Emma/direct", "g1": "Larco Finance/group", "cui": "Trip plan/trebi"} {
+		r := list[room]
+		if r == nil || r["name"].(string)+"/"+r["kind"].(string) != want || r["shared"] != false {
+			t.Errorf("room %s: %v, want %s", room, r, want)
+		}
+	}
+	dm := list["22@lid"]
+	members, _ := dm["members"].([]any)
+	if dm["connection"] != "chat" || dm["instance"] != inst || len(members) != 1 || members[0].(map[string]any)["person"] != "Emma" {
+		t.Fatalf("direct chat %v", dm)
+	}
+	if ui := list["cui"]; ui["connection"] != "ui" || ui["members"].([]any)[0].(map[string]any)["id"] != "admins" {
+		t.Fatalf("UI chat %v", ui)
+	}
+
+	share := "/v1/workspaces/" + f.ws + "/rooms/chat/22@lid"
+	if code, m := f.e.do(t, http.MethodPatch, share, map[string]any{"shared": true}); code != http.StatusBadRequest || errDetails(m)["confirm_required"] != true {
+		t.Fatalf("share with no confirm: %d %v", code, m)
+	}
+	for _, tok := range []string{f.token(t, "run-share-agent", "agent", "asker"), f.token(t, "run-share-job", "job", "asker/digest")} {
+		if code, m := doScoped(t, http.MethodPatch, f.e.base+share+"?confirm=1", tok, map[string]any{"shared": true}); code != http.StatusForbidden {
+			t.Fatalf("run share: %d %v", code, m)
+		}
+	}
+	asst := shareAssistantToken(t, f.e, f.ws)
+	if code, m := doScoped(t, http.MethodPatch, f.e.base+share, asst, map[string]any{"shared": true}); code != http.StatusBadRequest || errDetails(m)["confirm_required"] != true {
+		t.Fatalf("assistant share with no confirm: %d %v", code, m)
+	}
+	if code, m := f.e.do(t, http.MethodPatch, share+"?confirm=1", map[string]any{"shared": true}); code != http.StatusOK {
+		t.Fatalf("share: %d %v", code, m)
+	}
+	var frames int
+	if err := f.e.st.DB().QueryRow(`SELECT count(*) FROM event_log WHERE topic = 'room.updated'`).Scan(&frames); err != nil || frames != 1 {
+		t.Fatalf("room.updated frames %d (err %v)", frames, err)
+	}
+	if r := rooms()["22@lid"]; r["shared"] != true || r["shared_by"] != "admins" || r["shared_at"] == nil {
+		t.Fatalf("shared room %v", r)
+	}
+	if code, m := f.e.do(t, http.MethodGet, "/v1/conversations/cdm", nil); code != http.StatusOK || m["shared"] != true {
+		t.Fatalf("conversation shared: %d %v", code, m["shared"])
+	}
+	if code, m := f.e.do(t, http.MethodPatch, share, map[string]any{"shared": false}); code != http.StatusOK {
+		t.Fatalf("off: %d %v", code, m)
+	}
+	if r := rooms()["22@lid"]; r["shared"] != false {
+		t.Fatalf("room after off %v", r)
+	}
+	if code, m := f.e.do(t, http.MethodPatch, "/v1/workspaces/"+f.ws+"/rooms/nope/r1?confirm=1", map[string]any{"shared": true}); code != http.StatusBadRequest {
+		t.Fatalf("unknown connection: %d %v", code, m)
+	}
+	if code, m := f.e.do(t, http.MethodPatch, "/v1/workspaces/"+f.ws+"/rooms/ui/none?confirm=1", map[string]any{"shared": true}); code != http.StatusNotFound {
+		t.Fatalf("unknown conversation: %d %v", code, m)
+	}
+	if code, m := f.e.do(t, http.MethodPatch, "/v1/workspaces/"+f.ws+"/rooms/ui/cui?confirm=1", map[string]any{"shared": true}); code != http.StatusOK {
+		t.Fatalf("UI chat share: %d %v", code, m)
+	}
+}
+
+// TestWorkspacePeoplePatchRoute proves the people gate of a workspace patch:
+// a bad id gives 400, a run gets 403, and the assistant needs confirm.
+func TestWorkspacePeoplePatchRoute(t *testing.T) {
+	f := newChatFixture(t)
+	path := "/v1/workspaces/" + f.ws
+	people := map[string]any{"people": []map[string]any{{"name": "Emma", "ids": []string{"chat:22@lid"}}}}
+	if code, m := f.e.do(t, http.MethodPatch, path, map[string]any{"people": []map[string]any{{"name": "Emma", "ids": []string{"@acme.com"}}}}); code != http.StatusBadRequest ||
+		errCode(m) != "validation" || errDetails(m)["field"] != "people" {
+		t.Fatalf("bad id: %d %v", code, m)
+	}
+	for _, tok := range []string{f.token(t, "run-people-agent", "agent", "asker"), f.token(t, "run-people-job", "job", "asker/digest")} {
+		if code, m := doScoped(t, http.MethodPatch, f.e.base+path, tok, people); code != http.StatusForbidden {
+			t.Fatalf("run: %d %v", code, m)
+		}
+	}
+	asst := shareAssistantToken(t, f.e, f.ws)
+	if code, m := doScoped(t, http.MethodPatch, f.e.base+path, asst, people); code != http.StatusBadRequest || errDetails(m)["confirm_required"] != true {
+		t.Fatalf("assistant with no confirm: %d %v", code, m)
+	}
+	code, m := doScoped(t, http.MethodPatch, f.e.base+path+"?confirm=1", asst, people)
+	if list, _ := m["people"].([]any); code != http.StatusOK || len(list) != 1 {
+		t.Fatalf("assistant with confirm: %d %v", code, m)
+	}
+	if code, m := f.e.do(t, http.MethodPatch, path, map[string]any{"people": nil}); code != http.StatusOK || m["people"] != nil {
+		t.Fatalf("clear: %d %v", code, m["people"])
+	}
+}
+
+// roomsFixture is the chat fixture with a direct chat, a group, and a UI
+// chat, each with an audience, and the household people.
+func roomsFixture(t *testing.T) (contactsFixture, string) {
+	t.Helper()
+	f := newChatFixture(t)
+	code, conn := f.e.do(t, http.MethodGet, "/v1/connectors/chat", nil)
+	inst, _ := conn["id"].(string)
+	if code != http.StatusOK || inst == "" {
+		t.Fatalf("connection %d %v", code, conn)
+	}
+	for _, q := range []string{
+		`INSERT INTO conversations (id, workspace_id, key, title, created_at, updated_at) VALUES
+			('cdm', '` + f.ws + `', 'k1', NULL, 't', 't'), ('cg', '` + f.ws + `', 'k2', NULL, 't', 't'), ('cui', '` + f.ws + `', 'k3', 'Trip plan', 't', 't')`,
+		`INSERT INTO conversation_channels (id, conversation_id, connector, instance, room, created_at) VALUES
+			('h1', 'cdm', 'chat', '` + inst + `', '22@lid', 't'), ('h2', 'cg', 'chat', '` + inst + `', 'g1', 't')`,
+		`INSERT INTO events (id, connector, instance, received_at, trace_id, room, raw_json) VALUES
+			('e1', 'chat', '` + inst + `', '2026-12-01', 't', '22@lid', '{"room":{"id":"22@lid","kind":"dm","name":"Emma"}}'),
+			('e2', 'chat', '` + inst + `', '2026-12-01', 't', 'g1', '{"room":{"id":"g1","kind":"group","name":"Larco Finance"}}')`,
+		`INSERT INTO audiences (id, instance, room, members, created_at) VALUES
+			('aud_dm', '` + inst + `', '22@lid', '` + inst + `:22@lid', 't'),
+			('aud_g', '` + inst + `', 'g1', 'room:` + inst + `/g1', 't'),
+			('aud_ui', 'ui', 'cui', 'admins', 't')`,
+	} {
+		if _, err := f.e.st.DB().Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	people := []map[string]any{{"name": "Emma", "ids": []string{"chat:22@lid"}}, {"name": "Fritz", "ids": []string{"ops@example.com"}}}
+	if code, m := f.e.do(t, http.MethodPatch, "/v1/workspaces/"+f.ws, map[string]any{"people": people}); code != http.StatusOK {
+		t.Fatalf("people %d %v", code, m)
+	}
+	return f, inst
+}

@@ -1559,11 +1559,15 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				route := in.pick("alerts", "notify", "contacts", "chains", "handle", "admins")
+				route := in.pick("alerts", "notify", "contacts", "chains", "handle", "admins", "people")
 				if name == nil && gitEnabled == nil && len(route) == 0 {
-					return request.HTTPRequest{}, fmt.Errorf("give at least one of name, handle, git_enabled, admins, alerts, notify, contacts, chains")
+					return request.HTTPRequest{}, fmt.Errorf("give at least one of name, handle, git_enabled, admins, people, alerts, notify, contacts, chains")
 				}
-				return request.BuildWorkspacePatch(id, name, gitEnabled, route), nil
+				confirm, err := in.flag("confirm")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildWorkspacePatch(id, name, gitEnabled, route, confirm), nil
 			}),
 			"handle_check": act("GET /v1/workspaces/handle-check", Input{"handle": "reports", "id": "ws1"}, func(in Input) (request.HTTPRequest, error) {
 				handle, err := in.reqStr("handle")
@@ -2709,6 +2713,36 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 						Ref: c, Workspace: v[0], Room: v[1], Person: v[2], Thread: v[3], Text: v[4], Format: v[5], Key: v[6], Attachments: files,
 					}.Build()
 				}),
+			"members": act("GET /v1/workspaces/{id}/rooms", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
+				ws, err := in.reqStr("workspace")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildWorkspaceRooms(ws), nil
+			}),
+			"share": act("PATCH /v1/workspaces/{id}/rooms/{connection}/{room}", Input{
+				"connector": "whatsapp", "room": "123@s.whatsapp.net", "workspace": "ws1", "shared": true, "confirm": true,
+			}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.head("connector", "room", "workspace")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if v[1] == "" || v[2] == "" {
+					return request.HTTPRequest{}, errors.New("room and workspace are required")
+				}
+				shared, err := in.optBool("shared")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if shared == nil {
+					return request.HTTPRequest{}, errors.New("shared is required: true or false")
+				}
+				confirm, err := in.flag("confirm")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildRoomShare(v[2], v[0], v[1], *shared, confirm), nil
+			}),
 			"bind": act("POST /v1/connectors/{ref}/rooms/{room}/bind", Input{
 				"connector": "whatsapp", "room": "123@g.us", "workspace": "ws1", "operator": "triage",
 			}, func(in Input) (request.HTTPRequest, error) {
@@ -4941,7 +4975,7 @@ func logLinesTransform(in Input, _ int, body []byte) ([]byte, error) {
 // routeKey names the patch keys where null is a value: it removes the key so
 // the layer inherits.
 func routeKey(k string) bool {
-	return k == "alerts" || k == "notify" || k == "env_file" || k == "contacts" || k == "contacts_other" || k == "backup" || k == "admins"
+	return k == "alerts" || k == "notify" || k == "env_file" || k == "contacts" || k == "contacts_other" || k == "backup" || k == "admins" || k == "people"
 }
 
 // buildRequestCreate reads the create input of the request tool.

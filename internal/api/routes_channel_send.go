@@ -13,7 +13,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/channels"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
@@ -365,4 +367,105 @@ func safeFileName(name string) string {
 		return "file"
 	}
 	return name
+}
+
+// roomWire is one room of GET /v1/workspaces/{id}/rooms.
+type roomWire struct {
+	Instance   string       `json:"instance"`
+	Connection string       `json:"connection"`
+	Room       string       `json:"room"`
+	Name       string       `json:"name"`
+	Kind       string       `json:"kind"`
+	Members    []roomMember `json:"members"`
+	Shared     bool         `json:"shared"`
+	SharedBy   string       `json:"shared_by,omitempty"`
+	SharedAt   *time.Time   `json:"shared_at,omitempty"`
+}
+
+// roomMember is one member of a room. Person is the linked person name.
+type roomMember struct {
+	ID     string `json:"id"`
+	Person string `json:"person,omitempty"`
+}
+
+// handleWorkspaceRooms lists the rooms of a workspace with their people and
+// the shared setting.
+func (s *Server) handleWorkspaceRooms(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.pathWorkspace(w, r)
+	if !ok || !s.assistantScoped(w, r, ws.ID) {
+		return
+	}
+	rooms, err := s.aud.Rooms(r.Context(), ws.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	people, err := s.aud.People(r.Context(), ws.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	out := make([]roomWire, 0, len(rooms))
+	for _, rm := range rooms {
+		rw := roomWire{Instance: rm.Instance, Connection: rm.Instance, Room: rm.Room, Name: rm.Name, Kind: rm.Kind, Members: []roomMember{}}
+		if rm.Instance != audience.InstanceUI {
+			rw.Connection = cmp.Or(s.connectors.SlugOf(rm.Instance), rm.Instance)
+		}
+		if rm.Share != nil {
+			at := rm.Share.At
+			rw.Shared, rw.SharedBy, rw.SharedAt = true, rm.Share.By, &at
+		}
+		if rm.Audience != nil {
+			for _, m := range rm.Audience.Members {
+				rw.Members = append(rw.Members, roomMember{ID: string(m), Person: people.Name(m)})
+			}
+		}
+		out = append(out, rw)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rooms": out})
+}
+
+// handleRoomPatch shares a room with the household, or makes it private
+// again. A run gets 403. Sharing needs confirm=1: it also opens the earlier
+// messages. The connection ui takes a conversation id as the room.
+func (s *Server) handleRoomPatch(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyRunToken(w, r, "share a chat with the household") {
+		return
+	}
+	ws, ok := s.pathWorkspace(w, r)
+	if !ok || !s.assistantScoped(w, r, ws.ID) {
+		return
+	}
+	var body struct {
+		Shared *bool `json:"shared"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil || body.Shared == nil {
+		writeErrDetails(w, http.StatusBadRequest, "validation", "shared is required: true or false", map[string]any{"field": "shared"})
+		return
+	}
+	place := audience.Place{Instance: r.PathValue("connection"), Room: r.PathValue("room")}
+	if place.Instance == audience.InstanceUI {
+		conv, err := s.conv.Get(r.Context(), place.Room)
+		if err != nil || conv.Workspace != ws.ID {
+			writeErr(w, http.StatusNotFound, "not_found", "conversation not found")
+			return
+		}
+	} else if place.Instance = s.connectors.IDOf(place.Instance); place.Instance == "" {
+		writeErrDetails(w, http.StatusBadRequest, "validation", "unknown connection: "+r.PathValue("connection"), map[string]any{"field": "connection"})
+		return
+	}
+	if *body.Shared && !confirmed(r) {
+		writeConfirmRequired(w, "shares the chat "+s.aud.Label(r.Context(), place)+
+			" with the household; each session of the agents of this workspace can then read what was said in it, also earlier messages")
+		return
+	}
+	by := "admins"
+	if a, ok := tools.ActorFrom(r.Context()); ok {
+		by = a.Kind
+	}
+	if err := s.aud.SetShared(r.Context(), ws.ID, place, *body.Shared, by); err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"workspace": ws.ID, "instance": place.Instance, "room": place.Room, "shared": *body.Shared})
 }

@@ -59,6 +59,8 @@ func (s *Server) routeConnectorSessions(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/connectors/{ref}/subscriptions/{id}/submit", s.handleConnectorSubscriptionSubmit)
 	mux.HandleFunc("POST /v1/connectors/{ref}/subscriptions/sync", s.handleConnectorSubscriptionsSync)
 	mux.HandleFunc("POST /v1/connectors/{ref}/subscriptions/options", s.handleConnectorSubscriptionOptions)
+	mux.HandleFunc("GET /v1/workspaces/{id}/rooms", s.handleWorkspaceRooms)
+	mux.HandleFunc("PATCH /v1/workspaces/{id}/rooms/{connection}/{room}", s.handleRoomPatch)
 	mux.HandleFunc("GET /v1/workspaces/{id}/connectors/{ref}", s.handleConnectorOverrideGet)
 	mux.HandleFunc("PUT /v1/workspaces/{id}/connectors/{ref}", s.handleConnectorOverridePut)
 	mux.HandleFunc("DELETE /v1/workspaces/{id}/connectors/{ref}", s.handleConnectorOverrideDelete)

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/memory"
@@ -56,6 +57,9 @@ type Workspace struct {
 	// Contacts is the workspace contact list (trebi.yaml contacts). The
 	// keyword "workspace" in an agent list stands for it.
 	Contacts []string `json:"contacts,omitempty"`
+	// People links the ids of each person of the household across channels
+	// (trebi.yaml people). A run reads a chat row only when its people heard it.
+	People []audience.Person `json:"people,omitempty"`
 	// JobCount and RunningCount are filled by list reads only.
 	JobCount     int `json:"job_count"`
 	RunningCount int `json:"running_count"`
@@ -164,24 +168,28 @@ type Patch struct {
 	Handle *string
 	// Admins replaces the admins. An empty list is ErrAdminsRequired.
 	Admins *[]string
+	// People replaces the people of the household; ClearPeople removes the key.
+	People      *[]audience.Person
+	ClearPeople bool
 }
 
 func (p Patch) touchesRoute() bool {
 	return p.Alerts != nil || p.Notify != nil || p.ClearAlerts || p.ClearNotify || p.Chains != nil ||
-		p.Contacts != nil || p.ClearContacts || p.Admins != nil
+		p.Contacts != nil || p.ClearContacts || p.Admins != nil || p.People != nil || p.ClearPeople
 }
 
 // trebiYAML is the on-disk workspace config (B26).
 type trebiYAML struct {
-	ID         string          `yaml:"id"`
-	Name       string          `yaml:"name"`
-	GitEnabled bool            `yaml:"git_enabled"`
-	Admins     []string        `yaml:"admins,omitempty"`
-	Contacts   []string        `yaml:"contacts,omitempty"`
-	Email      *trebiYAMLEmail `yaml:"email,omitempty" json:"email,omitempty"`
-	Assistant  *wire.Override  `yaml:"assistant,omitempty" json:"assistant,omitempty"`
-	Alerts     yaml.Node       `yaml:"alerts,omitempty"`
-	Notify     yaml.Node       `yaml:"notify,omitempty"`
+	ID         string            `yaml:"id"`
+	Name       string            `yaml:"name"`
+	GitEnabled bool              `yaml:"git_enabled"`
+	Admins     []string          `yaml:"admins,omitempty"`
+	Contacts   []string          `yaml:"contacts,omitempty"`
+	People     []audience.Person `yaml:"people,omitempty"`
+	Email      *trebiYAMLEmail   `yaml:"email,omitempty" json:"email,omitempty"`
+	Assistant  *wire.Override    `yaml:"assistant,omitempty" json:"assistant,omitempty"`
+	Alerts     yaml.Node         `yaml:"alerts,omitempty"`
+	Notify     yaml.Node         `yaml:"notify,omitempty"`
 	// Contact is the removed key; loading refuses it.
 	Contact    yaml.Node                    `yaml:"contact,omitempty"`
 	Connectors map[string]ConnectorOverride `yaml:"connectors,omitempty"`
@@ -219,6 +227,9 @@ func (y *trebiYAML) applyRoute(p Patch) error {
 		}
 	}
 	if err := y.applyAdmins(p); err != nil {
+		return err
+	}
+	if err := y.applyPeople(p); err != nil {
 		return err
 	}
 	return y.applyContacts(p)
@@ -325,6 +336,9 @@ var (
 	ErrAdminsRequired = errors.New("admins: add at least one admin; admins get the alerts of this workspace")
 	// ErrAdminInvalid reports an admin that is not one email address.
 	ErrAdminInvalid = errors.New("admins: not an email address")
+	// ErrPeopleInvalid reports a people entry that has no name, a name used
+	// twice, or an id that is not an address or a <connection>:<id> entry.
+	ErrPeopleInvalid = errors.New("people invalid")
 	// ErrOrphaned reports a move of a history-only workspace with no folder.
 	ErrOrphaned = errors.New("orphaned workspace has no folder")
 	// ErrMissing reports both the current path and the destination are absent.
@@ -727,6 +741,7 @@ func (s *Service) decorateWorkspaces(ctx context.Context, list []Workspace) ([]W
 		if list[i].Admins == nil {
 			list[i].Admins = []string{}
 		}
+		list[i].People = s.people(&list[i])
 		if c, cerr := s.chainConfig(&list[i]); cerr == nil {
 			list[i].Chains = c
 		} else {
@@ -1393,6 +1408,7 @@ func writeTrebiYAML(dir, id, name string, git bool, p Patch) error {
 		}
 		y.Admins = old.Admins
 		y.Contacts = old.Contacts
+		y.People = old.People
 		y.Assistant = old.Assistant
 		y.Alerts = old.Alerts
 		y.Notify = old.Notify
@@ -1478,6 +1494,16 @@ func (s *Service) Admins(ws *Workspace) []string {
 		return nil
 	}
 	return mergeAdmins(nil, y.Admins)
+}
+
+// PeopleOf returns the persons and the admins of the trebi.yaml of a
+// workspace.
+func (s *Service) PeopleOf(ctx context.Context, workspaceID string) ([]audience.Person, []string, error) {
+	ws, err := s.Get(ctx, workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ws.People, ws.Admins, nil
 }
 
 // LiveIDs lists the ids of the workspaces that this machine serves: not
@@ -1967,4 +1993,60 @@ func setOwnerArchived(jobs, agents []*job.Job) {
 			j.OwnerArchivedAt = at[j.Owner]
 		}
 	}
+}
+
+// applyPeople writes the people of p. Each id must be an address or a
+// <connection>:<id> entry, and each name must be unique.
+func (y *trebiYAML) applyPeople(p Patch) error {
+	switch {
+	case p.ClearPeople:
+		y.People = nil
+		return nil
+	case p.People == nil:
+		return nil
+	}
+	out := make([]audience.Person, 0, len(*p.People))
+	names := map[string]bool{}
+	for i, person := range *p.People {
+		name := strings.TrimSpace(person.Name)
+		if name == "" {
+			return fmt.Errorf("%w: people[%d]: name is required", ErrPeopleInvalid, i)
+		}
+		if names[strings.ToLower(name)] {
+			return fmt.Errorf("%w: people[%d]: name %q is used twice", ErrPeopleInvalid, i, name)
+		}
+		names[strings.ToLower(name)] = true
+		ids := make([]string, 0, len(person.IDs))
+		for j, raw := range person.IDs {
+			e, err := contacts.ParseEntry(raw)
+			if err != nil {
+				return fmt.Errorf("%w: people[%d].ids[%d]: %w", ErrPeopleInvalid, i, j, err)
+			}
+			if e.Kind != contacts.KindAddress && e.Kind != contacts.KindChannel {
+				return fmt.Errorf("%w: people[%d].ids[%d]: want an address or <connection>:<id>", ErrPeopleInvalid, i, j)
+			}
+			if id := e.String(); !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+		out = append(out, audience.Person{Name: name, IDs: ids})
+	}
+	y.People = out
+	if len(out) == 0 {
+		y.People = nil
+	}
+	return nil
+}
+
+// people reads the people of trebi.yaml. A missing file or key gives nil.
+func (s *Service) people(ws *Workspace) []audience.Person {
+	data, err := os.ReadFile(filepath.Join(ws.Path, "trebi.yaml"))
+	if err != nil {
+		return nil
+	}
+	var y trebiYAML
+	if yaml.Unmarshal(data, &y) != nil {
+		return nil
+	}
+	return y.People
 }

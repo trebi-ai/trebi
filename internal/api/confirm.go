@@ -46,6 +46,8 @@ func newConfirmGate() *confirmGate {
 		// The job handler asks, because its text lists the routes it removes.
 		"DELETE /v1/jobs/{name}": {2, nil, false},
 		"DELETE /v1/jobs/":       {-1, nil, false},
+		// The room handler asks, because its text names the chat, and only a share asks.
+		"PATCH /v1/workspaces/{id}/rooms/{connection}/{room}": {-1, nil, false},
 		"DELETE /v1/artifacts/{id}": {2, func(n string, _ *http.Request) string {
 			return "deletes artifact " + n + " and every version of it"
 		}, false},

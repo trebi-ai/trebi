@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/routing"
@@ -1524,5 +1525,58 @@ func TestAdminsOf(t *testing.T) {
 		if err != nil || !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %v (%v), want %v", tc.name, got, err, tc.want)
 		}
+	}
+}
+
+func TestPeoplePatchRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := openTest(t)
+	svc := workspaces.New(st)
+	root := t.TempDir()
+	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "home", Admins: []string{"fritz@example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, bad := range map[string][]audience.Person{
+		"no name":   {{IDs: []string{"a@example.com"}}},
+		"same name": {{Name: "Emma", IDs: []string{"a@example.com"}}, {Name: "emma", IDs: []string{"b@example.com"}}},
+		"domain":    {{Name: "Emma", IDs: []string{"@example.com"}}},
+		"keyword":   {{Name: "Emma", IDs: []string{"admins"}}},
+		"bad id":    {{Name: "Emma", IDs: []string{"not an id"}}},
+	} {
+		if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{People: &bad}); !errors.Is(err, workspaces.ErrPeopleInvalid) {
+			t.Errorf("%s: err = %v, want ErrPeopleInvalid", name, err)
+		}
+	}
+	people := []audience.Person{
+		{Name: " Fritz ", IDs: []string{"whatsapp:5511@s.whatsapp.net", "whatsapp:11@lid", "Fritz@Example.com"}},
+		{Name: "Emma", IDs: []string{"whatsapp:22@lid"}},
+	}
+	got, err := svc.Patch(ctx, ws.ID, workspaces.Patch{People: &people})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []audience.Person{
+		{Name: "Fritz", IDs: []string{"whatsapp:5511@s.whatsapp.net", "whatsapp:11@lid", "fritz@example.com"}},
+		{Name: "Emma", IDs: []string{"whatsapp:22@lid"}},
+	}
+	if !reflect.DeepEqual(got.People, want) {
+		t.Fatalf("people = %+v", got.People)
+	}
+	raw, err := os.ReadFile(filepath.Join(root, "trebi.yaml"))
+	if err != nil || !strings.Contains(string(raw), "people:") || !strings.Contains(string(raw), "whatsapp:22@lid") {
+		t.Fatalf("trebi.yaml:\n%s (err %v)", raw, err)
+	}
+	persons, admins, err := svc.PeopleOf(ctx, ws.ID)
+	if err != nil || !reflect.DeepEqual(persons, want) || !slices.Equal(admins, []string{"fritz@example.com"}) {
+		t.Fatalf("PeopleOf: %+v %v (err %v)", persons, admins, err)
+	}
+	name := "Home"
+	if got, err = svc.Patch(ctx, ws.ID, workspaces.Patch{Name: &name}); err != nil || len(got.People) != 2 {
+		t.Fatalf("a name patch dropped the people: %+v (err %v)", got.People, err)
+	}
+	if got, err = svc.Patch(ctx, ws.ID, workspaces.Patch{ClearPeople: true}); err != nil || got.People != nil {
+		t.Fatalf("clear: %+v (err %v)", got.People, err)
 	}
 }
