@@ -260,3 +260,31 @@ func TestFailedLaunchReleasesSecrets(t *testing.T) {
 		return svc.Redactor("01FAILEDLAUNCH00000000000001") == nil
 	})
 }
+
+// TestCLIExtraArgsResume: the resume plan of a pane gives no resume
+// subcommand, session id, or resume flag to the wire.
+func TestCLIExtraArgsResume(t *testing.T) {
+	const id = "01a26530-a547-7980-be0c-8285e3e0209c"
+	for _, tc := range []struct{ tool, command, want string }{
+		{agentcli.Codex, "codex -c allow_login_shell=false", "-c allow_login_shell=false -c check_for_update_on_startup=false"},
+		{agentcli.Claude, "claude --settings /s.json", "--settings /s.json"},
+		{agentcli.Gemini, "gemini --yolo", "--yolo"},
+		{agentcli.Cursor, "cursor-agent --force", "--force --trust"},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			tool, ok := agentcli.ByName(tc.tool)
+			if !ok {
+				t.Fatalf("no tool %q", tc.tool)
+			}
+			plan, err := tool.PrepareResume(tc.command, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, extra := cliExtraArgs(tool.Name(), plan.Command)
+			extra = dropResumeArgs(tool.Name(), extra, plan.SessionID)
+			if got := strings.Join(extra, " "); got != tc.want {
+				t.Fatalf("plan %q gave %q, want %q", plan.Command, got, tc.want)
+			}
+		})
+	}
+}
