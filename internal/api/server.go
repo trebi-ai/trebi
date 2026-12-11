@@ -214,6 +214,7 @@ func New(st *store.Store, opts Options) *Server {
 	fs := files.New(opts.FilesMaxBytes)
 	r := runs.New(st, ws, fs)
 	r.SetMemoryResolver(ws)
+	r.SetRelatedSwitch(ws)
 	r.SetBudgetGate(ws)
 	pz := pauses.New(st)
 	r.SetPauseGate(pz)

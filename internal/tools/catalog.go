@@ -4148,9 +4148,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 // jobPatchFields are the flat fields job.patch accepts. They mirror the keys
 // job.MergePatchFrontmatter honors; an unknown key is a validation error.
 // connectors is a list.
-// alerts, contacts, notify, env_file, backup, keep_runs, and team.handoff take null to remove the key (inherit).
+// alerts, contacts, notify, env_file, backup, keep_runs, related, and team.handoff take null to remove the key (inherit).
 var jobPatchFields = []string{ //nolint:gochecknoglobals // static field list, never mutated
-	"disabled", "harness", "model", "effort", "backup", "title", "description", "working_dir", "env_file", "connectors", "followup_prompt", "folder", "session", "alerts", "contacts", "notify", "inputs", "triggers", "keep_runs", "team.handoff",
+	"disabled", "harness", "model", "effort", "backup", "title", "description", "working_dir", "env_file", "connectors", "followup_prompt", "folder", "session", "alerts", "contacts", "notify", "inputs", "triggers", "keep_runs", "related", "team.handoff",
 }
 
 // agentPatchFields add kit, which only an agent self-patch accepts: the

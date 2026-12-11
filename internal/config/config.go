@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -289,6 +290,7 @@ type Defaults struct {
 	Session   SessionDefaults `yaml:"session,omitempty"`
 	Memory    MemoryDefaults  `yaml:"memory,omitempty"`
 	State     StateDefaults   `yaml:"state,omitempty"`
+	Related   RelatedDefaults `yaml:"related,omitempty"`
 	// KeepRuns is the count of finished runs that keep their details for
 	// each job or agent; 0 keeps all. defaultConfig seeds it.
 	KeepRuns int `yaml:"keep_runs"`
@@ -318,6 +320,56 @@ func (d StateDefaults) Resolved() StateDefaults {
 		d.MaxBytes = DefaultStateMaxBytes
 	}
 	return d
+}
+
+// RelatedDefaults tune the related-now match of each launch. 0 takes the
+// default.
+type RelatedDefaults struct {
+	Enabled     *bool   `yaml:"enabled,omitempty"`
+	Window      string  `yaml:"window,omitempty"`
+	MaxLines    int     `yaml:"max_lines,omitempty"`
+	NoteRunes   int     `yaml:"note_runes,omitempty"`
+	RareRatio   float64 `yaml:"rare_ratio,omitempty"`
+	RareMinDocs int     `yaml:"rare_min_docs,omitempty"`
+	CommonRatio float64 `yaml:"common_ratio,omitempty"`
+	MinNormal   int     `yaml:"min_normal,omitempty"`
+	MaxTerms    int     `yaml:"max_terms,omitempty"`
+}
+
+// RelatedValues are the resolved related-now settings.
+type RelatedValues struct {
+	Enabled                                               bool
+	Window                                                time.Duration
+	MaxLines, NoteRunes, RareMinDocs, MinNormal, MaxTerms int
+	RareRatio, CommonRatio                                float64
+}
+
+// Built-in related-now settings.
+const (
+	DefaultRelatedWindow      = 48 * time.Hour
+	DefaultRelatedMaxLines    = 3
+	DefaultRelatedNoteRunes   = 160
+	DefaultRelatedRareRatio   = 0.001
+	DefaultRelatedRareMinDocs = 3
+	DefaultRelatedCommonRatio = 0.02
+	DefaultRelatedMinNormal   = 2
+	DefaultRelatedMaxTerms    = 24
+)
+
+// Resolved returns the settings with the defaults for 0. Validate checks
+// the ranges; a window that does not parse takes the default.
+func (d RelatedDefaults) Resolved() RelatedValues {
+	v := RelatedValues{
+		Enabled: d.Enabled == nil || *d.Enabled, Window: DefaultRelatedWindow,
+		MaxLines: cmp.Or(d.MaxLines, DefaultRelatedMaxLines), NoteRunes: cmp.Or(d.NoteRunes, DefaultRelatedNoteRunes),
+		RareMinDocs: cmp.Or(d.RareMinDocs, DefaultRelatedRareMinDocs), MinNormal: cmp.Or(d.MinNormal, DefaultRelatedMinNormal),
+		MaxTerms: cmp.Or(d.MaxTerms, DefaultRelatedMaxTerms), RareRatio: cmp.Or(d.RareRatio, DefaultRelatedRareRatio),
+		CommonRatio: cmp.Or(d.CommonRatio, DefaultRelatedCommonRatio),
+	}
+	if w, err := time.ParseDuration(strings.TrimSpace(d.Window)); err == nil && w > 0 {
+		v.Window = w
+	}
+	return v
 }
 
 // MemoryDefaults are the global structured-memory knobs when job frontmatter
@@ -987,6 +1039,16 @@ defaults:
   # state:                 # trebi state limits for each job or agent
   #   max_rows: 100000
   #   max_bytes: 52428800  # 50 MiB
+  # related:               # the "Related now" lines of each launch
+  #   enabled: true
+  #   window: 48h          # 1h to 720h
+  #   max_lines: 3         # 1 to 5
+  #   note_runes: 160      # 40 to 500
+  #   rare_ratio: 0.001    # a word in at most this part of the rows is rare
+  #   rare_min_docs: 3     # ... or in at most this count of rows
+  #   common_ratio: 0.02   # a word in more than this part of the rows is common
+  #   min_normal: 2        # words that are not rare that a line must match
+  #   max_terms: 24        # 4 to 64
   # keep_runs: 30          # finished runs that keep their details, per job or agent; 0 = all
 
 # api:
@@ -1276,6 +1338,7 @@ func (c *Config) Validate() error {
 	if c.Defaults.KeepRuns < 0 {
 		ce.add("defaults.keep_runs", "must be >= 0")
 	}
+	ce.checkRelated(c.Defaults.Related)
 	ce.checkRequests(c.Requests)
 	ce.checkToolbed(c.Toolbed)
 	ce.checkSecrets(c.Secrets)
@@ -1526,6 +1589,42 @@ func (e *ConfigError) checkDuration(field, raw string, allowZeroOff bool) {
 	}
 	if d <= 0 {
 		e.add(field, fmt.Sprintf("duration %q must be positive", s))
+	}
+}
+
+// checkRelated checks the defaults.related ranges. 0 takes the default.
+func (e *ConfigError) checkRelated(d RelatedDefaults) {
+	const p = "defaults.related."
+	if w := strings.TrimSpace(d.Window); w != "" {
+		e.checkDuration(p+"window", w, false)
+		if v, err := time.ParseDuration(w); err == nil && (v < time.Hour || v > 720*time.Hour) {
+			e.add(p+"window", "must be 1h to 720h")
+		}
+	}
+	for _, c := range []struct {
+		key       string
+		v, lo, hi int
+	}{
+		{"max_lines", d.MaxLines, 1, 5}, {"note_runes", d.NoteRunes, 40, 500}, {"min_normal", d.MinNormal, 1, 5},
+		{"max_terms", d.MaxTerms, 4, 64},
+	} {
+		if c.v != 0 && (c.v < c.lo || c.v > c.hi) {
+			e.add(p+c.key, fmt.Sprintf("must be %d to %d", c.lo, c.hi))
+		}
+	}
+	if d.RareMinDocs < 0 {
+		e.add(p+"rare_min_docs", "must be >= 1")
+	}
+	for _, c := range []struct {
+		key, msg string
+		v, above float64
+	}{
+		{"rare_ratio", "must be above 0 and below 1", d.RareRatio, 0},
+		{"common_ratio", "must be above rare_ratio and below 1", d.CommonRatio, d.Resolved().RareRatio},
+	} {
+		if c.v != 0 && (c.v <= c.above || c.v >= 1) {
+			e.add(p+c.key, c.msg)
+		}
 	}
 }
 

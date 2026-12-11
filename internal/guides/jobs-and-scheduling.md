@@ -230,7 +230,7 @@ trebi job memory set --file ./MEMORY.md ops/my-job
 trebi job memory clear --force ops/my-job
 ```
 
-Lessons stay for the life of the job. `max_bytes` caps the memory part of the prompt (Context and all Lessons); the default is 16384 (`defaults.memory.max_bytes`), and 0 turns it off. Over the cap, the gate tells the session what to trim. Tune the gate with `memory:` frontmatter: `require_note`, `max_bytes`. `--body` and `--file` are **local only**; remote: pass `body` / `content`. `memory clear` is destructive — ask first.
+Lessons stay for the life of the job. `max_bytes` caps the memory part of the prompt (Context and all Lessons); the default is 16384 (`defaults.memory.max_bytes`), and 0 turns it off. Over the cap, the gate tells the session what to trim. Tune the gate with `memory:` frontmatter: `require_note`, `max_bytes`. Each launch with a message, an event, or `asked` notes also gets `## Related now`: rows of the agent that share rare words with it (`trebi guide agents`, "Notes and recall"). `related: false` turns it off for the job; a job with no key takes the key of its agent. `--body` and `--file` are **local only**; remote: pass `body` / `content`. `memory clear` is destructive — ask first.
 
 Offline repair works with the daemon down: `trebi memory validate <path> --fix` seeds the skeleton when the file is missing, and `trebi memory skeleton` prints the empty file.
 

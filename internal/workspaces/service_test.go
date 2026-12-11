@@ -1580,3 +1580,30 @@ func TestPeoplePatchRoundTrip(t *testing.T) {
 		t.Fatalf("clear: %+v (err %v)", got.People, err)
 	}
 }
+
+// TestRelatedOnResolution proves the job key wins, an owned job with no key
+// takes the agent key, and no key gives true.
+func TestRelatedOnResolution(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, wsID, _ := wakeFixture(t, map[string]string{
+		"agents/cmo/AGENT.md":    "---\ndescription: Test agent.\nrelated: false\n---\n\nLead.\n",
+		"agents/cmo/duty/JOB.md": jobMD,
+		"agents/cmo/on/JOB.md":   "---\nharness: claude\nrelated: true\n---\n\nDo.\n",
+		"alpha/JOB.md":           jobMD,
+		"agents/ceo/AGENT.md":    "---\ndescription: Other.\n---\n\nLead.\n",
+	})
+	cases := map[string]bool{"cmo": false, "cmo/duty": false, "cmo/on": true, "/alpha": true, "ceo": true}
+	for name, want := range cases {
+		row, err := svc.JobByName(ctx, wsID, name)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := svc.RelatedOn(ctx, wsID, row.ID); got != want {
+			t.Fatalf("%s: RelatedOn = %v, want %v", name, got, want)
+		}
+	}
+	if !svc.RelatedOn(ctx, wsID, "job_missing") {
+		t.Fatal("missing owner must give true")
+	}
+}

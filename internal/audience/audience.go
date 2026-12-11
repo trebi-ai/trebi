@@ -4,7 +4,6 @@
 package audience
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -533,11 +532,10 @@ const (
 	KindTrebi  = "trebi"
 )
 
-// Room is one room of a workspace with its name, its kind, its current
-// audience, and its share.
+// Room is one room of a workspace with its kind, its current audience, and
+// its share. journal.PlaceLabel gives its name.
 type Room struct {
 	Place
-	Name     string
 	Kind     string
 	Audience *Audience // nil before the first stamp
 	Share    *Share    // nil when the room is private
@@ -575,7 +573,7 @@ func (s *Service) Rooms(ctx context.Context, workspaceID string) ([]Room, error)
 	out := make([]Room, 0, len(places))
 	for _, p := range places {
 		r := Room{Place: p}
-		if r.Name, r.Kind, err = s.describe(ctx, p); err != nil {
+		if r.Kind, err = s.roomKind(ctx, p); err != nil {
 			return nil, err
 		}
 		if a, err := s.Current(ctx, p); err == nil {
@@ -596,64 +594,40 @@ func (s *Service) Rooms(ctx context.Context, workspaceID string) ([]Room, error)
 	return out, nil
 }
 
-// Label is the name of a room: the conversation title for a UI chat, else
-// the title of a thread of the room, else the room name of its newest event,
-// else the room id.
-func (s *Service) Label(ctx context.Context, place Place) string {
-	name, _, err := s.describe(ctx, place)
-	if err != nil {
-		return place.Room
-	}
-	return name
-}
-
-// describe returns the label and the kind of a room.
-func (s *Service) describe(ctx context.Context, place Place) (name, kind string, err error) {
+// roomKind returns the kind of a room: trebi for a UI chat, else the kind
+// that the newest events of the room report.
+func (s *Service) roomKind(ctx context.Context, place Place) (string, error) {
 	if place.Instance == InstanceUI {
-		var title sql.NullString
-		err := s.st.DB().QueryRowContext(ctx, `SELECT title FROM conversations WHERE id = ?`, place.Room).Scan(&title)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return "", "", err
-		}
-		return cmp.Or(strings.TrimSpace(title.String), place.Room), KindTrebi, nil
-	}
-	err = s.st.DB().QueryRowContext(ctx, `SELECT title FROM channel_threads WHERE instance = ? AND room = ? AND title <> ''
-		ORDER BY CASE WHEN thread = '' THEN 0 ELSE 1 END, last_activity_at DESC LIMIT 1`, place.Instance, place.Room).Scan(&name)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", "", err
+		return KindTrebi, nil
 	}
 	rows, err := s.st.DB().QueryContext(ctx, `SELECT COALESCE(raw_json, '') FROM events WHERE instance = ? AND room = ?
 		ORDER BY received_at DESC LIMIT 20`, place.Instance, place.Room)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	defer rows.Close()
-	for rows.Next() && (name == "" || kind == "") {
+	kind := ""
+	for rows.Next() && kind == "" {
 		var raw string
 		if err := rows.Scan(&raw); err != nil {
-			return "", "", err
+			return "", err
 		}
 		var ev struct {
 			Room struct {
-				Name string `json:"name"`
 				Kind string `json:"kind"`
 			} `json:"room"`
 		}
-		if json.Unmarshal([]byte(raw), &ev) != nil {
-			continue
+		if json.Unmarshal([]byte(raw), &ev) == nil {
+			kind = ev.Room.Kind
 		}
-		name = cmp.Or(name, ev.Room.Name)
-		kind = cmp.Or(kind, ev.Room.Kind)
 	}
 	if err := rows.Err(); err != nil {
-		return "", "", err
+		return "", err
 	}
 	if kind == "dm" {
-		kind = KindDirect
-	} else {
-		kind = KindGroup
+		return KindDirect, nil
 	}
-	return cmp.Or(name, place.Room), kind, nil
+	return KindGroup, nil
 }
 
 // normalMembers sorts the members, drops the empty ones, and removes the

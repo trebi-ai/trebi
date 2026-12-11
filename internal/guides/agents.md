@@ -212,6 +212,8 @@ trebi recall show <id>
 
 One line shows each hit: the id, the kind, the age, the chat or the owner, and the matched words. A message shows only a snippet; `recall show` gives the full row and the messages around it. Words only: case and accents do not matter, and common words are left out. Notes rank first, then records, artifacts, and run ends; newer hits and hits from the same chat rank higher. In a run, recall reads only the rows of the agent family, and a message only when the people of that chat may read the chat of the run. Outside a run, `--owner` limits the search to the family of one job or agent.
 
+Each fresh launch also gets a short `# Related now` block (`## Related now` in a job prompt): at most 3 rows of the last 48 hours that share rare words with the message or event of the launch, and a line that names the other live sessions of the agent. Trebi finds them by word match, with no model, and only in the chats that the people of the run may read. A message line names the person, the chat, the time, and the matched words, never the text; read a row with `trebi recall show <id>`. A schedule fire with no message matches the `asked` notes of its job. To see why a line showed, read the `context.related` event in `trebi runs timeline <run-id>`: it lists the ids, the matched words, and the terms. Set `related: false` in `AGENT.md` or `JOB.md` to turn the block off for that owner; a job with no key takes the key of its agent. `defaults.related` in the config tunes the match for all runs.
+
 ## Agent state
 
 An agent keeps records in `trebi state`, the same as a job. Declare collections with `state:` in `AGENT.md`. Each wake gets a `## State` section. An owned job has its own state, separate from the agent state.

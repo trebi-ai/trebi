@@ -436,6 +436,18 @@ func sampleSetValue(key string) string {
 		return "5000"
 	case key == "defaults.keep_runs":
 		return "10"
+	case key == "defaults.related.enabled":
+		return "false"
+	case key == "defaults.related.window":
+		return "24h"
+	case key == "defaults.related.rare_ratio":
+		return "0.002"
+	case key == "defaults.related.common_ratio":
+		return "0.05"
+	case key == "defaults.related.note_runes":
+		return "200"
+	case strings.HasPrefix(key, "defaults.related."):
+		return "4"
 	case key == "defaults.session.if_running":
 		return "skip"
 	case key == "defaults.session.nudge":

@@ -427,7 +427,7 @@ func (s *Server) handleWorkspaceRooms(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]roomWire, 0, len(rooms))
 	for _, rm := range rooms {
-		rw := roomWire{Instance: rm.Instance, Connection: rm.Instance, Room: rm.Room, Name: rm.Name, Kind: rm.Kind, Members: []roomMember{}}
+		rw := roomWire{Instance: rm.Instance, Connection: rm.Instance, Room: rm.Room, Name: s.jr.PlaceLabel(r.Context(), rm.Place), Kind: rm.Kind, Members: []roomMember{}}
 		if rm.Instance != audience.InstanceUI {
 			rw.Connection = cmp.Or(s.connectors.SlugOf(rm.Instance), rm.Instance)
 		}
@@ -475,7 +475,7 @@ func (s *Server) handleRoomPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if *body.Shared && !confirmed(r) {
-		writeConfirmRequired(w, "shares the chat "+s.aud.Label(r.Context(), place)+
+		writeConfirmRequired(w, "shares the chat "+s.jr.PlaceLabel(r.Context(), place)+
 			" with the household; each session of the agents of this workspace can then read what was said in it, also earlier messages")
 		return
 	}

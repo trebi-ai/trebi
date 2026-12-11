@@ -102,7 +102,10 @@ func (c *ControlPlane) transcriptTail(ctx context.Context, runID string, n int) 
 		if err != nil || !vis.Allows(run.AudienceID) {
 			room := "its chat"
 			if a, gerr := c.Audience.Get(ctx, run.Workspace, run.AudienceID); gerr == nil && a.Place.Room != "" {
-				room = c.Audience.Label(ctx, a.Place)
+				room = a.Place.Room
+				if c.Journal != nil {
+					room = c.Journal.PlaceLabel(ctx, a.Place)
+				}
 			}
 			return "The transcript is private to the people of " + room + ". Read it in Trebi."
 		}

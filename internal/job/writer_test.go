@@ -78,6 +78,37 @@ func TestMergePatchHarnessModel(t *testing.T) {
 	}
 }
 
+func TestPatchRelated(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "JOB.md")
+	if err := os.WriteFile(path, []byte("---\nharness: claude\n---\nbody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	related := func() *bool {
+		t.Helper()
+		j, err := job.ParseFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j.Related
+	}
+	if err := job.MergePatchFrontmatter(path, map[string]any{"related": false}); err != nil {
+		t.Fatal(err)
+	}
+	if r := related(); r == nil || *r {
+		t.Fatalf("related false: %v", r)
+	}
+	if err := job.MergePatchFrontmatter(path, map[string]any{"related": nil}); err != nil {
+		t.Fatal(err)
+	}
+	if r := related(); r != nil {
+		t.Fatalf("related null: %v", *r)
+	}
+	if err := job.MergePatchFrontmatter(path, map[string]any{"related": "no"}); err == nil || !strings.Contains(err.Error(), "related: must be true, false, or null") {
+		t.Fatalf("related string: %v", err)
+	}
+}
+
 func TestMergePatchKeepRuns(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "JOB.md")
