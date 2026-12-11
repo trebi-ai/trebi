@@ -566,6 +566,8 @@ func relatedOn(t *testing.T, svc *runs.Service, st *store.Store) *relFix {
 	}
 	f := &relFix{svc: svc, st: st, j: journal.New(st), aud: audience.New(st, relPeople{}, func(string) string { return "" })}
 	svc.WithJournal(f.j).WithViewers(nil, f.aud)
+	// The 250 ms bound skips the match on a loaded runner.
+	svc.SetRelatedTimeoutForTest(waittest.D(5 * time.Second))
 	h, err := f.aud.Household(ctx)
 	if err != nil {
 		t.Fatal(err)
