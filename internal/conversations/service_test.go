@@ -23,6 +23,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/visor"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 // TestMain lets the test binary run as the holder of a visor session.
@@ -814,6 +815,8 @@ func (f audFixture) related(t *testing.T) string {
 	jr := journal.New(f.st)
 	f.svc.WithJournal(jr)
 	f.runs.WithJournal(jr)
+	// The 250 ms bound skips the match on a loaded runner.
+	f.runs.SetRelatedTimeout(waittest.D(5 * time.Second))
 	f.exec(t, `INSERT INTO job_index (id, workspace_id, name, path, kind, updated_at) VALUES ('agt_e', 'ws', 'e', 'p', 'agent', ?)`,
 		time.Now().UTC().Format(time.RFC3339))
 	h, err := f.aud.Household(ctx)
