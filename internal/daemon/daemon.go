@@ -49,6 +49,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/pauses"
 	"github.com/trebi-ai/trebi/internal/platform"
 	"github.com/trebi-ai/trebi/internal/proposals"
+	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/registry"
 	"github.com/trebi-ai/trebi/internal/relay"
 	"github.com/trebi-ai/trebi/internal/request"
@@ -141,9 +142,11 @@ type ControlPlane struct {
 	// Audience stamps the people of each room and holds the room shares.
 	Audience *audience.Service
 	// Journal records what happened for each agent family.
-	Journal  *journal.Service
-	Channels *channels.Service
-	Outbox   *outbox.Service
+	Journal *journal.Service
+	// Questions holds the open questions to people.
+	Questions *questions.Service
+	Channels  *channels.Service
+	Outbox    *outbox.Service
 	// Router resolves alert and test routes.
 	Router  *notify.Resolver
 	Harness *harness.Service
@@ -287,7 +290,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		limits.OwnerRows, limits.OwnerBytes = d.MaxRows, d.MaxBytes
 	}
 	jr := journal.New(st)
-	r.WithJournal(jr)
+	qs := questions.New(st, jr)
+	r.WithJournal(jr).WithQuestions(qs)
 	stateStore := state.NewStore(st.DB(), limits, r, nil).WithJournal(jr)
 	jr.WithRecords(stateStore)
 	r.SetStateBriefer(stateStore)
@@ -301,7 +305,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	sk := skills.New(st).WithOwners(ws)
 	catalog := registry.NewLive(nil)
 	connector := connectors.New(st, ws, sk).WithUserHome(harness.UserHome()).WithVersion(opts.Version).WithConversations(r).
-		WithQueue(q).WithBatchClock(dispatch.NewBatchClock(opts.Now())).WithJournal(jr).
+		WithQueue(q).WithBatchClock(dispatch.NewBatchClock(opts.Now())).WithJournal(jr).WithQuestions(qs).
 		WithInstall(connectors.InstallConfig{Catalog: catalog, GitHubAPI: os.Getenv(connectors.EnvGitHubAPI), GitHubLogin: connectors.NewGHLogin()})
 	aud := audience.New(st, ws, connector.IDOf)
 	conv.WithAudience(aud)
@@ -390,6 +394,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		Conversations:  conv,
 		Audience:       aud,
 		Journal:        jr,
+		Questions:      qs,
 		Channels:       ch,
 		Outbox:         ob,
 		Harness:        harness.New(st, agentcli.DefaultDriver{}, harness.Options{Visor: r.HarnessVisor}),
@@ -1162,6 +1167,13 @@ func (c *ControlPlane) busPrune(ctx context.Context) {
 					c.log.Warn("journal prune", "error", err)
 				} else if n > 0 {
 					c.log.Info("journal pruned", "rows", n)
+				}
+			}
+			if c.Questions != nil {
+				if n, err := c.Questions.Expire(ctx, time.Now().UTC()); err != nil {
+					c.log.Warn("question expiry", "error", err)
+				} else if n > 0 {
+					c.log.Info("questions expired", "rows", n)
 				}
 			}
 			if n, err := c.Decisions.Prune(ctx, time.Now().UTC()); err != nil {

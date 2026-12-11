@@ -23,7 +23,7 @@ func TestMCPToolsList(t *testing.T) {
 		t.Fatalf("list tools: %v", err)
 	}
 	want := []string{"agent", "artifact", "assistant", "chain", "config", "connector", "conversation", "decision", "email", "event", "file",
-		"harness", "inbox", "job", "journal", "machine", "mobile", "notify", "outbox", "pause", "queue", "request", "run", "secret", "setup",
+		"harness", "inbox", "job", "journal", "machine", "mobile", "notify", "outbox", "pause", "question", "queue", "request", "run", "secret", "setup",
 		"skill", "state", "system", "tool", "workspace"}
 	got := make([]string, 0, len(res.Tools))
 	total := 0

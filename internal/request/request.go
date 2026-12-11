@@ -3620,14 +3620,14 @@ func BuildNoteAdd(s NoteSpec) HTTPRequest {
 // JournalQuery is the filter of GET /v1/journal. With Q it is a recall;
 // with no Q it lists the newest rows first. Empty fields stay out.
 type JournalQuery struct {
-	Q, Workspace, Owner, Kind, Since, Room, Cursor string
-	Limit                                          int
+	Q, Workspace, Owner, Job, Kind, Since, Room, Cursor string
+	Limit                                               int
 }
 
 // Path builds GET /v1/journal with the filter of q.
 func (q JournalQuery) Path() string {
 	kv := map[string]string{
-		"q": q.Q, "workspace": q.Workspace, "owner": q.Owner, "kind": q.Kind, "since": q.Since, "room": q.Room, "cursor": q.Cursor,
+		"q": q.Q, "workspace": q.Workspace, "owner": q.Owner, "job": q.Job, "kind": q.Kind, "since": q.Since, "room": q.Room, "cursor": q.Cursor,
 	}
 	if q.Limit > 0 {
 		kv["limit"] = strconv.Itoa(q.Limit)
@@ -3638,6 +3638,89 @@ func (q JournalQuery) Path() string {
 // BuildJournalGet builds GET /v1/journal/{id}.
 func BuildJournalGet(id string) HTTPRequest {
 	return HTTPRequest{Method: "GET", Path: "/v1/journal/" + url.PathEscape(id)}
+}
+
+// QuestionAsk is the body of POST /v1/questions. A run leaves Owner and
+// Workspace empty; a person names them and the chat (Via and Room).
+type QuestionAsk struct {
+	Text      string `json:"text"`
+	Subject   string `json:"subject,omitempty"`
+	Item      int    `json:"item,omitempty"`
+	To        string `json:"to,omitempty"`
+	Via       string `json:"via,omitempty"`
+	Room      string `json:"room,omitempty"`
+	Thread    string `json:"thread,omitempty"`
+	Message   string `json:"message,omitempty"`
+	Expires   string `json:"expires,omitempty"`
+	Again     bool   `json:"again,omitempty"`
+	Owner     string `json:"owner,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+}
+
+// BuildQuestionAsk builds POST /v1/questions.
+func BuildQuestionAsk(q QuestionAsk) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/questions", Body: q}
+}
+
+// QuestionQuery is the filter of GET /v1/questions. Empty fields stay out.
+type QuestionQuery struct {
+	Workspace, Owner, Job, Status, Room, Subject, Age, Cursor string
+	Due                                                       bool
+	Limit                                                     int
+}
+
+// Path builds GET /v1/questions with the filter of q.
+func (q QuestionQuery) Path() string {
+	kv := map[string]string{
+		"workspace": q.Workspace, "owner": q.Owner, "job": q.Job, "status": q.Status, "room": q.Room, "subject": q.Subject,
+		"age": q.Age, "cursor": q.Cursor,
+	}
+	if q.Due {
+		kv["due"] = "1"
+	}
+	if q.Limit > 0 {
+		kv["limit"] = strconv.Itoa(q.Limit)
+	}
+	return withQuery("/v1/questions", kv)
+}
+
+// BuildQuestionGet builds GET /v1/questions/{id}.
+func BuildQuestionGet(id string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/questions/" + url.PathEscape(id)}
+}
+
+// BuildQuestionAnswer builds POST /v1/questions/{id}/answer. Revision 0
+// skips the check.
+func BuildQuestionAnswer(id, text, by string, revision int) HTTPRequest {
+	body := map[string]any{"text": text}
+	if by != "" {
+		body["by"] = by
+	}
+	if revision > 0 {
+		body["revision"] = revision
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/questions/" + url.PathEscape(id) + "/answer", Body: body}
+}
+
+// BuildQuestionClose builds POST /v1/questions/{id}/close.
+func BuildQuestionClose(id, reason string, revision int) HTTPRequest {
+	body := map[string]any{}
+	if reason != "" {
+		body["reason"] = reason
+	}
+	if revision > 0 {
+		body["revision"] = revision
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/questions/" + url.PathEscape(id) + "/close", Body: body}
+}
+
+// BuildQuestionRemind builds POST /v1/questions/{id}/remind.
+func BuildQuestionRemind(id, message string) HTTPRequest {
+	body := map[string]any{}
+	if message != "" {
+		body["message"] = message
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/questions/" + url.PathEscape(id) + "/remind", Body: body}
 }
 
 // BuildNoteDelete builds DELETE /v1/notes/{id}.

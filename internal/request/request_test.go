@@ -1987,6 +1987,38 @@ func TestBuildNoteAdd(t *testing.T) {
 	}
 }
 
+func TestBuildQuestionAsk(t *testing.T) {
+	t.Parallel()
+	req := BuildQuestionAsk(QuestionAsk{Text: "What for?", Subject: "stem", Item: 1, To: "Emma", Via: "whatsapp-ellis", Room: "120@g.us", Message: "wamid.1", Expires: "4d"})
+	body, err := json.Marshal(req.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Method != "POST" || req.Path != "/v1/questions" ||
+		string(body) != `{"text":"What for?","subject":"stem","item":1,"to":"Emma","via":"whatsapp-ellis","room":"120@g.us","message":"wamid.1","expires":"4d"}` {
+		t.Fatalf("ask %+v %s", req, body)
+	}
+	for _, c := range []struct {
+		req        HTTPRequest
+		path, body string
+	}{
+		{BuildQuestionGet("qs_1"), "/v1/questions/qs_1", "null"},
+		{BuildQuestionAnswer("qs_1", "Kindle", "ellis", 2), "/v1/questions/qs_1/answer", `{"by":"ellis","revision":2,"text":"Kindle"}`},
+		{BuildQuestionAnswer("qs_1", "Kindle", "", 0), "/v1/questions/qs_1/answer", `{"text":"Kindle"}`},
+		{BuildQuestionClose("qs_1", "paid", 0), "/v1/questions/qs_1/close", `{"reason":"paid"}`},
+		{BuildQuestionRemind("qs_1", "wamid.2"), "/v1/questions/qs_1/remind", `{"message":"wamid.2"}`},
+	} {
+		b, _ := json.Marshal(c.req.Body)
+		if c.req.Path != c.path || string(b) != c.body {
+			t.Errorf("%s %s, want %s %s", c.req.Path, b, c.path, c.body)
+		}
+	}
+	q := QuestionQuery{Owner: "self", Due: true, Age: "6h", Status: "open", Limit: 5}
+	if got := q.Path(); got != "/v1/questions?age=6h&due=1&limit=5&owner=self&status=open" {
+		t.Fatalf("query %s", got)
+	}
+}
+
 func TestJournalQueryPath(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -1996,6 +2028,7 @@ func TestJournalQueryPath(t *testing.T) {
 		{JournalQuery{}, "/v1/journal"},
 		{JournalQuery{Q: "serra verde", Since: "7d", Kind: "note,message", Room: "wa/g1@g.us", Limit: 8}, "/v1/journal?kind=note%2Cmessage&limit=8&q=serra+verde&room=wa%2Fg1%40g.us&since=7d"},
 		{JournalQuery{Owner: "ellis", Workspace: "home", Cursor: "jr_9"}, "/v1/journal?cursor=jr_9&owner=ellis&workspace=home"},
+		{JournalQuery{Owner: "ellis", Job: "ellis/transfer-purpose"}, "/v1/journal?job=ellis%2Ftransfer-purpose&owner=ellis"},
 	} {
 		if got := c.q.Path(); got != c.want {
 			t.Errorf("%+v: %s, want %s", c.q, got, c.want)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/chains"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
@@ -21,6 +22,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/pauses"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -390,7 +392,9 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 	case chat != "":
 		hotMessage = item.Vars["text"]
 	}
+	viewerID := frame.viewer(ctx, c.Runs)
 	var wake *runs.WakeOpts
+	var shownQuestions []string
 	if kind != runs.KindJob {
 		// Operator lane (Part F.3): the item prompt is the wake message; the
 		// var-expanded operator body feeds the composer at dispatch time.
@@ -410,6 +414,14 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 		wake.Chat = c.wakeChat(ctx, item, convID)
 		if convID != "" && c.Conversations != nil {
 			wake.Recap = c.Conversations.Recap(ctx, convID, wakeRecapN)
+		}
+		if kind == runs.KindAgent && batch == nil {
+			var quote string
+			wake.Questions, quote, shownQuestions = c.questionLines(ctx, item, convID, viewerID)
+			if quote != "" {
+				// A live session gets only the message, so the quote line goes with it.
+				wake.Message += "\n\n" + quote
+			}
 		}
 		prompt = ""
 		coalesceText = wake.Message
@@ -464,7 +476,7 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 			TraceID:         item.TraceID,
 			HopID:           item.HopID,
 			ChainPath:       frame.path(),
-			ViewerID:        frame.viewer(ctx, c.Runs),
+			ViewerID:        viewerID,
 			Trigger:         trigger,
 			Inputs:          item.Inputs,
 			MaxDurationMS:   d.MaxDurationMS,
@@ -492,6 +504,12 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 		Files:        files,
 		Hot:          c.hotInput(ctx, item, batch, kind, hotMessage),
 	})
+	if err == nil && outcome != "coalesce" && len(shownQuestions) > 0 {
+		// A live session got only the message, so only a fresh wake shows the section.
+		if serr := c.Questions.Surface(ctx, shownQuestions, c.now()); serr != nil {
+			c.log.Warn("question surface", "job_id", item.JobID, "err", serr)
+		}
+	}
 	done := c.finishLaunch(ctx, item, run, outcome, err)
 	c.bindHop(ctx, item, run, err, done)
 	if !done {
@@ -988,6 +1006,98 @@ func (c *ControlPlane) chatPlace(ctx context.Context, item *dispatch.QueueItem, 
 		instance, room = p.Instance, cmp.Or(room, p.Room)
 	}
 	return instance, cmp.Or(item.Vars["room_name"], conv.Title, room)
+}
+
+// wakeQuestions is the most open questions in the section of an agent wake.
+const wakeQuestions = 5
+
+// questionLines renders the open questions of an agent wake. section lists
+// the open questions of the family in the room of the event, which the
+// viewer of the run reads; shown holds their ids, which the caller surfaces
+// when the section reaches a fresh wake. quote is the line of questionQuote.
+// All are "" with no question service, no family, or no room.
+func (c *ControlPlane) questionLines(ctx context.Context, item *dispatch.QueueItem, convID, viewerID string) (section, quote string, shown []string) {
+	if c.Questions == nil || c.Journal == nil || c.Audience == nil || item.JobID == "" {
+		return "", "", nil
+	}
+	addr := c.eventAddress(ctx, item)
+	if addr.Room == "" {
+		return "", "", nil
+	}
+	familyID, family, err := c.Journal.FamilyOf(ctx, item.JobID)
+	if err != nil {
+		return "", "", nil
+	}
+	viewer, err := c.Runs.ViewerOf(ctx, &runs.Run{Workspace: item.WorkspaceID, ConversationID: convID, ViewerID: viewerID})
+	if err != nil {
+		c.log.Warn("question lines", "job_id", item.JobID, "err", err)
+		return "", "", nil
+	}
+	vis, err := c.Audience.Visible(ctx, item.WorkspaceID, viewer)
+	if err != nil {
+		c.log.Warn("question lines", "job_id", item.JobID, "err", err)
+		return "", "", nil
+	}
+	scope := journal.ReadScope{Family: family, Visible: &vis}
+	list, err := c.Questions.ForPlace(ctx, familyID, audience.Place{Instance: addr.Instance, Room: addr.Room}, scope, wakeQuestions)
+	if err != nil {
+		c.log.Warn("question lines", "job_id", item.JobID, "err", err)
+	}
+	if len(list) > 0 {
+		lines := make([]string, 0, len(list)+1)
+		for _, q := range list {
+			line := fmt.Sprintf("- %s · asked %s by %s", q.ID, q.AskedAt.Local().Format("Jan 2"), cmp.Or(q.Owner, q.OwnerID))
+			if q.To != "" {
+				line += " · waits for " + q.To
+			}
+			line += ": " + cutText(q.Text, 160)
+			if q.RepliedAt != nil {
+				line += " (a reply quotes it)"
+			}
+			lines = append(lines, line)
+			shown = append(shown, q.ID)
+		}
+		lines = append(lines, "When a message answers one, run `trebi question answer <id> --text \"<the answer>\"`. When it is no longer needed, run `trebi question close <id>`.")
+		section = strings.Join(lines, "\n")
+	}
+	return section, c.questionQuote(ctx, item, addr.Instance, scope), shown
+}
+
+// questionQuote names the questions that the message of item quotes and that
+// the scope reads, and surfaces them, because the line goes with the message.
+func (c *ControlPlane) questionQuote(ctx context.Context, item *dispatch.QueueItem, instance string, scope journal.ReadScope) string {
+	quoted, err := c.Questions.ByMessage(ctx, instance, item.Vars["reply_to"])
+	if err != nil {
+		c.log.Warn("question quote", "job_id", item.JobID, "err", err)
+	}
+	var ids, parts []string
+	for _, q := range quoted {
+		if _, err := c.Questions.Get(ctx, q.ID, scope); err != nil {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("question %s (%s: %s)", q.ID, cmp.Or(q.Owner, q.OwnerID), cutText(q.Text, 120)))
+		ids = append(ids, q.ID)
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	id := ids[0]
+	if len(ids) > 1 {
+		id = "<id>"
+	}
+	if err := c.Questions.Surface(ctx, ids, c.now()); err != nil {
+		c.log.Warn("question surface", "job_id", item.JobID, "err", err)
+	}
+	return "[trebi] This message quotes " + strings.Join(parts, " and ") + ". If it answers it, run `trebi question answer " + id + " --text \"…\"`."
+}
+
+// cutText is s on one line, at most n runes.
+func cutText(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
 }
 
 // wakeChat names the chat of an operator-lane wake. It returns nil when

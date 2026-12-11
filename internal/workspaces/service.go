@@ -1684,7 +1684,8 @@ func (s *Service) writeAgentWake(ctx context.Context, b *strings.Builder, ws *Wo
 		"- You cannot change your own `contacts`, `kit`, `budget`, or `team`.",
 		"- To pass a problem up, use `agent escalate`.",
 		"- To find what was said or done in your other chats and jobs, use `trebi recall \"<words>\"`.",
-		"- Record a decision, a booking, a finished task, or a question that you asked with no message, with `trebi note \"<text>\" --kind decided|booked|done|asked`.",
+		"- When you ask a person in a chat something that you need later, send the message, then record it with `trebi question ask \"<question>\" --subject <key> --message <message id>`. A job finds the answer there.",
+		"- Record a decision, a booking, a finished task, or an ask with no message with `trebi note \"<text>\" --kind decided|booked|done|asked`.",
 		"- " + opts.Chat.StyleLine(),
 	}, "\n"))
 	if team != "" && !strings.Contains(body, "{{agent_team}}") {
@@ -1730,6 +1731,9 @@ func writeWakeTail(b *strings.Builder, opts runs.WakeOpts) {
 	}
 	if related := strings.TrimSpace(opts.Related); related != "" {
 		writeSection(b, "Related now", related)
+	}
+	if q := strings.TrimSpace(opts.Questions); q != "" {
+		writeSection(b, "Open questions in this chat", q)
 	}
 	msg := strings.TrimSpace(opts.Message)
 	if msg == "" {

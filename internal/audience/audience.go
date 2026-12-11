@@ -536,9 +536,12 @@ const (
 // its share. journal.PlaceLabel gives its name.
 type Room struct {
 	Place
-	Kind     string
-	Audience *Audience // nil before the first stamp
-	Share    *Share    // nil when the room is private
+	Kind string
+	// ConversationID is the newest conversation of the room: the UI chat
+	// itself, else the conversation of a channel window. "" for none.
+	ConversationID string
+	Audience       *Audience // nil before the first stamp
+	Share          *Share    // nil when the room is private
 }
 
 // Rooms lists the rooms of a workspace: the channel windows of its
@@ -576,6 +579,9 @@ func (s *Service) Rooms(ctx context.Context, workspaceID string) ([]Room, error)
 		if r.Kind, err = s.roomKind(ctx, p); err != nil {
 			return nil, err
 		}
+		if r.ConversationID, err = s.roomConversation(ctx, workspaceID, p); err != nil {
+			return nil, err
+		}
 		if a, err := s.Current(ctx, p); err == nil {
 			r.Audience = &a
 		} else if !errors.Is(err, ErrNotFound) {
@@ -592,6 +598,22 @@ func (s *Service) Rooms(ctx context.Context, workspaceID string) ([]Room, error)
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// roomConversation returns the newest conversation of the workspace in a
+// room, or "".
+func (s *Service) roomConversation(ctx context.Context, workspaceID string, place Place) (string, error) {
+	if place.Instance == InstanceUI {
+		return place.Room, nil
+	}
+	var id string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT cc.conversation_id FROM conversation_channels cc
+		JOIN conversations c ON c.id = cc.conversation_id WHERE c.workspace_id = ? AND cc.instance = ? AND cc.room = ?
+		ORDER BY c.updated_at DESC, c.id DESC LIMIT 1`, workspaceID, place.Instance, place.Room).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }
 
 // roomKind returns the kind of a room: trebi for a UI chat, else the kind

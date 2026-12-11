@@ -391,21 +391,26 @@ func safeFileName(name string) string {
 
 // roomWire is one room of GET /v1/workspaces/{id}/rooms.
 type roomWire struct {
-	Instance   string       `json:"instance"`
-	Connection string       `json:"connection"`
-	Room       string       `json:"room"`
-	Name       string       `json:"name"`
-	Kind       string       `json:"kind"`
-	Members    []roomMember `json:"members"`
-	Shared     bool         `json:"shared"`
-	SharedBy   string       `json:"shared_by,omitempty"`
-	SharedAt   *time.Time   `json:"shared_at,omitempty"`
+	Instance   string `json:"instance"`
+	Connection string `json:"connection"`
+	Room       string `json:"room"`
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	// ConversationID is the chat of the room: the UI conversation, or the
+	// conversation of its channel pointer. "" when the room has none.
+	ConversationID string       `json:"conversation_id,omitempty"`
+	Members        []roomMember `json:"members"`
+	Shared         bool         `json:"shared"`
+	SharedBy       string       `json:"shared_by,omitempty"`
+	SharedAt       *time.Time   `json:"shared_at,omitempty"`
 }
 
-// roomMember is one member of a room. Person is the linked person name.
+// roomMember is one member of a room. Person and Name are the linked person
+// name; Name is "" when the member is not a person.
 type roomMember struct {
 	ID     string `json:"id"`
 	Person string `json:"person,omitempty"`
+	Name   string `json:"name,omitempty"`
 }
 
 // handleWorkspaceRooms lists the rooms of a workspace with their people and
@@ -427,7 +432,7 @@ func (s *Server) handleWorkspaceRooms(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]roomWire, 0, len(rooms))
 	for _, rm := range rooms {
-		rw := roomWire{Instance: rm.Instance, Connection: rm.Instance, Room: rm.Room, Name: s.jr.PlaceLabel(r.Context(), rm.Place), Kind: rm.Kind, Members: []roomMember{}}
+		rw := roomWire{Instance: rm.Instance, Connection: rm.Instance, Room: rm.Room, Name: s.jr.PlaceLabel(r.Context(), rm.Place), Kind: rm.Kind, ConversationID: rm.ConversationID, Members: []roomMember{}}
 		if rm.Instance != audience.InstanceUI {
 			rw.Connection = cmp.Or(s.connectors.SlugOf(rm.Instance), rm.Instance)
 		}
@@ -437,7 +442,8 @@ func (s *Server) handleWorkspaceRooms(w http.ResponseWriter, r *http.Request) {
 		}
 		if rm.Audience != nil {
 			for _, m := range rm.Audience.Members {
-				rw.Members = append(rw.Members, roomMember{ID: string(m), Person: people.Name(m)})
+				name := people.Name(m)
+				rw.Members = append(rw.Members, roomMember{ID: string(m), Person: name, Name: name})
 			}
 		}
 		out = append(out, rw)

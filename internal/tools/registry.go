@@ -103,7 +103,7 @@ func (r *Registry) toolDef(tool string) ToolDef {
 				},
 				"input": map[string]any{
 					"type":                 "object",
-					"description":          "Action inputs: path params, query params, and body fields in one flat object.",
+					"description":          "Path, query, and body fields of the action in one flat object.",
 					"additionalProperties": true,
 				},
 			},

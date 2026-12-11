@@ -559,6 +559,9 @@ func (s *Service) recordEvent(ctx context.Context, rec *eventRecord, opts record
 		if journalSelf {
 			s.journalOwn(ctx, tx, rec, selfWS, audienceID)
 		}
+		if err := s.linkReply(ctx, tx, rec); err != nil {
+			return err
+		}
 		_, err = store.AppendInTx(tx, store.BusEvent{
 			Topic: "event.created", Entity: "event", EntityID: rec.id, Action: "created",
 			Attrs: map[string]string{"connector": name, "instance": rec.instance},
@@ -581,6 +584,21 @@ func (s *Service) recordEvent(ctx context.Context, rec *eventRecord, opts record
 		}
 	}
 	return inserted, nil
+}
+
+// linkReply marks the open questions that a quoted reply of a person
+// answers, in the transaction of the event. A reaction and an own message do
+// not count.
+func (s *Service) linkReply(ctx context.Context, tx *sql.Tx, rec *eventRecord) error {
+	if s.qs == nil || rec.self || rec.replyTo == "" || rec.eventType != "message" {
+		return nil
+	}
+	at, err := time.Parse(time.RFC3339Nano, rec.receivedAt)
+	if err != nil {
+		return fmt.Errorf("reply time: %w", err)
+	}
+	_, err = s.qs.LinkReplyTx(ctx, tx, rec.instance, rec.replyTo, rec.id, at)
+	return err
 }
 
 // selfJournal reports whether an event is an own message that the journal

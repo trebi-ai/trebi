@@ -217,7 +217,7 @@ func TestWakeTeachesNoteAndRecall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertWake(t, got, []string{"`trebi recall \"<words>\"`", "`trebi note \"<text>\" --kind decided|booked|done|asked`"}, nil)
+	assertWake(t, got, []string{"`trebi recall \"<words>\"`", "`trebi note \"<text>\" --kind decided|booked|done|asked`", "`trebi question ask \"<question>\""}, nil)
 }
 
 var updateGolden = flag.Bool("update", false, "rewrite the golden files")
@@ -349,4 +349,30 @@ func TestWakeRelatedBeforeCurrentMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertWake(t, got, []string{"# Current message"}, []string{"# Related now"})
+}
+
+// TestWriteWakeTailQuestionsOrder proves the open questions sit after Related
+// now, or after the recap with no Related now, and before the current message.
+func TestWriteWakeTailQuestionsOrder(t *testing.T) {
+	t.Parallel()
+	svc, wsID, _ := wakeFixture(t, map[string]string{
+		"agents/cmo/AGENT.md": "---\ndescription: Test agent.\n---\n\nLead.\n",
+	})
+	scope := runs.WakeScope{WorkspaceID: wsID, Kind: "agent", Name: "cmo"}
+	got, err := svc.ComposeWakePrompt(context.Background(), scope, runs.WakeOpts{Message: "go", Recap: "earlier", Related: "- a line", Questions: "- qs_1 open"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recap, rel, qs, cur := strings.Index(got, "# Conversation recap"), strings.Index(got, "# Related now"), strings.Index(got, "# Open questions in this chat"), strings.Index(got, "# Current message")
+	if recap < 0 || rel < recap || qs < rel || cur < qs {
+		t.Fatalf("order recap=%d related=%d questions=%d current=%d:\n%s", recap, rel, qs, cur, got)
+	}
+	got, err = svc.ComposeWakePrompt(context.Background(), scope, runs.WakeOpts{Message: "go", Recap: "earlier", Questions: "- qs_1 open"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recapEnd := strings.Index(got, "earlier") + len("earlier")
+	if qs := strings.Index(got, "# Open questions in this chat"); qs < recapEnd || strings.TrimSpace(got[recapEnd:qs]) != "" {
+		t.Fatalf("questions not directly after the recap:\n%s", got)
+	}
 }

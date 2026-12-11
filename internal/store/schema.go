@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 99
+const SchemaVersion = 100
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -347,6 +347,47 @@ func migrations() []string {
 			text, content='journal', content_rowid='seq', tokenize='unicode61 remove_diacritics 2'
 		);
 		CREATE VIRTUAL TABLE journal_vocab USING fts5vocab(journal_fts, 'row');`,
+		// 100: an open question that a job or an agent asked a person in a chat, and the messages that asked or reminded it.
+		`CREATE TABLE questions (
+			id              TEXT PRIMARY KEY,
+			workspace_id    TEXT NOT NULL,
+			family_id       TEXT NOT NULL,
+			owner_id        TEXT NOT NULL,
+			run_id          TEXT NOT NULL DEFAULT '',
+			conversation_id TEXT NOT NULL DEFAULT '',
+			instance        TEXT NOT NULL DEFAULT '',
+			room            TEXT NOT NULL DEFAULT '',
+			thread          TEXT NOT NULL DEFAULT '',
+			audience_id     TEXT NOT NULL DEFAULT '',
+			subject         TEXT NOT NULL DEFAULT '',
+			item            INTEGER NOT NULL DEFAULT 0,
+			text            TEXT NOT NULL,
+			to_person       TEXT NOT NULL DEFAULT '',
+			status          TEXT NOT NULL,
+			answer          TEXT NOT NULL DEFAULT '',
+			answered_by     TEXT NOT NULL DEFAULT '',
+			close_reason    TEXT NOT NULL DEFAULT '',
+			replied_at      TEXT,
+			reply_event_id  TEXT NOT NULL DEFAULT '',
+			asked_at        TEXT NOT NULL,
+			last_surfaced   TEXT,
+			expires_at      TEXT NOT NULL,
+			closed_at       TEXT,
+			revision        INTEGER NOT NULL DEFAULT 1,
+			updated_at      TEXT NOT NULL
+		);
+		CREATE INDEX questions_family_status ON questions(family_id, status, asked_at);
+		CREATE INDEX questions_place ON questions(instance, room, status);
+		CREATE INDEX questions_subject ON questions(family_id, subject) WHERE subject <> '';
+		CREATE TABLE question_messages (
+			question_id TEXT NOT NULL,
+			instance    TEXT NOT NULL,
+			message_id  TEXT NOT NULL,
+			kind        TEXT NOT NULL,
+			at          TEXT NOT NULL,
+			PRIMARY KEY (question_id, message_id)
+		);
+		CREATE INDEX question_messages_message ON question_messages(instance, message_id);`,
 	}
 }
 

@@ -49,14 +49,16 @@ func (s *Server) handleJournalList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(qv.Get("q")) == "" {
-		out, next, err := s.jr.List(ctx, journal.ListFilter{
-			WorkspaceID: wsID, Scope: scope, Owner: qv.Get("owner"), Room: f.room, Kinds: f.kinds, Since: f.since, Limit: f.limit, Cursor: qv.Get("cursor"),
-		})
+		lf := journal.ListFilter{WorkspaceID: wsID, Scope: scope, Room: f.room, Kinds: f.kinds, Since: f.since, Limit: f.limit, Cursor: qv.Get("cursor")}
+		if !s.journalListOwner(w, r, &lf) {
+			return
+		}
+		out, next, err := s.jr.List(ctx, lf)
 		if err != nil {
 			writeJournalErr(w, err)
 			return
 		}
-		res := map[string]any{"results": out}
+		res := map[string]any{"results": newJournalNamer(s, r, wsID).entries(out)}
 		if next != "" {
 			res["next_cursor"] = next
 		}
@@ -72,7 +74,164 @@ func (s *Server) handleJournalList(w http.ResponseWriter, r *http.Request) {
 		writeJournalErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"results": hits})
+	writeJSON(w, http.StatusOK, map[string]any{"results": newJournalNamer(s, r, wsID).hits(hits)})
+}
+
+// journalListOwner applies owner and job to a list. A run names an owner of
+// its family, which keeps the rows of that owner. A person names a job or an
+// agent, which limits the list to its family, and job keeps the rows of one
+// owner of it. It writes the error and returns false.
+func (s *Server) journalListOwner(w http.ResponseWriter, r *http.Request, lf *journal.ListFilter) bool {
+	qv := r.URL.Query()
+	owner, job := strings.TrimSpace(qv.Get("owner")), strings.TrimSpace(qv.Get("job"))
+	if a, _ := tools.ActorFrom(r.Context()); a.RunID != "" && a.Kind != "assistant" {
+		lf.Owner = cmp.Or(job, owner)
+		return true
+	}
+	if owner != "" {
+		id := lf.WorkspaceID
+		if owner != "assistant" || id == "" {
+			row, err := s.findFileRow(r.Context(), lf.WorkspaceID, owner)
+			if err != nil {
+				writeResolveErr(w, err, "owner")
+				return false
+			}
+			id = row.ID
+		}
+		_, family, err := s.jr.FamilyOf(r.Context(), id)
+		if err != nil {
+			writeJournalErr(w, err)
+			return false
+		}
+		lf.Scope.Family = family
+	}
+	if job != "" {
+		row, err := s.findFileRow(r.Context(), lf.WorkspaceID, job)
+		if err != nil {
+			writeResolveErr(w, err, "job")
+			return false
+		}
+		lf.OwnerID = row.ID
+	}
+	return true
+}
+
+// journalEntryWire is one journal row with the names that the UI shows.
+type journalEntryWire struct {
+	journal.Entry
+	journalNames
+}
+
+// journalDetailWire is journal.Detail with the names of its rows.
+type journalDetailWire struct {
+	Entry   *journalEntryWire  `json:"entry,omitempty"`
+	Record  *journal.RecordHit `json:"record,omitempty"`
+	Context []journalEntryWire `json:"context,omitempty"`
+	Removed bool               `json:"removed,omitempty"`
+}
+
+// journalHitWire is one recall hit with the names that the UI shows.
+type journalHitWire struct {
+	journal.Hit
+	journalNames
+}
+
+// journalNames are the display fields of a row: the person, the chat, and
+// whether the row is private (its audience does not cover the household).
+type journalNames struct {
+	PersonName string `json:"person_name,omitempty"`
+	PlaceName  string `json:"place_name,omitempty"`
+	Private    bool   `json:"private"`
+}
+
+// journalNamer fills journalNames with one read of the people and of the
+// household view of each workspace.
+type journalNamer struct {
+	s      *Server
+	r      *http.Request
+	ws     string // the workspace of the request, "" for any
+	people map[string]audience.People
+	vis    map[string]*audience.Visibility
+	places map[audience.Place]string
+}
+
+func newJournalNamer(s *Server, r *http.Request, wsID string) *journalNamer {
+	return &journalNamer{s: s, r: r, ws: wsID, people: map[string]audience.People{}, vis: map[string]*audience.Visibility{}, places: map[audience.Place]string{}}
+}
+
+func (n *journalNamer) entries(in []journal.Entry) []journalEntryWire {
+	out := make([]journalEntryWire, len(in))
+	for i, e := range in {
+		out[i] = journalEntryWire{Entry: e, journalNames: n.names(e.WorkspaceID, e.Place, e.Person, e.AudienceID)}
+	}
+	return out
+}
+
+func (n *journalNamer) hits(in []journal.Hit) []journalHitWire {
+	out := make([]journalHitWire, len(in))
+	for i, h := range in {
+		out[i] = journalHitWire{Hit: h, journalNames: n.names(n.hitWorkspace(h), h.Place, h.Person, h.AudienceID)}
+	}
+	return out
+}
+
+// hitWorkspace is the workspace of a hit: the one of the request, of the
+// run, or of an assistant owner. A hit carries no workspace.
+func (n *journalNamer) hitWorkspace(h journal.Hit) string {
+	if n.ws != "" {
+		return n.ws
+	}
+	if a, _ := tools.ActorFrom(n.r.Context()); a.WorkspaceID != "" {
+		return a.WorkspaceID
+	}
+	if strings.HasPrefix(h.OwnerID, "ws_") {
+		return h.OwnerID
+	}
+	return ""
+}
+
+// names returns the display fields of one row. An error leaves a field empty.
+func (n *journalNamer) names(wsID string, place audience.Place, person, audienceID string) journalNames {
+	ctx := n.r.Context()
+	var out journalNames
+	if place.Room != "" {
+		name, ok := n.places[place]
+		if !ok {
+			name = n.s.jr.PlaceLabel(ctx, place)
+			n.places[place] = name
+		}
+		out.PlaceName = name
+	}
+	if n.s.aud == nil || wsID == "" {
+		return out
+	}
+	people, ok := n.people[wsID]
+	if !ok {
+		people, _ = n.s.aud.People(ctx, wsID) // no people gives no names
+		n.people[wsID] = people
+	}
+	if person != "" {
+		var names []string
+		for _, m := range people.Resolve(audience.Audience{Members: []audience.Member{audience.Member(person)}}).Members {
+			if name := people.Name(m); name != "" {
+				names = append(names, name)
+			}
+		}
+		out.PersonName = strings.Join(names, " or ")
+	}
+	if audienceID != "" && audienceID != audience.Legacy {
+		vis, ok := n.vis[wsID]
+		if !ok {
+			if h, err := n.s.aud.Household(ctx); err == nil {
+				if v, err := n.s.aud.Visible(ctx, wsID, h); err == nil {
+					vis = &v
+				}
+			}
+			n.vis[wsID] = vis
+		}
+		out.Private = vis != nil && !vis.Allows(audienceID)
+	}
+	return out
 }
 
 // parseJournalFilter reads since, kind, room, and limit.
@@ -176,7 +335,13 @@ func (s *Server) handleJournalGet(w http.ResponseWriter, r *http.Request) {
 		writeJournalErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, d)
+	n := newJournalNamer(s, r, wsID)
+	out := journalDetailWire{Record: d.Record, Context: n.entries(d.Context), Removed: d.Removed}
+	if d.Entry != nil {
+		e := n.entries([]journal.Entry{*d.Entry})[0]
+		out.Entry = &e
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // noteBody is the body of POST /v1/notes.

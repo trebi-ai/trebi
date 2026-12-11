@@ -141,6 +141,7 @@ func Protocol(opt Options, p ProtocolInfo) string {
 		"Lessons take one bullet per entry in the form `- [YYYY-MM-DD HH:MM] text`. " +
 		"Keep records in `trebi state`. " +
 		"Record what this run did, decided, booked, or asked with `trebi note \"<text>\" --kind done|decided|booked|asked|note`. " +
+		"When you ask a person in a chat, record it with `trebi question ask` after the send; use `--kind asked` only for an ask with no message. " +
 		"Find what other runs and chats of your agent did with `trebi recall \"<words>\"`."
 	if opt.RequireNote {
 		out += " When this run sends a message, changes a record, or saves an artifact, write at least one note before you print the completion line."

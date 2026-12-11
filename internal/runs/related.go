@@ -12,6 +12,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/journal"
+	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/uploads"
 )
 
@@ -27,8 +28,8 @@ const relatedTimeout = 250 * time.Millisecond
 const relatedSessions = 5
 
 // HotInput is the text of a launch for the related-now match. FromNotes
-// marks a launch with no message: the terms come from the own asked notes of
-// the job in the window.
+// marks a launch with no message: the terms come from the open questions of
+// the job, else from its own asked notes in the window.
 type HotInput struct {
 	Text      string
 	FromNotes bool
@@ -289,12 +290,23 @@ func (s *Service) hotQuery(ctx context.Context, rq relatedReq, cfg config.Relate
 	return q, familyID, err
 }
 
-// hotText is the text of one match: the launch text, or the own asked notes
-// since the start of the window, and the previous message of the
-// conversation.
+// hotText is the text of one match: the launch text, or the open questions
+// of the job, else its own asked notes since the start of the window, and
+// the previous message of the conversation.
 func (s *Service) hotText(ctx context.Context, rq relatedReq, scope journal.ReadScope, since time.Time) (string, string, error) {
 	text := rq.In.Text
-	if rq.In.FromNotes {
+	if rq.In.FromNotes && s.qs != nil {
+		open, _, err := s.qs.List(ctx, questions.ListFilter{Scope: scope, OwnerID: rq.OwnerID, Statuses: []questions.Status{questions.StatusOpen}, Limit: 5})
+		if err != nil {
+			return "", "", err
+		}
+		texts := make([]string, len(open))
+		for i, q := range open {
+			texts[i] = strings.TrimSpace(q.Subject + "\n" + q.Text)
+		}
+		text = strings.Join(texts, "\n")
+	}
+	if rq.In.FromNotes && text == "" {
 		asked, _, err := s.jr.List(ctx, journal.ListFilter{Scope: scope, OwnerID: rq.OwnerID, Kinds: []journal.Kind{journal.KindAsked}, Since: since, Limit: 5})
 		if err != nil {
 			return "", "", err
