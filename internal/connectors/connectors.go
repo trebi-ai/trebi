@@ -31,6 +31,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/journal"
+	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -134,10 +135,11 @@ type Service struct {
 	trigByConn map[string][]cachedTrig
 	claims     map[roomClaim]workspaces.JobRow // room → the job that replies in it
 
-	convs  conversationProbe // nil: no conversation is open
-	aud    *audience.Service // nil: events get no audience
-	jr     *journal.Service  // nil: own messages get no journal row
-	filled sync.Map          // audience.Place → true: FillLegacy ran for the place
+	convs  conversationProbe  // nil: no conversation is open
+	aud    *audience.Service  // nil: events get no audience
+	jr     *journal.Service   // nil: own messages get no journal row
+	qs     *questions.Service // nil: a quoted reply marks no question
+	filled sync.Map           // audience.Place → true: FillLegacy ran for the place
 
 	batchClock dispatch.BatchClock // tick times of batch triggers
 
@@ -315,6 +317,12 @@ func (s *Service) WithAudience(a *audience.Service) *Service {
 // connection in a room with a conversation.
 func (s *Service) WithJournal(j *journal.Service) *Service {
 	s.jr = j
+	return s
+}
+
+// WithQuestions sets the questions that a quoted reply marks as replied.
+func (s *Service) WithQuestions(q *questions.Service) *Service {
+	s.qs = q
 	return s
 }
 

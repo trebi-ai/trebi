@@ -337,6 +337,9 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "note.created", Bus: true, Log: true},
 		{Name: "note.deleted", Bus: true, Log: true},
 		{Name: "journal.imported", Bus: false, Log: true},
+		// open questions to people
+		{Name: "question.created", Bus: true, Log: true},
+		{Name: "question.updated", Bus: true, Log: true},
 		// state
 		{Name: "state.changed", Bus: true, Log: true},
 		{Name: "state.swept", Bus: false, Log: true},

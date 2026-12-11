@@ -93,10 +93,12 @@ const noteKindsSQL = `('asked','decided','booked','done','note')`
 
 // Entry is one journal row.
 type Entry struct {
-	ID             string         `json:"id"`
-	WorkspaceID    string         `json:"workspace_id"`
-	FamilyID       string         `json:"family_id"`
-	OwnerID        string         `json:"owner_id"`
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+	FamilyID    string `json:"family_id"`
+	OwnerID     string `json:"owner_id"`
+	// Owner is the index name of the owner, or assistant. A read fills it.
+	Owner          string         `json:"owner,omitempty"`
 	Kind           Kind           `json:"kind"`
 	Dir            string         `json:"dir,omitempty"`
 	RunID          string         `json:"run_id,omitempty"`

@@ -212,7 +212,22 @@ trebi recall show <id>
 
 One line shows each hit: the id, the kind, the age, the chat or the owner, and the matched words. A message shows only a snippet; `recall show` gives the full row and the messages around it. Words only: case and accents do not matter, and common words are left out. Notes rank first, then records, artifacts, and run ends; newer hits and hits from the same chat rank higher. In a run, recall reads only the rows of the agent family, and a message only when the people of that chat may read the chat of the run. Outside a run, `--owner` limits the search to the family of one job or agent.
 
-Each fresh launch also gets a short `# Related now` block (`## Related now` in a job prompt): at most 3 rows of the last 48 hours that share rare words with the message or event of the launch, and a line that names the other live sessions of the agent. Trebi finds them by word match, with no model, and only in the chats that the people of the run may read. A message line names the person, the chat, the time, and the matched words, never the text; read a row with `trebi recall show <id>`. A schedule fire with no message matches the `asked` notes of its job. A message into a live or continued session gets only the new lines, after one `[trebi] Related now` line and before the message; a line that the session saw before does not show again. To see why a line showed, read the `context.related` event in `trebi runs timeline <run-id>`: it lists the ids, the matched words, and the terms. Set `related: false` in `AGENT.md` or `JOB.md` to turn the block off for that owner; a job with no key takes the key of its agent. `defaults.related` in the config tunes the match for all runs.
+Each fresh launch also gets a short `# Related now` block (`## Related now` in a job prompt): at most 3 rows of the last 48 hours that share rare words with the message or event of the launch, and a line that names the other live sessions of the agent. Trebi finds them by word match, with no model, and only in the chats that the people of the run may read. A message line names the person, the chat, the time, and the matched words, never the text; read a row with `trebi recall show <id>`. A schedule fire with no message matches the open questions of its job, else its `asked` notes. A message into a live or continued session gets only the new lines, after one `[trebi] Related now` line and before the message; a line that the session saw before does not show again. To see why a line showed, read the `context.related` event in `trebi runs timeline <run-id>`: it lists the ids, the matched words, and the terms. Set `related: false` in `AGENT.md` or `JOB.md` to turn the block off for that owner; a job with no key takes the key of its agent. `defaults.related` in the config tunes the match for all runs.
+
+### Ask and close a question
+
+When you ask a person in a chat something that you need later, send the message first. Then record the question with the id of that message. A reply that quotes the message links to the question. A job finds the answer later in its prompt or with `question ls`.
+
+```bash
+trebi question ask "What was the $276 to Pierre for?" --subject pierre-276 --message <message-id>
+trebi question ask "Which card paid the train?" --via whatsapp --room 120363@g.us --to Emma --expires 4d
+trebi question ls --owner self --due --age 6h --json
+trebi question remind <id> --message <reminder-id>
+trebi question answer <id> --text "Rent of December"
+trebi question close <id> --reason "paid without an answer"
+```
+
+In a run, the question belongs to the job or agent of the run, and the chat of the run is the default. Outside a run, add `--owner`, `--workspace`, `--via`, and `--room`. A second ask of the same `--subject`, or of a subject answered in the last 30 days, fails with "already asked: <id> (<age>), <status>"; use that question, or add `--again`. Each job launch lists its open questions and the answers of the last 7 days under `## Your questions`. Each fresh agent wake in a chat lists the open questions of that chat under `# Open questions in this chat`, and a message that quotes a question gets one `[trebi]` line after it. Record the answer once with `question answer`: Trebi also writes a `decided` note with it. Use `trebi note --kind asked` only for an ask with no message. An open question expires after 7 days (`--expires`, at most 30d).
 
 ## Agent state
 

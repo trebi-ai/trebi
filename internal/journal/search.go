@@ -119,6 +119,7 @@ type Hit struct {
 	ConversationID string         `json:"conversation_id,omitempty"`
 	Place          audience.Place `json:"place"`
 	Person         string         `json:"person,omitempty"`
+	AudienceID     string         `json:"-"`
 	Ref            string         `json:"ref,omitempty"`
 	Text           string         `json:"text,omitempty"`
 	Snippet        string         `json:"snippet"`
@@ -242,7 +243,7 @@ func (s *Service) journalHits(ctx context.Context, q Query, match string) ([]Hit
 	all := append([]any{markOpen, markClose, match}, args...)
 	all = append(all, journalCandidate)
 	rows, err := s.st.DB().QueryContext(ctx, `SELECT j.id, j.kind, j.at, j.owner_id, COALESCE(ji.name, ''), j.run_id, j.conversation_id,
-			j.instance, j.room, j.person, j.ref, j.text, snippet(journal_fts, 0, '[', ']', '…', 16), highlight(journal_fts, 0, ?, ?), bm25(journal_fts)
+			j.instance, j.room, j.person, j.audience_id, j.ref, j.text, snippet(journal_fts, 0, '[', ']', '…', 16), highlight(journal_fts, 0, ?, ?), bm25(journal_fts)
 		FROM journal_fts JOIN journal j ON j.seq = journal_fts.rowid LEFT JOIN job_index ji ON ji.id = j.owner_id
 		WHERE journal_fts MATCH ? AND `+where+`
 		ORDER BY bm25(journal_fts) LIMIT ?`, all...)
@@ -254,7 +255,7 @@ func (s *Service) journalHits(ctx context.Context, q Query, match string) ([]Hit
 		var h Hit
 		var kind, at, marked string
 		if err := rows.Scan(&h.ID, &kind, &at, &h.OwnerID, &h.Owner, &h.RunID, &h.ConversationID, &h.Place.Instance, &h.Place.Room,
-			&h.Person, &h.Ref, &h.Text, &h.Snippet, &marked, &h.BM25); err != nil {
+			&h.Person, &h.AudienceID, &h.Ref, &h.Text, &h.Snippet, &marked, &h.BM25); err != nil {
 			_ = rows.Close() // the scan error wins
 			return nil, fmt.Errorf("journal search: %w", err)
 		}

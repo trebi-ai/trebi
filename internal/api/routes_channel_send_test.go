@@ -360,6 +360,34 @@ func TestRoomShareRoutes(t *testing.T) {
 	}
 }
 
+// TestRoomsListConversationAndMemberNames gives each room its chat and each
+// person member a name.
+func TestRoomsListConversationAndMemberNames(t *testing.T) {
+	f, _ := roomsFixture(t)
+	code, m := f.e.do(t, http.MethodGet, "/v1/workspaces/"+f.ws+"/rooms", nil)
+	if code != http.StatusOK {
+		t.Fatalf("rooms %d %v", code, m)
+	}
+	conv := map[string]string{}
+	for _, raw := range m["rooms"].([]any) {
+		r := raw.(map[string]any)
+		conv[r["room"].(string)], _ = r["conversation_id"].(string)
+		if r["room"] == "22@lid" {
+			if member := r["members"].([]any)[0].(map[string]any); member["name"] != "Emma" {
+				t.Fatalf("member %v", member)
+			}
+		}
+		if r["room"] == "cui" {
+			if member := r["members"].([]any)[0].(map[string]any); member["name"] != nil {
+				t.Fatalf("admins member has a name: %v", member)
+			}
+		}
+	}
+	if conv["22@lid"] != "cdm" || conv["g1"] != "cg" || conv["cui"] != "cui" {
+		t.Fatalf("conversations %v", conv)
+	}
+}
+
 // TestWorkspacePeoplePatchRoute proves the people gate of a workspace patch:
 // a bad id gives 400, a run gets 403, and the assistant needs confirm.
 func TestWorkspacePeoplePatchRoute(t *testing.T) {

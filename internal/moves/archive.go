@@ -83,11 +83,12 @@ type tableSpec struct {
 }
 
 const (
-	inRuns     = `run_id IN (SELECT id FROM runs WHERE workspace_id = ?)`
-	inConvs    = `conversation_id IN (SELECT id FROM conversations WHERE workspace_id = ?)`
-	inArtifact = `artifact_id IN (SELECT id FROM artifacts WHERE workspace_id = ?)`
-	inOwners   = `(owner_id = ? OR owner_id IN (SELECT id FROM job_index WHERE workspace_id = ?))`
-	byWS       = `workspace_id = ?`
+	inRuns      = `run_id IN (SELECT id FROM runs WHERE workspace_id = ?)`
+	inConvs     = `conversation_id IN (SELECT id FROM conversations WHERE workspace_id = ?)`
+	inQuestions = `question_id IN (SELECT id FROM questions WHERE workspace_id = ?)`
+	inArtifact  = `artifact_id IN (SELECT id FROM artifacts WHERE workspace_id = ?)`
+	inOwners    = `(owner_id = ? OR owner_id IN (SELECT id FROM job_index WHERE workspace_id = ?))`
+	byWS        = `workspace_id = ?`
 )
 
 // tables are the moved tables, parents first. The workspaces row is apart.
@@ -151,6 +152,8 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "state_rows", where: inOwners},
 	{name: "state_run_stats", where: inOwners},
 	{name: "journal", where: byWS, drop: []string{"seq"}},
+	{name: "questions", where: byWS},
+	{name: "question_messages", where: inQuestions},
 }
 
 // skipped are the tables that stay on the source.

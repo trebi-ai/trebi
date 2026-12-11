@@ -234,6 +234,24 @@ func TestScopeGateFailsClosed(t *testing.T) {
 	}
 }
 
+// TestScopeGateAllowsQuestions lets a run reach the question handlers, which
+// limit it to the questions of its family.
+func TestScopeGateAllowsQuestions(t *testing.T) {
+	_, base, dir := startAPI(t)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "scope-questions")
+	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
+	live := "question-token-00000000000000000"
+	insertAgentCaller(t, st, wsID, "cmo", live, "running")
+	for _, path := range []string{"/v1/questions", "/v1/questions/qs_x/answer", "/v1/questions/qs_x/close", "/v1/questions/qs_x/remind"} {
+		code, body := doScoped(t, "POST", base+path, live, map[string]any{"text": "x"})
+		if code == http.StatusForbidden {
+			t.Fatalf("%s: %d %v", path, code, body)
+		}
+	}
+}
+
 // TestAgentRunTokenMemoryAndValidate lets an agent write its own ledger and
 // the ledgers of its owned jobs, and validate jobs. Another agent's ledger
 // stays forbidden.

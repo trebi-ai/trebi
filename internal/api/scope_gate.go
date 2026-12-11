@@ -110,6 +110,11 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		// The note handlers limit a run to the notes of its family.
 		"POST /v1/notes":        true,
 		"DELETE /v1/notes/{id}": true,
+		// The question handlers limit a run to the questions of its family.
+		"POST /v1/questions":             true,
+		"POST /v1/questions/{id}/answer": true,
+		"POST /v1/questions/{id}/close":  true,
+		"POST /v1/questions/{id}/remind": true,
 	}
 	// The memory handlers limit an agent to its own ledger and the ledgers
 	// of its owned jobs.

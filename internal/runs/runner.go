@@ -34,6 +34,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/pricing"
+	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/skills"
@@ -850,6 +851,9 @@ func (s *Service) prepMemory(ctx context.Context, opts *LaunchOpts) {
 	if notes := s.recentNotes(ctx, *opts); notes != "" {
 		parts = append(parts, notes)
 	}
+	if qs := s.yourQuestions(ctx, *opts); qs != "" {
+		parts = append(parts, qs)
+	}
 	if data != nil {
 		parts = append(parts, memory.Protocol(opts.Memory.Opt, memory.NewProtocolInfo(doc)))
 	}
@@ -939,6 +943,67 @@ func (s *Service) recentNotes(ctx context.Context, opts LaunchOpts) string {
 	for _, n := range notes {
 		line := fmt.Sprintf("\n- [%s] %s: %s", n.At.UTC().Format("2006-01-02 15:04"), n.Kind, strings.Join(strings.Fields(n.Text), " "))
 		if b.Len()+len(line) > recentNotesMax {
+			break
+		}
+		b.WriteString(line)
+	}
+	return b.String()
+}
+
+// questionSource lists the questions of an owner. *questions.Service
+// satisfies it.
+type questionSource interface {
+	List(ctx context.Context, f questions.ListFilter) ([]questions.Question, string, error)
+}
+
+// WithQuestions sets the source of the Your questions block of a job prompt
+// and of the terms of a launch with no message.
+func (s *Service) WithQuestions(q questionSource) *Service {
+	s.qs = q
+	return s
+}
+
+const (
+	// yourQuestionsMax caps the Your questions block of a job prompt.
+	yourQuestionsMax = 2048
+	// yourQuestionsDays is the window of the answered and closed questions.
+	yourQuestionsDays = 7
+)
+
+// yourQuestions renders the open questions of a job launch and its
+// questions answered or closed in the last 7 days, at most 10 of each, at
+// most 2 KiB. The job learns an answer that another session received. ""
+// when no source is wired, the launch is not a job, or both lists are empty.
+func (s *Service) yourQuestions(ctx context.Context, opts LaunchOpts) string {
+	if s.qs == nil || s.jr == nil || opts.JobID == "" || (opts.Kind != KindJob && opts.Kind != "") {
+		return ""
+	}
+	scope, err := s.noteScope(ctx, opts.CreateOpts)
+	if err != nil {
+		s.log.Warn("your questions", "job_id", opts.JobID, "err", err)
+		return ""
+	}
+	open, _, err := s.qs.List(ctx, questions.ListFilter{Scope: scope, OwnerID: opts.JobID, Statuses: []questions.Status{questions.StatusOpen}, Limit: 10})
+	if err != nil {
+		s.log.Warn("your questions", "job_id", opts.JobID, "err", err)
+		return ""
+	}
+	done, _, err := s.qs.List(ctx, questions.ListFilter{
+		Scope: scope, OwnerID: opts.JobID, Statuses: []questions.Status{questions.StatusAnswered, questions.StatusClosed},
+		ClosedSince: time.Now().Add(-yourQuestionsDays * 24 * time.Hour), Limit: 10,
+	})
+	if err != nil {
+		s.log.Warn("your questions", "job_id", opts.JobID, "err", err)
+		return ""
+	}
+	if len(open) == 0 && len(done) == 0 {
+		return ""
+	}
+	b := strings.Builder{}
+	b.WriteString("## Your questions")
+	for _, q := range append(open, done...) {
+		line := "\n- " + questionLine(q)
+		if b.Len()+len(line) > yourQuestionsMax {
 			break
 		}
 		b.WriteString(line)
@@ -2447,3 +2512,34 @@ func combinedSkillHint(kit *job.KitYAML, jobSkills []string, used map[string]boo
 	}
 	return kitPromptHint(&job.KitYAML{Skills: skills})
 }
+
+// questionLine is one line of the Your questions block.
+func questionLine(q questions.Question) string {
+	day := func(t time.Time) string { return t.Local().Format("Jan 2") }
+	label := strconv.Quote(q.Label())
+	switch q.Status {
+	case questions.StatusAnswered:
+		by := ""
+		if q.AnsweredBy != "" {
+			by = " by " + q.AnsweredBy
+		}
+		return fmt.Sprintf("%s answered%s (%s): %s → %s", q.ID, by, day(*q.ClosedAt), label, oneLineText(q.Answer))
+	case questions.StatusClosed:
+		reason := ""
+		if q.CloseReason != "" {
+			reason = ": " + oneLineText(q.CloseReason)
+		}
+		return fmt.Sprintf("%s closed (%s): %s%s", q.ID, day(*q.ClosedAt), label, reason)
+	}
+	line := fmt.Sprintf("%s open, asked %s", q.ID, day(q.AskedAt))
+	if q.To != "" {
+		line += ", waits for " + q.To
+	}
+	line += ": " + label
+	if q.RepliedAt != nil {
+		line += " (a reply quotes it)"
+	}
+	return line
+}
+
+func oneLineText(s string) string { return strings.Join(strings.Fields(s), " ") }

@@ -20,14 +20,16 @@ Search the journal and the live state records with words. Use it before you ask 
 - `room` (string, optional): only the rows of one chat: `<connection>/<room id>` or a room id.
 - `limit` (number, optional): hits, default 8, at most 20.
 - `owner` (string, optional): outside a run, search only the family of this job or agent, or `assistant`. Not allowed in a run.
+- `job` (string, optional): outside a run, only the rows of this job of the owner.
 - `workspace` (string, optional): outside a run, the workspace id or name to search.
 
 Ranking: each hit starts from its word score (BM25), divided by the best word score of its source, so the journal and the records compare. A note counts 2.0, a live record 1.8, an artifact 1.5, a run end 1.2, and a message or record change 1.0. The score halves each 7 days for messages and run ends, each 14 days for record changes, and each 30 days for notes, records, and artifacts. A hit in the chat of the run counts 50% more, a hit from the same person or the same job 30% more each.
 
 ### list
-List the journal rows newest first, with no search. The reply is `{"results": [row, …], "next_cursor"?}`.
+List the journal rows newest first, with no search. The reply is `{"results": [row, …], "next_cursor"?}`. Each row has `owner` (the name of its job or agent), `person_name`, `place_name`, and `private` (true when only some people of the household read it).
 - `kind` (string, optional): comma list of kinds, for example `asked,decided,booked,done,note` for the notes.
-- `owner` (string, optional): only the rows of this job or agent, or `assistant`.
+- `owner` (string, optional): in a run, only the rows of this job or agent of the family, or `self`. Outside a run, the rows of the family of this job or agent, or `assistant`.
+- `job` (string, optional): outside a run, only the rows of this job of the owner.
 - `since` (string, optional): only rows at or after this time: `7d`, `12h`, `yesterday`, or a date.
 - `room` (string, optional): only the rows of one chat: `<connection>/<room id>` or a room id.
 - `limit` (number, optional): rows per page, default 50, at most 200.

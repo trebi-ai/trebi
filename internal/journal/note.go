@@ -22,7 +22,8 @@ const (
 	legacyPrefix = "legacy:"
 	defaultLimit = 50
 	maxLimit     = 200
-	entryCols    = `id, workspace_id, family_id, owner_id, kind, dir, run_id, conversation_id, instance, room, person, audience_id, ref, text, at`
+	entryCols    = `id, workspace_id, family_id, owner_id, COALESCE((SELECT o.name FROM job_index o WHERE o.id = journal.owner_id), ''),
+		kind, dir, run_id, conversation_id, instance, room, person, audience_id, ref, text, at`
 )
 
 // NoteKinds are the kinds that a caller writes, in a fixed order.
@@ -303,11 +304,14 @@ func (s *Service) get(ctx context.Context, q querier, id string) (Entry, error) 
 func scanEntry(row interface{ Scan(...any) error }) (Entry, error) {
 	var e Entry
 	var kind, at string
-	if err := row.Scan(&e.ID, &e.WorkspaceID, &e.FamilyID, &e.OwnerID, &kind, &e.Dir, &e.RunID, &e.ConversationID,
+	if err := row.Scan(&e.ID, &e.WorkspaceID, &e.FamilyID, &e.OwnerID, &e.Owner, &kind, &e.Dir, &e.RunID, &e.ConversationID,
 		&e.Place.Instance, &e.Place.Room, &e.Person, &e.AudienceID, &e.Ref, &e.Text, &at); err != nil {
 		return Entry{}, err
 	}
 	e.Kind = Kind(kind)
+	if strings.HasPrefix(e.OwnerID, "ws_") {
+		e.Owner = "assistant"
+	}
 	t, err := time.Parse(time.RFC3339Nano, at)
 	if err != nil {
 		return Entry{}, fmt.Errorf("journal entry %s at %q: %w", e.ID, at, err)

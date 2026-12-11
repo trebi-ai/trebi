@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/memory"
+	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -345,6 +347,56 @@ func TestJobPromptRecentNotes(t *testing.T) {
 		if strings.Contains(prompt, not) {
 			t.Errorf("prompt has %q:\n%s", not, prompt)
 		}
+	}
+}
+
+// TestJobPromptYourQuestions pins the Your questions block: the open question
+// and the answer of yesterday, after Recent notes and before the protocol,
+// and no answer of 8 days ago.
+func TestJobPromptYourQuestions(t *testing.T) {
+	t.Parallel()
+	svc, st, root := memoryFixture(t)
+	j := journal.New(st)
+	now := time.Now()
+	at := now
+	qs := questions.New(st, j).WithClock(func() time.Time { return at })
+	svc.WithJournal(j).WithQuestions(qs)
+	addJobRow(t, st, "demo")
+	ctx := context.Background()
+	ask := func(text string, asked time.Time) string {
+		t.Helper()
+		at = asked
+		q, err := qs.Ask(ctx, questions.AskInput{WorkspaceID: "ws", OwnerID: "demo", Place: audience.Place{Instance: "con_wa", Room: "lf"}, Text: text, To: "Emma"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q.ID
+	}
+	answer := func(id, text string, when time.Time) {
+		t.Helper()
+		at = when
+		if _, err := qs.Answer(ctx, id, journal.ReadScope{}, questions.CloseInput{Text: text, By: "Emma"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := ask("What was the $276 for?", now.Add(-2*time.Hour))
+	answer(ask("Which card paid the train?", now.Add(-30*time.Hour)), "The blue card", now.Add(-24*time.Hour))
+	answer(ask("Old question", now.Add(-10*24*time.Hour)), "Old answer", now.Add(-8*24*time.Hour))
+	at = now
+
+	_, prompt := launchMemoryRun(t, svc, memoryLaunch(root))
+	notes, yours, proto := strings.Index(prompt, "## Recent notes"), strings.Index(prompt, "## Your questions"), strings.Index(prompt, "MEMORY.md is next to your job file")
+	if notes < 0 || yours < notes || proto < yours {
+		t.Fatalf("order notes=%d questions=%d protocol=%d:\n%s", notes, yours, proto, prompt)
+	}
+	block := prompt[yours:proto]
+	for _, want := range []string{open + " open, asked", "waits for Emma: \"What was the $276 for?\"", "answered by Emma", "→ The blue card"} {
+		if !strings.Contains(block, want) {
+			t.Errorf("block missing %q:\n%s", want, prompt)
+		}
+	}
+	if strings.Contains(block, "Old answer") {
+		t.Errorf("prompt has the answer of 8 days ago:\n%s", prompt)
 	}
 }
 

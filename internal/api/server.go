@@ -53,6 +53,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/pauses"
 	"github.com/trebi-ai/trebi/internal/platform"
 	"github.com/trebi-ai/trebi/internal/proposals"
+	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/registry"
 	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -95,6 +96,7 @@ type Server struct {
 	conv       *conversations.Service
 	aud        *audience.Service
 	jr         *journal.Service
+	qs         *questions.Service
 	outbox     *outbox.Service
 	router     *notify.Resolver
 	harness    *harness.Service
@@ -223,8 +225,9 @@ func New(st *store.Store, opts Options) *Server {
 	sk := skills.New(st).WithOwners(ws)
 	r.WithSkills(sk)
 	jr := journal.New(st)
-	r.WithJournal(jr)
-	conn := connectors.New(st, ws, sk).WithConversations(r).WithJournal(jr)
+	qs := questions.New(st, jr)
+	r.WithJournal(jr).WithQuestions(qs)
+	conn := connectors.New(st, ws, sk).WithConversations(r).WithJournal(jr).WithQuestions(qs)
 	aud := audience.New(st, ws, conn.IDOf)
 	conn.WithAudience(aud)
 	sec := secretsvc.New(st, secrets.HomeDir(), nil, nil)
@@ -257,6 +260,7 @@ func New(st *store.Store, opts Options) *Server {
 		conv:         conv,
 		aud:          aud,
 		jr:           jr,
+		qs:           qs,
 		harness:      harness.New(st, agentcli.DefaultDriver{}, harness.Options{Visor: r.HarnessVisor}),
 		sched:        schedule.New(st),
 		pauses:       pz,
@@ -479,7 +483,7 @@ func (s *Server) BindCatalog(c *registry.Live) {
 	}
 }
 
-func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service, connectors *connectors.Service, sched *schedule.Service, alertsSvc *alerts.Service, filesSvc *files.Service, skillsSvc *skills.Service, conv *conversations.Service, aud *audience.Service, harnessSvc *harness.Service, emailSvc *email.Service, cloudSvc *cloudlink.Service, hooksSvc *webhooks.Service, launcher *launch.Launcher, reqSvc *requests.Service, artModel artifacts.Model, jr *journal.Service) {
+func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service, connectors *connectors.Service, sched *schedule.Service, alertsSvc *alerts.Service, filesSvc *files.Service, skillsSvc *skills.Service, conv *conversations.Service, aud *audience.Service, harnessSvc *harness.Service, emailSvc *email.Service, cloudSvc *cloudlink.Service, hooksSvc *webhooks.Service, launcher *launch.Launcher, reqSvc *requests.Service, artModel artifacts.Model, jr *journal.Service, q *questions.Service) {
 	bind(&s.runs, runsSvc)
 	bind(&s.ws, ws)
 	bind(&s.connectors, connectors)
@@ -493,6 +497,7 @@ func (s *Server) BindControlPlane(runsSvc *runs.Service, ws *workspaces.Service,
 	bind(&s.conv, conv)
 	bind(&s.aud, aud)
 	bind(&s.jr, jr)
+	bind(&s.qs, q)
 	bind(&s.harness, harnessSvc)
 	bind(&s.email, emailSvc)
 	if runsSvc != nil && ws != nil && filesSvc != nil {
@@ -666,6 +671,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeMobile(mux)
 	s.routeState(mux)
 	s.routeJournal(mux)
+	s.routeQuestions(mux)
 	s.routeArtifacts(mux)
 	s.routeDecisions(mux)
 	s.routeConnectorOperations(mux)

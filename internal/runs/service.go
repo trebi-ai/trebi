@@ -88,6 +88,9 @@ type WakeOpts struct {
 	Chat *WakeChat
 	// Related is the body of the Related now section; "" writes none.
 	Related string
+	// Questions is the body of the Open questions in this chat section; ""
+	// writes none.
+	Questions string
 }
 
 // WakeChain is the chain frame of one agent turn for its wake prompt.
@@ -211,6 +214,7 @@ type Service struct {
 	viewers    viewerSource      // nil: runs get no viewer
 	aud        *audience.Service // nil: runs get no audience
 	jr         *journal.Service  // nil: run ends get no journal row
+	qs         questionSource    // nil: a job prompt has no questions block
 	relSwitch  RelatedSwitch     // nil: each owner is on
 	relConfig  config.RelatedValues
 	relTimeout time.Duration

@@ -321,6 +321,7 @@ func TestProtocolRequireNote(t *testing.T) {
 		"Keep records in `trebi state`.",
 		"`trebi note \"<text>\" --kind done|decided|booked|asked|note`",
 		"`trebi recall \"<words>\"`",
+		"record it with `trebi question ask` after the send",
 	} {
 		if !strings.Contains(base, want) {
 			t.Fatalf("protocol lacks %q: %q", want, base)

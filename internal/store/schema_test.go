@@ -886,3 +886,29 @@ func TestMigration99(t *testing.T) {
 		t.Fatalf("vocab trem: %d (err %v)", docs, err)
 	}
 }
+
+func TestMigration100(t *testing.T) {
+	t.Parallel()
+	s, err := OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.DB().Exec(`INSERT INTO questions (id, workspace_id, family_id, owner_id, text, status, asked_at, expires_at, updated_at)
+		VALUES ('qs_1', 'ws_1', 'agt_1', 'job_1', 'What was it for?', 'open', 't', 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"q1", "q2"} {
+		if _, err := s.DB().Exec(`INSERT INTO question_messages (question_id, instance, message_id, kind, at) VALUES (?, 'con_wa', 'm1', 'ask', 't')`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.DB().Exec(`INSERT INTO question_messages (question_id, instance, message_id, kind, at) VALUES ('q1', 'con_wa', 'm1', 'remind', 't')`); err == nil {
+		t.Fatal("a second row of one question and one message: want a key error")
+	}
+	var rev int
+	var replied sql.NullString
+	if err := s.DB().QueryRow(`SELECT revision, replied_at FROM questions WHERE id = 'qs_1'`).Scan(&rev, &replied); err != nil || rev != 1 || replied.Valid {
+		t.Fatalf("revision %d replied %v (err %v)", rev, replied, err)
+	}
+}

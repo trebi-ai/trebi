@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
@@ -21,6 +22,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/journal"
+	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 )
@@ -789,5 +791,55 @@ func TestSelfEventJournal(t *testing.T) {
 	}
 	if want := []string{"out|ws_1|c1|22@lid|m1|On my way."}; !slices.Equal(got, want) {
 		t.Fatalf("rows = %q, want %q", got, want)
+	}
+}
+
+// TestRecordEventLinksReply proves that a quoted reply of a person marks the
+// question of the quoted message, and that a reaction and an own message do
+// not.
+func TestRecordEventLinksReply(t *testing.T) {
+	st, svc := newInternalService(t)
+	jr := journal.New(st)
+	qs := questions.New(st, jr)
+	svc.WithQuestions(qs)
+	if _, err := st.DB().Exec(`INSERT INTO job_index (id, workspace_id, name, path, updated_at) VALUES ('jb_tp', 'ws_1', 'tp', 'p', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	ask := func(msg string) string {
+		t.Helper()
+		q, err := qs.Ask(ctx, questions.AskInput{WorkspaceID: "ws_1", OwnerID: "jb_tp", Place: audience.Place{Instance: "con_wa", Room: "g1@g.us"},
+			Subject: msg, Text: "What was it for?", MessageID: msg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q.ID
+	}
+	record := func(id, typ, replyTo string, self bool) eventRecord {
+		t.Helper()
+		ev := protocol.Event{ID: id, Type: typ, TS: "2026-12-10T10:00:00Z", Room: &protocol.Room{ID: "g1@g.us", Kind: "group"},
+			Sender: &protocol.Sender{ID: "22@lid", Self: self}, Text: "a Kindle book", ReplyTo: replyTo}
+		rec := protocolRecord("whatsapp", "con_wa", ev, false)
+		if _, err := svc.recordEvent(ctx, &rec, recordOpts{}); err != nil {
+			t.Fatal(err)
+		}
+		return rec
+	}
+	reacted, own, quoted := ask("q-react"), ask("q-own"), ask("q-quote")
+	record("r1", "reaction", "q-react", false)
+	record("r2", "message", "q-own", true)
+	rec := record("r3", "message", "q-quote", false)
+	for id, want := range map[string]bool{reacted: false, own: false, quoted: true} {
+		q, err := qs.Get(ctx, id, journal.ReadScope{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := q.RepliedAt != nil; got != want || q.Status != questions.StatusOpen {
+			t.Fatalf("%s replied %v, want %v (%+v)", q.Subject, got, want, q)
+		}
+		at, _ := time.Parse(time.RFC3339Nano, rec.receivedAt)
+		if want && (q.ReplyEventID != rec.id || !q.RepliedAt.Equal(at)) {
+			t.Fatalf("reply = %s at %v, want %s at %s", q.ReplyEventID, q.RepliedAt, rec.id, rec.receivedAt)
+		}
 	}
 }

@@ -117,8 +117,7 @@ func (s *Server) memoryTarget(r *http.Request, scope memoryScope) (*memoryTarget
 	}
 	switch scope {
 	case memoryAssistant:
-		wsID := r.PathValue("id")
-		ws, err := s.ws.Get(r.Context(), wsID)
+		ws, err := s.ws.Resolve(r.Context(), r.PathValue("id"))
 		if err != nil {
 			return nil, err
 		}
@@ -129,7 +128,7 @@ func (s *Server) memoryTarget(r *http.Request, scope memoryScope) (*memoryTarget
 		if err != nil {
 			return nil, err
 		}
-		ws, err := s.ws.Get(r.Context(), r.PathValue("id"))
+		ws, err := s.ws.Get(r.Context(), row.WorkspaceID)
 		if err != nil {
 			return nil, err
 		}

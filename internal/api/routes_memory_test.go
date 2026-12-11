@@ -348,6 +348,25 @@ func TestAssistantMemoryFallback(t *testing.T) {
 	}
 }
 
+// TestMemoryRouteTakesWorkspaceName reads the agent and assistant ledgers
+// by the workspace name and by its id.
+func TestMemoryRouteTakesWorkspaceName(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	if err := os.WriteFile(filepath.Join(wsDir, "TREBI.md"), []byte("---\n---\n\nHelp.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wsID := addWorkspace(t, base, wsDir, "mem-name")
+	for _, ws := range []string{"mem-name", wsID} {
+		for _, path := range []string{"/agents/cmo/memory", "/assistant/memory"} {
+			if code, m := doReq(t, "GET", base+"/v1/workspaces/"+ws+path, nil, nil); code != 200 {
+				t.Fatalf("%s%s: %d %v", ws, path, code, m)
+			}
+		}
+	}
+}
+
 // TestMemoryDoctor covers the recent memory_invalid alert finding.
 func TestMemoryDoctor(t *testing.T) {
 	s, base, _ := startAPI(t)

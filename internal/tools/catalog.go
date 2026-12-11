@@ -3626,6 +3626,8 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 
 		"journal": journalActions(),
 
+		"question": questionActions(),
+
 		"secret": {
 			"list": act("GET /v1/secrets", Input{"query": "github", "source": "bitwarden", "folder": "Development", "limit": float64(25), "cursor": "", "managed": false}, func(in Input) (request.HTTPRequest, error) {
 				f, err := in.secretsFilter()
@@ -4738,12 +4740,12 @@ func shareFields(in Input) (spec request.ArtifactShare, confirm bool, err error)
 // journalActions searches the journal and writes and deletes its notes.
 func journalActions() map[string]Action {
 	query := func(in Input) (request.JournalQuery, error) {
-		v, err := in.strs("q", "workspace", "owner", "kind", "since", "room", "cursor")
+		v, err := in.strs("q", "workspace", "owner", "kind", "since", "room", "cursor", "job")
 		if err != nil {
 			return request.JournalQuery{}, err
 		}
 		limit, _, err := in.num("limit")
-		return request.JournalQuery{Q: v[0], Workspace: v[1], Owner: v[2], Kind: v[3], Since: v[4], Room: v[5], Cursor: v[6], Limit: limit}, err
+		return request.JournalQuery{Q: v[0], Workspace: v[1], Owner: v[2], Kind: v[3], Since: v[4], Room: v[5], Cursor: v[6], Job: v[7], Limit: limit}, err
 	}
 	return map[string]Action{
 		"recall": act("GET /v1/journal", Input{"q": "serra verde train", "since": "30d"}, func(in Input) (request.HTTPRequest, error) {
@@ -4783,6 +4785,81 @@ func journalActions() map[string]Action {
 				return request.HTTPRequest{}, err
 			}
 			return request.BuildNoteDelete(id), nil
+		}),
+	}
+}
+
+// questionActions asks, lists, answers, and closes the open questions to people.
+func questionActions() map[string]Action {
+	revision := func(in Input) (int, error) {
+		n, _, err := in.num("revision")
+		return n, err
+	}
+	return map[string]Action{
+		"list": act("GET /v1/questions", Input{"owner": "self", "due": true, "age": "6h"}, func(in Input) (request.HTTPRequest, error) {
+			v, err := in.strs("workspace", "owner", "job", "status", "room", "subject", "age", "cursor")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			due, err := in.flag("due")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			limit, _, err := in.num("limit")
+			q := request.QuestionQuery{Workspace: v[0], Owner: v[1], Job: v[2], Status: v[3], Room: v[4], Subject: v[5], Age: v[6], Cursor: v[7], Due: due, Limit: limit}
+			return mcpGet(q.Path()), err
+		}),
+		"show": idGet("GET /v1/questions/{id}", "id", "qs_01jask", func(id string) string { return request.BuildQuestionGet(id).Path }),
+		"ask": act("POST /v1/questions", Input{"text": "What was the $276 to Pierre for?", "subject": "pierre-276", "via": "whatsapp-ellis", "room": "1203@g.us", "message": "3EB0A1"},
+			func(in Input) (request.HTTPRequest, error) {
+				v, err := in.strs("text", "subject", "to", "via", "room", "thread", "message", "expires", "owner", "workspace")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if strings.TrimSpace(v[0]) == "" {
+					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "text")
+				}
+				item, _, err := in.num("item")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				again, err := in.flag("again")
+				return request.BuildQuestionAsk(request.QuestionAsk{
+					Text: v[0], Subject: v[1], To: v[2], Via: v[3], Room: v[4], Thread: v[5], Message: v[6], Expires: v[7],
+					Owner: v[8], Workspace: v[9], Item: item, Again: again,
+				}), err
+			}),
+		"answer": act("POST /v1/questions/{id}/answer", Input{"id": "qs_01jask", "text": "Rent of December"}, func(in Input) (request.HTTPRequest, error) {
+			v, err := in.reqStrs("id", "text")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			by, err := in.str("by")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			rev, err := revision(in)
+			return request.BuildQuestionAnswer(v[0], v[1], by, rev), err
+		}),
+		"close": act("POST /v1/questions/{id}/close", Input{"id": "qs_01jask", "reason": "paid without an answer"}, func(in Input) (request.HTTPRequest, error) {
+			id, err := in.reqStr("id")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			reason, err := in.str("reason")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			rev, err := revision(in)
+			return request.BuildQuestionClose(id, reason, rev), err
+		}),
+		"remind": act("POST /v1/questions/{id}/remind", Input{"id": "qs_01jask", "message": "3EB0B2"}, func(in Input) (request.HTTPRequest, error) {
+			id, err := in.reqStr("id")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			msg, err := in.str("message")
+			return request.BuildQuestionRemind(id, msg), err
 		}),
 	}
 }

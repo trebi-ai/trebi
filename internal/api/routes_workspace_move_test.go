@@ -15,10 +15,12 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/api"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/moves"
+	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
@@ -46,6 +48,14 @@ func TestWorkspaceMoveToMachine(t *testing.T) {
 	if _, err := journal.New(g.srcSt).Append(context.Background(), journal.Entry{
 		WorkspaceID: g.wsID, OwnerID: g.wsID, Kind: journal.KindNote, Text: "Ação no trem: the train is booked.",
 	}); err != nil {
+		t.Fatal(err)
+	}
+	qs := questions.New(g.srcSt, journal.New(g.srcSt))
+	q, err := qs.Ask(context.Background(), questions.AskInput{WorkspaceID: g.wsID, OwnerID: g.wsID, Place: audience.Place{Instance: "con_wa", Room: "lf"}, Text: "Which card?", MessageID: "wa1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := qs.Remind(context.Background(), q.ID, journal.ReadScope{}, "wa2"); err != nil {
 		t.Fatal(err)
 	}
 	srcRows := g.count(t, g.srcSt, `SELECT COUNT(*) FROM journal WHERE workspace_id = ?`, g.wsID)
@@ -87,6 +97,12 @@ func TestWorkspaceMoveToMachine(t *testing.T) {
 	}
 	if n := g.count(t, g.tgtSt, `SELECT COUNT(*) FROM journal_fts WHERE journal_fts MATCH 'acao'`); n != 1 {
 		t.Fatalf("journal search on the target: %d", n)
+	}
+	if n := g.count(t, g.tgtSt, `SELECT COUNT(*) FROM questions WHERE id = ? AND revision = 2`, q.ID); n != 1 {
+		t.Fatalf("question row: %d", n)
+	}
+	if n := g.count(t, g.tgtSt, `SELECT COUNT(*) FROM question_messages WHERE question_id = ?`, q.ID); n != 2 {
+		t.Fatalf("question messages: %d", n)
 	}
 	if n := g.count(t, g.tgtSt, `SELECT COUNT(*) FROM artifact_files WHERE artifact_id = 'art_move'`); n != len(bundleBlobs) {
 		t.Fatalf("artifact file rows: %d", n)

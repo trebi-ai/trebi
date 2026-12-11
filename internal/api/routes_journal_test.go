@@ -165,6 +165,57 @@ func TestRecallRoutes(t *testing.T) {
 	}
 }
 
+// TestJournalJobFilterAndNames narrows a family to one job and one chat, and
+// names the owner, the person, and the chat of each row.
+func TestJournalJobFilterAndNames(t *testing.T) {
+	a := newAudienceFixture(t)
+	st, base := a.e.st, a.e.base
+	jr := journal.New(st)
+	asker, digest := indexedJobID(t, st, a.ws, "asker"), indexedJobID(t, st, a.ws, "asker/digest")
+	add := func(e journal.Entry) string {
+		t.Helper()
+		e.WorkspaceID = a.ws
+		id, err := jr.Append(context.Background(), e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	groupRow := add(journal.Entry{OwnerID: asker, Kind: journal.KindMessage, Dir: journal.DirIn, ConversationID: "clf", Place: audience.Place{Instance: a.inst, Room: "lf"},
+		Person: a.inst + ":33@lid", AudienceID: a.larcoAud, Text: "transfer receipt"})
+	jobRow := add(journal.Entry{OwnerID: digest, Kind: journal.KindDone, Text: "transfer digest sent"})
+
+	ws := "&workspace=" + a.ws
+	code, m := doScoped(t, http.MethodGet, base+"/v1/journal?owner=asker&job=asker/digest"+ws, "", nil)
+	if got := hitIDs(m); code != http.StatusOK || !slices.Equal(got, []string{jobRow}) {
+		t.Fatalf("job filter %d %v", code, m)
+	}
+	code, m = doScoped(t, http.MethodGet, base+"/v1/journal?room=chat/lf"+ws, "", nil)
+	if got := hitIDs(m); code != http.StatusOK || !slices.Equal(got, []string{groupRow}) {
+		t.Fatalf("room filter %d %v", code, m)
+	}
+	row := m["results"].([]any)[0].(map[string]any)
+	if row["owner"] != "asker" || row["person_name"] != "Larco" || row["place_name"] == "" || row["private"] != true {
+		t.Fatalf("entry names %v", row)
+	}
+	code, m = doScoped(t, http.MethodGet, base+"/v1/journal?q=transfer"+ws, "", nil)
+	if code != http.StatusOK || len(hitIDs(m)) != 2 {
+		t.Fatalf("recall %d %v", code, m)
+	}
+	for _, raw := range m["results"].([]any) {
+		h := raw.(map[string]any)
+		want := map[string]any{"owner": "asker/digest", "private": false}
+		if h["id"] == groupRow {
+			want = map[string]any{"owner": "asker", "private": true, "person_name": "Larco"}
+		}
+		for k, v := range want {
+			if h[k] != v {
+				t.Fatalf("hit %s: %s = %v, want %v (%v)", h["id"], k, h[k], v, h)
+			}
+		}
+	}
+}
+
 // TestDec8SerraVerde is the case of the brief: a job run finds the train in
 // the trip artifact save, and not in the private artifact chat.
 func TestDec8SerraVerde(t *testing.T) {

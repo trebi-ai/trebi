@@ -16,6 +16,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/journal"
+	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -241,6 +242,36 @@ func TestRelatedFromNotes(t *testing.T) {
 	}
 	if evs := relatedEvents(t, f.svc, run.ID); len(evs) != 1 || slices.Contains(evs[0].IDs, asked) {
 		t.Fatalf("events %+v", evs)
+	}
+}
+
+// TestRelatedFromOpenQuestions: a schedule launch takes its terms from the
+// open question of the job, asked before the window, and finds the answer.
+// With no open question, it uses the asked notes.
+func TestRelatedFromOpenQuestions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := relatedFixture(t)
+	asked := time.Now().Add(-5 * 24 * time.Hour)
+	qs := questions.New(f.st, f.j).WithClock(func() time.Time { return asked })
+	f.svc.WithQuestions(qs)
+	if _, err := qs.Ask(ctx, questions.AskInput{WorkspaceID: "ws", OwnerID: "jb_tp", Place: larcoPlace, AudienceID: f.household,
+		Text: "$276 to PIERRE-YVES BRUNET", TTL: 30 * 24 * time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	answer := f.msg(t, larcoPlace, "c_larco", f.larco, "con_wa:22@lid", "`$276 to Pierre-Yves Brunet` was for italy citizenship application fees")
+	_, prompt := f.launch(t, runs.LaunchOpts{CreateOpts: runs.CreateOpts{Reason: runs.ReasonSchedule}, Hot: &runs.HotInput{FromNotes: true}})
+	if sec := related(prompt); !strings.Contains(sec, "["+answer+"]") {
+		t.Fatalf("section from the open question:\n%s", sec)
+	}
+
+	g := relatedFixture(t)
+	g.svc.WithQuestions(questions.New(g.st, g.j))
+	g.add(t, journal.Entry{OwnerID: "jb_tp", Kind: journal.KindAsked, AudienceID: g.household, Text: "Asked about the quokka permit"})
+	done := g.add(t, journal.Entry{OwnerID: "jb_rep", Kind: journal.KindDone, AudienceID: g.household, Text: "Quokka permit renewed"})
+	_, prompt = g.launch(t, runs.LaunchOpts{CreateOpts: runs.CreateOpts{Reason: runs.ReasonSchedule}, Hot: &runs.HotInput{FromNotes: true}})
+	if sec := related(prompt); !strings.Contains(sec, "["+done+"]") {
+		t.Fatalf("section from the asked notes:\n%s", sec)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -888,5 +889,78 @@ func TestHotInputRules(t *testing.T) {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestWakeOpenQuestions: a fresh agent wake in a room with an open question
+// of its family gets the section and moves last_surfaced; a room with no
+// question gets none; a message that quotes the ask gets the quote line.
+func TestWakeOpenQuestions(t *testing.T) {
+	a := newChannelAgent(t)
+	out := filepath.Join(t.TempDir(), "prompts")
+	t.Setenv("TREBI_FAKE_HARNESS_CMD", `printf '%s\n=====\n' "$TREBI_FAKE_PROMPT" >> `+out+`; echo "$TREBI_RUN_COMPLETE"`)
+	ctx := context.Background()
+	member := []audience.Member{audience.Member(a.chatID + ":u1")}
+	lf, err := a.cp.Audience.Stamp(ctx, audience.Place{Instance: a.chatID, Room: "lf"}, member)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := a.cp.Audience.Stamp(ctx, audience.Place{Instance: a.chatID, Room: "u9"}, member)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := a.cp.Questions.Ask(ctx, questions.AskInput{WorkspaceID: a.wsID, OwnerID: a.jobID, Place: audience.Place{Instance: a.chatID, Room: "lf"},
+		AudienceID: lf, Text: "What was the $276 for?", To: "Emma", MessageID: "wa1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.start(t)
+	queue := dispatch.NewQueue(a.st)
+	wake := func(evt, room, aud, key, text string, vars map[string]string) string {
+		t.Helper()
+		if _, err := a.st.DB().ExecContext(ctx, `INSERT INTO events (id, connector, instance, received_at, raw_json, trace_id, room, audience_id)
+			VALUES (?,?,?,?,?,?,?,?)`, evt, "chat", a.chatID, time.Now().UTC().Format(time.RFC3339Nano), "{}", "tr-"+evt, room, aud); err != nil {
+			t.Fatal(err)
+		}
+		vars["text"] = text
+		item := &dispatch.QueueItem{Connector: a.chatID, WorkspaceID: a.wsID, JobID: a.jobID, JobName: "ops", Kind: runs.KindAgent,
+			ConversationKey: key, EventID: evt, EventRaw: `{"text":"` + text + `"}`, Vars: vars, Status: dispatch.QueuePending}
+		if err := queue.Enqueue(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+		if status, _, _ := waitQueue(t, a.st, item.ID, func(s, _, _ string) bool { return s == "done" }); status != "done" {
+			t.Fatalf("item status=%s want done", status)
+		}
+		var found string
+		waittest.Until(quietT{t}, "the prompt of "+text, func() bool {
+			b, _ := os.ReadFile(out)
+			for _, p := range strings.Split(string(b), "\n=====\n") {
+				if strings.Contains(p, text) {
+					found = p
+					return true
+				}
+			}
+			return false
+		})
+		return found
+	}
+
+	got := wake("evt-1", "lf", lf, "lf", "status of the transfer?", map[string]string{})
+	if !strings.Contains(got, "# Open questions in this chat\n- "+q.ID+" · asked ") || !strings.Contains(got, "waits for Emma: What was the $276 for?") ||
+		!strings.Contains(got, "run `trebi question answer <id> --text") {
+		t.Fatalf("wake lacks the section:\n%s", got)
+	}
+	var surfaced string
+	if err := a.st.DB().QueryRowContext(ctx, `SELECT COALESCE(last_surfaced, '') FROM questions WHERE id = ?`, q.ID).Scan(&surfaced); err != nil || surfaced == "" {
+		t.Fatalf("last_surfaced %q (err %v)", surfaced, err)
+	}
+
+	if got := wake("evt-2", "u9", other, "u9", "hello there", map[string]string{}); strings.Contains(got, "# Open questions") {
+		t.Fatalf("room with no question has the section:\n%s", got)
+	}
+
+	got = wake("evt-3", "lf", lf, "lf-2", "it was the rent", map[string]string{"reply_to": "wa1"})
+	if want := "[trebi] This message quotes question " + q.ID + " (ops: What was the $276 for?). If it answers it, run `trebi question answer " + q.ID; !strings.Contains(got, want) {
+		t.Fatalf("wake lacks the quote line %q:\n%s", want, got)
 	}
 }
