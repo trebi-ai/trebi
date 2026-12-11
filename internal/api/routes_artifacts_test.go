@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/artifacts"
@@ -24,6 +25,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 func TestArtifactRoutes(t *testing.T) {
@@ -1358,6 +1360,7 @@ func TestArtifactChatRelated(t *testing.T) {
 	}
 	agentID := indexedJobID(t, e.st, wsID, "research")
 	rs := runs.New(e.st, nil, nil)
+	rs.SetRelatedTimeout(waittest.D(5 * time.Second))
 	live, err := rs.Create(ctx, runs.CreateOpts{
 		WorkspaceID: wsID, JobID: agentID, JobName: "research", Kind: runs.KindAgent, Harness: "fake", ConversationKey: key, ConversationID: convID,
 	})

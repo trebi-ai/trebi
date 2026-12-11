@@ -116,6 +116,10 @@ func (s *Service) SetRelatedSwitch(sw RelatedSwitch) { s.relSwitch = sw }
 // Without a call the service keeps the built-in defaults.
 func (s *Service) SetRelatedConfig(v config.RelatedValues) { s.relConfig = v }
 
+// SetRelatedTimeout sets the time bound of the related-now match. A match
+// that takes longer is skipped. Tests on a loaded runner give a longer bound.
+func (s *Service) SetRelatedTimeout(d time.Duration) { s.relTimeout = d }
+
 // relatedReq is the input of one related-now match.
 type relatedReq struct {
 	WorkspaceID, OwnerID, Kind, ConversationID, RunID, ViewerID string

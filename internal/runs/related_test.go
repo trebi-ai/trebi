@@ -279,7 +279,7 @@ func TestRelatedTimeout(t *testing.T) {
 	t.Parallel()
 	f := relatedFixture(t)
 	f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindBooked, AudienceID: f.household, Text: "Serra Verde train booked"})
-	f.svc.SetRelatedTimeoutForTest(time.Nanosecond)
+	f.svc.SetRelatedTimeout(time.Nanosecond)
 	run, prompt := f.launch(t, runs.LaunchOpts{Hot: &runs.HotInput{Text: "serra verde"}})
 	if strings.Contains(prompt, "Related now") || !strings.Contains(prompt, "run the job") {
 		t.Fatalf("prompt:\n%s", prompt)
@@ -567,7 +567,7 @@ func relatedOn(t *testing.T, svc *runs.Service, st *store.Store) *relFix {
 	f := &relFix{svc: svc, st: st, j: journal.New(st), aud: audience.New(st, relPeople{}, func(string) string { return "" })}
 	svc.WithJournal(f.j).WithViewers(nil, f.aud)
 	// The 250 ms bound skips the match on a loaded runner.
-	svc.SetRelatedTimeoutForTest(waittest.D(5 * time.Second))
+	svc.SetRelatedTimeout(waittest.D(5 * time.Second))
 	h, err := f.aud.Household(ctx)
 	if err != nil {
 		t.Fatal(err)
