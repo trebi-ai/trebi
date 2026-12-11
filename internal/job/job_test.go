@@ -48,6 +48,18 @@ func TestParseIgnoresOldKeys(t *testing.T) {
 	}
 }
 
+func TestRelatedKey(t *testing.T) {
+	t.Parallel()
+	j, err := job.ParseBytes("/ws/demo/JOB.md", []byte("---\nrelated: false\n---\nBody\n"))
+	if err != nil || j.Related == nil || *j.Related {
+		t.Fatalf("related false: %+v %v", j, err)
+	}
+	j, _ = job.ParseBytes("/ws/demo/JOB.md", []byte("---\nrelated: maybe\n---\nBody\n"))
+	if j == nil || j.ParseError == "" {
+		t.Fatalf("related maybe parsed: %+v", j)
+	}
+}
+
 func TestParseCanonical(t *testing.T) {
 	t.Parallel()
 	j, err := job.ParseBytes("/ws/demo/JOB.md", []byte(canonicalJob))

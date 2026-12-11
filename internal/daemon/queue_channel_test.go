@@ -850,3 +850,43 @@ func TestNoteChannelUserSetsSender(t *testing.T) {
 		t.Fatalf("fallback user rows: %d (err %v)", fallback, err)
 	}
 }
+
+// TestHotInputRules: the text of the related-now match of each queue item.
+func TestHotInputRules(t *testing.T) {
+	ctx := context.Background()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := st.DB().ExecContext(ctx, `INSERT INTO events (id, connector, instance, received_at, trace_id, summary, text)
+		VALUES ('evt-mail', 'email', 'con_mail', ?, 'tr', 'Invoice from Serra Verde', 'Amount due 84.20')`,
+		time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	cp := daemon.New(st, daemon.Options{})
+	batch := []dispatch.BatchEvent{{Summary: "Capital One", Text: "payment to Serra Verde"}, {Summary: "Chase", Text: "refund"}}
+	for _, tc := range []struct {
+		name    string
+		item    dispatch.QueueItem
+		batch   []dispatch.BatchEvent
+		kind    string
+		message string
+		want    *runs.HotInput
+	}{
+		{"agent channel message", dispatch.QueueItem{Connector: "con_wa"}, nil, runs.KindAgent, "status?", &runs.HotInput{Text: "status?"}},
+		{"reply job text", dispatch.QueueItem{Connector: "con_wa", EventID: "evt-mail", Vars: map[string]string{"text": "hi"}}, nil, runs.KindJob, "hi", &runs.HotInput{Text: "hi"}},
+		{"app chat job prompt", dispatch.QueueItem{Connector: conversations.ConnectorConversation, Prompt: "where is it?"}, nil, runs.KindJob, "where is it?", &runs.HotInput{Text: "where is it?"}},
+		{"email job", dispatch.QueueItem{Connector: "con_mail", EventID: "evt-mail"}, nil, runs.KindJob, "", &runs.HotInput{Text: "Invoice from Serra Verde\nAmount due 84.20"}},
+		{"batch", dispatch.QueueItem{Connector: "con_bank"}, batch, runs.KindJob, "", &runs.HotInput{Text: "Capital One payment to Serra Verde\nChase refund\n"}},
+		{"escalation", dispatch.QueueItem{Connector: "escalation"}, nil, runs.KindAgent, "help", nil},
+		{"plain job", dispatch.QueueItem{Connector: "manual"}, nil, runs.KindJob, "", &runs.HotInput{FromNotes: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := cp.HotInputForTest(ctx, &tc.item, tc.batch, tc.kind, tc.message)
+			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+				t.Fatalf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

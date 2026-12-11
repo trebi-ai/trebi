@@ -379,6 +379,17 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 	if !ok {
 		return
 	}
+	// The message of the hot match: the wake message of an operator, or the
+	// text of a chat that a job answers. A plain job has none.
+	hotMessage := ""
+	switch {
+	case kind != runs.KindJob:
+		hotMessage = prompt
+	case chat != "" && item.Connector == conversations.ConnectorConversation:
+		hotMessage = item.Prompt
+	case chat != "":
+		hotMessage = item.Vars["text"]
+	}
 	var wake *runs.WakeOpts
 	if kind != runs.KindJob {
 		// Operator lane (Part F.3): the item prompt is the wake message; the
@@ -479,6 +490,7 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 		Env:          d.Env,
 		Effort:       d.Effort,
 		Files:        files,
+		Hot:          c.hotInput(ctx, item, batch, kind, hotMessage),
 	})
 	done := c.finishLaunch(ctx, item, run, outcome, err)
 	c.bindHop(ctx, item, run, err, done)
@@ -647,8 +659,52 @@ func (c *ControlPlane) launchDeferred(ctx context.Context, item *dispatch.QueueI
 		IfRunning: d.IfRunning,
 		Env:       d.Env,
 		Effort:    d.Effort,
+		Hot:       deferredHot(lr),
 	})
 	c.finishLaunch(ctx, item, run, outcome, err)
+}
+
+// deferredHot is the hot match input of a queued launch. The reason comes
+// first: a report fire keeps its report block in Wake.Message, which is not
+// a message of a person. A manual launch gets none.
+func deferredHot(lr *dispatch.LaunchRequest) *runs.HotInput {
+	switch {
+	case lr.Reason == string(runs.ReasonSchedule) || lr.Reason == string(runs.ReasonReport):
+		return &runs.HotInput{FromNotes: true}
+	case lr.Wake != nil && strings.TrimSpace(lr.Wake.Message) != "":
+		return &runs.HotInput{Text: lr.Wake.Message}
+	}
+	return nil
+}
+
+// hotTextRunes caps the text of a batch for the hot match.
+const hotTextRunes = 4000
+
+// hotInput is the input of the hot match of one queue item: nil for an
+// escalation, the events of a batch, the message of an operator or of a
+// chat that a job answers, the event of a job, else the own asked notes.
+func (c *ControlPlane) hotInput(ctx context.Context, item *dispatch.QueueItem, batch *batchRun, kind, message string) *runs.HotInput {
+	switch {
+	case item.Connector == "escalation":
+		return nil
+	case batch != nil:
+		var b strings.Builder
+		for _, e := range batch.batch.Events {
+			b.WriteString(strings.TrimSpace(e.Summary + " " + e.Text))
+			b.WriteString("\n")
+		}
+		text := []rune(b.String())
+		return &runs.HotInput{Text: string(text[:min(len(text), hotTextRunes)])}
+	case strings.TrimSpace(message) != "":
+		return &runs.HotInput{Text: message}
+	case kind == runs.KindJob && item.EventID != "":
+		var summary, text string
+		err := c.Store.DB().QueryRowContext(ctx, `SELECT COALESCE(summary, ''), COALESCE(text, '') FROM events WHERE id = ?`, item.EventID).Scan(&summary, &text)
+		if err == nil && strings.TrimSpace(summary+text) != "" {
+			return &runs.HotInput{Text: strings.TrimSpace(summary + "\n" + text)}
+		}
+	}
+	return &runs.HotInput{FromNotes: true}
 }
 
 // markAttempt counts one launch attempt just before the launch. It marks

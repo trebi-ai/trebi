@@ -341,6 +341,23 @@ func TestListAndRecentScope(t *testing.T) {
 	}
 }
 
+func TestListByConversation(t *testing.T) {
+	t.Parallel()
+	_, j := open(t)
+	ids := appendAll(t, j,
+		journal.Entry{OwnerID: "jb_a", Kind: journal.KindMessage, ConversationID: "c1", Text: "first"},
+		journal.Entry{OwnerID: "jb_a", Kind: journal.KindMessage, ConversationID: "c2", Text: "other"},
+		journal.Entry{OwnerID: "jb_a", Kind: journal.KindMessage, ConversationID: "c1", Text: "second"},
+	)
+	got, _, err := j.List(context.Background(), journal.ListFilter{ConversationID: "c1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != ids[2] || got[1].ID != ids[0] {
+		t.Fatalf("rows %+v", got)
+	}
+}
+
 func TestHasNoteSince(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -418,7 +435,7 @@ func TestImportLegacyIdempotent(t *testing.T) {
 	}
 }
 
-func open(t *testing.T) (*store.Store, *journal.Service) {
+func open(t testing.TB) (*store.Store, *journal.Service) {
 	t.Helper()
 	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
 	if err != nil {

@@ -206,6 +206,8 @@ type LaunchOpts struct {
 	// Routed marks a harness that came from the job, not from a person. A
 	// deferred launch then routes again to a backup at launch time.
 	Routed bool
+	// Hot is the input of the related-now match; nil makes none.
+	Hot *HotInput
 
 	// cfg is the config of this launch. CreateAndLaunch loads it once.
 	cfg *config.Config
@@ -445,6 +447,7 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 	if opts.SessionID == "" && opts.ResumeSessionID == "" {
 		opts.SessionID = uuid.NewString()
 	}
+	related, relatedMode := s.applyRelated(ctx, &opts)
 	s.prepMemory(ctx, &opts)
 	s.resolveSkills(ctx, &opts)
 	s.applyWakePrompt(ctx, &opts)
@@ -473,6 +476,9 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 	run, err := s.launch(ctx, opts)
 	if err == nil && run != nil && fallback != nil {
 		s.AddEvent(ctx, run.ID, "continue_fallback", "runner", fallback)
+	}
+	if err == nil && run != nil && related != nil {
+		s.recordRelated(ctx, run.ID, *related, relatedMode)
 	}
 	return run, outcome, err
 }
@@ -804,6 +810,9 @@ func (s *Service) applyWakePrompt(ctx context.Context, opts *LaunchOpts) {
 		}
 	}
 	opts.Prompt = joinExtra(opts.Wake.Body, opts.Wake.ExtraPrompt)
+	if opts.Wake.Related != "" {
+		opts.Prompt = relatedHeading + opts.Wake.Related + "\n\n" + opts.Prompt
+	}
 	if hint != "" {
 		opts.Prompt = strings.TrimSpace(opts.Prompt + "\n\n" + hint)
 	}

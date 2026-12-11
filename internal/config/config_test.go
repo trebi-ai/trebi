@@ -453,6 +453,62 @@ func TestRemovedMemoryKeys(t *testing.T) {
 	}
 }
 
+func TestRelatedDefaults(t *testing.T) {
+	want := RelatedValues{
+		Enabled: true, Window: 48 * time.Hour, MaxLines: 3, NoteRunes: 160, RareRatio: 0.001, RareMinDocs: 3,
+		CommonRatio: 0.02, MinNormal: 2, MaxTerms: 24,
+	}
+	if got := (RelatedDefaults{}).Resolved(); got != want {
+		t.Fatalf("defaults %+v", got)
+	}
+	off := false
+	if got := (RelatedDefaults{Enabled: &off, Window: "24h", RareRatio: 0.002}).Resolved(); got.Enabled || got.Window != 24*time.Hour || got.RareRatio != 0.002 {
+		t.Fatalf("set values %+v", got)
+	}
+	for body, field := range map[string]string{
+		"window: 10m":          "window",
+		"window: 30d":          "window",
+		"window: 721h":         "window",
+		"rare_ratio: 2":        "rare_ratio",
+		"max_lines: 9":         "max_lines",
+		"common_ratio: 0.0005": "common_ratio",
+	} {
+		dir := withTempBase(t)
+		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("defaults:\n  related:\n    "+body+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "defaults.related."+field) {
+			t.Errorf("%s: err = %v", body, err)
+		}
+	}
+	dir := withTempBase(t)
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("defaults:\n  related:\n    rare_ratio: 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil || cfg.Defaults.Related.Resolved().RareRatio != 0.001 {
+		t.Fatalf("rare_ratio 0: %v", err)
+	}
+	if err := cfg.SetPath("defaults.related.rare_ratio", "0.002"); err != nil || cfg.Defaults.Related.RareRatio != 0.002 {
+		t.Fatalf("set rare_ratio: %v %+v", err, cfg.Defaults.Related)
+	}
+	if err := cfg.SetPath("defaults.related.max_lines", "9"); err == nil {
+		t.Fatal("max_lines 9 accepted")
+	}
+	if err := cfg.SetPath("defaults.related.enabled", "false"); err != nil || cfg.Defaults.Related.Resolved().Enabled {
+		t.Fatalf("set enabled: %v", err)
+	}
+	keys := map[string]bool{}
+	for _, k := range NewSchema().Keys {
+		if strings.HasPrefix(k.Key, "defaults.related.") {
+			keys[k.Key] = true
+		}
+	}
+	if len(keys) != 9 {
+		t.Fatalf("schema keys %v", keys)
+	}
+}
+
 func TestSessionMaxDurationMS(t *testing.T) {
 	for in, want := range map[string]int64{
 		"":    (24 * time.Hour).Milliseconds(),

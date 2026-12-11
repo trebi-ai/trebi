@@ -273,6 +273,10 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	r.WithSecrets(sec)
 	agentcli.SetSecretStatus(sec)
 	r.SetMemoryResolver(ws)
+	r.SetRelatedSwitch(ws)
+	if cfg != nil {
+		r.SetRelatedConfig(cfg.Defaults.Related.Resolved())
+	}
 	r.SetBudgetGate(ws)
 	r.SetKitSource(ws)
 	pz := pauses.New(st)

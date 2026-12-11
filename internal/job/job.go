@@ -117,6 +117,7 @@ type Frontmatter struct {
 	Team           *TeamYAML         `yaml:"team,omitempty"`
 	Artifacts      []ArtifactYAML    `yaml:"artifacts,omitempty"`
 	KeepRuns       *int              `yaml:"keep_runs,omitempty"`
+	Related        *bool             `yaml:"related,omitempty"`
 	// Notify is the alert route; Alerts holds the recipients and the group
 	// switches. See internal/notify. Contact is the removed key; Parse
 	// refuses it.
@@ -349,7 +350,10 @@ type Job struct {
 	Team          *TeamYAML
 	Artifacts     []ArtifactYAML
 	// KeepRuns overrides defaults.keep_runs; nil is not set, 0 keeps all.
-	KeepRuns    *int
+	KeepRuns *int
+	// Related turns the related-now lines of the launches of this owner on
+	// or off; nil takes the key of the owner agent, then defaults.related.
+	Related     *bool
 	ParseError  string
 	Hash        string
 	Description string
@@ -1114,6 +1118,7 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		Team:           fm.Team,
 		Artifacts:      artifacts,
 		KeepRuns:       fm.KeepRuns,
+		Related:        fm.Related,
 		Hash:           hash,
 		Description:    fm.Description,
 		Folder:         folder,

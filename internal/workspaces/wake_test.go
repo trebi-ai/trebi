@@ -326,3 +326,27 @@ func TestComposeWakeSkipsArchived(t *testing.T) {
 	}
 	assertWake(t, got, []string{"- legal:", "cmo/duty"}, []string{"- cfo:", "cmo/old"})
 }
+
+// TestWakeRelatedBeforeCurrentMessage proves the Related now section sits
+// after the recap and before the current message, and that an empty value
+// writes no section.
+func TestWakeRelatedBeforeCurrentMessage(t *testing.T) {
+	t.Parallel()
+	svc, wsID, _ := wakeFixture(t, map[string]string{
+		"agents/cmo/AGENT.md": "---\ndescription: Test agent.\n---\n\nLead.\n",
+	})
+	scope := runs.WakeScope{WorkspaceID: wsID, Kind: "agent", Name: "cmo"}
+	got, err := svc.ComposeWakePrompt(context.Background(), scope, runs.WakeOpts{Message: "go", Recap: "earlier", Related: "- a line [msg_1]"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recap, rel, cur := strings.Index(got, "# Conversation recap"), strings.Index(got, "# Related now"), strings.Index(got, "# Current message")
+	if recap < 0 || rel < recap || cur < rel || !strings.Contains(got, "- a line [msg_1]") {
+		t.Fatalf("order recap=%d related=%d current=%d:\n%s", recap, rel, cur, got)
+	}
+	got, err = svc.ComposeWakePrompt(context.Background(), scope, runs.WakeOpts{Message: "go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertWake(t, got, []string{"# Current message"}, []string{"# Related now"})
+}

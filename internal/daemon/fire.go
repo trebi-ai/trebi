@@ -124,6 +124,7 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 			Wake: &runs.WakeOpts{Message: block}, Memory: c.memoryLaunch(ctx, r.WorkspaceID, j), StateDecl: j.State,
 			Kit: kit, JobSkills: j.Skills, JobConnectors: j.Connectors, JobSend: j.ConnectorSend,
 			IfRunning: d.IfRunning, Env: d.Env, Effort: d.Effort, Routed: true,
+			Hot: &runs.HotInput{FromNotes: true},
 		}
 		_, _, err = c.Runs.CreateAndLaunch(ctx, lopts)
 		if errors.Is(err, runs.ErrRunActive) {
@@ -188,6 +189,7 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 		Env:       d.Env,
 		Effort:    d.Effort,
 		Routed:    true,
+		Hot:       &runs.HotInput{FromNotes: true},
 	}
 	if reason := c.harnessBlocked(ctx, harness); reason != "" {
 		end := runs.EndAuth

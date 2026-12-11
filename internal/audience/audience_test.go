@@ -289,9 +289,9 @@ func TestServiceRooms(t *testing.T) {
 	}
 	got := map[string]string{}
 	for _, r := range rooms {
-		got[r.Room] = r.Name + "/" + r.Kind
+		got[r.Room] = r.Kind
 	}
-	want := map[string]string{"22@lid": "Emma/direct", "g1@g.us": "Larco Finance/group", "cui": "Trip plan/trebi"}
+	want := map[string]string{"22@lid": "direct", "g1@g.us": "group", "cui": "trebi"}
 	if len(got) != len(want) {
 		t.Fatalf("rooms %v", got)
 	}

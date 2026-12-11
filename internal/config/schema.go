@@ -276,6 +276,15 @@ func schemaMetas() map[string]keyMeta {
 		"defaults.memory.max_bytes":            {typ: TypeInt},
 		"defaults.state.max_rows":              restart(keyMeta{typ: TypeInt}),
 		"defaults.state.max_bytes":             restart(keyMeta{typ: TypeInt}),
+		"defaults.related.enabled":             restart(keyMeta{typ: TypeBool}),
+		"defaults.related.window":              restart(dur),
+		"defaults.related.max_lines":           restart(keyMeta{typ: TypeInt}),
+		"defaults.related.note_runes":          restart(keyMeta{typ: TypeInt}),
+		"defaults.related.rare_ratio":          restart(keyMeta{typ: TypeString}), // a number above 0 and below 1
+		"defaults.related.rare_min_docs":       restart(keyMeta{typ: TypeInt}),
+		"defaults.related.common_ratio":        restart(keyMeta{typ: TypeString}), // a number above rare_ratio and below 1
+		"defaults.related.min_normal":          restart(keyMeta{typ: TypeInt}),
+		"defaults.related.max_terms":           restart(keyMeta{typ: TypeInt}),
 		"defaults.keep_runs":                   {typ: TypeInt},
 		"api.host":                             restart(keyMeta{typ: TypeString}),
 		"api.port":                             restart(keyMeta{typ: TypeInt}),

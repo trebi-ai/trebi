@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -469,6 +470,23 @@ func (l *pathEntryList) addCore(cfg *Config) {
 	st := cfg.Defaults.State.Resolved()
 	l.add("defaults.state.max_rows", strconv.Itoa(st.MaxRows), strconv.Itoa(DefaultStateMaxRows))
 	l.add("defaults.state.max_bytes", strconv.FormatInt(st.MaxBytes, 10), strconv.FormatInt(DefaultStateMaxBytes, 10))
+	rel, relDef := cfg.Defaults.Related.Resolved(), (RelatedDefaults{}).Resolved()
+	ratio := func(f float64) string { return strconv.FormatFloat(f, 'g', -1, 64) }
+	hours := func(d time.Duration) string {
+		if d%time.Hour == 0 {
+			return strconv.Itoa(int(d.Hours())) + "h"
+		}
+		return d.String()
+	}
+	l.add("defaults.related.enabled", strconv.FormatBool(rel.Enabled), strconv.FormatBool(relDef.Enabled))
+	l.add("defaults.related.window", hours(rel.Window), hours(relDef.Window))
+	l.add("defaults.related.max_lines", strconv.Itoa(rel.MaxLines), strconv.Itoa(relDef.MaxLines))
+	l.add("defaults.related.note_runes", strconv.Itoa(rel.NoteRunes), strconv.Itoa(relDef.NoteRunes))
+	l.add("defaults.related.rare_ratio", ratio(rel.RareRatio), ratio(relDef.RareRatio))
+	l.add("defaults.related.rare_min_docs", strconv.Itoa(rel.RareMinDocs), strconv.Itoa(relDef.RareMinDocs))
+	l.add("defaults.related.common_ratio", ratio(rel.CommonRatio), ratio(relDef.CommonRatio))
+	l.add("defaults.related.min_normal", strconv.Itoa(rel.MinNormal), strconv.Itoa(relDef.MinNormal))
+	l.add("defaults.related.max_terms", strconv.Itoa(rel.MaxTerms), strconv.Itoa(relDef.MaxTerms))
 	l.add("defaults.keep_runs", strconv.Itoa(cfg.Defaults.KeepRuns), strconv.Itoa(DefaultKeepRuns))
 	l.add("api.host", cfg.API.HostOrDefault(), DefaultAPIHost)
 	l.add("api.port", strconv.Itoa(cfg.API.PortOrDefault()), strconv.Itoa(DefaultAPIPort))
@@ -713,6 +731,9 @@ func (l *pathEntryList) addTool(cfg *Config, tool string) {
 
 // setDefaultsKey handles defaults.* keys; handled=false when path is not one.
 func (c *Config) setDefaultsKey(path, value string) (handled bool, err error) {
+	if field, ok := strings.CutPrefix(path, "defaults.related."); ok {
+		return true, c.setRelated(field, value)
+	}
 	switch path {
 	case "defaults.command":
 		if value == "" {
@@ -781,6 +802,53 @@ func (c *Config) setDefaultsKey(path, value string) (handled bool, err error) {
 		return true, nil
 	}
 	return false, nil
+}
+
+// setRelated sets one defaults.related key. An empty value takes the
+// default. The ranges of Validate apply.
+func (c *Config) setRelated(field, value string) error {
+	path := "defaults.related." + field
+	v := strings.TrimSpace(value)
+	d := c.Defaults.Related
+	ints := map[string]*int{"max_lines": &d.MaxLines, "note_runes": &d.NoteRunes, "rare_min_docs": &d.RareMinDocs,
+		"min_normal": &d.MinNormal, "max_terms": &d.MaxTerms}
+	ratios := map[string]*float64{"rare_ratio": &d.RareRatio, "common_ratio": &d.CommonRatio}
+	switch {
+	case field == "enabled":
+		d.Enabled = nil
+		if v != "" {
+			b, err := parseBoolish(v)
+			if err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+			d.Enabled = &b
+		}
+	case field == "window":
+		d.Window = v
+	case ints[field] != nil:
+		n, err := strconv.Atoi(cmp.Or(v, "0"))
+		if err != nil {
+			return fmt.Errorf("%s: want an integer", path)
+		}
+		*ints[field] = n
+	case ratios[field] != nil:
+		f, err := strconv.ParseFloat(cmp.Or(v, "0"), 64)
+		if err != nil {
+			return fmt.Errorf("%s: want a number above 0 and below 1", path)
+		}
+		*ratios[field] = f
+	default:
+		return fmt.Errorf("%s: unknown key", path)
+	}
+	ce := &ConfigError{Path: "config.yaml"}
+	ce.checkRelated(d)
+	for _, e := range ce.Errors {
+		if e.Field == path {
+			return fmt.Errorf("%s: %s", path, e.Msg)
+		}
+	}
+	c.Defaults.Related = d
+	return nil
 }
 
 // setAPIKey handles api.* keys; handled=false when path is not one.
@@ -1420,6 +1488,17 @@ func pathKeyDescriptions() map[string]string {
 		"defaults.memory.max_bytes":     "Cap on MEMORY.md bytes in the launch prompt; 0 = no cap (default 16384)",
 		"defaults.state.max_rows":       "Rows in trebi state for each job or agent (default 100000)",
 		"defaults.state.max_bytes":      "Bytes in trebi state for each job or agent (default 52428800)",
+
+		"defaults.related.enabled":       "Add the Related now lines to each launch of an agent or a job (default true)",
+		"defaults.related.window":        "How far back the Related now match looks, 1h to 720h (default 48h)",
+		"defaults.related.max_lines":     "Most Related now lines for one message, 1 to 5 (default 3)",
+		"defaults.related.note_runes":    "Characters of a note in a Related now line, 40 to 500 (default 160)",
+		"defaults.related.rare_ratio":    "A word in at most this part of the journal rows is rare; one rare word gives a line (default 0.001)",
+		"defaults.related.rare_min_docs": "A word in at most this count of rows is also rare (default 3)",
+		"defaults.related.common_ratio":  "A word in more than this part of the rows is common and does not count (default 0.02)",
+		"defaults.related.min_normal":    "Words that are not rare that a row must match to give a line, 1 to 5 (default 2)",
+		"defaults.related.max_terms":     "Most words of one message that the match uses, 4 to 64 (default 24)",
+
 		"defaults.keep_runs":            "Finished runs that keep their details, for each job or agent; 0 = all (default 30)",
 		"api.host":                      "HTTP bind host (default 127.0.0.1; 0.0.0.0 opens LAN)",
 		"api.port":                      "HTTP bind port (default 7433; 0 = ephemeral, written to api.json)",

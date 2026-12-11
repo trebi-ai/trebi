@@ -20,6 +20,7 @@ import (
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/folderenv"
@@ -85,6 +86,8 @@ type WakeOpts struct {
 	Chain *WakeChain
 	// Chat is the chat that a channel wake answers; nil when the wake has no channel.
 	Chat *WakeChat
+	// Related is the body of the Related now section; "" writes none.
+	Related string
 }
 
 // WakeChain is the chain frame of one agent turn for its wake prompt.
@@ -208,6 +211,9 @@ type Service struct {
 	viewers    viewerSource      // nil: runs get no viewer
 	aud        *audience.Service // nil: runs get no audience
 	jr         *journal.Service  // nil: run ends get no journal row
+	relSwitch  RelatedSwitch     // nil: each owner is on
+	relConfig  config.RelatedValues
+	relTimeout time.Duration
 
 	// redactors hide the secret values of each run in its output. A set
 	// outlives its turn by redactGrace, so a late transcript read stays clean.
@@ -298,6 +304,8 @@ func New(st *store.Store, composer WakeComposer, fs *files.Service) *Service {
 		life:         context.Background(),
 		composer:     composer,
 		usage:        harness.NewUsageStore(st),
+		relConfig:    config.RelatedDefaults{}.Resolved(),
+		relTimeout:   relatedTimeout,
 	}
 	s.panes = visor.NewPanes(s.SessionHost)
 	return s

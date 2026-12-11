@@ -110,7 +110,7 @@ var patchSessionFields = map[string]string{ //nolint:gochecknoglobals // static 
 
 // MergePatchFrontmatter applies a JSON-merge-patch of known scalar frontmatter fields.
 // Supports: disabled, harness, title, connectors, description,
-// working_dir, env_file, keep_runs, followup_prompt, folder, and session.* scalars; connectors is
+// working_dir, env_file, keep_runs, related, followup_prompt, folder, and session.* scalars; connectors is
 // always a list. A nested "session" map is flattened
 // to session.idle_timeout etc. via line rewrite. An unknown key is an error:
 // a silent success would tell the caller a change landed when it did not.
@@ -137,6 +137,9 @@ func MergePatchFrontmatter(path string, patch map[string]any) error {
 		return err
 	}
 	if err := applyKeepRunsPatch(path, patch); err != nil {
+		return err
+	}
+	if err := applyRelatedPatch(path, patch); err != nil {
 		return err
 	}
 	if err := applyScalarPatch(path, patch); err != nil {
@@ -170,7 +173,7 @@ func checkPatchKeys(patch map[string]any) error {
 	if _, ok := patch["contact"]; ok {
 		return errors.New("contact: moved to alerts.to")
 	}
-	known := map[string]bool{"disabled": true, "harness": true, "alerts": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "inputs": true, "triggers": true, "team.handoff": true}
+	known := map[string]bool{"disabled": true, "harness": true, "alerts": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "related": true, "inputs": true, "triggers": true, "team.handoff": true}
 	for k := range patchHarnessFields {
 		known[k] = true
 	}
@@ -191,7 +194,7 @@ func checkPatchKeys(patch map[string]any) error {
 	}
 	sort.Strings(unknown)
 	valid := append([]string{"disabled", "harness", "model", "effort", "backup"}, patchScalars...)
-	valid = append(valid, "alerts", "notify", "contacts", "contacts_other", "folder", "env_file", "inputs", "triggers", "session", "team.handoff")
+	valid = append(valid, "alerts", "notify", "contacts", "contacts_other", "folder", "env_file", "keep_runs", "related", "inputs", "triggers", "session", "team.handoff")
 	return fmt.Errorf("unknown patch field(s) %s; valid fields are %s",
 		strings.Join(unknown, ", "), strings.Join(valid, ", "))
 }
@@ -315,6 +318,25 @@ func applyKeepRunsPatch(path string, patch map[string]any) error {
 	}
 	delete(patch, "keep_runs")
 	return setTopLevelField(path, "keep_runs", text)
+}
+
+// applyRelatedPatch sets related (true or false); null removes the key, so
+// the key of the owner agent, then defaults.related.enabled, applies.
+func applyRelatedPatch(path string, patch map[string]any) error {
+	v, ok := patch["related"]
+	if !ok {
+		return nil
+	}
+	text := ""
+	switch b := v.(type) {
+	case nil:
+	case bool:
+		text = strconv.FormatBool(b)
+	default:
+		return errors.New("related: must be true, false, or null")
+	}
+	delete(patch, "related")
+	return setTopLevelField(path, "related", text)
 }
 
 // applyDisabledPatch handles the bool-typed disabled key and removes it from patch.

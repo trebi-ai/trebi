@@ -1618,6 +1618,31 @@ func (s *Service) MemoryLaunchFor(ctx context.Context, run *runs.Run) *runs.Memo
 	return runs.NewMemoryLaunch(j, ws.Path)
 }
 
+// RelatedOn reports whether the launches of an owner get the related-now
+// lines: the related key of the job, else the key of its owner agent, else
+// true. It satisfies runs.RelatedSwitch; the caller checks
+// defaults.related.enabled.
+func (s *Service) RelatedOn(ctx context.Context, _, ownerID string) bool {
+	row, err := s.JobByID(ctx, ownerID)
+	if err != nil {
+		return true
+	}
+	if j, _ := job.ParseFile(row.Path); j != nil && j.Related != nil {
+		return *j.Related
+	}
+	if row.OwnerID == "" {
+		return true
+	}
+	agent, err := s.JobByID(ctx, row.OwnerID)
+	if err != nil {
+		return true
+	}
+	if j, _ := job.ParseFile(agent.Path); j != nil && j.Related != nil {
+		return *j.Related
+	}
+	return true
+}
+
 // writeAgentWake renders the agent sections: instructions, owned jobs, and
 // the agent's own memory, then the conversation tail (recap, current message,
 // and untrusted block). {{agent_jobs}} moves the jobs block inline.
@@ -1702,6 +1727,9 @@ func (s *Service) agentBrief(ctx context.Context, scope runs.WakeScope, agent *J
 func writeWakeTail(b *strings.Builder, opts runs.WakeOpts) {
 	if recap := strings.TrimSpace(opts.Recap); recap != "" {
 		writeSection(b, "Conversation recap", capSection(recap, wakeRecapCap))
+	}
+	if related := strings.TrimSpace(opts.Related); related != "" {
+		writeSection(b, "Related now", related)
 	}
 	msg := strings.TrimSpace(opts.Message)
 	if msg == "" {
