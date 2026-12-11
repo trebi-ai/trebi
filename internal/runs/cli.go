@@ -453,6 +453,9 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		body += failurePromptSentence(run.sentinelKey())
 	}
 	bin, extra := cliExtraArgs(tool.Name(), plan.Command)
+	if resuming {
+		extra = dropResumeArgs(tool.Name(), extra, plan.SessionID)
+	}
 	env := mergeCLIEnv(opts.Harness, actionEnv(opts.Actions, opts.Tools), opts.SecretEnv, plan.Env, run.ID, opts.ActorToken, tool.Name())
 	req := agentwire.StartRequest{
 		Harness:     agentwire.Harness(tool.Name()),
@@ -659,6 +662,38 @@ func cliExtraArgs(tool, command string) (string, []string) {
 		}
 	}
 	return bin, out
+}
+
+// dropResumeArgs removes the session part of a pane resume plan: the Codex
+// resume subcommand, the session id, and the flag before the id. The wire
+// resumes from StartSpec.ResumeID, and Codex with the subcommand opens its
+// interactive screen, which exits with no terminal.
+func dropResumeArgs(tool string, args []string, id string) []string {
+	var out []string
+	for i, arg := range args {
+		name, value, _ := strings.Cut(arg, "=")
+		switch {
+		case tool == agentcli.Codex && i == 0 && arg == "resume":
+		case arg == id:
+			if n := len(out); n > 0 && resumeFlag(out[n-1]) {
+				out = out[:n-1]
+			}
+		case resumeFlag(name) && value == id:
+		default:
+			out = append(out, arg)
+		}
+	}
+	return out
+}
+
+// resumeFlag reports the flags that the pane resume plans put before the
+// session id.
+func resumeFlag(name string) bool {
+	switch name {
+	case "--resume", "-r", "--session", "-s", "--session-id":
+		return true
+	}
+	return false
 }
 
 // claudeValueFlag reports the Claude flags trebi injects that take a separate
