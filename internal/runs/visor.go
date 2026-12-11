@@ -3,6 +3,7 @@ package runs
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -34,13 +35,20 @@ func (s *Service) SetSessionHost(h visor.Host) {
 // Panes are the terminal sessions of tui runs on the session host.
 func (s *Service) Panes() *visor.Panes { return s.panes }
 
+// errHostClosed refuses a new visor in this process after CloseCLIRuns.
+var errHostClosed = errors.New("the session host is closed")
+
 // SessionHost gives the visor, and opens one in this process when none is
-// set. The assistant uses the same visor.
+// set. The assistant uses the same visor. After CloseCLIRuns it opens none:
+// two visors on one home give the same event seq twice.
 func (s *Service) SessionHost(ctx context.Context) (visor.Host, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.host != nil {
 		return s.host, nil
+	}
+	if s.hostClosed {
+		return nil, errHostClosed
 	}
 	var drivers map[string]agentwire.Driver
 	if s.cliDriver != nil {

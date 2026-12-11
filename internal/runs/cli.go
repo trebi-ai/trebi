@@ -1740,8 +1740,12 @@ func (s *Service) attachCLI(ctx context.Context, run *Run) error {
 }
 
 // CloseCLIRuns closes the visor that this process opened (tests). A visor
-// service keeps its sessions.
+// service keeps its sessions. A late worker of a stopped daemon cannot open
+// a second visor on the same home.
 func (s *Service) CloseCLIRuns(ctx context.Context) {
+	s.mu.Lock()
+	s.hostClosed = true
+	s.mu.Unlock()
 	s.closeOwnHost(ctx)
 }
 
