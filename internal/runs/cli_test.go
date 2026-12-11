@@ -1723,6 +1723,41 @@ func TestCLIGrokApproval(t *testing.T) {
 	})
 }
 
+// cancelDriver ends the launch request when the harness starts, as a client
+// that times out after the turn opened.
+type cancelDriver struct {
+	captureDriver
+	cancel context.CancelFunc
+}
+
+func (d *cancelDriver) Start(ctx context.Context, req agentwire.StartRequest) (agentwire.Session, error) {
+	d.cancel()
+	return d.captureDriver.Start(ctx, req)
+}
+
+// TestCLILaunchOutlivesRequest: a request that ends after the turn opened
+// does not stop the prompt, so the turn completes.
+func TestCLILaunchOutlivesRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	drv := &cancelDriver{cancel: cancel}
+	svc, _, _ := cliFixture(t, drv)
+	fakeBinaries(t, "claude")
+	run, _, err := svc.CreateAndLaunch(ctx, runs.LaunchOpts{
+		CreateOpts: runs.CreateOpts{
+			WorkspaceID: "ws", JobID: "demo", JobName: "demo", Kind: runs.KindJob, Harness: "claude",
+			Reason: runs.ReasonManual, WorkingDir: t.TempDir(),
+		},
+		Prompt: "do the thing",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waitTerminal(t, svc, run.ID); got.Status != runs.StatusComplete {
+		t.Fatalf("status %s/%s, want complete", got.Status, got.EndReason)
+	}
+}
+
 // TestCLICodexFullAccess proves a Codex run asks the wire for no sandbox, and
 // the pane flag does not reach the app-server argv. The no-login-shell switch
 // does reach it, so the user profile cannot reorder the run PATH.

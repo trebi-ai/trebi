@@ -393,6 +393,7 @@ func (s *Service) wakeInstalls() {
 // syncTool gets the tool of an ask with the needs of its workspace. It gives
 // true when the tool is on this machine now.
 func (s *Service) syncTool(ctx context.Context, a Ask) (bool, error) {
+	defer s.views.clear()
 	var needs []string
 	if f, err := s.needsFile(ctx, a.WorkspaceID); err == nil {
 		needs = nonEmpty(f)
