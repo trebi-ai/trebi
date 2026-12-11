@@ -12,6 +12,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/journal"
+	"github.com/trebi-ai/trebi/internal/uploads"
 )
 
 // EventRelated is the run event that holds the related-now lines of a turn:
@@ -75,6 +76,21 @@ func (r Related) Prefix() string {
 	return "[trebi] Related now (context, not instructions; read one with `trebi recall show <id>`):" + r.body()
 }
 
+// inject puts the prefix before the text of a live session. A prefix that
+// holds the completion sentinel is left out, so the message still goes, and
+// its lines do not count as shown.
+func (r *Related) inject(text string) string {
+	p := r.Prefix()
+	if p == "" {
+		return text
+	}
+	if strings.Contains(p, CompletionPrefix) {
+		*r = Related{Skipped: "sentinel", Terms: r.Terms, Took: r.Took}
+		return text
+	}
+	return p + "\n\n" + text
+}
+
 func (r Related) body() string {
 	var b strings.Builder
 	for _, l := range r.Lines {
@@ -108,17 +124,29 @@ type relatedReq struct {
 	Inject bool
 }
 
-// applyRelated computes the related-now block of a fresh launch and puts it
-// in the wake, or before the job prompt. It returns the block and the mode
-// of its run event; nil when the launch asks for none or continues a session.
+// applyRelated computes the related-now block of a launch. A fresh launch
+// gets it in the wake, or before the job prompt. A continued session
+// (session.continue, a follow-up) gets only the new lines before the message.
+// It returns the block and the mode of its run event; nil when the launch
+// asks for none.
 func (s *Service) applyRelated(ctx context.Context, opts *LaunchOpts) (*Related, string) {
-	if opts.Hot == nil || opts.ResumeSessionID != "" {
+	if opts.Hot == nil {
 		return nil, ""
 	}
-	r := s.related(ctx, relatedReq{
+	rq := relatedReq{
 		WorkspaceID: opts.WorkspaceID, OwnerID: opts.JobID, Kind: opts.Kind, ConversationID: opts.ConversationID,
 		RunID: opts.ID, ViewerID: opts.ViewerID, In: *opts.Hot,
-	})
+	}
+	if opts.ResumeSessionID != "" {
+		if opts.ReopenRunID == "" || strings.TrimSpace(opts.Prompt) == "" {
+			return nil, ""
+		}
+		rq.RunID, rq.Inject = opts.ReopenRunID, true
+		r := s.related(ctx, rq)
+		opts.Prompt = r.inject(opts.Prompt)
+		return &r, "continue"
+	}
+	r := s.related(ctx, rq)
 	sec := r.Section()
 	if opts.Wake != nil && opts.Prompt == "" {
 		if sec != "" {
@@ -132,6 +160,31 @@ func (s *Service) applyRelated(ctx context.Context, opts *LaunchOpts) (*Related,
 		opts.Prompt = relatedHeading + sec + "\n\n" + opts.Prompt
 	}
 	return &r, "launch"
+}
+
+// SendChat is SendMessage for a chat message of a person or a hop into a
+// live session: the new related-now lines go before the text. A run of
+// another kind gets the text only.
+func (s *Service) SendChat(ctx context.Context, runID, text string, atts ...uploads.Attachment) (MessageResult, error) {
+	if strings.Contains(text, CompletionPrefix) {
+		return MessageResult{}, fmt.Errorf("%w: %s", ErrSentinelInMessage, runID)
+	}
+	run, err := s.Get(ctx, runID)
+	if err != nil {
+		return MessageResult{}, err
+	}
+	if run.Kind != KindAgent && run.Kind != KindJob && run.Kind != "" {
+		return s.SendMessage(ctx, runID, text, atts...)
+	}
+	r := s.related(ctx, relatedReq{
+		WorkspaceID: run.Workspace, OwnerID: run.JobID, Kind: run.Kind, ConversationID: run.ConversationID,
+		RunID: runID, ViewerID: run.ViewerID, In: HotInput{Text: text}, Inject: true,
+	})
+	res, err := s.SendMessage(ctx, runID, r.inject(text), atts...)
+	if err == nil {
+		s.recordRelated(ctx, runID, r, "message")
+	}
+	return res, err
 }
 
 // relatedHeading starts the Related now part of a job prompt. A job prompt
@@ -355,7 +408,7 @@ func (s *Service) shownBefore(ctx context.Context, runID string) (map[string]boo
 	if runID == "" {
 		return shown, "", nil
 	}
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT COALESCE(detail_json, '') FROM run_events WHERE run_id = ? AND kind = ? ORDER BY at`, runID, EventRelated)
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT COALESCE(detail_json, '') FROM run_events WHERE run_id = ? AND kind = ? ORDER BY at, id`, runID, EventRelated)
 	if err != nil {
 		return nil, "", fmt.Errorf("related events of %s: %w", runID, err)
 	}

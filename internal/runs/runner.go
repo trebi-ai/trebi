@@ -1776,6 +1776,9 @@ func (s *Service) Resume(ctx context.Context, fromID string, base LaunchOpts, o 
 	opts.Attachments = o.Attachments
 	opts.BypassOverlap = true
 	opts.Wake = nil
+	// A resume carries a message that already has its related-now lines, or
+	// an answer that gets none.
+	opts.Hot = nil
 	if opts.MaxDurationMS == 0 && opts.IdleTimeoutMS == 0 && opts.KeepAliveMS == 0 {
 		opts.MaxDurationMS, opts.IdleTimeoutMS, opts.KeepAliveMS = prev.Session.MaxDurationMS, prev.Session.IdleTimeoutMS, prev.Session.KeepAliveMS
 	}
@@ -2383,13 +2386,26 @@ func (s *Service) overlapCoalesce(ctx context.Context, opts *LaunchOpts, existin
 	if text == "" {
 		text = "(coalesced event)"
 	}
+	send := text
+	var related *Related
+	if opts.Hot != nil {
+		r := s.related(ctx, relatedReq{
+			WorkspaceID: opts.WorkspaceID, OwnerID: opts.JobID, Kind: opts.Kind,
+			ConversationID: cmp.Or(opts.ConversationID, existing.ConversationID), RunID: existing.ID,
+			ViewerID: cmp.Or(opts.ViewerID, existing.ViewerID), In: *opts.Hot, Inject: true,
+		})
+		send, related = r.inject(text), &r
+	}
 	if cr := s.cliRunFor(existing.ID); cr != nil {
-		if _, err := s.promptCLI(ctx, existing.ID, cr, agentwire.Prompt{Text: text, Kind: "coalesce"}, nil, OriginCoalesce); err != nil {
+		if _, err := s.promptCLI(ctx, existing.ID, cr, agentwire.Prompt{Text: send, Kind: "coalesce"}, nil, OriginCoalesce); err != nil {
 			s.log.Warn("coalesce prompt", "run", existing.ID, "error", err)
 		}
 	} else if existing.PaneSession != "" {
-		_ = s.panes.Send(ctx, existing.PaneSession, text)
+		_ = s.panes.Send(ctx, existing.PaneSession, send)
 		_ = s.panes.Key(ctx, existing.PaneSession, "enter")
+	}
+	if related != nil {
+		s.recordRelated(ctx, existing.ID, *related, "coalesce")
 	}
 	s.AddEvent(ctx, existing.ID, "coalesce", "runner", map[string]string{
 		"prompt_preview": trunc(text, 200),

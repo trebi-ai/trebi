@@ -7,10 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -661,4 +664,120 @@ func openRunsStore(t *testing.T) (*runs.Service, *store.Store, context.Context) 
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	return runs.New(st, nil, nil), st, context.Background()
+}
+
+// TestCoalesceCarriesRelated: a second message into a live run gets the new
+// related-now lines before its text; a third with the same match gets none.
+func TestCoalesceCarriesRelated(t *testing.T) {
+	svc, st, _ := cliFixture(t, agentwire.FakeDriver{
+		Script: `read -r line; echo '{"type":"init","session_id":"s1"}'; echo '{"type":"assistant","text":"working"}'; ` +
+			`read -r a; read -r b; echo '{"type":"result","subtype":"success"}'`,
+	})
+	f := relatedOn(t, svc, st)
+	note := f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindBooked, AudienceID: f.household, Text: "Serra Verde train booked for Dec 29"})
+	chat := func(o *runs.LaunchOpts) {
+		o.JobID, o.JobName, o.ConversationKey, o.Conversation = "jb_tp", "ellis/transfer-purpose", "room-1", true
+		o.Hot = &runs.HotInput{Text: o.Prompt}
+	}
+	run := launchCLIJob(t, svc, chat)
+	waitLog(t, run.ID, "working")
+	const text = "is the serra verde train booked?"
+	for range 2 {
+		got := launchCLIJob(t, svc, func(o *runs.LaunchOpts) {
+			o.Prompt, o.CoalesceText, o.Reason = text, text, runs.ReasonTrigger
+			chat(o)
+		})
+		if got.ID != run.ID {
+			t.Fatalf("coalesce launched %s, want %s", got.ID, run.ID)
+		}
+	}
+	waitTerminal(t, svc, run.ID)
+	sent := userTexts(t, svc, run.ID, runs.OriginCoalesce)
+	if len(sent) != 2 || !strings.HasPrefix(sent[0], relatedPrefix) || !strings.HasSuffix(sent[0], "["+note+"]\n\n"+text) || sent[1] != text {
+		t.Fatalf("coalesced texts %q", sent)
+	}
+	evs := relatedEvents(t, svc, run.ID)
+	modes := make([]string, len(evs))
+	for i, ev := range evs {
+		modes[i] = ev.Mode + "/" + ev.Skipped
+	}
+	if !slices.Equal(modes, []string{"launch/", "coalesce/", "coalesce/nothing_new"}) || !slices.Equal(evs[1].IDs, []string{note}) {
+		t.Fatalf("events %+v", evs)
+	}
+}
+
+// TestContinueSessionRelatedOnlyNew: a session.continue reopen gets only the
+// lines that turn 1 did not show, the sessions line only when the set of
+// live sessions changed, and the MEMORY.md line stays first.
+func TestContinueSessionRelatedOnlyNew(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	harness := home.HarnessDir("fake")
+	if err := os.MkdirAll(harness, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(harness, "transcript.jsonl"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := relatedFixture(t)
+	ctx := context.Background()
+	root, work := t.TempDir(), t.TempDir()
+	first := f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindBooked, AudienceID: f.household, Text: "Serra Verde train booked for Dec 29"})
+	f.live(t, "jb_rep", "ellis/report", runs.KindJob, f.household)
+	turn := func(text string) (*runs.Run, string) {
+		t.Helper()
+		run, _, err := f.svc.CreateAndLaunch(ctx, runs.LaunchOpts{
+			CreateOpts: runs.CreateOpts{
+				WorkspaceID: "ws", JobID: "jb_tp", JobName: "ellis/transfer-purpose", Kind: runs.KindJob, Harness: "fake",
+				Reason: runs.ReasonTrigger, ConversationKey: "room-1", WorkingDir: work,
+			},
+			Prompt: "job prompt", CoalesceText: text, Conversation: true, ContinueMS: 3600_000,
+			Memory: memoryLaunch(root), Hot: &runs.HotInput{Text: text},
+			FakeCommand: []string{"sh", "-c", `printf %s "$TREBI_FAKE_PROMPT" > prompt.txt; echo "$TREBI_RUN_COMPLETE"`},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run, err = f.svc.WaitFor(ctx, run.ID, waittest.D(10*time.Second)); err != nil || !run.Status.IsTerminal() {
+			t.Fatalf("turn: %+v %v", run, err)
+		}
+		prompt, err := os.ReadFile(filepath.Join(work, "prompt.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run, string(prompt)
+	}
+	run, prompt := turn("is the serra verde train booked?")
+	if sec := related(prompt); !strings.Contains(sec, "["+first+"]") || !strings.Contains(sec, "Other sessions now: job ellis/report") {
+		t.Fatalf("turn 1:\n%s", prompt)
+	}
+
+	second := f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindBooked, AudienceID: f.household, Text: "Serra Verde return train booked for Jan 3"})
+	f.live(t, "agt_ellis", "ellis", runs.KindAgent, f.larco)
+	time.Sleep(10 * time.Millisecond)
+	if err := os.WriteFile(filepath.Join(root, "demo", "MEMORY.md"), []byte(gateValidMemory), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const text = "and the serra verde return train?"
+	again, prompt := turn(text)
+	if again.ID != run.ID {
+		t.Fatalf("turn 2 run %s, want the reopen of %s", again.ID, run.ID)
+	}
+	if !strings.HasPrefix(prompt, "[trebi] MEMORY.md changed") || !strings.Contains(prompt, "\n\n"+relatedPrefix) ||
+		!strings.Contains(prompt, "["+second+"]") || strings.Contains(prompt, first) ||
+		!strings.Contains(prompt, "Other sessions now: Larco Finance") || !strings.HasSuffix(prompt, "\n\n"+text) {
+		t.Fatalf("turn 2:\n%s", prompt)
+	}
+
+	_, prompt = turn(text)
+	if prompt != text {
+		t.Fatalf("turn 3 = %q, want the message only", prompt)
+	}
+	evs := relatedEvents(t, f.svc, run.ID)
+	if len(evs) != 3 || evs[0].Mode != "launch" || evs[1].Mode != "continue" || !slices.Equal(evs[1].IDs, []string{second}) ||
+		evs[2].Mode != "continue" || evs[2].Skipped != "nothing_new" {
+		t.Fatalf("events %+v", evs)
+	}
 }
