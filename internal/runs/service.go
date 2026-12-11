@@ -236,6 +236,8 @@ type Service struct {
 	rt        *agentwire.Runtime
 	cliDriver agentwire.Driver
 	cliRuns   map[string]*cliRun
+	// hostClosed is set by CloseCLIRuns: no own host opens after it.
+	hostClosed bool
 	// stopping is set at daemon shutdown: no CLI session registers after it.
 	stopping bool
 
