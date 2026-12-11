@@ -122,6 +122,7 @@ type Service struct {
 	// installs wakes the install worker.
 	installs chan struct{}
 	seeded   atomic.Bool
+	views    *viewCache
 	now      func() time.Time
 	log      *slog.Logger
 }
@@ -139,8 +140,10 @@ func New(st *store.Store, o Options) *Service {
 
 func newWith(st *store.Store, open func(context.Context, atb.Options) (Bed, error), hooks []hookTarget, o Options) *Service {
 	o.Home = cmp.Or(o.Home, home.ToolbedDir())
-	return &Service{st: st, home: atb.NewHome(o.Home), opts: o, open: open, hooks: hooks,
+	s := &Service{st: st, home: atb.NewHome(o.Home), opts: o, open: open, hooks: hooks,
 		installs: make(chan struct{}, 1), now: time.Now, log: slog.Default().With("source", "toolbed")}
+	s.views = newViewCache(func() time.Time { return s.now() })
+	return s
 }
 
 func (s *Service) WithAlerts(a alerter) *Service {
@@ -289,6 +292,7 @@ func (s *Service) Get(ctx context.Context, name string) (Tool, error) {
 // Add adds a tool to the Trebi layer when no layer of the person or of a
 // product names it, adds it to the needs of the workspace, and gets it.
 func (s *Service) Add(ctx context.Context, o AddOpts) (Tool, error) {
+	defer s.views.clear()
 	name := strings.TrimSpace(o.Name)
 	if name == "" {
 		return Tool{}, fmt.Errorf("%w: name is required", ErrInvalid)
@@ -333,6 +337,7 @@ func (s *Service) Add(ctx context.Context, o AddOpts) (Tool, error) {
 // Remove removes a tool from the Trebi layer. It never uninstalls a copy,
 // and it refuses a tool that a workspace still needs.
 func (s *Service) Remove(ctx context.Context, name string) error {
+	defer s.views.clear()
 	_, usedBy, err := s.allNeeds(ctx)
 	if err != nil {
 		return err
@@ -358,6 +363,7 @@ func (s *Service) Remove(ctx context.Context, name string) error {
 // Pin ends the mismatch of a tool: the lock follows this machine, or with
 // keep the locked version stays for jobs. It resolves the inbox item.
 func (s *Service) Pin(ctx context.Context, name string, keep bool) (Tool, error) {
+	defer s.views.clear()
 	files, _, err := s.allNeeds(ctx)
 	if err != nil {
 		return Tool{}, err
@@ -385,6 +391,7 @@ func (s *Service) Pin(ctx context.Context, name string, keep bool) (Tool, error)
 // Sync gets the tools of one workspace, or of all workspaces and the Trebi
 // layer when workspaceID is empty.
 func (s *Service) Sync(ctx context.Context, workspaceID string) (SyncResult, error) {
+	defer s.views.clear()
 	var files []string
 	var tools []string
 	if workspaceID != "" {
@@ -601,10 +608,14 @@ func (s *Service) appendView(ctx context.Context, n runs.ToolNeeds, wsFile strin
 	if len(needs) == 0 {
 		return view
 	}
-	b, err := s.openBed(ctx, n.WorkingDir, nonEmpty(wsFile))
-	if err == nil {
-		view.Dir, err = b.View(ctx, needs)
-	}
+	dir, err := s.views.get(viewKey(n.WorkingDir, wsFile, needs), func() (string, error) {
+		b, err := s.openBed(ctx, n.WorkingDir, nonEmpty(wsFile))
+		if err != nil {
+			return "", err
+		}
+		return b.View(ctx, needs)
+	})
+	view.Dir = dir
 	if err != nil {
 		s.log.Warn("tool view", "run_id", n.RunID, "err", err)
 		view.Dir = ""
@@ -810,6 +821,7 @@ func (s *Service) needsFile(ctx context.Context, workspaceID string) (string, er
 }
 
 func (s *Service) editNeeds(ctx context.Context, workspaceID string, edit func(*atb.RepoFile) (bool, error)) (WorkspaceTools, error) {
+	defer s.views.clear()
 	f, err := s.needsFile(ctx, workspaceID)
 	if err != nil {
 		return WorkspaceTools{}, err
@@ -865,6 +877,7 @@ func (s *Service) allNeeds(ctx context.Context) (files []string, usedBy map[stri
 
 // editLayer changes the Trebi layer and saves it.
 func (s *Service) editLayer(edit func(*atb.Config) (bool, error)) error {
+	defer s.views.clear()
 	if err := os.MkdirAll(s.home.Layers(), 0o700); err != nil {
 		return err
 	}

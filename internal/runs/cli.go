@@ -429,6 +429,9 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 	if err != nil {
 		return nil, err
 	}
+	// The turn is open. A request that ends now (a client timeout) must not
+	// stop the spawn or the prompt, or the turn fails with a ready harness.
+	ctx = context.WithoutCancel(ctx)
 	// Spawn can take seconds (OpenCode health wait, Claude version probes);
 	// the reaper must not read that window as a missing session.
 	s.markLaunching(run.ID, true)
@@ -482,9 +485,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 	if opts.Memory != nil {
 		req.Env["TREBI_MEMORY_PATH"] = filepath.Join(opts.Memory.Root, opts.Memory.Rel)
 	}
-	// Spawn is not tied to the HTTP request: a canceled request must not kill
-	// a child that is still handshaking.
-	startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+	startCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	sess, err := s.startVisorSession(startCtx, run, req, resuming)
 	if err != nil {

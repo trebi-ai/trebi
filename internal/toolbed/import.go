@@ -54,6 +54,7 @@ const groupRuns = "runs"
 // Import adds the tools that past runs or agent sessions used to the Trebi
 // layer. It never installs.
 func (s *Service) Import(ctx context.Context, o ImportOpts) (ImportResult, error) {
+	defer s.views.clear()
 	since, err := parseSince(o.UsedSince)
 	if err != nil {
 		return ImportResult{}, err
