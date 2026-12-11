@@ -18,8 +18,11 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/elements"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/journal"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -1316,5 +1319,82 @@ func TestArtifactRenderEmail(t *testing.T) {
 	var rows int
 	if err := e.st.DB().QueryRow(`SELECT COUNT(*) FROM outbox`).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("outbox rows %d %v", rows, err)
+	}
+}
+
+// TestArtifactChatRelated: a message through the artifact chat into the live
+// run of that chat reaches it with the related-now lines first.
+func TestArtifactChatRelated(t *testing.T) {
+	e := startEmailAPI(t)
+	ctx := t.Context()
+	wsPath := filepath.Join(t.TempDir(), "ws")
+	if err := os.MkdirAll(filepath.Join(wsPath, "agents", "research"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsPath, "agents", "research", "AGENT.md"), []byte("---\ndescription: Test agent.\n---\n\nResearch.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "arts", "admins": []string{"ops@example.com"}})
+	if code != 201 {
+		t.Fatalf("workspace %d %v", code, wsBody)
+	}
+	wsID, _ := wsBody["id"].(string)
+	code, m := e.do(t, http.MethodPost, "/v1/artifacts", map[string]any{
+		"workspace": wsID, "name": "trip-plan", "content": "# Trip\n", "file_name": "trip.md", "owner": "agent:research",
+	})
+	art, _ := m["artifact"].(map[string]any)
+	if code != 201 {
+		t.Fatalf("put: %d %v", code, m)
+	}
+	id, _ := art["id"].(string)
+	code, m = e.do(t, http.MethodPost, "/v1/artifacts/"+id+"/chat", nil)
+	convID, _ := m["conversation_id"].(string)
+	if code != 200 || convID == "" {
+		t.Fatalf("chat: %d %v", code, m)
+	}
+	var key string
+	if err := e.st.DB().QueryRow(`SELECT key FROM conversations WHERE id = ?`, convID).Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	agentID := indexedJobID(t, e.st, wsID, "research")
+	rs := runs.New(e.st, nil, nil)
+	live, err := rs.Create(ctx, runs.CreateOpts{
+		WorkspaceID: wsID, JobID: agentID, JobName: "research", Kind: runs.KindAgent, Harness: "fake", ConversationKey: key, ConversationID: convID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.DB().Exec(`UPDATE runs SET status = 'running' WHERE id = ?`, live.ID); err != nil {
+		t.Fatal(err)
+	}
+	h, err := audience.New(e.st, nil, nil).Household(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, err := journal.New(e.st).Append(ctx, journal.Entry{OwnerID: agentID, Kind: journal.KindBooked, AudienceID: h.ID, Text: "Serra Verde train booked for Dec 29"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, m = e.do(t, http.MethodPost, "/v1/artifacts/"+id+"/ask", map[string]any{"text": "Is the serra verde train booked?"}); code != 202 {
+		t.Fatalf("ask: %d %v", code, m)
+	}
+	evs, err := rs.EventsSince(ctx, live.ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text, mode string
+	for _, ev := range evs {
+		var d map[string]any
+		_ = json.Unmarshal(ev.Detail, &d)
+		switch ev.Kind {
+		case "user":
+			text, _ = d["text"].(string)
+		case runs.EventRelated:
+			mode, _ = d["mode"].(string)
+		}
+	}
+	if !strings.HasPrefix(text, "[trebi] Related now (") || !strings.Contains(text, "["+note+"]") ||
+		!strings.Contains(text, "Is the serra verde train booked?") || mode != "message" {
+		t.Fatalf("user text %q, related mode %q", text, mode)
 	}
 }

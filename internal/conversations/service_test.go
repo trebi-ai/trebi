@@ -6,6 +6,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/hometest"
 
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -655,17 +656,7 @@ type audFixture struct {
 
 func newAudFixture(t *testing.T) audFixture {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "c.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	aud := audience.New(st, noPeople{}, func(string) string { return "" })
-	r := runs.New(st, nil, nil)
-	svc := conversations.New(st).WithRuns(r).WithQueue(dispatch.NewQueue(st)).WithAudience(aud)
-	r.WithViewers(svc, aud)
-	svc.WithAssistant(stubPrompter{svc: svc})
-	return audFixture{svc: svc, st: st, aud: aud, runs: r}
+	return newAudFixtureOf(t, noPeople{})
 }
 
 // conv creates a conversation with one window per room of con_wa.
@@ -806,4 +797,155 @@ func TestConversationWritesJournal(t *testing.T) {
 	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM journal_fts WHERE journal_fts MATCH 'booked'`).Scan(&fts); err != nil || fts != 0 {
 		t.Fatalf("index after delete: %d (err %v)", fts, err)
 	}
+}
+
+// fritzOnly is one person, Fritz, the admin.
+type fritzOnly struct{}
+
+func (fritzOnly) PeopleOf(context.Context, string) ([]audience.Person, []string, error) {
+	return []audience.Person{{Name: "Fritz", IDs: []string{"fritz@example.com"}}}, []string{"fritz@example.com"}, nil
+}
+
+// related wires the journal to the fixture, adds the agent agt_e, and
+// seeds one household note that the test messages match.
+func (f audFixture) related(t *testing.T) string {
+	t.Helper()
+	ctx := t.Context()
+	jr := journal.New(f.st)
+	f.svc.WithJournal(jr)
+	f.runs.WithJournal(jr)
+	f.exec(t, `INSERT INTO job_index (id, workspace_id, name, path, kind, updated_at) VALUES ('agt_e', 'ws', 'e', 'p', 'agent', ?)`,
+		time.Now().UTC().Format(time.RFC3339))
+	h, err := f.aud.Household(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, err := jr.Append(ctx, journal.Entry{OwnerID: "agt_e", Kind: journal.KindBooked, AudienceID: h.ID, Text: "Serra Verde train booked for Dec 29"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return note
+}
+
+// liveAgentRun adds a running fake run of agt_e in the conversation.
+func (f audFixture) liveAgentRun(t *testing.T, convID, traceID string) string {
+	t.Helper()
+	conv, err := f.svc.Get(t.Context(), convID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := f.runs.Create(t.Context(), runs.CreateOpts{
+		WorkspaceID: "ws", JobID: "agt_e", JobName: "e", Kind: runs.KindAgent, Harness: "fake",
+		ConversationKey: conv.Key, ConversationID: conv.ID, TraceID: traceID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, `UPDATE runs SET status = 'running' WHERE id = ?`, run.ID)
+	return run.ID
+}
+
+// injected returns the texts of the message events of a run.
+func (f audFixture) injected(t *testing.T, runID string) []string {
+	t.Helper()
+	evs, err := f.runs.EventsSince(t.Context(), runID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, ev := range evs {
+		var d map[string]string
+		if ev.Kind == "user" && json.Unmarshal(ev.Detail, &d) == nil {
+			out = append(out, d["text"])
+		}
+	}
+	return out
+}
+
+const relatedText = "is the serra verde train booked?"
+
+// TestDeliverUsesSendChat: an app message and an assistant mail into a live
+// run reach it with the related-now lines first.
+func TestDeliverUsesSendChat(t *testing.T) {
+	t.Parallel()
+	t.Run("app message", func(t *testing.T) {
+		t.Parallel()
+		f := newAudFixtureOf(t, fritzOnly{})
+		note := f.related(t)
+		c, err := f.svc.Create(t.Context(), conversations.CreateOpts{Workspace: "ws", OperatorID: "agt_e", OriginChannel: "ui"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := f.liveAgentRun(t, c.ID, "")
+		res, err := f.svc.Send(t.Context(), c.ID, conversations.SendOpts{Text: relatedText})
+		if err != nil || res.Delivery != conversations.DeliveryInjected || res.RunID != run {
+			t.Fatalf("send %+v %v", res, err)
+		}
+		wantRelated(t, f.injected(t, run), note)
+	})
+	t.Run("assistant mail", func(t *testing.T) {
+		t.Parallel()
+		f := newAudFixtureOf(t, fritzOnly{})
+		note := f.related(t)
+		addr := conversations.Address{Connector: "email", Instance: "email", Room: "fritz@example.com"}
+		convID, err := f.svc.EnsureForChannel(t.Context(), "ws", "agt_e", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := f.liveAgentRun(t, convID, "")
+		res, err := f.svc.Ask(t.Context(), conversations.AskOpts{Workspace: "ws", OperatorID: "agt_e", Address: addr, Text: relatedText})
+		if err != nil || res.Delivery != conversations.DeliveryInjected || res.RunID != run {
+			t.Fatalf("ask %+v %v", res, err)
+		}
+		wantRelated(t, f.injected(t, run), note)
+	})
+}
+
+// TestSendHopUsesSendChat: a hop into the live run of the same chain gets
+// the related-now lines first.
+func TestSendHopUsesSendChat(t *testing.T) {
+	t.Parallel()
+	f := newAudFixtureOf(t, fritzOnly{})
+	note := f.related(t)
+	pair := conversations.Address{Connector: "agent", Instance: "agent", Room: "agt_a:agt_e"}
+	convID, err := f.svc.EnsureForChannel(t.Context(), "ws", "agt_e", pair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := f.liveAgentRun(t, convID, "T1")
+	res, err := f.svc.SendHop(t.Context(), conversations.HopSend{
+		Workspace: "ws", OperatorID: "agt_e", Address: pair, Text: relatedText, HopID: "hop_1", TraceID: "T1",
+	})
+	if err != nil || res.Delivery != conversations.DeliveryInjected || res.RunID != run {
+		t.Fatalf("hop %+v %v", res, err)
+	}
+	wantRelated(t, f.injected(t, run), note)
+}
+
+func wantRelated(t *testing.T, got []string, note string) {
+	t.Helper()
+	if len(got) != 1 || !strings.HasPrefix(got[0], "[trebi] Related now (") || !strings.Contains(got[0], "["+note+"]") ||
+		!strings.HasSuffix(got[0], "\n\n"+relatedText) {
+		t.Fatalf("injected %q", got)
+	}
+}
+
+// peopleOf is the people source of the audience service.
+type peopleOf interface {
+	PeopleOf(context.Context, string) ([]audience.Person, []string, error)
+}
+
+func newAudFixtureOf(t *testing.T, people peopleOf) audFixture {
+	t.Helper()
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	aud := audience.New(st, people, func(string) string { return "" })
+	r := runs.New(st, nil, nil)
+	svc := conversations.New(st).WithRuns(r).WithQueue(dispatch.NewQueue(st)).WithAudience(aud)
+	r.WithViewers(svc, aud)
+	svc.WithAssistant(stubPrompter{svc: svc})
+	return audFixture{svc: svc, st: st, aud: aud, runs: r}
 }

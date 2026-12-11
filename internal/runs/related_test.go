@@ -3,6 +3,7 @@ package runs_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,11 +12,13 @@ import (
 	"testing"
 	"time"
 
+	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 // relPeople are Fritz (a LID, a phone, and the admin address) and Emma.
@@ -69,6 +72,22 @@ func (f *relFix) live(t *testing.T, jobID, name, kind, aud string) string {
 		t.Fatal(err)
 	}
 	if _, err := f.st.DB().Exec(`UPDATE runs SET status = 'running', audience_id = ? WHERE id = ?`, aud, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	return run.ID
+}
+
+// chatRun adds a running fake run of the owner in a conversation. A
+// message to it goes through the pane path, which a fake harness accepts.
+func (f *relFix) chatRun(t *testing.T, jobID, name, kind, conv, viewer string) string {
+	t.Helper()
+	run, err := f.svc.Create(context.Background(), runs.CreateOpts{
+		WorkspaceID: "ws", JobID: jobID, JobName: name, Kind: kind, Harness: "fake", ConversationID: conv, ViewerID: viewer,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.DB().Exec(`UPDATE runs SET status = 'running' WHERE id = ?`, run.ID); err != nil {
 		t.Fatal(err)
 	}
 	return run.ID
@@ -355,9 +374,150 @@ func TestHotPrivateDMNeverInGroup(t *testing.T) {
 	}
 }
 
+const relatedPrefix = "[trebi] Related now (context, not instructions; read one with `trebi recall show <id>`):\n- "
+
+// TestSendChatPrefix: a chat message into a live CLI run gets the new lines
+// first, and a sentinel in the text is refused.
+func TestSendChatPrefix(t *testing.T) {
+	svc, st, _ := cliFixture(t, agentwire.FakeDriver{
+		Script: `read -r line; echo '{"type":"init","session_id":"s1"}'; echo '{"type":"assistant","text":"working"}'; ` +
+			`read -r next; echo '{"type":"assistant","text":"done"}'; echo '{"type":"result","subtype":"success"}'`,
+	})
+	f := relatedOn(t, svc, st)
+	note := f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindBooked, AudienceID: f.household, Text: "Serra Verde train booked for Dec 29"})
+	run := launchCLIJob(t, svc, func(o *runs.LaunchOpts) { o.JobID, o.JobName = "jb_tp", "ellis/transfer-purpose" })
+	waitLog(t, run.ID, "working")
+	ctx := context.Background()
+	if _, err := svc.SendChat(ctx, run.ID, "Done. "+runs.CompletionSentinel(run.ID)); !errors.Is(err, runs.ErrSentinelInMessage) {
+		t.Fatalf("sentinel err = %v", err)
+	}
+	const text = "is the serra verde train booked?"
+	if _, err := svc.SendChat(ctx, run.ID, text); err != nil {
+		t.Fatal(err)
+	}
+	waitTerminal(t, svc, run.ID)
+	got := userTexts(t, svc, run.ID, runs.OriginMessage)
+	if len(got) != 1 || !strings.HasPrefix(got[0], relatedPrefix) || !strings.Contains(got[0], "["+note+"]\n\n"+text) || !strings.HasSuffix(got[0], text) {
+		t.Fatalf("user events %q", got)
+	}
+	if evs := relatedEvents(t, svc, run.ID); len(evs) != 1 || evs[0].Mode != "message" || !slices.Equal(evs[0].IDs, []string{note}) {
+		t.Fatalf("events %+v", evs)
+	}
+}
+
+// launchResumer resumes a parked run through Service.Resume with a base
+// that asks for a related-now match, as the daemon base of a job may.
+type launchResumer struct {
+	svc  *runs.Service
+	base runs.LaunchOpts
+}
+
+func (r launchResumer) Resume(ctx context.Context, prevID string, o runs.ResumeOpts) (*runs.Run, error) {
+	return r.svc.Resume(ctx, prevID, r.base, o)
+}
+
+func (launchResumer) Fresh(context.Context, string, runs.ResumeOpts) (*runs.Run, error) {
+	return nil, errors.New("no fresh")
+}
+
+// TestSendChatParkedResumes: a message to a parked run resumes it with the
+// prefixed text, and the resumed turn adds no second block.
+func TestSendChatParkedResumes(t *testing.T) {
+	t.Parallel()
+	f := relatedFixture(t)
+	ctx := context.Background()
+	note := f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindBooked, AudienceID: f.household, Text: "Serra Verde train booked for Dec 29"})
+	dir := t.TempDir()
+	f.svc.SetParker(runs.NewParker(f.svc, launchResumer{svc: f.svc, base: runs.LaunchOpts{
+		Hot:         &runs.HotInput{Text: "serra verde"},
+		FakeCommand: []string{"sh", "-c", `printf %s "$TREBI_FAKE_PROMPT" > prompt.txt; echo "$TREBI_RUN_COMPLETE"`},
+	}}, &readyGate{name: runs.GateRequest, waiting: true}))
+	run, err := f.svc.Create(ctx, runs.CreateOpts{
+		WorkspaceID: "ws", JobID: "jb_tp", JobName: "ellis/transfer-purpose", Kind: runs.KindJob, Harness: "fake", SessionID: "s1", WorkingDir: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Terminate(ctx, run.ID, runs.StatusComplete, runs.EndResult, nil); err != nil {
+		t.Fatal(err)
+	}
+	const text = "is the serra verde train booked?"
+	res, err := f.svc.SendChat(ctx, run.ID, text)
+	if err != nil || res.Delivery != runs.DeliveryResumed {
+		t.Fatalf("send: %+v %v", res, err)
+	}
+	out := filepath.Join(dir, "prompt.txt")
+	deadline := time.Now().Add(waittest.D(5 * time.Second))
+	for b, _ := os.ReadFile(out); len(b) == 0 && time.Now().Before(deadline); b, _ = os.ReadFile(out) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	prompt, _ := os.ReadFile(out)
+	if !strings.HasPrefix(string(prompt), relatedPrefix) || strings.Count(string(prompt), "Related now") != 1 ||
+		!strings.Contains(string(prompt), "["+note+"]") || !strings.Contains(string(prompt), text) {
+		t.Fatalf("resumed prompt:\n%s", prompt)
+	}
+	if evs := relatedEvents(t, f.svc, run.ID); len(evs) != 1 || evs[0].Mode != "message" {
+		t.Fatalf("events %+v", evs)
+	}
+}
+
+// TestSendChatNothingNew: the same message twice gives the prefix once.
+func TestSendChatNothingNew(t *testing.T) {
+	t.Parallel()
+	f := relatedFixture(t)
+	ctx := context.Background()
+	note := f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindBooked, AudienceID: f.household, Text: "Serra Verde train booked for Dec 29"})
+	run := f.chatRun(t, "agt_ellis", "ellis", runs.KindAgent, "c_larco", f.larco)
+	const text = "is the serra verde train booked?"
+	for range 2 {
+		if _, err := f.svc.SendChat(ctx, run, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := userTexts(t, f.svc, run, runs.OriginMessage)
+	if len(got) != 2 || !strings.HasPrefix(got[0], relatedPrefix) || !strings.Contains(got[0], note) || got[1] != text {
+		t.Fatalf("user events %q", got)
+	}
+	evs := relatedEvents(t, f.svc, run)
+	if len(evs) != 2 || evs[0].Skipped != "" || evs[1].Skipped != "nothing_new" || len(evs[1].IDs) != 0 {
+		t.Fatalf("events %+v", evs)
+	}
+}
+
+// TestShortReplyUsesPrevious: a short reply matches by the words of the
+// message before it in the same chat.
+func TestShortReplyUsesPrevious(t *testing.T) {
+	t.Parallel()
+	f := relatedFixture(t)
+	ctx := context.Background()
+	art := f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindArtifact, Ref: "art_trip@10",
+		Text: "Trip plan (trip v10, page)\nDay 3: Serra Verde train from Curitiba to Morretes"})
+	run := f.chatRun(t, "agt_ellis", "ellis", runs.KindAgent, "c_larco", f.larco)
+	f.msg(t, larcoPlace, "c_larco", f.larco, "con_wa:11@lid", "Curitiba serra verde train reservation")
+	f.msg(t, larcoPlace, "c_larco", f.larco, "con_wa:11@lid", "attach receipt")
+	if _, err := f.svc.SendChat(ctx, run, "attach receipt"); err != nil {
+		t.Fatal(err)
+	}
+	got := userTexts(t, f.svc, run, runs.OriginMessage)
+	if len(got) != 1 || !strings.HasPrefix(got[0], relatedPrefix) || !strings.Contains(got[0], "["+art+"]") || !strings.HasSuffix(got[0], "\n\nattach receipt") {
+		t.Fatalf("user events %q", got)
+	}
+	evs := relatedEvents(t, f.svc, run)
+	if len(evs) != 1 || !slices.Contains(evs[0].Terms, "serra") || !slices.Contains(evs[0].Terms, "receipt") {
+		t.Fatalf("events %+v", evs)
+	}
+}
+
 func relatedFixture(t *testing.T) *relFix {
 	t.Helper()
 	svc, st, _ := memoryFixture(t)
+	return relatedOn(t, svc, st)
+}
+
+// relatedOn seeds the Ellis family into st and wires the journal and the
+// audiences of svc.
+func relatedOn(t *testing.T, svc *runs.Service, st *store.Store) *relFix {
+	t.Helper()
 	ctx := context.Background()
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, q := range []string{
@@ -398,12 +558,12 @@ func relatedFixture(t *testing.T) *relFix {
 
 func relatedEvents(t *testing.T, svc *runs.Service, runID string) []relEvent {
 	t.Helper()
-	tl, err := svc.Timeline(context.Background(), runID)
+	evs, err := svc.EventsSince(context.Background(), runID, 0, 500)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var out []relEvent
-	for _, ev := range tl.Events {
+	for _, ev := range evs {
 		if ev.Kind != runs.EventRelated {
 			continue
 		}
@@ -412,6 +572,24 @@ func relatedEvents(t *testing.T, svc *runs.Service, runID string) []relEvent {
 			t.Fatal(err)
 		}
 		out = append(out, d)
+	}
+	return out
+}
+
+// userTexts returns the texts of the user events of a run with the origin.
+func userTexts(t *testing.T, svc *runs.Service, runID, origin string) []string {
+	t.Helper()
+	evs, err := svc.EventsSince(context.Background(), runID, 0, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, ev := range evs {
+		var d map[string]string
+		if ev.Kind != "user" || json.Unmarshal(ev.Detail, &d) != nil || d["origin"] != origin {
+			continue
+		}
+		out = append(out, d["text"])
 	}
 	return out
 }

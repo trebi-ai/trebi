@@ -548,7 +548,7 @@ func (s *Service) userEntry(conv *Conversation, opts SendOpts, msg Message, audi
 func (s *Service) deliver(ctx context.Context, conv *Conversation, text string, atts uploads.Attachments) (delivery, runID, queueID string, err error) {
 	live := s.liveRun(ctx, conv)
 	if live != nil {
-		_, ierr := s.runs.SendMessage(ctx, live.ID, text, atts...)
+		_, ierr := s.runs.SendChat(ctx, live.ID, text, atts...)
 		if ierr == nil {
 			return DeliveryInjected, live.ID, "", nil
 		}
@@ -674,7 +674,7 @@ func (s *Service) SendHop(ctx context.Context, o HopSend) (*HopResult, error) {
 	}
 	res := &HopResult{SendResult: SendResult{Message: msg}, ConversationID: convID}
 	if live := s.liveRun(ctx, conv); live != nil && s.sameTrace(ctx, live, o.TraceID) {
-		if _, err := s.runs.SendMessage(ctx, live.ID, text); err == nil {
+		if _, err := s.runs.SendChat(ctx, live.ID, text); err == nil {
 			res.Delivery, res.RunID, res.Turn = DeliveryInjected, live.ID, live.TurnCount
 			return res, nil
 		}
