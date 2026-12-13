@@ -4,16 +4,26 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
+	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
+	"github.com/trebi-ai/trebi/internal/registry"
+	"github.com/trebi-ai/trebi/internal/templates"
 )
 
 const tplMD = "---\ntitle: Planner\ninputs:\n  - key: tone\n    required: true\n---\n\nYou are {{agent_title}}.\n"
@@ -545,6 +555,70 @@ func tplBundle(t *testing.T, base, wsID, name string) []byte {
 	return raw
 }
 
+func TestTemplateCatalogRoute(t *testing.T) {
+	base := startTemplateCatalogAPI(t)
+	code, body, _ := doJSON(t, "GET", base+"/v1/templates/catalog", nil)
+	entries, _ := body["entries"].([]any)
+	if code != 200 || len(entries) != 2 || body["offline"] != false || body["stale"] != false || body["generated_at"] == nil {
+		t.Fatalf("list %d %v", code, body)
+	}
+	if first, _ := entries[0].(map[string]any); first["name"] != "inbox" || first["featured"] != true || first["trust"] != "official" || first["built_in"] != nil || first["needs"] == nil {
+		t.Fatalf("first row %v", first)
+	}
+	for _, c := range []struct {
+		query string
+		want  int
+	}{{"?publisher=acme", 1}, {"?featured=true", 1}, {"?tag=work&tag=home", 0}, {"?tag=work", 2}, {"?q=helper", 1}, {"?limit=1", 2}} {
+		code, body, _ = doJSON(t, "GET", base+"/v1/templates/catalog"+c.query, nil)
+		if got, _ := body["entries"].([]any); code != 200 || len(got) != c.want && c.query != "?limit=1" {
+			t.Fatalf("%s: %d %v", c.query, code, body)
+		}
+	}
+	if code, body, _ = doJSON(t, "GET", base+"/v1/templates/catalog?limit=1", nil); body["next_cursor"] != "1" {
+		t.Fatalf("page %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "GET", base+"/v1/templates/catalog?works_with=true", nil); code != 400 || errCode(body) != "validation" {
+		t.Fatalf("works_with with no workspace %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "GET", base+"/v1/templates/catalog?cursor=x", nil); code != 400 {
+		t.Fatalf("bad cursor %d %v", code, body)
+	}
+}
+
+func TestTemplateCatalogInstallRoute(t *testing.T) {
+	base := startTemplateCatalogAPI(t)
+	check := base + "/v1/templates/sources/check"
+	code, body, _ := doJSON(t, "POST", check, map[string]any{"catalog": "acme-helper"})
+	cat, _ := body["catalog"].(map[string]any)
+	if code != 200 || body["kind"] != "catalog" || body["trust"] != "reviewed" || body["updates"] != "approve" || body["can_import"] != true || cat["version"] != "1.0.0" {
+		t.Fatalf("check %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "POST", check, map[string]any{"catalog": "nope"}); code != 404 {
+		t.Fatalf("unknown %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, "POST", base+"/v1/templates/import", map[string]any{"source": map[string]any{"catalog": "acme-helper", "version": "1.0.0"}, "scope": "global"})
+	install, _ := body["install"].(map[string]any)
+	if code != 201 || body["source"] != "installed" || body["trust"] != "reviewed" || install["kind"] != "catalog" || install["catalog"] != "acme-helper" {
+		t.Fatalf("import %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, "GET", base+"/v1/templates/catalog?q=helper", nil)
+	entries, _ := body["entries"].([]any)
+	row, _ := entries[0].(map[string]any)
+	if got, _ := row["installed"].([]any); code != 200 || len(got) != 1 {
+		t.Fatalf("installed %d %v", code, row)
+	}
+	// An official template comes with Trebi.
+	code, body, _ = doJSON(t, "POST", base+"/v1/templates/import", map[string]any{"source": map[string]any{"catalog": "inbox"}, "scope": "global"})
+	details, _ := body["error"].(map[string]any)["details"].(map[string]any)
+	if code != 409 || errCode(body) != "conflict" || details["built_in"] != true {
+		t.Fatalf("official %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, "POST", check, map[string]any{"catalog": "inbox"})
+	if code != 200 || body["can_import"] != false || body["trust"] != "official" {
+		t.Fatalf("official check %d %v", code, body)
+	}
+}
+
 func tplCreate(t *testing.T, base, wsID, name string) {
 	t.Helper()
 	code, body, _ := doJSON(t, "POST", base+"/v1/templates", map[string]any{
@@ -573,4 +647,68 @@ func streamCount(t *testing.T, base, topic string) int {
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	return strings.Count(string(raw), topic)
+}
+
+// templateCatalogFixture serves a signed template index with two templates:
+// acme-helper (publisher acme) and inbox (publisher trebi).
+func templateCatalogFixture(t *testing.T) (url string, pub ed25519.PublicKey) {
+	t.Helper()
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := func(name, publisher string) []byte {
+		tree := fstest.MapFS{templates.FileTemplate: {Data: []byte("---\ntitle: " + name + "\ndescription: Plan the week.\ntags: [work]\n---\n\nPlan the week.\n")}}
+		tpl, err := templates.LoadFS(tree, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := tpl.Manifest("1.0.0", nil)
+		m.Publisher = publisher
+		var buf bytes.Buffer
+		if _, err := templates.Pack(&buf, tree, m); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	bundles := map[string][]byte{"acme-helper": bundle("acme-helper", "acme"), "inbox": bundle("inbox", "trebi")}
+	var idx []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch p := strings.TrimPrefix(r.URL.Path, "/v1/templates/"); {
+		case p == "index.json":
+			_, _ = w.Write(idx)
+		case p == "index.json.sig":
+			_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString(ed25519.Sign(key, idx))))
+		case strings.HasPrefix(p, "snapshots/"):
+			name, _, _ := strings.Cut(strings.TrimPrefix(p, "snapshots/"), "/")
+			_, _ = w.Write(bundles[name])
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	index := registry.TemplateIndex{Format: registry.TemplateIndexFormat, GeneratedAt: "2026-12-01T00:00:00Z"}
+	for _, e := range []struct{ name, publisher string }{{"acme-helper", "acme"}, {"inbox", "trebi"}} {
+		sum := sha256.Sum256(bundles[e.name])
+		index.Entries = append(index.Entries, registry.TemplateIndexEntry{
+			Name: e.name, Title: e.name, Description: "Plan the week.", Publisher: e.publisher, Trust: "official", Tags: []string{"work"}, Featured: e.publisher == "trebi",
+			Connectors: []string{"email"}, Latest: "1.0.0",
+			Versions: []registry.IndexVersion{{Version: "1.0.0", Digest: "sha256:" + hex.EncodeToString(sum[:]), URL: srv.URL + "/v1/templates/snapshots/" + e.name + "/1.0.0.tar.gz"}},
+		})
+	}
+	if idx, err = json.Marshal(index); err != nil {
+		t.Fatal(err)
+	}
+	return srv.URL + "/v1", pub
+}
+
+func startTemplateCatalogAPI(t *testing.T) string {
+	t.Helper()
+	catURL, pub := templateCatalogFixture(t)
+	return startCatalogAPIWith(t, func(string) registry.Config {
+		return registry.Config{
+			Registries:  []config.Registry{{Name: "trebi", URL: catURL, Kind: config.RegistryTrebi}},
+			CatalogKeys: []ed25519.PublicKey{pub},
+		}
+	})
 }

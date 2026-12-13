@@ -110,6 +110,30 @@ func templateShareCommands() []*cli.Command {
 			Action: runTemplateExport,
 		},
 		{
+			Name: "search", ArgsUsage: "[words]", Usage: "search the public template catalog",
+			Flags: []cli.Flag{
+				templateWorkspaceFlag(),
+				&cli.StringSliceFlag{Name: "tag", Usage: "keep templates with this tag: home, work, developer, or marketing (repeatable)"},
+				&cli.StringFlag{Name: "publisher", Usage: "keep one publisher; trebi is the official templates"},
+				&cli.BoolFlag{Name: "featured", Usage: "keep the featured templates"},
+				&cli.BoolFlag{Name: "works-with", Usage: "keep the templates that work with the connections of the workspace"},
+				&cli.IntFlag{Name: "limit", Usage: "most templates to show (default 50)"},
+				&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+			},
+			Action: runTemplateSearch,
+		},
+		{
+			Name: "install", ArgsUsage: "<name>[@version]", Usage: "install a template from the public catalog; it stays read-only",
+			Flags: []cli.Flag{
+				templateWorkspaceFlag(),
+				&cli.BoolFlag{Name: "global", Usage: "install for all workspaces"},
+				&cli.StringFlag{Name: "as", Usage: "install under another name"},
+				yesFlag("install with no question"),
+				&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+			},
+			Action: runTemplateInstall,
+		},
+		{
 			Name: "check", ArgsUsage: "<file|link>", Usage: "check a bundle file or a GitHub link before you import it; nothing is installed",
 			Flags: []cli.Flag{
 				templateWorkspaceFlag(),
@@ -356,10 +380,14 @@ func runTemplateCopy(_ context.Context, c *cli.Command) error {
 
 // checkView is the part of a template check that the CLI prints.
 type checkView struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"`
-	URL       string `json:"url"`
-	Trust     string `json:"trust"`
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	URL     string `json:"url"`
+	Trust   string `json:"trust"`
+	Catalog *struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	} `json:"catalog"`
 	Updates   string `json:"updates"`
 	CanImport bool   `json:"can_import"`
 	Manifest  *struct {
@@ -437,7 +465,11 @@ func (v checkView) print(w io.Writer) {
 	if v.Manifest != nil {
 		fmt.Fprintf(w, "%s %s (%s)\n", v.Manifest.Name, v.Manifest.Version, cmp.Or(v.Manifest.Publisher, "unknown publisher"))
 	}
-	fmt.Fprintf(w, "Trust: %s. Not reviewed by Trebi. Updates: %s.\n", v.Trust, v.Updates)
+	if v.Trust == string(templates.TrustCommunity) || v.Trust == "" {
+		fmt.Fprintf(w, "Trust: %s. Not reviewed by Trebi. Updates: %s.\n", v.Trust, v.Updates)
+	} else {
+		fmt.Fprintf(w, "Trust: %s. Trebi reviewed this template. Updates: %s.\n", v.Trust, v.Updates)
+	}
 	for _, n := range v.Needs {
 		state := "missing"
 		switch {
@@ -515,7 +547,7 @@ func runTemplateImport(_ context.Context, c *cli.Command) error {
 	case opts.Workspace == "":
 		return fmt.Errorf("workspace required: give --workspace or --global")
 	}
-	if !c.Bool("yes") && !askTemplateImport(c, opts.Scope) {
+	if !c.Bool("yes") && !askTemplateImport(c, opts.Scope, v.reviewedName()) {
 		return cli.Exit("import cancelled", 1)
 	}
 	var out map[string]any
@@ -529,8 +561,21 @@ func runTemplateImport(_ context.Context, c *cli.Command) error {
 	return nil
 }
 
-// askTemplateImport asks once before a template from outside is installed.
-func askTemplateImport(c *cli.Command, scope string) bool {
+// reviewedName is the name of the template when Trebi reviewed it, else empty.
+func (v checkView) builtIn() bool {
+	return slices.ContainsFunc(v.Results, func(r templates.CheckResult) bool { return r.Check == "built_in" })
+}
+
+func (v checkView) reviewedName() string {
+	if v.Manifest == nil || v.Trust == "" || v.Trust == string(templates.TrustCommunity) {
+		return ""
+	}
+	return v.Manifest.Name
+}
+
+// askTemplateImport asks once before a template from outside is installed. A
+// template that Trebi reviewed has its own question.
+func askTemplateImport(c *cli.Command, scope, reviewed string) bool {
 	var in io.Reader = os.Stdin
 	if c.Root().Reader != nil {
 		in = c.Root().Reader
@@ -539,7 +584,11 @@ func askTemplateImport(c *cli.Command, scope string) bool {
 	if c.Root().ErrWriter != nil {
 		ew = c.Root().ErrWriter
 	}
-	fmt.Fprintf(ew, "Trebi did not review this template. Install it as %s? [y/N] ", scope)
+	if reviewed != "" {
+		fmt.Fprintf(ew, "Install the template %s as %s? [y/N] ", reviewed, scope)
+	} else {
+		fmt.Fprintf(ew, "Trebi did not review this template. Install it as %s? [y/N] ", scope)
+	}
 	line, _ := bufio.NewReader(in).ReadString('\n') // EOF reads as no
 	answer := strings.ToLower(strings.TrimSpace(line))
 	return answer == "y" || answer == "yes"
@@ -772,7 +821,11 @@ func askTemplateUpdate(c *cli.Command, v updateView) bool {
 	if c.Root().ErrWriter != nil {
 		ew = c.Root().ErrWriter
 	}
-	fmt.Fprintf(ew, "Trebi did not review this version. Update %s to %s? [y/N] ", v.Name, v.To)
+	if v.Check != nil && v.Check.Trust != templates.TrustCommunity {
+		fmt.Fprintf(ew, "Update %s to %s? [y/N] ", v.Name, v.To)
+	} else {
+		fmt.Fprintf(ew, "Trebi did not review this version. Update %s to %s? [y/N] ", v.Name, v.To)
+	}
 	line, _ := bufio.NewReader(in).ReadString('\n') // EOF reads as no
 	answer := strings.ToLower(strings.TrimSpace(line))
 	return answer == "y" || answer == "yes"
@@ -1330,4 +1383,125 @@ func runJobLinkVerb(c *cli.Command, verb string) error {
 		return err
 	}
 	return encodeJSON(c, out)
+}
+
+// catalogRow is the part of a catalog entry that the table shows.
+type catalogRow struct {
+	Name      string   `json:"name"`
+	Title     string   `json:"title"`
+	Trust     string   `json:"trust"`
+	Latest    string   `json:"latest"`
+	Tags      []string `json:"tags"`
+	WorksWith bool     `json:"works_with"`
+	Featured  bool     `json:"featured"`
+}
+
+func runTemplateSearch(_ context.Context, c *cli.Command) error {
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	o := request.TemplateSearchOpts{
+		Q: strings.Join(c.Args().Slice(), " "), Tags: c.StringSlice("tag"), Publisher: c.String("publisher"), Workspace: workspaceFlag(c),
+		Featured: c.Bool("featured"), WorksWith: c.Bool("works-with"), Limit: c.Int("limit"),
+	}
+	var raw map[string]any
+	if err := client.DoHTTP(request.TemplateSearch(o), &raw); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, raw)
+	}
+	var out struct {
+		Entries []catalogRow `json:"entries"`
+		Next    string       `json:"next_cursor"`
+		Stale   bool         `json:"stale"`
+		Offline bool         `json:"offline"`
+	}
+	if err := decodeInto(raw, &out); err != nil {
+		return err
+	}
+	w := outWriter(c)
+	switch {
+	case out.Offline:
+		fmt.Fprintln(w, "Trebi cannot reach the catalog. This list has only the official templates that come with Trebi.")
+	case out.Stale:
+		fmt.Fprintln(w, "Trebi cannot reach the catalog. This list is from the last good read.")
+	}
+	tbl := newTable(w, []string{"Name", "Title", "Trust", "Version", "Tags", "Works with"})
+	for _, e := range out.Entries {
+		tbl.AppendRow(table.Row{e.Name, e.Title, e.Trust, e.Latest, strings.Join(e.Tags, ","), map[bool]string{true: "yes", false: "no"}[e.WorksWith]})
+	}
+	renderTable(tbl)
+	if out.Next != "" {
+		fmt.Fprintf(w, "More templates: use a narrower search or a larger --limit.\n")
+	}
+	return nil
+}
+
+// splitVersion reads <name>[@version].
+func splitVersion(arg string) (name, version string) {
+	name, version, _ = strings.Cut(arg, "@")
+	return strings.TrimSpace(name), strings.TrimSpace(version)
+}
+
+func runTemplateInstall(_ context.Context, c *cli.Command) error {
+	const usage = "usage: trebi template install <name>[@version] [--workspace <ws> | --global] [--as <name>] [--yes]"
+	if c.Args().Len() != 1 {
+		return errors.New(usage)
+	}
+	name, version := splitVersion(c.Args().First())
+	if name == "" {
+		return errors.New(usage)
+	}
+	scope, ws, err := catalogScope(c)
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	v, raw, err := fetchCheck(client, request.TemplateCheckCatalog(name, version, ws))
+	if err != nil {
+		return err
+	}
+	w := outWriter(c)
+	if v.builtIn() {
+		if c.Bool("json") {
+			if err := encodeJSON(c, raw); err != nil {
+				return err
+			}
+		}
+		return cli.Exit(fmt.Sprintf("This template comes with Trebi. Use it directly: trebi agent link <agent> %s", name), 1)
+	}
+	if !c.Bool("json") {
+		v.print(w)
+	}
+	if !v.CanImport {
+		return cli.Exit("template cannot import", 1)
+	}
+	if !c.Bool("yes") && !askTemplateImport(c, scope, cmp.Or(v.reviewedName(), name)) {
+		return cli.Exit("install cancelled", 1)
+	}
+	opts := request.TemplateImportOpts{CheckID: v.ID, Scope: scope, Workspace: ws, Name: c.String("as")}
+	var out map[string]any
+	if err := client.DoHTTP(request.TemplateImport(opts), &out); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, out)
+	}
+	fmt.Fprintf(w, "installed template %s (%s)\n", mapStr(out, "name"), scope)
+	return nil
+}
+
+func catalogScope(c *cli.Command) (scope, ws string, err error) {
+	if c.Bool("global") {
+		return "global", "", nil
+	}
+	if ws = workspaceFlag(c); ws == "" {
+		return "", "", fmt.Errorf("workspace required: give --workspace or --global")
+	}
+	return "workspace", ws, nil
 }

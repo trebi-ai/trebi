@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
@@ -28,6 +29,7 @@ func (s *Server) routeTemplates(mux *http.ServeMux) {
 	}{
 		{"GET /v1/templates", s.handleTemplatesList},
 		{"POST /v1/templates", s.handleTemplateCreate},
+		{"GET /v1/templates/catalog", s.handleTemplateCatalog},
 		{"POST /v1/templates/sources/check", s.handleTemplateCheck},
 		{"GET /v1/templates/sources/check/{id}", s.handleTemplateCheckGet},
 		{"POST /v1/templates/import", s.handleTemplateImport},
@@ -89,6 +91,10 @@ func writeTemplateInputErr(w http.ResponseWriter, err error) bool {
 	switch {
 	case errors.Is(err, templates.ErrNoUpdate):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, templates.ErrBuiltIn):
+		writeErrDetails(w, http.StatusConflict, "conflict", "This template comes with Trebi. Use it directly.", map[string]any{"built_in": true})
+	case errors.Is(err, templates.ErrCatalogUnavailable):
+		writeErr(w, http.StatusBadGateway, "upstream", err.Error())
 	case errors.Is(err, templates.ErrBadRequest), errors.Is(err, templates.ErrBadScope), errors.Is(err, templates.ErrNotInstalled):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	case errors.As(err, &secret):
@@ -738,11 +744,13 @@ func (s *Server) handleTemplateFilesDelete(w http.ResponseWriter, r *http.Reques
 type templateCheckRequest struct {
 	URL       string `json:"url"`
 	Path      string `json:"path"`
+	Catalog   string `json:"catalog"`
+	Version   string `json:"version"`
 	Workspace string `json:"workspace"`
 }
 
-// handleTemplateCheck checks a link, a workspace file, or the bytes of a
-// file in the body. It starts nothing and writes only the staging folder.
+// handleTemplateCheck checks a link, a workspace file, a catalog template, or
+// the bytes of a file in the body. It starts nothing and writes only the staging folder.
 func (s *Server) handleTemplateCheck(w http.ResponseWriter, r *http.Request) {
 	if rejectAnyAgentScope(w, r) {
 		return
@@ -753,7 +761,10 @@ func (s *Server) handleTemplateCheck(w http.ResponseWriter, r *http.Request) {
 		if !decodeBody(w, r, &body) {
 			return
 		}
-		req = templates.CheckRequest{URL: strings.TrimSpace(body.URL), Path: strings.TrimSpace(body.Path), WorkspaceID: s.workspaceID(r.Context(), body.Workspace)}
+		req = templates.CheckRequest{
+			URL: strings.TrimSpace(body.URL), Path: strings.TrimSpace(body.Path), WorkspaceID: s.workspaceID(r.Context(), body.Workspace),
+			Catalog: strings.TrimSpace(body.Catalog), Version: strings.TrimSpace(body.Version),
+		}
 	} else {
 		data, err := io.ReadAll(io.LimitReader(r.Body, templates.BundleLimits.Archive+1))
 		switch {
@@ -791,6 +802,8 @@ type templateImportRequest struct {
 	Source struct {
 		CheckID string `json:"check_id"`
 		URL     string `json:"url"`
+		Catalog string `json:"catalog"`
+		Version string `json:"version"`
 	} `json:"source"`
 	Scope     string `json:"scope"`
 	Workspace string `json:"workspace"`
@@ -813,12 +826,39 @@ func (s *Server) handleTemplateImport(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := s.ws.Templates().Import(r.Context(), templates.ImportOpts{
 		CheckID: strings.TrimSpace(body.Source.CheckID), URL: strings.TrimSpace(body.Source.URL), Scope: scope, WorkspaceID: wsID, Name: strings.TrimSpace(body.Name),
+		Catalog: strings.TrimSpace(body.Source.Catalog), Version: strings.TrimSpace(body.Source.Version),
 	})
 	if err != nil {
 		writeTemplateErr(w, err)
 		return
 	}
 	s.templateReply(w, r, http.StatusCreated, t)
+}
+
+// handleTemplateCatalog searches the public template catalog. With no
+// network it lists the official templates of the build.
+func (s *Server) handleTemplateCatalog(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var tags []string
+	for _, v := range q["tag"] {
+		for t := range strings.SplitSeq(v, ",") {
+			if t = strings.TrimSpace(t); t != "" {
+				tags = append(tags, t)
+			}
+		}
+	}
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	featured, _ := strconv.ParseBool(q.Get("featured"))
+	worksWith, _ := strconv.ParseBool(q.Get("works_with"))
+	res, err := s.ws.Templates().Search(r.Context(), templates.SearchOpts{
+		WorkspaceID: s.workspaceID(r.Context(), q.Get("workspace")), Q: strings.TrimSpace(q.Get("q")), Publisher: strings.TrimSpace(q.Get("publisher")),
+		Tags: tags, Featured: featured, WorksWith: worksWith, Limit: limit, Cursor: strings.TrimSpace(q.Get("cursor")),
+	})
+	if err != nil {
+		writeTemplateErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 type templateCheckUpdatesRequest struct {

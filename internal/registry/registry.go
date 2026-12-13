@@ -84,11 +84,12 @@ type Service struct {
 	skillHTTP   *http.Client
 	catalogKeys []ed25519.PublicKey
 	mu          sync.Mutex
-	prefix      map[string]string       // registry URL → API prefix that answered
-	docker      map[string]dockerLoaded // catalog URL → last good file
-	trebi       map[string]trebiLoaded  // catalog URL → last good index
-	sigErr      map[string]error        // catalog URL → last signature failure
-	pages       map[string]cachedPage   // registry and query → last good page
+	prefix      map[string]string          // registry URL → API prefix that answered
+	docker      map[string]dockerLoaded    // catalog URL → last good file
+	trebi       map[string]trebiLoaded     // catalog URL → last good index
+	tindex      map[string]templatesLoaded // catalog URL → last good template index
+	sigErr      map[string]error           // catalog URL → last signature failure
+	pages       map[string]cachedPage      // registry and query → last good page
 }
 
 // cachedPage is the last good page of one search, served stale when the
@@ -123,6 +124,7 @@ func New(cfg Config) *Service {
 	return &Service{
 		Registries: regs, HTTP: hc, Log: log, skillHTTP: skill, catalogKeys: keys,
 		prefix: map[string]string{}, docker: map[string]dockerLoaded{}, trebi: map[string]trebiLoaded{},
+		tindex: map[string]templatesLoaded{},
 		sigErr: map[string]error{}, pages: map[string]cachedPage{},
 	}
 }
@@ -672,6 +674,16 @@ func (l *Live) Versions(ctx context.Context, name string) ([]IndexVersion, error
 // Snapshot downloads one checked snapshot.
 func (l *Live) Snapshot(ctx context.Context, name, version string) ([]byte, error) {
 	return l.Current().Snapshot(ctx, name, version)
+}
+
+// TemplateIndex returns the signed template index.
+func (l *Live) TemplateIndex(ctx context.Context) (TemplateIndex, bool, error) {
+	return l.Current().TemplateIndex(ctx)
+}
+
+// TemplateSnapshot downloads one checked template bundle.
+func (l *Live) TemplateSnapshot(ctx context.Context, name, version string) ([]byte, error) {
+	return l.Current().TemplateSnapshot(ctx, name, version)
 }
 
 // Binary downloads one checked program archive.

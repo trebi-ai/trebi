@@ -2,6 +2,7 @@ package tools
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/trebi-ai/trebi/internal/request"
 )
@@ -44,7 +45,9 @@ func templateActions() map[string]Action {
 		"create":         act("POST /v1/templates", Input{"scope": "workspace", "workspace": "ws1", "name": "sales-rep", "title": "Sales rep", "description": "Follows up leads.", "content": "---\ntitle: Sales rep\n---\n\nFollow up leads.\n"}, Input.templateCreate),
 		"copy":           act("POST /v1/templates/{name}/copy", Input{"name": "sales-rep", "scope": "official", "workspace": "ws1", "to": "workspace", "new_name": "my-sales-rep"}, Input.templateCopy),
 		"export":         act("POST /v1/templates/{name}/export", Input{"name": "sales-rep", "scope": "workspace", "workspace": "ws1", "path": "share/sales-rep.trebi-template", "version": "1.0.0"}, Input.templateExport),
-		"check":          actSamples("POST /v1/templates/sources/check", Input{"url": "https://github.com/acme/templates/tree/main/sales-rep"}, []Input{{"path": "share/sales-rep.trebi-template", "workspace": "ws1"}}, Input.templateCheck),
+		"search":         act("GET /v1/templates/catalog", Input{"q": "sales", "tag": "work", "publisher": "trebi", "featured": true, "works_with": true, "workspace": "ws1", "limit": float64(20), "cursor": "20"}, Input.templateSearch),
+		"install":        act("POST /v1/templates/import", Input{"name": "sales-helper", "version": "1.2.0", "scope": "workspace", "workspace": "ws1", "as": "my-sales-helper"}, Input.templateInstall),
+		"check":          actSamples("POST /v1/templates/sources/check", Input{"url": "https://github.com/acme/templates/tree/main/sales-rep"}, []Input{{"path": "share/sales-rep.trebi-template", "workspace": "ws1"}, {"catalog": "sales-helper", "version": "1.2.0", "workspace": "ws1"}}, Input.templateCheck),
 		"check_get":      act("GET /v1/templates/sources/check/{id}", Input{"check_id": "chk_01j9z8x7q6"}, Input.templateCheckGet),
 		"import":         actSamples("POST /v1/templates/import", Input{"check_id": "chk_01j9z8x7q6", "scope": "workspace", "workspace": "ws1", "name": "sales-rep"}, []Input{{"url": "https://github.com/acme/templates/tree/main/sales-rep", "scope": "global"}}, Input.templateImport),
 		"check_updates":  act("POST /v1/templates/check-updates", Input{"name": "sales-rep", "workspace": "ws1"}, Input.templateCheckUpdates),
@@ -179,19 +182,72 @@ func (in Input) templateExport() (request.HTTPRequest, error) {
 // templateCheck builds the check request: a link, or a bundle file in a
 // workspace.
 func (in Input) templateCheck() (request.HTTPRequest, error) {
-	v, err := in.strs("url", "path", "workspace")
+	v, err := in.strs("url", "path", "workspace", "catalog", "version")
 	if err != nil {
 		return request.HTTPRequest{}, err
 	}
+	given := 0
+	for _, i := range []int{0, 1, 3} {
+		if v[i] != "" {
+			given++
+		}
+	}
 	switch {
-	case v[0] != "" && v[1] != "":
-		return request.HTTPRequest{}, fmt.Errorf("give %q or %q, not both", "url", "path")
+	case given > 1:
+		return request.HTTPRequest{}, fmt.Errorf("give one of %q, %q or %q", "url", "path", "catalog")
 	case v[0] != "":
 		return request.TemplateCheckURL(v[0]), nil
+	case v[3] != "":
+		return request.TemplateCheckCatalog(v[3], v[4], v[2]), nil
 	case v[1] == "" || v[2] == "":
-		return request.HTTPRequest{}, fmt.Errorf("give %q, or %q with %q", "url", "path", "workspace")
+		return request.HTTPRequest{}, fmt.Errorf("give %q, %q, or %q with %q", "url", "catalog", "path", "workspace")
 	}
 	return request.TemplateCheckPath(v[2], v[1]), nil
+}
+
+// templateSearch builds the search request.
+func (in Input) templateSearch() (request.HTTPRequest, error) {
+	v, err := in.strs("q", "tag", "publisher", "workspace", "cursor")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	limit, _, err := in.num("limit")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	featured, err := in.flag("featured")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	worksWith, err := in.flag("works_with")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	o := request.TemplateSearchOpts{Q: v[0], Publisher: v[2], Workspace: v[3], Cursor: v[4], Featured: featured, WorksWith: worksWith, Limit: limit}
+	for t := range strings.SplitSeq(v[1], ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			o.Tags = append(o.Tags, t)
+		}
+	}
+	return request.TemplateSearch(o), nil
+}
+
+// templateInstall builds the install request: a catalog template, checked
+// and installed in one call.
+func (in Input) templateInstall() (request.HTTPRequest, error) {
+	name, err := in.reqStr("name")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	scope, err := in.reqStr("scope")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	v, err := in.strs("version", "workspace", "as")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	return request.TemplateImport(request.TemplateImportOpts{Catalog: name, Version: v[0], Scope: scope, Workspace: v[1], Name: v[2]}), nil
 }
 
 // templateCheckGet builds the check_get request.

@@ -5,8 +5,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -420,6 +422,101 @@ func updateStub(t *testing.T) (*APIClient, *[]request.HTTPRequest) {
 	return &APIClient{base: srv.URL, httpClient: srv.Client()}, &seen
 }
 
+func TestTemplateSearchCLI(t *testing.T) {
+	t.Setenv("TREBI_HOME", t.TempDir())
+	client, seen := catalogStub(t, false, false)
+	text, err := runCLI(t, client, "template", "search", "sales", "rep", "--tag", "work", "--tag", "home", "--publisher", "acme", "--featured", "--works-with", "-w", "ws1", "--limit", "5")
+	if err != nil || !strings.Contains(text, "sales-helper") || !strings.Contains(text, "reviewed") || !strings.Contains(text, "1.2.0") || !strings.Contains(text, "work,marketing") || !strings.Contains(text, "yes") {
+		t.Fatalf("search %q %v", text, err)
+	}
+	var got request.HTTPRequest
+	for _, r := range *seen {
+		if strings.HasPrefix(r.Path, "/v1/templates/catalog") {
+			got = r
+		}
+	}
+	u, _ := url.Parse(got.Path)
+	q := u.Query()
+	if q.Get("q") != "sales rep" || !slices.Equal(q["tag"], []string{"work", "home"}) || q.Get("publisher") != "acme" || q.Get("featured") != "true" ||
+		q.Get("works_with") != "true" || q.Get("limit") != "5" || q.Get("workspace") == "" {
+		t.Fatalf("query %v", q)
+	}
+	if text, err = runCLI(t, client, "template", "search", "--json"); err != nil || !strings.Contains(text, `"entries"`) {
+		t.Fatalf("json %q %v", text, err)
+	}
+	offline, _ := catalogStub(t, false, true)
+	if text, err = runCLI(t, offline, "template", "search"); err != nil || !strings.Contains(text, "only the official templates") {
+		t.Fatalf("offline %q %v", text, err)
+	}
+}
+
+func TestTemplateInstallCLI(t *testing.T) {
+	t.Setenv("TREBI_HOME", t.TempDir())
+	client, seen := catalogStub(t, false, false)
+	text, err := runCLI(t, client, "template", "install", "sales-helper@1.2.0", "-w", "ws1", "--as", "mine", "--yes")
+	if err != nil || !strings.Contains(text, "installed template mine") || !strings.Contains(text, "Trebi reviewed this template") {
+		t.Fatalf("install %q %v", text, err)
+	}
+	var check, imp request.HTTPRequest
+	for _, r := range *seen {
+		switch r.Path {
+		case "/v1/templates/sources/check":
+			check = r
+		case "/v1/templates/import":
+			imp = r
+		}
+	}
+	cb, _ := check.Body.(map[string]any)
+	if cb["catalog"] != "sales-helper" || cb["version"] != "1.2.0" || cb["workspace"] == nil {
+		t.Fatalf("check body %v", cb)
+	}
+	ib, _ := imp.Body.(map[string]any)
+	src, _ := ib["source"].(map[string]any)
+	if src["check_id"] != "chk_7" || ib["name"] != "mine" || ib["scope"] != "workspace" {
+		t.Fatalf("import body %v", ib)
+	}
+
+	// A name with no version takes the latest; --global sends no workspace.
+	if _, err := runCLI(t, client, "template", "install", "sales-helper", "--global", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range (*seen)[len(*seen)-2:] {
+		b, _ := r.Body.(map[string]any)
+		if r.Path == "/v1/templates/sources/check" && (b["version"] != nil || b["workspace"] != nil) || r.Path == "/v1/templates/import" && (b["scope"] != "global" || b["workspace"] != nil) {
+			t.Fatalf("global request %+v", r)
+		}
+	}
+
+	// No answer: nothing installs. No scope: an error.
+	code := captureExit(t)
+	n := len(*seen)
+	_, _ = runCLI(t, client, "template", "install", "sales-helper", "--global")
+	if *code != 1 {
+		t.Fatalf("exit %d", *code)
+	}
+	for _, r := range (*seen)[n:] {
+		if r.Path == "/v1/templates/import" {
+			t.Fatal("installed with no answer")
+		}
+	}
+	if _, err := runCLI(t, client, "template", "install", "sales-helper", "--yes"); err == nil || !strings.Contains(err.Error(), "workspace required") {
+		t.Fatalf("no scope: %v", err)
+	}
+
+	// An official template is built in.
+	builtIn, seenBuiltIn := catalogStub(t, true, false)
+	*code = -1
+	_, _ = runCLI(t, builtIn, "template", "install", "inbox-triage", "--global", "--yes")
+	if *code != 1 {
+		t.Fatalf("built-in exit %d", *code)
+	}
+	for _, r := range *seenBuiltIn {
+		if r.Path == "/v1/templates/import" {
+			t.Fatal("installed a built-in template")
+		}
+	}
+}
+
 func newTplStub(t *testing.T) *tplStub {
 	t.Helper()
 	t.Setenv("TREBI_HOME", t.TempDir())
@@ -446,4 +543,44 @@ func newTplStub(t *testing.T) *tplStub {
 	}))
 	t.Cleanup(s.srv.Close)
 	return s
+}
+
+// catalogStub answers the catalog search and the catalog check and import. A
+// built-in check carries the row built_in.
+func catalogStub(t *testing.T, builtIn bool, offline bool) (*APIClient, *[]request.HTTPRequest) {
+	t.Helper()
+	var seen []request.HTTPRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := request.HTTPRequest{Method: r.Method, Path: r.URL.RequestURI()}
+		if r.Method == http.MethodPost {
+			body := map[string]any{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			req.Body = body
+		}
+		seen = append(seen, req)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/templates/catalog":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"offline": offline, "stale": false, "generated_at": "2026-12-01T00:00:00Z",
+				"entries": []map[string]any{{"name": "sales-helper", "title": "Sales helper", "trust": "reviewed", "latest": "1.2.0", "tags": []string{"work", "marketing"}, "works_with": true}},
+			})
+		case "/v1/templates/sources/check":
+			results := []map[string]any{{"group": "catalog", "check": "catalog", "status": "pass", "message": "ok"}}
+			if builtIn {
+				results = append(results, map[string]any{"group": "catalog", "check": "built_in", "status": "fail", "message": "This template comes with Trebi. Use it directly."})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "chk_7", "kind": "catalog", "trust": "reviewed", "updates": "approve", "can_import": !builtIn,
+				"manifest": map[string]any{"name": "sales-helper", "version": "1.2.0", "publisher": "acme"}, "results": results,
+			})
+		case "/v1/templates/import":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "mine", "source": "installed"})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return &APIClient{base: srv.URL, httpClient: srv.Client()}, &seen
 }
