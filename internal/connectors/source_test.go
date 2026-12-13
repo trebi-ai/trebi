@@ -9,7 +9,8 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
-	"github.com/trebi-ai/trebi/internal/connectors/ghfake"
+	"github.com/trebi-ai/trebi/internal/githublink"
+	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/store"
 )
@@ -72,7 +73,7 @@ func linkStack(t *testing.T) (*store.Store, *connectors.Service, *ghfake.Server)
 	st, _, svc := openStack(t)
 	gh := ghfake.New()
 	t.Cleanup(gh.Close)
-	svc.WithInstall(connectors.InstallConfig{GitHubAPI: gh.API.URL})
+	svc.WithInstall(connectors.InstallConfig{GitHub: githublink.NewClient(nil, gh.API.URL, nil)})
 	return st, svc, gh
 }
 

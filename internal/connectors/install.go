@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/registry"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -58,8 +59,7 @@ type InstallConfig struct {
 	HTTP      *http.Client // release downloads; nil is a 10 min client
 	GitHubURL string       // "" is https://github.com
 
-	GitHubAPI   string      // links; "" is https://api.github.com
-	GitHubLogin GitHubLogin // nil: links use no login
+	GitHub *githublink.Client // links; nil is a client for https://api.github.com with no login
 }
 
 // WithInstall sets the catalog and the release host.
@@ -73,12 +73,11 @@ func (s *Service) WithInstall(c InstallConfig) *Service {
 	if s.githubURL == "" {
 		s.githubURL = "https://github.com"
 	}
-	login := c.GitHubLogin
-	if c.GitHubAPI != "" && c.GitHubAPI != defaultGitHubAPI {
-		login = nil // a fixture server never gets the real login
+	s.gh = c.GitHub
+	if s.gh == nil {
+		s.gh = githublink.NewClient(c.HTTP, "", nil)
 	}
-	s.gh = NewGitHubClient(c.HTTP, c.GitHubAPI, login)
-	s.releaseAPI = c.GitHubURL == "" || c.GitHubAPI != ""
+	s.releaseAPI = c.GitHubURL == "" || s.gh.API() != githublink.DefaultAPI
 	return s
 }
 
@@ -600,7 +599,7 @@ type archiveFile struct {
 }
 
 // archiveFiles reads the regular files of one asset within maxRelease and
-// maxEntries.
+// the entry limit of a link folder.
 type archiveFiles struct {
 	asset string
 	bin   string
@@ -613,7 +612,7 @@ func (a *archiveFiles) add(name string, mode os.FileMode, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if a.size += int64(len(b)); a.size > maxRelease || len(a.all) >= maxEntries {
+	if a.size += int64(len(b)); a.size > maxRelease || len(a.all) >= githublink.DefaultLimits.Entries {
 		return fmt.Errorf("%s is too large", a.asset)
 	}
 	dir, base := path.Split(name)
@@ -911,7 +910,7 @@ func (s *Service) Update(ctx context.Context, ref, version string) error {
 
 // setVersion writes a new version and digest to a connection record. A
 // non-nil src also moves the link to a new commit.
-func (s *Service) setVersion(ctx context.Context, id, version, digest string, src *GitHubSource) error {
+func (s *Service) setVersion(ctx context.Context, id, version, digest string, src *githublink.Source) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	if err := s.checkLoaded(id); err != nil {
@@ -979,7 +978,7 @@ func (s *Service) appendBus(ctx context.Context, topic, id string, attrs map[str
 // unpackSnapshot unpacks a catalog snapshot into dir and checks that its
 // manifest is the one of name at version.
 func unpackSnapshot(snap []byte, dir, name, version string) (manifest.Manifest, error) {
-	if _, err := untarGz(bytes.NewReader(snap), dir, "", untarLimits{size: maxRelease}); err != nil {
+	if _, err := githublink.UntarGz(bytes.NewReader(snap), dir, "", githublink.Limits{Size: maxRelease}); err != nil {
 		return manifest.Manifest{}, fmt.Errorf("unpack %s@%s: %w", name, version, err)
 	}
 	m, err := readManifest(dir)

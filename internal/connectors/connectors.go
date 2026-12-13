@@ -27,6 +27,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/oauth"
 	"github.com/trebi-ai/trebi/internal/dispatch"
+	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -117,7 +118,7 @@ type Service struct {
 	// through the GitHub API. A fixture release host with no fixture API
 	// never reaches the real API.
 	releaseAPI bool
-	gh         *GitHubClient
+	gh         *githublink.Client
 	updates    map[string]Pending   // connection id → newer version on its track or branch
 	inspected  map[string]inspected // resolved fingerprint → MCP inspection
 	checks     map[string]staged    // link check id → staging folder

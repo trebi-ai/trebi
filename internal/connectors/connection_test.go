@@ -10,6 +10,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/githublink"
 	"gopkg.in/yaml.v3"
 )
 
@@ -59,7 +60,7 @@ func TestPatchMakesSubscriptionIDs(t *testing.T) {
 func TestValidateGitHubSource(t *testing.T) {
 	t.Parallel()
 	sha := strings.Repeat("3f", 20)
-	src := &connectors.GitHubSource{Repo: "flarco/cli-tools", Path: "vitally-cli", Ref: "main", Commit: sha}
+	src := &githublink.Source{Repo: "flarco/cli-tools", Path: "vitally-cli", Ref: "main", Commit: sha}
 	base := connectors.Connection{ID: connectors.NewConnectionID(), Type: "vitally", Slug: "vitally", From: connectors.FromGitHub,
 		Source: src, Version: "0.1.0", Digest: "sha256:9c1e"}
 	cases := []struct {
@@ -69,8 +70,8 @@ func TestValidateGitHubSource(t *testing.T) {
 	}{
 		{"valid", func(*connectors.Connection) {}, ""},
 		{"no source", func(c *connectors.Connection) { c.Source = nil }, "source"},
-		{"short commit", func(c *connectors.Connection) { c.Source = &connectors.GitHubSource{Repo: src.Repo, Commit: "3f2a"} }, "source.commit"},
-		{"bad repo", func(c *connectors.Connection) { c.Source = &connectors.GitHubSource{Repo: "nope", Commit: sha} }, "source"},
+		{"short commit", func(c *connectors.Connection) { c.Source = &githublink.Source{Repo: src.Repo, Commit: "3f2a"} }, "source.commit"},
+		{"bad repo", func(c *connectors.Connection) { c.Source = &githublink.Source{Repo: "nope", Commit: sha} }, "source"},
 		{"no version", func(c *connectors.Connection) { c.Version = "" }, "version"},
 		{"no digest", func(c *connectors.Connection) { c.Digest = "" }, "digest"},
 		{"track", func(c *connectors.Connection) { c.Track = "minor" }, "track"},

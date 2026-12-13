@@ -19,7 +19,8 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
-	"github.com/trebi-ai/trebi/internal/connectors/ghfake"
+	"github.com/trebi-ai/trebi/internal/githublink"
+	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/registry"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -251,7 +252,7 @@ func TestInstallReleaseThroughAPI(t *testing.T) {
 	svc.WithInstall(connectors.InstallConfig{
 		Catalog:   fakeCatalog{versions: []registry.IndexVersion{{Version: "1.0.0"}}, files: demoFiles("demo")},
 		GitHubURL: missing.URL,
-		GitHubAPI: gh.API.URL,
+		GitHub:    githublink.NewClient(nil, gh.API.URL, nil),
 	})
 	c, err := svc.Install(ctx, connectors.InstallRequest{Name: "demo"})
 	if err != nil {

@@ -1,4 +1,7 @@
-package connectors
+// Package githublink reads one folder of a GitHub repository by a link: it
+// resolves the link to a commit, downloads the folder, and checks for a new
+// commit. Connectors and templates share it.
+package githublink
 
 import (
 	"archive/tar"
@@ -25,54 +28,64 @@ import (
 	"sync"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/platform"
 )
 
 // Errors of a GitHub link. The API maps them to 404, 429, 502, and 413.
 var (
-	ErrSourceNotFound    = errors.New("source not found")
-	ErrSourceRateLimited = errors.New("source rate limited")
-	ErrSourceUnavailable = errors.New("source unavailable")
-	ErrSourceTooLarge    = errors.New("source too large")
+	ErrNotFound    = errors.New("source not found")
+	ErrRateLimited = errors.New("source rate limited")
+	ErrUnavailable = errors.New("source unavailable")
+	ErrTooLarge    = errors.New("source too large")
 )
 
-// Limits of one folder download.
+// Limits bound one folder download. A zero field is no limit. Archive bounds
+// the packed download; Size and Entries bound the unpacked folder.
+type Limits struct {
+	Archive int64
+	Size    int64
+	Entries int
+}
+
+// DefaultLimits are the limits of a connector folder.
+var DefaultLimits = Limits{Archive: 64 << 20, Size: 256 << 20, Entries: 20000}
+
 const (
-	maxArchive  = 64 << 20
-	maxUnpacked = 256 << 20
-	maxEntries  = 20000
 	maxRefTries = 4
 	maxManifest = 1 << 20
+	maxAsset    = 256 << 20 // one release asset
 )
 
-const defaultGitHubAPI = "https://api.github.com"
+// DefaultAPI is the GitHub API URL.
+const DefaultAPI = "https://api.github.com"
 
-// EnvGitHubAPI points links at a fixture server. Only trebi-eval sets it.
-const EnvGitHubAPI = "TREBI_EVAL_GITHUB_API"
+// EnvAPI points links at a fixture server. Only trebi-eval sets it.
+const EnvAPI = "TREBI_EVAL_GITHUB_API"
 
 var (
-	ghOwnerRE  = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
-	ghRepoRE   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
-	ghCommitRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	ghOwnerRE = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+	ghRepoRE  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+	commitRE  = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
 // ghLoginTTL is how long a gh token stays cached.
 const ghLoginTTL = 10 * time.Minute
 
-// GitHubSource is one folder of one GitHub repository at one commit.
-type GitHubSource struct {
+// Source is one folder of one GitHub repository at one commit.
+type Source struct {
 	Repo   string `yaml:"repo" json:"repo"`                     // owner/name
 	Path   string `yaml:"path,omitempty" json:"path,omitempty"` // folder in the repo; "" is the root
 	Ref    string `yaml:"ref,omitempty" json:"ref,omitempty"`   // branch or tag that the user gave; "" is the default branch
 	Commit string `yaml:"commit" json:"commit"`                 // 40 hex; the pin
 }
 
-// ParseGitHubLink reads a GitHub link. Commit stays "". For a tree or blob
+// Parse reads a GitHub link. Commit stays "". For a tree or blob
 // link, the ref and the path are not clear until Resolve, so the second
 // result holds their segments; it is nil for the other forms.
-func ParseGitHubLink(s string) (GitHubSource, []string, error) {
+func Parse(s string) (Source, []string, error) {
 	s = strings.TrimSpace(s)
-	var src GitHubSource
+	var src Source
 	var refPath []string
 	var msg string
 	switch {
@@ -89,13 +102,13 @@ func ParseGitHubLink(s string) (GitHubSource, []string, error) {
 		}
 	}
 	if msg != "" {
-		return GitHubSource{}, nil, &ValidationError{Name: "link", Fields: []FieldError{{Field: "url", Message: msg}}}
+		return Source{}, nil, &manifest.ValidationError{Name: "link", Fields: []manifest.FieldError{{Field: "url", Message: msg}}}
 	}
 	return src, refPath, nil
 }
 
 // Validate checks the form of the set fields.
-func (g GitHubSource) Validate() error {
+func (g Source) Validate() error {
 	owner, name, ok := strings.Cut(g.Repo, "/")
 	switch {
 	case !ok || !ghOwnerRE.MatchString(owner):
@@ -106,14 +119,14 @@ func (g GitHubSource) Validate() error {
 		return fmt.Errorf("folder %q must be a clean path in the repository", g.Path)
 	case strings.ContainsAny(g.Ref, " ~^:?*[\\") || strings.Contains(g.Ref, ".."):
 		return fmt.Errorf("ref %q is not a git ref", g.Ref)
-	case g.Commit != "" && !ghCommitRE.MatchString(g.Commit):
+	case g.Commit != "" && !commitRE.MatchString(g.Commit):
 		return fmt.Errorf("commit %q must be 40 hex characters", g.Commit)
 	}
 	return nil
 }
 
 // URL is the web link of the folder: at the commit, else at the ref.
-func (g GitHubSource) URL() string {
+func (g Source) URL() string {
 	u := "https://github.com/" + g.Repo
 	at := g.Commit
 	if at == "" {
@@ -132,40 +145,44 @@ func (g GitHubSource) URL() string {
 	return u
 }
 
-// pinned reports whether the user linked a commit, so no update applies. An
+// Pinned reports whether the user linked a commit, so no update applies. An
 // empty ref follows the default branch.
-func (g GitHubSource) pinned() bool { return ghCommitRE.MatchString(g.Ref) }
+func (g Source) Pinned() bool { return commitRE.MatchString(g.Ref) }
 
-// SourceError is a GitHub failure with the text for the user. Token reports
+// ValidCommit reports whether s is a full commit sha.
+func ValidCommit(s string) bool { return commitRE.MatchString(s) }
+
+// Error is a GitHub failure with the text for the user. Token reports
 // whether the request used a login.
-type SourceError struct {
+type Error struct {
 	Kind       error
 	Message    string
 	Token      bool
 	RetryAfter time.Duration
 }
 
-func (e *SourceError) Error() string { return e.Message }
+func (e *Error) Error() string { return e.Message }
 
-func (e *SourceError) Unwrap() error { return e.Kind }
+func (e *Error) Unwrap() error { return e.Kind }
 
-// GitHubLogin gives the token of the existing GitHub login, or "".
-type GitHubLogin interface {
+// Login gives the token of the existing GitHub login, or "".
+type Login interface {
 	Token(ctx context.Context) (string, error)
 	Forget()
 }
 
-// GitHubClient reads commits and archives from the GitHub API.
-type GitHubClient struct {
+// Client reads commits and archives from the GitHub API.
+type Client struct {
 	http  *http.Client
 	api   string
-	login GitHubLogin // nil: no login
+	login Login // nil: no login
 	log   *slog.Logger
 }
 
-// NewGitHubClient builds a client. An empty api is https://api.github.com;
-// a nil http is a 10 min client.
-func NewGitHubClient(c *http.Client, api string, login GitHubLogin) *GitHubClient {
+// NewClient builds a client. An empty api is https://api.github.com;
+// a nil http is a 10 min client. A client for another API URL (a fixture
+// server) never gets the login.
+func NewClient(c *http.Client, api string, login Login) *Client {
 	if c == nil {
 		c = &http.Client{Timeout: 10 * time.Minute}
 	}
@@ -175,14 +192,20 @@ func NewGitHubClient(c *http.Client, api string, login GitHubLogin) *GitHubClien
 	cl.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	api = strings.TrimRight(api, "/")
 	if api == "" {
-		api = defaultGitHubAPI
+		api = DefaultAPI
 	}
-	return &GitHubClient{http: &cl, api: api, login: login, log: slog.Default().With("source", "github")}
+	if api != DefaultAPI {
+		login = nil
+	}
+	return &Client{http: &cl, api: api, login: login, log: slog.Default().With("source", "github")}
 }
+
+// API returns the API URL of the client.
+func (g *Client) API() string { return g.api }
 
 // Resolve fills Ref, Path, and Commit. refPath holds the segments of a tree
 // link; the shortest ref candidate that GitHub knows wins.
-func (g *GitHubClient) Resolve(ctx context.Context, src GitHubSource, refPath []string) (GitHubSource, error) {
+func (g *Client) Resolve(ctx context.Context, src Source, refPath []string) (Source, error) {
 	if refPath == nil {
 		sha, err := g.commit(ctx, src.Repo, src.Ref)
 		if err != nil {
@@ -194,7 +217,7 @@ func (g *GitHubClient) Resolve(ctx context.Context, src GitHubSource, refPath []
 	for i := 1; i <= len(refPath) && i <= maxRefTries; i++ {
 		ref := strings.Join(refPath[:i], "/")
 		sha, err := g.commit(ctx, src.Repo, ref)
-		if errors.Is(err, ErrSourceNotFound) {
+		if errors.Is(err, ErrNotFound) {
 			continue
 		}
 		if err != nil {
@@ -207,15 +230,15 @@ func (g *GitHubClient) Resolve(ctx context.Context, src GitHubSource, refPath []
 }
 
 // Head returns the commit of src.Ref now.
-func (g *GitHubClient) Head(ctx context.Context, src GitHubSource) (string, error) {
+func (g *Client) Head(ctx context.Context, src Source) (string, error) {
 	return g.commit(ctx, src.Repo, src.Ref)
 }
 
-// Manifest reads trebi-connector.yaml of the folder at commit.
-func (g *GitHubClient) Manifest(ctx context.Context, src GitHubSource, commit string) ([]byte, error) {
-	p := "trebi-connector.yaml"
+// File reads one file of the folder at commit.
+func (g *Client) File(ctx context.Context, src Source, commit, name string) ([]byte, error) {
+	p := name
 	if src.Path != "" {
-		p = src.Path + "/" + p
+		p = src.Path + "/" + name
 	}
 	resp, err := g.get(ctx, "/repos/"+src.Repo+"/contents/"+escapeRef(p)+"?ref="+url.QueryEscape(commit), "application/vnd.github.raw")
 	if err != nil {
@@ -226,9 +249,9 @@ func (g *GitHubClient) Manifest(ctx context.Context, src GitHubSource, commit st
 }
 
 // Fetch downloads the archive of src.Commit and writes only src.Path into
-// dir. It returns the digest of the folder.
-func (g *GitHubClient) Fetch(ctx context.Context, src GitHubSource, dir string) (string, error) {
-	if !ghCommitRE.MatchString(src.Commit) {
+// dir, within lim. It returns the digest of the folder.
+func (g *Client) Fetch(ctx context.Context, src Source, dir string, lim Limits) (string, error) {
+	if !commitRE.MatchString(src.Commit) {
 		return "", fmt.Errorf("fetch %s: no commit", src.Repo)
 	}
 	resp, err := g.get(ctx, "/repos/"+src.Repo+"/tarball/"+src.Commit, "")
@@ -236,15 +259,15 @@ func (g *GitHubClient) Fetch(ctx context.Context, src GitHubSource, dir string) 
 		return "", err
 	}
 	defer resp.Body.Close()
-	body := &capReader{r: resp.Body, max: maxArchive}
+	body := &capReader{r: resp.Body, max: lim.Archive}
 	prefix := "*/"
 	if src.Path != "" {
 		prefix += src.Path + "/"
 	}
-	n, err := untarGz(body, dir, prefix, untarLimits{size: maxUnpacked, entries: maxEntries})
+	n, err := UntarGz(body, dir, prefix, lim)
 	if err != nil {
-		if errors.Is(err, ErrSourceTooLarge) {
-			return "", &SourceError{Kind: ErrSourceTooLarge, Message: "The folder is too large: " + err.Error()}
+		if errors.Is(err, ErrTooLarge) {
+			return "", &Error{Kind: ErrTooLarge, Message: "The folder is too large: " + err.Error()}
 		}
 		return "", err
 	}
@@ -256,7 +279,7 @@ func (g *GitHubClient) Fetch(ctx context.Context, src GitHubSource, dir string) 
 
 // ReleaseAsset downloads one asset of the release at tag through the API, so
 // a private repository works with the login. The asset host gets no token.
-func (g *GitHubClient) ReleaseAsset(ctx context.Context, repo, tag, name string) ([]byte, error) {
+func (g *Client) ReleaseAsset(ctx context.Context, repo, tag, name string) ([]byte, error) {
 	resp, err := g.get(ctx, "/repos/"+repo+"/releases/tags/"+escapeRef(tag), "application/vnd.github+json")
 	if err != nil {
 		return nil, err
@@ -270,7 +293,7 @@ func (g *GitHubClient) ReleaseAsset(ctx context.Context, repo, tag, name string)
 	err = json.NewDecoder(io.LimitReader(resp.Body, maxManifest)).Decode(&rel)
 	resp.Body.Close()
 	if err != nil {
-		return nil, fmt.Errorf("%w: release %s: %v", ErrSourceUnavailable, tag, err)
+		return nil, fmt.Errorf("%w: release %s: %v", ErrUnavailable, tag, err)
 	}
 	for _, a := range rel.Assets {
 		if a.Name != name {
@@ -281,13 +304,13 @@ func (g *GitHubClient) ReleaseAsset(ctx context.Context, repo, tag, name string)
 			return nil, err
 		}
 		defer resp.Body.Close()
-		return io.ReadAll(&capReader{r: resp.Body, max: maxRelease})
+		return io.ReadAll(&capReader{r: resp.Body, max: maxAsset})
 	}
 	return nil, fmt.Errorf("release %s has no file %s", tag, name)
 }
 
 // commit reads the sha of a ref; "" is the default branch.
-func (g *GitHubClient) commit(ctx context.Context, repo, ref string) (string, error) {
+func (g *Client) commit(ctx context.Context, repo, ref string) (string, error) {
 	if ref == "" {
 		ref = "HEAD"
 	}
@@ -300,10 +323,10 @@ func (g *GitHubClient) commit(ctx context.Context, repo, ref string) (string, er
 		SHA string `json:"sha"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxManifest)).Decode(&body); err != nil {
-		return "", fmt.Errorf("%w: commit %s: %v", ErrSourceUnavailable, ref, err)
+		return "", fmt.Errorf("%w: commit %s: %v", ErrUnavailable, ref, err)
 	}
-	if !ghCommitRE.MatchString(body.SHA) {
-		return "", fmt.Errorf("%w: commit %s has no sha", ErrSourceUnavailable, ref)
+	if !commitRE.MatchString(body.SHA) {
+		return "", fmt.Errorf("%w: commit %s has no sha", ErrUnavailable, ref)
 	}
 	return body.SHA, nil
 }
@@ -311,7 +334,7 @@ func (g *GitHubClient) commit(ctx context.Context, repo, ref string) (string, er
 // get runs one GET against the API. It follows redirects by hand, sends the
 // token only where tokenFor allows, and retries once after a 401 with a
 // fresh login.
-func (g *GitHubClient) get(ctx context.Context, p, accept string) (*http.Response, error) {
+func (g *Client) get(ctx context.Context, p, accept string) (*http.Response, error) {
 	resp, used, err := g.try(ctx, g.api+p, accept)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized && used {
 		resp.Body.Close()
@@ -319,7 +342,7 @@ func (g *GitHubClient) get(ctx context.Context, p, accept string) (*http.Respons
 		resp, used, err = g.try(ctx, g.api+p, accept)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrSourceUnavailable, err)
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	if resp.StatusCode == http.StatusOK {
 		return resp, nil
@@ -331,16 +354,16 @@ func (g *GitHubClient) get(ctx context.Context, p, accept string) (*http.Respons
 		return nil, sourceNotFound(used)
 	case (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) && rateLimited(resp.Header):
 		wait := retryAfter(resp.Header, time.Now())
-		return nil, &SourceError{Kind: ErrSourceRateLimited, Token: used, RetryAfter: wait,
+		return nil, &Error{Kind: ErrRateLimited, Token: used, RetryAfter: wait,
 			Message: fmt.Sprintf("GitHub limits the requests from this computer. Try again in %s.", wait.Round(time.Second))}
 	case resp.StatusCode == http.StatusForbidden:
 		return nil, sourceNotFound(used)
 	}
-	return nil, &SourceError{Kind: ErrSourceUnavailable, Token: used, Message: "GitHub is not available: " + resp.Status}
+	return nil, &Error{Kind: ErrUnavailable, Token: used, Message: "GitHub is not available: " + resp.Status}
 }
 
 // try runs the request and its redirects. It reports whether a token went.
-func (g *GitHubClient) try(ctx context.Context, target, accept string) (*http.Response, bool, error) {
+func (g *Client) try(ctx context.Context, target, accept string) (*http.Response, bool, error) {
 	used := false
 	for range 5 {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
@@ -375,7 +398,7 @@ func (g *GitHubClient) try(ctx context.Context, target, accept string) (*http.Re
 
 // tokenFor returns the login token for the API host and the codeload host,
 // else "".
-func (g *GitHubClient) tokenFor(ctx context.Context, u *url.URL) string {
+func (g *Client) tokenFor(ctx context.Context, u *url.URL) string {
 	if g.login == nil {
 		return ""
 	}
@@ -395,7 +418,7 @@ func (g *GitHubClient) tokenFor(ctx context.Context, u *url.URL) string {
 }
 
 // notFound is the not-found error with the login state of this client.
-func (g *GitHubClient) notFound(ctx context.Context) error {
+func (g *Client) notFound(ctx context.Context) error {
 	return sourceNotFound(g.tokenFor(ctx, &url.URL{Host: hostOf(g.api)}) != "")
 }
 
@@ -407,21 +430,18 @@ type capReader struct {
 }
 
 func (c *capReader) Read(p []byte) (int, error) {
+	if c.max <= 0 {
+		return c.r.Read(p)
+	}
 	if rest := c.max - c.n + 1; int64(len(p)) > rest {
 		p = p[:rest] // one byte past max shows that the stream is too long
 	}
 	n, err := c.r.Read(p)
 	c.n += int64(n)
 	if c.n > c.max {
-		return 0, fmt.Errorf("%w: the download is over %d MiB", ErrSourceTooLarge, c.max>>20)
+		return 0, fmt.Errorf("%w: the download is over %d MiB", ErrTooLarge, c.max>>20)
 	}
 	return n, err
-}
-
-// untarLimits bound one extract. A zero field is no limit.
-type untarLimits struct {
-	size    int64
-	entries int
 }
 
 // GHLogin reads the token of the GitHub CLI login on this computer.
@@ -456,30 +476,30 @@ func (l *GHLogin) Forget() {
 
 // parseURLLink reads a github.com link. The last result is the problem, or
 // "".
-func parseURLLink(s string) (GitHubSource, []string, string) {
+func parseURLLink(s string) (Source, []string, string) {
 	if !strings.Contains(s, "://") {
 		s = "https://" + s
 	}
 	u, err := url.Parse(s)
 	switch {
 	case err != nil:
-		return GitHubSource{}, nil, "is not a link"
+		return Source{}, nil, "is not a link"
 	case u.Scheme != "https" && u.Scheme != "http":
-		return GitHubSource{}, nil, "must be an https link"
+		return Source{}, nil, "must be an https link"
 	case !slices.Contains([]string{"github.com", "www.github.com"}, strings.ToLower(u.Hostname())):
-		return GitHubSource{}, nil, "Trebi reads only github.com links"
+		return Source{}, nil, "Trebi reads only github.com links"
 	case u.RawQuery != "" || u.User != nil:
-		return GitHubSource{}, nil, "must not have a query string"
+		return Source{}, nil, "must not have a query string"
 	}
 	segs := splitPath(u.Path)
 	if len(segs) < 2 {
-		return GitHubSource{}, nil, "needs an owner and a repository"
+		return Source{}, nil, "needs an owner and a repository"
 	}
 	refPath, problem := linkRefPath(segs)
 	if problem != "" {
-		return GitHubSource{}, nil, problem
+		return Source{}, nil, problem
 	}
-	return GitHubSource{Repo: segs[0] + "/" + strings.TrimSuffix(segs[1], ".git")}, refPath, ""
+	return Source{Repo: segs[0] + "/" + strings.TrimSuffix(segs[1], ".git")}, refPath, ""
 }
 
 // linkRefPath returns the segments after tree/ or blob/ of a link path. They
@@ -502,13 +522,13 @@ func linkRefPath(segs []string) ([]string, string) {
 }
 
 // parseShortLink reads owner/repo[/path][@ref].
-func parseShortLink(s string) (GitHubSource, string) {
+func parseShortLink(s string) (Source, string) {
 	body, ref, _ := strings.Cut(s, "@")
 	segs := splitPath(body)
 	if len(segs) < 2 || strings.ContainsAny(s, "?#:") {
-		return GitHubSource{}, "must be a github.com link or owner/repo[/folder][@ref]"
+		return Source{}, "must be a github.com link or owner/repo[/folder][@ref]"
 	}
-	return GitHubSource{Repo: segs[0] + "/" + strings.TrimSuffix(segs[1], ".git"), Path: strings.Join(segs[2:], "/"), Ref: ref}, ""
+	return Source{Repo: segs[0] + "/" + strings.TrimSuffix(segs[1], ".git"), Path: strings.Join(segs[2:], "/"), Ref: ref}, ""
 }
 
 // splitPath splits a slash path and drops the empty segments.
@@ -535,13 +555,13 @@ func hostOf(raw string) string {
 	return u.Host
 }
 
-// sourceNotFound is ErrSourceNotFound with the text for the user.
+// sourceNotFound is ErrNotFound with the text for the user.
 func sourceNotFound(token bool) error {
 	msg := "Trebi cannot open this link. The repository is private, or the branch or folder does not exist."
 	if !token {
 		msg += " Log in with the GitHub CLI on this computer to use a private repository."
 	}
-	return &SourceError{Kind: ErrSourceNotFound, Message: msg, Token: token}
+	return &Error{Kind: ErrNotFound, Message: msg, Token: token}
 }
 
 func rateLimited(h http.Header) bool {
@@ -571,12 +591,12 @@ func escapeRef(p string) string {
 	return strings.Join(segs, "/")
 }
 
-// untarGz unpacks a tar.gz stream into dir. Only the entries under prefix
+// UntarGz unpacks a tar.gz stream into dir. Only the entries under prefix
 // go, without the prefix; a "*/" at the start of prefix matches any top
 // folder. It refuses an absolute name, "..", and a symlink that leaves the
 // folder, and skips devices and FIFOs. It returns the count of entries
 // written.
-func untarGz(r io.Reader, dir, prefix string, lim untarLimits) (int, error) {
+func UntarGz(r io.Reader, dir, prefix string, lim Limits) (int, error) {
 	zr, err := gzip.NewReader(r)
 	if err != nil {
 		return 0, err
@@ -601,8 +621,8 @@ func untarGz(r io.Reader, dir, prefix string, lim untarLimits) (int, error) {
 		}
 		if hdr.Typeflag == tar.TypeReg {
 			total += hdr.Size
-			if lim.size > 0 && total > lim.size {
-				return n, fmt.Errorf("%w: the folder is over %d MiB", ErrSourceTooLarge, lim.size>>20)
+			if lim.Size > 0 && total > lim.Size {
+				return n, fmt.Errorf("%w: the folder is over %d MiB", ErrTooLarge, lim.Size>>20)
 			}
 		}
 		wrote, err := extractEntry(tr, hdr, name, filepath.Join(dir, filepath.FromSlash(name)))
@@ -613,8 +633,8 @@ func untarGz(r io.Reader, dir, prefix string, lim untarLimits) (int, error) {
 			continue
 		}
 		n++
-		if lim.entries > 0 && n > lim.entries {
-			return n, fmt.Errorf("%w: the folder has over %d files", ErrSourceTooLarge, lim.entries)
+		if lim.Entries > 0 && n > lim.Entries {
+			return n, fmt.Errorf("%w: the folder has over %d files", ErrTooLarge, lim.Entries)
 		}
 	}
 }
@@ -766,4 +786,18 @@ func ghToken(ctx context.Context) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// lookPath finds cmd on the given PATH, or returns "".
+func lookPath(cmd, path string) string {
+	for _, dir := range filepath.SplitList(path) {
+		p := filepath.Join(dir, cmd)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			return p
+		}
+	}
+	if p, err := exec.LookPath(cmd); err == nil && path == "" {
+		return p
+	}
+	return ""
 }

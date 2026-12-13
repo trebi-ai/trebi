@@ -14,6 +14,7 @@ import (
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
+	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"gopkg.in/yaml.v3"
 )
@@ -64,7 +65,7 @@ type Connection struct {
 	From     string             `yaml:"from" json:"from"`
 	Version  string             `yaml:"version,omitempty" json:"version,omitempty"`
 	Digest   string             `yaml:"digest,omitempty" json:"digest,omitempty"`
-	Source   *GitHubSource      `yaml:"source,omitempty" json:"source,omitempty"`
+	Source   *githublink.Source `yaml:"source,omitempty" json:"source,omitempty"`
 	Track    manifest.Track     `yaml:"track,omitempty" json:"track,omitempty"`
 	Inputs   map[string]string  `yaml:"inputs,omitempty" json:"inputs,omitempty"`
 	Patch    map[string]any     `yaml:"patch,omitempty" json:"patch,omitempty"`
@@ -501,7 +502,7 @@ func (c Connection) validateGitHub(add func(field, msg string)) {
 	switch {
 	case c.Source == nil:
 		add("source", "required for from: github")
-	case !ghCommitRE.MatchString(c.Source.Commit):
+	case !githublink.ValidCommit(c.Source.Commit):
 		add("source.commit", "must be 40 hex characters")
 	default:
 		if err := c.Source.Validate(); err != nil {
