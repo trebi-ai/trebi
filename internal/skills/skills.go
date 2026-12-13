@@ -24,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/store"
+	"gopkg.in/yaml.v3"
 )
 
 // Provenance for skills (D8).
@@ -778,29 +779,86 @@ func hashDir(dir string) string {
 }
 
 func frontmatter(md string) (meta map[string]string, body string) {
-	meta = map[string]string{}
-	body = md
 	trimmed := strings.TrimSpace(md)
 	if !strings.HasPrefix(trimmed, "---") {
-		return meta, md
+		return map[string]string{}, md
 	}
 	rest := strings.TrimPrefix(trimmed, "---")
 	parts := strings.SplitN(rest, "\n---", 2)
 	if len(parts) != 2 {
-		return meta, md
+		return map[string]string{}, md
 	}
-	for _, line := range strings.Split(parts[0], "\n") {
+	if meta, ok := frontmatterYAML(parts[0]); ok {
+		return meta, parts[1]
+	}
+	return frontmatterLines(parts[0]), parts[1]
+}
+
+// frontmatterYAML keeps the top-level keys with a scalar value, as written ("1.10" stays "1.10").
+func frontmatterYAML(block string) (map[string]string, bool) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(block), &doc); err != nil {
+		return nil, false
+	}
+	meta := map[string]string{}
+	if len(doc.Content) == 0 {
+		return meta, true
+	}
+	m := doc.Content[0]
+	if m.Kind != yaml.MappingNode {
+		return nil, false
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k, v := m.Content[i], m.Content[i+1]
+		key := strings.ToLower(strings.TrimSpace(k.Value))
+		if key == "" || v.Kind != yaml.ScalarNode {
+			continue
+		}
+		meta[key] = strings.TrimSpace(v.Value)
+	}
+	return meta, true
+}
+
+// frontmatterLines reads front matter that is not valid YAML, such as "description: Use when: x".
+// It reads block scalars (">", "|") and skips the indented lines of nested keys.
+func frontmatterLines(block string) map[string]string {
+	meta := map[string]string{}
+	lines := strings.Split(block, "\n")
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if line == "" || line[0] == ' ' || line[0] == '\t' || line[0] == '#' {
+			continue
+		}
 		key, val, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
 		}
 		key = strings.ToLower(strings.TrimSpace(key))
-		val = strings.Trim(strings.TrimSpace(val), `"'`)
-		if key != "" {
-			meta[key] = val
+		val = strings.TrimSpace(val)
+		if key == "" {
+			continue
 		}
+		if val != "" && (val[0] == '>' || val[0] == '|') && len(strings.Trim(val[1:], "+-0123456789")) == 0 {
+			meta[key], i = blockScalar(lines, i, val[0])
+			continue
+		}
+		meta[key] = strings.Trim(val, `"'`)
 	}
-	return meta, parts[1]
+	return meta
+}
+
+// blockScalar reads the indented lines after lines[i]. It returns the text and the index of the last line it read.
+func blockScalar(lines []string, i int, style byte) (string, int) {
+	var text []string
+	for i+1 < len(lines) && (strings.TrimSpace(lines[i+1]) == "" || lines[i+1][0] == ' ' || lines[i+1][0] == '\t') {
+		i++
+		text = append(text, strings.TrimSpace(lines[i]))
+	}
+	sep := " "
+	if style == '|' {
+		sep = "\n"
+	}
+	return strings.TrimSpace(strings.Join(text, sep)), i
 }
 
 func firstLine(s string) string {
@@ -815,7 +873,7 @@ func firstLine(s string) string {
 
 func skillDescription(md string) string {
 	meta, body := frontmatter(md)
-	if d := strings.TrimSpace(meta["description"]); d != "" {
+	if d := strings.Join(strings.Fields(meta["description"]), " "); d != "" {
 		return d
 	}
 	return firstLine(body)
