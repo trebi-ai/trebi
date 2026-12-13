@@ -19,16 +19,23 @@ import (
 )
 
 func (s *Server) routeTemplates(mux *http.ServeMux) {
-	mux.HandleFunc("GET /v1/templates", s.handleTemplatesList)
-	mux.HandleFunc("POST /v1/templates", s.handleTemplateCreate)
-	mux.HandleFunc("GET /v1/templates/{name}", s.handleTemplateGet)
-	mux.HandleFunc("PUT /v1/templates/{name}", s.handleTemplatePut)
-	mux.HandleFunc("PATCH /v1/templates/{name}", s.handleTemplatePatch)
-	mux.HandleFunc("DELETE /v1/templates/{name}", s.handleTemplateDelete)
-	mux.HandleFunc("POST /v1/templates/{name}/copy", s.handleTemplateCopy)
-	mux.HandleFunc("POST /v1/templates/{name}/jobs", s.handleTemplateJobAdd)
-	mux.HandleFunc("PUT /v1/templates/{name}/jobs/{job}", s.handleTemplateJobPut)
-	mux.HandleFunc("DELETE /v1/templates/{name}/jobs/{job}", s.handleTemplateJobDelete)
+	for _, r := range []struct {
+		pattern string
+		handler http.HandlerFunc
+	}{
+		{"GET /v1/templates", s.handleTemplatesList},
+		{"POST /v1/templates", s.handleTemplateCreate},
+		{"GET /v1/templates/{name}", s.handleTemplateGet},
+		{"PUT /v1/templates/{name}", s.handleTemplatePut},
+		{"PATCH /v1/templates/{name}", s.handleTemplatePatch},
+		{"DELETE /v1/templates/{name}", s.handleTemplateDelete},
+		{"POST /v1/templates/{name}/copy", s.handleTemplateCopy},
+		{"POST /v1/templates/{name}/jobs", s.handleTemplateJobAdd},
+		{"PUT /v1/templates/{name}/jobs/{job}", s.handleTemplateJobPut},
+		{"DELETE /v1/templates/{name}/jobs/{job}", s.handleTemplateJobDelete},
+	} {
+		mux.HandleFunc(r.pattern, r.handler)
+	}
 }
 
 // writeTemplateErr maps the errors of the templates service.
@@ -82,7 +89,7 @@ func (s *Server) findTemplate(w http.ResponseWriter, r *http.Request, write bool
 		t, err = s.ws.Templates().Get(r.Context(), wsID, source, r.PathValue("name"))
 	}
 	var inv *templates.InvalidError
-	if err != nil && !(errors.As(err, &inv) && t != nil) {
+	if err != nil && (!errors.As(err, &inv) || t == nil) {
 		writeTemplateErr(w, err)
 		return nil, false
 	}

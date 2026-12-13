@@ -98,38 +98,43 @@ func templateCommand() *cli.Command {
 				Flags:  []cli.Flag{templateWorkspaceFlag(), yesFlag("required; deletes the template folder")},
 				Action: runTemplateDelete,
 			},
-			{
-				Name:  "job",
-				Usage: "jobs of a template",
-				Commands: []*cli.Command{
-					{
-						Name: "add", ArgsUsage: "<name> <job>", Usage: "add a job from --file (JOB.md) or --prompt",
-						Flags: []cli.Flag{
-							templateWorkspaceFlag(),
-							&cli.StringFlag{Name: "file", Usage: "JOB.md path"},
-							&cli.StringFlag{Name: "prompt", Usage: "job prompt"},
-							&cli.StringFlag{Name: "title", Usage: "display title"},
-							&cli.StringFlag{Name: "description", Usage: "one line about the job"},
-							ifMatchFlag(),
-						},
-						Action: runTemplateJobAdd,
-					},
-					{
-						Name: "set", ArgsUsage: "<name> <job>", Usage: "replace JOB.md of a job",
-						Flags:  []cli.Flag{templateWorkspaceFlag(), &cli.StringFlag{Name: "file", Usage: "JOB.md path"}, ifMatchFlag()},
-						Action: runTemplateJobSet,
-					},
-					{
-						Name: "delete", ArgsUsage: "<name> <job>", Usage: "remove a job; linked jobs become own copies",
-						Flags:  []cli.Flag{templateWorkspaceFlag(), yesFlag("required; removes the job folder"), ifMatchFlag()},
-						Action: runTemplateJobDelete,
-					},
-				},
-			},
+			templateJobCommand(),
 			{
 				Name:     "file",
 				Usage:    "files in a template folder (skills, MEMORY.md, scripts)",
 				Commands: fileActionCommands("template", runTemplateFileList, runTemplateFileGet, runTemplateFilePut, runTemplateFileRemove),
+			},
+		},
+	}
+}
+
+// templateJobCommand is the "template job" group.
+func templateJobCommand() *cli.Command {
+	return &cli.Command{
+		Name:  "job",
+		Usage: "jobs of a template",
+		Commands: []*cli.Command{
+			{
+				Name: "add", ArgsUsage: "<name> <job>", Usage: "add a job from --file (JOB.md) or --prompt",
+				Flags: []cli.Flag{
+					templateWorkspaceFlag(),
+					&cli.StringFlag{Name: "file", Usage: "JOB.md path"},
+					&cli.StringFlag{Name: "prompt", Usage: "job prompt"},
+					&cli.StringFlag{Name: "title", Usage: "display title"},
+					&cli.StringFlag{Name: "description", Usage: "one line about the job"},
+					ifMatchFlag(),
+				},
+				Action: runTemplateJobAdd,
+			},
+			{
+				Name: "set", ArgsUsage: "<name> <job>", Usage: "replace JOB.md of a job",
+				Flags:  []cli.Flag{templateWorkspaceFlag(), &cli.StringFlag{Name: "file", Usage: "JOB.md path"}, ifMatchFlag()},
+				Action: runTemplateJobSet,
+			},
+			{
+				Name: "delete", ArgsUsage: "<name> <job>", Usage: "remove a job; linked jobs become own copies",
+				Flags:  []cli.Flag{templateWorkspaceFlag(), yesFlag("required; removes the job folder"), ifMatchFlag()},
+				Action: runTemplateJobDelete,
 			},
 		},
 	}
@@ -278,42 +283,12 @@ func runTemplateSet(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	save := request.TemplateSave{IfMatch: c.String("if-match")}
-	if path := c.String("file"); path != "" {
-		text, err := readFileOrStdin(path)
-		if err != nil {
-			return err
-		}
-		save.Content = &text
+	save, err := templateSaveOf(c)
+	if err != nil {
+		return err
 	}
-	for _, pair := range c.StringSlice("job") {
-		job, path, ok := strings.Cut(pair, "=")
-		if !ok || job == "" || path == "" {
-			return fmt.Errorf("--job %q: want <job>=<file>", pair)
-		}
-		text, err := readFileOrStdin(path)
-		if err != nil {
-			return err
-		}
-		if save.Jobs == nil {
-			save.Jobs = map[string]*string{}
-		}
-		save.Jobs[job] = &text
-	}
-	for _, job := range c.StringSlice("remove-job") {
-		if save.Jobs == nil {
-			save.Jobs = map[string]*string{}
-		}
-		if save.Jobs[job] != nil {
-			return fmt.Errorf("job %q is in --job and in --remove-job", job)
-		}
-		save.Jobs[job] = nil
-	}
-	if save.Content == nil && save.Jobs == nil {
-		return fmt.Errorf("give --file, --job, or --remove-job")
-	}
-	if len(c.StringSlice("remove-job")) > 0 {
-		if save.Confirm, err = confirmYes(c, "removes the jobs "+strings.Join(c.StringSlice("remove-job"), ", ")+" from template "+ref.Name); err != nil {
+	if removed := c.StringSlice("remove-job"); len(removed) > 0 {
+		if save.Confirm, err = confirmYes(c, "removes the jobs "+strings.Join(removed, ", ")+" from template "+ref.Name); err != nil {
 			return err
 		}
 	}
@@ -327,6 +302,45 @@ func runTemplateSet(_ context.Context, c *cli.Command) error {
 	}
 	fmt.Fprintf(outWriter(c), "saved template %s at revision %s\n", mapStr(out, "name"), mapStr(out, "revision"))
 	return nil
+}
+
+// templateSaveOf reads --file, --job, and --remove-job into one save.
+func templateSaveOf(c *cli.Command) (request.TemplateSave, error) {
+	save := request.TemplateSave{IfMatch: c.String("if-match")}
+	if path := c.String("file"); path != "" {
+		text, err := readFileOrStdin(path)
+		if err != nil {
+			return save, err
+		}
+		save.Content = &text
+	}
+	for _, pair := range c.StringSlice("job") {
+		job, path, ok := strings.Cut(pair, "=")
+		if !ok || job == "" || path == "" {
+			return save, fmt.Errorf("--job %q: want <job>=<file>", pair)
+		}
+		text, err := readFileOrStdin(path)
+		if err != nil {
+			return save, err
+		}
+		if save.Jobs == nil {
+			save.Jobs = map[string]*string{}
+		}
+		save.Jobs[job] = &text
+	}
+	for _, job := range c.StringSlice("remove-job") {
+		if save.Jobs == nil {
+			save.Jobs = map[string]*string{}
+		}
+		if save.Jobs[job] != nil {
+			return save, fmt.Errorf("job %q is in --job and in --remove-job", job)
+		}
+		save.Jobs[job] = nil
+	}
+	if save.Content == nil && save.Jobs == nil {
+		return save, fmt.Errorf("give --file, --job, or --remove-job")
+	}
+	return save, nil
 }
 
 func runTemplatePatch(_ context.Context, c *cli.Command) error {

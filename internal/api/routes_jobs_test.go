@@ -1171,19 +1171,6 @@ func jobHandoffWire(t *testing.T, base, wsID string) map[string]any {
 	return g
 }
 
-// writeLinked writes a template with one job, a linked agent, and a linked job.
-func writeLinked(t *testing.T, wsDir string) {
-	t.Helper()
-	writeTestFile(t, filepath.Join(wsDir, "templates", "planner", "TEMPLATE.md"),
-		"---\ntitle: Planner\ninputs:\n  - key: tone\n    required: true\ndefaults:\n  harness: fake\n---\n\nYou are {{agent_title}}.\n")
-	writeTestFile(t, filepath.Join(wsDir, "templates", "planner", "jobs", "weekly", "JOB.md"),
-		"---\ntitle: Weekly\n---\n\nPlan the week in a {{input.tone}} tone.\n")
-	writeTestFile(t, filepath.Join(wsDir, "agents", "cmo", "AGENT.md"),
-		"---\ndescription: Growth lead.\ntemplate:\n  ref: planner\n  inputs:\n    tone: warm\n---\n\nAsk the CFO.\n")
-	writeTestFile(t, filepath.Join(wsDir, "agents", "cmo", "weekly", "JOB.md"),
-		"---\ntemplate: planner/weekly\n---\n\nSkip holidays.\n")
-}
-
 func TestDryRunLinkedJobPrompt(t *testing.T) {
 	_, base, _ := startAPI(t)
 	wsDir := t.TempDir()
@@ -1223,4 +1210,17 @@ func TestJobGetTemplateBlock(t *testing.T) {
 	if tpl["ref"] != "planner" || agent["harness_source"] != "template" {
 		t.Fatalf("agent = %v", agent)
 	}
+}
+
+// writeLinked writes a template with one job, a linked agent, and a linked job.
+func writeLinked(t *testing.T, wsDir string) {
+	t.Helper()
+	writeTestFile(t, filepath.Join(wsDir, "templates", "planner", "TEMPLATE.md"),
+		"---\ntitle: Planner\ninputs:\n  - key: tone\n    required: true\ndefaults:\n  harness: fake\n---\n\nYou are {{agent_title}}.\n")
+	writeTestFile(t, filepath.Join(wsDir, "templates", "planner", "jobs", "weekly", "JOB.md"),
+		"---\ntitle: Weekly\n---\n\nPlan the week in a {{input.tone}} tone.\n")
+	writeTestFile(t, filepath.Join(wsDir, "agents", "cmo", "AGENT.md"),
+		"---\ndescription: Growth lead.\ntemplate:\n  ref: planner\n  inputs:\n    tone: warm\n---\n\nAsk the CFO.\n")
+	writeTestFile(t, filepath.Join(wsDir, "agents", "cmo", "weekly", "JOB.md"),
+		"---\ntemplate: planner/weekly\n---\n\nSkip holidays.\n")
 }

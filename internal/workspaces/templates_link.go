@@ -694,22 +694,11 @@ func (s *Service) RelinkJob(ctx context.Context, workspaceID, name string, o Rel
 	if j.UnlinkedFrom == nil {
 		return fmt.Errorf("%w: %s", ErrNotUnlinked, name)
 	}
-	ref := cmp.Or(strings.TrimSpace(o.Ref), j.UnlinkedFrom.Ref)
-	tplName, jobName, ok := strings.Cut(ref, "/")
-	if !ok || jobName == "" {
-		return fmt.Errorf("%w: %q must look like <template>/<job>", ErrTemplateJobUnknown, ref)
-	}
-	if owner := s.ownerJob(ctx, ws, *row, nil); owner == nil || owner.Link == nil || owner.Link.Ref != tplName {
-		return fmt.Errorf("%w: the agent of %s does not link to %q", ErrMismatch, name, tplName)
-	}
-	t, err := s.linkTemplate(ctx, ws.ID, tplName)
+	t, tj, err := s.relinkTarget(ctx, ws, row, j, o.Ref)
 	if err != nil {
 		return err
 	}
-	tj := t.JobNamed(jobName)
-	if tj == nil {
-		return fmt.Errorf("%w: %q has no job %q", ErrTemplateJobUnknown, tplName, jobName)
-	}
+	tplName, jobName := t.Name, tj.Name
 	keys, err := relinkJobKeys(j, t, tj)
 	if err != nil {
 		return err
@@ -729,6 +718,28 @@ func (s *Service) RelinkJob(ctx context.Context, workspaceID, name string, o Rel
 		s.log.Warn("template.layout", "job", row.Name, "template", t.Name, "err", err)
 	}
 	return nil
+}
+
+// relinkTarget finds the template and the template job that an unlinked job
+// links to again. The ref is empty for the job that it came from.
+func (s *Service) relinkTarget(ctx context.Context, ws *Workspace, row *JobRow, j *job.Job, ref string) (*templates.Template, *templates.Job, error) {
+	ref = cmp.Or(strings.TrimSpace(ref), j.UnlinkedFrom.Ref)
+	tplName, jobName, ok := strings.Cut(ref, "/")
+	if !ok || jobName == "" {
+		return nil, nil, fmt.Errorf("%w: %q must look like <template>/<job>", ErrTemplateJobUnknown, ref)
+	}
+	if owner := s.ownerJob(ctx, ws, *row, nil); owner == nil || owner.Link == nil || owner.Link.Ref != tplName {
+		return nil, nil, fmt.Errorf("%w: the agent of %s does not link to %q", ErrMismatch, row.Name, tplName)
+	}
+	t, err := s.linkTemplate(ctx, ws.ID, tplName)
+	if err != nil {
+		return nil, nil, err
+	}
+	tj := t.JobNamed(jobName)
+	if tj == nil {
+		return nil, nil, fmt.Errorf("%w: %q has no job %q", ErrTemplateJobUnknown, tplName, jobName)
+	}
+	return t, tj, nil
 }
 
 // relinkJobKeys sets the link and drops the own values that only repeat the

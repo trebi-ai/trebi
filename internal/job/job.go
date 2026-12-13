@@ -529,25 +529,6 @@ func (j *Job) OwnerKit() *KitYAML {
 	return &kit
 }
 
-// kitSources says where each default-tier kit field came from: the template
-// or the agent. A field with no value has no entry.
-func kitSources(kit *KitYAML, l *Link) map[string]string {
-	out := map[string]string{}
-	set := func(field string, has bool) {
-		switch {
-		case !has:
-		case l != nil && l.Sources[field] == ChoiceTemplate:
-			out[field] = ChoiceTemplate
-		default:
-			out[field] = ChoiceAgent
-		}
-	}
-	set("connectors", len(kit.Connectors) > 0)
-	set("skills", len(kit.Skills) > 0)
-	set("skill_policy", kit.SkillPolicy != nil)
-	return out
-}
-
 // Sources of a resolved harness, model, or effort value. A model or effort
 // of a backup harness has the source ChoiceBackup.
 const (
@@ -1642,6 +1623,25 @@ func NormalizeFolder(v string) (string, error) {
 func SendModesOf(raw any) map[string]SendMode {
 	_, send, _ := connectorEntries("connectors", raw)
 	return send
+}
+
+// kitSources says where each default-tier kit field came from: the template
+// or the agent. A field with no value has no entry.
+func kitSources(kit *KitYAML, l *Link) map[string]string {
+	out := map[string]string{}
+	set := func(field string, has bool) {
+		switch {
+		case !has:
+		case l != nil && l.Sources[field] == ChoiceTemplate:
+			out[field] = ChoiceTemplate
+		default:
+			out[field] = ChoiceAgent
+		}
+	}
+	set("connectors", len(kit.Connectors) > 0)
+	set("skills", len(kit.Skills) > 0)
+	set("skill_policy", kit.SkillPolicy != nil)
+	return out
 }
 
 // connectorEntries reads a connectors list: each item is a connection slug or

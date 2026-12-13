@@ -4930,10 +4930,6 @@ func AgentTemplateInputs(workspaceID, name string, inputs map[string]*string, if
 	return HTTPRequest{Method: "PATCH", Path: BuildAgentGetPath(workspaceID, name) + "/template", Body: map[string]any{"inputs": inputs}, IfMatch: ifMatch}
 }
 
-func jobLinkPath(name, workspace, verb string) string {
-	return withQuery("/v1/jobs/"+url.PathEscape(name)+"/"+verb, workspaceQ(workspace))
-}
-
 // JobUnlink builds POST /v1/jobs/{name}/unlink.
 func JobUnlink(name, workspace string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: jobLinkPath(name, workspace, "unlink"), Body: map[string]any{}}
@@ -4954,4 +4950,8 @@ func JobRelink(name, workspace string, moveToNotes bool, ref string) HTTPRequest
 // JobTemplate builds GET /v1/jobs/{name}/template.
 func JobTemplate(name, workspace string) HTTPRequest {
 	return HTTPRequest{Method: "GET", Path: jobLinkPath(name, workspace, "template")}
+}
+
+func jobLinkPath(name, workspace, verb string) string {
+	return withQuery("/v1/jobs/"+url.PathEscape(name)+"/"+verb, workspaceQ(workspace))
 }

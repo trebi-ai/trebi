@@ -22,34 +22,6 @@ const (
 	linkedJ = "---\ntemplate: planner/weekly\n---\n\nSkip holidays.\n"
 )
 
-func linkedFiles(extra map[string]string) map[string]string {
-	files := map[string]string{
-		"templates/planner/TEMPLATE.md":        tplFile,
-		"templates/planner/jobs/weekly/JOB.md": tplJob,
-		"agents/cmo/AGENT.md":                  linkedA,
-		"agents/cmo/weekly/JOB.md":             linkedJ,
-	}
-	for k, v := range extra {
-		files[k] = v
-	}
-	return files
-}
-
-func rowOf(t *testing.T, svc *workspaces.Service, wsID, name string) workspaces.JobRow {
-	t.Helper()
-	rows, err := svc.ListJobs(context.Background(), wsID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range rows {
-		if r.Name == name {
-			return r
-		}
-	}
-	t.Fatalf("no row %q in %v", name, rows)
-	return workspaces.JobRow{}
-}
-
 func TestIndexHarnessFromTemplate(t *testing.T) {
 	t.Parallel()
 	svc, wsID, wsPath := wakeFixture(t, linkedFiles(nil))
@@ -465,6 +437,34 @@ func TestUnlinkRelinkAgent(t *testing.T) {
 	if err != nil || len(users.Agents) != 1 || len(users.Jobs) != 1 {
 		t.Fatalf("users = %+v, %v", users, err)
 	}
+}
+
+func rowOf(t *testing.T, svc *workspaces.Service, wsID, name string) workspaces.JobRow {
+	t.Helper()
+	rows, err := svc.ListJobs(context.Background(), wsID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Name == name {
+			return r
+		}
+	}
+	t.Fatalf("no row %q in %v", name, rows)
+	return workspaces.JobRow{}
+}
+
+func linkedFiles(extra map[string]string) map[string]string {
+	files := map[string]string{
+		"templates/planner/TEMPLATE.md":        tplFile,
+		"templates/planner/jobs/weekly/JOB.md": tplJob,
+		"agents/cmo/AGENT.md":                  linkedA,
+		"agents/cmo/weekly/JOB.md":             linkedJ,
+	}
+	for k, v := range extra {
+		files[k] = v
+	}
+	return files
 }
 
 func readWS(t *testing.T, wsPath string, rel ...string) string {

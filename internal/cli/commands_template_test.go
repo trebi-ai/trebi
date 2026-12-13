@@ -20,34 +20,6 @@ type tplStub struct {
 	srv  *httptest.Server
 }
 
-func newTplStub(t *testing.T) *tplStub {
-	t.Helper()
-	t.Setenv("TREBI_HOME", t.TempDir())
-	s := &tplStub{}
-	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		body := map[string]any{}
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		s.mu.Lock()
-		s.seen = append(s.seen, request.HTTPRequest{Method: r.Method, Path: r.URL.RequestURI(), Body: body, IfMatch: r.Header.Get("If-Match")})
-		s.mu.Unlock()
-		switch {
-		case r.URL.Path == "/v1/workspaces":
-			_ = json.NewEncoder(w).Encode(map[string]any{"workspaces": []any{map[string]any{"id": "ws1", "name": "one"}}})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/templates/sales-rep":
-			_ = json.NewEncoder(w).Encode(map[string]any{"name": "sales-rep", "source": "workspace", "revision": 3, "inputs": []any{
-				map[string]any{"key": "company", "label": "Company", "default": "Acme"},
-				map[string]any{"key": "tone", "label": "Tone", "default": "formal"},
-				map[string]any{"key": "owner", "label": "Owner"},
-			}})
-		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{"name": "sales-rep", "source": "workspace", "revision": 4})
-		}
-	}))
-	t.Cleanup(s.srv.Close)
-	return s
-}
-
 func (s *tplStub) client() *APIClient { return &APIClient{base: s.srv.URL, httpClient: s.srv.Client()} }
 
 // nonWorkspace counts the requests that are not reads of the workspace list.
@@ -193,4 +165,32 @@ func TestAgentLinkCLI(t *testing.T) {
 	if last := s.writes("POST")[2]; last.Path != "/v1/jobs/cmo%2Fweekly/unlink?workspace=ws1" && last.Path != "/v1/jobs/cmo/weekly/unlink?workspace=ws1" {
 		t.Fatalf("job unlink %+v", last)
 	}
+}
+
+func newTplStub(t *testing.T) *tplStub {
+	t.Helper()
+	t.Setenv("TREBI_HOME", t.TempDir())
+	s := &tplStub{}
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		body := map[string]any{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		s.mu.Lock()
+		s.seen = append(s.seen, request.HTTPRequest{Method: r.Method, Path: r.URL.RequestURI(), Body: body, IfMatch: r.Header.Get("If-Match")})
+		s.mu.Unlock()
+		switch {
+		case r.URL.Path == "/v1/workspaces":
+			_ = json.NewEncoder(w).Encode(map[string]any{"workspaces": []any{map[string]any{"id": "ws1", "name": "one"}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/templates/sales-rep":
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "sales-rep", "source": "workspace", "revision": 3, "inputs": []any{
+				map[string]any{"key": "company", "label": "Company", "default": "Acme"},
+				map[string]any{"key": "tone", "label": "Tone", "default": "formal"},
+				map[string]any{"key": "owner", "label": "Owner"},
+			}})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "sales-rep", "source": "workspace", "revision": 4})
+		}
+	}))
+	t.Cleanup(s.srv.Close)
+	return s
 }
