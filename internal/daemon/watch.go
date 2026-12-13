@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,10 +14,12 @@ import (
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -32,6 +35,7 @@ func (c *ControlPlane) watchWorkspaces(ctx context.Context) {
 	pending := map[string]struct{}{}
 	pendingDirs := map[string]struct{}{}
 	pendingSkills := map[skills.Ref]struct{}{}
+	pendingTemplates := map[templates.Target]struct{}{}
 	watched := map[string]struct{}{}
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -63,6 +67,19 @@ func (c *ControlPlane) watchWorkspaces(ctx context.Context) {
 				continue
 			}
 			if ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Remove|fsnotify.Rename) == 0 {
+				continue
+			}
+			// A template folder syncs by its own path; discovery never sees it.
+			if tg, ok := c.templateTarget(ctx, ev.Name); ok {
+				if ev.Op&fsnotify.Create != 0 {
+					if st, err := os.Stat(ev.Name); err == nil && st.IsDir() {
+						if _, seen := watched[ev.Name]; !seen && w != nil && w.Add(ev.Name) == nil {
+							watched[ev.Name] = struct{}{}
+						}
+					}
+				}
+				pendingTemplates[tg] = struct{}{}
+				debounce.Reset(fsnotifyDebounce)
 				continue
 			}
 			if ref, ok := c.Skills.RefFor(ctx, ev.Name); ok {
@@ -105,6 +122,10 @@ func (c *ControlPlane) watchWorkspaces(ctx context.Context) {
 					c.log.Debug("skill reload", "skill", ref.String(), "error", err)
 				}
 			}
+			for tg := range pendingTemplates {
+				c.syncTemplate(ctx, tg)
+			}
+			clear(pendingTemplates)
 			clear(pending)
 			clear(pendingDirs)
 			clear(pendingSkills)
@@ -181,6 +202,37 @@ func (c *ControlPlane) syncWatchPaths(ctx context.Context, w *fsnotify.Watcher, 
 	}
 	for _, dir := range c.Skills.WatchDirs(ctx) {
 		add(dir)
+	}
+	for _, dir := range c.Workspaces.Templates().WatchDirs(ctx) {
+		add(dir)
+	}
+}
+
+// templateTarget maps a path under a templates folder to its template.
+func (c *ControlPlane) templateTarget(ctx context.Context, path string) (templates.Target, bool) {
+	if name, ok := templates.NameUnder(home.TemplatesDir(), path); ok {
+		return templates.Target{Source: templates.SourceGlobal, Name: name}, true
+	}
+	list, err := c.Workspaces.List(ctx)
+	if err != nil {
+		return templates.Target{}, false
+	}
+	for _, ws := range list {
+		if name, ok := templates.NameUnder(filepath.Join(ws.Path, job.TemplatesDir), path); ok {
+			return templates.Target{Source: templates.SourceWorkspace, WorkspaceID: ws.ID, Name: name}, true
+		}
+	}
+	return templates.Target{}, false
+}
+
+// syncTemplate stores the change of one template folder. A gone folder and a
+// folder with an error keep their last stored read.
+func (c *ControlPlane) syncTemplate(ctx context.Context, tg templates.Target) {
+	if name := tg.Name; templates.ValidName(name) != nil {
+		return
+	}
+	if _, _, err := c.Workspaces.Templates().SyncKey(ctx, tg.Source, tg.WorkspaceID, tg.Name); err != nil && !errors.Is(err, templates.ErrNotFound) {
+		c.log.Debug("template sync", "template", tg.Name, "error", err)
 	}
 }
 

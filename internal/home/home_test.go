@@ -134,3 +134,11 @@ func TestEnsureDirsSelfBin(t *testing.T) {
 		t.Fatalf("self bin dir: %v", err)
 	}
 }
+
+func TestTemplatesDirUnderBase(t *testing.T) {
+	SetBase(t.TempDir())
+	t.Cleanup(func() { SetBase("") })
+	if got, want := TemplatesDir(), filepath.Join(Base(), "templates"); got != want {
+		t.Fatalf("TemplatesDir() = %q, want %q", got, want)
+	}
+}

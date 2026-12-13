@@ -1,6 +1,7 @@
 package job_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -709,5 +710,34 @@ func TestDiscoverReservedAssistantAgent(t *testing.T) {
 	}
 	if len(disc.Agents) != 1 || !strings.Contains(disc.Agents[0].ParseError, "reserved") {
 		t.Fatalf("agents=%+v want the reserved-name error", disc.Agents)
+	}
+}
+
+func TestDiscoverSkipsTemplates(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeJob(t, filepath.Join(root, "agents", "a", "j"))
+	tplJob := filepath.Join(root, "templates", "x", "jobs", "y")
+	writeJob(t, tplJob)
+	writeFile(t, filepath.Join(root, "templates", "x", "TEMPLATE.md"), "---\ntitle: X\n---\n")
+	writeJob(t, filepath.Join(root, "agents", "a", "templates", "z"))
+
+	disc, err := job.Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range disc.Jobs {
+		if strings.Contains(j.FilePath, filepath.Join(root, "templates")) {
+			t.Fatalf("indexed a template job: %s", j.FilePath)
+		}
+	}
+	if len(disc.Jobs) != 2 {
+		t.Fatalf("jobs=%v want the two outside the templates folder", jobNames(disc.Jobs))
+	}
+	if _, err := job.DiscoverPath(root, filepath.Join(tplJob, "JOB.md")); !errors.Is(err, job.ErrTemplatePath) {
+		t.Fatalf("DiscoverPath = %v, want ErrTemplatePath", err)
+	}
+	if _, err := job.DiscoverPath(root, filepath.Join(root, "templatesx", "JOB.md")); errors.Is(err, job.ErrTemplatePath) {
+		t.Fatal("a sibling folder with the same prefix is not a template path")
 	}
 }

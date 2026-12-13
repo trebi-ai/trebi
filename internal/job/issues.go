@@ -37,6 +37,14 @@ const (
 	CodeSendToolHidden        = "send_tool_hidden"
 	CodeSendModeUnused        = "send_mode_unused"
 	CodeEmailHTMLByHand       = "email_html_by_hand"
+
+	// Codes of the link of an agent or a job to a template.
+	CodeTemplateUnknown         = "template_unknown"
+	CodeTemplateJobUnknown      = "template_job_unknown"
+	CodeTemplateMismatch        = "template_mismatch"
+	CodeTemplateInputMissing    = "template_input_missing"
+	CodeTemplateInputUndeclared = "template_input_undeclared"
+	CodeTemplateFileInvalid     = "template_file_invalid"
 )
 
 // Issue is one problem of a job file. Path names the key, for example

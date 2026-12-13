@@ -594,6 +594,7 @@ func (c *ControlPlane) Start(parent context.Context) {
 	}
 	c.syncEmailAddresses(ctx)
 	c.syncMachine(ctx) // a new workspace then gets the self machine
+	c.syncTemplates(ctx)
 	if err := c.importMemoryLogs(ctx); err != nil {
 		c.log.Warn("journal import", "err", err)
 	}
@@ -1264,4 +1265,17 @@ func userTimeZone() string {
 		return platform.LocalTimeZone()
 	}
 	return cfg.User.TimeZoneOrLocal()
+}
+
+// syncTemplates reads each template folder at start, for changes made while
+// the daemon was down.
+func (c *ControlPlane) syncTemplates(ctx context.Context) {
+	ids, err := c.Workspaces.Templates().SyncAll(ctx)
+	if err != nil {
+		c.log.Warn("templates sync", "err", err)
+		return
+	}
+	if len(ids) > 0 {
+		c.log.Info("templates sync", "changed", len(ids))
+	}
 }

@@ -1,6 +1,7 @@
 package moves
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -82,4 +83,103 @@ func TestUpgradeArtifactRows(t *testing.T) {
 		f[0]["size_bytes"] != int64(5) || f[0]["mime"] != "text/html" {
 		t.Fatalf("file row %v", f[0])
 	}
+}
+
+func TestMoveKeepsTemplateOffers(t *testing.T) {
+	ctx := context.Background()
+	src, dst := openMoveStore(t), openMoveStore(t)
+	for _, q := range []string{
+		`INSERT INTO job_index (id, workspace_id, name, path, kind, updated_at) VALUES ('agt_1', 'w1', 'a', '/w1/agents/a/AGENT.md', 'agent', 't')`,
+		`INSERT INTO job_index (id, workspace_id, name, path, kind, updated_at) VALUES ('agt_2', 'w2', 'b', '/w2/agents/b/AGENT.md', 'agent', 't')`,
+		`INSERT INTO template_offers (agent_id, template_id, job, offered_at) VALUES ('agt_1', 'tpl_1', 'ci', 't')`,
+		`INSERT INTO template_offers (agent_id, template_id, job, offered_at) VALUES ('agt_2', 'tpl_1', 'ci', 't')`,
+	} {
+		if _, err := src.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copyTable(t, src, dst, "job_index", "w1")
+	if n := copyTable(t, src, dst, "template_offers", "w1"); n != 1 {
+		t.Fatalf("moved %d offers, want 1", n)
+	}
+	if ok, err := dst.TemplateOffered(ctx, "agt_1", "tpl_1", "ci"); err != nil || !ok {
+		t.Fatalf("offer of the moved agent: %v %v", ok, err)
+	}
+	if ok, _ := dst.TemplateOffered(ctx, "agt_2", "tpl_1", "ci"); ok {
+		t.Fatal("the offer of another workspace moved")
+	}
+}
+
+func TestMoveSkipsInstalledTemplates(t *testing.T) {
+	ctx := context.Background()
+	src, dst := openMoveStore(t), openMoveStore(t)
+	for _, q := range []string{
+		`INSERT INTO templates (id, name, source, workspace_id, path, hash, revision, snapshot_json, updated_at) VALUES ('tpl_a', 'a', 'workspace', 'w1', '/w1/templates/a', 'h', 3, '{}', 't')`,
+		`INSERT INTO templates (id, name, source, workspace_id, path, hash, revision, snapshot_json, updated_at) VALUES ('tpl_b', 'b', 'installed', 'w1', '/pkg/b', 'h', 1, '{}', 't')`,
+		`INSERT INTO templates (id, name, source, workspace_id, path, hash, revision, snapshot_json, updated_at) VALUES ('tpl_c', 'c', 'workspace', 'w2', '/w2/templates/c', 'h', 1, '{}', 't')`,
+		`INSERT INTO templates (id, name, source, workspace_id, path, hash, revision, snapshot_json, updated_at) VALUES ('tpl_g', 'g', 'global', '', '/home/templates/g', 'h', 1, '{}', 't')`,
+	} {
+		if _, err := src.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := copyTable(t, src, dst, "templates", "w1"); n != 1 {
+		t.Fatalf("moved %d templates, want 1", n)
+	}
+	row, err := dst.TemplateByID(ctx, "tpl_a")
+	if err != nil || row.Path != "" || row.Revision != 3 {
+		t.Fatalf("moved row %+v err %v", row, err)
+	}
+	if _, err := dst.TemplateByID(ctx, "tpl_b"); err == nil {
+		t.Fatal("an installed template moved")
+	}
+}
+
+func openMoveStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+func specOf(t *testing.T, name string) tableSpec {
+	t.Helper()
+	for _, sp := range tables {
+		if sp.name == name {
+			return sp
+		}
+	}
+	t.Fatalf("no move rule for %s", name)
+	return tableSpec{}
+}
+
+// copyTable moves the rows of one table from src to dst, as pack and restore do.
+func copyTable(t *testing.T, src, dst *store.Store, name, wsID string) int {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := src.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	sp := specOf(t, name)
+	rows, err := selectRows(ctx, tx, sp, wsID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := dst.DB().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := insertRows(ctx, out, sp, rows, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

@@ -96,6 +96,13 @@ func IndexFingerprint(workspacePath string, otherWorkspaceRoots ...string) (stri
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// TemplatesDir is the folder name of the agent templates of a workspace. It
+// is in the workspace root, and discovery does not enter it.
+const TemplatesDir = "templates"
+
+// ErrTemplatePath is the error of a path under <workspace>/templates/.
+var ErrTemplatePath = errors.New("a file under templates/ belongs to a template, not to a job")
+
 // DiscoverPath parses one index-relevant file in a workspace. A missing file
 // returns (nil, nil). Non-definition files return (nil, nil).
 func DiscoverPath(workspacePath, filePath string, otherWorkspaceRoots ...string) (*Job, error) {
@@ -106,6 +113,9 @@ func DiscoverPath(workspacePath, filePath string, otherWorkspaceRoots ...string)
 		}
 	}
 	dv := &discovery{workspacePath: workspacePath, skipRoots: skipRoots, seenAgents: map[string]bool{}}
+	if rel, err := filepath.Rel(filepath.Join(workspacePath, TemplatesDir), filePath); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, ErrTemplatePath
+	}
 	if _, err := os.Stat(filePath); err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -136,6 +146,10 @@ func (dv *discovery) skipDir(path, name string) bool {
 	}
 	if path == dv.workspacePath {
 		return false
+	}
+	// The agent templates of the workspace are not jobs.
+	if name == TemplatesDir && filepath.Dir(path) == dv.workspacePath {
+		return true
 	}
 	// Registered nested workspace root (B10).
 	if dv.skipRoots[filepath.Clean(path)] {
