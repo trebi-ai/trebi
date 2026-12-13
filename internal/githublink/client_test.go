@@ -126,7 +126,7 @@ func TestGitHubFetchFolder(t *testing.T) {
 	c := NewClient(nil, gh.API.URL, nil)
 	src := Source{Repo: "o/r", Ref: "main", Path: "tool", Commit: sha}
 	dir := t.TempDir()
-	digest, err := c.Fetch(context.Background(), src, dir, DefaultLimits)
+	digest, err := c.Fetch(context.Background(), src, dir, DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,12 +148,12 @@ func TestGitHubFetchFolder(t *testing.T) {
 	// The same files with another compression give the same digest.
 	gh.Compression(gzip.BestCompression)
 	dir2 := t.TempDir()
-	digest2, err := c.Fetch(context.Background(), src, dir2, DefaultLimits)
+	digest2, err := c.Fetch(context.Background(), src, dir2, DefaultLimits())
 	if err != nil || digest2 != digest || !strings.HasPrefix(digest, "sha256:") {
 		t.Fatalf("digest %s vs %s: %v", digest, digest2, err)
 	}
 	// A folder that is not in the tree is not found.
-	if _, err := c.Fetch(context.Background(), Source{Repo: "o/r", Path: "nope", Commit: sha}, t.TempDir(), DefaultLimits); !errors.Is(err, ErrNotFound) {
+	if _, err := c.Fetch(context.Background(), Source{Repo: "o/r", Path: "nope", Commit: sha}, t.TempDir(), DefaultLimits()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing folder: %v", err)
 	}
 }
@@ -216,7 +216,7 @@ func TestGitHubToken(t *testing.T) {
 	// With a login, the token goes to the API and the codeload host only.
 	login := newFakeLogin("tok")
 	c := fixtureClient(gh.API.URL, login)
-	if _, err := c.Fetch(context.Background(), Source{Repo: "o/priv", Commit: sha}, t.TempDir(), DefaultLimits); err != nil {
+	if _, err := c.Fetch(context.Background(), Source{Repo: "o/priv", Commit: sha}, t.TempDir(), DefaultLimits()); err != nil {
 		t.Fatal(err)
 	}
 	reqs := gh.Requests()
@@ -308,20 +308,6 @@ func TestGitHubManifestAndHead(t *testing.T) {
 	}
 }
 
-func newFakeLogin(tok string) *fakeLogin {
-	l := &fakeLogin{}
-	l.token.Store(tok)
-	return l
-}
-
-// fixtureClient is a client with a login for a fixture server. NewClient
-// drops the login for such a server, so the test sets it.
-func fixtureClient(api string, l Login) *Client {
-	c := NewClient(nil, api, nil)
-	c.login = l
-	return c
-}
-
 func TestNewClientFixtureDropsLogin(t *testing.T) {
 	t.Parallel()
 	l := newFakeLogin("tok")
@@ -359,4 +345,18 @@ func TestFetchLimitsArgument(t *testing.T) {
 	if _, err := c.Fetch(context.Background(), src, t.TempDir(), Limits{Entries: 5, Size: 25}); err != nil {
 		t.Fatalf("within limits: %v", err)
 	}
+}
+
+func newFakeLogin(tok string) *fakeLogin {
+	l := &fakeLogin{}
+	l.token.Store(tok)
+	return l
+}
+
+// fixtureClient is a client with a login for a fixture server. NewClient
+// drops the login for such a server, so the test sets it.
+func fixtureClient(api string, l Login) *Client {
+	c := NewClient(nil, api, nil)
+	c.login = l
+	return c
 }

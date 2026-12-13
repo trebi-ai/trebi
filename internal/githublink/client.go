@@ -48,8 +48,10 @@ type Limits struct {
 	Entries int
 }
 
-// DefaultLimits are the limits of a connector folder.
-var DefaultLimits = Limits{Archive: 64 << 20, Size: 256 << 20, Entries: 20000}
+// DefaultLimits returns the limits of a connector folder.
+func DefaultLimits() Limits {
+	return Limits{Archive: 64 << 20, Size: 256 << 20, Entries: 20000}
+}
 
 const (
 	maxRefTries = 4
@@ -474,63 +476,6 @@ func (l *GHLogin) Forget() {
 	l.mu.Unlock()
 }
 
-// parseURLLink reads a github.com link. The last result is the problem, or
-// "".
-func parseURLLink(s string) (Source, []string, string) {
-	if !strings.Contains(s, "://") {
-		s = "https://" + s
-	}
-	u, err := url.Parse(s)
-	switch {
-	case err != nil:
-		return Source{}, nil, "is not a link"
-	case u.Scheme != "https" && u.Scheme != "http":
-		return Source{}, nil, "must be an https link"
-	case !slices.Contains([]string{"github.com", "www.github.com"}, strings.ToLower(u.Hostname())):
-		return Source{}, nil, "Trebi reads only github.com links"
-	case u.RawQuery != "" || u.User != nil:
-		return Source{}, nil, "must not have a query string"
-	}
-	segs := splitPath(u.Path)
-	if len(segs) < 2 {
-		return Source{}, nil, "needs an owner and a repository"
-	}
-	refPath, problem := linkRefPath(segs)
-	if problem != "" {
-		return Source{}, nil, problem
-	}
-	return Source{Repo: segs[0] + "/" + strings.TrimSuffix(segs[1], ".git")}, refPath, ""
-}
-
-// linkRefPath returns the segments after tree/ or blob/ of a link path. They
-// hold the ref and the folder, which only the API can split.
-func linkRefPath(segs []string) ([]string, string) {
-	var refPath []string
-	switch {
-	case len(segs) == 2:
-	case len(segs) >= 4 && segs[2] == "tree":
-		refPath = segs[3:]
-	case len(segs) >= 5 && segs[2] == "blob":
-		refPath = segs[3 : len(segs)-1] // the folder of the file
-	default:
-		return nil, "must link to a repository or a folder in it"
-	}
-	if slices.Contains(refPath, "..") || slices.Contains(refPath, ".") {
-		return nil, "must not have . or .. in the path"
-	}
-	return refPath, ""
-}
-
-// parseShortLink reads owner/repo[/path][@ref].
-func parseShortLink(s string) (Source, string) {
-	body, ref, _ := strings.Cut(s, "@")
-	segs := splitPath(body)
-	if len(segs) < 2 || strings.ContainsAny(s, "?#:") {
-		return Source{}, "must be a github.com link or owner/repo[/folder][@ref]"
-	}
-	return Source{Repo: segs[0] + "/" + strings.TrimSuffix(segs[1], ".git"), Path: strings.Join(segs[2:], "/"), Ref: ref}, ""
-}
-
 // splitPath splits a slash path and drops the empty segments.
 func splitPath(p string) []string {
 	var out []string
@@ -637,6 +582,63 @@ func UntarGz(r io.Reader, dir, prefix string, lim Limits) (int, error) {
 			return n, fmt.Errorf("%w: the folder has over %d files", ErrTooLarge, lim.Entries)
 		}
 	}
+}
+
+// parseURLLink reads a github.com link. The last result is the problem, or
+// "".
+func parseURLLink(s string) (Source, []string, string) {
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	u, err := url.Parse(s)
+	switch {
+	case err != nil:
+		return Source{}, nil, "is not a link"
+	case u.Scheme != "https" && u.Scheme != "http":
+		return Source{}, nil, "must be an https link"
+	case !slices.Contains([]string{"github.com", "www.github.com"}, strings.ToLower(u.Hostname())):
+		return Source{}, nil, "Trebi reads only github.com links"
+	case u.RawQuery != "" || u.User != nil:
+		return Source{}, nil, "must not have a query string"
+	}
+	segs := splitPath(u.Path)
+	if len(segs) < 2 {
+		return Source{}, nil, "needs an owner and a repository"
+	}
+	refPath, problem := linkRefPath(segs)
+	if problem != "" {
+		return Source{}, nil, problem
+	}
+	return Source{Repo: segs[0] + "/" + strings.TrimSuffix(segs[1], ".git")}, refPath, ""
+}
+
+// linkRefPath returns the segments after tree/ or blob/ of a link path. They
+// hold the ref and the folder, which only the API can split.
+func linkRefPath(segs []string) ([]string, string) {
+	var refPath []string
+	switch {
+	case len(segs) == 2:
+	case len(segs) >= 4 && segs[2] == "tree":
+		refPath = segs[3:]
+	case len(segs) >= 5 && segs[2] == "blob":
+		refPath = segs[3 : len(segs)-1] // the folder of the file
+	default:
+		return nil, "must link to a repository or a folder in it"
+	}
+	if slices.Contains(refPath, "..") || slices.Contains(refPath, ".") {
+		return nil, "must not have . or .. in the path"
+	}
+	return refPath, ""
+}
+
+// parseShortLink reads owner/repo[/path][@ref].
+func parseShortLink(s string) (Source, string) {
+	body, ref, _ := strings.Cut(s, "@")
+	segs := splitPath(body)
+	if len(segs) < 2 || strings.ContainsAny(s, "?#:") {
+		return Source{}, "must be a github.com link or owner/repo[/folder][@ref]"
+	}
+	return Source{Repo: segs[0] + "/" + strings.TrimSuffix(segs[1], ".git"), Path: strings.Join(segs[2:], "/"), Ref: ref}, ""
 }
 
 // extractEntry writes one folder, file, or link that stays inside. It

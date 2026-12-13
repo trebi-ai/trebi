@@ -612,7 +612,7 @@ func (a *archiveFiles) add(name string, mode os.FileMode, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if a.size += int64(len(b)); a.size > maxRelease || len(a.all) >= githublink.DefaultLimits.Entries {
+	if a.size += int64(len(b)); a.size > maxRelease || len(a.all) >= githublink.DefaultLimits().Entries {
 		return fmt.Errorf("%s is too large", a.asset)
 	}
 	dir, base := path.Split(name)
