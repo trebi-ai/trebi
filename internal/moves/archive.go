@@ -154,6 +154,9 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "journal", where: byWS, drop: []string{"seq"}},
 	{name: "questions", where: byWS},
 	{name: "question_messages", where: inQuestions},
+	// Only workspace templates move. The path is local, and the next sync writes it again. The folder of an installed template stays on the source.
+	{name: "templates", where: byWS + ` AND source != 'installed'`, clear: map[string]any{"path": ""}},
+	{name: "template_offers", where: `agent_id IN (SELECT id FROM job_index WHERE workspace_id = ?)`},
 }
 
 // skipped are the tables that stay on the source.

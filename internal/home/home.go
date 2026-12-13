@@ -59,6 +59,9 @@ func SecretsDir() string { return filepath.Join(Base(), "secrets") }
 func SecretsPendingDir() string { return filepath.Join(SecretsDir(), ".pending") }
 func SkillsDir() string         { return filepath.Join(Base(), "skills") }
 
+// TemplatesDir holds the global agent templates, one folder for each.
+func TemplatesDir() string { return filepath.Join(Base(), "templates") }
+
 // CloudLinkPendingPath holds the open link request (cloudlink, link by email).
 func CloudLinkPendingPath() string { return filepath.Join(Base(), "cloud", "pending.json") }
 
@@ -190,6 +193,7 @@ func EnsureDirs() error {
 	dirs := []string{
 		Base(),
 		SkillsDir(),
+		TemplatesDir(),
 		filepath.Join(VisorDir(), "harness"),
 		BinDir(),
 		SelfBinDir(),

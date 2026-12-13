@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 100
+const SchemaVersion = 101
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -388,6 +388,35 @@ func migrations() []string {
 			PRIMARY KEY (question_id, message_id)
 		);
 		CREATE INDEX question_messages_message ON question_messages(instance, message_id);`,
+		// 101: agent templates. The snapshot is the last good read of a template folder; a template_offers row keeps a template job that Trebi offered to an agent once. The job_index and runs columns hold the link of a job to its template.
+		`CREATE TABLE templates (
+			id            TEXT PRIMARY KEY,
+			name          TEXT NOT NULL,
+			source        TEXT NOT NULL,
+			workspace_id  TEXT NOT NULL DEFAULT '',
+			path          TEXT NOT NULL DEFAULT '',
+			hash          TEXT NOT NULL,
+			revision      INTEGER NOT NULL,
+			snapshot_json TEXT NOT NULL,
+			updated_at    TEXT NOT NULL
+		);
+		CREATE UNIQUE INDEX templates_key ON templates(source, workspace_id, name);
+		CREATE TABLE template_offers (
+			agent_id    TEXT NOT NULL,
+			template_id TEXT NOT NULL,
+			job         TEXT NOT NULL,
+			offered_at  TEXT NOT NULL,
+			PRIMARY KEY (agent_id, template_id, job)
+		);
+		ALTER TABLE job_index ADD COLUMN template_id TEXT NOT NULL DEFAULT '';
+		ALTER TABLE job_index ADD COLUMN template_ref TEXT NOT NULL DEFAULT '';
+		ALTER TABLE job_index ADD COLUMN template_rev INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE job_index ADD COLUMN unlinked_ref TEXT NOT NULL DEFAULT '';
+		ALTER TABLE job_index ADD COLUMN harness_source TEXT NOT NULL DEFAULT '';
+		ALTER TABLE runs ADD COLUMN template_id TEXT NOT NULL DEFAULT '';
+		ALTER TABLE runs ADD COLUMN template_ref TEXT NOT NULL DEFAULT '';
+		ALTER TABLE runs ADD COLUMN template_title TEXT NOT NULL DEFAULT '';
+		ALTER TABLE runs ADD COLUMN template_revision INTEGER NOT NULL DEFAULT 0;`,
 	}
 }
 

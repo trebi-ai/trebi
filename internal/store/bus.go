@@ -343,7 +343,12 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		// state
 		{Name: "state.changed", Bus: true, Log: true},
 		{Name: "state.swept", Bus: false, Log: true},
-		{Name: "template.installed", Bus: false, Log: true},
+		// agent templates: the entity is the template, or the linked agent or job
+		{Name: "template.created", Bus: true, Log: true},
+		{Name: "template.updated", Bus: true, Log: true},
+		{Name: "template.deleted", Bus: true, Log: true},
+		{Name: "template.linked", Bus: true, Log: true},
+		{Name: "template.unlinked", Bus: true, Log: true},
 		// file
 		{Name: "file.created", Bus: true, Log: true},
 		{Name: "file.updated", Bus: true, Log: true},

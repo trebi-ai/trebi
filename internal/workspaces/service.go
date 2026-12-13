@@ -29,6 +29,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/templates"
 	"gopkg.in/yaml.v3"
 )
 
@@ -107,14 +108,30 @@ type Service struct {
 
 	routeMu     sync.Mutex        // each read-modify-write of a routes file
 	routeWrites map[string]string // routes file path -> hash of the last API write
+
+	templates *templates.Service
 }
 
 // New creates a workspace service.
 func New(st *store.Store) *Service {
-	return &Service{
+	s := &Service{
 		st: st, log: slog.Default().With("source", "workspaces"),
 		fp: map[string]string{}, jobs: map[string][]*job.Job{},
 	}
+	s.templates = templates.New(st, s)
+	return s
+}
+
+// Templates is the service of the agent templates.
+func (s *Service) Templates() *templates.Service { return s.templates }
+
+// WorkspaceRoot gives the folder of a workspace to the templates service.
+func (s *Service) WorkspaceRoot(ctx context.Context, workspaceID string) (string, error) {
+	ws, err := s.Get(ctx, workspaceID)
+	if err != nil {
+		return "", err
+	}
+	return ws.Path, nil
 }
 
 // SetStateBriefer wires the state block of agent wakes.
