@@ -283,6 +283,51 @@ func TestPipelineManualOutcome(t *testing.T) {
 	}
 }
 
+// TestRouteToLinkedJobInputs proves that a route to a linked job reads the
+// inputs of the template job.
+func TestRouteToLinkedJobInputs(t *testing.T) {
+	st, ws, svc := openStack(t)
+	ctx := context.Background()
+	wsPath := filepath.Join(home.Base(), "ws")
+	files := map[string]string{
+		"templates/mail/TEMPLATE.md":      "---\ntitle: Mail\n---\n\nYou answer mail.\n",
+		"templates/mail/jobs/auto/JOB.md": "---\ntitle: Auto\ninputs:\n  body: {type: string, label: Email text, required: true}\n---\n\nReply to {{body}}.\n",
+		"agents/mailer/AGENT.md":          "---\nharness: fake\ntemplate:\n  ref: mail\n---\n",
+		"agents/mailer/auto/JOB.md":       "---\ntemplate: mail/auto\n---\n",
+	}
+	for rel, md := range files {
+		p := filepath.Join(wsPath, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(md), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	routingtest.Write(t, wsPath, "email", routing.File{Mode: routing.ModeOff, Routes: []routing.Route{
+		{Job: "mailer/auto", Gets: routing.GetsEveryMessage},
+	}})
+	w, err := ws.Add(ctx, wsPath, "linked-ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.RebuildIndex(ctx, w); err != nil {
+		t.Fatal(err)
+	}
+	id, err := svc.InjectNative(ctx, "email", map[string]any{"subject": "hi"}, connectors.NativeMeta{SourceID: "m1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var o, msg string
+	if err := st.DB().QueryRow(`SELECT outcome, COALESCE(error_message,'') FROM event_outcomes
+		WHERE event_id=? AND job_id=(SELECT id FROM job_index WHERE name='mailer/auto')`, id).Scan(&o, &msg); err != nil {
+		t.Fatal(err)
+	}
+	if o != "error" || msg != "Email text is empty" {
+		t.Fatalf("outcome %q message %q", o, msg)
+	}
+}
+
 // TestDraftGateEventThreadless proves a draft takes the lane rule of a
 // channel without threads.
 func TestDraftGateEventThreadless(t *testing.T) {

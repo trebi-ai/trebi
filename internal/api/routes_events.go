@@ -971,7 +971,7 @@ func (s *Server) ruleJob(ctx context.Context, g ruleGate) (*job.Job, workspaces.
 	if row.Kind != dispatch.KindJob {
 		return nil, workspaces.JobRow{}, nil
 	}
-	doc, err := readIndexedDoc(row.Path)
+	doc, err := s.readIndexedDoc(ctx, row)
 	if err != nil {
 		return nil, workspaces.JobRow{}, err
 	}

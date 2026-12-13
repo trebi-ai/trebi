@@ -148,6 +148,9 @@ type LaunchOpts struct {
 	// StateDecl is the state collections that the job declares. JobID is
 	// the state owner.
 	StateDecl map[string]state.Collection
+	// Template is the template that the job or agent links to. The launch
+	// fills it; nil for an own job.
+	Template *TemplateUse
 	// Kit is the owning agent's reusable run kit.
 	Kit *job.KitYAML
 	// JobSkills is the job's own preferred skill list.
@@ -389,6 +392,15 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 			return nil, "", fmt.Errorf("%w: %s", ErrBudgetExceeded, reason)
 		}
 	}
+	// A missing template stops the launch before it can replace a live run.
+	if err := s.resolveTemplate(ctx, &opts); err != nil {
+		var te *TemplateError
+		if errors.As(err, &te) {
+			run, ferr := s.FailBeforeLaunch(ctx, opts, EndTemplate, map[string]string{"code": te.Code, "message": te.Message})
+			return run, "", ferr
+		}
+		return nil, "", err
+	}
 	// Actions resolve before the overlap policy: a launch that then fails
 	// must not replace a live run.
 	if !opts.wantsFake() {
@@ -558,6 +570,9 @@ func (s *Service) open(ctx context.Context, opts LaunchOpts) (*Run, error) {
 	} else {
 		run, err = s.Reopen(ctx, opts.ReopenRunID, opts.CreateOpts)
 	}
+	if err == nil && opts.Template != nil && !opts.DryRun {
+		err = s.storeTemplate(ctx, run, opts.Template)
+	}
 	if err == nil && opts.FolderEnv != nil && !opts.DryRun {
 		s.noteFolderEnv(ctx, run.ID, opts.FolderEnv)
 	}
@@ -569,6 +584,17 @@ func (s *Service) open(ctx context.Context, opts LaunchOpts) (*Run, error) {
 		}
 	}
 	return run, err
+}
+
+// storeTemplate writes the template use into the run row and the timeline.
+func (s *Service) storeTemplate(ctx context.Context, run *Run, use *TemplateUse) error {
+	_, err := s.st.DB().ExecContext(ctx, `UPDATE runs SET template_id=?, template_ref=?, template_title=?, template_revision=? WHERE id=?`,
+		use.ID, use.Ref, use.Title, use.Revision, run.ID)
+	run.Template = use
+	if err == nil {
+		s.recordTemplate(ctx, run.ID, use)
+	}
+	return err
 }
 
 // noteFolderEnv logs the .env load of one launch, with key names only.

@@ -835,3 +835,52 @@ func TestDoctorWalkShared(t *testing.T) {
 		t.Fatalf("walks after a new call = %d", n)
 	}
 }
+
+func TestDoctorTemplateFindings(t *testing.T) {
+	home.SetBase(t.TempDir())
+	t.Cleanup(func() { home.SetBase("") })
+	dir := t.TempDir()
+	files := map[string]string{
+		"templates/planner/TEMPLATE.md":        "---\ntitle: Planner\ninputs:\n  - key: tone\n    required: true\n---\n\nUse a {{input.tone}} tone.\n",
+		"templates/planner/jobs/weekly/JOB.md": "---\ntitle: Weekly\n---\n\nPlan.\n",
+		"agents/cmo/AGENT.md":                  "---\ndescription: Growth.\ntemplate:\n  ref: planner\n  inputs:\n    extra: x\n---\n",
+		"agents/cmo/weekly/JOB.md":             "---\ntemplate: planner/weekly\n---\n",
+		"agents/cfo/AGENT.md":                  "---\ndescription: Money.\ntemplate:\n  ref: gone\n---\n",
+		"agents/cfo/close/JOB.md":              "---\ntemplate: gone/close\n---\n",
+	}
+	for rel, md := range files {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(md), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ws := workspaces.New(st)
+	w, err := ws.Add(t.Context(), dir, "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range agentKitFindings(st, nil, launchView(t, st)) {
+		if strings.HasPrefix(f.Code, "template_") {
+			got[f.ID] = f.Code + "/" + f.Severity
+		}
+	}
+	want := map[string]string{
+		"template-input-missing-" + w.ID + "-cmo-tone":                     "template_input_missing/error",
+		"template-input-undeclared-" + w.ID + "-cmo-template.inputs.extra": "template_input_undeclared/warn",
+		"template-unknown-" + w.ID + "-cfo":                                "template_unknown/error",
+	}
+	for id, v := range want {
+		if got[id] != v {
+			t.Errorf("finding %s = %q, want %q (all: %v)", id, got[id], v, got)
+		}
+	}
+}

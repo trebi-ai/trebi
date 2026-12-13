@@ -869,3 +869,66 @@ func TestQueueItemKeepsTrace(t *testing.T) {
 		t.Fatalf("plain item %+v %+v", plain, plain.Launch)
 	}
 }
+
+type fakeTemplates struct {
+	use *runs.TemplateUse
+	err error
+}
+
+func (f fakeTemplates) TemplateFor(context.Context, string) (*runs.TemplateUse, error) {
+	return f.use, f.err
+}
+
+func TestLaunchRecordsTemplate(t *testing.T) {
+	svc, ctx := openRuns(t)
+	use := &runs.TemplateUse{ID: "tpl_aaaaaaaaaa", Ref: "planner", Source: "workspace", Title: "Planner", Revision: 3}
+	svc.WithTemplates(fakeTemplates{use: use})
+	run, _, err := svc.CreateAndLaunch(ctx, runs.LaunchOpts{
+		CreateOpts: runs.CreateOpts{WorkspaceID: "ws", JobID: "jb_1", JobName: "demo", Harness: "fake", Reason: runs.ReasonManual},
+		Prompt:     "go", FakeCommand: []string{"sh", "-c", `echo "$TREBI_RUN_COMPLETE"`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.Get(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Template == nil || got.Template.ID != use.ID || got.Template.Ref != "planner" || got.Template.Title != "Planner" || got.Template.Revision != 3 {
+		t.Fatalf("template = %+v", got.Template)
+	}
+	tl, err := svc.Timeline(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, ev := range tl.Events {
+		found = found || (ev.Kind == "template" && strings.Contains(string(ev.Detail), "workspace"))
+	}
+	if !found {
+		t.Fatalf("no template event in %+v", tl.Events)
+	}
+}
+
+func TestLaunchTemplateMissingEnds(t *testing.T) {
+	svc, ctx := openRuns(t)
+	svc.WithTemplates(fakeTemplates{err: &runs.TemplateError{Code: "template_input_missing", Message: "The agent needs a value for the template input: tone."}})
+	run, _, err := svc.CreateAndLaunch(ctx, runs.LaunchOpts{
+		CreateOpts: runs.CreateOpts{WorkspaceID: "ws", JobID: "jb_1", JobName: "demo", Harness: "fake", Reason: runs.ReasonManual},
+		Prompt:     "go", FakeCommand: []string{"sh", "-c", "true"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != runs.StatusFailed || run.EndReason != runs.EndTemplate || run.PaneSession != "" {
+		t.Fatalf("status=%s end=%s pane=%q", run.Status, run.EndReason, run.PaneSession)
+	}
+	tl, _ := svc.Timeline(ctx, run.ID)
+	found := false
+	for _, ev := range tl.Events {
+		found = found || (ev.Kind == "error" && strings.Contains(string(ev.Detail), "template_input_missing"))
+	}
+	if !found {
+		t.Fatalf("no error event in %+v", tl.Events)
+	}
+}

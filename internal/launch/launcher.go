@@ -36,7 +36,7 @@ func (l *Launcher) FromRun(ctx context.Context, prev *runs.Run, reason runs.RunR
 	if err != nil {
 		return runs.LaunchOpts{}, err
 	}
-	j, err := job.ParseFile(row.Path)
+	j, err := l.ws.Load(ctx, row)
 	if err != nil || j == nil {
 		return runs.LaunchOpts{}, fmt.Errorf("%w: %s", ErrJobMissing, prev.JobName)
 	}

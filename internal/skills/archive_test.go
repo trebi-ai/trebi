@@ -405,3 +405,100 @@ func readMD(t *testing.T, dir string) string {
 	}
 	return string(b)
 }
+
+func newTemplateEnv(t *testing.T) archiveEnv {
+	t.Helper()
+	dir := t.TempDir()
+	home.SetBase(dir)
+	_ = home.EnsureDirs()
+	st, err := store.OpenPath(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	owners := fakeOwners{list: []skills.Owner{
+		{Kind: skills.ScopeWorkspace, WorkspaceID: "ws", ID: "ws", Name: "ws", Dir: filepath.Join(dir, "ws")},
+		{Kind: skills.ScopeTemplate, WorkspaceID: "ws", ID: "tpl_aaaaaaaaaa", Name: "rep", Dir: filepath.Join(dir, "ws", "templates", "rep")},
+		{Kind: skills.ScopeAgent, WorkspaceID: "ws", ID: "agt", Name: "a", TemplateID: "tpl_aaaaaaaaaa", Dir: filepath.Join(dir, "ws", "agents", "a")},
+		{Kind: skills.ScopeJob, WorkspaceID: "ws", ID: "job", Name: "a/j", AgentID: "agt", TemplateID: "tpl_aaaaaaaaaa", Dir: filepath.Join(dir, "ws", "agents", "a", "j")},
+	}}
+	return archiveEnv{svc: skills.New(st).WithOwners(owners), st: st, ctx: context.Background()}
+}
+
+func TestScopeValidTemplate(t *testing.T) {
+	if !skills.ScopeTemplate.Valid() {
+		t.Fatal("template scope is not valid")
+	}
+	want := []skills.Scope{skills.ScopeJob, skills.ScopeAgent, skills.ScopeTemplate, skills.ScopeWorkspace, skills.ScopeGlobal}
+	if !slices.Equal(skills.Scopes(), want) {
+		t.Fatalf("scopes %v", skills.Scopes())
+	}
+	ref, err := skills.ParseRef("template/tpl_aaaaaaaaaa/deploy")
+	if err != nil || ref.Scope != skills.ScopeTemplate || ref.Owner != "tpl_aaaaaaaaaa" {
+		t.Fatalf("ref %+v %v", ref, err)
+	}
+}
+
+func TestResolveTemplateScopeOrder(t *testing.T) {
+	e := newTemplateEnv(t)
+	tpl := skills.Ref{Scope: skills.ScopeTemplate, Owner: "tpl_aaaaaaaaaa", Name: "deploy"}
+	e.create(t, skills.GlobalRef("deploy"), "# G\n")
+	e.create(t, skills.Ref{Scope: skills.ScopeWorkspace, Owner: "ws", Name: "deploy"}, "# W\n")
+	e.create(t, tpl, "# T\n")
+	used := func(rs skills.RunScope) string {
+		list, err := e.svc.Resolve(e.ctx, rs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var refs []string
+		for _, r := range list {
+			if r.Used {
+				refs = append(refs, r.Ref)
+			}
+		}
+		return strings.Join(refs, ",")
+	}
+	// A job and an agent see the skills of their template, with no TemplateID in the scope.
+	if got := used(skills.RunScope{WorkspaceID: "ws", JobID: "job"}); got != tpl.String() {
+		t.Fatalf("job: %q", got)
+	}
+	if got := used(skills.RunScope{WorkspaceID: "ws", AgentID: "agt"}); got != tpl.String() {
+		t.Fatalf("agent: %q", got)
+	}
+	agt := skills.Ref{Scope: skills.ScopeAgent, Owner: "agt", Name: "deploy"}
+	e.create(t, agt, "# A\n")
+	if got := used(skills.RunScope{WorkspaceID: "ws", JobID: "job"}); got != agt.String() {
+		t.Fatalf("agent over template: %q", got)
+	}
+	job := skills.Ref{Scope: skills.ScopeJob, Owner: "job", Name: "deploy"}
+	e.create(t, job, "# J\n")
+	if got := used(skills.RunScope{WorkspaceID: "ws", JobID: "job"}); got != job.String() {
+		t.Fatalf("job first: %q", got)
+	}
+	// Another agent with no template gets the workspace skill.
+	if got := used(skills.RunScope{WorkspaceID: "ws"}); got != "workspace/ws/deploy" {
+		t.Fatalf("no template: %q", got)
+	}
+}
+
+func TestTemplateSkillOverride(t *testing.T) {
+	e := newTemplateEnv(t)
+	tpl := skills.Ref{Scope: skills.ScopeTemplate, Owner: "tpl_aaaaaaaaaa", Name: "deploy"}
+	ws := skills.Ref{Scope: skills.ScopeWorkspace, Owner: "ws", Name: "deploy"}
+	agt := skills.Ref{Scope: skills.ScopeAgent, Owner: "agt", Name: "deploy"}
+	e.create(t, skills.GlobalRef("deploy"), "# G\n")
+	e.create(t, ws, "# W\n")
+	e.create(t, tpl, "# T\n")
+	e.create(t, agt, "# A\n")
+	got, err := e.svc.Get(e.ctx, tpl, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Overrides != ws.String() || !slices.Contains(got.OverriddenBy, agt.String()) {
+		t.Fatalf("template skill: overrides %q overridden by %v", got.Overrides, got.OverriddenBy)
+	}
+	a, err := e.svc.Get(e.ctx, agt, false)
+	if err != nil || a.Overrides != tpl.String() {
+		t.Fatalf("agent skill overrides %q %v", a.Overrides, err)
+	}
+}

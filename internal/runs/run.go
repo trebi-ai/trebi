@@ -85,6 +85,9 @@ const (
 	EndRequestDismissed EndReason = "request_dismissed"
 	// EndRestart parks a run that a daemon restart stopped. It resumes after boot.
 	EndRestart EndReason = "restart"
+	// EndTemplate is a launch that stops because the template of the agent
+	// or the job does not resolve, or a required input has no value.
+	EndTemplate EndReason = "template"
 )
 
 // RunReason — launch producer.
@@ -175,7 +178,7 @@ func ValidEndReason(r string) bool {
 	case EndSentinel, EndResult, EndKeepAlive, EndKeepAliveIdle, EndIdleTimeout, EndMaxDuration,
 		EndAuth, EndLimit, EndKill, EndReplace, EndSkip, EndLaunch, EndFailed, EndSessionGone, EndUpdate,
 		EndRequest, EndAsk, EndRequestDismissed, EndHarnessOff, EndRestart, EndConnectorLogin, EndSecretsLocked,
-		EndToolsMissing, EndTool, EndToolDeclined:
+		EndToolsMissing, EndTool, EndToolDeclined, EndTemplate:
 		return true
 	}
 	return false
@@ -190,6 +193,8 @@ type RunSummary struct {
 	DurationMS int64              `json:"duration_ms"`
 	CostUSD    float64            `json:"cost_usd"`
 	Tokens     pricing.TokenUsage `json:"tokens"`
+	// Template is the template that the run used; nil for an own job.
+	Template *TemplateUse `json:"template,omitempty"`
 }
 
 // Turn is one launch of the harness inside a run.
@@ -325,6 +330,8 @@ type Run struct {
 	ConversationKey string            `json:"conversation_key,omitempty"`
 	ConversationID  string            `json:"conversation_id,omitempty"`
 	WorkingDir      string            `json:"working_dir,omitempty"`
+	// Template is the template that the run used; nil for an own job.
+	Template *TemplateUse `json:"template,omitempty"`
 	// FolderEnv is the working dir .env that the first turn loaded: key
 	// names only.
 	FolderEnv      *folderenv.Summary `json:"folder_env,omitempty"`

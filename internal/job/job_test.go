@@ -972,3 +972,139 @@ func TestParseArchivedAt(t *testing.T) {
 		t.Fatal("owner archive not counted")
 	}
 }
+
+func TestParseLinkedAgent(t *testing.T) {
+	t.Parallel()
+	data := "---\nid: agt_aaaaaaaaaa\ntitle: Ops\ndescription: Watch ops\ntemplate:\n  ref: reporter\n  inputs:\n    project: demo\n---\nOnly on weekdays.\n"
+	j, err := job.ParseBytes("/ws/agents/ops/AGENT.md", []byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Link == nil || j.Link.Ref != "reporter" || j.Link.Job != "" || j.Link.Inputs["project"] != "demo" || j.Link.Resolved {
+		t.Fatalf("link: %+v", j.Link)
+	}
+	if j.Prompt != "" || j.Notes != "Only on weekdays." {
+		t.Fatalf("prompt %q notes %q", j.Prompt, j.Notes)
+	}
+	own, err := job.ParseBytes("/ws/agents/ops/AGENT.md", []byte("---\ntitle: Ops\ndescription: x\nunlinked_from:\n  ref: reporter\n  revision: 3\n  at: 2026-12-13T10:00:00Z\n  inputs:\n    project: demo\n---\nFull text.\n"))
+	if err != nil || own.Link != nil || own.Prompt != "Full text." || own.UnlinkedFrom == nil || own.UnlinkedFrom.Revision != 3 || own.UnlinkedFrom.Inputs["project"] != "demo" {
+		t.Fatalf("unlinked: %+v %v", own, err)
+	}
+}
+
+func TestParseLinkedJob(t *testing.T) {
+	t.Parallel()
+	j, err := job.ParseBytes("/ws/agents/ops/digest/JOB.md", []byte("---\ntitle: Digest\ntemplate: reporter/daily-digest\ndisabled: true\n---\nSkip Sundays.\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Link == nil || j.Link.Ref != "reporter" || j.Link.Job != "daily-digest" || j.Notes != "Skip Sundays." || j.Prompt != "" {
+		t.Fatalf("link %+v notes %q prompt %q", j.Link, j.Notes, j.Prompt)
+	}
+	if j.Title != "Digest" {
+		t.Fatalf("title %q", j.Title)
+	}
+}
+
+func TestParseTemplateShapeWrong(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ path, fm string }{
+		"agent string":    {"/ws/agents/a/AGENT.md", "description: x\ntemplate: reporter"},
+		"job map":         {"/ws/agents/a/j/JOB.md", "template:\n  ref: reporter"},
+		"job no slash":    {"/ws/agents/a/j/JOB.md", "template: reporter"},
+		"job two slashes": {"/ws/agents/a/j/JOB.md", "template: a/b/c"},
+		"agent no ref":    {"/ws/agents/a/AGENT.md", "description: x\ntemplate:\n  inputs:\n    a: b"},
+		"agent source":    {"/ws/agents/a/AGENT.md", "description: x\ntemplate:\n  ref: r\n  source: github"},
+		"agent unknown":   {"/ws/agents/a/AGENT.md", "description: x\ntemplate:\n  ref: r\n  extra: 1"},
+		"both":            {"/ws/agents/a/j/JOB.md", "template: r/j\nunlinked_from:\n  ref: r/j\n  revision: 1"},
+	} {
+		j, err := job.ParseBytes(tc.path, []byte("---\n"+tc.fm+"\n---\nbody\n"))
+		if err == nil || j == nil || j.ParseError == "" {
+			t.Errorf("%s: want a parse error, got %v", name, err)
+		}
+	}
+}
+
+func TestApplyLinkNotes(t *testing.T) {
+	t.Parallel()
+	if got := job.ComposeNotes("Text.", "  ", "job"); got != "Text." {
+		t.Fatalf("no notes: %q", got)
+	}
+	if got := job.ComposeNotes("Text.", "Mine.", "job"); got != "Text.\n\n## Notes for this job\n\nMine." {
+		t.Fatalf("job notes: %q", got)
+	}
+	if got := job.ComposeNotes("Text.", "Mine.", "agent"); got != "Text.\n\n## Notes for this agent\n\nMine." {
+		t.Fatalf("agent notes: %q", got)
+	}
+	j, err := job.ParseBytes("/ws/agents/a/j/JOB.md", []byte("---\ntemplate: r/j\nskills: [own]\n---\nNote.\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := map[string]job.SendMode{"slack": job.SendDirect}
+	j.ApplyLink("Do it.", job.LinkDefaults{Connectors: []string{"slack"}, Send: send, Skills: []string{"tpl"}}, 4)
+	if j.Prompt != "Do it.\n\n## Notes for this job\n\nNote." || !j.Link.Resolved || j.Link.Revision != 4 {
+		t.Fatalf("prompt %q link %+v", j.Prompt, j.Link)
+	}
+	if !slices.Equal(j.Connectors, []string{"slack"}) || j.ConnectorSend["slack"] != job.SendDirect || j.Link.Sources["connectors"] != "template" {
+		t.Fatalf("connectors %v %v", j.Connectors, j.Link.Sources)
+	}
+	if !slices.Equal(j.Skills, []string{"own"}) || j.Link.Sources["skills"] != "" {
+		t.Fatalf("own skills must win: %v %v", j.Skills, j.Link.Sources)
+	}
+}
+
+func TestChoiceTemplateOrder(t *testing.T) {
+	writeConfig(t, "defaults:\n  command: codex\ntools:\n  codex:\n    model: gpt-5\n  claude:\n    model: pin\n")
+	link := func(spec job.HarnessSpec) *job.Link {
+		return &job.Link{Resolved: true, Defaults: job.LinkDefaults{Harness: spec}}
+	}
+	tpl := job.HarnessSpec{Name: "claude", Model: "tpl-model"}
+	for _, tc := range []struct {
+		name                string
+		j                   job.Job
+		kit                 *job.KitYAML
+		harness, hSrc, mSrc string
+		model               string
+	}{
+		{"job own", job.Job{Harness: "gemini", Link: link(tpl)}, &job.KitYAML{Harness: "claude", TemplateHarness: tpl}, "gemini", "job", "default", ""},
+		{"agent own", job.Job{Link: link(tpl)}, &job.KitYAML{Harness: "claude", Model: "agent-model", TemplateHarness: tpl}, "claude", "agent", "agent", "agent-model"},
+		{"template job", job.Job{Link: link(job.HarnessSpec{Name: "claude", Model: "job-tpl"})}, &job.KitYAML{TemplateHarness: job.HarnessSpec{Name: "codex"}}, "claude", "template", "template", "job-tpl"},
+		{"template", job.Job{Link: link(job.HarnessSpec{})}, &job.KitYAML{TemplateHarness: tpl}, "claude", "template", "template", "tpl-model"},
+		{"config", job.Job{Link: link(job.HarnessSpec{})}, &job.KitYAML{}, "codex", "default", "default", "gpt-5"},
+	} {
+		c := tc.j.Choice(tc.kit)
+		if c.Harness != tc.harness || c.HarnessSource != tc.hSrc || c.ModelSource != tc.mSrc || c.Model != tc.model {
+			t.Errorf("%s: got %+v", tc.name, c)
+		}
+	}
+	if c := (&job.Job{Link: &job.Link{Defaults: job.LinkDefaults{Harness: tpl}}}).Choice(nil); c.HarnessSource != "default" {
+		t.Errorf("an unresolved link must not set the harness: %+v", c)
+	}
+}
+
+func TestOwnerKitTemplateDefaults(t *testing.T) {
+	t.Parallel()
+	a, err := job.ParseBytes("/ws/agents/a/AGENT.md", []byte("---\ndescription: x\ntemplate:\n  ref: r\nkit:\n  skills: [own]\n---\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := &job.SkillPolicyYAML{Review: true}
+	a.ApplyLink("Text.", job.LinkDefaults{
+		Harness: job.HarnessSpec{Name: "claude"}, Connectors: []string{"email"}, Skills: []string{"tpl"}, SkillPolicy: policy,
+	}, 2)
+	kit := a.OwnerKit()
+	if kit == nil || !slices.Equal(kit.Connectors, []string{"email"}) || !slices.Equal(kit.Skills, []string{"own"}) || !kit.SkillPolicy.Reviewed() {
+		t.Fatalf("kit: %+v", kit)
+	}
+	if kit.TemplateHarness.Name != "claude" || kit.Harness != "" {
+		t.Fatalf("harness: %+v", kit)
+	}
+	if kit.Source["connectors"] != "template" || kit.Source["skills"] != "agent" || kit.Source["skill_policy"] != "template" {
+		t.Fatalf("sources: %v", kit.Source)
+	}
+	// A link that does not resolve gives nothing.
+	b, _ := job.ParseBytes("/ws/agents/b/AGENT.md", []byte("---\ndescription: x\ntemplate:\n  ref: r\n---\n"))
+	if b.OwnerKit() != nil {
+		t.Fatalf("unresolved link: %+v", b.OwnerKit())
+	}
+}

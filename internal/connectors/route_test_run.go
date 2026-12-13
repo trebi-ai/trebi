@@ -184,7 +184,7 @@ func (t *routeTester) load(ctx context.Context, ws string, rep *RouteTestReport)
 	parsed := map[string]*job.Job{}
 	rr := workspaces.RouteRow{WorkspaceID: ws, File: t.file}
 	for _, r := range t.file.Routes {
-		if c := t.s.cacheRoute(rr, r, targets, parsed); c != nil && c.live() {
+		if c := t.s.cacheRoute(ctx, rr, r, targets, parsed); c != nil && c.live() {
 			t.live = append(t.live, *c)
 		}
 	}

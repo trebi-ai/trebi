@@ -26,6 +26,9 @@ func (s *Service) resolveSkills(ctx context.Context, opts *LaunchOpts) {
 		return
 	}
 	rs := skills.RunScope{WorkspaceID: opts.WorkspaceID}
+	if opts.Template != nil {
+		rs.TemplateID = opts.Template.ID
+	}
 	switch opts.Kind {
 	case KindAgent:
 		rs.AgentID = opts.JobID
@@ -93,6 +96,36 @@ func usedSkillNames(list []skills.Resolved) map[string]bool {
 		}
 	}
 	return out
+}
+
+// WithTemplates wires the template resolver. Nil turns the launch check off.
+func (s *Service) WithTemplates(r TemplateResolver) *Service {
+	s.templates = r
+	return s
+}
+
+// resolveTemplate keeps the template use of a linked job or agent on the
+// launch. A *TemplateError means that the launch must stop.
+func (s *Service) resolveTemplate(ctx context.Context, opts *LaunchOpts) error {
+	if s.templates == nil || opts.JobID == "" || opts.DryRun {
+		return nil
+	}
+	use, err := s.templates.TemplateFor(ctx, opts.JobID)
+	if err != nil {
+		return err
+	}
+	opts.Template = use
+	return nil
+}
+
+// recordTemplate keeps the template use on the run as an event.
+func (s *Service) recordTemplate(ctx context.Context, runID string, use *TemplateUse) {
+	if use == nil {
+		return
+	}
+	s.AddEvent(ctx, runID, "template", "runner", map[string]any{
+		"id": use.ID, "ref": use.Ref, "source": use.Source, "title": use.Title, "revision": use.Revision,
+	})
 }
 
 // recordSkills keeps the refs of the effective skill set on the run.

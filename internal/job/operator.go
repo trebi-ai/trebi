@@ -116,6 +116,11 @@ type KitYAML struct {
 	Model   string `yaml:"-" json:"-"`
 	Effort  string `yaml:"-" json:"-"`
 	Backup  *bool  `yaml:"-" json:"-"`
+	// TemplateHarness is the harness default of the template of a linked
+	// agent. Job.OwnerKit sets it. Source maps connectors, skills and
+	// skill_policy to the place of the value: agent or template.
+	TemplateHarness HarnessSpec       `yaml:"-" json:"-"`
+	Source          map[string]string `yaml:"-" json:"-"`
 }
 
 // SendMode says how a run messages people through a connection. In trebi

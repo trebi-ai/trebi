@@ -88,7 +88,7 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", errArchivedValue)
 		return
 	}
-	kits := agentKitsFrom(rows)
+	kits := s.agentKitsFrom(r.Context(), rows)
 	fallback := job.DefaultHarness()
 	enrich := s.jobEnrichment(r.Context(), wsID)
 	active := s.activePauses(r.Context())
@@ -101,6 +101,9 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		harness, harnessSource := job.HarnessFrom(row.Harness, kits[row.OwnerName], fallback)
+		if row.HarnessSource == job.ChoiceTemplate && row.Harness != "" {
+			harnessSource = job.ChoiceTemplate
+		}
 		if filter.harness != "" && !strings.EqualFold(harness, filter.harness) {
 			continue
 		}
@@ -127,9 +130,12 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 			"archived_at": row.EffectiveArchivedAt(), "archived_with_agent": row.ArchivedAt == "" && row.OwnerArchivedAt != "",
 		}
 		var parsed *job.Job
-		if j, err := job.ParseFile(row.Path); err == nil {
+		if j, err := s.ws.Load(r.Context(), row); err == nil {
 			parsed = j
 			item["description"] = j.Description
+		}
+		if row.TemplateRef != "" {
+			item["template_ref"] = row.TemplateRef
 		}
 		if row.Active && !row.Archived() {
 			rn := routes.on(r.Context(), launchKey{ws: row.WorkspaceID, owner: cmp.Or(row.OwnerID, row.ID), kind: row.Kind,
@@ -225,7 +231,7 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	doc, err := readIndexedDoc(row.Path)
+	doc, err := s.readIndexedDoc(r.Context(), row)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -283,6 +289,7 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 		"working_dir": workingDir, "working_dir_source": workingDirSource,
 		"env_file": j.EnvFile, "folder_env": j.FolderEnvSummary(kit),
 		"markdown": string(doc.Data), "mtime": doc.MTime,
+		"template": j.Link.View(), "unlinked_from": j.UnlinkedFrom, "notes": j.Notes,
 		"readiness":   s.readiness(r.Context(), row.WorkspaceID, j, kit),
 		"held_by":     heldBy,
 		"archived_at": row.EffectiveArchivedAt(), "archived_with_agent": row.ArchivedAt == "" && row.OwnerArchivedAt != "",
@@ -355,13 +362,13 @@ func (l *launchRoutes) on(ctx context.Context, k launchKey, jobID string) *runsO
 
 // agentKitsFrom parses the agent rows once and returns each kit by agent
 // name. A file that does not parse has no entry.
-func agentKitsFrom(rows []workspaces.JobRow) map[string]*job.KitYAML {
+func (s *Server) agentKitsFrom(ctx context.Context, rows []workspaces.JobRow) map[string]*job.KitYAML {
 	out := make(map[string]*job.KitYAML, len(rows))
 	for _, row := range rows {
 		if row.Kind != "agent" {
 			continue
 		}
-		if parsed, err := job.ParseFile(row.Path); err == nil && parsed != nil {
+		if parsed, err := s.ws.Load(ctx, row); err == nil && parsed != nil {
 			out[row.Name] = parsed.OwnerKit()
 		}
 	}
@@ -574,7 +581,7 @@ func (s *Server) handleJobValidate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	j, err := job.ParseFile(row.Path)
+	j, err := s.ws.Load(r.Context(), row)
 	valid := err == nil && j != nil && j.ParseError == ""
 	msg := ""
 	if err != nil {
@@ -763,7 +770,7 @@ func (s *Server) simulateJob(w http.ResponseWriter, r *http.Request, body *jobSi
 		writeResolveErr(w, err, "job")
 		return nil, false
 	}
-	doc, err := readIndexedDoc(row.Path)
+	doc, err := s.readIndexedDoc(r.Context(), row)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return nil, false
@@ -1048,8 +1055,9 @@ type indexedDoc struct {
 	MTime string
 }
 
-func readIndexedDoc(path string) (indexedDoc, error) {
-	j, err := job.ParseFile(path)
+func (s *Server) readIndexedDoc(ctx context.Context, row workspaces.JobRow) (indexedDoc, error) {
+	path := row.Path
+	j, err := s.ws.Load(ctx, row)
 	if err != nil && j == nil {
 		return indexedDoc{}, err
 	}
