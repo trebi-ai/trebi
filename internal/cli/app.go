@@ -66,6 +66,7 @@ func NewApp(opts Options) *cli.Command {
 			configCommand(),
 			assistantCommand(),
 			agentCommand(),
+			templateCommand(),
 			chainCommand(),
 			artifactCommand(),
 			decisionsCommand(),

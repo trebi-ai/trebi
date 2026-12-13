@@ -52,7 +52,7 @@ func fileActionCommands(owner string, list, get, put, remove cli.ActionFunc) []*
 	}
 	return []*cli.Command{
 		{
-			Name: "list", Usage: listUsage, ArgsUsage: listArgs,
+			Name: "list", Aliases: []string{"ls"}, Usage: listUsage, ArgsUsage: listArgs,
 			Flags: []cli.Flag{
 				&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				&cli.IntFlag{Name: "limit", Usage: "page size"},
@@ -79,7 +79,7 @@ func fileActionCommands(owner string, list, get, put, remove cli.ActionFunc) []*
 			Action: put,
 		},
 		{
-			Name: "delete", Aliases: []string{"remove"}, Usage: "delete " + noun, ArgsUsage: pathArgs,
+			Name: "delete", Aliases: []string{"remove", "rm"}, Usage: "delete " + noun, ArgsUsage: pathArgs,
 			Flags: []cli.Flag{
 				&cli.StringFlag{Name: "if-match", Usage: "If-Match content hash"},
 				forceFlag("required for a workspace file; deletes it"),
@@ -107,7 +107,8 @@ func fileActionCommands(owner string, list, get, put, remove cli.ActionFunc) []*
 	}
 }
 
-// ownerArgs prefixes args with the owner name argument of a job or skill.
+// ownerArgs prefixes args with the owner name argument of a job, skill, or
+// template.
 func ownerArgs(owner, args string) string {
 	if owner == "" {
 		return args
@@ -116,7 +117,7 @@ func ownerArgs(owner, args string) string {
 }
 
 // fileOwnerArgs resolves the client and the file root of one owner: the
-// workspace, or the job or skill that the first argument names. It returns
+// workspace, or the job, skill, or template that the first argument names. It returns
 // the args after the owner name.
 func fileOwnerArgs(c *cli.Command, owner string) (client *APIClient, root request.FileRoot, args []string, err error) {
 	if owner == "" {
@@ -134,6 +135,9 @@ func fileOwnerArgs(c *cli.Command, owner string) (client *APIClient, root reques
 	}
 	if owner == "job" {
 		return client, request.JobFiles(args[0], workspaceFor(c)), args[1:], nil
+	}
+	if owner == "template" {
+		return client, request.TemplateFiles(templateRefOf(c, args[0])), args[1:], nil
 	}
 	return client, request.SkillFiles(skillFileRef(c, args[0])), args[1:], nil
 }

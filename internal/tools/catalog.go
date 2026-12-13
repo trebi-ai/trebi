@@ -410,7 +410,8 @@ func (in Input) scalarStr(key string) (string, error) {
 // value reads one field as a raw JSON value: nil when the field is absent.
 func (in Input) value(key string) any { return in[key] }
 
-// owner reads the file-plane owner selector: workspace (default), job, or skill.
+// owner reads the file-plane owner selector: workspace (default), job, skill,
+// or template.
 func (in Input) owner() (string, error) {
 	owner, err := in.str("owner")
 	if err != nil {
@@ -419,10 +420,10 @@ func (in Input) owner() (string, error) {
 	switch owner {
 	case "", "workspace":
 		return "workspace", nil
-	case "job", "skill":
+	case "job", "skill", "template":
 		return owner, nil
 	default:
-		return "", fmt.Errorf("input field %q must be workspace, job, or skill", "owner")
+		return "", fmt.Errorf("input field %q must be workspace, job, skill, or template", "owner")
 	}
 }
 
@@ -452,7 +453,7 @@ func (in Input) fileSkill() (request.SkillRef, error) {
 }
 
 // fileRoot reads the owner selector with the id fields that it needs and
-// returns the file root of that owner: workspace, job, or skill.
+// returns the file root of that owner: workspace, job, skill, or template.
 func (in Input) fileRoot() (request.FileRoot, error) {
 	v, err := in.strs("workspace", "name")
 	if err != nil {
@@ -473,6 +474,13 @@ func (in Input) fileRoot() (request.FileRoot, error) {
 		return request.WorkspaceFiles(v[0]), nil
 	case "job":
 		return request.JobFiles(v[1], v[0]), nil
+	}
+	if owner == "template" {
+		r, err := in.templateRef()
+		if err != nil {
+			return request.FileRoot{}, err
+		}
+		return request.TemplateFiles(r), nil
 	}
 	r, err := in.fileSkill()
 	if err != nil {
@@ -732,7 +740,7 @@ func (in Input) agentSpec() (request.AgentSpec, error) {
 	if err != nil {
 		return request.AgentSpec{}, err
 	}
-	m, err := in.strs("title", "template", "contacts_other")
+	m, err := in.strs("title", "contacts_other")
 	if err != nil {
 		return request.AgentSpec{}, err
 	}
@@ -740,11 +748,10 @@ func (in Input) agentSpec() (request.AgentSpec, error) {
 	if err != nil {
 		return request.AgentSpec{}, err
 	}
-	inputs, _ := in["inputs"].(map[string]string)
 	return request.AgentSpec{
 		Name: v[0], Workspace: v[1], Content: v[2], Prompt: v[3], Harness: v[4], Description: v[5],
 		Cron: t[0], Every: t[1],
-		Title: m[0], Template: m[1], ContactsOther: m[2], Contacts: list, Inputs: inputs,
+		Title: m[0], ContactsOther: m[1], Contacts: list,
 	}, nil
 }
 
@@ -929,6 +936,7 @@ func fileEntry(sample Input, build func(Input) (request.HTTPRequest, error), rou
 	e.Samples = []Input{
 		{"owner": "job", "name": "nightly-sync", "workspace": "ws1", "path": "notes/a.md", "prefix": "notes/", "content": "# hi\n", "from": "notes/a.md", "to": "notes/b.md"},
 		{"owner": "skill", "name": "deploy", "path": "notes/a.md", "prefix": "notes/", "content": "# hi\n", "from": "notes/a.md", "to": "notes/b.md"},
+		{"owner": "template", "name": "sales-rep", "workspace": "ws1", "path": "notes/a.md", "prefix": "notes/", "content": "# hi\n", "from": "notes/a.md", "to": "notes/b.md"},
 	}
 	return e
 }
@@ -1006,6 +1014,9 @@ func confirmDel(route, key, sampleVal string, build func(string, bool) request.H
 // entry names the /v1 pattern it hits so the parity test can check coverage.
 func NewCatalog() Catalog {
 	c := catalogTable()
+	c["template"] = templateActions()
+	maps.Copy(c["agent"], agentLinkActions())
+	maps.Copy(c["job"], jobLinkActions())
 	maps.Copy(c["connector"], routingActions())
 	maps.Copy(c["job"], memoryActions(memoryOwner{
 		prefix: "/v1/jobs/{name}",
@@ -1721,9 +1732,6 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return mcpGet(request.BuildAgentListAllPath(v[0], v[1], v[2])), nil
 			}),
-			"templates": act("GET /v1/agent-templates", Input{}, func(in Input) (request.HTTPRequest, error) {
-				return mcpGet("/v1/agent-templates"), nil
-			}),
 			"show": act("GET /v1/workspaces/{id}/agents/{name}", Input{"workspace": "ws1", "name": "cmo"}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.reqStrs("workspace", "name")
 				if err != nil {
@@ -1891,12 +1899,12 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				e.Transform = fileGetTransform
 				return bound(e, false)
 			}(),
-			"list": fileEntry(Input{"owner": "workspace", "workspace": "ws1", "prefix": "reports/"}, Input.buildFileList, "GET /v1/workspaces/{id}/files", "GET /v1/jobs/{name}/files", "GET /v1/skills/{name}/files"),
+			"list": fileEntry(Input{"owner": "workspace", "workspace": "ws1", "prefix": "reports/"}, Input.buildFileList, "GET /v1/workspaces/{id}/files", "GET /v1/jobs/{name}/files", "GET /v1/skills/{name}/files", "GET /v1/templates/{name}/files"),
 			"get": func() Action {
 				e := fileEntry(
 					Input{"owner": "workspace", "workspace": "ws1", "path": "reports/a.md"},
 					Input.buildFileGet,
-					"GET /v1/workspaces/{id}/files/{path...}", "GET /v1/jobs/{name}/files/{path...}", "GET /v1/skills/{name}/files/{path...}",
+					"GET /v1/workspaces/{id}/files/{path...}", "GET /v1/jobs/{name}/files/{path...}", "GET /v1/skills/{name}/files/{path...}", "GET /v1/templates/{name}/files/{path...}",
 				)
 				e.Transform = fileGetTransform
 				return bound(e, false)
@@ -1904,13 +1912,13 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"put": fileEntry(
 				Input{"owner": "workspace", "workspace": "ws1", "path": "reports/a.md", "content": "# hi\n"},
 				Input.buildFilePut,
-				"PUT /v1/workspaces/{id}/files/{path...}", "PUT /v1/jobs/{name}/files/{path...}", "PUT /v1/skills/{name}/files/{path...}",
+				"PUT /v1/workspaces/{id}/files/{path...}", "PUT /v1/jobs/{name}/files/{path...}", "PUT /v1/skills/{name}/files/{path...}", "PUT /v1/templates/{name}/files/{path...}",
 			),
 			"delete": func() Action {
 				e := fileEntry(
 					Input{"owner": "workspace", "workspace": "ws1", "path": "reports/a.md", "confirm": true},
 					Input.buildFileDelete,
-					"DELETE /v1/workspaces/{id}/files/{path...}", "DELETE /v1/jobs/{name}/files/{path...}", "DELETE /v1/skills/{name}/files/{path...}",
+					"DELETE /v1/workspaces/{id}/files/{path...}", "DELETE /v1/jobs/{name}/files/{path...}", "DELETE /v1/skills/{name}/files/{path...}", "DELETE /v1/templates/{name}/files/{path...}",
 				)
 				e.Destructive = true
 				return e
@@ -1918,18 +1926,18 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"mkdir": fileEntry(
 				Input{"owner": "workspace", "workspace": "ws1", "path": "reports/2026"},
 				Input.buildFolderCreate,
-				"POST /v1/workspaces/{id}/folders/{path...}", "POST /v1/jobs/{name}/folders/{path...}", "POST /v1/skills/{name}/folders/{path...}",
+				"POST /v1/workspaces/{id}/folders/{path...}", "POST /v1/jobs/{name}/folders/{path...}", "POST /v1/skills/{name}/folders/{path...}", "POST /v1/templates/{name}/folders/{path...}",
 			),
 			"move": fileEntry(
 				Input{"owner": "workspace", "workspace": "ws1", "from": "reports/a.md", "to": "archive/a.md"},
 				Input.buildFileMove,
-				"POST /v1/workspaces/{id}/files/move", "POST /v1/jobs/{name}/files/move", "POST /v1/skills/{name}/files/move",
+				"POST /v1/workspaces/{id}/files/move", "POST /v1/jobs/{name}/files/move", "POST /v1/skills/{name}/files/move", "POST /v1/templates/{name}/files/move",
 			),
 			"rmdir": func() Action {
 				e := fileEntry(
 					Input{"owner": "workspace", "workspace": "ws1", "path": "reports", "confirm": true},
 					Input.buildFolderDelete,
-					"DELETE /v1/workspaces/{id}/folders/{path...}", "DELETE /v1/jobs/{name}/folders/{path...}", "DELETE /v1/skills/{name}/folders/{path...}",
+					"DELETE /v1/workspaces/{id}/folders/{path...}", "DELETE /v1/jobs/{name}/folders/{path...}", "DELETE /v1/skills/{name}/folders/{path...}", "DELETE /v1/templates/{name}/folders/{path...}",
 				)
 				e.Destructive = true
 				return e

@@ -66,23 +66,15 @@ func agentManageSubcommands() []*cli.Command {
 				&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"},
 				&cli.StringFlag{Name: "prompt", Usage: "agent body; the daemon composes the front matter"},
 				&cli.StringFlag{Name: "harness", Usage: "harness that wakes the agent"},
-				&cli.StringFlag{Name: "description", Usage: "required: one line that says what to ask this agent for (a --template gives a default)"},
+				&cli.StringFlag{Name: "description", Usage: "required: one line that says what to ask this agent for"},
 				&cli.StringFlag{Name: "cron", Usage: "cron trigger, for example \"0 3 * * *\""},
 				&cli.StringFlag{Name: "every", Usage: "interval trigger, for example 15m"},
 				&cli.StringFlag{Name: "title", Usage: "display name"},
 				&cli.StringSliceFlag{Name: "contacts", Usage: "who the agent can send to: admins, workspace, an address, @domain, or <connection>:<id> (repeatable, or comma list)"},
 				&cli.StringFlag{Name: "contacts-other", Usage: "a send to someone outside the contacts: ask (a person decides, the default) or block"},
-				&cli.StringFlag{Name: "template", Usage: "embedded agent template id"},
-				&cli.StringSliceFlag{Name: "input", Usage: "KEY=VALUE template input (repeatable)"},
 				&cli.StringFlag{Name: "file", Usage: "AGENT.md path (full control)"},
 			},
 			Action: runAgentCreate,
-		},
-		{
-			Name:   "templates",
-			Usage:  "list embedded agent templates",
-			Flags:  []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
-			Action: runAgentTemplates,
 		},
 		{
 			Name:      "show",
@@ -172,6 +164,64 @@ func agentManageSubcommands() []*cli.Command {
 				Action: runAgentFolderRename,
 			}},
 		},
+		{
+			Name:      "link",
+			ArgsUsage: "<agent> <template>",
+			Usage:     "make the agent follow a template; a new name makes the agent and its jobs",
+			Flags: []cli.Flag{
+				&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"},
+				&cli.StringFlag{Name: "scope", Usage: "workspace, global, or official; picks the template when a name is in more than one source"},
+				&cli.StringSliceFlag{Name: "input", Usage: "KEY=VALUE template input (repeatable); an input with no value takes its default"},
+				&cli.StringFlag{Name: "title", Usage: "display title"},
+				&cli.BoolFlag{Name: "move-to-notes", Usage: "keep the current AGENT.md body as the notes of the agent"},
+				&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+			},
+			Action: runAgentLink,
+		},
+		{
+			Name:      "unlink",
+			ArgsUsage: "<agent>",
+			Usage:     "make the agent and its linked jobs own copies of the template",
+			Flags: []cli.Flag{
+				&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"},
+				&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+			},
+			Action: runAgentUnlink,
+		},
+		{
+			Name:      "relink",
+			ArgsUsage: "<agent>",
+			Usage:     "make an unlinked agent follow its template again",
+			Flags: []cli.Flag{
+				&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"},
+				&cli.StringFlag{Name: "ref", Usage: "follow this template instead of the remembered one"},
+				&cli.BoolFlag{Name: "move-to-notes", Usage: "keep the current body as the notes of the agent"},
+				&cli.BoolFlag{Name: "no-jobs", Usage: "keep the unlinked jobs as own copies"},
+				&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+			},
+			Action: runAgentRelink,
+		},
+		{
+			Name:      "template",
+			ArgsUsage: "<agent>",
+			Usage:     "show the template link of the agent: inputs, missing inputs, revision",
+			Flags: []cli.Flag{
+				&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"},
+				&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+			},
+			Action: runAgentTemplateShow,
+		},
+		{
+			Name:      "inputs",
+			ArgsUsage: "<agent> [KEY=VALUE …]",
+			Usage:     "set or remove the template inputs of a linked agent",
+			Flags: []cli.Flag{
+				&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"},
+				&cli.StringSliceFlag{Name: "unset", Usage: "input key to remove (repeatable)"},
+				ifMatchFlag(),
+			},
+			Action: runAgentInputs,
+		},
 	}
 }
 
@@ -241,7 +291,7 @@ func runAgentCreate(_ context.Context, c *cli.Command) error {
 		Name: name, Workspace: wsID,
 		Prompt: c.String("prompt"), Harness: c.String("harness"), Description: c.String("description"),
 		Cron: c.String("cron"), Every: c.String("every"),
-		Title: c.String("title"), Template: c.String("template"), ContactsOther: c.String("contacts-other"),
+		Title: c.String("title"), ContactsOther: c.String("contacts-other"),
 	}
 	for _, raw := range c.StringSlice("contacts") {
 		for _, entry := range strings.Split(raw, ",") {
@@ -249,9 +299,6 @@ func runAgentCreate(_ context.Context, c *cli.Command) error {
 				spec.Contacts = append(spec.Contacts, entry)
 			}
 		}
-	}
-	if inputs, err := parseKeyValues(c.StringSlice("input")); err == nil {
-		spec.Inputs = inputs
 	}
 	if c.String("file") != "" || stdinPiped() {
 		read, err := readFileOrStdin(c.String("file"))
@@ -389,37 +436,6 @@ func runAgentShow(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	return encodeJSON(c, body)
-}
-
-func runAgentTemplates(_ context.Context, c *cli.Command) error {
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
-		Templates []map[string]any `json:"templates"`
-	}
-	if err := client.GetJSON("/v1/agent-templates", &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	tbl := newTable(w, []string{"ID", "Title", "Jobs"})
-	for _, t := range body.Templates {
-		jobs := ""
-		if raw, ok := t["jobs"].([]any); ok {
-			parts := make([]string, 0, len(raw))
-			for _, v := range raw {
-				parts = append(parts, fmt.Sprint(v))
-			}
-			jobs = strings.Join(parts, ", ")
-		}
-		tbl.AppendRow(table.Row{mapStr(t, "id"), mapStr(t, "title"), jobs})
-	}
-	renderTable(tbl)
-	return nil
 }
 
 func runAgentSet(_ context.Context, c *cli.Command) error {

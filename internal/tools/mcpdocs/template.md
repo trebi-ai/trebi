@@ -1,0 +1,112 @@
+# template
+
+Template operations: manage the folders that linked agents and jobs follow.
+
+Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error envelope `{"error":{"code","message"}}` unchanged, with `isError: true`.
+
+A template is a folder with `TEMPLATE.md` (front matter and instructions), `jobs/<job>/JOB.md`, `skills/`, and `MEMORY.md`. An agent or a job that follows a template is linked: it reads the template at each launch, so one edit changes every linked agent. The agent keeps its own notes and its input values. Use the `agent` tool `link` to link an agent.
+
+A template has one of three sources. `workspace` is `<workspace>/templates/<name>/`. `global` is `~/.trebi/templates/<name>/`. `official` ships with Trebi and is read only: a write returns `conflict` with `details.read_only: true`. When a name is in more than one source, the narrowest wins: workspace, then global, then official. Set `scope` to pick one. Set `workspace` to find a workspace template.
+
+The name uses lowercase letters, digits, and hyphens, up to 64 characters. The names `catalog`, `sources`, `import`, and `check-updates` are reserved. Each template has an `id` (`tpl_` and ten hex digits) and a `revision` that grows when its content changes. `hash` is the current content hash.
+
+A change to a template that agents follow can change their next run. A removal of a job from a template makes each linked job an own copy.
+
+## Actions
+
+### list
+List templates of all sources. Each row carries `name`, `source`, `title`, `description`, `revision`, `inputs`, `jobs`, and `used_by` (the agents, jobs, and unlinked jobs that follow it). The prompt and the instructions stay out of the rows.
+- `workspace` (string, optional): workspace id; adds its workspace templates.
+- `source` (string, optional): keep one source: `workspace`, `global`, or `official`.
+- `q` (string, optional): words to search for in the name, the title, and the description.
+
+### show
+Read one template with its instructions, `markdown`, inputs, defaults, jobs (with `prompt`), `hash`, `revision`, and `used_by`.
+- `name` (string, required): template name.
+- `scope` (string, optional): `workspace`, `global`, or `official`.
+- `workspace` (string, optional): workspace id.
+
+### create
+Make a template in the workspace or in the global folder. With no `content`, the daemon writes a stub from `title` and `description`.
+- `scope` (string, required): `workspace` or `global`.
+- `workspace` (string, optional): workspace id; required for scope `workspace`.
+- `name` (string, required): template name.
+- `title` (string, optional): display title.
+- `description` (string, optional): one line about the template.
+- `content` (string, optional): full TEMPLATE.md text.
+
+### copy
+Copy a template, also an official one, into the workspace or the global folder. The copy has a `from` key that names the source.
+- `name` (string, required): template to copy.
+- `scope` (string, optional): source of the template to copy.
+- `workspace` (string, optional): workspace id; the copy goes there when `to` is `workspace`.
+- `to` (string, required): `workspace` or `global`.
+- `new_name` (string, optional): name of the copy; the default is the same name.
+
+### set
+Write TEMPLATE.md and job files in one atomic call. Linked agents see one revision. A job text sets or replaces `jobs/<job>/JOB.md`. A null job removes the job and needs `confirm`. A bad file stops the whole call and nothing changes.
+- `name` (string, required): template name.
+- `scope` (string, optional): `workspace` or `global`.
+- `workspace` (string, optional): workspace id.
+- `content` (string, optional): full TEMPLATE.md text.
+- `jobs` (object, optional): job name to JOB.md text, or to null to remove the job.
+- `confirm` (boolean, optional): required when a job value is null. Ask the user first: the linked jobs become own copies.
+- `if_match` (string, optional): `hash` from `show`; a stale value returns 412.
+
+### patch
+Change keys of the TEMPLATE.md front matter and its instructions. Give at least one field. A map such as `defaults` joins the existing map; a list such as `inputs` replaces the old list; null removes a key.
+- `name` (string, required): template name.
+- `scope` (string, optional): `workspace` or `global`.
+- `workspace` (string, optional): workspace id.
+- `title` (string, optional): display title.
+- `description` (string, optional): one line about the template.
+- `agent_description` (string, optional): description that a new agent gets.
+- `icon` (string, optional): icon name.
+- `tags` (array, optional): tags.
+- `inputs` (array, optional): inputs, each `{key, label, type, required, help, default}`; `type` is `string`, `text`, `folder`, or `file`.
+- `defaults` (object, optional): `harness` and `kit` defaults.
+- `memory` (boolean, optional): seed a memory file in a new agent.
+- `instructions` (string, optional): the body of TEMPLATE.md.
+- `if_match` (string, optional): `hash` from `show`; a stale value returns 412.
+
+### delete
+Delete a template folder. Destructive. The agents and jobs that follow it become own copies first.
+- `name` (string, required): template name.
+- `scope` (string, optional): `workspace` or `global`.
+- `workspace` (string, optional): workspace id.
+- `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required` and `used_by`, which names what becomes an own copy.
+
+### job_add
+Add one job to a template. The job name must be new.
+- `name` (string, required): template name.
+- `scope` (string, optional): `workspace` or `global`.
+- `workspace` (string, optional): workspace id.
+- `job` (string, required): job name.
+- `prompt` (string, required): job prompt.
+- `title` (string, optional): display title.
+- `description` (string, optional): one line about the job.
+- `harness` (string, optional): default harness of the job.
+- `suggested_triggers` (array, optional): triggers that a linked job can use, each as in a JOB.md `triggers` entry.
+- `if_match` (string, optional): `hash` from `show`; a stale value returns 412.
+
+### job_set
+Replace the JOB.md of one job of a template. The job is made when it is new.
+- `name` (string, required): template name.
+- `scope` (string, optional): `workspace` or `global`.
+- `workspace` (string, optional): workspace id.
+- `job` (string, required): job name.
+- `content` (string, required): full JOB.md text.
+- `if_match` (string, optional): `hash` from `show`; a stale value returns 412.
+
+### job_delete
+Remove one job and its folder from a template. Destructive. Linked jobs become own copies.
+- `name` (string, required): template name.
+- `scope` (string, optional): `workspace` or `global`.
+- `workspace` (string, optional): workspace id.
+- `job` (string, required): job name.
+- `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required`.
+- `if_match` (string, optional): `hash` from `show`; a stale value returns 412.
+
+## Related guides
+
+`agents`

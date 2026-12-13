@@ -1026,8 +1026,6 @@ type AgentSpec struct {
 	Contacts    []string
 	// ContactsOther is ask or block. Empty keeps the default, ask.
 	ContactsOther string
-	Template      string
-	Inputs        map[string]string
 }
 
 // Build renders the spec as PUT /v1/workspaces/{id}/agents/{name} (upsert).
@@ -1041,19 +1039,14 @@ func (a AgentSpec) Build() HTTPRequest {
 			body[k] = v
 		}
 	}
-	for k, v := range map[string]string{"title": a.Title, "template": a.Template} {
-		if v != "" {
-			body[k] = v
-		}
+	if a.Title != "" {
+		body["title"] = a.Title
 	}
 	if len(a.Contacts) > 0 {
 		body["contacts"] = a.Contacts
 	}
 	if a.ContactsOther != "" {
 		body["contacts_other"] = a.ContactsOther
-	}
-	if len(a.Inputs) > 0 {
-		body["inputs"] = a.Inputs
 	}
 	return HTTPRequest{Method: "PUT", Path: BuildAgentGetPath(a.Workspace, a.Name), Body: body}
 }
@@ -4736,3 +4729,229 @@ func BuildPauseResume(id string) HTTPRequest {
 }
 
 func sharePasswordPath(ref string) string { return "/v1/share-passwords/" + url.PathEscape(ref) }
+
+// TemplateRef names one template. Scope (workspace, global or official) and
+// Workspace pick it when a name is in more than one source. An empty Scope
+// takes the narrowest source.
+type TemplateRef struct {
+	Name      string
+	Scope     string
+	Workspace string
+}
+
+// Query is the ?scope=&workspace= part of a template call.
+func (r TemplateRef) Query() url.Values {
+	q := url.Values{}
+	if r.Scope != "" {
+		q.Set("scope", r.Scope)
+	}
+	if r.Workspace != "" {
+		q.Set("workspace", r.Workspace)
+	}
+	return q
+}
+
+func (r TemplateRef) path(tail string, kv map[string]string) string {
+	return withQuery("/v1/templates/"+url.PathEscape(r.Name)+tail, mergeQ(map[string]string{"scope": r.Scope, "workspace": r.Workspace}, kv))
+}
+
+// TemplateFiles is the file root of a template: /v1/templates/{name}/files.
+func TemplateFiles(r TemplateRef) FileRoot {
+	base := "/v1/templates/" + url.PathEscape(r.Name)
+	return FileRoot{files: base + "/files", folders: base + "/folders", q: mergeQ(map[string]string{"scope": r.Scope, "workspace": r.Workspace})}
+}
+
+// TemplateList builds GET /v1/templates.
+func TemplateList(workspace, source, q string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: withQuery("/v1/templates", map[string]string{"workspace": workspace, "source": source, "q": q})}
+}
+
+// TemplateGet builds GET /v1/templates/{name}.
+func TemplateGet(r TemplateRef) HTTPRequest { return HTTPRequest{Method: "GET", Path: r.path("", nil)} }
+
+// TemplateNew is the POST /v1/templates body. Scope is workspace or global.
+type TemplateNew struct {
+	Scope, Workspace, Name, Title, Description, Content string
+}
+
+// TemplateCreate builds POST /v1/templates.
+func TemplateCreate(n TemplateNew) HTTPRequest {
+	body := map[string]any{"scope": n.Scope, "name": n.Name}
+	for k, v := range map[string]string{"workspace": n.Workspace, "title": n.Title, "description": n.Description, "content": n.Content} {
+		if v != "" {
+			body[k] = v
+		}
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/templates", Body: body}
+}
+
+// TemplateCopy builds POST /v1/templates/{name}/copy. to is workspace or
+// global. A copy to a workspace goes to the workspace of the ref.
+func TemplateCopy(r TemplateRef, to, newName string) HTTPRequest {
+	body := map[string]any{"to": to}
+	if r.Workspace != "" {
+		body["workspace"] = r.Workspace
+	}
+	if newName != "" {
+		body["new_name"] = newName
+	}
+	return HTTPRequest{Method: "POST", Path: r.path("/copy", nil), Body: body}
+}
+
+// TemplateSave is the PUT /v1/templates/{name} body: TEMPLATE.md and many
+// job files in one write. A nil job value removes the job and needs Confirm.
+type TemplateSave struct {
+	Content *string
+	Jobs    map[string]*string
+	Confirm bool
+	IfMatch string
+}
+
+// TemplatePut builds PUT /v1/templates/{name}.
+func TemplatePut(r TemplateRef, v TemplateSave) HTTPRequest {
+	body := map[string]any{}
+	if v.Content != nil {
+		body["content"] = *v.Content
+	}
+	if v.Jobs != nil {
+		body["jobs"] = v.Jobs
+	}
+	if v.Confirm {
+		body["confirm"] = true
+	}
+	return HTTPRequest{Method: "PUT", Path: r.path("", nil), Body: body, IfMatch: v.IfMatch}
+}
+
+// TemplatePatch builds PATCH /v1/templates/{name}. fields holds the keys of
+// TEMPLATE.md and instructions.
+func TemplatePatch(r TemplateRef, fields map[string]any, ifMatch string) HTTPRequest {
+	return HTTPRequest{Method: "PATCH", Path: r.path("", nil), Body: fields, IfMatch: ifMatch}
+}
+
+// TemplateDelete builds DELETE /v1/templates/{name}.
+func TemplateDelete(r TemplateRef, confirm bool) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: r.path("", confirmQ(confirm))}
+}
+
+// TemplateJobSpec is the POST /v1/templates/{name}/jobs body.
+type TemplateJobSpec struct {
+	Name, Title, Description, Prompt string
+	SuggestedTriggers                []any
+	Harness, Connectors, Skills      any
+}
+
+// TemplateJobAdd builds POST /v1/templates/{name}/jobs.
+func TemplateJobAdd(r TemplateRef, j TemplateJobSpec, ifMatch string) HTTPRequest {
+	body := map[string]any{"name": j.Name, "prompt": j.Prompt}
+	for k, v := range map[string]string{"title": j.Title, "description": j.Description} {
+		if v != "" {
+			body[k] = v
+		}
+	}
+	if len(j.SuggestedTriggers) > 0 {
+		body["suggested_triggers"] = j.SuggestedTriggers
+	}
+	for k, v := range map[string]any{"harness": j.Harness, "connectors": j.Connectors, "skills": j.Skills} {
+		if v != nil {
+			body[k] = v
+		}
+	}
+	return HTTPRequest{Method: "POST", Path: r.path("/jobs", nil), Body: body, IfMatch: ifMatch}
+}
+
+// TemplateJobPut builds PUT /v1/templates/{name}/jobs/{job}.
+func TemplateJobPut(r TemplateRef, job, content, ifMatch string) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: r.path("/jobs/"+url.PathEscape(job), nil), Body: map[string]string{"content": content}, IfMatch: ifMatch}
+}
+
+// TemplateJobDelete builds DELETE /v1/templates/{name}/jobs/{job}.
+func TemplateJobDelete(r TemplateRef, job string, confirm bool, ifMatch string) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: r.path("/jobs/"+url.PathEscape(job), confirmQ(confirm)), IfMatch: ifMatch}
+}
+
+// AgentLinkSpec is the POST …/agents/{name}/link body.
+type AgentLinkSpec struct {
+	Ref           string
+	Inputs        map[string]string
+	Title         string
+	Description   string
+	Contacts      []string
+	ContactsOther string
+	MoveToNotes   bool
+}
+
+// AgentLink builds POST /v1/workspaces/{id}/agents/{name}/link.
+func AgentLink(workspaceID, name string, l AgentLinkSpec) HTTPRequest {
+	body := map[string]any{"ref": l.Ref}
+	if len(l.Inputs) > 0 {
+		body["inputs"] = l.Inputs
+	}
+	for k, v := range map[string]string{"title": l.Title, "description": l.Description, "contacts_other": l.ContactsOther} {
+		if v != "" {
+			body[k] = v
+		}
+	}
+	if len(l.Contacts) > 0 {
+		body["contacts"] = l.Contacts
+	}
+	if l.MoveToNotes {
+		body["move_to_notes"] = true
+	}
+	return HTTPRequest{Method: "POST", Path: BuildAgentGetPath(workspaceID, name) + "/link", Body: body}
+}
+
+// AgentUnlink builds POST /v1/workspaces/{id}/agents/{name}/unlink.
+func AgentUnlink(workspaceID, name string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: BuildAgentGetPath(workspaceID, name) + "/unlink", Body: map[string]any{}}
+}
+
+// AgentRelink builds POST /v1/workspaces/{id}/agents/{name}/relink. An empty
+// ref keeps the template of the agent. Jobs false leaves the unlinked jobs
+// as own copies.
+func AgentRelink(workspaceID, name, ref string, moveToNotes, jobs bool) HTTPRequest {
+	body := map[string]any{"jobs": jobs}
+	if ref != "" {
+		body["ref"] = ref
+	}
+	if moveToNotes {
+		body["move_to_notes"] = true
+	}
+	return HTTPRequest{Method: "POST", Path: BuildAgentGetPath(workspaceID, name) + "/relink", Body: body}
+}
+
+// AgentTemplateGet builds GET /v1/workspaces/{id}/agents/{name}/template.
+func AgentTemplateGet(workspaceID, name string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: BuildAgentGetPath(workspaceID, name) + "/template"}
+}
+
+// AgentTemplateInputs builds PATCH …/agents/{name}/template. A nil value
+// removes the key.
+func AgentTemplateInputs(workspaceID, name string, inputs map[string]*string, ifMatch string) HTTPRequest {
+	return HTTPRequest{Method: "PATCH", Path: BuildAgentGetPath(workspaceID, name) + "/template", Body: map[string]any{"inputs": inputs}, IfMatch: ifMatch}
+}
+
+func jobLinkPath(name, workspace, verb string) string {
+	return withQuery("/v1/jobs/"+url.PathEscape(name)+"/"+verb, workspaceQ(workspace))
+}
+
+// JobUnlink builds POST /v1/jobs/{name}/unlink.
+func JobUnlink(name, workspace string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: jobLinkPath(name, workspace, "unlink"), Body: map[string]any{}}
+}
+
+// JobRelink builds POST /v1/jobs/{name}/relink. ref is <template>/<job>.
+func JobRelink(name, workspace string, moveToNotes bool, ref string) HTTPRequest {
+	body := map[string]any{}
+	if moveToNotes {
+		body["move_to_notes"] = true
+	}
+	if ref != "" {
+		body["ref"] = ref
+	}
+	return HTTPRequest{Method: "POST", Path: jobLinkPath(name, workspace, "relink"), Body: body}
+}
+
+// JobTemplate builds GET /v1/jobs/{name}/template.
+func JobTemplate(name, workspace string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: jobLinkPath(name, workspace, "template")}
+}

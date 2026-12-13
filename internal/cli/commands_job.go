@@ -18,7 +18,7 @@ func jobCommand() *cli.Command {
 	return &cli.Command{
 		Name:  "job",
 		Usage: "manage jobs",
-		Commands: append(jobManageSubcommands(),
+		Commands: append(append(jobManageSubcommands(), jobLinkSubcommands()...),
 			runCommand(),
 			jobFileSubcommand(),
 			&cli.Command{

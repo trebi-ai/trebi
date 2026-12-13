@@ -70,7 +70,7 @@ List jobs. Each row carries `last_run_at`, `last_status`, `next_due_at`,
 `cached`; the last 30 days), `recent_runs` (the last 14 runs, oldest first, each
 with `id`, `status`, `state`, `started_at`, `duration_ms`, and `tokens`), `description`, and `triggers` beside the definition fields. `harness` is the harness
 that a run uses, and `harness_source` tells where it comes from: `job`, `agent`,
-or `default`.
+`template`, or `default`. `link` is `linked`, `unlinked`, or `own`.
 - `workspace` (string, optional): filter by workspace id.
 - `q` (string, optional): substring match on the job name.
 - `harness` (string, optional): filter by the harness that a run uses.
@@ -214,6 +214,23 @@ Restore an archived job. The schedule resumes with no catch-up run. A paused job
 - `name` (string, required): job name.
 - `workspace` (string, optional): workspace id.
 - `if_match` (string, optional): current hash from the matching read action; a stale value returns 412.
+
+### unlink
+Make one linked job an own copy of its template job. The daemon writes the composed prompt into the job file, drops the link, and remembers the template revision in `unlinked_from`. The reply is `{name, unlinked_from}`. An agent run cannot call it.
+- `name` (string, required): job name.
+- `workspace` (string, optional): workspace id.
+
+### relink
+Make an unlinked job follow its template job again. The old text becomes the notes of the job with `move_to_notes`, else it goes away. A job that is not unlinked returns `conflict`. The reply is the job compare view, as in `template`. An agent run cannot call it.
+- `name` (string, required): job name.
+- `workspace` (string, optional): workspace id.
+- `ref` (string, optional): `<template>/<job>` to follow instead of the remembered one.
+- `move_to_notes` (boolean, optional): keep the own prompt as the notes of the job.
+
+### template
+Compare one job with its template job. The reply has `linked`, `ref`, `job`, `revision`, `current_revision`, `changed_since`, `template_prompt`, `own_prompt`, `notes`, `suggested_triggers`, and `triggers_differ`. A job that was never linked returns `not_found`.
+- `name` (string, required): job name.
+- `workspace` (string, optional): workspace id.
 
 ### rename
 Change the last part of a job name. The job folder moves with `JOB.md`, `MEMORY.md`, and the other files. The job keeps its ID, its owner, its schedules, and its earlier runs; resume of an earlier run uses the new folder. Only the last segment changes: `cmo/weekly` with `to: "digest"` becomes `cmo/digest`. A live run returns `conflict`; so does an existing target. A job at the workspace root returns `validation`. The reply is `{"id", "from", "to"}` with the full old and new names.

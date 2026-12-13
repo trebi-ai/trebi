@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/agents"
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/chains"
 	"github.com/trebi-ai/trebi/internal/connectors"
@@ -39,7 +39,6 @@ import (
 
 func (s *Server) routeAgents(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/agents", s.handleAgentsListAll)
-	mux.HandleFunc("GET /v1/agent-templates", s.handleAgentTemplates)
 	mux.HandleFunc("GET /v1/workspaces/{id}/agents", s.handleAgentsList)
 	mux.HandleFunc("GET /v1/workspaces/{id}/agents/{name}", s.handleAgentGet)
 	mux.HandleFunc("PUT /v1/workspaces/{id}/agents/{name}", s.handleAgentPut)
@@ -53,10 +52,11 @@ func (s *Server) routeAgents(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/workspaces/{id}/agents/{name}/wake", s.handleAgentWake)
 	mux.HandleFunc("POST /v1/workspaces/{id}/agents/{name}/archive", s.handleAgentArchive)
 	mux.HandleFunc("POST /v1/workspaces/{id}/agents/{name}/unarchive", s.handleAgentUnarchive)
-}
-
-func (s *Server) handleAgentTemplates(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"templates": s.templates.List()})
+	mux.HandleFunc("POST /v1/workspaces/{id}/agents/{name}/link", s.handleAgentLink)
+	mux.HandleFunc("POST /v1/workspaces/{id}/agents/{name}/unlink", s.handleAgentUnlink)
+	mux.HandleFunc("POST /v1/workspaces/{id}/agents/{name}/relink", s.handleAgentRelink)
+	mux.HandleFunc("GET /v1/workspaces/{id}/agents/{name}/template", s.handleAgentTemplateGet)
+	mux.HandleFunc("PATCH /v1/workspaces/{id}/agents/{name}/template", s.handleAgentTemplatePatch)
 }
 
 type agentAskRequest struct {
@@ -327,6 +327,10 @@ func (s *Server) handleAgentPut(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
+	if body.Template != nil || body.Inputs != nil {
+		writeErrDetails(w, http.StatusBadRequest, "validation", "use POST …/link to make an agent from a template", map[string]any{"field": "template"})
+		return
+	}
 	if body.Contact != nil {
 		writeErrDetails(w, http.StatusBadRequest, "validation", "contact: moved to alerts.to", map[string]any{"field": "contact"})
 		return
@@ -359,40 +363,6 @@ func (s *Server) handleAgentPut(w http.ResponseWriter, r *http.Request) {
 	}
 	if scope, ok := scopeFrom(r.Context()); ok && name != scope.agent {
 		writeForbidden(w, "agent may change only itself")
-		return
-	}
-	if body.Template != "" {
-		if exists {
-			writeErr(w, http.StatusConflict, "conflict", "agent exists")
-			return
-		}
-		rendered, err := s.templates.Render(agents.RenderOpts{Template: body.Template, AgentID: name, Title: body.Title, Description: body.Description, Contacts: body.Contacts, Inputs: body.Inputs})
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, "validation", err.Error())
-			return
-		}
-		var hash string
-		for _, file := range rendered {
-			info, _, err := s.files.Write(r.Context(), ws.Path, job.Dir(name)+"/"+file.Rel, file.Content, "")
-			if err != nil {
-				writeFilesErr(w, err)
-				return
-			}
-			if file.Rel == "AGENT.md" {
-				hash = info.Hash
-			}
-		}
-		if other == contacts.OtherBlock {
-			path := filepath.Join(ws.Path, filepath.FromSlash(rel))
-			if err := job.MergePatchFrontmatter(path, map[string]any{"contacts_other": string(other)}); err != nil {
-				writeErr(w, http.StatusInternalServerError, "internal", err.Error())
-				return
-			}
-		}
-		_ = s.ws.RebuildIndex(r.Context(), ws)
-		writeJSON(w, http.StatusCreated, map[string]any{
-			"name": name, "template": body.Template, "hash": hash,
-		})
 		return
 	}
 	md, err := body.markdown()
@@ -909,6 +879,7 @@ type agentPayload struct {
 	Kit               *job.KitYAML        `json:"kit,omitempty"`
 	// Template is the link of a linked agent. UnlinkedFrom is the origin of
 	// an unlinked copy. Notes is the body of a linked file.
+	Link         string            `json:"link"`
 	Template     *job.LinkView     `json:"template,omitempty"`
 	UnlinkedFrom *job.UnlinkedFrom `json:"unlinked_from,omitempty"`
 	Notes        string            `json:"notes,omitempty"`
@@ -1023,7 +994,7 @@ func (s *Server) buildAgentPayload(ctx context.Context, row workspaces.JobRow, j
 		p.Contacts = j.Contacts
 		p.ContactsOther = string(j.ContactsOther)
 		p.Kit = j.Kit
-		p.Template, p.UnlinkedFrom, p.Notes = j.Link.View(), j.UnlinkedFrom, j.Notes
+		p.Link, p.Template, p.UnlinkedFrom, p.Notes = linkState(j), j.Link.View(), j.UnlinkedFrom, j.Notes
 		p.Report = j.Report
 		if j.Budget != nil {
 			var spent float64 // setSpend fills the month to date
@@ -1059,11 +1030,12 @@ type agentPutRequest struct {
 	Description string   `json:"description"`
 	Contacts    []string `json:"contacts"`
 	// ContactsOther is ask or block. Empty keeps the default, ask.
-	ContactsOther string            `json:"contacts_other"`
-	Cron          string            `json:"cron"`
-	Every         string            `json:"every"`
-	Template      string            `json:"template"`
-	Inputs        map[string]string `json:"inputs"`
+	ContactsOther string `json:"contacts_other"`
+	Cron          string `json:"cron"`
+	Every         string `json:"every"`
+	// Template and Inputs are removed fields. The handler refuses them.
+	Template json.RawMessage `json:"template"`
+	Inputs   json.RawMessage `json:"inputs"`
 	// Alerts holds the recipients and the group switches. Contact is the
 	// removed field; the handler refuses it.
 	Alerts  *notify.Alerts  `json:"alerts"`
@@ -1342,4 +1314,173 @@ func (r *agentRollup) setRuns(act map[string]runs.OwnerActivity, withRuns bool) 
 			p.Status = "idle"
 		}
 	}
+}
+
+// writeTemplateLinkErr maps the errors of the link verbs.
+func writeTemplateLinkErr(w http.ResponseWriter, err error) {
+	var in *workspaces.InputsError
+	switch {
+	case errors.As(err, &in):
+		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "inputs", "keys": in.Keys})
+	case errors.Is(err, workspaces.ErrTemplateUnknown), errors.Is(err, workspaces.ErrTemplateJobUnknown),
+		errors.Is(err, sql.ErrNoRows), errors.Is(err, workspaces.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, workspaces.ErrBadName), errors.Is(err, workspaces.ErrNameReserved):
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+	case errors.Is(err, workspaces.ErrAlreadyLinked), errors.Is(err, workspaces.ErrNotLinked),
+		errors.Is(err, workspaces.ErrNotUnlinked), errors.Is(err, workspaces.ErrMismatch):
+		writeErr(w, http.StatusConflict, "conflict", err.Error())
+	default:
+		writeTemplateErr(w, err)
+	}
+}
+
+type agentLinkRequest struct {
+	Ref           string            `json:"ref"`
+	Inputs        map[string]string `json:"inputs"`
+	Title         string            `json:"title"`
+	Description   string            `json:"description"`
+	Contacts      []string          `json:"contacts"`
+	ContactsOther string            `json:"contacts_other"`
+	MoveToNotes   bool              `json:"move_to_notes"`
+}
+
+// handleAgentLink links an agent to a template. A new name makes the agent.
+func (s *Server) handleAgentLink(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyAgentScope(w, r) {
+		return
+	}
+	ws, ok := s.pathWorkspace(w, r)
+	if !ok {
+		return
+	}
+	var body agentLinkRequest
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	list, err := contacts.Parse(body.Contacts)
+	if err != nil {
+		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "contacts"})
+		return
+	}
+	other, err := contacts.ParseOther(body.ContactsOther)
+	if err != nil {
+		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "contacts_other"})
+		return
+	}
+	res, err := s.ws.LinkAgent(r.Context(), workspaces.LinkOpts{
+		WorkspaceID: ws.ID, Agent: r.PathValue("name"), Ref: body.Ref, Inputs: body.Inputs,
+		Title: body.Title, Description: body.Description, Contacts: list.Strings(), ContactsOther: string(other),
+		MoveToNotes: body.MoveToNotes,
+	})
+	if err != nil {
+		writeTemplateLinkErr(w, err)
+		return
+	}
+	code := http.StatusOK
+	if res.Created {
+		code = http.StatusCreated
+	}
+	writeJSON(w, code, res)
+}
+
+func (s *Server) handleAgentUnlink(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyAgentScope(w, r) {
+		return
+	}
+	ws, ok := s.pathWorkspace(w, r)
+	if !ok {
+		return
+	}
+	res, err := s.ws.UnlinkAgent(r.Context(), ws.ID, r.PathValue("name"))
+	if err != nil {
+		writeTemplateLinkErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+type relinkRequest struct {
+	MoveToNotes bool   `json:"move_to_notes"`
+	Ref         string `json:"ref"`
+	Jobs        *bool  `json:"jobs"`
+}
+
+func (s *Server) handleAgentRelink(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyAgentScope(w, r) {
+		return
+	}
+	ws, ok := s.pathWorkspace(w, r)
+	if !ok {
+		return
+	}
+	var body relinkRequest
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	name := r.PathValue("name")
+	opts := workspaces.RelinkOpts{MoveToNotes: body.MoveToNotes, Ref: body.Ref, Jobs: body.Jobs == nil || *body.Jobs}
+	if err := s.ws.RelinkAgent(r.Context(), ws.ID, name, opts); err != nil {
+		writeTemplateLinkErr(w, err)
+		return
+	}
+	s.writeAgentTemplate(w, r, ws.ID, name)
+}
+
+func (s *Server) handleAgentTemplateGet(w http.ResponseWriter, r *http.Request) {
+	ws, ok := s.pathWorkspace(w, r)
+	if !ok {
+		return
+	}
+	s.writeAgentTemplate(w, r, ws.ID, r.PathValue("name"))
+}
+
+// writeAgentTemplate answers with the template block of an agent and the
+// hash of its AGENT.md.
+func (s *Server) writeAgentTemplate(w http.ResponseWriter, r *http.Request, wsID, name string) {
+	row, err := s.findAgentRow(r.Context(), wsID, name)
+	if err != nil {
+		writeResolveErr(w, err, "agent")
+		return
+	}
+	doc, err := s.readIndexedDoc(r.Context(), row)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	setETagHash(w, doc.Hash)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name": row.Name, "link": linkState(doc.Job), "template": doc.Job.Link.View(),
+		"unlinked_from": doc.Job.UnlinkedFrom, "notes": doc.Job.Notes, "hash": doc.Hash,
+	})
+}
+
+type agentInputsRequest struct {
+	Inputs map[string]*string `json:"inputs"`
+}
+
+// handleAgentTemplatePatch sets or removes the template input values of an
+// agent. A null value removes the key.
+func (s *Server) handleAgentTemplatePatch(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyAgentScope(w, r) {
+		return
+	}
+	ws, ok := s.pathWorkspace(w, r)
+	if !ok {
+		return
+	}
+	var body agentInputsRequest
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if len(body.Inputs) == 0 {
+		writeErr(w, http.StatusBadRequest, "validation", "inputs is required")
+		return
+	}
+	name := r.PathValue("name")
+	if _, err := s.ws.SetTemplateInputs(r.Context(), ws.ID, name, body.Inputs, ifMatchHeader(r)); err != nil {
+		writeTemplateLinkErr(w, err)
+		return
+	}
+	s.writeAgentTemplate(w, r, ws.ID, name)
 }
