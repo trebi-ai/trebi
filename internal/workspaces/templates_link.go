@@ -200,7 +200,39 @@ func (s *Service) LinkAgent(ctx context.Context, o LinkOpts) (*LinkResult, error
 			res.Jobs = append(res.Jobs, *row)
 		}
 	}
+	s.putLayouts(ctx, ws, *agent, t)
 	return res, nil
+}
+
+// putLayouts saves the report layout of each linked job of agent whose
+// template job has a report. A failure only logs: the link is done, and the
+// next change of the template tries again.
+func (s *Service) putLayouts(ctx context.Context, ws *Workspace, agent JobRow, t *templates.Template) {
+	for _, tj := range t.Jobs {
+		if tj.Report == "" {
+			continue
+		}
+		row, err := s.JobByName(ctx, ws.ID, agent.Name+"/"+tj.Name)
+		if err != nil || row.TemplateRef != t.Name+"/"+tj.Name {
+			continue
+		}
+		if err := s.putLayout(ctx, ws.ID, agent.ID, row.Name, t, tj); err != nil {
+			s.log.Warn("template.layout", "job", row.Name, "template", t.Name, "err", err)
+		}
+	}
+}
+
+// putLayout saves the report layout of template job tj into the report of the
+// linked job jobName. It does nothing without a layout store or a folder.
+func (s *Service) putLayout(ctx context.Context, wsID, agentID, jobName string, t *templates.Template, tj templates.Job) error {
+	if s.layouts == nil || tj.Report == "" || t.Dir == "" {
+		return nil
+	}
+	dir := filepath.Join(t.Dir, "jobs", tj.Name, filepath.FromSlash(tj.Report))
+	if _, err := os.Stat(dir); err != nil {
+		return nil //nolint:nilerr // the loader warns about a missing report folder
+	}
+	return s.layouts.PutLayout(ctx, wsID, job.ReportArtifactName(jobName), agentID, os.DirFS(dir))
 }
 
 func checkAgentName(name string) error {
@@ -693,6 +725,9 @@ func (s *Service) RelinkJob(ctx context.Context, workspaceID, name string, o Rel
 		return err
 	}
 	s.emitLink(ctx, "template.linked", "job", ws.ID, row.ID, row.Name, tplName+"/"+jobName, t.Revision, LinkReasonUser, t.Title)
+	if err := s.putLayout(ctx, ws.ID, row.OwnerID, row.Name, t, *tj); err != nil {
+		s.log.Warn("template.layout", "job", row.Name, "template", t.Name, "err", err)
+	}
 	return nil
 }
 
@@ -1025,10 +1060,11 @@ func (s *Service) TemplateUsers(ctx context.Context, templateID string) (*Users,
 }
 
 // TemplateChanged follows a change of a template. It is idempotent. It
-// reads the folder, indexes each workspace that uses the template, and offers
+// reads the folder, indexes each workspace that uses the template, offers
 // each new template job to each linked agent as a job that is turned off, one
-// time. A job that the template dropped became an own copy while the service
-// stored the change (see templateObserver).
+// time, and saves the report layouts of the linked jobs. A job that the
+// template dropped became an own copy while the service stored the change
+// (see templateObserver).
 func (s *Service) TemplateChanged(ctx context.Context, templateID string) error {
 	if _, err := s.templates.Sync(ctx, templateID); err != nil {
 		if errors.Is(err, templates.ErrNotFound) {
@@ -1045,6 +1081,7 @@ func (s *Service) TemplateChanged(ctx context.Context, templateID string) error 
 		return err
 	}
 	touched := map[string]*Workspace{}
+	var current []JobRow
 	for _, a := range agents {
 		ws, err := s.Get(ctx, a.WorkspaceID)
 		if err != nil {
@@ -1055,11 +1092,15 @@ func (s *Service) TemplateChanged(ctx context.Context, templateID string) error 
 			continue
 		}
 		s.offerJobs(ctx, ws, a, t, LinkReasonJobAdded)
+		current = append(current, a)
 	}
 	for _, ws := range touched {
 		if err := s.RebuildIndex(ctx, ws); err != nil {
 			return err
 		}
+	}
+	for _, a := range current {
+		s.putLayouts(ctx, touched[a.WorkspaceID], a, t)
 	}
 	return nil
 }

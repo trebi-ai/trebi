@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,18 @@ import (
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/templates"
 )
+
+// ReportLayouts saves the report layout of a linked job into its report
+// artifact. The artifacts service implements it.
+type ReportLayouts interface {
+	PutLayout(ctx context.Context, workspaceID, artifact, agentID string, layout fs.FS) error
+}
+
+// WithReportLayouts sets the store of the report layouts of linked jobs.
+func (s *Service) WithReportLayouts(r ReportLayouts) *Service {
+	s.layouts = r
+	return s
+}
 
 var _ templates.Roots = (*Service)(nil)
 
@@ -57,6 +70,7 @@ func (s *Service) load(ctx context.Context, workspaceID, path, name string) (*jo
 	}
 	j.WorkspaceID = workspaceID
 	if j.Kind == "job" {
+		j.Name = name
 		j.Owner = job.OwnerOf(name)
 	}
 	if err != nil {
@@ -78,8 +92,8 @@ func substituteVars(j *job.Job) {
 	case "agent":
 		j.Prompt = job.SubstituteAgentVars(j.Prompt, j.Dir, j.WorkspacePath)
 	case "job":
-		j.Prompt = job.SubstituteJobVars(j.Prompt, j.Dir, j.WorkspacePath)
-		j.FollowupPrompt = job.SubstituteJobVars(j.FollowupPrompt, j.Dir, j.WorkspacePath)
+		j.Prompt = job.SubstituteJobVars(j.Prompt, j.Dir, j.WorkspacePath, j.Name)
+		j.FollowupPrompt = job.SubstituteJobVars(j.FollowupPrompt, j.Dir, j.WorkspacePath, j.Name)
 	}
 }
 

@@ -375,6 +375,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	} else {
 		artSvc.WithLinker(artifacts.NewLinker(key))
 	}
+	ws.WithReportLayouts(artSvc)
 	artGate := artifacts.NewRunGate(artSvc, r, nil)
 	shares := artifacts.NewShares(st, artSvc, cl)
 	sharePws := artifacts.NewSharePasswords(shares, secrets.HomeDir())

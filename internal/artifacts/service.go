@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -79,6 +80,9 @@ const (
 	OriginRun          = "run"
 	OriginConversation = "conversation"
 	OriginUser         = "user"
+	// OriginTemplate is the save of a report layout from an agent template.
+	// It is not a run.
+	OriginTemplate = "template"
 )
 
 // Owner kinds of an artifact.
@@ -447,6 +451,75 @@ func (s *Service) Put(ctx context.Context, o PutOpts) (Version, error) {
 	}
 	o.photos = s.reportPhotos(ctx, o, in)
 	return s.insert(ctx, o, in)
+}
+
+// layoutFiles are the files of a report layout.
+var layoutFiles = []string{ManifestPath, ReportTemplate, ReportSchema, "example.json"} //nolint:gochecknoglobals // static list
+
+// PutLayout saves the report layout of a linked job into the report artifact
+// of agent agentID. It keeps the data file and the other files. It writes
+// nothing when the layout files are the same as in the newest version.
+func (s *Service) PutLayout(ctx context.Context, workspaceID, artifact, agentID string, layout fs.FS) error {
+	want := map[string][]byte{}
+	var files []FileInput
+	for _, p := range layoutFiles {
+		data, err := fs.ReadFile(layout, p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		want[p] = data
+		files = append(files, FileInput{Path: p, Data: data})
+	}
+	o := PutOpts{
+		Workspace: workspaceID, Name: artifact, Mode: SavePatch, Note: "Report layout of the template", Files: files,
+		Origin: Origin{Kind: OriginTemplate, Author: "trebi", OwnerKind: OwnerAgent, OwnerID: agentID},
+	}
+	cur, err := s.current(ctx, s.st.DB(), o)
+	if err != nil {
+		return err
+	}
+	if cur != nil {
+		same, drop, err := s.layoutDiff(ctx, cur, want)
+		if err != nil || same {
+			return err
+		}
+		o.ArtifactID, o.Remove, o.Base = cur.ID, drop, &cur.LatestVersion
+	}
+	_, err = s.Put(ctx, o)
+	return err
+}
+
+// layoutDiff compares the layout files of the newest version of a with want.
+// drop lists the layout files that the version has and want has not.
+func (s *Service) layoutDiff(ctx context.Context, a *Artifact, want map[string][]byte) (same bool, drop []string, err error) {
+	have, err := s.versionFiles(ctx, s.st.DB(), a.ID, a.LatestVersion)
+	if err != nil {
+		return false, nil, err
+	}
+	same = true
+	found := map[string]bool{}
+	for _, f := range have {
+		if !slices.Contains(layoutFiles, f.Path) {
+			continue
+		}
+		data, ok := want[f.Path]
+		if !ok {
+			drop, same = append(drop, f.Path), false
+			continue
+		}
+		found[f.Path] = true
+		raw, err := s.readBlob(f.SHA256)
+		if err != nil {
+			return false, nil, err
+		}
+		if !bytes.Equal(raw, data) {
+			same = false
+		}
+	}
+	return same && len(found) == len(want), drop, nil
 }
 
 // SkipDirFile reports whether a file of a folder save stays out of the bundle.
@@ -1188,6 +1261,9 @@ func (s *Service) latestHead(ctx context.Context, q rowQuerier, a *Artifact) (*h
 // open reports whether a save of o goes into this version. A run has no
 // time limit; any other writer must save within gap of the last save.
 func (h *head) open(o Origin, now time.Time, gap time.Duration) bool {
+	if o.Kind == OriginTemplate {
+		return false
+	}
 	if h.pinned || h.delivered || !o.same(h.originKind, h.runID, h.convID) {
 		return false
 	}

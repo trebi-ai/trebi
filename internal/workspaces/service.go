@@ -110,6 +110,7 @@ type Service struct {
 	routeWrites map[string]string // routes file path -> hash of the last API write
 
 	templates *templates.Service
+	layouts   ReportLayouts
 }
 
 // New creates a workspace service.

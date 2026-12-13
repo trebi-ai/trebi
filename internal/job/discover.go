@@ -210,8 +210,8 @@ func (dv *discovery) job(path string) *Job {
 		j.ParseError = JoinParseError(j.ParseError, ErrNoOwner.Error())
 	}
 	dv.reservedErr(j, filepath.Dir(path))
-	j.Prompt = SubstituteJobVars(j.Prompt, j.Dir, dv.workspacePath)
-	j.FollowupPrompt = SubstituteJobVars(j.FollowupPrompt, j.Dir, dv.workspacePath)
+	j.Prompt = SubstituteJobVars(j.Prompt, j.Dir, dv.workspacePath, j.Name)
+	j.FollowupPrompt = SubstituteJobVars(j.FollowupPrompt, j.Dir, dv.workspacePath, j.Name)
 	return j
 }
 
@@ -340,11 +340,12 @@ var (
 	// builtinInputKeys are path vars the daemon fills at launch. They are not
 	// operator run inputs.
 	builtinInputKeys = map[string]bool{
-		"job_dir":       true,
-		"workspace_dir": true,
-		"agent_dir":     true,
-		"agent_jobs":    true,
-		"agent_team":    true,
+		"job_dir":         true,
+		"workspace_dir":   true,
+		"agent_dir":       true,
+		"agent_jobs":      true,
+		"agent_team":      true,
+		"report_artifact": true,
 	}
 	inputPlaceholderRe = regexp.MustCompile(`\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}`)
 	fencedCodeRe       = regexp.MustCompile("(?s)```.*?```|~~~.*?~~~")
@@ -378,10 +379,18 @@ func SubstituteAgentVars(body, agentDir, workspaceDir string) string {
 	return strings.NewReplacer("{{agent_dir}}", agentDir, "{{workspace_dir}}", workspaceDir).Replace(body)
 }
 
-// SubstituteJobVars expands {{job_dir}} and {{workspace_dir}} in a JOB.md body.
-// Manual run, cron, and the dispatcher all see the same resolved paths.
-func SubstituteJobVars(body, jobDir, workspaceDir string) string {
-	return strings.NewReplacer("{{job_dir}}", jobDir, "{{workspace_dir}}", workspaceDir).Replace(body)
+// SubstituteJobVars expands {{job_dir}}, {{workspace_dir}} and
+// {{report_artifact}} in a JOB.md body. name is the index name of the job.
+// Manual run, cron, and the dispatcher all see the same resolved values.
+func SubstituteJobVars(body, jobDir, workspaceDir, name string) string {
+	return strings.NewReplacer("{{job_dir}}", jobDir, "{{workspace_dir}}", workspaceDir,
+		"{{report_artifact}}", ReportArtifactName(name)).Replace(body)
+}
+
+// ReportArtifactName is the name of the report artifact of a linked job: the
+// slug of its index name, with the slash as a dash.
+func ReportArtifactName(name string) string {
+	return ArtifactSlug(strings.ReplaceAll(name, "/", "-"))
 }
 
 // ExpandVars applies {{key}} substitutions. Unknown keys stay literal.
