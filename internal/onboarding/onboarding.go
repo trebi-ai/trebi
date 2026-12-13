@@ -22,13 +22,14 @@ const (
 	StepYou      Step = "you"
 	StepAI       Step = "ai"
 	StepFirstJob Step = "first_job"
+	StepAgent    Step = "agent"
 	StepDone     Step = "done"
 )
 
 // Valid reports whether s is a known step.
 func (s Step) Valid() bool {
 	switch s {
-	case StepYou, StepAI, StepFirstJob, StepDone:
+	case StepYou, StepAI, StepFirstJob, StepAgent, StepDone:
 		return true
 	}
 	return false

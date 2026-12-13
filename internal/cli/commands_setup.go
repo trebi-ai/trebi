@@ -23,7 +23,7 @@ func setupCommand() *cli.Command {
 				Name:  "update",
 				Usage: "change the setup state",
 				Flags: []cli.Flag{
-					&cli.StringFlag{Name: "step", Usage: "you, ai, first_job, or done"},
+					&cli.StringFlag{Name: "step", Usage: "you, ai, first_job, agent, or done"},
 					&cli.BoolFlag{Name: "completed", Usage: "end the setup (--completed=false clears it)"},
 					&cli.StringSliceFlag{Name: "hide", Usage: "hide a Home card: first_run, set_up, or pro"},
 					&cli.StringSliceFlag{Name: "unhide", Usage: "show a Home card again"},
