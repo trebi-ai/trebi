@@ -492,36 +492,6 @@ func (s *Service) PutLayout(ctx context.Context, workspaceID, artifact, agentID 
 	return err
 }
 
-// layoutDiff compares the layout files of the newest version of a with want.
-// drop lists the layout files that the version has and want has not.
-func (s *Service) layoutDiff(ctx context.Context, a *Artifact, want map[string][]byte) (same bool, drop []string, err error) {
-	have, err := s.versionFiles(ctx, s.st.DB(), a.ID, a.LatestVersion)
-	if err != nil {
-		return false, nil, err
-	}
-	same = true
-	found := map[string]bool{}
-	for _, f := range have {
-		if !slices.Contains(layoutFiles, f.Path) {
-			continue
-		}
-		data, ok := want[f.Path]
-		if !ok {
-			drop, same = append(drop, f.Path), false
-			continue
-		}
-		found[f.Path] = true
-		raw, err := s.readBlob(f.SHA256)
-		if err != nil {
-			return false, nil, err
-		}
-		if !bytes.Equal(raw, data) {
-			same = false
-		}
-	}
-	return same && len(found) == len(want), drop, nil
-}
-
 // SkipDirFile reports whether a file of a folder save stays out of the bundle.
 func SkipDirFile(rel string) bool {
 	for _, seg := range strings.Split(rel, "/") {
@@ -1056,6 +1026,36 @@ func (s *Service) Prune(ctx context.Context, now time.Time) (PruneStats, error) 
 		return nil
 	})
 	return st, err
+}
+
+// layoutDiff compares the layout files of the newest version of a with want.
+// drop lists the layout files that the version has and want has not.
+func (s *Service) layoutDiff(ctx context.Context, a *Artifact, want map[string][]byte) (same bool, drop []string, err error) {
+	have, err := s.versionFiles(ctx, s.st.DB(), a.ID, a.LatestVersion)
+	if err != nil {
+		return false, nil, err
+	}
+	same = true
+	found := map[string]bool{}
+	for _, f := range have {
+		if !slices.Contains(layoutFiles, f.Path) {
+			continue
+		}
+		data, ok := want[f.Path]
+		if !ok {
+			drop, same = append(drop, f.Path), false
+			continue
+		}
+		found[f.Path] = true
+		raw, err := s.readBlob(f.SHA256)
+		if err != nil {
+			return false, nil, err
+		}
+		if !bytes.Equal(raw, data) {
+			same = false
+		}
+	}
+	return same && len(found) == len(want), drop, nil
 }
 
 // stage reads the files of o and writes their blobs. The files of FromDir

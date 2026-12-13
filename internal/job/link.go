@@ -83,58 +83,6 @@ func (l *Link) View() *LinkView {
 // source and version are for installed templates and are not valid yet.
 var agentLinkKeys = []string{"ref", "inputs"} //nolint:gochecknoglobals // static key list
 
-// parseLink reads the template key. An agent holds a {ref, inputs} map and a
-// job holds a <ref>/<job> string. Any other shape is an error.
-func parseLink(path string, fm *Frontmatter) (*Link, error) {
-	n := &fm.Template
-	if n.IsZero() {
-		if fm.UnlinkedFrom != nil && fm.UnlinkedFrom.Ref == "" {
-			return nil, fmt.Errorf("unlinked_from: ref is required")
-		}
-		return nil, nil
-	}
-	if fm.UnlinkedFrom != nil {
-		return nil, fmt.Errorf("template and unlinked_from: set only one of them")
-	}
-	if kindFromPath(path) == "agent" {
-		return parseAgentLink(n)
-	}
-	if n.Kind != yaml.ScalarNode {
-		return nil, fmt.Errorf("template: a job takes a <template>/<job> string")
-	}
-	ref, name, ok := strings.Cut(strings.TrimSpace(n.Value), "/")
-	if !ok || ref == "" || name == "" || strings.Contains(name, "/") {
-		return nil, fmt.Errorf("template: %q must look like <template>/<job>", n.Value)
-	}
-	return &Link{Ref: ref, Job: name}, nil
-}
-
-func parseAgentLink(n *yaml.Node) (*Link, error) {
-	if n.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("template: an agent takes a {ref, inputs} map")
-	}
-	for i := 0; i+1 < len(n.Content); i += 2 {
-		switch k := n.Content[i].Value; k {
-		case "ref", "inputs":
-		case "source", "version":
-			return nil, fmt.Errorf("template.%s: this key is reserved and not valid yet", k)
-		default:
-			return nil, fmt.Errorf("template.%s: unknown key; the keys are %s", k, strings.Join(agentLinkKeys, ", "))
-		}
-	}
-	var v struct {
-		Ref    string            `yaml:"ref"`
-		Inputs map[string]string `yaml:"inputs"`
-	}
-	if err := n.Decode(&v); err != nil {
-		return nil, fmt.Errorf("template: %w", err)
-	}
-	if strings.TrimSpace(v.Ref) == "" {
-		return nil, fmt.Errorf("template.ref: the template name is required")
-	}
-	return &Link{Ref: strings.TrimSpace(v.Ref), Inputs: v.Inputs}, nil
-}
-
 // ComposeNotes joins the rendered template text and the notes of the agent
 // or the job. With no notes, it gives the text alone.
 func ComposeNotes(text, notes, kind string) string {
@@ -267,6 +215,58 @@ func EditFile(path string, keys map[string]any, body *string) error {
 		out = append(out, "\n"+text+"\n"...)
 	}
 	return WriteAtomic(path, out)
+}
+
+func parseAgentLink(n *yaml.Node) (*Link, error) {
+	if n.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("template: an agent takes a {ref, inputs} map")
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		switch k := n.Content[i].Value; k {
+		case "ref", "inputs":
+		case "source", "version":
+			return nil, fmt.Errorf("template.%s: this key is reserved and not valid yet", k)
+		default:
+			return nil, fmt.Errorf("template.%s: unknown key; the keys are %s", k, strings.Join(agentLinkKeys, ", "))
+		}
+	}
+	var v struct {
+		Ref    string            `yaml:"ref"`
+		Inputs map[string]string `yaml:"inputs"`
+	}
+	if err := n.Decode(&v); err != nil {
+		return nil, fmt.Errorf("template: %w", err)
+	}
+	if strings.TrimSpace(v.Ref) == "" {
+		return nil, fmt.Errorf("template.ref: the template name is required")
+	}
+	return &Link{Ref: strings.TrimSpace(v.Ref), Inputs: v.Inputs}, nil
+}
+
+// parseLink reads the template key. An agent holds a {ref, inputs} map and a
+// job holds a <ref>/<job> string. Any other shape is an error.
+func parseLink(path string, fm *Frontmatter) (*Link, error) {
+	n := &fm.Template
+	if n.IsZero() {
+		if fm.UnlinkedFrom != nil && fm.UnlinkedFrom.Ref == "" {
+			return nil, fmt.Errorf("unlinked_from: ref is required")
+		}
+		return nil, nil
+	}
+	if fm.UnlinkedFrom != nil {
+		return nil, fmt.Errorf("template and unlinked_from: set only one of them")
+	}
+	if kindFromPath(path) == "agent" {
+		return parseAgentLink(n)
+	}
+	if n.Kind != yaml.ScalarNode {
+		return nil, fmt.Errorf("template: a job takes a <template>/<job> string")
+	}
+	ref, name, ok := strings.Cut(strings.TrimSpace(n.Value), "/")
+	if !ok || ref == "" || name == "" || strings.Contains(name, "/") {
+		return nil, fmt.Errorf("template: %q must look like <template>/<job>", n.Value)
+	}
+	return &Link{Ref: ref, Job: name}, nil
 }
 
 // keyText is the YAML text of a value after its key. A block starts with a

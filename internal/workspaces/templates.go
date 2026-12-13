@@ -308,9 +308,15 @@ func renderVars(j, owner *job.Job) templates.RenderVars {
 	return vars
 }
 
-// parseErrorCodes are the link issues that make a row a parse error. A
+// isParseErrorCode reports the link issues that make a row a parse error. A
 // missing input is not one: the agent stays open, and its launch refuses.
-var parseErrorCodes = []string{job.CodeTemplateUnknown, job.CodeTemplateJobUnknown, job.CodeTemplateMismatch, job.CodeTemplateFileInvalid}
+func isParseErrorCode(code string) bool {
+	switch code {
+	case job.CodeTemplateUnknown, job.CodeTemplateJobUnknown, job.CodeTemplateMismatch, job.CodeTemplateFileInvalid:
+		return true
+	}
+	return false
+}
 
 // resolveLinks resolves the link of each linked job of one index pass, and
 // sets the parse error of a link that does not resolve.
@@ -330,7 +336,7 @@ func (s *Service) resolveLinks(ctx context.Context, wsID string, jobs []*job.Job
 			return err
 		}
 		for _, is := range j.Link.Issues {
-			if is.Severity == job.SeverityError && slices.Contains(parseErrorCodes, is.Code) {
+			if is.Severity == job.SeverityError && isParseErrorCode(is.Code) {
 				j.ParseError = job.JoinParseError(j.ParseError, is.Code+": "+is.Message)
 				break
 			}

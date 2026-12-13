@@ -166,10 +166,6 @@ func New(st *store.Store, roots Roots) *Service {
 	}
 }
 
-func (t *Template) attrs(rev int) map[string]any {
-	return map[string]any{"workspace_id": t.WorkspaceID, "name": t.Name, "source": string(t.Source), "revision": rev}
-}
-
 type snapshot struct {
 	*Template
 	MemorySeed []byte `json:"memory_seed,omitempty"`
@@ -290,19 +286,6 @@ func (s *Service) List(ctx context.Context, o ListOpts) ([]*Template, error) {
 	return out, nil
 }
 
-func (t *Template) matches(q string) bool {
-	q = strings.ToLower(strings.TrimSpace(q))
-	if q == "" {
-		return true
-	}
-	for _, f := range append([]string{t.Name, t.Title, t.Description}, t.Tags...) {
-		if strings.Contains(strings.ToLower(f), q) {
-			return true
-		}
-	}
-	return false
-}
-
 // SyncAll syncs each template of each source and removes the rows of folders
 // that are gone. It returns the ids that changed, with the deleted ones. The
 // daemon calls it at start, for changes made while it was down.
@@ -319,46 +302,11 @@ func (s *Service) SyncAll(ctx context.Context) ([]string, error) {
 			scopes = wsIDs
 		}
 		for _, ws := range scopes {
-			names, err := o.Names(ctx, ws)
-			if err != nil {
-				s.log.Warn("template.sync_all", "template_source", o.Kind(), "workspace_id", ws, "err", err)
-				continue
-			}
-			for _, name := range names {
-				tg := Target{Source: o.Kind(), WorkspaceID: ws, Name: name}
-				seen[tg.key()] = true
-				t, changed, err := s.syncTarget(ctx, tg)
-				if err != nil {
-					s.log.Warn("template.sync_all", "template_source", o.Kind(), "name", name, "err", err)
-					continue
-				}
-				if changed {
-					changedIDs = append(changedIDs, t.ID)
-				}
-			}
+			changedIDs = append(changedIDs, s.syncScope(ctx, o, ws, seen)...)
 		}
 	}
-	rows, err := s.st.TemplateRows(ctx)
-	if err != nil {
-		return changedIDs, err
-	}
-	for _, row := range rows {
-		tg := Target{Source: Source(row.Source), WorkspaceID: row.WorkspaceID, Name: row.Name}
-		if seen[tg.key()] || s.origin(tg.Source) == nil || !s.reachable(ctx, tg) {
-			continue
-		}
-		if old, e := snapshotOf(row); e == nil && s.observer != nil {
-			s.observer.Gone(ctx, old)
-		}
-		unlock := s.lock(tg)
-		err := s.dropRow(ctx, row)
-		unlock()
-		if err != nil {
-			return changedIDs, err
-		}
-		changedIDs = append(changedIDs, row.ID)
-	}
-	return changedIDs, nil
+	gone, err := s.dropGone(ctx, seen)
+	return append(changedIDs, gone...), err
 }
 
 // WatchDirs lists the folders that a file watcher must watch: the global
@@ -390,6 +338,57 @@ func (s *Service) WatchDirs(ctx context.Context) []string {
 		})
 	}
 	return out
+}
+
+// syncScope syncs each template of one origin in one scope. It marks the
+// templates in seen and returns the ids that changed.
+func (s *Service) syncScope(ctx context.Context, o Origin, ws string, seen map[string]bool) []string {
+	names, err := o.Names(ctx, ws)
+	if err != nil {
+		s.log.Warn("template.sync_all", "template_source", o.Kind(), "workspace_id", ws, "err", err)
+		return nil
+	}
+	var changedIDs []string
+	for _, name := range names {
+		tg := Target{Source: o.Kind(), WorkspaceID: ws, Name: name}
+		seen[tg.key()] = true
+		t, changed, err := s.syncTarget(ctx, tg)
+		if err != nil {
+			s.log.Warn("template.sync_all", "template_source", o.Kind(), "name", name, "err", err)
+			continue
+		}
+		if changed {
+			changedIDs = append(changedIDs, t.ID)
+		}
+	}
+	return changedIDs
+}
+
+// dropGone deletes the rows of the templates that are not in seen and whose
+// folders are gone. It returns the ids that it deleted.
+func (s *Service) dropGone(ctx context.Context, seen map[string]bool) ([]string, error) {
+	rows, err := s.st.TemplateRows(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, row := range rows {
+		tg := Target{Source: Source(row.Source), WorkspaceID: row.WorkspaceID, Name: row.Name}
+		if seen[tg.key()] || s.origin(tg.Source) == nil || !s.reachable(ctx, tg) {
+			continue
+		}
+		if old, e := snapshotOf(row); e == nil && s.observer != nil {
+			s.observer.Gone(ctx, old)
+		}
+		unlock := s.lock(tg)
+		err := s.dropRow(ctx, row)
+		unlock()
+		if err != nil {
+			return ids, err
+		}
+		ids = append(ids, row.ID)
+	}
+	return ids, nil
 }
 
 func (s *Service) origin(src Source) Origin {
@@ -595,4 +594,21 @@ func (t *Template) JobNamed(name string) *Job {
 		}
 	}
 	return nil
+}
+
+func (t *Template) matches(q string) bool {
+	q = strings.ToLower(strings.TrimSpace(q))
+	if q == "" {
+		return true
+	}
+	for _, f := range append([]string{t.Name, t.Title, t.Description}, t.Tags...) {
+		if strings.Contains(strings.ToLower(f), q) {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *Template) attrs(rev int) map[string]any {
+	return map[string]any{"workspace_id": t.WorkspaceID, "name": t.Name, "source": string(t.Source), "revision": rev}
 }

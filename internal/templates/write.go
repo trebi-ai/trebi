@@ -257,27 +257,8 @@ func setFrontmatter(data []byte, keys map[string]any, newBody *string, merge boo
 		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode}}}
 	}
 	m := doc.Content[0]
-	for _, key := range slices.Sorted(maps.Keys(keys)) {
-		if keys[key] == nil {
-			m.Content = removeKey(m.Content, key)
-			continue
-		}
-		cur := mapGet(m, key)
-		if patch, isMap := keys[key].(map[string]any); merge && isMap && cur != nil && cur.Kind == yaml.MappingNode {
-			if err := mergeMapping(cur, patch); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		var val yaml.Node
-		if err := val.Encode(keys[key]); err != nil {
-			return nil, err
-		}
-		if cur != nil {
-			*cur = val
-		} else {
-			m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: key}, &val)
-		}
+	if err := setKeys(m, keys, merge); err != nil {
+		return nil, err
 	}
 	if newBody != nil {
 		body = nil
@@ -298,6 +279,42 @@ func setFrontmatter(data []byte, keys map[string]any, newBody *string, merge boo
 	return append(append(out, "---\n"...), body...), nil
 }
 
+// setKeys applies the keys of setFrontmatter to a mapping node.
+func setKeys(m *yaml.Node, keys map[string]any, merge bool) error {
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		if keys[key] == nil {
+			m.Content = removeKey(m.Content, key)
+			continue
+		}
+		cur := mapGet(m, key)
+		if patch, isMap := keys[key].(map[string]any); merge && isMap && cur != nil && cur.Kind == yaml.MappingNode {
+			if err := mergeMapping(cur, patch); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := putKey(m, cur, key, keys[key]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// putKey encodes a value into the node cur of a key, or appends the key when
+// cur is nil.
+func putKey(m, cur *yaml.Node, key string, value any) error {
+	var val yaml.Node
+	if err := val.Encode(value); err != nil {
+		return err
+	}
+	if cur != nil {
+		*cur = val
+	} else {
+		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: key}, &val)
+	}
+	return nil
+}
+
 // mergeMapping joins patch into a mapping node. A nil entry removes its key.
 func mergeMapping(m *yaml.Node, patch map[string]any) error {
 	for _, key := range slices.Sorted(maps.Keys(patch)) {
@@ -314,14 +331,8 @@ func mergeMapping(m *yaml.Node, patch map[string]any) error {
 				continue
 			}
 		}
-		var val yaml.Node
-		if err := val.Encode(patch[key]); err != nil {
+		if err := putKey(m, cur, key, patch[key]); err != nil {
 			return err
-		}
-		if cur != nil {
-			*cur = val
-		} else {
-			m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: key}, &val)
 		}
 	}
 	return nil

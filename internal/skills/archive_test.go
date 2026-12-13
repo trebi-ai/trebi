@@ -406,25 +406,6 @@ func readMD(t *testing.T, dir string) string {
 	return string(b)
 }
 
-func newTemplateEnv(t *testing.T) archiveEnv {
-	t.Helper()
-	dir := t.TempDir()
-	home.SetBase(dir)
-	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "t.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	owners := fakeOwners{list: []skills.Owner{
-		{Kind: skills.ScopeWorkspace, WorkspaceID: "ws", ID: "ws", Name: "ws", Dir: filepath.Join(dir, "ws")},
-		{Kind: skills.ScopeTemplate, WorkspaceID: "ws", ID: "tpl_aaaaaaaaaa", Name: "rep", Dir: filepath.Join(dir, "ws", "templates", "rep")},
-		{Kind: skills.ScopeAgent, WorkspaceID: "ws", ID: "agt", Name: "a", TemplateID: "tpl_aaaaaaaaaa", Dir: filepath.Join(dir, "ws", "agents", "a")},
-		{Kind: skills.ScopeJob, WorkspaceID: "ws", ID: "job", Name: "a/j", AgentID: "agt", TemplateID: "tpl_aaaaaaaaaa", Dir: filepath.Join(dir, "ws", "agents", "a", "j")},
-	}}
-	return archiveEnv{svc: skills.New(st).WithOwners(owners), st: st, ctx: context.Background()}
-}
-
 func TestScopeValidTemplate(t *testing.T) {
 	if !skills.ScopeTemplate.Valid() {
 		t.Fatal("template scope is not valid")
@@ -501,4 +482,23 @@ func TestTemplateSkillOverride(t *testing.T) {
 	if err != nil || a.Overrides != tpl.String() {
 		t.Fatalf("agent skill overrides %q %v", a.Overrides, err)
 	}
+}
+
+func newTemplateEnv(t *testing.T) archiveEnv {
+	t.Helper()
+	dir := t.TempDir()
+	home.SetBase(dir)
+	_ = home.EnsureDirs()
+	st, err := store.OpenPath(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	owners := fakeOwners{list: []skills.Owner{
+		{Kind: skills.ScopeWorkspace, WorkspaceID: "ws", ID: "ws", Name: "ws", Dir: filepath.Join(dir, "ws")},
+		{Kind: skills.ScopeTemplate, WorkspaceID: "ws", ID: "tpl_aaaaaaaaaa", Name: "rep", Dir: filepath.Join(dir, "ws", "templates", "rep")},
+		{Kind: skills.ScopeAgent, WorkspaceID: "ws", ID: "agt", Name: "a", TemplateID: "tpl_aaaaaaaaaa", Dir: filepath.Join(dir, "ws", "agents", "a")},
+		{Kind: skills.ScopeJob, WorkspaceID: "ws", ID: "job", Name: "a/j", AgentID: "agt", TemplateID: "tpl_aaaaaaaaaa", Dir: filepath.Join(dir, "ws", "agents", "a", "j")},
+	}}
+	return archiveEnv{svc: skills.New(st).WithOwners(owners), st: st, ctx: context.Background()}
 }
