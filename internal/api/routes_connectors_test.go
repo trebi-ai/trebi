@@ -18,7 +18,8 @@ import (
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/connectors"
-	"github.com/trebi-ai/trebi/internal/connectors/ghfake"
+	"github.com/trebi-ai/trebi/internal/githublink"
+	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/registry"
 	"github.com/trebi-ai/trebi/internal/routing"
@@ -615,7 +616,7 @@ func TestConnectorLinkRoutes(t *testing.T) {
 		t.Skip("no go")
 	}
 	gh := ghfake.New()
-	t.Setenv(connectors.EnvGitHubAPI, gh.API.URL)
+	t.Setenv(githublink.EnvAPI, gh.API.URL)
 	t.Setenv("PATH", filepath.Dir(gobin)+":/usr/bin:/bin") // no gh: a 404 must not send a real login
 	sha := gh.Push("acme/tools", "main", linkFixture(t, "buildable", "vitally/"))
 	gh.Push("acme/tools", "empty", linkFixture(t, "nomanifest", "vitally/"))
@@ -711,7 +712,7 @@ func TestConnectorPackageRoutes(t *testing.T) {
 	}
 	gh := ghfake.New()
 	t.Cleanup(gh.Close)
-	t.Setenv(connectors.EnvGitHubAPI, gh.API.URL)
+	t.Setenv(githublink.EnvAPI, gh.API.URL)
 	t.Setenv("PATH", filepath.Dir(gobin)+":/usr/bin:/bin") // no gh: a 404 must not send a real login
 	sha := gh.Push("acme/tools", "main", linkFixture(t, "buildable", "vitally/"))
 	catURL, pub := trebiCatalogFixture(t)

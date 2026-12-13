@@ -13,6 +13,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
+	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/registry"
 )
 
@@ -780,22 +781,22 @@ func (s *Server) handleConnectorSourceCheck(w http.ResponseWriter, r *http.Reque
 // writeSourceErr maps a link error. It reports false for any other error.
 func writeSourceErr(w http.ResponseWriter, err error) bool {
 	var ce *connectors.InstallCheckError
-	var se *connectors.SourceError
+	var se *githublink.Error
 	switch {
 	case errors.As(err, &ce):
 		writeErrDetails(w, http.StatusUnprocessableEntity, "validation", err.Error(),
 			map[string]any{"reason": ce.Reason, "results": ce.Results})
-	case errors.Is(err, connectors.ErrSourceNotFound):
+	case errors.Is(err, githublink.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not_found", err.Error())
-	case errors.Is(err, connectors.ErrSourceTooLarge):
+	case errors.Is(err, githublink.ErrTooLarge):
 		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
-	case errors.Is(err, connectors.ErrSourceRateLimited):
+	case errors.Is(err, githublink.ErrRateLimited):
 		retry := 0
 		if errors.As(err, &se) {
 			retry = int(se.RetryAfter.Seconds())
 		}
 		writeErrDetails(w, http.StatusTooManyRequests, "rate_limited", err.Error(), map[string]any{"retry_after": retry})
-	case errors.Is(err, connectors.ErrSourceUnavailable):
+	case errors.Is(err, githublink.ErrUnavailable):
 		writeErr(w, http.StatusBadGateway, "upstream", err.Error())
 	default:
 		return false

@@ -18,6 +18,7 @@ import (
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/connectors"
+	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/urfave/cli/v3"
 	"gopkg.in/yaml.v3"
@@ -671,7 +672,7 @@ func isGitHubLink(arg, registry string) bool {
 	if registry != "" || !strings.Contains(arg, "/") {
 		return false
 	}
-	_, _, err := connectors.ParseGitHubLink(arg)
+	_, _, err := githublink.Parse(arg)
 	return err == nil
 }
 

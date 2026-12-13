@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/trebi-ai/trebi/internal/connectors/ghfake"
+	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
 	"gopkg.in/yaml.v3"
 )
 

@@ -38,6 +38,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/elements"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/files"
+	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/journal"
@@ -322,7 +323,7 @@ func New(st *store.Store, opts Options) *Server {
 		Path: os.Getenv("PATH"), Build: Version}).WithWorkspaces(ws).WithRuns(r).WithAlerts(s.alerts)
 	r.WithTools(s.toolbed)
 	r.SetParker(runs.NewParker(r, l, s.requests, s.chains, artifacts.NewRunGate(s.artifacts, r, s.alerts), toolbed.NewGate(s.toolbed), runs.NewRestartGate(r)))
-	s.connectors.WithInstall(connectors.InstallConfig{Catalog: s.catalog, GitHubAPI: os.Getenv(connectors.EnvGitHubAPI), GitHubLogin: connectors.NewGHLogin()})
+	s.connectors.WithInstall(connectors.InstallConfig{Catalog: s.catalog, GitHub: githublink.NewClient(nil, os.Getenv(githublink.EnvAPI), githublink.NewGHLogin())})
 	_ = s.connectors.Load() // the service keeps the error; the list route and the daemon report it
 	s.outbox = outbox.New(st)
 	s.email.WithOutbox(s.outbox)

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/connectors"
+	"github.com/trebi-ai/trebi/internal/githublink"
 )
 
 const preflightTimeout = 90 * time.Second
@@ -289,7 +289,7 @@ func (r *Runner) runOne(ctx context.Context, t *Task, clientName string, idx int
 			return tr
 		}
 		defer gh.Close()
-		env.daemonEnv = append(env.daemonEnv, connectors.EnvGitHubAPI+"="+gh.API.URL)
+		env.daemonEnv = append(env.daemonEnv, githublink.EnvAPI+"="+gh.API.URL)
 	}
 	if err := env.startDaemon(dctx, t.ServerHarness, env.workdir); err != nil {
 		tr.Outcome = OutcomeInfraFailure

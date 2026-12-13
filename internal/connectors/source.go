@@ -14,6 +14,7 @@ import (
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/connectors/conformance"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/home"
 	"gopkg.in/yaml.v3"
 )
@@ -44,18 +45,18 @@ var unknownFieldRE = regexp.MustCompile(`field (\S+) not found`)
 
 // SourceCheck is the report of one link before an install.
 type SourceCheck struct {
-	ID         string         `json:"id"`   // chk_<ulid>
-	Kind       string         `json:"kind"` // github | online
-	Source     GitHubSource   `json:"source"`
-	URL        string         `json:"url"`
-	Entry      *SourceEntry   `json:"entry"` // nil when no manifest loads
-	Files      []string       `json:"files"` // top-level names of the folder; a folder ends with /
-	Found      []string       `json:"found"` // sub-folders with a manifest, when the folder has none
-	Results    []SourceResult `json:"results"`
-	Runs       SourceRuns     `json:"runs"`
-	CanInstall bool           `json:"can_install"`
-	ExpiresAt  time.Time      `json:"expires_at"`
-	Login      *LoginCheck    `json:"login,omitempty"` // online only
+	ID         string            `json:"id"`   // chk_<ulid>
+	Kind       string            `json:"kind"` // github | online
+	Source     githublink.Source `json:"source"`
+	URL        string            `json:"url"`
+	Entry      *SourceEntry      `json:"entry"` // nil when no manifest loads
+	Files      []string          `json:"files"` // top-level names of the folder; a folder ends with /
+	Found      []string          `json:"found"` // sub-folders with a manifest, when the folder has none
+	Results    []SourceResult    `json:"results"`
+	Runs       SourceRuns        `json:"runs"`
+	CanInstall bool              `json:"can_install"`
+	ExpiresAt  time.Time         `json:"expires_at"`
+	Login      *LoginCheck       `json:"login,omitempty"` // online only
 }
 
 // The kinds of a link check.
@@ -145,9 +146,9 @@ func (s *Service) SweepStaging() {
 // stageLink parses and resolves a link, then checks its commit.
 func (s *Service) stageLink(ctx context.Context, link string) (staged, error) {
 	if s.gh == nil {
-		return staged{}, &SourceError{Kind: ErrSourceUnavailable, Message: "Trebi cannot read links: the link client is not set up."}
+		return staged{}, &githublink.Error{Kind: githublink.ErrUnavailable, Message: "Trebi cannot read links: the link client is not set up."}
 	}
-	src, refPath, err := ParseGitHubLink(link)
+	src, refPath, err := githublink.Parse(link)
 	if err != nil {
 		return staged{}, err
 	}
@@ -159,14 +160,14 @@ func (s *Service) stageLink(ctx context.Context, link string) (staged, error) {
 
 // stageCommit fetches src at its commit into a new staging folder and checks
 // it. The check stays for checkTTL.
-func (s *Service) stageCommit(ctx context.Context, src GitHubSource) (staged, error) {
+func (s *Service) stageCommit(ctx context.Context, src githublink.Source) (staged, error) {
 	s.SweepStaging()
 	id := "chk_" + strings.ToLower(ulid.Make().String())
 	dir := home.ConnectorStagingDir(id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return staged{}, err
 	}
-	digest, err := s.gh.Fetch(ctx, src, dir)
+	digest, err := s.gh.Fetch(ctx, src, dir, githublink.DefaultLimits)
 	if err != nil {
 		_ = os.RemoveAll(dir) // best effort; the sweep removes a leftover
 		return staged{}, err
@@ -494,9 +495,9 @@ func (s *Service) installLink(ctx context.Context, req InstallRequest) (Connecti
 // fails is an InstallCheckError.
 func (s *Service) stageInstall(ctx context.Context, in SourceInstall) (staged, error) {
 	if s.gh == nil {
-		return staged{}, &SourceError{Kind: ErrSourceUnavailable, Message: "Trebi cannot read links: the link client is not set up."}
+		return staged{}, &githublink.Error{Kind: githublink.ErrUnavailable, Message: "Trebi cannot read links: the link client is not set up."}
 	}
-	src, refPath, err := ParseGitHubLink(in.URL)
+	src, refPath, err := githublink.Parse(in.URL)
 	if err != nil {
 		return staged{}, err
 	}
@@ -622,12 +623,12 @@ func (s *Service) ensureLinkPackage(ctx context.Context, c Connection) error {
 // A new commit is recorded with the version of its manifest; it never
 // applies on its own. A link to a commit is skipped.
 func (s *Service) checkLink(ctx context.Context, c Connection) (*UpdateResult, error) {
-	if c.Source == nil || c.Source.pinned() || s.gh == nil {
+	if c.Source == nil || c.Source.Pinned() || s.gh == nil {
 		return nil, nil //nolint:nilnil // nothing to check
 	}
 	head, err := s.gh.Head(ctx, *c.Source)
 	s.mu.Lock()
-	if errors.Is(err, ErrSourceNotFound) {
+	if errors.Is(err, githublink.ErrNotFound) {
 		s.srcErr[c.ID] = err
 	} else if err == nil {
 		delete(s.srcErr, c.ID)
@@ -641,7 +642,7 @@ func (s *Service) checkLink(ctx context.Context, c Connection) (*UpdateResult, e
 		return nil, nil //nolint:nilnil // no update is not an error
 	}
 	version := c.Version
-	if data, err := s.gh.Manifest(ctx, *c.Source, head); err == nil {
+	if data, err := s.gh.File(ctx, *c.Source, head, "trebi-connector.yaml"); err == nil {
 		if m, err := manifest.Parse(data); err == nil && m.Version != "" {
 			version = m.Version
 		}
@@ -658,7 +659,7 @@ func (s *Service) checkLink(ctx context.Context, c Connection) (*UpdateResult, e
 // head: its manifest version or its package name.
 func (s *Service) updateLink(ctx context.Context, c Connection, want string) error {
 	if s.gh == nil || c.Source == nil {
-		return &SourceError{Kind: ErrSourceUnavailable, Message: "Trebi cannot read links: the link client is not set up."}
+		return &githublink.Error{Kind: githublink.ErrUnavailable, Message: "Trebi cannot read links: the link client is not set up."}
 	}
 	head, err := s.gh.Head(ctx, *c.Source)
 	if err != nil {

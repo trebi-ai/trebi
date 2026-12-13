@@ -35,6 +35,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/files"
+	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -310,7 +311,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	catalog := registry.NewLive(nil)
 	connector := connectors.New(st, ws, sk).WithUserHome(harness.UserHome()).WithVersion(opts.Version).WithConversations(r).
 		WithQueue(q).WithBatchClock(dispatch.NewBatchClock(opts.Now())).WithJournal(jr).WithQuestions(qs).
-		WithInstall(connectors.InstallConfig{Catalog: catalog, GitHubAPI: os.Getenv(connectors.EnvGitHubAPI), GitHubLogin: connectors.NewGHLogin()})
+		WithInstall(connectors.InstallConfig{Catalog: catalog, GitHub: githublink.NewClient(nil, os.Getenv(githublink.EnvAPI), githublink.NewGHLogin())})
 	aud := audience.New(st, ws, connector.IDOf)
 	conv.WithAudience(aud)
 	connector.WithAudience(aud)

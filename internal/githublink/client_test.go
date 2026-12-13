@@ -1,4 +1,4 @@
-package connectors
+package githublink
 
 import (
 	"bytes"
@@ -13,12 +13,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/trebi-ai/trebi/internal/connectors/ghfake"
+	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
 )
 
-func TestParseGitHubLink(t *testing.T) {
+func TestParse(t *testing.T) {
 	t.Parallel()
 	sha := strings.Repeat("ab", 20)
 	cases := []struct {
@@ -38,7 +38,7 @@ func TestParseGitHubLink(t *testing.T) {
 		{"https://github.com/o/r#readme", "o/r", "", "", nil},
 	}
 	for _, tc := range cases {
-		src, refPath, err := ParseGitHubLink(tc.in)
+		src, refPath, err := Parse(tc.in)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.in, err)
 		}
@@ -51,25 +51,25 @@ func TestParseGitHubLink(t *testing.T) {
 		"https://github.com/o/r?tab=readme", "https://github.com/o", "https://github.com/-o-/r", "https://github.com/o/r/issues/1",
 		"o/r/../x", "ftp://github.com/o/r", "o/r/a@../x",
 	} {
-		_, _, err := ParseGitHubLink(bad)
-		var ve *ValidationError
+		_, _, err := Parse(bad)
+		var ve *manifest.ValidationError
 		if !errors.As(err, &ve) || ve.Fields[0].Field != "url" {
 			t.Fatalf("%q: want a url validation error, got %v", bad, err)
 		}
 	}
 }
 
-func TestGitHubSourceURL(t *testing.T) {
+func TestSourceURL(t *testing.T) {
 	t.Parallel()
 	sha := strings.Repeat("c", 40)
 	for _, tc := range []struct {
-		src  GitHubSource
+		src  Source
 		want string
 	}{
-		{GitHubSource{Repo: "o/r"}, "https://github.com/o/r"},
-		{GitHubSource{Repo: "o/r", Path: "a"}, "https://github.com/o/r/tree/HEAD/a"},
-		{GitHubSource{Repo: "o/r", Ref: "main", Path: "a"}, "https://github.com/o/r/tree/main/a"},
-		{GitHubSource{Repo: "o/r", Ref: "main", Path: "a", Commit: sha}, "https://github.com/o/r/tree/" + sha + "/a"},
+		{Source{Repo: "o/r"}, "https://github.com/o/r"},
+		{Source{Repo: "o/r", Path: "a"}, "https://github.com/o/r/tree/HEAD/a"},
+		{Source{Repo: "o/r", Ref: "main", Path: "a"}, "https://github.com/o/r/tree/main/a"},
+		{Source{Repo: "o/r", Ref: "main", Path: "a", Commit: sha}, "https://github.com/o/r/tree/" + sha + "/a"},
 	} {
 		if got := tc.src.URL(); got != tc.want {
 			t.Fatalf("%+v: %s", tc.src, got)
@@ -77,7 +77,7 @@ func TestGitHubSourceURL(t *testing.T) {
 	}
 }
 
-// fakeLogin is a GitHubLogin with a fixed token that counts Forget.
+// fakeLogin is a Login with a fixed token that counts Forget.
 type fakeLogin struct {
 	token  atomic.Value
 	forget atomic.Int32
@@ -91,8 +91,8 @@ func TestGitHubResolveSlashBranch(t *testing.T) {
 	gh := ghfake.New()
 	defer gh.Close()
 	sha := gh.Push("o/r", "feature/x", map[string]ghfake.File{"tool/a.txt": {Body: "a"}})
-	c := NewGitHubClient(nil, gh.API.URL, nil)
-	src, refPath, err := ParseGitHubLink("https://github.com/o/r/tree/feature/x/tool")
+	c := NewClient(nil, gh.API.URL, nil)
+	src, refPath, err := Parse("https://github.com/o/r/tree/feature/x/tool")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestGitHubResolveSlashBranch(t *testing.T) {
 	if got.Ref != "feature/x" || got.Path != "tool" || got.Commit != sha {
 		t.Fatalf("resolved %+v", got)
 	}
-	if _, err := c.Resolve(context.Background(), src, []string{"nope", "a"}); !errors.Is(err, ErrSourceNotFound) {
+	if _, err := c.Resolve(context.Background(), src, []string{"nope", "a"}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing ref: %v", err)
 	}
 }
@@ -123,10 +123,10 @@ func TestGitHubFetchFolder(t *testing.T) {
 		"tool/sub/deeper.txt": {Body: "d"},
 	}
 	sha := gh.Push("o/r", "main", files)
-	c := NewGitHubClient(nil, gh.API.URL, nil)
-	src := GitHubSource{Repo: "o/r", Ref: "main", Path: "tool", Commit: sha}
+	c := NewClient(nil, gh.API.URL, nil)
+	src := Source{Repo: "o/r", Ref: "main", Path: "tool", Commit: sha}
 	dir := t.TempDir()
-	digest, err := c.Fetch(context.Background(), src, dir)
+	digest, err := c.Fetch(context.Background(), src, dir, DefaultLimits)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,12 +148,12 @@ func TestGitHubFetchFolder(t *testing.T) {
 	// The same files with another compression give the same digest.
 	gh.Compression(gzip.BestCompression)
 	dir2 := t.TempDir()
-	digest2, err := c.Fetch(context.Background(), src, dir2)
+	digest2, err := c.Fetch(context.Background(), src, dir2, DefaultLimits)
 	if err != nil || digest2 != digest || !strings.HasPrefix(digest, "sha256:") {
 		t.Fatalf("digest %s vs %s: %v", digest, digest2, err)
 	}
 	// A folder that is not in the tree is not found.
-	if _, err := c.Fetch(context.Background(), GitHubSource{Repo: "o/r", Path: "nope", Commit: sha}, t.TempDir()); !errors.Is(err, ErrSourceNotFound) {
+	if _, err := c.Fetch(context.Background(), Source{Repo: "o/r", Path: "nope", Commit: sha}, t.TempDir(), DefaultLimits); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing folder: %v", err)
 	}
 }
@@ -171,7 +171,7 @@ func TestUntarRefusals(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := untarGz(bytes.NewReader(data), t.TempDir(), "*/", untarLimits{}); err == nil {
+		if _, err := UntarGz(bytes.NewReader(data), t.TempDir(), "*/", Limits{}); err == nil {
 			t.Fatalf("%s: want an error", name)
 		}
 	}
@@ -180,14 +180,14 @@ func TestUntarRefusals(t *testing.T) {
 		many[fmt.Sprintf("f%d", i)] = ghfake.File{Body: "12345"}
 	}
 	data, _ := ghfake.Tarball("top", many, gzip.DefaultCompression)
-	if _, err := untarGz(bytes.NewReader(data), t.TempDir(), "*/", untarLimits{entries: 4}); !errors.Is(err, ErrSourceTooLarge) {
+	if _, err := UntarGz(bytes.NewReader(data), t.TempDir(), "*/", Limits{Entries: 4}); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("entries: %v", err)
 	}
-	if _, err := untarGz(bytes.NewReader(data), t.TempDir(), "*/", untarLimits{size: 20}); !errors.Is(err, ErrSourceTooLarge) {
+	if _, err := UntarGz(bytes.NewReader(data), t.TempDir(), "*/", Limits{Size: 20}); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("size: %v", err)
 	}
 	r := &capReader{r: bytes.NewReader(data), max: 10}
-	if _, err := untarGz(r, t.TempDir(), "*/", untarLimits{}); !errors.Is(err, ErrSourceTooLarge) {
+	if _, err := UntarGz(r, t.TempDir(), "*/", Limits{}); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("download: %v", err)
 	}
 }
@@ -201,10 +201,10 @@ func TestGitHubToken(t *testing.T) {
 
 	// No login: a private repository is not found, and the message names
 	// the GitHub CLI login.
-	anon := NewGitHubClient(nil, gh.API.URL, nil)
-	_, err := anon.Resolve(context.Background(), GitHubSource{Repo: "o/priv", Ref: "main"}, nil)
-	var se *SourceError
-	if !errors.As(err, &se) || !errors.Is(err, ErrSourceNotFound) || se.Token || !strings.Contains(se.Message, "GitHub CLI") {
+	anon := NewClient(nil, gh.API.URL, nil)
+	_, err := anon.Resolve(context.Background(), Source{Repo: "o/priv", Ref: "main"}, nil)
+	var se *Error
+	if !errors.As(err, &se) || !errors.Is(err, ErrNotFound) || se.Token || !strings.Contains(se.Message, "GitHub CLI") {
 		t.Fatalf("anon: %v", err)
 	}
 	for _, r := range gh.Requests() {
@@ -215,8 +215,8 @@ func TestGitHubToken(t *testing.T) {
 
 	// With a login, the token goes to the API and the codeload host only.
 	login := newFakeLogin("tok")
-	c := NewGitHubClient(nil, gh.API.URL, login)
-	if _, err := c.Fetch(context.Background(), GitHubSource{Repo: "o/priv", Commit: sha}, t.TempDir()); err != nil {
+	c := fixtureClient(gh.API.URL, login)
+	if _, err := c.Fetch(context.Background(), Source{Repo: "o/priv", Commit: sha}, t.TempDir(), DefaultLimits); err != nil {
 		t.Fatal(err)
 	}
 	reqs := gh.Requests()
@@ -232,8 +232,8 @@ func TestGitHubToken(t *testing.T) {
 
 	// A 401 forgets the login and tries once more with the fresh token.
 	swap := &swapLogin{fakeLogin: newFakeLogin("stale"), next: "tok"}
-	c = NewGitHubClient(nil, gh.API.URL, swap)
-	got, err := c.Resolve(context.Background(), GitHubSource{Repo: "o/priv", Ref: "main"}, nil)
+	c = fixtureClient(gh.API.URL, swap)
+	got, err := c.Resolve(context.Background(), Source{Repo: "o/priv", Ref: "main"}, nil)
 	if err != nil || got.Commit != sha || swap.forget.Load() != 1 {
 		t.Fatalf("retry: %+v %v forget=%d", got, err, swap.forget.Load())
 	}
@@ -249,10 +249,10 @@ func TestGitHubReleaseAsset(t *testing.T) {
 	gh.Release("o/priv", "v1.0.0", map[string][]byte{"app.tar.gz": []byte("app"), "SHA256SUMS": []byte("sums")})
 	gh.Private("o/priv", "tok")
 
-	if _, err := NewGitHubClient(nil, gh.API.URL, nil).ReleaseAsset(ctx, "o/priv", "v1.0.0", "app.tar.gz"); !errors.Is(err, ErrSourceNotFound) {
+	if _, err := NewClient(nil, gh.API.URL, nil).ReleaseAsset(ctx, "o/priv", "v1.0.0", "app.tar.gz"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("anon: %v", err)
 	}
-	c := NewGitHubClient(nil, gh.API.URL, newFakeLogin("tok"))
+	c := fixtureClient(gh.API.URL, newFakeLogin("tok"))
 	for name, want := range map[string]string{"app.tar.gz": "app", "SHA256SUMS": "sums"} {
 		got, err := c.ReleaseAsset(ctx, "o/priv", "v1.0.0", name)
 		if err != nil || string(got) != want {
@@ -262,7 +262,7 @@ func TestGitHubReleaseAsset(t *testing.T) {
 	if _, err := c.ReleaseAsset(ctx, "o/priv", "v1.0.0", "other"); err == nil || !strings.Contains(err.Error(), "no file other") {
 		t.Fatalf("missing asset: %v", err)
 	}
-	if _, err := c.ReleaseAsset(ctx, "o/priv", "v9", "app.tar.gz"); !errors.Is(err, ErrSourceNotFound) {
+	if _, err := c.ReleaseAsset(ctx, "o/priv", "v9", "app.tar.gz"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing release: %v", err)
 	}
 }
@@ -282,10 +282,10 @@ func TestGitHubRateLimit(t *testing.T) {
 	gh := ghfake.New()
 	defer gh.Close()
 	gh.RateLimit(true)
-	c := NewGitHubClient(nil, gh.API.URL, nil)
-	_, err := c.Resolve(context.Background(), GitHubSource{Repo: "o/r"}, nil)
-	var se *SourceError
-	if !errors.As(err, &se) || !errors.Is(err, ErrSourceRateLimited) || se.RetryAfter <= 0 {
+	c := NewClient(nil, gh.API.URL, nil)
+	_, err := c.Resolve(context.Background(), Source{Repo: "o/r"}, nil)
+	var se *Error
+	if !errors.As(err, &se) || !errors.Is(err, ErrRateLimited) || se.RetryAfter <= 0 {
 		t.Fatalf("rate limit: %v", err)
 	}
 }
@@ -296,35 +296,15 @@ func TestGitHubManifestAndHead(t *testing.T) {
 	defer gh.Close()
 	first := gh.Push("o/r", "main", map[string]ghfake.File{"tool/trebi-connector.yaml": {Body: "version: 0.1.0"}})
 	second := gh.Push("o/r", "main", map[string]ghfake.File{"tool/trebi-connector.yaml": {Body: "version: 0.2.0"}})
-	c := NewGitHubClient(nil, gh.API.URL, nil)
-	src := GitHubSource{Repo: "o/r", Ref: "main", Path: "tool", Commit: first}
+	c := NewClient(nil, gh.API.URL, nil)
+	src := Source{Repo: "o/r", Ref: "main", Path: "tool", Commit: first}
 	head, err := c.Head(context.Background(), src)
 	if err != nil || head != second {
 		t.Fatalf("head %s %v", head, err)
 	}
-	b, err := c.Manifest(context.Background(), src, head)
+	b, err := c.File(context.Background(), src, head, "trebi-connector.yaml")
 	if err != nil || string(b) != "version: 0.2.0" {
 		t.Fatalf("manifest %q %v", b, err)
-	}
-}
-
-// TestStagedCheckExpiry proves a check is reused only before it expires and
-// only for its commit.
-func TestStagedCheckExpiry(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 10, 12, 9, 0, 0, 0, time.UTC)
-	sha := strings.Repeat("ab", 20)
-	s := &Service{checks: map[string]staged{}, now: func() time.Time { return now }}
-	s.checks["chk_1"] = staged{dir: t.TempDir(), check: SourceCheck{ID: "chk_1", Source: GitHubSource{Repo: "a/b", Commit: sha}, ExpiresAt: now.Add(checkTTL)}}
-	if _, ok := s.stagedCheck("chk_1", sha); !ok {
-		t.Fatal("a live check is not reused")
-	}
-	if _, ok := s.stagedCheck("chk_1", strings.Repeat("cd", 20)); ok {
-		t.Fatal("a check of another commit is reused")
-	}
-	now = now.Add(checkTTL + time.Second)
-	if _, ok := s.stagedCheck("chk_1", sha); ok {
-		t.Fatal("an expired check is reused")
 	}
 }
 
@@ -332,4 +312,51 @@ func newFakeLogin(tok string) *fakeLogin {
 	l := &fakeLogin{}
 	l.token.Store(tok)
 	return l
+}
+
+// fixtureClient is a client with a login for a fixture server. NewClient
+// drops the login for such a server, so the test sets it.
+func fixtureClient(api string, l Login) *Client {
+	c := NewClient(nil, api, nil)
+	c.login = l
+	return c
+}
+
+func TestNewClientFixtureDropsLogin(t *testing.T) {
+	t.Parallel()
+	l := newFakeLogin("tok")
+	if c := NewClient(nil, "http://127.0.0.1:1/", l); c.login != nil || c.API() != "http://127.0.0.1:1" {
+		t.Fatalf("fixture client: login %v, api %s", c.login, c.API())
+	}
+	if c := NewClient(nil, "", l); c.login == nil || c.API() != DefaultAPI {
+		t.Fatalf("default client: login %v, api %s", c.login, c.API())
+	}
+	if c := NewClient(nil, DefaultAPI+"/", l); c.login == nil {
+		t.Fatal("the default API with a slash lost the login")
+	}
+}
+
+func TestFetchLimitsArgument(t *testing.T) {
+	t.Parallel()
+	gh := ghfake.New()
+	defer gh.Close()
+	files := map[string]ghfake.File{}
+	for i := range 5 {
+		files[fmt.Sprintf("tool/f%d", i)] = ghfake.File{Body: "12345"}
+	}
+	sha := gh.Push("o/r", "main", files)
+	c := NewClient(nil, gh.API.URL, nil)
+	src := Source{Repo: "o/r", Path: "tool", Commit: sha}
+	if _, err := c.Fetch(context.Background(), src, t.TempDir(), Limits{Entries: 4}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("entries: %v", err)
+	}
+	if _, err := c.Fetch(context.Background(), src, t.TempDir(), Limits{Size: 20}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("size: %v", err)
+	}
+	if _, err := c.Fetch(context.Background(), src, t.TempDir(), Limits{Archive: 10}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("archive: %v", err)
+	}
+	if _, err := c.Fetch(context.Background(), src, t.TempDir(), Limits{Entries: 5, Size: 25}); err != nil {
+		t.Fatalf("within limits: %v", err)
+	}
 }
