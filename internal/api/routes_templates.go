@@ -31,6 +31,7 @@ func (s *Server) routeTemplates(mux *http.ServeMux) {
 		{"POST /v1/templates/sources/check", s.handleTemplateCheck},
 		{"GET /v1/templates/sources/check/{id}", s.handleTemplateCheckGet},
 		{"POST /v1/templates/import", s.handleTemplateImport},
+		{"POST /v1/templates/check-updates", s.handleTemplateCheckUpdates},
 		{"GET /v1/templates/{name}", s.handleTemplateGet},
 		{"PUT /v1/templates/{name}", s.handleTemplatePut},
 		{"PATCH /v1/templates/{name}", s.handleTemplatePatch},
@@ -38,6 +39,8 @@ func (s *Server) routeTemplates(mux *http.ServeMux) {
 		{"POST /v1/templates/{name}/copy", s.handleTemplateCopy},
 		{"GET /v1/templates/{name}/export", s.handleTemplateExport},
 		{"POST /v1/templates/{name}/export", s.handleTemplateExportTo},
+		{"GET /v1/templates/{name}/update", s.handleTemplateUpdatePreview},
+		{"POST /v1/templates/{name}/update", s.handleTemplateUpdateApply},
 		{"POST /v1/templates/{name}/jobs", s.handleTemplateJobAdd},
 		{"PUT /v1/templates/{name}/jobs/{job}", s.handleTemplateJobPut},
 		{"DELETE /v1/templates/{name}/jobs/{job}", s.handleTemplateJobDelete},
@@ -789,4 +792,90 @@ func (s *Server) handleTemplateImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.templateReply(w, r, http.StatusCreated, t)
+}
+
+type templateCheckUpdatesRequest struct {
+	Name      string `json:"name"`
+	Workspace string `json:"workspace"`
+}
+
+// handleTemplateCheckUpdates looks for new versions now. An empty name checks
+// each install. A name checks one install: the workspace install, or the one
+// for all workspaces when no workspace is given.
+func (s *Server) handleTemplateCheckUpdates(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyAgentScope(w, r) {
+		return
+	}
+	var body templateCheckUpdatesRequest
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	res, err := s.ws.Templates().CheckUpdates(r.Context(), templates.Target{
+		Source: templates.SourceInstalled, WorkspaceID: s.workspaceID(r.Context(), body.Workspace), Name: strings.TrimSpace(body.Name),
+	})
+	if err != nil {
+		writeTemplateErr(w, err)
+		return
+	}
+	if res == nil {
+		res = []templates.UpdateResult{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"updates": res})
+}
+
+// installTarget is the installed template that an update call names.
+func (s *Server) installTarget(r *http.Request, workspace string) templates.Target {
+	return templates.Target{Source: templates.SourceInstalled, WorkspaceID: s.workspaceID(r.Context(), workspace), Name: r.PathValue("name")}
+}
+
+// handleTemplateUpdatePreview stages the pending version and lists what it
+// changes. It changes nothing else.
+func (s *Server) handleTemplateUpdatePreview(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyAgentScope(w, r) {
+		return
+	}
+	u, err := s.ws.TemplateUpdatePreview(r.Context(), s.installTarget(r, r.URL.Query().Get("workspace")))
+	if err != nil {
+		writeTemplateErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, u)
+}
+
+type templateUpdateRequest struct {
+	CheckID   string                       `json:"check_id"`
+	Workspace string                       `json:"workspace"`
+	Values    map[string]map[string]string `json:"values"`
+}
+
+// handleTemplateUpdateApply installs the version of a preview. Values are the
+// input values for each agent, keyed <workspace_id>/<agent>.
+func (s *Server) handleTemplateUpdateApply(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyAgentScope(w, r) {
+		return
+	}
+	var body templateUpdateRequest
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if strings.TrimSpace(body.CheckID) == "" {
+		writeErr(w, http.StatusBadRequest, "validation", "check_id is required: preview the update first")
+		return
+	}
+	t, bad, err := s.ws.ApplyTemplateUpdate(r.Context(), s.installTarget(r, body.Workspace), strings.TrimSpace(body.CheckID), body.Values)
+	if err != nil {
+		if t != nil {
+			writeErr(w, http.StatusInternalServerError, "internal", "the template updated, but Trebi could not follow the change: "+err.Error())
+			return
+		}
+		writeTemplateErr(w, err)
+		return
+	}
+	view := s.templateView(r, t, true)
+	if bad == nil {
+		bad = []workspaces.ValueError{}
+	}
+	view["value_errors"] = bad
+	setETagHash(w, t.Hash)
+	writeJSON(w, http.StatusOK, view)
 }

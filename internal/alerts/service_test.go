@@ -1528,6 +1528,57 @@ func TestConnectorUpdateAvailable(t *testing.T) {
 	}
 }
 
+// TestTemplateUpdateInbox proves that an update item opens the review page
+// and that the applied version resolves it.
+func TestTemplateUpdateInbox(t *testing.T) {
+	t.Parallel()
+	svc, st := testSvc(t, alerts.Options{})
+	ctx := context.Background()
+	handle := func(ev store.BusEvent) {
+		t.Helper()
+		if _, err := st.Append(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+		frames, err := st.ListBusWith(ctx, store.ListBusOpts{Topics: []string{ev.Topic}, Exact: true, Limit: 100})
+		if err != nil || len(frames) == 0 {
+			t.Fatalf("frames %v %v", frames, err)
+		}
+		svc.HandleEvent(ctx, frames[len(frames)-1])
+	}
+	avail := func(version string) {
+		handle(store.BusEvent{Topic: "template.update.available", Entity: "template", EntityID: "tpl_0000000001", Action: "update_available",
+			Attrs: map[string]string{"name": "sales-rep", "workspace_id": "ws1", "title": "Sales rep", "version": version, "current": "1.0.0", "commit": "abc"}})
+	}
+	avail("1.1.0")
+	avail("1.2.0")
+	items, _ := listAll(ctx, svc, alerts.ListOpts{})
+	if len(items) != 1 || items[0].Subject != "template/ws1/sales-rep" || items[0].AlertKind != string(alerts.KindTemplateUpdate) {
+		t.Fatalf("items %+v", items)
+	}
+	full, err := svc.Get(ctx, items[0].ID)
+	if err != nil || !strings.HasPrefix(full.Title, "Update available for Sales rep") || !strings.Contains(full.Body, "Version 1.2.0 is available. The template uses 1.0.0.") {
+		t.Fatalf("item %+v %v", full, err)
+	}
+	want := "/agents/templates/sales-rep?scope=installed&ws=ws1&dialog=update"
+	if acts := full.Actions; len(acts) != 1 || acts[0].Kind != alerts.ActionReview || acts[0].Route != want || acts[0].Label != "Review update" {
+		t.Fatalf("actions %+v", full.Actions)
+	}
+	handle(store.BusEvent{Topic: "template.updated.version", Entity: "template", EntityID: "tpl_0000000001", Action: "version_updated",
+		Attrs: map[string]string{"name": "sales-rep", "workspace_id": "ws1", "from": "1.0.0", "to": "1.2.0"}})
+	if open, _ := listAll(ctx, svc, alerts.ListOpts{InboxFilter: alerts.InboxFilter{Unread: true}}); len(open) != 0 {
+		t.Fatalf("open after the update: %+v", open)
+	}
+	handle(store.BusEvent{Topic: "template.update.available", Entity: "template", EntityID: "tpl_0000000002", Action: "update_available",
+		Attrs: map[string]string{"name": "global-one", "version": "2.0.0", "current": "1.0.0"}})
+	items, _ = listAll(ctx, svc, alerts.ListOpts{InboxFilter: alerts.InboxFilter{Unread: true}})
+	if len(items) != 1 || items[0].Subject != "template/global/global-one" {
+		t.Fatalf("global items %+v", items)
+	}
+	if full, _ := svc.Get(ctx, items[0].ID); len(full.Actions) != 1 || full.Actions[0].Route != "/agents/templates/global-one?scope=installed&dialog=update" {
+		t.Fatalf("global actions %+v", full.Actions)
+	}
+}
+
 func requestEvent(topic string) store.BusEvent {
 	return store.BusEvent{
 		Topic: topic, Entity: "request", EntityID: "R1", Action: "updated",

@@ -106,6 +106,17 @@ func templateCommand() *cli.Command {
 				Action: runTemplateImport,
 			},
 			{
+				Name: "update", ArgsUsage: "[<name>]", Usage: "look for new versions of installed templates; with a name, show the changes and install the update",
+				Flags: []cli.Flag{
+					templateWorkspaceFlag(),
+					&cli.BoolFlag{Name: "global", Usage: "use the install for all workspaces"},
+					&cli.StringSliceFlag{Name: "value", Usage: "<agent>:<key>=<value> input value for an agent; the agent is <workspace id>/<agent> or a name (repeatable)"},
+					yesFlag("install with no question"),
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: runTemplateUpdate,
+			},
+			{
 				Name: "lint", ArgsUsage: "<folder|file>", Usage: "check a template folder or a bundle file; works with no daemon",
 				Flags:  []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
 				Action: runTemplateLint,
@@ -552,6 +563,196 @@ func runTemplateExport(_ context.Context, c *cli.Command) error {
 	}
 	fmt.Fprintf(outWriter(c), "wrote %s (%d bytes)\n", file, len(data))
 	return nil
+}
+
+// updateView is the part of the update preview that the CLI prints.
+type updateView struct {
+	templates.Update
+	Agents []struct {
+		WorkspaceID  string   `json:"workspace_id"`
+		Agent        string   `json:"agent"`
+		Jobs         int      `json:"jobs"`
+		UnlinkedJobs int      `json:"unlinked_jobs"`
+		Missing      []string `json:"missing"`
+	} `json:"agents"`
+}
+
+// installScope is the install that an update call names: the workspace
+// install, or the install for all workspaces with --global.
+func installScope(c *cli.Command) string {
+	if c.Bool("global") || c.String("scope") == "global" {
+		return ""
+	}
+	return workspaceFlag(c)
+}
+
+func runTemplateUpdate(_ context.Context, c *cli.Command) error {
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	ws := installScope(c)
+	if c.Args().Len() == 0 {
+		return runTemplateCheckUpdates(c, client)
+	}
+	name := c.Args().First()
+	var raw map[string]any
+	if err := client.DoHTTP(request.TemplateUpdatePreview(name, ws), &raw); err != nil {
+		return err
+	}
+	var v updateView
+	if err := decodeInto(raw, &v); err != nil {
+		return err
+	}
+	w := outWriter(c)
+	if !c.Bool("json") {
+		v.print(w)
+	}
+	if v.Check != nil && !v.Check.CanImport {
+		return cli.Exit("the new version cannot be installed", 1)
+	}
+	values, err := v.values(c.StringSlice("value"))
+	if err != nil {
+		return err
+	}
+	if !c.Bool("yes") && !askTemplateUpdate(c, v) {
+		return cli.Exit("update cancelled", 1)
+	}
+	var out map[string]any
+	if err := client.DoHTTP(request.TemplateUpdateApply(name, ws, v.CheckID, values), &out); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, out)
+	}
+	fmt.Fprintf(w, "updated template %s to version %s\n", name, v.To)
+	if errs, _ := out["value_errors"].([]any); len(errs) > 0 {
+		for _, e := range errs {
+			m, _ := e.(map[string]any)
+			fmt.Fprintf(w, "value not saved for %s %s: %s\n", mapStr(m, "agent"), mapStr(m, "key"), mapStr(m, "message"))
+		}
+		return cli.Exit("", 1)
+	}
+	return nil
+}
+
+func decodeInto(raw map[string]any, v any) error {
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
+// runTemplateCheckUpdates asks the daemon to look for new versions now.
+func runTemplateCheckUpdates(c *cli.Command, client *APIClient) error {
+	var out struct {
+		Updates []templates.UpdateResult `json:"updates"`
+	}
+	if err := client.DoHTTP(request.TemplateCheckUpdates("", ""), &out); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, out)
+	}
+	if len(out.Updates) == 0 {
+		fmt.Fprintln(outWriter(c), "all installed templates are current")
+		return nil
+	}
+	tbl := newTable(outWriter(c), []string{"Name", "Level", "Installed", "Available"})
+	for _, u := range out.Updates {
+		tbl.AppendRow(table.Row{u.Name, cmp.Or(u.WorkspaceID, "all workspaces"), u.From, u.To})
+	}
+	renderTable(tbl)
+	return nil
+}
+
+// values reads the --value flags into the update body. An agent given by
+// name needs exactly one match among the agents of the preview.
+func (v updateView) values(flags []string) (map[string]map[string]string, error) {
+	out := map[string]map[string]string{}
+	for _, f := range flags {
+		agent, kv, ok := strings.Cut(f, ":")
+		key, val, ok2 := strings.Cut(kv, "=")
+		if !ok || !ok2 || agent == "" || key == "" {
+			return nil, fmt.Errorf("bad --value %q: use <agent>:<key>=<value>", f)
+		}
+		full := ""
+		for _, a := range v.Agents {
+			if id := a.WorkspaceID + "/" + a.Agent; id == agent || a.Agent == agent {
+				if full != "" {
+					return nil, fmt.Errorf("the agent %q is in more than one workspace: use <workspace id>/<agent>", agent)
+				}
+				full = id
+			}
+		}
+		if full == "" {
+			return nil, fmt.Errorf("the agent %q does not use this template", agent)
+		}
+		if out[full] == nil {
+			out[full] = map[string]string{}
+		}
+		out[full][key] = val
+	}
+	return out, nil
+}
+
+func (v updateView) print(w io.Writer) {
+	fmt.Fprintf(w, "%s: version %s -> %s\n", v.Name, v.From, v.To)
+	ch := v.Changes
+	if ch.Instructions.Changed {
+		fmt.Fprintln(w, "The instructions change.")
+	}
+	for _, j := range ch.Jobs.Added {
+		fmt.Fprintf(w, "New job %s. Each linked agent gets it turned off.\n", j.Name)
+	}
+	for _, j := range ch.Jobs.Removed {
+		fmt.Fprintf(w, "Removed job %s. Linked jobs stay as own copies.\n", j)
+	}
+	for _, j := range ch.Jobs.PromptChanged {
+		fmt.Fprintf(w, "The text of job %s changes.\n", j)
+	}
+	for _, j := range ch.Jobs.ReportChanged {
+		fmt.Fprintf(w, "The report layout of job %s changes.\n", j)
+	}
+	for _, j := range ch.Jobs.TriggersChanged {
+		fmt.Fprintf(w, "The suggested schedule of job %s changes.\n", j)
+	}
+	for _, in := range ch.Inputs.Added {
+		fmt.Fprintf(w, "New input %s%s.\n", in.Key, map[bool]string{true: " (needs a value)", false: ""}[in.Required])
+	}
+	for _, k := range ch.Inputs.Removed {
+		fmt.Fprintf(w, "Removed input %s.\n", k)
+	}
+	for _, a := range v.Agents {
+		fmt.Fprintf(w, "Agent %s/%s follows this template (%d jobs).\n", a.WorkspaceID, a.Agent, a.Jobs)
+		for _, k := range a.Missing {
+			fmt.Fprintf(w, "  needs a value for %s: --value %s:%s=<value>\n", k, a.Agent, k)
+		}
+	}
+	if v.Check != nil {
+		for _, r := range v.Check.Results {
+			if r.Status != templates.ResultPass {
+				fmt.Fprintf(w, "%s: %s: %s\n", r.Status, r.Check, r.Message)
+			}
+		}
+	}
+}
+
+// askTemplateUpdate asks once before an update installs.
+func askTemplateUpdate(c *cli.Command, v updateView) bool {
+	var in io.Reader = os.Stdin
+	if c.Root().Reader != nil {
+		in = c.Root().Reader
+	}
+	var ew io.Writer = os.Stderr
+	if c.Root().ErrWriter != nil {
+		ew = c.Root().ErrWriter
+	}
+	fmt.Fprintf(ew, "Trebi did not review this version. Update %s to %s? [y/N] ", v.Name, v.To)
+	line, _ := bufio.NewReader(in).ReadString('\n') // EOF reads as no
+	answer := strings.ToLower(strings.TrimSpace(line))
+	return answer == "y" || answer == "yes"
 }
 
 // runTemplateLint checks a template folder or a bundle file with no daemon.

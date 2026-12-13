@@ -101,8 +101,9 @@ type Options struct {
 	// gate (default 5s). A bind failure waits DirectRetry (default 1m).
 	DirectInterval time.Duration
 	DirectRetry    time.Duration
-	// UpdateCheckInterval is the connector update check (default 24h). The
-	// first check runs after 10m, or after the interval when it is shorter.
+	// UpdateCheckInterval is the connector and template update check (default
+	// 24h). The first check runs after 10m, or after the interval when it is
+	// shorter.
 	UpdateCheckInterval time.Duration
 	// RosterInterval is the cloud roster refresh (default 5m).
 	RosterInterval time.Duration
@@ -688,6 +689,11 @@ func (c *ControlPlane) Start(parent context.Context) {
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
+			c.templateUpdates(ctx)
+		}()
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
 			c.cloudHooks(ctx)
 		}()
 		c.wg.Add(1)
@@ -1087,6 +1093,37 @@ func (c *ControlPlane) connectorUpdates(ctx context.Context) {
 			}
 			for _, r := range res {
 				c.log.Info("connector update", "connector", r.Slug, "id", r.ID, "from", r.From, "to", r.To, "applied", r.Applied, "error", r.Error)
+			}
+			t.Reset(every)
+		}
+	}
+}
+
+// templateUpdates runs the update check of the installed templates until ctx
+// ends. A found update waits in the inbox for the user.
+func (c *ControlPlane) templateUpdates(ctx context.Context) {
+	every := c.Opts.UpdateCheckInterval
+	if every <= 0 {
+		every = 24 * time.Hour
+	}
+	t := time.NewTimer(min(10*time.Minute, every))
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			tpl := c.Workspaces.Templates()
+			tpl.SweepStaging()
+			res, err := tpl.CheckUpdates(ctx, templates.Target{})
+			if err != nil {
+				c.log.Warn("template update check", "error", err)
+			}
+			for _, r := range res {
+				c.log.Info("template update", "template", r.Name, "workspace", r.WorkspaceID, "from", r.From, "to", r.To)
+			}
+			if _, err := tpl.GC(ctx); err != nil {
+				c.log.Warn("templates gc", "err", err)
 			}
 			t.Reset(every)
 		}

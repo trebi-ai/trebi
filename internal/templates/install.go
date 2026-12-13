@@ -408,10 +408,20 @@ func (s *Service) checkLink(ctx context.Context, r CheckRequest) (*Check, error)
 	if src, err = s.src.GitHub.Resolve(ctx, src, refPath); err != nil {
 		return nil, err
 	}
+	return s.stageLink(ctx, r.WorkspaceID, src, linkName(src), "")
+}
+
+// stageLink fetches the folder of a resolved link into a staging folder and
+// checks it as the template name. installID is set for the check of an update.
+func (s *Service) stageLink(ctx context.Context, workspaceID string, src githublink.Source, name, installID string) (*Check, error) {
+	if s.src.GitHub == nil {
+		return nil, &githublink.Error{Kind: githublink.ErrUnavailable, Message: "Trebi cannot read links: the link client is not set up."}
+	}
 	st, err := s.newStaged()
 	if err != nil {
 		return nil, err
 	}
+	st.check.InstallID = installID
 	srcDir := filepath.Join(st.dir, "src")
 	if st.digest, err = s.src.GitHub.Fetch(ctx, src, srcDir, linkLimits()); err != nil {
 		_ = os.RemoveAll(st.dir) // best effort; the sweep removes a leftover
@@ -445,7 +455,7 @@ func (s *Service) checkLink(ctx context.Context, r CheckRequest) (*Check, error)
 	}
 	_ = os.RemoveAll(srcDir) // best effort; the package keeps only the layout
 	st.folder = version + "+g" + src.Commit[:12]
-	return s.inspect(ctx, st, r.WorkspaceID, linkName(src), nil, &PublishFile{Version: version, Publisher: publisherOf(pf)})
+	return s.inspect(ctx, st, workspaceID, name, nil, &PublishFile{Version: version, Publisher: publisherOf(pf)})
 }
 
 func publisherOf(pf *PublishFile) string {
@@ -619,7 +629,9 @@ func (s *Service) inspect(ctx context.Context, st *staged, workspaceID, name str
 	chk.Needs = needs
 	chk.Results = append(chk.Results, needRows...)
 	chk.Results = append(chk.Results, programRows(tree, t.Skills)...)
-	chk.Conflicts = s.conflicts(ctx, t.Name, workspaceID)
+	if chk.InstallID == "" {
+		chk.Conflicts = s.conflicts(ctx, t.Name, workspaceID)
+	}
 	chk.CanImport = !slices.ContainsFunc(chk.Results, func(r CheckResult) bool { return r.Status == ResultFail })
 	if chk.CanImport {
 		head, err := m.JSON()

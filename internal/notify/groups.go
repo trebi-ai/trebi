@@ -100,6 +100,7 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 	}},
 	{GroupUpdates, "Updates", "A connection or a tool has a new version, or an update failed.", []KindSpec{
 		plainKind("connector_update_available", "A connection has a new version"),
+		plainKind("template_update_available", "A template has a new version"),
 		plainKind("harness_update_failed", "An AI app update fails"),
 		plainKind("connector_subscription_failed", "A connection cannot watch for events"),
 		plainKind("connector_subscription_action", "A connection needs you to finish a watch"),

@@ -93,6 +93,9 @@ const (
 	// KindTemplateJobRemoved is a linked job that its template no longer has.
 	// Trebi keeps the job as an own copy.
 	KindTemplateJobRemoved Kind = "template_job_removed"
+	// KindTemplateUpdate is a new version of an installed template that waits
+	// for the user.
+	KindTemplateUpdate Kind = "template_update_available"
 	// KindJobStalled is a job whose last automatic runs did not complete.
 	KindJobStalled Kind = "job_stalled"
 	// KindRunStuck is a run that runs much longer than its job usually does.
@@ -971,6 +974,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindTemplateJobRemoved: {
 			Kind: KindTemplateJobRemoved, Severity: SeverityAttention, InboxKind: InboxHealth,
 		},
+		KindTemplateUpdate: {
+			Kind: KindTemplateUpdate, Severity: SeverityAttention, InboxKind: InboxHealth,
+		},
 		KindJobStalled: {
 			Kind: KindJobStalled, Severity: SeverityError, InboxKind: InboxFailure,
 		},
@@ -1188,6 +1194,8 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return who + " made a new skill"
 	case KindTemplateJobRemoved:
 		return who + " has a job that its template removed"
+	case KindTemplateUpdate:
+		return "A template has an update"
 	case KindJobStalled:
 		return who + " stopped working"
 	case KindRunStuck:
@@ -1286,6 +1294,8 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 		return []InboxAction{{Kind: ActionReview, Route: route, Label: "Open"}}
 	case KindConnectorUpdate:
 		return []InboxAction{{Kind: ActionUpdate, Route: "/v1/connectors/" + url.PathEscape(o.Connector) + "/update", Label: "Update"}}
+	case KindTemplateUpdate:
+		return []InboxAction{{Kind: ActionReview, Route: o.templateUpdateRoute(), Label: "Review update"}}
 	case KindHarnessUpdateFailed:
 		return []InboxAction{{Kind: ActionUpdate, Route: "/v1/harnesses/" + url.PathEscape(o.Harness) + "/update", Label: "Try again"}}
 	case KindAuthMissing:
@@ -1638,6 +1648,18 @@ func (o RaiseOpts) page(id string) (string, string) { //nolint:cyclop,gocyclo //
 		return "/jobs/" + url.PathEscape(o.WorkspaceID) + "/" + url.PathEscape(name), "Open job"
 	}
 	return "/inbox/" + id, openInTrebi
+}
+
+// templateUpdateRoute is the page of the update dialog. The subject is
+// template/<workspace id|global>/<name>.
+func (o RaiseOpts) templateUpdateRoute() string {
+	rest, _ := strings.CutPrefix(o.Subject, "template/")
+	ws, name, _ := strings.Cut(rest, "/")
+	route := "/agents/templates/" + url.PathEscape(name) + "?scope=installed"
+	if ws != "" && ws != "global" {
+		route += "&ws=" + url.QueryEscape(ws)
+	}
+	return route + "&dialog=update"
 }
 
 // publicURL is the base of the links in alert mail.

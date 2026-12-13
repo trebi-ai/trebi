@@ -3,6 +3,7 @@ package alerts
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"hash/crc32"
 	"os"
@@ -949,5 +950,45 @@ func TestDoctorTemplatePackages(t *testing.T) {
 	}
 	if got := codes()["template-package-missing-global-weekly"]; got != "template_package_missing/error" {
 		t.Fatalf("missing: %v", codes())
+	}
+}
+
+func TestDoctorTemplateLinkUnreachable(t *testing.T) {
+	home.SetBase(t.TempDir())
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	row := store.TemplateInstallRow{
+		ID: "tpl_0000000001", Name: "weekly", Kind: "link", Package: "weekly/1.0.0+gabc", Version: "1.0.0", Trust: "community",
+		InstalledAt: "2026-12-01T00:00:00Z", UpdatedAt: "2026-12-01T00:00:00Z",
+	}
+	if err := st.WithTx(t.Context(), func(tx *sql.Tx) error { return store.InsertTemplateInstall(t.Context(), tx, row) }); err != nil {
+		t.Fatal(err)
+	}
+	codes := func() map[string]string {
+		got := map[string]string{}
+		for _, f := range templateUpdateFindings(t.Context(), st) {
+			got[f.ID] = f.Code + "/" + f.Severity
+		}
+		return got
+	}
+	if got := codes(); len(got) != 0 {
+		t.Fatalf("clean install: %v", got)
+	}
+	if err := st.SetTemplateCheck(t.Context(), row.ID, "2026-12-02T00:00:00Z", "not_found"); err != nil {
+		t.Fatal(err)
+	}
+	if got := codes()["template-link-unreachable-global-weekly"]; got != "template_link_unreachable/warn" {
+		t.Fatalf("unreachable: %v", codes())
+	}
+	if _, err := st.SetTemplatePendingUpdate(t.Context(), row.ID, "1.1.0", "def", "2026-12-03T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	got := codes()
+	if got["template-update-available-global-weekly"] != "template_update_available/info" || len(got) != 1 {
+		t.Fatalf("pending update clears the error: %v", got)
 	}
 }

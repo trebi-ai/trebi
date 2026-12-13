@@ -6,10 +6,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/trebi-ai/trebi/internal/githublink"
+	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/routing"
@@ -548,4 +551,144 @@ func TestUninstallUnlinksAndGC(t *testing.T) {
 	if _, err := svc.Templates().Get(ctx, wsID, templates.SourceInstalled, name); !errors.Is(err, templates.ErrNotFound) {
 		t.Fatalf("get after the uninstall: %v", err)
 	}
+}
+
+const (
+	updTplV1 = "---\ntitle: Updater\ninputs:\n  - key: lang\n    default: en\n---\n\nPlan in {{input.lang}}.\n"
+	updTplV2 = "---\ntitle: Updater\ninputs:\n  - key: lang\n    default: en\n  - key: tone\n    required: true\n---\n\nPlan in {{input.lang}} with a {{input.tone}} tone.\n"
+)
+
+func TestTemplateUpdatePreviewMissing(t *testing.T) {
+	svc, gh, files, wsID := updateFixture(t)
+	ctx := context.Background()
+	tg := templates.Target{Source: templates.SourceInstalled, WorkspaceID: wsID, Name: "updater"}
+	if _, err := svc.TemplateUpdatePreview(ctx, tg); !errors.Is(err, templates.ErrNoUpdate) {
+		t.Fatalf("no update yet: %v", err)
+	}
+	pushV2(gh, files)
+	if _, err := svc.Templates().CheckUpdates(ctx, templates.Target{}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := svc.TemplateUpdatePreview(ctx, tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(u.Agents) != 1 || u.Agents[0].Agent != "cmo" || u.Agents[0].Jobs != 2 || !slices.Equal(u.Agents[0].Missing, []string{"tone"}) {
+		t.Fatalf("agents: %+v", u.Agents)
+	}
+	if len(u.Changes.Jobs.Added) != 1 || !slices.Equal(u.Changes.Jobs.Removed, []string{"old"}) {
+		t.Fatalf("changes: %+v", u.Changes.Jobs)
+	}
+	if got := rowOf(t, svc, wsID, "cmo").TemplateRev; got != 1 {
+		t.Fatalf("the preview changed the revision: %d", got)
+	}
+}
+
+func TestApplyTemplateUpdateFlow(t *testing.T) {
+	svc, gh, files, wsID := updateFixture(t)
+	ctx := context.Background()
+	tg := templates.Target{Source: templates.SourceInstalled, WorkspaceID: wsID, Name: "updater"}
+	ws, err := svc.Get(ctx, wsID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The old job is on the agent, turned on by the user.
+	if err := job.EditFile(filepath.Join(ws.Path, "agents", "cmo", "old", "JOB.md"), map[string]any{"disabled": nil}, nil); err != nil {
+		t.Fatal(err)
+	}
+	pushV2(gh, files)
+	if _, err := svc.Templates().CheckUpdates(ctx, templates.Target{}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := svc.TemplateUpdatePreview(ctx, tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := rowOf(t, svc, wsID, "cmo")
+	oldPkg := filepath.Join(home.TemplatePackagesDir(), "updater")
+	values := map[string]map[string]string{wsID + "/cmo": {"tone": "warm"}, wsID + "/nobody": {"tone": "x"}, wsID + "/cmo2": {"x": "y"}}
+	tpl, bad, err := svc.ApplyTemplateUpdate(ctx, tg, u.CheckID, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tpl.Install.Version != "1.1.0" || tpl.Revision <= 1 {
+		t.Fatalf("template: %+v", tpl.Install)
+	}
+	if len(bad) != 2 || bad[0].Agent != wsID+"/cmo2" || bad[1].Agent != wsID+"/nobody" {
+		t.Fatalf("value errors: %+v", bad)
+	}
+	if got := readWS(t, ws.Path, "agents", "cmo", "AGENT.md"); !strings.Contains(got, "tone: warm") {
+		t.Fatalf("AGENT.md = %q", got)
+	}
+	after := rowOf(t, svc, wsID, "cmo")
+	if after.TemplateID != before.TemplateID || after.TemplateRev != tpl.Revision {
+		t.Fatalf("agent row: %+v", after)
+	}
+	if got := rowOf(t, svc, wsID, "cmo/monthly"); got.Active || got.TemplateRef != "updater/monthly" {
+		t.Fatalf("new job: %+v", got)
+	}
+	if got := readWS(t, ws.Path, "agents", "cmo", "old", "JOB.md"); strings.Contains(got, "template: updater/old") || !strings.Contains(got, "unlinked_from:") {
+		t.Fatalf("removed job: %q", got)
+	}
+	vers, _ := os.ReadDir(oldPkg)
+	if len(vers) != 1 || !strings.HasPrefix(vers[0].Name(), "1.1.0+g") {
+		t.Fatalf("package folders: %v", vers)
+	}
+}
+
+func TestApplyNeedsTheCheck(t *testing.T) {
+	svc, gh, files, wsID := updateFixture(t)
+	ctx := context.Background()
+	tg := templates.Target{Source: templates.SourceInstalled, WorkspaceID: wsID, Name: "updater"}
+	pushV2(gh, files)
+	if _, err := svc.Templates().CheckUpdates(ctx, templates.Target{}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := svc.TemplateUpdatePreview(ctx, tg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["tpl/trebi-template.yaml"] = ghfake.File{Body: "version: 1.2.0\n"}
+	gh.Push("acme/upd", "main", files)
+	if _, err := svc.Templates().CheckUpdates(ctx, templates.Target{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.ApplyTemplateUpdate(ctx, tg, u.CheckID, nil); !errors.Is(err, templates.ErrCheckExpired) {
+		t.Fatalf("apply with an old check: %v", err)
+	}
+	if got := rowOf(t, svc, wsID, "cmo"); got.TemplateRev != 1 {
+		t.Fatalf("a refused apply changed the agent: %+v", got)
+	}
+}
+
+// updateFixture installs a link template and links the agent cmo to it.
+func updateFixture(t *testing.T) (*workspaces.Service, *ghfake.Server, map[string]ghfake.File, string) {
+	t.Helper()
+	svc, wsID, _ := wakeFixture(t, map[string]string{"notes.md": "x\n"})
+	gh := ghfake.New()
+	t.Cleanup(gh.Close)
+	svc.Templates().WithSources(templates.Sources{GitHub: githublink.NewClient(nil, gh.API.URL, nil)})
+	files := map[string]ghfake.File{
+		"tpl/TEMPLATE.md":         {Body: updTplV1},
+		"tpl/jobs/weekly/JOB.md":  {Body: "---\ntitle: Weekly\n---\n\nWrite the weekly plan.\n"},
+		"tpl/jobs/old/JOB.md":     {Body: "---\ntitle: Old\n---\n\nOld work.\n"},
+		"tpl/trebi-template.yaml": {Body: "version: 1.0.0\n"},
+	}
+	gh.Push("acme/upd", "main", files)
+	ctx := context.Background()
+	if _, err := svc.Templates().Import(ctx, templates.ImportOpts{URL: "acme/upd/tpl@main", Scope: templates.SourceWorkspace, WorkspaceID: wsID, Name: "updater"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.LinkAgent(ctx, workspaces.LinkOpts{WorkspaceID: wsID, Agent: "cmo", Ref: "updater", Title: "Growth lead", Description: "Test agent."}); err != nil {
+		t.Fatal(err)
+	}
+	return svc, gh, files, wsID
+}
+
+func pushV2(gh *ghfake.Server, files map[string]ghfake.File) {
+	files["tpl/TEMPLATE.md"] = ghfake.File{Body: updTplV2}
+	files["tpl/jobs/monthly/JOB.md"] = ghfake.File{Body: "---\ntitle: Monthly\n---\n\nReview the month.\n"}
+	delete(files, "tpl/jobs/old/JOB.md")
+	files["tpl/trebi-template.yaml"] = ghfake.File{Body: "version: 1.1.0\n"}
+	gh.Push("acme/upd", "main", files)
 }

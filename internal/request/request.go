@@ -4835,6 +4835,37 @@ func TemplateImport(o TemplateImportOpts) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/templates/import", Body: body}
 }
 
+// TemplateCheckUpdates builds POST /v1/templates/check-updates. An empty
+// name checks each install. The workspace picks the install of a workspace;
+// without it, the install for all workspaces.
+func TemplateCheckUpdates(name, workspace string) HTTPRequest {
+	body := map[string]any{}
+	for k, v := range map[string]string{"name": name, "workspace": workspace} {
+		if v != "" {
+			body[k] = v
+		}
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/templates/check-updates", Body: body}
+}
+
+// TemplateUpdatePreview builds GET /v1/templates/{name}/update.
+func TemplateUpdatePreview(name, workspace string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: withQuery("/v1/templates/"+url.PathEscape(name)+"/update", map[string]string{"workspace": workspace})}
+}
+
+// TemplateUpdateApply builds POST /v1/templates/{name}/update. Values are the
+// input values for each agent, keyed <workspace_id>/<agent>.
+func TemplateUpdateApply(name, workspace, checkID string, values map[string]map[string]string) HTTPRequest {
+	body := map[string]any{"check_id": checkID}
+	if workspace != "" {
+		body["workspace"] = workspace
+	}
+	if len(values) > 0 {
+		body["values"] = values
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/templates/" + url.PathEscape(name) + "/update", Body: body}
+}
+
 // TemplateNew is the POST /v1/templates body. Scope is workspace or global.
 type TemplateNew struct {
 	Scope, Workspace, Name, Title, Description, Content string
