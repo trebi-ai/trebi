@@ -185,7 +185,7 @@ func New(st *store.Store, roots Roots) *Service {
 	s.origins = []Origin{
 		newWorkspaceOrigin(roots), &installedOrigin{st: st, level: SourceWorkspace, gc: s.GC},
 		newGlobalOrigin(), &installedOrigin{st: st, level: SourceGlobal, gc: s.GC},
-		officialOrigin{},
+		officialOrigin{svc: s},
 	}
 	return s
 }

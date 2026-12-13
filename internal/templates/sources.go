@@ -1,10 +1,12 @@
 package templates
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"embed"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/registry"
 )
 
 // Source says where a template folder lives. A workspace template is
@@ -136,21 +139,22 @@ func (o *dirOrigin) Dir(ctx context.Context, workspaceID, name string) (string, 
 //go:embed official
 var officialFS embed.FS
 
-// officialOrigin serves the templates that ship in the binary.
-type officialOrigin struct{}
+// officialOrigin serves the official templates of the build snapshot: the
+// latest bundle of each entry that the trebi publisher owns.
+type officialOrigin struct{ svc *Service }
 
 func (officialOrigin) Kind() Source   { return SourceOfficial }
 func (officialOrigin) ReadOnly() bool { return true }
 
-func (officialOrigin) Names(context.Context, string) ([]string, error) {
-	entries, err := fs.ReadDir(officialFS, "official")
+func (o officialOrigin) Names(context.Context, string) ([]string, error) {
+	idx, bundles, err := o.svc.embedded()
 	if err != nil {
 		return nil, err
 	}
 	var out []string
-	for _, e := range entries {
-		if e.IsDir() {
-			out = append(out, e.Name())
+	for _, e := range idx.Entries {
+		if _, ok := bundles[e.Name+"@"+e.Latest]; ok && e.Publisher == officialPublisher {
+			out = append(out, e.Name)
 		}
 	}
 	return out, nil
@@ -164,8 +168,13 @@ func (o officialOrigin) Open(ctx context.Context, _, name string) (fs.FS, string
 	if !slices.Contains(names, name) {
 		return nil, "", ErrNotFound
 	}
-	sub, err := fs.Sub(officialFS, "official/"+name)
-	return sub, "", err
+	idx, bundles, _ := o.svc.embedded()
+	i := slices.IndexFunc(idx.Entries, func(e registry.TemplateIndexEntry) bool { return e.Name == name })
+	b, err := ReadBundle(bytes.NewReader(bundles[name+"@"+idx.Entries[i].Latest]))
+	if err != nil {
+		return nil, "", fmt.Errorf("official template %s: %w", name, err)
+	}
+	return b.Tree, "", nil
 }
 
 // NameUnder returns the template folder name of a path under root. It is

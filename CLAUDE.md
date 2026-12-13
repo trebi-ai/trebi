@@ -25,6 +25,7 @@ internal/<domain>/   # one service per object family (runs, workspaces, alerts, 
 internal/cloudlink/  # published hosted-link wire fixtures; hosted-link client, service, and wire fixtures
 internal/agentcli/   # harness policy + TUI runtime: one file per harness tool
 internal/visor/      # agent-visor sessions: event pump, panes (PTY sessions)
+internal/templates/official/  # vendored signed copy of the official catalog templates; run scripts/vendor-templates.sh; do not edit
 internal/tray/       # macOS menu bar: starts and controls the daemon (cgo, build-tagged)
 evals/               # tasks/, seeds/, oracles/, rubrics/, baseline.json
 scripts/ testdata/   # build helpers, fixtures, eval.py
