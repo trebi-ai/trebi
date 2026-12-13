@@ -352,6 +352,8 @@ var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe li
 	{Name: "move_to_notes", Type: "boolean"}, {Name: "jobs", Type: "object"}, {Name: "to", Type: "string"},
 	{Name: "new_name", Type: "string"}, {Name: "suggested_triggers", Type: "array"},
 	{Name: "check_id", Type: "string"}, {Name: "url", Type: "string"},
+	{Name: "catalog", Type: "string"}, {Name: "publisher", Type: "string"}, {Name: "tag", Type: "string"},
+	{Name: "as", Type: "string"}, {Name: "featured", Type: "boolean"}, {Name: "works_with", Type: "boolean"},
 }
 
 // probeValue returns a value that differs from what the sample carries, so a

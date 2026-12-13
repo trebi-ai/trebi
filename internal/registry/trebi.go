@@ -232,16 +232,7 @@ func (t trebiCatalog) fetchIndex(ctx context.Context) (Index, error) {
 
 // verify reports whether a trusted key signed data.
 func (s *Service) verify(data, sig []byte) bool {
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(sig)))
-	if err != nil {
-		return false
-	}
-	for _, k := range s.catalogKeys {
-		if ed25519.Verify(k, data, raw) {
-			return true
-		}
-	}
-	return false
+	return VerifyCatalogWith(s.catalogKeys, data, sig)
 }
 
 // trebiRegistry returns the first configured Trebi catalog.
@@ -327,7 +318,8 @@ func (s *Service) Binary(ctx context.Context, name, version, platform string) ([
 }
 
 // CatalogProblems returns the signature error of each Trebi catalog whose
-// last index did not verify.
+// last index did not verify. The key of a template index error is
+// <registry>/templates.
 func (s *Service) CatalogProblems() map[string]error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -335,6 +327,9 @@ func (s *Service) CatalogProblems() map[string]error {
 	for _, r := range s.Registries {
 		if err := s.sigErr[r.URL]; err != nil {
 			out[r.Name] = err
+		}
+		if err := s.sigErr[r.URL+templatesSuffix]; err != nil {
+			out[r.Name+"/templates"] = err
 		}
 	}
 	return out

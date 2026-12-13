@@ -4806,15 +4806,65 @@ func TemplateCheckFile(workspace, name string, data []byte) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: withQuery("/v1/templates/sources/check", map[string]string{"workspace": workspace, "filename": name}), Raw: data, ContentType: "application/gzip"}
 }
 
+// TemplateCheckCatalog builds POST /v1/templates/sources/check for a template
+// of the public catalog. An empty version is the latest. The workspace sets the
+// scope of the connections that the check counts.
+func TemplateCheckCatalog(name, version, workspace string) HTTPRequest {
+	body := map[string]any{"catalog": name}
+	if version != "" {
+		body["version"] = version
+	}
+	if workspace != "" {
+		body["workspace"] = workspace
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/templates/sources/check", Body: body}
+}
+
+// TemplateSearchOpts is the filter of GET /v1/templates/catalog. Empty fields
+// stay out.
+type TemplateSearchOpts struct {
+	Q, Publisher, Workspace, Cursor string
+	Tags                            []string
+	Featured, WorksWith             bool
+	Limit                           int
+}
+
+// TemplateSearch builds GET /v1/templates/catalog.
+func TemplateSearch(o TemplateSearchOpts) HTTPRequest {
+	q := url.Values{}
+	for k, v := range map[string]string{"q": o.Q, "publisher": o.Publisher, "workspace": o.Workspace, "cursor": o.Cursor} {
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+	for _, t := range o.Tags {
+		q.Add("tag", t)
+	}
+	if o.Featured {
+		q.Set("featured", "true")
+	}
+	if o.WorksWith {
+		q.Set("works_with", "true")
+	}
+	if o.Limit > 0 {
+		q.Set("limit", strconv.Itoa(o.Limit))
+	}
+	path := "/v1/templates/catalog"
+	if enc := q.Encode(); enc != "" {
+		path += "?" + enc
+	}
+	return HTTPRequest{Method: "GET", Path: path}
+}
+
 // TemplateCheckGet builds GET /v1/templates/sources/check/{id}.
 func TemplateCheckGet(id string) HTTPRequest {
 	return HTTPRequest{Method: "GET", Path: "/v1/templates/sources/check/" + url.PathEscape(id)}
 }
 
-// TemplateImportOpts is the POST /v1/templates/import body. Set CheckID or
-// URL. Scope is workspace or global.
+// TemplateImportOpts is the POST /v1/templates/import body. Set CheckID, URL,
+// or Catalog (with an optional Version). Scope is workspace or global.
 type TemplateImportOpts struct {
-	CheckID, URL, Scope, Workspace, Name string
+	CheckID, URL, Catalog, Version, Scope, Workspace, Name string
 }
 
 // TemplateImport builds POST /v1/templates/import.
@@ -4825,6 +4875,12 @@ func TemplateImport(o TemplateImportOpts) HTTPRequest {
 	}
 	if o.URL != "" {
 		src["url"] = o.URL
+	}
+	if o.Catalog != "" {
+		src["catalog"] = o.Catalog
+	}
+	if o.Version != "" {
+		src["version"] = o.Version
 	}
 	body := map[string]any{"source": src}
 	for k, v := range map[string]string{"scope": o.Scope, "workspace": o.Workspace, "name": o.Name} {

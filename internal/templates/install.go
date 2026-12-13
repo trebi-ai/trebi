@@ -48,6 +48,7 @@ type Sources struct {
 	Connections ConnectionTypes
 	Connectors  ConnectorCatalog
 	Secrets     SecretValues
+	Catalog     Catalog
 }
 
 // WithSources sets the sources. Call it once, before the first use.
@@ -92,8 +93,9 @@ type InstallKind string
 
 // Install kinds.
 const (
-	InstallFile InstallKind = "file"
-	InstallLink InstallKind = "link"
+	InstallFile    InstallKind = "file"
+	InstallLink    InstallKind = "link"
+	InstallCatalog InstallKind = "catalog"
 )
 
 // PendingUpdate is a newer version that a check found. Nothing applies it
@@ -239,6 +241,7 @@ const (
 	groupTemplate   = "template"
 	groupConnectors = "connectors"
 	groupSkills     = "skills"
+	groupCatalog    = "catalog"
 )
 
 // Values of Check.Updates.
@@ -250,12 +253,21 @@ const (
 // maxFound caps Check.Found.
 const maxFound = 50
 
-// CheckRequest says what to check. One of URL, Path and Data is set. Path is
-// a file in the workspace WorkspaceID. FileName is the name of Data. The
-// workspace also sets the scope of the connections that the check counts.
+// CheckRequest says what to check. One of URL, Path, Data and Catalog is
+// set. Path is a file in the workspace WorkspaceID. FileName is the name of
+// Data. Catalog is the name of a catalog template, and Version is its version
+// (empty is the latest). The workspace also sets the scope of the connections
+// that the check counts.
 type CheckRequest struct {
 	URL, Path, WorkspaceID, FileName string
 	Data                             []byte
+	Catalog, Version                 string
+}
+
+// CatalogRef names the catalog template of a check.
+type CatalogRef struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
 }
 
 // FileInfo describes the file of a check.
@@ -290,6 +302,7 @@ type Check struct {
 	URL       string             `json:"url,omitempty"`
 	Link      *githublink.Source `json:"link,omitempty"`
 	File      *FileInfo          `json:"file,omitempty"`
+	Catalog   *CatalogRef        `json:"catalog,omitempty"`
 	InstallID string             `json:"-"`
 	Manifest  *Manifest          `json:"manifest"`
 	Template  *Template          `json:"template"`
@@ -316,17 +329,20 @@ type staged struct {
 // checks it. It starts no process and writes only in the staging folder.
 func (s *Service) CheckSource(ctx context.Context, r CheckRequest) (*Check, error) {
 	set := 0
-	for _, on := range []bool{r.URL != "", r.Path != "", r.Data != nil} {
+	for _, on := range []bool{r.URL != "", r.Path != "", r.Data != nil, r.Catalog != ""} {
 		if on {
 			set++
 		}
 	}
 	if set != 1 {
-		return nil, fmt.Errorf("%w: give one of url, path or a file", ErrBadRequest)
+		return nil, fmt.Errorf("%w: give one of url, path, a catalog name or a file", ErrBadRequest)
 	}
 	s.SweepStaging()
 	if r.URL != "" {
 		return s.checkLink(ctx, r)
+	}
+	if r.Catalog != "" {
+		return s.stageCatalog(ctx, r.WorkspaceID, r.Catalog, r.Version, "")
 	}
 	if r.Path != "" {
 		var err error
@@ -369,7 +385,23 @@ func (s *Service) workspaceFile(ctx context.Context, workspaceID, rel string) ([
 }
 
 func (s *Service) checkFile(ctx context.Context, r CheckRequest) (*Check, error) {
-	b, err := ReadBundle(bytes.NewReader(r.Data))
+	return s.stageBundle(ctx, r.WorkspaceID, r.Data, r.FileName, nil, "")
+}
+
+// stageCatalog checks the bundle of a catalog template. installID is set for
+// the check of an update.
+func (s *Service) stageCatalog(ctx context.Context, workspaceID, name, version, installID string) (*Check, error) {
+	pick, err := s.pickCatalog(ctx, name, version)
+	if err != nil {
+		return nil, err
+	}
+	return s.stageBundle(ctx, workspaceID, pick.data, "", pick, installID)
+}
+
+// stageBundle reads a bundle into a staging folder and checks it. pick is set
+// for a bundle of the catalog.
+func (s *Service) stageBundle(ctx context.Context, workspaceID string, data []byte, fileName string, pick *catalogPick, installID string) (*Check, error) {
+	b, err := ReadBundle(bytes.NewReader(data))
 	var be *BundleError
 	switch {
 	case errors.As(err, &be) && be.Check == checkTooLarge:
@@ -381,9 +413,17 @@ func (s *Service) checkFile(ctx context.Context, r CheckRequest) (*Check, error)
 	if err != nil {
 		return nil, err
 	}
+	st.check.InstallID = installID
 	st.check.Kind, st.digest = InstallFile, b.Digest
-	st.check.File = &FileInfo{Name: r.FileName, Size: b.Size, Digest: b.Digest}
+	st.check.File = &FileInfo{Name: fileName, Size: b.Size, Digest: b.Digest}
 	st.check.Updates = UpdatesNone
+	st.folder = b.Manifest.Version + "+f" + shortDigest(b.Digest)
+	if pick != nil {
+		st.check.Kind, st.check.File, st.check.Updates = InstallCatalog, nil, UpdatesApprove
+		st.check.Catalog = &CatalogRef{Name: pick.entry.Name, Version: pick.version.Version}
+		st.check.Trust = pick.trust()
+		st.folder = pick.version.Version
+	}
 	files, err := layoutFiles(b.Tree)
 	if err == nil {
 		err = writeLayout(b.Tree, files, filepath.Join(st.dir, bundleDir))
@@ -393,8 +433,10 @@ func (s *Service) checkFile(ctx context.Context, r CheckRequest) (*Check, error)
 		return nil, err
 	}
 	st.check.Results = []CheckResult{{Group: groupBundle, Check: "archive", Status: ResultPass, Message: "The file is a valid template bundle."}}
-	st.folder = b.Manifest.Version + "+f" + shortDigest(b.Digest)
-	return s.inspect(ctx, st, r.WorkspaceID, b.Manifest.Name, &b.Manifest, nil)
+	if pick != nil {
+		st.check.Results = append(st.check.Results, pick.rows(b.Manifest)...)
+	}
+	return s.inspect(ctx, st, workspaceID, b.Manifest.Name, &b.Manifest, nil)
 }
 
 func (s *Service) checkLink(ctx context.Context, r CheckRequest) (*Check, error) {
@@ -598,7 +640,11 @@ func (s *Service) inspect(ctx context.Context, st *staged, workspaceID, name str
 	chk := &st.check
 	tree := os.DirFS(filepath.Join(st.dir, bundleDir))
 	t, rows := Lint(tree, name)
-	t.ID, t.Source, t.ReadOnly, t.Trust = "", SourceInstalled, true, TrustCommunity
+	trust := TrustCommunity
+	if chk.Kind == InstallCatalog {
+		trust = chk.Trust
+	}
+	t.ID, t.Source, t.ReadOnly, t.Trust = "", SourceInstalled, true, trust
 	t.Dir = filepath.Join(st.dir, bundleDir)
 	version, publisher := "", ""
 	var types map[string]string
@@ -621,10 +667,10 @@ func (s *Service) inspect(ctx context.Context, st *staged, workspaceID, name str
 		version, publisher = publish.Version, publish.Publisher
 	}
 	m := t.Manifest(version, types)
-	m.Publisher, m.Trust = publisher, TrustCommunity
+	m.Publisher, m.Trust = publisher, trust
 	chk.Manifest, chk.Template = &m, t
 	chk.Results = append(chk.Results, rows...)
-	chk.Results = append(chk.Results, CheckResult{Group: groupSource, Check: "trust", Status: ResultWarn, Message: "Trebi did not review this template."})
+	chk.Results = append(chk.Results, trustRow(trust))
 	needs, needRows := s.needs(ctx, workspaceID, m.Connectors)
 	chk.Needs = needs
 	chk.Results = append(chk.Results, needRows...)
@@ -646,15 +692,22 @@ func (s *Service) inspect(ctx context.Context, st *staged, workspaceID, name str
 	return s.keep(st, t.Hash), nil
 }
 
+// trustRow is the row of the trust of a check.
+func trustRow(t Trust) CheckResult {
+	if t == TrustCommunity {
+		return CheckResult{Group: groupSource, Check: "trust", Status: ResultWarn, Message: "Trebi did not review this template."}
+	}
+	return CheckResult{Group: groupSource, Check: "trust", Status: ResultPass, Message: "Trebi reviewed this template."}
+}
+
 // needs matches the connectors of the manifest with the connections of the
 // workspace scope and with the connector catalog.
 func (s *Service) needs(ctx context.Context, workspaceID string, conns []ManifestConnector) ([]Need, []CheckResult) {
-	byType := map[string][]string{}
-	if s.src.Connections != nil {
-		if m, err := s.src.Connections.ConnectionTypes(ctx, workspaceID); err == nil {
-			byType = m
-		}
-	}
+	return s.needsOf(ctx, s.connectionTypes(ctx, workspaceID), conns)
+}
+
+// needsOf is needs with the connections of the scope given.
+func (s *Service) needsOf(ctx context.Context, byType map[string][]string, conns []ManifestConnector) ([]Need, []CheckResult) {
 	needs := []Need{}
 	var rows []CheckResult
 	for _, c := range conns {
@@ -818,13 +871,15 @@ func (s *Service) SweepStaging() {
 }
 
 // ImportOpts is the request of Import. Scope is workspace or global. An
-// empty Name takes the name of the manifest. Without CheckID, URL gets a
-// check first.
+// empty Name takes the name of the manifest. Without CheckID, URL or Catalog
+// gets a check first. An official catalog template is built in: Import
+// returns ErrBuiltIn.
 type ImportOpts struct {
-	CheckID, URL string
-	Scope        Source
-	WorkspaceID  string
-	Name         string
+	CheckID, URL     string
+	Catalog, Version string
+	Scope            Source
+	WorkspaceID      string
+	Name             string
 }
 
 // Import installs a checked template for one workspace or for all. It keeps
@@ -842,6 +897,9 @@ func (s *Service) Import(ctx context.Context, o ImportOpts) (*Template, error) {
 	}
 	chk := &st.check
 	if !chk.CanImport || st.dir == "" {
+		if slices.ContainsFunc(chk.Results, func(r CheckResult) bool { return r.Check == "built_in" && r.Status == ResultFail }) {
+			return nil, ErrBuiltIn
+		}
 		return nil, &CheckFailedError{Results: chk.Results}
 	}
 	name := o.Name
@@ -887,10 +945,10 @@ func (s *Service) importCheck(ctx context.Context, o ImportOpts) (*staged, error
 	if o.CheckID != "" {
 		return s.stagedCheck(o.CheckID)
 	}
-	if o.URL == "" {
-		return nil, fmt.Errorf("%w: give a check id or a url", ErrBadRequest)
+	if (o.URL == "") == (o.Catalog == "") {
+		return nil, fmt.Errorf("%w: give a check id, a url or a catalog name", ErrBadRequest)
 	}
-	c, err := s.CheckSource(ctx, CheckRequest{URL: o.URL, WorkspaceID: o.WorkspaceID})
+	c, err := s.CheckSource(ctx, CheckRequest{URL: o.URL, Catalog: o.Catalog, Version: o.Version, WorkspaceID: o.WorkspaceID})
 	if err != nil {
 		return nil, err
 	}
@@ -914,12 +972,15 @@ func (s *Service) install(ctx context.Context, st *staged, name, ws string) erro
 	now := s.now().UTC().Format(time.RFC3339)
 	row := store.TemplateInstallRow{
 		ID: NewID(), Name: name, WorkspaceID: ws, Kind: string(st.check.Kind), Package: m.Name + "/" + st.folder, Version: m.Version,
-		FileName: fileNameOf(st.check), Publisher: m.Publisher, Trust: string(TrustCommunity), Digest: st.digest, ContentHash: st.contentHash,
+		FileName: fileNameOf(st.check), Publisher: m.Publisher, Trust: string(st.check.Trust), Digest: st.digest, ContentHash: st.contentHash,
 		InstalledAt: now, UpdatedAt: now,
 	}
 	if st.check.Link != nil {
 		b, _ := json.Marshal(st.check.Link)
 		row.LinkJSON = string(b)
+	}
+	if st.check.Catalog != nil {
+		row.Catalog = st.check.Catalog.Name
 	}
 	err = s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
 		if err := store.InsertTemplateInstall(ctx, tx, row); err != nil {

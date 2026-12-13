@@ -16,8 +16,10 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/registry"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -238,7 +240,8 @@ type UpdateResult struct {
 // install (its workspace id, or none for an install for all workspaces) and
 // returns the error of the check. A check records its time and its error on
 // the install row. A new version emits template.update.available one time.
-// A file and a link to a commit never update.
+// A file and a link to a commit never update. A catalog install updates to a
+// newer latest version of the index.
 func (s *Service) CheckUpdates(ctx context.Context, f Target) ([]UpdateResult, error) {
 	var rows []store.TemplateInstallRow
 	single := f.Name != ""
@@ -261,7 +264,10 @@ func (s *Service) CheckUpdates(ctx context.Context, f Target) ([]UpdateResult, e
 	var errs []error
 	for _, r := range rows {
 		in := installOf(r)
-		if in.Kind != InstallLink || in.Link == nil || in.Link.Pinned() {
+		switch {
+		case in.Kind == InstallCatalog:
+		case in.Kind == InstallLink && in.Link != nil && !in.Link.Pinned():
+		default:
 			continue
 		}
 		res, err := s.checkInstall(ctx, in)
@@ -283,6 +289,9 @@ func (s *Service) CheckUpdates(ctx context.Context, f Target) ([]UpdateResult, e
 // the install is current.
 func (s *Service) checkInstall(ctx context.Context, in Install) (*UpdateResult, error) {
 	at := s.now().UTC().Format(time.RFC3339)
+	if in.Kind == InstallCatalog {
+		return s.checkCatalogInstall(ctx, in, at)
+	}
 	if s.src.GitHub == nil {
 		return nil, &githublink.Error{Kind: githublink.ErrUnavailable, Message: "Trebi cannot read links: the link client is not set up."}
 	}
@@ -312,6 +321,64 @@ func (s *Service) checkInstall(ctx context.Context, in Install) (*UpdateResult, 
 		}
 	}
 	return &UpdateResult{Name: in.Name, WorkspaceID: in.WorkspaceID, From: in.Version, To: version, Commit: head}, nil
+}
+
+// checkCatalogInstall compares an install with the latest version of the
+// live index. It returns nil when the install is current.
+func (s *Service) checkCatalogInstall(ctx context.Context, in Install, at string) (*UpdateResult, error) {
+	fail := func(err error) (*UpdateResult, error) {
+		if e := s.st.SetTemplateCheck(ctx, in.ID, at, checkCode(err)); e != nil {
+			s.log.Warn("template.update_check", "template", in.Name, "err", e)
+		}
+		return nil, err
+	}
+	if s.src.Catalog == nil {
+		return fail(fmt.Errorf("%w: no catalog is set up", ErrCatalogUnavailable))
+	}
+	idx, stale, err := s.src.Catalog.TemplateIndex(ctx)
+	if err != nil {
+		return fail(fmt.Errorf("%w: %w", ErrCatalogUnavailable, err))
+	}
+	if stale {
+		return fail(fmt.Errorf("%w: the index did not load", ErrCatalogUnavailable))
+	}
+	i := slices.IndexFunc(idx.Entries, func(e registry.TemplateIndexEntry) bool { return e.Name == in.Catalog })
+	if i < 0 {
+		return fail(fmt.Errorf("%w: %q is not in the catalog", ErrNotFound, in.Catalog))
+	}
+	e := idx.Entries[i]
+	if v, ok := e.Version(e.Latest); !ok || v.Yanked || !newerVersion(e.Latest, in.Version) {
+		_, err := s.st.SetTemplatePendingUpdate(ctx, in.ID, "", "", at)
+		return nil, err
+	}
+	changed, err := s.st.SetTemplatePendingUpdate(ctx, in.ID, e.Latest, "", at)
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		_, err := s.st.Append(ctx, store.BusEvent{
+			Topic: "template.update.available", Entity: "template", EntityID: in.ID, Action: "update_available",
+			Attrs: map[string]any{"name": in.Name, "workspace_id": in.WorkspaceID, "version": e.Latest, "current": in.Version, "title": s.titleOf(ctx, in)},
+		})
+		if err != nil {
+			s.log.Warn("template.update_check", "template", in.Name, "err", err)
+		}
+	}
+	return &UpdateResult{Name: in.Name, WorkspaceID: in.WorkspaceID, From: in.Version, To: e.Latest}, nil
+}
+
+// newerVersion reports whether the semantic version next is greater than
+// current.
+func newerVersion(next, current string) bool {
+	n, err := manifest.ParseVersion(next)
+	if err != nil {
+		return false
+	}
+	c, err := manifest.ParseVersion(current)
+	if err != nil {
+		return false
+	}
+	return n.Compare(c) > 0
 }
 
 // titleOf is the title of the installed template, or its name.
@@ -345,7 +412,7 @@ func (s *Service) versionAt(ctx context.Context, src githublink.Source, commit s
 // checkCode maps the error of a link check to the code on the install row.
 func checkCode(err error) string {
 	switch {
-	case errors.Is(err, githublink.ErrNotFound):
+	case errors.Is(err, githublink.ErrNotFound), errors.Is(err, ErrNotFound):
 		return checkNotFound
 	case errors.Is(err, githublink.ErrRateLimited):
 		return checkRateLimited
@@ -399,7 +466,12 @@ func (s *Service) pendingInstall(ctx context.Context, t Target) (Install, error)
 		return Install{}, err
 	}
 	in := installOf(*row)
-	if in.Update == nil || in.Update.Commit == "" || in.Kind != InstallLink || in.Link == nil {
+	switch {
+	case in.Update == nil:
+		return in, ErrNoUpdate
+	case in.Kind == InstallCatalog && in.Update.Version != "":
+	case in.Kind == InstallLink && in.Link != nil && in.Update.Commit != "":
+	default:
 		return in, ErrNoUpdate
 	}
 	return in, nil
@@ -413,9 +485,14 @@ func (s *Service) PrepareUpdate(ctx context.Context, t Target) (*Update, error) 
 		return nil, err
 	}
 	s.SweepStaging()
-	src := *in.Link
-	src.Commit = in.Update.Commit
-	chk, err := s.stageLink(ctx, in.WorkspaceID, src, in.Name, in.ID)
+	var chk *Check
+	if in.Kind == InstallCatalog {
+		chk, err = s.stageCatalog(ctx, in.WorkspaceID, in.Catalog, in.Update.Version, in.ID)
+	} else {
+		src := *in.Link
+		src.Commit = in.Update.Commit
+		chk, err = s.stageLink(ctx, in.WorkspaceID, src, in.Name, in.ID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -466,7 +543,7 @@ func (s *Service) stageUpdate(ctx context.Context, t Target, checkID string) (In
 		return in, err
 	}
 	chk := &st.check
-	if chk.InstallID != in.ID || chk.Link == nil || chk.Link.Commit != in.Update.Commit {
+	if chk.InstallID != in.ID || !chk.matches(in.Update) {
 		return in, ErrCheckExpired
 	}
 	if !chk.CanImport || st.dir == "" {
@@ -482,15 +559,18 @@ func (s *Service) stageUpdate(ctx context.Context, t Target, checkID string) (In
 		ID: in.ID, Kind: string(chk.Kind), Package: m.Name + "/" + st.folder, Version: m.Version, Catalog: in.Catalog, FileName: in.FileName,
 		Publisher: m.Publisher, Trust: string(chk.Trust), Digest: st.digest, ContentHash: st.contentHash,
 	}
-	b, _ := json.Marshal(chk.Link)
-	row.LinkJSON = string(b)
+	attrs := map[string]any{"name": in.Name, "workspace_id": in.WorkspaceID, "from": in.Version, "to": m.Version}
+	if chk.Link != nil {
+		b, _ := json.Marshal(chk.Link)
+		row.LinkJSON = string(b)
+		attrs["commit"] = chk.Link.Commit
+	}
 	err = s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
 		if err := store.SetTemplateInstallVersion(ctx, tx, row); err != nil {
 			return err
 		}
 		_, err := store.AppendInTx(tx, store.BusEvent{
-			Topic: "template.updated.version", Entity: "template", EntityID: in.ID, Action: "version_updated",
-			Attrs: map[string]any{"name": in.Name, "workspace_id": in.WorkspaceID, "from": in.Version, "to": m.Version, "commit": chk.Link.Commit},
+			Topic: "template.updated.version", Entity: "template", EntityID: in.ID, Action: "version_updated", Attrs: attrs,
 		})
 		return err
 	})
@@ -504,4 +584,16 @@ func (s *Service) stageUpdate(ctx context.Context, t Target, checkID string) (In
 		return in, err
 	}
 	return in, nil
+}
+
+// matches reports whether the check is the one of the pending update: the
+// same commit for a link, the same version for a catalog template.
+func (c *Check) matches(u *PendingUpdate) bool {
+	switch {
+	case c.Link != nil:
+		return c.Link.Commit == u.Commit
+	case c.Catalog != nil:
+		return c.Catalog.Version == u.Version
+	}
+	return false
 }

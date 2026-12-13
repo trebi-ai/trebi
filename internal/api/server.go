@@ -237,7 +237,7 @@ func New(st *store.Store, opts Options) *Server {
 	sec.SetProvider(conn.SecretProvider())
 	catalog := registry.NewLive(opts.Registry)
 	gh := githublink.NewClient(nil, os.Getenv(githublink.EnvAPI), githublink.NewGHLogin())
-	ws.Templates().WithSources(templates.Sources{GitHub: gh, Connections: conn, Connectors: catalog, Secrets: sec})
+	ws.Templates().WithSources(templates.Sources{GitHub: gh, Connections: conn, Connectors: catalog, Secrets: sec, Catalog: catalog})
 	cl := cloudlink.New(st)
 	l := launch.NewLauncher(ws, r)
 	stateStore := state.NewStore(st.DB(), stateLimits(), r, nil).WithJournal(jr)

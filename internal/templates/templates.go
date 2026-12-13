@@ -6,6 +6,7 @@ package templates
 
 import (
 	"context"
+	"crypto/ed25519"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -160,6 +161,10 @@ type Service struct {
 	src      Sources
 	now      func() time.Time
 
+	official     fs.FS // the snapshot of the official templates
+	officialKeys []ed25519.PublicKey
+	emb          *embeddedSnapshot
+
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
 
@@ -175,6 +180,8 @@ func New(st *store.Store, roots Roots) *Service {
 		st: st, roots: roots, log: slog.Default().With("source", "templates"), now: time.Now,
 		locks: map[string]*sync.Mutex{}, checks: map[string]*staged{},
 	}
+	sub, _ := fs.Sub(officialFS, "official") // the folder is embedded, so Sub cannot fail
+	s.WithOfficial(sub, nil)
 	s.origins = []Origin{
 		newWorkspaceOrigin(roots), &installedOrigin{st: st, level: SourceWorkspace, gc: s.GC},
 		newGlobalOrigin(), &installedOrigin{st: st, level: SourceGlobal, gc: s.GC},

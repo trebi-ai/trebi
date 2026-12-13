@@ -6,7 +6,7 @@ Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error
 
 A template is a folder with `TEMPLATE.md` (front matter and instructions), `jobs/<job>/JOB.md`, `skills/`, and `MEMORY.md`. An agent or a job that follows a template is linked: it reads the template at each launch, so one edit changes every linked agent. The agent keeps its own notes and its input values. Use the `agent` tool `link` to link an agent.
 
-A template has one of four sources. `workspace` is `<workspace>/templates/<name>/`. `global` is `~/.trebi/templates/<name>/`. `official` ships with Trebi and is read only: a write returns `conflict` with `details.read_only: true`. `installed` is a template that a user imported from a file or a link. It is pinned to one version and read only. It lives at one level: one workspace, or all workspaces. When a name is in more than one source, the narrowest wins: workspace, then installed in the workspace, then global, then installed for all, then official. Set `scope` to pick one. Set `workspace` to find a workspace template.
+A template has one of four sources. `workspace` is `<workspace>/templates/<name>/`. `global` is `~/.trebi/templates/<name>/`. `official` ships with Trebi and is read only: a write returns `conflict` with `details.read_only: true`. `installed` is a template that a user imported from a file, a link, or the catalog. It is pinned to one version and read only. It lives at one level: one workspace, or all workspaces. When a name is in more than one source, the narrowest wins: workspace, then installed in the workspace, then global, then installed for all, then official. Set `scope` to pick one. Set `workspace` to find a workspace template.
 
 The name uses lowercase letters, digits, and hyphens, up to 64 characters. The names `catalog`, `sources`, `import`, and `check-updates` are reserved. Each template has an `id` (`tpl_` and ten hex digits) and a `revision` that grows when its content changes. `hash` is the current content hash.
 
@@ -16,11 +16,19 @@ A change to a template that agents follow can change their next run. A removal o
 
 `export` packs a template into one bundle file: a `.trebi-template` archive in the `trebi-template/1` format. The bundle holds `manifest.json` and the template files. It leaves out the ids, the `from` key, input values, agent memory, contacts, and secrets. The export stops with `validation` and `details.path` when a file holds a stored secret value. The version is the `version` input, then the `version` of `trebi-template.yaml` in the template folder, then `0.0.<revision>`.
 
-`check` reads a bundle file or a GitHub link into a staging folder and reports what an import does. It starts nothing and installs nothing. The reply has an `id` (`chk_…`), the `manifest`, `trust`, `updates`, `needs` (the connectors that the template names, with `installed` and `in_catalog`), `conflicts` (the templates that hold the name), `results` (the check rows), and `can_import`. `trust` is always `community` for a file or a link: **Trebi did not review it**. The `id` stays valid for one hour. `import` installs the check. Ask the user before you import. The installed template stays read only. To change it, `copy` it into a workspace. To remove it, call `delete` with `scope` `installed` and `confirm`: the agents and jobs that follow it become own copies. An installed template also takes the `file` tool with `scope` `installed`, to read its files.
+`check` reads a bundle file or a GitHub link into a staging folder and reports what an import does. It starts nothing and installs nothing. The reply has an `id` (`chk_…`), the `manifest`, `trust`, `updates`, `needs` (the connectors that the template names, with `installed` and `in_catalog`), `conflicts` (the templates that hold the name), `results` (the check rows), and `can_import`. `trust` is `community` for a file or a link: **Trebi did not review it**. For a catalog template it is `official` or `reviewed`. The `id` stays valid for one hour. `import` installs the check. Ask the user before you import. The installed template stays read only. To change it, `copy` it into a workspace. To remove it, call `delete` with `scope` `installed` and `confirm`: the agents and jobs that follow it become own copies. An installed template also takes the `file` tool with `scope` `installed`, to read its files.
+
+## Catalog
+
+The public catalog lists templates that Trebi reviewed. `search` reads it: by words, by tag (`home`, `work`, `developer`, `marketing`), by publisher, and for the templates that work with the connections of a workspace (`works_with`). Featured templates come first. Each row has the `trust` of the template: `official` for the publisher `trebi`, `reviewed` for each other publisher. The reply also has `stale` (the list is from the cache because the catalog did not answer) and `offline` (Trebi has no network and shows only the official templates of this build).
+
+Each row has `needs` (the connectors of the template, with `installed` and `in_catalog`), `works_with` (each connector has a connection), `built_in` (the version in this build, for an official template), and `installed` (the installs of the template, each with `scope`, `workspace_id`, and `version`).
+
+An official template comes with Trebi. A catalog install of it returns `conflict` with `details.built_in: true`. Link an agent to it with the `agent` tool `link` and its name. `check` with `catalog` shows what an install does: it reads the bundle of the catalog and starts nothing. `install` checks and installs in one call. Ask the user before you install.
 
 ## Update an installed template
 
-An installed template from a GitHub link can move to a new version. Trebi looks for a new commit once each day. A new commit adds an inbox item "Update available". Trebi never installs an update by itself. A template from a file never updates.
+An installed template from a GitHub link or from the catalog can move to a new version. Trebi looks for a new commit or a new catalog version once each day. A new version adds an inbox item "Update available". Trebi never installs an update by itself. A template from a file never updates.
 
 `check_updates` looks now. `update_preview` stages the new version and returns what changes: the instructions, the jobs (added, removed, changed text, changed report, changed schedule), the inputs, the connectors, and the skills. It also lists each agent that follows the template, with the `missing` required inputs. Show this to the user. Ask the user before you call `update`: Trebi did not review the new version.
 
@@ -65,11 +73,32 @@ Pack a template into a bundle and write it into a workspace folder. The call nev
 - `path` (string, required): file path inside the workspace, for example `share/sales-rep.trebi-template`.
 - `version` (string, optional): semantic version, for example `1.0.0`.
 
+### search
+Search the public catalog. The reply is `{"entries": [...], "next_cursor", "stale", "offline", "generated_at"}`. Each entry has `name`, `title`, `description`, `icon`, `publisher`, `trust`, `tags`, `featured`, `connectors`, `inputs`, `jobs`, `latest`, `versions`, `needs`, `works_with`, `built_in`, and `installed`. A `works_with` filter with no `workspace` returns `validation`.
+- `q` (string, optional): words; each must match the name, the title, the description, or a tag.
+- `tag` (string, optional): one tag, or tags with commas; the entry must have each.
+- `publisher` (string, optional): exact publisher; `trebi` keeps the official templates.
+- `featured` (boolean, optional): keep the featured templates.
+- `works_with` (boolean, optional): keep the templates whose connectors all have a connection in the `workspace`.
+- `workspace` (string, optional): workspace id; sets the connections for `needs` and `works_with`.
+- `limit` (number, optional): page size; the default is 50 and the most is 200.
+- `cursor` (string, optional): `next_cursor` of the last page.
+
+### install
+Install a catalog template as a read-only, pinned template. Ask the user first. Call `check` with `catalog` before, to show the needs. An official template returns `conflict` with `details.built_in`. A name that is taken at the level returns `conflict` with `details.conflict`; set `as` to install under another name. The template follows new catalog versions only when the user approves an update.
+- `name` (string, required): name of the template in the catalog.
+- `version` (string, optional): version to install; the default is the latest.
+- `scope` (string, required): `workspace` or `global`; the level of the install.
+- `workspace` (string, optional): workspace id; required for scope `workspace`.
+- `as` (string, optional): name of the install; the default is the catalog name.
+
 ### check
-Check a bundle file or a GitHub link before an import. Give `url`, or `path` with `workspace`. A bad bundle returns `validation` with `details.results`. A file that is too large returns `too_large`. A link that does not exist returns `not_found`.
+Check a bundle file, a GitHub link, or a catalog template before an import. Give `url`, `catalog`, or `path` with `workspace`. A bad bundle returns `validation` with `details.results`. A file that is too large returns `too_large`. A link or a catalog name that does not exist returns `not_found`. A catalog template that Trebi cannot read returns `upstream`. A check of an official template has `can_import` false and the row `built_in`.
 - `url` (string, optional): GitHub link to a template folder or to a repository with one.
 - `path` (string, optional): path of a `.trebi-template` file inside the workspace; use it with `workspace`.
-- `workspace` (string, optional): workspace id of the file `path`.
+- `catalog` (string, optional): name of a template in the catalog.
+- `version` (string, optional): version of the `catalog` template; the default is the latest.
+- `workspace` (string, optional): workspace id of the file `path`; with `catalog`, the workspace whose connections the check counts.
 
 ### check_get
 Read a stored check again. An expired check returns `not_found`.
@@ -84,7 +113,7 @@ Install a template from a check or from a link. A link is checked first. A name 
 - `name` (string, optional): name of the install; the default is the name in the manifest.
 
 ### check_updates
-Look for a new version of installed templates now. The reply is `{"updates": [...]}`, one row for each install with a new version: `name`, `workspace_id`, `from`, `to`, `commit`. A named install that cannot be reached returns the error: `not_found`, `rate_limited`, or `unavailable`.
+Look for a new version of installed templates now. The reply is `{"updates": [...]}`, one row for each install with a new version: `name`, `workspace_id`, `from`, `to`, `commit` (a link only). A named install that cannot be reached returns the error: `not_found`, `rate_limited`, or `unavailable`.
 - `name` (string, optional): template name; with no name, each install is checked.
 - `workspace` (string, optional): workspace id of a workspace install; with a name and no workspace, the install for all workspaces.
 
