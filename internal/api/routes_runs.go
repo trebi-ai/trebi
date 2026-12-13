@@ -220,7 +220,7 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 		return
 	}
 	kit := s.ws.OwnerKit(r.Context(), body.Workspace, body.Job)
-	harness, prompt, spec := runSpec(row.Path, body.Harness, body.PromptOverride, kit)
+	harness, prompt, spec := s.runSpec(r.Context(), row, body.Harness, body.PromptOverride, kit)
 	rt := s.routeRun(r.Context(), body, harness, spec, kit)
 	harness = rt.Harness
 	if !s.fillRun(w, r, &body, spec) {
@@ -476,11 +476,11 @@ func (s *Server) resolveRunRow(ctx context.Context, body runCreateRequest) (work
 	return s.findJobRow(ctx, body.Workspace, body.Job)
 }
 
-// runSpec parses the job file once and fills harness/prompt defaults. The
+// runSpec loads the job once and fills harness/prompt defaults. The
 // harness comes from the job, then the owner agent, then the config.
-func runSpec(path, harness, prompt string, kit *job.KitYAML) (string, string, *job.Job) {
+func (s *Server) runSpec(ctx context.Context, row workspaces.JobRow, harness, prompt string, kit *job.KitYAML) (string, string, *job.Job) {
 	var spec *job.Job
-	if j, err := job.ParseFile(path); err == nil && j != nil {
+	if j, err := s.ws.Load(ctx, row); err == nil && j != nil {
 		spec = j
 	}
 	if spec != nil {
@@ -751,7 +751,7 @@ func (s *Server) handleRunsDryRun(w http.ResponseWriter, r *http.Request, body r
 	var path, jobID string
 	if row, err := s.findJobRow(ctx, workspace, jobName); err == nil {
 		path, jobID = row.Path, row.ID
-		if parsed, perr := job.ParseFile(row.Path); perr == nil {
+		if parsed, perr := s.ws.Load(ctx, row); perr == nil {
 			j = parsed
 		}
 		if workspace == "" {
@@ -1574,8 +1574,8 @@ func (s *Server) handleRunRetry(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"action": "resume", "run": run})
 		return
-	case runs.EndSessionGone, runs.EndLaunch, runs.EndSkip, runs.EndConnectorLogin, runs.EndSecretsLocked, runs.EndToolsMissing:
-		// Fresh rerun. Skip, a missing login, and a locked secret source never launched, so resume has no session.
+	case runs.EndSessionGone, runs.EndLaunch, runs.EndSkip, runs.EndConnectorLogin, runs.EndSecretsLocked, runs.EndToolsMissing, runs.EndTemplate:
+		// Fresh rerun. Skip, a missing login, a missing template, and a locked secret source never launched, so resume has no session.
 		// Kill is a deliberate user act — it takes the default
 		// resume-with-note path (backend-0808 §D7).
 		s.handleRunReplay(w, r)
@@ -1928,12 +1928,12 @@ func (s *Server) fireSubjects(ctx context.Context, fires []schedule.Fire) map[st
 		if err != nil {
 			continue
 		}
-		kits := agentKitsFrom(rows)
+		kits := s.agentKitsFrom(ctx, rows)
 		for _, row := range rows {
 			kit := kits[row.OwnerName]
 			harness, _ := job.HarnessFrom(row.Harness, kit, fallback)
 			if routes.cfg != nil && routes.cfg.HarnessBackup(harness) != "" {
-				j, _ := job.ParseFile(row.Path)
+				j, _ := s.ws.Load(ctx, row)
 				harness = routes.on(ctx, launchKey{ws: row.WorkspaceID, owner: cmp.Or(row.AgentID(), row.ID), kind: row.Kind,
 					harness: harness, noBackup: !j.BackupAllowed(kit)}, row.ID).harnessOr(harness)
 			}

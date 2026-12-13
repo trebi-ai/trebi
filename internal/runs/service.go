@@ -176,6 +176,28 @@ type WakeComposer interface {
 	ComposeWakePrompt(ctx context.Context, scope WakeScope, opts WakeOpts) (string, error)
 }
 
+// TemplateUse is the template that a run used: the template, its source, and
+// the revision that Trebi read for the run.
+type TemplateUse struct {
+	ID       string `json:"id"`
+	Ref      string `json:"ref"`
+	Source   string `json:"source"`
+	Title    string `json:"title"`
+	Revision int    `json:"revision"`
+}
+
+// TemplateError is the refusal of a launch because its template does not
+// resolve or a required input has no value. Code is a template issue code.
+type TemplateError struct{ Code, Message string }
+
+func (e *TemplateError) Error() string { return e.Message }
+
+// TemplateResolver gives the template use of a job or agent. It returns nil
+// for an own job. *workspaces.Service satisfies it; nil turns the check off.
+type TemplateResolver interface {
+	TemplateFor(ctx context.Context, jobID string) (*TemplateUse, error)
+}
+
 // MemoryResolver resolves the MEMORY.md seam for a stored run at gate time
 // (B22 §3.3). *workspaces.Service satisfies it; nil disables the gate. Runs
 // cannot import workspaces, so the seam is injected like WakeComposer.
@@ -198,6 +220,7 @@ type Service struct {
 	life       context.Context
 	composer   WakeComposer
 	memRes     MemoryResolver
+	templates  TemplateResolver
 	briefer    StateBriefer
 	budgetGate BudgetGate
 	pauseGate  PauseGate
@@ -650,7 +673,8 @@ const runCols = `SELECT id, workspace_id, job_id, ` + jobNameSQL + `, kind, COAL
 	trigger_event_id, trigger_connector, trigger_capture_json, trigger_vars_json, inputs_json,
 	COALESCE(memory_hash,''), COALESCE(runtime_pid,0), COALESCE(attach_kind,''),
 	outcome, COALESCE(outcome_note,''), outcome_at, turn_count, turn_started_at, active_ms,
-	COALESCE(harness_version,''), trigger_batch_json, folder_env, trigger_route_id, COALESCE(trigger_source,''), pruned_at, backup_for, audience_id, viewer_id`
+	COALESCE(harness_version,''), trigger_batch_json, folder_env, trigger_route_id, COALESCE(trigger_source,''), pruned_at, backup_for, audience_id, viewer_id,
+	COALESCE(template_id,''), COALESCE(template_ref,''), COALESCE(template_title,''), COALESCE(template_revision,0)`
 
 // HarnessActive reports whether a running run uses the harness name.
 func (s *Service) HarnessActive(ctx context.Context, name string) bool {
@@ -2296,6 +2320,8 @@ func (s *Service) scanRun(row rowScanner) (*Run, error) {
 	var trigRoute string
 	var prompt, ws, kind, status, memoryHash, attachKind, harnessVersion, trigSource string
 	var outcomeStatus, outcomeNote, outcomeAt, prunedAt sql.NullString
+	var tplID, tplRef, tplTitle string
+	var tplRev int
 	err := row.Scan(
 		&r.ID, &ws, &r.JobID, &r.JobName, &kind, &reason, &status, &endReason,
 		&prompt, &sess, &harness, &runtime, &pane,
@@ -2305,9 +2331,13 @@ func (s *Service) scanRun(row rowScanner) (*Run, error) {
 		&convKey, &convID, &workingDir, &trigEvent, &trigInteg, &capJSON, &varsJSON, &inputsJSON,
 		&memoryHash, &runtimePID, &attachKind, &outcomeStatus, &outcomeNote, &outcomeAt, &turnCount, &turnStarted, &activeMS,
 		&harnessVersion, &batchJSON, &folderEnvJSON, &trigRoute, &trigSource, &prunedAt, &r.BackupFor, &r.AudienceID, &r.ViewerID,
+		&tplID, &tplRef, &tplTitle, &tplRev,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if tplID != "" {
+		r.Template = &TemplateUse{ID: tplID, Ref: tplRef, Title: tplTitle, Revision: tplRev}
 	}
 	if inputsJSON.Valid && inputsJSON.String != "" {
 		_ = json.Unmarshal([]byte(inputsJSON.String), &r.Inputs)

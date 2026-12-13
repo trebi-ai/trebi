@@ -1170,3 +1170,57 @@ func jobHandoffWire(t *testing.T, base, wsID string) map[string]any {
 	}
 	return g
 }
+
+// writeLinked writes a template with one job, a linked agent, and a linked job.
+func writeLinked(t *testing.T, wsDir string) {
+	t.Helper()
+	writeTestFile(t, filepath.Join(wsDir, "templates", "planner", "TEMPLATE.md"),
+		"---\ntitle: Planner\ninputs:\n  - key: tone\n    required: true\ndefaults:\n  harness: fake\n---\n\nYou are {{agent_title}}.\n")
+	writeTestFile(t, filepath.Join(wsDir, "templates", "planner", "jobs", "weekly", "JOB.md"),
+		"---\ntitle: Weekly\n---\n\nPlan the week in a {{input.tone}} tone.\n")
+	writeTestFile(t, filepath.Join(wsDir, "agents", "cmo", "AGENT.md"),
+		"---\ndescription: Growth lead.\ntemplate:\n  ref: planner\n  inputs:\n    tone: warm\n---\n\nAsk the CFO.\n")
+	writeTestFile(t, filepath.Join(wsDir, "agents", "cmo", "weekly", "JOB.md"),
+		"---\ntemplate: planner/weekly\n---\n\nSkip holidays.\n")
+}
+
+func TestDryRunLinkedJobPrompt(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsDir := t.TempDir()
+	writeLinked(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "linked-ws")
+	code, body, _ := doJSON(t, "POST", base+"/v1/jobs/cmo%2Fweekly/run", map[string]any{"workspace": wsID, "dry_run": true})
+	if code != 200 {
+		t.Fatalf("dry_run %d %v", code, body)
+	}
+	got := fmt.Sprint(body["prompt_preview"])
+	if !strings.Contains(got, "Plan the week in a warm tone.") || !strings.Contains(got, "Skip holidays.") || strings.Contains(got, "Ask the CFO.") {
+		t.Fatalf("prompt = %q", got)
+	}
+}
+
+func TestJobGetTemplateBlock(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsDir := t.TempDir()
+	writeLinked(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "linked-ws")
+	code, body, _ := doJSON(t, "GET", base+"/v1/jobs/cmo%2Fweekly?workspace="+wsID, nil)
+	if code != 200 {
+		t.Fatalf("get %d %v", code, body)
+	}
+	tpl, _ := body["template"].(map[string]any)
+	if tpl["ref"] != "planner" || tpl["job"] != "weekly" || tpl["title"] != "Planner" || tpl["resolved"] != true || body["harness_source"] != "template" {
+		t.Fatalf("job = %v", body)
+	}
+	if !strings.Contains(fmt.Sprint(body["prompt"]), "Plan the week in a warm tone.") || body["notes"] != "Skip holidays." {
+		t.Fatalf("prompt = %v notes = %v", body["prompt"], body["notes"])
+	}
+	code, agent, _ := doJSON(t, "GET", base+"/v1/workspaces/"+wsID+"/agents/cmo", nil)
+	if code != 200 {
+		t.Fatalf("agent %d %v", code, agent)
+	}
+	tpl, _ = agent["template"].(map[string]any)
+	if tpl["ref"] != "planner" || agent["harness_source"] != "template" {
+		t.Fatalf("agent = %v", agent)
+	}
+}

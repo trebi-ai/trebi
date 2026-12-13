@@ -146,7 +146,7 @@ func (c *ControlPlane) replyFacts(ctx context.Context, d email.RouteDecision, ms
 	if err != nil {
 		return facts
 	}
-	j, err := job.ParseFile(row.Path)
+	j, err := c.Workspaces.Load(ctx, *row)
 	if err != nil || j == nil {
 		return facts
 	}

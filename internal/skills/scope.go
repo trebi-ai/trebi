@@ -17,24 +17,27 @@ import (
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
-// Scope is who can use a skill. A run gets all four; a narrower scope
+// Scope is who can use a skill. A run gets all five; a narrower scope
 // overwrites a wider skill of the same name.
 type Scope string
 
 const (
 	ScopeGlobal    Scope = "global"
 	ScopeWorkspace Scope = "workspace"
+	ScopeTemplate  Scope = "template"
 	ScopeAgent     Scope = "agent"
 	ScopeJob       Scope = "job"
 )
 
 // Scopes lists the scopes from narrow to wide.
-func Scopes() []Scope { return []Scope{ScopeJob, ScopeAgent, ScopeWorkspace, ScopeGlobal} }
+func Scopes() []Scope {
+	return []Scope{ScopeJob, ScopeAgent, ScopeTemplate, ScopeWorkspace, ScopeGlobal}
+}
 
 // Valid reports a known scope.
 func (s Scope) Valid() bool {
 	switch s {
-	case ScopeGlobal, ScopeWorkspace, ScopeAgent, ScopeJob:
+	case ScopeGlobal, ScopeWorkspace, ScopeTemplate, ScopeAgent, ScopeJob:
 		return true
 	}
 	return false
@@ -97,7 +100,7 @@ func (r Ref) String() string {
 // fit the scope.
 func (r Ref) Check() error {
 	if !r.Scope.Valid() {
-		return fmt.Errorf("%w: scope must be global, workspace, agent, or job", ErrBadRef)
+		return fmt.Errorf("%w: scope must be global, workspace, template, agent, or job", ErrBadRef)
 	}
 	if err := CheckName(r.Name); err != nil {
 		return err
@@ -111,8 +114,8 @@ func (r Ref) Check() error {
 	return nil
 }
 
-// Owner is the workspace, agent, or job that holds a scoped skill. Dir is
-// the folder whose skills/ subfolder holds the skills.
+// Owner is the workspace, template, agent, or job that holds a scoped skill.
+// Dir is the folder whose skills/ subfolder holds the skills.
 type Owner struct {
 	Kind        Scope  `json:"kind"`
 	WorkspaceID string `json:"workspace_id,omitempty"`
@@ -120,7 +123,10 @@ type Owner struct {
 	Name        string `json:"name,omitempty"`
 	// AgentID is the agent that owns a job.
 	AgentID string `json:"agent_id,omitempty"`
-	Dir     string `json:"-"`
+	// TemplateID is the template of a linked agent, or of the agent that
+	// owns a job. The skills of the template go to this owner.
+	TemplateID string `json:"template_id,omitempty"`
+	Dir        string `json:"-"`
 }
 
 // Owners finds the folders of scoped skills. The workspaces service
@@ -234,17 +240,30 @@ func (s *Service) scoped(ctx context.Context) ([]Skill, []Owner, error) {
 }
 
 // wider returns the refs that a skill of this owner overwrites, narrow
-// first: the owner agent of a job, the workspace, then global.
+// first: the owner agent of a job, the template of the agent, the workspace,
+// then global. A template that is not a workspace template has no workspace
+// step.
 func (o Owner) wider(name string) []Ref {
 	var out []Ref
+	tpl := func() {
+		if o.TemplateID != "" {
+			out = append(out, Ref{Scope: ScopeTemplate, Owner: o.TemplateID, Name: name})
+		}
+	}
 	switch o.Kind {
 	case ScopeJob:
 		if o.AgentID != "" {
 			out = append(out, Ref{Scope: ScopeAgent, Owner: o.AgentID, Name: name})
 		}
+		tpl()
 		out = append(out, Ref{Scope: ScopeWorkspace, Owner: o.WorkspaceID, Name: name})
 	case ScopeAgent:
+		tpl()
 		out = append(out, Ref{Scope: ScopeWorkspace, Owner: o.WorkspaceID, Name: name})
+	case ScopeTemplate:
+		if o.WorkspaceID != "" {
+			out = append(out, Ref{Scope: ScopeWorkspace, Owner: o.WorkspaceID, Name: name})
+		}
 	case ScopeGlobal:
 		return nil
 	}
@@ -281,6 +300,7 @@ func markOverrides(list []Skill) {
 type RunScope struct {
 	WorkspaceID string
 	AgentID     string
+	TemplateID  string
 	JobID       string
 }
 
@@ -347,7 +367,7 @@ func (sn *Snapshot) List(opts ListOpts) []Skill {
 }
 
 // Resolve returns the effective skill set of one run, narrow first: job,
-// agent, workspace, then global (inherited skills count as global). The
+// agent, template, workspace, then global (inherited skills count as global). The
 // first skill of a name is used; a wider one of the same name is
 // overwritten. Pending and archived skills are left out, so a wider skill of
 // the same name takes the name.
@@ -362,7 +382,7 @@ func (s *Service) Resolve(ctx context.Context, rs RunScope) ([]Resolved, error) 
 // Resolve is Service.Resolve over the snapshot.
 func (sn *Snapshot) Resolve(rs RunScope) []Resolved {
 	rs = sn.jobScope(rs)
-	owners := map[Scope]string{ScopeJob: rs.JobID, ScopeAgent: rs.AgentID, ScopeWorkspace: rs.WorkspaceID}
+	owners := map[Scope]string{ScopeJob: rs.JobID, ScopeAgent: rs.AgentID, ScopeTemplate: rs.TemplateID, ScopeWorkspace: rs.WorkspaceID}
 	var out []Resolved
 	used := map[string]string{}
 	for _, scope := range Scopes() {
@@ -666,6 +686,10 @@ func (sn *Snapshot) jobScope(rs RunScope) RunScope {
 	if o, ok := sn.owners[string(ScopeJob)+"/"+rs.JobID]; ok && rs.JobID != "" {
 		rs.WorkspaceID = cmpOr(rs.WorkspaceID, o.WorkspaceID)
 		rs.AgentID = cmpOr(rs.AgentID, o.AgentID)
+		rs.TemplateID = cmpOr(rs.TemplateID, o.TemplateID)
+	}
+	if a, ok := sn.owners[string(ScopeAgent)+"/"+rs.AgentID]; ok && rs.AgentID != "" {
+		rs.TemplateID = cmpOr(rs.TemplateID, a.TemplateID)
 	}
 	return rs
 }

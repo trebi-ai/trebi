@@ -831,7 +831,7 @@ func (s *Service) triggerIndex(ctx context.Context) map[string][]cachedTrig {
 	claims := map[roomClaim]workspaces.JobRow{}
 	for _, rr := range files {
 		for _, r := range rr.File.Routes {
-			t := s.cacheRoute(rr, r, targets, parsed)
+			t := s.cacheRoute(ctx, rr, r, targets, parsed)
 			if t == nil {
 				continue
 			}
@@ -869,7 +869,7 @@ func routeTargetRows(rows []workspaces.JobRow) map[targetKey]workspaces.JobRow {
 
 // cacheRoute joins one route to its target. It returns nil for a route
 // whose target is archived.
-func (s *Service) cacheRoute(rr workspaces.RouteRow, r routing.Route, targets map[targetKey]workspaces.JobRow, parsed map[string]*job.Job) *cachedTrig {
+func (s *Service) cacheRoute(ctx context.Context, rr workspaces.RouteRow, r routing.Route, targets map[targetKey]workspaces.JobRow, parsed map[string]*job.Job) *cachedTrig {
 	t := &cachedTrig{route: r, mode: rr.File.Mode, file: &rr.File, tr: r.Trigger(rr.File.Connection)}
 	t.disabled = t.tr.Disabled
 	if r.Assistant {
@@ -906,7 +906,7 @@ func (s *Service) cacheRoute(rr workspaces.RouteRow, r routing.Route, targets ma
 	j, done := parsed[row.Path]
 	if !done {
 		var err error
-		if j, err = job.ParseFile(row.Path); err != nil {
+		if j, err = s.ws.Load(ctx, row); err != nil {
 			j = nil
 		}
 		parsed[row.Path] = j
@@ -940,6 +940,9 @@ func triggerFingerprint(jobs []workspaces.JobRow, files []workspaces.RouteRow) s
 		b.WriteString(row.Name)
 		b.WriteByte('@')
 		b.WriteString(row.Hash)
+		if row.TemplateRev != 0 {
+			b.WriteString("#t" + strconv.Itoa(row.TemplateRev))
+		}
 		if !row.Active {
 			b.WriteString("!off")
 		}

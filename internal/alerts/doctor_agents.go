@@ -97,8 +97,9 @@ func agentKitFindings(st *store.Store, sk *skills.Service, actions ActionsChecke
 	access := triggerAccess{defs: defs, kits: map[string][]string{}}
 	parsedRows := make([]*job.Job, len(index))
 	ownerKits := map[string]*job.KitYAML{} // workspace id + "/" + agent name
+	wss := workspaces.New(st)
 	for i, r := range index {
-		if parsed, err := job.ParseFile(r.path); err == nil && parsed != nil {
+		if parsed, err := wss.LoadPath(ctx, r.wsID, r.path); err == nil && parsed != nil {
 			parsedRows[i] = parsed
 			if r.kind == "agent" {
 				ownerKits[r.wsID+"/"+r.name] = parsed.OwnerKit()
@@ -115,6 +116,7 @@ func agentKitFindings(st *store.Store, sk *skills.Service, actions ActionsChecke
 			team.add(wsID, name, parsed.Team)
 		}
 		access.add(wsID, name, kind, parsed)
+		findings = append(findings, templateFindings(wsID, name, kind, parsed)...)
 		if snap != nil {
 			findings = append(findings, kitRefFindings(wsID, name, parsed, resolvedNames(snap, wsID, id, kind, kitSkills(parsed)))...)
 		}
@@ -571,6 +573,39 @@ func promptFindings(wsID, name, kind string, parsed *job.Job, defs connectors.Of
 // workingDirFindings reports a working_dir that is not a folder on this
 // computer. Only the value in the file is checked; owned jobs that inherit it
 // share the finding of their agent.
+// templateFindings reports the link issues of a linked agent or job. The
+// message holds the advice, because no automatic fix exists.
+func templateFindings(wsID, short, kind string, parsed *job.Job) []DoctorFinding {
+	if parsed.Link == nil {
+		return nil
+	}
+	var out []DoctorFinding
+	for _, is := range parsed.Link.Issues {
+		f := DoctorFinding{Severity: "error", Code: is.Code}
+		if is.Severity == job.SeverityWarning {
+			f.Severity = "warn"
+		}
+		id := strings.ReplaceAll(is.Code, "_", "-") + "-" + wsID + "-" + short
+		switch is.Code {
+		case job.CodeTemplateInputMissing:
+			key := strings.TrimPrefix(is.Path, "template.inputs.")
+			f.ID = id + "-" + key
+			f.Message = fmt.Sprintf("%s %s needs a value for the template input %q. Set the value, or the agent cannot run.", kind, short, key)
+		case job.CodeTemplateInputUndeclared:
+			f.ID = id + "-" + strings.ReplaceAll(is.Path, "/", "-")
+			f.Message = fmt.Sprintf("%s %s: %s", kind, short, is.Message)
+		case job.CodeTemplateFileInvalid:
+			f.ID = strings.ReplaceAll(is.Code, "_", "-") + "-" + parsed.Link.Source + "-" + wsID + "-" + short
+			f.Message = fmt.Sprintf("%s %s: %s Fix the template.", kind, short, is.Message)
+		default:
+			f.ID = id
+			f.Message = fmt.Sprintf("%s %s: %s Fix the link, or unlink the %s.", kind, short, is.Message, kind)
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
 func workingDirFindings(wsID, short, kind string, parsed *job.Job) []DoctorFinding {
 	if parsed.WorkingDir == "" {
 		return nil

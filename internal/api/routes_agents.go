@@ -207,7 +207,7 @@ func (s *Server) handleAgentsList(w http.ResponseWriter, r *http.Request) {
 		if row.Kind != "agent" {
 			continue
 		}
-		list = append(list, buildAgentPayload(row, owned[row.Name], false))
+		list = append(list, s.buildAgentPayload(r.Context(), row, owned[row.Name], false))
 	}
 	list = filterAgentsFor(list, r.URL.Query().Get("for"))
 	list, counts := view.apply(list)
@@ -251,7 +251,7 @@ func (s *Server) handleAgentsListAll(w http.ResponseWriter, r *http.Request) {
 			if row.Kind != "agent" {
 				continue
 			}
-			list = append(list, buildAgentPayload(row, owned[row.Name], false))
+			list = append(list, s.buildAgentPayload(r.Context(), row, owned[row.Name], false))
 		}
 		list = append(list[:base], filterAgentsFor(list[base:], r.URL.Query().Get("for"))...)
 		page, c := view.apply(list[base:])
@@ -278,14 +278,18 @@ func (s *Server) handleAgentGet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	p := buildAgentPayload(row, ownedJobNames(rows)[row.Name], true)
-	if j, err := job.ParseFile(row.Path); err == nil && j != nil {
+	p := s.buildAgentPayload(r.Context(), row, ownedJobNames(rows)[row.Name], true)
+	if j, err := s.ws.Load(r.Context(), row); err == nil && j != nil {
 		sum := j.FolderEnvSummary(j.OwnerKit())
 		p.FolderEnv = &sum
 		p.Readiness = s.readiness(r.Context(), ws.ID, j, j.OwnerKit())
 		p.Sends, _ = s.connectors.SendPaths(r.Context(), ws.ID, j.OwnerKit(), nil)
 		choice := j.Choice(nil)
 		p.Backup, p.ResolvedBackup, p.BackupSource = j.Backup, &choice.Backup, choice.BackupSource
+		if j.Link != nil {
+			p.ResolvedHarness, p.HarnessSource = choice.Harness, choice.HarnessSource
+			p.KitSource = j.OwnerKit().Source
+		}
 		p.RunsOnNow = s.runsOnNow(r.Context(), ws.ID, row.ID, dispatch.KindAgent, j, nil)
 	}
 	routes := s.targetRoutes(r.Context(), ws.ID, row.Name)
@@ -903,6 +907,16 @@ type agentPayload struct {
 	OpenConversations int                 `json:"open_conversations"`
 	Budget            *agentBudget        `json:"budget,omitempty"`
 	Kit               *job.KitYAML        `json:"kit,omitempty"`
+	// Template is the link of a linked agent. UnlinkedFrom is the origin of
+	// an unlinked copy. Notes is the body of a linked file.
+	Template     *job.LinkView     `json:"template,omitempty"`
+	UnlinkedFrom *job.UnlinkedFrom `json:"unlinked_from,omitempty"`
+	Notes        string            `json:"notes,omitempty"`
+	// ResolvedHarness, HarnessSource and KitSource name where the values of a
+	// linked agent come from; the single GET fills them.
+	ResolvedHarness string            `json:"resolved_harness,omitempty"`
+	HarnessSource   string            `json:"harness_source,omitempty"`
+	KitSource       map[string]string `json:"kit_source,omitempty"`
 	// Backup is the own setting of the agent; the single GET fills it with
 	// ResolvedBackup, BackupSource, and RunsOnNow.
 	Backup         *bool      `json:"backup,omitempty"`
@@ -959,7 +973,7 @@ const recentRunCap = 20
 
 // buildAgentPayload reads the AGENT.md once. withDocs adds markdown, mtime,
 // and the full-content hash; the list shape uses the index hash.
-func buildAgentPayload(row workspaces.JobRow, jobs []string, withDocs bool) agentPayload {
+func (s *Server) buildAgentPayload(ctx context.Context, row workspaces.JobRow, jobs []string, withDocs bool) agentPayload {
 	p := agentPayload{
 		ID: row.ID, Name: row.Name,
 		WorkspaceID: row.WorkspaceID, Path: row.Path, ArchivedAt: row.ArchivedAt,
@@ -969,7 +983,7 @@ func buildAgentPayload(row workspaces.JobRow, jobs []string, withDocs bool) agen
 	}
 	var j *job.Job
 	if withDocs {
-		doc, err := readIndexedDoc(row.Path)
+		doc, err := s.readIndexedDoc(ctx, row)
 		if err != nil {
 			p.ParseError = job.JoinParseError(row.ParseError, err.Error())
 			return p
@@ -979,7 +993,7 @@ func buildAgentPayload(row workspaces.JobRow, jobs []string, withDocs bool) agen
 		p.MTime = doc.MTime
 		p.Markdown = string(doc.Data)
 	} else {
-		parsed, err := job.ParseFile(row.Path)
+		parsed, err := s.ws.Load(ctx, row)
 		if err != nil && parsed == nil {
 			p.ParseError = job.JoinParseError(row.ParseError, err.Error())
 			return p
@@ -1009,6 +1023,7 @@ func buildAgentPayload(row workspaces.JobRow, jobs []string, withDocs bool) agen
 		p.Contacts = j.Contacts
 		p.ContactsOther = string(j.ContactsOther)
 		p.Kit = j.Kit
+		p.Template, p.UnlinkedFrom, p.Notes = j.Link.View(), j.UnlinkedFrom, j.Notes
 		p.Report = j.Report
 		if j.Budget != nil {
 			var spent float64 // setSpend fills the month to date

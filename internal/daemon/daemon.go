@@ -258,6 +258,10 @@ type parsedJob struct {
 	hash string
 	job  *job.Job
 	path string
+	// tplRev and ownerHash are the template revision and the file hash of
+	// the owner agent. A linked job reads both, so a change drops the entry.
+	tplRev    int
+	ownerHash string
 }
 
 // New builds a control plane.
@@ -311,7 +315,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	conv.WithAudience(aud)
 	connector.WithAudience(aud)
 	r.WithViewers(conv, aud)
-	r.WithActions(connector).WithSkills(sk)
+	r.WithActions(connector).WithSkills(sk).WithTemplates(ws)
 	tb := toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: cfg != nil && cfg.Toolbed.Strict(),
 		Path: os.Getenv("PATH"), Build: opts.Version}).WithWorkspaces(ws).WithRuns(r)
 	r.WithTools(tb)
@@ -991,23 +995,18 @@ func (c *ControlPlane) parseJob(ctx context.Context, row workspaces.JobRow) *job
 	if c.jobCache == nil {
 		c.jobCache = map[string]parsedJob{}
 	}
-	if hit, ok := c.jobCache[row.ID]; ok && hit.hash == row.Hash && hit.path == row.Path {
+	if hit, ok := c.jobCache[row.ID]; ok && hit.hash == row.Hash && hit.path == row.Path && hit.tplRev == row.TemplateRev && hit.ownerHash == row.OwnerHash {
 		j := hit.job
 		c.jobCacheMu.Unlock()
 		return j
 	}
 	c.jobCacheMu.Unlock()
-	j, _ := job.ParseFile(row.Path)
+	j, _ := c.Workspaces.Load(ctx, row)
 	if j != nil {
 		j.WorkspacePath = c.workspacePath(ctx, row.WorkspaceID)
-		if j.Kind == "job" {
-			j.Owner = job.OwnerOf(row.Name)
-			j.Prompt = job.SubstituteJobVars(j.Prompt, j.Dir, j.WorkspacePath)
-			j.FollowupPrompt = job.SubstituteJobVars(j.FollowupPrompt, j.Dir, j.WorkspacePath)
-		}
 	}
 	c.jobCacheMu.Lock()
-	c.jobCache[row.ID] = parsedJob{hash: row.Hash, job: j, path: row.Path}
+	c.jobCache[row.ID] = parsedJob{hash: row.Hash, job: j, path: row.Path, tplRev: row.TemplateRev, ownerHash: row.OwnerHash}
 	c.jobCacheMu.Unlock()
 	return j
 }

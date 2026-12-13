@@ -95,7 +95,7 @@ func (s *Service) RouteTargets(ctx context.Context, workspaceID string) (map[str
 	kits := map[string][]string{} // agent id -> kit connectors
 	parsed := map[string]*job.Job{}
 	for _, row := range rows {
-		if j, _ := job.ParseFile(row.Path); j != nil {
+		if j, _ := s.Load(ctx, row); j != nil {
 			parsed[row.ID] = j
 			if row.Kind == "agent" {
 				if kit := j.OwnerKit(); kit != nil {

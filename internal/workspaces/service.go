@@ -841,6 +841,10 @@ func (s *Service) Resolve(ctx context.Context, idOrName string) (*Workspace, err
 type indexRow struct {
 	id, name, path, kind, harness, hash, parseError, ownerID, folder, archivedAt string
 	active                                                                       bool
+	// The link of the row to a template. harnessSource is "template" when
+	// harness is the template default.
+	templateID, templateRef, unlinkedRef, harnessSource string
+	templateRev                                         int
 }
 
 // RebuildIndex rescans job files into job_index (diff-aware, B5).
@@ -862,6 +866,7 @@ func (s *Service) RebuildIndexJobs(ctx context.Context, ws *Workspace) ([]*job.J
 	if err != nil {
 		return nil, err
 	}
+	fp += "|" + s.templateStamp(ctx, ws.ID)
 	s.mu.Lock()
 	if s.fp[ws.ID] == fp {
 		cached := s.jobs[ws.ID]
@@ -880,6 +885,9 @@ func (s *Service) RebuildIndexJobs(ctx context.Context, ws *Workspace) ([]*job.J
 	jobs := make([]*job.Job, 0, len(disc.Jobs)+len(disc.Agents))
 	jobs = append(jobs, disc.Jobs...)
 	jobs = append(jobs, disc.Agents...)
+	if err := s.resolveLinks(ctx, ws.ID, jobs); err != nil {
+		return nil, err
+	}
 	if err := s.ensureIDs(ctx, ws.ID, jobs, existing); err != nil {
 		return nil, err
 	}
@@ -917,6 +925,9 @@ func (s *Service) RebuildIndexPath(ctx context.Context, ws *Workspace, path stri
 		}
 	}
 	if j != nil {
+		if err := s.resolveLinks(ctx, ws.ID, []*job.Job{j}); err != nil {
+			return nil, err
+		}
 		if err := s.ensureIDs(ctx, ws.ID, []*job.Job{j}, existing); err != nil {
 			return nil, err
 		}
@@ -1089,7 +1100,8 @@ func (s *Service) ResolveJob(ctx context.Context, workspaceID, ref string) (*Job
 
 const jobRowSelect = `SELECT j.id, j.workspace_id, j.name, j.path, j.kind, j.active, COALESCE(j.harness,''), COALESCE(j.hash,''),
 	COALESCE(j.parse_error,''), j.owner_id, COALESCE(o.name,''), COALESCE(j.retired_at,''), j.folder,
-	COALESCE(j.archived_at,''), COALESCE(o.archived_at,'')
+	COALESCE(j.archived_at,''), COALESCE(o.archived_at,''),
+	j.template_id, j.template_ref, j.template_rev, j.unlinked_ref, j.harness_source, COALESCE(o.hash,''), COALESCE(o.template_id,'')
 	FROM job_index j LEFT JOIN job_index o ON o.id = j.owner_id AND j.owner_id <> ''`
 
 func (s *Service) resolveAddPath(opts AddOpts) (string, error) {
@@ -1154,7 +1166,8 @@ func (s *Service) rejectNested(ctx context.Context, abs string) error {
 
 // existingIndexRows loads the live job_index rows of a workspace by ID.
 func (s *Service) existingIndexRows(ctx context.Context, wsID string) (map[string]indexRow, error) {
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT id, name, path, kind, active, COALESCE(harness,''), COALESCE(hash,''), COALESCE(parse_error,''), owner_id, folder, COALESCE(archived_at,'')
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT id, name, path, kind, active, COALESCE(harness,''), COALESCE(hash,''), COALESCE(parse_error,''), owner_id, folder, COALESCE(archived_at,''),
+		template_id, template_ref, template_rev, unlinked_ref, harness_source
 		FROM job_index WHERE workspace_id=? AND retired_at IS NULL`, wsID)
 	if err != nil {
 		return nil, err
@@ -1164,7 +1177,8 @@ func (s *Service) existingIndexRows(ctx context.Context, wsID string) (map[strin
 	for rows.Next() {
 		var r indexRow
 		var active int
-		if err := rows.Scan(&r.id, &r.name, &r.path, &r.kind, &active, &r.harness, &r.hash, &r.parseError, &r.ownerID, &r.folder, &r.archivedAt); err != nil {
+		if err := rows.Scan(&r.id, &r.name, &r.path, &r.kind, &active, &r.harness, &r.hash, &r.parseError, &r.ownerID, &r.folder, &r.archivedAt,
+			&r.templateID, &r.templateRef, &r.templateRev, &r.unlinkedRef, &r.harnessSource); err != nil {
 			return nil, err
 		}
 		r.active = active == 1
@@ -1206,13 +1220,17 @@ func writeIndexDiffTx(ctx context.Context, tx *sql.Tx, wsID string, existing, de
 		if want.active {
 			active = 1
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO job_index (id, workspace_id, name, path, kind, active, harness, hash, parse_error, owner_id, folder, archived_at, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO job_index (id, workspace_id, name, path, kind, active, harness, hash, parse_error, owner_id, folder, archived_at, updated_at,
+				template_id, template_ref, template_rev, unlinked_ref, harness_source)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(id) DO UPDATE SET
 				workspace_id=excluded.workspace_id, name=excluded.name, path=excluded.path, kind=excluded.kind,
 				active=excluded.active, harness=excluded.harness, hash=excluded.hash, parse_error=excluded.parse_error,
-				owner_id=excluded.owner_id, folder=excluded.folder, archived_at=excluded.archived_at, updated_at=excluded.updated_at, retired_at=NULL`,
-			id, wsID, want.name, want.path, want.kind, active, want.harness, want.hash, store.NullStr(want.parseError), want.ownerID, want.folder, store.NullStr(want.archivedAt), now); err != nil {
+				owner_id=excluded.owner_id, folder=excluded.folder, archived_at=excluded.archived_at, updated_at=excluded.updated_at, retired_at=NULL,
+				template_id=excluded.template_id, template_ref=excluded.template_ref, template_rev=excluded.template_rev,
+				unlinked_ref=excluded.unlinked_ref, harness_source=excluded.harness_source`,
+			id, wsID, want.name, want.path, want.kind, active, want.harness, want.hash, store.NullStr(want.parseError), want.ownerID, want.folder, store.NullStr(want.archivedAt), now,
+			want.templateID, want.templateRef, want.templateRev, want.unlinkedRef, want.harnessSource); err != nil {
 			return err
 		}
 	}
@@ -1328,6 +1346,20 @@ type JobRow struct {
 	// time of the owner agent; it archives the job with no write to JOB.md.
 	ArchivedAt      string `json:"archived_at,omitempty"`
 	OwnerArchivedAt string `json:"owner_archived_at,omitempty"`
+	// TemplateID, TemplateRef and TemplateRev are the link to a template
+	// that the index resolved. TemplateRef is <template> for an agent and
+	// <template>/<job> for a job; it is set also when the link does not
+	// resolve. UnlinkedRef is the same for an unlinked copy.
+	TemplateID  string `json:"template_id,omitempty"`
+	TemplateRef string `json:"template_ref,omitempty"`
+	TemplateRev int    `json:"template_rev,omitempty"`
+	UnlinkedRef string `json:"unlinked_ref,omitempty"`
+	// HarnessSource is "template" when Harness is the template default.
+	HarnessSource string `json:"harness_source,omitempty"`
+	// OwnerHash and OwnerTemplateID are the file hash and the template of
+	// the owner agent. A cache of a linked job needs them.
+	OwnerHash       string `json:"-"`
+	OwnerTemplateID string `json:"-"`
 }
 
 // Archived reports an own archive or an archive of the owner agent.
@@ -1674,7 +1706,7 @@ func (s *Service) writeAgentWake(ctx context.Context, b *strings.Builder, ws *Wo
 	body := opts.Body
 	var spec *job.Job
 	if agent != nil {
-		if j, err := job.ParseFile(agent.Path); err == nil {
+		if j, err := s.Load(ctx, *agent); err == nil {
 			spec = j
 		}
 		if strings.TrimSpace(body) == "" && spec != nil {
@@ -1854,11 +1886,27 @@ func (s *Service) jobCounts(ctx context.Context) (map[string]int, error) {
 }
 
 func rowFromJob(j *job.Job, kind, ownerID string) indexRow {
-	return indexRow{
+	r := indexRow{
 		id: j.ID, name: j.Name, path: j.FilePath, kind: kind, harness: j.Harness,
 		hash: j.Hash, parseError: j.ParseError, active: !j.Disabled, ownerID: ownerID, folder: j.Folder,
 		archivedAt: j.ArchivedAt,
 	}
+	if l := j.Link; l != nil {
+		r.templateRef = l.Ref
+		if l.Job != "" {
+			r.templateRef += "/" + l.Job
+		}
+		if l.Resolved {
+			r.templateID, r.templateRev = l.TemplateID, l.Revision
+			if l.IndexHarness != "" && j.Harness == "" {
+				r.harness, r.harnessSource = l.IndexHarness, job.ChoiceTemplate
+			}
+		}
+	}
+	if u := j.UnlinkedFrom; u != nil {
+		r.unlinkedRef = u.Ref
+	}
+	return r
 }
 
 // idsByName maps the index name of each row to its ID.
@@ -1905,7 +1953,8 @@ func (s *Service) queryJobRows(ctx context.Context, q string, args ...any) ([]Jo
 		var r JobRow
 		var active int
 		if err := rows.Scan(&r.ID, &r.WorkspaceID, &r.Name, &r.Path, &r.Kind, &active, &r.Harness, &r.Hash, &r.ParseError,
-			&r.OwnerID, &r.OwnerName, &r.RetiredAt, &r.Folder, &r.ArchivedAt, &r.OwnerArchivedAt); err != nil {
+			&r.OwnerID, &r.OwnerName, &r.RetiredAt, &r.Folder, &r.ArchivedAt, &r.OwnerArchivedAt,
+			&r.TemplateID, &r.TemplateRef, &r.TemplateRev, &r.UnlinkedRef, &r.HarnessSource, &r.OwnerHash, &r.OwnerTemplateID); err != nil {
 			return nil, err
 		}
 		r.Active = active == 1

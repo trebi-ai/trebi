@@ -213,7 +213,8 @@ func (c recentSet) load(ctx context.Context, s *Service) ([]recentRow, map[strin
 	from, args := c.from("ji", "r")
 	rows, err := s.st.DB().QueryContext(ctx, `SELECT r.id, r.job_id, `+ownerSQL+`, r.status, COALESCE(r.outcome,''), COALESCE(r.end_reason,''),
 		r.started_at, r.active_ms, r.turn_started_at, COALESCE(r.tokens_input,0), COALESCE(r.tokens_output,0),
-		COALESCE(r.tokens_cache_read,0), COALESCE(r.tokens_cache_creation,0), COALESCE(r.tokens_model,''), COALESCE(r.tokens_cost_usd,0)`+from, args...)
+		COALESCE(r.tokens_cache_read,0), COALESCE(r.tokens_cache_creation,0), COALESCE(r.tokens_model,''), COALESCE(r.tokens_cost_usd,0),
+		COALESCE(r.template_id,''), COALESCE(r.template_ref,''), COALESCE(r.template_title,''), COALESCE(r.template_revision,0)`+from, args...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -222,13 +223,18 @@ func (c recentSet) load(ctx context.Context, s *Service) ([]recentRow, map[strin
 	for rows.Next() {
 		var row recentRow
 		var u pricing.TokenUsage
+		var tpl TemplateUse
 		if err := rows.Scan(&row.id, &row.jobID, &row.owner, &row.brief.status, &row.brief.outcome, &row.brief.end, &row.brief.started,
-			&row.brief.activeMS, &row.brief.turnStarted, &u.Input, &u.Output, &u.CacheRead, &u.CacheCreation, &u.Model, &u.HarnessUSD); err != nil {
+			&row.brief.activeMS, &row.brief.turnStarted, &u.Input, &u.Output, &u.CacheRead, &u.CacheCreation, &u.Model, &u.HarnessUSD,
+			&tpl.ID, &tpl.Ref, &tpl.Title, &tpl.Revision); err != nil {
 			return nil, nil, err
 		}
 		u.ApplyRates()
 		row.summary = RunSummary{ID: row.id, Status: Status(row.brief.status), EndReason: EndReason(row.brief.end),
 			StartedAt: store.ParseTS(row.brief.started), DurationMS: row.brief.duration(), CostUSD: u.CostUSD, Tokens: u}
+		if tpl.ID != "" {
+			row.summary.Template = &tpl
+		}
 		list = append(list, row)
 	}
 	if err := rows.Err(); err != nil {

@@ -124,6 +124,11 @@ type Frontmatter struct {
 	Notify  yaml.Node `yaml:"notify,omitempty"`
 	Alerts  yaml.Node `yaml:"alerts,omitempty"`
 	Contact yaml.Node `yaml:"contact,omitempty"`
+	// Template links an agent (a {ref, inputs} map) or a job (a
+	// <ref>/<job> string) to a template. UnlinkedFrom remembers the
+	// template of a copy that was unlinked.
+	Template     yaml.Node     `yaml:"template,omitempty"`
+	UnlinkedFrom *UnlinkedFrom `yaml:"unlinked_from,omitempty"`
 }
 
 // SessionYAML — canonical keys; idle_timeout not timeout.
@@ -332,9 +337,16 @@ type Job struct {
 	// connectors key sets with {name, send}.
 	ConnectorSend map[string]SendMode
 	Prompt        string
-	Kind          string // job | assistant | agent
-	Owner         string // owning agent name for jobs under an agent folder
-	Folder        string // group label under the owner agent; one level, no slash
+	// Notes is the body of a linked file. The prompt of a linked file is the
+	// template text and the notes; ApplyLink makes it.
+	Notes string
+	// Link is set for a linked agent or job. UnlinkedFrom is set for a copy
+	// that was unlinked.
+	Link         *Link
+	UnlinkedFrom *UnlinkedFrom
+	Kind         string // job | assistant | agent
+	Owner        string // owning agent name for jobs under an agent folder
+	Folder       string // group label under the owner agent; one level, no slash
 	// Contacts are the lines of the contacts key, as written. ContactList
 	// is the parsed list. A job holds its own list; the owner agent list
 	// is separate.
@@ -495,7 +507,8 @@ func (j *Job) ExpandPath(p string) string {
 // agent env_file wins over kit.env_file. It is nil when the agent sets none
 // of them.
 func (j *Job) OwnerKit() *KitYAML {
-	if j == nil || (j.Kit == nil && j.WorkingDir == "" && j.EnvFile == nil && j.Harness == "" && j.Model == "" && j.Effort == "" && j.Backup == nil) {
+	linked := j != nil && j.Link != nil && j.Link.Resolved
+	if j == nil || (j.Kit == nil && j.WorkingDir == "" && j.EnvFile == nil && j.Harness == "" && j.Model == "" && j.Effort == "" && j.Backup == nil && !linked) {
 		return nil
 	}
 	var kit KitYAML
@@ -509,16 +522,40 @@ func (j *Job) OwnerKit() *KitYAML {
 		kit.EnvFile = j.EnvFile
 	}
 	kit.Harness, kit.Model, kit.Effort, kit.Backup = j.Harness, j.Model, j.Effort, j.Backup
+	kit.Source = kitSources(&kit, j.Link)
+	if linked {
+		kit.TemplateHarness = j.Link.Defaults.Harness
+	}
 	return &kit
+}
+
+// kitSources says where each default-tier kit field came from: the template
+// or the agent. A field with no value has no entry.
+func kitSources(kit *KitYAML, l *Link) map[string]string {
+	out := map[string]string{}
+	set := func(field string, has bool) {
+		switch {
+		case !has:
+		case l != nil && l.Sources[field] == ChoiceTemplate:
+			out[field] = ChoiceTemplate
+		default:
+			out[field] = ChoiceAgent
+		}
+	}
+	set("connectors", len(kit.Connectors) > 0)
+	set("skills", len(kit.Skills) > 0)
+	set("skill_policy", kit.SkillPolicy != nil)
+	return out
 }
 
 // Sources of a resolved harness, model, or effort value. A model or effort
 // of a backup harness has the source ChoiceBackup.
 const (
-	ChoiceJob     = "job"
-	ChoiceAgent   = "agent"
-	ChoiceDefault = "default"
-	ChoiceBackup  = "backup"
+	ChoiceJob      = "job"
+	ChoiceAgent    = "agent"
+	ChoiceTemplate = "template"
+	ChoiceDefault  = "default"
+	ChoiceBackup   = "backup"
 )
 
 // HarnessChoice is the harness, model, and effort of a launch, each with its
@@ -533,9 +570,10 @@ type HarnessChoice struct {
 }
 
 // Choice resolves the harness, model, and effort with the owner agent kit.
-// Harness: job, then agent, then defaults.command, then "claude". Model and
-// effort: job, then agent when the agent has the same resolved harness, then
-// tools.<harness>, then "".
+// Harness: job, then agent, then the template job, then the template, then
+// defaults.command, then "claude". Model and effort: job, then agent when the
+// agent has the same resolved harness, then the template job and the template
+// on the same terms, then tools.<harness>, then "".
 func (j *Job) Choice(kit *KitYAML) HarnessChoice {
 	cfg, _ := config.Load()
 	fallback := "claude"
@@ -543,25 +581,43 @@ func (j *Job) Choice(kit *KitYAML) HarnessChoice {
 		fallback = cfg.Defaults.Command
 	}
 	var own HarnessChoice
+	var tplJob, tpl HarnessSpec
 	if j != nil {
 		own = HarnessChoice{Harness: j.Harness, Model: j.Model, Effort: j.Effort}
+		if j.Link != nil && j.Link.Resolved {
+			tplJob = j.Link.Defaults.Harness
+		}
+	}
+	if kit != nil {
+		tpl = kit.TemplateHarness
 	}
 	var c HarnessChoice
 	c.Harness, c.HarnessSource = HarnessFrom(own.Harness, kit, fallback)
+	if c.HarnessSource == ChoiceDefault {
+		if name := cmp.Or(tplJob.Name, tpl.Name); name != "" {
+			c.Harness, c.HarnessSource = name, ChoiceTemplate
+		}
+	}
 	var agentHarness string
 	if kit != nil {
 		agentHarness = cmp.Or(kit.Harness, fallback)
 	}
+	tplJobHarness := cmp.Or(tplJob.Name, tpl.Name, fallback)
+	tplHarness := cmp.Or(tpl.Name, fallback)
 	var pin *config.ToolPin
 	if cfg != nil {
 		pin = cfg.Tools.Pin(c.Harness)
 	}
-	pick := func(jobVal, agentVal string, fromPin func(*config.ToolPin) string) (string, string) {
+	pick := func(jobVal, agentVal, tplJobVal, tplVal string, fromPin func(*config.ToolPin) string) (string, string) {
 		switch {
 		case jobVal != "":
 			return jobVal, ChoiceJob
 		case agentVal != "" && agentHarness == c.Harness:
 			return agentVal, ChoiceAgent
+		case tplJobVal != "" && tplJobHarness == c.Harness:
+			return tplJobVal, ChoiceTemplate
+		case tplVal != "" && tplHarness == c.Harness:
+			return tplVal, ChoiceTemplate
 		case pin != nil:
 			return fromPin(pin), ChoiceDefault
 		}
@@ -571,8 +627,8 @@ func (j *Job) Choice(kit *KitYAML) HarnessChoice {
 	if kit != nil {
 		agentModel, agentEffort = kit.Model, kit.Effort
 	}
-	c.Model, c.ModelSource = pick(own.Model, agentModel, func(p *config.ToolPin) string { return p.Model })
-	c.Effort, c.EffortSource = pick(own.Effort, agentEffort, func(p *config.ToolPin) string { return p.Effort })
+	c.Model, c.ModelSource = pick(own.Model, agentModel, tplJob.Model, tpl.Model, func(p *config.ToolPin) string { return p.Model })
+	c.Effort, c.EffortSource = pick(own.Effort, agentEffort, tplJob.Effort, tpl.Effort, func(p *config.ToolPin) string { return p.Effort })
 	c.Backup, c.BackupSource = j.BackupChoice(kit)
 	return c
 }
@@ -614,7 +670,7 @@ func (j *Job) ChoiceOn(kit *KitYAML, h string) HarnessChoice {
 	}
 	other := func(val, src, def string) (string, string) {
 		switch {
-		case sameBase && (src == ChoiceJob || src == ChoiceAgent):
+		case sameBase && (src == ChoiceJob || src == ChoiceAgent || src == ChoiceTemplate):
 			return val, src
 		case sameBase:
 			return def, ChoiceDefault
@@ -1000,6 +1056,10 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 	if err := normalizeOperatorKeys(filePath, &fm); err != nil {
 		return parseFail(filePath, data, hash, err)
 	}
+	link, err := parseLink(filePath, &fm)
+	if err != nil {
+		return parseFail(filePath, data, hash, err)
+	}
 	contactList, err := contacts.Parse(fm.Contacts)
 	if err != nil {
 		return parseFail(filePath, data, hash, err)
@@ -1107,6 +1167,7 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		Connectors:     connNames,
 		ConnectorSend:  connSend,
 		Prompt:         string(bytes.TrimSpace(body)),
+		UnlinkedFrom:   fm.UnlinkedFrom,
 		Kind:           kindFromPath(filePath),
 		Contacts:       fm.Contacts,
 		ContactList:    contactList,
@@ -1126,6 +1187,9 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		NotifySet:      route != nil,
 		Alerts:         alerts,
 		AlertsSet:      alertsSet,
+	}
+	if link != nil {
+		j.Link, j.Notes, j.Prompt = link, j.Prompt, ""
 	}
 	j.setID(fm.ID)
 	return j, nil

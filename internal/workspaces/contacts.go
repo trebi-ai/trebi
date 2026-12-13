@@ -225,7 +225,7 @@ func (s *Service) OwnerKit(ctx context.Context, workspaceID, name string) *job.K
 	}
 	for _, row := range rows {
 		if row.Kind == "agent" && row.Name == owner {
-			if parsed, err := job.ParseFile(row.Path); err == nil && parsed != nil {
+			if parsed, err := s.Load(ctx, row); err == nil && parsed != nil {
 				return parsed.OwnerKit()
 			}
 		}

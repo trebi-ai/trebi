@@ -223,7 +223,7 @@ func New(st *store.Store, opts Options) *Server {
 	r.SetKitSource(ws)
 	q := dispatch.NewQueue(st)
 	sk := skills.New(st).WithOwners(ws)
-	r.WithSkills(sk)
+	r.WithSkills(sk).WithTemplates(ws)
 	jr := journal.New(st)
 	qs := questions.New(st, jr)
 	r.WithJournal(jr).WithQuestions(qs)
