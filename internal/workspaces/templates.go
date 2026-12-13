@@ -162,27 +162,28 @@ func (r *linkResolver) template(ctx context.Context, wsID, ref string) (*templat
 	return t, err
 }
 
+// linkIssue adds one issue to a link.
+func linkIssue(l *job.Link, code, sev, path, format string, args ...any) {
+	l.Issues = append(l.Issues, job.Issue{Path: path, Code: code, Severity: sev, Message: fmt.Sprintf(format, args...)})
+}
+
 // resolve reads the template of the link of j and applies it. owner is the
 // agent of j (j itself for an agent). The error is a store error: a link
 // that does not resolve leaves Link.Resolved false and issues in Link.Issues.
 func (r *linkResolver) resolve(ctx context.Context, j, owner *job.Job) error {
 	l := j.Link
 	l.Resolved, l.Issues, l.Missing = false, nil, nil
-	add := func(code, sev, path, format string, args ...any) {
-		l.Issues = append(l.Issues, job.Issue{Path: path, Code: code, Severity: sev, Message: fmt.Sprintf(format, args...)})
-	}
 	unresolved := func() error {
 		j.Prompt = j.Notes
 		return nil
 	}
-	isJob := j.Kind == "job"
-	if isJob {
+	if j.Kind == "job" {
 		switch {
 		case owner == nil || owner.Link == nil:
-			add(job.CodeTemplateMismatch, job.SeverityError, "template", "The job links to the template %q, but its agent has no template.", l.Ref)
+			linkIssue(l, job.CodeTemplateMismatch, job.SeverityError, "template", "The job links to the template %q, but its agent has no template.", l.Ref)
 			return unresolved()
 		case owner.Link.Ref != l.Ref:
-			add(job.CodeTemplateMismatch, job.SeverityError, "template", "The job links to the template %q, but its agent links to %q.", l.Ref, owner.Link.Ref)
+			linkIssue(l, job.CodeTemplateMismatch, job.SeverityError, "template", "The job links to the template %q, but its agent links to %q.", l.Ref, owner.Link.Ref)
 			return unresolved()
 		}
 	}
@@ -190,67 +191,107 @@ func (r *linkResolver) resolve(ctx context.Context, j, owner *job.Job) error {
 	var inv *templates.InvalidError
 	switch {
 	case errors.Is(err, templates.ErrNotFound):
-		add(job.CodeTemplateUnknown, job.SeverityError, "template", "The template %q does not exist.", l.Ref)
+		linkIssue(l, job.CodeTemplateUnknown, job.SeverityError, "template", "The template %q does not exist.", l.Ref)
 		return unresolved()
 	case errors.As(err, &inv):
-		add(job.CodeTemplateFileInvalid, job.SeverityError, "template", "The template %q has an error: %s", l.Ref, inv.Error())
+		linkIssue(l, job.CodeTemplateFileInvalid, job.SeverityError, "template", "The template %q has an error: %s", l.Ref, inv.Error())
 		return unresolved()
 	case err != nil:
 		return err
 	}
+	r.apply(j, owner, t)
+	substituteVars(j)
+	return nil
+}
+
+// apply puts the text and the defaults of template t into the linked j. It
+// does not read the store, so it also works with a snapshot. It leaves the
+// path variables in the prompt. owner is the agent of j (j itself for an
+// agent).
+func (r *linkResolver) apply(j, owner *job.Job, t *templates.Template) {
+	l := j.Link
+	unresolved := func() {
+		l.Resolved = false
+		j.Prompt = j.Notes
+	}
+	isJob := j.Kind == "job"
 	l.TemplateID, l.Source, l.Title, l.Revision = t.ID, string(t.Source), t.Title, t.Revision
 	body, defaults, rev := t.Body, job.KitLinkDefaults(t.Defaults.Harness, t.Defaults.Kit), t.Revision
-	vars := templates.RenderVars{Inputs: l.Inputs, AgentTitle: j.Title, AgentDescription: j.Description, Declared: map[string]bool{}}
-	if isJob {
-		vars.Inputs, vars.AgentTitle, vars.AgentDescription = owner.Link.Inputs, owner.Title, owner.Description
-	}
-	for _, in := range t.Inputs {
-		vars.Declared[in.Key] = true
-		if in.Required && strings.TrimSpace(vars.Inputs[in.Key]) == "" {
-			l.Missing = append(l.Missing, in.Key)
-			add(job.CodeTemplateInputMissing, job.SeverityError, "template.inputs."+in.Key, "The template input %q has no value.", in.Key)
-		}
-	}
+	vars := renderVars(j, owner)
+	checkLinkInputs(l, t, vars)
 	textPath := templates.FileTemplate
 	var tj *templates.Job
 	if isJob {
-		for i := range t.Jobs {
-			if t.Jobs[i].Name == l.Job {
-				tj = &t.Jobs[i]
-			}
-		}
-		if tj == nil {
-			add(job.CodeTemplateJobUnknown, job.SeverityError, "template", "The template %q has no job %q.", l.Ref, l.Job)
-			return unresolved()
+		if tj, defaults = jobTemplate(l, t); tj == nil {
+			unresolved()
+			return
 		}
 		body, textPath = tj.Prompt, "jobs/"+tj.Name+"/"+templates.FileJob
-		if defaults, err = job.JobLinkDefaults(tj.Harness, tj.Connectors, tj.Skills); err != nil {
-			add(job.CodeTemplateFileInvalid, job.SeverityError, textPath, "The template job has an error: %v", err)
-			return unresolved()
-		}
 	} else {
 		for _, key := range slices.Sorted(maps.Keys(l.Inputs)) {
 			if !vars.Declared[key] {
-				add(job.CodeTemplateInputUndeclared, job.SeverityWarning, "template.inputs."+key, "The template does not declare the input %q.", key)
+				linkIssue(l, job.CodeTemplateInputUndeclared, job.SeverityWarning, "template.inputs."+key, "The template does not declare the input %q.", key)
 			}
 		}
 	}
 	text, undeclared := templates.RenderText(body, vars)
 	for _, key := range undeclared {
-		add(job.CodeTemplateInputUndeclared, job.SeverityWarning, textPath, "The template text uses the input %q, but the template does not declare it.", key)
+		linkIssue(l, job.CodeTemplateInputUndeclared, job.SeverityWarning, textPath, "The template text uses the input %q, but the template does not declare it.", key)
 	}
 	j.ApplyLink(text, defaults, rev)
 	if isJob {
 		j.Inputs = tj.Inputs
 	}
 	switch {
-	case isJob && j.Harness == "" && owner.Harness == "":
+	case isJob && j.Harness == "" && (owner == nil || owner.Harness == ""):
 		l.IndexHarness = cmp.Or(tj.Harness.Name, t.Defaults.Harness.Name)
 	case !isJob && j.Harness == "":
 		l.IndexHarness = t.Defaults.Harness.Name
 	}
-	substituteVars(j)
-	return nil
+}
+
+// checkLinkInputs marks the declared inputs and flags each required input
+// with no value.
+func checkLinkInputs(l *job.Link, t *templates.Template, vars templates.RenderVars) {
+	for _, in := range t.Inputs {
+		vars.Declared[in.Key] = true
+		if in.Required && strings.TrimSpace(vars.Inputs[in.Key]) == "" {
+			l.Missing = append(l.Missing, in.Key)
+			linkIssue(l, job.CodeTemplateInputMissing, job.SeverityError, "template.inputs."+in.Key, "The template input %q has no value.", in.Key)
+		}
+	}
+}
+
+// jobTemplate gives the template job of a link and its defaults. It adds an
+// issue and gives nil when the job is not there or has an error.
+func jobTemplate(l *job.Link, t *templates.Template) (*templates.Job, job.LinkDefaults) {
+	tj := t.JobNamed(l.Job)
+	if tj == nil {
+		linkIssue(l, job.CodeTemplateJobUnknown, job.SeverityError, "template", "The template %q has no job %q.", l.Ref, l.Job)
+		return nil, job.LinkDefaults{}
+	}
+	d, err := job.JobLinkDefaults(tj.Harness, tj.Connectors, tj.Skills)
+	if err != nil {
+		linkIssue(l, job.CodeTemplateFileInvalid, job.SeverityError, "jobs/"+tj.Name+"/"+templates.FileJob, "The template job has an error: %v", err)
+		return nil, job.LinkDefaults{}
+	}
+	return tj, d
+}
+
+// renderVars gives the values that a template text can use. A job takes the
+// title, the description and the inputs of its agent.
+func renderVars(j, owner *job.Job) templates.RenderVars {
+	if j.Kind != "job" {
+		return templates.RenderVars{Inputs: j.Link.Inputs, AgentTitle: j.Title, AgentDescription: j.Description, Declared: map[string]bool{}}
+	}
+	vars := templates.RenderVars{Declared: map[string]bool{}}
+	if owner != nil {
+		vars.AgentTitle, vars.AgentDescription = owner.Title, owner.Description
+		if owner.Link != nil {
+			vars.Inputs = owner.Link.Inputs
+		}
+	}
+	return vars
 }
 
 // parseErrorCodes are the link issues that make a row a parse error. A

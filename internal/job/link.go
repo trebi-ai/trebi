@@ -1,8 +1,10 @@
 package job
 
 import (
+	"bytes"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -220,4 +222,63 @@ func KitLinkDefaults(h HarnessSpec, kit *KitYAML) LinkDefaults {
 		d.Connectors, d.Send, d.Skills, d.SkillPolicy = kit.Connectors, kit.Send, kit.Skills, kit.SkillPolicy
 	}
 	return d
+}
+
+// EditFile rewrites the top-level keys and the body of a definition file. A
+// nil value removes a key. A nil body keeps the body. The other bytes stay.
+// A value is a scalar, a list, a map or a struct that yaml can write.
+func EditFile(path string, keys map[string]any, body *string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	start, end, err := locateFrontmatter(data)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	var lines []string
+	if fm := strings.TrimRight(string(data[start:end]), "\n"); fm != "" {
+		lines = strings.Split(fm, "\n")
+	}
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		text := ""
+		if v := keys[k]; v != nil {
+			if text, err = keyText(v); err != nil {
+				return fmt.Errorf("%s: %w", k, err)
+			}
+		}
+		lines = setTopLevelInBlock(lines, k, text)
+	}
+	out := append([]byte{}, data[:start]...)
+	if len(lines) > 0 {
+		out = append(out, strings.Join(lines, "\n")+"\n"...)
+	}
+	if body == nil {
+		return WriteAtomic(path, append(out, data[end:]...))
+	}
+	closing := data[end:]
+	if i := bytes.IndexByte(closing, '\n'); i >= 0 {
+		closing = closing[:i+1]
+	} else {
+		closing = append(closing, '\n')
+	}
+	out = append(out, closing...)
+	if text := strings.TrimSpace(*body); text != "" {
+		out = append(out, "\n"+text+"\n"...)
+	}
+	return WriteAtomic(path, out)
+}
+
+// keyText is the YAML text of a value after its key. A block starts with a
+// line break and sits under the key.
+func keyText(v any) (string, error) {
+	raw, err := yaml.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	text := strings.TrimRight(string(raw), "\n")
+	if !strings.Contains(text, "\n") {
+		return text, nil
+	}
+	return blockText([]byte(text)), nil
 }

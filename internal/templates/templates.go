@@ -108,6 +108,23 @@ type Template struct {
 	ShadowedBy       Source        `json:"shadowed_by,omitempty"`
 }
 
+// Observer is told about a change before the service stores it, so the owner
+// of the links can still read the last stored read. An Observer must not call
+// Resolve, Get, Sync or a write for the same template: the lock of the
+// template is held, except for Gone.
+type Observer interface {
+	// Replacing runs when the read of a known template differs from the
+	// stored one. old is the stored read and next is the new read. next has no
+	// revision yet.
+	Replacing(ctx context.Context, old, next *Template)
+	// Gone runs before SyncAll drops the row of a template whose folder is
+	// gone. old is the last stored read.
+	Gone(ctx context.Context, old *Template)
+}
+
+// Observe sets the observer of changes. Call it once, before the first sync.
+func (s *Service) Observe(o Observer) { s.observer = o }
+
 // Target names one template folder.
 type Target struct {
 	Source      Source
@@ -130,10 +147,11 @@ func (t Target) key() string {
 // Service reads, checks and writes template folders, and keeps the store
 // rows of them.
 type Service struct {
-	st      *store.Store
-	roots   Roots
-	origins []Origin // narrow first
-	log     *slog.Logger
+	st       *store.Store
+	roots    Roots
+	origins  []Origin // narrow first
+	log      *slog.Logger
+	observer Observer
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -171,9 +189,13 @@ func (s *Service) Snapshot(ctx context.Context, id string) (*Template, error) {
 	if err != nil {
 		return nil, err
 	}
+	return snapshotOf(row)
+}
+
+func snapshotOf(row *store.TemplateRow) (*Template, error) {
 	var snap snapshot
 	if err := json.Unmarshal(row.Snapshot, &snap); err != nil || snap.Template == nil {
-		return nil, fmt.Errorf("template %s: read the snapshot: %v", id, err)
+		return nil, fmt.Errorf("template %s: read the snapshot: %v", row.ID, err)
 	}
 	t := snap.Template
 	t.MemorySeed = snap.MemorySeed
@@ -325,6 +347,9 @@ func (s *Service) SyncAll(ctx context.Context) ([]string, error) {
 		if seen[tg.key()] || s.origin(tg.Source) == nil || !s.reachable(ctx, tg) {
 			continue
 		}
+		if old, e := snapshotOf(row); e == nil && s.observer != nil {
+			s.observer.Gone(ctx, old)
+		}
 		unlock := s.lock(tg)
 		err := s.dropRow(ctx, row)
 		unlock()
@@ -430,6 +455,11 @@ func (s *Service) sync(ctx context.Context, o Origin, ws, name string) (*Templat
 	if old, e := s.st.TemplateByKey(ctx, string(t.Source), t.WorkspaceID, t.Name); e == nil && old.ID != t.ID {
 		if err := s.dropRow(ctx, old); err != nil {
 			return t, false, err
+		}
+	}
+	if cur, e := s.st.TemplateByID(ctx, t.ID); e == nil && cur.Hash != t.Hash && s.observer != nil {
+		if old, e := snapshotOf(cur); e == nil {
+			s.observer.Replacing(ctx, old, t)
 		}
 	}
 	row := store.TemplateRow{ID: t.ID, Name: t.Name, Source: string(t.Source), WorkspaceID: t.WorkspaceID, Path: t.Dir, Hash: t.Hash, Snapshot: snap}
@@ -555,4 +585,14 @@ func (s *Service) idTaken(ctx context.Context, t *Template) bool {
 	}
 	other, err := s.st.TemplateByID(ctx, t.ID)
 	return err == nil && (other.Source != string(t.Source) || other.WorkspaceID != t.WorkspaceID || other.Name != t.Name)
+}
+
+// JobNamed gives the job of the template with this name, or nil.
+func (t *Template) JobNamed(name string) *Job {
+	for i := range t.Jobs {
+		if t.Jobs[i].Name == name {
+			return &t.Jobs[i]
+		}
+	}
+	return nil
 }
