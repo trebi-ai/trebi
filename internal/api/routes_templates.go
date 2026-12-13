@@ -51,14 +51,20 @@ func (s *Server) routeTemplates(mux *http.ServeMux) {
 
 // writeTemplateErr maps the errors of the templates service.
 func writeTemplateErr(w http.ResponseWriter, err error) {
-	var inv *templates.InvalidError
-	var secret *templates.SecretInFileError
+	switch {
+	case writeSourceErr(w, err), writeTemplateCheckErr(w, err), writeTemplateInputErr(w, err), writeTemplateStateErr(w, err):
+	default:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	}
+}
+
+// writeTemplateCheckErr writes the errors of field, bundle, and check results.
+func writeTemplateCheckErr(w http.ResponseWriter, err error) bool {
 	var bundle *templates.BundleError
 	var failed *templates.CheckFailedError
 	var clash *templates.ConflictError
 	var ve *connectors.ValidationError
 	switch {
-	case writeSourceErr(w, err):
 	case errors.As(err, &ve):
 		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"fields": ve.Fields})
 	case errors.As(err, &bundle):
@@ -71,6 +77,16 @@ func writeTemplateErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
 	case errors.As(err, &clash):
 		writeErrDetails(w, http.StatusConflict, "conflict", err.Error(), map[string]any{"conflict": clash.Conflict})
+	default:
+		return false
+	}
+	return true
+}
+
+// writeTemplateInputErr writes the errors of a bad request.
+func writeTemplateInputErr(w http.ResponseWriter, err error) bool {
+	var secret *templates.SecretInFileError
+	switch {
 	case errors.Is(err, templates.ErrNoUpdate):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, templates.ErrBadRequest), errors.Is(err, templates.ErrBadScope), errors.Is(err, templates.ErrNotInstalled):
@@ -81,6 +97,16 @@ func writeTemplateErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	case errors.Is(err, templates.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not_found", "template not found")
+	default:
+		return false
+	}
+	return true
+}
+
+// writeTemplateStateErr writes the errors of the state of a template.
+func writeTemplateStateErr(w http.ResponseWriter, err error) bool {
+	var inv *templates.InvalidError
+	switch {
 	case errors.Is(err, templates.ErrExists):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, templates.ErrReadOnly):
@@ -92,8 +118,9 @@ func writeTemplateErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, templates.ErrBadName), errors.Is(err, templates.ErrBadPath), errors.Is(err, templates.ErrBadSource):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	default:
-		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return false
 	}
+	return true
 }
 
 func writeReadOnlyTemplate(w http.ResponseWriter) {

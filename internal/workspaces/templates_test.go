@@ -446,57 +446,6 @@ func TestUnlinkRelinkAgent(t *testing.T) {
 	}
 }
 
-func rowOf(t *testing.T, svc *workspaces.Service, wsID, name string) workspaces.JobRow {
-	t.Helper()
-	rows, err := svc.ListJobs(context.Background(), wsID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range rows {
-		if r.Name == name {
-			return r
-		}
-	}
-	t.Fatalf("no row %q in %v", name, rows)
-	return workspaces.JobRow{}
-}
-
-func linkedFiles(extra map[string]string) map[string]string {
-	files := map[string]string{
-		"templates/planner/TEMPLATE.md":        tplFile,
-		"templates/planner/jobs/weekly/JOB.md": tplJob,
-		"agents/cmo/AGENT.md":                  linkedA,
-		"agents/cmo/weekly/JOB.md":             linkedJ,
-	}
-	for k, v := range extra {
-		files[k] = v
-	}
-	return files
-}
-
-func readWS(t *testing.T, wsPath string, rel ...string) string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(append([]string{wsPath}, rel...)...))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}
-
-func tplOnly() map[string]string {
-	return map[string]string{
-		"templates/planner/TEMPLATE.md":        tplFile,
-		"templates/planner/jobs/weekly/JOB.md": tplJob,
-	}
-}
-
-func linkOpts(wsID string) workspaces.LinkOpts {
-	return workspaces.LinkOpts{
-		WorkspaceID: wsID, Agent: "cmo", Ref: "planner", Title: "Growth lead", Description: "Test agent.",
-		Inputs: map[string]string{"tone": "warm"},
-	}
-}
-
 func TestUninstallUnlinksAndGC(t *testing.T) {
 	t.Parallel()
 	const name = "installed-planner"
@@ -691,4 +640,55 @@ func pushV2(gh *ghfake.Server, files map[string]ghfake.File) {
 	delete(files, "tpl/jobs/old/JOB.md")
 	files["tpl/trebi-template.yaml"] = ghfake.File{Body: "version: 1.1.0\n"}
 	gh.Push("acme/upd", "main", files)
+}
+
+func rowOf(t *testing.T, svc *workspaces.Service, wsID, name string) workspaces.JobRow {
+	t.Helper()
+	rows, err := svc.ListJobs(context.Background(), wsID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.Name == name {
+			return r
+		}
+	}
+	t.Fatalf("no row %q in %v", name, rows)
+	return workspaces.JobRow{}
+}
+
+func linkedFiles(extra map[string]string) map[string]string {
+	files := map[string]string{
+		"templates/planner/TEMPLATE.md":        tplFile,
+		"templates/planner/jobs/weekly/JOB.md": tplJob,
+		"agents/cmo/AGENT.md":                  linkedA,
+		"agents/cmo/weekly/JOB.md":             linkedJ,
+	}
+	for k, v := range extra {
+		files[k] = v
+	}
+	return files
+}
+
+func readWS(t *testing.T, wsPath string, rel ...string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(append([]string{wsPath}, rel...)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func tplOnly() map[string]string {
+	return map[string]string{
+		"templates/planner/TEMPLATE.md":        tplFile,
+		"templates/planner/jobs/weekly/JOB.md": tplJob,
+	}
+}
+
+func linkOpts(wsID string) workspaces.LinkOpts {
+	return workspaces.LinkOpts{
+		WorkspaceID: wsID, Agent: "cmo", Ref: "planner", Title: "Growth lead", Description: "Test agent.",
+		Inputs: map[string]string{"tone": "warm"},
+	}
 }

@@ -23,16 +23,6 @@ type TemplateRow struct {
 
 const templateCols = `id, name, source, workspace_id, path, hash, revision, snapshot_json, updated_at`
 
-func scanTemplate(row interface{ Scan(...any) error }) (*TemplateRow, error) {
-	var r TemplateRow
-	var snap string
-	if err := row.Scan(&r.ID, &r.Name, &r.Source, &r.WorkspaceID, &r.Path, &r.Hash, &r.Revision, &snap, &r.UpdatedAt); err != nil {
-		return nil, err
-	}
-	r.Snapshot = []byte(snap)
-	return &r, nil
-}
-
 // TemplateByID returns one template row. A missing row is sql.ErrNoRows.
 func (s *Store) TemplateByID(ctx context.Context, id string) (*TemplateRow, error) {
 	return scanTemplate(s.db.QueryRowContext(ctx, `SELECT `+templateCols+` FROM templates WHERE id = ?`, id))
@@ -77,36 +67,6 @@ func (s *Store) SyncTemplate(ctx context.Context, row TemplateRow, event func(tx
 		return event(tx, created, rev)
 	})
 	return rev, changed, err
-}
-
-// syncTemplateTx is the write of SyncTemplate.
-func syncTemplateTx(ctx context.Context, tx *sql.Tx, row TemplateRow) (rev int, changed, created bool, err error) {
-	cur, err := scanTemplate(tx.QueryRowContext(ctx, `SELECT `+templateCols+` FROM templates WHERE id = ?`, row.ID))
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		_, err = tx.ExecContext(ctx, `INSERT INTO templates (`+templateCols+`) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-			row.ID, row.Name, row.Source, row.WorkspaceID, row.Path, row.Hash, string(row.Snapshot), now)
-		return 1, err == nil, true, err
-	case err != nil:
-		return 0, false, false, err
-	case cur.Hash == row.Hash:
-		if cur.Path != row.Path || cur.Name != row.Name {
-			_, err = tx.ExecContext(ctx, `UPDATE templates SET path = ?, name = ? WHERE id = ?`, row.Path, row.Name, row.ID)
-		}
-		return cur.Revision, false, false, err
-	}
-	res, err := tx.ExecContext(ctx, `UPDATE templates SET name = ?, source = ?, workspace_id = ?, path = ?, hash = ?,
-		revision = revision + 1, snapshot_json = ?, updated_at = ? WHERE id = ? AND hash != ?`,
-		row.Name, row.Source, row.WorkspaceID, row.Path, row.Hash, string(row.Snapshot), now, row.ID, row.Hash)
-	if err != nil {
-		return 0, false, false, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return cur.Revision, false, false, nil
-	}
-	err = tx.QueryRowContext(ctx, `SELECT revision FROM templates WHERE id = ?`, row.ID).Scan(&rev)
-	return rev, err == nil, false, err
 }
 
 // DeleteTemplateRow removes one template row and runs event in the same
@@ -283,4 +243,44 @@ func scanInstall(row interface{ Scan(...any) error }) (*TemplateInstallRow, erro
 	err := row.Scan(&r.ID, &r.Name, &r.WorkspaceID, &r.Kind, &r.Package, &r.Version, &r.LinkJSON, &r.Catalog, &r.FileName, &r.Publisher,
 		&r.Trust, &r.Digest, &r.ContentHash, &r.UpdateVersion, &r.UpdateCommit, &r.CheckedAt, &r.CheckError, &r.InstalledAt, &r.UpdatedAt)
 	return &r, err
+}
+
+func scanTemplate(row interface{ Scan(...any) error }) (*TemplateRow, error) {
+	var r TemplateRow
+	var snap string
+	if err := row.Scan(&r.ID, &r.Name, &r.Source, &r.WorkspaceID, &r.Path, &r.Hash, &r.Revision, &snap, &r.UpdatedAt); err != nil {
+		return nil, err
+	}
+	r.Snapshot = []byte(snap)
+	return &r, nil
+}
+
+// syncTemplateTx is the write of SyncTemplate.
+func syncTemplateTx(ctx context.Context, tx *sql.Tx, row TemplateRow) (rev int, changed, created bool, err error) {
+	cur, err := scanTemplate(tx.QueryRowContext(ctx, `SELECT `+templateCols+` FROM templates WHERE id = ?`, row.ID))
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		_, err = tx.ExecContext(ctx, `INSERT INTO templates (`+templateCols+`) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+			row.ID, row.Name, row.Source, row.WorkspaceID, row.Path, row.Hash, string(row.Snapshot), now)
+		return 1, err == nil, true, err
+	case err != nil:
+		return 0, false, false, err
+	case cur.Hash == row.Hash:
+		if cur.Path != row.Path || cur.Name != row.Name {
+			_, err = tx.ExecContext(ctx, `UPDATE templates SET path = ?, name = ? WHERE id = ?`, row.Path, row.Name, row.ID)
+		}
+		return cur.Revision, false, false, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE templates SET name = ?, source = ?, workspace_id = ?, path = ?, hash = ?,
+		revision = revision + 1, snapshot_json = ?, updated_at = ? WHERE id = ? AND hash != ?`,
+		row.Name, row.Source, row.WorkspaceID, row.Path, row.Hash, string(row.Snapshot), now, row.ID, row.Hash)
+	if err != nil {
+		return 0, false, false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return cur.Revision, false, false, nil
+	}
+	err = tx.QueryRowContext(ctx, `SELECT revision FROM templates WHERE id = ?`, row.ID).Scan(&rev)
+	return rev, err == nil, false, err
 }

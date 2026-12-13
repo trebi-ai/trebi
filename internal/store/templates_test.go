@@ -105,16 +105,6 @@ func TestTemplateOffers(t *testing.T) {
 	}
 }
 
-func openTemplates(t *testing.T) *Store {
-	t.Helper()
-	s, err := OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
-	return s
-}
-
 func TestMigration102(t *testing.T) {
 	t.Parallel()
 	s := openTemplates(t)
@@ -182,4 +172,14 @@ func TestTemplateInstallsRoundTrip(t *testing.T) {
 	if err := s.WithTx(ctx, func(tx *sql.Tx) error { return DeleteTemplateInstall(ctx, tx, row.ID) }); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("second delete: %v", err)
 	}
+}
+
+func openTemplates(t *testing.T) *Store {
+	t.Helper()
+	s, err := OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
 }
