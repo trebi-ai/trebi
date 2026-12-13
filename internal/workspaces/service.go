@@ -119,6 +119,7 @@ func New(st *store.Store) *Service {
 		fp: map[string]string{}, jobs: map[string][]*job.Job{},
 	}
 	s.templates = templates.New(st, s)
+	s.templates.Observe(templateObserver{s})
 	return s
 }
 

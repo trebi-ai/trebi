@@ -221,3 +221,271 @@ func TestSkillOwnerTemplate(t *testing.T) {
 		t.Fatalf("owners = %+v", all)
 	}
 }
+
+func TestLinkAgentCreates(t *testing.T) {
+	t.Parallel()
+	svc, wsID, wsPath := wakeFixture(t, tplOnly())
+	ctx := context.Background()
+	res, err := svc.LinkAgent(ctx, linkOpts(wsID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Created || res.Agent.TemplateRef != "planner" || len(res.Jobs) != 1 || len(res.Conflicts) != 0 {
+		t.Fatalf("result = %+v", res)
+	}
+	jb := rowOf(t, svc, wsID, "cmo/weekly")
+	if jb.Active || jb.TemplateRef != "planner/weekly" {
+		t.Fatalf("job row = %+v", jb)
+	}
+	if got := readWS(t, wsPath, "agents", "cmo", "weekly", "JOB.md"); !strings.Contains(got, "template: planner/weekly") || !strings.Contains(got, "disabled: true") || !strings.Contains(got, "title: Weekly") {
+		t.Fatalf("JOB.md = %q", got)
+	}
+	// Errors keep the files as they are.
+	o := linkOpts(wsID)
+	o.Agent, o.Inputs = "other", nil
+	var ie *workspaces.InputsError
+	if _, err := svc.LinkAgent(ctx, o); !errors.As(err, &ie) || !errors.Is(err, workspaces.ErrInputMissing) {
+		t.Fatalf("missing input: %v", err)
+	}
+	o.Inputs = map[string]string{"tone": "x", "nope": "y"}
+	if _, err := svc.LinkAgent(ctx, o); !errors.Is(err, workspaces.ErrInputUndeclared) {
+		t.Fatalf("undeclared input: %v", err)
+	}
+	o.Inputs, o.Ref = map[string]string{"tone": "x"}, "nothing"
+	if _, err := svc.LinkAgent(ctx, o); !errors.Is(err, workspaces.ErrTemplateUnknown) {
+		t.Fatalf("unknown template: %v", err)
+	}
+	o.Ref, o.Agent = "planner", "nobody"
+	if _, err := svc.LinkAgent(ctx, o); !errors.Is(err, workspaces.ErrNameReserved) {
+		t.Fatalf("reserved name: %v", err)
+	}
+}
+
+func TestLinkCopiesSuggestedTimezone(t *testing.T) {
+	t.Parallel()
+	files := tplOnly()
+	files["templates/planner/jobs/weekly/JOB.md"] = "---\ntitle: Weekly\nsuggested_triggers:\n  - cron: \"0 8 * * 1\"\n    timezone: America/Sao_Paulo\n---\n\nPlan.\n"
+	svc, wsID, wsPath := wakeFixture(t, files)
+	if _, err := svc.LinkAgent(context.Background(), linkOpts(wsID)); err != nil {
+		t.Fatal(err)
+	}
+	got := readWS(t, wsPath, "agents", "cmo", "weekly", "JOB.md")
+	if !strings.Contains(got, "0 8 * * 1") || !strings.Contains(got, "timezone: America/Sao_Paulo") {
+		t.Fatalf("JOB.md = %q", got)
+	}
+}
+
+func TestLinkAgentConflict(t *testing.T) {
+	t.Parallel()
+	files := tplOnly()
+	own := "---\ntitle: Own weekly\n---\n\nMy own text.\n"
+	files["agents/cmo/AGENT.md"] = "---\ntitle: Growth lead\ndescription: Test agent.\n---\n\nOld text.\n"
+	files["agents/cmo/weekly/JOB.md"] = own
+	svc, wsID, wsPath := wakeFixture(t, files)
+	ctx := context.Background()
+	res, err := svc.LinkAgent(ctx, linkOpts(wsID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Created || len(res.Conflicts) != 1 || res.Conflicts[0] != "weekly" || len(res.Jobs) != 0 {
+		t.Fatalf("result = %+v", res)
+	}
+	if got := readWS(t, wsPath, "agents", "cmo", "weekly", "JOB.md"); !strings.Contains(got, "My own text.") || strings.Contains(got, "template:") {
+		t.Fatalf("the own job changed: %q", got)
+	}
+	// The old text goes away unless the caller keeps it.
+	if got := readWS(t, wsPath, "agents", "cmo", "AGENT.md"); strings.Contains(got, "Old text.") || !strings.Contains(got, "ref: planner") {
+		t.Fatalf("AGENT.md = %q", got)
+	}
+	if _, err := svc.LinkAgent(ctx, linkOpts(wsID)); !errors.Is(err, workspaces.ErrAlreadyLinked) {
+		t.Fatalf("second link: %v", err)
+	}
+}
+
+func TestLinkedJobTitleOwn(t *testing.T) {
+	t.Parallel()
+	svc, wsID, wsPath := wakeFixture(t, linkedFiles(map[string]string{
+		"agents/cmo/weekly/JOB.md": "---\ntitle: My plan\ntemplate: planner/weekly\n---\n",
+	}))
+	ctx := context.Background()
+	path := filepath.Join(wsPath, "templates", "planner", "jobs", "weekly", "JOB.md")
+	if err := os.WriteFile(path, []byte(strings.Replace(tplJob, "title: Weekly", "title: Renamed", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	j, err := svc.Load(ctx, rowOf(t, svc, wsID, "cmo/weekly"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Title != "My plan" {
+		t.Fatalf("title = %q", j.Title)
+	}
+}
+
+func TestNewTemplateJobOfferedOnce(t *testing.T) {
+	t.Parallel()
+	svc, wsID, wsPath := wakeFixture(t, tplOnly())
+	ctx := context.Background()
+	if _, err := svc.LinkAgent(ctx, linkOpts(wsID)); err != nil {
+		t.Fatal(err)
+	}
+	id := rowOf(t, svc, wsID, "cmo").TemplateID
+	add := filepath.Join(wsPath, "templates", "planner", "jobs", "monthly", "JOB.md")
+	if err := os.MkdirAll(filepath.Dir(add), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(add, []byte("---\ntitle: Monthly\n---\n\nReview the month.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.TemplateChanged(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := rowOf(t, svc, wsID, "cmo/monthly"); got.Active || got.TemplateRef != "planner/monthly" {
+		t.Fatalf("offered job = %+v", got)
+	}
+	// The user deletes the offered job. It does not come back.
+	if err := os.RemoveAll(filepath.Join(wsPath, "agents", "cmo", "monthly")); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.TemplateChanged(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(wsPath, "agents", "cmo", "monthly")); !os.IsNotExist(err) {
+		t.Fatalf("the deleted job came back: %v", err)
+	}
+}
+
+func TestDeletedTemplateJobUnlinks(t *testing.T) {
+	t.Parallel()
+	svc, wsID, wsPath := wakeFixture(t, linkedFiles(nil))
+	ctx := context.Background()
+	id := rowOf(t, svc, wsID, "cmo").TemplateID
+	if err := os.RemoveAll(filepath.Join(wsPath, "templates", "planner", "jobs", "weekly")); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.TemplateChanged(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	got := readWS(t, wsPath, "agents", "cmo", "weekly", "JOB.md")
+	if strings.Contains(got, "template: planner/weekly") || !strings.Contains(got, "unlinked_from:") || !strings.Contains(got, "ref: planner/weekly") ||
+		!strings.Contains(got, "Write the weekly plan in warm style.") || !strings.Contains(got, "Skip holidays.") {
+		t.Fatalf("JOB.md = %q", got)
+	}
+	if r := rowOf(t, svc, wsID, "cmo/weekly"); r.TemplateRef != "" || r.UnlinkedRef != "planner/weekly" {
+		t.Fatalf("row = %+v", r)
+	}
+}
+
+func TestDeletedWhileDown(t *testing.T) {
+	t.Parallel()
+	svc, wsID, wsPath := wakeFixture(t, linkedFiles(nil))
+	ctx := context.Background()
+	if err := os.RemoveAll(filepath.Join(wsPath, "templates", "planner")); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := svc.Templates().SyncAll(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if err := svc.TemplateChanged(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, rel := range []string{"AGENT.md", "weekly/JOB.md"} {
+		got := readWS(t, wsPath, "agents", "cmo", rel)
+		if strings.Contains(got, "\ntemplate:") || !strings.Contains(got, "unlinked_from:") {
+			t.Fatalf("%s = %q", rel, got)
+		}
+	}
+	if !strings.Contains(readWS(t, wsPath, "agents", "cmo", "AGENT.md"), "You are Growth lead. Use a warm tone.") {
+		t.Fatal("the unlinked agent lost the template text")
+	}
+	if r := rowOf(t, svc, wsID, "cmo"); r.TemplateRef != "" || r.UnlinkedRef != "planner" {
+		t.Fatalf("row = %+v", r)
+	}
+}
+
+func TestUnlinkRelinkJob(t *testing.T) {
+	t.Parallel()
+	svc, wsID, wsPath := wakeFixture(t, linkedFiles(nil))
+	ctx := context.Background()
+	if _, err := svc.UnlinkJob(ctx, wsID, "cmo/weekly"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UnlinkJob(ctx, wsID, "cmo/weekly"); !errors.Is(err, workspaces.ErrNotLinked) {
+		t.Fatalf("second unlink: %v", err)
+	}
+	got := readWS(t, wsPath, "agents", "cmo", "weekly", "JOB.md")
+	if strings.Contains(got, "template: planner/weekly") || !strings.Contains(got, "unlinked_from:") || !strings.Contains(got, "Write the weekly plan in warm style.") {
+		t.Fatalf("unlinked JOB.md = %q", got)
+	}
+	if err := svc.RelinkJob(ctx, wsID, "cmo/weekly", workspaces.RelinkOpts{MoveToNotes: true}); err != nil {
+		t.Fatal(err)
+	}
+	got = readWS(t, wsPath, "agents", "cmo", "weekly", "JOB.md")
+	if !strings.Contains(got, "template: planner/weekly") || strings.Contains(got, "unlinked_from") {
+		t.Fatalf("relinked JOB.md = %q", got)
+	}
+	j, err := svc.Load(ctx, rowOf(t, svc, wsID, "cmo/weekly"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(j.Prompt, "## Notes for this job") || j.Link == nil || !j.Link.Resolved {
+		t.Fatalf("prompt = %q, link = %+v", j.Prompt, j.Link)
+	}
+	if err := svc.RelinkJob(ctx, wsID, "cmo/weekly", workspaces.RelinkOpts{}); !errors.Is(err, workspaces.ErrNotUnlinked) {
+		t.Fatalf("relink of a linked job: %v", err)
+	}
+}
+
+func TestUnlinkRelinkAgent(t *testing.T) {
+	t.Parallel()
+	svc, wsID, wsPath := wakeFixture(t, linkedFiles(nil))
+	ctx := context.Background()
+	res, err := svc.UnlinkAgent(ctx, wsID, "cmo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Unlinked == nil || res.Unlinked.Ref != "planner" || len(res.Jobs) != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	for _, rel := range []string{"AGENT.md", "weekly/JOB.md"} {
+		if got := readWS(t, wsPath, "agents", "cmo", rel); !strings.Contains(got, "unlinked_from:") {
+			t.Fatalf("%s = %q", rel, got)
+		}
+	}
+	if err := svc.RelinkAgent(ctx, wsID, "cmo", workspaces.RelinkOpts{Jobs: true}); err != nil {
+		t.Fatal(err)
+	}
+	a, jb := rowOf(t, svc, wsID, "cmo"), rowOf(t, svc, wsID, "cmo/weekly")
+	if a.TemplateRef != "planner" || a.UnlinkedRef != "" || jb.TemplateRef != "planner/weekly" || jb.UnlinkedRef != "" {
+		t.Fatalf("rows = %+v, %+v", a, jb)
+	}
+	users, err := svc.TemplateUsers(ctx, a.TemplateID)
+	if err != nil || len(users.Agents) != 1 || len(users.Jobs) != 1 {
+		t.Fatalf("users = %+v, %v", users, err)
+	}
+}
+
+func readWS(t *testing.T, wsPath string, rel ...string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(append([]string{wsPath}, rel...)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func tplOnly() map[string]string {
+	return map[string]string{
+		"templates/planner/TEMPLATE.md":        tplFile,
+		"templates/planner/jobs/weekly/JOB.md": tplJob,
+	}
+}
+
+func linkOpts(wsID string) workspaces.LinkOpts {
+	return workspaces.LinkOpts{
+		WorkspaceID: wsID, Agent: "cmo", Ref: "planner", Title: "Growth lead", Description: "Test agent.",
+		Inputs: map[string]string{"tone": "warm"},
+	}
+}

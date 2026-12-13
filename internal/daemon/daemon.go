@@ -1277,4 +1277,9 @@ func (c *ControlPlane) syncTemplates(ctx context.Context) {
 	if len(ids) > 0 {
 		c.log.Info("templates sync", "changed", len(ids))
 	}
+	for _, id := range ids {
+		if err := c.Workspaces.TemplateChanged(ctx, id); err != nil {
+			c.log.Warn("template changed", "template", id, "error", err)
+		}
+	}
 }

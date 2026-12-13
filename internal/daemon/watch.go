@@ -225,14 +225,26 @@ func (c *ControlPlane) templateTarget(ctx context.Context, path string) (templat
 	return templates.Target{}, false
 }
 
-// syncTemplate stores the change of one template folder. A gone folder and a
-// folder with an error keep their last stored read.
+// syncTemplate stores the change of one template folder and follows it in the
+// agents. A gone folder unlinks its users. A folder with an error keeps its
+// last stored read.
 func (c *ControlPlane) syncTemplate(ctx context.Context, tg templates.Target) {
 	if name := tg.Name; templates.ValidName(name) != nil {
 		return
 	}
-	if _, _, err := c.Workspaces.Templates().SyncKey(ctx, tg.Source, tg.WorkspaceID, tg.Name); err != nil && !errors.Is(err, templates.ErrNotFound) {
+	id, _, err := c.Workspaces.Templates().SyncKey(ctx, tg.Source, tg.WorkspaceID, tg.Name)
+	switch {
+	case errors.Is(err, templates.ErrNotFound):
+		if err := c.Workspaces.TemplateGone(ctx, tg); err != nil {
+			c.log.Warn("template gone", "template", tg.Name, "error", err)
+		}
+	case err != nil:
 		c.log.Debug("template sync", "template", tg.Name, "error", err)
+	default:
+		// A write through the API synced the folder already, so the sync reports no change.
+		if err := c.Workspaces.TemplateChanged(ctx, id); err != nil {
+			c.log.Warn("template changed", "template", tg.Name, "error", err)
+		}
 	}
 }
 
