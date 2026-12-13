@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -100,6 +101,8 @@ type Template struct {
 	Publish          *PublishFile  `json:"-"`
 	Body             string        `json:"instructions"`
 	Markdown         string        `json:"markdown"`
+	Trust            Trust         `json:"trust,omitempty"`
+	Install          *Install      `json:"install,omitempty"`
 	Jobs             []Job         `json:"jobs"`
 	Skills           []string      `json:"skills"`
 	Hash             string        `json:"hash"`
@@ -126,7 +129,8 @@ type Observer interface {
 // Observe sets the observer of changes. Call it once, before the first sync.
 func (s *Service) Observe(o Observer) { s.observer = o }
 
-// Target names one template folder.
+// Target names one template folder. An installed template has the workspace
+// id of its install, or none for an install for all workspaces.
 type Target struct {
 	Source      Source
 	WorkspaceID string
@@ -134,7 +138,7 @@ type Target struct {
 }
 
 func (t Target) norm() Target {
-	if t.Source != SourceWorkspace {
+	if t.Source != SourceWorkspace && t.Source != SourceInstalled {
 		t.WorkspaceID = ""
 	}
 	return t
@@ -154,18 +158,29 @@ type Service struct {
 	log      *slog.Logger
 	observer Observer
 	src      Sources
+	now      func() time.Time
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
+
+	chkMu  sync.Mutex
+	checks map[string]*staged // check id to its staging folder
+	pkgMu  sync.Mutex         // an import and GC do not run together
 }
 
-// New builds the service with the workspace, global and official origins.
+// New builds the service with the workspace, installed, global and official
+// origins, narrow first.
 func New(st *store.Store, roots Roots) *Service {
-	return &Service{
-		st: st, roots: roots, log: slog.Default().With("source", "templates"),
-		origins: []Origin{newWorkspaceOrigin(roots), newGlobalOrigin(), officialOrigin{}},
-		locks:   map[string]*sync.Mutex{},
+	s := &Service{
+		st: st, roots: roots, log: slog.Default().With("source", "templates"), now: time.Now,
+		locks: map[string]*sync.Mutex{}, checks: map[string]*staged{},
 	}
+	s.origins = []Origin{
+		newWorkspaceOrigin(roots), &installedOrigin{st: st, level: SourceWorkspace, gc: s.GC},
+		newGlobalOrigin(), &installedOrigin{st: st, level: SourceGlobal, gc: s.GC},
+		officialOrigin{},
+	}
+	return s
 }
 
 type snapshot struct {
@@ -174,7 +189,9 @@ type snapshot struct {
 }
 
 func encodeSnapshot(t *Template) ([]byte, error) {
-	return json.Marshal(snapshot{Template: t, MemorySeed: t.MemorySeed})
+	cp := *t
+	cp.Install = nil // the install row is the truth
+	return json.Marshal(snapshot{Template: &cp, MemorySeed: t.MemorySeed})
 }
 
 // Snapshot returns the last stored read of a template, also when its folder
@@ -228,7 +245,11 @@ func (s *Service) SyncKey(ctx context.Context, src Source, workspaceID, name str
 // official. It syncs the store row, so the revision is current.
 func (s *Service) Resolve(ctx context.Context, workspaceID, name string) (*Template, error) {
 	for _, o := range s.origins {
-		t, _, err := s.syncTarget(ctx, Target{Source: o.Kind(), WorkspaceID: workspaceID, Name: name})
+		ws, ok := scopeOf(o, workspaceID)
+		if !ok {
+			continue
+		}
+		t, _, err := s.syncTarget(ctx, Target{Source: o.Kind(), WorkspaceID: ws, Name: name})
 		if errors.Is(err, ErrNotFound) {
 			continue
 		}
@@ -240,7 +261,7 @@ func (s *Service) Resolve(ctx context.Context, workspaceID, name string) (*Templ
 // Get reads one template from one source, also when a narrower one shadows
 // it.
 func (s *Service) Get(ctx context.Context, workspaceID string, src Source, name string) (*Template, error) {
-	if s.origin(src) == nil {
+	if s.origin(src, workspaceID) == nil {
 		return nil, fmt.Errorf("%w: %q", ErrBadSource, src)
 	}
 	t, _, err := s.syncTarget(ctx, Target{Source: src, WorkspaceID: workspaceID, Name: name})
@@ -260,12 +281,16 @@ func (s *Service) List(ctx context.Context, o ListOpts) ([]*Template, error) {
 	var out []*Template
 	holder := map[string]Source{} // name -> narrowest source
 	for _, origin := range s.origins {
-		names, err := origin.Names(ctx, o.WorkspaceID)
+		ws, ok := scopeOf(origin, o.WorkspaceID)
+		if !ok {
+			continue
+		}
+		names, err := origin.Names(ctx, ws)
 		if err != nil {
 			return nil, err
 		}
 		for _, name := range names {
-			t, _, err := s.syncTarget(ctx, Target{Source: origin.Kind(), WorkspaceID: o.WorkspaceID, Name: name})
+			t, _, err := s.syncTarget(ctx, Target{Source: origin.Kind(), WorkspaceID: ws, Name: name})
 			var inv *InvalidError
 			switch {
 			case errors.Is(err, ErrNotFound):
@@ -300,7 +325,7 @@ func (s *Service) SyncAll(ctx context.Context) ([]string, error) {
 	seen := map[string]bool{}
 	for _, o := range s.origins {
 		scopes := []string{""}
-		if o.Kind() == SourceWorkspace {
+		if perWorkspace(o) {
 			scopes = wsIDs
 		}
 		for _, ws := range scopes {
@@ -376,7 +401,7 @@ func (s *Service) dropGone(ctx context.Context, seen map[string]bool) ([]string,
 	var ids []string
 	for _, row := range rows {
 		tg := Target{Source: Source(row.Source), WorkspaceID: row.WorkspaceID, Name: row.Name}
-		if seen[tg.key()] || s.origin(tg.Source) == nil || !s.reachable(ctx, tg) {
+		if seen[tg.key()] || s.origin(tg.Source, tg.WorkspaceID) == nil || !s.reachable(ctx, tg) {
 			continue
 		}
 		if old, e := snapshotOf(row); e == nil && s.observer != nil {
@@ -393,11 +418,17 @@ func (s *Service) dropGone(ctx context.Context, seen map[string]bool) ([]string,
 	return ids, nil
 }
 
-func (s *Service) origin(src Source) Origin {
+// origin finds the origin of a source. An installed template has the level
+// of its workspace id.
+func (s *Service) origin(src Source, workspaceID string) Origin {
 	for _, o := range s.origins {
-		if o.Kind() == src {
-			return o
+		if o.Kind() != src {
+			continue
 		}
+		if io, ok := o.(*installedOrigin); ok && (io.level == SourceWorkspace) != (workspaceID != "") {
+			continue
+		}
+		return o
 	}
 	return nil
 }
@@ -426,8 +457,11 @@ func (s *Service) read(ctx context.Context, o Origin, ws, name string) (*Templat
 	io, external := o.(idOrigin)
 	t, err := loadFS(fsys, name, external)
 	t.Source, t.Dir, t.ReadOnly = o.Kind(), dir, o.ReadOnly()
-	if o.Kind() == SourceWorkspace {
-		t.WorkspaceID = ws
+	t.WorkspaceID, _ = scopeOf(o, ws)
+	if d, ok := o.(decorator); ok {
+		if err := d.decorate(ctx, ws, t); err != nil {
+			return t, err
+		}
 	}
 	if external {
 		id, idErr := io.templateID(ctx, ws, name)
@@ -501,7 +535,7 @@ func (s *Service) dropRow(ctx context.Context, row *store.TemplateRow) error {
 
 func (s *Service) syncTarget(ctx context.Context, tg Target) (*Template, bool, error) {
 	tg = tg.norm()
-	o := s.origin(tg.Source)
+	o := s.origin(tg.Source, tg.WorkspaceID)
 	if o == nil {
 		return nil, false, ErrNotFound
 	}

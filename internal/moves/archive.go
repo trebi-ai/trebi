@@ -168,6 +168,7 @@ var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written in
 	{"connection_hooks", "connections are per machine"},
 	{"connection_stats", "connections are per machine"},
 	{"connector_installs", "connector programs are per machine"},
+	{"template_installs", "template packages are per machine"},
 	{"connector_package_holds", "connector programs are per machine"},
 	{"webhook_deliveries", "connections are per machine"},
 	{"harness_files", "harness setup is per machine"},

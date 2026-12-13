@@ -354,7 +354,7 @@ func (s *Service) templateStamp(ctx context.Context, workspaceID string) string 
 	}
 	var parts []string
 	for _, row := range rows {
-		if row.Source != string(templates.SourceWorkspace) || row.WorkspaceID == workspaceID {
+		if row.WorkspaceID == "" || row.WorkspaceID == workspaceID {
 			parts = append(parts, row.ID+"@"+strconv.Itoa(row.Revision))
 		}
 	}

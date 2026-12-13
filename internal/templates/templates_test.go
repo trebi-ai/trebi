@@ -388,7 +388,7 @@ func TestOriginSeams(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	o := &fakeOrigin{fsys: fstest.MapFS{"TEMPLATE.md": {Data: []byte("---\nid: tpl_bbbbbbbbbb\ntitle: Pkg\nfrom:\n  source: x\n---\n")}}}
-	e.svc.origins = append(e.svc.origins, o)
+	e.svc.origins = append([]Origin{o}, e.svc.origins...)
 
 	tpl, err := e.svc.Get(ctx, "", "installed", "pkg")
 	if err != nil || tpl.ID != "tpl_aaaaaaaaaa" || tpl.From != nil || !tpl.ReadOnly {

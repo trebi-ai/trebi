@@ -1,6 +1,7 @@
 package alerts
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"hash/crc32"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
@@ -21,6 +23,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/trebi-ai/trebi/internal/waittest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -882,5 +885,69 @@ func TestDoctorTemplateFindings(t *testing.T) {
 		if got[id] != v {
 			t.Errorf("finding %s = %q, want %q (all: %v)", id, got[id], v, got)
 		}
+	}
+}
+
+func TestDoctorTemplatePackages(t *testing.T) {
+	home.SetBase(t.TempDir())
+	t.Cleanup(func() { home.SetBase("") })
+	dir := t.TempDir()
+	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ws := workspaces.New(st)
+	tree := fstest.MapFS{"TEMPLATE.md": {Data: []byte("---\ntitle: W\n---\n\nbody\n")}}
+	tpl, err := templates.LoadFS(tree, "weekly")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := templates.Pack(&buf, tree, tpl.Manifest("1.0.0", nil)); err != nil {
+		t.Fatal(err)
+	}
+	chk, err := ws.Templates().CheckSource(t.Context(), templates.CheckRequest{Data: buf.Bytes()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.Templates().Import(t.Context(), templates.ImportOpts{CheckID: chk.ID, Scope: templates.SourceGlobal}); err != nil {
+		t.Fatal(err)
+	}
+	codes := func() map[string]string {
+		got := map[string]string{}
+		for _, f := range templatePackageFindings(t.Context(), st) {
+			got[f.ID] = f.Code + "/" + f.Severity
+		}
+		return got
+	}
+	if got := codes(); len(got) != 0 {
+		t.Fatalf("clean install: %v", got)
+	}
+	row, err := st.TemplateInstall(t.Context(), "", "weekly")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := filepath.Join(home.TemplatePackagesDir(), filepath.FromSlash(row.Package))
+	if err := os.WriteFile(filepath.Join(pkg, "template", "TEMPLATE.md"), []byte("---\ntitle: Changed\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := codes()["template-package-changed-global-weekly"]; got != "template_package_changed/error" {
+		t.Fatalf("changed: %v", codes())
+	}
+	if err := os.MkdirAll(filepath.Join(home.TemplatesDir(), "weekly"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home.TemplatesDir(), "weekly", "TEMPLATE.md"), []byte("---\ntitle: Own\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := codes()["template-name-clash-global-weekly"]; got != "template_name_clash/warn" {
+		t.Fatalf("clash: %v", codes())
+	}
+	if err := os.RemoveAll(pkg); err != nil {
+		t.Fatal(err)
+	}
+	if got := codes()["template-package-missing-global-weekly"]; got != "template_package_missing/error" {
+		t.Fatalf("missing: %v", codes())
 	}
 }

@@ -45,7 +45,7 @@ type SaveOpts struct {
 
 // dirOf finds the origin and the root folder of a source that the user owns.
 func (s *Service) dirOf(ctx context.Context, src Source, ws string) (*dirOrigin, string, error) {
-	o := s.origin(src)
+	o := s.origin(src, ws)
 	if o == nil {
 		return nil, "", fmt.Errorf("%w: %q", ErrBadSource, src)
 	}
@@ -102,6 +102,9 @@ func (s *Service) Create(ctx context.Context, o CreateOpts) (*Template, error) {
 	}
 	if err := ValidName(tg.Name); err != nil {
 		return nil, err
+	}
+	if s.installTaken(ctx, tg) {
+		return nil, ErrExists
 	}
 	content := []byte(o.Content)
 	if o.Content == "" {
@@ -160,11 +163,14 @@ func (s *Service) Copy(ctx context.Context, o CopyOpts) (*Template, error) {
 	if err := ValidName(to.Name); err != nil {
 		return nil, err
 	}
+	if s.installTaken(ctx, to) {
+		return nil, ErrExists
+	}
 	from, err := s.Get(ctx, o.FromWorkspaceID, o.FromSource, o.Name)
 	if err != nil {
 		return nil, err
 	}
-	fsys, _, err := s.origin(from.Source).Open(ctx, from.WorkspaceID, from.Name)
+	fsys, _, err := s.origin(from.Source, from.WorkspaceID).Open(ctx, from.WorkspaceID, from.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +191,7 @@ func (s *Service) Copy(ctx context.Context, o CopyOpts) (*Template, error) {
 	if err != nil {
 		return nil, err
 	}
-	if data, err = setFrontmatterKey(data, "from", From{Source: string(from.Source), Name: from.Name, Revision: from.Revision}); err != nil {
+	if data, err = setFrontmatterKey(data, "from", from.copyFrom()); err != nil {
 		return nil, err
 	}
 	if data, err = job.WithID(data, NewID()); err != nil {
@@ -202,6 +208,26 @@ func (s *Service) Copy(ctx context.Context, o CopyOpts) (*Template, error) {
 	}
 	t, _, err := s.sync(ctx, do, to.WorkspaceID, to.Name)
 	return t, err
+}
+
+// installTaken reports whether an install holds the name at the level of a
+// target that the user owns.
+func (s *Service) installTaken(ctx context.Context, t Target) bool {
+	_, err := s.st.TemplateInstall(ctx, t.norm().WorkspaceID, t.Name)
+	return err == nil
+}
+
+// copyFrom is the from key of a copy of t. A copy of an installed template
+// also says which version and kind it came from.
+func (t *Template) copyFrom() From {
+	f := From{Source: string(t.Source), Name: t.Name, Revision: t.Revision}
+	if in := t.Install; in != nil {
+		f.Version, f.Kind = in.Version, string(in.Kind)
+		if in.Link != nil {
+			f.URL = in.Link.URL()
+		}
+	}
+	return f
 }
 
 // copyFolder copies the regular files of fsys into dir. A name that starts
@@ -681,7 +707,7 @@ func (s *Service) Patch(ctx context.Context, t Target, o PatchOpts) (*Template, 
 // embedded official template.
 func (s *Service) Files(ctx context.Context, t Target) (fs.FS, error) {
 	t = t.norm()
-	o := s.origin(t.Source)
+	o := s.origin(t.Source, t.WorkspaceID)
 	if o == nil {
 		return nil, fmt.Errorf("%w: %q", ErrBadSource, t.Source)
 	}
@@ -694,7 +720,7 @@ func (s *Service) Files(ctx context.Context, t Target) (fs.FS, error) {
 // implements Remover uninstalls in place of the folder removal.
 func (s *Service) Delete(ctx context.Context, t Target) error {
 	t = t.norm()
-	o := s.origin(t.Source)
+	o := s.origin(t.Source, t.WorkspaceID)
 	if o == nil {
 		return fmt.Errorf("%w: %q", ErrBadSource, t.Source)
 	}

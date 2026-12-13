@@ -15,9 +15,9 @@ The `owner` field selects the file plane:
   job run writes only its own skills. `SKILL.md` itself is not writable here —
   use the `skill` tool `set` action.
 - `template`: set `name` to the template name. Set `scope` (`workspace`,
-  `global`, or `official`) when the name is in more than one source, and
-  `workspace` to find a workspace template. An `official` template is read
-  only; a write to it returns `conflict`. A write to a file of a template
+  `global`, `official`, or `installed`) when the name is in more than one
+  source, and `workspace` to find a workspace template. An `official` or
+  `installed` template is read only; a write to it returns `conflict`. A write to a file of a template
   changes the template, and every linked agent and job follows it.
 
 Content is text by default. For a binary file, `put` takes `encoding: "base64"`,
@@ -31,7 +31,7 @@ List files of one owner.
 - `workspace` (string, required for owner `workspace`; optional for `job` and `template`): workspace id.
 - `name` (string, required for owners `job`, `skill`, and `template`): job, skill, or template name.
 - `skill_scope`, `skill_owner` (string, optional): pick one skill of the name for owner `skill`.
-- `scope` (string, optional): pick one template of the name for owner `template`: `workspace`, `global`, or `official`.
+- `scope` (string, optional): pick one template of the name for owner `template`: `workspace`, `global`, `official`, or `installed` (read only).
 - `prefix` (string, optional): path prefix filter.
 - `recursive` (boolean, optional): add a row per folder, marked `dir: true`, so the tree shape is visible. Files are always listed at full depth.
 - `children` (boolean, optional): list only the files and folders directly in the `prefix` folder (the root when empty). Folders come first, and each folder row has `items`, the count of its direct children. Use it to browse a large folder: a full-depth list can fill its pages with one big folder.
@@ -44,7 +44,7 @@ Read one file, or its metadata.
 - `workspace` (string, required for owner `workspace`; optional for `job` and `template`): workspace id.
 - `name` (string, required for owners `job`, `skill`, and `template`): job, skill, or template name.
 - `skill_scope`, `skill_owner` (string, optional): pick one skill of the name for owner `skill`.
-- `scope` (string, optional): pick one template of the name for owner `template`: `workspace`, `global`, or `official`.
+- `scope` (string, optional): pick one template of the name for owner `template`: `workspace`, `global`, `official`, or `installed` (read only).
 - `path` (string, required): file path relative to the owner root.
 - `stat` (boolean, optional): return JSON metadata instead of content.
 - `max_bytes` (number, optional): cap the body at this size; default 64 KB. A cut body returns `{"content": "…", "truncated": true}`.
@@ -56,7 +56,7 @@ Write one text file.
 - `workspace` (string, required for owner `workspace`; optional for `job` and `template`): workspace id.
 - `name` (string, required for owners `job`, `skill`, and `template`): job, skill, or template name.
 - `skill_scope`, `skill_owner` (string, optional): pick one skill of the name for owner `skill`.
-- `scope` (string, optional): pick one template of the name for owner `template`: `workspace`, `global`, or `official`.
+- `scope` (string, optional): pick one template of the name for owner `template`: `workspace`, `global`, `official`, or `installed` (read only).
 - `path` (string, required): file path relative to the owner root.
 - `content` (string, required): full file text.
 - `if_match` (string, optional): current revision; a stale value returns 412.
@@ -68,7 +68,7 @@ Delete one file. Destructive.
 - `workspace` (string, required for owner `workspace`; optional for `job` and `template`): workspace id.
 - `name` (string, required for owners `job`, `skill`, and `template`): job, skill, or template name.
 - `skill_scope`, `skill_owner` (string, optional): pick one skill of the name for owner `skill`.
-- `scope` (string, optional): pick one template of the name for owner `template`: `workspace`, `global`, or `official`.
+- `scope` (string, optional): pick one template of the name for owner `template`: `workspace`, `global`, `official`, or `installed` (read only).
 - `path` (string, required): file path relative to the owner root.
 - `if_match` (string, optional): current revision; a stale value returns 412.
 - `confirm` (boolean, required for a workspace file): ask the user first. Without it the call returns `validation` with `details.confirm_required`.
@@ -79,7 +79,7 @@ Make one empty folder, with its parent folders. The folder stays when it has no 
 - `workspace` (string, required for owner `workspace`; optional for `job` and `template`): workspace id.
 - `name` (string, required for owners `job`, `skill`, and `template`): job, skill, or template name.
 - `skill_scope`, `skill_owner` (string, optional): pick one skill of the name for owner `skill`.
-- `scope` (string, optional): pick one template of the name for owner `template`: `workspace`, `global`, or `official`.
+- `scope` (string, optional): pick one template of the name for owner `template`: `workspace`, `global`, `official`, or `installed` (read only).
 - `path` (string, required): folder path relative to the owner root.
 
 ### move
@@ -88,7 +88,7 @@ Rename or move one file or one folder in the same owner. The daemon makes the pa
 - `workspace` (string, required for owner `workspace`; optional for `job` and `template`): workspace id.
 - `name` (string, required for owners `job`, `skill`, and `template`): job, skill, or template name.
 - `skill_scope`, `skill_owner` (string, optional): pick one skill of the name for owner `skill`.
-- `scope` (string, optional): pick one template of the name for owner `template`: `workspace`, `global`, or `official`.
+- `scope` (string, optional): pick one template of the name for owner `template`: `workspace`, `global`, `official`, or `installed` (read only).
 - `from` (string, required): current path relative to the owner root.
 - `to` (string, required): new path relative to the owner root. A folder cannot move into itself.
 - `overwrite` (boolean, optional): replace a file at `to`. Without it, a path at `to` returns `conflict`. A folder at `to` is never replaced.
@@ -100,7 +100,7 @@ Delete one folder and all the files in it. Destructive.
 - `workspace` (string, required for owner `workspace`; optional for `job` and `template`): workspace id.
 - `name` (string, required for owners `job`, `skill`, and `template`): job, skill, or template name.
 - `skill_scope`, `skill_owner` (string, optional): pick one skill of the name for owner `skill`.
-- `scope` (string, optional): pick one template of the name for owner `template`: `workspace`, `global`, or `official`.
+- `scope` (string, optional): pick one template of the name for owner `template`: `workspace`, `global`, `official`, or `installed` (read only).
 - `path` (string, required): folder path relative to the owner root.
 - `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required`, and the message gives the count of files that the delete removes.
 

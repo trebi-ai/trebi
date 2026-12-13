@@ -44,6 +44,9 @@ func templateActions() map[string]Action {
 		"create":     act("POST /v1/templates", Input{"scope": "workspace", "workspace": "ws1", "name": "sales-rep", "title": "Sales rep", "description": "Follows up leads.", "content": "---\ntitle: Sales rep\n---\n\nFollow up leads.\n"}, Input.templateCreate),
 		"copy":       act("POST /v1/templates/{name}/copy", Input{"name": "sales-rep", "scope": "official", "workspace": "ws1", "to": "workspace", "new_name": "my-sales-rep"}, Input.templateCopy),
 		"export":     act("POST /v1/templates/{name}/export", Input{"name": "sales-rep", "scope": "workspace", "workspace": "ws1", "path": "share/sales-rep.trebi-template", "version": "1.0.0"}, Input.templateExport),
+		"check":      actSamples("POST /v1/templates/sources/check", Input{"url": "https://github.com/acme/templates/tree/main/sales-rep"}, []Input{{"path": "share/sales-rep.trebi-template", "workspace": "ws1"}}, Input.templateCheck),
+		"check_get":  act("GET /v1/templates/sources/check/{id}", Input{"check_id": "chk_01j9z8x7q6"}, Input.templateCheckGet),
+		"import":     actSamples("POST /v1/templates/import", Input{"check_id": "chk_01j9z8x7q6", "scope": "workspace", "workspace": "ws1", "name": "sales-rep"}, []Input{{"url": "https://github.com/acme/templates/tree/main/sales-rep", "scope": "global"}}, Input.templateImport),
 		"set":        act("PUT /v1/templates/{name}", Input{"name": "sales-rep", "workspace": "ws1", "content": "---\ntitle: Sales rep\n---\n\nFollow up leads.\n", "jobs": map[string]any{"weekly": "---\ntitle: Weekly\n---\n\nSend the report.\n", "old": nil}, "confirm": true}, Input.templateSet),
 		"patch":      act("PATCH /v1/templates/{name}", Input{"name": "sales-rep", "workspace": "ws1", "title": "Sales rep"}, Input.templatePatch),
 		"delete":     del("DELETE /v1/templates/{name}", Input{"name": "sales-rep", "scope": "workspace", "workspace": "ws1", "confirm": true}, Input.templateDelete),
@@ -168,6 +171,48 @@ func (in Input) templateExport() (request.HTTPRequest, error) {
 		}
 	}
 	return request.TemplateExportTo(request.TemplateRef{Name: v[0], Scope: v[1], Workspace: v[2]}, w[1], v[2], w[0]), nil
+}
+
+// templateCheck builds the check request: a link, or a bundle file in a
+// workspace.
+func (in Input) templateCheck() (request.HTTPRequest, error) {
+	v, err := in.strs("url", "path", "workspace")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	switch {
+	case v[0] != "" && v[1] != "":
+		return request.HTTPRequest{}, fmt.Errorf("give %q or %q, not both", "url", "path")
+	case v[0] != "":
+		return request.TemplateCheckURL(v[0]), nil
+	case v[1] == "" || v[2] == "":
+		return request.HTTPRequest{}, fmt.Errorf("give %q, or %q with %q", "url", "path", "workspace")
+	}
+	return request.TemplateCheckPath(v[2], v[1]), nil
+}
+
+// templateCheckGet builds the check_get request.
+func (in Input) templateCheckGet() (request.HTTPRequest, error) {
+	id, err := in.reqStr("check_id")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	return request.TemplateCheckGet(id), nil
+}
+
+// templateImport builds the import request. The source is a check or a link.
+func (in Input) templateImport() (request.HTTPRequest, error) {
+	v, err := in.strs("check_id", "url", "scope", "workspace", "name")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	if (v[0] == "") == (v[1] == "") {
+		return request.HTTPRequest{}, fmt.Errorf("give %q or %q", "check_id", "url")
+	}
+	if v[2] == "" {
+		return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "scope")
+	}
+	return request.TemplateImport(request.TemplateImportOpts{CheckID: v[0], URL: v[1], Scope: v[2], Workspace: v[3], Name: v[4]}), nil
 }
 
 // templateSet builds the set request.

@@ -17,13 +17,15 @@ import (
 
 // Source says where a template folder lives. A workspace template is
 // narrower than a global one, and a global one is narrower than an official
-// one.
+// one. An installed template came from outside. It has the level of its
+// install: a workspace id for one workspace, empty for all.
 type Source string
 
 // Sources.
 const (
 	SourceWorkspace Source = "workspace"
 	SourceGlobal    Source = "global"
+	SourceInstalled Source = "installed"
 	SourceOfficial  Source = "official"
 )
 
@@ -55,6 +57,20 @@ type idOrigin interface {
 // removal of a folder. A read-only origin without it gives ErrReadOnly.
 type Remover interface {
 	Remove(ctx context.Context, workspaceID, name string) error
+}
+
+// decorator is an optional seam of an Origin. decorate sets the fields that
+// the origin knows, such as the trust, on a template that it opened.
+type decorator interface {
+	decorate(ctx context.Context, workspaceID string, t *Template) error
+}
+
+// scopedOrigin is an optional seam of an Origin that holds the templates of
+// one workspace. scope gives the workspace id of the Target for the
+// workspace id of a call, and false when the call names no workspace. An
+// Origin without it is not tied to a workspace.
+type scopedOrigin interface {
+	scope(workspaceID string) (string, bool)
 }
 
 // dirOrigin is a source of folders on disk that the user owns.
@@ -182,4 +198,36 @@ func newWorkspaceOrigin(roots Roots) *dirOrigin {
 
 func newGlobalOrigin() *dirOrigin {
 	return &dirOrigin{kind: SourceGlobal, root: func(context.Context, string) (string, error) { return home.TemplatesDir(), nil }}
+}
+
+// scopeOf gives the workspace id that a Target of o carries, and false when o
+// cannot hold a template for the call.
+func scopeOf(o Origin, workspaceID string) (string, bool) {
+	if so, ok := o.(scopedOrigin); ok {
+		return so.scope(workspaceID)
+	}
+	return "", true
+}
+
+// perWorkspace reports whether o holds the templates of single workspaces.
+func perWorkspace(o Origin) bool {
+	so, ok := o.(scopedOrigin)
+	if !ok {
+		return false
+	}
+	ws, _ := so.scope("ws")
+	return ws != ""
+}
+
+func (o *dirOrigin) scope(ws string) (string, bool) {
+	if o.kind == SourceWorkspace {
+		return ws, ws != ""
+	}
+	return "", true
+}
+
+// decorate marks the template as official.
+func (officialOrigin) decorate(_ context.Context, _ string, t *Template) error {
+	t.Trust = TrustOfficial
+	return nil
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -47,6 +48,7 @@ func CollectAgentDoctorFindings(st *store.Store, sk *skills.Service, actions Act
 	}
 	out := make([]DoctorFinding, 0)
 	out = append(out, agentKitFindings(st, sk, actions)...)
+	out = append(out, templatePackageFindings(context.Background(), st)...)
 	out = append(out, agentWriteFindings(context.Background(), st.DB())...)
 	out = append(out, harnessOffFindings(context.Background(), st.DB(), cfg)...)
 	if len(out) == 0 {
@@ -600,6 +602,25 @@ func templateFindings(wsID, short, kind string, parsed *job.Job) []DoctorFinding
 		default:
 			f.ID = id
 			f.Message = fmt.Sprintf("%s %s: %s Fix the link, or unlink the %s.", kind, short, is.Message, kind)
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// templatePackageFindings reports the installed templates whose package
+// folder is gone or changed, and the install that a folder of the user
+// hides. The advice is in Message, because no automatic fix exists.
+func templatePackageFindings(ctx context.Context, st *store.Store) []DoctorFinding {
+	var out []DoctorFinding
+	for _, p := range workspaces.New(st).Templates().VerifyPackages(ctx) {
+		level := p.Install.WorkspaceID
+		if level == "" {
+			level = "global"
+		}
+		f := DoctorFinding{ID: strings.ReplaceAll(p.Code, "_", "-") + "-" + level + "-" + p.Install.Name, Severity: "error", Code: p.Code, Message: p.Message}
+		if p.Code == templates.CodeNameClash {
+			f.Severity = "warn"
 		}
 		out = append(out, f)
 	}

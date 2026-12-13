@@ -6,7 +6,7 @@ Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error
 
 A template is a folder with `TEMPLATE.md` (front matter and instructions), `jobs/<job>/JOB.md`, `skills/`, and `MEMORY.md`. An agent or a job that follows a template is linked: it reads the template at each launch, so one edit changes every linked agent. The agent keeps its own notes and its input values. Use the `agent` tool `link` to link an agent.
 
-A template has one of three sources. `workspace` is `<workspace>/templates/<name>/`. `global` is `~/.trebi/templates/<name>/`. `official` ships with Trebi and is read only: a write returns `conflict` with `details.read_only: true`. When a name is in more than one source, the narrowest wins: workspace, then global, then official. Set `scope` to pick one. Set `workspace` to find a workspace template.
+A template has one of four sources. `workspace` is `<workspace>/templates/<name>/`. `global` is `~/.trebi/templates/<name>/`. `official` ships with Trebi and is read only: a write returns `conflict` with `details.read_only: true`. `installed` is a template that a user imported from a file or a link. It is pinned to one version and read only. It lives at one level: one workspace, or all workspaces. When a name is in more than one source, the narrowest wins: workspace, then installed in the workspace, then global, then installed for all, then official. Set `scope` to pick one. Set `workspace` to find a workspace template.
 
 The name uses lowercase letters, digits, and hyphens, up to 64 characters. The names `catalog`, `sources`, `import`, and `check-updates` are reserved. Each template has an `id` (`tpl_` and ten hex digits) and a `revision` that grows when its content changes. `hash` is the current content hash.
 
@@ -15,6 +15,8 @@ A change to a template that agents follow can change their next run. A removal o
 ## Share a template
 
 `export` packs a template into one bundle file: a `.trebi-template` archive in the `trebi-template/1` format. The bundle holds `manifest.json` and the template files. It leaves out the ids, the `from` key, input values, agent memory, contacts, and secrets. The export stops with `validation` and `details.path` when a file holds a stored secret value. The version is the `version` input, then the `version` of `trebi-template.yaml` in the template folder, then `0.0.<revision>`.
+
+`check` reads a bundle file or a GitHub link into a staging folder and reports what an import does. It starts nothing and installs nothing. The reply has an `id` (`chk_…`), the `manifest`, `trust`, `updates`, `needs` (the connectors that the template names, with `installed` and `in_catalog`), `conflicts` (the templates that hold the name), `results` (the check rows), and `can_import`. `trust` is always `community` for a file or a link: **Trebi did not review it**. The `id` stays valid for one hour. `import` installs the check. Ask the user before you import. The installed template stays read only. To change it, `copy` it into a workspace. To remove it, call `delete` with `scope` `installed` and `confirm`: the agents and jobs that follow it become own copies. An installed template also takes the `file` tool with `scope` `installed`, to read its files.
 
 ## Actions
 
@@ -55,6 +57,24 @@ Pack a template into a bundle and write it into a workspace folder. The call nev
 - `path` (string, required): file path inside the workspace, for example `share/sales-rep.trebi-template`.
 - `version` (string, optional): semantic version, for example `1.0.0`.
 
+### check
+Check a bundle file or a GitHub link before an import. Give `url`, or `path` with `workspace`. A bad bundle returns `validation` with `details.results`. A file that is too large returns `too_large`. A link that does not exist returns `not_found`.
+- `url` (string, optional): GitHub link to a template folder or to a repository with one.
+- `path` (string, optional): path of a `.trebi-template` file inside the workspace; use it with `workspace`.
+- `workspace` (string, optional): workspace id of the file `path`.
+
+### check_get
+Read a stored check again. An expired check returns `not_found`.
+- `check_id` (string, required): `id` of a `check` reply.
+
+### import
+Install a template from a check or from a link. A link is checked first. A name that is taken at the level returns `conflict` with `details.conflict`; set `name` to install under another name. An expired check returns `not_found`: check again.
+- `check_id` (string, optional): `id` of a `check` reply; give this or `url`.
+- `url` (string, optional): GitHub link; give this or `check_id`.
+- `scope` (string, required): `workspace` or `global`; the level of the install.
+- `workspace` (string, optional): workspace id; required for scope `workspace`.
+- `name` (string, optional): name of the install; the default is the name in the manifest.
+
 ### set
 Write TEMPLATE.md and job files in one atomic call. Linked agents see one revision. A job text sets or replaces `jobs/<job>/JOB.md`. A null job removes the job and needs `confirm`. A bad file stops the whole call and nothing changes.
 - `name` (string, required): template name.
@@ -82,9 +102,9 @@ Change keys of the TEMPLATE.md front matter and its instructions. Give at least 
 - `if_match` (string, optional): `hash` from `show`; a stale value returns 412.
 
 ### delete
-Delete a template folder. Destructive. The agents and jobs that follow it become own copies first.
+Delete a template folder, or uninstall an installed template. Destructive. The agents and jobs that follow it become own copies first.
 - `name` (string, required): template name.
-- `scope` (string, optional): `workspace` or `global`.
+- `scope` (string, optional): `workspace`, `global`, or `installed`.
 - `workspace` (string, optional): workspace id.
 - `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required` and `used_by`, which names what becomes an own copy.
 

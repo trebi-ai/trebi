@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -34,7 +36,7 @@ func templateCommand() *cli.Command {
 		Name:  "template",
 		Usage: "agent templates: folders that linked agents and jobs follow",
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "scope", Usage: "workspace, global, or official; picks the template when a name is in more than one source"},
+			&cli.StringFlag{Name: "scope", Usage: "workspace, global, installed, or official; picks the template when a name is in more than one source"},
 		},
 		Commands: []*cli.Command{
 			{
@@ -84,6 +86,26 @@ func templateCommand() *cli.Command {
 				Action: runTemplateExport,
 			},
 			{
+				Name: "check", ArgsUsage: "<file|link>", Usage: "check a bundle file or a GitHub link before you import it; nothing is installed",
+				Flags: []cli.Flag{
+					templateWorkspaceFlag(),
+					&cli.StringFlag{Name: "id", Usage: "show the stored check with this id"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: runTemplateCheck,
+			},
+			{
+				Name: "import", ArgsUsage: "<file|link>", Usage: "install a template from a bundle file or a GitHub link; it stays read-only",
+				Flags: []cli.Flag{
+					templateWorkspaceFlag(),
+					&cli.BoolFlag{Name: "global", Usage: "install for all workspaces"},
+					&cli.StringFlag{Name: "as", Usage: "install under another name"},
+					yesFlag("install with no question"),
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: runTemplateImport,
+			},
+			{
 				Name: "lint", ArgsUsage: "<folder|file>", Usage: "check a template folder or a bundle file; works with no daemon",
 				Flags:  []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
 				Action: runTemplateLint,
@@ -114,7 +136,7 @@ func templateCommand() *cli.Command {
 				Action: runTemplatePatch,
 			},
 			{
-				Name: "delete", ArgsUsage: "<name>", Usage: "delete a template; agents and jobs that follow it become own copies",
+				Name: "delete", ArgsUsage: "<name>", Usage: "delete a template, or uninstall one with --scope installed; agents and jobs that follow it become own copies",
 				Flags:  []cli.Flag{templateWorkspaceFlag(), yesFlag("required; deletes the template folder")},
 				Action: runTemplateDelete,
 			},
@@ -296,6 +318,197 @@ func runTemplateCopy(_ context.Context, c *cli.Command) error {
 	}
 	fmt.Fprintf(outWriter(c), "copied to %s (%s)\n", mapStr(out, "name"), mapStr(out, "source"))
 	return nil
+}
+
+// checkView is the part of a template check that the CLI prints.
+type checkView struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	URL       string `json:"url"`
+	Trust     string `json:"trust"`
+	Updates   string `json:"updates"`
+	CanImport bool   `json:"can_import"`
+	Manifest  *struct {
+		Name      string `json:"name"`
+		Title     string `json:"title"`
+		Version   string `json:"version"`
+		Publisher string `json:"publisher"`
+	} `json:"manifest"`
+	Needs []struct {
+		Name      string `json:"name"`
+		Installed bool   `json:"installed"`
+		InCatalog bool   `json:"in_catalog"`
+	} `json:"needs"`
+	Conflicts []struct {
+		Scope       string `json:"scope"`
+		WorkspaceID string `json:"workspace_id"`
+	} `json:"conflicts"`
+	Results []templates.CheckResult `json:"results"`
+	Found   []string                `json:"found"`
+}
+
+// checkSource sends a bundle file or a link to the check route.
+func checkSource(c *cli.Command, client *APIClient, arg string) (checkView, map[string]any, error) {
+	req := request.TemplateCheckURL(arg)
+	if info, err := os.Stat(arg); err == nil && info.Mode().IsRegular() {
+		data, err := os.ReadFile(arg)
+		if err != nil {
+			return checkView{}, nil, err
+		}
+		req = request.TemplateCheckFile(workspaceFlag(c), filepath.Base(arg), data)
+	}
+	return fetchCheck(client, req)
+}
+
+func fetchCheck(client *APIClient, req request.HTTPRequest) (checkView, map[string]any, error) {
+	var raw map[string]any
+	if err := client.DoHTTP(req, &raw); err != nil {
+		return checkView{}, nil, checkFailedErr(err)
+	}
+	b, _ := json.Marshal(raw)
+	var v checkView
+	if err := json.Unmarshal(b, &v); err != nil {
+		return checkView{}, nil, err
+	}
+	return v, raw, nil
+}
+
+// checkFailedErr turns the results of a refused bundle into one line each.
+func checkFailedErr(err error) error {
+	msg := err.Error()
+	i := strings.Index(msg, `{"error"`)
+	if i < 0 {
+		return err
+	}
+	var env struct {
+		Error struct {
+			Message string `json:"message"`
+			Details struct {
+				Results []templates.CheckResult `json:"results"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(msg[i:]), &env) != nil || len(env.Error.Details.Results) == 0 {
+		return err
+	}
+	var b strings.Builder
+	b.WriteString(env.Error.Message)
+	for _, r := range env.Error.Details.Results {
+		fmt.Fprintf(&b, "\n%s: %s: %s", r.Status, r.Check, r.Message)
+	}
+	return errors.New(b.String())
+}
+
+func (v checkView) print(w io.Writer) {
+	if v.Manifest != nil {
+		fmt.Fprintf(w, "%s %s (%s)\n", v.Manifest.Name, v.Manifest.Version, cmp.Or(v.Manifest.Publisher, "unknown publisher"))
+	}
+	fmt.Fprintf(w, "Trust: %s. Not reviewed by Trebi. Updates: %s.\n", v.Trust, v.Updates)
+	for _, n := range v.Needs {
+		state := "missing"
+		switch {
+		case n.Installed:
+			state = "installed"
+		case n.InCatalog:
+			state = "in the catalog"
+		}
+		fmt.Fprintf(w, "Needs connector %s: %s\n", n.Name, state)
+	}
+	for _, r := range v.Results {
+		if r.Status != templates.ResultPass {
+			fmt.Fprintf(w, "%s: %s: %s\n", r.Status, r.Check, r.Message)
+		}
+	}
+	for _, f := range v.Found {
+		fmt.Fprintf(w, "Found a template in %s\n", f)
+	}
+}
+
+func runTemplateCheck(_ context.Context, c *cli.Command) error {
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var v checkView
+	var raw map[string]any
+	if id := c.String("id"); id != "" {
+		v, raw, err = fetchCheck(client, request.TemplateCheckGet(id))
+	} else if c.Args().Len() == 1 {
+		v, raw, err = checkSource(c, client, c.Args().First())
+	} else {
+		return fmt.Errorf("usage: trebi template check <file|link> | --id <check id>")
+	}
+	if err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		if err := encodeJSON(c, raw); err != nil {
+			return err
+		}
+	} else {
+		v.print(outWriter(c))
+		fmt.Fprintf(outWriter(c), "Check %s: %s\n", v.ID, map[bool]string{true: "can import", false: "cannot import"}[v.CanImport])
+	}
+	if !v.CanImport {
+		return cli.Exit("", 1)
+	}
+	return nil
+}
+
+func runTemplateImport(_ context.Context, c *cli.Command) error {
+	if c.Args().Len() != 1 {
+		return fmt.Errorf("usage: trebi template import <file|link> [--workspace <ws> | --global] [--as <name>] [--yes]")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	v, _, err := checkSource(c, client, c.Args().First())
+	if err != nil {
+		return err
+	}
+	w := outWriter(c)
+	if !c.Bool("json") {
+		v.print(w)
+	}
+	if !v.CanImport {
+		return cli.Exit("template cannot import", 1)
+	}
+	opts := request.TemplateImportOpts{CheckID: v.ID, Scope: "workspace", Workspace: workspaceFlag(c), Name: c.String("as")}
+	switch {
+	case c.Bool("global"):
+		opts.Scope, opts.Workspace = "global", ""
+	case opts.Workspace == "":
+		return fmt.Errorf("workspace required: give --workspace or --global")
+	}
+	if !c.Bool("yes") && !askTemplateImport(c, opts.Scope) {
+		return cli.Exit("import cancelled", 1)
+	}
+	var out map[string]any
+	if err := client.DoHTTP(request.TemplateImport(opts), &out); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, out)
+	}
+	fmt.Fprintf(w, "installed template %s (%s)\n", mapStr(out, "name"), opts.Scope)
+	return nil
+}
+
+// askTemplateImport asks once before a template from outside is installed.
+func askTemplateImport(c *cli.Command, scope string) bool {
+	var in io.Reader = os.Stdin
+	if c.Root().Reader != nil {
+		in = c.Root().Reader
+	}
+	var ew io.Writer = os.Stderr
+	if c.Root().ErrWriter != nil {
+		ew = c.Root().ErrWriter
+	}
+	fmt.Fprintf(ew, "Trebi did not review this template. Install it as %s? [y/N] ", scope)
+	line, _ := bufio.NewReader(in).ReadString('\n') // EOF reads as no
+	answer := strings.ToLower(strings.TrimSpace(line))
+	return answer == "y" || answer == "yes"
 }
 
 func runTemplateExport(_ context.Context, c *cli.Command) error {

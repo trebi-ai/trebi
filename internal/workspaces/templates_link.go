@@ -1061,7 +1061,7 @@ func (s *Service) TemplateUsers(ctx context.Context, templateID string) (*Users,
 		}
 	}
 	where, args := "j.kind='job' AND substr(j.unlinked_ref, 1, ?) = ?", []any{len(t.Name) + 1, t.Name + "/"}
-	if t.Source == templates.SourceWorkspace {
+	if t.WorkspaceID != "" {
 		where, args = where+" AND j.workspace_id=?", append(args, t.WorkspaceID)
 	}
 	if u.UnlinkedJobs, err = s.templateRows(ctx, where, args...); err != nil {
@@ -1134,8 +1134,10 @@ func (s *Service) TemplateDeleted(ctx context.Context, templateID string) error 
 // count.
 func (s *Service) TemplateGone(ctx context.Context, tg templates.Target) error {
 	wsID := ""
-	if tg.Source == templates.SourceWorkspace {
+	if tg.Source == templates.SourceWorkspace || tg.Source == templates.SourceInstalled {
 		wsID = tg.WorkspaceID
+	}
+	if tg.Source == templates.SourceWorkspace {
 		root, err := s.WorkspaceRoot(ctx, wsID)
 		if err != nil {
 			return nil //nolint:nilerr // an unknown workspace has no templates to drop
