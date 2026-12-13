@@ -6,7 +6,7 @@ description: The setup state, the defaults that need no screen, and how to run s
 
 # First-run setup
 
-The first run of Trebi has four steps: `you`, `ai`, `first_job`, and `done`. The state is one record with a `revision`. Read it before you change it.
+The first run of Trebi has five steps: `you`, `ai`, `first_job`, `agent`, and `done`. The state is one record with a `revision`. Read it before you change it.
 
 ```bash
 trebi setup status

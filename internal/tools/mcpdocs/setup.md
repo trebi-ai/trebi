@@ -1,6 +1,6 @@
 # setup
 
-Setup operations: read and change the first-run setup of Trebi. The setup has four steps: `you`, `ai`, `first_job`, and `done`. The state also holds the Home cards that the user hid, the first job, and the default workspace. Use this tool when the user asks to set up Trebi, to hide a Home card, or to run the setup again.
+Setup operations: read and change the first-run setup of Trebi. The setup has five steps: `you`, `ai`, `first_job`, `agent`, and `done`. The state also holds the Home cards that the user hid, the first job, and the default workspace. Use this tool when the user asks to set up Trebi, to hide a Home card, or to run the setup again.
 
 Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error envelope `{"error":{"code","message"}}` unchanged, with `isError: true`.
 
@@ -15,7 +15,7 @@ Read the setup state. A first run answers `step: you` and `revision: 0`.
 
 ### update
 Change the setup state. A field that you omit stays.
-- `step` (string, optional): `you`, `ai`, `first_job`, or `done`.
+- `step` (string, optional): `you`, `ai`, `first_job`, `agent`, or `done`.
 - `completed` (boolean, optional): `true` ends the setup and sets `step` to `done`, unless you give `step`. `false` clears `completed_at`.
 - `hide` (list, optional): Home cards to hide: `first_run`, `set_up`, `pro`.
 - `unhide` (list, optional): Home cards to show again.

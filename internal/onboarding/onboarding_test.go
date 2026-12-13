@@ -144,3 +144,25 @@ func openTest(t *testing.T) *store.Store {
 	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
+
+func TestPatchStepAgent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc := onboarding.New(openTest(t))
+	step := onboarding.StepAgent
+	st, err := svc.Update(ctx, onboarding.Patch{Step: &step})
+	if err != nil || st.Step != onboarding.StepAgent {
+		t.Fatalf("agent step: %+v %v", st, err)
+	}
+	if got, err := svc.Get(ctx); err != nil || got.Step != onboarding.StepAgent {
+		t.Fatalf("Get = %+v %v", got, err)
+	}
+	done := true
+	if st, err = svc.Update(ctx, onboarding.Patch{Completed: &done}); err != nil || st.Step != onboarding.StepDone || st.CompletedAt == nil {
+		t.Fatalf("completed: %+v %v", st, err)
+	}
+	bad := onboarding.Step("nope")
+	if _, err := svc.Update(ctx, onboarding.Patch{Step: &bad}); !errors.Is(err, onboarding.ErrInvalid) {
+		t.Fatalf("unknown step: %v", err)
+	}
+}
