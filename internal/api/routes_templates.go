@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"mime"
 	"net/http"
 	"path"
 	"slices"
@@ -30,6 +31,8 @@ func (s *Server) routeTemplates(mux *http.ServeMux) {
 		{"PATCH /v1/templates/{name}", s.handleTemplatePatch},
 		{"DELETE /v1/templates/{name}", s.handleTemplateDelete},
 		{"POST /v1/templates/{name}/copy", s.handleTemplateCopy},
+		{"GET /v1/templates/{name}/export", s.handleTemplateExport},
+		{"POST /v1/templates/{name}/export", s.handleTemplateExportTo},
 		{"POST /v1/templates/{name}/jobs", s.handleTemplateJobAdd},
 		{"PUT /v1/templates/{name}/jobs/{job}", s.handleTemplateJobPut},
 		{"DELETE /v1/templates/{name}/jobs/{job}", s.handleTemplateJobDelete},
@@ -41,7 +44,12 @@ func (s *Server) routeTemplates(mux *http.ServeMux) {
 // writeTemplateErr maps the errors of the templates service.
 func writeTemplateErr(w http.ResponseWriter, err error) {
 	var inv *templates.InvalidError
+	var secret *templates.SecretInFileError
 	switch {
+	case errors.As(err, &secret):
+		writeErrDetails(w, http.StatusUnprocessableEntity, "validation", err.Error(), map[string]any{"path": secret.Path})
+	case errors.Is(err, templates.ErrBadVersion):
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	case errors.Is(err, templates.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not_found", "template not found")
 	case errors.Is(err, templates.ErrExists):
@@ -77,6 +85,10 @@ func (s *Server) findTemplate(w http.ResponseWriter, r *http.Request, write bool
 		return nil, false
 	}
 	wsID, source := s.templateScope(r)
+	return s.lookupTemplate(w, r, wsID, source, write)
+}
+
+func (s *Server) lookupTemplate(w http.ResponseWriter, r *http.Request, wsID string, source templates.Source, write bool) (*templates.Template, bool) {
 	if source == templates.SourceWorkspace && wsID == "" {
 		writeErr(w, http.StatusBadRequest, "validation", "scope workspace needs a workspace")
 		return nil, false
@@ -358,6 +370,56 @@ func (s *Server) handleTemplateCopy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.templateReply(w, r, http.StatusCreated, t)
+}
+
+// handleTemplateExport sends the bundle of a template as a download.
+func (s *Server) handleTemplateExport(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.findTemplate(w, r, false)
+	if !ok {
+		return
+	}
+	data, m, err := s.ws.Templates().Export(r.Context(), targetOf(t), templates.ExportOpts{Version: r.URL.Query().Get("version")})
+	if err != nil {
+		writeTemplateErr(w, err)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/gzip")
+	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": m.Name + "-" + m.Version + ".trebi-template"}))
+	_, _ = w.Write(data)
+}
+
+type templateExportRequest struct {
+	Scope     string `json:"scope"`
+	Workspace string `json:"workspace"`
+	Path      string `json:"path"`
+	Version   string `json:"version"`
+}
+
+// handleTemplateExportTo writes the bundle of a template into a workspace.
+func (s *Server) handleTemplateExportTo(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyAgentScope(w, r) {
+		return
+	}
+	var body templateExportRequest
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	wsID := s.workspaceID(r.Context(), body.Workspace)
+	if wsID == "" || strings.TrimSpace(body.Path) == "" {
+		writeErr(w, http.StatusBadRequest, "validation", "workspace and path are required")
+		return
+	}
+	t, ok := s.lookupTemplate(w, r, wsID, templates.Source(strings.TrimSpace(body.Scope)), false)
+	if !ok {
+		return
+	}
+	res, err := s.ws.Templates().ExportTo(r.Context(), targetOf(t), templates.ExportOpts{Version: body.Version}, wsID, body.Path)
+	if err != nil {
+		writeTemplateErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, res)
 }
 
 type templateJobAddRequest struct {

@@ -4769,6 +4769,26 @@ func TemplateList(workspace, source, q string) HTTPRequest {
 // TemplateGet builds GET /v1/templates/{name}.
 func TemplateGet(r TemplateRef) HTTPRequest { return HTTPRequest{Method: "GET", Path: r.path("", nil)} }
 
+// TemplateExport builds GET /v1/templates/{name}/export. The reply is the
+// bundle bytes. An empty version takes the publish file, then 0.0.<revision>.
+func TemplateExport(r TemplateRef, version string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: r.path("/export", map[string]string{"version": version})}
+}
+
+// TemplateExportTo builds POST /v1/templates/{name}/export. The daemon writes
+// the bundle to path in the workspace. The workspace also picks the template
+// when the scope is workspace.
+func TemplateExportTo(r TemplateRef, version, workspace, path string) HTTPRequest {
+	body := map[string]any{"workspace": workspace, "path": path}
+	if r.Scope != "" {
+		body["scope"] = r.Scope
+	}
+	if version != "" {
+		body["version"] = version
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/templates/" + url.PathEscape(r.Name) + "/export", Body: body}
+}
+
 // TemplateNew is the POST /v1/templates body. Scope is workspace or global.
 type TemplateNew struct {
 	Scope, Workspace, Name, Title, Description, Content string

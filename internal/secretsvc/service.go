@@ -130,6 +130,26 @@ func trebiSource() secrets.Source {
 	return secrets.Source{ID: secrets.SourceTrebi, Title: "Trebi", Kind: secrets.KindTrebi, State: secrets.StateReady}
 }
 
+// Values returns the stored secret values of this machine. The template
+// export scan is the only reader. It never logs a value.
+func (s *Service) Values(context.Context) ([]string, error) {
+	names, err := s.dir.List()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		v, err := s.dir.Get(name)
+		if err != nil {
+			return nil, fmt.Errorf("read secret %s: %w", name, err)
+		}
+		if v != "" {
+			out = append(out, string(v))
+		}
+	}
+	return out, nil
+}
+
 // Sources lists the Trebi store and every connector source.
 func (s *Service) Sources(ctx context.Context) ([]secrets.Source, error) {
 	out := []secrets.Source{s.trebiSrc()}

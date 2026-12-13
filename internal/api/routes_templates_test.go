@@ -1,6 +1,9 @@
 package api_test
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"net/http"
@@ -140,6 +143,53 @@ func TestTemplatePutAtomic(t *testing.T) {
 	code, body, _ = doJSON(t, "PUT", base+"/v1/templates/planner"+q, map[string]any{"content": tplMD, "jobs": map[string]any{"bad": "---\nbogus: 1\n---\n\nx\n"}})
 	if code != 400 || errCode(body) != "validation" {
 		t.Fatalf("bad job %d %v", code, body)
+	}
+}
+
+func TestTemplateExportRoutes(t *testing.T) {
+	base, wsID, wsDir := tplSetup(t)
+	q := "?workspace=" + wsID
+	tplCreate(t, base, wsID, "planner")
+
+	resp, err := http.Get(base + "/v1/templates/planner/export" + q + "&version=1.2.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/gzip" ||
+		!strings.Contains(resp.Header.Get("Content-Disposition"), "planner-1.2.0.trebi-template") {
+		t.Fatalf("export %d %v %s", resp.StatusCode, resp.Header, raw)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err := tar.NewReader(zr).Next(); err != nil || h.Name != "manifest.json" {
+		t.Fatalf("first entry %v %v", h, err)
+	}
+
+	if code, body, _ := doJSON(t, "GET", base+"/v1/templates/planner/export"+q+"&version=one", nil); code != 400 || errCode(body) != "validation" {
+		t.Fatalf("bad version %d %v", code, body)
+	}
+
+	req := map[string]any{"scope": "workspace", "workspace": wsID, "path": "out/planner.trebi-template", "version": "1.0.0"}
+	code, body, _ := doJSON(t, "POST", base+"/v1/templates/planner/export", req)
+	if code != 201 || body["path"] != "out/planner.trebi-template" || body["size"] == nil || body["manifest"] == nil {
+		t.Fatalf("export to %d %v", code, body)
+	}
+	if _, err := os.Stat(filepath.Join(wsDir, "out", "planner.trebi-template")); err != nil {
+		t.Fatal(err)
+	}
+	if code, body, _ = doJSON(t, "POST", base+"/v1/templates/planner/export", req); code != 409 || errCode(body) != "conflict" {
+		t.Fatalf("export twice %d %v", code, body)
+	}
+	req["path"] = "../escape.trebi-template"
+	if code, body, _ = doJSON(t, "POST", base+"/v1/templates/planner/export", req); code != 400 || errCode(body) != "validation" {
+		t.Fatalf("escape %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "POST", base+"/v1/templates/planner/export", map[string]any{"workspace": wsID}); code != 400 {
+		t.Fatalf("no path %d %v", code, body)
 	}
 }
 

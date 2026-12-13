@@ -1,0 +1,67 @@
+{
+  "format": "trebi-template/1",
+  "name": "weekly-planner",
+  "title": "Weekly planner",
+  "description": "Plans the week and sends a short report.",
+  "version": "1.2.0",
+  "icon": "calendar",
+  "tags": [
+    "work"
+  ],
+  "publisher": "Acme",
+  "inputs": [
+    {
+      "key": "company",
+      "label": "Company",
+      "type": "string",
+      "required": true
+    },
+    {
+      "key": "notes_folder",
+      "label": "Notes folder",
+      "type": "folder",
+      "required": false
+    }
+  ],
+  "jobs": [
+    {
+      "name": "daily",
+      "title": "Daily check",
+      "description": "",
+      "suggested_triggers": [
+        {
+          "every": "24h"
+        }
+      ]
+    },
+    {
+      "name": "weekly",
+      "title": "Weekly plan",
+      "description": "Sends the plan on Monday.",
+      "suggested_triggers": [
+        {
+          "cron": "0 9 * * 1",
+          "timezone": "America/New_York"
+        }
+      ]
+    }
+  ],
+  "connectors": [
+    {
+      "name": "email",
+      "type": "email"
+    },
+    {
+      "name": "slack",
+      "type": "slack",
+      "send": "direct"
+    }
+  ],
+  "skills": [
+    "notes"
+  ],
+  "report_layouts": [
+    "weekly"
+  ],
+  "memory_seed": true
+}

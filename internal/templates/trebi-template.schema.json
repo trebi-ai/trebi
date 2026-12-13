@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://catalog.trebi.ai/schema/trebi-template.schema.json",
+  "title": "manifest.json of a template bundle",
+  "description": "The manifest of one Trebi template bundle (trebi-template/1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "name", "title", "description", "version", "tags", "inputs", "jobs", "connectors", "skills", "report_layouts", "memory_seed"],
+  "properties": {
+    "format": {"const": "trebi-template/1"},
+    "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$", "not": {"enum": ["catalog", "sources", "import", "check-updates"]}},
+    "title": {"type": "string", "minLength": 1},
+    "description": {"type": "string"},
+    "version": {"$ref": "#/$defs/semver"},
+    "icon": {"type": "string"},
+    "tags": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "publisher": {"type": "string"},
+    "trust": {"enum": ["official", "reviewed", "community"]},
+    "inputs": {"type": "array", "items": {"$ref": "#/$defs/input"}},
+    "jobs": {"type": "array", "items": {"$ref": "#/$defs/job"}},
+    "connectors": {"type": "array", "items": {"$ref": "#/$defs/connector"}},
+    "skills": {"type": "array", "items": {"$ref": "#/$defs/name"}},
+    "report_layouts": {"type": "array", "items": {"$ref": "#/$defs/name"}},
+    "memory_seed": {"type": "boolean"}
+  },
+  "$defs": {
+    "semver": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$"
+    },
+    "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"},
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "label", "type", "required"],
+      "properties": {
+        "key": {"type": "string", "pattern": "^[a-z_][a-z0-9_]*$"},
+        "label": {"type": "string"},
+        "type": {"enum": ["string", "text", "folder", "file"]},
+        "required": {"type": "boolean"}
+      }
+    },
+    "job": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "title", "description", "suggested_triggers"],
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "title": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "suggested_triggers": {"type": "array", "items": {"$ref": "#/$defs/trigger"}}
+      }
+    },
+    "trigger": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "cron": {"type": "string", "minLength": 1},
+        "every": {"type": "string", "minLength": 1},
+        "timezone": {"type": "string", "minLength": 1}
+      }
+    },
+    "connector": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type"],
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "type": {"$ref": "#/$defs/name"},
+        "send": {"enum": ["trebi", "direct"]}
+      }
+    }
+  }
+}

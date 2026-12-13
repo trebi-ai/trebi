@@ -12,6 +12,10 @@ The name uses lowercase letters, digits, and hyphens, up to 64 characters. The n
 
 A change to a template that agents follow can change their next run. A removal of a job from a template makes each linked job an own copy.
 
+## Share a template
+
+`export` packs a template into one bundle file: a `.trebi-template` archive in the `trebi-template/1` format. The bundle holds `manifest.json` and the template files. It leaves out the ids, the `from` key, input values, agent memory, contacts, and secrets. The export stops with `validation` and `details.path` when a file holds a stored secret value. The version is the `version` input, then the `version` of `trebi-template.yaml` in the template folder, then `0.0.<revision>`.
+
 ## Actions
 
 ### list
@@ -42,6 +46,14 @@ Copy a template, also an official one, into the workspace or the global folder. 
 - `workspace` (string, optional): workspace id; the copy goes there when `to` is `workspace`.
 - `to` (string, required): `workspace` or `global`.
 - `new_name` (string, optional): name of the copy; the default is the same name.
+
+### export
+Pack a template into a bundle and write it into a workspace folder. The call never replaces a file: an existing path returns `conflict`. The reply holds `path`, `size`, `digest`, and the `manifest` of the bundle.
+- `name` (string, required): template name.
+- `scope` (string, optional): `workspace`, `global`, or `official`.
+- `workspace` (string, required): workspace id. It holds the file, and it finds a workspace template.
+- `path` (string, required): file path inside the workspace, for example `share/sales-rep.trebi-template`.
+- `version` (string, optional): semantic version, for example `1.0.0`.
 
 ### set
 Write TEMPLATE.md and job files in one atomic call. Linked agents see one revision. A job text sets or replaces `jobs/<job>/JOB.md`. A null job removes the job and needs `confirm`. A bad file stops the whole call and nothing changes.

@@ -447,6 +447,18 @@ func (s *Service) ConnectionFor(ref, workspaceID string) string {
 	return id
 }
 
+// ConnectionTypes lists the connections that the workspace sees: type to the
+// sorted slugs. An empty workspace sees every connection.
+func (s *Service) ConnectionTypes(_ context.Context, workspaceID string) (map[string][]string, error) {
+	out := map[string][]string{}
+	for _, c := range s.snapshot() {
+		if s.visibleIn(workspaceID, c.Slug) {
+			out[c.Type] = append(out[c.Type], c.Slug)
+		}
+	}
+	return out, nil
+}
+
 // Create stores a new connection. It fills the id and, when empty, the
 // default slug, and returns the stored value. A used slug is ErrExists.
 func (s *Service) Create(ctx context.Context, c Connection) (Connection, error) {

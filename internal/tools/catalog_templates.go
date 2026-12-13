@@ -43,6 +43,7 @@ func templateActions() map[string]Action {
 		"show":       act("GET /v1/templates/{name}", Input{"name": "sales-rep", "scope": "global"}, Input.templateShow),
 		"create":     act("POST /v1/templates", Input{"scope": "workspace", "workspace": "ws1", "name": "sales-rep", "title": "Sales rep", "description": "Follows up leads.", "content": "---\ntitle: Sales rep\n---\n\nFollow up leads.\n"}, Input.templateCreate),
 		"copy":       act("POST /v1/templates/{name}/copy", Input{"name": "sales-rep", "scope": "official", "workspace": "ws1", "to": "workspace", "new_name": "my-sales-rep"}, Input.templateCopy),
+		"export":     act("POST /v1/templates/{name}/export", Input{"name": "sales-rep", "scope": "workspace", "workspace": "ws1", "path": "share/sales-rep.trebi-template", "version": "1.0.0"}, Input.templateExport),
 		"set":        act("PUT /v1/templates/{name}", Input{"name": "sales-rep", "workspace": "ws1", "content": "---\ntitle: Sales rep\n---\n\nFollow up leads.\n", "jobs": map[string]any{"weekly": "---\ntitle: Weekly\n---\n\nSend the report.\n", "old": nil}, "confirm": true}, Input.templateSet),
 		"patch":      act("PATCH /v1/templates/{name}", Input{"name": "sales-rep", "workspace": "ws1", "title": "Sales rep"}, Input.templatePatch),
 		"delete":     del("DELETE /v1/templates/{name}", Input{"name": "sales-rep", "scope": "workspace", "workspace": "ws1", "confirm": true}, Input.templateDelete),
@@ -148,6 +149,25 @@ func (in Input) templateCopy() (request.HTTPRequest, error) {
 		return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "to")
 	}
 	return request.TemplateCopy(r, v[0], v[1]), nil
+}
+
+// templateExport builds the export request. The bundle goes to path in the
+// workspace.
+func (in Input) templateExport() (request.HTTPRequest, error) {
+	v, err := in.head("name", "scope", "workspace")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	w, err := in.strs("path", "version")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	for i, field := range []string{"workspace", "path"} {
+		if []string{v[2], w[0]}[i] == "" {
+			return request.HTTPRequest{}, fmt.Errorf("input field %q is required", field)
+		}
+	}
+	return request.TemplateExportTo(request.TemplateRef{Name: v[0], Scope: v[1], Workspace: v[2]}, w[1], v[2], w[0]), nil
 }
 
 // templateSet builds the set request.

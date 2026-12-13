@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path"
 	"slices"
@@ -21,7 +22,6 @@ import (
 const (
 	FileTemplate = "TEMPLATE.md"
 	FileMemory   = "MEMORY.md"
-	FileManifest = "trebi-template.yaml"
 	DirJobs      = "jobs"
 	DirSkills    = "skills"
 	FileJob      = "JOB.md"
@@ -169,6 +169,25 @@ func (l *loader) template(t *Template, data []byte, external bool) {
 	}
 	l.inputs(t, mapGet(node, "inputs"), f.Inputs)
 	l.defaults(t, mapGet(node, "defaults"))
+}
+
+// publish reads the optional trebi-template.yaml strictly.
+func (l *loader) publish(t *Template, fsys fs.FS) {
+	data, err := fs.ReadFile(fsys, PublishFileName)
+	if err != nil {
+		return
+	}
+	var pf PublishFile
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&pf); err != nil && !errors.Is(err, io.EOF) {
+		l.bad(PublishFileName, "", "%s", strings.Join(strings.Fields(strings.ReplaceAll(err.Error(), "\n", " ")), " "))
+		return
+	}
+	if pf.Version != "" && !semverRe.MatchString(pf.Version) {
+		l.bad(PublishFileName, "version", "version %q is not a semantic version such as 1.2.0", pf.Version)
+	}
+	t.Publish = &pf
 }
 
 func (l *loader) from(t *Template, node *yaml.Node, f *From) {
@@ -398,6 +417,7 @@ func loadFS(fsys fs.FS, name string, external bool) (*Template, error) {
 		t.MemorySeed = seed
 	}
 	t.Skills = skillNames(fsys)
+	l.publish(t, fsys)
 	l.jobs(t, fsys)
 	if t.Hash, err = Hash(fsys); err != nil {
 		l.bad("", "", "read the folder: %v", err)

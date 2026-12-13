@@ -1,10 +1,12 @@
 package secretsvc
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -722,4 +724,29 @@ func newFake(ids ...string) *fakeProvider {
 		}
 	}
 	return f
+}
+
+func TestValuesNeverLogged(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	s, _ := newService(t, nil)
+	if err := s.dir.Set("API_KEY", "sk-secret-value-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.dir.Set("OTHER", "second-value-22"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Values(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"second-value-22", "sk-secret-value-1"}) {
+		t.Fatalf("values = %v", got)
+	}
+	if strings.Contains(buf.String(), "secret-value") || strings.Contains(buf.String(), "second-value") {
+		t.Fatalf("a value is in the log: %s", buf.String())
+	}
 }
