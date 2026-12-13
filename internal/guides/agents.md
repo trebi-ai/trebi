@@ -84,6 +84,17 @@ trebi job template research/weekly
 
 Make or copy a template with `trebi template create` or `trebi template copy`. Write the whole template in one call with `trebi template set NAME --file TEMPLATE.md --job weekly=JOB.md`. A change to a template that agents follow can change their next run.
 
+## Share a template
+
+`trebi template export NAME -o FILE` packs a template into a bundle file. `trebi template check FILE-OR-LINK` reads a bundle file or a GitHub link and installs nothing. It shows the connectors that the template needs, the names that are taken, and the check rows. A template from a file or a link is **not reviewed by Trebi**: show the check to the user and ask before you import.
+
+```bash
+trebi template check ./research-1.0.0.trebi-template
+trebi template import ./research-1.0.0.trebi-template --workspace ws --yes
+```
+
+`trebi template import` installs the template for one workspace, or for all with `--global`. An installed template is pinned and read only. Link an agent to it as to any other template. To change it, run `trebi template copy NAME --scope installed`. To remove it, run `trebi template delete NAME --scope installed --yes`: the agents that follow it become own copies.
+
 ## Kits, budget, and reports
 
 `AGENT.md kit:` carries reusable `env`, `skills`, and `connectors` values. Owned jobs inherit it; their own `env` wins, and their own `connectors` adds to the kit list. `skills` stays a prompt hint and a doctor check; `skill_policy` (`create: false` refuses the skill writes of the agent and its jobs, `review: true` keeps a new skill pending until a person approves it) controls the skills that the agent makes; `connectors` names managed connectors whose actions are injected into each run (see `trebi guide connectors-and-rules`). The built-in name `email` gives each run the `trebi email send` command and the sender: an agent sends as itself, and an owned job sends as its owner agent. A new agent has `email` in its kit. Do not repeat the send command in a job; write only the recipients, the subject, and the body the job wants.

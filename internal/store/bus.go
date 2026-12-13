@@ -349,6 +349,9 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "template.deleted", Bus: true, Log: true},
 		{Name: "template.linked", Bus: true, Log: true},
 		{Name: "template.unlinked", Bus: true, Log: true},
+		{Name: "template.installed", Bus: true, Log: true},
+		{Name: "template.update.available", Bus: true, Log: true},
+		{Name: "template.updated.version", Bus: true, Log: true},
 		// file
 		{Name: "file.created", Bus: true, Log: true},
 		{Name: "file.updated", Bus: true, Log: true},

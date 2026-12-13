@@ -114,3 +114,72 @@ func openTemplates(t *testing.T) *Store {
 	t.Cleanup(func() { s.Close() })
 	return s
 }
+
+func TestMigration102(t *testing.T) {
+	t.Parallel()
+	s := openTemplates(t)
+	var n int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM pragma_table_info('template_installs')`).Scan(&n); err != nil || n != 19 {
+		t.Fatalf("columns: %d, err %v", n, err)
+	}
+	insert := `INSERT INTO template_installs (id, name, workspace_id, kind, package, version, trust, digest, content_hash, installed_at, updated_at)
+		VALUES (?, 'n', 'w', 'file', 'n/1', '1', 'community', 'd', 'h', 't', 't')`
+	if _, err := s.DB().Exec(insert, "tpl_0000000001"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(insert, "tpl_0000000002"); err == nil {
+		t.Fatal("a second install with the same level and name must fail")
+	}
+}
+
+func TestTemplateInstallsRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openTemplates(t)
+	row := TemplateInstallRow{
+		ID: "tpl_00000000bb", Name: "weekly", WorkspaceID: "ws_1", Kind: "link", Package: "weekly/1.0.0+gabc", Version: "1.0.0",
+		LinkJSON: `{"repo":"o/r"}`, Trust: "community", Digest: "sha256:d", ContentHash: "h", InstalledAt: "2026-12-13T10:00:00Z", UpdatedAt: "2026-12-13T10:00:00Z",
+	}
+	if err := s.WithTx(ctx, func(tx *sql.Tx) error { return InsertTemplateInstall(ctx, tx, row) }); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.TemplateInstall(ctx, "ws_1", "weekly")
+	if err != nil || *got != row {
+		t.Fatalf("get: %+v, %v", got, err)
+	}
+	if _, err := s.TemplateInstall(ctx, "", "weekly"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("other level: %v", err)
+	}
+	if rows, err := s.TemplateInstalls(ctx, ""); err != nil || len(rows) != 0 {
+		t.Fatalf("global level: %v, %v", rows, err)
+	}
+	changed, err := s.SetTemplatePendingUpdate(ctx, row.ID, "1.1.0", "def", "t1")
+	if err != nil || !changed {
+		t.Fatalf("pending: %v, %v", changed, err)
+	}
+	if changed, err = s.SetTemplatePendingUpdate(ctx, row.ID, "1.1.0", "def", "t2"); err != nil || changed {
+		t.Fatalf("same pending: %v, %v", changed, err)
+	}
+	if err := s.SetTemplateCheck(ctx, row.ID, "t3", "not_found"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = s.TemplateInstall(ctx, "ws_1", "weekly"); got.UpdateVersion != "1.1.0" || got.CheckedAt != "t3" || got.CheckError != "not_found" {
+		t.Fatalf("after check: %+v", got)
+	}
+	row.Version, row.Package = "1.1.0", "weekly/1.1.0+gdef"
+	if err := s.WithTx(ctx, func(tx *sql.Tx) error { return SetTemplateInstallVersion(ctx, tx, row) }); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = s.TemplateInstall(ctx, "ws_1", "weekly"); got.Version != "1.1.0" || got.UpdateVersion != "" || got.CheckError != "" {
+		t.Fatalf("after version: %+v", got)
+	}
+	if err := s.WithTx(ctx, func(tx *sql.Tx) error { return DeleteTemplateInstall(ctx, tx, row.ID) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.TemplateInstall(ctx, "ws_1", "weekly"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("after delete: %v", err)
+	}
+	if err := s.WithTx(ctx, func(tx *sql.Tx) error { return DeleteTemplateInstall(ctx, tx, row.ID) }); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("second delete: %v", err)
+	}
+}

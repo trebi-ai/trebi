@@ -142,3 +142,19 @@ func TestTemplatesDirUnderBase(t *testing.T) {
 		t.Fatalf("TemplatesDir() = %q, want %q", got, want)
 	}
 }
+
+func TestTemplatePackageDirsUnderBase(t *testing.T) {
+	SetBase(t.TempDir())
+	t.Cleanup(func() { SetBase("") })
+	pkgs := filepath.Join(Base(), "packages", "templates")
+	for got, want := range map[string]string{
+		TemplatePackagesDir():                 pkgs,
+		TemplatePackageDir("weekly", "1.0.0"): filepath.Join(pkgs, "weekly", "1.0.0"),
+		TemplateStagingRoot():                 filepath.Join(pkgs, ".staging"),
+		TemplateStagingDir("chk_a"):           filepath.Join(pkgs, ".staging", "chk_a"),
+	} {
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+}

@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 101
+const SchemaVersion = 102
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -417,6 +417,29 @@ func migrations() []string {
 		ALTER TABLE runs ADD COLUMN template_ref TEXT NOT NULL DEFAULT '';
 		ALTER TABLE runs ADD COLUMN template_title TEXT NOT NULL DEFAULT '';
 		ALTER TABLE runs ADD COLUMN template_revision INTEGER NOT NULL DEFAULT 0;`,
+		// 102: installed templates. One row for each install; the package folder is under packages/templates. checked_at and check_error come from the last update check, so the doctor can read them with no daemon.
+		`CREATE TABLE template_installs (
+			id             TEXT PRIMARY KEY,
+			name           TEXT NOT NULL,
+			workspace_id   TEXT NOT NULL DEFAULT '',
+			kind           TEXT NOT NULL,
+			package        TEXT NOT NULL,
+			version        TEXT NOT NULL,
+			link_json      TEXT NOT NULL DEFAULT '',
+			catalog        TEXT NOT NULL DEFAULT '',
+			file_name      TEXT NOT NULL DEFAULT '',
+			publisher      TEXT NOT NULL DEFAULT '',
+			trust          TEXT NOT NULL,
+			digest         TEXT NOT NULL,
+			content_hash   TEXT NOT NULL,
+			update_version TEXT NOT NULL DEFAULT '',
+			update_commit  TEXT NOT NULL DEFAULT '',
+			checked_at     TEXT NOT NULL DEFAULT '',
+			check_error    TEXT NOT NULL DEFAULT '',
+			installed_at   TEXT NOT NULL,
+			updated_at     TEXT NOT NULL
+		);
+		CREATE UNIQUE INDEX template_installs_key ON template_installs(workspace_id, name);`,
 	}
 }
 

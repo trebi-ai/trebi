@@ -310,10 +310,11 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	pol := dispatch.NewPolicy()
 	sk := skills.New(st).WithOwners(ws)
 	catalog := registry.NewLive(nil)
+	gh := githublink.NewClient(nil, os.Getenv(githublink.EnvAPI), githublink.NewGHLogin())
 	connector := connectors.New(st, ws, sk).WithUserHome(harness.UserHome()).WithVersion(opts.Version).WithConversations(r).
 		WithQueue(q).WithBatchClock(dispatch.NewBatchClock(opts.Now())).WithJournal(jr).WithQuestions(qs).
-		WithInstall(connectors.InstallConfig{Catalog: catalog, GitHub: githublink.NewClient(nil, os.Getenv(githublink.EnvAPI), githublink.NewGHLogin())})
-	ws.Templates().WithSources(templates.Sources{Connections: connector, Secrets: sec})
+		WithInstall(connectors.InstallConfig{Catalog: catalog, GitHub: gh})
+	ws.Templates().WithSources(templates.Sources{GitHub: gh, Connections: connector, Connectors: catalog, Secrets: sec})
 	aud := audience.New(st, ws, connector.IDOf)
 	conv.WithAudience(aud)
 	connector.WithAudience(aud)
@@ -1273,6 +1274,11 @@ func userTimeZone() string {
 // syncTemplates reads each template folder at start, for changes made while
 // the daemon was down.
 func (c *ControlPlane) syncTemplates(ctx context.Context) {
+	tpl := c.Workspaces.Templates()
+	tpl.SweepStaging()
+	if _, err := tpl.GC(ctx); err != nil {
+		c.log.Warn("templates gc", "err", err)
+	}
 	ids, err := c.Workspaces.Templates().SyncAll(ctx)
 	if err != nil {
 		c.log.Warn("templates sync", "err", err)

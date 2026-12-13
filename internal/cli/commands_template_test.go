@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -265,4 +266,107 @@ func TestTemplateLintOffline(t *testing.T) {
 	if *code != 1 || !strings.Contains(text, `"ok": false`) {
 		t.Fatalf("json: exit %d %q", *code, text)
 	}
+}
+
+func TestTemplateImportCLI(t *testing.T) {
+	t.Setenv("TREBI_HOME", t.TempDir())
+	client, seen := checkStub(t, true)
+	file := filepath.Join(contractDir, "good.trebi-template")
+
+	text, err := runCLI(t, client, "template", "import", file, "-w", "ws1", "--as", "mine", "--yes")
+	if err != nil || !strings.Contains(text, "installed template good") || !strings.Contains(text, "Needs connector mail: in the catalog") {
+		t.Fatalf("import %q %v", text, err)
+	}
+	var check, imp request.HTTPRequest
+	for _, r := range *seen {
+		switch {
+		case strings.HasPrefix(r.Path, "/v1/templates/sources/check"):
+			check = r
+		case r.Path == "/v1/templates/import":
+			imp = r
+		}
+	}
+	if len(check.Raw) == 0 || !strings.Contains(check.Path, "filename=good.trebi-template") {
+		t.Fatalf("check %+v", check)
+	}
+	body, _ := imp.Body.(map[string]any)
+	src, _ := body["source"].(map[string]any)
+	if src["check_id"] != "chk_1" || body["name"] != "mine" || body["scope"] != "workspace" {
+		t.Fatalf("import body %v", body)
+	}
+
+	if _, err := runCLI(t, client, "template", "import", "github.com/a/b", "--global", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	last := (*seen)[len(*seen)-1]
+	body, _ = last.Body.(map[string]any)
+	if body["scope"] != "global" || body["workspace"] != nil {
+		t.Fatalf("global body %v", body)
+	}
+
+	// Without --yes and with no answer, nothing installs.
+	code := captureExit(t)
+	n := len(*seen)
+	_, _ = runCLI(t, client, "template", "import", file, "--global")
+	if *code != 1 {
+		t.Fatalf("exit %d", *code)
+	}
+	for _, r := range (*seen)[n:] {
+		if r.Path == "/v1/templates/import" {
+			t.Fatal("imported with no answer")
+		}
+	}
+}
+
+func TestTemplateCheckByID(t *testing.T) {
+	t.Setenv("TREBI_HOME", t.TempDir())
+	client, seen := checkStub(t, true)
+	text, err := runCLI(t, client, "template", "check", "--id", "chk_1")
+	if err != nil || !strings.Contains(text, "can import") {
+		t.Fatalf("check %q %v", text, err)
+	}
+	if last := (*seen)[len(*seen)-1]; last.Method != "GET" || last.Path != "/v1/templates/sources/check/chk_1" {
+		t.Fatalf("request %+v", last)
+	}
+
+	client, _ = checkStub(t, false)
+	code := captureExit(t)
+	text, _ = runCLI(t, client, "template", "check", "github.com/a/b", "--json")
+	if *code != 1 || !strings.Contains(text, `"can_import": false`) {
+		t.Fatalf("exit %d %q", *code, text)
+	}
+}
+
+// checkStub answers the check and import routes and records each request.
+func checkStub(t *testing.T, canImport bool) (*APIClient, *[]request.HTTPRequest) {
+	t.Helper()
+	var seen []request.HTTPRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := request.HTTPRequest{Method: r.Method, Path: r.URL.RequestURI()}
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			body := map[string]any{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			req.Body = body
+		} else {
+			req.Raw, _ = io.ReadAll(r.Body)
+		}
+		seen = append(seen, req)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/v1/templates/sources/check"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "chk_1", "kind": "file", "trust": "community", "updates": "none", "can_import": canImport,
+				"manifest": map[string]any{"name": "good", "version": "1.0.0"},
+				"needs":    []map[string]any{{"name": "mail", "installed": false, "in_catalog": true}},
+				"results":  []map[string]any{{"group": "bundle", "check": "x", "status": "warn", "message": "careful"}},
+			})
+		case r.URL.Path == "/v1/templates/import":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "good", "source": "installed"})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return &APIClient{base: srv.URL, httpClient: srv.Client()}, &seen
 }

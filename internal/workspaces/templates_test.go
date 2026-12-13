@@ -1,17 +1,21 @@
 package workspaces_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/skills"
+	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -487,5 +491,61 @@ func linkOpts(wsID string) workspaces.LinkOpts {
 	return workspaces.LinkOpts{
 		WorkspaceID: wsID, Agent: "cmo", Ref: "planner", Title: "Growth lead", Description: "Test agent.",
 		Inputs: map[string]string{"tone": "warm"},
+	}
+}
+
+func TestUninstallUnlinksAndGC(t *testing.T) {
+	t.Parallel()
+	const name = "installed-planner"
+	files := map[string]string{
+		"agents/cmo/AGENT.md":      strings.ReplaceAll(linkedA, "ref: planner", "ref: "+name),
+		"agents/cmo/weekly/JOB.md": strings.ReplaceAll(linkedJ, "planner/weekly", name+"/weekly"),
+	}
+	svc, wsID, wsPath := wakeFixture(t, files)
+	ctx := context.Background()
+	tree := fstest.MapFS{
+		"TEMPLATE.md":        {Data: []byte(tplFile)},
+		"jobs/weekly/JOB.md": {Data: []byte(tplJob)},
+	}
+	tpl, err := templates.LoadFS(tree, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := templates.Pack(&buf, tree, tpl.Manifest("1.0.0", nil)); err != nil {
+		t.Fatal(err)
+	}
+	chk, err := svc.Templates().CheckSource(ctx, templates.CheckRequest{Data: buf.Bytes(), FileName: name + ".trebi-template"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := svc.Templates().Import(ctx, templates.ImportOpts{CheckID: chk.ID, Scope: templates.SourceWorkspace, WorkspaceID: wsID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, _ := svc.Get(ctx, wsID)
+	if err := svc.RebuildIndex(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	if r := rowOf(t, svc, wsID, "cmo"); r.TemplateID != inst.ID || r.TemplateRef != name {
+		t.Fatalf("agent row after the import: %+v", r)
+	}
+	if err := svc.TemplateDeleted(ctx, inst.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Templates().Delete(ctx, templates.Target{Source: templates.SourceInstalled, WorkspaceID: wsID, Name: name}); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"AGENT.md", "weekly/JOB.md"} {
+		got := readWS(t, wsPath, "agents", "cmo", rel)
+		if strings.Contains(got, "\ntemplate:") || !strings.Contains(got, "unlinked_from:") {
+			t.Fatalf("%s = %q", rel, got)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home.TemplatePackagesDir(), name)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("package after the uninstall: %v", err)
+	}
+	if _, err := svc.Templates().Get(ctx, wsID, templates.SourceInstalled, name); !errors.Is(err, templates.ErrNotFound) {
+		t.Fatalf("get after the uninstall: %v", err)
 	}
 }

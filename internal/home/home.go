@@ -179,6 +179,20 @@ func ConnectorStagingRoot() string { return filepath.Join(PackagesDir(), ".stagi
 // ConnectorStagingDir is the folder of one link check.
 func ConnectorStagingDir(id string) string { return filepath.Join(ConnectorStagingRoot(), id) }
 
+// TemplatePackagesDir holds the installed templates, one folder per name.
+func TemplatePackagesDir() string { return filepath.Join(Base(), "packages", "templates") }
+
+// TemplatePackageDir is one installed version of a template.
+func TemplatePackageDir(name, version string) string {
+	return filepath.Join(TemplatePackagesDir(), name, version)
+}
+
+// TemplateStagingRoot holds the folders of the template checks.
+func TemplateStagingRoot() string { return filepath.Join(TemplatePackagesDir(), ".staging") }
+
+// TemplateStagingDir is the folder of one template check.
+func TemplateStagingDir(id string) string { return filepath.Join(TemplateStagingRoot(), id) }
+
 // VisorDir is the home of the agent-visor of this machine: its store, its
 // socket, its sessions, and its harness installs.
 func VisorDir() string { return filepath.Join(Base(), "visor") }

@@ -2054,3 +2054,27 @@ func TestTemplateExportBuilders(t *testing.T) {
 		t.Fatalf("empty version in body: %v", body)
 	}
 }
+
+func TestTemplateBundleBuilders(t *testing.T) {
+	if r := TemplateCheckURL("github.com/a/b"); r.Method != "POST" || r.Path != "/v1/templates/sources/check" || r.Body.(map[string]any)["url"] != "github.com/a/b" {
+		t.Fatalf("url %+v", r)
+	}
+	if r := TemplateCheckPath("ws1", "x.trebi-template"); r.Body.(map[string]any)["path"] != "x.trebi-template" {
+		t.Fatalf("path %+v", r)
+	}
+	r := TemplateCheckFile("ws1", "x.trebi-template", []byte("zz"))
+	if r.Path != "/v1/templates/sources/check?filename=x.trebi-template&workspace=ws1" || string(r.Raw) != "zz" || r.Body != nil {
+		t.Fatalf("file %+v", r)
+	}
+	if g := TemplateCheckGet("chk_1"); g.Method != "GET" || g.Path != "/v1/templates/sources/check/chk_1" {
+		t.Fatalf("get %+v", g)
+	}
+	imp := TemplateImport(TemplateImportOpts{CheckID: "chk_1", Scope: "global", Name: "n"})
+	body := imp.Body.(map[string]any)
+	if imp.Path != "/v1/templates/import" || body["source"].(map[string]any)["check_id"] != "chk_1" || body["scope"] != "global" {
+		t.Fatalf("import %+v", imp)
+	}
+	if _, has := body["workspace"]; has {
+		t.Fatalf("empty workspace in body: %v", body)
+	}
+}

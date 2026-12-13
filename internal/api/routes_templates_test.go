@@ -419,3 +419,100 @@ func streamCount(t *testing.T, base, topic string) int {
 	raw, _ := io.ReadAll(resp.Body)
 	return strings.Count(string(raw), topic)
 }
+
+func TestTemplateCheckRoutes(t *testing.T) {
+	base, wsID, _ := tplSetup(t)
+	tplCreate(t, base, wsID, "planner")
+	bundle := tplBundle(t, base, wsID, "planner")
+	check := base + "/v1/templates/sources/check"
+
+	code, body, _ := doRaw(t, "POST", check+"?filename=planner.trebi-template&workspace="+wsID, nil, bundle)
+	if code != 200 || body["can_import"] != true || body["trust"] != "community" || body["updates"] != "none" || body["id"] == nil {
+		t.Fatalf("check %d %v", code, body)
+	}
+	id := fmt.Sprint(body["id"])
+	if tpl, _ := body["template"].(map[string]any); tpl["id"] != nil && tpl["id"] != "" || tpl["source"] != "installed" {
+		t.Fatalf("staged template %v", body["template"])
+	}
+	if conflicts, _ := body["conflicts"].([]any); len(conflicts) != 1 {
+		t.Fatalf("conflicts %v", body["conflicts"])
+	}
+	if code, body, _ = doJSON(t, "GET", check+"/"+id, nil); code != 200 || body["id"] != id {
+		t.Fatalf("get check %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "GET", check+"/chk_nope", nil); code != 404 || errCode(body) != "not_found" {
+		t.Fatalf("missing check %d %v", code, body)
+	}
+
+	// A file that is no bundle gives the check rows.
+	code, body, _ = doRaw(t, "POST", check, nil, []byte("not a bundle"))
+	details, _ := body["error"].(map[string]any)["details"].(map[string]any)
+	if code != 422 || errCode(body) != "validation" || details["results"] == nil {
+		t.Fatalf("bad bundle %d %v", code, body)
+	}
+	// An empty JSON body names no source.
+	if code, body, _ = doJSON(t, "POST", check, map[string]any{}); code != 400 || errCode(body) != "validation" {
+		t.Fatalf("no source %d %v", code, body)
+	}
+}
+
+func TestTemplateImportRoute(t *testing.T) {
+	base, wsID, _ := tplSetup(t)
+	tplCreate(t, base, wsID, "planner")
+	bundle := tplBundle(t, base, wsID, "planner")
+	check := func() string {
+		_, body, _ := doRaw(t, "POST", base+"/v1/templates/sources/check?workspace="+wsID, nil, bundle)
+		return fmt.Sprint(body["id"])
+	}
+	imp := base + "/v1/templates/import"
+
+	// The workspace holds a template of this name.
+	code, body, _ := doJSON(t, "POST", imp, map[string]any{"source": map[string]any{"check_id": check()}, "scope": "workspace", "workspace": wsID})
+	details, _ := body["error"].(map[string]any)["details"].(map[string]any)
+	if code != 409 || errCode(body) != "conflict" || details["conflict"] == nil {
+		t.Fatalf("clash %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "POST", imp, map[string]any{"source": map[string]any{"check_id": "chk_nope"}, "scope": "global"}); code != 404 {
+		t.Fatalf("expired %d %v", code, body)
+	}
+
+	code, body, _ = doJSON(t, "POST", imp, map[string]any{"source": map[string]any{"check_id": check()}, "scope": "global"})
+	if code != 201 || body["source"] != "installed" || body["trust"] != "community" || body["install"] == nil || body["read_only"] != true {
+		t.Fatalf("import %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "GET", base+"/v1/templates/planner?scope=installed", nil); code != 200 || body["source"] != "installed" {
+		t.Fatalf("get installed %d %v", code, body)
+	}
+	// An installed template is read-only.
+	if code, _, _ = doRaw(t, "PUT", base+"/v1/templates/planner/files/x.txt?scope=installed", nil, []byte("x")); code != 409 {
+		t.Fatalf("put installed %d", code)
+	}
+	if code, body, _ = doJSON(t, "GET", base+"/v1/templates/planner/files?scope=installed&recursive=1", nil); code != 200 || !strings.Contains(fmt.Sprint(body), "TEMPLATE.md") {
+		t.Fatalf("list installed %d %v", code, body)
+	}
+	// Uninstall asks to confirm, then removes the install.
+	if code, body, _ = doJSON(t, "DELETE", base+"/v1/templates/planner?scope=installed", nil); code != 400 {
+		t.Fatalf("uninstall without confirm %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "DELETE", base+"/v1/templates/planner?scope=installed&confirm=true", nil); code != 204 {
+		t.Fatalf("uninstall %d %v", code, body)
+	}
+	if code, _, _ = doJSON(t, "GET", base+"/v1/templates/planner?scope=installed", nil); code != 404 {
+		t.Fatalf("after uninstall %d", code)
+	}
+}
+
+// tplBundle exports a template of the workspace and returns the bundle.
+func tplBundle(t *testing.T, base, wsID, name string) []byte {
+	t.Helper()
+	resp, err := http.Get(base + "/v1/templates/" + name + "/export?workspace=" + wsID + "&version=1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		t.Fatalf("export %d %s", resp.StatusCode, raw)
+	}
+	return raw
+}

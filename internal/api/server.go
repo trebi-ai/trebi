@@ -235,7 +235,9 @@ func New(st *store.Store, opts Options) *Server {
 	r.WithSecrets(sec)
 	conn.SetSecrets(sec)
 	sec.SetProvider(conn.SecretProvider())
-	ws.Templates().WithSources(templates.Sources{Connections: conn, Secrets: sec})
+	catalog := registry.NewLive(opts.Registry)
+	gh := githublink.NewClient(nil, os.Getenv(githublink.EnvAPI), githublink.NewGHLogin())
+	ws.Templates().WithSources(templates.Sources{GitHub: gh, Connections: conn, Connectors: catalog, Secrets: sec})
 	cl := cloudlink.New(st)
 	l := launch.NewLauncher(ws, r)
 	stateStore := state.NewStore(st.DB(), stateLimits(), r, nil).WithJournal(jr)
@@ -271,7 +273,7 @@ func New(st *store.Store, opts Options) *Server {
 		state:        stateStore,
 		onboarding:   onboarding.New(st),
 		requests:     requests.NewService(st, r, cl, requests.NewReportStore(home.RequestsDir()), requests.Options{}),
-		catalog:      registry.NewLive(opts.Registry),
+		catalog:      catalog,
 		cloud:        cl,
 		hooks:        webhooks.New(st, conn, cl),
 		startedAt:    time.Now().UTC(),
@@ -325,7 +327,7 @@ func New(st *store.Store, opts Options) *Server {
 		Path: os.Getenv("PATH"), Build: Version}).WithWorkspaces(ws).WithRuns(r).WithAlerts(s.alerts)
 	r.WithTools(s.toolbed)
 	r.SetParker(runs.NewParker(r, l, s.requests, s.chains, artifacts.NewRunGate(s.artifacts, r, s.alerts), toolbed.NewGate(s.toolbed), runs.NewRestartGate(r)))
-	s.connectors.WithInstall(connectors.InstallConfig{Catalog: s.catalog, GitHub: githublink.NewClient(nil, os.Getenv(githublink.EnvAPI), githublink.NewGHLogin())})
+	s.connectors.WithInstall(connectors.InstallConfig{Catalog: s.catalog, GitHub: gh})
 	_ = s.connectors.Load() // the service keeps the error; the list route and the daemon report it
 	s.outbox = outbox.New(st)
 	s.email.WithOutbox(s.outbox)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -26,6 +28,9 @@ func (s *Server) routeTemplates(mux *http.ServeMux) {
 	}{
 		{"GET /v1/templates", s.handleTemplatesList},
 		{"POST /v1/templates", s.handleTemplateCreate},
+		{"POST /v1/templates/sources/check", s.handleTemplateCheck},
+		{"GET /v1/templates/sources/check/{id}", s.handleTemplateCheckGet},
+		{"POST /v1/templates/import", s.handleTemplateImport},
 		{"GET /v1/templates/{name}", s.handleTemplateGet},
 		{"PUT /v1/templates/{name}", s.handleTemplatePut},
 		{"PATCH /v1/templates/{name}", s.handleTemplatePatch},
@@ -45,7 +50,28 @@ func (s *Server) routeTemplates(mux *http.ServeMux) {
 func writeTemplateErr(w http.ResponseWriter, err error) {
 	var inv *templates.InvalidError
 	var secret *templates.SecretInFileError
+	var bundle *templates.BundleError
+	var failed *templates.CheckFailedError
+	var clash *templates.ConflictError
+	var ve *connectors.ValidationError
 	switch {
+	case writeSourceErr(w, err):
+	case errors.As(err, &ve):
+		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"fields": ve.Fields})
+	case errors.As(err, &bundle):
+		writeErrDetails(w, http.StatusUnprocessableEntity, "validation", err.Error(), map[string]any{"results": []templates.CheckResult{bundle.Result()}})
+	case errors.As(err, &failed):
+		writeErrDetails(w, http.StatusUnprocessableEntity, "validation", err.Error(), map[string]any{"results": failed.Results})
+	case errors.Is(err, templates.ErrCheckExpired):
+		writeErr(w, http.StatusNotFound, "not_found", "The check expired. Check the template again.")
+	case errors.Is(err, templates.ErrTooLarge):
+		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
+	case errors.As(err, &clash):
+		writeErrDetails(w, http.StatusConflict, "conflict", err.Error(), map[string]any{"conflict": clash.Conflict})
+	case errors.Is(err, templates.ErrNoUpdate):
+		writeErr(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, templates.ErrBadRequest), errors.Is(err, templates.ErrBadScope), errors.Is(err, templates.ErrNotInstalled):
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	case errors.As(err, &secret):
 		writeErrDetails(w, http.StatusUnprocessableEntity, "validation", err.Error(), map[string]any{"path": secret.Path})
 	case errors.Is(err, templates.ErrBadVersion):
@@ -314,13 +340,23 @@ func (s *Server) handleTemplatePatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTemplateDelete(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.findTemplate(w, r, true)
+	if rejectAnyAgentScope(w, r) {
+		return
+	}
+	t, ok := s.findTemplate(w, r, false)
 	if !ok {
+		return
+	}
+	if t.ReadOnly && t.Source != templates.SourceInstalled {
+		writeReadOnlyTemplate(w)
 		return
 	}
 	if !confirmed(r) {
 		users, _ := s.ws.TemplateUsers(r.Context(), t.ID)
 		msg := "this call deletes template " + t.Name + " and its folder"
+		if t.Source == templates.SourceInstalled {
+			msg = "this call uninstalls template " + t.Name + " and removes its files"
+		}
 		if users != nil {
 			msg += fmt.Sprintf("; %d agents and %d jobs use it and become unlinked copies", len(users.Agents), len(users.Jobs))
 		}
@@ -667,4 +703,90 @@ func (s *Server) handleTemplateFilesDelete(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": rel})
+}
+
+type templateCheckRequest struct {
+	URL       string `json:"url"`
+	Path      string `json:"path"`
+	Workspace string `json:"workspace"`
+}
+
+// handleTemplateCheck checks a link, a workspace file, or the bytes of a
+// file in the body. It starts nothing and writes only the staging folder.
+func (s *Server) handleTemplateCheck(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyAgentScope(w, r) {
+		return
+	}
+	var req templates.CheckRequest
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt == "application/json" {
+		var body templateCheckRequest
+		if !decodeBody(w, r, &body) {
+			return
+		}
+		req = templates.CheckRequest{URL: strings.TrimSpace(body.URL), Path: strings.TrimSpace(body.Path), WorkspaceID: s.workspaceID(r.Context(), body.Workspace)}
+	} else {
+		data, err := io.ReadAll(io.LimitReader(r.Body, templates.BundleLimits.Archive+1))
+		switch {
+		case err != nil:
+			writeErr(w, http.StatusBadRequest, "validation", err.Error())
+			return
+		case int64(len(data)) > templates.BundleLimits.Archive:
+			writeTemplateErr(w, fmt.Errorf("%w: the file is larger than %d MiB", templates.ErrTooLarge, templates.BundleLimits.Archive>>20))
+			return
+		}
+		q := r.URL.Query()
+		req = templates.CheckRequest{Data: append([]byte{}, data...), FileName: path.Base(q.Get("filename")), WorkspaceID: s.workspaceID(r.Context(), q.Get("workspace"))}
+		if req.FileName == "." || req.FileName == "/" {
+			req.FileName = ""
+		}
+	}
+	chk, err := s.ws.Templates().CheckSource(r.Context(), req)
+	if err != nil {
+		writeTemplateErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, chk)
+}
+
+func (s *Server) handleTemplateCheckGet(w http.ResponseWriter, r *http.Request) {
+	chk, err := s.ws.Templates().GetCheck(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeTemplateErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, chk)
+}
+
+type templateImportRequest struct {
+	Source struct {
+		CheckID string `json:"check_id"`
+		URL     string `json:"url"`
+	} `json:"source"`
+	Scope     string `json:"scope"`
+	Workspace string `json:"workspace"`
+	Name      string `json:"name"`
+}
+
+// handleTemplateImport installs a template that a check or a link names.
+func (s *Server) handleTemplateImport(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyAgentScope(w, r) {
+		return
+	}
+	var body templateImportRequest
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	scope := templates.Source(strings.TrimSpace(body.Scope))
+	wsID := s.workspaceID(r.Context(), body.Workspace)
+	if scope == templates.SourceGlobal {
+		wsID = ""
+	}
+	t, err := s.ws.Templates().Import(r.Context(), templates.ImportOpts{
+		CheckID: strings.TrimSpace(body.Source.CheckID), URL: strings.TrimSpace(body.Source.URL), Scope: scope, WorkspaceID: wsID, Name: strings.TrimSpace(body.Name),
+	})
+	if err != nil {
+		writeTemplateErr(w, err)
+		return
+	}
+	s.templateReply(w, r, http.StatusCreated, t)
 }

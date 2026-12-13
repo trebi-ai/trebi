@@ -100,6 +100,7 @@ index|share_passwords_name|share_passwords|CREATE UNIQUE INDEX share_passwords_n
 index|state_rows_at|state_rows|CREATE INDEX state_rows_at ON state_rows(owner_id, collection, at)
 index|state_rows_expires|state_rows|CREATE INDEX state_rows_expires ON state_rows(expires_at) WHERE expires_at IS NOT NULL
 index|state_rows_updated|state_rows|CREATE INDEX state_rows_updated ON state_rows(owner_id, collection, updated_at)
+index|template_installs_key|template_installs|CREATE UNIQUE INDEX template_installs_key ON template_installs(workspace_id, name)
 index|templates_key|templates|CREATE UNIQUE INDEX templates_key ON templates(source, workspace_id, name)
 index|tool_asks_open|tool_asks|CREATE UNIQUE INDEX tool_asks_open ON tool_asks(run_id, tool) WHERE status = 'open'
 index|tool_asks_run|tool_asks|CREATE INDEX tool_asks_run ON tool_asks(run_id, status)
@@ -181,6 +182,7 @@ table|state_fts|state_fts|CREATE VIRTUAL TABLE state_fts USING fts5( key, body, 
 table|state_rows|state_rows|CREATE TABLE state_rows ( owner_id TEXT NOT NULL, collection TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, expires_at TEXT, run_id TEXT, UNIQUE (owner_id, collection, key) )
 table|state_run_stats|state_run_stats|CREATE TABLE state_run_stats ( owner_id TEXT NOT NULL, run_id TEXT NOT NULL, collection TEXT NOT NULL, inserted INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (owner_id, run_id, collection) )
 table|system_flags|system_flags|CREATE TABLE system_flags ( key TEXT PRIMARY KEY, value TEXT NOT NULL )
+table|template_installs|template_installs|CREATE TABLE template_installs ( id TEXT PRIMARY KEY, name TEXT NOT NULL, workspace_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, package TEXT NOT NULL, version TEXT NOT NULL, link_json TEXT NOT NULL DEFAULT '', catalog TEXT NOT NULL DEFAULT '', file_name TEXT NOT NULL DEFAULT '', publisher TEXT NOT NULL DEFAULT '', trust TEXT NOT NULL, digest TEXT NOT NULL, content_hash TEXT NOT NULL, update_version TEXT NOT NULL DEFAULT '', update_commit TEXT NOT NULL DEFAULT '', checked_at TEXT NOT NULL DEFAULT '', check_error TEXT NOT NULL DEFAULT '', installed_at TEXT NOT NULL, updated_at TEXT NOT NULL )
 table|template_offers|template_offers|CREATE TABLE template_offers ( agent_id TEXT NOT NULL, template_id TEXT NOT NULL, job TEXT NOT NULL, offered_at TEXT NOT NULL, PRIMARY KEY (agent_id, template_id, job) )
 table|templates|templates|CREATE TABLE templates ( id TEXT PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL, workspace_id TEXT NOT NULL DEFAULT '', path TEXT NOT NULL DEFAULT '', hash TEXT NOT NULL, revision INTEGER NOT NULL, snapshot_json TEXT NOT NULL, updated_at TEXT NOT NULL )
 table|tool_asks|tool_asks|CREATE TABLE tool_asks ( id TEXT PRIMARY KEY, run_id TEXT NOT NULL, workspace_id TEXT NOT NULL, job_id TEXT, job_name TEXT, tool TEXT NOT NULL, ask_case TEXT NOT NULL, command TEXT, status TEXT NOT NULL, delivery_state TEXT NOT NULL DEFAULT 'none', claimed_at TEXT, inbox_id TEXT, revision INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, answered_at TEXT )

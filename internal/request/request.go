@@ -4789,6 +4789,52 @@ func TemplateExportTo(r TemplateRef, version, workspace, path string) HTTPReques
 	return HTTPRequest{Method: "POST", Path: "/v1/templates/" + url.PathEscape(r.Name) + "/export", Body: body}
 }
 
+// TemplateCheckURL builds POST /v1/templates/sources/check for a link.
+func TemplateCheckURL(link string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/templates/sources/check", Body: map[string]any{"url": link}}
+}
+
+// TemplateCheckPath builds POST /v1/templates/sources/check for a bundle
+// file in a workspace.
+func TemplateCheckPath(workspace, path string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/templates/sources/check", Body: map[string]any{"workspace": workspace, "path": path}}
+}
+
+// TemplateCheckFile builds POST /v1/templates/sources/check with the bundle
+// bytes as the body.
+func TemplateCheckFile(workspace, name string, data []byte) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: withQuery("/v1/templates/sources/check", map[string]string{"workspace": workspace, "filename": name}), Raw: data, ContentType: "application/gzip"}
+}
+
+// TemplateCheckGet builds GET /v1/templates/sources/check/{id}.
+func TemplateCheckGet(id string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/templates/sources/check/" + url.PathEscape(id)}
+}
+
+// TemplateImportOpts is the POST /v1/templates/import body. Set CheckID or
+// URL. Scope is workspace or global.
+type TemplateImportOpts struct {
+	CheckID, URL, Scope, Workspace, Name string
+}
+
+// TemplateImport builds POST /v1/templates/import.
+func TemplateImport(o TemplateImportOpts) HTTPRequest {
+	src := map[string]any{}
+	if o.CheckID != "" {
+		src["check_id"] = o.CheckID
+	}
+	if o.URL != "" {
+		src["url"] = o.URL
+	}
+	body := map[string]any{"source": src}
+	for k, v := range map[string]string{"scope": o.Scope, "workspace": o.Workspace, "name": o.Name} {
+		if v != "" {
+			body[k] = v
+		}
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/templates/import", Body: body}
+}
+
 // TemplateNew is the POST /v1/templates body. Scope is workspace or global.
 type TemplateNew struct {
 	Scope, Workspace, Name, Title, Description, Content string
