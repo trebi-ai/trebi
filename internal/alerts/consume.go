@@ -81,6 +81,7 @@ var consumeTopics = []string{
 	"skill.updated",
 	"skill.moved",
 	"skill.deleted",
+	"template.unlinked",
 	"request.created",
 	"request.updated",
 	"request.answered",
@@ -265,6 +266,28 @@ func (s *Service) onProposalCreated(ctx context.Context, ev store.StreamEvent, a
 	_, err := s.Raise(ctx, opts)
 	if err != nil {
 		s.log.Warn("raise proposal", "proposal", id, "error", err)
+	}
+}
+
+// onTemplateJobRemoved raises the inbox item of a linked job that its
+// template dropped. Trebi kept the job as an own copy.
+func (s *Service) onTemplateJobRemoved(ctx context.Context, ev store.StreamEvent, attrs map[string]string) {
+	tplName, tplJob, _ := strings.Cut(attrs["ref"], "/")
+	opts := RaiseOpts{
+		Kind: KindTemplateJobRemoved, Subject: "template-job/" + ev.ID, WorkspaceID: attrs["workspace_id"],
+		JobName: attrs["name"], TraceID: ev.TraceID, Hint: "Edit it, or delete it.",
+	}
+	if err := s.named(ctx, &opts); err != nil {
+		s.log.Warn("raise template job removed", "job", ev.ID, "error", err)
+		return
+	}
+	tpl := cmp.Or(attrs["title"], tplName)
+	jobTitle := cmp.Or(opts.names.Job, tplJob)
+	agent := cmp.Or(opts.names.Agent, "the agent")
+	opts.Title = agent + " has a job that its template removed"
+	opts.Body = "The template " + tpl + " no longer has the job " + jobTitle + ". Trebi kept it on " + agent + " as your own copy."
+	if _, err := s.Raise(ctx, opts); err != nil {
+		s.log.Warn("raise template job removed", "job", ev.ID, "error", err)
 	}
 }
 
@@ -571,6 +594,10 @@ func (s *Service) handleEvent(ctx context.Context, ev store.StreamEvent) {
 		s.autoResolve(ctx, KindSkillCreated, "skill/"+attrs["from"], "moved")
 	case "skill.deleted":
 		s.autoResolve(ctx, KindSkillCreated, "skill/"+ev.ID, "deleted")
+	case "template.unlinked":
+		if attrs["reason"] == "template_job_deleted" {
+			s.onTemplateJobRemoved(ctx, ev, attrs)
+		}
 	case "proposal.created":
 		s.onProposalCreated(ctx, ev, attrs)
 	case "proposal.decided":

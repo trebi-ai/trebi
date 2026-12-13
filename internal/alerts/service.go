@@ -90,6 +90,9 @@ const (
 	KindRecipientRefused Kind = "email_recipient_refused"
 	// KindSkillCreated is a skill that an agent or job run made.
 	KindSkillCreated Kind = "skill_created"
+	// KindTemplateJobRemoved is a linked job that its template no longer has.
+	// Trebi keeps the job as an own copy.
+	KindTemplateJobRemoved Kind = "template_job_removed"
 	// KindJobStalled is a job whose last automatic runs did not complete.
 	KindJobStalled Kind = "job_stalled"
 	// KindRunStuck is a run that runs much longer than its job usually does.
@@ -965,6 +968,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindSkillCreated: {
 			Kind: KindSkillCreated, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
+		KindTemplateJobRemoved: {
+			Kind: KindTemplateJobRemoved, Severity: SeverityAttention, InboxKind: InboxHealth,
+		},
 		KindJobStalled: {
 			Kind: KindJobStalled, Severity: SeverityError, InboxKind: InboxFailure,
 		},
@@ -1180,6 +1186,8 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return "Choose who gets a " + conn + " message"
 	case KindSkillCreated:
 		return who + " made a new skill"
+	case KindTemplateJobRemoved:
+		return who + " has a job that its template removed"
 	case KindJobStalled:
 		return who + " stopped working"
 	case KindRunStuck:
