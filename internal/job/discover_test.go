@@ -741,3 +741,25 @@ func TestDiscoverSkipsTemplates(t *testing.T) {
 		t.Fatal("a sibling folder with the same prefix is not a template path")
 	}
 }
+
+func TestReportArtifactVar(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "agents", "cmo", "AGENT.md"), "---\nharness: claude\n---\n\nLead.\n")
+	writeFile(t, filepath.Join(root, "agents", "cmo", "weekly", "JOB.md"),
+		"---\nharness: claude\n---\n\nSave the data in {{report_artifact}}.\n")
+
+	disc, err := job.Discover(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(disc.Jobs) != 1 || strings.TrimSpace(disc.Jobs[0].Prompt) != "Save the data in cmo-weekly." {
+		t.Fatalf("jobs = %d", len(disc.Jobs))
+	}
+	if got := job.SubstituteJobVars("{{report_artifact}}", "/j", "/w", "/Daily Digest"); got != "daily-digest" {
+		t.Fatalf("name without agent = %q", got)
+	}
+	if keys := job.DiscoverInputKeys("{{report_artifact}} {{period}}"); len(keys) != 1 || keys[0] != "period" {
+		t.Fatalf("input keys = %v", keys)
+	}
+}
