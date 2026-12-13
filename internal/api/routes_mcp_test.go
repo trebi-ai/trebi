@@ -24,7 +24,7 @@ func TestMCPToolsList(t *testing.T) {
 	}
 	want := []string{"agent", "artifact", "assistant", "chain", "config", "connector", "conversation", "decision", "email", "event", "file",
 		"harness", "inbox", "job", "journal", "machine", "mobile", "notify", "outbox", "pause", "question", "queue", "request", "run", "secret", "setup",
-		"skill", "state", "system", "tool", "workspace"}
+		"skill", "state", "system", "template", "tool", "workspace"}
 	got := make([]string, 0, len(res.Tools))
 	total := 0
 	for _, tool := range res.Tools {
@@ -52,7 +52,7 @@ func TestMCPToolsList(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("tools = %v; want %v", got, want)
 	}
-	// 30 tools fit the budget on 2026-12-10, with the journal group.
+	// 32 tools fit the budget on 2026-12-13, with the template tool.
 	if total > 26*1024 {
 		t.Fatalf("serialized tool definitions are %d bytes; budget is %d", total, 26*1024)
 	}
@@ -382,7 +382,7 @@ func TestMCPDocsAction(t *testing.T) {
 	cs := mcpSession(t, base)
 	tools := []string{"assistant", "config", "conversation", "event", "file",
 		"harness", "inbox", "connector", "job", "queue", "run", "secret",
-		"skill", "state", "system", "tool", "workspace"}
+		"skill", "state", "system", "template", "tool", "workspace"}
 	for _, tool := range tools {
 		res, text := mcpCall(t, cs, tool, "docs", nil)
 		if res.IsError {

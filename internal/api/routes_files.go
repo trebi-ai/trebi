@@ -47,6 +47,14 @@ func (s *Server) routeFiles(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/skills/{name}/files/move", s.inSkillFiles(s.filesMove))
 	mux.HandleFunc("POST /v1/skills/{name}/folders/{path...}", s.inSkillFiles(s.foldersCreate))
 	mux.HandleFunc("DELETE /v1/skills/{name}/folders/{path...}", s.inSkillFiles(s.foldersDelete))
+
+	mux.HandleFunc("GET /v1/templates/{name}/files", s.handleTemplateFilesList)
+	mux.HandleFunc("GET /v1/templates/{name}/files/{path...}", s.handleTemplateFilesGet)
+	mux.HandleFunc("PUT /v1/templates/{name}/files/{path...}", s.handleTemplateFilesPut)
+	mux.HandleFunc("DELETE /v1/templates/{name}/files/{path...}", s.handleTemplateFilesDelete)
+	mux.HandleFunc("POST /v1/templates/{name}/files/move", s.inTemplateFiles(s.filesMove))
+	mux.HandleFunc("POST /v1/templates/{name}/folders/{path...}", s.inTemplateFiles(s.foldersCreate))
+	mux.HandleFunc("DELETE /v1/templates/{name}/folders/{path...}", s.inTemplateFiles(s.foldersDelete))
 }
 
 // fileOp is one file-plane handler after its owner scope resolves.
@@ -72,6 +80,15 @@ func (s *Server) inJobFiles(op fileOp) http.HandlerFunc {
 func (s *Server) inSkillFiles(op fileOp) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if scope, ok := s.skillFileScope(w, r, true); ok {
+			op(scope, w, r)
+		}
+	}
+}
+
+// inTemplateFiles serves the mutating template routes that use the file plane.
+func (s *Server) inTemplateFiles(op fileOp) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if scope, ok := s.templateFileScope(w, r); ok {
 			op(scope, w, r)
 		}
 	}

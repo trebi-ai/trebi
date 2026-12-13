@@ -296,7 +296,7 @@ func isTrebiMCPTool(name string) bool {
 	switch name {
 	case "agent", "assistant", "config", "conversation", "events", "file",
 		"harness", "inbox", "connector", "job", "journal", "question", "queue", "request", "run", "secret",
-		"skill", "system", "workspace":
+		"skill", "system", "template", "workspace":
 		return true
 	default:
 		return false

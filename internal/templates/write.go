@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -237,6 +238,14 @@ func copyFolder(fsys fs.FS, dir string) error {
 // setFrontmatterKey sets one top-level key of the frontmatter. The other
 // keys and the body stay.
 func setFrontmatterKey(data []byte, key string, value any) ([]byte, error) {
+	return setFrontmatter(data, map[string]any{key: value}, nil, false)
+}
+
+// setFrontmatter sets top-level keys of the frontmatter and, when newBody is
+// not nil, replaces the body. A nil value removes its key. With merge, a map
+// value joins the map that the key holds (a nil entry removes that entry);
+// a list or a scalar replaces it.
+func setFrontmatter(data []byte, keys map[string]any, newBody *string, merge bool) ([]byte, error) {
 	fm, body, has := splitFrontmatter(data)
 	var doc yaml.Node
 	if has {
@@ -248,14 +257,33 @@ func setFrontmatterKey(data []byte, key string, value any) ([]byte, error) {
 		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode}}}
 	}
 	m := doc.Content[0]
-	var val yaml.Node
-	if err := val.Encode(value); err != nil {
-		return nil, err
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
+		if keys[key] == nil {
+			m.Content = removeKey(m.Content, key)
+			continue
+		}
+		cur := mapGet(m, key)
+		if patch, isMap := keys[key].(map[string]any); merge && isMap && cur != nil && cur.Kind == yaml.MappingNode {
+			if err := mergeMapping(cur, patch); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		var val yaml.Node
+		if err := val.Encode(keys[key]); err != nil {
+			return nil, err
+		}
+		if cur != nil {
+			*cur = val
+		} else {
+			m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: key}, &val)
+		}
 	}
-	if cur := mapGet(m, key); cur != nil {
-		*cur = val
-	} else {
-		m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: key}, &val)
+	if newBody != nil {
+		body = nil
+		if text := strings.TrimSpace(*newBody); text != "" {
+			body = []byte("\n" + text + "\n")
+		}
 	}
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
@@ -268,6 +296,45 @@ func setFrontmatterKey(data []byte, key string, value any) ([]byte, error) {
 	}
 	out := append([]byte("---\n"), buf.Bytes()...)
 	return append(append(out, "---\n"...), body...), nil
+}
+
+// mergeMapping joins patch into a mapping node. A nil entry removes its key.
+func mergeMapping(m *yaml.Node, patch map[string]any) error {
+	for _, key := range slices.Sorted(maps.Keys(patch)) {
+		cur := mapGet(m, key)
+		switch v := patch[key].(type) {
+		case nil:
+			m.Content = removeKey(m.Content, key)
+			continue
+		case map[string]any:
+			if cur != nil && cur.Kind == yaml.MappingNode {
+				if err := mergeMapping(cur, v); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		var val yaml.Node
+		if err := val.Encode(patch[key]); err != nil {
+			return err
+		}
+		if cur != nil {
+			*cur = val
+		} else {
+			m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: key}, &val)
+		}
+	}
+	return nil
+}
+
+// removeKey drops one key and its value from the content of a mapping node.
+func removeKey(content []*yaml.Node, key string) []*yaml.Node {
+	for i := 0; i+1 < len(content); i += 2 {
+		if content[i].Value == key {
+			return slices.Delete(content, i, i+2)
+		}
+	}
+	return content
 }
 
 // change is one file edit. del removes the file or the folder.
@@ -570,6 +637,45 @@ func (s *Service) Save(ctx context.Context, t Target, o SaveOpts) (*Template, er
 		}
 		return changes, nil
 	})
+}
+
+// PatchOpts is one patch of TEMPLATE.md. Fields maps a frontmatter key to its
+// new value; nil removes the key. Instructions replaces the body.
+type PatchOpts struct {
+	Fields       map[string]any
+	Instructions *string
+	IfMatch      string
+}
+
+// Patch changes keys of the TEMPLATE.md frontmatter and its body, and leaves
+// the rest. It refuses a result that the loader rejects.
+func (s *Service) Patch(ctx context.Context, t Target, o PatchOpts) (*Template, error) {
+	if _, bad := o.Fields["id"]; bad {
+		return nil, fmt.Errorf("%w: the id is not patchable", ErrBadPath)
+	}
+	return s.edit(ctx, t, o.IfMatch, func(dir string) ([]change, error) {
+		data, err := os.ReadFile(filepath.Join(dir, FileTemplate))
+		if err != nil {
+			return nil, err
+		}
+		out, err := setFrontmatter(data, o.Fields, o.Instructions, true)
+		if err != nil {
+			return nil, err
+		}
+		return []change{{rel: FileTemplate, data: out}}, nil
+	})
+}
+
+// Files gives a read view of the files of a template folder, also for an
+// embedded official template.
+func (s *Service) Files(ctx context.Context, t Target) (fs.FS, error) {
+	t = t.norm()
+	o := s.origin(t.Source)
+	if o == nil {
+		return nil, fmt.Errorf("%w: %q", ErrBadSource, t.Source)
+	}
+	fsys, _, err := o.Open(ctx, t.WorkspaceID, t.Name)
+	return fsys, err
 }
 
 // Delete removes a template folder and its store row, and emits

@@ -45,9 +45,6 @@ Read one agent. The response carries `name`, the document fields, `memory`, `dis
 Read the status of one AGENT.md change proposal. An agent can check only its own proposal; deciding is human-only.
 - `proposal_id` (string, required): proposal id from the `202` write response.
 
-### templates
-List the embedded agent onboarding templates and their required inputs.
-
 ### create
 Create one agent. Give `prompt` and the daemon composes the document, or give `content` for full control. With neither, the daemon seeds a default document and a memory ledger.
 - `workspace` (string, required): workspace id.
@@ -55,9 +52,8 @@ Create one agent. Give `prompt` and the daemon composes the document, or give `c
 - `prompt` (string, optional): instruction body.
 - `content` (string, optional): full AGENT.md text with front matter; it wins over every structured field.
 - `harness` (string, optional): agent tool that runs the agent; default `claude`.
-- `description` (string, required unless `content` or `template` gives it): one line, up to 200 characters, that says what to ask this agent for. A missing value returns `validation` with `details.field: description`.
+- `description` (string, required unless `content` gives it): one line, up to 200 characters, that says what to ask this agent for. A missing value returns `validation` with `details.field: description`.
 - `title` (string, optional): display title.
-- `template` (string, optional): template id from `templates`; the template gives a default description.
 - `cron` (string, optional): cron trigger, for example `0 3 * * *`.
 - `every` (string, optional): interval trigger, for example `15m`.
 - `contacts` (array, optional): who the agent can send to. Each entry is `admins`, `workspace`, an address, a `@domain`, `<connection>:<id>` (one room or person), `<connection>:@<group id>` (every room in one group), or `<connection>:*` (every room of the connection, for a connection that speaks as a bot). Trebi lowercases an address and a domain. A bad entry returns `validation` with `field: contacts`. The admins of the workspace always pass. An empty list adds nobody.
@@ -150,6 +146,43 @@ Restore an archived agent. Its jobs run again, except the jobs that carry their 
 - `workspace` (string, required): workspace id.
 - `name` (string, required): agent name.
 - `if_match` (string, optional): current hash from the matching read action; a stale value returns 412.
+
+### link
+Make an agent follow a template (see the `template` tool). A new name makes the agent and its jobs: each job has the template title and the suggested schedules, and starts turned off. An agent of that name that exists keeps its own values and gets the link; its old body becomes the notes with `move_to_notes`, else it goes away. An agent that is already linked returns `conflict`. The reply is `{created, agent, jobs, conflicts}`: `conflicts` names the template jobs that were not linked because a job of that name exists. A missing required input returns `validation` with `details.fields`. An agent run cannot call it.
+- `workspace` (string, required): workspace id.
+- `name` (string, required): agent name.
+- `ref` (string, required): template name. Trebi takes the narrowest source: workspace, then global, then official.
+- `inputs` (object, optional): values of the template inputs, key to text. A required input with no value and no default returns `validation`.
+- `title` (string, optional): display title; the default is the title of the template.
+- `description` (string, optional): one line for a new agent; the default is the agent description of the template.
+- `contacts` (array, optional): who the agent can send to, as in `create`.
+- `contacts_other` (string, optional): `ask` or `block`, as in `create`.
+- `move_to_notes` (boolean, optional): keep the current AGENT.md body as the notes of the agent.
+
+### unlink
+Make the agent and its linked jobs own copies. The daemon writes the composed text into the files and remembers the template revision in `unlinked_from`. The agent keeps its name and its history. The reply is `{unlinked_from, jobs, skills}`: the jobs that Trebi unlinked and the template skills that it copied to the agent. An agent run cannot call it.
+- `workspace` (string, required): workspace id.
+- `name` (string, required): agent name.
+
+### relink
+Make an unlinked agent follow its template again. The reply has the shape of `template`. An agent run cannot call it.
+- `workspace` (string, required): workspace id.
+- `name` (string, required): agent name.
+- `ref` (string, optional): template name to follow instead of the remembered one.
+- `move_to_notes` (boolean, optional): keep the current body as the notes of the agent.
+- `jobs` (boolean, optional): relink the unlinked jobs of the agent too; default `true`.
+
+### template
+Read the template link of one agent: `link` (`linked`, `unlinked`, or `own`), `template` (`ref`, `id`, `title`, `source`, `revision`, `inputs`, `missing`, `resolved`, `issues`), `unlinked_from`, `notes`, and `hash`.
+- `workspace` (string, required): workspace id.
+- `name` (string, required): agent name.
+
+### set_inputs
+Change the template inputs of a linked agent. A value is text; null removes the key. A key that the template does not declare returns `validation`. The reply has the shape of `template`.
+- `workspace` (string, required): workspace id.
+- `name` (string, required): agent name.
+- `inputs` (object, required): key to text, or null.
+- `if_match` (string, optional): `hash` from `template`; a stale value returns 412.
 
 ### wake
 Start one agent session. The daemon composes the prompt from the agent instructions, the owned jobs, and the agent memory. A job run cannot wake an agent: it gets `forbidden`. Use `handoff`.

@@ -61,15 +61,30 @@ trebi agent rename cmo growth --workspace reports
 
 Rename moves the whole folder and rewrites runs, queued events, schedules, and email history in one transaction. Earlier runs resume in the new folder. It refuses an existing target or a live run. The agent email address changes with the name. Add `--dry-run` to see the new address and the agents whose `team.can_ask` lists the old name; the rename does not change those agents.
 
-## Templates, kits, budget, and reports
+## Linked templates
 
-List onboarding templates or create a disabled starter portfolio:
+A template is a folder that agents follow. List the templates, then link an agent to one. A new name makes the agent and its jobs:
 
 ```bash
-trebi agent templates
-trebi agent create research --workspace reports --template research \
-  --title "Research" --contacts admins --input competitors="acme,beta"
+trebi template list
+trebi template show research
+trebi agent link research research --workspace reports --title "Research" --input competitors="acme,beta"
 ```
+
+`agent link` sends the default of each input that `--input` does not give, and prints the values that it sent. A linked agent reads the template at each launch, so one edit of the template changes every linked agent. The body of the agent holds its own notes. Change the inputs with `trebi agent inputs research KEY=VALUE`, and read the link with `trebi agent template research`.
+
+Unlink an agent to make it an own copy. Relink it to follow the template again:
+
+```bash
+trebi agent unlink research
+trebi agent relink research --move-to-notes
+trebi job unlink research/weekly
+trebi job template research/weekly
+```
+
+Make or copy a template with `trebi template create` or `trebi template copy`. Write the whole template in one call with `trebi template set NAME --file TEMPLATE.md --job weekly=JOB.md`. A change to a template that agents follow can change their next run.
+
+## Kits, budget, and reports
 
 `AGENT.md kit:` carries reusable `env`, `skills`, and `connectors` values. Owned jobs inherit it; their own `env` wins, and their own `connectors` adds to the kit list. `skills` stays a prompt hint and a doctor check; `skill_policy` (`create: false` refuses the skill writes of the agent and its jobs, `review: true` keeps a new skill pending until a person approves it) controls the skills that the agent makes; `connectors` names managed connectors whose actions are injected into each run (see `trebi guide connectors-and-rules`). The built-in name `email` gives each run the `trebi email send` command and the sender: an agent sends as itself, and an owned job sends as its owner agent. A new agent has `email` in its kit. Do not repeat the send command in a job; write only the recipients, the subject, and the body the job wants.
 

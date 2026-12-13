@@ -20,7 +20,6 @@ import (
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/ext"
 	"github.com/trebi-ai/trebi/internal/agentcli"
-	"github.com/trebi-ai/trebi/internal/agents"
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/assistant"
@@ -113,7 +112,6 @@ type Server struct {
 	rootOnce   sync.Once
 	root       http.Handler
 	hooks      *webhooks.Service
-	templates  *agents.Catalog
 	proposals  *proposals.Service
 	requests   *requests.Service
 	chains     *chains.Service
@@ -265,7 +263,6 @@ func New(st *store.Store, opts Options) *Server {
 		sched:        schedule.New(st),
 		pauses:       pz,
 		email:        email.New(st),
-		templates:    agents.NewCatalog(),
 		proposals:    proposals.NewService(st, fs, ws, st, r),
 		launch:       l,
 		state:        stateStore,
@@ -310,6 +307,7 @@ func New(st *store.Store, opts Options) *Server {
 		s.artifacts.WithLinker(artifacts.NewLinker(key))
 	}
 	s.email.WithArtifacts(s.artifacts)
+	ws.WithReportLayouts(s.artifacts)
 	s.decisions = decisions.NewService(st, artBlobs, func() config.DecisionsConfig {
 		if c, err := config.Load(); err == nil && c != nil {
 			return c.Decisions
@@ -664,6 +662,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeSettings(mux)
 	s.routeSecrets(mux)
 	s.routeSkills(mux)
+	s.routeTemplates(mux)
 	s.routeEmail(mux)
 	s.routeOutbox(mux)
 	s.routeNotify(mux)

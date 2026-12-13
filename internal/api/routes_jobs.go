@@ -48,6 +48,9 @@ func (s *Server) routeJobs(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/jobs/validate", s.handleJobValidateText)
 	mux.HandleFunc("POST /v1/jobs/simulate", s.handleJobSimulate)
 	mux.HandleFunc("POST /v1/jobs/{name}/validate", s.handleJobValidate)
+	mux.HandleFunc("POST /v1/jobs/{name}/unlink", s.handleJobUnlink)
+	mux.HandleFunc("POST /v1/jobs/{name}/relink", s.handleJobRelink)
+	mux.HandleFunc("GET /v1/jobs/{name}/template", s.handleJobTemplate)
 	mux.HandleFunc("GET /v1/schedules", s.handleSchedules)
 
 	// An owned job has the wire name x/y. Go's single-segment job wildcard
@@ -133,6 +136,7 @@ func (s *Server) handleJobsList(w http.ResponseWriter, r *http.Request) {
 		if j, err := s.ws.Load(r.Context(), row); err == nil {
 			parsed = j
 			item["description"] = j.Description
+			item["link"], item["template"], item["unlinked_from"] = linkState(j), j.Link.View(), j.UnlinkedFrom
 		}
 		if row.TemplateRef != "" {
 			item["template_ref"] = row.TemplateRef
@@ -289,7 +293,7 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 		"working_dir": workingDir, "working_dir_source": workingDirSource,
 		"env_file": j.EnvFile, "folder_env": j.FolderEnvSummary(kit),
 		"markdown": string(doc.Data), "mtime": doc.MTime,
-		"template": j.Link.View(), "unlinked_from": j.UnlinkedFrom, "notes": j.Notes,
+		"link": linkState(j), "template": j.Link.View(), "unlinked_from": j.UnlinkedFrom, "notes": j.Notes,
 		"readiness":   s.readiness(r.Context(), row.WorkspaceID, j, kit),
 		"held_by":     heldBy,
 		"archived_at": row.EffectiveArchivedAt(), "archived_with_agent": row.ArchivedAt == "" && row.OwnerArchivedAt != "",
@@ -1684,6 +1688,12 @@ func (s *Server) handleJobsSubtree(w http.ResponseWriter, r *http.Request) {
 		s.handleJobDelete(w, r)
 	case "POST /run", "POST /pause", "POST /unpause", "POST /archive", "POST /unarchive", "POST /validate":
 		s.handleJobRunForTail(w, r, tail)
+	case "POST /unlink":
+		s.handleJobUnlink(w, r)
+	case "POST /relink":
+		s.handleJobRelink(w, r)
+	case "GET /template":
+		s.handleJobTemplate(w, r)
 	case "POST /rename":
 		s.handleJobRename(w, r)
 	case "POST /move":
@@ -1741,4 +1751,54 @@ func (s *Server) handleJobRunForTail(w http.ResponseWriter, r *http.Request, tai
 	default:
 		writeErr(w, http.StatusNotFound, "not_found", "job route not found")
 	}
+}
+
+// handleJobUnlink turns a linked job into an own copy of the template text.
+func (s *Server) handleJobUnlink(w http.ResponseWriter, r *http.Request) {
+	row, ok := s.resolveJob(w, r, r.PathValue("name"))
+	if !ok || rejectAnyAgentScope(w, r) {
+		return
+	}
+	res, err := s.ws.UnlinkJob(r.Context(), row.WorkspaceID, row.Name)
+	if err != nil {
+		writeTemplateLinkErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": row.Name, "unlinked_from": res})
+}
+
+// handleJobRelink links an unlinked job to its template again.
+func (s *Server) handleJobRelink(w http.ResponseWriter, r *http.Request) {
+	row, ok := s.resolveJob(w, r, r.PathValue("name"))
+	if !ok || rejectAnyAgentScope(w, r) {
+		return
+	}
+	var body relinkRequest
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if err := s.ws.RelinkJob(r.Context(), row.WorkspaceID, row.Name, workspaces.RelinkOpts{MoveToNotes: body.MoveToNotes, Ref: body.Ref}); err != nil {
+		writeTemplateLinkErr(w, err)
+		return
+	}
+	view, err := s.ws.CompareJob(r.Context(), row.WorkspaceID, row.Name)
+	if err != nil {
+		writeTemplateLinkErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+// handleJobTemplate sets the template job against the job.
+func (s *Server) handleJobTemplate(w http.ResponseWriter, r *http.Request) {
+	row, ok := s.resolveJob(w, r, r.PathValue("name"))
+	if !ok {
+		return
+	}
+	view, err := s.ws.CompareJob(r.Context(), row.WorkspaceID, row.Name)
+	if err != nil {
+		writeTemplateLinkErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
 }

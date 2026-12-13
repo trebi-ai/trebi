@@ -76,6 +76,10 @@ func newConfirmGate() *confirmGate {
 		"DELETE /v1/connectors/{ref}": {2, func(n string, _ *http.Request) string {
 			return "deletes connection " + n + " with its folder, login, and cursor, and stops its event stream"
 		}, false},
+		// The template handlers ask, because their text lists the users.
+		"DELETE /v1/templates/{name}":                   {2, nil, false},
+		"DELETE /v1/templates/{name}/jobs/{job}":        {2, nil, false},
+		"DELETE /v1/templates/{name}/folders/{path...}": {-1, nil, false},
 		"DELETE /v1/skills/{name}": {2, func(n string, _ *http.Request) string {
 			return "deletes skill " + n + " and its folder"
 		}, false},
