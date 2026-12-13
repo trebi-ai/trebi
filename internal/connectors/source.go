@@ -167,7 +167,7 @@ func (s *Service) stageCommit(ctx context.Context, src githublink.Source) (stage
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return staged{}, err
 	}
-	digest, err := s.gh.Fetch(ctx, src, dir, githublink.DefaultLimits)
+	digest, err := s.gh.Fetch(ctx, src, dir, githublink.DefaultLimits())
 	if err != nil {
 		_ = os.RemoveAll(dir) // best effort; the sweep removes a leftover
 		return staged{}, err
