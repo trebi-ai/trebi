@@ -82,6 +82,9 @@ var consumeTopics = []string{
 	"skill.moved",
 	"skill.deleted",
 	"template.unlinked",
+	"template.update.available",
+	"template.updated.version",
+	"template.deleted",
 	"request.created",
 	"request.updated",
 	"request.answered",
@@ -288,6 +291,26 @@ func (s *Service) onTemplateJobRemoved(ctx context.Context, ev store.StreamEvent
 	opts.Body = "The template " + tpl + " no longer has the job " + jobTitle + ". Trebi kept it on " + agent + " as your own copy."
 	if _, err := s.Raise(ctx, opts); err != nil {
 		s.log.Warn("raise template job removed", "job", ev.ID, "error", err)
+	}
+}
+
+// templateUpdateSubject is the subject of the inbox item of an update:
+// template/<workspace id|global>/<name>.
+func templateUpdateSubject(attrs map[string]string) string {
+	return "template/" + cmp.Or(attrs["workspace_id"], "global") + "/" + attrs["name"]
+}
+
+// onTemplateUpdate raises the inbox item of an installed template that has a
+// new version. Nothing changes before the user approves.
+func (s *Service) onTemplateUpdate(ctx context.Context, ev store.StreamEvent, attrs map[string]string) {
+	title := cmp.Or(attrs["title"], attrs["name"])
+	opts := RaiseOpts{
+		Kind: KindTemplateUpdate, Subject: templateUpdateSubject(attrs), WorkspaceID: attrs["workspace_id"], TraceID: ev.TraceID,
+		Title: "Update available for " + title,
+		Body:  fmt.Sprintf("Version %s is available. The template uses %s.", attrs["version"], attrs["current"]),
+	}
+	if _, err := s.Raise(ctx, opts); err != nil {
+		s.log.Warn("raise template_update_available", "template", attrs["name"], "error", err)
 	}
 }
 
@@ -594,6 +617,14 @@ func (s *Service) handleEvent(ctx context.Context, ev store.StreamEvent) {
 		s.autoResolve(ctx, KindSkillCreated, "skill/"+attrs["from"], "moved")
 	case "skill.deleted":
 		s.autoResolve(ctx, KindSkillCreated, "skill/"+ev.ID, "deleted")
+	case "template.update.available":
+		s.onTemplateUpdate(ctx, ev, attrs)
+	case "template.updated.version":
+		s.autoResolve(ctx, KindTemplateUpdate, templateUpdateSubject(attrs), "auto")
+	case "template.deleted":
+		if attrs["source"] == "installed" {
+			s.autoResolve(ctx, KindTemplateUpdate, templateUpdateSubject(attrs), "deleted")
+		}
 	case "template.unlinked":
 		if attrs["reason"] == "template_job_deleted" {
 			s.onTemplateJobRemoved(ctx, ev, attrs)

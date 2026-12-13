@@ -543,6 +543,9 @@ func probeValue(f tools.DocField, sample tools.Input) any {
 		}
 		return float64(7)
 	case "object":
+		if f.Name == "values" { // agent key to an object of input values
+			return map[string]any{"probe": map[string]any{"k": "1"}}
+		}
 		return map[string]any{"probe": "1"}
 	case "array":
 		if f.Name == "attachments" {

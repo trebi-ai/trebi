@@ -18,11 +18,14 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/daemon"
 	"github.com/trebi-ai/trebi/internal/dispatch"
+	"github.com/trebi-ai/trebi/internal/githublink"
+	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
+	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -886,4 +889,45 @@ func TestImportMemoryLogs(t *testing.T) {
 	if n := count(jobRow.ID, "legacy"); n != 2 {
 		t.Fatalf("second start added notes: %d", n)
 	}
+}
+
+func TestTemplateUpdateWorker(t *testing.T) {
+	gh := ghfake.New()
+	t.Cleanup(gh.Close)
+	t.Setenv(githublink.EnvAPI, gh.API.URL)
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	files := map[string]ghfake.File{
+		"tpl/TEMPLATE.md":         {Body: "---\ntitle: Weekly\n---\n\nPlan the week.\n"},
+		"tpl/trebi-template.yaml": {Body: "version: 1.0.0\n"},
+	}
+	gh.Push("acme/pack", "main", files)
+	cp := daemon.New(st, daemon.Options{UpdateCheckInterval: 20 * time.Millisecond})
+	ctx, cancel := context.WithCancel(context.Background())
+	if _, err := cp.Workspaces.Templates().Import(ctx, templates.ImportOpts{URL: "acme/pack/tpl@main", Scope: templates.SourceGlobal}); err != nil {
+		t.Fatal(err)
+	}
+	files["tpl/trebi-template.yaml"] = ghfake.File{Body: "version: 1.1.0\n"}
+	gh.Push("acme/pack", "main", files)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		cp.TemplateUpdates(ctx)
+	}()
+	waittest.Until(t, "the pending update", func() bool {
+		row, err := st.TemplateInstall(ctx, "", "tpl")
+		return err == nil && row.UpdateVersion == "1.1.0" && row.CheckedAt != ""
+	})
+	cancel()
+	<-done
 }

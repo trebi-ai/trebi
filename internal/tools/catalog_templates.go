@@ -39,20 +39,23 @@ func (in Input) jobFiles() (map[string]*string, error) {
 // templateActions are the actions of the template tool.
 func templateActions() map[string]Action {
 	return map[string]Action{
-		"list":       act("GET /v1/templates", Input{"workspace": "ws1", "source": "official", "q": "sales"}, Input.templateList),
-		"show":       act("GET /v1/templates/{name}", Input{"name": "sales-rep", "scope": "global"}, Input.templateShow),
-		"create":     act("POST /v1/templates", Input{"scope": "workspace", "workspace": "ws1", "name": "sales-rep", "title": "Sales rep", "description": "Follows up leads.", "content": "---\ntitle: Sales rep\n---\n\nFollow up leads.\n"}, Input.templateCreate),
-		"copy":       act("POST /v1/templates/{name}/copy", Input{"name": "sales-rep", "scope": "official", "workspace": "ws1", "to": "workspace", "new_name": "my-sales-rep"}, Input.templateCopy),
-		"export":     act("POST /v1/templates/{name}/export", Input{"name": "sales-rep", "scope": "workspace", "workspace": "ws1", "path": "share/sales-rep.trebi-template", "version": "1.0.0"}, Input.templateExport),
-		"check":      actSamples("POST /v1/templates/sources/check", Input{"url": "https://github.com/acme/templates/tree/main/sales-rep"}, []Input{{"path": "share/sales-rep.trebi-template", "workspace": "ws1"}}, Input.templateCheck),
-		"check_get":  act("GET /v1/templates/sources/check/{id}", Input{"check_id": "chk_01j9z8x7q6"}, Input.templateCheckGet),
-		"import":     actSamples("POST /v1/templates/import", Input{"check_id": "chk_01j9z8x7q6", "scope": "workspace", "workspace": "ws1", "name": "sales-rep"}, []Input{{"url": "https://github.com/acme/templates/tree/main/sales-rep", "scope": "global"}}, Input.templateImport),
-		"set":        act("PUT /v1/templates/{name}", Input{"name": "sales-rep", "workspace": "ws1", "content": "---\ntitle: Sales rep\n---\n\nFollow up leads.\n", "jobs": map[string]any{"weekly": "---\ntitle: Weekly\n---\n\nSend the report.\n", "old": nil}, "confirm": true}, Input.templateSet),
-		"patch":      act("PATCH /v1/templates/{name}", Input{"name": "sales-rep", "workspace": "ws1", "title": "Sales rep"}, Input.templatePatch),
-		"delete":     del("DELETE /v1/templates/{name}", Input{"name": "sales-rep", "scope": "workspace", "workspace": "ws1", "confirm": true}, Input.templateDelete),
-		"job_add":    act("POST /v1/templates/{name}/jobs", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "prompt": "Send the report.", "title": "Weekly", "description": "Weekly report.", "harness": "claude", "suggested_triggers": []any{map[string]any{"cron": "0 9 * * 1"}}}, Input.templateJobAdd),
-		"job_set":    act("PUT /v1/templates/{name}/jobs/{job}", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "content": "---\ntitle: Weekly\n---\n\nSend the report.\n"}, Input.templateJobSet),
-		"job_delete": del("DELETE /v1/templates/{name}/jobs/{job}", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "confirm": true}, Input.templateJobDelete),
+		"list":           act("GET /v1/templates", Input{"workspace": "ws1", "source": "official", "q": "sales"}, Input.templateList),
+		"show":           act("GET /v1/templates/{name}", Input{"name": "sales-rep", "scope": "global"}, Input.templateShow),
+		"create":         act("POST /v1/templates", Input{"scope": "workspace", "workspace": "ws1", "name": "sales-rep", "title": "Sales rep", "description": "Follows up leads.", "content": "---\ntitle: Sales rep\n---\n\nFollow up leads.\n"}, Input.templateCreate),
+		"copy":           act("POST /v1/templates/{name}/copy", Input{"name": "sales-rep", "scope": "official", "workspace": "ws1", "to": "workspace", "new_name": "my-sales-rep"}, Input.templateCopy),
+		"export":         act("POST /v1/templates/{name}/export", Input{"name": "sales-rep", "scope": "workspace", "workspace": "ws1", "path": "share/sales-rep.trebi-template", "version": "1.0.0"}, Input.templateExport),
+		"check":          actSamples("POST /v1/templates/sources/check", Input{"url": "https://github.com/acme/templates/tree/main/sales-rep"}, []Input{{"path": "share/sales-rep.trebi-template", "workspace": "ws1"}}, Input.templateCheck),
+		"check_get":      act("GET /v1/templates/sources/check/{id}", Input{"check_id": "chk_01j9z8x7q6"}, Input.templateCheckGet),
+		"import":         actSamples("POST /v1/templates/import", Input{"check_id": "chk_01j9z8x7q6", "scope": "workspace", "workspace": "ws1", "name": "sales-rep"}, []Input{{"url": "https://github.com/acme/templates/tree/main/sales-rep", "scope": "global"}}, Input.templateImport),
+		"check_updates":  act("POST /v1/templates/check-updates", Input{"name": "sales-rep", "workspace": "ws1"}, Input.templateCheckUpdates),
+		"update_preview": act("GET /v1/templates/{name}/update", Input{"name": "sales-rep", "workspace": "ws1"}, Input.templateUpdatePreview),
+		"update":         act("POST /v1/templates/{name}/update", Input{"name": "sales-rep", "workspace": "ws1", "check_id": "chk_01j9z8x7q6", "values": map[string]any{"ws1/cmo": map[string]any{"tone": "warm"}}}, Input.templateUpdate),
+		"set":            act("PUT /v1/templates/{name}", Input{"name": "sales-rep", "workspace": "ws1", "content": "---\ntitle: Sales rep\n---\n\nFollow up leads.\n", "jobs": map[string]any{"weekly": "---\ntitle: Weekly\n---\n\nSend the report.\n", "old": nil}, "confirm": true}, Input.templateSet),
+		"patch":          act("PATCH /v1/templates/{name}", Input{"name": "sales-rep", "workspace": "ws1", "title": "Sales rep"}, Input.templatePatch),
+		"delete":         del("DELETE /v1/templates/{name}", Input{"name": "sales-rep", "scope": "workspace", "workspace": "ws1", "confirm": true}, Input.templateDelete),
+		"job_add":        act("POST /v1/templates/{name}/jobs", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "prompt": "Send the report.", "title": "Weekly", "description": "Weekly report.", "harness": "claude", "suggested_triggers": []any{map[string]any{"cron": "0 9 * * 1"}}}, Input.templateJobAdd),
+		"job_set":        act("PUT /v1/templates/{name}/jobs/{job}", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "content": "---\ntitle: Weekly\n---\n\nSend the report.\n"}, Input.templateJobSet),
+		"job_delete":     del("DELETE /v1/templates/{name}/jobs/{job}", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "confirm": true}, Input.templateJobDelete),
 	}
 }
 
@@ -213,6 +216,58 @@ func (in Input) templateImport() (request.HTTPRequest, error) {
 		return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "scope")
 	}
 	return request.TemplateImport(request.TemplateImportOpts{CheckID: v[0], URL: v[1], Scope: v[2], Workspace: v[3], Name: v[4]}), nil
+}
+
+// templateCheckUpdates builds the check_updates request. Without a name it
+// checks each install.
+func (in Input) templateCheckUpdates() (request.HTTPRequest, error) {
+	v, err := in.strs("name", "workspace")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	return request.TemplateCheckUpdates(v[0], v[1]), nil
+}
+
+// templateUpdatePreview builds the update_preview request.
+func (in Input) templateUpdatePreview() (request.HTTPRequest, error) {
+	v, err := in.head("name", "workspace")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	return request.TemplateUpdatePreview(v[0], v[1]), nil
+}
+
+// templateUpdate builds the update request. values maps <workspace_id>/<agent>
+// to the input values of that agent.
+func (in Input) templateUpdate() (request.HTTPRequest, error) {
+	v, err := in.head("name", "workspace")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	checkID, err := in.reqStr("check_id")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	raw, err := in.obj("values")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	values := map[string]map[string]string{}
+	for agent, one := range raw {
+		m, ok := one.(map[string]any)
+		if !ok {
+			return request.HTTPRequest{}, fmt.Errorf("input field %q must map agents to objects of input values", "values")
+		}
+		values[agent] = map[string]string{}
+		for k, val := range m {
+			text, ok := val.(string)
+			if !ok {
+				return request.HTTPRequest{}, fmt.Errorf("input field %q must hold text values", "values")
+			}
+			values[agent][k] = text
+		}
+	}
+	return request.TemplateUpdateApply(v[0], v[1], checkID, values), nil
 }
 
 // templateSet builds the set request.

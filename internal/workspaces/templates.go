@@ -361,3 +361,123 @@ func (s *Service) templateStamp(ctx context.Context, workspaceID string) string 
 	slices.Sort(parts)
 	return strings.Join(parts, ",")
 }
+
+// UpdateAgent is a linked agent that an update touches. Jobs counts its
+// linked jobs. UnlinkedJobs counts its jobs that came from the template and
+// are own copies. Missing lists the new required inputs that have no value.
+type UpdateAgent struct {
+	WorkspaceID  string   `json:"workspace_id"`
+	Agent        string   `json:"agent"`
+	Jobs         int      `json:"jobs"`
+	UnlinkedJobs int      `json:"unlinked_jobs"`
+	Missing      []string `json:"missing"`
+}
+
+// TemplateUpdate is the preview of an update: the changes and the agents
+// that follow the template.
+type TemplateUpdate struct {
+	templates.Update
+	Agents []UpdateAgent `json:"agents"`
+}
+
+// ValueError is an input value that an update could not save. Key is empty
+// when the whole agent failed.
+type ValueError struct {
+	Agent   string `json:"agent"`
+	Key     string `json:"key,omitempty"`
+	Message string `json:"message"`
+}
+
+// TemplateUpdatePreview stages the pending version of an installed template
+// and lists, for each linked agent, the new required inputs with no value.
+// It changes no agent and no template.
+func (s *Service) TemplateUpdatePreview(ctx context.Context, t templates.Target) (*TemplateUpdate, error) {
+	u, err := s.templates.PrepareUpdate(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	out := &TemplateUpdate{Update: *u, Agents: []UpdateAgent{}}
+	cur, err := s.templates.Get(ctx, u.WorkspaceID, templates.SourceInstalled, u.Name)
+	if cur == nil {
+		return nil, err
+	}
+	users, err := s.TemplateUsers(ctx, cur.ID)
+	if err != nil {
+		return nil, err
+	}
+	need := u.NewRequired()
+	for _, a := range users.Agents {
+		ua := UpdateAgent{WorkspaceID: a.WorkspaceID, Agent: a.Name, Missing: []string{}}
+		for _, j := range users.Jobs {
+			if j.WorkspaceID == a.WorkspaceID && j.OwnerName == a.Name {
+				ua.Jobs++
+			}
+		}
+		for _, j := range users.UnlinkedJobs {
+			if j.WorkspaceID == a.WorkspaceID && j.OwnerName == a.Name {
+				ua.UnlinkedJobs++
+			}
+		}
+		have := map[string]string{}
+		if parsed, perr := job.ParseFile(a.Path); perr == nil && parsed.Link != nil {
+			have = parsed.Link.Inputs
+		}
+		for _, key := range need {
+			if strings.TrimSpace(have[key]) == "" {
+				ua.Missing = append(ua.Missing, key)
+			}
+		}
+		out.Agents = append(out.Agents, ua)
+	}
+	return out, nil
+}
+
+// ApplyTemplateUpdate installs the checked version of an installed template,
+// saves the input values that the user gave (keyed <workspace_id>/<agent>),
+// and follows the change: new jobs come in turned off, removed jobs become
+// own copies, and the report layouts follow. A value that fails goes into
+// the returned list, and the update stays.
+func (s *Service) ApplyTemplateUpdate(ctx context.Context, t templates.Target, checkID string, values map[string]map[string]string) (*templates.Template, []ValueError, error) {
+	tpl, err := s.templates.ApplyUpdate(ctx, t, checkID)
+	if err != nil {
+		return nil, nil, err
+	}
+	users, err := s.TemplateUsers(ctx, tpl.ID)
+	if err != nil {
+		return tpl, nil, err
+	}
+	linked := map[string]bool{}
+	for _, a := range users.Agents {
+		linked[a.WorkspaceID+"/"+a.Name] = true
+	}
+	var bad []ValueError
+	for _, agent := range slices.Sorted(maps.Keys(values)) {
+		if !linked[agent] {
+			bad = append(bad, ValueError{Agent: agent, Message: "The agent does not use this template."})
+			continue
+		}
+		wsID, name, _ := strings.Cut(agent, "/")
+		patch := map[string]*string{}
+		for k, v := range values[agent] {
+			patch[k] = &v
+		}
+		if _, err := s.SetTemplateInputs(ctx, wsID, name, patch, ""); err != nil {
+			bad = append(bad, valueErrors(agent, err)...)
+		}
+	}
+	return tpl, bad, s.TemplateChanged(ctx, tpl.ID)
+}
+
+// valueErrors turns the error of SetTemplateInputs into one row for each
+// input key, or one row for the agent.
+func valueErrors(agent string, err error) []ValueError {
+	var ie *InputsError
+	if !errors.As(err, &ie) {
+		return []ValueError{{Agent: agent, Message: err.Error()}}
+	}
+	rows := make([]ValueError, 0, len(ie.Keys))
+	for _, k := range ie.Keys {
+		rows = append(rows, ValueError{Agent: agent, Key: k, Message: ie.Err.Error()})
+	}
+	return rows
+}

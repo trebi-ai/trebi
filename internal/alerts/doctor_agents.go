@@ -1,6 +1,7 @@
 package alerts
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -49,6 +50,7 @@ func CollectAgentDoctorFindings(st *store.Store, sk *skills.Service, actions Act
 	out := make([]DoctorFinding, 0)
 	out = append(out, agentKitFindings(st, sk, actions)...)
 	out = append(out, templatePackageFindings(context.Background(), st)...)
+	out = append(out, templateUpdateFindings(context.Background(), st)...)
 	out = append(out, agentWriteFindings(context.Background(), st.DB())...)
 	out = append(out, harnessOffFindings(context.Background(), st.DB(), cfg)...)
 	if len(out) == 0 {
@@ -623,6 +625,33 @@ func templatePackageFindings(ctx context.Context, st *store.Store) []DoctorFindi
 			f.Severity = "warn"
 		}
 		out = append(out, f)
+	}
+	return out
+}
+
+// templateUpdateFindings reports the installed templates that have a pending
+// update, and the links that the last update check could not find. It reads
+// the install rows.
+func templateUpdateFindings(ctx context.Context, st *store.Store) []DoctorFinding {
+	rows, err := st.AllTemplateInstalls(ctx)
+	if err != nil {
+		return nil
+	}
+	var out []DoctorFinding
+	for _, r := range rows {
+		level := cmp.Or(r.WorkspaceID, "global")
+		if r.UpdateVersion != "" || r.UpdateCommit != "" {
+			out = append(out, DoctorFinding{
+				ID: "template-update-available-" + level + "-" + r.Name, Severity: "info", Code: "template_update_available",
+				Message: fmt.Sprintf("The template %s has version %s. It uses %s. Review the update in the template page.", r.Name, cmp.Or(r.UpdateVersion, r.UpdateCommit), r.Version),
+			})
+		}
+		if r.CheckError == "not_found" {
+			out = append(out, DoctorFinding{
+				ID: "template-link-unreachable-" + level + "-" + r.Name, Severity: "warn", Code: "template_link_unreachable",
+				Message: fmt.Sprintf("Trebi cannot open the link of the template %s. The repository is private or gone, or the branch or folder has moved. Check the link.", r.Name),
+			})
+		}
 	}
 	return out
 }

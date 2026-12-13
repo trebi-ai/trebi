@@ -11,6 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/trebi-ai/trebi/internal/githublink"
+	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
 )
 
 const tplMD = "---\ntitle: Planner\ninputs:\n  - key: tone\n    required: true\n---\n\nYou are {{agent_title}}.\n"
@@ -499,6 +502,61 @@ func TestTemplateImportRoute(t *testing.T) {
 	}
 	if code, _, _ = doJSON(t, "GET", base+"/v1/templates/planner?scope=installed", nil); code != 404 {
 		t.Fatalf("after uninstall %d", code)
+	}
+}
+
+func TestTemplateUpdateRoutes(t *testing.T) {
+	gh := ghfake.New()
+	t.Cleanup(gh.Close)
+	t.Setenv(githublink.EnvAPI, gh.API.URL)
+	files := map[string]ghfake.File{
+		"tpl/TEMPLATE.md":         {Body: "---\ntitle: Weekly\n---\n\nPlan the week.\n"},
+		"tpl/trebi-template.yaml": {Body: "version: 1.0.0\n"},
+	}
+	gh.Push("acme/pack", "main", files)
+	base, wsID, _ := tplSetup(t)
+	code, body, _ := doJSON(t, "POST", base+"/v1/templates/import", map[string]any{"source": map[string]any{"url": "acme/pack/tpl@main"}, "scope": "global"})
+	if code != 201 {
+		t.Fatalf("import %d %v", code, body)
+	}
+	upd := base + "/v1/templates/tpl/update"
+	if code, body, _ = doJSON(t, "GET", upd, nil); code != 409 {
+		t.Fatalf("preview with no update %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "GET", base+"/v1/templates/nope/update", nil); code != 400 {
+		t.Fatalf("preview of a missing install %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "POST", base+"/v1/templates/check-updates", map[string]any{}); code != 200 || len(body["updates"].([]any)) != 0 {
+		t.Fatalf("check current %d %v", code, body)
+	}
+
+	files["tpl/TEMPLATE.md"] = ghfake.File{Body: "---\ntitle: Weekly\n---\n\nPlan the week well.\n"}
+	files["tpl/trebi-template.yaml"] = ghfake.File{Body: "version: 1.1.0\n"}
+	gh.Push("acme/pack", "main", files)
+	if code, body, _ = doJSON(t, "POST", base+"/v1/templates/check-updates", map[string]any{"name": "tpl"}); code != 200 || len(body["updates"].([]any)) != 1 {
+		t.Fatalf("check %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, "GET", upd, nil)
+	changes, _ := body["changes"].(map[string]any)
+	instr, _ := changes["instructions"].(map[string]any)
+	if code != 200 || body["from"] != "1.0.0" || body["to"] != "1.1.0" || instr["changed"] != true || body["check_id"] == nil || body["agents"] == nil {
+		t.Fatalf("preview %d %v", code, body)
+	}
+	checkID := body["check_id"]
+	if code, body, _ = doJSON(t, "POST", upd, map[string]any{}); code != 400 {
+		t.Fatalf("apply with no check %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "POST", upd, map[string]any{"check_id": "chk_nope"}); code != 404 {
+		t.Fatalf("apply with a bad check %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, "POST", upd, map[string]any{"check_id": checkID, "values": map[string]any{wsID + "/ghost": map[string]any{"a": "b"}}})
+	install, _ := body["install"].(map[string]any)
+	errs, _ := body["value_errors"].([]any)
+	if code != 200 || body["source"] != "installed" || install["version"] != "1.1.0" || len(errs) != 1 {
+		t.Fatalf("apply %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "POST", upd, map[string]any{"check_id": checkID}); code != 409 {
+		t.Fatalf("second apply %d %v", code, body)
 	}
 }
 

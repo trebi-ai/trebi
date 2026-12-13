@@ -18,6 +18,14 @@ A change to a template that agents follow can change their next run. A removal o
 
 `check` reads a bundle file or a GitHub link into a staging folder and reports what an import does. It starts nothing and installs nothing. The reply has an `id` (`chk_…`), the `manifest`, `trust`, `updates`, `needs` (the connectors that the template names, with `installed` and `in_catalog`), `conflicts` (the templates that hold the name), `results` (the check rows), and `can_import`. `trust` is always `community` for a file or a link: **Trebi did not review it**. The `id` stays valid for one hour. `import` installs the check. Ask the user before you import. The installed template stays read only. To change it, `copy` it into a workspace. To remove it, call `delete` with `scope` `installed` and `confirm`: the agents and jobs that follow it become own copies. An installed template also takes the `file` tool with `scope` `installed`, to read its files.
 
+## Update an installed template
+
+An installed template from a GitHub link can move to a new version. Trebi looks for a new commit once each day. A new commit adds an inbox item "Update available". Trebi never installs an update by itself. A template from a file never updates.
+
+`check_updates` looks now. `update_preview` stages the new version and returns what changes: the instructions, the jobs (added, removed, changed text, changed report, changed schedule), the inputs, the connectors, and the skills. It also lists each agent that follows the template, with the `missing` required inputs. Show this to the user. Ask the user before you call `update`: Trebi did not review the new version.
+
+`update` installs the staged version. It needs the `check_id` of the preview. A new job starts turned off in each linked agent. A removed job stays as an own copy. Give a value for each required input that is new, in `values`. A preview that finds no new version returns `conflict`. An old or changed check returns `not_found`: preview again. A new version that cannot install returns `validation` with `details.results`.
+
 ## Actions
 
 ### list
@@ -74,6 +82,23 @@ Install a template from a check or from a link. A link is checked first. A name 
 - `scope` (string, required): `workspace` or `global`; the level of the install.
 - `workspace` (string, optional): workspace id; required for scope `workspace`.
 - `name` (string, optional): name of the install; the default is the name in the manifest.
+
+### check_updates
+Look for a new version of installed templates now. The reply is `{"updates": [...]}`, one row for each install with a new version: `name`, `workspace_id`, `from`, `to`, `commit`. A named install that cannot be reached returns the error: `not_found`, `rate_limited`, or `unavailable`.
+- `name` (string, optional): template name; with no name, each install is checked.
+- `workspace` (string, optional): workspace id of a workspace install; with a name and no workspace, the install for all workspaces.
+
+### update_preview
+Stage the new version and show the change. The reply has `name`, `from`, `to`, `check_id`, `changes`, `check`, and `agents` (each with `workspace_id`, `agent`, `jobs`, `unlinked_jobs`, `missing`). With no new version it returns `conflict`.
+- `name` (string, required): template name.
+- `workspace` (string, optional): workspace id of a workspace install; with no workspace, the install for all workspaces.
+
+### update
+Install the new version. Ask the user first. The reply is the template, with `value_errors` (each `{agent, key, message}`) for the values that Trebi could not save.
+- `name` (string, required): template name.
+- `workspace` (string, optional): workspace id of a workspace install.
+- `check_id` (string, required): `check_id` of an `update_preview` reply.
+- `values` (object, optional): input values, keyed `<workspace id>/<agent>`, each an object of input key to value.
 
 ### set
 Write TEMPLATE.md and job files in one atomic call. Linked agents see one revision. A job text sets or replaces `jobs/<job>/JOB.md`. A null job removes the job and needs `confirm`. A bad file stops the whole call and nothing changes.

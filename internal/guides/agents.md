@@ -95,6 +95,18 @@ trebi template import ./research-1.0.0.trebi-template --workspace ws --yes
 
 `trebi template import` installs the template for one workspace, or for all with `--global`. An installed template is pinned and read only. Link an agent to it as to any other template. To change it, run `trebi template copy NAME --scope installed`. To remove it, run `trebi template delete NAME --scope installed --yes`: the agents that follow it become own copies.
 
+## Update an installed template
+
+A template that you installed from a GitHub link can have a new version. Trebi looks once each day and adds an inbox item "Update available". Trebi never installs an update by itself. A template from a file never updates.
+
+```bash
+trebi template update
+trebi template update research --workspace ws
+trebi template update research --workspace ws --value cmo:tone=warm --yes
+```
+
+`trebi template update` with no name looks now. With a name it shows the change: the instructions, the jobs, the inputs, and the agents that follow the template. Show this to the user and ask before you install: **Trebi did not review the new version**. A new job starts turned off in each linked agent. A removed job stays in the agent as an own copy. A new required input needs a value: give it with `--value AGENT:KEY=VALUE`. Use `--global` for a template that you installed for all workspaces.
+
 ## Kits, budget, and reports
 
 `AGENT.md kit:` carries reusable `env`, `skills`, and `connectors` values. Owned jobs inherit it; their own `env` wins, and their own `connectors` adds to the kit list. `skills` stays a prompt hint and a doctor check; `skill_policy` (`create: false` refuses the skill writes of the agent and its jobs, `review: true` keeps a new skill pending until a person approves it) controls the skills that the agent makes; `connectors` names managed connectors whose actions are injected into each run (see `trebi guide connectors-and-rules`). The built-in name `email` gives each run the `trebi email send` command and the sender: an agent sends as itself, and an owned job sends as its owner agent. A new agent has `email` in its kit. Do not repeat the send command in a job; write only the recipients, the subject, and the body the job wants.

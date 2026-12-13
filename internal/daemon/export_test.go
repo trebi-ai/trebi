@@ -21,3 +21,5 @@ func (c *ControlPlane) HotInputForTest(ctx context.Context, item *dispatch.Queue
 	}
 	return c.hotInput(ctx, item, b, kind, message)
 }
+
+func (c *ControlPlane) TemplateUpdates(ctx context.Context) { c.templateUpdates(ctx) }

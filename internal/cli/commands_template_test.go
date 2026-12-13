@@ -337,6 +337,52 @@ func TestTemplateCheckByID(t *testing.T) {
 	}
 }
 
+func TestTemplateUpdateCLI(t *testing.T) {
+	t.Setenv("TREBI_HOME", t.TempDir())
+	client, seen := updateStub(t)
+
+	text, err := runCLI(t, client, "template", "update")
+	if err != nil || !strings.Contains(text, "weekly") || !strings.Contains(text, "1.1.0") {
+		t.Fatalf("check %q %v", text, err)
+	}
+
+	text, err = runCLI(t, client, "template", "update", "weekly", "--global", "--value", "ana:tone=warm", "--yes")
+	if err != nil || !strings.Contains(text, "The instructions change.") || !strings.Contains(text, "updated template weekly to version 1.1.0") {
+		t.Fatalf("update %q %v", text, err)
+	}
+	last := (*seen)[len(*seen)-1]
+	body, _ := last.Body.(map[string]any)
+	values, _ := body["values"].(map[string]any)
+	ana, _ := values["ws1/ana"].(map[string]any)
+	if last.Path != "/v1/templates/weekly/update" || body["check_id"] != "chk_9" || ana["tone"] != "warm" {
+		t.Fatalf("apply %+v", last)
+	}
+
+	// An unknown agent stops before the apply.
+	n := len(*seen)
+	if _, err := runCLI(t, client, "template", "update", "weekly", "--value", "bob:tone=x", "--yes"); err == nil {
+		t.Fatal("unknown agent accepted")
+	}
+	for _, r := range (*seen)[n:] {
+		if r.Method == http.MethodPost {
+			t.Fatal("applied with a bad value")
+		}
+	}
+
+	// With no answer, nothing applies.
+	code := captureExit(t)
+	n = len(*seen)
+	_, _ = runCLI(t, client, "template", "update", "weekly")
+	if *code != 1 {
+		t.Fatalf("exit %d", *code)
+	}
+	for _, r := range (*seen)[n:] {
+		if r.Method == http.MethodPost {
+			t.Fatal("applied with no answer")
+		}
+	}
+}
+
 // checkStub answers the check and import routes and records each request.
 func checkStub(t *testing.T, canImport bool) (*APIClient, *[]request.HTTPRequest) {
 	t.Helper()
@@ -365,6 +411,37 @@ func checkStub(t *testing.T, canImport bool) (*APIClient, *[]request.HTTPRequest
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": "good", "source": "installed"})
 		default:
 			_ = json.NewEncoder(w).Encode(map[string]any{})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return &APIClient{base: srv.URL, httpClient: srv.Client()}, &seen
+}
+
+// updateStub answers the three update routes and records each request.
+func updateStub(t *testing.T) (*APIClient, *[]request.HTTPRequest) {
+	t.Helper()
+	var seen []request.HTTPRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req := request.HTTPRequest{Method: r.Method, Path: r.URL.RequestURI()}
+		if r.Method == http.MethodPost {
+			body := map[string]any{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			req.Body = body
+		}
+		seen = append(seen, req)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v1/templates/check-updates":
+			_ = json.NewEncoder(w).Encode(map[string]any{"updates": []map[string]any{{"name": "weekly", "workspace_id": "", "from": "1.0.0", "to": "1.1.0"}}})
+		case r.Method == http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"name": "weekly", "from": "1.0.0", "to": "1.1.0", "check_id": "chk_9",
+				"check":   map[string]any{"can_import": true},
+				"changes": map[string]any{"instructions": map[string]any{"changed": true}, "inputs": map[string]any{"added": []map[string]any{{"key": "tone", "required": true}}}},
+				"agents":  []map[string]any{{"workspace_id": "ws1", "agent": "ana", "jobs": 2, "missing": []string{"tone"}}},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "weekly", "value_errors": []any{}})
 		}
 	}))
 	t.Cleanup(srv.Close)
