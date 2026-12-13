@@ -35,7 +35,7 @@ func TestAlertTextsHaveNoIDs(t *testing.T) {
 		alerts.KindActionsInvalid, alerts.KindRequest, alerts.KindRequestUndelivered, alerts.KindTriggerFlood,
 		alerts.KindChainLimited, alerts.KindArtifactMissing, alerts.KindSkillCreated, alerts.KindJobStalled,
 		alerts.KindRunStuck, alerts.KindSkipBlocked, alerts.KindRequestReminder, alerts.KindBudgetExceeded,
-		alerts.KindAgentEscalation, alerts.KindAgentProposal,
+		alerts.KindAgentEscalation, alerts.KindAgentProposal, alerts.KindTemplateJobRemoved,
 	} {
 		o := job
 		o.Kind, o.Subject = k, "test/"+string(k)
@@ -170,4 +170,45 @@ func nameSvc(t *testing.T, w *sendWorker) (*alerts.Service, *store.Store) {
 		}
 	}
 	return svc, st
+}
+
+// TestTemplateJobRemovedInbox raises one health item when a template drops a
+// job that an agent keeps as an own copy.
+func TestTemplateJobRemovedInbox(t *testing.T) {
+	t.Parallel()
+	svc, st := nameSvc(t, &sendWorker{token: "test-token-0000"})
+	ctx := context.Background()
+	ev := func(reason string) {
+		t.Helper()
+		_, err := st.Append(ctx, store.BusEvent{Topic: "template.unlinked", Entity: "job", EntityID: "jb_0000000001", Action: "unlinked",
+			Attrs: map[string]any{"reason": reason, "workspace_id": nameWS, "name": "ellis/car-hunt", "ref": "shopper/car-hunt", "title": "Shopper"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ev("user")
+	ev("template_job_deleted")
+	svc.Consume(ctx)
+	items, err := listAll(ctx, svc, alerts.ListOpts{InboxFilter: alerts.InboxFilter{View: alerts.ViewInbox, Kind: alerts.InboxHealth}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []alerts.InboxItem
+	for _, it := range items {
+		if strings.HasPrefix(it.Subject, "template-job/") {
+			got = append(got, it)
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("items %+v", items)
+	}
+	full, err := svc.Get(ctx, got[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got[0] = *full
+	want := "The template Shopper no longer has the job Car Hunt. Trebi kept it on Ellis as your own copy."
+	if got[0].Body != want || idRE.MatchString(got[0].Title+got[0].Body) {
+		t.Fatalf("body %q title %q", got[0].Body, got[0].Title)
+	}
 }
