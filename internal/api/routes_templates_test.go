@@ -24,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
 	"github.com/trebi-ai/trebi/internal/registry"
 	"github.com/trebi-ai/trebi/internal/templates"
+	"github.com/trebi-ai/trebi/internal/templates/templatestest"
 )
 
 const tplMD = "---\ntitle: Planner\ninputs:\n  - key: tone\n    required: true\n---\n\nYou are {{agent_title}}.\n"
@@ -631,7 +632,9 @@ func tplCreate(t *testing.T, base, wsID, name string) {
 
 func tplSetup(t *testing.T) (base, wsID, wsDir string) {
 	t.Helper()
-	_, base, _ = startAPI(t)
+	srv, base, _ := startAPI(t)
+	snap, keys := templatestest.Official(t)
+	srv.Workspaces().Templates().WithOfficial(snap, keys)
 	wsDir = t.TempDir()
 	wsID = addWorkspace(t, base, wsDir, "tpl-ws")
 	return base, wsID, wsDir

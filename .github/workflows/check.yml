@@ -166,3 +166,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/check-elements.sh
+
+  # internal/templates/official is a vendored copy of the signed official
+  # template snapshot of the public catalog. The catalog is public, so the job
+  # needs no token. After a catalog publish, run scripts/vendor-templates.sh.
+  templates:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare internal/templates/official with the catalog
+        run: scripts/check-templates.sh

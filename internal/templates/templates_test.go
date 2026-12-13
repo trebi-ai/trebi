@@ -1,8 +1,14 @@
 package templates
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
@@ -11,9 +17,11 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/registry"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -62,13 +70,15 @@ func (e *env) count(topic string) int {
 const basicTpl = "---\ntitle: Basic\ndescription: A basic template.\n---\n\nYou are {{agent_title}}.\n"
 
 func TestOfficialTemplatesLoad(t *testing.T) {
-	names, _ := officialOrigin{}.Names(context.Background(), "")
+	e := newEnv(t)
+	origin := officialOrigin{svc: e.svc}
+	names, _ := origin.Names(context.Background(), "")
 	if len(names) != 5 {
 		t.Fatalf("official templates = %v, want 5", names)
 	}
 	ids := map[string]bool{}
 	for _, name := range names {
-		fsys, _, err := officialOrigin{}.Open(context.Background(), "", name)
+		fsys, _, err := origin.Open(context.Background(), "", name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -98,7 +108,6 @@ func TestOfficialTemplatesLoad(t *testing.T) {
 			t.Errorf("%s: kit %+v", name, tpl.Defaults.Kit)
 		}
 	}
-	e := newEnv(t)
 	tpl, err := e.svc.Get(context.Background(), "", SourceOfficial, "research")
 	if err != nil || !tpl.ReadOnly || tpl.Revision != 1 || len(tpl.Jobs) != 1 || tpl.Jobs[0].Name != "weekly-brief" {
 		t.Fatalf("research: %+v %v", tpl, err)
@@ -695,9 +704,179 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	e.svc = New(st, fakeRoots{e.ws: e.wsDir})
+	snap, keys := officialFixture(t)
+	e.svc.WithOfficial(snap, keys)
 	return e
 }
 
 func (o *fakeOrigin) templateID(context.Context, string, string) (string, error) {
 	return "tpl_aaaaaaaaaa", nil
+}
+
+func TestOfficialFromSnapshot(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	tree := fstest.MapFS{
+		FileTemplate: {Data: []byte("---\nid: tpl_0123456789\ntitle: Inbox triage\n---\n\nSort the inbox of {{agent_title}}.\n")},
+		"MEMORY.md":  {Data: []byte("# Memory\n")},
+	}
+	other := fstest.MapFS{FileTemplate: {Data: []byte("---\ntitle: Acme\n---\n\nText.\n")}}
+	idx := registry.TemplateIndex{Entries: []registry.TemplateIndexEntry{}}
+	bundles := map[string][]byte{}
+	for name, c := range map[string]struct {
+		tree      fs.FS
+		publisher string
+	}{"inbox-triage": {tree, officialPublisher}, "acme": {other, "acme"}} {
+		tpl, err := LoadFS(c.tree, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := tpl.Manifest("1.0.0", nil)
+		m.Publisher = c.publisher
+		data, digest := packKeepingID(t, c.tree, m)
+		bundles[name+"@1.0.0"] = data
+		idx.Entries = append(idx.Entries, registry.TemplateIndexEntry{
+			Name: name, Title: m.Title, Publisher: c.publisher, Latest: "1.0.0",
+			Versions: []registry.IndexVersion{{Version: "1.0.0", Digest: digest}},
+		})
+	}
+	snap, keys := signedOfficial(t, idx, bundles, registry.TemplateIndexFormat)
+	e.svc.WithOfficial(snap, keys)
+
+	got, err := e.svc.Resolve(ctx, e.ws, "inbox-triage")
+	if err != nil || got.Source != SourceOfficial || !got.ReadOnly || got.Trust != TrustOfficial || got.ID != "tpl_0123456789" {
+		t.Fatalf("resolve: %+v %v", got, err)
+	}
+	if !strings.Contains(got.Body, "Sort the inbox") || string(got.MemorySeed) != "# Memory\n" {
+		t.Fatalf("text %q seed %q", got.Body, got.MemorySeed)
+	}
+	// Only the publisher trebi owns an official template.
+	if _, err := e.svc.Resolve(ctx, e.ws, "acme"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("acme: %v", err)
+	}
+
+	// A snapshot with a wrong key gives no official template.
+	_, otherKeys := signedOfficial(t, idx, bundles, registry.TemplateIndexFormat)
+	e.svc.WithOfficial(snap, otherKeys)
+	if _, err := e.svc.Resolve(ctx, e.ws, "inbox-triage"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("wrong key: %v", err)
+	}
+}
+
+func TestEmbeddedOfficialVerifies(t *testing.T) {
+	if _, err := fs.Stat(officialFS, "official/index.json"); err != nil {
+		t.Skip("internal/templates/official/index.json is not vendored yet: run scripts/vendor-templates.sh")
+	}
+	e := newEnv(t)
+	svc := New(e.st, fakeRoots{})
+	idx, bundles, err := svc.embedded()
+	if err != nil {
+		t.Fatalf("the embedded snapshot does not verify: %v", err)
+	}
+	ids := map[string]bool{}
+	for _, entry := range idx.Entries {
+		if entry.Publisher != officialPublisher {
+			continue
+		}
+		data, ok := bundles[entry.Name+"@"+entry.Latest]
+		if !ok {
+			t.Errorf("%s: no bundle for the latest version %q", entry.Name, entry.Latest)
+			continue
+		}
+		b, err := ReadBundle(bytes.NewReader(data))
+		if err != nil {
+			t.Errorf("%s: %v", entry.Name, err)
+			continue
+		}
+		tpl, err := LoadFS(b.Tree, entry.Name)
+		if err != nil || len(tpl.Issues) != 0 {
+			t.Errorf("%s: %v %v", entry.Name, err, tpl.Issues)
+			continue
+		}
+		if !ValidID(tpl.ID) || ids[tpl.ID] {
+			t.Errorf("%s: id %q is bad or used twice", entry.Name, tpl.ID)
+		}
+		ids[tpl.ID] = true
+		if len(tpl.MemorySeed) == 0 {
+			t.Errorf("%s: no MEMORY.md", entry.Name)
+		}
+	}
+	if len(ids) == 0 {
+		t.Fatal("the snapshot has no official template")
+	}
+}
+
+// officialFixture is a signed snapshot of the folders in
+// templatestest/official, all of them from the publisher trebi.
+func officialFixture(t *testing.T) (fstest.MapFS, []ed25519.PublicKey) {
+	t.Helper()
+	root := os.DirFS("templatestest/official")
+	dirs, err := fs.ReadDir(root, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := registry.TemplateIndex{Entries: []registry.TemplateIndexEntry{}}
+	bundles := map[string][]byte{}
+	for _, d := range dirs {
+		tree, err := fs.Sub(root, d.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tpl, err := LoadFS(tree, d.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := tpl.Manifest("1.0.0", nil)
+		m.Publisher = officialPublisher
+		data, digest := packKeepingID(t, tree, m)
+		bundles[d.Name()+"@1.0.0"] = data
+		idx.Entries = append(idx.Entries, registry.TemplateIndexEntry{
+			Name: d.Name(), Title: m.Title, Publisher: officialPublisher, Trust: "official", Tags: m.Tags, Featured: d.Name() != "blank",
+			Connectors: []string{"email"}, Inputs: []registry.TemplateIndexInput{}, Jobs: []registry.TemplateIndexJob{}, Latest: "1.0.0",
+			Versions: []registry.IndexVersion{{Version: "1.0.0", Digest: digest}},
+		})
+	}
+	return signedOfficial(t, idx, bundles, registry.TemplateIndexFormat)
+}
+
+// packKeepingID packs a template folder the way the catalog does for the
+// publisher trebi: TEMPLATE.md keeps its id. Pack drops the id.
+func packKeepingID(t testing.TB, tree fs.FS, m Manifest) ([]byte, string) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	put := func(name string, data []byte) {
+		hdr := &tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: 0o644, Size: int64(len(data)), ModTime: time.Unix(0, 0), Format: tar.FormatUSTAR}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	head, err := m.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	put("manifest.json", head)
+	err = fs.WalkDir(tree, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		data, err := fs.ReadFile(tree, p)
+		put("template/"+p, data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	return buf.Bytes(), "sha256:" + hex.EncodeToString(sum[:])
 }
