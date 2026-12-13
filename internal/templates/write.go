@@ -186,18 +186,7 @@ func (s *Service) Copy(ctx context.Context, o CopyOpts) (*Template, error) {
 	if err := copyFolder(fsys, tmp); err != nil {
 		return nil, err
 	}
-	file := filepath.Join(tmp, FileTemplate)
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return nil, err
-	}
-	if data, err = setFrontmatterKey(data, "from", from.copyFrom()); err != nil {
-		return nil, err
-	}
-	if data, err = job.WithID(data, NewID()); err != nil {
-		return nil, err
-	}
-	if err := job.WriteAtomic(file, data); err != nil {
+	if err := from.stampCopy(tmp); err != nil {
 		return nil, err
 	}
 	if _, err := LoadFS(os.DirFS(tmp), to.Name); err != nil {
@@ -208,6 +197,22 @@ func (s *Service) Copy(ctx context.Context, o CopyOpts) (*Template, error) {
 	}
 	t, _, err := s.sync(ctx, do, to.WorkspaceID, to.Name)
 	return t, err
+}
+
+// stampCopy writes the from key and a new id into the TEMPLATE.md of the copy in dir.
+func (t *Template) stampCopy(dir string) error {
+	file := filepath.Join(dir, FileTemplate)
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	if data, err = setFrontmatterKey(data, "from", t.copyFrom()); err != nil {
+		return err
+	}
+	if data, err = job.WithID(data, NewID()); err != nil {
+		return err
+	}
+	return job.WriteAtomic(file, data)
 }
 
 // installTaken reports whether an install holds the name at the level of a

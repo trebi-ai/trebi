@@ -393,36 +393,6 @@ func TestUnlinkedFromAndTitleWire(t *testing.T) {
 	}
 }
 
-func tplCreate(t *testing.T, base, wsID, name string) {
-	t.Helper()
-	code, body, _ := doJSON(t, "POST", base+"/v1/templates", map[string]any{
-		"scope": "workspace", "workspace": wsID, "name": name, "content": tplMD,
-	})
-	if code != http.StatusCreated {
-		t.Fatalf("create %d %v", code, body)
-	}
-}
-
-func tplSetup(t *testing.T) (base, wsID, wsDir string) {
-	t.Helper()
-	_, base, _ = startAPI(t)
-	wsDir = t.TempDir()
-	wsID = addWorkspace(t, base, wsDir, "tpl-ws")
-	return base, wsID, wsDir
-}
-
-// streamCount counts the frames of one topic on the bus.
-func streamCount(t *testing.T, base, topic string) int {
-	t.Helper()
-	resp, err := http.Get(base + "/v1/stream?follow=0&cursor=0&topics=" + topic)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	return strings.Count(string(raw), topic)
-}
-
 func TestTemplateCheckRoutes(t *testing.T) {
 	base, wsID, _ := tplSetup(t)
 	tplCreate(t, base, wsID, "planner")
@@ -573,4 +543,34 @@ func tplBundle(t *testing.T, base, wsID, name string) []byte {
 		t.Fatalf("export %d %s", resp.StatusCode, raw)
 	}
 	return raw
+}
+
+func tplCreate(t *testing.T, base, wsID, name string) {
+	t.Helper()
+	code, body, _ := doJSON(t, "POST", base+"/v1/templates", map[string]any{
+		"scope": "workspace", "workspace": wsID, "name": name, "content": tplMD,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create %d %v", code, body)
+	}
+}
+
+func tplSetup(t *testing.T) (base, wsID, wsDir string) {
+	t.Helper()
+	_, base, _ = startAPI(t)
+	wsDir = t.TempDir()
+	wsID = addWorkspace(t, base, wsDir, "tpl-ws")
+	return base, wsID, wsDir
+}
+
+// streamCount counts the frames of one topic on the bus.
+func streamCount(t *testing.T, base, topic string) int {
+	t.Helper()
+	resp, err := http.Get(base + "/v1/stream?follow=0&cursor=0&topics=" + topic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return strings.Count(string(raw), topic)
 }

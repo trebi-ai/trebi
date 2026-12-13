@@ -38,125 +38,148 @@ func templateCommand() *cli.Command {
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "scope", Usage: "workspace, global, installed, or official; picks the template when a name is in more than one source"},
 		},
-		Commands: []*cli.Command{
-			{
-				Name: "list", Usage: "list templates",
-				Flags: []cli.Flag{
-					templateWorkspaceFlag(),
-					&cli.StringFlag{Name: "source", Usage: "keep one source: workspace, global, or official"},
-					&cli.StringFlag{Name: "q", Usage: "words to search for"},
-					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+		Commands: slices.Concat(
+			templateReadCommands(),
+			templateShareCommands(),
+			templateEditCommands(),
+			[]*cli.Command{
+				templateJobCommand(),
+				{
+					Name:     "file",
+					Usage:    "files in a template folder (skills, MEMORY.md, scripts)",
+					Commands: fileActionCommands("template", runTemplateFileList, runTemplateFileGet, runTemplateFilePut, runTemplateFileRemove),
 				},
-				Action: runTemplateList,
 			},
-			{
-				Name: "show", ArgsUsage: "<name>", Usage: "show one template",
-				Flags:  []cli.Flag{templateWorkspaceFlag(), &cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
-				Action: runTemplateShow,
+		),
+	}
+}
+
+// templateReadCommands are the commands that list, show, make, and copy.
+func templateReadCommands() []*cli.Command {
+	return []*cli.Command{
+		{
+			Name: "list", Usage: "list templates",
+			Flags: []cli.Flag{
+				templateWorkspaceFlag(),
+				&cli.StringFlag{Name: "source", Usage: "keep one source: workspace, global, or official"},
+				&cli.StringFlag{Name: "q", Usage: "words to search for"},
+				&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 			},
-			{
-				Name: "create", ArgsUsage: "<name>", Usage: "make a template (TEMPLATE.md from --file, or a stub)",
-				Flags: []cli.Flag{
-					templateWorkspaceFlag(),
-					&cli.BoolFlag{Name: "global", Usage: "make a global template, not one of the workspace"},
-					&cli.StringFlag{Name: "title", Usage: "display title"},
-					&cli.StringFlag{Name: "description", Usage: "one line about the template"},
-					&cli.StringFlag{Name: "file", Usage: "TEMPLATE.md path"},
-				},
-				Action: runTemplateCreate,
+			Action: runTemplateList,
+		},
+		{
+			Name: "show", ArgsUsage: "<name>", Usage: "show one template",
+			Flags:  []cli.Flag{templateWorkspaceFlag(), &cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+			Action: runTemplateShow,
+		},
+		{
+			Name: "create", ArgsUsage: "<name>", Usage: "make a template (TEMPLATE.md from --file, or a stub)",
+			Flags: []cli.Flag{
+				templateWorkspaceFlag(),
+				&cli.BoolFlag{Name: "global", Usage: "make a global template, not one of the workspace"},
+				&cli.StringFlag{Name: "title", Usage: "display title"},
+				&cli.StringFlag{Name: "description", Usage: "one line about the template"},
+				&cli.StringFlag{Name: "file", Usage: "TEMPLATE.md path"},
 			},
-			{
-				Name: "copy", ArgsUsage: "<name>", Usage: "copy a template into the workspace or into the global folder",
-				Flags: []cli.Flag{
-					templateWorkspaceFlag(),
-					&cli.StringFlag{Name: "to", Value: "workspace", Usage: "workspace or global"},
-					&cli.StringFlag{Name: "as", Usage: "name of the copy (default: the same name)"},
-				},
-				Action: runTemplateCopy,
+			Action: runTemplateCreate,
+		},
+		{
+			Name: "copy", ArgsUsage: "<name>", Usage: "copy a template into the workspace or into the global folder",
+			Flags: []cli.Flag{
+				templateWorkspaceFlag(),
+				&cli.StringFlag{Name: "to", Value: "workspace", Usage: "workspace or global"},
+				&cli.StringFlag{Name: "as", Usage: "name of the copy (default: the same name)"},
 			},
-			{
-				Name: "export", ArgsUsage: "<name>", Usage: "pack a template into a bundle file to share",
-				Flags: []cli.Flag{
-					templateWorkspaceFlag(),
-					&cli.StringFlag{Name: "output", Aliases: []string{"o"}, Usage: "file to write (default: <name>-<version>.trebi-template here)"},
-					&cli.StringFlag{Name: "to", Usage: "write the file into the workspace at this path, on the machine of the daemon"},
-					&cli.StringFlag{Name: "version", Usage: "semantic version of the bundle (default: the publish file, then 0.0.<revision>)"},
-					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
-				},
-				Action: runTemplateExport,
+			Action: runTemplateCopy,
+		},
+	}
+}
+
+// templateShareCommands are the commands that move templates in and out.
+func templateShareCommands() []*cli.Command {
+	return []*cli.Command{
+		{
+			Name: "export", ArgsUsage: "<name>", Usage: "pack a template into a bundle file to share",
+			Flags: []cli.Flag{
+				templateWorkspaceFlag(),
+				&cli.StringFlag{Name: "output", Aliases: []string{"o"}, Usage: "file to write (default: <name>-<version>.trebi-template here)"},
+				&cli.StringFlag{Name: "to", Usage: "write the file into the workspace at this path, on the machine of the daemon"},
+				&cli.StringFlag{Name: "version", Usage: "semantic version of the bundle (default: the publish file, then 0.0.<revision>)"},
+				&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 			},
-			{
-				Name: "check", ArgsUsage: "<file|link>", Usage: "check a bundle file or a GitHub link before you import it; nothing is installed",
-				Flags: []cli.Flag{
-					templateWorkspaceFlag(),
-					&cli.StringFlag{Name: "id", Usage: "show the stored check with this id"},
-					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
-				},
-				Action: runTemplateCheck,
+			Action: runTemplateExport,
+		},
+		{
+			Name: "check", ArgsUsage: "<file|link>", Usage: "check a bundle file or a GitHub link before you import it; nothing is installed",
+			Flags: []cli.Flag{
+				templateWorkspaceFlag(),
+				&cli.StringFlag{Name: "id", Usage: "show the stored check with this id"},
+				&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 			},
-			{
-				Name: "import", ArgsUsage: "<file|link>", Usage: "install a template from a bundle file or a GitHub link; it stays read-only",
-				Flags: []cli.Flag{
-					templateWorkspaceFlag(),
-					&cli.BoolFlag{Name: "global", Usage: "install for all workspaces"},
-					&cli.StringFlag{Name: "as", Usage: "install under another name"},
-					yesFlag("install with no question"),
-					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
-				},
-				Action: runTemplateImport,
+			Action: runTemplateCheck,
+		},
+		{
+			Name: "import", ArgsUsage: "<file|link>", Usage: "install a template from a bundle file or a GitHub link; it stays read-only",
+			Flags: []cli.Flag{
+				templateWorkspaceFlag(),
+				&cli.BoolFlag{Name: "global", Usage: "install for all workspaces"},
+				&cli.StringFlag{Name: "as", Usage: "install under another name"},
+				yesFlag("install with no question"),
+				&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 			},
-			{
-				Name: "update", ArgsUsage: "[<name>]", Usage: "look for new versions of installed templates; with a name, show the changes and install the update",
-				Flags: []cli.Flag{
-					templateWorkspaceFlag(),
-					&cli.BoolFlag{Name: "global", Usage: "use the install for all workspaces"},
-					&cli.StringSliceFlag{Name: "value", Usage: "<agent>:<key>=<value> input value for an agent; the agent is <workspace id>/<agent> or a name (repeatable)"},
-					yesFlag("install with no question"),
-					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
-				},
-				Action: runTemplateUpdate,
+			Action: runTemplateImport,
+		},
+		{
+			Name: "update", ArgsUsage: "[<name>]", Usage: "look for new versions of installed templates; with a name, show the changes and install the update",
+			Flags: []cli.Flag{
+				templateWorkspaceFlag(),
+				&cli.BoolFlag{Name: "global", Usage: "use the install for all workspaces"},
+				&cli.StringSliceFlag{Name: "value", Usage: "<agent>:<key>=<value> input value for an agent; the agent is <workspace id>/<agent> or a name (repeatable)"},
+				yesFlag("install with no question"),
+				&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 			},
-			{
-				Name: "lint", ArgsUsage: "<folder|file>", Usage: "check a template folder or a bundle file; works with no daemon",
-				Flags:  []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
-				Action: runTemplateLint,
+			Action: runTemplateUpdate,
+		},
+		{
+			Name: "lint", ArgsUsage: "<folder|file>", Usage: "check a template folder or a bundle file; works with no daemon",
+			Flags:  []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+			Action: runTemplateLint,
+		},
+	}
+}
+
+// templateEditCommands are the commands that change or delete a template.
+func templateEditCommands() []*cli.Command {
+	return []*cli.Command{
+		{
+			Name: "set", ArgsUsage: "<name>", Usage: "replace TEMPLATE.md and job files in one write",
+			Flags: []cli.Flag{
+				templateWorkspaceFlag(),
+				&cli.StringFlag{Name: "file", Usage: "TEMPLATE.md path"},
+				&cli.StringSliceFlag{Name: "job", Usage: "<job>=<JOB.md path> to add or replace a job (repeatable)"},
+				&cli.StringSliceFlag{Name: "remove-job", Usage: "job to remove; linked jobs become own copies (repeatable)"},
+				yesFlag("required with --remove-job"),
+				ifMatchFlag(),
 			},
-			{
-				Name: "set", ArgsUsage: "<name>", Usage: "replace TEMPLATE.md and job files in one write",
-				Flags: []cli.Flag{
-					templateWorkspaceFlag(),
-					&cli.StringFlag{Name: "file", Usage: "TEMPLATE.md path"},
-					&cli.StringSliceFlag{Name: "job", Usage: "<job>=<JOB.md path> to add or replace a job (repeatable)"},
-					&cli.StringSliceFlag{Name: "remove-job", Usage: "job to remove; linked jobs become own copies (repeatable)"},
-					yesFlag("required with --remove-job"),
-					ifMatchFlag(),
-				},
-				Action: runTemplateSet,
+			Action: runTemplateSet,
+		},
+		{
+			Name: "patch", ArgsUsage: "<name>", Usage: "change fields of TEMPLATE.md",
+			Flags: []cli.Flag{
+				templateWorkspaceFlag(),
+				&cli.StringFlag{Name: "title", Usage: "display title"},
+				&cli.StringFlag{Name: "description", Usage: "one line about the template"},
+				&cli.StringSliceFlag{Name: "input", Usage: "key:label[:type][!] input of the template; ! marks it required (repeatable; the list replaces the old one)"},
+				&cli.StringFlag{Name: "harness", Usage: "default harness"},
+				&cli.StringSliceFlag{Name: "connector", Usage: "default connector (repeatable; the list replaces the old one)"},
+				ifMatchFlag(),
 			},
-			{
-				Name: "patch", ArgsUsage: "<name>", Usage: "change fields of TEMPLATE.md",
-				Flags: []cli.Flag{
-					templateWorkspaceFlag(),
-					&cli.StringFlag{Name: "title", Usage: "display title"},
-					&cli.StringFlag{Name: "description", Usage: "one line about the template"},
-					&cli.StringSliceFlag{Name: "input", Usage: "key:label[:type][!] input of the template; ! marks it required (repeatable; the list replaces the old one)"},
-					&cli.StringFlag{Name: "harness", Usage: "default harness"},
-					&cli.StringSliceFlag{Name: "connector", Usage: "default connector (repeatable; the list replaces the old one)"},
-					ifMatchFlag(),
-				},
-				Action: runTemplatePatch,
-			},
-			{
-				Name: "delete", ArgsUsage: "<name>", Usage: "delete a template, or uninstall one with --scope installed; agents and jobs that follow it become own copies",
-				Flags:  []cli.Flag{templateWorkspaceFlag(), yesFlag("required; deletes the template folder")},
-				Action: runTemplateDelete,
-			},
-			templateJobCommand(),
-			{
-				Name:     "file",
-				Usage:    "files in a template folder (skills, MEMORY.md, scripts)",
-				Commands: fileActionCommands("template", runTemplateFileList, runTemplateFileGet, runTemplateFilePut, runTemplateFileRemove),
-			},
+			Action: runTemplatePatch,
+		},
+		{
+			Name: "delete", ArgsUsage: "<name>", Usage: "delete a template, or uninstall one with --scope installed; agents and jobs that follow it become own copies",
+			Flags:  []cli.Flag{templateWorkspaceFlag(), yesFlag("required; deletes the template folder")},
+			Action: runTemplateDelete,
 		},
 	}
 }
