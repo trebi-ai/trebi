@@ -332,7 +332,7 @@ func TestLoadFSPure(t *testing.T) {
 	e := newEnv(t)
 	fsys := fstest.MapFS{
 		"TEMPLATE.md":         {Data: []byte("---\nid: tpl_0123456789\ntitle: T\nfrom:\n  source: installed\n  name: x\n  revision: 4\n  version: 1.2.0\n  kind: git\n  url: https://example.com/x\n---\n\nBody.\n")},
-		"trebi-template.yaml": {Data: []byte("anything: [goes")},
+		"trebi-template.yaml": {Data: []byte("version: 1.0.0\n")},
 		"MEMORY.md":           {Data: []byte("# Memory\n")},
 		"skills/s/SKILL.md":   {Data: []byte("skill")},
 		".hidden":             {Data: []byte("x")},
@@ -352,7 +352,7 @@ func TestLoadFSPure(t *testing.T) {
 	if tpl2, _ := LoadFS(fsys, "t"); tpl2.Hash != h1 {
 		t.Fatal("a dot file changes the hash")
 	}
-	fsys["trebi-template.yaml"] = &fstest.MapFile{Data: []byte("other")}
+	fsys["trebi-template.yaml"] = &fstest.MapFile{Data: []byte("version: 1.0.1\n")}
 	if tpl3, _ := LoadFS(fsys, "t"); tpl3.Hash == h1 {
 		t.Fatal("trebi-template.yaml is not in the hash")
 	}

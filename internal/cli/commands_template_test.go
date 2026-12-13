@@ -194,3 +194,75 @@ func newTplStub(t *testing.T) *tplStub {
 	t.Cleanup(s.srv.Close)
 	return s
 }
+
+const contractDir = "../templates/testdata/contract/"
+
+func TestTemplateExportCLI(t *testing.T) {
+	bundle, err := os.ReadFile(contractDir + "good.trebi-template")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []request.HTTPRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := map[string]any{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		seen = append(seen, request.HTTPRequest{Method: r.Method, Path: r.URL.RequestURI(), Body: body})
+		if r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/gzip")
+			_, _ = w.Write(bundle)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"path": "out/x.trebi-template", "digest": "sha256:abc"})
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	t.Setenv("TREBI_HOME", t.TempDir())
+
+	dir := t.TempDir()
+	out := filepath.Join(dir, "x.trebi-template")
+	if _, err := runCLI(t, client, "template", "export", "good", "-w", "ws1", "--version", "1.2.0", "-o", out); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil || string(got) != string(bundle) {
+		t.Fatalf("file %v", err)
+	}
+	if last := seen[len(seen)-1]; last.Method != "GET" || !strings.Contains(last.Path, "/v1/templates/good/export?") || !strings.Contains(last.Path, "version=1.2.0") {
+		t.Fatalf("request %+v", last)
+	}
+
+	text, err := runCLI(t, client, "template", "export", "good", "-w", "ws1", "--to", "out/x.trebi-template", "--version", "1.2.0")
+	if err != nil || !strings.Contains(text, "out/x.trebi-template") {
+		t.Fatalf("export to %q %v", text, err)
+	}
+	last := seen[len(seen)-1]
+	body, _ := last.Body.(map[string]any)
+	if last.Method != "POST" || last.Path != "/v1/templates/good/export" || body["path"] != "out/x.trebi-template" || body["version"] != "1.2.0" {
+		t.Fatalf("request %+v", last)
+	}
+}
+
+func TestTemplateLintOffline(t *testing.T) {
+	t.Setenv("TREBI_HOME", t.TempDir())
+	// The client points at a closed port: lint must not call the daemon.
+	client := &APIClient{base: "http://127.0.0.1:1", httpClient: http.DefaultClient}
+
+	for _, target := range []string{contractDir + "good", contractDir + "good.trebi-template"} {
+		text, err := runCLI(t, client, "template", "lint", target)
+		if err != nil || !strings.Contains(strings.ToLower(text), "pass") {
+			t.Fatalf("lint %s: %q %v", target, text, err)
+		}
+	}
+	code := captureExit(t)
+	text, _ := runCLI(t, client, "template", "lint", contractDir+"bad-format.trebi-template")
+	if *code != 1 || !strings.Contains(text, "manifest_format") {
+		t.Fatalf("bad bundle: exit %d %q", *code, text)
+	}
+	*code = -1
+	text, _ = runCLI(t, client, "template", "lint", contractDir+"bad-format.trebi-template", "--json")
+	if *code != 1 || !strings.Contains(text, `"ok": false`) {
+		t.Fatalf("json: exit %d %q", *code, text)
+	}
+}

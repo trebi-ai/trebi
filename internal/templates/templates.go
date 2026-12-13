@@ -97,6 +97,7 @@ type Template struct {
 	Memory           any           `json:"memory"`
 	From             *From         `json:"from,omitempty"`
 	MemorySeed       []byte        `json:"-"`
+	Publish          *PublishFile  `json:"-"`
 	Body             string        `json:"instructions"`
 	Markdown         string        `json:"markdown"`
 	Jobs             []Job         `json:"jobs"`
@@ -152,6 +153,7 @@ type Service struct {
 	origins  []Origin // narrow first
 	log      *slog.Logger
 	observer Observer
+	src      Sources
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex

@@ -2,16 +2,20 @@ package cli
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/urfave/cli/v3"
 	"golang.org/x/term"
 )
@@ -67,6 +71,22 @@ func templateCommand() *cli.Command {
 					&cli.StringFlag{Name: "as", Usage: "name of the copy (default: the same name)"},
 				},
 				Action: runTemplateCopy,
+			},
+			{
+				Name: "export", ArgsUsage: "<name>", Usage: "pack a template into a bundle file to share",
+				Flags: []cli.Flag{
+					templateWorkspaceFlag(),
+					&cli.StringFlag{Name: "output", Aliases: []string{"o"}, Usage: "file to write (default: <name>-<version>.trebi-template here)"},
+					&cli.StringFlag{Name: "to", Usage: "write the file into the workspace at this path, on the machine of the daemon"},
+					&cli.StringFlag{Name: "version", Usage: "semantic version of the bundle (default: the publish file, then 0.0.<revision>)"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: runTemplateExport,
+			},
+			{
+				Name: "lint", ArgsUsage: "<folder|file>", Usage: "check a template folder or a bundle file; works with no daemon",
+				Flags:  []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Action: runTemplateLint,
 			},
 			{
 				Name: "set", ArgsUsage: "<name>", Usage: "replace TEMPLATE.md and job files in one write",
@@ -276,6 +296,111 @@ func runTemplateCopy(_ context.Context, c *cli.Command) error {
 	}
 	fmt.Fprintf(outWriter(c), "copied to %s (%s)\n", mapStr(out, "name"), mapStr(out, "source"))
 	return nil
+}
+
+func runTemplateExport(_ context.Context, c *cli.Command) error {
+	ref, _, err := templateArgs(c, 1, "export <name> [-o file] [--to <path>] [--version v]")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	if to := c.String("to"); to != "" {
+		var out map[string]any
+		ws := workspaceFlag(c)
+		if err := client.DoHTTP(request.TemplateExportTo(ref, c.String("version"), ws, to), &out); err != nil {
+			return err
+		}
+		if c.Bool("json") {
+			return encodeJSON(c, out)
+		}
+		fmt.Fprintf(outWriter(c), "wrote %s (%s)\n", mapStr(out, "path"), mapStr(out, "digest"))
+		return nil
+	}
+	data, err := client.DoBytes(request.TemplateExport(ref, c.String("version")))
+	if err != nil {
+		return err
+	}
+	file := c.String("output")
+	if file == "" {
+		b, err := templates.ReadBundle(bytes.NewReader(data))
+		if err != nil {
+			return fmt.Errorf("read the bundle: %w", err)
+		}
+		file = b.Manifest.Name + "-" + b.Manifest.Version + ".trebi-template"
+	}
+	if err := os.WriteFile(file, data, 0o644); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, map[string]any{"path": file, "size": len(data)})
+	}
+	fmt.Fprintf(outWriter(c), "wrote %s (%d bytes)\n", file, len(data))
+	return nil
+}
+
+// runTemplateLint checks a template folder or a bundle file with no daemon.
+func runTemplateLint(_ context.Context, c *cli.Command) error {
+	if c.Args().Len() != 1 {
+		return fmt.Errorf("usage: trebi template lint <folder|file>")
+	}
+	target := c.Args().First()
+	info, err := os.Stat(target)
+	if err != nil {
+		return err
+	}
+	var rows []templates.CheckResult
+	if info.IsDir() {
+		abs, err := filepath.Abs(target)
+		if err != nil {
+			return err
+		}
+		_, rows = templates.Lint(os.DirFS(abs), filepath.Base(abs))
+	} else if rows, err = lintBundleFile(target); err != nil {
+		return err
+	}
+	failed := slices.ContainsFunc(rows, func(r templates.CheckResult) bool { return r.Status == templates.ResultFail })
+	if c.Bool("json") {
+		if err := encodeJSON(c, map[string]any{"ok": !failed, "checks": rows}); err != nil {
+			return err
+		}
+	} else {
+		tbl := newTable(outWriter(c), []string{"Group", "Check", "Status", "Message"})
+		for _, r := range rows {
+			tbl.AppendRow(table.Row{r.Group, r.Check, r.Status, r.Message})
+		}
+		tbl.Render()
+	}
+	if failed {
+		return cli.Exit("", 1)
+	}
+	return nil
+}
+
+func lintBundleFile(file string) ([]templates.CheckResult, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := templates.ReadBundle(f)
+	var be *templates.BundleError
+	if errors.As(err, &be) {
+		return []templates.CheckResult{be.Result()}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rows := []templates.CheckResult{{Group: "bundle", Check: "bundle", Status: templates.ResultPass, Message: "the bundle is valid"}}
+	t, lint := templates.Lint(b.Tree, b.Manifest.Name)
+	rows = append(rows, lint...)
+	types := map[string]string{}
+	for _, c := range b.Manifest.Connectors {
+		types[c.Name] = c.Type
+	}
+	return append(rows, templates.CompareManifest(b.Manifest, t, types)...), nil
 }
 
 func runTemplateSet(_ context.Context, c *cli.Command) error {

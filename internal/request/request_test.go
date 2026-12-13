@@ -2038,3 +2038,19 @@ func TestJournalQueryPath(t *testing.T) {
 		t.Fatalf("get %+v", g)
 	}
 }
+
+func TestTemplateExportBuilders(t *testing.T) {
+	ref := TemplateRef{Name: "sales-rep", Scope: "workspace", Workspace: "ws1"}
+	get := TemplateExport(ref, "1.2.0")
+	if get.Method != "GET" || get.Path != "/v1/templates/sales-rep/export?scope=workspace&version=1.2.0&workspace=ws1" {
+		t.Fatalf("get %+v", get)
+	}
+	post := TemplateExportTo(ref, "", "ws1", "out/x.trebi-template")
+	body, _ := post.Body.(map[string]any)
+	if post.Method != "POST" || post.Path != "/v1/templates/sales-rep/export" || body["path"] != "out/x.trebi-template" || body["workspace"] != "ws1" || body["scope"] != "workspace" {
+		t.Fatalf("post %+v", post)
+	}
+	if _, has := body["version"]; has {
+		t.Fatalf("empty version in body: %v", body)
+	}
+}

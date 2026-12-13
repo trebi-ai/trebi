@@ -2736,3 +2736,49 @@ func startSecretSource(t *testing.T, features []string, vault []fakeadapter.Vaul
 	svc, _ := startVault(t, features, vault, false, nil)
 	return svc
 }
+
+func TestConnectionTypesInScope(t *testing.T) {
+	_, ws, svc := openStack(t)
+	ctx := context.Background()
+	wsPath := filepath.Join(home.Base(), "ws")
+	if err := os.MkdirAll(wsPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w, err := ws.Add(ctx, wsPath, "scope-ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsPath2 := filepath.Join(home.Base(), "ws2")
+	if err := os.MkdirAll(wsPath2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	other, err := ws.Add(ctx, wsPath2, "other-ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(slug string, scope connectors.Scope) {
+		e := inline("chat", func(m *manifest.Manifest) {
+			m.Actions = &manifest.Actions{CLI: &manifest.CLIAction{Commands: []string{"chat"}}}
+		})
+		e.Slug, e.Scope = slug, scope
+		if _, err := svc.Create(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("chat-b", nil)
+	mk("chat-a", connectors.Scope{w.ID})
+	mk("chat-c", connectors.Scope{other.ID})
+	got, err := svc.ConnectionTypes(ctx, w.ID)
+	if err != nil || !reflect.DeepEqual(got["chat"], []string{"chat-a", "chat-b"}) {
+		t.Fatalf("workspace view: %v %v", got, err)
+	}
+	if all, _ := svc.ConnectionTypes(ctx, ""); len(all["chat"]) != 3 {
+		t.Fatalf("global view: %v", all)
+	}
+	if err := svc.SetOverride(ctx, w.ID, "chat-b", &workspaces.ConnectorOverride{Disabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = svc.ConnectionTypes(ctx, w.ID); !reflect.DeepEqual(got["chat"], []string{"chat-a"}) {
+		t.Fatalf("disabled connection stays: %v", got)
+	}
+}

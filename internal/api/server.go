@@ -63,6 +63,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/trebi-ai/trebi/internal/toolbed"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/ui"
@@ -234,6 +235,7 @@ func New(st *store.Store, opts Options) *Server {
 	r.WithSecrets(sec)
 	conn.SetSecrets(sec)
 	sec.SetProvider(conn.SecretProvider())
+	ws.Templates().WithSources(templates.Sources{Connections: conn, Secrets: sec})
 	cl := cloudlink.New(st)
 	l := launch.NewLauncher(ws, r)
 	stateStore := state.NewStore(st.DB(), stateLimits(), r, nil).WithJournal(jr)

@@ -196,6 +196,7 @@ func TestMCPDocsDocumentConfirmOnGatedActions(t *testing.T) {
 // dump mode of GET /v1/stream is covered by system.bus_poll; only its
 // follow mode (a query parameter, not a pattern) stays out.
 var mcpExcluded = map[string]string{
+	"GET /v1/templates/{name}/export":   "binary download; the tool action export writes the bundle into the workspace",
 	"PUT /v1/system/notifications":      "tray-only report",
 	"GET /v1/secrets/exec/{request_id}": "the CLI of a command polls it; a tool call never runs a command",
 	"POST /v1/workspaces/import":        "only another machine of the account sends a workspace archive here",
