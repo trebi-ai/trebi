@@ -13,7 +13,16 @@ import (
 // HTTP and the native harness over an in-process transport
 // (plan 2026-09-26 I.7).
 func (r *Registry) MCPServer(impl *mcp.Implementation) *mcp.Server {
-	srv := mcp.NewServer(impl, &mcp.ServerOptions{Instructions: Instructions})
+	// The tool list is fixed, so the server does not promise list-changed
+	// notifications. A subscriptions/listen call then ends at once and holds
+	// no slot.
+	srv := mcp.NewServer(impl, &mcp.ServerOptions{
+		Instructions: Instructions,
+		Capabilities: &mcp.ServerCapabilities{
+			Logging: &mcp.LoggingCapabilities{},
+			Tools:   &mcp.ToolCapabilities{ListChanged: false},
+		},
+	})
 	for _, def := range r.Tools() {
 		srv.AddTool(mcpToolDef(def), r.mcpToolHandler(def.Name))
 	}
