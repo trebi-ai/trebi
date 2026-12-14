@@ -76,6 +76,7 @@ type Job struct {
 	Harness           job.HarnessSpec   `json:"harness"`
 	Connectors        any               `json:"connectors,omitempty"`
 	Skills            any               `json:"skills,omitempty"`
+	Memory            *bool             `json:"memory,omitempty"`
 	Report            string            `json:"report,omitempty"`
 	Hash              string            `json:"hash"`
 }

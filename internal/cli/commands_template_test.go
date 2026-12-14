@@ -114,8 +114,41 @@ func TestTemplateCLIRoundTrip(t *testing.T) {
 	patch := s.writes("PATCH")[0].Body.(map[string]any)
 	inputs, _ := patch["inputs"].([]any)
 	defaults, _ := patch["defaults"].(map[string]any)
-	if patch["title"] != "Rep" || len(inputs) != 1 || defaults["harness"] != "codex" {
+	h, _ := defaults["harness"].(map[string]any)
+	if patch["title"] != "Rep" || len(inputs) != 1 || h["name"] != "codex" {
 		t.Fatalf("patch body %v", patch)
+	}
+	// A new harness clears the old model and effort.
+	if v, ok := h["model"]; !ok || v != nil {
+		t.Fatalf("model must be null: %v", h)
+	}
+	if v, ok := h["effort"]; !ok || v != nil {
+		t.Fatalf("effort must be null: %v", h)
+	}
+}
+
+func TestTemplateSettingsCLI(t *testing.T) {
+	s := newTplStub(t)
+	if _, err := runCLI(t, s.client(), "template", "job", "patch", "sales-rep", "weekly", "-w", "ws1", "--model", "opus", "--memory", "on"); err != nil {
+		t.Fatal(err)
+	}
+	p := s.writes("PATCH")[0]
+	h, _ := p.Body.(map[string]any)["harness"].(map[string]any)
+	if p.Path != "/v1/templates/sales-rep/jobs/weekly?workspace=ws1" || p.Body.(map[string]any)["memory"] != true || len(h) != 1 || h["model"] != "opus" {
+		t.Fatalf("job patch %+v", p)
+	}
+	if _, err := runCLI(t, s.client(), "template", "patch", "sales-rep", "-w", "ws1", "--harness", "claude", "--effort", "high", "--skill", "notes", "--memory", "off"); err != nil {
+		t.Fatal(err)
+	}
+	body := s.writes("PATCH")[1].Body.(map[string]any)
+	d, _ := body["defaults"].(map[string]any)
+	h, _ = d["harness"].(map[string]any)
+	kit, _ := d["kit"].(map[string]any)
+	if h["name"] != "claude" || h["effort"] != "high" || h["model"] != nil || body["memory"] != false || len(kit["skills"].([]any)) != 1 {
+		t.Fatalf("template patch %v", body)
+	}
+	if _, err := runCLI(t, s.client(), "template", "job", "patch", "sales-rep", "weekly", "-w", "ws1", "--memory", "maybe"); err == nil {
+		t.Fatal("a bad --memory value passes")
 	}
 }
 

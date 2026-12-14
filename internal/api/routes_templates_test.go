@@ -734,3 +734,89 @@ func startTemplateCatalogAPI(t *testing.T) string {
 		}
 	})
 }
+
+func TestTemplateJobPatchRoute(t *testing.T) {
+	srv, base, dir := startAPI(t)
+	snap, keys := templatestest.Official(t)
+	srv.Workspaces().Templates().WithOfficial(snap, keys)
+	wsDir := t.TempDir()
+	wsID := addWorkspace(t, base, wsDir, "tpl-ws")
+	q := "?workspace=" + wsID
+	tplCreate(t, base, wsID, "planner")
+	if code, body, _ := doJSON(t, "POST", base+"/v1/templates/planner/jobs"+q, map[string]any{"name": "weekly", "prompt": "Plan.", "harness": "claude"}); code != 201 {
+		t.Fatalf("job add %d %v", code, body)
+	}
+	p := base + "/v1/templates/planner/jobs/weekly" + q
+	code, body, hdr := doJSON(t, "PATCH", p, map[string]any{"harness": map[string]any{"model": "opus"}, "memory": true, "prompt": "Plan the week."})
+	jobs, _ := body["jobs"].([]any)
+	if code != 200 || hdr.Get("ETag") == "" || len(jobs) != 1 {
+		t.Fatalf("patch %d %v", code, body)
+	}
+	j, _ := jobs[0].(map[string]any)
+	h, _ := j["harness"].(map[string]any)
+	if j["memory"] != true || j["prompt"] != "Plan the week." || h["name"] != "claude" || h["model"] != "opus" {
+		t.Fatalf("job %v", j)
+	}
+	if code, body, _ = doJSON(t, "PATCH", p, map[string]any{"memory": nil}); code != 200 {
+		t.Fatalf("remove memory %d %v", code, body)
+	}
+	if j, _ = body["jobs"].([]any)[0].(map[string]any); j["memory"] != nil {
+		t.Fatalf("memory after null %v", j)
+	}
+	if code, body, _ = doJSON(t, "PATCH", base+"/v1/templates/planner/jobs/none"+q, map[string]any{"title": "X"}); code != 404 || errCode(body) != "not_found" {
+		t.Fatalf("unknown job %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "PATCH", p, map[string]any{"bogus": 1}); code != 400 || !strings.Contains(fmt.Sprint(body), "memory") {
+		t.Fatalf("unknown key %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "PATCH", p, map[string]any{"prompt": 3}); code != 400 || errCode(body) != "validation" {
+		t.Fatalf("prompt type %d %v", code, body)
+	}
+	if code, body = doReq(t, "PATCH", p, map[string]string{"If-Match": `"stale"`}, map[string]any{"title": "X"}); code != 412 || errCode(body) != "precondition_failed" {
+		t.Fatalf("stale %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, "PATCH", base+"/v1/templates/research/jobs/research?scope=official", map[string]any{"title": "X"})
+	details, _ := body["error"].(map[string]any)["details"].(map[string]any)
+	if code != 409 || details["read_only"] != true {
+		t.Fatalf("official %d %v", code, body)
+	}
+	// A run of an agent cannot change a template.
+	if code, body, _ := doJSON(t, "POST", base+"/v1/workspaces/"+wsID+"/agents/cmo/link", map[string]any{"ref": "planner", "description": "Growth lead.", "inputs": map[string]string{"tone": "warm"}}); code != 201 {
+		t.Fatalf("link %d %v", code, body)
+	}
+	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
+	tok := "tpl-token-0000000000000000000000000"
+	insertAgentCaller(t, st, wsID, "cmo", tok, "running")
+	if code, body = doScoped(t, "PATCH", p, tok, map[string]any{"title": "X"}); code != http.StatusForbidden {
+		t.Fatalf("run token %d %v", code, body)
+	}
+}
+
+func TestTemplateJobAddMemory(t *testing.T) {
+	base, wsID, wsDir := tplSetup(t)
+	q := "?workspace=" + wsID
+	tplCreate(t, base, wsID, "planner")
+	if code, body, _ := doJSON(t, "POST", base+"/v1/templates/planner/jobs"+q, map[string]any{"name": "weekly", "prompt": "Plan.", "memory": true}); code != 201 {
+		t.Fatalf("job add %d %v", code, body)
+	}
+	data, err := os.ReadFile(filepath.Join(wsDir, "templates", "planner", "jobs", "weekly", "JOB.md"))
+	if err != nil || !strings.Contains(string(data), "memory: true") {
+		t.Fatalf("JOB.md %v\n%s", err, data)
+	}
+}
+
+func TestAgentModelSourceFromTemplate(t *testing.T) {
+	base, wsID, _ := tplSetup(t)
+	content := strings.Replace(tplMD, "title: Planner\n", "title: Planner\ndefaults:\n  harness:\n    name: claude\n    model: opus\n", 1)
+	if code, body, _ := doJSON(t, "POST", base+"/v1/templates", map[string]any{"scope": "workspace", "workspace": wsID, "name": "planner", "content": content}); code != 201 {
+		t.Fatalf("create %d %v", code, body)
+	}
+	a := base + "/v1/workspaces/" + wsID + "/agents/cmo"
+	if code, body, _ := doJSON(t, "POST", a+"/link", map[string]any{"ref": "planner", "description": "Growth lead.", "inputs": map[string]string{"tone": "warm"}}); code != 201 {
+		t.Fatalf("link %d %v", code, body)
+	}
+	code, body, _ := doJSON(t, "GET", a, nil)
+	if code != 200 || body["model_source"] != "template" || body["resolved_model"] != "opus" || body["harness_source"] != "template" {
+		t.Fatalf("agent %d model %v/%v harness %v", code, body["resolved_model"], body["model_source"], body["harness_source"])
+	}
+}

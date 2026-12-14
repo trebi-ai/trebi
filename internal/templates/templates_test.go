@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -896,5 +897,108 @@ func TestTemplatePublishVersion(t *testing.T) {
 		if got := tpl.PublishVersion(); got != tc.want {
 			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestLoadJobMemory(t *testing.T) {
+	yes, no := true, false
+	cases := []struct {
+		name, fm string
+		want     *bool
+		bad      bool
+	}{
+		{"true", "memory: true\n", &yes, false},
+		{"false", "memory: false\n", &no, false},
+		{"absent", "", nil, false},
+		{"bad", "memory: yes please\n", nil, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fsys := fstest.MapFS{
+				"TEMPLATE.md":   {Data: []byte("---\ntitle: T\n---\n")},
+				"jobs/a/JOB.md": {Data: []byte("---\ntitle: A\n" + c.fm + "---\n\nGo.\n")},
+			}
+			tpl, err := LoadFS(fsys, "t")
+			if c.bad {
+				var inv *InvalidError
+				if !errors.As(err, &inv) || inv.Issues.Err().Path != "jobs/a/JOB.md:memory" || inv.Issues.Err().Message != "memory must be true or false" {
+					t.Fatalf("err = %v", err)
+				}
+				return
+			}
+			if err != nil || len(tpl.Jobs) != 1 {
+				t.Fatalf("load: %v", err)
+			}
+			if got := tpl.Jobs[0].Memory; !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("memory = %v, want %v", got, c.want)
+			}
+			b, _ := json.Marshal(tpl.Jobs[0])
+			if has := strings.Contains(string(b), `"memory"`); has != (c.want != nil) {
+				t.Fatalf("json = %s", b)
+			}
+		})
+	}
+}
+
+func TestPatchJob(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	tg := Target{Source: SourceWorkspace, WorkspaceID: e.ws, Name: "t"}
+	e.write(e.wsTpl("t", FileTemplate), basicTpl)
+	e.write(e.wsTpl("t", "jobs/a/JOB.md"), "---\ntitle: A\nharness: claude\nmemory: true\n---\n\nOld prompt.\n")
+	cur, err := e.svc.Resolve(ctx, e.ws, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := e.count("template.updated")
+	got, err := e.svc.PatchJob(ctx, tg, "a", JobPatchOpts{Fields: map[string]any{"harness": map[string]any{"model": "opus"}, "memory": nil}, IfMatch: cur.Hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := got.JobNamed("a")
+	if j.Harness.Name != "claude" || j.Harness.Model != "opus" || j.Memory != nil || j.Prompt != "Old prompt." {
+		t.Fatalf("job = %+v", j)
+	}
+	if got.Revision != cur.Revision+1 || e.count("template.updated") != updated+1 {
+		t.Fatalf("revision %d, events %d", got.Revision, e.count("template.updated")-updated)
+	}
+	prompt := "New prompt."
+	if got, err = e.svc.PatchJob(ctx, tg, "a", JobPatchOpts{Prompt: &prompt}); err != nil || got.JobNamed("a").Prompt != "New prompt." || got.JobNamed("a").Harness.Model != "opus" {
+		t.Fatalf("prompt: %+v %v", got, err)
+	}
+	before, _ := os.ReadFile(e.wsTpl("t", "jobs/a/JOB.md"))
+	var inv *InvalidError
+	if _, err := e.svc.PatchJob(ctx, tg, "a", JobPatchOpts{Fields: map[string]any{"memory": "lots"}}); !errors.As(err, &inv) {
+		t.Fatalf("bad result: %v", err)
+	}
+	if after, _ := os.ReadFile(e.wsTpl("t", "jobs/a/JOB.md")); !bytes.Equal(before, after) {
+		t.Fatal("a refused patch wrote the file")
+	}
+	if _, err := e.svc.PatchJob(ctx, tg, "a", JobPatchOpts{Fields: map[string]any{"title": "X"}, IfMatch: cur.Hash}); !errors.Is(err, ErrPrecondition) {
+		t.Fatalf("stale If-Match: %v", err)
+	}
+	if _, err := e.svc.PatchJob(ctx, tg, "none", JobPatchOpts{Fields: map[string]any{"title": "X"}}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing job: %v", err)
+	}
+	if _, err := e.svc.PatchJob(ctx, Target{Source: SourceOfficial, Name: "research"}, "a", JobPatchOpts{Fields: map[string]any{"title": "X"}}); !errors.Is(err, ErrReadOnly) {
+		t.Fatalf("official: %v", err)
+	}
+}
+
+func TestPatchExpandsScalarHarness(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	tg := Target{Source: SourceWorkspace, WorkspaceID: e.ws, Name: "t"}
+	e.write(e.wsTpl("t", FileTemplate), "---\ntitle: T\ndefaults:\n  harness: claude\n---\n")
+	got, err := e.svc.Patch(ctx, tg, PatchOpts{Fields: map[string]any{"defaults": map[string]any{"harness": map[string]any{"effort": "high"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h := got.Defaults.Harness; h.Name != "claude" || h.Effort != "high" {
+		t.Fatalf("harness = %+v", h)
+	}
+	got, err = e.svc.Patch(ctx, tg, PatchOpts{Fields: map[string]any{"defaults": map[string]any{"harness": map[string]any{"name": "codex", "effort": nil}}}})
+	if err != nil || got.Defaults.Harness.Name != "codex" || got.Defaults.Harness.Effort != "" {
+		t.Fatalf("switch: %+v %v", got.Defaults.Harness, err)
 	}
 }

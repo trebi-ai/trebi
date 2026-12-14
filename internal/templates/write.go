@@ -312,19 +312,15 @@ func setFrontmatter(data []byte, keys map[string]any, newBody *string, merge boo
 
 // setKeys applies the keys of setFrontmatter to a mapping node.
 func setKeys(m *yaml.Node, keys map[string]any, merge bool) error {
+	if merge {
+		return mergeMapping(m, keys)
+	}
 	for _, key := range slices.Sorted(maps.Keys(keys)) {
 		if keys[key] == nil {
 			m.Content = removeKey(m.Content, key)
 			continue
 		}
-		cur := mapGet(m, key)
-		if patch, isMap := keys[key].(map[string]any); merge && isMap && cur != nil && cur.Kind == yaml.MappingNode {
-			if err := mergeMapping(cur, patch); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := putKey(m, cur, key, keys[key]); err != nil {
+		if err := putKey(m, mapGet(m, key), key, keys[key]); err != nil {
 			return err
 		}
 	}
@@ -347,26 +343,47 @@ func putKey(m, cur *yaml.Node, key string, value any) error {
 }
 
 // mergeMapping joins patch into a mapping node. A nil entry removes its key.
+// A map value joins the map of its key; it replaces a scalar or a list, but
+// a scalar harness becomes {name: <scalar>} first.
 func mergeMapping(m *yaml.Node, patch map[string]any) error {
 	for _, key := range slices.Sorted(maps.Keys(patch)) {
 		cur := mapGet(m, key)
 		switch v := patch[key].(type) {
 		case nil:
 			m.Content = removeKey(m.Content, key)
-			continue
 		case map[string]any:
-			if cur != nil && cur.Kind == yaml.MappingNode {
-				if err := mergeMapping(cur, v); err != nil {
-					return err
-				}
-				continue
+			if key == "harness" {
+				expandHarness(cur)
 			}
-		}
-		if err := putKey(m, cur, key, patch[key]); err != nil {
-			return err
+			if cur == nil {
+				cur = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+				m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: key}, cur)
+			} else if cur.Kind != yaml.MappingNode {
+				*cur = yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+			}
+			if err := mergeMapping(cur, v); err != nil {
+				return err
+			}
+		default:
+			if err := putKey(m, cur, key, v); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// expandHarness turns a scalar harness node into the mapping {name: <scalar>}
+// in place, so a patch of the model or the effort keeps the name.
+func expandHarness(cur *yaml.Node) {
+	if cur == nil || cur.Kind != yaml.ScalarNode {
+		return
+	}
+	name := cur.Value
+	*cur = yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	if strings.TrimSpace(name) != "" {
+		cur.Content = []*yaml.Node{{Kind: yaml.ScalarNode, Value: "name"}, {Kind: yaml.ScalarNode, Value: name}}
+	}
 }
 
 // removeKey drops one key and its value from the content of a mapping node.
@@ -705,6 +722,41 @@ func (s *Service) Patch(ctx context.Context, t Target, o PatchOpts) (*Template, 
 			return nil, err
 		}
 		return []change{{rel: FileTemplate, data: out}}, nil
+	})
+}
+
+// JobPatchOpts is one patch of a template JOB.md. Fields maps a frontmatter
+// key to its new value; nil removes the key. Prompt replaces the body.
+type JobPatchOpts struct {
+	Fields  map[string]any
+	Prompt  *string
+	IfMatch string
+}
+
+// PatchJob changes keys of the frontmatter of jobs/<job>/JOB.md and its body,
+// and leaves the rest. It refuses a result that the loader rejects.
+func (s *Service) PatchJob(ctx context.Context, t Target, name string, o JobPatchOpts) (*Template, error) {
+	if err := ValidName(name); err != nil {
+		return nil, err
+	}
+	rel := path.Join(DirJobs, name, FileJob)
+	return s.edit(ctx, t, o.IfMatch, func(dir string) ([]change, error) {
+		p, err := safePath(dir, rel)
+		if err != nil {
+			return nil, err
+		}
+		data, err := os.ReadFile(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		out, err := setFrontmatter(data, o.Fields, o.Prompt, true)
+		if err != nil {
+			return nil, err
+		}
+		return []change{{rel: rel, data: out}}, nil
 	})
 }
 

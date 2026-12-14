@@ -173,6 +173,23 @@ Add one job to a template. The job name must be new.
 - `description` (string, optional): one line about the job.
 - `harness` (string, optional): default harness of the job.
 - `suggested_triggers` (array, optional): triggers that a linked job can use, each as in a JOB.md `triggers` entry.
+- `memory` (boolean, optional): true turns on memory in each new linked job. Trebi copies it one time, when it makes the linked job.
+- `if_match` (string, optional): `hash` from `show`; a stale value returns 412.
+
+### job_patch
+Change the settings of one job of a template, and keep the rest of its JOB.md. Give at least one field. A map such as `harness` joins the existing map: `{"model": "opus"}` keeps the harness name. A list replaces the old list. Null removes a key. A linked job follows `harness`, `connectors`, and `skills` until it sets its own value. Trebi copies `memory` one time, when it makes a linked job, so a change does not reach the jobs that exist. A result that the loader refuses returns `validation` with `details.issues`, and nothing changes.
+- `name` (string, required): template name.
+- `scope` (string, optional): `workspace` or `global`.
+- `workspace` (string, optional): workspace id.
+- `job` (string, required): job name.
+- `title` (string, optional): display title.
+- `description` (string, optional): one line about the job.
+- `suggested_triggers` (array, optional): triggers that a new linked job gets.
+- `harness` (object, optional): `{name, model, effort}`, or a harness name. Give a name with a model or an effort.
+- `connectors` (array, optional): connectors of the job: a name, or `{name, send}`.
+- `skills` (array, optional): skill names.
+- `memory` (boolean, optional): true turns on memory in each new linked job.
+- `prompt` (string, optional): the job prompt, the body of JOB.md.
 - `if_match` (string, optional): `hash` from `show`; a stale value returns 412.
 
 ### job_set

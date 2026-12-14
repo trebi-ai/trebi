@@ -4991,6 +4991,7 @@ type TemplateJobSpec struct {
 	Name, Title, Description, Prompt string
 	SuggestedTriggers                []any
 	Harness, Connectors, Skills      any
+	Memory                           any
 }
 
 // TemplateJobAdd builds POST /v1/templates/{name}/jobs.
@@ -5004,7 +5005,7 @@ func TemplateJobAdd(r TemplateRef, j TemplateJobSpec, ifMatch string) HTTPReques
 	if len(j.SuggestedTriggers) > 0 {
 		body["suggested_triggers"] = j.SuggestedTriggers
 	}
-	for k, v := range map[string]any{"harness": j.Harness, "connectors": j.Connectors, "skills": j.Skills} {
+	for k, v := range map[string]any{"harness": j.Harness, "connectors": j.Connectors, "skills": j.Skills, "memory": j.Memory} {
 		if v != nil {
 			body[k] = v
 		}
@@ -5015,6 +5016,12 @@ func TemplateJobAdd(r TemplateRef, j TemplateJobSpec, ifMatch string) HTTPReques
 // TemplateJobPut builds PUT /v1/templates/{name}/jobs/{job}.
 func TemplateJobPut(r TemplateRef, job, content, ifMatch string) HTTPRequest {
 	return HTTPRequest{Method: "PUT", Path: r.path("/jobs/"+url.PathEscape(job), nil), Body: map[string]string{"content": content}, IfMatch: ifMatch}
+}
+
+// TemplateJobPatch builds PATCH /v1/templates/{name}/jobs/{job}. A nil field
+// removes its key.
+func TemplateJobPatch(r TemplateRef, job string, fields map[string]any, ifMatch string) HTTPRequest {
+	return HTTPRequest{Method: "PATCH", Path: r.path("/jobs/"+url.PathEscape(job), nil), Body: fields, IfMatch: ifMatch}
 }
 
 // TemplateJobDelete builds DELETE /v1/templates/{name}/jobs/{job}.

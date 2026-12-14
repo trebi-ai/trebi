@@ -30,14 +30,14 @@ const (
 )
 
 var (
-	templateKeys = []string{"id", "title", "description", "agent_description", "icon", "tags", "inputs", "defaults", "memory", "from"} //nolint:gochecknoglobals // static key list
-	inputKeys    = []string{"key", "label", "type", "help", "default", "required"}                                                     //nolint:gochecknoglobals // static key list
-	defaultsKeys = []string{"harness", "kit"}                                                                                          //nolint:gochecknoglobals // static key list
-	kitKeys      = []string{"connectors", "skills", "skill_policy"}                                                                    //nolint:gochecknoglobals // static key list
-	fromKeys     = []string{"source", "name", "revision", "version", "kind", "url"}                                                    //nolint:gochecknoglobals // static key list
-	jobKeys      = []string{"title", "description", "suggested_triggers", "inputs", "harness", "connectors", "skills", "report"}       //nolint:gochecknoglobals // static key list
-	triggerKeys  = []string{"cron", "every", "timezone"}                                                                               //nolint:gochecknoglobals // static key list
-	inputTypes   = []string{"string", "text", "folder", "file"}                                                                        //nolint:gochecknoglobals // static key list
+	templateKeys = []string{"id", "title", "description", "agent_description", "icon", "tags", "inputs", "defaults", "memory", "from"}     //nolint:gochecknoglobals // static key list
+	inputKeys    = []string{"key", "label", "type", "help", "default", "required"}                                                         //nolint:gochecknoglobals // static key list
+	defaultsKeys = []string{"harness", "kit"}                                                                                              //nolint:gochecknoglobals // static key list
+	kitKeys      = []string{"connectors", "skills", "skill_policy"}                                                                        //nolint:gochecknoglobals // static key list
+	fromKeys     = []string{"source", "name", "revision", "version", "kind", "url"}                                                        //nolint:gochecknoglobals // static key list
+	jobKeys      = []string{"title", "description", "suggested_triggers", "inputs", "harness", "connectors", "skills", "memory", "report"} //nolint:gochecknoglobals // static key list
+	triggerKeys  = []string{"cron", "every", "timezone"}                                                                                   //nolint:gochecknoglobals // static key list
+	inputTypes   = []string{"string", "text", "folder", "file"}                                                                            //nolint:gochecknoglobals // static key list
 )
 
 // InvalidError is the error of a template folder that the loader refuses.
@@ -252,6 +252,7 @@ type fileJob struct {
 	Harness           job.HarnessSpec   `yaml:"harness"`
 	Connectors        any               `yaml:"connectors"`
 	Skills            any               `yaml:"skills"`
+	Memory            any               `yaml:"memory"`
 	Report            string            `yaml:"report"`
 }
 
@@ -305,6 +306,13 @@ func (l *loader) job(name, file string, data []byte, dir fs.FS) Job {
 		if err := in.Validate(); err != nil {
 			l.bad(file, "inputs."+in.Name, "%v", err)
 		}
+	}
+	switch v := f.Memory.(type) {
+	case nil:
+	case bool:
+		j.Memory = &v
+	default:
+		l.bad(file, "memory", "memory must be true or false")
 	}
 	l.triggers(&j, file, mapGet(node, "suggested_triggers"), f.SuggestedTriggers)
 	l.list(file, "connectors", j.Connectors)

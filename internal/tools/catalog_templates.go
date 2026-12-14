@@ -56,7 +56,8 @@ func templateActions() map[string]Action {
 		"set":            act("PUT /v1/templates/{name}", Input{"name": "sales-rep", "workspace": "ws1", "content": "---\ntitle: Sales rep\n---\n\nFollow up leads.\n", "jobs": map[string]any{"weekly": "---\ntitle: Weekly\n---\n\nSend the report.\n", "old": nil}, "confirm": true}, Input.templateSet),
 		"patch":          act("PATCH /v1/templates/{name}", Input{"name": "sales-rep", "workspace": "ws1", "title": "Sales rep"}, Input.templatePatch),
 		"delete":         del("DELETE /v1/templates/{name}", Input{"name": "sales-rep", "scope": "workspace", "workspace": "ws1", "confirm": true}, Input.templateDelete),
-		"job_add":        act("POST /v1/templates/{name}/jobs", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "prompt": "Send the report.", "title": "Weekly", "description": "Weekly report.", "harness": "claude", "suggested_triggers": []any{map[string]any{"cron": "0 9 * * 1"}}}, Input.templateJobAdd),
+		"job_add":        act("POST /v1/templates/{name}/jobs", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "prompt": "Send the report.", "title": "Weekly", "description": "Weekly report.", "harness": "claude", "memory": true, "suggested_triggers": []any{map[string]any{"cron": "0 9 * * 1"}}}, Input.templateJobAdd),
+		"job_patch":      act("PATCH /v1/templates/{name}/jobs/{job}", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "harness": map[string]any{"name": "claude", "model": "opus"}, "memory": true}, Input.templateJobPatch),
 		"job_set":        act("PUT /v1/templates/{name}/jobs/{job}", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "content": "---\ntitle: Weekly\n---\n\nSend the report.\n"}, Input.templateJobSet),
 		"job_delete":     del("DELETE /v1/templates/{name}/jobs/{job}", Input{"name": "sales-rep", "workspace": "ws1", "job": "weekly", "confirm": true}, Input.templateJobDelete),
 	}
@@ -65,6 +66,11 @@ func templateActions() map[string]Action {
 // templatePatchFields are the keys that template.patch changes.
 var templatePatchFields = []string{ //nolint:gochecknoglobals // static field list, never mutated
 	"title", "description", "agent_description", "icon", "tags", "inputs", "defaults", "memory", "instructions",
+}
+
+// templateJobPatchFields are the keys that template.job_patch changes.
+var templateJobPatchFields = []string{ //nolint:gochecknoglobals // static field list, never mutated
+	"title", "description", "suggested_triggers", "harness", "connectors", "skills", "memory", "prompt",
 }
 
 // linkActions are the agent actions that link an agent to a template.
@@ -410,7 +416,38 @@ func (in Input) templateJobAdd() (request.HTTPRequest, error) {
 		}
 		j.SuggestedTriggers = list
 	}
+	if m, err := in.optBool("memory"); err != nil {
+		return request.HTTPRequest{}, err
+	} else if m != nil {
+		j.Memory = *m
+	}
 	return request.TemplateJobAdd(r, j, v[5]), nil
+}
+
+// templateJobPatch builds the job_patch request. A null field removes its key.
+func (in Input) templateJobPatch() (request.HTTPRequest, error) {
+	r, err := in.templateRef()
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	job, err := in.reqStr("job")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	fields := map[string]any{}
+	for _, k := range templateJobPatchFields {
+		if v, ok := in[k]; ok {
+			fields[k] = v
+		}
+	}
+	if len(fields) == 0 {
+		return request.HTTPRequest{}, fmt.Errorf("give at least one of %v", templateJobPatchFields)
+	}
+	ifMatch, err := in.str("if_match")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	return request.TemplateJobPatch(r, job, fields, ifMatch), nil
 }
 
 // templateJobSet builds the job_set request.

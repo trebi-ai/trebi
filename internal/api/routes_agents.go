@@ -288,6 +288,8 @@ func (s *Server) handleAgentGet(w http.ResponseWriter, r *http.Request) {
 		p.Backup, p.ResolvedBackup, p.BackupSource = j.Backup, &choice.Backup, choice.BackupSource
 		if j.Link != nil {
 			p.ResolvedHarness, p.HarnessSource = choice.Harness, choice.HarnessSource
+			p.ResolvedModel, p.ModelSource = choice.Model, choice.ModelSource
+			p.ResolvedEffort, p.EffortSource = choice.Effort, choice.EffortSource
 			p.KitSource = j.OwnerKit().Source
 		}
 		p.RunsOnNow = s.runsOnNow(r.Context(), ws.ID, row.ID, dispatch.KindAgent, j, nil)
@@ -883,10 +885,15 @@ type agentPayload struct {
 	Template     *job.LinkView     `json:"template,omitempty"`
 	UnlinkedFrom *job.UnlinkedFrom `json:"unlinked_from,omitempty"`
 	Notes        string            `json:"notes,omitempty"`
-	// ResolvedHarness, HarnessSource and KitSource name where the values of a
-	// linked agent come from; the single GET fills them.
+	// ResolvedHarness, HarnessSource, the model and effort pairs, and
+	// KitSource name where the values of a linked agent come from; the single
+	// GET fills them.
 	ResolvedHarness string            `json:"resolved_harness,omitempty"`
 	HarnessSource   string            `json:"harness_source,omitempty"`
+	ResolvedModel   string            `json:"resolved_model,omitempty"`
+	ModelSource     string            `json:"model_source,omitempty"`
+	ResolvedEffort  string            `json:"resolved_effort,omitempty"`
+	EffortSource    string            `json:"effort_source,omitempty"`
 	KitSource       map[string]string `json:"kit_source,omitempty"`
 	// Backup is the own setting of the agent; the single GET fills it with
 	// ResolvedBackup, BackupSource, and RunsOnNow.
