@@ -6,11 +6,14 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 // remoteTransport sends each MCP client POST through ServeRemoteMCP, the
@@ -20,6 +23,11 @@ type remoteTransport struct {
 	srv   *api.Server
 	scope []string
 	extra map[string]string
+	// timeout gives each request its own deadline. The go-sdk client sends
+	// subscriptions/listen under a background context.
+	timeout time.Duration
+	// onReply sees each reply with its method and duration.
+	onReply func(method string, status int, body string, took time.Duration)
 }
 
 func (tr remoteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -37,10 +45,20 @@ func (tr remoteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	for k, v := range tr.extra {
 		headers[k] = v
 	}
-	resp := tr.srv.ServeRemoteMCP(req.Context(), cloudlink.McpRequest{
+	ctx := req.Context()
+	if tr.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, tr.timeout)
+		defer cancel()
+	}
+	start := time.Now()
+	resp := tr.srv.ServeRemoteMCP(ctx, cloudlink.McpRequest{
 		V: 1, Type: "mcp_request", ID: "t", Client: "https://claude.ai/oauth/claude-code-client-metadata",
 		Scope: tr.scope, Headers: headers, Body: string(body),
 	})
+	if tr.onReply != nil {
+		tr.onReply(headers["mcp-method"], resp.Status, resp.Body, time.Since(start))
+	}
 	h := http.Header{}
 	for k, v := range resp.Headers {
 		h.Set(k, v)
@@ -50,8 +68,13 @@ func (tr remoteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func remoteSession(t *testing.T, srv *api.Server, tr remoteTransport) *mcp.ClientSession {
 	t.Helper()
+	return remoteSessionWith(t, srv, tr, nil)
+}
+
+func remoteSessionWith(t *testing.T, srv *api.Server, tr remoteTransport, opts *mcp.ClientOptions) *mcp.ClientSession {
+	t.Helper()
 	tr.srv = srv
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "remote-test", Version: "1"}, nil).Connect(
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "remote-test", Version: "1"}, opts).Connect(
 		context.Background(),
 		&mcp.StreamableClientTransport{
 			Endpoint:             "https://staging-mcp.trebi.ai",
@@ -66,6 +89,47 @@ func remoteSession(t *testing.T, srv *api.Server, tr remoteTransport) *mcp.Clien
 }
 
 var fullScope = []string{"mcp:read", "mcp:write"}
+
+// TestRemoteMCPListenEndsAtOnce: the tool list never changes, so
+// subscriptions/listen must reply at once and must not hold a slot until
+// the client cancels it.
+func TestRemoteMCPListenEndsAtOnce(t *testing.T) {
+	srv, _ := startTestServer(t)
+	var mu sync.Mutex
+	var methods []string
+	var listenTook time.Duration
+	var listenStatus int
+	var listenBody string
+	tr := remoteTransport{
+		scope:   fullScope,
+		timeout: waittest.D(10 * time.Second),
+		onReply: func(method string, status int, body string, took time.Duration) {
+			mu.Lock()
+			defer mu.Unlock()
+			methods = append(methods, method)
+			if method == "subscriptions/listen" {
+				listenTook, listenStatus, listenBody = took, status, body
+			}
+		},
+	}
+	opts := &mcp.ClientOptions{ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) {}}
+	remoteSessionWith(t, srv, tr, opts)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if listenStatus == 0 {
+		t.Fatalf("the client sent no subscriptions/listen; methods: %v", methods)
+	}
+	if listenStatus != http.StatusOK {
+		t.Fatalf("listen status = %d, body %s", listenStatus, listenBody)
+	}
+	if !strings.Contains(listenBody, "io.modelcontextprotocol/subscriptionId") {
+		t.Fatalf("listen reply has no subscription id: %s", listenBody)
+	}
+	if listenTook > time.Second {
+		t.Fatalf("listen took %v, want an at-once reply", listenTook)
+	}
+}
 
 // TestRemoteMCPInitializeAndList: initialize and tools/list over the
 // forwarded path return the full catalog.
