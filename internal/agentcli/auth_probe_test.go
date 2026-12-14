@@ -108,6 +108,32 @@ func TestProbeCodexRejected(t *testing.T) {
 	}
 }
 
+// A new Trebi home has no link to the shared login before the first session.
+func TestProbeCodexSharedFreshHome(t *testing.T) {
+	user := probeEnv(t, Codex, harness.AuthModeShared,
+		`if [ -e "$CODEX_HOME/auth.json" ]; then echo "Logged in using ChatGPT"; else echo "Not logged in"; exit 1; fi`)
+	copyFixture(t, "codex/ok.json", filepath.Join(user, ".codex", "auth.json"))
+	st := codexTool{}.ProbeAuth(context.Background())
+	if st.Status != harness.AuthOK {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestProbeCodexLastRefreshNotExpiry(t *testing.T) {
+	probeEnv(t, Codex, harness.AuthModeSeparate, `echo "Logged in using ChatGPT"`)
+	dst := filepath.Join(config.HarnessDir(Codex), "auth.json")
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, []byte(`{"tokens":{"access_token":"a"},"last_refresh":"2020-01-01T00:00:00Z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := codexTool{}.ProbeAuth(context.Background())
+	if st.Status != harness.AuthOK || st.ExpiresAt != nil {
+		t.Fatalf("%+v", st)
+	}
+}
+
 // opencodeJSON is the 2.x `auth list --format json`. It fails on other args,
 // so a probe without --standalone fails the test.
 const opencodeJSON = `[ "$*" = "auth list --standalone --format json" ] || exit 3
