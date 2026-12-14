@@ -1224,3 +1224,25 @@ func writeLinked(t *testing.T, wsDir string) {
 	writeTestFile(t, filepath.Join(wsDir, "agents", "cmo", "weekly", "JOB.md"),
 		"---\ntemplate: planner/weekly\n---\n\nSkip holidays.\n")
 }
+
+// TestJobPatchRefusedKeepsFile: a patch with one bad field gives 400 and
+// saves none of its fields.
+func TestJobPatchRefusedKeepsFile(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "atomic")
+	duty := base + "/v1/jobs/cmo%2Fduty?workspace=" + wsID
+	path := filepath.Join(wsDir, "agents", "cmo", "duty", "JOB.md")
+	before, _ := os.ReadFile(path)
+	code, body, _ := doJSON(t, "PATCH", duty, map[string]any{"description": "new", "contacts": "[admins]"})
+	if code != 400 || errCode(body) != "validation" {
+		t.Fatalf("patch %d %v", code, body)
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Fatalf("file changed:\n%s", after)
+	}
+	if code, body, _ := doJSON(t, "GET", duty, nil); code != 200 || body["description"] == "new" {
+		t.Fatalf("get %d %v", code, body["description"])
+	}
+}
