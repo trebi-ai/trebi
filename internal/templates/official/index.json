@@ -1,0 +1,161 @@
+{
+  "format": "trebi-template-index/1",
+  "generated_at": "2026-12-14T00:05:17Z",
+  "entries": [
+    {
+      "name": "blank",
+      "title": "Blank agent",
+      "description": "Start from an empty instruction body.",
+      "icon": "plus",
+      "publisher": "trebi",
+      "trust": "official",
+      "tags": [],
+      "featured": false,
+      "connectors": [
+        "email"
+      ],
+      "inputs": [],
+      "jobs": [],
+      "latest": "1.0.0",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "digest": "sha256:94f6857c75a9dc5f521ffaebc4a67db7950a676efe3189fabc1501262cc3027a",
+          "url": "https://catalog.trebi.ai/v1/templates/snapshots/blank/1.0.0.tar.gz",
+          "published_at": "2026-12-14T00:05:17Z"
+        }
+      ]
+    },
+    {
+      "name": "inbox-triage",
+      "title": "Inbox triage",
+      "description": "Classify inbound mail and prepare draft replies.",
+      "icon": "inbox",
+      "publisher": "trebi",
+      "trust": "official",
+      "tags": [
+        "home",
+        "work"
+      ],
+      "featured": true,
+      "connectors": [
+        "email"
+      ],
+      "inputs": [],
+      "jobs": [],
+      "latest": "1.0.0",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "digest": "sha256:5883687675c5ef9010241983555d98cd6fbf47916b18ae2c6c45b9baf399cc90",
+          "url": "https://catalog.trebi.ai/v1/templates/snapshots/inbox-triage/1.0.0.tar.gz",
+          "published_at": "2026-12-14T00:05:17Z"
+        }
+      ]
+    },
+    {
+      "name": "repo-keeper",
+      "title": "Repo keeper",
+      "description": "Watch repository health and prepare safe maintenance proposals.",
+      "icon": "wrench",
+      "publisher": "trebi",
+      "trust": "official",
+      "tags": [
+        "developer"
+      ],
+      "featured": true,
+      "connectors": [
+        "email"
+      ],
+      "inputs": [],
+      "jobs": [
+        {
+          "name": "ci-watch",
+          "title": "CI watch",
+          "suggested_triggers": []
+        }
+      ],
+      "latest": "1.0.0",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "digest": "sha256:b77aad8c9ffe6a988fe1a15993b8d02546ed5220d3e97a7074a93f598c2fb99f",
+          "url": "https://catalog.trebi.ai/v1/templates/snapshots/repo-keeper/1.0.0.tar.gz",
+          "published_at": "2026-12-14T00:05:17Z"
+        }
+      ]
+    },
+    {
+      "name": "reporter",
+      "title": "Reporter",
+      "description": "Produce a scheduled status digest.",
+      "icon": "newspaper",
+      "publisher": "trebi",
+      "trust": "official",
+      "tags": [
+        "work"
+      ],
+      "featured": true,
+      "connectors": [
+        "email"
+      ],
+      "inputs": [],
+      "jobs": [
+        {
+          "name": "daily-digest",
+          "title": "Daily digest",
+          "suggested_triggers": []
+        }
+      ],
+      "latest": "1.0.0",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "digest": "sha256:d3e6f83ae92c6e7d03e01a9309e5e97f8f61063518864a1a50b9aa16c7550315",
+          "url": "https://catalog.trebi.ai/v1/templates/snapshots/reporter/1.0.0.tar.gz",
+          "published_at": "2026-12-14T00:05:17Z"
+        }
+      ]
+    },
+    {
+      "name": "research",
+      "title": "Research",
+      "description": "Track competitors and prepare a weekly brief.",
+      "icon": "search",
+      "publisher": "trebi",
+      "trust": "official",
+      "tags": [
+        "work",
+        "marketing"
+      ],
+      "featured": true,
+      "connectors": [
+        "email"
+      ],
+      "inputs": [
+        {
+          "key": "competitors",
+          "label": "Competitors or topics",
+          "type": "string",
+          "required": false
+        }
+      ],
+      "jobs": [
+        {
+          "name": "weekly-brief",
+          "title": "Weekly brief",
+          "suggested_triggers": []
+        }
+      ],
+      "latest": "1.0.0",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "digest": "sha256:f3da8e0bbfdd4b0f5909623ea2a85693b69deaa1b54ee0ead0014510bf6d0a57",
+          "url": "https://catalog.trebi.ai/v1/templates/snapshots/research/1.0.0.tar.gz",
+          "published_at": "2026-12-14T00:05:17Z"
+        }
+      ]
+    }
+  ]
+}
