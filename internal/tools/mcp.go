@@ -19,7 +19,7 @@ func (r *Registry) MCPServer(impl *mcp.Implementation) *mcp.Server {
 	srv := mcp.NewServer(impl, &mcp.ServerOptions{
 		Instructions: Instructions,
 		Capabilities: &mcp.ServerCapabilities{
-			Logging: &mcp.LoggingCapabilities{},
+			Logging: &mcp.LoggingCapabilities{}, //nolint:staticcheck // keep the SDK default for older clients
 			Tools:   &mcp.ToolCapabilities{ListChanged: false},
 		},
 	})

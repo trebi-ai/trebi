@@ -103,7 +103,7 @@ func TestMCPServerToolsListChangedOff(t *testing.T) {
 	if caps.Tools == nil || caps.Tools.ListChanged {
 		t.Fatalf("tools capability = %+v, want present with listChanged false", caps.Tools)
 	}
-	if caps.Logging == nil {
+	if caps.Logging == nil { //nolint:staticcheck // the default that MCPServer keeps
 		t.Fatal("the logging capability is missing")
 	}
 }
