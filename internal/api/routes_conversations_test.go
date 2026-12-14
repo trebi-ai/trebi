@@ -257,3 +257,19 @@ func TestConversationOutboxRoutes(t *testing.T) {
 		t.Fatalf("outbox of a missing conversation = %d, want 404", code)
 	}
 }
+
+// TestConversationListWorkspaceName: the workspace filter takes a name or an
+// id.
+func TestConversationListWorkspaceName(t *testing.T) {
+	_, base := startTestServer(t)
+	wsID := addWorkspace(t, base, t.TempDir(), "conv-ws")
+	if code, conv, _ := doJSON(t, "POST", base+"/v1/conversations", map[string]any{"workspace": wsID, "origin_channel": "cli"}); code != 201 {
+		t.Fatalf("create %d %v", code, conv)
+	}
+	for ws, want := range map[string]int{"conv-ws": 1, wsID: 1, "nope": 0} {
+		code, body, _ := doJSON(t, "GET", base+"/v1/conversations?workspace="+ws, nil)
+		if list, _ := body["conversations"].([]any); code != 200 || len(list) != want {
+			t.Fatalf("workspace=%s: %d %v want %d", ws, code, body, want)
+		}
+	}
+}

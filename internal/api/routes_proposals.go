@@ -61,7 +61,7 @@ func (s *Server) proposeAgentMarkdown(ws *workspaces.Workspace, rel string, next
 func (s *Server) handleProposalsList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	list, err := s.proposals.List(r.Context(), proposals.ListOpts{
-		Workspace: q.Get("workspace"), Agent: q.Get("agent"), State: q.Get("state"), Limit: parseLimit(r),
+		Workspace: s.workspaceID(r.Context(), q.Get("workspace")), Agent: q.Get("agent"), State: q.Get("state"), Limit: parseLimit(r),
 	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
