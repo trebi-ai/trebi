@@ -193,7 +193,7 @@ func TestConversationOutboxRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.Shutdown(t.Context()) })
+	stopOnCleanup(t, s)
 	base := "http://" + addr
 
 	wsDir := t.TempDir()

@@ -43,7 +43,7 @@ func scopeFixture(t *testing.T) (*store.Store, string, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.Shutdown(t.Context()) })
+	stopOnCleanup(t, s)
 	base := "http://" + addr
 
 	post := func(path string, body any) map[string]any {

@@ -277,7 +277,7 @@ func newMoveRig(t *testing.T, failRestore bool) *moveRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = tgt.Shutdown(t.Context()) })
+	stopOnCleanup(t, tgt)
 	g.tgtBase = "http://" + addr
 
 	src.SetMoves(moves.Options{

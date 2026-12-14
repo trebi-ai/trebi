@@ -731,7 +731,7 @@ func TestEmailUnconfigured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.Shutdown(t.Context()) })
+	stopOnCleanup(t, s)
 	base := "http://" + addr
 
 	do := func(method, path string) (int, map[string]any) {
@@ -957,7 +957,7 @@ func startEmailAPI(t *testing.T) *emailAPIServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.Shutdown(t.Context()) })
+	stopOnCleanup(t, s)
 
 	fw := &emailWorkerFake{token: "test-token-0000", attach: map[string]string{}}
 	ws := httptest.NewServer(fw.handler())

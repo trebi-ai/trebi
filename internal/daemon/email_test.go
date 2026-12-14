@@ -349,7 +349,14 @@ func TestEmailPollerWakeApproveReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = apiSrv.Shutdown(ctx) })
+	// t.Context() is cancelled before the cleanups, so Shutdown would not wait.
+	t.Cleanup(func() {
+		sctx, cancel := context.WithTimeout(context.Background(), waittest.D(waittest.Default))
+		defer cancel()
+		if err := apiSrv.Shutdown(sctx); err != nil {
+			t.Errorf("api shutdown: %v", err)
+		}
+	})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
 		"http://"+apiAddr+"/v1/conversations/"+convID+"/messages", nil)
 	req.Header.Set("Authorization", "Bearer tok")

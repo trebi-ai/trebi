@@ -46,6 +46,8 @@ func TestInjectedUIAndEdition(t *testing.T) {
 	}
 }
 
+// The write to a package global is safe: the server tests are serial, and
+// stopOnCleanup stops each server before the next test.
 func TestInjectedUIVersionBeatsStamp(t *testing.T) {
 	oldUI := api.UIVersion
 	t.Cleanup(func() { api.UIVersion = oldUI })
@@ -62,6 +64,8 @@ func TestInjectedUIVersionBeatsStamp(t *testing.T) {
 	}
 }
 
+// The write to a package global is safe: the server tests are serial, and
+// stopOnCleanup stops each server before the next test.
 func TestSystemUpdateDetectsProAsset(t *testing.T) {
 	old := api.Version
 	t.Cleanup(func() { api.Version = old })
