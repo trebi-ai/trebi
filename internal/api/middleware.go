@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
+	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
@@ -23,12 +24,25 @@ import (
 // statusWriter records the response code for the audit log.
 type statusWriter struct {
 	http.ResponseWriter
-	code int
+	code    int
+	capture bool
+	errBody []byte
 }
+
+// mcpCaptureCap limits the request and error bytes that the audit log reads.
+const mcpCaptureCap = 1024
 
 func (w *statusWriter) WriteHeader(code int) {
 	w.code = code
 	w.ResponseWriter.WriteHeader(code)
+}
+
+// Write keeps the start of an error reply when capture is on.
+func (w *statusWriter) Write(p []byte) (int, error) {
+	if w.capture && w.code >= 400 && len(w.errBody) < mcpCaptureCap {
+		w.errBody = append(w.errBody, p[:min(len(p), mcpCaptureCap-len(w.errBody))]...)
+	}
+	return w.ResponseWriter.Write(p)
 }
 
 // Flush lets SSE handlers stream through the audit wrapper.
@@ -50,6 +64,21 @@ func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		return nil, nil, errors.New("underlying writer does not implement http.Hijacker")
 	}
 	return h.Hijack()
+}
+
+// bodyPrefix keeps the first bytes of a request body that the handler reads.
+// It passes read errors through unchanged.
+type bodyPrefix struct {
+	io.ReadCloser
+	buf []byte
+}
+
+func (b *bodyPrefix) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if room := mcpCaptureCap - len(b.buf); room > 0 && n > 0 {
+		b.buf = append(b.buf, p[:min(n, room)]...)
+	}
+	return n, err
 }
 
 // noTraversalMiddleware rejects a request path containing a "." or ".."
@@ -92,13 +121,20 @@ func (s *Server) auditMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rw := &statusWriter{ResponseWriter: w, code: 200}
+		isMCP := r.Method == http.MethodPost && r.URL.Path == "/mcp"
+		var prefix *bodyPrefix
+		if isMCP {
+			rw.capture = true
+			prefix = &bodyPrefix{ReadCloser: r.Body}
+			r.Body = prefix
+		}
 		next.ServeHTTP(rw, r)
 		level := slog.LevelInfo
 		if isPollRoute(r) && rw.code < 400 {
 			// The tray polls these every 2s. At INFO they bury real activity.
 			level = slog.LevelDebug
 		}
-		s.log.Log(r.Context(), level, "api.request",
+		attrs := []any{
 			"method", r.Method,
 			"route", r.URL.Path,
 			"status", rw.code,
@@ -123,8 +159,40 @@ func (s *Server) auditMiddleware(next http.Handler) http.Handler {
 				}
 				return ""
 			}(),
-		)
+		}
+		if isMCP && rw.code >= 400 {
+			method, code, msg := mcpFailure(r, prefix.buf, rw)
+			attrs = append(attrs, "mcp_method", method, "mcp_code", code, "mcp_error", msg)
+		}
+		s.log.Log(r.Context(), level, "api.request", attrs...)
 	})
+}
+
+// mcpFailure reads the JSON-RPC method, error code, and error message of a
+// failed /mcp request.
+func mcpFailure(r *http.Request, reqPrefix []byte, rw *statusWriter) (method string, code int, msg string) {
+	method = r.Header.Get("Mcp-Method")
+	if method == "" && len(reqPrefix) < mcpCaptureCap {
+		var req struct {
+			Method string `json:"method"`
+		}
+		if json.Unmarshal(reqPrefix, &req) == nil {
+			method = req.Method
+		}
+	}
+	ct := rw.Header().Get("Content-Type")
+	if strings.HasPrefix(strings.ToLower(ct), "text/plain") {
+		line, _, _ := strings.Cut(strings.TrimSpace(string(rw.errBody)), "\n")
+		line = strings.TrimSpace(line)
+		if rs := []rune(line); len(rs) > 200 {
+			line = string(rs[:200])
+		}
+		return method, 0, line
+	}
+	if c, m, ok := cloudlink.RPCErrorOf(ct, string(rw.errBody)); ok {
+		return method, c, m
+	}
+	return method, 0, ""
 }
 
 // isPollRoute reports whether r is a routine background read. Only successful
