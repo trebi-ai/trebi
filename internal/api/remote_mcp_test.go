@@ -71,23 +71,6 @@ func remoteSession(t *testing.T, srv *api.Server, tr remoteTransport) *mcp.Clien
 	return remoteSessionWith(t, srv, tr, nil)
 }
 
-func remoteSessionWith(t *testing.T, srv *api.Server, tr remoteTransport, opts *mcp.ClientOptions) *mcp.ClientSession {
-	t.Helper()
-	tr.srv = srv
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "remote-test", Version: "1"}, opts).Connect(
-		context.Background(),
-		&mcp.StreamableClientTransport{
-			Endpoint:             "https://staging-mcp.trebi.ai",
-			HTTPClient:           &http.Client{Transport: tr},
-			DisableStandaloneSSE: true,
-		}, nil)
-	if err != nil {
-		t.Fatalf("connect remote: %v", err)
-	}
-	t.Cleanup(func() { _ = cs.Close() })
-	return cs
-}
-
 var fullScope = []string{"mcp:read", "mcp:write"}
 
 // TestRemoteMCPListenEndsAtOnce: the tool list never changes, so
@@ -187,4 +170,21 @@ func TestRemoteGateDenyConfig(t *testing.T) {
 	if !res.IsError || !strings.Contains(text, "remote connection cannot") {
 		t.Fatalf("config set remote_mcp = %v %s", res.IsError, text)
 	}
+}
+
+func remoteSessionWith(t *testing.T, srv *api.Server, tr remoteTransport, opts *mcp.ClientOptions) *mcp.ClientSession {
+	t.Helper()
+	tr.srv = srv
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "remote-test", Version: "1"}, opts).Connect(
+		context.Background(),
+		&mcp.StreamableClientTransport{
+			Endpoint:             "https://staging-mcp.trebi.ai",
+			HTTPClient:           &http.Client{Transport: tr},
+			DisableStandaloneSSE: true,
+		}, nil)
+	if err != nil {
+		t.Fatalf("connect remote: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	return cs
 }
