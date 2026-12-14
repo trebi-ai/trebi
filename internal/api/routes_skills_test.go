@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -239,5 +240,74 @@ func TestSkillArchiveRoute(t *testing.T) {
 	code, body, _ = doJSON(t, "POST", base+"/v1/skills/conn/archive", nil)
 	if code != http.StatusConflict {
 		t.Fatalf("archive connector skill: %d %v", code, body)
+	}
+}
+
+// TestSkillTemplateScope: the skill routes read a skill of a template by
+// template id or name. A template skill is read-only there.
+func TestSkillTemplateScope(t *testing.T) {
+	base, wsID, _ := tplSetup(t)
+	tplCreate(t, base, wsID, "planner")
+	q := "?workspace=" + wsID
+	skillMD := "---\nname: voice\ndescription: Voice.\n---\nBody\n"
+	if code, _, _ := doRaw(t, "PUT", base+"/v1/templates/planner/files/skills/voice/SKILL.md"+q, nil, []byte(skillMD)); code != 201 {
+		t.Fatalf("put skill %d", code)
+	}
+	code, tpl, _ := doJSON(t, "GET", base+"/v1/templates/planner"+q, nil)
+	id, _ := tpl["id"].(string)
+	dir, _ := tpl["path"].(string)
+	if code != 200 || id == "" || dir == "" {
+		t.Fatalf("template %d %v", code, tpl)
+	}
+	skill := base + "/v1/skills/voice?scope=template&owner="
+	for _, tc := range []struct {
+		url  string
+		code int
+	}{
+		{skill + id, 200},
+		{skill + "planner&workspace=" + wsID, 200},
+		{skill + "nope&workspace=" + wsID, 404},
+		{skill + "tpl_0000000000", 404},
+		{base + "/v1/skills/voice?scope=template", 400},
+	} {
+		code, body, _ := doJSON(t, "GET", tc.url, nil)
+		if code != tc.code {
+			t.Fatalf("%s: %d %v want %d", tc.url, code, body, tc.code)
+		}
+		if code == 200 && body["scope"] != "template" {
+			t.Fatalf("%s: scope %v", tc.url, body["scope"])
+		}
+	}
+	code, body, _ := doJSON(t, "GET", base+"/v1/skills/voice?scope=nope", nil)
+	if code != 400 || !strings.Contains(fmt.Sprint(body), "template") {
+		t.Fatalf("bad scope %d %v", code, body)
+	}
+
+	// Writes give 403 and keep the file.
+	path := filepath.Join(dir, "skills", "voice", "SKILL.md")
+	ref := "?scope=template&owner=" + id
+	for _, tc := range []struct {
+		method, url string
+		body        any
+		raw         []byte
+	}{
+		{"PUT", base + "/v1/skills/voice" + ref, map[string]any{"skill_md": "---\nname: voice\ndescription: New.\n---\nNew\n"}, nil},
+		{"DELETE", base + "/v1/skills/voice" + ref + "&confirm=1", nil, nil},
+		{"POST", base + "/v1/skills/voice/archive" + ref, map[string]any{}, nil},
+		{"PUT", base + "/v1/skills/voice/files/notes.md" + ref, nil, []byte("x")},
+	} {
+		var code int
+		var body map[string]any
+		if tc.raw != nil {
+			code, body, _ = doRaw(t, tc.method, tc.url, nil, tc.raw)
+		} else {
+			code, body, _ = doJSON(t, tc.method, tc.url, tc.body)
+		}
+		if code != 403 || errCode(body) != "forbidden" || !strings.Contains(fmt.Sprint(body), "template page") {
+			t.Fatalf("%s %s: %d %v", tc.method, tc.url, code, body)
+		}
+		if data, _ := os.ReadFile(path); string(data) != skillMD {
+			t.Fatalf("%s %s changed the file:\n%s", tc.method, tc.url, data)
+		}
 	}
 }

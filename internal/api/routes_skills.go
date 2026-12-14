@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"github.com/trebi-ai/trebi/internal/skills"
+	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -27,6 +28,10 @@ func (s *Server) routeSkills(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/skills/{name}/archive", s.handleSkillArchive)
 	mux.HandleFunc("POST /v1/skills/{name}/unarchive", s.handleSkillUnarchive)
 }
+
+// errTemplateSkillReadOnly is a write to a skill of a template. The
+// templates service is the one writer of template files.
+var errTemplateSkillReadOnly = errors.New("this skill is part of a template; change it on the template page")
 
 // errSkillForbidden is a write outside the scopes of a run token.
 var errSkillForbidden = errors.New("agents and jobs can change only their own skills; copy it to this agent to change it")
@@ -59,8 +64,32 @@ func (s *Server) skillOwnerID(ctx context.Context, scope skills.Scope, owner, wo
 			return "", fmt.Errorf("%w: %s %q: %w", skills.ErrNoOwner, scope, owner, err)
 		}
 		return row.ID, nil
+	case skills.ScopeTemplate:
+		return s.skillTemplateID(ctx, owner, workspace)
 	}
-	return "", fmt.Errorf("%w: scope must be global, workspace, agent, or job", skills.ErrBadRef)
+	return "", fmt.Errorf("%w: scope must be global, workspace, template, agent, or job", skills.ErrBadRef)
+}
+
+// skillTemplateID turns a template id or name into the template id. A name
+// resolves in the workspace, then global, then official.
+func (s *Server) skillTemplateID(ctx context.Context, owner, workspace string) (string, error) {
+	if owner == "" {
+		return "", fmt.Errorf("%w: a template skill needs an owner", skills.ErrBadRef)
+	}
+	var t *templates.Template
+	var err error
+	if templates.ValidID(owner) {
+		t, err = s.ws.Templates().Snapshot(ctx, owner)
+	} else {
+		t, err = s.ws.Templates().Resolve(ctx, s.skillWorkspaceID(ctx, workspace), owner)
+	}
+	if errors.Is(err, templates.ErrNotFound) {
+		return "", fmt.Errorf("%w: template %q", skills.ErrNoOwner, owner)
+	}
+	if err != nil {
+		return "", err
+	}
+	return t.ID, nil
 }
 
 // skillWorkspaceID is the workspace that finds an agent or job name: the
@@ -124,11 +153,15 @@ func (s *Server) skillRef(w http.ResponseWriter, r *http.Request, write bool) (s
 	return skills.Ref{}, false
 }
 
-// canWriteSkill applies D3 and D5. Humans write all scopes. The assistant
+// canWriteSkill applies D3 and D5. No one writes a template skill here.
+// Humans write all other scopes. The assistant
 // writes global skills and the skills of its own workspace. An agent run
 // writes its own agent scope and the scopes of jobs it owns. A job run
 // writes its own job scope.
 func (s *Server) canWriteSkill(ctx context.Context, ref skills.Ref) error {
+	if ref.Scope == skills.ScopeTemplate {
+		return errTemplateSkillReadOnly
+	}
 	a, ok := tools.ActorFrom(ctx)
 	if !ok {
 		return nil
@@ -205,7 +238,7 @@ func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
 	}
 	opts := skills.ListOpts{Scope: skills.Scope(q.Get("scope")), Archived: skills.ArchivedAll}
 	if opts.Scope != "" && !opts.Scope.Valid() {
-		writeErr(w, http.StatusBadRequest, "validation", "scope must be global, workspace, agent, or job")
+		writeErr(w, http.StatusBadRequest, "validation", "scope must be global, workspace, template, agent, or job")
 		return
 	}
 	if ws := q.Get("workspace"); ws != "" {
@@ -217,7 +250,7 @@ func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request) {
 	}
 	if owner := q.Get("owner"); owner != "" {
 		if opts.Scope == "" || opts.Scope == skills.ScopeGlobal {
-			writeErr(w, http.StatusBadRequest, "validation", "owner needs scope workspace, agent, or job")
+			writeErr(w, http.StatusBadRequest, "validation", "owner needs scope workspace, template, agent, or job")
 			return
 		}
 		id, err := s.skillOwnerID(ctx, opts.Scope, owner, q.Get("workspace"))

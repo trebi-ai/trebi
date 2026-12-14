@@ -6,10 +6,11 @@ Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error
 
 ## Scopes
 
-A skill has one of four scopes. A run gets the skills of its job, its agent,
-its workspace, and the global skills. When two skills have the same name, the
-narrower one wins: job, then agent, then workspace, then global. The wider one
-is "overwritten" for that run.
+A skill has one of five scopes. A run gets the skills of its job, its agent,
+the template that its agent follows, its workspace, and the global skills. When
+two skills have the same name, the narrower one wins: job, then agent, then
+template, then workspace, then global. The wider one is "overwritten" for that
+run.
 
 - `global`: all runs. The folder is `~/.trebi/skills/<name>`. Inherited skills from
   user harness skill dirs count as global.
@@ -17,9 +18,12 @@ is "overwritten" for that run.
 - `agent`: runs of one agent and of the jobs that it owns. The folder is
   `<workspace>/agents/<agent>/skills/<name>`.
 - `job`: runs of one job. The folder is `<job folder>/skills/<name>`.
+- `template`: runs of the agents that follow one template, and of their jobs.
+  The folder is `<template folder>/skills/<name>`. The skill actions only read
+  it. A skill of an official template returns `not_found`.
 
-`owner` names the workspace, agent, or job that holds a skill, by name or ID.
-`workspace` finds an agent or job name. A global skill has no owner.
+`owner` names the workspace, template, agent, or job that holds a skill, by
+name or ID. `workspace` finds a template, agent, or job name. A global skill has no owner.
 
 When a name is in more than one scope and `scope` is not set, a read gets the
 global skill and a write returns `ambiguous` with `details.refs`.
@@ -29,6 +33,8 @@ Who can write:
   skills and the skills of its own workspace.
 - An agent run writes only its own agent skills and the skills of jobs it owns.
 - A job run writes only its own job skills.
+- No one writes a template skill with these actions: a write returns
+  `forbidden`. Change it with the `template` file actions.
 - Any other write returns `forbidden`. To change a wider skill, create a copy of
   the same name in your own scope. The copy overwrites the wider skill for your
   runs.
@@ -57,8 +63,8 @@ overwrite it).
 Read one skill.
 - `name` (string, required): skill name.
 - `scope` (string, optional): scope of the skill. Use it when the name is in more than one scope.
-- `owner` (string, optional): workspace, agent, or job that holds the skill, by name or ID.
-- `workspace` (string, optional): workspace of an `owner` agent or job name.
+- `owner` (string, optional): workspace, template, agent, or job that holds the skill, by name or ID.
+- `workspace` (string, optional): workspace of an `owner` template, agent, or job name.
 
 ### create
 Create one skill. Give `content`, or one source field to pull the bundle.
