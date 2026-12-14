@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -332,7 +333,7 @@ func TestShadowAllowsManualBlocksTrigger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.Shutdown(t.Context()) })
+	stopOnCleanup(t, s)
 	base := "http://" + addr
 	wsDir := t.TempDir()
 	writeJobFile(t, wsDir, "ops/j")
@@ -1101,8 +1102,43 @@ func startTestServerSeeded(t *testing.T, opts api.Options, seed func(*store.Stor
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.Shutdown(t.Context()) })
+	stopOnCleanup(t, s)
 	return s, "http://" + addr
+}
+
+// TestStopOnCleanupEndsBackground checks that no doctor round of a test server
+// runs after its test ends. A slow claude stub holds the first round in exec.
+func TestStopOnCleanupEndsBackground(t *testing.T) {
+	rounds := func() int {
+		buf := make([]byte, 1<<20)
+		for {
+			n := runtime.Stack(buf, true)
+			if n < len(buf) {
+				return strings.Count(string(buf[:n]), "api.(*Server).refreshDoctor(")
+			}
+			buf = make([]byte, 2*len(buf))
+		}
+	}
+	before := rounds()
+	t.Run("server", func(t *testing.T) {
+		bin := t.TempDir()
+		mark := filepath.Join(bin, "started")
+		// The trailing ":" stops sh from exec of sleep, so a kill of sh leaves
+		// sleep with the output pipe and the probe waits for it.
+		stub := "#!/bin/sh\ntouch " + mark + "\nsleep 2\n:\n"
+		if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(stub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		startTestServer(t)
+		waittest.Until(t, "the doctor probe to start", func() bool {
+			_, err := os.Stat(mark)
+			return err == nil
+		})
+	})
+	if after := rounds(); after > before {
+		t.Fatalf("%d doctor rounds still run after the test, want at most %d", after, before)
+	}
 }
 
 // TestDoctorBeforeFirstRound checks that /v1/system/doctor answers in full when the
@@ -1136,4 +1172,18 @@ func TestDoctorBeforeFirstRound(t *testing.T) {
 			t.Fatalf("overview doctor summary misses %q: %v", k, ov.Doctor)
 		}
 	}
+}
+
+// stopOnCleanup stops s and waits for its background work before the earlier
+// cleanups close the store and remove the temp home. t.Context() is cancelled
+// before the cleanups run, so it cannot bound the wait.
+func stopOnCleanup(t *testing.T, s *api.Server) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), waittest.D(waittest.Default))
+		defer cancel()
+		if err := s.Shutdown(ctx); err != nil {
+			t.Errorf("server shutdown: %v", err)
+		}
+	})
 }

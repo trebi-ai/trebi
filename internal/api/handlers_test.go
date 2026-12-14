@@ -53,7 +53,7 @@ func TestGapHandlers_RealNotStubs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.Shutdown(t.Context()) })
+	stopOnCleanup(t, s)
 	base := "http://" + addr
 	client := &http.Client{Timeout: waittest.D(waittest.Default)}
 	do := func(method, path string, body any) (int, map[string]any) {

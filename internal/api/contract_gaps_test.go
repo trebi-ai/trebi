@@ -683,7 +683,7 @@ func startAPI(t *testing.T) (*api.Server, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.Shutdown(t.Context()) })
+	stopOnCleanup(t, s)
 	return s, "http://" + addr, dir
 }
 

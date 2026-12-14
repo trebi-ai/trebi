@@ -48,7 +48,7 @@ func TestMobileRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.Shutdown(t.Context()) })
+	stopOnCleanup(t, s)
 	base := "http://" + addr
 
 	code, body, _ := doJSON(t, "GET", base+"/v1/mobile/clients", nil)

@@ -660,7 +660,7 @@ func startCatalogAPIWith(t *testing.T, cfg func(fixture string) registry.Config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s.Shutdown(t.Context()) })
+	stopOnCleanup(t, s)
 	return "http://" + addr
 }
 
