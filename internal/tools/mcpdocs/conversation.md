@@ -8,7 +8,7 @@ Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error
 
 ### list
 List conversations.
-- `workspace` (string, optional): filter by workspace id.
+- `workspace` (string, optional): filter by workspace id or name.
 - `channel` (string, optional): filter by channel reference.
 - `operator` (string, optional): filter by operator; empty is the assistant, an agent name is an agent.
 - `cursor` (string, optional): pagination cursor from a prior page.

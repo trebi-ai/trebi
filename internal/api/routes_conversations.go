@@ -45,21 +45,22 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	wsID := s.workspaceID(r.Context(), q.Get("workspace"))
 	operatorID := q.Get("operator")
 	if operatorID != "" && !job.LooksLikeID(operatorID) {
-		row, err := s.findAgentRow(r.Context(), q.Get("workspace"), operatorID)
+		row, err := s.findAgentRow(r.Context(), wsID, operatorID)
 		if err != nil {
 			writeResolveErr(w, err, "agent")
 			return
 		}
 		operatorID = row.ID
 	}
-	vis, ok := s.visibleTo(w, r, q.Get("workspace"))
+	vis, ok := s.visibleTo(w, r, wsID)
 	if !ok {
 		return
 	}
 	list, err := s.conv.List(r.Context(), conversations.ListOpts{
-		Workspace:  q.Get("workspace"),
+		Workspace:  wsID,
 		Channel:    q.Get("channel"),
 		OperatorID: operatorID,
 		Limit:      parseLimit(r),
