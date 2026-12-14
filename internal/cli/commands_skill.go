@@ -27,8 +27,8 @@ func skillCommand() *cli.Command {
 		Name:  "skill",
 		Usage: "manage skills",
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "scope", Usage: "global, workspace, agent, or job; picks the skill when a name is in more than one scope"},
-			&cli.StringFlag{Name: "owner", Usage: "workspace, agent, or job that holds the skill (name or ID)"},
+			&cli.StringFlag{Name: "scope", Usage: "global, workspace, template, agent, or job; picks the skill when a name is in more than one scope; a template skill is read-only"},
+			&cli.StringFlag{Name: "owner", Usage: "workspace, template, agent, or job that holds the skill (name or ID)"},
 		},
 		Commands: []*cli.Command{
 			{
