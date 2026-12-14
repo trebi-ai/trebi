@@ -1246,3 +1246,22 @@ func TestJobPatchRefusedKeepsFile(t *testing.T) {
 		t.Fatalf("get %d %v", code, body["description"])
 	}
 }
+
+// TestJobPatchMemoryRoute: PATCH takes memory as true, false, or null.
+func TestJobPatchMemoryRoute(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "memory")
+	duty := base + "/v1/jobs/cmo%2Fduty?workspace=" + wsID
+	path := filepath.Join(wsDir, "agents", "cmo", "duty", "JOB.md")
+	if code, body, _ := doJSON(t, "PATCH", duty, map[string]any{"memory": true}); code != 200 {
+		t.Fatalf("patch %d %v", code, body)
+	}
+	if data, _ := os.ReadFile(path); !strings.Contains(string(data), "memory: true") {
+		t.Fatalf("file:\n%s", data)
+	}
+	if code, body, _ := doJSON(t, "PATCH", duty, map[string]any{"memory": map[string]any{"max_bytes": 10}}); code != 400 || errCode(body) != "validation" {
+		t.Fatalf("map %d %v", code, body)
+	}
+}

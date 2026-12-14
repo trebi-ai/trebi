@@ -121,6 +121,8 @@ Vendor runs (`claude`, `codex`, `opencode`, `opencode2`, `pi`, `copilot`, `curso
 
 Each job and agent keeps the details of its newest 30 finished runs. Older runs keep their row (status, times, tokens) and get `pruned_at`; their events, log, and session files are removed, and `runs logs` returns `pruned`. Change the count for one job with `trebi job patch <name> keep_runs=100` (`0` keeps all, `keep_runs=null` inherits), or for all with `trebi config set defaults.keep_runs 50`.
 
+`job patch` and `agent patch` read the value of a list, map, or true/false key as YAML, so `trebi agent patch <agent> contacts=[admins]`, `trebi job patch <name> triggers='[{cron: "0 9 * * *"}]'`, and `trebi job patch <name> memory=true` work. `null` removes the key. A text key such as `title` or `description` stays text. When the daemon refuses one field, it saves no field of the patch.
+
 ## Global rules
 
 - `--workspace` / `-w` (or `$TREBI_WORKSPACE`) selects the workspace by **name or id**. Flags can go before or after the name: `trebi -w staging job run report`, `trebi job run --workspace staging report`, and `trebi job run report -w staging` are equivalent.

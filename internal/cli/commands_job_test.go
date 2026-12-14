@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -255,5 +256,33 @@ func TestJobPatchTeamValue(t *testing.T) {
 	}
 	if got := patchValue("model", "true"); got != "true" {
 		t.Errorf("other key: %#v", got)
+	}
+}
+
+func TestPatchValueYAML(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		key, val string
+		want     any
+	}{
+		{"contacts", "[admins]", []any{"admins"}},
+		{"triggers", `[{cron: "0 9 * * *"}]`, []any{map[string]any{"cron": "0 9 * * *"}}},
+		{"memory", "true", true},
+		{"memory", "~", nil},
+		{"title", "yes", "yes"},
+		{"title", "[admins]", "[admins]"},
+		{"alerts", `{"x":1}`, map[string]any{"x": 1}},
+		{"contacts", "[bad", "[bad"},
+		{"contacts_other", "", ""},
+		{"notify", "# note", "# note"},
+		{"inputs", "{1: a}", map[string]any{"1": "a"}},
+	} {
+		got := patchValue(tc.key, tc.val)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s=%s: got %#v want %#v", tc.key, tc.val, got, tc.want)
+		}
+		if _, err := json.Marshal(got); err != nil {
+			t.Errorf("%s=%s: marshal: %v", tc.key, tc.val, err)
+		}
 	}
 }

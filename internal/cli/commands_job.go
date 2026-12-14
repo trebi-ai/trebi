@@ -12,6 +12,7 @@ import (
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/urfave/cli/v3"
+	"gopkg.in/yaml.v3"
 )
 
 func jobCommand() *cli.Command {
@@ -795,16 +796,52 @@ func runJobTail(_ context.Context, c *cli.Command) error {
 	return nil
 }
 
-// patchValue decodes alerts, notify, env_file, keep_runs, related, backup, contacts, contacts_other, admins,
-// and team.handoff from JSON, so notify='[{"via":"email"}]' sends a list and
-// null removes the key. A plain address stays a string.
+// structuredPatchKeys take a YAML value, so contacts=[admins] sends a list,
+// memory=true sends a bool, and null removes the key. Valid JSON is valid
+// YAML. Every other key stays text, so title=yes stays "yes".
+var structuredPatchKeys = map[string]bool{ //nolint:gochecknoglobals // static key set, never mutated
+	"alerts": true, "notify": true, "env_file": true, "keep_runs": true, "related": true, "backup": true,
+	"contacts": true, "contacts_other": true, "admins": true, "people": true, "team.handoff": true,
+	"triggers": true, "inputs": true, "connectors": true, "memory": true, "disabled": true,
+}
+
+// patchValue decodes the value of a structured key as YAML. A value that does
+// not decode stays a string, so the daemon gives the validation error. Only
+// the text null or ~ removes a key: an empty value or a comment stays text.
 func patchValue(key, v string) any {
-	if key != "alerts" && key != "notify" && key != "env_file" && key != "keep_runs" && key != "related" && key != "backup" && key != "contacts" && key != "contacts_other" && key != "admins" && key != "people" && key != "team.handoff" {
+	if !structuredPatchKeys[key] {
 		return v
 	}
 	var out any
-	if json.Unmarshal([]byte(v), &out) != nil {
+	if yaml.Unmarshal([]byte(v), &out) != nil {
 		return v
 	}
-	return out
+	if out == nil && v != "null" && v != "~" {
+		return v
+	}
+	return jsonSafe(out)
+}
+
+// jsonSafe turns YAML maps with non-string keys into map[string]any, so that
+// encoding/json can marshal the value.
+func jsonSafe(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, e := range t {
+			t[k] = jsonSafe(e)
+		}
+		return t
+	case map[any]any:
+		out := make(map[string]any, len(t))
+		for k, e := range t {
+			out[fmt.Sprint(k)] = jsonSafe(e)
+		}
+		return out
+	case []any:
+		for i, e := range t {
+			t[i] = jsonSafe(e)
+		}
+		return t
+	}
+	return v
 }

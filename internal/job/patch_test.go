@@ -411,3 +411,39 @@ func TestMergePatchAtomicAgent(t *testing.T) {
 		t.Fatalf("scratch left in the folder: %v", entries)
 	}
 }
+
+func TestMergePatchMemory(t *testing.T) {
+	t.Parallel()
+	for _, file := range []string{"AGENT.md", "JOB.md"} {
+		t.Run(file, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), file)
+			src := "---\nharness: fake\nmemory: false\n---\n\nBody.\n"
+			if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := job.MergePatchFrontmatter(path, map[string]any{"memory": true}); err != nil {
+				t.Fatal(err)
+			}
+			if data, _ := os.ReadFile(path); !strings.Contains(string(data), "memory: true\n") {
+				t.Fatalf("true:\n%s", data)
+			}
+			if err := job.MergePatchFrontmatter(path, map[string]any{"memory": nil}); err != nil {
+				t.Fatal(err)
+			}
+			data, _ := os.ReadFile(path)
+			if strings.Contains(string(data), "memory") {
+				t.Fatalf("null kept the key:\n%s", data)
+			}
+			for _, bad := range []any{map[string]any{"max_bytes": 10}, []any{"x"}, "maybe"} {
+				err := job.MergePatchFrontmatter(path, map[string]any{"memory": bad})
+				if err == nil || !strings.Contains(err.Error(), "memory: want true, false, or null") {
+					t.Fatalf("%v: err = %v", bad, err)
+				}
+				if after, _ := os.ReadFile(path); string(after) != string(data) {
+					t.Fatalf("%v changed the file:\n%s", bad, after)
+				}
+			}
+		})
+	}
+}
