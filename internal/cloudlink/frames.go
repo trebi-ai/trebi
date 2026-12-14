@@ -3,7 +3,10 @@
 // A shape change fails TestContractFixtures before either side deploys.
 package cloudlink
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"net/url"
+)
 
 // ContractV is the wire version every frame carries.
 const ContractV = 1
@@ -182,6 +185,18 @@ type McpRequest struct {
 	Scope   []string          `json:"scope"`
 	Headers map[string]string `json:"headers"`
 	Body    string            `json:"body"`
+}
+
+// ClientLabel names the OAuth client for logs: the host of a metadata URL
+// client id, or the id itself.
+func (f McpRequest) ClientLabel() string {
+	if u, err := url.Parse(f.Client); err == nil && u.Scheme == "https" && u.Host != "" {
+		return u.Host
+	}
+	if f.Client == "" {
+		return "unknown"
+	}
+	return f.Client
 }
 
 // McpResponse is the daemon reply to the McpRequest with the same ID.

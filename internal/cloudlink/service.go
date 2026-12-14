@@ -87,7 +87,18 @@ type Status struct {
 	Endpoint       string   `json:"endpoint"`        // host of the active cloud address
 	Fallback       bool     `json:"fallback"`        // true while this network blocks the main address
 
+	McpInUse int       `json:"mcp_in_use"` // remote MCP requests that hold a slot
+	McpSlots int       `json:"mcp_slots"`
+	McpHeld  []McpHeld `json:"mcp_held,omitempty"` // holders, oldest first
+
 	Pending *PendingLink `json:"pending,omitempty"` // the open link request, when not linked
+}
+
+// McpHeld is one remote MCP request that holds a slot.
+type McpHeld struct {
+	Method string `json:"method"`
+	Client string `json:"client"`
+	AgeMS  int64  `json:"age_ms"`
 }
 
 // PendingLink is the link request that waits for the user to open the
@@ -510,6 +521,9 @@ func (s *Service) Status() Status {
 		st.Features = []string{}
 	}
 	st.Connected = s.sock != nil && s.sock.isConnected()
+	if s.sock != nil {
+		st.McpInUse, st.McpSlots, st.McpHeld = s.sock.mcpUse()
+	}
 	switch {
 	case s.sock != nil && s.sock.isUnauthorized():
 		st.Status = statusUnauthorized
@@ -1346,7 +1360,7 @@ func (s *Service) launchLocked(id Identity) {
 	if s.sock != nil || s.link == nil || !s.cfg.Enabled {
 		return
 	}
-	sk := &socket{svc: s, id: id, downSince: time.Now(), mcpSlots: make(chan struct{}, mcpSlotCount), shareSlots: make(chan struct{}, shareSlotCount), sids: map[string]struct{}{}}
+	sk := &socket{svc: s, id: id, downSince: time.Now(), mcp: newMcpSlots(mcpSlotCount, mcpHoldWarn), shareSlots: make(chan struct{}, shareSlotCount), sids: map[string]struct{}{}}
 	s.sock = sk
 	s.done = make(chan struct{})
 	// Stop condition: s.life is cancelled by Stop (directly or via Start).

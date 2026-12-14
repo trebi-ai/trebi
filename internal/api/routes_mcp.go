@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -161,7 +160,7 @@ var remoteMCPHeaders = []string{
 func (s *Server) ServeRemoteMCP(ctx context.Context, f cloudlink.McpRequest) cloudlink.McpResponse {
 	ctx = tools.WithActor(ctx, tools.Actor{
 		Kind:   tools.ActorRemote,
-		Name:   "remote:" + clientLabel(f.Client),
+		Name:   "remote:" + f.ClientLabel(),
 		Scopes: f.Scope,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://remote.mcp/mcp", strings.NewReader(f.Body))
@@ -186,18 +185,6 @@ func (s *Server) ServeRemoteMCP(ctx context.Context, f cloudlink.McpRequest) clo
 		}
 	}
 	return cloudlink.McpResponse{Status: code, Headers: headers, Body: rec.body.String()}
-}
-
-// clientLabel names an OAuth client for the audit log: the host of a
-// metadata URL client id, or the id itself.
-func clientLabel(client string) string {
-	if u, err := url.Parse(client); err == nil && u.Scheme == "https" && u.Host != "" {
-		return u.Host
-	}
-	if client == "" {
-		return "unknown"
-	}
-	return client
 }
 
 var _ cloudlink.McpSink = (*Server)(nil)

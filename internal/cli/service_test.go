@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -185,5 +186,31 @@ func TestCloudLinkByEmail(t *testing.T) {
 	}
 	if _, err := runCLI(t, client, "cloud", "link", "--email", "a@b.co", "--code", "abcd"); err == nil {
 		t.Fatal("link with --email and --code must fail")
+	}
+}
+
+func TestCloudStatusRemoteSlots(t *testing.T) {
+	const payload = `{"linked":true,"connected":true,"remote_mcp":true,"status":"connected","mcp_in_use":8,"mcp_slots":8,"mcp_held":[{"method":"subscriptions/listen","client":"claude.ai","age_ms":212000}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(payload))
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+
+	out, err := runCLI(t, client, "cloud", "status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Remote:    8 of 8 in use (oldest: subscriptions/listen, 212s)\n"; !strings.Contains(out, want) {
+		t.Fatalf("output has no %q:\n%s", want, out)
+	}
+	out, err = runCLI(t, client, "cloud", "status", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil || got["mcp_in_use"] != float64(8) || got["mcp_held"] == nil {
+		t.Fatalf("json output = %s (%v)", out, err)
 	}
 }

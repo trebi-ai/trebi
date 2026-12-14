@@ -41,7 +41,7 @@ type socket struct {
 	unknown      int64
 	drops        int64
 
-	mcpSlots   chan struct{}       // bounds concurrent MCP requests
+	mcp        *mcpSlots           // bounds concurrent MCP requests
 	shareSlots chan struct{}       // bounds concurrent share calls
 	sids       map[string]struct{} // phone sessions open on this connection
 }

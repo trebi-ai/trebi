@@ -442,3 +442,16 @@ func decodeStrict(raw []byte, dest any) error {
 	dec.DisallowUnknownFields()
 	return dec.Decode(dest)
 }
+
+func TestMcpRequestClientLabel(t *testing.T) {
+	t.Parallel()
+	for client, want := range map[string]string{
+		"https://claude.ai/oauth/client.json": "claude.ai",
+		"":                                    "unknown",
+		"plain-client-id":                     "plain-client-id",
+	} {
+		if got := (McpRequest{Client: client}).ClientLabel(); got != want {
+			t.Errorf("ClientLabel(%q) = %q, want %q", client, got, want)
+		}
+	}
+}
