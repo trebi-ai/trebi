@@ -158,41 +158,15 @@ func mergePatchSteps(path string, patch map[string]any) error {
 	if err != nil {
 		return err
 	}
-	if err := applyDisabledPatch(path, patch); err != nil {
-		return err
+	steps := []func(string, map[string]any) error{
+		applyDisabledPatch, applyTeamPatch, applyEnvFilePatch, applyKeepRunsPatch, applyRelatedPatch,
+		applyMemoryPatch, applyScalarPatch, applyHarnessPatch, applyRoutePatch, applyContactsPatch,
+		applyContactsOtherPatch, applyBlockPatch,
 	}
-	if err := applyTeamPatch(path, patch); err != nil {
-		return err
-	}
-	if err := applyEnvFilePatch(path, patch); err != nil {
-		return err
-	}
-	if err := applyKeepRunsPatch(path, patch); err != nil {
-		return err
-	}
-	if err := applyRelatedPatch(path, patch); err != nil {
-		return err
-	}
-	if err := applyMemoryPatch(path, patch); err != nil {
-		return err
-	}
-	if err := applyScalarPatch(path, patch); err != nil {
-		return err
-	}
-	if err := applyHarnessPatch(path, patch); err != nil {
-		return err
-	}
-	if err := applyRoutePatch(path, patch); err != nil {
-		return err
-	}
-	if err := applyContactsPatch(path, patch); err != nil {
-		return err
-	}
-	if err := applyContactsOtherPatch(path, patch); err != nil {
-		return err
-	}
-	if err := applyBlockPatch(path, patch); err != nil {
-		return err
+	for _, step := range steps {
+		if err := step(path, patch); err != nil {
+			return err
+		}
 	}
 	if folderSet {
 		if err := setTopLevelField(path, "folder", folder); err != nil {
