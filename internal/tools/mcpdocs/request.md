@@ -38,7 +38,7 @@ List requests, newest first. The reply is `{"requests": [...], "next_cursor"}`.
 - `status` (string, optional): `pending`, `answered`, `expired`, `dismissed`, or `cancelled`.
 - `run` (string, optional): run id.
 - `job` (string, optional): job name.
-- `workspace` (string, optional): workspace id.
+- `workspace` (string, optional): workspace id or name.
 - `cursor` (string, optional): the `next_cursor` of a prior page.
 - `limit` (number, optional): page size.
 

@@ -483,3 +483,17 @@ func answerAll(a map[string]any, idx ...int) map[string]any {
 	}
 	return map[string]any{"forms": forms}
 }
+
+// TestRequestListWorkspaceName: the workspace filter takes a name or an id.
+func TestRequestListWorkspaceName(t *testing.T) {
+	s := newRequestStack(t)
+	_, token := s.launch(t)
+	defer s.endTurn(t)
+	s.create(t, token, oneForm(map[string]any{"type": "confirm", "title": "Tag it"}))
+	for ws, want := range map[string]int{"req-ws": 1, s.wsID: 1, "nope": 0} {
+		code, body, _ := doJSON(t, "GET", s.base+"/v1/requests?workspace="+ws, nil)
+		if list, _ := body["requests"].([]any); code != 200 || len(list) != want {
+			t.Fatalf("workspace=%s: %d %d want %d", ws, code, len(list), want)
+		}
+	}
+}

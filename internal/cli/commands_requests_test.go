@@ -215,3 +215,26 @@ func TestRequestGetAlias(t *testing.T) {
 		t.Fatalf("out %q err %v", out, err)
 	}
 }
+
+// TestRequestListCLIWorkspace: the list sends the workspace name as given;
+// the daemon resolves it.
+func TestRequestListCLIWorkspace(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.URL.RequestURI())
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"requests": []any{}})
+	}))
+	t.Cleanup(srv.Close)
+	if _, err := runCLI(t, &APIClient{base: srv.URL, httpClient: srv.Client()}, "request", "list", "--workspace", "acme", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) == 0 || seen[len(seen)-1] != "/v1/requests?workspace=acme" {
+		t.Fatalf("paths %v", seen)
+	}
+}

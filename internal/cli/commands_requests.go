@@ -38,7 +38,7 @@ func requestListCommand() *cli.Command {
 			&cli.StringFlag{Name: "status", Usage: "pending | answered | expired | dismissed | cancelled"},
 			&cli.StringFlag{Name: "job", Usage: "job name"},
 			&cli.StringFlag{Name: "run", Usage: "run id"},
-			&cli.StringFlag{Name: "workspace", Usage: "workspace id"},
+			&cli.StringFlag{Name: "workspace", Usage: "workspace id or name"},
 			&cli.IntFlag{Name: "limit", Usage: "page size"},
 			&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 		},
