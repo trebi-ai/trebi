@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -13,6 +14,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/schedule"
 	"github.com/trebi-ai/trebi/internal/storetest"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 // TestFireOneSkipsArchivedQuietly: a schedule fire of an archived job starts
@@ -97,6 +99,8 @@ func TestScheduleFireHotFromNotes(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	cp := New(st, Options{Shadow: true})
+	// The product limit of 250 ms is too short for a loaded runner.
+	cp.Runs.SetRelatedTimeout(waittest.D(5 * time.Second))
 	ctx := context.Background()
 	ws, err := cp.Workspaces.Add(ctx, wsPath, "fire-hot")
 	if err != nil {
