@@ -459,3 +459,28 @@ func newLinkService(t *testing.T, lc *linkCloud) *Service {
 	t.Cleanup(svc.Stop)
 	return svc
 }
+
+// TestStatusMcpSlots: the status shows the slot use, oldest holder first.
+func TestStatusMcpSlots(t *testing.T) {
+	testHome(t)
+	st := openStore(t)
+	fc := newFakeCloud(t, nil)
+	svc := New(st)
+	svc.Configure(Settings{APIURLs: []string{fc.srv.URL}, Enabled: false})
+	if _, err := svc.Link(context.Background(), "ABCD-EFGH", "mac-mini"); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.Status(); got.McpInUse != 0 || got.McpSlots != 0 || len(got.McpHeld) != 0 {
+		t.Fatalf("no socket = %+v", got)
+	}
+	slots := newMcpSlots(mcpSlotCount, time.Hour)
+	now := time.Now()
+	slots.take(mcpHold{method: "tools/call", client: "a", started: now.Add(-3 * time.Second)})
+	slots.take(mcpHold{method: "subscriptions/listen", client: "b", started: now.Add(-200 * time.Second)})
+	svc.sock = &socket{svc: svc, downSince: now, mcp: slots}
+	defer func() { svc.sock = nil }()
+	got := svc.Status()
+	if got.McpInUse != 2 || got.McpSlots != mcpSlotCount || len(got.McpHeld) != 2 || got.McpHeld[0].Method != "subscriptions/listen" || got.McpHeld[1].Method != "tools/call" {
+		t.Fatalf("status = %+v", got)
+	}
+}

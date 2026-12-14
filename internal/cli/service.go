@@ -431,6 +431,15 @@ func runCloudStatus(_ context.Context, c *cli.Command) error {
 		fmt.Fprintf(w, "Address:   %s\n", endpoint)
 	}
 	fmt.Fprintf(w, "Refreshed: %s\n", dash(mapStr(body, "refreshed_at")))
+	if remote, _ := body["remote_mcp"].(bool); remote && connected {
+		num := func(m map[string]any, key string) int { n, _ := m[key].(float64); return int(n) }
+		line := fmt.Sprintf("Remote:    %d of %d in use", num(body, "mcp_in_use"), num(body, "mcp_slots"))
+		if held, _ := body["mcp_held"].([]any); len(held) > 0 {
+			oldest, _ := held[0].(map[string]any)
+			line += fmt.Sprintf(" (oldest: %s, %ds)", mapStr(oldest, "method"), num(oldest, "age_ms")/1000)
+		}
+		fmt.Fprintln(w, line)
+	}
 	if p, ok := body["pending"].(map[string]any); ok {
 		fmt.Fprintf(w, "Pending:   link to %s (%s)\n", mapStr(p, "email"), mapStr(p, "status"))
 	}
