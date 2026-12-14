@@ -78,6 +78,9 @@ func TestTemplateRoutes(t *testing.T) {
 	if code, body, _ = doJSON(t, "GET", base+"/v1/templates/planner"+q, nil); code != 200 || !strings.HasPrefix(fmt.Sprint(body["publish_version"]), "0.0.") {
 		t.Fatalf("default publish_version %d %v", code, body["publish_version"])
 	}
+	if issues, ok := body["issues"].([]any); !ok || len(issues) != 0 {
+		t.Fatalf("issues %v", body["issues"])
+	}
 	if code, _, _ = doRaw(t, "PUT", base+"/v1/templates/planner/files/trebi-template.yaml"+q, nil, []byte("version: 2.0.0\n")); code != 201 {
 		t.Fatalf("put publish file %d", code)
 	}

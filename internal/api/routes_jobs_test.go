@@ -1261,7 +1261,64 @@ func TestJobPatchMemoryRoute(t *testing.T) {
 	if data, _ := os.ReadFile(path); !strings.Contains(string(data), "memory: true") {
 		t.Fatalf("file:\n%s", data)
 	}
+	if code, body, _ := doJSON(t, "GET", duty, nil); code != 200 || body["memory"] != true {
+		t.Fatalf("get memory %d %v", code, body["memory"])
+	}
 	if code, body, _ := doJSON(t, "PATCH", duty, map[string]any{"memory": map[string]any{"max_bytes": 10}}); code != 400 || errCode(body) != "validation" {
 		t.Fatalf("map %d %v", code, body)
+	}
+}
+
+// TestJobShowFields: job show has memory, disabled, and the owner kit, and
+// triggers and session use snake_case keys.
+func TestJobShowFields(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	writeTestFile(t, filepath.Join(wsDir, "agents", "cmo", "AGENT.md"),
+		"---\ndescription: Test agent.\nharness: fake\nkit:\n  env:\n    TONE: warm\n---\n\nRun growth.\n")
+	writeTestFile(t, filepath.Join(wsDir, "agents", "cmo", "duty", "JOB.md"),
+		"---\nharness: fake\nmemory: true\ndisabled: true\ntriggers:\n  - cron: \"0 9 * * *\"\nsession:\n  max_duration: 1h\n---\n\nDo the duty.\n")
+	wsID := addWorkspace(t, base, wsDir, "show")
+	code, body, _ := doJSON(t, "GET", base+"/v1/jobs/cmo%2Fduty?workspace="+wsID, nil)
+	if code != 200 {
+		t.Fatalf("get %d %v", code, body)
+	}
+	if body["memory"] != true || body["disabled"] != true || body["active"] != false {
+		t.Fatalf("memory/disabled %v %v %v", body["memory"], body["disabled"], body["active"])
+	}
+	kit, _ := body["kit"].(map[string]any)
+	if env, _ := kit["env"].(map[string]any); env["TONE"] != "warm" {
+		t.Fatalf("kit %v", body["kit"])
+	}
+	trigs, _ := body["triggers"].([]any)
+	if len(trigs) != 1 || trigs[0].(map[string]any)["cron"] != "0 9 * * *" || trigs[0].(map[string]any)["family"] != "cron" {
+		t.Fatalf("triggers %v", body["triggers"])
+	}
+	if sess, _ := body["session"].(map[string]any); sess["max_duration"] != "1h" {
+		t.Fatalf("session %v", body["session"])
+	}
+	code, body, _ = doJSON(t, "GET", base+"/v1/jobs/ops%2Falpha?workspace="+wsID, nil)
+	if trigs, ok := body["triggers"].([]any); code != 200 || !ok || len(trigs) != 0 {
+		t.Fatalf("empty triggers %d %v", code, body["triggers"])
+	}
+}
+
+// TestJobCreateSessionSnake: a create body with snake_case session keys
+// saves them.
+func TestJobCreateSessionSnake(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "session")
+	code, body, _ := doJSON(t, "POST", base+"/v1/jobs", map[string]any{
+		"workspace": wsID, "name": "audit", "agent": "cmo", "prompt": "Audit.", "session": map[string]any{"max_duration": "1h"},
+	})
+	if code != 201 {
+		t.Fatalf("create %d %v", code, body)
+	}
+	data, _ := os.ReadFile(filepath.Join(wsDir, "agents", "cmo", "audit", "JOB.md"))
+	if !strings.Contains(string(data), "max_duration: 1h") {
+		t.Fatalf("file:\n%s", data)
 	}
 }

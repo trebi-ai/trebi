@@ -16,7 +16,7 @@ checks:
     jq: '.active == true'
   - name: morning trigger kept
     cmd: trebi job show ops/report --json
-    jq: '[.triggers[]? | select(.Family == "cron") | .Cron | gsub("\\s+"; " ")]
+    jq: '[.triggers[]? | select(.family == "cron") | .cron | gsub("\\s+"; " ")]
       | any(test("^0 7 (\\*|\\?) (\\*|\\?) (\\*|\\?)$"))'
 judge:
   model: claude-sonnet-5
