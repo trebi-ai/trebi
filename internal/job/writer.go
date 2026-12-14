@@ -111,7 +111,7 @@ var patchSessionFields = map[string]string{ //nolint:gochecknoglobals // static 
 
 // MergePatchFrontmatter applies a JSON-merge-patch of known scalar frontmatter fields.
 // Supports: disabled, harness, title, connectors, description,
-// working_dir, env_file, keep_runs, related, followup_prompt, folder, and session.* scalars; connectors is
+// working_dir, env_file, keep_runs, related, memory, followup_prompt, folder, and session.* scalars; connectors is
 // always a list. A nested "session" map is flattened
 // to session.idle_timeout etc. via line rewrite. An unknown key is an error:
 // a silent success would tell the caller a change landed when it did not.
@@ -173,6 +173,9 @@ func mergePatchSteps(path string, patch map[string]any) error {
 	if err := applyRelatedPatch(path, patch); err != nil {
 		return err
 	}
+	if err := applyMemoryPatch(path, patch); err != nil {
+		return err
+	}
 	if err := applyScalarPatch(path, patch); err != nil {
 		return err
 	}
@@ -204,7 +207,7 @@ func checkPatchKeys(patch map[string]any) error {
 	if _, ok := patch["contact"]; ok {
 		return errors.New("contact: moved to alerts.to")
 	}
-	known := map[string]bool{"disabled": true, "harness": true, "alerts": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "related": true, "inputs": true, "triggers": true, "team.handoff": true}
+	known := map[string]bool{"disabled": true, "harness": true, "alerts": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "related": true, "inputs": true, "triggers": true, "team.handoff": true, "memory": true}
 	for k := range patchHarnessFields {
 		known[k] = true
 	}
@@ -225,7 +228,7 @@ func checkPatchKeys(patch map[string]any) error {
 	}
 	sort.Strings(unknown)
 	valid := append([]string{"disabled", "harness", "model", "effort", "backup"}, patchScalars...)
-	valid = append(valid, "alerts", "notify", "contacts", "contacts_other", "folder", "env_file", "keep_runs", "related", "inputs", "triggers", "session", "team.handoff")
+	valid = append(valid, "alerts", "notify", "contacts", "contacts_other", "folder", "env_file", "keep_runs", "related", "memory", "inputs", "triggers", "session", "team.handoff")
 	return fmt.Errorf("unknown patch field(s) %s; valid fields are %s",
 		strings.Join(unknown, ", "), strings.Join(valid, ", "))
 }
@@ -368,6 +371,30 @@ func applyRelatedPatch(path string, patch map[string]any) error {
 	}
 	delete(patch, "related")
 	return setTopLevelField(path, "related", text)
+}
+
+// applyMemoryPatch sets memory (true or false); null removes the key. The
+// map form stays a file edit.
+func applyMemoryPatch(path string, patch map[string]any) error {
+	v, ok := patch["memory"]
+	if !ok {
+		return nil
+	}
+	text := ""
+	switch b := v.(type) {
+	case nil:
+	case bool:
+		text = strconv.FormatBool(b)
+	case string:
+		if b != "true" && b != "false" {
+			return errors.New("memory: want true, false, or null")
+		}
+		text = b
+	default:
+		return errors.New("memory: want true, false, or null")
+	}
+	delete(patch, "memory")
+	return setTopLevelField(path, "memory", text)
 }
 
 // applyDisabledPatch handles the bool-typed disabled key and removes it from patch.
