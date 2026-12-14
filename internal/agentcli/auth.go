@@ -421,11 +421,7 @@ func (codexTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
 	} else if fileExists(hPath) {
 		authPath = hPath
 	}
-	if t := parseExpiryMS(authPath, "expires_at"); t != nil {
-		st.ExpiresAt = t
-	} else if t := parseExpiryMS(authPath, "last_refresh"); t != nil {
-		st.ExpiresAt = t
-	}
+	st.ExpiresAt = parseExpiryMS(authPath, "expires_at")
 	st.Account = codexAccount(authPath)
 	if st, ok := l1Token(st, "OPENAI_API_KEY"); ok {
 		return st
@@ -433,7 +429,7 @@ func (codexTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
 	bin := lookPathTool(Codex)
 	if bin != "" {
 		out, err := runVendor(ctx, bin, []string{"login", "status"},
-			[]string{"CODEX_HOME=" + config.HarnessDir(Codex)})
+			[]string{"CODEX_HOME=" + filepath.Dir(authPath)})
 		low := strings.ToLower(out)
 		if err == nil && strings.Contains(low, "logged in") && !strings.Contains(low, "not logged in") {
 			st.Status = harness.AuthOK
