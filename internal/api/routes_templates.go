@@ -195,6 +195,7 @@ func (s *Server) templateView(r *http.Request, t *templates.Template, full bool)
 			}
 		}
 	}
+	out["publish_version"] = t.PublishVersion()
 	if users, err := s.ws.TemplateUsers(r.Context(), t.ID); err == nil {
 		out["used_by"] = users
 	}

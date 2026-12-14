@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -637,6 +638,15 @@ func (t *Template) JobNamed(name string) *Job {
 		}
 	}
 	return nil
+}
+
+// PublishVersion is the version that export and publish use: the version
+// of the publish file, else 0.0.<revision>. Export checks the form.
+func (t *Template) PublishVersion() string {
+	if t.Publish != nil && t.Publish.Version != "" {
+		return t.Publish.Version
+	}
+	return "0.0." + strconv.Itoa(t.Revision)
 }
 
 func (t *Template) matches(q string) bool {

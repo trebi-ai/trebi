@@ -37,13 +37,13 @@ An installed template from a GitHub link or from the catalog can move to a new v
 ## Actions
 
 ### list
-List templates of all sources. Each row carries `name`, `source`, `title`, `description`, `revision`, `inputs`, `jobs`, and `used_by` (the agents, jobs, and unlinked jobs that follow it). The prompt and the instructions stay out of the rows.
+List templates of all sources. Each row carries `name`, `source`, `title`, `description`, `revision`, `publish_version` (the version that `export` uses), `inputs`, `jobs`, and `used_by` (the agents, jobs, and unlinked jobs that follow it). The prompt and the instructions stay out of the rows.
 - `workspace` (string, optional): workspace id; adds its workspace templates.
 - `source` (string, optional): keep one source: `workspace`, `global`, or `official`.
 - `q` (string, optional): words to search for in the name, the title, and the description.
 
 ### show
-Read one template with its instructions, `markdown`, inputs, defaults, jobs (with `prompt`), `hash`, `revision`, and `used_by`.
+Read one template with its instructions, `markdown`, inputs, defaults, jobs (with `prompt`), `hash`, `revision`, `publish_version`, and `used_by`.
 - `name` (string, required): template name.
 - `scope` (string, optional): `workspace`, `global`, or `official`.
 - `workspace` (string, optional): workspace id.
