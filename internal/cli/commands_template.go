@@ -1297,7 +1297,7 @@ func runAgentTemplateShow(_ context.Context, c *cli.Command) error {
 				fmt.Fprintf(w, "  input %s=%v\n", k, in[k])
 			}
 		}
-		if missing, _ := t["missing"].([]any); len(missing) > 0 {
+		if missing, _ := t["missing_inputs"].([]any); len(missing) > 0 {
 			fmt.Fprintf(w, "missing inputs: %v\n", missing)
 		}
 	}

@@ -142,6 +142,16 @@ func TestAgentLinkCLI(t *testing.T) {
 		}
 	}
 
+	// A comma stays in the value; a repeated flag gives more values.
+	commas := newTplStub(t)
+	if _, err := runCLIWithInput(t, commas.client(), "\n", "agent", "link", "cmo", "sales-rep", "-w", "ws1", "--input", "city=Berlin,Paris", "--input", "lang=de"); err != nil {
+		t.Fatal(err)
+	}
+	inputs, _ = commas.writes("POST")[0].Body.(map[string]any)["inputs"].(map[string]any)
+	if inputs["city"] != "Berlin,Paris" || inputs["lang"] != "de" {
+		t.Fatalf("comma inputs %v", inputs)
+	}
+
 	if _, err := runCLI(t, s.client(), "agent", "relink", "cmo", "-w", "ws1", "--no-jobs", "--move-to-notes"); err != nil {
 		t.Fatal(err)
 	}
@@ -583,4 +593,27 @@ func catalogStub(t *testing.T, builtIn bool, offline bool) (*APIClient, *[]reque
 	}))
 	t.Cleanup(srv.Close)
 	return &APIClient{base: srv.URL, httpClient: srv.Client()}, &seen
+}
+
+// TestAgentTemplateShowMissing: the human output names the missing inputs.
+func TestAgentTemplateShowMissing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/workspaces" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"workspaces": []any{map[string]any{"id": "ws1", "name": "one"}}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"link": "linked", "template": map[string]any{
+			"ref": "sales-rep", "source": "workspace", "revision": 3, "missing_inputs": []string{"city"}, "issues": []any{},
+		}})
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("TREBI_HOME", t.TempDir())
+	out, err := runCLI(t, &APIClient{base: srv.URL, httpClient: srv.Client()}, "agent", "template", "cmo", "-w", "ws1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "missing inputs: [city]") {
+		t.Fatalf("output:\n%s", out)
+	}
 }

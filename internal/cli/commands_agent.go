@@ -168,6 +168,8 @@ func agentManageSubcommands() []*cli.Command {
 			Name:      "link",
 			ArgsUsage: "<agent> <template>",
 			Usage:     "make the agent follow a template; a new name makes the agent and its jobs",
+			// An input value can hold a comma.
+			DisableSliceFlagSeparator: true,
 			Flags: []cli.Flag{
 				&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"},
 				&cli.StringFlag{Name: "scope", Usage: "workspace, global, or official; picks the template when a name is in more than one source"},
