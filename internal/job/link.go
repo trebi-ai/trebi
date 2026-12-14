@@ -66,7 +66,8 @@ type LinkView struct {
 	Title    string            `json:"title,omitempty"`
 	Revision int               `json:"revision,omitempty"`
 	Inputs   map[string]string `json:"inputs,omitempty"`
-	Missing  []string          `json:"missing_inputs,omitempty"`
+	Missing  []string          `json:"missing_inputs"`
+	Issues   IssueList         `json:"issues"`
 	Resolved bool              `json:"resolved"`
 }
 
@@ -75,8 +76,12 @@ func (l *Link) View() *LinkView {
 	if l == nil {
 		return nil
 	}
+	missing := l.Missing
+	if missing == nil {
+		missing = []string{}
+	}
 	return &LinkView{ID: l.TemplateID, Ref: l.Ref, Job: l.Job, Source: l.Source, Title: l.Title,
-		Revision: l.Revision, Inputs: l.Inputs, Missing: l.Missing, Resolved: l.Resolved}
+		Revision: l.Revision, Inputs: l.Inputs, Missing: missing, Issues: l.Issues, Resolved: l.Resolved}
 }
 
 // agentLinkKeys are the keys of the template map in AGENT.md. The keys

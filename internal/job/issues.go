@@ -1,6 +1,7 @@
 package job
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -58,6 +59,14 @@ type Issue struct {
 
 // IssueList is the issues of one job.
 type IssueList []Issue
+
+// MarshalJSON writes a nil list as [].
+func (l IssueList) MarshalJSON() ([]byte, error) {
+	if l == nil {
+		return []byte("[]"), nil
+	}
+	return json.Marshal([]Issue(l))
+}
 
 // Err returns the first error issue.
 func (l IssueList) Err() *Issue {

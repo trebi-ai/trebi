@@ -1,6 +1,7 @@
 package job_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -1106,5 +1107,63 @@ func TestOwnerKitTemplateDefaults(t *testing.T) {
 	b, _ := job.ParseBytes("/ws/agents/b/AGENT.md", []byte("---\ndescription: x\ntemplate:\n  ref: r\n---\n"))
 	if b.OwnerKit() != nil {
 		t.Fatalf("unresolved link: %+v", b.OwnerKit())
+	}
+}
+
+func TestTriggerJSONSnake(t *testing.T) {
+	t.Parallel()
+	b, err := json.Marshal(job.Trigger{Family: "cron", Cron: "0 9 * * *", BatchMS: 900000, Raw: job.TriggerYAML{Cron: "0 9 * * *"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, want := range []string{`"family":"cron"`, `"cron":"0 9 * * *"`, `"batch_ms":900000`} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("missing %s: %s", want, s)
+		}
+	}
+	for _, bad := range []string{`"Family"`, `"Raw"`, `"Cron"`} {
+		if strings.Contains(s, bad) {
+			t.Fatalf("has %s: %s", bad, s)
+		}
+	}
+}
+
+func TestSessionYAMLJSON(t *testing.T) {
+	t.Parallel()
+	b, err := json.Marshal(job.SessionYAML{MaxDuration: "1h", IfRunning: "skip"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"max_duration":"1h"`) || !strings.Contains(string(b), `"if_running":"skip"`) {
+		t.Fatalf("keys: %s", b)
+	}
+	var back job.SessionYAML
+	if err := json.Unmarshal(b, &back); err != nil || back.MaxDuration != "1h" || back.IfRunning != "skip" {
+		t.Fatalf("round trip %+v %v", back, err)
+	}
+}
+
+func TestIssueListJSON(t *testing.T) {
+	t.Parallel()
+	var empty job.IssueList
+	if b, err := json.Marshal(empty); err != nil || string(b) != "[]" {
+		t.Fatalf("nil: %s %v", b, err)
+	}
+	b, err := json.Marshal(job.IssueList{{Code: "x", Severity: job.SeverityError}})
+	var back []map[string]any
+	if err != nil || json.Unmarshal(b, &back) != nil || len(back) != 1 {
+		t.Fatalf("one: %s %v", b, err)
+	}
+}
+
+func TestLinkViewEmptyLists(t *testing.T) {
+	t.Parallel()
+	b, err := json.Marshal((&job.Link{Ref: "planner"}).View())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"missing_inputs":[]`) || !strings.Contains(string(b), `"issues":[]`) {
+		t.Fatalf("view: %s", b)
 	}
 }

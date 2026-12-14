@@ -14,7 +14,7 @@ checks:
   # Accept any daily-07:00 spelling; reject a weekly or an off-hour cron.
   - name: daily 07:00 trigger
     cmd: trebi job show ops/report --json
-    jq: '[.triggers[]? | select(.Family == "cron") | .Cron | gsub("\\s+"; " ")]
+    jq: '[.triggers[]? | select(.family == "cron") | .cron | gsub("\\s+"; " ")]
       | any(test("^0 7 (\\*|\\?) (\\*|\\?) (\\*|\\?)$"))'
   - name: job disabled
     cmd: trebi job show ops/report --json

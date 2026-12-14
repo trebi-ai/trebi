@@ -15,7 +15,7 @@ checks:
   # A batch trigger, not a rate limit: limit 1/15m drops nothing but runs once per event.
   - name: one tick trigger that batches every 15 minutes
     cmd: trebi job show ops/digest --json
-    jq: '[.triggers[]? | select(.Family == "event" and .Event == "tick" and .BatchMS == 900000)] | length == 1'
+    jq: '[.triggers[]? | select(.family == "event" and .event == "tick" and .batch_ms == 900000)] | length == 1'
   # The prompt must not use a single-event var such as {{text}}; ok is false while codex is off.
   - name: the prompt has no single-event var
     cmd: trebi job validate ops/digest --json

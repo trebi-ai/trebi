@@ -47,10 +47,10 @@ import (
 // false keeps the job on its harness near a usage limit; nil takes the
 // owner agent value, then true.
 type HarnessSpec struct {
-	Name   string `yaml:"name,omitempty"`
-	Model  string `yaml:"model,omitempty"`
-	Effort string `yaml:"effort,omitempty"`
-	Backup *bool  `yaml:"backup,omitempty"`
+	Name   string `yaml:"name,omitempty" json:"name"`
+	Model  string `yaml:"model,omitempty" json:"model"`
+	Effort string `yaml:"effort,omitempty" json:"effort"`
+	Backup *bool  `yaml:"backup,omitempty" json:"backup"`
 }
 
 // UnmarshalYAML accepts a scalar name or a mapping.
@@ -133,15 +133,15 @@ type Frontmatter struct {
 
 // SessionYAML — canonical keys; idle_timeout not timeout.
 type SessionYAML struct {
-	MaxDuration string `yaml:"max_duration,omitempty"`
-	IdleTimeout string `yaml:"idle_timeout,omitempty"`
-	KeepAlive   string `yaml:"keep_alive,omitempty"`
-	Nudge       string `yaml:"nudge,omitempty"`
-	Resumable   string `yaml:"resumable,omitempty"`
-	IfRunning   string `yaml:"if_running,omitempty"`
+	MaxDuration string `yaml:"max_duration,omitempty" json:"max_duration"`
+	IdleTimeout string `yaml:"idle_timeout,omitempty" json:"idle_timeout"`
+	KeepAlive   string `yaml:"keep_alive,omitempty" json:"keep_alive"`
+	Nudge       string `yaml:"nudge,omitempty" json:"nudge"`
+	Resumable   string `yaml:"resumable,omitempty" json:"resumable"`
+	IfRunning   string `yaml:"if_running,omitempty" json:"if_running"`
 	// Continue is how long after a run ends a new event of the same
 	// conversation continues its session. Empty is off.
-	Continue string `yaml:"continue,omitempty"`
+	Continue string `yaml:"continue,omitempty" json:"continue"`
 }
 
 // ContinueMS parses session.continue: a Go duration or whole days ("7d").
@@ -215,25 +215,25 @@ func (s SessionYAML) KnobsMS() (maxMS, idleMS, keepMS, nudgeMS int64) {
 // TriggerYAML — unified triggers array (B21).
 // Exactly one of Cron, Every, Event is set per entry.
 type TriggerYAML struct {
-	Cron      string    `yaml:"cron,omitempty"`
-	Every     string    `yaml:"every,omitempty"`
-	Event     string    `yaml:"event,omitempty"` // connector name
-	Match     string    `yaml:"match,omitempty"`
-	Extract   string    `yaml:"extract,omitempty"`
-	Limit     string    `yaml:"limit,omitempty"` // N/<duration> | off; event only
-	When      *WhenYAML `yaml:"when,omitempty"`
-	Timezone  string    `yaml:"timezone,omitempty"`
-	Allowlist []string  `yaml:"allowlist,omitempty"`
-	Rooms     []string  `yaml:"rooms,omitempty"`
-	Contains  textList  `yaml:"contains,omitempty"` // event only; any entry, case-insensitive
-	From      string    `yaml:"from,omitempty"`     // people | bots | anyone; event only
-	Replies   string    `yaml:"replies,omitempty"`  // continue | off; job event only
-	Chat      string    `yaml:"chat,omitempty"`     // listen | reply; job event only
-	Batch     string    `yaml:"batch,omitempty"`    // <duration> | off; event only
-	Disabled  bool      `yaml:"disabled,omitempty"` // keeps family index (B21)
-	Types     []string  `yaml:"types,omitempty"`    // event types; event only
-	Manual    bool      `yaml:"manual,omitempty"`   // a person starts the run; event only
-	Inputs    InputMap  `yaml:"inputs,omitempty"`   // input name to a literal or a {{ }} template
+	Cron      string    `yaml:"cron,omitempty" json:"cron"`
+	Every     string    `yaml:"every,omitempty" json:"every"`
+	Event     string    `yaml:"event,omitempty" json:"event"` // connector name
+	Match     string    `yaml:"match,omitempty" json:"match"`
+	Extract   string    `yaml:"extract,omitempty" json:"extract"`
+	Limit     string    `yaml:"limit,omitempty" json:"limit"` // N/<duration> | off; event only
+	When      *WhenYAML `yaml:"when,omitempty" json:"when"`
+	Timezone  string    `yaml:"timezone,omitempty" json:"timezone"`
+	Allowlist []string  `yaml:"allowlist,omitempty" json:"allowlist"`
+	Rooms     []string  `yaml:"rooms,omitempty" json:"rooms"`
+	Contains  textList  `yaml:"contains,omitempty" json:"contains"` // event only; any entry, case-insensitive
+	From      string    `yaml:"from,omitempty" json:"from"`         // people | bots | anyone; event only
+	Replies   string    `yaml:"replies,omitempty" json:"replies"`   // continue | off; job event only
+	Chat      string    `yaml:"chat,omitempty" json:"chat"`         // listen | reply; job event only
+	Batch     string    `yaml:"batch,omitempty" json:"batch"`       // <duration> | off; event only
+	Disabled  bool      `yaml:"disabled,omitempty" json:"disabled"` // keeps family index (B21)
+	Types     []string  `yaml:"types,omitempty" json:"types"`       // event types; event only
+	Manual    bool      `yaml:"manual,omitempty" json:"manual"`     // a person starts the run; event only
+	Inputs    InputMap  `yaml:"inputs,omitempty" json:"inputs"`     // input name to a literal or a {{ }} template
 
 	// Removed keys. A set value is a parse error that names the fix.
 	Debounce       string `yaml:"debounce,omitempty" json:"-"`
@@ -286,13 +286,13 @@ func (t TriggerYAML) removedKey() error {
 
 // WhenYAML — gate on a cron/every entry (B25).
 type WhenYAML struct {
-	Run       any               `yaml:"run"`
-	Extract   string            `yaml:"extract,omitempty"`
-	Match     string            `yaml:"match"`
-	Timeout   string            `yaml:"timeout,omitempty"`
-	AllowExit []int             `yaml:"allow_exit,omitempty"`
-	Cwd       string            `yaml:"cwd,omitempty"`
-	Env       map[string]string `yaml:"env,omitempty"`
+	Run       any               `yaml:"run" json:"run"`
+	Extract   string            `yaml:"extract,omitempty" json:"extract"`
+	Match     string            `yaml:"match" json:"match"`
+	Timeout   string            `yaml:"timeout,omitempty" json:"timeout"`
+	AllowExit []int             `yaml:"allow_exit,omitempty" json:"allow_exit"`
+	Cwd       string            `yaml:"cwd,omitempty" json:"cwd"`
+	Env       map[string]string `yaml:"env,omitempty" json:"env"`
 }
 
 // Job is the resolved in-memory definition.
@@ -841,47 +841,47 @@ func (j *Job) withKit(kit *KitYAML) *Job {
 
 // Trigger is a normalized trigger entry with family index.
 type Trigger struct {
-	Family  string // cron | every | event
-	Cron    string
-	Every   string
-	Event   string // connector
-	Match   string
-	Extract string
+	Family  string `json:"family"` // cron | every | event
+	Cron    string `json:"cron"`
+	Every   string `json:"every"`
+	Event   string `json:"event"` // connector
+	Match   string `json:"match"`
+	Extract string `json:"extract"`
 	// Allowlist is the sender gate (security layer 1), checked before match.
 	// Each entry is compared with the event identity (the sender id).
-	Allowlist []string
+	Allowlist []string `json:"allowlist"`
 	// Rooms is the room scope of an event trigger. Empty takes every room.
 	// Each entry is a room ID of the connector.
-	Rooms []string
+	Rooms []string `json:"rooms"`
 	// Contains takes an event whose text contains any entry, case-insensitive.
-	Contains []string
+	Contains []string `json:"contains"`
 	// From is FromPeople, FromBots, or FromAnyone. Empty is FromAnyone.
-	From string
+	From string `json:"from"`
 	// Replies is RepliesContinue or RepliesOff. Empty is RepliesOff.
-	Replies string
+	Replies string `json:"replies"`
 	// Chat is ChatListen or ChatReply. Empty is ChatListen. A reply job
 	// answers in the chat of its rooms as its owner agent.
-	Chat string
+	Chat string `json:"chat"`
 	// Limit is the file value of an event trigger: N/<duration>, off, or
 	// empty for DefaultLimit. EffectiveLimit is the resolved value.
-	Limit          string
-	EffectiveLimit string
+	Limit          string `json:"limit"`
+	EffectiveLimit string `json:"effective_limit"`
 	// Batch is the file value of an event trigger: a duration, off, or
 	// empty. BatchMS is the resolved window; 0 is no batch.
-	Batch    string
-	BatchMS  int64
-	When     *WhenYAML
-	Timezone string
-	Index    int    // index among the schedules (cron and every)
-	Route    string // route id of an event trigger; "" for a schedule
-	Disabled bool
+	Batch    string    `json:"batch"`
+	BatchMS  int64     `json:"batch_ms"`
+	When     *WhenYAML `json:"when"`
+	Timezone string    `json:"timezone"`
+	Index    int       `json:"index"` // index among the schedules (cron and every)
+	Route    string    `json:"route"` // route id of an event trigger; "" for a schedule
+	Disabled bool      `json:"disabled"`
 	// Types limits an event trigger to these event types. Empty takes all.
-	Types []string
+	Types []string `json:"types"`
 	// Manual marks an event trigger that runs only when a person starts it.
-	Manual bool
+	Manual bool `json:"manual"`
 	// Inputs maps an input name to a literal or a {{ }} template.
-	Inputs InputMap
-	Raw    TriggerYAML
+	Inputs InputMap    `json:"inputs"`
+	Raw    TriggerYAML `json:"-"`
 }
 
 // Continues reports whether a reply to a run continues the run (replies: continue).
