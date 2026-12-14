@@ -32,7 +32,7 @@ get() {
   if [[ -d "$src" ]]; then
     cp "$src/$1" "$2"
   else
-    curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --retry-all-errors -o "$2" "$src/$1"
+    curl --fail --silent --show-error --location --retry 3 --retry-delay 2 --retry-connrefused -o "$2" "$src/$1"
   fi
 }
 
