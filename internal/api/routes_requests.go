@@ -130,7 +130,7 @@ func (s *Server) handleRequestsList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	o := requests.ListOpts{
 		Status: requests.Status(q.Get("status")), RunID: q.Get("run"), JobID: q.Get("job"),
-		Workspace: q.Get("workspace"), After: after, Limit: parseLimit(r),
+		Workspace: s.workspaceID(r.Context(), q.Get("workspace")), After: after, Limit: parseLimit(r),
 	}
 	if ref := o.JobID; ref != "" && !job.LooksLikeID(ref) {
 		row, err := s.findIndexRow(r.Context(), o.Workspace, ref, func(row workspaces.JobRow) bool {
