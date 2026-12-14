@@ -74,6 +74,17 @@ func TestTemplateRoutes(t *testing.T) {
 		t.Fatalf("job delete %d %v", code, body)
 	}
 
+	// The publish file sets the publish version on the item and the list.
+	if code, body, _ = doJSON(t, "GET", base+"/v1/templates/planner"+q, nil); code != 200 || !strings.HasPrefix(fmt.Sprint(body["publish_version"]), "0.0.") {
+		t.Fatalf("default publish_version %d %v", code, body["publish_version"])
+	}
+	if code, _, _ = doRaw(t, "PUT", base+"/v1/templates/planner/files/trebi-template.yaml"+q, nil, []byte("version: 2.0.0\n")); code != 201 {
+		t.Fatalf("put publish file %d", code)
+	}
+	if code, body, _ = doJSON(t, "GET", base+"/v1/templates/planner"+q, nil); code != 200 || body["publish_version"] != "2.0.0" {
+		t.Fatalf("publish_version %d %v", code, body["publish_version"])
+	}
+
 	// List, copy, official write.
 	code, body, _ = doJSON(t, "GET", base+"/v1/templates"+q, nil)
 	list, _ := body["templates"].([]any)
@@ -82,6 +93,11 @@ func TestTemplateRoutes(t *testing.T) {
 	}
 	if _, has := list[0].(map[string]any)["instructions"]; has {
 		t.Fatalf("list item holds the text: %v", list[0])
+	}
+	for _, it := range list {
+		if m, _ := it.(map[string]any); m["name"] == "planner" && m["publish_version"] != "2.0.0" {
+			t.Fatalf("list publish_version %v", m["publish_version"])
+		}
 	}
 	code, body, _ = doJSON(t, "GET", base+"/v1/templates?q=research&source=official", nil)
 	if list, _ = body["templates"].([]any); code != 200 || len(list) != 1 {

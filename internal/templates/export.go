@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 
 	"github.com/trebi-ai/trebi/internal/job"
 )
@@ -50,11 +49,8 @@ func (s *Service) Export(ctx context.Context, t Target, o ExportOpts) ([]byte, *
 		return nil, nil, err
 	}
 	version := o.Version
-	if version == "" && tpl.Publish != nil {
-		version = tpl.Publish.Version
-	}
 	if version == "" {
-		version = "0.0." + strconv.Itoa(tpl.Revision)
+		version = tpl.PublishVersion()
 	}
 	if !semverRe.MatchString(version) {
 		return nil, nil, fmt.Errorf("%w: %q is not a semantic version such as 1.2.0", ErrBadVersion, version)

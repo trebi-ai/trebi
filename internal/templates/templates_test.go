@@ -880,3 +880,21 @@ func packKeepingID(t testing.TB, tree fs.FS, m Manifest) ([]byte, string) {
 	sum := sha256.Sum256(buf.Bytes())
 	return buf.Bytes(), "sha256:" + hex.EncodeToString(sum[:])
 }
+
+func TestTemplatePublishVersion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		pub  *PublishFile
+		want string
+	}{
+		{"no publish file", nil, "0.0.7"},
+		{"version", &PublishFile{Version: "1.2.0"}, "1.2.0"},
+		{"empty version", &PublishFile{Publisher: "acme"}, "0.0.7"},
+	} {
+		tpl := &Template{Revision: 7, Publish: tc.pub}
+		if got := tpl.PublishVersion(); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
+		}
+	}
+}
