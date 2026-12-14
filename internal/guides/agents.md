@@ -82,6 +82,8 @@ trebi job unlink research/weekly
 trebi job template research/weekly
 ```
 
+A template sets the defaults of its agents and its jobs: the harness with its model and effort, the skills, and the connectors. A linked agent or job follows a default until it sets its own value. Set the defaults of the agents with `trebi template patch NAME --harness claude --model opus --effort high --skill notes`, and the settings of one job with `trebi template job patch NAME JOB --harness codex --effort high --memory on`. A new harness clears the old model and effort. Memory is different: Trebi copies it one time, when it makes a linked agent or a linked job. A later change of the memory setting does not change the agents and jobs that exist.
+
 Make or copy a template with `trebi template create` or `trebi template copy`. Write the whole template in one call with `trebi template set NAME --file TEMPLATE.md --job weekly=JOB.md`. A change to a template that agents follow can change their next run.
 
 ## Share a template

@@ -2078,3 +2078,15 @@ func TestTemplateBundleBuilders(t *testing.T) {
 		t.Fatalf("empty workspace in body: %v", body)
 	}
 }
+
+func TestTemplateJobPatch(t *testing.T) {
+	ref := TemplateRef{Name: "sales-rep", Scope: "workspace", Workspace: "ws1"}
+	r := TemplateJobPatch(ref, "weekly", map[string]any{"memory": true}, `"h1"`)
+	if r.Method != "PATCH" || r.Path != "/v1/templates/sales-rep/jobs/weekly?scope=workspace&workspace=ws1" || r.IfMatch != `"h1"` || r.Body.(map[string]any)["memory"] != true {
+		t.Fatalf("patch = %+v", r)
+	}
+	add := TemplateJobAdd(ref, TemplateJobSpec{Name: "weekly", Prompt: "p", Memory: true}, "")
+	if add.Body.(map[string]any)["memory"] != true {
+		t.Fatalf("add = %+v", add)
+	}
+}

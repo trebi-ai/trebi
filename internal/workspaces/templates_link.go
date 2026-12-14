@@ -404,16 +404,27 @@ func (s *Service) writeLinkedJob(ws *Workspace, agent string, t *templates.Templ
 		return "", false, err
 	}
 	id = job.NewID("job")
-	data, err := definitionFile(job.Frontmatter{
-		ID: id, Title: cmp.Or(tj.Title, tj.Name), Disabled: true, Triggers: tj.SuggestedTriggers, Template: link,
-	}, "")
+	fm := job.Frontmatter{ID: id, Title: cmp.Or(tj.Title, tj.Name), Disabled: true, Triggers: tj.SuggestedTriggers, Template: link}
+	withMemory := tj.Memory != nil && *tj.Memory
+	if withMemory {
+		fm.Memory = true
+	}
+	data, err := definitionFile(fm, "")
 	if err != nil {
 		return "", false, err
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", false, err
 	}
-	return id, true, job.WriteAtomic(filepath.Join(dir, "JOB.md"), data)
+	if err := job.WriteAtomic(filepath.Join(dir, "JOB.md"), data); err != nil {
+		return "", false, err
+	}
+	if mem := filepath.Join(dir, "MEMORY.md"); withMemory {
+		if _, err := os.Stat(mem); errors.Is(err, fs.ErrNotExist) {
+			return id, true, job.WriteAtomic(mem, memory.Skeleton())
+		}
+	}
+	return id, true, nil
 }
 
 // emitLink appends template.linked or template.unlinked. A failure only

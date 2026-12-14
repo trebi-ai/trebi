@@ -692,3 +692,99 @@ func linkOpts(wsID string) workspaces.LinkOpts {
 		Inputs: map[string]string{"tone": "warm"},
 	}
 }
+
+func TestLinkSeedsJobMemory(t *testing.T) {
+	t.Parallel()
+	files := tplOnly()
+	files["templates/planner/jobs/weekly/JOB.md"] = "---\ntitle: Weekly\nmemory: true\n---\n\nPlan.\n"
+	files["templates/planner/jobs/daily/JOB.md"] = "---\ntitle: Daily\nmemory: false\n---\n\nCheck.\n"
+	svc, wsID, wsPath := wakeFixture(t, files)
+	ctx := context.Background()
+	if _, err := svc.LinkAgent(ctx, linkOpts(wsID)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readWS(t, wsPath, "agents", "cmo", "weekly", "JOB.md"); !strings.Contains(got, "memory: true") {
+		t.Fatalf("weekly JOB.md = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(wsPath, "agents", "cmo", "weekly", "MEMORY.md")); err != nil {
+		t.Fatalf("weekly MEMORY.md: %v", err)
+	}
+	if got := readWS(t, wsPath, "agents", "cmo", "daily", "JOB.md"); strings.Contains(got, "memory") {
+		t.Fatalf("daily JOB.md = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(wsPath, "agents", "cmo", "daily", "MEMORY.md")); !os.IsNotExist(err) {
+		t.Fatalf("daily MEMORY.md: %v", err)
+	}
+	// A job that the template adds later gets its memory too.
+	id := rowOf(t, svc, wsID, "cmo").TemplateID
+	add := filepath.Join(wsPath, "templates", "planner", "jobs", "monthly", "JOB.md")
+	if err := os.MkdirAll(filepath.Dir(add), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(add, []byte("---\ntitle: Monthly\nmemory: true\n---\n\nReview.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A later change to memory: false does not reach the linked job.
+	weekly := filepath.Join(wsPath, "templates", "planner", "jobs", "weekly", "JOB.md")
+	if err := os.WriteFile(weekly, []byte("---\ntitle: Weekly\nmemory: false\n---\n\nPlan.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.TemplateChanged(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := readWS(t, wsPath, "agents", "cmo", "monthly", "JOB.md"); !strings.Contains(got, "memory: true") {
+		t.Fatalf("monthly JOB.md = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(wsPath, "agents", "cmo", "monthly", "MEMORY.md")); err != nil {
+		t.Fatalf("monthly MEMORY.md: %v", err)
+	}
+	if got := readWS(t, wsPath, "agents", "cmo", "weekly", "JOB.md"); !strings.Contains(got, "memory: true") {
+		t.Fatalf("weekly JOB.md after the change = %q", got)
+	}
+	j, err := svc.Load(ctx, rowOf(t, svc, wsID, "cmo/weekly"))
+	if err != nil || !j.Memory {
+		t.Fatalf("loaded weekly memory = %v, %v", j != nil && j.Memory, err)
+	}
+}
+
+func TestUnlinkRelinkKeepsJobMemory(t *testing.T) {
+	t.Parallel()
+	files := tplOnly()
+	files["templates/planner/jobs/weekly/JOB.md"] = "---\ntitle: Weekly\nmemory: true\n---\n\nPlan.\n"
+	svc, wsID, wsPath := wakeFixture(t, files)
+	ctx := context.Background()
+	if _, err := svc.LinkAgent(ctx, linkOpts(wsID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UnlinkJob(ctx, wsID, "cmo/weekly"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RelinkJob(ctx, wsID, "cmo/weekly", workspaces.RelinkOpts{MoveToNotes: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readWS(t, wsPath, "agents", "cmo", "weekly", "JOB.md"); !strings.Contains(got, "memory: true") || !strings.Contains(got, "template: planner/weekly") {
+		t.Fatalf("JOB.md = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(wsPath, "agents", "cmo", "weekly", "MEMORY.md")); err != nil {
+		t.Fatalf("MEMORY.md: %v", err)
+	}
+}
+
+func TestLinkJobFollowsTemplateJobHarness(t *testing.T) {
+	t.Parallel()
+	files := tplOnly()
+	files["templates/planner/jobs/weekly/JOB.md"] = "---\ntitle: Weekly\nharness:\n  name: claude\n  effort: high\n---\n\nPlan.\n"
+	svc, wsID, _ := wakeFixture(t, files)
+	ctx := context.Background()
+	if _, err := svc.LinkAgent(ctx, linkOpts(wsID)); err != nil {
+		t.Fatal(err)
+	}
+	j, err := svc.Load(ctx, rowOf(t, svc, wsID, "cmo/weekly"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := j.Choice(svc.OwnerKit(ctx, wsID, "cmo/weekly"))
+	if c.Harness != "claude" || c.HarnessSource != job.ChoiceTemplate || c.Effort != "high" || c.EffortSource != job.ChoiceTemplate {
+		t.Fatalf("choice = %+v", c)
+	}
+}

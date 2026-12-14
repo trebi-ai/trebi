@@ -45,6 +45,7 @@ func (s *Server) routeTemplates(mux *http.ServeMux) {
 		{"POST /v1/templates/{name}/update", s.handleTemplateUpdateApply},
 		{"POST /v1/templates/{name}/jobs", s.handleTemplateJobAdd},
 		{"PUT /v1/templates/{name}/jobs/{job}", s.handleTemplateJobPut},
+		{"PATCH /v1/templates/{name}/jobs/{job}", s.handleTemplateJobPatch},
 		{"DELETE /v1/templates/{name}/jobs/{job}", s.handleTemplateJobDelete},
 	} {
 		mux.HandleFunc(r.pattern, r.handler)
@@ -504,6 +505,7 @@ type templateJobAddRequest struct {
 	Harness           any    `json:"harness"`
 	Connectors        any    `json:"connectors"`
 	Skills            any    `json:"skills"`
+	Memory            any    `json:"memory"`
 }
 
 // jobFile writes the JOB.md text of a template job.
@@ -515,7 +517,8 @@ func (b templateJobAddRequest) jobFile() (string, error) {
 		Harness           any    `yaml:"harness,omitempty"`
 		Connectors        any    `yaml:"connectors,omitempty"`
 		Skills            any    `yaml:"skills,omitempty"`
-	}{b.Title, b.Description, b.SuggestedTriggers, b.Harness, b.Connectors, b.Skills}
+		Memory            any    `yaml:"memory,omitempty"`
+	}{b.Title, b.Description, b.SuggestedTriggers, b.Harness, b.Connectors, b.Skills, b.Memory}
 	data, err := yaml.Marshal(fm)
 	if err != nil {
 		return "", err
@@ -572,6 +575,44 @@ func (s *Server) handleTemplateJobPut(w http.ResponseWriter, r *http.Request) {
 	}
 	text := body.Content
 	saved, err := s.ws.Templates().Save(r.Context(), targetOf(t), templates.SaveOpts{Jobs: map[string]*string{r.PathValue("job"): &text}, IfMatch: ifMatchHeader(r)})
+	s.afterTemplateWrite(w, r, saved, err, http.StatusOK)
+}
+
+// templateJobPatchKeys are the keys of PATCH /v1/templates/{name}/jobs/{job}.
+var templateJobPatchKeys = []string{"title", "description", "suggested_triggers", "harness", "connectors", "skills", "memory", "prompt"} //nolint:gochecknoglobals // static key list
+
+func (s *Server) handleTemplateJobPatch(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.findTemplate(w, r, true)
+	if !ok {
+		return
+	}
+	name := r.PathValue("job")
+	if t.JobNamed(name) == nil {
+		writeErr(w, http.StatusNotFound, "not_found", "template job not found")
+		return
+	}
+	var body map[string]any
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	opts := templates.JobPatchOpts{Fields: map[string]any{}, IfMatch: ifMatchHeader(r)}
+	for k, v := range body {
+		switch {
+		case k == "prompt":
+			text, isStr := v.(string)
+			if !isStr {
+				writeErr(w, http.StatusBadRequest, "validation", "prompt must be a string")
+				return
+			}
+			opts.Prompt = &text
+		case slices.Contains(templateJobPatchKeys, k):
+			opts.Fields[k] = v
+		default:
+			writeErr(w, http.StatusBadRequest, "validation", fmt.Sprintf("unknown field %q; use one of %s", k, strings.Join(templateJobPatchKeys, ", ")))
+			return
+		}
+	}
+	saved, err := s.ws.Templates().PatchJob(r.Context(), targetOf(t), name, opts)
 	s.afterTemplateWrite(w, r, saved, err, http.StatusOK)
 }
 

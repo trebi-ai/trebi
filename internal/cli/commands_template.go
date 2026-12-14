@@ -194,8 +194,12 @@ func templateEditCommands() []*cli.Command {
 				&cli.StringFlag{Name: "title", Usage: "display title"},
 				&cli.StringFlag{Name: "description", Usage: "one line about the template"},
 				&cli.StringSliceFlag{Name: "input", Usage: "key:label[:type][!] input of the template; ! marks it required (repeatable; the list replaces the old one)"},
-				&cli.StringFlag{Name: "harness", Usage: "default harness"},
+				&cli.StringFlag{Name: "harness", Usage: "default harness; a new harness clears the model and the effort"},
+				&cli.StringFlag{Name: "model", Usage: "default model of the harness"},
+				&cli.StringFlag{Name: "effort", Usage: "default effort of the harness"},
+				&cli.StringFlag{Name: "memory", Usage: "on or off: memory of each new linked agent"},
 				&cli.StringSliceFlag{Name: "connector", Usage: "default connector (repeatable; the list replaces the old one)"},
+				&cli.StringSliceFlag{Name: "skill", Usage: "default skill (repeatable; the list replaces the old one)"},
 				ifMatchFlag(),
 			},
 			Action: runTemplatePatch,
@@ -222,9 +226,26 @@ func templateJobCommand() *cli.Command {
 					&cli.StringFlag{Name: "prompt", Usage: "job prompt"},
 					&cli.StringFlag{Name: "title", Usage: "display title"},
 					&cli.StringFlag{Name: "description", Usage: "one line about the job"},
+					&cli.BoolFlag{Name: "memory", Usage: "turn on memory in each new linked job"},
 					ifMatchFlag(),
 				},
 				Action: runTemplateJobAdd,
+			},
+			{
+				Name: "patch", ArgsUsage: "<name> <job>", Usage: "change settings of a job and keep the rest of its JOB.md",
+				Flags: []cli.Flag{
+					templateWorkspaceFlag(),
+					&cli.StringFlag{Name: "title", Usage: "display title"},
+					&cli.StringFlag{Name: "description", Usage: "one line about the job"},
+					&cli.StringFlag{Name: "harness", Usage: "harness of the job; a new harness clears the model and the effort"},
+					&cli.StringFlag{Name: "model", Usage: "model of the harness"},
+					&cli.StringFlag{Name: "effort", Usage: "effort of the harness"},
+					&cli.StringFlag{Name: "memory", Usage: "on or off: memory of each new linked job"},
+					&cli.StringSliceFlag{Name: "skill", Usage: "skill (repeatable; the list replaces the old one)"},
+					&cli.StringSliceFlag{Name: "connector", Usage: "connector (repeatable; the list replaces the old one)"},
+					ifMatchFlag(),
+				},
+				Action: runTemplateJobPatch,
 			},
 			{
 				Name: "set", ArgsUsage: "<name> <job>", Usage: "replace JOB.md of a job",
@@ -981,17 +1002,31 @@ func runTemplatePatch(_ context.Context, c *cli.Command) error {
 		fields["inputs"] = inputs
 	}
 	defaults := map[string]any{}
-	if c.IsSet("harness") {
-		defaults["harness"] = c.String("harness")
+	if h := harnessPatch(c); h != nil {
+		defaults["harness"] = h
 	}
+	kit := map[string]any{}
 	if c.IsSet("connector") {
-		defaults["kit"] = map[string]any{"connectors": c.StringSlice("connector")}
+		kit["connectors"] = c.StringSlice("connector")
+	}
+	if c.IsSet("skill") {
+		kit["skills"] = c.StringSlice("skill")
+	}
+	if len(kit) > 0 {
+		defaults["kit"] = kit
 	}
 	if len(defaults) > 0 {
 		fields["defaults"] = defaults
 	}
+	if c.IsSet("memory") {
+		on, err := onOff(c.String("memory"))
+		if err != nil {
+			return err
+		}
+		fields["memory"] = on
+	}
 	if len(fields) == 0 {
-		return fmt.Errorf("give at least one of --title, --description, --input, --harness, --connector")
+		return fmt.Errorf("give at least one of --title, --description, --input, --harness, --model, --effort, --memory, --connector, --skill")
 	}
 	client, err := clientFor(c)
 	if err != nil {
@@ -1002,6 +1037,81 @@ func runTemplatePatch(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	fmt.Fprintf(outWriter(c), "saved template %s at revision %s\n", mapStr(out, "name"), mapStr(out, "revision"))
+	return nil
+}
+
+// harnessPatch reads --harness, --model, and --effort as a harness map that
+// joins the saved one. A new harness clears the old model and effort, unless
+// the same call sets them.
+func harnessPatch(c *cli.Command) map[string]any {
+	h := map[string]any{}
+	if c.IsSet("harness") {
+		h["name"], h["model"], h["effort"] = c.String("harness"), nil, nil
+	}
+	for _, f := range []string{"model", "effort"} {
+		if c.IsSet(f) {
+			h[f] = c.String(f)
+		}
+	}
+	if len(h) == 0 {
+		return nil
+	}
+	return h
+}
+
+// onOff reads an on or off flag value.
+func onOff(v string) (bool, error) {
+	switch v {
+	case "on":
+		return true, nil
+	case "off":
+		return false, nil
+	}
+	return false, fmt.Errorf("want on or off, got %q", v)
+}
+
+func runTemplateJobPatch(_ context.Context, c *cli.Command) error {
+	ref, rest, err := templateArgs(c, 2, "job patch <name> <job> [--harness h] [--model m] [--effort e] [--memory on|off] [--skill s]... [--connector c]...")
+	if err != nil {
+		return err
+	}
+	fields := map[string]any{}
+	for _, f := range []string{"title", "description"} {
+		if c.IsSet(f) {
+			fields[f] = c.String(f)
+		}
+	}
+	if h := harnessPatch(c); h != nil {
+		fields["harness"] = h
+	}
+	if c.IsSet("skill") {
+		fields["skills"] = c.StringSlice("skill")
+	}
+	if c.IsSet("connector") {
+		fields["connectors"] = c.StringSlice("connector")
+	}
+	if c.IsSet("memory") {
+		on, err := onOff(c.String("memory"))
+		if err != nil {
+			return err
+		}
+		fields["memory"] = nil
+		if on {
+			fields["memory"] = true
+		}
+	}
+	if len(fields) == 0 {
+		return fmt.Errorf("give at least one of --title, --description, --harness, --model, --effort, --memory, --skill, --connector")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var out map[string]any
+	if err := client.DoHTTP(request.TemplateJobPatch(ref, rest[0], fields, c.String("if-match")), &out); err != nil {
+		return err
+	}
+	fmt.Fprintf(outWriter(c), "saved job %s of template %s at revision %s\n", rest[0], mapStr(out, "name"), mapStr(out, "revision"))
 	return nil
 }
 
@@ -1064,6 +1174,9 @@ func runTemplateJobAdd(_ context.Context, c *cli.Command) error {
 		return client.DoHTTP(request.TemplateJobPut(ref, job, text, ifMatch), nil)
 	case prompt != "":
 		spec := request.TemplateJobSpec{Name: job, Prompt: prompt, Title: c.String("title"), Description: c.String("description")}
+		if c.Bool("memory") {
+			spec.Memory = true
+		}
 		return client.DoHTTP(request.TemplateJobAdd(ref, spec, ifMatch), nil)
 	}
 	return fmt.Errorf("give --file or --prompt")
