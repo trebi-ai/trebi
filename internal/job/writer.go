@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -114,10 +115,40 @@ var patchSessionFields = map[string]string{ //nolint:gochecknoglobals // static 
 // always a list. A nested "session" map is flattened
 // to session.idle_timeout etc. via line rewrite. An unknown key is an error:
 // a silent success would tell the caller a change landed when it did not.
+//
+// The steps run on a scratch copy with the same base name, and the result
+// replaces path in one write. A refused patch leaves path as it was.
 func MergePatchFrontmatter(path string, patch map[string]any) error {
 	if len(patch) == 0 {
 		return nil
 	}
+	orig, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if _, _, err := locateFrontmatter(orig); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	dir, err := os.MkdirTemp("", "trebi-patch-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }() // scratch dir; nothing to report
+	scratch := filepath.Join(dir, filepath.Base(path))
+	if err := os.WriteFile(scratch, orig, 0o600); err != nil {
+		return err
+	}
+	if err := mergePatchSteps(scratch, patch); err != nil {
+		return err
+	}
+	out, err := os.ReadFile(scratch)
+	if err != nil {
+		return err
+	}
+	return WriteAtomic(path, out)
+}
+
+func mergePatchSteps(path string, patch map[string]any) error {
 	flattenSessionPatch(patch)
 	flattenTeamPatch(patch)
 	if err := checkPatchKeys(patch); err != nil {

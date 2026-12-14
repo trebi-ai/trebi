@@ -799,3 +799,25 @@ func TestJobCreateSplitsOwner(t *testing.T) {
 		t.Fatalf("owner mismatch: %d %v want 400 validation", code, body)
 	}
 }
+
+// TestAgentPatchRefusedKeepsFile: a patch with one bad field gives 400 and
+// saves none of its fields.
+func TestAgentPatchRefusedKeepsFile(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "atomic")
+	agentURL := base + "/v1/workspaces/" + wsID + "/agents/cmo"
+	path := filepath.Join(wsDir, "agents", "cmo", "AGENT.md")
+	before, _ := os.ReadFile(path)
+	code, body, _ := doJSON(t, "PATCH", agentURL, map[string]any{"description": "new", "contacts": "[admins]"})
+	if code != 400 || errCode(body) != "validation" {
+		t.Fatalf("patch %d %v", code, body)
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Fatalf("file changed:\n%s", after)
+	}
+	if code, body, _ := doJSON(t, "GET", agentURL, nil); code != 200 || body["description"] != "Test agent." {
+		t.Fatalf("get %d %v", code, body["description"])
+	}
+}

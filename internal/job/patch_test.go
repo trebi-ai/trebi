@@ -359,3 +359,55 @@ func patchJob(t *testing.T, src string, patch map[string]any) (string, *job.Job)
 	}
 	return string(data), j
 }
+
+// TestMergePatchAtomic: a refused field leaves the file bytes as they were,
+// also when an earlier field of the same patch is valid.
+func TestMergePatchAtomic(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, file, src string }{
+		{"job", "JOB.md", "---\nharness: fake\ndescription: old\n---\n\nBody.\n"},
+		{"agent", "AGENT.md", "---\nharness: fake\ndescription: old\ncontacts: [admins]\n---\n\nBody.\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), tc.file)
+			if err := os.WriteFile(path, []byte(tc.src), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			err := job.MergePatchFrontmatter(path, map[string]any{"description": "new", "contacts": "[admins]"})
+			if err == nil {
+				t.Fatal("bad contacts passed")
+			}
+			if data, _ := os.ReadFile(path); string(data) != tc.src {
+				t.Fatalf("file changed:\n%s", data)
+			}
+		})
+	}
+}
+
+// TestMergePatchAtomicAgent: the scratch copy keeps the AGENT.md rules, so a
+// key that only an agent holds passes, and a job-only key fails.
+func TestMergePatchAtomicAgent(t *testing.T) {
+	t.Parallel()
+	src := "---\nharness: fake\ndescription: old\n---\n\nBody.\n"
+	path := filepath.Join(t.TempDir(), "AGENT.md")
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.MergePatchFrontmatter(path, map[string]any{"description": "new", "folder": "SEO"}); err == nil {
+		t.Fatal("folder passed on an agent")
+	}
+	if data, _ := os.ReadFile(path); string(data) != src {
+		t.Fatalf("file changed:\n%s", data)
+	}
+	if err := job.MergePatchFrontmatter(path, map[string]any{"description": "new", "contacts_other": "block"}); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	if !strings.Contains(string(data), "description: new") || !strings.Contains(string(data), "contacts_other: block") {
+		t.Fatalf("patch lost:\n%s", data)
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
+		t.Fatalf("scratch left in the folder: %v", entries)
+	}
+}
