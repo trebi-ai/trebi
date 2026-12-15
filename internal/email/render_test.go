@@ -304,8 +304,15 @@ func TestRendererElementBlocks(t *testing.T) {
 			src:  card,
 			want: []string{`href="https://cars.example/1"`, ">Civic 2019</a>", ">New</span>", ">Sedan</span>", "R$ 98.000",
 				"Flex", `Km <strong style="font-weight:600">45000</strong>`, "<strong", "owner", `src="https://img.example/a.jpg"`,
-				"border-left:4px solid #1a7f37"},
+				"border-left:4px solid #1a7f37", `<a href="https://cars.example/1" target="_blank" rel="noopener" style="display:block"><img src="https://img.example/a.jpg"`,
+				`target="_blank" rel="noopener" style="color:`},
 			not: []string{"<pre", "assets/a.jpg", "t-card"},
+		},
+		{
+			name: "card without href",
+			src:  "```t-card #card-2\n" + `{"heading":"Old","image":"https://img.example/a.jpg"}` + "\n```\n",
+			want: []string{`<img src="https://img.example/a.jpg"`, `alt="Old"`},
+			not:  []string{"<a href"},
 		},
 		{
 			name: "http image drops",

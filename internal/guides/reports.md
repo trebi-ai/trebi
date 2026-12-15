@@ -225,7 +225,7 @@ A failed fill gives `invalid` (HTTP 422). `details.fields` names each problem:
 
 ## Card photos
 
-On each fill, Trebi copies the `https` `image` of each card into `assets/` of the version. It keeps the original address in `image-source`. The limits are 30 pictures and 2 MiB for each picture, of type PNG, JPEG, WebP, or GIF. Trebi gets pictures only from public addresses. A picture that fails keeps `image-source` and an empty `image`. The page shows the copy, so the picture stays when the site removes it. A mail shows the `image-source` address.
+On each fill, Trebi copies the `https` `image` of each card into `assets/` of the version. It keeps the original address in `image-source`. The limits are 30 pictures and 2 MiB for each picture, of type PNG, JPEG, WebP, or GIF. Trebi gets pictures only from public addresses. A picture that fails keeps `image-source` and an empty `image`. The page shows the copy when there is one, else the `image-source` address, so the picture stays when the site removes it. A mail shows the `image-source` address.
 
 ## The mail
 

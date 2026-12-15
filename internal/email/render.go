@@ -580,6 +580,15 @@ func httpsURL(u string) string {
 	return u
 }
 
+// httpURL returns u when it is an http or https URL, else "".
+func httpURL(u string) string {
+	p, err := url.Parse(u)
+	if err != nil || (p.Scheme != "http" && p.Scheme != "https") {
+		return ""
+	}
+	return u
+}
+
 // card renders a t-card as one table: a tone border on the left, a picture,
 // the heading link, the badge and tag pills, the facts, and the body text.
 // The picture is the https image-source, else an https image; a relative
@@ -603,8 +612,11 @@ func (r *Renderer) card(s styler, body []byte) (string, bool) {
 	fmt.Fprintf(&b, `<table role="presentation" class="tb-tile" width="100%%" cellpadding="0" cellspacing="0" style="margin:0 0 12px;border-collapse:separate;border:1px solid %s;border-left:4px solid %s;border-radius:6px;background:%s"><tr>`,
 		s.t.Border, border, s.t.Surface)
 	if img := cmp.Or(httpsURL(attrText(m["image-source"])), httpsURL(attrText(m["image"]))); img != "" {
-		fmt.Fprintf(&b, `<td width="140" style="width:140px;padding:12px 0 12px 12px;vertical-align:top"><img src="%s" alt="%s" width="140" style="display:block;width:140px;max-width:100%%;height:auto;border:0;border-radius:4px"></td>`,
-			template.HTMLEscapeString(img), template.HTMLEscapeString(heading))
+		picture := `<img src="` + template.HTMLEscapeString(img) + `" alt="` + template.HTMLEscapeString(cmp.Or(heading, attrText(m["href"]))) + `" width="140" style="display:block;width:140px;max-width:100%;height:auto;border:0;border-radius:4px">`
+		if href := httpURL(attrText(m["href"])); href != "" {
+			picture = `<a href="` + template.HTMLEscapeString(href) + `" target="_blank" rel="noopener" style="display:block">` + picture + `</a>`
+		}
+		fmt.Fprintf(&b, `<td width="140" style="width:140px;padding:12px 0 12px 12px;vertical-align:top">%s</td>`, picture)
 	}
 	b.WriteString(`<td style="padding:12px 16px;vertical-align:top">`)
 	b.WriteString(s.cardHead(m, facts))
@@ -626,10 +638,8 @@ func (s styler) cardHead(m map[string]any, facts []string) string {
 	var b strings.Builder
 	if heading := attrText(m["heading"]); heading != "" {
 		h := esc(heading)
-		if href := attrText(m["href"]); href != "" {
-			if u, err := url.Parse(href); err == nil && (u.Scheme == "https" || u.Scheme == "http") {
-				h = `<a href="` + esc(href) + `" target="_blank" style="color:` + s.t.Accent + `;text-decoration:none">` + h + `</a>`
-			}
+		if href := httpURL(attrText(m["href"])); href != "" {
+			h = `<a href="` + esc(href) + `" target="_blank" rel="noopener" style="color:` + s.t.Accent + `;text-decoration:none">` + h + `</a>`
 		}
 		fmt.Fprintf(&b, `<div style="margin:0 0 4px;font-size:17px;line-height:24px;font-weight:600">%s</div>`, h)
 	}

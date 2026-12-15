@@ -344,7 +344,7 @@ Trebi serves a library of web components, `trebi-elements`, at `/_t/elements@1/`
 - `t-kpi`: `data`, `value`, `format`, `label`, `trend`.
 - `t-kpi` with no `data`: `text` (the value as text), `label`, `unit`, `delta`, `tone` (`good`, `warn`, `bad`, `info`), `spark` (a JSON list of numbers for a trend line), `color` (the color of the trend line: a palette index from 1 to 8 or a color such as `#2668b8`). The delta shows as a pill in the color of the tone. A mail shows this literal form as a tile, with no trend line.
 - `t-bars`: `title`, `rows` (a list of `label`, `value` or `values`, `text`, `tone`, `note`), `min`, `max`, `unit`, `format`, `band`, `ref`, `color`, `tones`, `invert`, `series`, `legend`. It draws rows of colored bars with no dataset. A row with `values` is stacked. A mail shows the same bars. A report makes them with the `bars` partial (`trebi guide reports`). The JSON Schema is at `/_t/elements@1/t-bars.schema.json`.
-- `t-card`: `heading`, `href`, `subtitle`, `badge`, `tone` (`good`, `warn`, `bad`, `info`), `tag`, `facts` (a list of text or of `{"label", "value"}`), `image`, `image-source`, `text` (Markdown). A report makes cards with the `card` partial (`trebi guide reports`).
+- `t-card`: `heading`, `href`, `subtitle`, `badge`, `tone` (`good`, `warn`, `bad`, `info`), `tag`, `facts` (a list of text or of `{"label", "value"}`), `image`, `image-source`, `text` (Markdown). `href` makes the heading and the picture a link for `http:` and `https:` addresses. A report makes cards with the `card` partial (`trebi guide reports`).
 - `t-form`: `connection`, `operation`, `row-from`, `fields`, `submit-label`, `refresh`. It calls a connection operation that the manifest declares.
 - `t-button`: `action` (`refresh`, `download`, `call`), `data`, `format` (`csv`, `parquet`), `connection`, `operation`, `input`.
 
@@ -391,7 +391,7 @@ An element block is a top-level code fence. The info string has the element name
 - A data error names its path, for example `data.cars[2].price: must be a number`. A template error names its line, for example `report.md.tmpl:12`.
 - Functions: `num`, `money`, `brl`, `int`, `pct`, `date`, `default`, `join`, `dict`, `list`, `json`, `md`, `add`, `sub`, `mul`, `div`, `tone`. `brl 1234.5` gives `R$ 1.234,50`.
 - Partials: `card`, `kpi`, `kpis`, `table`, `callout`. Call each one on its own line. A `{{define}}` of the same name in the template replaces it. Trebi gives each block an id (`card-1`, `kpi-2`).
-- Trebi copies the https `image` of each card into `assets/`: at most 30 pictures of 2 MiB each, PNG, JPEG, WebP, or GIF. A picture that fails keeps `image-source` and an empty `image`.
+- Trebi copies the https `image` of each card into `assets/`: at most 30 pictures of 2 MiB each, PNG, JPEG, WebP, or GIF. A picture that fails keeps `image-source` and an empty `image`. The page shows the `image-source` address when `image` is empty.
 
 ```text
 {{template "kpis" (list (dict "label" "Cars" "value" (len .cars)) (dict "label" "Average" "value" (brl .avg) "tone" "good"))}}

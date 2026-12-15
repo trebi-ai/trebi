@@ -288,7 +288,7 @@ func TestMailChartImages(t *testing.T) {
 
 func TestExportHTMLStaticBlocks(t *testing.T) {
 	t.Parallel()
-	s, id := exportRig(t, "# Cars\n\n```t-card #c\n{\"heading\":\"Civic\",\"tone\":\"bad\",\"image\":\"assets/x.png\",\"image-source\":\"https://img.example/c.jpg\"}\n```\n\n"+
+	s, id := exportRig(t, "# Cars\n\n```t-card #c\n{\"heading\":\"Civic\",\"tone\":\"bad\",\"href\":\"https://cars.example/1\",\"image\":\"assets/x.png\",\"image-source\":\"https://img.example/c.jpg\"}\n```\n\n"+
 		"```t-kpi #k\n{\"text\":\"3\",\"label\":\"Cars\"}\n```\n\n```t-kpi #d\n{\"data\":\"sales\"}\n```\n\n"+
 		"```t-bars #b\n{\"title\":\"Hours\",\"color\":3,\"rows\":[{\"label\":\"Mon\",\"value\":5}]}\n```\n")
 	page, err := s.Export(context.Background(), ExportOpts{ID: id, Format: ExportHTML})
@@ -296,7 +296,7 @@ func TestExportHTMLStaticBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := string(page.Body)
-	for _, want := range []string{">Civic</div>", ">Hours<", "background:#2668b8;", "border-left:4px solid #d1242f", "border-radius:6px", `src="https://img.example/c.jpg"`, ">Cars</div>", ">3</div>"} {
+	for _, want := range []string{">Civic</a>", ">Hours<", "background:#2668b8;", "border-left:4px solid #d1242f", "border-radius:6px", `src="https://img.example/c.jpg"`, `<a href="https://cars.example/1" target="_blank" rel="noopener" style="display:block"><img src="https://img.example/c.jpg"`, ">Cars</div>", ">3</div>"} {
 		if !strings.Contains(h, want) {
 			t.Errorf("html lacks %q:\n%s", want, h)
 		}
