@@ -152,7 +152,7 @@ func (s *Service) fetchPhotos(ctx context.Context, urls []string) map[string]sta
 			defer func() { <-sem }()
 			st, err := s.fetchPhoto(ctx, u)
 			if err != nil {
-				s.log.InfoContext(ctx, "report photo", "url", u, "err", err)
+				s.log.WarnContext(ctx, "report photo", "url", u, "err", err)
 				return
 			}
 			got[i] = &st
