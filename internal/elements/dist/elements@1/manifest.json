@@ -1,7 +1,7 @@
 {
 	"lib": "elements",
 	"major": "1",
-	"version": "1.5.1",
+	"version": "1.6.0",
 	"files": {
 		"assets/duckdb-browser-eh.worker-CwdVMcbT.js": {
 			"sha256": "2ff841811020e72e0388e95a56e1ea16f95751f53a6857ed61a4d43b9a48a762",
@@ -198,10 +198,10 @@
 			"immutable": false
 		},
 		"index.js": {
-			"sha256": "b2a20951bf5faaa7f49a5bb7d66becac642488cbda0f69bca72dba7d16c13a2e",
-			"size": 33713,
+			"sha256": "2347134c8f0565d7b64c4bf2ecf4392b508709c63e6352340a346ba277e4fde8",
+			"size": 33799,
 			"immutable": false,
-			"raw_sha256": "1677fcae3b9a6e20a93c47e17d256bf74b397655a40fb0d4cece1b7a74e50ee0",
+			"raw_sha256": "adda1917a6f21d7bc3f48e91f026aaaac7130c2d30890bd77081ea5608180a5e",
 			"encoding": "gzip"
 		},
 		"preload.json": {
