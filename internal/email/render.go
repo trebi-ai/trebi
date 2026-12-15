@@ -612,8 +612,9 @@ func (r *Renderer) card(s styler, body []byte) (string, bool) {
 	fmt.Fprintf(&b, `<table role="presentation" class="tb-tile" width="100%%" cellpadding="0" cellspacing="0" style="margin:0 0 12px;border-collapse:separate;border:1px solid %s;border-left:4px solid %s;border-radius:6px;background:%s"><tr>`,
 		s.t.Border, border, s.t.Surface)
 	if img := cmp.Or(httpsURL(attrText(m["image-source"])), httpsURL(attrText(m["image"]))); img != "" {
-		picture := `<img src="` + template.HTMLEscapeString(img) + `" alt="` + template.HTMLEscapeString(cmp.Or(heading, attrText(m["href"]))) + `" width="140" style="display:block;width:140px;max-width:100%;height:auto;border:0;border-radius:4px">`
-		if href := httpURL(attrText(m["href"])); href != "" {
+		href := httpURL(attrText(m["href"]))
+		picture := `<img src="` + template.HTMLEscapeString(img) + `" alt="` + template.HTMLEscapeString(cmp.Or(heading, href)) + `" width="140" style="display:block;width:140px;max-width:100%;height:auto;border:0;border-radius:4px">`
+		if href != "" {
 			picture = `<a href="` + template.HTMLEscapeString(href) + `" target="_blank" rel="noopener" style="display:block">` + picture + `</a>`
 		}
 		fmt.Fprintf(&b, `<td width="140" style="width:140px;padding:12px 0 12px 12px;vertical-align:top">%s</td>`, picture)
