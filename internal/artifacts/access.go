@@ -1,7 +1,6 @@
 package artifacts
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -11,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	core "github.com/trebi-ai/trebi-artifacts"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/connectors"
@@ -36,55 +37,7 @@ var (
 	ErrPendingAccess = errors.New("the access of this artifact to an operation waits for the user")
 	ErrNotAllowed    = errors.New("the user did not allow this artifact to use the operation")
 	ErrDenied        = errors.New("the user did not allow this call")
-	ErrUnauthorized  = errors.New("the content link is not valid for this artifact")
 )
-
-// NotDeclaredError is a use of a capability or a name that trebi.json does
-// not declare.
-type NotDeclaredError struct{ Capability, Name string }
-
-func (e *NotDeclaredError) Error() string {
-	return strings.TrimSpace(fmt.Sprintf("trebi.json does not declare %s %s", e.Capability, e.Name))
-}
-
-// OpRef names one connection operation. Write is true for an operation that
-// the page can use to change data.
-type OpRef struct {
-	Connection string `json:"connection"`
-	Operation  string `json:"operation"`
-	Write      bool   `json:"write"`
-	field      string // the manifest field of the reference, for the errors of checkOps
-}
-
-// UnmarshalJSON reads {"connection","operation"} or the text "connection.operation".
-func (o *OpRef) UnmarshalJSON(b []byte) error {
-	var text string
-	if json.Unmarshal(b, &text) == nil {
-		conn, op, ok := strings.Cut(text, ".")
-		if !ok || conn == "" || op == "" {
-			return fmt.Errorf("%q must be connection.operation", text)
-		}
-		o.Connection, o.Operation = conn, op
-		return nil
-	}
-	var obj struct {
-		Connection string `json:"connection"`
-		Operation  string `json:"operation"`
-		Write      bool   `json:"write"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&obj); err != nil {
-		return errors.New("must be {connection, operation} or connection.operation")
-	}
-	if obj.Connection == "" || obj.Operation == "" {
-		return errors.New("needs connection and operation")
-	}
-	o.Connection, o.Operation, o.Write = obj.Connection, obj.Operation, obj.Write
-	return nil
-}
-
-func (o OpRef) key() string { return o.Connection + "." + o.Operation }
 
 // Grant is the access of one artifact to one operation, with the labels and
 // the gate for the person.
@@ -102,39 +55,39 @@ type Grant struct {
 	DecidedAt        *time.Time       `json:"decided_at,omitempty"`
 }
 
-// RequiredOps lists the operations that a manifest names: the read and write
-// lists of the connectors capability, then the dataset sources, which are
-// reads. A reference that is not valid is left out; ParseManifest reports it.
-func RequiredOps(m Manifest) []OpRef {
-	ops, _ := m.ops()
-	return ops
+// opField is one operation of a manifest with the field that names it.
+type opField struct {
+	OpRef
+	field string
 }
 
-// ops reads the connectors capability and the dataset sources.
-func (m *Manifest) ops() ([]OpRef, []FieldError) {
-	var out []OpRef
-	var errs []FieldError
-	if raw, ok := m.Capabilities["connectors"]; ok {
-		var lists map[string][]json.RawMessage
-		if err := json.Unmarshal(raw, &lists); err != nil {
-			errs = append(errs, FieldError{Field: "manifest.capabilities.connectors", Message: "must be an object with read and write lists"})
+// withFields names each operation of ops with the field of the manifest that
+// declares it. core.RequiredOps and opFields read the manifest in the same
+// order and skip the same references.
+func withFields(ops []OpRef, m *Manifest) []opField {
+	fields := opFields(m)
+	out := make([]opField, len(ops))
+	for i, op := range ops {
+		out[i] = opField{OpRef: op}
+		if i < len(fields) {
+			out[i].field = fields[i]
 		}
-		for _, kind := range []string{"read", "write"} {
-			for i, item := range lists[kind] {
-				field := fmt.Sprintf("manifest.capabilities.connectors.%s[%d]", kind, i)
-				var op OpRef
-				if err := json.Unmarshal(item, &op); err != nil {
-					errs = append(errs, FieldError{Field: field, Message: err.Error()})
-					continue
-				}
-				op.Write, op.field = kind == "write", field
-				out = append(out, op)
-			}
-		}
-		for kind := range lists {
-			if kind != "read" && kind != "write" {
-				errs = append(errs, FieldError{Field: "manifest.capabilities.connectors." + kind, Message: "must be read or write"})
-			}
+	}
+	return out
+}
+
+// opFields lists the manifest field of each operation that a manifest names,
+// in the order of core.RequiredOps: the read list, the write list, then the
+// dataset sources.
+func opFields(m *Manifest) []string {
+	var fields []string
+	var lists map[string][]json.RawMessage
+	if raw, ok := m.Capabilities[string(core.CapConnectors)]; ok {
+		_ = json.Unmarshal(raw, &lists)
+	}
+	for _, kind := range []string{"read", "write"} {
+		for i := range lists[kind] {
+			fields = append(fields, fmt.Sprintf("manifest.capabilities.connectors.%s[%d]", kind, i))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(m.Datasets)) {
@@ -144,62 +97,14 @@ func (m *Manifest) ops() ([]OpRef, []FieldError) {
 		if json.Unmarshal(m.Datasets[name], &ds) != nil || len(ds.Source) == 0 || ds.Source[0] != '{' {
 			continue
 		}
-		field := "manifest.datasets." + name + ".source"
-		var src map[string]json.RawMessage
-		if err := json.Unmarshal(ds.Source, &src); err != nil {
-			errs = append(errs, FieldError{Field: field, Message: "must be {connection, operation}"})
-			continue
-		}
-		delete(src, "input") // the input binds at a refresh
-		flat, _ := json.Marshal(src)
-		var op OpRef
-		if err := json.Unmarshal(flat, &op); err != nil {
-			errs = append(errs, FieldError{Field: field, Message: err.Error()})
-			continue
-		}
-		op.Write, op.field = false, field
-		out = append(out, op)
+		fields = append(fields, "manifest.datasets."+name+".source")
 	}
-	slices.SortFunc(errs, func(a, b FieldError) int { return strings.Compare(a.Field, b.Field) })
-	return out, errs
-}
-
-// connectorField is the prefix of the manifest fields of the connectors lists.
-const connectorField = "manifest.capabilities.connectors."
-
-// connectorOps lists the operations of the connectors lists, each one once.
-// Write is true for an operation in the write list only.
-func (m *Manifest) connectorOps() []OpRef {
-	ops, _ := m.ops()
-	var out []OpRef
-	for _, op := range ops {
-		if !strings.HasPrefix(op.field, connectorField) {
-			continue
-		}
-		read, write := m.connectorOp(op)
-		op.Write = write && !read
-		if !slices.ContainsFunc(out, func(o OpRef) bool { return o.key() == op.key() }) {
-			out = append(out, op)
-		}
-	}
-	return out
-}
-
-// connectorOp reports whether the read list and the write list name op.
-func (m *Manifest) connectorOp(op OpRef) (read, write bool) {
-	ops, _ := m.ops()
-	for _, o := range ops {
-		if o.key() != op.key() || !strings.HasPrefix(o.field, connectorField) {
-			continue
-		}
-		read, write = read || !o.Write, write || o.Write
-	}
-	return read, write
+	return fields
 }
 
 // checkOps checks that each operation exists and that each read operation is
 // read-only.
-func (s *Service) checkOps(ctx context.Context, ws string, ops []OpRef) error {
+func (s *Service) checkOps(ctx context.Context, ws string, ops []opField) error {
 	if s.ops == nil {
 		return nil
 	}
@@ -207,9 +112,9 @@ func (s *Service) checkOps(ctx context.Context, ws string, ops []OpRef) error {
 	lists := map[string][]connectors.OperationView{}
 	listErr := map[string]error{}
 	for i, op := range ops {
-		field := op.field
-		if field == "" {
-			field = fmt.Sprintf("operations[%d]", i)
+		field := fmt.Sprintf("operations[%d]", i)
+		if op.field != "" {
+			field = op.field
 		}
 		list, seen := lists[op.Connection]
 		if !seen && listErr[op.Connection] == nil {
@@ -242,7 +147,7 @@ func (s *Service) checkOps(ctx context.Context, ws string, ops []OpRef) error {
 // unrecorded keeps the operations that artifact id has no access row for.
 // The row of an operation exists only after a check, so a later save does
 // not check it again.
-func (s *Service) unrecorded(ctx context.Context, tx *sql.Tx, id string, ops []OpRef) ([]OpRef, error) {
+func (s *Service) unrecorded(ctx context.Context, tx *sql.Tx, id string, ops []opField) ([]opField, error) {
 	if id == "" {
 		return ops, nil
 	}
@@ -262,7 +167,7 @@ func (s *Service) unrecorded(ctx context.Context, tx *sql.Tx, id string, ops []O
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(slices.Clone(ops), func(op OpRef) bool { return have[op.key()] }), nil
+	return slices.DeleteFunc(slices.Clone(ops), func(op opField) bool { return have[op.Key()] }), nil
 }
 
 // requestAccess records the operations of version n. A save of the user
@@ -273,11 +178,11 @@ func (s *Service) requestAccess(ctx context.Context, tx *sql.Tx, a *Artifact, n 
 	seen := map[string]int{}
 	var uniq []OpRef
 	for _, op := range ops {
-		if at, ok := seen[op.key()]; ok {
+		if at, ok := seen[op.Key()]; ok {
 			uniq[at].Write = uniq[at].Write || op.Write
 			continue
 		}
-		seen[op.key()] = len(uniq)
+		seen[op.Key()] = len(uniq)
 		uniq = append(uniq, op)
 	}
 	var added []OpRef
@@ -464,7 +369,7 @@ func (s *Service) DecideAccess(ctx context.Context, id string, o DecideAccessOpt
 				return err
 			}
 			if c, _ := res.RowsAffected(); c == 0 {
-				return invalid(fmt.Sprintf("operations[%d]", i), "%s is not an operation of this artifact", op.key())
+				return invalid(fmt.Sprintf("operations[%d]", i), "%s is not an operation of this artifact", op.Key())
 			}
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE artifacts SET revision=? WHERE id=?`, a.Revision, id)
@@ -559,7 +464,7 @@ func (s *Service) SetAccess(ctx context.Context, id string, o SetAccessOpts) (Gr
 func (s *Service) allowed(ctx context.Context, id string, op OpRef) (Grant, error) {
 	g, err := scanGrant(s.st.DB().QueryRowContext(ctx, accessSelect+` AND connection=? AND operation=?`, id, op.Connection, op.Operation))
 	if errors.Is(err, sql.ErrNoRows) {
-		return Grant{}, &NotDeclaredError{Capability: "connectors", Name: op.key()}
+		return Grant{}, &NotDeclaredError{Capability: "connectors", Name: op.Key()}
 	}
 	if err != nil {
 		return Grant{}, err

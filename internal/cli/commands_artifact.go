@@ -17,6 +17,7 @@ import (
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/urfave/cli/v3"
 
+	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/request"
 )
@@ -565,7 +566,7 @@ func readDirFiles(dir string) ([]request.ArtifactFileSpec, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if artifacts.SkipDirFile(rel) {
+		if core.Skip(rel) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

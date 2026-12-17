@@ -11,7 +11,7 @@ require (
 	github.com/evanw/esbuild v0.28.2
 	github.com/flynn/noise v1.1.0
 	github.com/fsnotify/fsnotify v1.9.0
-	github.com/google/jsonschema-go v0.4.3
+	github.com/google/jsonschema-go v0.4.4
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/hashicorp/yamux v0.1.2
@@ -29,7 +29,7 @@ require (
 	github.com/trebi-ai/agent-toolbed v0.1.1
 	github.com/trebi-ai/agent-visor v0.12.0
 	github.com/trebi-ai/agent-wire v0.20.0
-	github.com/trebi-ai/trebi-artifacts v1.7.0
+	github.com/trebi-ai/trebi-artifacts v1.9.0
 	github.com/urfave/cli/v3 v3.11.0
 	github.com/yuin/goldmark-alert v1.0.1
 	github.com/yuin/goldmark/v2 v2.1.6
@@ -116,7 +116,7 @@ require (
 	golang.org/x/oauth2 v0.35.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.42.0
+	golang.org/x/text v0.45.0
 	golang.org/x/time v0.15.0 // indirect
 	gopkg.in/yaml.v2 v2.3.0 // indirect
 	modernc.org/libc v1.75.7 // indirect

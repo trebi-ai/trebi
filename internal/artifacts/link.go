@@ -18,6 +18,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	core "github.com/trebi-ai/trebi-artifacts"
 )
 
 var (
@@ -273,7 +275,7 @@ func themeHTML(body []byte, theme string) ([]byte, bool) {
 
 // isPage reports whether version v is a React page that Trebi builds.
 func (s *Service) isPage(ctx context.Context, id string, v Version) (bool, error) {
-	if s.jsx == nil || !isJSXEntry(v.Entry) {
+	if s.jsx == nil || !core.IsJSXEntry(v.Entry) {
 		return false, nil
 	}
 	kind, err := s.kindOf(ctx, id)
@@ -302,14 +304,6 @@ var viewers = map[Kind]viewerPage{
 	KindDoc:      {page: "doc.html", entry: DocEntry, share: KindDoc, popups: true},
 	KindMarkdown: {page: "doc.html", entry: DocEntry, share: KindDoc, popups: true},
 	KindCanvas:   {page: "canvas.html", entry: CanvasEntry, share: KindCanvas, frames: true},
-}
-
-// shareType is the type that the cloud shows a share of k as.
-func (k Kind) shareType() string {
-	if vp, ok := viewers[k]; ok {
-		return string(vp.share)
-	}
-	return string(k)
 }
 
 // defaultViewerMajor is the elements build whose viewer page opens a doc or
@@ -547,6 +541,14 @@ func ContentCSP(base string, frames, popups bool) string {
 		"base-uri 'none'",
 		"frame-src " + frameSrc,
 	}, "; ")
+}
+
+// shareType is the type that the cloud shows a share of k as.
+func shareType(k Kind) string {
+	if vp, ok := viewers[k]; ok {
+		return string(vp.share)
+	}
+	return string(k)
 }
 
 func readLinkKey(path string) ([]byte, error) {

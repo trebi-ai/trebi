@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/trebi-ai/trebi/internal/chart"
 	"github.com/trebi-ai/trebi-artifacts/elements"
+	"github.com/trebi-ai/trebi/internal/chart"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/job"
 )
@@ -219,7 +219,7 @@ func TestMailChartImages(t *testing.T) {
 		"\"values\":[{\"day\":\"Mon\",\"rhr\":66},{\"day\":\"Tue\",\"rhr\":63}]}\n```\n"
 	data := "```t-chart #sales\n{\"mark\":\"bar\",\"data\":\"sales\",\"x\":{\"field\":\"region\"},\"y\":{\"field\":\"total\"}}\n```\n"
 	bars := "```t-bars #b\n{\"rows\":[{\"label\":\"a\",\"value\":1}]}\n```\n"
-	b, err := s.MailBody(ctx, a, a.LatestVersion, []byte(values+"\n"+data+"\n"+bars), &ReportOutput{Locale: "pt-BR", Theme: job.StyleYAML{Palette: []string{"#123456"}}})
+	b, err := s.MailBody(ctx, a, a.LatestVersion, []byte(values+"\n"+data+"\n"+bars), &ReportOutput{Locale: "pt-BR", Theme: themeOf(job.StyleYAML{Palette: []string{"#123456"}})})
 	if err != nil {
 		t.Fatal(err)
 	}

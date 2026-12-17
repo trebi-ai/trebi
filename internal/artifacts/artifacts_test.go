@@ -1,6 +1,7 @@
 package artifacts
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -478,14 +480,14 @@ func TestReportGuard(t *testing.T) {
 		locked bool
 	}{
 		{"job run fills data", jobRun, fset(ReportData, carData), SavePatch, false},
-		{"job run changes the template", jobRun, fset(ReportTemplate, "# {{.city}}\n"), SavePatch, true},
-		{"job run saves data and template", jobRun, fset(ReportData, carData, ReportTemplate, "# {{.city}}\n"), SavePatch, true},
+		{"job run changes the template", jobRun, fset(DefaultReportTemplate, "# {{.city}}\n"), SavePatch, true},
+		{"job run saves data and template", jobRun, fset(ReportData, carData, DefaultReportTemplate, "# {{.city}}\n"), SavePatch, true},
 		{"job run replaces the files", jobRun, fset(ReportData, carData), SaveReplace, true},
 		{"owner agent changes the schema", agentRun, fset(ReportSchema, `{"type":"object"}`), SavePatch, false},
 		{"another agent changes the schema", otherAgent, fset(ReportSchema, `{"type":"object"}`), SavePatch, true},
-		{"user changes the template", user, fset(ReportTemplate, "# {{.city}}\n"), SavePatch, false},
-		{"assistant changes the template", assistant, fset(ReportTemplate, "# {{.city}}\n"), SavePatch, false},
-		{"assistant run changes the template", assistantRun, fset(ReportTemplate, "# {{.city}}\n"), SavePatch, false},
+		{"user changes the template", user, fset(DefaultReportTemplate, "# {{.city}}\n"), SavePatch, false},
+		{"assistant changes the template", assistant, fset(DefaultReportTemplate, "# {{.city}}\n"), SavePatch, false},
+		{"assistant run changes the template", assistantRun, fset(DefaultReportTemplate, "# {{.city}}\n"), SavePatch, false},
 	}
 	for _, c := range cases {
 		s := newTestService(t, nil, carJobs)
@@ -518,7 +520,7 @@ func TestReportGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.Edit(ctx, EditOpts{Workspace: "ws1", ArtifactID: r.ArtifactID, Base: r.N, Path: ReportTemplate, Origin: jobRun,
+	_, err = s.Edit(ctx, EditOpts{Workspace: "ws1", ArtifactID: r.ArtifactID, Base: r.N, Path: DefaultReportTemplate, Origin: jobRun,
 		Edits: []TextEdit{{Old: "# Cars in", New: "# Autos in"}}})
 	if !errors.Is(err, ErrReportLocked) {
 		t.Fatalf("edit of the template: %v", err)
@@ -556,7 +558,7 @@ func TestRunGateFillsReport(t *testing.T) {
 	if err != nil || a.LatestVersion != 2 {
 		t.Fatalf("artifact %+v %v", a, err)
 	}
-	if got := readFile(t, s, a.ID, 2, ReportTemplate); got != carTemplate {
+	if got := readFile(t, s, a.ID, 2, DefaultReportTemplate); got != carTemplate {
 		t.Fatalf("template %q", got)
 	}
 	if got := readFile(t, s, a.ID, 2, DocEntry); !strings.Contains(got, "# Cars in Lapa") {
@@ -1277,4 +1279,77 @@ func TestArtifactSaveJournal(t *testing.T) {
 	if got := rows(); len(got) != 0 {
 		t.Fatalf("rows after delete = %q", got)
 	}
+}
+
+// TestCheckMatchesPut checks that core.Check and Service.Put agree on a
+// bundle: both accept it, or both refuse it with the same fields.
+func TestCheckMatchesPut(t *testing.T) {
+	t.Parallel()
+	small := func() *Service {
+		return NewService(openStore(t), NewBlobs(t.TempDir(), 1<<20), nil, nil,
+			Config{MaxBytes: 1 << 20, MaxVersionBytes: 64, KeepVersions: 3})
+	}
+	cases := []struct {
+		name  string
+		files []FileInput
+		svc   *Service // the service that takes the save; a new one by default
+	}{
+		{"single page", fset("index.html", "<p>hi</p>"), nil},
+		{"folder with trebi.json", fset("trebi.json", `{"type":"app","entry":"index.html"}`, "index.html", "<p>1</p>", "app.js", "x"), nil},
+		{"doc", fset("trebi.json", `{"type":"doc"}`, "doc.md", "# Hi\n\nA paragraph.\n"), nil},
+		{"canvas", fset("trebi.json", `{"type":"canvas"}`, "canvas.json",
+			`{"v":1,"title":"Plan","boards":{"a.html":{"x":0,"y":0,"w":400,"h":300,"title":"A"}},"order":["a.html"]}`,
+			"a.html", "<!doctype html><p>a</p>"), nil},
+		{"bad path", fset("../x", "y"), nil},
+		{"bad manifest", fset("trebi.json", `{"type":"x"}`), nil},
+		{"too-large file", fset("index.html", strings.Repeat("a", 100)), small()},
+	}
+	for _, c := range cases {
+		svc := c.svc
+		if svc == nil {
+			svc = newTestService(t, nil, nil)
+		}
+		_, checkErr := core.Check(context.Background(), checkFS(t, c.files),
+			core.CheckOptions{MaxBytes: svc.cfg.MaxVersionBytes, MaxFiles: svc.cfg.MaxFiles})
+		_, putErr := putFiles(t, svc, PutOpts{Files: c.files})
+		if !sameVerdict(checkErr, putErr) {
+			t.Errorf("%s: core.Check %v, Service.Put %v", c.name, checkErr, putErr)
+		}
+	}
+}
+
+// checkFS is the file set of files as an fs.FS over a blob store, the form
+// that core.Check reads.
+func checkFS(t *testing.T, files []FileInput) fs.FS {
+	t.Helper()
+	b := NewBlobs(t.TempDir(), 1<<20)
+	set := map[string]File{}
+	for _, f := range files {
+		sha, size, err := b.Put(bytes.NewReader(f.Data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		set[f.Path] = File{Path: f.Path, SHA256: sha, SizeBytes: size, MIME: fileMIME(f.Path, f.Data)}
+	}
+	return fileSetFS{set: set, open: b.Open}
+}
+
+// sameVerdict reports whether a and b are both nil, or both refusal with the
+// same fields.
+func sameVerdict(a, b error) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	if a == nil {
+		return true
+	}
+	var ai, bi *InvalidError
+	if errors.As(a, &ai) || errors.As(b, &bi) {
+		return errors.As(a, &ai) && errors.As(b, &bi) && slices.Equal(ai.Fields, bi.Fields)
+	}
+	var al, bl *LimitError
+	if errors.As(a, &al) || errors.As(b, &bl) {
+		return errors.As(a, &al) && errors.As(b, &bl) && al.What == bl.What && al.Limit == bl.Limit
+	}
+	return a.Error() == b.Error()
 }

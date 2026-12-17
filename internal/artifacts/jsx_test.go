@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	core "github.com/trebi-ai/trebi-artifacts"
 )
 
 const claudeSample = `import { useState } from "react";
@@ -179,8 +181,8 @@ func TestJSXPage(t *testing.T) {
 func TestIsJSXEntry(t *testing.T) {
 	t.Parallel()
 	for p, want := range map[string]bool{"App.jsx": true, "a/B.TSX": true, "x.js": false, "x.html": false, "jsx": false} {
-		if isJSXEntry(p) != want {
-			t.Errorf("isJSXEntry(%q) = %v", p, !want)
+		if core.IsJSXEntry(p) != want {
+			t.Errorf("core.IsJSXEntry(%q) = %v", p, !want)
 		}
 	}
 }
