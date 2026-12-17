@@ -263,6 +263,54 @@ func TestResolveArchivedWorkspace(t *testing.T) {
 	}
 }
 
+func countFolderSessions(t *testing.T, f *fixture, folderID string) int {
+	t.Helper()
+	var n int
+	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM folder_sessions WHERE folder_id=?`, folderID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestResolveCountsStart(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	folder := newFolder(t)
+	link := addTestLink(t, f, folder, "sling-coder", folders.ContextPointer)
+	noLink := filepath.Join(newFolder(t), "other")
+	cases := []struct {
+		name string
+		q    folders.ResolveQuery
+		want int
+	}{
+		{"startup", folders.ResolveQuery{Path: folder, App: "claude", Event: "start", Source: "startup"}, 1},
+		{"start no source", folders.ResolveQuery{Path: folder, App: "codex", Event: "start"}, 1},
+		{"resume", folders.ResolveQuery{Path: folder, App: "claude", Event: "start", Source: "resume"}, 0},
+		{"clear", folders.ResolveQuery{Path: folder, App: "claude", Event: "start", Source: "clear"}, 0},
+		{"compact", folders.ResolveQuery{Path: folder, App: "claude", Event: "start", Source: "compact"}, 0},
+		{"prompt", folders.ResolveQuery{Path: folder, Message: "hi", App: "claude", Event: "prompt"}, 0},
+		{"no app", folders.ResolveQuery{Path: folder, Event: "start"}, 0},
+		{"no link", folders.ResolveQuery{Path: noLink, App: "claude", Event: "start"}, 0},
+	}
+	total := 0
+	for _, tc := range cases {
+		if _, err := f.svc.Resolve(ctx, tc.q); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		total += tc.want
+		if got := countFolderSessions(t, f, link.ID); got != total {
+			t.Fatalf("%s: sessions = %d, want %d", tc.name, got, total)
+		}
+	}
+	var all int
+	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM folder_sessions`).Scan(&all); err != nil {
+		t.Fatal(err)
+	}
+	if all != total {
+		t.Fatalf("all sessions = %d, want %d", all, total)
+	}
+}
+
 func TestResolveDetail(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)

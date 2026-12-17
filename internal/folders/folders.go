@@ -58,6 +58,7 @@ type Link struct {
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	Revision    int64     `json:"revision"`
+	Sessions7d  int       `json:"sessions_7d"`
 }
 
 // ListOpts filters List. An empty WorkspaceID lists every workspace; Path is
@@ -562,10 +563,12 @@ type ResolveQuery struct {
 	Message string
 	Context Context
 	Detail  bool
-	// App and Event name the harness and its hook event (start or prompt).
-	// Resolve ignores them; they are for the route log and future apps.
-	App   string
-	Event string
+	// App, Event, and Source name the harness, its hook event (start or
+	// prompt), and the session start source (startup, resume, clear, compact).
+	// A start with Source "" or startup counts one folder session.
+	App    string
+	Event  string
+	Source string
 }
 
 // Sizes are the token counts of the pointer and full texts.
@@ -628,6 +631,13 @@ func (s *Service) Resolve(ctx context.Context, q ResolveQuery) (Resolution, erro
 	if link == nil {
 		return res, nil
 	}
+	if app := strings.TrimSpace(q.App); app != "" && q.Event == "start" && (q.Source == "" || q.Source == "startup") {
+		if _, err := s.st.DB().ExecContext(rctx,
+			`INSERT INTO folder_sessions (folder_id, app, at) VALUES (?,?,?)`,
+			link.ID, app, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			s.log.Warn("count folder session", "err", err)
+		}
+	}
 	list := []Link{*link}
 	if err := s.decorate(rctx, list); err != nil {
 		return Resolution{}, err
@@ -676,6 +686,21 @@ func (s *Service) Resolve(ctx context.Context, q ResolveQuery) (Resolution, erro
 		res.MatchExample = matchExample(mainName, s.otherAgents(rctx, *link), ws.Name, time.Now())
 	}
 	return res, nil
+}
+
+// PruneSessions deletes the folder session rows older than before and returns
+// the number of rows deleted.
+func (s *Service) PruneSessions(ctx context.Context, before time.Time) (int64, error) {
+	r, err := s.st.DB().ExecContext(ctx, `DELETE FROM folder_sessions WHERE at < ?`,
+		before.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return 0, fmt.Errorf("prune folder sessions: %w", err)
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("prune folder sessions: %w", err)
+	}
+	return n, nil
 }
 
 // findLink returns the link with the longest path that covers path, or nil.
@@ -1031,8 +1056,33 @@ func (s *Service) linkRow(ctx context.Context, id, workspaceID string) (Link, er
 	return scanLink(s.st.DB().QueryRowContext(ctx, q, args...))
 }
 
-// decorate fills the agent name and state, with one ListJobs call per workspace.
+// decorate fills the agent name and state, with one ListJobs call per workspace,
+// and the count of sessions in the last 7 days.
 func (s *Service) decorate(ctx context.Context, list []Link) error {
+	since := time.Now().UTC().Add(-7 * 24 * time.Hour).Format(time.RFC3339Nano)
+	rows, err := s.st.DB().QueryContext(ctx,
+		`SELECT folder_id, COUNT(*) FROM folder_sessions WHERE at >= ? GROUP BY folder_id`, since)
+	if err != nil {
+		return fmt.Errorf("count folder sessions: %w", err)
+	}
+	counts := map[string]int{}
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("count folder sessions: %w", err)
+		}
+		counts[id] = n
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("count folder sessions: %w", err)
+	}
+	_ = rows.Close()
+	for i := range list {
+		list[i].Sessions7d = counts[list[i].ID]
+	}
 	byWS := map[string]map[string]workspaces.JobRow{}
 	for i := range list {
 		wsID := list[i].WorkspaceID

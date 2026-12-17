@@ -1255,6 +1255,11 @@ func (c *ControlPlane) busPrune(ctx context.Context) {
 			} else if n > 0 {
 				c.log.Info("decisions pruned", "rows", n)
 			}
+			if n, err := c.Folders.PruneSessions(ctx, time.Now().UTC().Add(-30*24*time.Hour)); err != nil {
+				c.log.Warn("folder session prune", "error", err)
+			} else if n > 0 {
+				c.log.Info("folder sessions pruned", "rows", n)
+			}
 			if n, err := uploads.NewStore(c.Store, home.UploadsDir(), 0).Prune(ctx, time.Now().UTC()); err != nil {
 				c.log.Warn("upload prune", "error", err)
 			} else if n > 0 {

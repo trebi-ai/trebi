@@ -344,7 +344,7 @@ func TestFoldersLsShowsHome(t *testing.T) {
 		row := map[string]any{
 			"id": "fld_1", "workspace_id": "ws1", "workspace": "sling", "path": folder,
 			"name": "sling-workspace", "agent_id": "agt_1", "agent": "sling-coder",
-			"agent_state": "ok", "context": "pointer", "revision": 1,
+			"agent_state": "ok", "context": "pointer", "revision": 1, "sessions_7d": 14,
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{row}, "truncated": false})
 	}))
@@ -354,7 +354,7 @@ func TestFoldersLsShowsHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"FOLDER", "AGENT", "CONTEXT", "~/Projects/sling-workspace", "sling-coder", "pointer"} {
+	for _, want := range []string{"FOLDER", "AGENT", "CONTEXT", "SESSIONS 7D", "~/Projects/sling-workspace", "sling-coder", "pointer", "14"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in:\n%s", want, out)
 		}

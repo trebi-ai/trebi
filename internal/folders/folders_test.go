@@ -295,6 +295,61 @@ func TestAgentStates(t *testing.T) {
 	}
 }
 
+func TestSessions7d(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	folder := newFolder(t)
+	link := addTestLink(t, f, folder, "sling-coder", folders.ContextPointer)
+	now := time.Now().UTC()
+	insert := func(at time.Time) {
+		t.Helper()
+		if _, err := f.st.DB().Exec(`INSERT INTO folder_sessions (folder_id, app, at) VALUES (?,?,?)`,
+			link.ID, "claude", at.Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(now.AddDate(0, 0, -8))
+	insert(now.Add(-time.Hour))
+	got, err := f.svc.Get(ctx, f.ws1.ID, link.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Sessions7d != 1 {
+		t.Fatalf("Get sessions_7d = %d, want 1", got.Sessions7d)
+	}
+	list, _, err := f.svc.List(ctx, folders.ListOpts{WorkspaceID: f.ws1.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Sessions7d != 1 {
+		t.Fatalf("List sessions_7d = %+v, want 1", list)
+	}
+}
+
+func TestPruneSessions(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	folder := newFolder(t)
+	link := addTestLink(t, f, folder, "sling-coder", folders.ContextPointer)
+	now := time.Now().UTC()
+	for _, at := range []time.Time{now.AddDate(0, 0, -31), now.AddDate(0, 0, -10)} {
+		if _, err := f.st.DB().Exec(`INSERT INTO folder_sessions (folder_id, app, at) VALUES (?,?,?)`,
+			link.ID, "claude", at.Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := f.svc.PruneSessions(ctx, now.AddDate(0, 0, -30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("pruned = %d, want 1", n)
+	}
+	if left := countFolderSessions(t, f, link.ID); left != 1 {
+		t.Fatalf("left = %d, want 1", left)
+	}
+}
+
 func TestFolderEvents(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
