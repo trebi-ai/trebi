@@ -18,6 +18,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/ext"
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/alerts"
@@ -35,7 +36,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/decisions"
 	"github.com/trebi-ai/trebi/internal/decisions/policies"
 	"github.com/trebi-ai/trebi/internal/dispatch"
-	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/githublink"
@@ -305,12 +305,12 @@ func New(st *store.Store, opts Options) *Server {
 	s.artifacts = artifacts.NewService(st, artBlobs, r, ws, artCfg).
 		WithContinuer(artContinuer{s}).WithOperations(connectors.NewOperations(s.connectors, r, opAsker{s}, nil, nil)).
 		WithSchedule(s.sched).WithAlerts(s.alerts).WithJournal(jr)
-	s.bindElements()
 	if key, err := artifacts.LoadLinkKey(home.ArtifactLinkKeyPath()); err != nil {
 		s.log.Error("artifacts.link_key", "err", err)
-	} else {
-		s.artifacts.WithLinker(artifacts.NewLinker(key))
+	} else if _, err := s.artifacts.WithHost(key); err != nil {
+		s.log.Error("artifacts.host", "err", err)
 	}
+	s.bindElements()
 	s.email.WithArtifacts(s.artifacts)
 	ws.WithReportLayouts(s.artifacts)
 	s.decisions = decisions.NewService(st, artBlobs, func() config.DecisionsConfig {

@@ -8,7 +8,6 @@ require (
 	github.com/BurntSushi/toml v1.5.0
 	github.com/adrg/frontmatter v0.2.0
 	github.com/dop251/goja v0.0.0-20260806115107-493f22071ef6
-	github.com/evanw/esbuild v0.28.2
 	github.com/flynn/noise v1.1.0
 	github.com/fsnotify/fsnotify v1.9.0
 	github.com/google/jsonschema-go v0.4.4
@@ -29,7 +28,7 @@ require (
 	github.com/trebi-ai/agent-toolbed v0.1.1
 	github.com/trebi-ai/agent-visor v0.12.0
 	github.com/trebi-ai/agent-wire v0.20.0
-	github.com/trebi-ai/trebi-artifacts v1.9.0
+	github.com/trebi-ai/trebi-artifacts v1.10.1
 	github.com/urfave/cli/v3 v3.11.0
 	github.com/yuin/goldmark-alert v1.0.1
 	github.com/yuin/goldmark/v2 v2.1.6
@@ -61,6 +60,7 @@ require (
 	github.com/creack/pty v1.1.24 // indirect
 	github.com/ebitengine/purego v0.8.4 // indirect
 	github.com/erikgeiser/coninput v0.0.0-20211004153227-1c3628e74d0f // indirect
+	github.com/evanw/esbuild v0.28.2 // indirect
 	github.com/go-ole/go-ole v1.2.6 // indirect
 	github.com/gorilla/css v1.0.1 // indirect
 	github.com/hinshun/vt10x v0.0.0-20220301184237-5011da428d02 // indirect

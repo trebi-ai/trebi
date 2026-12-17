@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	core "github.com/trebi-ai/trebi-artifacts"
-	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/schedule"
 )
 
@@ -35,14 +34,6 @@ func TestFileMIME(t *testing.T) {
 	}
 }
 
-type fakeMajors map[string]bool
-
-func (f fakeMajors) Has(lib, major string) bool { return f[lib+"@"+major] }
-
-func (f fakeMajors) ReadFile(string, string) ([]byte, error) { return nil, ErrNotFound }
-
-func (f fakeMajors) Preload(string) (elements.Preload, bool) { return elements.Preload{}, false }
-
 func TestManifestElementsMajor(t *testing.T) {
 	t.Parallel()
 	put := func(s *Service, elements string) error {
@@ -50,7 +41,7 @@ func TestManifestElementsMajor(t *testing.T) {
 		_, err := putFiles(t, s, PutOpts{Files: []FileInput{{Path: "index.html", Data: []byte("<p>1</p>")}, {Path: "trebi.json", Data: []byte(m)}}})
 		return err
 	}
-	s := newTestService(t, nil, nil).WithElements(fakeMajors{"elements@1": true})
+	s := newTestService(t, nil, nil).WithElements(testLibrary(t, nil))
 	if err := put(s, "1"); err != nil {
 		t.Fatalf("major 1: %v", err)
 	}

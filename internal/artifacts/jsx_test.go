@@ -379,9 +379,7 @@ func testImportMap() ImportMap {
 
 func newJSXService(t *testing.T) *Service {
 	t.Helper()
-	s := newTestService(t, nil, nil).WithJSX(NewJSXBuilder(testImportMap()))
-	s.WithLinker(NewLinker([]byte("0123456789abcdef0123456789abcdef")))
-	return s
+	return newTestService(t, nil, nil).WithJSX(NewJSXBuilder(testImportMap()))
 }
 
 func buildSHA(t *testing.T, s *Service, id string, n int) string {

@@ -1,7 +1,6 @@
 package artifacts
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -553,7 +552,7 @@ func newBridgeRig(t *testing.T, jobs Jobs, o Origin, manifest string) *bridgeRig
 	t.Helper()
 	src := &fakeSources{}
 	r := &bridgeRig{ops: src, now: time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)}
-	r.s = newTestService(t, nil, jobs).WithOperations(src).WithAlerts(&fakeAlerts{}).WithLinker(NewLinker(bytes.Repeat([]byte{7}, 32)))
+	r.s = newTestService(t, nil, jobs).WithOperations(src).WithAlerts(&fakeAlerts{})
 	r.s.now = func() time.Time { return r.now }
 	v, err := putApp(t, r.s, o, manifest)
 	mustNoErr(t, err)
