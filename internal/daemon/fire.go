@@ -98,42 +98,11 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 		if gateSkip {
 			return
 		}
-		convID, convKey := "", ""
-		if c.Conversations != nil {
-			if id, err := c.Conversations.EnsureForChannel(ctx, r.WorkspaceID, r.JobID,
-				conversations.Address{Connector: conversations.ChannelEmail, Room: "report:" + r.JobID}); err == nil {
-				if conv, err := c.Conversations.Get(ctx, id); err == nil {
-					convID, convKey = conv.ID, conv.Key
-				}
-			}
-		}
-		d := j.LaunchDefaultsOn(kit, rt.Harness)
-		cwd := d.WorkingDir
-		if cwd == "" {
-			cwd = dirOf(path)
-		}
-		lopts := runs.LaunchOpts{
-			CreateOpts: runs.CreateOpts{
-				WorkspaceID: r.WorkspaceID, JobID: r.JobID, JobName: r.JobName, Kind: j.Kind,
-				Reason: runs.ReasonReport, Harness: d.Harness, BackupFor: rt.BackupFor, Model: d.Model,
-				ConversationID: convID, ConversationKey: convKey,
-				MaxDurationMS: d.MaxDurationMS, IdleTimeoutMS: d.IdleTimeoutMS,
-				KeepAliveMS: d.KeepAliveMS, NudgeMS: d.NudgeMS,
-				WorkingDir: cwd, Runtime: j.Runtime, FolderEnv: d.FolderEnv,
-			},
-			Wake: &runs.WakeOpts{Message: block}, Memory: c.memoryLaunch(ctx, r.WorkspaceID, j), StateDecl: j.State,
-			Kit: kit, JobSkills: j.Skills, JobConnectors: j.Connectors, JobSend: j.ConnectorSend,
-			IfRunning: d.IfRunning, Env: d.Env, Effort: d.Effort, Routed: true,
-			Hot: &runs.HotInput{FromNotes: true},
-		}
-		_, _, err = c.Runs.CreateAndLaunch(ctx, lopts)
-		if errors.Is(err, runs.ErrRunActive) {
-			c.queueFire(ctx, &lopts)
-		} else if errors.Is(err, secrets.ErrSourceLocked) {
-			c.queueFireBlocked(ctx, &lopts, dispatch.BlockSecretsLocked)
-		} else if errors.Is(err, runs.ErrToolsMissing) {
-			c.queueFireBlocked(ctx, &lopts, dispatch.BlockToolsMissing)
-		} else if errors.Is(err, runs.ErrJobArchived) {
+		_, _, err = c.launchAgentWake(ctx, agentWake{
+			WorkspaceID: r.WorkspaceID, AgentID: r.JobID, Reason: runs.ReasonReport,
+			Message: block, Connector: dispatch.ConnectorSchedule,
+		})
+		if errors.Is(err, runs.ErrJobArchived) {
 			c.log.Debug("report fire skipped: archived", "job", r.JobName)
 		} else if err != nil {
 			c.log.Warn("report fire", "job", r.JobName, "error", err)
@@ -209,17 +178,17 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 	}
 	run, _, err := c.Runs.CreateAndLaunch(ctx, lopts)
 	if errors.Is(err, runs.ErrRunActive) {
-		c.queueFire(ctx, &lopts)
+		c.queueFire(ctx, &lopts, dispatch.ConnectorSchedule)
 		c.markFired(ctx, r)
 		return
 	}
 	if errors.Is(err, secrets.ErrSourceLocked) {
-		c.queueFireBlocked(ctx, &lopts, dispatch.BlockSecretsLocked)
+		c.queueFireBlocked(ctx, &lopts, dispatch.BlockSecretsLocked, dispatch.ConnectorSchedule)
 		c.markFired(ctx, r)
 		return
 	}
 	if errors.Is(err, runs.ErrToolsMissing) {
-		c.queueFireBlocked(ctx, &lopts, dispatch.BlockToolsMissing)
+		c.queueFireBlocked(ctx, &lopts, dispatch.BlockToolsMissing, dispatch.ConnectorSchedule)
 		c.markFired(ctx, r)
 		return
 	}
@@ -247,35 +216,146 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 	c.markFired(ctx, r)
 }
 
-// queueFire puts a schedule fire in the queue behind the live run of its
-// job. The when: gate already ran, so the row holds the gated prompt. A full
-// queue drops the fire and raises the flood alert.
-func (c *ControlPlane) queueFire(ctx context.Context, lopts *runs.LaunchOpts) {
-	err := c.queue.Enqueue(ctx, lopts.QueueItem(dispatch.ConnectorSchedule))
-	if errors.Is(err, dispatch.ErrLaneFull) {
-		c.raiseFlood(ctx, lopts.WorkspaceID, lopts.JobName, dispatch.ConnectorSchedule)
-		return
-	}
-	if err != nil {
-		c.log.Warn("schedule queue", "job", lopts.JobName, "error", err)
-	}
-}
-
-// queueFireBlocked queues a schedule fire as a blocked row. The row waits
-// for the reason to clear, and the drain loop then releases it.
-func (c *ControlPlane) queueFireBlocked(ctx context.Context, lopts *runs.LaunchOpts, reason dispatch.BlockReason) {
-	item := lopts.QueueItem(dispatch.ConnectorSchedule)
+// queueFire puts a schedule or follow-up fire in the queue behind the live
+// run of its job. The when: gate already ran, so the row holds the gated
+// prompt. A full queue drops the fire and raises the flood alert.
+func (c *ControlPlane) queueFire(ctx context.Context, lopts *runs.LaunchOpts, connector string) (string, error) {
+	item := lopts.QueueItem(connector)
 	if err := c.queue.Enqueue(ctx, item); err != nil {
 		if errors.Is(err, dispatch.ErrLaneFull) {
-			c.raiseFlood(ctx, lopts.WorkspaceID, lopts.JobName, dispatch.ConnectorSchedule)
-			return
+			c.raiseFlood(ctx, lopts.WorkspaceID, lopts.JobName, connector)
+		} else {
+			c.log.Warn("schedule queue", "job", lopts.JobName, "error", err)
 		}
-		c.log.Warn("schedule queue", "job", lopts.JobName, "error", err)
-		return
+		return "", err
+	}
+	return item.ID, nil
+}
+
+// queueFireBlocked queues a schedule or follow-up fire as a blocked row. The
+// row waits for the reason to clear, and the drain loop then releases it.
+func (c *ControlPlane) queueFireBlocked(ctx context.Context, lopts *runs.LaunchOpts, reason dispatch.BlockReason, connector string) (string, error) {
+	item := lopts.QueueItem(connector)
+	if err := c.queue.Enqueue(ctx, item); err != nil {
+		if errors.Is(err, dispatch.ErrLaneFull) {
+			c.raiseFlood(ctx, lopts.WorkspaceID, lopts.JobName, connector)
+		} else {
+			c.log.Warn("schedule queue", "job", lopts.JobName, "error", err)
+		}
+		return "", err
 	}
 	if err := c.queue.MarkBlocked(ctx, item.ID, reason); err != nil {
 		c.log.Warn("schedule block", "job", lopts.JobName, "error", err)
 	}
+	return item.ID, nil
+}
+
+// agentWake is one agent (or report) wake built by the schedule and
+// follow-up fire paths.
+type agentWake struct {
+	WorkspaceID, AgentID string
+	Reason               runs.RunReason
+	Message              string
+	FollowUpID           string
+	ContinueLast         bool
+	Connector            string
+}
+
+// followUpContinueMS is the session.continue window of a follow-up: it
+// continues the newest session of the agent with no time limit.
+const followUpContinueMS = int64(365 * 24 * 60 * 60 * 1000)
+
+// launchAgentWake builds and launches one agent wake (or report fire). It
+// returns the run id or the queue item id that holds the wake.
+func (c *ControlPlane) launchAgentWake(ctx context.Context, w agentWake) (runID, queueID string, err error) {
+	row, err := c.Workspaces.JobByID(ctx, w.AgentID)
+	if err != nil {
+		return "", "", err
+	}
+	if row.WorkspaceID != w.WorkspaceID {
+		return "", "", fmt.Errorf("job %s is not in workspace %s", w.AgentID, w.WorkspaceID)
+	}
+	j := c.parseJob(ctx, *row)
+	if j == nil {
+		return "", "", fmt.Errorf("parse job %s", row.Name)
+	}
+	kit := c.Workspaces.OwnerKit(ctx, w.WorkspaceID, row.Name)
+	rt := c.route(ctx, pauses.RouteOpts{WorkspaceID: w.WorkspaceID, JobID: row.ID, Kind: j.Kind, Harness: j.ResolvedHarness(kit)}, j, kit)
+	d := j.LaunchDefaultsOn(kit, rt.Harness)
+	cwd := d.WorkingDir
+	if cwd == "" {
+		cwd = dirOf(row.Path)
+	}
+	convID, convKey := "", ""
+	var continueMS int64
+	var coalesce string
+	switch {
+	case w.Reason == runs.ReasonReport:
+		if c.Conversations != nil {
+			if id, err := c.Conversations.EnsureForChannel(ctx, w.WorkspaceID, row.ID,
+				conversations.Address{Connector: conversations.ChannelEmail, Room: "report:" + row.ID}); err == nil {
+				if conv, err := c.Conversations.Get(ctx, id); err == nil {
+					convID, convKey = conv.ID, conv.Key
+				}
+			}
+		}
+	case w.ContinueLast:
+		if err := c.Store.DB().QueryRowContext(ctx, `SELECT id, key FROM conversations
+			WHERE workspace_id = ? AND operator_id = ? ORDER BY COALESCE(last_activity_at, created_at) DESC, id DESC LIMIT 1`,
+			w.WorkspaceID, row.ID).Scan(&convID, &convKey); err == nil && convKey != "" {
+			continueMS = followUpContinueMS
+			coalesce = w.Message
+		} else {
+			convID, convKey = "", ""
+		}
+	}
+	kind := j.Kind
+	if kind == "" {
+		kind = runs.KindAgent
+	}
+	var hot *runs.HotInput
+	switch w.Reason {
+	case runs.ReasonReport:
+		hot = &runs.HotInput{FromNotes: true}
+	case runs.ReasonFollowUp:
+		hot = &runs.HotInput{Text: w.Message}
+	}
+	lopts := runs.LaunchOpts{
+		CreateOpts: runs.CreateOpts{
+			WorkspaceID: w.WorkspaceID, JobID: row.ID, JobName: row.Name, Kind: kind,
+			Reason: w.Reason, Harness: d.Harness, BackupFor: rt.BackupFor, Model: d.Model,
+			ConversationID: convID, ConversationKey: convKey,
+			MaxDurationMS: d.MaxDurationMS, IdleTimeoutMS: d.IdleTimeoutMS,
+			KeepAliveMS: d.KeepAliveMS, NudgeMS: d.NudgeMS,
+			WorkingDir: cwd, Runtime: j.Runtime, FolderEnv: d.FolderEnv,
+			FollowUpID: w.FollowUpID,
+		},
+		Wake: &runs.WakeOpts{Message: w.Message}, CoalesceText: coalesce,
+		Conversation: convKey != "", ContinueMS: continueMS,
+		Memory: c.memoryLaunch(ctx, w.WorkspaceID, j), StateDecl: j.State,
+		Kit: kit, JobSkills: j.Skills, JobConnectors: j.Connectors, JobSend: j.ConnectorSend,
+		IfRunning: d.IfRunning, Env: d.Env, Effort: d.Effort, Routed: true, Hot: hot,
+	}
+	run, _, lerr := c.Runs.CreateAndLaunch(ctx, lopts)
+	switch {
+	case errors.Is(lerr, runs.ErrRunActive):
+		qid, qerr := c.queueFire(ctx, &lopts, w.Connector)
+		if qerr != nil {
+			return "", qid, qerr
+		}
+		return "", qid, nil
+	case errors.Is(lerr, secrets.ErrSourceLocked):
+		qid, qerr := c.queueFireBlocked(ctx, &lopts, dispatch.BlockSecretsLocked, w.Connector)
+		return "", qid, qerr
+	case errors.Is(lerr, runs.ErrToolsMissing):
+		qid, qerr := c.queueFireBlocked(ctx, &lopts, dispatch.BlockToolsMissing, w.Connector)
+		return "", qid, qerr
+	case errors.Is(lerr, runs.ErrJobArchived):
+		return "", "", lerr
+	case lerr != nil:
+		return "", "", lerr
+	}
+	return run.ID, "", nil
 }
 
 // raiseFlood opens one inbox item for a job whose queue is full. The alert

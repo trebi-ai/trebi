@@ -474,7 +474,7 @@ func newFixture(t *testing.T) *fixture {
 			"ag-"+n, "ws1", n, "agents/"+n+"/AGENT.md", "agent", now); err != nil {
 			t.Fatal(err)
 		}
-		a := workspaces.TeamAgent{ID: "ag-" + n, Name: n, Description: n}
+		a := workspaces.TeamAgent{ID: "ag-" + n, WorkspaceID: "ws1", Name: n, Description: n}
 		if n == "ops" {
 			a.Team = &job.TeamYAML{CanAsk: []string{"legal"}}
 		}

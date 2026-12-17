@@ -175,6 +175,7 @@ func (s *Service) ChainLimits(ctx context.Context, wsID string) (ChainLimits, bo
 // TeamAgent is one agent as other agents see it: the fields an ask checks.
 type TeamAgent struct {
 	ID          string
+	WorkspaceID string
 	Name        string // short name
 	Description string
 	Team        *job.TeamYAML
@@ -203,7 +204,7 @@ func teamAgents(rows []JobRow) []TeamAgent {
 		if row.Kind != "agent" {
 			continue
 		}
-		a := TeamAgent{ID: row.ID, Name: row.Name, ParseError: row.ParseError, Disabled: !row.Active, Archived: row.ArchivedAt != ""}
+		a := TeamAgent{ID: row.ID, WorkspaceID: row.WorkspaceID, Name: row.Name, ParseError: row.ParseError, Disabled: !row.Active, Archived: row.ArchivedAt != ""}
 		if j, err := job.ParseFile(row.Path); err == nil && j != nil {
 			a.Description = j.Description
 			a.Team = j.Team

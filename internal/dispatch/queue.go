@@ -93,6 +93,7 @@ func (item *QueueItem) PromptVars() map[string]string {
 const (
 	ConnectorManual   = "manual"
 	ConnectorSchedule = "schedule"
+	ConnectorFollowUp = "follow_up"
 	ConnectorChain    = "chain"
 )
 
@@ -112,6 +113,8 @@ type LaunchRequest struct {
 	Routed bool `json:"routed,omitempty"`
 	// PreviousRunID is the run that a limit stopped. The new run follows it.
 	PreviousRunID string `json:"previous_run_id,omitempty"`
+	// FollowUpID is the follow-up that started this launch.
+	FollowUpID string `json:"follow_up_id,omitempty"`
 }
 
 // LaunchEvent is the stored event of a run that a person starts from it.

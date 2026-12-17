@@ -154,6 +154,7 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "journal", where: byWS, drop: []string{"seq"}},
 	{name: "questions", where: byWS},
 	{name: "question_messages", where: inQuestions},
+	{name: "follow_ups", where: byWS},
 	// Only workspace templates move. The path is local, and the next sync writes it again. The folder of an installed template stays on the source.
 	{name: "templates", where: byWS + ` AND source != 'installed'`, clear: map[string]any{"path": ""}},
 	{name: "template_offers", where: `agent_id IN (SELECT id FROM job_index WHERE workspace_id = ?)`},
@@ -176,6 +177,7 @@ var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written in
 	{"harness_usage", "harness setup is per machine"},
 	{"pauses", "pauses hold the runs of one machine"},
 	{"pause_misses", "pauses hold the runs of one machine"},
+	{"folder_links", "folder links are per machine"},
 	{"machines", "the machine list of the source"},
 	{"machine_links", "links are per machine"},
 	{"mobile_clients", "phones pair with one machine"},
