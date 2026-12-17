@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -32,7 +33,7 @@ const DefaultLinkTTL = 12 * time.Hour
 const linkKeyBytes = 32
 
 // cdnHosts are the script, style and font hosts that a page may use.
-const cdnHosts = "https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com https://cdn.tailwindcss.com https://fonts.googleapis.com https://fonts.gstatic.com"
+const cdnHosts = "https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com https://cdn.tailwindcss.com https://fonts.googleapis.com https://fonts.gstatic.com https://code.jquery.com https://cdn.plot.ly"
 
 // Cap is what a content link signs: one version of one artifact, for one
 // viewer, until Expires.
@@ -186,9 +187,15 @@ func (s *Service) Link(ctx context.Context, id string, n int, viewer string, ttl
 	return Link{URL: u, Entry: v.Entry, ExpiresAt: exp}, nil
 }
 
+// OpenOpts are the serve-time options of a content link.
+type OpenOpts struct {
+	// Theme sets the theme of a plain HTML page: "light" or "dark".
+	Theme string
+}
+
 // OpenLink returns one file of the version that token names. An empty path
-// is the entry file.
-func (s *Service) OpenLink(ctx context.Context, token, path string) (io.ReadCloser, File, Cap, error) {
+// is the entry file. A plain HTML page gets the theme of o.
+func (s *Service) OpenLink(ctx context.Context, token, path string, o OpenOpts) (io.ReadCloser, File, Cap, error) {
 	if s.linker == nil {
 		return nil, File{}, Cap{}, ErrBadCap
 	}
@@ -216,7 +223,52 @@ func (s *Service) OpenLink(ctx context.Context, token, path string) (io.ReadClos
 	if err != nil {
 		return nil, File{}, Cap{}, err
 	}
+	if o.Theme != "" && strings.HasPrefix(f.MIME, "text/html") && f.SizeBytes <= maxBoardPage {
+		body, err := io.ReadAll(io.LimitReader(rc, maxBoardPage+1))
+		rc.Close()
+		if err != nil {
+			return nil, File{}, Cap{}, err
+		}
+		if len(body) > maxBoardPage {
+			return io.NopCloser(bytes.NewReader(body)), f, c, nil
+		}
+		if themed, ok := themeHTML(body, o.Theme); ok {
+			body = themed
+			sum := sha256.Sum256(body)
+			f.SHA256, f.SizeBytes = hex.EncodeToString(sum[:]), int64(len(body))
+		}
+		return io.NopCloser(bytes.NewReader(body)), f, c, nil
+	}
 	return rc, f, c, nil
+}
+
+// trebiScriptSrc matches a script tag whose src ends in trebi.js. That
+// script sets the theme itself.
+var trebiScriptSrc = regexp.MustCompile(`(?i)<script\b[^>]*\bsrc\s*=\s*["']?([^\s"'>]*trebi\.js)["']?`)
+
+// themeHTML adds data-theme to the <html> tag of a plain page. It reports
+// false when the page has no <html> tag, names a theme already, or loads
+// trebi.js.
+func themeHTML(body []byte, theme string) ([]byte, bool) {
+	lower := bytes.ToLower(body)
+	i := bytes.Index(lower, []byte("<html"))
+	if i < 0 {
+		return nil, false
+	}
+	j := bytes.IndexByte(lower[i:], '>')
+	if j < 0 {
+		return nil, false
+	}
+	if bytes.Contains(lower[i:i+j], []byte("data-theme")) || trebiScriptSrc.Match(body) {
+		return nil, false
+	}
+	out := make([]byte, 0, len(body)+len(theme)+16)
+	out = append(out, body[:i+len("<html")]...)
+	out = append(out, ` data-theme="`...)
+	out = append(out, theme...)
+	out = append(out, '"')
+	out = append(out, body[i+len("<html"):]...)
+	return out, true
 }
 
 // isPage reports whether version v is a React page that Trebi builds.

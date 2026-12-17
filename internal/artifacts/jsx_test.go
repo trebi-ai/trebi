@@ -260,7 +260,7 @@ func TestPutJSXBundle(t *testing.T) {
 	if err != nil || !strings.HasSuffix(l.URL, "/") {
 		t.Fatalf("link = %+v, %v", l, err)
 	}
-	rc, _, _, err := s.OpenLink(context.Background(), strings.Split(l.URL, "/")[2], buildJS)
+	rc, _, _, err := s.OpenLink(context.Background(), strings.Split(l.URL, "/")[2], buildJS, OpenOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestOpenLinkJSX(t *testing.T) {
 	}
 	tok := strings.Split(l.URL, "/")[2]
 	read := func(p string) (string, File, error) {
-		rc, f, _, err := s.OpenLink(ctx, tok, p)
+		rc, f, _, err := s.OpenLink(ctx, tok, p, OpenOpts{})
 		if err != nil {
 			return "", File{}, err
 		}
@@ -322,7 +322,7 @@ func TestOpenLinkJSXBuildsOldVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, _ := s.Link(ctx, v.ArtifactID, 0, "ui", 0)
-	rc, _, _, err := s.OpenLink(ctx, strings.Split(l.URL, "/")[2], buildJS)
+	rc, _, _, err := s.OpenLink(ctx, strings.Split(l.URL, "/")[2], buildJS, OpenOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -773,7 +773,12 @@ func (s *Server) contentLinks(w http.ResponseWriter, r *http.Request, token, p s
 		writeErr(w, http.StatusBadRequest, "validation", "bad host")
 		return
 	}
-	rc, f, _, err := s.artifacts.OpenLink(r.Context(), token, p)
+	var o artifacts.OpenOpts
+	switch theme := r.URL.Query().Get("theme"); theme {
+	case "light", "dark":
+		o.Theme = theme
+	}
+	rc, f, _, err := s.artifacts.OpenLink(r.Context(), token, p, o)
 	if err != nil {
 		writeArtifactErr(w, err)
 		return

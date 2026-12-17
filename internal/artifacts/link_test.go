@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -102,6 +103,9 @@ func TestContentCSP(t *testing.T) {
 		if !strings.Contains(dirs["script-src"], h) {
 			t.Errorf("script-src misses %s", h)
 		}
+		if !strings.Contains(dirs["style-src"], h) || !strings.Contains(dirs["font-src"], h) {
+			t.Errorf("style-src or font-src misses %s: %v", h, dirs)
+		}
 	}
 	if strings.Contains(dirs["img-src"], "https://") {
 		t.Errorf("img-src = %q", dirs["img-src"])
@@ -140,7 +144,7 @@ func TestOpenLinkPopups(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		rc, f, _, err := s.OpenLink(ctx, strings.Split(l.URL, "/")[2], path)
+		rc, f, _, err := s.OpenLink(ctx, strings.Split(l.URL, "/")[2], path, OpenOpts{})
 		if err != nil {
 			t.Fatalf("%q: %v", path, err)
 		}
@@ -182,7 +186,7 @@ func TestOpenLinkDocViewer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rc, f, _, err := s.OpenLink(ctx, strings.Split(l.URL, "/")[2], "")
+	rc, f, _, err := s.OpenLink(ctx, strings.Split(l.URL, "/")[2], "", OpenOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +222,7 @@ func TestOpenLinkDocViewer(t *testing.T) {
 	if l, err = s.Link(ctx, rv.ArtifactID, 0, "ui", 0); err != nil {
 		t.Fatal(err)
 	}
-	if rc, _, _, err = s.OpenLink(ctx, strings.Split(l.URL, "/")[2], ""); err != nil {
+	if rc, _, _, err = s.OpenLink(ctx, strings.Split(l.URL, "/")[2], "", OpenOpts{}); err != nil {
 		t.Fatal(err)
 	}
 	body, _ = io.ReadAll(rc)
@@ -254,7 +258,7 @@ func TestOpenLinkCanvas(t *testing.T) {
 		body   string
 		frames bool
 	}{"": {viewer, true}, CanvasEntry: {plan, false}, "boards/a.html": {board, false}} {
-		rc, f, _, err := s.OpenLink(ctx, tok, path)
+		rc, f, _, err := s.OpenLink(ctx, tok, path, OpenOpts{})
 		if err != nil {
 			t.Fatalf("%q: %v", path, err)
 		}
@@ -265,7 +269,7 @@ func TestOpenLinkCanvas(t *testing.T) {
 			t.Errorf("%q: %q %+v", path, body, f)
 		}
 	}
-	if _, _, _, err := s.OpenLink(ctx, tok, DocEntry); !errors.Is(err, ErrNotFound) {
+	if _, _, _, err := s.OpenLink(ctx, tok, DocEntry, OpenOpts{}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("doc.md of a canvas: %v", err)
 	}
 }
@@ -286,7 +290,7 @@ func TestOpenLink(t *testing.T) {
 	}
 	tok := strings.Split(l.URL, "/")[2]
 	for path, want := range map[string]string{"": "<p>1</p>", "web/app.js": "a"} {
-		rc, f, c, err := s.OpenLink(ctx, tok, path)
+		rc, f, c, err := s.OpenLink(ctx, tok, path, OpenOpts{})
 		if err != nil || c.ArtifactID != v.ArtifactID || c.N != 1 || f.SizeBytes != int64(len(want)) {
 			t.Fatalf("%q: %+v %+v %v", path, f, c, err)
 		}
@@ -296,10 +300,74 @@ func TestOpenLink(t *testing.T) {
 			t.Errorf("%q: an app page gets no board script: %q", path, body)
 		}
 	}
-	if _, _, _, err := s.OpenLink(ctx, tok, "nope"); !errors.Is(err, ErrNotFound) {
+	if _, _, _, err := s.OpenLink(ctx, tok, "nope", OpenOpts{}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing: %v", err)
 	}
 	if _, err := s.Link(ctx, v.ArtifactID, 9, "ui", 0); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing version: %v", err)
+	}
+}
+
+// TestOpenLinkTheme sets data-theme on a plain page at serve time.
+func TestOpenLinkTheme(t *testing.T) {
+	t.Parallel()
+	s := NewService(openStore(t), NewBlobs(t.TempDir(), 8<<20), nil, nil,
+		Config{MaxBytes: 8 << 20, KeepVersions: 3}).WithLinker(NewLinker(bytes.Repeat([]byte{5}, 32)))
+	big := append([]byte("<html>"), bytes.Repeat([]byte("x"), maxBoardPage)...)
+	cases := []struct {
+		name  string
+		files []FileInput
+		path  string
+		theme string
+		want  string
+	}{
+		{name: "plain page", files: []FileInput{{Path: "index.html", Data: []byte("<html lang=\"en\"><body>x</body></html>")}},
+			theme: "dark", want: "<html data-theme=\"dark\" lang=\"en\"><body>x</body></html>"},
+		{name: "trebi.js sets its own theme", files: []FileInput{{Path: "index.html",
+			Data: []byte("<html><head><script src=\"/_t/elements@1/trebi.js\"></script></head><body></body></html>")}},
+			theme: "dark", want: "<html><head><script src=\"/_t/elements@1/trebi.js\"></script></head><body></body></html>"},
+		{name: "a page with a theme", files: []FileInput{{Path: "index.html", Data: []byte("<html data-theme=\"light\" lang=\"en\"></html>")}},
+			theme: "dark", want: "<html data-theme=\"light\" lang=\"en\"></html>"},
+		{name: "a style sheet", files: []FileInput{{Path: "a.css", Data: []byte("<html>")}},
+			theme: "dark", want: "<html>"},
+		{name: "no theme", files: []FileInput{{Path: "index.html", Data: []byte("<html lang=\"en\"></html>")}},
+			want: "<html lang=\"en\"></html>"},
+		{name: "a page over the limit", files: []FileInput{{Path: "index.html", Data: big}},
+			theme: "dark", want: string(big)},
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			v, err := putFiles(t, s, PutOpts{Name: fmt.Sprintf("theme-%d", i), Files: c.files})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			l, err := s.Link(ctx, v.ArtifactID, 0, "ui", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tok := strings.Split(l.URL, "/")[2]
+			rc, f, _, err := s.OpenLink(ctx, tok, c.path, OpenOpts{Theme: c.theme})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(rc)
+			rc.Close()
+			if string(body) != c.want {
+				t.Fatalf("body = %q, want %q", body, c.want)
+			}
+			sum := sha256.Sum256(body)
+			if f.SHA256 != hex.EncodeToString(sum[:]) || f.SizeBytes != int64(len(body)) {
+				t.Errorf("file = %+v, body is %d bytes", f, len(body))
+			}
+			src, stored, err := s.OpenFile(ctx, v.ArtifactID, 0, c.files[0].Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src.Close()
+			if changed := string(c.files[0].Data) != c.want; changed == (f.SHA256 == stored.SHA256) {
+				t.Errorf("changed = %v but stored sha %s, served sha %s", changed, stored.SHA256, f.SHA256)
+			}
+		})
 	}
 }

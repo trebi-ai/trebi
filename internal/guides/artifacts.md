@@ -63,7 +63,7 @@ A person opens a page through a content link, `/a/<cap>/`. The link holds a sign
 
 The page runs in a sandbox with no origin. Use relative paths to load the other files of the bundle: `<script src="app.js">`, `<link href="styles.css">`, `<img src="assets/logo.svg">`.
 
-- Scripts, styles, and fonts can load from these hosts: `cdnjs.cloudflare.com`, `cdn.jsdelivr.net`, `unpkg.com`, `cdn.tailwindcss.com`, `fonts.googleapis.com`, and `fonts.gstatic.com`. Images and media load only from `data:`, `blob:`, and the files of the bundle.
+- Scripts, styles, and fonts can load from these hosts: `cdnjs.cloudflare.com`, `cdn.jsdelivr.net`, `unpkg.com`, `cdn.tailwindcss.com`, `fonts.googleapis.com`, `fonts.gstatic.com`, `code.jquery.com`, and `cdn.plot.ly`. Images and media load only from `data:`, `blob:`, and the files of the bundle.
 - `fetch` and `XMLHttpRequest` reach only the files of the bundle. The page cannot call another host, submit a form, or open a frame.
 - The folder `/_t/` of the daemon is allowed for the libraries that Trebi serves. See "Elements".
 
