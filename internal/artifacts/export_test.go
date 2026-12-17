@@ -325,3 +325,26 @@ func testCharts(t *testing.T) *chart.Renderer {
 type noBundle struct{}
 
 func (noBundle) ReadFile(string, string) ([]byte, error) { return nil, ErrNotFound }
+
+// unzipAll reads each file of a zip into a map.
+func unzipAll(t *testing.T, data []byte) map[string]string {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[f.Name] = string(b)
+	}
+	return out
+}
