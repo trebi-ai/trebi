@@ -18,6 +18,8 @@ import (
 	"github.com/urfave/cli/v3"
 
 	core "github.com/trebi-ai/trebi-artifacts"
+	artcli "github.com/trebi-ai/trebi-artifacts/cli"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/request"
 )
@@ -30,7 +32,7 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 	return &cli.Command{
 		Name:  "artifact",
 		Usage: "save, read, and send the documents that agents and jobs make",
-		Commands: []*cli.Command{
+		Commands: append([]*cli.Command{
 			{
 				Name:    "ls",
 				Aliases: []string{"list"},
@@ -297,8 +299,25 @@ func artifactCommand() *cli.Command { //nolint:funlen // static command table
 				Flags:     []cli.Flag{ws(), &cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "confirm the delete"}},
 				Action:    runArtifactRemove,
 			},
-		},
+		}, artifactFolderCommands()...),
 	}
+}
+
+// artifactFolderCommands mounts the stateless check and build of the
+// trebi-artifacts CLI under trebi artifact. They read a folder and write a
+// folder, so they run with the daemon down and have no route.
+func artifactFolderCommands() []*cli.Command {
+	lib, err := elements.New(elements.FS())
+	if err != nil {
+		return nil
+	}
+	var out []*cli.Command
+	for _, c := range artcli.Commands(artcli.Options{Name: "artifact", Elements: lib}) {
+		if c.Name == "check" || c.Name == "build" {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // artifactArg reads <artifact>[@n] into a ref and a version.

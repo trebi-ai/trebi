@@ -336,7 +336,7 @@ The CLI is a thin API client. It holds no business logic and never touches the s
 - Client resolution order is fixed: linked remote workspace → remote sticky context → `TREBI_URL` → local `~/.trebi/api.json`. Remote is workspace context, not a `--remote` flag.
 - Local-only commands (`service install|daemon`) fail fast when the sticky context is remote.
 - Every read command takes `--json` and passes the API payload through unchanged. Human output uses the shared `newTable`; do not hand-format columns.
-- The offline subset must work with the daemon down: `service install|start|stop|status`, `doctor`, `config validate`, `guide`. Everything else fails with a clear "daemon not running" message.
+- The offline subset must work with the daemon down: `service install|start|stop|status`, `doctor`, `config validate`, `guide`, `artifact check`, and `artifact build`. Everything else fails with a clear "daemon not running" message.
 
 ### Store
 

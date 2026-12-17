@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/urfave/cli/v3"
 )
 
 // artifactServer records the POST bodies of a save or an edit.
@@ -339,6 +341,45 @@ func TestArtifactExportCommand(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(file); string(b) != reply {
 		t.Fatalf("file = %q", b)
+	}
+}
+
+// TestArtifactCheckOffline: artifact check is a stateless command of the
+// trebi-artifacts CLI, so it works with no daemon.
+func TestArtifactCheckOffline(t *testing.T) {
+	t.Setenv("TREBI_RUN_TOKEN", "")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<html><body>ok</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLI(t, nil, "artifact", "check", dir); err != nil {
+		t.Fatalf("check with no daemon: %v", err)
+	}
+	if _, err := runCLI(t, nil, "artifact", "check", dir, "--json"); err != nil {
+		t.Fatalf("check --json with no daemon: %v", err)
+	}
+}
+
+// TestArtifactCommandNames: no two artifact subcommands share a name.
+func TestArtifactCommandNames(t *testing.T) {
+	var artifact *cli.Command
+	for _, c := range NewApp(Options{}).Commands {
+		if c.Name == "artifact" {
+			artifact = c
+			break
+		}
+	}
+	if artifact == nil {
+		t.Fatal("no artifact command")
+	}
+	seen := map[string]bool{}
+	for _, c := range artifact.Commands {
+		for _, name := range append([]string{c.Name}, c.Aliases...) {
+			if seen[name] {
+				t.Fatalf("two artifact subcommands share the name %q", name)
+			}
+			seen[name] = true
+		}
 	}
 }
 

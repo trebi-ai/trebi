@@ -57,6 +57,14 @@ trebi artifact files site@3              # path, size, type
 trebi artifact cat site@3 app.js         # print one file; -o <file> writes it
 ```
 
+Check a folder and build a portable copy. Both are stateless commands of `trebi-artifacts`, so they work with the daemon down:
+
+```bash
+trebi artifact check ./site              # the tier, the kind, the entry, and the files
+trebi artifact check ./site --json
+trebi artifact build ./site --portable -o ./out   # a copy that opens with no host
+```
+
 ## Libraries and links
 
 A person opens a page through a content link, `/a/<cap>/`. The link holds a signed token for one version and works for 12 hours. Print one with `trebi artifact link site@3`; it prints the host link `/h/<cap>/` too. The link needs no login, so share it with care.
