@@ -7,33 +7,29 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/oklog/ulid/v2"
 
+	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 // CommentState is where a thread stands. A user comment that went to the
 // owner agent is sent. The user resolves a thread.
-type CommentState string
+type CommentState = core.CommentState
 
 const (
-	CommentOpen     CommentState = "open"
-	CommentSent     CommentState = "sent"
-	CommentResolved CommentState = "resolved"
+	CommentOpen     = core.CommentOpen
+	CommentSent     = core.CommentSent
+	CommentResolved = core.CommentResolved
 )
-
-func (c CommentState) valid() bool {
-	return c == CommentOpen || c == CommentSent || c == CommentResolved
-}
 
 // Who wrote a comment.
 const (
-	AuthorUser  = "user"
-	AuthorAgent = "agent"
+	AuthorUser  = core.AuthorUser
+	AuthorAgent = core.AuthorAgent
 )
 
 const maxCommentRunes = 8000
@@ -41,22 +37,7 @@ const maxCommentRunes = 8000
 // Comment is one message of a thread on a doc. A top-level comment has an
 // anchor. A reply has a ParentID and the anchor of its parent. Orphaned
 // means that the anchor is not in the doc that the reader looks at.
-type Comment struct {
-	ID             string       `json:"id"`
-	ArtifactID     string       `json:"artifact_id"`
-	Version        int          `json:"version"`
-	ParentID       string       `json:"parent_id,omitempty"`
-	Anchor         Anchor       `json:"anchor"`
-	Text           string       `json:"text"`
-	AuthorKind     string       `json:"author_kind"`
-	Author         string       `json:"author"`
-	State          CommentState `json:"state"`
-	Orphaned       bool         `json:"orphaned"`
-	ConversationID string       `json:"conversation_id,omitempty"`
-	Revision       int64        `json:"revision"`
-	CreatedAt      time.Time    `json:"created_at"`
-	UpdatedAt      time.Time    `json:"updated_at"`
-}
+type Comment = core.Comment
 
 // CommentOpts is one new comment. Version 0 is the newest version. Send
 // hands a comment of the user to the owner agent.
@@ -215,7 +196,7 @@ func (s *Service) comment(ctx context.Context, artifactID, cid string) (Comment,
 // Comments lists the comments of a doc, oldest first. A filter on State keeps
 // the threads in that state with their replies.
 func (s *Service) Comments(ctx context.Context, id string, f CommentFilter) ([]Comment, error) {
-	if f.State != "" && !f.State.valid() {
+	if f.State != "" && !f.State.Valid() {
 		return nil, invalid("state", "must be open, sent, or resolved")
 	}
 	_, _, src, err := s.docAt(ctx, id, f.Version)
@@ -265,7 +246,7 @@ func (s *Service) UpdateComment(ctx context.Context, id, cid string, p CommentPa
 }
 
 func (s *Service) updateComment(ctx context.Context, a Artifact, cid string, p CommentPatch, ifRevision int64, convID string) (Comment, error) {
-	if p.State != nil && !p.State.valid() {
+	if p.State != nil && !p.State.Valid() {
 		return Comment{}, invalid("state", "must be open, sent, or resolved")
 	}
 	if p.Text != nil && strings.TrimSpace(*p.Text) == "" {

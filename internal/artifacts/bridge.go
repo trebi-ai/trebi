@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -21,38 +22,38 @@ import (
 )
 
 // Protocol is the version string of every bridge frame. The contract is
-// testdata/contract/CONTRACT.md.
-const Protocol = "trebi-artifact/1"
+// contract/CONTRACT.md in trebi-artifacts.
+const Protocol = core.Protocol
 
 // MaxDownloadBytes is the largest file that a page saves with downloads.save.
-const MaxDownloadBytes = 64 << 20
+const MaxDownloadBytes = core.MaxDownloadBytes
 
 // ErrUnknownProtocol is a frame with a "v" other than Protocol.
-var ErrUnknownProtocol = errors.New("unknown artifact protocol version")
+var ErrUnknownProtocol = core.ErrUnknownProtocol
 
 // Frame types.
 const (
-	FrameHello    = "hello"
-	FrameReady    = "ready"
-	FrameRequest  = "request"
-	FrameResponse = "response"
-	FrameError    = "error"
-	FrameEvent    = "event"
-	FrameCancel   = "cancel"
+	FrameHello    = core.FrameHello
+	FrameReady    = core.FrameReady
+	FrameRequest  = core.FrameRequest
+	FrameResponse = core.FrameResponse
+	FrameError    = core.FrameError
+	FrameEvent    = core.FrameEvent
+	FrameCancel   = core.FrameCancel
 )
 
 // Capability is a bridge capability that a manifest declares.
-type Capability string
+type Capability = core.Capability
 
 const (
-	CapData       Capability = "data"
-	CapConnectors Capability = "connectors"
-	CapDB         Capability = "db"
-	CapAsk        Capability = "ask"
-	CapDownloads  Capability = "downloads"
-	CapAssets     Capability = "assets"
-	CapComments   Capability = "comments"
-	CapUser       Capability = "user"
+	CapData       = core.CapData
+	CapConnectors = core.CapConnectors
+	CapDB         = core.CapDB
+	CapAsk        = core.CapAsk
+	CapDownloads  = core.CapDownloads
+	CapAssets     = core.CapAssets
+	CapComments   = core.CapComments
+	CapUser       = core.CapUser
 )
 
 // bridgeCaps lists the capabilities that the daemon or the host answers, in
@@ -68,252 +69,130 @@ var bridgeCaps = []Capability{CapData, CapConnectors, CapDB, CapAsk, CapDownload
 // (board.js) sends canvas.close, canvas.link, and canvas.step to the canvas
 // viewer that shows it in Play.
 const (
-	EventDatasetChanged = "dataset.changed"
-	EventAccessChanged  = "access.changed"
-	EventTheme          = "theme"
-	EventParams         = "params"
-	EventPageReady      = "page.ready"
-	EventPageError      = "page.error"
-	EventCanvasOpen     = "canvas.open"
-	EventCanvasClose    = "canvas.close"
-	EventCanvasPlay     = "canvas.play"
-	EventCanvasStop     = "canvas.stop"
-	EventCanvasLink     = "canvas.link"
-	EventCanvasStep     = "canvas.step"
+	EventDatasetChanged = core.EventDatasetChanged
+	EventAccessChanged  = core.EventAccessChanged
+	EventTheme          = core.EventTheme
+	EventParams         = core.EventParams
+	EventPageReady      = core.EventPageReady
+	EventPageError      = core.EventPageError
+	EventCanvasOpen     = core.EventCanvasOpen
+	EventCanvasClose    = core.EventCanvasClose
+	EventCanvasPlay     = core.EventCanvasPlay
+	EventCanvasStop     = core.EventCanvasStop
+	EventCanvasLink     = core.EventCanvasLink
+	EventCanvasStep     = core.EventCanvasStep
 
-	EventCommentFocus    = "comment.focus"
-	EventCommentsChanged = "comments.changed"
-	EventSnapshot        = "snapshot"
-	EventSnapshotResult  = "snapshot.result"
+	EventCommentFocus    = core.EventCommentFocus
+	EventCommentsChanged = core.EventCommentsChanged
+	EventSnapshot        = core.EventSnapshot
+	EventSnapshotResult  = core.EventSnapshotResult
 )
 
 // Error codes of a bridge error frame. A code is also the code of the /v1
 // error envelope of the same failure.
 const (
-	CodeNotDeclared    = "not_declared"
-	CodePendingAccess  = "pending_access"
-	CodeNotAllowed     = "not_allowed"
-	CodeDenied         = "denied"
-	CodeConfirmNeeded  = "confirm_required" // made by the host from a 409
-	CodeOperationOff   = "operation_off"
-	CodeRateLimited    = "rate_limited"
-	CodeHeld           = "held"
-	CodeRefused        = "refused"
-	CodeInvalid        = "invalid"
-	CodeOperationError = "operation_failed"
-	CodeUnavailable    = "unavailable"
-	CodeUnauthorized   = "unauthorized"
-	CodeTooLarge       = "too_large"
-	CodeConflict       = "conflict"
+	CodeNotDeclared    = core.CodeNotDeclared
+	CodePendingAccess  = core.CodePendingAccess
+	CodeNotAllowed     = core.CodeNotAllowed
+	CodeDenied         = core.CodeDenied
+	CodeConfirmNeeded  = core.CodeConfirmNeeded
+	CodeOperationOff   = core.CodeOperationOff
+	CodeRateLimited    = core.CodeRateLimited
+	CodeHeld           = core.CodeHeld
+	CodeRefused        = core.CodeRefused
+	CodeInvalid        = core.CodeInvalid
+	CodeOperationError = core.CodeOperationError
+	CodeUnavailable    = core.CodeUnavailable
+	CodeUnauthorized   = core.CodeUnauthorized
+	CodeTooLarge       = core.CodeTooLarge
+	CodeConflict       = core.CodeConflict
 )
 
 // ErrorCodes lists every error code of the protocol.
-func ErrorCodes() []string {
-	return []string{
-		CodeNotDeclared, CodePendingAccess, CodeNotAllowed, CodeDenied, CodeConfirmNeeded,
-		CodeOperationOff, CodeRateLimited, CodeHeld, CodeRefused, CodeInvalid,
-		CodeOperationError, CodeUnavailable, CodeUnauthorized, CodeTooLarge, CodeConflict,
-	}
-}
+var ErrorCodes = core.ErrorCodes
 
 // Head is the part that every frame has. A reader decodes it first.
-type Head struct {
-	V    string `json:"v"`
-	Type string `json:"type"`
-	ID   string `json:"id,omitempty"`
-}
-
-// Check refuses a frame with an unknown version.
-func (h Head) Check() error {
-	if h.V != Protocol {
-		return fmt.Errorf("%w: %q", ErrUnknownProtocol, h.V)
-	}
-	return nil
-}
+type Head = core.Head
 
 // Hello is the first frame of a page. The host answers with Ready.
-type Hello struct {
-	V       string `json:"v"`
-	Type    string `json:"type"`
-	Runtime string `json:"runtime"`
-}
+type Hello = core.Hello
 
 // Ready is the answer to Hello. Capabilities lists only the declared ones.
-type Ready struct {
-	V            string            `json:"v"`
-	Type         string            `json:"type"`
-	Artifact     ReadyArtifact     `json:"artifact"`
-	Capabilities []Capability      `json:"capabilities"`
-	Viewer       Viewer            `json:"viewer"`
-	Params       map[string]string `json:"params,omitempty"`
-}
+type Ready = core.Ready
 
 // ReadyArtifact names the artifact and the version that the page shows.
-type ReadyArtifact struct {
-	ID      string `json:"id"`
-	Version int    `json:"version"`
-	Title   string `json:"title"`
-	Type    string `json:"type"`
-}
+type ReadyArtifact = core.ReadyArtifact
 
 // Viewer is who looks at the page. Kind is "owner" now.
-type Viewer struct {
-	Kind string `json:"kind"`
-	ID   string `json:"id"`
-}
+type Viewer = core.Viewer
 
 // Request is a call from the page. Method is the method inside Capability.
-type Request struct {
-	V          string          `json:"v"`
-	Type       string          `json:"type"`
-	ID         string          `json:"id"`
-	Capability Capability      `json:"capability"`
-	Method     string          `json:"method"`
-	Args       json.RawMessage `json:"args,omitempty"`
-}
+type Request = core.Request
 
 // Response is the result of one Request.
-type Response struct {
-	V      string          `json:"v"`
-	Type   string          `json:"type"`
-	ID     string          `json:"id"`
-	Result json.RawMessage `json:"result"`
-}
+type Response = core.Response
 
 // ErrorFrame is the failure of one Request.
-type ErrorFrame struct {
-	V     string      `json:"v"`
-	Type  string      `json:"type"`
-	ID    string      `json:"id"`
-	Error BridgeError `json:"error"`
-}
+type ErrorFrame = core.ErrorFrame
 
 // BridgeError is the object of the /v1 error envelope.
-type BridgeError struct {
-	Code    string         `json:"code"`
-	Message string         `json:"message"`
-	Details map[string]any `json:"details,omitempty"`
-}
+type BridgeError = core.BridgeError
 
 // Event is a message with no answer. Data depends on Name.
-type Event struct {
-	V    string          `json:"v"`
-	Type string          `json:"type"`
-	Name string          `json:"name"`
-	Data json.RawMessage `json:"data,omitempty"`
-}
+type Event = core.Event
 
 // Cancel withdraws the Request with the same id.
-type Cancel struct {
-	V    string `json:"v"`
-	Type string `json:"type"`
-	ID   string `json:"id"`
-}
+type Cancel = core.Cancel
 
 // Data of the events.
 type (
-	DatasetChangedData struct {
-		Dataset string `json:"dataset"`
-		Version int    `json:"version"`
-	}
-	ThemeData struct {
-		Mode string `json:"mode"` // light or dark
-	}
-	PageErrorData struct {
-		Message string `json:"message"`
-		Stack   string `json:"stack,omitempty"`
-	}
-	CanvasOpenData struct {
-		Board string `json:"board"`
-	}
+	DatasetChangedData = core.DatasetChangedData
+	ThemeData          = core.ThemeData
+	PageErrorData      = core.PageErrorData
+	CanvasOpenData     = core.CanvasOpenData
 	// CanvasPlayData names the board that Play shows. No board starts at the first board.
-	CanvasPlayData struct {
-		Board string `json:"board,omitempty"`
-	}
+	CanvasPlayData = core.CanvasPlayData
 	// CanvasLinkData is the absolute URL of a link that a person clicked in a board.
-	CanvasLinkData struct {
-		Href string `json:"href"`
-	}
+	CanvasLinkData = core.CanvasLinkData
 	// CanvasStepData moves Play one board: By is 1 or -1.
-	CanvasStepData struct {
-		By int `json:"by"`
-	}
+	CanvasStepData = core.CanvasStepData
 	// CommentFocusData names a comment, or a block, that the person clicked.
-	CommentFocusData struct {
-		Comment string `json:"comment,omitempty"`
-		Block   string `json:"block,omitempty"`
-	}
+	CommentFocusData = core.CommentFocusData
 	// SnapshotData asks the page for an image of each block, or of the
 	// blocks that Blocks names.
-	SnapshotData struct {
-		Request string   `json:"request"`
-		Blocks  []string `json:"blocks,omitempty"`
-	}
+	SnapshotData = core.SnapshotData
 	// SnapshotResultData answers a SnapshotData with an image for each block id.
-	SnapshotResultData struct {
-		Request string                `json:"request"`
-		Images  map[string]BlockImage `json:"images"`
-	}
+	SnapshotResultData = core.SnapshotResultData
 )
 
 // BridgeCall is the body of POST /v1/artifacts/{id}/bridge. It holds Hello or
 // Request.
-type BridgeCall struct {
-	Cap     string   `json:"cap"`
-	Hello   *Hello   `json:"hello,omitempty"`
-	Request *Request `json:"request,omitempty"`
-}
+type BridgeCall = core.BridgeCall
 
 // ConfirmCall is the body of POST /v1/artifacts/{id}/bridge/confirm.
 // Decision is once, always or deny.
-type ConfirmCall struct {
-	Cap       string `json:"cap"`
-	ConfirmID string `json:"confirm_id"`
-	Decision  string `json:"decision"`
-}
+type ConfirmCall = core.ConfirmCall
 
 // Decisions of a ConfirmCall.
 const (
-	DecisionOnce   = "once"
-	DecisionAlways = "always"
-	DecisionDeny   = "deny"
+	DecisionOnce   = core.DecisionOnce
+	DecisionAlways = core.DecisionAlways
+	DecisionDeny   = core.DecisionDeny
 )
 
 // ConfirmDenied is the answer to a ConfirmCall with the decision deny.
-type ConfirmDenied struct {
-	Decision string `json:"decision"`
-}
+type ConfirmDenied = core.ConfirmDenied
 
 // Confirm is in the details of a 409 confirm_required. The values come from
 // the daemon. Display only repeats the hints of the page.
-type Confirm struct {
-	ConfirmID       string         `json:"confirm_id"`
-	Title           string         `json:"title"`
-	Summary         string         `json:"summary"`
-	Connection      string         `json:"connection"`
-	ConnectionLabel string         `json:"connection_label"`
-	Operation       string         `json:"operation"`
-	OperationLabel  string         `json:"operation_label"`
-	Input           map[string]any `json:"input,omitempty"`
-	Display         *Display       `json:"display,omitempty"`
-	ExpiresAt       time.Time      `json:"expires_at"`
-}
+type Confirm = core.Confirm
 
 // Display holds the hints of a page for the confirm dialog.
-type Display struct {
-	Subject string `json:"subject,omitempty"`
-	Before  string `json:"before,omitempty"`
-}
+type Display = core.Display
 
 // ConnectorsCallArgs is the args of connectors.call. SaveAs names a dataset
 // that stores the rows of the result.
-type ConnectorsCallArgs struct {
-	Connection string         `json:"connection"`
-	Operation  string         `json:"operation"`
-	Input      map[string]any `json:"input,omitempty"`
-	SaveAs     string         `json:"save_as,omitempty"`
-	Display    *Display       `json:"display,omitempty"`
-}
+type ConnectorsCallArgs = core.ConnectorsCallArgs
 
 // ConnectorsCallResult is the result of connectors.call.
 type ConnectorsCallResult = connectors.CallResult
@@ -337,58 +216,31 @@ type DeclaredOp struct {
 
 // DBRecord is one document of a collection. The daemon takes the viewer from
 // the link, so no frame has it.
-type DBRecord struct {
-	Collection string          `json:"collection"`
-	Key        string          `json:"key"`
-	Doc        json.RawMessage `json:"doc"`
-	Revision   int64           `json:"revision"`
-	UpdatedAt  time.Time       `json:"updated_at"`
-}
+type DBRecord = core.DBRecord
 
 // Arguments and results of the db methods.
 type (
-	DBGetArgs struct {
-		Collection string `json:"collection"`
-		Key        string `json:"key"`
-	}
+	DBGetArgs = core.DBGetArgs
 	// DBGetResult has a null record when the key does not exist.
-	DBGetResult struct {
-		Record *DBRecord `json:"record"`
-	}
+	DBGetResult = core.DBGetResult
 	// DBPutArgs creates or replaces a document. A set IfRevision must match
 	// the stored revision, else the call fails with conflict. Zero means that
 	// the document must not exist.
-	DBPutArgs struct {
-		Collection string          `json:"collection"`
-		Key        string          `json:"key"`
-		Doc        json.RawMessage `json:"doc"`
-		IfRevision *int64          `json:"if_revision,omitempty"`
-	}
-	DBListArgs struct {
-		Collection string `json:"collection"`
-		After      string `json:"after,omitempty"`
-		Limit      int    `json:"limit,omitempty"`
-	}
-	DBListResult struct {
-		Items     []DBRecord `json:"items"`
-		NextAfter string     `json:"next_after,omitempty"`
-	}
-	DBDeleteArgs struct {
-		Collection string `json:"collection"`
-		Key        string `json:"key"`
-	}
-	DBDeleteResult struct {
-		Deleted bool `json:"deleted"`
-	}
+	DBPutArgs      = core.DBPutArgs
+	DBListArgs     = core.DBListArgs
+	DBListResult   = core.DBListResult
+	DBDeleteArgs   = core.DBDeleteArgs
+	DBDeleteResult = core.DBDeleteResult
 )
 
 // Ask formats.
 const (
-	AskText = "text"
-	AskJSON = "json"
+	AskText = core.AskText
+	AskJSON = core.AskJSON
 )
 
-// AskArgs is the args of ask.ask. Format is text or json.
+// AskArgs is the args of ask.ask. Format is text or json. This is the twin of
+// the type in trebi-artifacts: the same JSON, with the behavior here.
 type AskArgs struct {
 	Prompt string          `json:"prompt"`
 	Data   json.RawMessage `json:"data,omitempty"`
@@ -396,94 +248,45 @@ type AskArgs struct {
 }
 
 // AskReply has Text for the format text and JSON for the format json.
-type AskReply struct {
-	Text   string          `json:"text,omitempty"`
-	JSON   json.RawMessage `json:"json,omitempty"`
-	TookMS int64           `json:"took_ms"`
-}
+type AskReply = core.AskReply
 
 // Arguments and results of the data methods. data.list has no args.
 type (
-	DataListResult struct {
-		Datasets []Dataset `json:"datasets"`
-	}
-	DataRefreshArgs struct {
-		Dataset string            `json:"dataset"`
-		Inputs  map[string]string `json:"inputs,omitempty"`
-	}
-	DataAppendArgs struct {
-		Dataset string     `json:"dataset"`
-		Columns []string   `json:"columns"`
-		Rows    [][]string `json:"rows"`
-	}
+	DataListResult  = core.DataListResult
+	DataRefreshArgs = core.DataRefreshArgs
+	DataAppendArgs  = core.DataAppendArgs
 )
 
 // DownloadsSaveArgs is the args of downloads.save. The host handles it alone.
 // The content is at most MaxDownloadBytes.
-type DownloadsSaveArgs struct {
-	Name          string `json:"name"`
-	MIME          string `json:"mime"`
-	ContentBase64 string `json:"content_base64"`
-}
+type DownloadsSaveArgs = core.DownloadsSaveArgs
 
 // DownloadsSaveResult is the answer after the person chose a place.
-type DownloadsSaveResult struct {
-	Name  string `json:"name"`
-	Bytes int64  `json:"bytes"`
-}
+type DownloadsSaveResult = core.DownloadsSaveResult
 
 // Arguments and results of the assets, comments and user methods.
 type (
 	// AssetsPutArgs uploads one file. The content is at most MaxDownloadBytes.
-	AssetsPutArgs struct {
-		Name          string `json:"name"`
-		MIME          string `json:"mime"`
-		ContentBase64 string `json:"content_base64"`
-	}
-	AssetsPutResult struct {
-		Path string `json:"path"`
-	}
-	AssetsListResult struct {
-		Assets []Asset `json:"assets"`
-	}
-	CommentsListArgs struct {
-		Version int          `json:"version,omitempty"`
-		State   CommentState `json:"state,omitempty"`
-	}
-	CommentsListResult struct {
-		Comments []Comment `json:"comments"`
-	}
-	CommentsAddArgs struct {
-		Anchor   Anchor `json:"anchor"`
-		Text     string `json:"text"`
-		ParentID string `json:"parent_id,omitempty"`
-		Send     bool   `json:"send,omitempty"`
-	}
+	AssetsPutArgs      = core.AssetsPutArgs
+	AssetsPutResult    = core.AssetsPutResult
+	AssetsListResult   = core.AssetsListResult
+	CommentsListArgs   = core.CommentsListArgs
+	CommentsListResult = core.CommentsListResult
+	CommentsAddArgs    = core.CommentsAddArgs
 	// UserGetResult is who looks at the page. Role is owner here and viewer
 	// on a share.
-	UserGetResult struct {
-		Name string `json:"name"`
-		Role string `json:"role"`
-	}
+	UserGetResult = core.UserGetResult
 )
 
 // ErrUnavailable is a call to a capability that this daemon does not serve yet.
-var ErrUnavailable = errors.New("this capability is not available")
+var ErrUnavailable = core.ErrUnavailable
 
 // RateLimitError is a call that comes too soon after the last ones.
-type RateLimitError struct{ RetryAfter time.Duration }
-
-func (e *RateLimitError) Error() string {
-	return fmt.Sprintf("too many calls; try again in %s", e.RetryAfter.Round(time.Second))
-}
+type RateLimitError = core.RateLimitError
 
 // ConfirmRequiredError is a call that waits for the person. The host shows
 // Confirm in its dialog and answers with Bridge.Confirm.
-type ConfirmRequiredError struct{ Confirm Confirm }
-
-func (e *ConfirmRequiredError) Error() string {
-	return fmt.Sprintf("operation %s.%s needs the confirmation of the user", e.Confirm.Connection, e.Confirm.Operation)
-}
+type ConfirmRequiredError = core.ConfirmRequiredError
 
 // Limits of one artifact.
 const (

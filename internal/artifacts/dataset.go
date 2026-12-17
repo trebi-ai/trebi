@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -104,18 +105,7 @@ func bindInput(v any, values map[string]string) any {
 }
 
 // Dataset is one dataset of an artifact.
-type Dataset struct {
-	Name     string     `json:"name"`
-	Version  int        `json:"version"`
-	Rows     int64      `json:"rows"`
-	Bytes    int64      `json:"bytes"`
-	Files    int        `json:"files"`
-	AsOf     *time.Time `json:"as_of"`
-	Error    string     `json:"error,omitempty"`
-	Source   string     `json:"source,omitempty"`
-	Refresh  string     `json:"refresh,omitempty"`
-	Writable bool       `json:"writable"`
-}
+type Dataset = core.Dataset
 
 // DatasetVersion is one version of a dataset.
 type DatasetVersion struct {

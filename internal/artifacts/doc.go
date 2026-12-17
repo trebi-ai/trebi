@@ -17,7 +17,8 @@ import (
 	ghtml "github.com/yuin/goldmark/v2/renderer/html"
 	"github.com/yuin/goldmark/v2/text"
 
-	"github.com/trebi-ai/trebi/internal/elements"
+	core "github.com/trebi-ai/trebi-artifacts"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/job"
 )
@@ -100,16 +101,6 @@ func elementFence(cb *ast.CodeBlock, src []byte) (element, id string, ok bool) {
 	return fields[0], "", true
 }
 
-// findBlock returns the block with id.
-func findBlock(blocks []Block, id string) (Block, bool) {
-	for _, b := range blocks {
-		if b.ID == id {
-			return b, true
-		}
-	}
-	return Block{}, false
-}
-
 func lineStart(src []byte, pos int) int {
 	pos = max(0, min(pos, len(src)))
 	return bytes.LastIndexByte(src[:pos], '\n') + 1
@@ -153,96 +144,7 @@ func isFenceLine(line []byte) bool {
 // Anchor points at a place in a doc. A text range is a quote with the text
 // before and after it, which tells equal quotes apart. Block set with no
 // Quote means the whole block. Quote with Block set searches that block only.
-type Anchor struct {
-	Block  string `json:"block,omitempty"`
-	Quote  string `json:"quote,omitempty"`
-	Prefix string `json:"prefix,omitempty"`
-	Suffix string `json:"suffix,omitempty"`
-}
-
-// Empty reports whether a points at nothing.
-func (a Anchor) Empty() bool { return a.Block == "" && a.Quote == "" }
-
-// Find returns the byte range of the anchor in src. A quote matches the text
-// without Markdown marks, so a quote of the rendered text finds its source.
-func (a Anchor) Find(src []byte) (start, end int, ok bool) {
-	lo, hi := 0, len(src)
-	if a.Block != "" {
-		blocks, _ := ParseDoc(src)
-		b, found := findBlock(blocks, a.Block)
-		if !found {
-			return 0, 0, false
-		}
-		if a.Quote == "" {
-			return b.Start, b.End, true
-		}
-		lo, hi = b.Start, b.End
-	}
-	q := normalizeText(a.Quote)
-	if q == "" {
-		return 0, 0, false
-	}
-	plain, pos := projectText(src[lo:hi])
-	prefix, suffix := normalizeText(a.Prefix), normalizeText(a.Suffix)
-	best, bestScore := -1, -1
-	for from := 0; ; {
-		i := strings.Index(plain[from:], q)
-		if i < 0 {
-			break
-		}
-		i += from
-		score := 0
-		if prefix != "" && strings.HasSuffix(strings.TrimRight(plain[:i], " "), prefix) {
-			score++
-		}
-		if suffix != "" && strings.HasPrefix(strings.TrimLeft(plain[i+len(q):], " "), suffix) {
-			score++
-		}
-		if score > bestScore {
-			best, bestScore = i, score
-		}
-		from = i + 1
-	}
-	if best < 0 {
-		return 0, 0, false
-	}
-	return lo + pos[best], lo + pos[best+len(q)-1] + 1, true
-}
-
-// normalizeText strips Markdown marks from s and collapses its spaces.
-func normalizeText(s string) string {
-	plain, _ := projectText([]byte(s))
-	return strings.TrimSpace(plain)
-}
-
-// projectText returns src without emphasis marks, code ticks, link syntax and
-// repeated spaces. pos maps each byte of the result to its offset in src.
-func projectText(src []byte) (string, []int) {
-	var out []byte
-	var pos []int
-	space := false
-	for i := 0; i < len(src); i++ {
-		c := src[i]
-		switch {
-		case strings.IndexByte("*_`~[", c) >= 0:
-			continue
-		case c == ']' && i+1 < len(src) && src[i+1] == '(':
-			if j := bytes.IndexByte(src[i:], ')'); j >= 0 {
-				i += j
-			}
-			continue
-		case strings.IndexByte(" \t\n\r", c) >= 0:
-			if !space {
-				out, pos = append(out, ' '), append(pos, i)
-			}
-			space = true
-			continue
-		}
-		space = false
-		out, pos = append(out, c), append(pos, i)
-	}
-	return string(out), pos
-}
+type Anchor = core.Anchor
 
 // maxDocPreview is the largest doc that the daemon renders into the viewer page.
 const maxDocPreview = 1 << 20

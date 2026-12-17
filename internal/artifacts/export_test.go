@@ -14,7 +14,7 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/chart"
-	"github.com/trebi-ai/trebi/internal/elements"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/job"
 )

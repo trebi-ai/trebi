@@ -1,7 +1,0 @@
-{
-  "v": "trebi-artifact/1",
-  "type": "request",
-  "id": "t1",
-  "capability": "data",
-  "method": "list"
-}

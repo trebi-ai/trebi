@@ -1,8 +1,0 @@
-{
-  "v": "trebi-artifact/1",
-  "type": "event",
-  "name": "canvas.play",
-  "data": {
-    "board": "boards/plan.html"
-  }
-}

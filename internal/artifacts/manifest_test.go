@@ -3,15 +3,15 @@ package artifacts
 import (
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
-	"github.com/trebi-ai/trebi/internal/elements"
+	"github.com/trebi-ai/trebi-artifacts/contract"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 )
 
 func TestCheckPaths(t *testing.T) {
@@ -155,7 +155,7 @@ func TestFileMIME(t *testing.T) {
 // JSON Schema agree on every fixture.
 func TestManifestSchemaFixtures(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("testdata/contract/manifest.schema.json")
+	raw, err := fs.ReadFile(contract.FS(), "manifest.schema.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,13 +169,13 @@ func TestManifestSchemaFixtures(t *testing.T) {
 	}
 	n := 0
 	for _, valid := range []bool{true, false} {
-		dir := filepath.Join("testdata/contract/manifest", map[bool]string{true: "valid", false: "invalid"}[valid])
-		paths, _ := filepath.Glob(filepath.Join(dir, "*.json"))
+		dir := "manifest/" + map[bool]string{true: "valid", false: "invalid"}[valid]
+		paths, _ := fs.Glob(contract.FS(), dir+"/*.json")
 		if len(paths) == 0 {
 			t.Fatalf("no fixtures in %s", dir)
 		}
 		for _, p := range paths {
-			data, err := os.ReadFile(p)
+			data, err := fs.ReadFile(contract.FS(), p)
 			if err != nil {
 				t.Fatal(err)
 			}

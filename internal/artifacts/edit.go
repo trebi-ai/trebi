@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	core "github.com/trebi-ai/trebi-artifacts"
 )
 
 // TextEdit replaces one text in a file. Old must occur exactly once.
@@ -134,12 +136,7 @@ var assetTypes = map[string]string{
 }
 
 // Asset is one uploaded file of a version.
-type Asset struct {
-	Path  string `json:"path"`
-	Name  string `json:"name"`
-	MIME  string `json:"mime"`
-	Bytes int64  `json:"bytes"`
-}
+type Asset = core.Asset
 
 var assetNameRE = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 

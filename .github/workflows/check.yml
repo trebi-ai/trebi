@@ -154,19 +154,6 @@ jobs:
           go test -tags ui ./internal/ui/...
           go test -tags ui -run '^TestRootServesUI$' ./internal/api
 
-  # internal/elements/dist is a byte-identical copy of a trebi-elements
-  # release. That repository is public, so the job needs no token beyond the
-  # default one. After a trebi-elements release, run scripts/vendor-elements.sh.
-  elements:
-    runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - name: Compare internal/elements/dist with the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/check-elements.sh
-
   # internal/templates/official is a vendored copy of the signed official
   # template snapshot of the public catalog. The catalog is public, so the job
   # needs no token. After a catalog publish, run scripts/vendor-templates.sh.
