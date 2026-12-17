@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/elements"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 )
 
 func TestLinker(t *testing.T) {

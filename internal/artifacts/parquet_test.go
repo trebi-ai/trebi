@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"os"
 	"reflect"
@@ -18,6 +19,8 @@ import (
 
 	"github.com/parquet-go/parquet-go"
 	"github.com/parquet-go/parquet-go/format"
+
+	"github.com/trebi-ai/trebi-artifacts/contract"
 )
 
 func TestWriteParquetLayout(t *testing.T) {
@@ -366,12 +369,11 @@ func readAll(t *testing.T, f FileOut, columns ...string) (Schema, [][]any) {
 	return s, rows
 }
 
-// TestContractDataset reads the dataset fixture that trebi-elements vendors.
-// Its files are the output of WriteParquet and its index is the P1b shape.
+// TestContractDataset reads the dataset fixture in trebi-artifacts. Its files
+// are the output of WriteParquet and its index is the P1b shape.
 func TestContractDataset(t *testing.T) {
 	t.Parallel()
-	const dir = "testdata/contract/dataset"
-	raw, err := os.ReadFile(dir + "/_dataset.json")
+	raw, err := fs.ReadFile(contract.FS(), "dataset/_dataset.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +386,7 @@ func TestContractDataset(t *testing.T) {
 	}
 	var total int64
 	for _, f := range idx.Files {
-		data, err := os.ReadFile(dir + "/" + f.Path)
+		data, err := fs.ReadFile(contract.FS(), "dataset/"+f.Path)
 		if err != nil {
 			t.Fatal(err)
 		}

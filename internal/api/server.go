@@ -35,7 +35,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/decisions"
 	"github.com/trebi-ai/trebi/internal/decisions/policies"
 	"github.com/trebi-ai/trebi/internal/dispatch"
-	"github.com/trebi-ai/trebi/internal/elements"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/githublink"

@@ -24,6 +24,7 @@ import (
 	ghtml "github.com/yuin/goldmark/v2/renderer/html"
 	"github.com/yuin/goldmark/v2/text"
 
+	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/chart"
 	"github.com/trebi-ai/trebi/internal/email"
 )
@@ -39,10 +40,7 @@ const (
 
 // BlockImage is the picture of one element block. The doc viewer makes it:
 // PNG bytes (base64 in JSON), or SVG text.
-type BlockImage struct {
-	PNG []byte `json:"png,omitempty"`
-	SVG string `json:"svg,omitempty"`
-}
+type BlockImage = core.BlockImage
 
 // ExportOpts is one export. Version 0 is the newest version. Images holds a
 // picture for each element block id that the host made with a snapshot.

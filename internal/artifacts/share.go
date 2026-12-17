@@ -20,7 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/trebi-ai/trebi/internal/cloudlink"
-	"github.com/trebi-ai/trebi/internal/elements"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/entitle"
 	"github.com/trebi-ai/trebi/internal/store"
 )

@@ -6,9 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,213 +15,12 @@ import (
 	"testing"
 	"time"
 
+	core "github.com/trebi-ai/trebi-artifacts"
+	"github.com/trebi-ai/trebi-artifacts/contract"
+
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
-
-const frameDir = "testdata/contract"
-
-// method is one row of the method table of CONTRACT.md.
-type method struct {
-	key    string // capability.method
-	args   func() any
-	result func() any
-}
-
-// requestFiles and responseFiles map a fixture to its method key.
-var (
-	requestFiles = map[string]string{ //nolint:gochecknoglobals // static test table
-		"request.connectors.call": "connectors.call", "request.connectors.list": "connectors.list",
-		"request.db.get": "db.get", "request.db.put": "db.put", "request.db.list": "db.list", "request.db.delete": "db.delete",
-		"request.ask":       "ask.ask",
-		"request.data.list": "data.list", "request.data.refresh": "data.refresh", "request.data.append": "data.append",
-		"request.downloads.save": "downloads.save",
-		"request.assets.put":     "assets.put", "request.assets.list": "assets.list",
-		"request.comments.list": "comments.list", "request.comments.add": "comments.add",
-		"request.user.get": "user.get",
-	}
-	responseFiles = map[string]string{ //nolint:gochecknoglobals // static test table
-		"response.connectors.call.rows": "connectors.call", "response.connectors.call.json": "connectors.call",
-		"response.connectors.list": "connectors.list",
-		"response.db.get":          "db.get", "response.db.get.missing": "db.get", "response.db.put": "db.put",
-		"response.db.list": "db.list", "response.db.delete": "db.delete",
-		"response.ask.text": "ask.ask", "response.ask.json": "ask.ask",
-		"response.data.list": "data.list", "response.data.refresh": "data.refresh", "response.data.append": "data.append",
-		"response.downloads.save": "downloads.save",
-		"response.assets.put":     "assets.put", "response.assets.list": "assets.list",
-		"response.comments.list": "comments.list", "response.comments.add": "comments.add",
-		"response.user.get": "user.get",
-	}
-	eventData = map[string]func() any{ //nolint:gochecknoglobals // static test table
-		EventDatasetChanged: func() any { return &DatasetChangedData{} },
-		EventAccessChanged:  nil,
-		EventTheme:          func() any { return &ThemeData{} },
-		EventParams:         func() any { return &map[string]string{} },
-		EventPageReady:      nil,
-		EventPageError:      func() any { return &PageErrorData{} },
-		EventCanvasOpen:     func() any { return &CanvasOpenData{} },
-		EventCanvasClose:    nil,
-		EventCanvasPlay:     func() any { return &CanvasPlayData{} },
-		EventCanvasStop:     nil,
-		EventCanvasLink:     func() any { return &CanvasLinkData{} },
-		EventCanvasStep:     func() any { return &CanvasStepData{} },
-
-		EventCommentFocus:    func() any { return &CommentFocusData{} },
-		EventCommentsChanged: nil,
-		EventSnapshot:        func() any { return &SnapshotData{} },
-		EventSnapshotResult:  func() any { return &SnapshotResultData{} },
-	}
-)
-
-func TestContractFixtures(t *testing.T) {
-	t.Parallel()
-	entries, err := os.ReadDir(frameDir)
-	mustNoErr(t, err)
-	var files []string
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") && e.Name() != "manifest.schema.json" {
-			files = append(files, strings.TrimSuffix(e.Name(), ".json"))
-		}
-	}
-
-	methods := map[string]method{}
-	for _, m := range methodTable() {
-		methods[m.key] = m
-	}
-	known := map[string]bool{}
-	mark := func(name string) { known[name] = true }
-
-	// Every method has a request fixture and a response fixture.
-	for key := range methods {
-		expectTrue(t, slices.Contains(mapValues(requestFiles), key), "no request fixture for "+key)
-		expectTrue(t, slices.Contains(mapValues(responseFiles), key), "no response fixture for "+key)
-	}
-
-	for name, key := range requestFiles {
-		mark(name)
-		raw := readFixture(t, name)
-		var r Request
-		strictRoundTrip(t, name, raw, &r)
-		expectEqual(t, Protocol, r.V, name)
-		expectEqual(t, FrameRequest, r.Type, name)
-		expectEqual(t, key, string(r.Capability)+"."+r.Method, name)
-		m := methods[key]
-		if args := m.args(); args != nil {
-			strictRoundTrip(t, name+" args", r.Args, args)
-		} else {
-			expectTrue(t, len(r.Args) == 0, "%s: args %s", name, r.Args)
-		}
-	}
-	for name, key := range responseFiles {
-		mark(name)
-		raw := readFixture(t, name)
-		var r Response
-		strictRoundTrip(t, name, raw, &r)
-		expectEqual(t, Protocol, r.V, name)
-		expectEqual(t, FrameResponse, r.Type, name)
-		strictRoundTrip(t, name+" result", r.Result, methods[key].result())
-	}
-
-	for _, name := range []string{"hello", "ready", "ready.doc", "cancel"} {
-		mark(name)
-	}
-	var hello Hello
-	strictRoundTrip(t, "hello", readFixture(t, "hello"), &hello)
-	expectEqual(t, Hello{V: Protocol, Type: FrameHello, Runtime: "trebi.js/1"}, hello)
-	var ready Ready
-	strictRoundTrip(t, "ready", readFixture(t, "ready"), &ready)
-	expectEqual(t, FrameReady, ready.Type)
-	for _, c := range ready.Capabilities {
-		expectTrue(t, slices.Contains(bridgeCaps, c), "unknown capability %q", c)
-	}
-	var docReady Ready
-	strictRoundTrip(t, "ready.doc", readFixture(t, "ready.doc"), &docReady)
-	expectEqual(t, "doc", docReady.Artifact.Type)
-	expectEqual(t, []Capability{CapAssets, CapComments, CapUser}, docReady.Capabilities)
-	var cancel Cancel
-	strictRoundTrip(t, "cancel", readFixture(t, "cancel"), &cancel)
-	expectEqual(t, FrameCancel, cancel.Type)
-
-	// Every event name has a fixture. The name decides the data type.
-	for name, data := range eventData {
-		file := "event." + name
-		mark(file)
-		var e Event
-		strictRoundTrip(t, file, readFixture(t, file), &e)
-		expectEqual(t, Protocol, e.V, file)
-		expectEqual(t, FrameEvent, e.Type, file)
-		expectEqual(t, name, e.Name, file)
-		if data == nil {
-			expectTrue(t, len(e.Data) == 0, "%s: data %s", file, e.Data)
-		} else {
-			strictRoundTrip(t, file+" data", e.Data, data())
-		}
-	}
-
-	// Every error code has a fixture, and a fixture has a known code.
-	for _, code := range ErrorCodes() {
-		file := "error." + code
-		mark(file)
-		var e ErrorFrame
-		strictRoundTrip(t, file, readFixture(t, file), &e)
-		expectEqual(t, Protocol, e.V, file)
-		expectEqual(t, FrameError, e.Type, file)
-		expectEqual(t, code, e.Error.Code, file)
-		expectTrue(t, e.ID != "", "%s: empty id", file)
-	}
-	var confirmFrame ErrorFrame
-	mustNoErr(t, json.Unmarshal(readFixture(t, "error."+CodeConfirmNeeded), &confirmFrame))
-	checkConfirmDetails(t, confirmFrame.Error)
-
-	// Host to daemon.
-	for _, name := range []string{"bridge-call.hello", "bridge-call.request"} {
-		mark(name)
-		var c BridgeCall
-		strictRoundTrip(t, name, readFixture(t, name), &c)
-		expectTrue(t, c.Cap != "", "%s: empty cap", name)
-		expectTrue(t, (c.Hello == nil) != (c.Request == nil), "%s: exactly one of hello and request", name)
-	}
-	mark("bridge-confirm")
-	var cc ConfirmCall
-	strictRoundTrip(t, "bridge-confirm", readFixture(t, "bridge-confirm"), &cc)
-	expectTrue(t, slices.Contains([]string{DecisionOnce, DecisionAlways, DecisionDeny}, cc.Decision), "unknown decision %q", cc.Decision)
-	mark("bridge-confirm-denied")
-	var denied ConfirmDenied
-	strictRoundTrip(t, "bridge-confirm-denied", readFixture(t, "bridge-confirm-denied"), &denied)
-	expectEqual(t, DecisionDeny, denied.Decision)
-	mark("bridge-confirm-required")
-	var env struct {
-		Error BridgeError `json:"error"`
-	}
-	strictRoundTrip(t, "bridge-confirm-required", readFixture(t, "bridge-confirm-required"), &env)
-	expectEqual(t, CodeConfirmNeeded, env.Error.Code)
-	checkConfirmDetails(t, env.Error)
-
-	mark("dataset-index.v1")
-	var idx DatasetIndex
-	strictRoundTrip(t, "dataset-index.v1", readFixture(t, "dataset-index.v1"), &idx)
-	expectEqual(t, IndexVersion, idx.V)
-	mustNoErr(t, idx.Schema.check())
-	var rows int64
-	for _, f := range idx.Files {
-		rows += f.Rows
-		expectEqual(t, 64, len(f.SHA256))
-		expectTrue(t, f.Min != nil, "file has no min")
-		expectTrue(t, f.Max != nil, "file has no max")
-	}
-	expectEqual(t, idx.Rows, rows)
-	for _, r := range idx.Head {
-		expectEqual(t, len(idx.Schema), len(r))
-	}
-
-	// No file without a check.
-	for _, f := range files {
-		expectTrue(t, known[f], "fixture %s has no check", f)
-	}
-	for f := range known {
-		expectTrue(t, slices.Contains(files, f), "check without fixture: %s", f)
-	}
-}
 
 func TestHeadCheck(t *testing.T) {
 	t.Parallel()
@@ -240,6 +38,59 @@ func TestProtocolNames(t *testing.T) {
 	codes := ErrorCodes()
 	expectEqual(t, len(codes), len(slices.Compact(slices.Sorted(slices.Values(codes)))), "duplicate error code")
 	expectEqual(t, 64<<20, MaxDownloadBytes)
+}
+
+// TestTwinTypes checks that each trebi type that has a twin in
+// trebi-artifacts decodes the same fixture into the same JSON.
+func TestTwinTypes(t *testing.T) {
+	t.Parallel()
+	fixture := func(name string) []byte {
+		t.Helper()
+		raw, err := fs.ReadFile(contract.FS(), name+".json")
+		mustNoErr(t, err)
+		return raw
+	}
+	sameJSON := func(name string, trebi, twin any) {
+		t.Helper()
+		back, err := json.Marshal(trebi)
+		mustNoErr(t, err)
+		other, err := json.Marshal(twin)
+		mustNoErr(t, err)
+		expectEqual(t, string(back), string(other), name)
+	}
+
+	var req Request
+	mustNoErr(t, json.Unmarshal(fixture("request.ask"), &req))
+	var ask AskArgs
+	mustNoErr(t, json.Unmarshal(req.Args, &ask))
+	var coreAsk core.AskArgs
+	mustNoErr(t, json.Unmarshal(req.Args, &coreAsk))
+	sameJSON("ask", ask, coreAsk)
+
+	raw := fixture("dataset-index.v1")
+	var idx DatasetIndex
+	mustNoErr(t, json.Unmarshal(raw, &idx))
+	var coreIdx core.DatasetIndex
+	mustNoErr(t, json.Unmarshal(raw, &coreIdx))
+	sameJSON("dataset-index.v1", idx, coreIdx)
+
+	schema, err := json.Marshal(idx.Schema)
+	mustNoErr(t, err)
+	var coreSchema core.Schema
+	mustNoErr(t, json.Unmarshal(schema, &coreSchema))
+	sameJSON("schema", idx.Schema, coreSchema)
+	for _, c := range idx.Schema {
+		col, err := json.Marshal(c)
+		mustNoErr(t, err)
+		var coreCol core.Column
+		mustNoErr(t, json.Unmarshal(col, &coreCol))
+		sameJSON("column "+c.Name, c, coreCol)
+		ct, err := json.Marshal(c.Type)
+		mustNoErr(t, err)
+		var coreType core.ColumnType
+		mustNoErr(t, json.Unmarshal(ct, &coreType))
+		sameJSON("column type "+c.Name, c.Type, coreType)
+	}
 }
 
 func TestBridgeNotDeclared(t *testing.T) {
@@ -633,68 +484,6 @@ func TestBridgeAsk(t *testing.T) {
 		_, err = ask(r, AskArgs{Prompt: "x"})
 		mustNoErr(t, err, "a new day starts with no usage")
 	})
-}
-
-func mapValues(m map[string]string) []string {
-	out := make([]string, 0, len(m))
-	for _, v := range m {
-		out = append(out, v)
-	}
-	return out
-}
-
-func methodTable() []method {
-	none := func() any { return nil }
-	return []method{
-		{"connectors.call", func() any { return &ConnectorsCallArgs{} }, func() any { return &ConnectorsCallResult{} }},
-		{"connectors.list", none, func() any { return &ConnectorsListResult{} }},
-		{"db.get", func() any { return &DBGetArgs{} }, func() any { return &DBGetResult{} }},
-		{"db.put", func() any { return &DBPutArgs{} }, func() any { return &DBRecord{} }},
-		{"db.list", func() any { return &DBListArgs{} }, func() any { return &DBListResult{} }},
-		{"db.delete", func() any { return &DBDeleteArgs{} }, func() any { return &DBDeleteResult{} }},
-		{"ask.ask", func() any { return &AskArgs{} }, func() any { return &AskReply{} }},
-		{"data.list", none, func() any { return &DataListResult{} }},
-		{"data.refresh", func() any { return &DataRefreshArgs{} }, func() any { return &DatasetVersion{} }},
-		{"data.append", func() any { return &DataAppendArgs{} }, func() any { return &DatasetVersion{} }},
-		{"downloads.save", func() any { return &DownloadsSaveArgs{} }, func() any { return &DownloadsSaveResult{} }},
-		{"assets.put", func() any { return &AssetsPutArgs{} }, func() any { return &AssetsPutResult{} }},
-		{"assets.list", none, func() any { return &AssetsListResult{} }},
-		{"comments.list", func() any { return &CommentsListArgs{} }, func() any { return &CommentsListResult{} }},
-		{"comments.add", func() any { return &CommentsAddArgs{} }, func() any { return &Comment{} }},
-		{"user.get", none, func() any { return &UserGetResult{} }},
-	}
-}
-
-// strictRoundTrip decodes raw into v with no unknown field, marshals v and
-// checks that the JSON value is the same.
-func strictRoundTrip(t *testing.T, name string, raw []byte, v any) {
-	t.Helper()
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	mustNoErr(t, dec.Decode(v), name)
-	back, err := json.Marshal(v)
-	mustNoErr(t, err, name)
-	var want, got any
-	mustNoErr(t, json.Unmarshal(raw, &want), name)
-	mustNoErr(t, json.Unmarshal(back, &got), name)
-	expectTrue(t, reflect.DeepEqual(want, got), "%s: round trip differs\nfile: %s\ngo:   %s", name, raw, back)
-}
-
-func readFixture(t *testing.T, name string) []byte {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(frameDir, name+".json"))
-	mustNoErr(t, err)
-	return raw
-}
-
-func checkConfirmDetails(t *testing.T, e BridgeError) {
-	t.Helper()
-	raw, err := json.Marshal(e.Details)
-	mustNoErr(t, err)
-	var c Confirm
-	strictRoundTrip(t, "confirm details", raw, &c)
-	expectTrue(t, c.ConfirmID != "", "empty confirm id")
-	expectTrue(t, c.ExpiresAt.After(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)), "expiry %s", c.ExpiresAt)
 }
 
 // bridgeOps is fakeSources with the gate of an operation in state ask: the

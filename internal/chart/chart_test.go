@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/elements"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -263,7 +263,7 @@ func TestRendererElements(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !lib.Has("ssr", "1") {
-		t.Skip("the embedded elements dist has no ssr@1 build; vendor trebi-elements v1.5.0 or later")
+		t.Skip("the committed packs have no ssr@1 build")
 	}
 	r := New(lib)
 	spec := json.RawMessage(`{"mark":"line","x":{"field":"day"},"y":{"field":"v"}}`)

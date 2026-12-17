@@ -1,9 +1,0 @@
-{
-  "v": "trebi-artifact/1",
-  "type": "response",
-  "id": "u1",
-  "result": {
-    "name": "owner",
-    "role": "owner"
-  }
-}
