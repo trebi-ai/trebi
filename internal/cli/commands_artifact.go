@@ -728,6 +728,9 @@ func runArtifactLink(_ context.Context, c *cli.Command) error {
 		return encodeJSON(c, l)
 	}
 	fmt.Fprintln(outWriter(c), l.URL)
+	if l.HostURL != "" {
+		fmt.Fprintln(outWriter(c), client.URL(l.HostURL))
+	}
 	return nil
 }
 

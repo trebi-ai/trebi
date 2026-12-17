@@ -690,10 +690,11 @@ func (s *Server) Handler() http.Handler {
 	// noTraversal-wrapped. MCP and native dispatch share that path.
 	s.apiMux = mux
 	s.apiWrapped = s.actorMiddleware(s.auditMiddleware(s.forwardMachine(noTraversalMiddleware(newRemoteGate(mux).wrap(newScopeGate(mux).wrap(s.archivedGate(newConfirmGate().wrap(mux))))))))
-	// A content link skips the whole chain: its cap is the credential. A
-	// library file (/_t/) skips it too: the files are public and the frame
-	// of a page sends no credential. A plain handler, not a mux, so that
-	// every other path reaches the chain uncleaned, with its traversal guard.
+	// A content link skips the whole chain: its cap is the credential. The
+	// host page (/h/) skips it for the same reason. A library file (/_t/)
+	// skips it too: the files are public and the frame of a page sends no
+	// credential. A plain handler, not a mux, so that every other path
+	// reaches the chain uncleaned, with its traversal guard.
 	top := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if rest, ok := strings.CutPrefix(r.URL.Path, "/_t/"); ok {
 			switch r.Method {
@@ -703,6 +704,18 @@ func (s *Server) Handler() http.Handler {
 			case http.MethodOptions:
 				contentPreflight(w)
 				return
+			}
+		}
+		if rest, ok := strings.CutPrefix(r.URL.Path, "/h/"); ok {
+			if token, _, ok := strings.Cut(rest, "/"); ok {
+				switch r.Method {
+				case http.MethodGet, http.MethodHead:
+					s.hostPage(w, r, token)
+					return
+				case http.MethodOptions:
+					contentPreflight(w)
+					return
+				}
 			}
 		}
 		if rest, ok := strings.CutPrefix(r.URL.Path, "/a/"); ok {

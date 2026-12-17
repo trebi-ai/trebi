@@ -774,6 +774,19 @@ func (s *Server) contentLinks(w http.ResponseWriter, r *http.Request, token, p s
 	}
 }
 
+// hostPage serves /h/<cap>/: the public host page of the content link token.
+// It sits outside the /v1 chain, as /a/ does: the signed cap is the
+// credential. The host page frames the page and speaks the bridge for it;
+// its CSP allows only the bridge routes of the artifact of the cap.
+func (s *Server) hostPage(w http.ResponseWriter, r *http.Request, token string) {
+	err := s.artifacts.ServeHost(w, r, token, artifacts.HostPageOptions{
+		Bridge: "/v1/artifacts/{id}/bridge",
+	})
+	if err != nil {
+		writeArtifactErr(w, err)
+	}
+}
+
 // contentData serves data/<name>/<path> of a content link: the index of a
 // dataset, or one of its Parquet files with range reads. The page runs in an
 // opaque origin, so the answer allows any origin and exposes the range headers.
@@ -1388,6 +1401,10 @@ func (s *Server) writeBridgeErr(w http.ResponseWriter, err error) {
 // handleArtifactBridge answers the hello and the requests of the host shell
 // of a page. The content link in the body is the credential for the page.
 func (s *Server) handleArtifactBridge(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Origin") == "null" {
+		writeForbidden(w, "a sandboxed page has no origin")
+		return
+	}
 	if rejectAnyRunToken(w, r, "open the page bridge") {
 		return
 	}
@@ -1419,6 +1436,10 @@ func (s *Server) handleArtifactBridge(w http.ResponseWriter, r *http.Request) {
 // that waits. A denial is a 200 with the decision; the host sends the error
 // frame to the page.
 func (s *Server) handleArtifactBridgeConfirm(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Origin") == "null" {
+		writeForbidden(w, "a sandboxed page has no origin")
+		return
+	}
 	if rejectAnyRunToken(w, r, "confirm a page write") {
 		return
 	}
