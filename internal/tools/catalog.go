@@ -1660,6 +1660,25 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				e.Samples = []Input{{}}
 				return e
 			}(),
+			"folder_resolve": act("GET /v1/linked-folders/resolve", Input{"path": "/tmp/reports"}, func(in Input) (request.HTTPRequest, error) {
+				path, err := in.reqStr("path")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				message, err := in.str("message")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				contextLevel, err := in.str("context")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				detail, err := in.flag("detail")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildFolderResolve(path, message, contextLevel, detail), nil
+			}),
 			"folder_add": act("POST /v1/workspaces/{id}/linked-folders", Input{"id": "ws1", "path": "/tmp/reports", "agent": "reports"}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
 				if err != nil {

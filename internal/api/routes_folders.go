@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/trebi-ai/trebi/internal/folders"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -16,6 +18,29 @@ func (s *Server) routeFolders(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /v1/workspaces/{id}/linked-folders/{fid}", s.handleFolderSet)
 	mux.HandleFunc("DELETE /v1/workspaces/{id}/linked-folders/{fid}", s.handleFolderRemove)
 	mux.HandleFunc("GET /v1/linked-folders", s.handleFoldersAll)
+	mux.HandleFunc("GET /v1/linked-folders/resolve", s.handleFolderResolve)
+}
+
+// maxResolveMessageRunes caps the message of the resolve route.
+const maxResolveMessageRunes = 2000
+
+func (s *Server) handleFolderResolve(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	message := q.Get("message")
+	if utf8.RuneCountInString(message) > maxResolveMessageRunes {
+		message = string([]rune(message)[:maxResolveMessageRunes])
+	}
+	detailRaw := strings.TrimSpace(q.Get("detail"))
+	detail := detailRaw == "1" || strings.EqualFold(detailRaw, "true")
+	res, err := s.folders.Resolve(r.Context(), folders.ResolveQuery{
+		Path: q.Get("path"), Message: message,
+		Context: folders.Context(q.Get("context")), Detail: detail,
+	})
+	if err != nil {
+		writeFolderErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // BindFolders swaps in the daemon's folders service.

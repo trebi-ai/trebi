@@ -48,6 +48,8 @@ type HotQuery struct {
 	People audience.People
 	Now    time.Time
 	Config HotConfig
+	// CountOnly leaves Text empty and skips PlaceLabel lookups.
+	CountOnly bool
 }
 
 // HotLine is one line of the related block.
@@ -56,6 +58,14 @@ type HotLine struct {
 	Kind    Kind
 	Text    string
 	Matched []string
+	Owner   string
+	At      time.Time
+}
+
+// NoteLine renders one note as it appears in ## Recent notes and in the full
+// linked folder text: "- [YYYY-MM-DD HH:MM] <kind>: <text>" in UTC.
+func NoteLine(e Entry) string {
+	return "- [" + e.At.UTC().Format("2006-01-02 15:04") + "] " + string(e.Kind) + ": " + oneLine(e.Text)
 }
 
 // HotResult is the result of a hot match. Terms are the searched words, the
@@ -125,7 +135,11 @@ func (s *Service) Hot(ctx context.Context, q HotQuery) (HotResult, error) {
 		if len(res.Lines) >= q.Config.MaxLines {
 			continue
 		}
-		res.Lines = append(res.Lines, HotLine{ID: h.ID, Kind: h.Kind, Matched: h.Matched, Text: s.hotLine(ctx, h, q)})
+		line := HotLine{ID: h.ID, Kind: h.Kind, Matched: h.Matched, Owner: cmp.Or(h.Owner, h.OwnerID), At: h.At}
+		if !q.CountOnly {
+			line.Text = s.hotLine(ctx, h, q)
+		}
+		res.Lines = append(res.Lines, line)
 	}
 	return res, nil
 }

@@ -76,6 +76,13 @@ Remove one workspace from Trebi. Destructive. The folder stays on disk unless `d
 List the folders on this machine that are linked to workspaces. Each row carries the link id, the workspace, the absolute path, the main agent and its state, and the context level. The ids are what `folder_set` and `folder_remove` take.
 - `id` (string, optional): workspace id. Without it, the action lists the links of all workspaces.
 
+### folder_resolve
+Read the exact text that a session in a folder linked to a workspace gets. The route never logs the message.
+- `path` (string, required): absolute folder path.
+- `message` (string, optional): a user prompt, to test the match line of a `matches` link.
+- `context` (string, optional): preview another level: `none`, `pointer`, `matches`, or `full`.
+- `detail` (boolean, optional): include the pointer and full token sizes and an example match line.
+
 ### folder_add
 Link a folder on this machine to a workspace. The folder is not written to and `trebi.yaml` is not changed.
 - `id` (string, required): workspace id.

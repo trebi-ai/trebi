@@ -1208,6 +1208,15 @@ func BuildFolderRemove(workspace, id string) HTTPRequest {
 	}
 }
 
+// BuildFolderResolve builds GET /v1/linked-folders/resolve.
+func BuildFolderResolve(path, message, context string, detail bool) HTTPRequest {
+	q := map[string]string{"path": path, "message": message, "context": context}
+	if detail {
+		q["detail"] = "1"
+	}
+	return HTTPRequest{Method: "GET", Path: withQuery("/v1/linked-folders/resolve", q)}
+}
+
 // BuildWorkspaceRooms builds GET /v1/workspaces/{id}/rooms: the rooms with
 // BuildWorkspaceRooms builds GET /v1/workspaces/{id}/rooms: the rooms with
 // their people and the shared setting.

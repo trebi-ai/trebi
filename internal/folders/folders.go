@@ -3,6 +3,7 @@
 package folders
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -10,10 +11,16 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/oklog/ulid/v2"
+	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/journal"
+	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -101,15 +108,24 @@ func (e *conflictError) Unwrap() error { return ErrConflict }
 
 // Service owns the folder links.
 type Service struct {
-	st  *store.Store
-	ws  *workspaces.Service
-	log *slog.Logger
+	st        *store.Store
+	ws        *workspaces.Service
+	jr        *journal.Service
+	relConfig config.RelatedValues
+	log       *slog.Logger
 }
 
 // New creates the folder link service.
-func New(st *store.Store, ws *workspaces.Service) *Service {
-	return &Service{st: st, ws: ws, log: slog.Default().With("source", "folders")}
+func New(st *store.Store, ws *workspaces.Service, jr *journal.Service) *Service {
+	return &Service{
+		st: st, ws: ws, jr: jr,
+		relConfig: config.RelatedDefaults{}.Resolved(),
+		log:       slog.Default().With("source", "folders"),
+	}
 }
+
+// SetRelatedConfig sets the defaults.related values of the loaded config.
+func (s *Service) SetRelatedConfig(v config.RelatedValues) { s.relConfig = v }
 
 // List returns the links sorted by path, plus whether more rows were cut off.
 func (s *Service) List(ctx context.Context, o ListOpts) ([]Link, bool, error) {
@@ -412,6 +428,433 @@ func resolvePath(raw string) (string, error) {
 		}
 	}
 	return real, nil
+}
+
+// ResolveQuery is the input of Resolve. Path is absolute. Message is a user
+// prompt, or "" at session start. Context previews another level; "" takes
+// the level of the link. Detail adds Sizes and MatchExample.
+type ResolveQuery struct {
+	Path    string
+	Message string
+	Context Context
+	Detail  bool
+}
+
+// Sizes are the token counts of the pointer and full texts.
+type Sizes struct {
+	Pointer int `json:"pointer"`
+	Full    int `json:"full"`
+}
+
+// Resolution is the text that a session in the folder gets.
+type Resolution struct {
+	Path         string  `json:"path"`
+	Folder       *Link   `json:"folder"`
+	Context      Context `json:"context"`
+	Text         string  `json:"text"`
+	Tokens       int     `json:"tokens"`
+	Match        string  `json:"match,omitempty"`
+	MatchSkipped string  `json:"match_skipped,omitempty"`
+	Sizes        *Sizes  `json:"sizes,omitempty"`
+	MatchExample string  `json:"match_example,omitempty"`
+}
+
+const (
+	// matchWindow is the window of a linked folder match. A session looks for
+	// older work than a live chat does.
+	matchWindow = 90 * 24 * time.Hour
+	// matchLines is the match cap; it equals journal.hotSearchLimit, so "20+"
+	// means the search hit its cap.
+	matchLines = 20
+	// matchTimeout bounds the match of one message.
+	matchTimeout = 200 * time.Millisecond
+	// fullNotesMax caps the note lines of the full text.
+	fullNotesMax = 2048
+)
+
+// Resolve returns the text of the link that covers q.Path, plus the match line
+// when the level is matches and q.Message is not empty.
+func (s *Service) Resolve(ctx context.Context, q ResolveQuery) (Resolution, error) {
+	raw := strings.TrimSpace(q.Path)
+	if raw == "" {
+		return Resolution{}, fieldErr("path", "is required")
+	}
+	if !filepath.IsAbs(raw) {
+		return Resolution{}, fieldErr("path", "must be absolute")
+	}
+	if q.Context != "" && !q.Context.Valid() {
+		return Resolution{}, fieldErr("context", "must be none, pointer, matches, or full")
+	}
+	// A timed-out match leaves the text in place. Read the link and build the
+	// text without the caller deadline, and apply the deadline to the match.
+	rctx := context.WithoutCancel(ctx)
+	path := filepath.Clean(raw)
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	res := Resolution{Path: path, Context: ContextNone}
+	link, err := s.findLink(rctx, path)
+	if err != nil {
+		return Resolution{}, err
+	}
+	if link == nil {
+		return res, nil
+	}
+	list := []Link{*link}
+	if err := s.decorate(rctx, list); err != nil {
+		return Resolution{}, err
+	}
+	link = &list[0]
+	res.Folder = link
+	level := link.Context
+	if q.Context != "" {
+		level = q.Context
+	}
+	res.Context = level
+	ws, err := s.ws.Get(rctx, link.WorkspaceID)
+	if err != nil {
+		return Resolution{}, err
+	}
+	if ws.ArchivedAt != nil {
+		return res, nil
+	}
+	switch level {
+	case ContextNone:
+	case ContextPointer, ContextMatches:
+		res.Text, _, _, err = s.pointer(rctx, *link, ws)
+		if err != nil {
+			return Resolution{}, err
+		}
+	case ContextFull:
+		res.Text, err = s.fullText(rctx, *link, ws)
+		if err != nil {
+			return Resolution{}, err
+		}
+	}
+	res.Tokens = tokenCount(res.Text)
+	if level == ContextMatches && strings.TrimSpace(q.Message) != "" {
+		res.Match, res.MatchSkipped = s.match(ctx, *link, ws, q.Message)
+	}
+	if q.Detail {
+		ptr, mainName, _, err := s.pointer(rctx, *link, ws)
+		if err != nil {
+			return Resolution{}, err
+		}
+		full, err := s.fullText(rctx, *link, ws)
+		if err != nil {
+			return Resolution{}, err
+		}
+		res.Sizes = &Sizes{Pointer: tokenCount(ptr), Full: tokenCount(full)}
+		res.MatchExample = matchExample(mainName, s.otherAgents(rctx, *link), ws.Name, time.Now())
+	}
+	return res, nil
+}
+
+// findLink returns the link with the longest path that covers path, or nil.
+func (s *Service) findLink(ctx context.Context, path string) (*Link, error) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT f.id, f.workspace_id, COALESCE(w.name,''), f.path, f.agent_id, f.context,
+		f.created_at, f.updated_at, f.revision
+		FROM folder_links f LEFT JOIN workspaces w ON w.id = f.workspace_id
+		ORDER BY LENGTH(f.path) DESC, f.path`)
+	if err != nil {
+		return nil, fmt.Errorf("find folder link: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		l, err := scanLink(rows)
+		if err != nil {
+			return nil, fmt.Errorf("find folder link: %w", err)
+		}
+		if path == l.Path || strings.HasPrefix(path, l.Path+"/") {
+			return &l, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("find folder link: %w", err)
+	}
+	return nil, nil
+}
+
+// pointer returns the pointer text of the link, its active main agent name
+// ("" when archived or missing), and the main agent row.
+func (s *Service) pointer(ctx context.Context, l Link, ws *workspaces.Workspace) (text, main string, row *workspaces.JobRow, err error) {
+	jobs, err := s.ws.ListJobs(ctx, l.WorkspaceID)
+	if err != nil {
+		return "", "", nil, err
+	}
+	var active []string
+	for i := range jobs {
+		j := &jobs[i]
+		if j.Kind != "agent" || j.Archived() {
+			continue
+		}
+		if j.ID == l.AgentID {
+			main, row = j.Name, j
+			continue
+		}
+		active = append(active, j.Name)
+	}
+	if row == nil {
+		for i := range jobs {
+			if jobs[i].ID == l.AgentID && jobs[i].Kind == "agent" {
+				row = &jobs[i]
+				break
+			}
+		}
+	}
+	slices.Sort(active)
+	return pointerText(ws.Name, main, active), main, row, nil
+}
+
+// otherAgents returns the active agent names of the link's workspace, except
+// the main agent, sorted by name.
+func (s *Service) otherAgents(ctx context.Context, l Link) []string {
+	jobs, err := s.ws.ListJobs(ctx, l.WorkspaceID)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, j := range jobs {
+		if j.Kind != "agent" || j.Archived() || j.ID == l.AgentID {
+			continue
+		}
+		names = append(names, j.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// pointerText renders the fixed pointer text.
+func pointerText(ws, main string, others []string) string {
+	wsCommand := wsArg(ws)
+	agent := main
+	if agent == "" {
+		agent = "<agent>"
+	}
+	var agents []string
+	if main != "" {
+		agents = append(agents, main+" (main)")
+	}
+	if len(others) > 0 {
+		agents = append(agents, others...)
+	}
+	if len(agents) == 0 {
+		agents = []string{"<agent>"}
+	}
+	recall := `  trebi recall "<words>" -w ` + wsCommand
+	show := `  trebi recall show <id>`
+	pad := max(len(recall), len(show)) + 6
+	var b strings.Builder
+	fmt.Fprintf(&b, "Trebi: this folder is linked to the Trebi workspace \"%s\".\n", ws)
+	fmt.Fprintf(&b, "Trebi keeps the notes, decisions, and records of its agents: %s.\n", strings.Join(agents, ", "))
+	b.WriteString("Do not read them now. Search them only when the user names something\n")
+	b.WriteString("that you do not know: a customer, a past fix, a decision, an earlier run.\n")
+	for _, row := range []struct{ cmd, note string }{
+		{recall, "search all agents of the workspace"},
+		{show, "read one hit in full"},
+	} {
+		b.WriteString(row.cmd)
+		b.WriteString(strings.Repeat(" ", pad-len(row.cmd)))
+		b.WriteString(row.note)
+		b.WriteString("\n")
+	}
+	b.WriteString("To record a result or a decision:\n")
+	fmt.Fprintf(&b, "  trebi note \"<text>\" --kind done -w %s --owner %s\n", wsCommand, agent)
+	b.WriteString("To ask an agent to do something later:\n")
+	fmt.Fprintf(&b, "  trebi follow-up add %s \"<what>\" --in 7d -w %s\n", agent, wsCommand)
+	b.WriteString("The Trebi MCP tools do the same: journal (recall, show, note) and follow_up (add).")
+	return b.String()
+}
+
+// matchExample builds the example match line for Detail.
+func matchExample(main string, others []string, ws string, now time.Time) string {
+	if main == "" {
+		main = "<agent>"
+	}
+	at := now.AddDate(0, 0, -5)
+	res := journal.HotResult{Terms: []string{"acme", "timeout"}}
+	if len(others) > 0 {
+		res.Lines = []journal.HotLine{
+			{Owner: main, At: at}, {Owner: main, At: at}, {Owner: others[0], At: at},
+		}
+	} else {
+		res.Lines = []journal.HotLine{{Owner: main, At: at}, {Owner: main, At: at}, {Owner: main, At: at}}
+	}
+	return matchLine(res, ws, now)
+}
+
+// fullText renders the full text of the link: the pointer, the memory of the
+// main agent, and its newest 10 notes.
+func (s *Service) fullText(ctx context.Context, l Link, ws *workspaces.Workspace) (string, error) {
+	ptr, mainName, row, err := s.pointer(ctx, l, ws)
+	if err != nil {
+		return "", err
+	}
+	mainLabel := cmp.Or(mainName, l.Agent)
+	if mainLabel == "" {
+		mainLabel = "<agent>"
+	}
+	var rendered string
+	if row != nil {
+		def := config.DefaultMemory()
+		if c, err := config.Load(); err == nil && c != nil {
+			def = c.Defaults.Memory
+		}
+		opt := job.MemoryConfig{}
+		if j, _ := job.ParseFile(row.Path); j != nil {
+			opt = j.MemoryOpts
+		}
+		maxBytes := opt.Resolve(def).MaxBytes
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(row.Path), "MEMORY.md"))
+		if err != nil {
+			data = memory.Skeleton()
+		}
+		doc, _ := memory.Parse(data)
+		rendered = memory.Render(doc)
+		if maxBytes > 0 && len(rendered) > maxBytes {
+			rendered = cutUTF8(rendered, maxBytes) +
+				fmt.Sprintf("\n(cut at %d KB; read it all with trebi agent memory show %s -w %s)",
+					(maxBytes+1023)/1024, mainLabel, wsArg(ws.Name))
+		}
+	} else {
+		rendered = memory.Render(nil)
+	}
+	var b strings.Builder
+	b.WriteString(ptr)
+	b.WriteString("\n\n# Memory of " + mainLabel + "\n")
+	b.WriteString(strings.TrimRight(rendered, "\n"))
+	b.WriteString("\n\n# Newest notes")
+	if s.jr != nil {
+		notes, err := s.jr.Recent(ctx, l.AgentID, journal.ReadScope{}, 10)
+		if err != nil {
+			return "", err
+		}
+		used := 0
+		for _, n := range notes {
+			line := "\n" + journal.NoteLine(n)
+			if used+len(line) > fullNotesMax {
+				break
+			}
+			used += len(line)
+			b.WriteString(line)
+		}
+	}
+	return b.String(), nil
+}
+
+// match runs the journal word match of one message.
+func (s *Service) match(ctx context.Context, l Link, ws *workspaces.Workspace, message string) (line, skipped string) {
+	if s.jr == nil {
+		return "", "error"
+	}
+	now := time.Now()
+	tctx, cancel := context.WithTimeout(ctx, matchTimeout)
+	defer cancel()
+	if err := tctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return "", "timeout"
+		}
+		return "", "error"
+	}
+	cfg := journal.HotConfig{
+		Window: matchWindow, MaxLines: matchLines,
+		NoteRunes: s.relConfig.NoteRunes, RareRatio: s.relConfig.RareRatio, RareMinDocs: s.relConfig.RareMinDocs,
+		CommonRatio: s.relConfig.CommonRatio, MinNormal: s.relConfig.MinNormal, MaxTerms: s.relConfig.MaxTerms,
+	}
+	res, err := s.jr.Hot(tctx, journal.HotQuery{
+		WorkspaceID: l.WorkspaceID, Scope: journal.ReadScope{}, Text: message,
+		Now: now, Config: cfg, CountOnly: true,
+	})
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(tctx.Err(), context.DeadlineExceeded) {
+			return "", "timeout"
+		}
+		return "", "error"
+	}
+	if len(res.Lines) == 0 {
+		return "", ""
+	}
+	return matchLine(res, ws.Name, now), ""
+}
+
+// matchLine renders the count line and the recall command of a match.
+func matchLine(res journal.HotResult, ws string, now time.Time) string {
+	var words []string
+	for _, t := range res.Terms {
+		if len(words) == 4 {
+			break
+		}
+		words = append(words, t)
+	}
+	phrase := strings.Join(words, " ")
+	counts := map[string]int{}
+	for _, l := range res.Lines {
+		counts[l.Owner]++
+	}
+	type ownerCount struct {
+		name  string
+		count int
+	}
+	owners := make([]ownerCount, 0, len(counts))
+	for name, n := range counts {
+		owners = append(owners, ownerCount{name: name, count: n})
+	}
+	slices.SortFunc(owners, func(a, b ownerCount) int {
+		if c := cmp.Compare(b.count, a.count); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.name, b.name)
+	})
+	var parts []string
+	for i, o := range owners {
+		if i == 3 {
+			parts = append(parts, fmt.Sprintf("%d others", len(owners)-3))
+			break
+		}
+		parts = append(parts, fmt.Sprintf("%s %d", o.name, o.count))
+	}
+	n := len(res.Lines)
+	var verb string
+	switch {
+	case n >= matchLines:
+		verb = fmt.Sprintf("%d+ notes match", matchLines)
+	case n == 1:
+		verb = "1 note matches"
+	default:
+		verb = fmt.Sprintf("%d notes match", n)
+	}
+	newest := res.Lines[0].At
+	for _, l := range res.Lines[1:] {
+		if l.At.After(newest) {
+			newest = l.At
+		}
+	}
+	date := newest.Local().Format("Jan 2")
+	if newest.Local().Year() != now.Local().Year() {
+		date = newest.Local().Format("Jan 2, 2006")
+	}
+	first := fmt.Sprintf("Trebi: %s \"%s\" (%s), newest %s.", verb, phrase, strings.Join(parts, ", "), date)
+	return first + "\nSearch them: trebi recall \"" + phrase + "\" -w " + wsArg(ws)
+}
+
+func wsArg(ws string) string {
+	if strings.Contains(ws, " ") {
+		return `"` + ws + `"`
+	}
+	return ws
+}
+
+func tokenCount(s string) int { return (len(s) + 3) / 4 }
+
+func cutUTF8(s string, n int) string {
+	if n >= len(s) {
+		return s
+	}
+	s = s[:n]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s
 }
 
 // displayPath shows the home prefix as ~ in messages and CLI output.

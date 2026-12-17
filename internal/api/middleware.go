@@ -204,7 +204,7 @@ func isPollRoute(r *http.Request) bool {
 		return r.Method == http.MethodPost && r.URL.Path == "/mcp"
 	}
 	switch r.URL.Path {
-	case "/v1/system/health", "/v1/runs/session-state":
+	case "/v1/system/health", "/v1/runs/session-state", "/v1/linked-folders/resolve":
 		return true
 	}
 	return false
