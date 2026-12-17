@@ -2391,6 +2391,7 @@ type RunsQuery struct {
 	Model        string
 	Conversation string
 	EndReason    string
+	Reason       string
 	Q            string
 	Since        string
 	Until        string
@@ -2410,6 +2411,7 @@ func (r RunsQuery) Path() string {
 		"model":        r.Model,
 		"conversation": r.Conversation,
 		"end_reason":   r.EndReason,
+		"reason":       r.Reason,
 		"q":            r.Q,
 		"since":        r.Since,
 		"until":        r.Until,
@@ -3790,6 +3792,138 @@ func BuildQuestionRemind(id, message string) HTTPRequest {
 		body["message"] = message
 	}
 	return HTTPRequest{Method: "POST", Path: "/v1/questions/" + url.PathEscape(id) + "/remind", Body: body}
+}
+
+// FollowUpClient is the display-only source block of a follow-up add.
+type FollowUpClient struct {
+	App       string `json:"app,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	Folder    string `json:"folder,omitempty"`
+}
+
+func (c FollowUpClient) empty() bool {
+	return c.App == "" && c.SessionID == "" && c.Folder == ""
+}
+
+// FollowUpAdd is the POST /v1/follow-ups body of a new follow-up.
+type FollowUpAdd struct {
+	Workspace string
+	Agent     string
+	Text      string
+	In        string
+	At        string
+	DueAt     string
+	IfMissed  string
+	Session   string
+	Client    FollowUpClient
+}
+
+type followUpAddBody struct {
+	Workspace string          `json:"workspace,omitempty"`
+	Agent     string          `json:"agent,omitempty"`
+	Text      string          `json:"text,omitempty"`
+	In        string          `json:"in,omitempty"`
+	At        string          `json:"at,omitempty"`
+	DueAt     string          `json:"due_at,omitempty"`
+	IfMissed  string          `json:"if_missed,omitempty"`
+	Session   string          `json:"session,omitempty"`
+	Client    *FollowUpClient `json:"client,omitempty"`
+}
+
+// Build builds POST /v1/follow-ups.
+func (a FollowUpAdd) Build() HTTPRequest {
+	body := followUpAddBody{
+		Workspace: a.Workspace, Agent: a.Agent, Text: a.Text,
+		In: a.In, At: a.At, DueAt: a.DueAt,
+		IfMissed: a.IfMissed, Session: a.Session,
+	}
+	if !a.Client.empty() {
+		c := a.Client
+		body.Client = &c
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/follow-ups", Body: body}
+}
+
+// FollowUpQuery is the filter of GET /v1/follow-ups. Empty fields stay out.
+type FollowUpQuery struct {
+	Workspace string
+	Agent     string
+	State     string
+	DueBefore string
+	After     string
+	IDPrefix  string
+	Limit     int
+}
+
+// Path builds GET /v1/follow-ups with the filter of q.
+func (q FollowUpQuery) Path() string {
+	kv := map[string]string{
+		"workspace": q.Workspace, "agent": q.Agent, "state": q.State, "due_before": q.DueBefore,
+		"after": q.After, "id_prefix": q.IDPrefix,
+	}
+	if q.Limit > 0 {
+		kv["limit"] = strconv.Itoa(q.Limit)
+	}
+	return withQuery("/v1/follow-ups", kv)
+}
+
+// FollowUpEdit is the PATCH /v1/follow-ups/{id} body.
+type FollowUpEdit struct {
+	In       string
+	At       string
+	DueAt    string
+	Text     *string
+	Revision int64
+}
+
+type followUpEditBody struct {
+	In       string  `json:"in,omitempty"`
+	At       string  `json:"at,omitempty"`
+	DueAt    string  `json:"due_at,omitempty"`
+	Text     *string `json:"text,omitempty"`
+	Revision int64   `json:"revision,omitempty"`
+}
+
+// BuildFollowUpGet builds GET /v1/follow-ups/{id}.
+func BuildFollowUpGet(id string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/follow-ups/" + url.PathEscape(id)}
+}
+
+// BuildFollowUpEdit builds PATCH /v1/follow-ups/{id}.
+func BuildFollowUpEdit(id string, e FollowUpEdit) HTTPRequest {
+	body := followUpEditBody{In: e.In, At: e.At, DueAt: e.DueAt, Text: e.Text, Revision: e.Revision}
+	return HTTPRequest{Method: "PATCH", Path: "/v1/follow-ups/" + url.PathEscape(id), Body: body}
+}
+
+// BuildFollowUpRun builds POST /v1/follow-ups/{id}/run.
+func BuildFollowUpRun(id string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/follow-ups/" + url.PathEscape(id) + "/run"}
+}
+
+// BuildFollowUpCancel builds POST /v1/follow-ups/{id}/cancel.
+func BuildFollowUpCancel(id string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/follow-ups/" + url.PathEscape(id) + "/cancel"}
+}
+
+// FollowUpMakeJob is the POST /v1/follow-ups/{id}/make-job body.
+type FollowUpMakeJob struct {
+	Name     string
+	Every    string
+	Cron     string
+	Timezone string
+}
+
+type followUpMakeJobBody struct {
+	Name     string `json:"name,omitempty"`
+	Every    string `json:"every,omitempty"`
+	Cron     string `json:"cron,omitempty"`
+	Timezone string `json:"timezone,omitempty"`
+}
+
+// BuildFollowUpMakeJob builds POST /v1/follow-ups/{id}/make-job.
+func BuildFollowUpMakeJob(id string, m FollowUpMakeJob) HTTPRequest {
+	body := followUpMakeJobBody{Name: m.Name, Every: m.Every, Cron: m.Cron, Timezone: m.Timezone}
+	return HTTPRequest{Method: "POST", Path: "/v1/follow-ups/" + url.PathEscape(id) + "/make-job", Body: body}
 }
 
 // BuildNoteDelete builds DELETE /v1/notes/{id}.

@@ -296,6 +296,7 @@ func mcpTestMux() *http.ServeMux {
 	s.routeState(mux)
 	s.routeJournal(mux)
 	s.routeQuestions(mux)
+	s.routeFollowUps(mux)
 	s.routeSystem(mux)
 	s.routeWorkspaces(mux)
 	return mux
@@ -355,6 +356,11 @@ var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe li
 	{Name: "check_id", Type: "string"}, {Name: "url", Type: "string"},
 	{Name: "catalog", Type: "string"}, {Name: "publisher", Type: "string"}, {Name: "tag", Type: "string"},
 	{Name: "as", Type: "string"}, {Name: "featured", Type: "boolean"}, {Name: "works_with", Type: "boolean"},
+	{Name: "agent", Type: "string"}, {Name: "in", Type: "string"}, {Name: "due_at", Type: "string"},
+	{Name: "if_missed", Type: "string"}, {Name: "session", Type: "string"}, {Name: "client_app", Type: "string"},
+	{Name: "client_session", Type: "string"}, {Name: "client_folder", Type: "string"},
+	{Name: "due_before", Type: "string"}, {Name: "every", Type: "string"}, {Name: "cron", Type: "string"},
+	{Name: "name", Type: "string"},
 }
 
 // probeValue returns a value that differs from what the sample carries, so a

@@ -22,7 +22,7 @@ func TestMCPToolsList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list tools: %v", err)
 	}
-	want := []string{"agent", "artifact", "assistant", "chain", "config", "connector", "conversation", "decision", "email", "event", "file",
+	want := []string{"agent", "artifact", "assistant", "chain", "config", "connector", "conversation", "decision", "email", "event", "file", "follow_up",
 		"harness", "inbox", "job", "journal", "machine", "mobile", "notify", "outbox", "pause", "question", "queue", "request", "run", "secret", "setup",
 		"skill", "state", "system", "template", "tool", "workspace"}
 	got := make([]string, 0, len(res.Tools))
@@ -52,7 +52,7 @@ func TestMCPToolsList(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("tools = %v; want %v", got, want)
 	}
-	// 32 tools fit the budget on 2026-12-13, with the template tool.
+	// 33 tools fit the budget on 2026-12-17, with the template and follow-up tools.
 	if total > 26*1024 {
 		t.Fatalf("serialized tool definitions are %d bytes; budget is %d", total, 26*1024)
 	}

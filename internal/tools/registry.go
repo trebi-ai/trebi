@@ -90,7 +90,7 @@ func (r *Registry) toolDef(tool string) ToolDef {
 	names = append(names, "docs")
 	return ToolDef{
 		Name:        tool,
-		Description: fmt.Sprintf("Trebi %s operations. Actions: %s. Action %q gives the inputs of each action.", tool, strings.Join(names, ", "), "docs"),
+		Description: fmt.Sprintf("Trebi %s operations. Actions: %s. Call %q for input fields.", tool, strings.Join(names, ", "), "docs"),
 		Actions:     names,
 		Destructive: destructive,
 		Schema: map[string]any{
@@ -286,6 +286,19 @@ func WithActor(ctx context.Context, a Actor) context.Context {
 func ActorFrom(ctx context.Context) (Actor, bool) {
 	a, ok := ctx.Value(actorKey{}).(Actor)
 	return a, ok
+}
+
+type viaKey struct{}
+
+// WithVia marks the transport surface of a call, for example "mcp".
+func WithVia(ctx context.Context, via string) context.Context {
+	return context.WithValue(ctx, viaKey{}, via)
+}
+
+// Via reads the transport surface mark, or "".
+func Via(ctx context.Context) string {
+	v, _ := ctx.Value(viaKey{}).(string)
+	return v
 }
 
 // HeaderActor and HeaderRunID are the internal headers Dispatch sets from

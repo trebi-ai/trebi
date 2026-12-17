@@ -378,7 +378,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	cl.WithWebhooks(hk)
 	connector.WithHooks(hk)
 	proposalSvc := proposals.NewService(st, fs, ws, st, r)
-	launcher := launch.NewLauncher(ws, r)
+	launcher := launch.NewLauncher(ws, r).WithFollowUps(followUps)
 	reqOpts := requests.Options{}
 	if cfg != nil {
 		reqOpts = requests.Options{ExpireAfter: cfg.Requests.ExpireAfterDuration(), Retain: cfg.Requests.RetainDuration()}

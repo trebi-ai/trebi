@@ -1185,7 +1185,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				f, err := in.strs("conversation", "end_reason", "q", "since", "until")
+				f, err := in.strs("conversation", "end_reason", "reason", "q", "since", "until")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
@@ -1196,7 +1196,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				return mcpGet(request.RunsQuery{
 					Status: v[0], Job: v[1], Workspace: v[2], Kind: v[3], Cursor: v[4],
 					Harness: v[5], Model: v[6], Owner: v[7], Conversation: f[0], EndReason: f[1],
-					Q: f[2], Since: f[3], Until: f[4], Limit: limit,
+					Reason: f[2], Q: f[3], Since: f[4], Until: f[5], Limit: limit,
 				}.Path()), nil
 			}),
 			"create": act("POST /v1/runs", Input{"job": "nightly-sync", "event": "01ABC", "route_id": "rt_0123456789"}, func(in Input) (request.HTTPRequest, error) {
@@ -3732,6 +3732,8 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 
 		"question": questionActions(),
 
+		"follow_up": followUpActions(),
+
 		"secret": {
 			"list": act("GET /v1/secrets", Input{"query": "github", "source": "bitwarden", "folder": "Development", "limit": float64(25), "cursor": "", "managed": false}, func(in Input) (request.HTTPRequest, error) {
 				f, err := in.secretsFilter()
@@ -4964,6 +4966,78 @@ func questionActions() map[string]Action {
 			}
 			msg, err := in.str("message")
 			return request.BuildQuestionRemind(id, msg), err
+		}),
+	}
+}
+
+// followUpActions adds, lists, edits, runs, cancels, and promotes the
+// one-time follow-up wakes of an agent.
+func followUpActions() map[string]Action {
+	return map[string]Action{
+		"add": act("POST /v1/follow-ups", Input{
+			"agent": "sling-coder", "workspace": "sling", "text": "Check the release.",
+			"in": "1w", "if_missed": "run", "session": "new",
+			"client_app": "claude-code", "client_session": "7f3c2a", "client_folder": "/path",
+		}, func(in Input) (request.HTTPRequest, error) {
+			agent, err := in.reqStr("agent")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			text, err := in.reqStr("text")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			v, err := in.strs("workspace", "in", "at", "due_at", "if_missed", "session", "client_app", "client_session", "client_folder")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return request.FollowUpAdd{
+				Workspace: v[0], Agent: agent, Text: text, In: v[1], At: v[2], DueAt: v[3],
+				IfMissed: v[4], Session: v[5],
+				Client: request.FollowUpClient{App: v[6], SessionID: v[7], Folder: v[8]},
+			}.Build(), nil
+		}),
+		"list": act("GET /v1/follow-ups", Input{"workspace": "sling", "agent": "sling-coder", "state": "waiting", "due_before": "24h", "limit": float64(20)}, func(in Input) (request.HTTPRequest, error) {
+			v, err := in.strs("workspace", "agent", "state", "due_before")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			limit, _, err := in.num("limit")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return mcpGet(request.FollowUpQuery{
+				Workspace: v[0], Agent: v[1], State: v[2], DueBefore: v[3], Limit: limit,
+			}.Path()), nil
+		}),
+		"show": idGet("GET /v1/follow-ups/{id}", "id", "fu_01J9Z6K4W3T8Q2R5V7X9B1C2", func(id string) string { return request.BuildFollowUpGet(id).Path }),
+		"edit": act("PATCH /v1/follow-ups/{id}", Input{"id": "fu_01J9Z6K4W3T8Q2R5V7X9B1C2", "text": "Check the release.", "in": "2d"}, func(in Input) (request.HTTPRequest, error) {
+			id, err := in.reqStr("id")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			v, err := in.strs("in", "at", "due_at")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			text, err := in.setStr("text")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return request.BuildFollowUpEdit(id, request.FollowUpEdit{In: v[0], At: v[1], DueAt: v[2], Text: text}), nil
+		}),
+		"run":    idReq("POST /v1/follow-ups/{id}/run", "id", "fu_01J9Z6K4W3T8Q2R5V7X9B1C2", request.BuildFollowUpRun),
+		"cancel": idReq("POST /v1/follow-ups/{id}/cancel", "id", "fu_01J9Z6K4W3T8Q2R5V7X9B1C2", request.BuildFollowUpCancel),
+		"make_job": act("POST /v1/follow-ups/{id}/make-job", Input{"id": "fu_01J9Z6K4W3T8Q2R5V7X9B1C2", "every": "mon 09:00", "name": "weekly"}, func(in Input) (request.HTTPRequest, error) {
+			id, err := in.reqStr("id")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			v, err := in.strs("name", "every", "cron")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return request.BuildFollowUpMakeJob(id, request.FollowUpMakeJob{Name: v[0], Every: v[1], Cron: v[2]}), nil
 		}),
 	}
 }

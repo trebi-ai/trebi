@@ -21,6 +21,7 @@ List runs, newest first.
 - `model` (string, optional): filter by model.
 - `conversation` (string, optional): filter by conversation id.
 - `end_reason` (string, optional): filter by end reason, for example `sentinel`.
+- `reason` (string, optional): filter by launch reason, for example `follow_up` or `manual`.
 - `q` (string, optional): text match on the prompt preview, the job, or the id.
 - `since` (string, optional): RFC3339 time, or a duration such as `24h` meaning "that long ago".
 - `until` (string, optional): RFC3339 time, or a duration such as `1h`.

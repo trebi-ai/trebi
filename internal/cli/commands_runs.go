@@ -34,6 +34,7 @@ func runsCommand() *cli.Command {
 					&cli.StringFlag{Name: "model", Aliases: []string{"m"}, Usage: "model filter (tokens_model exact match)"},
 					&cli.StringFlag{Name: "conversation", Usage: "substring match on conversation_key (client-side)"},
 					&cli.StringFlag{Name: "end-reason", Usage: "end reason filter (sentinel, kill, auth, …)"},
+					&cli.StringFlag{Name: "trigger", Usage: "reason filter (follow-up or follow_up)"},
 					&cli.StringFlag{Name: "search", Usage: "text match on prompt preview, job, or id"},
 					&cli.StringFlag{Name: "since", Usage: "RFC3339 time or a duration such as 24h"},
 					&cli.StringFlag{Name: "until", Usage: "RFC3339 time or a duration such as 1h"},
@@ -861,10 +862,14 @@ func runRunsList(_ context.Context, c *cli.Command) error {
 	}
 	ws := workspaceFlag(c)
 	kind := c.String("kind")
+	trigger := strings.ToLower(strings.TrimSpace(c.String("trigger")))
+	if trigger == "follow-up" {
+		trigger = "follow_up"
+	}
 	q := request.RunsQuery{
 		Status: c.String("status"), Job: c.String("job"), Owner: c.String("owner"), Workspace: ws, Kind: kind,
 		Cursor: c.String("cursor"), Harness: c.String("harness"), Model: c.String("model"),
-		EndReason: c.String("end-reason"), Q: c.String("search"),
+		EndReason: c.String("end-reason"), Reason: trigger, Q: c.String("search"),
 		Since: c.String("since"), Until: c.String("until"), Limit: c.Int("limit"),
 	}
 	// Fetch a wider page when conversation filter needs post-filter.

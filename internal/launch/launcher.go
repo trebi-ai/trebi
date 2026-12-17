@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/trebi-ai/trebi/internal/dispatch"
+	"github.com/trebi-ai/trebi/internal/followups"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -19,12 +20,19 @@ import (
 var ErrJobMissing = errors.New("job file for run no longer resolvable")
 
 type Launcher struct {
-	ws   *workspaces.Service
-	runs *runs.Service
+	ws        *workspaces.Service
+	runs      *runs.Service
+	followUps *followups.Service
 }
 
 func NewLauncher(ws *workspaces.Service, rs *runs.Service) *Launcher {
 	return &Launcher{ws: ws, runs: rs}
+}
+
+// WithFollowUps sets the follow-up service that replay reads.
+func (l *Launcher) WithFollowUps(f *followups.Service) *Launcher {
+	l.followUps = f
+	return l
 }
 
 // FromRun rebuilds the launch options of prev from its current job file: the
@@ -87,6 +95,24 @@ func (l *Launcher) FromRun(ctx context.Context, prev *runs.Run, reason runs.RunR
 	lopts.Kit = kit
 	lopts.JobSkills = j.Skills
 	lopts.JobConnectors, lopts.JobSend = j.Connectors, j.ConnectorSend
+	if prev.FollowUpID != "" && prev.Reason == runs.ReasonFollowUp {
+		var text string
+		if l.followUps != nil {
+			f, err := l.followUps.Get(ctx, prev.FollowUpID)
+			if err != nil {
+				return runs.LaunchOpts{}, fmt.Errorf("follow-up %s: %w", prev.FollowUpID, err)
+			}
+			text = f.Text
+		} else {
+			var err error
+			text, err = l.runs.FollowUpText(ctx, prev.FollowUpID)
+			if err != nil {
+				return runs.LaunchOpts{}, fmt.Errorf("follow-up %s: %w", prev.FollowUpID, err)
+			}
+		}
+		lopts.Wake = &runs.WakeOpts{Message: text}
+		lopts.FollowUpID = prev.FollowUpID
+	}
 	return lopts, nil
 }
 
