@@ -1217,6 +1217,19 @@ func BuildFolderResolve(path, message, context string, detail bool) HTTPRequest 
 	return HTTPRequest{Method: "GET", Path: withQuery("/v1/linked-folders/resolve", q)}
 }
 
+// BuildFolderApps builds GET /v1/linked-folders/apps, or PUT with an on
+// value to turn the step of one app on or off.
+func BuildFolderApps(app string, on *bool) HTTPRequest {
+	if on == nil {
+		return HTTPRequest{Method: "GET", Path: "/v1/linked-folders/apps"}
+	}
+	return HTTPRequest{
+		Method: "PUT",
+		Path:   "/v1/linked-folders/apps",
+		Body:   map[string]any{"app": app, "on": *on},
+	}
+}
+
 // BuildWorkspaceRooms builds GET /v1/workspaces/{id}/rooms: the rooms with
 // BuildWorkspaceRooms builds GET /v1/workspaces/{id}/rooms: the rooms with
 // their people and the shared setting.

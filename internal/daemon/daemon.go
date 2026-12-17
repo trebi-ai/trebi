@@ -334,7 +334,11 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	r.WithActions(connector).WithSkills(sk).WithTemplates(ws)
 	tb := toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: cfg != nil && cfg.Toolbed.Strict(),
 		Path: os.Getenv("PATH"), Build: opts.Version}).WithWorkspaces(ws).WithRuns(r)
-	foldersSvc := folders.New(st, ws, jr)
+	folderApps, appsErr := folders.NewApps(folders.AppsOptions{TrebiHome: home.Base()})
+	if appsErr != nil {
+		slog.Default().Warn("folder apps", "err", appsErr)
+	}
+	foldersSvc := folders.New(st, ws, jr, folderApps)
 	if cfg != nil {
 		foldersSvc.SetRelatedConfig(cfg.Defaults.Related.Resolved())
 	}
@@ -608,6 +612,11 @@ func newAlerts(st *store.Store, opts Options, cfg *config.Config, aopts alerts.O
 func (c *ControlPlane) Start(parent context.Context) {
 	ctx, cancel := context.WithCancel(parent)
 	c.cancel = cancel
+	if !c.Opts.Shadow && c.Folders != nil {
+		if err := c.Folders.Repair(ctx); err != nil {
+			c.log.Error("folder apps repair", "err", err)
+		}
+	}
 	c.Runs.RebuildRedactors(ctx)
 	c.Runs.RecoverCLI(ctx)
 	if n, err := c.Runs.ExpireStaleApprovals(ctx); err != nil {

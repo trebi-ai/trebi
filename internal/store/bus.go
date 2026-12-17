@@ -289,6 +289,7 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "folder.created", Bus: true, Log: true},
 		{Name: "folder.updated", Bus: true, Log: true},
 		{Name: "folder.deleted", Bus: true, Log: true},
+		{Name: "folder_apps.updated", Bus: true, Log: true},
 		// machine
 		{Name: "machine.created", Bus: true, Log: true},
 		{Name: "machine.updated", Bus: true, Log: true},
