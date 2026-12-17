@@ -67,7 +67,7 @@ func newFixture(t *testing.T) *fixture {
 	ws1 := addWS("sling")
 	ws2 := addWS("other")
 	jr := journal.New(st)
-	return &fixture{st: st, ws: wsSvc, jr: jr, svc: folders.New(st, wsSvc, jr), ws1: ws1, ws2: ws2}
+	return &fixture{st: st, ws: wsSvc, jr: jr, svc: folders.New(st, wsSvc, jr, nil), ws1: ws1, ws2: ws2}
 }
 
 func newFolder(t *testing.T) string {

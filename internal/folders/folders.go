@@ -82,9 +82,10 @@ type Patch struct {
 }
 
 var (
-	ErrNotFound = errors.New("folder link not found")
-	ErrInvalid  = errors.New("invalid folder link")
-	ErrConflict = errors.New("folder link conflict")
+	ErrNotFound    = errors.New("folder link not found")
+	ErrInvalid     = errors.New("invalid folder link")
+	ErrConflict    = errors.New("folder link conflict")
+	ErrUnsupported = errors.New("Gemini CLI has no session start step.")
 )
 
 // FieldError is a validation failure on one field. It wraps ErrInvalid.
@@ -111,14 +112,15 @@ type Service struct {
 	st        *store.Store
 	ws        *workspaces.Service
 	jr        *journal.Service
+	apps      *Apps
 	relConfig config.RelatedValues
 	log       *slog.Logger
 }
 
-// New creates the folder link service.
-func New(st *store.Store, ws *workspaces.Service, jr *journal.Service) *Service {
+// New creates the folder link service. A nil apps means no session step.
+func New(st *store.Store, ws *workspaces.Service, jr *journal.Service, apps *Apps) *Service {
 	return &Service{
-		st: st, ws: ws, jr: jr,
+		st: st, ws: ws, jr: jr, apps: apps,
 		relConfig: config.RelatedDefaults{}.Resolved(),
 		log:       slog.Default().With("source", "folders"),
 	}
@@ -226,6 +228,15 @@ func (s *Service) Add(ctx context.Context, workspaceRef string, in AddInput) (Li
 	if !errors.Is(err, sql.ErrNoRows) {
 		return Link{}, fmt.Errorf("check folder link path: %w", err)
 	}
+	prevPrompt, firstAdd := false, false
+	if s.apps != nil {
+		prevPrompt = s.wantPrompt(ctx)
+		if _, ok, err := s.st.GetFlag(appsSetFlag); err != nil {
+			s.log.Warn("read folder apps flag", "err", err)
+		} else if !ok {
+			firstAdd = true
+		}
+	}
 	now := time.Now().UTC()
 	id := "fld_" + strings.ToLower(ulid.Make().String())
 	l := Link{
@@ -255,6 +266,15 @@ func (s *Service) Add(ctx context.Context, workspaceRef string, in AddInput) (Li
 	})
 	if err != nil {
 		return Link{}, fmt.Errorf("add folder link %s: %w", path, err)
+	}
+	if s.apps != nil {
+		newPrompt := s.wantPrompt(ctx)
+		switch {
+		case firstAdd:
+			s.activateApps(ctx, newPrompt)
+		case newPrompt != prevPrompt:
+			s.repair(ctx)
+		}
 	}
 	return l, nil
 }
@@ -293,6 +313,10 @@ func (s *Service) Set(ctx context.Context, workspaceRef, id string, p Patch) (Li
 			return Link{}, fieldErr("context", "must be none, pointer, matches, or full")
 		}
 	}
+	prevPrompt := false
+	if s.apps != nil {
+		prevPrompt = s.wantPrompt(ctx)
+	}
 	now := time.Now().UTC()
 	rev := existing.Revision + 1
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
@@ -317,6 +341,9 @@ func (s *Service) Set(ctx context.Context, workspaceRef, id string, p Patch) (Li
 	if err != nil {
 		return Link{}, err
 	}
+	if s.apps != nil && s.wantPrompt(ctx) != prevPrompt {
+		s.repair(ctx)
+	}
 	return s.Get(ctx, ws.ID, id)
 }
 
@@ -332,6 +359,10 @@ func (s *Service) Remove(ctx context.Context, workspaceRef, id string) error {
 	}
 	if err != nil {
 		return err
+	}
+	prevPrompt := false
+	if s.apps != nil {
+		prevPrompt = s.wantPrompt(ctx)
 	}
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		res, err := tx.Exec(`DELETE FROM folder_links WHERE id=? AND workspace_id=?`, id, ws.ID)
@@ -353,7 +384,100 @@ func (s *Service) Remove(ctx context.Context, workspaceRef, id string) error {
 	if err != nil {
 		return err
 	}
+	if s.apps != nil && s.wantPrompt(ctx) != prevPrompt {
+		s.repair(ctx)
+	}
 	return nil
+}
+
+const appsSetFlag = "folders.apps_set"
+
+// wantPrompt reports whether any link uses the matches level.
+func (s *Service) wantPrompt(ctx context.Context) bool {
+	var one int
+	err := s.st.DB().QueryRowContext(ctx, `SELECT 1 FROM folder_links WHERE context=? LIMIT 1`, string(ContextMatches)).Scan(&one)
+	return err == nil && one == 1
+}
+
+// Apps gives the session start step of each AI app.
+func (s *Service) Apps(ctx context.Context) ([]App, error) {
+	if s.apps == nil {
+		return []App{}, nil
+	}
+	return s.apps.List(ctx, s.wantPrompt(ctx))
+}
+
+// SetApp turns the step of one AI app on or off and emits folder_apps.updated.
+func (s *Service) SetApp(ctx context.Context, name AppName, on bool) ([]App, error) {
+	if s.apps == nil {
+		return nil, errors.New("folder apps are not configured")
+	}
+	wantPrompt := s.wantPrompt(ctx)
+	if _, err := s.apps.Set(ctx, name, on, wantPrompt); err != nil {
+		return nil, err
+	}
+	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO system_flags (key, value) VALUES (?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value`, appsSetFlag, "1")
+		return err
+	}, store.BusEvent{
+		Topic: "folder_apps.updated", Entity: "folder_apps", EntityID: string(name), Action: "updated",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.apps.List(ctx, wantPrompt)
+}
+
+// Repair rewrites the session start steps of the apps that are on or outdated.
+func (s *Service) Repair(ctx context.Context) error {
+	if s.apps == nil {
+		return nil
+	}
+	changed, err := s.apps.Sync(ctx, s.wantPrompt(ctx))
+	if err != nil {
+		return err
+	}
+	for _, name := range changed {
+		if _, err := s.st.Append(ctx, store.BusEvent{
+			Topic: "folder_apps.updated", Entity: "folder_apps", EntityID: string(name), Action: "updated",
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// activateApps turns on each app on this machine on the first link.
+func (s *Service) activateApps(ctx context.Context, wantPrompt bool) {
+	list, err := s.apps.List(ctx, wantPrompt)
+	if err != nil {
+		s.log.Warn("list folder apps", "err", err)
+	}
+	for _, app := range list {
+		if !app.Found || app.Name == AppGemini || app.State == AppOn || app.State == AppUntrusted {
+			continue
+		}
+		if _, err := s.apps.Set(ctx, app.Name, true, wantPrompt); err != nil {
+			s.log.Warn("turn on folder app", "app", string(app.Name), "err", err)
+			continue
+		}
+		if _, err := s.st.Append(ctx, store.BusEvent{
+			Topic: "folder_apps.updated", Entity: "folder_apps", EntityID: string(app.Name), Action: "updated",
+		}); err != nil {
+			s.log.Warn("emit folder_apps.updated", "err", err)
+		}
+	}
+	if err := s.st.SetFlag(appsSetFlag, "1"); err != nil {
+		s.log.Warn("set folder apps flag", "err", err)
+	}
+}
+
+// repair calls Repair and logs a failure, since the link write already landed.
+func (s *Service) repair(ctx context.Context) {
+	if err := s.Repair(ctx); err != nil {
+		s.log.Warn("repair folder apps", "err", err)
+	}
 }
 
 func (s *Service) resolveWorkspace(ctx context.Context, ref string) (*workspaces.Workspace, error) {
@@ -438,6 +562,10 @@ type ResolveQuery struct {
 	Message string
 	Context Context
 	Detail  bool
+	// App and Event name the harness and its hook event (start or prompt).
+	// Resolve ignores them; they are for the route log and future apps.
+	App   string
+	Event string
 }
 
 // Sizes are the token counts of the pointer and full texts.

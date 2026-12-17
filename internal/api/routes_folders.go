@@ -19,6 +19,8 @@ func (s *Server) routeFolders(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /v1/workspaces/{id}/linked-folders/{fid}", s.handleFolderRemove)
 	mux.HandleFunc("GET /v1/linked-folders", s.handleFoldersAll)
 	mux.HandleFunc("GET /v1/linked-folders/resolve", s.handleFolderResolve)
+	mux.HandleFunc("GET /v1/linked-folders/apps", s.handleFolderApps)
+	mux.HandleFunc("PUT /v1/linked-folders/apps", s.handleFolderAppsSet)
 }
 
 // maxResolveMessageRunes caps the message of the resolve route.
@@ -35,6 +37,7 @@ func (s *Server) handleFolderResolve(w http.ResponseWriter, r *http.Request) {
 	res, err := s.folders.Resolve(r.Context(), folders.ResolveQuery{
 		Path: q.Get("path"), Message: message,
 		Context: folders.Context(q.Get("context")), Detail: detail,
+		App: q.Get("app"), Event: q.Get("event"),
 	})
 	if err != nil {
 		writeFolderErr(w, err)
@@ -56,6 +59,8 @@ func writeFolderErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, folders.ErrNotFound), errors.Is(err, workspaces.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, folders.ErrUnsupported):
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	case errors.Is(err, folders.ErrInvalid):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	default:
@@ -108,6 +113,36 @@ func (s *Server) handleFoldersAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "truncated": truncated})
+}
+
+func (s *Server) handleFolderApps(w http.ResponseWriter, r *http.Request) {
+	apps, err := s.folders.Apps(r.Context())
+	if err != nil {
+		writeFolderErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
+}
+
+func (s *Server) handleFolderAppsSet(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		App string `json:"app"`
+		On  *bool  `json:"on"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	if body.On == nil {
+		writeErrDetails(w, http.StatusBadRequest, "validation", "on is required", map[string]string{"field": "on"})
+		return
+	}
+	apps, err := s.folders.SetApp(r.Context(), folders.AppName(body.App), *body.On)
+	if err != nil {
+		writeFolderErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"apps": apps})
 }
 
 func (s *Server) handleFolderAdd(w http.ResponseWriter, r *http.Request) {

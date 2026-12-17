@@ -2,15 +2,21 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/folders"
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/urfave/cli/v3"
 )
@@ -73,6 +79,27 @@ func workspaceFoldersCommand() *cli.Command {
 				ArgsUsage: "[path]",
 				Action:    runFoldersRemove,
 			},
+			{
+				Name:      "apps",
+				Usage:     "show or set the session start step of Claude Code and Codex",
+				ArgsUsage: "[app]",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{Name: "on", Usage: "turn the step on"},
+					&cli.BoolFlag{Name: "off", Usage: "turn the step off"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: runFoldersApps,
+			},
+			{
+				Name:   "hook",
+				Usage:  "session start hook for Claude Code and Codex",
+				Hidden: true,
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "app", Usage: "app name: claude or codex"},
+					&cli.StringFlag{Name: "home", Hidden: true, Usage: "Trebi home"},
+				},
+				Action: runFoldersHook,
+			},
 		},
 	}
 }
@@ -133,7 +160,12 @@ func runFoldersAdd(_ context.Context, c *cli.Command) error {
 	if c.Bool("json") {
 		return encodeJSON(c, link)
 	}
-	printLinkedFolder(c, link)
+	appsLine := ""
+	var appsBody map[string]any
+	if err := client.DoHTTP(request.BuildFolderApps("", nil), &appsBody); err == nil {
+		appsLine = folderAppsSentence(appsBody)
+	}
+	printLinkedFolder(c, link, appsLine)
 	return nil
 }
 
@@ -160,7 +192,7 @@ func runFoldersSet(_ context.Context, c *cli.Command) error {
 	if c.Bool("json") {
 		return encodeJSON(c, link)
 	}
-	printLinkedFolder(c, link)
+	printLinkedFolder(c, link, "")
 	return nil
 }
 
@@ -181,6 +213,165 @@ func runFoldersRemove(_ context.Context, c *cli.Command) error {
 	fmt.Fprintf(outWriter(c), "Removed the link of %s. %s keeps its notes.\n",
 		folders.DisplayPath(mapStr(item, "path")), mapStr(item, "workspace"))
 	return nil
+}
+
+func runFoldersApps(_ context.Context, c *cli.Command) error {
+	app := strings.TrimSpace(c.Args().Get(0))
+	onFlag, offFlag := c.Bool("on"), c.Bool("off")
+	if onFlag && offFlag {
+		return errors.New("use --on or --off, not both")
+	}
+	if (onFlag || offFlag) && app == "" {
+		return errors.New("app required: trebi workspace folders apps <claude|codex> --on|--off")
+	}
+	client, err := localClientFor(c)
+	if err != nil {
+		return fmt.Errorf("local daemon: %w (is trebid running?)", err)
+	}
+	req := request.BuildFolderApps("", nil)
+	if onFlag || offFlag {
+		v := onFlag
+		req = request.BuildFolderApps(app, &v)
+	}
+	var body map[string]any
+	if err := client.DoHTTP(req, &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	apps, _ := body["apps"].([]any)
+	tbl := newTable(outWriter(c), []string{"APP", "STATE", "FILE"})
+	untrusted := false
+	for _, raw := range apps {
+		row, _ := raw.(map[string]any)
+		name := mapStr(row, "name")
+		if app != "" && !onFlag && !offFlag && name != app {
+			continue
+		}
+		state := mapStr(row, "state")
+		file := mapStr(row, "file")
+		if state == string(folders.AppUnsupported) {
+			state = "none"
+			file = "(no session start step)"
+		} else {
+			file = folders.DisplayPath(file)
+		}
+		if state == string(folders.AppUntrusted) {
+			untrusted = true
+		}
+		tbl.AppendRow(table.Row{name, state, file})
+	}
+	renderTable(tbl)
+	if untrusted {
+		fmt.Fprintln(outWriter(c), "Codex runs the step only after you trust it in Codex.")
+	}
+	return nil
+}
+
+// runFoldersHook is the hidden session start step of Claude Code and Codex.
+// It prints nothing and exits 0 on any error.
+func runFoldersHook(_ context.Context, c *cli.Command) error {
+	app := folders.AppName(strings.TrimSpace(c.String("app")))
+	if app != folders.AppClaude && app != folders.AppCodex {
+		return nil
+	}
+	if hp := strings.TrimSpace(c.String("home")); hp != "" {
+		home.SetBase(hp)
+		if st := appStateFor(c); st != nil {
+			st.localClient, st.localClientErr = apiJSONClient()
+		}
+	}
+	var payload struct {
+		Cwd           string `json:"cwd"`
+		HookEventName string `json:"hook_event_name"`
+		Prompt        string `json:"prompt"`
+		Source        string `json:"source"`
+		SessionID     string `json:"session_id"`
+	}
+	raw, err := io.ReadAll(io.LimitReader(hookStdin(c), 1<<20))
+	if err != nil {
+		return nil
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil
+	}
+	event := ""
+	switch payload.HookEventName {
+	case "SessionStart":
+		event = "start"
+	case "UserPromptSubmit":
+		event = "prompt"
+	default:
+		return nil
+	}
+	cwd := strings.TrimSpace(payload.Cwd)
+	if cwd == "" {
+		if cwd, err = os.Getwd(); err != nil {
+			return nil
+		}
+	}
+	client, err := localClientFor(c)
+	if err != nil {
+		return nil
+	}
+	bound := *client
+	hc := &http.Client{Timeout: 300 * time.Millisecond}
+	if client.httpClient != nil {
+		hc.Transport = client.httpClient.Transport
+	}
+	bound.httpClient = hc
+	q := url.Values{}
+	q.Set("path", cwd)
+	q.Set("app", string(app))
+	q.Set("event", event)
+	if event == "prompt" {
+		if payload.Prompt != "" {
+			q.Set("message", payload.Prompt)
+		}
+	}
+	var res struct {
+		Text  string `json:"text"`
+		Match string `json:"match"`
+	}
+	req := request.HTTPRequest{Method: "GET", Path: "/v1/linked-folders/resolve?" + q.Encode()}
+	if err := bound.DoHTTP(req, &res); err != nil {
+		return nil
+	}
+	text := res.Text
+	if event == "prompt" {
+		text = res.Match
+	}
+	if text == "" {
+		return nil
+	}
+	writeHookResult(outWriter(c), app, payload.HookEventName, text)
+	return nil
+}
+
+// hookStdin gives the payload reader of the hook process.
+func hookStdin(c *cli.Command) io.Reader {
+	if c != nil && c.Root().Reader != nil {
+		return c.Root().Reader
+	}
+	return os.Stdin
+}
+
+// writeHookResult prints the context in the form the app reads.
+func writeHookResult(w io.Writer, app folders.AppName, event, text string) {
+	if app == folders.AppCodex {
+		b, err := json.Marshal(map[string]any{
+			"hookSpecificOutput": map[string]string{
+				"hookEventName": event, "additionalContext": text,
+			},
+		})
+		if err != nil {
+			return
+		}
+		_, _ = w.Write(append(b, '\n'))
+		return
+	}
+	_, _ = fmt.Fprintln(w, text)
 }
 
 func runFoldersShow(_ context.Context, c *cli.Command) error {
@@ -273,11 +464,41 @@ func intNum(v any) int {
 	return 0
 }
 
-func printLinkedFolder(c *cli.Command, link map[string]any) {
+func printLinkedFolder(c *cli.Command, link map[string]any, appsLine string) {
 	w := outWriter(c)
 	fmt.Fprintf(w, "✓ Linked %s to %s (main agent %s).\n",
 		folders.DisplayPath(mapStr(link, "path")), mapStr(link, "workspace"), dash(mapStr(link, "agent")))
-	fmt.Fprintf(w, "New sessions get: %s.\n", mapStr(link, "context"))
+	line := fmt.Sprintf("New sessions get: %s.", mapStr(link, "context"))
+	if appsLine != "" {
+		line += " " + appsLine
+	}
+	fmt.Fprintln(w, line)
+}
+
+// folderAppsSentence tells which AI apps get the linked-folder text.
+func folderAppsSentence(body map[string]any) string {
+	var labels []string
+	apps, _ := body["apps"].([]any)
+	for _, raw := range apps {
+		row, _ := raw.(map[string]any)
+		state := mapStr(row, "state")
+		if state != string(folders.AppOn) && state != string(folders.AppUntrusted) {
+			continue
+		}
+		label := mapStr(row, "label")
+		if label == "" {
+			label = mapStr(row, "name")
+		}
+		labels = append(labels, label)
+	}
+	switch len(labels) {
+	case 0:
+		return "No AI app gets it. Turn one on: trebi workspace folders apps claude --on"
+	case 1:
+		return labels[0] + " gets it."
+	default:
+		return strings.Join(labels[:len(labels)-1], ", ") + " and " + labels[len(labels)-1] + " get it."
+	}
 }
 
 // findOwnFolderLink finds the link whose path is exactly the folder. When

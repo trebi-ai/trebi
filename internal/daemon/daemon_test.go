@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/daemon"
 	"github.com/trebi-ai/trebi/internal/dispatch"
+	"github.com/trebi-ai/trebi/internal/folders"
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/githublink/ghfake"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -363,6 +365,84 @@ func TestScheduleFireDueAuthMissingCreatesFailedRun(t *testing.T) {
 	}
 	if !nd.After(time.Now().UTC()) {
 		t.Fatalf("schedule did not advance: next_due_at=%s", nextDue)
+	}
+}
+
+func TestRepairSkipsShadow(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	claudeDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+	config := filepath.Join(claudeDir, "settings.json")
+
+	oldApps, err := folders.NewApps(folders.AppsOptions{
+		Homes: map[folders.AppName]string{folders.AppClaude: claudeDir}, Exe: "/old/trebi", TrebiHome: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldCmd := oldApps.Command(folders.AppClaude)
+	writeOld := func() {
+		doc := map[string]any{"hooks": map[string]any{"SessionStart": []any{
+			map[string]any{"hooks": []any{map[string]any{"type": "command", "command": oldCmd}}},
+		}}}
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(config, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeOld()
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cp := daemon.New(st, daemon.Options{Shadow: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cp.Start(ctx)
+	cp.Stop()
+	data, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "/old/trebi") {
+		t.Fatalf("shadow repaired the old hook:\n%s", data)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newApps, err := folders.NewApps(folders.AppsOptions{
+		Homes: map[folders.AppName]string{folders.AppClaude: claudeDir}, Exe: exe, TrebiHome: dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newCmd := newApps.Command(folders.AppClaude)
+	writeOld()
+	st2, err := storetest.OpenPath(filepath.Join(dir, "trebi2.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	cp2 := daemon.New(st2, daemon.Options{})
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	cp2.Start(ctx2)
+	defer cp2.Stop()
+	data, err = os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), newCmd) || strings.Contains(string(data), "/old/trebi") {
+		t.Fatalf("repair did not write the current hook:\n%s", data)
 	}
 }
 

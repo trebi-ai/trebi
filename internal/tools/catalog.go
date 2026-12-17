@@ -1728,6 +1728,23 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildFolderRemove(id, folder), nil
 			}),
+			"folder_apps": act("GET /v1/linked-folders/apps", Input{}, func(in Input) (request.HTTPRequest, error) {
+				return request.BuildFolderApps("", nil), nil
+			}),
+			"folder_apps_set": act("PUT /v1/linked-folders/apps", Input{"app": "claude", "on": true}, func(in Input) (request.HTTPRequest, error) {
+				app, err := in.reqStr("app")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				on, err := in.optBool("on")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if on == nil {
+					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "on")
+				}
+				return request.BuildFolderApps(app, on), nil
+			}),
 		},
 
 		"assistant": {

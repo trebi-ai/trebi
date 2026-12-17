@@ -102,6 +102,14 @@ Remove one link. The folder and the notes stay. Destructive.
 - `id` (string, required): workspace id.
 - `folder` (string, required): link id from `folders_list`.
 
+### folder_apps
+List the session start step of each AI app on this machine. The reply is `{apps: [{name, label, state, file, found, events}]}`. `state` is `on`, `off`, `outdated`, `untrusted`, or `unsupported`. `events` are the hook events that hold Trebi's entry.
+
+### folder_apps_set
+Turn the session start step of one AI app on or off. The switch applies to all workspaces on this machine and edits only Trebi's own hook entry.
+- `app` (string, required): `claude` or `codex`. Gemini CLI has no session start step.
+- `on` (boolean, required): true to turn it on, false to turn it off.
+
 ## Related guides
 
 `getting-started`

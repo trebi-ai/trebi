@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -122,6 +123,110 @@ func TestLinkedFolderRoutes(t *testing.T) {
 	}
 }
 
+func TestFolderAppsRoutes(t *testing.T) {
+	claudeHome, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	configFile := filepath.Join(claudeHome, "settings.json")
+	if err := os.WriteFile(configFile, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	codexHome := filepath.Join(t.TempDir(), "missing-codex")
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeHome)
+	t.Setenv("CODEX_HOME", codexHome)
+	_, base, dir := startAPI(t)
+
+	appsOf := func(t *testing.T, body map[string]any) map[string]map[string]any {
+		t.Helper()
+		raw, _ := body["apps"].([]any)
+		out := map[string]map[string]any{}
+		for _, item := range raw {
+			row, _ := item.(map[string]any)
+			name, _ := row["name"].(string)
+			out[name] = row
+		}
+		return out
+	}
+
+	code, body, _ := doJSON(t, "GET", base+"/v1/linked-folders/apps", nil)
+	if code != http.StatusOK {
+		t.Fatalf("list apps %d %v", code, body)
+	}
+	apps := appsOf(t, body)
+	if len(apps) != 3 {
+		t.Fatalf("apps = %v", body)
+	}
+	if apps["claude"]["state"] != "off" || apps["claude"]["found"] != true || apps["claude"]["file"] != configFile ||
+		apps["claude"]["label"] != "Claude Code" {
+		t.Fatalf("claude = %v", apps["claude"])
+	}
+	if apps["codex"]["state"] != "off" || apps["codex"]["found"] != false {
+		t.Fatalf("codex = %v", apps["codex"])
+	}
+	if apps["gemini"]["state"] != "unsupported" || apps["gemini"]["file"] != "" {
+		t.Fatalf("gemini = %v", apps["gemini"])
+	}
+
+	code, body, _ = doJSON(t, "PUT", base+"/v1/linked-folders/apps", map[string]any{"app": "claude"})
+	if code != http.StatusBadRequest || errCode(body) != "validation" || errDetails(body)["field"] != "on" {
+		t.Fatalf("missing on %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, "PUT", base+"/v1/linked-folders/apps", map[string]any{"app": "nope", "on": true})
+	if code != http.StatusBadRequest || errCode(body) != "validation" || errDetails(body)["field"] != "app" {
+		t.Fatalf("unknown app %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, "PUT", base+"/v1/linked-folders/apps", map[string]any{"app": "gemini", "on": true})
+	if code != http.StatusBadRequest || errCode(body) != "validation" || !strings.Contains(fmt.Sprint(body["error"]), "Gemini CLI has no session start step.") {
+		t.Fatalf("gemini %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, "PUT", base+"/v1/linked-folders/apps", map[string]any{"app": "codex", "on": true})
+	if code != http.StatusConflict || errCode(body) != "conflict" {
+		t.Fatalf("missing codex %d %v", code, body)
+	}
+
+	code, body, _ = doJSON(t, "PUT", base+"/v1/linked-folders/apps", map[string]any{"app": "claude", "on": true})
+	if code != http.StatusOK {
+		t.Fatalf("turn on %d %v", code, body)
+	}
+	apps = appsOf(t, body)
+	if apps["claude"]["state"] != "on" {
+		t.Fatalf("claude after on = %v", apps["claude"])
+	}
+	data, readErr := os.ReadFile(configFile)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !strings.Contains(string(data), "agent-visor-hook=1:trebi-folders-") || !strings.Contains(string(data), "'--app' 'claude'") {
+		t.Fatalf("config after on:\n%s", data)
+	}
+	code, body, _ = doJSON(t, "PUT", base+"/v1/linked-folders/apps", map[string]any{"app": "claude", "on": false})
+	if code != http.StatusOK || appsOf(t, body)["claude"]["state"] != "off" {
+		t.Fatalf("turn off %d %v", code, body)
+	}
+
+	// A run token cannot change the apps.
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "sling")
+	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
+	live := "folder-token-0000000000000000000"
+	insertAgentCaller(t, st, wsID, "cmo", live, "running")
+	code, body = doScoped(t, "PUT", base+"/v1/linked-folders/apps", live, map[string]any{"app": "claude", "on": true})
+	if code != http.StatusForbidden || errCode(body) != "forbidden" {
+		t.Fatalf("run token PUT apps %d %v", code, body)
+	}
+
+	// A bad file is an internal error with the file text.
+	if err := os.WriteFile(configFile, []byte("{bad\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, body, _ = doJSON(t, "PUT", base+"/v1/linked-folders/apps", map[string]any{"app": "claude", "on": true})
+	if code != http.StatusInternalServerError || errCode(body) != "internal" || !strings.Contains(fmt.Sprint(body["error"]), configFile) {
+		t.Fatalf("bad file %d %v", code, body)
+	}
+}
+
 func TestFolderResolveRoute(t *testing.T) {
 	_, base, _ := startAPI(t)
 	wsDir := t.TempDir()
@@ -159,7 +264,7 @@ func TestFolderResolveRoute(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("add %d %v", code, link)
 	}
-	code, body, _ = doJSON(t, "GET", base+"/v1/linked-folders/resolve?path="+url.QueryEscape(folder)+"&message="+url.QueryEscape("the acme timeout is back"), nil)
+	code, body, _ = doJSON(t, "GET", base+"/v1/linked-folders/resolve?path="+url.QueryEscape(folder)+"&message="+url.QueryEscape("the acme timeout is back")+"&app=claude&event=prompt", nil)
 	if code != http.StatusOK || body["folder"] == nil || body["context"] != "pointer" {
 		t.Fatalf("resolve %d %v", code, body)
 	}

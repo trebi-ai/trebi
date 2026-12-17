@@ -249,6 +249,10 @@ func New(st *store.Store, opts Options) *Server {
 	conv := conversations.New(st).WithRuns(r).WithQueue(q).WithWorkspaces(ws).WithAudience(aud).WithJournal(jr)
 	r.WithViewers(conv, aud)
 	ctx, cancel := context.WithCancel(context.Background())
+	folderApps, appsErr := folders.NewApps(folders.AppsOptions{TrebiHome: home.Base()})
+	if appsErr != nil {
+		slog.Default().Warn("folder apps", "err", appsErr)
+	}
 	s := &Server{
 		ctx:          ctx,
 		cancel:       cancel,
@@ -278,7 +282,7 @@ func New(st *store.Store, opts Options) *Server {
 		catalog:      catalog,
 		cloud:        cl,
 		hooks:        webhooks.New(st, conn, cl),
-		folders:      folders.New(st, ws, jr),
+		folders:      folders.New(st, ws, jr, folderApps),
 		startedAt:    time.Now().UTC(),
 		shadow:       opts.Shadow,
 		drain:        opts.Drain || opts.Shadow,
