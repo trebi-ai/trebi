@@ -214,7 +214,10 @@ func runArtifactCommentRemove(_ context.Context, c *cli.Command) error {
 	return nil
 }
 
-func runArtifactExport(_ context.Context, c *cli.Command) error {
+func runArtifactExport(ctx context.Context, c *cli.Command) error {
+	if dir := c.String("dir"); dir != "" {
+		return artifactDirExport(ctx, c, dir)
+	}
 	a, n, err := artifactArg(c, "export <artifact>[@n]")
 	if err != nil {
 		return err
@@ -284,7 +287,10 @@ func reportData(p string) (json.RawMessage, error) {
 	return json.Marshal(v)
 }
 
-func runArtifactRender(_ context.Context, c *cli.Command) error {
+func runArtifactRender(ctx context.Context, c *cli.Command) error {
+	if dir := c.String("dir"); dir != "" {
+		return artifactDirRender(ctx, c, dir)
+	}
 	a, n, err := artifactArg(c, "render <artifact>[@n]")
 	if err != nil {
 		return err
