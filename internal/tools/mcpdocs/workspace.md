@@ -72,6 +72,29 @@ Remove one workspace from Trebi. Destructive. The folder stays on disk unless `d
 - `delete_folder` (boolean, optional): also delete the workspace folder on disk. Ask the user for this one too.
 - `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required` and a message that names what goes.
 
+### folders_list
+List the folders on this machine that are linked to workspaces. Each row carries the link id, the workspace, the absolute path, the main agent and its state, and the context level. The ids are what `folder_set` and `folder_remove` take.
+- `id` (string, optional): workspace id. Without it, the action lists the links of all workspaces.
+
+### folder_add
+Link a folder on this machine to a workspace. The folder is not written to and `trebi.yaml` is not changed.
+- `id` (string, required): workspace id.
+- `path` (string, required): folder path on this machine; a leading `~` expands to the user home. The folder must exist. `/` and the home folder are refused.
+- `agent` (string, required): main agent of the link, by name or id. It must be an agent of the workspace that is not archived.
+- `context` (string, optional): `none`, `pointer` (default), `matches`, or `full`.
+
+### folder_set
+Change the main agent or the context level of one link.
+- `id` (string, required): workspace id.
+- `folder` (string, required): link id from `folders_list`.
+- `agent` (string, optional): new main agent, by name or id.
+- `context` (string, optional): new context level: `none`, `pointer`, `matches`, or `full`.
+
+### folder_remove
+Remove one link. The folder and the notes stay. Destructive.
+- `id` (string, required): workspace id.
+- `folder` (string, required): link id from `folders_list`.
+
 ## Related guides
 
 `getting-started`

@@ -197,6 +197,49 @@ func TestBuildWorkspaceAdd(t *testing.T) {
 	}
 }
 
+func TestBuildFolderRequests(t *testing.T) {
+	t.Parallel()
+	list := BuildFolderList("ws1", "")
+	if list.Method != "GET" || list.Path != "/v1/workspaces/ws1/linked-folders" {
+		t.Fatalf("workspace list %+v", list)
+	}
+	all := BuildFolderList("", "/tmp/reports")
+	if all.Method != "GET" || all.Path != "/v1/linked-folders?path=%2Ftmp%2Freports" {
+		t.Fatalf("all list %+v", all)
+	}
+	add := BuildFolderAdd("ws1", FolderSpec{Path: "/tmp/reports", Agent: "reports", Context: "matches"})
+	if add.Method != "POST" || add.Path != "/v1/workspaces/ws1/linked-folders" {
+		t.Fatalf("add %+v", add)
+	}
+	body, _ := add.Body.(map[string]any)
+	if body["path"] != "/tmp/reports" || body["agent"] != "reports" || body["context"] != "matches" {
+		t.Fatalf("add body %+v", body)
+	}
+	addNoCtx := BuildFolderAdd("ws1", FolderSpec{Path: "/tmp/reports", Agent: "reports"})
+	body, _ = addNoCtx.Body.(map[string]any)
+	if _, ok := body["context"]; ok {
+		t.Fatalf("empty context should be omitted: %+v", body)
+	}
+	agent, contextLevel := "reports", "full"
+	set := BuildFolderSet("ws1", "fld_1", &agent, &contextLevel)
+	if set.Method != "PATCH" || set.Path != "/v1/workspaces/ws1/linked-folders/fld_1" {
+		t.Fatalf("set %+v", set)
+	}
+	body, _ = set.Body.(map[string]any)
+	if body["agent"] != "reports" || body["context"] != "full" {
+		t.Fatalf("set body %+v", body)
+	}
+	emptySet := BuildFolderSet("ws1", "fld_1", nil, nil)
+	body, _ = emptySet.Body.(map[string]any)
+	if len(body) != 0 {
+		t.Fatalf("empty set body %+v", body)
+	}
+	remove := BuildFolderRemove("ws1", "fld_1")
+	if remove.Method != "DELETE" || remove.Path != "/v1/workspaces/ws1/linked-folders/fld_1" {
+		t.Fatalf("remove %+v", remove)
+	}
+}
+
 func TestBuildJobDelete(t *testing.T) {
 	t.Parallel()
 	req := BuildJobDelete("demo", "ws1", "", false, false)

@@ -266,6 +266,7 @@ func mcpTestMux() *http.ServeMux {
 	s.routeConversations(mux)
 	s.routeEvents(mux)
 	s.routeFiles(mux)
+	s.routeFolders(mux)
 	s.routeUploads(mux)
 	s.routeEmail(mux)
 	s.routeHooks(mux)

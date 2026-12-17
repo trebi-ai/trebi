@@ -35,6 +35,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/files"
+	"github.com/trebi-ai/trebi/internal/folders"
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -162,6 +163,8 @@ type ControlPlane struct {
 	Machines *machines.Service
 	// Toolbed owns the tools of runs and the tool asks.
 	Toolbed *toolbed.Service
+	// Folders holds the links of folders on this machine to workspaces.
+	Folders *folders.Service
 	// Links holds the peer links to the other machines of the account.
 	Links     *machines.Links
 	Mobile    *mobile.Service // nil until StartPhones
@@ -323,6 +326,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	r.WithActions(connector).WithSkills(sk).WithTemplates(ws)
 	tb := toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: cfg != nil && cfg.Toolbed.Strict(),
 		Path: os.Getenv("PATH"), Build: opts.Version}).WithWorkspaces(ws).WithRuns(r)
+	foldersSvc := folders.New(st, ws)
 	r.WithTools(tb)
 	connector.SetSecrets(sec)
 	sec.SetProvider(connector.SecretProvider())
@@ -456,6 +460,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	alertsSvc = c.Alerts
 	tb.WithAlerts(c.Alerts)
 	c.Toolbed = tb
+	c.Folders = foldersSvc
 	if opts.ToolsCheckInterval <= 0 && cfg != nil {
 		c.Opts.ToolsCheckInterval = cfg.Toolbed.CheckIntervalDuration()
 	}

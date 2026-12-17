@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 103
+const SchemaVersion = 104
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -442,6 +442,18 @@ func migrations() []string {
 		CREATE UNIQUE INDEX template_installs_key ON template_installs(workspace_id, name);`,
 		// 103: rename event_queue.follow_up to continues. The old name meant a continuation of an open conversation.
 		`ALTER TABLE event_queue RENAME COLUMN follow_up TO continues;`,
+		// 104: linked folders. One row joins a folder on this machine to a workspace, with a main agent and a context level.
+		`CREATE TABLE folder_links (
+			id           TEXT PRIMARY KEY,
+			workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+			path         TEXT NOT NULL UNIQUE,
+			agent_id     TEXT NOT NULL,
+			context      TEXT NOT NULL DEFAULT 'pointer',
+			created_at   TEXT NOT NULL,
+			updated_at   TEXT NOT NULL,
+			revision     INTEGER NOT NULL DEFAULT 1
+		);
+		CREATE INDEX folder_links_workspace ON folder_links(workspace_id);`,
 	}
 }
 

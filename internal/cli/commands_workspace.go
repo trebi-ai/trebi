@@ -161,6 +161,7 @@ func workspaceCommand() *cli.Command {
 					},
 				},
 			},
+			workspaceFoldersCommand(),
 			{
 				Name:      "unlink",
 				Usage:     "remove a client-side remote workspace link (does not delete the workspace; see workspace remove)",
