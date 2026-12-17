@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -79,6 +80,9 @@ func (l *refreshLimiter) allow(key string, gap time.Duration, now time.Time) err
 	l.last[key] = now
 	return nil
 }
+
+// paramRefRE reads a {param.x} reference in the input of a dataset source.
+var paramRefRE = regexp.MustCompile(`^\{param\.([a-z][a-z0-9_]{0,31})\}$`)
 
 // bindInput returns a copy of input with each {param.x} replaced.
 func bindInput(v any, values map[string]string) any {
@@ -254,7 +258,7 @@ func (s *Service) specs(ctx context.Context, a Artifact) (map[string]DatasetSpec
 	if err != nil {
 		return nil, err
 	}
-	specs, _ := m.datasets() // the save checked the manifest
+	specs := datasetSpecs(m) // the save checked the manifest
 	return specs, nil
 }
 
@@ -273,9 +277,9 @@ func (s *Service) Refresh(ctx context.Context, o RefreshOpts) ([]DatasetVersion,
 	if err != nil {
 		return nil, err
 	}
-	specs, _ := m.datasets() // the save checked the manifest
-	params, _ := m.params()
-	given, values, err := paramInputs(params, o.Inputs)
+	specs := datasetSpecs(m) // the save checked the manifest
+	params := m.ParamList()
+	given, values, err := core.ParamInputs(params, o.Inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -522,7 +526,7 @@ func (w dataWrite) resolve(prev *DatasetIndex) (Schema, [][]string, []string, er
 		if rows, err = alignRows(w.columns, w.rows, schema); err != nil {
 			return nil, nil, nil, err
 		}
-		bad = schema.mismatches(rows)
+		bad = schemaMismatches(schema, rows)
 	} else {
 		var err error
 		if schema, bad, err = inferSchema(w.columns, w.rows, w.spec.Columns); err != nil {
@@ -534,7 +538,7 @@ func (w dataWrite) resolve(prev *DatasetIndex) (Schema, [][]string, []string, er
 			return nil, nil, nil, invalid("columns."+schema[i].Name, "%d of %d values are not %s", n, len(rows), schema[i].Type)
 		}
 	}
-	return schema, rows, schema.warnings(bad), nil
+	return schema, rows, schemaWarnings(schema, bad), nil
 }
 
 // alignRows puts the columns of the rows in the order of the schema.
@@ -594,7 +598,7 @@ func sortColumn(schema Schema, o WriteOpts) string {
 	if o.Sort != "" {
 		return o.Sort
 	}
-	if i := slices.IndexFunc(schema, func(c Column) bool { return c.Type.timeLike() }); i >= 0 {
+	if i := slices.IndexFunc(schema, func(c Column) bool { return columnTimeLike(c.Type) }); i >= 0 {
 		return schema[i].Name
 	}
 	return ""
@@ -971,7 +975,7 @@ func (s *Service) DatasetRows(ctx context.Context, id, name string, o RowsOpts) 
 	if err != nil {
 		return RowsPage{}, err
 	}
-	_, schema, err := idx.Schema.project(o.Columns)
+	_, schema, err := projectSchema(idx.Schema, o.Columns)
 	if err != nil {
 		return RowsPage{}, err
 	}

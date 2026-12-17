@@ -15,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	core "github.com/trebi-ai/trebi-artifacts"
 )
 
 // Limits of the card photos that a report fill downloads.
@@ -108,20 +110,24 @@ func (s *Service) reportPhotos(ctx context.Context, o PutOpts, in []staged) map[
 	if err != nil || m == nil || m.Report == nil {
 		return nil
 	}
-	b, err := s.loadReport(*m.Report, set)
+	b, err := core.LoadReport(s.fileSet(set), *m.Report)
 	if err != nil {
 		return nil
 	}
-	out, err := b.render(b.data)
+	data, err := s.reportFile(set, m.Report.Data)
+	if err != nil {
+		return nil
+	}
+	out, err := renderReportData(b, data)
 	if err != nil || out.NoData {
 		return nil
 	}
-	return s.fetchPhotos(ctx, out.photoURLs())
+	return s.fetchPhotos(ctx, photoURLs(out))
 }
 
 // photoURLs lists the photo addresses of the cards, each one time, at most
 // maxPhotos.
-func (o ReportOutput) photoURLs() []string {
+func photoURLs(o ReportOutput) []string {
 	var urls []string
 	blocks, _ := ParseDoc(o.Markdown)
 	for _, blk := range blocks {

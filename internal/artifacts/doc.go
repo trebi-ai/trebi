@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,71 +16,14 @@ import (
 	ghtml "github.com/yuin/goldmark/v2/renderer/html"
 	"github.com/yuin/goldmark/v2/text"
 
-	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/email"
-	"github.com/trebi-ai/trebi/internal/job"
 )
-
-// DocEntry is the entry file of a doc when the manifest names none.
-const DocEntry = "doc.md"
-
-// Block is one element block of a doc: a top-level fence such as
-// "```t-chart #revenue". Start and End are byte offsets of the whole fence,
-// from the start of its first line to the end of its last line.
-type Block struct {
-	ID      string
-	Element string
-	Body    []byte
-	Start   int
-	End     int
-}
 
 // docParser reads Markdown the way the viewer and the exports do.
 //
 //nolint:gochecknoglobals // goldmark parsers are safe for concurrent use
 var docParser = parser.New(parser.WithExtensions(extension.GFMParser))
-
-var blockIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-
-// ParseDoc finds the element blocks of a doc. Only top-level fences count: a
-// fence inside a list or a quote stays plain code. Each error names the line.
-func ParseDoc(src []byte) ([]Block, []FieldError) {
-	return parseDocTree(docParser.Parse(src), src)
-}
-
-func parseDocTree(root ast.Node, src []byte) ([]Block, []FieldError) {
-	var blocks []Block
-	var errs []FieldError
-	seen := map[string]bool{}
-	for n := root.FirstChild(); n != nil; n = n.NextSibling() {
-		cb, ok := n.(*ast.CodeBlock)
-		if !ok {
-			continue
-		}
-		element, id, ok := elementFence(cb, src)
-		if !ok {
-			continue
-		}
-		start := lineStart(src, cb.Pos())
-		line := 1 + bytes.Count(src[:start], []byte("\n"))
-		b := Block{ID: id, Element: element, Start: start, End: fenceEnd(src, cb), Body: cb.Value.Bytes(src)}
-		switch {
-		case b.ID == "":
-			errs = append(errs, FieldError{Field: "content", Message: fmt.Sprintf("line %d: the %s block has no id; write ```%s #name", line, b.Element, b.Element)})
-		case !blockIDRE.MatchString(b.ID):
-			errs = append(errs, FieldError{Field: "content", Message: fmt.Sprintf("line %d: the block id %q must use a to z, A to Z, 0 to 9, _ and -", line, b.ID)})
-		case seen[b.ID]:
-			errs = append(errs, FieldError{Field: "content", Message: fmt.Sprintf("line %d: the block id %q is used twice", line, b.ID)})
-		}
-		seen[b.ID] = true
-		if body := bytes.TrimSpace(b.Body); len(body) > 0 && !json.Valid(body) {
-			errs = append(errs, FieldError{Field: "content", Message: fmt.Sprintf("line %d: the body of block #%s is not valid JSON", line, b.ID)})
-		}
-		blocks = append(blocks, b)
-	}
-	return blocks, errs
-}
 
 // elementFence reads the info string of a fenced block. ok is false for a
 // fence that is not an element block. id is empty when the fence has none.
@@ -100,51 +42,6 @@ func elementFence(cb *ast.CodeBlock, src []byte) (element, id string, ok bool) {
 	}
 	return fields[0], "", true
 }
-
-func lineStart(src []byte, pos int) int {
-	pos = max(0, min(pos, len(src)))
-	return bytes.LastIndexByte(src[:pos], '\n') + 1
-}
-
-// fenceEnd returns the offset after the closing fence line of cb. An open
-// fence ends at the end of the source.
-func fenceEnd(src []byte, cb *ast.CodeBlock) int {
-	segs := cb.Value.Segments()
-	var pos int
-	if len(segs) > 0 {
-		pos = segs[len(segs)-1].Stop
-	} else {
-		// No body: the closing fence follows the info line.
-		pos = cb.Info.Index().Stop
-		if nl := bytes.IndexByte(src[pos:], '\n'); nl >= 0 {
-			pos += nl + 1
-		} else {
-			return len(src)
-		}
-	}
-	if pos > len(src) {
-		return len(src)
-	}
-	rest := src[pos:]
-	line, _, _ := bytes.Cut(rest, []byte("\n"))
-	if !isFenceLine(line) {
-		return len(src)
-	}
-	return pos + len(line) + min(1, len(rest)-len(line))
-}
-
-func isFenceLine(line []byte) bool {
-	t := bytes.TrimLeft(line, " ")
-	if len(line)-len(t) > 3 || len(t) < 3 || (t[0] != '`' && t[0] != '~') {
-		return false
-	}
-	return len(bytes.TrimSpace(bytes.TrimLeft(t, string(t[0])))) == 0
-}
-
-// Anchor points at a place in a doc. A text range is a quote with the text
-// before and after it, which tells equal quotes apart. Block set with no
-// Quote means the whole block. Quote with Block set searches that block only.
-type Anchor = core.Anchor
 
 // maxDocPreview is the largest doc that the daemon renders into the viewer page.
 const maxDocPreview = 1 << 20
@@ -247,7 +144,7 @@ func skelHeight(element string, body []byte) (int, bool) {
 // light and dark rules of the elements CSS. It is "" when t sets none. Save
 // validated the values (a font has no quote), so they go into the CSS as
 // they are.
-func themeTag(t *job.StyleYAML) string {
+func themeTag(t *Theme) string {
 	if t == nil {
 		return ""
 	}

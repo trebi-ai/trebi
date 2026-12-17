@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	core "github.com/trebi-ai/trebi-artifacts"
 )
 
 const accessManifest = `{"entry":"index.html","capabilities":{"connectors":{
@@ -189,8 +191,8 @@ func TestRequiredOps(t *testing.T) {
 		t.Fatal(errs)
 	}
 	var got []string
-	for _, op := range RequiredOps(*m) {
-		got = append(got, op.key()+map[bool]string{true: ":write", false: ":read"}[op.Write])
+	for _, op := range core.RequiredOps(*m) {
+		got = append(got, op.Key()+map[bool]string{true: ":write", false: ":read"}[op.Write])
 	}
 	want := []string{"a.x:read", "b.y:read", "c.z:write", "d.w:read"}
 	if !slices.Equal(got, want) {

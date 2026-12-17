@@ -177,7 +177,7 @@ func TestManifestCollections(t *testing.T) {
 	}
 	m, errs := ParseManifest([]byte(recordsManifest))
 	expectEqual(t, 0, len(errs), "manifest errors")
-	scopes, _ := m.collections()
+	scopes := collectionsOf(m)
 	expectEqual(t, map[string]string{"notes": ScopeViewer, "settings": ScopeShared}, scopes)
 }
 

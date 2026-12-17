@@ -19,8 +19,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi-artifacts/elements"
+	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/entitle"
 	"github.com/trebi-ai/trebi/internal/store"
 )
@@ -674,19 +674,19 @@ func (s *Shares) checkActions(ctx context.Context, id string, v Version, actions
 				bad(action, "is not a capability of the page")
 			}
 		case strings.HasPrefix(action, "db:"):
-			scopes, _ := m.collections()
+			scopes := collectionsOf(&m)
 			if _, ok := scopes[strings.TrimPrefix(action, "db:")]; !ok {
 				bad(action, "is not a collection of the page")
 			}
 		case strings.HasPrefix(action, "data:"):
-			specs, _ := m.datasets()
+			specs := datasetSpecs(&m)
 			if _, ok := specs[strings.TrimPrefix(action, "data:")]; !ok {
 				bad(action, "is not a dataset of the page")
 			}
 		default:
 			conn, op, ok := strings.Cut(action, ".")
 			ref := OpRef{Connection: conn, Operation: op}
-			if read, write := m.connectorOp(ref); !ok || !write || read {
+			if read, write := m.ConnectorOp(ref); !ok || !write || read {
 				bad(action, "is not a write operation of the page")
 				continue
 			}
@@ -904,7 +904,7 @@ func (s *Shares) payload(ctx context.Context, a Artifact, sh Share, n int) (shar
 	files = append(files, data...)
 	pl := sharePayload{files: files}
 	pl.req = cloudlink.ShareRequest{
-		ArtifactID: a.ID, Title: a.Title, Type: a.Kind.shareType(), Follow: string(sh.Follow), Version: n, Data: string(sh.Data),
+		ArtifactID: a.ID, Title: a.Title, Type: shareType(a.Kind), Follow: string(sh.Follow), Version: n, Data: string(sh.Data),
 		Actions: sh.Actions, Auth: sh.cloudAuth(), Datasets: datasets,
 		Files: make([]cloudlink.ShareFile, len(files)),
 	}
@@ -1305,8 +1305,8 @@ func (p page) checkShare(req *Request) error {
 		var args ConnectorsCallArgs
 		_ = json.Unmarshal(req.Args, &args) // the method checks the args
 		ref := OpRef{Connection: args.Connection, Operation: args.Operation}
-		isRead, isWrite := p.manifest.connectorOp(ref)
-		read, action = !isWrite || isRead, ref.key()
+		isRead, isWrite := p.manifest.ConnectorOp(ref)
+		read, action = !isWrite || isRead, ref.Key()
 	default:
 		return nil
 	}

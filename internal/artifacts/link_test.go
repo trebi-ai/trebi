@@ -214,7 +214,7 @@ func TestOpenLinkDocViewer(t *testing.T) {
 
 	// The theme of a report goes first in the head.
 	manifest := `{"type":"doc","report":{"locale":"pt-BR","theme":{"palette":["#123456"],"font":"Lora","radius":2}}}`
-	rv, err := putFiles(t, s, PutOpts{Name: "cars", Files: append(fset(ManifestPath, manifest, ReportTemplate, carTemplate, ReportSchema, carSchema),
+	rv, err := putFiles(t, s, PutOpts{Name: "cars", Files: append(fset(ManifestPath, manifest, DefaultReportTemplate, carTemplate, ReportSchema, carSchema),
 		FileInput{Path: ReportData, Data: []byte(carData)})})
 	if err != nil {
 		t.Fatal(err)

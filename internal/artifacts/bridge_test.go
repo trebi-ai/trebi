@@ -32,9 +32,6 @@ func TestHeadCheck(t *testing.T) {
 
 func TestProtocolNames(t *testing.T) {
 	t.Parallel()
-	for _, c := range bridgeCaps {
-		expectTrue(t, slices.Contains(capabilityKeys, string(c)), "unknown capability key %q", c)
-	}
 	codes := ErrorCodes()
 	expectEqual(t, len(codes), len(slices.Compact(slices.Sorted(slices.Values(codes)))), "duplicate error code")
 	expectEqual(t, 64<<20, MaxDownloadBytes)

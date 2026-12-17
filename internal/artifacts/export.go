@@ -445,7 +445,7 @@ func (s *Service) MailBody(ctx context.Context, a Artifact, n int, src []byte, o
 		if out.NoData {
 			return email.ArtifactBody{}, invalid("data", "report %s has no data yet", a.Name)
 		}
-		b.Subject, b.To, b.Style = out.Subject, out.To, out.Theme
+		b.Subject, b.To, b.Style = out.Subject, out.To, styleOf(out.Theme)
 	}
 	x := exporter{s: s, ctx: ctx, a: a, n: n, src: src, theme: chart.DefaultTheme()}
 	if out != nil {

@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
+	"mime"
 	"net/http"
 	"path"
 	"path/filepath"
@@ -23,9 +24,10 @@ import (
 
 	"github.com/oklog/ulid/v2"
 
+	core "github.com/trebi-ai/trebi-artifacts"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/chart"
 	"github.com/trebi-ai/trebi/internal/config"
-	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -37,7 +39,6 @@ import (
 )
 
 var (
-	ErrNotFound  = errors.New("artifact not found")
 	ErrAmbiguous = errors.New("artifact name is ambiguous")
 	ErrConflict  = errors.New("artifact revision changed")
 	ErrShared    = errors.New("the artifact has a share; stop the share first")
@@ -52,27 +53,6 @@ func (e *StaleError) Error() string {
 		return fmt.Sprintf("version %d changed to revision %d; read it and save again with base_rev %d", e.Latest, e.Rev, e.Rev)
 	}
 	return fmt.Sprintf("version %d is newer; read it and save again with base %d", e.Latest, e.Latest)
-}
-
-// LimitError is a save over a limit of the store. What is "files",
-// "version_bytes", "records", "record_bytes" or "ask_bytes".
-type LimitError struct {
-	What  string
-	Limit int64
-}
-
-func (e *LimitError) Error() string {
-	switch e.What {
-	case "files":
-		return fmt.Sprintf("a version holds at most %d files", e.Limit)
-	case "records":
-		return fmt.Sprintf("an artifact holds at most %d records", e.Limit)
-	case "record_bytes":
-		return fmt.Sprintf("the records of an artifact hold at most %d bytes", e.Limit)
-	case "ask_bytes":
-		return fmt.Sprintf("a prompt and its data hold at most %d bytes", e.Limit)
-	}
-	return fmt.Sprintf("a version holds at most %d bytes", e.Limit)
 }
 
 // Origin kinds of a version.
@@ -293,18 +273,6 @@ type Artifact struct {
 	chatVersion   int
 }
 
-// File is one file of a version.
-type File struct {
-	Path      string `json:"path"`
-	SHA256    string `json:"sha256"`
-	SizeBytes int64  `json:"size_bytes"`
-	MIME      string `json:"mime"`
-	// Frames is true for a viewer page that shows the files of its link in frames.
-	Frames bool `json:"-"`
-	// Popups is true for a viewer page whose links open a new tab.
-	Popups bool `json:"-"`
-}
-
 // Version is one saved version. It changes only while its edit session is
 // open: until it is pinned or sent, and while its writer saves.
 // SHA256, MIME and FileName describe the entry file. SizeBytes is the total
@@ -454,7 +422,7 @@ func (s *Service) Put(ctx context.Context, o PutOpts) (Version, error) {
 }
 
 // layoutFiles are the files of a report layout.
-var layoutFiles = []string{ManifestPath, ReportTemplate, ReportSchema, "example.json"} //nolint:gochecknoglobals // static list
+var layoutFiles = []string{ManifestPath, DefaultReportTemplate, ReportSchema, "example.json"} //nolint:gochecknoglobals // static list
 
 // PutLayout saves the report layout of a linked job into the report artifact
 // of agent agentID. It keeps the data file and the other files. It writes
@@ -490,16 +458,6 @@ func (s *Service) PutLayout(ctx context.Context, workspaceID, artifact, agentID 
 	}
 	_, err = s.Put(ctx, o)
 	return err
-}
-
-// SkipDirFile reports whether a file of a folder save stays out of the bundle.
-func SkipDirFile(rel string) bool {
-	for _, seg := range strings.Split(rel, "/") {
-		if seg == ".git" || seg == "node_modules" || seg == ".trebi" {
-			return true
-		}
-	}
-	return strings.HasPrefix(path.Base(rel), ".trebi-write-")
 }
 
 // datasetCountSQL counts the datasets that the manifest of the newest version declares.
@@ -801,11 +759,15 @@ func (s *Service) Body(ctx context.Context, ref email.ArtifactRef) (email.Artifa
 	if a.Kind == KindDoc {
 		var out *ReportOutput
 		if v.Manifest != nil && v.Manifest.Report != nil {
-			rb, err := s.reportAt(ctx, a, v)
+			rb, set, err := s.reportAt(ctx, a, v)
 			if err != nil {
 				return email.ArtifactBody{}, err
 			}
-			fill, err := rb.render(rb.data)
+			raw, err := s.reportFile(set, v.Manifest.Report.Data)
+			if err != nil {
+				return email.ArtifactBody{}, err
+			}
+			fill, err := renderReportData(rb, raw)
 			if err != nil {
 				return email.ArtifactBody{}, err
 			}
@@ -1091,7 +1053,7 @@ func (s *Service) stageDir(ctx context.Context, o PutOpts) ([]staged, error) {
 	var out []staged
 	for _, full := range paths {
 		rel := strings.TrimPrefix(full, dir+"/")
-		if SkipDirFile(rel) {
+		if core.Skip(rel) {
 			continue
 		}
 		data, _, err := s.files.Read(ctx, o.WorkingDir, full)
@@ -1489,20 +1451,14 @@ func (s *Service) build(ctx context.Context, tx *sql.Tx, cur *Artifact, h *head,
 	if err := s.applyReport(ctx, cur, h, m, o, set, fresh); err != nil {
 		return bundle{}, err
 	}
+	rep, err := core.Check(ctx, s.fileSet(set), core.CheckOptions{MaxBytes: s.cfg.MaxVersionBytes, MaxFiles: s.cfg.MaxFiles})
+	if err != nil {
+		return bundle{}, err
+	}
 	paths := slices.Sorted(maps.Keys(set))
-	if errs := checkPaths(paths); len(errs) > 0 {
-		return bundle{}, &InvalidError{Fields: errs}
-	}
-	if len(paths) > s.cfg.MaxFiles {
-		return bundle{}, &LimitError{What: "files", Limit: int64(s.cfg.MaxFiles)}
-	}
-	b := bundle{files: make([]File, 0, len(paths))}
+	b := bundle{files: make([]File, 0, len(paths)), kind: rep.Kind, entry: rep.Entry, total: rep.Bytes}
 	for _, p := range paths {
 		b.files = append(b.files, set[p])
-		b.total += set[p].SizeBytes
-	}
-	if b.total > s.cfg.MaxVersionBytes {
-		return bundle{}, &LimitError{What: "version_bytes", Limit: s.cfg.MaxVersionBytes}
 	}
 	if m != nil {
 		if m.Elements != "" && s.majors != nil && !s.majors.Has("elements", m.Elements) {
@@ -1510,29 +1466,24 @@ func (s *Service) build(ctx context.Context, tx *sql.Tx, cur *Artifact, h *head,
 		}
 		b.manifest = string(raw)
 		b.datasets = len(m.Datasets)
-		specs, _ := m.datasets() // ParseManifest checked the manifest
 		b.refresh = map[string]string{}
-		for name, spec := range specs {
+		for name, spec := range datasetSpecs(m) {
 			if spec.Refresh != "" && spec.Source != nil {
 				b.refresh[name] = spec.Refresh
 			}
 		}
-		b.ops = RequiredOps(*m)
+		b.ops = core.RequiredOps(*m)
 		curID := ""
 		if cur != nil {
 			curID = cur.ID
 		}
-		fresh, err := s.unrecorded(ctx, tx, curID, b.ops)
+		fresh, err := s.unrecorded(ctx, tx, curID, withFields(b.ops, m))
 		if err != nil {
 			return bundle{}, err
 		}
 		if err := s.checkOps(ctx, o.Workspace, fresh); err != nil {
 			return bundle{}, err
 		}
-	}
-	var errs []FieldError
-	if b.entry, errs = resolveEntry(m, paths); len(errs) > 0 {
-		return bundle{}, &InvalidError{Fields: errs}
 	}
 	if err := s.entryKind(&b, m, o, set, fresh); err != nil {
 		return bundle{}, err
@@ -1562,7 +1513,7 @@ func (s *Service) setManifest(set map[string]File) (*Manifest, []byte, error) {
 // buildPage compiles a React page and stores its build as a blob. It returns
 // the sha of the blob, or "" when the entry is not a React page.
 func (s *Service) buildPage(ctx context.Context, b bundle, set map[string]File) (string, error) {
-	if s.jsx == nil || b.kind != KindApp || !isJSXEntry(b.entry) {
+	if s.jsx == nil || b.kind != KindApp || !core.IsJSXEntry(b.entry) {
 		return "", nil
 	}
 	files, err := s.sources(slices.Collect(maps.Values(set)))
@@ -1576,7 +1527,7 @@ func (s *Service) buildPage(ctx context.Context, b bundle, set map[string]File) 
 func (s *Service) sources(in []File) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for _, f := range in {
-		if !isBuildInput(f.Path) {
+		if !core.IsBuildInput(f.Path) {
 			continue
 		}
 		raw, err := s.readBlob(f.SHA256)
@@ -1640,8 +1591,8 @@ func (s *Service) mergeFiles(ctx context.Context, q rowsQuerier, cur *Artifact, 
 	return set, fresh, nil
 }
 
-// entryKind sets the kind of the bundle and the content type of its entry,
-// and checks the entry content.
+// entryKind sets the kind of the bundle and the content type of its entry.
+// core.Check found the kind; a save can name another one.
 func (s *Service) entryKind(b *bundle, m *Manifest, o PutOpts, set map[string]File, fresh map[string]staged) error {
 	entry := set[b.entry]
 	if m != nil {
@@ -1649,12 +1600,6 @@ func (s *Service) entryKind(b *bundle, m *Manifest, o PutOpts, set map[string]Fi
 			return invalid("kind", "a bundle with %s is %s", ManifestPath, m.Type)
 		}
 		b.kind = m.Type
-		switch m.Type {
-		case KindDoc:
-			return s.checkDoc(set[b.entry], fresh)
-		case KindCanvas:
-			return s.checkCanvas(set[b.entry], set)
-		}
 		return nil
 	}
 	if o.Kind == KindDoc || o.Kind == KindCanvas {
@@ -1671,61 +1616,16 @@ func (s *Service) entryKind(b *bundle, m *Manifest, o PutOpts, set map[string]Fi
 		head = raw[:min(len(raw), 4096)]
 	}
 	b.kind, entry.MIME = DetectKind(b.entry, head)
-	if isJSXEntry(b.entry) && o.Kind == "" {
+	if core.IsJSXEntry(b.entry) && o.Kind == "" {
 		b.kind = KindApp // one .jsx or .tsx file is a React page
 	}
 	if o.Kind != "" && o.Kind != b.kind {
 		b.kind, entry.MIME = o.Kind, o.Kind.MIME()
 	}
-	if _, ok := fresh[b.entry]; ok {
-		switch b.kind {
-		case KindEmail, KindJSON, KindTable:
-			raw, err := s.readBlob(entry.SHA256)
-			if err != nil {
-				return err
-			}
-			if errs := b.kind.Validate(raw); len(errs) > 0 {
-				return &InvalidError{Fields: errs}
-			}
-		}
-	}
 	for i := range b.files {
 		if b.files[i].Path == b.entry {
 			b.files[i].MIME = entry.MIME
 		}
-	}
-	return nil
-}
-
-// checkDoc parses the entry of a doc. A save that keeps the entry bytes has
-// passed this check before.
-func (s *Service) checkDoc(entry File, fresh map[string]staged) error {
-	if _, ok := fresh[entry.Path]; !ok {
-		return nil
-	}
-	raw, err := s.readBlob(entry.SHA256)
-	if err != nil {
-		return err
-	}
-	if _, errs := ParseDoc(raw); len(errs) > 0 {
-		return &InvalidError{Fields: errs}
-	}
-	return nil
-}
-
-// checkCanvas parses the entry of a canvas against the files of the save. It
-// runs on each save, because a save that removes a board breaks the canvas.
-func (s *Service) checkCanvas(entry File, set map[string]File) error {
-	raw, err := s.readBlob(entry.SHA256)
-	if err != nil {
-		return err
-	}
-	files := make(map[string]string, len(set))
-	for p, f := range set {
-		files[p] = f.MIME
-	}
-	if _, errs := ParseCanvas(raw, files); len(errs) > 0 {
-		return &InvalidError{Fields: errs}
 	}
 	return nil
 }
@@ -1755,6 +1655,214 @@ func (s *Service) readBlob(sha string) ([]byte, error) {
 	}
 	defer rc.Close()
 	return io.ReadAll(rc)
+}
+
+// fileSet is the file set of a save as an fs.FS: core.Check walks it and
+// reads each file from the blob store.
+func (s *Service) fileSet(set map[string]File) fileSetFS {
+	return fileSetFS{set: set, open: s.blobs.Open}
+}
+
+// fileSetFS is a file set of a save, with a folder for each path prefix.
+// Open reads the bytes of a file from the blob store.
+type fileSetFS struct {
+	set  map[string]File
+	open func(sha string) (io.ReadCloser, int64, error)
+}
+
+// Open returns one file of the set, or a folder of it.
+func (f fileSetFS) Open(name string) (fs.File, error) {
+	if name == "" {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	}
+	if file, ok := f.set[name]; ok {
+		rc, _, err := f.open(file.SHA256)
+		if err != nil {
+			return nil, &fs.PathError{Op: "open", Path: name, Err: err}
+		}
+		return &setFile{ReadCloser: rc, info: fileInfo{name: path.Base(name), size: file.SizeBytes}}, nil
+	}
+	_, ok := f.dir(name)
+	if !ok {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	}
+	return &setDir{info: fileInfo{name: path.Base(name), dir: true}}, nil
+}
+
+// ReadDir lists the folder name: each file of it and each folder in it, once.
+func (f fileSetFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, ok := f.dir(name)
+	if !ok {
+		return nil, &fs.PathError{Op: "readdir", Path: name, Err: fs.ErrNotExist}
+	}
+	return entries, nil
+}
+
+// dir lists the entries under name. ok is false for a path that no file of
+// the set is under.
+func (f fileSetFS) dir(name string) ([]fs.DirEntry, bool) {
+	prefix := ""
+	if name != "." {
+		prefix = name + "/"
+	}
+	seen := map[string]bool{}
+	out := []fs.DirEntry{}
+	for p, file := range f.set {
+		rest, ok := strings.CutPrefix(p, prefix)
+		if !ok || rest == "" {
+			continue
+		}
+		first, _, more := strings.Cut(rest, "/")
+		if seen[first] {
+			continue
+		}
+		seen[first] = true
+		if more {
+			out = append(out, setEntry{info: fileInfo{name: first, dir: true}})
+			continue
+		}
+		out = append(out, setEntry{info: fileInfo{name: first, size: file.SizeBytes}})
+	}
+	slices.SortFunc(out, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return out, name == "." || len(out) > 0
+}
+
+// fileInfo is the size and the kind of one entry of a file set.
+type fileInfo struct {
+	name string
+	size int64
+	dir  bool
+}
+
+func (i fileInfo) Name() string       { return i.name }
+func (i fileInfo) Size() int64        { return i.size }
+func (i fileInfo) ModTime() time.Time { return time.Time{} }
+func (i fileInfo) IsDir() bool        { return i.dir }
+func (i fileInfo) Sys() any           { return nil }
+func (i fileInfo) Mode() fs.FileMode {
+	if i.dir {
+		return fs.ModeDir | 0o555
+	}
+	return 0o444
+}
+
+// setEntry is one entry of a folder of a file set.
+type setEntry struct{ info fileInfo }
+
+func (e setEntry) Name() string               { return e.info.name }
+func (e setEntry) IsDir() bool                { return e.info.dir }
+func (e setEntry) Type() fs.FileMode          { return e.info.Mode().Type() }
+func (e setEntry) Info() (fs.FileInfo, error) { return e.info, nil }
+
+// setFile is one file of a file set: the bytes of its blob.
+type setFile struct {
+	io.ReadCloser
+	info fileInfo
+}
+
+func (f *setFile) Stat() (fs.FileInfo, error) { return f.info, nil }
+func (f *setFile) Close() error               { return f.ReadCloser.Close() }
+
+// setDir is a folder of a file set. It holds no bytes.
+type setDir struct {
+	info fileInfo
+}
+
+func (d *setDir) Stat() (fs.FileInfo, error) { return d.info, nil }
+func (d *setDir) Close() error               { return nil }
+func (d *setDir) Read([]byte) (int, error) {
+	return 0, &fs.PathError{Op: "read", Path: d.info.name, Err: errors.New("is a folder")}
+}
+
+// kindMIME is one extension of a file of a bundle.
+type kindMIME struct {
+	kind Kind
+	mime string
+}
+
+// extKinds maps a file extension to the kind and the MIME type of its files.
+//
+//nolint:gochecknoglobals // static extension table, never mutated
+var extKinds = map[string]kindMIME{
+	".md": {KindMarkdown, mdMIME}, ".markdown": {KindMarkdown, mdMIME}, ".mdx": {KindMarkdown, mdMIME},
+	".html": {KindHTML, "text/html; charset=utf-8"}, ".htm": {KindHTML, "text/html; charset=utf-8"},
+	".csv": {KindTable, "text/csv; charset=utf-8"}, ".tsv": {KindTable, "text/tab-separated-values; charset=utf-8"},
+	".json": {KindJSON, "application/json"}, ".svg": {KindSVG, "image/svg+xml"}, ".pdf": {KindPDF, "application/pdf"},
+	".png": {KindImage, "image/png"}, ".jpg": {KindImage, "image/jpeg"}, ".jpeg": {KindImage, "image/jpeg"},
+	".gif": {KindImage, "image/gif"}, ".webp": {KindImage, "image/webp"},
+}
+
+// codeExt lists the extensions of the files that hold source code.
+//
+//nolint:gochecknoglobals // static extension table, never mutated
+var codeExt = map[string]bool{
+	".yml": true, ".yaml": true, ".toml": true, ".js": true, ".mjs": true, ".cjs": true, ".ts": true,
+	".jsx": true, ".tsx": true, ".py": true, ".sh": true, ".bash": true, ".txt": true, ".sql": true,
+	".css": true, ".go": true, ".jsonc": true,
+}
+
+const mdMIME = "text/markdown; charset=utf-8"
+
+// fileMIME is the content type of one bundle file. A browser refuses to run
+// a script with a wrong type under nosniff, so scripts and styles come first.
+// The module exports the name-only form; the save has the head of each file.
+func fileMIME(p string, head []byte) string {
+	ext := strings.ToLower(path.Ext(p))
+	switch ext {
+	case ".js", ".mjs", ".cjs":
+		return "text/javascript"
+	case ".css":
+		return "text/css"
+	case ".wasm":
+		return "application/wasm"
+	case ".woff2":
+		return "font/woff2"
+	case ".json":
+		return "application/json"
+	}
+	if km, ok := extKinds[ext]; ok {
+		return km.mime
+	}
+	if codeExt[ext] {
+		return "text/plain; charset=utf-8"
+	}
+	if t := mime.TypeByExtension(ext); t != "" {
+		return t
+	}
+	return http.DetectContentType(head)
+}
+
+// datasetSpecs lists the dataset entries of m by name. The module gives the
+// entries in name order; the daemon keeps the names.
+func datasetSpecs(m *Manifest) map[string]DatasetSpec {
+	names := slices.Sorted(maps.Keys(m.Datasets))
+	specs := m.DatasetSpecs()
+	out := make(map[string]DatasetSpec, len(specs))
+	for i, spec := range specs {
+		out[names[i]] = spec
+	}
+	return out
+}
+
+// collectionsOf reads the db capability: the name and the scope of each
+// declared collection. The save checked the manifest.
+func collectionsOf(m *Manifest) map[string]string {
+	var spec struct {
+		Collections map[string]struct {
+			Scope string `json:"scope"`
+		} `json:"collections"`
+	}
+	out := map[string]string{}
+	if json.Unmarshal(m.Capabilities[string(core.CapDB)], &spec) != nil {
+		return out
+	}
+	for name, c := range spec.Collections {
+		out[name] = core.ScopeShared
+		if c.Scope == core.ScopeViewer {
+			out[name] = core.ScopeViewer
+		}
+	}
+	return out
 }
 
 // writeArtifactRow inserts a new artifact or moves an artifact to its next

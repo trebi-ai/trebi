@@ -667,7 +667,7 @@ func (b *Bridge) list(ctx context.Context, p page) (ConnectorsListResult, error)
 		return ConnectorsListResult{}, err
 	}
 	out := ConnectorsListResult{Operations: []DeclaredOp{}}
-	for _, ref := range p.manifest.connectorOps() {
+	for _, ref := range p.manifest.ConnectorOps() {
 		d := DeclaredOp{Connection: ref.Connection, Operation: ref.Operation, Label: ref.Operation, Write: ref.Write, Access: AccessPending}
 		if at := slices.IndexFunc(grants, func(g Grant) bool { return g.Connection == ref.Connection && g.Operation == ref.Operation }); at >= 0 {
 			g := grants[at]
@@ -689,13 +689,13 @@ func (b *Bridge) call(ctx context.Context, p page, req *Request) (any, error) {
 		return nil, invalid("args", "connection and operation are required")
 	}
 	ref := OpRef{Connection: args.Connection, Operation: args.Operation}
-	read, write := p.manifest.connectorOp(ref)
+	read, write := p.manifest.ConnectorOp(ref)
 	if !read && !write {
-		return nil, &NotDeclaredError{Capability: string(CapConnectors), Name: ref.key()}
+		return nil, &NotDeclaredError{Capability: string(CapConnectors), Name: ref.Key()}
 	}
 	ref.Write = write && !read
 	if args.SaveAs != "" {
-		specs, _ := p.manifest.datasets() // the save checked the manifest
+		specs := datasetSpecs(&p.manifest) // the save checked the manifest
 		if spec, ok := specs[args.SaveAs]; !ok || !spec.Write {
 			return nil, &NotDeclaredError{Capability: string(CapData), Name: args.SaveAs + ".write"}
 		}
@@ -758,7 +758,7 @@ type dbCall struct {
 
 // scope checks name against the manifest and sets the viewer of the records.
 func (c *dbCall) scope(name string) error {
-	scopes, _ := c.p.manifest.collections()
+	scopes := collectionsOf(&c.p.manifest)
 	sc, ok := scopes[name]
 	if !ok {
 		return &NotDeclaredError{Capability: string(CapDB), Name: name}

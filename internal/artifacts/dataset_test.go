@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/email"
@@ -487,11 +488,11 @@ func TestDatasetManifest(t *testing.T) {
 				t.Errorf("%s: %v", c.name, errs)
 				continue
 			}
-			ops := RequiredOps(*m)
+			ops := core.RequiredOps(*m)
 			if len(ops) != 1 || ops[0].Connection != "c" || ops[0].Write {
 				t.Errorf("%s: ops %+v", c.name, ops)
 			}
-			specs, _ := m.datasets()
+			specs := datasetSpecs(m)
 			expectEqual(t, map[string]any{"p": "{param.x}"}, specs["d"].Source.Input, c.name)
 			continue
 		}

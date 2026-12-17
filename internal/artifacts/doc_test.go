@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi-artifacts/elements"
-	"github.com/trebi-ai/trebi/internal/job"
 )
 
 const sampleDoc = "# Title\n\nSome **bold** text and `code` here.\n\n```t-chart #revenue\n{\"type\":\"bar\"}\n```\n\nSome text. Some text.\n\n- item\n  ```t-x #inner\n  {}\n  ```\n\n~~~t-kpi #k1 extra\n{\"v\":1}\n~~~\n\n```go\nfmt.Println()\n```\n\n```t-empty #e\n```\n"
@@ -213,11 +212,11 @@ func TestDocViewerPage(t *testing.T) {
 		t.Fatalf("no preview and no tags: %s", got)
 	}
 	r := 4
-	tag := themeTag(&job.StyleYAML{Accent: "#000000", Palette: []string{"#4b4fd6", "#1d9a6c"}, Font: "IBM Plex Sans", Radius: &r})
+	tag := themeTag(&Theme{Accent: "#000000", Palette: []string{"#4b4fd6", "#1d9a6c"}, Font: "IBM Plex Sans", Radius: &r})
 	if want := `<style id="trebi-report-theme">html:root:root{--t-chart-1:#4b4fd6;--t-chart-2:#1d9a6c;--t-font-sans:"IBM Plex Sans","Inter Variable","Inter",ui-sans-serif,system-ui,sans-serif;--t-radius:4px;}</style>`; tag != want {
 		t.Fatalf("theme tag\n got %s\nwant %s", tag, want)
 	}
-	if tag := themeTag(&job.StyleYAML{Accent: "#000000"}); tag != "" || themeTag(nil) != "" {
+	if tag := themeTag(&Theme{Accent: "#000000"}); tag != "" || themeTag(nil) != "" {
 		t.Fatalf("a theme with no page key gives %q", tag)
 	}
 }
