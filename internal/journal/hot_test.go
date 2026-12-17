@@ -301,6 +301,31 @@ func hot(t *testing.T, j *journal.Service, q journal.HotQuery) journal.HotResult
 	return res
 }
 
+func TestHotCountOnly(t *testing.T) {
+	t.Parallel()
+	_, j := open(t)
+	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	ids := appendAll(t, j, journal.Entry{OwnerID: "jb_a", Kind: journal.KindNote, Text: "zebra crossing plan", At: at})
+	res := hot(t, j, journal.HotQuery{Text: "zebra", CountOnly: true})
+	if len(res.Lines) != 1 || res.Lines[0].ID != ids[0] {
+		t.Fatalf("lines = %+v", res.Lines)
+	}
+	line := res.Lines[0]
+	if line.Text != "" {
+		t.Fatalf("CountOnly filled Text: %q", line.Text)
+	}
+	if line.Owner != "ellis/a" {
+		t.Fatalf("Owner = %q, want ellis/a", line.Owner)
+	}
+	if line.At.IsZero() || !line.At.Equal(at) {
+		t.Fatalf("At = %v, want %v", line.At, at)
+	}
+	full := hot(t, j, journal.HotQuery{Text: "zebra"})
+	if len(full.Lines) != 1 || full.Lines[0].Text == "" {
+		t.Fatalf("regular hot has no text: %+v", full.Lines)
+	}
+}
+
 func lineIDs(res journal.HotResult) []string {
 	out := []string{}
 	for _, l := range res.Lines {

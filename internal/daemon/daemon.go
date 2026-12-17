@@ -326,7 +326,10 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	r.WithActions(connector).WithSkills(sk).WithTemplates(ws)
 	tb := toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: cfg != nil && cfg.Toolbed.Strict(),
 		Path: os.Getenv("PATH"), Build: opts.Version}).WithWorkspaces(ws).WithRuns(r)
-	foldersSvc := folders.New(st, ws)
+	foldersSvc := folders.New(st, ws, jr)
+	if cfg != nil {
+		foldersSvc.SetRelatedConfig(cfg.Defaults.Related.Resolved())
+	}
 	r.WithTools(tb)
 	connector.SetSecrets(sec)
 	sec.SetProvider(connector.SecretProvider())

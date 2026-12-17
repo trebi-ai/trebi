@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/folders"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -39,6 +40,7 @@ func writeFile(t *testing.T, path, content string) {
 type fixture struct {
 	st  *store.Store
 	ws  *workspaces.Service
+	jr  *journal.Service
 	svc *folders.Service
 	ws1 *workspaces.Workspace
 	ws2 *workspaces.Workspace
@@ -54,6 +56,7 @@ func newFixture(t *testing.T) *fixture {
 		root := t.TempDir()
 		writeFile(t, filepath.Join(root, "agents", "sling-coder", "AGENT.md"), "---\ndescription: Coder.\n---\n\nCode.\n")
 		writeFile(t, filepath.Join(root, "agents", "sling-cmo", "AGENT.md"), "---\ndescription: CMO.\n---\n\nGrow.\n")
+		writeFile(t, filepath.Join(root, "agents", "sling-cs", "AGENT.md"), "---\ndescription: CS.\n---\n\nHelp.\n")
 		writeFile(t, filepath.Join(root, "TREBI.md"), "---\nharness: fake\n---\n\nAssist.\n")
 		ws, err := wsSvc.Add(ctx, root, name)
 		if err != nil {
@@ -63,7 +66,8 @@ func newFixture(t *testing.T) *fixture {
 	}
 	ws1 := addWS("sling")
 	ws2 := addWS("other")
-	return &fixture{st: st, ws: wsSvc, svc: folders.New(st, wsSvc), ws1: ws1, ws2: ws2}
+	jr := journal.New(st)
+	return &fixture{st: st, ws: wsSvc, jr: jr, svc: folders.New(st, wsSvc, jr), ws1: ws1, ws2: ws2}
 }
 
 func newFolder(t *testing.T) string {

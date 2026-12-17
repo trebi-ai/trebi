@@ -278,7 +278,7 @@ func New(st *store.Store, opts Options) *Server {
 		catalog:      catalog,
 		cloud:        cl,
 		hooks:        webhooks.New(st, conn, cl),
-		folders:      folders.New(st, ws),
+		folders:      folders.New(st, ws, jr),
 		startedAt:    time.Now().UTC(),
 		shadow:       opts.Shadow,
 		drain:        opts.Drain || opts.Shadow,

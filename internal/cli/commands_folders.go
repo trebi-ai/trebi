@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/jedib0t/go-pretty/v6/table"
@@ -31,6 +32,17 @@ func workspaceFoldersCommand() *cli.Command {
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				},
 				Action: runFoldersList,
+			},
+			{
+				Name:      "show",
+				Usage:     "print the text a session in a folder gets",
+				ArgsUsage: "[path]",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "message", Usage: "test the match line with a user prompt"},
+					&cli.StringFlag{Name: "context", Usage: "preview a context level: none, pointer, matches, or full"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: runFoldersShow,
 			},
 			{
 				Name:      "add",
@@ -169,6 +181,96 @@ func runFoldersRemove(_ context.Context, c *cli.Command) error {
 	fmt.Fprintf(outWriter(c), "Removed the link of %s. %s keeps its notes.\n",
 		folders.DisplayPath(mapStr(item, "path")), mapStr(item, "workspace"))
 	return nil
+}
+
+func runFoldersShow(_ context.Context, c *cli.Command) error {
+	path, err := folderLookupPath(c.Args().Get(0))
+	if err != nil {
+		return err
+	}
+	client, err := localClientFor(c)
+	if err != nil {
+		return fmt.Errorf("local daemon: %w (is trebid running?)", err)
+	}
+	var res map[string]any
+	if err := client.DoHTTP(request.BuildFolderResolve(path, c.String("message"), c.String("context"), false), &res); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, res)
+	}
+	folder, _ := res["folder"].(map[string]any)
+	if folder == nil {
+		_, err := fmt.Fprintln(outWriter(c), "No link covers this folder.")
+		return err
+	}
+	w := outWriter(c)
+	shownPath := mapStr(res, "path")
+	if shownPath == "" {
+		shownPath = mapStr(folder, "path")
+	}
+	agent := mapStr(folder, "agent")
+	if agent == "" {
+		agent = dash(agent)
+	}
+	level := mapStr(res, "context")
+	tokens := intNum(res["tokens"])
+	size := "0 tokens"
+	if tokens > 0 {
+		size = "about " + commaInt(tokens) + " tokens"
+	}
+	head := fmt.Sprintf("%s → %s (main agent %s) · %s · %s",
+		folders.DisplayPath(shownPath), mapStr(folder, "workspace"), agent, level, size)
+	fmt.Fprintln(w, head)
+	fmt.Fprintln(w)
+	if text := mapStr(res, "text"); text != "" {
+		fmt.Fprintln(w, text)
+	}
+	if match := mapStr(res, "match"); match != "" {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Match line:")
+		fmt.Fprintln(w, match)
+		return nil
+	}
+	fmt.Fprintln(w)
+	switch skipped := mapStr(res, "match_skipped"); {
+	case skipped == "timeout":
+		fmt.Fprintln(w, "No match line: the match timed out.")
+	case skipped != "":
+		fmt.Fprintln(w, "No match line: the match failed.")
+	case level != string(folders.ContextMatches):
+		fmt.Fprintf(w, "No match line: the level is %s.\n", level)
+	default:
+		fmt.Fprintln(w, "No match line: no rare word of the message matches.")
+	}
+	return nil
+}
+
+func commaInt(n int) string {
+	s := strconv.Itoa(n)
+	if len(s) <= 3 {
+		return s
+	}
+	var b strings.Builder
+	for i, r := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func intNum(v any) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	case int64:
+		return int(n)
+	}
+	return 0
 }
 
 func printLinkedFolder(c *cli.Command, link map[string]any) {

@@ -967,7 +967,7 @@ func (s *Service) recentNotes(ctx context.Context, opts LaunchOpts) string {
 	b := strings.Builder{}
 	b.WriteString("## Recent notes")
 	for _, n := range notes {
-		line := fmt.Sprintf("\n- [%s] %s: %s", n.At.UTC().Format("2006-01-02 15:04"), n.Kind, strings.Join(strings.Fields(n.Text), " "))
+		line := "\n" + journal.NoteLine(n)
 		if b.Len()+len(line) > recentNotesMax {
 			break
 		}
