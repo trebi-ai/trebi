@@ -1649,6 +1649,66 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildWorkspaceDelete(id, confirm, deleteFolder), nil
 			}),
+			"folders_list": func() Action {
+				e := multiAct(Input{"id": "ws1"}, func(in Input) (request.HTTPRequest, error) {
+					id, err := in.str("id")
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					return request.BuildFolderList(id, ""), nil
+				}, "GET /v1/workspaces/{id}/linked-folders", "GET /v1/linked-folders")
+				e.Samples = []Input{{}}
+				return e
+			}(),
+			"folder_add": act("POST /v1/workspaces/{id}/linked-folders", Input{"id": "ws1", "path": "/tmp/reports", "agent": "reports"}, func(in Input) (request.HTTPRequest, error) {
+				id, err := in.reqStr("id")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				path, err := in.reqStr("path")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				agent, err := in.reqStr("agent")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				contextLevel, err := in.str("context")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildFolderAdd(id, request.FolderSpec{Path: path, Agent: agent, Context: contextLevel}), nil
+			}),
+			"folder_set": act("PATCH /v1/workspaces/{id}/linked-folders/{fid}", Input{"id": "ws1", "folder": "fld_1", "context": "matches"}, func(in Input) (request.HTTPRequest, error) {
+				id, err := in.reqStr("id")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				folder, err := in.reqStr("folder")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				agent, err := in.optStr("agent")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				contextLevel, err := in.optStr("context")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildFolderSet(id, folder, agent, contextLevel), nil
+			}),
+			"folder_remove": del("DELETE /v1/workspaces/{id}/linked-folders/{fid}", Input{"id": "ws1", "folder": "fld_1"}, func(in Input) (request.HTTPRequest, error) {
+				id, err := in.reqStr("id")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				folder, err := in.reqStr("folder")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildFolderRemove(id, folder), nil
+			}),
 		},
 
 		"assistant": {

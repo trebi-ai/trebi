@@ -926,7 +926,10 @@ func TestMigration103(t *testing.T) {
 	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
 		t.Fatal(err)
 	}
-	for i, step := range migrations()[:len(migrations())-1] {
+	for i, step := range migrations() {
+		if baseVersion+1+i >= 103 {
+			break
+		}
 		if err := applyStep(d, baseVersion+1+i, step); err != nil {
 			t.Fatal(err)
 		}

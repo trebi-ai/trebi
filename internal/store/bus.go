@@ -285,6 +285,10 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "workspace.move", Bus: true, Log: true},
 		{Name: "workspace.deleted", Bus: true, Log: true},
 		{Name: "workspace.watch_failed", Bus: false, Log: true},
+		// linked folder (folder on this machine linked to a workspace)
+		{Name: "folder.created", Bus: true, Log: true},
+		{Name: "folder.updated", Bus: true, Log: true},
+		{Name: "folder.deleted", Bus: true, Log: true},
 		// machine
 		{Name: "machine.created", Bus: true, Log: true},
 		{Name: "machine.updated", Bus: true, Log: true},

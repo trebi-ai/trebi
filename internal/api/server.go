@@ -38,6 +38,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/files"
+	"github.com/trebi-ai/trebi/internal/folders"
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -114,6 +115,7 @@ type Server struct {
 	rootOnce   sync.Once
 	root       http.Handler
 	hooks      *webhooks.Service
+	folders    *folders.Service
 	proposals  *proposals.Service
 	requests   *requests.Service
 	chains     *chains.Service
@@ -276,6 +278,7 @@ func New(st *store.Store, opts Options) *Server {
 		catalog:      catalog,
 		cloud:        cl,
 		hooks:        webhooks.New(st, conn, cl),
+		folders:      folders.New(st, ws),
 		startedAt:    time.Now().UTC(),
 		shadow:       opts.Shadow,
 		drain:        opts.Drain || opts.Shadow,
@@ -648,6 +651,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeChains(mux)
 	s.routeMemory(mux)
 	s.routeFiles(mux)
+	s.routeFolders(mux)
 	s.routeUploads(mux)
 	s.routeJobs(mux)
 	s.routeRuns(mux)

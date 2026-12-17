@@ -1155,6 +1155,60 @@ func BuildWorkspacePatch(id string, name *string, gitEnabled *bool, route map[st
 	}
 }
 
+// FolderSpec is the body of POST /v1/workspaces/{id}/linked-folders.
+type FolderSpec struct {
+	Path    string
+	Agent   string
+	Context string
+}
+
+// BuildFolderList builds GET /v1/workspaces/{id}/linked-folders, or
+// GET /v1/linked-folders when workspace is empty. path is an exact match.
+func BuildFolderList(workspace, path string) HTTPRequest {
+	if workspace != "" {
+		return HTTPRequest{Method: "GET", Path: "/v1/workspaces/" + url.PathEscape(workspace) + "/linked-folders"}
+	}
+	return HTTPRequest{Method: "GET", Path: withQuery("/v1/linked-folders", map[string]string{"path": path})}
+}
+
+// BuildFolderAdd builds POST /v1/workspaces/{id}/linked-folders.
+func BuildFolderAdd(workspace string, s FolderSpec) HTTPRequest {
+	body := map[string]any{"path": s.Path, "agent": s.Agent}
+	if s.Context != "" {
+		body["context"] = s.Context
+	}
+	return HTTPRequest{
+		Method: "POST",
+		Path:   "/v1/workspaces/" + url.PathEscape(workspace) + "/linked-folders",
+		Body:   body,
+	}
+}
+
+// BuildFolderSet builds PATCH /v1/workspaces/{id}/linked-folders/{fid}.
+func BuildFolderSet(workspace, id string, agent, context *string) HTTPRequest {
+	body := map[string]any{}
+	if agent != nil {
+		body["agent"] = *agent
+	}
+	if context != nil {
+		body["context"] = *context
+	}
+	return HTTPRequest{
+		Method: "PATCH",
+		Path:   "/v1/workspaces/" + url.PathEscape(workspace) + "/linked-folders/" + url.PathEscape(id),
+		Body:   body,
+	}
+}
+
+// BuildFolderRemove builds DELETE /v1/workspaces/{id}/linked-folders/{fid}.
+func BuildFolderRemove(workspace, id string) HTTPRequest {
+	return HTTPRequest{
+		Method: "DELETE",
+		Path:   "/v1/workspaces/" + url.PathEscape(workspace) + "/linked-folders/" + url.PathEscape(id),
+	}
+}
+
+// BuildWorkspaceRooms builds GET /v1/workspaces/{id}/rooms: the rooms with
 // BuildWorkspaceRooms builds GET /v1/workspaces/{id}/rooms: the rooms with
 // their people and the shared setting.
 func BuildWorkspaceRooms(workspace string) HTTPRequest {
