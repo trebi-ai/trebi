@@ -344,6 +344,81 @@ func TestArtifactExportCommand(t *testing.T) {
 	}
 }
 
+// TestArtifactExportDir: --dir runs the export of the trebi-artifacts CLI
+// in-process, so it works with no daemon. Without --dir the command still
+// calls the API.
+func TestArtifactExportDir(t *testing.T) {
+	t.Setenv("TREBI_RUN_TOKEN", "")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "doc.md"), []byte("# Plan\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "plan.md")
+	if _, err := runCLI(t, nil, "artifact", "export", "--dir", dir, "--format", "md", "-o", file); err != nil {
+		t.Fatalf("export --dir with no daemon: %v", err)
+	}
+	if b, err := os.ReadFile(file); err != nil || string(b) != "# Plan\n" {
+		t.Fatalf("file %q %v", b, err)
+	}
+	html := filepath.Join(t.TempDir(), "plan.html")
+	if _, err := runCLI(t, nil, "artifact", "export", "--dir", dir, "-f", "html", "-o", html); err != nil {
+		t.Fatalf("export --dir html: %v", err)
+	}
+	if b, err := os.ReadFile(html); err != nil || !bytes.HasPrefix(b, []byte("<!doctype html>")) {
+		t.Fatalf("html %q %v", b, err)
+	}
+
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.Method + " " + r.URL.Path
+		_, _ = w.Write([]byte("# Plan\n"))
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	if _, err := runCLI(t, client, "artifact", "export", "plan@2"); err != nil || gotPath != "POST /v1/artifacts/plan/versions/2/export" {
+		t.Fatalf("export without --dir: %q %v", gotPath, err)
+	}
+}
+
+// TestArtifactRenderDir: --dir fills the report of a folder in-process, so it
+// works with no daemon. --format and --json are for a saved artifact.
+func TestArtifactRenderDir(t *testing.T) {
+	t.Setenv("TREBI_RUN_TOKEN", "")
+	dir := t.TempDir()
+	files := map[string]string{
+		"trebi.json":     `{"type":"doc","entry":"report.md","report":{"subject":"Cars in {{.city}}"}}`,
+		"report.md":      "# Cars\n",
+		"report.md.tmpl": "# Cars in {{.city}}\n",
+		"schema.json":    `{"type":"object","properties":{"city":{"type":"string"}}}`,
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := filepath.Join(t.TempDir(), "cars.json")
+	if err := os.WriteFile(data, []byte(`{"city":"Sé"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCLI(t, nil, "artifact", "render", "--dir", dir, "--data", data)
+	if err != nil || !strings.Contains(out, "subject: Cars in Sé\n") || !strings.Contains(out, "# Cars in Sé") {
+		t.Fatalf("render --dir: %q %v", out, err)
+	}
+	file := filepath.Join(t.TempDir(), "cars.md")
+	if out, err = runCLI(t, nil, "artifact", "render", "--dir", dir, "--data", data, "-o", file); err != nil || !strings.Contains(out, "wrote "+file) {
+		t.Fatalf("render --dir -o: %q %v", out, err)
+	}
+	if b, err := os.ReadFile(file); err != nil || string(b) != "# Cars in Sé\n" {
+		t.Fatalf("file %q %v", b, err)
+	}
+	if _, err = runCLI(t, nil, "artifact", "render", "--dir", dir, "--data", data, "--format", "html"); err == nil || !strings.Contains(err.Error(), "--format") {
+		t.Fatalf("--format with --dir: %v", err)
+	}
+	if _, err = runCLI(t, nil, "artifact", "render", "--dir", dir, "--data", data, "--json"); err == nil || !strings.Contains(err.Error(), "--json") {
+		t.Fatalf("--json with --dir: %v", err)
+	}
+}
+
 // TestArtifactCheckOffline: artifact check is a stateless command of the
 // trebi-artifacts CLI, so it works with no daemon.
 func TestArtifactCheckOffline(t *testing.T) {

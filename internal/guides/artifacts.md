@@ -415,6 +415,7 @@ trebi artifact put cars --data cars.json            # saves only data.json, then
 trebi artifact render cars --data other.json        # fills the template and saves nothing
 trebi artifact render cars@3 --format html --out cars.html
 trebi artifact render cars --format email --out mail.html   # the whole mail; sends nothing
+trebi artifact render --dir ./cars --data other.json       # the report of a folder, with no daemon
 trebi email send --artifact cars                            # to and subject come from the report
 ```
 
@@ -441,6 +442,8 @@ trebi artifact comment resolve plan cmt_01
 trebi artifact export plan --format md              # prints doc.md; a zip when the doc links assets
 trebi artifact export plan@3 --format html --out plan.html
 trebi artifact export plan --format docx --out plan.docx
+trebi artifact export --dir ./plan --format docx --out plan.docx   # the doc of a folder, with no daemon
+trebi artifact export --dir ./plan --format pdf --out plan.pdf     # prints with Chrome or Chromium
 ```
 
 `html` and `docx` show each element block as a picture. The CLI has no picture, so it shows the first rows of the dataset as a table. The doc viewer sends the pictures of its blocks when a person exports, so the file looks like the screen. A PDF is the print of the app window.
