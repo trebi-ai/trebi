@@ -1,7 +1,7 @@
 name: check
 
 # The gate. This repository does not release: trebi-pro tags the version and
-# creates the release on this repository (see ../CLAUDE.md).
+# creates the release on this repository (see ../AGENTS.md).
 #
 # On main the gate runs inside dispatch.yml, which calls this workflow. A
 # branch runs it through its pull request; a branch push alone does not, so
@@ -31,7 +31,7 @@ jobs:
           # The self-hosted runners keep the module cache on disk; uploading
           # it as an Actions cache takes longer than the build.
           cache: false
-      # .github/quarantine lists one test-name regex per line. See CLAUDE.md.
+      # .github/quarantine lists one test-name regex per line. See AGENTS.md.
       - name: go test
         run: |
           skip=$(grep -v '^[[:space:]]*$' .github/quarantine | paste -sd'|' - || true)
