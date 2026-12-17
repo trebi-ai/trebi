@@ -445,6 +445,7 @@ func TestArtifactContentLink(t *testing.T) {
 	wsID := addWorkspace(t, base, wsDir, "links")
 	files := []any{
 		map[string]any{"path": "index.html", "content": `<script src="app.js"></script>`},
+		map[string]any{"path": "page.html", "content": `<html lang="en"><body>p</body></html>`},
 		map[string]any{"path": "app.js", "content": "let a=1"},
 		map[string]any{"path": "styles.css", "content": "p{}"},
 		map[string]any{"path": "assets/logo.svg", "content": "<svg/>"},
@@ -489,6 +490,18 @@ func TestArtifactContentLink(t *testing.T) {
 		if code, h, _ = get(url + path); code != 200 || !strings.HasPrefix(h.Get("Content-Type"), mime) {
 			t.Fatalf("%s: %d %v", path, code, h)
 		}
+	}
+	// A plain page gets the theme of the query. An unknown theme gives the stored bytes.
+	code, themed, body := get(url + "page.html?theme=dark")
+	if code != 200 || !strings.Contains(body, `data-theme="dark"`) {
+		t.Fatalf("theme: %d %q", code, body)
+	}
+	_, stored, plain := get(url + "page.html")
+	if plain == body || themed.Get("ETag") == stored.Get("ETag") {
+		t.Fatalf("the theme did not change the page: %q %q %v %v", plain, body, themed, stored)
+	}
+	if code, _, body = get(url + "page.html?theme=blue"); code != 200 || body != plain {
+		t.Fatalf("unknown theme: %d %q", code, body)
 	}
 	_, h, _ = get(url + "app.js")
 	if code, _, _ = get(url+"app.js", "If-None-Match", h.Get("ETag")); code != http.StatusNotModified {

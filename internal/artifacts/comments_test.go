@@ -323,7 +323,7 @@ func TestOpenLinkDoc(t *testing.T) {
 	}
 	tok := strings.Split(l.URL, "/")[2]
 	read := func(p string) (string, string) {
-		rc, f, _, err := s.OpenLink(ctx, tok, p)
+		rc, f, _, err := s.OpenLink(ctx, tok, p, OpenOpts{})
 		if err != nil {
 			t.Fatalf("%q: %v", p, err)
 		}
@@ -356,7 +356,7 @@ func TestOpenLinkDoc(t *testing.T) {
 	bare := newTestService(t, nil, nil).WithLinker(NewLinker(bytes.Repeat([]byte{7}, 32)))
 	v = putDoc(t, bare, nil, "# x\n")
 	l, _ = bare.Link(ctx, v.ArtifactID, 0, "ui", 0)
-	if _, _, _, err := bare.OpenLink(ctx, strings.Split(l.URL, "/")[2], ""); !errors.Is(err, ErrNotFound) {
+	if _, _, _, err := bare.OpenLink(ctx, strings.Split(l.URL, "/")[2], "", OpenOpts{}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("no library: %v", err)
 	}
 }
