@@ -442,11 +442,15 @@ func (c *confirms) take(id, artifact string, now time.Time) (*pendingCall, bool)
 
 // Bridge answers the calls that the host shell makes for the page of an
 // artifact. ops runs the connection operations. Build one for each request;
-// the limits and the open confirms live on the Service.
+// the limits and the open confirms live on the Service. The frames go through
+// the bridge of the module, and the capabilities of trebi are its handlers.
 type Bridge struct {
-	svc   *Service
-	ops   Operations
-	model Model // nil: ask is unavailable
+	svc    *Service
+	ops    Operations
+	model  Model        // nil: ask is unavailable
+	module *core.Bridge // nil when the service has no link key: then no page opens
+	share  *Share       // the share of a share bridge: its handlers apply its rules
+	p      *page        // the page of this request, once loaded
 }
 
 // Bridge returns a bridge over ops. m answers the ask capability.
@@ -462,25 +466,36 @@ func (b *Bridge) Hello(ctx context.Context, artifactID string, c BridgeCall) (Re
 	if c.Hello == nil {
 		return Ready{}, invalid("hello", "is required")
 	}
-	if err := checkFrame(c.Hello.V, c.Hello.Type, FrameHello); err != nil {
+	module := b.bridge()
+	if module == nil {
+		return Ready{}, ErrUnauthorized
+	}
+	ready, err := module.Hello(ctx, c.Cap, *c.Hello)
+	if err != nil {
 		return Ready{}, err
 	}
-	kind := string(p.manifest.Type)
-	if kind == "" {
-		kind = string(p.a.Kind)
+	// The host shell saves the downloads of a page itself, so the module lists
+	// that capability always. The daemon lists it only when trebi.json declares it.
+	if !slices.Contains(p.declared(), CapDownloads) {
+		ready.Capabilities = slices.DeleteFunc(ready.Capabilities, func(c Capability) bool { return c == CapDownloads })
 	}
-	return Ready{V: Protocol, Type: FrameReady, Capabilities: p.declared(), Viewer: p.viewer(),
-		Artifact: ReadyArtifact{ID: p.a.ID, Version: p.cap.N, Title: p.a.Title, Type: kind}}, nil
+	return ready, nil
 }
 
 // Call runs one request of the page. The checks run in this order: the link,
 // the capability, the operation, the access, the limit.
 func (b *Bridge) Call(ctx context.Context, artifactID string, c BridgeCall) (Response, error) {
-	p, err := b.open(ctx, artifactID, c.Cap)
-	if err != nil {
+	if _, err := b.cap(artifactID, c.Cap); err != nil {
 		return Response{}, err
 	}
-	return b.request(ctx, p, c.Request)
+	if c.Request == nil {
+		return Response{}, invalid("request", "is required")
+	}
+	module := b.bridge()
+	if module == nil {
+		return Response{}, ErrUnauthorized
+	}
+	return module.Call(ctx, c.Cap, *c.Request)
 }
 
 // Confirm answers a call that waits for the person. once runs the stored
@@ -524,59 +539,8 @@ func (b *Bridge) Confirm(ctx context.Context, artifactID string, c ConfirmCall) 
 	return respond(pc.requestID, res)
 }
 
-// request checks the frame of one request and runs it.
-func (b *Bridge) request(ctx context.Context, p page, req *Request) (Response, error) {
-	if req == nil {
-		return Response{}, invalid("request", "is required")
-	}
-	if err := checkFrame(req.V, req.Type, FrameRequest); err != nil {
-		return Response{}, err
-	}
-	if req.ID == "" {
-		return Response{}, invalid("id", "is required")
-	}
-	if !slices.Contains(bridgeCaps, req.Capability) {
-		return Response{}, invalid("capability", "unknown capability %q", req.Capability)
-	}
-	if !slices.Contains(p.declared(), req.Capability) {
-		return Response{}, &NotDeclaredError{Capability: string(req.Capability)}
-	}
-	if err := p.checkShare(req); err != nil {
-		return Response{}, err
-	}
-	result, err := b.dispatch(ctx, p, req)
-	if err != nil {
-		return Response{}, err
-	}
-	return respond(req.ID, result)
-}
-
-// dispatch runs the method of the capability that the request names.
-func (b *Bridge) dispatch(ctx context.Context, p page, req *Request) (any, error) {
-	switch req.Capability {
-	case CapData:
-		return b.data(ctx, p, req)
-	case CapConnectors:
-		return b.connectors(ctx, p, req)
-	case CapDB:
-		return b.db(ctx, p, req)
-	case CapAsk:
-		return b.ask(ctx, p, req)
-	case CapAssets:
-		return b.assets(ctx, p, req)
-	case CapComments:
-		return b.comments(ctx, p, req)
-	case CapUser:
-		return b.user(p, req)
-	case CapDownloads:
-		return nil, invalid("capability", "the host shell handles downloads; the daemon has no method for it")
-	default:
-		return nil, ErrUnavailable
-	}
-}
-
-// page is what a content link opens: the artifact, the version that the page
-// runs, and its manifest.
+// page is what a content link or a share opens: the artifact, the version
+// that the page runs, its manifest, and the share of a viewer.
 type page struct {
 	a        Artifact
 	cap      Cap
@@ -605,14 +569,36 @@ func (p page) declared() []Capability {
 	return out
 }
 
-// open checks the content link token for artifact id and loads the page.
-func (b *Bridge) open(ctx context.Context, id, token string) (page, error) {
+// bridge returns the module bridge of b. Its handlers are the capabilities of
+// trebi, behind the gate of the share for a share bridge. It is nil when the
+// service has no link key.
+func (b *Bridge) bridge() *core.Bridge {
+	if b.module == nil && b.svc.linkKey != nil {
+		h, err := core.NewHost(hostStore{b.svc}, b.svc.linkKey, core.HostOptions{Builds: hostStore{b.svc}, Handlers: b.handlers()})
+		if err == nil { // WithHost checked the key
+			b.module = h.Bridge()
+		}
+	}
+	return b.module
+}
+
+// cap checks the content link token for artifact id.
+func (b *Bridge) cap(id, token string) (Cap, error) {
 	if b.svc.linker == nil || token == "" {
-		return page{}, ErrUnauthorized
+		return Cap{}, ErrUnauthorized
 	}
 	c, err := b.svc.linker.Verify(token)
 	if err != nil || c.ArtifactID != id {
-		return page{}, ErrUnauthorized
+		return Cap{}, ErrUnauthorized
+	}
+	return c, nil
+}
+
+// open checks the content link token for artifact id and loads the page.
+func (b *Bridge) open(ctx context.Context, id, token string) (page, error) {
+	c, err := b.cap(id, token)
+	if err != nil {
+		return page{}, err
 	}
 	a, err := b.svc.Get(ctx, id)
 	if err != nil {
@@ -629,22 +615,90 @@ func (b *Bridge) open(ctx context.Context, id, token string) (page, error) {
 	return p, nil
 }
 
-func checkFrame(v, typ, want string) error {
-	if err := (Head{V: v}).Check(); err != nil {
-		return invalid("v", "%s", err.Error())
-	}
-	if typ != want {
-		return invalid("type", "must be %s", want)
-	}
-	return nil
-}
-
 func respond(id string, result any) (Response, error) {
 	raw, err := json.Marshal(result)
 	if err != nil {
 		return Response{}, err
 	}
 	return Response{V: Protocol, Type: FrameResponse, ID: id, Result: raw}, nil
+}
+
+// capability is the body of one capability of the bridge: what its handler
+// runs.
+type capability func(ctx context.Context, p page, req *Request) (any, error)
+
+// handler adapts the body of a capability of trebi to a handler of the module.
+type handler struct {
+	b    *Bridge
+	body capability
+}
+
+// Handle loads the page of the request and runs the body.
+func (h handler) Handle(ctx context.Context, cp core.Page, req core.Request) (any, error) {
+	p, err := h.b.pageOf(ctx, cp)
+	if err != nil {
+		return nil, err
+	}
+	return h.body(ctx, p, &req)
+}
+
+// handlers lists the capabilities of trebi as the handlers of the module
+// bridge. downloads stays in the host shell, so it has none. A share bridge
+// puts its gate before each one.
+func (b *Bridge) handlers() map[Capability]core.Handler {
+	out := map[Capability]core.Handler{
+		CapData:       handler{b: b, body: b.data},
+		CapConnectors: handler{b: b, body: b.connectors},
+		CapDB:         handler{b: b, body: b.db},
+		CapAsk:        handler{b: b, body: b.ask},
+		CapAssets:     handler{b: b, body: b.assets},
+		CapComments:   handler{b: b, body: b.comments},
+		CapUser:       handler{b: b, body: func(ctx context.Context, p page, req *Request) (any, error) { return b.user(p, req) }},
+	}
+	if b.share != nil {
+		for c, h := range out {
+			out[c] = shareGate{b: b, next: h}
+		}
+	}
+	return out
+}
+
+// pageOf gives the page of the trebi handlers for the page cp of the module:
+// the artifact row, the manifest, and the share of a share bridge. A bridge
+// loads it once.
+func (b *Bridge) pageOf(ctx context.Context, cp core.Page) (page, error) {
+	if b.p != nil {
+		return *b.p, nil
+	}
+	a, err := b.svc.Get(ctx, cp.Version.ArtifactID)
+	if err != nil {
+		return page{}, err
+	}
+	p := page{a: a, cap: cp.Cap, share: b.share}
+	if cp.Version.Manifest != nil {
+		p.manifest = *cp.Version.Manifest
+	}
+	b.p = &p
+	return p, nil
+}
+
+// shareGate applies the rules of a share before the handler of a capability:
+// a page of a share reads, and writes only what the owner picked.
+type shareGate struct {
+	b    *Bridge
+	next core.Handler
+}
+
+// Handle checks the rules of the share, then runs the handler.
+func (g shareGate) Handle(ctx context.Context, cp core.Page, req core.Request) (any, error) {
+	p, err := g.b.pageOf(ctx, cp)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.checkShare(&req); err != nil {
+		return nil, err
+	}
+	return g.next.Handle(ctx, cp, req)
 }
 
 func (b *Bridge) connectors(ctx context.Context, p page, req *Request) (any, error) {

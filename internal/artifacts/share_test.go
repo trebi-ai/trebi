@@ -336,6 +336,36 @@ func TestShareCallRules(t *testing.T) {
 	}
 }
 
+// TestShareGate runs the rules of a share through the handlers of a share
+// bridge: the gate stops a write before the capability runs, and a read passes.
+func TestShareGate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := newTestService(t, mapRuns{}, nil).
+		WithElements(testLibrary(t, map[string][]byte{"elements@1/doc.html": []byte("<!doctype html><title>viewer</title>")}))
+	v, err := putFiles(t, s, PutOpts{Name: "plan", Files: fset("trebi.json",
+		`{"type":"doc","capabilities":{"ask":{},"db":{"collections":{"notes":{"scope":"viewer"}}}}}`, DocEntry, "# Plan\n")})
+	mustNoErr(t, err)
+	sh, err := NewShares(s.st, s, sharetest.New()).Share(ctx, ShareOpts{ArtifactID: v.ArtifactID, Access: AccessPassword, Password: "correct horse", Data: DataLive})
+	mustNoErr(t, err)
+	b := s.Bridge(nil, nil)
+	call := func(id string, c Capability, method string, args any) (Response, error) {
+		raw, err := json.Marshal(args)
+		mustNoErr(t, err)
+		return b.ShareCall(ctx, sh, &Request{V: Protocol, Type: FrameRequest, ID: id, Capability: c, Method: string(c) + "." + method, Args: raw})
+	}
+	var refused *ShareRefusedError
+	_, err = call("g1", CapDB, "put", DBPutArgs{Collection: "notes", Key: "k1", Doc: json.RawMessage(`{}`)})
+	mustErrorAs(t, err, &refused)
+	expectEqual(t, "not_picked", refused.Code, "a write that the owner did not pick stops at the gate")
+	_, err = call("g2", CapAsk, "ask", map[string]any{"prompt": "hi"})
+	expectTrue(t, errors.Is(err, ErrNotAllowed), "ask is off on a share: %v", err)
+	res, err := call("g3", CapComments, "list", CommentsListArgs{})
+	mustNoErr(t, err, "a viewer reads the comments")
+	var list CommentsListResult
+	mustNoErr(t, json.Unmarshal(res.Result, &list))
+}
+
 func TestShareDocSendsViewer(t *testing.T) {
 	t.Parallel()
 	s, _, id, _ := docBridge(t)

@@ -40,7 +40,7 @@ func (s *Service) WithHost(key []byte) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.host = h
+	s.host, s.linkKey = h, key
 	s.linker = core.NewLinker(key)
 	if s.majors != nil {
 		s.host.SetElements(s.majors)
