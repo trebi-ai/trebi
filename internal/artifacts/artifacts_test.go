@@ -807,7 +807,12 @@ func openStore(t *testing.T) *store.Store {
 
 func newTestService(t *testing.T, rs Runs, jobs Jobs) *Service {
 	t.Helper()
-	return NewService(openStore(t), NewBlobs(t.TempDir(), 1<<20), rs, jobs, Config{MaxBytes: 1 << 20, KeepVersions: 3})
+	s, err := NewService(openStore(t), NewBlobs(t.TempDir(), 1<<20), rs, jobs, Config{MaxBytes: 1 << 20, KeepVersions: 3}).
+		WithHost(bytes.Repeat([]byte{1}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
 
 func blobCount(t *testing.T, b *Blobs) int {

@@ -377,8 +377,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		WithOperations(connectors.NewOperations(connector, r, nil, nil, nil)).WithSchedule(sched).WithJournal(jr)
 	if key, err := artifacts.LoadLinkKey(home.ArtifactLinkKeyPath()); err != nil {
 		slog.Error("artifacts.link_key", "source", "daemon", "err", err)
-	} else {
-		artSvc.WithLinker(artifacts.NewLinker(key))
+	} else if _, err := artSvc.WithHost(key); err != nil {
+		slog.Error("artifacts.host", "source", "daemon", "err", err)
 	}
 	ws.WithReportLayouts(artSvc)
 	artGate := artifacts.NewRunGate(artSvc, r, nil)

@@ -151,10 +151,11 @@ type Service struct {
 	ops     Operations
 	sched   Scheduler
 	alerts  Alerter
-	linker  *Linker
-	majors  elementMajors   // nil skips the elements check of a manifest
-	jsx     *JSXBuilder     // nil leaves a React page unbuilt
-	charts  *chart.Renderer // nil sends charts as tables
+	host    *core.Host        // nil answers no content link
+	linker  *core.Linker      // verifies the tokens of the bridge and of the data routes
+	majors  *elements.Library // nil skips the elements check of a manifest
+	jsx     *JSXBuilder       // nil leaves a React page unbuilt
+	charts  *chart.Renderer   // nil sends charts as tables
 	limit   refreshLimiter
 	dsLocks datasetLocks // one writer at a time for each dataset
 	lim     limiter      // the limits of the bridge
@@ -188,16 +189,13 @@ func (s *Service) WithOperations(ops Operations) *Service {
 	return s
 }
 
-// elementMajors tells which builds of trebi-elements this Trebi serves.
-type elementMajors interface {
-	Has(lib, major string) bool
-	ReadFile(key, name string) ([]byte, error)
-	Preload(key string) (elements.Preload, bool)
-}
-
-// WithElements wires the check of the elements major of a manifest.
-func (s *Service) WithElements(e elementMajors) *Service {
-	s.majors = e
+// WithElements wires the library of trebi-elements: the check of the major of
+// a manifest, the viewer pages of a content link, and the runtime of a page.
+func (s *Service) WithElements(lib *elements.Library) *Service {
+	s.majors = lib
+	if s.host != nil {
+		s.host.SetElements(lib)
+	}
 	return s
 }
 

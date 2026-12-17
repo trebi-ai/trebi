@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/entitle"
@@ -926,14 +927,12 @@ func (s *Shares) payload(ctx context.Context, a Artifact, sh Share, n int) (shar
 // sends its shell page in place of the entry, and the files that the build made.
 // A canvas sends each board page with the board script, as the content link serves it.
 func (s *Shares) versionFiles(ctx context.Context, v Version, list []File) (files []shareFile, react bool, err error) {
-	react, err = s.svc.isPage(ctx, v.ArtifactID, v)
+	hv, err := hostStore{s.svc}.Version(ctx, v.ArtifactID, v.N)
 	if err != nil {
 		return nil, false, err
 	}
-	kind, err := s.svc.kindOf(ctx, v.ArtifactID)
-	if err != nil {
-		return nil, false, err
-	}
+	kind := hv.Kind
+	react = kind == KindApp && core.IsJSXEntry(v.Entry)
 	blob := func(f File) shareFile {
 		sha := f.SHA256
 		return shareFile{
@@ -946,7 +945,7 @@ func (s *Shares) versionFiles(ctx context.Context, v Version, list []File) (file
 			continue
 		}
 		if kind == KindCanvas {
-			rc, bf, ok, err := s.svc.openBoard(ctx, v, f.Path)
+			rc, bf, ok, err := s.svc.host.OpenBoard(ctx, v.ArtifactID, v.N, f.Path)
 			if err != nil {
 				return nil, false, err
 			}
@@ -992,7 +991,7 @@ func (s *Shares) pageFiles(ctx context.Context, v Version) ([]shareFile, error) 
 	dir := path.Dir(v.Entry)
 	var out []shareFile
 	for _, p := range []string{"", buildJS, buildCSS} {
-		rc, f, ok, err := s.svc.openPage(ctx, v, p)
+		rc, f, ok, err := s.svc.host.OpenPage(ctx, v.ArtifactID, v.N, p)
 		if err != nil {
 			if p == buildCSS && errors.Is(err, ErrNotFound) {
 				continue // the page has no style file
@@ -1022,7 +1021,7 @@ func (s *Shares) pageFiles(ctx context.Context, v Version) ([]shareFile, error) 
 func (s *Shares) viewerFiles(ctx context.Context, v Version) ([]shareFile, error) {
 	var out []shareFile
 	for _, p := range []string{"", DocEntry, CanvasEntry} {
-		rc, f, ok, err := s.svc.openViewer(ctx, v, p)
+		rc, f, ok, err := s.svc.host.OpenViewer(ctx, v.ArtifactID, v.N, p)
 		if err != nil {
 			return nil, err
 		}
@@ -1141,7 +1140,7 @@ func runtimeKeys(a Artifact, v Version, react bool, files []shareFile) (map[stri
 		keys["elements@"+v.Manifest.Elements] = true
 	}
 	// The viewer page of a doc or a canvas loads its elements build.
-	if _, ok := viewers[a.Kind]; ok {
+	if viewerKind(a.Kind) {
 		keys["elements@"+viewerMajor(v)] = true
 	}
 	if !react && len(files) > 0 && strings.HasPrefix(files[0].MIME, "text/html") && files[0].Size <= 4<<20 {

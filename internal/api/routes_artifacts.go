@@ -17,11 +17,12 @@ import (
 	"strings"
 	"time"
 
+	core "github.com/trebi-ai/trebi-artifacts"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/conversations"
-	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -768,44 +769,8 @@ func (s *Server) contentLinks(w http.ResponseWriter, r *http.Request, token, p s
 		s.contentData(w, r, token, rest)
 		return
 	}
-	host := r.Host
-	if host == "" || strings.ContainsAny(host, "; ,'\"") {
-		writeErr(w, http.StatusBadRequest, "validation", "bad host")
-		return
-	}
-	var o artifacts.OpenOpts
-	switch theme := r.URL.Query().Get("theme"); theme {
-	case "light", "dark":
-		o.Theme = theme
-	}
-	rc, f, _, err := s.artifacts.OpenLink(r.Context(), token, p, o)
-	if err != nil {
+	if err := s.artifacts.ServeContent(w, r, token, p); err != nil {
 		writeArtifactErr(w, err)
-		return
-	}
-	defer rc.Close()
-	scheme := "http"
-	if r.TLS != nil || strings.HasPrefix(r.Header.Get("X-Forwarded-Proto"), "https") {
-		scheme = "https"
-	}
-	etag := `"` + f.SHA256 + `"`
-	h := w.Header()
-	h.Set("ETag", etag)
-	h.Set("Content-Security-Policy", artifacts.ContentCSP(scheme+"://"+host+"/a/"+token+"/", f.Frames, f.Popups))
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "no-referrer")
-	// A page runs in an opaque origin, so its script, fetch and font loads send Origin: null.
-	h.Set("Access-Control-Allow-Origin", "*")
-	h.Set("Cache-Control", "private, max-age=0, must-revalidate")
-	if r.Header.Get("If-None-Match") == etag {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-	h.Set("Content-Type", f.MIME)
-	h.Set("Content-Length", strconv.FormatInt(f.SizeBytes, 10))
-	w.WriteHeader(http.StatusOK)
-	if r.Method != http.MethodHead {
-		_, _ = io.Copy(w, rc) // the client went away
 	}
 }
 
@@ -981,7 +946,7 @@ func (s *Server) handleArtifactContent(w http.ResponseWriter, r *http.Request) {
 func artifactHeaders(w http.ResponseWriter, r *http.Request, etag, fileName string) bool {
 	h := w.Header()
 	h.Set("ETag", etag)
-	h.Set("Content-Security-Policy", artifacts.ContentCSP("", false, false))
+	h.Set("Content-Security-Policy", core.ContentCSP("", false, false))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "private, max-age=0, must-revalidate")
 	if r.URL.Query().Get("download") == "1" {

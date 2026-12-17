@@ -369,7 +369,7 @@ func TestShareCanvasSendsViewer(t *testing.T) {
 		"elements@1/canvas.html":   {Data: []byte(viewer)},
 	})
 	mustNoErr(t, err)
-	s := newTestService(t, mapRuns{}, nil).WithElements(fakeViewer{"elements@1/canvas.html": []byte(viewer)})
+	s := newTestService(t, mapRuns{}, nil).WithElements(lib)
 	v, err := putFiles(t, s, PutOpts{Name: "plan", Files: fset("trebi.json", `{"type":"canvas","entry":"plan/layout.json"}`,
 		"plan/layout.json", `{"boards":{"a.html":{"w":1440,"h":900}}}`, "a.html", "<p>A</p>")})
 	mustNoErr(t, err)
@@ -405,7 +405,7 @@ func TestShareDocViewerFile(t *testing.T) {
 	ctx := context.Background()
 	lib, err := elements.New(elements.FS())
 	mustNoErr(t, err)
-	s := newTestService(t, mapRuns{}, nil).WithLinker(NewLinker(bytes.Repeat([]byte{6}, 32))).WithElements(lib)
+	s := newTestService(t, mapRuns{}, nil).WithElements(lib)
 	v, err := putFiles(t, s, PutOpts{Name: "plan", Files: fset("trebi.json", `{"type":"doc"}`, DocEntry, "# Plan\n\n```t-kpi #k\n{}\n```\n")})
 	mustNoErr(t, err)
 	l, err := s.Link(ctx, v.ArtifactID, 0, "ui", 0)
@@ -440,7 +440,7 @@ func TestShareMarkdownAsDoc(t *testing.T) {
 	ctx := context.Background()
 	lib, err := elements.New(elements.FS())
 	mustNoErr(t, err)
-	s := newTestService(t, mapRuns{}, nil).WithLinker(NewLinker(bytes.Repeat([]byte{6}, 32))).WithElements(lib)
+	s := newTestService(t, mapRuns{}, nil).WithElements(lib)
 	const md = "# Trip\n\nDay one.\n"
 	v, err := putFiles(t, s, PutOpts{Name: "trip", Files: fset("trip.md", md)})
 	mustNoErr(t, err)
@@ -601,7 +601,8 @@ func TestShareSessionFixture(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	s := newTestService(t, mapRuns{}, nil).WithElements(fakeViewer{"elements@1/doc.html": []byte("<!doctype html><title>viewer</title>")})
+	s := newTestService(t, mapRuns{}, nil).
+		WithElements(testLibrary(t, map[string][]byte{"elements@1/doc.html": []byte("<!doctype html><title>viewer</title>")}))
 	s.now = func() time.Time { return now }
 	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 	mustNoErr(t, err)

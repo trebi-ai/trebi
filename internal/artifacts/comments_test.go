@@ -3,13 +3,16 @@ package artifacts
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/trebi-ai/trebi-artifacts/elements"
@@ -182,24 +185,6 @@ func TestCommentsNeedADoc(t *testing.T) {
 	}
 }
 
-type fakeViewer map[string][]byte
-
-func (f fakeViewer) Has(lib, major string) bool { return lib == "elements" && major == "1" }
-
-func (f fakeViewer) ReadFile(key, name string) ([]byte, error) {
-	if b, ok := f[key+"/"+name]; ok {
-		return b, nil
-	}
-	return nil, ErrNotFound
-}
-
-// Preload parses the entry <key>/preload.json when the fake has one.
-func (f fakeViewer) Preload(key string) (elements.Preload, bool) {
-	var g elements.Preload
-	raw, ok := f[key+"/preload.json"]
-	return g, ok && json.Unmarshal(raw, &g) == nil
-}
-
 func TestBridgeDocCapabilities(t *testing.T) {
 	t.Parallel()
 	s, b, id, f := docBridge(t)
@@ -304,7 +289,7 @@ func TestPutAssetRefusesMIME(t *testing.T) {
 
 func TestBridgeAssetsNeedCapability(t *testing.T) {
 	t.Parallel()
-	s := newTestService(t, nil, nil).WithLinker(NewLinker(bytes.Repeat([]byte{7}, 32)))
+	s := newTestService(t, nil, nil)
 	v := putDoc(t, s, nil, "# x\n")
 	var nd *NotDeclaredError
 	_, err := docCall(s, s.Bridge(nil, nil), v.ArtifactID, CapAssets, "list", nil)
@@ -353,7 +338,7 @@ func TestOpenLinkDoc(t *testing.T) {
 	}
 
 	// With no library the viewer is missing.
-	bare := newTestService(t, nil, nil).WithLinker(NewLinker(bytes.Repeat([]byte{7}, 32)))
+	bare := newTestService(t, nil, nil)
 	v = putDoc(t, bare, nil, "# x\n")
 	l, _ = bare.Link(ctx, v.ArtifactID, 0, "ui", 0)
 	if _, _, _, err := bare.OpenLink(ctx, strings.Split(l.URL, "/")[2], "", OpenOpts{}); !errors.Is(err, ErrNotFound) {
@@ -382,8 +367,8 @@ func docService(t *testing.T) (*Service, *fakeCont, string) {
 // docBridge is a doc with the assets capability and a bridge over it.
 func docBridge(t *testing.T) (*Service, *Bridge, string, *fakeCont) {
 	t.Helper()
-	s := newTestService(t, mapRuns{}, nil).WithLinker(NewLinker(bytes.Repeat([]byte{7}, 32))).
-		WithElements(fakeViewer{"elements@1/doc.html": []byte("<!doctype html><title>viewer</title>")})
+	s := newTestService(t, mapRuns{}, nil).
+		WithElements(testLibrary(t, map[string][]byte{"elements@1/doc.html": []byte("<!doctype html><title>viewer</title>")}))
 	f := newFakeCont()
 	s.WithContinuer(f)
 	v, err := putFiles(t, s, PutOpts{Name: "plan", Files: fset("trebi.json", `{"type":"doc","capabilities":{"assets":{}}}`, "doc.md", "# Plan\n\nRevenue grows.\n")})
@@ -402,4 +387,30 @@ func docCall(s *Service, b *Bridge, id string, c Capability, method string, args
 	res, err := b.Call(context.Background(), id, BridgeCall{Cap: tok,
 		Request: &Request{V: Protocol, Type: FrameRequest, ID: "r1", Capability: c, Method: method, Args: raw}})
 	return res.Result, err
+}
+
+// testLibrary makes a library of trebi-elements with one build, elements@1,
+// that holds the files of a fake viewer page. The keys are the paths that the
+// fake used: "elements@1/<name>".
+func testLibrary(t *testing.T, files map[string][]byte) *elements.Library {
+	t.Helper()
+	fsys := fstest.MapFS{}
+	b := elements.Build{Lib: "elements", Major: "1", Version: "test", Files: map[string]elements.File{}}
+	for name, data := range files {
+		fsys[name] = &fstest.MapFile{Data: data}
+		if file, ok := strings.CutPrefix(name, "elements@1/"); ok {
+			sum := sha256.Sum256(data)
+			b.Files[file] = elements.File{SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data))}
+		}
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsys["elements@1/manifest.json"] = &fstest.MapFile{Data: raw}
+	lib, err := elements.New(fsys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lib
 }
