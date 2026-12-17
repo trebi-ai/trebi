@@ -1250,26 +1250,34 @@ func clip(s string) string {
 func shareViewer(shareID string) string { return "share:" + shareID }
 
 // ShareCall runs one request of a viewer of a hosted share. The checks of a
-// page apply, and the share adds its own: no ask, no data read of a copy
-// share, and a write only for an action that the owner picked.
+// page apply, and the share adds its own before each handler: no ask, no
+// data read of a copy share, and a write only for an action that the owner
+// picked.
 func (b *Bridge) ShareCall(ctx context.Context, sh Share, req *Request) (Response, error) {
 	a, err := b.svc.Get(ctx, sh.ArtifactID)
 	if err != nil {
 		return Response{}, err
 	}
-	v, err := b.svc.Version(ctx, a.ID, sh.UploadedVersion)
+	v, err := hostStore{b.svc}.Version(ctx, a.ID, sh.UploadedVersion)
 	if err != nil {
 		return Response{}, err
 	}
-	p := page{a: a, cap: Cap{ArtifactID: a.ID, N: sh.UploadedVersion, Viewer: shareViewer(sh.ID)}, share: &sh}
+	if req == nil {
+		return Response{}, invalid("request", "is required")
+	}
+	cap := Cap{ArtifactID: a.ID, N: sh.UploadedVersion, Viewer: shareViewer(sh.ID)}
+	p := page{a: a, cap: cap, share: &sh}
 	if v.Manifest != nil {
 		p.manifest = *v.Manifest
 	}
-	if req != nil {
-		// The host sends the method with its capability, such as data.list.
-		req.Method = strings.TrimPrefix(req.Method, string(req.Capability)+".")
+	b.share, b.p = &sh, &p
+	module := b.bridge()
+	if module == nil {
+		return Response{}, ErrUnavailable
 	}
-	return b.request(ctx, p, req)
+	// The host sends the method with its capability, such as data.list.
+	req.Method = strings.TrimPrefix(req.Method, string(req.Capability)+".")
+	return module.CallPage(ctx, core.Page{Version: v, Cap: cap}, *req)
 }
 
 // checkShare applies the rules of a share to a request. A page on this machine has none.

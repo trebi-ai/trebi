@@ -152,6 +152,7 @@ type Service struct {
 	sched   Scheduler
 	alerts  Alerter
 	host    *core.Host        // nil answers no content link
+	linkKey []byte            // signs the content links and the bridge of a page
 	linker  *core.Linker      // verifies the tokens of the bridge and of the data routes
 	majors  *elements.Library // nil skips the elements check of a manifest
 	jsx     *JSXBuilder       // nil leaves a React page unbuilt
