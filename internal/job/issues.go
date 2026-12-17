@@ -119,10 +119,10 @@ const NoReplyToken = "TREBI_NO_REPLY"
 
 // SentinelIssues gives one warning for each prompt field that holds
 // CompletionPrefix: path "prompt" (the JOB.md or AGENT.md body) and
-// "followup_prompt".
+// "continue_prompt".
 func (j *Job) SentinelIssues() IssueList {
 	var out IssueList
-	for _, f := range []struct{ path, text string }{{"prompt", j.Prompt}, {"followup_prompt", j.FollowupPrompt}} {
+	for _, f := range []struct{ path, text string }{{"prompt", j.Prompt}, {"continue_prompt", j.ContinuePrompt}} {
 		if strings.Contains(f.text, CompletionPrefix) {
 			out = append(out, Issue{Path: f.path, Code: CodeCompletionSentinel, Severity: SeverityWarning,
 				Message: "the prompt holds " + CompletionPrefix + "; the runtime adds it, so the run can end early or the token can go to a chat. Remove it."})
@@ -161,7 +161,7 @@ var negatedRE = regexp.MustCompile(`(?i)\b(?:not|never|don't)(?:\s+use)?\s*$`)
 // template does not.
 func (j *Job) ReportIssues() IssueList {
 	var out IssueList
-	for _, f := range []struct{ path, text string }{{"prompt", j.Prompt}, {"followup_prompt", j.FollowupPrompt}} {
+	for _, f := range []struct{ path, text string }{{"prompt", j.Prompt}, {"continue_prompt", j.ContinuePrompt}} {
 		hit := false
 		for _, m := range emailHTMLRE.FindAllStringIndex(f.text, -1) {
 			if !negatedRE.MatchString(f.text[max(0, m[0]-20):m[0]]) {

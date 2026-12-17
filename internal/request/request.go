@@ -1507,7 +1507,7 @@ func (m FileMove) request(path string) HTTPRequest {
 
 // RuleTest is the trigger side of a rules test: the code and the scope.
 // Replies is "continue" or "off". With Job, an event of an open conversation
-// of that job is a follow-up. Batch is the batch window, such as 10m.
+// of that job is a continuation. Batch is the batch window, such as 10m.
 type RuleTest struct {
 	Match     string
 	Extract   string

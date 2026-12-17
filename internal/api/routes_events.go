@@ -925,7 +925,7 @@ func (g ruleGate) result(ev connectors.GateEvent, res connectors.GateResult, j *
 	}
 	out := map[string]any{
 		"matched": res.Matched, "stage": res.Stage, "vars": vars,
-		"extracted": res.Extracted, "error": res.Error, "follow_up": res.FollowUp,
+		"extracted": res.Extracted, "error": res.Error, "continues": res.Continues,
 		"conversation_key": ev.ConversationKey(g.Replies == job.RepliesContinue, res.Vars),
 	}
 	if g.Batch != "" && g.Batch != job.BatchOff {
@@ -980,17 +980,17 @@ func (s *Server) ruleJob(ctx context.Context, g ruleGate) (*job.Job, workspaces.
 }
 
 // evalRule runs the gate against ev. With a job and replies: continue, ev
-// is a follow-up when it continues an open conversation of that job.
+// is a continuation when it continues an open conversation of that job.
 func (s *Server) evalRule(ctx context.Context, ev connectors.GateEvent, g ruleGate, j *job.Job, row workspaces.JobRow) (connectors.GateResult, error) {
-	followUp := false
+	continues := false
 	if j != nil && g.Replies == job.RepliesContinue {
 		var err error
-		if followUp, err = s.connectors.FollowUp(ctx, ev, row, j); err != nil {
+		if continues, err = s.connectors.Continuation(ctx, ev, row, j); err != nil {
 			return connectors.GateResult{}, err
 		}
 	}
-	res := ev.Eval(ctx, g.gate(), followUp)
-	res.FollowUp = followUp
+	res := ev.Eval(ctx, g.gate(), continues)
+	res.Continues = continues
 	return res, nil
 }
 

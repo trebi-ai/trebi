@@ -21,8 +21,8 @@ func TestReportIssues(t *testing.T) {
 		{name: "email HTML", prompt: "The script writes the full email HTML.", want: []string{"prompt"}},
 		{name: "email as html", prompt: "Email the digest as HTML to `a@b.c`.", want: []string{"prompt"}},
 		{name: "html email", prompt: "Send one HTML email each week.", want: []string{"prompt"}},
-		{name: "followup", prompt: "Check the list.", followup: "Write the HTML of the email again.", want: []string{"followup_prompt"}},
-		{name: "both", prompt: "inbox-cli send", followup: "inbox-cli send", want: []string{"prompt", "followup_prompt"}},
+		{name: "continuation", prompt: "Check the list.", followup: "Write the HTML of the email again.", want: []string{"continue_prompt"}},
+		{name: "both", prompt: "inbox-cli send", followup: "inbox-cli send", want: []string{"prompt", "continue_prompt"}},
 		{name: "artifact send", prompt: "trebi artifact put weekly --data data.json\ntrebi email send --artifact weekly"},
 		{name: "server-rendered", prompt: "WebFetch is only for plain server-rendered HTML pages (the Tier 1/2 portals listed below)."},
 		{name: "html in another sentence", prompt: "Write a short summary. The page is server-rendered HTML."},
@@ -38,7 +38,7 @@ func TestReportIssues(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			j := job.Job{Prompt: c.prompt, FollowupPrompt: c.followup}
+			j := job.Job{Prompt: c.prompt, ContinuePrompt: c.followup}
 			got := j.ReportIssues()
 			if len(got) != len(c.want) {
 				t.Fatalf("issues = %+v, want paths %v", got, c.want)

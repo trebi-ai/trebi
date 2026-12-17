@@ -482,9 +482,9 @@ func TestContinueConversationCoalesces(t *testing.T) {
 	}
 }
 
-// TestContinueFollowUp proves a follow-up continues with no time limit: a
+// TestContinueContinuation proves a continuation continues with no time limit: a
 // resume sends the message, and a fresh session gets the fresh prompt.
-func TestContinueFollowUp(t *testing.T) {
+func TestContinueContinuation(t *testing.T) {
 	cases := []struct {
 		name       string
 		transcript bool
@@ -516,7 +516,7 @@ func TestContinueFollowUp(t *testing.T) {
 			if err := svc.Terminate(ctx, prev.ID, runs.StatusComplete, runs.EndResult, nil); err != nil {
 				t.Fatal(err)
 			}
-			// 60 days ago: a follow-up has no window.
+			// 60 days ago: a continuation has no window.
 			old := time.Now().Add(-60 * 24 * time.Hour).UTC().Format(time.RFC3339Nano)
 			if _, err := st.DB().Exec(`UPDATE runs SET ended_at=? WHERE id=?`, old, prev.ID); err != nil {
 				t.Fatal(err)
@@ -528,8 +528,8 @@ func TestContinueFollowUp(t *testing.T) {
 					ConversationKey: "r1/e1", QueueID: "q-2",
 				},
 				Prompt: "job prompt", Conversation: true,
-				FollowUp:    &runs.FollowUp{Text: "msg", FreshPrompt: "fresh"},
-				FakeCommand: []string{"sh", "-c", `printf %s "$TREBI_FAKE_PROMPT" > ` + out + `; echo "$TREBI_RUN_COMPLETE"`},
+				Continuation: &runs.Continuation{Text: "msg", FreshPrompt: "fresh"},
+				FakeCommand:  []string{"sh", "-c", `printf %s "$TREBI_FAKE_PROMPT" > ` + out + `; echo "$TREBI_RUN_COMPLETE"`},
 			})
 			if err != nil {
 				t.Fatal(err)

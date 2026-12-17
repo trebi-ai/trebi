@@ -93,7 +93,7 @@ func substituteVars(j *job.Job) {
 		j.Prompt = job.SubstituteAgentVars(j.Prompt, j.Dir, j.WorkspacePath)
 	case "job":
 		j.Prompt = job.SubstituteJobVars(j.Prompt, j.Dir, j.WorkspacePath, j.Name)
-		j.FollowupPrompt = job.SubstituteJobVars(j.FollowupPrompt, j.Dir, j.WorkspacePath, j.Name)
+		j.ContinuePrompt = job.SubstituteJobVars(j.ContinuePrompt, j.Dir, j.WorkspacePath, j.Name)
 	}
 }
 

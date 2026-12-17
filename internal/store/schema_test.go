@@ -912,3 +912,42 @@ func TestMigration100(t *testing.T) {
 		t.Fatalf("revision %d replied %v (err %v)", rev, replied, err)
 	}
 }
+
+func TestMigration103(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range migrations()[:len(migrations())-1] {
+		if err := applyStep(d, baseVersion+1+i, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO event_queue (id, connector, workspace_id, job_id, kind, status, created_at, updated_at, follow_up)
+		VALUES ('q1', 'discord', 'ws1', 'job1', 'job', 'pending', 't', 't', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var continues bool
+	if err := s.DB().QueryRow(`SELECT continues FROM event_queue WHERE id = 'q1'`).Scan(&continues); err != nil {
+		t.Fatal(err)
+	}
+	if !continues {
+		t.Fatal("continues: got false, want true")
+	}
+}

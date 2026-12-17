@@ -101,7 +101,7 @@ type Frontmatter struct {
 	Triggers       []TriggerYAML     `yaml:"triggers,omitempty"`
 	Disabled       bool              `yaml:"disabled,omitempty"`
 	ArchivedAt     string            `yaml:"archived_at,omitempty"`
-	FollowupPrompt string            `yaml:"followup_prompt,omitempty"`
+	ContinuePrompt string            `yaml:"continue_prompt,omitempty"`
 	Name           string            `yaml:"name,omitempty"` // verified then ignored for JOB.md identity
 	Description    string            `yaml:"description,omitempty"`
 	Folder         string            `yaml:"folder,omitempty"`
@@ -129,6 +129,8 @@ type Frontmatter struct {
 	// template of a copy that was unlinked.
 	Template     yaml.Node     `yaml:"template,omitempty"`
 	UnlinkedFrom *UnlinkedFrom `yaml:"unlinked_from,omitempty"`
+	// FollowupPrompt is the removed key; Parse refuses it.
+	FollowupPrompt string `yaml:"followup_prompt,omitempty" json:"-"`
 }
 
 // SessionYAML — canonical keys; idle_timeout not timeout.
@@ -279,7 +281,7 @@ func (t TriggerYAML) removedKey() error {
 	case t.Enabled != nil:
 		return fmt.Errorf(`trigger key "enabled" is removed; use "disabled: true"`)
 	case t.FollowupPrompt != "":
-		return fmt.Errorf(`trigger key "followup_prompt" is removed; set followup_prompt on the job, not on a trigger`)
+		return fmt.Errorf(`followup_prompt is now continue_prompt.`)
 	}
 	return nil
 }
@@ -330,7 +332,7 @@ type Job struct {
 	// of the owner agent; the index sets it, the file does not hold it.
 	ArchivedAt      string
 	OwnerArchivedAt string
-	FollowupPrompt  string
+	ContinuePrompt  string
 	Skills          []string
 	Connectors      []string
 	// ConnectorSend holds the send mode of each connection that the
@@ -1023,6 +1025,9 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 	if err != nil {
 		return parseFail(filePath, data, hash, fmt.Errorf("parsing frontmatter in %s: %w", filePath, err))
 	}
+	if fm.FollowupPrompt != "" {
+		return parseFail(filePath, data, hash, errors.New("followup_prompt is now continue_prompt."))
+	}
 
 	// An agent name: that differs from the folder basename is a validation
 	// error (C.2). The row stays indexed with parse_error.
@@ -1143,7 +1148,7 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		Inputs:         fm.Inputs,
 		Disabled:       fm.Disabled,
 		ArchivedAt:     fm.ArchivedAt,
-		FollowupPrompt: fm.FollowupPrompt,
+		ContinuePrompt: fm.ContinuePrompt,
 		Skills:         stringList(fm.Skills),
 		Connectors:     connNames,
 		ConnectorSend:  connSend,

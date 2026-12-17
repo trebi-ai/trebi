@@ -2169,19 +2169,19 @@ func TestConnectorsConversations(t *testing.T) {
 	}
 
 	type item struct {
-		key      string
-		followUp bool
-		vars     map[string]string
+		key       string
+		continues bool
+		vars      map[string]string
 	}
 	var items []item
-	rows, err = st.DB().Query(`SELECT conversation_key, follow_up, vars_json FROM event_queue ORDER BY id`)
+	rows, err = st.DB().Query(`SELECT conversation_key, continues, vars_json FROM event_queue ORDER BY id`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for rows.Next() {
 		var it item
 		var raw string
-		if err := rows.Scan(&it.key, &it.followUp, &raw); err != nil {
+		if err := rows.Scan(&it.key, &it.continues, &raw); err != nil {
 			t.Fatal(err)
 		}
 		if err := json.Unmarshal([]byte(raw), &it.vars); err != nil {
@@ -2192,7 +2192,7 @@ func TestConnectorsConversations(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 3 || items[0].followUp || !items[1].followUp || !items[2].followUp {
+	if len(items) != 3 || items[0].continues || !items[1].continues || !items[2].continues {
 		t.Fatalf("items = %+v", items)
 	}
 	for _, it := range items {
@@ -2252,12 +2252,12 @@ func TestConnectorsConversationsThreadless(t *testing.T) {
 	}, "not every event has an outcome")
 
 	type result struct {
-		outcome  string
-		key      string
-		followUp bool
+		outcome   string
+		key       string
+		continues bool
 	}
 	got := map[string]result{}
-	rows, err := st.DB().Query(`SELECT e.source_id, o.outcome, COALESCE(q.conversation_key, ''), COALESCE(q.follow_up, 0)
+	rows, err := st.DB().Query(`SELECT e.source_id, o.outcome, COALESCE(q.conversation_key, ''), COALESCE(q.continues, 0)
 		FROM event_outcomes o JOIN events e ON e.id = o.event_id LEFT JOIN event_queue q ON q.event_id = o.event_id`)
 	if err != nil {
 		t.Fatal(err)
@@ -2265,7 +2265,7 @@ func TestConnectorsConversationsThreadless(t *testing.T) {
 	for rows.Next() {
 		var id string
 		var r result
-		if err := rows.Scan(&id, &r.outcome, &r.key, &r.followUp); err != nil {
+		if err := rows.Scan(&id, &r.outcome, &r.key, &r.continues); err != nil {
 			t.Fatal(err)
 		}
 		got[id] = r

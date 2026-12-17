@@ -52,9 +52,9 @@ func TestGateStages(t *testing.T) {
 		{name: "from before contains", gate: connectors.Gate{From: job.FromBots, Contains: []string{"x"}}, stage: connectors.StageFrom},
 		{name: "room before from", gate: connectors.Gate{Rooms: []string{"r1"}, From: job.FromBots}, in: connectors.GateInput{Room: "r2"}, stage: connectors.StageRoom},
 		{name: "follow-up skips from, contains, match", gate: connectors.Gate{From: job.FromBots, Contains: []string{"x"}, Match: "false"},
-			in: connectors.GateInput{FollowUp: true}, matched: true},
-		{name: "follow-up keeps rooms", gate: connectors.Gate{Rooms: []string{"r1"}}, in: connectors.GateInput{Room: "r2", FollowUp: true}, stage: connectors.StageRoom},
-		{name: "follow-up keeps the allowlist", gate: connectors.Gate{Allowlist: []string{"a"}}, in: connectors.GateInput{Identity: "b", FollowUp: true}, stage: connectors.StageSender},
+			in: connectors.GateInput{Continues: true}, matched: true},
+		{name: "continuation keeps rooms", gate: connectors.Gate{Rooms: []string{"r1"}}, in: connectors.GateInput{Room: "r2", Continues: true}, stage: connectors.StageRoom},
+		{name: "continuation keeps the allowlist", gate: connectors.Gate{Allowlist: []string{"a"}}, in: connectors.GateInput{Identity: "b", Continues: true}, stage: connectors.StageSender},
 	}
 	for _, c := range cases {
 		res := c.gate.Eval(ctx, c.in, payload)
@@ -66,8 +66,8 @@ func TestGateStages(t *testing.T) {
 	if !res.Matched || res.Vars["who"] != "deploy" || res.Extracted.(map[string]any)["who"] != "deploy" {
 		t.Fatalf("extract: %+v", res)
 	}
-	res = connectors.Gate{Extract: "({who: event.text})", Match: "false"}.Eval(ctx, connectors.GateInput{FollowUp: true}, payload)
-	if !res.Matched || !res.FollowUp || res.Vars["who"] != "deploy" {
+	res = connectors.Gate{Extract: "({who: event.text})", Match: "false"}.Eval(ctx, connectors.GateInput{Continues: true}, payload)
+	if !res.Matched || !res.Continues || res.Vars["who"] != "deploy" {
 		t.Fatalf("follow-up extract: %+v", res)
 	}
 }

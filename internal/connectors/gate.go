@@ -50,12 +50,12 @@ const (
 
 // GateInput is what the gate reads from an event, apart from the payload.
 type GateInput struct {
-	Type     string
-	Room     string
-	Identity string
-	Text     string
-	Bot      bool
-	FollowUp bool // the event continues an open conversation (plan A.9)
+	Type      string
+	Room      string
+	Identity  string
+	Text      string
+	Bot       bool
+	Continues bool // the event continues an open conversation (plan A.9)
 	// Vars are the built-in vars of the event; the inputs stage reads them.
 	Vars map[string]string
 }
@@ -64,7 +64,7 @@ type GateInput struct {
 type GateResult struct {
 	Matched   bool
 	Stage     string // empty when Matched
-	FollowUp  bool
+	Continues bool
 	Vars      map[string]string
 	Extracted any // extract output; nil when there is no extract
 	Error     string
@@ -102,7 +102,7 @@ func (g Gate) Eval(ctx context.Context, in GateInput, payload any) GateResult {
 	if len(g.Allowlist) > 0 && !g.sender(in.Identity) {
 		return GateResult{Stage: StageSender}
 	}
-	if !in.FollowUp {
+	if !in.Continues {
 		if !g.from(in.Bot) {
 			return GateResult{Stage: StageFrom}
 		}
@@ -111,11 +111,11 @@ func (g Gate) Eval(ctx context.Context, in GateInput, payload any) GateResult {
 		}
 	}
 	match := g.Match
-	if in.FollowUp {
+	if in.Continues {
 		match = ""
 	}
 	res := dispatch.EvalMatch(ctx, match, g.Extract, payload)
-	out := GateResult{Matched: res.Matched && res.Error == "", FollowUp: in.FollowUp, Vars: res.Vars, Extracted: res.Extracted, Error: res.Error}
+	out := GateResult{Matched: res.Matched && res.Error == "", Continues: in.Continues, Vars: res.Vars, Extracted: res.Extracted, Error: res.Error}
 	switch {
 	case res.ExtractErr:
 		out.Stage = StageExtract
@@ -458,7 +458,7 @@ func (r Resolved) sendIssues(set map[string]job.SendMode, agent string, prompts 
 	var out job.IssueList
 	for i, p := range prompts {
 		for _, is := range r.sendToolLine(p) {
-			is.Path = []string{"prompt", "followup_prompt"}[i]
+			is.Path = []string{"prompt", "continue_prompt"}[i]
 			out = append(out, is)
 		}
 	}
@@ -685,18 +685,18 @@ func (r eventRecord) gateEvent() GateEvent {
 // Eval runs the gate against the event. The sender fold follows the
 // connector of the event. A bot message in an open conversation does not
 // run, as in the pipeline (plan A.9).
-func (ev GateEvent) Eval(ctx context.Context, g Gate, followUp bool) GateResult {
-	if followUp && ev.Bot {
+func (ev GateEvent) Eval(ctx context.Context, g Gate, continues bool) GateResult {
+	if continues && ev.Bot {
 		return GateResult{Stage: StageFrom}
 	}
 	g.Fold = ev.Connector == NativeEmail
 	return g.Eval(ctx, GateInput{Type: ev.Type, Room: ev.Room, Identity: ev.Identity, Text: ev.Text, Bot: ev.Bot,
-		FollowUp: followUp, Vars: ev.record.vars()}, ev.Payload)
+		Continues: continues, Vars: ev.record.vars()}, ev.Payload)
 }
 
-// FollowUp reports whether ev continues an open conversation of j, a job
+// Continuation reports whether ev continues an open conversation of j, a job
 // with replies: continue.
-func (s *Service) FollowUp(ctx context.Context, ev GateEvent, row workspaces.JobRow, j *job.Job) (bool, error) {
+func (s *Service) Continuation(ctx context.Context, ev GateEvent, row workspaces.JobRow, j *job.Job) (bool, error) {
 	return s.conversationOpen(ctx, ev.record, row, j)
 }
 
@@ -744,7 +744,7 @@ func kitSendIssues(j *job.Job, owner *job.KitYAML, resolve func(ref string) (Res
 		var out job.IssueList
 		for _, ref := range j.Kit.Connectors {
 			if r, ok := resolve(ref); ok {
-				out = append(out, r.sendIssues(j.Kit.Send, j.Name, j.Prompt, j.FollowupPrompt)...)
+				out = append(out, r.sendIssues(j.Kit.Send, j.Name, j.Prompt, j.ContinuePrompt)...)
 			}
 		}
 		return out
@@ -767,9 +767,9 @@ func kitSendIssues(j *job.Job, owner *job.KitYAML, resolve func(ref string) (Res
 			continue
 		}
 		seen[r.ID] = true
-		for i, p := range []string{j.Prompt, j.FollowupPrompt} {
+		for i, p := range []string{j.Prompt, j.ContinuePrompt} {
 			for _, is := range r.sendToolLine(p) {
-				is.Path = []string{"prompt", "followup_prompt"}[i]
+				is.Path = []string{"prompt", "continue_prompt"}[i]
 				out = append(out, is)
 			}
 		}
