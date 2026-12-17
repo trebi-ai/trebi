@@ -250,6 +250,7 @@ func (o *LaunchOpts) QueueItem(connector string) *dispatch.QueueItem {
 		Prompt:         o.Prompt,
 		Inputs:         o.Inputs,
 		ConversationID: o.ConversationID,
+		FollowUpID:     o.FollowUpID,
 	}
 	if o.Wake != nil {
 		lr.Wake = &dispatch.LaunchWake{Body: o.Wake.Body, ExtraPrompt: o.Wake.ExtraPrompt, Message: o.Wake.Message}
@@ -349,7 +350,7 @@ func (o *LaunchOpts) applyResumePlan(plan *agentcli.LaunchPlan) {
 	// A request answer, a message, a chain message, and a conversation event keep their
 	// own reason.
 	switch o.Reason {
-	case ReasonRequest, ReasonMessage, ReasonTrigger, ReasonAsk, ReasonHandoff, ReasonReply:
+	case ReasonRequest, ReasonMessage, ReasonTrigger, ReasonAsk, ReasonHandoff, ReasonReply, ReasonFollowUp:
 	default:
 		o.Reason = ReasonResume
 	}

@@ -36,6 +36,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/folders"
+	"github.com/trebi-ai/trebi/internal/followups"
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -77,6 +78,8 @@ type Options struct {
 	Drain  bool
 	// ScheduleInterval overrides the schedule ticker (default 15s). Tests may set 50ms.
 	ScheduleInterval time.Duration
+	// FollowUpInterval overrides the follow-up ticker (default 15s). Tests may set 50ms.
+	FollowUpInterval time.Duration
 	// QueueInterval overrides the queue worker tick (default 2s).
 	QueueInterval time.Duration
 	// AlertsInterval overrides the AlertService poll tick (default 2s).
@@ -149,6 +152,8 @@ type ControlPlane struct {
 	Journal *journal.Service
 	// Questions holds the open questions to people.
 	Questions *questions.Service
+	// FollowUps holds the one-time agent wakes.
+	FollowUps *followups.Service
 	Channels  *channels.Service
 	Outbox    *outbox.Service
 	// Router resolves alert and test routes.
@@ -209,6 +214,7 @@ type ControlPlane struct {
 	turnMu     sync.Mutex
 	turnCursor map[string]transcriptCursor
 
+	startedAt  time.Time
 	jobCacheMu sync.Mutex
 	notify     *notifyLayers
 	picker     *workspacePicker
@@ -301,6 +307,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	}
 	jr := journal.New(st)
 	qs := questions.New(st, jr)
+	followUps := followups.New(st, followups.WithDefaultTimeZone(userTimeZone))
 	r.WithJournal(jr).WithQuestions(qs)
 	stateStore := state.NewStore(st.DB(), limits, r, nil).WithJournal(jr)
 	jr.WithRecords(stateStore)
@@ -309,6 +316,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	startedAt := opts.Now()
 	q := dispatch.NewQueueWithClock(st, opts.Now)
 	conv := conversations.New(st).WithRuns(r).WithQueue(q).WithWorkspaces(ws).WithJournal(jr)
 	pol := dispatch.NewPolicy()
@@ -412,6 +420,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		Audience:       aud,
 		Journal:        jr,
 		Questions:      qs,
+		FollowUps:      followUps,
 		Channels:       ch,
 		Outbox:         ob,
 		Harness:        harness.New(st, agentcli.DefaultDriver{}, harness.Options{Visor: r.HarnessVisor}),
@@ -431,6 +440,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		Opts:           opts,
 		log:            slog.Default().With("source", "daemon"),
 		queue:          q,
+		startedAt:      startedAt,
 	}
 	c.Usage = harness.NewUsagePoller(harness.NewUsageStore(st), c.Harness, harness.UsagePollEvery).WithReadHook(c)
 	pz.SetEndHook(c)
@@ -658,6 +668,11 @@ func (c *ControlPlane) Start(parent context.Context) {
 		go func() {
 			defer c.wg.Done()
 			c.scheduleTicker(ctx)
+		}()
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.followUpTicker(ctx)
 		}()
 		c.wg.Add(1)
 		go func() {

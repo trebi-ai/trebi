@@ -15,6 +15,7 @@ import (
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -61,6 +62,8 @@ type frame struct {
 	job      string
 	gate     workspaces.JobHandoff
 	eventRun bool
+	// noRate skips the pair rate check (a follow-up has no hop).
+	noRate bool
 }
 
 // Ask sends an ask or a hand-off to an agent of the same workspace (C.1).
@@ -302,7 +305,7 @@ func (s *Service) check(ctx context.Context, f frame, target *workspaces.TeamAge
 		}
 		return &Error{Code: CodeCycle, Reason: RefuseCycle, Message: msg}
 	}
-	if f.kind != EndAgent && !job {
+	if f.kind != EndAgent && !job || f.noRate {
 		return nil
 	}
 	var n int
@@ -499,4 +502,87 @@ func names(team []workspaces.TeamAgent, ids []string) []string {
 		}
 	}
 	return out
+}
+
+// FollowUpCaller is the caller that adds a follow-up. Actor is the API scope
+// kind (person, assistant, agent, job, mcp, cli); RunID names the caller run.
+type FollowUpCaller struct {
+	Actor string
+	RunID string
+	Kind  string
+}
+
+// MayFollowUp reports whether the caller may add a follow-up for target. It
+// reuses the refusal rules of an ask but has no hop, no cycle check, and no
+// pair rate. A job run may not add a follow-up.
+func (s *Service) MayFollowUp(ctx context.Context, caller FollowUpCaller, target workspaces.TeamAgent) error {
+	actor := strings.ToLower(strings.TrimSpace(caller.Actor))
+	kind := strings.ToLower(strings.TrimSpace(caller.Kind))
+	isJob := actor == EndJob || kind == EndJob
+	isAgent := actor == EndAgent || kind == EndAgent
+	if !isJob && !isAgent && caller.RunID != "" && actor == "" && kind == "" {
+		if run, err := s.runs.Get(ctx, caller.RunID); err == nil {
+			isAgent = run.Kind == string(runs.KindAgent)
+			isJob = run.Kind == string(runs.KindJob) && !isAgent
+		}
+	}
+	if isJob {
+		return &Error{Code: CodeForbidden, Message: "A job cannot add a follow-up. Use trebi agent handoff."}
+	}
+	ws := target.WorkspaceID
+	if ws == "" {
+		_ = s.st.DB().QueryRowContext(ctx, `SELECT workspace_id FROM job_index WHERE id = ?`, target.ID).Scan(&ws)
+	}
+	if isAgent {
+		if caller.RunID == "" {
+			return &Error{Code: CodeForbidden, Message: "An agent follow-up needs a run."}
+		}
+		run, err := s.runs.Get(ctx, caller.RunID)
+		if err != nil {
+			return fmt.Errorf("caller run %s: %w", caller.RunID, err)
+		}
+		if run.Kind == string(runs.KindJob) {
+			return &Error{Code: CodeForbidden, Message: "A job cannot add a follow-up. Use trebi agent handoff."}
+		}
+		if ws == "" {
+			ws = run.Workspace
+		}
+		if run.Workspace != ws {
+			return &Error{Code: CodeForbidden, Message: "An agent can add a follow-up only for the agents of its own workspace."}
+		}
+		team, err := s.dir.TeamAgents(ctx, ws)
+		if err != nil {
+			return err
+		}
+		f, err := s.frame(ctx, AskOpts{Workspace: ws, Actor: &tools.Actor{Kind: EndAgent, RunID: caller.RunID}}, team)
+		if err != nil {
+			return err
+		}
+		f.path = nil
+		f.noRate = true
+		limits, enabled, err := s.dir.ChainLimits(ctx, ws)
+		if err != nil {
+			return err
+		}
+		if target.ID == f.agentID {
+			// An agent may add a follow-up for itself; the team check does not apply.
+			f.kind = EndHuman
+		}
+		if rerr := s.check(ctx, f, &target, team, enabled, limits); rerr != nil {
+			return rerr
+		}
+		return nil
+	}
+	team, err := s.dir.TeamAgents(ctx, ws)
+	if err != nil {
+		return err
+	}
+	limits, enabled, err := s.dir.ChainLimits(ctx, ws)
+	if err != nil {
+		return err
+	}
+	if rerr := s.check(ctx, frame{kind: EndHuman}, &target, team, enabled, limits); rerr != nil {
+		return rerr
+	}
+	return nil
 }

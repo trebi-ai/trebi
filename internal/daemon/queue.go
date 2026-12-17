@@ -656,6 +656,7 @@ func (c *ControlPlane) launchDeferred(ctx context.Context, item *dispatch.QueueI
 			Inputs:          lr.Inputs,
 			Trigger:         trigger,
 			QueueID:         item.ID,
+			FollowUpID:      lr.FollowUpID,
 			ConversationKey: item.ConversationKey,
 			ConversationID:  lr.ConversationID,
 			TraceID:         item.TraceID,

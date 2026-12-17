@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 104
+const SchemaVersion = 105
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -454,6 +454,39 @@ func migrations() []string {
 			revision     INTEGER NOT NULL DEFAULT 1
 		);
 		CREATE INDEX folder_links_workspace ON folder_links(workspace_id);`,
+		// 105: follow-ups. One row is a one-time wake of an agent at a due time.
+		`CREATE TABLE follow_ups (
+			id                     TEXT PRIMARY KEY,
+			workspace_id           TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+			agent_id               TEXT NOT NULL,
+			text                   TEXT NOT NULL,
+			due_at                 TEXT NOT NULL,
+			timezone               TEXT NOT NULL,
+			if_missed              TEXT NOT NULL DEFAULT 'run',
+			session                TEXT NOT NULL DEFAULT 'new',
+			state                  TEXT NOT NULL DEFAULT 'waiting',
+			close_reason           TEXT,
+			source_kind            TEXT NOT NULL,
+			source_app             TEXT,
+			source_session         TEXT,
+			source_folder          TEXT,
+			source_run_id          TEXT,
+			source_agent_id        TEXT,
+			source_conversation_id TEXT,
+			run_id                 TEXT,
+			queue_id               TEXT,
+			job_id                 TEXT,
+			claimed_at             TEXT,
+			created_at             TEXT NOT NULL,
+			updated_at             TEXT NOT NULL,
+			fired_at               TEXT,
+			closed_at              TEXT,
+			revision               INTEGER NOT NULL DEFAULT 1
+		);
+		CREATE INDEX follow_ups_due ON follow_ups(state, due_at);
+		CREATE INDEX follow_ups_agent ON follow_ups(workspace_id, agent_id, state);
+		ALTER TABLE runs ADD COLUMN follow_up_id TEXT;
+		CREATE INDEX runs_follow_up ON runs(follow_up_id) WHERE follow_up_id IS NOT NULL;`,
 	}
 }
 

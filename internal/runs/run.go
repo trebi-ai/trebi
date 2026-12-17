@@ -111,6 +111,8 @@ const (
 	// ReasonMessage continues an ended or parked session with a message of
 	// a person.
 	ReasonMessage RunReason = "message"
+	// ReasonFollowUp starts an agent wake when a follow-up is due.
+	ReasonFollowUp RunReason = "follow_up"
 )
 
 // Kind for runs: job | agent. Declared in dispatch, the lowest
@@ -346,7 +348,9 @@ type Run struct {
 	// BlockedBy is the live run that made a skipped run skip.
 	BlockedBy *SkipBlock `json:"blocked_by,omitempty"`
 	QueueID   string     `json:"queue_id,omitempty"`
-	TraceID   string     `json:"trace_id"`
+	// FollowUpID is the follow-up that started this run.
+	FollowUpID string `json:"follow_up_id,omitempty"`
+	TraceID    string `json:"trace_id"`
 	// BackupFor is the harness that this run stands in for: its limit moved
 	// the job to this harness.
 	BackupFor string `json:"backup_for,omitempty"`
