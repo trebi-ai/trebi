@@ -3891,7 +3891,7 @@ func BuildFollowUpGet(id string) HTTPRequest {
 
 // BuildFollowUpEdit builds PATCH /v1/follow-ups/{id}.
 func BuildFollowUpEdit(id string, e FollowUpEdit) HTTPRequest {
-	body := followUpEditBody{In: e.In, At: e.At, DueAt: e.DueAt, Text: e.Text, Revision: e.Revision}
+	body := followUpEditBody(e)
 	return HTTPRequest{Method: "PATCH", Path: "/v1/follow-ups/" + url.PathEscape(id), Body: body}
 }
 
@@ -3922,7 +3922,7 @@ type followUpMakeJobBody struct {
 
 // BuildFollowUpMakeJob builds POST /v1/follow-ups/{id}/make-job.
 func BuildFollowUpMakeJob(id string, m FollowUpMakeJob) HTTPRequest {
-	body := followUpMakeJobBody{Name: m.Name, Every: m.Every, Cron: m.Cron, Timezone: m.Timezone}
+	body := followUpMakeJobBody(m)
 	return HTTPRequest{Method: "POST", Path: "/v1/follow-ups/" + url.PathEscape(id) + "/make-job", Body: body}
 }
 

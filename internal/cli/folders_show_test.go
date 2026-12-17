@@ -84,7 +84,7 @@ func TestFoldersShow(t *testing.T) {
 		t.Fatalf("match output has a no-match line:\n%s", out)
 	}
 
-	out, err = runFoldersCLI(t, client, "workspace", "folders", "show", real, "--context", "full")
+	_, err = runFoldersCLI(t, client, "workspace", "folders", "show", real, "--context", "full")
 	if err != nil {
 		t.Fatal(err)
 	}

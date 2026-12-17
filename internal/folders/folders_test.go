@@ -17,26 +17,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
-func openStore(t *testing.T) *store.Store {
-	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	return st
-}
-
-func writeFile(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 type fixture struct {
 	st  *store.Store
 	ws  *workspaces.Service
@@ -44,47 +24,6 @@ type fixture struct {
 	svc *folders.Service
 	ws1 *workspaces.Workspace
 	ws2 *workspaces.Workspace
-}
-
-// newFixture makes two workspaces, each with two agents.
-func newFixture(t *testing.T) *fixture {
-	t.Helper()
-	ctx := context.Background()
-	st := openStore(t)
-	wsSvc := workspaces.New(st)
-	addWS := func(name string) *workspaces.Workspace {
-		root := t.TempDir()
-		writeFile(t, filepath.Join(root, "agents", "sling-coder", "AGENT.md"), "---\ndescription: Coder.\n---\n\nCode.\n")
-		writeFile(t, filepath.Join(root, "agents", "sling-cmo", "AGENT.md"), "---\ndescription: CMO.\n---\n\nGrow.\n")
-		writeFile(t, filepath.Join(root, "agents", "sling-cs", "AGENT.md"), "---\ndescription: CS.\n---\n\nHelp.\n")
-		writeFile(t, filepath.Join(root, "TREBI.md"), "---\nharness: fake\n---\n\nAssist.\n")
-		ws, err := wsSvc.Add(ctx, root, name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ws
-	}
-	ws1 := addWS("sling")
-	ws2 := addWS("other")
-	jr := journal.New(st)
-	return &fixture{st: st, ws: wsSvc, jr: jr, svc: folders.New(st, wsSvc, jr, nil), ws1: ws1, ws2: ws2}
-}
-
-func newFolder(t *testing.T) string {
-	t.Helper()
-	return t.TempDir()
-}
-
-func seqOf(t *testing.T, st *store.Store) int64 {
-	t.Helper()
-	var v sql.NullInt64
-	if err := st.DB().QueryRow(`SELECT MAX(seq) FROM event_log`).Scan(&v); err != nil {
-		t.Fatal(err)
-	}
-	if !v.Valid {
-		return 0
-	}
-	return v.Int64
 }
 
 func TestAddValidates(t *testing.T) {
@@ -148,18 +87,6 @@ func TestAddValidates(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-	}
-}
-
-func archiveAgent(t *testing.T, st *store.Store, wsID, agent string) {
-	t.Helper()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	res, err := st.DB().Exec(`UPDATE job_index SET archived_at=? WHERE workspace_id=? AND name=? AND kind='agent'`, now, wsID, agent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		t.Fatalf("archive agent %s: rows=%d", agent, n)
 	}
 }
 
@@ -384,5 +311,78 @@ func TestFolderEvents(t *testing.T) {
 		if attrs["workspace"] != f.ws1.ID || attrs["path"] == "" {
 			t.Fatalf("event %d attrs = %v", i, attrs)
 		}
+	}
+}
+
+func openStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newFixture makes two workspaces, each with two agents.
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	ctx := context.Background()
+	st := openStore(t)
+	wsSvc := workspaces.New(st)
+	addWS := func(name string) *workspaces.Workspace {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "agents", "sling-coder", "AGENT.md"), "---\ndescription: Coder.\n---\n\nCode.\n")
+		writeFile(t, filepath.Join(root, "agents", "sling-cmo", "AGENT.md"), "---\ndescription: CMO.\n---\n\nGrow.\n")
+		writeFile(t, filepath.Join(root, "agents", "sling-cs", "AGENT.md"), "---\ndescription: CS.\n---\n\nHelp.\n")
+		writeFile(t, filepath.Join(root, "TREBI.md"), "---\nharness: fake\n---\n\nAssist.\n")
+		ws, err := wsSvc.Add(ctx, root, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ws
+	}
+	ws1 := addWS("sling")
+	ws2 := addWS("other")
+	jr := journal.New(st)
+	return &fixture{st: st, ws: wsSvc, jr: jr, svc: folders.New(st, wsSvc, jr, nil), ws1: ws1, ws2: ws2}
+}
+
+func newFolder(t *testing.T) string {
+	t.Helper()
+	return t.TempDir()
+}
+
+func seqOf(t *testing.T, st *store.Store) int64 {
+	t.Helper()
+	var v sql.NullInt64
+	if err := st.DB().QueryRow(`SELECT MAX(seq) FROM event_log`).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	if !v.Valid {
+		return 0
+	}
+	return v.Int64
+}
+
+func archiveAgent(t *testing.T, st *store.Store, wsID, agent string) {
+	t.Helper()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	res, err := st.DB().Exec(`UPDATE job_index SET archived_at=? WHERE workspace_id=? AND name=? AND kind='agent'`, now, wsID, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		t.Fatalf("archive agent %s: rows=%d", agent, n)
 	}
 }

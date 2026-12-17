@@ -72,20 +72,7 @@ const (
 	appTagPrefix    = "trebi-folders-"
 )
 
-var appNames = []AppName{AppClaude, AppCodex, AppGemini}
-
-// appNameOf gives the name, label, and harness of one app.
-func appNameOf(name AppName) (label, harness string, ok bool) {
-	switch name {
-	case AppClaude:
-		return "Claude Code", string(AppClaude), true
-	case AppCodex:
-		return "Codex", string(AppCodex), true
-	case AppGemini:
-		return "Gemini CLI", string(AppGemini), true
-	}
-	return "", "", false
-}
+var appNames = []AppName{AppClaude, AppCodex, AppGemini} //nolint:gochecknoglobals // static table, never mutated
 
 // NewApps builds the session start steps of the AI apps.
 func NewApps(o AppsOptions) (*Apps, error) {
@@ -105,6 +92,19 @@ func NewApps(o AppsOptions) (*Apps, error) {
 		homes: resolveAppHomes(o.Homes), exe: exe, trebiHome: o.TrebiHome, tag: tag,
 		log: slog.Default().With("source", "folders"),
 	}, nil
+}
+
+// appNameOf gives the name, label, and harness of one app.
+func appNameOf(name AppName) (label, harness string, ok bool) {
+	switch name {
+	case AppClaude:
+		return "Claude Code", string(AppClaude), true
+	case AppCodex:
+		return "Codex", string(AppCodex), true
+	case AppGemini:
+		return "Gemini CLI", string(AppGemini), true
+	}
+	return "", "", false
 }
 
 // resolveAppHomes fills the vendor homes of Claude Code and Codex.
@@ -141,24 +141,6 @@ func appTag(trebiHome string) string {
 	return appTagPrefix + hex.EncodeToString(sum[:])[:8]
 }
 
-// argv gives the hook command before the harness name.
-func (a *Apps) argv() []string {
-	argv := []string{a.exe, "workspace", "folders", "hook"}
-	if a.tag != appTagDefault && a.trebiHome != "" {
-		argv = append(argv, "--home", a.trebiHome)
-	}
-	return append(argv, "--app")
-}
-
-// installer builds the visor installer with the desired event set.
-func (a *Apps) installer(wantPrompt bool) (*agentvisorhooks.Installer, error) {
-	events := []string{agentwire.HookSessionStart}
-	if wantPrompt {
-		events = append(events, agentwire.HookUserPromptSubmit)
-	}
-	return agentvisorhooks.NewInstaller(a.tag, a.argv(), agentvisorhooks.WithEvents(events...))
-}
-
 // Command returns the hook command line of one app.
 func (a *Apps) Command(name AppName) string {
 	inst, err := a.installer(false)
@@ -182,6 +164,104 @@ func (a *Apps) List(ctx context.Context, wantPrompt bool) ([]App, error) {
 		out = append(out, app)
 	}
 	return out, nil
+}
+
+// Set installs, updates, or removes the step of one app.
+func (a *Apps) Set(ctx context.Context, name AppName, on, wantPrompt bool) (App, error) {
+	if err := ctx.Err(); err != nil {
+		return App{}, err
+	}
+	if _, _, ok := appNameOf(name); !ok {
+		return App{}, fieldErr("app", "unknown app: "+string(name))
+	}
+	if name == AppGemini {
+		return App{}, ErrUnsupported
+	}
+	label, harness, _ := appNameOf(name)
+	dir := a.homes[name]
+	if dir == "" || !dirExists(dir) {
+		return App{}, &conflictError{msg: label + " is not on this machine."}
+	}
+	inst, err := a.installer(wantPrompt)
+	if err != nil {
+		return App{}, err
+	}
+	write := func() error {
+		if on {
+			return inst.Install(harness, dir)
+		}
+		return inst.Remove(harness, dir)
+	}
+	if err := write(); err != nil {
+		return App{}, err
+	}
+	app, err := a.appFor(name, wantPrompt)
+	if err != nil {
+		return App{}, err
+	}
+	if !appMatches(app.State, on) {
+		// A concurrent writer may have removed our entry; try once more.
+		if err := write(); err != nil {
+			return App{}, err
+		}
+		app, err = a.appFor(name, wantPrompt)
+		if err != nil {
+			return App{}, err
+		}
+	}
+	return app, nil
+}
+
+// Sync rewrites our entries of the apps that are on or outdated. It never
+// turns on an app that is off.
+func (a *Apps) Sync(ctx context.Context, wantPrompt bool) (changed []AppName, err error) {
+	inst, err := a.installer(wantPrompt)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range []AppName{AppClaude, AppCodex} {
+		if err := ctx.Err(); err != nil {
+			return changed, err
+		}
+		dir := a.homes[name]
+		if dir == "" || !dirExists(dir) {
+			continue
+		}
+		app, err := a.appFor(name, wantPrompt)
+		if err != nil {
+			return changed, err
+		}
+		if app.State != AppOn && app.State != AppOutdated {
+			continue
+		}
+		before, _ := os.ReadFile(app.File) // a missing file reads as nil
+		if err := inst.Install(string(name), dir); err != nil {
+			return changed, err
+		}
+		after, _ := os.ReadFile(app.File) // the file exists after a good install
+		if !bytes.Equal(before, after) {
+			changed = append(changed, name)
+		}
+	}
+	return changed, nil
+}
+
+// argv gives the hook command before the harness name.
+func (a *Apps) argv() []string {
+	argv := []string{a.exe, "workspace", "folders", "hook"}
+	if a.tag != appTagDefault && a.trebiHome != "" {
+		argv = append(argv, "--home", a.trebiHome)
+	}
+	return append(argv, "--app")
+}
+
+// installer builds the visor installer with the desired event set.
+func (a *Apps) installer(wantPrompt bool) (*agentvisorhooks.Installer, error) {
+	events := []string{agentwire.HookSessionStart}
+	if wantPrompt {
+		events = append(events, agentwire.HookUserPromptSubmit)
+	}
+	return agentvisorhooks.NewInstaller(a.tag, a.argv(), agentvisorhooks.WithEvents(events...))
 }
 
 // appFor reads the state of one app.
@@ -251,7 +331,7 @@ func appEvents(recipe agentwire.HookRecipe, ours map[string][]string) []string {
 }
 
 // stateOf compares our entries with the current command and event set.
-func (a *Apps) stateOf(name AppName, app App, ours map[string][]string, wantPrompt bool) (AppState, error) {
+func (a *Apps) stateOf(name AppName, app App, ours map[string][]string, wantPrompt bool) (AppState, error) { //nolint:gocyclo // one branch per hook state
 	total := 0
 	for _, cmds := range ours {
 		total += len(cmds)
@@ -358,92 +438,12 @@ func (a *Apps) ownsCommand(cmd string) bool {
 	return found && tag == a.tag
 }
 
-// Set installs, updates, or removes the step of one app.
-func (a *Apps) Set(ctx context.Context, name AppName, on, wantPrompt bool) (App, error) {
-	if err := ctx.Err(); err != nil {
-		return App{}, err
-	}
-	if _, _, ok := appNameOf(name); !ok {
-		return App{}, fieldErr("app", "unknown app: "+string(name))
-	}
-	if name == AppGemini {
-		return App{}, ErrUnsupported
-	}
-	label, harness, _ := appNameOf(name)
-	dir := a.homes[name]
-	if dir == "" || !dirExists(dir) {
-		return App{}, &conflictError{msg: label + " is not on this machine."}
-	}
-	inst, err := a.installer(wantPrompt)
-	if err != nil {
-		return App{}, err
-	}
-	write := func() error {
-		if on {
-			return inst.Install(harness, dir)
-		}
-		return inst.Remove(harness, dir)
-	}
-	if err := write(); err != nil {
-		return App{}, err
-	}
-	app, err := a.appFor(name, wantPrompt)
-	if err != nil {
-		return App{}, err
-	}
-	if !appMatches(app.State, on) {
-		// A concurrent writer may have removed our entry; try once more.
-		if err := write(); err != nil {
-			return App{}, err
-		}
-		app, err = a.appFor(name, wantPrompt)
-		if err != nil {
-			return App{}, err
-		}
-	}
-	return app, nil
-}
-
 // appMatches reports whether state is the expected result of a Set.
 func appMatches(state AppState, on bool) bool {
 	if !on {
 		return state == AppOff
 	}
 	return state == AppOn || state == AppUntrusted
-}
-
-// Sync rewrites our entries of the apps that are on or outdated. It never
-// turns on an app that is off.
-func (a *Apps) Sync(ctx context.Context, wantPrompt bool) (changed []AppName, err error) {
-	inst, err := a.installer(wantPrompt)
-	if err != nil {
-		return nil, err
-	}
-	for _, name := range []AppName{AppClaude, AppCodex} {
-		if err := ctx.Err(); err != nil {
-			return changed, err
-		}
-		dir := a.homes[name]
-		if dir == "" || !dirExists(dir) {
-			continue
-		}
-		app, err := a.appFor(name, wantPrompt)
-		if err != nil {
-			return changed, err
-		}
-		if app.State != AppOn && app.State != AppOutdated {
-			continue
-		}
-		before, _ := os.ReadFile(app.File) // a missing file reads as nil
-		if err := inst.Install(string(name), dir); err != nil {
-			return changed, err
-		}
-		after, _ := os.ReadFile(app.File) // the file exists after a good install
-		if !bytes.Equal(before, after) {
-			changed = append(changed, name)
-		}
-	}
-	return changed, nil
 }
 
 func dirExists(path string) bool {

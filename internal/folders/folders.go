@@ -86,7 +86,7 @@ var (
 	ErrNotFound    = errors.New("folder link not found")
 	ErrInvalid     = errors.New("invalid folder link")
 	ErrConflict    = errors.New("folder link conflict")
-	ErrUnsupported = errors.New("Gemini CLI has no session start step.")
+	ErrUnsupported = errors.New("Gemini CLI has no session start step.") //nolint:staticcheck // user-facing sentence
 )
 
 // FieldError is a validation failure on one field. It wraps ErrInvalid.
@@ -99,7 +99,8 @@ func (e *FieldError) Error() string { return e.Field + ": " + e.Msg }
 
 func (e *FieldError) Unwrap() error { return ErrInvalid }
 
-func fieldErr(field, msg string) error { return &FieldError{Field: field, Msg: msg} }
+// DisplayPath shows the home prefix as ~.
+func DisplayPath(path string) string { return displayPath(path) }
 
 // conflictError names the workspace that already holds the folder.
 type conflictError struct{ msg string }
@@ -126,6 +127,8 @@ func New(st *store.Store, ws *workspaces.Service, jr *journal.Service, apps *App
 		log:       slog.Default().With("source", "folders"),
 	}
 }
+
+func fieldErr(field, msg string) error { return &FieldError{Field: field, Msg: msg} }
 
 // SetRelatedConfig sets the defaults.related values of the loaded config.
 func (s *Service) SetRelatedConfig(v config.RelatedValues) { s.relConfig = v }
@@ -281,7 +284,7 @@ func (s *Service) Add(ctx context.Context, workspaceRef string, in AddInput) (Li
 }
 
 // Set changes the agent or context of one link and emits folder.updated.
-func (s *Service) Set(ctx context.Context, workspaceRef, id string, p Patch) (Link, error) {
+func (s *Service) Set(ctx context.Context, workspaceRef, id string, p Patch) (Link, error) { //nolint:gocyclo // one branch per patch field
 	ws, err := s.resolveWorkspace(ctx, workspaceRef)
 	if err != nil {
 		return Link{}, err
@@ -393,13 +396,6 @@ func (s *Service) Remove(ctx context.Context, workspaceRef, id string) error {
 
 const appsSetFlag = "folders.apps_set"
 
-// wantPrompt reports whether any link uses the matches level.
-func (s *Service) wantPrompt(ctx context.Context) bool {
-	var one int
-	err := s.st.DB().QueryRowContext(ctx, `SELECT 1 FROM folder_links WHERE context=? LIMIT 1`, string(ContextMatches)).Scan(&one)
-	return err == nil && one == 1
-}
-
 // Apps gives the session start step of each AI app.
 func (s *Service) Apps(ctx context.Context) ([]App, error) {
 	if s.apps == nil {
@@ -447,70 +443,6 @@ func (s *Service) Repair(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-// activateApps turns on each app on this machine on the first link.
-func (s *Service) activateApps(ctx context.Context, wantPrompt bool) {
-	list, err := s.apps.List(ctx, wantPrompt)
-	if err != nil {
-		s.log.Warn("list folder apps", "err", err)
-	}
-	for _, app := range list {
-		if !app.Found || app.Name == AppGemini || app.State == AppOn || app.State == AppUntrusted {
-			continue
-		}
-		if _, err := s.apps.Set(ctx, app.Name, true, wantPrompt); err != nil {
-			s.log.Warn("turn on folder app", "app", string(app.Name), "err", err)
-			continue
-		}
-		if _, err := s.st.Append(ctx, store.BusEvent{
-			Topic: "folder_apps.updated", Entity: "folder_apps", EntityID: string(app.Name), Action: "updated",
-		}); err != nil {
-			s.log.Warn("emit folder_apps.updated", "err", err)
-		}
-	}
-	if err := s.st.SetFlag(appsSetFlag, "1"); err != nil {
-		s.log.Warn("set folder apps flag", "err", err)
-	}
-}
-
-// repair calls Repair and logs a failure, since the link write already landed.
-func (s *Service) repair(ctx context.Context) {
-	if err := s.Repair(ctx); err != nil {
-		s.log.Warn("repair folder apps", "err", err)
-	}
-}
-
-func (s *Service) resolveWorkspace(ctx context.Context, ref string) (*workspaces.Workspace, error) {
-	ws, err := s.ws.Resolve(ctx, ref)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, workspaces.ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	return ws, nil
-}
-
-func (s *Service) validateAgent(ctx context.Context, workspaceID, agent string) (workspaces.JobRow, error) {
-	agent = strings.TrimSpace(agent)
-	if agent == "" {
-		return workspaces.JobRow{}, fieldErr("agent", "is required")
-	}
-	row, err := s.ws.ResolveJob(ctx, workspaceID, agent)
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, workspaces.ErrNotFound) {
-		return workspaces.JobRow{}, fieldErr("agent", "is not an agent of the workspace")
-	}
-	if err != nil {
-		return workspaces.JobRow{}, err
-	}
-	if row.Kind != "agent" {
-		return workspaces.JobRow{}, fieldErr("agent", "is not an agent of the workspace")
-	}
-	if row.Archived() {
-		return workspaces.JobRow{}, fieldErr("agent", "is archived")
-	}
-	return *row, nil
 }
 
 func resolvePath(raw string) (string, error) {
@@ -605,7 +537,7 @@ const (
 
 // Resolve returns the text of the link that covers q.Path, plus the match line
 // when the level is matches and q.Message is not empty.
-func (s *Service) Resolve(ctx context.Context, q ResolveQuery) (Resolution, error) {
+func (s *Service) Resolve(ctx context.Context, q ResolveQuery) (Resolution, error) { //nolint:gocyclo // one branch per resolution level
 	raw := strings.TrimSpace(q.Path)
 	if raw == "" {
 		return Resolution{}, fieldErr("path", "is required")
@@ -701,6 +633,77 @@ func (s *Service) PruneSessions(ctx context.Context, before time.Time) (int64, e
 		return 0, fmt.Errorf("prune folder sessions: %w", err)
 	}
 	return n, nil
+}
+
+// wantPrompt reports whether any link uses the matches level.
+func (s *Service) wantPrompt(ctx context.Context) bool {
+	var one int
+	err := s.st.DB().QueryRowContext(ctx, `SELECT 1 FROM folder_links WHERE context=? LIMIT 1`, string(ContextMatches)).Scan(&one)
+	return err == nil && one == 1
+}
+
+// activateApps turns on each app on this machine on the first link.
+func (s *Service) activateApps(ctx context.Context, wantPrompt bool) {
+	list, err := s.apps.List(ctx, wantPrompt)
+	if err != nil {
+		s.log.Warn("list folder apps", "err", err)
+	}
+	for _, app := range list {
+		if !app.Found || app.Name == AppGemini || app.State == AppOn || app.State == AppUntrusted {
+			continue
+		}
+		if _, err := s.apps.Set(ctx, app.Name, true, wantPrompt); err != nil {
+			s.log.Warn("turn on folder app", "app", string(app.Name), "err", err)
+			continue
+		}
+		if _, err := s.st.Append(ctx, store.BusEvent{
+			Topic: "folder_apps.updated", Entity: "folder_apps", EntityID: string(app.Name), Action: "updated",
+		}); err != nil {
+			s.log.Warn("emit folder_apps.updated", "err", err)
+		}
+	}
+	if err := s.st.SetFlag(appsSetFlag, "1"); err != nil {
+		s.log.Warn("set folder apps flag", "err", err)
+	}
+}
+
+// repair calls Repair and logs a failure, since the link write already landed.
+func (s *Service) repair(ctx context.Context) {
+	if err := s.Repair(ctx); err != nil {
+		s.log.Warn("repair folder apps", "err", err)
+	}
+}
+
+func (s *Service) resolveWorkspace(ctx context.Context, ref string) (*workspaces.Workspace, error) {
+	ws, err := s.ws.Resolve(ctx, ref)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, workspaces.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return ws, nil
+}
+
+func (s *Service) validateAgent(ctx context.Context, workspaceID, agent string) (workspaces.JobRow, error) {
+	agent = strings.TrimSpace(agent)
+	if agent == "" {
+		return workspaces.JobRow{}, fieldErr("agent", "is required")
+	}
+	row, err := s.ws.ResolveJob(ctx, workspaceID, agent)
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, workspaces.ErrNotFound) {
+		return workspaces.JobRow{}, fieldErr("agent", "is not an agent of the workspace")
+	}
+	if err != nil {
+		return workspaces.JobRow{}, err
+	}
+	if row.Kind != "agent" {
+		return workspaces.JobRow{}, fieldErr("agent", "is not an agent of the workspace")
+	}
+	if row.Archived() {
+		return workspaces.JobRow{}, fieldErr("agent", "is archived")
+	}
+	return *row, nil
 }
 
 // findLink returns the link with the longest path that covers path, or nil.
@@ -1025,9 +1028,6 @@ func displayPath(path string) string {
 	}
 	return path
 }
-
-// DisplayPath shows the home prefix as ~.
-func DisplayPath(path string) string { return displayPath(path) }
 
 func scanLink(sc interface{ Scan(...any) error }) (Link, error) {
 	var l Link

@@ -178,17 +178,23 @@ func (c *ControlPlane) fireOne(ctx context.Context, r schedule.Row) {
 	}
 	run, _, err := c.Runs.CreateAndLaunch(ctx, lopts)
 	if errors.Is(err, runs.ErrRunActive) {
-		c.queueFire(ctx, &lopts, dispatch.ConnectorSchedule)
+		if _, qerr := c.queueFire(ctx, &lopts, dispatch.ConnectorSchedule); qerr != nil {
+			c.log.Warn("schedule queue", "job", r.JobName, "error", qerr)
+		}
 		c.markFired(ctx, r)
 		return
 	}
 	if errors.Is(err, secrets.ErrSourceLocked) {
-		c.queueFireBlocked(ctx, &lopts, dispatch.BlockSecretsLocked, dispatch.ConnectorSchedule)
+		if _, qerr := c.queueFireBlocked(ctx, &lopts, dispatch.BlockSecretsLocked, dispatch.ConnectorSchedule); qerr != nil {
+			c.log.Warn("schedule queue", "job", r.JobName, "error", qerr)
+		}
 		c.markFired(ctx, r)
 		return
 	}
 	if errors.Is(err, runs.ErrToolsMissing) {
-		c.queueFireBlocked(ctx, &lopts, dispatch.BlockToolsMissing, dispatch.ConnectorSchedule)
+		if _, qerr := c.queueFireBlocked(ctx, &lopts, dispatch.BlockToolsMissing, dispatch.ConnectorSchedule); qerr != nil {
+			c.log.Warn("schedule queue", "job", r.JobName, "error", qerr)
+		}
 		c.markFired(ctx, r)
 		return
 	}
@@ -267,7 +273,7 @@ const followUpContinueMS = int64(365 * 24 * 60 * 60 * 1000)
 
 // launchAgentWake builds and launches one agent wake (or report fire). It
 // returns the run id or the queue item id that holds the wake.
-func (c *ControlPlane) launchAgentWake(ctx context.Context, w agentWake) (runID, queueID string, err error) {
+func (c *ControlPlane) launchAgentWake(ctx context.Context, w agentWake) (runID, queueID string, err error) { //nolint:gocyclo,funlen // one branch per wake reason
 	row, err := c.Workspaces.JobByID(ctx, w.AgentID)
 	if err != nil {
 		return "", "", err

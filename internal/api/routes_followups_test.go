@@ -12,49 +12,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
-func setUserTimeZone(t *testing.T, dir, zone string) {
-	t.Helper()
-	body := "user:\n  timezone: " + zone + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func followUpSetup(t *testing.T) (base, wsID, dir string, st *store.Store) {
-	t.Helper()
-	_, base, dir = startAPI(t)
-	wsDir := t.TempDir()
-	writeTeamFixture(t, wsDir)
-	writeFiles(t, map[string]string{
-		filepath.Join(wsDir, "agents", "ceo", "plain", "JOB.md"): "---\nharness: fake\n---\n\nDo it.\n",
-	})
-	wsID = addWorkspace(t, base, wsDir, "follow-ups")
-	st = mustOpenStore(t, filepath.Join(dir, "trebi.db"))
-	return base, wsID, dir, st
-}
-
-func addFollowUp(t *testing.T, base, wsID string, extra map[string]any) map[string]any {
-	t.Helper()
-	body := map[string]any{"workspace": wsID, "agent": "ops", "text": "Check the release.", "in": "1w"}
-	for k, v := range extra {
-		body[k] = v
-	}
-	code, out, _ := doJSON(t, "POST", base+"/v1/follow-ups", body)
-	if code != http.StatusCreated {
-		t.Fatalf("add follow-up: %d %v", code, out)
-	}
-	return out
-}
-
-func followUpRow(t *testing.T, base, id string) map[string]any {
-	t.Helper()
-	code, out, _ := doJSON(t, "GET", base+"/v1/follow-ups/"+id, nil)
-	if code != http.StatusOK {
-		t.Fatalf("get follow-up: %d %v", code, out)
-	}
-	return out
-}
-
 func TestFollowUpCreateIn(t *testing.T) {
 	base, wsID, _, _ := followUpSetup(t)
 	f := addFollowUp(t, base, wsID, map[string]any{"in": "2h", "session": "continue", "if_missed": "skip"})
@@ -376,4 +333,47 @@ func TestFollowUpListCounts(t *testing.T) {
 	if code, body, _ := doJSON(t, "GET", base+"/v1/follow-ups?workspace="+wsID+"&id_prefix=fu_01", nil); code != http.StatusConflict {
 		t.Fatalf("ambiguous prefix: %d %v", code, body)
 	}
+}
+
+func setUserTimeZone(t *testing.T, dir, zone string) {
+	t.Helper()
+	body := "user:\n  timezone: " + zone + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func followUpSetup(t *testing.T) (base, wsID, dir string, st *store.Store) {
+	t.Helper()
+	_, base, dir = startAPI(t)
+	wsDir := t.TempDir()
+	writeTeamFixture(t, wsDir)
+	writeFiles(t, map[string]string{
+		filepath.Join(wsDir, "agents", "ceo", "plain", "JOB.md"): "---\nharness: fake\n---\n\nDo it.\n",
+	})
+	wsID = addWorkspace(t, base, wsDir, "follow-ups")
+	st = mustOpenStore(t, filepath.Join(dir, "trebi.db"))
+	return base, wsID, dir, st
+}
+
+func addFollowUp(t *testing.T, base, wsID string, extra map[string]any) map[string]any {
+	t.Helper()
+	body := map[string]any{"workspace": wsID, "agent": "ops", "text": "Check the release.", "in": "1w"}
+	for k, v := range extra {
+		body[k] = v
+	}
+	code, out, _ := doJSON(t, "POST", base+"/v1/follow-ups", body)
+	if code != http.StatusCreated {
+		t.Fatalf("add follow-up: %d %v", code, out)
+	}
+	return out
+}
+
+func followUpRow(t *testing.T, base, id string) map[string]any {
+	t.Helper()
+	code, out, _ := doJSON(t, "GET", base+"/v1/follow-ups/"+id, nil)
+	if code != http.StatusOK {
+		t.Fatalf("get follow-up: %d %v", code, out)
+	}
+	return out
 }

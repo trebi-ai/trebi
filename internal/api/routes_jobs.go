@@ -1177,7 +1177,7 @@ func (s *Server) handleJobsCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 // createJob writes one new JOB.md from the request body.
-func (s *Server) createJob(w http.ResponseWriter, r *http.Request, body jobCreateRequest) {
+func (s *Server) createJob(w http.ResponseWriter, r *http.Request, body jobCreateRequest) { //nolint:gocyclo,funlen // one branch per job field and validation
 	key := idempotencyKey(r, body.Idem)
 	if key != "" {
 		name, found, err := s.st.Idempotent(r.Context(), idempotencyJobs, key)

@@ -331,7 +331,7 @@ func (s *Server) handleFollowUpsCreate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, f)
 }
 
-func (s *Server) handleFollowUpsList(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleFollowUpsList(w http.ResponseWriter, r *http.Request) { //nolint:gocyclo,funlen // one branch per list filter
 	ctx, q := r.Context(), r.URL.Query()
 	wsID := s.workspaceID(ctx, strings.TrimSpace(q.Get("workspace")))
 	agentID := ""
@@ -400,7 +400,7 @@ func (s *Server) handleFollowUpsList(w http.ResponseWriter, r *http.Request) {
 	}
 	list := []followups.FollowUp{}
 	next := ""
-	if !(hasLimit && limit == 0) {
+	if !hasLimit || limit != 0 {
 		l, n, err := s.followups.List(ctx, followups.ListOpts{
 			WorkspaceID: wsID, AgentID: agentID, States: states, DueBefore: dueBefore,
 			Limit: limit, After: strings.TrimSpace(q.Get("after")),
@@ -491,7 +491,7 @@ func replayCapture(w http.ResponseWriter, c *responseCapture) {
 	_, _ = w.Write(c.body.Bytes())
 }
 
-func (s *Server) handleFollowUpRun(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleFollowUpRun(w http.ResponseWriter, r *http.Request) { //nolint:gocyclo // one branch per state and body field
 	f, ok := s.loadFollowUp(w, r)
 	if !ok {
 		return
@@ -608,7 +608,7 @@ func (s *Server) uniqueFollowUpJobName(ctx context.Context, workspaceID, agent, 
 	return name, nil
 }
 
-func (s *Server) handleFollowUpMakeJob(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleFollowUpMakeJob(w http.ResponseWriter, r *http.Request) { //nolint:gocyclo,funlen // one branch per requested job field
 	var body followUpMakeJobRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())

@@ -21,29 +21,6 @@ type fixture struct {
 	now time.Time
 }
 
-func newFixture(t *testing.T) *fixture {
-	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	now := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
-	for _, q := range []string{
-		`INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES ('ws_1', 'Home', '/tmp/home', 't', 't')`,
-		`INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES ('ws_2', 'Other', '/tmp/other', 't', 't')`,
-		`INSERT INTO job_index (id, workspace_id, name, path, kind, active, updated_at) VALUES ('ag_1', 'ws_1', 'ellis', 'agents/ellis/AGENT.md', 'agent', 1, 't')`,
-		`INSERT INTO job_index (id, workspace_id, name, path, kind, active, updated_at) VALUES ('ag_2', 'ws_2', 'other', 'agents/other/AGENT.md', 'agent', 1, 't')`,
-	} {
-		if _, err := st.DB().Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	svc := followups.New(st, followups.WithDefaultTimeZone(func() string { return "UTC" })).
-		WithClock(func() time.Time { return now })
-	return &fixture{st: st, svc: svc, now: now}
-}
-
 func (f *fixture) add(t *testing.T, o followups.AddOpts) followups.FollowUp {
 	t.Helper()
 	if o.WorkspaceID == "" {
@@ -239,4 +216,27 @@ func TestListFilters(t *testing.T) {
 	if err != nil || len(page) != 1 || page[0].ID != b.ID || next != "" {
 		t.Fatalf("page2=%+v next=%q err=%v", page, next, err)
 	}
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	now := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
+	for _, q := range []string{
+		`INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES ('ws_1', 'Home', '/tmp/home', 't', 't')`,
+		`INSERT INTO workspaces (id, name, path, created_at, updated_at) VALUES ('ws_2', 'Other', '/tmp/other', 't', 't')`,
+		`INSERT INTO job_index (id, workspace_id, name, path, kind, active, updated_at) VALUES ('ag_1', 'ws_1', 'ellis', 'agents/ellis/AGENT.md', 'agent', 1, 't')`,
+		`INSERT INTO job_index (id, workspace_id, name, path, kind, active, updated_at) VALUES ('ag_2', 'ws_2', 'other', 'agents/other/AGENT.md', 'agent', 1, 't')`,
+	} {
+		if _, err := st.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc := followups.New(st, followups.WithDefaultTimeZone(func() string { return "UTC" })).
+		WithClock(func() time.Time { return now })
+	return &fixture{st: st, svc: svc, now: now}
 }
