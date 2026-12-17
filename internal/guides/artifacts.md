@@ -324,7 +324,7 @@ A page asks a model with `trebi.use("ask")`. Declare it with `"ask": {}` in `cap
 
 ## Elements
 
-Trebi serves a library of web components, `trebi-elements`, at `/_t/elements@1/`. A page loads it with one script tag. The script loads the runtime file `trebi.js` as well. The manifest names the major version with `"elements": "1"`. A save fails when Trebi has no such version.
+Trebi serves the page library of `trebi-artifacts` at `/_t/elements@1/`. A page loads it with one script tag. The script loads the runtime file `trebi.js` as well. The manifest names the major version with `"elements": "1"`. A save fails when Trebi has no such version.
 
 ```html
 <script type="module" src="/_t/elements@1/index.js"></script>
