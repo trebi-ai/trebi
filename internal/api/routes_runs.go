@@ -55,6 +55,7 @@ type runCreateRequest struct {
 	Harness         string `json:"harness"`
 	Runtime         string `json:"runtime,omitempty"` // cli|tui
 	IdempotencyKey  string `json:"idempotency_key"`
+	followUpID      string
 	conversationKey string
 	jobID           string
 	// inputs is the prompt text of the filled inputs; trigger is the
@@ -108,6 +109,11 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	reasons, err := parseRunReasons(q.Get("reason"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", "reason: "+err.Error())
+		return
+	}
 	since, err := parseTimeFilter(q.Get("since"))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", "since: "+err.Error())
@@ -145,6 +151,7 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 		Conversation: q.Get("conversation"),
 		Trace:        q.Get("trace"),
 		EndReason:    q.Get("end_reason"),
+		Reasons:      reasons,
 		Q:            q.Get("q"),
 		Since:        since,
 		Until:        until,
@@ -165,6 +172,23 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 		resp["next_cursor"] = list[len(list)-1].ID
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// parseRunReasons reads the reason filter: follow-up and follow_up both name
+// the follow-up reason; other run reasons pass through.
+func parseRunReasons(v string) ([]runs.RunReason, error) {
+	var out []runs.RunReason
+	for _, part := range strings.Split(v, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if part == "follow-up" {
+			part = string(runs.ReasonFollowUp)
+		}
+		out = append(out, runs.RunReason(part))
+	}
+	return out, nil
 }
 
 // createRun validates the request and launches the run.
@@ -318,7 +342,11 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 // job and answers 202. The queue lane launches it when the live run ends.
 func (s *Server) queueLaunch(w http.ResponseWriter, r *http.Request, body runCreateRequest, lopts runs.LaunchOpts) {
 	lopts.Runtime = body.Runtime
-	item := lopts.QueueItem(dispatch.ConnectorManual)
+	connector := dispatch.ConnectorManual
+	if lopts.Reason == runs.ReasonFollowUp {
+		connector = dispatch.ConnectorFollowUp
+	}
+	item := lopts.QueueItem(connector)
 	err := s.queue.Enqueue(r.Context(), item)
 	if errors.Is(err, dispatch.ErrLaneFull) {
 		writeQueueFull(w)
@@ -544,6 +572,7 @@ func launchOpts(body runCreateRequest, reason runs.RunReason, rt pauses.Route, p
 			Trigger:         body.trigger,
 			ConversationID:  body.ConversationID,
 			ConversationKey: body.conversationKey,
+			FollowUpID:      body.followUpID,
 		},
 		Prompt: prompt,
 		Routed: body.Harness == "",

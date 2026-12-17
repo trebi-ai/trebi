@@ -45,36 +45,37 @@ const (
 // Source names who or what added the follow-up.
 type Source struct {
 	Kind           string `json:"kind"` // person|assistant|agent|mcp|cli
-	App            string `json:"app,omitempty"`
-	Session        string `json:"session,omitempty"`
-	Folder         string `json:"folder,omitempty"`
-	RunID          string `json:"run_id,omitempty"`
-	AgentID        string `json:"agent_id,omitempty"`
-	ConversationID string `json:"conversation_id,omitempty"`
+	App            string `json:"app"`
+	Session        string `json:"session"`
+	Folder         string `json:"folder"`
+	RunID          string `json:"run_id"`
+	AgentID        string `json:"agent"`
+	ConversationID string `json:"conversation_id"`
 }
 
 // FollowUp is one one-time wake of an agent.
 type FollowUp struct {
 	ID          string     `json:"id"`
 	WorkspaceID string     `json:"workspace_id"`
-	Workspace   string     `json:"workspace,omitempty"`
+	Workspace   string     `json:"workspace"`
 	AgentID     string     `json:"agent_id"`
-	Agent       string     `json:"agent,omitempty"`
+	Agent       string     `json:"agent"`
 	Text        string     `json:"text"`
 	DueAt       time.Time  `json:"due_at"`
 	TimeZone    string     `json:"timezone"`
 	IfMissed    IfMissed   `json:"if_missed"`
 	Session     Session    `json:"session"`
 	State       State      `json:"state"`
-	CloseReason string     `json:"close_reason,omitempty"`
+	CloseReason string     `json:"close_reason"`
 	Source      Source     `json:"source"`
-	RunID       string     `json:"run_id,omitempty"`
-	QueueID     string     `json:"queue_id,omitempty"`
-	JobID       string     `json:"job_id,omitempty"`
+	RunID       string     `json:"run_id"`
+	QueueID     string     `json:"queue_id"`
+	JobID       string     `json:"job_id"`
+	Job         string     `json:"job"`
 	CreatedAt   time.Time  `json:"created_at"`
 	UpdatedAt   time.Time  `json:"updated_at"`
-	FiredAt     *time.Time `json:"fired_at,omitempty"`
-	ClosedAt    *time.Time `json:"closed_at,omitempty"`
+	FiredAt     *time.Time `json:"fired_at"`
+	ClosedAt    *time.Time `json:"closed_at"`
 	Revision    int64      `json:"revision"`
 }
 
@@ -94,6 +95,7 @@ type ListOpts struct {
 	AgentID     string
 	States      []State
 	DueBefore   *time.Time
+	IDPrefix    string
 	Limit       int
 	After       string
 }
@@ -116,8 +118,8 @@ const (
 		f.if_missed, f.session, f.state, COALESCE(f.close_reason,''), f.source_kind, COALESCE(f.source_app,''),
 		COALESCE(f.source_session,''), COALESCE(f.source_folder,''), COALESCE(f.source_run_id,''),
 		COALESCE(f.source_agent_id,''), COALESCE(f.source_conversation_id,''), COALESCE(f.run_id,''),
-		COALESCE(f.queue_id,''), COALESCE(f.job_id,''), f.created_at, f.updated_at, f.fired_at, f.closed_at, f.revision`
-	from = ` FROM follow_ups f LEFT JOIN workspaces w ON w.id = f.workspace_id LEFT JOIN job_index j ON j.id = f.agent_id`
+		COALESCE(f.queue_id,''), COALESCE(f.job_id,''), COALESCE(jb.name,''), f.created_at, f.updated_at, f.fired_at, f.closed_at, f.revision`
+	from = ` FROM follow_ups f LEFT JOIN workspaces w ON w.id = f.workspace_id LEFT JOIN job_index j ON j.id = f.agent_id LEFT JOIN job_index jb ON jb.id = f.job_id`
 )
 
 var (
@@ -274,6 +276,10 @@ func (s *Service) List(ctx context.Context, o ListOpts) ([]FollowUp, string, err
 	if o.DueBefore != nil {
 		conds = append(conds, "f.due_at <= ?")
 		args = append(args, ts(*o.DueBefore))
+	}
+	if o.IDPrefix != "" {
+		conds = append(conds, `LOWER(f.id) LIKE ? ESCAPE '\'`)
+		args = append(args, escapeLike(strings.ToLower(o.IDPrefix))+"%")
 	}
 	if o.After != "" {
 		var at string
@@ -566,7 +572,7 @@ func scanFollowUp(row scanner) (FollowUp, error) {
 	if err := row.Scan(&f.ID, &f.WorkspaceID, &f.Workspace, &f.AgentID, &f.Agent, &f.Text, &due, &f.TimeZone,
 		&ifMissed, &session, &state, &f.CloseReason, &f.Source.Kind, &f.Source.App,
 		&f.Source.Session, &f.Source.Folder, &f.Source.RunID, &f.Source.AgentID, &f.Source.ConversationID,
-		&f.RunID, &f.QueueID, &f.JobID, &created, &updated, &fired, &closed, &f.Revision); err != nil {
+		&f.RunID, &f.QueueID, &f.JobID, &f.Job, &created, &updated, &fired, &closed, &f.Revision); err != nil {
 		return FollowUp{}, err
 	}
 	f.DueAt, f.CreatedAt, f.UpdatedAt = parseTS(due), parseTS(created), parseTS(updated)
@@ -576,6 +582,12 @@ func scanFollowUp(row scanner) (FollowUp, error) {
 }
 
 func ts(t time.Time) string { return t.UTC().Format(timeFormat) }
+
+// escapeLike escapes the LIKE wildcards of a prefix.
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
 
 func parseTS(v string) time.Time {
 	if t := store.ParseTS(v); !t.IsZero() {

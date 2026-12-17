@@ -743,6 +743,8 @@ type ListOpts struct {
 	// Conversation matches conversation_id.
 	Conversation string
 	EndReason    string
+	// Reasons filters runs.reason to any of the listed launch producers.
+	Reasons []RunReason
 	// Trace matches runs with any turn of the chain trace.
 	Trace string
 	// Q matches the prompt preview, the job, and the run id.
@@ -817,6 +819,14 @@ func (o ListOpts) query() (string, []any) {
 		q += ` AND end_reason = ?`
 		args = append(args, o.EndReason)
 	}
+	if len(o.Reasons) > 0 {
+		marks := make([]string, len(o.Reasons))
+		for i, r := range o.Reasons {
+			marks[i] = "?"
+			args = append(args, string(r))
+		}
+		q += ` AND reason IN (` + strings.Join(marks, ",") + `)`
+	}
 	if o.Trace != "" {
 		q += ` AND (trace_id = ? OR id IN (SELECT run_id FROM run_turns WHERE trace_id = ?))`
 		args = append(args, o.Trace, o.Trace)
@@ -851,6 +861,14 @@ func (o ListOpts) query() (string, []any) {
 // List returns runs newest first.
 func (s *Service) List(ctx context.Context, opts ListOpts) ([]*Run, error) {
 	return s.list(ctx, opts)
+}
+
+// FollowUpText returns the text of a follow-up row. Replay uses it to keep
+// the prompt of a run that a follow-up started.
+func (s *Service) FollowUpText(ctx context.Context, id string) (string, error) {
+	var text string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT text FROM follow_ups WHERE id = ?`, id).Scan(&text)
+	return text, err
 }
 
 func (s *Service) listPage(ctx context.Context, opts ListOpts) ([]*Run, error) {

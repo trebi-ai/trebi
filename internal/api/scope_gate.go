@@ -115,6 +115,12 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		"POST /v1/questions/{id}/answer": true,
 		"POST /v1/questions/{id}/close":  true,
 		"POST /v1/questions/{id}/remind": true,
+		// The follow-up handlers limit an agent run to its own rows.
+		"POST /v1/follow-ups":               true,
+		"PATCH /v1/follow-ups/{id}":         true,
+		"POST /v1/follow-ups/{id}/run":      true,
+		"POST /v1/follow-ups/{id}/cancel":   true,
+		"POST /v1/follow-ups/{id}/make-job": true,
 	}
 	// The memory handlers limit an agent to its own ledger and the ledgers
 	// of its owned jobs.

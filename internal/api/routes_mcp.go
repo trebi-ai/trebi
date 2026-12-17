@@ -24,7 +24,9 @@ import (
 // store apiWrapped after this runs: tool dispatch re-enters the audit-wrapped
 // mux, not the outer auth layer.
 func (s *Server) routeMCP(mux *http.ServeMux) {
-	mux.Handle("/mcp", s.mcpHTTP)
+	mux.Handle("/mcp", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mcpHTTP.ServeHTTP(w, r.WithContext(tools.WithVia(r.Context(), "mcp")))
+	}))
 }
 
 // routeMCPClients holds the routes that show and change which AI apps use
@@ -173,6 +175,7 @@ func (s *Server) ServeRemoteMCP(ctx context.Context, f cloudlink.McpRequest) clo
 		}
 	}
 	rec := &mcpRecorder{header: http.Header{}}
+	req = req.WithContext(tools.WithVia(req.Context(), "mcp"))
 	s.mcpHTTP.ServeHTTP(rec, req)
 	code := rec.code
 	if code == 0 {

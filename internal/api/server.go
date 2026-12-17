@@ -39,6 +39,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/folders"
+	"github.com/trebi-ai/trebi/internal/followups"
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -99,6 +100,7 @@ type Server struct {
 	aud        *audience.Service
 	jr         *journal.Service
 	qs         *questions.Service
+	followups  *followups.Service
 	outbox     *outbox.Service
 	router     *notify.Resolver
 	harness    *harness.Service
@@ -241,7 +243,8 @@ func New(st *store.Store, opts Options) *Server {
 	gh := githublink.NewClient(nil, os.Getenv(githublink.EnvAPI), githublink.NewGHLogin())
 	ws.Templates().WithSources(templates.Sources{GitHub: gh, Connections: conn, Connectors: catalog, Secrets: sec, Catalog: catalog})
 	cl := cloudlink.New(st)
-	l := launch.NewLauncher(ws, r)
+	fu := followups.New(st, followups.WithDefaultTimeZone(followUpTimeZone))
+	l := launch.NewLauncher(ws, r).WithFollowUps(fu)
 	stateStore := state.NewStore(st.DB(), stateLimits(), r, nil).WithJournal(jr)
 	jr.WithRecords(stateStore)
 	r.SetStateBriefer(stateStore)
@@ -270,6 +273,7 @@ func New(st *store.Store, opts Options) *Server {
 		aud:          aud,
 		jr:           jr,
 		qs:           qs,
+		followups:    fu,
 		harness:      harness.New(st, agentcli.DefaultDriver{}, harness.Options{Visor: r.HarnessVisor}),
 		sched:        schedule.New(st),
 		pauses:       pz,
@@ -551,6 +555,17 @@ func (s *Server) BindPauses(p *pauses.Service) { bind(&s.pauses, p) }
 // BindMobile swaps in the daemon's phone service.
 func (s *Server) BindMobile(m *mobile.Service) { bind(&s.mobile, m) }
 
+// BindFollowUps swaps in the daemon's follow-up service.
+func (s *Server) BindFollowUps(f *followups.Service) {
+	if f == nil {
+		return
+	}
+	s.followups = f
+	if s.launch != nil {
+		s.launch.WithFollowUps(f)
+	}
+}
+
 // BindState swaps in the daemon's state store.
 func (s *Server) BindState(st *state.Store) { bind(&s.state, st) }
 
@@ -684,6 +699,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeState(mux)
 	s.routeJournal(mux)
 	s.routeQuestions(mux)
+	s.routeFollowUps(mux)
 	s.routeArtifacts(mux)
 	s.routeDecisions(mux)
 	s.routeConnectorOperations(mux)

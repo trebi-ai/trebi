@@ -196,6 +196,13 @@ var exactFolds = map[string]string{
 	"note list":              "journal.list",
 	"recall":                 "journal.recall",
 	"recall show":            "journal.show",
+	"follow-up add":          "follow_up.add",
+	"follow-up ls":           "follow_up.list",
+	"follow-up show":         "follow_up.show",
+	"follow-up edit":         "follow_up.edit",
+	"follow-up run":          "follow_up.run",
+	"follow-up cancel":       "follow_up.cancel",
+	"follow-up make-job":     "follow_up.make_job",
 }
 
 func mcpMatch(catalog tools.Catalog, words []string) (tool, action string, local, ok bool) {

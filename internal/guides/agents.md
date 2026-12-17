@@ -269,6 +269,23 @@ trebi question close <id> --reason "paid without an answer"
 
 In a run, the question belongs to the job or agent of the run, and the chat of the run is the default. Outside a run, add `--owner`, `--workspace`, `--via`, and `--room`. A second ask of the same `--subject`, or of a subject answered in the last 30 days, fails with "already asked: <id> (<age>), <status>"; use that question, or add `--again`. Each job launch lists its open questions and the answers of the last 7 days under `## Your questions`. Each fresh agent wake in a chat lists the open questions of that chat under `# Open questions in this chat`, and a message that quotes a question gets one `[trebi]` line after it. Record the answer once with `question answer`: Trebi also writes a `decided` note with it. Use `trebi note --kind asked` only for an ask with no message. An open question expires after 7 days (`--expires`, at most 30d).
 
+## Follow-ups
+
+A follow-up wakes an agent once at a due time. The agent starts a normal run with the follow-up text. Use a job trigger when the wake repeats.
+
+```bash
+trebi follow-up add ops "Check the release." --in 2h
+trebi follow-up ls --state waiting
+trebi follow-up show <id>
+trebi follow-up edit <id> --at "tomorrow 09:00"
+trebi follow-up run <id>
+trebi follow-up cancel <id>
+trebi follow-up make-job <id> --every "mon 09:00"
+trebi runs list --trigger follow-up
+```
+
+`--continue` continues the session of the last run. `make-job` creates an owned job of the agent from the text and a schedule. In a run, an agent can add a follow-up for itself or for an agent that its team allows; it can change only a follow-up that it made or that is for it. A job run cannot add a follow-up. A full id or a unique short prefix works in every command. A busy agent puts a run-now launch in the queue.
+
 ## Agent state
 
 An agent keeps records in `trebi state`, the same as a job. Declare collections with `state:` in `AGENT.md`. Each wake gets a `## State` section. An owned job has its own state, separate from the agent state.

@@ -1173,6 +1173,11 @@ func (s *Server) handleJobsCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
+	s.createJob(w, r, body)
+}
+
+// createJob writes one new JOB.md from the request body.
+func (s *Server) createJob(w http.ResponseWriter, r *http.Request, body jobCreateRequest) {
 	key := idempotencyKey(r, body.Idem)
 	if key != "" {
 		name, found, err := s.st.Idempotent(r.Context(), idempotencyJobs, key)
