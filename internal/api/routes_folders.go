@@ -37,7 +37,7 @@ func (s *Server) handleFolderResolve(w http.ResponseWriter, r *http.Request) {
 	res, err := s.folders.Resolve(r.Context(), folders.ResolveQuery{
 		Path: q.Get("path"), Message: message,
 		Context: folders.Context(q.Get("context")), Detail: detail,
-		App: q.Get("app"), Event: q.Get("event"),
+		App: q.Get("app"), Event: q.Get("event"), Source: q.Get("source"),
 	})
 	if err != nil {
 		writeFolderErr(w, err)

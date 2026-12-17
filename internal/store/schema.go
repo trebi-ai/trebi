@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 105
+const SchemaVersion = 106
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -487,6 +487,13 @@ func migrations() []string {
 		CREATE INDEX follow_ups_agent ON follow_ups(workspace_id, agent_id, state);
 		ALTER TABLE runs ADD COLUMN follow_up_id TEXT;
 		CREATE INDEX runs_follow_up ON runs(follow_up_id) WHERE follow_up_id IS NOT NULL;`,
+		// 106: folder sessions. One row is a session start in a linked folder; the link shows the count of the last 7 days.
+		`CREATE TABLE folder_sessions (
+			folder_id TEXT NOT NULL REFERENCES folder_links(id) ON DELETE CASCADE,
+			app       TEXT NOT NULL,
+			at        TEXT NOT NULL
+		);
+		CREATE INDEX folder_sessions_folder_at ON folder_sessions(folder_id, at);`,
 	}
 }
 

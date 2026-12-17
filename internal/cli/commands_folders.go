@@ -121,13 +121,14 @@ func runFoldersList(_ context.Context, c *cli.Command) error {
 		return encodeJSON(c, body)
 	}
 	items, _ := body["items"].([]any)
-	tbl := newTable(outWriter(c), []string{"FOLDER", "AGENT", "CONTEXT"})
+	tbl := newTable(outWriter(c), []string{"FOLDER", "AGENT", "CONTEXT", "SESSIONS 7D"})
 	for _, raw := range items {
 		row, _ := raw.(map[string]any)
 		tbl.AppendRow(table.Row{
 			folders.DisplayPath(mapStr(row, "path")),
 			dash(mapStr(row, "agent")),
 			mapStr(row, "context"),
+			dash(mapStr(row, "sessions_7d")),
 		})
 	}
 	renderTable(tbl)
@@ -325,6 +326,7 @@ func runFoldersHook(_ context.Context, c *cli.Command) error {
 	q.Set("path", cwd)
 	q.Set("app", string(app))
 	q.Set("event", event)
+	q.Set("source", payload.Source)
 	if event == "prompt" {
 		if payload.Prompt != "" {
 			q.Set("message", payload.Prompt)
