@@ -25,6 +25,8 @@ type (
 	Link = core.Link
 	// OpenOpts are the serve-time options of a content link.
 	OpenOpts = core.OpenOpts
+	// HostPageOptions are the options of the host page of a content link.
+	HostPageOptions = core.HostPageOptions
 )
 
 // LoadLinkKey reads the signing key at path. It creates the file with 32
@@ -74,6 +76,16 @@ func (s *Service) ServeContent(w http.ResponseWriter, r *http.Request, token, pa
 		return ErrBadCap
 	}
 	return s.host.ServeContent(w, r, token, path)
+}
+
+// ServeHost serves the host page of the content link token. It writes the
+// host CSP and its headers first and no body on an error; the caller maps the
+// error.
+func (s *Service) ServeHost(w http.ResponseWriter, r *http.Request, token string, o HostPageOptions) error {
+	if s.host == nil {
+		return ErrBadCap
+	}
+	return s.host.ServeHost(w, r, token, o)
 }
 
 // defaultViewerMajor is the elements build whose viewer page opens a doc or

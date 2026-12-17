@@ -17,10 +17,10 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/audience"
-	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -483,7 +483,8 @@ func TestArtifactContentLink(t *testing.T) {
 	csp := h.Get("Content-Security-Policy")
 	if code != 200 || body != `<script src="app.js"></script>` || h.Get("X-Content-Type-Options") != "nosniff" ||
 		h.Get("Access-Control-Allow-Origin") != "*" || h.Get("ETag") == "" || h.Get("Content-Type") != "text/html; charset=utf-8" ||
-		!strings.Contains(csp, "connect-src "+base+url+" "+base+"/_t/;") {
+		!strings.Contains(csp, "connect-src "+base+url+" "+base+"/_t/;") ||
+		!strings.HasPrefix(csp, "sandbox allow-scripts") || strings.Contains(csp, "allow-same-origin") {
 		t.Fatalf("entry: %d %v %q", code, h, body)
 	}
 	for path, mime := range map[string]string{"app.js": "text/javascript", "styles.css": "text/css", "assets/logo.svg": "image/svg+xml"} {
@@ -523,6 +524,53 @@ func TestArtifactContentLink(t *testing.T) {
 	code, h, _ = get("/v1/artifacts/site/versions/latest/files/app.js?workspace=" + wsID)
 	if code != 200 || !strings.Contains(h.Get("Content-Security-Policy"), "connect-src 'none'") {
 		t.Fatalf("raw route: %d %v", code, h)
+	}
+}
+
+// TestArtifactHostPage serves the host page of a content link at /h/<cap>/.
+// The config names the bridge of the artifact, and the CSP of the host page
+// allows only that bridge and its confirm route.
+func TestArtifactHostPage(t *testing.T) {
+	_, base := startTestServerSeeded(t, api.Options{Elements: newElementsLibrary(t)}, nil)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "host-page")
+	files := []any{
+		map[string]any{"path": "index.html", "content": "<p>hi</p>"},
+		map[string]any{"path": "app.js", "content": "let a=1"},
+	}
+	code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "site", "files": files})
+	if code != 201 {
+		t.Fatalf("put: %d %v", code, m)
+	}
+	id, _ := m["artifact"].(map[string]any)["id"].(string)
+	code, m, _ = doJSON(t, http.MethodPost, base+"/v1/artifacts/"+id+"/versions/latest/link?workspace="+wsID, map[string]any{})
+	hostURL, _ := m["host_url"].(string)
+	if code != 200 || !strings.HasPrefix(hostURL, "/h/") || !strings.HasSuffix(hostURL, "/") {
+		t.Fatalf("link: %d %v", code, m)
+	}
+	resp, err := http.Get(base + hostURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/html; charset=utf-8" ||
+		!strings.Contains(string(body), `"bridge":"/v1/artifacts/`+id+`/bridge"`) {
+		t.Fatalf("host page: %d %v %s", resp.StatusCode, resp.Header, body)
+	}
+	// The connect-src of the host page lists exactly the two bridge routes of
+	// this artifact and no other /v1 route.
+	csp := resp.Header.Get("Content-Security-Policy")
+	var connect string
+	for _, part := range strings.Split(csp, ";") {
+		if part = strings.TrimSpace(part); strings.HasPrefix(part, "connect-src ") {
+			connect = strings.TrimPrefix(part, "connect-src ")
+		}
+	}
+	bridge := base + "/v1/artifacts/" + id + "/bridge"
+	if want := bridge + " " + bridge + "/confirm"; connect != want {
+		t.Fatalf("connect-src = %q, want %q (csp %q)", connect, want, csp)
 	}
 }
 
@@ -707,6 +755,19 @@ func TestArtifactBridgeRoutes(t *testing.T) {
 	if code, m = e.do(t, http.MethodPost, bridge, map[string]any{"cap": cap, "request": map[string]any{"v": "trebi-artifact/1", "type": "request", "id": "c1", "capability": "db", "method": "get"}}); code != 403 ||
 		errCode(m) != "not_declared" {
 		t.Fatalf("capability not declared: %d %v", code, m)
+	}
+	// A page in a sandbox has no origin: the bridge refuses it. The UI calls
+	// from its own origin, and the relay calls with no Origin at all.
+	for _, c := range []struct {
+		path string
+		body map[string]any
+	}{
+		{bridge, request("list", nil)},
+		{confirm, map[string]any{"cap": cap, "confirm_id": "cf_x", "decision": "once"}},
+	} {
+		if code, m, _ = doJSONHeaders(t, http.MethodPost, e.base+c.path, c.body, map[string]string{"Origin": "null"}); code != 403 || errCode(m) != "forbidden" {
+			t.Fatalf("%s from a sandboxed page: %d %v", c.path, code, m)
+		}
 	}
 
 	token := "bridge-token-0000000000000000000000"
@@ -1073,7 +1134,9 @@ export default function App() {
 		return resp.StatusCode, resp.Header, string(b)
 	}
 	code, h, body := get(url)
-	if code != 200 || h.Get("Content-Type") != "text/html; charset=utf-8" || !strings.Contains(h.Get("Content-Security-Policy"), "sandbox allow-scripts") {
+	csp := h.Get("Content-Security-Policy")
+	if code != 200 || h.Get("Content-Type") != "text/html; charset=utf-8" ||
+		!strings.HasPrefix(csp, "sandbox allow-scripts") || strings.Contains(csp, "allow-same-origin") {
 		t.Fatalf("shell: %d %v", code, h)
 	}
 	for _, want := range []string{`<script type="importmap">`, `"recharts":"/_t/react@1/recharts.js"`, `/_t/react@1/boot.js`, `./__build/app.js`, `<div id="root">`} {
@@ -1136,7 +1199,7 @@ func TestArtifactContentLinkCanvas(t *testing.T) {
 	code, h, body := get(url)
 	csp := h.Get("Content-Security-Policy")
 	if code != 200 || body != viewer || h.Get("Content-Type") != "text/html; charset=utf-8" ||
-		!strings.HasPrefix(csp, "sandbox allow-scripts; ") || !strings.HasSuffix(csp, "frame-src "+base+url) {
+		!strings.HasPrefix(csp, "sandbox allow-scripts") || strings.Contains(csp, "allow-same-origin") || !strings.HasSuffix(csp, "frame-src "+base+url) {
 		t.Fatalf("shell: %d %q %v", code, body, h)
 	}
 	if code, h, body = get(url + "canvas.json"); code != 200 || body != plan || h.Get("Access-Control-Allow-Origin") != "*" {
@@ -1189,11 +1252,73 @@ func TestArtifactContentLinkDoc(t *testing.T) {
 		}
 		return resp.Header.Get("Content-Security-Policy")
 	}
-	if got := csp(url); !strings.HasPrefix(got, "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; ") {
+	if got := csp(url); !strings.HasPrefix(got, "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; ") || strings.Contains(got, "allow-same-origin") {
 		t.Fatalf("viewer: %s", got)
 	}
-	if got := csp(url + "doc.md"); !strings.HasPrefix(got, "sandbox allow-scripts; ") || strings.Contains(got, "allow-popups") {
+	if got := csp(url + "doc.md"); !strings.HasPrefix(got, "sandbox allow-scripts; ") || strings.Contains(got, "allow-popups") || strings.Contains(got, "allow-same-origin") {
 		t.Fatalf("doc.md: %s", got)
+	}
+}
+
+// TestArtifactContentLinkSandbox reads the /a/ reply of each kind of page:
+// a plain page, a React page, a doc, and a canvas. Each reply keeps the page
+// in an opaque origin: the CSP starts with sandbox allow-scripts and never
+// names allow-same-origin.
+func TestArtifactContentLinkSandbox(t *testing.T) {
+	_, base := startTestServerSeeded(t, api.Options{Elements: newElementsLibrary(t)}, nil)
+	wsDir := t.TempDir()
+	writeAgentFixture(t, wsDir)
+	wsID := addWorkspace(t, base, wsDir, "sandbox")
+	link := func(name string, files []any) string {
+		t.Helper()
+		code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": name, "files": files})
+		if code != 201 {
+			t.Fatalf("%s: put %d %v", name, code, m)
+		}
+		code, m, _ = doJSON(t, http.MethodPost, base+"/v1/artifacts/"+name+"/versions/latest/link?workspace="+wsID, map[string]any{})
+		if code != 200 {
+			t.Fatalf("%s: link %d %v", name, code, m)
+		}
+		url, _ := m["url"].(string)
+		return url
+	}
+	pages := []struct{ name, url string }{
+		{"plain", link("plain", []any{
+			map[string]any{"path": "index.html", "content": "<p>hi</p>"},
+			map[string]any{"path": "app.js", "content": "let a=1"},
+		})},
+		{"react", link("react", []any{map[string]any{"path": "App.jsx", "content": "export default function App() { return <p>hi</p>; }"}})},
+		{"doc", link("doc", []any{
+			map[string]any{"path": "trebi.json", "content": `{"type":"doc"}`},
+			map[string]any{"path": "doc.md", "content": "# Hi\n"},
+		})},
+		{"canvas", link("canvas", []any{
+			map[string]any{"path": "trebi.json", "content": `{"type":"canvas"}`},
+			map[string]any{"path": "canvas.json", "content": `{"title":"Plan","boards":{"boards/a.html":{"x":0,"y":0,"w":10,"h":10}}}`},
+			map[string]any{"path": "boards/a.html", "content": "<p>A</p>"},
+		})},
+	}
+	for _, p := range pages {
+		t.Run(p.name, func(t *testing.T) {
+			resp, err := http.Get(base + p.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			csp := resp.Header.Get("Content-Security-Policy")
+			if resp.StatusCode != 200 || !strings.HasPrefix(csp, "sandbox allow-scripts") || strings.Contains(csp, "allow-same-origin") {
+				t.Fatalf("%s: %d %q", p.url, resp.StatusCode, csp)
+			}
+		})
+	}
+	// A file of the page keeps the same isolation.
+	resp, err := http.Get(base + pages[0].url + "app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if csp := resp.Header.Get("Content-Security-Policy"); resp.StatusCode != 200 || !strings.HasPrefix(csp, "sandbox allow-scripts") || strings.Contains(csp, "allow-same-origin") {
+		t.Fatalf("app.js: %d %q", resp.StatusCode, csp)
 	}
 }
 

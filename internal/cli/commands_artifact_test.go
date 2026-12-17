@@ -209,6 +209,25 @@ func TestArtifactLink(t *testing.T) {
 	}
 }
 
+// TestArtifactLinkPrintsHostURL prints the host page of the link as well as
+// its content link.
+func TestArtifactLinkPrintsHostURL(t *testing.T) {
+	s := newArtifactServer(t)
+	s.status = http.StatusOK
+	s.reply = `{"url":"/a/tok.sig/","host_url":"/h/tok.sig/","entry":"index.html","expires_at":"2026-12-06T10:00:00Z"}`
+	out, err := runCLI(t, s.client(), "artifact", "link", "site@2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := s.srv.URL + "/a/tok.sig/\n" + s.srv.URL + "/h/tok.sig/\n"; out != want {
+		t.Fatalf("out %q, want %q", out, want)
+	}
+	out, err = runCLI(t, s.client(), "artifact", "link", "site", "--json")
+	if err != nil || !strings.Contains(out, `"host_url": "/h/tok.sig/"`) {
+		t.Fatalf("json %q err %v", out, err)
+	}
+}
+
 func newArtifactServer(t *testing.T) *artifactServer {
 	t.Helper()
 	s := &artifactServer{status: http.StatusCreated,

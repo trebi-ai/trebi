@@ -59,7 +59,9 @@ trebi artifact cat site@3 app.js         # print one file; -o <file> writes it
 
 ## Libraries and links
 
-A person opens a page through a content link, `/a/<cap>/`. The link holds a signed token for one version and works for 12 hours. Print one with `trebi artifact link site@3`. The link needs no login, so share it with care.
+A person opens a page through a content link, `/a/<cap>/`. The link holds a signed token for one version and works for 12 hours. Print one with `trebi artifact link site@3`; it prints the host link `/h/<cap>/` too. The link needs no login, so share it with care.
+
+The host page at `/h/<cap>/` frames the page and speaks to the bridge for it. It may call only the two bridge routes of that artifact: `/v1/artifacts/<id>/bridge` and `/v1/artifacts/<id>/bridge/confirm`. Its policy allows no other `/v1` route. The page in the frame keeps the sandbox of its content link and its opaque origin; the host page never gives it the origin of Trebi.
 
 The page runs in a sandbox with no origin. Use relative paths to load the other files of the bundle: `<script src="app.js">`, `<link href="styles.css">`, `<img src="assets/logo.svg">`.
 
