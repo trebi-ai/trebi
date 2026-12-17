@@ -109,7 +109,7 @@ const (
 )
 
 // ErrorCodes lists every error code of the protocol.
-var ErrorCodes = core.ErrorCodes
+var ErrorCodes = core.ErrorCodes //nolint:gochecknoglobals // module alias, read-only
 
 // Head is the part that every frame has. A reader decodes it first.
 type Head = core.Head

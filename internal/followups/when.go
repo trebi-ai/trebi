@@ -13,9 +13,9 @@ func ParseWhen(in, at string, now time.Time, loc *time.Location) (time.Time, err
 	in, at = strings.TrimSpace(in), strings.TrimSpace(at)
 	switch {
 	case in != "" && at != "":
-		return time.Time{}, fmt.Errorf("%w: Give --in or --at, not both.", ErrInvalid)
+		return time.Time{}, fmt.Errorf("%w: Give --in or --at, not both.", ErrInvalid) //nolint:staticcheck // user-facing sentence
 	case in == "" && at == "":
-		return time.Time{}, fmt.Errorf("%w: Give --in or --at, not both.", ErrInvalid)
+		return time.Time{}, fmt.Errorf("%w: Give --in or --at, not both.", ErrInvalid) //nolint:staticcheck // user-facing sentence
 	}
 	if loc == nil {
 		loc = time.UTC
@@ -35,10 +35,59 @@ func ParseWhen(in, at string, now time.Time, loc *time.Location) (time.Time, err
 		}
 		out = t.UTC()
 		if out.Before(now) {
-			return time.Time{}, fmt.Errorf("%w: That time is in the past.", ErrInvalid)
+			return time.Time{}, fmt.Errorf("%w: That time is in the past.", ErrInvalid) //nolint:staticcheck // user-facing sentence
 		}
 	}
 	return out.UTC(), nil
+}
+
+// ParseEvery parses an "every" value of a job trigger: a duration such as
+// 6h gives an interval; "day 09:00", "weekday 09:00", and "mon 09:00" give a
+// cron expression in loc.
+func ParseEvery(every string, loc *time.Location) (cron string, interval time.Duration, err error) {
+	every = strings.TrimSpace(every)
+	if every == "" {
+		return "", 0, fmt.Errorf("%w: every is empty", ErrInvalid)
+	}
+	if d, ok := unitDuration(every); ok {
+		return "", d, nil
+	}
+	if d, derr := time.ParseDuration(every); derr == nil {
+		if d <= 0 {
+			return "", 0, fmt.Errorf("%w: every must be positive", ErrInvalid)
+		}
+		return "", d, nil
+	}
+	fields := strings.Fields(every)
+	if len(fields) != 2 {
+		return "", 0, fmt.Errorf("%w: bad every %q", ErrInvalid, every)
+	}
+	hour, minute, cerr := parseClock(fields[1])
+	if cerr != nil {
+		return "", 0, fmt.Errorf("%w: bad every %q", ErrInvalid, every)
+	}
+	head := strings.ToLower(fields[0])
+	dow := ""
+	switch head {
+	case "day":
+		dow = "*"
+	case "weekday":
+		dow = "1-5"
+	default:
+		wd, ok := weekdays[head]
+		if !ok {
+			return "", 0, fmt.Errorf("%w: bad every %q", ErrInvalid, every)
+		}
+		dow = strconv.Itoa(int(wd))
+	}
+	spec := fmt.Sprintf("%d %d * * %s", minute, hour, dow)
+	if loc != nil {
+		name := loc.String()
+		if name != "" && name != "UTC" && name != "Local" {
+			spec = "CRON_TZ=" + name + " " + spec
+		}
+	}
+	return spec, 0, nil
 }
 
 func parseIn(in string) (time.Duration, error) {
@@ -111,10 +160,10 @@ func parseAt(at string, now time.Time, loc *time.Location) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("%w: bad time %q", ErrInvalid, at)
 	}
 	y, m, d := now.Date()
-	switch {
-	case head == "today":
+	switch head {
+	case "today":
 		return time.Date(y, m, d, hour, minute, 0, 0, loc), nil
-	case head == "tomorrow":
+	case "tomorrow":
 		next := time.Date(y, m, d, 0, 0, 0, 0, loc).AddDate(0, 0, 1)
 		return time.Date(next.Year(), next.Month(), next.Day(), hour, minute, 0, 0, loc), nil
 	}
@@ -143,53 +192,4 @@ func parseClock(s string) (int, int, error) {
 		return 0, 0, fmt.Errorf("bad clock")
 	}
 	return h, m, nil
-}
-
-// ParseEvery parses an "every" value of a job trigger: a duration such as
-// 6h gives an interval; "day 09:00", "weekday 09:00", and "mon 09:00" give a
-// cron expression in loc.
-func ParseEvery(every string, loc *time.Location) (cron string, interval time.Duration, err error) {
-	every = strings.TrimSpace(every)
-	if every == "" {
-		return "", 0, fmt.Errorf("%w: every is empty", ErrInvalid)
-	}
-	if d, ok := unitDuration(every); ok {
-		return "", d, nil
-	}
-	if d, derr := time.ParseDuration(every); derr == nil {
-		if d <= 0 {
-			return "", 0, fmt.Errorf("%w: every must be positive", ErrInvalid)
-		}
-		return "", d, nil
-	}
-	fields := strings.Fields(every)
-	if len(fields) != 2 {
-		return "", 0, fmt.Errorf("%w: bad every %q", ErrInvalid, every)
-	}
-	hour, minute, cerr := parseClock(fields[1])
-	if cerr != nil {
-		return "", 0, fmt.Errorf("%w: bad every %q", ErrInvalid, every)
-	}
-	head := strings.ToLower(fields[0])
-	dow := ""
-	switch {
-	case head == "day":
-		dow = "*"
-	case head == "weekday":
-		dow = "1-5"
-	default:
-		wd, ok := weekdays[head]
-		if !ok {
-			return "", 0, fmt.Errorf("%w: bad every %q", ErrInvalid, every)
-		}
-		dow = strconv.Itoa(int(wd))
-	}
-	spec := fmt.Sprintf("%d %d * * %s", minute, hour, dow)
-	if loc != nil {
-		name := loc.String()
-		if name != "" && name != "UTC" && name != "Local" {
-			spec = "CRON_TZ=" + name + " " + spec
-		}
-	}
-	return spec, 0, nil
 }

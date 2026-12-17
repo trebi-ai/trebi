@@ -18,28 +18,6 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
-func runFoldersCLI(t *testing.T, client *APIClient, args ...string) (string, error) {
-	t.Helper()
-	var buf bytes.Buffer
-	app := NewApp(Options{})
-	app.Writer = &buf
-	app.ErrWriter = &buf
-	prev := app.Before
-	app.Before = func(ctx context.Context, c *cli.Command) (context.Context, error) {
-		if prev != nil {
-			ctx, _ = prev(ctx, c)
-		}
-		st := appStateFor(c)
-		st.client = client
-		st.clientErr = nil
-		st.localClient = client
-		st.localClientErr = nil
-		return ctx, nil
-	}
-	err := app.Run(context.Background(), append([]string{"trebi"}, args...))
-	return buf.String(), err
-}
-
 func TestFoldersAddUsesCwd(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -94,29 +72,6 @@ func TestFoldersAddUsesCwd(t *testing.T) {
 	if !strings.Contains(out, "✓ Linked") || !strings.Contains(out, "New sessions get: pointer. Claude Code and Codex get it.") {
 		t.Fatalf("output:\n%s", out)
 	}
-}
-
-func runFolderHookCLI(t *testing.T, client *APIClient, input string, args ...string) (string, error) {
-	t.Helper()
-	var buf bytes.Buffer
-	app := NewApp(Options{})
-	app.Reader = strings.NewReader(input)
-	app.Writer = &buf
-	app.ErrWriter = &buf
-	prev := app.Before
-	app.Before = func(ctx context.Context, c *cli.Command) (context.Context, error) {
-		if prev != nil {
-			ctx, _ = prev(ctx, c)
-		}
-		st := appStateFor(c)
-		st.client = client
-		st.clientErr = nil
-		st.localClient = client
-		st.localClientErr = nil
-		return ctx, nil
-	}
-	err := app.Run(context.Background(), append([]string{"trebi"}, args...))
-	return buf.String(), err
 }
 
 func TestFolderHookClaudeOutput(t *testing.T) {
@@ -362,4 +317,49 @@ func TestFoldersLsShowsHome(t *testing.T) {
 	if strings.Contains(out, homeDir) {
 		t.Fatalf("home prefix not shortened:\n%s", out)
 	}
+}
+
+func runFoldersCLI(t *testing.T, client *APIClient, args ...string) (string, error) {
+	t.Helper()
+	var buf bytes.Buffer
+	app := NewApp(Options{})
+	app.Writer = &buf
+	app.ErrWriter = &buf
+	prev := app.Before
+	app.Before = func(ctx context.Context, c *cli.Command) (context.Context, error) {
+		if prev != nil {
+			ctx, _ = prev(ctx, c)
+		}
+		st := appStateFor(c)
+		st.client = client
+		st.clientErr = nil
+		st.localClient = client
+		st.localClientErr = nil
+		return ctx, nil
+	}
+	err := app.Run(context.Background(), append([]string{"trebi"}, args...))
+	return buf.String(), err
+}
+
+func runFolderHookCLI(t *testing.T, client *APIClient, input string, args ...string) (string, error) {
+	t.Helper()
+	var buf bytes.Buffer
+	app := NewApp(Options{})
+	app.Reader = strings.NewReader(input)
+	app.Writer = &buf
+	app.ErrWriter = &buf
+	prev := app.Before
+	app.Before = func(ctx context.Context, c *cli.Command) (context.Context, error) {
+		if prev != nil {
+			ctx, _ = prev(ctx, c)
+		}
+		st := appStateFor(c)
+		st.client = client
+		st.clientErr = nil
+		st.localClient = client
+		st.localClientErr = nil
+		return ctx, nil
+	}
+	err := app.Run(context.Background(), append([]string{"trebi"}, args...))
+	return buf.String(), err
 }

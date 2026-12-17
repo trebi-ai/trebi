@@ -17,39 +17,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
-func openFollowUpPlane(t *testing.T, opts daemon.Options, agentBody string) (*daemon.ControlPlane, *store.Store, string, workspaces.JobRow, context.Context) {
-	t.Helper()
-	dir := t.TempDir()
-	home.SetBase(dir)
-	t.Setenv("TREBI_HOME", dir)
-	t.Setenv("TREBI_FAKE_HARNESS", "1")
-	t.Cleanup(func() { home.SetBase("") })
-	wsPath := filepath.Join(dir, "ws")
-	if agentBody == "" {
-		agentBody = "---\ndescription: A.\nharness: fake\n---\n\nA.\n"
-	}
-	writeFileAt(t, filepath.Join(wsPath, "agents", "a", "AGENT.md"), agentBody)
-	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	cp := daemon.New(st, opts)
-	ctx := context.Background()
-	ws, err := cp.Workspaces.Add(ctx, wsPath, "follow-ws")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cp.Workspaces.RebuildIndex(ctx, ws); err != nil {
-		t.Fatal(err)
-	}
-	row, err := cp.Workspaces.JobByName(ctx, ws.ID, "a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cp, st, ws.ID, *row, ctx
-}
-
 func TestFollowUpFiresAgentWake(t *testing.T) {
 	clock := newTestClock()
 	cp, st, wsID, agent, ctx := openFollowUpPlane(t, daemon.Options{Now: clock.Now}, "")
@@ -322,4 +289,37 @@ func TestFollowUpNewTrace(t *testing.T) {
 	if turn.TraceID != run.TraceID {
 		t.Fatalf("turn trace=%q run trace=%q", turn.TraceID, run.TraceID)
 	}
+}
+
+func openFollowUpPlane(t *testing.T, opts daemon.Options, agentBody string) (*daemon.ControlPlane, *store.Store, string, workspaces.JobRow, context.Context) {
+	t.Helper()
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Setenv("TREBI_FAKE_HARNESS", "1")
+	t.Cleanup(func() { home.SetBase("") })
+	wsPath := filepath.Join(dir, "ws")
+	if agentBody == "" {
+		agentBody = "---\ndescription: A.\nharness: fake\n---\n\nA.\n"
+	}
+	writeFileAt(t, filepath.Join(wsPath, "agents", "a", "AGENT.md"), agentBody)
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cp := daemon.New(st, opts)
+	ctx := context.Background()
+	ws, err := cp.Workspaces.Add(ctx, wsPath, "follow-ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.Workspaces.RebuildIndex(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	row, err := cp.Workspaces.JobByName(ctx, ws.ID, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cp, st, ws.ID, *row, ctx
 }

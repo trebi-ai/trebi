@@ -165,7 +165,7 @@ func (s *Service) WithClock(now func() time.Time) *Service {
 }
 
 // Add records a waiting follow-up that starts an agent wake at DueAt.
-func (s *Service) Add(ctx context.Context, o AddOpts) (FollowUp, error) {
+func (s *Service) Add(ctx context.Context, o AddOpts) (FollowUp, error) { //nolint:gocyclo // one branch per validated field
 	o.Text = strings.TrimSpace(o.Text)
 	if n := utf8.RuneCountInString(o.Text); n == 0 || n > maxTextRunes {
 		return FollowUp{}, fmt.Errorf("%w: text takes 1 to %d characters, got %d", ErrInvalid, maxTextRunes, n)
@@ -191,7 +191,7 @@ func (s *Service) Add(ctx context.Context, o AddOpts) (FollowUp, error) {
 	}
 	now := s.now().UTC()
 	if o.DueAt.IsZero() || o.DueAt.Before(now.Add(-time.Minute)) {
-		return FollowUp{}, fmt.Errorf("%w: That time is in the past.", ErrInvalid)
+		return FollowUp{}, fmt.Errorf("%w: That time is in the past.", ErrInvalid) //nolint:staticcheck // user-facing sentence
 	}
 	if o.TimeZone == "" {
 		o.TimeZone = s.zone()
@@ -237,16 +237,6 @@ func (s *Service) Add(ctx context.Context, o AddOpts) (FollowUp, error) {
 	return s.Get(ctx, id)
 }
 
-// zone is the default timezone of the service.
-func (s *Service) zone() string {
-	if s.defaultTZ != nil {
-		if z := strings.TrimSpace(s.defaultTZ()); z != "" {
-			return z
-		}
-	}
-	return "UTC"
-}
-
 // Get returns one follow-up.
 func (s *Service) Get(ctx context.Context, id string) (FollowUp, error) {
 	return s.one(ctx, s.st.DB(), `f.id = ?`, id)
@@ -254,7 +244,7 @@ func (s *Service) Get(ctx context.Context, id string) (FollowUp, error) {
 
 // List returns the follow-ups of o, ordered by due_at then id, and the page
 // token of the next page ("" on the last page).
-func (s *Service) List(ctx context.Context, o ListOpts) ([]FollowUp, string, error) {
+func (s *Service) List(ctx context.Context, o ListOpts) ([]FollowUp, string, error) { //nolint:gocyclo // one branch per list filter
 	conds := []string{"1=1"}
 	var args []any
 	if o.WorkspaceID != "" {
@@ -331,7 +321,7 @@ func (s *Service) Edit(ctx context.Context, id string, o EditOpts) (FollowUp, er
 		d := o.DueAt.UTC()
 		now := s.now().UTC()
 		if d.IsZero() || d.Before(now.Add(-time.Minute)) {
-			return FollowUp{}, fmt.Errorf("%w: That time is in the past.", ErrInvalid)
+			return FollowUp{}, fmt.Errorf("%w: That time is in the past.", ErrInvalid) //nolint:staticcheck // user-facing sentence
 		}
 		due = &d
 	}
@@ -502,6 +492,16 @@ func (s *Service) CountWaiting(ctx context.Context, workspaceID string) (int, er
 		return 0, fmt.Errorf("follow-up count: %w", err)
 	}
 	return n, nil
+}
+
+// zone is the default timezone of the service.
+func (s *Service) zone() string {
+	if s.defaultTZ != nil {
+		if z := strings.TrimSpace(s.defaultTZ()); z != "" {
+			return z
+		}
+	}
+	return "UTC"
 }
 
 // write runs one mutation of a follow-up and appends its bus frame in one

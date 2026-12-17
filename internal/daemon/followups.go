@@ -47,7 +47,7 @@ func (c *ControlPlane) followUpTicker(ctx context.Context) {
 // FireFollowUps claims the due follow-ups and fires each one as an agent
 // wake. At start, a row due before the process started is missed: it runs
 // once or is skipped with reason missed. It returns the count of fired rows.
-func (c *ControlPlane) FireFollowUps(ctx context.Context, now time.Time, atStart bool) (int, error) {
+func (c *ControlPlane) FireFollowUps(ctx context.Context, now time.Time, atStart bool) (int, error) { //nolint:gocyclo // one branch per follow-up outcome
 	if c.FollowUps == nil {
 		return 0, nil
 	}

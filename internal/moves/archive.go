@@ -178,6 +178,7 @@ var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written in
 	{"pauses", "pauses hold the runs of one machine"},
 	{"pause_misses", "pauses hold the runs of one machine"},
 	{"folder_links", "folder links are per machine"},
+	{"folder_sessions", "session counts are per machine"},
 	{"machines", "the machine list of the source"},
 	{"machine_links", "links are per machine"},
 	{"mobile_clients", "phones pair with one machine"},

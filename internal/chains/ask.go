@@ -515,7 +515,7 @@ type FollowUpCaller struct {
 // MayFollowUp reports whether the caller may add a follow-up for target. It
 // reuses the refusal rules of an ask but has no hop, no cycle check, and no
 // pair rate. A job run may not add a follow-up.
-func (s *Service) MayFollowUp(ctx context.Context, caller FollowUpCaller, target workspaces.TeamAgent) error {
+func (s *Service) MayFollowUp(ctx context.Context, caller FollowUpCaller, target workspaces.TeamAgent) error { //nolint:gocyclo // one branch per caller and target kind
 	actor := strings.ToLower(strings.TrimSpace(caller.Actor))
 	kind := strings.ToLower(strings.TrimSpace(caller.Kind))
 	isJob := actor == EndJob || kind == EndJob

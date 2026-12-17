@@ -14,64 +14,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/folders"
 )
 
-func newTestApps(t *testing.T, o folders.AppsOptions) *folders.Apps {
-	t.Helper()
-	if o.Exe == "" {
-		o.Exe = "/usr/local/bin/trebi"
-	}
-	apps, err := folders.NewApps(o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return apps
-}
-
-func findApp(t *testing.T, list []folders.App, name folders.AppName) folders.App {
-	t.Helper()
-	for _, app := range list {
-		if app.Name == name {
-			return app
-		}
-	}
-	t.Fatalf("app %s not in list %+v", name, list)
-	return folders.App{}
-}
-
-func hookGroups(t *testing.T, path, event string) []json.RawMessage {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var root struct {
-		Hooks map[string][]json.RawMessage `json:"hooks"`
-	}
-	if err := json.Unmarshal(data, &root); err != nil {
-		t.Fatal(err)
-	}
-	return root.Hooks[event]
-}
-
-func hookCommands(t *testing.T, path, event string) []string {
-	t.Helper()
-	groups := hookGroups(t, path, event)
-	var out []string
-	for _, raw := range groups {
-		var g struct {
-			Hooks []struct {
-				Command string `json:"command"`
-			} `json:"hooks"`
-		}
-		if err := json.Unmarshal(raw, &g); err != nil {
-			t.Fatal(err)
-		}
-		for _, h := range g.Hooks {
-			out = append(out, h.Command)
-		}
-	}
-	return out
-}
-
 const claudeOtherFixture = `{
   "theme": "dark",
   "hooks": {
@@ -620,4 +562,62 @@ func TestFolderLinksRepairPrompt(t *testing.T) {
 	if cmds := hookCommands(t, filepath.Join(dir, "settings.json"), "UserPromptSubmit"); len(cmds) != 0 {
 		t.Fatalf("UserPromptSubmit after pointer set = %v", cmds)
 	}
+}
+
+func newTestApps(t *testing.T, o folders.AppsOptions) *folders.Apps {
+	t.Helper()
+	if o.Exe == "" {
+		o.Exe = "/usr/local/bin/trebi"
+	}
+	apps, err := folders.NewApps(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return apps
+}
+
+func findApp(t *testing.T, list []folders.App, name folders.AppName) folders.App {
+	t.Helper()
+	for _, app := range list {
+		if app.Name == name {
+			return app
+		}
+	}
+	t.Fatalf("app %s not in list %+v", name, list)
+	return folders.App{}
+}
+
+func hookGroups(t *testing.T, path, event string) []json.RawMessage {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root struct {
+		Hooks map[string][]json.RawMessage `json:"hooks"`
+	}
+	if err := json.Unmarshal(data, &root); err != nil {
+		t.Fatal(err)
+	}
+	return root.Hooks[event]
+}
+
+func hookCommands(t *testing.T, path, event string) []string {
+	t.Helper()
+	groups := hookGroups(t, path, event)
+	var out []string
+	for _, raw := range groups {
+		var g struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		}
+		if err := json.Unmarshal(raw, &g); err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range g.Hooks {
+			out = append(out, h.Command)
+		}
+	}
+	return out
 }

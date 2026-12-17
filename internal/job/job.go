@@ -281,7 +281,7 @@ func (t TriggerYAML) removedKey() error {
 	case t.Enabled != nil:
 		return fmt.Errorf(`trigger key "enabled" is removed; use "disabled: true"`)
 	case t.FollowupPrompt != "":
-		return fmt.Errorf(`followup_prompt is now continue_prompt.`)
+		return fmt.Errorf(`followup_prompt is now continue_prompt.`) //nolint:staticcheck // user-facing sentence
 	}
 	return nil
 }
@@ -1026,7 +1026,7 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		return parseFail(filePath, data, hash, fmt.Errorf("parsing frontmatter in %s: %w", filePath, err))
 	}
 	if fm.FollowupPrompt != "" {
-		return parseFail(filePath, data, hash, errors.New("followup_prompt is now continue_prompt."))
+		return parseFail(filePath, data, hash, errors.New("followup_prompt is now continue_prompt.")) //nolint:staticcheck // user-facing sentence
 	}
 
 	// An agent name: that differs from the folder basename is a validation

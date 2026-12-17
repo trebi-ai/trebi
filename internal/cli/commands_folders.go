@@ -216,7 +216,7 @@ func runFoldersRemove(_ context.Context, c *cli.Command) error {
 	return nil
 }
 
-func runFoldersApps(_ context.Context, c *cli.Command) error {
+func runFoldersApps(_ context.Context, c *cli.Command) error { //nolint:gocyclo // one branch per flag combination
 	app := strings.TrimSpace(c.Args().Get(0))
 	onFlag, offFlag := c.Bool("on"), c.Bool("off")
 	if onFlag && offFlag {
@@ -272,7 +272,7 @@ func runFoldersApps(_ context.Context, c *cli.Command) error {
 
 // runFoldersHook is the hidden session start step of Claude Code and Codex.
 // It prints nothing and exits 0 on any error.
-func runFoldersHook(_ context.Context, c *cli.Command) error {
+func runFoldersHook(_ context.Context, c *cli.Command) error { //nolint:gocyclo // one branch per app and hook event
 	app := folders.AppName(strings.TrimSpace(c.String("app")))
 	if app != folders.AppClaude && app != folders.AppCodex {
 		return nil
@@ -533,10 +533,10 @@ func findOwnFolderLink(c *cli.Command, client *APIClient, arg string) (map[strin
 		}
 	}
 	if bestPath != "" {
-		return nil, fmt.Errorf("This folder has no own link. It uses the link of %s. Run the command there, or add a link here.",
+		return nil, fmt.Errorf("This folder has no own link. It uses the link of %s. Run the command there, or add a link here.", //nolint:staticcheck // user-facing sentence
 			folders.DisplayPath(bestPath))
 	}
-	return nil, errors.New("This folder has no link. Add one with trebi workspace folders add -w <ws> --agent <agent>.")
+	return nil, errors.New("This folder has no link. Add one with trebi workspace folders add -w <ws> --agent <agent>.") //nolint:staticcheck // user-facing sentence
 }
 
 func folderLookupPath(arg string) (string, error) {

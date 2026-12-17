@@ -13,39 +13,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/journal"
 )
 
-func testAgentID(t *testing.T, f *fixture, name string) string {
-	t.Helper()
-	var id string
-	if err := f.st.DB().QueryRow(`SELECT id FROM job_index WHERE workspace_id=? AND name=? AND kind='agent' AND retired_at IS NULL`,
-		f.ws1.ID, name).Scan(&id); err != nil {
-		t.Fatalf("agent %s: %v", name, err)
-	}
-	return id
-}
-
-func addTestLink(t *testing.T, f *fixture, path, agent string, level folders.Context) folders.Link {
-	t.Helper()
-	link, err := f.svc.Add(context.Background(), f.ws1.ID, folders.AddInput{Path: path, Agent: agent, Context: level})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return link
-}
-
-func writeMemory(t *testing.T, f *fixture, agent, body string) {
-	t.Helper()
-	writeFile(t, filepath.Join(f.ws1.Path, "agents", agent, "MEMORY.md"), body)
-}
-
-func addNote(t *testing.T, f *fixture, ownerID, text string, at time.Time) {
-	t.Helper()
-	if _, err := f.jr.Append(context.Background(), journal.Entry{
-		WorkspaceID: f.ws1.ID, OwnerID: ownerID, Kind: journal.KindDone, Text: text, At: at,
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestResolveLongestPrefix(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
@@ -263,15 +230,6 @@ func TestResolveArchivedWorkspace(t *testing.T) {
 	}
 }
 
-func countFolderSessions(t *testing.T, f *fixture, folderID string) int {
-	t.Helper()
-	var n int
-	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM folder_sessions WHERE folder_id=?`, folderID).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
 func TestResolveCountsStart(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t)
@@ -328,4 +286,46 @@ func TestResolveDetail(t *testing.T) {
 	if res.MatchExample != want {
 		t.Fatalf("match example:\n%s\nwant:\n%s", res.MatchExample, want)
 	}
+}
+
+func testAgentID(t *testing.T, f *fixture, name string) string {
+	t.Helper()
+	var id string
+	if err := f.st.DB().QueryRow(`SELECT id FROM job_index WHERE workspace_id=? AND name=? AND kind='agent' AND retired_at IS NULL`,
+		f.ws1.ID, name).Scan(&id); err != nil {
+		t.Fatalf("agent %s: %v", name, err)
+	}
+	return id
+}
+
+func addTestLink(t *testing.T, f *fixture, path, agent string, level folders.Context) folders.Link {
+	t.Helper()
+	link, err := f.svc.Add(context.Background(), f.ws1.ID, folders.AddInput{Path: path, Agent: agent, Context: level})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return link
+}
+
+func writeMemory(t *testing.T, f *fixture, agent, body string) {
+	t.Helper()
+	writeFile(t, filepath.Join(f.ws1.Path, "agents", agent, "MEMORY.md"), body)
+}
+
+func addNote(t *testing.T, f *fixture, ownerID, text string, at time.Time) {
+	t.Helper()
+	if _, err := f.jr.Append(context.Background(), journal.Entry{
+		WorkspaceID: f.ws1.ID, OwnerID: ownerID, Kind: journal.KindDone, Text: text, At: at,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func countFolderSessions(t *testing.T, f *fixture, folderID string) int {
+	t.Helper()
+	var n int
+	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM folder_sessions WHERE folder_id=?`, folderID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

@@ -107,14 +107,6 @@ func followUpShortID(id string) string {
 	return prefix + "_" + strings.ToUpper(rest)
 }
 
-func followUpDueLocal(v string) time.Time {
-	t, err := time.Parse(time.RFC3339Nano, v)
-	if err != nil {
-		t, _ = time.Parse(time.RFC3339, v)
-	}
-	return t.Local()
-}
-
 func followUpRel(due time.Time) string {
 	d := time.Until(due)
 	if d <= 0 {

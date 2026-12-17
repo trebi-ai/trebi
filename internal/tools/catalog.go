@@ -1660,7 +1660,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				e.Samples = []Input{{}}
 				return e
 			}(),
-			"folder_resolve": act("GET /v1/linked-folders/resolve", Input{"path": "/tmp/reports"}, func(in Input) (request.HTTPRequest, error) {
+			"folder_resolve": act("GET /v1/linked-folders/resolve", Input{"path": "/tmp/reports"}, func(in Input) (request.HTTPRequest, error) { //nolint:dupl // same input fields as folder_set
 				path, err := in.reqStr("path")
 				if err != nil {
 					return request.HTTPRequest{}, err
@@ -1698,7 +1698,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildFolderAdd(id, request.FolderSpec{Path: path, Agent: agent, Context: contextLevel}), nil
 			}),
-			"folder_set": act("PATCH /v1/workspaces/{id}/linked-folders/{fid}", Input{"id": "ws1", "folder": "fld_1", "context": "matches"}, func(in Input) (request.HTTPRequest, error) {
+			"folder_set": act("PATCH /v1/workspaces/{id}/linked-folders/{fid}", Input{"id": "ws1", "folder": "fld_1", "context": "matches"}, func(in Input) (request.HTTPRequest, error) { //nolint:dupl // same input fields as folder_resolve
 				id, err := in.reqStr("id")
 				if err != nil {
 					return request.HTTPRequest{}, err
