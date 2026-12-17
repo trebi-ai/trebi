@@ -25,7 +25,7 @@ type Visor interface {
 	SetHarnessAuth(ctx context.Context, name string, mode agentvisor.AuthMode) (agentvisor.Harness, error)
 	SetHarnessUpdates(ctx context.Context, name string, mode agentvisor.UpdateMode, version string) (agentvisor.Harness, error)
 	CheckHarnesses(ctx context.Context) error
-	HarnessLimits(ctx context.Context, name string) (agentvisor.Limits, error)
+	HarnessAccount(ctx context.Context, name string) (agentvisor.Account, error)
 	LoginHarness(ctx context.Context, name string, spec agentvisor.LoginSpec) (agentvisor.Login, error)
 	HarnessLogin(ctx context.Context, name string) (agentvisor.Login, error)
 	HarnessLoginCode(ctx context.Context, name, code string) (agentvisor.Login, error)
@@ -141,19 +141,19 @@ func (s *Service) ReadLimits(ctx context.Context, name string) (agentwire.Limits
 	if err != nil {
 		return agentwire.Limits{}, err
 	}
-	got, err := v.HarnessLimits(ctx, name)
+	got, err := v.HarnessAccount(ctx, name)
 	switch {
-	case errors.Is(err, agentvisor.ErrLimitsUnavailable):
-		return agentwire.Limits{}, fmt.Errorf("%s: %w", name, ErrLimitsUnavailable)
 	case errors.Is(err, agentvisor.ErrUnsupported):
 		return agentwire.Limits{}, fmt.Errorf("%s: %w", name, ErrLimitsUnsupported)
 	case errors.Is(err, agentvisor.ErrNotFound):
 		return agentwire.Limits{}, fmt.Errorf("%s: %w", name, ErrNotFound)
 	case err != nil:
 		return agentwire.Limits{}, err
+	case got.Limits == nil:
+		return agentwire.Limits{}, fmt.Errorf("%s: %w", name, ErrLimitsUnavailable)
 	}
-	out := agentwire.Limits{Plan: got.Plan, Rejected: got.Rejected}
-	for _, w := range got.Windows {
+	out := agentwire.Limits{Plan: got.Plan, Rejected: got.Limits.Rejected}
+	for _, w := range got.Limits.Windows {
 		out.Windows = append(out.Windows, agentwire.LimitWindow{
 			Key: w.Key, Scope: w.Scope, Minutes: w.Minutes, UsedPercent: w.UsedPercent, Below: w.Below, ResetsAt: w.ResetsAt,
 		})
