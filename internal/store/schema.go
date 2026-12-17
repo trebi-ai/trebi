@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 102
+const SchemaVersion = 103
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -440,6 +440,8 @@ func migrations() []string {
 			updated_at     TEXT NOT NULL
 		);
 		CREATE UNIQUE INDEX template_installs_key ON template_installs(workspace_id, name);`,
+		// 103: rename event_queue.follow_up to continues. The old name meant a continuation of an open conversation.
+		`ALTER TABLE event_queue RENAME COLUMN follow_up TO continues;`,
 	}
 }
 

@@ -1004,13 +1004,13 @@ func (s *Service) dispatchTrigger(ctx context.Context, ev eventRecord, t cachedT
 			return
 		}
 	}
-	in.FollowUp = open || via.FollowUp
+	in.Continues = open || via.Continues
 	g := GateFor(tr, ev.connector).WithInputs(j, tr)
 	if via.Force {
 		g.Match = ""
 	}
 	res := g.Eval(ctx, in, ev.payload)
-	res.FollowUp = open
+	res.Continues = open
 	if !res.Matched {
 		s.insertOutcome(ctx, ev, row, tr.Route, failedOutcome(res), via, "", res.Error)
 		return
@@ -1050,7 +1050,7 @@ func (s *Service) enqueueMatched(ctx context.Context, ev eventRecord, t cachedTr
 		Kind:            row.Kind,
 		RouteID:         tr.Route,
 		ConversationKey: key,
-		FollowUp:        res.FollowUp,
+		Continues:       res.Continues,
 		EventID:         ev.id,
 		EventRaw:        ev.raw,
 		Vars:            vars,

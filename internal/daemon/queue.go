@@ -335,13 +335,13 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 	if batch != nil {
 		prompt = batch.prompt(j.Prompt, kind)
 	}
-	var followUp *runs.FollowUp
-	if item.FollowUp && kind == runs.KindJob {
-		followUp = c.followUp(ctx, item, j)
-		prompt = followUp.Text
+	var continuation *runs.Continuation
+	if item.Continues && kind == runs.KindJob {
+		continuation = c.continuation(ctx, item, j)
+		prompt = continuation.Text
 	}
 	coalesceText := prompt
-	if kind == runs.KindJob && followUp == nil && batch == nil && item.EventID != "" && item.Vars["text"] != "" {
+	if kind == runs.KindJob && continuation == nil && batch == nil && item.EventID != "" && item.Vars["text"] != "" {
 		// A live or continued session has the job prompt; it gets only the message.
 		coalesceText = c.messageText(ctx, item)
 	}
@@ -497,7 +497,7 @@ func (c *ControlPlane) dispatchLane(ctx context.Context, l lane) {
 		// A message of a conversation goes into its live run (plan A.6).
 		Conversation: convKey != "",
 		ContinueMS:   d.ContinueMS,
-		FollowUp:     followUp,
+		Continuation: continuation,
 		IfRunning:    d.IfRunning,
 		Env:          d.Env,
 		Effort:       d.Effort,
@@ -1321,17 +1321,17 @@ func (c *ControlPlane) harnessBlocked(ctx context.Context, harness string) dispa
 
 // The texts of a follow-up (plan A.11, A.16).
 const (
-	followUpTemplate = "New message in this conversation from {{sender}}:\n\n{{text}}"
-	reactionTemplate = "{{sender}} reacted {{text}} to message {{reply_to}}"
-	lookupLine       = "Earlier messages: connection {{connection}}, room {{room}}, thread {{thread}}. Read more with the history command of the connector."
-	recapN           = 20
-	recapCut         = 500
+	continuationTemplate = "New message in this conversation from {{sender}}:\n\n{{text}}"
+	reactionTemplate     = "{{sender}} reacted {{text}} to message {{reply_to}}"
+	lookupLine           = "Earlier messages: connection {{connection}}, room {{room}}, thread {{thread}}. Read more with the history command of the connector."
+	recapN               = 20
+	recapCut             = 500
 )
 
-// followUp builds the texts of a follow-up item. A resumed session gets the
+// continuation builds the texts of a continuation item. A resumed session gets the
 // message and the lookup line. A fresh session also gets the job prompt with
 // the vars of the first run, and a recap of the stored messages.
-func (c *ControlPlane) followUp(ctx context.Context, item *dispatch.QueueItem, j *job.Job) *runs.FollowUp {
+func (c *ControlPlane) continuation(ctx context.Context, item *dispatch.QueueItem, j *job.Job) *runs.Continuation {
 	msg := c.messageText(ctx, item)
 	tmpl := lookupLine
 	if item.Vars["thread"] == "" {
@@ -1340,7 +1340,7 @@ func (c *ControlPlane) followUp(ctx context.Context, item *dispatch.QueueItem, j
 	lookup := fillTemplate(tmpl, item.Vars)
 	first, err := c.Runs.FirstTriggerVars(ctx, item.WorkspaceID, item.JobID, item.ConversationKey)
 	if err != nil {
-		c.log.Warn("follow-up first vars", "queue_id", item.ID, "error", err)
+		c.log.Warn("continuation first vars", "queue_id", item.ID, "error", err)
 	}
 	if first == nil {
 		first = item.Vars
@@ -1350,7 +1350,7 @@ func (c *ControlPlane) followUp(ctx context.Context, item *dispatch.QueueItem, j
 		parts = append(parts, recap)
 	}
 	parts = append(parts, lookup, msg)
-	return &runs.FollowUp{Text: msg + "\n\n" + lookup, FreshPrompt: strings.Join(parts, "\n\n")}
+	return &runs.Continuation{Text: msg + "\n\n" + lookup, FreshPrompt: strings.Join(parts, "\n\n")}
 }
 
 // messageText is the text of the channel event of item for a session that
@@ -1360,7 +1360,7 @@ func (c *ControlPlane) messageText(ctx context.Context, item *dispatch.QueueItem
 	_ = c.Store.DB().QueryRowContext(ctx, `SELECT COALESCE(event_type,''), instance, COALESCE(raw_json,'') FROM events WHERE id=?`,
 		item.EventID).Scan(&typ, &instance, &raw) // a missing row is a plain message
 	if typ != "reaction" {
-		msg := fillTemplate(followUpTemplate, item.Vars)
+		msg := fillTemplate(continuationTemplate, item.Vars)
 		if meta := channelMeta(item); meta != "" {
 			msg += "\n\n" + meta
 		}

@@ -96,6 +96,28 @@ func TestParseCanonical(t *testing.T) {
 	}
 }
 
+// TestContinuePromptKey proves that continue_prompt is the prompt key.
+func TestContinuePromptKey(t *testing.T) {
+	t.Parallel()
+	j, err := job.ParseBytes("/ws/demo/JOB.md", []byte("---\ncontinue_prompt: Follow up soon.\n---\nBody\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.ContinuePrompt != "Follow up soon." {
+		t.Fatalf("continue_prompt=%q", j.ContinuePrompt)
+	}
+}
+
+// TestOldFollowupPromptKeyRefused proves that the old key is an error that
+// names the new key.
+func TestOldFollowupPromptKeyRefused(t *testing.T) {
+	t.Parallel()
+	_, err := job.ParseBytes("/ws/demo/JOB.md", []byte("---\nfollowup_prompt: Follow up soon.\n---\nBody\n"))
+	if err == nil || !strings.Contains(err.Error(), "followup_prompt is now continue_prompt.") {
+		t.Fatalf("err = %v, want the new key name", err)
+	}
+}
+
 // TestParseNotify pins the route forms: unset is nil (inherit), an empty
 // list is set (no notification), and the old channel list is an error.
 func TestParseNotify(t *testing.T) {

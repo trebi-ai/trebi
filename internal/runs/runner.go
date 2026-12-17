@@ -201,9 +201,9 @@ type LaunchOpts struct {
 	ContinueMS int64
 	// BypassOverlap launches next to a live run. Only resume paths set it.
 	BypassOverlap bool
-	// FollowUp continues the newest run of the conversation with no time
+	// Continuation continues the newest run of the conversation with no time
 	// limit when ContinueMS is 0 (plan A.11). It replaces Prompt.
-	FollowUp *FollowUp
+	Continuation *Continuation
 	// Files are written to home.RunDir(ID) just before the launch, by file
 	// name. A skipped or coalesced launch writes none. They need ID.
 	Files map[string][]byte
@@ -217,8 +217,8 @@ type LaunchOpts struct {
 	cfg *config.Config
 }
 
-// FollowUp is a message that continues a conversation (plan A.11).
-type FollowUp struct {
+// Continuation is a message that continues a conversation (plan A.11).
+type Continuation struct {
 	Text        string // the prompt when the session resumes
 	FreshPrompt string // the prompt when the launch starts a new session
 }
@@ -444,10 +444,10 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 		opts.MaxDurationMS = defaultMaxDurationMS(opts.cfg)
 	}
 	var fallback map[string]string
-	if opts.Conversation && opts.ResumeSessionID == "" && (opts.ContinueMS > 0 || opts.FollowUp != nil) {
+	if opts.Conversation && opts.ResumeSessionID == "" && (opts.ContinueMS > 0 || opts.Continuation != nil) {
 		fallback = s.continueConversation(ctx, &opts)
 	}
-	if f := opts.FollowUp; f != nil {
+	if f := opts.Continuation; f != nil {
 		opts.Prompt = f.FreshPrompt
 		if opts.ResumeSessionID != "" {
 			opts.Prompt = f.Text

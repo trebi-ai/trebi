@@ -180,7 +180,7 @@ A job route with `replies: continue` keeps each conversation of a connector in o
 
 A job route with `chat: reply` and `rooms` answers in the chat of those rooms as its owner agent. The owner agent stops answering there, and `connector dependents` still lists both. See `trebi guide routing`.
 
-A reply chain needs the `replies` channel feature: the adapter sets `reply_to` on a quoted reply. A follow-up run reads older messages with the history command of the connector (for example `discord-cli message list <channel_id>`). The daemon puts the connection, room, and thread in the prompt.
+A reply chain needs the `replies` channel feature: the adapter sets `reply_to` on a quoted reply. A continuation run reads older messages with the history command of the connector (for example `discord-cli message list <channel_id>`). The daemon puts the connection, room, and thread in the prompt.
 
 ## Registry
 
@@ -335,7 +335,7 @@ trebi rules fire --connector slack --job ops/my-job --workspace reports --match 
 
 `--event-file` is **local only**; remote: pass `event` in input. `rules test` only evaluates. `rules fire` evaluates and enqueues on a match.
 
-Test the filters of a route against stored events. The checks run in route order: `--room` (the rooms the route takes), `--allowlist` (the senders), `--from` (`people`, `bots`, or `anyone`), `--contains` (repeatable; the text must hold one entry), extract, then match. `--match` is optional. The result names the `stage` that stopped the event: `room`, `sender`, `from`, `contains`, `extract`, or `match`. On a match, `vars` holds the built-in vars of the event plus the extract vars. `--replies continue` sets `conversation_key` to the key of a job with `replies: continue`. Add `--job` (and `--workspace`) with `--replies continue` to test as that job: an event in an open conversation of the job gets `follow_up` true and skips `from`, `contains`, and match. A bot message in an open conversation stops at `from`. Without `--job`, the test treats each event as the first message of its conversation.
+Test the filters of a route against stored events. The checks run in route order: `--room` (the rooms the route takes), `--allowlist` (the senders), `--from` (`people`, `bots`, or `anyone`), `--contains` (repeatable; the text must hold one entry), extract, then match. `--match` is optional. The result names the `stage` that stopped the event: `room`, `sender`, `from`, `contains`, `extract`, or `match`. On a match, `vars` holds the built-in vars of the event plus the extract vars. `--replies continue` sets `conversation_key` to the key of a job with `replies: continue`. Add `--job` (and `--workspace`) with `--replies continue` to test as that job: an event in an open conversation of the job gets `continues` true and skips `from`, `contains`, and match. A bot message in an open conversation stops at `from`. Without `--job`, the test treats each event as the first message of its conversation.
 
 ```bash
 trebi rules test --event-id <event-id> --room 120363430107848596@g.us --match "event.type === 'message'" --json

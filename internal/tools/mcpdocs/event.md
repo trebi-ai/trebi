@@ -61,7 +61,7 @@ Move the whole conversation of an event to another route, or to nobody. Later re
 - `ignore` (boolean, optional): with `to: nobody`, run nothing and give the decision no feedback.
 
 ### rules_test
-Evaluate one event trigger against one event. No rule is recorded. The checks run in trigger order: `types`, `rooms`, `allowlist`, `from`, `contains`, `extract`, `match`, then `inputs`. The reply carries `matched`, `stage` (the check that stopped the event: `type`, `room`, `sender`, `from`, `contains`, `extract`, `match`, or `inputs`; empty on a match), `inputs` and `missing` (with `job`, on a match: the filled inputs, name to `{value, source}`, and the required inputs with no value), `follow_up` (true when the event continues an open conversation of `job`; a follow-up skips `from`, `contains`, and `match`), `conversation_key`, `vars`, `extracted` (the extract output), `error`, and the `room` and `identity` of the event. Give `event_id` or `event`, not both.
+Evaluate one event trigger against one event. No rule is recorded. The checks run in trigger order: `types`, `rooms`, `allowlist`, `from`, `contains`, `extract`, `match`, then `inputs`. The reply carries `matched`, `stage` (the check that stopped the event: `type`, `room`, `sender`, `from`, `contains`, `extract`, `match`, or `inputs`; empty on a match), `inputs` and `missing` (with `job`, on a match: the filled inputs, name to `{value, source}`, and the required inputs with no value), `continues` (true when the event continues an open conversation of `job`; a continuation skips `from`, `contains`, and `match`), `conversation_key`, `vars`, `extracted` (the extract output), `error`, and the `room` and `identity` of the event. Give `event_id` or `event`, not both.
 - `match` (string, optional): match expression, for example `kind = 'mail'`. Empty matches every event that passes the other checks.
 - `extract` (string, optional): extract expression.
 - `rooms` (array, optional): room ids the trigger takes; empty takes every room.
@@ -69,7 +69,7 @@ Evaluate one event trigger against one event. No rule is recorded. The checks ru
 - `contains` (array, optional): words or phrases; the message text must hold one of them.
 - `from` (string, optional): `people`, `bots`, or `anyone` (default).
 - `replies` (string, optional): `continue` or `off`; `continue` gives the conversation key of a job that continues.
-- `job` (string, optional): the job of the trigger. A match fills its inputs. With `replies: continue`, an event of an open conversation of this job is a follow-up.
+- `job` (string, optional): the job of the trigger. A match fills its inputs. With `replies: continue`, an event of an open conversation of this job is a continuation.
 - `route_id` (string, optional): with `job`, the id of the route that fills the inputs. Default: the first route of the job.
 - `batch` (string, optional): a duration from `1m` to `24h`, or `off`. A match then waits for the next tick; the reply carries `batch`.
 - `workspace` (string, optional): workspace of `job`.
@@ -87,7 +87,7 @@ Evaluate one event trigger against up to 50 stored events, in order. The reply i
 - `from` (string, optional): `people`, `bots`, or `anyone`.
 - `replies` (string, optional): `continue` or `off`.
 - `batch` (string, optional): a duration from `1m` to `24h`, or `off`.
-- `job` (string, optional): the job of the trigger, for follow-ups.
+- `job` (string, optional): the job of the trigger, for continuations.
 - `workspace` (string, optional): workspace of `job`.
 - `event_ids` (array, required): stored event ids, at most 50.
 

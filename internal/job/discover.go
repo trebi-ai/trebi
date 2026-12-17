@@ -211,7 +211,7 @@ func (dv *discovery) job(path string) *Job {
 	}
 	dv.reservedErr(j, filepath.Dir(path))
 	j.Prompt = SubstituteJobVars(j.Prompt, j.Dir, dv.workspacePath, j.Name)
-	j.FollowupPrompt = SubstituteJobVars(j.FollowupPrompt, j.Dir, dv.workspacePath, j.Name)
+	j.ContinuePrompt = SubstituteJobVars(j.ContinuePrompt, j.Dir, dv.workspacePath, j.Name)
 	return j
 }
 

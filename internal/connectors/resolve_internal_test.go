@@ -185,8 +185,8 @@ func TestSendIssues(t *testing.T) {
 			[]string{"send_unchecked kit.connectors The privacy rule of chats does not hold for this run"}},
 		{"send line", true, "agent", trebi, "Hello.\nPost the answer with `slack-cli send`.\n", "",
 			[]string{"send_tool_hidden prompt line 2 tells the agent to send with slack-cli"}},
-		{"followup line", true, "agent", trebi, "Hello.", "Reply with slack-cli.",
-			[]string{"send_tool_hidden followup_prompt line 1 tells the agent to send with slack-cli"}},
+		{"continuation line", true, "agent", trebi, "Hello.", "Reply with slack-cli.",
+			[]string{"send_tool_hidden continue_prompt line 1 tells the agent to send with slack-cli"}},
 		{"cli without sends", false, "agent", nil, "Post the answer with slack-cli send.", "", nil},
 		{"mode on a connection that cannot send", false, "agent", trebi, "Hello.", "",
 			[]string{"send_mode_unused kit.connectors slack cannot message people"}},
@@ -203,7 +203,7 @@ func TestSendIssues(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			kit := &job.KitYAML{Connectors: []string{"slack", "missing"}, Send: tc.send}
-			j := &job.Job{Kind: tc.kind, Name: "ellis", Prompt: tc.body, FollowupPrompt: tc.followup, Kit: kit}
+			j := &job.Job{Kind: tc.kind, Name: "ellis", Prompt: tc.body, ContinuePrompt: tc.followup, Kit: kit}
 			var owner *job.KitYAML
 			if tc.kind == "job" {
 				j.Kit, owner = nil, kit

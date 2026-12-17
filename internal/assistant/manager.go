@@ -894,7 +894,7 @@ func (m *Manager) sendDuringTurn(ctx context.Context, s *session, msg conversati
 	switch delivery {
 	case agentwire.DeliverySteered:
 	case agentwire.DeliveryHeld:
-		// Held prompts join into one followup turn.
+		// Held prompts join into one continuation turn.
 		turn = rec.Turn + 1
 		if !s.markHeld() {
 			_, _ = m.store.Update(ctx, s.convID, func(r *Record) { r.Prompts++ })

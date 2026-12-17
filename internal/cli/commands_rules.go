@@ -67,7 +67,7 @@ func ruleGateFlags() []cli.Flag {
 		&cli.StringFlag{Name: "from", Usage: "senders the trigger takes: people, bots, or anyone (default)"},
 		&cli.StringFlag{Name: "replies", Usage: "continue or off; continue shows the conversation key"},
 		&cli.StringFlag{Name: "batch", Usage: "batch window of the trigger, such as 10m; a match waits for the next tick"},
-		&cli.StringFlag{Name: "job", Usage: "job of the trigger; a match fills its inputs; with --replies continue, a reply in an open conversation of this job is a follow-up"},
+		&cli.StringFlag{Name: "job", Usage: "job of the trigger; a match fills its inputs; with --replies continue, a reply in an open conversation of this job is a continuation"},
 		&cli.StringFlag{Name: "route", Usage: "with --job: the id of the route that fills the inputs (default: the first)"},
 		&cli.StringFlag{Name: "workspace", Usage: "workspace of --job"},
 	}

@@ -50,8 +50,8 @@ type QueueItem struct {
 	Kind            string `json:"kind"`
 	RouteID         string `json:"route_id"`
 	ConversationKey string `json:"conversation_key,omitempty"`
-	// FollowUp marks an event that continues an open conversation.
-	FollowUp    bool              `json:"follow_up,omitempty"`
+	// Continues marks an event that continues an open conversation.
+	Continues   bool              `json:"continues,omitempty"`
 	EventID     string            `json:"event_id,omitempty"`
 	EventRaw    string            `json:"event_raw,omitempty"`
 	Status      QueueStatus       `json:"status"`
@@ -280,12 +280,12 @@ func (q *Queue) Enqueue(ctx context.Context, item *QueueItem) error {
 		_, err := tx.Exec(`INSERT INTO event_queue (
 			id, connector, workspace_id, job_id, kind, route_id, conversation_key,
 			event_id, event_raw, vars_json, prompt, status, block_reason, resume_of,
-			trace_id, launch_json, follow_up, created_at, updated_at, hop_id, next_attempt_at, inputs_json
+			trace_id, launch_json, continues, created_at, updated_at, hop_id, next_attempt_at, inputs_json
 		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			item.ID, item.Connector, item.WorkspaceID, item.JobID, item.Kind, item.RouteID,
 			item.ConversationKey, eventID, store.NullStr(item.EventRaw), varsJSON, item.Prompt,
 			string(item.Status), store.NullStr(string(item.BlockReason)), store.NullStr(item.ResumeOf),
-			item.TraceID, launchJSON, item.FollowUp, now, now, item.HopID, next, inputsJSON)
+			item.TraceID, launchJSON, item.Continues, now, now, item.HopID, next, inputsJSON)
 		return err
 	}, store.BusEvent{
 		Topic:    "queue.updated",
@@ -353,7 +353,7 @@ func (q *Queue) JoinBatch(ctx context.Context, item *QueueItem, window time.Dura
 			}
 			if _, err := tx.Exec(`INSERT INTO event_queue (
 				id, connector, workspace_id, job_id, kind, route_id, conversation_key,
-				prompt, status, trace_id, follow_up, created_at, updated_at, hop_id, next_attempt_at
+				prompt, status, trace_id, continues, created_at, updated_at, hop_id, next_attempt_at
 			) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				queueID, item.Connector, item.WorkspaceID, item.JobID, item.Kind, item.RouteID,
 				item.ConversationKey, item.Prompt, string(QueuePending), item.TraceID, false, now, now, item.HopID,
@@ -439,7 +439,7 @@ func (q *Queue) ClaimNext(ctx context.Context, jobID, kind, conversationKey stri
 	due := at.Format(time.RFC3339)
 	query := `SELECT id, connector, workspace_id, job_id, ` + store.JobNameSQL("event_queue.job_id") + `, kind, route_id, conversation_key,
 			COALESCE(event_id,''), COALESCE(event_raw,''), status, COALESCE(prompt,''), COALESCE(trace_id,''),
-			COALESCE(resume_of,''), attempts, COALESCE(vars_json,''), COALESCE(launch_json,''), follow_up, created_at, hop_id,
+			COALESCE(resume_of,''), attempts, COALESCE(vars_json,''), COALESCE(launch_json,''), continues, created_at, hop_id,
 			COALESCE(inputs_json,'')
 			FROM event_queue
 			WHERE status='pending' AND job_id=? AND kind=? AND conversation_key=?
@@ -453,7 +453,7 @@ func (q *Queue) ClaimNext(ctx context.Context, jobID, kind, conversationKey stri
 		var created, status, varsJSON, launchJSON, inputsJSON string
 		if err := row.Scan(&item.ID, &item.Connector, &item.WorkspaceID, &item.JobID, &item.JobName, &item.Kind,
 			&item.RouteID, &item.ConversationKey, &item.EventID, &item.EventRaw, &status, &item.Prompt,
-			&item.TraceID, &item.ResumeOf, &item.Attempts, &varsJSON, &launchJSON, &item.FollowUp, &created, &item.HopID,
+			&item.TraceID, &item.ResumeOf, &item.Attempts, &varsJSON, &launchJSON, &item.Continues, &created, &item.HopID,
 			&inputsJSON); err != nil {
 			return err
 		}
@@ -801,7 +801,7 @@ func (q *Queue) List(ctx context.Context, opts ListOpts) ([]QueueItem, error) {
 	query := `SELECT id, connector, workspace_id, job_id, ` + store.JobNameSQL("event_queue.job_id") + `, kind, route_id, conversation_key,
 		COALESCE(event_id,''), COALESCE(event_raw,''), status, COALESCE(block_reason,''),
 		COALESCE(prompt,''), COALESCE(trace_id,''), COALESCE(run_id,''), attempts,
-		COALESCE(next_attempt_at,''), COALESCE(error_message,''), follow_up, created_at, hop_id,
+		COALESCE(next_attempt_at,''), COALESCE(error_message,''), continues, created_at, hop_id,
 		(SELECT COUNT(*) FROM event_queue_batch b WHERE b.queue_id = event_queue.id),
 		COALESCE((SELECT COALESCE(NULLIF(ji.harness,''), NULLIF(a.harness,''), ?) FROM job_index ji
 			LEFT JOIN job_index a ON a.id = ji.owner_id WHERE ji.id = event_queue.job_id), ''),
@@ -833,7 +833,7 @@ func (q *Queue) List(ctx context.Context, opts ListOpts) ([]QueueItem, error) {
 		var stStr, br, next, created, launch string
 		if err := rows.Scan(&it.ID, &it.Connector, &it.WorkspaceID, &it.JobID, &it.JobName, &it.Kind, &it.RouteID,
 			&it.ConversationKey, &it.EventID, &it.EventRaw, &stStr, &br, &it.Prompt, &it.TraceID, &it.RunID,
-			&it.Attempts, &next, &it.ErrorMessage, &it.FollowUp, &created, &it.HopID, &it.BatchCount,
+			&it.Attempts, &next, &it.ErrorMessage, &it.Continues, &created, &it.HopID, &it.BatchCount,
 			&it.Harness, &launch); err != nil {
 			return nil, err
 		}

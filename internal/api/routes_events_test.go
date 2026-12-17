@@ -68,7 +68,7 @@ func TestRulesTestStages(t *testing.T) {
 	}
 	code, out, _ = doJSON(t, "POST", base+"/v1/rules/test", map[string]any{"replies": "continue", "event": draft("deploy now", false)})
 	vars, _ := out["vars"].(map[string]any)
-	if code != 200 || out["conversation_key"] != "r9/m9" || out["follow_up"] != false || vars["text"] != "deploy now" {
+	if code != 200 || out["conversation_key"] != "r9/m9" || out["continues"] != false || vars["text"] != "deploy now" {
 		t.Fatalf("conversation key: %d %v", code, out)
 	}
 	if code, out, _ := doJSON(t, "POST", base+"/v1/rules/test", map[string]any{"batch": "15m", "event": draft("deploy now", false)}); code != 200 || out["batch"] != "15m" {
@@ -242,9 +242,9 @@ func draft(text string, bot bool) map[string]any {
 	}
 }
 
-// TestRulesTestFollowUp proves that a reply in an open conversation of the
+// TestRulesTestContinuation proves that a reply in an open conversation of the
 // job skips from and contains, and that a bot reply stops at from.
-func TestRulesTestFollowUp(t *testing.T) {
+func TestRulesTestContinuation(t *testing.T) {
 	_, base, dir := startAPI(t)
 	wsDir := t.TempDir()
 	writeJobFile(t, wsDir, "ops/watch")
@@ -270,12 +270,12 @@ func TestRulesTestFollowUp(t *testing.T) {
 
 	gate := map[string]any{"from": "bots", "contains": []string{"failure"}, "replies": "continue", "workspace": wsID, "job": "ops/watch"}
 	tests := []struct {
-		name     string
-		edit     func(map[string]any)
-		id       string
-		matched  bool
-		followUp bool
-		stage    string
+		name      string
+		edit      func(map[string]any)
+		id        string
+		matched   bool
+		continues bool
+		stage     string
 	}{
 		{"person reply", func(map[string]any) {}, "e2", true, true, ""},
 		{"bot reply", func(map[string]any) {}, "e3", false, true, "from"},
@@ -292,8 +292,8 @@ func TestRulesTestFollowUp(t *testing.T) {
 		if code != 200 {
 			t.Fatalf("%s: %d %v", tt.name, code, out)
 		}
-		fu, _ := out["follow_up"].(bool)
-		if out["matched"] != tt.matched || fu != tt.followUp || out["stage"] != tt.stage {
+		c, _ := out["continues"].(bool)
+		if out["matched"] != tt.matched || c != tt.continues || out["stage"] != tt.stage {
 			t.Errorf("%s = %v", tt.name, out)
 		}
 	}
@@ -653,7 +653,7 @@ func TestRulesTestThreadless(t *testing.T) {
 	st.Close()
 
 	code, out, _ := doJSON(t, "POST", base+"/v1/rules/test", map[string]any{"event_id": "ev_g1", "replies": "continue"})
-	if code != 200 || out["conversation_key"] != "g" || out["follow_up"] != false {
+	if code != 200 || out["conversation_key"] != "g" || out["continues"] != false {
 		t.Fatalf("stored: %d %v", code, out)
 	}
 	code, out, _ = doJSON(t, "POST", base+"/v1/rules/test", map[string]any{"connector": "chat", "replies": "continue", "event": draft("deploy now", false)})

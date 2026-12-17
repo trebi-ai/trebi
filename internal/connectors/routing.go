@@ -88,7 +88,7 @@ type routeVia struct {
 	RuleIndex  int
 	DecisionID string
 	Share      float64
-	FollowUp   bool // the message continues a chosen conversation
+	Continues  bool // the message continues a chosen conversation
 	Force      bool // a person sends it: the match filter does not apply
 	Action     string
 }
@@ -359,8 +359,8 @@ func candidateFor(cands []cachedTrig, target string) (cachedTrig, bool) {
 // followChoice sends a message of a chosen conversation to its route. The
 // other chosen routes that pass get not_chosen.
 func (s *Service) followChoice(ctx context.Context, ev eventRecord, c ConversationChoice, t cachedTrig, chosen []cachedTrig) {
-	via := routeVia{Method: MethodConversation, DecisionID: c.DecisionID, FollowUp: ev.id != c.FirstEventID}
-	if !via.FollowUp {
+	via := routeVia{Method: MethodConversation, DecisionID: c.DecisionID, Continues: ev.id != c.FirstEventID}
+	if !via.Continues {
 		via.Method, via.RuleIndex = c.Method, c.RuleIndex
 	}
 	s.dispatchTrigger(ctx, ev, t, via)
@@ -700,7 +700,7 @@ func (s *Service) settle(ctx context.Context, c ConversationChoice, first eventR
 			continue
 		}
 		v := via
-		v.FollowUp = we.id != c.FirstEventID
+		v.Continues = we.id != c.FirstEventID
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		ev.receivedAt = now
 		for _, o := range we.rows {

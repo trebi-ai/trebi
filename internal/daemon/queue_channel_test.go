@@ -174,10 +174,10 @@ func TestChannelPointerIsWorkspaceScoped(t *testing.T) {
 	}
 }
 
-// TestJobFollowUpPrompt proves the follow-up texts (plan A.11): a fresh
+// TestJobContinuePrompt proves the continuation texts (plan A.11): a fresh
 // session gets the job prompt with the first vars, the recap, the lookup
 // line, and the new message.
-func TestJobFollowUpPrompt(t *testing.T) {
+func TestJobContinuePrompt(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
 	t.Setenv("TREBI_HOME", dir)
@@ -255,7 +255,7 @@ func TestJobFollowUpPrompt(t *testing.T) {
 	}
 	item := &dispatch.QueueItem{
 		Connector: chat.ID, WorkspaceID: ws.ID, JobID: indexID(t, st, ws.ID, "ops/deploy"), JobName: "ops/deploy", Kind: "job",
-		ConversationKey: "r1/m1", FollowUp: true, EventID: "evt-3", RouteID: "rt_00000000b1", EventRaw: "{}",
+		ConversationKey: "r1/m1", Continues: true, EventID: "evt-3", RouteID: "rt_00000000b1", EventRaw: "{}",
 		Vars:   map[string]string{"text": "thanks", "sender": "bob", "room": "r1", "connection": "chat", "thread": ""},
 		Status: dispatch.QueuePending,
 	}
@@ -655,7 +655,7 @@ func TestAgentChannelPromptCarriesIDs(t *testing.T) {
 
 	got = run(&dispatch.QueueItem{
 		Connector: chat.ID, WorkspaceID: ws.ID, JobID: indexID(t, st, ws.ID, "ops/finance"), JobName: "ops/finance", Kind: runs.KindJob,
-		ConversationKey: "r1/m1", FollowUp: true, EventID: "evt-job", RouteID: "rt_00000000e1", EventRaw: `{"id":"m3","type":"message","text":"thanks"}`,
+		ConversationKey: "r1/m1", Continues: true, EventID: "evt-job", RouteID: "rt_00000000e1", EventRaw: `{"id":"m3","type":"message","text":"thanks"}`,
 		Vars:   map[string]string{"text": "thanks", "sender": "bob", "room": "r1", "connection": "chat", "message_id": "m3", "reply_to": "m2"},
 		Status: dispatch.QueuePending,
 	}, "Check the transfer.")
