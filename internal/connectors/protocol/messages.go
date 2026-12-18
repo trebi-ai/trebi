@@ -17,7 +17,15 @@ const (
 	EnvProtocol = "TREBI_PROTOCOL"
 	EnvStateDir = "TREBI_STATE_DIR"
 	EnvCacheDir = "TREBI_CACHE_DIR"
+	// EnvLoginDir is set only for a separate login. A program that lists
+	// login.home keeps that login in this folder, and keeps the login of
+	// this machine in its own home when the env is empty.
+	EnvLoginDir = "TREBI_LOGIN_DIR"
 )
+
+// FeatureLoginHome is the initialize feature of a program that keeps its
+// login in its own home.
+const FeatureLoginHome = "login.home"
 
 // BaseEnv keeps the entries of environ that a connector process may see
 // (D12): the user, the locale, the time zone, the proxies, and the TLS

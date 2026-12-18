@@ -362,18 +362,29 @@ func (s *Service) setKeyCheck(id string, err error) {
 	s.keyChecks[id] = err.Error()
 }
 
-// loginRow is the login state of a connection row: {state, message}. The
-// adapter state wins while the process runs. A connection with only key
-// methods is auth_required while a key is empty or its last check failed.
-// An OAuth login gives its own state. The state is "" for a connection with no login method.
+// loginRow is the login state of a connection row: {state, message,
+// login_place}. The adapter state wins while the process runs. A connection
+// with only key methods is auth_required while a key is empty or its last
+// check failed. An OAuth login gives its own state. The state is "" for a
+// connection with no login method. login_place is "tool" when the last
+// initialize of the program listed login.home and the connection has no own
+// login, else "trebi".
 func (s *Service) loginRow(r Resolved, env map[string]string, auth any) map[string]any {
-	row := map[string]any{"state": "", "message": ""}
+	place := "trebi"
+	if !r.OwnLogin() {
+		if p := s.procByName(r.ID); p != nil && slices.Contains(p.snapshot().features(), protocol.FeatureLoginHome) {
+			place = "tool"
+		}
+	}
+	row := map[string]any{"state": "", "message": "", "login_place": place}
 	if a, ok := auth.(map[string]any); ok && a != nil {
 		row["state"], row["message"] = a["state"], a["message"]
 		return row
 	}
 	if _, ok := s.oauthMethod(r); ok {
-		return s.oauthRow(r)
+		out := s.oauthRow(r)
+		out["login_place"] = place
+		return out
 	}
 	keys := r.Manifest.Setup.KeyInputs()
 	if len(keys) == 0 {

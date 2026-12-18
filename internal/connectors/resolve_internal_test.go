@@ -292,6 +292,36 @@ func (s *stubSecrets) Peek(_ context.Context, names []string) map[string]string 
 
 func (s *stubSecrets) Bindings(context.Context, []string) map[string]secrets.Binding { return nil }
 
+// TestFolderEnvMachineLogin proves a machine login sets the state and cache
+// folders and no TREBI_LOGIN_DIR.
+func TestFolderEnvMachineLogin(t *testing.T) {
+	t.Parallel()
+	r := Resolved{ID: "con_1"}
+	env := map[string]string{"TREBI_LOGIN_DIR": "stale"}
+	r.folderEnv(env)
+	if _, ok := env["TREBI_LOGIN_DIR"]; ok {
+		t.Fatalf("TREBI_LOGIN_DIR is set for a machine login: %v", env)
+	}
+	if env["TREBI_STATE_DIR"] != r.StateDir() || env["TREBI_CACHE_DIR"] != r.CacheDir() {
+		t.Fatalf("folders = %v, want state %s cache %s", env, r.StateDir(), r.CacheDir())
+	}
+}
+
+// TestFolderEnvOwnLogin proves an own login sets TREBI_LOGIN_DIR to the
+// state folder.
+func TestFolderEnvOwnLogin(t *testing.T) {
+	t.Parallel()
+	r := Resolved{ID: "con_1", Login: LoginOwn}
+	env := map[string]string{}
+	r.folderEnv(env)
+	if env["TREBI_LOGIN_DIR"] != r.StateDir() {
+		t.Fatalf("TREBI_LOGIN_DIR = %q, want state folder %q", env["TREBI_LOGIN_DIR"], r.StateDir())
+	}
+	if env["TREBI_STATE_DIR"] != r.StateDir() || env["TREBI_CACHE_DIR"] != r.CacheDir() {
+		t.Fatalf("folders = %v, want state %s cache %s", env, r.StateDir(), r.CacheDir())
+	}
+}
+
 // The fingerprint follows the revision of a bound name, never its value.
 func TestFingerprintUsesRevision(t *testing.T) {
 	t.Parallel()

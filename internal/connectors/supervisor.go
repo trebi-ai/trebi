@@ -1093,14 +1093,13 @@ func (s *Service) processEnv(ctx context.Context, r Resolved) ([]string, error) 
 	for _, secName := range missing {
 		s.log.Info("secret.referenced_missing", "name", secName, "connector", r.ID)
 	}
+	r.folderEnv(vals)
 	for k, v := range vals {
 		env = append(env, k+"="+v)
 	}
 	return append(env,
 		"PATH="+r.PathEnv(os.Getenv("PATH")),
 		"TMPDIR="+r.CacheDir(),
-		"TREBI_STATE_DIR="+r.StateDir(),
-		"TREBI_CACHE_DIR="+r.CacheDir(),
 	), nil
 }
 

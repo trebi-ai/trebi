@@ -55,7 +55,11 @@ func (folderSuite) run(ctx context.Context, r *run) []Result {
 	first := r.visit(ctx, d1, true, key)
 	again := r.visit(ctx, d1, false, key)
 	d3.state = filepath.Join(r.root, "restore", "state")
+	d3.login = filepath.Join(r.root, "restore", "login")
 	if err := copyTree(d1.state, d3.state); err != nil {
+		return []Result{row(SuiteFolder, "restore", err)}
+	}
+	if err := copyTree(d1.login, d3.login); err != nil {
 		return []Result{row(SuiteFolder, "restore", err)}
 	}
 	restored := r.visit(ctx, d3, false, key)
@@ -66,8 +70,21 @@ func (folderSuite) run(ctx context.Context, r *run) []Result {
 	noCache := r.visit(ctx, d1, false, "")
 
 	login := r.t.Manifest.Setup.AdapterLogin()
+	writes := emptyHomes(d1.home, d3.home)
+	d4, err := r.folders()
+	if err != nil {
+		return []Result{row(SuiteFolder, "login home", err)}
+	}
+	d4.login = ""
+	standalone := r.visit(ctx, d4, login, "")
+	if err := standalone.started(); err != nil {
+		writes = errors.Join(writes, fmt.Errorf("with no TREBI_LOGIN_DIR: %w", err))
+	}
+	if !first.loginHome {
+		writes = errors.Join(writes, emptyHomes(d4.home))
+	}
 	out := []Result{
-		row(SuiteFolder, "writes stay inside", emptyHomes(d1.home, d3.home)),
+		row(SuiteFolder, "writes stay inside", writes),
 		row(SuiteFolder, "relative paths", relativeState(d1.state, d3.state)),
 	}
 	if first.start != nil {
@@ -86,15 +103,16 @@ func (folderSuite) run(ctx context.Context, r *run) []Result {
 
 // visit is what one start of the program showed.
 type visit struct {
-	start   error // start or initialize failed
-	status  protocol.Status
-	hasSt   bool
-	exit    string // the program exited after its status
-	login   error
-	msgID   string
-	send    error
-	sockets error
-	stop    error
+	start     error // start or initialize failed
+	loginHome bool  // the last initialize listed login.home
+	status    protocol.Status
+	hasSt     bool
+	exit      string // the program exited after its status
+	login     error
+	msgID     string
+	send      error
+	sockets   error
+	stop      error
 }
 
 // visit starts the program on d, waits for its status, logs in when login
@@ -108,13 +126,15 @@ func (r *run) visit(ctx context.Context, d dirs, login bool, key string) visit {
 		return v
 	}
 	defer a.stop()
-	if _, err := chk.Initialize(ctx, a.conn); err != nil {
+	init, err := chk.Initialize(ctx, a.conn)
+	if err != nil {
 		if a.waitExit(aliveWait) {
 			err = fmt.Errorf("%w; %s", err, a.exitMessage())
 		}
 		v.start = err
 		return v
 	}
+	v.loginHome = slices.Contains(init.Features, protocol.FeatureLoginHome)
 	v.status, v.hasSt = chk.FirstStatus(ctx)
 	if a.waitExit(aliveWait) {
 		v.exit = a.exitMessage()
