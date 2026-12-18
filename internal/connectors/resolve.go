@@ -103,20 +103,6 @@ func (r Resolved) SkillDir() string {
 	return dir
 }
 
-// folderEnv sets the folder env of a connection program: TREBI_STATE_DIR,
-// TREBI_CACHE_DIR, and TREBI_LOGIN_DIR only for a separate login. A program
-// without login.home ignores TREBI_LOGIN_DIR, so its login stays in
-// TREBI_STATE_DIR.
-func (r Resolved) folderEnv(env map[string]string) {
-	env[protocol.EnvStateDir] = r.StateDir()
-	env[protocol.EnvCacheDir] = r.CacheDir()
-	if r.OwnLogin() {
-		env[protocol.EnvLoginDir] = r.StateDir()
-	} else {
-		delete(env, protocol.EnvLoginDir)
-	}
-}
-
 // ErrSelfSecret is a secret source that reads its own secrets.
 var ErrSelfSecret = protocol.NewError(protocol.CodeInvalid, "a secret source cannot read its own secrets")
 
@@ -274,6 +260,20 @@ func (r Resolved) PathEnv(path string) string {
 		return bin + string(os.PathListSeparator) + path
 	}
 	return path
+}
+
+// folderEnv sets the folder env of a connection program: TREBI_STATE_DIR,
+// TREBI_CACHE_DIR, and TREBI_LOGIN_DIR only for a separate login. A program
+// without login.home ignores TREBI_LOGIN_DIR, so its login stays in
+// TREBI_STATE_DIR.
+func (r Resolved) folderEnv(env map[string]string) {
+	env[protocol.EnvStateDir] = r.StateDir()
+	env[protocol.EnvCacheDir] = r.CacheDir()
+	if r.OwnLogin() {
+		env[protocol.EnvLoginDir] = r.StateDir()
+	} else {
+		delete(env, protocol.EnvLoginDir)
+	}
 }
 
 // withOwned adds the secrets that the connection folder owns, unless an input sets the name.
