@@ -72,6 +72,7 @@ func agentKitFindings(st *store.Store, sk *skills.Service, actions ActionsChecke
 	return agentKitFindingsWithFinder(st, sk, actions, nil)
 }
 
+//nolint:gocyclo // checks each kit skill and action source in one pass.
 func agentKitFindingsWithFinder(st *store.Store, sk *skills.Service, actions ActionsChecker, finder MCPFinder) []DoctorFinding {
 	ctx := context.Background()
 	var findings []DoctorFinding

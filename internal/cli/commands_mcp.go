@@ -191,15 +191,24 @@ func runMCPInstall(_ context.Context, c *cli.Command) error {
 		if err != nil {
 			return err
 		}
-		block, err := target.Block(id)
-		if err != nil {
-			return err
-		}
 		if argv, err := target.AddCommand(id); err == nil {
 			fmt.Fprintln(w, strings.Join(argv, " "))
 			return nil
 		}
-		fmt.Fprintln(w, block)
+		var file string
+		switch id {
+		case mcpclient.ClaudeDesktop:
+			file = "~/Library/Application Support/Claude/claude_desktop_config.json"
+		case mcpclient.OpenCode:
+			file = "~/.config/opencode/opencode.json"
+		default:
+			return fmt.Errorf("client %q %w; use trebi mcp config --client %[1]s", string(id), mcpclient.ErrNoAdd)
+		}
+		block, err := target.Block(id)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "Merge into %s:\n%s", file, block)
 		return nil
 	}
 	client, err := clientFor(c)

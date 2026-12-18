@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -19,16 +18,16 @@ import (
 
 // ToolSkill is one skill that toolbed keeps outside the Trebi layer.
 type ToolSkill struct {
-	Name      string    `json:"name"`
-	Tool      string    `json:"tool"`
-	Layer     string    `json:"layer"`
-	Source    string    `json:"source"`
-	Dir       string    `json:"dir"`
-	Hash      string    `json:"hash,omitempty"`
-	Version   string    `json:"version,omitempty"`
-	Pointer   bool      `json:"pointer,omitempty"`
-	Harnesses []tbh.ID  `json:"harnesses"`
-	Placed    bool      `json:"placed,omitempty"`
+	Name      string   `json:"name"`
+	Tool      string   `json:"tool"`
+	Layer     string   `json:"layer"`
+	Source    string   `json:"source"`
+	Dir       string   `json:"dir"`
+	Hash      string   `json:"hash,omitempty"`
+	Version   string   `json:"version,omitempty"`
+	Pointer   bool     `json:"pointer,omitempty"`
+	Harnesses []tbh.ID `json:"harnesses"`
+	Placed    bool     `json:"placed,omitempty"`
 }
 
 // PlaceSkill sets the skill part of a tool in the Trebi layer and syncs its
@@ -37,14 +36,21 @@ func (s *Service) PlaceSkill(ctx context.Context, name, dir string, harnesses []
 	if err := s.layerOn(); err != nil {
 		return err
 	}
+	changed := false
 	err := s.editLayer(func(c *atb.Config) (bool, error) {
+		var err error
 		if len(harnesses) == 0 {
-			return c.RemoveSkill(name)
+			changed, err = c.RemoveSkill(name)
+			return changed, err
 		}
-		return c.SetSkill(name, atb.SkillSpec{From: atb.SkillSource("local:" + dir), Harnesses: harnesses})
+		changed, err = c.SetSkill(name, atb.SkillSpec{From: atb.SkillSource("local:" + dir), Harnesses: harnesses})
+		return changed, err
 	})
 	if err != nil {
 		return err
+	}
+	if !changed && len(harnesses) == 0 {
+		return nil
 	}
 	s.emit(ctx, "tool.updated", "tool", name)
 	return s.syncPart(ctx, name, atb.PartSkills)
@@ -186,6 +192,7 @@ func (s *Service) MCPClients(ctx context.Context, t mcpclient.Target) ([]mcpclie
 	return s.mcpClients(ctx, b, t)
 }
 
+//nolint:gocyclo // maps each app to its toolbed placement state.
 func (s *Service) mcpClients(ctx context.Context, b Bed, t mcpclient.Target) ([]mcpclient.Status, error) {
 	placements := map[tbh.ID]tbh.MCPPlacement{}
 	serverURL := ""
@@ -247,6 +254,8 @@ func (s *Service) mcpClients(ctx context.Context, b Bed, t mcpclient.Target) ([]
 }
 
 // AddMCPClient puts the trebi MCP entry into one AI app through toolbed.
+//
+//nolint:gocyclo // maps app ids and handles toolbed placement states.
 func (s *Service) AddMCPClient(ctx context.Context, id mcpclient.ID, t mcpclient.Target) (mcpclient.Result, error) {
 	tid, ok := mcpTargetID(id)
 	if !ok {
@@ -362,8 +371,4 @@ func (s *Service) FoundMCP(ctx context.Context) ([]harness.MCPServer, error) {
 		filtered = append(filtered, f)
 	}
 	return harness.FromFoundMCP(filtered, nil), nil
-}
-
-func (s *Service) layerLevelSkillsDir() string {
-	return filepath.Join(s.home.Dir(), "skills")
 }

@@ -134,7 +134,7 @@ var ErrManaged = errors.New("managed skill: remove the connector instead")
 var ErrArchived = errors.New("skill archived")
 
 // ErrToolbed is a write against a skill that toolbed keeps.
-var ErrToolbed = errors.New("Change this skill in your toolbed file or with the toolbed command")
+var ErrToolbed = errors.New("Change this skill in your toolbed file or with the toolbed command") //nolint:staticcheck // exact product copy
 
 // ErrToolsNotReady is a harness placement request with no toolbed seam wired.
 var ErrToolsNotReady = errors.New("tools are not ready")
@@ -779,36 +779,6 @@ func (s *Service) unionInherited(out []Skill) []Skill {
 	return out
 }
 
-func (s *Service) toolbedSkills() []ExternalSkill {
-	if s.toolbed == nil {
-		return nil
-	}
-	list, err := s.toolbed.ExternalSkills(context.Background())
-	if err != nil {
-		return nil
-	}
-	return list
-}
-
-func (s *Service) skillFromToolbed(es ExternalSkill) Skill {
-	md := harness.ReadSkillMD(es.Dir, s.userHome)
-	f, err := s.folders.read(es.Dir)
-	updated := time.Now().UTC()
-	if err == nil {
-		updated = f.modTime.UTC()
-	}
-	hash := es.Hash
-	if hash == "" {
-		hash = f.hash
-	}
-	return Skill{
-		Ref: GlobalRef(es.Name).String(), Name: es.Name, Scope: ScopeGlobal, Status: StatusActive,
-		Provenance: ProvenanceToolbed, Description: skillDescription(string(md)),
-		Version: cmpOr(es.Version, skillVersion(string(md))), UpdatedAt: updated, Hash: hash,
-		Path: es.Dir, Revision: 1, Scripts: f.scripts, Requires: parseRequires(string(md)),
-	}
-}
-
 // insideDir reports whether the resolved path p is inside dir.
 func insideDir(p, dir string) bool {
 	if p == "" || dir == "" {
@@ -841,7 +811,6 @@ func (s *Service) inheritedByName(name string) *harness.DiscoveredSkill {
 	}
 	return nil
 }
-
 
 func (s *Service) skillFromDiscovered(ds harness.DiscoveredSkill, includeMD bool) *Skill {
 	mdBytes := harness.ReadSkillMD(ds.Path, s.userHome)
@@ -1072,7 +1041,6 @@ func parseRequires(md string) []SkillRequirement {
 	return out
 }
 
-
 // realPath resolves symlinks in p and keeps a missing tail, so a folder that
 // does not exist yet still resolves through its existing parents.
 func realPath(p string) (string, error) {
@@ -1109,8 +1077,6 @@ func realPath(p string) (string, error) {
 	}
 	return "", os.ErrInvalid
 }
-
-
 
 // Source names where a skill comes from, so a refresh can pull it again.
 type Source struct {
@@ -1212,6 +1178,36 @@ func (s *Service) Refresh(ctx context.Context, r Ref) (*Skill, bool, error) {
 	}
 	sk, err := s.Get(ctx, r, true)
 	return sk, true, err
+}
+
+func (s *Service) toolbedSkills() []ExternalSkill {
+	if s.toolbed == nil {
+		return nil
+	}
+	list, err := s.toolbed.ExternalSkills(context.Background())
+	if err != nil {
+		return nil
+	}
+	return list
+}
+
+func (s *Service) skillFromToolbed(es ExternalSkill) Skill {
+	md := harness.ReadSkillMD(es.Dir, s.userHome)
+	f, err := s.folders.read(es.Dir)
+	updated := time.Now().UTC()
+	if err == nil {
+		updated = f.modTime.UTC()
+	}
+	hash := es.Hash
+	if hash == "" {
+		hash = f.hash
+	}
+	return Skill{
+		Ref: GlobalRef(es.Name).String(), Name: es.Name, Scope: ScopeGlobal, Status: StatusActive,
+		Provenance: ProvenanceToolbed, Description: skillDescription(string(md)),
+		Version: cmpOr(es.Version, skillVersion(string(md))), UpdatedAt: updated, Hash: hash,
+		Path: es.Dir, Revision: 1, Scripts: f.scripts, Requires: parseRequires(string(md)),
+	}
 }
 
 func (s *Service) archiveTarget(ctx context.Context, r Ref, ifMatch string) (*Skill, error) {

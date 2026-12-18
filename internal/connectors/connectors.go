@@ -301,18 +301,6 @@ func (s *Service) WithMCPFinder(f MCPFinder) *Service {
 	return s
 }
 
-func (s *Service) foundMCP(ctx context.Context) []harness.MCPServer {
-	if s.mcpFinder == nil {
-		return nil
-	}
-	list, err := s.mcpFinder.FoundMCP(ctx)
-	if err != nil {
-		s.log.Warn("find mcp", "error", err)
-		return nil
-	}
-	return list
-}
-
 // WithVersion sets the daemon version that initialize sends.
 func (s *Service) WithVersion(v string) *Service {
 	s.version = v
@@ -879,6 +867,18 @@ func (s *Service) OpenLog(ref string) (*LogReader, error) {
 		return nil, err
 	}
 	return NewFolder(c.ID).OpenLog(), nil
+}
+
+func (s *Service) foundMCP(ctx context.Context) []harness.MCPServer {
+	if s.mcpFinder == nil {
+		return nil
+	}
+	list, err := s.mcpFinder.FoundMCP(ctx)
+	if err != nil {
+		s.log.Warn("find mcp", "error", err)
+		return nil
+	}
+	return list
 }
 
 // row builds the List row of one managed connection with no pass over the

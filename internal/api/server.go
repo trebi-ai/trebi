@@ -178,7 +178,7 @@ type Server struct {
 	// mcpClients writes the settings of the AI apps on this machine. exe is
 	// the trebi path that a stdio entry runs.
 
-	exe        string
+	exe string
 
 	ext          ext.Set
 	lookupLatest func() (tag, url, dmgURL string, err error)

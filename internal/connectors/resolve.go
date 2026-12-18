@@ -146,20 +146,6 @@ func skillDirs(root string) map[string]string {
 	return out
 }
 
-// cliProgram is the main CLI command of the connector.
-func (r Resolved) cliProgram() string {
-	a := r.Manifest.Actions
-	if a == nil || a.CLI == nil {
-		return ""
-	}
-	for _, c := range a.CLI.Commands {
-		if bareCommand(c) {
-			return c
-		}
-	}
-	return ""
-}
-
 // ErrSelfSecret is a secret source that reads its own secrets.
 var ErrSelfSecret = protocol.NewError(protocol.CodeInvalid, "a secret source cannot read its own secrets")
 
@@ -331,6 +317,19 @@ func (r Resolved) folderEnv(env map[string]string) {
 	} else {
 		delete(env, protocol.EnvLoginDir)
 	}
+}
+
+func (r Resolved) cliProgram() string {
+	a := r.Manifest.Actions
+	if a == nil || a.CLI == nil {
+		return ""
+	}
+	for _, c := range a.CLI.Commands {
+		if bareCommand(c) {
+			return c
+		}
+	}
+	return ""
 }
 
 // withOwned adds the secrets that the connection folder owns, unless an input sets the name.

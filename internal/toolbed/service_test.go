@@ -708,6 +708,39 @@ func newFixture(t *testing.T, hooks ...hookTarget) *fixture {
 	return f
 }
 
+func TestPlaceSkillWritesTrebiLayer(t *testing.T) {
+	dir := t.TempDir()
+	homeDir := filepath.Join(dir, "home")
+	trebiHome := filepath.Join(dir, "trebi")
+	t.Setenv("HOME", homeDir)
+	t.Setenv("TREBI_HOME", trebiHome)
+	if err := os.MkdirAll(filepath.Join(homeDir, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(trebiHome, "skills", "foo")
+	writeFile(t, filepath.Join(src, "SKILL.md"), "---\nname: foo\ndescription: Foo.\n---\n# Foo\n")
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := New(st, Options{Home: home.ToolbedDir(), Path: os.Getenv("PATH")})
+	if err := svc.PlaceSkill(t.Context(), "foo", src, []tbh.ID{tbh.Claude}); err != nil {
+		t.Fatal(err)
+	}
+	layer := readFile(t, filepath.Join(svc.Home(), "layers", "trebi.yaml"))
+	if !strings.Contains(layer, "foo:") || !strings.Contains(layer, "local:"+src) || !strings.Contains(layer, "claude") {
+		t.Fatalf("layer =\n%s", layer)
+	}
+	link := filepath.Join(homeDir, ".claude", "skills", "foo")
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("user link: %v %v", fi, err)
+	}
+	if _, err := os.Lstat(filepath.Join(home.HarnessDir("claude"), "skills", "foo")); err == nil {
+		t.Fatal("Trebi wrote its own harness link")
+	}
+}
+
 func writeFile(t *testing.T, path, text string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

@@ -8,16 +8,6 @@ import (
 	tbh "github.com/trebi-ai/agent-toolbed/harness"
 )
 
-func write(t *testing.T, path, body string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestMCPFingerprint_StripsQuery(t *testing.T) {
 	fp := MCPFingerprint("http", "", nil, "https://example.com/mcp?api_key=secret")
 	if fp != "http:https://example.com/mcp" {
@@ -47,5 +37,15 @@ func TestFromFoundMCP(t *testing.T) {
 	if srv := byName["toolbed-entry"]; srv.Transport != "http" || srv.Fingerprint != "http:https://example.com/mcp" ||
 		len(srv.Origins) != 1 || srv.Origins[0].Kind != "toolbed" {
 		t.Fatalf("toolbed entry %+v", srv)
+	}
+}
+
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

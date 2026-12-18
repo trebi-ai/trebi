@@ -15,8 +15,8 @@ import (
 	"strings"
 	"unicode"
 
-	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/oklog/ulid/v2"
+	agentwire "github.com/trebi-ai/agent-wire"
 )
 
 // ToolResolver gives the tool view of a launch.
@@ -50,6 +50,10 @@ type ToolView struct {
 type ToolSkill struct {
 	Name string
 	Dir  string
+}
+
+func requestSkills(opts LaunchOpts) []agentwire.Skill {
+	return mergeSkills(actionSkills(opts.Actions), wireSkills(opts.Skills), viewSkills(opts.Tools))
 }
 
 func viewSkills(v ToolView) []agentwire.Skill {

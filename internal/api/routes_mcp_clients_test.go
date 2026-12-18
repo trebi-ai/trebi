@@ -11,16 +11,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 )
 
-func mcpHome(t *testing.T) string {
-	t.Helper()
-	user := filepath.Join(t.TempDir(), "home")
-	t.Setenv("HOME", user)
-	if err := os.MkdirAll(filepath.Join(user, ".claude"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return user
-}
-
 func TestMCPClientAddEmits(t *testing.T) {
 	user := mcpHome(t)
 	if err := os.MkdirAll(filepath.Join(user, "Library", "Application Support", "Claude"), 0o750); err != nil {
@@ -236,4 +226,14 @@ func TestMCPAddOverMCP(t *testing.T) {
 	if !res.IsError || !strings.Contains(text, "remote connection cannot") {
 		t.Fatalf("remote: %v %s", res.IsError, text)
 	}
+}
+
+func mcpHome(t *testing.T) string {
+	t.Helper()
+	user := filepath.Join(t.TempDir(), "home")
+	t.Setenv("HOME", user)
+	if err := os.MkdirAll(filepath.Join(user, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return user
 }
