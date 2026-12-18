@@ -82,20 +82,6 @@ func (r Resolved) StateDir() string { return r.Folder().StateDir() }
 // CacheDir is TREBI_CACHE_DIR of the connection.
 func (r Resolved) CacheDir() string { return r.Folder().CacheDir() }
 
-// folderEnv sets the folder env of a connection program: TREBI_STATE_DIR,
-// TREBI_CACHE_DIR, and TREBI_LOGIN_DIR only for a separate login. A program
-// without login.home ignores TREBI_LOGIN_DIR, so its login stays in
-// TREBI_STATE_DIR.
-func (r Resolved) folderEnv(env map[string]string) {
-	env[protocol.EnvStateDir] = r.StateDir()
-	env[protocol.EnvCacheDir] = r.CacheDir()
-	if r.OwnLogin() {
-		env[protocol.EnvLoginDir] = r.StateDir()
-	} else {
-		delete(env, protocol.EnvLoginDir)
-	}
-}
-
 // WorkDir is the working folder of the adapter: the manifest folder of a
 // file connection, else the state folder.
 func (r Resolved) WorkDir() string {
@@ -115,6 +101,20 @@ func (r Resolved) SkillDir() string {
 		return ""
 	}
 	return dir
+}
+
+// folderEnv sets the folder env of a connection program: TREBI_STATE_DIR,
+// TREBI_CACHE_DIR, and TREBI_LOGIN_DIR only for a separate login. A program
+// without login.home ignores TREBI_LOGIN_DIR, so its login stays in
+// TREBI_STATE_DIR.
+func (r Resolved) folderEnv(env map[string]string) {
+	env[protocol.EnvStateDir] = r.StateDir()
+	env[protocol.EnvCacheDir] = r.CacheDir()
+	if r.OwnLogin() {
+		env[protocol.EnvLoginDir] = r.StateDir()
+	} else {
+		delete(env, protocol.EnvLoginDir)
+	}
 }
 
 // ErrSelfSecret is a secret source that reads its own secrets.
