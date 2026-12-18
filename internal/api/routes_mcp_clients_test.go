@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -13,7 +14,8 @@ import (
 
 func TestMCPClientAddEmits(t *testing.T) {
 	user := mcpHome(t)
-	if err := os.MkdirAll(filepath.Join(user, "Library", "Application Support", "Claude"), 0o750); err != nil {
+	desktopDir := claudeDesktopDir(t, user)
+	if err := os.MkdirAll(desktopDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	_, base := startTestServerOpts(t, api.Options{})
@@ -21,7 +23,7 @@ func TestMCPClientAddEmits(t *testing.T) {
 	if code != 200 || body["restart"] != true || body["local"] != true || body["already"] != false {
 		t.Fatalf("add: %d %v", code, body)
 	}
-	file := filepath.Join(user, "Library", "Application Support", "Claude", "claude_desktop_config.json")
+	file := filepath.Join(desktopDir, "claude_desktop_config.json")
 	if b, err := os.ReadFile(file); err != nil || !strings.Contains(string(b), `"connect"`) || !strings.Contains(string(b), `"trebi"`) {
 		t.Fatalf("settings file: %v %s", err, b)
 	}
@@ -42,7 +44,7 @@ func TestMCPClientAddEmits(t *testing.T) {
 
 func TestMCPClientAddOtherEntry(t *testing.T) {
 	user := mcpHome(t)
-	dir := filepath.Join(user, "Library", "Application Support", "Claude")
+	dir := claudeDesktopDir(t, user)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +71,7 @@ func TestMCPClientsRoute(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(user, ".claude.json"), []byte(`{"mcpServers":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(user, "Library", "Application Support", "Claude"), 0o750); err != nil {
+	if err := os.MkdirAll(claudeDesktopDir(t, user), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	_, base := startTestServerOpts(t, api.Options{})
@@ -157,14 +159,15 @@ func TestMCPClientsThroughToolbed(t *testing.T) {
 	}
 
 	// Claude Desktop gets the stdio bridge.
-	if err := os.MkdirAll(filepath.Join(user, "Library", "Application Support", "Claude"), 0o750); err != nil {
+	desktopDir := claudeDesktopDir(t, user)
+	if err := os.MkdirAll(desktopDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	code, body, _ = doJSON(t, "POST", base+"/v1/mcp/clients/claude-desktop/add", nil)
 	if code != 200 || body["restart"] != true || body["local"] != true {
 		t.Fatalf("add claude-desktop: %d %v", code, body)
 	}
-	desktop := filepath.Join(user, "Library", "Application Support", "Claude", "claude_desktop_config.json")
+	desktop := filepath.Join(desktopDir, "claude_desktop_config.json")
 	raw, err := os.ReadFile(desktop)
 	if err != nil {
 		t.Fatal(err)
@@ -236,4 +239,20 @@ func mcpHome(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return user
+}
+
+func claudeDesktopDir(t *testing.T, user string) string {
+	t.Helper()
+	switch runtime.GOOS {
+	case "windows":
+		base := filepath.Join(user, "AppData", "Roaming")
+		t.Setenv("APPDATA", base)
+		return filepath.Join(base, "Claude")
+	case "darwin":
+		return filepath.Join(user, "Library", "Application Support", "Claude")
+	default:
+		base := filepath.Join(user, ".config")
+		t.Setenv("XDG_CONFIG_HOME", base)
+		return filepath.Join(base, "Claude")
+	}
 }

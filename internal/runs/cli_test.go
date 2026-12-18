@@ -1299,7 +1299,7 @@ func TestCLIProxyActionGetsRunToken(t *testing.T) {
 // token, and no upstream env token value.
 func TestRunMCPFromSet(t *testing.T) {
 	drv := &captureDriver{}
-	svc, _, _ := cliFixture(t, drv)
+	svc, st, _ := cliFixture(t, drv)
 	fakeBinaries(t, "claude")
 	atbBin := filepath.Join(home.ToolbedDir(), "bin")
 	upstreamSecret := "upstream-secret-value"
@@ -1331,8 +1331,9 @@ func TestRunMCPFromSet(t *testing.T) {
 	if tok == "" {
 		t.Fatalf("linear headers = %v", req.MCPServers[2].Headers)
 	}
-	if a, err := svc.ActorForToken(context.Background(), tok); err != nil || a.RunID != run.ID {
-		t.Fatalf("run token = %+v %v, want run %s", a, err, run.ID)
+	var tokenRun string
+	if err := st.DB().QueryRowContext(context.Background(), `SELECT id FROM runs WHERE actor_token_hash = ?`, runs.HashActorToken(tok)).Scan(&tokenRun); err != nil || tokenRun != run.ID {
+		t.Fatalf("run token hash = %q %v, want run %s", tokenRun, err, run.ID)
 	}
 	if raw, _ := json.Marshal(req); strings.Contains(string(raw), upstreamSecret) {
 		t.Fatalf("the upstream token value reached StartRequest: %s", raw)
