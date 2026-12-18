@@ -62,7 +62,7 @@ Check a folder and build a portable copy. Both are stateless commands of `trebi-
 ```bash
 trebi artifact check ./site              # the tier, the kind, the entry, and the files
 trebi artifact check ./site --json
-trebi artifact build ./site --portable -o ./out   # a copy that opens with no host
+trebi artifact build ./site --portable --out ./out   # a copy that opens with no host
 ```
 
 ## Libraries and links
