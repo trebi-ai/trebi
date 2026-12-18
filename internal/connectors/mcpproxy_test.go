@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
+	mcpauthtest "github.com/trebi-ai/agent-toolbed/mcpauth/mcpauthtest"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
-	"github.com/trebi-ai/trebi/internal/connectors/oauth/oauthtest"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -30,7 +30,7 @@ type fakeElicitor struct {
 // proxyStack is a logged-in online connection behind a proxy server.
 type proxyStack struct {
 	svc   *connectors.Service
-	srv   *oauthtest.Server
+	srv   *mcpauthtest.Server
 	c     connectors.Connection
 	ask   *fakeAsker
 	proxy *httptest.Server
@@ -142,6 +142,43 @@ func TestMCPProxyRefreshAndLogin(t *testing.T) {
 	}
 }
 
+// TestProxyAddsBearer proves the upstream sees the store bearer, a 401
+// refreshes one time, and a 403 insufficient_scope starts a step-up.
+func TestProxyAddsBearer(t *testing.T) {
+	ps := newProxyStack(t, connectors.MCPCall{}, nil)
+	auth := make(chan string, 4)
+	ps.srv.SetMCP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth <- r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+	}))
+	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo"}}`
+	_, body := ps.post(t, "", call, nil)
+	if !strings.Contains(body, `"result"`) {
+		t.Fatalf("call = %s", body)
+	}
+	if got := <-auth; !strings.HasPrefix(got, "Bearer ") || len(got) <= len("Bearer ") {
+		t.Fatalf("upstream Authorization = %q", got)
+	}
+	ps.srv.ExpireAccess()
+	before := ps.srv.Refreshes()
+	_, body = ps.post(t, "", call, nil)
+	if !strings.Contains(body, `"result"`) || ps.srv.Refreshes() != before+1 {
+		t.Fatalf("after 401 = %s (refreshes %d → %d)", body, before, ps.srv.Refreshes())
+	}
+	if got := <-auth; !strings.HasPrefix(got, "Bearer ") {
+		t.Fatalf("upstream Authorization after refresh = %q", got)
+	}
+	ps.srv.NeedScope("write")
+	_, body = ps.post(t, "", call, nil)
+	if !strings.Contains(body, "Log in again with more access to Granola") {
+		t.Fatalf("after insufficient_scope = %s", body)
+	}
+	if got := loginState(t, ps.svc, ps.c.ID); got != "auth_pending" {
+		t.Fatalf("step-up state = %q", got)
+	}
+}
+
 func TestMCPProxyAsk(t *testing.T) {
 	ps := newProxyStack(t, connectors.MCPCall{RunID: "run1", Agent: true}, nil)
 	if err := connectors.NewOperations(ps.svc, nil, nil, nil, nil).SetState(context.Background(), ps.c.ID, "echo", manifest.OpAsk); err != nil {
@@ -159,7 +196,7 @@ func TestMCPProxyAsk(t *testing.T) {
 }
 
 func TestMCPProxyAccess(t *testing.T) {
-	svc, srv, c := onlineStack(t, oauthtest.Options{DCR: true})
+	svc, srv, c := onlineStack(t, mcpauthtest.Options{DCR: true})
 	p := connectors.NewMCPProxy(connectors.NewOperations(svc, fakeKit{"run1": {Connectors: []string{"other"}}}, nil, nil, nil), nil, nil)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/connectors/x/mcp", strings.NewReader(`{}`))
@@ -308,7 +345,7 @@ func TestMCPProxyCancel(t *testing.T) {
 }
 
 func TestOnlineRunModes(t *testing.T) {
-	svc, srv, c := onlineStack(t, oauthtest.Options{DCR: true})
+	svc, srv, c := onlineStack(t, mcpauthtest.Options{DCR: true})
 	ctx := context.Background()
 	if _, err := svc.ResolveActions(ctx, "", []string{c.ID}, nil); !errors.Is(err, runs.ErrConnectorLogin) {
 		t.Fatalf("launch before login: %v", err)
@@ -340,7 +377,7 @@ func TestOnlineRunModes(t *testing.T) {
 
 func newProxyStack(t *testing.T, call connectors.MCPCall, elicit connectors.Elicitor) *proxyStack {
 	t.Helper()
-	svc, srv, c := onlineStack(t, oauthtest.Options{DCR: true})
+	svc, srv, c := onlineStack(t, mcpauthtest.Options{DCR: true})
 	ctx := context.Background()
 	_, ret := startOAuth(ctx, t, svc, srv, c.ID)
 	if _, err := svc.FinishLogin(ctx, returnOf(ret)); err != nil {

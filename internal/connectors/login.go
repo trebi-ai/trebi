@@ -373,7 +373,7 @@ func (s *Service) loginRow(r Resolved, env map[string]string, auth any) map[stri
 		return row
 	}
 	if _, ok := s.oauthMethod(r); ok {
-		return s.oauthRow(r.ID)
+		return s.oauthRow(r)
 	}
 	keys := r.Manifest.Setup.KeyInputs()
 	if len(keys) == 0 {

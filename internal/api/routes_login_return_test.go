@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/trebi-ai/trebi/internal/connectors/oauth/oauthtest"
+	mcpauthtest "github.com/trebi-ai/agent-toolbed/mcpauth/mcpauthtest"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/storetest"
@@ -32,7 +32,7 @@ func TestOnlineLoginAndProxy(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 	s := New(st, Options{})
 	h := s.Handler()
-	srv := oauthtest.New(t, oauthtest.Options{DCR: true})
+	srv := mcpauthtest.New(t, mcpauthtest.Options{DCR: true})
 	do := func(method, path, body string, token ...string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))

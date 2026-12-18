@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
+	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	"github.com/trebi-ai/trebi/internal/connectors/conformance"
 
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
-	"github.com/trebi-ai/trebi/internal/connectors/oauth"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 )
 
@@ -247,7 +247,7 @@ type Flow struct {
 	mu      sync.Mutex
 	method  protocol.LoginMethod
 	key     *manifest.LoginMethod // set for a daemon key flow
-	oauth   *oauth.Flow           // set for a daemon OAuth flow
+	oauth   *mcpauth.Flow         // set for a daemon OAuth flow
 	step    *protocol.Step
 	done    *protocol.AuthDoneParams
 	subs    []chan FlowUpdate
@@ -324,13 +324,13 @@ func (f *Flow) keyMethod() *manifest.LoginMethod {
 	return f.key
 }
 
-func (f *Flow) setOAuth(of *oauth.Flow) {
+func (f *Flow) setOAuth(of *mcpauth.Flow) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.oauth = of
 }
 
-func (f *Flow) oauthFlow() *oauth.Flow {
+func (f *Flow) oauthFlow() *mcpauth.Flow {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.oauth
@@ -422,7 +422,7 @@ func (s *Service) pruneFlows() {
 func (s *Service) Logout(ctx context.Context, instance string) error {
 	if r, err := s.Resolve(instance, ""); err == nil {
 		if _, ok := s.oauthMethod(r); ok {
-			return s.logoutOAuth(ctx, r.ID)
+			return s.logoutOAuth(ctx, r)
 		}
 	}
 	return s.Call(ctx, instance, protocol.MethodAuthLogout, protocol.Empty{}, nil)

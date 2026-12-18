@@ -133,8 +133,10 @@ func (s *Server) handleConnectorsCreate(w http.ResponseWriter, r *http.Request) 
 	}
 	var body struct {
 		connectors.Connection
-		URL   string `json:"url"`   // an online MCP server; Trebi writes the manifest
-		Login bool   `json:"login"` // start the login after the add
+		URL string `json:"url"` // an online MCP server; Trebi writes the manifest
+		// Login is the connection login ("" or own), or with url a boolean
+		// that starts the login after the add.
+		Login json.RawMessage `json:"login"`
 	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -142,8 +144,22 @@ func (s *Server) handleConnectorsCreate(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
+	startLogin := false
+	if len(body.Login) > 0 {
+		var s string
+		var b bool
+		switch {
+		case json.Unmarshal(body.Login, &s) == nil:
+			body.Connection.Login = s
+		case json.Unmarshal(body.Login, &b) == nil:
+			startLogin = b
+		default:
+			writeErr(w, http.StatusBadRequest, "validation", "login must be a string or a boolean")
+			return
+		}
+	}
 	if body.URL != "" {
-		s.createOnline(w, r, body.Connection, body.URL, body.Login)
+		s.createOnline(w, r, body.Connection, body.URL, startLogin)
 		return
 	}
 	c := body.Connection

@@ -26,6 +26,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
+	"gopkg.in/yaml.v3"
 )
 
 // TestConnectorRoutes covers the connection write surface: create conflict,
@@ -348,6 +349,46 @@ func TestConnectorInputMaskRoundTrip(t *testing.T) {
 	}
 	if code, body := do("PATCH", "/v1/connectors/api", map[string]any{"inputs": map[string]string{"NEW": "***"}}); code != http.StatusBadRequest || errCode(body) != "validation" {
 		t.Fatalf("mask without value = %d %v", code, body)
+	}
+}
+
+// TestConnectionPatchLogin proves PATCH accepts the connection login, rejects
+// an unknown value, and stores an empty string as the machine login.
+func TestConnectionPatchLogin(t *testing.T) {
+	do := startConnectorAPI(t)
+	def := inlineEntry("api", map[string]any{"events": map[string]any{"command": "tick", "format": "json", "id": "id"}})
+	code, created := do("POST", "/v1/connectors", def)
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %v", code, created)
+	}
+	id := created["id"].(string)
+	readLogin := func() string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(home.ConnectionDir(id), "connection.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rec map[string]any
+		if err := yaml.Unmarshal(b, &rec); err != nil {
+			t.Fatal(err)
+		}
+		s, _ := rec["login"].(string)
+		return s
+	}
+	if code, body := do("PATCH", "/v1/connectors/"+id, map[string]any{"login": "own"}); code != http.StatusOK {
+		t.Fatalf("patch own = %d %v", code, body)
+	}
+	if got := readLogin(); got != connectors.LoginOwn {
+		t.Fatalf("stored login = %q, want own", got)
+	}
+	if code, body := do("PATCH", "/v1/connectors/"+id, map[string]any{"login": "x"}); code != http.StatusBadRequest || errCode(body) != "validation" {
+		t.Fatalf("patch x = %d %v", code, body)
+	}
+	if code, body := do("PATCH", "/v1/connectors/"+id, map[string]any{"login": ""}); code != http.StatusOK {
+		t.Fatalf("patch machine = %d %v", code, body)
+	}
+	if got := readLogin(); got != "" {
+		t.Fatalf("stored login = %q, want machine", got)
 	}
 }
 

@@ -23,9 +23,9 @@ import (
 	"sync"
 	"time"
 
+	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
-	"github.com/trebi-ai/trebi/internal/connectors/oauth"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/harness"
@@ -144,7 +144,8 @@ type Service struct {
 
 	batchClock dispatch.BatchClock // tick times of batch triggers
 
-	oauth       *oauth.Client
+	oauth       *mcpauth.Client
+	cloudReturn string           // return page on Trebi Cloud
 	loginCloud  LoginCloud       // nil: no cloud return page
 	localURL    string           // API address on this computer
 	oauthStates map[string]*Flow // OAuth state → open flow
@@ -239,6 +240,7 @@ type ConnectionPatch struct {
 	Title    *string            `json:"title"`
 	Version  *string            `json:"version"`
 	Track    *string            `json:"track"`
+	Login    *string            `json:"login"`
 	Inputs   *map[string]string `json:"inputs"`
 	Patch    json.RawMessage    `json:"patch"`
 	Manifest json.RawMessage    `json:"manifest"`
@@ -272,7 +274,6 @@ func New(st *store.Store, ws *workspaces.Service, sk *skills.Service) *Service {
 		checks:      map[string]staged{},
 		pkgErr:      map[string]error{},
 		srcErr:      map[string]error{},
-		oauth:       oauth.NewClient(oauth.SecretStore{}, nil, oauth.Config{}),
 		oauthStates: map[string]*Flow{},
 		runCtx:      context.Background(),
 		now:         time.Now,
@@ -476,6 +477,7 @@ func (s *Service) Create(ctx context.Context, c Connection) (Connection, error) 
 	if !s.slugFree(c.Slug, c.ID) {
 		return Connection{}, fmt.Errorf("%w: slug %q", ErrExists, c.Slug)
 	}
+	s.assignLogin(&c)
 	if err := s.commit(ctx, c, nil, nil); err != nil {
 		_ = NewFolder(c.ID).Remove() // best effort; the create already failed
 		return Connection{}, err
@@ -510,6 +512,7 @@ func (s *Service) Patch(ctx context.Context, ref string, p ConnectionPatch) ([]s
 	if err := p.apply(&c); err != nil {
 		return nil, err
 	}
+	loginChanged := old.Login != c.Login
 	var keep map[string]bool
 	if p.Inputs != nil {
 		if keep, err = c.keepSecrets(old); err != nil {
@@ -525,6 +528,11 @@ func (s *Service) Patch(ctx context.Context, ref string, p ConnectionPatch) ([]s
 			rw.rollback()
 		}
 		return nil, err
+	}
+	if loginChanged {
+		s.mu.Lock()
+		clear(s.inspected)
+		s.mu.Unlock()
 	}
 	if rw == nil {
 		return nil, nil
@@ -556,6 +564,7 @@ func (s *Service) Delete(ctx context.Context, ref string) error {
 		return err
 	}
 	s.unsyncBeforeDelete(ctx, c.ID)
+	s.forgetOAuth(ctx, c)
 	s.mu.Lock()
 	delete(s.conns, c.ID)
 	delete(s.slugs, c.Slug)
@@ -564,7 +573,6 @@ func (s *Service) Delete(ctx context.Context, ref string) error {
 	s.reconcile(ctx)
 	s.dropWebhooks(ctx, c.ID)
 	s.dropStats(ctx, c.ID)
-	s.forgetOAuth(ctx, c.ID)
 	if err := NewFolder(c.ID).Remove(); err != nil {
 		return fmt.Errorf("remove connection folder: %w", err)
 	}
@@ -1062,6 +1070,9 @@ func (p ConnectionPatch) apply(c *Connection) error {
 	if p.Slug != nil {
 		c.Slug = strings.TrimSpace(*p.Slug)
 	}
+	if p.Login != nil {
+		c.Login = strings.TrimSpace(*p.Login)
+	}
 	if p.Title != nil {
 		c.Title = strings.TrimSpace(*p.Title)
 	}
@@ -1160,6 +1171,43 @@ func (p ConnectionPatch) applyOAuth(c *Connection) error {
 
 func isNull(raw json.RawMessage) bool {
 	return strings.TrimSpace(string(raw)) == "null"
+}
+
+// assignLogin gives a new connection its own login when another connection
+// of the same type, or of the same online server, already uses the login
+// of this machine.
+func (s *Service) assignLogin(c *Connection) {
+	if c.Login != "" {
+		return
+	}
+	var url string
+	if r, err := resolveConnection(*c, "", nil, s.manifests); err == nil {
+		url = mcpURLOf(r.Manifest)
+	}
+	var key string
+	if url != "" {
+		key, _ = mcpauth.KeyFor(url) //nolint:errcheck // a bad address has no canonical key
+	}
+	for _, other := range s.snapshot() {
+		if other.ID == c.ID || other.OwnLogin() {
+			continue
+		}
+		if other.Type == c.Type {
+			c.Login = LoginOwn
+			return
+		}
+		if key == "" {
+			continue
+		}
+		r, err := s.Resolve(other.ID, "")
+		if err != nil || mcpURLOf(r.Manifest) == "" {
+			continue
+		}
+		if otherKey, err := mcpauth.KeyFor(mcpURLOf(r.Manifest)); err == nil && otherKey == key {
+			c.Login = LoginOwn
+			return
+		}
+	}
 }
 
 // commit validates c, moves its literal secret inputs to the folder, saves

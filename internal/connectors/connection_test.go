@@ -3,6 +3,8 @@ package connectors_test
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/githublink"
+	"github.com/trebi-ai/trebi/internal/home"
 	"gopkg.in/yaml.v3"
 )
 
@@ -99,4 +102,73 @@ func TestValidateGitHubSource(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLoadKeepsEmptyLogin proves two stored connections of one type with no
+// login key load unchanged and both use the login of this machine.
+func TestLoadKeepsEmptyLogin(t *testing.T) {
+	_, _, svc := openStack(t)
+	m := baseManifest("feed")
+	m.Events = &manifest.Events{Command: "rss-fetch", Format: manifest.FormatJSON, ID: "id"}
+	for _, slug := range []string{"first", "second"} {
+		c := connectors.Connection{ID: connectors.NewConnectionID(), Type: "feed", Slug: slug, From: connectors.FromInline, Manifest: &m}
+		if err := connectors.NewFolder(c.ID).Save(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paths := []string{}
+	for _, e := range mustReadDir(t, home.ConnectionsDir()) {
+		p := filepath.Join(home.ConnectionsDir(), e.Name(), "connection.yaml")
+		paths = append(paths, p)
+	}
+	before := map[string][]byte{}
+	mods := map[string]os.FileInfo{}
+	for _, p := range paths {
+		before[p] = mustReadFile(t, p)
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mods[p] = fi
+	}
+	if err := svc.Load(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range paths {
+		after := mustReadFile(t, p)
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(after) != string(before[p]) || !fi.ModTime().Equal(mods[p].ModTime()) {
+			t.Fatalf("load changed %s", p)
+		}
+	}
+	for _, slug := range []string{"first", "second"} {
+		c, err := svc.Lookup(slug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Login != "" || c.OwnLogin() {
+			t.Fatalf("%s login = %q; want the machine login", slug, c.Login)
+		}
+	}
+}
+
+func mustReadDir(t *testing.T, dir string) []os.DirEntry {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ents
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

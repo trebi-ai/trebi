@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
+	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
-	"github.com/trebi-ai/trebi/internal/connectors/oauth"
 )
 
 const (
@@ -49,7 +49,6 @@ type Elicitor interface {
 type MCPProxy struct {
 	ops    *Operations
 	elicit Elicitor
-	hc     *http.Client
 	wait   time.Duration
 	log    *slog.Logger
 }
@@ -69,6 +68,7 @@ type mcpTarget struct {
 	call     MCPCall
 	r        Resolved
 	conn     Connection
+	key      string
 	upstream string
 	headers  map[string]string // manifest headers, secrets expanded
 }
@@ -97,11 +97,8 @@ type upstreamError struct {
 	text string
 }
 
-func NewMCPProxy(ops *Operations, elicit Elicitor, hc *http.Client) *MCPProxy {
-	if hc == nil {
-		hc = http.DefaultClient
-	}
-	return &MCPProxy{ops: ops, elicit: elicit, hc: hc, wait: elicitWait, log: slog.Default().With("source", "mcp_proxy")}
+func NewMCPProxy(ops *Operations, elicit Elicitor, _ *http.Client) *MCPProxy {
+	return &MCPProxy{ops: ops, elicit: elicit, wait: elicitWait, log: slog.Default().With("source", "mcp_proxy")}
 }
 
 func (e *upstreamError) Error() string { return e.text }
@@ -169,7 +166,7 @@ func (p *MCPProxy) target(ctx context.Context, call MCPCall, endpoint string) (*
 	if err != nil {
 		return nil, err
 	}
-	t := &mcpTarget{call: call, r: r, conn: conn, upstream: oc.URL, headers: srv.Headers}
+	t := &mcpTarget{call: call, r: r, conn: conn, key: oc.Key, upstream: oc.URL, headers: srv.Headers}
 	if endpoint != "" {
 		if t.upstream, err = sameOrigin(oc.URL, endpoint); err != nil {
 			return nil, err
@@ -256,54 +253,28 @@ func (p *MCPProxy) forward(w http.ResponseWriter, r *http.Request, t *mcpTarget,
 	return strconv.Itoa(resp.StatusCode)
 }
 
-// send makes one upstream request with the token. It renews the token
-// once on a 401, and starts a login with more access on a 403
-// insufficient_scope.
+// send makes one upstream request through the mcpauth transport. The
+// transport adds the bearer token and retries once on a 401. A 403
+// insufficient_scope starts a login with more access.
 func (p *MCPProxy) send(ctx context.Context, method string, t *mcpTarget, hdr http.Header, body []byte) (*http.Response, error) {
 	svc := p.ops.svc
-	tok, err := svc.oauthToken(ctx, t.r, false)
-	for try := 0; ; try++ {
-		if err != nil {
-			return nil, t.loginError(err)
-		}
-		req, rerr := http.NewRequestWithContext(ctx, method, t.upstream, bytes.NewReader(body))
-		if rerr != nil {
-			return nil, rerr
-		}
-		for _, k := range mcpHeaders {
-			if v := hdr.Get(k); v != "" {
-				req.Header.Set(k, v)
-			}
-		}
-		for k, v := range t.headers {
-			req.Header.Set(k, v)
-		}
-		req.Header.Set("Authorization", "Bearer "+tok)
-		resp, rerr := p.hc.Do(req)
-		if rerr != nil {
-			return nil, rerr
-		}
-		switch {
-		case resp.StatusCode == http.StatusUnauthorized && try == 0:
-			resp.Body.Close() //nolint:errcheck,gosec // retried
-			tok, err = svc.oauthToken(ctx, t.r, true)
-			continue
-		case resp.StatusCode == http.StatusUnauthorized:
-			resp.Body.Close() //nolint:errcheck,gosec // answered
-			return nil, t.loginError(oauth.ErrLoginRequired)
-		case resp.StatusCode == http.StatusForbidden:
-			challenge := resp.Header.Values("WWW-Authenticate")
-			if !strings.Contains(strings.Join(challenge, " "), "insufficient_scope") {
-				return resp, nil
-			}
-			resp.Body.Close() //nolint:errcheck,gosec // answered
-			if err := svc.stepUpLogin(ctx, t.r.ID, challenge); err != nil {
-				p.log.Warn("connector.auth.required", "connector", t.r.ID, "err", err)
+	resp, err := svc.oauth.Transport(t.key, mcpauth.TransportOptions{URL: t.upstream, Headers: t.headers}).Do(ctx, method, t.upstream, hdr, body)
+	if err != nil {
+		var se *mcpauth.ScopeError
+		if errors.As(err, &se) {
+			if serr := svc.stepUpLogin(ctx, t.r.ID, se.Challenge); serr != nil {
+				p.log.Warn("connector.auth.required", "connector", t.r.ID, "err", serr)
 			}
 			return nil, &upstreamError{code: rpcLogin, text: "Log in again with more access to " + t.r.Title + ". Ask the user to open the connection in Trebi."}
 		}
-		return resp, nil
+		if errors.Is(err, mcpauth.ErrLoginEnded) {
+			svc.emitConnector("connector.auth.required", t.r.ID, map[string]string{
+				"reason": "login_ended", "message": t.r.Title + " ended the login. Log in again to use it in jobs.",
+			})
+		}
+		return nil, t.loginError(err)
 	}
+	return resp, nil
 }
 
 // stream copies a server-sent event stream one event at a time. It
@@ -448,7 +419,7 @@ func (c Connection) toolState(name string) manifest.OpState {
 
 // loginError is the answer to a run when the connection has no token.
 func (t *mcpTarget) loginError(err error) error {
-	if errors.Is(err, oauth.ErrLoginRequired) {
+	if errors.Is(err, mcpauth.ErrLoginRequired) {
 		return &upstreamError{code: rpcLogin, text: "Log in again to " + t.r.Title + ". Ask the user to open the connection in Trebi."}
 	}
 	return &upstreamError{code: rpcLogin, text: fmt.Sprintf("Trebi could not get a token for %s: %v", t.r.Title, err)}

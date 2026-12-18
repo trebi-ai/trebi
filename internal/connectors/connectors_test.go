@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
+	"github.com/trebi-ai/agent-toolbed/mcpauth/mcpauthtest"
 	"github.com/trebi-ai/trebi/internal/hometest"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
@@ -2780,5 +2782,48 @@ func TestConnectionTypesInScope(t *testing.T) {
 	}
 	if got, _ = svc.ConnectionTypes(ctx, w.ID); !reflect.DeepEqual(got["chat"], []string{"chat-a"}) {
 		t.Fatalf("disabled connection stays: %v", got)
+	}
+}
+
+// TestHeaderModeToken proves the MCP server of a run in header mode carries
+// the Authorization header from the store.
+func TestHeaderModeToken(t *testing.T) {
+	_, _, svc := openStack(t)
+	srv := mcpauthtest.New(t, mcpauthtest.Options{DCR: true})
+	store, err := mcpauth.OpenStore(t.TempDir(), mcpauth.StoreOptions{Path: os.Getenv("PATH")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.WithOAuth(mcpauth.NewClient(store, srv.Client(), mcpauth.Config{ClientName: "Trebi", ClientURI: "https://trebi.ai"}))
+	svc.SetLocalURL("http://127.0.0.1:7433")
+	ctx := context.Background()
+	c, err := svc.CreateOnline(ctx, connectors.Connection{Title: "Granola"}, srv.MCPURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ret := startOAuth(ctx, t, svc, srv, c.ID)
+	if _, err := svc.FinishLogin(ctx, returnOf(ret)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Patch(ctx, c.ID, connectors.ConnectionPatch{OAuth: json.RawMessage(`{"mode":"header"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	acts, err := svc.ResolveActions(ctx, "", []string{c.ID}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acts) != 1 || acts[0].MCP == nil || !strings.HasPrefix(acts[0].MCP.Headers["Authorization"], "Bearer ") {
+		t.Fatalf("action = %+v", acts)
+	}
+	key, err := mcpauth.KeyFor(srv.MCPURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := store.Load(key)
+	if err != nil || rec.Token == nil {
+		t.Fatalf("store record = %+v, %v", rec, err)
+	}
+	if got, want := acts[0].MCP.Headers["Authorization"], "Bearer "+rec.Token.AccessToken; got != want {
+		t.Fatalf("Authorization = %q, want %q", got, want)
 	}
 }

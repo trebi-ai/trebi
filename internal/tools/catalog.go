@@ -2416,13 +2416,21 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if link == "" {
 					return request.BuildConnectorCreate(conn), nil
 				}
-				login, err := in.flag("login")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
 				body := maps.Clone(conn)
 				if body == nil {
 					body = map[string]any{}
+				}
+				login, ok := in["login"]
+				if !ok {
+					login = body["login"]
+				}
+				if login == nil {
+					login = false
+				}
+				switch login.(type) {
+				case bool, string:
+				default:
+					return request.HTTPRequest{}, fmt.Errorf("input field \"login\" must be a boolean or string")
 				}
 				body["url"], body["login"] = link, login
 				return request.BuildConnectorCreate(body), nil
@@ -2443,6 +2451,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					return request.HTTPRequest{}, err
 				}
 				if p.Track, err = in.presentStr("track"); err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if p.Login, err = in.presentStr("login"); err != nil {
 					return request.HTTPRequest{}, err
 				}
 				if p.Inputs, err = in.strMap("inputs"); err != nil {

@@ -272,7 +272,11 @@ func (s *Server) handleConnectorLogout(w http.ResponseWriter, r *http.Request) {
 		s.writeAnyConnectorErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": inst, "logged_out": true})
+	body := map[string]any{"id": inst, "logged_out": true}
+	if msg := s.connectors.LogoutMessage(inst); msg != "" {
+		body["message"] = msg
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (s *Server) handleConnectorOAuthGet(w http.ResponseWriter, r *http.Request) {

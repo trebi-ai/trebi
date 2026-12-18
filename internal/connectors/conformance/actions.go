@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
-	"github.com/trebi-ai/trebi/internal/connectors/oauth"
 )
 
 // Timeouts of the action checks.
@@ -129,7 +129,7 @@ func (actionsMCPSuite) run(ctx context.Context, r *run) []Result {
 // oauthLoginCheck checks that an online server with an OAuth login says
 // where to log in. The check does not log in, so it cannot list the tools.
 func oauthLoginCheck(ctx context.Context, url string) []Result {
-	srv, err := oauth.NewClient(nil, nil, oauth.Config{}).Detect(ctx, url)
+	srv, err := mcpauth.NewClient(nil, nil, mcpauth.Config{}).Detect(ctx, url)
 	switch {
 	case err != nil:
 		return []Result{row(SuiteActionsMCP, "login", err)}

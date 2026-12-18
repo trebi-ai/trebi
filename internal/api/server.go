@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	atb "github.com/trebi-ai/agent-toolbed"
+	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/ext"
@@ -232,6 +234,15 @@ func New(st *store.Store, opts Options) *Server {
 	qs := questions.New(st, jr)
 	r.WithJournal(jr).WithQuestions(qs)
 	conn := connectors.New(st, ws, sk).WithConversations(r).WithJournal(jr).WithQuestions(qs)
+	if authStore, err := mcpauth.OpenStore(atb.NewHome(home.ToolbedDir()).MCPAuth(), mcpauth.StoreOptions{Path: os.Getenv("PATH")}); err != nil {
+		slog.Default().Error("mcpauth.store", "source", "http_server", "err", err)
+	} else {
+		conn.WithOAuth(mcpauth.NewClient(authStore, nil, mcpauth.Config{
+			ClientName: "Trebi", ClientURI: "https://trebi.ai",
+			CIMDURL: config.DefaultCloudAPIURL + "/oauth/client.json", ExtraRedirects: []string{config.DefaultCloudAPIURL + connectors.ReturnPath},
+		}))
+	}
+	conn.WithCloudReturn(config.DefaultCloudAPIURL + connectors.ReturnPath)
 	aud := audience.New(st, ws, conn.IDOf)
 	conn.WithAudience(aud)
 	sec := secretsvc.New(st, secrets.HomeDir(), nil, nil)

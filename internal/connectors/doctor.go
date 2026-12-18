@@ -162,7 +162,11 @@ func (s *Service) oauthFindings(r Resolved) []Finding {
 	if _, ok := s.oauthMethod(r); !ok {
 		return nil
 	}
-	st, err := s.oauth.Status(r.ID)
+	key, err := s.loginKey(r)
+	if err != nil {
+		return nil
+	}
+	st, err := s.oauth.Status(key)
 	if err != nil {
 		return nil
 	}

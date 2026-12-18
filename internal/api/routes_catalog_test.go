@@ -21,9 +21,9 @@ import (
 	"sync"
 	"testing"
 
+	mcpauthtest "github.com/trebi-ai/agent-toolbed/mcpauth/mcpauthtest"
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/config"
-	"github.com/trebi-ai/trebi/internal/connectors/oauth/oauthtest"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/registry"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -551,7 +551,7 @@ func TestConnectorsTrebiCatalogFlow(t *testing.T) {
 // row says it runs online with its login label. The install makes a
 // connection with no program and the OAuth login of the manifest.
 func TestConnectorsTrebiCatalogOnline(t *testing.T) {
-	srv := oauthtest.New(t, oauthtest.Options{DCR: true})
+	srv := mcpauthtest.New(t, mcpauthtest.Options{DCR: true})
 	m := "schema: trebi-connector/1\nname: granola\ntitle: Granola\ndescription: Meeting notes.\nversion: 1.0.0\npublisher: trebi\n" +
 		"setup:\n  login:\n    - {id: oauth, type: browser, label: Log in with Granola, oauth: {registration: auto}}\n" +
 		"actions:\n  mcp: {url: \"" + srv.MCPURL() + "\"}\n"
