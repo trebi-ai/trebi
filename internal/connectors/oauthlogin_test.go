@@ -7,15 +7,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
+	"github.com/trebi-ai/agent-toolbed/mcpauth/mcpauthtest"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
-	"github.com/trebi-ai/trebi/internal/connectors/oauth"
-	"github.com/trebi-ai/trebi/internal/connectors/oauth/oauthtest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -29,15 +30,15 @@ func (f fakeLoginCloud) LoginReturn() (string, string, error) {
 
 func TestOnlineCheckAndCreate(t *testing.T) {
 	_, _, svc := openStack(t)
-	srv := oauthtest.New(t, oauthtest.Options{DCR: true})
-	svc.WithOAuth(oauth.NewClient(oauth.SecretStore{}, srv.Client(), oauth.Config{}))
+	srv := mcpauthtest.New(t, mcpauthtest.Options{DCR: true})
+	svc.WithOAuth(newOAuthClient(t, srv))
 	ctx := context.Background()
 
 	chk, err := svc.CheckSource(ctx, srv.MCPURL())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if chk.Kind != connectors.SourceOnline || !chk.CanInstall || chk.Login == nil || !chk.Login.Needed || chk.Login.Registration != oauth.RegDCR || chk.Runs.Method != "online" {
+	if chk.Kind != connectors.SourceOnline || !chk.CanInstall || chk.Login == nil || !chk.Login.Needed || chk.Login.Registration != mcpauth.RegDCR || chk.Runs.Method != "online" {
 		t.Fatalf("check = %+v login %+v", chk, chk.Login)
 	}
 	if _, err := svc.CreateOnline(ctx, connectors.Connection{}, "ftp://example.com"); err == nil {
@@ -72,7 +73,7 @@ func TestOnlineCheckAndCreate(t *testing.T) {
 }
 
 func TestOAuthLoginReturn(t *testing.T) {
-	svc, srv, c := onlineStack(t, oauthtest.Options{DCR: true})
+	svc, srv, c := onlineStack(t, mcpauthtest.Options{DCR: true})
 	ctx := context.Background()
 
 	f, ret := startOAuth(ctx, t, svc, srv, c.ID)
@@ -96,7 +97,7 @@ func TestOAuthLoginReturn(t *testing.T) {
 		t.Fatalf("state after login = %q", got)
 	}
 	v, err := svc.OAuthStatus(c.ID)
-	if st := v.Status; err != nil || !st.LoggedIn || st.ClientKind != oauth.RegDCR {
+	if st := v.Status; err != nil || !st.LoggedIn || st.ClientKind != mcpauth.RegDCR {
 		t.Fatalf("status = %+v, %v", st, err)
 	}
 	if want := []string{"http://127.0.0.1:7433/login/done", "https://cloud.example/login/done"}; !slices.Equal(v.Returns, want) {
@@ -115,7 +116,7 @@ func TestOAuthLoginReturn(t *testing.T) {
 }
 
 func TestOAuthLoginPaste(t *testing.T) {
-	svc, srv, c := onlineStack(t, oauthtest.Options{DCR: true})
+	svc, srv, c := onlineStack(t, mcpauthtest.Options{DCR: true})
 	ctx := context.Background()
 
 	f, ret := startOAuth(ctx, t, svc, srv, c.ID)
@@ -146,7 +147,7 @@ func TestOAuthLoginPaste(t *testing.T) {
 }
 
 func TestOAuthLoginDenied(t *testing.T) {
-	svc, srv, c := onlineStack(t, oauthtest.Options{DCR: true})
+	svc, srv, c := onlineStack(t, mcpauthtest.Options{DCR: true})
 	ctx := context.Background()
 	f, ret := startOAuth(ctx, t, svc, srv, c.ID)
 	r := returnOf(ret)
@@ -168,7 +169,7 @@ func TestOAuthLoginDenied(t *testing.T) {
 }
 
 func TestOAuthReturnAddress(t *testing.T) {
-	svc, _, c := onlineStack(t, oauthtest.Options{DCR: true})
+	svc, _, c := onlineStack(t, mcpauthtest.Options{DCR: true})
 	phone := tools.WithActor(context.Background(), tools.Actor{Kind: tools.ActorMobile})
 
 	f, err := svc.Login(phone, c.ID, connectors.LoginOAuth)
@@ -192,8 +193,8 @@ func TestOAuthReturnAddress(t *testing.T) {
 }
 
 func TestOAuthOwnAppAndDelete(t *testing.T) {
-	app := &oauthtest.App{ID: "my-app", Secret: "s3cret"}
-	svc, srv, c := onlineStack(t, oauthtest.Options{OwnApp: app})
+	app := &mcpauthtest.App{ID: "my-app", Secret: "s3cret"}
+	svc, srv, c := onlineStack(t, mcpauthtest.Options{OwnApp: app})
 	ctx := context.Background()
 
 	if _, err := svc.Login(ctx, c.ID, connectors.LoginOAuth); protocol.CodeOf(err) != protocol.CodeInvalid || !strings.Contains(err.Error(), "lets only known apps log in") {
@@ -216,15 +217,13 @@ func TestOAuthOwnAppAndDelete(t *testing.T) {
 	if err := svc.Delete(ctx, c.ID); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"oauth." + c.ID, "oauth." + c.ID + ".client", "oauth." + c.ID + ".app"} {
-		if _, err := secrets.Get(name); err == nil {
-			t.Fatalf("%s stays after delete", name)
-		}
+	if _, err := secrets.Get("oauth." + c.ID + ".app"); err == nil {
+		t.Fatalf("oauth.<id>.app stays after delete")
 	}
 }
 
 func TestOAuthDoctor(t *testing.T) {
-	svc, srv, c := onlineStack(t, oauthtest.Options{DCR: true, NoRefresh: true, AccessTTL: 5 * time.Minute})
+	svc, srv, c := onlineStack(t, mcpauthtest.Options{DCR: true, NoRefresh: true, AccessTTL: 5 * time.Minute})
 	ctx := context.Background()
 	codes := func() []string {
 		var out []string
@@ -253,18 +252,208 @@ func TestOAuthDoctor(t *testing.T) {
 	}
 }
 
+// TestOnlineLoginUsesStore proves the login of an online connection lives
+// in the mcpauth store under its canonical server key.
+func TestOnlineLoginUsesStore(t *testing.T) {
+	_, _, svc := openStack(t)
+	srv := mcpauthtest.New(t, mcpauthtest.Options{DCR: true})
+	store, err := mcpauth.OpenStore(t.TempDir(), mcpauth.StoreOptions{Path: os.Getenv("PATH")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeBackend := store.Backend()
+	svc.WithOAuth(mcpauth.NewClient(store, srv.Client(), mcpauth.Config{ClientName: "Trebi", ClientURI: "https://trebi.ai"}))
+	svc.SetLocalURL("http://127.0.0.1:7433")
+	ctx := context.Background()
+	c, err := svc.CreateOnline(ctx, connectors.Connection{Title: "Granola"}, srv.MCPURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ret := startOAuth(ctx, t, svc, srv, c.ID)
+	if _, err := svc.FinishLogin(ctx, returnOf(ret)); err != nil {
+		t.Fatal(err)
+	}
+	key, err := mcpauth.KeyFor(srv.MCPURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := store.Load(key)
+	if err != nil || rec.Token == nil || rec.Token.AccessToken == "" {
+		t.Fatalf("store record for %q = %+v, %v", key, rec, err)
+	}
+	if storeBackend != mcpauth.BackendFile {
+		t.Fatalf("store backend = %q, want file", storeBackend)
+	}
+}
+
+// TestLoginSharedWithTerminal proves a login that toolbed made under the
+// canonical server key serves the Trebi connection with no Trebi login.
+func TestLoginSharedWithTerminal(t *testing.T) {
+	_, _, svc := openStack(t)
+	srv := mcpauthtest.New(t, mcpauthtest.Options{DCR: true})
+	store, err := mcpauth.OpenStore(t.TempDir(), mcpauth.StoreOptions{Path: os.Getenv("PATH")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	key, err := mcpauth.KeyFor(srv.MCPURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal := mcpauth.NewClient(store, srv.Client(), mcpauth.Config{ClientName: "toolbed"})
+	flow, err := terminal.Begin(ctx, mcpauth.Login{Tool: "granola", URL: srv.MCPURL()}, mcpauth.ReturnAddr{URL: "http://127.0.0.1:7433/login/done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ret, err := srv.Authorize(flow.AuthURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := terminal.Finish(ctx, flow, ret.Query().Get("code"), ret.Query().Get("iss")); err != nil {
+		t.Fatal(err)
+	}
+	svc.WithOAuth(mcpauth.NewClient(store, srv.Client(), mcpauth.Config{ClientName: "Trebi", ClientURI: "https://trebi.ai"}))
+	svc.SetLocalURL("http://127.0.0.1:7433")
+	c, err := svc.CreateOnline(ctx, connectors.Connection{Title: "Granola"}, srv.MCPURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loginState(t, svc, c.ID); got != protocol.StateConnected {
+		t.Fatalf("state with terminal login = %q", got)
+	}
+	view, err := svc.OAuthStatus(c.ID)
+	if err != nil || !view.Status.LoggedIn || view.Status.Key != key {
+		t.Fatalf("status = %+v, %v (want key %q)", view.Status, err, key)
+	}
+}
+
+// TestSecondConnectionOwnKey proves a second connection to the same server
+// gets its own login key and its login leaves the first one alone.
+func TestSecondConnectionOwnKey(t *testing.T) {
+	_, _, svc := openStack(t)
+	srv := mcpauthtest.New(t, mcpauthtest.Options{DCR: true})
+	store, err := mcpauth.OpenStore(t.TempDir(), mcpauth.StoreOptions{Path: os.Getenv("PATH")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.WithOAuth(mcpauth.NewClient(store, srv.Client(), mcpauth.Config{ClientName: "Trebi", ClientURI: "https://trebi.ai"}))
+	svc.SetLocalURL("http://127.0.0.1:7433")
+	ctx := context.Background()
+	c1, err := svc.CreateOnline(ctx, connectors.Connection{Title: "Granola"}, srv.MCPURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := svc.CreateOnline(ctx, connectors.Connection{Title: "Granola work"}, srv.MCPURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c1.Login != "" || !c2.OwnLogin() || c2.Login != connectors.LoginOwn {
+		t.Fatalf("logins = %q, %q", c1.Login, c2.Login)
+	}
+	_, ret := startOAuth(ctx, t, svc, srv, c1.ID)
+	if _, err := svc.FinishLogin(ctx, returnOf(ret)); err != nil {
+		t.Fatal(err)
+	}
+	_, ret = startOAuth(ctx, t, svc, srv, c2.ID)
+	if _, err := svc.FinishLogin(ctx, returnOf(ret)); err != nil {
+		t.Fatal(err)
+	}
+	key1, err := mcpauth.KeyFor(srv.MCPURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key2, err := mcpauth.AccountKey(srv.MCPURL(), c2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1, err1 := store.Load(key1)
+	r2, err2 := store.Load(key2)
+	if err1 != nil || r1.Token == nil {
+		t.Fatalf("first record at %q: %+v, %v", key1, r1, err1)
+	}
+	if err2 != nil || r2.Token == nil {
+		t.Fatalf("second record at %q: %+v, %v", key2, r2, err2)
+	}
+	if r1.Token.AccessToken == r2.Token.AccessToken {
+		t.Fatal("the second login changed the first token")
+	}
+	if got := loginState(t, svc, c1.ID); got != protocol.StateConnected {
+		t.Fatalf("first state after second login = %q", got)
+	}
+}
+
+// TestDeleteKeepsMachineLogin proves a delete keeps the shared login of
+// this machine and removes the own login of the removed connection.
+func TestDeleteKeepsMachineLogin(t *testing.T) {
+	_, _, svc := openStack(t)
+	srv := mcpauthtest.New(t, mcpauthtest.Options{DCR: true})
+	store, err := mcpauth.OpenStore(t.TempDir(), mcpauth.StoreOptions{Path: os.Getenv("PATH")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.WithOAuth(mcpauth.NewClient(store, srv.Client(), mcpauth.Config{ClientName: "Trebi", ClientURI: "https://trebi.ai"}))
+	svc.SetLocalURL("http://127.0.0.1:7433")
+	ctx := context.Background()
+	c1, err := svc.CreateOnline(ctx, connectors.Connection{Title: "Granola"}, srv.MCPURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := svc.CreateOnline(ctx, connectors.Connection{Title: "Granola work"}, srv.MCPURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{c1.ID, c2.ID} {
+		_, ret := startOAuth(ctx, t, svc, srv, id)
+		if _, err := svc.FinishLogin(ctx, returnOf(ret)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key1, _ := mcpauth.KeyFor(srv.MCPURL())
+	key2, _ := mcpauth.AccountKey(srv.MCPURL(), c2.ID)
+	if err := svc.Delete(ctx, c1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load(key1); err != nil {
+		t.Fatalf("machine login after delete: %v", err)
+	}
+	if err := svc.Delete(ctx, c2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load(key2); !errors.Is(err, mcpauth.ErrNoRecord) {
+		t.Fatalf("own login after delete: %v", err)
+	}
+}
+
 // onlineStack adds the fake server as an online connection.
-func onlineStack(t *testing.T, opts oauthtest.Options) (*connectors.Service, *oauthtest.Server, connectors.Connection) {
+func onlineStack(t *testing.T, opts mcpauthtest.Options) (*connectors.Service, *mcpauthtest.Server, connectors.Connection) {
 	t.Helper()
 	_, _, svc := openStack(t)
-	srv := oauthtest.New(t, opts)
-	svc.WithOAuth(oauth.NewClient(oauth.SecretStore{}, srv.Client(), oauth.Config{CloudReturn: "https://cloud.example/login/done"}))
+	srv := mcpauthtest.New(t, opts)
+	svc.WithOAuth(newOAuthClient(t, srv))
+	svc.WithCloudReturn("https://cloud.example/login/done")
 	svc.SetLocalURL("http://127.0.0.1:7433")
 	c, err := svc.CreateOnline(context.Background(), connectors.Connection{Title: "Granola"}, srv.MCPURL())
 	if err != nil {
 		t.Fatal(err)
 	}
 	return svc, srv, c
+}
+
+func newOAuthClient(t *testing.T, srv *mcpauthtest.Server) *mcpauth.Client {
+	t.Helper()
+	return newOAuthClientAt(t, srv, t.TempDir())
+}
+
+func newOAuthClientAt(t *testing.T, srv *mcpauthtest.Server, dir string) *mcpauth.Client {
+	t.Helper()
+	store, err := mcpauth.OpenStore(dir, mcpauth.StoreOptions{Path: os.Getenv("PATH")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mcpauth.NewClient(store, srv.Client(), mcpauth.Config{
+		ClientName: "Trebi", ClientURI: "https://trebi.ai",
+		ExtraRedirects: []string{"https://cloud.example/login/done"},
+	})
 }
 
 func loginState(t *testing.T, svc *connectors.Service, id string) string {
@@ -277,7 +466,7 @@ func loginState(t *testing.T, svc *connectors.Service, id string) string {
 }
 
 // startOAuth starts the login and plays the browser up to the return.
-func startOAuth(ctx context.Context, t *testing.T, svc *connectors.Service, srv *oauthtest.Server, id string) (*connectors.Flow, *url.URL) {
+func startOAuth(ctx context.Context, t *testing.T, svc *connectors.Service, srv *mcpauthtest.Server, id string) (*connectors.Flow, *url.URL) {
 	t.Helper()
 	f, err := svc.Login(ctx, id, connectors.LoginOAuth)
 	if err != nil {

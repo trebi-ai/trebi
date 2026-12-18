@@ -77,6 +77,10 @@ type Connection struct {
 	Operations map[string]manifest.OpState `yaml:"operations,omitempty" json:"operations,omitempty"`
 	// Scope lists the workspace ids that see the connection. Empty is global.
 	Scope Scope `yaml:"scope,omitempty" json:"scope,omitempty"`
+	// Login selects the login: "" is the login of this machine, shared
+	// with the terminal and other apps; "own" is a separate login for
+	// this connection.
+	Login string `yaml:"login,omitempty" json:"login,omitempty"`
 	// OAuth is set for an online MCP server with an OAuth login.
 	OAuth *OAuthSettings `yaml:"oauth,omitempty" json:"oauth,omitempty"`
 	// Receive selects the events that Trebi keeps. Nil keeps all.
@@ -101,6 +105,9 @@ type OAuthSettings struct {
 	Scopes       []string `yaml:"scopes,omitempty" json:"scopes,omitempty"`
 }
 
+// LoginOwn is the Login value of a connection with its own login.
+const LoginOwn = "own"
+
 // OAuth run modes and return pages.
 const (
 	OAuthProxy  = "proxy"
@@ -109,6 +116,9 @@ const (
 	ReturnLocal = "local"
 	ReturnCloud = "cloud"
 )
+
+// OwnLogin reports whether the connection has a separate login.
+func (c Connection) OwnLogin() bool { return c.Login == LoginOwn }
 
 // Validate checks the closed values.
 func (o OAuthSettings) Validate() error {
@@ -384,6 +394,9 @@ func (c Connection) Validate() error {
 	}
 	if c.SecretCacheTTL != nil && (*c.SecretCacheTTL < 0 || *c.SecretCacheTTL > maxSecretCacheTTL) {
 		add("secret_cache_ttl", fmt.Sprintf("must be between 0 and %d", maxSecretCacheTTL))
+	}
+	if c.Login != "" && c.Login != LoginOwn {
+		add("login", "must be empty or own")
 	}
 	c.validateSubscriptions(add)
 	for _, msg := range c.Scope.check() {

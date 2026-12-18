@@ -60,6 +60,7 @@ func connectorCommand() *cli.Command {
 					&cli.StringFlag{Name: "title", Usage: "display name; an empty value restores the catalog title"},
 					&cli.StringFlag{Name: "version", Usage: "catalog version to install and use; for a link, the version of its branch head"},
 					&cli.StringFlag{Name: "track", Usage: "update track: exact|patch|minor|latest"},
+					&cli.StringFlag{Name: "login", Usage: "login to use: machine (shared with the terminal and other apps) or own (a separate login for this connection)"},
 					&cli.StringSliceFlag{Name: "input", Aliases: []string{"i"}, Usage: "KEY=VALUE setup input (repeatable; merges into the stored inputs); secret:NAME keeps a reference"},
 					&cli.StringFlag{Name: "patch-file", Usage: "YAML or JSON merge patch on the manifest; a file that holds null removes it"},
 					&cli.StringFlag{Name: "manifest-file", Usage: "YAML or JSON inline manifest; a file that holds null removes it"},
@@ -1141,6 +1142,17 @@ func connectorPatchFlags(c *cli.Command, name string) (request.ConnectorPatch, e
 		t := c.String("track")
 		p.Track = &t
 	}
+	if c.IsSet("login") {
+		l := c.String("login")
+		switch l {
+		case "machine":
+			l = ""
+		case "own":
+		default:
+			return p, fmt.Errorf("login must be own or machine")
+		}
+		p.Login = &l
+	}
 	if c.IsSet("input") {
 		kv, err := parseKeyValues(c.StringSlice("input"))
 		if err != nil {
@@ -1155,8 +1167,8 @@ func connectorPatchFlags(c *cli.Command, name string) (request.ConnectorPatch, e
 	if p.Manifest, err = readObjectFile(c.String("manifest-file")); err != nil {
 		return p, err
 	}
-	if p.Slug == nil && p.Title == nil && p.Version == nil && p.Track == nil && p.Inputs == nil && p.Patch == nil && p.Manifest == nil {
-		return p, fmt.Errorf("no fields given; pass --slug, --title, --version, --track, --input, --patch-file, or --manifest-file")
+	if p.Slug == nil && p.Title == nil && p.Version == nil && p.Track == nil && p.Login == nil && p.Inputs == nil && p.Patch == nil && p.Manifest == nil {
+		return p, fmt.Errorf("no fields given; pass --slug, --title, --version, --track, --login, --input, --patch-file, or --manifest-file")
 	}
 	return p, nil
 }
@@ -1272,7 +1284,7 @@ func runConnectorApply(_ context.Context, c *cli.Command) error {
 		return nil
 	}
 	p := request.ConnectorPatch{Ref: mapStr(row, "id")}
-	for key, dst := range map[string]**string{"title": &p.Title, "version": &p.Version, "track": &p.Track} {
+	for key, dst := range map[string]**string{"title": &p.Title, "version": &p.Version, "track": &p.Track, "login": &p.Login} {
 		if s, ok := conn[key].(string); ok {
 			*dst = &s
 		}

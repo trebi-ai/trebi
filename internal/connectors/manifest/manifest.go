@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	"gopkg.in/yaml.v3"
 )
 
@@ -125,10 +126,10 @@ type OAuthLogin struct {
 
 // OAuth registrations of a login method.
 const (
-	RegistrationAuto   = "auto"
-	RegistrationCIMD   = "cimd"
-	RegistrationDCR    = "dcr"
-	RegistrationOwnApp = "own_app"
+	RegistrationAuto   = mcpauth.RegAuto
+	RegistrationCIMD   = mcpauth.RegCIMD
+	RegistrationDCR    = mcpauth.RegDCR
+	RegistrationOwnApp = mcpauth.RegOwnApp
 )
 
 // OAuthMethod returns the first OAuth login method.

@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	atb "github.com/trebi-ai/agent-toolbed"
+	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/ext"
 	"github.com/trebi-ai/trebi/internal/agentcli"
@@ -28,7 +30,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/connectors"
-	"github.com/trebi-ai/trebi/internal/connectors/oauth"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/decisions"
@@ -368,9 +369,15 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	if cfg != nil {
 		cloudAPI = cfg.Cloud.APIURLOrDefault()
 	}
-	connector.WithOAuth(oauth.NewClient(oauth.SecretStore{}, nil, oauth.Config{
-		CIMDURL: cloudAPI + "/oauth/client.json", CloudReturn: cloudAPI + connectors.ReturnPath,
-	}))
+	if authStore, err := mcpauth.OpenStore(atb.NewHome(home.ToolbedDir()).MCPAuth(), mcpauth.StoreOptions{Path: os.Getenv("PATH")}); err != nil {
+		slog.Default().Error("mcpauth.store", "source", "daemon", "err", err)
+	} else {
+		connector.WithOAuth(mcpauth.NewClient(authStore, nil, mcpauth.Config{
+			ClientName: "Trebi", ClientURI: "https://trebi.ai",
+			CIMDURL: cloudAPI + "/oauth/client.json", ExtraRedirects: []string{cloudAPI + connectors.ReturnPath},
+		}))
+	}
+	connector.WithCloudReturn(cloudAPI + connectors.ReturnPath)
 	login := cloudLogin{cl: cl, conn: connector, url: cloudAPI + connectors.ReturnPath}
 	connector.WithLoginCloud(login)
 	cl.WithLogin(login)

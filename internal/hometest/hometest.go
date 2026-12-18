@@ -69,7 +69,7 @@ func Dir() string {
 // writes the keychain, and brew, mise, and toolbed, which install
 // tools. A new harness gets a stub without an edit here.
 func vendorBins() []string {
-	bins := []string{"agent", "brew", "mise", "npm", "security", "toolbed"}
+	bins := []string{"agent", "brew", "mise", "npm", "secret-tool", "security", "toolbed"}
 	for _, h := range agentwire.Harnesses() {
 		if h == agentwire.Fake || h == agentwire.Native {
 			continue
@@ -137,8 +137,13 @@ func writeStubs(bin string) error {
 		return err
 	}
 	stub := []byte("#!/bin/sh\necho \"hometest: a test must not start a vendor program\" >&2\nexit 127\n")
+	fail := []byte("#!/bin/sh\necho \"hometest: a test must not reach a keychain\" >&2\nexit 1\n")
 	for _, name := range vendorBins() {
-		if err := os.WriteFile(filepath.Join(bin, name), stub, 0o755); err != nil { //nolint:gosec // the stub must run
+		body := stub
+		if name == "security" || name == "secret-tool" {
+			body = fail
+		}
+		if err := os.WriteFile(filepath.Join(bin, name), body, 0o755); err != nil { //nolint:gosec // the stub must run
 			return err
 		}
 	}

@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
+	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
-	"github.com/trebi-ai/trebi/internal/connectors/oauth"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -77,9 +77,9 @@ type LoginCheck struct {
 
 // OAuthView is the OAuth login of a connection, without a secret.
 type OAuthView struct {
-	Settings  OAuthSettings `json:"settings"`
-	Status    oauth.Status  `json:"status"`
-	AppSecret bool          `json:"app_secret"` // the own app has a secret
+	Settings  OAuthSettings  `json:"settings"`
+	Status    mcpauth.Status `json:"status"`
+	AppSecret bool           `json:"app_secret"` // the own app has a secret
 	// Returns are the return pages: this computer first, then Trebi Cloud.
 	// An own app must list them.
 	Returns []string `json:"returns"`
@@ -99,8 +99,15 @@ type OAuthPatch struct {
 }
 
 // WithOAuth sets the OAuth client of online MCP servers.
-func (s *Service) WithOAuth(c *oauth.Client) *Service {
+func (s *Service) WithOAuth(c *mcpauth.Client) *Service {
 	s.oauth = c
+	return s
+}
+
+// WithCloudReturn sets the return page on Trebi Cloud. It is listed with
+// the return pages of the own app.
+func (s *Service) WithCloudReturn(u string) *Service {
+	s.cloudReturn = u
 	return s
 }
 
@@ -119,7 +126,7 @@ func (s *Service) SetLocalURL(u string) {
 }
 
 // OAuthClient returns the OAuth client of online MCP servers.
-func (s *Service) OAuthClient() *oauth.Client { return s.oauth }
+func (s *Service) OAuthClient() *mcpauth.Client { return s.oauth }
 
 // OAuthStatus returns the OAuth login of a connection, without a secret.
 func (s *Service) OAuthStatus(ref string) (OAuthView, error) {
@@ -131,13 +138,17 @@ func (s *Service) OAuthStatus(ref string) (OAuthView, error) {
 	if err != nil {
 		return OAuthView{}, err
 	}
-	st, err := s.oauth.Status(r.ID)
+	key, err := s.loginKey(r)
+	if err != nil {
+		return OAuthView{}, err
+	}
+	st, err := s.oauth.Status(key)
 	if err != nil {
 		return OAuthView{}, err
 	}
 	_, serr := secrets.Get(oauthAppSecret(r.ID))
 	returns := []string{s.localReturn().URL}
-	if u := s.oauth.CloudReturn(); u != "" {
+	if u := s.cloudReturn; u != "" {
 		returns = append(returns, u)
 	}
 	return OAuthView{Settings: set, Status: st, AppSecret: serr == nil, Returns: returns}, nil
@@ -193,6 +204,9 @@ func (s *Service) SetOAuth(ctx context.Context, ref string, p OAuthPatch) error 
 // CheckLogin probes an online MCP server and tells whether it needs an
 // OAuth login, and how Trebi gets a client for it.
 func (s *Service) CheckLogin(ctx context.Context, mcpURL string) (LoginCheck, error) {
+	if s.oauth == nil {
+		return LoginCheck{}, ErrNoOAuth
+	}
 	srv, err := s.oauth.Detect(ctx, mcpURL)
 	if err != nil || srv == nil {
 		return LoginCheck{}, err
@@ -228,7 +242,7 @@ func (s *Service) CheckOnline(ctx context.Context, link string) (SourceCheck, er
 		Runs: SourceRuns{Commands: []string{}, Operations: []string{}, Method: SourceOnline},
 	}
 	login, err := s.CheckLogin(ctx, chk.URL)
-	if errors.Is(err, oauth.ErrNotMCP) {
+	if errors.Is(err, mcpauth.ErrNotMCP) {
 		return SourceCheck{}, notOnline()
 	}
 	if err != nil {
@@ -253,7 +267,7 @@ func (s *Service) CreateOnline(ctx context.Context, c Connection, mcpURL string)
 	}
 	login, err := s.CheckLogin(ctx, mcpURL)
 	switch {
-	case errors.Is(err, oauth.ErrNotMCP):
+	case errors.Is(err, mcpauth.ErrNotMCP):
 		return Connection{}, notOnline()
 	case err != nil:
 		return Connection{}, &ValidationError{Name: "url", Fields: []FieldError{{Field: "url", Message: "the server does not answer: " + err.Error()}}}
@@ -282,16 +296,48 @@ func (p OAuthPatch) apply(set *OAuthSettings) {
 	}
 }
 
+// loginKey returns the store key of the login of a connection. A machine
+// login uses the canonical server URL; an own login adds the connection id.
+func (s *Service) loginKey(r Resolved) (string, error) {
+	srv, err := s.peekMCPServer(r)
+	if err != nil {
+		return "", err
+	}
+	if srv == nil || srv.URL == "" {
+		return "", ErrNoOAuth
+	}
+	c, err := s.Lookup(r.ID)
+	if err != nil {
+		return "", err
+	}
+	if c.OwnLogin() {
+		return mcpauth.AccountKey(srv.URL, r.ID)
+	}
+	return mcpauth.KeyFor(srv.URL)
+}
+
 // oauthToken returns the access token of a connection. force renews it
 // now. A login that the server ends emits connector.auth.required once:
-// only the call that drops the token sees oauth.ErrLoginEnded.
+// only the call that drops the token sees mcpauth.ErrLoginEnded.
 func (s *Service) oauthToken(ctx context.Context, r Resolved, force bool) (string, error) {
-	get := s.oauth.Token
-	if force {
-		get = s.oauth.Refresh
+	if s.oauth == nil {
+		return "", ErrNoOAuth
 	}
-	tok, err := get(ctx, r.ID)
-	if errors.Is(err, oauth.ErrLoginEnded) {
+	key, err := s.loginKey(r)
+	if err != nil {
+		return "", err
+	}
+	var tok string
+	if force {
+		cur, cerr := s.oauth.Token(ctx, key)
+		if cerr != nil {
+			return "", cerr
+		}
+		tok, err = s.oauth.Refresh(ctx, key, cur)
+	} else {
+		tok, err = s.oauth.Token(ctx, key)
+	}
+	if errors.Is(err, mcpauth.ErrLoginEnded) {
 		s.emitConnector("connector.auth.required", r.ID, map[string]string{
 			"reason": "login_ended", "message": r.Title + " ended the login. Log in again to use it in jobs.",
 		})
@@ -316,16 +362,16 @@ func (s *Service) oauthMethod(r Resolved) (manifest.LoginMethod, bool) {
 	return manifest.LoginMethod{ID: LoginOAuth, Type: manifest.LoginBrowser, Label: "Log in with " + r.Title, OAuth: &manifest.OAuthLogin{}}, true
 }
 
-// oauthConn builds the OAuth view of a connection from its settings and
+// oauthConn builds the OAuth login of a connection from its settings and
 // its manifest method.
-func (s *Service) oauthConn(r Resolved) (oauth.Conn, OAuthSettings, error) {
+func (s *Service) oauthConn(r Resolved) (mcpauth.Login, OAuthSettings, error) {
 	m, ok := s.oauthMethod(r)
 	if !ok {
-		return oauth.Conn{}, OAuthSettings{}, ErrNoOAuth
+		return mcpauth.Login{}, OAuthSettings{}, ErrNoOAuth
 	}
 	c, err := s.Lookup(r.ID)
 	if err != nil {
-		return oauth.Conn{}, OAuthSettings{}, err
+		return mcpauth.Login{}, OAuthSettings{}, err
 	}
 	set := OAuthSettings{}
 	if c.OAuth != nil {
@@ -333,20 +379,24 @@ func (s *Service) oauthConn(r Resolved) (oauth.Conn, OAuthSettings, error) {
 	}
 	srv, err := s.peekMCPServer(r)
 	if err != nil || srv == nil || srv.URL == "" {
-		return oauth.Conn{}, set, cmp.Or(err, ErrNoOAuth)
+		return mcpauth.Login{}, set, cmp.Or(err, ErrNoOAuth)
 	}
-	conn := oauth.Conn{ID: r.ID, URL: srv.URL, Scopes: set.Scopes, Registration: cmp.Or(set.Registration, m.OAuth.Registration)}
-	if len(conn.Scopes) == 0 {
-		conn.Scopes = m.OAuth.Scopes
+	key, err := s.loginKey(r)
+	if err != nil {
+		return mcpauth.Login{}, set, err
+	}
+	login := mcpauth.Login{Key: key, Tool: r.Type, URL: srv.URL, Scopes: set.Scopes, Registration: cmp.Or(set.Registration, m.OAuth.Registration)}
+	if len(login.Scopes) == 0 {
+		login.Scopes = m.OAuth.Scopes
 	}
 	if id := cmp.Or(set.ClientID, m.OAuth.ClientID); id != "" {
 		secret, err := secrets.Get(oauthAppSecret(r.ID))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return oauth.Conn{}, set, err
+			return mcpauth.Login{}, set, err
 		}
-		conn.OwnApp = &oauth.OwnApp{ClientID: id, ClientSecret: string(secret)}
+		login.OwnApp = &mcpauth.OwnApp{ClientID: id, ClientSecret: string(secret)}
 	}
-	return conn, set, nil
+	return login, set, nil
 }
 
 // beginOAuthLogin starts an OAuth flow: a url step with the login page and
@@ -370,8 +420,8 @@ func (s *Service) stepUpLogin(ctx context.Context, id string, challenge []string
 	if i < 0 {
 		return ErrNoOAuth
 	}
-	_, err = s.startOAuth(ctx, id, methods[i], func(ctx context.Context, conn oauth.Conn, ret oauth.ReturnAddr) (*oauth.Flow, error) {
-		return s.oauth.StepUp(ctx, conn, ret, challenge)
+	_, err = s.startOAuth(ctx, id, methods[i], func(ctx context.Context, login mcpauth.Login, ret mcpauth.ReturnAddr) (*mcpauth.Flow, error) {
+		return s.oauth.StepUp(ctx, login, ret, challenge)
 	})
 	if err != nil {
 		return err
@@ -384,7 +434,7 @@ func (s *Service) stepUpLogin(ctx context.Context, id string, challenge []string
 
 // startOAuth runs begin and opens the flow of its login page.
 func (s *Service) startOAuth(ctx context.Context, instance string, m LoginMethod,
-	begin func(context.Context, oauth.Conn, oauth.ReturnAddr) (*oauth.Flow, error),
+	begin func(context.Context, mcpauth.Login, mcpauth.ReturnAddr) (*mcpauth.Flow, error),
 ) (*Flow, error) {
 	r, err := s.Resolve(instance, "")
 	if err != nil {
@@ -418,7 +468,7 @@ func (s *Service) startOAuth(ctx context.Context, instance string, m LoginMethod
 // returnAddr picks the return page. Auto uses this computer for a local
 // caller and Trebi Cloud for a phone or a remote client. Without remote
 // access, the note tells the user to paste the address.
-func (s *Service) returnAddr(ctx context.Context, mode string) (oauth.ReturnAddr, string) {
+func (s *Service) returnAddr(ctx context.Context, mode string) (mcpauth.ReturnAddr, string) {
 	local := s.localReturn()
 	if mode == ReturnLocal || (mode != ReturnCloud && !remoteCaller(ctx)) {
 		return local, ""
@@ -426,21 +476,21 @@ func (s *Service) returnAddr(ctx context.Context, mode string) (oauth.ReturnAddr
 	if s.loginCloud != nil {
 		u, dev, err := s.loginCloud.LoginReturn()
 		if err == nil {
-			return oauth.ReturnAddr{URL: u, StatePrefix: dev}, ""
+			return mcpauth.ReturnAddr{URL: u, StatePrefix: dev}, ""
 		}
 		s.log.Info("connector.login_return", "return", "local", "reason", err)
 	}
 	return local, "Remote access is not active for this Trebi account. Log in on the Trebi computer, or paste the address of the last page here."
 }
 
-func (s *Service) localReturn() oauth.ReturnAddr {
+func (s *Service) localReturn() mcpauth.ReturnAddr {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return oauth.ReturnAddr{URL: cmp.Or(s.localURL, "http://127.0.0.1") + ReturnPath}
+	return mcpauth.ReturnAddr{URL: cmp.Or(s.localURL, "http://127.0.0.1") + ReturnPath}
 }
 
 // submitOAuthLogin finishes a flow with the pasted address or code.
-func (s *Service) submitOAuthLogin(ctx context.Context, f *Flow, of *oauth.Flow, fields map[string]protocol.Value) error {
+func (s *Service) submitOAuthLogin(ctx context.Context, f *Flow, of *mcpauth.Flow, fields map[string]protocol.Value) error {
 	raw := strings.TrimSpace(fields["code"].String())
 	if raw == "" {
 		return protocol.NewError(protocol.CodeInvalid, "Paste the address from the browser first.")
@@ -454,7 +504,7 @@ func (s *Service) submitOAuthLogin(ctx context.Context, f *Flow, of *oauth.Flow,
 
 // completeOAuth swaps the code for tokens and ends the flow. The flow
 // ends with the error of the server, or of the exchange.
-func (s *Service) completeOAuth(ctx context.Context, f *Flow, of *oauth.Flow, title string, ret LoginReturn) error {
+func (s *Service) completeOAuth(ctx context.Context, f *Flow, of *mcpauth.Flow, title string, ret LoginReturn) error {
 	s.dropState(of.State)
 	if ret.Error != "" {
 		msg := deniedMessage(title, ret.Error, ret.ErrorDescription)
@@ -476,32 +526,56 @@ func (s *Service) completeOAuth(ctx context.Context, f *Flow, of *oauth.Flow, ti
 
 // logoutOAuth revokes and drops the tokens of a connection. The server and
 // the client stay, so the next login is fast.
-func (s *Service) logoutOAuth(ctx context.Context, id string) error {
-	if err := s.oauth.Logout(ctx, id); err != nil {
+func (s *Service) logoutOAuth(ctx context.Context, r Resolved) error {
+	key, err := s.loginKey(r)
+	if err != nil {
 		return err
 	}
-	s.emitConnector("connector.updated", id, nil)
+	if err := s.oauth.Logout(ctx, key); err != nil {
+		return err
+	}
+	s.emitConnector("connector.updated", r.ID, nil)
 	return nil
 }
 
-// forgetOAuth drops every OAuth record of a removed connection.
-func (s *Service) forgetOAuth(ctx context.Context, id string) {
-	if s.oauth != nil {
-		if err := s.oauth.Forget(ctx, id); err != nil {
-			s.log.Warn("connector.oauth_forget", "connector", id, "err", err)
+// LogoutMessage is the note of a finished logout. A machine login also logs
+// out the terminal and the other apps that use it.
+func (s *Service) LogoutMessage(ref string) string {
+	c, err := s.Lookup(ref)
+	if err != nil || c.OwnLogin() {
+		return ""
+	}
+	return "You are logged out here, in the terminal, and in the other apps too."
+}
+
+// forgetOAuth drops the OAuth record of a removed connection. A machine
+// login stays, because the terminal and other apps use it.
+func (s *Service) forgetOAuth(ctx context.Context, c Connection) {
+	if s.oauth != nil && c.OwnLogin() {
+		r, err := s.Resolve(c.ID, "")
+		if err != nil {
+			s.log.Warn("connector.oauth_forget", "connector", c.ID, "err", err)
+		} else if key, err := s.loginKey(r); err != nil {
+			s.log.Warn("connector.oauth_forget", "connector", c.ID, "err", err)
+		} else if err := s.oauth.Forget(ctx, key); err != nil {
+			s.log.Warn("connector.oauth_forget", "connector", c.ID, "err", err)
 		}
 	}
-	if err := deleteSecret(oauthAppSecret(id)); err != nil {
-		s.log.Warn("connector.oauth_forget", "connector", id, "err", err)
+	if err := deleteSecret(oauthAppSecret(c.ID)); err != nil {
+		s.log.Warn("connector.oauth_forget", "connector", c.ID, "err", err)
 	}
 }
 
 // oauthRow is the login state of a connection with an OAuth login.
-func (s *Service) oauthRow(id string) map[string]any {
-	if f := s.openOAuthFlow(id); f != nil {
+func (s *Service) oauthRow(r Resolved) map[string]any {
+	if f := s.openOAuthFlow(r.ID); f != nil {
 		return map[string]any{"state": protocol.StateAuthPending, "message": "Finish the login in the browser.", "flow_id": f.ID}
 	}
-	st, err := s.oauth.Status(id)
+	key, err := s.loginKey(r)
+	if err != nil {
+		return map[string]any{"state": protocol.StateError, "message": err.Error()}
+	}
+	st, err := s.oauth.Status(key)
 	switch {
 	case err != nil:
 		return map[string]any{"state": protocol.StateError, "message": err.Error()}
@@ -628,14 +702,14 @@ func deniedMessage(title, code, desc string) string {
 // oauthError is the text of a failed OAuth step for the Login tab.
 func oauthError(title string, err error) error {
 	switch {
-	case errors.Is(err, oauth.ErrNoRegistration):
+	case errors.Is(err, mcpauth.ErrNoRegistration):
 		return protocol.NewError(protocol.CodeInvalid, title+" lets only known apps log in. Add the app details of your "+title+" account first.")
-	case errors.Is(err, oauth.ErrFlowExpired):
+	case errors.Is(err, mcpauth.ErrFlowExpired):
 		return protocol.NewError(protocol.CodeInvalid, "The login expired. Start it again.")
-	case errors.Is(err, oauth.ErrNoMetadata):
+	case errors.Is(err, mcpauth.ErrNoMetadata):
 		return protocol.NewError(protocol.CodeInvalid, title+" does not offer a login that Trebi can use.")
 	}
-	var re *oauth.ResponseError
+	var re *mcpauth.ResponseError
 	if errors.As(err, &re) {
 		return protocol.NewError(protocol.CodeInvalid, fmt.Sprintf("%s refused the login: %s", title, re.Error()))
 	}

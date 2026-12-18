@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
+	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
-	"github.com/trebi-ai/trebi/internal/connectors/oauth"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -151,7 +151,7 @@ func (s *Service) mcpAction(ctx context.Context, name string, r Resolved, act *r
 // proxy, or in header mode adds the token. A connection with no login
 // fails the launch. Other connections stay as they are.
 func (s *Service) onlineMCP(ctx context.Context, r Resolved, srv *agentwire.MCPServer, act *runs.ConnectorAction) error {
-	_, set, err := s.oauthConn(r)
+	login, set, err := s.oauthConn(r)
 	if errors.Is(err, ErrNoOAuth) {
 		return nil
 	}
@@ -159,7 +159,7 @@ func (s *Service) onlineMCP(ctx context.Context, r Resolved, srv *agentwire.MCPS
 		return err
 	}
 	tok, err := s.oauthToken(ctx, r, false)
-	if errors.Is(err, oauth.ErrLoginRequired) {
+	if errors.Is(err, mcpauth.ErrLoginRequired) {
 		return &runs.ConnectorLoginError{Connector: r.ID, Title: r.Title}
 	}
 	if err != nil {
@@ -171,7 +171,7 @@ func (s *Service) onlineMCP(ctx context.Context, r Resolved, srv *agentwire.MCPS
 			srv.Headers = map[string]string{}
 		}
 		srv.Headers["Authorization"] = "Bearer " + tok
-		if st, err := s.oauth.Status(r.ID); err == nil && !st.Expiry.IsZero() {
+		if st, err := s.oauth.Status(login.Key); err == nil && !st.Expiry.IsZero() {
 			act.Note = fmt.Sprintf("The token of %s expires at %s. After that time, the run cannot use %s.", r.Title, st.Expiry.UTC().Format(time.RFC3339), r.Title)
 		}
 		return nil

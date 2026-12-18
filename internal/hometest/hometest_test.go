@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	"github.com/trebi-ai/trebi/internal/home"
 )
 
@@ -54,6 +55,16 @@ func TestDirIsTempDir(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(d, "bin")); err != nil {
 		t.Fatalf("Dir is not the isolation dir: %v", err)
+	}
+}
+
+func TestStoreUsesFileInTests(t *testing.T) {
+	st, err := mcpauth.OpenStore(t.TempDir(), mcpauth.StoreOptions{Path: os.Getenv("PATH")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Backend(); got != mcpauth.BackendFile {
+		t.Fatalf("store backend = %q, want %q", got, mcpauth.BackendFile)
 	}
 }
 

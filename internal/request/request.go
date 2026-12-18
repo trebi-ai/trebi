@@ -2853,6 +2853,7 @@ func BuildConnectorRestart(c ConnectorRef) HTTPRequest {
 type ConnectorPatch struct {
 	Ref                         string
 	Slug, Title, Version, Track *string
+	Login                       *string
 	Inputs                      map[string]string // nil leaves the stored inputs
 	Patch, Manifest             json.RawMessage
 	Scope                       []string       // nil leaves the scope; ["global"] or workspace names or ids
@@ -2883,6 +2884,9 @@ func (i ConnectorPatch) Build() HTTPRequest {
 	}
 	if i.Track != nil {
 		body["track"] = *i.Track
+	}
+	if i.Login != nil {
+		body["login"] = *i.Login
 	}
 	if i.Inputs != nil {
 		body["inputs"] = i.Inputs

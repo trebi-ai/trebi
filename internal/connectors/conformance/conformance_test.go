@@ -9,9 +9,9 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/hometest"
 
+	mcpauthtest "github.com/trebi-ai/agent-toolbed/mcpauth/mcpauthtest"
 	"github.com/trebi-ai/trebi/internal/connectors/conformance"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
-	"github.com/trebi-ai/trebi/internal/connectors/oauth/oauthtest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol/fakeadapter"
 )
@@ -209,7 +209,7 @@ func TestCLIOnlyManifest(t *testing.T) {
 // its login discovery, and a Trebi entry gets no install warning.
 func TestOnlineOAuthManifest(t *testing.T) {
 	t.Parallel()
-	srv := oauthtest.New(t, oauthtest.Options{})
+	srv := mcpauthtest.New(t, mcpauthtest.Options{})
 	m, err := manifest.Parse([]byte(`schema: trebi-connector/1
 name: online
 title: Online
