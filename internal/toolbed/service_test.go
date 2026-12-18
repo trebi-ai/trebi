@@ -37,6 +37,9 @@ type fakeBed struct {
 	declared   map[string][]atb.LayerName
 	owners     map[string][]manager.Package
 	skillRows  []atb.SkillRow
+	layerTools map[string][]string
+	servers    []atb.MCPServer
+	logins     *atb.Logins
 
 	opens  []atb.Options
 	plans  [][]string
@@ -100,9 +103,17 @@ func (f *fakeBed) SkillList(context.Context, atb.SkillListOptions) ([]atb.SkillR
 	return f.skillRows, nil
 }
 
+func (f *fakeBed) LayerTools(path string) []string { return f.layerTools[path] }
+
 func (f *fakeBed) SkillsFor(context.Context, []string) ([]atb.SkillRow, error) {
 	return f.skillRows, nil
 }
+
+func (f *fakeBed) MCPServers(context.Context, atb.MCPServersOptions) ([]atb.MCPServer, error) {
+	return f.servers, nil
+}
+
+func (f *fakeBed) Logins() *atb.Logins { return f.logins }
 
 func (f *fakeBed) WhichMCP(context.Context, string) (atb.WhichMCP, error) {
 	return atb.WhichMCP{}, atb.ErrNotFound
@@ -693,6 +704,119 @@ func TestSeedNoToolsEndsSeed(t *testing.T) {
 }
 
 // newFixture builds a strict service with one workspace, ws1, on a temp store.
+func TestResolveToolsAgentSet(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	agentDir := filepath.Join(f.ws["ws1"], "agents", "cmo")
+	writeFile(t, filepath.Join(agentDir, "AGENT.md"), "---\nname: cmo\ndescription: Growth work.\n---\n\nWork.\n")
+	set := filepath.Join(agentDir, FileToolbed)
+	writeFile(t, set, "version: 1\nneeds: [jq]\ntools:\n  browser:\n    mcp: {command: [browser-mcp]}\n  report-style:\n    skills: {from: \"github:acme/report-style\"}\n")
+	f.bed.layerTools = map[string][]string{set: {"browser", "jq", "report-style"}}
+	f.bed.skillRows = []atb.SkillRow{
+		{Name: "report-style", Tool: "report-style", Path: "/skills/report-style"},
+		{Name: "user-only", Tool: "other", Path: "/skills/user-only"},
+	}
+	f.bed.servers = []atb.MCPServer{
+		{Tool: "browser", Name: "browser", Kind: atb.MCPStdio, Command: "/atb/bin/browser-mcp", Args: []string{"--mcp"}},
+		{Tool: "other", Name: "other", Kind: atb.MCPStdio, Command: "/atb/bin/other"},
+	}
+	v, err := f.svc.ResolveTools(t.Context(), runs.ToolNeeds{RunID: "r1", WorkspaceID: "ws1", JobName: "cmo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(v.Needs, []string{"browser", "jq", "report-style"}) {
+		t.Fatalf("needs = %v", v.Needs)
+	}
+	if len(v.Skills) != 1 || v.Skills[0].Name != "report-style" || v.Skills[0].Dir != "/skills/report-style" {
+		t.Fatalf("skills = %+v", v.Skills)
+	}
+	if len(v.MCP) != 1 || v.MCP[0].Tool != "browser" || v.MCP[0].Server.Name != "browser" || v.MCP[0].Server.Command != "/atb/bin/browser-mcp" || !slices.Equal(v.MCP[0].Server.Args, []string{"--mcp"}) {
+		t.Fatalf("mcp = %+v", v.MCP)
+	}
+	if len(f.bed.opens) == 0 {
+		t.Fatal("the bed was not opened")
+	}
+	layers := f.bed.opens[0].Layers
+	if len(layers) != 2 || layers[0].Label != Label || layers[1].Label != "agent" || layers[1].Path != set || layers[1].Name != atb.LayerProduct {
+		t.Fatalf("layers = %+v", layers)
+	}
+}
+
+func TestAgentSetLayerOrder(t *testing.T) {
+	t.Parallel()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	homeDir := t.TempDir()
+	writeFile(t, filepath.Join(homeDir, "toolbed.yaml"), "version: 1\ntools:\n  jq:\n    from: github:user/jq\n")
+	writeFile(t, filepath.Join(homeDir, "layers", "trebi.yaml"), "version: 1\ntools:\n  jq:\n    from: github:trebi/jq\n  codex-tool:\n    from: github:trebi/codex-tool\n")
+	agentDir := filepath.Join(t.TempDir(), "agents", "cmo")
+	set := filepath.Join(agentDir, FileToolbed)
+	writeFile(t, set, "version: 1\ntools:\n  jq:\n    from: github:set/jq\n  codex-tool:\n    from: github:set/codex-tool\n  ffmpeg:\n    from: github:set/ffmpeg\n")
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(repo, atb.RepoFileName), "needs: [ffmpeg]\n")
+	svc := newWith(st, func(ctx context.Context, o atb.Options) (Bed, error) { return atb.Open(ctx, o) }, nil,
+		Options{Home: homeDir, Path: "/usr/bin"})
+	b, err := svc.openBed(t.Context(), repo, nil, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ tool, from string }{
+		{"jq", "github:user/jq"},
+		{"codex-tool", "github:trebi/codex-tool"},
+		{"ffmpeg", "github:set/ffmpeg"},
+	} {
+		d, ok := b.Lookup(tc.tool)
+		if !ok {
+			t.Fatalf("%s is not declared", tc.tool)
+		}
+		if got := string(d.Spec.From); got != tc.from {
+			t.Errorf("%s source = %q, want %q (layer %s, layers %v)", tc.tool, got, tc.from, d.Layer, d.Layers)
+		}
+	}
+}
+
+func TestTemplateSetFallback(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	agentDir := filepath.Join(f.ws["ws1"], "agents", "cmo")
+	writeFile(t, filepath.Join(agentDir, "AGENT.md"), "---\nname: cmo\ndescription: Growth work.\n---\n\nWork.\n")
+	templateDir := t.TempDir()
+	templateSet := filepath.Join(templateDir, FileToolbed)
+	writeFile(t, templateSet, "version: 1\ntools:\n  template-tool:\n    from: github:acme/template-tool\n")
+	agentSet := filepath.Join(agentDir, FileToolbed)
+	f.bed.layerTools = map[string][]string{
+		templateSet: {"template-tool"},
+		agentSet:    {"agent-tool"},
+	}
+	v, err := f.svc.ResolveTools(t.Context(), runs.ToolNeeds{RunID: "r1", WorkspaceID: "ws1", JobName: "cmo", AgentDir: agentDir, TemplateDir: templateDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(v.Needs, []string{"template-tool"}) {
+		t.Fatalf("template needs = %v", v.Needs)
+	}
+	if got := f.bed.opens[len(f.bed.opens)-1].Layers[1].Path; got != templateSet {
+		t.Fatalf("template layer = %s", got)
+	}
+	writeFile(t, agentSet, "version: 1\ntools:\n  agent-tool:\n    from: github:acme/agent-tool\n")
+	v, err = f.svc.ResolveTools(t.Context(), runs.ToolNeeds{RunID: "r2", WorkspaceID: "ws1", JobName: "cmo", AgentDir: agentDir, TemplateDir: templateDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(v.Needs, []string{"agent-tool"}) {
+		t.Fatalf("agent needs = %v", v.Needs)
+	}
+	if got := f.bed.opens[len(f.bed.opens)-1].Layers[1].Path; got != agentSet {
+		t.Fatalf("agent layer = %s", got)
+	}
+}
+
 func newFixture(t *testing.T, hooks ...hookTarget) *fixture {
 	t.Helper()
 	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))

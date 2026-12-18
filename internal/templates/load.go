@@ -25,6 +25,7 @@ const (
 	DirJobs      = "jobs"
 	DirSkills    = "skills"
 	FileJob      = "JOB.md"
+	FileToolbed  = "toolbed.yaml"
 	fileReport   = "trebi.json"
 	dirReport    = "report"
 )
@@ -425,6 +426,32 @@ func loadFS(fsys fs.FS, name string, external bool) (*Template, error) {
 		t.MemorySeed = seed
 	}
 	t.Skills = skillNames(fsys)
+	if data, err := fs.ReadFile(fsys, FileToolbed); err == nil {
+		var doc struct {
+			Needs []string       `yaml:"needs"`
+			Tools map[string]any `yaml:"tools"`
+		}
+		if yaml.Unmarshal(data, &doc) == nil {
+			set := map[string]bool{}
+			for _, n := range doc.Needs {
+				if strings.TrimSpace(n) != "" {
+					set[n] = true
+				}
+			}
+			for n := range doc.Tools {
+				if strings.TrimSpace(n) != "" {
+					set[n] = true
+				}
+			}
+			if len(set) > 0 {
+				t.Tools = make([]string, 0, len(set))
+				for n := range set {
+					t.Tools = append(t.Tools, n)
+				}
+				slices.Sort(t.Tools)
+			}
+		}
+	}
 	l.publish(t, fsys)
 	l.jobs(t, fsys)
 	if t.Hash, err = Hash(fsys); err != nil {

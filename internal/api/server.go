@@ -798,6 +798,9 @@ func (s *Server) serve(addr, certFile, keyFile string) (actual string, err error
 	if s.connectors != nil {
 		s.connectors.SetLocalURL(s.localURL())
 	}
+	if s.toolbed != nil {
+		s.toolbed.SetLocalURL(s.localURL())
+	}
 	s.startDoctorRefresher()
 	// Serve exits when Shutdown closes the listener; Server owns that lifetime.
 	go func() {

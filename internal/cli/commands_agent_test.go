@@ -300,6 +300,61 @@ func TestAgentWakeCLI(t *testing.T) {
 	}
 }
 
+func TestAgentToolCLI(t *testing.T) {
+	t.Setenv("TREBI_HOME", t.TempDir())
+	var mu sync.Mutex
+	var method, path string
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		method, path = r.Method, r.URL.Path
+		body = map[string]any{}
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		}
+		mu.Unlock()
+		switch {
+		case r.URL.Path == "/v1/workspaces":
+			_, _ = io.WriteString(w, `{"workspaces":[{"id":"ws1","name":"one"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/tools") || strings.Contains(r.URL.Path, "/tools/"):
+			_, _ = io.WriteString(w, `{"file":"/ws/agents/cmo/toolbed.yaml","from":"agent","include":[],"needs":["jq"],"tools":[{"name":"ffmpeg","source":"github:acme/ffmpeg","layer":"agent","used_by":[]}]}`)
+		default:
+			_, _ = io.WriteString(w, `{}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+	out, err := runCLI(t, client, "agent", "tool", "ls", "cmo", "-w", "ws1", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	gotMethod, gotPath := method, path
+	mu.Unlock()
+	if gotMethod != http.MethodGet || gotPath != "/v1/workspaces/ws1/agents/cmo/tools" || !strings.Contains(out, "ffmpeg") {
+		t.Fatalf("ls: %s %s %s", gotMethod, gotPath, out)
+	}
+	if _, err := runCLI(t, client, "agent", "tool", "add", "cmo", "browser", "-w", "ws1", "--from", "github:acme/browser", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	gotMethod, gotPath, gotBody := method, path, body
+	mu.Unlock()
+	if gotMethod != http.MethodPost || gotPath != "/v1/workspaces/ws1/agents/cmo/tools" || gotBody["name"] != "browser" || gotBody["from"] != "github:acme/browser" {
+		t.Fatalf("add: %s %s %v", gotMethod, gotPath, gotBody)
+	}
+	if _, err := runCLI(t, client, "agent", "tool", "rm", "cmo", "browser", "-w", "ws1", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	gotMethod, gotPath = method, path
+	mu.Unlock()
+	if gotMethod != http.MethodDelete || gotPath != "/v1/workspaces/ws1/agents/cmo/tools/browser" {
+		t.Fatalf("rm: %s %s", gotMethod, gotPath)
+	}
+}
+
 func newAgentTestServer(t *testing.T) *agentTestServer {
 	t.Helper()
 	// An empty TREBI_HOME keeps the machine's sticky/linked workspaces out of

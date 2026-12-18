@@ -76,6 +76,63 @@ var templateJobPatchFields = []string{ //nolint:gochecknoglobals // static field
 // linkActions are the agent actions that link an agent to a template.
 func agentLinkActions() map[string]Action {
 	return map[string]Action{
+		"tools": act("GET /v1/workspaces/{id}/agents/{agent}/tools", Input{"workspace": "ws1", "agent": "cmo"}, func(in Input) (request.HTTPRequest, error) {
+			v, err := in.strs("workspace", "agent", "name")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			if v[0] == "" {
+				return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "workspace")
+			}
+			agent := v[1]
+			if agent == "" {
+				agent = v[2]
+			}
+			if agent == "" {
+				return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "agent")
+			}
+			return request.BuildAgentTools(v[0], agent), nil
+		}),
+		"tool_add": act("POST /v1/workspaces/{id}/agents/{agent}/tools", Input{"workspace": "ws1", "agent": "cmo", "name": "ffmpeg", "from": "github:owner/repo"}, func(in Input) (request.HTTPRequest, error) {
+			v, err := in.strs("workspace", "agent", "name", "tool", "from")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			if v[0] == "" {
+				return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "workspace")
+			}
+			agent, tool := v[1], v[3]
+			if agent == "" {
+				agent = v[2]
+			}
+			if tool == "" && v[1] != "" {
+				tool = v[2]
+			}
+			if agent == "" || tool == "" {
+				return request.HTTPRequest{}, fmt.Errorf("input fields %q and %q are required", "agent", "name")
+			}
+			return request.BuildAgentToolAdd(v[0], agent, request.ToolAddBody{Name: tool, From: v[4]}), nil
+		}),
+		"tool_remove": del("DELETE /v1/workspaces/{id}/agents/{agent}/tools/{name}", Input{"workspace": "ws1", "agent": "cmo", "name": "ffmpeg"}, func(in Input) (request.HTTPRequest, error) {
+			v, err := in.strs("workspace", "agent", "name", "tool")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			if v[0] == "" {
+				return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "workspace")
+			}
+			agent, tool := v[1], v[3]
+			if agent == "" {
+				agent = v[2]
+			}
+			if tool == "" && v[1] != "" {
+				tool = v[2]
+			}
+			if agent == "" || tool == "" {
+				return request.HTTPRequest{}, fmt.Errorf("input fields %q and %q are required", "agent", "name")
+			}
+			return request.BuildAgentToolRemove(v[0], agent, tool), nil
+		}),
 		"link":       act("POST /v1/workspaces/{id}/agents/{name}/link", Input{"workspace": "ws1", "name": "cmo", "ref": "sales-rep", "inputs": map[string]any{"company": "Acme"}, "title": "CMO", "description": "Growth plans.", "contacts": []any{"admins"}, "contacts_other": "ask", "move_to_notes": true}, Input.agentLink),
 		"unlink":     act("POST /v1/workspaces/{id}/agents/{name}/unlink", Input{"workspace": "ws1", "name": "cmo"}, Input.agentUnlink),
 		"relink":     act("POST /v1/workspaces/{id}/agents/{name}/relink", Input{"workspace": "ws1", "name": "cmo", "ref": "sales-rep", "move_to_notes": true, "jobs": true}, Input.agentRelink),

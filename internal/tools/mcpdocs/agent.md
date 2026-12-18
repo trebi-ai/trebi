@@ -245,6 +245,24 @@ Rewrite agent memory as the empty skeleton. Destructive.
 - `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required`.
 - `if_match` (string, optional): current hash from the matching read action; a stale value returns 412.
 
+### tools
+Read the tool set of one agent: the commands, skills, and MCP servers that its runs get. The set lives in `agents/<name>/toolbed.yaml`, else in the linked template's `toolbed.yaml`. The reply is `{file, include, needs, tools, from}`; `from` is `agent` or `template`.
+- `workspace` (string, required): workspace id.
+- `agent` (string, required): agent name.
+
+### tool_add
+Add a tool to the set of one agent. Writes only `agents/<name>/toolbed.yaml`; your own toolbed file and the Trebi layer do not change. The reply is the updated set.
+- `workspace` (string, required): workspace id.
+- `agent` (string, required): agent name.
+- `name` (string, required): tool name.
+- `from` (string, optional): exact source, for example `github:owner/repo` or `npm:pkg`.
+
+### tool_remove
+Remove a tool from the set of one agent. Writes only `agents/<name>/toolbed.yaml`. The reply is the updated set. Destructive.
+- `workspace` (string, required): workspace id.
+- `agent` (string, required): agent name.
+- `name` (string, required): tool name.
+
 ## Related guides
 
 `agents`, `jobs-and-scheduling`, `getting-started`

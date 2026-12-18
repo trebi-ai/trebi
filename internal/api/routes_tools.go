@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	atb "github.com/trebi-ai/agent-toolbed"
 
+	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/toolbed"
+	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -24,13 +27,24 @@ func (s *Server) routeTools(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/tools/{name}", s.handleToolGet)
 	mux.HandleFunc("DELETE /v1/tools/{name}", s.handleToolRemove)
 	mux.HandleFunc("POST /v1/tools/{name}/pin", s.handleToolPin)
+	mux.HandleFunc("GET /v1/tools/{name}/mcp", s.handleToolMCP)
+	mux.HandleFunc("POST /v1/tools/{name}/mcp", s.handleToolMCP)
+	mux.HandleFunc("DELETE /v1/tools/{name}/mcp", s.handleToolMCP)
 	mux.HandleFunc("GET /v1/workspaces/{id}/tools", s.handleWorkspaceTools)
 	mux.HandleFunc("POST /v1/workspaces/{id}/tools", s.handleWorkspaceToolAdd)
 	mux.HandleFunc("DELETE /v1/workspaces/{id}/tools/{name}", s.handleWorkspaceToolRemove)
+	mux.HandleFunc("GET /v1/workspaces/{id}/agents/{agent}/tools", s.handleAgentTools)
+	mux.HandleFunc("POST /v1/workspaces/{id}/agents/{agent}/tools", s.handleAgentToolAdd)
+	mux.HandleFunc("DELETE /v1/workspaces/{id}/agents/{agent}/tools/{name}", s.handleAgentToolRemove)
 }
 
 // BindToolbed swaps in the daemon's toolbed service.
-func (s *Server) BindToolbed(t *toolbed.Service) { bind(&s.toolbed, t) }
+func (s *Server) BindToolbed(t *toolbed.Service) {
+	bind(&s.toolbed, t)
+	if s.toolbed != nil && s.listener != nil {
+		s.toolbed.SetLocalURL(s.localURL())
+	}
+}
 
 // writeToolErr maps a toolbed error to the error envelope.
 func writeToolErr(w http.ResponseWriter, err error) {
@@ -191,6 +205,70 @@ func (s *Server) handleWorkspaceToolAdd(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleAgentTools(w http.ResponseWriter, r *http.Request) {
+	out, err := s.toolbed.AgentSet(r.Context(), s.workspaceID(r.Context(), r.PathValue("id")), r.PathValue("agent"))
+	if err != nil {
+		writeToolErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleAgentToolAdd(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Name string `json:"name"`
+		From string `json:"from"`
+	}
+	if !decodeBody(w, r, &b) {
+		return
+	}
+	out, err := s.toolbed.AddAgentTool(r.Context(), s.workspaceID(r.Context(), r.PathValue("id")), r.PathValue("agent"), toolbed.AddOpts{Name: b.Name, From: b.From})
+	if err != nil {
+		writeToolErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleAgentToolRemove(w http.ResponseWriter, r *http.Request) {
+	out, err := s.toolbed.RemoveAgentTool(r.Context(), s.workspaceID(r.Context(), r.PathValue("id")), r.PathValue("agent"), r.PathValue("name"))
+	if err != nil {
+		writeToolErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleToolMCP forwards one MCP request of a run to the MCP server of a
+// toolbed tool of its set. Only a run whose tool view names the server
+// passes.
+func (s *Server) handleToolMCP(w http.ResponseWriter, r *http.Request) {
+	a, ok := tools.ActorFrom(r.Context())
+	if !ok || a.RunID == "" {
+		writeErr(w, http.StatusUnauthorized, "unauthorized", "a run token is required")
+		return
+	}
+	toolName := r.PathValue("name")
+	run, err := s.runs.Get(r.Context(), a.RunID)
+	if err != nil {
+		writeErr(w, http.StatusUnauthorized, "unauthorized", "invalid run token")
+		return
+	}
+	if run.Tools == nil || !slices.Contains(run.Tools.MCP, toolName) {
+		writeErr(w, http.StatusForbidden, "forbidden", "this run has no MCP server of "+toolName)
+		return
+	}
+	upstream, err := s.toolbed.ToolMCPUpstream(r.Context(), toolName, a.RunID)
+	if err != nil {
+		writeToolErr(w, err)
+		return
+	}
+	proxy := connectors.NewMCPProxy(nil, nil, nil).WithToolMCPAuth(s.toolbed)
+	if err := proxy.ServeTool(w, r, connectors.ToolMCPCall{Tool: toolName, Upstream: upstream, RunID: a.RunID}); err != nil {
+		writeToolErr(w, err)
+	}
 }
 
 func (s *Server) handleWorkspaceToolRemove(w http.ResponseWriter, r *http.Request) {

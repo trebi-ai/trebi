@@ -1294,6 +1294,52 @@ func TestCLIProxyActionGetsRunToken(t *testing.T) {
 	waitTerminal(t, svc, run.ID)
 }
 
+// TestRunMCPFromSet proves the MCP servers of the agent tool set reach the
+// CLI StartRequest: stdio commands as given, the proxy URL with the run
+// token, and no upstream env token value.
+func TestRunMCPFromSet(t *testing.T) {
+	drv := &captureDriver{}
+	svc, _, _ := cliFixture(t, drv)
+	fakeBinaries(t, "claude")
+	atbBin := filepath.Join(home.ToolbedDir(), "bin")
+	upstreamSecret := "upstream-secret-value"
+	view := runs.ToolView{
+		SelfDir: home.SelfBinDir(), Floor: os.Getenv("PATH"), BinDir: atbBin,
+		MCP: []runs.ToolMCP{
+			{Tool: "browser", Server: agentwire.MCPServer{Name: "browser", Command: filepath.Join(atbBin, "browser-mcp"), Args: []string{"--stdio"}}},
+			{Tool: "github", Server: agentwire.MCPServer{Name: "github", Command: filepath.Join(atbBin, "toolbed"), Args: []string{"mcp", "exec", "github"}, Env: map[string]string{"GITHUB_TOKEN": upstreamSecret}}},
+			{Tool: "linear", Server: agentwire.MCPServer{Name: "linear", URL: "http://127.0.0.1:7433/v1/tools/linear/mcp"}, RunToken: true},
+		},
+	}
+	svc.WithTools(viewResolver{view: view})
+	run := launchCLIJob(t, svc, func(o *runs.LaunchOpts) { o.Harness = "claude" })
+	req := drv.last(t)
+	if len(req.MCPServers) != 3 {
+		t.Fatalf("MCPServers = %+v", req.MCPServers)
+	}
+	if got := req.MCPServers[0]; got.Name != "browser" || got.Command != filepath.Join(atbBin, "browser-mcp") || !slices.Equal(got.Args, []string{"--stdio"}) {
+		t.Fatalf("browser server = %+v", got)
+	}
+	if got := req.MCPServers[1]; got.Name != "github" || got.Command != filepath.Join(atbBin, "toolbed") ||
+		!slices.Equal(got.Args, []string{"mcp", "exec", "github"}) || len(got.Env) != 0 {
+		t.Fatalf("github server = %+v", got)
+	}
+	if got := req.MCPServers[2]; got.Name != "linear" || got.URL != "http://127.0.0.1:7433/v1/tools/linear/mcp" {
+		t.Fatalf("linear server = %+v", got)
+	}
+	tok := req.MCPServers[2].Headers[tools.HeaderRunToken]
+	if tok == "" {
+		t.Fatalf("linear headers = %v", req.MCPServers[2].Headers)
+	}
+	if a, err := svc.ActorForToken(context.Background(), tok); err != nil || a.RunID != run.ID {
+		t.Fatalf("run token = %+v %v, want run %s", a, err, run.ID)
+	}
+	if raw, _ := json.Marshal(req); strings.Contains(string(raw), upstreamSecret) {
+		t.Fatalf("the upstream token value reached StartRequest: %s", raw)
+	}
+	waitTerminal(t, svc, run.ID)
+}
+
 // TestConnectorLoginFailsBeforeLaunch proves a run that needs a connection
 // with no login is a failed row with reason connector_login, and nothing
 // starts.

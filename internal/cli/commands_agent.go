@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -214,6 +215,28 @@ func agentManageSubcommands() []*cli.Command {
 			Action: runAgentTemplateShow,
 		},
 		{
+			Name:  "tool",
+			Usage: "the tool set of one agent (agents/<name>/toolbed.yaml)",
+			Commands: []*cli.Command{
+				{Name: "ls", Aliases: []string{"list"}, ArgsUsage: "<agent>", Usage: "list the tools of an agent set",
+					Flags: []cli.Flag{
+						&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"},
+						&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+					}, Action: runAgentToolList},
+				{Name: "add", ArgsUsage: "<agent> <name>", Usage: "add a tool to an agent set",
+					Flags: []cli.Flag{
+						&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"},
+						&cli.StringFlag{Name: "from", Usage: "exact source, for example github:owner/repo or npm:pkg"},
+						&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+					}, Action: runAgentToolAdd},
+				{Name: "rm", Aliases: []string{"remove"}, ArgsUsage: "<agent> <name>", Usage: "remove a tool from an agent set",
+					Flags: []cli.Flag{
+						&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"},
+						&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+					}, Action: runAgentToolRemove},
+			},
+		},
+		{
 			Name:      "inputs",
 			ArgsUsage: "<agent> [KEY=VALUE …]",
 			Usage:     "set or remove the template inputs of a linked agent",
@@ -224,6 +247,56 @@ func agentManageSubcommands() []*cli.Command {
 			},
 			Action: runAgentInputs,
 		},
+	}
+}
+
+func runAgentToolList(_ context.Context, c *cli.Command) error {
+	ws := workspaceFlag(c)
+	agent := c.Args().Get(0)
+	if ws == "" || agent == "" {
+		return errors.New("usage: trebi agent tool ls <agent> -w <workspace>")
+	}
+	return toolDo(c, request.BuildAgentTools(ws, agent), printAgentSet(c))
+}
+
+func runAgentToolAdd(_ context.Context, c *cli.Command) error {
+	ws := workspaceFlag(c)
+	agent, name := c.Args().Get(0), c.Args().Get(1)
+	if ws == "" || agent == "" || name == "" {
+		return errors.New("usage: trebi agent tool add <agent> <name> -w <workspace> [--from <source>]")
+	}
+	return toolDo(c, request.BuildAgentToolAdd(ws, agent, request.ToolAddBody{Name: name, From: c.String("from")}), printAgentSet(c))
+}
+
+func runAgentToolRemove(_ context.Context, c *cli.Command) error {
+	ws := workspaceFlag(c)
+	agent, name := c.Args().Get(0), c.Args().Get(1)
+	if ws == "" || agent == "" || name == "" {
+		return errors.New("usage: trebi agent tool rm <agent> <name> -w <workspace>")
+	}
+	return toolDo(c, request.BuildAgentToolRemove(ws, agent, name), printAgentSet(c))
+}
+
+func printAgentSet(c *cli.Command) func(map[string]any) {
+	return func(body map[string]any) {
+		w := outWriter(c)
+		fmt.Fprintf(w, "%s (%s)\n", mapStr(body, "file"), mapStr(body, "from"))
+		for _, key := range []string{"include", "needs"} {
+			items, _ := body[key].([]any)
+			for _, it := range items {
+				fmt.Fprintf(w, "  %s: %v\n", key, it)
+			}
+		}
+		items, _ := body["tools"].([]any)
+		for _, it := range items {
+			row, _ := it.(map[string]any)
+			src := mapStr(row, "source")
+			if src == "" {
+				fmt.Fprintf(w, "  %s\n", mapStr(row, "name"))
+			} else {
+				fmt.Fprintf(w, "  %s (%s)\n", mapStr(row, "name"), src)
+			}
+		}
 	}
 }
 

@@ -184,6 +184,8 @@ type TemplateUse struct {
 	Source   string `json:"source"`
 	Title    string `json:"title"`
 	Revision int    `json:"revision"`
+	// Dir is the folder of the linked template; it is not serialized.
+	Dir string `json:"-"`
 }
 
 // TemplateError is the refusal of a launch because its template does not

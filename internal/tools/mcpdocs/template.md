@@ -4,7 +4,7 @@ Template operations: manage the folders that linked agents and jobs follow.
 
 Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error envelope `{"error":{"code","message"}}` unchanged, with `isError: true`.
 
-A template is a folder with `TEMPLATE.md` (front matter and instructions), `jobs/<job>/JOB.md`, `skills/`, and `MEMORY.md`. An agent or a job that follows a template is linked: it reads the template at each launch, so one edit changes every linked agent. The agent keeps its own notes and its input values. Use the `agent` tool `link` to link an agent.
+A template is a folder with `TEMPLATE.md` (front matter and instructions), `jobs/<job>/JOB.md`, `skills/`, `MEMORY.md`, and optionally `toolbed.yaml` (the tool set that linked agents get). The bundle manifest lists the tool names of that set under `tools`. An agent or a job that follows a template is linked: it reads the template at each launch, so one edit changes every linked agent. The agent keeps its own notes and its input values. Use the `agent` tool `link` to link an agent.
 
 A template has one of four sources. `workspace` is `<workspace>/templates/<name>/`. `global` is `~/.trebi/templates/<name>/`. `official` ships with Trebi and is read only: a write returns `conflict` with `details.read_only: true`. `installed` is a template that a user imported from a file, a link, or the catalog. It is pinned to one version and read only. It lives at one level: one workspace, or all workspaces. When a name is in more than one source, the narrowest wins: workspace, then installed in the workspace, then global, then installed for all, then official. Set `scope` to pick one. Set `workspace` to find a workspace template.
 

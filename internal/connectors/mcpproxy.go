@@ -50,8 +50,25 @@ type MCPProxy struct {
 	ops    *Operations
 	elicit Elicitor
 	wait   time.Duration
+	http   *http.Client
+	tools  ToolMCPAuth
 	log    *slog.Logger
 }
+
+// ToolMCPAuth gives the upstream URL and the bearer token of one toolbed
+// MCP server of a run.
+type ToolMCPAuth interface {
+	ToolMCPUpstream(ctx context.Context, tool, runID string) (string, error)
+	ToolMCPToken(ctx context.Context, tool, runID string) (string, error)
+}
+
+// ToolMCPCall is one request to the proxy of a toolbed server.
+type ToolMCPCall struct {
+	Tool, Upstream, RunID string
+}
+
+// mcpSend sends one upstream request.
+type mcpSend func(ctx context.Context, method string, t *mcpTarget, hdr http.Header, body []byte) (*http.Response, error)
 
 // MCPCall is one request to the proxy. Self is the proxy path, for the
 // legacy post address.
@@ -97,8 +114,17 @@ type upstreamError struct {
 	text string
 }
 
-func NewMCPProxy(ops *Operations, elicit Elicitor, _ *http.Client) *MCPProxy {
-	return &MCPProxy{ops: ops, elicit: elicit, wait: elicitWait, log: slog.Default().With("source", "mcp_proxy")}
+func NewMCPProxy(ops *Operations, elicit Elicitor, client *http.Client) *MCPProxy {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	return &MCPProxy{ops: ops, elicit: elicit, wait: elicitWait, http: client, log: slog.Default().With("source", "mcp_proxy")}
+}
+
+// WithToolMCPAuth wires the token and URL source of toolbed MCP servers.
+func (p *MCPProxy) WithToolMCPAuth(a ToolMCPAuth) *MCPProxy {
+	p.tools = a
+	return p
 }
 
 func (e *upstreamError) Error() string { return e.text }
@@ -112,6 +138,87 @@ func (p *MCPProxy) WithElicitWait(d time.Duration) *MCPProxy {
 // Serve forwards one request. It returns an error only before it writes
 // the answer: an unknown connection, a run without access, or a
 // connection with no OAuth login.
+// ServeTool forwards one request to the MCP server of a toolbed tool. It
+// adds the bearer token from the login store and retries once on 401. It
+// applies no connector tool states.
+func (p *MCPProxy) ServeTool(w http.ResponseWriter, r *http.Request, call ToolMCPCall) error {
+	if p.tools == nil {
+		return errors.New("the tool MCP proxy has no auth source")
+	}
+	upstream := call.Upstream
+	if upstream == "" {
+		var err error
+		if upstream, err = p.tools.ToolMCPUpstream(r.Context(), call.Tool, call.RunID); err != nil {
+			return err
+		}
+	}
+	t := &mcpTarget{call: MCPCall{RunID: call.RunID, Self: r.URL.Path}, r: Resolved{ID: call.Tool, Title: call.Tool}, key: call.Tool, upstream: upstream}
+	start := time.Now()
+	var body []byte
+	var in rpcBatch
+	if r.Method == http.MethodPost {
+		var err error
+		body, err = io.ReadAll(io.LimitReader(r.Body, maxMCPBody+1))
+		if err != nil || len(body) > maxMCPBody {
+			http.Error(w, "the MCP message is too large", http.StatusRequestEntityTooLarge)
+			return nil
+		}
+		in = parseBatch(body)
+		body = in.encode(body)
+	}
+	send := func(ctx context.Context, method string, t *mcpTarget, hdr http.Header, b []byte) (*http.Response, error) {
+		return p.toolSend(ctx, call, method, t, hdr, b)
+	}
+	status := p.forwardWith(w, r, t, send, body, in)
+	p.log.Info("tool.mcp", "tool", call.Tool, "status", status, "duration_ms", time.Since(start).Milliseconds(), "run_id", call.RunID)
+	return nil
+}
+
+// toolSend sends one request to a toolbed MCP server and retries once with
+// a fresh token after a 401.
+func (p *MCPProxy) toolSend(ctx context.Context, call ToolMCPCall, method string, t *mcpTarget, hdr http.Header, body []byte) (*http.Response, error) {
+	resp, err := p.toolDo(ctx, call, method, t.upstream, hdr, body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		return resp, nil
+	}
+	_, _ = io.Copy(io.Discard, resp.Body) //nolint:errcheck // retry the call
+	resp.Body.Close()                     //nolint:errcheck,gosec // read
+	return p.toolDo(ctx, call, method, t.upstream, hdr, body)
+}
+
+func (p *MCPProxy) toolDo(ctx context.Context, call ToolMCPCall, method, upstream string, hdr http.Header, body []byte) (*http.Response, error) {
+	token, err := p.tools.ToolMCPToken(ctx, call.Tool, call.RunID)
+	if err != nil {
+		text := fmt.Sprintf("Trebi could not get a token for %s: %v", call.Tool, err)
+		if errors.Is(err, mcpauth.ErrLoginRequired) || errors.Is(err, mcpauth.ErrNoValue) {
+			text = "Log in to " + call.Tool + " on the Tools page"
+		}
+		return nil, &upstreamError{code: rpcLogin, text: text}
+	}
+	var rd io.Reader
+	if len(body) > 0 {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, upstream, rd)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range []string{"Content-Type", "Accept", "Mcp-Session-Id", "Mcp-Protocol-Version", "Last-Event-Id"} {
+		if v := hdr.Get(k); v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	client := p.http
+	if client == nil {
+		client = http.DefaultClient
+	}
+	return client.Do(req)
+}
+
 func (p *MCPProxy) Serve(w http.ResponseWriter, r *http.Request, call MCPCall) error {
 	t, err := p.target(r.Context(), call, r.URL.Query().Get(endpointParam))
 	if err != nil {
@@ -212,7 +319,11 @@ func (p *MCPProxy) gate(ctx context.Context, w http.ResponseWriter, t *mcpTarget
 // forward sends the request with the token and streams the answer. It
 // returns the status for the log.
 func (p *MCPProxy) forward(w http.ResponseWriter, r *http.Request, t *mcpTarget, body []byte, in rpcBatch) string {
-	resp, err := p.send(r.Context(), r.Method, t, r.Header, body)
+	return p.forwardWith(w, r, t, p.send, body, in)
+}
+
+func (p *MCPProxy) forwardWith(w http.ResponseWriter, r *http.Request, t *mcpTarget, send mcpSend, body []byte, in rpcBatch) string {
+	resp, err := send(r.Context(), r.Method, t, r.Header, body)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return "cancelled"
@@ -237,7 +348,7 @@ func (p *MCPProxy) forward(w http.ResponseWriter, r *http.Request, t *mcpTarget,
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		p.stream(r.Context(), w, resp.Body, t, r.Header, in)
+		p.stream(r.Context(), w, resp.Body, t, r.Header, in, send)
 	case len(in.lists) > 0 && resp.StatusCode == http.StatusOK:
 		b, err := io.ReadAll(io.LimitReader(resp.Body, maxMCPBody))
 		if err != nil {
@@ -280,7 +391,7 @@ func (p *MCPProxy) send(ctx context.Context, method string, t *mcpTarget, hdr ht
 // stream copies a server-sent event stream one event at a time. It
 // filters tools/list answers, rewrites the legacy endpoint event, and
 // answers an elicitation without the run.
-func (p *MCPProxy) stream(ctx context.Context, w http.ResponseWriter, body io.Reader, t *mcpTarget, hdr http.Header, in rpcBatch) {
+func (p *MCPProxy) stream(ctx context.Context, w http.ResponseWriter, body io.Reader, t *mcpTarget, hdr http.Header, in rpcBatch, send mcpSend) {
 	flusher, _ := w.(http.Flusher)
 	post := t.upstream
 	rd := bufio.NewReader(body)
@@ -295,7 +406,7 @@ func (p *MCPProxy) stream(ctx context.Context, w http.ResponseWriter, body io.Re
 					out = []byte("event: endpoint\ndata: " + t.call.Self + "?" + endpointParam + "=" + url.QueryEscape(abs) + "\n\n")
 				}
 			case ev.data != "":
-				out = p.event(ctx, t, hdr, post, ev, in.lists)
+				out = p.event(ctx, t, hdr, post, ev, in.lists, send)
 			}
 			if out != nil {
 				if _, werr := w.Write(out); werr != nil {
@@ -313,13 +424,13 @@ func (p *MCPProxy) stream(ctx context.Context, w http.ResponseWriter, body io.Re
 }
 
 // event handles one data event. It returns nil to drop the event.
-func (p *MCPProxy) event(ctx context.Context, t *mcpTarget, hdr http.Header, post string, ev sseEvent, lists map[string]bool) []byte {
+func (p *MCPProxy) event(ctx context.Context, t *mcpTarget, hdr http.Header, post string, ev sseEvent, lists map[string]bool, send mcpSend) []byte {
 	var m rpcMessage
 	if json.Unmarshal([]byte(ev.data), &m) != nil {
 		return ev.raw
 	}
 	if m.Method == "elicitation/create" && len(m.ID) > 0 {
-		go p.answerElicit(context.WithoutCancel(ctx), t, hdr, post, m) //nolint:gosec // ends after wait; see answerElicit
+		go p.answerElicit(context.WithoutCancel(ctx), t, hdr, post, m, send) //nolint:gosec // ends after wait; see answerElicit
 		return nil
 	}
 	if len(m.ID) > 0 && lists[string(m.ID)] {
@@ -333,7 +444,7 @@ func (p *MCPProxy) event(ctx context.Context, t *mcpTarget, hdr http.Header, pos
 
 // answerElicit turns an elicitation into a Trebi ask and posts the answer
 // to the server. It stops after the ask wait.
-func (p *MCPProxy) answerElicit(ctx context.Context, t *mcpTarget, hdr http.Header, post string, m rpcMessage) {
+func (p *MCPProxy) answerElicit(ctx context.Context, t *mcpTarget, hdr http.Header, post string, m rpcMessage, send mcpSend) {
 	ctx, cancel := context.WithTimeout(ctx, p.wait)
 	defer cancel()
 	var params struct {
@@ -362,7 +473,7 @@ func (p *MCPProxy) answerElicit(ctx context.Context, t *mcpTarget, hdr http.Head
 	h := hdr.Clone()
 	h.Set("Content-Type", "application/json")
 	h.Set("Accept", "application/json, text/event-stream")
-	resp, err := p.send(ctx, http.MethodPost, &at, h, body)
+	resp, err := send(ctx, http.MethodPost, &at, h, body)
 	if err != nil {
 		p.log.Info("connector.mcp", "connector", t.r.ID, "method", m.Method, "status", "answer_failed", "err", err)
 		return

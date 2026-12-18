@@ -8,6 +8,35 @@ import (
 	"testing"
 )
 
+func TestAgentToolActions(t *testing.T) {
+	t.Parallel()
+	cat := NewCatalog()["agent"]
+	req, err := cat["tools"].Build(Input{"workspace": "ws1", "agent": "cmo"})
+	if err != nil || req.Method != "GET" || req.Path != "/v1/workspaces/ws1/agents/cmo/tools" {
+		t.Fatalf("tools: %+v %v", req, err)
+	}
+	req, err = cat["tool_add"].Build(Input{"workspace": "ws1", "agent": "cmo", "name": "browser", "from": "github:acme/browser"})
+	if err != nil || req.Method != "POST" || req.Path != "/v1/workspaces/ws1/agents/cmo/tools" {
+		t.Fatalf("tool_add: %+v %v", req, err)
+	}
+	if b, _ := json.Marshal(req.Body); string(b) != `{"name":"browser","from":"github:acme/browser"}` {
+		t.Fatalf("tool_add body %s", b)
+	}
+	req, err = cat["tool_remove"].Build(Input{"workspace": "ws1", "agent": "cmo", "name": "browser"})
+	if err != nil || req.Method != "DELETE" || req.Path != "/v1/workspaces/ws1/agents/cmo/tools/browser" {
+		t.Fatalf("tool_remove: %+v %v", req, err)
+	}
+	// The older agent action convention with "name" for the agent and
+	// "tool" for the tool also builds.
+	req, err = cat["tool_add"].Build(Input{"workspace": "ws1", "name": "cmo", "tool": "browser"})
+	if err != nil || req.Path != "/v1/workspaces/ws1/agents/cmo/tools" {
+		t.Fatalf("tool_add by name: %+v %v", req, err)
+	}
+	if b, _ := json.Marshal(req.Body); string(b) != `{"name":"browser"}` {
+		t.Fatalf("tool_add by name body %s", b)
+	}
+}
+
 func TestCatalogSamplesBuild(t *testing.T) {
 	t.Parallel()
 	for tool, actions := range NewCatalog() {

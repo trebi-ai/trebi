@@ -21,6 +21,8 @@ A job `env: PATH` replaces this PATH. Use it only when a person asks for it.
 
 Trebi keeps the tools in toolbed. The Trebi layer is `<toolbed home>/layers/trebi.yaml`; only the daemon writes it. The needs of a workspace are in `<workspace folder>/.toolbed.yaml`. When the run folder is in a repository with its own `.toolbed.yaml`, its needs join the needs of the workspace.
 
+An agent can carry its own set in `agents/<name>/toolbed.yaml` (or in the `toolbed.yaml` of its linked template). Its runs get the commands, skills, and MCP servers of that set. Use `trebi agent tool ls|add|rm <agent> [name] [--from source] --workspace <ws>`; add and remove change only the agent file.
+
 ## Look at the tools
 
 ```bash

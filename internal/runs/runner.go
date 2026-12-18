@@ -467,7 +467,7 @@ func (s *Service) CreateAndLaunch(ctx context.Context, opts LaunchOpts) (*Run, s
 	s.applyWakePrompt(ctx, &opts)
 	var hints []string
 	if opts.ResumeSessionID == "" {
-		hints = append(hints, connectorHint(opts.Actions), scopedSkillHint(opts.Skills))
+		hints = append(hints, connectorHint(opts.Actions), scopedSkillHint(opts.Skills), viewSkillHint(opts.Tools, opts.Skills, opts.Actions))
 	}
 	for _, hint := range append(hints, s.promptHints(ctx, opts)...) {
 		if hint == "" {
@@ -1326,6 +1326,7 @@ func (s *Service) launchPane(ctx context.Context, opts LaunchOpts) (*Run, error)
 		"harness": tool.Name(), "session_id": opts.SessionID, "pane": wsRef, "mode": "pane",
 	})
 	s.recordSkills(ctx, run.ID, opts.Skills)
+	s.recordViewSkills(ctx, run.ID, opts.Tools, opts.Skills)
 	s.recordAccess(ctx, run.ID, opts.Actions)
 	s.recordTools(ctx, run.ID, opts.Tools)
 
@@ -1981,7 +1982,7 @@ func preparePlan(tool agentcli.Tool, command string, opts *LaunchOpts) (agentcli
 // StartRequest.MCPServers. A tool without the injector cannot reach this
 // point: resolveActions already refused the launch.
 func injectMCPPlan(tool agentcli.Tool, plan *agentcli.LaunchPlan, opts *LaunchOpts) error {
-	servers := mcpServers(opts.Actions)
+	servers := mcpServers(opts.Actions, opts.Tools)
 	if len(servers) == 0 {
 		return nil
 	}

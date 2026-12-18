@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -124,14 +123,17 @@ func TestPackContractFixture(t *testing.T) {
 	}
 	if updateFixtures() {
 		// Verify runs on another machine: print the files; scripts/contract-fixtures.py style decoding is by hand.
-		out := map[string][]byte{"good.trebi-template": buf.Bytes(), "good.manifest.json": manifestJSON}
+		out := map[string][]byte{"good.trebi-template": buf.Bytes(), "good.manifest.json": manifestJSON,
+			"bad-toolbed-local.trebi-template": badToolbedBundle(t)}
 		for _, c := range rejectCases() {
 			if c.fixture {
 				out["bad-"+c.name+".trebi-template"] = c.data(t)
 			}
 		}
 		for name, data := range out {
-			t.Logf("FIXTURE %s %s", name, base64.StdEncoding.EncodeToString(data))
+			if err := os.WriteFile(filepath.Join("testdata/contract", name), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 		t.Skip("fixtures printed")
 	}
@@ -157,7 +159,7 @@ func TestPackContractFixture(t *testing.T) {
 		!slices.Contains(b.Manifest.Connectors, ManifestConnector{Name: "slack", Type: "slack", Send: "direct"}) {
 		t.Fatalf("connectors %+v", b.Manifest.Connectors)
 	}
-	for _, p := range []string{"MEMORY.md", "jobs/weekly/layout/trebi.json", "jobs/weekly/layout/example.json", "skills/notes/scripts/save.sh"} {
+	for _, p := range []string{"MEMORY.md", "jobs/weekly/layout/trebi.json", "jobs/weekly/layout/example.json", "skills/notes/scripts/save.sh", FileToolbed} {
 		if _, err := fs.Stat(b.Tree, p); err != nil {
 			t.Errorf("bundle misses %s", p)
 		}
@@ -172,8 +174,90 @@ func TestPackContractFixture(t *testing.T) {
 	if strings.Contains(string(text), "id:") || strings.Contains(string(text), "from:") || !strings.Contains(string(text), "Plan the week") {
 		t.Errorf("TEMPLATE.md = %s", text)
 	}
-	if _, errs := Lint(b.Tree, "weekly-planner"); len(errs) != 1 || errs[0].Status != ResultPass {
+	_, errs := Lint(b.Tree, "weekly-planner")
+	if len(errs) != 2 || errs[0].Status != ResultPass || errs[1].Group != "toolbed" || errs[1].Status != ResultPass {
 		t.Errorf("lint %+v", errs)
+	}
+	if !slices.Equal(b.Manifest.Tools, []string{"jq", "report-style"}) {
+		t.Errorf("manifest tools %v", b.Manifest.Tools)
+	}
+}
+
+// badToolbedBundle is the good bundle with a tool set that names a local
+// skill, so the toolbed check refuses it.
+func badToolbedBundle(t *testing.T) []byte {
+	t.Helper()
+	tree := fstest.MapFS{}
+	root := os.DirFS(goodDir)
+	err := fs.WalkDir(root, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, rerr := fs.ReadFile(root, p)
+		if rerr != nil {
+			return rerr
+		}
+		tree[p] = &fstest.MapFile{Data: data, Mode: d.Type()}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree[FileToolbed] = &fstest.MapFile{Data: []byte("version: 1\ntools:\n  report-style:\n    skills: {from: \"local:~/skills/report-style\"}\n")}
+	tpl, err := LoadFS(tree, "weekly-planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := Pack(&buf, tree, tpl.Manifest(tpl.Publish.Version, nil)); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestBundleAllowsToolbedYAML(t *testing.T) {
+	t.Parallel()
+	tree := fstest.MapFS{
+		"TEMPLATE.md": {Data: []byte("---\ntitle: T\n---\n\nBody.\n")},
+		FileToolbed:   {Data: []byte("needs: [jq]\n")},
+	}
+	tpl, err := LoadFS(tree, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := Pack(&buf, tree, tpl.Manifest("1.0.0", nil)); err != nil {
+		t.Fatal(err)
+	}
+	b, err := ReadBundle(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.Stat(b.Tree, FileToolbed); err != nil {
+		t.Fatalf("toolbed.yaml is not in the bundle: %v", err)
+	}
+	if !slices.Equal(b.Manifest.Tools, []string{"jq"}) {
+		t.Fatalf("tools = %v", b.Manifest.Tools)
+	}
+}
+
+func TestLintRefusesLocalSource(t *testing.T) {
+	t.Parallel()
+	for _, src := range []string{"local:~/skills/x", "local:/abs/x", "own"} {
+		tree := fstest.MapFS{
+			"TEMPLATE.md": {Data: []byte("---\ntitle: T\n---\n\nBody.\n")},
+			FileToolbed:   {Data: []byte("version: 1\ntools:\n  x:\n    skills: {from: \"" + src + "\"}\n")},
+		}
+		_, rows := Lint(tree, "t")
+		found := false
+		for _, row := range rows {
+			if row.Group == "toolbed" && row.Status == ResultFail {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: lint = %+v", src, rows)
+		}
 	}
 }
 
@@ -300,6 +384,19 @@ func TestSchemaFixtures(t *testing.T) {
 	}
 	if _, err := ReadBundle(bytes.NewReader(raw)); err != nil {
 		t.Fatalf("good bundle: %v", err)
+	}
+	badRaw, err := os.ReadFile("testdata/contract/bad-toolbed-local.trebi-template")
+	if err != nil {
+		t.Fatalf("bad-toolbed-local fixture: %v", err)
+	}
+	badBundle, err := ReadBundle(bytes.NewReader(badRaw))
+	if err != nil {
+		t.Fatalf("bad-toolbed-local bundle: %v", err)
+	}
+	if _, rows := Lint(badBundle.Tree, "weekly-planner"); !slices.ContainsFunc(rows, func(r CheckResult) bool {
+		return r.Group == "toolbed" && r.Status == ResultFail
+	}) {
+		t.Errorf("bad-toolbed-local lint = %+v", rows)
 	}
 	for _, c := range rejectCases() {
 		if !c.fixture {

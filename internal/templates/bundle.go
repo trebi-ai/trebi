@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"os"
 	"path"
 	"reflect"
 	"regexp"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	atb "github.com/trebi-ai/agent-toolbed"
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/job"
 	"gopkg.in/yaml.v3"
@@ -101,6 +103,7 @@ type Manifest struct {
 	Jobs          []ManifestJob       `json:"jobs"`
 	Connectors    []ManifestConnector `json:"connectors"`
 	Skills        []string            `json:"skills"`
+	Tools         []string            `json:"tools,omitempty"`
 	ReportLayouts []string            `json:"report_layouts"`
 	MemorySeed    bool                `json:"memory_seed"`
 }
@@ -182,7 +185,7 @@ func (t *Template) Manifest(version string, types map[string]string) Manifest {
 	m := Manifest{
 		Format: BundleFormat, Name: t.Name, Title: t.Title, Description: t.Description, Version: version,
 		Icon: t.Icon, Tags: slices.Clone(t.Tags), Inputs: []ManifestInput{}, Jobs: []ManifestJob{},
-		Skills: slices.Clone(t.Skills), ReportLayouts: []string{}, MemorySeed: t.MemorySeed != nil,
+		Skills: slices.Clone(t.Skills), Tools: slices.Clone(t.Tools), ReportLayouts: []string{}, MemorySeed: t.MemorySeed != nil,
 	}
 	if t.Publish != nil {
 		m.Publisher = t.Publish.Publisher
@@ -215,6 +218,7 @@ func CompareManifest(m Manifest, t *Template, types map[string]string) []CheckRe
 	}{
 		{"name", got.Name, want.Name}, {"title", got.Title, want.Title}, {"inputs", got.Inputs, want.Inputs},
 		{"jobs", got.Jobs, want.Jobs}, {"connectors", got.Connectors, want.Connectors}, {"skills", got.Skills, want.Skills},
+		{"tools", got.Tools, want.Tools},
 		{"report_layouts", got.ReportLayouts, want.ReportLayouts}, {"memory_seed", got.MemorySeed, want.MemorySeed},
 	} {
 		if !reflect.DeepEqual(f.got, f.want) {
@@ -248,7 +252,55 @@ func Lint(fsys fs.FS, name string) (*Template, []CheckResult) {
 	if !failed {
 		out = append(out, CheckResult{Group: "template", Check: "template", Status: ResultPass, Message: "the template files are valid"})
 	}
+	if data, err := fs.ReadFile(fsys, FileToolbed); err == nil {
+		row := lintToolbed(data)
+		out = append(out, row)
+	}
 	return t, out
+}
+
+// lintToolbed checks that a tool set can travel in a template: it must parse
+// as a toolbed config, and it must not name a local or own skill or an
+// absolute include or state path.
+func lintToolbed(data []byte) CheckResult {
+	fail := func(msg string) CheckResult {
+		return CheckResult{Group: "toolbed", Check: "toolbed", Status: ResultFail, Message: msg}
+	}
+	f, err := os.CreateTemp("", "trebi-toolbed-*.yaml")
+	if err != nil {
+		return fail("read toolbed.yaml: " + err.Error())
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return fail("read toolbed.yaml: " + err.Error())
+	}
+	if err := f.Close(); err != nil {
+		return fail("read toolbed.yaml: " + err.Error())
+	}
+	cfg, err := atb.LoadConfig(name)
+	if err != nil {
+		return fail("toolbed.yaml: " + strings.TrimPrefix(err.Error(), "toolbed: "))
+	}
+	var issues []string
+	for _, tool := range slices.Sorted(maps.Keys(cfg.Tools)) {
+		spec := cfg.Tools[tool]
+		if spec.Skills == nil {
+			continue
+		}
+		switch spec.Skills.Kind() {
+		case atb.SkillOwn, atb.SkillLocal:
+			issues = append(issues, fmt.Sprintf("%s: the %s skill cannot travel; use a github:, set:, or command source", tool, spec.Skills.Kind()))
+		}
+	}
+	for _, f := range atb.LintPortable(cfg) {
+		issues = append(issues, fmt.Sprintf("%s: %s", f.Subject, f.Text))
+	}
+	if len(issues) > 0 {
+		return fail("toolbed.yaml: " + strings.Join(issues, "; "))
+	}
+	return CheckResult{Group: "toolbed", Check: "toolbed", Status: ResultPass, Message: "the tool set can travel"}
 }
 
 // layout says which files a bundle may hold.
@@ -410,6 +462,9 @@ func (m Manifest) normalized() Manifest {
 	}
 	m.Connectors = nonNil(m.Connectors)
 	m.Skills = nonNil(m.Skills)
+	if len(m.Tools) == 0 {
+		m.Tools = nil
+	}
 	m.ReportLayouts = nonNil(m.ReportLayouts)
 	return m
 }
@@ -494,7 +549,7 @@ func (l layout) allows(rel string) bool {
 		}
 	}
 	switch parts[0] {
-	case FileTemplate, FileMemory:
+	case FileTemplate, FileMemory, FileToolbed:
 		return len(parts) == 1
 	case DirSkills:
 		return len(parts) >= 3

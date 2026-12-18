@@ -444,6 +444,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		"harness": tool.Name(), "session_id": opts.SessionID, "mode": "cli", "command": binName,
 	})
 	s.recordSkills(ctx, run.ID, opts.Skills)
+	s.recordViewSkills(ctx, run.ID, opts.Tools, opts.Skills)
 	s.recordAccess(ctx, run.ID, opts.Actions)
 	s.recordTools(ctx, run.ID, opts.Tools)
 
@@ -465,7 +466,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		Binary:      harnessProgram(bin, env["PATH"], os.Getenv("PATH")),
 		WorkingDir:  opts.WorkingDir,
 		Env:         env,
-		MCPServers:  mcpServers(opts.Actions),
+		MCPServers:  mcpServers(opts.Actions, opts.Tools),
 		Skills:      requestSkills(opts),
 		SessionID:   opts.SessionID,
 		Model:       opts.Model,

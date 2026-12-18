@@ -2174,6 +2174,21 @@ func BuildWorkspaceToolRemove(ws, name string) HTTPRequest {
 	return HTTPRequest{Method: "DELETE", Path: "/v1/workspaces/" + url.PathEscape(ws) + "/tools/" + url.PathEscape(name)}
 }
 
+// BuildAgentTools builds GET /v1/workspaces/{id}/agents/{agent}/tools.
+func BuildAgentTools(ws, agent string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: BuildAgentGetPath(ws, agent) + "/tools"}
+}
+
+// BuildAgentToolAdd builds POST /v1/workspaces/{id}/agents/{agent}/tools.
+func BuildAgentToolAdd(ws, agent string, b ToolAddBody) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: BuildAgentGetPath(ws, agent) + "/tools", Body: b}
+}
+
+// BuildAgentToolRemove builds DELETE /v1/workspaces/{id}/agents/{agent}/tools/{name}.
+func BuildAgentToolRemove(ws, agent, name string) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: BuildAgentGetPath(ws, agent) + "/tools/" + url.PathEscape(name)}
+}
+
 // BuildToolAsk builds POST /v1/tools/asks/{id}/{verb}: add, check, or dismiss.
 func BuildToolAsk(id, verb string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/tools/asks/" + url.PathEscape(id) + "/" + url.PathEscape(verb)}

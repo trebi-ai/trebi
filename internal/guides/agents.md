@@ -113,6 +113,8 @@ trebi template update research --workspace ws --value cmo:tone=warm --yes
 
 `AGENT.md kit:` carries reusable `env`, `skills`, and `connectors` values. Owned jobs inherit it; their own `env` wins, and their own `connectors` adds to the kit list. `skills` stays a prompt hint and a doctor check; `skill_policy` (`create: false` refuses the skill writes of the agent and its jobs, `review: true` keeps a new skill pending until a person approves it) controls the skills that the agent makes; `connectors` names managed connectors whose actions are injected into each run (see `trebi guide connectors-and-rules`). The built-in name `email` gives each run the `trebi email send` command and the sender: an agent sends as itself, and an owned job sends as its owner agent. A new agent has `email` in its kit. Do not repeat the send command in a job; write only the recipients, the subject, and the body the job wants.
 
+An agent can also carry a tool set in `agents/<agent>/toolbed.yaml`: its runs and its jobs get exactly those commands, skills, and MCP servers. Read and change it with `trebi agent tool ls|add|rm <agent> [name] [--from source] --workspace <ws>`, or the assistant actions `agent.tools`, `agent.tool_add`, and `agent.tool_remove`. A linked agent without its own `toolbed.yaml` uses the template's set. The skills that you use in all apps also reach the run; an AGENT.md skill of the same name wins.
+
 An agent has its own skills in `agents/<agent>/skills/<name>/`, and a job in `<job folder>/skills/<name>/`. The runs of the agent and of its jobs get the agent skills. A skill there overwrites a workspace or global skill of the same name. See `trebi guide skills-secrets-config`.
 
 Optional budget and report keys are off by default:

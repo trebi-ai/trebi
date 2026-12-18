@@ -10,6 +10,23 @@ import (
 	"time"
 )
 
+func TestAgentToolRequestBuilders(t *testing.T) {
+	t.Parallel()
+	if r := BuildAgentTools("ws 1", "a/b"); r.Method != "GET" || r.Path != "/v1/workspaces/ws%201/agents/a%2Fb/tools" {
+		t.Fatalf("tools %+v", r)
+	}
+	r := BuildAgentToolAdd("ws1", "cmo", ToolAddBody{Name: "ffmpeg", From: "github:acme/ffmpeg"})
+	if r.Method != "POST" || r.Path != "/v1/workspaces/ws1/agents/cmo/tools" {
+		t.Fatalf("add %+v", r)
+	}
+	if b, _ := json.Marshal(r.Body); string(b) != `{"name":"ffmpeg","from":"github:acme/ffmpeg"}` {
+		t.Fatalf("add body %s", b)
+	}
+	if r := BuildAgentToolRemove("ws1", "cmo", "ffmpeg"); r.Method != "DELETE" || r.Path != "/v1/workspaces/ws1/agents/cmo/tools/ffmpeg" {
+		t.Fatalf("remove %+v", r)
+	}
+}
+
 func TestRunSpecBuild(t *testing.T) {
 	t.Parallel()
 	req := RunSpec{Job: "demo", Workspace: "ws1", Prompt: "extra text", DryRun: true}.Build()
