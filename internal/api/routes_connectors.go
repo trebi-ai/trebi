@@ -679,6 +679,9 @@ func (s *Server) handleConnectorInstall(w http.ResponseWriter, r *http.Request) 
 		Workspace string           `json:"workspace"`
 		// Receive selects the events of a connection that has them.
 		Receive *connectors.EventFilter `json:"receive"`
+		// Login selects the login: "" is the login of this machine, "own" is
+		// a separate login for this connection.
+		Login string `json:"login"`
 	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -704,7 +707,7 @@ func (s *Server) handleConnectorInstall(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		req := connectors.InstallRequest{Source: body.Source, Force: body.Force, Version: body.Version,
-			Inputs: body.Inputs, Slug: body.Slug, Title: body.Title, Scope: scope, Workspace: body.Workspace, Receive: body.Receive}
+			Inputs: body.Inputs, Slug: body.Slug, Title: body.Title, Scope: scope, Workspace: body.Workspace, Receive: body.Receive, Login: body.Login}
 		c, err := s.connectors.Install(r.Context(), req)
 		if err != nil {
 			s.writeInstallErr(w, err)
@@ -733,7 +736,7 @@ func (s *Server) handleConnectorInstall(w http.ResponseWriter, r *http.Request) 
 		}
 		req := connectors.InstallRequest{
 			Name: body.Name, Version: entry.Server.Version, Track: body.Track, Inputs: body.Inputs,
-			Slug: body.Slug, Title: body.Title, Scope: scope, Workspace: body.Workspace, Receive: body.Receive,
+			Slug: body.Slug, Title: body.Title, Scope: scope, Workspace: body.Workspace, Receive: body.Receive, Login: body.Login,
 		}
 		c, err := s.connectors.Install(r.Context(), req)
 		if err != nil {
@@ -756,7 +759,7 @@ func (s *Server) handleConnectorInstall(w http.ResponseWriter, r *http.Request) 
 		s.writeRegistryErr(w, err)
 		return
 	}
-	c := connectors.Connection{Type: m.Name, Slug: body.Slug, Title: body.Title, From: connectors.FromInline, Manifest: &m, Inputs: inputs, Scope: scope}
+	c := connectors.Connection{Type: m.Name, Slug: body.Slug, Title: body.Title, From: connectors.FromInline, Manifest: &m, Inputs: inputs, Scope: scope, Login: body.Login}
 	created, err := s.connectors.Create(r.Context(), c.WithDefaultScope(body.Workspace))
 	if err != nil {
 		if !s.writeConnectorErr(w, err) {
