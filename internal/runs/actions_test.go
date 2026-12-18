@@ -71,7 +71,7 @@ func TestMCPServersListsOnlyMCPActions(t *testing.T) {
 		{Slug: "files", Commands: []string{"ls"}},
 		{Slug: "gh", MCP: &agentwire.MCPServer{Name: "gh", Command: "npx", Args: []string{"-y", "gh"}}},
 	}
-	servers := mcpServers(actions)
+	servers := mcpServers(actions, ToolView{})
 	if len(servers) != 1 || servers[0].Name != "gh" || servers[0].Command != "npx" {
 		t.Fatalf("servers = %+v", servers)
 	}

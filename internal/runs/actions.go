@@ -159,12 +159,21 @@ func basePath(actEnv, jobEnv map[string]string) string {
 	return os.Getenv("PATH")
 }
 
-// mcpServers lists the MCP servers of the resolved actions.
-func mcpServers(actions []ConnectorAction) []agentwire.MCPServer {
+// mcpServers lists the MCP servers of the resolved actions and then the
+// servers of the tool view. A connector server wins on a name clash.
+func mcpServers(actions []ConnectorAction, v ToolView) []agentwire.MCPServer {
 	var out []agentwire.MCPServer
+	names := map[string]bool{}
 	for _, a := range actions {
 		if a.MCP != nil {
 			out = append(out, *a.MCP)
+			names[a.MCP.Name] = true
+		}
+	}
+	for _, m := range v.MCP {
+		if m.Server.Name != "" && !names[m.Server.Name] {
+			out = append(out, m.Server)
+			names[m.Server.Name] = true
 		}
 	}
 	return out

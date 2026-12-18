@@ -1,0 +1,5 @@
+version: 1
+needs: [jq]
+tools:
+  report-style:
+    skills: {from: "github:acme/skills/report-style"}

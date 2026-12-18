@@ -130,7 +130,28 @@ func (s *Service) TemplateFor(ctx context.Context, jobID string) (*runs.Template
 			Message: "The agent needs a value for the template input: " + strings.Join(l.Missing, ", ") + ".",
 		}
 	}
-	return &runs.TemplateUse{ID: l.TemplateID, Ref: l.Ref, Source: l.Source, Title: l.Title, Revision: l.Revision}, nil
+	use := &runs.TemplateUse{ID: l.TemplateID, Ref: l.Ref, Source: l.Source, Title: l.Title, Revision: l.Revision}
+	if t, err := s.templates.Snapshot(ctx, l.TemplateID); err == nil {
+		use.Dir = t.Dir
+	}
+	return use, nil
+}
+
+// RunAgentDir gives the folder of the owner agent of a run's job. An agent
+// run gives its own folder.
+func (s *Service) RunAgentDir(ctx context.Context, workspaceID, jobName string) string {
+	ws, err := s.Get(ctx, workspaceID)
+	if err != nil {
+		return ""
+	}
+	agent := jobName
+	if i := strings.IndexByte(agent, '/'); i >= 0 {
+		agent = agent[:i]
+	}
+	if agent == "" {
+		return ""
+	}
+	return filepath.Join(ws.Path, job.AgentsDir, agent)
 }
 
 // linkResolver resolves the links of the jobs of one workspace. It reads a

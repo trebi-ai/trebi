@@ -193,7 +193,7 @@ func (s *Service) runTools(ctx context.Context, since time.Duration) ([]runUse, 
 	if err != nil || len(uses) == 0 {
 		return nil, err
 	}
-	b, err := s.openBed(ctx, "", nil)
+	b, err := s.openBed(ctx, "", nil, "")
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +291,7 @@ func (s *Service) importRuns(ctx context.Context, since time.Duration, o ImportO
 }
 
 func (s *Service) importLogs(ctx context.Context, since time.Duration, o ImportOpts) (ImportResult, error) {
-	b, err := s.openBed(ctx, "", nil)
+	b, err := s.openBed(ctx, "", nil, "")
 	if err != nil {
 		return ImportResult{}, err
 	}

@@ -108,6 +108,7 @@ type Template struct {
 	Install          *Install      `json:"install,omitempty"`
 	Jobs             []Job         `json:"jobs"`
 	Skills           []string      `json:"skills"`
+	Tools            []string      `json:"tools,omitempty"`
 	Hash             string        `json:"hash"`
 	Revision         int           `json:"revision"`
 	UpdatedAt        string        `json:"updated_at"`

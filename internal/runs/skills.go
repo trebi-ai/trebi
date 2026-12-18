@@ -63,6 +63,21 @@ func wireSkills(list []skills.Resolved) []agentwire.Skill {
 	return out
 }
 
+func requestSkills(opts LaunchOpts) []agentwire.Skill {
+	return mergeSkills(actionSkills(opts.Actions), wireSkills(opts.Skills), viewSkills(opts.Tools))
+}
+
+// viewSkills are the skills of the agent tool set as session skills.
+func viewSkills(v ToolView) []agentwire.Skill {
+	var out []agentwire.Skill
+	for _, s := range v.Skills {
+		if s.Name != "" && s.Dir != "" {
+			out = append(out, agentwire.Skill{Name: s.Name, Dir: s.Dir})
+		}
+	}
+	return out
+}
+
 // scopedSkillHint names the used skills in the prompt. A pane run has no
 // other way to get them, and the note tells a session that loaded a skill of
 // the same name elsewhere which copy wins.
@@ -96,6 +111,52 @@ func mergeSkills(groups ...[]agentwire.Skill) []agentwire.Skill {
 		}
 	}
 	return out
+}
+
+// viewSkillHint names the set skills that a run may use. A Trebi skill of
+// the same name wins and is not repeated.
+func viewSkillHint(v ToolView, trebi []skills.Resolved, actions []ConnectorAction) string {
+	taken := usedSkillNames(trebi)
+	if taken == nil {
+		taken = map[string]bool{}
+	}
+	for _, a := range actions {
+		if a.Skill != "" {
+			taken[strings.ToLower(a.Skill)] = true
+		}
+	}
+	var lines []string
+	for _, s := range v.Skills {
+		if s.Name == "" || s.Dir == "" || taken[strings.ToLower(s.Name)] {
+			continue
+		}
+		lines = append(lines, "- "+s.Name+" ("+s.Dir+")")
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "Skills of the agent tool set. Read SKILL.md in the folder before you use one:\n" + strings.Join(lines, "\n")
+}
+
+// recordViewSkills writes the clash note of a launch when a set skill has
+// the name of a Trebi skill.
+func (s *Service) recordViewSkills(ctx context.Context, runID string, v ToolView, trebi []skills.Resolved) {
+	taken := usedSkillNames(trebi)
+	if len(taken) == 0 || len(v.Skills) == 0 {
+		return
+	}
+	var clash []string
+	for _, skill := range v.Skills {
+		if taken[strings.ToLower(skill.Name)] {
+			clash = append(clash, skill.Name)
+		}
+	}
+	if len(clash) == 0 {
+		return
+	}
+	s.AddEvent(ctx, runID, "skills", "runner", map[string]any{
+		"clash": clash, "note": "The AGENT.md skills win over the tool set skills of the same name.",
+	})
 }
 
 // usedSkillNames are the names of the effective skill set, or nil when the

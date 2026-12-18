@@ -2,20 +2,29 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	atb "github.com/trebi-ai/agent-toolbed"
 	tbh "github.com/trebi-ai/agent-toolbed/harness"
 	"github.com/trebi-ai/agent-toolbed/manager"
+	"github.com/trebi-ai/agent-toolbed/mcpauth"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/api"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/toolbed"
+	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 // routeBed is a bed with fixed rows. Sync finds no download for the tools
@@ -67,9 +76,17 @@ func (b *routeBed) SkillList(context.Context, atb.SkillListOptions) ([]atb.Skill
 	return nil, nil
 }
 
+func (b *routeBed) LayerTools(string) []string { return nil }
+
 func (b *routeBed) SkillsFor(context.Context, []string) ([]atb.SkillRow, error) {
 	return nil, nil
 }
+
+func (b *routeBed) MCPServers(context.Context, atb.MCPServersOptions) ([]atb.MCPServer, error) {
+	return nil, nil
+}
+
+func (b *routeBed) Logins() *atb.Logins { return nil }
 
 func (b *routeBed) WhichMCP(context.Context, string) (atb.WhichMCP, error) {
 	return atb.WhichMCP{}, atb.ErrNotFound
@@ -80,6 +97,197 @@ func (b *routeBed) FoundMCP(context.Context) ([]tbh.FoundMCP, error) { return ni
 func (b *routeBed) Facts() tbh.Facts { return tbh.NewFacts("", "", nil) }
 
 func (b *routeBed) open(context.Context, atb.Options) (toolbed.Bed, error) { return b, nil }
+
+func TestAgentToolRoutes(t *testing.T) {
+	tb, st, base := startToolServer(t)
+	wsDir := t.TempDir()
+	wsID := addWorkspace(t, base, wsDir, "media")
+	agentDir := filepath.Join(wsDir, "agents", "cmo")
+	if err := os.MkdirAll(agentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "AGENT.md"), []byte("---\nname: cmo\ndescription: Growth work.\n---\n\nWork.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	userFile := filepath.Join(tb.Home(), "toolbed.yaml")
+	layerFile := filepath.Join(tb.Home(), "layers", "trebi.yaml")
+	for _, p := range []string{userFile, layerFile} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("version: 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	userBefore, _ := os.ReadFile(userFile)
+	layerBefore, _ := os.ReadFile(layerFile)
+	agentFile := filepath.Join(agentDir, toolbed.FileToolbed)
+
+	code, body, _ := doJSON(t, "GET", base+"/v1/workspaces/"+wsID+"/agents/cmo/tools", nil)
+	if code != 200 || body["from"] != "agent" || body["file"] != agentFile {
+		t.Fatalf("get set %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "GET", base+"/v1/workspaces/"+wsID+"/agents/nope/tools", nil); code != 404 || errCode(body) != "not_found" {
+		t.Fatalf("unknown agent %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, "POST", base+"/v1/workspaces/"+wsID+"/agents/cmo/tools", map[string]any{"name": "ffmpeg", "from": "github:acme/ffmpeg"})
+	if code != 200 || body["file"] != agentFile || body["from"] != "agent" {
+		t.Fatalf("add %d %v", code, body)
+	}
+	toolsOut, _ := body["tools"].([]any)
+	if len(toolsOut) != 1 || toolsOut[0].(map[string]any)["name"] != "ffmpeg" || toolsOut[0].(map[string]any)["source"] != "github:acme/ffmpeg" {
+		t.Fatalf("tools %+v", body["tools"])
+	}
+	cfg, err := atb.LoadConfig(agentFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec := cfg.Tools["ffmpeg"]; string(spec.From) != "github:acme/ffmpeg" {
+		t.Fatalf("agent config tools = %+v", cfg.Tools)
+	}
+	if got, _ := os.ReadFile(userFile); string(got) != string(userBefore) {
+		t.Fatalf("user file changed: %s", got)
+	}
+	if got, _ := os.ReadFile(layerFile); string(got) != string(layerBefore) {
+		t.Fatalf("layer file changed: %s", got)
+	}
+	if evs, err := st.ListBus(t.Context(), 0, []string{"tool.updated"}, 10); err != nil || len(evs) != 1 {
+		t.Fatalf("tool.updated after add: %+v %v", evs, err)
+	}
+	if code, body, _ = doJSON(t, "POST", base+"/v1/workspaces/"+wsID+"/agents/cmo/tools", map[string]any{"name": ""}); code != 400 || errCode(body) != "validation" {
+		t.Fatalf("bad add %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, "DELETE", base+"/v1/workspaces/"+wsID+"/agents/cmo/tools/nope", nil); code != 404 || errCode(body) != "not_found" {
+		t.Fatalf("remove missing %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, "DELETE", base+"/v1/workspaces/"+wsID+"/agents/cmo/tools/ffmpeg", nil)
+	if code != 200 || body["file"] != agentFile {
+		t.Fatalf("remove %d %v", code, body)
+	}
+	cfg, err = atb.LoadConfig(agentFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Tools) != 0 {
+		t.Fatalf("agent config after remove = %+v", cfg.Tools)
+	}
+	if got, _ := os.ReadFile(userFile); string(got) != string(userBefore) {
+		t.Fatalf("user file changed after remove: %s", got)
+	}
+	if got, _ := os.ReadFile(layerFile); string(got) != string(layerBefore) {
+		t.Fatalf("layer file changed after remove: %s", got)
+	}
+	if evs, err := st.ListBus(t.Context(), 0, []string{"tool.updated"}, 10); err != nil || len(evs) != 2 {
+		t.Fatalf("tool.updated after remove: %+v %v", evs, err)
+	}
+}
+
+// TestToolMCPProxy proves the toolbed MCP proxy checks the run token,
+// reads its bearer token from the file store, retries once after a 401, and
+// answers a missing login with the Tools page error.
+func TestToolMCPProxy(t *testing.T) {
+	var st *store.Store
+	s, base := startTestServerSeeded(t, api.Options{}, func(st0 *store.Store) { st = st0 })
+	wsID := addWorkspace(t, base, t.TempDir(), "media")
+	tbHome := filepath.Join(t.TempDir(), "atb")
+	if err := os.MkdirAll(tbHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secret := "upstream-secret-token"
+	var hits atomic.Int32
+	var authorized atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		if r.Header.Get(tools.HeaderRunToken) != "" {
+			t.Errorf("the run token was forwarded upstream")
+		}
+		authorized.Store(r.Header.Get("Authorization"))
+		if hits.Add(1) == 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if got := r.Header.Get("Authorization"); got != "Bearer "+secret {
+			t.Errorf("Authorization = %q", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`)
+	}))
+	defer upstream.Close()
+	cfg := "version: 1\ntools:\n  remote:\n    mcp:\n      url: \"" + upstream.URL + "\"\n      auth: bearer\n      env: [REMOTE_TOKEN]\n  noauth:\n    mcp:\n      url: \"" + upstream.URL + "\"\n      auth: bearer\n      env: [MISSING_TOKEN]\n"
+	if err := os.WriteFile(filepath.Join(tbHome, "toolbed.yaml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	authStore, err := mcpauth.OpenStore(atb.NewHome(tbHome).MCPAuth(), mcpauth.StoreOptions{Backend: mcpauth.BackendFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := authStore.SetEnv("remote", "REMOTE_TOKEN", secret); err != nil {
+		t.Fatal(err)
+	}
+	s.SetToolbed(toolbed.Options{Home: tbHome, Strict: true, Path: "/usr/bin"})
+
+	seedRun := func(id, tok string, mcp []string) {
+		t.Helper()
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		if _, err := st.DB().Exec(`INSERT INTO runs
+			(id,workspace_id,job_id,kind,status,trace_id,started_at,updated_at,actor_token_hash)
+			VALUES (?,?,?,?,?,?,?,?,?)`, id, wsID, "jb_1", "agent", "running", "trace", now, now, runs.HashActorToken(tok)); err != nil {
+			t.Fatal(err)
+		}
+		if mcp != nil {
+			detail, _ := json.Marshal(runs.RunTools{Needs: mcp, MCP: mcp})
+			if _, err := st.DB().Exec(`INSERT INTO run_events (run_id, at, kind, source, detail_json) VALUES (?,?,?,?,?)`,
+				id, now, "tools", "runner", string(detail)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	validTok := "run-token-valid-0000000000000000"
+	otherTok := "run-token-other-0000000000000000"
+	noAuthTok := "run-token-noauth-000000000000000"
+	seedRun("run-valid", validTok, []string{"remote"})
+	seedRun("run-other", otherTok, nil)
+	seedRun("run-noauth", noAuthTok, []string{"noauth"})
+
+	call := func(tok, tool string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, base+"/v1/tools/"+tool+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if tok != "" {
+			req.Header.Set(tools.HeaderRunToken, tok)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if code, _ := call("", "remote"); code != http.StatusUnauthorized {
+		t.Fatalf("no run token: %d", code)
+	}
+	if code, _ := call(otherTok, "remote"); code != http.StatusForbidden {
+		t.Fatalf("other run token: %d", code)
+	}
+	code, body := call(validTok, "remote")
+	if code != http.StatusOK || !strings.Contains(body, `"result"`) {
+		t.Fatalf("valid proxy call: %d %s", code, body)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("upstream hits = %d, want 2 (one retry after 401)", hits.Load())
+	}
+	if got, _ := authorized.Load().(string); got != "Bearer "+secret {
+		t.Fatalf("upstream Authorization = %q", got)
+	}
+	code, body = call(noAuthTok, "noauth")
+	if code != http.StatusOK || !strings.Contains(body, "Log in to noauth on the Tools page") {
+		t.Fatalf("no login proxy call: %d %s", code, body)
+	}
+}
 
 func TestToolRoutes(t *testing.T) {
 	tb, _, base := startToolServer(t)

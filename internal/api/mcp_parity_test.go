@@ -221,6 +221,9 @@ var mcpExcluded = map[string]string{
 	"POST /v1/artifacts/{id}/bridge":                "a page calls it through the host shell; the assistant uses the connector and data tools",
 	"POST /v1/artifacts/{id}/bridge/confirm":        "the confirm dialog of a page write; only a person in the host shell answers it",
 	"POST /v1/share-passwords/{ref}/reveal":         "copying a saved password is a UI and CLI affordance; the assistant shares with it by name",
+	"GET /v1/tools/{name}/mcp":                      "MCP proxy of a toolbed server; a harness speaks MCP to it, not a tool",
+	"POST /v1/tools/{name}/mcp":                     "MCP proxy of a toolbed server; a harness speaks MCP to it, not a tool",
+	"DELETE /v1/tools/{name}/mcp":                   "MCP proxy of a toolbed server; a harness speaks MCP to it, not a tool",
 }
 
 // mcpRouteUniverse extracts every registered /v1 pattern from the route

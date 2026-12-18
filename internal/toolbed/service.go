@@ -7,9 +7,11 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,9 +22,11 @@ import (
 	atb "github.com/trebi-ai/agent-toolbed"
 	tbh "github.com/trebi-ai/agent-toolbed/harness"
 	"github.com/trebi-ai/agent-toolbed/manager"
+	agentwire "github.com/trebi-ai/agent-wire"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -41,11 +45,14 @@ type Bed interface {
 	View(ctx context.Context, needs []string) (string, error)
 	PruneViews(maxAge time.Duration, now time.Time) ([]string, error)
 	Owners(ctx context.Context, managers, commands []string) (map[string][]manager.Package, error)
+	LayerTools(path string) []string
 	SkillList(ctx context.Context, o atb.SkillListOptions) ([]atb.SkillRow, error)
 	SkillsFor(ctx context.Context, tools []string) ([]atb.SkillRow, error)
+	MCPServers(ctx context.Context, o atb.MCPServersOptions) ([]atb.MCPServer, error)
 	WhichMCP(ctx context.Context, name string) (atb.WhichMCP, error)
 	FoundMCP(ctx context.Context) ([]tbh.FoundMCP, error)
 	Facts() tbh.Facts
+	Logins() *atb.Logins
 }
 
 var _ Bed = (*atb.Bed)(nil)
@@ -55,6 +62,9 @@ const Floor = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 // Label is the name of the Trebi layer in the library output.
 const Label = "Trebi"
+
+// FileToolbed is the tool set file of an agent or a template folder.
+const FileToolbed = "toolbed.yaml"
 
 // Run env names. The library reads them.
 const (
@@ -111,6 +121,9 @@ type Options struct {
 	Path   string
 	// Build is the version of this binary, for the library CLI.
 	Build string
+	// LocalURL is the API address of this daemon, for the MCP proxy URLs
+	// of toolbed servers.
+	LocalURL string
 	// Open opens a bed. Nil means atb.Open. Tests set a fake.
 	Open func(context.Context, atb.Options) (Bed, error)
 }
@@ -130,6 +143,7 @@ type Service struct {
 	seeded   atomic.Bool
 	views    *viewCache
 	now      func() time.Time
+	localURL string
 	log      *slog.Logger
 }
 
@@ -147,7 +161,8 @@ func New(st *store.Store, o Options) *Service {
 func newWith(st *store.Store, open func(context.Context, atb.Options) (Bed, error), hooks []hookTarget, o Options) *Service {
 	o.Home = cmp.Or(o.Home, home.ToolbedDir())
 	s := &Service{st: st, home: atb.NewHome(o.Home), opts: o, open: open, hooks: hooks,
-		installs: make(chan struct{}, 1), now: time.Now, log: slog.Default().With("source", "toolbed")}
+		installs: make(chan struct{}, 1), now: time.Now, localURL: cmp.Or(o.LocalURL, "http://127.0.0.1:7433"),
+		log: slog.Default().With("source", "toolbed")}
 	s.views = newViewCache(func() time.Time { return s.now() })
 	return s
 }
@@ -170,6 +185,14 @@ func (s *Service) WithWorkspaces(w workspaceDirs) *Service {
 // Home is the toolbed home.
 func (s *Service) Home() string { return s.home.Dir() }
 
+// SetLocalURL sets the API address of this daemon for the proxy URLs of
+// remote toolbed MCP servers.
+func (s *Service) SetLocalURL(u string) {
+	if u != "" {
+		s.localURL = strings.TrimSuffix(u, "/")
+	}
+}
+
 // Strict reports whether runs get the strict PATH. The default is append.
 func (s *Service) Strict() bool { return s.opts.Strict }
 
@@ -183,13 +206,23 @@ func (s *Service) ResolveTools(ctx context.Context, n runs.ToolNeeds) (runs.Tool
 		if f, err := s.needsFile(ctx, n.WorkspaceID); err == nil {
 			wsFile = f
 		}
+		if n.AgentDir == "" && n.JobName != "" {
+			if ws, err := s.ws.Get(ctx, n.WorkspaceID); err == nil && ws.Path != "" {
+				agent := n.JobName
+				if i := strings.IndexByte(agent, '/'); i >= 0 {
+					agent = agent[:i]
+				}
+				n.AgentDir = filepath.Join(ws.Path, job.AgentsDir, agent)
+			}
+		}
 	}
+	set, hasSet := s.agentSet(n)
 	needs, err := s.runNeeds(wsFile, n.WorkingDir)
 	if !s.Strict() {
 		if err != nil {
 			s.log.Warn("tool needs", "run_id", n.RunID, "err", err)
 		}
-		return s.appendView(ctx, n, wsFile, needs, env), nil
+		return s.appendView(ctx, n, wsFile, needs, env, set, hasSet), nil
 	}
 	if err != nil {
 		return runs.ToolView{}, err
@@ -197,30 +230,383 @@ func (s *Service) ResolveTools(ctx context.Context, n runs.ToolNeeds) (runs.Tool
 	// The stub of a tool in a strict run must not install it.
 	env[envReadOnly] = "1"
 	view := runs.ToolView{Strict: true, SelfDir: home.SelfBinDir(), Floor: Floor, Needs: needs, Env: env}
-	if len(needs) == 0 {
+	if len(needs) == 0 && !hasSet {
 		return view, nil
 	}
-	b, err := s.openBed(ctx, n.WorkingDir, nonEmpty(wsFile))
+	b, err := s.openBed(ctx, n.WorkingDir, nonEmpty(wsFile), set)
 	if err != nil {
 		return runs.ToolView{}, fmt.Errorf("open the tools: %w", err)
 	}
-	missing, err := s.prepare(ctx, b, n, needs)
-	if err != nil {
-		return runs.ToolView{}, err
+	if hasSet {
+		needs = mergeNeeds(needs, b.LayerTools(set))
+		view.Needs = needs
 	}
-	if len(missing) > 0 {
-		return runs.ToolView{}, &runs.ToolsMissingError{Tools: missing}
+	if len(needs) > 0 {
+		missing, err := s.prepare(ctx, b, n, needs)
+		if err != nil {
+			return runs.ToolView{}, err
+		}
+		if len(missing) > 0 {
+			return runs.ToolView{}, &runs.ToolsMissingError{Tools: missing}
+		}
+		if view.Dir, err = b.View(ctx, needs); err != nil {
+			return runs.ToolView{}, fmt.Errorf("make the tool view: %w", err)
+		}
+		view.Mismatches = s.mismatches(ctx, b, needs)
+		if view.Skills, err = s.runSkills(ctx, b, needs); err != nil {
+			return runs.ToolView{}, fmt.Errorf("read the skills of the tools: %w", err)
+		}
+		if view.MCP, err = s.runMCP(ctx, b, needs); err != nil {
+			return runs.ToolView{}, fmt.Errorf("read the MCP servers of the tools: %w", err)
+		}
 	}
-	if view.Dir, err = b.View(ctx, needs); err != nil {
-		return runs.ToolView{}, fmt.Errorf("make the tool view: %w", err)
+	return view, nil
+}
+
+// agentSet gives the tool set file of a run: the agent folder file, else
+// the template folder file.
+func (s *Service) agentSet(n runs.ToolNeeds) (path string, ok bool) {
+	for _, dir := range []string{n.AgentDir, n.TemplateDir} {
+		if dir == "" {
+			continue
+		}
+		p := filepath.Join(dir, FileToolbed)
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p, true
+		}
 	}
-	view.Mismatches = s.mismatches(ctx, b, needs)
+	return "", false
+}
+
+// runSkills gives the skills of the set tools.
+func (s *Service) runSkills(ctx context.Context, b Bed, needs []string) ([]runs.ToolSkill, error) {
 	rows, err := b.SkillsFor(ctx, needs)
 	if err != nil {
-		return runs.ToolView{}, fmt.Errorf("read the tool skills: %w", err)
+		return nil, err
 	}
-	view.Skills = toolSkills(rows)
-	return view, nil
+	want := map[string]bool{}
+	for _, n := range needs {
+		want[n] = true
+	}
+	out := make([]runs.ToolSkill, 0, len(rows))
+	for _, r := range rows {
+		if len(want) > 0 && r.Tool != "" && !want[r.Tool] {
+			continue
+		}
+		if r.Name == "" || r.Path == "" {
+			continue
+		}
+		out = append(out, runs.ToolSkill{Name: r.Name, Dir: r.Path})
+	}
+	return out, nil
+}
+
+// runMCP gives the MCP servers of the set tools. A remote OAuth or bearer
+// server goes through the Trebi proxy and carries the run token.
+func (s *Service) runMCP(ctx context.Context, b Bed, needs []string) ([]runs.ToolMCP, error) {
+	if len(needs) == 0 {
+		return nil, nil
+	}
+	servers, err := b.MCPServers(ctx, atb.MCPServersOptions{Tools: needs})
+	if err != nil {
+		if !errors.Is(err, atb.ErrNotFound) {
+			return nil, err
+		}
+		var many []atb.MCPServer
+		for _, name := range needs {
+			list, e := b.MCPServers(ctx, atb.MCPServersOptions{Tools: []string{name}})
+			if errors.Is(e, atb.ErrNotFound) {
+				continue
+			}
+			if e != nil {
+				return nil, e
+			}
+			many = append(many, list...)
+		}
+		servers = many
+	}
+	seen := map[string]bool{}
+	want := map[string]bool{}
+	for _, n := range needs {
+		want[n] = true
+	}
+	var out []runs.ToolMCP
+	for _, srv := range servers {
+		if srv.Tool != "" && len(want) > 0 && !want[srv.Tool] {
+			continue
+		}
+		if seen[srv.Name] {
+			continue
+		}
+		seen[srv.Name] = true
+		m := runs.ToolMCP{Tool: srv.Tool}
+		switch srv.Kind {
+		case atb.MCPStdio:
+			m.Server = agentwire.MCPServer{Name: srv.Name, Command: srv.Command, Args: slices.Clone(srv.Args)}
+		case atb.MCPOAuth, atb.MCPBearer:
+			m.Server = agentwire.MCPServer{Name: srv.Name, URL: s.localURL + "/v1/tools/" + url.PathEscape(srv.Tool) + "/mcp"}
+			m.RunToken = true
+		case atb.MCPHTTP:
+			m.Server = agentwire.MCPServer{Name: srv.Name, URL: srv.URL}
+		default:
+			continue
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// mergeNeeds merges tool names without duplicates, sorted.
+func mergeNeeds(a, b []string) []string {
+	out := slices.Concat(a, b)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// ToolMCPUpstream gives the upstream URL of the MCP server of a tool for a
+// run.
+func (s *Service) ToolMCPUpstream(ctx context.Context, tool, runID string) (string, error) {
+	b, err := s.bedForRun(ctx, runID)
+	if err != nil {
+		return "", err
+	}
+	servers, err := b.MCPServers(ctx, atb.MCPServersOptions{Tools: []string{tool}})
+	if err != nil {
+		if errors.Is(err, atb.ErrNotFound) {
+			return "", fmt.Errorf("%w: %s has no MCP server", ErrNotFound, tool)
+		}
+		return "", err
+	}
+	if len(servers) == 0 || servers[0].URL == "" {
+		return "", fmt.Errorf("%w: %s has no MCP server URL", ErrNotFound, tool)
+	}
+	return servers[0].URL, nil
+}
+
+// ToolMCPToken gives a bearer token of the MCP server of a tool for a run.
+func (s *Service) ToolMCPToken(ctx context.Context, tool, runID string) (string, error) {
+	b, err := s.bedForRun(ctx, runID)
+	if err != nil {
+		return "", err
+	}
+	logins := b.Logins()
+	if logins == nil {
+		return "", fmt.Errorf("%w: %s has no login store", ErrNotFound, tool)
+	}
+	tok, err := logins.Token(ctx, tool, atb.TokenOptions{})
+	if err != nil {
+		return "", err
+	}
+	return tok.Value, nil
+}
+
+// bedForRun opens the bed of the tool set of a run.
+func (s *Service) bedForRun(ctx context.Context, runID string) (Bed, error) {
+	set := ""
+	if s.runs != nil && runID != "" {
+		if run, err := s.runs.Get(ctx, runID); err == nil && run != nil {
+			n := runs.ToolNeeds{WorkspaceID: run.Workspace, JobID: run.JobID, JobName: run.JobName}
+			if run.Template != nil {
+				n.TemplateDir = run.Template.Dir
+				if n.TemplateDir == "" && s.st != nil {
+					if row, err := s.st.TemplateByID(ctx, run.Template.ID); err == nil {
+						n.TemplateDir = row.Path
+					}
+				}
+			}
+			if s.ws != nil && run.Workspace != "" && run.JobName != "" {
+				if ws, err := s.ws.Get(ctx, run.Workspace); err == nil && ws.Path != "" {
+					agent := run.JobName
+					if i := strings.IndexByte(agent, '/'); i >= 0 {
+						agent = agent[:i]
+					}
+					n.AgentDir = filepath.Join(ws.Path, job.AgentsDir, agent)
+				}
+			}
+			set, _ = s.agentSet(n)
+		}
+	}
+	return s.openBed(ctx, "", nil, set)
+}
+
+// AgentSet is the tool set of one agent.
+type AgentSet struct {
+	File    string   `json:"file"`
+	Include []string `json:"include"`
+	Needs   []string `json:"needs"`
+	Tools   []Tool   `json:"tools"`
+	From    string   `json:"from"`
+}
+
+// agentDir gives the folder of an agent and its workspace folder, and
+// reports workspaces.ErrNotFound or ErrNotFound.
+func (s *Service) agentDir(ctx context.Context, workspaceID, agent string) (dir, wsPath string, err error) {
+	if s.ws == nil {
+		return "", "", workspaces.ErrNotFound
+	}
+	ws, err := s.ws.Get(ctx, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", workspaces.ErrNotFound
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if agent == "" || agent != filepath.Base(agent) || strings.ContainsAny(agent, `/\`) {
+		return "", "", fmt.Errorf("%w: agent %s", ErrNotFound, agent)
+	}
+	dir = filepath.Join(ws.Path, job.AgentsDir, agent)
+	if fi, err := os.Stat(filepath.Join(dir, "AGENT.md")); err != nil || fi.IsDir() {
+		return "", "", fmt.Errorf("%w: agent %s", ErrNotFound, agent)
+	}
+	return dir, ws.Path, nil
+}
+
+// agentSetFile gives the set file of an agent, from the agent folder when
+// it exists, else the toolbed.yaml of its linked template.
+func (s *Service) agentSetFile(ctx context.Context, workspaceID, wsPath, dir string) (string, string) {
+	agentFile := filepath.Join(dir, FileToolbed)
+	if fi, err := os.Stat(agentFile); err == nil && !fi.IsDir() {
+		return agentFile, "agent"
+	}
+	j, _ := job.ParseFile(filepath.Join(dir, "AGENT.md"))
+	if j == nil || j.Link == nil || j.Link.Ref == "" {
+		return agentFile, "agent"
+	}
+	ref := j.Link.Ref
+	if p := filepath.Join(wsPath, "templates", ref, FileToolbed); fileExists(p) {
+		return p, "template"
+	}
+	if s.st != nil {
+		rows, err := s.st.TemplateRows(ctx)
+		if err == nil {
+			for _, row := range rows {
+				if row.Name != ref || (row.WorkspaceID != "" && row.WorkspaceID != workspaceID) {
+					continue
+				}
+				if p := filepath.Join(row.Path, FileToolbed); fileExists(p) {
+					return p, "template"
+				}
+			}
+		}
+	}
+	return agentFile, "agent"
+}
+
+func fileExists(p string) bool {
+	if p == "" {
+		return false
+	}
+	fi, err := os.Stat(p)
+	return err == nil && !fi.IsDir()
+}
+
+// readAgentSet gives the set of an agent from file.
+func (s *Service) readAgentSet(ctx context.Context, workspaceID, agent string) (AgentSet, string, error) {
+	dir, wsPath, err := s.agentDir(ctx, workspaceID, agent)
+	if err != nil {
+		return AgentSet{}, "", err
+	}
+	file, from := s.agentSetFile(ctx, workspaceID, wsPath, dir)
+	cfg, err := atb.LoadConfig(file)
+	if err != nil {
+		return AgentSet{}, "", err
+	}
+	out := AgentSet{File: file, From: from, Include: make([]string, 0, len(cfg.Include)),
+		Needs: nonNil(cfg.Needs), Tools: []Tool{}}
+	for _, inc := range cfg.Include {
+		out.Include = append(out.Include, string(inc))
+	}
+	names := map[string]bool{}
+	for n := range cfg.Tools {
+		if strings.TrimSpace(n) != "" {
+			names[n] = true
+		}
+	}
+	for _, n := range cfg.Needs {
+		if strings.TrimSpace(n) != "" {
+			names[n] = true
+		}
+	}
+	sorted := make([]string, 0, len(names))
+	for n := range names {
+		sorted = append(sorted, n)
+	}
+	slices.Sort(sorted)
+	for _, n := range sorted {
+		spec := cfg.Tools[n]
+		out.Tools = append(out.Tools, Tool{Name: n, Source: string(spec.From), Layer: "agent", UsedBy: []string{}})
+	}
+	return out, file, nil
+}
+
+// AgentSet reads the tool set of one agent.
+func (s *Service) AgentSet(ctx context.Context, workspaceID, agent string) (AgentSet, error) {
+	out, _, err := s.readAgentSet(ctx, workspaceID, agent)
+	return out, err
+}
+
+// AddAgentTool adds a tool to the set file of an agent.
+func (s *Service) AddAgentTool(ctx context.Context, workspaceID, agent string, o AddOpts) (AgentSet, error) {
+	dir, _, err := s.agentDir(ctx, workspaceID, agent)
+	if err != nil {
+		return AgentSet{}, err
+	}
+	name := strings.TrimSpace(o.Name)
+	if name == "" {
+		return AgentSet{}, fmt.Errorf("%w: name is required", ErrInvalid)
+	}
+	var src atb.Source
+	if o.From != "" {
+		if src, err = atb.ParseSource(o.From); err != nil {
+			return AgentSet{}, fmt.Errorf("%w: from: %w", ErrInvalid, err)
+		}
+	}
+	file := filepath.Join(dir, FileToolbed)
+	cfg, err := atb.LoadConfig(file)
+	if err != nil {
+		return AgentSet{}, err
+	}
+	changed, err := cfg.Add(name, atb.ToolSpec{From: src})
+	if err != nil {
+		return AgentSet{}, mapInvalid(err)
+	}
+	if changed {
+		if err := cfg.Save(); err != nil {
+			return AgentSet{}, err
+		}
+		s.views.clear()
+		s.emit(ctx, "tool.updated", "tool", name)
+	}
+	return s.AgentSet(ctx, workspaceID, agent)
+}
+
+// RemoveAgentTool removes a tool from the set file of an agent.
+func (s *Service) RemoveAgentTool(ctx context.Context, workspaceID, agent, name string) (AgentSet, error) {
+	dir, _, err := s.agentDir(ctx, workspaceID, agent)
+	if err != nil {
+		return AgentSet{}, err
+	}
+	file := filepath.Join(dir, FileToolbed)
+	if !fileExists(file) {
+		return AgentSet{}, fmt.Errorf("%w: %s", ErrNotFound, name)
+	}
+	cfg, err := atb.LoadConfig(file)
+	if err != nil {
+		return AgentSet{}, err
+	}
+	changed, err := cfg.Remove(strings.TrimSpace(name))
+	if err != nil {
+		return AgentSet{}, mapInvalid(err)
+	}
+	if !changed {
+		return AgentSet{}, fmt.Errorf("%w: %s", ErrNotFound, name)
+	}
+	if err := cfg.Save(); err != nil {
+		return AgentSet{}, err
+	}
+	s.views.clear()
+	s.emit(ctx, "tool.updated", "tool", name)
+	return s.AgentSet(ctx, workspaceID, agent)
 }
 
 // Needs reads the needs of a workspace.
@@ -265,7 +651,7 @@ func (s *Service) List(ctx context.Context) ([]Tool, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := s.openBed(ctx, "", files)
+	b, err := s.openBed(ctx, "", files, "")
 	if err != nil {
 		return nil, err
 	}
@@ -322,7 +708,7 @@ func (s *Service) Add(ctx context.Context, o AddOpts) (Tool, error) {
 	if err != nil {
 		return Tool{}, err
 	}
-	b, err := s.openBed(ctx, "", files)
+	b, err := s.openBed(ctx, "", files, "")
 	if err != nil {
 		return Tool{}, err
 	}
@@ -379,7 +765,7 @@ func (s *Service) Pin(ctx context.Context, name string, keep bool) (Tool, error)
 	if err != nil {
 		return Tool{}, err
 	}
-	b, err := s.openBed(ctx, "", files)
+	b, err := s.openBed(ctx, "", files, "")
 	if err != nil {
 		return Tool{}, err
 	}
@@ -424,7 +810,7 @@ func (s *Service) Sync(ctx context.Context, workspaceID string) (SyncResult, err
 			return SyncResult{}, err
 		}
 	}
-	b, err := s.openBed(ctx, "", files)
+	b, err := s.openBed(ctx, "", files, "")
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -452,7 +838,7 @@ func (s *Service) Check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	b, err := s.openBed(ctx, "", files)
+	b, err := s.openBed(ctx, "", files, "")
 	if err != nil {
 		return err
 	}
@@ -506,7 +892,7 @@ func (s *Service) Doctor(ctx context.Context) []alerts.DoctorFinding {
 	if err != nil {
 		return nil
 	}
-	b, err := s.openBed(ctx, "", files)
+	b, err := s.openBed(ctx, "", files, "")
 	if err != nil {
 		return []alerts.DoctorFinding{{ID: "toolbed:open", Severity: "warn", Code: "toolbed_open", Message: "Trebi cannot read the tools of this machine: " + err.Error()}}
 	}
@@ -563,7 +949,7 @@ func (s *Service) EnsureLinks(_ context.Context, exe string) error {
 
 // fetch gets one declared tool on this machine.
 func (s *Service) fetch(ctx context.Context, files []string, name string) error {
-	b, err := s.openBed(ctx, "", files)
+	b, err := s.openBed(ctx, "", files, "")
 	if err != nil {
 		return err
 	}
@@ -626,40 +1012,66 @@ func (s *Service) layerFiles() []atb.LayerFile {
 // appendView is the tools of a launch in append mode: the daemon PATH, then
 // the tool view of the workspace, then <toolbed home>/bin. A stub there
 // installs its tool at the first call. A missing tool never stops the launch.
-func (s *Service) appendView(ctx context.Context, n runs.ToolNeeds, wsFile string, needs []string, env map[string]string) runs.ToolView {
+func (s *Service) appendView(ctx context.Context, n runs.ToolNeeds, wsFile string, needs []string, env map[string]string, set string, hasSet bool) runs.ToolView {
 	view := runs.ToolView{SelfDir: home.SelfBinDir(), Floor: s.opts.Path, BinDir: s.home.Bin(), Needs: needs, Env: env}
-	if len(needs) == 0 {
+	if len(needs) == 0 && !hasSet {
 		return view
 	}
-	dir, skills, err := s.views.getSkills(viewKey(n.WorkingDir, wsFile, needs), func() (string, []runs.ToolSkill, error) {
-		b, err := s.openBed(ctx, n.WorkingDir, nonEmpty(wsFile))
+	type cachedView struct {
+		Dir    string           `json:"dir"`
+		Needs  []string         `json:"needs"`
+		Skills []runs.ToolSkill `json:"skills"`
+		MCP    []runs.ToolMCP   `json:"mcp"`
+	}
+	key := viewKey(n.WorkingDir, wsFile+"\x00set:"+set, needs)
+	cv, err := s.views.get(key, func() (string, error) {
+		b, err := s.openBed(ctx, n.WorkingDir, nonEmpty(wsFile), set)
 		if err != nil {
-			return "", nil, err
+			return "", err
 		}
-		dir, err := b.View(ctx, needs)
-		if err != nil {
-			return "", nil, err
+		var out cachedView
+		out.Needs = needs
+		if hasSet {
+			out.Needs = mergeNeeds(needs, b.LayerTools(set))
 		}
-		rows, err := b.SkillsFor(ctx, needs)
-		if err != nil {
-			s.log.Warn("tool skills", "run_id", n.RunID, "err", err)
-			return dir, nil, nil
+		if len(out.Needs) > 0 {
+			if out.Dir, err = b.View(ctx, out.Needs); err != nil {
+				return "", err
+			}
+			if out.Skills, err = s.runSkills(ctx, b, out.Needs); err != nil {
+				s.log.Warn("tool skills", "run_id", n.RunID, "err", err)
+				out.Skills = nil
+			}
+			if out.MCP, err = s.runMCP(ctx, b, out.Needs); err != nil {
+				s.log.Warn("tool mcp", "run_id", n.RunID, "err", err)
+				out.MCP = nil
+			}
 		}
-		return dir, toolSkills(rows), nil
+		data, err := json.Marshal(out)
+		return string(data), err
 	})
-	view.Dir = dir
-	view.Skills = skills
 	if err != nil {
 		s.log.Warn("tool view", "run_id", n.RunID, "err", err)
-		view.Dir = ""
+		return view
+	}
+	var out cachedView
+	if json.Unmarshal([]byte(cv), &out) == nil {
+		view.Dir, view.Skills, view.MCP = out.Dir, out.Skills, out.MCP
+		if out.Needs != nil {
+			view.Needs = out.Needs
+		}
 	}
 	return view
 }
 
 // openBed opens the bed of a work folder with the needs files.
-func (s *Service) openBed(ctx context.Context, workDir string, needs []string) (Bed, error) {
+func (s *Service) openBed(ctx context.Context, workDir string, needs []string, setArgs ...string) (Bed, error) {
+	layers := s.layerFiles()
+	if len(setArgs) > 0 && setArgs[0] != "" {
+		layers = append(layers, atb.LayerFile{Name: atb.LayerProduct, Label: "agent", Path: setArgs[0]})
+	}
 	return s.open(ctx, atb.Options{
-		Home: s.home.Dir(), Layers: s.layerFiles(), WorkDir: workDir, UserHome: userHome(), Needs: needs,
+		Home: s.home.Dir(), Layers: layers, WorkDir: workDir, UserHome: userHome(), Needs: needs,
 		Path: s.opts.Path, Getenv: os.Getenv, Name: atb.SelfCommand, Self: s.self(), Logger: s.log,
 	})
 }

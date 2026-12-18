@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 // ToolResolver gives the tool view of a launch.
@@ -27,6 +29,7 @@ type ToolResolver interface {
 // ToolNeeds names the run whose tools the resolver reads.
 type ToolNeeds struct {
 	RunID, WorkspaceID, WorkspaceDir, WorkingDir, JobID, JobName string
+	AgentDir, TemplateDir                                        string
 }
 
 // ToolView is the tools of one launch. Dir holds only the tools of the
@@ -40,30 +43,28 @@ type ToolView struct {
 	BinDir     string
 	Needs      []string
 	Mismatches []ToolMismatch
-	Skills     []ToolSkill
+	// Skills are the skills of the set tools. The Trebi skills stay in
+	// LaunchOpts.Skills.
+	Skills []ToolSkill
+	// MCP are the MCP servers of the set tools.
+	MCP []ToolMCP
 	// Env is the toolbed env of the run: its home, and in strict mode the
 	// read-only switch.
 	Env map[string]string
 }
 
-// ToolSkill is one skill of a tool that the workspace needs.
+// ToolSkill is one skill of a tool of the set.
 type ToolSkill struct {
-	Name string
-	Dir  string
+	Name string `json:"name"`
+	Dir  string `json:"dir"`
 }
 
-func requestSkills(opts LaunchOpts) []agentwire.Skill {
-	return mergeSkills(actionSkills(opts.Actions), wireSkills(opts.Skills), viewSkills(opts.Tools))
-}
-
-func viewSkills(v ToolView) []agentwire.Skill {
-	out := make([]agentwire.Skill, 0, len(v.Skills))
-	for _, s := range v.Skills {
-		if s.Dir != "" {
-			out = append(out, agentwire.Skill{Name: s.Name, Dir: s.Dir})
-		}
-	}
-	return out
+// ToolMCP is one MCP server of a tool of the set. RunToken turns the server
+// into a remote server that carries the run token.
+type ToolMCP struct {
+	Tool     string
+	Server   agentwire.MCPServer
+	RunToken bool
 }
 
 // ToolMismatch is a tool whose version on this machine differs from the lock.
@@ -78,6 +79,7 @@ type ToolMismatch struct {
 type RunTools struct {
 	Needs      []string       `json:"needs"`
 	Mismatches []ToolMismatch `json:"mismatches,omitempty"`
+	MCP        []string       `json:"mcp,omitempty"`
 }
 
 // Cases of a tool that stops a launch.
@@ -139,15 +141,45 @@ func (s *Service) resolveTools(ctx context.Context, opts *LaunchOpts) error {
 	if opts.ID == "" {
 		opts.ID = cmp.Or(opts.ReopenRunID, ulid.Make().String())
 	}
+	agentDir, templateDir := "", ""
+	if opts.Template != nil {
+		templateDir = opts.Template.Dir
+	}
+	if d, ok := s.kits.(runAgentDir); ok && opts.WorkspaceID != "" && opts.JobName != "" {
+		agentDir = d.RunAgentDir(ctx, opts.WorkspaceID, opts.JobName)
+	}
 	v, err := s.tools.ResolveTools(ctx, ToolNeeds{
 		RunID: opts.ID, WorkspaceID: opts.WorkspaceID, WorkingDir: opts.WorkingDir,
 		JobID: opts.JobID, JobName: opts.JobName,
+		AgentDir: agentDir, TemplateDir: templateDir,
 	})
 	if err != nil {
 		return err
 	}
+	for i := range v.MCP {
+		srv := v.MCP[i].Server
+		// A tool set never passes env values into the run: the toolbed
+		// bridge and mcp exec read them from the login store.
+		srv.Env = nil
+		if !v.MCP[i].RunToken {
+			v.MCP[i].Server = srv
+			continue
+		}
+		srv.Headers = maps.Clone(srv.Headers)
+		if srv.Headers == nil {
+			srv.Headers = map[string]string{}
+		}
+		srv.Headers[tools.HeaderRunToken] = opts.ActorToken
+		v.MCP[i].Server = srv
+	}
 	opts.Tools = v
 	return nil
+}
+
+// runAgentDir gives the agent folder of a run. *workspaces.Service
+// implements it.
+type runAgentDir interface {
+	RunAgentDir(ctx context.Context, workspaceID, jobName string) string
 }
 
 // failToolsMissing ends a launch that waits for a tool. The queue row waits
@@ -257,10 +289,16 @@ func notFoundCommand(output string) (string, bool) {
 // recordTools keeps the tools of one launch on the run. A launch with no
 // resolver has no view.
 func (s *Service) recordTools(ctx context.Context, runID string, v ToolView) {
-	if v.Floor == "" && v.BinDir == "" {
+	if v.Floor == "" && v.BinDir == "" && len(v.MCP) == 0 && len(v.Needs) == 0 {
 		return
 	}
-	s.AddEvent(ctx, runID, "tools", "runner", RunTools{Needs: slices.Clone(v.Needs), Mismatches: v.Mismatches})
+	var mcp []string
+	for _, m := range v.MCP {
+		if m.Server.Name != "" {
+			mcp = append(mcp, m.Server.Name)
+		}
+	}
+	s.AddEvent(ctx, runID, "tools", "runner", RunTools{Needs: slices.Clone(v.Needs), Mismatches: v.Mismatches, MCP: mcp})
 }
 
 // fillTools reads the tools of the last launch of a run.

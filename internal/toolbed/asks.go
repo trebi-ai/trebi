@@ -124,7 +124,7 @@ func (s *Service) NoteMissing(ctx context.Context, runID, cmd string) {
 		s.log.Warn("tool missing", "run_id", runID, "err", err)
 		return
 	}
-	b, err := s.openBed(ctx, "", nil)
+	b, err := s.openBed(ctx, "", nil, "")
 	if err != nil {
 		s.log.Warn("tool missing", "run_id", runID, "err", err)
 		return
@@ -398,7 +398,7 @@ func (s *Service) syncTool(ctx context.Context, a Ask) (bool, error) {
 	if f, err := s.needsFile(ctx, a.WorkspaceID); err == nil {
 		needs = nonEmpty(f)
 	}
-	b, err := s.openBed(ctx, "", needs)
+	b, err := s.openBed(ctx, "", needs, "")
 	if err != nil {
 		return false, err
 	}
