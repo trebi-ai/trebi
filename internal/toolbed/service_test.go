@@ -767,10 +767,11 @@ func TestToolOfParts(t *testing.T) {
 			Placed: map[tbh.ID]bool{tbh.Claude: true, tbh.Codex: true, tbh.OpenCode: false},
 		}},
 		mcp: &atb.WhichMCP{
-			Server: atb.MCPServer{Tool: "slack-cli", Kind: atb.MCPStdio, Env: []string{"SLACK_TOKEN"}},
+			Server: atb.MCPServer{Tool: "slack-cli", Name: "slack-cli", Kind: atb.MCPStdio, Env: []string{"SLACK_TOKEN"}},
 			Placed: []tbh.MCPPlacement{
-				{Harness: tbh.Claude, File: "/home/.claude.json", State: tbh.MCPPlacedOK},
-				{Harness: tbh.Codex, File: "/home/.codex/config.toml", State: tbh.MCPYours},
+				{Harness: tbh.Claude, File: "/home/.claude.json", Name: "slack-cli", State: tbh.MCPPlacedOK},
+				{Harness: tbh.Codex, File: "/home/.codex/config.toml", Name: "slack-cli", State: tbh.MCPYours},
+				{Harness: tbh.Grok, File: "/home/.grok/config.toml", Name: "other", State: tbh.MCPYours},
 			},
 		},
 		login:  atb.LoginOAuth,

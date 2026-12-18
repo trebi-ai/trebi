@@ -1448,6 +1448,9 @@ func toolMCPPart(m *atb.WhichMCP) *ToolMCPPart {
 	state := PartNotPlaced
 	rank := map[string]int{PartNotPlaced: 0, PartPlaced: 1, PartYoursWins: 2, PartAddByHand: 3}
 	for _, p := range m.Placed {
+		if p.Name != server.Name && p.State != tbh.MCPGap {
+			continue
+		}
 		if p.State == tbh.MCPPlacedOK {
 			apps = append(apps, string(p.Harness))
 		}
