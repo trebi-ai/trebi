@@ -11,15 +11,15 @@ A run gets the programs of this machine first, then the tools that its workspace
 1. The commands of the connections of the run.
 2. The checked commands of a channel in Trebi send mode.
 3. The PATH of the daemon. The copies of the user come first.
-4. `trebi` and `agent-toolbed` (the Trebi binary).
+4. `trebi` and `toolbed` (the Trebi binary).
 5. The tools that the workspace needs (a view folder that holds only these tools), when the workspace has needs.
 6. `<toolbed home>/bin`. A tool that is not on this machine installs at its first call.
 
-Strict mode (`toolbed.strict_path: true`) gives a run only the tools that its workspace needs. Its PATH has parts 1 and 2, then the view folder, `trebi` and `agent-toolbed`, and the system folders `/usr/bin:/bin:/usr/sbin:/sbin`. A restart of the daemon applies the setting. In both modes, Trebi starts the harness program (for example `codex`) by its full path, so a strict run can start the copy of the user.
+Strict mode (`toolbed.strict_path: true`) gives a run only the tools that its workspace needs. Its PATH has parts 1 and 2, then the view folder, `trebi` and `toolbed`, and the system folders `/usr/bin:/bin:/usr/sbin:/sbin`. A restart of the daemon applies the setting. In both modes, Trebi starts the harness program (for example `codex`) by its full path, so a strict run can start the copy of the user.
 
 A job `env: PATH` replaces this PATH. Use it only when a person asks for it.
 
-Trebi keeps the tools in agent-toolbed. The Trebi layer is `<toolbed home>/layers/trebi.yaml`; only the daemon writes it. The needs of a workspace are in `<workspace folder>/.agent-toolbed.yaml`. When the run folder is in a repository with its own `.agent-toolbed.yaml`, its needs join the needs of the workspace.
+Trebi keeps the tools in toolbed. The Trebi layer is `<toolbed home>/layers/trebi.yaml`; only the daemon writes it. The needs of a workspace are in `<workspace folder>/.toolbed.yaml`. When the run folder is in a repository with its own `.toolbed.yaml`, its needs join the needs of the workspace.
 
 ## Look at the tools
 
@@ -91,4 +91,4 @@ trebi tool hooks --json
 trebi tool hooks --on
 ```
 
-`hooks --on` adds the hook entry of Claude and Codex, so their sessions outside Trebi also get the tools. Trebi never edits a shell file. For a plain shell, the user runs `agent-toolbed hook add --shell zsh`. In a run, `agent-toolbed which <command>` tells where a command comes from, and `agent-toolbed skills` gives the recipes of the library. A strict run cannot change the tools.
+`hooks --on` adds the hook entry of Claude and Codex, so their sessions outside Trebi also get the tools. Trebi never edits a shell file. For a plain shell, the user runs `toolbed hook add --shell zsh`. In a run, `toolbed which <command>` tells where a command comes from, and `toolbed skills` gives the recipes of the library. A strict run cannot change the tools.

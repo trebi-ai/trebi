@@ -97,29 +97,30 @@ func TestMoveHarnessDirs(t *testing.T) {
 	}
 }
 
-func TestToolbedDirOrder(t *testing.T) {
+func TestToolbedDir(t *testing.T) {
 	t.Cleanup(func() { SetBase("") })
 	h, err := os.UserHomeDir()
 	if err != nil {
 		t.Skip("no user home dir")
 	}
 
-	// AGENT_TOOLBED_HOME wins.
+	// TOOLBED_HOME wins.
 	SetBase("/set/trebi")
-	t.Setenv("AGENT_TOOLBED_HOME", "/env/toolbed")
+	t.Setenv("TOOLBED_HOME", "/env/toolbed")
+	t.Setenv("AGENT_TOOLBED_HOME", "/old/toolbed")
 	if got := ToolbedDir(); got != "/env/toolbed" {
 		t.Fatalf("ToolbedDir() = %q, want /env/toolbed", got)
 	}
 
 	// A home that is not ~/.trebi keeps the toolbed under it.
-	t.Setenv("AGENT_TOOLBED_HOME", "")
+	t.Setenv("TOOLBED_HOME", "")
 	if got, want := ToolbedDir(), filepath.Join("/set/trebi", "toolbed"); got != want {
 		t.Fatalf("ToolbedDir() = %q, want %q", got, want)
 	}
 
-	// The default home shares ~/.agent-toolbed with the standalone binary.
+	// The default home shares ~/.toolbed with the standalone binary.
 	SetBase(filepath.Join(h, ".trebi"))
-	if got, want := ToolbedDir(), filepath.Join(h, ".agent-toolbed"); got != want {
+	if got, want := ToolbedDir(), filepath.Join(h, ".toolbed"); got != want {
 		t.Fatalf("ToolbedDir() = %q, want %q", got, want)
 	}
 }

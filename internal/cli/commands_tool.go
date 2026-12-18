@@ -18,11 +18,11 @@ import (
 	"github.com/trebi-ai/trebi/internal/request"
 )
 
-// RunAgentToolbed runs the agent-toolbed command tree of the library, with
+// RunToolbed runs the toolbed command tree of the library, with
 // the toolbed home of Trebi, and gives its exit code. app.Main calls it when
-// the binary runs as agent-toolbed (the link in <toolbed home>/bin). It
+// the binary runs as toolbed (the link in <toolbed home>/bin). It
 // writes the user file and the hooks; only the daemon writes the Trebi layer.
-func RunAgentToolbed(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func RunToolbed(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	dir := home.ToolbedDir()
 	h := atb.NewHome(dir)
 	return atbcli.Run(ctx, atbcli.Options{
@@ -36,8 +36,8 @@ func RunAgentToolbed(ctx context.Context, args []string, stdin io.Reader, stdout
 	}, args)
 }
 
-// IsAgentToolbed reports whether argv0 names the agent-toolbed link.
-func IsAgentToolbed(argv0 string) bool {
+// IsToolbed reports whether argv0 names the toolbed link.
+func IsToolbed(argv0 string) bool {
 	return strings.TrimSuffix(filepath.Base(argv0), ".exe") == atb.SelfCommand
 }
 

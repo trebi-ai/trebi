@@ -74,9 +74,9 @@ func TestToolCommands(t *testing.T) {
 	}
 }
 
-func TestRunAgentToolbed(t *testing.T) {
+func TestRunToolbed(t *testing.T) {
 	var out, errOut bytes.Buffer
-	if code := RunAgentToolbed(t.Context(), []string{"agent-toolbed", "--help"}, strings.NewReader(""), &out, &errOut); code != 0 {
+	if code := RunToolbed(t.Context(), []string{"toolbed", "--help"}, strings.NewReader(""), &out, &errOut); code != 0 {
 		t.Fatalf("help exit %d: %s", code, errOut.String())
 	}
 	for _, want := range []string{"sync", "pin", "skills", home.ToolbedDir()} {
@@ -85,12 +85,18 @@ func TestRunAgentToolbed(t *testing.T) {
 		}
 	}
 	out.Reset()
-	if code := RunAgentToolbed(t.Context(), []string{"agent-toolbed", "nosuch"}, strings.NewReader(""), &out, &errOut); code != 2 {
+	if code := RunToolbed(t.Context(), []string{"toolbed", "nosuch"}, strings.NewReader(""), &out, &errOut); code != 2 {
 		t.Fatalf("usage exit %d", code)
 	}
-	for argv0, want := range map[string]bool{"/x/bin/agent-toolbed": true, "agent-toolbed.exe": true, "trebi": false} {
-		if got := IsAgentToolbed(argv0); got != want {
-			t.Errorf("IsAgentToolbed(%q) = %v", argv0, got)
+}
+
+func TestIsToolbed(t *testing.T) {
+	for argv0, want := range map[string]bool{
+		"toolbed": true, "/x/bin/toolbed": true, "toolbed.exe": true,
+		"agent-toolbed": false, "trebi": false,
+	} {
+		if got := IsToolbed(argv0); got != want {
+			t.Errorf("IsToolbed(%q) = %v", argv0, got)
 		}
 	}
 }

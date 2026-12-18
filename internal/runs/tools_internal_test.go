@@ -45,16 +45,16 @@ func TestRunPathOrder(t *testing.T) {
 func TestActionEnvModes(t *testing.T) {
 	t.Parallel()
 	strict := actionEnv(nil, ToolView{Strict: true, Dir: "/view", SelfDir: "/self", Floor: "/usr/bin",
-		Env: map[string]string{"AGENT_TOOLBED_HOME": "/atb", "AGENT_TOOLBED_READ_ONLY": "1"}})
-	if strict["PATH"] != "/view:/self:/usr/bin" || strict["AGENT_TOOLBED_READ_ONLY"] != "1" {
+		Env: map[string]string{"TOOLBED_HOME": "/atb", "TOOLBED_READ_ONLY": "1"}})
+	if strict["PATH"] != "/view:/self:/usr/bin" || strict["TOOLBED_READ_ONLY"] != "1" {
 		t.Fatalf("strict env = %v", strict)
 	}
 	app := actionEnv([]ConnectorAction{{Slug: "db", BinDir: "/bin/db"}}, ToolView{Dir: "/view", Floor: "/home/me/bin:/usr/bin",
-		BinDir: "/atb/bin", Env: map[string]string{"AGENT_TOOLBED_HOME": "/atb"}})
-	if app["PATH"] != "/bin/db:/home/me/bin:/usr/bin:/view:/atb/bin" || app["AGENT_TOOLBED_HOME"] != "/atb" {
+		BinDir: "/atb/bin", Env: map[string]string{"TOOLBED_HOME": "/atb"}})
+	if app["PATH"] != "/bin/db:/home/me/bin:/usr/bin:/view:/atb/bin" || app["TOOLBED_HOME"] != "/atb" {
 		t.Fatalf("append env = %v", app)
 	}
-	if _, ok := app["AGENT_TOOLBED_READ_ONLY"]; ok {
+	if _, ok := app["TOOLBED_READ_ONLY"]; ok {
 		t.Fatal("append mode is read-only")
 	}
 	// A job PATH wins over the run PATH.

@@ -73,7 +73,7 @@ func TestToolsCheckWorkerStops(t *testing.T) {
 	c.Start(ctx)
 	waittest.Until(t, "the seed to end", func() bool { return seededFlag(st) })
 	c.Stop()
-	if _, err := os.Lstat(filepath.Join(c.Toolbed.Home(), "bin", "agent-toolbed")); err != nil {
+	if _, err := os.Lstat(filepath.Join(c.Toolbed.Home(), "bin", "toolbed")); err != nil {
 		t.Fatalf("link: %v", err)
 	}
 }
