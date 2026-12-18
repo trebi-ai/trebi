@@ -177,15 +177,15 @@ func (r *run) close() {
 }
 
 // dirs are the folders of one process: HOME, TREBI_CACHE_DIR (also
-// TMPDIR), and TREBI_STATE_DIR.
-type dirs struct{ home, cache, state string }
+// TMPDIR), TREBI_STATE_DIR, and TREBI_LOGIN_DIR.
+type dirs struct{ home, cache, state, login string }
 
 // folders makes a new set of empty folders under the run root.
 func (r *run) folders() (dirs, error) {
 	r.n++
 	n := fmt.Sprint(r.n)
-	d := dirs{home: filepath.Join(r.root, "h"+n), cache: filepath.Join(r.root, "c"+n), state: filepath.Join(r.root, "s"+n)}
-	for _, p := range []string{d.home, d.cache, d.state} {
+	d := dirs{home: filepath.Join(r.root, "h"+n), cache: filepath.Join(r.root, "c"+n), state: filepath.Join(r.root, "s"+n), login: filepath.Join(r.root, "l"+n)}
+	for _, p := range []string{d.home, d.cache, d.state, d.login} {
 		if err := os.MkdirAll(p, 0o700); err != nil {
 			return d, err
 		}
@@ -242,6 +242,9 @@ func (r *run) env(d dirs, inputs map[string]string) []string {
 	vals["PATH"] = r.pathEnv()
 	vals[protocol.EnvStateDir] = d.state
 	vals[protocol.EnvCacheDir] = d.cache
+	if d.login != "" {
+		vals[protocol.EnvLoginDir] = d.login
+	}
 	maps.Copy(vals, inputs)
 	out := make([]string, 0, len(vals))
 	for _, k := range slices.Sorted(maps.Keys(vals)) {

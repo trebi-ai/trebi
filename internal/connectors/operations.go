@@ -529,8 +529,7 @@ func (o *Operations) run(ctx context.Context, kind string, r Resolved, op manife
 		return CallResult{}, err
 	}
 	o.svc.logMissingSecrets(r.Slug, missing)
-	env["TREBI_STATE_DIR"] = r.StateDir()
-	env["TREBI_CACHE_DIR"] = r.CacheDir()
+	r.folderEnv(env)
 	for k, v := range op.Env {
 		env[k] = v
 	}

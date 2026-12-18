@@ -90,6 +90,7 @@ type Sandbox struct {
 	sent     map[string]protocol.SendResult
 	flows    int
 	stateDir string
+	loginDir string
 	log      []protocol.Event // the events of this process, for replay and history
 	echo     *protocol.Event  // the self event of the last send, emitted after the reply
 	webhook  *protocol.Webhook
@@ -439,6 +440,7 @@ func (s *Sandbox) send(raw json.RawMessage) (any, *protocol.Error) {
 // start reads the state of a Reference sandbox and applies the faults.
 func (s *Sandbox) start() error {
 	s.stateDir = os.Getenv(protocol.EnvStateDir)
+	s.loginDir = os.Getenv(protocol.EnvLoginDir)
 	s.log = slices.Clone(s.Events)
 	if err := s.applyFaults(); err != nil {
 		return err
@@ -446,8 +448,10 @@ func (s *Sandbox) start() error {
 	if !s.Reference || s.stateDir == "" {
 		return nil
 	}
-	if _, err := os.Stat(filepath.Join(s.stateDir, loginFile)); err == nil {
-		s.LoggedIn = true
+	if p := s.loginPath(); p != "" {
+		if _, err := os.Stat(p); err == nil {
+			s.LoggedIn = true
+		}
 	}
 	data, err := os.ReadFile(filepath.Join(s.stateDir, sentFile))
 	if errors.Is(err, os.ErrNotExist) {
@@ -481,21 +485,51 @@ func (s *Sandbox) applyFaults() error {
 	return nil
 }
 
+// loginPath is the file of the login of a Reference sandbox: TREBI_LOGIN_DIR
+// or $HOME/.fake-cli when the program lists login.home, else the state
+// folder.
+func (s *Sandbox) loginPath() string {
+	if s.stateDir == "" {
+		return ""
+	}
+	if !slices.Contains(s.Result.Features, protocol.FeatureLoginHome) {
+		return filepath.Join(s.stateDir, loginFile)
+	}
+	if s.loginDir != "" {
+		return filepath.Join(s.loginDir, loginFile)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".fake-cli", loginFile)
+}
+
 // save writes one state file of a Reference sandbox: a temp file, then a
 // rename. It does nothing outside Trebi.
 func (s *Sandbox) save(name string, v any) error {
 	if s.stateDir == "" {
 		return nil
 	}
+	path := filepath.Join(s.stateDir, name)
+	if name == loginFile && slices.Contains(s.Result.Features, protocol.FeatureLoginHome) {
+		path = s.loginPath()
+		if path == "" {
+			return nil
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(s.stateDir, name+".tmp")
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(s.stateDir, name))
+	return os.Rename(tmp, path)
 }
 
 // logErr writes one line to the stderr of the sandbox.

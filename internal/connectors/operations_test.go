@@ -236,6 +236,50 @@ func TestCallOptsCallerKind(t *testing.T) {
 	}
 }
 
+// TestOperationEnv proves the operation env sets TREBI_LOGIN_DIR only for
+// an own login.
+func TestOperationEnv(t *testing.T) {
+	ctx := context.Background()
+	_, _, svc := openStack(t)
+	script := `printf '%s|%s|%s' "$TREBI_STATE_DIR" "$TREBI_CACHE_DIR" "$TREBI_LOGIN_DIR"`
+	e := inline("tool", func(m *manifest.Manifest) {
+		m.Actions = &manifest.Actions{Operations: []manifest.Operation{{
+			Name: "env", Label: "Env", ReadOnly: true, Default: manifest.OpOn,
+			Command: []string{"/bin/sh", "-c", script}, Output: manifest.OutputText,
+		}}}
+	})
+	c, err := svc.Create(ctx, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := connectors.NewOperations(svc, nil, nil, nil, nil)
+	envCall := func() (string, string, string) {
+		t.Helper()
+		res, err := ops.Call(ctx, connectors.CallOpts{Connection: "tool", Operation: "env"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := strings.Split(res.Text, "|")
+		if len(parts) != 3 {
+			t.Fatalf("output = %q", res.Text)
+		}
+		return parts[0], parts[1], parts[2]
+	}
+	f := connectors.NewFolder(c.ID)
+	state, cache, login := envCall()
+	if state != f.StateDir() || cache != f.CacheDir() || login != "" {
+		t.Fatalf("machine env = %q %q %q", state, cache, login)
+	}
+	own := connectors.LoginOwn
+	if _, err := svc.Patch(ctx, "tool", connectors.ConnectionPatch{Login: &own}); err != nil {
+		t.Fatal(err)
+	}
+	state, cache, login = envCall()
+	if state != f.StateDir() || cache != f.CacheDir() || login != f.StateDir() {
+		t.Fatalf("own env = %q %q %q", state, cache, login)
+	}
+}
+
 func TestHeldOperationJournal(t *testing.T) {
 	ctx := context.Background()
 	st, _, svc := openStack(t)

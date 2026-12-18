@@ -119,8 +119,7 @@ func (s *Service) cliAction(ctx context.Context, name string, r Resolved, act *r
 		return err
 	}
 	s.logMissingSecrets(name, missing)
-	env["TREBI_STATE_DIR"] = r.StateDir()
-	env["TREBI_CACHE_DIR"] = r.CacheDir()
+	r.folderEnv(env)
 	act.Env = env
 	act.Commands = r.Manifest.Actions.CLI.Commands
 	if dir := r.SkillDir(); dir != "" {

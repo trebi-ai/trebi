@@ -63,6 +63,29 @@ func TestContractFixtures(t *testing.T) {
 	}
 }
 
+// TestInitializeLoginHomeFixture proves that the login.home fixture decodes
+// and lists the login.home feature.
+func TestInitializeLoginHomeFixture(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("testdata/contract/initialize.result.login_home.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m Message
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	var res InitializeResult
+	dec := json.NewDecoder(bytes.NewReader(m.Result))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&res); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(res.Features, FeatureLoginHome) {
+		t.Fatalf("features %v lack %s", res.Features, FeatureLoginHome)
+	}
+}
+
 func TestRoomParentID(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/contract/rooms.get.result.parent.json")
@@ -158,62 +181,63 @@ func TestFallbackErrorCodes(t *testing.T) {
 // result. Every file in testdata/contract must be listed.
 func fixtureTypes() map[string]func() any {
 	return map[string]func() any{
-		"initialize.request":       func() any { return &InitializeParams{} },
-		"initialize.result":        func() any { return &InitializeResult{} },
-		"initialized":              func() any { return &Empty{} },
-		"ping.request":             func() any { return &Empty{} },
-		"ping.result":              func() any { return &Empty{} },
-		"shutdown.request":         func() any { return &Empty{} },
-		"shutdown.result":          func() any { return &Empty{} },
-		"event.message":            func() any { return &Event{} },
-		"event.message.thread":     func() any { return &Event{} },
-		"event.message.bot":        func() any { return &Event{} },
-		"event.message.members":    func() any { return &Event{} },
-		"event.reaction":           func() any { return &Event{} },
-		"status.connected":         func() any { return &Status{} },
-		"status.auth_required":     func() any { return &Status{} },
-		"status.links":             func() any { return &Status{} },
-		"auth.status.request":      func() any { return &Empty{} },
-		"auth.status.result":       func() any { return &AuthStatusResult{} },
-		"auth.begin.request":       func() any { return &AuthBeginParams{} },
-		"auth.begin.result":        func() any { return &AuthBeginResult{} },
-		"auth.step.qr":             func() any { return &AuthStepParams{} },
-		"auth.step.device_code":    func() any { return &AuthStepParams{} },
-		"auth.step.url":            func() any { return &AuthStepParams{} },
-		"auth.step.input":          func() any { return &AuthStepParams{} },
-		"auth.step.wait":           func() any { return &AuthStepParams{} },
-		"auth.submit.request":      func() any { return &AuthSubmitParams{} },
-		"auth.submit.result":       func() any { return &AuthSubmitResult{} },
-		"auth.cancel.request":      func() any { return &AuthFlowParams{} },
-		"auth.logout.request":      func() any { return &Empty{} },
-		"auth.done":                func() any { return &AuthDoneParams{} },
-		"auth.done.failed":         func() any { return &AuthDoneParams{} },
-		"messages.send.request":    func() any { return &SendParams{} },
-		"messages.send.result":     func() any { return &SendResult{} },
-		"messages.edit.request":    func() any { return &EditParams{} },
-		"messages.history.request": func() any { return &HistoryParams{} },
-		"messages.history.result":  func() any { return &EventPage{} },
-		"messages.seen.request":    func() any { return &SeenParams{} },
-		"events.replay.request":    func() any { return &ReplayParams{} },
-		"events.replay.result":     func() any { return &ReplayResult{} },
-		"rooms.list.request":       func() any { return &RoomsListParams{} },
-		"rooms.list.result":        func() any { return &RoomPage{} },
-		"rooms.get.request":        func() any { return &RoomParams{} },
-		"rooms.get.result":         func() any { return &RoomResult{} },
-		"rooms.get.result.parent":  func() any { return &RoomResult{} },
-		"rooms.get.result.members": func() any { return &RoomResult{} },
-		"rooms.open.request":       func() any { return &RoomOpenParams{} },
-		"rooms.open.result":        func() any { return &RoomResult{} },
-		"threads.list.request":     func() any { return &ThreadsListParams{} },
-		"threads.list.result":      func() any { return &ThreadPage{} },
-		"threads.create.request":   func() any { return &ThreadCreateParams{} },
-		"threads.create.result":    func() any { return &ThreadResult{} },
-		"typing.request":           func() any { return &TypingParams{} },
-		"reactions.add.request":    func() any { return &ReactionParams{} },
-		"threads.archive.request":  func() any { return &ThreadArchiveParams{} },
-		"attachments.get.request":  func() any { return &AttachmentGetParams{} },
-		"attachments.get.result":   func() any { return &AttachmentResult{} },
-		"empty.result":             func() any { return &Empty{} },
+		"initialize.request":           func() any { return &InitializeParams{} },
+		"initialize.result":            func() any { return &InitializeResult{} },
+		"initialize.result.login_home": func() any { return &InitializeResult{} },
+		"initialized":                  func() any { return &Empty{} },
+		"ping.request":                 func() any { return &Empty{} },
+		"ping.result":                  func() any { return &Empty{} },
+		"shutdown.request":             func() any { return &Empty{} },
+		"shutdown.result":              func() any { return &Empty{} },
+		"event.message":                func() any { return &Event{} },
+		"event.message.thread":         func() any { return &Event{} },
+		"event.message.bot":            func() any { return &Event{} },
+		"event.message.members":        func() any { return &Event{} },
+		"event.reaction":               func() any { return &Event{} },
+		"status.connected":             func() any { return &Status{} },
+		"status.auth_required":         func() any { return &Status{} },
+		"status.links":                 func() any { return &Status{} },
+		"auth.status.request":          func() any { return &Empty{} },
+		"auth.status.result":           func() any { return &AuthStatusResult{} },
+		"auth.begin.request":           func() any { return &AuthBeginParams{} },
+		"auth.begin.result":            func() any { return &AuthBeginResult{} },
+		"auth.step.qr":                 func() any { return &AuthStepParams{} },
+		"auth.step.device_code":        func() any { return &AuthStepParams{} },
+		"auth.step.url":                func() any { return &AuthStepParams{} },
+		"auth.step.input":              func() any { return &AuthStepParams{} },
+		"auth.step.wait":               func() any { return &AuthStepParams{} },
+		"auth.submit.request":          func() any { return &AuthSubmitParams{} },
+		"auth.submit.result":           func() any { return &AuthSubmitResult{} },
+		"auth.cancel.request":          func() any { return &AuthFlowParams{} },
+		"auth.logout.request":          func() any { return &Empty{} },
+		"auth.done":                    func() any { return &AuthDoneParams{} },
+		"auth.done.failed":             func() any { return &AuthDoneParams{} },
+		"messages.send.request":        func() any { return &SendParams{} },
+		"messages.send.result":         func() any { return &SendResult{} },
+		"messages.edit.request":        func() any { return &EditParams{} },
+		"messages.history.request":     func() any { return &HistoryParams{} },
+		"messages.history.result":      func() any { return &EventPage{} },
+		"messages.seen.request":        func() any { return &SeenParams{} },
+		"events.replay.request":        func() any { return &ReplayParams{} },
+		"events.replay.result":         func() any { return &ReplayResult{} },
+		"rooms.list.request":           func() any { return &RoomsListParams{} },
+		"rooms.list.result":            func() any { return &RoomPage{} },
+		"rooms.get.request":            func() any { return &RoomParams{} },
+		"rooms.get.result":             func() any { return &RoomResult{} },
+		"rooms.get.result.parent":      func() any { return &RoomResult{} },
+		"rooms.get.result.members":     func() any { return &RoomResult{} },
+		"rooms.open.request":           func() any { return &RoomOpenParams{} },
+		"rooms.open.result":            func() any { return &RoomResult{} },
+		"threads.list.request":         func() any { return &ThreadsListParams{} },
+		"threads.list.result":          func() any { return &ThreadPage{} },
+		"threads.create.request":       func() any { return &ThreadCreateParams{} },
+		"threads.create.result":        func() any { return &ThreadResult{} },
+		"typing.request":               func() any { return &TypingParams{} },
+		"reactions.add.request":        func() any { return &ReactionParams{} },
+		"threads.archive.request":      func() any { return &ThreadArchiveParams{} },
+		"attachments.get.request":      func() any { return &AttachmentGetParams{} },
+		"attachments.get.result":       func() any { return &AttachmentResult{} },
+		"empty.result":                 func() any { return &Empty{} },
 
 		"initialize.request.webhook":    func() any { return &InitializeParams{} },
 		"subscriptions.options.request": func() any { return &OptionsParams{} },

@@ -1965,6 +1965,194 @@ func TestConnectorsCursorFile(t *testing.T) {
 	}
 }
 
+// TestCLIActionEnv proves the CLI action and MCP server env set
+// TREBI_LOGIN_DIR only for an own login.
+func TestCLIActionEnv(t *testing.T) {
+	_, _, svc := openStack(t)
+	ctx := context.Background()
+	e := inline("tool", func(m *manifest.Manifest) {
+		m.Actions = &manifest.Actions{
+			CLI: &manifest.CLIAction{Commands: []string{"tool"}},
+			MCP: &manifest.MCPAction{Command: "tool-mcp"},
+		}
+	})
+	c, err := svc.Create(ctx, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantLogin string) {
+		t.Helper()
+		acts, err := svc.ResolveActions(ctx, "", []string{"tool"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(acts) != 1 {
+			t.Fatalf("actions = %+v", acts)
+		}
+		env := acts[0].Env
+		f := connectors.NewFolder(c.ID)
+		login, ok := env["TREBI_LOGIN_DIR"]
+		if wantLogin == "" {
+			if ok {
+				t.Fatalf("CLI TREBI_LOGIN_DIR = %q for a machine login", login)
+			}
+		} else if login != wantLogin {
+			t.Fatalf("CLI TREBI_LOGIN_DIR = %q, want %q", login, wantLogin)
+		}
+		if env["TREBI_STATE_DIR"] != f.StateDir() || env["TREBI_CACHE_DIR"] != f.CacheDir() {
+			t.Fatalf("CLI folders = %v", env)
+		}
+		r, err := svc.Resolve("tool", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv, _, err := svc.MCPServer(ctx, r)
+		if err != nil || srv == nil {
+			t.Fatalf("MCP server = %+v, %v", srv, err)
+		}
+		login, ok = srv.Env["TREBI_LOGIN_DIR"]
+		if wantLogin == "" {
+			if ok {
+				t.Fatalf("MCP TREBI_LOGIN_DIR = %q for a machine login", login)
+			}
+		} else if login != wantLogin {
+			t.Fatalf("MCP TREBI_LOGIN_DIR = %q, want %q", login, wantLogin)
+		}
+		if srv.Env["TREBI_STATE_DIR"] != f.StateDir() || srv.Env["TREBI_CACHE_DIR"] != f.CacheDir() {
+			t.Fatalf("MCP folders = %v", srv.Env)
+		}
+	}
+	check("")
+	own := connectors.LoginOwn
+	if _, err := svc.Patch(ctx, "tool", connectors.ConnectionPatch{Login: &own}); err != nil {
+		t.Fatal(err)
+	}
+	check(connectors.NewFolder(c.ID).StateDir())
+}
+
+// TestLoginPlaceRow proves login_place is tool when the last initialize of
+// the program listed login.home and the connection has no own login, else
+// trebi.
+func TestLoginPlaceRow(t *testing.T) {
+	_, _, svc := openStack(t)
+	ctx := context.Background()
+	newConn := func(name string, features []string) connectors.Connection {
+		t.Helper()
+		sb := &fakeadapter.Sandbox{Result: protocol.InitializeResult{Features: features}}
+		path := filepath.Join(t.TempDir(), name+".json")
+		if err := sb.WriteFile(path); err != nil {
+			t.Fatal(err)
+		}
+		e := inline(name, func(m *manifest.Manifest) {
+			m.Events = &manifest.Events{Protocol: manifest.ProtocolConnector, Command: `"` + os.Args[0] + `"`}
+		})
+		e.Inputs = map[string]string{fakeadapter.Env: "sandbox:" + path}
+		c, err := svc.Create(ctx, e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	loginPlace := func(slug string) string {
+		row, err := svc.Get(slug)
+		if err != nil {
+			return ""
+		}
+		login, _ := row["login"].(map[string]any)
+		place, _ := login["login_place"].(string)
+		return place
+	}
+	waitPlace := func(slug, want string, features []string) {
+		t.Helper()
+		waitUntil(t, func() bool {
+			row, err := svc.Get(slug)
+			if err != nil {
+				return false
+			}
+			status, _ := row["status"].(string)
+			got, _ := row["features"].([]string)
+			if status != "listening" {
+				return false
+			}
+			for _, f := range features {
+				if !slices.Contains(got, f) {
+					return false
+				}
+			}
+			return loginPlace(slug) == want
+		}, "login_place "+want)
+	}
+
+	c := newConn("tool", []string{protocol.FeatureLoginHome})
+	if err := svc.Start(ctx, c.Slug); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Stop(c.Slug) })
+	waitPlace(c.Slug, "tool", []string{protocol.FeatureLoginHome})
+
+	own := connectors.LoginOwn
+	if _, err := svc.Patch(ctx, c.Slug, connectors.ConnectionPatch{Login: &own}); err != nil {
+		t.Fatal(err)
+	}
+	waitPlace(c.Slug, "trebi", []string{protocol.FeatureLoginHome})
+
+	plain := newConn("plain", nil)
+	if err := svc.Start(ctx, plain.Slug); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Stop(plain.Slug) })
+	waitPlace(plain.Slug, "trebi", nil)
+}
+
+// TestPatchLoginRestartsServe proves a PATCH of login restarts the fake
+// serve with the new env.
+func TestPatchLoginRestartsServe(t *testing.T) {
+	_, _, svc := openStack(t)
+	ctx := context.Background()
+	logFile := filepath.Join(t.TempDir(), "env.log")
+	sb := &fakeadapter.Sandbox{Result: protocol.InitializeResult{Features: []string{protocol.FeatureLoginHome}}}
+	path := filepath.Join(t.TempDir(), "sandbox.json")
+	if err := sb.WriteFile(path); err != nil {
+		t.Fatal(err)
+	}
+	cmd := `printf '%s\n' "${TREBI_LOGIN_DIR:-}" >> '` + logFile + `'; exec '` + os.Args[0] + `'`
+	e := inline("tool", func(m *manifest.Manifest) {
+		m.Events = &manifest.Events{Protocol: manifest.ProtocolConnector, Command: cmd}
+	})
+	e.Inputs = map[string]string{fakeadapter.Env: "sandbox:" + path}
+	c, err := svc.Create(ctx, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Start(ctx, c.Slug); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Stop(c.Slug) })
+	lines := func() []string {
+		b, _ := os.ReadFile(logFile)
+		return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	}
+	waitLines := func(want int) []string {
+		t.Helper()
+		var got []string
+		waitUntil(t, func() bool {
+			got = lines()
+			return len(got) >= want
+		}, "serve start count")
+		return got
+	}
+	if got := waitLines(1); got[0] != "" {
+		t.Fatalf("machine login TREBI_LOGIN_DIR = %q", got[0])
+	}
+	own := connectors.LoginOwn
+	if _, err := svc.Patch(ctx, c.Slug, connectors.ConnectionPatch{Login: &own}); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitLines(2); got[1] != connectors.NewFolder(c.ID).StateDir() {
+		t.Fatalf("own login TREBI_LOGIN_DIR = %q, want %q", got[1], connectors.NewFolder(c.ID).StateDir())
+	}
+}
+
 // TestResolveActionsCLIConflict proves one run cannot use the CLI actions of
 // two connections of one type, and that a CLI action gets its own folders.
 func TestResolveActionsCLIConflict(t *testing.T) {

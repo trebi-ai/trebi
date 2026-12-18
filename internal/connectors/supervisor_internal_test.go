@@ -107,6 +107,39 @@ func topicCount(t *testing.T, st *store.Store, topic string) int {
 	return n
 }
 
+// TestSupervisorEnvHasLoginDir proves the supervisor process env sets
+// TREBI_LOGIN_DIR only for an own login.
+func TestSupervisorEnvHasLoginDir(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc := &Service{}
+	envOf := func(r Resolved) map[string]string {
+		t.Helper()
+		kv, err := svc.processEnv(ctx, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, e := range kv {
+			k, v, _ := strings.Cut(e, "=")
+			out[k] = v
+		}
+		return out
+	}
+	machine := Resolved{ID: "con_1"}
+	env := envOf(machine)
+	if _, ok := env["TREBI_LOGIN_DIR"]; ok {
+		t.Fatalf("TREBI_LOGIN_DIR is set for a machine login: %v", env)
+	}
+	if env["TREBI_STATE_DIR"] != machine.StateDir() {
+		t.Fatalf("TREBI_STATE_DIR = %q, want %q", env["TREBI_STATE_DIR"], machine.StateDir())
+	}
+	own := Resolved{ID: "con_1", Login: LoginOwn}
+	if got := envOf(own)["TREBI_LOGIN_DIR"]; got != own.StateDir() {
+		t.Fatalf("TREBI_LOGIN_DIR = %q, want %q", got, own.StateDir())
+	}
+}
+
 // TestStopEndsPipelineSupervisor proves Stop reaches a pipeline child that
 // holds stdout open, so the supervisor goroutine ends.
 func TestStopEndsPipelineSupervisor(t *testing.T) {

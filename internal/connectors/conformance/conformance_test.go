@@ -37,6 +37,35 @@ func TestFolderReference(t *testing.T) {
 	}
 }
 
+// TestConformanceLoginHome proves a fake adapter that writes into
+// $HOME/.fake-cli passes only when it lists login.home and TREBI_LOGIN_DIR
+// is empty: the main folder runs set TREBI_LOGIN_DIR and keep HOME empty,
+// and the standalone run has no TREBI_LOGIN_DIR and allows HOME writes.
+func TestConformanceLoginHome(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		features []string
+		faults   []string
+		want     string
+	}{
+		{"login home listed", []string{protocol.FeatureLoginHome}, nil, conformance.StatusPass},
+		{"login home not listed", nil, []string{fakeadapter.FaultWriteHome}, conformance.StatusFail},
+		{"login home ignores login dir", []string{protocol.FeatureLoginHome}, []string{fakeadapter.FaultWriteHome}, conformance.StatusFail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sb := reference()
+			sb.Result.Features = append(sb.Result.Features, tc.features...)
+			sb.Faults = tc.faults
+			res := conformance.NewRunner(nil).Run(context.Background(), sandboxTarget(t, sb), []string{conformance.SuiteFolder})
+			if r := statuses(res, conformance.SuiteFolder)["writes stay inside"]; r.Status != tc.want {
+				t.Fatalf("writes stay inside = %+v, want %s; all = %+v", r, tc.want, res)
+			}
+		})
+	}
+}
+
 func TestFolderFaults(t *testing.T) {
 	t.Parallel()
 	tests := []struct{ fault, check string }{

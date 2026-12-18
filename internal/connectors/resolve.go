@@ -52,8 +52,12 @@ type Resolved struct {
 	Manifest manifest.Manifest
 	Inputs   map[string]string
 	Dir      string            // the package or manifest folder; "" for inline
+	Login    string            // "" is the login of this machine; "own" is a separate login
 	Webhook  *protocol.Webhook // the hosted hook; nil when the connection has none
 }
+
+// OwnLogin reports whether the connection has a separate login.
+func (r Resolved) OwnLogin() bool { return r.Login == LoginOwn }
 
 // BinDir is the folder of the installed binary, or "".
 func (r Resolved) BinDir() string {
@@ -77,6 +81,20 @@ func (r Resolved) StateDir() string { return r.Folder().StateDir() }
 
 // CacheDir is TREBI_CACHE_DIR of the connection.
 func (r Resolved) CacheDir() string { return r.Folder().CacheDir() }
+
+// folderEnv sets the folder env of a connection program: TREBI_STATE_DIR,
+// TREBI_CACHE_DIR, and TREBI_LOGIN_DIR only for a separate login. A program
+// without login.home ignores TREBI_LOGIN_DIR, so its login stays in
+// TREBI_STATE_DIR.
+func (r Resolved) folderEnv(env map[string]string) {
+	env[protocol.EnvStateDir] = r.StateDir()
+	env[protocol.EnvCacheDir] = r.CacheDir()
+	if r.OwnLogin() {
+		env[protocol.EnvLoginDir] = r.StateDir()
+	} else {
+		delete(env, protocol.EnvLoginDir)
+	}
+}
 
 // WorkDir is the working folder of the adapter: the manifest folder of a
 // file connection, else the state folder.
@@ -342,8 +360,7 @@ func (s *Service) mcpServerWith(r Resolved, vals map[string]string, missing []st
 		maps.Copy(env, exp)
 		// The harness starts the server with the run env, so the daemon
 		// cannot clean it; the program applies Trebi mode (D14).
-		env["TREBI_STATE_DIR"] = r.StateDir()
-		env["TREBI_CACHE_DIR"] = r.CacheDir()
+		r.folderEnv(env)
 		if bin := r.BinDir(); bin != "" {
 			env["PATH"] = r.PathEnv(os.Getenv("PATH"))
 		}
@@ -369,11 +386,12 @@ func (s *Service) mcpServerWith(r Resolved, vals map[string]string, missing []st
 func (s *Service) fingerprint(r Resolved) string {
 	env, _ := s.peekEnv(r)
 	b, _ := json.Marshal(struct {
-		M    manifest.Manifest
-		Env  map[string]string
-		Dir  string
-		Hook *protocol.Webhook
-	}{r.Manifest, env, r.Dir, r.Webhook})
+		M     manifest.Manifest
+		Env   map[string]string
+		Dir   string
+		Login string
+		Hook  *protocol.Webhook
+	}{r.Manifest, env, r.Dir, r.Login, r.Webhook})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:8])
 }
@@ -448,7 +466,7 @@ func resolveConnection(c Connection, workspaceID string, ov *workspaces.Connecto
 	r := Resolved{
 		ID: c.ID, Type: c.Type, Slug: c.Slug, Title: c.DisplayTitle(m.Title),
 		Version: m.Version, Track: c.track(), From: c.From,
-		Manifest: m, Inputs: maps.Clone(c.Inputs), Dir: dir,
+		Manifest: m, Inputs: maps.Clone(c.Inputs), Dir: dir, Login: c.Login,
 	}
 	if c.From == FromCatalog || c.From == FromGitHub {
 		r.Version = c.Version
