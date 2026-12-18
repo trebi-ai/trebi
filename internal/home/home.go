@@ -121,6 +121,18 @@ func CheckedCommandsDir(id string) string { return filepath.Join(BinDir(), "chec
 // SelfBinDir holds the trebi and toolbed links that a run puts on PATH.
 func SelfBinDir() string { return filepath.Join(BinDir(), "self") }
 
+// SelfExe returns the resolved path of the running executable.
+func SelfExe() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		return real
+	}
+	return exe
+}
+
 // ToolbedDir is the home of toolbed: TOOLBED_HOME when set, else
 // <Base>/toolbed when Base is not ~/.trebi (a test or a second daemon), else
 // ~/.toolbed, the folder that the standalone binary also reads.
