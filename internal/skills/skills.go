@@ -106,6 +106,10 @@ var ErrManaged = errors.New("managed skill: remove the connector instead")
 // ErrArchived is a change that an archived skill does not take.
 var ErrArchived = errors.New("skill archived")
 
+// ErrSharedFolder is a harness skills folder that leaves the Trebi home.
+// Trebi does not write into a folder of the user or remove its entries.
+var ErrSharedFolder = errors.New("this app shares its skills folder with your own setup; Trebi does not change it")
+
 // A skill name is one directory name under a skills folder.
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
@@ -943,31 +947,133 @@ func harnessSkillsDir(h string) string {
 }
 
 func projectionState(name string) map[string]bool {
+	src := filepath.Join(home.SkillsDir(), name)
 	out := map[string]bool{}
 	for _, h := range harnessNames {
 		link := filepath.Join(home.HarnessDir(h), harnessSkillsDir(h), name)
-		if _, err := os.Lstat(link); err == nil {
-			out[h] = true
-		} else {
-			out[h] = false
-		}
+		out[h] = isProjectionLink(link, src)
 	}
 	return out
 }
 
+// realPath resolves symlinks in p and keeps a missing tail, so a folder that
+// does not exist yet still resolves through its existing parents.
+func realPath(p string) (string, error) {
+	p = filepath.Clean(p)
+	var tail string
+	for range 64 {
+		real, err := filepath.EvalSymlinks(p)
+		if err == nil {
+			if tail == "" {
+				return real, nil
+			}
+			return filepath.Join(real, tail), nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if fi, lerr := os.Lstat(p); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			target, rerr := os.Readlink(p)
+			if rerr != nil {
+				return "", rerr
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(p), target)
+			}
+			p = filepath.Join(target, tail)
+			continue
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return "", err
+		}
+		tail = filepath.Join(filepath.Base(p), tail)
+		p = parent
+	}
+	return "", os.ErrInvalid
+}
+
+// insideBase reports whether the real path of p stays inside home.Base. A
+// path that cannot be resolved counts as outside, so no write goes through.
+func insideBase(p string) bool {
+	base, err := realPath(home.Base())
+	if err != nil {
+		return false
+	}
+	real, err := realPath(p)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(base, real)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// projectionTarget gives the absolute target of the symlink at link.
+func projectionTarget(link string) (string, bool) {
+	st, err := os.Lstat(link)
+	if err != nil || st.Mode()&os.ModeSymlink == 0 {
+		return "", false
+	}
+	target, err := os.Readlink(link)
+	if err != nil {
+		return "", false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(link), target)
+	}
+	return filepath.Clean(target), true
+}
+
+// isProjectionLink reports whether link points at src.
+func isProjectionLink(link, src string) bool {
+	target, ok := projectionTarget(link)
+	if !ok {
+		return false
+	}
+	if target == filepath.Clean(src) {
+		return true
+	}
+	realTarget, errT := filepath.EvalSymlinks(target)
+	realSrc, errS := filepath.EvalSymlinks(src)
+	return errT == nil && errS == nil && realTarget == realSrc
+}
+
+// removeProjection removes link only when it points at src.
+func removeProjection(link, src string) {
+	if isProjectionLink(link, src) {
+		_ = os.Remove(link)
+	}
+}
+
 func applyProjection(name string, harnesses map[string]bool) error {
 	src := filepath.Join(home.SkillsDir(), name)
+	// Refuse a shared folder before any harness changes, so the map order
+	// cannot leave a partial projection.
+	for h, on := range harnesses {
+		if !on {
+			continue
+		}
+		dstDir := filepath.Join(home.HarnessDir(h), harnessSkillsDir(h))
+		if !insideBase(dstDir) {
+			return ErrSharedFolder
+		}
+	}
 	for h, on := range harnesses {
 		dstDir := filepath.Join(home.HarnessDir(h), harnessSkillsDir(h))
+		if !insideBase(dstDir) {
+			continue // a shared folder is never written or removed
+		}
 		dst := filepath.Join(dstDir, name)
 		if on {
-			_ = os.MkdirAll(dstDir, 0o755)
-			_ = os.Remove(dst)
+			if err := os.MkdirAll(dstDir, 0o755); err != nil {
+				return err
+			}
+			removeProjection(dst, src)
 			if err := os.Symlink(src, dst); err != nil {
 				return err
 			}
 		} else {
-			_ = os.Remove(dst)
+			removeProjection(dst, src)
 		}
 	}
 	return nil
