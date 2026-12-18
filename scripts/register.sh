@@ -20,19 +20,7 @@ else
   echo "ok: $link → $target"
 fi
 
-# Skill doc: symlink into the Claude Code and Agents SDK skill trees so both
-# see edits to the one file in this repo.
-skill="$repo/SKILL.md"
-if [ -f "$skill" ]; then
-  for dir in "$HOME/.claude/skills/trebi" "$HOME/.agents/skills/trebi"; do
-    mkdir -p "$dir"
-    ln -sfn "$skill" "$dir/SKILL.md"
-    echo "ok: $dir/SKILL.md → $skill"
-  done
-else
-  echo "warn: $skill not found; skipped skill links" >&2
-fi
-
+# The harness skill folders are owned by toolbed, not this script.
 # Warn if an interactive shell would still shadow PATH with an alias/function.
 for rc in "$HOME/.bash_profile" "$HOME/.zshrc"; do
   if [ -f "$rc" ] && grep -E '^[[:space:]]*alias[[:space:]]+trebi=' "$rc" >/dev/null 2>&1; then
