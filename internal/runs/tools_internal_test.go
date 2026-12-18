@@ -10,6 +10,7 @@ import (
 	"time"
 
 	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -147,6 +148,24 @@ func TestCLIToolEventNotesMissing(t *testing.T) {
 	svc.addCLIToolEvent(t.Context(), run.ID, exec, []string{"ffmpeg"})
 	if strings.Join(n.cmds, ",") != "ffmpeg" {
 		t.Fatalf("noted %v", n.cmds)
+	}
+}
+
+func TestRunGetsSkillsOfNeededTools(t *testing.T) {
+	opts := LaunchOpts{
+		Tools: ToolView{Skills: []ToolSkill{{Name: "slack-cli", Dir: "/cache/skills/slack-cli"}}},
+		Skills: []skills.Resolved{{
+			Skill: skills.Skill{Ref: "global/deploy", Name: "deploy", Scope: skills.ScopeGlobal, Path: "/h/skills/deploy"},
+			Used:  true,
+		}},
+	}
+	got := requestSkills(opts)
+	byName := map[string]string{}
+	for _, sk := range got {
+		byName[sk.Name] = sk.Dir
+	}
+	if len(got) != 2 || byName["slack-cli"] != "/cache/skills/slack-cli" || byName["deploy"] != "/h/skills/deploy" {
+		t.Fatalf("request skills = %+v", got)
 	}
 }
 

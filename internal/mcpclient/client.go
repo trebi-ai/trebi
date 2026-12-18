@@ -184,7 +184,6 @@ func (t Target) AddCommand(id ID) ([]string, error) {
 	return nil, fmt.Errorf("%w %q", ErrUnknownClient, string(id))
 }
 
-
 // entry is the server entry that Trebi writes for one app.
 func (t Target) entry(id ID) any {
 	switch id {

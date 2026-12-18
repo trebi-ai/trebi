@@ -21,7 +21,7 @@ trebi mcp status                          # which apps on this machine have Treb
 trebi mcp serve                           # stdio bridge for a client without HTTP
 ```
 
-Every `mcp` command is **local only**, except `trebi mcp config --remote`. `install` stays local and works with the daemon down. `status` asks the daemon. Clients: `claude-desktop`, `claude`, `codex`, `grok`, `opencode`, `opencode2`, `cursor`, `vscode`, and `json` for the raw url. `install` covers `claude-desktop`, `claude`, `codex`, `grok`, `opencode`, and `opencode2`. `claude-desktop` and `opencode` need a restart of the app. `system.mcp_add` does the same as `install`, but only for a caller on this machine.
+Every `mcp` command is **local only**, except `trebi mcp config --remote`. `install` and `status` ask the daemon on this machine. Clients: `claude-desktop`, `claude`, `codex`, `grok`, `opencode`, `opencode2`, `cursor`, `vscode`, and `json` for the raw url. Toolbed writes the entry for `claude-desktop`, `claude`, `codex`, `grok`, and `opencode`; the other apps show a block to copy. `claude-desktop` and `opencode` need a restart of the app. `system.mcp_add` does the same as `install`, but only for a caller on this machine.
 
 ## Remote access (Pro Cloud)
 

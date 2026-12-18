@@ -655,6 +655,139 @@ func TestConnectorsMCPFingerprintMerge(t *testing.T) {
 	}
 }
 
+func TestFoundMCPFingerprints(t *testing.T) {
+	_, _, svc := openStack(t)
+	ctx := context.Background()
+	e := inline("sling", func(m *manifest.Manifest) {
+		m.Actions = &manifest.Actions{MCP: &manifest.MCPAction{Command: "sling", Args: []string{"serve", "mcp"}}}
+	})
+	if _, err := svc.Create(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	user := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(user, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(user, ".claude.json"), []byte(`{"mcpServers":{"sling":{"command":"sling","args":["serve","mcp"]}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc.WithMCPFinder(toolbedFinder(t, user))
+	list := svc.List("")
+	if len(list) != 1 {
+		t.Fatalf("want one merged row, got %v", list)
+	}
+	row := list[0]
+	if row["managed"] != true || row["origins"] == nil || row["transport"] != "stdio" {
+		t.Fatalf("merged row: %+v", row)
+	}
+	if hs, _ := row["harnesses"].([]string); len(hs) != 1 || hs[0] != "claude" {
+		t.Fatalf("merged harnesses: %+v", row["harnesses"])
+	}
+}
+
+func TestConnectorSetupSkill(t *testing.T) {
+	st, ws, _ := openStack(t)
+	svc := connectors.New(st, ws, skills.New(st))
+	ctx := context.Background()
+	dir := t.TempDir()
+	writeFile := func(path, text string, mode os.FileMode) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(filepath.Join(dir, "skill", "SKILL.md"), "---\nname: slack-cli\ndescription: Catalog.\n---\nBody.\n", 0o644)
+	writeFile(filepath.Join(dir, "bin", "slack-cli"), "#!/bin/sh\nmkdir -p \"$3/slack-cli\"\nprintf -- '---\\nname: slack-cli\\ndescription: Pointer.\\n---\\nBody.\\n' > \"$3/slack-cli/SKILL.md\"\n", 0o755)
+	body, _ := json.Marshal(inline("slack-cli", func(m *manifest.Manifest) {
+		m.Actions = &manifest.Actions{CLI: &manifest.CLIAction{Commands: []string{"slack-cli"}}}
+	}).Manifest)
+	writeFile(filepath.Join(dir, manifest.FileName), string(body), 0o644)
+	if _, err := svc.Create(ctx, fileConn("slack-cli", filepath.Join(dir, manifest.FileName))); err != nil {
+		t.Fatal(err)
+	}
+	r, err := svc.Resolve("slack-cli", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPointer := filepath.Join(r.CacheDir(), "skills", "slack-cli")
+	if r.SetupSkillDir() != filepath.Join(r.CacheDir(), "skills") {
+		t.Fatalf("setup skill dir = %q", r.SetupSkillDir())
+	}
+	acts, err := svc.ResolveActions(ctx, "", []string{"slack-cli"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acts) != 1 || acts[0].SkillDir != wantPointer || acts[0].Skill != "slack-cli" {
+		t.Fatalf("pointer action = %+v, want %s", acts, wantPointer)
+	}
+
+	// An operations-only connection has no program on PATH and keeps the catalog folder.
+	opsDir := t.TempDir()
+	writeFile(filepath.Join(opsDir, "skill", "SKILL.md"), "---\nname: warehouse\ndescription: Catalog.\n---\nBody.\n", 0o644)
+	opsBody, _ := json.Marshal(inline("warehouse", func(m *manifest.Manifest) {
+		m.Actions = &manifest.Actions{Operations: []manifest.Operation{{
+			Name: "rows", Label: "Rows", ReadOnly: true, Default: manifest.OpOn,
+			Command: []string{"/bin/true"}, Output: manifest.OutputText,
+		}}}
+	}).Manifest)
+	writeFile(filepath.Join(opsDir, manifest.FileName), string(opsBody), 0o644)
+	if _, err := svc.Create(ctx, fileConn("warehouse", filepath.Join(opsDir, manifest.FileName))); err != nil {
+		t.Fatal(err)
+	}
+	opsActs, err := svc.ResolveActions(ctx, "", []string{"warehouse"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opsActs) != 1 || opsActs[0].SkillDir != filepath.Join(opsDir, "skill") {
+		t.Fatalf("operations action = %+v", opsActs)
+	}
+}
+
+func TestConnectorSetupFallback(t *testing.T) {
+	st, ws, _ := openStack(t)
+	svc := connectors.New(st, ws, skills.New(st))
+	ctx := context.Background()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "skill"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "skill", "SKILL.md"), []byte("---\nname: slack-cli\ndescription: Catalog.\n---\nBody.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bin", "slack-cli"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(inline("slack-cli", func(m *manifest.Manifest) {
+		m.Actions = &manifest.Actions{CLI: &manifest.CLIAction{Commands: []string{"slack-cli"}}}
+	}).Manifest)
+	if err := os.WriteFile(filepath.Join(dir, manifest.FileName), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Create(ctx, fileConn("slack-cli", filepath.Join(dir, manifest.FileName))); err != nil {
+		t.Fatal(err)
+	}
+	r, err := svc.Resolve("slack-cli", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.SetupSkillDir() != "" {
+		t.Fatalf("failed setup gave pointer %q", r.SetupSkillDir())
+	}
+	acts, err := svc.ResolveActions(ctx, "", []string{"slack-cli"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acts) != 1 || acts[0].SkillDir != filepath.Join(dir, "skill") {
+		t.Fatalf("fallback action = %+v", acts)
+	}
+}
+
 func TestConnectorsInheritedAmbiguousName(t *testing.T) {
 	_, _, svc := openStack(t)
 	user := t.TempDir()
@@ -2225,12 +2358,6 @@ func fileConn(name, path string) connectors.Connection {
 	return connectors.Connection{Type: name, Slug: name, From: "file:" + path}
 }
 
-func toolbedFinder(t *testing.T, userHome string) *toolbed.Service {
-	t.Helper()
-	t.Setenv("HOME", userHome)
-	return toolbed.New(nil, toolbed.Options{Home: filepath.Join(t.TempDir(), "toolbed"), Path: os.Getenv("PATH")})
-}
-
 func openStack(t *testing.T) (*store.Store, *workspaces.Service, *connectors.Service) {
 	t.Helper()
 	dir := t.TempDir()
@@ -3030,4 +3157,10 @@ func TestHeaderModeToken(t *testing.T) {
 	if got, want := acts[0].MCP.Headers["Authorization"], "Bearer "+rec.Token.AccessToken; got != want {
 		t.Fatalf("Authorization = %q, want %q", got, want)
 	}
+}
+
+func toolbedFinder(t *testing.T, userHome string) *toolbed.Service {
+	t.Helper()
+	t.Setenv("HOME", userHome)
+	return toolbed.New(nil, toolbed.Options{Home: filepath.Join(t.TempDir(), "toolbed"), Path: os.Getenv("PATH")})
 }
