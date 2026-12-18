@@ -25,12 +25,22 @@ import (
 	agentwire "github.com/trebi-ai/agent-wire"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
+
+// LoginBed is the login part of *atb.Logins that Trebi calls.
+type LoginBed interface {
+	MCPStatus(ctx context.Context, tools []string) ([]atb.MCPStatus, error)
+	Login(ctx context.Context, o atb.LoginOptions) ([]atb.LoginResult, error)
+	Logout(ctx context.Context, tool string) error
+	SetEnv(ctx context.Context, tool, name, value string) error
+	DeleteEnv(ctx context.Context, tool, name string) error
+}
 
 // Bed is the part of *atb.Bed that Trebi calls.
 type Bed interface {
@@ -48,14 +58,27 @@ type Bed interface {
 	LayerTools(path string) []string
 	SkillList(ctx context.Context, o atb.SkillListOptions) ([]atb.SkillRow, error)
 	SkillsFor(ctx context.Context, tools []string) ([]atb.SkillRow, error)
-	MCPServers(ctx context.Context, o atb.MCPServersOptions) ([]atb.MCPServer, error)
 	WhichMCP(ctx context.Context, name string) (atb.WhichMCP, error)
+	MCPServers(ctx context.Context, o atb.MCPServersOptions) ([]atb.MCPServer, error)
 	FoundMCP(ctx context.Context) ([]tbh.FoundMCP, error)
 	Facts() tbh.Facts
-	Logins() *atb.Logins
 }
 
-var _ Bed = (*atb.Bed)(nil)
+var (
+	_ Bed      = (*atb.Bed)(nil)
+	_ LoginBed = (*atb.Logins)(nil)
+)
+
+// loginBedOf returns the login part of a bed, or nil when the bed has none.
+func loginBedOf(b Bed) LoginBed {
+	if p, ok := b.(interface{ Logins() *atb.Logins }); ok {
+		return p.Logins()
+	}
+	if p, ok := b.(interface{ Logins() LoginBed }); ok {
+		return p.Logins()
+	}
+	return nil
+}
 
 // Floor is the system folders at the end of a strict run PATH.
 const Floor = "/usr/bin:/bin:/usr/sbin:/sbin"
@@ -82,7 +105,17 @@ var (
 	ErrInUse     = errors.New("a workspace still needs this tool")
 	ErrAskClosed = errors.New("the ask is closed")
 	ErrInvalid   = errors.New("invalid")
+	// ErrNeedsTerminal means that a tool logs in with its own command, which
+	// the daemon never runs because it cannot know whether it needs a terminal.
+	ErrNeedsTerminal = errors.New("this tool logs in only in a terminal")
 )
+
+// terminalError names the tool in the error that writeToolErr sends.
+type terminalError struct{ tool string }
+
+func (e *terminalError) Error() string        { return "Log in from a terminal with toolbed login " + e.tool }
+func (e *terminalError) Unwrap() error        { return ErrNeedsTerminal }
+func (e *terminalError) Is(target error) bool { return target == ErrNeedsTerminal }
 
 // InUseError names the workspaces that still need a tool.
 type InUseError struct{ Workspaces []string }
@@ -138,6 +171,7 @@ type Service struct {
 	ws     workspaceDirs
 	alerts alerter
 	runs   runParker
+	conn   *connectors.Service
 	// installs wakes the install worker.
 	installs chan struct{}
 	seeded   atomic.Bool
@@ -179,6 +213,13 @@ func (s *Service) WithRuns(r runParker) *Service {
 
 func (s *Service) WithWorkspaces(w workspaceDirs) *Service {
 	s.ws = w
+	return s
+}
+
+// WithConnectors gives the service the connector logins of the tools that
+// have a connector of their program.
+func (s *Service) WithConnectors(c *connectors.Service) *Service {
+	s.conn = c
 	return s
 }
 
@@ -389,7 +430,10 @@ func (s *Service) ToolMCPToken(ctx context.Context, tool, runID string) (string,
 	if err != nil {
 		return "", err
 	}
-	logins := b.Logins()
+	var logins *atb.Logins
+	if p, ok := b.(interface{ Logins() *atb.Logins }); ok {
+		logins = p.Logins()
+	}
 	if logins == nil {
 		return "", fmt.Errorf("%w: %s has no login store", ErrNotFound, tool)
 	}
@@ -665,11 +709,174 @@ func (s *Service) List(ctx context.Context) ([]Tool, error) {
 			steps[st.Tool] = st
 		}
 	}
+	skills, err := b.SkillList(ctx, atb.SkillListOptions{})
+	if err != nil {
+		s.log.Warn("tool skills", "err", err)
+	}
+	byTool := map[string][]atb.SkillRow{}
+	for _, sr := range skills {
+		byTool[sr.Tool] = append(byTool[sr.Tool], sr)
+	}
+	expiry := map[string]time.Time{}
+	if logins := loginBedOf(b); logins != nil {
+		if statuses, serr := logins.MCPStatus(ctx, nil); serr == nil {
+			for _, ms := range statuses {
+				if ms.Kind == atb.MCPOAuth && ms.Status.LoggedIn && !ms.Status.Expiry.IsZero() {
+					expiry[ms.Tool] = ms.Status.Expiry
+				}
+			}
+		}
+	}
 	out := make([]Tool, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, toolOf(r, steps[r.Name], usedBy[r.Name]))
+		parts := toolParts{skills: byTool[r.Name], expiry: expiry[r.Name]}
+		if r.MCP != "" {
+			if w, werr := b.WhichMCP(ctx, r.Name); werr == nil {
+				parts.mcp = &w
+			} else {
+				s.log.Warn("tool mcp", "tool", r.Name, "err", werr)
+			}
+		}
+		if r.Login != nil {
+			parts.login = r.Login.Kind
+		} else if d, ok := b.Lookup(r.Name); ok {
+			parts.login = specLoginKind(d.Spec)
+		}
+		if s.conn != nil {
+			parts.place = s.conn.ToolLoginPlace(r.Name)
+		}
+		out = append(out, toolOf(r, steps[r.Name], usedBy[r.Name], parts))
 	}
 	return out, nil
+}
+
+// openAll opens the bed with the needs of every workspace.
+func (s *Service) openAll(ctx context.Context) (Bed, error) {
+	files, _, err := s.allNeeds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.openBed(ctx, "", files)
+}
+
+// Login starts the login of a tool. An OAuth server starts the browser flow;
+// a tool login with a connector starts the login of that connector; a token
+// is set with SetEnv.
+func (s *Service) Login(ctx context.Context, name string) (LoginStart, error) {
+	b, err := s.openAll(ctx)
+	if err != nil {
+		return LoginStart{}, err
+	}
+	d, ok := b.Lookup(name)
+	if !ok {
+		return LoginStart{}, fmt.Errorf("%w: %s", ErrNotFound, name)
+	}
+	switch specLoginKind(d.Spec) {
+	case atb.LoginOAuth:
+		if s.conn == nil {
+			return LoginStart{}, fmt.Errorf("%w: oauth is not configured", ErrInvalid)
+		}
+		ls, err := s.conn.BeginToolLogin(ctx, name, d.Spec.MCP.URL)
+		if err != nil {
+			return LoginStart{}, err
+		}
+		return LoginStart{URL: ls.URL, Flow: ls.Flow, Done: ls.Done}, nil
+	case atb.LoginCommand:
+		if s.conn != nil {
+			if ls, ok, err := s.conn.ToolLogin(ctx, name); err != nil {
+				return LoginStart{}, err
+			} else if ok {
+				return LoginStart{URL: ls.URL, Flow: ls.Flow, Done: ls.Done}, nil
+			}
+		}
+		return LoginStart{}, &terminalError{tool: name}
+	case atb.LoginEnv:
+		return LoginStart{}, fmt.Errorf("%w: set the value", ErrInvalid)
+	default:
+		return LoginStart{}, fmt.Errorf("%w: %s has no login", ErrInvalid, name)
+	}
+}
+
+// Logout ends the login of a tool. An OAuth login and a token log out in the
+// store; a tool login uses its connector, else it needs a terminal.
+func (s *Service) Logout(ctx context.Context, name string) (Tool, error) {
+	b, err := s.openAll(ctx)
+	if err != nil {
+		return Tool{}, err
+	}
+	d, ok := b.Lookup(name)
+	if !ok {
+		return Tool{}, fmt.Errorf("%w: %s", ErrNotFound, name)
+	}
+	switch specLoginKind(d.Spec) {
+	case atb.LoginCommand:
+		if s.conn != nil {
+			if done, err := s.conn.ToolLogout(ctx, name); err != nil {
+				return Tool{}, err
+			} else if done {
+				s.emit(ctx, "tool.updated", "tool", name)
+				return s.Get(ctx, name)
+			}
+		}
+		return Tool{}, &terminalError{tool: name}
+	case atb.LoginOAuth, atb.LoginEnv:
+		lb := loginBedOf(b)
+		if lb == nil {
+			return Tool{}, fmt.Errorf("%w: the login store is not ready", ErrInvalid)
+		}
+		if err := lb.Logout(ctx, name); err != nil {
+			return Tool{}, loginErr(name, err)
+		}
+	default:
+		return Tool{}, fmt.Errorf("%w: %s has no login", ErrInvalid, name)
+	}
+	s.emit(ctx, "tool.updated", "tool", name)
+	return s.Get(ctx, name)
+}
+
+// SetEnv saves one value of the token of a tool. The key must be in the env
+// list of the entry. The value never comes back in any reply.
+func (s *Service) SetEnv(ctx context.Context, name, key, value string) (Tool, error) {
+	return s.editEnv(ctx, name, key, func(l LoginBed) error { return l.SetEnv(ctx, name, key, value) })
+}
+
+// DeleteEnv removes one value of the token of a tool.
+func (s *Service) DeleteEnv(ctx context.Context, name, key string) (Tool, error) {
+	return s.editEnv(ctx, name, key, func(l LoginBed) error { return l.DeleteEnv(ctx, name, key) })
+}
+
+func (s *Service) editEnv(ctx context.Context, name, key string, edit func(LoginBed) error) (Tool, error) {
+	b, err := s.openAll(ctx)
+	if err != nil {
+		return Tool{}, err
+	}
+	d, ok := b.Lookup(name)
+	if !ok {
+		return Tool{}, fmt.Errorf("%w: %s", ErrNotFound, name)
+	}
+	if d.Spec.MCP == nil || !slices.Contains(d.Spec.MCP.Env, key) {
+		return Tool{}, fmt.Errorf("%w: %s does not list env %s", ErrInvalid, name, key)
+	}
+	lb := loginBedOf(b)
+	if lb == nil {
+		return Tool{}, fmt.Errorf("%w: the login store is not ready", ErrInvalid)
+	}
+	if err := edit(lb); err != nil {
+		return Tool{}, loginErr(name, err)
+	}
+	s.emit(ctx, "tool.updated", "tool", name)
+	return s.Get(ctx, name)
+}
+
+// loginErr maps a library error to a toolbed error.
+func loginErr(name string, err error) error {
+	switch {
+	case errors.Is(err, atb.ErrNotFound):
+		return fmt.Errorf("%w: %s", ErrNotFound, name)
+	case errors.Is(err, atb.ErrInvalid):
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
+	}
+	return err
 }
 
 // Get gives one tool.
@@ -980,17 +1187,68 @@ func userHome() string {
 
 // Tool is one tool of this machine, as the Tools page shows it.
 type Tool struct {
-	Name        string   `json:"name"`
-	Version     string   `json:"version,omitempty"`
-	Here        bool     `json:"here"`
-	State       string   `json:"state"`
-	InstalledBy string   `json:"installed_by,omitempty"`
-	Source      string   `json:"source,omitempty"`
-	Layer       string   `json:"layer,omitempty"`
-	LockVersion string   `json:"lock_version,omitempty"`
-	KeptVersion string   `json:"kept_version,omitempty"`
-	UsedBy      []string `json:"used_by"`
-	StatePaths  []string `json:"state_paths,omitempty"`
+	Name        string          `json:"name"`
+	Version     string          `json:"version,omitempty"`
+	Here        bool            `json:"here"`
+	State       string          `json:"state"`
+	InstalledBy string          `json:"installed_by,omitempty"`
+	Source      string          `json:"source,omitempty"`
+	Layer       string          `json:"layer,omitempty"`
+	LockVersion string          `json:"lock_version,omitempty"`
+	KeptVersion string          `json:"kept_version,omitempty"`
+	UsedBy      []string        `json:"used_by"`
+	StatePaths  []string        `json:"state_paths,omitempty"`
+	Skills      []ToolSkillPart `json:"skills"`
+	MCP         *ToolMCPPart    `json:"mcp,omitempty"`
+	Login       *ToolLoginPart  `json:"login,omitempty"`
+}
+
+// ToolSkillPart is the skill part of a tool and the apps that use it.
+type ToolSkillPart struct {
+	Name   string   `json:"name"`
+	Apps   []string `json:"apps"`
+	State  string   `json:"state"`
+	Source string   `json:"source,omitempty"`
+}
+
+// ToolMCPPart is the MCP server part of a tool and the apps that have it.
+type ToolMCPPart struct {
+	Kind  string   `json:"kind"`
+	Apps  []string `json:"apps"`
+	State string   `json:"state"`
+	File  string   `json:"file,omitempty"`
+}
+
+// ToolLoginPart is the login part of a tool.
+type ToolLoginPart struct {
+	Kind      string    `json:"kind"`
+	State     string    `json:"state"`
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	Place     string    `json:"place,omitempty"`
+}
+
+// The states of the parts of a tool.
+const (
+	PartPlaced    = "placed"
+	PartYoursWins = "yours_wins"
+	PartChanged   = "changed"
+	PartAddByHand = "add_by_hand"
+	PartNotPlaced = "not_placed"
+
+	LoginLoggedIn = "logged_in"
+	LoginNeeds    = "needs_login"
+	LoginExpired  = "expired"
+	LoginUnknown  = "unknown"
+
+	PlaceTool  = "tool"
+	PlaceTrebi = "trebi"
+)
+
+// LoginStart is the first step of a login that a tool starts.
+type LoginStart struct {
+	URL  string `json:"url,omitempty"`
+	Flow string `json:"flow,omitempty"`
+	Done bool   `json:"done"`
 }
 
 // Tool states.
@@ -1076,10 +1334,35 @@ func (s *Service) openBed(ctx context.Context, workDir string, needs []string, s
 	})
 }
 
-// toolOf maps a library row and its plan step to the wire shape.
-func toolOf(r atb.Row, st atb.Step, usedBy []string) Tool {
+// toolParts are the row fields that come from other library calls.
+type toolParts struct {
+	skills []atb.SkillRow
+	mcp    *atb.WhichMCP
+	login  atb.LoginKind
+	expiry time.Time
+	place  string
+}
+
+// specLoginKind gives the login kind of a tool spec, as the library does.
+func specLoginKind(s atb.ToolSpec) atb.LoginKind {
+	if len(s.Check) > 0 || len(s.Login) > 0 {
+		return atb.LoginCommand
+	}
+	if s.MCP != nil {
+		if s.MCP.Auth == atb.MCPAuthOAuth && s.MCP.URL != "" {
+			return atb.LoginOAuth
+		}
+		if len(s.MCP.Env) > 0 {
+			return atb.LoginEnv
+		}
+	}
+	return ""
+}
+
+// toolOf maps a library row, its plan step, and its parts to the wire shape.
+func toolOf(r atb.Row, st atb.Step, usedBy []string, parts toolParts) Tool {
 	t := Tool{Name: r.Name, Version: r.Version, Here: r.Path != "", InstalledBy: r.InstalledBy, Source: string(r.Source),
-		Layer: layerWord(r.Layer), LockVersion: r.Locked, UsedBy: nonNil(usedBy)}
+		Layer: layerWord(r.Layer), LockVersion: r.Locked, UsedBy: nonNil(usedBy), Skills: []ToolSkillPart{}}
 	if r.State != nil {
 		t.StatePaths = []string{r.State.Path}
 	}
@@ -1095,7 +1378,141 @@ func toolOf(r atb.Row, st atb.Step, usedBy []string) Tool {
 	default:
 		t.State = stepState(st.Action)
 	}
+	for _, sr := range parts.skills {
+		apps := []string{}
+		for id, ok := range sr.Placed {
+			if ok {
+				apps = append(apps, string(id))
+			}
+		}
+		slices.Sort(apps)
+		t.Skills = append(t.Skills, ToolSkillPart{Name: sr.Name, Apps: apps, State: skillState(sr.Status), Source: sr.Source})
+	}
+	slices.SortFunc(t.Skills, func(a, b ToolSkillPart) int { return strings.Compare(a.Name, b.Name) })
+	if parts.mcp != nil {
+		server := parts.mcp.Server
+		apps := []string{}
+		file := ""
+		state := PartNotPlaced
+		rank := map[string]int{PartNotPlaced: 0, PartPlaced: 1, PartYoursWins: 2, PartAddByHand: 3}
+		for _, p := range parts.mcp.Placed {
+			if p.State == tbh.MCPPlacedOK {
+				apps = append(apps, string(p.Harness))
+			}
+			if p.File != "" && (file == "" || p.State == tbh.MCPPlacedOK) {
+				file = p.File
+			}
+			ps := mcpPlacementState(p.State)
+			if rank[ps] > rank[state] {
+				state = ps
+			}
+		}
+		slices.Sort(apps)
+		apps = slices.Compact(apps)
+		t.MCP = &ToolMCPPart{Kind: mcpKindWord(server.Kind, len(server.Env)), Apps: apps, State: state, File: file}
+	}
+	kind := parts.login
+	state := LoginUnknown
+	if r.Login != nil {
+		kind = r.Login.Kind
+		state = loginStateWord(r.Login.State)
+	}
+	if kind != "" {
+		place := cmp.Or(parts.place, PlaceTool)
+		lp := &ToolLoginPart{Kind: loginKindWord(kind), State: state, Place: place}
+		if kind == atb.LoginOAuth {
+			switch {
+			case !parts.expiry.IsZero():
+				lp.ExpiresAt = parts.expiry
+			case r.Login != nil && r.Login.Detail != "":
+				if t, err := time.Parse(time.RFC3339, r.Login.Detail); err == nil {
+					lp.ExpiresAt = t
+				}
+			}
+		}
+		t.Login = lp
+	}
+	// A tool with no commands has no version, and is here when its part is ready.
+	if r.Path == "" {
+		t.Version = ""
+		ready := false
+		for _, sk := range t.Skills {
+			if sk.State == PartPlaced {
+				ready = true
+			}
+		}
+		if t.MCP != nil && t.MCP.State == PartPlaced {
+			ready = true
+		}
+		t.Here = ready
+		if ready && (t.State == StateNotHere || t.State == StateInstallsOnUse) {
+			t.State = StateReady
+		}
+	}
 	return t
+}
+
+func skillState(s atb.SkillStatus) string {
+	switch s {
+	case atb.SkillPlaced:
+		return PartPlaced
+	case atb.SkillYours:
+		return PartYoursWins
+	case atb.SkillMismatch:
+		return PartChanged
+	}
+	return PartNotPlaced
+}
+
+func mcpPlacementState(s tbh.MCPState) string {
+	switch s {
+	case tbh.MCPPlacedOK:
+		return PartPlaced
+	case tbh.MCPYours, tbh.MCPEdited:
+		return PartYoursWins
+	case tbh.MCPManual:
+		return PartAddByHand
+	}
+	return PartNotPlaced
+}
+
+func mcpKindWord(k atb.MCPKind, env int) string {
+	switch k {
+	case atb.MCPStdio:
+		if env > 0 {
+			return "token"
+		}
+		return "local"
+	case atb.MCPBearer:
+		return "token"
+	case atb.MCPOAuth, atb.MCPHTTP:
+		return "remote"
+	}
+	return "local"
+}
+
+func loginKindWord(k atb.LoginKind) string {
+	switch k {
+	case atb.LoginCommand:
+		return "tool"
+	case atb.LoginOAuth:
+		return "oauth"
+	case atb.LoginEnv:
+		return "token"
+	}
+	return ""
+}
+
+func loginStateWord(s atb.LoginState) string {
+	switch s {
+	case atb.LoginOK:
+		return LoginLoggedIn
+	case atb.LoginNeeded:
+		return LoginNeeds
+	case atb.LoginEnded:
+		return LoginExpired
+	}
+	return LoginUnknown
 }
 
 func stepState(a atb.Action) string {

@@ -2150,3 +2150,23 @@ func TestTemplateJobPatch(t *testing.T) {
 		t.Fatalf("add = %+v", add)
 	}
 }
+
+func TestBuildToolLoginLogoutEnv(t *testing.T) {
+	t.Parallel()
+	if r := BuildToolLogin("slack-cli"); r.Method != "POST" || r.Path != "/v1/tools/slack-cli/login" || r.Body != nil {
+		t.Fatalf("login %+v", r)
+	}
+	if r := BuildToolLogout("@scope/tool"); r.Method != "POST" || r.Path != "/v1/tools/@scope%2Ftool/logout" {
+		t.Fatalf("logout %+v", r)
+	}
+	r := BuildToolEnvSet("slack-cli", "SLACK_TOKEN", "tok")
+	if r.Method != "PUT" || r.Path != "/v1/tools/slack-cli/env/SLACK_TOKEN" {
+		t.Fatalf("env set %+v", r)
+	}
+	if body, _ := r.Body.(map[string]any); body["value"] != "tok" {
+		t.Fatalf("env body %+v", r.Body)
+	}
+	if r := BuildToolEnvRemove("slack-cli", "SLACK_TOKEN"); r.Method != "DELETE" || r.Path != "/v1/tools/slack-cli/env/SLACK_TOKEN" {
+		t.Fatalf("env remove %+v", r)
+	}
+}

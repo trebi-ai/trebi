@@ -19,6 +19,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/secrets"
+	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -225,6 +226,9 @@ func (s *Service) FinishLogin(ctx context.Context, ret LoginReturn) (LoginResult
 	}
 	of := f.oauthFlow()
 	res := LoginResult{ID: f.Instance, Title: s.titleOf(f.Instance)}
+	if tool := f.toolName(); tool != "" {
+		res = LoginResult{Title: tool}
+	}
 	return res, s.completeOAuth(ctx, f, of, res.Title, ret)
 }
 
@@ -520,7 +524,11 @@ func (s *Service) completeOAuth(ctx context.Context, f *Flow, of *mcpauth.Flow, 
 		return loginError(msg)
 	}
 	f.finish(protocol.AuthDoneParams{FlowID: f.ID, OK: true})
-	s.emitConnector("connector.auth.completed", f.Instance, nil)
+	if tool := f.toolName(); tool != "" {
+		s.emitTool(tool)
+	} else {
+		s.emitConnector("connector.auth.completed", f.Instance, nil)
+	}
 	return nil
 }
 
@@ -536,6 +544,117 @@ func (s *Service) logoutOAuth(ctx context.Context, r Resolved) error {
 	}
 	s.emitConnector("connector.updated", r.ID, nil)
 	return nil
+}
+
+// LoginStart is the first step of the login of a tool. URL is the login page
+// when the login goes through the browser; Flow names an open adapter flow.
+type LoginStart struct {
+	URL  string `json:"url,omitempty"`
+	Flow string `json:"flow,omitempty"`
+	Done bool   `json:"done"`
+}
+
+// emitTool announces a change of the login of a tool.
+func (s *Service) emitTool(tool string) {
+	if _, err := s.st.Append(context.Background(), store.BusEvent{
+		Topic: "tool.updated", Entity: "tool", EntityID: tool, Action: "updated",
+	}); err != nil {
+		s.log.Warn("bus append", "topic", "tool.updated", "error", err)
+	}
+}
+
+// BeginToolLogin starts the OAuth login of a tool at url and gives the login
+// page. It uses the same store, return page, and Finish as a connection.
+func (s *Service) BeginToolLogin(ctx context.Context, tool, url string) (LoginStart, error) {
+	if s.oauth == nil {
+		return LoginStart{}, ErrNoOAuth
+	}
+	key, err := mcpauth.KeyFor(url)
+	if err != nil {
+		return LoginStart{}, err
+	}
+	ret, note := s.returnAddr(ctx, "")
+	login := mcpauth.Login{Key: key, Tool: tool, URL: url}
+	of, err := s.oauth.Begin(ctx, login, ret)
+	if err != nil {
+		return LoginStart{}, oauthError(tool, err)
+	}
+	f := s.flow(tool, "oauth_"+strings.ToLower(ulid.Make().String()), true)
+	f.setTool(tool)
+	f.setOAuth(of)
+	s.mu.Lock()
+	s.oauthStates[of.State] = f
+	s.mu.Unlock()
+	f.setStep(protocol.Step{
+		Kind:      protocol.StepURL,
+		URL:       of.AuthURL,
+		Message:   cmp.Or(note, "Log in to "+tool+" in the browser. Trebi finishes the login when the browser comes back."),
+		ExpiresAt: of.Expires.UTC().Format(time.RFC3339),
+		Fields:    []protocol.StepField{{Name: "code", Label: "Paste the address from the browser", Help: pasteHelp}},
+	}, true)
+	return LoginStart{URL: of.AuthURL, Flow: f.ID}, nil
+}
+
+// ToolConnector returns the connection whose program is the tool name.
+func (s *Service) ToolConnector(tool string) (Connection, bool) {
+	for _, c := range s.snapshot() {
+		r, err := s.Resolve(c.ID, "")
+		if err == nil && r.Manifest.Install != nil && r.Manifest.Install.Bin == tool {
+			return c, true
+		}
+	}
+	return Connection{}, false
+}
+
+// ToolLogin starts the connector login of the connector whose program is the
+// tool. ok is false when no connector has that program.
+func (s *Service) ToolLogin(ctx context.Context, tool string) (LoginStart, bool, error) {
+	c, ok := s.ToolConnector(tool)
+	if !ok {
+		return LoginStart{}, false, nil
+	}
+	f, err := s.Login(ctx, c.ID, "")
+	if err != nil {
+		return LoginStart{}, true, err
+	}
+	cur := f.Current()
+	out := LoginStart{Flow: f.ID}
+	if cur.Step != nil {
+		out.URL = cur.Step.URL
+	}
+	out.Done = cur.Done != nil
+	return out, true, nil
+}
+
+// ToolLogout logs out the connector whose program is the tool. ok is false
+// when no connector has that program.
+func (s *Service) ToolLogout(ctx context.Context, tool string) (bool, error) {
+	c, ok := s.ToolConnector(tool)
+	if !ok {
+		return false, nil
+	}
+	return true, s.Logout(ctx, c.ID)
+}
+
+// ToolLoginPlace says where the login of a tool lives: "tool" in the home of
+// the tool, or "trebi" in the state folder of Trebi. A tool with no connector
+// keeps its login in the tool.
+func (s *Service) ToolLoginPlace(tool string) string {
+	c, ok := s.ToolConnector(tool)
+	if !ok {
+		return "tool"
+	}
+	r, err := s.Resolve(c.ID, "")
+	if err != nil {
+		return "tool"
+	}
+	if r.OwnLogin() {
+		return "trebi"
+	}
+	if p := s.procByName(r.ID); p != nil && slices.Contains(p.snapshot().features(), protocol.FeatureLoginHome) {
+		return "tool"
+	}
+	return "trebi"
 }
 
 // LogoutMessage is the note of a finished logout. A machine login also logs

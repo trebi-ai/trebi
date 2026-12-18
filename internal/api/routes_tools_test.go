@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,9 +19,11 @@ import (
 	tbh "github.com/trebi-ai/agent-toolbed/harness"
 	"github.com/trebi-ai/agent-toolbed/manager"
 	"github.com/trebi-ai/agent-toolbed/mcpauth"
+	mcpauthtest "github.com/trebi-ai/agent-toolbed/mcpauth/mcpauthtest"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/api"
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/toolbed"
@@ -32,9 +35,67 @@ import (
 type routeBed struct {
 	rows     []atb.Row
 	noSource []string
+	declared map[string]atb.Declared
+	skills   []atb.SkillRow
+	which    map[string]atb.WhichMCP
+	logins   *routeLogins
 }
 
-func (b *routeBed) Lookup(name string) (atb.Declared, bool) { return atb.Declared{Name: name}, false }
+func (b *routeBed) Lookup(name string) (atb.Declared, bool) {
+	d, ok := b.declared[name]
+	return d, ok
+}
+
+func (b *routeBed) SkillList(context.Context, atb.SkillListOptions) ([]atb.SkillRow, error) {
+	return b.skills, nil
+}
+
+func (b *routeBed) WhichMCP(_ context.Context, name string) (atb.WhichMCP, error) {
+	return b.which[name], nil
+}
+
+func (b *routeBed) MCPServers(context.Context, atb.MCPServersOptions) ([]atb.MCPServer, error) {
+	return nil, nil
+}
+
+func (b *routeBed) Logins() toolbed.LoginBed {
+	if b.logins == nil {
+		return nil
+	}
+	return b.logins
+}
+
+type routeLogins struct {
+	statuses  []atb.MCPStatus
+	env       map[string]string
+	loggedOut []string
+}
+
+func (l *routeLogins) MCPStatus(context.Context, []string) ([]atb.MCPStatus, error) {
+	return l.statuses, nil
+}
+
+func (l *routeLogins) Login(context.Context, atb.LoginOptions) ([]atb.LoginResult, error) {
+	return nil, nil
+}
+
+func (l *routeLogins) Logout(_ context.Context, tool string) error {
+	l.loggedOut = append(l.loggedOut, tool)
+	return nil
+}
+
+func (l *routeLogins) SetEnv(_ context.Context, tool, name, value string) error {
+	if l.env == nil {
+		l.env = map[string]string{}
+	}
+	l.env[tool+"/"+name] = value
+	return nil
+}
+
+func (l *routeLogins) DeleteEnv(_ context.Context, tool, name string) error {
+	delete(l.env, tool+"/"+name)
+	return nil
+}
 
 func (b *routeBed) List(context.Context, atb.ListOptions) ([]atb.Row, error) { return b.rows, nil }
 
@@ -72,24 +133,10 @@ func (b *routeBed) Owners(context.Context, []string, []string) (map[string][]man
 	return nil, nil
 }
 
-func (b *routeBed) SkillList(context.Context, atb.SkillListOptions) ([]atb.SkillRow, error) {
-	return nil, nil
-}
-
 func (b *routeBed) LayerTools(string) []string { return nil }
 
 func (b *routeBed) SkillsFor(context.Context, []string) ([]atb.SkillRow, error) {
-	return nil, nil
-}
-
-func (b *routeBed) MCPServers(context.Context, atb.MCPServersOptions) ([]atb.MCPServer, error) {
-	return nil, nil
-}
-
-func (b *routeBed) Logins() *atb.Logins { return nil }
-
-func (b *routeBed) WhichMCP(context.Context, string) (atb.WhichMCP, error) {
-	return atb.WhichMCP{}, atb.ErrNotFound
+	return b.skills, nil
 }
 
 func (b *routeBed) FoundMCP(context.Context) ([]tbh.FoundMCP, error) { return nil, nil }
@@ -425,6 +472,125 @@ func TestToolAskRoutes(t *testing.T) {
 	if code, body, _ := doJSON(t, "POST", base+"/v1/tools/asks/nope/dismiss", nil); code != 404 {
 		t.Fatalf("dismiss missing %d %v", code, body)
 	}
+}
+
+func TestToolLoginOAuth(t *testing.T) {
+	srv := mcpauthtest.New(t, mcpauthtest.Options{DCR: true})
+	bed := &routeBed{
+		rows: []atb.Row{{Name: "granola-mcp", Status: atb.StatusPresent, MCP: atb.MCPOAuth}},
+		declared: map[string]atb.Declared{"granola-mcp": {Name: "granola-mcp",
+			Spec: atb.ToolSpec{MCP: &atb.MCPSpec{URL: srv.MCPURL(), Auth: atb.MCPAuthOAuth}}}},
+		logins: &routeLogins{},
+	}
+	_, _, base := startToolBedServer(t, bed)
+	code, body, _ := doJSON(t, "POST", base+"/v1/tools/granola-mcp/login", nil)
+	loginURL, _ := body["url"].(string)
+	if code != 200 || loginURL == "" {
+		t.Fatalf("login = %d %v", code, body)
+	}
+	ret, err := srv.Authorize(loginURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.Get(base + "/login/done?" + ret.RawQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(page), "You are logged in to granola-mcp") {
+		t.Fatalf("return = %d %s", resp.StatusCode, page)
+	}
+	// The file store of the temporary folder gets the token.
+	store, err := mcpauth.OpenStore(atb.NewHome(home.ToolbedDir()).MCPAuth(), mcpauth.StoreOptions{Path: os.Getenv("PATH")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := mcpauth.KeyFor(srv.MCPURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := mcpauth.NewClient(store, nil, mcpauth.Config{})
+	if st, err := client.Status(key); err != nil || !st.LoggedIn {
+		t.Fatalf("token status = %+v err %v", st, err)
+	}
+	// A second return is not open any more.
+	if resp, err = http.Get(base + "/login/done?" + ret.RawQuery); err != nil {
+		t.Fatal(err)
+	}
+	page, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 404 || !strings.Contains(string(page), "This login is not open") {
+		t.Fatalf("second return = %d %s", resp.StatusCode, page)
+	}
+}
+
+func TestToolLoginNeedsTerminal(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	bed := &routeBed{
+		rows: []atb.Row{{Name: "himalaya", Version: "1.2.0", Path: "/bin/himalaya", Status: atb.StatusPresent}},
+		declared: map[string]atb.Declared{"himalaya": {Name: "himalaya",
+			Spec: atb.ToolSpec{Login: []string{"sh", "-c", "touch " + marker}}}},
+		logins: &routeLogins{},
+	}
+	_, _, base := startToolBedServer(t, bed)
+	code, body, _ := doJSON(t, "POST", base+"/v1/tools/himalaya/login", nil)
+	msg, _ := body["error"].(map[string]any)["message"].(string)
+	if code != 409 || errCode(body) != "conflict" || msg != "Log in from a terminal with toolbed login himalaya" {
+		t.Fatalf("login = %d %v", code, body)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("login command ran: %v", err)
+	}
+}
+
+func TestToolEnvSetNeverEchoes(t *testing.T) {
+	bed := &routeBed{
+		rows: []atb.Row{{Name: "slack-cli", Version: "1.4.2", Path: "/bin/slack-cli", Status: atb.StatusPresent, MCP: atb.MCPStdio}},
+		declared: map[string]atb.Declared{"slack-cli": {Name: "slack-cli",
+			Spec: atb.ToolSpec{MCP: &atb.MCPSpec{Command: []string{"slack-cli", "mcp"}, Env: []string{"SLACK_TOKEN"}}}}},
+		logins: &routeLogins{},
+	}
+	s, _, base := startToolBedServer(t, bed)
+	const value = "xoxb-do-not-echo"
+	code, body, _ := doJSON(t, "PUT", base+"/v1/tools/slack-cli/env/SLACK_TOKEN", map[string]any{"value": value})
+	raw, _ := json.Marshal(body)
+	if code != 200 || strings.Contains(string(raw), value) || bed.logins.env["slack-cli/SLACK_TOKEN"] != value {
+		t.Fatalf("set = %d %s env %v", code, body, bed.logins.env)
+	}
+	code, body, _ = doJSON(t, "GET", base+"/v1/tools/slack-cli", nil)
+	raw, _ = json.Marshal(body)
+	login, _ := body["login"].(map[string]any)
+	if code != 200 || login["kind"] != "token" || strings.Contains(string(raw), value) {
+		t.Fatalf("get = %d %s", code, body)
+	}
+	if code, body, _ = doJSON(t, "PUT", base+"/v1/tools/slack-cli/env/OTHER", map[string]any{"value": "x"}); code != 400 || errCode(body) != "validation" {
+		t.Fatalf("bad key = %d %v", code, body)
+	}
+	// /mcp refuses a raw value and a value_file.
+	reg := tools.NewRegistry(s)
+	if res := reg.Call(t.Context(), "tool", "env_set", tools.Input{"name": "slack-cli", "key": "SLACK_TOKEN", "value": value}); res.Status != 400 || !strings.Contains(string(res.Body), "do not send the value") {
+		t.Fatalf("mcp raw value = %+v %s", res, res.Body)
+	}
+	path := filepath.Join(t.TempDir(), "token.txt")
+	if err := os.WriteFile(path, []byte("tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := reg.Call(t.Context(), "tool", "env_set", tools.Input{"name": "slack-cli", "key": "SLACK_TOKEN", "value_file": path}); res.Status != 400 || !strings.Contains(string(res.Body), "value_file works only") {
+		t.Fatalf("mcp remote value_file = %+v %s", res, res.Body)
+	}
+	if code, body, _ = doJSON(t, "DELETE", base+"/v1/tools/slack-cli/env/SLACK_TOKEN", nil); code != 200 {
+		t.Fatalf("remove = %d %v", code, body)
+	}
+}
+
+func startToolBedServer(t *testing.T, bed *routeBed) (*api.Server, *toolbed.Service, string) {
+	t.Helper()
+	var st *store.Store
+	s, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
+	_ = st
+	tb := s.SetToolbed(toolbed.Options{Home: home.ToolbedDir(), Strict: true, Path: "/usr/bin", Open: bed.open})
+	return s, tb, base
 }
 
 func startToolServer(t *testing.T) (*toolbed.Service, *store.Store, string) {

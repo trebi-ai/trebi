@@ -332,3 +332,36 @@ func TestMCPStatus(t *testing.T) {
 		t.Errorf("json passthrough: %v %q", err, out)
 	}
 }
+
+// The bridge also reads value_file for a tool env set and sends the PUT
+// itself, so /mcp never gets the value or the path.
+func TestMCPServeToolEnvValueFileAsPut(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "token.txt")
+	if err := os.WriteFile(path, []byte("xoxb-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got request.HTTPRequest
+	bridge := newMCPBridge(mcpclient.Target{})
+	bridge.envPut = func(r request.HTTPRequest) ([]byte, error) {
+		got = r
+		return []byte(`{"name":"slack-cli","login":{"kind":"token","state":"logged_in"}}`), nil
+	}
+	msg := fmt.Sprintf(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"tool","arguments":{"action":"env_set","input":{"name":"slack-cli","key":"SLACK_TOKEN","value_file":%q}}}}`, path)
+	reply, handled, err := bridge.secretFileCall([]byte(msg))
+	if err != nil || !handled {
+		t.Fatalf("handled=%v err=%v", handled, err)
+	}
+	body, _ := got.Body.(map[string]any)
+	if got.Method != "PUT" || got.Path != "/v1/tools/slack-cli/env/SLACK_TOKEN" || body["value"] != "xoxb-secret" {
+		t.Fatalf("request %+v", got)
+	}
+	if strings.Contains(string(reply), "xoxb-secret") || strings.Contains(string(reply), "token.txt") {
+		t.Fatalf("reply leaks the value: %s", reply)
+	}
+	// A raw value passes through for the daemon to refuse.
+	raw := `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"tool","arguments":{"action":"env_set","input":{"name":"slack-cli","key":"SLACK_TOKEN","value":"raw","value_file":"/x"}}}}`
+	if _, handled, _ = bridge.secretFileCall([]byte(raw)); handled {
+		t.Fatal("raw value was handled by the bridge")
+	}
+}

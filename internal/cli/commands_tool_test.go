@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -31,7 +33,8 @@ func TestToolCommands(t *testing.T) {
 	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
 
 	out, err := runCLI(t, client, "tool", "ls")
-	if err != nil || !strings.Contains(out, "ffmpeg") || !strings.Contains(out, "8.1.1") || !strings.Contains(out, "outside Trebi: off") {
+	if err != nil || !strings.Contains(out, "ffmpeg") || !strings.Contains(out, "8.1.1") || !strings.Contains(out, "outside Trebi: off") ||
+		!strings.Contains(out, "SKILL") || !strings.Contains(out, "MCP") || !strings.Contains(out, "LOGIN") {
 		t.Fatalf("ls: %v\n%s", err, out)
 	}
 	cases := []struct {
@@ -52,6 +55,9 @@ func TestToolCommands(t *testing.T) {
 		{[]string{"tool", "need", "rm", "jq", "-w", "ws1"}, call{"DELETE", "/v1/workspaces/ws1/tools/jq", ""}},
 		{[]string{"tool", "ask", "add", "ta_1"}, call{"POST", "/v1/tools/asks/ta_1/add", ""}},
 		{[]string{"tool", "ask", "dismiss", "ta_1", "--json"}, call{"POST", "/v1/tools/asks/ta_1/dismiss", ""}},
+		{[]string{"tool", "login", "himalaya"}, call{"POST", "/v1/tools/himalaya/login", ""}},
+		{[]string{"tool", "logout", "himalaya"}, call{"POST", "/v1/tools/himalaya/logout", ""}},
+		{[]string{"tool", "env", "rm", "slack-cli", "SLACK_TOKEN"}, call{"DELETE", "/v1/tools/slack-cli/env/SLACK_TOKEN", ""}},
 	}
 	for _, tc := range cases {
 		calls = nil
@@ -65,6 +71,17 @@ func TestToolCommands(t *testing.T) {
 		if got.method != tc.want.method || got.path != tc.want.path || !sameJSON(got.body, tc.want.body) {
 			t.Fatalf("%v: got %+v, want %+v", tc.args, got, tc.want)
 		}
+	}
+	valueFile := filepath.Join(t.TempDir(), "token.txt")
+	if err := os.WriteFile(valueFile, []byte("xoxb-tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls = nil
+	if out, err := runCLI(t, client, "tool", "env", "set", "slack-cli", "SLACK_TOKEN", "--value-file", valueFile); err != nil {
+		t.Fatalf("env set: %v\n%s", err, out)
+	}
+	if got := calls[len(calls)-1]; got.method != "PUT" || got.path != "/v1/tools/slack-cli/env/SLACK_TOKEN" || !sameJSON(got.body, `{"value":"xoxb-tok"}`) {
+		t.Fatalf("env set call %+v", got)
 	}
 	if _, err := runCLI(t, client, "tool", "hooks", "--on", "--off"); err == nil {
 		t.Fatal("hooks --on --off passed")
