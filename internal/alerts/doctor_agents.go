@@ -37,6 +37,11 @@ type ActionsChecker interface {
 	ActionsSupported(ctx context.Context, harness, runtime string, hasMCP bool) error
 }
 
+// MCPFinder reads the MCP servers of the installed harness configs.
+type MCPFinder interface {
+	FoundMCP(ctx context.Context) ([]harness.MCPServer, error)
+}
+
 // CollectAgentDoctorFindings checks agent-only optional configuration against
 // the machine state: installed skills, configured MCP servers, and recent
 // writes outside an agent folder. Findings are advisory where plan A.8 says
@@ -44,11 +49,15 @@ type ActionsChecker interface {
 // checks.
 // A nil sk builds a skills service for this walk.
 func CollectAgentDoctorFindings(st *store.Store, sk *skills.Service, actions ActionsChecker, cfg *config.Config) []DoctorFinding {
+	return collectAgentDoctorFindings(st, sk, actions, cfg, nil)
+}
+
+func collectAgentDoctorFindings(st *store.Store, sk *skills.Service, actions ActionsChecker, cfg *config.Config, finder MCPFinder) []DoctorFinding {
 	if st == nil {
 		return []DoctorFinding{}
 	}
 	out := make([]DoctorFinding, 0)
-	out = append(out, agentKitFindings(st, sk, actions)...)
+	out = append(out, agentKitFindingsWithFinder(st, sk, actions, finder)...)
 	out = append(out, templatePackageFindings(context.Background(), st)...)
 	out = append(out, templateUpdateFindings(context.Background(), st)...)
 	out = append(out, agentWriteFindings(context.Background(), st.DB())...)
@@ -60,6 +69,10 @@ func CollectAgentDoctorFindings(st *store.Store, sk *skills.Service, actions Act
 }
 
 func agentKitFindings(st *store.Store, sk *skills.Service, actions ActionsChecker) []DoctorFinding {
+	return agentKitFindingsWithFinder(st, sk, actions, nil)
+}
+
+func agentKitFindingsWithFinder(st *store.Store, sk *skills.Service, actions ActionsChecker, finder MCPFinder) []DoctorFinding {
 	ctx := context.Background()
 	var findings []DoctorFinding
 	// The connectors doctor reports each folder that does not load.
@@ -90,9 +103,11 @@ func agentKitFindings(st *store.Store, sk *skills.Service, actions ActionsChecke
 		findings = append(findings, skillOverwriteFindings(snap)...)
 	}
 	inherited := map[string]bool{}
-	if userHome, err := os.UserHomeDir(); err == nil {
-		for _, server := range harness.DiscoverMCP(userHome, nil) {
-			inherited[server.Name] = true
+	if finder != nil {
+		if servers, err := finder.FoundMCP(ctx); err == nil {
+			for _, server := range servers {
+				inherited[server.Name] = true
+			}
 		}
 	}
 

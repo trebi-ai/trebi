@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
-	agentwire "github.com/trebi-ai/agent-wire"
+	tbh "github.com/trebi-ai/agent-toolbed/harness"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -39,7 +39,32 @@ const (
 	ProvenanceInherited Provenance = "inherited"
 	// ProvenanceAgent is a skill that an agent or a job run made.
 	ProvenanceAgent Provenance = "agent"
+	// ProvenanceToolbed is a skill that toolbed keeps.
+	ProvenanceToolbed Provenance = "toolbed"
 )
+
+// Placer is the seam that puts a global skill into the harness skill folders
+// through toolbed.
+type Placer interface {
+	PlaceSkill(ctx context.Context, name, dir string, harnesses []tbh.ID) error
+	UnplaceSkill(ctx context.Context, name string) error
+	SkillPlacement(ctx context.Context, name string) (map[tbh.ID]bool, error)
+}
+
+// ExternalSkill is one skill that toolbed keeps outside the Trebi layer.
+type ExternalSkill struct {
+	Name    string
+	Dir     string
+	Source  string
+	Layer   string
+	Hash    string
+	Version string
+}
+
+// ToolbedSource gives the skills that toolbed keeps.
+type ToolbedSource interface {
+	ExternalSkills(ctx context.Context) ([]ExternalSkill, error)
+}
 
 // SkillRequirement is a structured requires entry (B12).
 type SkillRequirement struct {
@@ -89,6 +114,8 @@ type Service struct {
 	userHome string // empty: skip inherited discovery (tests)
 	owners   Owners // nil: global skills only
 	folders  *folderCache
+	placer   Placer
+	toolbed  ToolbedSource
 }
 
 // ErrPrecondition is If-Match / hash mismatch.
@@ -106,9 +133,11 @@ var ErrManaged = errors.New("managed skill: remove the connector instead")
 // ErrArchived is a change that an archived skill does not take.
 var ErrArchived = errors.New("skill archived")
 
-// ErrSharedFolder is a harness skills folder that leaves the Trebi home.
-// Trebi does not write into a folder of the user or remove its entries.
-var ErrSharedFolder = errors.New("this app shares its skills folder with your own setup; Trebi does not change it")
+// ErrToolbed is a write against a skill that toolbed keeps.
+var ErrToolbed = errors.New("Change this skill in your toolbed file or with the toolbed command")
+
+// ErrToolsNotReady is a harness placement request with no toolbed seam wired.
+var ErrToolsNotReady = errors.New("tools are not ready")
 
 // A skill name is one directory name under a skills folder.
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -130,6 +159,18 @@ func New(st *store.Store) *Service { return &Service{st: st, folders: newFolderC
 // WithUserHome sets the home scanned for inherited skills. Empty skips.
 func (s *Service) WithUserHome(dir string) *Service {
 	s.userHome = dir
+	return s
+}
+
+// WithPlacer wires the toolbed placement seam.
+func (s *Service) WithPlacer(p Placer) *Service {
+	s.placer = p
+	return s
+}
+
+// WithToolbed wires the toolbed skills source.
+func (s *Service) WithToolbed(t ToolbedSource) *Service {
+	s.toolbed = t
 	return s
 }
 
@@ -307,12 +348,21 @@ func (s *Service) Create(ctx context.Context, opts CreateOpts) (*Skill, error) {
 // Update replaces SKILL.md (If-Match via hash) and/or harness projection.
 // Harness links exist only for global skills.
 func (s *Service) Update(ctx context.Context, r Ref, skillMD, ifMatch string, harnesses map[string]bool) (*Skill, error) {
+	if r.Scope == ScopeGlobal && s.toolbed != nil {
+		if list, err := s.toolbed.ExternalSkills(ctx); err == nil {
+			for _, sk := range list {
+				if sk.Name == r.Name {
+					return nil, ErrToolbed
+				}
+			}
+		}
+	}
 	cur, err := s.Get(ctx, r, false)
 	if err != nil {
 		return nil, err
 	}
-	if cur.Provenance == ProvenanceInherited {
-		return nil, inheritedErr(cur)
+	if cur.Provenance == ProvenanceInherited || cur.Provenance == ProvenanceToolbed {
+		return nil, guard(cur)
 	}
 	if ifMatch != "" && ifMatch != cur.Hash {
 		return nil, fmt.Errorf("%w: hash mismatch", ErrPrecondition)
@@ -331,7 +381,10 @@ func (s *Service) Update(ctx context.Context, r Ref, skillMD, ifMatch string, ha
 		}
 	}
 	if harnesses != nil {
-		if err := applyProjection(r.Name, harnesses); err != nil {
+		if s.placer == nil {
+			return nil, ErrToolsNotReady
+		}
+		if err := s.placer.PlaceSkill(ctx, r.Name, cur.Path, onList(harnesses)); err != nil {
 			return nil, err
 		}
 	}
@@ -360,8 +413,8 @@ func (s *Service) Delete(ctx context.Context, r Ref) error {
 	if err := guard(cur); err != nil {
 		return err
 	}
-	if r.Scope == ScopeGlobal {
-		if err := applyProjection(r.Name, allHarnesses(false)); err != nil {
+	if r.Scope == ScopeGlobal && s.placer != nil {
+		if err := s.placer.UnplaceSkill(ctx, r.Name); err != nil {
 			return err
 		}
 	}
@@ -402,15 +455,21 @@ func (s *Service) Archive(ctx context.Context, r Ref, ifMatch string, now time.T
 	md := setFrontmatterKey(cur.SkillMD, keyArchivedAt, now.UTC().Format(time.RFC3339))
 	if r.Scope == ScopeGlobal {
 		var links []string
-		for h, on := range projectionState(r.Name) {
-			if on {
-				links = append(links, h)
+		if s.placer != nil {
+			if placed, err := s.placer.SkillPlacement(ctx, r.Name); err == nil {
+				for h, on := range placed {
+					if on {
+						links = append(links, string(h))
+					}
+				}
+			}
+			sort.Strings(links)
+			if err := s.placer.UnplaceSkill(ctx, r.Name); err != nil {
+				return nil, err
 			}
 		}
-		sort.Strings(links)
-		md = setFrontmatterKey(md, keyArchivedLinks, strings.Join(links, ","))
-		if err := applyProjection(r.Name, allHarnesses(false)); err != nil {
-			return nil, err
+		if len(links) > 0 {
+			md = setFrontmatterKey(md, keyArchivedLinks, strings.Join(links, ","))
 		}
 	}
 	return s.writeArchive(ctx, r, cur, md, true)
@@ -427,14 +486,14 @@ func (s *Service) Unarchive(ctx context.Context, r Ref, ifMatch string) (*Skill,
 	}
 	meta, _ := frontmatter(cur.SkillMD)
 	md := setFrontmatterKey(setFrontmatterKey(cur.SkillMD, keyArchivedAt, ""), keyArchivedLinks, "")
-	if r.Scope == ScopeGlobal {
-		links := map[string]bool{}
+	if r.Scope == ScopeGlobal && s.placer != nil {
+		var links []tbh.ID
 		for _, h := range strings.Split(meta[keyArchivedLinks], ",") {
-			if h = strings.TrimSpace(h); slices.Contains(harnessNames, h) {
-				links[h] = true
+			if id, err := tbh.ParseID(strings.TrimSpace(h)); err == nil && !slices.Contains(links, id) {
+				links = append(links, id)
 			}
 		}
-		if err := applyProjection(r.Name, links); err != nil {
+		if err := s.placer.PlaceSkill(ctx, r.Name, cur.Path, links); err != nil {
 			return nil, err
 		}
 	}
@@ -648,8 +707,29 @@ func guard(sk *Skill) error {
 		return inheritedErr(sk)
 	case ProvenanceConnector:
 		return ErrManaged
+	case ProvenanceToolbed:
+		return ErrToolbed
 	}
 	return nil
+}
+
+// onList gives the harness IDs of a requested harness map.
+func onList(harnesses map[string]bool) []tbh.ID {
+	var out []tbh.ID
+	for h, on := range harnesses {
+		if !on {
+			continue
+		}
+		id, err := tbh.ParseID(h)
+		if err != nil {
+			continue
+		}
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func inheritedErr(sk *Skill) error {
@@ -676,15 +756,74 @@ func (s *Service) unionInherited(out []Skill) []Skill {
 	for i, sk := range out {
 		byName[sk.Name] = i
 	}
+	toolbedSkills := s.toolbedSkills()
+	for _, es := range toolbedSkills {
+		if _, ok := byName[es.Name]; ok {
+			continue
+		}
+		byName[es.Name] = len(out)
+		out = append(out, s.skillFromToolbed(es))
+	}
 	for _, ds := range discovered {
+		if insideDir(ds.Path, filepath.Join(home.ToolbedDir(), "skills")) || insideDir(ds.Path, home.SkillsDir()) {
+			continue
+		}
 		if i, ok := byName[ds.Name]; ok {
 			out[i].Origins = ds.Origins
 			out[i].Injected = ds.Injected
 			continue
 		}
+		byName[ds.Name] = len(out)
 		out = append(out, *s.skillFromDiscovered(ds, false))
 	}
 	return out
+}
+
+func (s *Service) toolbedSkills() []ExternalSkill {
+	if s.toolbed == nil {
+		return nil
+	}
+	list, err := s.toolbed.ExternalSkills(context.Background())
+	if err != nil {
+		return nil
+	}
+	return list
+}
+
+func (s *Service) skillFromToolbed(es ExternalSkill) Skill {
+	md := harness.ReadSkillMD(es.Dir, s.userHome)
+	f, err := s.folders.read(es.Dir)
+	updated := time.Now().UTC()
+	if err == nil {
+		updated = f.modTime.UTC()
+	}
+	hash := es.Hash
+	if hash == "" {
+		hash = f.hash
+	}
+	return Skill{
+		Ref: GlobalRef(es.Name).String(), Name: es.Name, Scope: ScopeGlobal, Status: StatusActive,
+		Provenance: ProvenanceToolbed, Description: skillDescription(string(md)),
+		Version: cmpOr(es.Version, skillVersion(string(md))), UpdatedAt: updated, Hash: hash,
+		Path: es.Dir, Revision: 1, Scripts: f.scripts, Requires: parseRequires(string(md)),
+	}
+}
+
+// insideDir reports whether the resolved path p is inside dir.
+func insideDir(p, dir string) bool {
+	if p == "" || dir == "" {
+		return false
+	}
+	rp, err := realPath(p)
+	if err != nil {
+		return false
+	}
+	rd, err := realPath(dir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(rd, rp)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func (s *Service) mergeInheritedMeta(sk *Skill) {
@@ -703,8 +842,6 @@ func (s *Service) inheritedByName(name string) *harness.DiscoveredSkill {
 	return nil
 }
 
-// harnessNames are the harnesses that read projected global skills.
-var harnessNames = []string{"claude", "grok", "codex", "opencode", "opencode2", "gemini", "cursor", "pi"} //nolint:gochecknoglobals // fixed list, never mutated
 
 func (s *Service) skillFromDiscovered(ds harness.DiscoveredSkill, includeMD bool) *Skill {
 	mdBytes := harness.ReadSkillMD(ds.Path, s.userHome)
@@ -935,26 +1072,6 @@ func parseRequires(md string) []SkillRequirement {
 	return out
 }
 
-// harnessSkillsDir returns the skills folder in one harness home. The
-// agent-wire home layout owns the name.
-func harnessSkillsDir(h string) string {
-	for _, f := range agentwire.HomeFiles(agentwire.Harness(h)) {
-		if f.Key == "skills" && f.Home != "" {
-			return f.Home
-		}
-	}
-	return "skills"
-}
-
-func projectionState(name string) map[string]bool {
-	src := filepath.Join(home.SkillsDir(), name)
-	out := map[string]bool{}
-	for _, h := range harnessNames {
-		link := filepath.Join(home.HarnessDir(h), harnessSkillsDir(h), name)
-		out[h] = isProjectionLink(link, src)
-	}
-	return out
-}
 
 // realPath resolves symlinks in p and keeps a missing tail, so a folder that
 // does not exist yet still resolves through its existing parents.
@@ -993,91 +1110,7 @@ func realPath(p string) (string, error) {
 	return "", os.ErrInvalid
 }
 
-// insideBase reports whether the real path of p stays inside home.Base. A
-// path that cannot be resolved counts as outside, so no write goes through.
-func insideBase(p string) bool {
-	base, err := realPath(home.Base())
-	if err != nil {
-		return false
-	}
-	real, err := realPath(p)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(base, real)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
 
-// projectionTarget gives the absolute target of the symlink at link.
-func projectionTarget(link string) (string, bool) {
-	st, err := os.Lstat(link)
-	if err != nil || st.Mode()&os.ModeSymlink == 0 {
-		return "", false
-	}
-	target, err := os.Readlink(link)
-	if err != nil {
-		return "", false
-	}
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(filepath.Dir(link), target)
-	}
-	return filepath.Clean(target), true
-}
-
-// isProjectionLink reports whether link points at src.
-func isProjectionLink(link, src string) bool {
-	target, ok := projectionTarget(link)
-	if !ok {
-		return false
-	}
-	if target == filepath.Clean(src) {
-		return true
-	}
-	realTarget, errT := filepath.EvalSymlinks(target)
-	realSrc, errS := filepath.EvalSymlinks(src)
-	return errT == nil && errS == nil && realTarget == realSrc
-}
-
-// removeProjection removes link only when it points at src.
-func removeProjection(link, src string) {
-	if isProjectionLink(link, src) {
-		_ = os.Remove(link)
-	}
-}
-
-func applyProjection(name string, harnesses map[string]bool) error {
-	src := filepath.Join(home.SkillsDir(), name)
-	// Refuse a shared folder before any harness changes, so the map order
-	// cannot leave a partial projection.
-	for h, on := range harnesses {
-		if !on {
-			continue
-		}
-		dstDir := filepath.Join(home.HarnessDir(h), harnessSkillsDir(h))
-		if !insideBase(dstDir) {
-			return ErrSharedFolder
-		}
-	}
-	for h, on := range harnesses {
-		dstDir := filepath.Join(home.HarnessDir(h), harnessSkillsDir(h))
-		if !insideBase(dstDir) {
-			continue // a shared folder is never written or removed
-		}
-		dst := filepath.Join(dstDir, name)
-		if on {
-			if err := os.MkdirAll(dstDir, 0o755); err != nil {
-				return err
-			}
-			removeProjection(dst, src)
-			if err := os.Symlink(src, dst); err != nil {
-				return err
-			}
-		} else {
-			removeProjection(dst, src)
-		}
-	}
-	return nil
-}
 
 // Source names where a skill comes from, so a refresh can pull it again.
 type Source struct {
@@ -1292,7 +1325,15 @@ func (s *Service) load(ctx context.Context, r Ref, o Owner, includeMD bool) (*Sk
 		Requires:    parseRequires(string(mdBytes)),
 	}
 	if r.Scope == ScopeGlobal {
-		sk.Harnesses = projectionState(r.Name)
+		harnesses := map[string]bool{}
+		if s.placer != nil {
+			if placed, err := s.placer.SkillPlacement(ctx, r.Name); err == nil {
+				for h, on := range placed {
+					harnesses[string(h)] = on
+				}
+			}
+		}
+		sk.Harnesses = harnesses
 	} else {
 		owner := o
 		sk.Owner = &owner

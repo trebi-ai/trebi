@@ -55,7 +55,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/onboarding"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/pauses"
-	"github.com/trebi-ai/trebi/internal/platform"
 	"github.com/trebi-ai/trebi/internal/proposals"
 	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/registry"
@@ -178,7 +177,7 @@ type Server struct {
 	mcpHTTP    http.Handler
 	// mcpClients writes the settings of the AI apps on this machine. exe is
 	// the trebi path that a stdio entry runs.
-	mcpClients *mcpclient.Installer
+
 	exe        string
 
 	ext          ext.Set
@@ -211,9 +210,6 @@ type Options struct {
 	Restarter DaemonRestarter
 	// Elements holds the embedded trebi-elements builds. Nil serves none.
 	Elements *elements.Library
-	// MCPClients writes the settings of the AI apps. Nil builds one for the
-	// user home of this machine. Tests inject one over a temporary home.
-	MCPClients *mcpclient.Installer
 }
 
 // New builds an API server.
@@ -347,6 +343,9 @@ func New(st *store.Store, opts Options) *Server {
 	toolsCfg, _ := config.Load()
 	s.toolbed = toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: toolsCfg != nil && toolsCfg.Toolbed.Strict(),
 		Path: os.Getenv("PATH"), Build: Version}).WithWorkspaces(ws).WithRuns(r).WithAlerts(s.alerts)
+	sk.WithPlacer(s.toolbed).WithToolbed(s.toolbed)
+	conn.WithMCPFinder(s.toolbed)
+	s.alerts.WithMCPFinder(s.toolbed)
 	r.WithTools(s.toolbed)
 	r.SetParker(runs.NewParker(r, l, s.requests, s.chains, artifacts.NewRunGate(s.artifacts, r, s.alerts), toolbed.NewGate(s.toolbed), runs.NewRestartGate(r)))
 	s.connectors.WithInstall(connectors.InstallConfig{Catalog: s.catalog, GitHub: gh})
@@ -360,16 +359,6 @@ func New(st *store.Store, opts Options) *Server {
 	s.operations().Register(s.outbox)
 	s.toolsReg = tools.NewRegistry(s)
 	s.exe, _ = mcpclient.RunningExe() //nolint:errcheck // an empty path makes the Claude Desktop add fail
-	s.mcpClients = opts.MCPClients
-	if s.mcpClients == nil {
-		userHome := harness.UserHome()
-		s.mcpClients = mcpclient.NewInstaller(mcpclient.Options{
-			Home:       userHome,
-			ConfigHome: os.Getenv("XDG_CONFIG_HOME"),
-			Path:       platform.UserPath(userHome, os.Getenv("PATH")),
-			Locator:    agentcli.HarnessLocator{},
-		})
-	}
 	s.buildAssistantStack(opts.FilesMaxBytes)
 	s.mcpHTTP = s.newMCPHandler()
 	return s

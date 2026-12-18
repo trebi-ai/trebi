@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/trebi-ai/trebi/internal/runs"
 )
 
 // viewTTL is how long a launch uses a tool view that an earlier launch made.
@@ -23,10 +25,11 @@ type viewCache struct {
 }
 
 type viewRow struct {
-	done chan struct{}
-	dir  string
-	err  error
-	at   time.Time
+	done   chan struct{}
+	dir    string
+	skills []runs.ToolSkill
+	err    error
+	at     time.Time
 }
 
 func newViewCache(now func() time.Time) *viewCache {
@@ -42,27 +45,36 @@ func viewKey(workDir, wsFile string, needs []string) string {
 // get gives the view of key, from the cache or from build. An error is not
 // kept.
 func (c *viewCache) get(key string, build func() (string, error)) (string, error) {
+	dir, _, err := c.getSkills(key, func() (string, []runs.ToolSkill, error) {
+		d, err := build()
+		return d, nil, err
+	})
+	return dir, err
+}
+
+// getSkills gives the view and the tool skills of key in one cached open.
+func (c *viewCache) getSkills(key string, build func() (string, []runs.ToolSkill, error)) (string, []runs.ToolSkill, error) {
 	c.mu.Lock()
 	if r, ok := c.rows[key]; ok {
 		select {
 		case <-r.done:
 			if r.err == nil && c.now().Sub(r.at) < viewTTL {
 				c.mu.Unlock()
-				return r.dir, nil
+				return r.dir, r.skills, nil
 			}
 		default:
 			c.mu.Unlock()
 			<-r.done
-			return r.dir, r.err
+			return r.dir, r.skills, r.err
 		}
 	}
 	r := &viewRow{done: make(chan struct{})}
 	c.rows[key] = r
 	c.mu.Unlock()
-	r.dir, r.err = build()
+	r.dir, r.skills, r.err = build()
 	r.at = c.now()
 	close(r.done)
-	return r.dir, r.err
+	return r.dir, r.skills, r.err
 }
 
 func (c *viewCache) clear() {

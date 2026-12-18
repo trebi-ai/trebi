@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	tbh "github.com/trebi-ai/agent-toolbed/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -148,20 +149,19 @@ func TestSkillArchiveRefusesInherited(t *testing.T) {
 
 func TestSkillArchiveGlobalLinks(t *testing.T) {
 	e := newArchiveEnv(t)
+	p := &fakeSkillsPlacer{}
+	e.svc.WithPlacer(p)
 	ref := skills.GlobalRef("deploy")
 	e.create(t, ref, "# Deploy\n")
 	if _, err := e.svc.Update(e.ctx, ref, "", "", map[string]bool{"claude": true, "codex": true}); err != nil {
 		t.Fatal(err)
 	}
-	link := func(h, sub string) string { return filepath.Join(home.HarnessDir(h), sub, "deploy") }
 	sk, err := e.svc.Archive(e.ctx, ref, "", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, h := range []string{"claude", "codex"} {
-		if _, err := os.Lstat(link(h, "skills")); err == nil {
-			t.Fatalf("%s link stays", h)
-		}
+	if len(p.placed["deploy"]) != 0 {
+		t.Fatalf("links stay: %v", p.placed)
 	}
 	if md := readMD(t, sk.Path); !strings.Contains(md, "archived_links: claude,codex\n") {
 		t.Fatalf("SKILL.md %q", md)
@@ -173,13 +173,8 @@ func TestSkillArchiveGlobalLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, h := range []string{"claude", "codex"} {
-		if _, err := os.Lstat(link(h, "skills")); err != nil {
-			t.Fatalf("%s link missing: %v", h, err)
-		}
-	}
-	if _, err := os.Lstat(link("gemini", "skills")); err == nil {
-		t.Fatal("unarchive linked a harness that had no link")
+	if got := p.placed["deploy"]; len(got) != 2 || !slices.Contains(got, tbh.Claude) || !slices.Contains(got, tbh.Codex) {
+		t.Fatalf("unarchive placed %v", got)
 	}
 	if md := readMD(t, sk.Path); strings.Contains(md, "archived") {
 		t.Fatalf("keys stay: %q", md)
@@ -188,6 +183,8 @@ func TestSkillArchiveGlobalLinks(t *testing.T) {
 
 func TestSkillUpdateKeepsArchived(t *testing.T) {
 	e := newArchiveEnv(t)
+	p := &fakeSkillsPlacer{}
+	e.svc.WithPlacer(p)
 	ref := skills.GlobalRef("deploy")
 	e.create(t, ref, "# Deploy\n")
 	if _, err := e.svc.Update(e.ctx, ref, "", "", map[string]bool{"claude": true}); err != nil {
@@ -207,13 +204,14 @@ func TestSkillUpdateKeepsArchived(t *testing.T) {
 	if _, err := e.svc.Update(e.ctx, ref, "", "", map[string]bool{"claude": true}); !errors.Is(err, skills.ErrArchived) {
 		t.Fatalf("harness change: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(home.HarnessDir("claude"), "skills", "deploy")); err == nil {
-		t.Fatal("harness change linked an archived skill")
+	if len(p.placed["deploy"]) != 0 {
+		t.Fatal("harness change placed an archived skill")
 	}
 }
 
 func TestSkillRefreshKeepsArchived(t *testing.T) {
 	e := newArchiveEnv(t)
+	e.svc.WithPlacer(&fakeSkillsPlacer{})
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "SKILL.md"), []byte("# Src\n"), 0o644); err != nil {
 		t.Fatal(err)

@@ -47,15 +47,15 @@ func TestScopedSkills(t *testing.T) {
 		{Skill: skills.Skill{Ref: "global/pdf", Name: "pdf", Scope: skills.ScopeGlobal, Path: "/h/skills/pdf"}, Used: true},
 	}
 	w := wireSkills(list)
-	if len(w) != 1 || w[0].Name != "deploy" || w[0].Dir != "/w/daily/skills/deploy" {
+	if len(w) != 2 || w[0].Name != "deploy" || w[0].Dir != "/w/daily/skills/deploy" || w[1].Name != "pdf" || w[1].Dir != "/h/skills/pdf" {
 		t.Fatalf("wire skills %+v", w)
 	}
 	hint := scopedSkillHint(list)
-	if !strings.Contains(hint, "- deploy (job skill, /w/daily/skills/deploy): Ship it.") || strings.Contains(hint, "pdf") {
+	if !strings.Contains(hint, "- deploy (job skill, /w/daily/skills/deploy): Ship it.") || !strings.Contains(hint, "- pdf (global skill, /h/skills/pdf)") {
 		t.Fatalf("hint %q", hint)
 	}
-	if scopedSkillHint(list[1:]) != "" {
-		t.Fatal("global skills need no hint")
+	if !strings.Contains(scopedSkillHint(list[1:]), "- pdf (global skill, /h/skills/pdf)") {
+		t.Fatal("global skills need a hint for a pane run")
 	}
 	if names := usedSkillNames(list); !names["deploy"] || !names["pdf"] || len(names) != 2 {
 		t.Fatalf("used %v", names)

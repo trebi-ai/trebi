@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unicode"
 
+	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/oklog/ulid/v2"
 )
 
@@ -39,9 +40,26 @@ type ToolView struct {
 	BinDir     string
 	Needs      []string
 	Mismatches []ToolMismatch
+	Skills     []ToolSkill
 	// Env is the toolbed env of the run: its home, and in strict mode the
 	// read-only switch.
 	Env map[string]string
+}
+
+// ToolSkill is one skill of a tool that the workspace needs.
+type ToolSkill struct {
+	Name string
+	Dir  string
+}
+
+func viewSkills(v ToolView) []agentwire.Skill {
+	out := make([]agentwire.Skill, 0, len(v.Skills))
+	for _, s := range v.Skills {
+		if s.Dir != "" {
+			out = append(out, agentwire.Skill{Name: s.Name, Dir: s.Dir})
+		}
+	}
+	return out
 }
 
 // ToolMismatch is a tool whose version on this machine differs from the lock.

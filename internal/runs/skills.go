@@ -43,37 +43,36 @@ func (s *Service) resolveSkills(ctx context.Context, opts *LaunchOpts) {
 	opts.Skills = list
 }
 
-// scopedSkills are the used skills narrower than global. Global skills
-// reach the harness through the home projection.
-func scopedSkills(list []skills.Resolved) []skills.Resolved {
+// usedSkills are the used skills of every scope.
+func usedSkills(list []skills.Resolved) []skills.Resolved {
 	var out []skills.Resolved
 	for _, r := range list {
-		if r.Used && r.Scope != skills.ScopeGlobal {
+		if r.Used {
 			out = append(out, r)
 		}
 	}
 	return out
 }
 
-// wireSkills are the scoped skills as agent-wire session skills.
+// wireSkills are the used skills as agent-wire session skills.
 func wireSkills(list []skills.Resolved) []agentwire.Skill {
 	var out []agentwire.Skill
-	for _, r := range scopedSkills(list) {
+	for _, r := range usedSkills(list) {
 		out = append(out, agentwire.Skill{Name: r.Name, Dir: r.Path})
 	}
 	return out
 }
 
-// scopedSkillHint names the scoped skills in the prompt. A pane run has no
-// other way to get them, and the note tells a session that loaded a global
-// skill of the same name which copy wins.
+// scopedSkillHint names the used skills in the prompt. A pane run has no
+// other way to get them, and the note tells a session that loaded a skill of
+// the same name elsewhere which copy wins.
 func scopedSkillHint(list []skills.Resolved) string {
-	scoped := scopedSkills(list)
-	if len(scoped) == 0 {
+	used := usedSkills(list)
+	if len(used) == 0 {
 		return ""
 	}
 	lines := []string{"Skills for this run. Read SKILL.md in the folder before you use one. When a skill of the same name is also installed elsewhere, use the copy here:"}
-	for _, r := range scoped {
+	for _, r := range used {
 		line := "- " + r.Name + " (" + string(r.Scope) + " skill, " + r.Path + ")"
 		if r.Description != "" {
 			line += ": " + r.Description
@@ -81,6 +80,22 @@ func scopedSkillHint(list []skills.Resolved) string {
 		lines = append(lines, line)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// mergeSkills keeps the first skill of each name in the given source order.
+func mergeSkills(groups ...[]agentwire.Skill) []agentwire.Skill {
+	seen := map[string]bool{}
+	var out []agentwire.Skill
+	for _, group := range groups {
+		for _, s := range group {
+			if seen[s.Name] {
+				continue
+			}
+			seen[s.Name] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // usedSkillNames are the names of the effective skill set, or nil when the

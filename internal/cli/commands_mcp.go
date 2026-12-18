@@ -13,9 +13,7 @@ import (
 	"strings"
 
 	"github.com/jedib0t/go-pretty/v6/table"
-	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/mcpclient"
-	"github.com/trebi-ai/trebi/internal/platform"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/urfave/cli/v3"
@@ -37,8 +35,9 @@ func mcpCommand() *cli.Command {
 				Action: runMCPConfig,
 			},
 			{
-				Name:  "install",
-				Usage: "add Trebi to the settings of one AI app on this machine",
+				Name:    "install",
+				Aliases: []string{"add"},
+				Usage:   "add Trebi to the settings of one AI app on this machine",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "client", Value: "claude", Usage: "claude-desktop, claude, codex, grok, opencode, or opencode2"},
 					&cli.BoolFlag{Name: "dry-run", Usage: "print the command or the file change without running it"},
@@ -180,46 +179,35 @@ func runMCPStatus(_ context.Context, c *cli.Command) error {
 	return nil
 }
 
-// runMCPInstall adds Trebi to one app. It is local and works with the
-// daemon down.
-func runMCPInstall(ctx context.Context, c *cli.Command) error {
-	target, err := mcpConn()
-	if err != nil {
-		return err
-	}
+// runMCPInstall adds Trebi to one app through the daemon.
+func runMCPInstall(_ context.Context, c *cli.Command) error {
 	id, err := mcpclient.ParseID(c.String("client"))
 	if err != nil {
 		return err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	in := mcpclient.NewInstaller(mcpclient.Options{
-		Home:       home,
-		ConfigHome: os.Getenv("XDG_CONFIG_HOME"),
-		Path:       platform.UserPath(home, os.Getenv("PATH")),
-		Locator:    agentcli.HarnessLocator{},
-	})
 	w := outWriter(c)
 	if c.Bool("dry-run") {
-		plan, err := in.Plan(id, target)
+		target, err := mcpConn()
 		if err != nil {
 			return err
 		}
-		if plan.Argv != nil {
-			fmt.Fprintln(w, strings.Join(plan.Argv, " "))
+		block, err := target.Block(id)
+		if err != nil {
+			return err
+		}
+		if argv, err := target.AddCommand(id); err == nil {
+			fmt.Fprintln(w, strings.Join(argv, " "))
 			return nil
 		}
-		fmt.Fprintf(w, "Merge into %s:\n%s", plan.Path, plan.Block)
+		fmt.Fprintln(w, block)
 		return nil
 	}
-	res, err := in.Add(ctx, id, target, c.Bool("replace"))
-	var other *mcpclient.OtherEntryError
-	if errors.As(err, &other) {
-		return fmt.Errorf("%w; run again with --replace to change it", err)
-	}
+	client, err := clientFor(c)
 	if err != nil {
+		return err
+	}
+	var res mcpclient.Result
+	if err := client.DoHTTP(request.BuildMCPClientAdd(string(id), c.Bool("replace")), &res); err != nil {
 		return err
 	}
 	if res.Already {

@@ -324,7 +324,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	sk := skills.New(st).WithOwners(ws)
 	catalog := registry.NewLive(nil)
 	gh := githublink.NewClient(nil, os.Getenv(githublink.EnvAPI), githublink.NewGHLogin())
-	connector := connectors.New(st, ws, sk).WithUserHome(harness.UserHome()).WithVersion(opts.Version).WithConversations(r).
+	connector := connectors.New(st, ws, sk).WithVersion(opts.Version).WithConversations(r).
 		WithQueue(q).WithBatchClock(dispatch.NewBatchClock(opts.Now())).WithJournal(jr).WithQuestions(qs).
 		WithInstall(connectors.InstallConfig{Catalog: catalog, GitHub: gh})
 	ws.Templates().WithSources(templates.Sources{GitHub: gh, Connections: connector, Connectors: catalog, Secrets: sec, Catalog: catalog})
@@ -335,6 +335,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	r.WithActions(connector).WithSkills(sk).WithTemplates(ws)
 	tb := toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: cfg != nil && cfg.Toolbed.Strict(),
 		Path: os.Getenv("PATH"), Build: opts.Version}).WithWorkspaces(ws).WithRuns(r)
+	sk.WithPlacer(tb).WithToolbed(tb)
+	connector.WithMCPFinder(tb)
 	folderApps, appsErr := folders.NewApps(folders.AppsOptions{TrebiHome: home.Base()})
 	if appsErr != nil {
 		slog.Default().Warn("folder apps", "err", appsErr)
@@ -479,7 +481,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	em.WithWorkspacePicker(c.picker)
 	em.WithStyles(c.Workspaces)
 	c.Router = notify.NewResolver(c.notify, connectorChannels{conn: connector}, em.Configured)
-	c.Alerts = newAlerts(st, opts, cfg, alerts.Options{Email: em, Push: cl, Router: c.Router, Outbox: ob, Actions: r, Skills: sk, ApprovalQuestion: approvalQuestion, Request: reqSvc.Get, HarnessVersion: c.Harness.Version, BackupTakes: c.backupTakesRun,
+	c.Alerts = newAlerts(st, opts, cfg, alerts.Options{Email: em, Push: cl, Router: c.Router, Outbox: ob, Actions: r, Skills: sk, MCPFinder: tb, ApprovalQuestion: approvalQuestion, Request: reqSvc.Get, HarnessVersion: c.Harness.Version, BackupTakes: c.backupTakesRun,
 		ConnectionTitle: connector.Title, ConnectionSees: func(ref, ws string) bool { return connector.HiddenIn(ref, ws) == nil }, SecretSource: c.secretSource})
 	alertsSvc = c.Alerts
 	tb.WithAlerts(c.Alerts)

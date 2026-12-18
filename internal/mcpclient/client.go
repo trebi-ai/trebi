@@ -31,7 +31,46 @@ const (
 var (
 	ErrUnknownClient = errors.New("unknown client")
 	ErrNoCommand     = errors.New("has no add command")
+	ErrNoAdd         = errors.New("cannot be added by Trebi")
+	ErrNotPresent    = errors.New("app is not on this machine")
+	ErrJSONC         = errors.New("settings file has comments; Trebi does not rewrite it")
 )
+
+// OtherEntryError reports an entry of the user with the name trebi. Toolbed
+// never replaces it.
+type OtherEntryError struct{ Entry string }
+
+func (e *OtherEntryError) Error() string {
+	return "This app has its own entry with the name trebi. Remove it in the app, then add Trebi again."
+}
+
+// Status is the state of one app.
+type Status struct {
+	Client  ID     `json:"client"`
+	Label   string `json:"label"`
+	Present bool   `json:"present"`
+	Added   bool   `json:"added"`
+	Local   bool   `json:"local"`
+	Entry   string `json:"entry"`
+	CanAdd  bool   `json:"can_add"`
+	Block   string `json:"block,omitempty"`
+}
+
+// Result is the answer of Add.
+type Result struct {
+	Status
+	Already bool `json:"already"`
+	// Restart is true for an app that reads its settings only at start.
+	Restart bool `json:"restart"`
+}
+
+// Plan is what Add does: a command, or an entry that it merges into a file.
+type Plan struct {
+	Client ID       `json:"client"`
+	Argv   []string `json:"argv,omitempty"`
+	Path   string   `json:"path,omitempty"`
+	Block  string   `json:"block,omitempty"`
+}
 
 // clientList is the order of the usage text.
 //
@@ -145,17 +184,6 @@ func (t Target) AddCommand(id ID) ([]string, error) {
 	return nil, fmt.Errorf("%w %q", ErrUnknownClient, string(id))
 }
 
-// removeCommand returns the command that drops the entry before a replace,
-// or nil when the add command replaces by itself.
-func (t Target) removeCommand(id ID) []string {
-	switch id {
-	case Claude:
-		return []string{"claude", "mcp", "remove", "trebi", "--scope", "user"}
-	case Codex:
-		return []string{"codex", "mcp", "remove", "trebi"}
-	}
-	return nil
-}
 
 // entry is the server entry that Trebi writes for one app.
 func (t Target) entry(id ID) any {

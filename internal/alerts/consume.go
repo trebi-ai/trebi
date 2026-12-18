@@ -1971,7 +1971,7 @@ func (s *Service) userArchived(ctx context.Context, subject string) bool {
 // CollectDoctorFindings is the system doctor snapshot from the live store.
 func (s *Service) CollectDoctorFindings() []DoctorFinding {
 	cfg, _ := config.Load()
-	out := append(collectDoctorFindings(s.st, s.opts.Skills, s.opts.Actions, cfg), s.notifyFindings(context.Background())...)
+	out := append(collectDoctorFindings(s.st, s.opts.Skills, s.opts.Actions, cfg, s.opts.MCPFinder), s.notifyFindings(context.Background())...)
 	return append(out, s.harnessVersionFindings(context.Background(), cfg)...)
 }
 
@@ -2046,7 +2046,7 @@ func (s *Service) notifyFindings(ctx context.Context) []DoctorFinding {
 
 // collectDoctorFindings is the store-injected implementation so doctor never
 // has to race the daemon with a second migration-capable connection.
-func collectDoctorFindings(st *store.Store, sk *skills.Service, actions ActionsChecker, cfg *config.Config) []DoctorFinding {
+func collectDoctorFindings(st *store.Store, sk *skills.Service, actions ActionsChecker, cfg *config.Config, finder MCPFinder) []DoctorFinding {
 	var findings []DoctorFinding
 	if st == nil {
 		findings = append(findings, DoctorFinding{
@@ -2082,7 +2082,7 @@ func collectDoctorFindings(st *store.Store, sk *skills.Service, actions ActionsC
 			Fix:     FixHarnessHome, Harness: h.Name,
 		})
 	}
-	findings = append(findings, CollectAgentDoctorFindings(st, sk, actions, cfg)...)
+	findings = append(findings, collectAgentDoctorFindings(st, sk, actions, cfg, finder)...)
 	if f, ok := stateRetiredFinding(context.Background(), st.DB()); ok {
 		findings = append(findings, f)
 	}

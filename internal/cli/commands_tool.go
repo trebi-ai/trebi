@@ -30,7 +30,7 @@ func RunToolbed(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		Usage:  "the tools that the agents of this machine use",
 		Home:   dir,
 		Build:  api.Version,
-		Layers: []atb.LayerFile{{Name: atb.LayerProduct, Label: "Trebi", Path: filepath.Join(h.Layers(), "trebi.yaml")}},
+		Layers: []atb.LayerFile{{Name: atb.LayerProduct, Label: "Trebi", Path: filepath.Join(h.Layers(), "trebi.yaml"), SkillsDir: home.SkillsDir()}},
 		Self:   []string{filepath.Join(h.Bin(), atb.SelfCommand)},
 		Stdin:  stdin, Stdout: stdout, Stderr: stderr,
 	}, args)

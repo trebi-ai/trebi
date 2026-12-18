@@ -388,7 +388,7 @@ func (sn *Snapshot) Resolve(rs RunScope) []Resolved {
 	for _, scope := range Scopes() {
 		var tier []Skill
 		for _, sk := range sn.all {
-			if sk.Scope != scope || sk.Status == StatusPending || sk.ArchivedAt != "" {
+			if sk.Scope != scope || sk.Status == StatusPending || sk.ArchivedAt != "" || sk.Provenance == ProvenanceToolbed {
 				continue
 			}
 			if scope != ScopeGlobal && (owners[scope] == "" || sk.Owner == nil || sk.Owner.ID != owners[scope]) {
@@ -492,8 +492,8 @@ func (s *Service) Move(ctx context.Context, from Ref, to Target, opts MoveOpts) 
 	if err != nil {
 		return nil, err
 	}
-	if from.Scope == ScopeGlobal {
-		if err := applyProjection(from.Name, allHarnesses(false)); err != nil {
+	if from.Scope == ScopeGlobal && s.placer != nil {
+		if err := s.placer.UnplaceSkill(ctx, from.Name); err != nil {
 			return nil, err
 		}
 	}
@@ -582,7 +582,7 @@ func (s *Service) Approve(ctx context.Context, r Ref) (*Skill, error) {
 
 func allHarnesses(on bool) map[string]bool {
 	out := map[string]bool{}
-	for _, h := range harnessNames {
+	for _, h := range []string{"claude", "grok", "codex", "opencode", "opencode2", "gemini", "cursor", "pi"} {
 		out[h] = on
 	}
 	return out
