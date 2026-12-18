@@ -69,17 +69,6 @@ var (
 	_ LoginBed = (*atb.Logins)(nil)
 )
 
-// loginBedOf returns the login part of a bed, or nil when the bed has none.
-func loginBedOf(b Bed) LoginBed {
-	if p, ok := b.(interface{ Logins() *atb.Logins }); ok {
-		return p.Logins()
-	}
-	if p, ok := b.(interface{ Logins() LoginBed }); ok {
-		return p.Logins()
-	}
-	return nil
-}
-
 // Floor is the system folders at the end of a strict run PATH.
 const Floor = "/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -190,6 +179,17 @@ func New(st *store.Store, o Options) *Service {
 	s := newWith(st, open, nil, o)
 	s.hooks = s.libHooks()
 	return s
+}
+
+// loginBedOf returns the login part of a bed, or nil when the bed has none.
+func loginBedOf(b Bed) LoginBed {
+	if p, ok := b.(interface{ Logins() *atb.Logins }); ok {
+		return p.Logins()
+	}
+	if p, ok := b.(interface{ Logins() LoginBed }); ok {
+		return p.Logins()
+	}
+	return nil
 }
 
 func newWith(st *store.Store, open func(context.Context, atb.Options) (Bed, error), hooks []hookTarget, o Options) *Service {
@@ -304,99 +304,6 @@ func (s *Service) ResolveTools(ctx context.Context, n runs.ToolNeeds) (runs.Tool
 	return view, nil
 }
 
-// agentSet gives the tool set file of a run: the agent folder file, else
-// the template folder file.
-func (s *Service) agentSet(n runs.ToolNeeds) (path string, ok bool) {
-	for _, dir := range []string{n.AgentDir, n.TemplateDir} {
-		if dir == "" {
-			continue
-		}
-		p := filepath.Join(dir, FileToolbed)
-		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
-			return p, true
-		}
-	}
-	return "", false
-}
-
-// runSkills gives the skills of the set tools.
-func (s *Service) runSkills(ctx context.Context, b Bed, needs []string) ([]runs.ToolSkill, error) {
-	rows, err := b.SkillsFor(ctx, needs)
-	if err != nil {
-		return nil, err
-	}
-	want := map[string]bool{}
-	for _, n := range needs {
-		want[n] = true
-	}
-	out := make([]runs.ToolSkill, 0, len(rows))
-	for _, r := range rows {
-		if len(want) > 0 && r.Tool != "" && !want[r.Tool] {
-			continue
-		}
-		if r.Name == "" || r.Path == "" {
-			continue
-		}
-		out = append(out, runs.ToolSkill{Name: r.Name, Dir: r.Path})
-	}
-	return out, nil
-}
-
-// runMCP gives the MCP servers of the set tools. A remote OAuth or bearer
-// server goes through the Trebi proxy and carries the run token.
-func (s *Service) runMCP(ctx context.Context, b Bed, needs []string) ([]runs.ToolMCP, error) {
-	if len(needs) == 0 {
-		return nil, nil
-	}
-	servers, err := b.MCPServers(ctx, atb.MCPServersOptions{Tools: needs})
-	if err != nil {
-		if !errors.Is(err, atb.ErrNotFound) {
-			return nil, err
-		}
-		var many []atb.MCPServer
-		for _, name := range needs {
-			list, e := b.MCPServers(ctx, atb.MCPServersOptions{Tools: []string{name}})
-			if errors.Is(e, atb.ErrNotFound) {
-				continue
-			}
-			if e != nil {
-				return nil, e
-			}
-			many = append(many, list...)
-		}
-		servers = many
-	}
-	seen := map[string]bool{}
-	want := map[string]bool{}
-	for _, n := range needs {
-		want[n] = true
-	}
-	var out []runs.ToolMCP
-	for _, srv := range servers {
-		if srv.Tool != "" && len(want) > 0 && !want[srv.Tool] {
-			continue
-		}
-		if seen[srv.Name] {
-			continue
-		}
-		seen[srv.Name] = true
-		m := runs.ToolMCP{Tool: srv.Tool}
-		switch srv.Kind {
-		case atb.MCPStdio:
-			m.Server = agentwire.MCPServer{Name: srv.Name, Command: srv.Command, Args: slices.Clone(srv.Args)}
-		case atb.MCPOAuth, atb.MCPBearer:
-			m.Server = agentwire.MCPServer{Name: srv.Name, URL: s.localURL + "/v1/tools/" + url.PathEscape(srv.Tool) + "/mcp"}
-			m.RunToken = true
-		case atb.MCPHTTP:
-			m.Server = agentwire.MCPServer{Name: srv.Name, URL: srv.URL}
-		default:
-			continue
-		}
-		out = append(out, m)
-	}
-	return out, nil
-}
-
 // mergeNeeds merges tool names without duplicates, sorted.
 func mergeNeeds(a, b []string) []string {
 	out := slices.Concat(a, b)
@@ -444,35 +351,6 @@ func (s *Service) ToolMCPToken(ctx context.Context, tool, runID string) (string,
 	return tok.Value, nil
 }
 
-// bedForRun opens the bed of the tool set of a run.
-func (s *Service) bedForRun(ctx context.Context, runID string) (Bed, error) {
-	set := ""
-	if s.runs != nil && runID != "" {
-		if run, err := s.runs.Get(ctx, runID); err == nil && run != nil {
-			n := runs.ToolNeeds{WorkspaceID: run.Workspace, JobID: run.JobID, JobName: run.JobName}
-			if run.Template != nil {
-				n.TemplateDir = run.Template.Dir
-				if n.TemplateDir == "" && s.st != nil {
-					if row, err := s.st.TemplateByID(ctx, run.Template.ID); err == nil {
-						n.TemplateDir = row.Path
-					}
-				}
-			}
-			if s.ws != nil && run.Workspace != "" && run.JobName != "" {
-				if ws, err := s.ws.Get(ctx, run.Workspace); err == nil && ws.Path != "" {
-					agent := run.JobName
-					if i := strings.IndexByte(agent, '/'); i >= 0 {
-						agent = agent[:i]
-					}
-					n.AgentDir = filepath.Join(ws.Path, job.AgentsDir, agent)
-				}
-			}
-			set, _ = s.agentSet(n)
-		}
-	}
-	return s.openBed(ctx, "", nil, set)
-}
-
 // AgentSet is the tool set of one agent.
 type AgentSet struct {
 	File    string   `json:"file"`
@@ -482,105 +360,12 @@ type AgentSet struct {
 	From    string   `json:"from"`
 }
 
-// agentDir gives the folder of an agent and its workspace folder, and
-// reports workspaces.ErrNotFound or ErrNotFound.
-func (s *Service) agentDir(ctx context.Context, workspaceID, agent string) (dir, wsPath string, err error) {
-	if s.ws == nil {
-		return "", "", workspaces.ErrNotFound
-	}
-	ws, err := s.ws.Get(ctx, workspaceID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", workspaces.ErrNotFound
-	}
-	if err != nil {
-		return "", "", err
-	}
-	if agent == "" || agent != filepath.Base(agent) || strings.ContainsAny(agent, `/\`) {
-		return "", "", fmt.Errorf("%w: agent %s", ErrNotFound, agent)
-	}
-	dir = filepath.Join(ws.Path, job.AgentsDir, agent)
-	if fi, err := os.Stat(filepath.Join(dir, "AGENT.md")); err != nil || fi.IsDir() {
-		return "", "", fmt.Errorf("%w: agent %s", ErrNotFound, agent)
-	}
-	return dir, ws.Path, nil
-}
-
-// agentSetFile gives the set file of an agent, from the agent folder when
-// it exists, else the toolbed.yaml of its linked template.
-func (s *Service) agentSetFile(ctx context.Context, workspaceID, wsPath, dir string) (string, string) {
-	agentFile := filepath.Join(dir, FileToolbed)
-	if fi, err := os.Stat(agentFile); err == nil && !fi.IsDir() {
-		return agentFile, "agent"
-	}
-	j, _ := job.ParseFile(filepath.Join(dir, "AGENT.md"))
-	if j == nil || j.Link == nil || j.Link.Ref == "" {
-		return agentFile, "agent"
-	}
-	ref := j.Link.Ref
-	if p := filepath.Join(wsPath, "templates", ref, FileToolbed); fileExists(p) {
-		return p, "template"
-	}
-	if s.st != nil {
-		rows, err := s.st.TemplateRows(ctx)
-		if err == nil {
-			for _, row := range rows {
-				if row.Name != ref || (row.WorkspaceID != "" && row.WorkspaceID != workspaceID) {
-					continue
-				}
-				if p := filepath.Join(row.Path, FileToolbed); fileExists(p) {
-					return p, "template"
-				}
-			}
-		}
-	}
-	return agentFile, "agent"
-}
-
 func fileExists(p string) bool {
 	if p == "" {
 		return false
 	}
 	fi, err := os.Stat(p)
 	return err == nil && !fi.IsDir()
-}
-
-// readAgentSet gives the set of an agent from file.
-func (s *Service) readAgentSet(ctx context.Context, workspaceID, agent string) (AgentSet, string, error) {
-	dir, wsPath, err := s.agentDir(ctx, workspaceID, agent)
-	if err != nil {
-		return AgentSet{}, "", err
-	}
-	file, from := s.agentSetFile(ctx, workspaceID, wsPath, dir)
-	cfg, err := atb.LoadConfig(file)
-	if err != nil {
-		return AgentSet{}, "", err
-	}
-	out := AgentSet{File: file, From: from, Include: make([]string, 0, len(cfg.Include)),
-		Needs: nonNil(cfg.Needs), Tools: []Tool{}}
-	for _, inc := range cfg.Include {
-		out.Include = append(out.Include, string(inc))
-	}
-	names := map[string]bool{}
-	for n := range cfg.Tools {
-		if strings.TrimSpace(n) != "" {
-			names[n] = true
-		}
-	}
-	for _, n := range cfg.Needs {
-		if strings.TrimSpace(n) != "" {
-			names[n] = true
-		}
-	}
-	sorted := make([]string, 0, len(names))
-	for n := range names {
-		sorted = append(sorted, n)
-	}
-	slices.Sort(sorted)
-	for _, n := range sorted {
-		spec := cfg.Tools[n]
-		out.Tools = append(out.Tools, Tool{Name: n, Source: string(spec.From), Layer: "agent", UsedBy: []string{}})
-	}
-	return out, file, nil
 }
 
 // AgentSet reads the tool set of one agent.
@@ -750,15 +535,6 @@ func (s *Service) List(ctx context.Context) ([]Tool, error) {
 	return out, nil
 }
 
-// openAll opens the bed with the needs of every workspace.
-func (s *Service) openAll(ctx context.Context) (Bed, error) {
-	files, _, err := s.allNeeds(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return s.openBed(ctx, "", files)
-}
-
 // Login starts the login of a tool. An OAuth server starts the browser flow;
 // a tool login with a connector starts the login of that connector; a token
 // is set with SetEnv.
@@ -843,29 +619,6 @@ func (s *Service) SetEnv(ctx context.Context, name, key, value string) (Tool, er
 // DeleteEnv removes one value of the token of a tool.
 func (s *Service) DeleteEnv(ctx context.Context, name, key string) (Tool, error) {
 	return s.editEnv(ctx, name, key, func(l LoginBed) error { return l.DeleteEnv(ctx, name, key) })
-}
-
-func (s *Service) editEnv(ctx context.Context, name, key string, edit func(LoginBed) error) (Tool, error) {
-	b, err := s.openAll(ctx)
-	if err != nil {
-		return Tool{}, err
-	}
-	d, ok := b.Lookup(name)
-	if !ok {
-		return Tool{}, fmt.Errorf("%w: %s", ErrNotFound, name)
-	}
-	if d.Spec.MCP == nil || !slices.Contains(d.Spec.MCP.Env, key) {
-		return Tool{}, fmt.Errorf("%w: %s does not list env %s", ErrInvalid, name, key)
-	}
-	lb := loginBedOf(b)
-	if lb == nil {
-		return Tool{}, fmt.Errorf("%w: the login store is not ready", ErrInvalid)
-	}
-	if err := edit(lb); err != nil {
-		return Tool{}, loginErr(name, err)
-	}
-	s.emit(ctx, "tool.updated", "tool", name)
-	return s.Get(ctx, name)
 }
 
 // loginErr maps a library error to a toolbed error.
@@ -1154,6 +907,263 @@ func (s *Service) EnsureLinks(_ context.Context, exe string) error {
 	return errors.Join(errs...)
 }
 
+// agentSet gives the tool set file of a run: the agent folder file, else
+// the template folder file.
+func (s *Service) agentSet(n runs.ToolNeeds) (path string, ok bool) {
+	for _, dir := range []string{n.AgentDir, n.TemplateDir} {
+		if dir == "" {
+			continue
+		}
+		p := filepath.Join(dir, FileToolbed)
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// runSkills gives the skills of the set tools.
+func (s *Service) runSkills(ctx context.Context, b Bed, needs []string) ([]runs.ToolSkill, error) {
+	rows, err := b.SkillsFor(ctx, needs)
+	if err != nil {
+		return nil, err
+	}
+	want := map[string]bool{}
+	for _, n := range needs {
+		want[n] = true
+	}
+	out := make([]runs.ToolSkill, 0, len(rows))
+	for _, r := range rows {
+		if len(want) > 0 && r.Tool != "" && !want[r.Tool] {
+			continue
+		}
+		if r.Name == "" || r.Path == "" {
+			continue
+		}
+		out = append(out, runs.ToolSkill{Name: r.Name, Dir: r.Path})
+	}
+	return out, nil
+}
+
+// runMCP gives the MCP servers of the set tools. A remote OAuth or bearer
+// server goes through the Trebi proxy and carries the run token.
+func (s *Service) runMCP(ctx context.Context, b Bed, needs []string) ([]runs.ToolMCP, error) {
+	if len(needs) == 0 {
+		return nil, nil
+	}
+	servers, err := mcpServers(ctx, b, needs)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	want := map[string]bool{}
+	for _, n := range needs {
+		want[n] = true
+	}
+	var out []runs.ToolMCP
+	for _, srv := range servers {
+		if srv.Tool != "" && len(want) > 0 && !want[srv.Tool] {
+			continue
+		}
+		if seen[srv.Name] {
+			continue
+		}
+		seen[srv.Name] = true
+		m := runs.ToolMCP{Tool: srv.Tool}
+		switch srv.Kind {
+		case atb.MCPStdio:
+			m.Server = agentwire.MCPServer{Name: srv.Name, Command: srv.Command, Args: slices.Clone(srv.Args)}
+		case atb.MCPOAuth, atb.MCPBearer:
+			m.Server = agentwire.MCPServer{Name: srv.Name, URL: s.localURL + "/v1/tools/" + url.PathEscape(srv.Tool) + "/mcp"}
+			m.RunToken = true
+		case atb.MCPHTTP:
+			m.Server = agentwire.MCPServer{Name: srv.Name, URL: srv.URL}
+		default:
+			continue
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// mcpServers gives the MCP servers of the tools, one tool at a time when
+// the library does not know the set.
+func mcpServers(ctx context.Context, b Bed, needs []string) ([]atb.MCPServer, error) {
+	servers, err := b.MCPServers(ctx, atb.MCPServersOptions{Tools: needs})
+	if err == nil {
+		return servers, nil
+	}
+	if !errors.Is(err, atb.ErrNotFound) {
+		return nil, err
+	}
+	var many []atb.MCPServer
+	for _, name := range needs {
+		list, e := b.MCPServers(ctx, atb.MCPServersOptions{Tools: []string{name}})
+		if errors.Is(e, atb.ErrNotFound) {
+			continue
+		}
+		if e != nil {
+			return nil, e
+		}
+		many = append(many, list...)
+	}
+	return many, nil
+}
+
+// bedForRun opens the bed of the tool set of a run.
+func (s *Service) bedForRun(ctx context.Context, runID string) (Bed, error) {
+	set := ""
+	if s.runs != nil && runID != "" {
+		if run, err := s.runs.Get(ctx, runID); err == nil && run != nil {
+			n := runs.ToolNeeds{WorkspaceID: run.Workspace, JobID: run.JobID, JobName: run.JobName}
+			if run.Template != nil {
+				n.TemplateDir = run.Template.Dir
+				if n.TemplateDir == "" && s.st != nil {
+					if row, err := s.st.TemplateByID(ctx, run.Template.ID); err == nil {
+						n.TemplateDir = row.Path
+					}
+				}
+			}
+			if s.ws != nil && run.Workspace != "" && run.JobName != "" {
+				if ws, err := s.ws.Get(ctx, run.Workspace); err == nil && ws.Path != "" {
+					agent := run.JobName
+					if i := strings.IndexByte(agent, '/'); i >= 0 {
+						agent = agent[:i]
+					}
+					n.AgentDir = filepath.Join(ws.Path, job.AgentsDir, agent)
+				}
+			}
+			set, _ = s.agentSet(n)
+		}
+	}
+	return s.openBed(ctx, "", nil, set)
+}
+
+// agentDir gives the folder of an agent and its workspace folder, and
+// reports workspaces.ErrNotFound or ErrNotFound.
+func (s *Service) agentDir(ctx context.Context, workspaceID, agent string) (dir, wsPath string, err error) {
+	if s.ws == nil {
+		return "", "", workspaces.ErrNotFound
+	}
+	ws, err := s.ws.Get(ctx, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", workspaces.ErrNotFound
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if agent == "" || agent != filepath.Base(agent) || strings.ContainsAny(agent, `/\`) {
+		return "", "", fmt.Errorf("%w: agent %s", ErrNotFound, agent)
+	}
+	dir = filepath.Join(ws.Path, job.AgentsDir, agent)
+	if fi, err := os.Stat(filepath.Join(dir, "AGENT.md")); err != nil || fi.IsDir() {
+		return "", "", fmt.Errorf("%w: agent %s", ErrNotFound, agent)
+	}
+	return dir, ws.Path, nil
+}
+
+// agentSetFile gives the set file of an agent, from the agent folder when
+// it exists, else the toolbed.yaml of its linked template.
+func (s *Service) agentSetFile(ctx context.Context, workspaceID, wsPath, dir string) (string, string) {
+	agentFile := filepath.Join(dir, FileToolbed)
+	if fi, err := os.Stat(agentFile); err == nil && !fi.IsDir() {
+		return agentFile, "agent"
+	}
+	j, _ := job.ParseFile(filepath.Join(dir, "AGENT.md"))
+	if j == nil || j.Link == nil || j.Link.Ref == "" {
+		return agentFile, "agent"
+	}
+	ref := j.Link.Ref
+	if p := filepath.Join(wsPath, "templates", ref, FileToolbed); fileExists(p) {
+		return p, "template"
+	}
+	if s.st != nil {
+		rows, err := s.st.TemplateRows(ctx)
+		if err == nil {
+			for _, row := range rows {
+				if row.Name != ref || (row.WorkspaceID != "" && row.WorkspaceID != workspaceID) {
+					continue
+				}
+				if p := filepath.Join(row.Path, FileToolbed); fileExists(p) {
+					return p, "template"
+				}
+			}
+		}
+	}
+	return agentFile, "agent"
+}
+
+// readAgentSet gives the set of an agent from file.
+func (s *Service) readAgentSet(ctx context.Context, workspaceID, agent string) (AgentSet, string, error) {
+	dir, wsPath, err := s.agentDir(ctx, workspaceID, agent)
+	if err != nil {
+		return AgentSet{}, "", err
+	}
+	file, from := s.agentSetFile(ctx, workspaceID, wsPath, dir)
+	cfg, err := atb.LoadConfig(file)
+	if err != nil {
+		return AgentSet{}, "", err
+	}
+	out := AgentSet{File: file, From: from, Include: make([]string, 0, len(cfg.Include)),
+		Needs: nonNil(cfg.Needs), Tools: []Tool{}}
+	for _, inc := range cfg.Include {
+		out.Include = append(out.Include, string(inc))
+	}
+	names := map[string]bool{}
+	for n := range cfg.Tools {
+		if strings.TrimSpace(n) != "" {
+			names[n] = true
+		}
+	}
+	for _, n := range cfg.Needs {
+		if strings.TrimSpace(n) != "" {
+			names[n] = true
+		}
+	}
+	sorted := make([]string, 0, len(names))
+	for n := range names {
+		sorted = append(sorted, n)
+	}
+	slices.Sort(sorted)
+	for _, n := range sorted {
+		spec := cfg.Tools[n]
+		out.Tools = append(out.Tools, Tool{Name: n, Source: string(spec.From), Layer: "agent", UsedBy: []string{}})
+	}
+	return out, file, nil
+}
+
+// openAll opens the bed with the needs of every workspace.
+func (s *Service) openAll(ctx context.Context) (Bed, error) {
+	files, _, err := s.allNeeds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.openBed(ctx, "", files)
+}
+
+func (s *Service) editEnv(ctx context.Context, name, key string, edit func(LoginBed) error) (Tool, error) {
+	b, err := s.openAll(ctx)
+	if err != nil {
+		return Tool{}, err
+	}
+	d, ok := b.Lookup(name)
+	if !ok {
+		return Tool{}, fmt.Errorf("%w: %s", ErrNotFound, name)
+	}
+	if d.Spec.MCP == nil || !slices.Contains(d.Spec.MCP.Env, key) {
+		return Tool{}, fmt.Errorf("%w: %s does not list env %s", ErrInvalid, name, key)
+	}
+	lb := loginBedOf(b)
+	if lb == nil {
+		return Tool{}, fmt.Errorf("%w: the login store is not ready", ErrInvalid)
+	}
+	if err := edit(lb); err != nil {
+		return Tool{}, loginErr(name, err)
+	}
+	s.emit(ctx, "tool.updated", "tool", name)
+	return s.Get(ctx, name)
+}
+
 // fetch gets one declared tool on this machine.
 func (s *Service) fetch(ctx context.Context, files []string, name string) error {
 	b, err := s.openBed(ctx, "", files, "")
@@ -1366,72 +1376,10 @@ func toolOf(r atb.Row, st atb.Step, usedBy []string, parts toolParts) Tool {
 	if r.State != nil {
 		t.StatePaths = []string{r.State.Path}
 	}
-	switch r.Status {
-	case atb.StatusPresent:
-		t.State = StateReady
-	case atb.StatusMismatch:
-		t.State = StateChanged
-	case atb.StatusTwoCopies:
-		t.State, t.KeptVersion = StateTwoCopies, r.Locked
-	case atb.StatusNoSource:
-		t.State = StateNoSource
-	default:
-		t.State = stepState(st.Action)
-	}
-	for _, sr := range parts.skills {
-		apps := []string{}
-		for id, ok := range sr.Placed {
-			if ok {
-				apps = append(apps, string(id))
-			}
-		}
-		slices.Sort(apps)
-		t.Skills = append(t.Skills, ToolSkillPart{Name: sr.Name, Apps: apps, State: skillState(sr.Status), Source: sr.Source})
-	}
-	slices.SortFunc(t.Skills, func(a, b ToolSkillPart) int { return strings.Compare(a.Name, b.Name) })
-	if parts.mcp != nil {
-		server := parts.mcp.Server
-		apps := []string{}
-		file := ""
-		state := PartNotPlaced
-		rank := map[string]int{PartNotPlaced: 0, PartPlaced: 1, PartYoursWins: 2, PartAddByHand: 3}
-		for _, p := range parts.mcp.Placed {
-			if p.State == tbh.MCPPlacedOK {
-				apps = append(apps, string(p.Harness))
-			}
-			if p.File != "" && (file == "" || p.State == tbh.MCPPlacedOK) {
-				file = p.File
-			}
-			ps := mcpPlacementState(p.State)
-			if rank[ps] > rank[state] {
-				state = ps
-			}
-		}
-		slices.Sort(apps)
-		apps = slices.Compact(apps)
-		t.MCP = &ToolMCPPart{Kind: mcpKindWord(server.Kind, len(server.Env)), Apps: apps, State: state, File: file}
-	}
-	kind := parts.login
-	state := LoginUnknown
-	if r.Login != nil {
-		kind = r.Login.Kind
-		state = loginStateWord(r.Login.State)
-	}
-	if kind != "" {
-		place := cmp.Or(parts.place, PlaceTool)
-		lp := &ToolLoginPart{Kind: loginKindWord(kind), State: state, Place: place}
-		if kind == atb.LoginOAuth {
-			switch {
-			case !parts.expiry.IsZero():
-				lp.ExpiresAt = parts.expiry
-			case r.Login != nil && r.Login.Detail != "":
-				if t, err := time.Parse(time.RFC3339, r.Login.Detail); err == nil {
-					lp.ExpiresAt = t
-				}
-			}
-		}
-		t.Login = lp
-	}
+	t.State, t.KeptVersion = toolState(r, st)
+	t.Skills = toolSkillParts(parts.skills)
+	t.MCP = toolMCPPart(parts.mcp)
+	t.Login = toolLoginPart(r, parts)
 	// A tool with no commands has no version, and is here when its part is ready.
 	if r.Path == "" {
 		t.Version = ""
@@ -1450,6 +1398,91 @@ func toolOf(r atb.Row, st atb.Step, usedBy []string, parts toolParts) Tool {
 		}
 	}
 	return t
+}
+
+// toolState gives the state and kept version of a tool row.
+func toolState(r atb.Row, st atb.Step) (state, kept string) {
+	switch r.Status {
+	case atb.StatusPresent:
+		return StateReady, ""
+	case atb.StatusMismatch:
+		return StateChanged, ""
+	case atb.StatusTwoCopies:
+		return StateTwoCopies, r.Locked
+	case atb.StatusNoSource:
+		return StateNoSource, ""
+	}
+	return stepState(st.Action), ""
+}
+
+// toolSkillParts maps the skill rows of a tool.
+func toolSkillParts(rows []atb.SkillRow) []ToolSkillPart {
+	out := make([]ToolSkillPart, 0, len(rows))
+	for _, sr := range rows {
+		apps := []string{}
+		for id, ok := range sr.Placed {
+			if ok {
+				apps = append(apps, string(id))
+			}
+		}
+		slices.Sort(apps)
+		out = append(out, ToolSkillPart{Name: sr.Name, Apps: apps, State: skillState(sr.Status), Source: sr.Source})
+	}
+	slices.SortFunc(out, func(a, b ToolSkillPart) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+// toolMCPPart maps the MCP server of a tool.
+func toolMCPPart(m *atb.WhichMCP) *ToolMCPPart {
+	if m == nil {
+		return nil
+	}
+	server := m.Server
+	apps := []string{}
+	file := ""
+	state := PartNotPlaced
+	rank := map[string]int{PartNotPlaced: 0, PartPlaced: 1, PartYoursWins: 2, PartAddByHand: 3}
+	for _, p := range m.Placed {
+		if p.State == tbh.MCPPlacedOK {
+			apps = append(apps, string(p.Harness))
+		}
+		if p.File != "" && (file == "" || p.State == tbh.MCPPlacedOK) {
+			file = p.File
+		}
+		ps := mcpPlacementState(p.State)
+		if rank[ps] > rank[state] {
+			state = ps
+		}
+	}
+	slices.Sort(apps)
+	apps = slices.Compact(apps)
+	return &ToolMCPPart{Kind: mcpKindWord(server.Kind, len(server.Env)), Apps: apps, State: state, File: file}
+}
+
+// toolLoginPart maps the login of a tool.
+func toolLoginPart(r atb.Row, parts toolParts) *ToolLoginPart {
+	kind := parts.login
+	state := LoginUnknown
+	if r.Login != nil {
+		kind = r.Login.Kind
+		state = loginStateWord(r.Login.State)
+	}
+	if kind == "" {
+		return nil
+	}
+	place := cmp.Or(parts.place, PlaceTool)
+	lp := &ToolLoginPart{Kind: loginKindWord(kind), State: state, Place: place}
+	if kind == atb.LoginOAuth {
+		switch {
+		case !parts.expiry.IsZero():
+			lp.ExpiresAt = parts.expiry
+		case r.Login != nil && r.Login.Detail != "":
+			if t, err := time.Parse(time.RFC3339, r.Login.Detail); err == nil {
+				lp.ExpiresAt = t
+			}
+		}
+	}
+	return lp
 }
 
 func skillState(s atb.SkillStatus) string {

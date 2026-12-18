@@ -174,6 +174,32 @@ func (p *MCPProxy) ServeTool(w http.ResponseWriter, r *http.Request, call ToolMC
 	return nil
 }
 
+func (p *MCPProxy) Serve(w http.ResponseWriter, r *http.Request, call MCPCall) error {
+	t, err := p.target(r.Context(), call, r.URL.Query().Get(endpointParam))
+	if err != nil {
+		return err
+	}
+	start := time.Now()
+	var body []byte
+	var in rpcBatch
+	if r.Method == http.MethodPost {
+		body, err = io.ReadAll(io.LimitReader(r.Body, maxMCPBody+1))
+		if err != nil || len(body) > maxMCPBody {
+			http.Error(w, "the MCP message is too large", http.StatusRequestEntityTooLarge)
+			return nil
+		}
+		in = parseBatch(body)
+		if p.gate(r.Context(), w, t, &in) {
+			p.record(t, in, "blocked", start)
+			return nil
+		}
+		body = in.encode(body)
+	}
+	status := p.forward(w, r, t, body, in)
+	p.record(t, in, status, start)
+	return nil
+}
+
 // toolSend sends one request to a toolbed MCP server and retries once with
 // a fresh token after a 401.
 func (p *MCPProxy) toolSend(ctx context.Context, call ToolMCPCall, method string, t *mcpTarget, hdr http.Header, body []byte) (*http.Response, error) {
@@ -217,32 +243,6 @@ func (p *MCPProxy) toolDo(ctx context.Context, call ToolMCPCall, method, upstrea
 		client = http.DefaultClient
 	}
 	return client.Do(req)
-}
-
-func (p *MCPProxy) Serve(w http.ResponseWriter, r *http.Request, call MCPCall) error {
-	t, err := p.target(r.Context(), call, r.URL.Query().Get(endpointParam))
-	if err != nil {
-		return err
-	}
-	start := time.Now()
-	var body []byte
-	var in rpcBatch
-	if r.Method == http.MethodPost {
-		body, err = io.ReadAll(io.LimitReader(r.Body, maxMCPBody+1))
-		if err != nil || len(body) > maxMCPBody {
-			http.Error(w, "the MCP message is too large", http.StatusRequestEntityTooLarge)
-			return nil
-		}
-		in = parseBatch(body)
-		if p.gate(r.Context(), w, t, &in) {
-			p.record(t, in, "blocked", start)
-			return nil
-		}
-		body = in.encode(body)
-	}
-	status := p.forward(w, r, t, body, in)
-	p.record(t, in, status, start)
-	return nil
 }
 
 func (p *MCPProxy) target(ctx context.Context, call MCPCall, endpoint string) (*mcpTarget, error) {

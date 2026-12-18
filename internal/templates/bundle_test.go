@@ -183,38 +183,6 @@ func TestPackContractFixture(t *testing.T) {
 	}
 }
 
-// badToolbedBundle is the good bundle with a tool set that names a local
-// skill, so the toolbed check refuses it.
-func badToolbedBundle(t *testing.T) []byte {
-	t.Helper()
-	tree := fstest.MapFS{}
-	root := os.DirFS(goodDir)
-	err := fs.WalkDir(root, ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		data, rerr := fs.ReadFile(root, p)
-		if rerr != nil {
-			return rerr
-		}
-		tree[p] = &fstest.MapFile{Data: data, Mode: d.Type()}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tree[FileToolbed] = &fstest.MapFile{Data: []byte("version: 1\ntools:\n  report-style:\n    skills: {from: \"local:~/skills/report-style\"}\n")}
-	tpl, err := LoadFS(tree, "weekly-planner")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var buf bytes.Buffer
-	if _, err := Pack(&buf, tree, tpl.Manifest(tpl.Publish.Version, nil)); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
-}
-
 func TestBundleAllowsToolbedYAML(t *testing.T) {
 	t.Parallel()
 	tree := fstest.MapFS{
@@ -416,6 +384,38 @@ func TestSchemaFixtures(t *testing.T) {
 	if len(files) == 0 {
 		t.Fatal("no bad fixture")
 	}
+}
+
+// badToolbedBundle is the good bundle with a tool set that names a local
+// skill, so the toolbed check refuses it.
+func badToolbedBundle(t *testing.T) []byte {
+	t.Helper()
+	tree := fstest.MapFS{}
+	root := os.DirFS(goodDir)
+	err := fs.WalkDir(root, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, rerr := fs.ReadFile(root, p)
+		if rerr != nil {
+			return rerr
+		}
+		tree[p] = &fstest.MapFile{Data: data, Mode: d.Type()}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree[FileToolbed] = &fstest.MapFile{Data: []byte("version: 1\ntools:\n  report-style:\n    skills: {from: \"local:~/skills/report-style\"}\n")}
+	tpl, err := LoadFS(tree, "weekly-planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := Pack(&buf, tree, tpl.Manifest(tpl.Publish.Version, nil)); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }
 
 // updateFixtures is on while testdata/contract/update.flag exists. A format

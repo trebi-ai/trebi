@@ -259,50 +259,6 @@ func Lint(fsys fs.FS, name string) (*Template, []CheckResult) {
 	return t, out
 }
 
-// lintToolbed checks that a tool set can travel in a template: it must parse
-// as a toolbed config, and it must not name a local or own skill or an
-// absolute include or state path.
-func lintToolbed(data []byte) CheckResult {
-	fail := func(msg string) CheckResult {
-		return CheckResult{Group: "toolbed", Check: "toolbed", Status: ResultFail, Message: msg}
-	}
-	f, err := os.CreateTemp("", "trebi-toolbed-*.yaml")
-	if err != nil {
-		return fail("read toolbed.yaml: " + err.Error())
-	}
-	name := f.Name()
-	defer os.Remove(name)
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return fail("read toolbed.yaml: " + err.Error())
-	}
-	if err := f.Close(); err != nil {
-		return fail("read toolbed.yaml: " + err.Error())
-	}
-	cfg, err := atb.LoadConfig(name)
-	if err != nil {
-		return fail("toolbed.yaml: " + strings.TrimPrefix(err.Error(), "toolbed: "))
-	}
-	var issues []string
-	for _, tool := range slices.Sorted(maps.Keys(cfg.Tools)) {
-		spec := cfg.Tools[tool]
-		if spec.Skills == nil {
-			continue
-		}
-		switch spec.Skills.Kind() {
-		case atb.SkillOwn, atb.SkillLocal:
-			issues = append(issues, fmt.Sprintf("%s: the %s skill cannot travel; use a github:, set:, or command source", tool, spec.Skills.Kind()))
-		}
-	}
-	for _, f := range atb.LintPortable(cfg) {
-		issues = append(issues, fmt.Sprintf("%s: %s", f.Subject, f.Text))
-	}
-	if len(issues) > 0 {
-		return fail("toolbed.yaml: " + strings.Join(issues, "; "))
-	}
-	return CheckResult{Group: "toolbed", Check: "toolbed", Status: ResultPass, Message: "the tool set can travel"}
-}
-
 // layout says which files a bundle may hold.
 type layout struct{ reports map[string]string } // job name -> report folder
 
@@ -447,6 +403,50 @@ var manifestSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { //no
 	}
 	return s.Resolve(nil)
 })
+
+// lintToolbed checks that a tool set can travel in a template: it must parse
+// as a toolbed config, and it must not name a local or own skill or an
+// absolute include or state path.
+func lintToolbed(data []byte) CheckResult {
+	fail := func(msg string) CheckResult {
+		return CheckResult{Group: "toolbed", Check: "toolbed", Status: ResultFail, Message: msg}
+	}
+	f, err := os.CreateTemp("", "trebi-toolbed-*.yaml")
+	if err != nil {
+		return fail("read toolbed.yaml: " + err.Error())
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return fail("read toolbed.yaml: " + err.Error())
+	}
+	if err := f.Close(); err != nil {
+		return fail("read toolbed.yaml: " + err.Error())
+	}
+	cfg, err := atb.LoadConfig(name)
+	if err != nil {
+		return fail("toolbed.yaml: " + strings.TrimPrefix(err.Error(), "toolbed: "))
+	}
+	var issues []string
+	for _, tool := range slices.Sorted(maps.Keys(cfg.Tools)) {
+		spec := cfg.Tools[tool]
+		if spec.Skills == nil {
+			continue
+		}
+		switch spec.Skills.Kind() {
+		case atb.SkillOwn, atb.SkillLocal:
+			issues = append(issues, fmt.Sprintf("%s: the %s skill cannot travel; use a github:, set:, or command source", tool, spec.Skills.Kind()))
+		}
+	}
+	for _, f := range atb.LintPortable(cfg) {
+		issues = append(issues, fmt.Sprintf("%s: %s", f.Subject, f.Text))
+	}
+	if len(issues) > 0 {
+		return fail("toolbed.yaml: " + strings.Join(issues, "; "))
+	}
+	return CheckResult{Group: "toolbed", Check: "toolbed", Status: ResultPass, Message: "the tool set can travel"}
+}
 
 func bundleErr(check, format string, args ...any) *BundleError {
 	return &BundleError{Check: check, Message: fmt.Sprintf(format, args...)}
