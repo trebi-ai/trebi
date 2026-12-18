@@ -2,10 +2,10 @@ package daemon
 
 import (
 	"context"
-	"os"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/home"
 )
 
 // startTools links the Trebi binary for runs, seeds the tools of past runs,
@@ -14,7 +14,7 @@ func (c *ControlPlane) startTools(ctx context.Context) {
 	if c.Toolbed == nil {
 		return
 	}
-	if exe, err := os.Executable(); err == nil {
+	if exe := home.SelfExe(); exe != "" {
 		if err := c.Toolbed.EnsureLinks(ctx, exe); err != nil {
 			c.log.Warn("tool links", "err", err)
 		}

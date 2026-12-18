@@ -133,8 +133,9 @@ func TestMCPClientsThroughToolbed(t *testing.T) {
 	}
 
 	// Add Claude through toolbed: the URL entry is in claude.json and the
-	// library records the name.
-	if err := os.WriteFile(claudeFile, []byte(`{"mcpServers":{}}`), 0o600); err != nil {
+	// library records the name. Another user MCP entry must not hide the
+	// Trebi placement.
+	if err := os.WriteFile(claudeFile, []byte(`{"mcpServers":{"other":{"url":"https://example.com/mcp"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	code, body, _ = doJSON(t, "POST", base+"/v1/mcp/clients/claude/add", nil)
@@ -150,7 +151,7 @@ func TestMCPClientsThroughToolbed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(data, &doc); err != nil || doc.MCPServers["trebi"].URL != base+"/mcp" {
+	if err := json.Unmarshal(data, &doc); err != nil || doc.MCPServers["trebi"].URL != base+"/mcp" || doc.MCPServers["other"].URL != "https://example.com/mcp" {
 		t.Fatalf("claude.json = %s err %v", data, err)
 	}
 	placed, err := os.ReadFile(filepath.Join(home.ToolbedDir(), "cache", "placed.json"))
@@ -184,6 +185,16 @@ func TestMCPClientsThroughToolbed(t *testing.T) {
 	entry := ddoc.MCPServers["trebi"]
 	if filepath.Base(entry.Command) != "toolbed" || strings.Join(entry.Args, " ") != "mcp connect trebi" {
 		t.Fatalf("claude desktop entry = %+v (%s)", entry, raw)
+	}
+	if code, body, _ := doJSON(t, "POST", base+"/v1/mcp/clients/claude/add", nil); code != 200 || body["already"] != true || body["local"] != true {
+		t.Fatalf("repeat add claude with another user entry: %d %v", code, body)
+	}
+	_, clientList, _ := doJSON(t, "GET", base+"/v1/mcp/clients", nil)
+	for _, r := range clientList["clients"].([]any) {
+		row, _ := r.(map[string]any)
+		if row["client"] == "claude" && (row["local"] != true || row["added"] != true) {
+			t.Fatalf("claude row with another user entry: %v", row)
+		}
 	}
 
 	// Cursor is not a toolbed target: add gives validation and its row holds
