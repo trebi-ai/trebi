@@ -201,7 +201,9 @@ func (s *Service) mcpClients(ctx context.Context, b Bed, t mcpclient.Target) ([]
 	case err == nil:
 		serverURL = which.Server.URL
 		for _, p := range which.Placed {
-			placements[p.Harness] = p
+			if p.Name == "trebi" {
+				placements[p.Harness] = p
+			}
 		}
 	case !errors.Is(err, atb.ErrNotFound):
 		return nil, err
@@ -280,7 +282,7 @@ func (s *Service) AddMCPClient(ctx context.Context, id mcpclient.ID, t mcpclient
 	}
 	if which, werr := b.WhichMCP(ctx, "trebi"); werr == nil {
 		for _, p := range which.Placed {
-			if p.Harness != tid {
+			if p.Harness != tid || p.Name != "trebi" {
 				continue
 			}
 			switch p.State {

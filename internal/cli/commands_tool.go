@@ -26,15 +26,18 @@ import (
 func RunToolbed(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	dir := home.ToolbedDir()
 	h := atb.NewHome(dir)
-	return atbcli.Run(ctx, atbcli.Options{
+	opts := atbcli.Options{
 		Name:   atb.SelfCommand,
 		Usage:  "the tools that the agents of this machine use",
 		Home:   dir,
 		Build:  api.Version,
 		Layers: []atb.LayerFile{{Name: atb.LayerProduct, Label: "Trebi", Path: filepath.Join(h.Layers(), "trebi.yaml"), SkillsDir: home.SkillsDir()}},
-		Self:   []string{filepath.Join(h.Bin(), atb.SelfCommand)},
 		Stdin:  stdin, Stdout: stdout, Stderr: stderr,
-	}, args)
+	}
+	if exe := home.SelfExe(); exe != "" {
+		opts.Self = []string{exe}
+	}
+	return atbcli.Run(ctx, opts, args)
 }
 
 // IsToolbed reports whether argv0 names the toolbed link.

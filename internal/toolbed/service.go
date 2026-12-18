@@ -1188,7 +1188,12 @@ func (s *Service) fetch(ctx context.Context, files []string, name string) error 
 // layerPath is the Trebi layer, a product layer in <home>/layers.
 func (s *Service) layerPath() string { return filepath.Join(s.home.Layers(), "trebi.yaml") }
 
-func (s *Service) self() []string { return []string{filepath.Join(s.home.Bin(), atb.SelfCommand)} }
+func (s *Service) self() []string {
+	if exe := home.SelfExe(); exe != "" {
+		return []string{exe}
+	}
+	return nil
+}
 
 func userHome() string {
 	h, _ := os.UserHomeDir()
