@@ -25,7 +25,7 @@ require (
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/shirou/gopsutil/v4 v4.25.6
 	github.com/tetratelabs/wazero v1.12.0
-	github.com/trebi-ai/agent-toolbed v0.18.3
+	github.com/trebi-ai/agent-toolbed v0.18.4
 	github.com/trebi-ai/agent-visor v0.16.0
 	github.com/trebi-ai/agent-wire v0.26.1
 	github.com/trebi-ai/trebi-artifacts v1.10.2
