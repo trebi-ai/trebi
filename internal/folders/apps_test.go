@@ -40,7 +40,7 @@ const claudeOtherFixture = `{
         "hooks": [
           {
             "type": "command",
-            "command": "agent-toolbed session-start"
+            "command": "toolbed session-start"
           }
         ]
       },

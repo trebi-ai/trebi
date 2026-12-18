@@ -1,40 +1,22 @@
 package toolbed
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	atb "github.com/trebi-ai/agent-toolbed"
-	atbcli "github.com/trebi-ai/agent-toolbed/cli"
-)
-
-// hookStatus is the state of one hook target, as the library CLI gives it.
-type hookStatus struct {
-	Target string `json:"target"`
-	File   string `json:"file"`
-	State  string `json:"state"`
-	Note   string `json:"note,omitempty"`
-	Error  string `json:"error,omitempty"`
-}
-
-// Hook target states of the library.
-const (
-	hookInstalled = "installed"
-	hookUntested  = "untested"
+	tbh "github.com/trebi-ai/agent-toolbed/harness"
 )
 
 // hookTarget is the hook of one harness: its SessionStart entry.
 type hookTarget interface {
 	Name() string
-	Status(ctx context.Context) (hookStatus, error)
-	Add(ctx context.Context) (hookStatus, error)
-	Remove(ctx context.Context) (hookStatus, error)
+	Status(ctx context.Context) (tbh.HookStatus, error)
+	Add(ctx context.Context) (tbh.HookStatus, error)
+	Remove(ctx context.Context) (tbh.HookStatus, error)
 }
 
 // HookState is the state of the toggle "Use these tools in Claude and Codex
@@ -71,9 +53,9 @@ func (s *Service) Hooks(ctx context.Context) (HookState, error) {
 		}
 		state := HooksOff
 		switch st.State {
-		case hookUntested:
+		case tbh.HookUntested:
 			state = HooksUnavailable
-		case hookInstalled:
+		case tbh.HookInstalled:
 			state, on = HooksOn, on+1
 		}
 		if state != HooksUnavailable {
@@ -104,7 +86,7 @@ func (s *Service) SetHooks(ctx context.Context, on bool) (HookState, error) {
 			errs = append(errs, fmt.Errorf("hook %s: %w", t.Name(), err))
 			continue
 		}
-		if st.State == hookUntested {
+		if st.State == tbh.HookUntested {
 			continue
 		}
 		op := t.Remove
@@ -122,48 +104,60 @@ func (s *Service) SetHooks(ctx context.Context, on bool) (HookState, error) {
 	return s.Hooks(ctx)
 }
 
-// cliHook runs the hook command of the library CLI in this process. The
-// library keeps its hook targets internal, so the CLI is the public way.
-type cliHook struct {
-	svc     *Service
-	harness string
+// libHook runs the hook of one harness through the public harness package
+// of the library.
+type libHook struct {
+	svc  *Service
+	name tbh.ID
 }
 
-func (s *Service) cliHooks() []hookTarget {
-	return []hookTarget{&cliHook{svc: s, harness: "claude"}, &cliHook{svc: s, harness: "codex"}}
+func (s *Service) libHooks() []hookTarget {
+	return []hookTarget{&libHook{svc: s, name: tbh.Claude}, &libHook{svc: s, name: tbh.Codex}}
 }
 
-func (h *cliHook) Name() string { return h.harness }
+func (h *libHook) Name() string { return string(h.name) }
 
-func (h *cliHook) Status(ctx context.Context) (hookStatus, error) { return h.run(ctx, "status") }
-func (h *cliHook) Add(ctx context.Context) (hookStatus, error)    { return h.run(ctx, "add") }
-func (h *cliHook) Remove(ctx context.Context) (hookStatus, error) { return h.run(ctx, "remove") }
-
-func (h *cliHook) run(ctx context.Context, op string) (hookStatus, error) {
-	var stdout, stderr bytes.Buffer
-	code := atbcli.Run(ctx, h.svc.cliOptions(&stdout, &stderr),
-		[]string{atb.SelfCommand, "--json", "--yes", "hook", op, "--harness", h.harness})
-	var rows []hookStatus
-	if err := json.Unmarshal(stdout.Bytes(), &rows); err != nil || len(rows) != 1 {
-		return hookStatus{}, fmt.Errorf("hook %s exit %d: %s", op, code, strings.TrimSpace(stderr.String()))
-	}
-	if rows[0].Error != "" {
-		return rows[0], errors.New(rows[0].Error)
-	}
-	return rows[0], nil
+func (h *libHook) Status(ctx context.Context) (tbh.HookStatus, error) {
+	return h.run(ctx, func(hk *tbh.Hooks, sel tbh.HookSelect) ([]tbh.HookStatus, error) {
+		return hk.Status(ctx, sel)
+	})
 }
 
-// cliOptions are the options of the library CLI in the daemon: the toolbed
-// home, the Trebi layer, and the env of the daemon with no read-only switch.
-func (s *Service) cliOptions(stdout, stderr *bytes.Buffer) atbcli.Options {
-	return atbcli.Options{
-		Name: atb.SelfCommand, Home: s.home.Dir(), Build: s.opts.Build, Layers: s.layerFiles(), Self: s.self(),
-		Stdin: strings.NewReader(""), Stdout: stdout, Stderr: stderr,
+func (h *libHook) Add(ctx context.Context) (tbh.HookStatus, error) {
+	return h.run(ctx, func(hk *tbh.Hooks, sel tbh.HookSelect) ([]tbh.HookStatus, error) {
+		return hk.Add(ctx, sel)
+	})
+}
+
+func (h *libHook) Remove(ctx context.Context) (tbh.HookStatus, error) {
+	return h.run(ctx, func(hk *tbh.Hooks, sel tbh.HookSelect) ([]tbh.HookStatus, error) {
+		return hk.Remove(ctx, sel)
+	})
+}
+
+func (h *libHook) run(ctx context.Context, op func(*tbh.Hooks, tbh.HookSelect) ([]tbh.HookStatus, error)) (tbh.HookStatus, error) {
+	b, err := atb.Open(ctx, atb.Options{
+		Home: h.svc.home.Dir(), Layers: h.svc.layerFiles(), UserHome: userHome(), Path: h.svc.opts.Path,
 		Getenv: func(k string) string {
 			if k == envReadOnly || k == envHome {
 				return ""
 			}
 			return os.Getenv(k)
 		},
+		Name: atb.SelfCommand, Self: h.svc.self(), Logger: h.svc.log,
+	})
+	if err != nil {
+		return tbh.HookStatus{}, err
 	}
+	rows, err := op(b.Hooks(), tbh.HookSelect{Harnesses: []tbh.ID{h.name}})
+	if err != nil {
+		return tbh.HookStatus{}, err
+	}
+	if len(rows) != 1 {
+		return tbh.HookStatus{}, fmt.Errorf("hook %s: got %d rows", h.name, len(rows))
+	}
+	if rows[0].Error != "" {
+		return rows[0], errors.New(rows[0].Error)
+	}
+	return rows[0], nil
 }

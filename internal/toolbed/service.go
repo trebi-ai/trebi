@@ -1,4 +1,4 @@
-// Package toolbed is the Trebi side of agent-toolbed: the Trebi layer, the
+// Package toolbed is the Trebi side of toolbed: the Trebi layer, the
 // tools that a workspace needs, the tool view of a run, the asks of a strict
 // run that waits for a tool, and the check of the tools that changed.
 package toolbed
@@ -134,7 +134,7 @@ func New(st *store.Store, o Options) *Service {
 		open = func(ctx context.Context, ao atb.Options) (Bed, error) { return atb.Open(ctx, ao) }
 	}
 	s := newWith(st, open, nil, o)
-	s.hooks = s.cliHooks()
+	s.hooks = s.libHooks()
 	return s
 }
 
@@ -522,9 +522,10 @@ func (s *Service) Doctor(ctx context.Context) []alerts.DoctorFinding {
 	return out
 }
 
-// EnsureLinks points the trebi and agent-toolbed links of the run PATH to
-// exe, and <toolbed home>/bin/agent-toolbed too when no file is there. It
-// never replaces a file that is not a link.
+// EnsureLinks points the trebi and toolbed links of the run PATH to exe, and
+// <toolbed home>/bin/toolbed too when no file is there. It removes the old
+// agent-toolbed link of the run PATH and never replaces a file that is not a
+// link.
 func (s *Service) EnsureLinks(_ context.Context, exe string) error {
 	if err := os.MkdirAll(home.SelfBinDir(), 0o755); err != nil {
 		return err
@@ -539,6 +540,12 @@ func (s *Service) EnsureLinks(_ context.Context, exe string) error {
 		filepath.Join(s.home.Bin(), atb.SelfCommand),
 	} {
 		errs = append(errs, linkTo(p, exe))
+	}
+	old := filepath.Join(home.SelfBinDir(), "agent-toolbed")
+	if fi, err := os.Lstat(old); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		errs = append(errs, os.Remove(old))
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
@@ -568,6 +575,11 @@ func (s *Service) fetch(ctx context.Context, files []string, name string) error 
 func (s *Service) layerPath() string { return filepath.Join(s.home.Layers(), "trebi.yaml") }
 
 func (s *Service) self() []string { return []string{filepath.Join(s.home.Bin(), atb.SelfCommand)} }
+
+func userHome() string {
+	h, _ := os.UserHomeDir()
+	return h
+}
 
 // Tool is one tool of this machine, as the Tools page shows it.
 type Tool struct {
@@ -625,9 +637,8 @@ func (s *Service) appendView(ctx context.Context, n runs.ToolNeeds, wsFile strin
 
 // openBed opens the bed of a work folder with the needs files.
 func (s *Service) openBed(ctx context.Context, workDir string, needs []string) (Bed, error) {
-	userHome, _ := os.UserHomeDir()
 	return s.open(ctx, atb.Options{
-		Home: s.home.Dir(), Layers: s.layerFiles(), WorkDir: workDir, UserHome: userHome, Needs: needs,
+		Home: s.home.Dir(), Layers: s.layerFiles(), WorkDir: workDir, UserHome: userHome(), Needs: needs,
 		Path: s.opts.Path, Getenv: os.Getenv, Name: atb.SelfCommand, Self: s.self(), Logger: s.log,
 	})
 }

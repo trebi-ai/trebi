@@ -12,6 +12,7 @@ import (
 	"time"
 
 	atb "github.com/trebi-ai/agent-toolbed"
+	tbh "github.com/trebi-ai/agent-toolbed/harness"
 	"github.com/trebi-ai/agent-toolbed/manager"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
@@ -380,7 +381,7 @@ func TestNeedsFileKeepsComments(t *testing.T) {
 
 func TestSetHooksHarnessOnly(t *testing.T) {
 	t.Parallel()
-	claude, codex := &fakeHook{name: "claude", state: "missing"}, &fakeHook{name: "codex", state: "missing"}
+	claude, codex := &fakeHook{name: "claude", state: tbh.HookMissing}, &fakeHook{name: "codex", state: tbh.HookMissing}
 	f := newFixture(t, claude, codex)
 	h, err := f.svc.SetHooks(t.Context(), true)
 	if err != nil {
@@ -389,16 +390,75 @@ func TestSetHooksHarnessOnly(t *testing.T) {
 	if claude.adds != 1 || codex.adds != 1 || h.State != HooksOn {
 		t.Fatalf("adds = %d %d, state %s", claude.adds, codex.adds, h.State)
 	}
-	if !strings.HasSuffix(h.ShellCommand, "agent-toolbed hook add --shell zsh") {
+	if !strings.HasSuffix(h.ShellCommand, "toolbed hook add --shell zsh") {
 		t.Fatalf("shell command = %q", h.ShellCommand)
 	}
-	codex.state = hookUntested
+	codex.state = tbh.HookUntested
 	h, err = f.svc.SetHooks(t.Context(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if h.State != HooksOff || h.Harnesses[1].State != HooksUnavailable {
 		t.Fatalf("hooks = %+v", h)
+	}
+}
+
+func TestHooksThroughLibrary(t *testing.T) {
+	userHome := t.TempDir()
+	t.Setenv("HOME", userHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
+	writeFile(t, filepath.Join(userHome, ".claude", "settings.json"), "{}\n")
+	writeFile(t, filepath.Join(userHome, ".codex", "config.toml"), "")
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := New(st, Options{Home: filepath.Join(t.TempDir(), "toolbed"), Path: "/usr/bin"})
+
+	h, err := svc.SetHooks(t.Context(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.State != HooksOn || h.Harnesses[0].State != HooksOn {
+		t.Fatalf("hooks on = %+v", h)
+	}
+	if got := readFile(t, filepath.Join(userHome, ".claude", "settings.json")); !strings.Contains(got, "toolbed-hook=") {
+		t.Fatalf("Claude settings have no hook:\n%s", got)
+	}
+	h, err = svc.SetHooks(t.Context(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.State != HooksOff {
+		t.Fatalf("hooks off = %+v", h)
+	}
+	if got := readFile(t, filepath.Join(userHome, ".claude", "settings.json")); strings.Contains(got, "toolbed-hook=") {
+		t.Fatalf("Claude settings still have the hook:\n%s", got)
+	}
+}
+
+func TestResolveToolsEnv(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	v, err := f.svc.ResolveTools(t.Context(), runs.ToolNeeds{RunID: "r1", WorkspaceID: "ws1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Env["TOOLBED_HOME"] != f.svc.Home() || v.Env["TOOLBED_READ_ONLY"] != "1" {
+		t.Fatalf("strict env = %v", v.Env)
+	}
+	f.svc.opts.Strict = false
+	v, err = f.svc.ResolveTools(t.Context(), runs.ToolNeeds{RunID: "r1", WorkspaceID: "ws1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Env["TOOLBED_HOME"] != f.svc.Home() {
+		t.Fatalf("append env = %v", v.Env)
+	}
+	if _, ok := v.Env["TOOLBED_READ_ONLY"]; ok {
+		t.Fatalf("append env is read-only: %v", v.Env)
 	}
 }
 
@@ -437,54 +497,72 @@ func TestCheckOneItemPerChange(t *testing.T) {
 	}
 }
 
-func TestEnsureLinksKeepsFile(t *testing.T) {
+func TestEnsureLinks(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	exe := filepath.Join(t.TempDir(), "trebi")
 	writeFile(t, exe, "bin")
+	selfBin := home.SelfBinDir()
 	own := filepath.Join(atb.NewHome(f.svc.Home()).Bin(), atb.SelfCommand)
-	writeFile(t, own, "brew copy")
-	stale := filepath.Join(home.SelfBinDir(), atb.SelfCommand)
-	if err := os.MkdirAll(filepath.Dir(stale), 0o755); err != nil {
+	old := filepath.Join(selfBin, "agent-toolbed")
+	_ = os.Remove(old) // another parallel test can leave a file
+	if err := f.svc.EnsureLinks(t.Context(), exe); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Remove(stale) // another parallel test can leave a link
-	if err := os.Symlink("/old/trebi", stale); err != nil {
+	for _, p := range []string{filepath.Join(selfBin, "trebi"), filepath.Join(selfBin, atb.SelfCommand), own} {
+		if got, err := os.Readlink(p); err != nil || got != exe {
+			t.Fatalf("%s -> %q, %v", p, got, err)
+		}
+	}
+	// A regular file at <toolbed home>/bin/toolbed stays.
+	_ = os.Remove(own)
+	writeFile(t, own, "brew copy")
+	if err := f.svc.EnsureLinks(t.Context(), exe); err != nil {
+		t.Fatal(err)
+	}
+	if readFile(t, own) != "brew copy" {
+		t.Fatal("the regular file changed")
+	}
+	// The old agent-toolbed link in the self bin folder goes away.
+	if err := os.Symlink("/old/trebi", old); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.svc.EnsureLinks(t.Context(), exe); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{filepath.Join(home.SelfBinDir(), "trebi"), stale} {
-		if got, err := os.Readlink(p); err != nil || got != exe {
-			t.Fatalf("%s -> %q, %v", p, got, err)
-		}
+	if _, err := os.Lstat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old link remains: %v", err)
 	}
-	if readFile(t, own) != "brew copy" {
-		t.Fatal("the regular file changed")
+	// A regular file of that name stays.
+	writeFile(t, old, "keep")
+	if err := f.svc.EnsureLinks(t.Context(), exe); err != nil {
+		t.Fatal(err)
+	}
+	if readFile(t, old) != "keep" {
+		t.Fatal("the old regular file changed")
 	}
 }
 
 type fakeHook struct {
 	name  string
-	state string
+	state tbh.HookState
 	adds  int
 }
 
 func (h *fakeHook) Name() string { return h.name }
-func (h *fakeHook) Status(context.Context) (hookStatus, error) {
-	return hookStatus{Target: h.name, State: h.state}, nil
+func (h *fakeHook) Status(context.Context) (tbh.HookStatus, error) {
+	return tbh.HookStatus{Target: h.name, State: h.state}, nil
 }
 
-func (h *fakeHook) Add(context.Context) (hookStatus, error) {
+func (h *fakeHook) Add(context.Context) (tbh.HookStatus, error) {
 	h.adds++
-	h.state = hookInstalled
-	return hookStatus{Target: h.name, State: h.state}, nil
+	h.state = tbh.HookInstalled
+	return tbh.HookStatus{Target: h.name, State: h.state}, nil
 }
 
-func (h *fakeHook) Remove(context.Context) (hookStatus, error) {
-	h.state = "missing"
-	return hookStatus{Target: h.name, State: h.state}, nil
+func (h *fakeHook) Remove(context.Context) (tbh.HookStatus, error) {
+	h.state = tbh.HookMissing
+	return tbh.HookStatus{Target: h.name, State: h.state}, nil
 }
 
 func TestImportRunsDryRunAndAdd(t *testing.T) {

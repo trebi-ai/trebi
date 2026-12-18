@@ -1825,7 +1825,7 @@ func TestCLIStrictPathReachesChild(t *testing.T) {
 		t.Run(map[bool]string{false: "direct", true: "visor"}[viaVisor], func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "env")
 			drv := agentwire.FakeDriver{Script: `read -r line; ` +
-				`printf '%s\n%s\n' "$PATH" "$AGENT_TOOLBED_READ_ONLY" > ` + out + `; ` +
+				`printf '%s\n%s\n' "$PATH" "$TOOLBED_READ_ONLY" > ` + out + `; ` +
 				`echo '{"type":"result","subtype":"success"}'`}
 			svc, _, _ := cliFixture(t, drv)
 			if viaVisor {
@@ -1841,7 +1841,7 @@ func TestCLIStrictPathReachesChild(t *testing.T) {
 				svc.SetSessionHost(v)
 			}
 			view := runs.ToolView{Strict: true, Dir: "/views/v1", SelfDir: "/trebi/bin/self", Floor: "/usr/bin:/bin:/usr/sbin:/sbin",
-				Env: map[string]string{"AGENT_TOOLBED_READ_ONLY": "1"}}
+				Env: map[string]string{"TOOLBED_READ_ONLY": "1"}}
 			svc.WithTools(viewResolver{view: view})
 			run := launchCLIJob(t, svc)
 			waitTerminal(t, svc, run.ID)
