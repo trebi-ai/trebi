@@ -345,6 +345,8 @@ type Options struct {
 	DoneRetention time.Duration
 	// Actions checks connector actions in the doctor. Nil skips the check.
 	Actions ActionsChecker
+	// MCPFinder reads the MCP servers of the installed harness configs.
+	MCPFinder MCPFinder
 	// Push sends approval and request alerts to the paired phones through
 	// the cloud. Nil sends no push.
 	Push Pusher
@@ -475,6 +477,12 @@ type RunFailure struct {
 }
 
 func (s *Service) SetFailureRouter(r FailureRouter) { s.failureRouter = r }
+
+// WithMCPFinder wires the reader of the harness MCP files.
+func (s *Service) WithMCPFinder(f MCPFinder) *Service {
+	s.opts.MCPFinder = f
+	return s
+}
 
 // SetDoctor wires the doctor snapshot provider to this service's store.
 func (s *Service) SetDoctor(fn func() []DoctorFinding) {

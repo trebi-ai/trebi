@@ -103,6 +103,63 @@ func (r Resolved) SkillDir() string {
 	return dir
 }
 
+// SetupSkillDir is the pointer skill folder of the installed program, or ""
+// when the program gave none.
+func (r Resolved) SetupSkillDir() string {
+	dir := filepath.Join(r.CacheDir(), "skills")
+	if !hasSkillMD(dir) {
+		return ""
+	}
+	return dir
+}
+
+func hasSkillMD(dir string) bool {
+	found := false
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if !d.IsDir() && d.Name() == "SKILL.md" {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found
+}
+
+func skillDirs(root string) map[string]string {
+	out := map[string]string{}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return out
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(root, e.Name())
+		if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err == nil {
+			out[e.Name()] = dir
+		}
+	}
+	return out
+}
+
+// cliProgram is the main CLI command of the connector.
+func (r Resolved) cliProgram() string {
+	a := r.Manifest.Actions
+	if a == nil || a.CLI == nil {
+		return ""
+	}
+	for _, c := range a.CLI.Commands {
+		if bareCommand(c) {
+			return c
+		}
+	}
+	return ""
+}
+
 // ErrSelfSecret is a secret source that reads its own secrets.
 var ErrSelfSecret = protocol.NewError(protocol.CodeInvalid, "a secret source cannot read its own secrets")
 

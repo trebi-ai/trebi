@@ -5,16 +5,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
+
+	tbh "github.com/trebi-ai/agent-toolbed/harness"
 
 	"github.com/trebi-ai/trebi/internal/config"
 )
 
 // MCPOrigin is one file+key a discovered MCP server was declared in.
 type MCPOrigin struct {
-	Kind string `json:"kind"` // user
+	Kind string `json:"kind"` // user|toolbed
 	Tool string `json:"tool"`
 	Path string `json:"path"`
 	Key  string `json:"key"`
@@ -35,106 +35,30 @@ type MCPServer struct {
 type mcpDecl struct {
 	tool, path, key, transport, command, rawURL string
 	args                                        []string
+	origin                                      string
 }
 
-var mcpScanFiles = []struct {
-	tool string
-	rel  string
-}{
-	{tool: "claude", rel: ".claude/mcp.json"},
-	{tool: "claude", rel: ".claude.json"},
-	{tool: "codex", rel: ".codex/mcp.json"},
-	{tool: "cursor", rel: ".cursor/mcp.json"},
-	{tool: "pi", rel: ".pi/agent/mcp.json"},
-}
-
-// DiscoverMCP scans user-global harness MCP configs that EnsureBridges injects.
-// userHome empty skips the scan (tests). cfg nil loads trebi config for inherit.
-func DiscoverMCP(userHome string, cfg *config.Config) []MCPServer {
-	if userHome == "" {
-		return nil
-	}
-	if cfg == nil {
-		cfg, _ = config.Load()
-	}
+// FromFoundMCP turns the entries that toolbed reads from the harness configs
+// into the unioned MCP servers of Trebi.
+func FromFoundMCP(found []tbh.FoundMCP, cfg *config.Config) []MCPServer {
 	var decls []mcpDecl
-	for _, src := range mcpScanFiles {
-		path := filepath.Join(userHome, src.rel)
-		servers := readMCPServers(path)
-		if len(servers) == 0 {
+	for _, f := range found {
+		d := mcpDecl{tool: string(f.Harness), path: f.File, key: f.Name, origin: "user"}
+		if f.Owned {
+			d.origin = "toolbed"
+		}
+		if f.URL != "" {
+			d.rawURL = f.URL
+			d.transport, d.command = "http", f.URL
+		} else {
+			d.transport, d.command, d.args = "stdio", f.Command, f.Args
+		}
+		if d.command == "" && d.rawURL == "" {
 			continue
 		}
-		for key, raw := range servers {
-			d, ok := parseMCPEntry(src.tool, path, key, raw)
-			if !ok || isTrebiMCP(d) {
-				continue
-			}
-			decls = append(decls, d)
-		}
+		decls = append(decls, d)
 	}
 	return unionMCPDecls(decls, cfg)
-}
-
-func readMCPServers(path string) map[string]any {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	var root map[string]any
-	if json.Unmarshal(b, &root) != nil || root == nil {
-		return nil
-	}
-	m, _ := root["mcpServers"].(map[string]any)
-	return m
-}
-
-func parseMCPEntry(tool, path, key string, raw any) (mcpDecl, bool) {
-	m, ok := raw.(map[string]any)
-	if !ok || key == "" {
-		return mcpDecl{}, false
-	}
-	if enabled, ok := m["enabled"].(bool); ok && !enabled {
-		return mcpDecl{}, false
-	}
-	if disabled, ok := m["disabled"].(bool); ok && disabled {
-		return mcpDecl{}, false
-	}
-	d := mcpDecl{tool: tool, path: path, key: key}
-	if u := asString(m["url"]); u != "" {
-		d.rawURL = u
-		d.transport = "http"
-		d.command = u
-		return d, true
-	}
-	typ := strings.ToLower(asString(m["type"]))
-	if typ == "http" || typ == "sse" {
-		d.rawURL = asString(m["url"])
-		d.transport = "http"
-		d.command = d.rawURL
-		return d, d.rawURL != ""
-	}
-	cmd, args := mcpCommandArgs(m["command"], m["args"])
-	if cmd == "" {
-		return mcpDecl{}, false
-	}
-	d.transport = "stdio"
-	d.command = cmd
-	d.args = args
-	return d, true
-}
-
-func mcpCommandArgs(command, args any) (string, []string) {
-	switch c := command.(type) {
-	case string:
-		return c, asStringSlice(args)
-	case []any:
-		if len(c) == 0 {
-			return "", nil
-		}
-		out := asStringSlice(c)
-		return out[0], out[1:]
-	}
-	return "", nil
 }
 
 func unionMCPDecls(decls []mcpDecl, cfg *config.Config) []MCPServer {
@@ -153,10 +77,12 @@ func unionMCPDecls(decls []mcpDecl, cfg *config.Config) []MCPServer {
 			}
 			byFP[fp] = srv
 			order = append(order, fp)
-		} else if srv.Name != d.key {
-			// majority name: first key wins; keep it
 		}
-		srv.Origins = append(srv.Origins, MCPOrigin{Kind: "user", Tool: d.tool, Path: d.path, Key: d.key})
+		kind := d.origin
+		if kind == "" {
+			kind = "user"
+		}
+		srv.Origins = append(srv.Origins, MCPOrigin{Kind: kind, Tool: d.tool, Path: d.path, Key: d.key})
 		srv.Harnesses = appendUnique(srv.Harnesses, d.tool)
 		if config.ResolveResourceInherit(d.tool, "mcp", cfg) {
 			srv.Injected = true
@@ -221,29 +147,10 @@ func canonicalMCPURL(raw string) string {
 	return strings.TrimRight(s, "/")
 }
 
-func isTrebiMCP(d mcpDecl) bool {
-	if strings.EqualFold(d.key, "trebi") {
-		return true
-	}
-	base := filepath.Base(d.command)
-	if base == "trebi" || base == "trebi.exe" {
-		joined := strings.Join(d.args, " ")
-		if strings.Contains(joined, "mcp") {
-			return true
-		}
-	}
-	return false
-}
-
 // MCPFingerprintID is a stable inherited connector id suffix.
 func MCPFingerprintID(fp string) string {
 	sum := sha256.Sum256([]byte(fp))
 	return hex.EncodeToString(sum[:4])
-}
-
-func asString(v any) string {
-	s, _ := v.(string)
-	return s
 }
 
 func asStringSlice(v any) []string {
@@ -253,10 +160,6 @@ func asStringSlice(v any) []string {
 	case []any:
 		out := make([]string, 0, len(x))
 		for _, i := range x {
-			if s := asString(i); s != "" {
-				out = append(out, s)
-				continue
-			}
 			if s := stringify(i); s != "" && s != "null" {
 				out = append(out, s)
 			}

@@ -466,7 +466,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		WorkingDir:  opts.WorkingDir,
 		Env:         env,
 		MCPServers:  mcpServers(opts.Actions),
-		Skills:      append(actionSkills(opts.Actions), wireSkills(opts.Skills)...),
+		Skills:      mergeSkills(actionSkills(opts.Actions), wireSkills(opts.Skills), viewSkills(opts.Tools)),
 		SessionID:   opts.SessionID,
 		Model:       opts.Model,
 		Effort:      opts.Effort,

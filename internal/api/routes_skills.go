@@ -505,7 +505,7 @@ func (s *Server) writeSkillErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, skills.ErrInherited), errors.Is(err, skills.ErrManaged),
 		errors.Is(err, skills.ErrConflict), errors.Is(err, skills.ErrExists),
-		errors.Is(err, skills.ErrSharedFolder):
+		errors.Is(err, skills.ErrToolbed), errors.Is(err, skills.ErrToolsNotReady):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, skills.ErrArchived):
 		writeErr(w, http.StatusConflict, "archived", "Unarchive the skill first.")

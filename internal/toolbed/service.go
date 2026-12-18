@@ -18,6 +18,7 @@ import (
 	"time"
 
 	atb "github.com/trebi-ai/agent-toolbed"
+	tbh "github.com/trebi-ai/agent-toolbed/harness"
 	"github.com/trebi-ai/agent-toolbed/manager"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
@@ -40,6 +41,11 @@ type Bed interface {
 	View(ctx context.Context, needs []string) (string, error)
 	PruneViews(maxAge time.Duration, now time.Time) ([]string, error)
 	Owners(ctx context.Context, managers, commands []string) (map[string][]manager.Package, error)
+	SkillList(ctx context.Context, o atb.SkillListOptions) ([]atb.SkillRow, error)
+	SkillsFor(ctx context.Context, tools []string) ([]atb.SkillRow, error)
+	WhichMCP(ctx context.Context, name string) (atb.WhichMCP, error)
+	FoundMCP(ctx context.Context) ([]tbh.FoundMCP, error)
+	Facts() tbh.Facts
 }
 
 var _ Bed = (*atb.Bed)(nil)
@@ -209,6 +215,11 @@ func (s *Service) ResolveTools(ctx context.Context, n runs.ToolNeeds) (runs.Tool
 		return runs.ToolView{}, fmt.Errorf("make the tool view: %w", err)
 	}
 	view.Mismatches = s.mismatches(ctx, b, needs)
+	rows, err := b.SkillsFor(ctx, needs)
+	if err != nil {
+		return runs.ToolView{}, fmt.Errorf("read the tool skills: %w", err)
+	}
+	view.Skills = toolSkills(rows)
 	return view, nil
 }
 
@@ -609,7 +620,7 @@ const (
 
 // layerFiles are the layer files of Trebi for the library.
 func (s *Service) layerFiles() []atb.LayerFile {
-	return []atb.LayerFile{{Name: atb.LayerProduct, Label: Label, Path: s.layerPath()}}
+	return []atb.LayerFile{{Name: atb.LayerProduct, Label: Label, Path: s.layerPath(), SkillsDir: home.SkillsDir()}}
 }
 
 // appendView is the tools of a launch in append mode: the daemon PATH, then
@@ -620,14 +631,24 @@ func (s *Service) appendView(ctx context.Context, n runs.ToolNeeds, wsFile strin
 	if len(needs) == 0 {
 		return view
 	}
-	dir, err := s.views.get(viewKey(n.WorkingDir, wsFile, needs), func() (string, error) {
+	dir, skills, err := s.views.getSkills(viewKey(n.WorkingDir, wsFile, needs), func() (string, []runs.ToolSkill, error) {
 		b, err := s.openBed(ctx, n.WorkingDir, nonEmpty(wsFile))
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
-		return b.View(ctx, needs)
+		dir, err := b.View(ctx, needs)
+		if err != nil {
+			return "", nil, err
+		}
+		rows, err := b.SkillsFor(ctx, needs)
+		if err != nil {
+			s.log.Warn("tool skills", "run_id", n.RunID, "err", err)
+			return dir, nil, nil
+		}
+		return dir, toolSkills(rows), nil
 	})
 	view.Dir = dir
+	view.Skills = skills
 	if err != nil {
 		s.log.Warn("tool view", "run_id", n.RunID, "err", err)
 		view.Dir = ""

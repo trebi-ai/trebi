@@ -96,8 +96,13 @@ func (s *Server) bindDiffers(cfg config.APIConfig, bound net.IP, port string) bo
 
 func (s *Server) handleMCPClients(w http.ResponseWriter, r *http.Request) {
 	target := mcpclient.Target{URL: s.boundMCPURL(), Exe: s.exe}
+	clients, err := s.toolbed.MCPClients(r.Context(), target)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"clients":   s.mcpClients.List(r.Context(), target),
+		"clients":   clients,
 		"local_url": target.URL,
 		"exe":       s.exe,
 		"network":   s.mcpNetwork(),
@@ -120,9 +125,8 @@ func (s *Server) handleMCPClientAdd(w http.ResponseWriter, r *http.Request) {
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	res, err := s.mcpClients.Add(r.Context(), id, mcpclient.Target{URL: s.boundMCPURL(), Exe: s.exe}, body.Replace)
+	res, err := s.toolbed.AddMCPClient(r.Context(), id, mcpclient.Target{URL: s.boundMCPURL(), Exe: s.exe})
 	var other *mcpclient.OtherEntryError
-	var cmdErr *mcpclient.CommandError
 	switch {
 	case errors.Is(err, mcpclient.ErrNotPresent):
 		writeErr(w, http.StatusNotFound, "not_found", id.Label()+" is not on this machine. Install "+id.Label()+" first.")
@@ -130,8 +134,6 @@ func (s *Server) handleMCPClientAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	case errors.As(err, &other):
 		writeErrDetails(w, http.StatusConflict, "conflict", err.Error(), map[string]string{"entry": other.Entry})
-	case errors.As(err, &cmdErr):
-		writeErr(w, http.StatusBadGateway, "unavailable", err.Error())
 	case err != nil:
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 	default:

@@ -5,42 +5,133 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
+	tbh "github.com/trebi-ai/agent-toolbed/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
-func TestProjectionRefusesSharedFolder(t *testing.T) {
-	svc, userHome := newProjectionService(t)
+type placerCall struct {
+	method    string
+	name      string
+	dir       string
+	harnesses []tbh.ID
+}
+
+type fakePlacer struct {
+	calls     []placerCall
+	placement map[tbh.ID]bool
+}
+
+func (p *fakePlacer) PlaceSkill(_ context.Context, name, dir string, harnesses []tbh.ID) error {
+	p.calls = append(p.calls, placerCall{method: "place", name: name, dir: dir, harnesses: slices.Clone(harnesses)})
+	p.placement = map[tbh.ID]bool{}
+	for _, h := range harnesses {
+		p.placement[h] = true
+	}
+	return nil
+}
+
+func (p *fakePlacer) UnplaceSkill(_ context.Context, name string) error {
+	p.calls = append(p.calls, placerCall{method: "unplace", name: name})
+	p.placement = map[tbh.ID]bool{}
+	return nil
+}
+
+func (p *fakePlacer) SkillPlacement(context.Context, string) (map[tbh.ID]bool, error) {
+	out := map[tbh.ID]bool{}
+	for h, on := range p.placement {
+		out[h] = on
+	}
+	return out, nil
+}
+
+type fakeOwners struct{ dir string }
+
+func (o fakeOwners) SkillOwner(_ context.Context, scope Scope, id string) (Owner, error) {
+	if scope == ScopeGlobal {
+		return Owner{Kind: ScopeGlobal}, nil
+	}
+	return Owner{Kind: scope, ID: id, Name: id, Dir: filepath.Join(o.dir, id)}, nil
+}
+
+func (o fakeOwners) SkillOwners(context.Context) ([]Owner, error) { return nil, nil }
+
+func TestSkillUpdateUsesPlacer(t *testing.T) {
+	svc, _ := newProjectionService(t)
 	ctx := context.Background()
-	ref := GlobalRef("shared")
-	if _, err := svc.Create(ctx, CreateOpts{Ref: ref, SkillMD: "# Shared\n", Provenance: ProvenanceLocal}); err != nil {
+	owners := fakeOwners{dir: t.TempDir()}
+	svc.WithOwners(owners)
+	p := &fakePlacer{}
+	svc.WithPlacer(p)
+	ref := GlobalRef("foo")
+	if _, err := svc.Create(ctx, CreateOpts{Ref: ref, SkillMD: "# Foo\n", Provenance: ProvenanceLocal}); err != nil {
 		t.Fatal(err)
 	}
-	shared := filepath.Join(userHome, ".claude", "skills")
-	linkHarnessSkills(t, "claude", shared)
+	if _, err := svc.Update(ctx, ref, "", "", map[string]bool{"claude": true, "codex": true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.calls) != 1 || p.calls[0].method != "place" || p.calls[0].name != "foo" ||
+		!slices.Equal(p.calls[0].harnesses, []tbh.ID{tbh.Claude, tbh.Codex}) ||
+		p.calls[0].dir != filepath.Join(home.SkillsDir(), "foo") {
+		t.Fatalf("place calls = %+v", p.calls)
+	}
+	if _, err := svc.Archive(ctx, ref, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.calls) != 2 || p.calls[1].method != "unplace" {
+		t.Fatalf("archive calls = %+v", p.calls)
+	}
+	if _, err := svc.Unarchive(ctx, ref, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.calls) != 3 || p.calls[2].method != "place" || !slices.Equal(p.calls[2].harnesses, []tbh.ID{tbh.Claude, tbh.Codex}) {
+		t.Fatalf("unarchive calls = %+v", p.calls)
+	}
+	if err := svc.Delete(ctx, ref); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.calls) != 4 || p.calls[3].method != "unplace" {
+		t.Fatalf("delete calls = %+v", p.calls)
+	}
 
-	if _, err := svc.Update(ctx, ref, "", "", map[string]bool{"claude": true}); !errors.Is(err, ErrSharedFolder) {
-		t.Fatalf("update shared folder: %v", err)
+	ref2 := GlobalRef("bar")
+	if _, err := svc.Create(ctx, CreateOpts{Ref: ref2, SkillMD: "# Bar\n", Provenance: ProvenanceLocal}); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Lstat(filepath.Join(shared, "shared")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("user folder changed: %v", err)
+	if _, err := svc.Move(ctx, ref2, Target{Scope: ScopeWorkspace, Owner: "ws"}, MoveOpts{}); err != nil {
+		t.Fatal(err)
 	}
-	if state := projectionState("shared"); state["claude"] {
-		t.Fatalf("projection state marks shared folder on: %v", state)
+	if len(p.calls) != 5 || p.calls[4].method != "unplace" || p.calls[4].name != "bar" {
+		t.Fatalf("move calls = %+v", p.calls)
 	}
 }
 
-func TestDeleteKeepsUserEntry(t *testing.T) {
+func TestSkillUpdateWithoutPlacerFails(t *testing.T) {
+	svc, _ := newProjectionService(t)
+	ctx := context.Background()
+	ref := GlobalRef("ready")
+	if _, err := svc.Create(ctx, CreateOpts{Ref: ref, SkillMD: "# Ready\n", Provenance: ProvenanceLocal}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Update(ctx, ref, "", "", map[string]bool{"claude": true}); !errors.Is(err, ErrToolsNotReady) {
+		t.Fatalf("err = %v, want ErrToolsNotReady", err)
+	}
+}
+
+func TestDeleteSkillKeepsUserEntry(t *testing.T) {
 	svc, userHome := newProjectionService(t)
 	ctx := context.Background()
+	p := &fakePlacer{}
+	svc.WithPlacer(p)
 	ref := GlobalRef("foo")
 	if _, err := svc.Create(ctx, CreateOpts{Ref: ref, SkillMD: "# Foo\n", Provenance: ProvenanceLocal}); err != nil {
 		t.Fatal(err)
 	}
 	shared := filepath.Join(userHome, ".claude", "skills")
-	linkHarnessSkills(t, "claude", shared)
 	elsewhere := filepath.Join(userHome, "elsewhere")
 	if err := os.MkdirAll(elsewhere, 0o755); err != nil {
 		t.Fatal(err)
@@ -49,42 +140,11 @@ func TestDeleteKeepsUserEntry(t *testing.T) {
 	if err := os.Symlink(elsewhere, userLink); err != nil {
 		t.Fatal(err)
 	}
-
 	if err := svc.Delete(ctx, ref); err != nil {
 		t.Fatal(err)
 	}
 	if target, err := os.Readlink(userLink); err != nil || target != elsewhere {
 		t.Fatalf("user link changed: target %q err %v", target, err)
-	}
-}
-
-func TestProjectionInsideTrebiHome(t *testing.T) {
-	svc, _ := newProjectionService(t)
-	ctx := context.Background()
-	ref := GlobalRef("plain")
-	if _, err := svc.Create(ctx, CreateOpts{Ref: ref, SkillMD: "# Plain\n", Provenance: ProvenanceLocal}); err != nil {
-		t.Fatal(err)
-	}
-	claudeDir := filepath.Join(home.HarnessDir("claude"), harnessSkillsDir("claude"))
-	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.Update(ctx, ref, "", "", map[string]bool{"claude": true}); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(claudeDir, "plain")
-	want := filepath.Join(home.SkillsDir(), "plain")
-	if target, err := os.Readlink(link); err != nil || target != want {
-		t.Fatalf("projection link: target %q want %q err %v", target, want, err)
-	}
-	if state := projectionState("plain"); !state["claude"] || state["codex"] {
-		t.Fatalf("projection state: %v", state)
-	}
-	if _, err := svc.Update(ctx, ref, "", "", map[string]bool{"claude": false}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(link); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("projection link stays: %v", err)
 	}
 }
 
@@ -178,16 +238,5 @@ func newProjectionService(t *testing.T) (*Service, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	return New(st), userHome
-}
-
-func linkHarnessSkills(t *testing.T, harness, dir string) {
-	t.Helper()
-	link := filepath.Join(home.HarnessDir(harness), harnessSkillsDir(harness))
-	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(dir, link); err != nil {
-		t.Fatal(err)
-	}
+	return New(st).WithUserHome(userHome), userHome
 }

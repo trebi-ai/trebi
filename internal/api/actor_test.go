@@ -4,26 +4,28 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/trebi-ai/trebi/internal/mcpclient"
 	"github.com/trebi-ai/trebi/internal/storetest"
+	"github.com/trebi-ai/trebi/internal/toolbed"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 func TestMCPClientAddLocality(t *testing.T) {
-	t.Parallel()
 	dir := t.TempDir()
 	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	t.Setenv("HOME", filepath.Join(dir, "home"))
+	t.Setenv("TREBI_HOME", filepath.Join(dir, "trebi"))
 	// A temporary home holds no app, so a call that passes the gate ends in 404.
-	s := &Server{st: st, exe: "/usr/local/bin/trebi", mcpClients: mcpclient.NewInstaller(mcpclient.Options{
-		Home: filepath.Join(dir, "home"), AppsDir: filepath.Join(dir, "apps"),
+	s := &Server{st: st, exe: "/usr/local/bin/trebi", toolbed: toolbed.New(st, toolbed.Options{
+		Home: filepath.Join(dir, "toolbed"), Path: os.Getenv("PATH"),
 	})}
 	mux := http.NewServeMux()
 	s.routeMCPClients(mux)
@@ -52,7 +54,6 @@ func TestMCPClientAddLocality(t *testing.T) {
 		{"run, loopback mark", "", "", &tools.Actor{Kind: "agent", RunID: "r1"}, true, 403, "forbidden"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			ctx := context.Background()
 			if tc.marked {
 				ctx = withLocalSocket(ctx)

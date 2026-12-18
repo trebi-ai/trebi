@@ -36,6 +36,7 @@ type fakeBed struct {
 	hint       atb.Hint
 	declared   map[string][]atb.LayerName
 	owners     map[string][]manager.Package
+	skillRows  []atb.SkillRow
 
 	opens  []atb.Options
 	plans  [][]string
@@ -94,6 +95,22 @@ func (f *fakeBed) View(_ context.Context, needs []string) (string, error) {
 }
 
 func (f *fakeBed) PruneViews(time.Duration, time.Time) ([]string, error) { return nil, nil }
+
+func (f *fakeBed) SkillList(context.Context, atb.SkillListOptions) ([]atb.SkillRow, error) {
+	return f.skillRows, nil
+}
+
+func (f *fakeBed) SkillsFor(context.Context, []string) ([]atb.SkillRow, error) {
+	return f.skillRows, nil
+}
+
+func (f *fakeBed) WhichMCP(context.Context, string) (atb.WhichMCP, error) {
+	return atb.WhichMCP{}, atb.ErrNotFound
+}
+
+func (f *fakeBed) FoundMCP(context.Context) ([]tbh.FoundMCP, error) { return nil, nil }
+
+func (f *fakeBed) Facts() tbh.Facts { return tbh.NewFacts("", "", nil) }
 
 func (f *fakeBed) Owners(_ context.Context, _, commands []string) (map[string][]manager.Package, error) {
 	out := map[string][]manager.Package{}

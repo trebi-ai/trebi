@@ -122,6 +122,14 @@ func (s *Service) cliAction(ctx context.Context, name string, r Resolved, act *r
 	r.folderEnv(env)
 	act.Env = env
 	act.Commands = r.Manifest.Actions.CLI.Commands
+	if ptr := r.SetupSkillDir(); ptr != "" {
+		if prog := r.cliProgram(); prog != "" {
+			if dir := filepath.Join(ptr, prog); hasSkillMD(dir) {
+				act.Skill, act.SkillDir = prog, dir
+				return nil
+			}
+		}
+	}
 	if dir := r.SkillDir(); dir != "" {
 		act.Skill = r.Type
 		act.SkillDir = dir

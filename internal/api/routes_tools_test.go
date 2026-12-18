@@ -9,6 +9,7 @@ import (
 	"time"
 
 	atb "github.com/trebi-ai/agent-toolbed"
+	tbh "github.com/trebi-ai/agent-toolbed/harness"
 	"github.com/trebi-ai/agent-toolbed/manager"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
@@ -61,6 +62,22 @@ func (b *routeBed) PruneViews(time.Duration, time.Time) ([]string, error) { retu
 func (b *routeBed) Owners(context.Context, []string, []string) (map[string][]manager.Package, error) {
 	return nil, nil
 }
+
+func (b *routeBed) SkillList(context.Context, atb.SkillListOptions) ([]atb.SkillRow, error) {
+	return nil, nil
+}
+
+func (b *routeBed) SkillsFor(context.Context, []string) ([]atb.SkillRow, error) {
+	return nil, nil
+}
+
+func (b *routeBed) WhichMCP(context.Context, string) (atb.WhichMCP, error) {
+	return atb.WhichMCP{}, atb.ErrNotFound
+}
+
+func (b *routeBed) FoundMCP(context.Context) ([]tbh.FoundMCP, error) { return nil, nil }
+
+func (b *routeBed) Facts() tbh.Facts { return tbh.NewFacts("", "", nil) }
 
 func (b *routeBed) open(context.Context, atb.Options) (toolbed.Bed, error) { return b, nil }
 

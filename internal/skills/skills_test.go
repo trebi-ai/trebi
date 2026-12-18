@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	tbh "github.com/trebi-ai/agent-toolbed/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -47,22 +48,9 @@ func TestSkillCRUDAndProjection(t *testing.T) {
 		t.Fatalf("%v %v", got, err)
 	}
 
-	_, err = svc.Update(ctx, skills.GlobalRef("demo-skill"), "# Demo v2\n", got.Hash, map[string]bool{"claude": true, "cursor": true})
+	_, err = svc.Update(ctx, skills.GlobalRef("demo-skill"), "# Demo v2\n", got.Hash, nil)
 	if err != nil {
 		t.Fatal(err)
-	}
-	link := filepath.Join(home.HarnessDir("claude"), "skills", "demo-skill")
-	if _, err := os.Lstat(link); err != nil {
-		t.Fatalf("projection missing: %v", err)
-	}
-	// Cursor reads skills-cursor, not skills (bridge catalog), so the
-	// projection must land there and nowhere else.
-	cursor := filepath.Join(home.HarnessDir("cursor"), "skills-cursor", "demo-skill")
-	if _, err := os.Lstat(cursor); err != nil {
-		t.Fatalf("cursor projection missing: %v", err)
-	}
-	if _, err := os.Lstat(filepath.Join(home.HarnessDir("cursor"), "skills")); err == nil {
-		t.Fatal("cursor projection landed in the path the harness never reads")
 	}
 
 	proj, err := svc.ProjectForRun(ctx, skills.RunScope{}, []string{"demo-skill"}, nil)
@@ -79,6 +67,120 @@ func TestSkillCRUDAndProjection(t *testing.T) {
 	list, _ = svc.List(ctx, skills.ListOpts{})
 	if len(list) != 0 {
 		t.Fatalf("after delete: %v", list)
+	}
+}
+
+type fakeSkillsPlacer struct {
+	placed map[string][]tbh.ID
+	calls  []string
+}
+
+func (p *fakeSkillsPlacer) PlaceSkill(_ context.Context, name, _ string, harnesses []tbh.ID) error {
+	if p.placed == nil {
+		p.placed = map[string][]tbh.ID{}
+	}
+	p.placed[name] = slices.Clone(harnesses)
+	p.calls = append(p.calls, "place:"+name)
+	return nil
+}
+
+func (p *fakeSkillsPlacer) UnplaceSkill(_ context.Context, name string) error {
+	delete(p.placed, name)
+	p.calls = append(p.calls, "unplace:"+name)
+	return nil
+}
+
+func (p *fakeSkillsPlacer) SkillPlacement(_ context.Context, name string) (map[tbh.ID]bool, error) {
+	out := map[tbh.ID]bool{}
+	for _, h := range p.placed[name] {
+		out[h] = true
+	}
+	return out, nil
+}
+
+type fakeToolbedSource struct{ list []skills.ExternalSkill }
+
+func (f fakeToolbedSource) ExternalSkills(context.Context) ([]skills.ExternalSkill, error) {
+	return f.list, nil
+}
+
+func TestToolbedSkillSource(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	_ = home.EnsureDirs()
+	st, err := store.OpenPath(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	skillDir := filepath.Join(t.TempDir(), "notes")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: notes\ndescription: Notes from toolbed\n---\n# Notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc := skills.New(st).WithToolbed(fakeToolbedSource{list: []skills.ExternalSkill{
+		{Name: "notes", Dir: skillDir, Source: "local:" + skillDir, Layer: "yours", Hash: "h1", Version: "1.0.0"},
+	}})
+	ctx := context.Background()
+	list, err := svc.List(ctx, skills.ListOpts{})
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list=%v err=%v", list, err)
+	}
+	if list[0].Name != "notes" || list[0].Provenance != skills.ProvenanceToolbed || list[0].Description != "Notes from toolbed" {
+		t.Fatalf("row %+v", list[0])
+	}
+	resolved, err := svc.Resolve(ctx, skills.RunScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range resolved {
+		if r.Name == "notes" && r.Used {
+			t.Fatalf("toolbed skill reached the global run set: %+v", r)
+		}
+	}
+	if _, err := svc.Update(ctx, skills.GlobalRef("notes"), "# no\n", "", nil); !errors.Is(err, skills.ErrToolbed) {
+		t.Fatalf("update toolbed: %v", err)
+	}
+}
+
+func TestInheritedSkipsToolbedLinks(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(filepath.Join(dir, ".trebi"))
+	_ = home.EnsureDirs()
+	st, err := store.OpenPath(filepath.Join(dir, ".trebi", "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	t.Setenv("HOME", dir)
+	t.Setenv("TREBI_HOME", filepath.Join(dir, ".trebi"))
+	user := t.TempDir()
+	t.Setenv("HOME", user)
+	toolbedSkill := filepath.Join(home.ToolbedDir(), "skills", "notes")
+	if err := os.MkdirAll(toolbedSkill, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(toolbedSkill, "SKILL.md"), []byte("# Notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	userSkills := filepath.Join(user, ".claude", "skills")
+	if err := os.MkdirAll(userSkills, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(toolbedSkill, filepath.Join(userSkills, "notes")); err != nil {
+		t.Fatal(err)
+	}
+	svc := skills.New(st).WithUserHome(user)
+	list, err := svc.List(context.Background(), skills.ListOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sk := range list {
+		if sk.Name == "notes" {
+			t.Fatalf("toolbed link listed as inherited: %+v", sk)
+		}
 	}
 }
 

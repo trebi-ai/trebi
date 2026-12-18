@@ -26,6 +26,7 @@ import (
 	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/harness"
@@ -103,7 +104,7 @@ type Service struct {
 	logMu     sync.Mutex                                         // serializes stream log appends and rotations
 	rss       rssCache                                           // one process table scan per list
 	runCtx    context.Context                                    // process lifetime; not the caller's (HTTP) context
-	userHome  string                                             // empty: skip MCP discovery (tests)
+	mcpFinder MCPFinder                                          // finds the MCP entries of the harnesses
 	version   string                                             // daemon version for initialize
 	onStatus  StatusHook
 	onFlood   FloodHook
@@ -289,10 +290,27 @@ func New(st *store.Store, ws *workspaces.Service, sk *skills.Service) *Service {
 	}
 }
 
-// WithUserHome sets the home scanned for inherited MCP servers. Empty skips.
-func (s *Service) WithUserHome(dir string) *Service {
-	s.userHome = dir
+// MCPFinder reads the MCP entries of the installed harness configs.
+type MCPFinder interface {
+	FoundMCP(ctx context.Context) ([]harness.MCPServer, error)
+}
+
+// WithMCPFinder wires the toolbed reader of the harness MCP files.
+func (s *Service) WithMCPFinder(f MCPFinder) *Service {
+	s.mcpFinder = f
 	return s
+}
+
+func (s *Service) foundMCP(ctx context.Context) []harness.MCPServer {
+	if s.mcpFinder == nil {
+		return nil
+	}
+	list, err := s.mcpFinder.FoundMCP(ctx)
+	if err != nil {
+		s.log.Warn("find mcp", "error", err)
+		return nil
+	}
+	return list
 }
 
 // WithVersion sets the daemon version that initialize sends.
@@ -875,7 +893,7 @@ func (s *Service) row(c Connection, workspaceID string) map[string]any {
 	fp, _ := row["mcp_fingerprint"].(string)
 	delete(row, "mcp_fingerprint")
 	if fp != "" {
-		for _, srv := range harness.DiscoverMCP(s.userHome, nil) {
+		for _, srv := range s.foundMCP(context.Background()) {
 			if srv.Fingerprint == fp {
 				mergeInherited(row, srv)
 			}
@@ -1262,16 +1280,69 @@ func (s *Service) commit(ctx context.Context, c Connection, old *Connection, kee
 	return nil
 }
 
-// syncSkill copies the skill folder of the type into the managed skills, so
-// the harness homes project it. Skills are per type.
+// syncSkill updates the managed skill of the type from the pointer skill of
+// the installed program, else from the catalog skill folder.
 func (s *Service) syncSkill(ctx context.Context, r Resolved) {
+	ptrs, _ := s.setupSkills(ctx, r)
 	dir := r.SkillDir()
+	root := filepath.Clean(dir) == filepath.Clean(r.Dir)
+	if p := ptrs[r.cliProgram()]; p != "" {
+		dir, root = p, true
+	}
 	if s.sk == nil || dir == "" {
 		return
 	}
-	if _, err := s.sk.SyncConnectorSkill(ctx, r.Type, dir, r.Type, filepath.Clean(dir) == filepath.Clean(r.Dir)); err != nil {
+	if _, err := s.sk.SyncConnectorSkill(ctx, r.Type, dir, r.Type, root); err != nil {
 		s.log.Warn("connector skill", "connector", r.Slug, "error", err)
 	}
+}
+
+// setupSkills asks the installed CLI for its pointer skills.
+func (s *Service) setupSkills(ctx context.Context, r Resolved) (map[string]string, error) {
+	prog := r.cliProgram()
+	bin := r.BinDir()
+	if prog == "" || bin == "" || r.Manifest.Actions == nil || r.Manifest.Actions.CLI == nil {
+		return nil, nil
+	}
+	if st, err := os.Stat(bin); err != nil || !st.IsDir() {
+		return nil, nil
+	}
+	cache := r.CacheDir()
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		s.log.Warn("connector skill", "connector", r.Slug, "error", err)
+		return nil, nil
+	}
+	tmp := filepath.Join(cache, "skills.tmp")
+	_ = os.RemoveAll(tmp)
+	runCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, filepath.Join(bin, prog), "skills", "--setup", tmp)
+	cmd.Env = append(protocol.BaseEnv(os.Environ()),
+		"TREBI_STATE_DIR="+r.StateDir(), "TREBI_CACHE_DIR="+r.CacheDir())
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		_ = os.RemoveAll(tmp)
+		s.log.Warn("connector skill", "connector", r.Slug, "error", err, "output", strings.TrimSpace(string(out)))
+		return nil, nil
+	}
+	dirs := skillDirs(tmp)
+	if len(dirs) == 0 {
+		_ = os.RemoveAll(tmp)
+		return nil, nil
+	}
+	dst := filepath.Join(cache, "skills")
+	_ = os.RemoveAll(dst)
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.RemoveAll(tmp)
+		s.log.Warn("connector skill", "connector", r.Slug, "error", err)
+		return nil, nil
+	}
+	outMap := map[string]string{}
+	for name, dir := range dirs {
+		rel, _ := filepath.Rel(tmp, dir)
+		outMap[name] = filepath.Join(dst, rel)
+	}
+	return outMap, nil
 }
 
 // forgetLocked drops the per-connection error and update state of a deleted
@@ -1568,7 +1639,7 @@ func eventsRow(e manifest.Events) map[string]any {
 // unionInherited appends discovered MCP servers and folds the metadata of a
 // connection that already declares the same server.
 func (s *Service) unionInherited(out []map[string]any, fpIndex map[string]int) []map[string]any {
-	discovered := harness.DiscoverMCP(s.userHome, nil)
+	discovered := s.foundMCP(context.Background())
 	usedNames := map[string]int{}
 	for _, row := range out {
 		usedNames[fmt.Sprint(row["slug"])]++

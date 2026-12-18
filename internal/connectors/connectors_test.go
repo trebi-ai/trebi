@@ -31,6 +31,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
+	"github.com/trebi-ai/trebi/internal/toolbed"
 	"github.com/trebi-ai/trebi/internal/waittest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -579,10 +580,13 @@ func TestConnectorsInheritedUnionAndGuard(t *testing.T) {
 	_, _, svc := openStack(t)
 	ctx := context.Background()
 	user := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(user, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(user, ".claude.json"), []byte(`{"mcpServers":{"sling":{"command":"sling","args":["serve","mcp"]}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	svc.WithUserHome(user)
+	svc.WithMCPFinder(toolbedFinder(t, user))
 
 	list := svc.List("")
 	if len(list) != 1 {
@@ -635,10 +639,13 @@ func TestConnectorsMCPFingerprintMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	user := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(user, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(user, ".claude.json"), []byte(`{"mcpServers":{"sling":{"command":"sling","args":["serve","mcp"]}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	svc.WithUserHome(user)
+	svc.WithMCPFinder(toolbedFinder(t, user))
 	list := svc.List("")
 	if len(list) != 1 {
 		t.Fatalf("want merged 1 row, got %v", list)
@@ -660,7 +667,10 @@ func TestConnectorsInheritedAmbiguousName(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(user, ".cursor", "mcp.json"), []byte(`{"mcpServers":{"x":{"command":"echo","args":["b"]}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	svc.WithUserHome(user)
+	if err := os.MkdirAll(filepath.Join(user, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svc.WithMCPFinder(toolbedFinder(t, user))
 	if list := svc.List(""); len(list) != 2 {
 		t.Fatalf("want 2 fingerprints named x, got %v", list)
 	}
@@ -2215,6 +2225,12 @@ func fileConn(name, path string) connectors.Connection {
 	return connectors.Connection{Type: name, Slug: name, From: "file:" + path}
 }
 
+func toolbedFinder(t *testing.T, userHome string) *toolbed.Service {
+	t.Helper()
+	t.Setenv("HOME", userHome)
+	return toolbed.New(nil, toolbed.Options{Home: filepath.Join(t.TempDir(), "toolbed"), Path: os.Getenv("PATH")})
+}
+
 func openStack(t *testing.T) (*store.Store, *workspaces.Service, *connectors.Service) {
 	t.Helper()
 	dir := t.TempDir()
@@ -2679,10 +2695,10 @@ func TestGetForManagedMatchesList(t *testing.T) {
 		t.Fatal(err)
 	}
 	decl := `{"mcpServers":{"tool":{"command":"mytool","args":["--x"]}}}`
-	if err := os.WriteFile(filepath.Join(userHome, ".claude", "mcp.json"), []byte(decl), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(userHome, ".claude.json"), []byte(decl), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	svc.WithUserHome(userHome)
+	svc.WithMCPFinder(toolbedFinder(t, userHome))
 	for _, name := range []string{"plain", "withmcp"} {
 		def := inline(name, func(m *manifest.Manifest) {
 			m.Events = &manifest.Events{Command: "rss-fetch x", Format: "json", ID: "guid"}
