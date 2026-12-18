@@ -25,6 +25,6 @@ func (s *Server) ArtifactService() *artifacts.Service { return s.artifacts }
 // SetToolbed rebuilds the toolbed service with test options and the
 // services of the server. Call it before the first request.
 func (s *Server) SetToolbed(o toolbed.Options) *toolbed.Service {
-	s.toolbed = toolbed.New(s.st, o).WithWorkspaces(s.ws).WithRuns(s.runs).WithAlerts(s.alerts)
+	s.toolbed = toolbed.New(s.st, o).WithWorkspaces(s.ws).WithRuns(s.runs).WithAlerts(s.alerts).WithConnectors(s.connectors)
 	return s.toolbed
 }

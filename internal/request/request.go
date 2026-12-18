@@ -2194,6 +2194,26 @@ func BuildToolAsk(id, verb string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/tools/asks/" + url.PathEscape(id) + "/" + url.PathEscape(verb)}
 }
 
+// BuildToolLogin builds POST /v1/tools/{name}/login.
+func BuildToolLogin(name string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/tools/" + url.PathEscape(name) + "/login"}
+}
+
+// BuildToolLogout builds POST /v1/tools/{name}/logout.
+func BuildToolLogout(name string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/tools/" + url.PathEscape(name) + "/logout"}
+}
+
+// BuildToolEnvSet builds PUT /v1/tools/{name}/env/{key}.
+func BuildToolEnvSet(name, key, value string) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: "/v1/tools/" + url.PathEscape(name) + "/env/" + url.PathEscape(key), Body: map[string]any{"value": value}}
+}
+
+// BuildToolEnvRemove builds DELETE /v1/tools/{name}/env/{key}.
+func BuildToolEnvRemove(name, key string) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: "/v1/tools/" + url.PathEscape(name) + "/env/" + url.PathEscape(key)}
+}
+
 // BuildMobileClientsPath builds GET /v1/mobile/clients.
 func BuildMobileClientsPath() string { return "/v1/mobile/clients" }
 

@@ -33,6 +33,19 @@ trebi tool need ls --workspace reports --json
 
 `state` is `ready`, `changed`, `two_copies`, `installs_on_use`, `needs_admin`, `no_source`, or `not_here`. `used_by` lists the workspaces that need the tool.
 
+Each tool also shows its parts: `skills` (each with `name`, `apps`, `state`, `source?`), `mcp` (`kind`, `apps`, `state`, `file?`), and `login` (`kind`, `state`, `expires_at?`, `place?`). `state` is `placed`, `yours_wins`, `changed`, `add_by_hand`, or `not_placed`; a login `state` is `logged_in`, `needs_login`, `expired`, or `unknown`; `place` is `tool` or `trebi`. `trebi tool ls` shows the Skill, MCP, and Login columns.
+
+## Log in and token values
+
+```bash
+trebi tool login himalaya
+trebi tool logout himalaya
+trebi tool env set slack-cli SLACK_TOKEN --value-file ./token.txt
+trebi tool env remove slack-cli SLACK_TOKEN
+```
+
+`tool login` starts the login and prints the address to open when the login goes through the browser. An OAuth server returns `{url, flow?, done}`; a tool whose program has a connector starts the connector login. A tool with its own `login:` command and no connector returns `conflict`: the user runs `toolbed login <name>` in a terminal. A token tool asks for the value with `tool env set`. The value never comes back in any reply. `tool logout` ends the login in the store or through the connector. The assistant uses `tool.login`, `tool.logout`, `tool.env_set` (with `value_file` through the local bridge), and `tool.env_remove`; over `/mcp` a raw `value` is refused.
+
 ## Add a tool
 
 ```bash

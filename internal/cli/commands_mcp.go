@@ -247,6 +247,8 @@ type mcpBridge struct {
 	session string
 	// secretPut sends the PUT of a secret set. Tests inject a stub.
 	secretPut func(request.HTTPRequest) ([]byte, error)
+	// envPut sends the PUT of a tool env set. Tests inject a stub.
+	envPut func(request.HTTPRequest) ([]byte, error)
 	// refresh re-reads api.json. Tests inject a stub; production uses mcpConn.
 	refresh func() (mcpclient.Target, error)
 }
@@ -312,8 +314,12 @@ func (b *mcpBridge) secretFileCall(msg json.RawMessage) (reply []byte, handled b
 			} `json:"arguments"`
 		} `json:"params"`
 	}
-	if json.Unmarshal(msg, &frame) != nil || frame.Method != "tools/call" || frame.Params.Name != "secret" ||
-		frame.Params.Arguments.Action != "set" {
+	if json.Unmarshal(msg, &frame) != nil || frame.Method != "tools/call" {
+		return nil, false, nil
+	}
+	isSecret := frame.Params.Name == "secret" && frame.Params.Arguments.Action == "set"
+	isToolEnv := frame.Params.Name == "tool" && frame.Params.Arguments.Action == "env_set"
+	if !isSecret && !isToolEnv {
 		return nil, false, nil
 	}
 	input := frame.Params.Arguments.Input
@@ -323,7 +329,13 @@ func (b *mcpBridge) secretFileCall(msg json.RawMessage) (reply []byte, handled b
 	if _, raw := input["value"]; raw {
 		return nil, false, nil // the daemon refuses a raw value
 	}
-	text, isErr := b.putSecretFile(input)
+	var text string
+	var isErr bool
+	if isToolEnv {
+		text, isErr = b.putToolEnvFile(input)
+	} else {
+		text, isErr = b.putSecretFile(input)
+	}
 	out, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "id": frame.ID,
 		"result": map[string]any{
@@ -353,6 +365,41 @@ func (b *mcpBridge) putSecretFile(input map[string]any) (string, bool) {
 		Value: str("value"), Source: str("source"), Ref: str("ref"), Folder: str("folder"), Field: str("field"),
 	})
 	do := b.secretPut
+	if do == nil {
+		do = putViaClient
+	}
+	body, err := do(req)
+	var se *StatusError
+	switch {
+	case errors.As(err, &se):
+		return string(se.Body), true
+	case err != nil:
+		return fail("internal", err.Error())
+	}
+	return string(body), false
+}
+
+// putToolEnvFile sends the PUT of one tool env set. It returns the reply text.
+func (b *mcpBridge) putToolEnvFile(input map[string]any) (string, bool) {
+	fail := func(code, msg string) (string, bool) {
+		body, _ := json.Marshal(map[string]any{"error": map[string]any{"code": code, "message": msg}})
+		return string(body), true
+	}
+	name, _ := input["name"].(string)
+	if name == "" {
+		return fail("validation", `input field "name" is required`)
+	}
+	key, _ := input["key"].(string)
+	if key == "" {
+		return fail("validation", `input field "key" is required`)
+	}
+	resolved, err := tools.ResolveValueFile(input)
+	if err != nil {
+		return fail("validation", err.Error())
+	}
+	value, _ := resolved["value"].(string)
+	req := request.BuildToolEnvSet(name, key, value)
+	do := b.envPut
 	if do == nil {
 		do = putViaClient
 	}

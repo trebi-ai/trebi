@@ -35,11 +35,13 @@ type fakeBed struct {
 	mismatches []atb.Mismatch
 	hint       atb.Hint
 	declared   map[string][]atb.LayerName
+	specs      map[string]atb.ToolSpec
+	logins     *fakeLogins
 	owners     map[string][]manager.Package
 	skillRows  []atb.SkillRow
 	layerTools map[string][]string
 	servers    []atb.MCPServer
-	logins     *atb.Logins
+	which      map[string]atb.WhichMCP
 
 	opens  []atb.Options
 	plans  [][]string
@@ -49,7 +51,54 @@ type fakeBed struct {
 
 func (f *fakeBed) Lookup(name string) (atb.Declared, bool) {
 	l, ok := f.declared[name]
-	return atb.Declared{Name: name, Layers: l}, ok
+	return atb.Declared{Name: name, Layers: l, Spec: f.specs[name]}, ok
+}
+
+func (f *fakeBed) Logins() LoginBed {
+	if f.logins == nil {
+		return nil
+	}
+	return f.logins
+}
+
+type fakeLogins struct {
+	statuses  []atb.MCPStatus
+	env       map[string]string
+	deleted   []string
+	loggedOut []string
+	err       error
+}
+
+func (l *fakeLogins) MCPStatus(context.Context, []string) ([]atb.MCPStatus, error) {
+	return l.statuses, nil
+}
+
+func (l *fakeLogins) Login(context.Context, atb.LoginOptions) ([]atb.LoginResult, error) {
+	return nil, nil
+}
+
+func (l *fakeLogins) Logout(_ context.Context, tool string) error {
+	l.loggedOut = append(l.loggedOut, tool)
+	return l.err
+}
+
+func (l *fakeLogins) SetEnv(_ context.Context, tool, name, value string) error {
+	if l.err != nil {
+		return l.err
+	}
+	if l.env == nil {
+		l.env = map[string]string{}
+	}
+	l.env[tool+"/"+name] = value
+	return nil
+}
+
+func (l *fakeLogins) DeleteEnv(_ context.Context, tool, name string) error {
+	if l.err != nil {
+		return l.err
+	}
+	l.deleted = append(l.deleted, tool+"/"+name)
+	return nil
 }
 
 func (f *fakeBed) List(context.Context, atb.ListOptions) ([]atb.Row, error) { return f.rows, nil }
@@ -113,9 +162,10 @@ func (f *fakeBed) MCPServers(context.Context, atb.MCPServersOptions) ([]atb.MCPS
 	return f.servers, nil
 }
 
-func (f *fakeBed) Logins() *atb.Logins { return f.logins }
-
-func (f *fakeBed) WhichMCP(context.Context, string) (atb.WhichMCP, error) {
+func (f *fakeBed) WhichMCP(_ context.Context, name string) (atb.WhichMCP, error) {
+	if w, ok := f.which[name]; ok {
+		return w, nil
+	}
 	return atb.WhichMCP{}, atb.ErrNotFound
 }
 
@@ -700,6 +750,160 @@ func TestSeedNoToolsEndsSeed(t *testing.T) {
 	}
 	if !f.svc.seedDone(t.Context()) || f.items(t, alerts.KindToolsFound, true) != 0 {
 		t.Fatal("seed with no runs must end with no item")
+	}
+}
+
+func TestToolOfParts(t *testing.T) {
+	t.Parallel()
+	expiry := time.Date(2027, 1, 12, 9, 0, 0, 0, time.UTC)
+	r := atb.Row{
+		Name: "slack-cli", Version: "1.4.2", Path: "/bin/slack-cli", Status: atb.StatusPresent,
+		MCP:   atb.MCPStdio,
+		Login: &atb.LoginResult{Tool: "slack-cli", Kind: atb.LoginOAuth, State: atb.LoginEnded, Detail: expiry.Format(time.RFC3339)},
+	}
+	parts := toolParts{
+		skills: []atb.SkillRow{{
+			Name: "slack", Tool: "slack-cli", Status: atb.SkillPlaced, Source: "github:acme/slack-cli",
+			Placed: map[tbh.ID]bool{tbh.Claude: true, tbh.Codex: true, tbh.OpenCode: false},
+		}},
+		mcp: &atb.WhichMCP{
+			Server: atb.MCPServer{Tool: "slack-cli", Kind: atb.MCPStdio, Env: []string{"SLACK_TOKEN"}},
+			Placed: []tbh.MCPPlacement{
+				{Harness: tbh.Claude, File: "/home/.claude.json", State: tbh.MCPPlacedOK},
+				{Harness: tbh.Codex, File: "/home/.codex/config.toml", State: tbh.MCPYours},
+			},
+		},
+		login:  atb.LoginOAuth,
+		expiry: expiry,
+		place:  PlaceTool,
+	}
+	got := toolOf(r, atb.Step{}, []string{"ws1"}, parts)
+	if !got.Here || got.Version != "1.4.2" || len(got.Skills) != 1 {
+		t.Fatalf("tool = %+v", got)
+	}
+	sk := got.Skills[0]
+	if sk.Name != "slack" || sk.State != PartPlaced || sk.Source != "github:acme/slack-cli" ||
+		!slices.Equal(sk.Apps, []string{"claude", "codex"}) {
+		t.Fatalf("skill = %+v", sk)
+	}
+	if got.MCP == nil || got.MCP.Kind != "token" || got.MCP.State != PartYoursWins ||
+		!slices.Equal(got.MCP.Apps, []string{"claude"}) || got.MCP.File != "/home/.claude.json" {
+		t.Fatalf("mcp = %+v", got.MCP)
+	}
+	if got.Login == nil || got.Login.Kind != "oauth" || got.Login.State != LoginExpired ||
+		got.Login.Place != PlaceTool || !got.Login.ExpiresAt.Equal(expiry) {
+		t.Fatalf("login = %+v", got.Login)
+	}
+
+	// A skill-only tool has no version and is here when its skill is placed.
+	only := toolOf(atb.Row{Name: "report-style", Version: "1.0.0", Status: atb.StatusMissing},
+		atb.Step{Action: atb.ActionNone}, nil, toolParts{
+			skills: []atb.SkillRow{{Name: "report-style", Tool: "report-style", Status: atb.SkillPlaced, Placed: map[tbh.ID]bool{tbh.Claude: true}}},
+		})
+	if only.Version != "" || !only.Here || only.State != StateReady || only.Skills[0].State != PartPlaced {
+		t.Fatalf("skill-only = %+v", only)
+	}
+	// An MCP-only tool that is not placed is not here.
+	missing := toolOf(atb.Row{Name: "remote-only", Status: atb.StatusMissing}, atb.Step{}, nil, toolParts{
+		mcp: &atb.WhichMCP{Server: atb.MCPServer{Kind: atb.MCPOAuth}, Placed: []tbh.MCPPlacement{{Harness: tbh.Claude, State: tbh.MCPGap}}},
+	})
+	if missing.Here || missing.MCP == nil || missing.MCP.Kind != "remote" || missing.MCP.State != PartNotPlaced {
+		t.Fatalf("mcp-only missing = %+v", missing)
+	}
+}
+
+func TestToolStateMapping(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		got  string
+		want string
+	}{
+		{skillState(atb.SkillPlaced), PartPlaced},
+		{skillState(atb.SkillYours), PartYoursWins},
+		{skillState(atb.SkillMismatch), PartChanged},
+		{skillState(atb.SkillPartial), PartNotPlaced},
+		{skillState(atb.SkillNotPlaced), PartNotPlaced},
+		{skillState(atb.SkillMissing), PartNotPlaced},
+		{skillState(atb.SkillUntrusted), PartNotPlaced},
+		{skillState(atb.SkillClash), PartNotPlaced},
+		{mcpPlacementState(tbh.MCPPlacedOK), PartPlaced},
+		{mcpPlacementState(tbh.MCPYours), PartYoursWins},
+		{mcpPlacementState(tbh.MCPEdited), PartYoursWins},
+		{mcpPlacementState(tbh.MCPManual), PartAddByHand},
+		{mcpPlacementState(tbh.MCPGap), PartNotPlaced},
+		{mcpKindWord(atb.MCPStdio, 0), "local"},
+		{mcpKindWord(atb.MCPStdio, 1), "token"},
+		{mcpKindWord(atb.MCPBearer, 0), "token"},
+		{mcpKindWord(atb.MCPOAuth, 0), "remote"},
+		{mcpKindWord(atb.MCPHTTP, 0), "remote"},
+		{loginKindWord(atb.LoginCommand), "tool"},
+		{loginKindWord(atb.LoginOAuth), "oauth"},
+		{loginKindWord(atb.LoginEnv), "token"},
+		{loginStateWord(atb.LoginOK), LoginLoggedIn},
+		{loginStateWord(atb.LoginNeeded), LoginNeeds},
+		{loginStateWord(atb.LoginEnded), LoginExpired},
+		{loginStateWord(atb.LoginFailed), LoginUnknown},
+		{loginStateWord(atb.LoginSkipped), LoginUnknown},
+		{loginStateWord(""), LoginUnknown},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("mapping = %q, want %q", tc.got, tc.want)
+		}
+	}
+	// A login with no result shows as unknown with the declared kind.
+	got := toolOf(atb.Row{Name: "himalaya", Path: "/bin/himalaya", Status: atb.StatusPresent}, atb.Step{}, nil,
+		toolParts{login: atb.LoginCommand, place: PlaceTrebi})
+	if got.Login == nil || got.Login.Kind != "tool" || got.Login.State != LoginUnknown || got.Login.Place != PlaceTrebi {
+		t.Fatalf("login no result = %+v", got.Login)
+	}
+}
+
+func TestToolEnvAndLoginFlow(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.bed.declared = map[string][]atb.LayerName{"slack-cli": {atb.LayerYours}}
+	f.bed.specs = map[string]atb.ToolSpec{
+		"slack-cli": {MCP: &atb.MCPSpec{Command: []string{"slack-cli", "mcp"}, Env: []string{"SLACK_TOKEN"}}},
+	}
+	f.bed.rows = []atb.Row{{Name: "slack-cli", Version: "1.4.2", Path: "/bin/slack-cli", Status: atb.StatusPresent, MCP: atb.MCPStdio}}
+	f.bed.logins = &fakeLogins{}
+	got, err := f.svc.SetEnv(t.Context(), "slack-cli", "SLACK_TOKEN", "xoxb-secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Login == nil || got.Login.Kind != "token" || f.bed.logins.env["slack-cli/SLACK_TOKEN"] != "xoxb-secret" {
+		t.Fatalf("tool = %+v env = %v", got, f.bed.logins.env)
+	}
+	body, _ := json.Marshal(got)
+	if strings.Contains(string(body), "xoxb-secret") {
+		t.Fatalf("reply echoes the value: %s", body)
+	}
+	if _, err := f.svc.SetEnv(t.Context(), "slack-cli", "NOPE", "v"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("bad key err = %v", err)
+	}
+	if _, err := f.svc.DeleteEnv(t.Context(), "slack-cli", "SLACK_TOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.bed.logins.deleted) != 1 || f.bed.logins.deleted[0] != "slack-cli/SLACK_TOKEN" {
+		t.Fatalf("deleted = %v", f.bed.logins.deleted)
+	}
+	// Login on a token tool asks for the value instead of starting a flow.
+	if _, err := f.svc.Login(t.Context(), "slack-cli"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("token login err = %v", err)
+	}
+	// A login command with no connector needs a terminal and runs nothing.
+	marker := filepath.Join(t.TempDir(), "ran")
+	f.bed.declared["himalaya"] = []atb.LayerName{atb.LayerYours}
+	f.bed.specs["himalaya"] = atb.ToolSpec{Login: []string{"sh", "-c", "touch " + marker}}
+	f.bed.rows = append(f.bed.rows, atb.Row{Name: "himalaya", Version: "1.2.0", Path: "/bin/himalaya", Status: atb.StatusPresent})
+	if _, err := f.svc.Login(t.Context(), "himalaya"); !errors.Is(err, ErrNeedsTerminal) {
+		t.Fatalf("terminal login err = %v", err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("login command ran: %v", err)
+	}
+	if _, err := f.svc.Logout(t.Context(), "himalaya"); !errors.Is(err, ErrNeedsTerminal) {
+		t.Fatalf("terminal logout err = %v", err)
 	}
 }
 

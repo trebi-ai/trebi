@@ -4,7 +4,7 @@ Tool operations: the programs that the runs of this machine can use. By default 
 
 Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error envelope `{"error":{"code","message"}}` unchanged, with `isError: true`.
 
-A tool has `name`, `version`, `here` (a copy is on this machine), `state`, `installed_by`, `source`, `layer` (`yours`, `trebi`, `repository`, or `workspace`), `lock_version` (the version that the other machines use), `kept_version`, `used_by` (workspace ids), and `state_paths`. `state` is `ready`, `changed` (this machine has another version than the other machines), `two_copies`, `installs_on_use`, `needs_admin`, `no_source`, or `not_here`. An ask has `id`, `run_id`, `workspace_id`, `job_name`, `tool`, `case` (`undeclared`, `needs_admin`, or `no_source`), `command`, `status` (`open`, `added`, `ready`, or `dismissed`), `created_at`, `answered_at`, and `revision`.
+A tool has `name`, `version`, `here` (a copy is on this machine), `state`, `installed_by`, `source`, `layer` (`yours`, `trebi`, `repository`, or `workspace`), `lock_version` (the version that the other machines use), `kept_version`, `used_by` (workspace ids), `state_paths`, `skills` (`[{name, apps, state, source?}]`), `mcp` (`{kind, apps, state, file?}`), and `login` (`{kind, state, expires_at?, place?}`). `skills[].state` and `mcp.state` are `placed`, `yours_wins`, `changed`, `add_by_hand`, or `not_placed`. `mcp.kind` is `local`, `remote`, or `token`. `login.kind` is `tool`, `oauth`, or `token`; `login.state` is `logged_in`, `needs_login`, `expired`, or `unknown`; `login.place` is `tool` or `trebi`. `state` is `ready`, `changed` (this machine has another version than the other machines), `two_copies`, `installs_on_use`, `needs_admin`, `no_source`, or `not_here`. An ask has `id`, `run_id`, `workspace_id`, `job_name`, `tool`, `case` (`undeclared`, `needs_admin`, or `no_source`), `command`, `status` (`open`, `added`, `ready`, or `dismissed`), `created_at`, `answered_at`, and `revision`.
 
 ## Actions
 
@@ -47,6 +47,25 @@ Read the state of "Use these tools in Claude and Codex outside Trebi". The reply
 ### hooks_set
 Turn the tools on or off for Claude and Codex sessions outside Trebi. Trebi changes only the hook entry of each harness, never a shell file. The reply is the hook state.
 - `on` (boolean, required): true to turn on.
+
+### login
+Start the login of a tool. An OAuth server returns `{url, flow?}` to open in the browser. A tool whose program has a connector starts the connector login and returns `{url?, flow?, done}`. A tool with its own `login:` command and no connector returns `409 conflict`: log in from a terminal with `toolbed login <name>`. A tool that needs a token value returns `400 validation`: set it with `env_set`. The reply is `{url?, flow?, done}`.
+- `name` (string, required): the tool name.
+
+### logout
+End the login of a tool. An OAuth or token login logs out in the login store; a tool login logs out its connector. A tool with no connector returns `409 conflict`. The reply is the tool.
+- `name` (string, required): the tool name.
+
+### env_set
+Set one value of the token that an MCP server of a tool needs. The key must be in the `env` list of the tool entry. The value never comes back in any reply. Use `value_file` through `trebi mcp serve` on the machine of the user; the remote endpoint refuses it and refuses a raw value. The reply is the tool.
+- `name` (string, required): the tool name.
+- `key` (string, required): the env name of the tool entry.
+- `value_file` (string, optional): path to a file that holds the value. It works only through `trebi mcp serve` on the machine of the user. The remote endpoint refuses it.
+
+### env_remove
+Remove one value of the token that an MCP server of a tool needs. The reply is the tool.
+- `name` (string, required): the tool name.
+- `key` (string, required): the env name of the tool entry.
 
 ### needs
 Read the tools that a workspace needs. The reply is `{"needs": [name], "repository_needs": [name]}`. `repository_needs` are the tools of the repository that holds the workspace folder.

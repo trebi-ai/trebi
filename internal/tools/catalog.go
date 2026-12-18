@@ -3398,6 +3398,34 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildToolHooksSet(*on), nil
 			}),
+			"login":  idReq("POST /v1/tools/{name}/login", "name", "himalaya", request.BuildToolLogin),
+			"logout": idReq("POST /v1/tools/{name}/logout", "name", "himalaya", request.BuildToolLogout),
+			// value_file is read on this machine: by the native registry, or by
+			// the `trebi mcp serve` bridge, which sends the PUT itself. /mcp
+			// refuses it, and refuses a raw value.
+			"env_set": act("PUT /v1/tools/{name}/env/{key}", Input{"name": "slack-cli", "key": "SLACK_TOKEN", "value_file": "./token.txt"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("name", "key")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				value, err := in.str("value")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if value == "" {
+					if _, ok := in["value_file"]; !ok {
+						return request.HTTPRequest{}, fmt.Errorf("input field %q is required, or give value_file", "value")
+					}
+				}
+				return request.BuildToolEnvSet(v[0], v[1], value), nil
+			}),
+			"env_remove": del("DELETE /v1/tools/{name}/env/{key}", Input{"name": "slack-cli", "key": "SLACK_TOKEN"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("name", "key")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildToolEnvRemove(v[0], v[1]), nil
+			}),
 			"needs": idReq("GET /v1/workspaces/{id}/tools", "workspace", "ws1", request.BuildWorkspaceTools),
 			"need_add": act("POST /v1/workspaces/{id}/tools", Input{"workspace": "ws1", "name": "ffmpeg"}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.reqStrs("workspace", "name")

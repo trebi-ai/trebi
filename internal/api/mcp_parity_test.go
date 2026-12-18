@@ -528,6 +528,7 @@ func assertKnownFieldsDocumented(t *testing.T, tool, action string, entry tools.
 // probe cannot find it here.
 func clientSideField(tool, action, name string) bool {
 	return tool == "secret" && action == "set" && name == "value_file" ||
+		tool == "tool" && action == "env_set" && name == "value_file" ||
 		tool == "email" && action == "attachment" && name == "out"
 }
 

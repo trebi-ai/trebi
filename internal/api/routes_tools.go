@@ -30,6 +30,10 @@ func (s *Server) routeTools(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/tools/{name}/mcp", s.handleToolMCP)
 	mux.HandleFunc("POST /v1/tools/{name}/mcp", s.handleToolMCP)
 	mux.HandleFunc("DELETE /v1/tools/{name}/mcp", s.handleToolMCP)
+	mux.HandleFunc("POST /v1/tools/{name}/login", s.handleToolLogin)
+	mux.HandleFunc("POST /v1/tools/{name}/logout", s.handleToolLogout)
+	mux.HandleFunc("PUT /v1/tools/{name}/env/{key}", s.handleToolEnvSet)
+	mux.HandleFunc("DELETE /v1/tools/{name}/env/{key}", s.handleToolEnvRemove)
 	mux.HandleFunc("GET /v1/workspaces/{id}/tools", s.handleWorkspaceTools)
 	mux.HandleFunc("POST /v1/workspaces/{id}/tools", s.handleWorkspaceToolAdd)
 	mux.HandleFunc("DELETE /v1/workspaces/{id}/tools/{name}", s.handleWorkspaceToolRemove)
@@ -57,6 +61,7 @@ func writeToolErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, toolbed.ErrInvalid):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	case errors.Is(err, toolbed.ErrLayerOff), errors.Is(err, toolbed.ErrNoSource), errors.Is(err, toolbed.ErrAskClosed),
+		errors.Is(err, toolbed.ErrNeedsTerminal),
 		errors.Is(err, atb.ErrNoMismatch), errors.Is(err, atb.ErrSystemOnly):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	default:
@@ -121,6 +126,52 @@ func (s *Server) handleToolPin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, t)
+}
+
+func (s *Server) handleToolLogin(w http.ResponseWriter, r *http.Request) {
+	out, err := s.toolbed.Login(r.Context(), r.PathValue("name"))
+	if err != nil {
+		writeToolErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleToolLogout(w http.ResponseWriter, r *http.Request) {
+	out, err := s.toolbed.Logout(r.Context(), r.PathValue("name"))
+	if err != nil {
+		writeToolErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleToolEnvSet(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Value string `json:"value"`
+	}
+	if !decodeBody(w, r, &b) {
+		return
+	}
+	if b.Value == "" {
+		writeErr(w, http.StatusBadRequest, "validation", "value is required")
+		return
+	}
+	out, err := s.toolbed.SetEnv(r.Context(), r.PathValue("name"), r.PathValue("key"), b.Value)
+	if err != nil {
+		writeToolErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleToolEnvRemove(w http.ResponseWriter, r *http.Request) {
+	out, err := s.toolbed.DeleteEnv(r.Context(), r.PathValue("name"), r.PathValue("key"))
+	if err != nil {
+		writeToolErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleToolSync(w http.ResponseWriter, r *http.Request) {

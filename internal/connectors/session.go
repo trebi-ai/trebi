@@ -245,6 +245,7 @@ type Flow struct {
 	Instance string
 
 	mu      sync.Mutex
+	tool    string // set for a login of a toolbed tool
 	method  protocol.LoginMethod
 	key     *manifest.LoginMethod // set for a daemon key flow
 	oauth   *mcpauth.Flow         // set for a daemon OAuth flow
@@ -322,6 +323,19 @@ func (f *Flow) keyMethod() *manifest.LoginMethod {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.key
+}
+
+// setTool marks a flow as the login of a toolbed tool.
+func (f *Flow) setTool(tool string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tool = tool
+}
+
+func (f *Flow) toolName() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.tool
 }
 
 func (f *Flow) setOAuth(of *mcpauth.Flow) {

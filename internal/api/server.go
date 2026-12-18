@@ -342,7 +342,7 @@ func New(st *store.Store, opts Options) *Server {
 	s.connectors.WithRouteDecider(s.decisions)
 	toolsCfg, _ := config.Load()
 	s.toolbed = toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: toolsCfg != nil && toolsCfg.Toolbed.Strict(),
-		Path: os.Getenv("PATH"), Build: Version}).WithWorkspaces(ws).WithRuns(r).WithAlerts(s.alerts)
+		Path: os.Getenv("PATH"), Build: Version}).WithWorkspaces(ws).WithRuns(r).WithAlerts(s.alerts).WithConnectors(s.connectors)
 	sk.WithPlacer(s.toolbed).WithToolbed(s.toolbed)
 	conn.WithMCPFinder(s.toolbed)
 	s.alerts.WithMCPFinder(s.toolbed)

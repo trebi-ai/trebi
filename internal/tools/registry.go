@@ -153,6 +153,13 @@ func (r *Registry) Call(ctx context.Context, tool, action string, in Input) Resu
 		}
 		in = resolved
 	}
+	if tool == "tool" && action == "env_set" {
+		resolved, err := r.toolEnvValue(in)
+		if err != nil {
+			return fail("validation", err.Error())
+		}
+		in = resolved
+	}
 	built, err := entry.Build(in)
 	if err != nil {
 		return fail("validation", err.Error())
@@ -318,6 +325,20 @@ func (r *Registry) secretValue(in Input) (Input, error) {
 	name, _ := in["name"].(string)
 	if v, ok := in["value"]; ok && v != nil && v != "" {
 		return nil, fmt.Errorf("do not send the value of secret %s in a tool call: pipe it with trebi secret set %s --from-file -, give value_file through trebi mcp serve, or call secret request", name, name)
+	}
+	if path, _ := in["value_file"].(string); path != "" && !r.clientFiles {
+		return nil, errors.New("value_file works only through the trebi mcp bridge on your machine")
+	}
+	return ResolveValueFile(in)
+}
+
+// toolEnvValue refuses a raw token value in a tool call. It reads value_file
+// only when the registry runs on the machine of the caller.
+func (r *Registry) toolEnvValue(in Input) (Input, error) {
+	name, _ := in["name"].(string)
+	key, _ := in["key"].(string)
+	if v, ok := in["value"]; ok && v != nil && v != "" {
+		return nil, fmt.Errorf("do not send the value of tool %s (%s) in a tool call: give value_file through trebi mcp serve, or set it in Settings", name, key)
 	}
 	if path, _ := in["value_file"].(string); path != "" && !r.clientFiles {
 		return nil, errors.New("value_file works only through the trebi mcp bridge on your machine")

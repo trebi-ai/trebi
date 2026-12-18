@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -66,6 +67,14 @@ func toolCommand() *cli.Command {
 				}, Action: runToolImport},
 			{Name: "hooks", Usage: "show or set the tools in Claude and Codex outside Trebi",
 				Flags: []cli.Flag{jsonFlag, &cli.BoolFlag{Name: "on", Usage: "turn on"}, &cli.BoolFlag{Name: "off", Usage: "turn off"}}, Action: runToolHooks},
+			{Name: "login", Usage: "start the login of a tool", ArgsUsage: "<name>", Flags: []cli.Flag{jsonFlag}, Action: runToolLogin},
+			{Name: "logout", Usage: "end the login of a tool", ArgsUsage: "<name>", Flags: []cli.Flag{jsonFlag}, Action: runToolLogout},
+			{Name: "env", Usage: "set or remove a value of the token of a tool", Commands: []*cli.Command{
+				{Name: "set", Usage: "set one value of the token of a tool", ArgsUsage: "<name> <key>",
+					Flags: []cli.Flag{jsonFlag, &cli.StringFlag{Name: "value-file", Usage: "read the value from a file (`-` for stdin)"}}, Action: runToolEnvSet},
+				{Name: "remove", Aliases: []string{"rm"}, Usage: "remove one value of the token of a tool", ArgsUsage: "<name> <key>",
+					Flags: []cli.Flag{jsonFlag}, Action: runToolEnvRemove},
+			}},
 			{Name: "need", Usage: "the tools that a workspace needs", Commands: []*cli.Command{
 				{Name: "list", Aliases: []string{"ls"}, Usage: "list the needs of a workspace", Flags: []cli.Flag{jsonFlag, wsFlag}, Action: runToolNeedList},
 				{Name: "add", Usage: "add a tool to the needs of a workspace", ArgsUsage: "<name>", Flags: []cli.Flag{jsonFlag, wsFlag}, Action: runToolNeedEdit(request.BuildWorkspaceToolAdd)},
@@ -105,10 +114,39 @@ func toolArg(c *cli.Command, usage string) (string, error) {
 	return name, nil
 }
 
+func toolSkillCell(row map[string]any) string {
+	skills, _ := row["skills"].([]any)
+	if len(skills) == 0 {
+		return ""
+	}
+	states := make([]string, 0, len(skills))
+	for _, it := range skills {
+		m, _ := it.(map[string]any)
+		states = append(states, mapStr(m, "state"))
+	}
+	return strings.Join(states, ", ")
+}
+
+func toolMCPCell(row map[string]any) string {
+	m, _ := row["mcp"].(map[string]any)
+	if m == nil {
+		return ""
+	}
+	return mapStr(m, "state")
+}
+
+func toolLoginCell(row map[string]any) string {
+	l, _ := row["login"].(map[string]any)
+	if l == nil {
+		return ""
+	}
+	return mapStr(l, "state")
+}
+
 func runToolList(_ context.Context, c *cli.Command) error {
 	return toolDo(c, request.HTTPRequest{Method: "GET", Path: request.BuildToolsPath()}, func(body map[string]any) {
 		items, _ := body["items"].([]any)
-		tbl := newTable(outWriter(c), []string{"Name", "Version", "State", "Layer", "Used by"})
+		tbl := newTable(outWriter(c), []string{"Name", "Version", "State", "Skill", "MCP", "Login", "Layer", "Used by"})
 		for _, it := range items {
 			row, _ := it.(map[string]any)
 			used, _ := row["used_by"].([]any)
@@ -116,7 +154,9 @@ func runToolList(_ context.Context, c *cli.Command) error {
 			for _, u := range used {
 				names = append(names, fmt.Sprint(u))
 			}
-			tbl.AppendRow(table.Row{mapStr(row, "name"), dash(mapStr(row, "version")), mapStr(row, "state"), dash(mapStr(row, "layer")), dash(strings.Join(names, ", "))})
+			tbl.AppendRow(table.Row{mapStr(row, "name"), dash(mapStr(row, "version")), mapStr(row, "state"),
+				dash(toolSkillCell(row)), dash(toolMCPCell(row)), dash(toolLoginCell(row)),
+				dash(mapStr(row, "layer")), dash(strings.Join(names, ", "))})
 		}
 		renderTable(tbl)
 		if hooks, _ := body["hooks"].(map[string]any); hooks != nil {
@@ -136,7 +176,98 @@ func printTool(c *cli.Command) func(map[string]any) {
 				fmt.Fprintf(w, "%-13s %s\n", f.label+":", v)
 			}
 		}
+		if skills, _ := t["skills"].([]any); len(skills) > 0 {
+			parts := make([]string, 0, len(skills))
+			for _, it := range skills {
+				m, _ := it.(map[string]any)
+				parts = append(parts, mapStr(m, "name")+" ("+mapStr(m, "state")+")")
+			}
+			fmt.Fprintf(w, "%-13s %s\n", "Skills:", strings.Join(parts, ", "))
+		}
+		if m, _ := t["mcp"].(map[string]any); m != nil {
+			fmt.Fprintf(w, "%-13s %s (%s)\n", "MCP:", mapStr(m, "kind"), mapStr(m, "state"))
+		}
+		if l, _ := t["login"].(map[string]any); l != nil {
+			line := mapStr(l, "kind") + " (" + mapStr(l, "state") + ")"
+			if p := mapStr(l, "place"); p != "" {
+				line += ", in " + p
+			}
+			fmt.Fprintf(w, "%-13s %s\n", "Login:", line)
+		}
 	}
+}
+
+func printToolStart(c *cli.Command) func(map[string]any) {
+	return func(m map[string]any) {
+		w := outWriter(c)
+		if u := mapStr(m, "url"); u != "" {
+			fmt.Fprintf(w, "Open: %s\n", u)
+		}
+		if f := mapStr(m, "flow"); f != "" {
+			fmt.Fprintf(w, "Flow: %s\n", f)
+		}
+		if done, _ := m["done"].(bool); done {
+			fmt.Fprintln(w, "Done")
+		}
+	}
+}
+
+func runToolLogin(_ context.Context, c *cli.Command) error {
+	name, err := toolArg(c, "login <name>")
+	if err != nil {
+		return err
+	}
+	return toolDo(c, request.BuildToolLogin(name), printToolStart(c))
+}
+
+func runToolLogout(_ context.Context, c *cli.Command) error {
+	name, err := toolArg(c, "logout <name>")
+	if err != nil {
+		return err
+	}
+	return toolDo(c, request.BuildToolLogout(name), printTool(c))
+}
+
+func toolEnvArgs(c *cli.Command, usage string) (string, string, error) {
+	args := c.Args().Slice()
+	if len(args) < 2 || strings.TrimSpace(args[0]) == "" || strings.TrimSpace(args[1]) == "" {
+		return "", "", errors.New("usage: trebi tool " + usage)
+	}
+	return strings.TrimSpace(args[0]), strings.TrimSpace(args[1]), nil
+}
+
+func runToolEnvSet(_ context.Context, c *cli.Command) error {
+	name, key, err := toolEnvArgs(c, "env set <name> <key> --value-file <path>")
+	if err != nil {
+		return err
+	}
+	path := c.String("value-file")
+	if path == "" {
+		return errors.New("usage: trebi tool env set <name> <key> --value-file <path>")
+	}
+	var b []byte
+	if path == "-" {
+		in := io.Reader(os.Stdin)
+		if c.Root().Reader != nil {
+			in = c.Root().Reader
+		}
+		b, err = io.ReadAll(in)
+	} else {
+		b, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return err
+	}
+	value := strings.TrimRight(string(b), "\r\n")
+	return toolDo(c, request.BuildToolEnvSet(name, key, value), printTool(c))
+}
+
+func runToolEnvRemove(_ context.Context, c *cli.Command) error {
+	name, key, err := toolEnvArgs(c, "env remove <name> <key>")
+	if err != nil {
+		return err
+	}
+	return toolDo(c, request.BuildToolEnvRemove(name, key), printTool(c))
 }
 
 func runToolShow(_ context.Context, c *cli.Command) error {
