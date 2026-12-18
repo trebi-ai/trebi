@@ -206,8 +206,8 @@ func TestComposeAgentWakeState(t *testing.T) {
 	}
 }
 
-// TestWakeTeachesNoteAndRecall proves an agent wake names the note and
-// recall commands.
+// TestWakeTeachesNoteAndRecall proves an agent wake names the note, recall,
+// and follow-up commands.
 func TestWakeTeachesNoteAndRecall(t *testing.T) {
 	t.Parallel()
 	svc, wsID, _ := wakeFixture(t, map[string]string{
@@ -217,7 +217,7 @@ func TestWakeTeachesNoteAndRecall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertWake(t, got, []string{"`trebi recall \"<words>\"`", "`trebi note \"<text>\" --kind decided|booked|done|asked`", "`trebi question ask \"<question>\""}, nil)
+	assertWake(t, got, []string{"`trebi recall \"<words>\"`", "`trebi note \"<text>\" --kind decided|booked|done|asked`", "`trebi question ask \"<question>\"", "`trebi follow-up add cmo \"<what to do>\" --in 1h`", "Do not make a timer"}, nil)
 }
 
 var updateGolden = flag.Bool("update", false, "rewrite the golden files")

@@ -1737,6 +1737,7 @@ func (s *Service) writeAgentWake(ctx context.Context, b *strings.Builder, ws *Wo
 		"- To find what was said or done in your other chats and jobs, use `trebi recall \"<words>\"`.",
 		"- When you ask a person in a chat something that you need later, send the message, then record it with `trebi question ask \"<question>\" --subject <key> --message <message id>`. A job finds the answer there.",
 		"- Record a decision, a booking, a finished task, or an ask with no message with `trebi note \"<text>\" --kind decided|booked|done|asked`.",
+		"- To do something later, once (undo a change, check a result, remind a person), add a follow-up: `trebi follow-up add " + short + " \"<what to do>\" --in 1h` (or `--at \"tomorrow 09:00\"`), or the MCP `follow_up` tool. Trebi wakes you at that time with the text. Do not make a timer with `sleep`, `nohup`, `at`, or a background script.",
 		"- " + opts.Chat.StyleLine(),
 	}, "\n"))
 	if team != "" && !strings.Contains(body, "{{agent_team}}") {
