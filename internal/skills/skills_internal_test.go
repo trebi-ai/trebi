@@ -11,41 +11,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
-func newProjectionService(t *testing.T) (*Service, string) {
-	t.Helper()
-	root := t.TempDir()
-	userHome := filepath.Join(root, "user")
-	trebiHome := filepath.Join(userHome, ".trebi")
-	userSkills := filepath.Join(userHome, ".claude", "skills")
-	if err := os.MkdirAll(userSkills, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", userHome)
-	t.Setenv("TREBI_HOME", trebiHome)
-	home.SetBase(trebiHome)
-	t.Cleanup(func() { home.SetBase("") })
-	if err := home.EnsureDirs(); err != nil {
-		t.Fatal(err)
-	}
-	st, err := store.OpenPath(filepath.Join(trebiHome, "trebi.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	return New(st), userHome
-}
-
-func linkHarnessSkills(t *testing.T, harness, dir string) {
-	t.Helper()
-	link := filepath.Join(home.HarnessDir(harness), harnessSkillsDir(harness))
-	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(dir, link); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestProjectionRefusesSharedFolder(t *testing.T) {
 	svc, userHome := newProjectionService(t)
 	ctx := context.Background()
@@ -189,5 +154,40 @@ func TestSkillDescription(t *testing.T) {
 	}
 	if got := skillDescription("---\nname: x\n---\n# Title\n"); got != "Title" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func newProjectionService(t *testing.T) (*Service, string) {
+	t.Helper()
+	root := t.TempDir()
+	userHome := filepath.Join(root, "user")
+	trebiHome := filepath.Join(userHome, ".trebi")
+	userSkills := filepath.Join(userHome, ".claude", "skills")
+	if err := os.MkdirAll(userSkills, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", userHome)
+	t.Setenv("TREBI_HOME", trebiHome)
+	home.SetBase(trebiHome)
+	t.Cleanup(func() { home.SetBase("") })
+	if err := home.EnsureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.OpenPath(filepath.Join(trebiHome, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return New(st), userHome
+}
+
+func linkHarnessSkills(t *testing.T, harness, dir string) {
+	t.Helper()
+	link := filepath.Join(home.HarnessDir(harness), harnessSkillsDir(harness))
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
 	}
 }
