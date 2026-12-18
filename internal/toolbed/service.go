@@ -1189,10 +1189,7 @@ func (s *Service) fetch(ctx context.Context, files []string, name string) error 
 func (s *Service) layerPath() string { return filepath.Join(s.home.Layers(), "trebi.yaml") }
 
 func (s *Service) self() []string {
-	if exe := home.SelfExe(); exe != "" {
-		return []string{exe}
-	}
-	return nil
+	return []string{filepath.Join(s.home.Bin(), atb.SelfCommand)}
 }
 
 func userHome() string {
