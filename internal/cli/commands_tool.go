@@ -34,9 +34,7 @@ func RunToolbed(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		Layers: []atb.LayerFile{{Name: atb.LayerProduct, Label: "Trebi", Path: filepath.Join(h.Layers(), "trebi.yaml"), SkillsDir: home.SkillsDir()}},
 		Stdin:  stdin, Stdout: stdout, Stderr: stderr,
 	}
-	if exe := home.SelfExe(); exe != "" {
-		opts.Self = []string{exe}
-	}
+	opts.Self = []string{filepath.Join(h.Bin(), atb.SelfCommand)}
 	return atbcli.Run(ctx, opts, args)
 }
 

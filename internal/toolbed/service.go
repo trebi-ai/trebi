@@ -1189,10 +1189,7 @@ func (s *Service) fetch(ctx context.Context, files []string, name string) error 
 func (s *Service) layerPath() string { return filepath.Join(s.home.Layers(), "trebi.yaml") }
 
 func (s *Service) self() []string {
-	if exe := home.SelfExe(); exe != "" {
-		return []string{exe}
-	}
-	return nil
+	return []string{filepath.Join(s.home.Bin(), atb.SelfCommand)}
 }
 
 func userHome() string {
@@ -1448,6 +1445,9 @@ func toolMCPPart(m *atb.WhichMCP) *ToolMCPPart {
 	state := PartNotPlaced
 	rank := map[string]int{PartNotPlaced: 0, PartPlaced: 1, PartYoursWins: 2, PartAddByHand: 3}
 	for _, p := range m.Placed {
+		if p.Name != server.Name && p.State != tbh.MCPGap {
+			continue
+		}
 		if p.State == tbh.MCPPlacedOK {
 			apps = append(apps, string(p.Harness))
 		}
