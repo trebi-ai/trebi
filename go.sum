@@ -209,8 +209,6 @@ github.com/tklauser/go-sysconf v0.3.12 h1:0QaGUFOdQaIVdPgfITYzaTegZvdCjmYO52cSFA
 github.com/tklauser/go-sysconf v0.3.12/go.mod h1:Ho14jnntGE1fpdOqQEEaiKRpvIavV0hSfmBq8nJbHYI=
 github.com/tklauser/numcpus v0.6.1 h1:ng9scYS7az0Bk4OZLvrNXNSAO2Pxr1XXRAPyjhIx+Fk=
 github.com/tklauser/numcpus v0.6.1/go.mod h1:1XfjsgE2zo8GVw7POkMbHENHzVg3GzmoZ9fESEdAacY=
-github.com/trebi-ai/agent-toolbed v0.18.0 h1:VCGPKDc4cYiIi46OST2mdRGHuk2jQrt9J82UJhOvPM4=
-github.com/trebi-ai/agent-toolbed v0.18.0/go.mod h1:DnurWeFqRmWVHDUUT+BxpblVvS05h6f3hhdDvPP+rZ8=
 github.com/trebi-ai/agent-toolbed v0.18.1 h1:3H9Q4bibAN5Vt9Kr5304TfLKbw8DZC/jFVNv7VpJkHY=
 github.com/trebi-ai/agent-toolbed v0.18.1/go.mod h1:DnurWeFqRmWVHDUUT+BxpblVvS05h6f3hhdDvPP+rZ8=
 github.com/trebi-ai/agent-visor v0.16.0 h1:MpBXyzC1O0XyIUYebRVf5Z7vEkpokRKzQSwxQCFaXKc=
@@ -223,8 +221,8 @@ github.com/trebi-ai/agent-wire/native/provider/anthropic v0.2.4 h1:oGM32RaEE/nWK
 github.com/trebi-ai/agent-wire/native/provider/anthropic v0.2.4/go.mod h1:I2sDklFTM86EvbsBQ1zJh1kgevVfN/L2jaeXPgQkwZ4=
 github.com/trebi-ai/agent-wire/native/provider/openai v0.2.5 h1:P2boNf7BkgedYMxvt/PqMIdy2Iu5Qezy2hootsPw/H0=
 github.com/trebi-ai/agent-wire/native/provider/openai v0.2.5/go.mod h1:1jq3Wwr3FtTgWkUG+97PmhEJ2CL4IF4z7hthK9YJmlQ=
-github.com/trebi-ai/trebi-artifacts v1.10.2 h1:gTKigbORUBuPgr0Wb48KHJRm4/iLwkwbDqbJKWU9N8I=
-github.com/trebi-ai/trebi-artifacts v1.10.2/go.mod h1:skx5or5N+WUCTZxXZM61iYMf5qpkkb61iJNjgM3FIx0=
+github.com/trebi-ai/trebi-artifacts v1.11.0 h1:a8DAJqmAM/SX+liFnhsm2mrjmXrYehJtV09LDv9sYr4=
+github.com/trebi-ai/trebi-artifacts v1.11.0/go.mod h1:skx5or5N+WUCTZxXZM61iYMf5qpkkb61iJNjgM3FIx0=
 github.com/twpayne/go-geom v1.6.1 h1:iLE+Opv0Ihm/ABIcvQFGIiFBXd76oBIar9drAwHFhR4=
 github.com/twpayne/go-geom v1.6.1/go.mod h1:Kr+Nly6BswFsKM5sd31YaoWS5PeDDH2NftJTK7Gd028=
 github.com/urfave/cli/v3 v3.11.0 h1:P/euJp99kb9p0tlVY+iYTLYYTAQlfl0hR2gUO1Img1Q=
