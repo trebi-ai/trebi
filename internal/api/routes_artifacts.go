@@ -19,6 +19,7 @@ import (
 
 	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi-artifacts/elements"
+	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/contacts"
@@ -84,7 +85,8 @@ func (s *Server) routeArtifacts(mux *http.ServeMux) { //nolint:dupl // a route t
 }
 
 // artifactBodyCap is the size of one save request. The CLI sends a larger
-// version as several patch saves of at most 32 MiB.
+// version as several patch saves of at most 32 MiB. An app bundle goes in
+// one request, because each save runs the check of the app as a whole.
 const artifactBodyCap = 64 << 20
 
 // inputError is a bad request that the handler finds after the decode.
@@ -104,6 +106,7 @@ func tryWriteArtifactErr(w http.ResponseWriter, err error) bool {
 	var stale *artifacts.StaleError
 	var limit *artifacts.LimitError
 	var inv *artifacts.InvalidError
+	var chk *apps.CheckError
 	var in inputError
 	switch {
 	case tryWriteAccessErr(w, err):
@@ -115,6 +118,8 @@ func tryWriteArtifactErr(w http.ResponseWriter, err error) bool {
 			details["rev"] = stale.Rev
 		}
 		writeErrDetails(w, http.StatusConflict, "stale", err.Error(), details)
+	case errors.As(err, &chk):
+		writeErrDetails(w, http.StatusUnprocessableEntity, "invalid", err.Error(), map[string]any{"fields": chk.Fields(), "checks": chk.Report})
 	case errors.As(err, &inv):
 		writeErrDetails(w, http.StatusUnprocessableEntity, "invalid", err.Error(), map[string]any{"fields": inv.Fields})
 	case errors.As(err, &limit):
