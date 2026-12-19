@@ -248,7 +248,7 @@ func (s *Service) Apply(ctx context.Context, name string, p Patch) error {
 	// The service comes last: it writes its key secret after the other
 	// fields passed.
 	var drop []string
-	var gone *config.HarnessService // the service of a codex variant that goes away
+	var gone *config.HarnessService // the service that goes away
 	if p.Service.changed() {
 		pin := cfg.Tools.Pin(name)
 		gone = pin.Service
@@ -266,8 +266,8 @@ func (s *Service) Apply(ctx context.Context, name string, p Patch) error {
 		}
 	}
 	s.dropSecrets(drop)
-	if service == nil && gone != nil && base == "codex" {
-		dropServiceConfig(name, gone)
+	if service == nil && gone != nil {
+		dropServiceHome(name, base, gone)
 	}
 	if p.Service.changed() {
 		if err := s.writeServiceModels(cfg, name); err != nil {

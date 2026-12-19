@@ -108,8 +108,8 @@ func VariantService(cfg *config.Config, name string) *config.HarnessService {
 
 // ServiceOf gives the service that a run of name speaks to, or nil when the
 // run asks the vendor of its base. A variant gives the service of its
-// config. The base codex in shared mode gives the service of the machine
-// setup.
+// config. Codex with a shared login, the base or a variant with no service
+// of its own, gives the service of the machine setup.
 func ServiceOf(cfg *config.Config, name string) *ServiceRow {
 	base := cfg.HarnessBase(name)
 	if base == name {
@@ -124,6 +124,15 @@ func ServiceOf(cfg *config.Config, name string) *ServiceRow {
 	}
 	s := VariantService(cfg, name)
 	if s == nil {
+		// A codex variant with a shared login runs in the user folder, so it
+		// speaks to the service of the machine setup.
+		if base == "codex" && AuthModeFromConfig(cfg, name) != AuthModeSeparate {
+			row, err := MachineService(base)
+			if err != nil {
+				return nil
+			}
+			return row
+		}
 		return nil
 	}
 	return &ServiceRow{
@@ -464,4 +473,44 @@ func userCodexModels() (model, def string, ok bool) {
 		return "", "", false
 	}
 	return cfg.Model, cfg.Models.Default, true
+}
+
+// dropServiceHome removes what the service old left in the home of a
+// variant of base, after the service went away.
+func dropServiceHome(name, base string, old *config.HarnessService) {
+	switch base {
+	case "codex":
+		dropServiceConfig(name, old)
+	case "pi", "omp":
+		dropServiceDefault(name, old)
+	}
+}
+
+// dropServiceDefault removes the model default that a service set in the
+// settings.json of a pi or omp variant, when it still names that service.
+func dropServiceDefault(name string, old *config.HarnessService) {
+	path := filepath.Join(config.HarnessDir(name), "settings.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return // no settings: the next launch makes them without the service
+	}
+	m := map[string]any{}
+	if json.Unmarshal(b, &m) != nil {
+		return
+	}
+	changed := false
+	for k, v := range map[string]any{"defaultProvider": old.ID, "defaultModel": old.Model} {
+		if m[k] == v {
+			delete(m, k)
+			changed = true
+		}
+	}
+	if !changed {
+		return
+	}
+	out, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = WriteFileIfChanged(path, append(out, '\n'), 0o644) // the settings keep their other keys
 }

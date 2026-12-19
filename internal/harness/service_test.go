@@ -207,6 +207,16 @@ func TestServiceOf(t *testing.T) {
 		t.Fatalf("separate codex: %+v", got)
 	}
 	cfg.Tools.Codex.Auth = ""
+	// A codex variant with a shared login and no service of its own speaks
+	// to the service of the machine setup.
+	if got := ServiceOf(cfg, "codex-plain"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("shared codex variant: %+v", got)
+	}
+	cfg.Tools.Variants["codex-plain"].Auth = AuthModeSeparate
+	if got := ServiceOf(cfg, "codex-plain"); got != nil {
+		t.Fatalf("separate codex variant: %+v", got)
+	}
+	cfg.Tools.Variants["codex-plain"].Auth = ""
 	for _, name := range []string{"claude", "pi", "nope"} {
 		if got := ServiceOf(cfg, name); got != nil {
 			t.Fatalf("%s has a service: %+v", name, got)

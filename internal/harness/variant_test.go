@@ -85,9 +85,15 @@ func TestSignInPerBase(t *testing.T) {
 	if got := SignIn(cfg, "codex"); got != SignInOwn {
 		t.Fatalf("a separate codex on a machine setup: %q", got)
 	}
-	// A variant takes the env of its base.
+	// A codex variant with a shared login runs in the user folder: it speaks
+	// to the service of the machine setup.
 	cfg.Tools.Codex.Auth = ""
 	cfg.Tools.Codex.Env = map[string]string{"OPENAI_API_KEY": "secret:k"}
+	if got := SignIn(cfg, "codex-plain"); got != SignInService {
+		t.Fatalf("a shared codex variant on a machine setup: %q", got)
+	}
+	// With no machine setup, a variant takes the env of its base.
+	t.Setenv("CODEX_HOME", t.TempDir())
 	if got := SignIn(cfg, "codex-plain"); got != SignInKey {
 		t.Fatalf("a variant with the key of its base: %q", got)
 	}
@@ -545,6 +551,33 @@ func TestServiceRemovalCleansCodexHome(t *testing.T) {
 				t.Errorf("home:\n%s\nwant:\n%s", got, tc.want)
 			}
 		})
+	}
+}
+
+// A service that goes away takes its model default out of the settings of a
+// pi or omp variant. The other settings stay.
+func TestServiceRemovalCleansPiSettings(t *testing.T) {
+	r := newVariantRig(t)
+	ctx := t.Context()
+	for _, tc := range []struct{ name, base string }{{"pi-zai", "pi"}, {"omp-zai", "omp"}} {
+		r.remove(t, tc.name)
+		if err := r.svc.CreateVariant(ctx, Variant{Name: tc.name, Base: tc.base, Service: &ServiceInput{
+			ID: "zai", Address: "https://api.z.ai/api/v1", Model: "glm-5.4",
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(config.HarnessDir(tc.name), "settings.json")
+		write(t, path, "{\n  \"quietStartup\": true,\n  \"defaultProvider\": \"zai\",\n  \"defaultModel\": \"glm-5.4\"\n}\n")
+		if err := r.svc.Apply(ctx, tc.name, patchOf(t, `{"service":null}`)); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(data); strings.Contains(got, "default") || !strings.Contains(got, "quietStartup") {
+			t.Errorf("%s: settings:\n%s", tc.name, got)
+		}
 	}
 }
 
