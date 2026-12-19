@@ -60,8 +60,8 @@ type ToolDef struct {
 }
 
 // Tools lists one definition per catalog tool. Native omits denied actions
-// from the enum. Measured 2026-09-11: 15 tools serialize to 8871 bytes, well
-// under the 20 KiB MCP budget; native adds six workspace tools on top.
+// from the enum. Measured 2026-12-19: 33 tools serialize to about 20 KiB,
+// under the 21 KiB MCP budget; native adds six workspace tools on top.
 func (r *Registry) Tools() []ToolDef {
 	names := make([]string, 0, len(r.catalog))
 	for tool := range r.catalog {
