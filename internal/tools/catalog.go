@@ -189,6 +189,19 @@ func (in Input) flag(key string) (bool, error) {
 	return b, nil
 }
 
+// flags reads optional boolean fields in order.
+func (in Input) flags(keys ...string) ([]bool, error) {
+	vals := make([]bool, len(keys))
+	for i, k := range keys {
+		v, err := in.flag(k)
+		if err != nil {
+			return nil, err
+		}
+		vals[i] = v
+	}
+	return vals, nil
+}
+
 // optBool reads one boolean field with presence: nil when the field is absent.
 func (in Input) optBool(key string) (*bool, error) {
 	v, exists := in[key]
@@ -3397,6 +3410,57 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					return request.HTTPRequest{}, fmt.Errorf("input field %q is required", "on")
 				}
 				return request.BuildToolHooksSet(*on), nil
+			}),
+			"instructions": act("GET /v1/tools/instructions", Input{}, func(Input) (request.HTTPRequest, error) {
+				return request.BuildToolInstructions(), nil
+			}),
+			"instructions_diff": act("GET /v1/tools/instructions/diff", Input{"harness": "codex"}, func(in Input) (request.HTTPRequest, error) {
+				harness, err := in.str("harness")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildToolInstructionsDiff(harness), nil
+			}),
+			"instructions_set": actSamples("PUT /v1/tools/instructions", Input{"from": "own", "harnesses": []any{"claude", "codex"}},
+				[]Input{{"off": true}}, func(in Input) (request.HTTPRequest, error) {
+					var b request.ToolInstructionsSetBody
+					var err error
+					if b.From, err = in.str("from"); err != nil {
+						return request.HTTPRequest{}, err
+					}
+					if b.Harnesses, err = in.strList("harnesses"); err != nil {
+						return request.HTTPRequest{}, err
+					}
+					if b.Off, err = in.flag("off"); err != nil {
+						return request.HTTPRequest{}, err
+					}
+					b.DryRun, err = in.flag("dry_run")
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					return request.BuildToolInstructionsSet(b), nil
+				}),
+			"instructions_import": act("POST /v1/tools/instructions/import", Input{"harness": "claude", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
+				harness, err := in.reqStr("harness")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				v, err := in.flags("confirm", "dry_run")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildToolInstructionsImport(harness, v[0], v[1]), nil
+			}),
+			"instructions_scan": act("POST /v1/tools/instructions/scan", Input{"root": "/Users/me/repo", "fix": true, "confirm": true}, func(in Input) (request.HTTPRequest, error) {
+				root, err := in.reqStr("root")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				v, err := in.flags("fix", "confirm", "dry_run")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildToolInstructionsScan(root, v[0], v[1], v[2]), nil
 			}),
 			"login":  idReq("POST /v1/tools/{name}/login", "name", "himalaya", request.BuildToolLogin),
 			"logout": idReq("POST /v1/tools/{name}/logout", "name", "himalaya", request.BuildToolLogout),

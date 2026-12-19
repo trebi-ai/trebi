@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	atb "github.com/trebi-ai/agent-toolbed"
+	tbh "github.com/trebi-ai/agent-toolbed/harness"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/toolbed"
@@ -19,6 +20,11 @@ func (s *Server) routeTools(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/tools", s.handleToolAdd)
 	mux.HandleFunc("GET /v1/tools/hooks", s.handleToolHooks)
 	mux.HandleFunc("PUT /v1/tools/hooks", s.handleToolHooksSet)
+	mux.HandleFunc("GET /v1/tools/instructions", s.handleToolInstructions)
+	mux.HandleFunc("GET /v1/tools/instructions/diff", s.handleToolInstructionsDiff)
+	mux.HandleFunc("PUT /v1/tools/instructions", s.handleToolInstructionsSet)
+	mux.HandleFunc("POST /v1/tools/instructions/import", s.handleToolInstructionsImport)
+	mux.HandleFunc("POST /v1/tools/instructions/scan", s.handleToolInstructionsScan)
 	mux.HandleFunc("POST /v1/tools/sync", s.handleToolSync)
 	mux.HandleFunc("POST /v1/tools/import", s.handleToolImport)
 	mux.HandleFunc("POST /v1/tools/asks/{id}/add", s.handleToolAsk((*toolbed.Service).AddAsk))
@@ -53,16 +59,20 @@ func (s *Server) BindToolbed(t *toolbed.Service) {
 // writeToolErr maps a toolbed error to the error envelope.
 func writeToolErr(w http.ResponseWriter, err error) {
 	var inUse *toolbed.InUseError
+	var confirm *toolbed.ConfirmRequiredError
 	switch {
 	case errors.As(err, &inUse):
 		writeErrDetails(w, http.StatusConflict, "conflict", err.Error(), map[string]any{"workspaces": inUse.Workspaces})
+	case errors.As(err, &confirm):
+		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"confirm_required": true, "plan": confirm.Plan})
 	case errors.Is(err, toolbed.ErrNotFound), errors.Is(err, workspaces.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not_found", err.Error())
-	case errors.Is(err, toolbed.ErrInvalid):
+	case errors.Is(err, toolbed.ErrInvalid), errors.Is(err, tbh.ErrUnknownHarness):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	case errors.Is(err, toolbed.ErrLayerOff), errors.Is(err, toolbed.ErrNoSource), errors.Is(err, toolbed.ErrAskClosed),
 		errors.Is(err, toolbed.ErrNeedsTerminal),
-		errors.Is(err, atb.ErrNoMismatch), errors.Is(err, atb.ErrSystemOnly):
+		errors.Is(err, atb.ErrNoMismatch), errors.Is(err, atb.ErrSystemOnly),
+		errors.Is(err, atb.ErrReadOnly), errors.Is(err, atb.ErrNeedsAnswer):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	default:
 		writeErr(w, http.StatusBadGateway, "download_failed", err.Error())
@@ -228,6 +238,63 @@ func (s *Server) handleToolHooksSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, h)
+}
+
+func (s *Server) handleToolInstructions(w http.ResponseWriter, r *http.Request) {
+	st, err := s.toolbed.Instructions(r.Context())
+	if err != nil {
+		writeToolErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleToolInstructionsDiff(w http.ResponseWriter, r *http.Request) {
+	diffs, err := s.toolbed.InstructionDiff(r.Context(), r.URL.Query().Get("harness"))
+	if err != nil {
+		writeToolErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": diffs})
+}
+
+func (s *Server) handleToolInstructionsSet(w http.ResponseWriter, r *http.Request) {
+	var b toolbed.InstructionSetOpts
+	if !decodeBody(w, r, &b) {
+		return
+	}
+	rep, err := s.toolbed.SetInstructions(r.Context(), b)
+	if err != nil {
+		writeToolErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleToolInstructionsImport(w http.ResponseWriter, r *http.Request) {
+	var b toolbed.InstructionImportOpts
+	if !decodeBody(w, r, &b) {
+		return
+	}
+	rep, err := s.toolbed.ImportInstructions(r.Context(), b)
+	if err != nil {
+		writeToolErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleToolInstructionsScan(w http.ResponseWriter, r *http.Request) {
+	var b toolbed.InstructionScanOpts
+	if !decodeBody(w, r, &b) {
+		return
+	}
+	scan, err := s.toolbed.ScanInstructions(r.Context(), b)
+	if err != nil {
+		writeToolErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, scan)
 }
 
 func (s *Server) handleWorkspaceTools(w http.ResponseWriter, r *http.Request) {

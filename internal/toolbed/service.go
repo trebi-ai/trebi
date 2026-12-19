@@ -97,6 +97,9 @@ var (
 	// ErrNeedsTerminal means that a tool logs in with its own command, which
 	// the daemon never runs because it cannot know whether it needs a terminal.
 	ErrNeedsTerminal = errors.New("this tool logs in only in a terminal")
+	// ErrConfirmRequired means that a write changes a file and the request has
+	// no confirm. The error holds the plan of the write.
+	ErrConfirmRequired = errors.New("this call needs confirm")
 )
 
 // terminalError names the tool in the error that writeToolErr sends.
@@ -1336,14 +1339,19 @@ func (s *Service) appendView(ctx context.Context, n runs.ToolNeeds, wsFile strin
 
 // openBed opens the bed of a work folder with the needs files.
 func (s *Service) openBed(ctx context.Context, workDir string, needs []string, setArgs ...string) (Bed, error) {
+	return s.open(ctx, s.bedOptions(workDir, needs, setArgs...))
+}
+
+// bedOptions gives the library options of the bed of a work folder.
+func (s *Service) bedOptions(workDir string, needs []string, setArgs ...string) atb.Options {
 	layers := s.layerFiles()
 	if len(setArgs) > 0 && setArgs[0] != "" {
 		layers = append(layers, atb.LayerFile{Name: atb.LayerProduct, Label: "agent", Path: setArgs[0]})
 	}
-	return s.open(ctx, atb.Options{
+	return atb.Options{
 		Home: s.home.Dir(), Layers: layers, WorkDir: workDir, UserHome: userHome(), Needs: needs,
 		Path: s.opts.Path, Getenv: os.Getenv, Name: atb.SelfCommand, Self: s.self(), Logger: s.log,
-	})
+	}
 }
 
 // toolParts are the row fields that come from other library calls.

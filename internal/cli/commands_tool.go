@@ -1,18 +1,25 @@
 package cli
 
 import (
+	"bufio"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/jedib0t/go-pretty/v6/table"
+	"github.com/pmezard/go-difflib/difflib"
 	atb "github.com/trebi-ai/agent-toolbed"
 	atbcli "github.com/trebi-ai/agent-toolbed/cli"
 	"github.com/urfave/cli/v3"
+	"golang.org/x/term"
 
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -46,6 +53,8 @@ func IsToolbed(argv0 string) bool {
 func toolCommand() *cli.Command {
 	jsonFlag := &cli.BoolFlag{Name: "json", Usage: "emit JSON"}
 	wsFlag := &cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id or name"}
+	dryRunFlag := &cli.BoolFlag{Name: "dry-run", Usage: "show the change and write nothing"}
+	yesFlag := &cli.BoolFlag{Name: "yes", Usage: "apply with no question"}
 	return &cli.Command{
 		Name:  "tool",
 		Usage: "the tools that runs on this machine can use",
@@ -68,6 +77,24 @@ func toolCommand() *cli.Command {
 				}, Action: runToolImport},
 			{Name: "hooks", Usage: "show or set the tools in Claude and Codex outside Trebi",
 				Flags: []cli.Flag{jsonFlag, &cli.BoolFlag{Name: "on", Usage: "turn on"}, &cli.BoolFlag{Name: "off", Usage: "turn off"}}, Action: runToolHooks},
+			{Name: "instructions", Usage: "the global instructions of the harnesses on this machine: show, diff, set, import, or scan a folder",
+				Flags: []cli.Flag{jsonFlag}, Action: runToolInstructions,
+				Commands: []*cli.Command{
+					{Name: "diff", Usage: "show the text change of each harness file from the one copy", ArgsUsage: "[harness]",
+						Flags: []cli.Flag{jsonFlag}, Action: runToolInstructionsDiff},
+					{Name: "set", Usage: "set the source of the instructions and the harnesses that link to it, or turn them off",
+						ArgsUsage: "<source> [--harness h]... | --off",
+						Flags: []cli.Flag{jsonFlag,
+							&cli.StringSliceFlag{Name: "harness", Usage: "a harness that links to the one copy; repeat for each harness"},
+							&cli.BoolFlag{Name: "off", Usage: "remove the entry; each link becomes a plain file again"},
+							dryRunFlag}, Action: runToolInstructionsSet},
+					{Name: "import", Usage: "adopt the global instruction file of a harness as the one copy", ArgsUsage: "<harness>",
+						Flags: []cli.Flag{jsonFlag, dryRunFlag, yesFlag}, Action: runToolInstructionsImport},
+					{Name: "scan", Usage: "scan a folder for CLAUDE.md and GEMINI.md files with other text than the AGENTS.md next to them", ArgsUsage: "[root]",
+						Flags: []cli.Flag{jsonFlag,
+							&cli.BoolFlag{Name: "fix", Usage: "replace each file that differs with the one line @AGENTS.md, after a backup"},
+							dryRunFlag, yesFlag}, Action: runToolInstructionsScan},
+				}},
 			{Name: "login", Usage: "start the login of a tool", ArgsUsage: "<name>", Flags: []cli.Flag{jsonFlag}, Action: runToolLogin},
 			{Name: "logout", Usage: "end the login of a tool", ArgsUsage: "<name>", Flags: []cli.Flag{jsonFlag}, Action: runToolLogout},
 			{Name: "env", Usage: "set or remove a value of the token of a tool", Commands: []*cli.Command{
@@ -373,6 +400,297 @@ func runToolHooks(_ context.Context, c *cli.Command) error {
 			fmt.Fprintf(w, "For a plain shell, run: %s\n", cmd)
 		}
 	})
+}
+
+func runToolInstructions(_ context.Context, c *cli.Command) error {
+	return toolDo(c, request.BuildToolInstructions(), func(st map[string]any) {
+		w := outWriter(c)
+		source := mapStr(st, "source")
+		if source == "" {
+			source = "not managed"
+		}
+		hash := mapStr(st, "hash")
+		if hash == "" {
+			hash = "no copy"
+		}
+		fmt.Fprintf(w, "source: %s\ncopy: %s (%s)\n", source, mapStr(st, "copy"), hash)
+		notes, _ := st["notes"].([]any)
+		for _, n := range notes {
+			fmt.Fprintf(w, "! %v\n", n)
+		}
+		files, _ := st["files"].([]any)
+		tbl := newTable(w, []string{"HARNESS", "PATH", "STATE", "NOTE"})
+		for _, it := range files {
+			row, _ := it.(map[string]any)
+			tbl.AppendRow(table.Row{mapStr(row, "harness"), mapStr(row, "path"), mapStr(row, "state"), mapStr(row, "note")})
+		}
+		renderTable(tbl)
+	})
+}
+
+func runToolInstructionsDiff(_ context.Context, c *cli.Command) error {
+	if c.Args().Len() > 1 {
+		return errors.New("usage: trebi tool instructions diff [harness]")
+	}
+	return toolDo(c, request.BuildToolInstructionsDiff(c.Args().First()), func(body map[string]any) {
+		w := outWriter(c)
+		items, _ := body["items"].([]any)
+		if len(items) == 0 {
+			fmt.Fprintln(w, "no file differs")
+			return
+		}
+		for _, it := range items {
+			d, _ := it.(map[string]any)
+			before, _ := base64.StdEncoding.DecodeString(mapStr(d, "before"))
+			after, _ := base64.StdEncoding.DecodeString(mapStr(d, "after"))
+			text, _ := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
+				A: difflib.SplitLines(string(before)), FromFile: "the one copy",
+				B: difflib.SplitLines(string(after)), ToFile: mapStr(d, "path"), Context: 3,
+			})
+			fmt.Fprint(w, text)
+		}
+		fmt.Fprintln(w, "Run: trebi tool instructions import <harness> to make that text the one copy")
+	})
+}
+
+func runToolInstructionsSet(_ context.Context, c *cli.Command) error {
+	b := request.ToolInstructionsSetBody{From: c.Args().First(), Harnesses: c.StringSlice("harness"),
+		Off: c.Bool("off"), DryRun: c.Bool("dry-run")}
+	if c.Args().Len() > 1 || b.Off && (b.From != "" || len(b.Harnesses) > 0) || !b.Off && b.From == "" {
+		return errors.New("usage: trebi tool instructions set <source> [--harness h]... [--dry-run], or trebi tool instructions set --off")
+	}
+	return toolDo(c, request.BuildToolInstructionsSet(b), instructionReport(c, b.DryRun))
+}
+
+func runToolInstructionsImport(_ context.Context, c *cli.Command) error {
+	name, err := toolArg(c, "instructions import <harness>")
+	if err != nil {
+		return err
+	}
+	if c.Args().Len() > 1 {
+		return errors.New("usage: trebi tool instructions import <harness> [--dry-run] [--yes]")
+	}
+	return toolApply(c, "", func(confirm, dry bool) request.HTTPRequest {
+		return request.BuildToolInstructionsImport(name, confirm, dry)
+	}, instructionReport(c, true), instructionReport(c, false))
+}
+
+// runToolInstructionsScan scans a folder, or the current folder. Only --fix
+// writes, so only --fix asks.
+func runToolInstructionsScan(_ context.Context, c *cli.Command) error {
+	if c.Args().Len() > 1 {
+		return errors.New("usage: trebi tool instructions scan [root] [--fix] [--dry-run] [--yes]")
+	}
+	root, err := filepath.Abs(c.Args().First())
+	if err != nil {
+		return err
+	}
+	fix := c.Bool("fix")
+	if !fix {
+		return toolDo(c, request.BuildToolInstructionsScan(root, false, false, false), instructionScan(c, false))
+	}
+	return toolApply(c, "--fix", func(confirm, dry bool) request.HTTPRequest {
+		return request.BuildToolInstructionsScan(root, fix, confirm, dry)
+	}, instructionScan(c, true), instructionScan(c, false))
+}
+
+// toolApply sends a write that needs a yes from the user. --yes sends
+// confirm. --dry-run shows the plan and writes nothing. With neither, the
+// daemon answers the plan with confirm_required when the write changes a
+// file: the command shows the plan, asks once on a terminal, and sends the
+// write when the person agrees. With no terminal, it names the command with
+// --yes and exits with code 2. flags are the flags that the named command
+// repeats.
+func toolApply(c *cli.Command, flags string, send func(confirm, dry bool) request.HTTPRequest, showPlan, showDone func(map[string]any)) error {
+	switch {
+	case c.Bool("dry-run"):
+		return toolDo(c, send(false, true), showPlan)
+	case c.Bool("yes"):
+		return toolDo(c, send(true, false), showDone)
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var done map[string]any
+	if err = client.DoHTTP(send(false, false), &done); err != nil {
+		plan, ok := confirmPlan(err)
+		if !ok {
+			return err
+		}
+		showPlan(plan)
+		yes, err := askApply(c, flags)
+		if err != nil {
+			return err
+		}
+		if !yes {
+			return errors.New("cancelled")
+		}
+		return toolDo(c, send(true, false), showDone)
+	}
+	showDone(done)
+	return nil
+}
+
+// askApply asks once on a terminal and reads the answer. With no terminal,
+// it names the command with --yes and gives exit code 2.
+func askApply(c *cli.Command, flags string) (bool, error) {
+	in := c.Root().Reader
+	if in == nil {
+		in = os.Stdin
+	}
+	if f, ok := in.(*os.File); ok && !term.IsTerminal(int(f.Fd())) {
+		args := c.Args().Slice()
+		for i, a := range args {
+			args[i] = shellWord(a)
+		}
+		line := append([]string{c.FullName()}, args...)
+		if flags != "" {
+			line = append(line, flags)
+		}
+		fmt.Fprintf(errWriter(c), "No terminal. Run again with --yes: %s --yes\n", strings.Join(line, " "))
+		return false, cli.Exit("", 2)
+	}
+	fmt.Fprint(errWriter(c), "Apply? [y/N] ")
+	line, _ := bufio.NewReader(in).ReadString('\n') // EOF reads as no
+	answer := strings.ToLower(strings.TrimSpace(line))
+	return answer == "y" || answer == "yes", nil
+}
+
+// confirmPlan reads the plan of a reply that needs confirm.
+func confirmPlan(err error) (map[string]any, bool) {
+	var se *StatusError
+	if !errors.As(err, &se) || se.Code != http.StatusBadRequest {
+		return nil, false
+	}
+	var env struct {
+		Error struct {
+			Details struct {
+				ConfirmRequired bool           `json:"confirm_required"`
+				Plan            map[string]any `json:"plan"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(se.Body, &env) != nil || !env.Error.Details.ConfirmRequired {
+		return nil, false
+	}
+	return env.Error.Details.Plan, true
+}
+
+// instructionReport prints the report of an import or of a set. A dry run
+// says what the write would do.
+func instructionReport(c *cli.Command, dry bool) func(map[string]any) {
+	return func(rep map[string]any) {
+		var lines []string
+		if from := mapStr(rep, "from"); from != "" {
+			verb := "adopted"
+			if dry {
+				verb = "would adopt"
+			}
+			lines = append(lines, fmt.Sprintf("instructions: %s %s as the one copy", verb, from))
+		}
+		if cfg, _ := rep["config"].(map[string]any); cfg["changed"] == true {
+			verb := "changes"
+			if dry {
+				verb = "would change"
+			}
+			lines = append(lines, fmt.Sprintf("config: %s %s", mapStr(cfg, "file"), verb))
+		}
+		if backup := mapStr(rep, "backup"); backup != "" && !dry {
+			lines = append(lines, "backup: "+backup)
+		}
+		changes, _ := rep["sync"].([]any)
+		for _, it := range changes {
+			ch, _ := it.(map[string]any)
+			lines = append(lines, instructionLines(ch)...)
+		}
+		switch {
+		case dry:
+			lines = append(lines, "dry run: nothing written")
+		case len(lines) == 0:
+			lines = append(lines, "instructions: no change")
+		}
+		for _, l := range lines {
+			fmt.Fprintln(outWriter(c), l)
+		}
+	}
+}
+
+// instructionLines is one change of a harness file. A file that stays and a
+// failed change are warnings.
+func instructionLines(ch map[string]any) []string {
+	harness, action, path := mapStr(ch, "harness"), mapStr(ch, "action"), mapStr(ch, "path")
+	switch action {
+	case "", "keep":
+		return nil
+	case "leave":
+		return []string{"! " + harness + ": " + path + " has other text than the one copy; it stays"}
+	case "release":
+		return []string{harness + ": " + path + " becomes a plain file again"}
+	}
+	if errText := mapStr(ch, "error"); errText != "" {
+		return []string{"! " + harness + ": " + action + " " + path + ": " + errText}
+	}
+	return []string{harness + ": " + action + " " + path}
+}
+
+// instructionScan prints the files of a scan. A dry run says what a fix
+// would do.
+func instructionScan(c *cli.Command, dry bool) func(map[string]any) {
+	return func(scan map[string]any) {
+		w := outWriter(c)
+		fmt.Fprintf(w, "root: %s\n", mapStr(scan, "root"))
+		files, _ := scan["files"].([]any)
+		tbl := newTable(w, []string{"PATH", "NAME", "STATE", "EXTRA"})
+		for _, it := range files {
+			row, _ := it.(map[string]any)
+			extra := ""
+			if n, ok := row["extra"].(float64); ok && n > 0 {
+				extra = strconv.Itoa(int(n)) + " not in AGENTS.md"
+			}
+			tbl.AppendRow(table.Row{mapStr(row, "path"), mapStr(row, "name"), mapStr(row, "state"), dash(extra)})
+		}
+		renderTable(tbl)
+		if len(files) == 0 {
+			fmt.Fprintln(w, "no CLAUDE.md or GEMINI.md below the root")
+		}
+		fixed, _ := scan["fixed"].([]any)
+		for _, it := range fixed {
+			f, _ := it.(map[string]any)
+			verb, backup := "fixed", mapStr(f, "backup")
+			if dry {
+				verb, backup = "would fix", ""
+			}
+			if backup != "" {
+				backup = " (backup " + backup + ")"
+			}
+			fmt.Fprintf(w, "%s: %s%s\n", verb, mapStr(f, "path"), backup)
+		}
+		switch {
+		case dry && len(fixed) > 0:
+			fmt.Fprintln(w, "dry run: nothing written")
+		case !dry && len(fixed) == 0 && scanDiffers(files):
+			fmt.Fprintln(w, "Run: trebi tool instructions scan <root> --fix")
+		}
+	}
+}
+
+// scanDiffers reports whether one file of a scan has other text.
+func scanDiffers(files []any) bool {
+	for _, it := range files {
+		if row, _ := it.(map[string]any); mapStr(row, "state") == "differs" {
+			return true
+		}
+	}
+	return false
+}
+
+// shellWord quotes one word that a shell would read as more than one word.
+func shellWord(s string) string {
+	if strings.ContainsAny(s, " \t\"'") {
+		return strconv.Quote(s)
+	}
+	return s
 }
 
 func printNeeds(c *cli.Command) func(map[string]any) {
