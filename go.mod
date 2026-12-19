@@ -28,7 +28,7 @@ require (
 	github.com/trebi-ai/agent-toolbed v0.19.0
 	github.com/trebi-ai/agent-visor v0.18.0
 	github.com/trebi-ai/agent-wire v0.28.0
-	github.com/trebi-ai/trebi-artifacts v1.11.0
+	github.com/trebi-ai/trebi-artifacts v1.19.0
 	github.com/urfave/cli/v3 v3.11.0
 	github.com/yuin/goldmark-alert v1.0.1
 	github.com/yuin/goldmark/v2 v2.1.6
