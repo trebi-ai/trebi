@@ -1,6 +1,7 @@
 package visor
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 
 	agentvisor "github.com/trebi-ai/agent-visor"
@@ -143,12 +145,14 @@ func harnessFacts(f agentvisor.HarnessFacts) agentvisor.HarnessFacts {
 }
 
 // harnessPolicy is the trebi MCP server, no user hooks, the share defaults
-// of config.yaml, and the grok keys.
+// of config.yaml, the grok keys, and the policy of each harness name.
 func harnessPolicy(cfg *config.Config, exe string) agentvisor.HarnessPolicy {
 	p := agentvisor.HarnessPolicy{
 		NoUserHooks: true,
 		Share:       map[string]map[string]bool{},
 		Keys:        map[string][]agentwire.HomeKey{},
+		Name:        harnessNamePolicy,
+		Files:       harnessFiles,
 	}
 	if exe != "" {
 		p.MCPServers = []agentwire.MCPServer{{Name: "trebi", Command: exe, Args: []string{"mcp", "serve"}}}
@@ -170,6 +174,57 @@ func harnessPolicy(cfg *config.Config, exe string) agentvisor.HarnessPolicy {
 		agentwire.HomeKey{File: "config.toml", Key: "harness.disable_codebase_upload", Value: true},
 	)
 	return p
+}
+
+// harnessNamePolicy gives the home policy of one harness name. It reads the
+// config at each call, so that a variant made after the start gets its
+// policy. A failed load gives an empty policy.
+func harnessNamePolicy(name string) agentvisor.HarnessNamePolicy {
+	cfg, err := config.Load()
+	if err != nil {
+		return agentvisor.HarnessNamePolicy{}
+	}
+	base := cfg.HarnessBase(name)
+	if base == name {
+		return agentvisor.HarnessNamePolicy{}
+	}
+	s := harness.VariantService(cfg, name)
+	switch base {
+	case "codex":
+		if s == nil {
+			// The keys of a service that went away must leave the file.
+			return agentvisor.HarnessNamePolicy{Drop: map[string][]string{"config.toml": {"model_provider", "model_catalog_json"}}}
+		}
+		// A dot in the id makes a nested table. A quoted segment keeps the id whole.
+		table := "model_providers." + s.ID + "."
+		if strings.Contains(s.ID, ".") {
+			table = `model_providers."` + s.ID + `".`
+		}
+		return agentvisor.HarnessNamePolicy{Keys: []agentwire.HomeKey{
+			{File: "config.toml", Key: "model_provider", Value: s.ID},
+			{File: "config.toml", Key: "model", Value: s.Model},
+			{File: "config.toml", Key: "model_catalog_json", Value: filepath.Join(config.HarnessDir(name), "models.json")},
+			{File: "config.toml", Key: table + "name", Value: s.Label},
+			{File: "config.toml", Key: table + "base_url", Value: s.Address},
+			{File: "config.toml", Key: table + "wire_api", Value: cmp.Or(s.Speaks, config.ServiceSpeaks(base)[0])},
+			{File: "config.toml", Key: table + "env_key", Value: harness.ServiceKeyEnv(base)},
+		}}
+	case "pi", "omp":
+		if s != nil {
+			return agentvisor.HarnessNamePolicy{Share: map[string]bool{"models": false}}
+		}
+	}
+	return agentvisor.HarnessNamePolicy{}
+}
+
+// harnessFiles gives the product files of the home of a service variant. The
+// visor writes them only for a home that it builds.
+func harnessFiles(name, home string) map[string][]byte {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil
+	}
+	return harness.ServiceModels(cfg, name)
 }
 
 func executable() string {
