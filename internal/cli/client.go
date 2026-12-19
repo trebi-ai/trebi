@@ -654,8 +654,8 @@ const (
 	launchHTTPTimeout  = 120 * time.Second
 	// shareHTTPTimeout matches the limit of the share work in the daemon: an upload of a large page takes minutes.
 	shareHTTPTimeout = 15 * time.Minute
-	// artifactSaveHTTPTimeout covers the first save of an app: it downloads Python and the packages.
-	artifactSaveHTTPTimeout = 15 * time.Minute
+	// artifactSaveHTTPTimeout covers the save of an app: its install (10 minutes at most), its check (10 minutes at most), and 2 minutes more.
+	artifactSaveHTTPTimeout = 22 * time.Minute
 	// waitHTTPSlack covers the round trip on top of the server-side wait_ms.
 	waitHTTPSlack = 30 * time.Second
 )
@@ -735,8 +735,8 @@ func shareHTTPPath(method, path string) bool {
 	return false
 }
 
-// artifactSaveHTTPPath reports a call that saves an artifact: POST /v1/artifacts and POST /v1/artifacts/{id}/edit.
-// The save of an app installs its Python part before it answers.
+// artifactSaveHTTPPath reports a call that saves an artifact: POST /v1/artifacts, POST /v1/artifacts/{id}/edit, and POST /v1/artifacts/{id}/fill.
+// The save of an app installs its Python part and runs its check before it answers. The CLI cannot know that a save is an app, so each save waits.
 func artifactSaveHTTPPath(method, path string) bool {
 	if i := strings.IndexByte(path, '?'); i >= 0 {
 		path = path[:i]
@@ -744,7 +744,7 @@ func artifactSaveHTTPPath(method, path string) bool {
 	if !strings.EqualFold(method, "POST") {
 		return false
 	}
-	return path == "/v1/artifacts" || (strings.HasPrefix(path, "/v1/artifacts/") && strings.HasSuffix(path, "/edit"))
+	return path == "/v1/artifacts" || (strings.HasPrefix(path, "/v1/artifacts/") && (strings.HasSuffix(path, "/edit") || strings.HasSuffix(path, "/fill")))
 }
 
 func equalFoldName(a, b string) bool {

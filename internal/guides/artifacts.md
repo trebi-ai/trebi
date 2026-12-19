@@ -48,6 +48,7 @@ trebi artifact put site --dir ./site --mode replace --base 3
 - A bundle holds at most 512 files, 25 MiB for each file, and 256 MiB in all. A save over a limit fails with `too_large`.
 - The optional file `trebi.json` is the manifest: `{"type": "app", "entry": "index.html"}`. The entry is the file that Trebi shows first. With no manifest, the entry is the only file, else `index.html`. Without a manifest, a bundle is a page with no extra rights.
 - `--dir` skips `.git`, `node_modules`, and `.trebi`. Inside a run, `--dir` reads the folder from the working folder of the run. Outside a run, the command sends the files in requests of at most 32 MiB. All requests go into one version.
+- An app bundle has a `trebi.json` with `"schema": "trebi-app/1"`. A save of an app with a tool or a service runs the app check on the whole bundle first, and a failed step fails the save with the output of that step. Thus the command sends an app bundle in one request of at most 46 MiB. Run `trebi app check <dir>` on the folder before you save.
 - `--from` with no `--path` is the one-file form. It replaces the one file of the artifact. On an artifact with many files it fails: add `--path`.
 
 List and read the files of a version:

@@ -96,9 +96,14 @@ func statusServer(t *testing.T) (*APIClient, *httptest.Server) {
 }
 
 // TestHTTPForArtifactSave proves that a save of an artifact waits long
-// enough for the install of an app, and that the other calls do not.
+// enough for the install and the check of an app, and that the other calls
+// do not.
 func TestHTTPForArtifactSave(t *testing.T) {
 	t.Parallel()
+	// The limit of the install (10 minutes) and the limit of the check (10 minutes), plus 2 minutes.
+	if artifactSaveHTTPTimeout != 22*time.Minute {
+		t.Fatalf("a save waits %v, want 22 minutes", artifactSaveHTTPTimeout)
+	}
 	c := &APIClient{httpClient: &http.Client{Timeout: defaultHTTPTimeout}}
 	for _, tc := range []struct {
 		method, path string
@@ -107,12 +112,13 @@ func TestHTTPForArtifactSave(t *testing.T) {
 		{"POST", "/v1/artifacts", artifactSaveHTTPTimeout},
 		{"POST", "/v1/artifacts?workspace=ws1", artifactSaveHTTPTimeout},
 		{"post", "/v1/artifacts/art_1/edit", artifactSaveHTTPTimeout},
+		{"POST", "/v1/artifacts/art_1/fill", artifactSaveHTTPTimeout},
 		{"GET", "/v1/artifacts", defaultHTTPTimeout},
 		{"GET", "/v1/artifacts/art_1", defaultHTTPTimeout},
 		{"DELETE", "/v1/artifacts/art_1", defaultHTTPTimeout},
 		{"PATCH", "/v1/artifacts/art_1", defaultHTTPTimeout},
-		{"POST", "/v1/artifacts/art_1/fill", defaultHTTPTimeout},
 		{"POST", "/v1/artifacts/art_1/versions/2/render", defaultHTTPTimeout},
+		{"PUT", "/v1/artifacts/art_1/schedule", defaultHTTPTimeout},
 	} {
 		if got := c.httpFor(tc.method, tc.path).Timeout; got != tc.want {
 			t.Errorf("%s %s: timeout %v, want %v", tc.method, tc.path, got, tc.want)

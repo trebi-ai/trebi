@@ -20,6 +20,7 @@ import (
 	core "github.com/trebi-ai/trebi-artifacts"
 	artcli "github.com/trebi-ai/trebi-artifacts/cli"
 	"github.com/trebi-ai/trebi-artifacts/elements"
+	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/request"
 )
@@ -494,6 +495,9 @@ func (s artifactSaved) line() string {
 	return out
 }
 
+// appBundleMaxBytes is the raw size of an app bundle that goes in one save request. The base64 of it stays under the request cap of the daemon (64 MiB).
+const appBundleMaxBytes = 46 << 20
+
 // artifactBatchBytes is the size of the bytes in one save request. A folder
 // that is larger goes in several saves of one session version.
 var artifactBatchBytes = 32 << 20 //nolint:gochecknoglobals // a test sets a small value
@@ -530,7 +534,9 @@ func putBatches(c *cli.Command, spec *request.ArtifactPutSpec) ([]request.Artifa
 }
 
 // dirBatches returns the save requests of a folder. In a run, the daemon
-// reads the folder, so the result is one request.
+// reads the folder, so the result is one request. An app bundle is one
+// request too: each save runs the check of the app on the whole bundle, so
+// a part of a split would fail it. A bundle over appBundleMaxBytes fails.
 func dirBatches(spec *request.ArtifactPutSpec, dir string, withFile, inRun bool) ([]request.ArtifactPutSpec, error) {
 	if withFile {
 		return nil, errors.New("use --dir, or --from with --path, not both")
@@ -547,7 +553,32 @@ func dirBatches(spec *request.ArtifactPutSpec, dir string, withFile, inRun bool)
 	if err != nil {
 		return nil, err
 	}
+	if isAppBundle(dir) {
+		size := 0
+		for _, f := range files {
+			size += base64.StdEncoding.DecodedLen(len(f.ContentBase64))
+		}
+		if size > appBundleMaxBytes {
+			return nil, fmt.Errorf("an app bundle must be one save of at most %d MiB; remove large files or put them in the data folder", appBundleMaxBytes>>20)
+		}
+		spec.Files = files
+		return []request.ArtifactPutSpec{*spec}, nil
+	}
 	return splitBatches(*spec, files, artifactBatchBytes), nil
+}
+
+// isAppBundle reports whether dir holds an app bundle: a trebi.json with the
+// schema trebi-app/1. A file that is missing or does not parse gives false.
+// The daemon checks the description.
+func isAppBundle(dir string) bool {
+	raw, err := os.ReadFile(filepath.Join(dir, "trebi.json"))
+	if err != nil {
+		return false
+	}
+	var m struct {
+		Schema string `json:"schema"`
+	}
+	return json.Unmarshal(raw, &m) == nil && m.Schema == artifacts.AppSchema
 }
 
 // putFileSpec makes the file entry of one --path. In a run, a named source
@@ -803,9 +834,13 @@ func putContent(spec *request.ArtifactPutSpec, from string) error {
 	return nil
 }
 
-// staleHint turns a stale reply into the line that tells what to do. Any
+// staleHint turns a stale reply into the line that tells what to do, and the
+// reply of a refused app check into the output of the step that failed. Any
 // other error stays as it is.
 func staleHint(err error, ref string) error {
+	if text, ok := refusedCheck(err); ok {
+		return errors.New(text)
+	}
 	latest, rev, ok := staleDetails(err)
 	if !ok {
 		return err
@@ -815,6 +850,38 @@ func staleHint(err error, ref string) error {
 			latest, rev, ref, latest, rev)
 	}
 	return fmt.Errorf("version %d is newer. Read it with `trebi artifact get %s`, then save with `--base %d`", latest, ref, latest)
+}
+
+// refusedCheck reads the report of a refused app check from a 422 invalid
+// reply: details.checks. The text names the step that failed, shows its
+// output, and tells what to do. ok is false for any other error.
+func refusedCheck(err error) (string, bool) {
+	msg := err.Error()
+	i := strings.Index(msg, "{")
+	if i < 0 {
+		return "", false
+	}
+	var env struct {
+		Error struct {
+			Code    string `json:"code"`
+			Details struct {
+				Fields []artifacts.FieldError `json:"fields"`
+				Checks *apps.CheckReport      `json:"checks"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(msg[i:]), &env) != nil || env.Error.Code != "invalid" || env.Error.Details.Checks == nil {
+		return "", false
+	}
+	failed, ok := env.Error.Details.Checks.Failed()
+	if !ok {
+		return "", false
+	}
+	lines := []string{fmt.Sprintf("the app check refused this version: %s failed", failed.Step)}
+	for _, f := range env.Error.Details.Fields {
+		lines = append(lines, f.Message)
+	}
+	return strings.Join(append(lines, "Fix it, run `trebi app check <dir>`, and save again."), "\n"), true
 }
 
 // staleDetails reads details.latest and details.rev from a 409 stale reply.

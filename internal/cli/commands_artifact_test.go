@@ -73,6 +73,48 @@ func TestArtifactPutDirBatches(t *testing.T) {
 	if s.posts[1]["mode"] != "patch" || s.posts[1]["remove"] != nil {
 		t.Errorf("second POST: %v", s.posts[1])
 	}
+
+	// An app bundle goes in one request, also over artifactBatchBytes: each save runs the check of the app on the whole bundle.
+	write := func(dir, name, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := t.TempDir()
+	for _, name := range []string{"a.bin", "b.bin", "c/d.bin"} {
+		write(app, name, string(chunk))
+	}
+	write(app, "trebi.json", `{"schema":"trebi-app/1","kind":"app","title":"Site","entry":"index.html"}`)
+	s.posts = nil
+	if _, err := runCLI(t, s.client(), "artifact", "put", "site", "--dir", app); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.posts) != 1 || files(0) != 4 {
+		t.Fatalf("an app folder: %d POSTs, want 1 with the 4 files: %v", len(s.posts), s.posts)
+	}
+	// A bundle over appBundleMaxBytes fails before a request goes out.
+	big, err := os.Create(filepath.Join(app, "big.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = big.Truncate(appBundleMaxBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	if err = big.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s.posts = nil
+	_, err = runCLI(t, s.client(), "artifact", "put", "site", "--dir", app)
+	if err == nil || !strings.Contains(err.Error(), "an app bundle must be one save of at most 46 MiB; remove large files or put them in the data folder") {
+		t.Fatalf("a bundle over the limit: %v", err)
+	}
+	if len(s.posts) != 0 {
+		t.Fatalf("%d requests went out for a bundle over the limit", len(s.posts))
+	}
 }
 
 func TestArtifactPutOneFileForms(t *testing.T) {
@@ -168,6 +210,14 @@ func TestArtifactStaleHint(t *testing.T) {
 	_, err = runCLI(t, s.client(), "artifact", "edit", "site", "--base", "4", "--old", "a", "--new", "b")
 	if err == nil || !strings.Contains(err.Error(), "version 5 is newer") {
 		t.Fatalf("err = %v", err)
+	}
+	// The reply of a refused app check shows the step and its output.
+	s.status = http.StatusUnprocessableEntity
+	s.reply = `{"error":{"code":"invalid","message":"app check lint failed: F401 unused import","details":{"fields":[{"field":"check.lint","message":"F401 unused import"}],` +
+		`"checks":{"passed":false,"steps":[{"step":"lint","status":"fail","command":"uv run --frozen ruff check","exit_code":1,"output":"F401 unused import","took_ms":12}],"took_ms":12}}}}`
+	_, err = runCLI(t, s.client(), "artifact", "edit", "site", "--base", "4", "--old", "a", "--new", "b")
+	if want := "the app check refused this version: lint failed\nF401 unused import\nFix it, run `trebi app check <dir>`, and save again."; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %q, want the text %q", err, want)
 	}
 }
 
