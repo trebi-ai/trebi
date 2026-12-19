@@ -277,7 +277,8 @@ func TestEmailShowTransform(t *testing.T) {
 }
 
 // TestHarnessEnvRefusesSecretValue covers the rule that a secret value never
-// passes through the chat.
+// passes through the chat: the value of a secret env, and the key of a
+// service.
 func TestHarnessEnvRefusesSecretValue(t *testing.T) {
 	t.Parallel()
 	harness := NewCatalog()["harness"]
@@ -294,6 +295,63 @@ func TestHarnessEnvRefusesSecretValue(t *testing.T) {
 	ok := Input{"name": "claude-zai", "env": map[string]any{"ANTHROPIC_AUTH_TOKEN": map[string]any{"secret": true}, "ANTHROPIC_MODEL": map[string]any{"value": "glm-5"}}}
 	if _, err := harness["patch"].Build(ok); err != nil {
 		t.Fatalf("patch with no secret value: %v", err)
+	}
+	// The key of a service is a secret too. The error names the page where
+	// the user types it, and never the key.
+	key := map[string]any{"address": "https://api.z.ai/api/v1", "model": "glm-5.4", "key": "svc-key-123"}
+	for action, want := range map[string]string{
+		"patch": "/settings/harnesses?configure=codex-zai", "create": "/settings/harnesses?create=codex",
+	} {
+		in := Input{"name": "codex-zai", "service": key}
+		if action == "create" {
+			in["base"] = "codex"
+		}
+		_, err := harness[action].Build(in)
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "svc-key-123") {
+			t.Fatalf("%s: err=%v, want the page %s", action, err, want)
+		}
+	}
+	// A null key holds no value: it passes as it came.
+	req, err := harness["patch"].Build(Input{"name": "codex-zai", "service": map[string]any{"address": "https://api.z.ai/api/v1", "model": "glm-5.4", "key": nil}})
+	if err != nil {
+		t.Fatalf("patch with a null key: %v", err)
+	}
+	if b, _ := json.Marshal(req.Body); !strings.Contains(string(b), `"key":null`) {
+		t.Fatalf("a null key must pass as it came: %s", b)
+	}
+}
+
+// TestHarnessServiceActions covers the service field of create and patch,
+// with a null that removes the service, and the machine_service action.
+func TestHarnessServiceActions(t *testing.T) {
+	t.Parallel()
+	cat := NewCatalog()["harness"]
+	service := map[string]any{"address": "https://api.z.ai/api/v1", "model": "glm-5.4"}
+	for _, c := range []struct {
+		action             string
+		in                 Input
+		method, path, want string
+	}{
+		{"create", Input{"name": "codex-zai", "base": "codex", "service": service}, "POST", "/v1/harnesses",
+			`{"base":"codex","name":"codex-zai","service":{"address":"https://api.z.ai/api/v1","model":"glm-5.4"}}`},
+		{"patch", Input{"name": "codex-zai", "service": service}, "PATCH", "/v1/harnesses/codex-zai",
+			`{"service":{"address":"https://api.z.ai/api/v1","model":"glm-5.4"}}`},
+		{"patch", Input{"name": "codex-zai", "service": nil}, "PATCH", "/v1/harnesses/codex-zai", `{"service":null}`},
+	} {
+		req, err := cat[c.action].Build(c.in)
+		if err != nil {
+			t.Fatalf("%s %v: %v", c.action, c.in, err)
+		}
+		if b, _ := json.Marshal(req.Body); req.Method != c.method || req.Path != c.path || string(b) != c.want {
+			t.Fatalf("%s: %s %s %s, want %s %s %s", c.action, req.Method, req.Path, b, c.method, c.path, c.want)
+		}
+	}
+	req, err := cat["machine_service"].Build(Input{"name": "codex"})
+	if err != nil || req.Method != "GET" || req.Path != "/v1/harnesses/codex/machine-service" || req.Body != nil {
+		t.Fatalf("machine_service: %+v %v", req, err)
+	}
+	if _, err := cat["machine_service"].Build(Input{}); err == nil {
+		t.Fatal("machine_service with no name must fail")
 	}
 }
 

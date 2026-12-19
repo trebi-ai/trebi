@@ -36,6 +36,7 @@ func (s *Server) routeHarness(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/harnesses/{name}/auth", s.handleHarnessAuthGet)
 	mux.HandleFunc("GET /v1/harnesses/{name}/models", s.handleHarnessModels)
 	mux.HandleFunc("GET /v1/harnesses/{name}/providers", s.handleHarnessProviders)
+	mux.HandleFunc("GET /v1/harnesses/{name}/machine-service", s.handleHarnessMachineService)
 	mux.HandleFunc("POST /v1/harnesses/{name}/login", s.handleHarnessLoginPost)
 	mux.HandleFunc("GET /v1/harnesses/{name}/login", s.handleHarnessLoginGet)
 	mux.HandleFunc("DELETE /v1/harnesses/{name}/login", s.handleHarnessLoginDelete)
@@ -164,12 +165,9 @@ func (s *Server) harnessRow(ctx context.Context, cfg *config.Config, info harnes
 	row["backup_active"] = s.backupActive(ctx, cfg, info.Name)
 	limits := s.usage.ReadState(info.Name)
 	row["limits_read"] = emptyNil(string(limits))
-	// The base codex in shared mode asks the service of the user config. A
-	// run then uses no ChatGPT plan.
-	var svc *harness.ServiceRow
-	if info.Name == agentcli.Codex && info.Base == "" && harness.AuthModeFromConfig(cfg, info.Name) != harness.AuthModeSeparate {
-		svc = harness.ReadMachineService(info.Name)
-	}
+	// A service variant, or the base codex in shared mode, speaks to a model
+	// service. Such a run uses no plan of the vendor.
+	svc := harness.ServiceOf(cfg, info.Name)
 	row["service"] = svc
 	row["reports_usage"] = svc == nil && (config.HarnessReportsUsage(kind) || limits == harness.LimitsOK)
 	row["asks_approval"] = config.HarnessAsksApproval(kind)
@@ -378,7 +376,7 @@ func writeHarnessErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusUnprocessableEntity, "precondition_failed", err.Error())
 	case errors.Is(err, harness.ErrDefaultOff):
 		writeErr(w, http.StatusUnprocessableEntity, "precondition_failed", "Choose another default harness first.")
-	case errors.Is(err, harness.ErrNoConfigField):
+	case errors.Is(err, harness.ErrNoConfigField), errors.Is(err, harness.ErrUnsupported):
 		writeErr(w, http.StatusUnprocessableEntity, "precondition_failed", err.Error())
 	default:
 		writeVisorErr(w, err)
@@ -439,31 +437,58 @@ func (s *Server) handleHarnessModels(w http.ResponseWriter, r *http.Request) {
 	list := agentcli.ListModels(r.Context(), name)
 	// A variant on another service names its model in its env.
 	if p := cfg.Tools.Pin(name); p != nil && cfg.HarnessBase(name) == agentcli.Claude && p.Env["ANTHROPIC_MODEL"] != "" && !strings.HasPrefix(p.Env["ANTHROPIC_MODEL"], "secret:") {
-		m := p.Env["ANTHROPIC_MODEL"]
-		list.Default = m
-		for i := range list.Models {
-			list.Models[i].Default = list.Models[i].ID == m
-		}
-		if !slices.ContainsFunc(list.Models, func(i agentcli.ModelInfo) bool { return i.ID == m }) {
-			list.Models = append([]agentcli.ModelInfo{{ID: m, Label: m, Default: true}}, list.Models...)
-		}
+		putDefaultModel(&list, p.Env["ANTHROPIC_MODEL"])
+	}
+	// A service variant uses the model of its service.
+	if s := harness.VariantService(cfg, name); s != nil {
+		putDefaultModel(&list, s.Model)
 	}
 	writeJSON(w, http.StatusOK, list)
 }
 
+// putDefaultModel makes model the default of the list and puts it first.
+func putDefaultModel(list *agentcli.ModelList, model string) {
+	list.Default = model
+	for i := range list.Models {
+		list.Models[i].Default = list.Models[i].ID == model
+	}
+	if !slices.ContainsFunc(list.Models, func(i agentcli.ModelInfo) bool { return i.ID == model }) {
+		list.Models = append([]agentcli.ModelInfo{{ID: model, Label: model, Default: true}}, list.Models...)
+	}
+}
+
 // handleHarnessProviders lists the OpenCode model providers and which of them
-// have a login.
+// have a login. A variant of OpenCode reads its own login.
 func (s *Server) handleHarnessProviders(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !harness.Known(name) {
 		writeErr(w, http.StatusNotFound, "not_found", "unknown harness")
 		return
 	}
-	if name != agentcli.OpenCode && name != agentcli.OpenCode2 {
+	cfg, _ := config.Load()
+	if base := cfg.HarnessBase(name); base != agentcli.OpenCode && base != agentcli.OpenCode2 {
 		writeErr(w, http.StatusUnprocessableEntity, "precondition_failed", "only OpenCode has providers")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"providers": agentcli.OpenCodeProviders(r.Context(), name)})
+}
+
+// handleHarnessMachineService gives the model service that the machine setup
+// of a harness names, and whether this machine holds its key. Only codex
+// names a service in its machine setup.
+func (s *Server) handleHarnessMachineService(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if !harness.Known(name) {
+		writeErr(w, http.StatusNotFound, "not_found", "unknown harness")
+		return
+	}
+	cfg, _ := config.Load()
+	svc, err := harness.MachineService(cfg.HarnessBase(name))
+	if err != nil {
+		writeHarnessErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"harness": name, "service": svc})
 }
 
 func (s *Server) handleHarnessAuthGet(w http.ResponseWriter, r *http.Request) {

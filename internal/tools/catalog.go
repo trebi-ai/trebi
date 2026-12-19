@@ -369,9 +369,15 @@ func (in Input) messageBody() (string, []string, error) {
 	return text, atts, nil
 }
 
-// checkHarnessEnv refuses a secret env value: a secret never passes through
-// the chat. The error gives the page where the user types it.
+// checkHarnessEnv refuses a secret value: a secret never passes through the
+// chat. It reads the env changes and the key of a service. The error gives
+// the page where the user types it.
 func (in Input) checkHarnessEnv(page string) error {
+	if svc, ok := in["service"].(map[string]any); ok {
+		if key, has := svc["key"]; has && key != nil {
+			return fmt.Errorf("do not send the key of the service in chat: ask the user to type it on %s", page)
+		}
+	}
 	env, ok := in["env"].(map[string]any)
 	if !ok {
 		return nil
@@ -2057,30 +2063,34 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"list": act("GET /v1/harnesses", Input{}, func(Input) (request.HTTPRequest, error) {
 				return mcpGet(request.BuildHarnessesListPath()), nil
 			}),
-			"patch": act("PATCH /v1/harnesses/{name}", Input{"name": "claude", "enabled": true, "auth_mode": "shared", "model": "opus", "effort": "high", "approval": "ask", "pause_at": 99, "backup": "claude-sling", "updates": "auto", "version": "2.1.4", "compat": map[string]any{"claude": map[string]any{"hooks": false}}}, func(in Input) (request.HTTPRequest, error) {
-				name, err := in.reqStr("name")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				body := in.pick("enabled", "auth_mode", "model", "effort", "approval", "pause_at", "backup", "updates", "version", "compat", "label", "env")
-				if len(body) == 0 {
-					return request.HTTPRequest{}, fmt.Errorf("set at least one of enabled, auth_mode, model, effort, approval, pause_at, backup, updates, version, compat, label, env")
-				}
-				if err := in.checkHarnessEnv("/settings/harnesses?configure=" + url.QueryEscape(name) + "&tab=auth"); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildHarnessPatch(name, body), nil
-			}),
-			"create": act("POST /v1/harnesses", Input{"name": "claude-work", "base": "claude", "label": "Claude (work)", "auth_mode": "separate", "model": "opus", "env": map[string]any{"ANTHROPIC_BASE_URL": map[string]any{"value": "https://api.example.com"}}}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.reqStrs("name", "base")
-				if err != nil {
-					return request.HTTPRequest{}, err
-				}
-				if err := in.checkHarnessEnv("/settings/harnesses?create=" + url.QueryEscape(v[1])); err != nil {
-					return request.HTTPRequest{}, err
-				}
-				return request.BuildHarnessCreate(in.pick("name", "base", "label", "auth_mode", "model", "effort", "env")), nil
-			}),
+			"patch": actSamples("PATCH /v1/harnesses/{name}", Input{"name": "claude", "enabled": true, "auth_mode": "shared", "model": "opus", "effort": "high", "approval": "ask", "pause_at": 99, "backup": "claude-sling", "updates": "auto", "version": "2.1.4", "compat": map[string]any{"claude": map[string]any{"hooks": false}}},
+				[]Input{{"name": "codex-zai", "service": map[string]any{"address": "https://api.z.ai/api/v1", "model": "glm-5.4"}}, {"name": "codex-zai", "service": nil}},
+				func(in Input) (request.HTTPRequest, error) {
+					name, err := in.reqStr("name")
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					body := in.pick("enabled", "auth_mode", "model", "effort", "approval", "pause_at", "backup", "updates", "version", "compat", "label", "env", "service")
+					if len(body) == 0 {
+						return request.HTTPRequest{}, fmt.Errorf("set at least one of enabled, auth_mode, model, effort, approval, pause_at, backup, updates, version, compat, label, env, service")
+					}
+					if err := in.checkHarnessEnv("/settings/harnesses?configure=" + url.QueryEscape(name) + "&tab=auth"); err != nil {
+						return request.HTTPRequest{}, err
+					}
+					return request.BuildHarnessPatch(name, body), nil
+				}),
+			"create": actSamples("POST /v1/harnesses", Input{"name": "claude-work", "base": "claude", "label": "Claude (work)", "auth_mode": "separate", "model": "opus", "env": map[string]any{"ANTHROPIC_BASE_URL": map[string]any{"value": "https://api.example.com"}}},
+				[]Input{{"name": "codex-zai", "base": "codex", "service": map[string]any{"address": "https://api.z.ai/api/v1", "model": "glm-5.4"}}},
+				func(in Input) (request.HTTPRequest, error) {
+					v, err := in.reqStrs("name", "base")
+					if err != nil {
+						return request.HTTPRequest{}, err
+					}
+					if err := in.checkHarnessEnv("/settings/harnesses?create=" + url.QueryEscape(v[1])); err != nil {
+						return request.HTTPRequest{}, err
+					}
+					return request.BuildHarnessCreate(in.pick("name", "base", "label", "auth_mode", "model", "effort", "env", "service")), nil
+				}),
 			"delete": del("DELETE /v1/harnesses/{name}", Input{"name": "claude-work", "move_to": "claude"}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.head("name", "move_to")
 				if err != nil {
@@ -2140,8 +2150,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildHarnessLoginToken(v[0], v[1], v[2]), nil
 			}),
-			"providers": idReq("GET /v1/harnesses/{name}/providers", "name", "opencode", request.BuildHarnessProviders),
-			"files":     idReq("GET /v1/harnesses/{name}/files", "name", "claude", request.BuildHarnessFiles),
+			"providers":       idReq("GET /v1/harnesses/{name}/providers", "name", "opencode", request.BuildHarnessProviders),
+			"machine_service": idReq("GET /v1/harnesses/{name}/machine-service", "name", "codex", request.BuildHarnessMachineService),
+			"files":           idReq("GET /v1/harnesses/{name}/files", "name", "claude", request.BuildHarnessFiles),
 			"file_read": act("GET /v1/harnesses/{name}/files/{key}", Input{"name": "claude", "key": "settings_prefs", "side": "trebi"}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.head("name", "key", "side")
 				if err != nil {
@@ -5389,9 +5400,9 @@ func logLinesTransform(in Input, _ int, body []byte) ([]byte, error) {
 }
 
 // routeKey names the patch keys where null is a value: it removes the key so
-// the layer inherits.
+// the layer inherits, or removes the block that it names.
 func routeKey(k string) bool {
-	return k == "alerts" || k == "notify" || k == "env_file" || k == "contacts" || k == "contacts_other" || k == "backup" || k == "admins" || k == "people"
+	return k == "alerts" || k == "notify" || k == "env_file" || k == "contacts" || k == "contacts_other" || k == "backup" || k == "admins" || k == "people" || k == "service"
 }
 
 // buildRequestCreate reads the create input of the request tool.

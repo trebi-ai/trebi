@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jedib0t/go-pretty/v6/table"
+	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/urfave/cli/v3"
 )
@@ -91,6 +92,15 @@ func harnessCommand() *cli.Command {
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				},
 				Action: runHarnessProviders,
+			},
+			{
+				Name:      "machine-service",
+				Usage:     "show the model service that the machine setup of a harness names",
+				ArgsUsage: "<name>",
+				Flags: []cli.Flag{
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: runHarnessMachineService,
 			},
 			{
 				Name:      "hooks",
@@ -281,6 +291,43 @@ func runHarnessProviders(_ context.Context, c *cli.Command) error {
 		}
 		tbl.AppendRow(table.Row{mapStr(p, "id"), mapStr(p, "label"), mapStr(p, "logged_in"), strings.Join(methods, ", "), dash(mapStr(p, "key_url"))})
 	}
+	renderTable(tbl)
+	return nil
+}
+
+func runHarnessMachineService(_ context.Context, c *cli.Command) error {
+	name := c.Args().Get(0)
+	if name == "" {
+		return fmt.Errorf("name required")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Harness string         `json:"harness"`
+		Service map[string]any `json:"service"`
+	}
+	if err := client.DoHTTP(request.BuildHarnessMachineService(name), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	w := outWriter(c)
+	if body.Service == nil {
+		fmt.Fprintf(w, "%s: its machine setup names no service\n", body.Harness)
+		return nil
+	}
+	key := "no"
+	if truthy(body.Service["key"]) {
+		key = "yes"
+	}
+	tbl := newTable(w, []string{"ID", "Label", "Address", "Model", "Speaks", "Key on this machine"})
+	tbl.AppendRow(table.Row{
+		mapStr(body.Service, "id"), mapStr(body.Service, "label"), mapStr(body.Service, "address"),
+		mapStr(body.Service, "model"), mapStr(body.Service, "speaks"), key,
+	})
 	renderTable(tbl)
 	return nil
 }
@@ -788,22 +835,44 @@ func harnessVariantCommands() []*cli.Command {
 			Usage:     "make a variant: a new harness that runs the program of --base with its own folder, login, and env",
 			ArgsUsage: "<name>",
 			Flags: []cli.Flag{
-				&cli.StringFlag{Name: "base", Value: "claude", Usage: "the harness to copy"},
+				&cli.StringFlag{Name: "base", Value: "claude", Usage: "the harness to copy: claude, codex, opencode, pi, or omp"},
 				&cli.StringFlag{Name: "label", Usage: "the name that the user sees"},
 				&cli.StringFlag{Name: "mode", Usage: "shared|separate"},
 				&cli.StringFlag{Name: "model", Usage: "default model"},
 				&cli.StringFlag{Name: "effort", Usage: "default effort level"},
+				&cli.StringFlag{Name: "service-address", Usage: "with a base that takes a service (codex, opencode, pi, omp): the base URL of the model service"},
+				&cli.StringFlag{Name: "service-model", Usage: "the model of the service"},
+				&cli.StringFlag{Name: "service-label", Usage: "the name of the service that the user sees"},
+				&cli.StringFlag{Name: "service-speaks", Usage: "the API of the service: responses|chat (codex), openai-compatible (opencode), openai-completions|openai-responses|anthropic-messages (pi, omp)"},
+				&cli.BoolFlag{Name: "service-key-stdin", Usage: "read the key of the service from stdin and keep it as a secret"},
 			},
 			Action: func(_ context.Context, c *cli.Command) error {
 				name := c.Args().Get(0)
 				if name == "" {
 					return fmt.Errorf("name required")
 				}
-				body := map[string]any{"name": name, "base": c.String("base")}
+				base := c.String("base")
+				body := map[string]any{"name": name, "base": base}
 				for flag, key := range map[string]string{"label": "label", "mode": "auth_mode", "model": "model", "effort": "effort"} {
 					if v := c.String(flag); v != "" {
 						body[key] = v
 					}
+				}
+				service := map[string]any{}
+				for flag, key := range map[string]string{"service-address": "address", "service-model": "model", "service-label": "label", "service-speaks": "speaks"} {
+					if v := c.String(flag); v != "" {
+						service[key] = v
+					}
+				}
+				if c.Bool("service-key-stdin") {
+					env, err := serviceKeyEnv(c, base, service)
+					if err != nil {
+						return err
+					}
+					body["env"] = env
+				}
+				if len(service) > 0 {
+					body["service"] = service
 				}
 				client, err := clientFor(c)
 				if err != nil {
@@ -812,7 +881,7 @@ func harnessVariantCommands() []*cli.Command {
 				if err := client.DoHTTP(request.BuildHarnessCreate(body), nil); err != nil {
 					return err
 				}
-				fmt.Fprintf(outWriter(c), "%s added (based on %s)\n", name, c.String("base"))
+				fmt.Fprintf(outWriter(c), "%s added (based on %s)\n", name, base)
 				return nil
 			},
 		},
@@ -841,6 +910,29 @@ func harnessVariantCommands() []*cli.Command {
 		},
 		harnessEnvCommand(),
 	}
+}
+
+// serviceKeyEnv reads the key of the service from stdin and gives the env
+// change that keeps it as a secret. The service needs an address and a model,
+// and the base of the variant must take a service.
+func serviceKeyEnv(c *cli.Command, base string, service map[string]any) (map[string]any, error) {
+	key := harness.ServiceKeyEnv(base)
+	if key == "" || service["address"] == nil || service["model"] == nil {
+		return nil, fmt.Errorf("--service-key-stdin needs --service-address, --service-model, and a base that takes a service")
+	}
+	var in io.Reader = os.Stdin
+	if c.Root().Reader != nil {
+		in = c.Root().Reader
+	}
+	data, err := io.ReadAll(in)
+	if err != nil {
+		return nil, fmt.Errorf("read the key of the service: %w", err)
+	}
+	value := strings.TrimRight(string(data), "\r\n")
+	if value == "" {
+		return nil, fmt.Errorf("empty service key on stdin")
+	}
+	return map[string]any{key: map[string]any{"value": value, "secret": true}}, nil
 }
 
 func harnessEnvCommand() *cli.Command {

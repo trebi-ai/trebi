@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -527,9 +528,10 @@ func TestHarnessRowUsesVisorInstall(t *testing.T) {
 
 // TestHarnessVariantCRUD covers a variant from create to delete: the env
 // with a secret that the API never returns, the env patch, the jobs count,
-// and the move of the jobs on delete.
+// the move of the jobs on delete, and a variant with a service.
 func TestHarnessVariantCRUD(t *testing.T) {
 	_, base := startTestServer(t)
+	t.Setenv("CODEX_HOME", t.TempDir())
 
 	code, row, _ := doJSON(t, "POST", base+"/v1/harnesses", map[string]any{
 		"name": "claude-zai", "base": "claude", "label": "Claude (Z.ai)", "model": "glm-5",
@@ -544,11 +546,7 @@ func TestHarnessVariantCRUD(t *testing.T) {
 	if row["base"] != "claude" || row["label"] != "Claude (Z.ai)" || row["sign_in"] != harness.SignInService || row["enabled"] != true {
 		t.Fatalf("row: %v", row)
 	}
-	env := map[string]map[string]any{}
-	for _, e := range row["env"].([]any) {
-		m := e.(map[string]any)
-		env[m["key"].(string)] = m
-	}
+	env := envOf(t, row)
 	if tok := env["ANTHROPIC_AUTH_TOKEN"]; tok["secret"] != true || tok["set"] != true || tok["value"] != nil {
 		t.Fatalf("secret env: %v", tok)
 	}
@@ -566,12 +564,76 @@ func TestHarnessVariantCRUD(t *testing.T) {
 		{map[string]any{"name": "claude-zai", "base": "claude"}, http.StatusConflict},
 		{map[string]any{"name": "codex", "base": "claude"}, http.StatusBadRequest},
 		{map[string]any{"name": "Bad Name", "base": "claude"}, http.StatusBadRequest},
-		{map[string]any{"name": "codex-x", "base": "codex"}, http.StatusBadRequest},
+		{map[string]any{"name": "cursor-x", "base": "cursor"}, http.StatusBadRequest},
 		{map[string]any{"name": "claude-y", "base": "claude", "env": map[string]any{"CLAUDE_CONFIG_DIR": map[string]any{"value": "/x"}}}, http.StatusBadRequest},
+		// A service must speak an API of its base.
+		{map[string]any{"name": "pi-bad", "base": "pi", "service": map[string]any{"address": "https://api.z.ai/api/v1", "model": "glm-5.4", "speaks": "responses"}}, http.StatusBadRequest},
+		// Claude Code takes no service.
+		{map[string]any{"name": "claude-svc", "base": "claude", "service": map[string]any{"address": "https://api.z.ai/api/anthropic", "model": "glm-5.4"}}, http.StatusUnprocessableEntity},
 	} {
 		if code, body, _ := doJSON(t, "POST", base+"/v1/harnesses", tc.body); code != tc.code {
 			t.Fatalf("create %v: %d %v", tc.body, code, body)
 		}
+	}
+
+	// A codex variant with a service: the row has the service, the key is a
+	// secret in the env, and a run uses no plan of the vendor.
+	const serviceKey = "harness.codex-zai.CODEX_SERVICE_KEY"
+	code, row, _ = doJSON(t, "POST", base+"/v1/harnesses", map[string]any{
+		"name": "codex-zai", "base": "codex", "label": "Codex (Z.ai)",
+		"service": map[string]any{"label": "Z.ai", "address": "https://api.z.ai/api/v1", "model": "glm-5.4", "key": "svc-key-123"},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create a variant with a service %d %v", code, row)
+	}
+	if row["base"] != "codex" || row["label"] != "Codex (Z.ai)" || row["sign_in"] != harness.SignInService ||
+		row["auth_mode"] != harness.AuthModeSeparate || row["reports_usage"] != false || row["enabled"] != true {
+		t.Fatalf("row of the service variant: %v", row)
+	}
+	want := map[string]any{"id": "codex-zai", "label": "Z.ai", "address": "https://api.z.ai/api/v1", "model": "glm-5.4", "speaks": "responses", "key": true}
+	if !reflect.DeepEqual(row["service"], want) {
+		t.Fatalf("service: %v", row["service"])
+	}
+	if key := envOf(t, row)["CODEX_SERVICE_KEY"]; key["secret"] != true || key["set"] != true || key["value"] != nil {
+		t.Fatalf("the key of the service is not a secret of the env: %v", key)
+	}
+	if strings.Contains(fmt.Sprint(row), "svc-key-123") {
+		t.Fatalf("the reply holds the key: %v", row)
+	}
+	if v, err := secrets.Get(serviceKey); err != nil || string(v) != "svc-key-123" {
+		t.Fatalf("secret %q %v", v, err)
+	}
+	configData, err := os.ReadFile(home.ConfigPath())
+	if err != nil || strings.Contains(string(configData), "svc-key-123") {
+		t.Fatalf("config.yaml holds the key: %v", err)
+	}
+
+	// A patch replaces the service and keeps the key. Null removes the
+	// service with its key.
+	code, row, _ = doJSON(t, "PATCH", base+"/v1/harnesses/codex-zai", map[string]any{
+		"service": map[string]any{"label": "Z.ai", "address": "https://api.z.ai/api/v1", "model": "glm-5.5"},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("patch the service %d %v", code, row)
+	}
+	want["model"] = "glm-5.5"
+	if !reflect.DeepEqual(row["service"], want) {
+		t.Fatalf("service after the patch: %v", row["service"])
+	}
+	if v, err := secrets.Get(serviceKey); err != nil || string(v) != "svc-key-123" {
+		t.Fatalf("the patch dropped the key: %q %v", v, err)
+	}
+	if code, row, _ = doJSON(t, "PATCH", base+"/v1/harnesses/codex-zai", map[string]any{"service": nil}); code != http.StatusOK {
+		t.Fatalf("remove the service %d %v", code, row)
+	}
+	if row["service"] != nil || row["reports_usage"] != true || row["sign_in"] != harness.SignInOwn {
+		t.Fatalf("row after the removal: %v", row)
+	}
+	if _, has := envOf(t, row)["CODEX_SERVICE_KEY"]; has {
+		t.Fatalf("the env kept the key of the service: %v", row["env"])
+	}
+	if _, err := secrets.Get(serviceKey); err == nil {
+		t.Fatal("the removed key stays in the secret store")
 	}
 
 	// A secret becomes plain only with a new value. A removed secret is gone.
@@ -635,6 +697,185 @@ func TestHarnessVariantCRUD(t *testing.T) {
 	}
 }
 
+// TestHarnessMachineServiceRoute covers the machine setup of codex: the ZAI
+// service with no key value, for the base and for its variants. Another base
+// takes no machine setup.
+func TestHarnessMachineServiceRoute(t *testing.T) {
+	_, base := startTestServer(t)
+	dir := writeMachineZAI(t)
+	for _, v := range [][2]string{{"codex-work", "codex"}, {"oc-work", "opencode"}} {
+		code, body, _ := doJSON(t, "POST", base+"/v1/harnesses", map[string]any{"name": v[0], "base": v[1]})
+		if code != http.StatusCreated {
+			t.Fatalf("create %s: %d %v", v[0], code, body)
+		}
+	}
+	read := func(name string) map[string]any {
+		t.Helper()
+		code, body, _ := doJSON(t, "GET", base+"/v1/harnesses/"+name+"/machine-service", nil)
+		if code != 200 {
+			t.Fatalf("%s: %d %v", name, code, body)
+		}
+		return body
+	}
+	want := map[string]any{
+		"id": "ZAI", "label": "ZAI", "address": "https://api.z.ai/api/v1", "model": "glm-5.4", "speaks": "responses", "key": true,
+	}
+	// The base and a variant of codex give the machine setup. The row of the
+	// base carries the same service.
+	for _, name := range []string{"codex", "codex-work"} {
+		body := read(name)
+		if body["harness"] != name || !reflect.DeepEqual(body["service"], want) {
+			t.Fatalf("%s: %v", name, body)
+		}
+		if strings.Contains(fmt.Sprint(body), "zai-test-key") {
+			t.Fatalf("%s: the reply holds the key: %v", name, body)
+		}
+	}
+	if svc := harnessRows(t, base)["codex"]["service"]; !reflect.DeepEqual(svc, want) {
+		t.Fatalf("the row of codex: %v", svc)
+	}
+	// Another base takes no machine setup.
+	for _, name := range []string{"claude", "oc-work"} {
+		code, body, _ := doJSON(t, "GET", base+"/v1/harnesses/"+name+"/machine-service", nil)
+		if code != http.StatusUnprocessableEntity || errCode(body) != "precondition_failed" {
+			t.Fatalf("%s: %d %v", name, code, body)
+		}
+	}
+	if code, body, _ := doJSON(t, "GET", base+"/v1/harnesses/nope/machine-service", nil); code != http.StatusNotFound || errCode(body) != "not_found" {
+		t.Fatalf("unknown harness: %d %v", code, body)
+	}
+	// A machine setup that asks the vendor itself gives no service.
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("config.toml", "model_provider = \"openai\"\nmodel = \"gpt-5.5\"\n")
+	if body := read("codex"); body["service"] != nil {
+		t.Fatalf("OpenAI: %v", body)
+	}
+	// With no key on the machine, the service stays and key is false.
+	write("config.toml", fmt.Sprintf(zaiConfigTOML, dir))
+	if err := os.Remove(filepath.Join(dir, "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	want["key"] = false
+	if body := read("codex-work"); !reflect.DeepEqual(body["service"], want) {
+		t.Fatalf("no key on the machine: %v", body)
+	}
+}
+
+// TestHarnessModelsServiceVariant covers the models of a service variant: the
+// model of the service is the default and comes first, on each base that
+// takes a service.
+func TestHarnessModelsServiceVariant(t *testing.T) {
+	_, base := startTestServer(t)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	models := func(name string) (string, []any) {
+		t.Helper()
+		code, body, _ := doJSON(t, "GET", base+"/v1/harnesses/"+name+"/models", nil)
+		list, _ := body["models"].([]any)
+		if code != 200 || list == nil {
+			t.Fatalf("%s: %d %v", name, code, body)
+		}
+		def, _ := body["default"].(string)
+		return def, list
+	}
+	for _, v := range [][2]string{{"codex-zai", "codex"}, {"oc-zai", "opencode"}, {"pi-zai", "pi"}, {"omp-zai", "omp"}} {
+		code, body, _ := doJSON(t, "POST", base+"/v1/harnesses", map[string]any{
+			"name": v[0], "base": v[1], "service": map[string]any{"address": "https://api.z.ai/api/v1", "model": "glm-5.4"},
+		})
+		if code != http.StatusCreated {
+			t.Fatalf("create %s: %d %v", v[0], code, body)
+		}
+		def, list := models(v[0])
+		first, _ := list[0].(map[string]any)
+		if def != "glm-5.4" || first["id"] != "glm-5.4" || first["default"] != true {
+			t.Fatalf("%s: default %q, models %v", v[0], def, list)
+		}
+		for _, m := range list[1:] {
+			if mm, _ := m.(map[string]any); mm["default"] == true {
+				t.Fatalf("%s: two default models: %v", v[0], list)
+			}
+		}
+	}
+	// The list of codex keeps its own models after the model of the service.
+	def, list := models("codex-zai")
+	if def != "glm-5.4" || len(list) < 2 {
+		t.Fatalf("codex-zai: default %q, models %v", def, list)
+	}
+	// A change of the service moves the default.
+	code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/codex-zai", map[string]any{
+		"service": map[string]any{"address": "https://api.z.ai/api/v1", "model": "glm-5.5"},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("patch the service: %d %v", code, body)
+	}
+	if def, list = models("codex-zai"); def != "glm-5.5" || list[0].(map[string]any)["id"] != "glm-5.5" {
+		t.Fatalf("after the patch: default %q, models %v", def, list)
+	}
+	// Without a service, the model of the service leaves the list.
+	if code, body, _ = doJSON(t, "PATCH", base+"/v1/harnesses/oc-zai", map[string]any{"service": nil}); code != http.StatusOK {
+		t.Fatalf("remove the service: %d %v", code, body)
+	}
+	def, list = models("oc-zai")
+	if def == "glm-5.4" || slices.ContainsFunc(list, func(m any) bool { return m.(map[string]any)["id"] == "glm-5.4" }) {
+		t.Fatalf("after the removal: default %q, models %v", def, list)
+	}
+}
+
+// TestHarnessProvidersVariant covers the providers of a variant of OpenCode:
+// the route answers for the variant, and refuses a variant of another base.
+func TestHarnessProvidersVariant(t *testing.T) {
+	_, base := startTestServer(t)
+	for _, v := range [][2]string{{"oc-work", "opencode"}, {"codex-work", "codex"}} {
+		code, body, _ := doJSON(t, "POST", base+"/v1/harnesses", map[string]any{"name": v[0], "base": v[1]})
+		if code != http.StatusCreated {
+			t.Fatalf("create %s: %d %v", v[0], code, body)
+		}
+	}
+	code, body, _ := doJSON(t, "GET", base+"/v1/harnesses/oc-work/providers", nil)
+	list, _ := body["providers"].([]any)
+	hasAnthropic := slices.ContainsFunc(list, func(p any) bool {
+		m, _ := p.(map[string]any)
+		return m["id"] == "anthropic" && m["logged_in"] == false
+	})
+	if code != 200 || !hasAnthropic {
+		t.Fatalf("providers of the variant: %d %v", code, body)
+	}
+	if code, body, _ := doJSON(t, "GET", base+"/v1/harnesses/codex-work/providers", nil); code != http.StatusUnprocessableEntity || errCode(body) != "precondition_failed" {
+		t.Fatalf("a variant of codex: %d %v", code, body)
+	}
+	if code, body, _ := doJSON(t, "GET", base+"/v1/harnesses/nope/providers", nil); code != http.StatusNotFound {
+		t.Fatalf("unknown harness: %d %v", code, body)
+	}
+}
+
+// TestHarnessLoginTokenVariant covers a key login on a variant of codex: the
+// key goes to the variant, which then signs in on its own. The base keeps its
+// state.
+func TestHarnessLoginTokenVariant(t *testing.T) {
+	_, base := startTestServer(t)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	before := harnessRows(t, base)["codex"]
+	code, body, _ := doJSON(t, "POST", base+"/v1/harnesses", map[string]any{"name": "codex-work", "base": "codex"})
+	if code != http.StatusCreated {
+		t.Fatalf("create %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, "POST", base+"/v1/harnesses/codex-work/login", map[string]any{"token": "variant-key-123"})
+	if code != 200 || body["auth_ok"] != true || body["auth_mode"] != harness.AuthModeSeparate || strings.Contains(fmt.Sprint(body), "variant-key-123") {
+		t.Fatalf("login %d %v", code, body)
+	}
+	rows := harnessRows(t, base)
+	if rows["codex-work"]["sign_in"] != harness.SignInOwn || rows["codex-work"]["auth_ok"] != true {
+		t.Fatalf("the variant: %v", rows["codex-work"])
+	}
+	if rows["codex"]["sign_in"] != before["sign_in"] || rows["codex"]["auth_ok"] != before["auth_ok"] {
+		t.Fatalf("the base changed: before %v, after %v", before, rows["codex"])
+	}
+}
+
 func TestWriteVisorErrDownload(t *testing.T) {
 	cases := []struct {
 		err    error
@@ -652,4 +893,57 @@ func TestWriteVisorErrDownload(t *testing.T) {
 			t.Errorf("%v: got %d %s, want %d %s", c.err, rec.Code, rec.Body.String(), c.status, c.code)
 		}
 	}
+}
+
+// harnessRows gives the rows of GET /v1/harnesses by name.
+func harnessRows(t *testing.T, base string) map[string]map[string]any {
+	t.Helper()
+	code, body, _ := doJSON(t, "GET", base+"/v1/harnesses", nil)
+	if code != 200 {
+		t.Fatalf("%d %v", code, body)
+	}
+	out := map[string]map[string]any{}
+	list, _ := body["harnesses"].([]any)
+	for _, h := range list {
+		m := h.(map[string]any)
+		out[m["name"].(string)] = m
+	}
+	return out
+}
+
+// envOf gives the env of a harness row by key.
+func envOf(t *testing.T, row map[string]any) map[string]map[string]any {
+	t.Helper()
+	env := map[string]map[string]any{}
+	list, _ := row["env"].([]any)
+	for _, e := range list {
+		m := e.(map[string]any)
+		env[m["key"].(string)] = m
+	}
+	return env
+}
+
+// zaiConfigTOML is the machine setup of codex for the ZAI service. %s is the
+// folder of the model catalog.
+const zaiConfigTOML = "model_provider = \"ZAI\"\nmodel = \"glm-5.4\"\nmodel_catalog_json = \"%s/models.json\"\n\n" +
+	"[model_providers.ZAI]\nname = \"ZAI\"\nbase_url = \"https://api.z.ai/api/v1\"\nwire_api = \"responses\"\n"
+
+// writeMachineZAI writes the machine setup of codex for the ZAI service into
+// a temporary CODEX_HOME: the config, the model catalog, and the key. It
+// gives the folder.
+func writeMachineZAI(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("CODEX_HOME", dir)
+	t.Setenv("OPENAI_API_KEY", "")
+	for name, body := range map[string]string{
+		"config.toml": fmt.Sprintf(zaiConfigTOML, dir),
+		"models.json": `{"models":[{"slug":"glm-5.4","display_name":"GLM 5.4"}]}`,
+		"auth.json":   `{"OPENAI_API_KEY":"zai-test-key"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }

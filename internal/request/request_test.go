@@ -1241,6 +1241,9 @@ func TestBuildHarnessConnectorQueueRequests(t *testing.T) {
 	if cancel.Method != "DELETE" || cancel.Path != "/v1/harnesses/claude/login" {
 		t.Fatalf("%+v", cancel)
 	}
+	if p := BuildHarnessMachineService("codex-zai"); p.Method != "GET" || p.Path != "/v1/harnesses/codex-zai/machine-service" || p.Body != nil {
+		t.Fatalf("%+v", p)
+	}
 	if p := BuildConnectorGetPath("mail", ""); p != "/v1/connectors/mail" {
 		t.Fatalf("connector get %s", p)
 	}

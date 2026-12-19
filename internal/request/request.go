@@ -2796,7 +2796,7 @@ func BuildHarnessVersionsCheck(name string) HTTPRequest {
 
 // BuildHarnessPatch builds PATCH /v1/harnesses/{name}. body holds any of
 // enabled, auth_mode, model, effort, updates, version, compat, label, env,
-// pause_at, and backup.
+// service, pause_at, and backup.
 func BuildHarnessPatch(name string, body map[string]any) HTTPRequest {
 	return HTTPRequest{
 		Method: "PATCH",
@@ -2806,7 +2806,7 @@ func BuildHarnessPatch(name string, body map[string]any) HTTPRequest {
 }
 
 // BuildHarnessCreate builds POST /v1/harnesses. body holds name, base, and
-// any of label, auth_mode, model, effort, and env.
+// any of label, auth_mode, model, effort, env, and service.
 func BuildHarnessCreate(body map[string]any) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/harnesses", Body: body}
 }
@@ -2902,6 +2902,11 @@ func BuildHarnessLoginToken(name, token, provider string) HTTPRequest {
 // BuildHarnessProviders builds GET /v1/harnesses/{name}/providers.
 func BuildHarnessProviders(name string) HTTPRequest {
 	return HTTPRequest{Method: "GET", Path: "/v1/harnesses/" + url.PathEscape(name) + "/providers"}
+}
+
+// BuildHarnessMachineService builds GET /v1/harnesses/{name}/machine-service.
+func BuildHarnessMachineService(name string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/harnesses/" + url.PathEscape(name) + "/machine-service"}
 }
 
 // BuildHarnessLoginCode builds POST /v1/harnesses/{name}/login with a paste-back code.

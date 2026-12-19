@@ -122,7 +122,8 @@ func TestHarnessSessionIDCodexPane(t *testing.T) {
 }
 
 // TestHarnessVariantLaunch covers the program and the env of a run on a
-// variant: the program is the base, and a missing secret stays out.
+// variant: the program is the base, a missing secret stays out, and a
+// service variant gets the expanded key of its service.
 func TestHarnessVariantLaunch(t *testing.T) {
 	home.SetBase(t.TempDir())
 	t.Cleanup(func() { home.SetBase("") })
@@ -160,6 +161,43 @@ func TestHarnessVariantLaunch(t *testing.T) {
 	}
 	if env := harnessEnvUnder(cfg, "claude-zai", nil); env["ANTHROPIC_AUTH_TOKEN"] != ref {
 		t.Fatalf("no job env: %v", env)
+	}
+
+	// A run of a codex service variant runs codex and gets the key of its
+	// service: the reference in the env expands into the secret env of the
+	// run.
+	on := true
+	const serviceRef = "secret:harness.codex-zai.CODEX_SERVICE_KEY"
+	cfg.Tools.SetPin("codex-zai", &config.ToolPin{
+		Base: agentcli.Codex, Enabled: &on,
+		Service: &config.HarnessService{ID: "ZAI", Label: "Z.ai", Address: "https://api.z.ai/api/v1", Model: "glm-5.4"},
+		Env:     map[string]string{"CODEX_SERVICE_KEY": serviceRef},
+	})
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	opts := LaunchOpts{CreateOpts: CreateOpts{Harness: "codex-zai"}}
+	if got := opts.harnessCommand(); got != agentcli.Codex {
+		t.Fatalf("a codex variant runs %q", got)
+	}
+	opts.Env = harnessEnvUnder(cfg, "codex-zai", nil)
+	if opts.Env["CODEX_SERVICE_KEY"] != serviceRef {
+		t.Fatal("the env does not hold the reference of the service key as written")
+	}
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	svc := New(st, nil, nil).WithSecrets(valueExpander{value: "service-value-12345"})
+	if err := svc.resolveSecrets(t.Context(), &opts); err != nil {
+		t.Fatal(err)
+	}
+	if opts.SecretEnv["CODEX_SERVICE_KEY"] != "service-value-12345" {
+		t.Fatal("the run did not get the key of the service")
+	}
+	if opts.SecretValues["harness.codex-zai.CODEX_SERVICE_KEY"] != secrets.Secret("service-value-12345") {
+		t.Fatal("the key of the service is not held for redaction")
 	}
 }
 
