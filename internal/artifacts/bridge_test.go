@@ -168,6 +168,115 @@ func TestBridgeCapMismatch(t *testing.T) {
 	expectEqual(t, 0, r.ops.count())
 }
 
+// fakeTokens is the resolver of app tokens of a test.
+type fakeTokens struct {
+	mu     sync.Mutex
+	grants map[string]AppGrant
+}
+
+func (f *fakeTokens) Resolve(token string) (AppGrant, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	g, ok := f.grants[token]
+	return g, ok
+}
+
+func (f *fakeTokens) put(token string, g AppGrant) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.grants == nil {
+		f.grants = map[string]AppGrant{}
+	}
+	f.grants[token] = g
+}
+
+func (f *fakeTokens) drop(token string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.grants, token)
+}
+
+func TestBridgeAppToken(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newBridgeRig(t, nil, user, `{"entry":"index.html","capabilities":{"connectors":{"read":[{"connection":"db","operation":"query"}]},"ask":{}}}`)
+	token := AppTokenPrefix + strings.Repeat("a", 43)
+	hello := &Hello{V: Protocol, Type: FrameHello}
+	req := &Request{V: Protocol, Type: FrameRequest, ID: "c1", Capability: CapConnectors, Method: "list"}
+	helloCall := func(b *Bridge, id, tok string) (Ready, error) {
+		return b.Hello(ctx, id, BridgeCall{Cap: tok, Hello: hello})
+	}
+
+	// With no resolver of app tokens, an app token opens nothing.
+	if _, err := helloCall(r.b, r.id, token); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("no resolver: %v, want ErrUnauthorized", err)
+	}
+	tokens := &fakeTokens{}
+	r.s.WithAppTokens(tokens)
+	for name, tok := range map[string]string{"unknown": token, "no text after the prefix": AppTokenPrefix} {
+		if _, err := helloCall(r.b, r.id, tok); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("%s: %v, want ErrUnauthorized", name, err)
+		}
+	}
+	other, err := r.s.Put(ctx, PutOpts{Workspace: "ws1", Name: "other", Origin: user,
+		Files: []FileInput{{Path: "index.html", Data: []byte("<p>o</p>")}}})
+	mustNoErr(t, err)
+	tokens.put(token, AppGrant{ArtifactID: other.ArtifactID, N: 1, Name: "other"})
+	if _, err := helloCall(r.b, r.id, token); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("a token of another artifact: %v, want ErrUnauthorized", err)
+	}
+	if _, err := r.b.Call(ctx, r.id, BridgeCall{Cap: token, Request: req}); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("a call with a token of another artifact: %v, want ErrUnauthorized", err)
+	}
+
+	// A token of this artifact opens hello with the declared capabilities only, and its calls run.
+	tokens.put(token, AppGrant{ArtifactID: r.id, N: 1, Name: "pulse"})
+	ready, err := helloCall(r.b, r.id, token)
+	mustNoErr(t, err)
+	expectEqual(t, []Capability{CapConnectors, CapAsk}, ready.Capabilities)
+	expectEqual(t, ReadyArtifact{ID: r.id, Version: 1, Title: "Pipeline review", Type: "app"}, ready.Artifact)
+	args, err := json.Marshal(ConnectorsCallArgs{Connection: "db", Operation: "query"})
+	mustNoErr(t, err)
+	call := &Request{V: Protocol, Type: FrameRequest, ID: "c1", Capability: CapConnectors, Method: "call", Args: args}
+	res, err := r.b.Call(ctx, r.id, BridgeCall{Cap: token, Request: call})
+	mustNoErr(t, err)
+	expectEqual(t, "c1", res.ID)
+	expectEqual(t, 1, r.ops.count())
+	expectEqual(t, &connectors.ArtifactCaller{ID: r.id, Version: 1, Viewer: "owner"}, r.ops.last().Artifact)
+
+	// The token becomes a cap of five minutes for the version of the grant and the viewer app:<name>.
+	cap, err := r.b.appCap(r.id, token)
+	mustNoErr(t, err)
+	c, err := r.s.linker.Verify(cap)
+	mustNoErr(t, err)
+	expectEqual(t, Cap{ArtifactID: r.id, N: 1, Viewer: "app:pulse", Expires: c.Expires}, c)
+	if left := time.Until(c.Expires); left <= 4*time.Minute || left > appCapTTL {
+		t.Errorf("the cap ends in %s, want about %s", left, appCapTTL)
+	}
+	for _, tok := range []string{"", "not.a.token", r.token(r.id, time.Now().Add(time.Hour))} {
+		if got, err := r.b.appCap(r.id, tok); err != nil || got != tok {
+			t.Errorf("appCap(%q) = %q, %v; want the token as it is", tok, got, err)
+		}
+	}
+
+	// A service cannot confirm a write: a person does that.
+	_, err = r.b.Confirm(ctx, r.id, ConfirmCall{Cap: token, ConfirmID: "cf_x", Decision: DecisionOnce})
+	mustErrorIs(t, err, ErrForbidden)
+
+	// A revoked token opens nothing again.
+	tokens.drop(token)
+	if _, err := helloCall(r.b, r.id, token); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("a revoked token: %v, want ErrUnauthorized", err)
+	}
+
+	// With no link key, no cap can be minted, so an app token opens nothing.
+	tokens.put(token, AppGrant{ArtifactID: r.id, N: 1, Name: "pulse"})
+	s := NewService(openStore(t), NewBlobs(t.TempDir(), 1<<20), nil, nil, Config{}).WithAppTokens(tokens)
+	if _, err := helloCall(s.Bridge(bridgeOps{r.ops}, nil), r.id, token); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("no link key: %v, want ErrUnauthorized", err)
+	}
+}
+
 func TestBridgeAccessStates(t *testing.T) {
 	t.Parallel()
 	agent := Origin{Kind: OriginRun, RunID: "r1", OwnerKind: OwnerJob, OwnerID: "job1"}

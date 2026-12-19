@@ -64,10 +64,31 @@ var (
 	ErrNoUV = errors.New("uv is not on this machine")
 )
 
+// AppTokenPrefix starts an app token. The bridge of a page turns it into a short cap (bridge.go).
+const AppTokenPrefix = "tat_"
+
+// AppGrant is what an app token opens: one version of one app.
+type AppGrant struct {
+	ArtifactID string
+	N          int
+	Name       string
+}
+
+// AppTokens resolves the app tokens that this daemon minted. The app service implements it.
+type AppTokens interface {
+	Resolve(token string) (AppGrant, bool)
+}
+
 // WithApps wires the hooks of the app service. Nil keeps the save of today:
 // no apps row and no install.
 func (s *Service) WithApps(h AppHooks) *Service {
 	s.apps = h
+	return s
+}
+
+// WithAppTokens wires the resolver of app tokens. With none, an app token opens nothing.
+func (s *Service) WithAppTokens(t AppTokens) *Service {
+	s.appTokens = t
 	return s
 }
 

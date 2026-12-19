@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -459,6 +460,12 @@ func (s *Service) Bridge(ops Operations, m Model) *Bridge { return &Bridge{svc: 
 // Hello opens the page of artifact id and returns the Ready frame. The
 // capabilities are the ones that trebi.json declares.
 func (b *Bridge) Hello(ctx context.Context, artifactID string, c BridgeCall) (Ready, error) {
+	// An app token becomes a cap first: open and the module both read it.
+	cap, err := b.appCap(artifactID, c.Cap)
+	if err != nil {
+		return Ready{}, err
+	}
+	c.Cap = cap
 	p, err := b.open(ctx, artifactID, c.Cap)
 	if err != nil {
 		return Ready{}, err
@@ -485,6 +492,12 @@ func (b *Bridge) Hello(ctx context.Context, artifactID string, c BridgeCall) (Re
 // Call runs one request of the page. The checks run in this order: the link,
 // the capability, the operation, the access, the limit.
 func (b *Bridge) Call(ctx context.Context, artifactID string, c BridgeCall) (Response, error) {
+	// An app token becomes a cap first: cap and the module both read it.
+	cap, err := b.appCap(artifactID, c.Cap)
+	if err != nil {
+		return Response{}, err
+	}
+	c.Cap = cap
 	if _, err := b.cap(artifactID, c.Cap); err != nil {
 		return Response{}, err
 	}
@@ -501,8 +514,12 @@ func (b *Bridge) Call(ctx context.Context, artifactID string, c BridgeCall) (Res
 // Confirm answers a call that waits for the person. once runs the stored
 // call. always does the same and sets the mode of the operation to allow for
 // this artifact. deny runs nothing and returns ErrDenied. An unknown or
-// expired confirm gives ErrNotFound.
+// expired confirm gives ErrNotFound. An app token gives ErrForbidden: a
+// person confirms a write, and the app is not the person.
 func (b *Bridge) Confirm(ctx context.Context, artifactID string, c ConfirmCall) (Response, error) {
+	if strings.HasPrefix(c.Cap, AppTokenPrefix) {
+		return Response{}, fmt.Errorf("%w: a person confirms the write of an app", ErrForbidden)
+	}
 	p, err := b.open(ctx, artifactID, c.Cap)
 	if err != nil {
 		return Response{}, err
@@ -592,6 +609,31 @@ func (b *Bridge) cap(id, token string) (Cap, error) {
 		return Cap{}, ErrUnauthorized
 	}
 	return c, nil
+}
+
+// appCapTTL is how long the cap of an app token works. The service sends its token again on each call, so each call gets a new cap.
+const appCapTTL = 5 * time.Minute
+
+// appCap replaces an app token with a short cap for artifact id: the running
+// version of the app, for the viewer app:<name>. The link key signs the cap,
+// so the checks of a page then apply: the declared capabilities, the access
+// table, the limits, and the daily ask budget. A token that this daemon did
+// not mint, or that it minted for another artifact, gives ErrUnauthorized.
+// The same holds with no link key or no resolver. Any other token comes back
+// as it is.
+func (b *Bridge) appCap(id, token string) (string, error) {
+	if !strings.HasPrefix(token, AppTokenPrefix) {
+		return token, nil
+	}
+	if b.svc.appTokens == nil || b.svc.linker == nil {
+		return "", ErrUnauthorized
+	}
+	g, ok := b.svc.appTokens.Resolve(token)
+	if !ok || g.ArtifactID != id {
+		return "", ErrUnauthorized
+	}
+	now := time.Now() // the linker checks the expiry against the clock of the system
+	return b.svc.linker.Mint(Cap{ArtifactID: id, N: g.N, Viewer: "app:" + g.Name, Expires: now.Add(appCapTTL)}), nil
 }
 
 // open checks the content link token for artifact id and loads the page.
