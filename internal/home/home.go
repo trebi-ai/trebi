@@ -205,6 +205,11 @@ func UVCacheDir() string { return filepath.Join(Base(), "uv", "cache") }
 // UVPythonDir holds the Python installs that uv makes. Only Trebi uses them.
 func UVPythonDir() string { return filepath.Join(Base(), "uv", "python") }
 
+// AppsCacheDir holds the caches of the tools that check an app, such as ruff.
+// It is next to the folders of uv, and not under apps: the start of the
+// daemon removes each folder there that has no apps row.
+func AppsCacheDir() string { return filepath.Join(Base(), "uv", "tools") }
+
 // UploadsDir holds the images that a person adds to a message, one folder
 // per workspace.
 func UploadsDir() string { return filepath.Join(Base(), "uploads") }

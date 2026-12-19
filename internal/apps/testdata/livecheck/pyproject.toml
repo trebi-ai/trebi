@@ -1,0 +1,22 @@
+[project]
+name = "livecheck"
+version = "0.1.0"
+description = "A small service that answers its health path"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+livecheck = "livecheck.service:main"
+
+[dependency-groups]
+dev = ["pytest", "ruff", "ty"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/livecheck"]
+
+[tool.ty.terminal]
+error-on-warning = true

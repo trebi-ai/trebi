@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -18,9 +19,12 @@ import (
 
 // fakeUV is a stand-in for uv: a shell script in a temp folder. Each call
 // adds one record to the file calls: the folder, the arguments, and the
-// environment. The file exit holds the exit code; the fake reads
-// FAKE_UV_EXIT when the test makes it. The file hold makes the next call
-// wait for the file release.
+// environment. It adds `begin` with its pid to the file marks when it
+// starts, and `end` when it ends, so a test sees which calls overlapped.
+// The file exit holds the exit code; the fake reads FAKE_UV_EXIT when the
+// test makes it. The file hold makes the next call wait for the file
+// release. For the checker, the file tests/FAKE_FAIL of the bundle names
+// the step that fails.
 type fakeUV struct {
 	dir string
 }
@@ -32,9 +36,16 @@ type uvCall struct {
 	env  map[string]string
 }
 
-// fakeUVScript is the program of the fake uv. The env of uv holds a few keys only, so the fake reads its orders from files next to it.
+// mark is the begin or the end of one call of the fake uv.
+type mark struct {
+	kind string
+	pid  int
+}
+
+// fakeUVScript is the program of the fake uv. The env of uv holds a few keys only, so the fake reads its orders from files next to it. A `uv run` that is not one of the tools of a check starts the helper service.
 const fakeUVScript = `#!/bin/sh
 d="$(dirname "$0")"
+echo "begin $$" >> "$d/marks"
 {
 	echo "call"
 	echo "dir=$PWD"
@@ -47,8 +58,22 @@ if [ -e "$d/hold" ]; then
 	rm -f "$d/hold"
 	while [ ! -e "$d/release" ]; do sleep 0.02; done
 fi
+case "$*" in
+"lock --check") step=lock ;;
+"sync --frozen") step=sync ;;
+"run --frozen ruff format --check") step=format ;;
+"run --frozen ruff check") step=lint ;;
+"run --frozen ty check") step=types ;;
+"run --frozen pytest -q") step=tests ;;
+*) step="" ;;
+esac
+echo "end $$" >> "$d/marks"
+if [ -n "$step" ] && [ "$(cat tests/FAKE_FAIL 2>/dev/null)" = "$step" ]; then
+	echo "fake uv: $step failed on purpose" >&2
+	exit 1
+fi
 code="$(cat "$d/exit" 2>/dev/null)"
-if [ "$1" = run ] && [ -f "$d/service" ]; then
+if [ "$1" = run ] && [ -z "$step" ] && [ -f "$d/service" ]; then
 	mkdir -p "$TREBI_APP_DATA"
 	if [ -f "$d/mode" ]; then cp "$d/mode" "$TREBI_APP_DATA/mode"; fi
 	TREBI_TEST_ISOLATED="$(cat "$d/isolated")" exec "$(cat "$d/service")" -test.run=^TestHelperService -- --trebi-test-service "$@"
@@ -116,6 +141,43 @@ func (f *fakeUV) calls(t *testing.T) []uvCall {
 			}
 		}
 		out = append(out, c)
+	}
+	return out
+}
+
+// marks lists the marks of the calls of the fake so far, in order: begin and end, each with the pid of the call.
+func (f *fakeUV) marks(t *testing.T) []mark {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(f.dir, "marks"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	var out []mark
+	for _, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+		kind, pid, ok := strings.Cut(line, " ")
+		n, err := strconv.Atoi(pid)
+		if !ok || err != nil {
+			t.Fatalf("the fake uv wrote a bad mark %q", line)
+		}
+		out = append(out, mark{kind: kind, pid: n})
+	}
+	return out
+}
+
+// begun lists the pids of the calls of the fake so far. A call that execs the helper service is the helper.
+func (f *fakeUV) begun(t *testing.T) []int {
+	t.Helper()
+	var out []int
+	for _, m := range f.marks(t) {
+		if m.kind == "begin" {
+			out = append(out, m.pid)
+		}
 	}
 	return out
 }
