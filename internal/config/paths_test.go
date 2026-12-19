@@ -21,8 +21,8 @@ func TestPathKeyDescription_Coverage(t *testing.T) {
 	if PathKeyDescription("defaults.command") == "" {
 		t.Fatal("defaults.command")
 	}
-	if PathKeyDescription("apps.listen") == "" || PathKeyDescription("apps.network") == "" {
-		t.Fatal("apps.listen and apps.network need a description")
+	if PathKeyDescription("apps.listen") == "" || PathKeyDescription("apps.network") == "" || PathKeyDescription("apps.check_timeout") == "" {
+		t.Fatal("apps.listen, apps.network, and apps.check_timeout need a description")
 	}
 	if !strings.Contains(PathKeyDescription("tools.claude.auth"), "shared") {
 		t.Fatal(PathKeyDescription("tools.claude.auth"))
@@ -385,6 +385,8 @@ func sampleSetValue(key string) string {
 		return DefaultAppsListen
 	case key == "apps.network":
 		return AppsNetworkTailnet
+	case key == "apps.check_timeout":
+		return "5m"
 	case key == "notify.route":
 		return `[{"via":"email","to":"recipients"}]`
 	case key == "notify.alerts":

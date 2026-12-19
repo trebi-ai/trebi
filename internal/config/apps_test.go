@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestAppsConfigDefaults(t *testing.T) {
@@ -38,6 +39,8 @@ func TestAppsConfigCheck(t *testing.T) {
 		{name: "no port", yaml: "apps:\n  listen: 127.0.0.1\n", want: "apps.listen"},
 		{name: "port 0", yaml: "apps:\n  listen: 127.0.0.1:0\n", want: "apps.listen"},
 		{name: "a public network", yaml: "apps:\n  network: public\n", want: "apps.network"},
+		{name: "a check timeout", yaml: "apps:\n  check_timeout: 2m\n"},
+		{name: "a bad check timeout", yaml: "apps:\n  check_timeout: soon\n", want: "apps.check_timeout"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -69,6 +72,54 @@ func TestAppsConfigCheck(t *testing.T) {
 	}
 	if k, ok := sc.Key("apps.network"); !ok || k.Restart || !slices.Equal(k.Enum, []string{AppsNetworkOff, AppsNetworkTailnet}) {
 		t.Errorf("schema apps.network = %+v, %v", k, ok)
+	}
+}
+
+func TestAppsConfigCheckTimeout(t *testing.T) {
+	t.Parallel()
+	var zero AppsConfig
+	if zero.CheckTimeoutDuration() != DefaultAppsCheckTimeout || DefaultAppsCheckTimeout != 10*time.Minute {
+		t.Fatalf("the default check timeout: %v", zero.CheckTimeoutDuration())
+	}
+	if d := (AppsConfig{CheckTimeout: " 90s "}).CheckTimeoutDuration(); d != 90*time.Second {
+		t.Fatalf("a set check timeout: %v", d)
+	}
+	// A value that does not parse takes the default, and the validation names the key.
+	if d := (AppsConfig{CheckTimeout: "soon"}).CheckTimeoutDuration(); d != DefaultAppsCheckTimeout {
+		t.Fatalf("a bad check timeout takes the default: %v", d)
+	}
+	cfg := defaultConfig()
+	if err := decodeConfig([]byte("apps:\n  check_timeout: soon\n"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	err := cfg.Validate()
+	var ce *ConfigError
+	if !errors.As(err, &ce) || !slices.ContainsFunc(ce.Errors, func(fe FieldError) bool { return fe.Field == "apps.check_timeout" }) {
+		t.Fatalf("validate = %v, want an error on apps.check_timeout", err)
+	}
+
+	// config set and config unset go through the path.
+	cfg = defaultConfig()
+	if err := cfg.SetPath("apps.check_timeout", "nope"); err == nil {
+		t.Error("a bad check timeout passes config set")
+	}
+	if err := cfg.SetPath("apps.check_timeout", "2m"); err != nil || cfg.Apps.CheckTimeoutDuration() != 2*time.Minute {
+		t.Fatalf("set check_timeout: %v %v", err, cfg.Apps.CheckTimeoutDuration())
+	}
+	var row PathEntry
+	for _, e := range cfg.PathEntries(nil) {
+		if e.Key == "apps.check_timeout" {
+			row = e
+		}
+	}
+	if row.Value != "2m0s" || row.Default != "10m0s" {
+		t.Errorf("show row = %+v", row)
+	}
+	if err := cfg.UnsetPath("apps.check_timeout"); err != nil || cfg.Apps.CheckTimeoutDuration() != DefaultAppsCheckTimeout {
+		t.Fatalf("unset check_timeout: %v %v", err, cfg.Apps.CheckTimeoutDuration())
+	}
+	if k, ok := NewSchema().Key("apps.check_timeout"); !ok || k.Type != TypeDuration || !k.Restart || k.Section != "apps" || k.Default != "10m0s" {
+		t.Errorf("schema apps.check_timeout = %+v, %v", k, ok)
 	}
 }
 

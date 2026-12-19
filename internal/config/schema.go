@@ -194,7 +194,7 @@ func schemaSections() []SchemaSection {
 	return []SchemaSection{
 		{ID: "defaults", Title: "Defaults", Description: "Defaults for jobs and runs"},
 		{ID: "api", Title: "API", Description: "HTTP bind address and TLS"},
-		{ID: "apps", Title: "Apps", Description: "The address of apps and the private network"},
+		{ID: "apps", Title: "Apps", Description: "The address of apps, the private network, and the check of an app version on save"},
 		{ID: "terminal", Title: "Terminal", Description: "macOS terminal for run attach"},
 		{ID: "tools", Title: "Tools", Description: "Harness pins and resource bridge"},
 		{ID: "harness", Title: "Harness", Description: "Run runtime"},
@@ -294,6 +294,7 @@ func schemaMetas() map[string]keyMeta {
 		"api.tls.insecure":                     restart(keyMeta{typ: TypeBool}),
 		"apps.listen":                          restart(keyMeta{typ: TypeString}),
 		"apps.network":                         {typ: TypeString, enum: []string{AppsNetworkOff, AppsNetworkTailnet}},
+		"apps.check_timeout":                   restart(dur),
 		"terminal":                             {typ: TypeString, enum: []string{"Terminal", "iTerm", "Ghostty"}},
 		"tools.fallback":                       {typ: TypeString, enum: []string{"path", "require"}},
 		"tools.bridge.inherit":                 {typ: TypeBool},

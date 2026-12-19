@@ -1516,6 +1516,7 @@ func pathKeyDescriptions() map[string]string {
 		"toolbed.check_interval":        "Cadence of the check for tools that changed on this machine (default 5m)",
 		"apps.listen":                   "Address of the app listener on this machine, as a loopback address (default 127.0.0.1:7435; needs a restart)",
 		"apps.network":                  "Put the app address on the private network through Tailscale: off or tailnet (default off)",
+		"apps.check_timeout":            "Time limit of one check of an app version on save, from its install to its tests (default 10m; needs a restart)",
 		"notify.route":                  `Global alert route as JSON, e.g. [{"via":"whatsapp","to":"+1555"},{"via":"email","to":"recipients"}]`,
 		"notify.alerts":                 `What Trebi tells you about, as JSON: {on, inbox, off} lists of groups or alert kinds. on sends a message, inbox shows only in the inbox, off shows nothing`,
 		"notify.waiting_after":          "Escalate waiting tasks through the notify route (default 5m; off/0 disables)",

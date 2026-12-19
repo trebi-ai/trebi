@@ -5,11 +5,15 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // DefaultAppsListen is the default apps.listen. The port differs from
 // mobile.direct.port (7434), which binds all interfaces on a plan with phones.
 const DefaultAppsListen = "127.0.0.1:7435"
+
+// DefaultAppsCheckTimeout is the default apps.check_timeout: the time limit of one check of an app version.
+const DefaultAppsCheckTimeout = 10 * time.Minute
 
 // The values of apps.network.
 const (
@@ -17,12 +21,15 @@ const (
 	AppsNetworkTailnet = "tailnet"
 )
 
-// AppsConfig is the apps block: the address of the apps listener and the
-// network that reaches it. The apps listener has no TLS and no auth, so it
-// binds a loopback address; the private network goes through tailscale serve.
+// AppsConfig is the apps block: the address of the apps listener, the network
+// that reaches it, and the time limit of the check of an app version. The
+// apps listener has no TLS and no auth, so it binds a loopback address; the
+// private network goes through tailscale serve.
 type AppsConfig struct {
 	Listen  string `yaml:"listen,omitempty"`
 	Network string `yaml:"network,omitempty"`
+	// CheckTimeout is the time limit of one check of an app version, as a Go duration. Empty is the default.
+	CheckTimeout string `yaml:"check_timeout,omitempty"`
 }
 
 // ListenAddr is the bind address of the apps listener.
@@ -41,9 +48,18 @@ func (c AppsConfig) NetworkMode() string {
 	return AppsNetworkOff
 }
 
+// CheckTimeoutDuration is the time limit of one check of an app version.
+func (c AppsConfig) CheckTimeoutDuration() time.Duration {
+	return positiveDuration(c.CheckTimeout, DefaultAppsCheckTimeout)
+}
+
 func (e *ConfigError) checkApps(c AppsConfig, api APIConfig) {
 	if m := c.NetworkMode(); m != AppsNetworkOff && m != AppsNetworkTailnet {
 		e.add("apps.network", fmt.Sprintf("%q not in [%s, %s]", c.Network, AppsNetworkOff, AppsNetworkTailnet))
+	}
+	if err := durationErr("apps.check_timeout", c.CheckTimeout); err != nil {
+		key, msg, _ := strings.Cut(err.Error(), ": ")
+		e.add(key, msg)
 	}
 	addr := c.ListenAddr()
 	host, port, err := net.SplitHostPort(addr)
@@ -61,7 +77,7 @@ func (e *ConfigError) checkApps(c AppsConfig, api APIConfig) {
 }
 
 // setAppsKey handles apps.* keys; handled=false when path is not one. An empty
-// apps.listen is the default address.
+// apps.listen is the default address, and an empty apps.check_timeout is the default time limit.
 func (c *Config) setAppsKey(path, value string) (handled bool, err error) {
 	switch path {
 	case "apps.listen":
@@ -79,6 +95,12 @@ func (c *Config) setAppsKey(path, value string) (handled bool, err error) {
 			return true, fmt.Errorf("%s: %q not in [%s, %s]", path, value, AppsNetworkOff, AppsNetworkTailnet)
 		}
 		c.Apps.Network = clearOrValue(v)
+	case "apps.check_timeout":
+		v := clearOrValue(value)
+		if err := durationErr(path, v); err != nil {
+			return true, err
+		}
+		c.Apps.CheckTimeout = v
 	default:
 		return false, nil
 	}
@@ -88,4 +110,5 @@ func (c *Config) setAppsKey(path, value string) (handled bool, err error) {
 func (l *pathEntryList) addApps(cfg *Config) {
 	l.add("apps.listen", cfg.Apps.ListenAddr(), DefaultAppsListen)
 	l.add("apps.network", cfg.Apps.NetworkMode(), AppsNetworkOff)
+	l.add("apps.check_timeout", cfg.Apps.CheckTimeoutDuration().String(), DefaultAppsCheckTimeout.String())
 }
