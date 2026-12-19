@@ -405,3 +405,63 @@ func (s *Service) writeServiceModels(cfg *config.Config, name string) error {
 	}
 	return err
 }
+
+// dropServiceConfig removes the keys of a service that went away from the
+// config.toml in the home of a codex variant. The visor sets those keys at
+// each home build, and it sets them again only for a variant with a
+// service. The model keys go back to the values of the machine setup when
+// that setup asks OpenAI. Else they go.
+func dropServiceConfig(name string, old *config.HarnessService) {
+	path := filepath.Join(config.HarnessDir(name), "config.toml")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return // no home file: the next build makes one without the service
+	}
+	// A dot in the id makes a nested table. A quoted segment keeps the id whole.
+	table := "model_providers." + old.ID
+	if strings.Contains(old.ID, ".") {
+		table = `model_providers."` + old.ID + `"`
+	}
+	keys := []string{"model_provider", "model_catalog_json", table + ".name", table + ".base_url", table + ".wire_api", table + ".env_key"}
+	drop := []string{"model", "models.default"}
+	var set []agentwire.HomeKey
+	if model, def, ok := userCodexModels(); ok {
+		drop = nil
+		for k, v := range map[string]string{"model": model, "models.default": def} {
+			if v == "" {
+				drop = append(drop, k)
+				continue
+			}
+			set = append(set, agentwire.HomeKey{Key: k, Value: v})
+		}
+	}
+	out, err := agentwire.DropKeys("toml", b, slices.Concat(keys, drop))
+	if err != nil {
+		return
+	}
+	if len(set) > 0 {
+		if out, err = agentwire.SetKeys(path, out, set); err != nil {
+			return
+		}
+	}
+	_ = WriteFileIfChanged(path, out, 0o600) // the home keeps its keys: the next build sets them again
+}
+
+// userCodexModels gives the model and the model default of the machine Codex
+// config. ok is false when that config names another service or does not
+// parse.
+func userCodexModels() (model, def string, ok bool) {
+	if ReadMachineService("codex") != nil {
+		return "", "", false
+	}
+	var cfg struct {
+		Model  string `toml:"model"`
+		Models struct {
+			Default string `toml:"default"`
+		} `toml:"models"`
+	}
+	if _, err := toml.DecodeFile(filepath.Join(codexHome(), "config.toml"), &cfg); err != nil {
+		return "", "", false
+	}
+	return cfg.Model, cfg.Models.Default, true
+}

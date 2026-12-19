@@ -483,6 +483,71 @@ type variantRig struct {
 	st  *store.Store
 }
 
+// A service that goes away leaves the config.toml in the home of a codex
+// variant. The model keys go back to the machine model when the machine
+// setup asks OpenAI, and go when it names another service or no model.
+func TestServiceRemovalCleansCodexHome(t *testing.T) {
+	r := newVariantRig(t)
+	ctx := t.Context()
+	codexHome := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("ZAI_API_KEY", "")
+	for _, tc := range []struct {
+		name, id, table, user, want string
+	}{
+		{name: "plain", id: "zai", table: "zai", want: ""},
+		{name: "dotted", id: "z.ai", table: `"z.ai"`, want: ""},
+		{name: "openai", id: "zai", table: "zai", user: "model_provider = \"openai\"\nmodel = \"gpt-5.5\"\n", want: "model = \"gpt-5.5\"\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.user != "" {
+				write(t, filepath.Join(codexHome, "config.toml"), tc.user)
+			} else if err := os.Remove(filepath.Join(codexHome, "config.toml")); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			r.remove(t, "zai")
+			if err := r.svc.CreateVariant(ctx, Variant{Name: "zai", Base: "codex", Service: &ServiceInput{
+				ID: tc.id, Address: "https://api.z.ai/api/v1", Model: "glm-5.4",
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(config.HarnessDir("zai"), "config.toml")
+			home := "model_provider = \"" + tc.id + "\"\nmodel = \"glm-5.4\"\nmodel_catalog_json = \"/h/models.json\"\n\n[model_providers." + tc.table + "]\n" +
+				"name = \"zai\"\nbase_url = \"https://api.z.ai/api/v1\"\nwire_api = \"responses\"\nenv_key = \"CODEX_SERVICE_KEY\"\n\n[models]\ndefault = \"glm-5.4\"\n"
+			write(t, path, home)
+			if err := r.svc.Apply(ctx, "zai", patchOf(t, `{"service":null}`)); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(data)
+			// The empty table header of the provider stays: it is valid TOML,
+			// and nothing names it.
+			for _, stale := range []string{"model_provider =", "model_catalog_json =", "base_url", "CODEX_SERVICE_KEY", "glm-5.4", `default = `} {
+				if strings.Contains(got, stale) {
+					t.Errorf("the home keeps %q:\n%s", stale, got)
+				}
+			}
+			// keyLines leaves out the blank lines and the empty table headers.
+			keyLines := func(s string) string {
+				var out []string
+				for line := range strings.SplitSeq(s, "\n") {
+					if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "[") {
+						out = append(out, line)
+					}
+				}
+				return strings.Join(out, "\n")
+			}
+			if keyLines(got) != strings.TrimSpace(tc.want) {
+				t.Errorf("home:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
 func newVariantRig(t *testing.T) *variantRig {
 	t.Helper()
 	withConfig(t, "tools:\n  codex:\n    enabled: true\n  claude:\n    enabled: true\n")
