@@ -4,16 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 func TestLineHasLevel(t *testing.T) {
@@ -183,6 +187,82 @@ func TestResolveDaemonBind_KeepsConfig(t *testing.T) {
 	if bind.Cfg.Apps.ListenAddr() != "127.0.0.1:7444" || bind.Cfg.Apps.NetworkMode() != config.AppsNetworkTailnet {
 		t.Fatalf("apps = %+v", bind.Cfg.Apps)
 	}
+}
+
+// TestListenerBindFailureKeepsDaemon starts the daemon while another
+// listener holds the port of the apps. The daemon logs apps.listen_failed and
+// still answers /v1.
+func TestListenerBindFailureKeepsDaemon(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Cleanup(func() { home.SetBase("") })
+	// The visor of a test daemon runs in its process. It never replaces the service of the user.
+	t.Setenv("TREBI_VISOR", "embedded")
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { busy.Close() })
+	appsYAML := fmt.Sprintf("apps:\n  listen: %s\n", busy.Addr())
+	if err := os.WriteFile(config.ConfigPath(), []byte(appsYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The daemon logs to os.Stderr. A file of this test holds that output.
+	logs, err := os.CreateTemp(dir, "trebid.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr, logger := os.Stderr, slog.Default()
+	os.Stderr = logs
+	t.Cleanup(func() {
+		os.Stderr = stderr
+		slog.SetDefault(logger)
+		logs.Close()
+		if t.Failed() {
+			raw, _ := os.ReadFile(logs.Name())
+			t.Logf("the log of the daemon:\n%s", raw)
+		}
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { // ends when the daemon stops
+		done <- NewApp(Options{}).Run(ctx, []string{"trebi", "service", "daemon", "--listen", "127.0.0.1:0", "--shadow"})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(waittest.D(waittest.Default)):
+			t.Error("the daemon did not stop")
+		}
+	})
+
+	var base string
+	waittest.Until(t, "api.json of the daemon", func() bool {
+		raw, err := os.ReadFile(home.APIJSONPath())
+		var doc struct {
+			URL string `json:"url"`
+		}
+		if err != nil || json.Unmarshal(raw, &doc) != nil {
+			return false
+		}
+		base = doc.URL
+		return base != ""
+	})
+	client := &http.Client{Timeout: waittest.D(waittest.Default)}
+	res, err := client.Get(base + "/v1/system/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("the daemon answers /v1/system/health with %d", res.StatusCode)
+	}
+	waittest.Until(t, "apps.listen_failed in the log of the daemon", func() bool {
+		raw, err := os.ReadFile(logs.Name())
+		return err == nil && strings.Contains(string(raw), "apps.listen_failed")
+	})
 }
 
 func TestCloudLinkByEmail(t *testing.T) {

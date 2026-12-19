@@ -22,6 +22,7 @@ import (
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/api"
+	"github.com/trebi-ai/trebi/internal/apps"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/daemon"
 	"github.com/trebi-ai/trebi/internal/harness"
@@ -847,6 +848,12 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 		cp.Stop()
 		return err
 	}
+	// The app address is a second listener. A bind failure does not stop the
+	// daemon: the apps are then not reachable.
+	apl := apps.NewListener(cp.Apps, cp.Artifacts, apps.ListenerOptions{Elements: lib, UIOrigins: apps.UIOrigins(bind.Scheme, addr)})
+	if _, err := apl.ListenAndServe(bind.Cfg.Apps.ListenAddr()); err != nil {
+		slog.Default().Error("apps.listen_failed", "source", "apps", "addr", bind.Cfg.Apps.ListenAddr(), "err", err)
+	}
 	appStateFor(c).appendBusEvent(st, "system.started")
 	fmt.Fprintf(os.Stderr, "trebid listening on %s://%s (home=%s shadow=%v)\n",
 		bind.Scheme, addr, home.Base(), shadow)
@@ -861,6 +868,11 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	case <-ctx.Done():
 	}
 	appStateFor(c).appendBusEvent(st, "system.stopping")
+	// Stop the app address first, so that no request reaches a service of an
+	// app while the supervisor of the apps stops.
+	appsCtx, appsCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer appsCancel()
+	_ = apl.Shutdown(appsCtx) // the daemon stops now; a request that is still open ends with it
 	cp.Stop()
 	shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutCancel()
