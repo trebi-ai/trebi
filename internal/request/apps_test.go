@@ -1,0 +1,60 @@
+package request
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestBuildAppRequests(t *testing.T) {
+	t.Parallel()
+	id := AppRef{Ref: "art_01ABC"}
+	for _, c := range []struct {
+		name, method, path, body string
+		build                    func() HTTPRequest
+	}{
+		{"get", "GET", "/v1/apps/art_01ABC", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: id.GetPath()} }},
+		{"start", "POST", "/v1/apps/art_01ABC/start", "", id.Start},
+		{"stop", "POST", "/v1/apps/art_01ABC/stop", "", id.Stop},
+		{"restart", "POST", "/v1/apps/art_01ABC/restart", "", id.Restart},
+		{"restore", "POST", "/v1/apps/art_01ABC/restore", `{"version":2}`, func() HTTPRequest { return id.Restore(2) }},
+		{"logs", "GET", "/v1/apps/art_01ABC/logs?lines=50", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: id.LogsPath(50)} }},
+		{"logs default", "GET", "/v1/apps/art_01ABC/logs", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: id.LogsPath(0)} }},
+		{"data folder", "GET", "/v1/apps/art_01ABC/data", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: id.DataPath("")} }},
+		{"data file", "GET", "/v1/apps/art_01ABC/data?path=designs%2Fa.png", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: id.DataPath("designs/a.png")} }},
+		{"activity", "GET", "/v1/apps/art_01ABC/activity?before=2026-12-19T10%3A00%3A00Z&limit=20", "", func() HTTPRequest {
+			return HTTPRequest{Method: "GET", Path: id.ActivityPath(20, "2026-12-19T10:00:00Z")}
+		}},
+		{"activity default", "GET", "/v1/apps/art_01ABC/activity", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: id.ActivityPath(0, "")} }},
+		{"list", "GET", "/v1/apps?cursor=cur&limit=20&workspace=ws1", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: BuildAppListPath("ws1", "cur", 20)} }},
+		{"list all", "GET", "/v1/apps", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: BuildAppListPath("", "", 0)} }},
+		{"network", "GET", "/v1/apps/network", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: BuildAppNetworkGetPath()} }},
+		{"network set", "PUT", "/v1/apps/network", `{"mode":"tailnet"}`, func() HTTPRequest { return BuildAppNetworkSet("tailnet") }},
+	} {
+		r := c.build()
+		if r.Method != c.method || r.Path != c.path {
+			t.Errorf("%s: %s %s, want %s %s", c.name, r.Method, r.Path, c.method, c.path)
+		}
+		b, _ := json.Marshal(r.Body)
+		if (r.Body == nil && c.body != "") || (r.Body != nil && string(b) != c.body) {
+			t.Errorf("%s: body %s, want %s", c.name, b, c.body)
+		}
+	}
+
+	// A name adds ?workspace=, and the name is escaped.
+	name := AppRef{Ref: "my designs", Workspace: "ws 1"}
+	if r := name.Restart(); r.Path != "/v1/apps/my%20designs/restart?workspace=ws+1" {
+		t.Errorf("a name by workspace: %+v", r)
+	}
+	if p := name.DataPath("a b"); p != "/v1/apps/my%20designs/data?path=a+b&workspace=ws+1" {
+		t.Errorf("a data path by name: %s", p)
+	}
+	// With no workspace, a name sends no ?workspace=.
+	if p := (AppRef{Ref: "designs"}).GetPath(); p != "/v1/apps/designs" {
+		t.Errorf("a name with no workspace: %s", p)
+	}
+
+	// The name of the view of the private network reaches no app.
+	if !(AppRef{Ref: "network", Workspace: "ws1"}).Reserved() || id.Reserved() {
+		t.Error("only the name network is reserved")
+	}
+}
