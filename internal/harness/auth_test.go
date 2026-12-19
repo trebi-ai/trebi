@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -90,5 +91,28 @@ func TestEarliestExpiry(t *testing.T) {
 	name, at, err := svc.EarliestExpiry(ctx)
 	if err != nil || name != "claude" || at.IsZero() {
 		t.Fatalf("%s %v %v", name, at, err)
+	}
+}
+
+// failingDriver takes no key.
+type failingDriver struct{}
+
+func (failingDriver) ProbeAuth(context.Context, string) AuthStatus { return AuthStatus{} }
+func (failingDriver) AuthCaps(string) AuthCaps                     { return AuthCaps{} }
+func (failingDriver) LoginAPIKey(context.Context, string, TokenLogin) error {
+	return errors.New("no login for a key")
+}
+
+// A harness that cannot take a key refuses the login and keeps its login
+// mode. omp has no token key.
+func TestLoginTokenKeepsModeOnFailure(t *testing.T) {
+	isolated(t)
+	withConfig(t, "tools:\n  omp:\n    enabled: true\n")
+	svc := New(openStore(t), failingDriver{}, Options{})
+	if _, err := svc.LoginToken(t.Context(), "omp", TokenLogin{Token: "k"}); err == nil {
+		t.Fatal("omp takes no key")
+	}
+	if p := loadConfig(t).Tools.Pin("omp"); p == nil || p.Auth != "" {
+		t.Fatalf("the login mode changed: %+v", p)
 	}
 }

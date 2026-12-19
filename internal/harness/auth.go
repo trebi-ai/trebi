@@ -387,24 +387,15 @@ func (s *Service) LoginToken(ctx context.Context, name string, in TokenLogin) (A
 	if in.Token == "" {
 		return AuthStatus{}, fmt.Errorf("empty token")
 	}
+	// The key goes in its place first. A harness that cannot take it then
+	// keeps its login mode.
+	if err := s.writeAPIKey(ctx, name, in); err != nil {
+		return AuthStatus{}, err
+	}
 	if in.Provider == "" {
 		if err := s.persistMode(ctx, name, AuthModeSeparate); err != nil {
 			return AuthStatus{}, err
 		}
-	}
-	if s.driver != nil {
-		if err := s.driver.LoginAPIKey(ctx, name, in); err != nil {
-			if in.Provider != "" {
-				return AuthStatus{}, err
-			}
-			// Fall through to writing the env file ourselves.
-			s.log.Debug("vendor api-key login", "harness", name, "error", err)
-			if err := writeTokenEnv(name, in.Token); err != nil {
-				return AuthStatus{}, err
-			}
-		}
-	} else if err := writeTokenEnv(name, in.Token); err != nil {
-		return AuthStatus{}, err
 	}
 	st, err := s.Probe(ctx, name, SourceLogin)
 	if err != nil {
@@ -511,6 +502,24 @@ func (s *Service) BlockedNames(ctx context.Context) ([]string, error) {
 		names = append(names, n)
 	}
 	return names, rows.Err()
+}
+
+// writeAPIKey gives the key to the vendor login of the driver, or writes it
+// in the secret env of the harness.
+func (s *Service) writeAPIKey(ctx context.Context, name string, in TokenLogin) error {
+	if s.driver == nil {
+		return writeTokenEnv(name, in.Token)
+	}
+	err := s.driver.LoginAPIKey(ctx, name, in)
+	if err == nil {
+		return nil
+	}
+	if in.Provider != "" {
+		return err
+	}
+	// Fall through to writing the env file ourselves.
+	s.log.Debug("vendor api-key login", "harness", name, "error", err)
+	return writeTokenEnv(name, in.Token)
 }
 
 // visorToken gives OK when the visor keeps a login token of the harness.
