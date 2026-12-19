@@ -1,0 +1,101 @@
+package apps
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/connectors/protocol"
+	"github.com/trebi-ai/trebi/internal/procgroup"
+)
+
+// syncOutput is the most output of one uv sync that a caller keeps.
+const syncOutput = 64 << 10
+
+// UV runs uv, which installs the Python part of an app. The cache and the
+// Python installs are in the Trebi home, so no app reads a cache on an
+// external disk.
+type UV struct {
+	search    string // a PATH value: Trebi looks for uv in each folder
+	cacheDir  string
+	pythonDir string
+}
+
+// NewUV makes the uv runtime. search is a PATH value: the daemon passes the
+// bin folder of toolbed and then its own PATH. cacheDir and pythonDir are
+// under the Trebi home.
+func NewUV(search, cacheDir, pythonDir string) *UV {
+	return &UV{search: search, cacheDir: cacheDir, pythonDir: pythonDir}
+}
+
+// Bin returns the path of uv. It looks again at each call, so an install of
+// uv after the start works. Errors: artifacts.ErrNoUV.
+func (u *UV) Bin() (string, error) {
+	for _, dir := range filepath.SplitList(u.search) {
+		if dir == "" {
+			continue
+		}
+		if bin, err := exec.LookPath(filepath.Join(dir, "uv")); err == nil {
+			return bin, nil
+		}
+	}
+	return "", artifacts.ErrNoUV
+}
+
+// Env returns base plus the variables of uv. Each variable of base with the
+// same name is replaced. UV_NO_CONFIG stops a uv.toml of the user, and
+// only-managed stops every Python that Trebi does not manage.
+func (u *UV) Env(base []string) []string {
+	own := map[string]string{
+		"UV_CACHE_DIR":          u.cacheDir,
+		"UV_PYTHON_INSTALL_DIR": u.pythonDir,
+		"UV_PYTHON_PREFERENCE":  "only-managed",
+		"UV_NO_CONFIG":          "1",
+		"UV_NO_PROGRESS":        "1",
+	}
+	out := make([]string, 0, len(base)+len(own))
+	for _, kv := range base {
+		k, _, ok := strings.Cut(kv, "=")
+		_, mine := own[k]
+		if !ok || mine {
+			continue
+		}
+		out = append(out, kv)
+	}
+	for _, k := range slices.Sorted(maps.Keys(own)) {
+		out = append(out, k+"="+own[k])
+	}
+	return out
+}
+
+// Sync runs `uv sync --frozen` in dir with the Python of the app. It
+// returns the combined output, at most 64 KiB. Errors: artifacts.ErrNoUV,
+// the exit error of uv, and the end of ctx.
+func (u *UV) Sync(ctx context.Context, dir, python string) ([]byte, error) {
+	c, err := u.Command(dir, protocol.BaseEnv(os.Environ()), "sync", "--frozen", "--python", python)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.Run(ctx, syncOutput)
+	if err != nil && ctx.Err() != nil {
+		// The deadline killed uv: its exit error alone does not show why.
+		err = errors.Join(err, ctx.Err())
+	}
+	return out, err
+}
+
+// Command is a command of uv in dir: `uv` and args. The caller runs it.
+// Errors: artifacts.ErrNoUV.
+func (u *UV) Command(dir string, env []string, args ...string) (procgroup.Command, error) {
+	bin, err := u.Bin()
+	if err != nil {
+		return procgroup.Command{}, err
+	}
+	return procgroup.Command{Args: append([]string{bin}, args...), Dir: dir, Env: u.Env(env)}, nil
+}

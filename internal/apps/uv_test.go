@@ -1,0 +1,195 @@
+package apps
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/home"
+)
+
+// fakeUV is a stand-in for uv: a shell script in a temp folder. Each call
+// adds one record to the file calls: the folder, the arguments, and the
+// environment. The file exit holds the exit code; the fake reads
+// FAKE_UV_EXIT when the test makes it. The file hold makes the next call
+// wait for the file release.
+type fakeUV struct {
+	dir string
+}
+
+// uvCall is one call of the fake uv.
+type uvCall struct {
+	dir  string
+	args []string
+	env  map[string]string
+}
+
+// fakeUVScript is the program of the fake uv. The env of uv holds a few keys only, so the fake reads its orders from files next to it.
+const fakeUVScript = `#!/bin/sh
+d="$(dirname "$0")"
+{
+	echo "call"
+	echo "dir=$PWD"
+	for a in "$@"; do echo "arg=$a"; done
+	env | LC_ALL=C sort
+} > "$d/calls.$$"
+cat "$d/calls.$$" >> "$d/calls"
+rm -f "$d/calls.$$"
+if [ -e "$d/hold" ]; then
+	rm -f "$d/hold"
+	while [ ! -e "$d/release" ]; do sleep 0.02; done
+fi
+code="$(cat "$d/exit" 2>/dev/null)"
+if [ -n "$code" ] && [ "$code" != "0" ]; then echo "fake uv: the install failed on purpose" >&2; fi
+exit "${code:-0}"
+`
+
+// exit sets the exit code of the next calls.
+func (f *fakeUV) exit(code string) {
+	_ = os.WriteFile(filepath.Join(f.dir, "exit"), []byte(code), 0o644)
+}
+
+// hold makes the next call wait for release.
+func (f *fakeUV) hold() { _ = os.WriteFile(filepath.Join(f.dir, "hold"), nil, 0o644) }
+
+// release ends the wait of the call that hold stopped.
+func (f *fakeUV) release() { _ = os.WriteFile(filepath.Join(f.dir, "release"), nil, 0o644) }
+
+// calls lists the calls of the fake so far.
+func (f *fakeUV) calls(t *testing.T) []uvCall {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(f.dir, "calls"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []uvCall
+	for _, record := range strings.Split(string(raw), "call\n") {
+		if strings.TrimSpace(record) == "" {
+			continue
+		}
+		c := uvCall{env: map[string]string{}}
+		for _, line := range strings.Split(strings.TrimSpace(record), "\n") {
+			switch {
+			case strings.HasPrefix(line, "dir="):
+				c.dir = strings.TrimPrefix(line, "dir=")
+			case strings.HasPrefix(line, "arg="):
+				c.args = append(c.args, strings.TrimPrefix(line, "arg="))
+			default:
+				k, v, _ := strings.Cut(line, "=")
+				c.env[k] = v
+			}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func TestUVBin(t *testing.T) {
+	f := newFakeUV(t)
+	for _, search := range []string{f.dir, f.dir + string(os.PathListSeparator) + "/no/such/dir"} {
+		if bin, err := NewUV(search, "", "").Bin(); err != nil || bin != filepath.Join(f.dir, "uv") {
+			t.Errorf("search %q: bin %q, err %v", search, bin, err)
+		}
+	}
+	if _, err := NewUV("", "", "").Bin(); !errors.Is(err, artifacts.ErrNoUV) {
+		t.Errorf("no search path: %v, want ErrNoUV", err)
+	}
+}
+
+func TestUVEnv(t *testing.T) {
+	t.Parallel()
+	u := NewUV("", home.UVCacheDir(), home.UVPythonDir())
+	base := []string{"HOME=/users/x", "UV_CACHE_DIR=/elsewhere/cache", "LANG=en_US"}
+	got := map[string]string{}
+	for _, kv := range u.Env(base) {
+		k, v, _ := strings.Cut(kv, "=")
+		got[k] = v
+	}
+	want := map[string]string{"HOME": "/users/x", "LANG": "en_US", "UV_CACHE_DIR": home.UVCacheDir(),
+		"UV_PYTHON_INSTALL_DIR": home.UVPythonDir(), "UV_PYTHON_PREFERENCE": "only-managed", "UV_NO_CONFIG": "1", "UV_NO_PROGRESS": "1"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("env %v, want %v", got, want)
+	}
+	for _, k := range []string{"UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR"} {
+		if !strings.HasPrefix(got[k], home.Base()+string(os.PathSeparator)) {
+			t.Errorf("%s = %q is not under the Trebi home %s", k, got[k], home.Base())
+		}
+	}
+	if len(u.Env(nil)) != 5 {
+		t.Fatalf("an empty base gives the five uv variables: %v", u.Env(nil))
+	}
+	// With no folders, the five names are set still, and they replace the base.
+	got = map[string]string{}
+	for _, kv := range NewUV("", "", "").Env([]string{"UV_CACHE_DIR=/elsewhere/cache", "UV_NO_PROGRESS=0", "NODIRTY"}) {
+		k, v, _ := strings.Cut(kv, "=")
+		got[k] = v
+	}
+	if want := map[string]string{"UV_CACHE_DIR": "", "UV_PYTHON_INSTALL_DIR": "", "UV_PYTHON_PREFERENCE": "only-managed", "UV_NO_CONFIG": "1", "UV_NO_PROGRESS": "1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("env %v, want %v", got, want)
+	}
+}
+
+func TestUVSyncArgs(t *testing.T) {
+	t.Setenv("FAKE_UV_EXIT", "0")
+	f := newFakeUV(t)
+	dir := t.TempDir()
+	u := NewUV(f.dir, home.UVCacheDir(), home.UVPythonDir())
+	if out, err := u.Sync(context.Background(), dir, "3.12"); err != nil || len(out) > 0 {
+		t.Fatalf("sync: %v %q", err, out)
+	}
+	calls := f.calls(t)
+	if len(calls) != 1 || !reflect.DeepEqual(calls[0].args, []string{"sync", "--frozen", "--python", "3.12"}) || calls[0].dir != realPath(t, dir) {
+		t.Fatalf("calls %+v", calls)
+	}
+	for k, want := range map[string]string{"UV_CACHE_DIR": home.UVCacheDir(), "UV_PYTHON_INSTALL_DIR": home.UVPythonDir(),
+		"UV_PYTHON_PREFERENCE": "only-managed", "UV_NO_CONFIG": "1", "UV_NO_PROGRESS": "1"} {
+		if calls[0].env[k] != want {
+			t.Errorf("env %s = %q, want %q", k, calls[0].env[k], want)
+		}
+	}
+	if _, ok := calls[0].env["FAKE_UV_EXIT"]; ok {
+		t.Error("the env of uv holds a key of the test process")
+	}
+
+	// The exit code of uv is an error, and the output comes back.
+	f.exit("1")
+	out, err := u.Sync(context.Background(), dir, "3.12")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || !strings.Contains(string(out), "failed on purpose") {
+		t.Fatalf("a failed sync: %v %q", err, out)
+	}
+	if _, err := NewUV("", "", "").Sync(context.Background(), dir, "3.12"); !errors.Is(err, artifacts.ErrNoUV) {
+		t.Fatalf("no uv: %v", err)
+	}
+}
+
+func newFakeUV(t *testing.T) *fakeUV {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "uv"), []byte(fakeUVScript), 0o755); err != nil { //nolint:gosec // the fake must run
+		t.Fatal(err)
+	}
+	f := &fakeUV{dir: dir}
+	f.exit(cmp.Or(os.Getenv("FAKE_UV_EXIT"), "0"))
+	return f
+}
+
+// realPath is p with its symbolic links resolved, as the process sees its folder.
+func realPath(t *testing.T, p string) string {
+	t.Helper()
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return real
+}

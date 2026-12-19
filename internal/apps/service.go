@@ -1,0 +1,585 @@
+package apps
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/oklog/ulid/v2"
+
+	core "github.com/trebi-ai/trebi-artifacts"
+	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/store"
+)
+
+// App is one app: an artifact with a row in the apps table.
+type App struct {
+	ArtifactID string `json:"artifact_id"`
+	Workspace  string `json:"workspace"`
+	Name       string `json:"name"`
+	Version    int    `json:"version"` // the newest saved version
+	Rev        int    `json:"rev"`     // its revision
+	// InstalledVersion and InstalledRev name the version that v<n> holds.
+	InstalledVersion int       `json:"installed_version"`
+	InstalledRev     int       `json:"installed_rev"`
+	InstallError     string    `json:"install_error,omitempty"` // the output of a failed install
+	Manifest         Manifest  `json:"manifest"`
+	Revision         int64     `json:"revision"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// Options holds the limits of the service. The zero value gives the defaults.
+type Options struct {
+	SyncTimeout time.Duration // the limit of one uv sync; the default is 10 minutes
+}
+
+// ListOpts filters List. An empty Workspace lists the apps of every workspace.
+type ListOpts struct {
+	Workspace string
+	Cursor    string // the next cursor of the last page
+	Limit     int
+}
+
+// VersionFiles reads the files of a saved version from the artifact store.
+// *artifacts.Service implements it.
+type VersionFiles interface {
+	Files(ctx context.Context, id string, n int) ([]core.File, error)
+	OpenFile(ctx context.Context, id string, n int, p string) (io.ReadCloser, core.File, error)
+}
+
+// Service owns the rows of the apps table, the install of each version, and
+// the data folder of each app. It is the only implementer of
+// artifacts.AppHooks.
+type Service struct {
+	st    *store.Store
+	uv    *UV
+	files VersionFiles
+	opts  Options
+	log   *slog.Logger
+}
+
+// installFolder is a folder v<n> of an app.
+type installFolder struct {
+	name string
+	n    int
+}
+
+// scanner is the row reader of the store.
+type scanner interface{ Scan(dest ...any) error }
+
+// Limits of the service.
+const (
+	defaultSyncTimeout = 10 * time.Minute
+	defaultListLimit   = 50
+	maxListLimit       = 200
+	keepInstalls       = 2
+	installField       = "install"
+	venvFolder         = ".venv"
+)
+
+// appSelect reads each column of an app.
+const appSelect = `SELECT artifact_id, workspace_id, name, version, rev, installed_version, installed_rev, install_error, manifest_json,
+	revision, created_at, updated_at FROM apps`
+
+var _ artifacts.AppHooks = (*Service)(nil)
+
+// New makes the app service. It has no supervisor, no checker, and no
+// approvals.
+func New(st *store.Store, uv *UV, files VersionFiles, opts Options) *Service {
+	if opts.SyncTimeout <= 0 {
+		opts.SyncTimeout = defaultSyncTimeout
+	}
+	return &Service{st: st, uv: uv, files: files, opts: opts, log: slog.Default().With("source", "apps")}
+}
+
+// Stage checks an app save and makes its staging folder. It parses the
+// description, checks the bundle, and refuses the name of another app on
+// this machine. An app with a tool or a service gets a copy of the files in
+// a staging folder and one uv sync there; a failed sync refuses the save and
+// gives the output of uv on the field install. An app with no code gets no
+// folder. Errors: *artifacts.InvalidError, artifacts.ErrAppNameTaken,
+// artifacts.ErrNoUV.
+func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.AppStage, error) {
+	m, errs := ParseManifest(b.Manifest)
+	if len(errs) > 0 {
+		return artifacts.AppStage{}, &artifacts.InvalidError{Fields: errs}
+	}
+	if errs = m.CheckBundle(b.Files); len(errs) > 0 {
+		return artifacts.AppStage{}, &artifacts.InvalidError{Fields: errs}
+	}
+	taken, err := s.nameTaken(ctx, b.ArtifactID, b.Name)
+	if err != nil {
+		return artifacts.AppStage{}, err
+	}
+	if taken {
+		return artifacts.AppStage{}, artifacts.ErrAppNameTaken
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return artifacts.AppStage{}, err
+	}
+	if !m.HasCode() {
+		return artifacts.AppStage{Manifest: raw}, nil
+	}
+	dir := home.AppStagingDir(strings.ToLower(ulid.Make().String()))
+	paths, err := filesOf(b.Files)
+	if err == nil {
+		err = unpack(dir, paths, func(p string) (io.ReadCloser, error) { return b.Files.Open(p) })
+	}
+	var out []byte
+	if err == nil {
+		out, err = s.sync(ctx, dir, m.python())
+	}
+	if err != nil {
+		_ = os.RemoveAll(dir) // the stage failed; nothing keeps the folder
+		var inv *core.InvalidError
+		switch {
+		case errors.As(err, &inv), errors.Is(err, artifacts.ErrNoUV):
+			return artifacts.AppStage{}, err
+		}
+		return artifacts.AppStage{}, invalidInstall(s.failure(out, err))
+	}
+	return artifacts.AppStage{Dir: dir, Manifest: raw, HasCode: true}, nil
+}
+
+// RecordTx writes the apps row of a saved version. It runs inside the
+// transaction of the save and takes no lock: the save holds the bus lock
+// until it commits. A unique violation on the name gives
+// artifacts.ErrAppNameTaken.
+func (s *Service) RecordTx(ctx context.Context, tx *sql.Tx, st artifacts.AppStage, a artifacts.Artifact, v artifacts.Version) error {
+	ts := time.Now().UTC().Format(time.RFC3339Nano)
+	_, err := tx.ExecContext(ctx, `INSERT INTO apps (artifact_id, workspace_id, name, version, rev, manifest_json, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (artifact_id) DO UPDATE SET workspace_id=excluded.workspace_id, name=excluded.name,
+		version=excluded.version, rev=excluded.rev, manifest_json=excluded.manifest_json, revision=apps.revision+1, updated_at=excluded.updated_at`,
+		a.ID, a.Workspace, a.Name, v.N, v.Rev, string(st.Manifest), ts, ts)
+	if uniqueViolation(err) {
+		return fmt.Errorf("%w: %s", artifacts.ErrAppNameTaken, a.Name)
+	}
+	return err
+}
+
+// Activate runs after the commit of the save. It makes the data folder of
+// the app. For a stage with code, it moves the staging folder to v<n> and
+// installs there again. Then it writes the result on the row and logs
+// app.installed or app.install_failed. It returns no error: the version is
+// saved, and the row carries a failure.
+func (s *Service) Activate(ctx context.Context, st artifacts.AppStage, a artifacts.Artifact, v artifacts.Version) {
+	if err := os.MkdirAll(home.AppDataDir(a.ID), 0o700); err != nil {
+		s.log.ErrorContext(ctx, "app data folder", "artifact_id", a.ID, "err", err)
+	}
+	installErr := ""
+	if st.HasCode {
+		installErr = s.place(ctx, st, a.ID, v.N)
+	}
+	s.recordInstall(ctx, a.ID, a.Name, v.N, v.Rev, installErr)
+}
+
+// Drop removes the staging folder of a save that made no version.
+func (s *Service) Drop(st artifacts.AppStage) {
+	if st.Dir != "" {
+		_ = os.RemoveAll(st.Dir)
+	}
+}
+
+// Removed removes the folder of a deleted app: its installs and its data.
+func (s *Service) Removed(ctx context.Context, artifactID string) {
+	if err := os.RemoveAll(home.AppDir(artifactID)); err != nil {
+		s.log.WarnContext(ctx, "app folder remove", "artifact_id", artifactID, "err", err)
+	}
+}
+
+// Get returns one app. Errors: artifacts.ErrNotFound.
+func (s *Service) Get(ctx context.Context, artifactID string) (App, error) {
+	a, err := scanApp(s.st.DB().QueryRowContext(ctx, appSelect+` WHERE artifact_id=?`, artifactID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return App{}, artifacts.ErrNotFound
+	}
+	return a, err
+}
+
+// ByName returns the app of a name. The name of an app is unique on this
+// machine. Errors: artifacts.ErrNotFound.
+func (s *Service) ByName(ctx context.Context, name string) (App, error) {
+	a, err := scanApp(s.st.DB().QueryRowContext(ctx, appSelect+` WHERE name=?`, name))
+	if errors.Is(err, sql.ErrNoRows) {
+		return App{}, artifacts.ErrNotFound
+	}
+	return a, err
+}
+
+// List returns the apps in the order name, artifact_id, and the cursor of
+// the next page. Limit defaults to 50 and is at most 200. A cursor that List
+// did not make gives an error that wraps artifacts.ErrBadCursor.
+func (s *Service) List(ctx context.Context, o ListOpts) ([]App, string, error) {
+	limit := o.Limit
+	switch {
+	case limit <= 0:
+		limit = defaultListLimit
+	case limit > maxListLimit:
+		limit = maxListLimit
+	}
+	q, args := appSelect+` WHERE 1=1`, []any{}
+	if o.Workspace != "" {
+		q, args = q+` AND workspace_id=?`, append(args, o.Workspace)
+	}
+	if o.Cursor != "" {
+		name, id, err := parseAppCursor(o.Cursor)
+		if err != nil {
+			return nil, "", err
+		}
+		q, args = q+` AND (name > ? OR (name = ? AND artifact_id > ?))`, append(args, name, name, id)
+	}
+	rows, err := s.st.DB().QueryContext(ctx, q+` ORDER BY name, artifact_id LIMIT ?`, append(args, limit+1)...)
+	if err != nil {
+		return nil, "", err
+	}
+	out, err := scanApps(rows)
+	if err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if len(out) > limit {
+		out = out[:limit]
+		next = appCursor(out[limit-1])
+	}
+	return out, next, nil
+}
+
+// Reconcile puts each app back in the state of its row. It runs at the
+// start of the daemon. It removes the staging folders and the trash, and
+// each app folder that has no row. It installs the saved version again when
+// its install is missing, is another version, or failed. An install failure
+// goes on the row. Only a store error is an error.
+func (s *Service) Reconcile(ctx context.Context) error {
+	_ = os.RemoveAll(home.AppStagingRoot()) // a save that did not end left it
+	rows, err := s.st.DB().QueryContext(ctx, appSelect+` ORDER BY name`)
+	if err != nil {
+		return err
+	}
+	list, err := scanApps(rows)
+	if err != nil {
+		return err
+	}
+	known := make(map[string]bool, len(list))
+	for _, a := range list {
+		known[a.ArtifactID] = true
+		_ = os.RemoveAll(home.AppTrashDir(a.ArtifactID))
+	}
+	removeOrphans(known)
+	for _, a := range list {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.repair(ctx, a)
+	}
+	return nil
+}
+
+// nameTaken reports whether an app with another artifact id has name.
+func (s *Service) nameTaken(ctx context.Context, artifactID, name string) (bool, error) {
+	var other string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT artifact_id FROM apps WHERE name=?`, name).Scan(&other)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && other != artifactID, err
+}
+
+// sync runs one uv sync in dir under the limit of Options.SyncTimeout.
+func (s *Service) sync(ctx context.Context, dir, python string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.opts.SyncTimeout)
+	defer cancel()
+	return s.uv.Sync(ctx, dir, python)
+}
+
+// failure is the text of a failed install: the output of uv, or the reason
+// when uv wrote nothing.
+func (s *Service) failure(out []byte, err error) string {
+	reason := cmp.Or(strings.TrimSpace(string(out)), err.Error())
+	if errors.Is(err, context.DeadlineExceeded) {
+		reason += "\nThe install did not end in " + s.opts.SyncTimeout.String() + "."
+	}
+	return "uv sync failed:\n" + reason
+}
+
+// place moves the staging folder of st to v<n> and installs it there again.
+// A venv holds absolute paths, so it does not move. The result is the text
+// of a failed install, or "".
+func (s *Service) place(ctx context.Context, st artifacts.AppStage, id string, n int) string {
+	if err := makeRoom(id, n); err != nil {
+		return err.Error()
+	}
+	final := home.AppVersionDir(id, n)
+	if err := os.MkdirAll(home.AppDir(id), 0o700); err != nil {
+		return err.Error()
+	}
+	if err := os.Rename(st.Dir, final); err != nil {
+		return err.Error()
+	}
+	_ = os.RemoveAll(filepath.Join(final, venvFolder)) // the staging venv names the staging folder
+	var m Manifest
+	if err := json.Unmarshal(st.Manifest, &m); err != nil {
+		return err.Error()
+	}
+	out, err := s.sync(ctx, final, m.python())
+	if err != nil {
+		return s.failure(out, err)
+	}
+	keepNewest(id)
+	_ = os.RemoveAll(home.AppTrashDir(id))
+	return ""
+}
+
+// recordInstall writes the result of an install on the row and logs
+// app.installed or app.install_failed.
+func (s *Service) recordInstall(ctx context.Context, id, name string, n, rev int, installErr string) {
+	err := s.st.WithTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE apps SET installed_version=?, installed_rev=?, install_error=?, revision=revision+1, updated_at=?
+			WHERE artifact_id=?`, n, rev, installErr, time.Now().UTC().Format(time.RFC3339Nano), id)
+		return err
+	})
+	if err != nil {
+		s.log.ErrorContext(ctx, "app install row", "artifact_id", id, "name", name, "version", n, "rev", rev, "err", err)
+		return
+	}
+	event := "app.installed"
+	if installErr != "" {
+		event = "app.install_failed"
+	}
+	s.log.InfoContext(ctx, event, "artifact_id", id, "name", name, "version", n, "rev", rev, "error", installErr)
+}
+
+// repair installs the saved version of a again when the install is missing,
+// is another version, or failed.
+func (s *Service) repair(ctx context.Context, a App) {
+	folder := home.AppVersionDir(a.ArtifactID, a.Version)
+	if a.InstalledVersion == a.Version && a.InstalledRev == a.Rev && a.InstallError == "" && (!a.Manifest.HasCode() || isDir(folder)) {
+		return
+	}
+	installErr := ""
+	if a.Manifest.HasCode() {
+		installErr = s.reinstall(ctx, &a)
+	}
+	s.recordInstall(ctx, a.ArtifactID, a.Name, a.Version, a.Rev, installErr)
+}
+
+// reinstall unpacks the saved version of a into v<n> and installs it. The
+// result is the text of a failed install, or "".
+func (s *Service) reinstall(ctx context.Context, a *App) string {
+	id, n := a.ArtifactID, a.Version
+	dir := home.AppVersionDir(id, n)
+	_ = os.RemoveAll(dir) // a crash can leave half of it
+	files, err := s.files.Files(ctx, id, n)
+	if err == nil {
+		err = unpack(dir, pathsOf(files), func(p string) (io.ReadCloser, error) {
+			rc, _, err := s.files.OpenFile(ctx, id, n, p)
+			return rc, err
+		})
+	}
+	var out []byte
+	if err == nil {
+		out, err = s.sync(ctx, dir, a.Manifest.python())
+	}
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return s.failure(out, err)
+	}
+	return ""
+}
+
+// invalidInstall is the refusal of a save whose install failed.
+func invalidInstall(msg string) error {
+	return &core.InvalidError{Fields: []core.FieldError{{Field: installField, Message: msg}}}
+}
+
+// unpack writes each file into dir. A path that is not clean stops it, so
+// no file lands outside dir.
+func unpack(dir string, files []string, open func(string) (io.ReadCloser, error)) error {
+	for _, p := range files {
+		if !cleanPath(p) {
+			return &core.InvalidError{Fields: []core.FieldError{{Field: "path", Message: fmt.Sprintf("%q must be a clean relative path", p)}}}
+		}
+	}
+	for _, p := range files {
+		dst := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		if err := copyFile(dst, p, open); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// copyFile writes the file p of the bundle to dst.
+func copyFile(dst, p string, open func(string) (io.ReadCloser, error)) error {
+	rc, err := open(p)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
+	if err != nil {
+		_ = rc.Close()
+		return err
+	}
+	_, copyErr := io.Copy(f, rc)
+	if err := errors.Join(copyErr, rc.Close(), f.Close()); err != nil {
+		return fmt.Errorf("write %s: %w", dst, err)
+	}
+	return nil
+}
+
+// filesOf lists the files of a bundle.
+func filesOf(fsys fs.FS) ([]string, error) {
+	var out []string
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() || p == ".":
+			return nil
+		}
+		out = append(out, p)
+		return nil
+	})
+	return out, err
+}
+
+// pathsOf lists the paths of the files of a version.
+func pathsOf(files []core.File) []string {
+	out := make([]string, len(files))
+	for i, f := range files {
+		out[i] = f.Path
+	}
+	return out
+}
+
+// makeRoom moves an install folder that is at final to the trash of the app.
+func makeRoom(id string, n int) error {
+	final := home.AppVersionDir(id, n)
+	if _, err := os.Lstat(final); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(home.AppTrashDir(id), 0o700); err != nil {
+		return err
+	}
+	return os.Rename(final, filepath.Join(home.AppTrashDir(id), strings.ToLower(ulid.Make().String())))
+}
+
+// keepNewest removes the install folders of an app but the newest two.
+func keepNewest(id string) {
+	entries, err := os.ReadDir(home.AppDir(id))
+	if err != nil {
+		return
+	}
+	var folders []installFolder
+	for _, e := range entries {
+		if number, ok := strings.CutPrefix(e.Name(), "v"); e.IsDir() && ok && number != "" {
+			if n, err := strconv.Atoi(number); err == nil {
+				folders = append(folders, installFolder{name: e.Name(), n: n})
+			}
+		}
+	}
+	slices.SortFunc(folders, func(a, b installFolder) int { return b.n - a.n })
+	for _, f := range folders[min(keepInstalls, len(folders)):] {
+		_ = os.RemoveAll(filepath.Join(home.AppDir(id), f.name))
+	}
+}
+
+// removeOrphans removes each app folder that has no row: a crash deleted
+// the artifact and left half of its app.
+func removeOrphans(known map[string]bool) {
+	entries, err := os.ReadDir(home.AppsDir())
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() && e.Name() != filepath.Base(home.AppStagingRoot()) && !known[e.Name()] {
+			_ = os.RemoveAll(filepath.Join(home.AppsDir(), e.Name()))
+		}
+	}
+}
+
+// isDir reports whether p is a folder.
+func isDir(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
+}
+
+// appCursor marks the end of a page of List: the name and the id of its last app.
+func appCursor(a App) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(a.Name + "|" + a.ArtifactID))
+}
+
+// parseAppCursor reads a cursor of List.
+func parseAppCursor(c string) (name, id string, err error) {
+	b, err := base64.RawURLEncoding.DecodeString(c)
+	if err != nil {
+		return "", "", badCursor()
+	}
+	name, id, ok := strings.Cut(string(b), "|")
+	if !ok || name == "" || !strings.HasPrefix(id, "art_") {
+		return "", "", badCursor()
+	}
+	return name, id, nil
+}
+
+func badCursor() error {
+	return fmt.Errorf("%w: the app list makes its cursors, and this one is not one of them", artifacts.ErrBadCursor)
+}
+
+// scanApp reads one row of an app.
+func scanApp(row scanner) (App, error) {
+	var a App
+	var manifest, created, updated string
+	err := row.Scan(&a.ArtifactID, &a.Workspace, &a.Name, &a.Version, &a.Rev, &a.InstalledVersion, &a.InstalledRev, &a.InstallError,
+		&manifest, &a.Revision, &created, &updated)
+	if err != nil {
+		return App{}, err
+	}
+	m, errs := ParseManifest([]byte(manifest))
+	if len(errs) > 0 {
+		return App{}, fmt.Errorf("app %s: %s", a.ArtifactID, errs[0])
+	}
+	a.Manifest = m
+	a.CreatedAt, a.UpdatedAt = store.ParseTS(created), store.ParseTS(updated)
+	return a, nil
+}
+
+// scanApps reads each row of a result.
+func scanApps(rows *sql.Rows) ([]App, error) {
+	defer rows.Close()
+	out := []App{}
+	for rows.Next() {
+		a, err := scanApp(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// uniqueViolation reports a unique conflict. The text is matched because
+// SQLite and Postgres spell constraints differently.
+func uniqueViolation(err error) bool {
+	return err != nil && (strings.Contains(err.Error(), "UNIQUE constraint failed") || strings.Contains(err.Error(), "duplicate key"))
+}

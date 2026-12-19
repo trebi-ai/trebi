@@ -1,0 +1,575 @@
+// Package apps owns the apps of this machine. An app is an artifact whose
+// trebi.json is an app description (schema trebi-app/1). The package checks
+// the description, installs each version with uv, keeps the data folder of
+// an app, and holds the rows of the apps table.
+package apps
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"path"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/BurntSushi/toml"
+
+	core "github.com/trebi-ai/trebi-artifacts"
+	"github.com/trebi-ai/trebi/internal/secrets"
+)
+
+// Manifest is the app description in trebi.json. ParseManifest checks it
+// and sets its defaults.
+type Manifest struct {
+	Schema       string       `json:"schema"`
+	Kind         string       `json:"kind"`
+	Title        string       `json:"title"`
+	Description  string       `json:"description,omitempty"`
+	Entry        string       `json:"entry"`
+	Icon         string       `json:"icon,omitempty"`
+	Runtime      Runtime      `json:"runtime,omitempty"`
+	Tools        []Tool       `json:"tools,omitempty"`
+	Service      *ServiceSpec `json:"service,omitempty"`
+	Data         DataSpec     `json:"data,omitempty"`
+	Access       Access       `json:"access,omitempty"`
+	Skill        string       `json:"skill,omitempty"`
+	Capabilities Capabilities `json:"capabilities,omitempty"`
+	Secrets      []string     `json:"secrets,omitempty"`
+
+	// skillNamed is true when the manifest sets skill. The default hides it else.
+	skillNamed bool
+}
+
+// Runtime is the runtime of the Python part of an app.
+type Runtime struct {
+	UV *UVRuntime `json:"uv"`
+}
+
+// UVRuntime is the Python that uv installs for an app.
+type UVRuntime struct {
+	Python string `json:"python"` // a minor version of Python 3, such as 3.12
+}
+
+// Tool is one tool of an app: a script of pyproject.toml that an agent runs.
+type Tool struct {
+	Name        string `json:"name"`
+	Script      string `json:"script"`
+	Description string `json:"description"`
+}
+
+// ServiceSpec is the service of an app. ParseManifest sets the defaults.
+type ServiceSpec struct {
+	Script   string        `json:"script"`
+	Start    StartMode     `json:"start"`
+	IdleStop Duration      `json:"idle_stop"`
+	Restart  RestartPolicy `json:"restart"`
+	Health   string        `json:"health"`
+	Routes   []string      `json:"routes,omitempty"`
+
+	// idleStopNamed is true when the manifest sets idle_stop. The default hides it else.
+	idleStopNamed bool
+}
+
+// StartMode says when the service of an app runs.
+type StartMode string
+
+// RestartPolicy says when Trebi starts the service of an app again after it ends.
+type RestartPolicy string
+
+// Duration is a Go duration in JSON, such as "30m" or "1h".
+type Duration time.Duration
+
+// DataSpec is the data of an app: its database, and the folders of its data
+// folder that the app address serves.
+type DataSpec struct {
+	Database string   `json:"database"`
+	Serve    []string `json:"serve,omitempty"`
+}
+
+// Access says who can reach an app.
+type Access string
+
+// Capabilities is what the page of an app may use. Core checks each
+// operation of the connector lists and each collection of the db block.
+type Capabilities struct {
+	Connectors struct {
+		Read  []json.RawMessage `json:"read,omitempty"`
+		Write []json.RawMessage `json:"write,omitempty"`
+	} `json:"connectors,omitempty"`
+	Ask bool            `json:"ask,omitempty"`
+	DB  json.RawMessage `json:"db,omitempty"`
+}
+
+// pyVersion is the major and minor number of a Python version.
+type pyVersion struct{ major, minor int }
+
+// The start modes of a service.
+const (
+	StartAlways   StartMode = "always"
+	StartOnDemand StartMode = "on_demand"
+)
+
+// The restart policies of a service.
+const (
+	RestartOnFailure RestartPolicy = "on-failure"
+	RestartAlways    RestartPolicy = "always"
+	RestartNever     RestartPolicy = "never"
+)
+
+// The levels of access of an app. Public access comes with Trebi Cloud later.
+const (
+	AccessLocal          Access = "local"
+	AccessPrivateNetwork Access = "private_network"
+)
+
+// Defaults and limits of a manifest.
+const (
+	defaultSkill     = "skill/"
+	defaultDatabase  = "app.db"
+	defaultHealth    = "/healthz"
+	defaultIdleStop  = 30 * time.Minute
+	minIdleStop      = time.Minute
+	maxIdleStop      = 24 * time.Hour
+	maxTitleRunes    = 80
+	maxToolDescRunes = 200
+	skillFile        = "SKILL.md"
+	// kindApp is the only kind of an app description.
+	kindApp = "app"
+)
+
+var (
+	toolNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	scriptRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+	pythonRE   = regexp.MustCompile(`^3\.[0-9]{1,2}$`)
+	databaseRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}\.db$`)
+	// specRE is one clause of requires-python: an operator and a version of two or three numbers.
+	specRE = regexp.MustCompile(`^(>=|<=|==|!=|~=|>|<)?\s*([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?`)
+)
+
+// ParseManifest reads an app description, checks it, and sets its defaults.
+// Each failure is one FieldError on a field under manifest.
+func ParseManifest(data []byte) (Manifest, []core.FieldError) {
+	var m Manifest
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&m); err != nil {
+		return Manifest{}, []core.FieldError{{Field: "manifest", Message: "is not valid: " + err.Error()}}
+	}
+	m.noteNamed(data)
+	if errs := m.check(); len(errs) > 0 {
+		return Manifest{}, errs
+	}
+	m.Access = cmp.Or(m.Access, AccessLocal)
+	m.Skill = cmp.Or(m.Skill, defaultSkill)
+	m.Data.Database = cmp.Or(m.Data.Database, defaultDatabase)
+	if svc := m.Service; svc != nil {
+		svc.Start = cmp.Or(svc.Start, StartOnDemand)
+		svc.IdleStop = cmp.Or(svc.IdleStop, Duration(defaultIdleStop))
+		svc.Restart = cmp.Or(svc.Restart, RestartOnFailure)
+		svc.Health = cmp.Or(svc.Health, defaultHealth)
+	}
+	return m, nil
+}
+
+// HasCode reports whether the app has a tool or a service. Then it has a
+// Python part to install.
+func (m Manifest) HasCode() bool { return len(m.Tools) > 0 || m.Service != nil }
+
+// WebRoot is the folder of the bundle that holds the entry, with a trailing
+// slash. It is "" when the entry is at the root of the bundle.
+func (m Manifest) WebRoot() string {
+	dir := path.Dir(m.Entry)
+	if dir == "." {
+		return ""
+	}
+	return dir + "/"
+}
+
+// CheckBundle checks the files of the bundle against the manifest. The field
+// of an error is the file.
+func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
+	if !m.HasCode() {
+		return m.checkSkill(fsys)
+	}
+	var errs []core.FieldError
+	for _, p := range []string{"pyproject.toml", "uv.lock"} {
+		if _, err := fs.Stat(fsys, p); err != nil {
+			errs = append(errs, core.FieldError{Field: p, Message: "is not in the bundle; an app with a tool or a service needs it"})
+		}
+	}
+	if len(errs) > 0 {
+		return append(errs, m.checkSkill(fsys)...)
+	}
+	var project struct {
+		Project struct {
+			RequiresPython string            `toml:"requires-python"`
+			Scripts        map[string]string `toml:"scripts"`
+		} `toml:"project"`
+	}
+	raw, err := fs.ReadFile(fsys, "pyproject.toml")
+	if err == nil {
+		err = toml.Unmarshal(raw, &project)
+	}
+	if err != nil {
+		errs = append(errs, core.FieldError{Field: "pyproject.toml", Message: "is not valid: " + err.Error()})
+		return append(errs, m.checkSkill(fsys)...)
+	}
+	scripts := make([]string, 0, len(m.Tools)+1)
+	for _, t := range m.Tools {
+		scripts = append(scripts, t.Script)
+	}
+	if m.Service != nil {
+		scripts = append(scripts, m.Service.Script)
+	}
+	for _, script := range scripts {
+		if _, ok := project.Project.Scripts[script]; !ok {
+			errs = append(errs, core.FieldError{Field: "pyproject.toml",
+				Message: fmt.Sprintf("[project.scripts] has no entry %q", script)})
+		}
+	}
+	if python := m.python(); !admitsPython(project.Project.RequiresPython, python) {
+		errs = append(errs, core.FieldError{Field: "pyproject.toml",
+			Message: fmt.Sprintf("requires-python %q does not admit Python %s", project.Project.RequiresPython, python)})
+	}
+	return append(errs, m.checkSkill(fsys)...)
+}
+
+// Wider reports whether a lets more people reach the app than b.
+func (a Access) Wider(b Access) bool { return a.rank() > b.rank() }
+
+// MarshalJSON writes the duration as a Go duration string.
+func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
+
+// UnmarshalJSON reads a Go duration string.
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("must be a duration string such as 30m, not %s", b)
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return fmt.Errorf("must be a Go duration such as 30m or 1h, not %q", s)
+	}
+	*d = Duration(v)
+	return nil
+}
+
+// noteNamed records the keys that a default would hide: skill, and
+// idle_stop of the service.
+func (m *Manifest) noteNamed(data []byte) {
+	var named struct {
+		Skill   json.RawMessage            `json:"skill"`
+		Service map[string]json.RawMessage `json:"service"`
+	}
+	_ = json.Unmarshal(data, &named) // the strict decode read the same bytes
+	m.skillNamed = isSet(named.Skill)
+	if m.Service != nil {
+		m.Service.idleStopNamed = isSet(named.Service["idle_stop"])
+	}
+}
+
+// python is the Python of the runtime, or "" when the manifest names none.
+func (m Manifest) python() string {
+	if m.Runtime.UV == nil {
+		return ""
+	}
+	return m.Runtime.UV.Python
+}
+
+func (m Manifest) check() []core.FieldError {
+	errs := m.checkHead()
+	errs = append(errs, m.checkRuntime()...)
+	errs = append(errs, m.checkTools()...)
+	errs = append(errs, m.checkService()...)
+	errs = append(errs, m.checkData()...)
+	errs = append(errs, m.checkRoutes()...)
+	switch m.Access {
+	case "", AccessLocal, AccessPrivateNetwork:
+	case "public":
+		errs = append(errs, core.FieldError{Field: "manifest.access", Message: "public access comes with Trebi Cloud later"})
+	default:
+		errs = append(errs, core.FieldError{Field: "manifest.access", Message: fmt.Sprintf("%q must be %s or %s", m.Access, AccessLocal, AccessPrivateNetwork)})
+	}
+	if m.Skill != "" && !cleanFolder(m.Skill) {
+		errs = append(errs, core.FieldError{Field: "manifest.skill",
+			Message: fmt.Sprintf("%q must be a clean relative folder that ends with /, such as %s", m.Skill, defaultSkill)})
+	}
+	return append(errs, m.checkSecrets()...)
+}
+
+// checkHead checks the envelope of the description and the entry.
+func (m Manifest) checkHead() []core.FieldError {
+	var errs []core.FieldError
+	add := func(field, msg string) { errs = append(errs, core.FieldError{Field: field, Message: msg}) }
+	if m.Schema != core.AppSchema {
+		add("manifest.schema", "must be "+core.AppSchema)
+	}
+	if m.Kind != kindApp {
+		add("manifest.kind", "must be "+kindApp)
+	}
+	switch title := utf8.RuneCountInString(strings.TrimSpace(m.Title)); {
+	case title == 0:
+		add("manifest.title", "is required")
+	case title > maxTitleRunes:
+		add("manifest.title", fmt.Sprintf("must be 1 to %d characters", maxTitleRunes))
+	}
+	switch {
+	case !cleanPath(m.Entry):
+		add("manifest.entry", fmt.Sprintf("%q must be a clean relative path", m.Entry))
+	case m.HasCode() && path.Dir(m.Entry) == ".":
+		add("manifest.entry", "an app with a tool or a service has its entry in a sub-folder, such as web/index.html")
+	}
+	return errs
+}
+
+func (m Manifest) checkRuntime() []core.FieldError {
+	const field = "manifest.runtime.uv.python"
+	switch python := m.python(); {
+	case python == "" && m.HasCode():
+		return []core.FieldError{{Field: field, Message: "is required for an app with a tool or a service"}}
+	case python != "" && !pythonRE.MatchString(python):
+		return []core.FieldError{{Field: field, Message: fmt.Sprintf("%q must be a minor version of Python 3, such as 3.12", python)}}
+	}
+	return nil
+}
+
+func (m Manifest) checkTools() []core.FieldError {
+	var errs []core.FieldError
+	seen := map[string]bool{}
+	for i, t := range m.Tools {
+		field := fmt.Sprintf("manifest.tools[%d]", i)
+		if seen[t.Name] || !toolNameRE.MatchString(t.Name) {
+			errs = append(errs, core.FieldError{Field: field + ".name", Message: fmt.Sprintf("%q must match %s and be unique", t.Name, toolNameRE)})
+		}
+		seen[t.Name] = true
+		if !scriptRE.MatchString(t.Script) {
+			errs = append(errs, core.FieldError{Field: field + ".script", Message: fmt.Sprintf("%q must match %s", t.Script, scriptRE)})
+		}
+		switch n := utf8.RuneCountInString(strings.TrimSpace(t.Description)); {
+		case n == 0:
+			errs = append(errs, core.FieldError{Field: field + ".description", Message: "is required"})
+		case n > maxToolDescRunes:
+			errs = append(errs, core.FieldError{Field: field + ".description", Message: fmt.Sprintf("must be 1 to %d characters", maxToolDescRunes)})
+		}
+	}
+	return errs
+}
+
+func (m Manifest) checkService() []core.FieldError {
+	s := m.Service
+	if s == nil {
+		return nil
+	}
+	var errs []core.FieldError
+	add := func(key, msg string) {
+		errs = append(errs, core.FieldError{Field: "manifest.service." + key, Message: msg})
+	}
+	if !scriptRE.MatchString(s.Script) {
+		add("script", fmt.Sprintf("%q must match %s", s.Script, scriptRE))
+	}
+	switch s.Start {
+	case "", StartAlways, StartOnDemand:
+	default:
+		add("start", fmt.Sprintf("%q must be %s or %s", s.Start, StartAlways, StartOnDemand))
+	}
+	// An absent start is on_demand, the default.
+	if s.idleStopNamed && s.Start != "" && s.Start != StartOnDemand {
+		add("idle_stop", "is set only with start on_demand")
+	}
+	if s.IdleStop != 0 && (s.IdleStop < Duration(minIdleStop) || s.IdleStop > Duration(maxIdleStop)) {
+		add("idle_stop", "must be from 1m to 24h")
+	}
+	switch s.Restart {
+	case "", RestartOnFailure, RestartAlways, RestartNever:
+	default:
+		add("restart", fmt.Sprintf("%q must be %s, %s, or %s", s.Restart, RestartOnFailure, RestartAlways, RestartNever))
+	}
+	if s.Health != "" && (!strings.HasPrefix(s.Health, "/") || strings.Contains(s.Health, "..")) {
+		add("health", fmt.Sprintf("%q must start with / and have no ..", s.Health))
+	}
+	return errs
+}
+
+func (m Manifest) checkData() []core.FieldError {
+	var errs []core.FieldError
+	if m.Data.Database != "" && !databaseRE.MatchString(m.Data.Database) {
+		errs = append(errs, core.FieldError{Field: "manifest.data.database", Message: fmt.Sprintf("%q must match %s", m.Data.Database, databaseRE)})
+	}
+	for i, dir := range m.Data.Serve {
+		field := fmt.Sprintf("manifest.data.serve[%d]", i)
+		switch {
+		case !cleanFolder(dir):
+			errs = append(errs, core.FieldError{Field: field, Message: fmt.Sprintf("%q must be a clean relative folder that ends with /, such as designs/", dir)})
+		case strings.HasPrefix(dir, "."):
+			errs = append(errs, core.FieldError{Field: field, Message: "must not start with a dot"})
+		}
+	}
+	return errs
+}
+
+// checkRoutes checks each route of the service, and refuses a route that is
+// a prefix of another route or of a folder of the data that the app address
+// serves.
+func (m Manifest) checkRoutes() []core.FieldError {
+	s := m.Service
+	if s == nil {
+		return nil
+	}
+	type covered struct{ prefix, what string }
+	var errs []core.FieldError
+	for j, r := range s.Routes {
+		field := fmt.Sprintf("manifest.service.routes[%d]", j)
+		if !strings.HasPrefix(r, "/") || !cleanFolder(strings.TrimPrefix(r, "/")) {
+			errs = append(errs, core.FieldError{Field: field,
+				Message: fmt.Sprintf("%q must start and end with /, such as /api/, and must not be /", r)})
+			continue
+		}
+		under := make([]covered, 0, j+len(m.Data.Serve))
+		for _, other := range s.Routes[:j] {
+			under = append(under, covered{other, "another route"})
+		}
+		for _, dir := range m.Data.Serve {
+			under = append(under, covered{"/" + dir, "the data folder " + dir})
+		}
+		for _, u := range under {
+			if strings.HasPrefix(r, u.prefix) {
+				errs = append(errs, core.FieldError{Field: field,
+					Message: fmt.Sprintf("%q is a prefix of this route and of %s", u.prefix, u.what)})
+				break
+			}
+		}
+	}
+	return errs
+}
+
+func (m Manifest) checkSecrets() []core.FieldError {
+	var errs []core.FieldError
+	for i, name := range m.Secrets {
+		field := fmt.Sprintf("manifest.secrets[%d]", i)
+		if err := secrets.CheckName(name); err != nil {
+			errs = append(errs, core.FieldError{Field: field, Message: err.Error()})
+		} else if setEnv(name) {
+			errs = append(errs, core.FieldError{Field: field, Message: "Trebi sets this name in the environment of a service; use another name"})
+		}
+	}
+	return errs
+}
+
+// checkSkill requires SKILL.md in the skill folder when the bundle has that
+// folder, or when the manifest names the folder.
+func (m Manifest) checkSkill(fsys fs.FS) []core.FieldError {
+	p := strings.TrimSuffix(m.Skill, "/")
+	if p == "" {
+		return nil
+	}
+	if _, err := fs.Stat(fsys, p); err != nil && !m.skillNamed {
+		return nil
+	}
+	p += "/" + skillFile
+	if _, err := fs.Stat(fsys, p); err != nil {
+		return []core.FieldError{{Field: p, Message: "is not in the bundle; the skill folder of an app holds " + skillFile}}
+	}
+	return nil
+}
+
+func (a Access) rank() int {
+	switch a {
+	case AccessPrivateNetwork:
+		return 2
+	case AccessLocal:
+		return 1
+	}
+	return 0
+}
+
+// admitsPython reports whether requires-python lets the app run on python.
+// It reads the plain clauses, such as >=3.12 and <3.13. A clause of another
+// form passes, and uv decides.
+func admitsPython(requires, python string) bool {
+	major, minor, ok := strings.Cut(python, ".")
+	if !ok {
+		return true
+	}
+	have := pyVersion{major: atoi(major), minor: atoi(minor)}
+	for _, clause := range strings.Split(requires, ",") {
+		spec := specRE.FindStringSubmatch(strings.TrimSpace(clause))
+		if spec == nil {
+			return true
+		}
+		want := pyVersion{major: atoi(spec[2]), minor: atoi(spec[3])}
+		// A ~= clause keeps each number that it names but its last one.
+		lockMinor := spec[4] != ""
+		if !admits(spec[1], have, want, lockMinor) {
+			return false
+		}
+	}
+	return true
+}
+
+// admits reports whether the clause op lets have run. A ~= clause keeps the
+// minor number when it names three numbers, as ~=3.11.1.
+func admits(op string, have, want pyVersion, lockMinor bool) bool {
+	switch op {
+	case ">=":
+		return !have.less(want)
+	case ">":
+		return want.less(have)
+	case "<":
+		return have.less(want)
+	case "<=":
+		return !want.less(have)
+	case "!=":
+		return have != want
+	case "~=":
+		return !have.less(want) && have.major == want.major && (!lockMinor || have.minor == want.minor)
+	}
+	return have == want // no operator, or ==
+}
+
+func (v pyVersion) less(w pyVersion) bool {
+	return v.major < w.major || (v.major == w.major && v.minor < w.minor)
+}
+
+func atoi(s string) int {
+	n, _ := strconv.Atoi(s) // the regular expression admits digits only
+	return n
+}
+
+// setEnv reports a name that Trebi sets in the environment of a service. A
+// secret cannot use it.
+func setEnv(name string) bool {
+	switch name {
+	case "PORT", "PATH", "HOME", "TMPDIR":
+		return true
+	}
+	return strings.HasPrefix(name, "TREBI_") || strings.HasPrefix(name, "UV_")
+}
+
+// cleanPath reports whether p is a clean relative path: no slash at the
+// start, no dot segment, and no backslash.
+func cleanPath(p string) bool {
+	if p == "" || strings.HasPrefix(p, "/") || strings.Contains(p, `\`) {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// cleanFolder is cleanPath for a folder that ends with a slash.
+func cleanFolder(p string) bool {
+	return strings.HasSuffix(p, "/") && cleanPath(strings.TrimSuffix(p, "/"))
+}
+
+// isSet reports whether a raw JSON value is present and is not null.
+func isSet(raw json.RawMessage) bool {
+	return len(raw) > 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
