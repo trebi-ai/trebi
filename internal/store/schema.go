@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 108
+const SchemaVersion = 109
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -512,6 +512,17 @@ func migrations() []string {
 		CREATE UNIQUE INDEX apps_name ON apps(name);`,
 		// 108: a person stopped the service of an app. The stop stays across a restart of the daemon.
 		`ALTER TABLE apps ADD COLUMN stopped INTEGER NOT NULL DEFAULT 0;`,
+		// 109: the activity of an app: who opened it, each run of a tool, and the short notes that the app writes. The bus keeps seven days only.
+		`CREATE TABLE app_activity (
+			id          TEXT PRIMARY KEY,
+			artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+			kind        TEXT NOT NULL,
+			actor       TEXT NOT NULL,
+			text        TEXT NOT NULL,
+			attrs_json  TEXT NOT NULL DEFAULT '{}',
+			at          TEXT NOT NULL
+		);
+		CREATE INDEX app_activity_at ON app_activity(artifact_id, at);`,
 	}
 }
 

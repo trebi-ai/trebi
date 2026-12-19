@@ -1070,3 +1070,67 @@ func TestMigration108(t *testing.T) {
 		t.Fatalf("a stop: stopped %d (err %v), want 1", stopped, err)
 	}
 }
+
+// TestMigration109 proves the app_activity table: its key on the artifact, and its cascade.
+func TestMigration109(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range migrations() {
+		if baseVersion+1+i >= 109 {
+			break
+		}
+		if err := applyStep(d, baseVersion+1+i, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at)
+		VALUES ('art_1', 'ws1', 'assistant', 'designs', 'Designs', 'app', 1, 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, manifest_json, created_at, updated_at)
+		VALUES ('art_1', 'ws1', 'designs', 1, 1, '{}', 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, name := range []string{"app_activity", "app_activity_at"} {
+		var n int
+		if err := s.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = ?`, name).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s: %d (err %v)", name, n, err)
+		}
+	}
+	const row = `INSERT INTO app_activity (id, artifact_id, kind, actor, text, at) VALUES (?, ?, 'app.opened', 'owner', 'Opened the app', 't')`
+	if _, err := s.DB().Exec(row, "01A", "art_1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(row, "01B", "art_none"); err == nil {
+		t.Fatal("a row of an artifact that is not there: want a key error")
+	}
+	var attrs string
+	if err := s.DB().QueryRow(`SELECT attrs_json FROM app_activity WHERE id = '01A'`).Scan(&attrs); err != nil || attrs != "{}" {
+		t.Fatalf("attrs_json of a new row: %q (err %v), want {}", attrs, err)
+	}
+	if _, err := s.DB().Exec(`DELETE FROM artifacts WHERE id = 'art_1'`); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM app_activity`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the activity rows of a deleted artifact stay: %d (err %v)", n, err)
+	}
+}

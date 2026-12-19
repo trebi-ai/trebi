@@ -185,6 +185,7 @@ var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written in
 	{"cloud_link", "the cloud link of the source machine"},
 	{"artifact_shares", "a share is a copy that the cloud link of the source machine made"},
 	{"apps", "the install of an app is per machine; the next save of the app makes the row again"},
+	{"app_activity", "the activity of an app is per machine, as its apps row"},
 	{"share_passwords", "saved passwords are per machine, and the cloud keeps one row per machine"},
 	{"cloud_cursors", "the cloud link of the source machine"},
 	{"system_flags", "store bookkeeping"},

@@ -396,6 +396,10 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "app.exit", Bus: false, Log: true},
 		{Name: "app.restarted", Bus: false, Log: true},
 		{Name: "app.stopped", Bus: false, Log: true},
+		// The activity of an app rides the bus as a thin frame: the page refetches the activity.
+		{Name: "app.opened", Bus: true, Log: true},
+		{Name: "app.tool_run", Bus: true, Log: true},
+		{Name: "app.activity", Bus: true, Log: true},
 		{Name: "decision.made", Bus: true, Log: true},
 		// run
 		{Name: "request.created", Bus: true, Log: true},
