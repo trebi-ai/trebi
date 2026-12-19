@@ -858,12 +858,16 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	srv.BindAppsListener(apl)
 	if _, err := apl.ListenAndServe(bind.Cfg.Apps.ListenAddr()); err != nil {
 		slog.Default().Error("apps.listen_failed", "source", "apps", "addr", bind.Cfg.Apps.ListenAddr(), "err", err)
+	} else if shadow {
+		// A shadow daemon changes no rule of the node. The mode stays in the config.
 	} else if err := apl.ApplyNetwork(ctx, bind.Cfg.Apps.NetworkMode()); err != nil {
 		// The mode stays in the config. The next start, or a write of apps.network, applies it again.
 		slog.Default().Error("apps.network_failed", "source", "apps", "mode", bind.Cfg.Apps.NetworkMode(), "err", err)
 	}
 	// A route of a service asks the supervisor for the service of its app.
 	apl.SetBackends(cp.AppSupervisor)
+	// A service gets the address of its app on the private network.
+	cp.AppSupervisor.SetAddresses(apl)
 	appStateFor(c).appendBusEvent(st, "system.started")
 	fmt.Fprintf(os.Stderr, "trebid listening on %s://%s (home=%s shadow=%v)\n",
 		bind.Scheme, addr, home.Base(), shadow)

@@ -394,7 +394,10 @@ func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, fromNetw
 			pr.SetURL(target)
 			pr.SetXForwarded()
 			pr.Out.Header.Set("X-Forwarded-Prefix", appsPrefix+a.Name)
-			if !fromNetwork {
+			if fromNetwork {
+				// The node of the private network ends TLS, so the person uses https.
+				pr.Out.Header.Set("X-Forwarded-Proto", "https")
+			} else {
 				for _, h := range strings.Split(identityHeaders, ",") {
 					pr.Out.Header.Del(h)
 				}

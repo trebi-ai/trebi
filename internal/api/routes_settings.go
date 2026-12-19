@@ -177,7 +177,8 @@ func (s *Server) handleConfigPatch(w http.ResponseWriter, r *http.Request) {
 	s.appendBus(r.Context(), store.BusEvent{Topic: "config.updated", Action: "updated"})
 	// A change of apps.network applies at once. A failure keeps the config:
 	// the next start applies the mode again.
-	if mode, apl := cfg.Apps.NetworkMode(), s.appsListener.Load(); mode != networkBefore && apl != nil {
+	// A shadow daemon changes no rule of the node.
+	if mode, apl := cfg.Apps.NetworkMode(), s.appsListener.Load(); mode != networkBefore && apl != nil && !s.shadow {
 		if err := apl.ApplyNetwork(r.Context(), mode); err != nil {
 			s.log.ErrorContext(r.Context(), "apps.network_failed", "mode", mode, "err", err)
 		} else {

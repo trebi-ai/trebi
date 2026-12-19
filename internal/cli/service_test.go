@@ -269,7 +269,8 @@ func TestListenerBindFailureKeepsDaemon(t *testing.T) {
 // TestDaemonAppliesNetwork starts the daemon with apps.network tailnet. A
 // stand-in for the program of Tailscale is first on the PATH. After the app
 // address binds, the daemon applies the mode: the stand-in gets the command
-// that sets the rule for that address.
+// that sets the rule for that address. The daemon is not in shadow mode: a
+// shadow daemon changes no rule of the node.
 func TestDaemonAppliesNetwork(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
@@ -311,7 +312,7 @@ echo "--" >> "$d/calls"
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { // ends when the daemon stops
-		done <- NewApp(Options{}).Run(ctx, []string{"trebi", "service", "daemon", "--listen", "127.0.0.1:0", "--shadow"})
+		done <- NewApp(Options{}).Run(ctx, []string{"trebi", "service", "daemon", "--listen", "127.0.0.1:0"})
 	}()
 	t.Cleanup(func() {
 		cancel()

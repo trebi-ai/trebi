@@ -44,7 +44,7 @@ func TestConfigSchemaDraftYAML(t *testing.T) {
 	if r := byKey["assistant.api_key"]; r == nil || r["secret"] != true {
 		t.Fatalf("assistant.api_key = %v", r)
 	}
-	if secs, _ := body["sections"].([]any); len(secs) != 22 {
+	if secs, _ := body["sections"].([]any); len(secs) != 23 {
 		t.Fatalf("sections = %v", body["sections"])
 	}
 
@@ -201,21 +201,23 @@ exit "$(cat "$d/exit" 2>/dev/null || echo 0)"
 		_ = apl.Shutdown(ctx)
 	})
 	s.BindAppsListener(apl)
-	// The program answers that the rule is on for the address of the listener.
-	put("out", `{"Web":{"mini.tail1234.ts.net:443":{"Handlers":{"/apps":{"Proxy":"http://`+addr+`/_tailnet/apps"}}}}}`)
+	// The program answers that the two rules are on for the address of the listener.
+	put("out", `{"Web":{"mini.tail1234.ts.net:443":{"Handlers":{"/apps":{"Proxy":"http://`+addr+`/_tailnet/apps"},`+
+		`"/_t":{"Proxy":"http://`+addr+`/_t"}}}}}`)
 	const remove = "serve\n--yes\n--set-path\n/apps\noff\n--\n"
 
-	// A change applies at once. The mode off runs the command that removes the rule.
+	// A change applies at once. The mode off reads the rules, then runs the commands that remove them.
 	patch("off")
 	raw, n := calls()
-	if n != 1 || !strings.Contains(raw, remove) {
+	if n != 3 || !strings.Contains(raw, remove) || !strings.Contains(raw, "serve\n--yes\n--set-path\n/_t\noff\n--\n") {
 		t.Errorf("after the write of off, the program got %d calls:\n%s", n, raw)
 	}
-	// The mode tailnet runs the command that sets the rule, then reads the rule.
+	// The mode tailnet runs the commands that set the rules, then reads them.
 	patch("tailnet")
 	raw, n = calls()
 	set := "serve\n--bg\n--yes\n--set-path\n/apps\nhttp://" + addr + "/_tailnet/apps\n--\n"
-	if n != 3 || strings.Count(raw, set) != 1 || !strings.HasSuffix(raw, "serve\nstatus\n--json\n--\n") {
+	if n != 6 || strings.Count(raw, set) != 1 || !strings.Contains(raw, "serve\n--bg\n--yes\n--set-path\n/_t\nhttp://"+addr+"/_t\n--\n") ||
+		!strings.HasSuffix(raw, "serve\nstatus\n--json\n--\n") {
 		t.Errorf("after the write of tailnet, the program got %d calls:\n%s", n, raw)
 	}
 	if !saved("tailnet") {
@@ -231,13 +233,14 @@ exit "$(cat "$d/exit" 2>/dev/null || echo 0)"
 		t.Errorf("a write with the same mode ran the program: %d calls, want %d", got, n)
 	}
 
-	// A failure keeps the config and logs apps.network_failed.
+	// A failure keeps the config and logs apps.network_failed. The node cannot be read,
+	// so the mode off runs no command that removes a rule.
 	put("exit", "1")
 	put("out", "error: Tailscale is stopped.")
 	patch("off")
-	raw, _ = calls()
-	if strings.Count(raw, remove) != 2 {
-		t.Errorf("the program did not get the second command that removes the rule:\n%s", raw)
+	raw, got := calls()
+	if got != n+1 || strings.Count(raw, remove) != 1 {
+		t.Errorf("after a node that cannot be read, the program got %d calls:\n%s", got, raw)
 	}
 	if !saved("off") {
 		t.Error("a failure undid apps.network in the config")

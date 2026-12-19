@@ -17,7 +17,8 @@ import (
 // serve.json holds the answer of `serve status --json`, node.json the answer
 // of `status --json`, and serve.out the output of each other command. With
 // no file, a status answers null, as the program does with no rule. The
-// file exit holds the exit code of the next calls.
+// file exit holds the exit code of the next commands that write, and
+// readexit the exit code of the next commands that read.
 type fakeTailscale struct {
 	dir string
 }
@@ -29,10 +30,10 @@ d="$(dirname "$0")"
 { echo "call"; for a in "$@"; do echo "arg=$a"; done; } >> "$d/args"
 case "$1" in
 status) f=node.json ;;
-serve) if [ "$2" = status ]; then f=serve.json; else f=serve.out; fi ;;
+serve) if [ "$2" = status ]; then f=serve.json; r=readexit; else f=serve.out; r=exit; fi ;;
 esac
 if [ -n "$f" ]; then if [ -f "$d/$f" ]; then cat "$d/$f"; else echo null; fi; fi
-code="$(cat "$d/exit" 2>/dev/null)"
+code="$(cat "$d/$r" 2>/dev/null)"
 if [ -n "$code" ] && [ "$code" != "0" ]; then echo "fake tailscale: the command failed on purpose" >&2; fi
 exit "${code:-0}"
 `
@@ -53,6 +54,7 @@ func TestTailnetServeArgs(t *testing.T) {
 	}
 	want := [][]string{
 		{"serve", "--bg", "--yes", "--set-path", "/apps", "http://127.0.0.1:7435/_tailnet/apps"},
+		{"serve", "--bg", "--yes", "--set-path", "/_t", "http://127.0.0.1:7435/_t"},
 		{"serve", "status", "--json"},
 	}
 	if got := f.calls(t); !reflect.DeepEqual(got, want) {
@@ -84,11 +86,25 @@ func TestTailnetServeArgs(t *testing.T) {
 func TestTailnetOff(t *testing.T) {
 	f := newFakeTailscale(t)
 	tn := NewTailnet(f.dir)
+	// A node without the rules gets no command: Trebi only reads them.
 	if err := tn.Off(context.Background()); err != nil {
 		t.Fatalf("off: %v", err)
 	}
-	if want := [][]string{{"serve", "--yes", "--set-path", "/apps", "off"}}; !reflect.DeepEqual(f.calls(t), want) {
+	if want := [][]string{{"serve", "status", "--json"}}; !reflect.DeepEqual(f.calls(t), want) {
 		t.Fatalf("calls %v, want %v", f.calls(t), want)
+	}
+	// Each rule that is on the node goes.
+	f.answer(t, "serve.json", serveStatus(config.DefaultAppsListen))
+	if err := tn.Off(context.Background()); err != nil {
+		t.Fatalf("off: %v", err)
+	}
+	want := [][]string{
+		{"serve", "status", "--json"},
+		{"serve", "--yes", "--set-path", "/apps", "off"},
+		{"serve", "--yes", "--set-path", "/_t", "off"},
+	}
+	if got := f.calls(t); !reflect.DeepEqual(got[1:], want) {
+		t.Fatalf("calls %v, want %v", got, want)
 	}
 	// A rule that is not on the node is not an error.
 	f.answer(t, "exit", "1")
@@ -105,6 +121,15 @@ func TestTailnetOff(t *testing.T) {
 	f.answer(t, "serve.out", "error: Another client is changing the serve config; please try again.")
 	if err := tn.Off(context.Background()); err == nil {
 		t.Error("off with a failed command is not an error")
+	}
+	// A node that cannot be read gets no command, and the error stays.
+	f.answer(t, "readexit", "1")
+	n := len(f.calls(t))
+	if err := tn.Off(context.Background()); err == nil || !strings.Contains(err.Error(), "failed on purpose") {
+		t.Errorf("off with a node that cannot be read: %v", err)
+	}
+	if len(f.calls(t)) != n+1 {
+		t.Errorf("off with a node that cannot be read wrote: %v", f.calls(t)[n:])
 	}
 }
 
@@ -194,7 +219,7 @@ func TestTailnetAppProgram(t *testing.T) {
 	if err := NewTailnet(app+string(os.PathListSeparator)+other.dir).Serve(context.Background(), config.DefaultAppsListen); err != nil {
 		t.Fatalf("serve through the program of the app: %v", err)
 	}
-	if len(f.calls(t)) != 2 || len(other.calls(t)) != 0 {
+	if len(f.calls(t)) != 3 || len(other.calls(t)) != 0 {
 		t.Errorf("calls of the app %v, calls of the other %v", f.calls(t), other.calls(t))
 	}
 }
@@ -242,9 +267,10 @@ func newFakeTailscale(t *testing.T) *fakeTailscale {
 	return &fakeTailscale{dir: dir}
 }
 
-// serveStatus is the answer of `serve status --json` when the rule for /apps
-// points at addr. The node has another rule, which must stay.
+// serveStatus is the answer of `serve status --json` when the rules for /apps
+// and /_t point at addr. The node has another rule, which must stay.
 func serveStatus(addr string) string {
 	return `{"TCP":{"443":{"HTTPS":true}},"Web":{"mini.tail1234.ts.net:443":{"Handlers":{` +
-		`"/designs":{"Proxy":"http://127.0.0.1:8740"},"/apps":{"Proxy":"` + tailnetTarget(addr) + `"}}}}}`
+		`"/designs":{"Proxy":"http://127.0.0.1:8740"},"/apps":{"Proxy":"` + tailnetTarget(addr) + `"},` +
+		`"/_t":{"Proxy":"http://` + addr + `/_t"}}}}}`
 }
