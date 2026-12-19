@@ -702,7 +702,7 @@ func TestGoStderrLongLine(t *testing.T) {
 	in := strings.Repeat("x", protocol.MaxLine+10) + "\nafter\r\nlast"
 	svc.goStderr("c1", strings.NewReader(in))
 	tail := func() []string {
-		lr := NewFolder("c1").OpenLog()
+		lr := NewFolder("c1").Log().Open()
 		defer lr.Close()
 		lines, _ := lr.Tail(10)
 		return lines
@@ -733,7 +733,7 @@ func TestSweepGroups(t *testing.T) {
 	if err := f.Create(); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.SetGroup(m); err != nil {
+	if err := f.Group().Save(m); err != nil {
 		t.Fatal(err)
 	}
 	svc.mu.Lock()
@@ -745,7 +745,7 @@ func TestSweepGroups(t *testing.T) {
 	case <-time.After(waittest.D(3 * time.Second)):
 		t.Fatal("the old group still runs")
 	}
-	if _, ok := f.TakeGroup(); ok {
+	if _, ok := f.Group().Take(); ok {
 		t.Fatal("the record stays")
 	}
 }

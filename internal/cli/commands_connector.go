@@ -20,6 +20,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/githublink"
 	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/trebi-ai/trebi/internal/streamlog"
 	"github.com/urfave/cli/v3"
 	"gopkg.in/yaml.v3"
 )
@@ -1428,7 +1429,7 @@ func renderConnectorLog(w io.Writer, data string, jsonl bool, loc *time.Location
 		_, err := fmt.Fprintln(w, data)
 		return err
 	}
-	var row connectors.LogRow
+	var row streamlog.Row
 	if json.Unmarshal([]byte(data), &row) != nil {
 		_, err := fmt.Fprintln(w, data)
 		return err

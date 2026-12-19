@@ -37,6 +37,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/streamlog"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -861,12 +862,12 @@ func (s *Service) PutCursor(_ context.Context, ref, lastEventID string) error {
 }
 
 // OpenLog returns a reader of the stream log of a connection.
-func (s *Service) OpenLog(ref string) (*LogReader, error) {
+func (s *Service) OpenLog(ref string) (*streamlog.Reader, error) {
 	c, err := s.Lookup(ref)
 	if err != nil {
 		return nil, err
 	}
-	return NewFolder(c.ID).OpenLog(), nil
+	return NewFolder(c.ID).Log().Open(), nil
 }
 
 func (s *Service) foundMCP(ctx context.Context) []harness.MCPServer {
@@ -1750,7 +1751,7 @@ func (s *Service) cursorFolder(ref string) (Folder, error) {
 func (s *Service) appendLog(id, stream, line string) {
 	s.logMu.Lock()
 	defer s.logMu.Unlock()
-	_ = NewFolder(id).AppendLog(s.now(), stream, line) //nolint:errcheck // a lost log line is not an error
+	_ = NewFolder(id).Log().Append(s.now(), stream, line) //nolint:errcheck // a lost log line is not an error
 }
 
 // decodeStrict decodes JSON and rejects unknown fields.

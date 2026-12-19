@@ -24,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/procgroup"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/streamlog"
 )
 
 // Live process statuses (Part B.3). unresponsive is a protocol instance that
@@ -1049,7 +1050,7 @@ func (s *Service) startCommand(ctx context.Context, r Resolved, cmdline string, 
 		return nil, nil, nil, err
 	}
 	if m, err := procgroup.MarkOf(ctx, cmd); err == nil {
-		_ = r.Folder().SetGroup(m) //nolint:errcheck // without the record, only the boot sweep of this group is lost
+		_ = r.Folder().Group().Save(m) //nolint:errcheck // without the record, only the boot sweep of this group is lost
 	}
 	return cmd, stdout, stderr, nil
 }
@@ -1087,7 +1088,7 @@ func (s *Service) sweepGroups(ctx context.Context) {
 	}
 	s.mu.Unlock()
 	for _, id := range ids {
-		if m, ok := NewFolder(id).TakeGroup(); ok && m.KillLeft(ctx) {
+		if m, ok := NewFolder(id).Group().Take(); ok && m.KillLeft(ctx) {
 			s.log.Warn("connector.exit", "connector", id, "reason", "left_by_old_daemon", "pgid", m.PGID)
 		}
 	}
@@ -1125,12 +1126,12 @@ func (s *Service) goStderr(id string, r io.Reader) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		br := bufio.NewReaderSize(r, logLineCap)
+		br := bufio.NewReaderSize(r, streamlog.LineCap)
 		var line []byte
 		for {
 			chunk, err := br.ReadSlice('\n')
-			if len(line) <= logLineCap {
-				line = append(line, chunk...) // AppendLog cuts a long line; the rest of it is dropped
+			if len(line) <= streamlog.LineCap {
+				line = append(line, chunk...) // Append cuts a long line; the rest of it is dropped
 			}
 			if errors.Is(err, bufio.ErrBufferFull) {
 				continue
