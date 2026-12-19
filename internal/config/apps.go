@@ -7,8 +7,9 @@ import (
 	"strings"
 )
 
-// DefaultAppsListen is the default apps.listen.
-const DefaultAppsListen = "127.0.0.1:7434"
+// DefaultAppsListen is the default apps.listen. The port differs from
+// mobile.direct.port (7434), which binds all interfaces on a plan with phones.
+const DefaultAppsListen = "127.0.0.1:7435"
 
 // The values of apps.network.
 const (

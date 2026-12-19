@@ -1514,7 +1514,7 @@ func pathKeyDescriptions() map[string]string {
 		"harness.runtime":               "Vendor run runtime: cli (subprocess wire, default) or tui (incident kill switch)",
 		"toolbed.strict_path":           "Give each run only the tools of its workspace. Off (the default): a run uses the programs of this machine first, then the tools of its workspace",
 		"toolbed.check_interval":        "Cadence of the check for tools that changed on this machine (default 5m)",
-		"apps.listen":                   "Address of the app listener on this machine, as a loopback address (default 127.0.0.1:7434; needs a restart)",
+		"apps.listen":                   "Address of the app listener on this machine, as a loopback address (default 127.0.0.1:7435; needs a restart)",
 		"apps.network":                  "Put the app address on the private network through Tailscale: off or tailnet (default off)",
 		"notify.route":                  `Global alert route as JSON, e.g. [{"via":"whatsapp","to":"+1555"},{"via":"email","to":"recipients"}]`,
 		"notify.alerts":                 `What Trebi tells you about, as JSON: {on, inbox, off} lists of groups or alert kinds. on sends a message, inbox shows only in the inbox, off shows nothing`,

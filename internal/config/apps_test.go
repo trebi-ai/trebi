@@ -9,7 +9,7 @@ import (
 func TestAppsConfigDefaults(t *testing.T) {
 	t.Parallel()
 	var c AppsConfig
-	if c.ListenAddr() != "127.0.0.1:7434" || c.NetworkMode() != "off" {
+	if c.ListenAddr() != "127.0.0.1:7435" || c.NetworkMode() != "off" {
 		t.Fatalf("defaults: listen %q network %q", c.ListenAddr(), c.NetworkMode())
 	}
 	if cfg := defaultConfig(); cfg.Apps.ListenAddr() != DefaultAppsListen || cfg.Apps.NetworkMode() != AppsNetworkOff {
@@ -31,7 +31,7 @@ func TestAppsConfigCheck(t *testing.T) {
 		{name: "the defaults", yaml: ""},
 		{name: "loopback", yaml: "apps:\n  listen: 127.0.0.1:7444\n  network: tailnet\n"},
 		{name: "ipv6 loopback", yaml: "apps:\n  listen: \"[::1]:7434\"\n"},
-		{name: "all interfaces", yaml: "apps:\n  listen: 0.0.0.0:7434\n", want: "apps.listen"},
+		{name: "all interfaces", yaml: "apps:\n  listen: 0.0.0.0:7435\n", want: "apps.listen"},
 		{name: "no host", yaml: "apps:\n  listen: \":7434\"\n", want: "apps.listen"},
 		{name: "another machine", yaml: "apps:\n  listen: 192.168.1.10:7434\n", want: "apps.listen"},
 		{name: "the API port", yaml: "apps:\n  listen: 127.0.0.1:7433\n", want: "apps.listen"},
