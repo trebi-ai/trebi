@@ -27,6 +27,7 @@ func BaseDir() string { return home.Base() }
 type Config struct {
 	Defaults   Defaults         `yaml:"defaults"`
 	API        APIConfig        `yaml:"api,omitempty"`
+	Apps       AppsConfig       `yaml:"apps,omitempty"`
 	Terminal   string           `yaml:"terminal,omitempty"` // macOS: Terminal | iTerm | Ghostty
 	Tools      ToolsConfig      `yaml:"tools,omitempty"`
 	Harness    HarnessConfig    `yaml:"harness,omitempty"`
@@ -1402,6 +1403,7 @@ func (c *Config) Validate() error {
 	ce.checkRelated(c.Defaults.Related)
 	ce.checkRequests(c.Requests)
 	ce.checkToolbed(c.Toolbed)
+	ce.checkApps(c.Apps, c.API)
 	ce.checkSecrets(c.Secrets)
 	ce.checkInbox(c.Inbox)
 	ce.checkDecisions(c.Decisions, c.Artifacts)

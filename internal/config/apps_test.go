@@ -1,0 +1,109 @@
+package config
+
+import (
+	"errors"
+	"slices"
+	"testing"
+)
+
+func TestAppsConfigDefaults(t *testing.T) {
+	t.Parallel()
+	var c AppsConfig
+	if c.ListenAddr() != "127.0.0.1:7434" || c.NetworkMode() != "off" {
+		t.Fatalf("defaults: listen %q network %q", c.ListenAddr(), c.NetworkMode())
+	}
+	if cfg := defaultConfig(); cfg.Apps.ListenAddr() != DefaultAppsListen || cfg.Apps.NetworkMode() != AppsNetworkOff {
+		t.Fatalf("the default config: %+v", cfg.Apps)
+	}
+	c = AppsConfig{Listen: "127.0.0.1:7444", Network: AppsNetworkTailnet}
+	if c.ListenAddr() != "127.0.0.1:7444" || c.NetworkMode() != AppsNetworkTailnet {
+		t.Fatalf("set: listen %q network %q", c.ListenAddr(), c.NetworkMode())
+	}
+}
+
+func TestAppsConfigCheck(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		yaml string
+		want string // field of the error; "" when the config is valid
+	}{
+		{name: "the defaults", yaml: ""},
+		{name: "loopback", yaml: "apps:\n  listen: 127.0.0.1:7444\n  network: tailnet\n"},
+		{name: "ipv6 loopback", yaml: "apps:\n  listen: \"[::1]:7434\"\n"},
+		{name: "all interfaces", yaml: "apps:\n  listen: 0.0.0.0:7434\n", want: "apps.listen"},
+		{name: "no host", yaml: "apps:\n  listen: \":7434\"\n", want: "apps.listen"},
+		{name: "another machine", yaml: "apps:\n  listen: 192.168.1.10:7434\n", want: "apps.listen"},
+		{name: "the API port", yaml: "apps:\n  listen: 127.0.0.1:7433\n", want: "apps.listen"},
+		{name: "no port", yaml: "apps:\n  listen: 127.0.0.1\n", want: "apps.listen"},
+		{name: "port 0", yaml: "apps:\n  listen: 127.0.0.1:0\n", want: "apps.listen"},
+		{name: "a public network", yaml: "apps:\n  network: public\n", want: "apps.network"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := defaultConfig()
+			if err := decodeConfig([]byte(c.yaml), cfg); err != nil {
+				t.Fatal(err)
+			}
+			err := cfg.Validate()
+			var ce *ConfigError
+			if c.want == "" {
+				if err != nil {
+					t.Fatalf("validate = %v", err)
+				}
+				return
+			}
+			if !errors.As(err, &ce) {
+				t.Fatalf("validate = %v, want an error on %s", err, c.want)
+			}
+			if !slices.ContainsFunc(ce.Errors, func(fe FieldError) bool { return fe.Field == c.want }) {
+				t.Fatalf("validate = %v, want an error on %s", err, c.want)
+			}
+		})
+	}
+
+	sc := NewSchema()
+	if k, ok := sc.Key("apps.listen"); !ok || !k.Restart || k.Type != TypeString || k.Section != "apps" {
+		t.Errorf("schema apps.listen = %+v, %v", k, ok)
+	}
+	if k, ok := sc.Key("apps.network"); !ok || k.Restart || !slices.Equal(k.Enum, []string{AppsNetworkOff, AppsNetworkTailnet}) {
+		t.Errorf("schema apps.network = %+v, %v", k, ok)
+	}
+}
+
+func TestAppsConfigSetPath(t *testing.T) {
+	t.Parallel()
+	cfg := defaultConfig()
+	if err := cfg.SetPath("apps.listen", "0.0.0.0:7434"); err == nil {
+		t.Error("an address on all interfaces passes config set")
+	}
+	if err := cfg.SetPath("apps.listen", "127.0.0.1:7433"); err == nil {
+		t.Error("the API address passes config set")
+	}
+	if err := cfg.SetPath("apps.network", "public"); err == nil {
+		t.Error("an unknown network passes config set")
+	}
+	if err := cfg.SetPath("apps.listen", "127.0.0.1:7444"); err != nil || cfg.Apps.ListenAddr() != "127.0.0.1:7444" {
+		t.Fatalf("set listen: %v %q", err, cfg.Apps.ListenAddr())
+	}
+	if err := cfg.SetPath("apps.network", "tailnet"); err != nil || cfg.Apps.NetworkMode() != AppsNetworkTailnet {
+		t.Fatalf("set network: %v %q", err, cfg.Apps.NetworkMode())
+	}
+	by := map[string]PathEntry{}
+	for _, e := range cfg.PathEntries(nil) {
+		by[e.Key] = e
+	}
+	if e := by["apps.listen"]; e.Value != "127.0.0.1:7444" || e.Default != DefaultAppsListen {
+		t.Errorf("show row = %+v", e)
+	}
+	if e := by["apps.network"]; e.Value != AppsNetworkTailnet || e.Default != AppsNetworkOff {
+		t.Errorf("show row = %+v", e)
+	}
+	if err := cfg.UnsetPath("apps.listen"); err != nil || cfg.Apps.ListenAddr() != DefaultAppsListen {
+		t.Fatalf("unset listen: %v %q", err, cfg.Apps.ListenAddr())
+	}
+	if err := cfg.UnsetPath("apps.network"); err != nil || cfg.Apps.NetworkMode() != AppsNetworkOff {
+		t.Fatalf("unset network: %v %q", err, cfg.Apps.NetworkMode())
+	}
+}

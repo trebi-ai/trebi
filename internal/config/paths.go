@@ -306,6 +306,9 @@ func (c *Config) SetPath(path, value string) error {
 	if handled, err := c.setToolbedKey(path, value); handled {
 		return err
 	}
+	if handled, err := c.setAppsKey(path, value); handled {
+		return err
+	}
 	if handled, err := c.setFilesKey(path, value); handled {
 		return err
 	}
@@ -505,6 +508,7 @@ func (l *pathEntryList) addCore(cfg *Config) {
 	}
 	l.add("harness.runtime", harnessRuntime, "cli")
 	l.addToolbed(cfg)
+	l.addApps(cfg)
 	route := ""
 	if cfg.Notify.Route != nil {
 		b, _ := json.Marshal(cfg.Notify.Route) // []notify.Step always marshals
@@ -1510,6 +1514,8 @@ func pathKeyDescriptions() map[string]string {
 		"harness.runtime":               "Vendor run runtime: cli (subprocess wire, default) or tui (incident kill switch)",
 		"toolbed.strict_path":           "Give each run only the tools of its workspace. Off (the default): a run uses the programs of this machine first, then the tools of its workspace",
 		"toolbed.check_interval":        "Cadence of the check for tools that changed on this machine (default 5m)",
+		"apps.listen":                   "Address of the app listener on this machine, as a loopback address (default 127.0.0.1:7434; needs a restart)",
+		"apps.network":                  "Put the app address on the private network through Tailscale: off or tailnet (default off)",
 		"notify.route":                  `Global alert route as JSON, e.g. [{"via":"whatsapp","to":"+1555"},{"via":"email","to":"recipients"}]`,
 		"notify.alerts":                 `What Trebi tells you about, as JSON: {on, inbox, off} lists of groups or alert kinds. on sends a message, inbox shows only in the inbox, off shows nothing`,
 		"notify.waiting_after":          "Escalate waiting tasks through the notify route (default 5m; off/0 disables)",
