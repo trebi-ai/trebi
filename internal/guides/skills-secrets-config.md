@@ -175,22 +175,25 @@ Login runs on the daemon. The CLI prints the verification URL + user code; compl
 
 ### Variants
 
-A variant is a harness that you make. It runs the program of its base (only `claude` now) with its own name, folder, login, and env. Use a variant to run Claude Code against another service, or with another account. A job picks a variant with `harness: <name>`, like any harness.
+A variant is a harness that you make. Its base is `claude`, `codex`, `opencode`, `pi`, or `omp`. It runs the program of its base with its own name, folder, login, and env. Use it for another account or a model service. A job picks a variant with `harness: <name>`, like any harness.
 
 ```bash
 trebi harness add claude-zai --base claude --label "Claude Z.ai" --model glm-5
 trebi harness env set claude-zai ANTHROPIC_BASE_URL https://api.z.ai/api/anthropic
 trebi harness env set claude-zai ANTHROPIC_AUTH_TOKEN --secret < token.txt
 trebi harness env rm claude-zai ANTHROPIC_MODEL
-trebi harness set claude-zai --label "Claude Z.ai"
+trebi harness add codex-zai --base codex --service-address https://api.z.ai/api/v1 --service-model glm-5.4 --service-key-stdin < key.txt
+trebi harness machine-service codex --json
 trebi harness rm claude-zai --move-to claude
 ```
 
-- `env set --secret` reads the value from stdin when you give no value. The secret goes to the secret store, and `harness list --json` never shows it.
-- Trebi sets `CLAUDE_CONFIG_DIR` and `TREBI_*`, so `env set` refuses them.
+- `harness list --json` gives `base`, `sign_in`, and `service`. `sign_in` is `existing`, `own`, `token` (Claude Code only), `service`, or `key` (codex and pi).
+- A variant of `codex`, `opencode`, `pi`, or `omp` speaks to a model service: give `--service-address` and `--service-model`, and `--service-key-stdin` for its key. The key is the secret `harness.<name>.<KEY>` (`CODEX_SERVICE_KEY`, `OPENCODE_SERVICE_KEY`, `PI_SERVICE_KEY`, `OMP_SERVICE_KEY`). Claude Code takes no service: set `ANTHROPIC_BASE_URL` in the env of its variant.
+- `harness machine-service <name>` gives the service that the machine setup of codex names; only codex has one. With a shared login, the base codex speaks to it. A codex variant with the same address takes its key when you give none.
+- `env set --secret` reads the value from stdin when you give no value. The secret goes to the secret store, and `harness list --json` never shows it. `env set` refuses `TREBI_*` and the keys that Trebi sets for the base, for example `CODEX_HOME`.
+- `--mode separate` gives the variant a login of its own; a service on codex or omp does that too. Then log it in with `harness auth login <name>`.
 - `harness rm` refuses a variant that jobs, the default, or the assistant use. Give `--move-to <harness>` to move them first.
-- The assistant never takes a secret value in chat. Ask the user to type it on the harness page.
-- `--mode separate` gives the variant a login of its own. Then log it in with `harness auth login <name>`.
+- The assistant never takes a secret value in chat, also not the key of a service. Ask the user to type it on the harness page.
 
 ## Config
 
