@@ -1,0 +1,250 @@
+package apps
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/trebi-ai/trebi/internal/config"
+)
+
+// fakeTailscale is a stand-in for the Tailscale program: a shell script in a
+// temp folder. Each call adds its arguments to the file args. The file
+// serve.json holds the answer of `serve status --json`, node.json the answer
+// of `status --json`, and serve.out the output of each other command. With
+// no file, a status answers null, as the program does with no rule. The
+// file exit holds the exit code of the next calls.
+type fakeTailscale struct {
+	dir string
+}
+
+// fakeTailscaleScript is the program of the fake. It reads its orders from
+// the files next to it.
+const fakeTailscaleScript = `#!/bin/sh
+d="$(dirname "$0")"
+{ echo "call"; for a in "$@"; do echo "arg=$a"; done; } >> "$d/args"
+case "$1" in
+status) f=node.json ;;
+serve) if [ "$2" = status ]; then f=serve.json; else f=serve.out; fi ;;
+esac
+if [ -n "$f" ]; then if [ -f "$d/$f" ]; then cat "$d/$f"; else echo null; fi; fi
+code="$(cat "$d/exit" 2>/dev/null)"
+if [ -n "$code" ] && [ "$code" != "0" ]; then echo "fake tailscale: the command failed on purpose" >&2; fi
+exit "${code:-0}"
+`
+
+// nodeStatus is the answer of `status --json` for a node that runs.
+const nodeStatus = `{"BackendState":"Running","Self":{"HostName":"mini","DNSName":"mini.tail1234.ts.net."},"Peer":{}}`
+
+// networkAddress is the address of the apps on the node of the fake.
+const networkAddress = "https://mini.tail1234.ts.net/apps/"
+
+func TestTailnetServeArgs(t *testing.T) {
+	f := newFakeTailscale(t)
+	tn := NewTailnet(f.dir)
+	f.answer(t, "serve.json", serveStatus(config.DefaultAppsListen))
+	f.answer(t, "node.json", nodeStatus)
+	if err := tn.Serve(context.Background(), config.DefaultAppsListen); err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	want := [][]string{
+		{"serve", "--bg", "--yes", "--set-path", "/apps", "http://127.0.0.1:7435/_tailnet/apps"},
+		{"serve", "status", "--json"},
+	}
+	if got := f.calls(t); !reflect.DeepEqual(got, want) {
+		t.Fatalf("calls %v, want %v", got, want)
+	}
+	if st := tn.Status(context.Background(), config.DefaultAppsListen); st != (TailnetStatus{Mode: config.AppsNetworkTailnet, On: true, URL: networkAddress}) {
+		t.Errorf("the status after serve: %+v", st)
+	}
+
+	// The program can exit with code 0 and set no rule. That is an error.
+	f.answer(t, "serve.json", "null")
+	if err := tn.Serve(context.Background(), config.DefaultAppsListen); err == nil || !strings.Contains(err.Error(), "set no rule") {
+		t.Fatalf("no rule after the command: %v", err)
+	}
+	// A non-zero exit is an error that holds the output.
+	f.answer(t, "exit", "1")
+	f.answer(t, "serve.out", "error: Tailscale is stopped.")
+	err := tn.Serve(context.Background(), config.DefaultAppsListen)
+	if err == nil || !strings.Contains(err.Error(), "Tailscale is stopped") {
+		t.Fatalf("a failed command: %v", err)
+	}
+	// The status keeps the error of the last call.
+	f.answer(t, "exit", "0")
+	if st := tn.Status(context.Background(), config.DefaultAppsListen); st.Mode != config.AppsNetworkTailnet || st.On || !strings.Contains(st.Error, "Tailscale is stopped") {
+		t.Errorf("the status after a failed serve: %+v", st)
+	}
+}
+
+func TestTailnetOff(t *testing.T) {
+	f := newFakeTailscale(t)
+	tn := NewTailnet(f.dir)
+	if err := tn.Off(context.Background()); err != nil {
+		t.Fatalf("off: %v", err)
+	}
+	if want := [][]string{{"serve", "--yes", "--set-path", "/apps", "off"}}; !reflect.DeepEqual(f.calls(t), want) {
+		t.Fatalf("calls %v, want %v", f.calls(t), want)
+	}
+	// A rule that is not on the node is not an error.
+	f.answer(t, "exit", "1")
+	for _, out := range []string{
+		"error: failed to remove web serve: handler does not exist",
+		"error: tailscale serve: no rule for /apps: not found",
+	} {
+		f.answer(t, "serve.out", out)
+		if err := tn.Off(context.Background()); err != nil {
+			t.Errorf("off with %q: %v", out, err)
+		}
+	}
+	// Each other failure is an error.
+	f.answer(t, "serve.out", "error: Another client is changing the serve config; please try again.")
+	if err := tn.Off(context.Background()); err == nil {
+		t.Error("off with a failed command is not an error")
+	}
+}
+
+func TestTailnetStatus(t *testing.T) {
+	f := newFakeTailscale(t)
+	tn := NewTailnet(f.dir)
+	const addr = "127.0.0.1:7435"
+	f.answer(t, "serve.json", serveStatus(addr))
+	f.answer(t, "node.json", nodeStatus)
+	on := TailnetStatus{On: true, URL: networkAddress}
+	if got := tn.Status(context.Background(), addr); got != on {
+		t.Errorf("the rule points at the address: %+v, want %+v", got, on)
+	}
+	// The rule points at another address, so this address is not on.
+	if got := tn.Status(context.Background(), "127.0.0.1:7444"); got.On || got.URL != on.URL {
+		t.Errorf("the rule points at another address: %+v", got)
+	}
+	// The node has no rule.
+	f.answer(t, "serve.json", "null")
+	if got := tn.Status(context.Background(), addr); got.On || got.URL != on.URL {
+		t.Errorf("no rule: %+v", got)
+	}
+	// A node that does not say its name gives no address.
+	f.answer(t, "node.json", `{"BackendState":"Stopped"}`)
+	if got := tn.Status(context.Background(), addr); got.URL != "" {
+		t.Errorf("a node with no name: %+v", got)
+	}
+
+	// The mode off needs no node: a read that fails is not an error.
+	if err := tn.Off(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.answer(t, "exit", "1")
+	if got := tn.Status(context.Background(), addr); got != (TailnetStatus{Mode: config.AppsNetworkOff}) {
+		t.Errorf("the mode off with a node that cannot be read: %+v", got)
+	}
+	// The mode tailnet shows the error.
+	if err := tn.Serve(context.Background(), addr); err == nil {
+		t.Fatal("serve with a node that cannot be read is not an error")
+	}
+	if got := tn.Status(context.Background(), addr); got.Mode != config.AppsNetworkTailnet || got.On || !strings.Contains(got.Error, "failed on purpose") {
+		t.Errorf("the mode tailnet with a node that cannot be read: %+v", got)
+	}
+	// A rule that comes on clears the old error.
+	f.answer(t, "exit", "0")
+	f.answer(t, "node.json", nodeStatus)
+	f.answer(t, "serve.json", serveStatus(addr))
+	if got, want := tn.Status(context.Background(), addr), (TailnetStatus{Mode: config.AppsNetworkTailnet, On: true, URL: networkAddress}); got != want {
+		t.Errorf("the rule is on again: %+v, want %+v", got, want)
+	}
+}
+
+func TestTailnetMissing(t *testing.T) {
+	tn := NewTailnet(t.TempDir())
+	if _, err := tn.bin(); !errors.Is(err, ErrNoTailscale) {
+		t.Fatalf("an empty folder: %v, want ErrNoTailscale", err)
+	}
+	// An empty entry of the search path does not use the PATH of the process.
+	if _, err := NewTailnet("").bin(); !errors.Is(err, ErrNoTailscale) {
+		t.Fatalf("an empty search path: %v, want ErrNoTailscale", err)
+	}
+	if err := tn.Off(context.Background()); err != nil {
+		t.Errorf("off with no program: %v", err)
+	}
+	if got := tn.Status(context.Background(), config.DefaultAppsListen); got != (TailnetStatus{Mode: config.AppsNetworkOff}) {
+		t.Errorf("the mode off with no program: %+v", got)
+	}
+	if err := tn.Serve(context.Background(), config.DefaultAppsListen); !errors.Is(err, ErrNoTailscale) {
+		t.Fatalf("serve with no program: %v", err)
+	}
+	if got := tn.Status(context.Background(), config.DefaultAppsListen); got.Mode != config.AppsNetworkTailnet || got.On || !strings.Contains(got.Error, ErrNoTailscale.Error()) {
+		t.Errorf("the mode tailnet with no program: %+v", got)
+	}
+}
+
+// TestTailnetAppProgram proves that the search also finds the program of
+// the macOS app, which has the name Tailscale.
+func TestTailnetAppProgram(t *testing.T) {
+	app := t.TempDir()
+	if err := os.WriteFile(filepath.Join(app, "Tailscale"), []byte(fakeTailscaleScript), 0o755); err != nil { //nolint:gosec // the fake must run
+		t.Fatal(err)
+	}
+	f := &fakeTailscale{dir: app}
+	f.answer(t, "serve.json", serveStatus(config.DefaultAppsListen))
+	// The folder of the app comes first: its program runs, not the one of the other folder.
+	other := newFakeTailscale(t)
+	if err := NewTailnet(app+string(os.PathListSeparator)+other.dir).Serve(context.Background(), config.DefaultAppsListen); err != nil {
+		t.Fatalf("serve through the program of the app: %v", err)
+	}
+	if len(f.calls(t)) != 2 || len(other.calls(t)) != 0 {
+		t.Errorf("calls of the app %v, calls of the other %v", f.calls(t), other.calls(t))
+	}
+}
+
+// answer sets the file name of the fake for its next calls.
+func (f *fakeTailscale) answer(t *testing.T, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.dir, name), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// calls lists the arguments of each call so far.
+func (f *fakeTailscale) calls(t *testing.T) [][]string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(f.dir, "args"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out [][]string
+	for _, record := range strings.Split(string(raw), "call\n") {
+		var args []string
+		for _, line := range strings.Split(record, "\n") {
+			if a, ok := strings.CutPrefix(line, "arg="); ok {
+				args = append(args, a)
+			}
+		}
+		if len(args) > 0 {
+			out = append(out, args)
+		}
+	}
+	return out
+}
+
+// newFakeTailscale writes the fake tailscale into a temp folder.
+func newFakeTailscale(t *testing.T) *fakeTailscale {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tailscale"), []byte(fakeTailscaleScript), 0o755); err != nil { //nolint:gosec // the fake must run
+		t.Fatal(err)
+	}
+	return &fakeTailscale{dir: dir}
+}
+
+// serveStatus is the answer of `serve status --json` when the rule for /apps
+// points at addr. The node has another rule, which must stay.
+func serveStatus(addr string) string {
+	return `{"TCP":{"443":{"HTTPS":true}},"Web":{"mini.tail1234.ts.net:443":{"Handlers":{` +
+		`"/designs":{"Proxy":"http://127.0.0.1:8740"},"/apps":{"Proxy":"` + tailnetTarget(addr) + `"}}}}}`
+}

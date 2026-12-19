@@ -1,0 +1,257 @@
+package apps
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/procgroup"
+)
+
+// Tailnet is the private network of Tailscale on this machine. It runs the
+// program of Tailscale. One rule of the node puts the app address on that
+// network: the node proxies https://<node>/apps/ to the app address, with
+// tailnetMark in the path.
+type Tailnet struct {
+	search string // a PATH value: Trebi looks for the program in each folder
+
+	mu   sync.Mutex
+	mode string // the mode of the last Serve or Off
+	err  error  // its error; nil when the mode applied
+}
+
+// TailnetStatus is the state of the private network for the app address.
+type TailnetStatus struct {
+	// Mode is the mode of the last apply: off or tailnet. It is empty before
+	// the first apply.
+	Mode string `json:"mode"`
+	// On is true when the rule of the node points at the app address.
+	On bool `json:"on"`
+	// URL is https://<node>/apps/. It is empty when the name of the node is
+	// unknown.
+	URL string `json:"url,omitempty"`
+	// Error is the error of the last apply. In the mode tailnet, it is also
+	// the error of a read of the node.
+	Error string `json:"error,omitempty"`
+}
+
+const (
+	// tailnetMark starts the path of a request that the rule sends to the
+	// app address. The path after it is the path under /apps/.
+	tailnetMark = "/_tailnet/apps/"
+	// tailnetMount is the path of the rule on the node.
+	tailnetMount = "/apps"
+	// httpsKey ends the key of each web map of the status that serves HTTPS.
+	httpsKey = ":443"
+	// tailnetTimeout limits one call of the program. A command can wait for
+	// a person.
+	tailnetTimeout = 10 * time.Second
+	// tailnetOutput is the most output of one call that a caller keeps. The
+	// status of a node lists each peer.
+	tailnetOutput = 4 << 20
+)
+
+// ErrNoTailscale: this machine has no program of Tailscale.
+var ErrNoTailscale = errors.New("tailscale is not on this machine")
+
+// NewTailnet makes the wrapper of the program of Tailscale. search is a PATH
+// value.
+func NewTailnet(search string) *Tailnet {
+	return &Tailnet{search: search}
+}
+
+// Off takes the app address off the private network: it removes the rule of
+// the node. A rule that is not on the node is not an error. With no program
+// on this machine, no rule is on the network.
+func (t *Tailnet) Off(ctx context.Context) error {
+	err := t.off(ctx)
+	t.record(config.AppsNetworkOff, err)
+	return err
+}
+
+// Serve puts the address listenAddr on the private network: the node proxies
+// https://<node>/apps/ to http://<listenAddr>/_tailnet/apps, the address with
+// the mark. The rule
+// changes no other rule of the node, and it stays after a stop of Trebi.
+// Errors: ErrNoTailscale, the output of the program on a non-zero exit, and
+// a rule that is not on the node after the command.
+func (t *Tailnet) Serve(ctx context.Context, listenAddr string) error {
+	err := t.serve(ctx, listenAddr)
+	t.record(config.AppsNetworkTailnet, err)
+	return err
+}
+
+// Status is the state of the private network for the app address at
+// listenAddr. On is true when the rule of the node points at that address.
+func (t *Tailnet) Status(ctx context.Context, listenAddr string) TailnetStatus {
+	t.mu.Lock()
+	st := TailnetStatus{Mode: t.mode}
+	applyErr := t.err
+	t.mu.Unlock()
+	if applyErr != nil {
+		st.Error = applyErr.Error()
+	}
+	// Only the mode tailnet needs the node. An error of a read is for that mode.
+	needsNode := st.Mode == config.AppsNetworkTailnet
+
+	on, err := t.on(ctx, listenAddr)
+	if err != nil {
+		if needsNode {
+			st.Error = err.Error()
+		}
+		return st
+	}
+	st.On = on
+	if needsNode && on {
+		st.Error = "" // the rule is on: the mode holds
+	}
+	name, err := t.nodeName(ctx)
+	switch {
+	case err != nil:
+		if needsNode {
+			st.Error = err.Error()
+		}
+	case name != "":
+		st.URL = "https://" + name + tailnetMount + "/"
+	}
+	return st
+}
+
+// bin is the path of the program of Tailscale. Each call looks again, so an
+// install of Tailscale after the start works. Errors: ErrNoTailscale.
+func (t *Tailnet) bin() (string, error) {
+	for _, dir := range filepath.SplitList(t.search) {
+		if dir == "" {
+			continue
+		}
+		// The macOS app names its program Tailscale.
+		for _, name := range []string{"tailscale", "Tailscale"} {
+			if bin, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+				return bin, nil
+			}
+		}
+	}
+	return "", ErrNoTailscale
+}
+
+// nodeName is the DNS name of this node on its tailnet, without the final
+// dot. It is empty when the node does not say.
+func (t *Tailnet) nodeName(ctx context.Context) (string, error) {
+	out, err := t.run(ctx, "status", "--json")
+	if err != nil {
+		return "", err
+	}
+	var st struct {
+		Self *struct {
+			DNSName string `json:"DNSName"`
+		} `json:"Self"`
+	}
+	if err := json.Unmarshal(out, &st); err != nil {
+		return "", fmt.Errorf("tailscale status: %w", err)
+	}
+	if st.Self == nil {
+		return "", nil
+	}
+	return strings.TrimSuffix(st.Self.DNSName, "."), nil
+}
+
+// off runs the command that removes the rule. The program answers an error
+// when the node has no such rule: that is not a failure.
+func (t *Tailnet) off(ctx context.Context) error {
+	out, err := t.run(ctx, "serve", "--yes", "--set-path", tailnetMount, "off")
+	// With no program on this machine, no rule is on the network.
+	if err == nil || errors.Is(err, ErrNoTailscale) {
+		return nil
+	}
+	if low := strings.ToLower(string(out)); strings.Contains(low, "handler does not exist") || strings.Contains(low, "not found") {
+		return nil
+	}
+	return err
+}
+
+// on reports whether the rule of the node points at listenAddr.
+func (t *Tailnet) on(ctx context.Context, listenAddr string) (bool, error) {
+	out, err := t.run(ctx, "serve", "status", "--json")
+	if err != nil {
+		return false, err
+	}
+	var st struct {
+		Web map[string]struct { // by host and port
+			Handlers map[string]struct {
+				Proxy string `json:"Proxy"`
+			} `json:"Handlers"`
+		} `json:"Web"`
+	}
+	if err := json.Unmarshal(out, &st); err != nil {
+		return false, fmt.Errorf("tailscale serve status: %w", err)
+	}
+	want := tailnetTarget(listenAddr)
+	for hostPort, web := range st.Web {
+		// The rule is on HTTPS. serve uses that port by default.
+		if strings.HasSuffix(hostPort, httpsKey) && web.Handlers[tailnetMount].Proxy == want {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// record keeps the mode of the last Serve or Off and its error.
+func (t *Tailnet) record(mode string, err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.mode, t.err = mode, err
+}
+
+// run runs one command of the program and returns its output. A non-zero
+// exit is an error that holds the output.
+func (t *Tailnet) run(ctx context.Context, args ...string) ([]byte, error) {
+	bin, err := t.bin()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, tailnetTimeout)
+	defer cancel()
+	out, err := procgroup.Command{Args: append([]string{bin}, args...)}.Run(ctx, tailnetOutput)
+	if err == nil {
+		return out, nil
+	}
+	if ctx.Err() != nil {
+		// The limit or the caller ended the command. Its exit error alone
+		// does not show why.
+		err = errors.Join(err, ctx.Err())
+	}
+	if text := strings.Join(strings.Fields(string(out)), " "); text != "" {
+		return out, fmt.Errorf("tailscale %s: %w: %s", args[0], err, text)
+	}
+	return out, fmt.Errorf("tailscale %s: %w", args[0], err)
+}
+
+// serve runs the command that sets the rule, then reads the rule. The
+// program can exit with code 0 and set no rule: it does so when the tailnet
+// has no HTTPS and the program must not wait for it.
+func (t *Tailnet) serve(ctx context.Context, listenAddr string) error {
+	out, err := t.run(ctx, "serve", "--bg", "--yes", "--set-path", tailnetMount, tailnetTarget(listenAddr))
+	if err != nil {
+		return err
+	}
+	on, err := t.on(ctx, listenAddr)
+	if err != nil {
+		return err
+	}
+	if !on {
+		return fmt.Errorf("tailscale serve set no rule for %s: %s", tailnetMount, strings.Join(strings.Fields(string(out)), " "))
+	}
+	return nil
+}
+
+// tailnetTarget is the proxy target of the rule for the app address addr.
+func tailnetTarget(addr string) string {
+	return "http://" + addr + strings.TrimSuffix(tailnetMark, "/")
+}
