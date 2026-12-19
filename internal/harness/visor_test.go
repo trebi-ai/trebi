@@ -158,6 +158,42 @@ func TestProbeFindsVisorToken(t *testing.T) {
 	}
 }
 
+// TestProbeServiceVariantIgnoresVisorKey checks that the login of a service
+// variant is its service key. A vendor key in the env of the visor does not
+// open the service.
+func TestProbeServiceVariantIgnoresVisorKey(t *testing.T) {
+	r := newVisorRigWith(t, agentwire.FakeDriver{}, func(h *agentvisor.HarnessOptions) {
+		h.Names = []string{"claude", "codex"}
+		h.Variants = func() map[string]string {
+			cfg, err := config.Load() // the visor reads the variants at each call
+			if err != nil {
+				return nil
+			}
+			return cfg.VariantBases()
+		}
+	})
+	r.svc.driver = tokenDriver{}
+	ctx := t.Context()
+	cfg := loadConfig(t)
+	on := true
+	cfg.Tools.SetPin("zai-c", &config.ToolPin{Base: "codex", Label: "Z.ai", Enabled: &on, Auth: AuthModeSeparate, Service: &config.HarnessService{
+		ID: "zai-c", Label: "Z.ai", Address: "https://api.z.ai/api/v1", Model: "glm-5.4",
+	}})
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cfg.Tools.SetPin("zai-c", nil)
+		_ = cfg.Save() // the config of the test home
+	})
+	if err := r.v.SetHarnessEnv(ctx, "zai-c", map[string]string{"OPENAI_API_KEY": "sk-openai"}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := r.svc.Probe(ctx, "zai-c", SourceProbe); err != nil || st.Status != AuthMissing || st.Hint != "log in" {
+		t.Fatalf("service variant: %+v %v", st, err)
+	}
+}
+
 func TestVisorSyncGivesConfigModes(t *testing.T) {
 	r := newVisorRig(t)
 	ctx := t.Context()
@@ -449,7 +485,7 @@ func TestLimitTargets(t *testing.T) {
 }
 
 // newVisorRigWith runs the claude harness on the driver given.
-func newVisorRigWith(t *testing.T, claude agentwire.Driver) *visorRig {
+func newVisorRigWith(t *testing.T, claude agentwire.Driver, mut ...func(*agentvisor.HarnessOptions)) *visorRig {
 	t.Helper()
 	base := t.TempDir()
 	home.SetBase(base)
@@ -462,33 +498,37 @@ func newVisorRigWith(t *testing.T, claude agentwire.Driver) *visorRig {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	ho := agentvisor.HarnessOptions{
+		Names: []string{"claude"}, Path: bin, UserHome: user,
+		Facts: agentvisor.HarnessFacts{
+			Recipe: func(h agentwire.Harness) (agentwire.InstallRecipe, bool) {
+				return agentwire.InstallRecipe{Harness: h, Method: agentwire.InstallNPM, Package: "fake-claude", Bin: "claude"}, true
+			},
+			LogoutCommand: func(agentwire.Harness) []string { return []string{"claude", "logout"} },
+			LoginEnv: func(_ agentwire.Harness, home string) map[string]string {
+				return map[string]string{"FAKE_HOME": home}
+			},
+			AuthStatus: func(_ context.Context, _ agentwire.Harness, home string) (agentwire.AuthState, error) {
+				if _, err := os.Stat(filepath.Join(home, "cred")); err == nil {
+					return agentwire.AuthOK, nil
+				}
+				return agentwire.AuthMissing, nil
+			},
+			CheckToken: func(_ context.Context, _ agentwire.Harness, token string) (agentwire.AuthState, error) {
+				if token == "sk-ant-oat01-bad" {
+					return agentwire.AuthExpired, nil
+				}
+				return agentwire.AuthOK, nil
+			},
+		},
+	}
+	for _, f := range mut {
+		f(&ho)
+	}
 	v, err := agentvisor.New(t.Context(), agentvisor.Options{
 		Home: home.VisorDir(), Client: "test",
 		Drivers: map[string]agentwire.Driver{"claude": claude},
-		Harness: agentvisor.HarnessOptions{
-			Names: []string{"claude"}, Path: bin, UserHome: user,
-			Facts: agentvisor.HarnessFacts{
-				Recipe: func(h agentwire.Harness) (agentwire.InstallRecipe, bool) {
-					return agentwire.InstallRecipe{Harness: h, Method: agentwire.InstallNPM, Package: "fake-claude", Bin: "claude"}, true
-				},
-				LogoutCommand: func(agentwire.Harness) []string { return []string{"claude", "logout"} },
-				LoginEnv: func(_ agentwire.Harness, home string) map[string]string {
-					return map[string]string{"FAKE_HOME": home}
-				},
-				AuthStatus: func(_ context.Context, _ agentwire.Harness, home string) (agentwire.AuthState, error) {
-					if _, err := os.Stat(filepath.Join(home, "cred")); err == nil {
-						return agentwire.AuthOK, nil
-					}
-					return agentwire.AuthMissing, nil
-				},
-				CheckToken: func(_ context.Context, _ agentwire.Harness, token string) (agentwire.AuthState, error) {
-					if token == "sk-ant-oat01-bad" {
-						return agentwire.AuthExpired, nil
-					}
-					return agentwire.AuthOK, nil
-				},
-			},
-		},
+		Harness: ho,
 	})
 	if err != nil {
 		t.Fatal(err)

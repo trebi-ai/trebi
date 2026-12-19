@@ -183,7 +183,9 @@ func (s *Service) Probe(ctx context.Context, name, source string) (AuthStatus, e
 		return AuthStatus{Tool: name, Status: AuthUnknown}, fmt.Errorf("no auth driver")
 	}
 	st := s.driver.ProbeAuth(ctx, name)
-	if !st.OK() {
+	// The login of a service variant is its service key. A vendor key in
+	// the env of the visor does not open its service.
+	if !st.OK() && !hasService(name) {
 		st = s.visorToken(ctx, name, st)
 	}
 	st.Tool = name
@@ -623,4 +625,10 @@ func baseOf(name string) string {
 		return name
 	}
 	return cfg.HarnessBase(name)
+}
+
+// hasService reports that name is a variant with a service.
+func hasService(name string) bool {
+	cfg, err := config.Load()
+	return err == nil && VariantService(cfg, name) != nil
 }
