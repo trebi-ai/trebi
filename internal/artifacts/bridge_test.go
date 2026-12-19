@@ -277,6 +277,179 @@ func TestBridgeAppToken(t *testing.T) {
 	}
 }
 
+// appManifest is an app description with the three capabilities of an app: a
+// read and a write operation of a connection, ask, and two db collections.
+const appManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shopping list","entry":"index.html","capabilities":{
+  "connectors":{"read":[{"connection":"db","operation":"query"}],"write":["db.send"]},"ask":true,
+  "db":{"collections":{"notes":{"scope":"viewer"},"list":{"scope":"shared"}}}}}`
+
+func TestAppBridgeOwnerLocal(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newBridgeRig(t, nil, user, appManifest)
+
+	// A page of an app has user with no declaration, and the owner on this machine is the viewer owner.
+	ready, err := r.appHello(AppViewer{})
+	mustNoErr(t, err)
+	expectEqual(t, Viewer{Kind: "owner", ID: "owner"}, ready.Viewer)
+	expectEqual(t, ReadyArtifact{ID: r.id, Version: 1, Title: "Pipeline review", Type: "app"}, ready.Artifact)
+	expectEqual(t, []Capability{CapConnectors, CapDB, CapAsk, CapUser}, ready.Capabilities)
+	res, err := r.appRequest(t, AppViewer{}, CapUser, "get", nil)
+	mustNoErr(t, err)
+	expectEqual(t, UserGetResult{Name: "owner", Role: "owner"}, resultOf[UserGetResult](t, res))
+
+	// A record of a collection with the scope viewer is kept for the viewer owner.
+	_, err = r.appRequest(t, AppViewer{}, CapDB, "put", DBPutArgs{Collection: "notes", Key: "bread", Doc: json.RawMessage(`2`)})
+	mustNoErr(t, err)
+	rec, err := r.s.RecordGet(ctx, r.id, "notes", "owner", "bread")
+	mustNoErr(t, err)
+	expectJSONEq(t, `2`, string(rec.Doc))
+}
+
+func TestAppBridgeNetworkViewer(t *testing.T) {
+	t.Parallel()
+	r := newBridgeRig(t, nil, user, appManifest)
+	emma, sam, owner := AppViewer{Login: "emma@x", Name: "Emma"}, AppViewer{Login: "sam@x"}, AppViewer{}
+	put := func(t *testing.T, v AppViewer, coll, key, doc string) {
+		t.Helper()
+		_, err := r.appRequest(t, v, CapDB, "put", DBPutArgs{Collection: coll, Key: key, Doc: json.RawMessage(doc)})
+		mustNoErr(t, err)
+	}
+	list := func(t *testing.T, v AppViewer, coll string) []DBRecord {
+		t.Helper()
+		res, err := r.appRequest(t, v, CapDB, "list", DBListArgs{Collection: coll})
+		mustNoErr(t, err)
+		return resultOf[DBListResult](t, res).Items
+	}
+
+	ready, err := r.appHello(emma)
+	mustNoErr(t, err)
+	expectEqual(t, Viewer{Kind: "network", ID: "tailnet:emma@x"}, ready.Viewer)
+	// A network viewer is a guest: no ask.
+	expectEqual(t, []Capability{CapConnectors, CapDB, CapUser}, ready.Capabilities)
+
+	// user.get gives the name of the network, or the login with no name.
+	for v, want := range map[AppViewer]UserGetResult{emma: {Name: "Emma", Role: "viewer"}, sam: {Name: "sam@x", Role: "viewer"}} {
+		res, err := r.appRequest(t, v, CapUser, "get", nil)
+		mustNoErr(t, err)
+		expectEqual(t, want, resultOf[UserGetResult](t, res))
+	}
+
+	// The scope viewer keeps the records of each network viewer apart, and apart from the owner.
+	for _, v := range []AppViewer{emma, sam, owner} {
+		put(t, v, "notes", "mine", fmt.Sprintf("%q", v.Login))
+	}
+	for v, want := range map[AppViewer]string{emma: `"emma@x"`, sam: `"sam@x"`, owner: `""`} {
+		items := list(t, v, "notes")
+		if len(items) != 1 || string(items[0].Doc) != want {
+			t.Fatalf("%+v lists the notes %+v, want one record with the doc %s", v, items, want)
+		}
+	}
+	// The record is kept under the viewer of the network.
+	_, err = r.s.RecordGet(context.Background(), r.id, "notes", "tailnet:emma@x", "mine")
+	mustNoErr(t, err)
+
+	// The scope shared has one set of records for each viewer.
+	put(t, emma, "list", "milk", `"emma"`)
+	put(t, sam, "list", "bread", `"sam"`)
+	for _, v := range []AppViewer{emma, sam, owner} {
+		if items := list(t, v, "list"); len(items) != 2 {
+			t.Fatalf("%+v lists %d records of the shared collection, want 2", v, len(items))
+		}
+	}
+}
+
+func TestAppBridgeNetworkGates(t *testing.T) {
+	t.Parallel()
+	m := &fakeModel{answer: ModelAnswer{Text: "ok"}}
+	r := newBridgeRig(t, nil, user, appManifest)
+	r.b = r.s.Bridge(bridgeOps{r.ops}, m)
+	emma, owner := AppViewer{Login: "emma@x", Name: "Emma"}, AppViewer{}
+	ask := func(t *testing.T, v AppViewer) error {
+		t.Helper()
+		_, err := r.appRequest(t, v, CapAsk, "ask", AskArgs{Prompt: "Which?"})
+		return err
+	}
+	call := func(t *testing.T, v AppViewer, op string) error {
+		t.Helper()
+		_, err := r.appRequest(t, v, CapConnectors, "call", ConnectorsCallArgs{Connection: "db", Operation: op})
+		return err
+	}
+
+	mustErrorIs(t, ask(t, emma), ErrNotAllowed)
+	var refused *ShareRefusedError
+	mustErrorAs(t, call(t, emma, "send"), &refused)
+	expectEqual(t, "not_picked", refused.Code)
+	expectEqual(t, "The owner of this app does not allow changes from the private network.", refused.Error())
+	expectEqual(t, 0, r.ops.count(), "a refused call must not reach the operation")
+	expectEqual(t, 0, len(m.asks), "a refused ask must not reach the model")
+
+	// A read of a connection passes, and it names the viewer of the network.
+	mustNoErr(t, call(t, emma, "query"))
+	expectEqual(t, &connectors.ArtifactCaller{ID: r.id, Version: 1, Viewer: "tailnet:emma@x"}, r.ops.last().Artifact)
+
+	// The owner on this machine is no guest.
+	mustNoErr(t, ask(t, owner))
+	expectEqual(t, 1, len(m.asks))
+	mustNoErr(t, call(t, owner, "query"))
+	expectEqual(t, &connectors.ArtifactCaller{ID: r.id, Version: 1, Viewer: "owner"}, r.ops.last().Artifact)
+}
+
+func TestAppBridgeUndeclared(t *testing.T) {
+	t.Parallel()
+	r := newBridgeRig(t, nil, user, appManifest)
+	// trebi-app/1 admits connectors, ask and db only, so a page of an app has no data.
+	for _, v := range []AppViewer{{}, {Login: "emma@x"}} {
+		_, err := r.appRequest(t, v, CapData, "list", nil)
+		var nd *NotDeclaredError
+		mustErrorAs(t, err, &nd)
+		expectEqual(t, "data", nd.Capability)
+	}
+}
+
+func TestAppBridgeConfirmRequired(t *testing.T) {
+	t.Parallel()
+	r := newBridgeRig(t, nil, user, appManifest)
+	// A page of an app has no host that shows the confirm dialog. A write in the mode ask waits for the person
+	// on the page of the connection, where the owner sets the operation to allow.
+	_, err := r.appRequest(t, AppViewer{}, CapConnectors, "call", ConnectorsCallArgs{Connection: "db", Operation: "send"})
+	var need *ConfirmRequiredError
+	mustErrorAs(t, err, &need)
+	expectEqual(t, "db", need.Confirm.Connection)
+	expectEqual(t, "send", need.Confirm.Operation)
+	expectTrue(t, !r.ops.last().Artifact.Confirmed, "the call that waits is not confirmed")
+}
+
+func TestAppBridgeCap(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newBridgeRig(t, nil, user, appManifest)
+
+	// Each call gets a cap in memory: the version of the page, the viewer of the person, and five minutes.
+	token, err := r.appBridge().appPageCap(AppPage{ArtifactID: r.id, N: 3, Viewer: AppViewer{Login: "emma@x", Name: "Emma"}})
+	mustNoErr(t, err)
+	c, err := r.s.linker.Verify(token)
+	mustNoErr(t, err)
+	expectEqual(t, Cap{ArtifactID: r.id, N: 3, Viewer: "tailnet:emma@x", Expires: c.Expires}, c)
+	if left := time.Until(c.Expires); left <= 4*time.Minute || left > appCapTTL {
+		t.Errorf("the cap ends in %s, want about %s", left, appCapTTL)
+	}
+	token, err = r.appBridge().appPageCap(r.appPage(AppViewer{}))
+	mustNoErr(t, err)
+	c, err = r.s.linker.Verify(token)
+	mustNoErr(t, err)
+	expectEqual(t, Cap{ArtifactID: r.id, N: 1, Viewer: "", Expires: c.Expires}, c)
+
+	// With no link key, no cap can be minted, so a page of an app opens nothing.
+	s := NewService(openStore(t), NewBlobs(t.TempDir(), 1<<20), nil, nil, Config{})
+	p := AppPage{ArtifactID: r.id, N: 1}
+	_, err = s.Bridge(bridgeOps{r.ops}, nil).AppHello(ctx, p, BridgeCall{Hello: &Hello{V: Protocol, Type: FrameHello}})
+	mustErrorIs(t, err, ErrUnavailable)
+	req := &Request{V: Protocol, Type: FrameRequest, ID: "c1", Capability: CapUser, Method: "get"}
+	_, err = s.Bridge(bridgeOps{r.ops}, nil).AppCall(ctx, p, BridgeCall{Request: req})
+	mustErrorIs(t, err, ErrUnavailable)
+}
+
 func TestBridgeAccessStates(t *testing.T) {
 	t.Parallel()
 	agent := Origin{Kind: OriginRun, RunID: "r1", OwnerKind: OwnerJob, OwnerID: "job1"}
@@ -681,6 +854,36 @@ func (r *bridgeRig) call(t *testing.T, op string, input map[string]any) (Respons
 	args, err := json.Marshal(ConnectorsCallArgs{Connection: "db", Operation: op, Input: input, Display: &Display{Subject: "Acme"}})
 	mustNoErr(t, err)
 	return r.request(CapConnectors, "call", args)
+}
+
+// appBridge makes a bridge for one request of a page of the app on the app
+// address, as the listener makes one. It shares the operations and the model
+// of the rig.
+func (r *bridgeRig) appBridge() *Bridge { return r.s.Bridge(r.b.ops, r.b.model) }
+
+// appPage is the page of the app on the app address for v.
+func (r *bridgeRig) appPage(v AppViewer) AppPage {
+	return AppPage{ArtifactID: r.id, N: 1, Viewer: v}
+}
+
+// appHello sends the hello of the page of the app for v.
+func (r *bridgeRig) appHello(v AppViewer) (Ready, error) {
+	return r.appBridge().AppHello(context.Background(), r.appPage(v),
+		BridgeCall{Hello: &Hello{V: Protocol, Type: FrameHello, Runtime: "trebi.js/1"}})
+}
+
+// appRequest sends one request of the page of the app for v.
+func (r *bridgeRig) appRequest(t *testing.T, v AppViewer, c Capability, method string, args any) (Response, error) {
+	t.Helper()
+	var raw json.RawMessage
+	if args != nil {
+		var err error
+		if raw, err = json.Marshal(args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r.appBridge().AppCall(context.Background(), r.appPage(v), BridgeCall{
+		Request: &Request{V: Protocol, Type: FrameRequest, ID: "c1", Capability: c, Method: method, Args: raw}})
 }
 
 func (r *bridgeRig) request(c Capability, method string, args json.RawMessage) (Response, error) {

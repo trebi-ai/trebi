@@ -124,7 +124,7 @@ type Ready = core.Ready
 // ReadyArtifact names the artifact and the version that the page shows.
 type ReadyArtifact = core.ReadyArtifact
 
-// Viewer is who looks at the page. Kind is "owner" now.
+// Viewer is who looks at the page. Kind is owner, share, export or network.
 type Viewer = core.Viewer
 
 // Request is a call from the page. Method is the method inside Capability.
@@ -275,7 +275,7 @@ type (
 	CommentsListResult = core.CommentsListResult
 	CommentsAddArgs    = core.CommentsAddArgs
 	// UserGetResult is who looks at the page. Role is owner here and viewer
-	// on a share.
+	// on a share or on the private network.
 	UserGetResult = core.UserGetResult
 )
 
@@ -452,6 +452,7 @@ type Bridge struct {
 	module *core.Bridge // nil when the service has no link key: then no page opens
 	share  *Share       // the share of a share bridge: its handlers apply its rules
 	p      *page        // the page of this request, once loaded
+	viewer *AppViewer   // the person who opens a page of an app on the app address
 }
 
 // Bridge returns a bridge over ops. m answers the ask capability.
@@ -511,6 +512,50 @@ func (b *Bridge) Call(ctx context.Context, artifactID string, c BridgeCall) (Res
 	return module.Call(ctx, c.Cap, *c.Request)
 }
 
+// AppViewer is the person who opens a page of an app on the app address. An
+// empty Login is the owner on this machine. Else the person is of the private
+// network: Login is the login that the network sends, and Name is the name
+// that it sends, or "".
+type AppViewer struct {
+	Login, Name string
+}
+
+// network reports whether v is a person of the private network.
+func (v *AppViewer) network() bool { return v != nil && v.Login != "" }
+
+// AppPage is a page of an app on the app address: the version that the
+// listener serves, and the person who opens it.
+type AppPage struct {
+	ArtifactID string
+	N          int
+	Viewer     AppViewer
+}
+
+// AppHello opens the page of an app on the app address for p and returns the
+// Ready frame. The listener of the apps calls it: it knows the person from
+// the request, so the body carries no content link. Each call gets a cap in
+// memory, and the checks of a page apply as for a content link. With no link
+// key, the answer is ErrUnavailable.
+func (b *Bridge) AppHello(ctx context.Context, p AppPage, c BridgeCall) (Ready, error) {
+	token, err := b.appPageCap(p)
+	if err != nil {
+		return Ready{}, err
+	}
+	c.Cap = token
+	return b.Hello(ctx, p.ArtifactID, c)
+}
+
+// AppCall runs one request of a page of an app on the app address, as AppHello
+// opens it.
+func (b *Bridge) AppCall(ctx context.Context, p AppPage, c BridgeCall) (Response, error) {
+	token, err := b.appPageCap(p)
+	if err != nil {
+		return Response{}, err
+	}
+	c.Cap = token
+	return b.Call(ctx, p.ArtifactID, c)
+}
+
 // Confirm answers a call that waits for the person. once runs the stored
 // call. always does the same and sets the mode of the operation to allow for
 // this artifact. deny runs nothing and returns ErrDenied. An unknown or
@@ -556,8 +601,26 @@ func (b *Bridge) Confirm(ctx context.Context, artifactID string, c ConfirmCall) 
 	return respond(pc.requestID, res)
 }
 
-// page is what a content link or a share opens: the artifact, the version
-// that the page runs, its manifest, and the share of a viewer.
+// appPageCap mints the cap of a page of an app for p and keeps its viewer on
+// the bridge. The cap never leaves the daemon: the person comes from the
+// request, and not from the page. A person of the private network is the
+// viewer tailnet:<login>. The owner has no viewer.
+func (b *Bridge) appPageCap(p AppPage) (string, error) {
+	if b.svc.linker == nil {
+		return "", ErrUnavailable
+	}
+	var viewer string
+	if p.Viewer.Login != "" {
+		viewer = core.NetworkViewer(p.Viewer.Login)
+	}
+	now := time.Now() // the linker checks the expiry against the clock of the system
+	b.viewer = &p.Viewer
+	return b.svc.linker.Mint(Cap{ArtifactID: p.ArtifactID, N: p.N, Viewer: viewer, Expires: now.Add(appCapTTL)}), nil
+}
+
+// page is what a content link, a share, or an app address opens: the
+// artifact, the version that the page runs, its manifest, and the share of a
+// viewer.
 type page struct {
 	a        Artifact
 	cap      Cap
@@ -565,25 +628,54 @@ type page struct {
 	share    *Share // set for a viewer of a hosted share
 }
 
-// viewer is the owner, or the viewers of a hosted share as one viewer.
+// viewer is the owner, the viewers of a hosted share as one viewer, or a
+// person of the private network as the viewer tailnet:<login>.
 func (p page) viewer() Viewer {
 	if p.share != nil {
 		return Viewer{Kind: "share", ID: shareViewer(p.share.ID)}
+	}
+	if _, ok := p.cap.Network(); ok {
+		return Viewer{Kind: core.ViewerNetwork, ID: p.cap.Viewer}
 	}
 	return Viewer{Kind: "owner", ID: "owner"}
 }
 
 // declared lists the capabilities that the manifest names. A doc page has
-// comments and user with no declaration.
+// comments and user with no declaration. A page of an app description has
+// user with no declaration.
 func (p page) declared() []Capability {
 	out := []Capability{}
 	for _, c := range bridgeCaps {
 		_, named := p.manifest.Capabilities[string(c)]
-		if named || (p.manifest.Type == KindDoc && (c == CapComments || c == CapUser)) {
+		free := (p.manifest.Type == KindDoc && (c == CapComments || c == CapUser)) ||
+			(c == CapUser && p.manifest.Schema == AppSchema)
+		if named || free {
 			out = append(out, c)
 		}
 	}
 	return out
+}
+
+// checkNetwork applies the rules of a viewer of the private network to a
+// request, as the rules of a share viewer with no picked action: no ask, and
+// no write of a connection. A read of a connection passes, and db passes in
+// both scopes.
+func (p page) checkNetwork(req *Request) error {
+	switch req.Capability {
+	case CapAsk:
+		return fmt.Errorf("%w: ask is off for a viewer on the private network", ErrNotAllowed)
+	case CapConnectors:
+		if req.Method != "call" {
+			return nil
+		}
+		var args ConnectorsCallArgs
+		_ = json.Unmarshal(req.Args, &args) // the method checks the args
+		read, write := p.manifest.ConnectorOp(OpRef{Connection: args.Connection, Operation: args.Operation})
+		if write && !read {
+			return &ShareRefusedError{Code: "not_picked", Message: "The owner of this app does not allow changes from the private network."}
+		}
+	}
+	return nil
 }
 
 // bridge returns the module bridge of b. Its handlers are the capabilities of
@@ -611,7 +703,7 @@ func (b *Bridge) cap(id, token string) (Cap, error) {
 	return c, nil
 }
 
-// appCapTTL is how long the cap of an app token works. The service sends its token again on each call, so each call gets a new cap.
+// appCapTTL is how long the cap of an app token or of a page of an app works. Each call gets a new cap.
 const appCapTTL = 5 * time.Minute
 
 // appCap replaces an app token with a short cap for artifact id: the running
@@ -686,7 +778,8 @@ func (h handler) Handle(ctx context.Context, cp core.Page, req core.Request) (an
 
 // handlers lists the capabilities of trebi as the handlers of the module
 // bridge. downloads stays in the host shell, so it has none. A share bridge
-// puts its gate before each one.
+// puts its gate before each one, and a viewer of the private network puts
+// the gate of the network before each one.
 func (b *Bridge) handlers() map[Capability]core.Handler {
 	out := map[Capability]core.Handler{
 		CapData:       handler{b: b, body: b.data},
@@ -700,6 +793,11 @@ func (b *Bridge) handlers() map[Capability]core.Handler {
 	if b.share != nil {
 		for c, h := range out {
 			out[c] = shareGate{b: b, next: h}
+		}
+	}
+	if b.viewer.network() {
+		for c, h := range out {
+			out[c] = networkGate{b: b, next: h}
 		}
 	}
 	return out
@@ -738,6 +836,26 @@ func (g shareGate) Handle(ctx context.Context, cp core.Page, req core.Request) (
 		return nil, err
 	}
 	if err := p.checkShare(&req); err != nil {
+		return nil, err
+	}
+	return g.next.Handle(ctx, cp, req)
+}
+
+// networkGate applies the rules of the private network before the handler of
+// a capability: a person of the network reads and keeps records, and changes
+// nothing else.
+type networkGate struct {
+	b    *Bridge
+	next core.Handler
+}
+
+// Handle checks the rules of the private network, then runs the handler.
+func (g networkGate) Handle(ctx context.Context, cp core.Page, req core.Request) (any, error) {
+	p, err := g.b.pageOf(ctx, cp)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.checkNetwork(&req); err != nil {
 		return nil, err
 	}
 	return g.next.Handle(ctx, cp, req)
@@ -1030,6 +1148,9 @@ func (b *Bridge) user(p page, req *Request) (any, error) {
 	}
 	if p.share != nil {
 		return UserGetResult{Name: "viewer", Role: "viewer"}, nil
+	}
+	if b.viewer.network() {
+		return UserGetResult{Name: cmp.Or(b.viewer.Name, b.viewer.Login), Role: "viewer"}, nil
 	}
 	return UserGetResult{Name: p.viewer().ID, Role: p.viewer().Kind}, nil
 }
