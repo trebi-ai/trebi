@@ -872,10 +872,11 @@ type daemonBind struct {
 	Cert   string
 	Key    string
 	Scheme string
+	Cfg    *config.Config // the loaded config
 }
 
 // resolveDaemonBind prefers --listen; otherwise api.host:api.port. Non-loopback
-// requires TLS files or api.tls.insecure (B28).
+// requires TLS files or api.tls.insecure (B28). Cfg is the loaded config.
 func resolveDaemonBind(flag string) (daemonBind, error) {
 	cfg, err := config.Load()
 	if err != nil {
@@ -904,7 +905,7 @@ func resolveDaemonBind(flag string) (daemonBind, error) {
 	if cert != "" {
 		scheme = "https"
 	}
-	return daemonBind{Addr: addr, Cert: cert, Key: key, Scheme: scheme}, nil
+	return daemonBind{Addr: addr, Cert: cert, Key: key, Scheme: scheme, Cfg: cfg}, nil
 }
 
 func (s *appState) appendBusEvent(st *store.Store, topic string) {

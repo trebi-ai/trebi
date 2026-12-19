@@ -8,9 +8,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
 )
 
@@ -159,6 +161,27 @@ func TestResolveDaemonBind_FlagAndGuard(t *testing.T) {
 	}
 	if _, err := resolveDaemonBind("0.0.0.0:9"); err == nil {
 		t.Fatal("want bind guard on non-loopback without tls/insecure")
+	}
+}
+
+func TestResolveDaemonBind_KeepsConfig(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Cleanup(func() { home.SetBase("") })
+	configYAML := "apps:\n  listen: 127.0.0.1:7444\n  network: tailnet\n"
+	if err := os.WriteFile(config.ConfigPath(), []byte(configYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	bind, err := resolveDaemonBind("127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bind.Cfg == nil {
+		t.Fatal("the bind drops the loaded config")
+	}
+	if bind.Cfg.Apps.ListenAddr() != "127.0.0.1:7444" || bind.Cfg.Apps.NetworkMode() != config.AppsNetworkTailnet {
+		t.Fatalf("apps = %+v", bind.Cfg.Apps)
 	}
 }
 
