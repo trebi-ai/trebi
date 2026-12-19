@@ -1,9 +1,11 @@
 package apps
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -235,6 +237,207 @@ func TestSaveAppStaleWhenHeadMoves(t *testing.T) {
 	}
 	if got := fileOf(t, filepath.Join(home.AppVersionDir(first.ArtifactID, 1), "web", "index.html")); got != "<p>third</p>" {
 		t.Fatalf("v1 holds %q, want the files of the third save", got)
+	}
+}
+
+// TestStageCheckRefuses proves the gate of a save: a failed step of the check refuses the save, and nothing of the save stays.
+func TestStageCheckRefuses(t *testing.T) {
+	s := newAppServices(t, true, Options{})
+	s.withChecker()
+	var logs bytes.Buffer
+	s.apps.log = slog.New(slog.NewTextHandler(&logs, nil))
+	ctx := context.Background()
+	events := func() int {
+		var n int
+		if err := s.st.DB().QueryRow(`SELECT count(*) FROM event_log`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := events()
+	_, err := saveApp(s, "ws1", "run-1", "designs", withFile(checkFiles(), "tests/FAKE_FAIL", "lint\n"))
+	var chk *CheckError
+	if !errors.As(err, &chk) {
+		t.Fatalf("a save whose lint step fails: %v", err)
+	}
+	if failed, ok := chk.Report.Failed(); !ok || failed.Step != StepLint || failed.Output != "fake uv: lint failed on purpose" {
+		t.Fatalf("the failed step: %+v", failed)
+	}
+	if list, _, err := s.art.List(ctx, artifacts.ListFilter{Workspace: "ws1"}); err != nil || len(list) != 0 {
+		t.Fatalf("a version stayed: %v %v", list, err)
+	}
+	if list, _, err := s.apps.List(ctx, ListOpts{}); err != nil || len(list) != 0 {
+		t.Fatalf("an apps row stayed: %v %v", list, err)
+	}
+	// The root of the staging folders stays; it holds no folder, and no app folder is there.
+	if got := folderNames(t, home.AppStagingRoot()); len(got) != 0 {
+		t.Fatalf("a staging folder stays: %v", got)
+	}
+	if got := folderNames(t, home.AppsDir()); !slices.Equal(got, []string{filepath.Base(home.AppStagingRoot())}) {
+		t.Fatalf("the refused save made a folder: %v", got)
+	}
+	if after := events(); after != before {
+		t.Fatalf("%d new bus events; a refused save writes none", after-before)
+	}
+	// The check stops at lint. The save ends before its install.
+	want := [][]string{{"sync", "--frozen", "--python", "3.12"}, {"lock", "--check"}, {"sync", "--frozen"},
+		{"run", "--frozen", "ruff", "format", "--check"}, {"run", "--frozen", "ruff", "check"}}
+	if got := argv(s.uv.calls(t)); !sameArgv(got, want) {
+		t.Fatalf("the calls of uv are %v, want %v", got, want)
+	}
+	for _, want := range []string{"msg=app.checked", "artifact_id=", "workspace=ws1", "name=designs", "passed=false", "step=lint"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("the log has no %q: %s", want, logs.String())
+		}
+	}
+	// With the step well again, the same save passes and logs its check.
+	if _, err = saveApp(s, "ws1", "run-1", "designs", checkFiles()); err != nil {
+		t.Fatalf("the save after the failure: %v", err)
+	}
+	if text := logs.String(); !strings.Contains(text, "passed=true") || !strings.Contains(text, `step=""`) {
+		t.Errorf("the log of the check that passed: %s", text)
+	}
+}
+
+// TestStageCheckOnlyAppsWithCode proves that a save that is not an app with code runs no check.
+func TestStageCheckOnlyAppsWithCode(t *testing.T) {
+	s := newAppServices(t, true, Options{})
+	s.withChecker()
+	ctx := context.Background()
+	origin := artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-1", OwnerKind: artifacts.OwnerAssistant}
+	if _, err := s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", Name: "notes", Files: fileInputs(map[string]string{"notes.md": "# Notes\n"}), Origin: origin}); err != nil {
+		t.Fatalf("a markdown save: %v", err)
+	}
+	if _, err := s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", Name: "pages", Files: fileInputs(pageFiles()), Origin: origin}); err != nil {
+		t.Fatalf("a page-only app: %v", err)
+	}
+	if list, _, err := s.apps.List(ctx, ListOpts{}); err != nil || len(list) != 1 || list[0].Name != "pages" {
+		t.Fatalf("only the page app gets a row: %v %v", list, err)
+	}
+	if calls := s.uv.calls(t); len(calls) != 0 {
+		t.Fatalf("uv ran for a markdown file and a page-only app: %v", argv(calls))
+	}
+}
+
+// TestStageCheckSeesMergedSet proves that the check of a patch save runs on
+// the merged file set: the files of the newest version and the files of the
+// patch.
+func TestStageCheckSeesMergedSet(t *testing.T) {
+	s := newAppServices(t, true, Options{})
+	s.withChecker()
+	ctx := context.Background()
+	v, err := saveApp(s, "ws1", "run-1", "designs", checkFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err = s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID,
+		Files:  fileInputs(map[string]string{"web/about.html": "<p>About</p>"}),
+		Origin: artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-1", OwnerKind: artifacts.OwnerAssistant}}); err != nil || v.Rev != 2 {
+		t.Fatalf("a patch of one file: %v %+v", err, v)
+	}
+	if got := s.uvCalls(t, "lock", "--check"); got != 2 {
+		t.Fatalf("%d checks ran, want one per save", got)
+	}
+	// The last check is the one of the patch. It ran in a staging folder, on the merged file set.
+	var last uvCall
+	for _, c := range s.uv.calls(t) {
+		if slices.Equal(c.args, []string{"lock", "--check"}) {
+			last = c
+		}
+	}
+	want := slices.Sorted(maps.Keys(withFile(checkFiles(), "web/about.html", "<p>About</p>")))
+	if !slices.Equal(last.files, want) || !strings.HasPrefix(last.dir, realPath(t, home.AppStagingRoot())+string(os.PathSeparator)) {
+		t.Fatalf("the check of the patch saw %v in %s, want %v in a staging folder", last.files, last.dir, want)
+	}
+}
+
+// TestStageCheckStaleAfterCheck proves that the head check of the transaction
+// covers the time of the check: a save that lands during the check of another
+// one makes that save stale.
+func TestStageCheckStaleAfterCheck(t *testing.T) {
+	s := newAppServices(t, true, Options{})
+	s.withChecker()
+	ctx := context.Background()
+	first, err := saveApp(s, "ws1", "run-1", "designs", checkFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The second save stops in the lint step of its check. The third lands in that time.
+	done := make(chan error, 1)
+	go func() { // ends when the save returns; the test reads done
+		_, err := saveApp(s, "ws1", "run-1", "designs", withFile(withFile(checkFiles(), "tests/FAKE_HOLD", "lint\n"), "web/index.html", "<p>second</p>"))
+		done <- err
+	}()
+	defer s.uv.release() // lets the held call end, when the test fails before it
+	waittest.Until(t, "the lint step of the second save", func() bool { return s.uvCalls(t, "run", "--frozen", "ruff", "check") == 2 })
+	calls := s.uv.calls(t)
+	held := calls[len(calls)-1]
+	if !slices.Equal(held.args, []string{"run", "--frozen", "ruff", "check"}) {
+		t.Fatalf("the last call of uv is %v, want the held lint step", held.args)
+	}
+	if _, err = saveApp(s, "ws1", "run-1", "designs", withFile(checkFiles(), "web/index.html", "<p>third</p>")); err != nil {
+		t.Fatal(err)
+	}
+	s.uv.release()
+	var stale *artifacts.StaleError
+	if err := <-done; !errors.As(err, &stale) || stale.Latest != 1 {
+		t.Fatalf("the save whose head moved during its check: %v", err)
+	}
+	if _, err := os.Stat(held.dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the staging folder of the stale save stays: %v", err)
+	}
+	if got := folderNames(t, home.AppStagingRoot()); len(got) != 0 {
+		t.Fatalf("a staging folder stays: %v", got)
+	}
+	app, err := s.apps.Get(ctx, first.ArtifactID)
+	if err != nil || app.Rev != 2 || app.InstalledRev != 2 {
+		t.Fatalf("the app: %+v %v", app, err)
+	}
+	if got := fileOf(t, filepath.Join(home.AppVersionDir(first.ArtifactID, 1), "web", "index.html")); got != "<p>third</p>" {
+		t.Fatalf("v1 holds %q, want the files of the third save", got)
+	}
+}
+
+// TestStageCheckEditPath proves that an edit of a file of an app goes through
+// the stage and its check.
+func TestStageCheckEditPath(t *testing.T) {
+	s := newAppServices(t, true, Options{})
+	s.withChecker()
+	ctx := context.Background()
+	v, err := saveApp(s, "ws1", "run-1", "designs", withFile(checkFiles(), "tests/FAKE_FAIL", "none\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := artifacts.EditOpts{Workspace: "ws1", ArtifactID: v.ArtifactID, Base: 1, Path: "src/designs/__init__.py",
+		Edits:  []artifacts.TextEdit{{Old: `"""Designs."""`, New: `"""The designs tool."""`}},
+		Origin: artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-1", OwnerKind: artifacts.OwnerAssistant}}
+	if v, err = s.art.Edit(ctx, e); err != nil || v.N != 1 || v.Rev != 2 {
+		t.Fatalf("an edit that passes the check: %v %+v", err, v)
+	}
+	// An edit that makes the lint step fail saves nothing.
+	e.Path, e.Edits = "tests/FAKE_FAIL", []artifacts.TextEdit{{Old: "none", New: "lint"}}
+	var chk *CheckError
+	if _, err = s.art.Edit(ctx, e); !errors.As(err, &chk) {
+		t.Fatalf("an edit whose check fails: %v", err)
+	}
+	if failed, ok := chk.Report.Failed(); !ok || failed.Step != StepLint {
+		t.Fatalf("the failed step: %+v", failed)
+	}
+	if got := s.uvCalls(t, "lock", "--check"); got != 3 {
+		t.Fatalf("%d checks ran, want 3: the first save and each edit", got)
+	}
+	app, err := s.apps.Get(ctx, v.ArtifactID)
+	if err != nil || app.Rev != 2 || app.InstalledRev != 2 {
+		t.Fatalf("the app: %+v %v", app, err)
+	}
+	if got := fileOf(t, filepath.Join(home.AppVersionDir(v.ArtifactID, 1), "src", "designs", "__init__.py")); got != `"""The designs tool."""`+"\n" {
+		t.Fatalf("v1 holds %q, want the file of the edit that passed", got)
+	}
+	if got := fileOf(t, filepath.Join(home.AppVersionDir(v.ArtifactID, 1), "tests", "FAKE_FAIL")); got != "none\n" {
+		t.Fatalf("v1 holds %q, want the file before the edit that failed", got)
+	}
+	if got := folderNames(t, home.AppStagingRoot()); len(got) != 0 {
+		t.Fatalf("a staging folder stays: %v", got)
 	}
 }
 
@@ -588,6 +791,23 @@ func newAppServices(t *testing.T, withUV bool, opts Options) *appServices {
 		artifacts.Config{MaxBytes: 1 << 20, KeepVersions: 3}).WithApps(svc)
 	svc.files = art
 	return &appServices{st: st, uv: f, apps: svc, art: art}
+}
+
+// withChecker gives the app service a checker on its fake uv. The checker has no prober, so its health step is skip.
+func (s *appServices) withChecker() {
+	s.apps.WithChecker(NewChecker(NewUV(s.uv.dir, home.UVCacheDir(), home.UVPythonDir()), nil, CheckOptions{}))
+}
+
+// uvCalls counts the calls of the fake uv whose arguments are args.
+func (s *appServices) uvCalls(t *testing.T, args ...string) int {
+	t.Helper()
+	n := 0
+	for _, c := range s.uv.calls(t) {
+		if slices.Equal(c.args, args) {
+			n++
+		}
+	}
+	return n
 }
 
 // saveApp saves files as the app name of a workspace, as the run runID.

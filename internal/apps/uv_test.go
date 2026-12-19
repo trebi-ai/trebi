@@ -18,22 +18,24 @@ import (
 )
 
 // fakeUV is a stand-in for uv: a shell script in a temp folder. Each call
-// adds one record to the file calls: the folder, the arguments, and the
-// environment. It adds `begin` with its pid to the file marks when it
-// starts, and `end` when it ends, so a test sees which calls overlapped.
-// The file exit holds the exit code; the fake reads FAKE_UV_EXIT when the
-// test makes it. The file hold makes the next call wait for the file
-// release. For the checker, the file tests/FAKE_FAIL of the bundle names
-// the step that fails.
+// adds one record to the file calls: the folder, the arguments, the
+// environment, and the files of the folder. It adds `begin` with its pid to
+// the file marks when it starts, and `end` when it ends, so a test sees
+// which calls overlapped. The file exit holds the exit code; the fake reads
+// FAKE_UV_EXIT when the test makes it. The file hold makes the next call
+// wait for the file release. For the checker, the file tests/FAKE_FAIL of
+// the bundle names the step that fails, and tests/FAKE_HOLD names the step
+// that waits for the file release.
 type fakeUV struct {
 	dir string
 }
 
 // uvCall is one call of the fake uv.
 type uvCall struct {
-	dir  string
-	args []string
-	env  map[string]string
+	dir   string
+	args  []string
+	env   map[string]string
+	files []string // the files of the folder, as the call began
 }
 
 // mark is the begin or the end of one call of the fake uv.
@@ -51,6 +53,7 @@ echo "begin $$" >> "$d/marks"
 	echo "dir=$PWD"
 	for a in "$@"; do echo "arg=$a"; done
 	env | LC_ALL=C sort
+	find . -type f | LC_ALL=C sort | sed 's|^\./|file=|'
 } > "$d/calls.$$"
 cat "$d/calls.$$" >> "$d/calls"
 rm -f "$d/calls.$$"
@@ -67,6 +70,9 @@ case "$*" in
 "run --frozen pytest -q") step=tests ;;
 *) step="" ;;
 esac
+if [ -n "$step" ] && [ "$(cat tests/FAKE_HOLD 2>/dev/null)" = "$step" ]; then
+	while [ ! -e "$d/release" ]; do sleep 0.02; done
+fi
 echo "end $$" >> "$d/marks"
 if [ -n "$step" ] && [ "$(cat tests/FAKE_FAIL 2>/dev/null)" = "$step" ]; then
 	echo "fake uv: $step failed on purpose" >&2
@@ -135,6 +141,8 @@ func (f *fakeUV) calls(t *testing.T) []uvCall {
 				c.dir = strings.TrimPrefix(line, "dir=")
 			case strings.HasPrefix(line, "arg="):
 				c.args = append(c.args, strings.TrimPrefix(line, "arg="))
+			case strings.HasPrefix(line, "file="):
+				c.files = append(c.files, strings.TrimPrefix(line, "file="))
 			default:
 				k, v, _ := strings.Cut(line, "=")
 				c.env[k] = v

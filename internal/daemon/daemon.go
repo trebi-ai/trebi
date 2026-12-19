@@ -423,6 +423,12 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	appTokens := apps.NewTokens()
 	appSup := apps.NewSupervisor(st, appsSvc, uv, sec, appTokens, apps.SupervisorOptions{Shadow: opts.Shadow})
 	appsSvc.WithSupervisor(appSup)
+	// The gate of a save: the supervisor probes the health step. With no config, the checker uses its default limit.
+	checkTimeout := time.Duration(0)
+	if cfg != nil {
+		checkTimeout = cfg.Apps.CheckTimeoutDuration()
+	}
+	appsSvc.WithChecker(apps.NewChecker(uv, appSup, apps.CheckOptions{Timeout: checkTimeout}))
 	artSvc.WithAppTokens(appTokens)
 	ws.WithReportLayouts(artSvc)
 	artGate := artifacts.NewRunGate(artSvc, r, nil)

@@ -64,16 +64,17 @@ type VersionFiles interface {
 	OpenFile(ctx context.Context, id string, n int, p string) (io.ReadCloser, core.File, error)
 }
 
-// Service owns the rows of the apps table, the install of each version, and
-// the data folder of each app. It is the only implementer of
-// artifacts.AppHooks.
+// Service owns the rows of the apps table, the install of each version, the
+// check of each save, and the data folder of each app. It is the only
+// implementer of artifacts.AppHooks.
 type Service struct {
-	st    *store.Store
-	uv    *UV
-	files VersionFiles
-	sup   *Supervisor // nil: no service starts
-	opts  Options
-	log   *slog.Logger
+	st      *store.Store
+	uv      *UV
+	files   VersionFiles
+	sup     *Supervisor // nil: no service starts
+	checker *Checker    // nil: a save has no check
+	opts    Options
+	log     *slog.Logger
 }
 
 // installFolder is a folder v<n> of an app.
@@ -116,12 +117,20 @@ func (s *Service) WithSupervisor(sup *Supervisor) *Service {
 	return s
 }
 
+// WithChecker wires the checker of a save. A save of an app with code then runs the check after its staging sync, and a failed step refuses the save. Nil keeps a save with no check.
+func (s *Service) WithChecker(c *Checker) *Service {
+	s.checker = c
+	return s
+}
+
 // Stage checks an app save and makes its staging folder. It parses the
 // description, checks the bundle, and refuses the name of another app on
 // this machine. An app with a tool or a service gets a copy of the files in
 // a staging folder and one uv sync there; a failed sync refuses the save and
-// gives the output of uv on the field install. An app with no code gets no
-// folder. Errors: *artifacts.InvalidError, artifacts.ErrAppNameTaken,
+// gives the output of uv on the field install. With a checker, the stage
+// then runs the check in that folder, and a failed step refuses the save
+// with *CheckError. An app with no code gets no folder and no check.
+// Errors: *artifacts.InvalidError, *CheckError, artifacts.ErrAppNameTaken,
 // artifacts.ErrNoUV.
 func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.AppStage, error) {
 	m, errs := ParseManifest(b.Manifest)
@@ -162,6 +171,10 @@ func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.A
 			return artifacts.AppStage{}, err
 		}
 		return artifacts.AppStage{}, invalidInstall(s.failure(out, err))
+	}
+	if err := s.check(ctx, dir, b, m); err != nil {
+		_ = os.RemoveAll(dir) // the check refused the save; nothing keeps the folder
+		return artifacts.AppStage{}, err
 	}
 	return artifacts.AppStage{Dir: dir, Manifest: raw, HasCode: true}, nil
 }
@@ -350,6 +363,24 @@ func (s *Service) sync(ctx context.Context, dir, python string) ([]byte, error) 
 	ctx, cancel := context.WithTimeout(ctx, s.opts.SyncTimeout)
 	defer cancel()
 	return s.uv.Sync(ctx, dir, python)
+}
+
+// check runs the checker of a save on the staged bundle in dir and logs
+// app.checked. With no checker, it returns nil. It returns the error of the
+// checker unchanged: *CheckError when a step failed.
+func (s *Service) check(ctx context.Context, dir string, b artifacts.AppBundle, m Manifest) error {
+	if s.checker == nil {
+		return nil
+	}
+	start := time.Now()
+	report, err := s.checker.Check(ctx, dir, b.Name, m)
+	step := ""
+	if failed, ok := report.Failed(); ok {
+		step = string(failed.Step)
+	}
+	s.log.InfoContext(ctx, "app.checked", "artifact_id", b.ArtifactID, "workspace", b.Workspace, "name", b.Name,
+		"passed", err == nil, "step", step, "took_ms", time.Since(start).Milliseconds())
+	return err
 }
 
 // failure is the text of a failed install: the output of uv, or the reason
