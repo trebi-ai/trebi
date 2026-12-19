@@ -757,11 +757,11 @@ func (s *Service) supervise(ctx context.Context, p *proc) {
 			p.markStopped()
 			s.log.Info("connector.exit", "connector", p.id, "status", statusStopped)
 		}
-		if !restartWanted(ev.Restart, failed) {
+		if !procgroup.Restart(ev.Restart).Wanted(failed) {
 			return
 		}
 		attempt++
-		delay := backoffDelay(attempt)
+		delay := procgroup.Backoff{Base: backoffBase, Cap: backoffCap}.Delay(attempt)
 		p.setStatus(statusBackoff)
 		s.log.Info("connector.exit", "connector", p.id, "backoff", delay.String(), "attempt", attempt)
 		if s.sleep(ctx, delay) {
@@ -770,33 +770,6 @@ func (s *Service) supervise(ctx context.Context, p *proc) {
 		p.addRestart()
 		s.log.Info("connector.restarted", "connector", p.id, "attempt", attempt)
 	}
-}
-
-// restartWanted applies the restart policy to one exit.
-func restartWanted(policy string, failed bool) bool {
-	switch policy {
-	case manifest.RestartAlways:
-		return true
-	case manifest.RestartNever:
-		return false
-	default: // on-failure
-		return failed
-	}
-}
-
-// backoffDelay is 1s << (attempt-1), capped at 60s.
-func backoffDelay(attempt int) time.Duration {
-	if attempt < 1 {
-		attempt = 1
-	}
-	if attempt > 7 {
-		attempt = 7
-	}
-	d := backoffBase << (attempt - 1)
-	if d > backoffCap {
-		d = backoffCap
-	}
-	return d
 }
 
 // goHealthy sets the returned flag when the run lasts the health window, and

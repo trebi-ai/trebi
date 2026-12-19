@@ -22,18 +22,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
-// TestBackoffDelayDoublesAndCaps pins the restart backoff: 1s, 2s, 4s, … up
-// to a 60s cap.
-func TestBackoffDelayDoublesAndCaps(t *testing.T) {
-	t.Parallel()
-	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 60 * time.Second, 60 * time.Second}
-	for i, w := range want {
-		if got := backoffDelay(i + 1); got != w {
-			t.Fatalf("attempt %d: %v want %v", i+1, got, w)
-		}
-	}
-}
-
 // TestProcHealthWindow proves four non-zero exits inside five minutes emit
 // connector.unhealthy once, and that an old exit leaves the window.
 func TestProcHealthWindow(t *testing.T) {
