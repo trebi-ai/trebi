@@ -1,0 +1,403 @@
+package apps
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/trebi-ai/trebi-artifacts/elements"
+
+	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/home"
+)
+
+// backends gives the address of the service of an app. Acquire starts the
+// service when it sleeps, and holds it until release runs. *Supervisor
+// implements it.
+type backends interface {
+	Acquire(ctx context.Context, artifactID string) (addr string, release func(), err error)
+}
+
+// pages opens one file of a saved version of an artifact. *artifacts.Service
+// implements it.
+type pages interface {
+	OpenAppFile(ctx context.Context, id string, n int, p string) (io.ReadCloser, artifacts.File, error)
+}
+
+// ListenerOptions configures the app listener. The zero value gives the
+// defaults.
+type ListenerOptions struct {
+	// Elements serves the page library under /_t/. Nil answers 404 there.
+	Elements *elements.Library
+	// StartWait is the limit of one request that waits for a service that
+	// starts. The default is 30 s.
+	StartWait time.Duration
+	// UIOrigins are the origins of the Trebi UI. They may frame an app page.
+	UIOrigins []string
+}
+
+// Listener is the app address: a second HTTP listener, separate from /v1. It
+// serves the pages, the shared data folders, and the service routes of the
+// apps.
+type Listener struct {
+	apps  *Service
+	pages pages
+	opts  ListenerOptions
+	csp   string
+	log   *slog.Logger
+
+	mu   sync.Mutex // guards back
+	back backends
+
+	srv  *http.Server
+	addr string
+}
+
+// errorBody is the error envelope of /v1.
+type errorBody struct {
+	Error struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+const (
+	defaultStartWait  = 30 * time.Second
+	readHeaderTimeout = 10 * time.Second
+
+	appsPrefix    = "/apps/"
+	libraryPrefix = "/_t/"
+	// buildPrefix is the folder of the build of a React page, as the page
+	// host of the module names it in the shell page.
+	buildPrefix = "__build/"
+
+	// identityHeaders name the person that the private network sends. A
+	// request from this machine never carries them to a service.
+	identityHeaders = "Tailscale-User-Login,Tailscale-User-Name,Tailscale-User-Profile-Pic"
+	runTokenHeader  = "X-Trebi-Run-Token"
+)
+
+// Errors of a service route. A backend returns them from Acquire.
+var (
+	ErrNoService     = errors.New("app has no service")
+	ErrAppStopped    = errors.New("app is stopped")
+	ErrAppCrashed    = errors.New("app service failed to start")
+	ErrNeedsApproval = errors.New("app waits for approval")
+)
+
+var _ pages = (*artifacts.Service)(nil)
+
+// NewListener makes the app listener of the apps of this machine. pages opens
+// the files of their saved versions.
+func NewListener(apps *Service, pages pages, opts ListenerOptions) *Listener {
+	if opts.StartWait <= 0 {
+		opts.StartWait = defaultStartWait
+	}
+	return &Listener{apps: apps, pages: pages, opts: opts, csp: pageCSP(opts.UIOrigins),
+		log: slog.Default().With("source", "apps")}
+}
+
+// SetBackends sets the source of the addresses of the services. With no
+// backends, a service route answers 503 app_not_running.
+func (l *Listener) SetBackends(b backends) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.back = b
+}
+
+// ServeHTTP answers /apps/<name>/… and the page library under /_t/. Each
+// other path is 404: the listener never serves /v1.
+func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if rest, ok := strings.CutPrefix(r.URL.Path, libraryPrefix); ok {
+		l.serveLibrary(w, r, rest)
+		return
+	}
+	p, ok := strings.CutPrefix(r.URL.Path, appsPrefix)
+	name, rest, slash := strings.Cut(p, "/")
+	if !ok || name == "" {
+		l.notFound(w)
+		return
+	}
+	a, err := l.apps.ByName(r.Context(), name)
+	if errors.Is(err, artifacts.ErrNotFound) {
+		l.notFound(w)
+		return
+	}
+	if err != nil {
+		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if !slash {
+		http.Redirect(w, r, appsPrefix+name+"/", http.StatusPermanentRedirect)
+		return
+	}
+	if !cleanFile(rest) {
+		l.notFound(w)
+		return
+	}
+	if svc := a.Manifest.Service; svc != nil && slices.ContainsFunc(svc.Routes, func(route string) bool {
+		return strings.HasPrefix("/"+rest, route)
+	}) {
+		l.proxy(w, r, a)
+		return
+	}
+	for _, dir := range a.Manifest.Data.Serve {
+		if strings.HasPrefix(rest, dir) {
+			l.serveData(w, r, a, rest)
+			return
+		}
+	}
+	l.servePage(w, r, a, rest)
+}
+
+// ListenAndServe binds addr and serves until Shutdown. It returns the address
+// that bound. A bind failure returns the error and leaves no address.
+func (l *Listener) ListenAndServe(addr string) (string, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return "", err
+	}
+	l.addr = ln.Addr().String()
+	l.srv = &http.Server{Handler: l, ReadHeaderTimeout: readHeaderTimeout}
+	go func() { // stop: Shutdown closes the listener, and Serve returns
+		if err := l.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			l.log.Error("apps.listen_failed", "addr", l.addr, "err", err)
+		}
+	}()
+	return l.addr, nil
+}
+
+// Shutdown stops the listener. It waits for the requests in flight, or until
+// ctx ends. A connection that changed protocol, as a WebSocket, stays open.
+func (l *Listener) Shutdown(ctx context.Context) error {
+	if l.srv == nil {
+		return nil
+	}
+	return l.srv.Shutdown(ctx)
+}
+
+// Addr is the address that bound. It is "" before a bind and after a failed
+// bind.
+func (l *Listener) Addr() string { return l.addr }
+
+// UIOrigins lists the origins of the Trebi UI at scheme://addr. They may
+// frame an app page. A loopback address also gives its localhost origin.
+func UIOrigins(scheme, addr string) []string {
+	out := []string{scheme + "://" + addr}
+	if host, port, err := net.SplitHostPort(addr); err == nil && host != "localhost" {
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			out = append(out, scheme+"://localhost:"+port)
+		}
+	}
+	return out
+}
+
+// serveLibrary serves /_t/<lib>@<major>/<file> from the page library.
+func (l *Listener) serveLibrary(w http.ResponseWriter, r *http.Request, rest string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		l.notFound(w)
+		return
+	}
+	key, file, _ := strings.Cut(rest, "/")
+	switch err := l.opts.Elements.Serve(w, r, key, file); {
+	case err == nil:
+	case errors.Is(err, elements.ErrNotFound):
+		l.notFound(w)
+	default:
+		// Serve set the headers of the file before it failed. An error reply
+		// must not carry the cache rules of that file.
+		w.Header().Del("Cache-Control")
+		w.Header().Del("ETag")
+		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
+	}
+}
+
+// servePage serves the newest version of a at rest. The empty rest is the
+// entry: the shell of a React page, or the page itself. The build of a React
+// page sits under __build/. Each other file is in the folder of the entry.
+func (l *Listener) servePage(w http.ResponseWriter, r *http.Request, a App, rest string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET or HEAD")
+		return
+	}
+	p := rest
+	if rest != "" && !strings.HasPrefix(rest, buildPrefix) {
+		p = a.Manifest.WebRoot() + rest
+	}
+	rc, f, err := l.pages.OpenAppFile(r.Context(), a.ArtifactID, a.Version, p)
+	switch {
+	case errors.Is(err, artifacts.ErrNotFound):
+		l.notFound(w)
+		return
+	case errors.Is(err, artifacts.ErrBadCap):
+		l.writeError(w, http.StatusServiceUnavailable, "unavailable", "The pages of apps are not available now.")
+		return
+	case err != nil:
+		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	defer rc.Close()
+	content, ok := rc.(io.ReadSeeker)
+	if !ok {
+		// The page host builds a shell in memory. A shell is small.
+		var body []byte
+		if body, err = io.ReadAll(rc); err != nil {
+			l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+		content = bytes.NewReader(body)
+	}
+	h := w.Header()
+	h.Set("Content-Security-Policy", l.csp)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("ETag", `"`+f.SHA256+`"`)
+	h.Set("Content-Type", f.MIME)
+	http.ServeContent(w, r, path.Base(p), time.Time{}, content)
+}
+
+// serveData serves the file rel of the data folder of a, read only. rel is
+// under a folder that the app serves. The file opens through the data folder,
+// so a link cannot leave that folder.
+func (l *Listener) serveData(w http.ResponseWriter, r *http.Request, a App, rel string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET or HEAD")
+		return
+	}
+	root, err := os.OpenRoot(home.AppDataDir(a.ArtifactID))
+	if err != nil {
+		l.notFound(w)
+		return
+	}
+	defer root.Close()
+	f, err := root.Open(rel)
+	if err != nil {
+		l.notFound(w)
+		return
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.IsDir() {
+		l.notFound(w)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Security-Policy", l.csp)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-cache")
+	http.ServeContent(w, r, path.Base(rel), fi.ModTime(), f)
+}
+
+// proxy passes a request under a service route of a to the service of the
+// app. The public path stays as it is. release runs once, when the answer
+// ends or when a connection that changed protocol closes.
+func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App) {
+	back := l.backends()
+	if back == nil {
+		l.writeError(w, http.StatusServiceUnavailable, "app_not_running", "The service of this app does not run now.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), l.opts.StartWait)
+	addr, release, err := back.Acquire(ctx, a.ArtifactID)
+	cancel()
+	if err != nil {
+		l.writeAcquireError(w, err)
+		return
+	}
+	defer release() // when the answer ends, or when a connection that changed protocol closes
+	target, err := url.Parse("http://" + addr)
+	if err != nil {
+		l.writeError(w, http.StatusBadGateway, "app_failed", "The service of this app gave an address that is not valid.")
+		return
+	}
+	rp := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.SetXForwarded()
+			pr.Out.Header.Set("X-Forwarded-Prefix", appsPrefix+a.Name)
+			for _, h := range strings.Split(identityHeaders, ",") {
+				pr.Out.Header.Del(h)
+			}
+			pr.Out.Header.Del(runTokenHeader)
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			l.writeError(w, http.StatusBadGateway, "app_failed", "The service of this app did not answer.")
+		},
+	}
+	rp.ServeHTTP(w, r)
+}
+
+// backends returns the source of the addresses of the services.
+func (l *Listener) backends() backends {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.back
+}
+
+// writeAcquireError answers the error of Acquire.
+func (l *Listener) writeAcquireError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNoService):
+		l.writeError(w, http.StatusNotFound, "not_found", ErrNoService.Error())
+	case errors.Is(err, ErrAppStopped):
+		l.writeError(w, http.StatusServiceUnavailable, "app_stopped", "This app is stopped.")
+	case errors.Is(err, ErrNeedsApproval):
+		l.writeError(w, http.StatusForbidden, "needs_approval", "This app waits for approval in the Inbox.")
+	case errors.Is(err, ErrAppCrashed):
+		l.writeError(w, http.StatusBadGateway, "app_failed", ErrAppCrashed.Error()+".")
+	case errors.Is(err, context.DeadlineExceeded):
+		l.writeError(w, http.StatusGatewayTimeout, "app_slow", "The service of this app took too long to start.")
+	default:
+		l.writeError(w, http.StatusBadGateway, "app_failed", err.Error())
+	}
+}
+
+func (l *Listener) notFound(w http.ResponseWriter) {
+	l.writeError(w, http.StatusNotFound, "not_found", "not found")
+}
+
+// writeError answers with the error envelope of /v1.
+func (l *Listener) writeError(w http.ResponseWriter, status int, code, msg string) {
+	var body errorBody
+	body.Error.Code, body.Error.Message = code, msg
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body) // the client went away
+}
+
+// cleanFile reports whether rest can name a file under an app: a clean
+// relative path with no segment that starts with a dot. The entry is "".
+func cleanFile(rest string) bool {
+	if rest == "" {
+		return true
+	}
+	if !cleanPath(rest) {
+		return false
+	}
+	return !slices.ContainsFunc(strings.Split(rest, "/"), func(seg string) bool { return strings.HasPrefix(seg, ".") })
+}
+
+// pageCSP is the Content-Security-Policy of an app page. ui are the origins
+// that may frame it.
+func pageCSP(ui []string) string {
+	ancestors := "'self'"
+	for _, o := range ui {
+		ancestors += " " + o
+	}
+	return "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
+		"img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'; " +
+		"worker-src 'self' blob:; frame-src 'none'; frame-ancestors " + ancestors + "; form-action 'self'; base-uri 'self'; object-src 'none'"
+}

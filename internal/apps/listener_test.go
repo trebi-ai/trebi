@@ -1,0 +1,676 @@
+package apps
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/trebi-ai/trebi-artifacts/elements"
+
+	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/waittest"
+)
+
+// listenerManifest is an app description with a page in a folder, a served
+// data folder, and a service route.
+const listenerManifest = `{"schema":"trebi-app/1","kind":"app","title":"Designs","entry":"web/index.html",
+  "runtime":{"uv":{"python":"3.12"}},
+  "service":{"script":"designs","start":"on_demand","idle_stop":"30m","restart":"on-failure","health":"/healthz","routes":["/api/"]},
+  "data":{"database":"app.db","serve":["designs/"]},"access":"local"}`
+
+// pageCSPHead is the start of the Content-Security-Policy of an app page.
+const pageCSPHead = "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; "
+
+// TestListenerServesEntry serves the entry and a file next to it, with the
+// headers of an app page.
+func TestListenerServesEntry(t *testing.T) {
+	l, _, _ := newListener(t, ListenerOptions{})
+	files := listenerFiles()
+	for path, want := range map[string]struct{ body, mime string }{
+		"/apps/designs/":       {files["web/index.html"], "text/html; charset=utf-8"},
+		"/apps/designs/app.js": {files["web/app.js"], "text/javascript"},
+	} {
+		w := serve(l, http.MethodGet, path, nil)
+		h := w.Header()
+		if w.Code != http.StatusOK || w.Body.String() != want.body || h.Get("Content-Type") != want.mime {
+			t.Errorf("GET %s: %d %q %q", path, w.Code, w.Body.String(), h.Get("Content-Type"))
+		}
+		csp := h.Get("Content-Security-Policy")
+		if !strings.HasPrefix(csp, pageCSPHead) || !strings.Contains(csp, "frame-ancestors 'self';") {
+			t.Errorf("GET %s: CSP %q", path, csp)
+		}
+		if h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Cache-Control") != "no-cache" || h.Get("ETag") != etag(w.Body.String()) {
+			t.Errorf("GET %s: headers %v", path, h)
+		}
+	}
+
+	w := serve(l, http.MethodGet, "/apps/designs/", http.Header{"If-None-Match": {etag(files["web/index.html"])}})
+	if w.Code != http.StatusNotModified || w.Body.Len() != 0 {
+		t.Errorf("a known ETag: %d %q", w.Code, w.Body.String())
+	}
+	w = serve(l, http.MethodGet, "/apps/designs/", http.Header{"Range": {"bytes=0-8"}})
+	if w.Code != http.StatusPartialContent || w.Body.String() != "<!doctype" {
+		t.Errorf("a range: %d %q", w.Code, w.Body.String())
+	}
+	w = serve(l, http.MethodHead, "/apps/designs/", nil)
+	if w.Code != http.StatusOK || w.Body.Len() != 0 {
+		t.Errorf("HEAD: %d %q", w.Code, w.Body.String())
+	}
+	w = serve(l, http.MethodPost, "/apps/designs/", nil)
+	if w.Code != http.StatusMethodNotAllowed || errorCode(w) != "method_not_allowed" {
+		t.Errorf("POST: %d %q", w.Code, w.Body.String())
+	}
+}
+
+func TestListenerFrameAncestors(t *testing.T) {
+	cases := []struct {
+		origins []string
+		want    string
+	}{
+		{origins: []string{"http://127.0.0.1:7433", "http://localhost:7433"}, want: "frame-ancestors 'self' http://127.0.0.1:7433 http://localhost:7433;"},
+		{want: "frame-ancestors 'self';"},
+	}
+	for _, c := range cases {
+		l, _, _ := newListener(t, ListenerOptions{UIOrigins: c.origins})
+		w := serve(l, http.MethodGet, "/apps/designs/", nil)
+		csp := w.Header().Get("Content-Security-Policy")
+		if w.Code != http.StatusOK || !strings.Contains(csp, c.want) {
+			t.Errorf("origins %v: %d, CSP %q, want %q", c.origins, w.Code, csp, c.want)
+		}
+	}
+}
+
+func TestListenerRedirectsNoSlash(t *testing.T) {
+	l, _, _ := newListener(t, ListenerOptions{})
+	w := serve(l, http.MethodGet, "/apps/designs", nil)
+	if w.Code != http.StatusPermanentRedirect || w.Header().Get("Location") != "/apps/designs/" {
+		t.Fatalf("redirect: %d %q", w.Code, w.Header().Get("Location"))
+	}
+	for _, path := range []string{"/apps/none", "/apps/", "/apps"} {
+		if w := serve(l, http.MethodGet, path, nil); w.Code != http.StatusNotFound {
+			t.Errorf("GET %s: %d, want 404", path, w.Code)
+		}
+	}
+}
+
+func TestListenerWebRootOnly(t *testing.T) {
+	l, _, _ := newListener(t, ListenerOptions{})
+	for _, path := range []string{
+		"/apps/designs/../trebi.json",
+		"/apps/designs/%2e%2e/uv.lock",
+		"/apps/designs/..%2Fpyproject.toml",
+		"/apps/designs/.env",
+		"/apps/designs/web/.env",
+		"/apps/designs/trebi.json",     // outside the folder of the entry
+		"/apps/designs/uv.lock",        // outside the folder of the entry
+		"/apps/designs/web/index.html", // the folder of the entry is not in the address
+		"/apps/designs/nope.js",
+	} {
+		w := serve(l, http.MethodGet, path, nil)
+		if w.Code != http.StatusNotFound || errorCode(w) != "not_found" {
+			t.Errorf("GET %s: %d %q, want 404", path, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestListenerNewestVersion(t *testing.T) {
+	l, s, _ := newListener(t, ListenerOptions{})
+	const second = "<!doctype html><title>Designs 2</title>"
+	base := 1 // the second save read version 1
+	v, err := s.art.Put(context.Background(), artifacts.PutOpts{Workspace: "ws1", Name: "designs", Base: &base,
+		Origin: artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-2", OwnerKind: artifacts.OwnerAssistant},
+		Files:  fileInputs(withFile(listenerFiles(), "web/index.html", second))})
+	if err != nil || v.N != 2 {
+		t.Fatalf("the second version: %+v %v", v, err)
+	}
+	if w := serve(l, http.MethodGet, "/apps/designs/", nil); w.Code != http.StatusOK || w.Body.String() != second {
+		t.Fatalf("the page of version 2: %d %q", w.Code, w.Body.String())
+	}
+}
+
+func TestListenerReactEntry(t *testing.T) {
+	lib, err := elements.New(elements.FS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newAppServices(t, true, Options{})
+	if _, err := s.art.WithHost(bytes.Repeat([]byte{1}, 32)); err != nil {
+		t.Fatal(err)
+	}
+	s.art.WithElements(lib).WithJSX(artifacts.NewJSXBuilder(artifacts.ImportMap{Imports: map[string]string{
+		"react": "/_t/react@1/react.js", "react/jsx-runtime": "/_t/react@1/jsx-runtime.js", "@trebi/runtime": "/_t/elements@1/trebi.js",
+	}}))
+	files := map[string]string{
+		"trebi.json":   `{"schema":"trebi-app/1","kind":"app","title":"Dash","entry":"web/main.tsx"}`,
+		"web/main.tsx": "import { useState } from \"react\";\nexport default function App() { const [n] = useState(1); return <p>{n}</p>; }\n",
+	}
+	if _, err := saveApp(s, "ws1", "run-1", "dash", files); err != nil {
+		t.Fatal(err)
+	}
+	l := NewListener(s.apps, s.art, ListenerOptions{Elements: lib})
+
+	w := serve(l, http.MethodGet, "/apps/dash/", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"/_t/react@1/boot.js"`) || !strings.Contains(w.Body.String(), `"./__build/app.js"`) ||
+		w.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+		t.Fatalf("the shell: %d %v %s", w.Code, w.Header(), w.Body.String())
+	}
+	if h := w.Header(); h.Get("X-Content-Type-Options") != "nosniff" || !strings.HasPrefix(h.Get("Content-Security-Policy"), pageCSPHead) || h.Get("ETag") == "" {
+		t.Errorf("the headers of the shell: %v", h)
+	}
+	w = serve(l, http.MethodGet, "/apps/dash/__build/app.js", nil)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/javascript" ||
+		!strings.Contains(w.Body.String(), "react/jsx-runtime") || !strings.Contains(w.Body.String(), "function App()") {
+		t.Fatalf("the build of the page: %d %q", w.Code, w.Body.String())
+	}
+	w = serve(l, http.MethodGet, "/_t/react@1/boot.js", nil)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/javascript" || w.Body.Len() == 0 {
+		t.Fatalf("the library file: %d %v %d bytes", w.Code, w.Header(), w.Body.Len())
+	}
+	for _, path := range []string{"/apps/dash/trebi.json", "/apps/dash/__build/nope.js", "/_t/react@9/boot.js", "/_t/react@1/nope.js", "/_t/nolib@1/x.js", "/_t/"} {
+		if w := serve(l, http.MethodGet, path, nil); w.Code != http.StatusNotFound {
+			t.Errorf("GET %s: %d, want 404", path, w.Code)
+		}
+	}
+}
+
+func TestListenerDataServe(t *testing.T) {
+	l, _, a := newListener(t, ListenerOptions{})
+	data := home.AppDataDir(a.ArtifactID)
+	for p, body := range map[string]string{
+		"designs/a.png":     "png-bytes",
+		"designs/.secret":   "hidden",
+		"designs/sub/b.txt": "nested",
+		"app.db":            "sqlite",
+	} {
+		if err := os.MkdirAll(filepath.Join(data, filepath.Dir(p)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(data, p), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("not for the address"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(data, "designs", "outside.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	w := serve(l, http.MethodGet, "/apps/designs/designs/a.png", nil)
+	h := w.Header()
+	if w.Code != http.StatusOK || w.Body.String() != "png-bytes" || h.Get("Content-Type") != "image/png" || h.Get("X-Content-Type-Options") != "nosniff" ||
+		h.Get("Cache-Control") != "no-cache" || !strings.HasPrefix(h.Get("Content-Security-Policy"), pageCSPHead) {
+		t.Fatalf("a file of a served folder: %d %q %v", w.Code, w.Body.String(), h)
+	}
+	if w = serve(l, http.MethodGet, "/apps/designs/designs/sub/b.txt", nil); w.Code != http.StatusOK || w.Body.String() != "nested" {
+		t.Errorf("a file in a sub-folder: %d %q", w.Code, w.Body.String())
+	}
+	w = serve(l, http.MethodGet, "/apps/designs/designs/a.png", http.Header{"Range": {"bytes=0-2"}})
+	if w.Code != http.StatusPartialContent || w.Body.String() != "png" {
+		t.Errorf("a range: %d %q", w.Code, w.Body.String())
+	}
+	for _, path := range []string{
+		"/apps/designs/app.db",
+		"/apps/designs/designs/app.db",
+		"/apps/designs/designs/",            // a folder
+		"/apps/designs/designs/sub",         // a folder
+		"/apps/designs/designs/.secret",     // a dot file
+		"/apps/designs/designs/outside.txt", // a link that leaves the data folder
+		"/apps/designs/designs/nope.png",
+	} {
+		if w := serve(l, http.MethodGet, path, nil); w.Code != http.StatusNotFound {
+			t.Errorf("GET %s: %d %q, want 404", path, w.Code, w.Body.String())
+		}
+	}
+	if w := serve(l, http.MethodPost, "/apps/designs/designs/a.png", nil); w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST: %d, want 405", w.Code)
+	}
+}
+
+func TestListenerUnknownApp(t *testing.T) {
+	l, _, _ := newListener(t, ListenerOptions{})
+	for _, path := range []string{"/apps/none/", "/apps/none/api/x", "/v1/workspaces", "/mcp", "/", "/_t/react@1/boot.js"} {
+		if w := serve(l, http.MethodGet, path, nil); w.Code != http.StatusNotFound || errorCode(w) != "not_found" {
+			t.Errorf("GET %s: %d %q, want 404", path, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestListenerProxyPathAndHeaders(t *testing.T) {
+	l, _, _ := newListener(t, ListenerOptions{})
+	backend := newFakeBackend(t, http.StatusTeapot)
+	f := &fakeBackends{addr: backend.Listener.Addr().String()}
+	l.SetBackends(f)
+	front := httptest.NewServer(l)
+	t.Cleanup(front.Close)
+
+	req, err := http.NewRequest(http.MethodPost, front.URL+"/apps/designs/api/x?q=1", strings.NewReader("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]string{
+		"Tailscale-User-Login": "alice@example.com", "Tailscale-User-Name": "Alice", "Tailscale-User-Profile-Pic": "https://pic.example/a",
+		"X-Trebi-Run-Token": "rt_secret", "X-Forwarded-Prefix": "/forged",
+	} {
+		req.Header.Set(k, v)
+	}
+	res, err := front.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusTeapot || string(body) != "from the service" || res.Header.Get("X-Service") != "designs" {
+		t.Fatalf("the answer of the service: %d %q %v", res.StatusCode, body, res.Header)
+	}
+	seen := backend.requests()
+	if len(seen) != 1 {
+		t.Fatalf("the service got %d requests", len(seen))
+	}
+	got := seen[0]
+	if got.Method != http.MethodPost || got.Path != "/apps/designs/api/x" || got.Query != "q=1" || got.Body != "payload" {
+		t.Errorf("the request that the service got: %+v", got)
+	}
+	if got.Host != backend.Listener.Addr().String() {
+		t.Errorf("Host = %q", got.Host)
+	}
+	if got.Header.Get("X-Forwarded-Prefix") != "/apps/designs" || got.Header.Get("X-Forwarded-Host") != front.Listener.Addr().String() ||
+		got.Header.Get("X-Forwarded-Proto") != "http" || got.Header.Get("X-Forwarded-For") == "" {
+		t.Errorf("the forwarding headers: %v", got.Header)
+	}
+	for _, h := range []string{"Tailscale-User-Login", "Tailscale-User-Name", "Tailscale-User-Profile-Pic", "X-Trebi-Run-Token"} {
+		if got.Header.Get(h) != "" {
+			t.Errorf("the service got %s = %q", h, got.Header.Get(h))
+		}
+	}
+	if acquired, released := f.counts(); acquired != 1 || released != 1 {
+		t.Errorf("acquired %d, released %d", acquired, released)
+	}
+}
+
+func TestListenerProxyErrors(t *testing.T) {
+	l, _, _ := newListener(t, ListenerOptions{StartWait: waittest.D(200 * time.Millisecond)})
+	for _, c := range []struct {
+		name   string
+		back   *fakeBackends
+		status int
+		code   string
+	}{
+		{name: "no service", back: &fakeBackends{err: ErrNoService}, status: http.StatusNotFound, code: "not_found"},
+		{name: "stopped", back: &fakeBackends{err: ErrAppStopped}, status: http.StatusServiceUnavailable, code: "app_stopped"},
+		{name: "stopped, wrapped", back: &fakeBackends{err: fmt.Errorf("start: %w", ErrAppStopped)}, status: http.StatusServiceUnavailable, code: "app_stopped"},
+		{name: "needs approval", back: &fakeBackends{err: ErrNeedsApproval}, status: http.StatusForbidden, code: "needs_approval"},
+		{name: "crashed", back: &fakeBackends{err: ErrAppCrashed}, status: http.StatusBadGateway, code: "app_failed"},
+		{name: "another error", back: &fakeBackends{err: errors.New("boom")}, status: http.StatusBadGateway, code: "app_failed"},
+		{name: "too slow", back: &fakeBackends{wait: true}, status: http.StatusGatewayTimeout, code: "app_slow"},
+	} {
+		l.SetBackends(c.back)
+		w := serve(l, http.MethodGet, "/apps/designs/api/x", nil)
+		if w.Code != c.status || errorCode(w) != c.code {
+			t.Errorf("%s: %d %q, want %d %s", c.name, w.Code, w.Body.String(), c.status, c.code)
+		}
+	}
+	dead := newFakeBackend(t, http.StatusOK)
+	dead.Close()
+	l.SetBackends(&fakeBackends{addr: dead.Listener.Addr().String()})
+	if w := serve(l, http.MethodGet, "/apps/designs/api/x", nil); w.Code != http.StatusBadGateway || errorCode(w) != "app_failed" {
+		t.Errorf("a service that does not answer: %d %q", w.Code, w.Body.String())
+	}
+	l.SetBackends(nil)
+	if w := serve(l, http.MethodGet, "/apps/designs/api/x", nil); w.Code != http.StatusServiceUnavailable || errorCode(w) != "app_not_running" {
+		t.Errorf("no backends: %d %q", w.Code, w.Body.String())
+	}
+}
+
+func TestListenerReleaseOnce(t *testing.T) {
+	l, _, _ := newListener(t, ListenerOptions{})
+	front := httptest.NewServer(l)
+	t.Cleanup(front.Close)
+
+	// A normal answer.
+	backend := newFakeBackend(t, http.StatusOK)
+	f := &fakeBackends{addr: backend.Listener.Addr().String()}
+	l.SetBackends(f)
+	if status, _ := get(t, front.URL+"/apps/designs/api/x"); status != http.StatusOK {
+		t.Fatalf("the normal answer: %d", status)
+	}
+	if acquired, released := f.counts(); acquired != 1 || released != 1 {
+		t.Fatalf("after a normal answer: acquired %d released %d", acquired, released)
+	}
+
+	// A client that goes away while the service holds the answer.
+	started := make(chan struct{}, 1)
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done() // the proxy ends the request when the client goes away
+	}))
+	t.Cleanup(slow.Close)
+	f = &fakeBackends{addr: slow.Listener.Addr().String()}
+	l.SetBackends(f)
+	ctx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, front.URL+"/apps/designs/api/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { // ends when the request fails
+		res, err := front.Client().Do(req)
+		if res != nil {
+			res.Body.Close()
+		}
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(waittest.D(waittest.Default)):
+		t.Fatal("the service got no request")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the request of the client that went away did not fail")
+		}
+	case <-time.After(waittest.D(waittest.Default)):
+		t.Fatal("the request did not end")
+	}
+	waittest.Until(t, "release after a client that went away", func() bool {
+		_, released := f.counts()
+		return released == 1
+	})
+
+	// A service that does not answer.
+	dead := newFakeBackend(t, http.StatusOK)
+	dead.Close()
+	f = &fakeBackends{addr: dead.Listener.Addr().String()}
+	l.SetBackends(f)
+	if status, _ := get(t, front.URL+"/apps/designs/api/x"); status != http.StatusBadGateway {
+		t.Fatalf("a service that does not answer: %d", status)
+	}
+	if acquired, released := f.counts(); acquired != 1 || released != 1 {
+		t.Fatalf("after a proxy error: acquired %d released %d", acquired, released)
+	}
+}
+
+func TestListenerWebSocket(t *testing.T) {
+	l, _, _ := newListener(t, ListenerOptions{})
+	seen := make(chan http.Header, 1)
+	upgrader := websocket.Upgrader{}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case seen <- r.Header.Clone():
+		default:
+		}
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for {
+			kind, msg, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			if err := c.WriteMessage(kind, msg); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(backend.Close)
+	f := &fakeBackends{addr: backend.Listener.Addr().String()}
+	l.SetBackends(f)
+	front := httptest.NewServer(l)
+	t.Cleanup(front.Close)
+
+	dialer := websocket.Dialer{HandshakeTimeout: waittest.D(waittest.Default)}
+	target := "ws://" + front.Listener.Addr().String() + "/apps/designs/api/ws"
+	c, res, err := dialer.Dial(target, http.Header{"Tailscale-User-Login": {"alice@example.com"}, "X-Trebi-Run-Token": {"rt_secret"}})
+	if err != nil {
+		if res != nil {
+			res.Body.Close()
+		}
+		t.Fatalf("the upgrade: %v", err)
+	}
+	defer c.Close()
+	select {
+	case h := <-seen:
+		if h.Get("Upgrade") != "websocket" || h.Get("Tailscale-User-Login") != "" || h.Get("X-Trebi-Run-Token") != "" {
+			t.Errorf("the headers that the service got: %v", h)
+		}
+	case <-time.After(waittest.D(waittest.Default)):
+		t.Fatal("the service got no upgrade")
+	}
+	if err := c.SetReadDeadline(time.Now().Add(waittest.D(waittest.Default))); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.WriteMessage(websocket.TextMessage, []byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if _, msg, err := c.ReadMessage(); err != nil || string(msg) != "ping" {
+		t.Fatalf("the answer of the service: %q %v", msg, err)
+	}
+	if acquired, released := f.counts(); acquired != 1 || released != 0 {
+		t.Fatalf("while the connection is open: acquired %d released %d", acquired, released)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waittest.Until(t, "release after the connection closes", func() bool {
+		_, released := f.counts()
+		return released == 1
+	})
+}
+
+func TestListenerBind(t *testing.T) {
+	l, _, _ := newListener(t, ListenerOptions{})
+	if l.Addr() != "" {
+		t.Fatalf("before a bind the address is %q", l.Addr())
+	}
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { busy.Close() })
+	if addr, err := l.ListenAndServe(busy.Addr().String()); err == nil || addr != "" || l.Addr() != "" {
+		t.Fatalf("a taken port: %q %v, address %q", addr, err, l.Addr())
+	}
+
+	addr, err := l.ListenAndServe("127.0.0.1:0")
+	if err != nil || addr == "" || l.Addr() != addr {
+		t.Fatalf("bind: %q %v, address %q", addr, err, l.Addr())
+	}
+	if status, body := get(t, "http://"+addr+"/apps/designs/"); status != http.StatusOK || !strings.Contains(body, "Designs") {
+		t.Fatalf("over the bound address: %d %q", status, body)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), waittest.D(5*time.Second))
+	defer cancel()
+	if err := l.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: waittest.D(waittest.Default)}
+	if res, err := client.Get("http://" + addr + "/apps/designs/"); err == nil {
+		res.Body.Close()
+		t.Fatal("the listener still answers after Shutdown")
+	}
+}
+
+func TestUIOrigins(t *testing.T) {
+	t.Parallel()
+	for addr, want := range map[string][]string{
+		"127.0.0.1:7433":         {"http://127.0.0.1:7433", "http://localhost:7433"},
+		"[::1]:7433":             {"http://[::1]:7433", "http://localhost:7433"},
+		"localhost:7433":         {"http://localhost:7433"},
+		"mini.tail1234.ts.net:0": {"http://mini.tail1234.ts.net:0"},
+	} {
+		if got := UIOrigins("http", addr); !slices.Equal(got, want) {
+			t.Errorf("UIOrigins(%q) = %v, want %v", addr, got, want)
+		}
+	}
+}
+
+// listenerFiles is the bundle of the app designs: a page in web/, and the
+// Python part that its service needs.
+func listenerFiles() map[string]string {
+	return map[string]string{
+		"trebi.json":              listenerManifest,
+		"web/index.html":          "<!doctype html><title>Designs</title><h1>Designs</h1>",
+		"web/app.js":              "console.log('designs')",
+		"pyproject.toml":          "[project]\nname = \"designs\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12,<3.13\"\ndependencies = []\n\n[project.scripts]\ndesigns = \"designs.cli:main\"\n",
+		"uv.lock":                 "version = 1\nrequire-python = \">=3.12\"\n",
+		"src/designs/__init__.py": "\"\"\"Designs.\"\"\"\n",
+	}
+}
+
+// newListener saves the app designs, then makes the listener on the services
+// that hold it. The artifact service gets a page host.
+func newListener(t *testing.T, opts ListenerOptions) (*Listener, *appServices, App) {
+	t.Helper()
+	s := newAppServices(t, true, Options{})
+	if _, err := s.art.WithHost(bytes.Repeat([]byte{1}, 32)); err != nil {
+		t.Fatal(err)
+	}
+	v, err := saveApp(s, "ws1", "run-1", "designs", listenerFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.apps.Get(context.Background(), v.ArtifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewListener(s.apps, s.art, opts), s, a
+}
+
+// serve answers one request of l in a recorder.
+func serve(l *Listener, method, target string, header http.Header) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, nil)
+	for k, vs := range header {
+		r.Header[k] = vs
+	}
+	w := httptest.NewRecorder()
+	l.ServeHTTP(w, r)
+	return w
+}
+
+// get answers one GET of url. It fails the test when the request fails.
+func get(t *testing.T, url string) (int, string) {
+	t.Helper()
+	res, err := (&http.Client{Timeout: waittest.D(waittest.Default)}).Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	return res.StatusCode, string(body)
+}
+
+// errorCode reads the code of the error envelope of w.
+func errorCode(w *httptest.ResponseRecorder) string {
+	var body errorBody
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	return body.Error.Code
+}
+
+// etag is the ETag of a file with these bytes.
+func etag(body string) string {
+	sum := sha256.Sum256([]byte(body))
+	return `"` + hex.EncodeToString(sum[:]) + `"`
+}
+
+// captured is what a fake service saw of one request.
+type captured struct {
+	Method, Path, Query, Body, Host string
+	Header                          http.Header
+}
+
+// fakeBackend is a fake service: a server that keeps each request and
+// answers status.
+type fakeBackend struct {
+	*httptest.Server
+	status int
+
+	mu   sync.Mutex
+	seen []captured
+}
+
+func newFakeBackend(t *testing.T, status int) *fakeBackend {
+	t.Helper()
+	b := &fakeBackend{status: status}
+	b.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		b.mu.Lock()
+		b.seen = append(b.seen, captured{r.Method, r.URL.Path, r.URL.RawQuery, string(body), r.Host, r.Header.Clone()})
+		b.mu.Unlock()
+		w.Header().Set("X-Service", "designs")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte("from the service"))
+	}))
+	t.Cleanup(b.Close)
+	return b
+}
+
+// requests lists the requests that the service got.
+func (b *fakeBackend) requests() []captured {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.seen)
+}
+
+// fakeBackends answers Acquire with one address, one error, or the error of
+// the context that ended. It counts its calls.
+type fakeBackends struct {
+	addr string
+	err  error
+	wait bool // wait for the context to end, then return its error
+
+	mu       sync.Mutex
+	acquired int
+	released int
+}
+
+func (f *fakeBackends) Acquire(ctx context.Context, _ string) (string, func(), error) {
+	f.mu.Lock()
+	f.acquired++
+	f.mu.Unlock()
+	switch {
+	case f.wait:
+		<-ctx.Done()
+		return "", nil, ctx.Err()
+	case f.err != nil:
+		return "", nil, f.err
+	}
+	return f.addr, f.release, nil
+}
+
+func (f *fakeBackends) release() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.released++
+}
+
+// counts returns how many calls Acquire had and how many times release ran.
+func (f *fakeBackends) counts() (acquired, released int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.acquired, f.released
+}
