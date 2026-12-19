@@ -54,10 +54,30 @@ func TestParseManifest(t *testing.T) {
 	}
 
 	m, errs = ParseManifest([]byte(pulseManifest))
-	if svc := m.Service; len(errs) > 0 || svc == nil || svc.Start != StartAlways || svc.IdleStop != Duration(30*time.Minute) ||
+	// idle_stop belongs to start on_demand: a service that starts always has none.
+	if svc := m.Service; len(errs) > 0 || svc == nil || svc.Start != StartAlways || svc.IdleStop != 0 ||
 		svc.Restart != RestartOnFailure || svc.Health != "/healthz" || !slices.Equal(svc.Routes, []string{"/api/"}) ||
 		!m.Capabilities.Ask || !slices.Equal(m.Secrets, []string{"PULSE_KEY"}) {
 		t.Fatalf("defaults of a service: %+v %v", m, errs)
+	}
+	// The row of an app holds the description as JSON. It must read the same again, for each start mode.
+	for _, tc := range []struct {
+		start string
+		idle  time.Duration
+	}{{string(StartAlways), 0}, {string(StartOnDemand), 30 * time.Minute}, {"", 30 * time.Minute}} {
+		raw := withManifest(t, pulseManifest, func(v map[string]any) { v["service"].(map[string]any)["start"] = tc.start })
+		m, errs = ParseManifest([]byte(raw))
+		if svc := m.Service; len(errs) > 0 || svc.IdleStop != Duration(tc.idle) {
+			t.Fatalf("start %q: idle_stop %s (err %v)", tc.start, time.Duration(svc.IdleStop), errs)
+		}
+		encoded, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, errs := ParseManifest(encoded)
+		if svc := again.Service; len(errs) > 0 || svc.IdleStop != m.Service.IdleStop || svc.Start != m.Service.Start {
+			t.Fatalf("start %q: the row reads the description again as %+v (err %v)", tc.start, svc, errs)
+		}
 	}
 
 	// A duration that the manifest sets by hand stays, and it survives the JSON form of the row.

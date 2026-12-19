@@ -64,9 +64,10 @@ type Tool struct {
 
 // ServiceSpec is the service of an app. ParseManifest sets the defaults.
 type ServiceSpec struct {
-	Script   string        `json:"script"`
-	Start    StartMode     `json:"start"`
-	IdleStop Duration      `json:"idle_stop"`
+	Script string    `json:"script"`
+	Start  StartMode `json:"start"`
+	// IdleStop is set for start on_demand only. The JSON form leaves it out when it is zero, so the row of an app reads the same block again.
+	IdleStop Duration      `json:"idle_stop,omitempty"`
 	Restart  RestartPolicy `json:"restart"`
 	Health   string        `json:"health"`
 	Routes   []string      `json:"routes,omitempty"`
@@ -169,7 +170,9 @@ func ParseManifest(data []byte) (Manifest, []core.FieldError) {
 	m.Data.Database = cmp.Or(m.Data.Database, defaultDatabase)
 	if svc := m.Service; svc != nil {
 		svc.Start = cmp.Or(svc.Start, StartOnDemand)
-		svc.IdleStop = cmp.Or(svc.IdleStop, Duration(defaultIdleStop))
+		if svc.Start == StartOnDemand {
+			svc.IdleStop = cmp.Or(svc.IdleStop, Duration(defaultIdleStop))
+		}
 		svc.Restart = cmp.Or(svc.Restart, RestartOnFailure)
 		svc.Health = cmp.Or(svc.Health, defaultHealth)
 	}
