@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -21,6 +22,7 @@ import (
 	"github.com/trebi-ai/trebi-artifacts/elements"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
 )
 
@@ -42,6 +44,9 @@ type pages interface {
 type ListenerOptions struct {
 	// Elements serves the page library under /_t/. Nil answers 404 there.
 	Elements *elements.Library
+	// Tailnet puts the address on the private network (ApplyNetwork). Nil
+	// finds no program of Tailscale.
+	Tailnet *Tailnet
 	// StartWait is the limit of one request that waits for a service that
 	// starts. The default is 30 s.
 	StartWait time.Duration
@@ -106,6 +111,9 @@ func NewListener(apps *Service, pages pages, opts ListenerOptions) *Listener {
 	if opts.StartWait <= 0 {
 		opts.StartWait = defaultStartWait
 	}
+	if opts.Tailnet == nil {
+		opts.Tailnet = NewTailnet("")
+	}
 	return &Listener{apps: apps, pages: pages, opts: opts, csp: pageCSP(opts.UIOrigins),
 		log: slog.Default().With("source", "apps")}
 }
@@ -119,15 +127,23 @@ func (l *Listener) SetBackends(b backends) {
 }
 
 // ServeHTTP answers /apps/<name>/… and the page library under /_t/. Each
-// other path is 404: the listener never serves /v1.
+// other path is 404: the listener never serves /v1. The rule of the private
+// network sends /apps/<name>/… with the mark tailnetMark in front. That
+// request comes from the network, and it gets the public path back.
 func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rest, ok := strings.CutPrefix(r.URL.Path, libraryPrefix); ok {
 		l.serveLibrary(w, r, rest)
 		return
 	}
-	p, ok := strings.CutPrefix(r.URL.Path, appsPrefix)
-	name, rest, slash := strings.Cut(p, "/")
-	if !ok || name == "" {
+	p, fromNetwork := strings.CutPrefix(r.URL.Path, tailnetMark)
+	if fromNetwork {
+		// The pages and the service see the public path, as for a request
+		// from this machine.
+		p = appsPrefix + p
+		r.URL.Path, r.URL.RawPath = p, ""
+	}
+	name, rest, slash := strings.Cut(strings.TrimPrefix(p, appsPrefix), "/")
+	if !strings.HasPrefix(p, appsPrefix) || name == "" {
 		l.notFound(w)
 		return
 	}
@@ -138,6 +154,11 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	// An app that is not for the network does not exist there.
+	if fromNetwork && !l.exposed(a) {
+		l.notFound(w)
 		return
 	}
 	if !slash {
@@ -151,7 +172,7 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if svc := a.Manifest.Service; svc != nil && slices.ContainsFunc(svc.Routes, func(route string) bool {
 		return strings.HasPrefix("/"+rest, route)
 	}) {
-		l.proxy(w, r, a)
+		l.proxy(w, r, a, fromNetwork)
 		return
 	}
 	for _, dir := range a.Manifest.Data.Serve {
@@ -193,6 +214,44 @@ func (l *Listener) Shutdown(ctx context.Context) error {
 // bind.
 func (l *Listener) Addr() string { return l.addr }
 
+// ApplyNetwork puts the app address on the private network (mode tailnet)
+// or takes it off (mode off). The change takes effect at once. With no
+// bound address, it changes nothing. A stop of the daemon keeps the rule:
+// the next start applies the mode again.
+func (l *Listener) ApplyNetwork(ctx context.Context, mode string) error {
+	if l.addr == "" {
+		return errors.New("the app address did not bind")
+	}
+	var err error
+	switch mode {
+	case config.AppsNetworkTailnet:
+		err = l.opts.Tailnet.Serve(ctx, l.addr)
+	case config.AppsNetworkOff:
+		err = l.opts.Tailnet.Off(ctx)
+	default:
+		err = fmt.Errorf("apps.network %q is not a mode", mode)
+	}
+	return err
+}
+
+// NetworkStatus is the state of the private network for the app address.
+func (l *Listener) NetworkStatus(ctx context.Context) TailnetStatus {
+	return l.opts.Tailnet.Status(ctx, l.addr)
+}
+
+// NetworkAppURL is the address of a on the private network. It is "" when
+// the network is off, or when a does not open on the network.
+func (l *Listener) NetworkAppURL(ctx context.Context, a App) string {
+	if !l.exposed(a) {
+		return ""
+	}
+	st := l.NetworkStatus(ctx)
+	if !st.On {
+		return ""
+	}
+	return st.URL + a.Name + "/"
+}
+
 // UIOrigins lists the origins of the Trebi UI at scheme://addr. They may
 // frame an app page. A loopback address also gives its localhost origin.
 func UIOrigins(scheme, addr string) []string {
@@ -203,6 +262,11 @@ func UIOrigins(scheme, addr string) []string {
 		}
 	}
 	return out
+}
+
+// exposed reports whether a opens on the private network.
+func (l *Listener) exposed(a App) bool {
+	return a.Manifest.Access == AccessPrivateNetwork
 }
 
 // serveLibrary serves /_t/<lib>@<major>/<file> from the page library.
@@ -302,9 +366,11 @@ func (l *Listener) serveData(w http.ResponseWriter, r *http.Request, a App, rel 
 }
 
 // proxy passes a request under a service route of a to the service of the
-// app. The public path stays as it is. release runs once, when the answer
-// ends or when a connection that changed protocol closes.
-func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App) {
+// app. The public path stays as it is. The identity headers pass only for a
+// request from the private network (fromNetwork): a request from this
+// machine never names a person. release runs once, when the answer ends or
+// when a connection that changed protocol closes.
+func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, fromNetwork bool) {
 	back := l.backends()
 	if back == nil {
 		l.writeError(w, http.StatusServiceUnavailable, "app_not_running", "The service of this app does not run now.")
@@ -328,8 +394,10 @@ func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App) {
 			pr.SetURL(target)
 			pr.SetXForwarded()
 			pr.Out.Header.Set("X-Forwarded-Prefix", appsPrefix+a.Name)
-			for _, h := range strings.Split(identityHeaders, ",") {
-				pr.Out.Header.Del(h)
+			if !fromNetwork {
+				for _, h := range strings.Split(identityHeaders, ",") {
+					pr.Out.Header.Del(h)
+				}
 			}
 			pr.Out.Header.Del(runTokenHeader)
 		},

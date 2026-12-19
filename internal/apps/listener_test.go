@@ -24,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi-artifacts/elements"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -529,6 +530,103 @@ func TestUIOrigins(t *testing.T) {
 	}
 }
 
+func TestListenerNetworkAppURL(t *testing.T) {
+	f := newFakeTailscale(t)
+	l, s, designs := newListener(t, ListenerOptions{Tailnet: NewTailnet(f.dir)})
+	gallery := saveNetworkApp(t, s)
+
+	// With no bound address, ApplyNetwork changes nothing.
+	if err := l.ApplyNetwork(context.Background(), config.AppsNetworkTailnet); err == nil || len(f.calls(t)) != 0 {
+		t.Fatalf("apply with no bound address: %v, calls %v", err, f.calls(t))
+	}
+	if got := l.NetworkAppURL(context.Background(), gallery); got != "" {
+		t.Fatalf("the address with no bound listener: %q", got)
+	}
+
+	addr, err := l.ListenAndServe("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), waittest.D(5*time.Second))
+		defer cancel()
+		_ = l.Shutdown(ctx)
+	})
+	// The rule is on. The app that opens on the network has an address there.
+	f.answer(t, "serve.json", serveStatus(addr))
+	f.answer(t, "node.json", nodeStatus)
+	if err := l.ApplyNetwork(context.Background(), config.AppsNetworkTailnet); err != nil {
+		t.Fatal(err)
+	}
+	const want = networkAddress + "gallery/"
+	if got := l.NetworkAppURL(context.Background(), gallery); got != want {
+		t.Errorf("NetworkAppURL = %q, want %q", got, want)
+	}
+	// An app for this machine only has no address on the network.
+	if got := l.NetworkAppURL(context.Background(), designs); got != "" {
+		t.Errorf("a local app on the network: %q", got)
+	}
+	// With the rule off, no app has an address on the network.
+	f.answer(t, "serve.json", "null")
+	if got := l.NetworkAppURL(context.Background(), gallery); got != "" {
+		t.Errorf("NetworkAppURL with the network off: %q", got)
+	}
+	// An unknown mode changes nothing.
+	if err := l.ApplyNetwork(context.Background(), "public"); err == nil {
+		t.Error("an unknown mode is not an error")
+	}
+}
+
+func TestListenerNetworkMark(t *testing.T) {
+	l, s, _ := newListener(t, ListenerOptions{})
+	saveNetworkApp(t, s)
+	backend := newFakeBackend(t, http.StatusTeapot)
+	l.SetBackends(&fakeBackends{addr: backend.Listener.Addr().String()})
+	identity := http.Header{"Tailscale-User-Login": {"alice@example.com"}, "Tailscale-User-Name": {"Alice"}}
+
+	// The marked path serves the app that opens on the network.
+	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery/", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<h1>") {
+		t.Errorf("the page from the network: %d %q", w.Code, w.Body.String())
+	}
+	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery", nil); w.Code != http.StatusPermanentRedirect || w.Header().Get("Location") != "/apps/gallery/" {
+		t.Errorf("the path with no slash from the network: %d %q", w.Code, w.Header().Get("Location"))
+	}
+
+	// The service gets the identity of the person for a marked request only.
+	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery/api/who", identity); w.Code != http.StatusTeapot {
+		t.Fatalf("the service route from the network: %d %q", w.Code, w.Body.String())
+	}
+	if w := serve(l, http.MethodGet, "/apps/gallery/api/who", identity); w.Code != http.StatusTeapot {
+		t.Fatalf("the service route from this machine: %d %q", w.Code, w.Body.String())
+	}
+	seen := backend.requests()
+	if len(seen) != 2 || seen[0].Path != "/apps/gallery/api/who" || seen[1].Path != "/apps/gallery/api/who" {
+		t.Fatalf("the requests that the service got: %+v", seen)
+	}
+	if seen[0].Header.Get("Tailscale-User-Login") != "alice@example.com" || seen[0].Header.Get("Tailscale-User-Name") != "Alice" {
+		t.Errorf("a marked request: the service got %v", seen[0].Header)
+	}
+	if seen[1].Header.Get("Tailscale-User-Login") != "" || seen[1].Header.Get("Tailscale-User-Name") != "" {
+		t.Errorf("a request from this machine: the service got %v", seen[1].Header)
+	}
+
+	// An app for this machine only does not exist on the network.
+	for _, p := range []string{"/_tailnet/apps/designs/", "/_tailnet/apps/designs", "/_tailnet/apps/designs/api/x", "/_tailnet/apps/none/"} {
+		if w := serve(l, http.MethodGet, p, identity); w.Code != http.StatusNotFound {
+			t.Errorf("GET %s: %d %q, want 404", p, w.Code, w.Body.String())
+		}
+	}
+	// The mark alone names no app, and no other path has the mark.
+	for _, p := range []string{"/_tailnet/apps/", "/_tailnet/apps", "/_tailnet/_t/react@1/boot.js", "/_tailnet"} {
+		if w := serve(l, http.MethodGet, p, nil); w.Code != http.StatusNotFound {
+			t.Errorf("GET %s: %d, want 404", p, w.Code)
+		}
+	}
+	if seen := backend.requests(); len(seen) != 2 {
+		t.Errorf("the service got %d requests, want 2", len(seen))
+	}
+}
+
 // listenerFiles is the bundle of the app designs: a page in web/, and the
 // Python part that its service needs.
 func listenerFiles() map[string]string {
@@ -559,6 +657,31 @@ func newListener(t *testing.T, opts ListenerOptions) (*Listener, *appServices, A
 		t.Fatal(err)
 	}
 	return NewListener(s.apps, s.art, opts), s, a
+}
+
+// networkFiles is the bundle of the app gallery: the app designs with
+// another name and with access private_network.
+func networkFiles() map[string]string {
+	out := map[string]string{}
+	for p, body := range listenerFiles() {
+		out[strings.ReplaceAll(p, "designs", "gallery")] = strings.ReplaceAll(body, "designs", "gallery")
+	}
+	out["trebi.json"] = strings.Replace(out["trebi.json"], `"access":"local"`, `"access":"private_network"`, 1)
+	return out
+}
+
+// saveNetworkApp saves the app gallery next to the app designs.
+func saveNetworkApp(t *testing.T, s *appServices) App {
+	t.Helper()
+	v, err := saveApp(s, "ws1", "run-1", "gallery", networkFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.apps.Get(context.Background(), v.ArtifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
 }
 
 // serve answers one request of l in a recorder.
