@@ -190,6 +190,15 @@ func AppStagingRoot() string { return filepath.Join(AppsDir(), ".staging") }
 // AppStagingDir is the staging folder of one save of an app.
 func AppStagingDir(name string) string { return filepath.Join(AppStagingRoot(), name) }
 
+// AppTmpDir holds the temporary files of the service of one app.
+func AppTmpDir(id string) string { return filepath.Join(AppDir(id), "tmp") }
+
+// AppLogPath is the stream log of the service of one app.
+func AppLogPath(id string) string { return filepath.Join(AppDir(id), "logs", "service.jsonl") }
+
+// AppProcessPath records the process group of the last started service of one app.
+func AppProcessPath(id string) string { return filepath.Join(AppDir(id), "process.json") }
+
 // UVCacheDir holds the package cache of uv. Only Trebi uses it.
 func UVCacheDir() string { return filepath.Join(Base(), "uv", "cache") }
 

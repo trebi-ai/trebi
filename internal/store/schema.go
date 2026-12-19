@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 107
+const SchemaVersion = 108
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -510,6 +510,8 @@ func migrations() []string {
 			updated_at        TEXT NOT NULL
 		);
 		CREATE UNIQUE INDEX apps_name ON apps(name);`,
+		// 108: a person stopped the service of an app. The stop stays across a restart of the daemon.
+		`ALTER TABLE apps ADD COLUMN stopped INTEGER NOT NULL DEFAULT 0;`,
 	}
 }
 

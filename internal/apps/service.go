@@ -34,13 +34,15 @@ type App struct {
 	Version    int    `json:"version"` // the newest saved version
 	Rev        int    `json:"rev"`     // its revision
 	// InstalledVersion and InstalledRev name the version that v<n> holds.
-	InstalledVersion int       `json:"installed_version"`
-	InstalledRev     int       `json:"installed_rev"`
-	InstallError     string    `json:"install_error,omitempty"` // the output of a failed install
-	Manifest         Manifest  `json:"manifest"`
-	Revision         int64     `json:"revision"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	InstalledVersion int    `json:"installed_version"`
+	InstalledRev     int    `json:"installed_rev"`
+	InstallError     string `json:"install_error,omitempty"` // the output of a failed install
+	// Stopped is true after a person stops the service of the app. It stays across a new version and a restart of the daemon.
+	Stopped   bool      `json:"stopped"`
+	Manifest  Manifest  `json:"manifest"`
+	Revision  int64     `json:"revision"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Options holds the limits of the service. The zero value gives the defaults.
@@ -93,7 +95,7 @@ const (
 )
 
 // appSelect reads each column of an app.
-const appSelect = `SELECT artifact_id, workspace_id, name, version, rev, installed_version, installed_rev, install_error, manifest_json,
+const appSelect = `SELECT artifact_id, workspace_id, name, version, rev, installed_version, installed_rev, install_error, stopped, manifest_json,
 	revision, created_at, updated_at FROM apps`
 
 var _ artifacts.AppHooks = (*Service)(nil)
@@ -220,6 +222,21 @@ func (s *Service) ByName(ctx context.Context, name string) (App, error) {
 		return App{}, artifacts.ErrNotFound
 	}
 	return a, err
+}
+
+// SetStopped records that a person stopped the service of an app, or that
+// the person started it again. A save keeps the column. Errors:
+// artifacts.ErrNotFound.
+func (s *Service) SetStopped(ctx context.Context, artifactID string, on bool) error {
+	res, err := s.st.DB().ExecContext(ctx, `UPDATE apps SET stopped=?, revision=revision+1, updated_at=? WHERE artifact_id=?`,
+		on, time.Now().UTC().Format(time.RFC3339Nano), artifactID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return artifacts.ErrNotFound
+	}
+	return err
 }
 
 // List returns the apps in the order name, artifact_id, and the cursor of
@@ -550,7 +567,7 @@ func badCursor() error {
 func scanApp(row scanner) (App, error) {
 	var a App
 	var manifest, created, updated string
-	err := row.Scan(&a.ArtifactID, &a.Workspace, &a.Name, &a.Version, &a.Rev, &a.InstalledVersion, &a.InstalledRev, &a.InstallError,
+	err := row.Scan(&a.ArtifactID, &a.Workspace, &a.Name, &a.Version, &a.Rev, &a.InstalledVersion, &a.InstalledRev, &a.InstallError, &a.Stopped,
 		&manifest, &a.Revision, &created, &updated)
 	if err != nil {
 		return App{}, err

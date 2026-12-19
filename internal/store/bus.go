@@ -389,6 +389,12 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "apps.listen_failed", Bus: false, Log: true},
 		{Name: "apps.network_failed", Bus: false, Log: true},
 		{Name: "apps.network_applied", Bus: false, Log: true},
+		// The state of the service of an app rides the bus. Its start, its exit, and its stops are log only.
+		{Name: "app.state", Bus: true, Log: true},
+		{Name: "app.started", Bus: false, Log: true},
+		{Name: "app.exit", Bus: false, Log: true},
+		{Name: "app.restarted", Bus: false, Log: true},
+		{Name: "app.stopped", Bus: false, Log: true},
 		{Name: "decision.made", Bus: true, Log: true},
 		// run
 		{Name: "request.created", Bus: true, Log: true},

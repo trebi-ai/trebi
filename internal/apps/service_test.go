@@ -487,6 +487,45 @@ func TestAppsList(t *testing.T) {
 	}
 }
 
+// TestSetStopped proves that a stop of a service stays on the row: a new save keeps it.
+func TestSetStopped(t *testing.T) {
+	s := newAppServices(t, true, Options{})
+	ctx := context.Background()
+	v, err := saveApp(s, "ws1", "run-1", "designs", designsFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.apps.Get(ctx, v.ArtifactID)
+	if err != nil || before.Stopped {
+		t.Fatalf("a new app: stopped %v (err %v)", before.Stopped, err)
+	}
+	if err := s.apps.SetStopped(ctx, v.ArtifactID, true); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.apps.Get(ctx, v.ArtifactID)
+	if err != nil || !after.Stopped || after.Revision != before.Revision+1 {
+		t.Fatalf("a stopped app: %+v %v", after, err)
+	}
+	if v, err = saveApp(s, "ws1", "run-1", "designs", designsFiles()); err != nil || v.N != 1 || v.Rev != 2 {
+		t.Fatalf("a new revision: %v %+v", err, v)
+	}
+	if app, err := s.apps.Get(ctx, v.ArtifactID); err != nil || !app.Stopped {
+		t.Fatalf("a new version clears the stop: stopped %v (err %v)", app.Stopped, err)
+	}
+	if list, _, err := s.apps.List(ctx, ListOpts{}); err != nil || len(list) != 1 || !list[0].Stopped {
+		t.Fatalf("the list: %+v %v", list, err)
+	}
+	if err := s.apps.SetStopped(ctx, v.ArtifactID, false); err != nil {
+		t.Fatal(err)
+	}
+	if app, err := s.apps.Get(ctx, v.ArtifactID); err != nil || app.Stopped {
+		t.Fatalf("a start: stopped %v (err %v)", app.Stopped, err)
+	}
+	if err := s.apps.SetStopped(ctx, "art_none", true); !errors.Is(err, artifacts.ErrNotFound) {
+		t.Fatalf("an app that is not there: %v, want ErrNotFound", err)
+	}
+}
+
 // TestSaveAppNoHeadRow proves that a save passes when the newest version of
 // the artifact has no row, at the stage and in the transaction.
 func TestSaveAppNoHeadRow(t *testing.T) {

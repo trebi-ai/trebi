@@ -1020,3 +1020,53 @@ func TestMigration107(t *testing.T) {
 		t.Fatalf("the apps row of a deleted artifact stays: %d (err %v)", n, err)
 	}
 }
+
+// TestMigration108 proves the stopped column of an app: an old row starts as not stopped.
+func TestMigration108(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range migrations() {
+		if baseVersion+1+i >= 108 {
+			break
+		}
+		if err := applyStep(d, baseVersion+1+i, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at)
+		VALUES ('art_1', 'ws1', 'assistant', 'art_1', 'Designs', 'app', 1, 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, manifest_json, created_at, updated_at)
+		VALUES ('art_1', 'ws1', 'designs', 1, 1, '{}', 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var stopped int
+	if err := s.DB().QueryRow(`SELECT stopped FROM apps WHERE artifact_id = 'art_1'`).Scan(&stopped); err != nil || stopped != 0 {
+		t.Fatalf("an old row: stopped %d (err %v), want 0", stopped, err)
+	}
+	if _, err := s.DB().Exec(`UPDATE apps SET stopped = 1, revision = revision + 1 WHERE artifact_id = 'art_1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB().QueryRow(`SELECT stopped, revision FROM apps WHERE artifact_id = 'art_1'`).Scan(&stopped, new(int)); err != nil || stopped != 1 {
+		t.Fatalf("a stop: stopped %d (err %v), want 1", stopped, err)
+	}
+}
