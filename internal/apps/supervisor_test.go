@@ -45,6 +45,8 @@ const (
 	modeExit0      = "exit0"
 	modeSlow       = "slow"
 	modeIgnoreTerm = "ignore-term"
+	// modeActivity writes notes of the app before it serves.
+	modeActivity = "activity"
 )
 
 // shopManifest is an app description with a service that starts on demand and reads one secret.
@@ -828,6 +830,33 @@ func TestSupervisorLogFile(t *testing.T) {
 	}
 }
 
+// TestSupervisorActivityLine proves that a note of a service on its stdout becomes one row of the activity, and that the line stays in the log of the service.
+func TestSupervisorActivityLine(t *testing.T) {
+	r := newSupRig(t, testSupOptions(), true)
+	r.uv.mode(modeActivity)
+	id := r.saveShop(t, always).ArtifactID
+	r.waitReady(t, id, 1)
+	// The log is the proof that the reader read each line: a line reaches the log before its note.
+	var lines []streamlog.Row
+	waittest.Until(t, "the log holds each line of the service", func() bool {
+		lines = logRows(t, r.sup.OpenLog(id))
+		return slices.ContainsFunc(lines, func(row streamlog.Row) bool { return row.Stream == "stdout" && row.Line == "Added sugar" })
+	})
+	rows, err := r.apps.Activity(r.ctx, id, ActivityOpts{})
+	if err != nil || len(rows) != 1 || rows[0].Kind != ActivityNote || rows[0].Actor != shopName || rows[0].Text != "Added milk" {
+		t.Fatalf("the activity of the service: %+v %v", rows, err)
+	}
+	if !slices.ContainsFunc(lines, func(row streamlog.Row) bool {
+		return row.Stream == "stdout" && row.Line == `{"activity": "Added milk"}`
+	}) {
+		t.Errorf("the note is not in the log of the service: %+v", lines)
+	}
+	evs, err := r.st.ListBus(context.Background(), 0, []string{string(ActivityNote)}, 10)
+	if err != nil || len(evs) != 1 || evs[0].ID != id || evs[0].Action != "activity" {
+		t.Fatalf("the frames of the note: %+v %v", evs, err)
+	}
+}
+
 func TestSupervisorShadow(t *testing.T) {
 	opts := testSupOptions()
 	opts.Shadow = true
@@ -1112,6 +1141,13 @@ func helperService() int {
 		return 2
 	case "ignore-term":
 		signal.Ignore(syscall.SIGTERM) //nolint:errcheck // Ignore gives no error on unix
+	case modeActivity:
+		// The first line is a note of the app. Each other line is no note.
+		fmt.Println(`{"activity": "Added milk"}`)
+		fmt.Println(`{"activity": 7}`)
+		fmt.Println(`{"activity": ""}`)
+		fmt.Println(`{"tool": "designs"}`)
+		fmt.Println("Added sugar")
 	}
 	base := os.Getenv("TREBI_APP_BASE")
 	ln, err := net.Listen("tcp", net.JoinHostPort(appHost, os.Getenv("PORT")))

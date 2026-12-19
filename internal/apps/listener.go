@@ -2,6 +2,7 @@ package apps
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -69,6 +70,9 @@ type Listener struct {
 
 	srv  *http.Server
 	addr string
+
+	// opens keeps one row of app.opened per viewer, app, and hour.
+	opens viewerOpens
 }
 
 // errorBody is the error envelope of /v1.
@@ -91,8 +95,20 @@ const (
 
 	// identityHeaders name the person that the private network sends. A
 	// request from this machine never carries them to a service.
-	identityHeaders = "Tailscale-User-Login,Tailscale-User-Name,Tailscale-User-Profile-Pic"
+	identityHeaders = loginHeader + ",Tailscale-User-Name,Tailscale-User-Profile-Pic"
 	runTokenHeader  = "X-Trebi-Run-Token"
+	// loginHeader names the viewer of a request from the private network.
+	loginHeader = "Tailscale-User-Login"
+
+	// ownerActor is the actor of the activity of a viewer on this machine: the owner.
+	ownerActor = "owner"
+	// openedText and openWindow are the row of app.opened: its text, and the time during which a viewer makes one row.
+	openedText = "Opened the app"
+	openWindow = time.Hour
+	// addressNotOpen and ruleNotInPlace say why the private network failed.
+	addressNotOpen = "the app address is not open"
+	ruleNotInPlace = "the rule of the private network is not in place"
+	ruleStillOn    = "the rule of the private network is still on"
 )
 
 // Errors of a service route. A backend returns them from Acquire.
@@ -181,7 +197,7 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	l.servePage(w, r, a, rest)
+	l.servePage(w, r, a, rest, fromNetwork)
 }
 
 // ListenAndServe binds addr and serves until Shutdown. It returns the address
@@ -239,6 +255,38 @@ func (l *Listener) NetworkStatus(ctx context.Context) TailnetStatus {
 	return l.opts.Tailnet.Status(ctx, l.addr)
 }
 
+// AppURL is the address of an app on this machine. It is "" when the listener did not bind.
+func (l *Listener) AppURL(name string) string {
+	if l.addr == "" {
+		return ""
+	}
+	return "http://" + l.addr + appBase(name)
+}
+
+// NetworkView maps the mode and the rules of the node to the view. The state is on or off when the node agrees with the mode. Else it is failed, and Error says why. A listener that is nil or that did not bind gives the state failed: no app opens.
+func (l *Listener) NetworkView(ctx context.Context, mode string) NetworkView {
+	if l == nil || l.addr == "" {
+		return NetworkView{Mode: mode, State: NetworkFailed, Error: addressNotOpen}
+	}
+	v := NetworkView{Mode: mode, Listen: l.addr}
+	st := l.NetworkStatus(ctx)
+	want := mode == config.AppsNetworkTailnet
+	switch {
+	case st.On == want && st.Error == "":
+		v.State = NetworkOff
+		if want {
+			v.State, v.Address = NetworkOn, st.URL
+		}
+	case st.Error != "":
+		v.State, v.Error = NetworkFailed, st.Error
+	case want:
+		v.State, v.Error = NetworkFailed, ruleNotInPlace
+	default:
+		v.State, v.Error = NetworkFailed, ruleStillOn
+	}
+	return v
+}
+
 // NetworkAppURL is the address of a on the private network. It is "" when
 // the network is off, or when a does not open on the network.
 func (l *Listener) NetworkAppURL(ctx context.Context, a App) string {
@@ -291,8 +339,11 @@ func (l *Listener) serveLibrary(w http.ResponseWriter, r *http.Request, rest str
 
 // servePage serves the newest version of a at rest. The empty rest is the
 // entry: the shell of a React page, or the page itself. The build of a React
-// page sits under __build/. Each other file is in the folder of the entry.
-func (l *Listener) servePage(w http.ResponseWriter, r *http.Request, a App, rest string) {
+// page sits under __build/. Each other file is in the folder of the entry. A
+// GET of the entry is the opening of the app by a viewer: it makes a row of
+// the activity. fromNetwork says that the request came from the private
+// network, so its identity headers name the viewer.
+func (l *Listener) servePage(w http.ResponseWriter, r *http.Request, a App, rest string, fromNetwork bool) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET or HEAD")
 		return
@@ -330,7 +381,63 @@ func (l *Listener) servePage(w http.ResponseWriter, r *http.Request, a App, rest
 	h.Set("Cache-Control", "no-cache")
 	h.Set("ETag", `"`+f.SHA256+`"`)
 	h.Set("Content-Type", f.MIME)
+	if rest == "" && r.Method == http.MethodGet {
+		l.recordOpen(r, a, fromNetwork)
+	}
 	http.ServeContent(w, r, path.Base(p), time.Time{}, content)
+}
+
+// recordOpen writes one row of app.opened for the viewer of a. A viewer makes one row per app per hour. A record error is logged and does not fail the page.
+func (l *Listener) recordOpen(r *http.Request, a App, fromNetwork bool) {
+	if l.apps == nil {
+		return
+	}
+	actor := ownerActor
+	if fromNetwork {
+		actor = cmp.Or(r.Header.Get(loginHeader), ownerActor)
+	}
+	key := a.ArtifactID + "|" + actor
+	if !l.opens.take(key, time.Now()) {
+		return
+	}
+	if err := l.apps.RecordActivity(r.Context(), a.ArtifactID, Activity{Kind: ActivityOpened, Actor: actor, Text: openedText}, nil); err != nil {
+		l.opens.undo(key)
+		if r.Context().Err() == nil {
+			l.log.WarnContext(r.Context(), "app opened", "artifact_id", a.ArtifactID, "err", err)
+		}
+	}
+}
+
+// viewerOpens is the time of the last row of app.opened of each viewer of each app. A viewer makes a new row an hour after the last one.
+type viewerOpens struct {
+	mu       sync.Mutex
+	lastOpen map[string]time.Time
+}
+
+// take reports whether a row is due for key, and counts it. The keys of an hour ago go.
+func (o *viewerOpens) take(key string, now time.Time) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for k, t := range o.lastOpen {
+		if now.Sub(t) >= openWindow {
+			delete(o.lastOpen, k)
+		}
+	}
+	if now.Sub(o.lastOpen[key]) < openWindow {
+		return false
+	}
+	if o.lastOpen == nil {
+		o.lastOpen = map[string]time.Time{}
+	}
+	o.lastOpen[key] = now
+	return true
+}
+
+// undo forgets the row of key, so that the next opening tries again.
+func (o *viewerOpens) undo(key string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(o.lastOpen, key)
 }
 
 // serveData serves the file rel of the data folder of a, read only. rel is

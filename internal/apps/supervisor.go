@@ -114,6 +114,8 @@ type Supervisor struct {
 	log     *slog.Logger
 	client  *http.Client   // the health checks
 	wg      sync.WaitGroup // the run loops and the readers of their output
+	// notes limits the notes of the services that become rows of the activity.
+	notes noteLimit
 
 	// mu guards each field below it. A lock order exists in one place only: reserve holds the mu of a proc and then takes mu.
 	mu       sync.Mutex
@@ -170,12 +172,13 @@ type runner struct {
 	waited  chan error // holds one value: the error of Wait
 }
 
-// output is where the lines of a service go: its stream log, and a buffer that keeps the start of the output for a probe.
+// output is where the lines of a service go: its stream log, and a buffer that keeps the start of the output for a probe. note reads each line of the stdout after the log: a note of the app becomes a row of the activity.
 type output struct {
 	mu   sync.Mutex
 	log  streamlog.File // the zero value writes no log
 	buf  bytes.Buffer   // empty when keep is 0
 	keep int
+	note func(ctx context.Context, line string)
 	wg   sync.WaitGroup // the readers of stdout and of stderr
 }
 
@@ -602,6 +605,17 @@ func (s *Supervisor) Probe(ctx context.Context, dir string, a App) ([]byte, erro
 	return out, fmt.Errorf("%w: %s\n%s", ErrAppCrashed, why, out)
 }
 
+// note records a note of the service of a as a row of the activity: a line of its stdout that is a JSON object with a string field activity. An app writes at most 60 notes an hour; an extra note stays in the log of the service. The actor is the app.
+func (s *Supervisor) note(ctx context.Context, a App, line string) {
+	text := noteLine(line)
+	if text == "" || !s.notes.allow(a.ArtifactID, time.Now()) {
+		return
+	}
+	if err := s.apps.RecordActivity(ctx, a.ArtifactID, Activity{Kind: ActivityNote, Actor: a.Name, Text: text}, nil); err != nil && ctx.Err() == nil {
+		s.log.WarnContext(ctx, "app activity", "artifact_id", a.ArtifactID, "err", err)
+	}
+}
+
 // withDefaults fills the limits that are not set.
 func (o SupervisorOptions) withDefaults() SupervisorOptions {
 	if o.StartWait <= 0 {
@@ -685,8 +699,8 @@ func (p *proc) name() string {
 	return p.app.Name
 }
 
-// lines copies the lines of one stream of the service to its output. The goroutine ends at EOF, or when Wait closes the pipe.
-func (o *output) lines(r io.Reader, stream string) {
+// lines copies the lines of one stream of the service to its output. The goroutine ends at EOF, or when Wait closes the pipe. ctx is the lifetime of the run: it bounds the note of a line.
+func (o *output) lines(ctx context.Context, r io.Reader, stream string) {
 	o.wg.Add(1)
 	go func() {
 		defer o.wg.Done()
@@ -701,7 +715,11 @@ func (o *output) lines(r io.Reader, stream string) {
 				continue
 			}
 			if len(line) > 0 {
-				o.append(stream, strings.TrimRight(string(line), "\r\n"))
+				text := strings.TrimRight(string(line), "\r\n")
+				o.append(stream, text)
+				if o.note != nil && stream == "stdout" {
+					o.note(ctx, text)
+				}
 			}
 			line = line[:0]
 			if err != nil {
@@ -930,9 +948,10 @@ func (s *Supervisor) startRunner(ctx context.Context, a App, dir string, env []s
 		if m, err := procgroup.MarkOf(ctx, cmd); err == nil {
 			_ = procgroup.MarkFile(home.AppProcessPath(a.ArtifactID)).Save(m) //nolint:errcheck // without the record, only the boot sweep of this group is lost
 		}
+		r.out.note = func(ctx context.Context, line string) { s.note(ctx, a, line) }
 	}
-	r.out.lines(stdout, "stdout")
-	r.out.lines(stderr, "stderr")
+	r.out.lines(ctx, stdout, "stdout")
+	r.out.lines(ctx, stderr, "stderr")
 	go func() { r.waited <- cmd.Wait() }() // ends when the process ends
 	return r, nil
 }

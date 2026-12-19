@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -624,6 +625,141 @@ func TestListenerNetworkMark(t *testing.T) {
 	}
 	if seen := backend.requests(); len(seen) != 2 {
 		t.Errorf("the service got %d requests, want 2", len(seen))
+	}
+}
+
+// TestListenerRecordsOpen proves the row of app.opened: one row per viewer, app, and hour, with the login of a viewer from the private network.
+func TestListenerRecordsOpen(t *testing.T) {
+	l, s, designs := newListener(t, ListenerOptions{})
+	gallery := saveNetworkApp(t, s)
+	ctx := context.Background()
+	activity := func(id string) []Activity {
+		t.Helper()
+		rows, err := s.apps.Activity(ctx, id, ActivityOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+
+	// Two openings by one viewer in one hour make one row.
+	for range 2 {
+		if w := serve(l, http.MethodGet, "/apps/designs/", nil); w.Code != http.StatusOK {
+			t.Fatalf("the entry: %d %q", w.Code, w.Body.String())
+		}
+	}
+	if rows := activity(designs.ArtifactID); len(rows) != 1 || rows[0].Kind != ActivityOpened || rows[0].Actor != ownerActor || rows[0].Text != openedText {
+		t.Fatalf("two openings by one viewer: %+v", rows)
+	}
+	// A file of the page and a HEAD are not an opening.
+	if w := serve(l, http.MethodGet, "/apps/designs/app.js", nil); w.Code != http.StatusOK {
+		t.Fatalf("a file of the page: %d", w.Code)
+	}
+	if w := serve(l, http.MethodHead, "/apps/designs/", nil); w.Code != http.StatusOK {
+		t.Fatalf("a HEAD of the entry: %d", w.Code)
+	}
+	if rows := activity(designs.ArtifactID); len(rows) != 1 {
+		t.Fatalf("a file and a HEAD made a row: %+v", rows)
+	}
+
+	// A viewer from the private network is the login of the request. A second viewer makes a second row.
+	identity := http.Header{"Tailscale-User-Login": {"emma@example.com"}}
+	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery/", identity); w.Code != http.StatusOK {
+		t.Fatalf("the entry from the network: %d %q", w.Code, w.Body.String())
+	}
+	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery/", nil); w.Code != http.StatusOK {
+		t.Fatalf("the entry from the network with no login: %d", w.Code)
+	}
+	// The list is newest first: the owner came last.
+	rows := activity(gallery.ArtifactID)
+	if len(rows) != 2 || rows[0].Kind != ActivityOpened || rows[0].Actor != ownerActor || rows[1].Actor != "emma@example.com" {
+		t.Fatalf("two viewers of the app on the network: %+v", rows)
+	}
+	// A request from this machine is the owner, also when it carries the header of a login.
+	if w := serve(l, http.MethodGet, "/apps/gallery/", identity); w.Code != http.StatusOK {
+		t.Fatalf("the entry from this machine: %d", w.Code)
+	}
+	if rows := activity(gallery.ArtifactID); len(rows) != 2 {
+		t.Fatalf("the owner made a second row in the hour: %+v", rows)
+	}
+
+	// Each row is one thin frame on the bus.
+	evs, err := s.st.ListBus(ctx, 0, []string{string(ActivityOpened)}, 10)
+	if err != nil || len(evs) != 3 {
+		t.Fatalf("the frames of the openings: %+v %v", evs, err)
+	}
+	for _, ev := range evs {
+		if ev.Entity != "app" || ev.Action != "opened" || (ev.ID != designs.ArtifactID && ev.ID != gallery.ArtifactID) {
+			t.Errorf("the frame of an opening: %+v", ev)
+		}
+	}
+}
+
+// TestListenerNetworkView proves the view of the private network: its state for each mode, the cause of a failure, and the address when the network is on.
+func TestListenerNetworkView(t *testing.T) {
+	f := newFakeTailscale(t)
+	l, _, _ := newListener(t, ListenerOptions{Tailnet: NewTailnet(f.dir)})
+	ctx := context.Background()
+	// With no bound address, no app opens and no app has an address.
+	unbound := NetworkView{Mode: config.AppsNetworkOff, State: NetworkFailed, Error: addressNotOpen}
+	if got := l.NetworkView(ctx, config.AppsNetworkOff); got != unbound {
+		t.Fatalf("a listener that did not bind: %+v", got)
+	}
+	if got := l.AppURL("designs"); got != "" {
+		t.Fatalf("the address with no bound listener: %q", got)
+	}
+	var none *Listener
+	if got := none.NetworkView(ctx, config.AppsNetworkTailnet); got != (NetworkView{Mode: config.AppsNetworkTailnet, State: NetworkFailed, Error: addressNotOpen}) {
+		t.Fatalf("a nil listener: %+v", got)
+	}
+
+	addr, err := l.ListenAndServe("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), waittest.D(5*time.Second))
+		defer cancel()
+		_ = l.Shutdown(ctx)
+	})
+	if got, want := l.AppURL("designs"), "http://"+addr+"/apps/designs/"; got != want {
+		t.Fatalf("AppURL = %q, want %q", got, want)
+	}
+	// The node has no rule. The mode off is off, and the mode tailnet fails.
+	f.answer(t, "serve.json", "null")
+	if got := l.NetworkView(ctx, config.AppsNetworkOff); got != (NetworkView{Mode: config.AppsNetworkOff, Listen: addr, State: NetworkOff}) {
+		t.Fatalf("the mode off with no rule: %+v", got)
+	}
+	if got := l.NetworkView(ctx, config.AppsNetworkTailnet); got != (NetworkView{Mode: config.AppsNetworkTailnet, Listen: addr, State: NetworkFailed, Error: ruleNotInPlace}) {
+		t.Fatalf("the mode tailnet with no rule: %+v", got)
+	}
+	// A view has the mode, the address that bound, the state, and the error only when one is there.
+	raw, _ := json.Marshal(l.NetworkView(ctx, config.AppsNetworkOff))
+	if string(raw) != `{"mode":"off","listen":`+strconv.Quote(addr)+`,"address":"","state":"off"}` {
+		t.Fatalf("the view on the wire: %s", raw)
+	}
+
+	// An apply that fails leaves its cause on the view.
+	f.answer(t, "exit", "1")
+	err = l.ApplyNetwork(ctx, config.AppsNetworkTailnet)
+	if err == nil {
+		t.Fatal("an apply with a program that fails gave no error")
+	}
+	if got := l.NetworkView(ctx, config.AppsNetworkTailnet); got.State != NetworkFailed || got.Error != err.Error() {
+		t.Fatalf("the view after a failed apply: %+v, want the error %q", got, err)
+	}
+	// The rule is on: the mode tailnet is on, with the address of the apps. The mode off fails while the rule stays.
+	f.answer(t, "exit", "0")
+	f.answer(t, "serve.json", serveStatus(addr))
+	f.answer(t, "node.json", nodeStatus)
+	if err := l.ApplyNetwork(ctx, config.AppsNetworkTailnet); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := l.NetworkView(ctx, config.AppsNetworkTailnet), (NetworkView{Mode: config.AppsNetworkTailnet, Listen: addr, Address: networkAddress, State: NetworkOn}); got != want {
+		t.Fatalf("the mode tailnet with the rule on: %+v, want %+v", got, want)
+	}
+	if got := l.NetworkView(ctx, config.AppsNetworkOff); got != (NetworkView{Mode: config.AppsNetworkOff, Listen: addr, State: NetworkFailed, Error: ruleStillOn}) {
+		t.Fatalf("the mode off while the rule is on: %+v", got)
 	}
 }
 
