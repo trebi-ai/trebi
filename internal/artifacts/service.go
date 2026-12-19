@@ -361,6 +361,9 @@ type PutOpts struct {
 	// OneFile is the one-file shorthand: the artifact must hold at most one
 	// file, and a file with no Path takes the path of the current entry.
 	OneFile bool
+	// NewVersion saves a new version, also when the session of the writer is
+	// open. A restore of an app sets it: the version that it replaces stays.
+	NewVersion bool
 	// photos are the card photos of a report that Put downloaded, by URL.
 	photos map[string]staged
 	// app is the app stage of this save. Put sets it before the transaction.
@@ -1302,7 +1305,7 @@ func (s *Service) insert(ctx context.Context, o PutOpts, in []staged) (Version, 
 		if err != nil {
 			return err
 		}
-		inPlace := cur != nil && h != nil && h.open(o.Origin, now, s.cfg.SessionGap)
+		inPlace := !o.NewVersion && cur != nil && h != nil && h.open(o.Origin, now, s.cfg.SessionGap)
 		a = nextArtifact(cur, o, b.kind, inPlace)
 		a.DatasetCount, refresh = b.datasets, b.refresh
 		was := a.LatestVersion

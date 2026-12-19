@@ -57,11 +57,12 @@ type ListOpts struct {
 	Limit     int
 }
 
-// VersionFiles reads the files of a saved version from the artifact store.
-// *artifacts.Service implements it.
+// VersionFiles reads the files of a saved version from the artifact store, reads an artifact, and saves a version. *artifacts.Service implements it.
 type VersionFiles interface {
 	Files(ctx context.Context, id string, n int) ([]core.File, error)
 	OpenFile(ctx context.Context, id string, n int, p string) (io.ReadCloser, core.File, error)
+	Get(ctx context.Context, id string) (artifacts.Artifact, error)
+	Put(ctx context.Context, o artifacts.PutOpts) (artifacts.Version, error)
 }
 
 // Service owns the rows of the apps table, the install of each version, the

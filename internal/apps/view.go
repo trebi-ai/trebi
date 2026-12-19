@@ -1,0 +1,382 @@
+package apps
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	core "github.com/trebi-ai/trebi-artifacts"
+	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/home"
+)
+
+// Level says what an app has: a page, a page with tools, or a page with a service.
+type Level string
+
+// The levels of an app.
+const (
+	LevelPage    Level = "page"
+	LevelTool    Level = "tool"
+	LevelService Level = "service"
+)
+
+// Level is the level of the app: its service, else its tools, else its page.
+func (m Manifest) Level() Level {
+	switch {
+	case m.Service != nil:
+		return LevelService
+	case len(m.Tools) > 0:
+		return LevelTool
+	}
+	return LevelPage
+}
+
+// ServiceInfo is the service of an app: the fields of its description, and the live state of its process.
+type ServiceInfo struct {
+	Start     string     `json:"start"`
+	IdleStop  string     `json:"idle_stop,omitempty"`
+	Restart   string     `json:"restart"`
+	Health    string     `json:"health,omitempty"`
+	Port      int        `json:"port,omitempty"`
+	StartedAt *time.Time `json:"started_at,omitempty"`
+	Restarts  int        `json:"restarts"`
+}
+
+// AgentRef is one agent that uses an app.
+type AgentRef struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Owner bool   `json:"owner"`
+}
+
+// View is an app as the pages and the tools read it: its artifact, its level, and the live state of its service. The service sets no address: the listener knows the address that bound.
+type View struct {
+	ID           string       `json:"id"`
+	Workspace    string       `json:"workspace"`
+	Name         string       `json:"name"`
+	Title        string       `json:"title"`
+	Description  string       `json:"description"`
+	OwnerKind    string       `json:"owner_kind"`
+	OwnerID      string       `json:"owner_id"`
+	OwnerName    string       `json:"owner_name"`
+	Version      int          `json:"version"`
+	Level        Level        `json:"level"`
+	State        State        `json:"state"`
+	Reason       Reason       `json:"reason"`
+	Access       Access       `json:"access"`
+	URL          string       `json:"url"`
+	NetworkURL   string       `json:"network_url"`
+	Runtime      string       `json:"runtime"`
+	Tools        []Tool       `json:"tools"`
+	Service      *ServiceInfo `json:"service"`
+	Skill        string       `json:"skill"`
+	Agents       []AgentRef   `json:"agents"`
+	InstallError string       `json:"install_error"`
+	Revision     int64        `json:"revision"`
+	UpdatedAt    time.Time    `json:"updated_at"`
+}
+
+// NetworkState is the state of the private network for the apps.
+type NetworkState string
+
+// The states of the private network for the apps.
+const (
+	// NetworkOn: the rule is in place and points at the listener.
+	NetworkOn NetworkState = "on"
+	// NetworkOff: the mode is off and no rule is on the node.
+	NetworkOff NetworkState = "off"
+	// NetworkFailed: the node does not agree with the mode, or the app address did not bind. Error says why.
+	NetworkFailed NetworkState = "failed"
+)
+
+// NetworkView is the private network for the apps, as the pages read it. Address is the address of the apps on the network; it is "" unless the state is on.
+type NetworkView struct {
+	Mode    string       `json:"mode"`
+	Listen  string       `json:"listen"`
+	Address string       `json:"address"`
+	State   NetworkState `json:"state"`
+	Error   string       `json:"error,omitempty"`
+}
+
+// DataEntry is one entry of the data folder of an app.
+type DataEntry struct {
+	Path       string    `json:"path"`
+	Dir        bool      `json:"dir"`
+	SizeBytes  int64     `json:"size_bytes"`
+	ModifiedAt time.Time `json:"modified_at"`
+}
+
+// Limits of the view.
+const (
+	defaultLogLines = 200
+	maxLogLines     = 5000
+)
+
+// Views lists the apps in the order of List, each with its artifact and its state. Errors: as List.
+func (s *Service) Views(ctx context.Context, o ListOpts) ([]View, string, error) {
+	rows, next, err := s.List(ctx, o)
+	if err != nil {
+		return nil, "", err
+	}
+	out := make([]View, 0, len(rows))
+	for _, row := range rows {
+		a, err := s.artifact(ctx, row.ArtifactID)
+		if err != nil {
+			return nil, "", err
+		}
+		v, err := s.view(ctx, a, row)
+		if err != nil {
+			return nil, "", err
+		}
+		out = append(out, v)
+	}
+	return out, next, nil
+}
+
+// View gives one app. Errors: artifacts.ErrNotFound when the artifact has no apps row.
+func (s *Service) View(ctx context.Context, id string) (View, error) {
+	row, err := s.Get(ctx, id)
+	if err != nil {
+		return View{}, err
+	}
+	a, err := s.artifact(ctx, id)
+	if err != nil {
+		return View{}, err
+	}
+	return s.view(ctx, a, row)
+}
+
+// Start starts the service of an app as a person asks, and gives the view. Errors: ErrNoService, ErrNeedsApproval, ErrAppStopped, artifacts.ErrNotFound.
+func (s *Service) Start(ctx context.Context, id string) (View, error) {
+	return s.control(ctx, id, (*Supervisor).Start)
+}
+
+// Stop stops the service of an app as a person asks. The stop stays across a restart of the daemon. Errors: ErrNoService, artifacts.ErrNotFound.
+func (s *Service) Stop(ctx context.Context, id string) (View, error) {
+	return s.control(ctx, id, (*Supervisor).Stop)
+}
+
+// Restart stops the service of an app and starts it again. Errors: as Start.
+func (s *Service) Restart(ctx context.Context, id string) (View, error) {
+	return s.control(ctx, id, (*Supervisor).Restart)
+}
+
+// Logs gives the last lines of the stream log of a service, as its raw rows. lines defaults to 200 and is at most 5000. Errors: ErrNoService, artifacts.ErrNotFound.
+func (s *Service) Logs(ctx context.Context, id string, lines int) ([]string, error) {
+	a, err := s.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if s.sup == nil || a.Manifest.Service == nil {
+		return nil, ErrNoService
+	}
+	if lines <= 0 {
+		lines = defaultLogLines
+	}
+	rd := s.sup.OpenLog(id)
+	defer rd.Close()
+	out, err := rd.Tail(min(lines, maxLogLines))
+	if err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = []string{}
+	}
+	return out, nil
+}
+
+// Restore saves the files of version n as a new version of the app, with the note "Back to version n". The data folder does not change. The save runs the hooks of any save: the stage, the row, and the activate. Errors: artifacts.ErrNotFound when the app or the version is not there; *artifacts.InvalidError on the field version when n is the newest version or is below 1; the errors of the save.
+func (s *Service) Restore(ctx context.Context, id string, n int, origin artifacts.Origin) (View, error) {
+	row, err := s.Get(ctx, id)
+	if err != nil {
+		return View{}, err
+	}
+	a, err := s.artifact(ctx, id)
+	if err != nil {
+		return View{}, err
+	}
+	if n < 1 {
+		return View{}, &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: "version", Message: "must be a number from 1"}}}
+	}
+	if n == a.LatestVersion {
+		return View{}, &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: "version", Message: fmt.Sprintf("is the newest version; give a version below %d", n)}}}
+	}
+	files, err := s.versionFiles(ctx, id, n)
+	if err != nil {
+		return View{}, err
+	}
+	latest := a.LatestVersion
+	if _, err := s.files.Put(ctx, artifacts.PutOpts{Workspace: row.Workspace, ArtifactID: id, Mode: artifacts.SaveReplace,
+		Files: files, Note: fmt.Sprintf("Back to version %d", n), Origin: origin, Base: &latest, NewVersion: true}); err != nil {
+		return View{}, err
+	}
+	return s.View(ctx, id)
+}
+
+// Data opens a path of the data folder of an app, through the folder itself, so a link cannot leave it. A folder gives its entries of one level, by name. A file gives an open file; the caller closes it. Errors: artifacts.ErrNotFound when the app or the path is not there; *artifacts.InvalidError on the field path for a path that is not a clean relative path, or that the folder refuses.
+func (s *Service) Data(ctx context.Context, id, rel string) ([]DataEntry, *os.File, error) {
+	if _, err := s.Get(ctx, id); err != nil {
+		return nil, nil, err
+	}
+	if rel != "" && !cleanPath(rel) {
+		return nil, nil, &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: "path", Message: fmt.Sprintf("%q must be a clean relative path", rel)}}}
+	}
+	root, err := os.OpenRoot(home.AppDataDir(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, artifacts.ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+	name := cmp.Or(rel, ".")
+	f, err := root.Open(name)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return nil, nil, artifacts.ErrNotFound
+	}
+	if err != nil {
+		// The folder refuses a link that leaves it. The error names the path.
+		return nil, nil, &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: "path", Message: err.Error()}}}
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		_ = f.Close() // the listing ends here; nothing is open after
+		return nil, nil, err
+	}
+	if !fi.IsDir() {
+		return nil, f, nil
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]DataEntry, 0, len(entries))
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			return nil, nil, err
+		}
+		out = append(out, DataEntry{Path: path.Join(rel, e.Name()), Dir: e.IsDir(), SizeBytes: info.Size(), ModifiedAt: info.ModTime()})
+	}
+	slices.SortFunc(out, func(a, b DataEntry) int { return strings.Compare(a.Path, b.Path) })
+	return out, nil, nil
+}
+
+// control calls one control of the supervisor on the service of an app, then gives the view. With no supervisor, no service runs.
+func (s *Service) control(ctx context.Context, id string, call func(*Supervisor, context.Context, string) error) (View, error) {
+	if _, err := s.Get(ctx, id); err != nil {
+		return View{}, err
+	}
+	if s.sup == nil {
+		return View{}, ErrNoService
+	}
+	if err := call(s.sup, ctx, id); err != nil {
+		return View{}, err
+	}
+	return s.View(ctx, id)
+}
+
+// view maps an app and its artifact to the view. A nil supervisor gives ready for an app with no service, and stopped for an app with a service.
+func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App) (View, error) {
+	m := row.Manifest
+	v := View{ID: a.ID, Workspace: a.Workspace, Name: row.Name, Title: m.Title, Description: m.Description,
+		OwnerKind: a.OwnerKind, OwnerID: a.OwnerID, Version: row.Version, Level: m.Level(), Access: m.Access,
+		Tools: []Tool{}, Agents: []AgentRef{}, InstallError: row.InstallError, Revision: row.Revision, UpdatedAt: row.UpdatedAt}
+	if tools := m.Tools; len(tools) > 0 {
+		v.Tools = slices.Clone(tools)
+	}
+	if p := m.python(); p != "" {
+		v.Runtime = "uv " + p
+	}
+	st := Status{State: StateReady}
+	if m.Service != nil {
+		st.State = StateStopped
+	}
+	if s.sup != nil {
+		st = s.sup.Status(a.ID)
+	}
+	v.State, v.Reason = st.State, st.Reason
+	if svc := m.Service; svc != nil {
+		v.Service = &ServiceInfo{Start: string(svc.Start), Restart: string(svc.Restart), Health: svc.Health,
+			Port: st.Port, StartedAt: st.StartedAt, Restarts: st.Restarts}
+		if svc.IdleStop != 0 {
+			v.Service.IdleStop = time.Duration(svc.IdleStop).String()
+		}
+	}
+	v.OwnerName = s.ownerName(ctx, a.OwnerID)
+	if a.OwnerKind == artifacts.OwnerAgent && a.OwnerID != "" {
+		v.Agents = append(v.Agents, AgentRef{ID: a.OwnerID, Name: v.OwnerName, Owner: true})
+	}
+	v.Skill = s.skillFolder(ctx, a.ID, row.Version, m)
+	return v, nil
+}
+
+// ownerName is the name of the job or the agent that owns an artifact. An owner that is gone gives "".
+func (s *Service) ownerName(ctx context.Context, id string) string {
+	if id == "" {
+		return ""
+	}
+	var name string
+	if err := s.st.DB().QueryRowContext(ctx, `SELECT name FROM job_index WHERE id=?`, id).Scan(&name); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		s.log.WarnContext(ctx, "app owner name", "owner_id", id, "err", err)
+		return ""
+	}
+	return name
+}
+
+// skillFolder is the skill folder of the manifest when the bundle of version n holds its SKILL.md, else "".
+func (s *Service) skillFolder(ctx context.Context, id string, n int, m Manifest) string {
+	folder := strings.TrimSuffix(m.Skill, "/")
+	if folder == "" {
+		return ""
+	}
+	files, err := s.files.Files(ctx, id, n)
+	if err != nil {
+		s.log.WarnContext(ctx, "app skill folder", "artifact_id", id, "err", err)
+		return ""
+	}
+	if slices.ContainsFunc(files, func(f core.File) bool { return f.Path == folder+"/"+skillFile }) {
+		return m.Skill
+	}
+	return ""
+}
+
+// artifact reads the artifact of an app. Errors: artifacts.ErrNotFound.
+func (s *Service) artifact(ctx context.Context, id string) (artifacts.Artifact, error) {
+	if s.files == nil {
+		return artifacts.Artifact{}, fmt.Errorf("app %s: the service reads no artifacts", id)
+	}
+	return s.files.Get(ctx, id)
+}
+
+// versionFiles reads each file of version n of an artifact into memory. A restore saves them again.
+func (s *Service) versionFiles(ctx context.Context, id string, n int) ([]artifacts.FileInput, error) {
+	files, err := s.files.Files(ctx, id, n)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]artifacts.FileInput, 0, len(files))
+	for _, f := range files {
+		rc, _, err := s.files.OpenFile(ctx, id, n, f.Path)
+		if err != nil {
+			return nil, err
+		}
+		data, err := io.ReadAll(rc)
+		if err = errors.Join(err, rc.Close()); err != nil {
+			return nil, fmt.Errorf("read %s of version %d: %w", f.Path, n, err)
+		}
+		out = append(out, artifacts.FileInput{Path: f.Path, Data: data})
+	}
+	return out, nil
+}
