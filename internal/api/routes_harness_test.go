@@ -76,6 +76,67 @@ func TestHarnessListAuthFields(t *testing.T) {
 	}
 }
 
+// TestHarnessRowCodexMachineService covers the base codex in shared mode: its
+// row has the service of the user config, and such a run reports no usage.
+func TestHarnessRowCodexMachineService(t *testing.T) {
+	_, base := startTestServer(t)
+	codexHome := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHome)
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := func() map[string]map[string]any {
+		code, body, _ := doJSON(t, "GET", base+"/v1/harnesses", nil)
+		if code != 200 {
+			t.Fatalf("%d %v", code, body)
+		}
+		out := map[string]map[string]any{}
+		list, _ := body["harnesses"].([]any)
+		for _, h := range list {
+			m, _ := h.(map[string]any)
+			out[m["name"].(string)] = m
+		}
+		return out
+	}
+
+	write("model_provider = \"ZAI\"\nmodel = \"glm-5.4\"\n\n[model_providers.ZAI]\nname = \"ZAI\"\nbase_url = \"https://api.z.ai/codex\"\n")
+	r := rows()
+	svc, _ := r["codex"]["service"].(map[string]any)
+	if svc["id"] != "ZAI" || svc["label"] != "ZAI" || svc["address"] != "https://api.z.ai/codex" || svc["model"] != "glm-5.4" {
+		t.Fatalf("service: %v", r["codex"]["service"])
+	}
+	if r["codex"]["reports_usage"] != false {
+		t.Fatalf("reports_usage: %v", r["codex"]["reports_usage"])
+	}
+	// Every row has the key. Only the base codex has a service.
+	for name, row := range r {
+		if _, ok := row["service"]; !ok {
+			t.Fatalf("%s has no service key: %v", name, row)
+		}
+		if name != "codex" && row["service"] != nil {
+			t.Errorf("%s has a service: %v", name, row["service"])
+		}
+	}
+
+	write("model_provider = \"openai\"\nmodel = \"gpt-5.5\"\n")
+	if r = rows(); r["codex"]["service"] != nil {
+		t.Fatalf("OpenAI: %v", r["codex"]["service"])
+	}
+
+	// A separate codex has its own login and its own folder: no service.
+	write("model_provider = \"ZAI\"\nmodel = \"glm-5.4\"\n")
+	code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/codex", map[string]any{"auth_mode": "separate"})
+	if code != 200 {
+		t.Fatalf("%d %v", code, body)
+	}
+	if body["service"] != nil || body["reports_usage"] != true {
+		t.Fatalf("separate codex: service %v, reports_usage %v", body["service"], body["reports_usage"])
+	}
+}
+
 func TestHarnessLocalOnlyRefusal(t *testing.T) {
 	_, base := startTestServer(t)
 	code, body, _ := doJSON(t, "POST", base+"/v1/harnesses/cursor/login", map[string]any{})

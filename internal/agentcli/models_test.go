@@ -7,7 +7,10 @@ import (
 	"reflect"
 	"testing"
 
+	config "github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/hometest"
 )
 
 // Fixtures are verbatim CLI output captured from the installed binaries.
@@ -219,9 +222,8 @@ func TestHarnessConfigDefault(t *testing.T) {
 	home.SetBase(base)
 	t.Cleanup(func() { home.SetBase("") })
 
-	write := func(rel, body string) {
+	write := func(path, body string) {
 		t.Helper()
-		path := filepath.Join(base, rel)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -229,36 +231,110 @@ func TestHarnessConfigDefault(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("visor/harness/claude/settings.json", `{"model": "opus[1m]"}`)
-	write("visor/harness/pi/settings.json", `{"defaultProvider": "xai", "defaultModel": "grok-4.5"}`)
-	write("visor/harness/grok/config.toml", "[models]\ndefault = \"grok-composer-2.5-fast\"\n")
-	write("visor/harness/opencode/opencode.json", `{"model": "xai/grok-4.6"}`)
-	write("visor/harness/cursor/cli-config.json", `{"model": {"modelId": "grok-4.6"}}`)
+	dir := func(name string) string { return filepath.Join(base, "visor", "harness", name) }
+	write(filepath.Join(dir("claude"), "settings.json"), `{"model": "opus[1m]"}`)
+	write(filepath.Join(dir("claude-alt"), "settings.json"), `{"model": "haiku"}`)
+	write(filepath.Join(dir("pi"), "settings.json"), `{"defaultProvider": "xai", "defaultModel": "grok-4.5"}`)
+	write(filepath.Join(dir("grok"), "config.toml"), "[models]\ndefault = \"grok-composer-2.5-fast\"\n")
+	write(filepath.Join(dir("opencode"), "opencode.json"), `{"model": "xai/grok-4.6"}`)
+	write(filepath.Join(dir("cursor"), "cli-config.json"), `{"model": {"modelId": "grok-4.6"}}`)
+	write(filepath.Join(dir("codex"), "config.toml"), "model = \"own-model\"\nmodel_reasoning_effort = \"high\"\n")
 
-	codexDir := t.TempDir()
-	if err := os.WriteFile(
-		filepath.Join(codexDir, "config.toml"),
-		[]byte("model_provider = \"ZAI\"\nmodel = \"glm-5.3-Flash\"\n"),
-		0o644,
-	); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CODEX_HOME", codexDir)
+	codexHome := t.TempDir()
+	write(filepath.Join(codexHome, "config.toml"), "model_provider = \"ZAI\"\nmodel = \"glm-5.3-Flash\"\nmodel_reasoning_effort = \"low\"\n")
+	t.Setenv("CODEX_HOME", codexHome)
 
-	cases := map[string]string{
-		"claude":   "opus[1m]",
-		"codex":    "glm-5.3-Flash",
-		"grok":     "grok-composer-2.5-fast",
-		"opencode": "xai/grok-4.6",
-		"cursor":   "grok-4.6",
-		"pi":       "xai/grok-4.5",
-		"copilot":  "",
-		"gemini":   "",
+	shared := &config.Config{}
+	separate := &config.Config{}
+	separate.Tools.SetPin("codex", &config.ToolPin{Auth: harness.AuthModeSeparate})
+	for _, cfg := range []*config.Config{shared, separate} {
+		cfg.Tools.SetPin("claude-alt", &config.ToolPin{Base: Claude})
 	}
-	for name, want := range cases {
-		if got := harnessConfigDefault(name); got != want {
+
+	// A shared codex reads CODEX_HOME. A variant reads its own folder.
+	for name, want := range map[string]string{
+		"claude": "opus[1m]", "claude-alt": "haiku", "codex": "glm-5.3-Flash",
+		"grok": "grok-composer-2.5-fast", "opencode": "xai/grok-4.6", "cursor": "grok-4.6",
+		"pi": "xai/grok-4.5", "copilot": "", "gemini": "",
+	} {
+		if got := harnessConfigDefault(shared, name); got != want {
 			t.Errorf("%s: got %q want %q", name, got, want)
 		}
+	}
+	// A separate codex reads its harness folder.
+	if got := harnessConfigDefault(separate, "codex"); got != "own-model" {
+		t.Errorf("separate codex: got %q", got)
+	}
+	// The effort default comes from the same folder.
+	for _, tc := range []struct {
+		cfg  *config.Config
+		name string
+		want string
+	}{
+		{shared, "codex", "low"},
+		{separate, "codex", "high"},
+		{shared, "claude-alt", ""},
+	} {
+		if got := effortDefault(tc.cfg, tc.name); got != tc.want {
+			t.Errorf("effort %s: got %q want %q", tc.name, got, tc.want)
+		}
+	}
+
+	// With no CODEX_HOME, a shared codex reads the user folder.
+	t.Setenv("CODEX_HOME", "")
+	if hometest.Dir() == "" {
+		return // the run is not isolated, and the user folder is the real one
+	}
+	userCfg := filepath.Join(harness.UserHome(), ".codex", "config.toml")
+	write(userCfg, "model = \"user-model\"\n")
+	t.Cleanup(func() { _ = os.Remove(userCfg) })
+	if got := harnessConfigDefault(shared, "codex"); got != "user-model" {
+		t.Errorf("user folder: got %q", got)
+	}
+	if got := harnessConfigDefault(nil, "codex"); got != "user-model" {
+		t.Errorf("no config is shared: got %q", got)
+	}
+	if got := harnessConfigDefault(separate, "codex"); got != "own-model" {
+		t.Errorf("separate codex with no CODEX_HOME: got %q", got)
+	}
+}
+
+// TestListModelsVariant covers a variant of Claude Code: it has the list and
+// the efforts of Claude, and its default model comes from its own folder.
+func TestListModelsVariant(t *testing.T) {
+	isolateHome(t)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	cfg.Tools.SetPin("claude-alt", &config.ToolPin{Base: Claude, Enabled: &on})
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for name, model := range map[string]string{"claude": "sonnet", "claude-alt": "opus[1m]"} {
+		dir := config.HarnessDir(name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := `{"model": "` + model + `"}`
+		if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got := ListModels(context.Background(), "claude-alt")
+	if got.Source != ModelSourceStatic || len(got.Models) != 4 || got.Error != "" {
+		t.Fatalf("list: %+v", got)
+	}
+	if got.Default != "opus[1m]" || got.Models[0].ID != "opus[1m]" || !got.Models[0].Default {
+		t.Errorf("the model of the variant is not the default: %+v", got.Models)
+	}
+	if !reflect.DeepEqual(got.Efforts, config.HarnessEffortLevels(Claude)) || got.EffortDefault != "" {
+		t.Errorf("efforts %v, effort default %q", got.Efforts, got.EffortDefault)
+	}
+	if got := ListModels(context.Background(), Claude); got.Default != "sonnet" {
+		t.Errorf("the base reads its own folder: %q", got.Default)
 	}
 }
 

@@ -164,7 +164,14 @@ func (s *Server) harnessRow(ctx context.Context, cfg *config.Config, info harnes
 	row["backup_active"] = s.backupActive(ctx, cfg, info.Name)
 	limits := s.usage.ReadState(info.Name)
 	row["limits_read"] = emptyNil(string(limits))
-	row["reports_usage"] = config.HarnessReportsUsage(kind) || limits == harness.LimitsOK
+	// The base codex in shared mode asks the service of the user config. A
+	// run then uses no ChatGPT plan.
+	var svc *harness.ModelService
+	if info.Name == agentcli.Codex && info.Base == "" && harness.AuthModeFromConfig(cfg, info.Name) != harness.AuthModeSeparate {
+		svc = harness.ReadMachineService(info.Name)
+	}
+	row["service"] = svc
+	row["reports_usage"] = svc == nil && (config.HarnessReportsUsage(kind) || limits == harness.LimitsOK)
 	row["asks_approval"] = config.HarnessAsksApproval(kind)
 	row["effort_levels"] = config.HarnessEffortLevels(kind)
 	row["own_files"] = s.harness.OwnCount(ctx, info.Name)
@@ -429,7 +436,7 @@ func (s *Server) handleHarnessModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg, _ := config.Load()
-	list := agentcli.ListModels(r.Context(), cfg.HarnessBase(name))
+	list := agentcli.ListModels(r.Context(), name)
 	// A variant on another service names its model in its env.
 	if p := cfg.Tools.Pin(name); p != nil && cfg.HarnessBase(name) == agentcli.Claude && p.Env["ANTHROPIC_MODEL"] != "" && !strings.HasPrefix(p.Env["ANTHROPIC_MODEL"], "secret:") {
 		m := p.Env["ANTHROPIC_MODEL"]

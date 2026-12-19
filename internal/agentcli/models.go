@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	agentwire "github.com/trebi-ai/agent-wire"
 	config "github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/harness"
 )
 
 // Model-list sources.
@@ -62,37 +64,51 @@ const modelListTimeout = 6 * time.Second
 // same isolation env a launch uses; when that yields nothing it retries in the
 // plain environment, because shared auth may live only in the user's home.
 //
+// name can be a variant. A variant has the list, the binary, and the effort
+// levels of its base. The default model comes from the folder that a run of
+// name reads.
+//
 // Read-only: the vendor binary is never asked to write its config.
 func ListModels(ctx context.Context, name string) ModelList {
-	list := listModels(ctx, name)
-	list.Efforts = config.HarnessEffortLevels(name)
-	list.EffortDefault = effortDefault(name)
+	cfg, _ := config.Load()
+	list := listModels(ctx, cfg, name)
+	list.Efforts = config.HarnessEffortLevels(cfg.HarnessBase(name))
+	list.EffortDefault = effortDefault(cfg, name)
 	return list
 }
 
-// effortDefault is the effort that the vendor uses with no flag, when Trebi
-// can read it.
-func effortDefault(name string) string {
-	if name == Codex {
-		if v := tomlStringField(filepath.Join(config.HarnessDir(Codex), "config.toml"), "", "model_reasoning_effort"); v != "" {
-			return v
-		}
-		return "medium"
-	}
-	return ""
+// Process is the binary and the isolation env of a one-shot call of name,
+// the same that a run of name uses.
+func Process(name string) (bin string, env map[string]string) {
+	return modelBinary(name), modelIsolationEnv(name)
 }
 
-func listModels(ctx context.Context, name string) ModelList {
-	argvs := modelListArgs(name)
+// effortDefault is the effort that the vendor uses with no flag, when Trebi
+// can read it. It comes from the folder that a run of name reads.
+func effortDefault(cfg *config.Config, name string) string {
+	if cfg.HarnessBase(name) != Codex {
+		return ""
+	}
+	path := filepath.Join(harnessConfigDir(cfg, name), "config.toml")
+	if v := tomlStringField(path, "", "model_reasoning_effort"); v != "" {
+		return v
+	}
+	return "medium"
+}
+
+// listModels reads the catalog of name. kind is the base of a variant.
+func listModels(ctx context.Context, cfg *config.Config, name string) ModelList {
+	kind := cfg.HarnessBase(name)
+	argvs := modelListArgs(kind)
 	if argvs == nil {
-		list := staticModels(name)
+		list := staticModels(kind)
 		if list == nil {
 			return emptyModelList("")
 		}
-		def := harnessConfigDefault(name)
+		def := harnessConfigDefault(cfg, name)
 		return ModelList{Models: markDefault(withDefault(list, def), def), Source: ModelSourceStatic, Default: def}
 	}
-	bin := modelBinary(name)
+	bin := modelBinary(kind)
 	if bin == "" {
 		return emptyModelList(name + " is not installed")
 	}
@@ -100,8 +116,8 @@ func listModels(ctx context.Context, name string) ModelList {
 	for _, env := range []map[string]string{modelIsolationEnv(name), nil} {
 		for _, args := range argvs {
 			out, err := runModelCommand(ctx, bin, args, env)
-			if models := parseModels(name, out); len(models) > 0 {
-				def := resolvedDefault(ctx, name, bin, env, models)
+			if models := parseModels(kind, out); len(models) > 0 {
+				def := resolvedDefault(ctx, cfg, name, bin, env, models)
 				return ModelList{
 					Models:  markDefault(models, def),
 					Source:  ModelSourceCLI,
@@ -116,10 +132,10 @@ func listModels(ctx context.Context, name string) ModelList {
 	if lastErr != nil {
 		return ModelList{
 			Models: []ModelInfo{}, Source: ModelSourceNone,
-			Default: harnessConfigDefault(name), Error: firstLine(lastErr.Error()),
+			Default: harnessConfigDefault(cfg, name), Error: firstLine(lastErr.Error()),
 		}
 	}
-	return ModelList{Models: []ModelInfo{}, Source: ModelSourceNone, Default: harnessConfigDefault(name)}
+	return ModelList{Models: []ModelInfo{}, Source: ModelSourceNone, Default: harnessConfigDefault(cfg, name)}
 }
 
 func emptyModelList(errMsg string) ModelList {
@@ -129,18 +145,18 @@ func emptyModelList(errMsg string) ModelList {
 // resolvedDefault is the model a run uses when trebi passes no --model flag:
 // the CLI's own marker first, then the CLI's resolved config (opencode), then
 // the config file the harness reads.
-func resolvedDefault(ctx context.Context, name, bin string, env map[string]string, models []ModelInfo) string {
+func resolvedDefault(ctx context.Context, cfg *config.Config, name, bin string, env map[string]string, models []ModelInfo) string {
 	for _, m := range models {
 		if m.Default {
 			return m.ID
 		}
 	}
-	if name == OpenCode {
+	if cfg.HarnessBase(name) == OpenCode {
 		if id := opencodeConfigDefault(ctx, bin, env); id != "" {
 			return id
 		}
 	}
-	return harnessConfigDefault(name)
+	return harnessConfigDefault(cfg, name)
 }
 
 // markDefault flags id in the list so the UI can label it.
@@ -195,33 +211,26 @@ func parseOpencodeConfigModel(out string) string {
 	return model
 }
 
-// harnessConfigDefault reads the default model from the config a harness run
-// sees. Read-only, and "" when no config names one.
-func harnessConfigDefault(name string) string {
-	switch name {
+// harnessConfigDefault reads the default model from the folder that a run of
+// name reads. Read-only, and "" when no config names one.
+func harnessConfigDefault(cfg *config.Config, name string) string {
+	dir := harnessConfigDir(cfg, name)
+	switch cfg.HarnessBase(name) {
 	case Claude:
-		return jsonStringField(filepath.Join(config.HarnessDir(Claude), "settings.json"), "model")
+		return jsonStringField(filepath.Join(dir, "settings.json"), "model")
 	case Codex:
-		dir := os.Getenv("CODEX_HOME")
-		if dir == "" {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return ""
-			}
-			dir = filepath.Join(home, ".codex")
-		}
 		return tomlStringField(filepath.Join(dir, "config.toml"), "", "model")
 	case Grok:
-		return tomlStringField(filepath.Join(config.HarnessDir(Grok), "config.toml"), "models", "default")
+		return tomlStringField(filepath.Join(dir, "config.toml"), "models", "default")
 	case OpenCode:
-		return jsonStringField(filepath.Join(config.HarnessDir(OpenCode), "opencode.json"), "model")
+		return jsonStringField(filepath.Join(dir, "opencode.json"), "model")
 	case OpenCode2:
 		// V2 reads the operator's own config, not the trebi harness home.
 		return opencode2ConfigDefault()
 	case Cursor:
-		return cursorConfigDefault()
+		return cursorConfigDefault(dir)
 	case Pi:
-		path := filepath.Join(config.HarnessDir(Pi), "settings.json")
+		path := filepath.Join(dir, "settings.json")
 		provider := jsonStringField(path, "defaultProvider")
 		model := jsonStringField(path, "defaultModel")
 		if model == "" {
@@ -233,6 +242,18 @@ func harnessConfigDefault(name string) string {
 		return provider + "/" + model
 	}
 	return ""
+}
+
+// harnessConfigDir is the folder whose config a run of name reads. Codex
+// reads the user folder while its login is shared, and its harness folder
+// with a separate login. Every other harness reads its harness folder, so a
+// variant reads its own folder and not the folder of its base.
+func harnessConfigDir(cfg *config.Config, name string) string {
+	separate := cfg != nil && cfg.Tools.AuthMode(name) == harness.AuthModeSeparate
+	if separate || cfg.HarnessBase(name) != Codex {
+		return config.HarnessDir(name)
+	}
+	return agentwire.UserConfigDir(agentwire.Codex, harness.UserHome(), os.Getenv)
 }
 
 // jsonStringField reads one string field of a JSON object; "" on any failure.
@@ -251,8 +272,8 @@ func jsonStringField(path, key string) string {
 
 // cursorConfigDefault reads cli-config.json, where the picked model is an
 // object ({"model": {"modelId": "…"}}).
-func cursorConfigDefault() string {
-	data, err := os.ReadFile(filepath.Join(config.HarnessDir(Cursor), "cli-config.json"))
+func cursorConfigDefault(dir string) string {
+	data, err := os.ReadFile(filepath.Join(dir, "cli-config.json"))
 	if err != nil {
 		return ""
 	}
@@ -614,12 +635,6 @@ func firstLine(s string) string {
 		s = s[:max]
 	}
 	return s
-}
-
-// Process is the binary and the isolation env of a one-shot call of name,
-// the same that a run of name uses.
-func Process(name string) (bin string, env map[string]string) {
-	return modelBinary(name), modelIsolationEnv(name)
 }
 
 // modelListArgs returns the argv for the harnesses whose CLI lists models,

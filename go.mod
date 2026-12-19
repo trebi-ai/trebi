@@ -26,8 +26,8 @@ require (
 	github.com/shirou/gopsutil/v4 v4.25.6
 	github.com/tetratelabs/wazero v1.12.0
 	github.com/trebi-ai/agent-toolbed v0.18.4
-	github.com/trebi-ai/agent-visor v0.16.0
-	github.com/trebi-ai/agent-wire v0.26.1
+	github.com/trebi-ai/agent-visor v0.18.0
+	github.com/trebi-ai/agent-wire v0.27.0
 	github.com/trebi-ai/trebi-artifacts v1.11.0
 	github.com/urfave/cli/v3 v3.11.0
 	github.com/yuin/goldmark-alert v1.0.1

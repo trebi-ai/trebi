@@ -8,7 +8,6 @@ import (
 	"slices"
 
 	"github.com/trebi-ai/trebi/internal/agentcli"
-	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -366,8 +365,7 @@ func (s *Server) routerModels(ctx context.Context, wsID string) []agentcli.Model
 	if err != nil || eff.Resolved == "" {
 		return out
 	}
-	cfg, _ := config.Load()
-	return append(out, agentcli.ListModels(ctx, cfg.HarnessBase(eff.Resolved)).Models...)
+	return append(out, agentcli.ListModels(ctx, eff.Resolved).Models...)
 }
 
 // targetRoutes lists the routes of one job or agent for its show answer.
