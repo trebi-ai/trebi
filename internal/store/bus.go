@@ -382,6 +382,9 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "share_password.created", Bus: true, Log: true},
 		{Name: "share_password.updated", Bus: true, Log: true},
 		{Name: "share_password.deleted", Bus: true, Log: true},
+		// apps: the install of one version of an app. Log only: the UI follows the artifact.* frames of the save.
+		{Name: "app.installed", Bus: false, Log: true},
+		{Name: "app.install_failed", Bus: false, Log: true},
 		{Name: "decision.made", Bus: true, Log: true},
 		// run
 		{Name: "request.created", Bus: true, Log: true},

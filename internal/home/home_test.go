@@ -159,3 +159,24 @@ func TestTemplatePackageDirsUnderBase(t *testing.T) {
 		}
 	}
 }
+
+// TestAppPaths proves that each folder of an app and of uv is under the Trebi home.
+func TestAppPaths(t *testing.T) {
+	SetBase(t.TempDir())
+	t.Cleanup(func() { SetBase("") })
+	for got, want := range map[string]string{
+		AppsDir():                 filepath.Join(Base(), "apps"),
+		AppDir("art_1"):           filepath.Join(Base(), "apps", "art_1"),
+		AppDataDir("art_1"):       filepath.Join(Base(), "apps", "art_1", "data"),
+		AppVersionDir("art_1", 3): filepath.Join(Base(), "apps", "art_1", "v3"),
+		AppTrashDir("art_1"):      filepath.Join(Base(), "apps", "art_1", ".trash"),
+		AppStagingRoot():          filepath.Join(Base(), "apps", ".staging"),
+		AppStagingDir("01ABC"):    filepath.Join(Base(), "apps", ".staging", "01ABC"),
+		UVCacheDir():              filepath.Join(Base(), "uv", "cache"),
+		UVPythonDir():             filepath.Join(Base(), "uv", "python"),
+	} {
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}

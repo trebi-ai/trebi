@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 )
 
@@ -167,6 +168,33 @@ func ArtifactLinkKeyPath() string { return filepath.Join(ArtifactsDir(), "link.k
 
 // ArtifactBlobsDir holds the artifact bytes, named by their sha256.
 func ArtifactBlobsDir() string { return filepath.Join(ArtifactsDir(), "blobs", "sha256") }
+
+// AppsDir holds one folder for each app: the install of its versions, and its data.
+func AppsDir() string { return filepath.Join(Base(), "apps") }
+
+// AppDir is the folder of one app, named by the id of its artifact.
+func AppDir(id string) string { return filepath.Join(AppsDir(), id) }
+
+// AppDataDir holds the data of one app. It stays across versions.
+func AppDataDir(id string) string { return filepath.Join(AppDir(id), "data") }
+
+// AppVersionDir is the install folder of version n of one app.
+func AppVersionDir(id string, n int) string { return filepath.Join(AppDir(id), "v"+strconv.Itoa(n)) }
+
+// AppTrashDir holds an install folder that a new install replaces, until that install ends.
+func AppTrashDir(id string) string { return filepath.Join(AppDir(id), ".trash") }
+
+// AppStagingRoot holds the staging folders of the saves of apps.
+func AppStagingRoot() string { return filepath.Join(AppsDir(), ".staging") }
+
+// AppStagingDir is the staging folder of one save of an app.
+func AppStagingDir(name string) string { return filepath.Join(AppStagingRoot(), name) }
+
+// UVCacheDir holds the package cache of uv. Only Trebi uses it.
+func UVCacheDir() string { return filepath.Join(Base(), "uv", "cache") }
+
+// UVPythonDir holds the Python installs that uv makes. Only Trebi uses them.
+func UVPythonDir() string { return filepath.Join(Base(), "uv", "python") }
 
 // UploadsDir holds the images that a person adds to a message, one folder
 // per workspace.

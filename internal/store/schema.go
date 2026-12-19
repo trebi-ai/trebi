@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 106
+const SchemaVersion = 107
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -494,6 +494,22 @@ func migrations() []string {
 			at        TEXT NOT NULL
 		);
 		CREATE INDEX folder_sessions_folder_at ON folder_sessions(folder_id, at);`,
+		// 107: an app is an artifact with a row here. The row names the saved version, the installed version, and the manifest with its defaults. The install and the data of an app are on this machine only.
+		`CREATE TABLE apps (
+			artifact_id       TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,
+			workspace_id      TEXT NOT NULL,
+			name              TEXT NOT NULL,
+			version           INTEGER NOT NULL,
+			rev               INTEGER NOT NULL,
+			installed_version INTEGER NOT NULL DEFAULT 0,
+			installed_rev     INTEGER NOT NULL DEFAULT 0,
+			install_error     TEXT NOT NULL DEFAULT '',
+			manifest_json     TEXT NOT NULL,
+			revision          INTEGER NOT NULL DEFAULT 1,
+			created_at        TEXT NOT NULL,
+			updated_at        TEXT NOT NULL
+		);
+		CREATE UNIQUE INDEX apps_name ON apps(name);`,
 	}
 }
 

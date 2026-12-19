@@ -81,3 +81,14 @@ func TestVendorBinsHasToolbed(t *testing.T) {
 		t.Fatalf("ToolbedDir %s is not under %s", home.ToolbedDir(), os.TempDir())
 	}
 }
+
+// TestVendorBinsHasUV proves that a test cannot start the real uv.
+func TestVendorBinsHasUV(t *testing.T) {
+	if !slices.Contains(vendorBins(), "uv") {
+		t.Fatalf("vendorBins misses uv: %v", vendorBins())
+	}
+	out, err := exec.Command("uv", "--version").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "hometest") {
+		t.Errorf("uv ran: %v %s", err, out)
+	}
+}

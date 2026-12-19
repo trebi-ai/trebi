@@ -1,14 +1,16 @@
-// Package procgroup runs `sh -c` commands in their own process group, so a
-// timeout or a stop reaches every child of the shell, not only the shell.
-// It also holds the parts of a supervisor that more than one kind of
-// program uses: the restart policy, the backoff between restarts, and the
-// record of a started group.
+// Package procgroup runs commands in their own process group, so a timeout
+// or a stop reaches every child, not only the leader. A command is `sh -c
+// Script`, or the program that Args names, with no shell. The package also
+// holds the parts of a supervisor that more than one kind of program uses:
+// the restart policy, the backoff between restarts, and the record of a
+// started group.
 package procgroup
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,19 +23,28 @@ import (
 
 const defaultWaitDelay = 2 * time.Second
 
-// Command runs `sh -c Script` in its own process group.
+// Command runs `sh -c Script`, or Args[0] with Args[1:], in its own process
+// group.
 type Command struct {
-	Script    string
+	Script string
+	// Args runs Args[0] with Args[1:] and no shell. Set Script or Args, not both.
+	Args      []string
 	Dir       string
 	Env       []string
 	Stdin     io.Reader
 	WaitDelay time.Duration // zero means 2s
 }
 
+// errBoth is a Command that sets Script and Args.
+var errBoth = errors.New("procgroup: set Script or Args, not both")
+
 // Start starts the command with stdout and stderr pipes. When ctx ends, the
 // group gets SIGTERM, then SIGKILL after half of WaitDelay.
 func (c Command) Start(ctx context.Context) (*exec.Cmd, io.ReadCloser, io.ReadCloser, error) {
-	cmd := c.command(ctx)
+	cmd, err := c.command(ctx)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, nil, nil, err
@@ -51,16 +62,28 @@ func (c Command) Start(ctx context.Context) (*exec.Cmd, io.ReadCloser, io.ReadCl
 // Run runs the command to its end and returns the combined output. The
 // output keeps the first max bytes; the rest is read and dropped.
 func (c Command) Run(ctx context.Context, max int) ([]byte, error) {
-	cmd := c.command(ctx)
+	cmd, err := c.command(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := &capped{max: max}
 	cmd.Stdout = out
 	cmd.Stderr = out
-	err := cmd.Run()
+	err = cmd.Run()
 	return out.buf.Bytes(), err
 }
 
-func (c Command) command(ctx context.Context) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "sh", "-c", c.Script)
+// command builds the exec.Cmd. Args runs with no shell, so a path can hold spaces.
+func (c Command) command(ctx context.Context) (*exec.Cmd, error) {
+	var cmd *exec.Cmd
+	switch {
+	case c.Script != "" && len(c.Args) > 0:
+		return nil, errBoth
+	case len(c.Args) > 0:
+		cmd = exec.CommandContext(ctx, c.Args[0], c.Args[1:]...)
+	default:
+		cmd = exec.CommandContext(ctx, "sh", "-c", c.Script)
+	}
 	cmd.Dir = c.Dir
 	cmd.Env = c.Env
 	cmd.Stdin = c.Stdin
@@ -69,7 +92,7 @@ func (c Command) command(ctx context.Context) *exec.Cmd {
 		cmd.WaitDelay = defaultWaitDelay
 	}
 	setGroup(cmd)
-	return cmd
+	return cmd, nil
 }
 
 // Mark names a started process group: its pgid and the start time of its

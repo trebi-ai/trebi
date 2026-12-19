@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"math"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -104,6 +105,45 @@ func TestRunCapsOutput(t *testing.T) {
 	}
 	if string(out) != "abcd" {
 		t.Fatalf("out = %q", out)
+	}
+}
+
+// TestCommandArgs proves that Args runs a path with spaces and no shell.
+func TestCommandArgs(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "a dir")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prog := filepath.Join(dir, "prog")
+	// The program prints its first argument as it is: no shell splits it.
+	body := "#!/bin/sh\nprintf 'got:%s' \"$1\"\n"
+	if err := os.WriteFile(prog, []byte(body), 0o755); err != nil { //nolint:gosec // the test program must run
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		c    Command
+		want string
+	}{
+		{"a path with a space and an argument with a shell character", Command{Args: []string{prog, "x y; rm -rf no"}}, "got:x y; rm -rf no"},
+		{"a shell is a choice of the caller", Command{Args: []string{"sh", "-c", `printf 'shell:%s' "$1"`, "sh", "x y"}}, "shell:x y"},
+	} {
+		out, err := tc.c.Run(context.Background(), 1024)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if string(out) != tc.want {
+			t.Errorf("%s: out %q, want %q", tc.name, out, tc.want)
+		}
+	}
+	both := Command{Script: "true", Args: []string{"true"}}
+	wantErr := "procgroup: set Script or Args, not both"
+	if _, err := both.Run(context.Background(), 1024); err == nil || err.Error() != wantErr {
+		t.Errorf("Script and Args on Run: %v", err)
+	}
+	if _, _, _, err := both.Start(context.Background()); err == nil || err.Error() != wantErr {
+		t.Errorf("Script and Args on Start: %v", err)
 	}
 }
 

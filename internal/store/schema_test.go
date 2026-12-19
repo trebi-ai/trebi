@@ -954,3 +954,69 @@ func TestMigration103(t *testing.T) {
 		t.Fatal("continues: got false, want true")
 	}
 }
+
+// TestMigration107 proves the apps table: its unique name, its cascade, and its key on the artifact.
+func TestMigration107(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range migrations() {
+		if baseVersion+1+i >= 107 {
+			break
+		}
+		if err := applyStep(d, baseVersion+1+i, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"art_1", "art_2"} {
+		if _, err := d.Exec(`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at)
+			VALUES (?, 'ws1', 'assistant', ?, 'Designs', 'app', 1, 't', 't')`, id, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, name := range []string{"apps", "apps_name"} {
+		var n int
+		if err := s.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = ?`, name).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s: %d (err %v)", name, n, err)
+		}
+	}
+	const row = `INSERT INTO apps (artifact_id, workspace_id, name, version, rev, manifest_json, created_at, updated_at) VALUES (?, 'ws1', ?, 1, 1, '{}', 't', 't')`
+	if _, err := s.DB().Exec(row, "art_1", "designs"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(row, "art_2", "designs"); err == nil {
+		t.Fatal("a second app with the name designs: want a unique error")
+	}
+	if _, err := s.DB().Exec(row, "art_none", "other"); err == nil {
+		t.Fatal("an app with no artifact: want a key error")
+	}
+	var rev, installed int
+	var installErr string
+	if err := s.DB().QueryRow(`SELECT revision, installed_version, install_error FROM apps WHERE artifact_id = 'art_1'`).Scan(&rev, &installed, &installErr); err != nil || rev != 1 || installed != 0 || installErr != "" {
+		t.Fatalf("defaults: revision %d installed %d error %q (err %v)", rev, installed, installErr, err)
+	}
+	if _, err := s.DB().Exec(`DELETE FROM artifacts WHERE id = 'art_1'`); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM apps`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the apps row of a deleted artifact stays: %d (err %v)", n, err)
+	}
+}
