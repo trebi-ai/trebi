@@ -211,10 +211,10 @@ github.com/tklauser/numcpus v0.6.1 h1:ng9scYS7az0Bk4OZLvrNXNSAO2Pxr1XXRAPyjhIx+F
 github.com/tklauser/numcpus v0.6.1/go.mod h1:1XfjsgE2zo8GVw7POkMbHENHzVg3GzmoZ9fESEdAacY=
 github.com/trebi-ai/agent-toolbed v0.18.4 h1:/n34AJ2+zNHNZ6fyVOksHMGvpH59dPTvWapg712J9Vk=
 github.com/trebi-ai/agent-toolbed v0.18.4/go.mod h1:DnurWeFqRmWVHDUUT+BxpblVvS05h6f3hhdDvPP+rZ8=
-github.com/trebi-ai/agent-visor v0.16.0 h1:MpBXyzC1O0XyIUYebRVf5Z7vEkpokRKzQSwxQCFaXKc=
-github.com/trebi-ai/agent-visor v0.16.0/go.mod h1:/J8nkiPeNguMPhePvU/PtwKxOPKUmhpgLuBw20da+qU=
-github.com/trebi-ai/agent-wire v0.26.1 h1:jPgkoA9bNu1VN7nE928M7w0b4oZIF9trCGGllHPbJsA=
-github.com/trebi-ai/agent-wire v0.26.1/go.mod h1:W+112KR78w3vXljho+0ELtwC+BnqvfnpGd2Z7pJ1ezA=
+github.com/trebi-ai/agent-visor v0.18.0 h1:oNiVaOf1LbiD3oQ/2nVXYv+IYCQi5t2ZB5TOSEe9UbA=
+github.com/trebi-ai/agent-visor v0.18.0/go.mod h1:V+qUtRyHPrpkUeZ00SGOsT6uxi9dEaQ8JYh/vRNBD5A=
+github.com/trebi-ai/agent-wire v0.27.0 h1:eYQVqzKZnx0oHuPnZx7uB+TQPnCzeBl5sPK3X2X28xA=
+github.com/trebi-ai/agent-wire v0.27.0/go.mod h1:W+112KR78w3vXljho+0ELtwC+BnqvfnpGd2Z7pJ1ezA=
 github.com/trebi-ai/agent-wire/native v0.2.7 h1:4VaM6pAS+vQDQ0Zw5itufGCjyKhnPkenw9aasrqzvL0=
 github.com/trebi-ai/agent-wire/native v0.2.7/go.mod h1:W0lz3KwtUEiZYKIXluKHiff/8Lp3hRmnh2TzQTTbvHI=
 github.com/trebi-ai/agent-wire/native/provider/anthropic v0.2.4 h1:oGM32RaEE/nWKuYOypMfce6xNcp80bwnEN9KmG2Kgx8=
