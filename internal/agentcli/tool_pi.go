@@ -1,6 +1,7 @@
 package agentcli
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -89,7 +90,7 @@ func (piTool) PostReadyDelay() time.Duration { return defaultPostReadyDelay }
 
 func (piTool) ParseTranscript(r io.Reader) ([]Turn, error) { return unsupportedParse(r) }
 
-func (piTool) TranscriptPath(home, workingDir, sessionID string) (string, error) {
+func (t piTool) TranscriptPath(home, workingDir, sessionID string) (string, error) {
 	if sessionID == "" {
 		return "", fmt.Errorf("no session id recorded")
 	}
@@ -98,7 +99,10 @@ func (piTool) TranscriptPath(home, workingDir, sessionID string) (string, error)
 	if d := os.Getenv("PI_CODING_AGENT_DIR"); d != "" {
 		bases = append(bases, d)
 	}
-	bases = append(bases, config.HarnessDir(Pi))
+	bases = append(bases, config.HarnessDir(t.home()))
+	if t.home() != Pi {
+		bases = append(bases, config.HarnessDir(Pi))
+	}
 	if home != "" {
 		bases = append(bases, filepath.Join(home, ".pi", "agent"))
 	}
@@ -151,8 +155,11 @@ func (piTool) ClassifyScreen(screen string) ScreenClass {
 	)
 }
 
+// home is the harness name of the home: a variant, else pi.
+func (t piTool) home() string { return cmp.Or(t.tool, Pi) }
+
 func (t piTool) launchEnv() map[string]string {
-	t.tool = Pi
+	t.tool = t.home()
 	cfg, dir := t.prepare()
 	// MCP config after the visor links: trebi owns harness mcp.json (merge user + host discovery).
 	inheritMCP := true
@@ -285,50 +292,69 @@ func installPiMcpAdapterPkg(agentDir string) error {
 
 // ensurePiPackageInSettings merges packages: ["npm:pi-mcp-adapter"] into settings.json.
 func ensurePiPackageInSettings(settingsPath string) error {
+	return editPiSettings(settingsPath, func(m map[string]any) {
+		pkgs, _ := m["packages"].([]any)
+		found := false
+		for _, p := range pkgs {
+			s, _ := p.(string)
+			// Accept bare, versioned, or object form source.
+			if s == piMcpAdapterSource || strings.HasPrefix(s, piMcpAdapterSource+"@") {
+				found = true
+				break
+			}
+			if obj, ok := p.(map[string]any); ok {
+				if src, _ := obj["source"].(string); src == piMcpAdapterSource ||
+					strings.HasPrefix(src, piMcpAdapterSource+"@") {
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			m["packages"] = append(pkgs, piMcpAdapterSource)
+		}
+		// Defaults that make unattended harness runs quiet.
+		if _, ok := m["quietStartup"]; !ok {
+			m["quietStartup"] = true
+		}
+		if _, ok := m["defaultProjectTrust"]; !ok {
+			m["defaultProjectTrust"] = "always"
+		}
+		if _, ok := m["enableInstallTelemetry"]; !ok {
+			m["enableInstallTelemetry"] = false
+		}
+	})
+}
+
+// piServiceDefault points the default provider and model of the settings in
+// agentDir at the service of the variant that owns the folder. Pi and omp
+// read them. A base harness, or a variant with no service, changes nothing.
+func piServiceDefault(agentDir string) error {
+	s := serviceAt(agentDir, Pi, OMP)
+	if s == nil {
+		return nil
+	}
+	return editPiSettings(filepath.Join(agentDir, "settings.json"), func(m map[string]any) {
+		m["defaultProvider"], m["defaultModel"] = s.ID, s.Model
+	})
+}
+
+// editPiSettings applies f to the settings at path, then writes the file. A
+// missing or damaged file starts empty.
+func editPiSettings(path string, f func(m map[string]any)) error {
 	m := map[string]any{}
-	if b, err := os.ReadFile(settingsPath); err == nil {
+	if b, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(b, &m)
 		if m == nil {
 			m = map[string]any{}
 		}
 	}
-	pkgs, _ := m["packages"].([]any)
-	found := false
-	for _, p := range pkgs {
-		s, _ := p.(string)
-		// Accept bare, versioned, or object form source.
-		if s == piMcpAdapterSource || strings.HasPrefix(s, piMcpAdapterSource+"@") {
-			found = true
-			break
-		}
-		if obj, ok := p.(map[string]any); ok {
-			if src, _ := obj["source"].(string); src == piMcpAdapterSource ||
-				strings.HasPrefix(src, piMcpAdapterSource+"@") {
-				found = true
-				break
-			}
-		}
-	}
-	if !found {
-		pkgs = append(pkgs, piMcpAdapterSource)
-		m["packages"] = pkgs
-	}
-	// Defaults that make unattended harness runs quiet.
-	if _, ok := m["quietStartup"]; !ok {
-		m["quietStartup"] = true
-	}
-	if _, ok := m["defaultProjectTrust"]; !ok {
-		m["defaultProjectTrust"] = "always"
-	}
-	if _, ok := m["enableInstallTelemetry"]; !ok {
-		m["enableInstallTelemetry"] = false
-	}
+	f(m)
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
 	}
-	b = append(b, '\n')
-	return harness.WriteFileIfChanged(settingsPath, b, 0644)
+	return harness.WriteFileIfChanged(path, append(b, '\n'), 0644)
 }
 
 // ensurePiMcpConfig writes harness mcp.json so pi-mcp-adapter sees user + host servers.

@@ -2,6 +2,7 @@ package agentcli
 
 import (
 	"bufio"
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -52,16 +53,16 @@ func (t codexTool) PrepareLaunch(command string) LaunchPlan {
 			"-c", fmt.Sprintf(`'notify=["%s"]'`, notifyBin),
 		})
 	}
-	t.tool = Codex
-	// Do not set CODEX_HOME: a fresh harness tree cold-starts Codex plugin
-	// sync and misses WaitReady. Notify is injected via -c; auth stays in
-	// the user ~/.codex. Every codex bridge is therefore dormant until login
-	// isolation: Codex reads only ~/.codex, so the harness tree's skills,
+	t.tool = t.home()
+	// The base keeps no CODEX_HOME: a fresh harness tree cold-starts Codex
+	// plugin sync and misses WaitReady. Notify is injected via -c; auth stays
+	// in the user ~/.codex. Every codex bridge is therefore dormant until
+	// login isolation: Codex reads only ~/.codex, so the harness tree's skills,
 	// prompts, mcp.json and config.toml prefs are written and never read.
 	// They stay in the catalog because DiscoverSkills scans the user-side
 	// .codex/skills entry and the bridge policy reports on all four.
 	_, _ = t.prepare()
-	return LaunchPlan{Command: cmd, Env: nil}
+	return LaunchPlan{Command: cmd, Env: t.launchEnv()}
 }
 
 // InjectMCP appends the `-c mcp_servers.…` overrides, quoted for the shell.
@@ -92,7 +93,7 @@ func (t codexTool) InjectMCP(plan *LaunchPlan, servers []agentwire.MCPServer, _ 
 	return nil
 }
 
-func (codexTool) PrepareResume(command, sessionID string) (LaunchPlan, error) {
+func (t codexTool) PrepareResume(command, sessionID string) (LaunchPlan, error) {
 	if sessionID == "" {
 		return LaunchPlan{}, fmt.Errorf("no session ID captured for codex resume")
 	}
@@ -108,7 +109,7 @@ func (codexTool) PrepareResume(command, sessionID string) (LaunchPlan, error) {
 	if !strings.Contains(flags, CodexFullAccess) {
 		resume = AppendFlags(resume, []string{CodexFullAccess})
 	}
-	return LaunchPlan{Command: AppendFlags(resume, []string{sessionID}), SessionID: sessionID}, nil
+	return LaunchPlan{Command: AppendFlags(resume, []string{sessionID}), SessionID: sessionID, Env: t.launchEnv()}, nil
 }
 
 // CodexRolloutID returns the codex session id in a rollout file name
@@ -198,6 +199,20 @@ func (codexTool) ParseTranscript(r io.Reader) ([]Turn, error) {
 }
 
 func (codexTool) Lifecycle() LifecycleAdapter { return codexLifecycle{} }
+
+// home is the harness name of the home: a variant, else codex.
+func (t codexTool) home() string { return cmp.Or(t.tool, Codex) }
+
+// launchEnv is the env of a codex launch. The base keeps no CODEX_HOME. A
+// variant with a login of its own sets CODEX_HOME to its folder, where the
+// files of its service are. A shared variant reads the user folder.
+func (t codexTool) launchEnv() map[string]string {
+	name := t.home()
+	if name == Codex || currentAuthMode(name) != harness.AuthModeSeparate {
+		return nil
+	}
+	return map[string]string{"CODEX_HOME": config.HarnessDir(name)}
+}
 
 //go:embed lifecycle/trebi-codex-notify.sh
 var codexNotifyScript []byte
@@ -395,8 +410,9 @@ func codexRolloutMeta(path string) (string, time.Time) {
 
 // codexSessionRoots lists the session stores to search, most specific first.
 // harnessDir is the trebi harness home; codex writes there only when it was
-// launched with CODEX_HOME set. PrepareLaunch leaves CODEX_HOME alone, so the
-// user store holds the rollouts of every run and must stay in the list.
+// launched with CODEX_HOME set, which a variant with a login of its own is.
+// The base leaves CODEX_HOME alone, so the user store holds the rollouts of
+// its runs and must stay in the list.
 func codexSessionRoots(harnessDir string) []string {
 	var roots []string
 	if h := os.Getenv("CODEX_HOME"); h != "" {

@@ -320,8 +320,9 @@ func modelIsolationEnv(name string) map[string]string {
 }
 
 // modelBinary resolves the vendor binary a launch of name would run: the
-// trebi store pin first, then PATH.
+// trebi store pin first, then PATH. A variant runs the program of its base.
 func modelBinary(name string) string {
+	name = baseName(name)
 	if name == Cursor {
 		if bin := findCursorBinary(); bin != "" {
 			return bin

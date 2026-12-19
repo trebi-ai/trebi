@@ -401,3 +401,93 @@ func TestHarnessEnvKeepsRefWithValueOrLocked(t *testing.T) {
 		t.Fatalf("a missing secret stays: %v", env)
 	}
 }
+
+// TestProbeAuthServiceVariant proves a service variant is ok when the key of
+// its service has a value, and missing with a hint that names the key
+// otherwise. No vendor program runs for it.
+func TestProbeAuthServiceVariant(t *testing.T) {
+	isolateHome(t)
+	user := t.TempDir()
+	t.Setenv("HOME", user)
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// bases are the bases that take a service. A vendor program that runs
+	// leaves a mark.
+	bases := []string{Codex, OpenCode, Pi, OMP}
+	stub := []byte("#!/bin/sh\ntouch \"$HOME/vendor-called\"\nexit 127\n")
+	for _, base := range bases {
+		if err := os.WriteFile(filepath.Join(bin, base), stub, 0o755); err != nil { //nolint:gosec // the stub must run
+			t.Fatal(err)
+		}
+		cfg.Tools.SetPin(base+"-zai", &config.ToolPin{Base: base, Service: &config.HarnessService{
+			ID: "zai", Address: "https://api.z.ai/api/v1", Model: "glm-5.4",
+		}})
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { secretStatus.Store(nil) })
+	ctx := context.Background()
+	mark := filepath.Join(user, "vendor-called")
+	for _, base := range bases {
+		name := base + "-zai"
+		st := (DefaultDriver{}).ProbeAuth(ctx, name)
+		if key := harness.ServiceKeyEnv(base); st.Status != harness.AuthMissing || st.Tool != name || !strings.Contains(st.Hint, key) {
+			t.Errorf("%s without a key: %+v, want missing and a hint that names %s", name, st, key)
+		}
+	}
+
+	// The key is in the env of the variant: a secret that has a value, or a
+	// plain value.
+	var missing []string
+	for _, base := range bases {
+		name := base + "-zai"
+		key := harness.ServiceKeyEnv(base)
+		pin := cfg.Tools.Pin(name)
+		if base == OpenCode {
+			pin.Env = map[string]string{key: "plain-key"}
+		} else {
+			pin.Env = map[string]string{key: "secret:harness." + name + "." + key}
+			missing = append(missing, "harness."+name+"."+key)
+		}
+		cfg.Tools.SetPin(name, pin)
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	SetSecretStatus(fakeSecretStatus{})
+	for _, base := range bases {
+		if st := (DefaultDriver{}).ProbeAuth(ctx, base+"-zai"); st.Status != harness.AuthOK || st.Detail != "key ("+harness.ServiceKeyEnv(base)+")" {
+			t.Errorf("%s with a key: %+v, want ok", base+"-zai", st)
+		}
+	}
+	// A secret with no value is no key. A plain value stays.
+	SetSecretStatus(fakeSecretStatus{missing: missing})
+	for _, base := range bases {
+		want := harness.AuthMissing
+		if base == OpenCode {
+			want = harness.AuthOK
+		}
+		if st := (DefaultDriver{}).ProbeAuth(ctx, base+"-zai"); st.Status != want {
+			t.Errorf("%s with an empty secret: %+v, want %s", base+"-zai", st, want)
+		}
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("a vendor program ran for a service variant")
+	}
+	// A variant with no service asks the vendor, as its base does.
+	cfg.Tools.SetPin("codex-plain", &config.ToolPin{Base: Codex, Auth: harness.AuthModeSeparate})
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if st := (DefaultDriver{}).ProbeAuth(ctx, "codex-plain"); st.Status != harness.AuthMissing {
+		t.Fatalf("a variant with no service: %+v", st)
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Fatalf("the vendor program did not run: %v", err)
+	}
+}

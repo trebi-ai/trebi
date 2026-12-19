@@ -1,6 +1,7 @@
 package agentcli
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -17,7 +18,8 @@ import (
 
 // opencodeTool is the policy of the OpenCode family: 1.x and the 2.x beta are
 // the same terminal application, so one struct carries both. name is the
-// harness (OpenCode or OpenCode2) and the vendor binary.
+// harness (OpenCode or OpenCode2) and the vendor binary. A variant of 1.x has
+// its own home.
 type opencodeTool struct {
 	harnessHome
 	name string
@@ -166,10 +168,13 @@ func (t opencodeTool) Lifecycle() LifecycleAdapter {
 	return opencodeLifecycle{}
 }
 
+// home is the harness name of the home: a variant, else the harness.
+func (t opencodeTool) home() string { return cmp.Or(t.tool, t.name) }
+
 func (t opencodeTool) launchEnv() map[string]string {
-	t.tool = t.name
+	t.tool = t.home()
 	cfg, dir := t.prepare()
-	data := opencodeDataHome(t.name)
+	data := opencodeDataHome(t.home())
 	if t.name == OpenCode2 {
 		// V2 reads the operator's own config directories. The 1.x variables are
 		// not honored in the builds tested on 2026-09-22: `debug config` lists
@@ -221,6 +226,8 @@ func (o opencodeLifecycle) Install(trebiBase, binDir string) error {
 	return nil
 }
 
+// materialize writes the run plugin config into dir. The dir of a service
+// variant also names its provider: OpenCode reads the service from this file.
 func (opencodeLifecycle) materialize(dir string) error {
 	pluginDir := filepath.Join(dir, "plugins")
 	if err := harness.EnsureDir(pluginDir); err != nil {
@@ -235,22 +242,31 @@ func (opencodeLifecycle) materialize(dir string) error {
 	if err != nil {
 		abs = pluginPath
 	}
-	// JSON with file URL (space-safe paths encoded lightly).
-	fileURL := "file://" + filepath.ToSlash(abs)
-	instructions := ""
+	ocJSON := map[string]any{
+		"$schema": "https://opencode.ai/config.json",
+		"plugin":  []string{"file://" + filepath.ToSlash(abs)},
+	}
 	if memory := filepath.Join(dir, "AGENTS.md"); fileExists(memory) {
 		// Trebi's own instructions file (D10 "own" mode).
-		instructions = fmt.Sprintf(",\n  \"instructions\": [%q]", memory)
+		ocJSON["instructions"] = []string{memory}
 	}
-	ocJSON := fmt.Sprintf(`{
-  "$schema": "https://opencode.ai/config.json",
-  "plugin": [%q]%s
-}
-`, fileURL, instructions)
-	if err := harness.WriteFileIfChanged(filepath.Join(dir, "opencode.json"), []byte(ocJSON), 0644); err != nil {
+	if s := serviceAt(dir, OpenCode); s != nil {
+		// The variant speaks to its service. The key is a reference to the
+		// env, so the file holds no secret.
+		ocJSON["provider"] = map[string]any{s.ID: map[string]any{
+			"npm":     "@ai-sdk/openai-compatible",
+			"name":    cmp.Or(s.Label, s.ID),
+			"options": map[string]string{"baseURL": s.Address, "apiKey": "{env:" + harness.ServiceKeyEnv(OpenCode) + "}"},
+			"models":  map[string]any{s.Model: map[string]string{"name": s.Model}},
+		}}
+		// A run with no model flag speaks to the service, not to the vendor.
+		ocJSON["model"] = s.ID + "/" + s.Model
+	}
+	b, err := json.MarshalIndent(ocJSON, "", "  ")
+	if err != nil {
 		return err
 	}
-	return nil
+	return harness.WriteFileIfChanged(filepath.Join(dir, "opencode.json"), append(b, '\n'), 0644)
 }
 
 // mergeOpenCodeMCP adds the "mcp" object of fragment to the config in base.

@@ -6,11 +6,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	config "github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 )
 
@@ -1128,28 +1130,206 @@ func countTrebiHooks(entries []json.RawMessage) int {
 	return n
 }
 
-// TestByNameVariant covers a variant of Claude Code: the program and the
-// name stay Claude, and the launch uses the folder of the variant.
+// TestByNameVariant covers a variant of each base: the program and the name
+// stay the ones of the base, and a launch with a login of its own uses the
+// folder of the variant. key is the env var that names the home of a base.
 func TestByNameVariant(t *testing.T) {
-	probeEnv(t, Claude, "", "")
+	isolateHome(t) // the failing vendor stubs stay on PATH for Process
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	on := true
-	cfg.Tools.SetPin("claude-zai", &config.ToolPin{Base: Claude, Enabled: &on})
+	variants := []struct{ base, key string }{
+		{Claude, "CLAUDE_CONFIG_DIR"}, {Codex, "CODEX_HOME"}, {OpenCode, "OPENCODE_CONFIG_DIR"},
+		{Pi, "PI_CODING_AGENT_DIR"}, {OMP, "PI_CODING_AGENT_DIR"},
+	}
+	for _, v := range variants {
+		cfg.Tools.SetPin(v.base+"-alt", &config.ToolPin{Base: v.base, Auth: harness.AuthModeSeparate})
+	}
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
-	tool, ok := ByName("claude-zai")
-	if !ok || tool.Name() != Claude {
-		t.Fatalf("ByName(claude-zai) = %v %v", tool, ok)
-	}
-	plan := tool.PrepareLaunch("claude")
-	if dir := plan.Env["CLAUDE_CONFIG_DIR"]; dir != config.HarnessDir("claude-zai") {
-		t.Fatalf("CLAUDE_CONFIG_DIR=%q want %q", dir, config.HarnessDir("claude-zai"))
+	at := time.Unix(1, 0)
+	for _, v := range variants {
+		name := v.base + "-alt"
+		tool, ok := ByName(name)
+		if !ok || tool.Name() != v.base {
+			t.Fatalf("ByName(%s) = %v %v, want the tool of %s", name, tool, ok, v.base)
+		}
+		if plan := tool.PrepareLaunch(v.base); plan.Env[v.key] != config.HarnessDir(name) {
+			t.Errorf("%s: %s=%q, want the folder of the variant", name, v.key, plan.Env[v.key])
+		}
+		if EventMode(name) != EventMode(v.base) {
+			t.Errorf("%s: event mode %s, want the mode of %s", name, EventMode(name), EventMode(v.base))
+		}
+		if got, want := TranscriptWorkingDir(name, "/w", at), TranscriptWorkingDir(v.base, "/w", at); got != want {
+			t.Errorf("%s: transcript working dir %q, want %q", name, got, want)
+		}
+		if bin, _ := Process(name); bin == "" {
+			t.Errorf("%s: no binary; a variant runs the program of %s", name, v.base)
+		}
 	}
 	if _, ok := ByName("claude-nope"); ok {
 		t.Fatal("an unknown variant resolved")
 	}
+}
+
+// TestCodexVariantHomeEnv proves a codex variant with a login of its own runs
+// in its folder in a launch and in a resume, while the base and a shared
+// variant keep no CODEX_HOME.
+func TestCodexVariantHomeEnv(t *testing.T) {
+	probeEnv(t, Codex, harness.AuthModeSeparate, "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Tools.SetPin("codex-alt", &config.ToolPin{Base: Codex, Auth: harness.AuthModeSeparate})
+	cfg.Tools.SetPin("codex-shared", &config.ToolPin{Base: Codex})
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	tool, ok := ByName("codex-alt")
+	if !ok {
+		t.Fatal("ByName(codex-alt) failed")
+	}
+	dir := config.HarnessDir("codex-alt")
+	launch := tool.PrepareLaunch("codex")
+	resume, err := tool.PrepareResume("codex", "ses_1")
+	if err != nil || launch.Env["CODEX_HOME"] != dir || resume.Env["CODEX_HOME"] != dir {
+		t.Fatalf("launch %v, resume %v %v, want CODEX_HOME=%s", launch.Env, resume.Env, err, dir)
+	}
+	for _, name := range []string{Codex, "codex-shared"} {
+		base, _ := ByName(name)
+		if got := base.PrepareLaunch("codex").Env["CODEX_HOME"]; got != "" {
+			t.Errorf("%s: launch CODEX_HOME=%q, want none", name, got)
+		}
+		plan, err := base.PrepareResume("codex", "ses_1")
+		if err != nil || plan.Env["CODEX_HOME"] != "" {
+			t.Errorf("%s: resume %v %v, want no CODEX_HOME", name, plan.Env, err)
+		}
+	}
+}
+
+// TestOpenCodeServiceConfig proves the opencode.json of a service variant
+// names its provider and its model. The base and a variant with no service
+// have neither.
+func TestOpenCodeServiceConfig(t *testing.T) {
+	probeEnv(t, OpenCode, "", "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Tools.SetPin("oc-zai", &config.ToolPin{Base: OpenCode, Service: &config.HarnessService{
+		ID: "zai", Label: "Z.ai", Address: "https://api.z.ai/api/v1", Model: "glm-5.4",
+	}})
+	cfg.Tools.SetPin("oc-plain", &config.ToolPin{Base: OpenCode})
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	dir := config.HarnessDir("oc-zai")
+	tool, ok := ByName("oc-zai")
+	if !ok {
+		t.Fatal("ByName(oc-zai) failed")
+	}
+	plan := tool.PrepareLaunch("opencode")
+	if plan.Env["OPENCODE_CONFIG_DIR"] != dir || plan.Env["OPENCODE_CONFIG"] != filepath.Join(dir, "opencode.json") {
+		t.Fatalf("launch env %v, want the folder of the variant", plan.Env)
+	}
+	doc := readJSON(t, filepath.Join(dir, "opencode.json"))
+	if doc["model"] != "zai/glm-5.4" {
+		t.Errorf("model %v, want the model of the service", doc["model"])
+	}
+	want := map[string]any{
+		"npm":     "@ai-sdk/openai-compatible",
+		"name":    "Z.ai",
+		"options": map[string]any{"baseURL": "https://api.z.ai/api/v1", "apiKey": "{env:OPENCODE_SERVICE_KEY}"},
+		"models":  map[string]any{"glm-5.4": map[string]any{"name": "glm-5.4"}},
+	}
+	if provider, _ := doc["provider"].(map[string]any); !reflect.DeepEqual(provider, map[string]any{"zai": want}) {
+		t.Errorf("provider %v, want %v", doc["provider"], want)
+	}
+	if _, ok := doc["plugin"].([]any); !ok {
+		t.Errorf("the run plugin is gone: %v", doc)
+	}
+	for _, name := range []string{OpenCode, "oc-plain"} {
+		tool, _ := ByName(name)
+		tool.PrepareLaunch("opencode")
+		doc := readJSON(t, filepath.Join(config.HarnessDir(name), "opencode.json"))
+		if _, ok := doc["provider"]; ok {
+			t.Errorf("%s: opencode.json has a provider: %v", name, doc["provider"])
+		}
+		if _, ok := doc["model"]; ok {
+			t.Errorf("%s: opencode.json has a model: %v", name, doc["model"])
+		}
+	}
+}
+
+// TestPiServiceDefault proves a service variant of pi and of omp names its
+// service as the default provider and model in settings.json. The other
+// settings of the variant stay.
+func TestPiServiceDefault(t *testing.T) {
+	probeEnv(t, Pi, "", "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &config.HarnessService{ID: "zai", Label: "Z.ai", Address: "https://api.z.ai/api/v1", Model: "glm-5.4"}
+	cfg.Tools.SetPin("pi-zai", &config.ToolPin{Base: Pi, Service: service})
+	// A service on omp gives the variant a login of its own. The core sets
+	// that mode when the service is set.
+	cfg.Tools.SetPin("omp-zai", &config.ToolPin{Base: OMP, Auth: harness.AuthModeSeparate, Service: service})
+	cfg.Tools.SetPin("pi-plain", &config.ToolPin{Base: Pi})
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	dir := config.HarnessDir("pi-zai")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"theme":"dark"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"pi-zai", "omp-zai"} {
+		tool, ok := ByName(name)
+		if !ok {
+			t.Fatalf("ByName(%s) failed", name)
+		}
+		if plan := tool.PrepareLaunch("x"); plan.Env["PI_CODING_AGENT_DIR"] != config.HarnessDir(name) {
+			t.Errorf("%s: PI_CODING_AGENT_DIR=%q, want the folder of the variant", name, plan.Env["PI_CODING_AGENT_DIR"])
+		}
+		settings := readJSON(t, filepath.Join(config.HarnessDir(name), "settings.json"))
+		if settings["defaultProvider"] != "zai" || settings["defaultModel"] != "glm-5.4" {
+			t.Errorf("%s: settings %v, want the service of the variant", name, settings)
+		}
+	}
+	settings := readJSON(t, filepath.Join(dir, "settings.json"))
+	if settings["theme"] != "dark" || settings["packages"] == nil {
+		t.Errorf("pi-zai lost its settings: %v", settings)
+	}
+	// The base and a variant with no service keep the default of the vendor.
+	for _, name := range []string{Pi, "pi-plain"} {
+		tool, _ := ByName(name)
+		tool.PrepareLaunch("pi")
+		settings := readJSON(t, filepath.Join(config.HarnessDir(name), "settings.json"))
+		if _, ok := settings["defaultProvider"]; ok {
+			t.Errorf("%s: settings.json has a default provider: %v", name, settings)
+		}
+		if _, ok := settings["defaultModel"]; ok {
+			t.Errorf("%s: settings.json has a default model: %v", name, settings)
+		}
+	}
+}
+
+// readJSON decodes one JSON file of a harness home.
+func readJSON(t *testing.T, path string) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return m
 }

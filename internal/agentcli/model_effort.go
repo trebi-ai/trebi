@@ -8,7 +8,8 @@ import (
 
 // ModelEffortFlags returns the session-scoped argv flags for a harness model
 // and reasoning-effort override. Empty values add nothing, so an unset pin
-// falls through to the vendor's own default.
+// falls through to the vendor's own default. A variant takes the flags of
+// its base.
 //
 // Trebi never writes a vendor config file for these: in shared auth mode the
 // interactive CLI owns ~/.claude, ~/.codex, and friends, and a trebi default
@@ -17,6 +18,7 @@ func ModelEffortFlags(tool, model, effort string) []string {
 	if tool == Fake {
 		return nil
 	}
+	tool = baseName(tool)
 	var flags []string
 	if model != "" && config.HarnessSupportsModel(tool) {
 		flags = append(flags, "--model", model)
@@ -39,6 +41,7 @@ func ModelEffortFlags(tool, model, effort string) []string {
 // command that already carries its own --model or effort knob wins: the
 // caller typed it, so trebi does not add a second value.
 func ApplyModelEffort(command, tool, model, effort string) string {
+	tool = baseName(tool)
 	if model != "" && hasToken(command, "--model") {
 		model = ""
 	}

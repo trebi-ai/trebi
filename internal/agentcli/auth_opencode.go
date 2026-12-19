@@ -131,10 +131,16 @@ func opencodeLoginArgs(provider string) ([]string, error) {
 
 // writeOpenCodeKey writes {"<provider>": {"type": "api", "key": "<token>"}}
 // into the active auth.json. It keeps the other entries. In shared mode it
-// writes the user file, which the active path links to.
+// writes the user file, which the active path links to. A variant gets a
+// login of its own first, so its key goes into its own file.
 func writeOpenCodeKey(name, provider, token string) error {
 	if !providerIDRe.MatchString(provider) {
 		return fmt.Errorf("choose a provider for the key")
+	}
+	if baseName(name) != name {
+		if err := ownLogin(name); err != nil {
+			return err
+		}
 	}
 	path := opencodeAuthPath(name)
 	if currentAuthMode(name) != harness.AuthModeSeparate {
@@ -161,6 +167,25 @@ func writeOpenCodeKey(name, provider, token string) error {
 		return err
 	}
 	return harness.WriteFileIfChanged(path, append(b, '\n'), 0o600)
+}
+
+// ownLogin sets the auth mode of a variant to separate in config.yaml. The
+// visor gets the mode at its next sync.
+func ownLogin(name string) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if cfg.Tools.AuthMode(name) == harness.AuthModeSeparate {
+		return nil
+	}
+	pin := cfg.Tools.Pin(name)
+	if pin == nil {
+		pin = &config.ToolPin{}
+	}
+	pin.Auth = harness.AuthModeSeparate
+	cfg.Tools.SetPin(name, pin)
+	return cfg.Save()
 }
 
 // opencodeProviderIDs returns the provider ids in an OpenCode auth.json.

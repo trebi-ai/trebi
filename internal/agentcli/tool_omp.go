@@ -1,6 +1,7 @@
 package agentcli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 // through `omp acp`; the terminal policy is a fallback for the incident kill
 // switch. omp keeps its login in its agent directory, so shared mode leaves
 // PI_CODING_AGENT_DIR unset and separate mode points it at the Trebi folder.
+// A variant with a login of its own has a folder of its own.
 type ompTool struct{ harnessHome }
 
 func (ompTool) Name() string { return OMP }
@@ -62,15 +64,13 @@ func (ompTool) TranscriptPath(home, workingDir, sessionID string) (string, error
 func (ompTool) Lifecycle() LifecycleAdapter { return nil }
 
 func (t ompTool) launchEnv() map[string]string {
-	t.tool = OMP
-	cfg, dir := t.prepare()
+	t.tool = t.home()
+	cfg, _ := t.prepare()
 	mode := harness.AuthModeShared
 	if cfg != nil {
-		mode = harness.AuthModeFromConfig(cfg, OMP)
+		mode = harness.AuthModeFromConfig(cfg, t.home())
 	}
-	if mode == harness.AuthModeSeparate {
-		// omp reads the variable as its agent directory. The Trebi folder is
-		// that directory; the user signs in there once.
+	if dir := t.agentDir(mode); dir != "" {
 		return map[string]string{"PI_CODING_AGENT_DIR": dir}
 	}
 	// Shared mode uses ~/.omp directly, where the existing login lives.
@@ -87,17 +87,21 @@ func (ompTool) AuthCapabilities() harness.AuthCaps {
 
 // ProbeAuth asks the vendor for the configured provider models. An empty list
 // means no provider is logged in. The probe never writes to the home.
-func (ompTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
-	st := authBase(OMP)
-	bin := lookPathTool(OMP)
+func (t ompTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
+	name := t.home()
+	st := authBase(name)
+	if st, ok := serviceAuth(st, name); ok {
+		return st
+	}
+	bin := lookPathTool(name)
 	if bin == "" {
 		st.Status = harness.AuthMissing
 		st.Hint = "omp is not installed"
 		return st
 	}
 	env := []string{}
-	if st.Mode == harness.AuthModeSeparate {
-		env = append(env, "PI_CODING_AGENT_DIR="+config.HarnessDir(OMP))
+	if dir := t.agentDir(st.Mode); dir != "" {
+		env = append(env, "PI_CODING_AGENT_DIR="+dir)
 	}
 	out, err := runVendor(ctx, bin, []string{"models", "--json"}, env)
 	var payload struct {
@@ -119,4 +123,19 @@ func (ompTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
 		st.Detail = err.Error()
 	}
 	return st
+}
+
+// home is the harness name of the home: a variant, else omp.
+func (t ompTool) home() string { return cmp.Or(t.tool, OMP) }
+
+// agentDir is the agent directory that a run of this tool reads in an auth
+// mode. omp reads PI_CODING_AGENT_DIR as that directory. A separate login
+// uses the Trebi folder of this tool, where the user signs in once; a service
+// variant always has that mode. Empty is the user folder, which a shared
+// login uses: the visor builds no home for a shared omp.
+func (t ompTool) agentDir(mode string) string {
+	if mode == harness.AuthModeSeparate {
+		return config.HarnessDir(t.home())
+	}
+	return ""
 }

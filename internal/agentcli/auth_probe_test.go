@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	config "github.com/trebi-ai/trebi/internal/config"
@@ -131,6 +132,70 @@ func TestProbeCodexLastRefreshNotExpiry(t *testing.T) {
 	st := codexTool{}.ProbeAuth(context.Background())
 	if st.Status != harness.AuthOK || st.ExpiresAt != nil {
 		t.Fatalf("%+v", st)
+	}
+}
+
+// TestLoginAPIKeyCodexVariant proves the codex key login runs in the folder
+// of the name: the Trebi folder of the base, and the folder of a variant.
+func TestLoginAPIKeyCodexVariant(t *testing.T) {
+	user := probeEnv(t, Codex, harness.AuthModeSeparate, `printf '%s' "$CODEX_HOME" > "$HOME/codex-home"`)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Tools.SetPin("codex-alt", &config.ToolPin{Base: Codex, Auth: harness.AuthModeSeparate})
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{Codex: config.HarnessDir(Codex), "codex-alt": config.HarnessDir("codex-alt")} {
+		if err := (DefaultDriver{}).LoginAPIKey(context.Background(), name, harness.TokenLogin{Token: "k"}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got, err := os.ReadFile(filepath.Join(user, "codex-home"))
+		if err != nil || strings.TrimSpace(string(got)) != want {
+			t.Errorf("%s: CODEX_HOME=%q %v, want %s", name, got, err, want)
+		}
+	}
+}
+
+// TestOpenCodeKeyOnVariant proves a provider key on a variant gives the
+// variant a login of its own: its mode is separate, and its key goes into
+// its own auth.json. The base keeps its mode and writes the active file.
+func TestOpenCodeKeyOnVariant(t *testing.T) {
+	probeEnv(t, OpenCode, harness.AuthModeShared, "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Tools.SetPin("oc-alt", &config.ToolPin{Base: OpenCode})
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	login := harness.TokenLogin{Provider: "opencode-go", Token: "k1"}
+	if err := (DefaultDriver{}).LoginAPIKey(context.Background(), "oc-alt", login); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tools.AuthMode("oc-alt") != harness.AuthModeSeparate || cfg.Tools.AuthMode(OpenCode) != harness.AuthModeShared {
+		t.Fatalf("auth modes: variant %q, base %q", cfg.Tools.AuthMode("oc-alt"), cfg.Tools.AuthMode(OpenCode))
+	}
+	if ids := opencodeProviderIDs(opencodeAuthPath("oc-alt")); len(ids) != 1 || ids[0] != "opencode-go" {
+		t.Fatalf("the keys of the variant: %v", ids)
+	}
+	if _, err := os.Stat(opencodeUserAuth()); !os.IsNotExist(err) {
+		t.Fatalf("the auth.json of the user must stay untouched: %v", err)
+	}
+	// The variant reads its own file in a probe.
+	if st, _ := ByName("oc-alt"); st.AuthCapabilities().CredFile != opencodeAuthPath("oc-alt") {
+		t.Errorf("cred file of the variant: %q", st.AuthCapabilities().CredFile)
+	}
+	if err := (DefaultDriver{}).LoginAPIKey(context.Background(), OpenCode, login); err != nil {
+		t.Fatal(err)
+	}
+	if ids := opencodeProviderIDs(opencodeUserAuth()); len(ids) != 1 {
+		t.Fatalf("the base writes the file of the user: %v", ids)
 	}
 }
 

@@ -41,50 +41,40 @@ func (DefaultDriver) AuthCaps(name string) harness.AuthCaps {
 	return t.AuthCapabilities()
 }
 
+// LoginAPIKey stores an API key. A variant follows its base.
 func (DefaultDriver) LoginAPIKey(ctx context.Context, name string, in harness.TokenLogin) error {
+	base := baseName(name)
 	switch {
-	case name == OpenCode || name == OpenCode2:
+	case base == OpenCode || base == OpenCode2:
 		return writeOpenCodeKey(name, in.Provider, in.Token)
 	case in.Provider != "":
 		return fmt.Errorf("%s has no providers", name)
-	case name == Codex:
-		return loginCodexAPIKey(ctx, in.Token)
+	case base == Codex:
+		return loginCodexAPIKey(ctx, name, in.Token)
 	}
-	key := harness.TokenEnvKey(name)
+	key := harness.TokenEnvKey(base)
 	if key == "" {
 		return fmt.Errorf("no token env key for %s", name)
 	}
 	return harness.WriteSecretEnv(name, map[string]string{key: in.Token})
 }
 
-func loginCodexAPIKey(ctx context.Context, token string) error {
-	bin := lookPathTool(Codex)
-	if bin == "" {
-		return fmt.Errorf("codex not found")
-	}
-	cmd := exec.CommandContext(ctx, bin, "login", "--with-api-key")
-	cmd.Env = append(os.Environ(), "CODEX_HOME="+config.HarnessDir(Codex))
-	cmd.Stdin = strings.NewReader(token + "\n")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("codex login --with-api-key: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-// lookPathTool gives the binary of name: the visor copy, else PATH.
+// lookPathTool gives the binary of name: the visor copy, else PATH. A
+// variant runs the program of its base.
 func lookPathTool(name string) string {
-	if r, ok := agentwire.Recipe(agentwire.Harness(name)); ok && r.Bin != "" {
-		current := filepath.Join(config.ToolCurrentLink(name), "bin", r.Bin)
+	base := baseName(name)
+	if r, ok := agentwire.Recipe(agentwire.Harness(base)); ok && r.Bin != "" {
+		current := filepath.Join(config.ToolCurrentLink(base), "bin", r.Bin)
 		if st, err := os.Stat(current); err == nil && !st.IsDir() {
 			return current
 		}
 	}
-	if name == Cursor {
+	if base == Cursor {
 		if p := findCursorBinary(); p != "" {
 			return p
 		}
 	}
-	if p, err := exec.LookPath(name); err == nil {
+	if p, err := exec.LookPath(base); err == nil {
 		return p
 	}
 	return ""
@@ -158,6 +148,22 @@ func harnessEnv(tool string) map[string]string {
 		}
 	}
 	return out
+}
+
+// loginCodexAPIKey runs `codex login --with-api-key` in the folder of name:
+// the Trebi folder of the base, or the folder of a variant.
+func loginCodexAPIKey(ctx context.Context, name, token string) error {
+	bin := lookPathTool(name)
+	if bin == "" {
+		return fmt.Errorf("codex not found")
+	}
+	cmd := exec.CommandContext(ctx, bin, "login", "--with-api-key")
+	cmd.Env = append(os.Environ(), "CODEX_HOME="+config.HarnessDir(name))
+	cmd.Stdin = strings.NewReader(token + "\n")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("codex login --with-api-key: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 func fileExists(p string) bool {
@@ -273,6 +279,26 @@ func l1Token(st harness.AuthStatus, keys ...string) (harness.AuthStatus, bool) {
 		return st, true
 	}
 	return st, false
+}
+
+// serviceAuth is the login check of a service variant. It is ok when the key
+// of its service has a value, and missing otherwise. No vendor program runs:
+// the key is the account. done is false when name is no service variant, so
+// the check of the base runs.
+func serviceAuth(st harness.AuthStatus, name string) (harness.AuthStatus, bool) {
+	cfg, err := config.Load()
+	if err != nil || harness.VariantService(cfg, name) == nil {
+		return st, false
+	}
+	key := harness.ServiceKeyEnv(cfg.HarnessBase(name))
+	if k, ok := anySecretOK(name, key); ok {
+		st.Status = harness.AuthOK
+		st.Detail = "key (" + k + ")"
+		return st, true
+	}
+	st.Status = harness.AuthMissing
+	st.Hint = "Save the key of the service in " + key + " for " + name
+	return st, true
 }
 
 func expiredOrMissing(st harness.AuthStatus, expires *time.Time) harness.AuthStatus {
@@ -401,21 +427,25 @@ func (t claudeTool) ProbeAuth(ctx context.Context) harness.AuthStatus { //nolint
 	return st
 }
 
-func (codexTool) AuthCapabilities() harness.AuthCaps {
+func (t codexTool) AuthCapabilities() harness.AuthCaps {
 	return harness.AuthCaps{
 		LoginModes:     []string{harness.LoginRelay, harness.LoginToken},
 		TokenEnvKeys:   []string{"OPENAI_API_KEY"},
 		LocalCmd:       "codex login --device-auth",
-		CredFile:       filepath.Join(config.HarnessDir(Codex), "auth.json"),
+		CredFile:       filepath.Join(config.HarnessDir(t.home()), "auth.json"),
 		SharedCredFile: filepath.Join(harness.UserHome(), ".codex", "auth.json"),
 		ExpiryReader:   true,
 	}
 }
 
-func (codexTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
-	st := authBase(Codex)
+func (t codexTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
+	name := t.home()
+	st := authBase(name)
+	if st, ok := serviceAuth(st, name); ok {
+		return st
+	}
 	authPath := filepath.Join(harness.UserHome(), ".codex", "auth.json")
-	hPath := filepath.Join(config.HarnessDir(Codex), "auth.json")
+	hPath := filepath.Join(config.HarnessDir(name), "auth.json")
 	if st.Mode == harness.AuthModeSeparate {
 		authPath = hPath
 	} else if fileExists(hPath) {
@@ -426,7 +456,7 @@ func (codexTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
 	if st, ok := l1Token(st, "OPENAI_API_KEY"); ok {
 		return st
 	}
-	bin := lookPathTool(Codex)
+	bin := lookPathTool(name)
 	if bin != "" {
 		out, err := runVendor(ctx, bin, []string{"login", "status"},
 			[]string{"CODEX_HOME=" + filepath.Dir(authPath)})
@@ -446,7 +476,7 @@ func (codexTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
 		return unknownFile(st, "auth.json present; login status unconfirmed")
 	}
 	st.Status = harness.AuthMissing
-	st.Hint = loginHint(Codex) + "  (enable Device Code Authorization in ChatGPT settings once)"
+	st.Hint = loginHint(name) + "  (enable Device Code Authorization in ChatGPT settings once)"
 	return st
 }
 
@@ -556,7 +586,7 @@ func (t opencodeTool) AuthCapabilities() harness.AuthCaps {
 	return harness.AuthCaps{
 		LoginModes:     []string{harness.LoginRelay, harness.LoginToken},
 		LocalCmd:       t.name + " auth login",
-		CredFile:       opencodeAuthPath(t.name),
+		CredFile:       opencodeAuthPath(t.home()),
 		SharedCredFile: opencodeUserAuth(),
 	}
 }
@@ -564,8 +594,12 @@ func (t opencodeTool) AuthCapabilities() harness.AuthCaps {
 // ProbeAuth asks `auth list` for the providers with a login. OpenCode 1.x
 // has no JSON list, so it falls back to the text list and the auth.json.
 func (t opencodeTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
-	st := authBase(t.name)
-	logins, err := opencodeLogins(ctx, t.name)
+	name := t.home()
+	st := authBase(name)
+	if st, ok := serviceAuth(st, name); ok {
+		return st
+	}
+	logins, err := opencodeLogins(ctx, name)
 	if err == nil {
 		names := make([]string, 0, len(logins))
 		for _, l := range logins {
@@ -577,21 +611,21 @@ func (t opencodeTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
 			return st
 		}
 		st.Status = harness.AuthMissing
-		st.Hint = loginHint(t.name)
+		st.Hint = loginHint(name)
 		return st
 	}
-	ids := opencodeProviderIDs(opencodeAuthPath(t.name))
+	ids := opencodeProviderIDs(opencodeAuthPath(name))
 	st.Account = opencodeAccount(ids)
 	if errors.Is(err, agentwire.ErrUnsupported) {
-		out, err := runVendor(ctx, lookPathTool(t.name), []string{"auth", "list"},
-			[]string{"XDG_DATA_HOME=" + opencodeDataHome(t.name)})
+		out, err := runVendor(ctx, lookPathTool(name), []string{"auth", "list"},
+			[]string{"XDG_DATA_HOME=" + opencodeDataHome(name)})
 		if n, ok := opencodeCredentialCount(out); err == nil && ok {
 			if n > 0 {
 				st.Status = harness.AuthOK
 				return st
 			}
 			st.Status = harness.AuthMissing
-			st.Hint = loginHint(t.name)
+			st.Hint = loginHint(name)
 			return st
 		}
 	}
@@ -599,7 +633,7 @@ func (t opencodeTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
 		return unknownFile(st, "auth.json present; auth list unconfirmed")
 	}
 	st.Status = harness.AuthMissing
-	st.Hint = loginHint(t.name)
+	st.Hint = loginHint(name)
 	return st
 }
 
@@ -669,33 +703,37 @@ func (cursorTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
 	return st
 }
 
-func (piTool) AuthCapabilities() harness.AuthCaps {
+func (t piTool) AuthCapabilities() harness.AuthCaps {
 	return harness.AuthCaps{
 		LoginModes: []string{harness.LoginRelay, harness.LoginToken},
 		TokenEnvKeys: []string{
 			"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY",
 		},
 		LocalCmd:   "pi  (then /login)",
-		CredFile:   filepath.Join(config.HarnessDir(Pi), "auth.json"),
+		CredFile:   filepath.Join(config.HarnessDir(t.home()), "auth.json"),
 		AttachOnly: true,
 	}
 }
 
-func (piTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
-	st := authBase(Pi)
+func (t piTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
+	name := t.home()
+	st := authBase(name)
+	if st, ok := serviceAuth(st, name); ok {
+		return st
+	}
 	keys := []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY"}
 	if st, ok := l1Token(st, keys...); ok {
 		return st
 	}
-	authPath := filepath.Join(config.HarnessDir(Pi), "auth.json")
+	authPath := filepath.Join(config.HarnessDir(name), "auth.json")
 	if !fileExists(authPath) {
 		authPath = filepath.Join(harness.UserHome(), ".pi", "agent", "auth.json")
 	}
-	bin := lookPathTool(Pi)
+	bin := lookPathTool(name)
 	if bin != "" {
 		for _, provider := range []string{"xai", "anthropic", "openai", "google", "openrouter"} {
 			out, err := runVendor(ctx, bin, []string{"auth", "check", "--provider", provider, "--json"},
-				[]string{"PI_CODING_AGENT_DIR=" + config.HarnessDir(Pi), "PI_OFFLINE=1"})
+				[]string{"PI_CODING_AGENT_DIR=" + config.HarnessDir(name), "PI_OFFLINE=1"})
 			if err != nil {
 				continue
 			}
@@ -716,7 +754,7 @@ func (piTool) ProbeAuth(ctx context.Context) harness.AuthStatus {
 		}
 	}
 	st.Status = harness.AuthMissing
-	st.Hint = loginHint(Pi) + "  (or /login in pi TUI)"
+	st.Hint = loginHint(name) + "  (or /login in pi TUI)"
 	return st
 }
 

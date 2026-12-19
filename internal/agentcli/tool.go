@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,9 +42,10 @@ var ErrTranscriptUnsupported = errors.New("transcript not supported for this too
 
 // TranscriptWorkingDir is the working-dir argument for Tool.TranscriptPath.
 // Codex finds rollouts by cwd + start time. Everyone else passes the run cwd
-// through (Claude slugs it into projects/<slug>/<session>.jsonl).
+// through (Claude slugs it into projects/<slug>/<session>.jsonl). A variant
+// of codex follows codex.
 func TranscriptWorkingDir(harness, workingDir string, startedAt time.Time) string {
-	if harness == Codex {
+	if baseName(harness) == Codex {
 		return CodexWorkingDir(workingDir, startedAt)
 	}
 	return workingDir
@@ -193,9 +195,10 @@ const (
 	EventModeDeprecated EventModeCapability = "deprecated"  // sunset (Gemini)
 )
 
-// EventMode reports the tool's lifecycle capability (for doctor / tool list).
+// EventMode reports the lifecycle capability of a harness (for doctor / tool
+// list). A variant has the mode of its base.
 func EventMode(name string) EventModeCapability {
-	switch name {
+	switch baseName(name) {
 	case Claude, Grok, OpenCode, Cursor, Pi:
 		return EventModeFull
 	case Codex:
@@ -254,8 +257,22 @@ func ByName(name string) (Tool, bool) {
 	if name == "" || name == "unknown" {
 		return unknownTool{}, true
 	}
-	if cfg, err := config.Load(); err == nil && harness.IsVariant(cfg, name) && cfg.HarnessBase(name) == Claude {
-		return claudeTool{harnessHome{tool: name, kind: Claude}}, true
+	cfg, err := config.Load()
+	if err != nil || !harness.IsVariant(cfg, name) {
+		return nil, false
+	}
+	h := harnessHome{tool: name, kind: cfg.HarnessBase(name)}
+	switch h.kind {
+	case Claude:
+		return claudeTool{h}, true
+	case Codex:
+		return codexTool{h}, true
+	case OpenCode:
+		return opencodeTool{harnessHome: h, name: OpenCode}, true
+	case Pi:
+		return piTool{h}, true
+	case OMP:
+		return ompTool{h}, true
 	}
 	return nil, false
 }
@@ -363,6 +380,20 @@ func IsUnknown(t Tool) bool {
 	return ok
 }
 
+// baseName gives the harness whose program a name runs: the base of a
+// variant in config.yaml, else name. A built-in harness is its own base, so
+// the common path reads no config.
+func baseName(name string) string {
+	if config.IsFirstClass(name) || name == Fake {
+		return name
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return name
+	}
+	return cfg.HarnessBase(name)
+}
+
 // binaryMatch reports whether the first field of command contains name
 // (path basenames like /usr/bin/claude, or "copilot-cli").
 func binaryMatch(command, name string) bool {
@@ -398,8 +429,10 @@ func planWithSession(command, sessionID string, env map[string]string) LaunchPla
 	return LaunchPlan{Command: command, SessionID: sessionID, Env: env}
 }
 
-// harnessHome is the harness folder of one tool variant. The visor links the user
-// files into it; trebi writes only its own lifecycle files.
+// harnessHome is the harness folder of one tool. tool is the name of the
+// home: a harness, or a variant of it. kind is the base of a variant; when it
+// is empty, tool is the base. The visor links the user files into the folder;
+// trebi writes only its own lifecycle files.
 type harnessHome struct{ tool, kind string }
 
 func (h harnessHome) prepare() (*config.Config, string) {
@@ -423,16 +456,35 @@ func (h harnessHome) materialize(dir string) {
 	case OpenCode:
 		_ = (opencodeLifecycle{}).materialize(dir)
 	case Pi:
-		_ = newPiLifecycle().materialize(dir)
+		_ = errors.Join(newPiLifecycle().materialize(dir), piServiceDefault(dir))
+	case OMP:
+		// omp is a pi fork: a service variant names its model in settings.json.
+		_ = errors.Join(harness.EnsureDir(dir), piServiceDefault(dir))
 	default:
 		_ = harness.EnsureDir(dir)
 	}
 }
 
+// serviceAt gives the service of the variant of one of bases whose home is
+// dir. It gives nil when a base harness owns dir, or a variant with no
+// service.
+func serviceAt(dir string, bases ...string) *config.HarnessService {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil
+	}
+	for name, base := range cfg.VariantBases() {
+		if slices.Contains(bases, base) && config.HarnessDir(name) == dir {
+			return cfg.Tools.Pin(name).Service
+		}
+	}
+	return nil
+}
+
 // autoUpdateOff is the env that stops name from updating itself in a run.
-// The visor owns the updates.
+// The visor owns the updates. A variant runs the program of its base.
 func autoUpdateOff(name string) map[string]string {
-	r, ok := agentwire.Recipe(agentwire.Harness(name))
+	r, ok := agentwire.Recipe(agentwire.Harness(baseName(name)))
 	if !ok {
 		return nil
 	}
