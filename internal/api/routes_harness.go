@@ -166,7 +166,7 @@ func (s *Server) harnessRow(ctx context.Context, cfg *config.Config, info harnes
 	row["limits_read"] = emptyNil(string(limits))
 	// The base codex in shared mode asks the service of the user config. A
 	// run then uses no ChatGPT plan.
-	var svc *harness.ModelService
+	var svc *harness.ServiceRow
 	if info.Name == agentcli.Codex && info.Base == "" && harness.AuthModeFromConfig(cfg, info.Name) != harness.AuthModeSeparate {
 		svc = harness.ReadMachineService(info.Name)
 	}

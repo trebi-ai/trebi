@@ -10,18 +10,21 @@ import (
 	"slices"
 	"strings"
 
+	agentwire "github.com/trebi-ai/agent-wire"
+
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
-// Sign-in methods of a harness based on Claude Code. They are a view of the
-// auth mode and the env: they are not stored.
+// Sign-in methods of a harness. They are a view of the auth mode, the
+// service, and the env: they are not stored.
 const (
 	SignInExisting = "existing" // the login of the user on this machine
 	SignInOwn      = "own"      // a login of its own (auth mode separate)
 	SignInToken    = "token"    // a login token in CLAUDE_CODE_OAUTH_TOKEN
-	SignInService  = "service"  // another service in ANTHROPIC_BASE_URL
+	SignInService  = "service"  // another service: a variant, or the machine setup of codex
+	SignInKey      = "key"      // an API key in the env
 )
 
 // ErrVariantExists refuses a new variant with the name of a harness.
@@ -32,6 +35,9 @@ var ErrInvalid = errors.New("invalid")
 
 // ErrNotVariant refuses to delete a built-in harness.
 var ErrNotVariant = errors.New("only a harness that you made can be deleted")
+
+// ErrUnsupported refuses a change that the harness or its base does not take.
+var ErrUnsupported = errors.New("not supported")
 
 // EnvValue is one env value of a harness. The API never returns the value
 // of a secret: Set tells if it has one.
@@ -59,6 +65,9 @@ type Variant struct {
 	Model    string                `json:"model,omitempty"`
 	Effort   string                `json:"effort,omitempty"`
 	Env      map[string]*EnvChange `json:"env,omitempty"`
+	// Service is the model service that the variant speaks to. A nil value
+	// leaves the variant on the vendor of its base.
+	Service *ServiceInput `json:"service,omitempty"`
 }
 
 // Env lists the env of harness name in key order. A value that names the
@@ -80,22 +89,34 @@ func Env(cfg *config.Config, name string) []EnvValue {
 	return out
 }
 
-// SignIn is the sign-in method of a harness based on Claude Code, else "".
+// SignIn gives the sign-in method of name: how a run of the harness gets
+// its account. A harness that is not a variant base gives "".
 func SignIn(cfg *config.Config, name string) string {
-	if cfg.HarnessBase(name) != "claude" {
+	base := cfg.HarnessBase(name)
+	own := cfg.Tools.AuthMode(name) == AuthModeSeparate
+	env := cfg.HarnessEnv(name)
+	switch base {
+	case "claude":
+		switch {
+		case env["ANTHROPIC_BASE_URL"] != "":
+			return SignInService
+		case env["CLAUDE_CODE_OAUTH_TOKEN"] != "":
+			return SignInToken
+		case own:
+			return SignInOwn
+		}
+	case "codex", "opencode", "pi", "omp":
+		if ServiceOf(cfg, name) != nil {
+			return SignInService
+		}
+		if hasAny(env, agentwire.TokenEnvKeys(agentwire.Harness(base))...) {
+			return SignInKey
+		}
+		if own {
+			return SignInOwn
+		}
+	default:
 		return ""
-	}
-	env := map[string]string{}
-	if p := cfg.Tools.Pin(name); p != nil {
-		env = p.Env
-	}
-	switch {
-	case env["ANTHROPIC_BASE_URL"] != "":
-		return SignInService
-	case env["CLAUDE_CODE_OAUTH_TOKEN"] != "":
-		return SignInToken
-	case cfg.Tools.AuthMode(name) == AuthModeSeparate:
-		return SignInOwn
 	}
 	return SignInExisting
 }
@@ -103,22 +124,64 @@ func SignIn(cfg *config.Config, name string) string {
 // secretName is the secret that holds the env value key of harness name.
 func secretName(name, key string) string { return "harness." + name + "." + key }
 
-// checkEnvKey refuses a key that is not portable, or one that Trebi sets.
-func checkEnvKey(key string) error {
+// ServiceKeyEnv gives the env key that holds the key of the service of a
+// variant of base. A base that takes no service gives "".
+func ServiceKeyEnv(base string) string {
+	switch base {
+	case "codex":
+		return "CODEX_SERVICE_KEY"
+	case "opencode":
+		return "OPENCODE_SERVICE_KEY"
+	case "pi":
+		return "PI_SERVICE_KEY"
+	case "omp":
+		return "OMP_SERVICE_KEY"
+	}
+	return ""
+}
+
+// hasAny reports whether env sets one of keys.
+func hasAny(env map[string]string, keys ...string) bool {
+	for _, k := range keys {
+		if env[k] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// checkEnvKey refuses a key that is not portable, or one that Trebi sets for
+// base in each run. The service key env of the base is free for the service.
+func checkEnvKey(base, key string) error {
 	if !config.ValidEnvKey(key) {
 		return fmt.Errorf("%w: %q is not a valid env name", ErrInvalid, key)
 	}
-	if key == "CLAUDE_CONFIG_DIR" || key == "CLAUDE_SECURESTORAGE_CONFIG_DIR" || strings.HasPrefix(key, "TREBI_") {
+	if strings.HasPrefix(key, "TREBI_") || slices.Contains(trebiEnvKeys(base), key) {
 		return fmt.Errorf("%w: Trebi sets %s", ErrInvalid, key)
+	}
+	return nil
+}
+
+// trebiEnvKeys lists the env keys that Trebi sets for base in each run.
+func trebiEnvKeys(base string) []string {
+	switch base {
+	case "claude":
+		return []string{"CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"}
+	case "codex":
+		return []string{"CODEX_HOME"}
+	case "opencode":
+		return []string{"OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "XDG_DATA_HOME", "OPENCODE_DISABLE_AUTOUPDATE"}
+	case "pi", "omp":
+		return []string{"PI_CODING_AGENT_DIR"}
 	}
 	return nil
 }
 
 // applyEnv changes the env of pin. It writes the secret values and returns
 // the secrets to remove after the config is saved.
-func applyEnv(name string, pin *config.ToolPin, changes map[string]*EnvChange) (drop []string, err error) { //nolint:gocyclo // one case per kind of change
+func applyEnv(name, base string, pin *config.ToolPin, changes map[string]*EnvChange) (drop []string, err error) { //nolint:gocyclo // one case per kind of change
 	for _, key := range slices.Sorted(maps.Keys(changes)) {
-		if err := checkEnvKey(key); err != nil {
+		if err := checkEnvKey(base, key); err != nil {
 			return nil, err
 		}
 		c := changes[key]
@@ -185,14 +248,15 @@ func (s *Service) SetEnv(ctx context.Context, name string, changes map[string]*E
 	if err != nil {
 		return err
 	}
-	if !config.IsFirstClass(cfg.HarnessBase(name)) {
+	base := cfg.HarnessBase(name)
+	if !config.IsFirstClass(base) {
 		return ErrNoConfigField
 	}
 	pin := cfg.Tools.Pin(name)
 	if pin == nil {
 		pin = &config.ToolPin{}
 	}
-	drop, err := applyEnv(name, pin, changes)
+	drop, err := applyEnv(name, base, pin, changes)
 	if err != nil {
 		return err
 	}
@@ -236,8 +300,16 @@ func (s *Service) CreateVariant(ctx context.Context, v Variant) error {
 	if v.AuthMode == AuthModeSeparate {
 		pin.Auth = AuthModeSeparate
 	}
-	if _, err := applyEnv(v.Name, pin, v.Env); err != nil {
+	// A variant that is not made leaves no secret behind.
+	if _, err := applyEnv(v.Name, v.Base, pin, v.Env); err != nil {
+		s.dropSecrets(ownedSecrets(v.Name))
 		return err
+	}
+	if v.Service != nil {
+		if _, err := applyService(v.Name, v.Base, pin, v.Service); err != nil {
+			s.dropSecrets(ownedSecrets(v.Name))
+			return err
+		}
 	}
 	cfg.Tools.SetPin(v.Name, pin)
 	if err := cfg.Validate(); err != nil {
@@ -247,6 +319,9 @@ func (s *Service) CreateVariant(ctx context.Context, v Variant) error {
 	}
 	if err := cfg.Save(); err != nil {
 		return err
+	}
+	if err := s.writeServiceModels(cfg, v.Name); err != nil {
+		s.log.Warn("write the files of the service", "harness", v.Name, "error", err)
 	}
 	if err := s.persistMode(ctx, v.Name, cmp.Or(pin.Auth, AuthModeShared)); err != nil {
 		s.log.Warn("give the new harness to the visor", "harness", v.Name, "error", err)
@@ -271,11 +346,15 @@ func (s *Service) DeleteVariant(ctx context.Context, name string) error {
 	if !IsVariant(cfg, name) {
 		return ErrNotVariant
 	}
+	drop := ownedSecrets(name)
+	if key := ServiceKeyEnv(cfg.HarnessBase(name)); key != "" {
+		drop = append(drop, secretName(name, key))
+	}
 	cfg.Tools.SetPin(name, nil)
 	if err := cfg.Save(); err != nil {
 		return err
 	}
-	s.dropSecrets(ownedSecrets(name))
+	s.dropSecrets(drop)
 	if err := RemoveSecretEnv(name); err != nil {
 		s.log.Warn("remove harness login key", "harness", name, "error", err)
 	}

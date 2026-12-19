@@ -162,29 +162,32 @@ func (s *Service) ReadLimits(ctx context.Context, name string) (agentwire.Limits
 }
 
 // endpointEnvKeys are the env keys, per base harness, that send the harness
-// to another endpoint or account. agentwire.TokenEnvKeys gives the others.
+// to another endpoint or account. The last key of a base that takes a
+// service holds the key of that service. agentwire.TokenEnvKeys gives the
+// others.
 var endpointEnvKeys = map[string][]string{ //nolint:gochecknoglobals // static table, never mutated
-	"claude": {"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"},
-	"codex":  {"OPENAI_BASE_URL"},
+	"claude":   {"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"},
+	"codex":    {"OPENAI_BASE_URL", "CODEX_SERVICE_KEY"},
+	"opencode": {"OPENCODE_SERVICE_KEY"},
+	"pi":       {"PI_SERVICE_KEY"},
+	"omp":      {"OMP_SERVICE_KEY"},
 }
 
 // envAccount reports whether the env of a harness sets its account. The
 // visor probe does not get that env, so it would read the login of the
 // harness home. The vendor reads no plan limits for such an env (claude,
-// 2026-12-09).
+// 2026-12-09). A service variant is an env account: its key is in the env.
 func envAccount(cfg *config.Config, name string) bool {
+	base := cfg.HarnessBase(name)
+	if p := cfg.Tools.Pin(name); p != nil && p.Service != nil {
+		return true
+	}
 	env := cfg.HarnessEnv(name)
 	if len(env) == 0 {
 		return false
 	}
-	base := cfg.HarnessBase(name)
 	keys := append(agentwire.TokenEnvKeys(agentwire.Harness(base)), endpointEnvKeys[base]...)
-	for _, k := range keys {
-		if env[k] != "" {
-			return true
-		}
-	}
-	return false
+	return hasAny(env, keys...)
 }
 
 // LimitTargets lists the enabled harnesses, bases and variants, whose login

@@ -482,7 +482,7 @@ func (m *ResourceModeMap) UnmarshalYAML(value *yaml.Node) error {
 
 // ToolPin is one harness binary pin + auth mode + optional bridge override.
 type ToolPin struct {
-	// Base is the harness that a variant runs (only "claude"). Set only on a
+	// Base is the harness whose program a variant runs. Set only on a
 	// variant.
 	Base string `yaml:"base,omitempty"`
 	// Label is the display name of a variant.
@@ -525,7 +525,46 @@ type ToolPin struct {
 	Bridge *BridgeConfig `yaml:"bridge,omitempty"`
 	// Compat holds the Claude file switches of Grok and OpenCode.
 	Compat *HarnessCompat `yaml:"compat,omitempty"`
+	// Service is the model service that a variant speaks to in place of the
+	// vendor of its base. Set only on a variant.
+	Service *HarnessService `yaml:"service,omitempty"`
 }
+
+// HarnessService is a model service that a variant speaks to in place of the
+// vendor of its base. The key of the service is a secret: it never comes here.
+type HarnessService struct {
+	ID      string `yaml:"id,omitempty"` // the name in the vendor config: "ZAI"
+	Label   string `yaml:"label,omitempty"`
+	Address string `yaml:"address"`
+	Model   string `yaml:"model"`
+	Speaks  string `yaml:"speaks,omitempty"` // empty is the first of ServiceSpeaks
+}
+
+// Validate checks the service of a variant with base. A base that takes no
+// service gives an error.
+func (s HarnessService) Validate(base string) error {
+	if ServiceSpeaks(base) == nil {
+		return fmt.Errorf("a variant of %s takes no service", base)
+	}
+	u, err := url.Parse(s.Address)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("address must be an http or https URL with a host")
+	}
+	if strings.TrimSpace(s.Model) == "" {
+		return errors.New("model must not be empty")
+	}
+	if !ValidServiceID(s.ID) {
+		return fmt.Errorf("id %q must match %s", s.ID, serviceIDRE)
+	}
+	if s.Speaks != "" && !slices.Contains(ServiceSpeaks(base), s.Speaks) {
+		return fmt.Errorf("speaks %q not in [%s]", s.Speaks, strings.Join(ServiceSpeaks(base), ", "))
+	}
+	return nil
+}
+
+// ValidServiceID reports whether id can name a service in the vendor
+// config of a variant.
+func ValidServiceID(id string) bool { return serviceIDRE.MatchString(id) }
 
 // HarnessCompat turns the Claude files that a harness also reads on or off.
 // Keys: agents, skills, rules, mcps, hooks (CompatKeys).
@@ -918,7 +957,21 @@ func (c *Config) HarnessLabel(name string) string {
 }
 
 // VariantBaseNames lists the harnesses that a variant can use as its base.
-func VariantBaseNames() []string { return []string{"claude"} }
+func VariantBaseNames() []string { return []string{"claude", "codex", "opencode", "pi", "omp"} }
+
+// ServiceSpeaks gives the APIs that a service of base can speak. The first is
+// the default. A base that takes no service gives nil.
+func ServiceSpeaks(base string) []string {
+	switch base {
+	case "codex":
+		return []string{"responses", "chat"}
+	case "opencode":
+		return []string{"openai-compatible"}
+	case "pi", "omp":
+		return []string{"openai-completions", "openai-responses", "anthropic-messages"}
+	}
+	return nil
+}
 
 // ValidVariantName checks the name of a new harness variant.
 func ValidVariantName(name string) error {
@@ -1279,6 +1332,9 @@ var durationRe = regexp.MustCompile(`^(\d+(?:h|m|s))+$`)
 
 var variantNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{1,31}$`)
 
+// serviceIDRE is the id of a service in the vendor config of a variant.
+var serviceIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
 // Validate checks enums, durations, and bridge resource keys/modes.
 // Returns *ConfigError listing all problems when possible.
 func (c *Config) Validate() error {
@@ -1448,7 +1504,8 @@ func IsInherit(raw string) bool {
 	return ok && m == "inherit"
 }
 
-// checkVariant checks the base and the label of one tools.<name> entry.
+// checkVariant checks the base, the label, and the service of one
+// tools.<name> entry.
 func (e *ConfigError) checkVariant(prefix, name string, p *ToolPin) {
 	if IsFirstClass(name) {
 		if p.Base != "" {
@@ -1456,6 +1513,9 @@ func (e *ConfigError) checkVariant(prefix, name string, p *ToolPin) {
 		}
 		if p.Label != "" {
 			e.add(prefix+".label", "a built-in harness has no label")
+		}
+		if p.Service != nil {
+			e.add(prefix+".service", "a built-in harness has no service")
 		}
 		return
 	}
@@ -1474,6 +1534,11 @@ func (e *ConfigError) checkVariant(prefix, name string, p *ToolPin) {
 	}
 	if p.Updates != "" || p.Version != "" || p.Path != "" {
 		e.add(prefix, "a variant uses the program and the updates of its base")
+	}
+	if p.Service != nil {
+		if err := p.Service.Validate(p.Base); err != nil {
+			e.add(prefix+".service", err.Error())
+		}
 	}
 }
 

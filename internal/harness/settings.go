@@ -1,7 +1,9 @@
 package harness
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -32,8 +34,57 @@ type Patch struct {
 	Label *string `json:"label,omitempty"`
 	// Env changes the env: {KEY: {value, secret} | null}.
 	Env map[string]*EnvChange `json:"env,omitempty"`
+	// Service sets or changes the service of a variant, and null removes
+	// it. Only a variant of a base that takes a service has one.
+	Service ServiceChange `json:"service,omitempty"`
 	// Compat is {"claude": {"agents": true, "hooks": false, ...}}.
 	Compat map[string]map[string]bool `json:"compat,omitempty"`
+}
+
+// ServiceChange is the service field of a patch. The zero value is an
+// absent field: it changes nothing. JSON null removes the service, and an
+// object sets it.
+type ServiceChange json.RawMessage
+
+// UnmarshalJSON stores an object that decodes, and stores JSON null as a
+// removal.
+func (c *ServiceChange) UnmarshalJSON(b []byte) error {
+	if strings.TrimSpace(string(b)) == "null" {
+		*c = ServiceChange("null")
+		return nil
+	}
+	var in ServiceInput
+	if err := json.Unmarshal(b, &in); err != nil {
+		return fmt.Errorf("service: %w", err)
+	}
+	*c = ServiceChange(bytes.Clone(b))
+	return nil
+}
+
+// MarshalJSON gives the field as it came.
+func (c ServiceChange) MarshalJSON() ([]byte, error) {
+	if len(c) == 0 {
+		return []byte("null"), nil
+	}
+	return c, nil
+}
+
+// changed reports whether the field sets or removes the service.
+func (c ServiceChange) changed() bool { return len(c) > 0 }
+
+// removes reports whether the field is JSON null.
+func (c ServiceChange) removes() bool { return strings.TrimSpace(string(c)) == "null" }
+
+// input decodes the service object. An absent field and a removal give nil.
+func (c ServiceChange) input() (*ServiceInput, error) {
+	if !c.changed() || c.removes() {
+		return nil, nil
+	}
+	var in ServiceInput
+	if err := json.Unmarshal(c, &in); err != nil {
+		return nil, fmt.Errorf("service: %w", err)
+	}
+	return &in, nil
 }
 
 // ErrDefaultOff refuses to turn off the default harness for new jobs.
@@ -80,8 +131,8 @@ func checkBackup(cfg *config.Config, name, backup string) error {
 	return nil
 }
 
-// Apply writes p to config.yaml, applies the auth mode, and publishes
-// harness.updated. Turning a harness on runs a probe.
+// Apply writes p to config.yaml, applies the auth mode and the service, and
+// publishes harness.updated. Turning a harness on runs a probe.
 func (s *Service) Apply(ctx context.Context, name string, p Patch) error {
 	if !Known(name) {
 		return fmt.Errorf("unknown harness %q", name)
@@ -96,6 +147,20 @@ func (s *Service) Apply(ctx context.Context, name string, p Patch) error {
 	}
 	if base != name && (p.Updates != nil || p.Version != nil) {
 		return ErrVariantProgram
+	}
+	// Only a variant speaks to a service, and only on a base that takes one.
+	if p.Service.changed() {
+		if base == name {
+			return fmt.Errorf("%w: only a harness that you made has a service", ErrUnsupported)
+		}
+		if !p.Service.removes() && config.ServiceSpeaks(base) == nil {
+			return fmt.Errorf("%w: a variant of %s takes no service", ErrUnsupported, base)
+		}
+	}
+	// The service is nil when the field is absent or is JSON null.
+	service, err := p.Service.input()
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	attrs := map[string]string{}
 	set := func(key, value string) error {
@@ -180,9 +245,28 @@ func (s *Service) Apply(ctx context.Context, name string, p Patch) error {
 	if p.AuthMode != nil && *p.AuthMode != AuthModeShared && *p.AuthMode != AuthModeSeparate {
 		return fmt.Errorf("auth mode must be shared or separate")
 	}
+	// The service comes last: it writes its key secret after the other
+	// fields passed.
+	var drop []string
+	if p.Service.changed() {
+		pin := cfg.Tools.Pin(name)
+		if drop, err = applyService(name, base, pin, service); err != nil {
+			return err
+		}
+		attrs["service"] = ""
+		if service != nil {
+			attrs["service"] = pin.Service.ID
+		}
+	}
 	if len(attrs) > 0 {
 		if err := cfg.Save(); err != nil {
 			return err
+		}
+	}
+	s.dropSecrets(drop)
+	if p.Service.changed() {
+		if err := s.writeServiceModels(cfg, name); err != nil {
+			s.log.Warn("write the files of the service", "harness", name, "error", err)
 		}
 	}
 	if p.Env != nil {
@@ -190,8 +274,17 @@ func (s *Service) Apply(ctx context.Context, name string, p Patch) error {
 			return err
 		}
 	}
+	// The patch sets the mode of the login. A service on codex or omp gives
+	// the variant a login of its own: the visor builds its folder.
+	mode := ""
 	if p.AuthMode != nil {
-		if err := s.persistMode(ctx, name, *p.AuthMode); err != nil {
+		mode = *p.AuthMode
+	}
+	if service != nil && serviceNeedsOwnLogin(base) {
+		mode = AuthModeSeparate
+	}
+	if mode != "" {
+		if err := s.persistMode(ctx, name, mode); err != nil {
 			return err
 		}
 	}
@@ -201,7 +294,7 @@ func (s *Service) Apply(ctx context.Context, name string, p Patch) error {
 			return err
 		}
 	}
-	if p.AuthMode != nil || p.Env != nil || (p.Enabled != nil && *p.Enabled) {
+	if p.AuthMode != nil || p.Env != nil || p.Service.changed() || (p.Enabled != nil && *p.Enabled) {
 		// Probe publishes harness.updated when the auth state changes. The
 		// variants of a base that turns on start to work too.
 		probe := []string{name}

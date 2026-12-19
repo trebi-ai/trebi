@@ -507,10 +507,17 @@ func TestEnvAccount(t *testing.T) {
 			"claude-token": {Base: "claude", Env: map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "secret:t"}},
 			"claude-zai":   {Base: "claude", Env: map[string]string{"ANTHROPIC_AUTH_TOKEN": "secret:z", "ANTHROPIC_BASE_URL": "https://api.z.ai/api/anthropic"}},
 			"claude-plain": {Base: "claude"},
+			// A service variant is an env account, with or without a key in its env.
+			"codex-zai": {Base: "codex", Service: &config.HarnessService{ID: "zai", Address: "https://api.z.ai/api/v1", Model: "glm-5.4"}},
+			"oc-plain":  {Base: "opencode"},
+			"oc-key":    {Base: "opencode", Env: map[string]string{"OPENCODE_SERVICE_KEY": "secret:harness.oc-key.OPENCODE_SERVICE_KEY"}},
+			"pi-key":    {Base: "pi", Env: map[string]string{"PI_SERVICE_KEY": "secret:harness.pi-key.PI_SERVICE_KEY"}},
+			"omp-plain": {Base: "omp"},
 		},
 	}}
 	for name, want := range map[string]bool{
 		"claude": false, "claude-plain": false, "claude-token": true, "claude-zai": true, "codex": true, "grok": false,
+		"codex-zai": true, "oc-plain": false, "oc-key": true, "pi-key": true, "omp-plain": false,
 	} {
 		if got := envAccount(cfg, name); got != want {
 			t.Errorf("envAccount(%s) = %v, want %v", name, got, want)

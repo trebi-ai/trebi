@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -678,7 +679,7 @@ func TestHarnessVariant(t *testing.T) {
 
 	for _, bad := range []string{
 		"tools:\n  claude-x:\n    enabled: true\n",
-		"tools:\n  claude-x:\n    base: codex\n",
+		"tools:\n  claude-x:\n    base: grok\n",
 		"tools:\n  gemini:\n    base: claude\n",
 		"tools:\n  claude:\n    base: claude\n",
 		"tools:\n  claude-x:\n    base: claude\n    updates: keep\n",
@@ -694,6 +695,86 @@ func TestHarnessVariant(t *testing.T) {
 	}
 	if err := decodeConfig([]byte("tools:\n  claude-x:\n    base: claude\n    nope: 1\n"), defaultConfig()); err == nil {
 		t.Error("an unknown key of a variant must fail")
+	}
+
+	// Each base that takes a service speaks the APIs of its vendor.
+	if want := []string{"claude", "codex", "opencode", "pi", "omp"}; !slices.Equal(VariantBaseNames(), want) {
+		t.Fatalf("bases: %v, want %v", VariantBaseNames(), want)
+	}
+	for base, want := range map[string][]string{
+		"codex":    {"responses", "chat"},
+		"opencode": {"openai-compatible"},
+		"pi":       {"openai-completions", "openai-responses", "anthropic-messages"},
+		"omp":      {"openai-completions", "openai-responses", "anthropic-messages"},
+		"claude":   nil,
+		"grok":     nil,
+	} {
+		if got := ServiceSpeaks(base); !slices.Equal(got, want) {
+			t.Errorf("ServiceSpeaks(%s) = %v, want %v", base, got, want)
+		}
+	}
+
+	// A variant of such a base holds one service. The key of the service is
+	// never a field.
+	cfg = backupConfig(t, `tools:
+  codex:
+    enabled: true
+  zai:
+    base: codex
+    label: Z.ai
+    enabled: true
+    service:
+      id: ZAI
+      label: ZAI
+      address: https://api.z.ai/api/v1
+      model: glm-5.4
+      speaks: chat
+`)
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.HarnessEnabled("zai") || cfg.HarnessBase("zai") != "codex" {
+		t.Fatal("a variant of codex is on with its base")
+	}
+	want := &HarnessService{ID: "ZAI", Label: "ZAI", Address: "https://api.z.ai/api/v1", Model: "glm-5.4", Speaks: "chat"}
+	if got := cfg.Tools.Pin("zai").Service; !reflect.DeepEqual(got, want) {
+		t.Fatalf("service: %+v", got)
+	}
+	out, err = yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back = defaultConfig()
+	if err := decodeConfig(out, back); err != nil {
+		t.Fatal(err)
+	}
+	if got := back.Tools.Pin("zai").Service; !reflect.DeepEqual(got, want) {
+		t.Fatalf("round trip: %+v", got)
+	}
+
+	// A bad service fails at tools.<name>.service, and another base takes none.
+	for _, bad := range []string{
+		"tools:\n  zai:\n    base: codex\n    service:\n      address: https://api.z.ai/api/v1\n      model: glm-5.4\n",
+		"tools:\n  zai:\n    base: codex\n    service:\n      id: ZAI\n      address: api.z.ai/v1\n      model: glm-5.4\n",
+		"tools:\n  zai:\n    base: codex\n    service:\n      id: ZAI\n      address: ftp://api.z.ai/v1\n      model: glm-5.4\n",
+		"tools:\n  zai:\n    base: codex\n    service:\n      id: ZAI\n      address: https://api.z.ai/v1\n      model: \" \"\n",
+		"tools:\n  zai:\n    base: codex\n    service:\n      id: ZAI\n      address: https://api.z.ai/v1\n      model: glm-5.4\n      speaks: responses-xl\n",
+		"tools:\n  zai:\n    base: claude\n    service:\n      id: ZAI\n      address: https://api.z.ai/api/anthropic\n      model: glm-5.4\n",
+		"tools:\n  codex:\n    service:\n      id: ZAI\n      address: https://api.z.ai/api/v1\n      model: glm-5.4\n",
+	} {
+		c := defaultConfig()
+		err := decodeConfig([]byte(bad), c)
+		if err == nil {
+			err = c.Validate()
+		}
+		if err == nil || !strings.Contains(err.Error(), ".service:") {
+			t.Errorf("%q: want an error at tools.<name>.service, got %v", bad, err)
+		}
+	}
+	for _, id := range []string{"", "-zai", ".zai", "a b", strings.Repeat("a", 65)} {
+		if err := (HarnessService{ID: id, Address: "https://api.z.ai/v1", Model: "m"}).Validate("codex"); err == nil || !strings.Contains(err.Error(), "id ") {
+			t.Errorf("id %q: %v", id, err)
+		}
 	}
 }
 

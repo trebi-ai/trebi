@@ -415,16 +415,17 @@ func (s *Service) LoginToken(ctx context.Context, name string, in TokenLogin) (A
 }
 
 func writeTokenEnv(name, token string) error {
-	key := TokenEnvKey(name)
+	key := TokenEnvKey(baseOf(name))
 	if key == "" {
 		return fmt.Errorf("no token env key for %s", name)
 	}
 	return WriteSecretEnv(name, map[string]string{key: token})
 }
 
-// TokenEnvKey maps a harness to its primary API-key env var.
-func TokenEnvKey(tool string) string {
-	switch tool {
+// TokenEnvKey gives the primary API-key env var of a harness base. The
+// callers pass the base of a variant: cfg.HarnessBase(name).
+func TokenEnvKey(base string) string {
+	switch base {
 	case "claude":
 		return "ANTHROPIC_API_KEY"
 	case "grok":
@@ -606,11 +607,20 @@ func LocalOnlyDetails(name string, caps AuthCaps) map[string]any {
 	}
 	hint := "run it on " + host
 	if caps.HasLoginMode(LoginToken) {
-		hint += ", or POST {token} with a " + TokenEnvKey(name)
+		hint += ", or POST {token} with a " + TokenEnvKey(baseOf(name))
 	}
 	return map[string]any{
 		"login_modes": caps.LoginModes,
 		"local_cmd":   cmd,
 		"hint":        hint,
 	}
+}
+
+// baseOf gives the base harness of name in config.yaml, else name.
+func baseOf(name string) string {
+	cfg, err := config.Load()
+	if err != nil {
+		return name
+	}
+	return cfg.HarnessBase(name)
 }
