@@ -1,13 +1,19 @@
 // Package procgroup runs `sh -c` commands in their own process group, so a
 // timeout or a stop reaches every child of the shell, not only the shell.
+// It also holds the parts of a supervisor that more than one kind of
+// program uses: the restart policy, the backoff between restarts, and the
+// record of a started group.
 package procgroup
 
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 
 	"github.com/shirou/gopsutil/v4/process"
@@ -149,4 +155,96 @@ func (w *capped) Write(p []byte) (int, error) {
 		w.buf.Write(p[:min(room, len(p))])
 	}
 	return len(p), nil
+}
+
+// Restart is the policy that decides if a program comes back after its exit.
+type Restart string
+
+const (
+	RestartAlways    Restart = "always"
+	RestartOnFailure Restart = "on-failure"
+	RestartNever     Restart = "never"
+)
+
+// Wanted applies the restart policy to one exit. failed is true when the
+// program ended with an error. A policy that is not known is on-failure.
+func (r Restart) Wanted(failed bool) bool {
+	switch r {
+	case RestartAlways:
+		return true
+	case RestartNever:
+		return false
+	default: // on-failure
+		return failed
+	}
+}
+
+// Backoff is the wait between two restarts of a program. The wait doubles
+// with each restart.
+type Backoff struct {
+	Base time.Duration // the wait before the first restart
+	Cap  time.Duration // the longest wait
+}
+
+// Delay is the wait before restart number attempt: Base, doubled for each
+// restart after the first, and never more than Cap. The value stops at
+// Cap, so no base and no attempt can overflow.
+func (b Backoff) Delay(attempt int) time.Duration {
+	d := b.Base
+	for i := 1; i < attempt && d < b.Cap; i++ {
+		d *= 2
+	}
+	return min(d, b.Cap)
+}
+
+// MarkFile is the file that records the process group of the last started
+// program.
+type MarkFile string
+
+// Save writes m to the file with mode 0600 through a temp file and a
+// rename, so a crash never leaves half a file. It makes the parent folder.
+func (f MarkFile) Save(m Mark) error {
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(string(f))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(string(f))+"-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	_, werr := tmp.Write(append(b, '\n'))
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Chmod(name, 0o600)
+	}
+	if werr == nil {
+		werr = os.Rename(name, string(f))
+	}
+	if werr != nil {
+		_ = os.Remove(name) // best effort; the write already failed
+		return fmt.Errorf("write %s: %w", filepath.Base(string(f)), werr)
+	}
+	return nil
+}
+
+// Take reads and removes the record. It is false when there is no record.
+func (f MarkFile) Take() (Mark, bool) {
+	path := string(f)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Mark{}, false
+	}
+	_ = os.Remove(path) // a record that stays is checked again at the next boot
+	var m Mark
+	if json.Unmarshal(data, &m) != nil {
+		return Mark{}, false
+	}
+	return m, true
 }
