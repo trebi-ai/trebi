@@ -416,7 +416,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		slog.Error("artifacts.host", "source", "daemon", "err", err)
 	}
 	// uv comes from the bin folder of toolbed first, then from the PATH of the daemon.
-	uv := apps.NewUV(filepath.Join(home.ToolbedDir(), "bin")+string(os.PathListSeparator)+os.Getenv("PATH"), home.UVCacheDir(), home.UVPythonDir())
+	uv := apps.ToolbedUV()
 	appsSvc := apps.New(st, uv, artSvc, apps.Options{})
 	artSvc.WithApps(appsSvc)
 	// The supervisor waits for the address of Trebi on this machine: the server of /v1 sets it when it listens.

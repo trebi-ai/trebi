@@ -15,7 +15,6 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/trebi-ai/trebi/internal/apps"
-	"github.com/trebi-ai/trebi/internal/home"
 )
 
 // appCommand is the `trebi app` group. exec replaces the process of a subcommand that runs a tool of an app, and nil is syscall.Exec. No subcommand uses it now.
@@ -47,7 +46,7 @@ func runAppCheck(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	uv := apps.NewUV(filepath.Join(home.ToolbedDir(), "bin")+string(os.PathListSeparator)+os.Getenv("PATH"), home.UVCacheDir(), home.UVPythonDir())
+	uv := apps.ToolbedUV()
 	// The probe of a check reads no store, no secret, and no token.
 	checker := apps.NewChecker(uv, apps.NewSupervisor(nil, nil, uv, nil, nil, apps.SupervisorOptions{}), apps.CheckOptions{})
 	report, err := checker.Check(ctx, dir, name, m)
@@ -82,6 +81,9 @@ func appCheckTarget(c *cli.Command) (dir, name string, m apps.Manifest, err erro
 		return "", "", apps.Manifest{}, err
 	}
 	m, errs := apps.ParseManifest(raw)
+	if len(errs) == 0 {
+		errs = m.CheckBundle(os.DirFS(dir)) // the rules of a save
+	}
 	if len(errs) > 0 {
 		lines := make([]string, len(errs))
 		for i, e := range errs {

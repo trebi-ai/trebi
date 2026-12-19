@@ -138,6 +138,13 @@ func TestAppCheckCommand(t *testing.T) {
 	if out, err = runCLI(t, nil, "app", "check", empty); err == nil || !strings.Contains(err.Error(), "is not valid:") || !strings.Contains(err.Error(), "manifest.title: is required") {
 		t.Fatalf("a bad app description: %v\n%s", err, out)
 	}
+	// The rules of a save hold here too: a tool needs pyproject.toml and uv.lock.
+	if err := os.WriteFile(filepath.Join(empty, "trebi.json"), []byte(`{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html","runtime":{"uv":{"python":"3.12"}},"tools":[{"name":"shop","script":"shop","description":"Shop"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = runCLI(t, nil, "app", "check", empty); err == nil || !strings.Contains(err.Error(), "is not valid:") || !strings.Contains(err.Error(), "uv.lock") {
+		t.Fatalf("a bundle with a tool and no lock file: %v\n%s", err, out)
+	}
 	t.Setenv("TOOLBED_HOME", t.TempDir())
 	t.Setenv("PATH", "")
 	if out, err = runCLI(t, nil, "app", "check", dir); err == nil || !strings.Contains(err.Error(), "uv is not on this machine") {

@@ -12,8 +12,16 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/procgroup"
 )
+
+// ToolbedUV is the uv runtime of this machine. Trebi looks for uv in the bin
+// folder of toolbed first, then on the PATH of the process. The cache and
+// the Python are in the Trebi home.
+func ToolbedUV() *UV {
+	return NewUV(filepath.Join(home.ToolbedDir(), "bin")+string(os.PathListSeparator)+os.Getenv("PATH"), home.UVCacheDir(), home.UVPythonDir())
+}
 
 // syncOutput is the most output of one uv sync that a caller keeps.
 const syncOutput = 64 << 10
