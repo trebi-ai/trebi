@@ -385,6 +385,10 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		// apps: the install of one version of an app. Log only: the UI follows the artifact.* frames of the save.
 		{Name: "app.installed", Bus: false, Log: true},
 		{Name: "app.install_failed", Bus: false, Log: true},
+		// apps: the app address. Log only: nothing in the store changes.
+		{Name: "apps.listen_failed", Bus: false, Log: true},
+		{Name: "apps.network_failed", Bus: false, Log: true},
+		{Name: "apps.network_applied", Bus: false, Log: true},
 		{Name: "decision.made", Bus: true, Log: true},
 		// run
 		{Name: "request.created", Bus: true, Log: true},
