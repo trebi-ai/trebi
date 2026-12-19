@@ -654,6 +654,8 @@ const (
 	launchHTTPTimeout  = 120 * time.Second
 	// shareHTTPTimeout matches the limit of the share work in the daemon: an upload of a large page takes minutes.
 	shareHTTPTimeout = 15 * time.Minute
+	// artifactSaveHTTPTimeout covers the first save of an app: it downloads Python and the packages.
+	artifactSaveHTTPTimeout = 15 * time.Minute
 	// waitHTTPSlack covers the round trip on top of the server-side wait_ms.
 	waitHTTPSlack = 30 * time.Second
 )
@@ -669,6 +671,9 @@ func (c *APIClient) httpFor(method, path string) *http.Client {
 	}
 	if shareHTTPPath(method, path) {
 		want = shareHTTPTimeout
+	}
+	if artifactSaveHTTPPath(method, path) && want < artifactSaveHTTPTimeout {
+		want = artifactSaveHTTPTimeout
 	}
 	if d := waitHTTPTimeout(path); d > want {
 		want = d
@@ -728,6 +733,18 @@ func shareHTTPPath(method, path string) bool {
 		return method == "PATCH"
 	}
 	return false
+}
+
+// artifactSaveHTTPPath reports a call that saves an artifact: POST /v1/artifacts and POST /v1/artifacts/{id}/edit.
+// The save of an app installs its Python part before it answers.
+func artifactSaveHTTPPath(method, path string) bool {
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		path = path[:i]
+	}
+	if !strings.EqualFold(method, "POST") {
+		return false
+	}
+	return path == "/v1/artifacts" || (strings.HasPrefix(path, "/v1/artifacts/") && strings.HasSuffix(path, "/edit"))
 }
 
 func equalFoldName(a, b string) bool {

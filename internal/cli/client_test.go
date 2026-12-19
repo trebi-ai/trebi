@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStatusErrorText(t *testing.T) {
@@ -92,4 +93,29 @@ func statusServer(t *testing.T) (*APIClient, *httptest.Server) {
 	}))
 	t.Cleanup(srv.Close)
 	return &APIClient{base: srv.URL, httpClient: srv.Client()}, srv
+}
+
+// TestHTTPForArtifactSave proves that a save of an artifact waits long
+// enough for the install of an app, and that the other calls do not.
+func TestHTTPForArtifactSave(t *testing.T) {
+	t.Parallel()
+	c := &APIClient{httpClient: &http.Client{Timeout: defaultHTTPTimeout}}
+	for _, tc := range []struct {
+		method, path string
+		want         time.Duration
+	}{
+		{"POST", "/v1/artifacts", artifactSaveHTTPTimeout},
+		{"POST", "/v1/artifacts?workspace=ws1", artifactSaveHTTPTimeout},
+		{"post", "/v1/artifacts/art_1/edit", artifactSaveHTTPTimeout},
+		{"GET", "/v1/artifacts", defaultHTTPTimeout},
+		{"GET", "/v1/artifacts/art_1", defaultHTTPTimeout},
+		{"DELETE", "/v1/artifacts/art_1", defaultHTTPTimeout},
+		{"PATCH", "/v1/artifacts/art_1", defaultHTTPTimeout},
+		{"POST", "/v1/artifacts/art_1/fill", defaultHTTPTimeout},
+		{"POST", "/v1/artifacts/art_1/versions/2/render", defaultHTTPTimeout},
+	} {
+		if got := c.httpFor(tc.method, tc.path).Timeout; got != tc.want {
+			t.Errorf("%s %s: timeout %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
 }

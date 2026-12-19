@@ -21,6 +21,7 @@ import (
 	"github.com/trebi-ai/trebi/ext"
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
@@ -181,6 +182,8 @@ type ControlPlane struct {
 	Requests  *requests.Service
 	Chains    *chains.Service
 	Artifacts *artifacts.Service
+	// Apps holds the apps of this machine. It reaches the artifact save through Artifacts.
+	Apps *apps.Service
 	// Shares keeps the hosted share of each artifact in the cloud.
 	Shares *artifacts.Shares
 	// SharePasswords keeps the saved passwords that shares use.
@@ -408,6 +411,10 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	} else if _, err := artSvc.WithHost(key); err != nil {
 		slog.Error("artifacts.host", "source", "daemon", "err", err)
 	}
+	// uv comes from the bin folder of toolbed first, then from the PATH of the daemon.
+	uv := apps.NewUV(filepath.Join(home.ToolbedDir(), "bin")+string(os.PathListSeparator)+os.Getenv("PATH"), home.UVCacheDir(), home.UVPythonDir())
+	appsSvc := apps.New(st, uv, artSvc, apps.Options{})
+	artSvc.WithApps(appsSvc)
 	ws.WithReportLayouts(artSvc)
 	artGate := artifacts.NewRunGate(artSvc, r, nil)
 	shares := artifacts.NewShares(st, artSvc, cl)
@@ -444,6 +451,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		Requests:       reqSvc,
 		Chains:         chainSvc,
 		Artifacts:      artSvc,
+		Apps:           appsSvc,
 		Shares:         shares,
 		SharePasswords: sharePws,
 		Parker:         parker,
@@ -792,6 +800,15 @@ func (c *ControlPlane) Start(parent context.Context) {
 	go func() {
 		defer c.wg.Done()
 		c.stateSweep(ctx)
+	}()
+
+	// The installs of the apps come back at the start. The reconcile starts no service, so it runs in shadow mode too.
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		if err := c.Apps.Reconcile(ctx); err != nil {
+			c.log.Warn("apps reconcile", "error", err)
+		}
 	}()
 
 	// The outbox worker sends due rows and pulses typing. It skips its tick

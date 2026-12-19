@@ -132,6 +132,10 @@ func tryWriteArtifactErr(w http.ResponseWriter, err error) bool {
 		writeErr(w, http.StatusConflict, "ambiguous", err.Error())
 	case errors.Is(err, artifacts.ErrShared):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, artifacts.ErrAppNameTaken):
+		writeErr(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, artifacts.ErrNoUV):
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "uv is not on this machine; Trebi installs it with toolbed")
 	case errors.Is(err, artifacts.ErrConflict):
 		writeErr(w, http.StatusPreconditionFailed, "precondition_failed", err.Error())
 	case errors.Is(err, artifacts.ErrBadCursor):
@@ -885,6 +889,10 @@ func (s *Server) handleArtifactDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !confirmed(r) {
+		writeConfirmRequired(w, s.artifactDeleteText(r.Context(), a, r.PathValue("id")))
+		return
+	}
 	if err := s.stopShareBeforeDelete(r.Context(), a.ID); err != nil {
 		writeShareErr(w, err)
 		return
@@ -894,6 +902,20 @@ func (s *Server) handleArtifactDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": a.ID})
+}
+
+// artifactDeleteText names what a delete removes. The text needs the artifact,
+// so the handler asks and not the confirm gate. An app also loses its install
+// folders and its data.
+func (s *Server) artifactDeleteText(ctx context.Context, a artifacts.Artifact, ref string) string {
+	what := "deletes artifact " + ref + " and every version of it"
+	if s.apps == nil {
+		return what
+	}
+	if app, err := s.apps.Get(ctx, a.ID); err == nil {
+		what += "; it also stops app " + app.Name + " and deletes all of its data"
+	}
+	return what
 }
 
 func (s *Server) handleArtifactVersions(w http.ResponseWriter, r *http.Request) {

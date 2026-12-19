@@ -24,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi/ext"
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
@@ -123,6 +124,8 @@ type Server struct {
 	requests   *requests.Service
 	chains     *chains.Service
 	artifacts  *artifacts.Service
+	// apps reaches the apps rows for the text of the artifact delete. nil keeps the old text.
+	apps       *apps.Service             // nil until bound
 	shares     *artifacts.Shares         // nil until bound
 	sharePws   *artifacts.SharePasswords // nil until bound
 	elements   *elements.Library         // nil answers 404 at /_t/
@@ -580,6 +583,9 @@ func (s *Server) BindArtifacts(a *artifacts.Service) {
 		s.bindElements()
 	}
 }
+
+// BindApps swaps in the daemon's apps service. The artifact delete names the app of an artifact.
+func (s *Server) BindApps(a *apps.Service) { bind(&s.apps, a) }
 
 // uploadsMaxBytes reads uploads.max_bytes from config. 0 is the default.
 func uploadsMaxBytes() int64 {

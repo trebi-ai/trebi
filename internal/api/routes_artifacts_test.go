@@ -19,6 +19,7 @@ import (
 
 	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/internal/api"
+	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -1538,4 +1539,93 @@ func TestArtifactChatRelated(t *testing.T) {
 		!strings.Contains(text, "Is the serra verde train booked?") || mode != "message" {
 		t.Fatalf("user text %q, related mode %q", text, mode)
 	}
+}
+
+// appPageManifest is an app description of a page with no tool and no service. It needs no uv.
+const appPageManifest = `{"schema":"trebi-app/1","kind":"app","title":"Notes","entry":"index.html"}`
+
+// TestArtifactDeleteConfirmNamesApp proves that the confirm text of a
+// delete names the app of an artifact and its data. An artifact that is not
+// an app keeps the old sentence.
+func TestArtifactDeleteConfirmNamesApp(t *testing.T) {
+	var st *store.Store
+	srv, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
+	bindApps(t, srv, st)
+	wsID := addWorkspace(t, base, t.TempDir(), "apps-ws")
+	q := "?workspace=" + wsID
+	file := func(p, content string) map[string]any { return map[string]any{"path": p, "content": content} }
+	save := func(name string, files ...map[string]any) string {
+		t.Helper()
+		body := make([]any, len(files))
+		for i, f := range files {
+			body[i] = f
+		}
+		code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": name, "owner": "assistant", "files": body})
+		if code != http.StatusCreated {
+			t.Fatalf("save %s: %d %v", name, code, m)
+		}
+		return m["artifact"].(map[string]any)["id"].(string)
+	}
+	message := func(m map[string]any) string {
+		t.Helper()
+		return m["error"].(map[string]any)["message"].(string)
+	}
+	id := save("notes", file("trebi.json", appPageManifest), file("index.html", "<p>Notes</p>"))
+
+	code, m, _ := doJSON(t, http.MethodDelete, base+"/v1/artifacts/"+id, nil)
+	want := "this call deletes artifact " + id + " and every version of it; it also stops app notes and deletes all of its data; repeat it with confirm=1 once the user agrees"
+	if code != http.StatusBadRequest || errDetails(m)["confirm_required"] != true || message(m) != want {
+		t.Fatalf("delete of an app with no confirm: %d %v", code, m)
+	}
+	if code, m, _ = doJSON(t, http.MethodDelete, base+"/v1/artifacts/notes"+q, nil); code != http.StatusBadRequest ||
+		message(m) != "this call deletes artifact notes and every version of it; it also stops app notes and deletes all of its data; repeat it with confirm=1 once the user agrees" {
+		t.Fatalf("delete of an app by name with no confirm: %d %v", code, m)
+	}
+	if code, m, _ = doJSON(t, http.MethodDelete, base+"/v1/artifacts/"+id+"?confirm=1", nil); code != http.StatusOK {
+		t.Fatalf("delete of the app with confirm: %d %v", code, m)
+	}
+
+	plain := save("plain", file("index.html", "<p>Plain</p>"))
+	if code, m, _ = doJSON(t, http.MethodDelete, base+"/v1/artifacts/"+plain, nil); code != http.StatusBadRequest ||
+		errDetails(m)["confirm_required"] != true ||
+		message(m) != "this call deletes artifact "+plain+" and every version of it; repeat it with confirm=1 once the user agrees" {
+		t.Fatalf("delete of a page with no confirm: %d %v", code, m)
+	}
+}
+
+// TestArtifactSaveNoUV proves that a save of an app with code answers 503
+// unavailable when no uv is on the machine, and that no version stays.
+func TestArtifactSaveNoUV(t *testing.T) {
+	var st *store.Store
+	srv, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
+	bindApps(t, srv, st)
+	wsID := addWorkspace(t, base, t.TempDir(), "no-uv-ws")
+	manifest := `{"schema":"trebi-app/1","kind":"app","title":"Designs","entry":"web/index.html","runtime":{"uv":{"python":"3.12"}},` +
+		`"tools":[{"name":"designs","script":"designs","description":"Make a design"}]}`
+	project := "[project]\nname = \"designs\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\ndependencies = []\n\n[project.scripts]\ndesigns = \"designs.cli:main\"\n"
+	files := []any{
+		map[string]any{"path": "trebi.json", "content": manifest},
+		map[string]any{"path": "web/index.html", "content": "<p>Designs</p>"},
+		map[string]any{"path": "pyproject.toml", "content": project},
+		map[string]any{"path": "uv.lock", "content": "version = 1\nrequire-python = \">=3.12\"\n"},
+	}
+	code, m, _ := doJSON(t, http.MethodPost, base+"/v1/artifacts", map[string]any{"workspace": wsID, "name": "designs", "owner": "assistant", "files": files})
+	if code != http.StatusServiceUnavailable || errCode(m) != "unavailable" {
+		t.Fatalf("save with code and no uv: %d %v", code, m)
+	}
+	if got := m["error"].(map[string]any)["message"]; got != "uv is not on this machine; Trebi installs it with toolbed" {
+		t.Fatalf("message %q", got)
+	}
+	if code, m, _ = doJSON(t, http.MethodGet, base+"/v1/artifacts?workspace="+wsID, nil); code != http.StatusOK || len(m["items"].([]any)) != 0 {
+		t.Fatalf("a version stayed: %d %v", code, m)
+	}
+}
+
+// bindApps wires an artifacts service with the app hooks on a test server.
+// No uv is on the machine.
+func bindApps(t *testing.T, srv *api.Server, st *store.Store) {
+	t.Helper()
+	svc := apps.New(st, apps.NewUV("", home.UVCacheDir(), home.UVPythonDir()), nil, apps.Options{})
+	srv.BindArtifacts(artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), nil, nil, artifacts.Config{}).WithApps(svc))
+	srv.BindApps(svc)
 }
