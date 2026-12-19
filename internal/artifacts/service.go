@@ -166,6 +166,7 @@ type Service struct {
 	cfg     Config
 	now     func() time.Time
 	log     *slog.Logger
+	apps    AppHooks // nil keeps the save of today: no apps row and no install
 }
 
 func NewService(st *store.Store, blobs *Blobs, rs Runs, jobs Jobs, cfg Config) *Service {
@@ -360,6 +361,8 @@ type PutOpts struct {
 	OneFile bool
 	// photos are the card photos of a report that Put downloaded, by URL.
 	photos map[string]staged
+	// app is the app stage of this save. Put sets it before the transaction.
+	app *appStage
 }
 
 // OriginFor builds the origin of a caller. A nil actor is the user; the
@@ -391,7 +394,8 @@ type staged struct {
 
 // Put saves the files of o as the next version, or into the open session
 // version. It writes the blobs first; a failed transaction leaves orphan
-// blobs that Prune removes.
+// blobs that Prune removes. An app is staged and installed before the
+// transaction, so a failed install refuses the save.
 func (s *Service) Put(ctx context.Context, o PutOpts) (Version, error) {
 	if o.Workspace == "" {
 		return Version{}, invalid("workspace", "is required")
@@ -417,7 +421,28 @@ func (s *Service) Put(ctx context.Context, o PutOpts) (Version, error) {
 		return Version{}, invalid("files", "is required")
 	}
 	o.photos = s.reportPhotos(ctx, o, in)
-	return s.insert(ctx, o, in)
+	if s.apps != nil {
+		if o.app, err = s.stageApp(ctx, o, in); err != nil {
+			return Version{}, err
+		}
+	}
+	v, err := s.insert(ctx, o, in)
+	if o.app == nil {
+		return v, err
+	}
+	if err != nil {
+		s.apps.Drop(o.app.stage)
+		return Version{}, err
+	}
+	// The install runs after insert: insert holds the bus lock until it returns.
+	a, err := s.Get(ctx, v.ArtifactID)
+	if err != nil {
+		s.log.WarnContext(ctx, "app activate", "artifact_id", v.ArtifactID, "err", err)
+		s.apps.Drop(o.app.stage)
+		return v, nil
+	}
+	s.apps.Activate(ctx, o.app.stage, a, v)
+	return v, nil
 }
 
 // layoutFiles are the files of a report layout.
@@ -853,7 +878,8 @@ func (s *Service) Pin(ctx context.Context, id string, n int, on bool) error {
 
 // Delete removes the artifact and its versions. Prune removes the bytes. An
 // artifact with a share gives ErrShared: the cascade would drop the share row
-// and leave the cloud copy live.
+// and leave the cloud copy live. An app loses its install folders and its
+// data with it.
 func (s *Service) Delete(ctx context.Context, id string) error {
 	a, err := s.Get(ctx, id)
 	if err != nil {
@@ -876,8 +902,14 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		_, err := s.jr.ForgetTx(ctx, tx, journal.Forget{Kind: journal.KindArtifact, RefPrefix: id + "@"})
 		return err
 	}, s.event("artifact.deleted", "deleted", &a, a.LatestVersion))
-	if err != nil || s.sched == nil {
+	if err != nil {
 		return err
+	}
+	if s.apps != nil {
+		s.apps.Removed(ctx, id)
+	}
+	if s.sched == nil {
+		return nil
 	}
 	// A schedule row that stays fires once, finds no artifact, and goes.
 	return s.sched.DeleteArtifact(ctx, id)
@@ -1258,6 +1290,12 @@ func (s *Service) insert(ctx context.Context, o PutOpts, in []staged) (Version, 
 		if err != nil {
 			return err
 		}
+		if o.app != nil {
+			// The stage took minutes. A save that landed in that time makes this one stale.
+			if err := o.app.staleHead(cur, h); err != nil {
+				return err
+			}
+		}
 		b, err := s.build(ctx, tx, cur, h, o, in)
 		if err != nil {
 			return err
@@ -1283,8 +1321,14 @@ func (s *Service) insert(ctx context.Context, o PutOpts, in []staged) (Version, 
 		if pending, err = s.requestAccess(ctx, tx, a, a.LatestVersion, b.ops, o.Origin); err != nil {
 			return err
 		}
-		v, err = s.finishVersion(ctx, tx, a, b, cur == nil)
-		return err
+		if v, err = s.finishVersion(ctx, tx, a, b, cur == nil); err != nil {
+			return err
+		}
+		if o.app == nil {
+			return nil
+		}
+		// RecordTx writes with tx only: this transaction holds the bus lock.
+		return s.apps.RecordTx(ctx, tx, o.app.stage, *a, v)
 	})
 	if err != nil {
 		return Version{}, err

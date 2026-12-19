@@ -118,6 +118,8 @@ const (
 	FromTrebi = core.FromTrebi
 	// ManifestPath is the path of the manifest in a bundle.
 	ManifestPath = core.ManifestPath
+	// AppSchema is the schema of an app description in trebi.json.
+	AppSchema = core.AppSchema
 	// DefaultReportTemplate is the default path of the template of a report.
 	DefaultReportTemplate = core.DefaultReportTemplate
 	// ReportSchema is the default path of the schema of a report.
