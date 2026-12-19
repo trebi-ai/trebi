@@ -290,6 +290,34 @@ func TestHarnessDecider(t *testing.T) {
 	}
 }
 
+// A variant runs the print mode of its base.
+func TestHarnessVariantDecider(t *testing.T) {
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	cfg.Tools.SetPin("claude-zai", &config.ToolPin{Base: "claude", Label: "Claude (Z.ai)", Enabled: &on})
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cfg.Tools.SetPin("claude-zai", nil)
+		_ = cfg.Save() // the config of the test home
+	})
+	reply := `{"answers":[{"id":"asks_data","value":"false","confidence":0.8,"reason":"no"}]}`
+	env := `{"type":"result","result":` + quote(reply) + `,"total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":2}}`
+	bin := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat >/dev/null; printf '%s' '"+env+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	q := []decisions.Question{{ID: "asks_data", Type: decisions.TypeBoolean, Text: "Data?"}}
+	res, err := decisions.NewHarness("claude-zai", bin, "", nil).Decide(context.Background(), decisions.Request{Questions: q})
+	if err != nil || len(res.Answers) != 1 {
+		t.Fatalf("variant decider: %+v %v", res, err)
+	}
+}
+
 func TestHarnessAsk(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

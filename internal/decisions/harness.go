@@ -10,21 +10,30 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/pricing"
 )
 
 // Harness asks a harness CLI in print mode, with no tools, in a temp dir.
 type Harness struct {
-	name  string
+	name string
+	// kind is the harness whose program runs: the base of a variant.
+	kind  string
 	bin   string
 	model string
 	env   map[string]string // the isolation env of the harness
 }
 
-// NewHarness builds the decider. bin is the resolved binary of name.
+// NewHarness builds the decider. bin is the resolved binary of name. A
+// variant runs the program of its base, so it gets the print mode of the
+// base.
 func NewHarness(name, bin, model string, env map[string]string) *Harness {
-	return &Harness{name: name, bin: bin, model: model, env: env}
+	kind := name
+	if cfg, err := config.Load(); err == nil {
+		kind = cfg.HarnessBase(name)
+	}
+	return &Harness{name: name, kind: kind, bin: bin, model: model, env: env}
 }
 
 func (h *Harness) Name() string { return "harness:" + h.name }
@@ -58,7 +67,7 @@ func (h *Harness) run(ctx context.Context, input string) (Result, error) {
 	}
 	defer os.RemoveAll(dir)
 	last := filepath.Join(dir, "reply.txt")
-	args, err := harness.PrintArgs(h.name, h.model, last)
+	args, err := harness.PrintArgs(h.kind, h.model, last)
 	if err != nil {
 		return Result{}, err
 	}
@@ -79,7 +88,7 @@ func (h *Harness) run(ctx context.Context, input string) (Result, error) {
 	}
 	// codex exec prints no token counts in this mode, so its usage stays 0.
 	res := Result{Raw: stdout.Bytes()}
-	if h.name == "codex" {
+	if h.kind == "codex" {
 		if b, err := os.ReadFile(last); err == nil {
 			res.Raw = b
 		}
