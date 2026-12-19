@@ -13,6 +13,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/hometest"
 )
 
 // fakeUV is a stand-in for uv: a shell script in a temp folder. Each call
@@ -47,6 +48,11 @@ if [ -e "$d/hold" ]; then
 	while [ ! -e "$d/release" ]; do sleep 0.02; done
 fi
 code="$(cat "$d/exit" 2>/dev/null)"
+if [ "$1" = run ] && [ -f "$d/service" ]; then
+	mkdir -p "$TREBI_APP_DATA"
+	if [ -f "$d/mode" ]; then cp "$d/mode" "$TREBI_APP_DATA/mode"; fi
+	TREBI_TEST_ISOLATED="$(cat "$d/isolated")" exec "$(cat "$d/service")" -test.run=^TestHelperService -- --trebi-test-service "$@"
+fi
 if [ -n "$code" ] && [ "$code" != "0" ]; then echo "fake uv: the install failed on purpose" >&2; fi
 exit "${code:-0}"
 `
@@ -61,6 +67,26 @@ func (f *fakeUV) hold() { _ = os.WriteFile(filepath.Join(f.dir, "hold"), nil, 0o
 
 // release ends the wait of the call that hold stopped.
 func (f *fakeUV) release() { _ = os.WriteFile(filepath.Join(f.dir, "release"), nil, 0o644) }
+
+// serve makes each `uv run` start the helper service in place of the program of an app. The mode file of the helper comes from mode.
+func (f *fakeUV) serve(t *testing.T) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The marker of hometest makes the helper keep the home of this run: it isolates nothing again.
+	for name, body := range map[string]string{"service": exe, "isolated": hometest.Dir()} {
+		if err := os.WriteFile(filepath.Join(f.dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// mode sets the mode of each helper service that starts from now.
+func (f *fakeUV) mode(mode string) {
+	_ = os.WriteFile(filepath.Join(f.dir, "mode"), []byte(mode), 0o644)
+}
 
 // calls lists the calls of the fake so far.
 func (f *fakeUV) calls(t *testing.T) []uvCall {

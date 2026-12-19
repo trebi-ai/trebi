@@ -71,6 +71,7 @@ type Service struct {
 	st    *store.Store
 	uv    *UV
 	files VersionFiles
+	sup   *Supervisor // nil: no service starts
 	opts  Options
 	log   *slog.Logger
 }
@@ -107,6 +108,12 @@ func New(st *store.Store, uv *UV, files VersionFiles, opts Options) *Service {
 		opts.SyncTimeout = defaultSyncTimeout
 	}
 	return &Service{st: st, uv: uv, files: files, opts: opts, log: slog.Default().With("source", "apps")}
+}
+
+// WithSupervisor wires the supervisor of the app services. A save of a new version then restarts a service, and a delete stops it.
+func (s *Service) WithSupervisor(sup *Supervisor) *Service {
+	s.sup = sup
+	return s
 }
 
 // Stage checks an app save and makes its staging folder. It parses the
@@ -177,9 +184,10 @@ func (s *Service) RecordTx(ctx context.Context, tx *sql.Tx, st artifacts.AppStag
 
 // Activate runs after the commit of the save. It makes the data folder of
 // the app. For a stage with code, it moves the staging folder to v<n> and
-// installs there again. Then it writes the result on the row and logs
-// app.installed or app.install_failed. It returns no error: the version is
-// saved, and the row carries a failure.
+// installs there again. Then it writes the result on the row, logs
+// app.installed or app.install_failed, and tells the supervisor that the
+// install changed. It returns no error: the version is saved, and the row
+// carries a failure.
 func (s *Service) Activate(ctx context.Context, st artifacts.AppStage, a artifacts.Artifact, v artifacts.Version) {
 	if err := os.MkdirAll(home.AppDataDir(a.ID), 0o700); err != nil {
 		s.log.ErrorContext(ctx, "app data folder", "artifact_id", a.ID, "err", err)
@@ -189,6 +197,7 @@ func (s *Service) Activate(ctx context.Context, st artifacts.AppStage, a artifac
 		installErr = s.place(ctx, st, a.ID, v.N)
 	}
 	s.recordInstall(ctx, a.ID, a.Name, v.N, v.Rev, installErr)
+	s.reload(ctx, a.ID, installErr)
 }
 
 // Drop removes the staging folder of a save that made no version.
@@ -198,8 +207,12 @@ func (s *Service) Drop(st artifacts.AppStage) {
 	}
 }
 
-// Removed removes the folder of a deleted app: its installs and its data.
+// Removed stops the service of a deleted app, then removes its folder: its
+// installs and its data.
 func (s *Service) Removed(ctx context.Context, artifactID string) {
+	if s.sup != nil {
+		s.sup.Forget(ctx, artifactID) // the service must end before its folder goes
+	}
 	if err := os.RemoveAll(home.AppDir(artifactID)); err != nil {
 		s.log.WarnContext(ctx, "app folder remove", "artifact_id", artifactID, "err", err)
 	}
@@ -317,6 +330,21 @@ func (s *Service) nameTaken(ctx context.Context, artifactID, name string) (bool,
 	return err == nil && other != artifactID, err
 }
 
+// reload tells the supervisor that the install of an app changed: a save
+// installed a version, or the reconcile at the start repaired one. A failed
+// install changes nothing for a service that runs.
+func (s *Service) reload(ctx context.Context, id, installErr string) {
+	if s.sup == nil || installErr != "" {
+		return
+	}
+	app, err := s.Get(ctx, id)
+	if err != nil {
+		s.log.ErrorContext(ctx, "app reload", "artifact_id", id, "err", err)
+		return
+	}
+	s.sup.Reload(ctx, app)
+}
+
 // sync runs one uv sync in dir under the limit of Options.SyncTimeout.
 func (s *Service) sync(ctx context.Context, dir, python string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.opts.SyncTimeout)
@@ -393,6 +421,7 @@ func (s *Service) repair(ctx context.Context, a App) {
 		installErr = s.reinstall(ctx, &a)
 	}
 	s.recordInstall(ctx, a.ArtifactID, a.Name, a.Version, a.Rev, installErr)
+	s.reload(ctx, a.ArtifactID, installErr)
 }
 
 // reinstall unpacks the saved version of a into v<n> and installs it. The

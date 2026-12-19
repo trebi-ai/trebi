@@ -57,3 +57,57 @@ func TestLiveUVSync(t *testing.T) {
 		}
 	}
 }
+
+// TestLiveUVService starts the service of a FastAPI bundle with the real
+// uv, and the supervisor waits for its health check. The probe is the
+// shortest way to start a service: it needs no store. Set TREBI_TEST_UV to
+// the path of uv. The test skips when the variable is not set.
+func TestLiveUVService(t *testing.T) {
+	uvPath := os.Getenv("TREBI_TEST_UV")
+	if uvPath == "" {
+		t.Skip("TREBI_TEST_UV is not set")
+	}
+	home.SetBase(t.TempDir())
+	t.Cleanup(func() { home.SetBase("") })
+	u := NewUV(filepath.Dir(uvPath), home.UVCacheDir(), home.UVPythonDir())
+	dir := t.TempDir()
+	for p, body := range map[string]string{
+		"pyproject.toml":        "[project]\nname = \"pulse\"\nversion = \"0.1.0\"\ndescription = \"A minimal service\"\nrequires-python = \">=3.12\"\ndependencies = [\"fastapi\", \"uvicorn\"]\n\n[project.scripts]\npulse = \"pulse.service:main\"\n\n[build-system]\nrequires = [\"hatchling\"]\nbuild-backend = \"hatchling.build\"\n\n[tool.hatch.build.targets.wheel]\npackages = [\"src/pulse\"]\n",
+		"src/pulse/__init__.py": "",
+		"src/pulse/service.py":  "import os\n\nfrom fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get(os.environ[\"TREBI_APP_BASE\"] + \"healthz\")\ndef health():\n    return {\"ok\": True}\n\n\ndef main():\n    import uvicorn\n\n    uvicorn.run(app, host=\"127.0.0.1\", port=int(os.environ[\"PORT\"]))\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), waittest.D(5*time.Minute))
+	defer cancel()
+	// The lock file comes from uv itself. The Python keeps uv from a second download.
+	lock, err := u.Command(dir, protocol.BaseEnv(os.Environ()), "lock", "--python", "3.12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := lock.Run(ctx, syncOutput); err != nil {
+		t.Fatalf("uv lock: %v\n%s", err, out)
+	}
+	if out, err := u.Sync(ctx, dir, "3.12"); err != nil {
+		t.Fatalf("uv sync: %v\n%s", err, out)
+	}
+	m, errs := ParseManifest([]byte(`{"schema":"trebi-app/1","kind":"app","title":"Pulse","description":"A service with its own API",
+		"entry":"web/index.html","runtime":{"uv":{"python":"3.12"}},"service":{"script":"pulse","routes":["/api/"]},
+		"data":{"database":"app.db"},"access":"local","skill":"skill/"}`))
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	sup := NewSupervisor(nil, nil, u, nil, nil, SupervisorOptions{})
+	out, err := sup.Probe(ctx, dir, App{Name: "pulse", Manifest: m})
+	if err != nil {
+		t.Fatalf("the probe of the FastAPI service: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "Uvicorn running") {
+		t.Errorf("the output of the service does not show that it listens:\n%s", out)
+	}
+}
