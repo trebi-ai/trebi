@@ -82,6 +82,18 @@ func TestVendorBinsHasToolbed(t *testing.T) {
 	}
 }
 
+// TestVendorBinsHasTailscale proves that a test cannot change the rules of
+// the real private network.
+func TestVendorBinsHasTailscale(t *testing.T) {
+	if !slices.Contains(vendorBins(), "tailscale") {
+		t.Fatalf("vendorBins misses tailscale: %v", vendorBins())
+	}
+	out, err := exec.Command("tailscale", "serve", "status").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "hometest") {
+		t.Errorf("tailscale ran: %v %s", err, out)
+	}
+}
+
 // TestVendorBinsHasUV proves that a test cannot start the real uv.
 func TestVendorBinsHasUV(t *testing.T) {
 	if !slices.Contains(vendorBins(), "uv") {

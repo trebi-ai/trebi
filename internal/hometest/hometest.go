@@ -67,10 +67,11 @@ func Dir() string {
 // binary of each harness, "agent" (the Cursor binary), npm, which installs
 // packages over the network (the pi MCP adapter), uv, which installs Python
 // and the packages of an app, security, which reads and writes the keychain,
-// and brew, mise, and toolbed, which install tools. A new harness gets a stub
+// brew, mise, and toolbed, which install tools, and tailscale, which changes
+// the rules of the private network of this machine. A new harness gets a stub
 // without an edit here.
 func vendorBins() []string {
-	bins := []string{"agent", "brew", "mise", "npm", "uv", "secret-tool", "security", "toolbed"}
+	bins := []string{"agent", "brew", "mise", "npm", "uv", "secret-tool", "security", "tailscale", "toolbed"}
 	for _, h := range agentwire.Harnesses() {
 		if h == agentwire.Fake || h == agentwire.Native {
 			continue
