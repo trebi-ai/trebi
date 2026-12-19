@@ -69,6 +69,16 @@ func (s *Service) OpenLink(ctx context.Context, token, path string, o OpenOpts) 
 	return s.host.OpenLink(ctx, token, path, o)
 }
 
+// OpenAppFile returns one file of version n of id with no content link. An
+// empty path is the entry file. A React entry gives its built shell, and any
+// other path gives a bundle file.
+func (s *Service) OpenAppFile(ctx context.Context, id string, n int, p string) (io.ReadCloser, File, error) {
+	if s.host == nil {
+		return nil, File{}, ErrBadCap
+	}
+	return s.host.Open(ctx, id, n, p, OpenOpts{})
+}
+
 // ServeContent serves one file of the content link token. It writes the
 // isolation headers first and no body on an error; the caller maps the error.
 func (s *Service) ServeContent(w http.ResponseWriter, r *http.Request, token, path string) error {
