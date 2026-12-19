@@ -184,6 +184,10 @@ type ControlPlane struct {
 	Artifacts *artifacts.Service
 	// Apps holds the apps of this machine. It reaches the artifact save through Artifacts.
 	Apps *apps.Service
+	// AppSupervisor runs the service of each app. The listener of the app address asks it for a service that sleeps.
+	AppSupervisor *apps.Supervisor
+	// AppTokens holds the tokens that let a service open the bridge of its artifact.
+	AppTokens *apps.Tokens
 	// Shares keeps the hosted share of each artifact in the cloud.
 	Shares *artifacts.Shares
 	// SharePasswords keeps the saved passwords that shares use.
@@ -415,6 +419,11 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	uv := apps.NewUV(filepath.Join(home.ToolbedDir(), "bin")+string(os.PathListSeparator)+os.Getenv("PATH"), home.UVCacheDir(), home.UVPythonDir())
 	appsSvc := apps.New(st, uv, artSvc, apps.Options{})
 	artSvc.WithApps(appsSvc)
+	// The supervisor waits for the address of Trebi on this machine: the server of /v1 sets it when it listens.
+	appTokens := apps.NewTokens()
+	appSup := apps.NewSupervisor(st, appsSvc, uv, sec, appTokens, apps.SupervisorOptions{Shadow: opts.Shadow})
+	appsSvc.WithSupervisor(appSup)
+	artSvc.WithAppTokens(appTokens)
 	ws.WithReportLayouts(artSvc)
 	artGate := artifacts.NewRunGate(artSvc, r, nil)
 	shares := artifacts.NewShares(st, artSvc, cl)
@@ -452,6 +461,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		Chains:         chainSvc,
 		Artifacts:      artSvc,
 		Apps:           appsSvc,
+		AppSupervisor:  appSup,
+		AppTokens:      appTokens,
 		Shares:         shares,
 		SharePasswords: sharePws,
 		Parker:         parker,
@@ -730,6 +741,15 @@ func (c *ControlPlane) Start(parent context.Context) {
 			c.Connectors.StartAll(ctx)
 			<-ctx.Done()
 		}()
+		// The services of the apps start after the server of /v1 gives its address.
+		if c.AppSupervisor != nil {
+			c.wg.Add(1)
+			go func() {
+				defer c.wg.Done()
+				c.AppSupervisor.StartAll(ctx)
+				<-ctx.Done()
+			}()
+		}
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
@@ -880,6 +900,15 @@ func (c *ControlPlane) Stop() {
 		ctx, cancel := context.WithTimeout(context.Background(), connectorStopWait)
 		if err := c.Connectors.Wait(ctx); err != nil {
 			c.log.Warn("connectors stop", "err", err)
+		}
+		cancel()
+	}
+	// The app address stopped before, so no request reaches a service of an app now.
+	if c.AppSupervisor != nil {
+		c.AppSupervisor.StopAll()
+		ctx, cancel := context.WithTimeout(context.Background(), connectorStopWait)
+		if err := c.AppSupervisor.Wait(ctx); err != nil {
+			c.log.Warn("apps stop", "err", err)
 		}
 		cancel()
 	}

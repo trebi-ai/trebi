@@ -126,6 +126,7 @@ type Server struct {
 	artifacts  *artifacts.Service
 	// apps reaches the apps rows for the text of the artifact delete. nil keeps the old text.
 	apps       *apps.Service             // nil until bound
+	appSup     *apps.Supervisor          // nil until bound
 	shares     *artifacts.Shares         // nil until bound
 	sharePws   *artifacts.SharePasswords // nil until bound
 	elements   *elements.Library         // nil answers 404 at /_t/
@@ -587,6 +588,14 @@ func (s *Server) BindArtifacts(a *artifacts.Service) {
 // BindApps swaps in the daemon's apps service. The artifact delete names the app of an artifact.
 func (s *Server) BindApps(a *apps.Service) { bind(&s.apps, a) }
 
+// BindAppSupervisor swaps in the daemon's supervisor of the app services. A server that listens already gives it the address of Trebi on this machine.
+func (s *Server) BindAppSupervisor(sup *apps.Supervisor) {
+	bind(&s.appSup, sup)
+	if s.appSup != nil && s.listener != nil {
+		s.appSup.SetLocalURL(s.localURL())
+	}
+}
+
 // uploadsMaxBytes reads uploads.max_bytes from config. 0 is the default.
 func uploadsMaxBytes() int64 {
 	if c, err := config.Load(); err == nil && c != nil {
@@ -806,6 +815,9 @@ func (s *Server) serve(addr, certFile, keyFile string) (actual string, err error
 	}
 	if s.toolbed != nil {
 		s.toolbed.SetLocalURL(s.localURL())
+	}
+	if s.appSup != nil {
+		s.appSup.SetLocalURL(s.localURL())
 	}
 	s.startDoctorRefresher()
 	// Serve exits when Shutdown closes the listener; Server owns that lifetime.

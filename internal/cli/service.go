@@ -791,6 +791,7 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	srv.BindChains(cp.Chains)
 	srv.BindArtifacts(cp.Artifacts)
 	srv.BindApps(cp.Apps)
+	srv.BindAppSupervisor(cp.AppSupervisor)
 	srv.BindShares(cp.Shares.WithRuntime(lib))
 	srv.BindSharePasswords(cp.SharePasswords)
 	srv.BindDecisions(cp.Decisions)
@@ -854,6 +855,8 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	if _, err := apl.ListenAndServe(bind.Cfg.Apps.ListenAddr()); err != nil {
 		slog.Default().Error("apps.listen_failed", "source", "apps", "addr", bind.Cfg.Apps.ListenAddr(), "err", err)
 	}
+	// A route of a service asks the supervisor for the service of its app.
+	apl.SetBackends(cp.AppSupervisor)
 	appStateFor(c).appendBusEvent(st, "system.started")
 	fmt.Fprintf(os.Stderr, "trebid listening on %s://%s (home=%s shadow=%v)\n",
 		bind.Scheme, addr, home.Base(), shadow)
