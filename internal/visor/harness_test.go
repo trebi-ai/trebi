@@ -138,6 +138,7 @@ func TestServiceHomePolicyCodex(t *testing.T) {
 	want := []agentwire.HomeKey{
 		{File: "config.toml", Key: "model_provider", Value: "ZAI"},
 		{File: "config.toml", Key: "model", Value: "glm-5.4"},
+		{File: "config.toml", Key: "models.default", Value: "glm-5.4"},
 		{File: "config.toml", Key: "model_catalog_json", Value: filepath.Join(home.HarnessDir("zai"), "models.json")},
 		{File: "config.toml", Key: "model_providers.ZAI.name", Value: "Z.ai"},
 		{File: "config.toml", Key: "model_providers.ZAI.base_url", Value: "https://api.z.ai/api/v1"},

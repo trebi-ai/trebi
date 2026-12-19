@@ -203,6 +203,8 @@ func harnessNamePolicy(name string) agentvisor.HarnessNamePolicy {
 		return agentvisor.HarnessNamePolicy{Keys: []agentwire.HomeKey{
 			{File: "config.toml", Key: "model_provider", Value: s.ID},
 			{File: "config.toml", Key: "model", Value: s.Model},
+			// The copy of the user config must not name a model of OpenAI.
+			{File: "config.toml", Key: "models.default", Value: s.Model},
 			{File: "config.toml", Key: "model_catalog_json", Value: filepath.Join(config.HarnessDir(name), "models.json")},
 			{File: "config.toml", Key: table + "name", Value: s.Label},
 			{File: "config.toml", Key: table + "base_url", Value: s.Address},
