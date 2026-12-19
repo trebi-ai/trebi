@@ -153,10 +153,14 @@ func AllNames(cfg *config.Config) []string {
 }
 
 // List returns one row for each built-in harness, then one for each variant.
+// fake has a row only when TREBI_FAKE_HARNESS is set.
 func List(cfg *config.Config, loc Locator) []Info {
 	specs := Specs()
 	out := make([]Info, 0, len(specs))
 	for _, s := range specs {
+		if s.Name == "fake" && os.Getenv("TREBI_FAKE_HARNESS") == "" {
+			continue
+		}
 		out = append(out, s.info(cfg, loc, s.Name))
 	}
 	for _, name := range variantNames(cfg) {

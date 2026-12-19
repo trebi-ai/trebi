@@ -50,8 +50,8 @@ func Specs() []Spec {
 		{Name: "cursor", Label: "Cursor", Vendor: "Cursor", UserDir: ".cursor"},
 		{Name: "pi", Label: "Pi", Vendor: "Pi", UserDir: ".pi"},
 		{Name: "omp", Label: "Oh My Pi", Vendor: "Oh My Pi", UserDir: ".omp"},
-		// opencode2 is the OpenCode 2 preview; gemini and fake have no config
-		// field. fake is the eval stand-in (cmd/fake). It shows only when
+		// opencode2 is the OpenCode 2 preview. fake is the eval stand-in
+		// (cmd/fake) and has no config field. It is hidden unless
 		// TREBI_FAKE_HARNESS is set.
 		{Name: "opencode2", Label: "OpenCode 2", Vendor: "OpenCode", UserDir: ".local/share/opencode", Hidden: true},
 		{Name: "gemini", Label: "Gemini", Vendor: "Google", UserDir: ".gemini", Hidden: true},

@@ -134,6 +134,20 @@ func TestHarnessPatchMode(t *testing.T) {
 	}
 }
 
+// TestHarnessPatchGemini proves that gemini takes the on/off setting: the
+// patch returns 200 and the row has the new value.
+func TestHarnessPatchGemini(t *testing.T) {
+	_, base := startTestServer(t)
+	for _, on := range []bool{true, false} {
+		code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/gemini", map[string]any{
+			"enabled": on,
+		})
+		if code != 200 || body["enabled"] != on {
+			t.Fatalf("enabled %v: %d %v", on, code, body)
+		}
+	}
+}
+
 func TestHarnessPatchModeFakeNotPersisted(t *testing.T) {
 	_, base := startTestServer(t)
 	code, body, _ := doJSON(t, "PATCH", base+"/v1/harnesses/fake", map[string]any{

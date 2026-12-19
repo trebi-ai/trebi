@@ -1107,7 +1107,7 @@ func TestFirstClassToolsMatchesAllToolsFilter(t *testing.T) {
 	}
 	for _, tool := range AllTools() {
 		n := tool.Name()
-		first := n != Gemini && n != Fake
+		first := n != Fake
 		if want[n] != first {
 			t.Errorf("%s: FirstClassTools=%v filter=%v", n, want[n], first)
 		}

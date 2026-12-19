@@ -553,6 +553,44 @@ func TestOMPHarnessConfig(t *testing.T) {
 	}
 }
 
+// TestHarnessEnabledGemini pins gemini as a first-class harness that starts
+// off: a nil pin is off, and tools.gemini.enabled turns it on.
+func TestHarnessEnabledGemini(t *testing.T) {
+	t.Parallel()
+	if !IsFirstClass("gemini") || ValidVariantName("gemini") == nil {
+		t.Fatal("gemini is a built-in harness, so a variant cannot take its name")
+	}
+	cfg := &Config{}
+	if cfg.HarnessEnabled("gemini") || cfg.Tools.Pin("gemini") != nil {
+		t.Fatal("gemini is on with no pin")
+	}
+	cfg.Tools.SetPin("gemini", &ToolPin{})
+	if cfg.HarnessEnabled("gemini") {
+		t.Fatal("gemini is on with no enabled")
+	}
+	cfg = defaultConfig()
+	if err := decodeConfig([]byte("tools:\n  gemini:\n    enabled: true\n"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.HarnessEnabled("gemini") {
+		t.Fatal("gemini is off with enabled: true")
+	}
+	out, err := yaml.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := defaultConfig()
+	if err := decodeConfig(out, back); err != nil {
+		t.Fatal(err)
+	}
+	if p := back.Tools.Pin("gemini"); p == nil || p.Enabled == nil || !*p.Enabled {
+		t.Fatalf("round trip: %+v", p)
+	}
+}
+
 func TestHarnessVariant(t *testing.T) {
 	t.Parallel()
 	data := []byte(`tools:

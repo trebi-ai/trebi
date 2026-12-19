@@ -181,7 +181,7 @@ func TestVisorSyncGivesConfigModes(t *testing.T) {
 	}
 }
 
-// A hidden harness has no tools.<name> field, so a mode change keeps config.yaml valid.
+// The fake harness has no tools.<name> field, so a mode change keeps config.yaml valid.
 func TestPersistModeHiddenHarness(t *testing.T) {
 	r := newVisorRig(t)
 	ctx := t.Context()

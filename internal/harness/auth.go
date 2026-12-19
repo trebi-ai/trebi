@@ -569,7 +569,7 @@ func (s *Service) persistMode(ctx context.Context, name, mode string) error {
 	if err != nil {
 		cfg = &config.Config{}
 	}
-	// A hidden harness (fake, gemini) has no tools.<name> field: only the visor keeps its mode.
+	// The fake harness has no tools.<name> field: only the visor keeps its mode.
 	if config.IsFirstClass(name) || IsVariant(cfg, name) {
 		pin := cfg.Tools.Pin(name)
 		if pin == nil {

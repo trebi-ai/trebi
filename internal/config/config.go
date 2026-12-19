@@ -429,6 +429,7 @@ type ToolsConfig struct {
 	Cursor    *ToolPin      `yaml:"cursor,omitempty"`
 	Pi        *ToolPin      `yaml:"pi,omitempty"`
 	OMP       *ToolPin      `yaml:"omp,omitempty"`
+	Gemini    *ToolPin      `yaml:"gemini,omitempty"`
 	// Variants are the harness variants by name (tools.<name> with base).
 	Variants map[string]*ToolPin `yaml:",inline"`
 }
@@ -712,14 +713,14 @@ func ValidEnvKey(s string) bool {
 }
 
 // FirstClassTools is the documented filter of agentcli.AllTools(): every
-// registered harness except gemini and fake. Kept as this list because
+// registered harness except fake. Kept as this list because
 // config cannot import agentcli; TestFirstClassToolsMatchesAllToolsFilter pins it.
 func FirstClassTools() []string {
-	return []string{"claude", "grok", "omp", "codex", "opencode", "opencode2", "copilot", "cursor", "pi"}
+	return []string{"claude", "grok", "omp", "codex", "opencode", "opencode2", "copilot", "cursor", "pi", "gemini"}
 }
 
 // HarnessEnabled reports whether the harness is on. A harness without a
-// tools.<name> field (gemini, fake) is always on: it is hidden in the UI. A
+// tools.<name> field (fake) is always on: it is hidden in the UI. A
 // variant is on when it and its base are on.
 func (c *Config) HarnessEnabled(name string) bool {
 	if base := c.HarnessBase(name); base != name {
@@ -815,6 +816,8 @@ func (tc *ToolsConfig) Pin(name string) *ToolPin {
 		return tc.Pi
 	case "omp":
 		return tc.OMP
+	case "gemini":
+		return tc.Gemini
 	default:
 		return tc.Variants[name]
 	}
@@ -843,6 +846,8 @@ func (tc *ToolsConfig) SetPin(name string, pin *ToolPin) {
 		tc.Pi = pin
 	case "omp":
 		tc.OMP = pin
+	case "gemini":
+		tc.Gemini = pin
 	default:
 		if pin == nil {
 			delete(tc.Variants, name)
@@ -921,7 +926,7 @@ func ValidVariantName(name string) error {
 		return fmt.Errorf("harness name %q: use 2 to 32 lowercase letters, digits, and dashes, starting with a letter", name)
 	}
 	// Hidden harnesses and the other keys of tools are reserved too.
-	if IsFirstClass(name) || slices.Contains([]string{"gemini", "fake", "native", "fallback", "bridge"}, name) {
+	if IsFirstClass(name) || slices.Contains([]string{"fake", "native", "fallback", "bridge"}, name) {
 		return fmt.Errorf("harness name %q is a built-in harness", name)
 	}
 	return nil
