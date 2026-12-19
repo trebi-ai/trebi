@@ -141,6 +141,10 @@ const (
 	skillFile        = "SKILL.md"
 	// kindApp is the only kind of an app description.
 	kindApp = "app"
+	// trebiFolder is the path under an app that is for Trebi. The page bridge
+	// of an app lives there, so a service route and a folder of data.serve
+	// cannot use it or a path under it.
+	trebiFolder = "_trebi/"
 )
 
 var (
@@ -410,6 +414,8 @@ func (m Manifest) checkData() []core.FieldError {
 			errs = append(errs, core.FieldError{Field: field, Message: fmt.Sprintf("%q must be a clean relative folder that ends with /, such as designs/", dir)})
 		case strings.HasPrefix(dir, "."):
 			errs = append(errs, core.FieldError{Field: field, Message: "must not start with a dot"})
+		case strings.HasPrefix(dir, trebiFolder):
+			errs = append(errs, core.FieldError{Field: field, Message: trebiFolder + " is for Trebi"})
 		}
 	}
 	return errs
@@ -417,7 +423,7 @@ func (m Manifest) checkData() []core.FieldError {
 
 // checkRoutes checks each route of the service, and refuses a route that is
 // a prefix of another route or of a folder of the data that the app address
-// serves.
+// serves, and a route under the path that is for Trebi.
 func (m Manifest) checkRoutes() []core.FieldError {
 	s := m.Service
 	if s == nil {
@@ -430,6 +436,10 @@ func (m Manifest) checkRoutes() []core.FieldError {
 		if !strings.HasPrefix(r, "/") || !cleanFolder(strings.TrimPrefix(r, "/")) {
 			errs = append(errs, core.FieldError{Field: field,
 				Message: fmt.Sprintf("%q must start and end with /, such as /api/, and must not be /", r)})
+			continue
+		}
+		if strings.HasPrefix(r, "/"+trebiFolder) {
+			errs = append(errs, core.FieldError{Field: field, Message: trebiFolder + " is for Trebi"})
 			continue
 		}
 		under := make([]covered, 0, j+len(m.Data.Serve))

@@ -179,6 +179,46 @@ func TestParseManifest(t *testing.T) {
 	}
 }
 
+func TestParseManifestReservedTrebiPath(t *testing.T) {
+	t.Parallel()
+	// _trebi/ under an app is for Trebi: the page bridge of the app lives there.
+	const msg = "_trebi/ is for Trebi"
+	for _, tc := range []struct {
+		name, field string
+		change      func(m map[string]any)
+	}{
+		{"the reserved route", "manifest.service.routes[1]", func(m map[string]any) {
+			m["service"] = map[string]any{"script": "designs", "routes": []any{"/api/", "/_trebi/"}}
+		}},
+		{"a route under the reserved route", "manifest.service.routes[0]", func(m map[string]any) {
+			m["service"] = map[string]any{"script": "designs", "routes": []any{"/_trebi/bridge/"}}
+		}},
+		{"the reserved folder", "manifest.data.serve[0]", func(m map[string]any) {
+			m["data"].(map[string]any)["serve"] = []any{"_trebi/"}
+		}},
+		{"a folder under the reserved folder", "manifest.data.serve[1]", func(m map[string]any) {
+			m["data"].(map[string]any)["serve"] = []any{"designs/", "_trebi/x/"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, errs := ParseManifest([]byte(withManifest(t, designsManifest, tc.change)))
+			if len(errs) != 1 || errs[0].Field != tc.field || errs[0].Message != msg {
+				t.Fatalf("errors %v, want one on %s that says %q", errs, tc.field, msg)
+			}
+		})
+	}
+
+	// A path that only starts like the reserved folder passes.
+	m, errs := ParseManifest([]byte(withManifest(t, pulseManifest, func(v map[string]any) {
+		v["service"].(map[string]any)["routes"] = []any{"/api/", "/trebi/"}
+		v["data"].(map[string]any)["serve"] = []any{"out/", "_trebi-notes/"}
+	})))
+	if len(errs) > 0 || len(m.Service.Routes) != 2 || len(m.Data.Serve) != 2 {
+		t.Fatalf("a path that only starts like the reserved folder must pass: %v", errs)
+	}
+}
+
 func TestAccessWider(t *testing.T) {
 	t.Parallel()
 	if AccessPrivateNetwork.Wider(AccessLocal) != true || AccessLocal.Wider(AccessPrivateNetwork) || AccessLocal.Wider(AccessLocal) {
