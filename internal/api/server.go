@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -188,6 +189,11 @@ type Server struct {
 	lookupLatest func() (tag, url, dmgURL string, err error)
 	latest       latestCache
 	restarter    DaemonRestarter
+
+	// appsListener is the app address. It is nil until bound; then a write of
+	// apps.network applies at once. The daemon binds it after /v1 starts to
+	// serve, so that late write is atomic.
+	appsListener atomic.Pointer[apps.Listener]
 }
 
 // DaemonRestarter restarts the daemon through the service manager.
@@ -575,6 +581,14 @@ func (s *Server) BindState(st *state.Store) { bind(&s.state, st) }
 
 // BindChains swaps in the daemon's chains service.
 func (s *Server) BindChains(c *chains.Service) { bind(&s.chains, c) }
+
+// BindAppsListener swaps in the daemon's app listener, so that a write of
+// apps.network applies at once.
+func (s *Server) BindAppsListener(l *apps.Listener) {
+	if l != nil {
+		s.appsListener.Store(l)
+	}
+}
 
 // BindArtifacts swaps in the daemon's artifacts service and wires Ask to
 // this server.

@@ -1,10 +1,18 @@
 package api_test
 
 import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/trebi-ai/trebi/internal/apps"
+	config "github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 // TestConfigSchemaDraftYAML covers plan Part F.1: the schema rows, a draft
@@ -118,6 +126,124 @@ func TestSecretsOwners(t *testing.T) {
 	}
 	if code, body, _ := doJSON(t, "DELETE", base+"/v1/secrets/MY_TOKEN?confirm=1", nil); code != 200 {
 		t.Fatalf("user delete %d %v", code, body)
+	}
+}
+
+// TestConfigPatchAppliesNetwork proves that a write of apps.network applies
+// at once through the program of Tailscale. A failure keeps the config and
+// logs apps.network_failed.
+func TestConfigPatchAppliesNetwork(t *testing.T) {
+	sink := &syncLogBuf{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(sink, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	// A stand-in for the program of Tailscale: each call adds its arguments
+	// to the file calls, then a line --. The file out holds its output and
+	// the file exit its exit code.
+	bin := t.TempDir()
+	const script = `#!/bin/sh
+d="$(dirname "$0")"
+for a in "$@"; do echo "$a" >> "$d/calls"; done
+echo "--" >> "$d/calls"
+[ -f "$d/out" ] && cat "$d/out"
+exit "$(cat "$d/exit" 2>/dev/null || echo 0)"
+`
+	if err := os.WriteFile(filepath.Join(bin, "tailscale"), []byte(script), 0o755); err != nil { //nolint:gosec // the fake must run
+		t.Fatal(err)
+	}
+	put := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// calls is what the stand-in got: the text and the number of calls.
+	calls := func() (string, int) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(bin, "calls"))
+		if errors.Is(err, os.ErrNotExist) {
+			return "", 0
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw), strings.Count(string(raw), "--\n")
+	}
+
+	s, base, _ := startAPI(t)
+	patch := func(mode string) {
+		t.Helper()
+		code, body, _ := doJSON(t, http.MethodPatch, base+"/v1/config", map[string]any{"apps.network": mode})
+		if code != http.StatusOK {
+			t.Fatalf("patch apps.network %s: %d %v", mode, code, body)
+		}
+	}
+	saved := func(want string) bool {
+		cfg, err := config.Load()
+		return err == nil && cfg.Apps.NetworkMode() == want
+	}
+
+	// With no bound app listener, a write of apps.network only saves the config.
+	patch("tailnet")
+	if raw, n := calls(); n != 0 || !saved("tailnet") {
+		t.Fatalf("a write with no app listener: %d calls\n%s", n, raw)
+	}
+
+	apl := apps.NewListener(nil, nil, apps.ListenerOptions{Tailnet: apps.NewTailnet(bin)})
+	addr, err := apl.ListenAndServe("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), waittest.D(waittest.Default))
+		defer cancel()
+		_ = apl.Shutdown(ctx)
+	})
+	s.BindAppsListener(apl)
+	// The program answers that the rule is on for the address of the listener.
+	put("out", `{"Web":{"mini.tail1234.ts.net:443":{"Handlers":{"/apps":{"Proxy":"http://`+addr+`/_tailnet/apps"}}}}}`)
+	const remove = "serve\n--yes\n--set-path\n/apps\noff\n--\n"
+
+	// A change applies at once. The mode off runs the command that removes the rule.
+	patch("off")
+	raw, n := calls()
+	if n != 1 || !strings.Contains(raw, remove) {
+		t.Errorf("after the write of off, the program got %d calls:\n%s", n, raw)
+	}
+	// The mode tailnet runs the command that sets the rule, then reads the rule.
+	patch("tailnet")
+	raw, n = calls()
+	set := "serve\n--bg\n--yes\n--set-path\n/apps\nhttp://" + addr + "/_tailnet/apps\n--\n"
+	if n != 3 || strings.Count(raw, set) != 1 || !strings.HasSuffix(raw, "serve\nstatus\n--json\n--\n") {
+		t.Errorf("after the write of tailnet, the program got %d calls:\n%s", n, raw)
+	}
+	if !saved("tailnet") {
+		t.Error("the config does not keep apps.network tailnet")
+	}
+	if log := sink.String(); strings.Count(log, "apps.network_applied") != 2 || strings.Contains(log, "apps.network_failed") {
+		t.Errorf("the log after two good applies:\n%s", log)
+	}
+
+	// A write that does not change apps.network runs no command.
+	patch("tailnet")
+	if _, got := calls(); got != n {
+		t.Errorf("a write with the same mode ran the program: %d calls, want %d", got, n)
+	}
+
+	// A failure keeps the config and logs apps.network_failed.
+	put("exit", "1")
+	put("out", "error: Tailscale is stopped.")
+	patch("off")
+	raw, _ = calls()
+	if strings.Count(raw, remove) != 2 {
+		t.Errorf("the program did not get the second command that removes the rule:\n%s", raw)
+	}
+	if !saved("off") {
+		t.Error("a failure undid apps.network in the config")
+	}
+	if log := sink.String(); !strings.Contains(log, "apps.network_failed") {
+		t.Errorf("the log has no apps.network_failed:\n%s", log)
 	}
 }
 

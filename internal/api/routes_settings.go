@@ -130,6 +130,7 @@ func (s *Server) handleConfigPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	zoneBefore := cfg.User.TimeZoneOrLocal()
+	networkBefore := cfg.Apps.NetworkMode()
 	// Accept { "set": { "defaults.command": "claude" } } or flat dotted keys
 	if raw, ok := body["unset"].([]any); ok {
 		for _, item := range raw {
@@ -174,6 +175,15 @@ func (s *Server) handleConfigPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.appendBus(r.Context(), store.BusEvent{Topic: "config.updated", Action: "updated"})
+	// A change of apps.network applies at once. A failure keeps the config:
+	// the next start applies the mode again.
+	if mode, apl := cfg.Apps.NetworkMode(), s.appsListener.Load(); mode != networkBefore && apl != nil {
+		if err := apl.ApplyNetwork(r.Context(), mode); err != nil {
+			s.log.ErrorContext(r.Context(), "apps.network_failed", "mode", mode, "err", err)
+		} else {
+			s.log.InfoContext(r.Context(), "apps.network_applied", "mode", mode)
+		}
+	}
 	if cfg.User.TimeZoneOrLocal() != zoneBefore {
 		if err := s.sched.RecomputeDefaultZone(r.Context()); err != nil {
 			s.log.Warn("schedule.recompute_zone", "err", err)

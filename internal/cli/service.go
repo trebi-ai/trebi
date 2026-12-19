@@ -851,9 +851,16 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	}
 	// The app address is a second listener. A bind failure does not stop the
 	// daemon: the apps are then not reachable.
-	apl := apps.NewListener(cp.Apps, cp.Artifacts, apps.ListenerOptions{Elements: lib, UIOrigins: apps.UIOrigins(bind.Scheme, addr)})
+	search := os.Getenv("PATH") + string(os.PathListSeparator) + tailscaleAppDir
+	apl := apps.NewListener(cp.Apps, cp.Artifacts, apps.ListenerOptions{Elements: lib, Tailnet: apps.NewTailnet(search),
+		UIOrigins: apps.UIOrigins(bind.Scheme, addr)})
+	// The listener answers writes of apps.network, also when its bind failed.
+	srv.BindAppsListener(apl)
 	if _, err := apl.ListenAndServe(bind.Cfg.Apps.ListenAddr()); err != nil {
 		slog.Default().Error("apps.listen_failed", "source", "apps", "addr", bind.Cfg.Apps.ListenAddr(), "err", err)
+	} else if err := apl.ApplyNetwork(ctx, bind.Cfg.Apps.NetworkMode()); err != nil {
+		// The mode stays in the config. The next start, or a write of apps.network, applies it again.
+		slog.Default().Error("apps.network_failed", "source", "apps", "mode", bind.Cfg.Apps.NetworkMode(), "err", err)
 	}
 	// A route of a service asks the supervisor for the service of its app.
 	apl.SetBackends(cp.AppSupervisor)
@@ -930,6 +937,10 @@ func (s *appState) appendBusEvent(st *store.Store, topic string) {
 }
 
 const parentFDEnv = "TREBI_PARENT_FD"
+
+// tailscaleAppDir is the folder of the program of the macOS app of
+// Tailscale. Only a manual step in the app puts the program on the PATH.
+const tailscaleAppDir = "/Applications/Tailscale.app/Contents/MacOS"
 
 // startParentWatch cancels when the eval (or other) parent dies, including
 // SIGKILL: the parent holds the write end of a pipe passed as ExtraFiles.

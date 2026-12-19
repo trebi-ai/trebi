@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -262,6 +263,69 @@ func TestListenerBindFailureKeepsDaemon(t *testing.T) {
 	waittest.Until(t, "apps.listen_failed in the log of the daemon", func() bool {
 		raw, err := os.ReadFile(logs.Name())
 		return err == nil && strings.Contains(string(raw), "apps.listen_failed")
+	})
+}
+
+// TestDaemonAppliesNetwork starts the daemon with apps.network tailnet. A
+// stand-in for the program of Tailscale is first on the PATH. After the app
+// address binds, the daemon applies the mode: the stand-in gets the command
+// that sets the rule for that address.
+func TestDaemonAppliesNetwork(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Cleanup(func() { home.SetBase("") })
+	// The visor of a test daemon runs in its process. It never replaces the service of the user.
+	t.Setenv("TREBI_VISOR", "embedded")
+
+	// The stand-in holds both names of the program, so that no search reaches the real one.
+	const script = `#!/bin/sh
+d="$(dirname "$0")"
+for a in "$@"; do echo "$a" >> "$d/calls"; done
+echo "--" >> "$d/calls"
+[ -f "$d/out" ] && cat "$d/out"
+`
+	bin := t.TempDir()
+	for _, name := range []string{"tailscale", "Tailscale"} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil { //nolint:gosec // the fake must run
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	appsAddr := free.Addr().String()
+	free.Close()
+	// The stand-in answers that the rule is on for the address of the apps.
+	rule := `{"Web":{"mini.tail1234.ts.net:443":{"Handlers":{"/apps":{"Proxy":"http://` + appsAddr + `/_tailnet/apps"}}}}}`
+	if err := os.WriteFile(filepath.Join(bin, "out"), []byte(rule), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	appsYAML := fmt.Sprintf("apps:\n  listen: %s\n  network: tailnet\n", appsAddr)
+	if err := os.WriteFile(config.ConfigPath(), []byte(appsYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { // ends when the daemon stops
+		done <- NewApp(Options{}).Run(ctx, []string{"trebi", "service", "daemon", "--listen", "127.0.0.1:0", "--shadow"})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(waittest.D(waittest.Default)):
+			t.Error("the daemon did not stop")
+		}
+	})
+
+	want := "serve\n--bg\n--yes\n--set-path\n/apps\nhttp://" + appsAddr + "/_tailnet/apps\n--\n"
+	waittest.Until(t, "the command that sets the rule", func() bool {
+		raw, err := os.ReadFile(filepath.Join(bin, "calls"))
+		return err == nil && strings.Contains(string(raw), want)
 	})
 }
 
