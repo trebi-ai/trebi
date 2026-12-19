@@ -30,10 +30,10 @@ func TestLiveUVSync(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "pyproject.toml"), []byte(project), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// The lock file comes from uv itself.
+	// The lock file comes from uv itself. The Python keeps uv from a second download.
 	ctx, cancel := context.WithTimeout(context.Background(), waittest.D(2*time.Minute))
 	defer cancel()
-	lock, err := u.Command(dir, protocol.BaseEnv(os.Environ()), "lock")
+	lock, err := u.Command(dir, protocol.BaseEnv(os.Environ()), "lock", "--python", "3.12")
 	if err != nil {
 		t.Fatal(err)
 	}
