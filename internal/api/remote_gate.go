@@ -122,8 +122,15 @@ func touchesRemoteSwitch(r *http.Request) bool {
 	return bytes.Contains(body, []byte("remote_mcp")) || bytes.Contains(body, []byte("cloud.mobile")) || bytes.Contains(body, []byte("mobile.direct")) || bytes.Contains(body, []byte(`"mobile"`))
 }
 
-// movesToMachine reports a workspace move to another machine. Only a person
-// on the source machine starts one.
+// movesToMachine reports a workspace move to another machine, or the needs
+// check and the fix that come before it. Only a person on the source machine
+// starts one.
 func movesToMachine(pattern string, r *http.Request) bool {
-	return pattern == "POST /v1/workspaces/{id}/move" && moveTarget(r) != ""
+	switch pattern {
+	case "POST /v1/workspaces/{id}/move-check", "POST /v1/workspaces/{id}/move-fix":
+		return true
+	case "POST /v1/workspaces/{id}/move":
+		return moveTarget(r) != ""
+	}
+	return false
 }

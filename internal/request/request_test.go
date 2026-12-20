@@ -2280,3 +2280,42 @@ func TestBuildWorkspaceUsagePath(t *testing.T) {
 		t.Errorf("since: %q", got)
 	}
 }
+
+func TestBuildWorkspaceMoveToMachineRoutes(t *testing.T) {
+	req := BuildWorkspaceMoveToMachine("ws1", "mini", nil, true)
+	if req.Method != "POST" || req.Path != "/v1/workspaces/ws1/move?confirm=1" {
+		t.Fatalf("move to machine %+v", req)
+	}
+	body, _ := req.Body.(map[string]any)
+	if body["machine"] != "mini" {
+		t.Fatalf("move body %+v", body)
+	}
+	if _, has := body["copy_skills"]; has {
+		t.Fatalf("move body has copy_skills with no skill: %+v", body)
+	}
+	req = BuildWorkspaceMoveToMachine("ws1", "mini", []string{"axiom"}, false)
+	body, _ = req.Body.(map[string]any)
+	if req.Path != "/v1/workspaces/ws1/move" || len(body["copy_skills"].([]string)) != 1 {
+		t.Fatalf("move with a skill %+v", req)
+	}
+
+	req = BuildWorkspaceMoveCheck("ws1", "mini", "")
+	if req.Method != "POST" || req.Path != "/v1/workspaces/ws1/move-check" {
+		t.Fatalf("check %+v", req)
+	}
+	if body, _ = req.Body.(map[string]any); body["machine"] != "mini" || body["since"] != nil {
+		t.Fatalf("check body %+v", body)
+	}
+	if req = BuildWorkspaceMoveCheck("ws1", "mini", "7d"); req.Body.(map[string]any)["since"] != "7d" {
+		t.Fatalf("check with a window %+v", req)
+	}
+
+	req = BuildWorkspaceMoveFix("ws1", "mini", []string{"nodex"}, "7d", true)
+	if req.Method != "POST" || req.Path != "/v1/workspaces/ws1/move-fix?confirm=1" {
+		t.Fatalf("fix %+v", req)
+	}
+	body, _ = req.Body.(map[string]any)
+	if !reflect.DeepEqual(body["tools"], []string{"nodex"}) || body["since"] != "7d" || body["machine"] != "mini" {
+		t.Fatalf("fix body %+v", body)
+	}
+}
