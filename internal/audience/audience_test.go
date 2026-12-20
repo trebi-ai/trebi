@@ -194,6 +194,52 @@ func TestServiceStamp(t *testing.T) {
 	}
 }
 
+// TestPlacePeople: the people of a place are the persons of its newest
+// member set. The tokens admins and household expand, a linked id gives its
+// person, and an id with no link gives nobody.
+func TestPlacePeople(t *testing.T) {
+	t.Parallel()
+	_, svc := newService(t)
+	ctx := t.Context()
+	room := func(name string) audience.Place { return audience.Place{Instance: "con_wa", Room: name} }
+	for _, tc := range []struct {
+		name string
+		set  []m
+		want []string
+	}{
+		{"admins", []m{audience.Admins}, []string{"Fritz"}},
+		{"household", []m{audience.Household}, []string{"Emma", "Fritz"}},
+		{"a linked id and an id with no link", []m{"con_wa:22@lid", "con_wa:99@lid"}, []string{"Emma"}},
+		{"ids with no link", []m{"con_wa:99@lid", audience.RoomMember("con_wa", "g1")}, []string{}},
+	} {
+		place := room(tc.name)
+		if _, err := svc.Stamp(ctx, place, tc.set); err != nil {
+			t.Fatal(err)
+		}
+		got, err := svc.PlacePeople(ctx, "w", place)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: people %v, %v; want %v", tc.name, got, err, tc.want)
+		}
+	}
+	// Only the newest member set counts.
+	place := room("g1@g.us")
+	if _, err := svc.Stamp(ctx, place, []m{"con_wa:22@lid", audience.Admins}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := svc.PlacePeople(ctx, "w", place); !slices.Equal(got, []string{"Emma", "Fritz"}) {
+		t.Fatalf("two people: %v", got)
+	}
+	if _, err := svc.Stamp(ctx, place, []m{"con_wa:11@lid"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := svc.PlacePeople(ctx, "w", place); !slices.Equal(got, []string{"Fritz"}) {
+		t.Fatalf("after a new set: %v, want [Fritz]", got)
+	}
+	if _, err := svc.PlacePeople(ctx, "w", room("none")); !errors.Is(err, audience.ErrNotFound) {
+		t.Fatalf("a place with no audience: %v, want ErrNotFound", err)
+	}
+}
+
 func TestServiceNarrowUnion(t *testing.T) {
 	t.Parallel()
 	_, svc := newService(t)

@@ -1,12 +1,17 @@
 package workspaces
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/job"
 )
@@ -107,6 +112,59 @@ func (s *Service) ContactRules(ctx context.Context, workspaceID string) (agents 
 		return agents, contacts.Rule{}, err
 	}
 	return agents, contacts.NewRule(list), nil
+}
+
+// AgentPeople lists who an item of agent is for: the names of the admins,
+// then each other person with at least one id that the contact rule of the
+// agent allows. agent is the index name or id of an agent, or of a job: the
+// people of a job are those of its owner agent. It returns ErrNotFound for
+// an unknown workspace and ErrNoAgent when no active agent matches.
+func (s *Service) AgentPeople(ctx context.Context, workspaceID, agent string) ([]string, error) {
+	ws, err := s.Get(ctx, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	owner := agent
+	if !job.IsAgentName(agent) {
+		row, err := s.FindJob(ctx, ws.ID, agent, "")
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNoAgent
+		}
+		if err != nil {
+			return nil, err
+		}
+		owner = cmp.Or(row.OwnerName, row.Name)
+	}
+	lists, err := s.agentLists(ctx, ws)
+	if err != nil {
+		return nil, err
+	}
+	contactsOf, ok := lists[owner]
+	if !ok {
+		return nil, ErrNoAgent
+	}
+	list, err := s.Contacts(ws)
+	if err != nil {
+		return nil, err
+	}
+	rule, env := contacts.NewRule(contactsOf.list).WithAdmins(), contacts.Env{Admins: s.Admins(ws), Workspace: list}
+	target := func(id string) contacts.Target {
+		if e, err := contacts.ParseEntry(id); err == nil && e.Kind == contacts.KindChannel {
+			return contacts.Target{Via: e.Via, To: e.Value}
+		}
+		return contacts.Email(id)
+	}
+	people := audience.NewPeople(ws.People, nil)
+	out := people.AdminNames()
+	for _, person := range people.Persons() {
+		if !person.Admin() && slices.ContainsFunc(person.IDs, func(id string) bool { return rule.Allows(target(id), env) }) {
+			out = append(out, person.Name)
+		}
+	}
+	return out, nil
 }
 
 // ContactPolicy returns the send rule of one sender.

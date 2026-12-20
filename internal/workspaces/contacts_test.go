@@ -391,3 +391,71 @@ func checkAddrs(t *testing.T, svc *workspaces.Service, ws *workspaces.Workspace,
 		}
 	}
 }
+
+// TestAgentPeople: an item of an agent is for the admins and for each other
+// person with an id that the contact rule of the agent allows. A job takes
+// the people of its owner agent.
+func TestAgentPeople(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc := workspaces.New(openTest(t))
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "agents", "ops", "AGENT.md"), "---\ndescription: Test agent.\ncontacts: [agent@x.io, \"slack-x:U9\", \"@partner.io\"]\n---\n\nOps.\n")
+	writeFile(t, filepath.Join(root, "agents", "ops", "digest", "JOB.md"), "---\nharness: fake\ncontacts: [job@x.io]\n---\n\nDo work.\n")
+	writeFile(t, filepath.Join(root, "agents", "wide", "AGENT.md"), "---\ndescription: Wide agent.\ncontacts: [workspace, agent@x.io]\n---\n\nWide.\n")
+	writeFile(t, filepath.Join(root, "agents", "strict", "AGENT.md"), "---\ndescription: Strict agent.\n---\n\nStrict.\n")
+	writeFile(t, filepath.Join(root, "agents", "broken", "AGENT.md"), "---\ndescription: Broken.\ncontacts: [\"*\"]\n---\n\nBroken.\n")
+	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "demo", People: []audience.Person{
+		{Name: "Fritz", IDs: []string{"boss@x.io", "slack-x:U1"}, Role: audience.RoleAdmin},
+		{Name: "Emma", IDs: []string{"emma@y.io", "slack-x:U9"}},
+		{Name: "Ana", IDs: []string{"ana@partner.io"}},
+		{Name: "Agent", IDs: []string{"agent@x.io"}},
+		{Name: "Walter", IDs: []string{"ws@x.io"}},
+		{Name: "Leo", IDs: []string{"leo@y.io", "slack-x:U2"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := []string{"ws@x.io"}
+	if _, err = svc.Patch(ctx, ws.ID, workspaces.Patch{Contacts: &list}); err != nil {
+		t.Fatal(err)
+	}
+	ops := []string{"Fritz", "Emma", "Ana", "Agent"}
+	for _, tc := range []struct {
+		name  string
+		agent string
+		want  []string
+		err   error
+	}{
+		{"the admins, then a member with a channel id in the list", "ops", ops, nil},
+		{"the workspace contacts pass a workspace rule", "wide", []string{"Fritz", "Agent", "Walter"}, nil},
+		{"no contacts give the admins only", "strict", []string{"Fritz"}, nil},
+		{"a job takes the people of its owner agent", "ops/digest", ops, nil},
+		{"unknown agent", "nobody", nil, workspaces.ErrNoAgent},
+		{"an agent file that does not parse", "broken", nil, workspaces.ErrNoAgent},
+	} {
+		got, err := svc.AgentPeople(ctx, ws.ID, tc.agent)
+		if tc.err != nil {
+			if !errors.Is(err, tc.err) {
+				t.Errorf("%s: err %v, want %v", tc.name, err, tc.err)
+			}
+			continue
+		}
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: people %v, %v; want %v", tc.name, got, err, tc.want)
+		}
+	}
+	// The id of a job and the id of its owner agent give the same people as the names.
+	row, err := svc.FindJob(ctx, ws.ID, "ops/digest", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{row.ID, row.OwnerID} {
+		if got, err := svc.AgentPeople(ctx, ws.ID, ref); err != nil || !slices.Equal(got, ops) {
+			t.Errorf("by id %s: people %v, %v; want %v", ref, got, err, ops)
+		}
+	}
+	if _, err := svc.AgentPeople(ctx, "ws_none", "ops"); !errors.Is(err, workspaces.ErrNotFound) {
+		t.Errorf("unknown workspace: err %v, want ErrNotFound", err)
+	}
+}

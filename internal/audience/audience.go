@@ -371,6 +371,28 @@ func (s *Service) Current(ctx context.Context, place Place) (Audience, error) {
 	return scanAudience(row)
 }
 
+// PlacePeople lists the names of the persons in the current member set of
+// the place: the people in the chat now, not each person that the place
+// ever had. The tokens admins and household and each linked id resolve with
+// the people of the workspace. A place with no audience gives ErrNotFound.
+func (s *Service) PlacePeople(ctx context.Context, workspaceID string, place Place) ([]string, error) {
+	cur, err := s.Current(ctx, place)
+	if err != nil {
+		return nil, err
+	}
+	people, err := s.People(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, member := range people.Resolve(cur).Members {
+		if name, ok := strings.CutPrefix(string(member), prefixPerson); ok && !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
 // Get returns one audience with Shared filled for the workspace.
 func (s *Service) Get(ctx context.Context, workspaceID, id string) (Audience, error) {
 	a, err := s.byID(ctx, id)
