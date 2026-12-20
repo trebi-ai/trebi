@@ -20,7 +20,8 @@ jobs:
   # Plain tests on Linux. The race jobs below run in parallel with this job.
   # The suite takes 13 to 20 minutes on mpc (2026-12-20). A package gets 20
   # minutes, because internal/apps and internal/api take up to 10 minutes on a
-  # slow run. The job gets 30 minutes.
+  # slow run. The job gets 30 minutes. The temp files of the tests go to
+  # /dev/shm: the disk of mpc is slow, and the job was IO-bound.
   test:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
@@ -34,6 +35,21 @@ jobs:
           # The self-hosted runners keep the module cache on disk; uploading
           # it as an Actions cache takes longer than the build.
           cache: false
+      # TMPDIR goes to memory. GOTMPDIR stays on the disk, so the test binaries
+      # do not use the memory. The path is short, so the path of a Unix socket
+      # of a test stays under 108 bytes.
+      - name: Keep the temp files in memory
+        if: runner.os == 'Linux'
+        run: |
+          if [ -d /dev/shm ]; then
+            # A job that a cancel kills leaves its directory behind.
+            find /dev/shm -maxdepth 1 -type d -name 'trebi-test-*' -mmin +120 -exec rm -rf {} +
+            dir="/dev/shm/trebi-test-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${RUNNER_NAME}"
+            mkdir -p "$dir"
+            echo "TMPDIR=$dir" >> "$GITHUB_ENV"
+          fi
+          mkdir -p "${RUNNER_TEMP}/gotmp"
+          echo "GOTMPDIR=${RUNNER_TEMP}/gotmp" >> "$GITHUB_ENV"
       # .github/quarantine lists one test-name regex per line. See AGENTS.md.
       - name: go test
         run: |
@@ -43,6 +59,14 @@ jobs:
           go test -timeout 20m "${args[@]}" ./...
       - name: go vet public packages
         run: go vet ./app/... ./ext/...
+      # The size of /dev/shm goes in the log as proof.
+      - name: Free the temp files
+        if: always() && runner.os == 'Linux'
+        run: |
+          df -h /dev/shm
+          case "$TMPDIR" in
+            /dev/shm/trebi-test-*) rm -rf "$TMPDIR" ;;
+          esac
 
   # These packages start goroutines of their own. The shards run in parallel,
   # so a rerun of failed jobs repeats only the shard that failed. Run them on
