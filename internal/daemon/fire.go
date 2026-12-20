@@ -374,6 +374,7 @@ func (c *ControlPlane) raiseFlood(ctx context.Context, workspaceID, jobName, sou
 		Kind:        alerts.KindTriggerFlood,
 		WorkspaceID: workspaceID,
 		JobName:     jobName,
+		For:         alerts.For{Agent: jobName},
 		Body:        fmt.Sprintf("%d runs of this job already wait to start, so Trebi drops the new ones.", dispatch.LaneCap),
 		Hint:        "Let the job run less often, or make its runs shorter.",
 	}); err != nil {
@@ -434,6 +435,7 @@ func (c *ControlPlane) raiseActionsFault(ctx context.Context, r schedule.Row, er
 		WorkspaceID: r.WorkspaceID,
 		JobID:       r.JobID,
 		JobName:     r.JobName,
+		For:         alerts.For{Agent: r.JobName},
 		Body:        actionsFaultText(err),
 		Hint:        "Open the job and fix its connections.",
 	}); aerr != nil {

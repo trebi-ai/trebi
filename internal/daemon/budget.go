@@ -14,7 +14,7 @@ func (c *ControlPlane) BudgetExceeded(ctx context.Context, workspaceID, agent st
 		return
 	}
 	_, err := c.Alerts.Raise(ctx, alerts.RaiseOpts{
-		Kind: alerts.KindBudgetExceeded, WorkspaceID: workspaceID, JobName: agent,
+		Kind: alerts.KindBudgetExceeded, WorkspaceID: workspaceID, JobName: agent, For: alerts.For{Agent: agent},
 		Body: fmt.Sprintf("It spent $%.2f this month. Its limit is $%.2f.", spent, monthlyUSD),
 		Hint: "Raise the limit, or pause its jobs.",
 	})
