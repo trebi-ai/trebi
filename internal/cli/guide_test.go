@@ -166,7 +166,7 @@ var boolFlags = map[string]bool{
 	"force": true, "purge": true, "raw": true, "replay": true, "stat": true,
 	"check": true, "live": true, "follow": true, "yes": true, "token-stdin": true,
 	"git-enabled": true, "fix": true, "detailed": true, "schedule": true,
-	"skip-check": true, "tree": true, "yaml": true,
+	"skip-check": true, "tree": true, "yaml": true, "service": true,
 }
 
 func splitTrebi(cmd string) (words, flags []string) {

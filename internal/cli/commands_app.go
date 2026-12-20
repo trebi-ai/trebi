@@ -39,7 +39,7 @@ func appCommand(run toolRunner) *cli.Command { //nolint:funlen // static command
 	jsonFlag := func() cli.Flag { return &cli.BoolFlag{Name: "json", Usage: "emit JSON"} }
 	return &cli.Command{
 		Name:  "app",
-		Usage: "check an app before its save; list, read, and control the apps of this machine; run a tool of an app",
+		Usage: "make a new app; check an app before its save; list, read, and control the apps of this machine; run a tool of an app",
 		Commands: []*cli.Command{
 			{
 				Name:      "check",
@@ -50,6 +50,19 @@ func appCommand(run toolRunner) *cli.Command { //nolint:funlen // static command
 					&cli.BoolFlag{Name: "json", Usage: "emit the report as JSON"},
 				},
 				Action: runAppCheck,
+			},
+			{
+				Name:      "new",
+				ArgsUsage: "<name>",
+				Usage:     "write a new app into a folder: a page, a tool, and with --service a service, with tests; the app passes the check of a save as it is; needs no daemon; the folder is ./<name> when --dir is not set",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "dir", Usage: "the folder to write the app into"},
+					&cli.StringFlag{Name: "title", Usage: "the title of the app; the default comes from the name"},
+					&cli.StringFlag{Name: "description", Usage: "the description of the app"},
+					&cli.BoolFlag{Name: "service", Usage: "the app also has a service, with an API and a page that uses it"},
+					jsonFlag(),
+				},
+				Action: runAppNew,
 			},
 			{
 				Name:    "ls",
@@ -269,6 +282,62 @@ func printAppCheck(w io.Writer, report apps.CheckReport, chk *apps.CheckError) {
 	for _, f := range chk.Fields() {
 		fmt.Fprintln(w, f.Message)
 	}
+}
+
+// appNewReply is the JSON of `trebi app new`.
+type appNewReply struct {
+	Name        string   `json:"name"`
+	Title       string   `json:"title"`
+	Description string   `json:"description,omitempty"`
+	Service     bool     `json:"service,omitempty"`
+	Dir         string   `json:"dir"`
+	Files       []string `json:"files"`
+}
+
+// runAppNew is `trebi app new`. The command needs no daemon. It writes the files of a new app into a folder, and uv makes the lock file of the app there. With no --title, the title comes from the name. The command prints the files and the next steps. --json prints the files as JSON.
+func runAppNew(ctx context.Context, c *cli.Command) error {
+	if c.Args().Len() != 1 {
+		return errors.New("usage: trebi app new <name> [--dir DIR] [--title TITLE] [--description TEXT] [--service] [--json]")
+	}
+	o := apps.ScaffoldOpts{Name: c.Args().First(), Description: c.String("description"), Service: c.Bool("service")}
+	o.Title = cmp.Or(c.String("title"), appTitle(o.Name))
+	dir, err := filepath.Abs(cmp.Or(c.String("dir"), o.Name))
+	if err != nil {
+		return err
+	}
+	paths, err := apps.NewScaffold(apps.ToolbedUV()).Write(ctx, dir, o)
+	var inv *artifacts.InvalidError
+	if errors.As(err, &inv) {
+		lines := make([]string, len(inv.Fields))
+		for i, f := range inv.Fields {
+			lines[i] = f.Field + ": " + f.Message
+		}
+		return errors.New("the new app is not valid:\n" + strings.Join(lines, "\n"))
+	}
+	if err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, appNewReply{Name: o.Name, Title: o.Title, Description: o.Description, Service: o.Service, Dir: dir, Files: paths})
+	}
+	w := outWriter(c)
+	fmt.Fprintf(w, "Wrote the app %s in %s. uv made its lock file there.\n\n", o.Name, dir)
+	for _, p := range paths {
+		fmt.Fprintf(w, "  %s\n", p)
+	}
+	fmt.Fprintf(w, "\nNext steps:\n")
+	fmt.Fprintln(w, "  1. Change the code in that folder. The skill trebi-apps has the rules of an app.")
+	fmt.Fprintf(w, "  2. Run `trebi app check %s`.\n", dir)
+	fmt.Fprintf(w, "  3. Save it as one version: `trebi artifact put %s --dir %s --mode replace --note \"<what changed>\"`.\n", o.Name, dir)
+	return nil
+}
+
+// appTitle is the title of a new app when --title is absent: the name with a space in place of each hyphen, and a capital first letter. my-shop gives "My shop".
+func appTitle(name string) string {
+	if name == "" {
+		return ""
+	}
+	return strings.ToUpper(name[:1]) + strings.ReplaceAll(name[1:], "-", " ")
 }
 
 // appArg reads <app> into a ref: the id of its artifact, or its name in the workspace.
