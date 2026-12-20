@@ -1134,3 +1134,60 @@ func TestMigration109(t *testing.T) {
 		t.Fatalf("the activity rows of a deleted artifact stay: %d (err %v)", n, err)
 	}
 }
+
+// TestMigration110 proves the app_approvals table: its defaults, its key on the artifact, and its cascade.
+func TestMigration110(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range migrations() {
+		if baseVersion+1+i >= 110 {
+			break
+		}
+		if err := applyStep(d, baseVersion+1+i, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at)
+		VALUES ('art_1', 'ws1', 'assistant', 'shop', 'Shop', 'app', 1, 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const row = `INSERT INTO app_approvals (artifact_id, state, created_at, updated_at) VALUES (?, 'pending', 't', 't')`
+	if _, err := s.DB().Exec(row, "art_1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(row, "art_none"); err == nil {
+		t.Fatal("a row of an artifact that is not there: want a key error")
+	}
+	var granted, requested string
+	var version, rev int
+	var by, at string
+	if err := s.DB().QueryRow(`SELECT granted_json, requested_json, requested_version, decided_by, decided_at, revision FROM app_approvals WHERE artifact_id = 'art_1'`).
+		Scan(&granted, &requested, &version, &by, &at, &rev); err != nil || granted != "{}" || requested != "{}" || version != 0 || by != "" || at != "" || rev != 1 {
+		t.Fatalf("the defaults of a new row: %q %q %d %q %q %d (err %v)", granted, requested, version, by, at, rev, err)
+	}
+	if _, err := s.DB().Exec(`DELETE FROM artifacts WHERE id = 'art_1'`); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM app_approvals`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the approval row of a deleted artifact stays: %d (err %v)", n, err)
+	}
+}

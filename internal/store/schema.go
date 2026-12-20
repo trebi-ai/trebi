@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 109
+const SchemaVersion = 110
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -523,6 +523,19 @@ func migrations() []string {
 			at          TEXT NOT NULL
 		);
 		CREATE INDEX app_activity_at ON app_activity(artifact_id, at);`,
+		// 110: the approval of an app. One row holds what a person allowed (granted_json), what the version that asks for more wants (requested_json), and the state: pending, allowed, or denied. The connection operations of an app stay in artifact_access.
+		`CREATE TABLE app_approvals (
+			artifact_id       TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,
+			state             TEXT NOT NULL,
+			granted_json      TEXT NOT NULL DEFAULT '{}',
+			requested_json    TEXT NOT NULL DEFAULT '{}',
+			requested_version INTEGER NOT NULL DEFAULT 0,
+			decided_by        TEXT NOT NULL DEFAULT '',
+			decided_at        TEXT NOT NULL DEFAULT '',
+			revision          INTEGER NOT NULL DEFAULT 1,
+			created_at        TEXT NOT NULL,
+			updated_at        TEXT NOT NULL
+		);`,
 	}
 }
 
