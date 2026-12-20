@@ -17,16 +17,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Plain tests on Linux. The race jobs below run in parallel with this job.
-  # The suite takes 13 to 20 minutes on mpc (2026-12-20). A package gets 20
-  # minutes, because internal/apps and internal/api take up to 10 minutes on a
-  # slow run. The job gets 30 minutes. The temp files of the tests go to
-  # /dev/shm: the disk of mpc is slow, and the job was IO-bound.
+  # Plain tests on Linux, in two shards. The race jobs below run in parallel
+  # with this job. The suite takes 13 to 20 minutes alone on mpc (2026-12-20);
+  # `slow` holds runs, api, daemon, connectors, and apps, and `rest` holds the
+  # other packages (scripts/test.shard.sh). A package gets 20 minutes, because
+  # internal/apps and internal/api take up to 10 minutes on a slow run. The
+  # job gets 30 minutes. The temp files of the tests go to /dev/shm: the disk
+  # of mpc is slow, and the job was IO-bound.
   test:
+    name: test (${{ matrix.shard }})
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [slow, rest]
     env:
       TREBI_TEST_SCALE: "2"
+      TEST_P: 6
+      SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v6
@@ -50,14 +59,20 @@ jobs:
           fi
           mkdir -p "${RUNNER_TEMP}/gotmp"
           echo "GOTMPDIR=${RUNNER_TEMP}/gotmp" >> "$GITHUB_ENV"
+      # The rest shard is the complement of the slow list, so the check proves
+      # that the two lists hold each package once (no package is skipped).
+      - name: Check the shard lists
+        if: matrix.shard == 'rest'
+        run: scripts/test.shard.sh --check
       # .github/quarantine lists one test-name regex per line. See AGENTS.md.
       - name: go test
         run: |
           skip=$(grep -v '^[[:space:]]*$' .github/quarantine | paste -sd'|' - || true)
           args=()
           [ -n "$skip" ] && args=(-skip "$skip")
-          go test -timeout 20m "${args[@]}" ./...
+          go test -timeout 20m -p "$TEST_P" "${args[@]}" $(scripts/test.shard.sh "$SHARD")
       - name: go vet public packages
+        if: matrix.shard == 'rest'
         run: go vet ./app/... ./ext/...
       # The size of /dev/shm goes in the log as proof.
       - name: Free the temp files
