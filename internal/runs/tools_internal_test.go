@@ -10,6 +10,7 @@ import (
 	"time"
 
 	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
 )
@@ -166,6 +167,77 @@ func TestRunGetsSkillsOfNeededTools(t *testing.T) {
 	}
 	if len(got) != 2 || byName["slack-cli"] != "/cache/skills/slack-cli" || byName["deploy"] != "/h/skills/deploy" {
 		t.Fatalf("request skills = %+v", got)
+	}
+}
+
+// TestRequestSkillsWithApp proves that the skill of an app is a session skill of the run, that a connector skill of the same name wins, and that the app skill wins over a skill of the index.
+func TestRequestSkillsWithApp(t *testing.T) {
+	t.Parallel()
+	app := ConnectorAction{ID: "app:designs", App: true, Skill: "designs", SkillDir: "/apps/art_1/v1/skill"}
+	connector := ConnectorAction{ID: "con_1", Skill: "designs", SkillDir: "/connectors/designs/skill"}
+	index := []skills.Resolved{{Skill: skills.Skill{Ref: "global/designs", Name: "designs", Scope: skills.ScopeGlobal, Path: "/h/skills/designs"}, Used: true}}
+	for _, c := range []struct {
+		name    string
+		actions []ConnectorAction
+		skills  []skills.Resolved
+		want    string
+	}{
+		{"the skill of an app", []ConnectorAction{app}, nil, app.SkillDir},
+		{"a connector skill of the same name wins", []ConnectorAction{connector, app}, nil, connector.SkillDir},
+		{"the app skill wins over a skill of the index", []ConnectorAction{app}, index, app.SkillDir},
+	} {
+		got := requestSkills(LaunchOpts{Actions: c.actions, Skills: c.skills})
+		if len(got) != 1 || got[0].Name != "designs" || got[0].Dir != c.want {
+			t.Errorf("%s: the session skills = %+v, want designs in %s", c.name, got, c.want)
+		}
+	}
+}
+
+// staticResolver is a tool resolver in a test: it answers one view.
+type staticResolver struct{ view ToolView }
+
+func (r staticResolver) ResolveTools(context.Context, ToolNeeds) (ToolView, error) {
+	return r.view, nil
+}
+
+// TestToolViewUVEnv proves that the env of a run holds the folders of uv of Trebi in append and in strict mode, and that a value of the job wins over them.
+func TestToolViewUVEnv(t *testing.T) {
+	svc, run := toolsSvc(t)
+	for _, c := range []struct {
+		name string
+		view ToolView
+	}{
+		{"append", ToolView{SelfDir: "/self", BinDir: "/atb/bin", Env: map[string]string{"TOOLBED_HOME": "/atb"}}},
+		{"strict", ToolView{Strict: true, SelfDir: "/self", Floor: "/usr/bin"}},
+	} {
+		svc.WithTools(staticResolver{c.view})
+		opts := LaunchOpts{CreateOpts: CreateOpts{WorkspaceID: "ws1", JobID: run.JobID}}
+		if err := svc.resolveTools(t.Context(), &opts); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		env := actionEnv(nil, opts.Tools)
+		if env["UV_CACHE_DIR"] != home.UVCacheDir() || env["UV_PYTHON_INSTALL_DIR"] != home.UVPythonDir() || env["TOOLBED_HOME"] != c.view.Env["TOOLBED_HOME"] {
+			t.Errorf("%s: the env of the run = %v", c.name, env)
+		}
+		// The env of the job wins, in a CLI run and in the env file of a pane.
+		job := map[string]string{"UV_CACHE_DIR": "/job/cache"}
+		if merged := mergeCLIEnv("claude", actionEnv(nil, opts.Tools), job, nil, run.ID, "tok", "claude"); merged["UV_CACHE_DIR"] != "/job/cache" ||
+			merged["UV_PYTHON_INSTALL_DIR"] != home.UVPythonDir() {
+			t.Errorf("%s: the env of a CLI run = %v", c.name, merged)
+		}
+		_, path, err := paneEnvFile(t.TempDir(), run.ID, "tok", "claude", "claude", actionEnv(nil, opts.Tools), job, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"export UV_CACHE_DIR=" + shellQuote("/job/cache"), "export UV_PYTHON_INSTALL_DIR=" + shellQuote(home.UVPythonDir())} {
+			if !strings.Contains(string(body), want) {
+				t.Errorf("%s: the env file of a pane holds no %q:\n%s", c.name, want, body)
+			}
+		}
 	}
 }
 

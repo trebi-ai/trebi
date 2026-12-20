@@ -40,6 +40,10 @@ type ConnectorAction struct {
 	// Checked reports that Trebi checks the recipients of the run: the run has
 	// no tool that sends on its own.
 	Checked bool
+	// App marks an action of an app of this machine: its skill and its prompt
+	// line. It is no connection, so it stays out of connectors_json and of
+	// the access record of the run.
+	App bool
 }
 
 // ActionResolver resolves connector names to run actions.
@@ -49,6 +53,11 @@ type ActionResolver interface {
 	// GrantActions is the read-only action of the trigger connection. It
 	// is nil when the connection has no read-only operation.
 	GrantActions(ctx context.Context, workspaceID, connector string) (*ConnectorAction, error)
+}
+
+// AppActions gives the actions of the apps that the agent of a run uses: the apps of its owner agent, and the apps that a person added the agent to. The apps service satisfies it.
+type AppActions interface {
+	RunActions(ctx context.Context, workspaceID, jobID string) ([]ConnectorAction, error)
 }
 
 var (
@@ -127,6 +136,12 @@ func (s *Service) WithSecrets(x secretExpander) *Service {
 // WithActions wires the connector action resolver.
 func (s *Service) WithActions(r ActionResolver) *Service {
 	s.actions = r
+	return s
+}
+
+// WithAppActions wires the apps of the runs. A run of a job or of an agent then gets the skill and the tool command of each app that its agent uses.
+func (s *Service) WithAppActions(a AppActions) *Service {
+	s.appActs = a
 	return s
 }
 

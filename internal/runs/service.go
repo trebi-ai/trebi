@@ -228,6 +228,7 @@ type Service struct {
 	pauseGate  PauseGate
 	limitHook  LimitHook
 	actions    ActionResolver
+	appActs    AppActions
 	tools      ToolResolver
 	missing    missingNoter
 	secrets    secretExpander

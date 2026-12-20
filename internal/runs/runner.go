@@ -712,11 +712,13 @@ func (s *Service) failSecretsLocked(ctx context.Context, opts LaunchOpts, err er
 
 // resolveActions resolves the connector names of a launch and checks the
 // support matrix (decision 8) before a run row exists. The job list adds to
-// the kit list. The email name is built in; the resolver gets the rest.
+// the kit list. The email name is built in; the resolver gets the rest. The
+// apps of the agent of the run come last.
 func (s *Service) resolveActions(ctx context.Context, opts *LaunchOpts) error {
 	names := connectorNames(opts.JobConnectors, opts.Kit)
 	trigger := s.triggerConnector(ctx, *opts)
-	if len(names) == 0 && trigger == "" {
+	apps := s.appActions(ctx, *opts)
+	if len(names) == 0 && trigger == "" && len(apps) == 0 {
 		return nil
 	}
 	var actions []ConnectorAction
@@ -781,9 +783,24 @@ func (s *Service) resolveActions(ctx context.Context, opts *LaunchOpts) error {
 	if g := s.grantAction(ctx, *opts, trigger, actions); g != nil {
 		actions = append(actions, *g)
 	}
+	// The apps come after the connectors and the grant. They are no connections, so connectors_json and the send modes leave them out.
+	actions = append(actions, apps...)
 	opts.Actions = actions
 	tool := agentcli.Detect(cmp.Or(opts.harnessCommand(), "claude"))
 	return s.ActionsSupported(ctx, tool.Name(), runRuntimeName(s, tool, *opts), hasMCP(actions))
+}
+
+// appActions gives the actions of the apps that the agent of the run uses. They are nil for the assistant, for a run with no job, and for a service with no apps. An error is logged and never fails a launch.
+func (s *Service) appActions(ctx context.Context, opts LaunchOpts) []ConnectorAction {
+	if s.appActs == nil || opts.JobID == "" || (opts.Kind != KindJob && opts.Kind != KindAgent && opts.Kind != "") {
+		return nil
+	}
+	actions, err := s.appActs.RunActions(ctx, opts.WorkspaceID, opts.JobID)
+	if err != nil {
+		s.log.WarnContext(ctx, "app.actions_skipped", "job", opts.JobName, "err", err)
+		return nil
+	}
+	return actions
 }
 
 // grantAction is the read-only action of the trigger connection when the

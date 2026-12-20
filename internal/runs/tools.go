@@ -18,6 +18,7 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -48,8 +49,8 @@ type ToolView struct {
 	Skills []ToolSkill
 	// MCP are the MCP servers of the set tools.
 	MCP []ToolMCP
-	// Env is the toolbed env of the run: its home, and in strict mode the
-	// read-only switch.
+	// Env is the toolbed env of the run: its home, in strict mode the
+	// read-only switch, and the folders of uv of Trebi.
 	Env map[string]string
 }
 
@@ -172,6 +173,12 @@ func (s *Service) resolveTools(ctx context.Context, opts *LaunchOpts) error {
 		srv.Headers[tools.HeaderRunToken] = opts.ActorToken
 		v.MCP[i].Server = srv
 	}
+	// A run gets the folders of uv of Trebi, in append and in strict mode: an agent that runs uv itself uses the same cache and the same Python installs. The env of the job or of the agent wins over them.
+	if v.Env == nil {
+		v.Env = map[string]string{}
+	}
+	v.Env["UV_CACHE_DIR"] = home.UVCacheDir()
+	v.Env["UV_PYTHON_INSTALL_DIR"] = home.UVPythonDir()
 	opts.Tools = v
 	return nil
 }

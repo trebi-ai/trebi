@@ -87,14 +87,16 @@ type AccessEntry struct {
 	ReadOnly bool   `json:"read_only,omitempty"`
 }
 
-// recordAccess keeps the connections of one launch on the run.
+// recordAccess keeps the connections of one launch on the run. The apps of the run are no connections: they stay out.
 func (s *Service) recordAccess(ctx context.Context, runID string, actions []ConnectorAction) {
-	if len(actions) == 0 {
-		return
-	}
 	list := make([]AccessEntry, 0, len(actions))
 	for _, a := range actions {
-		list = append(list, AccessEntry{ID: a.ID, Slug: a.Slug, Title: a.Title, ReadOnly: a.ReadOnly})
+		if !a.App {
+			list = append(list, AccessEntry{ID: a.ID, Slug: a.Slug, Title: a.Title, ReadOnly: a.ReadOnly})
+		}
+	}
+	if len(list) == 0 {
+		return
 	}
 	s.AddEvent(ctx, runID, "access", "runner", map[string]any{"connectors": list})
 }

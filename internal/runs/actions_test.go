@@ -11,6 +11,7 @@ import (
 
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/agentcli"
+	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -474,6 +475,84 @@ func emailEnvOf(t *testing.T, s *Service, kind, name string) (map[string]string,
 	opts.WorkspaceID, opts.JobName, opts.Kind = "ws1", name, kind
 	a, ok := s.emailAction(t.Context(), opts)
 	return a.Env, ok
+}
+
+// fakeApps is the apps of a run in a test: the actions that it answers, or its error.
+type fakeApps struct {
+	actions []ConnectorAction
+	err     error
+}
+
+func (f *fakeApps) RunActions(context.Context, string, string) ([]ConnectorAction, error) {
+	return f.actions, f.err
+}
+
+// TestResolveActionsAppsOnly proves that a run with no connector and one app gets the skill and the prompt line of the app. The app is no connection: the connectors of the run stay empty.
+func TestResolveActionsAppsOnly(t *testing.T) {
+	t.Parallel()
+	app := ConnectorAction{ID: "app:designs", Slug: "designs", Title: "Designs", App: true, Skill: "designs",
+		SkillDir: "/apps/art_1/v1/skill", Hint: "Designs app: read the skill designs first."}
+	s := (&Service{}).WithAppActions(&fakeApps{actions: []ConnectorAction{app}})
+	opts := LaunchOpts{}
+	opts.WorkspaceID, opts.JobID, opts.JobName, opts.Kind = "ws1", "agt_ellis", "ellis", KindAgent
+	if err := s.resolveActions(t.Context(), &opts); err != nil {
+		t.Fatal(err)
+	}
+	if len(opts.Actions) != 1 || opts.Actions[0].Hint != app.Hint || !opts.Actions[0].App {
+		t.Fatalf("actions = %+v", opts.Actions)
+	}
+	if len(opts.Connectors) != 0 || opts.SendModes != nil {
+		t.Fatalf("an app is a connection of the run: %v %v", opts.Connectors, opts.SendModes)
+	}
+	if hint := connectorHint(opts.Actions); hint != app.Hint {
+		t.Fatalf("the prompt line = %q", hint)
+	}
+	if skills := requestSkills(opts); len(skills) != 1 || skills[0].Name != "designs" || skills[0].Dir != app.SkillDir {
+		t.Fatalf("the session skills = %+v", skills)
+	}
+	if hasMCP(opts.Actions) {
+		t.Fatal("an app brings an MCP server")
+	}
+
+	// A job gets the apps too. The assistant and a run with no job get none.
+	for _, c := range []struct {
+		name      string
+		kind, job string
+		want      int
+	}{
+		{"a job", KindJob, "jb_1", 1},
+		{"a kind that is not set is a job", "", "jb_1", 1},
+		{"the assistant", dispatch.KindAssistant, "agt_ellis", 0},
+		{"a run with no job", KindAgent, "", 0},
+	} {
+		run := LaunchOpts{}
+		run.Kind, run.JobID = c.kind, c.job
+		if got := len(s.appActions(t.Context(), run)); got != c.want {
+			t.Errorf("%s: %d actions, want %d", c.name, got, c.want)
+		}
+	}
+	// With no apps wired, a launch gets none.
+	if got := (&Service{}).appActions(t.Context(), LaunchOpts{CreateOpts: CreateOpts{JobID: "jb_1"}}); got != nil {
+		t.Fatalf("a service with no apps answers %v", got)
+	}
+}
+
+// TestResolveActionsAppError proves that a failing app resolver never fails a launch, and that the access record of a run leaves the apps out: they are no connections.
+func TestResolveActionsAppError(t *testing.T) {
+	svc, run := toolsSvc(t)
+	svc.WithAppActions(&fakeApps{err: errors.New("the store is locked")})
+	opts := LaunchOpts{CreateOpts: CreateOpts{JobID: run.JobID}}
+	if err := svc.resolveActions(t.Context(), &opts); err != nil || opts.Actions != nil {
+		t.Fatalf("a launch with a failing app resolver: err %v, actions %+v", err, opts.Actions)
+	}
+	svc.recordAccess(t.Context(), run.ID, []ConnectorAction{{ID: "con_1", Slug: "gh", Title: "GitHub"}, {ID: "app:designs", Slug: "designs", Title: "Designs", App: true}})
+	got, err := svc.Get(t.Context(), run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Access) != 1 || got.Access[0].ID != "con_1" {
+		t.Fatalf("the connections of the run = %+v, want GitHub only", got.Access)
+	}
 }
 
 // TestPaneEnvFileHasResolvedValues proves the env file holds the resolved
