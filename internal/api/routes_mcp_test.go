@@ -52,8 +52,8 @@ func TestMCPToolsList(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("tools = %v; want %v", got, want)
 	}
-	// 34 tools fit the budget on 2026-12-19, with the app tool. The 26 KiB of the 33 tools left 220 bytes, and the app tool needs 700.
-	if total > 27*1024 {
+	// 34 tools fit the budget on 2026-12-19, with the app tool.
+	if total > 27*1024 { // 27 KiB, up from 26: the app tool needs about 700 bytes, and 220 were left
 		t.Fatalf("serialized tool definitions are %d bytes; budget is %d", total, 27*1024)
 	}
 }
