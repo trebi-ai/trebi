@@ -82,6 +82,12 @@ Read one job definition. `description` is the description of the job file. `inpu
 - `name` (string, required): job name.
 - `workspace` (string, optional): workspace id.
 
+### usage
+Read what the last runs of a job used: its skills, its connectors, and its tools. Each item counts the runs that give it and the runs that use it. The response has `job_id`, `runs` (the count of runs that the read covered), `since` (the start of the oldest of them; it is absent when the job has no run), `skills`, `connectors`, `tools`, `basic_tools`, and `hints`. Each list holds one item for each name, the most used first, and is never `null`. `basic_tools` is the count of basic tools that the runs used; they are not in `tools`. An item has `kind`, `name`, `given_runs`, `used_runs`, `calls`, and `coverage`. A skill item adds `ref`, `scope`, `path`, `hash`, and `tool` (the command that the skill is for). A connector item adds `id`, `slug`, and `title`; `name` is the id of the connector. A tool item adds `script_runner`. A hint has `kind`, `item_kind`, `name`, `given_runs`, `used_runs`, `tool`, and `tool_runs`. `kind` is `unused_connector` (the job gives the connector in at least 5 runs, and no run uses it), `unused_skill` (the job gives a Trebi skill in at least 5 runs, and no run reads it), or `skill_rarely_read` (the runs use the tool of the skill in at least 5 runs, and they read the skill in less than 1 of 5 of them; `tool` is the command and `tool_runs` the count of runs that use it). A hint needs at least 5 runs that give the item. Use it to answer "what does this job use" and "which given connector or skill can I remove". An unknown job returns `not_found`.
+- `name` (string, required): job name.
+- `workspace` (string, optional): workspace id.
+- `runs` (number, optional): the count of runs to read, newest first. The default is 30 and the maximum is 200. Another value returns `validation`.
+
 ### create
 Create one job. Give `prompt` plus a trigger and the daemon composes the front
 matter, or give `content` for full control. Do not write YAML by hand when the

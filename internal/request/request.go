@@ -2678,6 +2678,16 @@ func BuildJobValidatePath(name, workspace string) string {
 	return withQuery("/v1/jobs/"+url.PathEscape(name)+"/validate", workspaceQ(workspace))
 }
 
+// BuildJobUsagePath builds GET /v1/jobs/{name}/usage?workspace=&runs=. runs is
+// the count of runs to read; 0 omits it and the daemon reads its default.
+func BuildJobUsagePath(name, workspace string, runs int) string {
+	kv := workspaceQ(workspace)
+	if runs != 0 {
+		kv = mergeQ(kv, map[string]string{"runs": strconv.Itoa(runs)})
+	}
+	return withQuery("/v1/jobs/"+url.PathEscape(name)+"/usage", kv)
+}
+
 // BuildJobDelete builds DELETE /v1/jobs/{name}.
 func BuildJobDelete(name, workspace, ifMatch string, purge, confirm bool) HTTPRequest {
 	kv := mergeQ(workspaceQ(workspace), confirmQ(confirm))

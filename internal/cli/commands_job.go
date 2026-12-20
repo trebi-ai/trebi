@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/urfave/cli/v3"
 	"gopkg.in/yaml.v3"
 )
@@ -117,6 +121,17 @@ func jobCommand() *cli.Command {
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				},
 				Action: runJobSimulate,
+			},
+			&cli.Command{
+				Name:      "usage",
+				Usage:     "show what the last runs of a job used: skills, connectors, and tools",
+				ArgsUsage: "<name>",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"},
+					&cli.IntFlag{Name: "runs", Value: 30, Usage: "runs to read, newest first (at most 200)"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: runJobUsage,
 			},
 			memorySubcommands(jobMemoryOwner()),
 		),
@@ -649,6 +664,91 @@ func runJobSimulate(_ context.Context, c *cli.Command) error {
 	}
 	renderTable(tbl)
 	return nil
+}
+
+// runJobUsage answers `trebi job usage <name>`. With --json it passes the
+// body of the API through unchanged.
+func runJobUsage(_ context.Context, c *cli.Command) error {
+	name := c.Args().Get(0)
+	if name == "" {
+		return fmt.Errorf("usage: trebi job usage <name>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	path := request.BuildJobUsagePath(name, workspaceFlag(c), c.Int("runs"))
+	if c.Bool("json") {
+		var raw json.RawMessage
+		if err := client.GetJSON(path, &raw); err != nil {
+			return err
+		}
+		return encodeJSON(c, raw)
+	}
+	var u runs.JobUsage
+	if err := client.GetJSON(path, &u); err != nil {
+		return err
+	}
+	return renderJobUsage(outWriter(c), &u)
+}
+
+// renderJobUsage writes the skills, the connectors, and the tools that the
+// last runs of a job used, one table each, and one line for each hint.
+func renderJobUsage(w io.Writer, u *runs.JobUsage) error {
+	count := func(n int, noun string) string {
+		if n == 1 {
+			return "1 " + noun
+		}
+		return fmt.Sprintf("%d %ss", n, noun)
+	}
+	if u.Runs == 0 {
+		fmt.Fprintln(w, "No runs yet.")
+	} else {
+		since := ""
+		if u.Since != nil {
+			since = u.Since.Format(time.RFC3339)
+		}
+		fmt.Fprintf(w, "%s since %s\n", count(u.Runs, "run"), since)
+	}
+	list := func(kind string, items []runs.UsageItem) {
+		if len(items) == 0 {
+			fmt.Fprintf(w, "%ss: none\n", kind)
+			return
+		}
+		tbl := newTable(w, []string{kind, "Given", "Used", "Calls"})
+		for _, item := range items {
+			tbl.AppendRow(table.Row{item.Name, item.GivenRuns, item.UsedRuns, item.Calls})
+		}
+		renderTable(tbl)
+	}
+	list("Skill", u.Skills)
+	list("Connector", u.Connectors)
+	list("Tool", u.Tools)
+	if u.BasicTools > 0 {
+		fmt.Fprintf(w, "and %s\n", count(u.BasicTools, "basic tool"))
+	}
+	for _, h := range u.Hints {
+		fmt.Fprintln(w, "Hint: "+jobHintWords(h, u))
+	}
+	return nil
+}
+
+// jobHintWords writes one hint of the job usage in plain words.
+func jobHintWords(h runs.UsageHint, u *runs.JobUsage) string {
+	switch h.Kind {
+	case runs.HintUnusedConnector:
+		// The name of a connector is its id. A person reads its title.
+		name := h.Name
+		if i := slices.IndexFunc(u.Connectors, func(c runs.UsageItem) bool { return c.Name == h.Name }); i >= 0 {
+			name = cmp.Or(u.Connectors[i].Title, u.Connectors[i].Slug, h.Name)
+		}
+		return fmt.Sprintf("%s was not used in %d runs.", name, h.GivenRuns)
+	case runs.HintUnusedSkill:
+		return fmt.Sprintf("The skill %s was given in %d runs, but no run read it.", h.Name, h.GivenRuns)
+	case runs.HintSkillRarelyRead:
+		return fmt.Sprintf("%s ran in %d runs, but its skill %s was read in %d of them.", h.Tool, h.ToolRuns, h.Name, h.UsedRuns)
+	}
+	return string(h.Kind) + ": " + h.Name
 }
 
 func jobMemoryOwner() memoryOwner {

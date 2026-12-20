@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,10 @@ import (
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
+
+// maxJobUsageRuns bounds ?runs= of the job usage. It is the bound of the
+// runs service.
+const maxJobUsageRuns = 200
 
 func (s *Server) routeJobs(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/jobs", s.handleJobsList)
@@ -51,6 +56,7 @@ func (s *Server) routeJobs(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/jobs/{name}/unlink", s.handleJobUnlink)
 	mux.HandleFunc("POST /v1/jobs/{name}/relink", s.handleJobRelink)
 	mux.HandleFunc("GET /v1/jobs/{name}/template", s.handleJobTemplate)
+	mux.HandleFunc("GET /v1/jobs/{name}/usage", s.handleJobUsage)
 	mux.HandleFunc("GET /v1/schedules", s.handleSchedules)
 
 	// An owned job has the wire name x/y. Go's single-segment job wildcard
@@ -1699,6 +1705,8 @@ func (s *Server) handleJobsSubtree(w http.ResponseWriter, r *http.Request) {
 		s.handleJobRelink(w, r)
 	case "GET /template":
 		s.handleJobTemplate(w, r)
+	case "GET /usage":
+		s.handleJobUsage(w, r)
 	case "POST /rename":
 		s.handleJobRename(w, r)
 	case "POST /move":
@@ -1806,4 +1814,30 @@ func (s *Server) handleJobTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
+}
+
+// handleJobUsage reads what the last runs of a job used. ?runs= is the count
+// of runs to read, newest first. Without it the service reads its default.
+func (s *Server) handleJobUsage(w http.ResponseWriter, r *http.Request) {
+	n := 0
+	if raw := r.URL.Query().Get("runs"); raw != "" {
+		var err error
+		if n, err = strconv.Atoi(raw); err != nil || n < 1 || n > maxJobUsageRuns {
+			writeErr(w, http.StatusBadRequest, "validation", fmt.Sprintf("runs must be a number from 1 to %d", maxJobUsageRuns))
+			return
+		}
+	}
+	row, ok := s.resolveJob(w, r, r.PathValue("name"))
+	if !ok {
+		return
+	}
+	usage, err := s.runs.JobUsage(r.Context(), runs.JobUsageOpts{WorkspaceID: row.WorkspaceID, JobID: row.ID, Runs: n})
+	switch {
+	case errors.Is(err, runs.ErrUsage):
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	default:
+		writeJSON(w, http.StatusOK, usage)
+	}
 }

@@ -1361,6 +1361,17 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return mcpGet(request.BuildJobGetPath(v[0], v[1])), nil
 			}),
+			"usage": act("GET /v1/jobs/{name}/usage", Input{"name": "nightly-sync", "workspace": "ws1", "runs": 30.0}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.head("name", "workspace")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				runs, _, err := in.num("runs")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildJobUsagePath(v[0], v[1], runs)), nil
+			}),
 			"create": actSamples("POST /v1/jobs",
 				Input{"name": "nightly-sync", "workspace": "ws1", "agent": "ops", "prompt": "Run the sync.", "cron": "0 3 * * *"},
 				[]Input{
