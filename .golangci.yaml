@@ -23,8 +23,14 @@ linters:
     - gochecknoinits
     - unconvert
     - misspell
+    - forbidigo
 
   settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: '^store\.OpenPath$'
+          msg: tests open a store with storetest.OpenPath
     funcorder:
       constructor: true
       struct-method: true
@@ -68,6 +74,13 @@ linters:
           - gocyclo
           - dupl
           - gochecknoglobals
+      # The rule applies to test files only, and not in the two store packages.
+      - path-except: _test\.go
+        linters:
+          - forbidigo
+      - path: ^internal/(store|storetest)/
+        linters:
+          - forbidigo
     paths:
       - third_party$
       - builtin$
