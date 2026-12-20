@@ -8,8 +8,8 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 )
 
-// startTools links the Trebi binary for runs, seeds the tools of past runs,
-// and starts the tool check and the install worker. Shadow mode only links.
+// startTools links the Trebi binary for runs and starts the tool check and
+// the install worker. Shadow mode only links.
 func (c *ControlPlane) startTools(ctx context.Context) {
 	if c.Toolbed == nil {
 		return
@@ -33,12 +33,9 @@ func (c *ControlPlane) startTools(ctx context.Context) {
 	}()
 }
 
-// toolsCheck seeds the tools of past runs once, then raises one item for
-// each tool that changed on this machine. It stops on ctx.Done().
+// toolsCheck raises one item for each tool that changed on this machine. It
+// stops on ctx.Done().
 func (c *ControlPlane) toolsCheck(ctx context.Context) {
-	if err := c.Toolbed.Seed(ctx); err != nil {
-		c.log.Warn("tools seed", "err", err)
-	}
 	t := time.NewTicker(c.Opts.toolsCheckInterval())
 	defer t.Stop()
 	for {

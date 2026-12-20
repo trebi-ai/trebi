@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -681,21 +682,17 @@ func (h *fakeHook) Remove(context.Context) (tbh.HookStatus, error) {
 func TestImportRunsDryRunAndAdd(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	f.svc.WithRuns(runs.New(f.st, nil, nil))
 	ctx := t.Context()
-	if _, err := f.st.DB().ExecContext(ctx, `INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at)
-		VALUES ('r1', 'ws1', 'jb_1', 'complete', 't', ?, ?)`, time.Now().UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.st.DB().ExecContext(ctx, `INSERT INTO run_events (run_id, at, kind, source, detail_json) VALUES ('r1', ?, 'tool', 'wire', ?)`,
-		time.Now().UTC().Format(time.RFC3339Nano), `{"kind":"exec","input":"{\"command\":\"cd /tmp && ffmpeg -i a.mp4 | jq .\"}"}`); err != nil {
-		t.Fatal(err)
-	}
-	f.bed.owners = map[string][]manager.Package{"ffmpeg": {{Manager: "brew", Name: "ffmpeg", Version: "8.1.1"}}}
+	// The run used ffmpeg. Its row keeps the package that owns the command.
+	addUsedRun(t, f.st, "r1", "ws1", time.Now().UTC(),
+		toolRow{"ffmpeg", runs.CoverageLocal, `{"manager":"brew","package":"ffmpeg","version":"8.1.1","commands":[{"name":"ffmpeg","count":2}]}`})
 	res, err := f.svc.Import(ctx, ImportOpts{From: []string{FromRuns}, DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Candidates) != 1 || res.Candidates[0].Name != "ffmpeg" || !slices.Equal(res.Candidates[0].Projects, []string{"ws1"}) || len(res.Added) != 0 {
+	want := []ImportCandidate{{Name: "ffmpeg", Group: FromRuns, Version: "8.1.1", Source: "brew:ffmpeg", Sessions: 1, Projects: []string{"ws1"}}}
+	if !reflect.DeepEqual(res.Candidates, want) || len(res.Added) != 0 {
 		t.Fatalf("dry run = %+v", res)
 	}
 	if res, err = f.svc.Import(ctx, ImportOpts{From: []string{FromRuns}}); err != nil || !slices.Equal(res.Added, []string{"ffmpeg"}) {
@@ -716,76 +713,6 @@ func (w namedWorkspaces) Get(ctx context.Context, id string) (*workspaces.Worksp
 		ws.Name = strings.ToUpper(id)
 	}
 	return ws, err
-}
-
-func TestSeedListsToolsAndAddsSelection(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	ctx := t.Context()
-	f.svc.WithWorkspaces(namedWorkspaces{f.ws})
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	for _, r := range []struct{ id, cmd string }{{"r1", "ffmpeg -i a.mp4 | jq ."}, {"r2", "ffmpeg -version"}} {
-		if _, err := f.st.DB().ExecContext(ctx, `INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at)
-			VALUES (?, 'ws1', 'jb_1', 'complete', 't', ?, ?)`, r.id, now, now); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := f.st.DB().ExecContext(ctx, `INSERT INTO run_events (run_id, at, kind, source, detail_json) VALUES (?, ?, 'tool', 'wire', ?)`,
-			r.id, now, `{"kind":"exec","input":"{\"command\":\"`+r.cmd+`\"}"}`); err != nil {
-			t.Fatal(err)
-		}
-	}
-	f.bed.owners = map[string][]manager.Package{
-		"ffmpeg": {{Manager: "brew", Name: "ffmpeg", Version: "8.1.1"}},
-		"jq":     {{Manager: "brew", Name: "jq", Version: "1.7.1"}},
-	}
-	f.svc.seeded.Store(false)
-	if err := f.svc.Seed(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var body, actionsJSON string
-	if err := f.st.DB().QueryRowContext(ctx, `SELECT body, actions FROM inbox_items WHERE alert_kind = ? AND done_at IS NULL`,
-		string(alerts.KindToolsFound)).Scan(&body, &actionsJSON); err != nil {
-		t.Fatal(err)
-	}
-	if want := "ffmpeg 8.1.1 · 2 runs · WS1; jq 1.7.1 · 1 run · WS1"; body != want {
-		t.Fatalf("body = %q, want %q", body, want)
-	}
-	var actions []alerts.InboxAction
-	if err := json.Unmarshal([]byte(actionsJSON), &actions); err != nil {
-		t.Fatal(err)
-	}
-	if len(actions) != 3 || actions[0].Kind != alerts.ActionReview || actions[0].Route != alerts.ToolsFoundPage || !actions[0].Default ||
-		actions[1].Kind != alerts.ActionToolImport || actions[2].Kind != alerts.ActionToolDismiss {
-		t.Fatalf("actions = %+v", actions)
-	}
-	var add ImportOpts
-	if err := json.Unmarshal(actions[1].Body, &add); err != nil || !slices.Equal(add.Select, []string{"ffmpeg", "jq"}) || !slices.Equal(add.From, []string{FromRuns}) {
-		t.Fatalf("add all body = %s err %v", actions[1].Body, err)
-	}
-	res, err := f.svc.Import(ctx, ImportOpts{From: []string{FromRuns}, Select: []string{"jq"}})
-	if err != nil || !slices.Equal(res.Added, []string{"jq"}) {
-		t.Fatalf("import = %+v err %v", res, err)
-	}
-	got, err := f.svc.Needs(ctx, "ws1")
-	if err != nil || !slices.Equal(got.Needs, []string{"jq"}) {
-		t.Fatalf("needs = %v err %v", got, err)
-	}
-	if f.items(t, alerts.KindToolsFound, true) != 0 || f.items(t, alerts.KindToolsFound, false) != 1 || !f.svc.seedDone(ctx) {
-		t.Fatal("the import must close the item and end the seed")
-	}
-}
-
-func TestSeedNoToolsEndsSeed(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t)
-	f.svc.opts.Strict = false
-	f.svc.seeded.Store(false)
-	if err := f.svc.Seed(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if !f.svc.seedDone(t.Context()) || f.items(t, alerts.KindToolsFound, true) != 0 {
-		t.Fatal("seed with no runs must end with no item")
-	}
 }
 
 func TestToolOfParts(t *testing.T) {
@@ -1240,7 +1167,6 @@ func newFixture(t *testing.T, hooks ...hookTarget) *fixture {
 		ws: fakeWorkspaces{"ws1": t.TempDir()}}
 	f.svc = newWith(st, f.bed.open, hooks, Options{Home: filepath.Join(t.TempDir(), "atb"), Strict: true, Path: "/usr/bin"}).
 		WithWorkspaces(f.ws).WithRuns(f.runs).WithAlerts(alerts.New(st, alerts.Options{}))
-	f.svc.seeded.Store(true)
 	return f
 }
 
@@ -1333,5 +1259,30 @@ func writeExe(t *testing.T, path string) {
 	}
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// toolRow is one used tool of a seeded run: the coverage that the run
+// stored and the detail_json of its row.
+type toolRow struct {
+	name     string
+	coverage runs.Coverage
+	detail   string
+}
+
+// addUsedRun stores one finished run of a workspace that used tools, as the
+// fold of a session does. Each tool is one row with two calls.
+func addUsedRun(t *testing.T, st *store.Store, id, workspace string, at time.Time, tools ...toolRow) {
+	t.Helper()
+	ts := at.UTC().Format(time.RFC3339Nano)
+	if _, err := st.DB().Exec(`INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at)
+		VALUES (?, ?, 'jb_1', 'complete', 't', ?, ?)`, id, workspace, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools {
+		if _, err := st.DB().Exec(`INSERT INTO run_resources (run_id, part, kind, name, calls, how, exact, coverage, first_at, detail_json)
+			VALUES (?, 'session:s', 'tool', ?, 2, 'command', 1, ?, ?, ?)`, id, tool.name, string(tool.coverage), ts, tool.detail); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

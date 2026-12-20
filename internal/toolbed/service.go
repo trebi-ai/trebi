@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	atb "github.com/trebi-ai/agent-toolbed"
@@ -167,7 +166,6 @@ type Service struct {
 	conn   *connectors.Service
 	// installs wakes the install worker.
 	installs chan struct{}
-	seeded   atomic.Bool
 	views    *viewCache
 	now      func() time.Time
 	localURL string
