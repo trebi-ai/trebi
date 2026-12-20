@@ -1,6 +1,6 @@
 # app
 
-App operations: list the apps of this machine, start and stop their services, allow or deny an app, read their logs, their data, and their activity, go back to a version, and set the private network.
+App operations: list the apps of this machine, start and stop their services, allow or deny an app, read their logs, their data, and their activity, go back to a version, change the name of an app, and set the private network.
 
 Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error envelope `{"error":{"code","message","details"}}` unchanged, with `isError: true`.
 
@@ -8,7 +8,7 @@ An app is an artifact whose `trebi.json` has the schema `trebi-app/1`. It has on
 
 The view of an app has `id`, `workspace`, `name`, `title`, `description`, `owner_kind`, `owner_id`, `owner_name`, `version`, `level`, `state`, `reason`, `access`, `url`, `network_url`, `runtime`, `tools`, `service`, `skill`, `agents`, `install_error`, `approval`, `revision`, and `updated_at`. `state` is the state of the service: `ready`, `sleeping`, `starting`, `needs_approval`, `crashed`, or `stopped`. `url` is the address of the app on this machine. `network_url` is its address on the private network, when the network is on and a person allows the app to open there. `service` is `null` for an app with no service. `approval` is `null` only when the machine has no approvals. Else it has `artifact_id`, `state` (`""` when nobody was asked, `pending`, `allowed`, or `denied`), `granted` and `requested` (what a person allowed, and what the version that asked for more wants: `service` of `""`, `on_demand`, or `always`; `network`; `ask`; `secrets`), `missing` and `lines` (the part of the newest version that nobody allowed, and its lines), `operations` (the connection operations that wait), `requested_version`, `decided_by`, `decided_at`, and `revision`.
 
-A person and the assistant can start, stop, and restart a service, can set the private network, and can set the agents that use an app. A run of a job or of an agent cannot: the call returns `forbidden`. Tell the user to do it. A run can read each app.
+A person and the assistant can start, stop, and restart a service, can set the private network, can change the name of an app, and can set the agents that use an app. A run of a job or of an agent cannot: the call returns `forbidden`. Tell the user to do it. A run can read each app.
 
 `agents` in the view lists the agents that use the app: its owner agent first, with `owner` true, then the agents that a person added. Each has `id`, `name`, and `owner`. The runs of these agents, and of their jobs, get the skill of the app and its tool command `trebi app tool`. The assistant does not: it uses the `app` actions.
 
@@ -72,6 +72,12 @@ Go back to a version of an app. The files of that version become a new version, 
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `version` (number, required): the version to go back to. The newest version returns `invalid` (422). A version that is not there returns `not_found`.
+
+### rename
+Change the name of an app: its address `/apps/<name>/`, its skill, and its tool command change together. The data, the shares, the approval, and the private network permission stay. The save makes a new version and runs the check of the app: a refused check returns `invalid` (422) with `details.checks`. A name that another app on this machine uses returns `conflict` (409). The old address stops working at once: there is no redirect. A run cannot rename an app: the reply is `forbidden`. The reply is the view of the app.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `name` (string, required): the new name of the app.
 
 ### agents_set
 Set the agents that use an app beside its owner agent. The list replaces the last one. The owner agent always stays. The runs of a listed agent, and of its jobs, read the skill of the app and run its tools. A name that is not an agent of the workspace of the app returns `invalid` (422). A run cannot set the list: the reply is `forbidden`. Tell the user to do it. The reply is the view of the app.

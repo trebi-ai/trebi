@@ -183,6 +183,40 @@ func TestPutStale(t *testing.T) {
 	}
 }
 
+// TestPutRenameRefused proves that a rename needs an artifact, and that only an app can change its name.
+func TestPutRenameRefused(t *testing.T) {
+	t.Parallel()
+	s := newTestService(t, nil, nil)
+	ctx := context.Background()
+	user := Origin{Kind: OriginUser, Author: OriginUser, OwnerKind: OwnerAssistant}
+	v, err := put(t, s, user, nil, "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inv *InvalidError
+	_, err = s.Put(ctx, PutOpts{Workspace: "ws1", Name: "weekly", Rename: "other", Origin: user,
+		Files: []FileInput{{Path: "weekly.md", Data: []byte("x")}}})
+	if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "name" || inv.Fields[0].Message != "a rename needs the artifact" {
+		t.Fatalf("a rename with no artifact: %v", err)
+	}
+	one := v.N
+	_, err = s.Put(ctx, PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID, Base: &one, Rename: "other", Origin: user,
+		Files: []FileInput{{Path: "weekly.md", Data: []byte("x")}}})
+	if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "name" || inv.Fields[0].Message != "only an app can change its name" {
+		t.Fatalf("a rename of a doc artifact: %v", err)
+	}
+	// A bad new name is refused before the save.
+	_, err = s.Put(ctx, PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID, Base: &one, Rename: "Bad Name", Origin: user,
+		Files: []FileInput{{Path: "weekly.md", Data: []byte("x")}}})
+	if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "name" || inv.Fields[0].Message != "must match [a-z0-9][a-z0-9-]{0,62}" {
+		t.Fatalf("a rename with a bad name: %v", err)
+	}
+	a, err := s.Get(ctx, v.ArtifactID)
+	if err != nil || a.Name != "weekly" || a.LatestVersion != 1 {
+		t.Fatalf("the artifact after the refused renames: %+v %v", a, err)
+	}
+}
+
 func TestPutConcurrent(t *testing.T) {
 	t.Parallel()
 	s := newTestService(t, nil, nil)

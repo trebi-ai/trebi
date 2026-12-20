@@ -16,6 +16,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/streamlog"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 // TestManifestLevel proves the three levels of an app: a page, a page with a tool, and a page with a service.
@@ -292,6 +293,355 @@ func TestServiceRestore(t *testing.T) {
 	}
 	if app, err := s.apps.Get(ctx, id); err != nil || app.Version != 4 || app.InstalledVersion != 4 || !isDir(home.AppVersionDir(id, 4)) {
 		t.Fatalf("the apps row after the restore: %+v %v", app, err)
+	}
+}
+
+// TestServiceRename proves that a rename saves a new version with the new
+// name and the changed skill line, and that a refused rename changes nothing.
+func TestServiceRename(t *testing.T) {
+	ctx := context.Background()
+	user := artifacts.Origin{Kind: artifacts.OriginUser, Author: artifacts.OriginUser, OwnerKind: artifacts.OwnerAssistant}
+	versionFile := func(t *testing.T, s *appServices, id string, n int, p string) string {
+		t.Helper()
+		rc, _, err := s.art.OpenFile(ctx, id, n, p)
+		if err != nil {
+			t.Fatalf("open %s of version %d: %v", p, n, err)
+		}
+		raw, err := io.ReadAll(rc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rc.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	for _, c := range []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"page app", func(t *testing.T) {
+			s := newAppServices(t, true, Options{})
+			v, err := saveApp(s, "ws1", "run-1", "notes", pageFiles())
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := v.ArtifactID
+			data := filepath.Join(home.AppDataDir(id), "kept.txt")
+			if err := os.WriteFile(data, []byte("data"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			view, err := s.apps.Rename(ctx, id, "memo", user)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if view.Name != "memo" || view.Version != 2 || view.ID != id {
+				t.Fatalf("the view after the rename: %+v", view)
+			}
+			got, err := s.art.Version(ctx, id, 2)
+			if err != nil || got.Note != "Renamed from notes to memo" || got.OriginKind != artifacts.OriginUser {
+				t.Fatalf("version 2: %+v %v", got, err)
+			}
+			app, err := s.apps.Get(ctx, id)
+			if err != nil || app.Name != "memo" || app.Version != 2 || app.InstalledVersion != 2 {
+				t.Fatalf("the apps row: %+v %v", app, err)
+			}
+			art, err := s.art.Get(ctx, id)
+			if err != nil || art.Name != "memo" || art.LatestVersion != 2 || art.VersionCount != 2 {
+				t.Fatalf("the artifacts row: %+v %v", art, err)
+			}
+			if _, err := s.apps.ByName(ctx, "notes"); !errors.Is(err, artifacts.ErrNotFound) {
+				t.Fatalf("the old name still finds an app: %v", err)
+			}
+			if a, err := s.apps.ByName(ctx, "memo"); err != nil || a.ArtifactID != id {
+				t.Fatalf("the new name: %+v %v", a, err)
+			}
+			if kept, err := os.ReadFile(data); err != nil || string(kept) != "data" {
+				t.Fatalf("the data folder changed: %q %v", kept, err)
+			}
+			evs, err := s.st.ListBus(ctx, 0, []string{"artifact.renamed"}, 10)
+			if err != nil || len(evs) != 1 {
+				t.Fatalf("the artifact.renamed rows: %d %v", len(evs), err)
+			}
+			var attrs map[string]any
+			if evs[0].Entity != "artifact" || evs[0].ID != id || evs[0].Action != "renamed" || json.Unmarshal(evs[0].Attrs, &attrs) != nil ||
+				attrs["old_name"] != "notes" || attrs["name"] != "memo" {
+				t.Fatalf("the artifact.renamed row: %+v %s", evs[0], evs[0].Attrs)
+			}
+		}},
+		{"app with skill", func(t *testing.T) {
+			s := newAppServices(t, true, Options{})
+			v, err := saveApp(s, "ws1", "run-1", "designs", designsFiles())
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, err := s.apps.Rename(ctx, v.ArtifactID, "designer", user)
+			if err != nil || view.Name != "designer" || view.Version != 2 {
+				t.Fatalf("the rename of an app with a skill: %+v %v", view, err)
+			}
+			wantSkill := strings.Replace(designsFiles()["skill/SKILL.md"], "name: designs", "name: designer", 1)
+			if got := versionFile(t, s, v.ArtifactID, 2, "skill/SKILL.md"); got != wantSkill {
+				t.Fatalf("the skill of version 2 is %q, want %q", got, wantSkill)
+			}
+			for p := range designsFiles() {
+				if p == "skill/SKILL.md" {
+					continue
+				}
+				if got, want := versionFile(t, s, v.ArtifactID, 2, p), versionFile(t, s, v.ArtifactID, 1, p); got != want {
+					t.Errorf("the file %s changed: %q, want %q", p, got, want)
+				}
+			}
+		}},
+		{"same name", func(t *testing.T) {
+			s := newAppServices(t, true, Options{})
+			v, err := saveApp(s, "ws1", "run-1", "notes", pageFiles())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = s.apps.Rename(ctx, v.ArtifactID, "notes", user)
+			var inv *artifacts.InvalidError
+			if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "name" || inv.Fields[0].Message != "is the name of the app now" {
+				t.Fatalf("a rename to the same name: %v", err)
+			}
+			if app, err := s.apps.Get(ctx, v.ArtifactID); err != nil || app.Name != "notes" || app.Version != 1 {
+				t.Fatalf("the app after a refused rename: %+v %v", app, err)
+			}
+		}},
+		{"bad name", func(t *testing.T) {
+			s := newAppServices(t, true, Options{})
+			v, err := saveApp(s, "ws1", "run-1", "notes", pageFiles())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = s.apps.Rename(ctx, v.ArtifactID, "Bad Name", user)
+			var inv *artifacts.InvalidError
+			if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "name" {
+				t.Fatalf("a rename to a bad name: %v", err)
+			}
+			if app, err := s.apps.Get(ctx, v.ArtifactID); err != nil || app.Name != "notes" || app.Version != 1 {
+				t.Fatalf("the app after a bad name: %+v %v", app, err)
+			}
+		}},
+		{"another app has the name", func(t *testing.T) {
+			s := newAppServices(t, true, Options{})
+			v, err := saveApp(s, "ws1", "run-1", "notes", pageFiles())
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, err := saveApp(s, "ws1", "run-2", "memo", pageFiles())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = s.apps.Rename(ctx, v.ArtifactID, "memo", user)
+			if !errors.Is(err, artifacts.ErrAppNameTaken) {
+				t.Fatalf("a rename to the name of another app: %v", err)
+			}
+			if app, err := s.apps.Get(ctx, v.ArtifactID); err != nil || app.Name != "notes" || app.Version != 1 {
+				t.Fatalf("the app after a taken name: %+v %v", app, err)
+			}
+			if art, err := s.art.Get(ctx, v.ArtifactID); err != nil || art.Name != "notes" || art.LatestVersion != 1 {
+				t.Fatalf("the artifact after a taken name: %+v %v", art, err)
+			}
+			if a, err := s.apps.ByName(ctx, "memo"); err != nil || a.ArtifactID != other.ArtifactID {
+				t.Fatalf("the other app after the refused rename: %+v %v", a, err)
+			}
+		}},
+		{"a non-app artifact of the same owner has the name", func(t *testing.T) {
+			s := newAppServices(t, true, Options{})
+			v, err := saveApp(s, "ws1", "run-1", "notes", pageFiles())
+			if err != nil {
+				t.Fatal(err)
+			}
+			memo, err := s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", Name: "memo", Origin: user,
+				Files: []artifacts.FileInput{{Path: "memo.md", Data: []byte("# Memo")}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = s.apps.Rename(ctx, v.ArtifactID, "memo", user)
+			if !errors.Is(err, artifacts.ErrNameTaken) {
+				t.Fatalf("a rename to the name of another artifact: %v", err)
+			}
+			if app, err := s.apps.Get(ctx, v.ArtifactID); err != nil || app.Name != "notes" || app.Version != 1 {
+				t.Fatalf("the app after the taken artifact name: %+v %v", app, err)
+			}
+			if art, err := s.art.Get(ctx, v.ArtifactID); err != nil || art.Name != "notes" || art.LatestVersion != 1 {
+				t.Fatalf("the artifact after the taken artifact name: %+v %v", art, err)
+			}
+			if a, err := s.art.Get(ctx, memo.ArtifactID); err != nil || a.Name != "memo" {
+				t.Fatalf("the other artifact after the refused rename: %+v %v", a, err)
+			}
+		}},
+		{"a save landed", func(t *testing.T) {
+			s := newAppServices(t, true, Options{})
+			v, err := saveApp(s, "ws1", "run-1", "designs", designsFiles())
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := len(s.uv.calls(t))
+			s.uv.hold()
+			done := make(chan error, 1)
+			go func() { // ends when the rename returns; the test reads done
+				_, err := s.apps.Rename(ctx, v.ArtifactID, "designer", user)
+				done <- err
+			}()
+			defer s.uv.release() // lets the held call end when the test fails before it
+			waittest.Until(t, "the staging sync of the rename", func() bool { return len(s.uv.calls(t)) == before+1 })
+			if _, err := saveApp(s, "ws1", "run-1", "designs", withFile(designsFiles(), "web/index.html", "<p>new</p>")); err != nil {
+				t.Fatal(err)
+			}
+			s.uv.release()
+			var stale *artifacts.StaleError
+			if err := <-done; !errors.As(err, &stale) {
+				t.Fatalf("the rename whose head moved: %v", err)
+			}
+			if app, err := s.apps.Get(ctx, v.ArtifactID); err != nil || app.Name != "designs" || app.Version != 1 || app.Rev != 2 {
+				t.Fatalf("the app after the stale rename: %+v %v", app, err)
+			}
+			if art, err := s.art.Get(ctx, v.ArtifactID); err != nil || art.Name != "designs" || art.LatestVersion != 1 {
+				t.Fatalf("the artifact after the stale rename: %+v %v", art, err)
+			}
+		}},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+// TestServiceRenameCheck proves that a rename runs the check of a save: a
+// failed check keeps both names, and a passing check sees the new name.
+func TestServiceRenameCheck(t *testing.T) {
+	ctx := context.Background()
+	user := artifacts.Origin{Kind: artifacts.OriginUser, Author: artifacts.OriginUser, OwnerKind: artifacts.OwnerAssistant}
+	// The version fails the lint step. It was saved before the gate, so no checker is set for the save.
+	s := newAppServices(t, true, Options{})
+	v, err := saveApp(s, "ws1", "run-1", "designs", withFile(checkFiles(), "tests/FAKE_FAIL", "lint\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.withChecker()
+	_, err = s.apps.Rename(ctx, v.ArtifactID, "designer", user)
+	var chk *CheckError
+	if !errors.As(err, &chk) {
+		t.Fatalf("a rename that fails the check: %v, want *CheckError", err)
+	}
+	if failed, ok := chk.Report.Failed(); !ok || failed.Step != StepLint || failed.Output != "fake uv: lint failed on purpose" {
+		t.Fatalf("the failed step: %+v", failed)
+	}
+	if app, err := s.apps.Get(ctx, v.ArtifactID); err != nil || app.Name != "designs" || app.Version != 1 || app.InstalledVersion != 1 {
+		t.Fatalf("the app after a refused rename: %+v %v", app, err)
+	}
+	if art, err := s.art.Get(ctx, v.ArtifactID); err != nil || art.Name != "designs" || art.LatestVersion != 1 {
+		t.Fatalf("the artifact after a refused rename: %+v %v", art, err)
+	}
+	if _, err := s.apps.ByName(ctx, "designer"); !errors.Is(err, artifacts.ErrNotFound) {
+		t.Fatalf("the new name after a refused rename: %v", err)
+	}
+	if _, err := s.apps.ByName(ctx, "designs"); err != nil {
+		t.Fatalf("the old name after a refused rename: %v", err)
+	}
+	if got := folderNames(t, home.AppStagingRoot()); len(got) != 0 {
+		t.Fatalf("a staging folder of the refused rename stays: %v", got)
+	}
+	rc, _, err := s.art.OpenFile(ctx, v.ArtifactID, 1, "skill/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil || !strings.Contains(string(raw), "name: designs") {
+		t.Fatalf("the skill after a refused rename: %q %v", raw, err)
+	}
+
+	// The version passes the check. The checker sees the new name: the skill
+	// file now names designer, and a check with the old name would fail.
+	s2 := newAppServices(t, true, Options{})
+	v2, err := saveApp(s2, "ws1", "run-1", "designs", checkFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.withChecker()
+	view, err := s2.apps.Rename(ctx, v2.ArtifactID, "designer", user)
+	if err != nil || view.Name != "designer" || view.Version != 2 || view.InstallError != "" {
+		t.Fatalf("the rename that passes the check: %+v %v", view, err)
+	}
+	rc, _, err = s2.art.OpenFile(ctx, v2.ArtifactID, 2, "skill/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err = io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil || !strings.Contains(string(raw), "name: designer") {
+		t.Fatalf("the skill of the renamed app: %q %v", raw, err)
+	}
+}
+
+// TestServiceRenameKeepsApproval proves that a rename keeps the approval and
+// the access of the version before: a waiting or denied approval stays as it
+// is, the Inbox question stays open, and a waiting connector operation stays
+// waiting.
+func TestServiceRenameKeepsApproval(t *testing.T) {
+	ctx := context.Background()
+	ops := func(m map[string]any) {
+		m["capabilities"] = map[string]any{"connectors": map[string]any{"read": []any{map[string]any{"connection": "db", "operation": "query"}}}}
+	}
+	// A pending approval and a waiting operation stay as they are, also after a person renames the app.
+	r := newApprovalRig(t, true, nil)
+	v, err := saveAs(r.appServices, "ws1", shopName, shopWith(t, ops), agentOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v.ArtifactID
+	before, err := r.approvals.Get(ctx, id)
+	if err != nil || before.State != ApprovalPending || before.RequestedVersion != 1 || len(before.Operations) != 1 {
+		t.Fatalf("the approval before the rename: %+v %v", before, err)
+	}
+	if items := r.inbox.items(); len(items) != 1 {
+		t.Fatalf("the items before the rename: %d", len(items))
+	}
+	view, err := r.apps.Rename(ctx, id, "store", userOrigin)
+	if err != nil || view.Name != "store" || view.Version != 2 {
+		t.Fatalf("the rename of an app that waits: %+v %v", view, err)
+	}
+	after, err := r.approvals.Get(ctx, id)
+	if err != nil || after.State != ApprovalPending || after.RequestedVersion != before.RequestedVersion || after.Revision != before.Revision ||
+		after.DecidedBy != "" || len(after.Operations) != 1 || after.Operations[0].State != artifacts.AccessPending {
+		t.Fatalf("the approval after the rename: %+v %v", after, err)
+	}
+	if items := r.inbox.items(); len(items) != 1 {
+		t.Fatalf("the rename raised %d items, want the one of the save", len(items))
+	}
+	if closes := r.inbox.closes(); len(closes) != 0 {
+		t.Fatalf("the rename closed the Inbox items: %v", closes)
+	}
+	grants, err := r.art.Access(ctx, id)
+	if err != nil || len(grants) != 1 || grants[0].State != artifacts.AccessPending {
+		t.Fatalf("the access rows after the rename: %+v %v", grants, err)
+	}
+
+	// A denied approval stays denied.
+	r2 := newApprovalRig(t, true, nil)
+	v2, err := saveAs(r2.appServices, "ws1", shopName, shopWith(t, ops), agentOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2 := v2.ArtifactID
+	if _, err := r2.approvals.Decide(ctx, id2, DecideOpts{Allow: false}); err != nil {
+		t.Fatal(err)
+	}
+	denied, err := r2.approvals.Get(ctx, id2)
+	if err != nil || denied.State != ApprovalDenied || len(denied.Operations) != 0 {
+		t.Fatalf("the approval after the deny: %+v %v", denied, err)
+	}
+	if _, err := r2.apps.Rename(ctx, id2, "store", userOrigin); err != nil {
+		t.Fatal(err)
+	}
+	afterDeny, err := r2.approvals.Get(ctx, id2)
+	if err != nil || afterDeny.State != ApprovalDenied || afterDeny.Revision != denied.Revision ||
+		afterDeny.DecidedBy != artifacts.OriginUser || afterDeny.DecidedAt == nil {
+		t.Fatalf("the denied approval after the rename: %+v %v", afterDeny, err)
+	}
+	grants2, err := r2.art.Access(ctx, id2)
+	if err != nil || len(grants2) != 1 || grants2[0].State != artifacts.AccessDenied {
+		t.Fatalf("the access rows after the denied rename: %+v %v", grants2, err)
 	}
 }
 

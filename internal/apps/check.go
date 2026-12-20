@@ -377,7 +377,7 @@ func skillLines(fsys fs.FS, name string, m Manifest) []string {
 	if !m.HasCode() {
 		return nil
 	}
-	p := strings.TrimSuffix(cmp.Or(m.Skill, defaultSkill), "/") + "/" + skillFile
+	p := m.skillPath()
 	raw, err := fs.ReadFile(fsys, p)
 	if err != nil {
 		return []string{p + ": is not in the bundle; an app with a tool or a service has it"}
@@ -395,6 +395,54 @@ func skillLines(fsys fs.FS, name string, m Manifest) []string {
 		return []string{p + ": its front matter has no description"}
 	}
 	return nil
+}
+
+// renameSkill changes the name line of the front matter of a skill file to to.
+// It replaces the line that names from, quoted or not, and keeps every other
+// byte. It returns false when the file has no front matter or names another
+// app.
+func renameSkill(raw []byte, from, to string) ([]byte, bool) {
+	lines := bytes.SplitAfter(raw, []byte("\n"))
+	if len(lines) == 0 || strings.TrimRight(string(lines[0]), "\r\n") != "---" {
+		return raw, false
+	}
+	for i := 1; i < len(lines); i++ {
+		line := string(lines[i])
+		trimmed := strings.TrimRight(line, "\r\n")
+		ending := line[len(trimmed):]
+		if trimmed == "---" || trimmed == "..." {
+			return raw, false
+		}
+		key, val, ok := strings.Cut(trimmed, ":")
+		if !ok || strings.TrimSpace(key) != "name" {
+			continue
+		}
+		val = strings.TrimSpace(val)
+		quote := ""
+		if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') && val[len(val)-1] == val[0] {
+			quote = string(val[0])
+			val = val[1 : len(val)-1]
+		}
+		if val != from {
+			return raw, false
+		}
+		colon := strings.Index(trimmed, ":")
+		head, rest := trimmed[:colon+1], trimmed[colon+1:]
+		space := rest[:len(rest)-len(strings.TrimLeft(rest, " \t"))]
+		if space == "" {
+			space = " "
+		}
+		out := make([]byte, 0, len(raw))
+		for _, l := range lines[:i] {
+			out = append(out, l...)
+		}
+		out = append(out, head+space+quote+to+quote+ending...)
+		for _, l := range lines[i+1:] {
+			out = append(out, l...)
+		}
+		return out, true
+	}
+	return raw, false
 }
 
 // testLines requires a test file in tests: an app with code has a test.

@@ -40,6 +40,11 @@ func (a AppRef) Restore(version int) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: a.path("/restore", nil), Body: map[string]any{"version": version}}
 }
 
+// Rename builds POST /v1/apps/{id}/rename with the new name of the app.
+func (a AppRef) Rename(name string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: a.path("/rename", nil), Body: map[string]any{"name": name}}
+}
+
 // ToolLaunch builds POST /v1/apps/{id}/tools/{tool}/launch. The reply holds what starts the tool, with values of secrets: a caller on this machine only.
 func (a AppRef) ToolLaunch(tool string) HTTPRequest {
 	return a.post("/tools/" + url.PathEscape(tool) + "/launch")

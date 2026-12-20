@@ -22,7 +22,7 @@ Use the lowest level that does the work. A tool needs no service. Trebi starts a
 
 ## 2. Start
 
-Run `trebi app new <name>` for a new app. Add `--service` for a service. Run `trebi app pull <name>` to change an app that exists. It writes the files of the newest version into `./<name>`. Add `@<version>` for an old version. Work in that folder.
+Run `trebi app new <name>` for a new app. Add `--service` for a service. Run `trebi app pull <name>` to change an app that exists. It writes the files of the newest version into `./<name>`. Add `@<version>` for an old version. After a rename, pull the app again. Work in that folder.
 
 ## 3. Bundle layout
 
@@ -94,7 +94,7 @@ Write a test for each store method and for each tool command. For a service, als
 
 ## 20. Skill of the app
 
-Keep `skill/SKILL.md` correct. Its front matter `name` is the app name. It tells agents what the app does, each tool command with an example, and how to change the app. When you change a tool or a behavior, change `skill/SKILL.md` in the same version.
+Keep `skill/SKILL.md` correct. Its front matter `name` is the app name. It tells agents what the app does, each tool command with an example, and how to change the app. When you change a tool or a behavior, change `skill/SKILL.md` in the same version. To change the name of an app, run `trebi app rename <app> <new-name>`. Trebi changes the `name` line of `skill/SKILL.md`. Do not make a new app to change a name. Do not copy a data folder.
 
 ## 21. Check before save
 

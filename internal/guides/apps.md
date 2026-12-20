@@ -111,6 +111,16 @@ trebi app restore designs 2 --workspace reports --json
 
 A person, the assistant, and the owner agent of the app can go back to a version. Any other run gets `not_allowed`.
 
+## Change the name of an app
+
+```bash
+trebi app rename designs designer --workspace reports --json
+```
+
+`rename` changes the name of an app: its address `/apps/<name>/`, its skill, and its tool command change together. The save makes a new version and runs the check of the app. A refused check answers `invalid` with the report of the check in `details.checks`. The data, the shares, the approval, and the private network permission stay. A person and the assistant can rename an app. A run cannot: Trebi answers `forbidden`.
+
+There is no redirect: the old address stops working at once. After a rename, pull the app again, and save with the new name or the id: a save with the old name makes a new app. Update the agents' text (AGENT.md, memory, job prompts) that names the old app.
+
 ## Read the activity
 
 ```bash

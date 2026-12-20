@@ -327,6 +327,40 @@ func TestBundleStep(t *testing.T) {
 	}
 }
 
+// TestRenameSkill proves that renameSkill replaces only the name line of the
+// first front matter block, keeps every other byte, and refuses a file that
+// names another app or has no front matter.
+func TestRenameSkill(t *testing.T) {
+	t.Parallel()
+	const from, to = "designs", "designer"
+	for _, c := range []struct {
+		name string
+		raw  string
+		want string
+		ok   bool
+	}{
+		{"plain line", "---\nname: designs\ndescription: Make a design.\n---\n\nUse the tool.\n",
+			"---\nname: designer\ndescription: Make a design.\n---\n\nUse the tool.\n", true},
+		{"quoted value", "---\nname: \"designs\"\ndescription: Make a design.\n---\n",
+			"---\nname: \"designer\"\ndescription: Make a design.\n---\n", true},
+		{"single-quoted value", "---\nname: 'designs'\n---\n", "---\nname: 'designer'\n---\n", true},
+		{"other keys kept", "---\ndescription: Make a design.\nname: designs\nversion: 2\n---\n\nBody.\n",
+			"---\ndescription: Make a design.\nname: designer\nversion: 2\n---\n\nBody.\n", true},
+		{"name not from", "---\nname: notes\n---\n", "---\nname: notes\n---\n", false},
+		{"no front matter", "# Designs\n\nname: designs\n", "# Designs\n\nname: designs\n", false},
+		{"name line in the body", "---\ndescription: A page.\n---\nname: designs\n", "---\ndescription: A page.\n---\nname: designs\n", false},
+		{"name line in the body kept", "---\nname: designs\ndescription: A page.\n---\nname: designs\n",
+			"---\nname: designer\ndescription: A page.\n---\nname: designs\n", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := renameSkill([]byte(c.raw), from, to)
+			if ok != c.ok || string(got) != c.want {
+				t.Errorf("renameSkill = %q, %v; want %q, %v", got, ok, c.want, c.ok)
+			}
+		})
+	}
+}
+
 func TestCheckerParallelLimit(t *testing.T) {
 	m := mustManifest(t, designsManifest)
 	c, f := newChecker(t, CheckOptions{Parallel: 1})

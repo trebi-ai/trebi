@@ -42,6 +42,7 @@ var (
 	ErrAmbiguous = errors.New("artifact name is ambiguous")
 	ErrConflict  = errors.New("artifact revision changed")
 	ErrShared    = errors.New("the artifact has a share; stop the share first")
+	ErrNameTaken = errors.New("another artifact of this owner has this name")
 )
 
 // StaleError is a save that would overwrite a newer version (D4). Rev is
@@ -364,6 +365,9 @@ type PutOpts struct {
 	// NewVersion saves a new version, also when the session of the writer is
 	// open. A restore of an app sets it: the version that it replaces stays.
 	NewVersion bool
+	// Rename gives the artifact this name in the same save. It needs ArtifactID,
+	// and only an app can change its name.
+	Rename string
 	// photos are the card photos of a report that Put downloaded, by URL.
 	photos map[string]staged
 	// app is the app stage of this save. Put sets it before the transaction.
@@ -408,6 +412,14 @@ func (s *Service) Put(ctx context.Context, o PutOpts) (Version, error) {
 	if o.ArtifactID == "" && !job.ValidArtifactName(o.Name) {
 		return Version{}, invalid("name", "must match [a-z0-9][a-z0-9-]{0,62}")
 	}
+	if o.Rename != "" {
+		if o.ArtifactID == "" {
+			return Version{}, invalid("name", "a rename needs the artifact")
+		}
+		if !job.ValidArtifactName(o.Rename) {
+			return Version{}, invalid("name", "must match [a-z0-9][a-z0-9-]{0,62}")
+		}
+	}
 	if o.Kind != "" && !o.Kind.Valid() {
 		return Version{}, invalid("kind", "unknown kind %q", o.Kind)
 	}
@@ -430,6 +442,9 @@ func (s *Service) Put(ctx context.Context, o PutOpts) (Version, error) {
 		if o.app, err = s.stageApp(ctx, o, in); err != nil {
 			return Version{}, err
 		}
+	}
+	if o.Rename != "" && o.app == nil {
+		return Version{}, invalid("name", "only an app can change its name")
 	}
 	v, err := s.insert(ctx, o, in)
 	if o.app == nil {
@@ -1305,6 +1320,10 @@ func (s *Service) insert(ctx context.Context, o PutOpts, in []staged) (Version, 
 		if err != nil {
 			return err
 		}
+		old := ""
+		if cur != nil {
+			old = cur.Name
+		}
 		inPlace := !o.NewVersion && cur != nil && h != nil && h.open(o.Origin, now, s.cfg.SessionGap)
 		a = nextArtifact(cur, o, b.kind, inPlace)
 		a.DatasetCount, refresh = b.datasets, b.refresh
@@ -1323,11 +1342,21 @@ func (s *Service) insert(ctx context.Context, o PutOpts, in []staged) (Version, 
 		if err != nil {
 			return err
 		}
-		if pending, err = s.requestAccess(ctx, tx, a, a.LatestVersion, b.ops, o.Origin); err != nil {
-			return err
+		if o.Rename == "" {
+			if pending, err = s.requestAccess(ctx, tx, a, a.LatestVersion, b.ops, o.Origin); err != nil {
+				return err
+			}
 		}
 		if v, err = s.finishVersion(ctx, tx, a, b, cur == nil); err != nil {
 			return err
+		}
+		if cur != nil && a.Name != old {
+			ev := s.event("artifact.renamed", "renamed", a, v.N)
+			attrs, _ := ev.Attrs.(map[string]any)
+			attrs["old_name"] = old
+			if _, err := store.AppendInTx(tx, ev); err != nil {
+				return err
+			}
 		}
 		if o.app == nil {
 			return nil
@@ -1341,7 +1370,7 @@ func (s *Service) insert(ctx context.Context, o PutOpts, in []staged) (Version, 
 	s.st.NotifyBus()
 	s.scheduleDatasets(ctx, a, refresh)
 	switch {
-	case o.Origin.Kind == OriginUser:
+	case o.Origin.Kind == OriginUser && o.Rename == "":
 		s.resolveAccess(ctx, a.ID)
 	case len(pending) > 0 && o.app == nil:
 		// An app bundle raises no access item: the app item of apps.Approvals lists the operations that wait.
@@ -1378,6 +1407,7 @@ func nextArtifact(cur *Artifact, o PutOpts, kind Kind, inPlace bool) *Artifact {
 		cur.LatestVersion++
 	}
 	cur.Revision++
+	cur.Name = cmp.Or(o.Rename, cur.Name)
 	cur.Title = cmp.Or(o.Title, cur.Title)
 	cur.Kind = kind
 	return cur
@@ -1941,8 +1971,17 @@ func writeArtifactRow(ctx context.Context, tx *sql.Tx, a *Artifact, create bool,
 			a.ID, a.Workspace, a.OwnerKind, a.OwnerID, a.Name, a.Title, string(a.Kind), ts, ts)
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE artifacts SET latest_version=?, title=?, kind=?, revision=?,
-  updated_at=? WHERE id=? AND latest_version=?`, a.LatestVersion, a.Title, string(a.Kind),
+	var other string
+	err := tx.QueryRowContext(ctx, `SELECT id FROM artifacts WHERE workspace_id=? AND owner_kind=? AND owner_id=? AND name=? AND id<>?`,
+		a.Workspace, a.OwnerKind, a.OwnerID, a.Name, a.ID).Scan(&other)
+	if err == nil {
+		return ErrNameTaken
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE artifacts SET name=?, latest_version=?, title=?, kind=?, revision=?,
+  updated_at=? WHERE id=? AND latest_version=?`, a.Name, a.LatestVersion, a.Title, string(a.Kind),
 		a.Revision, ts, a.ID, was)
 	if err != nil {
 		return err

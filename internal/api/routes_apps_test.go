@@ -760,6 +760,75 @@ func TestAppRoutesRestore(t *testing.T) {
 	}
 }
 
+// TestAppRoutesRename proves the rename of an app: a person and the assistant can change the name and the address, a run cannot, and a bad or taken name is refused.
+func TestAppRoutesRename(t *testing.T) {
+	r := startAppRig(t)
+	id := r.save(t, "notes", appFiles(appPageManifest, false), nil)
+	r.save(t, "memo", appFiles(appPageManifest, false), nil)
+	readme := r.saveBody(t, map[string]any{"name": "readme", "content": "# Read me", "file_name": "readme.md"})
+	rename := func(token, ref, query, name string) (int, map[string]any) {
+		t.Helper()
+		headers := map[string]string{}
+		if token != "" {
+			headers[tools.HeaderRunToken] = token
+		}
+		code, body, _ := doJSONHeaders(t, http.MethodPost, r.base+"/v1/apps/"+ref+"/rename"+query, map[string]any{"name": name}, headers)
+		return code, body
+	}
+
+	// A run cannot rename an app, also the owner agent of the app.
+	for _, token := range []string{r.run(t, "ops", "agent", "some-agent"), r.run(t, "ops/report", "job", "some-job")} {
+		if code, body := rename(token, id, "", "ideas"); code != http.StatusForbidden || errCode(body) != "forbidden" {
+			t.Fatalf("a rename by a run: %d %v", code, body)
+		}
+	}
+	// An artifact that is not an app is 404.
+	if code, body := rename("", readme, "", "notes2"); code != http.StatusNotFound || errCode(body) != "not_found" {
+		t.Fatalf("a rename of a non-app: %d %v", code, body)
+	}
+	// A bad body is 400 and a bad name is 422 on the field name.
+	if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/apps/"+id+"/rename", "not an object"); code != http.StatusBadRequest || errCode(body) != "validation" {
+		t.Fatalf("a rename with a bad body: %d %v", code, body)
+	}
+	if code, body := rename("", id, "", "Bad Name"); code != http.StatusUnprocessableEntity || errCode(body) != "invalid" || fieldOf(t, body) != "name" {
+		t.Fatalf("a rename with a bad name: %d %v", code, body)
+	}
+	if code, body := rename("", id, "", "notes"); code != http.StatusUnprocessableEntity || errCode(body) != "invalid" || fieldOf(t, body) != "name" ||
+		!strings.Contains(errMsg(body), "is the name of the app now") {
+		t.Fatalf("a rename to the same name: %d %v", code, body)
+	}
+	// The name of another app, and the name of another artifact of the same owner, are 409 conflict.
+	if code, body := rename("", id, "", "memo"); code != http.StatusConflict || errCode(body) != "conflict" {
+		t.Fatalf("a rename to the name of another app: %d %v", code, body)
+	}
+	if code, body := rename("", id, "", "readme"); code != http.StatusConflict || errCode(body) != "conflict" ||
+		!strings.Contains(errMsg(body), "another artifact of this owner has this name") {
+		t.Fatalf("a rename to the name of another artifact: %d %v", code, body)
+	}
+	// A person renames the app by its id: the reply is the view with the new name and address.
+	code, body := rename("", id, "", "ideas")
+	if code != http.StatusOK || body["id"] != id || body["name"] != "ideas" || body["version"] != float64(2) ||
+		body["url"] != "http://"+r.apl.Addr()+"/apps/ideas/" || !slices.Equal(keys(body), viewKeys) {
+		t.Fatalf("the rename of an app: %d %v", code, body)
+	}
+	// The assistant renames by name with the workspace.
+	code, body = rename(r.assistant(t), "ideas", r.q(), "thoughts")
+	if code != http.StatusOK || body["name"] != "thoughts" || body["version"] != float64(3) ||
+		body["url"] != "http://"+r.apl.Addr()+"/apps/thoughts/" {
+		t.Fatalf("the rename by name: %d %v", code, body)
+	}
+	// The old name reaches no app now, and the old address gives 404. The new address answers.
+	if code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/ideas"+r.q(), nil); code != http.StatusNotFound || errCode(body) != "not_found" {
+		t.Fatalf("the view by the old name: %d %v", code, body)
+	}
+	if code, _, _ := getRaw(t, "http://"+r.apl.Addr()+"/apps/ideas/"); code != http.StatusNotFound {
+		t.Fatalf("the old address after the rename: %d", code)
+	}
+	if code, _, _ := getRaw(t, "http://"+r.apl.Addr()+"/apps/thoughts/"); code != http.StatusOK {
+		t.Fatalf("the new address after the rename: %d", code)
+	}
+}
+
 // TestAppRoutesActivity proves the list of the activity: newest first, a page by limit and before, and a bad before.
 func TestAppRoutesActivity(t *testing.T) {
 	r := startAppRig(t)

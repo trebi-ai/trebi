@@ -369,7 +369,7 @@ func TestAppCommandNames(t *testing.T) {
 			seen[name] = true
 		}
 	}
-	for _, name := range []string{"check", "new", "ls", "show", "tool", "agents", "pull", "start", "stop", "restart", "allow", "deny", "logs", "data", "network", "restore", "activity"} {
+	for _, name := range []string{"check", "new", "ls", "show", "tool", "agents", "pull", "start", "stop", "restart", "allow", "deny", "logs", "data", "network", "restore", "rename", "activity"} {
 		if !seen[name] {
 			t.Errorf("the app group has no command %q", name)
 		}
@@ -508,6 +508,31 @@ func TestAppCommandsRequests(t *testing.T) {
 	s.checkRefused = false
 	s.mu.Unlock()
 	sent(t, [2]string{"POST /v1/apps/designs/restore", `{"version":1}`}, "app", "restore", "designs", "1")
+
+	// The rename.
+	out = sent(t, [2]string{"POST /v1/apps/designs/rename", `{"name":"designer"}`}, "app", "rename", "designs", "designer")
+	if strings.TrimSpace(out) != "designs is now designer: http://127.0.0.1:7435/apps/designer/ (version 5)" {
+		t.Fatalf("app rename: %q", out)
+	}
+	out = sent(t, [2]string{"POST /v1/apps/designs/rename", `{"name":"designer"}`}, "app", "rename", "designs", "designer", "--json")
+	var renamed apps.View
+	if json.Unmarshal([]byte(out), &renamed) != nil || renamed.Name != "designer" || renamed.URL != "http://127.0.0.1:7435/apps/designer/" {
+		t.Fatalf("app rename --json: %s", out)
+	}
+	if out, err := runCLI(t, client, "app", "rename", "designs"); err == nil || !strings.Contains(err.Error(), "usage: trebi app rename <app> <new-name>") {
+		t.Fatalf("app rename with no new name: %v %s", err, out)
+	}
+	s.refuseCheck()
+	if out, err := runCLI(t, client, "app", "rename", "designs", "designer"); err == nil ||
+		!strings.Contains(err.Error(), "the app check refused this version: lint failed\nF401 unused import\nThe newest version does not pass the check now. Fix the app in its folder, run `trebi app check <dir>`, save it, and rename again.") {
+		t.Fatalf("a refused check of a rename: %v %s", err, out)
+	}
+	if got := s.take(); len(got) != 1 || got[0] != [2]string{"POST /v1/apps/designs/rename", `{"name":"designer"}`} {
+		t.Fatalf("the refused rename that the stand-in got: %v", got)
+	}
+	s.mu.Lock()
+	s.checkRefused = false
+	s.mu.Unlock()
 
 	// The activity.
 	hasText(t, sent(t, [2]string{"GET /v1/apps/designs/activity?limit=5", ""}, "app", "activity", "designs", "--limit", "5"), "TIME", "KIND", "ACTOR", "TEXT", "opened", "owner", "Opened the app")
@@ -885,6 +910,8 @@ func TestAppSaveHTTPPath(t *testing.T) {
 	}{
 		{"POST", "/v1/apps/art_1/restore", true},
 		{"POST", "/v1/apps/art_1/restore?workspace=ws1", true},
+		{"POST", "/v1/apps/art_1/rename", true},
+		{"POST", "/v1/apps/art_1/rename?workspace=ws1", true},
 		{"POST", "/v1/apps/art_1/start", false},
 		{"GET", "/v1/apps/art_1/restore", false},
 	} {
@@ -982,7 +1009,7 @@ func newAppServer(t *testing.T) *appServer {
 			_, _ = fmt.Fprintf(w, `{"error":{"code":%q,"message":%q}}`, fail.code, fail.message)
 			return
 		}
-		if checkRefused && strings.HasSuffix(r.URL.Path, "/restore") {
+		if checkRefused && (strings.HasSuffix(r.URL.Path, "/restore") || strings.HasSuffix(r.URL.Path, "/rename")) {
 			h.Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = io.WriteString(w, refusedCheckReply)
@@ -1066,6 +1093,16 @@ func newAppServer(t *testing.T) *appServer {
 				for _, name := range body.Agents {
 					view.Agents = append(view.Agents, apps.AgentRef{ID: "agt_" + name, Name: name})
 				}
+				answer(view)
+			case strings.HasSuffix(r.URL.Path, "/rename"):
+				// The reply is the view with the new name and address.
+				var body struct {
+					Name string `json:"name"`
+				}
+				_ = json.Unmarshal(raw, &body)
+				view.Name = body.Name
+				view.URL = "http://127.0.0.1:7435/apps/" + body.Name + "/"
+				view.Version++
 				answer(view)
 			default:
 				answer(view)

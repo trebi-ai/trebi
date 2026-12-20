@@ -22,11 +22,13 @@ type AppBundle struct {
 }
 
 // AppStage is the result of a stage. Dir is "" when the app has no tool and
-// no service.
+// no service. Rename is true for a save that changes the name of the app: the
+// activation keeps the approval and the access of the version before.
 type AppStage struct {
 	Dir      string
 	Manifest []byte
 	HasCode  bool
+	Rename   bool
 }
 
 // AppHooks is the seam between the save of an artifact and the app service.
@@ -146,12 +148,13 @@ func (s *Service) runStage(ctx context.Context, o PutOpts, cur *Artifact, h *hea
 	}
 	b := AppBundle{Workspace: o.Workspace, Name: o.Name, Title: cmp.Or(o.Title, o.Name), Owner: o.Origin, Manifest: raw, Files: s.fileSet(set)}
 	if cur != nil {
-		b.ArtifactID, b.Name, b.Title = cur.ID, cur.Name, cmp.Or(o.Title, cur.Title)
+		b.ArtifactID, b.Name, b.Title = cur.ID, cmp.Or(o.Rename, cur.Name), cmp.Or(o.Title, cur.Title)
 	}
 	st, err := s.apps.Stage(ctx, b)
 	if err != nil {
 		return nil, err
 	}
+	st.Rename = o.Rename != ""
 	as := &appStage{stage: st, existing: cur != nil}
 	if h != nil {
 		as.headN, as.headRev = h.n, h.rev

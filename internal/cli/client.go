@@ -753,7 +753,7 @@ func shareHTTPPath(method, path string) bool {
 	return false
 }
 
-// artifactSaveHTTPPath reports a call that saves an artifact: POST /v1/artifacts, POST /v1/artifacts/{id}/edit, POST /v1/artifacts/{id}/fill, and the restore of an app, POST /v1/apps/{id}/restore.
+// artifactSaveHTTPPath reports a call that saves an artifact: POST /v1/artifacts, POST /v1/artifacts/{id}/edit, POST /v1/artifacts/{id}/fill, and the restore and rename of an app, POST /v1/apps/{id}/restore and POST /v1/apps/{id}/rename.
 // The save of an app installs its Python part and runs its check before it answers. The CLI cannot know that a save is an app, so each save waits.
 func artifactSaveHTTPPath(method, path string) bool {
 	if i := strings.IndexByte(path, '?'); i >= 0 {
@@ -762,8 +762,8 @@ func artifactSaveHTTPPath(method, path string) bool {
 	if !strings.EqualFold(method, "POST") {
 		return false
 	}
-	// A restore of an app is a save: its install and its check run before the answer.
-	if strings.HasPrefix(path, "/v1/apps/") && strings.HasSuffix(path, "/restore") {
+	// A restore or a rename of an app is a save: its install and its check run before the answer.
+	if strings.HasPrefix(path, "/v1/apps/") && (strings.HasSuffix(path, "/restore") || strings.HasSuffix(path, "/rename")) {
 		return true
 	}
 	return path == "/v1/artifacts" || (strings.HasPrefix(path, "/v1/artifacts/") && (strings.HasSuffix(path, "/edit") || strings.HasSuffix(path, "/fill")))

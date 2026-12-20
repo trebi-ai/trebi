@@ -40,6 +40,7 @@ func appActions() map[string]Action {
 		}),
 		"network_set": appNetworkSetAction(),
 		"restore":     appRestoreAction(),
+		"rename":      appRenameAction(),
 		"agents_set":  appAgentsSetAction(),
 		"activity":    appActivityAction(),
 	}
@@ -126,6 +127,24 @@ func appRestoreAction() Action {
 			return request.HTTPRequest{}, fmt.Errorf("input field %q is required: the version to go back to, from 1", "version")
 		}
 		return a.Restore(n), nil
+	})
+}
+
+// appRenameAction changes the name of an app.
+func appRenameAction() Action {
+	return act("POST /v1/apps/{id}/rename", Input{"app": "designs", "workspace": "ws1", "name": "designer"}, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		name, err := in.str("name")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		if name == "" {
+			return request.HTTPRequest{}, fmt.Errorf("input field %q is required: the new name of the app", "name")
+		}
+		return a.Rename(name), nil
 	})
 }
 

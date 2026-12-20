@@ -225,7 +225,9 @@ func (s *Service) Activate(ctx context.Context, st artifacts.AppStage, a artifac
 		installErr = s.place(ctx, st, a.ID, v.N)
 	}
 	s.recordInstall(ctx, a.ID, a.Name, v.N, v.Rev, installErr)
-	s.approve(ctx, st, a, v)
+	if !st.Rename {
+		s.approve(ctx, st, a, v)
+	}
 	s.reload(ctx, a.ID, installErr)
 }
 

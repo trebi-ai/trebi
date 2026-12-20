@@ -616,6 +616,40 @@ func TestSupervisorInFlightHoldsIdle(t *testing.T) {
 	}
 }
 
+// TestSupervisorRenameRestarts proves that a rename restarts a running
+// service on the new address, and that a service that a person stopped stays
+// stopped.
+func TestSupervisorRenameRestarts(t *testing.T) {
+	r := newSupRig(t, testSupOptions(), true)
+	id := r.saveShop(t, always).ArtifactID
+	r.waitReady(t, id, 1)
+	if _, err := r.apps.Rename(r.ctx, id, "store", userOrigin); err != nil {
+		t.Fatal(err)
+	}
+	r.waitReady(t, id, 2)
+	calls := r.runCalls(t)
+	if len(calls) != 2 {
+		t.Fatalf("the rename did not restart the service: %d calls", len(calls))
+	}
+	if got := calls[len(calls)-1].env["TREBI_APP_BASE"]; got != "/apps/store/" {
+		t.Fatalf("TREBI_APP_BASE = %q, want /apps/store/", got)
+	}
+	// A service that a person stopped stays stopped across a rename.
+	if err := r.sup.Stop(r.ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.apps.Rename(r.ctx, id, "wares", userOrigin); err != nil {
+		t.Fatal(err)
+	}
+	quiet(200 * time.Millisecond)
+	if calls := r.runCalls(t); len(calls) != 2 {
+		t.Fatalf("the rename started a stopped service: %d calls", len(calls))
+	}
+	if st := r.sup.Status(id); st.State != StateStopped || st.Reason != ReasonUser {
+		t.Fatalf("the stopped service after the rename: %+v", st)
+	}
+}
+
 func TestSupervisorReloadNewVersion(t *testing.T) {
 	r := newSupRig(t, testSupOptions(), true)
 	id := r.saveShop(t, always).ArtifactID

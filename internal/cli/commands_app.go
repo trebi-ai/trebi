@@ -185,6 +185,13 @@ func appCommand(run toolRunner) *cli.Command { //nolint:funlen // static command
 				Action:    runAppRestore,
 			},
 			{
+				Name:      "rename",
+				ArgsUsage: "<app> <new-name>",
+				Usage:     "change the name of an app: its address /apps/<name>/, its skill, and its tool command change; the data stays; a person and the assistant can, a run cannot",
+				Flags:     []cli.Flag{ws(), jsonFlag()},
+				Action:    runAppRename,
+			},
+			{
 				Name:      "activity",
 				ArgsUsage: "<app>",
 				Usage:     "list what happened to an app, newest first",
@@ -927,6 +934,36 @@ func runAppRestore(_ context.Context, c *cli.Command) error {
 		return encodeJSON(c, view)
 	}
 	fmt.Fprintf(outWriter(c), "%s: version %d has the files of version %d\n", view.Name, view.Version, n)
+	return nil
+}
+
+// runAppRename is `trebi app rename`. A save that the daemon refuses with a stale head names the version that landed. A refused check shows the step that failed, its output, and the next step.
+func runAppRename(_ context.Context, c *cli.Command) error {
+	if c.Args().Len() < 2 {
+		return errors.New("usage: trebi app rename <app> <new-name>")
+	}
+	a, err := appArg(c, "rename <app> <new-name>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var view apps.View
+	if err := client.DoHTTP(a.Rename(c.Args().Get(1)), &view); err != nil {
+		if _, _, ok := staleDetails(err); ok {
+			return fmt.Errorf("a version of %s landed during the rename. Run the rename again", a.Ref)
+		}
+		if lines, ok := refusedCheck(err); ok {
+			return errors.New(strings.Join(append(lines, "The newest version does not pass the check now. Fix the app in its folder, run `trebi app check <dir>`, save it, and rename again."), "\n"))
+		}
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, view)
+	}
+	fmt.Fprintf(outWriter(c), "%s is now %s: %s (version %d)\n", a.Ref, view.Name, view.URL, view.Version)
 	return nil
 }
 

@@ -17,12 +17,12 @@ import (
 )
 
 // {id} is an art_ id, or a name with ?workspace=. A start, a stop, a restart,
-// a write of the private network, and the choice of the agents are for a
-// person and for the assistant: each handler refuses a run. An agent run may
-// go back to a version of the app of its owner. Only a person can allow or
-// deny an app. A run of the owner agent, or of an agent that a person added,
-// may start a tool of the app and report its end: the CLI of the run calls
-// both routes from this machine. The reads are for all.
+// a write of the private network, a rename, and the choice of the agents are
+// for a person and for the assistant: each handler refuses a run. An agent
+// run may go back to a version of the app of its owner. Only a person can
+// allow or deny an app. A run of the owner agent, or of an agent that a
+// person added, may start a tool of the app and report its end: the CLI of
+// the run calls both routes from this machine. The reads are for all.
 func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table, not logic
 	mux.HandleFunc("GET /v1/apps", s.handleAppList)
 	mux.HandleFunc("GET /v1/apps/network", s.handleAppNetworkGet)
@@ -35,6 +35,7 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("GET /v1/apps/{id}/logs", s.handleAppLogs)
 	mux.HandleFunc("GET /v1/apps/{id}/data", s.handleAppData)
 	mux.HandleFunc("POST /v1/apps/{id}/restore", s.handleAppRestore)
+	mux.HandleFunc("POST /v1/apps/{id}/rename", s.handleAppRename)
 	mux.HandleFunc("GET /v1/apps/{id}/activity", s.handleAppActivity)
 	mux.HandleFunc("POST /v1/apps/{id}/tools/{tool}/launch", s.handleAppToolLaunch)
 	mux.HandleFunc("POST /v1/apps/{id}/tools/{tool}/end", s.handleAppToolEnd)
@@ -244,6 +245,35 @@ func (s *Server) handleAppRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view, err := s.apps.Restore(r.Context(), a.ID, body.Version, origin)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	s.writeAppView(w, r, view)
+}
+
+// handleAppRename changes the name of an app. The reply is the view of the app with its new name and addresses. A run cannot rename an app.
+func (s *Server) handleAppRename(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyRunToken(w, r, "rename an app") {
+		return
+	}
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactSmallBody)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	origin, err := s.artifacts.OriginFor(r.Context(), artifactActor(r), "", "")
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	view, err := s.apps.Rename(r.Context(), a.ID, body.Name, origin)
 	if err != nil {
 		writeAppErr(w, err)
 		return

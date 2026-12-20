@@ -252,6 +252,23 @@ func TestListenerDataServe(t *testing.T) {
 	}
 }
 
+// TestListenerAfterRename proves that the app answers at its new address
+// after a rename, and that the old address gives 404.
+func TestListenerAfterRename(t *testing.T) {
+	l, s, a := newListener(t, ListenerOptions{})
+	if _, err := s.apps.Rename(context.Background(), a.ArtifactID, "drawings", userOrigin); err != nil {
+		t.Fatal(err)
+	}
+	if w := serve(l, http.MethodGet, "/apps/drawings/", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Designs") {
+		t.Errorf("GET /apps/drawings/: %d %q", w.Code, w.Body.String())
+	}
+	for _, path := range []string{"/apps/designs/", "/apps/designs/app.js"} {
+		if w := serve(l, http.MethodGet, path, nil); w.Code != http.StatusNotFound || errorCode(w) != "not_found" {
+			t.Errorf("GET %s after the rename: %d %q, want 404", path, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestListenerUnknownApp(t *testing.T) {
 	l, _, _ := newListener(t, ListenerOptions{})
 	for _, path := range []string{"/apps/none/", "/apps/none/api/x", "/v1/workspaces", "/mcp", "/", "/_t/react@1/boot.js"} {

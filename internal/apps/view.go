@@ -227,6 +227,47 @@ func (s *Service) Restore(ctx context.Context, id string, n int, origin artifact
 	return s.View(ctx, id)
 }
 
+// Rename changes the name of an app: its address, its skill, and its tool
+// command. It saves a new version with the files of the newest version and
+// the name line of the skill changed. The approval and the access of the
+// version before stay. Errors: artifacts.ErrNotFound; *artifacts.InvalidError
+// on the field name for a bad name or the name of the app now;
+// artifacts.ErrAppNameTaken; artifacts.ErrNameTaken; *artifacts.StaleError;
+// *CheckError; artifacts.ErrNoUV.
+func (s *Service) Rename(ctx context.Context, id, name string, origin artifacts.Origin) (View, error) {
+	row, err := s.Get(ctx, id)
+	if err != nil {
+		return View{}, err
+	}
+	a, err := s.artifact(ctx, id)
+	if err != nil {
+		return View{}, err
+	}
+	old := a.Name
+	if name == old {
+		return View{}, &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: "name", Message: "is the name of the app now"}}}
+	}
+	files, err := s.versionFiles(ctx, id, row.Version)
+	if err != nil {
+		return View{}, err
+	}
+	p := row.Manifest.skillPath()
+	for i := range files {
+		if files[i].Path != p {
+			continue
+		}
+		if data, ok := renameSkill(files[i].Data, old, name); ok {
+			files[i].Data = data
+		}
+	}
+	latest := row.Version
+	if _, err := s.files.Put(ctx, artifacts.PutOpts{Workspace: row.Workspace, ArtifactID: id, Mode: artifacts.SaveReplace,
+		Files: files, Rename: name, Note: fmt.Sprintf("Renamed from %s to %s", old, name), Origin: origin, Base: &latest, NewVersion: true}); err != nil {
+		return View{}, err
+	}
+	return s.View(ctx, id)
+}
+
 // Data opens a path of the data folder of an app, through the folder itself, so a link cannot leave it. A folder gives its entries of one level, by name. A file gives an open file; the caller closes it. Errors: artifacts.ErrNotFound when the app or the path is not there; *artifacts.InvalidError on the field path for a path that is not a clean relative path, or that the folder refuses.
 func (s *Service) Data(ctx context.Context, id, rel string) ([]DataEntry, *os.File, error) {
 	if _, err := s.Get(ctx, id); err != nil {
@@ -349,8 +390,7 @@ func (s *Service) ownerName(ctx context.Context, id string) string {
 
 // skillFolder is the skill folder of the manifest when the bundle of version n holds its SKILL.md, else "".
 func (s *Service) skillFolder(ctx context.Context, id string, n int, m Manifest) string {
-	folder := strings.TrimSuffix(m.Skill, "/")
-	if folder == "" {
+	if m.Skill == "" {
 		return ""
 	}
 	files, err := s.files.Files(ctx, id, n)
@@ -358,7 +398,7 @@ func (s *Service) skillFolder(ctx context.Context, id string, n int, m Manifest)
 		s.log.WarnContext(ctx, "app skill folder", "artifact_id", id, "err", err)
 		return ""
 	}
-	if slices.ContainsFunc(files, func(f core.File) bool { return f.Path == folder+"/"+skillFile }) {
+	if slices.ContainsFunc(files, func(f core.File) bool { return f.Path == m.skillPath() }) {
 		return m.Skill
 	}
 	return ""
