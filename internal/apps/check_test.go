@@ -125,6 +125,10 @@ func TestCodeKey(t *testing.T) {
 			t.Errorf("web root %q: %q, want \"\"", other.WebRoot(), got)
 		}
 	}
+	raw := withManifest(t, designsManifest, func(mm map[string]any) { mm["skill"] = "web/skill/" })
+	if got := mustManifest(t, raw).codeKey("designs", sums); got != "" {
+		t.Errorf("web root above the skill folder: %q, want \"\"", got)
+	}
 }
 
 // TestCheckerReusesPassedCheck proves that a passed key runs only the bundle

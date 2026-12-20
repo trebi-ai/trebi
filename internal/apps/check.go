@@ -273,7 +273,7 @@ func (c *Checker) CheckSave(ctx context.Context, dir, name string, m Manifest, k
 	return report, nil
 }
 
-// codeKey is the key of the code of a bundle: sha256 in hex over the format tag "code/1", the app name, and the sum of each file that the code can read. It leaves out the files under WebRoot() that are not Python. It gives "" for nil sums, an empty WebRoot(), or a WebRoot() in src/, tests/, migrations/, or the skill folder.
+// codeKey is the key of the code of a bundle: sha256 in hex over the format tag "code/1", the app name, and the sum of each file that the code can read. It leaves out the files under WebRoot() that are not Python. It gives "" for nil sums, an empty WebRoot(), or a WebRoot() in or above src/, tests/, migrations/, or the skill folder.
 func (m Manifest) codeKey(name string, sums map[string]string) string {
 	root := m.WebRoot()
 	if sums == nil || root == "" {
@@ -281,7 +281,7 @@ func (m Manifest) codeKey(name string, sums map[string]string) string {
 	}
 	skill := strings.TrimSuffix(cmp.Or(m.Skill, defaultSkill), "/") + "/"
 	for _, folder := range []string{srcFolder + "/", "tests/", migrationsDir + "/", skill} {
-		if strings.HasPrefix(root, folder) {
+		if strings.HasPrefix(root, folder) || strings.HasPrefix(folder, root) {
 			return ""
 		}
 	}
