@@ -1,5 +1,6 @@
 // Package moves moves a workspace from this machine to another machine of
-// the account: the folder, the store rows, the run files, and the secrets.
+// the account: the folder, the store rows, the run files, the secrets, and
+// the apps with their data.
 package moves
 
 import (
@@ -59,6 +60,16 @@ type Machines interface {
 	Self(ctx context.Context) (machines.Machine, error)
 }
 
+// Apps is the app service of a move on the source machine. A service of an
+// app writes the data folder of its app, so the services stop before the
+// pack reads that folder.
+type Apps interface {
+	// Hold stops the services of the apps of a workspace until release ends the hold.
+	Hold(ctx context.Context, workspaceID string) (release func(), err error)
+	// Retire marks the apps of a workspace stopped for good.
+	Retire(ctx context.Context, workspaceID string) error
+}
+
 // Options wires a Service. Home and Secrets default to the Trebi home.
 type Options struct {
 	Machines Machines
@@ -66,6 +77,7 @@ type Options struct {
 	Cloud    Cloud
 	Home     string
 	Secrets  secrets.Dir
+	Apps     Apps // nil: a move touches no app
 	// FailRestore makes Import fail after it wrote the files (tests only).
 	FailRestore bool
 }
@@ -285,7 +297,7 @@ func (s *Service) run(ctx context.Context, ws *workspaces.Workspace, m machines.
 		s.phase(context.WithoutCancel(ctx), &mv, PhaseFailed, msg)
 	}
 	if !mv.Restored {
-		res, err := s.send(ctx, ws, m, &mv)
+		res, endHold, err := s.send(ctx, ws, m, &mv)
 		if err != nil {
 			fail("The workspace did not move to "+m.Name+". It stays on this machine", err)
 			return
@@ -294,7 +306,12 @@ func (s *Service) run(ctx context.Context, ws *workspaces.Workspace, m machines.
 		s.phase(ctx, &mv, PhaseRestore, fmt.Sprintf("%s restored the workspace at %s: %d files, %d secrets added, %d secrets kept.",
 			m.Name, res.Path, res.Files, len(res.SecretsAdded), len(res.SecretsKept)))
 		if err := s.archive(ctx, ws.ID, m.ID, mv.ID); err != nil {
+			endHold() // the copy here stays active, so its apps run again
 			fail("The workspace is on "+m.Name+", but this machine did not archive its copy", err)
+			return
+		}
+		if err := s.retire(ctx, ws.ID, endHold); err != nil {
+			fail("The workspace is on "+m.Name+", but its apps did not stop on this machine", err)
 			return
 		}
 	}
@@ -310,16 +327,26 @@ func (s *Service) run(ctx context.Context, ws *workspaces.Workspace, m machines.
 	log.Info("workspace.move", "phase", PhaseDone)
 }
 
-// send streams the archive to the target and returns its restore result.
-func (s *Service) send(ctx context.Context, ws *workspaces.Workspace, m machines.Machine, mv *Move) (*ImportResult, error) {
+// send streams the archive to the target and gives its restore result with
+// the end of the hold on the apps of the workspace. A failure ends the hold
+// before it returns.
+func (s *Service) send(ctx context.Context, ws *workspaces.Workspace, m machines.Machine, mv *Move) (res *ImportResult, endHold func(), err error) {
 	s.phase(ctx, mv, PhaseArchive, "Packing the workspace.")
 	rt, err := s.opts.Dial(ctx, m.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	self, err := s.opts.Machines.Self(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	// The services stop before the pack reads the data folders of the apps.
+	if endHold, err = s.hold(ctx, ws.ID); err != nil {
+		return nil, nil, err
+	}
+	fail := func(err error) (*ImportResult, func(), error) {
+		endHold()
+		return nil, nil, err
 	}
 	pr, pw := io.Pipe()
 	p := packer{st: s.st, home: s.opts.Home, secrets: s.opts.Secrets}
@@ -341,14 +368,14 @@ func (s *Service) send(ctx context.Context, ws *workspaces.Workspace, m machines
 	if err != nil {
 		_ = pr.CloseWithError(err) // stops the packer
 		<-done
-		return nil, err
+		return fail(err)
 	}
 	req.Header.Set("Content-Type", "application/x-tar")
 	resp, err := (&http.Client{Transport: rt}).Do(req)
 	_ = pr.CloseWithError(errors.New("request ended")) // stops the packer if the target stopped early
 	packErr := <-done
 	if err != nil {
-		return nil, err
+		return fail(err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // an empty body gives the status error below
@@ -359,18 +386,41 @@ func (s *Service) send(ctx context.Context, ws *workspaces.Workspace, m machines
 			} `json:"error"`
 		}
 		if json.Unmarshal(body, &env) == nil && env.Error.Message != "" {
-			return nil, errors.New(env.Error.Message)
+			return fail(errors.New(env.Error.Message))
 		}
-		return nil, fmt.Errorf("%s answered %d", m.Name, resp.StatusCode)
+		return fail(fmt.Errorf("%s answered %d", m.Name, resp.StatusCode))
 	}
 	if packErr != nil {
-		return nil, packErr
+		return fail(packErr)
 	}
-	var res ImportResult
-	if err := json.Unmarshal(body, &res); err != nil {
-		return nil, err
+	var out ImportResult
+	if err := json.Unmarshal(body, &out); err != nil {
+		return fail(err)
 	}
-	return &res, nil
+	return &out, endHold, nil
+}
+
+// hold stops the services of the apps of a workspace for a move. The result
+// ends the hold. With no apps step, the hold does nothing.
+func (s *Service) hold(ctx context.Context, wsID string) (func(), error) {
+	if s.opts.Apps == nil {
+		return func() {}, nil
+	}
+	return s.opts.Apps.Hold(ctx, wsID)
+}
+
+// retire stops the apps of a workspace for good, then ends the hold. A
+// failure keeps the hold: the workspace is archived here, so no service of
+// its apps must run again.
+func (s *Service) retire(ctx context.Context, wsID string, endHold func()) error {
+	if s.opts.Apps == nil {
+		return nil
+	}
+	if err := s.opts.Apps.Retire(ctx, wsID); err != nil {
+		return err
+	}
+	endHold()
+	return nil
 }
 
 // archive makes the source copy read-only once the target holds the

@@ -7,10 +7,14 @@ import (
 )
 
 // SetMoves rebuilds the move service with test options. Call it before the
-// first request.
+// first request. As bindMachines does, it gives the move service the apps of
+// the server when o names none.
 func (s *Server) SetMoves(o moves.Options) {
 	if o.Machines == nil {
 		o.Machines = s.machines
+	}
+	if o.Apps == nil && s.apps != nil {
+		o.Apps = s.apps
 	}
 	s.moves.Close()
 	s.moves = moves.New(s.st, s.ws, o)

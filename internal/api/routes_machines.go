@@ -38,10 +38,15 @@ func (s *Server) bindMachines() {
 	if s.cloud != nil {
 		cloud = s.cloud
 	}
+	// An interface field holds a typed nil, so it is set only with a bound service.
+	var appSvc moves.Apps
+	if s.apps != nil {
+		appSvc = s.apps
+	}
 	if s.moves != nil {
 		s.moves.Close() // only at startup, before a move can start
 	}
-	s.moves = moves.New(s.st, s.ws, moves.Options{Machines: s.machines, Dial: s.dialPeer, Cloud: cloud})
+	s.moves = moves.New(s.st, s.ws, moves.Options{Machines: s.machines, Dial: s.dialPeer, Cloud: cloud, Apps: appSvc})
 }
 
 // dialPeer opens the peer link transport to another machine.

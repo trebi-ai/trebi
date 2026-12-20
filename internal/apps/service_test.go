@@ -648,6 +648,78 @@ func TestReconcileInstallsMissing(t *testing.T) {
 	}
 }
 
+// TestServiceAdoptInstalls: a workspace that moved here holds its apps with
+// no install. Adopt makes the data folder of each app and installs its saved
+// version. The stop of a person stays.
+func TestServiceAdoptInstalls(t *testing.T) {
+	s := newAppServices(t, true, Options{})
+	ctx := context.Background()
+	designs, err := saveApp(s, "ws1", "run-1", "designs", designsFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	notes, err := saveApp(s, "ws1", "run-2", "notes", pageFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := saveApp(s, "ws2", "run-3", "pulse", withFile(designsFiles(), "trebi.json", strings.Replace(designsManifest, `"Designs"`, `"Pulse"`, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The rows as a move brings them: no install, and a stop of a person. The folders of the source machine are not here.
+	for _, q := range []string{
+		`UPDATE apps SET installed_version = 0, installed_rev = 0, install_error = 'uv sync failed' WHERE workspace_id = 'ws1'`,
+		`UPDATE apps SET stopped = 1 WHERE artifact_id = '` + designs.ArtifactID + `'`,
+	} {
+		if _, err := s.st.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{designs.ArtifactID, notes.ArtifactID} {
+		if err := os.RemoveAll(home.AppDir(id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := len(s.uv.calls(t))
+	if err := s.apps.Adopt(ctx, "ws1"); err != nil {
+		t.Fatal(err)
+	}
+	app, err := s.apps.Get(ctx, designs.ArtifactID)
+	if err != nil || app.InstalledVersion != 1 || app.InstalledRev != 1 || app.InstallError != "" || !app.Stopped {
+		t.Fatalf("the adopted app: %+v %v", app, err)
+	}
+	if got := filesUnder(t, home.AppVersionDir(designs.ArtifactID, 1)); !slices.Equal(got, wantDesigns()) {
+		t.Fatalf("v1 holds %v, want %v", got, wantDesigns())
+	}
+	if fi, err := os.Stat(home.AppDataDir(designs.ArtifactID)); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("the data folder of the adopted app: %v %v", fi, err)
+	}
+	// A page app has no code: its saved version is its install, and it gets no folder.
+	page, err := s.apps.Get(ctx, notes.ArtifactID)
+	if err != nil || page.InstalledVersion != 1 || page.InstalledRev != 1 || page.InstallError != "" {
+		t.Fatalf("the adopted page: %+v %v", page, err)
+	}
+	if _, err := os.Stat(home.AppVersionDir(notes.ArtifactID, 1)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a page app got an install folder: %v", err)
+	}
+	if got := s.uv.calls(t); len(got) != calls+1 || got[calls].dir != realPath(t, home.AppVersionDir(designs.ArtifactID, 1)) {
+		t.Fatalf("the adopt runs one sync, in v1 of the app with code: %d calls %+v", len(got), got)
+	}
+	// A second adopt finds nothing to do, and an app of another workspace stays as it was.
+	if err := s.apps.Adopt(ctx, "ws1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.uv.calls(t); len(got) != calls+1 {
+		t.Fatalf("a second adopt runs uv: %d calls", len(got))
+	}
+	if app, err := s.apps.Get(ctx, other.ArtifactID); err != nil || app.InstalledVersion != 1 || app.InstalledRev != 1 {
+		t.Fatalf("the app of another workspace: %+v %v", app, err)
+	}
+	if err := s.apps.Adopt(ctx, "ws_none"); err != nil {
+		t.Fatalf("the adopt of a workspace with no app: %v", err)
+	}
+}
+
 func TestAppsList(t *testing.T) {
 	s := newAppServices(t, false, Options{})
 	ctx := context.Background()

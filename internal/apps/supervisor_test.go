@@ -927,6 +927,96 @@ func TestSupervisorForgetOnDelete(t *testing.T) {
 	}
 }
 
+// TestSupervisorHold proves what a move needs from the apps of a workspace:
+// the hold ends their services and refuses each start, also a start that a
+// person asks; the end of the hold starts a service again when its row is
+// not stopped; a retired app stays stopped after the end of its hold. An app
+// of another workspace is not held.
+func TestSupervisorHold(t *testing.T) {
+	r := newSupRig(t, testSupOptions(), true)
+	ctx := r.ctx
+	id := r.saveShop(t, always).ArtifactID
+	other, err := saveApp(r.appServices, "ws2", "run-2", "pulse", withFile(shopFiles(), "trebi.json", withManifest(t, shopManifest, always)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPID := r.waitReady(t, other.ArtifactID, 1).PID
+	pid := r.waitReady(t, id, 1).PID
+	shopDir := realPath(t, home.AppVersionDir(id, 1))
+	shopRuns := func() int {
+		runs := slices.DeleteFunc(slices.Clone(r.uv.calls(t)), func(c uvCall) bool { return c.args[0] != "run" || c.dir != shopDir })
+		return len(runs)
+	}
+
+	release, err := r.apps.Hold(ctx, "ws1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alive(pid) {
+		t.Fatalf("the process %d of the held app still runs", pid)
+	}
+	if st := r.sup.Status(id); st.State != StateStopped {
+		t.Fatalf("the held service is %s, want stopped", st.State)
+	}
+	for name, call := range map[string]func() error{
+		"acquire": func() error { _, _, err := r.sup.Acquire(ctx, id); return err },
+		"start":   func() error { return r.sup.Start(ctx, id) },
+		"restart": func() error { return r.sup.Restart(ctx, id) },
+	} {
+		if err := call(); !errors.Is(err, ErrAppStopped) {
+			t.Errorf("%s of a held app: %v, want ErrAppStopped", name, err)
+		}
+	}
+	// A save of a new version starts it neither.
+	app, err := r.apps.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sup.Reload(ctx, app)
+	quiet(300 * time.Millisecond)
+	if n := shopRuns(); n != 1 {
+		t.Fatalf("the held service started again: %d starts", n)
+	}
+	if st := r.sup.Status(other.ArtifactID); st.State != StateReady || !alive(otherPID) {
+		t.Fatalf("the hold stopped an app of another workspace: %+v", st)
+	}
+
+	// The end of the hold starts the service again: its row is not stopped.
+	release()
+	if st := r.waitReady(t, id, 1); st.PID == 0 || st.PID == pid {
+		t.Fatalf("the service did not start again after the hold: %+v", st)
+	}
+	if n := shopRuns(); n != 2 {
+		t.Fatalf("the service started %d times, want 2", n)
+	}
+
+	// A move retires the apps before the end of their hold: the service then stays stopped.
+	release, err = r.apps.Hold(ctx, "ws1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.apps.Retire(ctx, "ws1"); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	quiet(300 * time.Millisecond)
+	if st := r.sup.Status(id); st.State != StateStopped {
+		t.Fatalf("a retired service is %s, want stopped", st.State)
+	}
+	if n := shopRuns(); n != 2 {
+		t.Fatalf("a retired service started again: %d starts", n)
+	}
+	if app, err := r.apps.Get(ctx, id); err != nil || !app.Stopped {
+		t.Fatalf("the row of a retired app: stopped %v (err %v)", app.Stopped, err)
+	}
+	if st := r.sup.Status(other.ArtifactID); st.State != StateReady {
+		t.Fatalf("the retire stopped an app of another workspace: %+v", st)
+	}
+	if err := r.apps.Retire(ctx, "ws_none"); err != nil {
+		t.Fatalf("the retire of a workspace with no app: %v", err)
+	}
+}
+
 func TestSupervisorNoService(t *testing.T) {
 	r := newSupRig(t, testSupOptions(), true)
 	notes, err := saveApp(r.appServices, "ws1", "run-1", "notes", pageFiles())

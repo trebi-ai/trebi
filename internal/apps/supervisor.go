@@ -119,9 +119,10 @@ type Supervisor struct {
 	// notes limits the notes of the services that become rows of the activity.
 	notes noteLimit
 
-	// mu guards each field below it. A lock order exists in one place only: reserve holds the mu of a proc and then takes mu.
+	// mu guards each field below it. A lock order exists in two places only: reserve and initial hold the mu of a proc and then take mu (heldWorkspace).
 	mu       sync.Mutex
 	procs    map[string]*proc
+	held     map[string]bool // the workspaces of a move in progress: no service of their apps starts
 	localURL string
 	urlSet   chan struct{} // SetLocalURL closes it; nil after that
 	// runCtx is the lifetime of the daemon. Each run loop derives from it.
@@ -276,7 +277,7 @@ func NewSupervisor(st *store.Store, apps *Service, uv *UV, sec SecretExpander, t
 	}
 	return &Supervisor{
 		st: st, apps: apps, uv: uv, secrets: sec, tokens: tokens, gate: closedGate{}, opts: opts,
-		procs: map[string]*proc{}, urlSet: make(chan struct{}),
+		procs: map[string]*proc{}, held: map[string]bool{}, urlSet: make(chan struct{}),
 		client: &http.Client{Timeout: min(opts.StartWait, healthLimit)},
 		log:    slog.Default().With("source", "apps"),
 	}
@@ -500,6 +501,35 @@ func (s *Supervisor) Forget(ctx context.Context, artifactID string) {
 		}
 	}
 	_ = os.Remove(home.AppProcessPath(artifactID)) // the folder goes next; a record that stays is swept at the next start
+}
+
+// Hold stops the service of each app of list, and no service of an app of
+// the workspace starts until EndHold. A move calls it before it reads the
+// data folders of the apps: a service writes there.
+func (s *Supervisor) Hold(ctx context.Context, workspaceID string, list []App) {
+	s.mu.Lock()
+	s.held[workspaceID] = true
+	s.mu.Unlock()
+	for _, a := range list {
+		s.Forget(ctx, a.ArtifactID)
+	}
+}
+
+// EndHold ends a hold. list holds the apps of the workspace as they are now.
+// Each service gets its record again, and each service with start always
+// that is not stopped starts.
+func (s *Supervisor) EndHold(ctx context.Context, workspaceID string, list []App) {
+	s.mu.Lock()
+	delete(s.held, workspaceID)
+	for _, a := range list {
+		delete(s.procs, a.ArtifactID) // a record of the hold says stopped: the next read sets the state again
+	}
+	s.mu.Unlock()
+	for _, a := range list {
+		if svc := a.Manifest.Service; svc != nil && svc.Start == StartAlways {
+			_, _ = s.reserve(ctx, s.procOf(a), "") // a start rule sets the state of an app that must not start
+		}
+	}
 }
 
 // Acquire is the seam with the listener of the app address. A ready service counts the request in flight. A starting service makes the call wait until it is ready. A service that sleeps starts, and the call waits for its health. release ends the request; it is safe to call it more than once. When no request is in flight, the idle clock of a service with start on_demand starts. Errors: ErrNoService, artifacts.ErrNotFound, ErrAppStopped, ErrNeedsApproval, ErrAppCrashed, and the end of ctx.
@@ -942,6 +972,8 @@ func (s *Supervisor) startRule(ctx context.Context, a App) *startRule {
 	switch {
 	case a.Stopped:
 		return &startRule{StateStopped, ReasonUser, ""}
+	case s.heldWorkspace(a):
+		return &startRule{StateStopped, ReasonUser, ""} // a move holds the workspace
 	case s.opts.Shadow:
 		return &startRule{StateStopped, ReasonShadow, shadowHold}
 	}
@@ -1097,6 +1129,9 @@ func (s *Supervisor) reserve(ctx context.Context, p *proc, reason Reason) (bool,
 	case a.Stopped:
 		s.setState(p, StateStopped, ReasonUser, "", time.Time{})
 		return false, ErrAppStopped
+	case s.heldWorkspace(a):
+		s.setState(p, StateStopped, ReasonUser, "", time.Time{}) // a move holds the workspace
+		return false, ErrAppStopped
 	case s.opts.Shadow:
 		s.setState(p, StateStopped, ReasonShadow, shadowHold, time.Time{})
 		return false, ErrAppStopped
@@ -1174,6 +1209,13 @@ func (s *Supervisor) stoppedOrIdle() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.stopped || s.runCtx == nil
+}
+
+// heldWorkspace reports if a move holds the workspace of a: no service of its apps starts.
+func (s *Supervisor) heldWorkspace(a App) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.held[a.Workspace]
 }
 
 // stopLoop moves the service to a state and gives the loop that must end. It gives nil when no loop runs.

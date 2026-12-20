@@ -9,12 +9,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/api"
+	"github.com/trebi-ai/trebi/internal/apps"
+	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -128,6 +131,24 @@ func TestWorkspaceMoveToMachine(t *testing.T) {
 		t.Fatalf("target run: %d %v", code, run)
 	}
 
+	// Target: the app is here with its activity and its data, and its install is made again.
+	if n := g.count(t, g.tgtSt, `SELECT COUNT(*) FROM app_activity WHERE artifact_id = 'art_app'`); n != 1 {
+		t.Fatalf("activity rows of the app on the target: %d", n)
+	}
+	if b, err := os.ReadFile(filepath.Join(g.tgtHome, "apps", "art_app", "data", "app.db")); err != nil || string(b) != movedAppData {
+		t.Fatalf("the data of the app on the target: %q %v", b, err)
+	}
+	app, err := g.tgtApps.Get(context.Background(), "art_app")
+	if err != nil || app.Workspace != g.wsID || app.Name != "designs" || app.Version != 1 || app.InstalledVersion != 1 || app.InstalledRev != 1 || app.InstallError != "" || app.Stopped {
+		t.Fatalf("the app on the target: %+v %v", app, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(home.AppVersionDir("art_app", 1), "pyproject.toml")); err != nil || string(b) != appFiles(appToolManifest, true)["pyproject.toml"] {
+		t.Fatalf("the install of the app on the target: %q %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(g.tgtHome, "apps", "art_app", "v1")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an install folder of the source moved: %v", err)
+	}
+
 	// Source: archived, read-only, cloud rows moved.
 	_, ws, _ = doJSON(t, "GET", g.srcBase+"/v1/workspaces/"+g.wsID, nil)
 	if ws["archived_at"] == nil || ws["moved_to"].(map[string]any)["name"] != "Studio" {
@@ -149,6 +170,16 @@ func TestWorkspaceMoveToMachine(t *testing.T) {
 	}
 	if n := g.count(t, g.srcSt, `SELECT COUNT(*) FROM event_log WHERE topic = 'workspace.move'`); n < 4 {
 		t.Fatalf("workspace.move events: %d", n)
+	}
+	// Source: the move held the apps before the pack, retired them after the archive, and ended the hold.
+	if got, want := g.apps.notes(), []string{"hold", "retire", "release"}; !slices.Equal(got, want) {
+		t.Fatalf("the steps of the move on the apps: %v, want %v", got, want)
+	}
+	if appStopped(t, g.srcSt) != 1 {
+		t.Fatal("the app of the source is not stopped after the move")
+	}
+	if n := g.count(t, g.srcSt, `SELECT COUNT(*) FROM apps WHERE artifact_id = 'art_app'`); n != 1 {
+		t.Fatalf("the app row left the source: %d rows", n)
 	}
 }
 
@@ -177,13 +208,71 @@ func TestWorkspaceMoveFailedRestore(t *testing.T) {
 	if g.tgtSecrets.Has("token@" + g.wsID) {
 		t.Fatal("target kept the connector secret")
 	}
-	for _, tbl := range []string{"runs", "inbox_items", "job_index"} {
+	for _, tbl := range []string{"runs", "inbox_items", "job_index", "apps"} {
 		if n := g.count(t, g.tgtSt, `SELECT COUNT(*) FROM `+tbl+` WHERE workspace_id = ?`, g.wsID); n != 0 {
 			t.Fatalf("target kept %s rows: %d", tbl, n)
 		}
 	}
+	if n := g.count(t, g.tgtSt, `SELECT COUNT(*) FROM app_activity`); n != 0 {
+		t.Fatalf("target kept activity rows of the app: %d", n)
+	}
+	if _, err := os.Stat(filepath.Join(g.tgtHome, "apps", "art_app")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("target kept the data of the app: %v", err)
+	}
 	if len(g.cloud.calls) != 0 {
 		t.Fatalf("cloud called: %v", g.cloud.calls)
+	}
+	// The move held the apps, and ended the hold when the restore failed: the apps of the source are as they were.
+	if got, want := g.apps.notes(), []string{"hold", "release"}; !slices.Equal(got, want) {
+		t.Fatalf("the steps of the move on the apps: %v, want %v", got, want)
+	}
+	if appStopped(t, g.srcSt) != 0 {
+		t.Fatal("the app of the source is stopped after a failed restore")
+	}
+}
+
+// TestWorkspaceMoveAppNameClash: the name of an app is unique on a machine.
+// An app of the workspace that has the name of an app of the target refuses
+// the restore with 409, and the move fails on the source.
+func TestWorkspaceMoveAppNameClash(t *testing.T) {
+	g := newMoveRig(t, false)
+	now := time.Now().UTC().Format(time.RFC3339)
+	for _, q := range []string{
+		`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at) VALUES ('art_here', 'ws_here', 'assistant', 'designs', 'Designs', 'app', 1, '` + now + `', '` + now + `')`,
+		`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, manifest_json, created_at, updated_at) VALUES ('art_here', 'ws_here', 'designs', 1, 1, '{}', '` + now + `', '` + now + `')`,
+	} {
+		if _, err := g.tgtSt.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mv := g.move(t)
+	if mv["phase"] != moves.PhaseFailed || mv["restored"] != false {
+		t.Fatalf("move: %v", mv)
+	}
+	if msg, _ := mv["error"].(string); !strings.Contains(msg, "an app with this name is on this machine: designs") {
+		t.Fatalf("the error of the move does not name the app: %q", msg)
+	}
+	if g.peerStatus != http.StatusConflict {
+		t.Fatalf("the target answered %d, want 409", g.peerStatus)
+	}
+	// The target keeps the app that was there, and nothing of the workspace that it refused.
+	for tbl, want := range map[string]int{"apps": 1, "artifacts": 1, "app_activity": 0} {
+		if n := g.count(t, g.tgtSt, `SELECT COUNT(*) FROM `+tbl); n != want {
+			t.Fatalf("the target holds %d rows of %s, want %d", n, tbl, want)
+		}
+	}
+	if ents, _ := os.ReadDir(g.tgtRoot); len(ents) != 0 {
+		t.Fatalf("target kept files: %v", ents)
+	}
+	if _, err := os.Stat(filepath.Join(g.tgtHome, "apps", "art_app")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("target kept the data of the app: %v", err)
+	}
+	_, ws, _ := doJSON(t, "GET", g.srcBase+"/v1/workspaces/"+g.wsID, nil)
+	if ws["archived_at"] != nil || appStopped(t, g.srcSt) != 0 {
+		t.Fatalf("the source changed: %v", ws)
+	}
+	if got, want := g.apps.notes(), []string{"hold", "release"}; !slices.Equal(got, want) {
+		t.Fatalf("the steps of the move on the apps: %v, want %v", got, want)
 	}
 }
 
@@ -208,6 +297,13 @@ func TestWorkspaceMoveCloudRetry(t *testing.T) {
 	if len(g.cloud.calls) != 2 {
 		t.Fatalf("cloud calls: %d", len(g.cloud.calls))
 	}
+	// The retry skips the send: the apps of the source were retired by the first run.
+	if got, want := g.apps.notes(), []string{"hold", "retire", "release"}; !slices.Equal(got, want) {
+		t.Fatalf("the steps of the moves on the apps: %v, want %v", got, want)
+	}
+	if appStopped(t, g.srcSt) != 1 {
+		t.Fatal("the app of the source is not stopped after the move")
+	}
 }
 
 type fakeMoveCloud struct {
@@ -227,14 +323,58 @@ func (c *fakeMoveCloud) MoveWorkspace(_ context.Context, wsID string, req cloudl
 }
 
 // peerTransport serves a request with the handler of another server, as
-// the relay does: the actor is the sending machine.
-type peerTransport struct{ h http.Handler }
+// the relay does: the actor is the sending machine. status, when set, gets
+// the status code of the last answer.
+type peerTransport struct {
+	h      http.Handler
+	status *int
+}
 
 func (p peerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	rec := httptest.NewRecorder()
 	actor := tools.Actor{Kind: tools.ActorMobile, Name: "machine:src", Scopes: []string{"full"}}
 	p.h.ServeHTTP(rec, r.WithContext(tools.WithActor(r.Context(), actor)))
+	if p.status != nil {
+		*p.status = rec.Code
+	}
 	return rec.Result(), nil
+}
+
+// moveApps is the app service of the source of a move. It holds the app
+// service of the source and writes down each step of a move, in order.
+type moveApps struct {
+	svc   *apps.Service
+	mu    sync.Mutex
+	calls []string
+}
+
+func (a *moveApps) Hold(ctx context.Context, wsID string) (func(), error) {
+	a.note("hold")
+	end, err := a.svc.Hold(ctx, wsID)
+	return func() {
+		a.note("release")
+		if end != nil {
+			end()
+		}
+	}, err
+}
+
+func (a *moveApps) Retire(ctx context.Context, wsID string) error {
+	a.note("retire")
+	return a.svc.Retire(ctx, wsID)
+}
+
+func (a *moveApps) note(step string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.calls = append(a.calls, step)
+}
+
+// notes gives the steps of the moves so far, in order.
+func (a *moveApps) notes() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.calls)
 }
 
 type moveRig struct {
@@ -243,13 +383,16 @@ type moveRig struct {
 	tgtHome, tgtRoot string
 	tgtSecrets       secrets.Dir
 	cloud            *fakeMoveCloud
+	apps             *moveApps     // the apps of the source, as a move sees them
+	tgtApps          *apps.Service // the apps of the target
+	peerStatus       int           // the status of the last answer of the target to the source
 	wsID, wsDir      string
 	runID            string
 }
 
 // newMoveRig starts a source and a target server. The source has a
 // workspace with a job, a memory file, a finished run, an inbox item, a
-// referenced secret, and a workspace connector secret.
+// referenced secret, a workspace connector secret, and an app with its data.
 func newMoveRig(t *testing.T, failRestore bool) *moveRig {
 	t.Helper()
 	g := &moveRig{cloud: &fakeMoveCloud{}}
@@ -271,7 +414,19 @@ func newMoveRig(t *testing.T, failRestore bool) *moveRig {
 	}
 	t.Cleanup(func() { _ = tst.Close() })
 	g.tgtSt = tst
+	// A stand-in for uv answers the install of the app on the target.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "uv"), []byte(appUV), 0o755); err != nil { //nolint:gosec // the stand-in must run
+		t.Fatal(err)
+	}
+	uv := apps.NewUV(bin, home.UVCacheDir(), home.UVPythonDir())
 	tgt := api.New(tst, api.Options{WorkspacesRoot: g.tgtRoot, LookupLatest: func() (string, string, string, error) { return api.Version, "", "", nil }})
+	// As in the daemon, the target has the apps of a workspace that arrives. Its artifact bytes are in its home, where the move writes them.
+	tgtArt := artifacts.NewService(tst, artifacts.NewBlobs(filepath.Join(g.tgtHome, "artifacts", "blobs", "sha256"), 1<<20), nil, nil, artifacts.Config{})
+	g.tgtApps = apps.New(tst, uv, tgtArt, apps.Options{})
+	tgtArt.WithApps(g.tgtApps)
+	tgt.BindArtifacts(tgtArt)
+	tgt.BindApps(g.tgtApps)
 	tgt.SetMoves(moves.Options{Home: g.tgtHome, Secrets: g.tgtSecrets, FailRestore: failRestore})
 	addr, err := tgt.ListenAndServe("127.0.0.1:0")
 	if err != nil {
@@ -280,11 +435,17 @@ func newMoveRig(t *testing.T, failRestore bool) *moveRig {
 	stopOnCleanup(t, tgt)
 	g.tgtBase = "http://" + addr
 
+	// As in the daemon, the source has the apps of its workspace. The service has no supervisor here.
+	srcApps := apps.New(g.srcSt, uv, src.ArtifactService(), apps.Options{})
+	src.ArtifactService().WithApps(srcApps)
+	src.BindApps(srcApps)
+	g.apps = &moveApps{svc: srcApps}
 	src.SetMoves(moves.Options{
 		Dial: func(context.Context, string) (http.RoundTripper, error) {
-			return peerTransport{h: tgt.Root()}, nil
+			return peerTransport{h: tgt.Root(), status: &g.peerStatus}, nil
 		},
 		Cloud: g.cloud,
+		Apps:  g.apps,
 	})
 
 	g.wsDir, err = filepath.EvalSymlinks(t.TempDir()) // the registry keeps the real path
@@ -320,15 +481,33 @@ func newMoveRig(t *testing.T, failRestore bool) *moveRig {
 		t.Fatal(err)
 	}
 	g.seedBundle(t, now)
+	g.seedApp(t, now)
 	return g
 }
 
 // bundleBlobs are the two files of the bundle that the source holds.
 var bundleBlobs = map[string]string{"index.html": "<script src=app.js></script>", "app.js": "console.log(1)"} //nolint:gochecknoglobals // test data
 
+// movedAppData is the content of the database of the app in the data folder of the source.
+const movedAppData = "the data of the app on the source"
+
 func bundleSHA(content string) string {
 	sum := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(sum[:])
+}
+
+// putBlob writes content to the artifact store of the source and gives its sha256.
+func putBlob(t *testing.T, content string) string {
+	t.Helper()
+	sha := bundleSHA(content)
+	blob := filepath.Join(home.ArtifactBlobsDir(), sha[:2], sha)
+	if err := os.MkdirAll(filepath.Dir(blob), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blob, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return sha
 }
 
 // seedBundle gives the source an artifact with two files in one version.
@@ -344,18 +523,52 @@ func (g *moveRig) seedBundle(t *testing.T, now string) {
 		}
 	}
 	for p, content := range bundleBlobs {
-		sha := bundleSHA(content)
-		if _, err := db.Exec(`INSERT INTO artifact_files (artifact_id, n, path, sha256, size_bytes, mime) VALUES ('art_move', 1, ?, ?, ?, 'text/plain')`, p, sha, len(content)); err != nil {
-			t.Fatal(err)
-		}
-		blob := filepath.Join(home.ArtifactBlobsDir(), sha[:2], sha)
-		if err := os.MkdirAll(filepath.Dir(blob), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(blob, []byte(content), 0o600); err != nil {
+		if _, err := db.Exec(`INSERT INTO artifact_files (artifact_id, n, path, sha256, size_bytes, mime) VALUES ('art_move', 1, ?, ?, ?, 'text/plain')`, p, putBlob(t, content), len(content)); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+// seedApp gives the source an app of the workspace: an artifact of kind app
+// with a tool and one version, its apps row with its install made, one
+// activity row, and a file in its data folder. The install folder of the
+// source stays there: the target makes the install again.
+func (g *moveRig) seedApp(t *testing.T, now string) {
+	t.Helper()
+	db := g.srcSt.DB()
+	for _, q := range []string{
+		`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at) VALUES ('art_app', '` + g.wsID + `', 'assistant', 'designs', 'Designs', 'app', 1, '` + now + `', '` + now + `')`,
+		`INSERT INTO artifact_versions (artifact_id, n, size_bytes, origin_kind, created_at, entry, updated_at) VALUES ('art_app', 1, 100, 'user', '` + now + `', 'web/index.html', '` + now + `')`,
+		`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, installed_version, installed_rev, install_error, stopped, manifest_json, created_at, updated_at)
+		 VALUES ('art_app', '` + g.wsID + `', 'designs', 1, 1, 1, 1, '', 0, '` + appToolManifest + `', '` + now + `', '` + now + `')`,
+		`INSERT INTO app_activity (id, artifact_id, kind, actor, text, at) VALUES ('act_move', 'art_app', 'opened', 'owner', 'Opened the app', '` + now + `')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for p, content := range appFiles(appToolManifest, true) {
+		if _, err := db.Exec(`INSERT INTO artifact_files (artifact_id, n, path, sha256, size_bytes, mime) VALUES ('art_app', 1, ?, ?, ?, 'text/plain')`, p, putBlob(t, content), len(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := filepath.Join(home.AppDataDir("art_app"), "app.db")
+	if err := os.MkdirAll(filepath.Dir(data), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(data, []byte(movedAppData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// appStopped reads the stop column of the app of the workspace in a store.
+func appStopped(t *testing.T, st *store.Store) int {
+	t.Helper()
+	var stopped int
+	if err := st.DB().QueryRow(`SELECT stopped FROM apps WHERE artifact_id = 'art_app'`).Scan(&stopped); err != nil {
+		t.Fatal(err)
+	}
+	return stopped
 }
 
 // move starts a move and waits for its last phase.

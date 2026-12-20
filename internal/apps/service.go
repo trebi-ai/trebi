@@ -349,6 +349,80 @@ func (s *Service) Reconcile(ctx context.Context) error {
 	return nil
 }
 
+// Hold stops the services of the apps of a workspace, and keeps them stopped
+// until the result ends the hold. A move calls it before it reads the data
+// folders of the apps: a service writes there. With no supervisor, it stops
+// nothing. Errors: store errors.
+func (s *Service) Hold(ctx context.Context, workspaceID string) (func(), error) {
+	list, err := s.ofWorkspace(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if s.sup == nil {
+		return func() {}, nil
+	}
+	s.sup.Hold(ctx, workspaceID, list)
+	return func() {
+		// The rows can change during the hold: a retired app is stopped now. Each start reads its row again, so the rows of the start of the hold are safe when the read fails.
+		endCtx := context.WithoutCancel(ctx)
+		fresh, err := s.ofWorkspace(endCtx, workspaceID)
+		if err != nil {
+			s.log.WarnContext(endCtx, "app hold end", "workspace_id", workspaceID, "err", err)
+			fresh = list
+		}
+		s.sup.EndHold(endCtx, workspaceID, fresh)
+	}, nil
+}
+
+// Retire marks the apps of a workspace stopped for good: the workspace moved
+// to another machine. The column is that of the stop of a person, so each
+// service also stays stopped after a restart of the daemon. Errors: store
+// errors.
+func (s *Service) Retire(ctx context.Context, workspaceID string) error {
+	list, err := s.ofWorkspace(ctx, workspaceID)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, a := range list {
+		// A deleted app has no row left to stop.
+		if err := s.SetStopped(ctx, a.ArtifactID, true); err != nil && !errors.Is(err, artifacts.ErrNotFound) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Adopt installs the apps of a workspace that moved to this machine. A moved
+// row holds no install, so each app gets its data folder and the install of
+// its saved version. An install failure goes on the row of its app. Errors:
+// store errors.
+func (s *Service) Adopt(ctx context.Context, workspaceID string) error {
+	list, err := s.ofWorkspace(ctx, workspaceID)
+	if err != nil {
+		return err
+	}
+	for _, a := range list {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(home.AppDataDir(a.ArtifactID), 0o700); err != nil {
+			s.log.ErrorContext(ctx, "app data folder", "artifact_id", a.ArtifactID, "err", err)
+		}
+		s.repair(ctx, a)
+	}
+	return nil
+}
+
+// ofWorkspace lists the apps of a workspace, by name.
+func (s *Service) ofWorkspace(ctx context.Context, workspaceID string) ([]App, error) {
+	rows, err := s.st.DB().QueryContext(ctx, appSelect+` WHERE workspace_id=? ORDER BY name`, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return scanApps(rows)
+}
+
 // nameTaken reports whether an app with another artifact id has name.
 func (s *Service) nameTaken(ctx context.Context, artifactID, name string) (bool, error) {
 	var other string

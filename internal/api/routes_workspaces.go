@@ -573,7 +573,9 @@ func (s *Server) handleWorkspaceMoveGet(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleWorkspaceImport restores a workspace that another machine of the
-// account sends (POST /v1/workspaces/{id}/move on that machine).
+// account sends (POST /v1/workspaces/{id}/move on that machine). The rows
+// are in when the apps of the workspace are installed: their install goes on
+// after the call, and a failure of an install goes on the row of its app.
 func (s *Server) handleWorkspaceImport(w http.ResponseWriter, r *http.Request) {
 	if a, ok := tools.ActorFrom(r.Context()); !ok || a.Kind != tools.ActorMobile || !strings.HasPrefix(a.Name, "machine:") {
 		writeForbidden(w, "Only another machine of the account can send a workspace.")
@@ -582,14 +584,23 @@ func (s *Server) handleWorkspaceImport(w http.ResponseWriter, r *http.Request) {
 	res, err := s.moves.Import(r.Context(), r.Body)
 	switch {
 	case err == nil:
-		writeJSON(w, http.StatusOK, res)
 	case errors.Is(err, moves.ErrVersion):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
-	case errors.Is(err, moves.ErrExists), errors.Is(err, moves.ErrNewer), errors.Is(err, moves.ErrNoFolder):
+		return
+	case errors.Is(err, moves.ErrExists), errors.Is(err, moves.ErrNewer), errors.Is(err, moves.ErrNoFolder), errors.Is(err, moves.ErrAppName):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
+		return
 	default:
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
 	}
+	if s.apps != nil {
+		// A store error here does not fail the reply: the workspace is here, and the next start of the daemon installs what is missing.
+		if err := s.apps.Adopt(context.WithoutCancel(r.Context()), res.WorkspaceID); err != nil {
+			s.log.ErrorContext(r.Context(), "workspace.import", "workspace_id", res.WorkspaceID, "err", err)
+		}
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // moveTarget reads the machine field of a workspace move body and puts the

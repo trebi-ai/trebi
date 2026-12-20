@@ -140,6 +140,9 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "artifact_access", where: inArtifact},
 	{name: "app_agents", where: inArtifact},
 	{name: "app_approvals", where: inArtifact},
+	// An app moves with the workspace. Its install is made again on the target, so the install fields start empty.
+	{name: "apps", where: inArtifact, clear: map[string]any{"installed_version": 0, "installed_rev": 0, "install_error": ""}},
+	{name: "app_activity", where: inArtifact},
 	{name: "artifact_records", where: inArtifact},
 	{name: "artifact_comments", where: inArtifact},
 	{name: "artifact_ask_usage", where: inArtifact},
@@ -188,8 +191,6 @@ var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written in
 	{"mobile_clients", "phones pair with one machine"},
 	{"cloud_link", "the cloud link of the source machine"},
 	{"artifact_shares", "a share is a copy that the cloud link of the source machine made"},
-	{"apps", "the install of an app is per machine; the next save of the app makes the row again"},
-	{"app_activity", "the activity of an app is per machine, as its apps row"},
 	{"share_passwords", "saved passwords are per machine, and the cloud keeps one row per machine"},
 	{"cloud_cursors", "the cloud link of the source machine"},
 	{"system_flags", "store bookkeeping"},
@@ -205,7 +206,8 @@ var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written in
 }
 
 // homeDirs are the folders of the Trebi home that an archive can write,
-// relative to the home.
+// relative to the home. The apps folder is last: an archive writes the data
+// folder of an app there, and no install folder (appData).
 func homeDirs() []string {
 	rel := func(p string) string {
 		r, err := filepath.Rel(home.Base(), p)
@@ -214,7 +216,15 @@ func homeDirs() []string {
 		}
 		return filepath.ToSlash(r)
 	}
-	return []string{rel(home.RunsLogDir()), rel(home.RunsDir()), rel(home.RequestsDir()), rel(home.UploadsDir()), rel(home.ArtifactBlobsDir())}
+	return []string{rel(home.RunsLogDir()), rel(home.RunsDir()), rel(home.RequestsDir()), rel(home.UploadsDir()), rel(home.ArtifactBlobsDir()), rel(home.AppsDir())}
+}
+
+// appData reports if rel, a path under the apps folder, is the data folder of
+// an app or a path under it: <id>/data or <id>/data/…. An install folder, a
+// log, or the record of a process stays on the source machine.
+func appData(rel string) bool {
+	id, rest, ok := strings.Cut(rel, "/")
+	return ok && id != "" && !strings.HasPrefix(id, ".") && (rest == "data" || strings.HasPrefix(rest, "data/"))
 }
 
 var secretRefRE = regexp.MustCompile(`secret:([A-Za-z0-9_][A-Za-z0-9_.@-]{0,127})`)
@@ -449,7 +459,7 @@ func (p packer) files(wsPath string, dumps []dumped) ([]entry, error) { //nolint
 		})
 	}
 	dirs := homeDirs()
-	logs, runDirs, reqs, uploads, blobs := dirs[0], dirs[1], dirs[2], dirs[3], dirs[4]
+	logs, runDirs, reqs, uploads, blobs, apps := dirs[0], dirs[1], dirs[2], dirs[3], dirs[4], dirs[5]
 	ws := dumps[0].rows
 	if len(ws) == 1 {
 		if id, _ := ws[0]["id"].(string); id != "" {
@@ -474,6 +484,10 @@ func (p packer) files(wsPath string, dumps []dumped) ([]entry, error) { //nolint
 			case "requests":
 				if id, _ := r["id"].(string); id != "" {
 					err = add(path.Join(reqs, id))
+				}
+			case "apps":
+				if id := str(r["artifact_id"]); id != "" {
+					err = add(path.Join(apps, id, "data"))
 				}
 			case "artifact_files":
 				shas[str(r["sha256"])] = true
@@ -611,6 +625,8 @@ var (
 	ErrVersion  = errors.New("the move archive is not valid")
 	ErrNewer    = errors.New("the other machine runs a newer Trebi; update Trebi on this machine first")
 	ErrNoFolder = errors.New("set a folder for new workspaces on this machine first")
+	// ErrAppName names an app of the archive whose name another app has here. The name of an app is unique on a machine.
+	ErrAppName = errors.New("an app with this name is on this machine")
 )
 
 func (u *unpacker) restore(ctx context.Context, r io.Reader, failAt string) (res *ImportResult, err error) { //nolint:gocyclo,funlen // one read of the tar in its fixed order; undo covers every step
@@ -727,6 +743,9 @@ func (u *unpacker) restore(ctx context.Context, r io.Reader, failAt string) (res
 	}
 	rw := rewriter{{m.Workspace.Path, u.dest}, {m.Home, u.home}}
 	ws := rows["workspaces"][0]
+	if err := u.freeAppNames(ctx, rows["apps"]); err != nil {
+		return nil, err
+	}
 	if err := u.insert(ctx, m, ws, rows, rw, res); err != nil {
 		return nil, err
 	}
@@ -749,6 +768,20 @@ func upgradeArtifactRows(rows map[string][]map[string]any) {
 		})
 		v["entry"], v["updated_at"] = v["file_name"], v["created_at"]
 	}
+}
+
+// freeAppNames refuses the apps of the archive whose name is on this machine already.
+func (u *unpacker) freeAppNames(ctx context.Context, apps []map[string]any) error {
+	for _, r := range apps {
+		var have string
+		switch err := u.st.DB().QueryRowContext(ctx, `SELECT artifact_id FROM apps WHERE name = ?`, str(r["name"])).Scan(&have); {
+		case err == nil:
+			return fmt.Errorf("%w: %s", ErrAppName, str(r["name"]))
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		}
+	}
+	return nil
 }
 
 func (u *unpacker) insert(ctx context.Context, m Manifest, ws map[string]any, rows map[string][]map[string]any, rw rewriter, res *ImportResult) error {
@@ -991,11 +1024,14 @@ func (u *unpacker) writeFile(r io.Reader, h *tar.Header, root, rel string, track
 func (u *unpacker) writeHome(r io.Reader, h *tar.Header) error {
 	rel := strings.TrimPrefix(h.Name, "home/")
 	ok := false
-	for _, d := range homeDirs() {
-		if strings.HasPrefix(rel, d+"/") {
-			ok = true
-			break
+	dirs := homeDirs()
+	for i, d := range dirs {
+		if !strings.HasPrefix(rel, d+"/") {
+			continue
 		}
+		// The apps folder is last: an archive writes the data folder of an app there only.
+		ok = i < len(dirs)-1 || appData(strings.TrimPrefix(rel, d+"/"))
+		break
 	}
 	if !ok || h.Typeflag == tar.TypeSymlink {
 		return fmt.Errorf("%w: home path %q", ErrVersion, rel)

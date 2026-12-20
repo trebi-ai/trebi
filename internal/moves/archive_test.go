@@ -1,13 +1,19 @@
 package moves
 
 import (
+	"archive/tar"
 	"context"
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 // TestEveryTableHasAMoveRule fails when a new table is neither moved nor
@@ -169,14 +175,166 @@ func TestMoveSkipsInstalledTemplates(t *testing.T) {
 	}
 }
 
+// TestMoveCarriesApps: an app moves with its workspace, with its activity.
+// The install is made again on the target, so the install fields start
+// empty. The stop of a person moves.
+func TestMoveCarriesApps(t *testing.T) {
+	src, dst := openMoveStore(t), openMoveStore(t)
+	for _, q := range []string{
+		`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at) VALUES ('art_a', 'w1', 'assistant', 'notes', 'Notes', 'app', 2, 't', 't')`,
+		`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at) VALUES ('art_b', 'w2', 'assistant', 'other', 'Other', 'app', 1, 't', 't')`,
+		`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, installed_version, installed_rev, install_error, stopped, manifest_json, created_at, updated_at)
+		 VALUES ('art_a', 'w1', 'notes', 2, 5, 2, 4, 'uv sync failed', 1, '{}', 't', 't')`,
+		`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, installed_version, installed_rev, install_error, stopped, manifest_json, created_at, updated_at)
+		 VALUES ('art_b', 'w2', 'other', 1, 1, 1, 1, '', 0, '{}', 't', 't')`,
+		`INSERT INTO app_activity (id, artifact_id, kind, actor, text, at) VALUES ('act_a', 'art_a', 'opened', 'owner', 'Opened the app', 't')`,
+		`INSERT INTO app_activity (id, artifact_id, kind, actor, text, at) VALUES ('act_b', 'art_b', 'opened', 'owner', 'Opened the app', 't')`,
+	} {
+		if _, err := src.DB().Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	// The rows go in the order of the tables: an app has a key to its artifact.
+	copyTable(t, src, dst, "artifacts", "w1")
+	if n := copyTable(t, src, dst, "apps", "w1"); n != 1 {
+		t.Fatalf("moved %d apps, want 1", n)
+	}
+	var ver, rev, installed, installedRev, stopped int
+	var name, installErr string
+	if err := dst.DB().QueryRow(`SELECT name, version, rev, installed_version, installed_rev, install_error, stopped FROM apps WHERE artifact_id = 'art_a'`).
+		Scan(&name, &ver, &rev, &installed, &installedRev, &installErr, &stopped); err != nil || name != "notes" || ver != 2 || rev != 5 ||
+		installed != 0 || installedRev != 0 || installErr != "" || stopped != 1 {
+		t.Fatalf("the moved app: %s %d %d %d %d %q %d (err %v)", name, ver, rev, installed, installedRev, installErr, stopped, err)
+	}
+	if n := countRows(t, dst, `SELECT COUNT(*) FROM apps`); n != 1 {
+		t.Fatalf("an app of another workspace moved: %d rows", n)
+	}
+	if n := copyTable(t, src, dst, "app_activity", "w1"); n != 1 {
+		t.Fatalf("moved %d activity rows, want 1", n)
+	}
+	if n := countRows(t, dst, `SELECT COUNT(*) FROM app_activity`); n != 1 {
+		t.Fatalf("the activity of another workspace moved: %d rows", n)
+	}
+}
+
+// TestMoveRefusesAppName: the name of an app is unique on a machine, so a
+// name that is on the target already refuses the restore.
+func TestMoveRefusesAppName(t *testing.T) {
+	dst := openMoveStore(t)
+	for _, q := range []string{
+		`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at) VALUES ('art_here', 'w9', 'assistant', 'notes', 'Notes', 'app', 1, 't', 't')`,
+		`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, manifest_json, created_at, updated_at) VALUES ('art_here', 'w9', 'notes', 1, 1, '{}', 't', 't')`,
+	} {
+		if _, err := dst.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u := &unpacker{st: dst, home: t.TempDir()}
+	ctx := context.Background()
+	if err := u.freeAppNames(ctx, []map[string]any{{"name": "free"}, {"name": ""}}); err != nil {
+		t.Fatalf("names that are free: %v", err)
+	}
+	err := u.freeAppNames(ctx, []map[string]any{{"name": "free"}, {"name": "notes"}})
+	if !errors.Is(err, ErrAppName) || !strings.Contains(err.Error(), "notes") {
+		t.Fatalf("a name that is on the machine: %v, want ErrAppName with the name", err)
+	}
+}
+
+// TestMoveCarriesAppData: the archive holds the data folder of each app of
+// the workspace. An install folder, a log, and the data of another app stay.
+func TestMoveCarriesAppData(t *testing.T) {
+	for _, p := range []string{
+		filepath.Join(home.AppDataDir("art_a"), "x.db"),
+		filepath.Join(home.AppDataDir("art_a"), "designs", "a.step"),
+		filepath.Join(home.AppVersionDir("art_a", 2), "main.py"),
+		home.AppLogPath("art_a"),
+		filepath.Join(home.AppDataDir("art_b"), "x.db"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := packer{home: home.Base()}
+	dumps := []dumped{
+		{name: "workspaces", rows: []map[string]any{{"id": "w1"}}},
+		{name: "apps", rows: []map[string]any{{"artifact_id": "art_a"}}},
+	}
+	entries, err := p.files(t.TempDir(), dumps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.name)
+	}
+	want := []string{"home/apps/art_a/data", "home/apps/art_a/data/designs", "home/apps/art_a/data/designs/a.step", "home/apps/art_a/data/x.db"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the archive holds %v, want %v", got, want)
+	}
+}
+
+// TestWriteHomeRefusesAppInstall: under the apps folder, an archive writes
+// the data folder of an app only. An install folder is of the source machine.
+func TestWriteHomeRefusesAppInstall(t *testing.T) {
+	u := &unpacker{home: t.TempDir()}
+	for _, c := range []struct {
+		name string
+		kind byte
+		ok   bool
+	}{
+		{"home/apps/art_a/data", tar.TypeDir, true},
+		{"home/apps/art_a/data/x.db", tar.TypeReg, true},
+		{"home/apps/art_a/data/designs/a.step", tar.TypeReg, true},
+		{"home/apps/art_a", tar.TypeDir, false},
+		{"home/apps/art_a/v1/x", tar.TypeReg, false},
+		{"home/apps/art_a/tmp/x", tar.TypeReg, false},
+		{"home/apps/art_a/logs/service.jsonl", tar.TypeReg, false},
+		{"home/apps/art_a/process.json", tar.TypeReg, false},
+		{"home/apps/.staging/s1/data/x", tar.TypeReg, false},
+		{"home/apps/art_a/database/x", tar.TypeReg, false},
+		{"home/apps/art_a/data/link", tar.TypeSymlink, false},
+		{"home/logs/runs/r1.log", tar.TypeReg, true},
+	} {
+		h := &tar.Header{Name: c.name, Typeflag: c.kind, Mode: 0o600, Linkname: "/elsewhere"}
+		err := u.writeHome(strings.NewReader("x"), h)
+		switch {
+		case c.ok && err != nil:
+			t.Errorf("%s: %v, want no error", c.name, err)
+		case !c.ok && !errors.Is(err, ErrVersion):
+			t.Errorf("%s: %v, want ErrVersion", c.name, err)
+		}
+	}
+	for _, p := range []string{filepath.Join(u.home, "apps", "art_a", "v1"), filepath.Join(u.home, "apps", ".staging")} {
+		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the archive wrote %s: %v", p, err)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(u.home, "apps", "art_a", "data", "x.db")); err != nil || string(b) != "x" {
+		t.Fatalf("the data file on the target: %q %v", b, err)
+	}
+}
+
 func openMoveStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
 	return st
+}
+
+// countRows counts the rows that a query gives.
+func countRows(t *testing.T, st *store.Store, q string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := st.DB().QueryRow(q, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 func specOf(t *testing.T, name string) tableSpec {
