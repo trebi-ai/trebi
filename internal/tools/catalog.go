@@ -3267,6 +3267,32 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					map[string]any{"type": "choose", "title": "Which release?", "options": []any{map[string]any{"id": "v1", "label": "v0.14"}}, "multi": true},
 					map[string]any{"type": "form", "title": "Ship details", "schema": map[string]any{"properties": map[string]any{"tag": map[string]any{"type": "string"}}}},
 				}},
+				{"forms": []any{map[string]any{
+					"type": "review", "title": "Reply to Scott Lee", "draft": map[string]any{"format": "markdown", "text": "Hi Scott,\n\nTwo things cause this error."},
+					"actions": []any{
+						map[string]any{"id": "draft", "label": "Save as draft", "default": true,
+							"call": map[string]any{"connection": "gmail", "operation": "reply", "input": map[string]any{"id": "INBOX:4812", "html": "{{html}}"}}},
+						map[string]any{"id": "send", "label": "Send now", "detail": "Sends at once from your Gmail",
+							"call": map[string]any{"connection": "gmail", "operation": "reply_send", "thread": "RE: Sling CLI",
+								"input": map[string]any{"id": "INBOX:4812", "to": []any{"support@example.com"}, "html": "{{html}"}}},
+						map[string]any{"id": "discard", "label": "Discard"},
+					},
+				}}},
+				{"forms": []any{map[string]any{
+					"type": "choose", "title": "Pick the mails to send", "multi": true,
+					"actions": []any{
+						map[string]any{"id": "send", "label": "Send now", "default": true},
+						map[string]any{"id": "draft", "label": "Save as drafts"},
+					},
+					"options": []any{map[string]any{
+						"id": "m1", "label": "Ana Souza", "detail": "ana@example.com", "group": "First mail",
+						"draft": map[string]any{"format": "markdown", "text": "Hi Ana,\n\nI saw your talk."},
+						"calls": map[string]any{
+							"send":  map[string]any{"connection": "gmail-2", "operation": "send", "input": map[string]any{"to": []any{"ana@example.com"}, "subject": "Sling and your data team", "html": "{{html}}"}},
+							"draft": map[string]any{"connection": "gmail-2", "operation": "draft", "input": map[string]any{"to": []any{"ana@example.com"}, "subject": "Sling and your data team", "html": "{{html}"}},
+						},
+					}},
+				}}},
 			}, buildRequestCreate),
 			"get": idReq("GET /v1/requests/{id}", "id", "01JB8ABC", request.BuildRequestGet),
 			"list": act("GET /v1/requests", Input{}, func(in Input) (request.HTTPRequest, error) {
@@ -3296,7 +3322,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			}), false),
 			"answer": act("POST /v1/requests/{id}/answer", Input{
 				"id": "01JB8ABC", "if_match": "3",
-				"forms": []any{map[string]any{"idx": float64(0), "decision": "approve", "note": "Ship it."}},
+				"forms": []any{map[string]any{"idx": float64(0), "decision": "approve", "action": "send", "note": "Ship it."}},
 			}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
 				if err != nil {
