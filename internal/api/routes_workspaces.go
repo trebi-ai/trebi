@@ -261,7 +261,7 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
-	if body.People != nil && !peoplePatch(w, r, &p, body.People) {
+	if body.People != nil && !s.peoplePatch(w, r, &p, body.People) {
 		return
 	}
 	if body.Name == nil && body.Handle == nil && body.GitEnabled == nil && body.Alerts == nil && body.Notify == nil &&
@@ -314,7 +314,7 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 // handleWorkspacePersonPatch changes the role or the ids of one person and
 // answers with the person. The workspace is an id or a name.
 func (s *Server) handleWorkspacePersonPatch(w http.ResponseWriter, r *http.Request) {
-	if !peopleGate(w, r) {
+	if !s.peopleGate(w, r) {
 		return
 	}
 	var body request.PersonPatch
@@ -356,24 +356,42 @@ func writeAdminsGone(w http.ResponseWriter) {
 }
 
 // peopleGate refuses a caller that may not change the people of a
-// workspace: a run gets 403, and the assistant needs confirm=1, because the
-// people decide which chats each session can read. It writes the refusal
-// and returns false.
-func peopleGate(w http.ResponseWriter, r *http.Request) bool {
+// workspace: a run gets 403, the assistant needs confirm=1, because the
+// people decide which chats each session can read, and the phone of a person
+// who is not an admin of the workspace gets 403. Another machine of the
+// account has no person and keeps its access. It writes the refusal and
+// returns false.
+func (s *Server) peopleGate(w http.ResponseWriter, r *http.Request) bool {
 	if rejectAnyRunToken(w, r, "change the people of the household") {
 		return false
 	}
-	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind == "assistant" && !confirmed(r) {
+	a, ok := tools.ActorFrom(r.Context())
+	if !ok {
+		return true
+	}
+	if a.Kind == "assistant" && !confirmed(r) {
 		writeConfirmRequired(w, "changes the people of the household; this changes which chats each session can read")
+		return false
+	}
+	if a.Kind == tools.ActorMobile && a.Person != "" && !s.workspaceAdmin(r, a.Person) {
+		writeForbidden(w, "Only the phone of an admin of this workspace can change the people.")
 		return false
 	}
 	return true
 }
 
+// workspaceAdmin reports whether a person has the admin role in the
+// workspace of the path. A workspace that is not there, or a person that the
+// workspace does not hold, gives false.
+func (s *Server) workspaceAdmin(r *http.Request, person string) bool {
+	role, found, err := s.ws.Role(r.Context(), s.workspaceID(r.Context(), r.PathValue("id")), person)
+	return err == nil && found && role == audience.RoleAdmin
+}
+
 // peoplePatch decodes the people of a workspace patch into p, behind the
 // people gate. It writes the refusal and returns false.
-func peoplePatch(w http.ResponseWriter, r *http.Request, p *workspaces.Patch, raw json.RawMessage) bool {
-	if !peopleGate(w, r) {
+func (s *Server) peoplePatch(w http.ResponseWriter, r *http.Request, p *workspaces.Patch, raw json.RawMessage) bool {
+	if !s.peopleGate(w, r) {
 		return false
 	}
 	var list []audience.Person

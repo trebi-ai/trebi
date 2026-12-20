@@ -32,7 +32,8 @@ const (
 	testHost   = "127.0.0.1:43123"
 )
 
-// fakeBook is an in-memory KeyBook.
+// fakeBook is an in-memory KeyBook. person is the person of each client
+// that redeems.
 type fakeBook struct {
 	mu       sync.Mutex
 	offers   map[string][]byte
@@ -40,6 +41,7 @@ type fakeBook struct {
 	redeemed int
 	seen     int
 	revoked  []string
+	person   string
 }
 
 func (b *fakeBook) Lookup(pub []byte) (mobile.Client, bool) {
@@ -64,7 +66,7 @@ func (b *fakeBook) Redeem(_ context.Context, offerID string, in mobile.Enrollmen
 	}
 	delete(b.offers, offerID)
 	c := mobile.Client{ID: "local-" + in.CloudClientID, CloudClientID: in.CloudClientID, Name: in.Name, Platform: in.Platform,
-		PublicKey: in.PublicKey, PSK: psk, Scope: mobile.ScopeFull}
+		PublicKey: in.PublicKey, PSK: psk, Scope: mobile.ScopeFull, Person: b.person}
 	b.clients[string(in.PublicKey)] = c
 	b.redeemed++
 	return c, nil
@@ -340,6 +342,48 @@ func TestSessionServesRoot(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != 200 || !strings.Contains(string(b), "<title>Trebi</title>") {
 		t.Fatalf("index = %d %q", resp.StatusCode, b)
+	}
+}
+
+// TestHubActorPerson: the actor of a phone session carries the person of the
+// phone, and the actor of a machine session carries none.
+func TestHubActorPerson(t *testing.T) {
+	t.Parallel()
+	var actor atomic.Value
+	m := http.NewServeMux()
+	m.HandleFunc("GET /v1/system/health", func(w http.ResponseWriter, r *http.Request) {
+		a, _ := tools.ActorFrom(r.Context())
+		actor.Store(a)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	r := newRig(t, m)
+	// The book holds a person also for the machine: the hub keeps it off the actor.
+	r.book.person = "Fritz"
+	health := func(p *phone) tools.Actor {
+		t.Helper()
+		resp, err := p.http(t).Get("http://" + testHost + "/v1/system/health")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("health = %d", resp.StatusCode)
+		}
+		a, _ := actor.Load().(tools.Actor)
+		return a
+	}
+
+	_, _, phone := r.pair(t, "cloud-phone")
+	if a := health(phone); a.Kind != tools.ActorMobile || a.Name != "mobile:Test iPad" || a.Person != "Fritz" {
+		t.Fatalf("phone actor = %+v", a)
+	}
+	machine, err := r.dial(t, dialOpts{key: newKey(t), cloudID: "cloud-machine", offer: "offer-machine", psk: r.offer("offer-machine"),
+		platform: mobile.PlatformMachine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := health(machine); a.Kind != tools.ActorMobile || a.Name != "machine:Test iPad" || a.Person != "" {
+		t.Fatalf("machine actor = %+v", a)
 	}
 }
 

@@ -633,6 +633,32 @@ func (s *Service) UpdatePerson(ctx context.Context, workspaceID, name string, p 
 	return ws.People[i], nil
 }
 
+// PersonKnown reports whether a workspace holds a person with that name.
+// Case does not matter.
+func (s *Service) PersonKnown(ctx context.Context, name string) (bool, error) {
+	list, err := s.List(ctx)
+	if err != nil {
+		return false, err
+	}
+	for i := range list {
+		if _, ok := audience.NewPeople(list[i].People, nil).Lookup(name); ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// Role gives the role of a person of a workspace. found is false when the
+// workspace holds no person with that name. Case does not matter.
+func (s *Service) Role(ctx context.Context, workspaceID, name string) (audience.Role, bool, error) {
+	ws, err := s.Get(ctx, workspaceID)
+	if err != nil {
+		return "", false, err
+	}
+	p, ok := audience.NewPeople(ws.People, nil).Lookup(name)
+	return p.Role, ok, nil
+}
+
 // HasAddress reports whether the workspace has an email address.
 func (s *Service) HasAddress(ctx context.Context, id string) (bool, error) {
 	var has bool

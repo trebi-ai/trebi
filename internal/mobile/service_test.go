@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -65,6 +66,18 @@ func (f *fakeSessions) Connected(string) bool { return true }
 
 func (f *fakeSessions) DirectError() error { return nil }
 
+// fakePeople knows a fixed set of names, with no regard for case.
+type fakePeople struct{ known []string }
+
+func (p fakePeople) PersonKnown(_ context.Context, name string) (bool, error) {
+	for _, k := range p.known {
+		if strings.EqualFold(k, name) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func TestPairOfferLifecycle(t *testing.T) {
 	svc, cloud, st := newTestService(t)
 	ctx := context.Background()
@@ -94,7 +107,7 @@ func TestPairOfferLifecycle(t *testing.T) {
 	}
 
 	// Uses: a 2-use offer allows two redeems.
-	two, err := svc.Pair(ctx, PairInput{Uses: 2, Name: "Lab tablet"})
+	two, err := svc.Pair(ctx, PairInput{Uses: 2, Name: "Lab tablet", Person: "Fritz"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +154,7 @@ func TestPairOfferLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := New(st, cloud).OfferPSK(live.ID); ok {
+	if _, ok := New(st, cloud, nil).OfferPSK(live.ID); ok {
 		t.Fatal("offer survived a restart")
 	}
 
@@ -171,7 +184,7 @@ func TestRemoveOrder(t *testing.T) {
 	svc.WithSessions(hub)
 	cloud.revokeErr = errors.New("cloud down")
 
-	o, err := svc.Pair(ctx, PairInput{})
+	o, err := svc.Pair(ctx, PairInput{Person: "Fritz"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +225,7 @@ func TestRemoveOrder(t *testing.T) {
 	}
 
 	// A cloud revoke removes locally with no cloud call.
-	o, _ = svc.Pair(ctx, PairInput{})
+	o, _ = svc.Pair(ctx, PairInput{Person: "Fritz"})
 	c2, err := svc.Redeem(ctx, o.ID, enroll("cloud-2"), bytes.Repeat([]byte{8}, 32))
 	if err != nil {
 		t.Fatal(err)
@@ -231,7 +244,7 @@ func TestUpdateScope(t *testing.T) {
 	ctx := context.Background()
 	hub := &fakeSessions{}
 	svc.WithSessions(hub)
-	o, _ := svc.Pair(ctx, PairInput{})
+	o, _ := svc.Pair(ctx, PairInput{Person: "Fritz"})
 	c, err := svc.Redeem(ctx, o.ID, enroll("cloud-1"), bytes.Repeat([]byte{7}, 32))
 	if err != nil {
 		t.Fatal(err)
@@ -255,13 +268,175 @@ func TestUpdateScope(t *testing.T) {
 	}
 }
 
+// TestPairPersonUnknown: the person of a link must be in a workspace. No
+// person is allowed, because a link for another machine has none.
+func TestPairPersonUnknown(t *testing.T) {
+	svc, _, _ := newTestService(t)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		person string
+		want   error
+	}{
+		{"", nil},
+		{"Fritz", nil},
+		{" fritz ", nil},
+		{"Nobody", ErrPersonUnknown},
+	} {
+		o, err := svc.Pair(ctx, PairInput{Person: tc.person})
+		if !errors.Is(err, tc.want) {
+			t.Errorf("pair with %q: %v, want %v", tc.person, err, tc.want)
+			continue
+		}
+		if err == nil && o.Person != strings.TrimSpace(tc.person) {
+			t.Errorf("offer person = %q, want %q", o.Person, strings.TrimSpace(tc.person))
+		}
+	}
+}
+
+// TestRedeemPerson: a phone needs the person of its link and another machine
+// needs none. A refused client keeps its use of the link.
+func TestRedeemPerson(t *testing.T) {
+	for _, tc := range []struct {
+		name, person, platform string
+		wantErr                error
+		wantPerson             string
+	}{
+		{"ios with no person", "", PlatformIOS, ErrPersonRequired, ""},
+		{"android with a person", "Fritz", PlatformAndroid, nil, "Fritz"},
+		{"machine with no person", "", PlatformMachine, nil, ""},
+		{"machine with a person", "Fritz", PlatformMachine, ErrValidation, ""},
+		{"platform that is not known", "Fritz", "watch", ErrValidation, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _, _ := newTestService(t)
+			ctx := context.Background()
+			o, err := svc.Pair(ctx, PairInput{Person: tc.person})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := Enrollment{CloudClientID: "cloud-1", Name: "Pixel", Platform: tc.platform, PublicKey: bytes.Repeat([]byte{7}, 32)}
+			c, err := svc.Redeem(ctx, o.ID, in, bytes.Repeat([]byte{9}, 32))
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("redeem: %v, want %v", err, tc.wantErr)
+			}
+			if err != nil {
+				if _, ok := svc.OfferPSK(o.ID); !ok {
+					t.Fatal("the refusal spent the one use of the link")
+				}
+				return
+			}
+			got, err := svc.Get(ctx, c.ID)
+			if err != nil || c.Person != tc.wantPerson || got.Person != tc.wantPerson {
+				t.Fatalf("person: client %q, stored %q (err %v), want %q", c.Person, got.Person, err, tc.wantPerson)
+			}
+		})
+	}
+}
+
+// TestUpdatePerson: a phone gets a person that a workspace holds, a new
+// person ends its sessions, and another machine refuses one.
+func TestUpdatePerson(t *testing.T) {
+	svc, _, st := newTestService(t)
+	ctx := context.Background()
+	hub := &fakeSessions{}
+	svc.WithSessions(hub)
+	pair := func(person, cloudID, platform string) Client {
+		t.Helper()
+		o, err := svc.Pair(ctx, PairInput{Person: person})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := svc.Redeem(ctx, o.ID, enrollAs(cloudID, platform), bytes.Repeat([]byte{7}, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	phone := pair("Fritz", "c-phone-1", PlatformIOS)
+	machine := pair("", "c-mac-2", PlatformMachine)
+
+	emma := "Emma"
+	got, err := svc.Update(ctx, phone.ID, UpdateInput{Person: &emma})
+	if err != nil || got.Person != "Emma" {
+		t.Fatalf("set: %+v %v", got, err)
+	}
+	looked, ok := svc.Lookup(phone.PublicKey)
+	if !ok || looked.Person != "Emma" {
+		t.Fatalf("lookup: %+v %v", looked, ok)
+	}
+	if len(hub.closed) != 1 || hub.closed[0] != phone.ID+":scope_changed" {
+		t.Fatalf("a new person must end the sessions: %v", hub.closed)
+	}
+	if got, err = svc.Update(ctx, phone.ID, UpdateInput{Person: &emma}); err != nil || len(hub.closed) != 1 {
+		t.Fatalf("the same person again: %+v %v closed=%v", got, err, hub.closed)
+	}
+	for _, tc := range []struct {
+		name, id, person string
+		want             error
+	}{
+		{"unknown person", phone.ID, "Nobody", ErrPersonUnknown},
+		{"no person", phone.ID, "", ErrPersonRequired},
+		{"a machine with a person", machine.ID, "Fritz", ErrValidation},
+	} {
+		if _, err := svc.Update(ctx, tc.id, UpdateInput{Person: &tc.person}); !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
+		}
+	}
+	if got, err := svc.Get(ctx, phone.ID); err != nil || got.Person != "Emma" {
+		t.Fatalf("a refused change moved the person: %+v %v", got, err)
+	}
+	none := ""
+	if got, err := svc.Update(ctx, machine.ID, UpdateInput{Person: &none}); err != nil || got.Person != "" || len(hub.closed) != 1 {
+		t.Fatalf("a machine with no person: %+v %v closed=%v", got, err, hub.closed)
+	}
+	if n := busCount(t, st, "mobile.updated"); n != 3 {
+		t.Fatalf("mobile.updated = %d", n)
+	}
+}
+
+// TestForPerson: the phones of a person, with no regard for case. Another
+// machine is never in the list.
+func TestForPerson(t *testing.T) {
+	svc, _, _ := newTestService(t)
+	ctx := context.Background()
+	for _, c := range []struct{ person, cloudID, platform string }{
+		{"Fritz", "c1", PlatformIOS},
+		{"FRITZ", "c2", PlatformAndroid},
+		{"Emma", "c3", PlatformIOS},
+		{"", "c4", PlatformMachine},
+	} {
+		o, err := svc.Pair(ctx, PairInput{Person: c.person})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Redeem(ctx, o.ID, enrollAs(c.cloudID, c.platform), bytes.Repeat([]byte{7}, 32)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := svc.ForPerson(ctx, " fritz ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var clouds []string
+	for _, c := range got {
+		clouds = append(clouds, c.CloudClientID)
+	}
+	slices.Sort(clouds)
+	if !slices.Equal(clouds, []string{"c1", "c2"}) {
+		t.Fatalf("phones of Fritz: %v", clouds)
+	}
+	if got, err = svc.ForPerson(ctx, "Nobody"); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("phones of Nobody: %v %v", got, err)
+	}
+}
+
 // TestPSKNeverServed: the JSON of phones and offers, and the bus rows,
 // hold no psk and no key bytes.
 func TestPSKNeverServed(t *testing.T) {
 	svc, _, st := newTestService(t)
 	ctx := context.Background()
 	svc.WithSessions(&fakeSessions{})
-	o, err := svc.Pair(ctx, PairInput{})
+	o, err := svc.Pair(ctx, PairInput{Person: "Fritz"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +480,7 @@ func TestPSKNeverServed(t *testing.T) {
 		}
 	}
 	// The static key persists as a 0600 secret and loads again.
-	again, err := New(st, &fakeCloud{}).StaticKey()
+	again, err := New(st, &fakeCloud{}, nil).StaticKey()
 	if err != nil || !bytes.Equal(again.Public, key.Public) {
 		t.Fatalf("static key reload: %v", err)
 	}
@@ -403,7 +578,7 @@ func newTestService(t *testing.T) (*Service, *fakeCloud, *store.Store) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	cloud := &fakeCloud{target: Target{APIHost: "api.trebi.ai", DeviceID: "dev-1", Machine: "Fritz Mac", Linked: true, RemoteAccess: true, MobileOn: true}}
-	return New(st, cloud), cloud, st
+	return New(st, cloud, &fakePeople{known: []string{"Fritz", "Emma"}}), cloud, st
 }
 
 func busCount(t *testing.T, st *store.Store, topic string) int {
@@ -416,6 +591,11 @@ func busCount(t *testing.T, st *store.Store, topic string) int {
 }
 
 func enroll(cloudID string) Enrollment {
+	return enrollAs(cloudID, PlatformIOS)
+}
+
+// enrollAs is enroll for another platform.
+func enrollAs(cloudID, platform string) Enrollment {
 	pub := bytes.Repeat([]byte{cloudID[len(cloudID)-1]}, 32)
-	return Enrollment{CloudClientID: cloudID, Name: "Fritz's iPad", Platform: PlatformIOS, PublicKey: pub}
+	return Enrollment{CloudClientID: cloudID, Name: "Fritz's iPad", Platform: platform, PublicKey: pub}
 }

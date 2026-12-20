@@ -2109,10 +2109,12 @@ func BuildHookDelete(id string, confirm bool) HTTPRequest {
 }
 
 // MobilePair holds the optional pairing values. Zero means the default.
+// Person names who uses the phone; a link for another machine leaves it.
 type MobilePair struct {
-	Name string
-	TTL  string // Go duration, for example 10m
-	Uses int
+	Name   string
+	Person string
+	TTL    string // Go duration, for example 10m
+	Uses   int
 }
 
 // BuildMobilePair builds POST /v1/mobile/pairings.
@@ -2120,6 +2122,9 @@ func BuildMobilePair(p MobilePair) HTTPRequest {
 	body := map[string]any{}
 	if p.Name != "" {
 		body["name"] = p.Name
+	}
+	if p.Person != "" {
+		body["person"] = p.Person
 	}
 	if p.TTL != "" {
 		body["ttl"] = p.TTL
@@ -2338,13 +2343,16 @@ func BuildToolEnvRemove(name, key string) HTTPRequest {
 func BuildMobileClientsPath() string { return "/v1/mobile/clients" }
 
 // BuildMobileUpdate builds PATCH /v1/mobile/clients/{id}. A nil field stays.
-func BuildMobileUpdate(id string, name, scope *string) HTTPRequest {
+func BuildMobileUpdate(id string, name, scope, person *string) HTTPRequest {
 	body := map[string]any{}
 	if name != nil {
 		body["name"] = *name
 	}
 	if scope != nil {
 		body["scope"] = *scope
+	}
+	if person != nil {
+		body["person"] = *person
 	}
 	return HTTPRequest{Method: "PATCH", Path: "/v1/mobile/clients/" + url.PathEscape(id), Body: body}
 }

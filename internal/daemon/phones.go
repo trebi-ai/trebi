@@ -33,7 +33,7 @@ func (c *ControlPlane) StartPhones(root http.Handler, pc PhoneCloud) error {
 	if pc == nil {
 		pc = cloudPhones{cl: c.Cloud}
 	}
-	c.Mobile = mobile.New(c.Store, pc)
+	c.Mobile = mobile.New(c.Store, pc, c.Workspaces)
 	key, err := c.Mobile.StaticKey()
 	if err != nil {
 		return fmt.Errorf("phones: %w", err)

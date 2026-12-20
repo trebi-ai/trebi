@@ -412,9 +412,9 @@ func (s *session) run(ctx context.Context) {
 	s.mux = mux
 	s.mu.Unlock()
 
-	actor := tools.Actor{Kind: tools.ActorMobile, Name: "mobile:" + c.Name, Scopes: []string{c.Scope}}
+	actor := tools.Actor{Kind: tools.ActorMobile, Name: "mobile:" + c.Name, Scopes: []string{c.Scope}, Person: c.Person}
 	if c.Platform == mobile.PlatformMachine {
-		actor.Name = "machine:" + c.Name
+		actor.Name, actor.Person = "machine:"+c.Name, ""
 	}
 	srv := &http.Server{
 		Handler:           mobileHandler(h.root, actor, c.Platform == mobile.PlatformMachine),

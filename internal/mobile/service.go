@@ -58,20 +58,26 @@ var (
 	ErrNotFound = errors.New("mobile: not found")
 	// ErrValidation is a bad input value.
 	ErrValidation = errors.New("mobile: invalid input")
+	// ErrPersonRequired is a phone link that names no person.
+	ErrPersonRequired = errors.New("person: say who uses this phone")
+	// ErrPersonUnknown is a person that no workspace holds.
+	ErrPersonUnknown = errors.New("person: no workspace has this person")
 )
 
 // Client is one paired phone. PublicKey and PSK are never served.
 type Client struct {
-	ID            string     `json:"id"`
-	CloudClientID string     `json:"-"`
-	Name          string     `json:"name"`
-	Platform      string     `json:"platform"`
-	PublicKey     []byte     `json:"-"`
-	PSK           []byte     `json:"-"`
-	Scope         string     `json:"scope"`
-	CreatedAt     time.Time  `json:"created_at"`
-	LastSeenAt    *time.Time `json:"last_seen_at"`
-	Connected     bool       `json:"connected"`
+	ID            string `json:"id"`
+	CloudClientID string `json:"-"`
+	Name          string `json:"name"`
+	Platform      string `json:"platform"`
+	PublicKey     []byte `json:"-"`
+	PSK           []byte `json:"-"`
+	Scope         string `json:"scope"`
+	// Person is who uses the phone, by name. Another machine has none.
+	Person     string     `json:"person"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastSeenAt *time.Time `json:"last_seen_at"`
+	Connected  bool       `json:"connected"`
 }
 
 // Enrollment is what a pairing handshake proves about a new phone.
@@ -86,6 +92,7 @@ type Enrollment struct {
 type Offer struct {
 	ID        string    `json:"id"`
 	Name      string    `json:"name,omitempty"`
+	Person    string    `json:"person,omitempty"`
 	Link      string    `json:"link"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Uses      int       `json:"uses"`
@@ -93,16 +100,19 @@ type Offer struct {
 }
 
 // PairInput holds the optional pairing values. Zero means the default.
+// Person names who uses the phone; a link for another machine leaves it.
 type PairInput struct {
-	Name string
-	TTL  time.Duration
-	Uses int
+	Name   string
+	Person string
+	TTL    time.Duration
+	Uses   int
 }
 
 // UpdateInput changes a phone. A nil field stays.
 type UpdateInput struct {
-	Name  *string
-	Scope *string
+	Name   *string
+	Scope  *string
+	Person *string
 }
 
 // Target is the linked machine a pairing link names.
@@ -129,12 +139,19 @@ type Sessions interface {
 	DirectError() error
 }
 
+// PersonFinder says whether a workspace holds a person. workspaces.Service
+// implements it.
+type PersonFinder interface {
+	PersonKnown(ctx context.Context, name string) (bool, error)
+}
+
 // Service owns the mobile_clients table and the offers.
 type Service struct {
-	st    *store.Store
-	cloud Cloud
-	log   *slog.Logger
-	now   func() time.Time
+	st     *store.Store
+	cloud  Cloud
+	people PersonFinder
+	log    *slog.Logger
+	now    func() time.Time
 
 	mu       sync.Mutex
 	sessions Sessions
@@ -144,8 +161,8 @@ type Service struct {
 }
 
 // New builds the service.
-func New(st *store.Store, cloud Cloud) *Service {
-	return &Service{st: st, cloud: cloud, log: slog.Default().With("source", "mobile"), now: time.Now,
+func New(st *store.Store, cloud Cloud, people PersonFinder) *Service {
+	return &Service{st: st, cloud: cloud, people: people, log: slog.Default().With("source", "mobile"), now: time.Now,
 		offers: map[string]*Offer{}, seen: map[string]time.Time{}}
 }
 
@@ -209,6 +226,14 @@ func (s *Service) Pair(ctx context.Context, in PairInput) (Offer, error) {
 	if in.Uses < 1 || in.Uses > MaxUses {
 		return Offer{}, fmt.Errorf("%w: uses must be from 1 to %d", ErrValidation, MaxUses)
 	}
+	// The platform is known only at Redeem, so a link for another machine
+	// simply leaves the person empty.
+	in.Person = strings.TrimSpace(in.Person)
+	if in.Person != "" {
+		if err := s.knownPerson(ctx, in.Person); err != nil {
+			return Offer{}, err
+		}
+	}
 	key, err := s.StaticKey()
 	if err != nil {
 		return Offer{}, err
@@ -221,7 +246,7 @@ func (s *Service) Pair(ctx context.Context, in PairInput) (Offer, error) {
 	if _, err := rand.Read(psk); err != nil {
 		return Offer{}, err
 	}
-	o := &Offer{ID: ulid.Make().String(), Name: strings.TrimSpace(in.Name), ExpiresAt: expires.UTC(), Uses: in.Uses, psk: psk}
+	o := &Offer{ID: ulid.Make().String(), Name: strings.TrimSpace(in.Name), Person: in.Person, ExpiresAt: expires.UTC(), Uses: in.Uses, psk: psk}
 	if local := s.now().Add(in.TTL).UTC(); expires.IsZero() || local.Before(o.ExpiresAt) {
 		o.ExpiresAt = local
 	}
@@ -257,18 +282,31 @@ func (s *Service) OfferPSK(id string) ([]byte, bool) {
 }
 
 // Redeem spends one use of an offer and saves the new phone with its psk.
+// A phone needs the person of the offer and another machine needs none. A
+// refused client keeps its use of the link.
 func (s *Service) Redeem(ctx context.Context, offerID string, in Enrollment, psk []byte) (Client, error) {
+	if in.Platform != PlatformIOS && in.Platform != PlatformAndroid && in.Platform != PlatformMachine {
+		return Client{}, fmt.Errorf("%w: platform %q", ErrValidation, in.Platform)
+	}
+	machine := in.Platform == PlatformMachine
 	s.mu.Lock()
 	s.pruneLocked()
 	o, ok := s.offers[offerID]
+	var refusal error
+	var person string
 	if ok {
-		o.Uses--
-		if o.Uses <= 0 {
-			delete(s.offers, offerID)
+		if person, refusal = o.Person, personRule(in.Platform, o.Person); refusal == nil {
+			o.Uses--
+			if o.Uses <= 0 {
+				delete(s.offers, offerID)
+			}
 		}
 	}
 	s.mu.Unlock()
-	if !ok {
+	switch {
+	case refusal != nil:
+		return Client{}, refusal
+	case !ok:
 		return Client{}, ErrNotFound
 	}
 	name := strings.TrimSpace(in.Name)
@@ -277,15 +315,12 @@ func (s *Service) Redeem(ctx context.Context, offerID string, in Enrollment, psk
 	}
 	if name == "" {
 		name = "Phone"
-		if in.Platform == PlatformMachine {
+		if machine {
 			name = "Machine"
 		}
 	}
-	if in.Platform != PlatformIOS && in.Platform != PlatformAndroid && in.Platform != PlatformMachine {
-		return Client{}, fmt.Errorf("%w: platform %q", ErrValidation, in.Platform)
-	}
 	c := Client{ID: ulid.Make().String(), CloudClientID: in.CloudClientID, Name: name, Platform: in.Platform,
-		PublicKey: in.PublicKey, PSK: psk, Scope: ScopeFull, CreatedAt: s.now().UTC().Truncate(time.Second)}
+		PublicKey: in.PublicKey, PSK: psk, Scope: ScopeFull, Person: person, CreatedAt: s.now().UTC().Truncate(time.Second)}
 	if err := secrets.Set(pskSecret(c.ID), base64.StdEncoding.EncodeToString(psk)); err != nil {
 		return Client{}, err
 	}
@@ -294,8 +329,8 @@ func (s *Service) Redeem(ctx context.Context, offerID string, in Enrollment, psk
 		if _, err := tx.Exec(`DELETE FROM mobile_clients WHERE cloud_client_id = ? OR public_key = ?`, c.CloudClientID, c.PublicKey); err != nil {
 			return err
 		}
-		_, err := tx.Exec(`INSERT INTO mobile_clients (id, cloud_client_id, name, platform, public_key, scope, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`, c.ID, c.CloudClientID, c.Name, c.Platform, c.PublicKey, c.Scope, c.CreatedAt.Format(time.RFC3339))
+		_, err := tx.Exec(`INSERT INTO mobile_clients (id, cloud_client_id, name, platform, public_key, scope, person, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.CloudClientID, c.Name, c.Platform, c.PublicKey, c.Scope, c.Person, c.CreatedAt.Format(time.RFC3339))
 		return err
 	}, store.BusEvent{Topic: "mobile.paired", Entity: "mobile_client", EntityID: c.ID, Action: "paired",
 		Attrs: map[string]string{"client_id": c.ID, "name": c.Name, "platform": c.Platform, "offer_id": offerID}})
@@ -309,26 +344,18 @@ func (s *Service) Redeem(ctx context.Context, offerID string, in Enrollment, psk
 
 // List returns the paired phones, newest first.
 func (s *Service) List(ctx context.Context) ([]Client, error) {
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT id, cloud_client_id, name, platform, public_key, scope, created_at, last_seen_at
-		FROM mobile_clients ORDER BY created_at DESC, id DESC`)
-	if err != nil {
-		return nil, fmt.Errorf("mobile list: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	out := []Client{}
-	for rows.Next() {
-		c, err := scanClient(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, s.withLive(c))
-	}
-	return out, rows.Err()
+	return s.listClients(ctx, "")
+}
+
+// ForPerson lists the phones of one person, by name with no regard for case.
+// Another machine has no person and is never in the list.
+func (s *Service) ForPerson(ctx context.Context, name string) ([]Client, error) {
+	return s.listClients(ctx, `WHERE platform IN (?, ?) AND LOWER(person) = LOWER(?)`, PlatformIOS, PlatformAndroid, strings.TrimSpace(name))
 }
 
 // Get returns one phone.
 func (s *Service) Get(ctx context.Context, id string) (Client, error) {
-	row := s.st.DB().QueryRowContext(ctx, `SELECT id, cloud_client_id, name, platform, public_key, scope, created_at, last_seen_at
+	row := s.st.DB().QueryRowContext(ctx, `SELECT id, cloud_client_id, name, platform, public_key, scope, person, created_at, last_seen_at
 		FROM mobile_clients WHERE id = ?`, id)
 	c, err := scanClient(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -340,14 +367,14 @@ func (s *Service) Get(ctx context.Context, id string) (Client, error) {
 	return s.withLive(c), nil
 }
 
-// Update renames a phone or changes its scope. A scope change ends its
-// sessions, so the next session carries the new scope.
+// Update renames a phone, changes its scope, or sets who uses it. A scope
+// change or a new person ends its sessions, so the next session carries them.
 func (s *Service) Update(ctx context.Context, id string, in UpdateInput) (Client, error) {
 	c, err := s.Get(ctx, id)
 	if err != nil {
 		return Client{}, err
 	}
-	scopeChanged := false
+	changed := false // a scope or person change ends the sessions
 	if in.Name != nil {
 		name := strings.TrimSpace(*in.Name)
 		if name == "" || len(name) > 64 {
@@ -359,20 +386,31 @@ func (s *Service) Update(ctx context.Context, id string, in UpdateInput) (Client
 		if *in.Scope != ScopeFull && *in.Scope != ScopeRead {
 			return Client{}, fmt.Errorf("%w: scope must be full or read", ErrValidation)
 		}
-		scopeChanged = *in.Scope != c.Scope
+		changed = *in.Scope != c.Scope
 		c.Scope = *in.Scope
 	}
+	if in.Person != nil {
+		person := strings.TrimSpace(*in.Person)
+		if err := personRule(c.Platform, person); err != nil {
+			return Client{}, err
+		}
+		if person != "" {
+			if err := s.knownPerson(ctx, person); err != nil {
+				return Client{}, err
+			}
+		}
+		changed = changed || person != c.Person
+		c.Person = person
+	}
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE mobile_clients SET name = ?, scope = ? WHERE id = ?`, c.Name, c.Scope, id)
+		_, err := tx.Exec(`UPDATE mobile_clients SET name = ?, scope = ?, person = ? WHERE id = ?`, c.Name, c.Scope, c.Person, id)
 		return err
 	}, store.BusEvent{Topic: "mobile.updated", Entity: "mobile_client", EntityID: id, Action: "updated"})
 	if err != nil {
 		return Client{}, fmt.Errorf("mobile update %s: %w", id, err)
 	}
-	if scopeChanged {
-		if h := s.hub(); h != nil {
-			h.CloseClient(id, "scope_changed")
-		}
+	if h := s.hub(); h != nil && changed {
+		h.CloseClient(id, "scope_changed")
 	}
 	return s.Get(ctx, id)
 }
@@ -399,7 +437,7 @@ func (s *Service) Remove(ctx context.Context, id string) error {
 
 // Revoked removes a phone that the cloud removed. It makes no cloud call.
 func (s *Service) Revoked(ctx context.Context, cloudClientID string) {
-	row := s.st.DB().QueryRowContext(ctx, `SELECT id, cloud_client_id, name, platform, public_key, scope, created_at, last_seen_at
+	row := s.st.DB().QueryRowContext(ctx, `SELECT id, cloud_client_id, name, platform, public_key, scope, person, created_at, last_seen_at
 		FROM mobile_clients WHERE cloud_client_id = ?`, cloudClientID)
 	c, err := scanClient(row)
 	if err != nil {
@@ -415,7 +453,7 @@ func (s *Service) Revoked(ctx context.Context, cloudClientID string) {
 
 // Lookup finds a phone by its static key, with its psk.
 func (s *Service) Lookup(pub []byte) (Client, bool) {
-	row := s.st.DB().QueryRow(`SELECT id, cloud_client_id, name, platform, public_key, scope, created_at, last_seen_at
+	row := s.st.DB().QueryRow(`SELECT id, cloud_client_id, name, platform, public_key, scope, person, created_at, last_seen_at
 		FROM mobile_clients WHERE public_key = ?`, pub)
 	c, err := scanClient(row)
 	if err != nil {
@@ -562,6 +600,26 @@ func (s *Service) withLive(c Client) Client {
 	return c
 }
 
+// listClients reads the phones that where keeps, newest first, with their
+// live state.
+func (s *Service) listClients(ctx context.Context, where string, args ...any) ([]Client, error) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT id, cloud_client_id, name, platform, public_key, scope, person, created_at, last_seen_at
+		FROM mobile_clients `+where+` ORDER BY created_at DESC, id DESC`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("mobile list: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []Client{}
+	for rows.Next() {
+		c, err := scanClient(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s.withLive(c))
+	}
+	return out, rows.Err()
+}
+
 func (s *Service) pruneLocked() {
 	now := s.now()
 	for id, o := range s.offers {
@@ -569,6 +627,30 @@ func (s *Service) pruneLocked() {
 			delete(s.offers, id)
 		}
 	}
+}
+
+// personRule is the person rule of a platform: a phone needs a person, and
+// another machine has none.
+func personRule(platform, person string) error {
+	switch {
+	case platform == PlatformMachine && person != "":
+		return fmt.Errorf("%w: a machine has no person", ErrValidation)
+	case platform != PlatformMachine && person == "":
+		return ErrPersonRequired
+	}
+	return nil
+}
+
+// knownPerson refuses a person that no workspace holds.
+func (s *Service) knownPerson(ctx context.Context, name string) error {
+	known, err := s.people.PersonKnown(ctx, name)
+	if err != nil {
+		return fmt.Errorf("person %s: %w", name, err)
+	}
+	if !known {
+		return ErrPersonUnknown
+	}
+	return nil
 }
 
 func pskSecret(id string) string { return "mobile_psk_" + id }
@@ -579,7 +661,7 @@ func scanClient(r scanner) (Client, error) {
 		created string
 		seen    sql.NullString
 	)
-	if err := r.Scan(&c.ID, &c.CloudClientID, &c.Name, &c.Platform, &c.PublicKey, &c.Scope, &created, &seen); err != nil {
+	if err := r.Scan(&c.ID, &c.CloudClientID, &c.Name, &c.Platform, &c.PublicKey, &c.Scope, &c.Person, &created, &seen); err != nil {
 		return Client{}, err
 	}
 	c.CreatedAt = store.ParseTS(created)

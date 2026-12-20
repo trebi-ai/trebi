@@ -1,5 +1,5 @@
 // Paired phones (plan 2026-10-09 B8): pair a phone with a QR code, then
-// list, rename, change access, or remove it.
+// list, rename, set who uses it, change access, or remove it.
 package cli
 
 import (
@@ -25,8 +25,12 @@ func mobileCommand() *cli.Command {
 			{
 				Name:  "pair",
 				Usage: "show a pairing link and QR code for the Trebi app",
+				Description: "A link for a phone or a tablet needs --person: the phone belongs to that person.\n" +
+					"A link for another machine has no person: leave --person off.\n" +
+					"This command cannot know the platform. The daemon checks the person when the client pairs.",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "name", Usage: "name for the phone"},
+					&cli.StringFlag{Name: "person", Usage: "who uses the phone: the name of a person of a workspace"},
 					&cli.StringFlag{Name: "ttl", Usage: "how long the link works, 1m to 720h (default 10m)"},
 					&cli.IntFlag{Name: "uses", Usage: "how many phones can use the link, 1 to 10 (default 1)"},
 					&cli.BoolFlag{Name: "no-wait", Usage: "return at once; do not wait for the phone"},
@@ -48,7 +52,17 @@ func mobileCommand() *cli.Command {
 				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
 				Action: func(_ context.Context, c *cli.Command) error {
 					name := c.Args().Get(1)
-					return runMobileUpdate(c, "usage: trebi mobile rename <id> <name>", &name, nil)
+					return runMobileUpdate(c, "usage: trebi mobile rename <id> <name>", &name, nil, nil)
+				},
+			},
+			{
+				Name:      "person",
+				Usage:     "set who uses a paired phone",
+				ArgsUsage: "<id> <name>",
+				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Action: func(_ context.Context, c *cli.Command) error {
+					name := c.Args().Get(1)
+					return runMobileUpdate(c, "usage: trebi mobile person <id> <name>", nil, nil, &name)
 				},
 			},
 			{
@@ -58,7 +72,7 @@ func mobileCommand() *cli.Command {
 				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
 				Action: func(_ context.Context, c *cli.Command) error {
 					scope := c.Args().Get(1)
-					return runMobileUpdate(c, "usage: trebi mobile scope <id> full|read", nil, &scope)
+					return runMobileUpdate(c, "usage: trebi mobile scope <id> full|read", nil, &scope, nil)
 				},
 			},
 			{
@@ -91,7 +105,7 @@ func runMobilePair(ctx context.Context, c *cli.Command) error {
 		ExpiresAt string `json:"expires_at"`
 		Uses      int    `json:"uses"`
 	}
-	req := request.BuildMobilePair(request.MobilePair{Name: c.String("name"), TTL: c.String("ttl"), Uses: c.Int("uses")})
+	req := request.BuildMobilePair(request.MobilePair{Name: c.String("name"), Person: c.String("person"), TTL: c.String("ttl"), Uses: c.Int("uses")})
 	if err := client.DoHTTP(req, &offer); err != nil {
 		return err
 	}
@@ -139,19 +153,21 @@ func runMobileList(_ context.Context, c *cli.Command) error {
 	if c.Bool("json") {
 		return encodeJSON(c, body)
 	}
-	tbl := newTable(outWriter(c), []string{"ID", "Name", "Platform", "Access", "Connected", "Last seen"})
+	tbl := newTable(outWriter(c), []string{"ID", "Name", "Person", "Platform", "Access", "Connected", "Last seen"})
 	for _, m := range body.Items {
 		connected := "no"
 		if v, _ := m["connected"].(bool); v {
 			connected = "yes"
 		}
-		tbl.AppendRow(table.Row{mapStr(m, "id"), mapStr(m, "name"), mapStr(m, "platform"), mapStr(m, "scope"), connected, dash(mapStr(m, "last_seen_at"))})
+		tbl.AppendRow(table.Row{mapStr(m, "id"), mapStr(m, "name"), dash(mapStr(m, "person")), mapStr(m, "platform"), mapStr(m, "scope"), connected, dash(mapStr(m, "last_seen_at"))})
 	}
 	renderTable(tbl)
 	return nil
 }
 
-func runMobileUpdate(c *cli.Command, usage string, name, scope *string) error {
+// runMobileUpdate sends one change of a phone: its name, its scope, or the
+// person who uses it.
+func runMobileUpdate(c *cli.Command, usage string, name, scope, person *string) error {
 	id := c.Args().Get(0)
 	if id == "" || c.Args().Get(1) == "" {
 		return errors.New(usage)
@@ -161,13 +177,17 @@ func runMobileUpdate(c *cli.Command, usage string, name, scope *string) error {
 		return err
 	}
 	var body map[string]any
-	if err := client.DoHTTP(request.BuildMobileUpdate(id, name, scope), &body); err != nil {
+	if err := client.DoHTTP(request.BuildMobileUpdate(id, name, scope, person), &body); err != nil {
 		return err
 	}
 	if c.Bool("json") {
 		return encodeJSON(c, body)
 	}
-	fmt.Fprintf(outWriter(c), "Phone %s: %s, access %s.\n", id, mapStr(body, "name"), mapStr(body, "scope"))
+	who := ""
+	if p := mapStr(body, "person"); p != "" {
+		who = ", person " + p
+	}
+	fmt.Fprintf(outWriter(c), "Phone %s: %s%s, access %s.\n", id, mapStr(body, "name"), who, mapStr(body, "scope"))
 	return nil
 }
 

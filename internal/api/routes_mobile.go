@@ -21,20 +21,22 @@ func (s *Server) routeMobile(mux *http.ServeMux) {
 }
 
 // handleMobilePair opens a pairing offer. The link carries the psk and the
-// claim, so it is returned once and never listed.
+// claim, so it is returned once and never listed. person names who uses the
+// phone; a link for another machine leaves it.
 func (s *Server) handleMobilePair(w http.ResponseWriter, r *http.Request) {
 	if s.mobileOff(w) {
 		return
 	}
 	var body struct {
-		Name string `json:"name"`
-		TTL  string `json:"ttl"`
-		Uses int    `json:"uses"`
+		Name   string `json:"name"`
+		Person string `json:"person"`
+		TTL    string `json:"ttl"`
+		Uses   int    `json:"uses"`
 	}
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	in := mobile.PairInput{Name: body.Name, Uses: body.Uses}
+	in := mobile.PairInput{Name: body.Name, Person: body.Person, Uses: body.Uses}
 	if body.TTL != "" {
 		d, err := time.ParseDuration(body.TTL)
 		if err != nil {
@@ -74,20 +76,21 @@ func (s *Server) handleMobileList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
-// handleMobileUpdate renames a phone or changes its scope. A scope change
-// ends the live sessions of that phone.
+// handleMobileUpdate renames a phone, changes its scope, or sets who uses
+// it. A scope change or a new person ends the live sessions of that phone.
 func (s *Server) handleMobileUpdate(w http.ResponseWriter, r *http.Request) {
 	if s.mobileOff(w) {
 		return
 	}
 	var body struct {
-		Name  *string `json:"name"`
-		Scope *string `json:"scope"`
+		Name   *string `json:"name"`
+		Scope  *string `json:"scope"`
+		Person *string `json:"person"`
 	}
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	c, err := s.mobile.Update(r.Context(), r.PathValue("id"), mobile.UpdateInput{Name: body.Name, Scope: body.Scope})
+	c, err := s.mobile.Update(r.Context(), r.PathValue("id"), mobile.UpdateInput{Name: body.Name, Scope: body.Scope, Person: body.Person})
 	if err != nil {
 		writeMobileErr(w, err)
 		return
@@ -129,6 +132,8 @@ func writeMobileErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusNotFound, "not_found", "phone or pairing not found")
 	case errors.Is(err, mobile.ErrValidation):
 		writeErr(w, http.StatusBadRequest, "validation", strings.TrimPrefix(err.Error(), mobile.ErrValidation.Error()+": "))
+	case errors.Is(err, mobile.ErrPersonRequired), errors.Is(err, mobile.ErrPersonUnknown):
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	case errors.As(err, &apiErr):
 		switch apiErr.Status {
 		case http.StatusForbidden:

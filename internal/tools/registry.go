@@ -271,6 +271,9 @@ type Actor struct {
 	WorkspaceID  string
 	Token        string   // context-local; never persisted or logged
 	Scopes       []string // remote MCP grant; context-local, never persisted
+	// Person is who uses a paired phone, by name. Every other actor, and
+	// another machine of the account, has none.
+	Person string
 }
 
 // ActorRemote is the Kind of a remote MCP client that the cloud forwards.
