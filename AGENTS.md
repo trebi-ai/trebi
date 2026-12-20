@@ -379,7 +379,7 @@ golangci-lint run --new-from-merge-base=main ./...
 golangci-lint run ./...
 ```
 
-See `.golangci.yaml`. CI runs `go test ./...` on each pull request and on each push to main. CI lints only the new code: the commits of the push to main (`--new-from-rev` with the previous head) or of the pull request. A manual run on main lints all code. CI also runs `go test -race` on the race list on `mini`, in two shards.
+See `.golangci.yaml`. CI runs `go test ./...` on each pull request and on each push to main. CI lints only the new code: the commits of the push to main (`--new-from-rev` with the previous head) or of the pull request. A manual run on main lints all code. CI also runs `go test -race` on the race list on `mini`, in two shards. On Linux the plain test job keeps `TMPDIR` under `/dev/shm`, because the disk of `mpc` is slow.
 
 `.github/quarantine` lists one test-name regex per line. CI skips these tests with `go test -skip`, and `nightly-tests` runs them five times. Add a line only while the fix of a flaky test is open, and record a defect for each line.
 
