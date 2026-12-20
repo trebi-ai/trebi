@@ -599,6 +599,10 @@ func TestControlPlane_Approvals(t *testing.T) {
 		_, state, err := cp.AppApprovals.Granted(ctx, id)
 		return err == nil && state == apps.ApprovalPending
 	})
+	// The approval is pending before its Inbox item is written: the save writes the row first.
+	waittest.Until(t, "the Inbox item of the question", func() bool {
+		return len(items()) == 1
+	})
 	if got := items(); len(got) != 1 || got[0].Subject != apps.ApprovalSubject(id) {
 		t.Fatalf("the start asked again, but the Inbox holds %+v", got)
 	}
