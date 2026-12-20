@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -241,6 +242,72 @@ func TestSkillArchiveRoute(t *testing.T) {
 	code, body, _ = doJSON(t, "POST", base+"/v1/skills/conn/archive", nil)
 	if code != http.StatusConflict {
 		t.Fatalf("archive connector skill: %d %v", code, body)
+	}
+}
+
+// TestSkillHarnessSwitches: a global skill shows one switch for each harness
+// with a skill folder, and each is off for a new skill. A change to one
+// harness keeps the links of the other harnesses. The test reads the links
+// on disk only after a switch goes on: toolbed leaves the link of a local
+// skill on disk when its switch goes off.
+func TestSkillHarnessSwitches(t *testing.T) {
+	_, base, _ := startAPI(t)
+	userHome, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The two harnesses of the test are installed: toolbed links a skill only into the folder of an installed harness.
+	for _, h := range []string{".claude", ".codex"} {
+		if err := os.MkdirAll(filepath.Join(userHome, h), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	md := "---\nname: x\ndescription: Demo.\n---\n\nBody.\n"
+	if code, body, _ := doJSON(t, "POST", base+"/v1/skills", map[string]any{"name": "linked", "skill_md": md}); code != http.StatusCreated {
+		t.Fatalf("create: %d %v", code, body)
+	}
+	switches := func() map[string]bool {
+		t.Helper()
+		code, body, _ := doJSON(t, "GET", base+"/v1/skills/linked", nil)
+		if code != http.StatusOK {
+			t.Fatalf("get: %d %v", code, body)
+		}
+		out := map[string]bool{}
+		for h, on := range body["harnesses"].(map[string]any) {
+			out[h], _ = on.(bool)
+		}
+		return out
+	}
+	put := func(change map[string]bool) {
+		t.Helper()
+		if code, body, _ := doJSON(t, "PUT", base+"/v1/skills/linked", map[string]any{"harnesses": change}); code != http.StatusOK {
+			t.Fatalf("put %v: %d %v", change, code, body)
+		}
+	}
+	linked := func(h string) bool {
+		t.Helper()
+		_, err := os.Lstat(filepath.Join(userHome, h, "skills", "linked"))
+		return err == nil
+	}
+	off := map[string]bool{"claude": false, "codex": false, "opencode": false, "omp": false, "grok": false, "pi": false}
+	if got := switches(); !maps.Equal(got, off) {
+		t.Fatalf("a new skill: %v", got)
+	}
+	put(map[string]bool{"codex": true})
+	if got := switches(); !got["codex"] || got["claude"] || !linked(".codex") || linked(".claude") {
+		t.Fatalf("codex on: %v", got)
+	}
+	put(map[string]bool{"claude": true})
+	if got := switches(); !got["codex"] || !got["claude"] || !linked(".codex") || !linked(".claude") {
+		t.Fatalf("claude on keeps codex: %v", got)
+	}
+	put(map[string]bool{"codex": false})
+	if got := switches(); got["codex"] || !got["claude"] {
+		t.Fatalf("codex off keeps claude: %v", got)
+	}
+	put(map[string]bool{"claude": false})
+	if got := switches(); !maps.Equal(got, off) {
+		t.Fatalf("the last switch off: %v", got)
 	}
 }
 

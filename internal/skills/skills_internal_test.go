@@ -11,7 +11,7 @@ import (
 
 	tbh "github.com/trebi-ai/agent-toolbed/harness"
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 type placerCall struct {
@@ -24,6 +24,7 @@ type placerCall struct {
 type fakePlacer struct {
 	calls     []placerCall
 	placement map[tbh.ID]bool
+	harnesses []tbh.ID
 }
 
 func (p *fakePlacer) PlaceSkill(_ context.Context, name, dir string, harnesses []tbh.ID) error {
@@ -48,6 +49,8 @@ func (p *fakePlacer) SkillPlacement(context.Context, string) (map[tbh.ID]bool, e
 	}
 	return out, nil
 }
+
+func (p *fakePlacer) SkillHarnesses(context.Context) ([]tbh.ID, error) { return p.harnesses, nil }
 
 type fakeOwners struct{ dir string }
 
@@ -119,6 +122,35 @@ func TestSkillUpdateWithoutPlacerFails(t *testing.T) {
 	}
 	if _, err := svc.Update(ctx, ref, "", "", map[string]bool{"claude": true}); !errors.Is(err, ErrToolsNotReady) {
 		t.Fatalf("err = %v, want ErrToolsNotReady", err)
+	}
+}
+
+// TestMergeHarnesses: the change of a request goes on top of the links that
+// are placed. An unknown name is skipped, and the output is sorted with no
+// duplicate.
+func TestMergeHarnesses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		placed map[tbh.ID]bool
+		change map[string]bool
+		want   []tbh.ID
+	}{
+		{"a change adds a harness", map[tbh.ID]bool{tbh.Codex: true}, map[string]bool{"claude": true}, []tbh.ID{tbh.Claude, tbh.Codex}},
+		{"a change turns one harness off", map[tbh.ID]bool{tbh.Claude: true, tbh.Codex: true}, map[string]bool{"claude": false}, []tbh.ID{tbh.Codex}},
+		{"an off harness stays off", map[tbh.ID]bool{tbh.Pi: false}, map[string]bool{"claude": true}, []tbh.ID{tbh.Claude}},
+		{"an unknown name is skipped", map[tbh.ID]bool{tbh.Codex: true}, map[string]bool{"gemini": true, "bogus": true}, []tbh.ID{tbh.Codex}},
+		{"the output is sorted", nil, map[string]bool{"pi": true, "claude-desktop": true, "codex": true, "claude": true},
+			[]tbh.ID{tbh.Claude, tbh.ClaudeDesktop, tbh.Codex, tbh.Pi}},
+		{"a harness in both is one entry", map[tbh.ID]bool{tbh.Claude: true}, map[string]bool{"claude": true}, []tbh.ID{tbh.Claude}},
+		{"the last harness off gives an empty list", map[tbh.ID]bool{tbh.Claude: true}, map[string]bool{"claude": false}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := mergeHarnesses(tc.placed, tc.change); !slices.Equal(got, tc.want) {
+				t.Fatalf("mergeHarnesses(%v, %v) = %v, want %v", tc.placed, tc.change, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -233,7 +265,7 @@ func newProjectionService(t *testing.T) (*Service, string) {
 	if err := home.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenPath(filepath.Join(trebiHome, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(trebiHome, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

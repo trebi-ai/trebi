@@ -51,6 +51,8 @@ type Placer interface {
 	PlaceSkill(ctx context.Context, name, dir string, harnesses []tbh.ID) error
 	UnplaceSkill(ctx context.Context, name string) error
 	SkillPlacement(ctx context.Context, name string) (map[tbh.ID]bool, error)
+	// SkillHarnesses gives each harness that reads a skill folder.
+	SkillHarnesses(ctx context.Context) ([]tbh.ID, error)
 }
 
 // ExternalSkill is one skill that toolbed keeps outside the Trebi layer.
@@ -392,7 +394,11 @@ func (s *Service) Update(ctx context.Context, r Ref, skillMD, ifMatch string, ha
 		if s.placer == nil {
 			return nil, ErrToolsNotReady
 		}
-		if err := s.placer.PlaceSkill(ctx, r.Name, cur.Path, onList(harnesses)); err != nil {
+		placed, err := s.placer.SkillPlacement(ctx, r.Name)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.placer.PlaceSkill(ctx, r.Name, cur.Path, mergeHarnesses(placed, harnesses)); err != nil {
 			return nil, err
 		}
 	}
@@ -767,18 +773,21 @@ func guard(sk *Skill) error {
 	return nil
 }
 
-// onList gives the harness IDs of a requested harness map.
-func onList(harnesses map[string]bool) []tbh.ID {
+// mergeHarnesses gives the harness IDs that are on after change is applied
+// on top of placed. An unknown name in change is skipped.
+func mergeHarnesses(placed map[tbh.ID]bool, change map[string]bool) []tbh.ID {
+	on := make(map[tbh.ID]bool, len(placed)+len(change))
+	for h, isOn := range placed {
+		on[h] = isOn
+	}
+	for h, isOn := range change {
+		if id, err := tbh.ParseID(h); err == nil {
+			on[id] = isOn
+		}
+	}
 	var out []tbh.ID
-	for h, on := range harnesses {
-		if !on {
-			continue
-		}
-		id, err := tbh.ParseID(h)
-		if err != nil {
-			continue
-		}
-		if !slices.Contains(out, id) {
+	for id, isOn := range on {
+		if isOn {
 			out = append(out, id)
 		}
 	}
@@ -1390,15 +1399,7 @@ func (s *Service) load(ctx context.Context, r Ref, o Owner, includeMD bool) (*Sk
 		Requires:    parseRequires(string(mdBytes)),
 	}
 	if r.Scope == ScopeGlobal {
-		harnesses := map[string]bool{}
-		if s.placer != nil {
-			if placed, err := s.placer.SkillPlacement(ctx, r.Name); err == nil {
-				for h, on := range placed {
-					harnesses[string(h)] = on
-				}
-			}
-		}
-		sk.Harnesses = harnesses
+		sk.Harnesses = s.placementState(ctx, r.Name)
 	} else {
 		owner := o
 		sk.Owner = &owner
@@ -1431,6 +1432,30 @@ func (s *Service) load(ctx context.Context, r Ref, o Owner, includeMD bool) (*Sk
 		ON CONFLICT(ref) DO UPDATE SET hash=excluded.hash, path=excluded.path, updated_at=excluded.updated_at, archived_at=excluded.archived_at`,
 		r.String(), r.Name, string(r.Scope), r.Owner, o.WorkspaceID, string(sk.Provenance), dir, hash, used, now, status, store.NullStr(sk.ArchivedAt)) // the index is a cache of the folder
 	return sk, nil
+}
+
+// placementState gives the harness map of a global skill: one key for each
+// harness that reads a skill folder, false when the skill has no link there.
+// A link to a harness outside that list keeps its key. When the list fails,
+// the keys are each harness of tbh.IDs.
+func (s *Service) placementState(ctx context.Context, name string) map[string]bool {
+	ids, placed := tbh.IDs(), map[tbh.ID]bool{}
+	if s.placer != nil {
+		if list, err := s.placer.SkillHarnesses(ctx); err == nil {
+			ids = list
+		}
+		if p, err := s.placer.SkillPlacement(ctx, name); err == nil {
+			placed = p
+		}
+	}
+	out := make(map[string]bool, len(ids)+len(placed))
+	for _, id := range ids {
+		out[string(id)] = false
+	}
+	for id, on := range placed {
+		out[string(id)] = on
+	}
+	return out
 }
 
 // upsertManaged writes the index row of a managed skill and emits topic. prov is its provenance, and sourceKind with source say who holds it.

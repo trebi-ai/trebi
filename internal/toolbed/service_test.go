@@ -46,6 +46,10 @@ type fakeBed struct {
 	which      map[string]atb.WhichMCP
 	set        atb.Set
 	view       string
+	// facts is nil when the bed gives the facts of an empty home. openErr
+	// makes each open fail.
+	facts   *tbh.Facts
+	openErr error
 
 	opens     []atb.Options
 	plans     [][]string
@@ -190,7 +194,12 @@ func (f *fakeBed) WhichMCP(_ context.Context, name string) (atb.WhichMCP, error)
 
 func (f *fakeBed) FoundMCP(context.Context) ([]tbh.FoundMCP, error) { return nil, nil }
 
-func (f *fakeBed) Facts() tbh.Facts { return tbh.NewFacts("", "", nil) }
+func (f *fakeBed) Facts() tbh.Facts {
+	if f.facts != nil {
+		return *f.facts
+	}
+	return tbh.NewFacts("", "", nil)
+}
 
 func (f *fakeBed) Owners(_ context.Context, _, commands []string) (map[string][]manager.Package, error) {
 	f.ownerAsks = append(f.ownerAsks, commands)
@@ -207,6 +216,9 @@ func (f *fakeBed) Owners(_ context.Context, _, commands []string) (map[string][]
 }
 
 func (f *fakeBed) open(_ context.Context, o atb.Options) (Bed, error) {
+	if f.openErr != nil {
+		return nil, f.openErr
+	}
 	f.opens = append(f.opens, o)
 	return f, nil
 }
@@ -1262,6 +1274,35 @@ func TestPlaceSkillWritesTrebiLayer(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(home.HarnessDir("claude"), "skills", "foo")); err == nil {
 		t.Fatal("Trebi wrote its own harness link")
+	}
+}
+
+// TestSkillHarnessesHasSkillFolder: SkillHarnesses gives only the harnesses
+// that read a skill folder that toolbed can write, in the order of the list.
+// The harness package of agent-toolbed has no input for test folders, so the
+// test uses the folders of agent-wire. A bed that does not open gives its
+// error.
+func TestSkillHarnessesHasSkillFolder(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	facts := tbh.NewFacts(t.TempDir(), "", nil)
+	f.bed.facts = &facts
+	got, err := f.svc.SkillHarnesses(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// claude-desktop reads no skill folder. The only folder of cursor is for the vendor.
+	want := []tbh.ID{tbh.Claude, tbh.Codex, tbh.OpenCode, tbh.OMP, tbh.Grok, tbh.Pi}
+	if !slices.Equal(got, want) {
+		t.Fatalf("SkillHarnesses = %v, want %v", got, want)
+	}
+	if len(f.bed.opens) != 1 {
+		t.Fatalf("opens = %d, want 1", len(f.bed.opens))
+	}
+
+	f.bed.openErr = errors.New("no bed")
+	if _, err := f.svc.SkillHarnesses(t.Context()); !errors.Is(err, f.bed.openErr) {
+		t.Fatalf("err = %v, want the error of the open", err)
 	}
 }
 

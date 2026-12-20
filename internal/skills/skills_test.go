@@ -3,6 +3,7 @@ package skills_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 func TestSkillCRUDAndProjection(t *testing.T) {
@@ -72,9 +74,13 @@ func TestSkillCRUDAndProjection(t *testing.T) {
 	}
 }
 
+// fakeSkillsPlacer keeps the links of each skill by name. harnesses is the
+// list of SkillHarnesses, and harnessesErr makes that call fail.
 type fakeSkillsPlacer struct {
-	placed map[string][]tbh.ID
-	calls  []string
+	placed       map[string][]tbh.ID
+	harnesses    []tbh.ID
+	harnessesErr error
+	calls        []string
 }
 
 func (p *fakeSkillsPlacer) PlaceSkill(_ context.Context, name, _ string, harnesses []tbh.ID) error {
@@ -98,6 +104,10 @@ func (p *fakeSkillsPlacer) SkillPlacement(_ context.Context, name string) (map[t
 		out[h] = true
 	}
 	return out, nil
+}
+
+func (p *fakeSkillsPlacer) SkillHarnesses(context.Context) ([]tbh.ID, error) {
+	return p.harnesses, p.harnessesErr
 }
 
 type fakeToolbedSource struct{ list []skills.ExternalSkill }
@@ -144,6 +154,90 @@ func TestToolbedSkillSource(t *testing.T) {
 	}
 	if _, err := svc.Update(ctx, skills.GlobalRef("notes"), "# no\n", "", nil); !errors.Is(err, skills.ErrToolbed) {
 		t.Fatalf("update toolbed: %v", err)
+	}
+}
+
+// TestSkillGetListsEachHarness: a global skill has one harness key for each
+// harness with a skill folder. Only the links of the skill are on.
+func TestSkillGetListsEachHarness(t *testing.T) {
+	each := map[string]bool{}
+	for _, id := range tbh.IDs() {
+		each[string(id)] = false
+	}
+	for _, tc := range []struct {
+		name   string
+		placer *fakeSkillsPlacer
+		want   map[string]bool
+	}{
+		{"a new skill has each harness off",
+			&fakeSkillsPlacer{harnesses: []tbh.ID{tbh.Claude, tbh.Codex, tbh.Pi}},
+			map[string]bool{"claude": false, "codex": false, "pi": false}},
+		{"a link to a harness outside the list keeps its key",
+			&fakeSkillsPlacer{harnesses: []tbh.ID{tbh.Claude}, placed: map[string][]tbh.ID{"fresh": {tbh.Codex, tbh.Pi}}},
+			map[string]bool{"claude": false, "codex": true, "pi": true}},
+		{"a failed list gives each harness of tbh.IDs",
+			&fakeSkillsPlacer{harnessesErr: errors.New("no bed")},
+			each},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, _ := newCacheEnv(t)
+			svc.WithPlacer(tc.placer)
+			sk, err := svc.Create(t.Context(), skills.CreateOpts{Ref: skills.GlobalRef("fresh"), SkillMD: "# Fresh\n"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(sk.Harnesses, tc.want) {
+				t.Fatalf("harnesses %v, want %v", sk.Harnesses, tc.want)
+			}
+		})
+	}
+}
+
+// TestUpdateOneHarnessKeepsOthers: a change to one harness keeps the links
+// of the other harnesses.
+func TestUpdateOneHarnessKeepsOthers(t *testing.T) {
+	svc, _ := newCacheEnv(t)
+	p := &fakeSkillsPlacer{harnesses: []tbh.ID{tbh.Claude, tbh.Codex, tbh.Pi}, placed: map[string][]tbh.ID{"deploy": {tbh.Codex}}}
+	svc.WithPlacer(p)
+	ref := skills.GlobalRef("deploy")
+	if _, err := svc.Create(t.Context(), skills.CreateOpts{Ref: ref, SkillMD: "# Deploy\n"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Update(t.Context(), ref, "", "", map[string]bool{"claude": true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.placed["deploy"]; !slices.Equal(got, []tbh.ID{tbh.Claude, tbh.Codex}) {
+		t.Fatalf("placed %v, want [claude codex]", got)
+	}
+	want := map[string]bool{"claude": true, "codex": true, "pi": false}
+	if sk := getSkill(t, svc, ref); !maps.Equal(sk.Harnesses, want) {
+		t.Fatalf("harnesses %v, want %v", sk.Harnesses, want)
+	}
+}
+
+// TestUpdateLastHarnessOffRemoves: a change that turns the last harness off
+// gives the placer an empty list. The placer then removes the links, and the
+// page keeps one switch for each harness.
+func TestUpdateLastHarnessOffRemoves(t *testing.T) {
+	svc, _ := newCacheEnv(t)
+	p := &fakeSkillsPlacer{harnesses: []tbh.ID{tbh.Claude, tbh.Codex}, placed: map[string][]tbh.ID{"deploy": {tbh.Claude}}}
+	svc.WithPlacer(p)
+	ref := skills.GlobalRef("deploy")
+	if _, err := svc.Create(t.Context(), skills.CreateOpts{Ref: ref, SkillMD: "# Deploy\n"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Update(t.Context(), ref, "", "", map[string]bool{"claude": false}); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.placed["deploy"]; len(got) != 0 {
+		t.Fatalf("placed %v, want an empty list", got)
+	}
+	if len(p.calls) != 1 || p.calls[0] != "place:deploy" {
+		t.Fatalf("calls %v, want one place", p.calls)
+	}
+	want := map[string]bool{"claude": false, "codex": false}
+	if sk := getSkill(t, svc, ref); !maps.Equal(sk.Harnesses, want) {
+		t.Fatalf("harnesses %v, want %v", sk.Harnesses, want)
 	}
 }
 
@@ -798,7 +892,7 @@ func newCacheEnv(t *testing.T) (*skills.Service, *store.Store) {
 	dir := t.TempDir()
 	home.SetBase(dir)
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

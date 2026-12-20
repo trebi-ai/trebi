@@ -85,6 +85,23 @@ func (s *Service) SkillPlacement(ctx context.Context, name string) (map[tbh.ID]b
 	return map[tbh.ID]bool{}, nil
 }
 
+// SkillHarnesses gives each harness that reads a skill folder that toolbed
+// can write, in the order of the harness list.
+func (s *Service) SkillHarnesses(ctx context.Context) ([]tbh.ID, error) {
+	b, err := s.openBed(ctx, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	facts := b.Facts()
+	var out []tbh.ID
+	for _, id := range tbh.IDs() {
+		if facts.HasSkillFolder(id) {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
 // Skills gives the skills of the user and includes layers, excluding the
 // Trebi layer.
 func (s *Service) Skills(ctx context.Context) ([]ToolSkill, error) {
