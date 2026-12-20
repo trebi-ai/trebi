@@ -1,6 +1,7 @@
 package toolbed
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/trebi-ai/agent-wire/shellcmd"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/runs"
 )
 
 // FromRuns reads the commands of past runs in place of the session logs.
@@ -49,6 +51,91 @@ type ImportCandidate struct {
 	Projects []string `json:"projects"`
 }
 
+// UsedOpts selects the runs of the view of the tools that only this machine
+// has. WorkspaceID empty reads the runs of each workspace.
+type UsedOpts struct {
+	WorkspaceID string
+	// Since is the window before now: "30d" or a Go duration. Empty is 30
+	// days.
+	Since string
+}
+
+// The targets of a tool of the view.
+const (
+	TargetWorkspace = "workspace" // the one workspace that used it
+	TargetTrebi     = "trebi"     // the Trebi layer
+	TargetNone      = "none"      // no source is known
+)
+
+// UsedTarget is where to add a tool of the view. Kind is TargetWorkspace,
+// TargetTrebi, or TargetNone. The workspace fields are set for
+// TargetWorkspace only.
+type UsedTarget struct {
+	Kind          string `json:"kind"`
+	WorkspaceID   string `json:"workspace_id,omitempty"`
+	WorkspaceName string `json:"workspace_name,omitempty"`
+}
+
+// UsedWorkspace is a workspace that used a tool, with its count of runs.
+type UsedWorkspace struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Runs int    `json:"runs"`
+}
+
+// UsedTool is one tool that the runs of a window used and that only this
+// machine has. The package fields come from the newest row of the tool.
+// Workspaces are the workspaces that used it, by runs down.
+type UsedTool struct {
+	Name       string              `json:"name"`
+	Manager    string              `json:"manager,omitempty"`
+	Package    string              `json:"package,omitempty"`
+	Source     string              `json:"source,omitempty"`
+	Version    string              `json:"version,omitempty"`
+	Path       string              `json:"path,omitempty"`
+	Layer      string              `json:"layer,omitempty"`
+	Commands   []runs.CommandCount `json:"commands"`
+	Runs       int                 `json:"runs"`
+	Calls      int                 `json:"calls"`
+	LastUsedAt time.Time           `json:"last_used_at"`
+	Workspaces []UsedWorkspace     `json:"workspaces"`
+	Target     UsedTarget          `json:"target"`
+}
+
+// UsedTools is the view of the tools that only this machine has. Since is
+// the start of the window. Workspaces lists each workspace that has a tool
+// in Tools, by name. Its Runs is the sum over its tools: a run counts once
+// for each tool that it used.
+type UsedTools struct {
+	Since      time.Time       `json:"since"`
+	Tools      []UsedTool      `json:"tools"`
+	Workspaces []UsedWorkspace `json:"workspaces"`
+}
+
+// toolUses reads the tools that the runs of a window used. *runs.Service
+// satisfies it.
+type toolUses interface {
+	ToolUses(ctx context.Context, o runs.UsageOpts) ([]runs.ToolUse, error)
+}
+
+// lockReader reads the lock of the tools. *atb.Bed satisfies it.
+type lockReader interface {
+	Locked(name string) (atb.LockEntry, bool)
+}
+
+// usedView maps the tool uses of a window to the view. It reads the name
+// and the needs of each workspace one time.
+type usedView struct {
+	s *Service
+	b Bed
+	// lock is nil when the bed has no lock.
+	lock lockReader
+	// names holds the name of each workspace by ID. needs holds the needs
+	// of each workspace by ID, or nil when the workspace has no needs file.
+	names map[string]string
+	needs map[string]map[string]bool
+}
+
 // groupRuns is the group of a candidate from past runs.
 const groupRuns = "runs"
 
@@ -67,6 +154,174 @@ func (s *Service) Import(ctx context.Context, o ImportOpts) (ImportResult, error
 		return s.importRuns(ctx, since, o)
 	}
 	return s.importLogs(ctx, since, o)
+}
+
+// Used gives the tools that the runs of a window used and that only this
+// machine has. The product layer declares none of them, and the needs of
+// the workspaces that used them do not all name them. The view reads the
+// layers of now: a tool that a person added after the run is not in it.
+func (s *Service) Used(ctx context.Context, o UsedOpts) (UsedTools, error) {
+	since, err := parseSince(o.Since)
+	if err != nil {
+		return UsedTools{}, err
+	}
+	return s.usedSince(ctx, o.WorkspaceID, since)
+}
+
+// usedSince is Used with the window as a length of time.
+func (s *Service) usedSince(ctx context.Context, workspaceID string, since time.Duration) (UsedTools, error) {
+	if s.uses == nil {
+		return UsedTools{}, fmt.Errorf("%w: the runs are not wired", ErrInvalid)
+	}
+	uses, err := s.uses.ToolUses(ctx, runs.UsageOpts{WorkspaceID: workspaceID, Since: since})
+	if err != nil {
+		return UsedTools{}, err
+	}
+	out := UsedTools{Since: s.now().UTC().Add(-since), Tools: []UsedTool{}, Workspaces: []UsedWorkspace{}}
+	if len(uses) == 0 {
+		return out, nil
+	}
+	b, err := s.openBed(ctx, "", nil, "")
+	if err != nil {
+		return UsedTools{}, err
+	}
+	v := usedView{s: s, b: b, names: map[string]string{}, needs: map[string]map[string]bool{}}
+	v.lock, _ = b.(lockReader)
+	for _, u := range uses {
+		if t, ok := v.tool(ctx, u); ok {
+			out.Tools = append(out.Tools, t)
+			out.Workspaces = mergeWorkspaces(out.Workspaces, t.Workspaces)
+		}
+	}
+	slices.SortFunc(out.Workspaces, func(a, b UsedWorkspace) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
+	})
+	return out, nil
+}
+
+// tool gives a use as the wire shape. It gives false when a tool list names
+// the tool now.
+func (v *usedView) tool(ctx context.Context, u runs.ToolUse) (UsedTool, bool) {
+	t := UsedTool{Name: u.Name, Manager: u.Manager, Package: u.Package, Source: u.Source, Version: u.Version, Path: u.Path, Layer: u.Layer,
+		Commands: append([]runs.CommandCount{}, u.Commands...), Runs: u.Runs, Calls: u.Calls, LastUsedAt: u.LastAt, Workspaces: []UsedWorkspace{}}
+	for id, n := range u.Workspaces {
+		t.Workspaces = append(t.Workspaces, UsedWorkspace{ID: id, Name: v.workspaceName(ctx, id), Runs: n})
+	}
+	slices.SortFunc(t.Workspaces, func(a, b UsedWorkspace) int {
+		return cmp.Or(cmp.Compare(b.Runs, a.Runs), strings.Compare(a.Name, b.Name), strings.Compare(a.ID, b.ID))
+	})
+	if v.covered(ctx, toolNames(u), t.Workspaces) {
+		return UsedTool{}, false
+	}
+	t.Target = v.target(t)
+	return t, true
+}
+
+// toolNames gives the tool and the names of its commands.
+func toolNames(u runs.ToolUse) []string {
+	names := make([]string, 0, len(u.Commands)+1)
+	names = append(names, u.Name)
+	for _, c := range u.Commands {
+		names = append(names, c.Name)
+	}
+	return names
+}
+
+// covered reports whether a tool list names the tool or one of its
+// commands: the product layer declares it, or the needs of each workspace
+// that used it name it. A run with no workspace leaves the tool to this
+// machine.
+func (v *usedView) covered(ctx context.Context, names []string, workspaces []UsedWorkspace) bool {
+	if slices.ContainsFunc(names, v.inProduct) {
+		return true
+	}
+	if len(workspaces) == 0 {
+		return false
+	}
+	for _, w := range workspaces {
+		needs := v.workspaceNeeds(ctx, w.ID)
+		named := func(name string) bool { return needs[name] }
+		if !slices.ContainsFunc(names, named) {
+			return false
+		}
+	}
+	return true
+}
+
+// inProduct reports whether the product layer declares the tool.
+func (v *usedView) inProduct(name string) bool {
+	d, ok := v.b.Lookup(name)
+	return ok && d.Layer == atb.LayerProduct
+}
+
+// workspaceName gives the name of a workspace. A workspace with no name
+// keeps its ID.
+func (v *usedView) workspaceName(ctx context.Context, id string) string {
+	if name, ok := v.names[id]; ok {
+		return name
+	}
+	name := id
+	if v.s.ws != nil {
+		if w, err := v.s.ws.Get(ctx, id); err == nil {
+			name = cmp.Or(w.Name, id)
+		}
+	}
+	v.names[id] = name
+	return name
+}
+
+// workspaceNeeds gives the needs of a workspace as a set. A workspace that
+// is gone, or that has no valid needs file, names nothing.
+func (v *usedView) workspaceNeeds(ctx context.Context, id string) map[string]bool {
+	if needs, ok := v.needs[id]; ok {
+		return needs
+	}
+	var needs map[string]bool
+	if f, err := v.s.needsFile(ctx, id); err == nil {
+		if rf, err := atb.LoadRepoFile(f); err == nil {
+			needs = map[string]bool{}
+			for _, n := range rf.Needs {
+				needs[n] = true
+			}
+		}
+	}
+	v.needs[id] = needs
+	return needs
+}
+
+// target says where to add a tool with a source. The one workspace that
+// used it is its target. The Trebi layer is the target when more workspaces
+// used it, or when no workspace used it.
+func (v *usedView) target(t UsedTool) UsedTarget {
+	if t.Source == "" && !v.locked(t.Name) {
+		return UsedTarget{Kind: TargetNone}
+	}
+	if len(t.Workspaces) == 1 {
+		return UsedTarget{Kind: TargetWorkspace, WorkspaceID: t.Workspaces[0].ID, WorkspaceName: t.Workspaces[0].Name}
+	}
+	return UsedTarget{Kind: TargetTrebi}
+}
+
+// locked reports whether the lock has an entry for the tool.
+func (v *usedView) locked(name string) bool {
+	if v.lock == nil {
+		return false
+	}
+	_, ok := v.lock.Locked(name)
+	return ok
+}
+
+// mergeWorkspaces joins two lists by ID: an entry of the same ID adds its
+// runs.
+func mergeWorkspaces(list, add []UsedWorkspace) []UsedWorkspace {
+	for _, a := range add {
+		if i := slices.IndexFunc(list, func(e UsedWorkspace) bool { return e.ID == a.ID }); i >= 0 {
+			list[i].Runs += a.Runs
+			continue
+		}
+		list = append(list, a)
+	}
+	return list
 }
 
 // parseSince reads "30d" or a Go duration. Empty is 30 days.

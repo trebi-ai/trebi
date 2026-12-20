@@ -163,6 +163,7 @@ type Service struct {
 	ws     workspaceDirs
 	alerts alerter
 	runs   runParker
+	uses   toolUses
 	conn   *connectors.Service
 	// installs wakes the install worker.
 	installs chan struct{}
@@ -209,8 +210,14 @@ func (s *Service) WithAlerts(a alerter) *Service {
 	return s
 }
 
+// WithRuns gives the service the runs. A value that also reads the tools
+// that past runs used gives the view of the tools that only this machine
+// has.
 func (s *Service) WithRuns(r runParker) *Service {
 	s.runs = r
+	if u, ok := r.(toolUses); ok {
+		s.uses = u
+	}
 	return s
 }
 
