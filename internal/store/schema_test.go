@@ -1247,3 +1247,62 @@ func TestMigration111(t *testing.T) {
 		t.Fatalf("a used form: used_at %v (err %v)", used, err)
 	}
 }
+
+// TestMigration112 proves the app_agents table: its default, its key on the artifact and the agent, and its cascade.
+func TestMigration112(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range migrations() {
+		if baseVersion+1+i >= 112 {
+			break
+		}
+		if err := applyStep(d, baseVersion+1+i, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO artifacts (id, workspace_id, owner_kind, name, title, kind, latest_version, created_at, updated_at)
+		VALUES ('art_1', 'ws1', 'agent', 'designs', 'Designs', 'app', 1, 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	const row = `INSERT INTO app_agents (artifact_id, agent_id, created_at) VALUES (?, ?, 't')`
+	for _, agent := range []string{"agt_cmo", "agt_ops"} {
+		if _, err := s.DB().Exec(row, "art_1", agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.DB().Exec(row, "art_1", "agt_cmo"); err == nil {
+		t.Fatal("the same agent twice in one app: want a key error")
+	}
+	if _, err := s.DB().Exec(row, "art_none", "agt_cmo"); err == nil {
+		t.Fatal("a row of an artifact that is not there: want a key error")
+	}
+	var by string
+	if err := s.DB().QueryRow(`SELECT added_by FROM app_agents WHERE artifact_id = 'art_1' AND agent_id = 'agt_cmo'`).Scan(&by); err != nil || by != "" {
+		t.Fatalf("added_by of a new row: %q (err %v), want an empty text", by, err)
+	}
+	if _, err := s.DB().Exec(`DELETE FROM artifacts WHERE id = 'art_1'`); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM app_agents`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the agent rows of a deleted artifact stay: %d (err %v)", n, err)
+	}
+}

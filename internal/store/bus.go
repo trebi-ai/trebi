@@ -403,6 +403,8 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		// The approval of an app rides the bus as a thin frame: the page of the app refetches its approval.
 		{Name: "app.approval_requested", Bus: true, Log: true},
 		{Name: "app.approval_decided", Bus: true, Log: true},
+		// The apps of a run that a launch could not read stay out of that launch. Log only.
+		{Name: "app.actions_skipped", Bus: false, Log: true},
 		{Name: "decision.made", Bus: true, Log: true},
 		// run
 		{Name: "request.created", Bus: true, Log: true},

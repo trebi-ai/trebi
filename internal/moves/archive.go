@@ -137,6 +137,7 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "artifact_versions", where: inArtifact},
 	{name: "artifact_files", where: inArtifact},
 	{name: "artifact_access", where: inArtifact},
+	{name: "app_agents", where: inArtifact},
 	{name: "app_approvals", where: inArtifact},
 	{name: "artifact_records", where: inArtifact},
 	{name: "artifact_comments", where: inArtifact},

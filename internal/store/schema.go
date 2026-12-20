@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 111
+const SchemaVersion = 112
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -538,6 +538,14 @@ func migrations() []string {
 		);`,
 		// 111: the time a call spent the approval of one request form. One approval allows one call.
 		`ALTER TABLE request_forms ADD COLUMN used_at TEXT;`,
+		// 112: the agents that use an app beside its owner agent. A person sets the list. The runs of a listed agent get the skill and the tools of the app.
+		`CREATE TABLE app_agents (
+			artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+			agent_id    TEXT NOT NULL,
+			added_by    TEXT NOT NULL DEFAULT '',
+			created_at  TEXT NOT NULL,
+			PRIMARY KEY (artifact_id, agent_id)
+		);`,
 	}
 }
 
