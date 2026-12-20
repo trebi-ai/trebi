@@ -3,6 +3,7 @@ package email
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -149,6 +150,49 @@ func TestRequestReplyManyForms(t *testing.T) {
 	}
 	if len(acts.asks) != 1 || !strings.Contains(acts.asks[0], "This request has 2 forms. Open the link to answer.") {
 		t.Fatalf("asks %v", acts.asks)
+	}
+}
+
+// TestEmailReplyRefusesSendApproval proves that a mail reply cannot
+// approve a send to people: it answers nothing, and Trebi answers with the
+// link of the request. A form that sends to nobody takes the answer.
+func TestEmailReplyRefusesSendApproval(t *testing.T) {
+	t.Parallel()
+	s := testService(openEmailStore(t))
+	s.SetPublicURL("http://mbp:7433")
+	send := requests.Form{Type: requests.TypeConfirm, Allow: []requests.Decision{requests.DecisionApprove, requests.DecisionReject},
+		Payload: requests.Payload{Operation: &requests.Call{Connection: "gmail", Operation: "reply_send", Sends: true, RecipientKind: "address"}}}
+	target := &replyTarget{inboxID: "in1", alertKind: "request", requestID: "R1", runID: "run-1", isItem: true}
+	for i, text := range []string{"approve", "reject", "Later."} {
+		acts := &fakeActions{env: testRouteEnv(), request: requests.Request{ID: "R1", RunID: "run-1", Source: requests.SourceOperation, Forms: []requests.Form{send}}}
+		g := NewIngress(s, connectors.New(s.st, nil, nil), acts, time.Minute, false)
+		msg := IngressMessage{ID: fmt.Sprintf("m%d", i), From: "ops@example.com", Text: text}
+		g.applyItemReply(t.Context(), msg, RouteDecision{}, target)
+		if len(acts.answers) != 0 || len(acts.messages) != 0 {
+			t.Fatalf("%q: answers %+v messages %v", text, acts.answers, acts.messages)
+		}
+		if len(acts.asks) != 1 || acts.asks[0] != "Open this link to approve the mail in Trebi: http://mbp:7433/run/run-1?tab=session&request=R1" {
+			t.Fatalf("%q: asks %v", text, acts.asks)
+		}
+	}
+	// With no address of this machine, the notice names no link.
+	acts := &fakeActions{env: testRouteEnv(), request: requests.Request{ID: "R1", RunID: "run-1", Source: requests.SourceOperation, Forms: []requests.Form{send}}}
+	s.SetPublicURL("")
+	NewIngress(s, connectors.New(s.st, nil, nil), acts, time.Minute, false).
+		applyItemReply(t.Context(), IngressMessage{ID: "m3", From: "ops@example.com", Text: "approve"}, RouteDecision{}, target)
+	if len(acts.answers) != 0 || len(acts.asks) != 1 || strings.Contains(acts.asks[0], "http") ||
+		acts.asks[0] != "Open the request in Trebi to approve the mail. A mail reply cannot approve it." {
+		t.Fatalf("no link: answers %+v asks %v", acts.answers, acts.asks)
+	}
+	// A call that sends to nobody takes the answer by mail.
+	other := send
+	other.Payload.Operation = &requests.Call{Connection: "crm", Operation: "update"}
+	acts = &fakeActions{env: testRouteEnv(), request: requests.Request{ID: "R2", RunID: "run-2", Source: requests.SourceOperation, Forms: []requests.Form{other}}}
+	s.SetPublicURL("http://mbp:7433")
+	NewIngress(s, connectors.New(s.st, nil, nil), acts, time.Minute, false).
+		applyItemReply(t.Context(), IngressMessage{ID: "m2", From: "ops@example.com", Text: "approve"}, RouteDecision{}, target)
+	if len(acts.answers) != 1 || acts.answers[0].Forms[0].Decision != requests.DecisionApprove || len(acts.asks) != 0 {
+		t.Fatalf("no send: answers %+v asks %v", acts.answers, acts.asks)
 	}
 }
 

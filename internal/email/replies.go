@@ -367,7 +367,9 @@ func (g *Ingress) decideProposalReply(ctx context.Context, msg IngressMessage, d
 }
 
 // decideRequestReply answers the request of one inbox item. The first line
-// picks the decision; any other reply goes to the job as a message.
+// picks the decision; any other reply goes to the job as a message. A mail
+// reply cannot approve a send to people: Trebi answers with the link of
+// the request.
 func (g *Ingress) decideRequestReply(ctx context.Context, msg IngressMessage, d RouteDecision, t *replyTarget) {
 	r, err := g.act.Request(ctx, t.requestID)
 	if err != nil {
@@ -375,8 +377,8 @@ func (g *Ingress) decideRequestReply(ctx context.Context, msg IngressMessage, d 
 		g.askReply(ctx, msg, d, t)
 		return
 	}
-	if len(r.Forms) != 1 {
-		_, _ = g.act.Ask(ctx, d, msg, "", fmt.Sprintf("This request has %d forms. Open the link to answer.", len(r.Forms))) // best effort notice
+	if len(r.Forms) != 1 || sendApproval(r) {
+		_, _ = g.act.Ask(ctx, d, msg, "", g.requestNotice(r)) // best effort notice
 		g.svc.LinkInbound(ctx, msg.ID, t.runID, "", t.inboxID)
 		return
 	}
@@ -391,6 +393,25 @@ func (g *Ingress) decideRequestReply(ctx context.Context, msg IngressMessage, d 
 		}
 	}
 	g.svc.LinkInbound(ctx, msg.ID, t.runID, "", t.inboxID)
+}
+
+// requestNotice is the text that answers a mail reply that cannot answer
+// the request r: a send to people, or a request with more forms.
+func (g *Ingress) requestNotice(r requests.Request) string {
+	if !sendApproval(r) {
+		return fmt.Sprintf("This request has %d forms. Open the link to answer.", len(r.Forms))
+	}
+	if link := g.svc.links().RequestURL(r.RunID, r.ID); link != "" {
+		return "Open this link to approve the mail in Trebi: " + link
+	}
+	return "Open the request in Trebi to approve the mail. A mail reply cannot approve it."
+}
+
+// sendApproval reports whether r is the one-form approval of a call that
+// sends to people. Only the person can approve it on a Trebi screen.
+func sendApproval(r requests.Request) bool {
+	return len(r.Forms) == 1 && r.Source == requests.SourceOperation &&
+		r.Forms[0].Payload.Operation != nil && r.Forms[0].Payload.Operation.Sends
 }
 
 // formAnswer maps one mail reply to the answer of a one-form request.

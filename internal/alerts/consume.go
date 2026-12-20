@@ -470,7 +470,8 @@ func (s *Service) request(ctx context.Context, id string) (requests.Request, boo
 }
 
 // requestMail is the mail text of a request: who asks, what to decide,
-// then how to reply. Only a request with one form takes an answer by mail.
+// then how to reply. Only a request with one form takes an answer by mail,
+// and never the approval of a message to people.
 func requestMail(r requests.Request, who string) string {
 	who = cmp.Or(who, "A job")
 	var b strings.Builder
@@ -495,6 +496,8 @@ func requestMail(r requests.Request, who string) string {
 	}
 	f := r.Forms[0]
 	switch {
+	case f.Payload.Operation != nil && f.Payload.Operation.Sends:
+		b.WriteString("Approve or reject it in Trebi. A mail reply cannot approve a message to people.")
 	case len(f.Payload.Options) > 0:
 		b.WriteString("Reply to this email with a number or a name on the first line.")
 	case f.Payload.Draft != nil:

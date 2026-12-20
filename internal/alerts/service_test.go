@@ -1668,6 +1668,48 @@ func TestRequestItemLifecycle(t *testing.T) {
 	}
 }
 
+// TestRequestMailSendApproval: the mail of a send approval asks for the
+// answer in Trebi, because a mail reply cannot approve it. The mail shows
+// the recipients and the text of the call.
+func TestRequestMailSendApproval(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	w := &sendWorker{token: "test-token-0000"}
+	svc, st := routeSvc(t, alerts.Options{
+		ApprovalAfter: time.Minute,
+		PublicURL:     "https://trebi.example.com",
+		Now:           func() time.Time { return now },
+		Request: func(_ context.Context, id string) (requests.Request, error) {
+			const title = "Send a reply from Gmail?"
+			return requests.Request{ID: id, RunID: "r1", Source: requests.SourceOperation, Title: title, Summary: "To: ana@x.com\nHi Ana,",
+				Forms: []requests.Form{{Type: requests.TypeConfirm, Title: title,
+					Payload: requests.Payload{Operation: &requests.Call{Connection: "gmail", Operation: "reply_send", Sends: true}}}}}, nil
+		},
+	}, nil, w, nil)
+	ctx := context.Background()
+	if _, err := st.Append(ctx, requestEvent("request.created")); err != nil {
+		t.Fatal(err)
+	}
+	svc.Tick(ctx)
+	now = now.Add(2 * time.Minute)
+	svc.Tick(ctx)
+	settle(ctx, svc)
+	sends := w.sent()
+	if len(sends) != 1 {
+		t.Fatalf("sends %d", len(sends))
+	}
+	for _, want := range []string{"Send a reply from Gmail?", "To: ana@x.com", "Hi Ana,",
+		"Approve or reject it in Trebi. A mail reply cannot approve a message to people.",
+		"Answer: https://trebi.example.com/run/r1?tab=session&request=R1"} {
+		if !strings.Contains(sends[0].Text, want) {
+			t.Errorf("mail lacks %q:\n%s", want, sends[0].Text)
+		}
+	}
+	if strings.Contains(sends[0].Text, "Reply approve or reject") {
+		t.Errorf("the mail asks for a reply:\n%s", sends[0].Text)
+	}
+}
+
 // TestAlertMailLink: a mail of an item with no UI route links to the
 // inbox item.
 func TestAlertMailLink(t *testing.T) {

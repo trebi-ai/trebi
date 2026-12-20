@@ -94,6 +94,15 @@ func (l UILinks) ArtifactURL(id string, version int) string {
 	return fmt.Sprintf("%s/artifacts/%s?v=%d", l.base, url.PathEscape(id), version)
 }
 
+// RequestURL is the UI page of the request of a run, or "" when there is
+// no base or no run.
+func (l UILinks) RequestURL(runID, requestID string) string {
+	if l.base == "" || runID == "" {
+		return ""
+	}
+	return l.base + "/run/" + url.PathEscape(runID) + "?tab=session&request=" + url.QueryEscape(requestID)
+}
+
 // SetPublicURL sets the base of the links in a mail (ui.public_url). The
 // daemon calls it on each config load, also when the mail channel is off,
 // because a mailbox connection sends drafts with no channel.
