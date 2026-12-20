@@ -1789,3 +1789,36 @@ func TestInboxLsPerson(t *testing.T) {
 		t.Fatalf("no flag: person %q, %v", gotPerson, err)
 	}
 }
+
+func TestWorkspaceUsageCommand(t *testing.T) {
+	var path, query string
+	body := `{"workspace_id":"ws_1","since":"2026-11-20T10:00:00Z","runs":3,"later":1,
+		"skills":[{"kind":"skill","name":"deploy","ref":"global/deploy","scope":"global","hash":"h1","given_runs":3,"used_runs":2,"calls":4}],
+		"connectors":[],"mcp":[{"kind":"tool","name":"linear","tool":"linear","used_runs":3,"calls":7}],
+		"tools":[{"name":"jq","manager":"brew","package":"jq","source":"brew:jq","version":"1.7.1","path":"/opt/homebrew/bin/jq","coverage":"local",
+			"commands":[{"name":"jq","count":7}],"runs":3,"calls":7,"last_at":"2026-12-19T21:00:14Z","workspaces":{"ws_1":3}}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, query = r.URL.Path, r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+
+	out, err := runCLI(t, client, "workspace", "usage", "ws_1", "--since", "7d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != "/v1/workspaces/ws_1/usage" || query != "since=7d" {
+		t.Fatalf("path %s?%s", path, query)
+	}
+	for _, want := range []string{"3 runs since", "Skills", "deploy", "MCP servers", "linear", "Tools", "jq", "local"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output has no %q:\n%s", want, out)
+		}
+	}
+	out, err = runCLI(t, client, "workspace", "usage", "ws_1", "--json")
+	if err != nil || query != "" || !strings.Contains(out, `"later":1`) && !strings.Contains(out, `"later": 1`) {
+		t.Fatalf("--json: %v %s?%s\n%s", err, path, query, out)
+	}
+}

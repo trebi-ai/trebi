@@ -16,6 +16,11 @@ List workspaces. Each row carries `job_count` and `running_count`.
 Read one workspace. The row carries the `contacts` of the workspace, so it shows what `patch` wrote. It carries `people`, and the admins of the workspace are the people with the role `admin`.
 - `id` (string, required): workspace id.
 
+### usage
+Read what the runs of one workspace used in a window: the needs of the workspace. The reply is `{"workspace_id", "since", "runs", "skills", "connectors", "mcp", "tools"}`. `skills`, `connectors` and `mcp` hold the used items: `kind`, `name`, `given_runs`, `used_runs`, `calls`, and for a skill `ref`, `scope`, `path`, `hash` and `tool`; for a connector `id`, `slug` and `title`; an MCP server that is not a connector has `tool` (the tool of the set that brings it, when there is one). `tools` holds `name`, `manager`, `package`, `source`, `version`, `path`, `layer`, `coverage`, `commands`, `runs`, `calls`, `last_at` and `workspaces`. A move check reads the same data.
+- `id` (string, required): workspace id or name.
+- `since` (string, optional): for example `30d` (default) or `72h`.
+
 ### create
 Register one directory as a workspace.
 - `path` (string, required unless you mint one): absolute directory path.

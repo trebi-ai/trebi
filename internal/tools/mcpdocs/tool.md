@@ -41,6 +41,11 @@ Add the tools that past runs or agent sessions used. Import never installs. `fro
 - `select` (array, optional): only these candidates.
 - `dry_run` (boolean, optional): show the candidates and add nothing.
 
+### used
+List the tools that runs used in a window and that no tool list of Trebi or of a workspace has. The reply is `{"since", "workspaces": [{"id", "name", "runs"}], "tools": [{"name", "manager", "package", "source", "version", "path", "layer", "commands": [{"name", "path", "count"}], "runs", "calls", "last_used_at", "workspaces", "target": {"kind", "workspace_id", "workspace_name"}}]}`. `target.kind` is `workspace` (the one workspace that used the tool: add it there with `add` and `workspace`), `trebi` (more workspaces use it: add it to Trebi), or `none` (no source is known: the user must give one). A tool with a target that is not `none` is a candidate for `add`. Use it to answer "which tools does only this machine have" and to add them one at a time.
+- `workspace` (string, optional): the workspace id or name; empty reads each workspace.
+- `since` (string, optional): for example `30d` (default) or `72h`.
+
 ### hooks
 Read the state of "Use these tools in Claude and Codex outside Trebi". The reply is `{"state", "harnesses": [{"name", "state"}], "shell_command"}`. `state` is `on`, `off`, `partial`, or `unavailable`.
 

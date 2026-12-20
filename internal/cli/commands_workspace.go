@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/urfave/cli/v3"
 )
 
@@ -63,6 +65,14 @@ func workspaceCommand() *cli.Command {
 				ArgsUsage: "<id|name>",
 				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON (always on)"}},
 				Action:    runWorkspaceShow,
+			},
+			{
+				Name:      "usage",
+				Usage:     "what the runs of a workspace used in a window",
+				ArgsUsage: "<id|name>",
+				Flags: []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+					&cli.StringFlag{Name: "since", Usage: "for example 30d or 72h"}},
+				Action: runWorkspaceUsage,
 			},
 			{
 				Name:      "use",
@@ -215,6 +225,64 @@ func workspaceCommand() *cli.Command {
 
 // runWorkspaceShow prints one workspace as JSON. The id comes from the
 // argument, else from -w <id|name>.
+func runWorkspaceUsage(_ context.Context, c *cli.Command) error {
+	id := c.Args().Get(0)
+	if id == "" {
+		return fmt.Errorf("usage: trebi workspace usage <id|name>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	path := request.BuildWorkspaceUsagePath(id, c.String("since"))
+	if c.Bool("json") {
+		var raw json.RawMessage
+		if err := client.GetJSON(path, &raw); err != nil {
+			return err
+		}
+		return encodeJSON(c, raw)
+	}
+	var u runs.WorkspaceUsage
+	if err := client.GetJSON(path, &u); err != nil {
+		return err
+	}
+	w := outWriter(c)
+	fmt.Fprintf(w, "%d runs since %s\n", u.Runs, u.Since.Format(time.RFC3339))
+	skillTbl := newTable(w, []string{"Skill", "Scope"})
+	for _, item := range u.Skills {
+		skillTbl.AppendRow(table.Row{item.Name, item.Scope})
+	}
+	if len(u.Skills) > 0 {
+		fmt.Fprintln(w, "Skills")
+		renderTable(skillTbl)
+	}
+	connTbl := newTable(w, []string{"Connector", "Calls"})
+	for _, item := range u.Connectors {
+		connTbl.AppendRow(table.Row{item.Name, item.Calls})
+	}
+	if len(u.Connectors) > 0 {
+		fmt.Fprintln(w, "Connectors")
+		renderTable(connTbl)
+	}
+	mcpTbl := newTable(w, []string{"Server", "Tool"})
+	for _, item := range u.MCP {
+		mcpTbl.AppendRow(table.Row{item.Name, item.Tool})
+	}
+	if len(u.MCP) > 0 {
+		fmt.Fprintln(w, "MCP servers")
+		renderTable(mcpTbl)
+	}
+	toolTbl := newTable(w, []string{"Tool", "Runs", "Calls", "Coverage"})
+	for _, t := range u.Tools {
+		toolTbl.AppendRow(table.Row{t.Name, t.Runs, t.Calls, t.Coverage})
+	}
+	if len(u.Tools) > 0 {
+		fmt.Fprintln(w, "Tools")
+		renderTable(toolTbl)
+	}
+	return nil
+}
+
 func runWorkspaceShow(_ context.Context, c *cli.Command) error {
 	id := c.Args().Get(0)
 	if id == "" {

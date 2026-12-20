@@ -89,15 +89,18 @@ trebi tool pin himalaya --keep
 
 `pin` makes the other machines follow this machine. `pin --keep` keeps the earlier version as a second copy for jobs.
 
-## Import and first start
+## Import and the tools that only this machine has
 
 ```bash
+trebi tool used --since 30d
 trebi tool import --from runs --used-since 30d --dry-run --json
 trebi tool import --from runs --yes
 trebi tool sync --workspace reports
 ```
 
-Import never installs. `--from runs` reads the commands of past runs and adds each tool to the workspaces whose runs used it. Other values (`claude`, `codex`, `shell`) read the session logs. At the first start, Trebi raises one `tools_found` item ("Trebi found N tools that your jobs use. Add them?"). Its body lists each tool with its version, its run count, and its workspaces. "Review" opens Settings › Tools, where the user checks the tools to add. "Add all" adds the listed tools (`select`). To add some of them, run `trebi tool import --from runs --select <name> --yes`.
+Each run stores the tools that it used. `trebi tool used [-w workspace] [--since 30d]` lists the tools that runs used and that no tool list of Trebi or of a workspace has. The column "Add to" gives the target: the one workspace that used the tool, Trebi when more workspaces use it, or none when no source is known.
+
+Import never installs. `--from runs` reads the same view and adds each tool to its target. Other values (`claude`, `codex`, `shell`) read the session logs. To add some of the tools, run `trebi tool import --from runs --select <name> --yes`.
 
 ## Outside Trebi
 

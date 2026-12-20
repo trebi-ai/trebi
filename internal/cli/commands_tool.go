@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/pmezard/go-difflib/difflib"
@@ -24,6 +25,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/trebi-ai/trebi/internal/toolbed"
 )
 
 // RunToolbed runs the toolbed command tree of the library, with
@@ -75,6 +77,8 @@ func toolCommand() *cli.Command {
 					&cli.BoolFlag{Name: "dry-run", Usage: "show the candidates and add nothing"},
 					&cli.BoolFlag{Name: "yes", Usage: "add with no question"},
 				}, Action: runToolImport},
+			{Name: "used", Usage: "the tools that runs used and that no tool list of Trebi or of a workspace has",
+				Flags: []cli.Flag{jsonFlag, wsFlag, &cli.StringFlag{Name: "since", Usage: "for example 30d or 72h"}}, Action: runToolUsed},
 			{Name: "hooks", Usage: "show or set the tools in Claude and Codex outside Trebi",
 				Flags: []cli.Flag{jsonFlag, &cli.BoolFlag{Name: "on", Usage: "turn on"}, &cli.BoolFlag{Name: "off", Usage: "turn off"}}, Action: runToolHooks},
 			{Name: "instructions", Usage: "the global instructions of the harnesses on this machine: show, diff, set, import, or scan a folder",
@@ -376,6 +380,49 @@ func runToolImport(_ context.Context, c *cli.Command) error {
 			fmt.Fprintf(outWriter(c), "added %d tools\n", len(added))
 		}
 	})
+}
+
+func runToolUsed(_ context.Context, c *cli.Command) error {
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	path := request.BuildToolsUsedPath(workspaceFlag(c), c.String("since"))
+	if c.Bool("json") {
+		var raw json.RawMessage
+		if err := client.GetJSON(path, &raw); err != nil {
+			return err
+		}
+		return encodeJSON(c, raw)
+	}
+	var u toolbed.UsedTools
+	if err := client.GetJSON(path, &u); err != nil {
+		return err
+	}
+	return renderToolsUsed(outWriter(c), &u)
+}
+
+// renderToolsUsed writes one row for each tool that runs used and Trebi
+// does not have, with where to add it.
+func renderToolsUsed(w io.Writer, u *toolbed.UsedTools) error {
+	if len(u.Tools) == 0 {
+		fmt.Fprintf(w, "Trebi has each tool that runs used since %s.\n", u.Since.Format(time.RFC3339))
+		return nil
+	}
+	tbl := newTable(w, []string{"Tool", "Runs", "Workspaces", "Source", "Add to"})
+	for _, t := range u.Tools {
+		names := make([]string, 0, len(t.Workspaces))
+		for _, ws := range t.Workspaces {
+			names = append(names, ws.Name)
+		}
+		add := t.Target.Kind
+		if t.Target.Kind == toolbed.TargetWorkspace {
+			add = t.Target.WorkspaceName
+		}
+		tbl.AppendRow(table.Row{t.Name, t.Runs, strings.Join(names, ", "), dash(t.Source), add})
+	}
+	renderTable(tbl)
+	return nil
 }
 
 func runToolHooks(_ context.Context, c *cli.Command) error {

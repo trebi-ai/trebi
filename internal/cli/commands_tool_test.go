@@ -359,3 +359,38 @@ func noTerminal(t *testing.T) {
 	os.Stdin = r
 	t.Cleanup(func() { os.Stdin = prev; _ = r.Close(); _ = w.Close() })
 }
+
+func TestToolUsedCommand(t *testing.T) {
+	var path, query string
+	body := `{"since":"2026-11-20T10:00:00Z","later":1,
+		"workspaces":[{"id":"ws_1","name":"ocral","runs":9}],
+		"tools":[{"name":"poppler","manager":"brew","package":"poppler","version":"24.0.0","path":"/opt/homebrew/bin/pdftoppm",
+			"commands":[{"name":"pdftoppm","count":9}],"runs":9,"calls":12,"last_used_at":"2026-12-19T21:11:44Z",
+			"workspaces":[{"id":"ws_1","name":"ocral","runs":9}],"target":{"kind":"workspace","workspace_id":"ws_1","workspace_name":"ocral"}},
+			{"name":"acme-cli","commands":[{"name":"acme-cli","count":2}],"runs":2,"calls":2,"last_used_at":"2026-12-19T21:11:44Z",
+			"workspaces":[],"target":{"kind":"none"}}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, query = r.URL.Path, r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+
+	out, err := runCLI(t, client, "tool", "used", "-w", "ws_1", "--since", "7d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != "/v1/tools/used" || query != "since=7d&workspace=ws_1" {
+		t.Fatalf("path %s?%s", path, query)
+	}
+	for _, want := range []string{"TOOL", "RUNS", "WORKSPACES", "SOURCE", "ADD TO", "poppler", "ocral", "acme-cli", "none"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output has no %q:\n%s", want, out)
+		}
+	}
+	out, err = runCLI(t, client, "tool", "used", "--json")
+	if err != nil || path != "/v1/tools/used" || query != "" || !strings.Contains(out, `"later":1`) && !strings.Contains(out, `"later": 1`) {
+		t.Fatalf("--json: %v %s?%s\n%s", err, path, query, out)
+	}
+}

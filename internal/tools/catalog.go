@@ -1567,6 +1567,13 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				return mcpGet(request.BuildWorkspacesListPath(limit)), nil
 			}),
 			"show": idGet("GET /v1/workspaces/{id}", "id", "ws1", request.BuildWorkspaceGetPath),
+			"usage": act("GET /v1/workspaces/{id}/usage", Input{"id": "ws1", "since": "30d"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.head("id", "since")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildWorkspaceUsagePath(v[0], v[1])), nil
+			}),
 			"create": act("POST /v1/workspaces", Input{"path": "/tmp/reports", "name": "reports", "handle": "reports",
 				"people": []any{map[string]any{"name": "fritz", "ids": []any{"you@example.com"}, "role": "admin"}}}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.strs("path", "name", "handle")
@@ -3471,6 +3478,13 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				b.UsedSince, b.DryRun = since, dry
 				return request.BuildToolImport(b), nil
+			}),
+			"used": act("GET /v1/tools/used", Input{"workspace": "ws1", "since": "30d"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.strs("workspace", "since")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildToolsUsedPath(v[0], v[1])), nil
 			}),
 			"hooks": act("GET /v1/tools/hooks", Input{}, func(Input) (request.HTTPRequest, error) {
 				return request.BuildToolHooks(), nil
