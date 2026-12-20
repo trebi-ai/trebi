@@ -444,6 +444,7 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		"harness": tool.Name(), "session_id": opts.SessionID, "mode": "cli", "command": binName,
 	})
 	s.recordSkills(ctx, run.ID, opts.Skills)
+	s.recordGiven(ctx, run.ID, run.TurnCount, opts)
 	s.recordViewSkills(ctx, run.ID, opts.Tools, opts.Skills)
 	s.recordAccess(ctx, run.ID, opts.Actions)
 	s.recordTools(ctx, run.ID, opts.Tools)
