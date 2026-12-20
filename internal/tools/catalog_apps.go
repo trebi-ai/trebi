@@ -26,107 +26,144 @@ func reservedApp(a request.AppRef) error {
 // appActions are the actions of the app tool: the apps of the machine and the private network that reaches them.
 func appActions() map[string]Action {
 	one := Input{"app": "designs", "workspace": "ws1"}
-	control := func(build func(request.AppRef) request.HTTPRequest) func(Input) (request.HTTPRequest, error) {
-		return func(in Input) (request.HTTPRequest, error) {
-			a, err := in.appRef()
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return build(a), nil
-		}
-	}
 	return map[string]Action{
-		"list": act("GET /v1/apps", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
-			v, err := in.strs("workspace", "cursor")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			limit, _, err := in.num("limit")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return mcpGet(request.BuildAppListPath(v[0], v[1], limit)), nil
-		}),
-		"get": act("GET /v1/apps/{id}", one, func(in Input) (request.HTTPRequest, error) {
-			a, err := in.appRef()
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			if err := reservedApp(a); err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return mcpGet(a.GetPath()), nil
-		}),
-		"start":   act("POST /v1/apps/{id}/start", one, control(request.AppRef.Start)),
-		"stop":    act("POST /v1/apps/{id}/stop", one, control(request.AppRef.Stop)),
-		"restart": act("POST /v1/apps/{id}/restart", one, control(request.AppRef.Restart)),
-		"approval_decide": act("POST /v1/apps/{id}/approval/decide", Input{"app": "designs", "workspace": "ws1", "decision": "allow"}, func(in Input) (request.HTTPRequest, error) {
-			a, err := in.appRef()
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			d, err := in.reqStr("decision") // the API checks allow or deny
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return a.ApprovalDecide(d == "allow"), nil
-		}),
-		"logs": appLogsAction(),
-		"data": appDataAction(),
+		"list":            appListAction(),
+		"get":             appGetAction(),
+		"start":           act("POST /v1/apps/{id}/start", one, appControl(request.AppRef.Start)),
+		"stop":            act("POST /v1/apps/{id}/stop", one, appControl(request.AppRef.Stop)),
+		"restart":         act("POST /v1/apps/{id}/restart", one, appControl(request.AppRef.Restart)),
+		"approval_decide": appApprovalDecideAction(),
+		"logs":            appLogsAction(),
+		"data":            appDataAction(),
 		"network": act("GET /v1/apps/network", Input{}, func(Input) (request.HTTPRequest, error) {
 			return mcpGet(request.BuildAppNetworkGetPath()), nil
 		}),
-		"network_set": act("PUT /v1/apps/network", Input{"mode": "tailnet"}, func(in Input) (request.HTTPRequest, error) {
-			mode, err := in.reqStr("mode")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return request.BuildAppNetworkSet(mode), nil
-		}),
-		"restore": act("POST /v1/apps/{id}/restore", Input{"app": "designs", "workspace": "ws1", "version": float64(2)}, func(in Input) (request.HTTPRequest, error) {
-			a, err := in.appRef()
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			n, ok, err := in.num("version")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			if !ok || n < 1 {
-				return request.HTTPRequest{}, fmt.Errorf("input field %q is required: the version to go back to, from 1", "version")
-			}
-			return a.Restore(n), nil
-		}),
-		"agents_set": act("PUT /v1/apps/{id}/agents", Input{"app": "designs", "workspace": "ws1", "agents": []any{"cmo"}}, func(in Input) (request.HTTPRequest, error) {
-			a, err := in.appRef()
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			names, err := in.strList("agents")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			if names == nil {
-				return request.HTTPRequest{}, fmt.Errorf("input field %q is required: the agents that use the app, or an empty list", "agents")
-			}
-			return a.SetAgents(names), nil
-		}),
-		"activity": act("GET /v1/apps/{id}/activity", Input{"app": "designs", "workspace": "ws1", "limit": float64(20)}, func(in Input) (request.HTTPRequest, error) {
-			a, err := in.appRef()
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			before, err := in.str("before")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			limit, _, err := in.num("limit")
-			if err != nil {
-				return request.HTTPRequest{}, err
-			}
-			return mcpGet(a.ActivityPath(limit, before)), nil
-		}),
+		"network_set": appNetworkSetAction(),
+		"restore":     appRestoreAction(),
+		"agents_set":  appAgentsSetAction(),
+		"activity":    appActivityAction(),
 	}
+}
+
+// appControl makes the handler of a control of one app (a start, a stop, or a restart).
+func appControl(build func(request.AppRef) request.HTTPRequest) func(Input) (request.HTTPRequest, error) {
+	return func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return build(a), nil
+	}
+}
+
+// appListAction lists the apps of a workspace.
+func appListAction() Action {
+	return act("GET /v1/apps", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
+		v, err := in.strs("workspace", "cursor")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		limit, _, err := in.num("limit")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return mcpGet(request.BuildAppListPath(v[0], v[1], limit)), nil
+	})
+}
+
+// appGetAction reads the view of one app.
+func appGetAction() Action {
+	return act("GET /v1/apps/{id}", Input{"app": "designs", "workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		if err := reservedApp(a); err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return mcpGet(a.GetPath()), nil
+	})
+}
+
+// appApprovalDecideAction lets a person allow or deny an app.
+func appApprovalDecideAction() Action {
+	return act("POST /v1/apps/{id}/approval/decide", Input{"app": "designs", "workspace": "ws1", "decision": "allow"}, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		d, err := in.reqStr("decision") // the API checks allow or deny
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return a.ApprovalDecide(d == "allow"), nil
+	})
+}
+
+// appNetworkSetAction puts the app address on the private network or takes it off.
+func appNetworkSetAction() Action {
+	return act("PUT /v1/apps/network", Input{"mode": "tailnet"}, func(in Input) (request.HTTPRequest, error) {
+		mode, err := in.reqStr("mode")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return request.BuildAppNetworkSet(mode), nil
+	})
+}
+
+// appRestoreAction saves the files of an old version as a new version.
+func appRestoreAction() Action {
+	return act("POST /v1/apps/{id}/restore", Input{"app": "designs", "workspace": "ws1", "version": float64(2)}, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		n, ok, err := in.num("version")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		if !ok || n < 1 {
+			return request.HTTPRequest{}, fmt.Errorf("input field %q is required: the version to go back to, from 1", "version")
+		}
+		return a.Restore(n), nil
+	})
+}
+
+// appAgentsSetAction sets the agents that use an app beside its owner.
+func appAgentsSetAction() Action {
+	return act("PUT /v1/apps/{id}/agents", Input{"app": "designs", "workspace": "ws1", "agents": []any{"cmo"}}, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		names, err := in.strList("agents")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		if names == nil {
+			return request.HTTPRequest{}, fmt.Errorf("input field %q is required: the agents that use the app, or an empty list", "agents")
+		}
+		return a.SetAgents(names), nil
+	})
+}
+
+// appActivityAction reads the activity of an app.
+func appActivityAction() Action {
+	return act("GET /v1/apps/{id}/activity", Input{"app": "designs", "workspace": "ws1", "limit": float64(20)}, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		before, err := in.str("before")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		limit, _, err := in.num("limit")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return mcpGet(a.ActivityPath(limit, before)), nil
+	})
 }
 
 // appLogsAction reads the end of the log of the service of an app. The body is bounded from its end: a long log arrives cut.
