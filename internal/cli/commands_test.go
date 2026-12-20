@@ -1749,3 +1749,43 @@ func secretServer(t *testing.T, got *string) *APIClient {
 	t.Cleanup(srv.Close)
 	return &APIClient{base: srv.URL, httpClient: srv.Client()}
 }
+
+// TestInboxLsPerson: --person goes into the query of GET /v1/inbox. The
+// JSON output passes the people of each item through unchanged.
+func TestInboxLsPerson(t *testing.T) {
+	var gotMethod, gotPath, gotPerson string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/inbox" {
+			http.NotFound(w, r)
+			return
+		}
+		gotMethod, gotPath, gotPerson = r.Method, r.URL.Path, r.URL.Query().Get("person")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[{"id":"01ABC","kind":"request","read":false,"done":false,"needs_action":true,` +
+			`"title":"Send a reply?","people":[{"name":"Emma","role":"member"}],"actions":[],` +
+			`"created_at":"2026-12-20T12:00:00Z","trace_id":"","revision":1}],"counts":{"inbox":1,"done":0,"unread":{"approval":0}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+
+	out, err := runCLI(t, client, "inbox", "ls", "--person", "Emma", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != http.MethodGet || gotPath != "/v1/inbox" || gotPerson != "Emma" {
+		t.Fatalf("request %s %s?person=%q", gotMethod, gotPath, gotPerson)
+	}
+	for _, want := range []string{`"name": "Emma"`, `"role": "member"`, `"Send a reply?"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the JSON output lacks %q:\n%s", want, out)
+		}
+	}
+	// The table shows the items of the person.
+	if out, err = runCLI(t, client, "inbox", "ls", "--person", "Emma"); err != nil || !strings.Contains(out, "Send a reply?") {
+		t.Fatalf("table: %v\n%s", err, out)
+	}
+	// With no flag, the query has no person.
+	if _, err = runCLI(t, client, "inbox", "ls"); err != nil || gotPerson != "" {
+		t.Fatalf("no flag: person %q, %v", gotPerson, err)
+	}
+}
