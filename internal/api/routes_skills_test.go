@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/runs"
@@ -240,6 +241,60 @@ func TestSkillArchiveRoute(t *testing.T) {
 	code, body, _ = doJSON(t, "POST", base+"/v1/skills/conn/archive", nil)
 	if code != http.StatusConflict {
 		t.Fatalf("archive connector skill: %d %v", code, body)
+	}
+}
+
+// TestSkillBuiltinRoutes proves the routes on a skill that Trebi ships: a
+// person reads it, archives it, and unarchives it. Each other write is 409
+// conflict, and no create gives the provenance builtin.
+func TestSkillBuiltinRoutes(t *testing.T) {
+	_, base, dir := startAPI(t)
+	st := mustOpenStore(t, filepath.Join(dir, "trebi.db"))
+	t.Cleanup(func() { _ = st.Close() })
+	src := fstest.MapFS{"SKILL.md": &fstest.MapFile{Data: []byte("---\nname: trebi-apps\ndescription: The rules of an app.\n---\n\n# Rules\n")}}
+	if _, err := skills.New(st).SyncBuiltinSkill(context.Background(), "trebi-apps", src); err != nil {
+		t.Fatal(err)
+	}
+	skill := base + "/v1/skills/trebi-apps"
+
+	code, body, _ := doJSON(t, "GET", skill, nil)
+	if code != http.StatusOK || body["provenance"] != "builtin" || body["description"] != "The rules of an app." {
+		t.Fatalf("get a builtin skill: %d %v", code, body)
+	}
+	// Each write that changes the skill is a conflict, also a write of a file in its folder.
+	for _, tc := range []struct {
+		name, method, url string
+		body              map[string]any
+	}{
+		{"update", "PUT", skill, map[string]any{"skill_md": "# Mine\n"}},
+		// The delete keeps its confirm gate, as each delete of a skill does.
+		{"delete", "DELETE", skill + "?confirm=1", nil},
+		{"refresh", "POST", skill + "/refresh", nil},
+	} {
+		if code, body, _ := doJSON(t, tc.method, tc.url, tc.body); code != http.StatusConflict || errCode(body) != "conflict" ||
+			!strings.Contains(fmt.Sprint(body), "Trebi ships it") {
+			t.Errorf("%s: %d %v, want 409 conflict", tc.name, code, body)
+		}
+	}
+	if code, body, _ := doRaw(t, "PUT", skill+"/files/notes.md", nil, []byte("notes\n")); code != http.StatusConflict || errCode(body) != "conflict" {
+		t.Errorf("a file of a builtin skill: %d %v, want 409 conflict", code, body)
+	}
+	// No create gives the provenance builtin: nobody could change that skill after.
+	if code, body, _ := doJSON(t, "POST", base+"/v1/skills", map[string]any{"name": "mine", "provenance": "builtin", "skill_md": "# Mine\n"}); code != http.StatusBadRequest {
+		t.Fatalf("a create with the provenance builtin: %d %v", code, body)
+	}
+
+	// A person can archive the skill, and unarchive it.
+	code, body, _ = doJSON(t, "POST", skill+"/archive", nil)
+	if code != http.StatusOK || body["archived_at"] == nil || body["archived_at"] == "" || body["provenance"] != "builtin" {
+		t.Fatalf("archive a builtin skill: %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, "POST", skill+"/unarchive", nil)
+	if code != http.StatusOK || body["archived_at"] != nil {
+		t.Fatalf("unarchive a builtin skill: %d %v", code, body)
+	}
+	if txt := readFile(t, filepath.Join(dir, "skills", "trebi-apps", "SKILL.md")); strings.Contains(txt, "archived_at") || !strings.Contains(txt, "# Rules") {
+		t.Fatalf("SKILL.md after the unarchive:\n%s", txt)
 	}
 }
 

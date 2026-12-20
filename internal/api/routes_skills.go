@@ -503,7 +503,7 @@ func (s *Server) handleSkillApprove(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) writeSkillErr(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, skills.ErrInherited), errors.Is(err, skills.ErrManaged),
+	case errors.Is(err, skills.ErrInherited), errors.Is(err, skills.ErrManaged), errors.Is(err, skills.ErrBuiltin),
 		errors.Is(err, skills.ErrConflict), errors.Is(err, skills.ErrExists),
 		errors.Is(err, skills.ErrToolbed), errors.Is(err, skills.ErrToolsNotReady):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
