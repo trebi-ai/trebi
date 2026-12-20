@@ -19,6 +19,7 @@ import (
 
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/agent-wire/sessionuse"
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/harness"
@@ -68,6 +69,8 @@ type cliRun struct {
 	stalled        bool
 	// lastText is the assistant text since the last tool call.
 	lastText string
+	// uses folds the tool calls of the session into what it used.
+	uses *sessionuse.Fold
 	// seq is the last visor event that the pump handled. replay is the last
 	// event that a daemon before this one handled: the pump only reads the
 	// events up to it.
@@ -254,6 +257,42 @@ func (cr *cliRun) stalledNow() bool {
 	cr.mu.Lock()
 	defer cr.mu.Unlock()
 	return cr.stalled
+}
+
+// addUse folds one event of the session into what it used, with the
+// facts of its tool call that the visor log does not keep.
+func (cr *cliRun) addUse(ev agentwire.Event) {
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	if cr.uses != nil {
+		cr.uses.Add(withFacts(ev))
+	}
+}
+
+// usesSnapshot gives what the session used so far. A session with no fold
+// used nothing.
+func (cr *cliRun) usesSnapshot() sessionuse.Report {
+	cr.mu.Lock()
+	defer cr.mu.Unlock()
+	if cr.uses == nil {
+		return sessionuse.Report{}
+	}
+	return cr.uses.Report()
+}
+
+// usesPart names the part of the fold of the session: session:<visor
+// session id>. A session in this process has no visor id, so its turn
+// names it.
+func (cr *cliRun) usesPart() string {
+	return partSession + cmp.Or(cr.sess.ID(), "turn:"+strconv.Itoa(cr.turn))
+}
+
+// releaseUses lets go of the fold after its save. A read then maps no
+// fold in memory for the session.
+func (cr *cliRun) releaseUses() {
+	cr.mu.Lock()
+	cr.uses = nil
+	cr.mu.Unlock()
 }
 
 // SetCLIDriver installs a subprocess driver override (tests). Nil restores
@@ -513,7 +552,8 @@ func (s *Service) launchCLI(ctx context.Context, opts LaunchOpts) (*Run, error) 
 		got, _ := s.Get(ctx, run.ID)
 		return got, nil
 	}
-	cr := &cliRun{sess: sess, harness: tool.Name(), tracker: agentwire.NewTracker(), turn: run.TurnCount}
+	cr := &cliRun{sess: sess, harness: tool.Name(), tracker: agentwire.NewTracker(), turn: run.TurnCount,
+		uses: sessionuse.NewFold(s.foldOptions(ctx, run))}
 	if !s.registerCLIRun(run.ID, cr) {
 		closeCLISession(sess)
 		return s.Get(ctx, run.ID)
@@ -838,6 +878,7 @@ func (s *Service) pumpCLI(runID string, opts LaunchOpts, cr *cliRun) {
 			s.setRunVisorSeq(ctx, runID, cr.seq)
 		}
 		snap := cr.tracker.Observe(ev)
+		cr.addUse(ev)
 		s.logCLIEvent(runID, ev)
 		switch ev.Type {
 		case agentwire.EventInit:
@@ -914,7 +955,26 @@ func (s *Service) pumpCLI(runID string, opts LaunchOpts, cr *cliRun) {
 		s.applyCLIState(ctx, runID, cr, snap)
 	}
 	s.noteFragments(ctx, runID, cr.sess.ID(), start)
+	s.saveUses(ctx, runID, cr)
 	s.afterCLIExit(ctx, runID, opts, cr, sawResult, lastErr)
+}
+
+// saveUses stores what the session used as the rows of its part,
+// session:<visor session id>. A second save of the same session replaces
+// the first, so a replay never counts a call two times. When the run is
+// terminal, its used set is final. An error goes to the log.
+func (s *Service) saveUses(ctx context.Context, runID string, cr *cliRun) {
+	defer cr.releaseUses()
+	run, err := s.Get(ctx, runID)
+	if err != nil {
+		s.log.WarnContext(ctx, "run resources", "run_id", runID, "err", err)
+		return
+	}
+	part := cr.usesPart()
+	err = s.saveRows(ctx, runID, part, s.mapUses(ctx, run, cr.usesSnapshot(), part), run.Status.IsTerminal())
+	if err != nil {
+		s.log.WarnContext(ctx, "run resources", "run_id", runID, "err", err)
+	}
 }
 
 // noteFragments records the fragment file that the session host writes when
@@ -929,9 +989,11 @@ func (s *Service) noteFragments(ctx context.Context, runID, sessionID string, si
 }
 
 // replayEvent reads one event that a daemon before this one handled. It
-// builds the tracker and the turn state again, and writes nothing.
+// builds the tracker, the turn state, and the fold again, and writes
+// nothing.
 func (cr *cliRun) replayEvent(ev agentwire.Event, launchModel string) {
 	cr.tracker.Observe(ev)
+	cr.addUse(ev)
 	switch ev.Type {
 	case agentwire.EventInit:
 		if ev.Text != "" {
@@ -1766,7 +1828,8 @@ func (s *Service) attachCLI(ctx context.Context, run *Run) error {
 	if s.memRes != nil {
 		opts.Memory = s.memRes.MemoryLaunchFor(ctx, run)
 	}
-	cr := &cliRun{sess: vs, harness: run.Harness, tracker: agentwire.NewTracker(), turn: run.TurnCount, seq: seq, replay: seq}
+	cr := &cliRun{sess: vs, harness: run.Harness, tracker: agentwire.NewTracker(), turn: run.TurnCount, seq: seq, replay: seq,
+		uses: sessionuse.NewFold(s.foldOptions(ctx, run))}
 	if !s.registerCLIRun(run.ID, cr) {
 		vs.Detach(ctx)
 		return errors.New("the daemon stops")

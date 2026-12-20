@@ -243,9 +243,16 @@ func (s *Service) Resources(ctx context.Context, runID string) (*RunResources, e
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range s.liveUses(runID) {
-		r.part = partLive
-		rows = append(rows, r)
+	if live := s.liveUses(runID); len(live) > 0 {
+		// The fold of the pump covers the whole session. Its rows take the
+		// place of the stored rows of that session, so a read after an
+		// attach never counts a call two times.
+		part := live[0].part
+		rows = slices.DeleteFunc(rows, func(r resourceRow) bool { return r.part == part })
+		for _, r := range live {
+			r.part = partLive
+			rows = append(rows, r)
+		}
 	}
 	out := &RunResources{
 		RunID: runID, Complete: resourcesAt.Valid, Live: s.cliRunFor(runID) != nil,
@@ -282,10 +289,24 @@ func (s *Service) UsedSummary(ctx context.Context, runID string) (*ResourceSumma
 	return &res.Summary, nil
 }
 
-// liveUses gives the rows of the fold in memory of the running session of
-// the run. A later step fills it from the fold of the pump.
+// liveUses gives the rows of the fold in memory of the session of a
+// running run, with the part of that session. It writes nothing. A run
+// with no pump gives nil, and so does a pump that released its fold.
 func (s *Service) liveUses(runID string) []resourceRow {
-	return nil
+	cr := s.cliRunFor(runID)
+	if cr == nil {
+		return nil
+	}
+	u := cr.usesSnapshot()
+	if len(u.Skills)+len(u.Servers)+len(u.Commands) == 0 {
+		return nil
+	}
+	run, err := s.Get(context.Background(), runID)
+	if err != nil {
+		s.log.Warn("run resources", "run_id", runID, "err", err)
+		return nil
+	}
+	return s.mapUses(context.Background(), run, u, cr.usesPart())
 }
 
 // recordGiven stores the given set of one launch as the rows of its part,

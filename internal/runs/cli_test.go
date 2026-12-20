@@ -24,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/visor"
@@ -1971,4 +1972,207 @@ func TestCLIStrictRunStartsUserHarness(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCLIPumpSavesSessionUses proves the fold in the pump: after the
+// session ends, the rows of the session name the tool, the connector of
+// the MCP server, and the skill that the session used, and the used set
+// of the run is final.
+func TestCLIPumpSavesSessionUses(t *testing.T) {
+	skillDir := filepath.Join(t.TempDir(), "skills", "deploy")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: deploy\ndescription: Deploys the site.\n---\nDeploy it.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	svc, st, _ := cliFixture(t, agentwire.FakeDriver{Script: `read -r line
+echo '{"type":"tool","id":"t1","name":"Bash","status":"completed","input":{"command":"jq . a.json"},"output":"ok"}'
+echo '{"type":"tool","id":"t2","name":"mcp__plane__issue_get","status":"completed","output":"ok"}'
+echo '{"type":"tool","id":"t3","name":"Skill","status":"completed","input":{"skill":"deploy"},"output":"ok"}'
+echo '{"type":"tool","id":"t4","name":"Read","status":"completed","input":{"file_path":"` + skillDir + `/SKILL.md"},"output":"deploy"}'
+echo '{"type":"result","subtype":"success"}'`})
+	svc.WithActions(mcpResolver{})
+	run := launchCLIJob(t, svc, func(o *runs.LaunchOpts) {
+		o.JobConnectors = []string{"plane"}
+		o.Skills = []skills.Resolved{{Skill: skills.Skill{Ref: "global/deploy", Name: "deploy", Scope: skills.ScopeGlobal, Path: skillDir}, Used: true}}
+	})
+	if done := waitTerminal(t, svc, run.ID); done.Status != runs.StatusComplete {
+		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
+	}
+	// The pump stores the fold of the session after the terminal row of the run.
+	res := waitFinal(t, svc, run.ID)
+	if res.Partial {
+		t.Fatalf("a finished run: %+v", res)
+	}
+	tool := resourceOf(t, res.Tools, "jq")
+	if !tool.Used || tool.Count != 1 || tool.How != runs.HowCommand || tool.Exact || tool.Coverage != runs.CoverageLocal ||
+		len(tool.Commands) != 1 || tool.Commands[0].Name != "jq" {
+		t.Fatalf("the tool: %+v", tool)
+	}
+	conn := resourceOf(t, res.Connectors, "plane")
+	if !conn.Given || !conn.Used || conn.Count != 1 || conn.How != runs.HowMCP || !conn.Exact || conn.MCPServer != "plane" ||
+		len(conn.MCPTools) != 1 || conn.MCPTools[0] != (runs.NameCount{Name: "issue_get", Count: 1}) {
+		t.Fatalf("the connector of the MCP server: %+v", conn)
+	}
+	// One skill tool call and one read of SKILL.md.
+	skill := resourceOf(t, res.Skills, "deploy")
+	if !skill.Given || !skill.Used || skill.Count != 2 || skill.How != runs.HowSkillTool || !skill.Exact || skill.Ref != "global/deploy" ||
+		skill.Source != runs.SkillSourceTrebi || skill.Path != skillDir {
+		t.Fatalf("the skill: %+v", skill)
+	}
+	want := runs.ResourceSummary{SkillsGiven: 1, SkillsUsed: 1, ConnectorsGiven: 1, ConnectorsUsed: 1, Tools: 1, ToolsLocal: 1}
+	if res.Summary != want {
+		t.Fatalf("summary = %+v, want %+v", res.Summary, want)
+	}
+	// The rows are those of the session of the pump.
+	var visor, part, final string
+	var calls int
+	if err := st.DB().QueryRow(`SELECT visor_session_id FROM runs WHERE id = ?`, run.ID).Scan(&visor); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DB().QueryRow(`SELECT part, calls FROM run_resources WHERE run_id = ? AND kind = 'tool' AND name = 'jq'`, run.ID).
+		Scan(&part, &calls); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DB().QueryRow(`SELECT COALESCE(resources_at, '') FROM runs WHERE id = ?`, run.ID).Scan(&final); err != nil {
+		t.Fatal(err)
+	}
+	if visor == "" || part != "session:"+visor || calls != 1 || final == "" {
+		t.Fatalf("part %q (visor %q), calls %d, resources_at %q", part, visor, calls, final)
+	}
+}
+
+// TestCLIAttachReplaysUses proves that an attach rebuilds the fold from
+// the first event of the session: the run ends with the counts one time.
+// While the run is live again, a read takes the fold in memory in place
+// of the rows that the detach stored.
+func TestCLIAttachReplaysUses(t *testing.T) {
+	drv := agentwire.FakeDriver{Script: `echo '{"type":"init","session_id":"s1"}'
+echo '{"type":"tool","id":"t1","name":"Bash","status":"started","input":{"command":"jq . a.json"}}'
+echo '{"type":"tool","id":"t1","name":"","status":"completed","output":"ok"}'
+echo '{"type":"assistant","text":"working"}'
+while read -r l; do case "$l" in
+	*"ping"*) echo '{"type":"assistant","text":"pong"}';;
+	*"go on"*) echo '{"type":"tool","id":"t2","name":"Bash","status":"completed","input":{"command":"ls"}}'; echo '{"type":"result","subtype":"success"}';;
+esac; done`}
+	svc, st, _ := cliFixture(t, drv)
+	ctx := context.Background()
+	drivers := map[string]agentwire.Driver{}
+	for _, h := range agentwire.Harnesses() {
+		drivers[string(h)] = drv
+	}
+	v, err := agentvisor.New(ctx, agentvisor.Options{Home: home.VisorDir(), Drivers: drivers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = v.Close(context.Background()) })
+	svc.SetSessionHost(v)
+	live := waitRunPID(t, svc, launchCLIJob(t, svc).ID)
+	waitLog(t, live.ID, "working")
+	svc.DetachCLIRuns(ctx)
+	// The pump of the first service stores the fold of the session, then ends.
+	waittest.Until(t, "the detach stores the fold", func() bool {
+		got, err := svc.Resources(ctx, live.ID)
+		return err == nil && !got.Live && len(got.Tools) == 1 && got.Tools[0].Name == "jq" && got.Tools[0].Count == 1
+	})
+
+	// A fresh service has no live registry, exactly like a booted daemon.
+	svc2 := runs.New(st, nil, nil)
+	svc2.SetSessionHost(v)
+	svc2.RecoverCLI(ctx)
+	t.Cleanup(func() { waitCLIIdle(t, svc2) })
+	if _, err := svc2.SendMessage(ctx, live.ID, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	// The pump logs no replayed event, so pong proves that the replay ended.
+	waitLog(t, live.ID, "pong")
+	res, err := svc2.Resources(ctx, live.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jq := resourceOf(t, res.Tools, "jq"); !res.Live || res.Complete || len(res.Tools) != 1 || jq.Count != 1 {
+		t.Fatalf("a read after the attach: live %v tools %+v", res.Live, res.Tools)
+	}
+	if _, err := svc2.SendMessage(ctx, live.ID, "go on"); err != nil {
+		t.Fatal(err)
+	}
+	if done := waitTerminal(t, svc2, live.ID); done.Status != runs.StatusComplete {
+		t.Fatalf("run: status=%s end=%s", done.Status, done.EndReason)
+	}
+	res = waitFinal(t, svc2, live.ID)
+	jq, ls := resourceOf(t, res.Tools, "jq"), resourceOf(t, res.Tools, "ls")
+	if len(res.Tools) != 2 || jq.Count != 1 || ls.Count != 1 || jq.FirstAt == nil {
+		t.Fatalf("tools after the attach: %+v", res.Tools)
+	}
+	var rows, calls int
+	if err := st.DB().QueryRow(`SELECT count(*), sum(calls) FROM run_resources WHERE run_id = ? AND kind = 'tool'`, live.ID).
+		Scan(&rows, &calls); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 2 || calls != 2 {
+		t.Fatalf("stored tool rows %d with %d calls, want 2 rows with 2 calls", rows, calls)
+	}
+}
+
+// TestResourcesLiveFold proves that a read while the session streams gives
+// the fold in memory: live, with the counts so far, and with no row
+// written before the session ends.
+func TestResourcesLiveFold(t *testing.T) {
+	gate := filepath.Join(t.TempDir(), "go")
+	svc, st, _ := cliFixture(t, agentwire.FakeDriver{Script: `read -r line; ` +
+		`echo '{"type":"tool","id":"t1","name":"Bash","status":"completed","input":{"command":"jq . a.json"},"output":"ok"}'; ` +
+		`while [ ! -f ` + gate + ` ]; do sleep 0.02; done; echo '{"type":"result","subtype":"success"}'`})
+	run := launchCLIJob(t, svc)
+	waitLog(t, run.ID, "tool Bash completed")
+	ctx := context.Background()
+	res, err := svc.Resources(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jq := resourceOf(t, res.Tools, "jq")
+	if !res.Live || res.Complete || res.Partial || len(res.Tools) != 1 || jq.Count != 1 || !jq.Used {
+		t.Fatalf("a read while the session runs: %+v", res)
+	}
+	var stored int
+	if err := st.DB().QueryRow(`SELECT count(*) FROM run_resources WHERE run_id = ?`, run.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored != 0 {
+		t.Fatalf("the live fold wrote %d rows", stored)
+	}
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	waitTerminal(t, svc, run.ID)
+	if res := waitFinal(t, svc, run.ID); len(res.Tools) != 1 || res.Tools[0].Count != 1 {
+		t.Fatalf("a read after the session: %+v", res)
+	}
+}
+
+// waitFinal waits until the used set of a run is final and no pump holds
+// the run, and gives the resources.
+func waitFinal(t *testing.T, svc *runs.Service, runID string) *runs.RunResources {
+	t.Helper()
+	var res *runs.RunResources
+	waittest.Until(t, "the used set of the run is final", func() bool {
+		var err error
+		if res, err = svc.Resources(context.Background(), runID); err != nil {
+			t.Fatal(err)
+		}
+		return res.Complete && !res.Live
+	})
+	return res
+}
+
+// resourceOf gives the item of one name in a list of resources of a run.
+func resourceOf(t *testing.T, list []runs.Resource, name string) runs.Resource {
+	t.Helper()
+	for _, r := range list {
+		if r.Name == name {
+			return r
+		}
+	}
+	t.Fatalf("no %s in %+v", name, list)
+	return runs.Resource{}
 }
