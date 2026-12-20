@@ -806,3 +806,27 @@ func addToolAsk(t *testing.T, st *store.Store, id, wsID, askCase string) {
 		t.Fatal(err)
 	}
 }
+
+func TestToolsUsedRoute(t *testing.T) {
+	_, base, _ := startAPI(t)
+	for _, query := range []string{"", "?workspace=ws_none", "?workspace=ws_none&since=7d", "?since=168h"} {
+		code, body, _ := doJSON(t, "GET", base+"/v1/tools/used"+query, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET /v1/tools/used%s: %d %v", query, code, body)
+		}
+		if since, _ := body["since"].(string); since == "" {
+			t.Fatalf("GET /v1/tools/used%s: since is absent: %v", query, body)
+		}
+		for _, key := range []string{"tools", "workspaces"} {
+			if _, ok := body[key].([]any); !ok {
+				t.Fatalf("GET /v1/tools/used%s: %s = %v, want a list", query, key, body[key])
+			}
+		}
+	}
+	for _, query := range []string{"?since=abc", "?since=0d", "?since=-1h"} {
+		code, body, _ := doJSON(t, "GET", base+"/v1/tools/used"+query, nil)
+		if code != http.StatusBadRequest || errCode(body) != "validation" {
+			t.Fatalf("GET /v1/tools/used%s: %d %v, want 400 validation", query, code, body)
+		}
+	}
+}

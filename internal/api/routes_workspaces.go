@@ -25,6 +25,7 @@ func (s *Server) routeWorkspaces(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/workspaces", s.handleWorkspacesAdd)
 	mux.HandleFunc("GET /v1/workspaces/handle-check", s.handleWorkspaceHandleCheck)
 	mux.HandleFunc("GET /v1/workspaces/{id}", s.handleWorkspaceGet)
+	mux.HandleFunc("GET /v1/workspaces/{id}/usage", s.handleWorkspaceUsage)
 	mux.HandleFunc("PATCH /v1/workspaces/{id}", s.handleWorkspacePatch)
 	mux.HandleFunc("PATCH /v1/workspaces/{id}/people/{name}", s.handleWorkspacePersonPatch)
 	mux.HandleFunc("POST /v1/workspaces/{id}/move", s.handleWorkspaceMove)
@@ -178,6 +179,26 @@ func (s *Server) handleWorkspaceGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ws)
+}
+
+// handleWorkspaceUsage gives what the runs of the workspace used in the
+// window: the skills, the connectors, the MCP servers and the tools. A move
+// check reads it. The query since is "30d" or a Go duration.
+func (s *Server) handleWorkspaceUsage(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.pathWorkspace(w, r); !ok {
+		return
+	}
+	since, err := sinceParam(r.URL.Query().Get("since"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	res, err := s.runs.WorkspaceUsage(r.Context(), r.PathValue("id"), since)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // handleAssistantAsk sends one message to the workspace assistant. The daemon

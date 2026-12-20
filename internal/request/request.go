@@ -2178,6 +2178,26 @@ func BuildMachineSession(id, session string) HTTPRequest {
 // BuildToolsPath builds GET /v1/tools.
 func BuildToolsPath() string { return "/v1/tools" }
 
+// BuildToolsUsedPath builds GET /v1/tools/used. An empty workspace reads
+// each workspace; an empty since is 30 days.
+func BuildToolsUsedPath(workspace, since string) string {
+	kv := workspaceQ(workspace)
+	if since != "" {
+		kv = mergeQ(kv, map[string]string{"since": since})
+	}
+	return withQuery("/v1/tools/used", kv)
+}
+
+// BuildWorkspaceUsagePath builds GET /v1/workspaces/{id}/usage. An empty
+// since is 30 days.
+func BuildWorkspaceUsagePath(id, since string) string {
+	var kv map[string]string
+	if since != "" {
+		kv = map[string]string{"since": since}
+	}
+	return withQuery("/v1/workspaces/"+url.PathEscape(id)+"/usage", kv)
+}
+
 // BuildToolGet builds GET /v1/tools/{name}.
 func BuildToolGet(name string) HTTPRequest {
 	return HTTPRequest{Method: "GET", Path: "/v1/tools/" + url.PathEscape(name)}

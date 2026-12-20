@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -221,5 +222,34 @@ func TestWorkspaceHandlePatchAndCheck(t *testing.T) {
 	}
 	if code, b := check("handle=later&workspace=" + wsID); code != 200 || b["ok"] != false || b["reason"] != "locked" {
 		t.Fatalf("locked check: %d %v", code, b)
+	}
+}
+
+func TestWorkspaceUsageRoute(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsID := addWorkspace(t, base, t.TempDir(), "usage")
+	for _, query := range []string{"", "?since=7d", "?since=168h"} {
+		code, body, _ := doJSON(t, "GET", base+"/v1/workspaces/"+wsID+"/usage"+query, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET /v1/workspaces/%s/usage%s: %d %v", wsID, query, code, body)
+		}
+		if body["workspace_id"] != wsID || body["runs"] != float64(0) {
+			t.Fatalf("GET /v1/workspaces/%s/usage%s: %v", wsID, query, body)
+		}
+		if since, _ := body["since"].(string); since == "" {
+			t.Fatalf("GET /v1/workspaces/%s/usage%s: since is absent: %v", wsID, query, body)
+		}
+		for _, key := range []string{"skills", "connectors", "mcp", "tools"} {
+			if _, ok := body[key].([]any); !ok {
+				t.Fatalf("GET /v1/workspaces/%s/usage%s: %s = %v, want a list", wsID, query, key, body[key])
+			}
+		}
+	}
+	code, body, _ := doJSON(t, "GET", base+"/v1/workspaces/"+wsID+"/usage?since=abc", nil)
+	if code != http.StatusBadRequest || errCode(body) != "validation" {
+		t.Fatalf("since=abc: %d %v, want 400 validation", code, body)
+	}
+	if code, body, _ := doJSON(t, "GET", base+"/v1/workspaces/ws_missing/usage", nil); code != http.StatusNotFound || errCode(body) != "not_found" {
+		t.Fatalf("unknown workspace: %d %v, want 404 not_found", code, body)
 	}
 }

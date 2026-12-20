@@ -2253,3 +2253,30 @@ func TestBuildToolLoginLogoutEnv(t *testing.T) {
 		t.Fatalf("env remove %+v", r)
 	}
 }
+
+func TestBuildToolsUsedPath(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		workspace, since, want string
+	}{
+		{"", "", "/v1/tools/used"},
+		{"ws_1", "", "/v1/tools/used?workspace=ws_1"},
+		{"ws_1", "30d", "/v1/tools/used?since=30d&workspace=ws_1"},
+		{"", "168h", "/v1/tools/used?since=168h"},
+	}
+	for _, tt := range tests {
+		if got := BuildToolsUsedPath(tt.workspace, tt.since); got != tt.want {
+			t.Errorf("BuildToolsUsedPath(%q, %q) = %q, want %q", tt.workspace, tt.since, got, tt.want)
+		}
+	}
+}
+
+func TestBuildWorkspaceUsagePath(t *testing.T) {
+	t.Parallel()
+	if got := BuildWorkspaceUsagePath("ws_1", ""); got != "/v1/workspaces/ws_1/usage" {
+		t.Errorf("empty since: %q", got)
+	}
+	if got := BuildWorkspaceUsagePath("ws_1", "30d"); got != "/v1/workspaces/ws_1/usage?since=30d" {
+		t.Errorf("since: %q", got)
+	}
+}

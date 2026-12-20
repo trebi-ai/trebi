@@ -3,8 +3,12 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
+	"time"
 
 	atb "github.com/trebi-ai/agent-toolbed"
 	tbh "github.com/trebi-ai/agent-toolbed/harness"
@@ -27,6 +31,7 @@ func (s *Server) routeTools(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/tools/instructions/scan", s.handleToolInstructionsScan)
 	mux.HandleFunc("POST /v1/tools/sync", s.handleToolSync)
 	mux.HandleFunc("POST /v1/tools/import", s.handleToolImport)
+	mux.HandleFunc("GET /v1/tools/used", s.handleToolsUsed)
 	mux.HandleFunc("POST /v1/tools/asks/{id}/add", s.handleToolAsk((*toolbed.Service).AddAsk))
 	mux.HandleFunc("POST /v1/tools/asks/{id}/check", s.handleToolAsk((*toolbed.Service).CheckAsk))
 	mux.HandleFunc("POST /v1/tools/asks/{id}/dismiss", s.handleToolAsk((*toolbed.Service).DismissAsk))
@@ -210,6 +215,41 @@ func (s *Server) handleToolImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+// handleToolsUsed gives the tools that runs used in the window and that no
+// tool list of Trebi or of a workspace has. The query workspace limits the
+// runs to one workspace; since is "30d" or a Go duration.
+func (s *Server) handleToolsUsed(w http.ResponseWriter, r *http.Request) {
+	res, err := s.toolbed.Used(r.Context(), toolbed.UsedOpts{
+		WorkspaceID: r.URL.Query().Get("workspace"),
+		Since:       r.URL.Query().Get("since"),
+	})
+	if err != nil {
+		writeToolErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// sinceParam reads the window of a query: "30d" or a Go duration. Empty is
+// 30 days.
+func sinceParam(v string) (time.Duration, error) {
+	if v == "" {
+		return 30 * 24 * time.Hour, nil
+	}
+	if d, ok := strings.CutSuffix(v, "d"); ok {
+		n, err := strconv.Atoi(d)
+		if err != nil || n <= 0 {
+			return 0, fmt.Errorf("since %q is not a number of days", v)
+		}
+		return time.Duration(n) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("since %q is not a duration", v)
+	}
+	return d, nil
 }
 
 func (s *Server) handleToolHooks(w http.ResponseWriter, r *http.Request) {
