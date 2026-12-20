@@ -868,10 +868,11 @@ func TestStartTool(t *testing.T) {
 	if _, err := startTool(t.Context(), []string{"/no/such/program"}, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "start the tool") {
 		t.Fatalf("a program that is not there: %v", err)
 	}
-	// A long line passes whole.
+	// A long line passes whole. The script makes the line itself: Linux limits one argument to 128 KiB.
 	var out bytes.Buffer
-	long := strings.Repeat("y", 200_000)
-	if code, err := startTool(t.Context(), []string{"/bin/sh", "-c", `printf '` + long + `\n'`}, nil, &out); err != nil || code != 0 || out.String() != long+"\n" {
+	const long = 200_000
+	script := `head -c 200000 /dev/zero | tr '\000' y; echo`
+	if code, err := startTool(t.Context(), []string{"/bin/sh", "-c", script}, nil, &out); err != nil || code != 0 || out.String() != strings.Repeat("y", long)+"\n" {
 		t.Fatalf("a long line: code %d, err %v, %d bytes", code, err, out.Len())
 	}
 }
