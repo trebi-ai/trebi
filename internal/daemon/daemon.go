@@ -421,6 +421,9 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	uv := apps.ToolbedUV()
 	appsSvc := apps.New(st, uv, artSvc, apps.Options{})
 	artSvc.WithApps(appsSvc)
+	// The runs of an agent get the apps that it uses: the jobs service names the agent of a run, and the runs ask the apps at each launch.
+	appsSvc.WithAgents(ws)
+	r.WithAppActions(appsSvc)
 	// The supervisor waits for the address of Trebi on this machine: the server of /v1 sets it when it listens.
 	appTokens := apps.NewTokens()
 	appSup := apps.NewSupervisor(st, appsSvc, uv, sec, appTokens, apps.SupervisorOptions{Shadow: opts.Shadow})

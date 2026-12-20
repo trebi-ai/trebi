@@ -289,12 +289,13 @@ func (s *Service) control(ctx context.Context, id string, call func(*Supervisor,
 	return s.View(ctx, id)
 }
 
-// view maps an app and its artifact to the view. A nil supervisor gives ready for an app with no service, and stopped for an app with a service.
+// view maps an app and its artifact to the view. A nil supervisor gives ready for an app with no service, and stopped for an app with a service. Errors: store errors.
 func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App) (View, error) {
 	m := row.Manifest
 	v := View{ID: a.ID, Workspace: a.Workspace, Name: row.Name, Title: m.Title, Description: m.Description,
 		OwnerKind: a.OwnerKind, OwnerID: a.OwnerID, Version: row.Version, Level: m.Level(), Access: m.Access,
-		Tools: []Tool{}, Agents: []AgentRef{}, InstallError: row.InstallError, Revision: row.Revision, UpdatedAt: row.UpdatedAt}
+		Tools: []Tool{}, InstallError: row.InstallError, Revision: row.Revision, UpdatedAt: row.UpdatedAt}
+	var err error
 	if tools := m.Tools; len(tools) > 0 {
 		v.Tools = slices.Clone(tools)
 	}
@@ -317,8 +318,8 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App) (View
 		}
 	}
 	v.OwnerName = s.ownerName(ctx, a.OwnerID)
-	if a.OwnerKind == artifacts.OwnerAgent && a.OwnerID != "" {
-		v.Agents = append(v.Agents, AgentRef{ID: a.OwnerID, Name: v.OwnerName, Owner: true})
+	if v.Agents, err = s.agentsOf(ctx, a); err != nil {
+		return View{}, err
 	}
 	v.Skill = s.skillFolder(ctx, a.ID, row.Version, m)
 	if s.approvals != nil {

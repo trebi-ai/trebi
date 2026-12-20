@@ -1009,6 +1009,47 @@ func TestSupervisorEnvUsed(t *testing.T) {
 	}
 }
 
+// TestSupervisorEnvTool proves that the env of a tool holds what Trebi adds and nothing of the daemon: the run keeps its own PATH and its own environment.
+func TestSupervisorEnvTool(t *testing.T) {
+	r := newSupRig(t, testSupOptions(), false)
+	r.sup.SetLocalURL(rigURL)
+	m, errs := ParseManifest([]byte(shopManifest))
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	a := App{ArtifactID: "art_1", Workspace: "ws1", Name: shopName, Manifest: m}
+	env, used, err := r.sup.Env(r.ctx, a, EnvOpts{Tool: true, Token: "tat_test", Use: secrets.Use{RunID: "run-1", JobID: "jb_1", Actor: "app:shop"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"TREBI_APP_ID": "art_1", "TREBI_APP_BASE": appBase(shopName),
+		"TREBI_APP_DATA": home.AppDataDir("art_1"), "TREBI_APP_DB": filepath.Join(home.AppDataDir("art_1"), "app.db"),
+		"TREBI_URL": rigURL, "TREBI_APP_URL": "", "TREBI_APP_TOKEN": "tat_test", shopKey: "shop-secret-value",
+		"PYTHONUNBUFFERED": "1", "TMPDIR": home.AppTmpDir("art_1"),
+		"UV_CACHE_DIR": home.UVCacheDir(), "UV_PYTHON_INSTALL_DIR": home.UVPythonDir(),
+		"UV_PYTHON_PREFERENCE": "only-managed", "UV_NO_CONFIG": "1", "UV_NO_PROGRESS": "1",
+	}
+	if got := envMap(env); !maps.Equal(got, want) {
+		t.Fatalf("the env of a tool: %v, want %v", got, want)
+	}
+	if len(used) != 1 || used[shopKey] != "shop-secret-value" {
+		t.Fatalf("the used secrets: %v", used)
+	}
+	if uses := r.secretUses(); len(uses) != 1 || uses[0].RunID != "run-1" || uses[0].JobID != "jb_1" || uses[0].Actor != "app:shop" {
+		t.Fatalf("the read of the secrets names the run: %+v", uses)
+	}
+	// The address of the app on the private network comes from the listener, as for a service.
+	r.sup.SetAddresses(fakeAddresses{base: "https://mini.tail1234.ts.net/apps/"})
+	env, _, err = r.sup.Env(r.ctx, a, EnvOpts{Tool: true, Token: "tat_test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := envMap(env)["TREBI_APP_URL"]; got != "https://mini.tail1234.ts.net/apps/shop/" {
+		t.Fatalf("TREBI_APP_URL = %q", got)
+	}
+}
+
 func TestSupervisorProbe(t *testing.T) {
 	r := newSupRig(t, testSupOptions(), false)
 	m, errs := ParseManifest([]byte(shopManifest))
@@ -1317,17 +1358,6 @@ func logRows(t *testing.T, rd *streamlog.Reader) []streamlog.Row {
 	for i, line := range lines {
 		if err := json.Unmarshal([]byte(line), &out[i]); err != nil {
 			t.Fatalf("the log holds a bad row %q: %v", line, err)
-		}
-	}
-	return out
-}
-
-// envMap is an environment as a map.
-func envMap(env []string) map[string]string {
-	out := map[string]string{}
-	for _, kv := range env {
-		if k, v, ok := strings.Cut(kv, "="); ok {
-			out[k] = v
 		}
 	}
 	return out

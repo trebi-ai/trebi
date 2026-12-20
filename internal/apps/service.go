@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -72,11 +73,15 @@ type Service struct {
 	st        *store.Store
 	uv        *UV
 	files     VersionFiles
-	sup       *Supervisor // nil: no service starts
-	checker   *Checker    // nil: a save has no check
-	approvals *Approvals  // nil: a save asks no question, and a view carries no approval
+	sup       *Supervisor    // nil: no service starts, and no tool runs
+	checker   *Checker       // nil: a save has no check
+	approvals *Approvals     // nil: a save asks no question, and a view carries no approval
+	agents    agentDirectory // nil: a view names no agent, a run gets no app, and no list can be set
 	opts      Options
 	log       *slog.Logger
+	// filesMu holds the writes of the files of a version into an install folder, so that two launches do not write one folder.
+	filesMu  sync.Mutex
+	launches launchBook
 }
 
 // installFolder is a folder v<n> of an app.
@@ -110,7 +115,8 @@ func New(st *store.Store, uv *UV, files VersionFiles, opts Options) *Service {
 	if opts.SyncTimeout <= 0 {
 		opts.SyncTimeout = defaultSyncTimeout
 	}
-	return &Service{st: st, uv: uv, files: files, opts: opts, log: slog.Default().With("source", "apps")}
+	return &Service{st: st, uv: uv, files: files, opts: opts, launches: launchBook{byID: map[string]launchRec{}},
+		log: slog.Default().With("source", "apps")}
 }
 
 // WithSupervisor wires the supervisor of the app services. A save of a new version then restarts a service, and a delete stops it.
@@ -441,7 +447,7 @@ func (s *Service) place(ctx context.Context, st artifacts.AppStage, id string, n
 	if err != nil {
 		return s.failure(out, err)
 	}
-	keepNewest(id)
+	keepFolders(id, keepInstalls)
 	_ = os.RemoveAll(home.AppTrashDir(id))
 	return ""
 }
@@ -486,14 +492,8 @@ func (s *Service) reinstall(ctx context.Context, a *App) string {
 	id, n := a.ArtifactID, a.Version
 	dir := home.AppVersionDir(id, n)
 	_ = os.RemoveAll(dir) // a crash can leave half of it
-	files, err := s.files.Files(ctx, id, n)
-	if err == nil {
-		err = unpack(dir, pathsOf(files), func(p string) (io.ReadCloser, error) {
-			rc, _, err := s.files.OpenFile(ctx, id, n, p)
-			return rc, err
-		})
-	}
 	var out []byte
+	err := s.unpackVersion(ctx, *a, n)
 	if err == nil {
 		out, err = s.sync(ctx, dir, a.Manifest.python())
 	}
@@ -586,8 +586,8 @@ func makeRoom(id string, n int) error {
 	return os.Rename(final, filepath.Join(home.AppTrashDir(id), strings.ToLower(ulid.Make().String())))
 }
 
-// keepNewest removes the install folders of an app but the newest two.
-func keepNewest(id string) {
+// keepFolders removes the install folders of an app but the newest keep.
+func keepFolders(id string, keep int) {
 	entries, err := os.ReadDir(home.AppDir(id))
 	if err != nil {
 		return
@@ -601,7 +601,7 @@ func keepNewest(id string) {
 		}
 	}
 	slices.SortFunc(folders, func(a, b installFolder) int { return b.n - a.n })
-	for _, f := range folders[min(keepInstalls, len(folders)):] {
+	for _, f := range folders[min(keep, len(folders)):] {
 		_ = os.RemoveAll(filepath.Join(home.AppDir(id), f.name))
 	}
 }

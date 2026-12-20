@@ -2,6 +2,7 @@ package apps
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -78,14 +79,23 @@ func (b *recordingBook) DecideAccess(ctx context.Context, id string, o artifacts
 	return b.Service.DecideAccess(ctx, id, o)
 }
 
-// fakeJobs is the job index of a test: the id of an agent or of a job gives its row.
+// fakeJobs is the job index of a test: the id of an agent or of a job gives its row. It is the directory of the agents of the apps.
 type fakeJobs map[string]*workspaces.JobRow
 
 func (j fakeJobs) JobByID(_ context.Context, id string) (*workspaces.JobRow, error) {
 	if r, ok := j[id]; ok {
 		return r, nil
 	}
-	return nil, errors.New("no such job")
+	return nil, sql.ErrNoRows
+}
+
+func (j fakeJobs) JobByName(_ context.Context, workspaceID, name string) (*workspaces.JobRow, error) {
+	for _, r := range j {
+		if r.WorkspaceID == workspaceID && r.Name == name && r.RetiredAt == "" {
+			return r, nil
+		}
+	}
+	return nil, sql.ErrNoRows
 }
 
 // fakeRefresher is the supervisor of a test. It keeps each app that a decision reached.

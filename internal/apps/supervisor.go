@@ -94,6 +94,8 @@ type EnvOpts struct {
 	Token string
 	// Check is the probe of a check: no address of Trebi, no token, and no secret value.
 	Check bool
+	// Tool is the run of a tool of the app. Env then gives only what Trebi adds: the CLI of the run sets it over its own env.
+	Tool bool
 	// DataDir replaces the data folder of the app. Empty is that folder.
 	DataDir string
 	Use     secrets.Use
@@ -561,7 +563,7 @@ func (s *Supervisor) OpenLog(artifactID string) *streamlog.Reader {
 	return streamlog.New(home.AppLogPath(artifactID)).Open()
 }
 
-// Env is the environment of the service of the app: the base env of a connector process, the PATH of the daemon, the variables of uv, the values of the app, and its secrets. The second result holds the values of the secrets that it used. With o.Check, no secret has a value, and Trebi gives no address and no token. Errors: *MissingSecretsError, *secrets.LockedError.
+// Env is the environment of the service of the app: the base env of a connector process, the PATH of the daemon, the variables of uv, the values of the app, and its secrets. With o.Tool, it is what Trebi adds only: no base env, no PATH, and no port. The second result holds the values of the secrets that it used. With o.Check, no secret has a value, and Trebi gives no address and no token. Errors: *MissingSecretsError, *secrets.LockedError.
 func (s *Supervisor) Env(ctx context.Context, a App, o EnvOpts) ([]string, map[string]secrets.Secret, error) {
 	data := cmp.Or(o.DataDir, home.AppDataDir(a.ArtifactID))
 	tmp := home.AppTmpDir(a.ArtifactID)
@@ -580,7 +582,10 @@ func (s *Supervisor) Env(ctx context.Context, a App, o EnvOpts) ([]string, map[s
 		}
 	}
 	vals := s.appValues(ctx, a, o, data, tmp)
-	env := append(protocol.BaseEnv(os.Environ()), "PATH="+os.Getenv("PATH"))
+	var env []string
+	if !o.Tool {
+		env = append(protocol.BaseEnv(os.Environ()), "PATH="+os.Getenv("PATH"))
+	}
 	if s.uv != nil {
 		env = s.uv.Env(env)
 	}

@@ -2,6 +2,7 @@ package apps
 
 import (
 	"testing"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
 )
@@ -51,5 +52,25 @@ func TestTokens(t *testing.T) {
 	tokens.RevokeApp("art_none")
 	if _, ok := tokens.Resolve(other); !ok {
 		t.Error("RevokeApp of an app with no token ended another token")
+	}
+}
+
+// TestTokensMintUntil proves that a token with an end resolves until then, and that a stop of the app ends it before.
+func TestTokensMintUntil(t *testing.T) {
+	t.Parallel()
+	tokens := NewTokens()
+	pulse := App{ArtifactID: "art_1", Name: "pulse"}
+	soon := tokens.MintUntil(pulse, 2, time.Now().Add(time.Hour))
+	ended := tokens.MintUntil(pulse, 1, time.Now().Add(-time.Minute))
+	want := artifacts.AppGrant{ArtifactID: "art_1", N: 2, Name: "pulse"}
+	if got, ok := tokens.Resolve(soon); !ok || got != want {
+		t.Fatalf("a token that did not end: %+v %v, want %+v", got, ok, want)
+	}
+	if got, ok := tokens.Resolve(ended); ok {
+		t.Fatalf("a token that ended resolves: %+v", got)
+	}
+	tokens.RevokeApp("art_1")
+	if _, ok := tokens.Resolve(soon); ok {
+		t.Error("a token with an end stays after RevokeApp")
 	}
 }
