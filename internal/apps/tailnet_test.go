@@ -221,6 +221,25 @@ func TestTailnetWarnsBeforeJSON(t *testing.T) {
 	}
 }
 
+// TestTailnetTERM proves that the program gets a TERM when the daemon has
+// none. The program of the macOS app answers that the GUI failed to start
+// when its environment has no TERM, and launchd starts the daemon with none.
+func TestTailnetTERM(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tailscale"), []byte("#!/bin/sh\necho \"term=$TERM\"\n"), 0o755); err != nil { //nolint:gosec // the fake must run
+		t.Fatal(err)
+	}
+	tn := NewTailnet(dir)
+	t.Setenv("TERM", "")
+	if out, err := tn.run(context.Background(), "status"); err != nil || strings.TrimSpace(string(out)) != "term=dumb" {
+		t.Errorf("with no TERM: %q, %v; want term=dumb", out, err)
+	}
+	t.Setenv("TERM", "xterm")
+	if out, err := tn.run(context.Background(), "status"); err != nil || strings.TrimSpace(string(out)) != "term=xterm" {
+		t.Errorf("with a TERM: %q, %v; want term=xterm", out, err)
+	}
+}
+
 // TestTailnetAppProgram proves that the search also finds the program of
 // the macOS app, which has the name Tailscale.
 func TestTailnetAppProgram(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -260,7 +261,13 @@ func (t *Tailnet) run(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, tailnetTimeout)
 	defer cancel()
-	out, err := procgroup.Command{Args: append([]string{bin}, args...)}.Run(ctx, tailnetOutput)
+	// The program of the macOS app needs a TERM in its environment. Without one, it
+	// answers that the GUI failed to start. A daemon that launchd starts has no TERM.
+	env := os.Environ()
+	if strings.TrimSpace(os.Getenv("TERM")) == "" {
+		env = append(env, "TERM=dumb")
+	}
+	out, err := procgroup.Command{Args: append([]string{bin}, args...), Env: env}.Run(ctx, tailnetOutput)
 	if err == nil {
 		return out, nil
 	}
