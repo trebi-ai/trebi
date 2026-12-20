@@ -1573,3 +1573,72 @@ func TestMigration116(t *testing.T) {
 		t.Fatalf("rows %d (err %v), want 1", rows, err)
 	}
 }
+
+// TestMigration116 proves the people of an Inbox item: the table and its
+// index exist, the key is the item with its workspace and person, and an
+// item from before the step has no people.
+func TestMigration117(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range migrations() {
+		if baseVersion+1+i >= 117 {
+			break
+		}
+		if err := applyStep(d, baseVersion+1+i, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO inbox_items (id, kind, title, alert_kind, revision, created_at, updated_at)
+		VALUES ('inb_old', 'approval', 'Old item', 'waiting', 1, 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, name := range []string{"inbox_people", "inbox_people_person"} {
+		var n int
+		if err := s.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = ?`, name).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s: %d (err %v)", name, n, err)
+		}
+	}
+	var typ string
+	if err := s.DB().QueryRow(`SELECT type FROM pragma_table_info('inbox_people') WHERE name = 'inbox_id'`).Scan(&typ); err != nil || typ != "TEXT" {
+		t.Fatalf("inbox_people.inbox_id type %q (err %v), want TEXT", typ, err)
+	}
+	var cols string
+	if err := s.DB().QueryRow(`SELECT group_concat(name) FROM pragma_index_info('inbox_people_person')`).Scan(&cols); err != nil || cols != "workspace_id,person" {
+		t.Fatalf("inbox_people_person columns %q (err %v), want workspace_id,person", cols, err)
+	}
+	var old int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM inbox_people WHERE inbox_id = 'inb_old'`).Scan(&old); err != nil || old != 0 {
+		t.Fatalf("people of an old item: %d (err %v), want 0", old, err)
+	}
+	const row = `INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at) VALUES (?, ?, ?, ?, 't')`
+	for _, p := range []struct{ ws, name, role string }{{"ws_1", "Fritz", "admin"}, {"ws_1", "Emma", "member"}, {"ws_2", "Fritz", "admin"}} {
+		if _, err := s.DB().Exec(row, "inb_new", p.ws, p.name, p.role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.DB().Exec(row, "inb_new", "ws_1", "Fritz", "member"); err == nil {
+		t.Fatal("the same person of one item and workspace twice: want a key error")
+	}
+	var n int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM inbox_people WHERE person = 'Fritz' AND workspace_id = 'ws_1'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("Fritz in ws_1: %d (err %v), want 1", n, err)
+	}
+}

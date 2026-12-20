@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 116
+const SchemaVersion = 117
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -581,6 +581,17 @@ func migrations() []string {
 		);
 		CREATE INDEX run_resources_kind ON run_resources(kind, name);
 		ALTER TABLE runs ADD COLUMN resources_at TEXT;`,
+
+		// 117: the people of an Inbox item, by name and role. A phone shows only the items that name its person. A row lives as long as its item.
+		`CREATE TABLE inbox_people (
+			inbox_id     TEXT NOT NULL,
+			workspace_id TEXT NOT NULL,
+			person       TEXT NOT NULL,
+			role         TEXT NOT NULL,
+			created_at   TEXT NOT NULL,
+			PRIMARY KEY (inbox_id, workspace_id, person)
+		);
+		CREATE INDEX inbox_people_person ON inbox_people (workspace_id, person);`,
 	}
 }
 
