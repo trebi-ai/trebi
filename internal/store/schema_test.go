@@ -1440,3 +1440,64 @@ func TestMigration114(t *testing.T) {
 		t.Fatalf("actions_state of a new request with no value: %q (err %v), want the default", state, err)
 	}
 }
+
+// TestMigration115 proves the person column of a phone: a phone from before
+// the step has none, a new row gets none with no value, and the column
+// takes a name.
+func TestMigration115(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range migrations() {
+		if baseVersion+1+i >= 115 {
+			break
+		}
+		if err := applyStep(d, baseVersion+1+i, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO mobile_clients (id, cloud_client_id, name, platform, public_key, scope, created_at)
+		VALUES ('ph_old', 'cloud_1', 'Old phone', 'ios', X'01', 'full', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	person := func(id string) string {
+		var p string
+		if err := s.DB().QueryRow(`SELECT person FROM mobile_clients WHERE id = ?`, id).Scan(&p); err != nil {
+			t.Fatalf("person of %s: %v", id, err)
+		}
+		return p
+	}
+	if p := person("ph_old"); p != "" {
+		t.Fatalf("an old phone: person %q, want none", p)
+	}
+	if _, err := s.DB().Exec(`INSERT INTO mobile_clients (id, cloud_client_id, name, platform, public_key, scope, created_at)
+		VALUES ('ph_new', 'cloud_2', 'Studio iPad', 'android', X'02', 'full', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if p := person("ph_new"); p != "" {
+		t.Fatalf("a new phone with no value: person %q, want the default", p)
+	}
+	if _, err := s.DB().Exec(`UPDATE mobile_clients SET person = 'Fritz' WHERE id = 'ph_new'`); err != nil {
+		t.Fatal(err)
+	}
+	if p := person("ph_new"); p != "Fritz" {
+		t.Fatalf("a phone with a person: %q", p)
+	}
+}

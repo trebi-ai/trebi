@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 114
+const SchemaVersion = 115
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -562,6 +562,8 @@ func migrations() []string {
 		// 114: the actions of a request. actions_state is empty, "running" while a call of the answer is not final, or "done". results_json on a form holds the results of the calls that the picked action planned.
 		`ALTER TABLE requests ADD COLUMN actions_state TEXT NOT NULL DEFAULT '';
 		ALTER TABLE request_forms ADD COLUMN results_json TEXT;`,
+		// 115: a paired phone is linked to the person who uses it, by name. Another machine of the account has no person, and a phone from before this step has none until a person sets it.
+		`ALTER TABLE mobile_clients ADD COLUMN person TEXT NOT NULL DEFAULT '';`,
 	}
 }
 
