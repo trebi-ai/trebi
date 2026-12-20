@@ -29,6 +29,7 @@ type artifactServer struct {
 
 func TestArtifactPutDirBatches(t *testing.T) {
 	t.Setenv("TREBI_RUN_TOKEN", "")
+	t.Setenv("TREBI_RUN_ID", "")
 	prev := artifactBatchBytes
 	artifactBatchBytes = 1 << 20
 	t.Cleanup(func() { artifactBatchBytes = prev })
@@ -119,6 +120,7 @@ func TestArtifactPutDirBatches(t *testing.T) {
 
 func TestArtifactPutOneFileForms(t *testing.T) {
 	t.Setenv("TREBI_RUN_TOKEN", "")
+	t.Setenv("TREBI_RUN_ID", "")
 	s := newArtifactServer(t)
 	file := filepath.Join(t.TempDir(), "app.js")
 	if err := os.WriteFile(file, []byte("1;"), 0o644); err != nil {
@@ -161,6 +163,51 @@ func TestArtifactPutOneFileForms(t *testing.T) {
 	stdin(t, "x")
 	if _, err := runCLI(t, s.client(), "artifact", "put", "site", "--mode", "replace"); err == nil {
 		t.Error("--mode with no file must fail")
+	}
+}
+
+// The assistant has a run token but no run, so the daemon cannot read its
+// paths: it sends the bytes. A run sends the paths.
+func TestArtifactPutPathsOnlyInRun(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("hi"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "a.txt")
+	for _, c := range []struct {
+		name, runID string
+		args        []string
+		want        func(map[string]any) bool
+	}{
+		{"assistant dir", "", []string{"--dir", dir}, func(b map[string]any) bool {
+			f, _ := b["files"].([]any)
+			return b["from_dir"] == nil && len(f) == 1 && f[0].(map[string]any)["content_base64"] == "aGk="
+		}},
+		{"assistant from", "", []string{"--from", file}, func(b map[string]any) bool {
+			return b["from_path"] == nil && b["content_base64"] == "aGk="
+		}},
+		{"assistant path", "", []string{"--from", file, "--path", "b.txt"}, func(b map[string]any) bool {
+			f, _ := b["files"].([]any)
+			return len(f) == 1 && f[0].(map[string]any)["from_path"] == nil && f[0].(map[string]any)["content_base64"] == "aGk="
+		}},
+		{"run dir", "run_1", []string{"--dir", dir}, func(b map[string]any) bool {
+			return b["from_dir"] == dir && b["files"] == nil
+		}},
+		{"run from", "run_1", []string{"--from", file}, func(b map[string]any) bool {
+			return b["from_path"] == file && b["content_base64"] == nil
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("TREBI_RUN_TOKEN", "tok")
+			t.Setenv("TREBI_RUN_ID", c.runID)
+			s := newArtifactServer(t)
+			if _, err := runCLI(t, s.client(), append([]string{"artifact", "put", "site"}, c.args...)...); err != nil {
+				t.Fatal(err)
+			}
+			if len(s.posts) != 1 || !c.want(s.posts[0]) {
+				t.Fatalf("posts = %v", s.posts)
+			}
+		})
 	}
 }
 
@@ -510,6 +557,7 @@ func TestArtifactCommandNames(t *testing.T) {
 
 func TestArtifactPutData(t *testing.T) {
 	t.Setenv("TREBI_RUN_TOKEN", "")
+	t.Setenv("TREBI_RUN_ID", "")
 	s := newArtifactServer(t)
 	dir := t.TempDir()
 	yml, list := filepath.Join(dir, "cars.yaml"), filepath.Join(dir, "list.json")

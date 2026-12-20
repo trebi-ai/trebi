@@ -506,7 +506,7 @@ var artifactBatchBytes = 32 << 20 //nolint:gochecknoglobals // a test sets a sma
 // saves are one request. Outside a run, a folder is read here and split into
 // requests of at most artifactBatchBytes.
 func putBatches(c *cli.Command, spec *request.ArtifactPutSpec) ([]request.ArtifactPutSpec, error) {
-	inRun := os.Getenv("TREBI_RUN_TOKEN") != ""
+	inRun := daemonReadsPaths()
 	dir, from, to := c.String("dir"), c.String("from"), c.String("path")
 	bundle := spec.Mode != "" || len(spec.Remove) > 0
 	if to == "" && dir == "" && bundle && from != "" && from != "-" {
@@ -809,10 +809,17 @@ func runArtifactCat(_ context.Context, c *cli.Command) error {
 	return err
 }
 
+// daemonReadsPaths reports whether a save can send a path in place of the
+// bytes. Only a run has a working folder that the daemon reads. The assistant
+// has a run token but no run, so it sends the bytes.
+func daemonReadsPaths() bool {
+	return os.Getenv("TREBI_RUN_ID") != ""
+}
+
 // putContent sets the content of spec from a file or stdin. Inside a run,
 // the daemon reads the file from the working folder of the run.
 func putContent(spec *request.ArtifactPutSpec, from string) error {
-	if from != "" && from != "-" && os.Getenv("TREBI_RUN_TOKEN") != "" {
+	if from != "" && from != "-" && daemonReadsPaths() {
 		abs, err := filepath.Abs(from)
 		if err != nil {
 			return err
