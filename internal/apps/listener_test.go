@@ -763,6 +763,105 @@ func TestListenerNetworkView(t *testing.T) {
 	}
 }
 
+// TestListenerBridgeRoute proves the route of the page bridge, /apps/<name>/_trebi/bridge: its rules, the viewer that it gives the bridge, and the paths around it.
+func TestListenerBridgeRoute(t *testing.T) {
+	l, s, designs := newListener(t, ListenerOptions{})
+	gallery := saveNetworkApp(t, s)
+	const (
+		local  = "/apps/designs/_trebi/bridge"
+		marked = "/_tailnet/apps/gallery/_trebi/bridge"
+		json   = "application/json"
+	)
+	identity := http.Header{"Tailscale-User-Login": {"emma@example.com"}, "Tailscale-User-Name": {"Emma"}}
+
+	// With no bridge, the route answers 503.
+	if w := bridgeCall(l, http.MethodPost, local, json, nil); w.Code != http.StatusServiceUnavailable || errorCode(w) != "unavailable" {
+		t.Fatalf("no bridge: %d %q, want 503 unavailable", w.Code, w.Body.String())
+	}
+	bridge := &fakeBridge{status: http.StatusTeapot}
+	l.SetBridge(bridge)
+
+	// The rules of the route. Each refused request reaches no bridge.
+	for _, c := range []struct {
+		name        string
+		method      string
+		target      string
+		contentType string
+		header      http.Header
+		status      int
+		code        string
+	}{
+		{"GET", http.MethodGet, local, json, nil, http.StatusMethodNotAllowed, "method_not_allowed"},
+		{"PUT", http.MethodPut, local, json, nil, http.StatusMethodNotAllowed, "method_not_allowed"},
+		{"a text body", http.MethodPost, local, "text/plain", nil, http.StatusUnsupportedMediaType, "unsupported_media_type"},
+		{"no content type", http.MethodPost, local, "", nil, http.StatusUnsupportedMediaType, "unsupported_media_type"},
+		{"another site", http.MethodPost, local, json, http.Header{"Sec-Fetch-Site": {"cross-site"}}, http.StatusForbidden, "forbidden"},
+		{"the same site, another origin", http.MethodPost, local, json, http.Header{"Sec-Fetch-Site": {"same-site"}}, http.StatusForbidden, "forbidden"},
+		{"no login from the network", http.MethodPost, marked, json, nil, http.StatusUnauthorized, "unauthorized"},
+	} {
+		if w := bridgeCall(l, c.method, c.target, c.contentType, c.header); w.Code != c.status || errorCode(w) != c.code {
+			t.Errorf("%s: %d %q, want %d %s", c.name, w.Code, w.Body.String(), c.status, c.code)
+		}
+	}
+	if pages := bridge.pages(); len(pages) != 0 {
+		t.Fatalf("a refused request reached the bridge: %+v", pages)
+	}
+
+	// A request from this machine is the owner, also when it carries the header of a login.
+	for _, c := range []struct {
+		name, contentType string
+		header            http.Header
+	}{
+		{"from this machine", json, nil},
+		{"with the header of a login", json, identity},
+		{"with a charset", json + "; charset=utf-8", nil},
+	} {
+		if w := bridgeCall(l, http.MethodPost, local, c.contentType, c.header); w.Code != http.StatusTeapot || w.Body.String() != "from the bridge" {
+			t.Errorf("%s: %d %q", c.name, w.Code, w.Body.String())
+		}
+	}
+	// A marked request gives the bridge the person of the network: the login, and the name or none.
+	for _, c := range []struct {
+		name   string
+		header http.Header
+	}{
+		{"a login and a name", identity},
+		{"a login only", http.Header{"Tailscale-User-Login": {"sam@example.com"}}},
+		{"a name of spaces", http.Header{"Tailscale-User-Login": {"sam@example.com"}, "Tailscale-User-Name": {"  "}}},
+		{"the same origin", http.Header{"Tailscale-User-Login": {"emma@example.com"}, "Sec-Fetch-Site": {"same-origin"}}},
+	} {
+		if w := bridgeCall(l, http.MethodPost, marked, json, c.header); w.Code != http.StatusTeapot {
+			t.Errorf("%s: %d %q", c.name, w.Code, w.Body.String())
+		}
+	}
+	want := []artifacts.AppPage{
+		{ArtifactID: designs.ArtifactID, N: designs.Version},
+		{ArtifactID: designs.ArtifactID, N: designs.Version},
+		{ArtifactID: designs.ArtifactID, N: designs.Version},
+		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: artifacts.AppViewer{Login: "emma@example.com", Name: "Emma"}},
+		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: artifacts.AppViewer{Login: "sam@example.com"}},
+		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: artifacts.AppViewer{Login: "sam@example.com"}},
+		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: artifacts.AppViewer{Login: "emma@example.com"}},
+	}
+	if pages := bridge.pages(); !slices.Equal(pages, want) {
+		t.Fatalf("the pages that the bridge got: %+v, want %+v", pages, want)
+	}
+
+	// Each other path under _trebi/ is 404, from this machine and from the network. So is the bridge of an app that does not open on the network.
+	for _, p := range []string{"/apps/designs/_trebi/x", "/apps/designs/_trebi/", "/apps/designs/_trebi/bridge/x", marked + "/x", "/_tailnet/apps/designs/_trebi/bridge"} {
+		if w := bridgeCall(l, http.MethodPost, p, json, identity); w.Code != http.StatusNotFound || errorCode(w) != "not_found" {
+			t.Errorf("POST %s: %d %q, want 404 not_found", p, w.Code, w.Body.String())
+		}
+	}
+	if pages := bridge.pages(); !slices.Equal(pages, want) {
+		t.Fatalf("a path under _trebi/ that is not the bridge reached the bridge: %+v", pages)
+	}
+	l.SetBridge(nil)
+	if w := bridgeCall(l, http.MethodPost, local, json, nil); w.Code != http.StatusServiceUnavailable || errorCode(w) != "unavailable" {
+		t.Errorf("no bridge again: %d %q, want 503 unavailable", w.Code, w.Body.String())
+	}
+}
+
 // listenerFiles is the bundle of the app designs: a page in web/, and the
 // Python part that its service needs.
 func listenerFiles() map[string]string {
@@ -941,4 +1040,41 @@ func (f *fakeBackends) counts() (acquired, released int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.acquired, f.released
+}
+
+// bridgeCall answers one request to the page bridge of l in a recorder. The body is a hello frame with the content type contentType, or no content type when it is "".
+func bridgeCall(l *Listener, method, target, contentType string, header http.Header) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, strings.NewReader(`{"hello":{"v":"trebi-artifact/1","type":"hello","runtime":"trebi.js/1"}}`))
+	if contentType != "" {
+		r.Header.Set("Content-Type", contentType)
+	}
+	for k, vs := range header {
+		r.Header[k] = vs
+	}
+	w := httptest.NewRecorder()
+	l.ServeHTTP(w, r)
+	return w
+}
+
+// fakeBridge is the answer of the page bridge of a test: it keeps each page that the listener gives it, and answers status.
+type fakeBridge struct {
+	status int
+
+	mu   sync.Mutex
+	seen []artifacts.AppPage
+}
+
+func (f *fakeBridge) ServeAppBridge(w http.ResponseWriter, _ *http.Request, p artifacts.AppPage) {
+	f.mu.Lock()
+	f.seen = append(f.seen, p)
+	f.mu.Unlock()
+	w.WriteHeader(f.status)
+	_, _ = w.Write([]byte("from the bridge"))
+}
+
+// pages lists the pages that the bridge got.
+func (f *fakeBridge) pages() []artifacts.AppPage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.seen)
 }

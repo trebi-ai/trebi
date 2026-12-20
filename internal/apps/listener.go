@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -46,6 +47,12 @@ type approvals interface {
 	Check(ctx context.Context, artifactID string, need Needs) error
 }
 
+// appBridge answers the page bridge of a page of an app: the page functions
+// that the page calls on its own address. *api.Server implements it.
+type appBridge interface {
+	ServeAppBridge(w http.ResponseWriter, r *http.Request, p artifacts.AppPage)
+}
+
 // ListenerOptions configures the app listener. The zero value gives the
 // defaults.
 type ListenerOptions struct {
@@ -65,8 +72,8 @@ type ListenerOptions struct {
 }
 
 // Listener is the app address: a second HTTP listener, separate from /v1. It
-// serves the pages, the shared data folders, and the service routes of the
-// apps.
+// serves the pages, the shared data folders, the service routes, and the page
+// bridge of the apps.
 type Listener struct {
 	apps  *Service
 	pages pages
@@ -74,8 +81,9 @@ type Listener struct {
 	csp   string
 	log   *slog.Logger
 
-	mu   sync.Mutex // guards back
-	back backends
+	mu     sync.Mutex // guards back and bridge
+	back   backends
+	bridge appBridge
 
 	srv  *http.Server
 	addr string
@@ -104,10 +112,16 @@ const (
 
 	// identityHeaders name the person that the private network sends. A
 	// request from this machine never carries them to a service.
-	identityHeaders = loginHeader + ",Tailscale-User-Name,Tailscale-User-Profile-Pic"
+	identityHeaders = loginHeader + "," + nameHeader + ",Tailscale-User-Profile-Pic"
 	runTokenHeader  = "X-Trebi-Run-Token"
-	// loginHeader names the viewer of a request from the private network.
+	// loginHeader and nameHeader name the viewer of a request from the
+	// private network.
 	loginHeader = "Tailscale-User-Login"
+	nameHeader  = "Tailscale-User-Name"
+
+	// bridgePath is the route of the page bridge of an app, under the path
+	// that is for Trebi.
+	bridgePath = trebiFolder + "bridge"
 
 	// ownerActor is the actor of the activity of a viewer on this machine: the owner.
 	ownerActor = "owner"
@@ -154,10 +168,20 @@ func (l *Listener) SetBackends(b backends) {
 	l.back = b
 }
 
+// SetBridge sets the answer of the page bridge of the apps. With no bridge,
+// the bridge of a page answers 503 unavailable.
+func (l *Listener) SetBridge(b appBridge) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.bridge = b
+}
+
 // ServeHTTP answers /apps/<name>/… and the page library under /_t/. Each
 // other path is 404: the listener never serves /v1. The rule of the private
 // network sends /apps/<name>/… with the mark tailnetMark in front. That
-// request comes from the network, and it gets the public path back.
+// request comes from the network, and it gets the public path back. The path
+// _trebi/ under an app is for Trebi: the listener answers it before the
+// service routes, the served data folders, and the page.
 func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rest, ok := strings.CutPrefix(r.URL.Path, libraryPrefix); ok {
 		l.serveLibrary(w, r, rest)
@@ -201,6 +225,14 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !cleanFile(rest) {
 		l.notFound(w)
+		return
+	}
+	if strings.HasPrefix(rest, trebiFolder) {
+		if rest == bridgePath {
+			l.serveBridge(w, r, a, fromNetwork)
+		} else {
+			l.notFound(w)
+		}
 		return
 	}
 	if svc := a.Manifest.Service; svc != nil && slices.ContainsFunc(svc.Routes, func(route string) bool {
@@ -507,6 +539,42 @@ func (l *Listener) serveData(w http.ResponseWriter, r *http.Request, a App, rel 
 	http.ServeContent(w, r, path.Base(rel), fi.ModTime(), f)
 }
 
+// serveBridge passes one call of the page bridge of a to the bridge. The
+// page of the app is the top window, so it has no host that speaks for it.
+// The rules keep a page of another origin out, because all apps share one
+// origin: POST only, JSON only, and no request from another site. The viewer
+// comes from the request, as for a service: a request from this machine is
+// the owner, and a marked request is the person that the identity headers
+// name. A marked request with no login names nobody, so it is 401.
+func (l *Listener) serveBridge(w http.ResponseWriter, r *http.Request, a App, fromNetwork bool) {
+	if r.Method != http.MethodPost {
+		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST")
+		return
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+		l.writeError(w, http.StatusForbidden, "forbidden", "The page bridge answers a page of this origin only.")
+		return
+	}
+	if ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/json" {
+		l.writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "send application/json")
+		return
+	}
+	v := artifacts.AppViewer{}
+	if fromNetwork {
+		v.Login, v.Name = r.Header.Get(loginHeader), strings.TrimSpace(r.Header.Get(nameHeader))
+		if v.Login == "" {
+			l.writeError(w, http.StatusUnauthorized, "unauthorized", "The private network did not say who opens this app.")
+			return
+		}
+	}
+	b := l.pageBridge()
+	if b == nil {
+		l.writeError(w, http.StatusServiceUnavailable, "unavailable", "The page bridge of the apps is not available now.")
+		return
+	}
+	b.ServeAppBridge(w, r, artifacts.AppPage{ArtifactID: a.ArtifactID, N: a.Version, Viewer: v})
+}
+
 // proxy passes a request under a service route of a to the service of the
 // app. The public path stays as it is. The identity headers pass only for a
 // request from the private network (fromNetwork): a request from this
@@ -558,6 +626,13 @@ func (l *Listener) backends() backends {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.back
+}
+
+// pageBridge returns the answer of the page bridge, or nil.
+func (l *Listener) pageBridge() appBridge {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.bridge
 }
 
 // writeAcquireError answers the error of Acquire.
