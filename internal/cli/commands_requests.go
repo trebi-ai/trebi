@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/jedib0t/go-pretty/v6/table"
@@ -268,6 +270,8 @@ func requestAnswerCommand() *cli.Command {
 			&cli.StringSliceFlag{Name: "choice", Usage: "choose: option id (repeat)"},
 			&cli.StringFlag{Name: "values-file", Usage: "submit: JSON object of form values"},
 			&cli.StringFlag{Name: "note", Usage: "a note to the job"},
+			&cli.StringFlag{Name: "action", Usage: "approve, edit, or choose: the id of the action to pick on a form with actions"},
+			&cli.StringSliceFlag{Name: "edit", Usage: "choose: <option>=<file> with the changed text of that option (repeat)"},
 			&cli.StringFlag{Name: "if-match", Usage: "the request revision"},
 			&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 		},
@@ -325,7 +329,7 @@ func requestAnswerBody(c *cli.Command, client *APIClient) (request.RequestAnswer
 	}
 	a := request.RequestFormAnswer{
 		Idx: r.Forms[0].Idx, Decision: c.Args().Get(1), Text: c.String("text"), Message: c.String("message"),
-		Choices: c.StringSlice("choice"), Note: c.String("note"),
+		Choices: c.StringSlice("choice"), Note: c.String("note"), Action: c.String("action"),
 	}
 	if f := c.String("text-file"); f != "" {
 		data, err := os.ReadFile(f)
@@ -343,6 +347,20 @@ func requestAnswerBody(c *cli.Command, client *APIClient) (request.RequestAnswer
 			return b, fmt.Errorf("--values-file %s: not valid JSON", f)
 		}
 		a.Values = data
+	}
+	for _, e := range c.StringSlice("edit") {
+		id, file, ok := strings.Cut(e, "=")
+		if !ok || id == "" || file == "" {
+			return b, fmt.Errorf("--edit %q: want <option>=<file>", e)
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return b, err
+		}
+		if a.Edits == nil {
+			a.Edits = map[string]string{}
+		}
+		a.Edits[id] = string(data)
 	}
 	b.Forms = []request.RequestFormAnswer{a}
 	return b, nil
@@ -381,7 +399,10 @@ func printForm(w io.Writer, id string, f requests.Form) {
 		fmt.Fprintf(w, "Draft (%s):\n%s\n", d.Format, d.Text)
 	}
 	for _, o := range f.Payload.Options {
-		fmt.Fprintf(w, "  - %s: %s %s\n", o.ID, o.Label, o.Detail)
+		printOption(w, o)
+	}
+	for _, a := range f.Payload.Actions {
+		printAction(w, a)
 	}
 	if len(f.Payload.Schema) > 0 {
 		fmt.Fprintf(w, "Form schema: %s\n", f.Payload.Schema)
@@ -392,6 +413,9 @@ func printForm(w io.Writer, id string, f requests.Form) {
 	fmt.Fprintf(w, "Allowed: %v\n", f.Allow)
 	if a := f.Answer; a != nil {
 		fmt.Fprintf(w, "Answer: %s\n", a.Decision)
+		if a.Action != "" {
+			fmt.Fprintf(w, "Action: %s\n", a.Action)
+		}
 		for _, kv := range []struct{ k, v string }{{"Text", a.Text}, {"Message", a.Message}, {"Note", a.Note}} {
 			if kv.v != "" {
 				fmt.Fprintf(w, "%s: %s\n", kv.k, kv.v)
@@ -400,8 +424,72 @@ func printForm(w io.Writer, id string, f requests.Form) {
 		if len(a.Choices) > 0 {
 			fmt.Fprintf(w, "Choices: %s\n", strings.Join(a.Choices, ", "))
 		}
+		if ids := slices.Sorted(maps.Keys(a.Edits)); len(ids) > 0 {
+			fmt.Fprintf(w, "Edits: %s\n", strings.Join(ids, ", "))
+		}
 		if len(a.Values) > 0 {
 			fmt.Fprintf(w, "Values: %s\n", a.Values)
 		}
+	}
+	printResults(w, f.Results)
+}
+
+// printOption prints one option of a choose form with its draft.
+func printOption(w io.Writer, o requests.Option) {
+	fmt.Fprintf(w, "  - %s: %s", o.ID, o.Label)
+	if o.Group != "" {
+		fmt.Fprintf(w, " (%s)", o.Group)
+	}
+	fmt.Fprintf(w, " %s\n", o.Detail)
+	if o.Draft != nil {
+		fmt.Fprintf(w, "    Draft (%s):\n%s\n", o.Draft.Format, o.Draft.Text)
+	}
+}
+
+// printAction prints one action of a form and the call that it binds.
+func printAction(w io.Writer, a requests.Action) {
+	fmt.Fprintf(w, "  - %s: %s", a.ID, a.Label)
+	if a.Default {
+		fmt.Fprint(w, " (default)")
+	}
+	fmt.Fprintf(w, " %s\n", a.Detail)
+	c := a.Call
+	if c == nil {
+		fmt.Fprint(w, "    Runs nothing\n")
+		return
+	}
+	op, conn := c.OperationLabel, c.ConnectionTitle
+	if op == "" {
+		op = c.Operation
+	}
+	if conn == "" {
+		conn = c.Connection
+	}
+	fmt.Fprintf(w, "    %s from %s", op, conn)
+	if len(c.Recipients) > 0 {
+		fmt.Fprintf(w, " to %s", strings.Join(c.Recipients, ", "))
+	}
+	fmt.Fprintln(w)
+}
+
+// printResults prints each call that the answer planned with its status.
+func printResults(w io.Writer, results []requests.ActionResult) {
+	for _, res := range results {
+		name := res.Action
+		if res.Option != "" {
+			name = res.Option + " " + name
+		}
+		op := res.OperationLabel
+		if op == "" {
+			op = res.Operation
+		}
+		fmt.Fprintf(w, "Result: %s: %s %s", name, res.Status, op)
+		if res.OutboxID != "" {
+			fmt.Fprintf(w, " (outbox %s)", res.OutboxID)
+		}
+		if res.Error != "" {
+			fmt.Fprintf(w, ": %s", res.Error)
+		}
+		fmt.Fprintln(w)
 	}
 }

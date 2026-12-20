@@ -185,6 +185,82 @@ func TestRequestAnswerSendsCLI(t *testing.T) {
 	}
 }
 
+func TestRequestAnswerBodyAction(t *testing.T) {
+	s := newRequestTestServer(t)
+	s.reply = requests.Request{ID: "R1", Status: requests.StatusPending, Forms: []requests.Form{{Idx: 0, Type: requests.TypeChoose}}}
+	edit := filepath.Join(t.TempDir(), "edit.md")
+	if err := os.WriteFile(edit, []byte("Hi Bruno,\n\nA short follow-up.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"request", "answer", "R1", "choose", "--choice", "m1", "--choice", "m2", "--action", "send", "--edit", "m2=" + edit}
+	if _, err := runCLI(t, s.client(), args...); err != nil {
+		t.Fatal(err)
+	}
+	var got request.RequestAnswerBody
+	if err := json.Unmarshal(s.body("POST /v1/requests/R1/answer"), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Forms) != 1 {
+		t.Fatalf("body %+v", got)
+	}
+	a := got.Forms[0]
+	if a.Decision != "choose" || a.Action != "send" || len(a.Edits) != 1 || a.Edits["m2"] != "Hi Bruno,\n\nA short follow-up.\n" {
+		t.Fatalf("answer %+v", a)
+	}
+	if _, err := runCLI(t, s.client(), "request", "answer", "R1", "choose", "--edit", "m2"); err == nil || !strings.Contains(err.Error(), "<option>=<file>") {
+		t.Fatalf("edit without a file: %v", err)
+	}
+	// --answers-file carries the same two fields.
+	path := filepath.Join(t.TempDir(), "answers.json")
+	answers := `[{"idx":0,"decision":"choose","action":"send","choices":["m1"],"edits":{"m1":"Hi Ana,"}}]`
+	if err := os.WriteFile(path, []byte(answers), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runCLI(t, s.client(), "request", "answer", "R1", "--answers-file", path); err != nil {
+		t.Fatal(err)
+	}
+	got = request.RequestAnswerBody{}
+	if err := json.Unmarshal(s.body("POST /v1/requests/R1/answer"), &got); err != nil {
+		t.Fatal(err)
+	}
+	if a := got.Forms[0]; len(got.Forms) != 1 || a.Action != "send" || a.Edits["m1"] != "Hi Ana," {
+		t.Fatalf("answers file: %+v", got.Forms)
+	}
+}
+
+func TestRequestShowPrintsActions(t *testing.T) {
+	s := newRequestTestServer(t)
+	call := &requests.Call{Connection: "con_1", ConnectionTitle: "Gmail", Operation: "reply_send", OperationLabel: "Send a reply", Recipients: []string{"support@example.com"}}
+	s.reply = requests.Request{ID: "R1", Title: "Outreach", Status: requests.StatusAnswered, Forms: []requests.Form{
+		{Idx: 0, Type: requests.TypeReview, Title: "Reply to Scott", Payload: requests.Payload{Actions: []requests.Action{
+			{ID: "send", Label: "Send now", Default: true, Detail: "Sends at once", Call: call},
+		}}},
+		{Idx: 1, Type: requests.TypeChoose, Title: "Pick the mails to send", Payload: requests.Payload{
+			Actions: []requests.Action{{ID: "send", Label: "Send now"}, {ID: "discard", Label: "Discard"}},
+			Options: []requests.Option{{ID: "m1", Label: "Ana Souza", Detail: "ana@example.com", Group: "First mail", Draft: &requests.Draft{Format: "markdown", Text: "Hi Ana,"}}},
+		}, Answer: &requests.FormAnswer{Decision: requests.DecisionChoose, Action: "send", Choices: []string{"m1"}, Edits: map[string]string{"m1": "Hi Ana,\n\nChanged."}},
+			Results: []requests.ActionResult{
+				{Option: "m1", Action: "send", Operation: "send", OperationLabel: "Send mail", Status: requests.ResultDone, OutboxID: "ob_1"},
+				{Option: "m2", Action: "send", Operation: "send", Status: requests.ResultRefused, Error: "operation is off"},
+			}},
+	}}
+	out, err := runCLI(t, s.client(), "request", "show", "R1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"send: Send now (default) Sends at once\n    Send a reply from Gmail to support@example.com\n",
+		"discard: Discard \n    Runs nothing\n",
+		"m1: Ana Souza (First mail) ana@example.com\n    Draft (markdown):\nHi Ana,\n",
+		"Answer: choose\nAction: send\n", "Choices: m1\nEdits: m1\n",
+		"Result: m1 send: done Send mail (outbox ob_1)\n", "Result: m2 send: refused send: operation is off\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
 func TestRequestAnswerManyForms(t *testing.T) {
 	s := newRequestTestServer(t)
 	s.reply = requests.Request{ID: "R1", Status: requests.StatusPending, Forms: []requests.Form{{Idx: 0}, {Idx: 1}}}
