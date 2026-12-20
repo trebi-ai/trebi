@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 113
+const SchemaVersion = 114
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -559,6 +559,9 @@ func migrations() []string {
 		ALTER TABLE outbox ADD COLUMN batch_id TEXT;
 		ALTER TABLE outbox ADD COLUMN gap_ms INTEGER NOT NULL DEFAULT 0;
 		CREATE INDEX outbox_batch ON outbox(batch_id, status) WHERE batch_id IS NOT NULL;`,
+		// 114: the actions of a request. actions_state is empty, "running" while a call of the answer is not final, or "done". results_json on a form holds the results of the calls that the picked action planned.
+		`ALTER TABLE requests ADD COLUMN actions_state TEXT NOT NULL DEFAULT '';
+		ALTER TABLE request_forms ADD COLUMN results_json TEXT;`,
 	}
 }
 

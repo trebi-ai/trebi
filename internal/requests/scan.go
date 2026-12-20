@@ -11,10 +11,11 @@ const requestColumns = `id, run_id, workspace_id, job_id,
   COALESCE((SELECT ji.name FROM job_index ji WHERE ji.id = requests.job_id), ''), kind, session_id, harness, runtime,
   working_dir, conversation_key, conversation_id, title, summary, turn, status,
   answered_by, answered_via, answered_at, expires_at, delivery_state, claimed_at, delivery_path,
-  delivered_run_id, delivered_turn, delivery_error, source, hop_id, trace_id, created_at, updated_at, revision`
+  delivered_run_id, delivered_turn, delivery_error, source, hop_id, trace_id, created_at, updated_at, revision,
+  actions_state`
 
 const formColumns = `request_id, idx, type, title, summary, target, payload_json, allow_json,
-  report_kind, report_sha256, answer_json, used_at`
+  report_kind, report_sha256, answer_json, used_at, results_json`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -27,7 +28,7 @@ func scanRequest(rs rowScanner) (Request, error) {
 		&r.Harness, &r.Runtime, &r.WorkingDir, &r.ConversationKey, &r.ConversationID,
 		&r.Title, &r.Summary, &r.Turn, &r.Status, &by, &via, &answeredAt, &expiresAt, &r.DeliveryState,
 		&claimedAt, &r.DeliveryPath, &deliveredRun, &deliveredTurn, &r.DeliveryError, &r.Source, &r.HopID, &r.TraceID,
-		&createdAt, &updatedAt, &r.Revision); err != nil {
+		&createdAt, &updatedAt, &r.Revision, &r.ActionsState); err != nil {
 		return Request{}, err
 	}
 	r.DeliveredRunID = deliveredRun.String
@@ -60,10 +61,10 @@ func scanRequest(rs rowScanner) (Request, error) {
 
 func scanForm(rs rowScanner) (string, Form, error) {
 	var id, payload, allow string
-	var answer, usedAt sql.NullString
+	var answer, usedAt, results sql.NullString
 	var f Form
 	if err := rs.Scan(&id, &f.Idx, &f.Type, &f.Title, &f.Summary, &f.Target, &payload, &allow,
-		&f.ReportKind, &f.ReportSHA256, &answer, &usedAt); err != nil {
+		&f.ReportKind, &f.ReportSHA256, &answer, &usedAt, &results); err != nil {
 		return "", Form{}, err
 	}
 	if err := json.Unmarshal([]byte(payload), &f.Payload); err != nil {
@@ -76,6 +77,11 @@ func scanForm(rs rowScanner) (string, Form, error) {
 		f.Answer = &FormAnswer{}
 		if err := json.Unmarshal([]byte(answer.String), f.Answer); err != nil {
 			return "", Form{}, fmt.Errorf("request %s form %d answer: %w", id, f.Idx, err)
+		}
+	}
+	if results.Valid && results.String != "" {
+		if err := json.Unmarshal([]byte(results.String), &f.Results); err != nil {
+			return "", Form{}, fmt.Errorf("request %s form %d results: %w", id, f.Idx, err)
 		}
 	}
 	var err error

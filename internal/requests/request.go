@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -61,6 +64,17 @@ const (
 	DeliveryFailed    DeliveryState = "failed"
 )
 
+// ActionsState tells whether the calls of the answer still run. It is empty
+// when the answer plans no call.
+type ActionsState string
+
+const (
+	// ActionsRunning: a call of the answer is not final, so the run waits.
+	ActionsRunning ActionsState = "running"
+	// ActionsDone: each call of the answer is final, so the run can continue.
+	ActionsDone ActionsState = "done"
+)
+
 // Who answered, and through which surface.
 const (
 	ByUser      = "user"
@@ -81,13 +95,24 @@ var (
 	ErrPlan     = errors.New("requests need Trebi Pro")
 	ErrInvalid  = errors.New("invalid request")
 	// ErrPersonOnly refuses an approval of a send to people by the
-	// assistant or by a mail reply.
+	// assistant or by a mail reply. It also refuses the pick of an action
+	// that sends to people.
 	ErrPersonOnly = errors.New("only the person can approve a send to people")
 )
+
+// actionID is the shape of the id of an action.
+var actionID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 // OperationTargetPrefix starts the target of an operation approval form.
 // Only Trebi makes a form with it.
 const OperationTargetPrefix = "operation:"
+
+const (
+	// TextPlaceholder in a string input of a call gets the final text.
+	TextPlaceholder = "{{text}}"
+	// HTMLPlaceholder in a string input of a call gets the final text as HTML.
+	HTMLPlaceholder = "{{html}}"
+)
 
 // FieldError is a validation failure on one field. It wraps ErrInvalid.
 type FieldError struct {
@@ -112,13 +137,34 @@ type Option struct {
 	ID     string `json:"id"`
 	Label  string `json:"label"`
 	Detail string `json:"detail,omitempty"`
+	// Group is a short label that the UI shows as a chip, such as "First
+	// mail". Draft is the text that the person can change. Calls maps the
+	// id of an action to the call of that action for this option.
+	Group string          `json:"group,omitempty"`
+	Draft *Draft          `json:"draft,omitempty"`
+	Calls map[string]Call `json:"calls,omitempty"`
 }
 
-// Call is the operation call that an approval form covers. Connection and
-// Operation name the call; Input is its input. Trebi sets the other
-// fields. Sends is true when the operation has a recipient, and
-// RecipientKind is the kind of that recipient. From is the account of the
-// connection. Thread is display text that a job sets for a request action.
+// Action is one button of a review form or a choose form. Detail is one line
+// under the button. Call is the call that Trebi runs when the person picks
+// the action (a review form only); an action with no call runs nothing.
+// Sends is set by Trebi: a call of the action messages people, so only the
+// person can pick it.
+type Action struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	Detail  string `json:"detail,omitempty"`
+	Default bool   `json:"default,omitempty"`
+	Call    *Call  `json:"call,omitempty"`
+	Sends   bool   `json:"sends,omitempty"`
+}
+
+// Call is the operation call that an approval form covers, or that an action
+// binds. Connection and Operation name the call; Input is its input. Trebi
+// sets the other fields. Sends is true when the operation has a recipient,
+// and RecipientKind is the kind of that recipient. From is the account of
+// the connection. Outside lists the recipients that are not in the contacts
+// of the job. Thread is display text that a job sets for a request action.
 type Call struct {
 	Connection      string         `json:"connection"`
 	Operation       string         `json:"operation"`
@@ -127,6 +173,7 @@ type Call struct {
 	ConnectionTitle string         `json:"connection_title,omitempty"`
 	OperationLabel  string         `json:"operation_label,omitempty"`
 	Recipients      []string       `json:"recipients,omitempty"`
+	Outside         []string       `json:"outside,omitempty"`
 	Subject         string         `json:"subject,omitempty"`
 	Text            string         `json:"text,omitempty"`
 	TextFormat      string         `json:"text_format,omitempty"`
@@ -134,6 +181,38 @@ type Call struct {
 	RecipientKind   string         `json:"recipient_kind,omitempty"`
 	From            string         `json:"from,omitempty"`
 	Thread          string         `json:"thread,omitempty"`
+}
+
+// bare drops the fields that Trebi sets, so a caller cannot supply them.
+func (c Call) bare() Call {
+	c.ConnectionID, c.ConnectionTitle, c.OperationLabel = "", "", ""
+	c.Recipients, c.Outside, c.Subject = nil, nil, ""
+	c.Text, c.TextFormat, c.Sends, c.RecipientKind, c.From = "", "", false, "", ""
+	return c
+}
+
+// hasPlaceholder reports whether a top-level string input of the call is a
+// placeholder for the final text.
+func (c Call) hasPlaceholder() bool {
+	for _, v := range c.Input {
+		if s, ok := v.(string); ok && (s == TextPlaceholder || s == HTMLPlaceholder) {
+			return true
+		}
+	}
+	return false
+}
+
+// validate checks a call that an action binds. path is the field path of the
+// call. draft is the text of the form or of the option: a placeholder in the
+// input needs it.
+func (c Call) validate(path string, draft *Draft) error {
+	if utf8.RuneCountInString(c.Thread) > maxThread {
+		return invalid(path+".thread", "is longer than %d characters", maxThread)
+	}
+	if draft == nil && c.hasPlaceholder() {
+		return invalid(path, "has a placeholder, so the form or the option needs a draft")
+	}
+	return nil
 }
 
 type Payload struct {
@@ -145,16 +224,22 @@ type Payload struct {
 	Secret *secrets.Ask `json:"secret,omitempty"`
 	// Operation is the call that an operation approval form covers.
 	Operation *Call `json:"operation,omitempty"`
+	// Actions are the actions of a review form or a choose form.
+	Actions []Action `json:"actions,omitempty"`
 }
 
-// FormAnswer is the answer of a person to one form.
+// FormAnswer is the answer of a person to one form. Action is the id of the
+// action that the person picked. Edits maps the id of a chosen option to its
+// changed text.
 type FormAnswer struct {
-	Decision Decision        `json:"decision"`
-	Text     string          `json:"text,omitempty"`
-	Message  string          `json:"message,omitempty"`
-	Choices  []string        `json:"choices,omitempty"`
-	Values   json.RawMessage `json:"values,omitempty"`
-	Note     string          `json:"note,omitempty"`
+	Decision Decision          `json:"decision"`
+	Text     string            `json:"text,omitempty"`
+	Message  string            `json:"message,omitempty"`
+	Choices  []string          `json:"choices,omitempty"`
+	Values   json.RawMessage   `json:"values,omitempty"`
+	Note     string            `json:"note,omitempty"`
+	Action   string            `json:"action,omitempty"`
+	Edits    map[string]string `json:"edits,omitempty"`
 }
 
 // FormAnswerIn is the answer to the form at Idx.
@@ -168,6 +253,41 @@ type Answered struct {
 	By  string    `json:"by"`
 	Via string    `json:"via"`
 	At  time.Time `json:"at"`
+}
+
+// ResultStatus is the state of one call that the answer of a form planned.
+type ResultStatus string
+
+const (
+	ResultPlanned  ResultStatus = "planned" // the answer picked the call
+	ResultQueued   ResultStatus = "queued"  // the outbox holds the call
+	ResultDone     ResultStatus = "done"
+	ResultFailed   ResultStatus = "failed"
+	ResultCanceled ResultStatus = "canceled"
+	ResultRefused  ResultStatus = "refused" // Trebi did not queue the call
+)
+
+// Final reports whether the call ended: done, failed, canceled, or refused.
+func (s ResultStatus) Final() bool {
+	return s == ResultDone || s == ResultFailed || s == ResultCanceled || s == ResultRefused
+}
+
+// ActionResult is the state of one call that the answer of a form planned.
+// Option is the option of a choose form that the call is for. At is the time
+// at which the status became final.
+type ActionResult struct {
+	Option          string          `json:"option,omitempty"`
+	Action          string          `json:"action"`
+	Connection      string          `json:"connection"`
+	ConnectionTitle string          `json:"connection_title,omitempty"`
+	Operation       string          `json:"operation"`
+	OperationLabel  string          `json:"operation_label,omitempty"`
+	Recipients      []string        `json:"recipients,omitempty"`
+	Status          ResultStatus    `json:"status"`
+	OutboxID        string          `json:"outbox_id,omitempty"`
+	Error           string          `json:"error,omitempty"`
+	Output          json.RawMessage `json:"output,omitempty"`
+	At              *time.Time      `json:"at,omitempty"`
 }
 
 // Form is one question of a request. Each form has its own type, payload,
@@ -185,6 +305,8 @@ type Form struct {
 	Answer       *FormAnswer `json:"answer,omitempty"`
 	// UsedAt is set when a call spent the approval of this form.
 	UsedAt *time.Time `json:"used_at,omitempty"`
+	// Results are the calls that the picked action planned, one for each.
+	Results []ActionResult `json:"results,omitempty"`
 }
 
 type Request struct {
@@ -213,12 +335,15 @@ type Request struct {
 	DeliveredRunID  string        `json:"delivered_run_id,omitempty"`
 	DeliveredTurn   int           `json:"delivered_turn,omitempty"`
 	DeliveryError   string        `json:"delivery_error,omitempty"`
-	Source          string        `json:"source,omitempty"` // "" from a run, "chain" for a chain limit
-	HopID           string        `json:"hop_id,omitempty"`
-	TraceID         string        `json:"trace_id,omitempty"`
-	CreatedAt       time.Time     `json:"created_at"`
-	UpdatedAt       time.Time     `json:"updated_at"`
-	Revision        int           `json:"revision"`
+	// ActionsState is "running" while a call of the answer is not final,
+	// and "done" after that. It is empty when the answer plans no call.
+	ActionsState ActionsState `json:"actions_state,omitempty"`
+	Source       string       `json:"source,omitempty"` // "" from a run, "chain" for a chain limit
+	HopID        string       `json:"hop_id,omitempty"`
+	TraceID      string       `json:"trace_id,omitempty"`
+	CreatedAt    time.Time    `json:"created_at"`
+	UpdatedAt    time.Time    `json:"updated_at"`
+	Revision     int          `json:"revision"`
 }
 
 const (
@@ -226,6 +351,12 @@ const (
 	maxText    = 256 << 10
 	maxOptions = 50
 	maxForms   = 10
+	maxActions = 5
+	// maxOptionText is the size of the draft of one option.
+	maxOptionText = 64 << 10
+	maxDetail     = 200 // characters of the detail of an action
+	maxGroup      = 40  // characters of the group of an option
+	maxThread     = 300 // characters of the thread of a call
 )
 
 // decisions lists what each type supports, in display order.
@@ -326,6 +457,24 @@ func (r *Request) refusesSubmit(in []FormAnswerIn) bool {
 	return false
 }
 
+// planActions plans the calls of the answers: one result in state planned
+// for each call that the picked action of an answer binds. The key is the
+// index of the form.
+func (r Request) planActions(in []FormAnswerIn) map[int][]ActionResult {
+	plan := map[int][]ActionResult{}
+	for _, a := range in {
+		for _, f := range r.Forms {
+			if f.Idx != a.Idx {
+				continue
+			}
+			if res := f.plan(a.FormAnswer); len(res) > 0 {
+				plan[f.Idx] = res
+			}
+		}
+	}
+	return plan
+}
+
 // Validate checks the type, the payload, and the allowed decisions. It fills
 // Allow with the type default when it is empty.
 func (f *Form) Validate() error {
@@ -355,7 +504,52 @@ func (f *Form) Validate() error {
 			return invalid("allow", "%s is not a decision of a %s form", d, f.Type)
 		}
 	}
+	if len(f.Payload.Actions) > 0 && !f.allowsAction() {
+		want := "approve or edit"
+		if f.Type == TypeChoose {
+			want = "choose"
+		}
+		return invalid("allow", "a form with actions must allow %s", want)
+	}
 	return nil
+}
+
+// allowsAction reports whether Allow has a decision that picks an action of
+// the form.
+func (f Form) allowsAction() bool {
+	if f.Type == TypeChoose {
+		return slices.Contains(f.Allow, DecisionChoose)
+	}
+	return slices.Contains(f.Allow, DecisionApprove) || slices.Contains(f.Allow, DecisionEdit)
+}
+
+// plan lists the calls that the action of answer a binds, as results in
+// state planned: the call of the action, or the call of each chosen option
+// for the action.
+func (f Form) plan(a FormAnswer) []ActionResult {
+	p := f.Payload
+	var out []ActionResult
+	for _, bc := range p.calls() {
+		res := ActionResult{
+			Action: p.Actions[bc.action].ID, Connection: bc.call.ConnectionID, ConnectionTitle: bc.call.ConnectionTitle,
+			Operation: bc.call.Operation, OperationLabel: bc.call.OperationLabel, Recipients: bc.call.Recipients,
+			Status: ResultPlanned,
+		}
+		if bc.option >= 0 {
+			res.Option = p.Options[bc.option].ID
+			if !slices.Contains(a.Choices, res.Option) {
+				continue
+			}
+		}
+		if res.Action != a.Action {
+			continue
+		}
+		if res.Connection == "" {
+			res.Connection = bc.call.Connection // no runner checked the call
+		}
+		out = append(out, res)
+	}
+	return out
 }
 
 // validateSource refuses a form that its source did not make: a secret
@@ -386,6 +580,29 @@ func (p Payload) validate(t Type) error {
 			return invalid("secret", "needs one name")
 		}
 	}
+	if err := p.validateFields(t); err != nil {
+		return err
+	}
+	switch t {
+	case TypeReview:
+		if err := p.Draft.validate(); err != nil {
+			return err
+		}
+	case TypeChoose:
+		if err := validateOptions(p.Options); err != nil {
+			return err
+		}
+	case TypeForm:
+		_, err := ParseSchema(p.Schema)
+		return err
+	default:
+		return nil
+	}
+	return p.validateActions(t)
+}
+
+// validateFields refuses a field on a form type that does not take it.
+func (p Payload) validateFields(t Type) error {
 	if p.Draft != nil && t != TypeReview {
 		return invalid("draft", "is only for a review form")
 	}
@@ -395,16 +612,160 @@ func (p Payload) validate(t Type) error {
 	if len(p.Schema) > 0 && t != TypeForm {
 		return invalid("schema", "is only for a form of type form")
 	}
-	switch t {
-	case TypeReview:
-		return p.Draft.validate()
-	case TypeChoose:
-		return validateOptions(p.Options)
-	case TypeForm:
-		_, err := ParseSchema(p.Schema)
-		return err
+	if len(p.Actions) > 0 && t != TypeReview && t != TypeChoose {
+		return invalid("actions", "are only for a review form or a choose form")
 	}
 	return nil
+}
+
+// validateActions checks the actions of the form, the options, and each call
+// that an action binds.
+func (p Payload) validateActions(t Type) error {
+	ids, err := p.validateActionList(t)
+	if err != nil {
+		return err
+	}
+	for i := range p.Options {
+		if err := p.Options[i].validate(i, ids); err != nil {
+			return err
+		}
+	}
+	for _, bc := range p.calls() {
+		if err := bc.call.validate(bc.path, bc.draft); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateActionList checks the actions of the form. The first action is the
+// default when no action is. It returns the ids of the actions.
+func (p Payload) validateActionList(t Type) (map[string]bool, error) {
+	if len(p.Actions) > maxActions {
+		return nil, invalid("actions", "has more than %d entries", maxActions)
+	}
+	ids, def := map[string]bool{}, -1
+	for i, a := range p.Actions {
+		if err := a.validate(i, ids, t); err != nil {
+			return nil, err
+		}
+		if a.Default {
+			if def >= 0 {
+				return nil, invalid("actions", "at most one action can be the default")
+			}
+			def = i
+		}
+		ids[a.ID] = true
+	}
+	if len(p.Actions) > 0 && def < 0 {
+		p.Actions[0].Default = true
+	}
+	return ids, nil
+}
+
+// validate checks the action at index i of a form of type t. ids are the ids
+// of the actions before it.
+func (a Action) validate(i int, ids map[string]bool, t Type) error {
+	path := fmt.Sprintf("actions[%d]", i)
+	switch {
+	case !actionID.MatchString(a.ID):
+		return invalid(path+".id", "must start with a letter, use lower-case letters, digits, or _, and have at most 32 characters")
+	case ids[a.ID]:
+		return invalid(path+".id", "%q is used twice", a.ID)
+	case strings.TrimSpace(a.Label) == "":
+		return invalid(path+".label", "is required")
+	case utf8.RuneCountInString(a.Detail) > maxDetail:
+		return invalid(path+".detail", "is longer than %d characters", maxDetail)
+	case a.Call != nil && t == TypeChoose:
+		return invalid(path+".call", "is only for an action of a review form")
+	}
+	return nil
+}
+
+// validate checks the group, the draft, and the calls of the option at index
+// i. ids are the ids of the actions of the form.
+func (o Option) validate(i int, ids map[string]bool) error {
+	path := fmt.Sprintf("options[%d]", i)
+	if utf8.RuneCountInString(o.Group) > maxGroup {
+		return invalid(path+".group", "is longer than %d characters", maxGroup)
+	}
+	if o.Draft != nil {
+		if err := o.Draft.validate(); err != nil {
+			var fe *FieldError
+			if errors.As(err, &fe) {
+				return invalid(path+"."+fe.Field, "%s", fe.Reason)
+			}
+			return err
+		}
+		if len(o.Draft.Text) > maxOptionText {
+			return invalid(path+".draft.text", "is longer than %d bytes", maxOptionText)
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(o.Calls)) {
+		if !ids[id] {
+			return invalid(path+".calls."+id, "is not an action of this form")
+		}
+	}
+	return nil
+}
+
+// boundCall is one call that an action of a form binds.
+type boundCall struct {
+	path   string // the field path of the call in the form
+	action int    // the index of the action
+	option int    // the index of the option, or -1 for the call of the action
+	call   Call
+	draft  *Draft // the text that a placeholder of the call takes
+}
+
+// calls lists each call that an action of the form binds, in the order of
+// the actions.
+func (p Payload) calls() []boundCall {
+	out := make([]boundCall, 0, len(p.Actions))
+	for i, a := range p.Actions {
+		if a.Call != nil {
+			out = append(out, boundCall{path: fmt.Sprintf("actions[%d].call", i), action: i, option: -1, call: *a.Call, draft: p.Draft})
+		}
+	}
+	for i := range p.Options {
+		for j, a := range p.Actions {
+			if c, ok := p.Options[i].Calls[a.ID]; ok {
+				out = append(out, boundCall{
+					path: fmt.Sprintf("options[%d].calls.%s", i, a.ID), action: j, option: i, call: c, draft: p.Options[i].Draft,
+				})
+			}
+		}
+	}
+	return out
+}
+
+// setCall stores c as the call of bc.
+func (p *Payload) setCall(bc boundCall, c Call) {
+	if bc.option < 0 {
+		p.Actions[bc.action].Call = &c
+		return
+	}
+	p.Options[bc.option].Calls[p.Actions[bc.action].ID] = c
+}
+
+// action is the action of the form with that id.
+func (p Payload) action(id string) (Action, bool) {
+	for _, a := range p.Actions {
+		if a.ID == id {
+			return a, true
+		}
+	}
+	return Action{}, false
+}
+
+// option is the option of the form with that id.
+func (p Payload) option(id string) (Option, bool) {
+	for _, o := range p.Options {
+		if o.ID == id {
+			return o, true
+		}
+	}
+	return Option{}, false
 }
 
 // validate checks a review draft and sets the default format.
@@ -453,6 +814,9 @@ func (a FormAnswer) ValidateFor(f Form) error {
 	if !slices.Contains(f.Allow, a.Decision) {
 		return invalid("decision", "%s is not allowed for this form", a.Decision)
 	}
+	if err := a.validateAction(f.Payload); err != nil {
+		return err
+	}
 	if err := a.validateText(); err != nil {
 		return err
 	}
@@ -486,12 +850,64 @@ func (a FormAnswer) ValidateFor(f Form) error {
 // validateText refuses the completion line and oversize text in the free
 // text fields, so an answer cannot end the resumed turn.
 func (a FormAnswer) validateText() error {
-	for _, f := range []struct{ name, v string }{{"text", a.Text}, {"message", a.Message}, {"note", a.Note}} {
+	fields := []struct{ name, v string }{{"text", a.Text}, {"message", a.Message}, {"note", a.Note}}
+	for _, id := range slices.Sorted(maps.Keys(a.Edits)) {
+		fields = append(fields, struct{ name, v string }{"edits." + id, a.Edits[id]})
+	}
+	for _, f := range fields {
 		if strings.Contains(f.v, runs.CompletionPrefix) {
 			return invalid(f.name, "must not contain %s", runs.CompletionPrefix)
 		}
 		if len(f.v) > maxText {
 			return invalid(f.name, "is longer than %d bytes", maxText)
+		}
+	}
+	return nil
+}
+
+// picks reports whether the decision picks an action of the form.
+func (a FormAnswer) picks() bool {
+	return a.Decision == DecisionApprove || a.Decision == DecisionEdit || a.Decision == DecisionChoose
+}
+
+// validateAction checks the action and the edits of an answer. A form with
+// actions needs an action for a decision that picks one, and refuses an
+// action for the other decisions.
+func (a FormAnswer) validateAction(p Payload) error {
+	_, known := p.action(a.Action)
+	switch {
+	case a.Action == "" && a.picks() && len(p.Actions) > 0:
+		return invalid("action", "is required for a form with actions")
+	case a.Action == "":
+	case !a.picks():
+		return invalid("action", "is not allowed for %s", a.Decision)
+	case !known:
+		return invalid("action", "%q is not an action of this form", a.Action)
+	}
+	return a.validateEdits(p)
+}
+
+// validateEdits checks the changed texts of a choose answer: each key is a
+// chosen option with a draft, and each text differs from that draft.
+func (a FormAnswer) validateEdits(p Payload) error {
+	if len(a.Edits) == 0 {
+		return nil
+	}
+	if a.Decision != DecisionChoose {
+		return invalid("edits", "are only for a choose decision")
+	}
+	for _, id := range slices.Sorted(maps.Keys(a.Edits)) {
+		o, _ := p.option(id)
+		text := a.Edits[id]
+		switch {
+		case !slices.Contains(a.Choices, id):
+			return invalid("edits", "%s is not a chosen option", id)
+		case o.Draft == nil:
+			return invalid("edits", "%s has no draft", id)
+		case text == o.Draft.Text:
+			return invalid("edits", "%s is equal to the draft", id)
+		case strings.TrimSpace(text) == "":
+			return invalid("edits", "%s is empty", id)
 		}
 	}
 	return nil

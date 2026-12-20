@@ -415,6 +415,8 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "request.cancelled", Bus: true, Log: true},
 		{Name: "request.delivered", Bus: true, Log: true},
 		{Name: "request.delivery_failed", Bus: true, Log: true},
+		// The results of the calls that an answer planned changed. The page refetches them.
+		{Name: "request.results", Bus: true, Log: true},
 		// A call spent the approval of one form. Log only: the form change rides request.updated.
 		{Name: "request.approval_used", Bus: false, Log: true},
 		{Name: "run.created", Bus: true, Log: true},

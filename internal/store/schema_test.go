@@ -1373,3 +1373,70 @@ func TestMigration113(t *testing.T) {
 		t.Fatalf("the gap of a batch row: %d (err %v), want 60000", gap, err)
 	}
 }
+
+// TestMigration114 proves the columns of the actions of a request: an old
+// request has no action state and an old form has no results, and each
+// column takes a value.
+func TestMigration114(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range migrations() {
+		if baseVersion+1+i >= 114 {
+			break
+		}
+		if err := applyStep(d, baseVersion+1+i, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO requests (id, run_id, workspace_id, job_id, kind, title, created_at, updated_at)
+		VALUES ('req_1', 'run_1', 'ws1', 'job_1', 'job', 'Reply to Scott Lee', 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO request_forms (request_id, idx, type, title, allow_json)
+		VALUES ('req_1', 0, 'review', 'Reply to Scott Lee', '["approve","edit","reject","respond"]')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var state string
+	var results sql.NullString
+	if err := s.DB().QueryRow(`SELECT r.actions_state, f.results_json FROM requests r JOIN request_forms f ON f.request_id = r.id
+		WHERE r.id = 'req_1' AND f.idx = 0`).Scan(&state, &results); err != nil || state != "" || results.Valid {
+		t.Fatalf("old rows: actions_state %q results_json %v (err %v), want empty and NULL", state, results, err)
+	}
+	if _, err := s.DB().Exec(`UPDATE requests SET actions_state = 'running' WHERE id = 'req_1';
+		UPDATE request_forms SET results_json = '[{"action":"send","connection":"con_1","operation":"reply_send","status":"planned"}]'
+		WHERE request_id = 'req_1' AND idx = 0`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB().QueryRow(`SELECT actions_state FROM requests WHERE id = 'req_1'`).Scan(&state); err != nil || state != "running" {
+		t.Fatalf("actions_state of a running request: %q (err %v)", state, err)
+	}
+	if err := s.DB().QueryRow(`SELECT results_json FROM request_forms WHERE request_id = 'req_1' AND idx = 0`).Scan(&results); err != nil ||
+		!strings.Contains(results.String, `"status":"planned"`) {
+		t.Fatalf("results_json of a form: %v (err %v)", results, err)
+	}
+	if _, err := s.DB().Exec(`INSERT INTO requests (id, run_id, workspace_id, job_id, kind, title, created_at, updated_at)
+		VALUES ('req_2', 'run_2', 'ws1', 'job_1', 'job', 'Send the report', 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB().QueryRow(`SELECT actions_state FROM requests WHERE id = 'req_2'`).Scan(&state); err != nil || state != "" {
+		t.Fatalf("actions_state of a new request with no value: %q (err %v), want the default", state, err)
+	}
+}
