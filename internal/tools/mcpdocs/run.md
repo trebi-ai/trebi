@@ -63,6 +63,10 @@ List the turns of one run, oldest first. The response is `{"turns": [...]}`. Eac
 Read the story of one run: work chapters (tool steps under the closing words of the agent) and milestones (start, approval, request, sent to you, end). The response has `run_id`, `live`, `working_ms`, `waiting_ms`, `idle_ms`, `step_count`, `event_count`, and `chapters`. A run past the `keep_runs` count of its job returns 410 `pruned`.
 - `id` (string, required): run id.
 
+### resources
+Read what one run was given and what it used: its skills, its connectors, and its tools. The response has `run_id`, `live` (the run has a session now, so the used set is not final), `complete` (the used set is final), `partial` (a part came from cut inputs), `summary`, `skills`, `connectors`, and `tools`. `summary` has `skills_given`, `skills_used`, `connectors_given`, `connectors_used`, `tools` (used tools that are not basic), `tools_basic`, and `tools_local`. Each list holds one item for each name. An item has `kind`, `name`, `given`, `used`, `count` (the calls), and `how` (`skill_tool`, `skill_read`, `mcp`, `trebi` for a call that goes through Trebi, or `command`). A skill item adds `ref`, `scope`, `source`, `path`, `tool`, and `connector`. A connector item adds `id`, `slug`, `title`, `operations` (`name` and `count` of each call through Trebi), `mcp_server`, `mcp_tools`, and `commands`. A tool item adds `coverage` (`workspace`, `trebi`, `local`, or `basic`), `commands`, `manager`, `package`, `version`, `layer`, `mcp_server`, `mcp_tools`, and `script_runner`. Use it to answer "what did this run use" and "which tools does only this machine have". The read of a run (`show`) adds `used`: the same `summary`, only when the run has a row.
+- `id` (string, required): run id.
+
 ### transcript
 Read the agent transcript of one run. Each entry has `run_turn`, the turn that wrote it.
 - `id` (string, required): run id.

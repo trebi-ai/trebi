@@ -262,6 +262,11 @@ func BuildRunChaptersPath(id string) string {
 	return "/v1/runs/" + url.PathEscape(id) + "/chapters"
 }
 
+// BuildRunResourcesPath builds GET /v1/runs/{id}/resources.
+func BuildRunResourcesPath(id string) string {
+	return "/v1/runs/" + url.PathEscape(id) + "/resources"
+}
+
 // BuildRunLogPath builds GET /v1/runs/{id}/log. follow adds follow=1 (SSE).
 func BuildRunLogPath(id string, follow bool) string {
 	path := "/v1/runs/" + url.PathEscape(id) + "/log"

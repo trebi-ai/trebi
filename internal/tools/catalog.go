@@ -1240,9 +1240,10 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return mcpGet(request.BuildRunGetPath(id, wait)), nil
 			}),
-			"timeline": idGet("GET /v1/runs/{id}/timeline", "id", "01ABC", request.BuildRunTimelinePath),
-			"turns":    idGet("GET /v1/runs/{id}/turns", "id", "01ABC", request.BuildRunTurnsPath),
-			"chapters": idGet("GET /v1/runs/{id}/chapters", "id", "01ABC", request.BuildRunChaptersPath),
+			"timeline":  idGet("GET /v1/runs/{id}/timeline", "id", "01ABC", request.BuildRunTimelinePath),
+			"turns":     idGet("GET /v1/runs/{id}/turns", "id", "01ABC", request.BuildRunTurnsPath),
+			"chapters":  idGet("GET /v1/runs/{id}/chapters", "id", "01ABC", request.BuildRunChaptersPath),
+			"resources": idGet("GET /v1/runs/{id}/resources", "id", "01ABC", request.BuildRunResourcesPath),
 			"transcript": bound(act("GET /v1/runs/{id}/transcript", Input{"id": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
 				if err != nil {

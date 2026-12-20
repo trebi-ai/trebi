@@ -82,6 +82,7 @@ func (s *Server) routeRuns(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/runs/{id}/turns", s.handleRunTurns)
 	mux.HandleFunc("GET /v1/runs/{id}/transcript", s.handleRunTranscript)
 	mux.HandleFunc("GET /v1/runs/{id}/chapters", s.handleRunChapters)
+	mux.HandleFunc("GET /v1/runs/{id}/resources", s.handleRunResources)
 	mux.HandleFunc("GET /v1/runs/{id}/log", s.handleRunLog)
 	mux.HandleFunc("POST /v1/runs/{id}/kill", s.handleRunKill)
 	mux.HandleFunc("POST /v1/runs/kill", s.handleRunsKill)
@@ -696,10 +697,32 @@ func (s *Server) handleRunGet(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	// The used set is an extra of the read: an error leaves it out.
+	used, err := s.runs.UsedSummary(r.Context(), run.ID)
+	if err != nil {
+		s.log.Warn("run used summary", "run", run.ID, "error", err)
+	}
 	writeJSON(w, http.StatusOK, struct {
 		*runs.Run
-		Chain *chains.RunChain `json:"chain"`
-	}{run, rc})
+		Chain *chains.RunChain      `json:"chain"`
+		Used  *runs.ResourceSummary `json:"used,omitempty"`
+	}{run, rc, used})
+}
+
+// handleRunResources reads what a run was given and what it used.
+func (s *Server) handleRunResources(w http.ResponseWriter, r *http.Request) {
+	if !s.requireRunCovered(w, r, r.PathValue("id")) {
+		return
+	}
+	res, err := s.runs.Resources(r.Context(), r.PathValue("id"))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		writeErr(w, http.StatusNotFound, "not_found", "run not found")
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	default:
+		writeJSON(w, http.StatusOK, res)
+	}
 }
 
 func (s *Server) handleRunTimeline(w http.ResponseWriter, r *http.Request) {
