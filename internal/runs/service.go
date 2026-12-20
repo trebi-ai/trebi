@@ -231,6 +231,7 @@ type Service struct {
 	appActs    AppActions
 	tools      ToolResolver
 	missing    missingNoter
+	classify   commandClassifier
 	secrets    secretExpander
 	grants     runForgetter
 	skills     SkillResolver

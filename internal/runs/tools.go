@@ -122,12 +122,28 @@ type missingNoter interface {
 	NoteMissing(ctx context.Context, runID, cmd string)
 }
 
+// CommandTool is the tool that owns a command of a run. Path is the copy
+// that the run found. Source is the lock source, or <manager>:<package>.
+type CommandTool struct {
+	Command, Path, Tool, Manager, Package, Source, Version, Layer string
+	Coverage                                                      Coverage
+}
+
+// commandClassifier maps the commands of a run to the tools that own them.
+type commandClassifier interface {
+	ClassifyCommands(ctx context.Context, n ToolNeeds, cmds []string) (map[string]CommandTool, error)
+}
+
 // WithTools wires the tool resolver. A resolver that has NoteMissing also
-// hears the commands that a run does not find.
+// hears the commands that a run does not find. A resolver that has
+// ClassifyCommands also names the tool of each command.
 func (s *Service) WithTools(r ToolResolver) *Service {
 	s.tools = r
 	if n, ok := r.(missingNoter); ok {
 		s.missing = n
+	}
+	if c, ok := r.(commandClassifier); ok {
+		s.classify = c
 	}
 	return s
 }
