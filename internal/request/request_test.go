@@ -1152,6 +1152,8 @@ func TestBuildJobPaths(t *testing.T) {
 		{"agent unarchive", BuildAgentArchive("ws1", "cmo", "", false).Path, "/v1/workspaces/ws1/agents/cmo/unarchive"},
 		{"get", BuildJobGetPath("nightly", "ws1"), "/v1/jobs/nightly?workspace=ws1"},
 		{"validate", BuildJobValidatePath("nightly", ""), "/v1/jobs/nightly/validate"},
+		{"job usage", BuildJobUsagePath("keeper/build", "ws_1", 30), "/v1/jobs/keeper%2Fbuild/usage?runs=30&workspace=ws_1"},
+		{"job usage bare", BuildJobUsagePath("nightly", "", 0), "/v1/jobs/nightly/usage"},
 		{"memory", JobMemory("nightly", "ws1").Path(), "/v1/jobs/nightly/memory?workspace=ws1"},
 	}
 	for _, tc := range cases {

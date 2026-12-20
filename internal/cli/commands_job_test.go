@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/trebi-ai/trebi/internal/runs"
 )
 
 func TestIndexSchedules(t *testing.T) {
@@ -283,6 +286,77 @@ func TestPatchValueYAML(t *testing.T) {
 		}
 		if _, err := json.Marshal(got); err != nil {
 			t.Errorf("%s=%s: marshal: %v", tc.key, tc.val, err)
+		}
+	}
+}
+
+// TestJobUsageCommand: the command reads the usage of an owned job, writes
+// three tables and one line for each hint, and passes the body through with
+// --json.
+func TestJobUsageCommand(t *testing.T) {
+	var path, query string
+	// later is a field that the tables do not read. It must come through
+	// with --json.
+	body := `{"job_id":"jb_1","runs":30,"since":"2026-11-01T10:00:00Z","later":1,
+		"skills":[{"kind":"skill","name":"deploy","ref":"global/deploy","tool":"plane-cli","given_runs":30,"used_runs":2,"calls":4},
+			{"kind":"skill","name":"review","given_runs":30,"used_runs":0,"calls":0}],
+		"connectors":[{"kind":"connector","name":"con_1","id":"con_1","slug":"email","title":"Email","given_runs":30,"used_runs":0,"calls":0}],
+		"tools":[{"kind":"tool","name":"plane-cli","coverage":"local","given_runs":0,"used_runs":9,"calls":12}],
+		"basic_tools":2,
+		"hints":[{"kind":"unused_connector","item_kind":"connector","name":"con_1","given_runs":30,"used_runs":0,"tool_runs":0},
+			{"kind":"unused_skill","item_kind":"skill","name":"review","given_runs":30,"used_runs":0,"tool_runs":0},
+			{"kind":"skill_rarely_read","item_kind":"skill","name":"deploy","tool":"plane-cli","given_runs":30,"used_runs":2,"tool_runs":9}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The escaped path proves that the slash of the name stays in one segment.
+		path, query = r.URL.EscapedPath(), r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+
+	out, err := runCLI(t, client, "job", "usage", "keeper/build", "-w", "ws1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != "/v1/jobs/keeper%2Fbuild/usage" || query != "runs=30&workspace=ws1" {
+		t.Fatalf("path %s?%s", path, query)
+	}
+	for _, want := range []string{"30 runs since 2026-11-01T10:00:00Z", "SKILL", "CONNECTOR", "TOOL", "deploy", "con_1", "plane-cli", "and 2 basic tools",
+		"Hint: Email was not used in 30 runs.",
+		"Hint: The skill review was given in 30 runs, but no run read it.",
+		"Hint: plane-cli ran in 9 runs, but its skill deploy was read in 2 of them."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+
+	out, err = runCLI(t, client, "job", "usage", "keeper/build", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != "/v1/jobs/keeper%2Fbuild/usage" || query != "runs=30" {
+		t.Fatalf("json path %s?%s", path, query)
+	}
+	for _, want := range []string{`"later": 1`, `"basic_tools": 2`, `"tool_runs": 9`, `"title": "Email"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("json lacks %q:\n%s", want, out)
+		}
+	}
+	if _, err = runCLI(t, client, "job", "usage"); err == nil {
+		t.Error("a missing name must fail")
+	}
+}
+
+func TestRenderJobUsageEmpty(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	if err := renderJobUsage(&buf, &runs.JobUsage{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"No runs yet.", "Skills: none", "Connectors: none", "Tools: none"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, buf.String())
 		}
 	}
 }

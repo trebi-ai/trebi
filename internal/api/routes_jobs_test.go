@@ -1322,3 +1322,59 @@ func TestJobCreateSessionSnake(t *testing.T) {
 		t.Fatalf("file:\n%s", data)
 	}
 }
+
+// TestJobUsageRoute: the usage of an owned job reads through the subtree
+// path and through the escaped flat path. A bad count and an unknown job
+// have their own status.
+func TestJobUsageRoute(t *testing.T) {
+	_, base, _ := startAPI(t)
+	wsDir := t.TempDir()
+	writeJobFile(t, wsDir, "keeper/build")
+	wsID := addWorkspace(t, base, wsDir, "job-usage")
+	// One run gives the view a run to count.
+	code, body, _ := doJSON(t, "POST", base+"/v1/jobs/keeper/build/run?workspace="+wsID, map[string]any{"harness": "fake"})
+	if code != http.StatusCreated {
+		t.Fatalf("run: %d %v", code, body)
+	}
+	code, job, _ := doJSON(t, "GET", base+"/v1/jobs/keeper/build?workspace="+wsID, nil)
+	if code != http.StatusOK {
+		t.Fatalf("job: %d %v", code, job)
+	}
+	for _, path := range []string{"/v1/jobs/keeper/build/usage", "/v1/jobs/keeper%2Fbuild/usage"} {
+		code, body, _ := doJSON(t, "GET", base+path+"?workspace="+wsID, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET %s: %d %v", path, code, body)
+		}
+		if body["job_id"] != job["id"] || body["runs"] != float64(1) {
+			t.Fatalf("GET %s: job_id %v and runs %v; want job %v and 1 run", path, body["job_id"], body["runs"], job["id"])
+		}
+		if since, _ := body["since"].(string); since == "" {
+			t.Fatalf("GET %s: since is absent: %v", path, body)
+		}
+		for _, key := range []string{"skills", "connectors", "tools", "hints"} {
+			if _, ok := body[key].([]any); !ok {
+				t.Fatalf("GET %s: %s = %v, want a list", path, key, body[key])
+			}
+		}
+		if _, ok := body["basic_tools"].(float64); !ok {
+			t.Fatalf("GET %s: basic_tools = %v, want a number", path, body["basic_tools"])
+		}
+	}
+	for _, query := range []string{"runs=1", "runs=200"} {
+		if code, body, _ := doJSON(t, "GET", base+"/v1/jobs/keeper/build/usage?workspace="+wsID+"&"+query, nil); code != http.StatusOK {
+			t.Fatalf("%s: %d %v, want 200", query, code, body)
+		}
+	}
+	for _, query := range []string{"runs=0", "runs=-1", "runs=abc", "runs=201"} {
+		code, body, _ := doJSON(t, "GET", base+"/v1/jobs/keeper/build/usage?workspace="+wsID+"&"+query, nil)
+		if code != http.StatusBadRequest || errCode(body) != "validation" {
+			t.Fatalf("%s: %d %v, want 400 validation", query, code, body)
+		}
+	}
+	for _, path := range []string{"/v1/jobs/ghost/build/usage", "/v1/jobs/nothing/usage"} {
+		code, body, _ := doJSON(t, "GET", base+path+"?workspace="+wsID, nil)
+		if code != http.StatusNotFound || errCode(body) != "not_found" {
+			t.Fatalf("GET %s: %d %v, want 404 not_found", path, code, body)
+		}
+	}
+}

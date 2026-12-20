@@ -344,6 +344,7 @@ var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe li
 	{Name: "html", Type: "string"}, {Name: "attachments", Type: "array"},
 	{Name: "context", Type: "string"}, {Name: "trace_id", Type: "string"}, {Name: "live", Type: "boolean"}, {Name: "data", Type: "boolean"},
 	{Name: "since", Type: "string"},
+	{Name: "runs", Type: "number"},
 	{Name: "types", Type: "array"}, {Name: "field", Type: "string"}, {Name: "fields", Type: "object"},
 	{Name: "artifact", Type: "string"}, {Name: "version", Type: "number"}, {Name: "mode", Type: "string"},
 	{Name: "selection", Type: "string"}, {Name: "keep_versions", Type: "number"}, {Name: "base", Type: "number"},
