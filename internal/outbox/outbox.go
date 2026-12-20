@@ -582,7 +582,7 @@ var errNoChange = errors.New("outbox row unchanged")
 
 // attempt claims one pending due row, delivers it, and marks the result. A
 // row of a batch must be the head of its batch and must have waited for
-// its gap and its window.
+// its gap and its window. The claim emits outbox.sending.
 func (s *Service) attempt(ctx context.Context, id string, now time.Time) (Row, error) {
 	due, err := s.batchDue(ctx, id, now)
 	if err != nil {
@@ -591,15 +591,21 @@ func (s *Service) attempt(ctx context.Context, id string, now time.Time) (Row, e
 	if !due {
 		return Row{}, errNoChange
 	}
-	res, err := s.st.DB().ExecContext(ctx,
-		`UPDATE outbox SET status='sending', claimed_at=? WHERE id=? AND status='pending' AND hold_reason<>'`+HoldNotInContacts+`'`, fmtTS(now), id)
-	if err != nil {
-		return Row{}, fmt.Errorf("outbox claim: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return Row{}, errNoChange
-	}
-	r, err := s.Get(ctx, id)
+	var r Row
+	err = s.commit(ctx, func(tx *sql.Tx) (Row, string, error) {
+		res, err := tx.ExecContext(ctx, `
+UPDATE outbox SET status='sending', claimed_at=?, revision=revision+1
+WHERE id=? AND status='pending' AND hold_reason<>'`+HoldNotInContacts+`'`, fmtTS(now), id)
+		if err != nil {
+			return Row{}, "", fmt.Errorf("outbox claim: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return Row{}, "", errNoChange
+		}
+		row, err := scanRow(tx.QueryRowContext(ctx, `SELECT `+rowCols+` FROM outbox WHERE id=?`, id))
+		r = row
+		return row, "outbox.sending", err
+	})
 	if err != nil {
 		return Row{}, err
 	}
@@ -614,9 +620,10 @@ func (s *Service) attempt(ctx context.Context, id string, now time.Time) (Row, e
 		return s.markSent(ctx, r)
 	}
 	if ctx.Err() != nil {
-		// Shutdown: give the claim back so the next start sends it.
-		_, _ = s.st.DB().ExecContext(context.WithoutCancel(ctx), // best effort; the stale sweep also frees it
-			`UPDATE outbox SET status='pending', claimed_at=NULL WHERE id=? AND status='sending'`, id)
+		// Shutdown: give the claim back so the next start sends it. Best
+		// effort; the stale sweep also frees it.
+		_, _ = s.transition(context.WithoutCancel(ctx), id, "outbox.queued", []Status{StatusSending}, `
+UPDATE outbox SET status='pending', claimed_at=NULL, revision=revision+1 WHERE id=? AND status='sending'`)
 		return r, ctx.Err()
 	}
 	var hold Hold
@@ -943,11 +950,32 @@ func frame(r Row, topic string) store.BusEvent {
 	}
 }
 
+// releaseStale frees the claims older than staleClaim: a crash or a shutdown
+// left them sending. Each freed row emits outbox.queued.
 func (s *Service) releaseStale(ctx context.Context, now time.Time) error {
-	if _, err := s.st.DB().ExecContext(ctx,
-		`UPDATE outbox SET status='pending', claimed_at=NULL WHERE status='sending' AND claimed_at < ?`,
-		fmtTS(now.Add(-staleClaim))); err != nil {
+	rows, err := s.st.DB().QueryContext(ctx,
+		`SELECT id FROM outbox WHERE status='sending' AND claimed_at < ?`, fmtTS(now.Add(-staleClaim)))
+	if err != nil {
 		return fmt.Errorf("outbox release stale: %w", err)
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close() // the scan error wins
+			return fmt.Errorf("outbox release stale: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("outbox release stale: %w", err)
+	}
+	for _, id := range ids {
+		_, err := s.transition(ctx, id, "outbox.queued", []Status{StatusSending}, `
+UPDATE outbox SET status='pending', claimed_at=NULL, revision=revision+1 WHERE id=? AND status='sending'`)
+		if err != nil && !errors.Is(err, ErrConflict) && !errors.Is(err, ErrNotFound) {
+			return fmt.Errorf("outbox release stale: %w", err)
+		}
 	}
 	return nil
 }

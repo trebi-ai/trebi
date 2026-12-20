@@ -520,6 +520,9 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "audience.filled", Bus: false, Log: true},
 		// outbox (plan 2026-09-28 A.2)
 		{Name: "outbox.queued", Bus: true, Log: true},
+		// outbox.sending is the claim of a row by the worker. No service logs
+		// it: outbox.sent or outbox.failed follows each claim.
+		{Name: "outbox.sending", Bus: true, Log: true},
 		{Name: "outbox.held", Bus: true, Log: true},
 		{Name: "outbox.released", Bus: true, Log: true},
 		{Name: "outbox.sent", Bus: true, Log: true},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -899,6 +900,62 @@ func TestListFilterBatch(t *testing.T) {
 	if page, _, _ = ob.List(ctx, outbox.Filter{Batch: "no-such-batch"}); len(page) != 0 {
 		t.Fatalf("an unknown batch gives %+v", page)
 	}
+}
+
+// TestAttemptEmitsSending proves that each status change of a row emits a
+// frame: the claim gives outbox.sending before outbox.sent, and a stale
+// claim that the sweep frees gives outbox.queued.
+func TestAttemptEmitsSending(t *testing.T) {
+	t.Parallel()
+	ob, st := newService(t, &scripted{})
+	ctx := t.Context()
+	now := time.Now()
+	r := enqueue(t, ob, "")
+	if err := ob.SendDue(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := rowFrames(t, st, r.ID); !slices.Equal(got, []string{"outbox.queued/1", "outbox.sending/2", "outbox.sent/3"}) {
+		t.Fatalf("frames of a sent row = %v", got)
+	}
+	if got := getRow(t, ob, r.ID); got.Status != outbox.StatusSent || got.Revision != 3 {
+		t.Fatalf("row %+v", got)
+	}
+	// A crash left this row sending with an old claim.
+	stale := enqueue(t, ob, "")
+	if _, err := st.DB().ExecContext(ctx, `UPDATE outbox SET status='sending', claimed_at=? WHERE id=?`,
+		now.Add(-3*time.Minute).UTC().Format("2006-01-02T15:04:05.000Z07:00"), stale.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := ob.SendDue(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := rowFrames(t, st, stale.ID); !slices.Equal(got, []string{"outbox.queued/1", "outbox.queued/2", "outbox.sending/3", "outbox.sent/4"}) {
+		t.Fatalf("frames of the freed row = %v", got)
+	}
+	if got := getRow(t, ob, stale.ID); got.Status != outbox.StatusSent || got.Revision != 4 {
+		t.Fatalf("row %+v", got)
+	}
+}
+
+// rowFrames lists the topic and the revision of each frame of one outbox
+// row, oldest first.
+func rowFrames(t *testing.T, st *store.Store, id string) []string {
+	t.Helper()
+	rows, err := st.DB().QueryContext(t.Context(), `SELECT topic, revision FROM event_log WHERE entity='outbox' AND entity_id=? ORDER BY seq`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var topic string
+		var rev int64
+		if err := rows.Scan(&topic, &rev); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, fmt.Sprintf("%s/%d", topic, rev))
+	}
+	return out
 }
 
 func newService(t *testing.T, snd outbox.Sender) (*outbox.Service, *store.Store) {
