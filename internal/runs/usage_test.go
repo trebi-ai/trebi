@@ -4,11 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/skills"
+	"github.com/trebi-ai/trebi/internal/store"
 )
 
 func TestJobUsageCountsRuns(t *testing.T) {
@@ -203,6 +207,180 @@ func TestUsageJSON(t *testing.T) {
 	if want := `{"kind":"tool","name":"jq","coverage":"local","given_runs":0,"used_runs":1,"calls":2}`; string(b) != want {
 		t.Fatalf("the item = %s, want %s", b, want)
 	}
+	// A tool: commands is a list and workspaces is a map, never null.
+	uses, err := svc.ToolUses(ctx, UsageOpts{})
+	if err != nil || !slices.Equal(toolNames(uses), []string{"jq"}) {
+		t.Fatalf("tool uses = %+v %v", uses, err)
+	}
+	if b, err = json.Marshal(uses[0]); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"name":"jq","coverage":"local","commands":[],"runs":1,"calls":2,"last_at":"2026-12-01T10:00:00Z","workspaces":{"wx":1}}`; string(b) != want {
+		t.Fatalf("the tool = %s, want %s", b, want)
+	}
+	// A run with no workspace gives an empty map and no null.
+	addUsageRun(t, svc, "x2", "jobx", "", start.Add(time.Hour))
+	addResources(t, svc, "x2", resourceRow{part: "session:s", kind: ResourceTool, name: "gh", calls: 1, how: HowCommand, coverage: CoverageTrebi,
+		firstAt: start.Add(time.Hour).Format(time.RFC3339)})
+	if uses, err = svc.ToolUses(ctx, UsageOpts{}); err != nil || len(uses) != 2 {
+		t.Fatalf("tool uses = %+v %v", uses, err)
+	}
+	if b, err = json.Marshal(toolUse(t, uses, "gh")); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"name":"gh","coverage":"trebi","commands":[],"runs":1,"calls":1,"last_at":"2026-12-01T11:00:00Z","workspaces":{}}`; string(b) != want {
+		t.Fatalf("the tool with no workspace = %s, want %s", b, want)
+	}
+	// A workspace gives empty lists and no null.
+	ws, err := svc.WorkspaceUsage(ctx, "no-ws", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err = json.Marshal(ws); err != nil || !strings.Contains(string(b), `"runs":0,"skills":[],"connectors":[],"mcp":[],"tools":[]}`) {
+		t.Fatalf("a workspace with no run = %s %v", b, err)
+	}
+	if ws, err = svc.WorkspaceUsage(ctx, "wx", 0); err != nil {
+		t.Fatal(err)
+	}
+	if b, err = json.Marshal(ws.Tools); err != nil || string(b) != `[{"name":"jq","coverage":"local","commands":[],"runs":1,"calls":2,"last_at":"2026-12-01T10:00:00Z","workspaces":{"wx":1}}]` {
+		t.Fatalf("the tools of the workspace = %s %v", b, err)
+	}
+}
+
+func TestToolUsesWindowAndWorkspace(t *testing.T) {
+	t.Parallel()
+	svc, _ := toolsSvc(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	day := 24 * time.Hour
+	at := func(age time.Duration) string { return now.Add(-age).Format(time.RFC3339) }
+	used := func(name string, calls int, age time.Duration, detail resourceDetail) resourceRow {
+		return resourceRow{part: "session:s", kind: ResourceTool, name: name, calls: calls, how: HowCommand, coverage: CoverageLocal, firstAt: at(age), detail: detail}
+	}
+	brew := resourceDetail{Manager: "brew", Package: "jq", Version: "1.7.1", Commands: []CommandCount{{Name: "jq", Path: "/opt/homebrew/bin/jq", Count: 4}}}
+	// t1 gives a need that no run uses. ls is basic.
+	addUsageRun(t, svc, "t1", "jt", "w1", now.Add(-day))
+	svc.recordGiven(ctx, "t1", 1, LaunchOpts{Tools: ToolView{Needs: []string{"gh"}}})
+	addResources(t, svc, "t1", used("jq", 4, day, brew),
+		resourceRow{part: "session:s", kind: ResourceTool, name: "ls", calls: 2, how: HowCommand, coverage: CoverageBasic, firstAt: at(day)})
+	// An older run of the same workspace has other package fields for jq.
+	addUsageRun(t, svc, "t2", "jt", "w1", now.Add(-2*day))
+	addResources(t, svc, "t2", used("jq", 1, 2*day, resourceDetail{Manager: "npm", Package: "node-jq", Version: "0.0.9", Layer: "yours",
+		Commands: []CommandCount{{Name: "jq", Count: 1}}}))
+	// Another workspace uses jq and acme-cli.
+	addUsageRun(t, svc, "t3", "jt", "w2", now.Add(-3*day))
+	addResources(t, svc, "t3", used("jq", 2, 3*day, resourceDetail{Commands: []CommandCount{{Name: "jq", Path: "/usr/bin/jq", Count: 2}}}),
+		used("acme-cli", 1, 3*day, resourceDetail{}))
+	// t4 is out of the window.
+	addUsageRun(t, svc, "t4", "jt", "w1", now.Add(-40*day))
+	addResources(t, svc, "t4", used("jq", 100, 40*day, brew), used("ancient", 1, 40*day, resourceDetail{}))
+
+	// gh is not used, ls is basic, and t4 is out of the window.
+	got, err := svc.ToolUses(ctx, UsageOpts{Since: 30 * day})
+	if err != nil || !slices.Equal(toolNames(got), []string{"jq", "acme-cli"}) {
+		t.Fatalf("tool uses = %+v %v, want jq and acme-cli", got, err)
+	}
+	// The newest row gives the package fields. The commands join by name.
+	want := ToolUse{Name: "jq", Manager: "brew", Package: "jq", Source: "brew:jq", Version: "1.7.1", Path: "/opt/homebrew/bin/jq", Coverage: CoverageLocal,
+		Commands: []CommandCount{{Name: "jq", Path: "/opt/homebrew/bin/jq", Count: 7}}, Runs: 3, Calls: 7, LastAt: store.ParseTS(at(day)),
+		Workspaces: map[string]int{"w1": 2, "w2": 1}}
+	if !reflect.DeepEqual(got[0], want) {
+		t.Fatalf("jq = %+v, want %+v", got[0], want)
+	}
+	if cli := got[1]; cli.Name != "acme-cli" || cli.Runs != 1 || cli.Calls != 1 || cli.Source != "" || cli.Path != "" ||
+		!reflect.DeepEqual(cli.Workspaces, map[string]int{"w2": 1}) {
+		t.Fatalf("acme-cli = %+v", cli)
+	}
+	// The workspace filter keeps the runs of one workspace.
+	if got, err = svc.ToolUses(ctx, UsageOpts{WorkspaceID: "w1"}); err != nil || !slices.Equal(toolNames(got), []string{"jq"}) ||
+		got[0].Runs != 2 || got[0].Calls != 5 || !reflect.DeepEqual(got[0].Workspaces, map[string]int{"w1": 2}) {
+		t.Fatalf("tool uses of w1 = %+v %v", got, err)
+	}
+}
+
+func TestWorkspaceUsageKeepsUsedOnly(t *testing.T) {
+	t.Parallel()
+	svc, _ := toolsSvc(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	day := 24 * time.Hour
+	at := func(age time.Duration) string { return now.Add(-age).Format(time.RFC3339) }
+	// The launch gives two skills, a connector with an MCP server, a need, and a tool of the set with an MCP server.
+	addUsageRun(t, svc, "w1-a", "jw", "w1", now.Add(-day))
+	svc.recordGiven(ctx, "w1-a", 1, LaunchOpts{
+		Skills: []skills.Resolved{
+			{Skill: skills.Skill{Name: "deploy", Ref: "global/deploy", Scope: skills.ScopeGlobal, Path: "/h/skills/deploy"}, Used: true},
+			{Skill: skills.Skill{Name: "review", Ref: "job/review", Scope: skills.ScopeJob, Path: "/h/skills/review"}, Used: true},
+		},
+		Actions: []ConnectorAction{{ID: "con_1", Slug: "plane", Title: "Plane", MCP: &agentwire.MCPServer{Name: "plane"}}},
+		Tools:   ToolView{Needs: []string{"gh"}, MCP: []ToolMCP{{Tool: "linear", Server: agentwire.MCPServer{Name: "linear"}}}},
+	})
+	// deploy and gh stay unused. ls is basic.
+	addResources(t, svc, "w1-a",
+		resourceRow{part: "session:s", kind: ResourceSkill, name: "review", calls: 1, how: HowSkillRead, firstAt: at(day)},
+		resourceRow{part: "session:s", kind: ResourceConnector, name: "con_1", calls: 2, how: HowMCP, exact: true, firstAt: at(day)},
+		resourceRow{part: "session:s", kind: ResourceTool, name: "linear", calls: 2, how: HowMCP, exact: true, coverage: CoverageLocal, firstAt: at(day),
+			detail: resourceDetail{MCPServer: "linear", MCPTools: []NameCount{{Name: "issue.get", Count: 2}}}},
+		resourceRow{part: "session:s", kind: ResourceTool, name: "ls", calls: 5, how: HowCommand, coverage: CoverageBasic, firstAt: at(day)},
+	)
+	// A second run reads the skill and calls an MCP server that no tool of the set brings.
+	addUsageRun(t, svc, "w1-b", "jw", "w1", now.Add(-2*day))
+	addResources(t, svc, "w1-b",
+		resourceRow{part: "session:s", kind: ResourceSkill, name: "review", calls: 1, how: HowSkillRead, firstAt: at(2 * day)},
+		resourceRow{part: "session:s", kind: ResourceTool, name: "browser", calls: 3, how: HowMCP, coverage: CoverageLocal, firstAt: at(2 * day),
+			detail: resourceDetail{MCPServer: "browser"}},
+	)
+	// A run out of the window and a run of another workspace stay out.
+	addUsageRun(t, svc, "w1-c", "jw", "w1", now.Add(-40*day))
+	addResources(t, svc, "w1-c", resourceRow{part: "session:s", kind: ResourceSkill, name: "old", calls: 1, how: HowSkillRead, firstAt: at(40 * day)})
+	addUsageRun(t, svc, "w2-a", "jw", "w2", now.Add(-day))
+	addResources(t, svc, "w2-a", resourceRow{part: "session:s", kind: ResourceSkill, name: "other", calls: 1, how: HowSkillRead, firstAt: at(day)})
+
+	got, err := svc.WorkspaceUsage(ctx, "w1", 30*day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Since is the start of the window: 30 days before now.
+	age := time.Since(got.Since.Add(30 * day))
+	if got.WorkspaceID != "w1" || got.Runs != 2 || age < 0 || age > time.Minute {
+		t.Fatalf("workspace usage = %+v, since is %s old", got, age)
+	}
+	if names := usageNames(got.Skills); !slices.Equal(names, []string{"review"}) {
+		t.Fatalf("skills = %v, want review only: no run uses deploy", names)
+	}
+	if review := got.Skills[0]; review.Kind != ResourceSkill || review.GivenRuns != 1 || review.UsedRuns != 2 || review.Calls != 2 ||
+		review.Ref != "job/review" || review.Scope != skills.ScopeJob || review.Path != "/h/skills/review" {
+		t.Fatalf("review = %+v", review)
+	}
+	if c := usageItem(t, got.Connectors, "con_1"); c.Kind != ResourceConnector || c.GivenRuns != 1 || c.UsedRuns != 1 || c.Calls != 2 || c.Slug != "plane" {
+		t.Fatalf("plane = %+v", c)
+	}
+	if names := usageNames(got.Connectors); !slices.Equal(names, []string{"con_1"}) {
+		t.Fatalf("connectors = %v", names)
+	}
+	// The server of the connector is not an MCP item. The two other servers are.
+	if names := usageNames(got.MCP); !slices.Equal(names, []string{"browser", "linear"}) {
+		t.Fatalf("mcp = %v", names)
+	}
+	// linear is a tool of the set: the item names the tool. browser is not.
+	if srv := usageItem(t, got.MCP, "browser"); srv.Kind != ResourceTool || srv.GivenRuns != 0 || srv.UsedRuns != 1 || srv.Calls != 3 || srv.Tool != "" {
+		t.Fatalf("browser = %+v", srv)
+	}
+	if srv := usageItem(t, got.MCP, "linear"); srv.Kind != ResourceTool || srv.GivenRuns != 1 || srv.UsedRuns != 1 || srv.Calls != 2 || srv.Tool != "linear" {
+		t.Fatalf("linear = %+v", srv)
+	}
+	// gh is not used and ls is basic. browser is a tool row also.
+	if names := toolNames(got.Tools); !slices.Equal(names, []string{"browser", "linear"}) {
+		t.Fatalf("tools = %v, want browser and linear", names)
+	}
+	if linear := toolUse(t, got.Tools, "linear"); linear.Runs != 1 || linear.Calls != 2 || linear.Coverage != CoverageLocal ||
+		!reflect.DeepEqual(linear.Workspaces, map[string]int{"w1": 1}) {
+		t.Fatalf("linear = %+v", linear)
+	}
+	// An unknown workspace gives an empty result and no error.
+	if got, err = svc.WorkspaceUsage(ctx, "no-ws", 0); err != nil || got.Runs != 0 || len(got.Tools) != 0 || len(got.MCP) != 0 {
+		t.Fatalf("the usage of an unknown workspace = %+v %v", got, err)
+	}
 }
 
 // addUsageRun stores one finished run of a job in a workspace at a
@@ -233,4 +411,23 @@ func usageNames(list []UsageItem) []string {
 		names[i] = item.Name
 	}
 	return names
+}
+
+// toolNames lists the names of the tools of a list.
+func toolNames(list []ToolUse) []string {
+	names := make([]string, len(list))
+	for i, tool := range list {
+		names[i] = tool.Name
+	}
+	return names
+}
+
+// toolUse gives the tool of a list by name.
+func toolUse(t *testing.T, list []ToolUse, name string) ToolUse {
+	t.Helper()
+	i := slices.IndexFunc(list, func(u ToolUse) bool { return u.Name == name })
+	if i < 0 {
+		t.Fatalf("no tool %s in %+v", name, list)
+	}
+	return list[i]
 }

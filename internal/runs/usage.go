@@ -1,6 +1,7 @@
-// The usage of the resources over many runs: what the last runs of a job
-// used. A view joins the parts of one run as Resources does, and then
-// counts the runs that give and that use each item.
+// The usage of the resources over many runs: the last runs of a job, the
+// runs of a window on this machine, and the runs of one workspace. Each
+// view joins the parts of one run as Resources does, and then counts the
+// runs that give and that use each item.
 package runs
 
 import (
@@ -37,7 +38,8 @@ type UsageItem struct {
 	ID    string       `json:"id,omitempty"`
 	Slug  string       `json:"slug,omitempty"`
 	Title string       `json:"title,omitempty"`
-	// Tool is the command that a skill is for.
+	// Tool is the command that a skill is for. On an item of the MCP list
+	// of a workspace, it is the tool of the set that brings the server.
 	Tool         string   `json:"tool,omitempty"`
 	Coverage     Coverage `json:"coverage,omitempty"`
 	GivenRuns    int      `json:"given_runs"`
@@ -76,6 +78,53 @@ type JobUsage struct {
 	Hints      []UsageHint `json:"hints"`
 }
 
+// UsageOpts selects the runs of a window on this machine.
+type UsageOpts struct {
+	WorkspaceID string
+	// Since is the length of the window before now. 0 reads 30 days.
+	Since time.Duration
+}
+
+// ToolUse is one tool over the runs of a window. The package fields and
+// Coverage come from the newest row. Source is <manager>:<package>.
+// Runs is the count of runs that used the tool. Calls is the sum of the
+// calls. LastAt is the latest first call.
+type ToolUse struct {
+	Name     string   `json:"name"`
+	Manager  string   `json:"manager,omitempty"`
+	Package  string   `json:"package,omitempty"`
+	Source   string   `json:"source,omitempty"`
+	Version  string   `json:"version,omitempty"`
+	Path     string   `json:"path,omitempty"`
+	Layer    string   `json:"layer,omitempty"`
+	Coverage Coverage `json:"coverage,omitempty"`
+	// Commands are the commands of the tool. Path is the path of the
+	// first of them.
+	Commands []CommandCount `json:"commands"`
+	Runs     int            `json:"runs"`
+	Calls    int            `json:"calls"`
+	LastAt   time.Time      `json:"last_at"`
+	// Workspaces maps the id of a workspace to its count of runs.
+	Workspaces map[string]int `json:"workspaces"`
+}
+
+// WorkspaceUsage is what the runs of one workspace used in a window. It
+// lists only the items that a run uses: an item that no run uses is not
+// a need. Since is the start of the window. Runs is the count of runs
+// of the workspace in the window.
+type WorkspaceUsage struct {
+	WorkspaceID string      `json:"workspace_id"`
+	Since       time.Time   `json:"since"`
+	Runs        int         `json:"runs"`
+	Skills      []UsageItem `json:"skills"`
+	Connectors  []UsageItem `json:"connectors"`
+	// MCP holds the MCP servers that the runs used and that no connector
+	// brings. Name is the server. Tool is the tool of the set that
+	// brings it.
+	MCP   []UsageItem `json:"mcp"`
+	Tools []ToolUse   `json:"tools"`
+}
+
 // usageRun is one run of a usage read.
 type usageRun struct {
 	id, workspace string
@@ -96,6 +145,24 @@ type usageTally struct {
 	byKey map[string]*usageEntry
 }
 
+// workspaceTally collects the needs of a workspace over its runs.
+type workspaceTally struct {
+	// resources are the skills and the connectors. servers are the MCP
+	// servers that no connector brings.
+	resources, servers usageTally
+	tools              toolTally
+}
+
+// toolTally joins the tools over the runs of a read into one ToolUse for
+// each tool name.
+type toolTally struct {
+	list   []*ToolUse
+	byName map[string]*ToolUse
+	// first is the first call of the run that gave the package fields of
+	// each tool.
+	first map[string]time.Time
+}
+
 const (
 	// The hints of the job usage view.
 	HintUnusedConnector UsageHintKind = "unused_connector"
@@ -105,6 +172,9 @@ const (
 	// defaultUsageRuns and maxUsageRuns bound the Runs of a job usage.
 	defaultUsageRuns = 30
 	maxUsageRuns     = 200
+	// defaultUsageSince is the window of ToolUses and of WorkspaceUsage
+	// when Since is 0.
+	defaultUsageSince = 30 * 24 * time.Hour
 	// hintMinRuns is the count of runs that a hint needs. A skill of the
 	// hint HintSkillRarelyRead is read in less than 1 of hintMinRuns of
 	// the runs that use its tool.
@@ -217,6 +287,82 @@ func (e *usageEntry) hint(toolRuns map[string]int) (UsageHint, bool) {
 	return h, true
 }
 
+// add counts the items of one run that the run uses. An MCP server that
+// a tool row brings and that no used connector of the run brings is one
+// item of its own.
+func (w *workspaceTally) add(run usageRun, set *resourceSet) {
+	var connectorServers []string
+	for _, item := range set.list {
+		if item.Used && item.Kind == ResourceConnector && item.MCPServer != "" {
+			connectorServers = append(connectorServers, item.MCPServer)
+		}
+	}
+	for _, item := range set.list {
+		if !item.Used {
+			continue
+		}
+		switch item.Kind {
+		case ResourceSkill, ResourceConnector:
+			w.resources.add(item)
+		case ResourceTool:
+			if item.Coverage == CoverageBasic {
+				continue
+			}
+			w.tools.add(run, item)
+			if item.MCPServer != "" && !slices.Contains(connectorServers, item.MCPServer) {
+				w.servers.add(serverItem(item))
+			}
+		}
+	}
+}
+
+// add counts a tool that one run used. The runs come newest first: a run
+// gives the package fields when its first call is later than the first
+// call of the run that gave them.
+func (t *toolTally) add(run usageRun, r *Resource) {
+	u := t.byName[r.Name]
+	if u == nil {
+		if t.byName == nil {
+			t.byName, t.first = map[string]*ToolUse{}, map[string]time.Time{}
+		}
+		u = &ToolUse{Name: r.Name, Commands: []CommandCount{}, Workspaces: map[string]int{}}
+		t.list, t.byName[r.Name] = append(t.list, u), u
+	}
+	u.Runs++
+	u.Calls += r.Count
+	u.Commands = mergeCommands(u.Commands, r.Commands)
+	if run.workspace != "" {
+		u.Workspaces[run.workspace]++
+	}
+	var at time.Time
+	if r.FirstAt != nil {
+		at = *r.FirstAt
+	}
+	if prev, ok := t.first[r.Name]; !ok || at.After(prev) {
+		t.first[r.Name] = at
+		u.Coverage, u.Manager, u.Package, u.Version, u.Layer, u.Source = r.Coverage, r.Manager, r.Package, r.Version, r.Layer, ""
+		if r.Manager != "" && r.Package != "" {
+			u.Source = r.Manager + ":" + r.Package
+		}
+	}
+}
+
+// uses gives the tools: runs down, then by name.
+func (t *toolTally) uses() []ToolUse {
+	out := make([]ToolUse, 0, len(t.list))
+	for _, u := range t.list {
+		u.LastAt = t.first[u.Name]
+		if len(u.Commands) > 0 {
+			u.Path = u.Commands[0].Path
+		}
+		out = append(out, *u)
+	}
+	slices.SortFunc(out, func(a, b ToolUse) int {
+		return cmp.Or(cmp.Compare(b.Runs, a.Runs), strings.Compare(a.Name, b.Name))
+	})
+	return out
+}
+
 // usageLimit gives the count of runs that a job usage reads: the default
 // for a count that is not above 0, and never more than the maximum.
 func usageLimit(n int) int {
@@ -224,6 +370,27 @@ func usageLimit(n int) int {
 		return defaultUsageRuns
 	}
 	return min(n, maxUsageRuns)
+}
+
+// usageSince gives the length of a window: the default for a length
+// that is not above 0.
+func usageSince(d time.Duration) time.Duration {
+	if d <= 0 {
+		return defaultUsageSince
+	}
+	return d
+}
+
+// serverItem gives the MCP item of a tool row that brings a server. The
+// item names the server. Its tool is the name of the row when the
+// launch gave the row: the row is then a tool of the set.
+func serverItem(item *Resource) *Resource {
+	server := *item
+	server.Name, server.Tool = item.MCPServer, ""
+	if item.Given {
+		server.Tool = item.Name
+	}
+	return &server
 }
 
 // JobUsage gives what the last runs of a job used: the skills, the
@@ -260,6 +427,56 @@ func (s *Service) JobUsage(ctx context.Context, o JobUsageOpts) (*JobUsage, erro
 		out.Since = &since
 	}
 	return out, nil
+}
+
+// ToolUses gives the tools that the runs of a window used on this
+// machine, one for each tool name. A basic tool stays out, and so does
+// a tool that no run used.
+func (s *Service) ToolUses(ctx context.Context, o UsageOpts) ([]ToolUse, error) {
+	since := time.Now().UTC().Add(-usageSince(o.Since)).Format(time.RFC3339Nano)
+	q := `SELECT r.id, r.workspace_id, r.started_at FROM runs r
+		WHERE r.started_at >= ? AND EXISTS (SELECT 1 FROM run_resources x WHERE x.run_id = r.id AND x.kind = ?)`
+	args := []any{since, string(ResourceTool)}
+	if o.WorkspaceID != "" {
+		q, args = q+` AND r.workspace_id = ?`, append(args, o.WorkspaceID)
+	}
+	runs, err := s.usageRunList(ctx, q+` ORDER BY r.started_at DESC, r.id DESC`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("tool uses: %w", err)
+	}
+	tally := &toolTally{}
+	err = s.foldUsage(ctx, runs, func(run usageRun, set *resourceSet) {
+		for _, item := range set.list {
+			if item.Kind == ResourceTool && item.Used && item.Coverage != CoverageBasic {
+				tally.add(run, item)
+			}
+		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("tool uses: %w", err)
+	}
+	return tally.uses(), nil
+}
+
+// WorkspaceUsage gives the needs of one workspace: the skills, the
+// connectors, the MCP servers, and the tools that its runs of a window
+// used. An item that no run uses is not a need and stays out.
+func (s *Service) WorkspaceUsage(ctx context.Context, workspaceID string, since time.Duration) (*WorkspaceUsage, error) {
+	from := time.Now().UTC().Add(-usageSince(since))
+	runs, err := s.usageRunList(ctx, `SELECT id, workspace_id, started_at FROM runs
+		WHERE workspace_id = ? AND started_at >= ? ORDER BY started_at DESC, id DESC`, workspaceID, from.Format(time.RFC3339Nano))
+	if err != nil {
+		return nil, fmt.Errorf("workspace usage %s: %w", workspaceID, err)
+	}
+	tally := &workspaceTally{}
+	if err := s.foldUsage(ctx, runs, tally.add); err != nil {
+		return nil, fmt.Errorf("workspace usage %s: %w", workspaceID, err)
+	}
+	return &WorkspaceUsage{
+		WorkspaceID: workspaceID, Since: from, Runs: len(runs),
+		Skills: tally.resources.items(ResourceSkill), Connectors: tally.resources.items(ResourceConnector), MCP: tally.servers.items(ResourceTool),
+		Tools: tally.tools.uses(),
+	}, nil
 }
 
 // usageRunList reads the runs of a read, newest first. q selects id,
