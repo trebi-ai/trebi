@@ -615,6 +615,23 @@ func TestArtifactAccessRoutes(t *testing.T) {
 	if code, m = e.do(t, http.MethodGet, path, nil); code != 200 || states(m) != "deals=pending,update=pending" {
 		t.Fatalf("list: %d %v", code, m)
 	}
+	// An app is not decided here: both routes answer 409 and name the command of the app.
+	if _, err := e.st.DB().Exec(`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, manifest_json, created_at, updated_at) VALUES (?, ?, 'review', 1, 1, '{}', 't', 't')`, id, wsID); err != nil {
+		t.Fatal(err)
+	}
+	message := func(m map[string]any) string {
+		e, _ := m["error"].(map[string]any)
+		return fmt.Sprint(e["message"])
+	}
+	if code, m = e.do(t, http.MethodPost, path+"/decide", map[string]any{"decision": "allow"}); code != 409 || !strings.Contains(message(m), "trebi app allow review") {
+		t.Fatalf("decide on an app: %d %v", code, m)
+	}
+	if code, m = e.do(t, http.MethodPatch, path, map[string]any{"connection": "hubspot", "operation": "update", "state": "denied"}); code != 409 || !strings.Contains(message(m), "trebi app allow review") {
+		t.Fatalf("set on an app: %d %v", code, m)
+	}
+	if _, err := e.st.DB().Exec(`DELETE FROM apps WHERE artifact_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
 	if code, m = e.do(t, http.MethodGet, "/v1/artifacts/"+id, nil); code != 200 || m["pending_access"] != float64(2) {
 		t.Fatalf("pending count: %d %v", code, m)
 	}

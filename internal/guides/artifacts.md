@@ -284,6 +284,7 @@ An app is a bundle with a `trebi.json` manifest. The manifest names the connecti
 - A save of the user allows all operations of the save. A save of a run, a job, or the assistant adds each new operation as `pending`. The user gets one inbox item for the artifact, with the buttons Allow and Deny. An operation that is already allowed or denied keeps its state.
 - `trebi artifact access <name>` lists the operations with their state, the mode, and the gate of the connection.
 - `trebi artifact access allow <name>` and `trebi artifact access deny <name>` decide every pending operation. Add `--op <connection.operation>` (repeat it) to decide only some.
+- An app is not decided here. `trebi artifact access allow <app>` and `--state` answer 409 for an app: its approval decides its operations. Allow the app with `trebi app allow <app>`, or on its page.
 - `trebi artifact access set <name> <connection.operation> --mode allow` lets the page run that write with no dialog, for this artifact only. The gate of the operation of the connection does not change. `--state denied` takes the access back. A read operation has no mode.
 - Only the user can allow, deny, or change the access. An agent gets `forbidden`.
 

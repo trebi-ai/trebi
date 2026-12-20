@@ -289,7 +289,7 @@ func (s *Approvals) Decide(ctx context.Context, artifactID string, o DecideOpts)
 	if ops, err := s.pending(ctx, artifactID); err != nil {
 		return Approval{}, err
 	} else if len(ops) > 0 {
-		if _, err := s.book.DecideAccess(ctx, artifactID, artifacts.DecideAccessOpts{Allow: o.Allow, By: rec.decidedBy}); err != nil {
+		if _, err := s.book.DecideAccess(ctx, artifactID, artifacts.DecideAccessOpts{Allow: o.Allow, By: rec.decidedBy, App: true}); err != nil {
 			return Approval{}, err
 		}
 	}

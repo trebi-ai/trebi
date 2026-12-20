@@ -169,6 +169,8 @@ func tryWriteAccessErr(w http.ResponseWriter, err error) bool {
 			map[string]any{"retry_after_ms": rate.RetryAfter.Milliseconds()})
 	case errors.Is(err, artifacts.ErrPendingAccess):
 		writeErr(w, http.StatusConflict, "pending_access", err.Error())
+	case errors.Is(err, artifacts.ErrAppAccess):
+		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, artifacts.ErrNotAllowed):
 		writeErr(w, http.StatusForbidden, "not_allowed", err.Error())
 	case errors.Is(err, artifacts.ErrDenied):

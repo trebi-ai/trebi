@@ -78,6 +78,40 @@ func TestAccessOnSave(t *testing.T) {
 	})
 }
 
+// TestAccessDecideRefusesAnApp proves that the access routes of an app wait for its approval: a decision and a change of state give ErrAppAccess, and the decision of the app approval goes through.
+func TestAccessDecideRefusesAnApp(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _, al := newOpsService(t)
+	if _, err := putApp(t, s, Origin{Kind: OriginRun, RunID: "r1", OwnerKind: OwnerJob, OwnerID: "job1"}, accessManifest); err != nil {
+		t.Fatal(err)
+	}
+	id := mustID(t, s)
+	a, _ := s.Get(ctx, id)
+	if _, err := s.st.DB().Exec(`INSERT INTO apps (artifact_id, workspace_id, name, version, rev, manifest_json, created_at, updated_at) VALUES (?, ?, ?, 1, 1, '{}', 't', 't')`, id, a.Workspace, a.Name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = s.st.DB().Exec(`DELETE FROM apps WHERE artifact_id=?`, id) })
+	if _, err := s.DecideAccess(ctx, id, DecideAccessOpts{Allow: true}); !errors.Is(err, ErrAppAccess) || !strings.Contains(err.Error(), "trebi app allow "+a.Name) {
+		t.Fatalf("a decision on an app: %v, want ErrAppAccess that names the command", err)
+	}
+	op := OpRef{Connection: "db", Operation: "send"}
+	if _, err := s.SetAccess(ctx, id, SetAccessOpts{Connection: op.Connection, Operation: op.Operation, State: AccessDenied}); !errors.Is(err, ErrAppAccess) {
+		t.Fatalf("a change of state on an app: %v, want ErrAppAccess", err)
+	}
+	// A mode is not a decision: the write keeps its mode.
+	if _, err := s.SetAccess(ctx, id, SetAccessOpts{Connection: op.Connection, Operation: op.Operation, Mode: ModeAllow}); err != nil {
+		t.Fatalf("a mode on an app: %v", err)
+	}
+	// The approval of the app decides.
+	if _, err := s.DecideAccess(ctx, id, DecideAccessOpts{Allow: true, App: true}); err != nil {
+		t.Fatalf("the decision of an app approval: %v", err)
+	}
+	if got := grantStates(t, s, id); got["db.query"] != AccessAllowed || got["db.send"] != AccessAllowed || len(al.resolved) != 1 {
+		t.Fatalf("after the decision of the app: %v, resolved %v", got, al.resolved)
+	}
+}
+
 func TestAccessDecide(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

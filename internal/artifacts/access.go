@@ -333,10 +333,24 @@ func (s *Service) label(ctx context.Context, ws string, grants []Grant) {
 }
 
 // DecideAccessOpts is one decision. Ops empty means every pending operation.
+// ErrAppAccess: the artifact is an app. The approval of the app decides its connection operations; the access routes do not.
+var ErrAppAccess = errors.New("this artifact is an app; allow or deny the app instead")
+
 type DecideAccessOpts struct {
 	Allow bool
 	Ops   []OpRef
 	By    string
+	// App is true when the decision comes from the approval of an app. That is the one path for an app.
+	App bool
+}
+
+// appAccessRefusal gives ErrAppAccess when the artifact has a row in apps.
+func (s *Service) appAccessRefusal(ctx context.Context, a Artifact) error {
+	app, err := s.hasAppRow(ctx, a.ID)
+	if err != nil || !app {
+		return err
+	}
+	return fmt.Errorf("%w: trebi app allow %s", ErrAppAccess, a.Name)
 }
 
 // DecideAccess allows or denies operations of id, bumps the revision, and
@@ -345,6 +359,11 @@ func (s *Service) DecideAccess(ctx context.Context, id string, o DecideAccessOpt
 	a, err := s.Get(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if !o.App {
+		if err := s.appAccessRefusal(ctx, a); err != nil {
+			return nil, err
+		}
 	}
 	state := AccessDenied
 	if o.Allow {
@@ -423,6 +442,12 @@ func (s *Service) SetAccess(ctx context.Context, id string, o SetAccessOpts) (Gr
 	}
 	if o.Mode != "" && !cur.Write {
 		return Grant{}, invalid("mode", "%s.%s only reads data; a mode applies to a write operation", o.Connection, o.Operation)
+	}
+	// The state of a pending operation of an app is the decision of a person on the app approval. A mode is not a decision.
+	if o.State != "" && cur.State == AccessPending {
+		if err := s.appAccessRefusal(ctx, a); err != nil {
+			return Grant{}, err
+		}
 	}
 	by := o.By
 	if by == "" {

@@ -447,8 +447,8 @@ func TestApprovalsDecideAllow(t *testing.T) {
 	if _, err = r.approvals.Decide(ctx, v.ArtifactID, DecideOpts{Allow: true}); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.book.decided) != 1 {
-		t.Fatalf("DecideAccess ran %d times, want 1: the second app has no operation", len(r.book.decided))
+	if len(r.book.decided) != 1 || !r.book.decided[0].App {
+		t.Fatalf("DecideAccess ran %d times with App %v, want 1 time as the decision of the app", len(r.book.decided), r.book.decided)
 	}
 }
 
