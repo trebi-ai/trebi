@@ -30,33 +30,6 @@ type fakePeople struct {
 	err     error
 }
 
-// household is one workspace, ws, with the admin Fritz and the members
-// Emma, Ana, and Leo. A second workspace, ws2, has the admin Greta.
-func household() *fakePeople {
-	return &fakePeople{
-		byWS: map[string][]audience.Person{
-			"ws": {
-				{Name: "Fritz", IDs: []string{"fritz@x.io"}, Role: audience.RoleAdmin},
-				{Name: "Emma", IDs: []string{"emma@x.io", "slack-x:U9"}},
-				{Name: "Ana", IDs: []string{"ana@partner.io"}},
-				{Name: "Leo", IDs: []string{"leo@y.io"}},
-			},
-			"ws2": {{Name: "Greta", IDs: []string{"greta@x.io"}, Role: audience.RoleAdmin}},
-		},
-		agents: map[string][]string{
-			"cmo":           {"Fritz", "Emma"},
-			"cmo/alert":     {"Fritz", "Emma"},
-			"jb_00000000c3": {"Fritz", "Emma"},
-			"strict":        {"Fritz"},
-		},
-		places: map[audience.Place][]string{
-			{Instance: "con_wa", Room: "g1"}: {"Emma", "Fritz"},
-			{Instance: "con_wa", Room: "dm"}: {"Emma"},
-		},
-		threads: map[string][]string{"conv_shared": {"Emma"}, "conv_empty": {}},
-	}
-}
-
 func (f *fakePeople) Persons(_ context.Context, ws string) ([]audience.Person, error) {
 	if ws != "" {
 		return f.byWS[ws], nil
@@ -98,32 +71,76 @@ func (f fakePhones) ForPerson(_ context.Context, name string) ([]mobile.Client, 
 
 func (f fakePhones) devices() func() alerts.Devices { return func() alerts.Devices { return f } }
 
-func phone(id string) mobile.Client { return mobile.Client{CloudClientID: id, Name: id} }
+// personLister lists the open items of a service.
+type personLister struct{ svc *alerts.Service }
 
-var (
-	fritz = alerts.ItemPerson{Name: "Fritz", Role: audience.RoleAdmin}
-	emma  = alerts.ItemPerson{Name: "Emma", Role: audience.RoleMember}
-	greta = alerts.ItemPerson{Name: "Greta", Role: audience.RoleAdmin}
-)
+func (l personLister) open(t *testing.T) []string {
+	t.Helper()
+	return l.list(t, alerts.InboxFilter{})
+}
 
-func peopleNames(people []alerts.ItemPerson) []string {
-	out := make([]string, len(people))
-	for i, p := range people {
-		out[i] = p.Name + ":" + string(p.Role)
+func (l personLister) list(t *testing.T, f alerts.InboxFilter) []string {
+	t.Helper()
+	page, err := l.svc.List(context.Background(), alerts.ListOpts{InboxFilter: f})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, it := range page.Items {
+		out = append(out, it.Title)
 	}
 	return out
 }
 
-// TestItemPeople: the rule of the diagram. An admin-only group goes to the
-// admins. Else the item goes to the person, the thread, or the agent that
-// the caller names, and to the admins when that names nobody.
+// personFixture raises four items: a failure of the workspace for the
+// admins, a request for Emma, a request for Fritz, and a harness item with
+// no workspace for the admins of each workspace. It also writes an old item
+// from before the people of an item, with no people row.
+type personFixture struct {
+	svc        *alerts.Service
+	st         *store.Store
+	failure    string
+	emmaReq    string
+	fritzReq   string
+	global     string
+	old        string
+	fritzPhone string
+	done       string
+}
+
+func (f personFixture) list(t *testing.T, flt alerts.InboxFilter) []string {
+	t.Helper()
+	page, err := f.svc.List(context.Background(), alerts.ListOpts{InboxFilter: flt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, it := range page.Items {
+		out = append(out, it.Title)
+	}
+	return out
+}
+
+// brokenPeople is a PeopleSource whose each lookup fails.
+type brokenPeople struct{}
+
+func (*brokenPeople) Persons(context.Context, string) ([]audience.Person, error) {
+	return nil, errors.New("store is closed")
+}
+func (*brokenPeople) AgentPeople(context.Context, string, string) ([]string, error) {
+	return nil, errors.New("store is closed")
+}
+func (*brokenPeople) PlacePeople(context.Context, string, audience.Place, string) ([]string, error) {
+	return nil, errors.New("store is closed")
+}
+
 func TestItemPeople(t *testing.T) {
 	t.Parallel()
 	room := audience.Place{Instance: "con_wa", Room: "g1"}
 	for _, tc := range []struct {
 		name string
 		kind alerts.Kind
-		for_ alerts.For
+		who  alerts.For
 		want []string
 	}{
 		{"a failure goes to the admins", alerts.KindRunFailed, alerts.For{}, []string{"Fritz:admin"}},
@@ -153,7 +170,7 @@ func TestItemPeople(t *testing.T) {
 			}
 			svc, _ := testSvc(t, alerts.Options{People: people})
 			// A failure raises only for an end reason of its list.
-			id, err := svc.Raise(context.Background(), alerts.RaiseOpts{Kind: tc.kind, Subject: "s/" + tc.name, Title: "t", WorkspaceID: "ws", For: tc.for_, EndReason: "failed"})
+			id, err := svc.Raise(context.Background(), alerts.RaiseOpts{Kind: tc.kind, Subject: "s/" + tc.name, Title: "t", WorkspaceID: "ws", For: tc.who, EndReason: "failed"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -267,75 +284,9 @@ func TestRequestConsumerNamesAgentPeople(t *testing.T) {
 	}
 }
 
-// personFixture raises four items: a failure of the workspace for the
-// admins, a request for Emma, a request for Fritz, and a harness item with
-// no workspace for the admins of each workspace. It also writes an old item
-// from before the people of an item, with no people row.
-type personFixture struct {
-	svc        *alerts.Service
-	st         *store.Store
-	failure    string
-	emmaReq    string
-	fritzReq   string
-	global     string
-	old        string
-	fritzPhone string
-	done       string
-}
-
-func newPersonFixture(t *testing.T) personFixture {
-	t.Helper()
-	f := personFixture{}
-	f.svc, f.st = testSvc(t, alerts.Options{People: household()})
-	ctx := context.Background()
-	raise := func(o alerts.RaiseOpts) string {
-		t.Helper()
-		id, err := f.svc.Raise(ctx, o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return id
-	}
-	f.failure = raise(alerts.RaiseOpts{Kind: alerts.KindRunFailed, Subject: "job/ws/j1", Title: "A run failed", WorkspaceID: "ws", EndReason: "failed"})
-	f.emmaReq = raise(alerts.RaiseOpts{Kind: alerts.KindRequest, Subject: "request/R1", Title: "Send a reply?", WorkspaceID: "ws", For: alerts.For{Person: "emma"}})
-	f.fritzReq = raise(alerts.RaiseOpts{Kind: alerts.KindRequest, Subject: "request/R2", Title: "Approve the report?", WorkspaceID: "ws", For: alerts.For{Person: "Fritz"}})
-	f.global = raise(alerts.RaiseOpts{Kind: alerts.KindAuthMissing, Subject: "harness/claude", Title: "Log in"})
-	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
-	f.old, f.fritzPhone, f.done = "01OLDITEM0000000000000000", "01FRITZPHONE00000000000000", "01DONEITEM0000000000000000F"
-	for id, title := range map[string]string{f.old: "Old item", f.fritzPhone: "Fritz phone", f.done: "Done item"} {
-		if _, err := f.st.DB().Exec(`INSERT INTO inbox_items (id, kind, title, subject, workspace_id, revision, created_at, updated_at, done_at)
-			VALUES (?, 'approval', ?, ?, 'ws', 1, ?, ?, NULL)`, id, title, "old/"+id, now, now); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := f.st.DB().Exec(`UPDATE inbox_items SET done_at=?, done_by='user' WHERE id=?`, now, f.done); err != nil {
-		t.Fatal(err)
-	}
-	// Two of the three items name Fritz, so the views of Fritz hold them. The old item names nobody.
-	for _, id := range []string{f.fritzPhone, f.done} {
-		if _, err := f.st.DB().Exec(`INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at) VALUES (?, 'ws', 'Fritz', 'admin', ?)`, id, now); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return f
-}
-
-func (f personFixture) list(t *testing.T, flt alerts.InboxFilter) []string {
-	t.Helper()
-	page, err := f.svc.List(context.Background(), alerts.ListOpts{InboxFilter: flt})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []string
-	for _, it := range page.Items {
-		out = append(out, it.Title)
-	}
-	return out
-}
-
 func TestInboxListPerson(t *testing.T) {
 	t.Parallel()
-	f := newPersonFixture(t)
+	f := raisePersonFixture(t)
 	for _, tc := range []struct {
 		name   string
 		person string
@@ -405,7 +356,7 @@ func TestInboxListPerson(t *testing.T) {
 
 func TestCountsPerson(t *testing.T) {
 	t.Parallel()
-	f := newPersonFixture(t)
+	f := raisePersonFixture(t)
 	ctx := context.Background()
 	if _, err := f.svc.Apply(ctx, alerts.OpRead, alerts.InboxSelector{IDs: []string{f.fritzReq, f.done}}); err != nil {
 		t.Fatal(err)
@@ -439,7 +390,7 @@ func TestCountsPerson(t *testing.T) {
 
 func TestApplyPerson(t *testing.T) {
 	t.Parallel()
-	f := newPersonFixture(t)
+	f := raisePersonFixture(t)
 	ctx := context.Background()
 	mustRead := func(id string, want bool) {
 		t.Helper()
@@ -495,7 +446,7 @@ func TestPushTargetsPersonPhones(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		kind    alerts.Kind
-		for_    alerts.For
+		who     alerts.For
 		clients []string
 		inbox   bool
 	}{
@@ -511,7 +462,7 @@ func TestPushTargetsPersonPhones(t *testing.T) {
 			spy := &pushSpy{}
 			svc, _ := testSvc(t, alerts.Options{Push: spy, PushAllowed: yes, People: household(), Devices: phones.devices()})
 			// A failure raises only for an end reason of its list.
-			id, err := svc.Raise(context.Background(), alerts.RaiseOpts{Kind: tc.kind, Subject: "s/" + tc.name, Title: "t", WorkspaceID: "ws", For: tc.for_, EndReason: "failed"})
+			id, err := svc.Raise(context.Background(), alerts.RaiseOpts{Kind: tc.kind, Subject: "s/" + tc.name, Title: "t", WorkspaceID: "ws", For: tc.who, EndReason: "failed"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -534,29 +485,6 @@ func TestPushTargetsPersonPhones(t *testing.T) {
 		})
 	}
 }
-
-// personLister lists the open items of a service.
-type personLister struct{ svc *alerts.Service }
-
-func (l personLister) open(t *testing.T) []string {
-	t.Helper()
-	return l.list(t, alerts.InboxFilter{})
-}
-
-func (l personLister) list(t *testing.T, f alerts.InboxFilter) []string {
-	t.Helper()
-	page, err := l.svc.List(context.Background(), alerts.ListOpts{InboxFilter: f})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []string
-	for _, it := range page.Items {
-		out = append(out, it.Title)
-	}
-	return out
-}
-
-func yes() bool { return true }
 
 // TestPushNeedsPlan: with no PushAllowed, or with false, Trebi sends no
 // frame. The item is in the Inbox. With the plan, the frame goes out.
@@ -633,7 +561,7 @@ func TestAlertMailGoesToItemPeople(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		kind alerts.Kind
-		for_ alerts.For
+		who  alerts.For
 		to   []string
 	}{
 		{"a request for a member mails the member", alerts.KindRequest, alerts.For{Person: "Emma"}, []string{"emma@x.io"}},
@@ -645,7 +573,7 @@ func TestAlertMailGoesToItemPeople(t *testing.T) {
 			t.Parallel()
 			w := &sendWorker{token: "test-token-0000"}
 			svc, _ := routeSvc(t, alerts.Options{People: household()}, nil, w, nil)
-			if _, err := svc.Raise(context.Background(), alerts.RaiseOpts{Kind: tc.kind, Subject: "s/" + tc.name, Title: "t", WorkspaceID: "ws", For: tc.for_,
+			if _, err := svc.Raise(context.Background(), alerts.RaiseOpts{Kind: tc.kind, Subject: "s/" + tc.name, Title: "t", WorkspaceID: "ws", For: tc.who,
 				RunID: "run1", EndReason: "failed"}); err != nil {
 				t.Fatal(err)
 			}
@@ -719,15 +647,82 @@ func TestPeopleSourceErrorKeepsItem(t *testing.T) {
 	}
 }
 
-// brokenPeople is a PeopleSource whose each lookup fails.
-type brokenPeople struct{}
+// household is one workspace, ws, with the admin Fritz and the members
+// Emma, Ana, and Leo. A second workspace, ws2, has the admin Greta.
+func household() *fakePeople {
+	return &fakePeople{
+		byWS: map[string][]audience.Person{
+			"ws": {
+				{Name: "Fritz", IDs: []string{"fritz@x.io"}, Role: audience.RoleAdmin},
+				{Name: "Emma", IDs: []string{"emma@x.io", "slack-x:U9"}},
+				{Name: "Ana", IDs: []string{"ana@partner.io"}},
+				{Name: "Leo", IDs: []string{"leo@y.io"}},
+			},
+			"ws2": {{Name: "Greta", IDs: []string{"greta@x.io"}, Role: audience.RoleAdmin}},
+		},
+		agents: map[string][]string{
+			"cmo":           {"Fritz", "Emma"},
+			"cmo/alert":     {"Fritz", "Emma"},
+			"jb_00000000c3": {"Fritz", "Emma"},
+			"strict":        {"Fritz"},
+		},
+		places: map[audience.Place][]string{
+			{Instance: "con_wa", Room: "g1"}: {"Emma", "Fritz"},
+			{Instance: "con_wa", Room: "dm"}: {"Emma"},
+		},
+		threads: map[string][]string{"conv_shared": {"Emma"}, "conv_empty": {}},
+	}
+}
 
-func (*brokenPeople) Persons(context.Context, string) ([]audience.Person, error) {
-	return nil, errors.New("store is closed")
+func phone(id string) mobile.Client { return mobile.Client{CloudClientID: id, Name: id} }
+
+func peopleNames(people []alerts.ItemPerson) []string {
+	out := make([]string, len(people))
+	for i, p := range people {
+		out[i] = p.Name + ":" + string(p.Role)
+	}
+	return out
 }
-func (*brokenPeople) AgentPeople(context.Context, string, string) ([]string, error) {
-	return nil, errors.New("store is closed")
+
+// TestItemPeople: the rule of the diagram. An admin-only group goes to the
+// admins. Else the item goes to the person, the thread, or the agent that
+// the caller names, and to the admins when that names nobody.
+
+func raisePersonFixture(t *testing.T) personFixture {
+	t.Helper()
+	f := personFixture{}
+	f.svc, f.st = testSvc(t, alerts.Options{People: household()})
+	ctx := context.Background()
+	raise := func(o alerts.RaiseOpts) string {
+		t.Helper()
+		id, err := f.svc.Raise(ctx, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	f.failure = raise(alerts.RaiseOpts{Kind: alerts.KindRunFailed, Subject: "job/ws/j1", Title: "A run failed", WorkspaceID: "ws", EndReason: "failed"})
+	f.emmaReq = raise(alerts.RaiseOpts{Kind: alerts.KindRequest, Subject: "request/R1", Title: "Send a reply?", WorkspaceID: "ws", For: alerts.For{Person: "emma"}})
+	f.fritzReq = raise(alerts.RaiseOpts{Kind: alerts.KindRequest, Subject: "request/R2", Title: "Approve the report?", WorkspaceID: "ws", For: alerts.For{Person: "Fritz"}})
+	f.global = raise(alerts.RaiseOpts{Kind: alerts.KindAuthMissing, Subject: "harness/claude", Title: "Log in"})
+	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	f.old, f.fritzPhone, f.done = "01OLDITEM0000000000000000", "01FRITZPHONE00000000000000", "01DONEITEM0000000000000000F"
+	for id, title := range map[string]string{f.old: "Old item", f.fritzPhone: "Fritz phone", f.done: "Done item"} {
+		if _, err := f.st.DB().Exec(`INSERT INTO inbox_items (id, kind, title, subject, workspace_id, revision, created_at, updated_at, done_at)
+			VALUES (?, 'approval', ?, ?, 'ws', 1, ?, ?, NULL)`, id, title, "old/"+id, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.st.DB().Exec(`UPDATE inbox_items SET done_at=?, done_by='user' WHERE id=?`, now, f.done); err != nil {
+		t.Fatal(err)
+	}
+	// Two of the three items name Fritz, so the views of Fritz hold them. The old item names nobody.
+	for _, id := range []string{f.fritzPhone, f.done} {
+		if _, err := f.st.DB().Exec(`INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at) VALUES (?, 'ws', 'Fritz', 'admin', ?)`, id, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
 }
-func (*brokenPeople) PlacePeople(context.Context, string, audience.Place, string) ([]string, error) {
-	return nil, errors.New("store is closed")
-}
+
+func yes() bool { return true }

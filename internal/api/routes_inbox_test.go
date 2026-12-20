@@ -215,38 +215,6 @@ type personRig struct {
 	fritzReq, global          string
 }
 
-func newPersonRig(t *testing.T) *personRig {
-	t.Helper()
-	r := &personRig{}
-	r.Server, r.base = startTestServerSeeded(t, api.Options{}, func(st *store.Store) { r.st = st })
-	ctx := t.Context()
-	raise := func(o alerts.RaiseOpts, people ...string) string {
-		t.Helper()
-		id, err := r.Alerts().Raise(ctx, o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		now := time.Now().UTC().Format(time.RFC3339Nano)
-		for _, name := range people {
-			role := "member"
-			if name == "Fritz" {
-				role = "admin"
-			}
-			if _, err := r.st.DB().Exec(`INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at) VALUES (?,?,?,?,?)`,
-				id, o.WorkspaceID, name, role, now); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return id
-	}
-	r.waiting = raise(alerts.RaiseOpts{Kind: alerts.KindWaiting, Subject: "run/r1", RunID: "r1", Title: "Agent waiting", WorkspaceID: "ws"}, "Fritz")
-	r.failure = raise(alerts.RaiseOpts{Kind: alerts.KindRunFailed, Subject: "job/ws/j1", Title: "A run failed", WorkspaceID: "ws", EndReason: "failed"}, "Fritz")
-	r.emmaReq = raise(alerts.RaiseOpts{Kind: alerts.KindRequest, Subject: "request/R1", Title: "Send a reply?", WorkspaceID: "ws"}, "Emma")
-	r.fritzReq = raise(alerts.RaiseOpts{Kind: alerts.KindRequest, Subject: "request/R2", Title: "Approve the report?", WorkspaceID: "ws"}, "Fritz")
-	r.global = raise(alerts.RaiseOpts{Kind: alerts.KindAuthMissing, Subject: "harness/claude", Title: "Log in"}, "Fritz")
-	return r
-}
-
 // as sends a request as the actor. A nil actor is a person at the UI.
 func (r *personRig) as(t *testing.T, actor *tools.Actor, method, url string, body any) (int, map[string]any) {
 	t.Helper()
@@ -265,30 +233,8 @@ func (r *personRig) as(t *testing.T, actor *tools.Actor, method, url string, bod
 	return rec.Code, m
 }
 
-func phoneOf(person string) *tools.Actor {
-	return &tools.Actor{Kind: tools.ActorMobile, Name: "mobile:the phone of " + person, Scopes: []string{"full"}, Person: person}
-}
-
-// linkedMachine is another machine of the account on the relay. It has no
-// person.
-func linkedMachine() *tools.Actor {
-	return &tools.Actor{Kind: tools.ActorMobile, Name: "machine:Laptop", Scopes: []string{"full"}}
-}
-
-// titles lists the titles of the items of a list page.
-func titles(t *testing.T, page map[string]any) []string {
-	t.Helper()
-	raw, _ := page["items"].([]any)
-	out := make([]string, len(raw))
-	for i, r := range raw {
-		it, _ := r.(map[string]any)
-		out[i], _ = it["title"].(string)
-	}
-	return out
-}
-
 func TestInboxMobileActorSeesOwnItems(t *testing.T) {
-	r := newPersonRig(t)
+	r := startPersonRig(t)
 	for _, q := range []string{"", "?person=Fritz", "?person=emma&kind=request"} {
 		code, page := r.as(t, phoneOf("emma"), http.MethodGet, r.base+"/v1/inbox"+q, nil)
 		if code != http.StatusOK || !slices.Equal(titles(t, page), []string{"Send a reply?"}) {
@@ -321,7 +267,7 @@ func TestInboxMobileActorSeesOwnItems(t *testing.T) {
 }
 
 func TestInboxGetOtherPersonIs404(t *testing.T) {
-	r := newPersonRig(t)
+	r := startPersonRig(t)
 	for _, id := range []string{r.waiting, r.failure, r.fritzReq, r.global} {
 		if code, body := r.as(t, phoneOf("Emma"), http.MethodGet, r.base+"/v1/inbox/"+id, nil); code != http.StatusNotFound || errCode(body) != "not_found" {
 			t.Fatalf("Emma reads %s: %d %v, want 404", id, code, body)
@@ -343,7 +289,7 @@ func TestInboxGetOtherPersonIs404(t *testing.T) {
 }
 
 func TestInboxMachineActorSeesAll(t *testing.T) {
-	r := newPersonRig(t)
+	r := startPersonRig(t)
 	all := []string{"Log in", "Approve the report?", "Send a reply?", "A run failed", "Agent waiting"}
 	for _, actor := range []*tools.Actor{linkedMachine(), nil, {Kind: "assistant"}} {
 		code, page := r.as(t, actor, http.MethodGet, r.base+"/v1/inbox", nil)
@@ -362,7 +308,7 @@ func TestInboxMachineActorSeesAll(t *testing.T) {
 }
 
 func TestInboxCountsPhonePerson(t *testing.T) {
-	r := newPersonRig(t)
+	r := startPersonRig(t)
 	for _, tc := range []struct {
 		name   string
 		actor  *tools.Actor
@@ -383,7 +329,7 @@ func TestInboxCountsPhonePerson(t *testing.T) {
 }
 
 func TestInboxApplyPhoneOtherPerson(t *testing.T) {
-	r := newPersonRig(t)
+	r := startPersonRig(t)
 	emma := phoneOf("Emma")
 	isRead := func(id string) bool {
 		t.Helper()
@@ -437,6 +383,60 @@ func toIDs(v any) []string {
 	out := make([]string, len(raw))
 	for i, r := range raw {
 		out[i], _ = r.(string)
+	}
+	return out
+}
+
+func startPersonRig(t *testing.T) *personRig {
+	t.Helper()
+	r := &personRig{}
+	r.Server, r.base = startTestServerSeeded(t, api.Options{}, func(st *store.Store) { r.st = st })
+	ctx := t.Context()
+	raise := func(o alerts.RaiseOpts, people ...string) string {
+		t.Helper()
+		id, err := r.Alerts().Raise(ctx, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		for _, name := range people {
+			role := "member"
+			if name == "Fritz" {
+				role = "admin"
+			}
+			if _, err := r.st.DB().Exec(`INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at) VALUES (?,?,?,?,?)`,
+				id, o.WorkspaceID, name, role, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return id
+	}
+	r.waiting = raise(alerts.RaiseOpts{Kind: alerts.KindWaiting, Subject: "run/r1", RunID: "r1", Title: "Agent waiting", WorkspaceID: "ws"}, "Fritz")
+	r.failure = raise(alerts.RaiseOpts{Kind: alerts.KindRunFailed, Subject: "job/ws/j1", Title: "A run failed", WorkspaceID: "ws", EndReason: "failed"}, "Fritz")
+	r.emmaReq = raise(alerts.RaiseOpts{Kind: alerts.KindRequest, Subject: "request/R1", Title: "Send a reply?", WorkspaceID: "ws"}, "Emma")
+	r.fritzReq = raise(alerts.RaiseOpts{Kind: alerts.KindRequest, Subject: "request/R2", Title: "Approve the report?", WorkspaceID: "ws"}, "Fritz")
+	r.global = raise(alerts.RaiseOpts{Kind: alerts.KindAuthMissing, Subject: "harness/claude", Title: "Log in"}, "Fritz")
+	return r
+}
+
+func phoneOf(person string) *tools.Actor {
+	return &tools.Actor{Kind: tools.ActorMobile, Name: "mobile:the phone of " + person, Scopes: []string{"full"}, Person: person}
+}
+
+// linkedMachine is another machine of the account on the relay. It has no
+// person.
+func linkedMachine() *tools.Actor {
+	return &tools.Actor{Kind: tools.ActorMobile, Name: "machine:Laptop", Scopes: []string{"full"}}
+}
+
+// titles lists the titles of the items of a list page.
+func titles(t *testing.T, page map[string]any) []string {
+	t.Helper()
+	raw, _ := page["items"].([]any)
+	out := make([]string, len(raw))
+	for i, r := range raw {
+		it, _ := r.(map[string]any)
+		out[i], _ = it["title"].(string)
 	}
 	return out
 }

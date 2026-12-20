@@ -791,6 +791,18 @@ func (s *Service) findActive(ctx context.Context, kind Kind, subject string) (*I
 	return item, err
 }
 
+// AdminPeopleTx writes the admins as the people of an item that another
+// package inserts. The write is in the transaction of the item. When the
+// admins cannot be read, the item gets no people: it stays in the Inbox of
+// the machine, and no phone shows it.
+func (s *Service) AdminPeopleTx(ctx context.Context, tx *sql.Tx, itemID, ws string) error {
+	people, err := s.adminPeople(ctx, ws)
+	if err != nil {
+		s.log.Warn("item people", "id", itemID, "workspace", ws, "error", err)
+	}
+	return s.writePeopleTx(ctx, tx, itemID, ws, people)
+}
+
 // itemPeople names who an item is for. An item of an admin-only group
 // (failures, health, usage, updates) goes to the admins: that is the role
 // filter. Else the item goes to the person, the thread, or the agent that
@@ -831,24 +843,6 @@ func (s *Service) itemPeople(ctx context.Context, ws string, kind Kind, o RaiseO
 	return itemPeopleOf(people, names), nil
 }
 
-// itemPeopleOf gives each name its role from the people. A name that the
-// people do not hold is a member. A name comes once.
-func itemPeopleOf(people audience.People, names []string) []ItemPerson {
-	out := make([]ItemPerson, 0, len(names))
-	for _, name := range names {
-		if slices.ContainsFunc(out, func(p ItemPerson) bool { return strings.EqualFold(p.Name, name) }) {
-			continue
-		}
-		p, _ := people.Lookup(name)
-		role := audience.RoleMember
-		if p.Admin() {
-			role = audience.RoleAdmin
-		}
-		out = append(out, ItemPerson{Name: cmp.Or(p.Name, name), Role: role})
-	}
-	return out
-}
-
 // adminPeople gives the admins of the workspace. An empty workspace gives
 // the admins of each live workspace.
 func (s *Service) adminPeople(ctx context.Context, ws string) ([]ItemPerson, error) {
@@ -874,18 +868,6 @@ func (s *Service) writePeopleTx(ctx context.Context, tx *sql.Tx, itemID, ws stri
 		}
 	}
 	return nil
-}
-
-// AdminPeopleTx writes the admins as the people of an item that another
-// package inserts. The write is in the transaction of the item. When the
-// admins cannot be read, the item gets no people: it stays in the Inbox of
-// the machine, and no phone shows it.
-func (s *Service) AdminPeopleTx(ctx context.Context, tx *sql.Tx, itemID, ws string) error {
-	people, err := s.adminPeople(ctx, ws)
-	if err != nil {
-		s.log.Warn("item people", "id", itemID, "workspace", ws, "error", err)
-	}
-	return s.writePeopleTx(ctx, tx, itemID, ws, people)
 }
 
 // itemPersons lists the names of the people of an item, in name order.
@@ -1676,6 +1658,24 @@ func AppApprovalActions(id string, service bool) []InboxAction {
 		{Kind: ActionReview, Route: "/apps/" + url.PathEscape(id) + "?tab=settings&details=approval", Label: "Show details"},
 		{Kind: ActionDeny, Route: route, Label: "Deny", Body: json.RawMessage(`{"decision":"deny"}`)},
 	}
+}
+
+// itemPeopleOf gives each name its role from the people. A name that the
+// people do not hold is a member. A name comes once.
+func itemPeopleOf(people audience.People, names []string) []ItemPerson {
+	out := make([]ItemPerson, 0, len(names))
+	for _, name := range names {
+		if slices.ContainsFunc(out, func(p ItemPerson) bool { return strings.EqualFold(p.Name, name) }) {
+			continue
+		}
+		p, _ := people.Lookup(name)
+		role := audience.RoleMember
+		if p.Admin() {
+			role = audience.RoleAdmin
+		}
+		out = append(out, ItemPerson{Name: cmp.Or(p.Name, name), Role: role})
+	}
+	return out
 }
 
 // memoryActions open the memory tab of the job or agent, or start the
