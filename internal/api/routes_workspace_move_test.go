@@ -650,3 +650,88 @@ func TestMoveCopiesSkills(t *testing.T) {
 		t.Fatalf("restore message: %v %s", err, text)
 	}
 }
+
+// TestWorkspaceMoveCheckAndFix: the check reads what the runs of the source
+// workspace used and asks the target. The fix writes each tool that the
+// target can get with its source into the tool file of the workspace. Then
+// the check lists that tool, and only the other gaps stay.
+func TestWorkspaceMoveCheckAndFix(t *testing.T) {
+	g := newMoveRig(t, false)
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := g.srcSt.DB().Exec(`INSERT INTO run_resources (run_id, part, kind, name, given, calls, how, exact, coverage, first_at, detail_json) VALUES
+		(?, 'transcript', 'tool', 'nodex', 0, 2, 'command', 0, 'local', ?, '{"commands":[{"name":"nodex","count":2}],"manager":"npm","package":"nodex","version":"1.2.3"}'),
+		(?, 'transcript', 'skill', 'axiom', 0, 1, 'skill_read', 0, '', ?, '{"ref":"global/axiom","scope":"global","path":"/h/skills/axiom","hash":"h-axiom"}')`,
+		g.runID, now, g.runID, now); err != nil {
+		t.Fatal(err)
+	}
+	check := func(query string, body map[string]any) (int, map[string]any, http.Header) {
+		return doJSON(t, "POST", g.srcBase+"/v1/workspaces/"+g.wsID+"/move-check"+query, body)
+	}
+	if code, body, _ := check("", map[string]any{}); code != 400 || errCode(body) != "validation" {
+		t.Fatalf("no machine: %d %v, want 400 validation", code, body)
+	}
+	if code, body, _ := check("", map[string]any{"machine": "Studio", "since": "abc"}); code != 400 || errCode(body) != "validation" {
+		t.Fatalf("bad since: %d %v, want 400 validation", code, body)
+	}
+	if code, body, _ := check("", map[string]any{"machine": "Nope"}); code != 404 {
+		t.Fatalf("unknown machine: %d %v, want 404", code, body)
+	}
+	if code, body, _ := doJSON(t, "POST", g.srcBase+"/v1/workspaces/ws_missing/move-check", map[string]any{"machine": "Studio"}); code != 404 {
+		t.Fatalf("unknown workspace: %d %v, want 404", code, body)
+	}
+
+	// The target can get nodex from its source and does not have the skill.
+	code, first, _ := check("?since=7d", map[string]any{"machine": "Studio"})
+	if code != http.StatusOK || first["state"] != "fix" || first["machine"] != "Studio" || first["fix"] != float64(2) || first["notes"] != float64(0) {
+		t.Fatalf("check: %d %v", code, first)
+	}
+	items, _ := first["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("items: %v", first)
+	}
+	tool, _ := items[0].(map[string]any)
+	skill, _ := items[1].(map[string]any)
+	if tool["kind"] != "tool" || tool["name"] != "nodex" || tool["state"] != "has_source" || tool["action"] != "get" || tool["source"] != "npm:nodex" {
+		t.Fatalf("the tool item: %v", tool)
+	}
+	if skill["kind"] != "skill" || skill["name"] != "axiom" || skill["state"] != "missing" || skill["action"] != "copy" {
+		t.Fatalf("the skill item: %v", skill)
+	}
+
+	fix := g.srcBase + "/v1/workspaces/" + g.wsID + "/move-fix"
+	if code, body, _ := doJSON(t, "POST", fix, map[string]any{"machine": "Studio", "tools": []string{"nodex"}}); code != 400 || errCode(body) != "validation" {
+		t.Fatalf("confirm gate: %d %v, want 400 validation", code, body)
+	}
+	if code, body, _ := doJSON(t, "POST", fix+"?confirm=true", map[string]any{"tools": []string{"nodex"}}); code != 400 || errCode(body) != "validation" {
+		t.Fatalf("no machine: %d %v, want 400 validation", code, body)
+	}
+	code, fixed, _ := doJSON(t, "POST", fix+"?confirm=true", map[string]any{"machine": "Studio", "tools": []string{"nodex"}})
+	if code != http.StatusOK {
+		t.Fatalf("fix: %d %v", code, fixed)
+	}
+	if tools, _ := fixed["tools"].([]any); len(tools) != 1 || tools[0].(map[string]any)["name"] != "nodex" ||
+		tools[0].(map[string]any)["source"] != "npm:nodex" {
+		t.Fatalf("fixed: %v", fixed)
+	}
+	raw, err := os.ReadFile(filepath.Join(g.wsDir, ".toolbed.yaml"))
+	if err != nil || !strings.Contains(string(raw), "from: npm:nodex") {
+		t.Fatalf("the tool file of the workspace: %s %v", raw, err)
+	}
+
+	// The tool file of the workspace has the tool: the target gets it with
+	// the move. Only the skill is a gap now.
+	code, second, _ := check("", map[string]any{"machine": "Studio"})
+	if code != http.StatusOK || second["state"] != "fix" || second["fix"] != float64(1) {
+		t.Fatalf("check after the fix: %d %v", code, second)
+	}
+	if items, _ = second["items"].([]any); len(items) != 2 {
+		t.Fatalf("items after the fix: %v", second)
+	}
+	if tool, _ = items[0].(map[string]any); tool["action"] != "none" || tool["detail"] != "listed" {
+		t.Fatalf("the listed tool: %v", tool)
+	}
+	// A fix that names no tool that the target can get is a conflict.
+	if code, body, _ := doJSON(t, "POST", fix+"?confirm=true", map[string]any{"machine": "Studio", "tools": []string{"nodex", "axiom"}}); code != 409 || errCode(body) != "conflict" {
+		t.Fatalf("nothing to fix: %d %v, want 409 conflict", code, body)
+	}
+}

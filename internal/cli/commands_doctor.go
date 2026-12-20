@@ -11,6 +11,7 @@ import (
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/guides"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/moves"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/urfave/cli/v3"
 )
@@ -69,6 +70,8 @@ func doctorCommand() *cli.Command {
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 			&cli.BoolFlag{Name: "fix", Usage: "apply automatic fixes for every finding"},
+			&cli.StringFlag{Name: "move-to", Usage: "check that this machine (id or name) has the tools, skills and connectors that the runs of the workspace (-w) used"},
+			&cli.StringFlag{Name: "since", Usage: "the window of --move-to, for example 30d or 72h"},
 		},
 		Action: runDoctor,
 		Commands: []*cli.Command{
@@ -83,6 +86,9 @@ func doctorCommand() *cli.Command {
 }
 
 func runDoctor(_ context.Context, c *cli.Command) error {
+	if m := c.String("move-to"); m != "" {
+		return runDoctorMoveCheck(c, m)
+	}
 	client, err := clientFor(c)
 	if err != nil {
 		return renderDoctorOffline(c, err)
@@ -98,6 +104,46 @@ func runDoctor(_ context.Context, c *cli.Command) error {
 		return encodeJSON(c, body)
 	}
 	return renderDoctor(outWriter(c), body)
+}
+
+// runDoctorMoveCheck runs the needs check of a move as doctor findings.
+// The check asks the other machine, so it needs the daemon.
+func runDoctorMoveCheck(c *cli.Command, machine string) error {
+	client, err := clientFor(c)
+	if err != nil {
+		return fmt.Errorf("the move check needs the daemon: %w", err)
+	}
+	id, err := resolveWorkspaceID(c, client)
+	if err != nil {
+		return err
+	}
+	var raw json.RawMessage
+	if err := client.DoHTTP(request.BuildWorkspaceMoveCheck(id, machine, c.String("since")), &raw); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, raw)
+	}
+	var check moves.Check
+	if err := json.Unmarshal(raw, &check); err != nil {
+		return err
+	}
+	w := outWriter(c)
+	if check.State != moves.CheckFix {
+		return renderMoveCheck(w, &check)
+	}
+	for _, it := range check.Items {
+		switch it.Action {
+		case moves.ActionNone:
+			continue
+		case moves.ActionLogin:
+			fmt.Fprintf(w, "note   %s %s: log in again on %s after the move\n", it.Kind, it.Name, check.Machine)
+		default:
+			fmt.Fprintf(w, "warn   %s %s: %s on %s (%s)\n", it.Kind, it.Name, it.State, check.Machine, it.Action)
+		}
+	}
+	fmt.Fprintf(w, "%d things to fix on %s: trebi workspace move-check %s %s\n", check.Fix, check.Machine, id, machine)
+	return nil
 }
 
 func renderDoctorOffline(c *cli.Command, clientErr error) error {

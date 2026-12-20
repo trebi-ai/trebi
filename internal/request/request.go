@@ -1535,6 +1535,26 @@ func BuildWorkspaceMoveToMachine(id, machine string, copySkills []string, confir
 	}
 }
 
+// BuildWorkspaceMoveCheck builds POST /v1/workspaces/{id}/move-check: the
+// needs check of a move. An empty since is 30 days.
+func BuildWorkspaceMoveCheck(id, machine, since string) HTTPRequest {
+	body := map[string]any{"machine": machine}
+	if since != "" {
+		body["since"] = since
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/workspaces/" + url.PathEscape(id) + "/move-check", Body: body}
+}
+
+// BuildWorkspaceMoveFix builds POST /v1/workspaces/{id}/move-fix: the tools
+// of the list go into the tool file of the workspace. confirm adds confirm=1.
+func BuildWorkspaceMoveFix(id, machine string, tools []string, since string, confirm bool) HTTPRequest {
+	body := map[string]any{"machine": machine, "tools": tools}
+	if since != "" {
+		body["since"] = since
+	}
+	return HTTPRequest{Method: "POST", Path: withQuery("/v1/workspaces/"+url.PathEscape(id)+"/move-fix", confirmQ(confirm)), Body: body}
+}
+
 // BuildWorkspaceMoveGet builds GET /v1/workspaces/{id}/moves/{move}.
 func BuildWorkspaceMoveGet(id, move string) HTTPRequest {
 	return HTTPRequest{Method: "GET", Path: "/v1/workspaces/" + url.PathEscape(id) + "/moves/" + url.PathEscape(move)}

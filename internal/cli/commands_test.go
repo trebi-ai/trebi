@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1820,5 +1821,75 @@ func TestWorkspaceUsageCommand(t *testing.T) {
 	out, err = runCLI(t, client, "workspace", "usage", "ws_1", "--json")
 	if err != nil || query != "" || !strings.Contains(out, `"later":1`) && !strings.Contains(out, `"later": 1`) {
 		t.Fatalf("--json: %v %s?%s\n%s", err, path, query, out)
+	}
+}
+
+func TestWorkspaceMoveCheckHitsRoutes(t *testing.T) {
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		calls = append(calls, r.Method+" "+r.URL.RequestURI()+" "+string(b))
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/workspaces/ops/move-check":
+			_, _ = w.Write([]byte(`{"workspace_id":"ops","machine":"mini","state":"fix","since":"2026-11-20T00:00:00Z",
+				"items":[{"kind":"tool","name":"nodex","state":"has_source","action":"get","source":"npm:nodex"},
+				{"kind":"skill","name":"axiom","state":"missing","action":"copy"}],"fix":2,"notes":0}`))
+		case "/v1/workspaces/ops/move-fix":
+			_, _ = w.Write([]byte(`{"tools":[{"name":"nodex","state":"listed","source":"npm:nodex"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+
+	out, err := runCLI(t, client, "workspace", "move-check", "ops", "mini", "--since", "7d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 1 || calls[0] != `POST /v1/workspaces/ops/move-check {"machine":"mini","since":"7d"}` {
+		t.Fatalf("calls %q", calls)
+	}
+	for _, want := range []string{"2 things to fix on mini, 0 notes.", "nodex", "has_source", "get", "axiom", "copy"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+
+	// The fix writes into the tool file of the workspace, so it needs --force.
+	calls = nil
+	if _, err := runCLI(t, client, "workspace", "move-check", "ops", "mini", "--fix", "nodex"); err == nil {
+		t.Fatal("want confirm error without --force")
+	}
+	if len(calls) != 0 {
+		t.Fatalf("the fix ran without --force: %q", calls)
+	}
+	out, err = runCLI(t, client, "workspace", "move-check", "ops", "mini", "--fix", "nodex", "--force")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`POST /v1/workspaces/ops/move-fix?confirm=1 {"machine":"mini","tools":["nodex"]}`, `POST /v1/workspaces/ops/move-check {"machine":"mini"}`}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("calls %q", calls)
+	}
+	if !strings.Contains(out, "nodex: npm:nodex") {
+		t.Fatalf("output:\n%s", out)
+	}
+
+	// doctor shows the gaps as findings.
+	calls = nil
+	out, err = runCLI(t, client, "-w", "ops", "doctor", "--move-to", "mini")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The name ops is resolved to its id first.
+	if !slices.Equal(calls, []string{"GET /v1/workspaces ", `POST /v1/workspaces/ops/move-check {"machine":"mini"}`}) {
+		t.Fatalf("doctor calls %q", calls)
+	}
+	for _, want := range []string{"warn   tool nodex: has_source on mini (get)", "warn   skill axiom: missing on mini (copy)", "2 things to fix on mini"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("doctor output lacks %q:\n%s", want, out)
+		}
 	}
 }

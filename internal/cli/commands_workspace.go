@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/machines"
+	"github.com/trebi-ai/trebi/internal/moves"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/urfave/cli/v3"
@@ -65,6 +68,15 @@ func workspaceCommand() *cli.Command {
 				ArgsUsage: "<id|name>",
 				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON (always on)"}},
 				Action:    runWorkspaceShow,
+			},
+			{
+				Name:      "move-check",
+				Usage:     "check that another machine has the tools, the global skills and the connectors that the runs of a workspace used",
+				ArgsUsage: "<id|name> <machine> [--fix [tool...]]",
+				Flags: []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}, &cli.StringFlag{Name: "since", Usage: "for example 30d or 72h"},
+					&cli.StringSliceFlag{Name: "fix", Usage: "write the named tools (each tool that the machine can get, with no name) with their sources into the tool file of the workspace; the machine gets them with the move"},
+					forceFlag("writes the tools with --fix")},
+				Action: runWorkspaceMoveCheck,
 			},
 			{
 				Name:      "usage",
@@ -986,6 +998,96 @@ func machineArg(c *cli.Command, arg string) (string, bool, error) {
 		}
 	}
 	return "", false, nil
+}
+
+// runWorkspaceMoveCheck asks the other machine whether it has what the runs
+// of the workspace used. With --fix it first writes the named tools into the
+// tool file of the workspace, then it checks again.
+func runWorkspaceMoveCheck(ctx context.Context, c *cli.Command) error {
+	id := c.Args().Get(0)
+	if id == "" {
+		id = workspaceFlag(c)
+	}
+	machine := c.Args().Get(1)
+	if id == "" || machine == "" {
+		return fmt.Errorf("usage: trebi workspace move-check <id|name> <machine>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	if c.IsSet("fix") {
+		if _, err := confirmed(c, "writes tools into the tool file of the workspace"); err != nil {
+			return err
+		}
+		var fixed map[string]any
+		if err := client.DoHTTP(request.BuildWorkspaceMoveFix(id, machine, c.StringSlice("fix"), c.String("since"), true), &fixed); err != nil {
+			return err
+		}
+		if c.Bool("json") {
+			if err := encodeJSON(c, fixed); err != nil {
+				return err
+			}
+		} else {
+			tools, _ := fixed["tools"].([]any)
+			for _, it := range tools {
+				row, _ := it.(map[string]any)
+				fmt.Fprintf(outWriter(c), "%s: %s\n", mapStr(row, "name"), dash(mapStr(row, "source")))
+			}
+			if len(tools) == 0 {
+				fmt.Fprintln(outWriter(c), "Nothing to fix.")
+			}
+		}
+	}
+	var raw json.RawMessage
+	if err := client.DoHTTP(request.BuildWorkspaceMoveCheck(id, machine, c.String("since")), &raw); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, raw)
+	}
+	var check moves.Check
+	if err := json.Unmarshal(raw, &check); err != nil {
+		return err
+	}
+	return renderMoveCheck(outWriter(c), &check)
+}
+
+// renderMoveCheck writes the state of the check and one row for each item.
+func renderMoveCheck(w io.Writer, check *moves.Check) error {
+	switch check.State {
+	case moves.CheckReady:
+		fmt.Fprintf(w, "Ready: %s has what the runs of this workspace used.\n", check.Machine)
+	case moves.CheckUnknown:
+		fmt.Fprintf(w, "Unknown: Trebi could not check %s: %s.\n", check.Machine, checkReason(check.Reason))
+	default:
+		fmt.Fprintf(w, "%d things to fix on %s, %d notes.\n", check.Fix, check.Machine, check.Notes)
+	}
+	if len(check.Items) == 0 {
+		return nil
+	}
+	tbl := newTable(w, []string{"Kind", "Name", "On " + check.Machine, "Action"})
+	for _, it := range check.Items {
+		state := it.State
+		if it.Detail != "" && it.State != machines.CheckDiffers {
+			state += " (" + it.Detail + ")"
+		}
+		tbl.AppendRow(table.Row{it.Kind, it.Name, state, string(it.Action)})
+	}
+	renderTable(tbl)
+	return nil
+}
+
+// checkReason says why the other machine gave no answer.
+func checkReason(reason string) string {
+	switch reason {
+	case moves.ReasonOffline:
+		return "that machine is not connected now"
+	case moves.ReasonUpdateNeeded:
+		return "that machine runs an older Trebi; update Trebi there"
+	default:
+		return "that machine answered with an error"
+	}
 }
 
 // runWorkspaceMoveToMachine starts the move and follows it to the end.

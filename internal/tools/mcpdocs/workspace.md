@@ -70,8 +70,24 @@ Move the workspace folder to a new absolute path and rewrite absolute path prefi
 If the folder was already moved on disk and `trebi.yaml` still has this id, the call rebinds the registry to `path` and rewrites files there.
 
 Pass `machine` instead of `path` to move the workspace to another machine of the account. The folder, all workspace rows with their history, and the secrets that the workspace uses go to that machine. A secret that exists there is kept. Connector logins do not move. The call returns 202 with a move `id`; follow it with `move_status` or the `workspace.move` bus topic. The source keeps a read-only copy: a write to it returns `archived`.
-- `machine` (string): machine id or name. It excludes `path`, `mkdir`, and `dry_run`.
+- `machine` (string, optional): machine id or name. It excludes `path`, `mkdir`, and `dry_run`.
+- `copy_skills` (array, optional): global skills that the move copies to the other machine, by name. Take them from a `move_check`; the other machine gets each skill that it does not have.
 - Errors: `not_connected` when the machine is not linked, `conflict` when a run is running or queued, `archived` when the workspace already moved.
+
+### move_check
+Ask the other machine whether it has the tools, the global skills, the MCP servers and the connectors that the runs of the workspace used in the window. Run it before `move` with `machine`. A gap is an answer, not an error: the reply says what to fix. The reply is `{workspace_id, machine_id, machine, state, since, items: [{kind, name, state, version, path, detail, runs, action, source}], fix, notes}`. `state` is `ready`, `fix` (at least one item has the action `get`, `copy` or `by_hand`), or `unknown` with `reason` (`offline`, `update_needed` when the other machine runs an older Trebi, or `error`). The state of an item is `found`, `missing`, `has_source` (the tool has a source that the other machine can use), `differs` (the other machine has its own copy of the skill), `logged_out`, or `unknown`. The action is `get` (add the tool to the tool file of the workspace with `move_fix`, the other machine gets it with the move), `copy` (copy the skill with the move through `copy_skills`), `by_hand` (a person copies the tool, then checks again), `login` (a person logs in to the connector after the move), or `none`.
+- `id` (string, required): workspace id.
+- `machine` (string, required): machine id or name.
+- `since` (string, optional): for example `30d` (default) or `72h`.
+
+### move_fix
+Write each named tool with its source into the tool file of the workspace, so the other machine gets it with the move. With no tool, each tool whose action is `get`. The reply is `{tools: [{name, source}]}`: each tool of the reply is in the tool file of the workspace. Then run `move_check` again: those tools show the detail `listed` and the action `none`. It changes the tool file of the workspace, so it needs `confirm`.
+- `id` (string, required): workspace id.
+- `machine` (string, required): machine id or name.
+- `tools` (array, optional): the names of the tools to add. Empty adds each tool that the other machine can get.
+- `since` (string, optional): for example `30d` (default) or `72h`.
+- `confirm` (boolean, required): ask the user first. Without it the call returns `validation` with `details.confirm_required`.
+- Errors: `conflict` when no named tool has the action `get`.
 
 ### move_status
 Read one move to another machine. The workspace row has `move_id`, the last move that this machine started for it.

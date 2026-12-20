@@ -675,7 +675,8 @@ func (s *Server) SetCLIDriver(d agentwire.Driver) { s.runs.SetCLIDriver(d) }
 func (s *Server) Alerts() *alerts.Service { return s.alerts }
 
 // Skills returns the skills service.
-func (s *Server) Skills() *skills.Service { return s.skills }
+func (s *Server) Skills() *skills.Service   { return s.skills }
+func (s *Server) Toolbed() *toolbed.Service { return s.toolbed }
 
 // Assistant returns the session manager.
 func (s *Server) Assistant() *assistant.Manager { return s.asst }

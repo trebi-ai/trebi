@@ -656,6 +656,10 @@ type ImportResult struct {
 	// SkillsAdded and SkillsKept are the global skills that the move copied.
 	SkillsAdded []string `json:"skills_added,omitempty"`
 	SkillsKept  []string `json:"skills_kept,omitempty"`
+	// ToolsGot counts the tools of the tool file of the workspace that the
+	// restore got; ToolsFailed names the ones that failed.
+	ToolsGot    int      `json:"tools_got,omitempty"`
+	ToolsFailed []string `json:"tools_failed,omitempty"`
 }
 
 // Errors of a restore.

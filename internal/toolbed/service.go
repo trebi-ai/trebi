@@ -11,11 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	atb "github.com/trebi-ai/agent-toolbed"
@@ -1580,36 +1582,11 @@ func (s *Service) FindTools(ctx context.Context, tools []machines.NeedTool, mcp 
 	if err != nil {
 		return nil, fmt.Errorf("open the tools: %w", err)
 	}
-	versions := map[string]string{}
-	if list, err := b.List(ctx, atb.ListOptions{}); err == nil {
-		for _, r := range list {
-			versions[r.Name] = r.Version
-		}
-	}
+	versions := toolVersions(ctx, b)
+	managers := sync.OnceValue(func() []string { return managerNames(ctx, b) })
 	path := manager.Env{Path: s.runPath("")}
-	var managers []string
 	for _, t := range tools {
-		it := machines.CheckItem{Kind: machines.CheckKindTool, Name: t.Name, State: machines.CheckMissing, Runs: t.Runs}
-		for _, c := range t.Commands {
-			if found, _ := path.LookPath(c); found != "" {
-				it.State, it.Path, it.Version = machines.CheckFound, found, versions[t.Name]
-				break
-			}
-		}
-		if it.State == machines.CheckMissing && t.Source != "" {
-			if managers == nil {
-				managers = []string{}
-				if ms, err := b.Managers(ctx); err == nil {
-					for _, m := range ms {
-						managers = append(managers, m.Name())
-					}
-				}
-			}
-			if src, err := atb.ParseSource(t.Source); err == nil && (src.UserSpace() || slices.Contains(managers, src.Backend())) {
-				it.State = machines.CheckCanGet
-			}
-		}
-		out = append(out, it)
+		out = append(out, toolCheck(t, path, versions, managers))
 	}
 	servers, err := b.MCPServers(ctx, atb.MCPServersOptions{})
 	if err != nil {
@@ -1626,6 +1603,58 @@ func (s *Service) FindTools(ctx context.Context, tools []machines.NeedTool, mcp 
 		out = append(out, it)
 	}
 	return out, nil
+}
+
+// toolVersions gives the version of each tool that the layers of this
+// machine know, by name. An empty map means that the read failed.
+func toolVersions(ctx context.Context, b Bed) map[string]string {
+	versions := map[string]string{}
+	if list, err := b.List(ctx, atb.ListOptions{}); err == nil {
+		for _, r := range list {
+			versions[r.Name] = r.Version
+		}
+	}
+	return versions
+}
+
+// toolCheck says for one tool whether a command of the tool is on the PATH
+// of a run, and, when not, whether this machine can get the tool from its
+// source. managers gives the backends of the package managers of this
+// machine.
+func toolCheck(t machines.NeedTool, path manager.Env, versions map[string]string, managers func() []string) machines.CheckItem {
+	it := machines.CheckItem{Kind: machines.CheckKindTool, Name: t.Name, State: machines.CheckMissing, Runs: t.Runs}
+	for _, c := range t.Commands {
+		if found, _ := path.LookPath(c); found != "" {
+			it.State, it.Path, it.Version = machines.CheckFound, found, versions[t.Name]
+			break
+		}
+	}
+	if it.State == machines.CheckMissing && sourceUsable(t.Source, managers()) {
+		it.State = machines.CheckCanGet
+	}
+	return it
+}
+
+// sourceUsable says whether this machine can get a tool from a source: the
+// backend installs with no root, or a package manager of this machine is
+// the backend.
+func sourceUsable(source string, managers []string) bool {
+	src, err := atb.ParseSource(source)
+	return err == nil && (src.UserSpace() || slices.Contains(managers, src.Backend()))
+}
+
+// managerNames gives the backends of the package managers of this machine.
+// An empty list means that a read failed, or that this machine has none.
+func managerNames(ctx context.Context, b Bed) []string {
+	ms, err := b.Managers(ctx)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, m.Name())
+	}
+	return out
 }
 
 // toolParts are the row fields that come from other library calls.
@@ -2022,6 +2051,31 @@ func (s *Service) editNeeds(ctx context.Context, workspaceID string, edit func(*
 		s.emit(ctx, "workspace.updated", "workspace", workspaceID)
 	}
 	return s.Needs(ctx, workspaceID)
+}
+
+// SetSources writes each named tool with its source into the tool file of
+// the workspace. The source machine of a move calls it before the move, so
+// the target gets the tools with the workspace.
+func (s *Service) SetSources(ctx context.Context, workspaceID string, sources map[string]string) error {
+	_, err := s.editNeeds(ctx, workspaceID, func(rf *atb.RepoFile) (bool, error) {
+		var changed bool
+		for _, name := range slices.Sorted(maps.Keys(sources)) {
+			src, err := atb.ParseSource(sources[name])
+			if err != nil {
+				return false, mapInvalid(fmt.Errorf("%s: %w", name, err))
+			}
+			ok, err := rf.SetSource(name, src)
+			if err != nil {
+				return false, err
+			}
+			changed = changed || ok
+		}
+		return changed, nil
+	})
+	if err != nil {
+		return mapInvalid(err)
+	}
+	return nil
 }
 
 // allNeeds gives the needs file of each workspace and the workspaces that

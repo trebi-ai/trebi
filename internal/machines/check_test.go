@@ -41,16 +41,6 @@ func (f fakeTools) FindTools(_ context.Context, tools []NeedTool, mcp []NeedMCP)
 	return out, nil
 }
 
-func newCheckService(t *testing.T, conns fakeConns) *Service {
-	t.Helper()
-	st, err := storetest.OpenPath(t.TempDir() + "/trebi.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	return New(st, fakeAuth{}, fakeLocator{}, conns, nil).WithVersion("v9.9.9")
-}
-
 func TestCheckSkills(t *testing.T) {
 	t.Parallel()
 	svc := newCheckService(t, fakeConns{}).WithSkills(fakeSkills{
@@ -159,4 +149,14 @@ func TestCheckWithToolFinder(t *testing.T) {
 			t.Errorf("item %d = %+v, want %+v", i, res.Items[i], want[i])
 		}
 	}
+}
+
+func newCheckService(t *testing.T, conns fakeConns) *Service {
+	t.Helper()
+	st, err := storetest.OpenPath(t.TempDir() + "/trebi.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return New(st, fakeAuth{}, fakeLocator{}, conns, nil).WithVersion("v9.9.9")
 }

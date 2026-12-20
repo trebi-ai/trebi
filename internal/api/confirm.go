@@ -39,6 +39,12 @@ func newConfirmGate() *confirmGate {
 			}
 			return "moves workspace " + n + " and rewrites absolute paths in its files"
 		}, false},
+		"POST /v1/workspaces/{id}/move-fix": {2, func(n string, r *http.Request) string {
+			if m := moveTarget(r); m != "" {
+				return "adds the tools of the list to the tool list of workspace " + n + "; " + m + " gets them with the move"
+			}
+			return "adds tools to the tool list of workspace " + n
+		}, false},
 		"POST /v1/workspaces/{id}/email/rotate": {2, func(n string, _ *http.Request) string {
 			return "retires the email address of workspace " + n +
 				"; mail to the old address stops arriving and open threads break"

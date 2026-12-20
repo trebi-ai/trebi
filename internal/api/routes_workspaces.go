@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/conversations"
@@ -16,6 +17,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/moves"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/trebi-ai/trebi/internal/toolbed"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -26,6 +28,8 @@ func (s *Server) routeWorkspaces(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/workspaces/handle-check", s.handleWorkspaceHandleCheck)
 	mux.HandleFunc("GET /v1/workspaces/{id}", s.handleWorkspaceGet)
 	mux.HandleFunc("GET /v1/workspaces/{id}/usage", s.handleWorkspaceUsage)
+	mux.HandleFunc("POST /v1/workspaces/{id}/move-check", s.handleWorkspaceMoveCheck)
+	mux.HandleFunc("POST /v1/workspaces/{id}/move-fix", s.handleWorkspaceMoveFix)
 	mux.HandleFunc("PATCH /v1/workspaces/{id}", s.handleWorkspacePatch)
 	mux.HandleFunc("PATCH /v1/workspaces/{id}/people/{name}", s.handleWorkspacePersonPatch)
 	mux.HandleFunc("POST /v1/workspaces/{id}/move", s.handleWorkspaceMove)
@@ -543,6 +547,77 @@ func (s *Server) handleWorkspaceMove(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// handleWorkspaceMoveCheck asks the other machine whether it has the tools,
+// the global skills, the MCP servers and the connectors that the runs of
+// the workspace used. A gap is an answer: the reply says what to fix. The
+// body names the machine and an optional since (30d or a Go duration).
+func (s *Server) handleWorkspaceMoveCheck(w http.ResponseWriter, r *http.Request) {
+	body, ok := s.moveCheckBody(w, r)
+	if !ok {
+		return
+	}
+	check, err := s.moves.Check(r.Context(), body.WorkspaceID, body.Machine, body.Since)
+	if err != nil {
+		writeMachineMoveErr(w, body.Machine, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, check)
+}
+
+// handleWorkspaceMoveFix writes the named tools with their sources into
+// the tool file of the workspace, so the other machine gets them with the
+// move. The body names the machine, the tools (empty: each tool that the
+// other machine can get), and an optional since. It needs confirm=1.
+func (s *Server) handleWorkspaceMoveFix(w http.ResponseWriter, r *http.Request) {
+	body, ok := s.moveCheckBody(w, r)
+	if !ok {
+		return
+	}
+	res, err := s.moves.Fix(r.Context(), body.WorkspaceID, body.Machine, body.Tools, body.Since)
+	if err != nil {
+		writeMachineMoveErr(w, body.Machine, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// moveCheckBody reads the body of a move check or fix and resolves the
+// workspace. It writes the error and gives false when the body is not valid.
+func (s *Server) moveCheckBody(w http.ResponseWriter, r *http.Request) (moveCheckBody, bool) {
+	ws, ok := s.pathWorkspace(w, r)
+	if !ok {
+		return moveCheckBody{}, false
+	}
+	var body struct {
+		Machine string   `json:"machine"`
+		Tools   []string `json:"tools"`
+		Since   string   `json:"since"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return moveCheckBody{}, false
+	}
+	machine := strings.TrimSpace(body.Machine)
+	if machine == "" {
+		writeErr(w, http.StatusBadRequest, "validation", "machine is required")
+		return moveCheckBody{}, false
+	}
+	since, err := sinceParam(body.Since)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return moveCheckBody{}, false
+	}
+	return moveCheckBody{WorkspaceID: ws.ID, Machine: machine, Tools: body.Tools, Since: since}, true
+}
+
+// moveCheckBody is the body of a move check or fix after its read.
+type moveCheckBody struct {
+	WorkspaceID string
+	Machine     string
+	Tools       []string
+	Since       time.Duration
+}
+
 // moveToMachine starts a move of the workspace to another machine. Only a
 // person on this machine, or the assistant for that person, starts it.
 func (s *Server) moveToMachine(w http.ResponseWriter, r *http.Request, machine string, copySkills []string) {
@@ -568,8 +643,10 @@ func (s *Server) moveToMachine(w http.ResponseWriter, r *http.Request, machine s
 
 func writeMachineMoveErr(w http.ResponseWriter, machine string, err error) {
 	switch {
-	case errors.Is(err, moves.ErrInvalid):
+	case errors.Is(err, moves.ErrInvalid), errors.Is(err, toolbed.ErrInvalid):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+	case errors.Is(err, workspaces.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "not_found", "workspace not found")
 	case errors.Is(err, moves.ErrNothingToFix):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, machines.ErrNotFound):

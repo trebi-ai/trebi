@@ -54,7 +54,11 @@ func (s *Server) bindMachines() {
 	if s.moves != nil {
 		s.moves.Close() // only at startup, before a move can start
 	}
-	s.moves = moves.New(s.st, s.ws, moves.Options{Machines: s.machines, Dial: s.dialPeer, Cloud: cloud, Apps: appSvc})
+	opts := moves.Options{Machines: s.machines, Dial: s.dialPeer, Cloud: cloud, Apps: appSvc, Usage: s.runs}
+	if s.toolbed != nil {
+		opts.Tools = s.toolbed
+	}
+	s.moves = moves.New(s.st, s.ws, opts)
 }
 
 // handleMachineCheck answers the needs check of the source machine of a

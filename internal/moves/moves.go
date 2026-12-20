@@ -90,6 +90,13 @@ type Options struct {
 	Home     string
 	Secrets  secrets.Dir
 	Apps     Apps // nil: a move touches no app
+	// Usage reads what the runs of a workspace used, for a needs check. Nil
+	// refuses a check.
+	Usage usageSource
+	// Tools lists tools with their sources in the tool file of a workspace
+	// and gets them after a restore. Nil: a check has no fix and a restore
+	// gets no tool.
+	Tools toolLister
 	// FailRestore makes Import fail after it wrote the files (tests only).
 	FailRestore bool
 }
@@ -151,19 +158,9 @@ func (s *Service) Start(ctx context.Context, wsID, ref string, o StartOpts) (*Mo
 	if err := s.checkSkillNames(o.CopySkills); err != nil {
 		return nil, err
 	}
-	ws, err := s.ws.Get(ctx, wsID)
+	ws, m, err := s.moveTarget(ctx, wsID, ref)
 	if err != nil {
 		return nil, err
-	}
-	m, err := s.machine(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	if m.IsSelf {
-		return nil, ErrSelf
-	}
-	if m.DeviceID == nil || *m.DeviceID == "" {
-		return nil, ErrNoDevice
 	}
 	prev, err := s.latest(ctx, ws.ID, m.ID)
 	if err != nil {
@@ -212,21 +209,6 @@ func (s *Service) Start(ctx context.Context, wsID, ref string, o StartOpts) (*Mo
 	return mv, nil
 }
 
-// checkSkillNames refuses a name that is not a folder of a global skill of
-// this machine.
-func (s *Service) checkSkillNames(names []string) error {
-	for _, n := range names {
-		if n == "" || n == "." || n == ".." || strings.ContainsAny(n, `/\\`) {
-			return fmt.Errorf("%w: %q is not a global skill", ErrInvalid, n)
-		}
-		fi, err := os.Stat(filepath.Join(s.opts.Home, "skills", n))
-		if err != nil || !fi.IsDir() {
-			return fmt.Errorf("%w: %q is not a global skill", ErrInvalid, n)
-		}
-	}
-	return nil
-}
-
 // Get returns one move of a workspace.
 func (s *Service) Get(ctx context.Context, wsID, id string) (*Move, error) {
 	return s.scan(s.st.DB().QueryRowContext(ctx, moveSelect+` WHERE w.workspace_id = ? AND w.id = ?`, wsID, id))
@@ -245,12 +227,57 @@ func (s *Service) Import(ctx context.Context, r io.Reader) (*ImportResult, error
 		s.log.Warn("workspace.move", "phase", PhaseRestore, "err", err)
 		return nil, err
 	}
+	if !res.Already {
+		// The tool file of the workspace came with the folder: get its tools
+		// here. A tool that fails is in the reply and does not fail the restore.
+		if sync, err := s.syncTools(ctx, res.WorkspaceID); err != nil {
+			s.log.Warn("workspace.move", "phase", PhaseRestore, "err", err)
+		} else {
+			res.ToolsGot, res.ToolsFailed = sync.got, sync.failed
+		}
+	}
 	s.log.Info("workspace.created", "workspace_id", res.WorkspaceID, "path", res.Path, "already", res.Already)
 	return res, nil
 }
 
 const moveSelect = `SELECT w.id, w.workspace_id, w.machine_id, COALESCE(m.name, ''), w.phase, w.error, w.restored, w.created_at, w.updated_at
 	FROM workspace_moves w LEFT JOIN machines m ON m.id = w.machine_id`
+
+// moveTarget reads the workspace and the target machine of a move or of a
+// check. It refuses an unknown workspace or machine, this machine as the
+// target, and a target with no link.
+func (s *Service) moveTarget(ctx context.Context, wsID, ref string) (*workspaces.Workspace, machines.Machine, error) {
+	ws, err := s.ws.Get(ctx, wsID)
+	if err != nil {
+		return nil, machines.Machine{}, err
+	}
+	m, err := s.machine(ctx, ref)
+	if err != nil {
+		return nil, machines.Machine{}, err
+	}
+	switch {
+	case m.IsSelf:
+		return nil, m, ErrSelf
+	case m.DeviceID == nil || *m.DeviceID == "":
+		return nil, m, ErrNoDevice
+	}
+	return ws, m, nil
+}
+
+// checkSkillNames refuses a name that is not a folder of a global skill of
+// this machine.
+func (s *Service) checkSkillNames(names []string) error {
+	for _, n := range names {
+		if n == "" || n == "." || n == ".." || strings.ContainsAny(n, `/\\`) {
+			return fmt.Errorf("%w: %q is not a global skill", ErrInvalid, n)
+		}
+		fi, err := os.Stat(filepath.Join(s.opts.Home, "skills", n))
+		if err != nil || !fi.IsDir() {
+			return fmt.Errorf("%w: %q is not a global skill", ErrInvalid, n)
+		}
+	}
+	return nil
+}
 
 func (s *Service) scan(row *sql.Row) (*Move, error) {
 	var mv Move
@@ -337,6 +364,9 @@ func (s *Service) run(ctx context.Context, ws *workspaces.Workspace, m machines.
 			m.Name, res.Path, res.Files, len(res.SecretsAdded), len(res.SecretsKept))
 		if len(skills) > 0 {
 			text += fmt.Sprintf(" %d skills added, %d skills kept.", len(res.SkillsAdded), len(res.SkillsKept))
+		}
+		if res.ToolsGot > 0 || len(res.ToolsFailed) > 0 {
+			text += fmt.Sprintf(" %d tools got, %d failed.", res.ToolsGot, len(res.ToolsFailed))
 		}
 		s.phase(ctx, &mv, PhaseRestore, text)
 		if err := s.archive(ctx, ws.ID, m.ID, mv.ID); err != nil {

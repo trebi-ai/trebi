@@ -1652,31 +1652,64 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				return mcpGet(request.BuildWorkspaceHandleCheckPath(handle, id)), nil
 			}),
 			"move": func() Action {
-				e := act("POST /v1/workspaces/{id}/move", Input{"id": "ws1", "path": "/tmp/reports", "machine": "mini", "copy_skills": []any{"axiom"}, "confirm": true}, func(in Input) (request.HTTPRequest, error) {
-					id, err := in.reqStr("id")
-					if err != nil {
-						return request.HTTPRequest{}, err
-					}
-					if m, _ := in.str("machine"); m != "" {
+				e := actSamples("POST /v1/workspaces/{id}/move", Input{"id": "ws1", "path": "/tmp/reports", "confirm": true},
+					[]Input{{"id": "ws1", "machine": "mini", "copy_skills": []any{"axiom"}, "confirm": true}}, func(in Input) (request.HTTPRequest, error) {
+						id, err := in.reqStr("id")
+						if err != nil {
+							return request.HTTPRequest{}, err
+						}
+						if m, _ := in.str("machine"); m != "" {
+							confirm, err := in.flag("confirm")
+							if err != nil {
+								return request.HTTPRequest{}, err
+							}
+							skills, err := in.strList("copy_skills")
+							if err != nil {
+								return request.HTTPRequest{}, err
+							}
+							return request.BuildWorkspaceMoveToMachine(id, m, skills, confirm), nil
+						}
+						path, err := in.reqStr("path")
+						if err != nil {
+							return request.HTTPRequest{}, err
+						}
+						mkdir, err := in.flag("mkdir")
+						if err != nil {
+							return request.HTTPRequest{}, err
+						}
+						dry, err := in.flag("dry_run")
+						if err != nil {
+							return request.HTTPRequest{}, err
+						}
 						confirm, err := in.flag("confirm")
 						if err != nil {
 							return request.HTTPRequest{}, err
 						}
-						skills, err := in.strList("copy_skills")
-						if err != nil {
-							return request.HTTPRequest{}, err
-						}
-						return request.BuildWorkspaceMoveToMachine(id, m, skills, confirm), nil
-					}
-					path, err := in.reqStr("path")
+						return request.BuildWorkspaceMove(id, path, mkdir, dry, confirm), nil
+					})
+				e.Destructive = true
+				return e
+			}(),
+			"move_check": act("POST /v1/workspaces/{id}/move-check", Input{"id": "ws1", "machine": "mini", "since": "30d"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.head("id", "machine", "since")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if v[1] == "" {
+					return request.HTTPRequest{}, errors.New("machine is required")
+				}
+				return request.BuildWorkspaceMoveCheck(v[0], v[1], v[2]), nil
+			}),
+			"move_fix": func() Action {
+				e := act("POST /v1/workspaces/{id}/move-fix", Input{"id": "ws1", "machine": "mini", "tools": []any{"imagemagick"}, "since": "30d", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
+					v, err := in.head("id", "machine", "since")
 					if err != nil {
 						return request.HTTPRequest{}, err
 					}
-					mkdir, err := in.flag("mkdir")
-					if err != nil {
-						return request.HTTPRequest{}, err
+					if v[1] == "" {
+						return request.HTTPRequest{}, errors.New("machine is required")
 					}
-					dry, err := in.flag("dry_run")
+					tools, err := in.strList("tools")
 					if err != nil {
 						return request.HTTPRequest{}, err
 					}
@@ -1684,7 +1717,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					if err != nil {
 						return request.HTTPRequest{}, err
 					}
-					return request.BuildWorkspaceMove(id, path, mkdir, dry, confirm), nil
+					return request.BuildWorkspaceMoveFix(v[0], v[1], tools, v[2], confirm), nil
 				})
 				e.Destructive = true
 				return e
