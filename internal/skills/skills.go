@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,6 +71,15 @@ type ToolbedSource interface {
 	ExternalSkills(ctx context.Context) ([]ExternalSkill, error)
 }
 
+// usageSource counts the runs since a time that used each skill, by ref.
+// The runs service implements it: runs imports this package.
+type usageSource interface {
+	SkillRuns(ctx context.Context, since time.Time) (map[string]int, error)
+}
+
+// usedWindow is the window of Used30d: the last 30 days.
+const usedWindow = 30 * 24 * time.Hour
+
 // SkillRequirement is a structured requires entry (B12).
 type SkillRequirement struct {
 	Name      string `json:"name"`
@@ -115,11 +125,13 @@ type Skill struct {
 // Service manages skill folders + index.
 type Service struct {
 	st       *store.Store
+	log      *slog.Logger
 	userHome string // empty: skip inherited discovery (tests)
 	owners   Owners // nil: global skills only
 	folders  *folderCache
 	placer   Placer
 	toolbed  ToolbedSource
+	usage    usageSource // nil: Used30d stays 0
 }
 
 // ErrPrecondition is If-Match / hash mismatch.
@@ -161,7 +173,9 @@ func CheckName(name string) error {
 }
 
 // New creates a skills service.
-func New(st *store.Store) *Service { return &Service{st: st, folders: newFolderCache()} }
+func New(st *store.Store) *Service {
+	return &Service{st: st, log: slog.Default().With("source", "skills"), folders: newFolderCache()}
+}
 
 // WithUserHome sets the home scanned for inherited skills. Empty skips.
 func (s *Service) WithUserHome(dir string) *Service {
@@ -181,15 +195,27 @@ func (s *Service) WithToolbed(t ToolbedSource) *Service {
 	return s
 }
 
+// WithUsage wires the source of the run counts of Used30d. Nil leaves it 0.
+func (s *Service) WithUsage(u usageSource) *Service {
+	s.usage = u
+	return s
+}
+
 // List discovers global skills (unioned with inherited user-home skills)
 // and the skills of every workspace, agent, and job. Overrides and
-// OverriddenBy are set over the full set before opts filters it.
+// OverriddenBy are set over the full set before opts filters it. Used30d is
+// the count of the runs of the last 30 days that used the skill, by ref.
 func (s *Service) List(ctx context.Context, opts ListOpts) ([]Skill, error) {
 	sn, err := s.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return sn.List(opts), nil
+	out := sn.List(opts)
+	used := s.usageCounts(ctx)
+	for i := range out {
+		out[i].Used30d = used[out[i].Ref]
+	}
+	return out, nil
 }
 
 // Get returns one skill; includeMD loads SKILL.md body. Overrides and
@@ -335,11 +361,11 @@ func (s *Service) Create(ctx context.Context, opts CreateOpts) (*Skill, error) {
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO skill_index (ref, name, scope, owner_id, workspace_id, provenance, path, hash, used_30d, updated_at,
+		_, err := tx.Exec(`INSERT INTO skill_index (ref, name, scope, owner_id, workspace_id, provenance, path, hash, updated_at,
 				source_kind, source_ref, created_by_kind, created_by_job, created_by_run, status, note)
-			VALUES (?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(ref) DO UPDATE SET name=excluded.name, scope=excluded.scope, owner_id=excluded.owner_id, workspace_id=excluded.workspace_id,
-				provenance=excluded.provenance, path=excluded.path, hash=excluded.hash, used_30d=0, updated_at=excluded.updated_at,
+				provenance=excluded.provenance, path=excluded.path, hash=excluded.hash, updated_at=excluded.updated_at,
 				source_kind=excluded.source_kind, source_ref=excluded.source_ref, created_by_kind=excluded.created_by_kind,
 				created_by_job=excluded.created_by_job, created_by_run=excluded.created_by_run, status=excluded.status, note=excluded.note`,
 			opts.Ref.String(), opts.Ref.Name, string(opts.Ref.Scope), opts.Ref.Owner, o.WorkspaceID, string(prov), dir, hashDir(dir), now,
@@ -1313,7 +1339,7 @@ func (s *Service) writeArchive(ctx context.Context, r Ref, cur *Skill, md string
 	return s.Get(ctx, r, true)
 }
 
-// get returns one skill without the override fields.
+// get returns one skill without the override fields. Used30d is set.
 func (s *Service) get(ctx context.Context, r Ref, includeMD bool) (*Skill, error) {
 	if err := r.Check(); err != nil {
 		return nil, err
@@ -1327,14 +1353,30 @@ func (s *Service) get(ctx context.Context, r Ref, includeMD bool) (*Skill, error
 		if r.Scope == ScopeGlobal {
 			s.mergeInheritedMeta(sk)
 		}
-		return sk, nil
-	}
-	if r.Scope == ScopeGlobal {
+	} else if r.Scope == ScopeGlobal {
 		if ds := s.inheritedByName(r.Name); ds != nil {
-			return s.skillFromDiscovered(*ds, includeMD), nil
+			sk, err = s.skillFromDiscovered(*ds, includeMD), nil
 		}
 	}
-	return nil, err
+	if err != nil {
+		return nil, err
+	}
+	sk.Used30d = s.usageCounts(ctx)[sk.Ref]
+	return sk, nil
+}
+
+// usageCounts gives the count of runs of the last usedWindow that used each
+// skill, by ref. No source or a failed read gives nil: the list still answers.
+func (s *Service) usageCounts(ctx context.Context) map[string]int {
+	if s.usage == nil {
+		return nil
+	}
+	counts, err := s.usage.SkillRuns(ctx, time.Now().UTC().Add(-usedWindow))
+	if err != nil {
+		s.log.WarnContext(ctx, "skill.usage_failed", "err", err)
+		return nil
+	}
+	return counts
 }
 
 func (s *Service) touch(ctx context.Context, cur *Skill, attrs map[string]string) error {
@@ -1374,12 +1416,11 @@ func (s *Service) load(ctx context.Context, r Ref, o Owner, includeMD bool) (*Sk
 	mdBytes, hash := []byte(f.md), f.hash
 	prov := string(ProvenanceLocal)
 	status := string(StatusActive)
-	var used int
 	var srcKind, srcRef, byKind, byJob, byRun, note sql.NullString
 	var rowHash, rowPath, rowArchived string
-	rowErr := s.st.DB().QueryRowContext(ctx, `SELECT provenance, COALESCE(used_30d,0), source_kind, source_ref,
+	rowErr := s.st.DB().QueryRowContext(ctx, `SELECT provenance, source_kind, source_ref,
 			created_by_kind, created_by_job, created_by_run, status, note, COALESCE(hash,''), COALESCE(path,''), COALESCE(archived_at,'')
-		FROM skill_index WHERE ref=?`, r.String()).Scan(&prov, &used, &srcKind, &srcRef, &byKind, &byJob, &byRun, &status, &note, &rowHash, &rowPath, &rowArchived)
+		FROM skill_index WHERE ref=?`, r.String()).Scan(&prov, &srcKind, &srcRef, &byKind, &byJob, &byRun, &status, &note, &rowHash, &rowPath, &rowArchived)
 
 	sk := &Skill{
 		Ref:         r.String(),
@@ -1394,7 +1435,6 @@ func (s *Service) load(ctx context.Context, r Ref, o Owner, includeMD bool) (*Sk
 		Hash:        hash,
 		Path:        dir,
 		Revision:    1,
-		Used30d:     used,
 		Scripts:     f.scripts,
 		Requires:    parseRequires(string(mdBytes)),
 	}
@@ -1427,10 +1467,10 @@ func (s *Service) load(ctx context.Context, r Ref, o Owner, includeMD bool) (*Sk
 		return sk, nil
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	_, _ = s.st.DB().ExecContext(ctx, `INSERT INTO skill_index (ref, name, scope, owner_id, workspace_id, provenance, path, hash, used_30d, updated_at, status, archived_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+	_, _ = s.st.DB().ExecContext(ctx, `INSERT INTO skill_index (ref, name, scope, owner_id, workspace_id, provenance, path, hash, updated_at, status, archived_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(ref) DO UPDATE SET hash=excluded.hash, path=excluded.path, updated_at=excluded.updated_at, archived_at=excluded.archived_at`,
-		r.String(), r.Name, string(r.Scope), r.Owner, o.WorkspaceID, string(sk.Provenance), dir, hash, used, now, status, store.NullStr(sk.ArchivedAt)) // the index is a cache of the folder
+		r.String(), r.Name, string(r.Scope), r.Owner, o.WorkspaceID, string(sk.Provenance), dir, hash, now, status, store.NullStr(sk.ArchivedAt)) // the index is a cache of the folder
 	return sk, nil
 }
 
@@ -1463,8 +1503,8 @@ func (s *Service) upsertManaged(ctx context.Context, r Ref, dir string, prov Pro
 	s.folders.forget(dir)
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO skill_index (ref, name, scope, owner_id, workspace_id, provenance, path, hash, used_30d, updated_at, source_kind, source_ref, status)
-			VALUES (?,?,?,'','',?,?,?,0,?,?,?,?)
+		_, err := tx.Exec(`INSERT INTO skill_index (ref, name, scope, owner_id, workspace_id, provenance, path, hash, updated_at, source_kind, source_ref, status)
+			VALUES (?,?,?,'','',?,?,?,?,?,?,?)
 			ON CONFLICT(ref) DO UPDATE SET path=excluded.path, hash=excluded.hash, updated_at=excluded.updated_at`,
 			r.String(), r.Name, string(ScopeGlobal), string(prov), dir, hashDir(dir), now, sourceKind, source, string(StatusActive))
 		return err

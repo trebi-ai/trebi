@@ -331,7 +331,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	q := dispatch.NewQueueWithClock(st, opts.Now)
 	conv := conversations.New(st).WithRuns(r).WithQueue(q).WithWorkspaces(ws).WithJournal(jr)
 	pol := dispatch.NewPolicy()
-	sk := skills.New(st).WithOwners(ws)
+	sk := skills.New(st).WithOwners(ws).WithUsage(r)
 	catalog := registry.NewLive(nil)
 	gh := githublink.NewClient(nil, os.Getenv(githublink.EnvAPI), githublink.NewGHLogin())
 	connector := connectors.New(st, ws, sk).WithVersion(opts.Version).WithConversations(r).

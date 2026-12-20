@@ -510,9 +510,9 @@ func (s *Service) Move(ctx context.Context, from Ref, to Target, opts MoveOpts) 
 		if _, err := tx.Exec(`DELETE FROM skill_index WHERE ref=?`, dst.String()); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`INSERT INTO skill_index (ref, name, scope, owner_id, workspace_id, provenance, path, hash, used_30d, updated_at,
+		if _, err := tx.Exec(`INSERT INTO skill_index (ref, name, scope, owner_id, workspace_id, provenance, path, hash, updated_at,
 				source_kind, source_ref, created_by_kind, created_by_job, created_by_run, status, note, archived_at)
-			SELECT ?, ?, ?, ?, ?, provenance, ?, hash, used_30d, ?, source_kind, source_ref, created_by_kind, created_by_job, created_by_run, status, note, archived_at
+			SELECT ?, ?, ?, ?, ?, provenance, ?, hash, ?, source_kind, source_ref, created_by_kind, created_by_job, created_by_run, status, note, archived_at
 			FROM skill_index WHERE ref=?`,
 			dst.String(), dst.Name, string(dst.Scope), dst.Owner, dstOwner.WorkspaceID, dstDir, now, from.String()); err != nil {
 			return err

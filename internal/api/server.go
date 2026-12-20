@@ -235,7 +235,7 @@ func New(st *store.Store, opts Options) *Server {
 	r.SetPauseGate(pz)
 	r.SetKitSource(ws)
 	q := dispatch.NewQueue(st)
-	sk := skills.New(st).WithOwners(ws)
+	sk := skills.New(st).WithOwners(ws).WithUsage(r)
 	r.WithSkills(sk).WithTemplates(ws)
 	jr := journal.New(st)
 	qs := questions.New(st, jr)

@@ -2,6 +2,7 @@ package skills_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -114,6 +115,19 @@ type fakeToolbedSource struct{ list []skills.ExternalSkill }
 
 func (f fakeToolbedSource) ExternalSkills(context.Context) ([]skills.ExternalSkill, error) {
 	return f.list, nil
+}
+
+// fakeUsage is a usage source. It gives fixed counts or an error, and it
+// keeps the start of the window of each read.
+type fakeUsage struct {
+	counts map[string]int
+	err    error
+	sinces []time.Time
+}
+
+func (f *fakeUsage) SkillRuns(_ context.Context, since time.Time) (map[string]int, error) {
+	f.sinces = append(f.sinces, since)
+	return f.counts, f.err
 }
 
 func TestToolbedSkillSource(t *testing.T) {
@@ -827,6 +841,94 @@ func TestSnapshotListDoesNotAlias(t *testing.T) {
 	}
 	if got := sn.List(skills.ListOpts{Archived: skills.ArchivedAll}); len(got) != 2 {
 		t.Fatalf("all %v", got)
+	}
+}
+
+// TestListUsed30dFromUsage proves that used_30d comes from the usage source,
+// by ref: one read for a list, the same count on one skill, 0 with no
+// source, and a list that still answers when the source fails.
+func TestListUsed30dFromUsage(t *testing.T) {
+	e := newArchiveEnv(t)
+	deploy := skills.Ref{Scope: skills.ScopeWorkspace, Owner: "ws", Name: "deploy"}
+	e.create(t, skills.GlobalRef("acme"), "# Acme\n")
+	e.create(t, skills.GlobalRef("beta"), "# Beta\n")
+	e.create(t, deploy, "# Deploy\n")
+	want := map[string]int{"global/acme": 3, "global/beta": 0, deploy.String(): 5}
+	usage := &fakeUsage{counts: map[string]int{"global/acme": 3, deploy.String(): 5, "global/gone": 9}}
+	e.svc.WithUsage(usage)
+
+	// One List reads the source one time, over the last 30 days.
+	list, err := e.svc.List(e.ctx, skills.ListOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, sk := range list {
+		got[sk.Ref] = sk.Used30d
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("used_30d by ref: %v, want %v", got, want)
+	}
+	if len(usage.sinces) != 1 {
+		t.Fatalf("List read the source %d times", len(usage.sinces))
+	}
+	if d := time.Since(usage.sinces[0]); d < 30*24*time.Hour-time.Minute || d > 30*24*time.Hour+time.Minute {
+		t.Fatalf("the window of the read is %v, want 30 days", d)
+	}
+	// The wire field is used_30d. A count of 0 stays out.
+	body, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{`"used_30d":3`, `"used_30d":5`} {
+		if !strings.Contains(string(body), part) {
+			t.Fatalf("the wire has no %s: %s", part, body)
+		}
+	}
+	if strings.Contains(string(body), `"used_30d":0`) {
+		t.Fatalf("a count of 0 is on the wire: %s", body)
+	}
+
+	// One skill gives the same count.
+	for _, tc := range []struct {
+		ref  skills.Ref
+		want int
+	}{{skills.GlobalRef("acme"), 3}, {skills.GlobalRef("beta"), 0}, {deploy, 5}} {
+		if got := getSkill(t, e.svc, tc.ref).Used30d; got != tc.want {
+			t.Fatalf("Get(%s).used_30d = %d, want %d", tc.ref, got, tc.want)
+		}
+	}
+	// No source and a failed source leave the count at 0. The list still answers.
+	atZero := func(step string) {
+		t.Helper()
+		list, err := e.svc.List(e.ctx, skills.ListOpts{})
+		if err != nil || len(list) != len(want) {
+			t.Fatalf("%s: the list is %v, err %v", step, list, err)
+		}
+		for _, sk := range list {
+			if sk.Used30d != 0 {
+				t.Fatalf("%s: %s has used_30d %d", step, sk.Ref, sk.Used30d)
+			}
+		}
+		if got := getSkill(t, e.svc, skills.GlobalRef("acme")).Used30d; got != 0 {
+			t.Fatalf("%s: Get gives used_30d %d", step, got)
+		}
+	}
+	e.svc.WithUsage(nil)
+	atZero("no source")
+	failed := &fakeUsage{err: errors.New("no runs")}
+	e.svc.WithUsage(failed)
+	atZero("a failed source")
+	if len(failed.sinces) == 0 {
+		t.Fatal("a failed source gave 0 and was never read")
+	}
+
+	// An inherited skill gets its count too.
+	user := t.TempDir()
+	writeFile(t, filepath.Join(user, ".claude", "skills", "sling", "SKILL.md"), "# Sling\n")
+	e.svc.WithUserHome(user).WithUsage(&fakeUsage{counts: map[string]int{"global/sling": 2, "global/acme": 3}})
+	if got := getSkill(t, e.svc, skills.GlobalRef("sling")); got.Used30d != 2 || got.Provenance != skills.ProvenanceInherited {
+		t.Fatalf("the inherited skill: %+v", got)
 	}
 }
 
