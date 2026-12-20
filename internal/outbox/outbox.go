@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"sync"
@@ -93,6 +94,7 @@ type Row struct {
 	InboxID        string            `json:"inbox_id,omitempty"`
 	EmailRowID     string            `json:"email_row_id,omitempty"`
 	DedupeKey      string            `json:"dedupe_key,omitempty"`
+	BatchID        string            `json:"batch_id,omitempty"` // the batch of the row; "" for a row alone
 	RouteStep      *int              `json:"route_step,omitempty"`
 	Route          []notify.Step     `json:"route,omitempty"`
 	Status         Status            `json:"status"`
@@ -108,6 +110,7 @@ type Row struct {
 	CreatedAt      time.Time         `json:"created_at"`
 	SentAt         *time.Time        `json:"sent_at,omitempty"`
 	Revision       int64             `json:"revision"`
+	GapMS          int64             `json:"-"` // the gap before this row of a batch; 0 for the first row
 }
 
 // Place is the room, and the parent of the room, that a held send goes to. It
@@ -200,6 +203,7 @@ type Filter struct {
 	ConversationID string
 	InboxID        string
 	Agent          string // owner agent of a held send
+	Batch          string // one batch, by id
 	// Held keeps the pending rows that wait for a person to decide.
 	Held bool
 	// Oldest lists the oldest row first.
@@ -215,6 +219,7 @@ type Service struct {
 	st  *store.Store
 	log *slog.Logger
 	now func() time.Time
+	rnd func(n int64) int64
 
 	mu       sync.RWMutex
 	senders  map[Kind]Sender
@@ -224,7 +229,7 @@ type Service struct {
 // New builds the service. Register the senders before the worker starts.
 func New(st *store.Store) *Service {
 	return &Service{
-		st: st, now: time.Now,
+		st: st, now: time.Now, rnd: rand.Int64N,
 		log:      slog.Default().With("source", "outbox"),
 		senders:  map[Kind]Sender{},
 		policies: map[Kind]Policy{},
@@ -234,6 +239,12 @@ func New(st *store.Store) *Service {
 // WithClock replaces the clock. Tests use it.
 func (s *Service) WithClock(now func() time.Time) *Service {
 	s.now = now
+	return s
+}
+
+// WithRand replaces the source of the gap of a batch. Tests use it.
+func (s *Service) WithRand(f func(n int64) int64) *Service {
+	s.rnd = f
 	return s
 }
 
@@ -255,62 +266,21 @@ func (s *Service) Enqueue(ctx context.Context, r Row) (Row, error) {
 // EnqueueTx is Enqueue with a caller write in the same transaction. The
 // write runs first; an error from it rolls back both.
 func (s *Service) EnqueueTx(ctx context.Context, write func(tx *sql.Tx, r Row) error, r Row) (Row, error) {
-	if r.ID == "" {
-		r.ID = ulid.Make().String()
-	}
-	if r.MaxAttempts <= 0 {
-		if _, p, ok := s.sender(r.Kind); ok && p.Attempts > 0 {
-			r.MaxAttempts = p.Attempts
-		} else {
-			r.MaxAttempts = defaultMax
-		}
-	}
-	r.Status = StatusPending
-	r.CreatedAt = s.now().UTC()
-	r.Revision = 1
-	env, _ := json.Marshal(nonNilEnv(r.Env))
-	var route any
-	if r.Route != nil {
-		b, _ := json.Marshal(r.Route)
-		route = string(b)
-	}
-	var routeStep any
-	if r.RouteStep != nil {
-		routeStep = *r.RouteStep
-	}
-	var place any
-	if r.Place != nil {
-		b, _ := json.Marshal(r.Place)
-		place = string(b)
-	}
-	inserted := false
+	r = s.prepare(r)
 	err := s.commit(ctx, func(tx *sql.Tx) (Row, string, error) {
 		if write != nil {
 			if err := write(tx, r); err != nil {
 				return Row{}, "", err
 			}
 		}
-		res, err := tx.ExecContext(ctx, `
-INSERT INTO outbox (id, kind, purpose, workspace_id, instance, room, thread, recipients, subject, body,
-  parts, env_json, conversation_id, run_id, inbox_id, email_row_id, dedupe_key, route_step, route_json,
-  status, hold_reason, attempts, max_attempts, created_at, revision, agent, place_json)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,1,?,?)
-ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
-			r.ID, string(r.Kind), string(r.Purpose), r.WorkspaceID, r.Instance, r.Room, r.Thread,
-			r.Recipients, r.Subject, r.Body, store.NullStr(string(r.Parts)), string(env), store.NullStr(r.ConversationID), store.NullStr(r.RunID),
-			store.NullStr(r.InboxID), store.NullStr(r.EmailRowID), store.NullStr(r.DedupeKey),
-			routeStep, route, string(StatusPending), r.HoldReason, r.MaxAttempts, fmtTS(r.CreatedAt), r.Agent, place)
+		inserted, err := s.insertRow(ctx, tx, r)
 		if err != nil {
-			return Row{}, "", fmt.Errorf("outbox insert: %w", err)
+			return Row{}, "", err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
+		if !inserted {
 			return Row{}, "", errNoChange
 		}
-		inserted = true
-		if r.HoldReason != "" {
-			return r, "outbox.held", nil
-		}
-		return r, "outbox.queued", nil
+		return r, r.queuedTopic(), nil
 	})
 	if errors.Is(err, errNoChange) {
 		return s.byDedupe(ctx, r.DedupeKey)
@@ -318,14 +288,73 @@ ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
 	if err != nil {
 		return Row{}, err
 	}
-	if inserted {
-		topic := "outbox.queued"
-		if r.HoldReason != "" {
-			topic = "outbox.held"
-		}
-		s.log.InfoContext(ctx, topic, "row", r.ID, "kind", r.Kind, "purpose", r.Purpose)
-	}
+	s.log.InfoContext(ctx, r.queuedTopic(), "row", r.ID, "kind", r.Kind, "purpose", r.Purpose)
 	return s.Get(ctx, r.ID)
+}
+
+// EnqueueBatch writes rows as one batch in one transaction and returns the
+// batch id and the rows in order. Only the head of a batch is due: the
+// lowest row that is pending or sending. It waits for its gap after the
+// last send of the batch and for the window. A row with a DedupeKey that
+// exists is not written again: its stored row comes back in its place.
+func (s *Service) EnqueueBatch(ctx context.Context, p Pace, rows []Row) (string, []Row, error) {
+	if len(rows) == 0 {
+		return "", nil, errors.New("outbox batch has no rows")
+	}
+	now := s.now().UTC()
+	batchID := ulid.Make().String()
+	var window any
+	if p.Window != nil {
+		b, _ := json.Marshal(p.Window.spec())
+		window = string(b)
+	}
+	out, queued := make([]Row, len(rows)), []Row{}
+	err := s.commit(ctx, func(tx *sql.Tx) (Row, string, error) {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO outbox_batches (id, workspace_id, gap_min_ms, gap_max_ms, window_json, created_at) VALUES (?,?,?,?,?,?)`,
+			batchID, rows[0].WorkspaceID, p.GapMin.Milliseconds(), p.GapMax.Milliseconds(), window, fmtTS(now)); err != nil {
+			return Row{}, "", fmt.Errorf("outbox batch insert: %w", err)
+		}
+		const stored = `SELECT ` + rowCols + ` FROM outbox WHERE `
+		for i := range rows {
+			r := s.prepare(rows[i])
+			r.BatchID = batchID
+			if i == 0 {
+				if p.Window != nil {
+					at := p.Window.Next(now)
+					r.NextAttemptAt = &at
+				}
+			} else {
+				r.GapMS = p.Gap(s.rnd).Milliseconds()
+			}
+			inserted, err := s.insertRow(ctx, tx, r)
+			if err != nil {
+				return Row{}, "", err
+			}
+			if inserted {
+				out[i], err = scanRow(tx.QueryRowContext(ctx, stored+`id=?`, r.ID))
+			} else {
+				out[i], err = scanRow(tx.QueryRowContext(ctx, stored+`dedupe_key=?`, r.DedupeKey))
+			}
+			if err != nil {
+				return Row{}, "", err
+			}
+			if inserted {
+				queued = append(queued, out[i])
+				if _, err := store.AppendInTx(tx, frame(out[i], out[i].queuedTopic())); err != nil {
+					return Row{}, "", err
+				}
+			}
+		}
+		return Row{}, "", nil // each new row appended its frame
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	for _, r := range queued {
+		s.log.InfoContext(ctx, r.queuedTopic(), "row", r.ID, "batch", batchID, "kind", r.Kind, "purpose", r.Purpose)
+	}
+	return batchID, out, nil
 }
 
 // SendDue releases stale claims, then claims and delivers up to 20 due
@@ -479,6 +508,7 @@ func (s *Service) List(ctx context.Context, f Filter) ([]Row, string, error) {
 	add(` AND conversation_id=?`, f.ConversationID)
 	add(` AND inbox_id=?`, f.InboxID)
 	add(` AND agent=?`, f.Agent)
+	add(` AND batch_id=?`, f.Batch)
 	if f.Oldest {
 		add(` AND id > ?`, f.Cursor)
 	} else {
@@ -532,12 +562,17 @@ func (s *Service) List(ctx context.Context, f Filter) ([]Row, string, error) {
 	return out, next, nil
 }
 
-// Prune deletes sent and canceled rows older than 30 days.
+// Prune deletes sent and canceled rows older than 30 days, and a batch
+// that has no row left.
 func (s *Service) Prune(ctx context.Context, now time.Time) error {
 	cutoff := fmtTS(now.Add(-retention))
 	if _, err := s.st.DB().ExecContext(ctx,
 		`DELETE FROM outbox WHERE status IN ('sent','canceled') AND created_at < ?`, cutoff); err != nil {
 		return fmt.Errorf("outbox prune: %w", err)
+	}
+	if _, err := s.st.DB().ExecContext(ctx,
+		`DELETE FROM outbox_batches WHERE NOT EXISTS (SELECT 1 FROM outbox WHERE batch_id = outbox_batches.id)`); err != nil {
+		return fmt.Errorf("outbox prune batches: %w", err)
 	}
 	return nil
 }
@@ -545,8 +580,17 @@ func (s *Service) Prune(ctx context.Context, now time.Time) error {
 // errNoChange stops a write that changed no row, so no frame goes out.
 var errNoChange = errors.New("outbox row unchanged")
 
-// attempt claims one pending due row, delivers it, and marks the result.
+// attempt claims one pending due row, delivers it, and marks the result. A
+// row of a batch must be the head of its batch and must have waited for
+// its gap and its window.
 func (s *Service) attempt(ctx context.Context, id string, now time.Time) (Row, error) {
+	due, err := s.batchDue(ctx, id, now)
+	if err != nil {
+		return Row{}, err
+	}
+	if !due {
+		return Row{}, errNoChange
+	}
 	res, err := s.st.DB().ExecContext(ctx,
 		`UPDATE outbox SET status='sending', claimed_at=? WHERE id=? AND status='pending' AND hold_reason<>'`+HoldNotInContacts+`'`, fmtTS(now), id)
 	if err != nil {
@@ -605,6 +649,9 @@ UPDATE outbox SET status='pending', hold_reason=?, claimed_at=NULL, next_attempt
 WHERE id=?`, h.Reason, truncate(h.Error()), r.ID); err != nil {
 			return Row{}, "", err
 		}
+		if err := s.stampBatch(ctx, tx, r); err != nil {
+			return Row{}, "", err
+		}
 		row, err := scanRow(tx.QueryRowContext(ctx, `SELECT `+rowCols+` FROM outbox WHERE id=?`, r.ID))
 		out = row
 		return row, "outbox.queued", err
@@ -648,6 +695,63 @@ func (s *Service) LaterSent(ctx context.Context, r Row) (bool, error) {
 	return true, nil
 }
 
+// prepare fills the fields of a new row that the caller leaves out.
+func (s *Service) prepare(r Row) Row {
+	if r.ID == "" {
+		r.ID = ulid.Make().String()
+	}
+	if r.MaxAttempts <= 0 {
+		if _, p, ok := s.sender(r.Kind); ok && p.Attempts > 0 {
+			r.MaxAttempts = p.Attempts
+		} else {
+			r.MaxAttempts = defaultMax
+		}
+	}
+	r.Status, r.NextAttemptAt = StatusPending, nil
+	r.CreatedAt, r.Revision = s.now().UTC(), 1
+	return r
+}
+
+// insertRow writes one new row. It gives false when a row with the same
+// DedupeKey is in the store.
+func (s *Service) insertRow(ctx context.Context, tx *sql.Tx, r Row) (bool, error) {
+	env, _ := json.Marshal(nonNilEnv(r.Env))
+	var route any
+	if r.Route != nil {
+		b, _ := json.Marshal(r.Route)
+		route = string(b)
+	}
+	var routeStep any
+	if r.RouteStep != nil {
+		routeStep = *r.RouteStep
+	}
+	var place any
+	if r.Place != nil {
+		b, _ := json.Marshal(r.Place)
+		place = string(b)
+	}
+	var next any
+	if r.NextAttemptAt != nil {
+		next = fmtTS(*r.NextAttemptAt)
+	}
+	res, err := tx.ExecContext(ctx, `
+INSERT INTO outbox (id, kind, purpose, workspace_id, instance, room, thread, recipients, subject, body,
+  parts, env_json, conversation_id, run_id, inbox_id, email_row_id, dedupe_key, route_step, route_json,
+  status, hold_reason, attempts, max_attempts, created_at, revision, agent, place_json, batch_id, gap_ms, next_attempt_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,1,?,?,?,?,?)
+ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
+		r.ID, string(r.Kind), string(r.Purpose), r.WorkspaceID, r.Instance, r.Room, r.Thread,
+		r.Recipients, r.Subject, r.Body, store.NullStr(string(r.Parts)), string(env), store.NullStr(r.ConversationID), store.NullStr(r.RunID),
+		store.NullStr(r.InboxID), store.NullStr(r.EmailRowID), store.NullStr(r.DedupeKey),
+		routeStep, route, string(StatusPending), r.HoldReason, r.MaxAttempts, fmtTS(r.CreatedAt), r.Agent, place,
+		store.NullStr(r.BatchID), r.GapMS, next)
+	if err != nil {
+		return false, fmt.Errorf("outbox insert: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
 func (s *Service) markCanceled(ctx context.Context, r Row, reason string) (Row, error) {
 	var out Row
 	err := s.commit(ctx, func(tx *sql.Tx) (Row, string, error) {
@@ -676,6 +780,9 @@ UPDATE outbox SET status='sent', sent_at=?, body=NULL, parts=NULL, env_json='{}'
 WHERE id=?`, fmtTS(s.now()), r.ID); err != nil {
 			return Row{}, "", err
 		}
+		if err := s.stampBatch(ctx, tx, r); err != nil {
+			return Row{}, "", err
+		}
 		row, err := scanRow(tx.QueryRowContext(ctx, `SELECT `+rowCols+` FROM outbox WHERE id=?`, r.ID))
 		out = row
 		return row, "outbox.sent", err
@@ -696,6 +803,9 @@ UPDATE outbox SET status='pending', attempts=?, next_attempt_at=?, claimed_at=NU
 WHERE id=?`, attempts, fmtTS(next), truncate(msg), r.ID); err != nil {
 			return Row{}, "", err
 		}
+		if err := s.stampBatch(ctx, tx, r); err != nil {
+			return Row{}, "", err
+		}
 		row, err := scanRow(tx.QueryRowContext(ctx, `SELECT `+rowCols+` FROM outbox WHERE id=?`, r.ID))
 		out = row
 		return row, "outbox.queued", err
@@ -713,6 +823,9 @@ func (s *Service) markFailed(ctx context.Context, r Row, attempts int, msg strin
 UPDATE outbox SET status='failed', attempts=?, next_attempt_at=NULL, claimed_at=NULL,
   error_message=?, revision=revision+1
 WHERE id=?`, attempts, truncate(msg), r.ID); err != nil {
+			return Row{}, "", err
+		}
+		if err := s.stampBatch(ctx, tx, r); err != nil {
 			return Row{}, "", err
 		}
 		row, err := scanRow(tx.QueryRowContext(ctx, `SELECT `+rowCols+` FROM outbox WHERE id=?`, r.ID))
@@ -764,7 +877,8 @@ func (s *Service) changed(ctx context.Context, r Row) {
 }
 
 // commit runs one row write and its bus frame in one transaction. write
-// returns the row after the change and the topic of the frame.
+// returns the row after the change and the topic of the frame. An empty
+// topic means that the write appended the frames of several rows.
 func (s *Service) commit(ctx context.Context, write func(tx *sql.Tx) (Row, string, error)) error {
 	s.st.LockBus()
 	defer s.st.UnlockBus()
@@ -773,6 +887,9 @@ func (s *Service) commit(ctx context.Context, write func(tx *sql.Tx) (Row, strin
 		if err != nil {
 			return err
 		}
+		if topic == "" {
+			return nil
+		}
 		_, err = store.AppendInTx(tx, frame(r, topic))
 		return err
 	})
@@ -780,6 +897,15 @@ func (s *Service) commit(ctx context.Context, write func(tx *sql.Tx) (Row, strin
 		s.st.NotifyBus()
 	}
 	return err
+}
+
+// queuedTopic is the frame of a row that enters the queue: held for a row
+// that waits for a person, queued for the others.
+func (r Row) queuedTopic() string {
+	if r.HoldReason != "" {
+		return "outbox.held"
+	}
+	return "outbox.queued"
 }
 
 // frame is the thin bus frame of one row change.
@@ -826,10 +952,15 @@ func (s *Service) releaseStale(ctx context.Context, now time.Time) error {
 	return nil
 }
 
+// dueIDs lists the rows that can go out at now: pending, with no hold, and
+// with no next attempt in the future. A row of a batch is due only as the
+// head of its batch, so the rows of a batch go out one at a time, in order.
 func (s *Service) dueIDs(ctx context.Context, now time.Time) ([]string, error) {
 	rows, err := s.st.DB().QueryContext(ctx, `
 SELECT id FROM outbox
 WHERE status='pending' AND hold_reason='' AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+  AND (batch_id IS NULL OR id = (SELECT MIN(b.id) FROM outbox b
+    WHERE b.batch_id = outbox.batch_id AND b.status IN ('pending','sending')))
 ORDER BY id LIMIT ?`, fmtTS(now), dueBatch)
 	if err != nil {
 		return nil, fmt.Errorf("outbox due: %w", err)
@@ -846,6 +977,75 @@ ORDER BY id LIMIT ?`, fmtTS(now), dueBatch)
 	return ids, rows.Err()
 }
 
+// batchDue reports if a row can go out at now. A row with no batch can. A
+// row of a batch must be the head of its batch, and must wait for its gap
+// after the last send of the batch and for the window of the batch. The
+// wait sets next_attempt_at on the row, so the row shows the time.
+func (s *Service) batchDue(ctx context.Context, id string, now time.Time) (bool, error) {
+	var batch, created string
+	var gap int64
+	var window, last sql.NullString
+	var head sql.NullBool
+	err := s.st.DB().QueryRowContext(ctx, `
+SELECT COALESCE(o.batch_id,''), o.gap_ms, o.created_at, x.window_json, x.last_at,
+  (SELECT MIN(b.id) FROM outbox b WHERE b.batch_id = o.batch_id AND b.status IN ('pending','sending')) = o.id
+FROM outbox o LEFT JOIN outbox_batches x ON x.id = o.batch_id WHERE o.id=?`, id).
+		Scan(&batch, &gap, &created, &window, &last, &head)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("outbox batch due: %w", err)
+	}
+	if batch == "" {
+		return true, nil
+	}
+	if !head.Valid || !head.Bool {
+		return false, nil
+	}
+	notBefore := store.ParseTS(created)
+	if last.Valid {
+		if after := store.ParseTS(last.String).Add(time.Duration(gap) * time.Millisecond); after.After(notBefore) {
+			notBefore = after
+		}
+	}
+	if w, ok := storedWindow(window.String); ok {
+		notBefore = w.Next(notBefore)
+	}
+	if !now.Before(notBefore) {
+		return true, nil
+	}
+	at := fmtTS(notBefore)
+	err = s.commit(ctx, func(tx *sql.Tx) (Row, string, error) {
+		res, err := tx.ExecContext(ctx, `UPDATE outbox SET next_attempt_at=?, revision=revision+1
+WHERE id=? AND status='pending' AND COALESCE(next_attempt_at,'')<>?`, at, id, at)
+		if err != nil {
+			return Row{}, "", err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return Row{}, "", errNoChange
+		}
+		row, err := scanRow(tx.QueryRowContext(ctx, `SELECT `+rowCols+` FROM outbox WHERE id=?`, id))
+		return row, "outbox.queued", err
+	})
+	if errors.Is(err, errNoChange) {
+		return false, nil
+	}
+	return false, err
+}
+
+// stampBatch sets the time of the last send of the batch of the row. The
+// next head waits for its gap from this time.
+func (s *Service) stampBatch(ctx context.Context, tx *sql.Tx, r Row) error {
+	if r.BatchID == "" {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE outbox_batches SET last_at=? WHERE id=?`, fmtTS(s.now()), r.BatchID); err != nil {
+		return fmt.Errorf("outbox batch last_at: %w", err)
+	}
+	return nil
+}
+
 func (s *Service) byDedupe(ctx context.Context, key string) (Row, error) {
 	r, err := scanRow(s.st.DB().QueryRowContext(ctx, `SELECT `+rowCols+` FROM outbox WHERE dedupe_key=?`, key))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -858,7 +1058,7 @@ const rowCols = `id, kind, purpose, workspace_id, instance, room, thread, recipi
 COALESCE(conversation_id,''), COALESCE(run_id,''), COALESCE(inbox_id,''), COALESCE(email_row_id,''),
 COALESCE(dedupe_key,''), route_step, COALESCE(route_json,''), status, hold_reason, attempts, max_attempts,
 COALESCE(next_attempt_at,''), COALESCE(claimed_at,''), COALESCE(error_message,''), created_at,
-COALESCE(sent_at,''), revision, agent, COALESCE(place_json,'')`
+COALESCE(sent_at,''), revision, agent, COALESCE(place_json,''), COALESCE(batch_id,''), gap_ms`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -869,7 +1069,7 @@ func scanRow(sc scanner) (Row, error) {
 	if err := sc.Scan(&r.ID, &kind, &purpose, &r.WorkspaceID, &r.Instance, &r.Room, &r.Thread,
 		&r.Recipients, &r.Subject, &r.Body, &parts, &env, &r.ConversationID, &r.RunID, &r.InboxID, &r.EmailRowID,
 		&r.DedupeKey, &step, &route, &status, &r.HoldReason, &r.Attempts, &r.MaxAttempts, &next, &claimed, &r.ErrorMessage,
-		&created, &sent, &r.Revision, &r.Agent, &place); err != nil {
+		&created, &sent, &r.Revision, &r.Agent, &place, &r.BatchID, &r.GapMS); err != nil {
 		return Row{}, err
 	}
 	if place != "" {

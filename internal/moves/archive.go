@@ -146,6 +146,7 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 	{name: "dataset_versions", where: inArtifact},
 	{name: "dataset_files", where: inArtifact},
 	{name: "uploads", where: byWS},
+	{name: "outbox_batches", where: byWS},
 	{name: "outbox", where: byWS, clear: map[string]any{"claimed_at": nil}},
 	{name: "email_addresses", where: byWS},
 	{name: "email_messages", where: byWS},

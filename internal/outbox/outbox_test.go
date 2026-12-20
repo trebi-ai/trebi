@@ -2,14 +2,18 @@ package outbox_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 // scripted fails each Deliver with the next error of errs, then succeeds.
@@ -39,6 +43,51 @@ func (s *scripted) Changed(_ context.Context, r outbox.Row) {
 }
 
 var policy = outbox.Policy{Base: 5 * time.Second, Max: 20 * time.Second, Attempts: 3} //nolint:gochecknoglobals // test constant
+
+// tuesday is 09:00 on a Tuesday in São Paulo: inside the work window.
+var tuesday = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) //nolint:gochecknoglobals // test constant
+
+// clock is a clock that the test moves by hand.
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) at() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *clock) set(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = t
+}
+
+// gate is a sender that holds each call until the test closes release.
+type gate struct {
+	mu      sync.Mutex
+	calls   int
+	release chan struct{}
+}
+
+func (g *gate) Deliver(ctx context.Context, _ outbox.Row) error {
+	g.mu.Lock()
+	g.calls++
+	g.mu.Unlock()
+	select {
+	case <-g.release:
+	case <-ctx.Done():
+	}
+	return nil
+}
+
+func (g *gate) sent() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.calls
+}
 
 func TestPolicyBackoff(t *testing.T) {
 	t.Parallel()
@@ -289,39 +338,6 @@ func TestPrune(t *testing.T) {
 	}
 }
 
-func newService(t *testing.T, snd *scripted) (*outbox.Service, *store.Store) {
-	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "o.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	ob := outbox.New(st)
-	ob.Register(outbox.KindChannel, snd, policy)
-	return ob, st
-}
-
-func enqueue(t *testing.T, ob *outbox.Service, dedupe string) outbox.Row {
-	t.Helper()
-	r, err := ob.Enqueue(t.Context(), outbox.Row{
-		Kind: outbox.KindChannel, Purpose: outbox.PurposeReply, WorkspaceID: "ws1",
-		Instance: "telegram", Room: "chat1", Body: "hello", DedupeKey: dedupe,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r
-}
-
-func topics(t *testing.T, st *store.Store, topic string) int {
-	t.Helper()
-	got, err := st.ListBusWith(t.Context(), store.ListBusOpts{Topics: []string{topic}, Limit: 100})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return len(got)
-}
-
 // TestAttemptCanceled: a Canceled result cancels the row with its reason,
 // counts no attempt, and emits outbox.canceled.
 func TestAttemptCanceled(t *testing.T) {
@@ -509,18 +525,6 @@ func TestHeldCancelExpire(t *testing.T) {
 	}
 }
 
-func enqueueHeld(t *testing.T, ob *outbox.Service) outbox.Row {
-	t.Helper()
-	r, err := ob.Enqueue(t.Context(), outbox.Row{
-		Kind: outbox.KindChannel, Purpose: outbox.PurposeReply, WorkspaceID: "ws1",
-		Instance: "email", Room: "chat1", Body: "hello", HoldReason: outbox.HoldNotInContacts,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r
-}
-
 // TestHeldAgentAndPlace: the agent and the room snapshot survive a round
 // trip. The agent filter, CountHeld, and Oldest read them.
 func TestHeldAgentAndPlace(t *testing.T) {
@@ -562,5 +566,454 @@ func TestHeldAgentAndPlace(t *testing.T) {
 	plain := enqueueHeld(t, ob)
 	if r, _ := ob.Get(ctx, plain.ID); r.Place != nil || r.Agent != "" {
 		t.Fatalf("plain row = %+v", r)
+	}
+}
+
+// TestEnqueueBatchOrderAndFirstDue: the rows of a batch are in order, each
+// row after the first carries a gap, and only the first is due.
+func TestEnqueueBatchOrderAndFirstDue(t *testing.T) {
+	t.Parallel()
+	snd := &scripted{}
+	ob, st := newService(t, snd)
+	c := &clock{now: tuesday}
+	ob.WithClock(c.at).WithRand(half)
+	pace := weekPace(t)
+	batchID, rows := enqueueBatch(t, ob, pace, "m1", "m2", "m3")
+	if len(rows) != 3 || topics(t, st, "outbox.queued") != 3 {
+		t.Fatalf("%d rows and %d queued frames; want 3 rows with one frame each", len(rows), topics(t, st, "outbox.queued"))
+	}
+	for i, r := range rows {
+		wantGap := int64(60_000)
+		if i == 0 {
+			wantGap = 0
+		}
+		if r.BatchID != batchID || r.GapMS != wantGap || r.Body != "m"+strconv.Itoa(i+1) || r.Status != outbox.StatusPending {
+			t.Fatalf("row %d = %+v, want gap %d in batch %s", i, r, wantGap, batchID)
+		}
+	}
+	if want := pace.Window.Next(tuesday); rows[0].NextAttemptAt == nil || !rows[0].NextAttemptAt.Equal(want) {
+		t.Fatalf("the first row is due at %v, want %v", rows[0].NextAttemptAt, want)
+	}
+	if rows[1].NextAttemptAt != nil || rows[2].NextAttemptAt != nil {
+		t.Fatalf("the rows after the first have no time yet: %v %v", rows[1].NextAttemptAt, rows[2].NextAttemptAt)
+	}
+	var gapMin, gapMax int
+	var workspace, window string
+	if err := st.DB().QueryRowContext(t.Context(), `SELECT gap_min_ms, gap_max_ms, workspace_id, COALESCE(window_json,'') FROM outbox_batches WHERE id=?`, batchID).
+		Scan(&gapMin, &gapMax, &workspace, &window); err != nil || gapMin != 30000 || gapMax != 90000 || workspace != "ws1" ||
+		window != `{"days":["mon","tue","wed","thu","fri"],"from":"08:00","to":"18:00","time_zone":"America/Sao_Paulo"}` {
+		t.Fatalf("the batch keeps the pace: %d %d %q %s (err %v)", gapMin, gapMax, workspace, window, err)
+	}
+
+	// Only the first row is due.
+	sendDue(t, ob, c)
+	if snd.calls != 1 || getRow(t, ob, rows[0].ID).Status != outbox.StatusSent ||
+		getRow(t, ob, rows[1].ID).Status != outbox.StatusPending || getRow(t, ob, rows[2].ID).Status != outbox.StatusPending {
+		t.Fatalf("calls %d: want only the first row sent", snd.calls)
+	}
+	// The send of the head is the last send of the batch. The next head waits one gap after it.
+	if at := lastAt(t, st, batchID); !at.Valid || !store.ParseTS(at.String).Equal(tuesday) {
+		t.Fatalf("last_at = %v, want the time of the send", at)
+	}
+	sendDue(t, ob, c)
+	second := getRow(t, ob, rows[1].ID)
+	if snd.calls != 1 || second.Status != outbox.StatusPending || second.NextAttemptAt == nil || !second.NextAttemptAt.Equal(tuesday.Add(time.Minute)) {
+		t.Fatalf("at the time of the send: calls %d, second row due at %v; want no send and the time one gap later", snd.calls, second.NextAttemptAt)
+	}
+	if _, _, err := ob.EnqueueBatch(t.Context(), pace, nil); err == nil {
+		t.Fatal("a batch with no row is an error")
+	}
+}
+
+// TestBatchGap: the row after a send waits for its gap from that send.
+func TestBatchGap(t *testing.T) {
+	t.Parallel()
+	snd := &scripted{}
+	ob, _ := newService(t, snd)
+	c := &clock{now: tuesday}
+	ob.WithClock(c.at).WithRand(half)
+	_, rows := enqueueBatch(t, ob, gapPace(t), "m1", "m2")
+
+	sendDue(t, ob, c)
+	if snd.calls != 1 || getRow(t, ob, rows[0].ID).Status != outbox.StatusSent {
+		t.Fatalf("calls %d: want the first row sent", snd.calls)
+	}
+	c.set(tuesday.Add(time.Minute - time.Second))
+	sendDue(t, ob, c)
+	second := getRow(t, ob, rows[1].ID)
+	if snd.calls != 1 || second.Status != outbox.StatusPending || second.NextAttemptAt == nil || !second.NextAttemptAt.Equal(tuesday.Add(time.Minute)) {
+		t.Fatalf("at +59 s: calls %d, second row %+v; want no send and the time at +60 s", snd.calls, second)
+	}
+	c.set(tuesday.Add(time.Minute))
+	sendDue(t, ob, c)
+	if snd.calls != 2 || getRow(t, ob, rows[1].ID).Status != outbox.StatusSent {
+		t.Fatalf("at +60 s: calls %d, second row %+v; want it sent", snd.calls, getRow(t, ob, rows[1].ID))
+	}
+}
+
+// TestBatchOneAtATime: while the head sends, the second row of the batch
+// is not claimed, and "send now" on it keeps it pending.
+func TestBatchOneAtATime(t *testing.T) {
+	t.Parallel()
+	snd := &gate{release: make(chan struct{})}
+	ob, _ := newService(t, snd)
+	c := &clock{now: tuesday}
+	ob.WithClock(c.at)
+	pace, err := (outbox.PaceSpec{GapMin: "0s"}).Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	batchID, rows := enqueueBatch(t, ob, pace, "m1", "m2")
+	ctx := t.Context()
+	done := make(chan error, 1)
+	go func() { done <- ob.SendDue(ctx, tuesday) }()
+	waittest.Until(t, "the head is sending", func() bool { return getRow(t, ob, rows[0].ID).Status == outbox.StatusSending })
+
+	if err := ob.SendDue(ctx, tuesday); err != nil {
+		t.Fatal(err)
+	}
+	second, err := ob.SendNow(ctx, rows[1].ID)
+	if snd.sent() != 1 || err != nil || second.Status != outbox.StatusPending || second.BatchID != batchID {
+		t.Fatalf("while the head sends: calls %d, second row %+v (err %v); want 1 call and the row pending", snd.sent(), second, err)
+	}
+	close(snd.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	sendDue(t, ob, c)
+	if snd.sent() != 2 || getRow(t, ob, rows[0].ID).Status != outbox.StatusSent || getRow(t, ob, rows[1].ID).Status != outbox.StatusSent {
+		t.Fatalf("after the head: calls %d; want the second row sent", snd.sent())
+	}
+}
+
+// TestBatchWindowDefers: a row of a batch goes out only inside the window.
+func TestBatchWindowDefers(t *testing.T) {
+	t.Parallel()
+	sao, err := time.LoadLocation("America/Sao_Paulo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(day, hour, min, sec int) time.Time { return time.Date(2026, 12, day, hour, min, sec, 0, sao) }
+
+	t.Run("outside the window", func(t *testing.T) {
+		t.Parallel()
+		snd := &scripted{}
+		ob, _ := newService(t, snd)
+		saturday := at(19, 12, 0, 0)
+		c := &clock{now: saturday}
+		ob.WithClock(c.at)
+		_, rows := enqueueBatch(t, ob, weekPace(t), "m1", "m2")
+		if first := getRow(t, ob, rows[0].ID); first.NextAttemptAt == nil || !first.NextAttemptAt.Equal(at(21, 8, 0, 0)) {
+			t.Fatalf("the first row is due at %v, want Monday 08:00", first.NextAttemptAt)
+		}
+		sendDue(t, ob, c)
+		if snd.calls != 0 || getRow(t, ob, rows[0].ID).Status != outbox.StatusPending {
+			t.Fatalf("on Saturday: calls %d; want no send", snd.calls)
+		}
+		c.set(at(21, 7, 59, 0))
+		sendDue(t, ob, c)
+		if snd.calls != 0 {
+			t.Fatalf("before the window: calls %d; want no send", snd.calls)
+		}
+		c.set(at(21, 8, 0, 0))
+		sendDue(t, ob, c)
+		if snd.calls != 1 || getRow(t, ob, rows[0].ID).Status != outbox.StatusSent {
+			t.Fatalf("at the start of the window: calls %d; want the first row sent", snd.calls)
+		}
+	})
+
+	t.Run("a gap past the end of the window", func(t *testing.T) {
+		t.Parallel()
+		snd := &scripted{}
+		ob, _ := newService(t, snd)
+		c := &clock{now: at(21, 17, 59, 30)} // Monday, 30 s before the window closes
+		ob.WithClock(c.at).WithRand(half)
+		_, rows := enqueueBatch(t, ob, weekPace(t), "m1", "m2")
+		sendDue(t, ob, c)
+		if snd.calls != 1 || getRow(t, ob, rows[0].ID).Status != outbox.StatusSent {
+			t.Fatalf("calls %d; want the first row sent inside the window", snd.calls)
+		}
+		// The gap of the second row ends after the window: it waits for the next one.
+		c.set(at(21, 18, 0, 31))
+		sendDue(t, ob, c)
+		second := getRow(t, ob, rows[1].ID)
+		if snd.calls != 1 || second.Status != outbox.StatusPending || second.NextAttemptAt == nil || !second.NextAttemptAt.Equal(at(22, 8, 0, 0)) {
+			t.Fatalf("after the window: calls %d, second row due at %v; want no send and Tuesday 08:00", snd.calls, second.NextAttemptAt)
+		}
+		c.set(at(22, 7, 59, 0))
+		sendDue(t, ob, c)
+		if snd.calls != 1 {
+			t.Fatalf("before the next window: calls %d; want no send", snd.calls)
+		}
+		c.set(at(22, 8, 0, 0))
+		sendDue(t, ob, c)
+		if snd.calls != 2 || getRow(t, ob, rows[1].ID).Status != outbox.StatusSent {
+			t.Fatalf("at the next window: calls %d; want the second row sent", snd.calls)
+		}
+	})
+}
+
+// TestBatchCancelHeadMovesOn: a canceled head sets no last send time. The
+// next row becomes the head and does not wait for the gap.
+func TestBatchCancelHeadMovesOn(t *testing.T) {
+	t.Parallel()
+	snd := &scripted{}
+	ob, st := newService(t, snd)
+	sao, err := time.LoadLocation("America/Sao_Paulo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &clock{now: time.Date(2026, 12, 19, 12, 0, 0, 0, sao)} // Saturday: the head waits for Monday
+	ob.WithClock(c.at).WithRand(half)
+	batchID, rows := enqueueBatch(t, ob, weekPace(t), "m1", "m2", "m3")
+
+	canceled, err := ob.Cancel(t.Context(), rows[0].ID)
+	if err != nil || canceled.Status != outbox.StatusCanceled {
+		t.Fatalf("cancel the head = %+v, %v", canceled, err)
+	}
+	if at := lastAt(t, st, batchID); at.Valid {
+		t.Fatalf("a cancel sets last_at %v; want no time", at)
+	}
+	c.set(time.Date(2026, 12, 21, 8, 0, 0, 0, sao))
+	sendDue(t, ob, c)
+	if snd.calls != 1 || getRow(t, ob, rows[1].ID).Status != outbox.StatusSent {
+		t.Fatalf("after the cancel: calls %d, second row %+v; want it sent with no wait for the gap", snd.calls, getRow(t, ob, rows[1].ID))
+	}
+	if at := lastAt(t, st, batchID); !at.Valid || !store.ParseTS(at.String).Equal(c.at()) {
+		t.Fatalf("last_at = %v, want the time of the send of the second row", at)
+	}
+	// The third row waits for its own gap after that send.
+	c.set(c.at().Add(time.Minute - time.Second))
+	sendDue(t, ob, c)
+	if snd.calls != 1 {
+		t.Fatalf("one gap minus one second after the send: calls %d; want 1", snd.calls)
+	}
+	c.set(c.at().Add(time.Second))
+	sendDue(t, ob, c)
+	if snd.calls != 2 || getRow(t, ob, rows[2].ID).Status != outbox.StatusSent {
+		t.Fatalf("one gap after the send: calls %d; want the third row sent", snd.calls)
+	}
+}
+
+// TestBatchFailedHeadMovesOn: a failed head counts as a send for the gap,
+// and the next row goes after the gap.
+func TestBatchFailedHeadMovesOn(t *testing.T) {
+	t.Parallel()
+	snd := &scripted{errs: []error{outbox.Permanent{Err: errors.New("no channel")}}}
+	ob, st := newService(t, snd)
+	c := &clock{now: tuesday}
+	ob.WithClock(c.at).WithRand(half)
+	batchID, rows := enqueueBatch(t, ob, gapPace(t), "m1", "m2")
+
+	sendDue(t, ob, c)
+	if first := getRow(t, ob, rows[0].ID); snd.calls != 1 || first.Status != outbox.StatusFailed || first.ErrorMessage != "no channel" {
+		t.Fatalf("calls %d, head %+v; want it failed on the first attempt", snd.calls, first)
+	}
+	if at := lastAt(t, st, batchID); !at.Valid || !store.ParseTS(at.String).Equal(tuesday) {
+		t.Fatalf("a failed attempt sets last_at %v; want the time of the attempt", at)
+	}
+	c.set(tuesday.Add(time.Minute - time.Second))
+	sendDue(t, ob, c)
+	if snd.calls != 1 {
+		t.Fatalf("at +59 s: calls %d; want 1: the next row waits for its gap", snd.calls)
+	}
+	c.set(tuesday.Add(time.Minute))
+	sendDue(t, ob, c)
+	if snd.calls != 2 || getRow(t, ob, rows[1].ID).Status != outbox.StatusSent {
+		t.Fatalf("at +60 s: calls %d, second row %+v; want it sent", snd.calls, getRow(t, ob, rows[1].ID))
+	}
+}
+
+// TestEnqueueBatchDedupe: a second batch with the same keys writes no row
+// and gives the stored rows. Prune deletes a batch that has no row.
+func TestEnqueueBatchDedupe(t *testing.T) {
+	t.Parallel()
+	snd := &scripted{}
+	ob, st := newService(t, snd)
+	ctx := t.Context()
+	pace := outbox.Pace{GapMin: time.Minute, GapMax: time.Minute}
+	first, rows := enqueueBatch(t, ob, pace, "m1", "m2")
+
+	second, again := enqueueBatch(t, ob, pace, "m1", "m2")
+	if second == first || len(again) != 2 {
+		t.Fatalf("second batch %q gives %d rows", second, len(again))
+	}
+	for i := range again {
+		if again[i].ID != rows[i].ID || again[i].BatchID != first {
+			t.Fatalf("row %d of the second batch = %+v, want the stored row %s of batch %s", i, again[i], rows[i].ID, first)
+		}
+	}
+	// One stored key and one new key: only the new key makes a row. The gap follows the place in the list.
+	third, mixed := enqueueBatch(t, ob, pace, "m2", "m3")
+	if len(mixed) != 2 || mixed[0].ID != rows[1].ID || mixed[0].BatchID != first || mixed[1].BatchID != third || mixed[1].GapMS != int64(time.Minute/time.Millisecond) {
+		t.Fatalf("the mixed batch = %+v", mixed)
+	}
+	var n int
+	if err := st.DB().QueryRowContext(ctx, `SELECT count(*) FROM outbox`).Scan(&n); err != nil || n != 3 || topics(t, st, "outbox.queued") != 3 {
+		t.Fatalf("%d rows and %d queued frames (err %v); want 3 new rows", n, topics(t, st, "outbox.queued"), err)
+	}
+	if err := ob.Prune(ctx, tuesday.Add(31*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	rs, err := st.DB().QueryContext(ctx, `SELECT id FROM outbox_batches ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rs.Next() {
+		var id string
+		if err := rs.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		left = append(left, id)
+	}
+	if err := rs.Close(); err != nil || !slices.Equal(left, []string{first, third}) {
+		t.Fatalf("batches after the prune = %v (err %v); want %v: the empty batch is gone", left, err, []string{first, third})
+	}
+}
+
+// TestListFilterBatch: the batch filter gives only the rows of one batch,
+// and the cursor pages them.
+func TestListFilterBatch(t *testing.T) {
+	t.Parallel()
+	ob, _ := newService(t, &scripted{})
+	ctx := t.Context()
+	a, aRows := enqueueBatch(t, ob, outbox.Pace{}, "a1", "a2", "a3")
+	b, _ := enqueueBatch(t, ob, outbox.Pace{}, "b1", "b2")
+	plain := enqueue(t, ob, "plain")
+	if plain.BatchID != "" {
+		t.Fatalf("a row alone has a batch: %+v", plain)
+	}
+	page, next, err := ob.List(ctx, outbox.Filter{Batch: a, Limit: 2})
+	if err != nil || len(page) != 2 || next == "" || page[0].ID != aRows[2].ID || page[1].ID != aRows[1].ID {
+		t.Fatalf("page 1 = %+v next %q err %v", page, next, err)
+	}
+	page, next, err = ob.List(ctx, outbox.Filter{Batch: a, Limit: 2, Cursor: next})
+	if err != nil || len(page) != 1 || next != "" || page[0].ID != aRows[0].ID {
+		t.Fatalf("page 2 = %+v next %q err %v", page, next, err)
+	}
+	if page, _, err = ob.List(ctx, outbox.Filter{Batch: b}); err != nil || len(page) != 2 || page[0].BatchID != b || page[1].BatchID != b {
+		t.Fatalf("batch b = %+v err %v", page, err)
+	}
+	if page, _, _ = ob.List(ctx, outbox.Filter{Batch: "no-such-batch"}); len(page) != 0 {
+		t.Fatalf("an unknown batch gives %+v", page)
+	}
+}
+
+func newService(t *testing.T, snd outbox.Sender) (*outbox.Service, *store.Store) {
+	t.Helper()
+	st, err := store.OpenPath(filepath.Join(t.TempDir(), "o.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ob := outbox.New(st)
+	ob.Register(outbox.KindChannel, snd, policy)
+	return ob, st
+}
+
+func enqueue(t *testing.T, ob *outbox.Service, dedupe string) outbox.Row {
+	t.Helper()
+	r, err := ob.Enqueue(t.Context(), outbox.Row{
+		Kind: outbox.KindChannel, Purpose: outbox.PurposeReply, WorkspaceID: "ws1",
+		Instance: "telegram", Room: "chat1", Body: "hello", DedupeKey: dedupe,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func topics(t *testing.T, st *store.Store, topic string) int {
+	t.Helper()
+	got, err := st.ListBusWith(t.Context(), store.ListBusOpts{Topics: []string{topic}, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(got)
+}
+
+func enqueueHeld(t *testing.T, ob *outbox.Service) outbox.Row {
+	t.Helper()
+	r, err := ob.Enqueue(t.Context(), outbox.Row{
+		Kind: outbox.KindChannel, Purpose: outbox.PurposeReply, WorkspaceID: "ws1",
+		Instance: "email", Room: "chat1", Body: "hello", HoldReason: outbox.HoldNotInContacts,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// half is a random source that always gives the middle: 60 s for 30 s to 90 s.
+func half(n int64) int64 { return n / 2 }
+
+// weekPace is the pace of the outreach job: a gap from 30 s to 90 s, and
+// the work window of São Paulo.
+func weekPace(t *testing.T) outbox.Pace {
+	t.Helper()
+	p, err := (outbox.PaceSpec{
+		GapMin: "30s", GapMax: "90s",
+		Window: &outbox.WindowSpec{Days: []string{"mon", "tue", "wed", "thu", "fri"}, From: "08:00", To: "18:00", TimeZone: "America/Sao_Paulo"},
+	}).Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// gapPace is a gap from 30 s to 90 s with no window.
+func gapPace(t *testing.T) outbox.Pace {
+	t.Helper()
+	p, err := (outbox.PaceSpec{GapMin: "30s", GapMax: "90s"}).Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// enqueueBatch writes one mail row for each key and returns the batch id
+// and the rows in order.
+func enqueueBatch(t *testing.T, ob *outbox.Service, p outbox.Pace, keys ...string) (string, []outbox.Row) {
+	t.Helper()
+	rows := make([]outbox.Row, len(keys))
+	for i, k := range keys {
+		rows[i] = outbox.Row{
+			Kind: outbox.KindChannel, Purpose: outbox.PurposeSend, WorkspaceID: "ws1",
+			Instance: "telegram", Room: "chat1", Body: k, DedupeKey: k,
+		}
+	}
+	id, out, err := ob.EnqueueBatch(t.Context(), p, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, out
+}
+
+func getRow(t *testing.T, ob *outbox.Service, id string) outbox.Row {
+	t.Helper()
+	r, err := ob.Get(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// lastAt is the time of the last send of a batch.
+func lastAt(t *testing.T, st *store.Store, batch string) sql.NullString {
+	t.Helper()
+	var at sql.NullString
+	if err := st.DB().QueryRowContext(t.Context(), `SELECT last_at FROM outbox_batches WHERE id=?`, batch).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+// sendDue runs one tick of the worker at the time of the clock.
+func sendDue(t *testing.T, ob *outbox.Service, c *clock) {
+	t.Helper()
+	if err := ob.SendDue(t.Context(), c.at()); err != nil {
+		t.Fatal(err)
 	}
 }

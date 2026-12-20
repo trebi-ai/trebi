@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 112
+const SchemaVersion = 113
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -546,6 +546,19 @@ func migrations() []string {
 			created_at  TEXT NOT NULL,
 			PRIMARY KEY (artifact_id, agent_id)
 		);`,
+		// 113: outbox batches. A batch is a group of outbox rows with one pace: a gap between two rows and a window. Only the head of a batch goes out. gap_ms on a row is the gap before that row; last_at on a batch is the time of its last send.
+		`CREATE TABLE outbox_batches (
+			id           TEXT PRIMARY KEY,
+			workspace_id TEXT NOT NULL DEFAULT '',
+			gap_min_ms   INTEGER NOT NULL,
+			gap_max_ms   INTEGER NOT NULL,
+			window_json  TEXT,
+			last_at      TEXT,
+			created_at   TEXT NOT NULL
+		);
+		ALTER TABLE outbox ADD COLUMN batch_id TEXT;
+		ALTER TABLE outbox ADD COLUMN gap_ms INTEGER NOT NULL DEFAULT 0;
+		CREATE INDEX outbox_batch ON outbox(batch_id, status) WHERE batch_id IS NOT NULL;`,
 	}
 }
 

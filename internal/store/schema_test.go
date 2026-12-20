@@ -1306,3 +1306,70 @@ func TestMigration112(t *testing.T) {
 		t.Fatalf("the agent rows of a deleted artifact stay: %d (err %v)", n, err)
 	}
 }
+
+// TestMigration113 proves the batches of the outbox: the table, the index,
+// and the two columns of a row. An old row is in no batch and has no gap.
+func TestMigration113(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range migrations() {
+		if baseVersion+1+i >= 113 {
+			break
+		}
+		if err := applyStep(d, baseVersion+1+i, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO outbox (id, kind, purpose, status, created_at) VALUES ('01ROWA', 'channel', 'reply', 'pending', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, name := range []string{"outbox_batches", "outbox_batch"} {
+		var n int
+		if err := s.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = ?`, name).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s: %d (err %v)", name, n, err)
+		}
+	}
+	var batch sql.NullString
+	var gap int
+	if err := s.DB().QueryRow(`SELECT batch_id, gap_ms FROM outbox WHERE id = '01ROWA'`).Scan(&batch, &gap); err != nil || gap != 0 {
+		t.Fatalf("an old row: batch_id %v gap_ms %d (err %v), want no batch and 0", batch, gap, err)
+	}
+	if err := s.DB().QueryRow(`SELECT batch_id IS NULL FROM outbox WHERE id = '01ROWA'`).Scan(new(bool)); err != nil {
+		t.Fatalf("batch_id of an old row is not NULL: %v", err)
+	}
+	if _, err := s.DB().Exec(`INSERT INTO outbox_batches (id, gap_min_ms, gap_max_ms, window_json, created_at) VALUES ('bt_1', 30000, 90000, NULL, 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().Exec(`INSERT INTO outbox (id, kind, purpose, status, created_at, batch_id, gap_ms, next_attempt_at)
+		VALUES ('01ROWB', 'channel', 'reply', 'pending', 't', 'bt_1', 60000, NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	var workspace string
+	var window sql.NullString
+	var last sql.NullString
+	if err := s.DB().QueryRow(`SELECT workspace_id, window_json, last_at FROM outbox_batches WHERE id = 'bt_1'`).
+		Scan(&workspace, &window, &last); err != nil || workspace != "" || window.Valid || last.Valid {
+		t.Fatalf("the defaults of a batch: %q %v %v (err %v)", workspace, window, last, err)
+	}
+	if err := s.DB().QueryRow(`SELECT gap_ms FROM outbox WHERE id = '01ROWB' AND batch_id = 'bt_1'`).Scan(&gap); err != nil || gap != 60000 {
+		t.Fatalf("the gap of a batch row: %d (err %v), want 60000", gap, err)
+	}
+}

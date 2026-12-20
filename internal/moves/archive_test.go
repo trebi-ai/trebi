@@ -110,6 +110,40 @@ func TestMoveKeepsTemplateOffers(t *testing.T) {
 	}
 }
 
+// TestMoveKeepsOutboxBatches: a batch moves with its workspace, with its
+// pace and the time of its last send. The rows of the batch move with it.
+func TestMoveKeepsOutboxBatches(t *testing.T) {
+	src, dst := openMoveStore(t), openMoveStore(t)
+	for _, q := range []string{
+		`INSERT INTO outbox_batches (id, workspace_id, gap_min_ms, gap_max_ms, window_json, last_at, created_at)
+		 VALUES ('bt_1', 'w1', 30000, 90000, '{"days":["mon"],"from":"08:00","to":"18:00","time_zone":"UTC"}', '2026-12-21T11:00:00.000Z', 't')`,
+		`INSERT INTO outbox_batches (id, workspace_id, gap_min_ms, gap_max_ms, created_at) VALUES ('bt_2', 'w2', 0, 0, 't')`,
+		`INSERT INTO outbox (id, kind, purpose, workspace_id, status, created_at, batch_id, gap_ms) VALUES ('01ROWA', 'channel', 'send', 'w1', 'pending', 't', 'bt_1', 60000)`,
+	} {
+		if _, err := src.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := copyTable(t, src, dst, "outbox_batches", "w1"); n != 1 {
+		t.Fatalf("moved %d batches, want 1", n)
+	}
+	var gapMin, gapMax int
+	var window, last string
+	if err := dst.DB().QueryRow(`SELECT gap_min_ms, gap_max_ms, COALESCE(window_json,''), COALESCE(last_at,'') FROM outbox_batches WHERE id = 'bt_1'`).
+		Scan(&gapMin, &gapMax, &window, &last); err != nil || gapMin != 30000 || gapMax != 90000 ||
+		window != `{"days":["mon"],"from":"08:00","to":"18:00","time_zone":"UTC"}` || last != "2026-12-21T11:00:00.000Z" {
+		t.Fatalf("the moved batch: %d %d %s %s (err %v)", gapMin, gapMax, window, last, err)
+	}
+	if n := copyTable(t, src, dst, "outbox", "w1"); n != 1 {
+		t.Fatalf("moved %d rows, want 1", n)
+	}
+	var batch string
+	var gap int
+	if err := dst.DB().QueryRow(`SELECT COALESCE(batch_id,''), gap_ms FROM outbox WHERE id = '01ROWA'`).Scan(&batch, &gap); err != nil || batch != "bt_1" || gap != 60000 {
+		t.Fatalf("the moved row: batch %q gap %d (err %v)", batch, gap, err)
+	}
+}
+
 func TestMoveSkipsInstalledTemplates(t *testing.T) {
 	ctx := context.Background()
 	src, dst := openMoveStore(t), openMoveStore(t)
