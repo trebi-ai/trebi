@@ -40,6 +40,7 @@ Open a request for the calling run, or add forms to its pending request. Only a 
     - `detail` (string, optional): one line under the button. Maximum 200 characters.
     - `default` (boolean, optional): the button that is selected first. At most one action; with none, the first action.
     - `call` (object, optional): for `review` only: the call that Trebi runs when the person picks the action. An action with no `call` runs nothing, for example "Discard".
+    - `pace` (object, optional): puts the calls of the action into one outbox batch, so they go out one at a time. `{"gap_min": "30s", "gap_max": "90s", "window": {"days": ["mon", "tue", "wed", "thu", "fri"], "from": "08:00", "to": "18:00", "time_zone": "America/Sao_Paulo"}}`. `gap_min` and `gap_max` are durations, and `gap_max` defaults to `gap_min`. `window` is optional: `days` are `mon` to `sun`, `from` and `to` are `HH:MM`, and `time_zone` is an IANA zone. With no `time_zone`, Trebi uses the time zone of the user. Give a pace to a batch of mails to people, so the sends do not look like spam.
   - `allow` (array, optional): narrow the decisions the person can give. A decision that the type does not support is refused. A form with `actions` must allow `approve` or `edit` (`review`), or `choose` (`choose`).
   - `report` (string, optional): an `.html` or `.md` file inside the run working dir. Trebi copies it at create time and shows it next to the form. Maximum 5 MiB.
 
@@ -52,7 +53,7 @@ Trebi checks each call at `create`: the connection, the access of the run to it,
 Person-only rule: only the person picks an action with `sends: true`. That answer from the assistant returns 403 `forbidden`; tell the user to pick it in Trebi. The other actions stay open to the assistant. A mail reply to a form with actions answers nothing: Trebi replies with the link of the request.
 
 ### get
-Read one request with its forms. A run token reads only the requests of its own job. After an answer that picked an action, the request has `actions_state`: `running` while a call is not final, then `done`. Each form with calls then has `results`: one object for each planned call, with `action`, `option` (`choose`), `connection`, `operation_label`, `recipients`, `status` (`planned`, `queued`, `done`, `failed`, `canceled`, or `refused`), `outbox_id` (once queued), `error` (on `failed`, `refused`, or `canceled`), and `output` (the JSON output of the call, at most 16 KiB). Each change of the results emits `request.results` on the bus.
+Read one request with its forms. A run token reads only the requests of its own job. After an answer that picked an action, the request has `actions_state`: `running` while a call is not final, then `done`. Each form with calls then has `results`: one object for each planned call, with `action`, `option` (`choose`), `connection`, `operation_label`, `recipients`, `status` (`planned`, `queued`, `done`, `failed`, `canceled`, or `refused`), `outbox_id` (once queued), `batch` (when the action has a pace: the id of its outbox batch), `error` (on `failed`, `refused`, or `canceled`), and `output` (the JSON output of the call, at most 16 KiB). Each change of the results emits `request.results` on the bus. `outbox` with action `list` and `batch` lists the rows of a batch with the time of the next one.
 - `id` (string, required): request id.
 
 ### list

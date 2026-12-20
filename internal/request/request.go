@@ -817,13 +817,15 @@ type RequestOption struct {
 
 // RequestAction is one button of a review form or a choose form. Call is the
 // call that Trebi runs when the person picks the action (a review form only).
-// An action with no call runs nothing.
+// An action with no call runs nothing. Pace is the pace of the batch of the
+// calls of the action, as raw JSON.
 type RequestAction struct {
 	ID      string       `json:"id"`
 	Label   string       `json:"label"`
 	Detail  string       `json:"detail,omitempty"`
 	Default bool         `json:"default,omitempty"`
 	Call    *RequestCall `json:"call,omitempty"`
+	Pace    any          `json:"pace,omitempty"`
 }
 
 // RequestCall is the operation call that an action binds. Thread is display

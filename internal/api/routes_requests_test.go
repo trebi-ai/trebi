@@ -21,6 +21,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/entitle"
+	"github.com/trebi-ai/trebi/internal/guides"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -671,5 +672,58 @@ func TestRequestActionsWire(t *testing.T) {
 	code, list, _ := doJSON(t, "GET", s.base+"/v1/requests?workspace="+s.wsID, nil)
 	if reqs, _ := list["requests"].([]any); code != 200 || len(reqs) != 0 {
 		t.Fatalf("a refused form left a request: %d %v", code, list)
+	}
+}
+
+// TestRequestGuideExamples proves that each forms file of the requests guide
+// is JSON that the create route takes. Each field passes the validation:
+// only the missing runner on this machine refuses the form. The pace of the
+// batch example reaches the validation on the path of the action.
+func TestRequestGuideExamples(t *testing.T) {
+	doc, err := guides.Get("requests")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newRequestStack(t)
+	_, token := s.launch(t)
+	defer s.endTurn(t)
+	create := func(form map[string]any) (int, map[string]any) {
+		code, body, _ := doJSONHeader(t, "POST", s.base+"/v1/requests", oneForm(form), token)
+		errBody, _ := body["error"].(map[string]any)
+		details, _ := errBody["details"].(map[string]any)
+		return code, map[string]any{"code": errCode(body), "field": details["field"], "message": errBody["message"]}
+	}
+	refusedByRunner := func(got map[string]any) bool {
+		return got["code"] == "validation" && got["field"] == "forms[0].actions" && strings.Contains(fmt.Sprint(got["message"]), "are not available on this machine")
+	}
+	blocks := regexp.MustCompile("(?s)```json\n(.*?)\n```").FindAllStringSubmatch(doc.Body, -1)
+	if len(blocks) != 2 {
+		t.Fatalf("the guide has %d forms files, want 2", len(blocks))
+	}
+	for _, b := range blocks {
+		var forms []map[string]any
+		if err := json.Unmarshal([]byte(b[1]), &forms); err != nil {
+			t.Fatalf("a forms file of the guide is not JSON: %v\n%s", err, b[1])
+		}
+		for _, form := range forms {
+			if code, got := create(form); code != 400 || !refusedByRunner(got) {
+				t.Fatalf("the form %q of the guide: %d %v", form["title"], code, got)
+			}
+			actions, _ := form["actions"].([]any)
+			if len(actions) == 0 {
+				continue
+			}
+			action, _ := actions[0].(map[string]any)
+			pace, _ := action["pace"].(map[string]any)
+			if pace == nil {
+				continue
+			}
+			// A bad gap in the pace of the first action is refused on the path of the pace.
+			pace["gap_min"] = "soon"
+			if code, got := create(form); code != 400 || got["code"] != "validation" || got["field"] != "forms[0].actions[0].pace" ||
+				!strings.Contains(fmt.Sprint(got["message"]), `gap_min: "soon" is not a duration`) {
+				t.Fatalf("a bad pace through the route: %d %v", code, got)
+			}
+		}
 	}
 }

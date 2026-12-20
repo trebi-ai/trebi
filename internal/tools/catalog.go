@@ -3280,7 +3280,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				{"forms": []any{map[string]any{
 					"type": "choose", "title": "Pick the mails to send", "multi": true,
 					"actions": []any{
-						map[string]any{"id": "send", "label": "Send now", "default": true},
+						map[string]any{"id": "send", "label": "Send now", "default": true,
+							"pace": map[string]any{"gap_min": "30s", "gap_max": "90s",
+								"window": map[string]any{"days": []string{"mon", "tue", "wed", "thu", "fri"}, "from": "08:00", "to": "18:00", "time_zone": "America/Sao_Paulo"}}},
 						map[string]any{"id": "draft", "label": "Save as drafts"},
 					},
 					"options": []any{map[string]any{
