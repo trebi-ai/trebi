@@ -2,18 +2,23 @@ package connectors_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
+	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 type fakeKit map[string]runs.Access
@@ -416,6 +421,339 @@ func TestHeldOperationJournal(t *testing.T) {
 	if n != 1 || dir != "out" || run != "run_1" || family != "agt_ellis" || ref != "ob_1" || text != "send to ana@example.com: See you at 9." {
 		t.Fatalf("rows = %d %s %s %s %s %q", n, dir, run, family, ref, text)
 	}
+}
+
+// personGate is a contact gate that gives one verdict to each send.
+type personGate struct {
+	decision contacts.Decision
+	senders  []workspaces.Sender
+}
+
+func (g *personGate) CheckSend(_ context.Context, _ string, who workspaces.Sender, targets []contacts.Target) (contacts.Policy, contacts.Verdict, error) {
+	g.senders = append(g.senders, who)
+	return contacts.Policy{Agent: "scout"}, contacts.Verdict{Decision: g.decision, Outside: targets}, nil
+}
+
+func (*personGate) RaiseHeld(context.Context, connectors.HeldSend) (string, error) {
+	return "in_1", nil
+}
+
+// settler keeps each person call that the operations settle.
+type settler struct{ calls []connectors.SettledCall }
+
+func (s *settler) CallSettled(_ context.Context, c connectors.SettledCall) {
+	s.calls = append(s.calls, c)
+}
+
+// TestCheckPerson proves what a person call checks: the operation, the
+// state, the access of the run, the input, and the contacts of the sender.
+// The ask state passes, and a recipient outside the contacts is only shown.
+func TestCheckPerson(t *testing.T) {
+	ctx := context.Background()
+	_, _, svc := openStack(t)
+	bin := filepath.Join(t.TempDir(), "fakeop")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '{}'\n"), 0o755); err != nil { //nolint:gosec // test program
+		t.Fatal(err)
+	}
+	in := &manifest.InputSchema{Type: "object", Properties: map[string]manifest.InputField{
+		"to": {Type: "array", Items: &manifest.InputField{Type: "string"}}, "text": {Type: "string"},
+	}, Required: []string{"to"}}
+	e := inline("mailer", func(m *manifest.Manifest) {
+		m.Title = "Mail"
+		m.Actions = &manifest.Actions{Operations: []manifest.Operation{
+			{Name: "send", Label: "Send", Default: manifest.OpAsk, Command: []string{bin, "send"}, Output: manifest.OutputJSON, Input: in,
+				Recipient: &manifest.Recipient{Fields: []string{"to"}, Kind: manifest.RecipientAddress}},
+			{Name: "search", Label: "Search", ReadOnly: true, Default: manifest.OpOn, Command: []string{bin, "search"}, Output: manifest.OutputJSON},
+		}}
+	})
+	if _, err := svc.Create(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	kit := fakeKit{"run_in": {Connectors: []string{"mailer"}}, "run_grant": {Trigger: "mailer"}}
+	mail := map[string]any{"to": []any{"ana@example.com"}, "text": "See you at 9."}
+	call := func(run string) connectors.PersonCall {
+		return connectors.PersonCall{Workspace: "w", RunID: run, Sender: workspaces.Sender{Kind: workspaces.SenderJob, Agent: "scout", Job: "scout/out"},
+			Connection: "mailer", Operation: "send", Input: mail, Key: "k1", Ref: json.RawMessage(`{"request":"r1"}`)}
+	}
+	for _, c := range []struct {
+		name    string
+		verdict contacts.Decision
+		change  func(*connectors.PersonCall)
+		check   func(*testing.T, connectors.PersonCheck, error)
+	}{
+		{"unknown op", contacts.DecisionSend, func(c *connectors.PersonCall) { c.Operation = "nope" },
+			func(t *testing.T, _ connectors.PersonCheck, err error) {
+				if !errors.Is(err, connectors.ErrNoOperation) {
+					t.Fatalf("err %v", err)
+				}
+			}},
+		{"state off", contacts.DecisionSend, func(c *connectors.PersonCall) { c.Operation = "search" },
+			func(t *testing.T, _ connectors.PersonCheck, err error) {
+				if !errors.Is(err, connectors.ErrOperationOff) || !strings.Contains(err.Error(), "the user can turn it on") {
+					t.Fatalf("err %v", err)
+				}
+			}},
+		{"state ask passes", contacts.DecisionSend, func(c *connectors.PersonCall) { c.RunID = "run_in" },
+			func(t *testing.T, got connectors.PersonCheck, err error) {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.ConnectionID != svc.IDOf("mailer") || got.ConnectionTitle != "Mail" || got.OperationLabel != "Send" ||
+					!reflect.DeepEqual(got.Recipients, []string{"ana@example.com"}) || !got.Sends || got.Outside != nil || got.Subject != "" {
+					t.Fatalf("check %+v", got)
+				}
+			}},
+		{"a read grant on a write", contacts.DecisionSend, func(c *connectors.PersonCall) { c.RunID = "run_grant" },
+			func(t *testing.T, _ connectors.PersonCheck, err error) {
+				var ge *connectors.GrantError
+				if !errors.As(err, &ge) || !errors.Is(err, connectors.ErrConnectorNotKit) || ge.Operation != "Send" {
+					t.Fatalf("err %v", err)
+				}
+			}},
+		{"the kit of the run", contacts.DecisionSend, func(c *connectors.PersonCall) { c.RunID = "run_in" },
+			func(t *testing.T, _ connectors.PersonCheck, err error) {
+				if err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{"a run out of the kit", contacts.DecisionSend, func(c *connectors.PersonCall) { c.RunID = "run_other" },
+			func(t *testing.T, _ connectors.PersonCheck, err error) {
+				if !errors.Is(err, connectors.ErrConnectorNotKit) {
+					t.Fatalf("err %v", err)
+				}
+			}},
+		{"a bad input", contacts.DecisionSend, func(c *connectors.PersonCall) { c.Input = map[string]any{"text": "Hi"} },
+			func(t *testing.T, _ connectors.PersonCheck, err error) {
+				var ie *manifest.InputError
+				if !errors.As(err, &ie) {
+					t.Fatalf("err %v", err)
+				}
+			}},
+		{"a contacts refuse", contacts.DecisionRefuse, func(*connectors.PersonCall) {},
+			func(t *testing.T, _ connectors.PersonCheck, err error) {
+				var re *connectors.RecipientError
+				if !errors.As(err, &re) || re.WorkspaceID != "w" || re.Caller.RunID != "" {
+					t.Fatalf("err %v", err)
+				}
+			}},
+		{"a contacts hold", contacts.DecisionHold, func(*connectors.PersonCall) {},
+			func(t *testing.T, got connectors.PersonCheck, err error) {
+				if err != nil || !reflect.DeepEqual(got.Outside, []string{"ana@example.com"}) || !got.Sends {
+					t.Fatalf("check %+v err %v", got, err)
+				}
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			gate := &personGate{decision: c.verdict}
+			ops := connectors.NewOperations(svc, kit, nil, gate, nil)
+			if c.name == "state off" {
+				if err := ops.SetState(ctx, "mailer", "search", manifest.OpOff); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pc := call("")
+			c.change(&pc)
+			got, err := ops.CheckPerson(ctx, pc)
+			c.check(t, got, err)
+			// The gate checks the contacts of the sender of the call.
+			if gate.senders != nil && (len(gate.senders) != 1 || gate.senders[0] != pc.Sender) {
+				t.Errorf("the gate got the senders %+v, want %+v", gate.senders, pc.Sender)
+			}
+		})
+	}
+}
+
+// TestQueuePersonRunsOnce proves that a person call is one outbox row that
+// the worker runs once with no approval: the settler gets the output, the
+// journal of the run records the call, and a repeat key gives the same row.
+func TestQueuePersonRunsOnce(t *testing.T) {
+	ctx := context.Background()
+	ops, ob, st, ask, runsFile := personStack(t, "")
+	sep := &settler{}
+	ops.WithJournal(journal.New(st)).WithSettler(sep)
+	call := personNote("k1")
+	row, err := ops.QueuePerson(ctx, call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.Kind != outbox.KindOperation || row.Purpose != outbox.PurposeSend || row.Status != outbox.StatusPending ||
+		row.HoldReason != "" || row.MaxAttempts != 1 || row.DedupeKey != "k1" || !strings.HasPrefix(row.Instance, "con_") ||
+		row.Subject != "note" || row.RunID != "run_1" || row.WorkspaceID != "ws1" {
+		t.Fatalf("row %+v", row)
+	}
+	again, err := ops.QueuePerson(ctx, call)
+	if err != nil || again.ID != row.ID {
+		t.Fatalf("a repeat key gave %+v, %v; want row %s", again, err, row.ID)
+	}
+	if n := busTopics(t, st, "outbox.queued"); n != 1 {
+		t.Fatalf("queued frames = %d, want 1", n)
+	}
+	for _, at := range []time.Time{t0, t0.Add(time.Minute)} {
+		if err := ob.SendDue(ctx, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := getOutbox(t, ob, row.ID); got.Status != outbox.StatusSent || got.Attempts != 1 {
+		t.Fatalf("row %+v", got)
+	}
+	if runs := countLines(t, runsFile); runs != 1 {
+		t.Fatalf("the program ran %d times, want 1", runs)
+	}
+	// The ask state needed no approval: the run of the row is the person.
+	if len(ask.asks) != 0 {
+		t.Fatalf("the row asked for an approval: %v", ask.asks)
+	}
+	if len(sep.calls) != 1 {
+		t.Fatalf("the settler got %+v", sep.calls)
+	}
+	if s := sep.calls[0]; s.OutboxID != row.ID || string(s.Ref) != `{"request":"req_1","form":0,"action":"send"}` ||
+		string(s.Output) != `{"text":"See you at 9."}` || s.Failure != "" || s.Canceled {
+		t.Fatalf("settled %+v", s)
+	}
+	var dir, run, ref, text string
+	if err := st.DB().QueryRow(`SELECT max(dir), max(run_id), max(ref), max(text) FROM journal`).
+		Scan(&dir, &run, &ref, &text); err != nil {
+		t.Fatal(err)
+	}
+	if dir != "out" || run != "run_1" || ref != row.ID || text != "note: See you at 9." {
+		t.Fatalf("journal %s %s %s %q", dir, run, ref, text)
+	}
+}
+
+// TestQueuePersonFailureSettles proves that a person call whose program
+// fails ends its row as failed and gives the settler the error.
+func TestQueuePersonFailureSettles(t *testing.T) {
+	ctx := context.Background()
+	ops, ob, _, _, _ := personStack(t, "echo boom >&2; exit 1")
+	sep := &settler{}
+	ops.WithSettler(sep)
+	row, err := ops.QueuePerson(ctx, personNote("k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ob.SendDue(ctx, t0); err != nil {
+		t.Fatal(err)
+	}
+	if got := getOutbox(t, ob, row.ID); got.Status != outbox.StatusFailed || got.Attempts != 1 {
+		t.Fatalf("row %+v", got)
+	}
+	if len(sep.calls) != 1 {
+		t.Fatalf("the settler got %+v", sep.calls)
+	}
+	if s := sep.calls[0]; s.OutboxID != row.ID || s.Output != nil || s.Canceled || !strings.Contains(s.Failure, "exit 1") || !strings.Contains(s.Failure, "boom") {
+		t.Fatalf("settled %+v", s)
+	}
+}
+
+// TestQueuePersonCancelSettles proves that a person who cancels the row of
+// a person call settles it as canceled.
+func TestQueuePersonCancelSettles(t *testing.T) {
+	ctx := context.Background()
+	ops, ob, _, _, _ := personStack(t, "")
+	sep := &settler{}
+	ops.WithSettler(sep)
+	row, err := ops.QueuePerson(ctx, personNote("k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ob.Cancel(ctx, row.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(sep.calls) != 1 {
+		t.Fatalf("the settler got %+v", sep.calls)
+	}
+	if s := sep.calls[0]; s.OutboxID != row.ID || !s.Canceled || s.Output != nil || s.Failure != "" || len(s.Ref) == 0 {
+		t.Fatalf("settled %+v", s)
+	}
+	// A send after the cancel is a new outcome of the same call.
+	if _, err := ob.Retry(ctx, row.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := ob.SendDue(ctx, t0); err != nil {
+		t.Fatal(err)
+	}
+	if len(sep.calls) != 2 || sep.calls[1].Canceled || string(sep.calls[1].Output) != `{"text":"See you at 9."}` {
+		t.Fatalf("after the retry the settler got %+v", sep.calls)
+	}
+}
+
+// personNote is one person call of the operation note, with the key k.
+func personNote(k string) connectors.PersonCall {
+	return connectors.PersonCall{Workspace: "ws1", RunID: "run_1", Sender: workspaces.Sender{Kind: workspaces.SenderAgent, Agent: "ellis"},
+		Connection: "noter", Operation: "note", Input: map[string]any{"text": "See you at 9."}, Key: k,
+		Ref: json.RawMessage(`{"request":"req_1","form":0,"action":"send"}`)}
+}
+
+// t0 is a fixed time for the worker of the outbox.
+var t0 = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC) //nolint:gochecknoglobals // test constant
+
+// personStack is a connection with one operation note in state ask that
+// takes a text on stdin, with its outbox. The program runs script, then
+// prints its stdin. It adds a line to the runs file at each run.
+func personStack(t *testing.T, script string) (*connectors.Operations, *outbox.Service, *store.Store, *fakeAsker, string) {
+	t.Helper()
+	st, _, svc := openStack(t)
+	runsFile := filepath.Join(t.TempDir(), "runs")
+	bin := filepath.Join(t.TempDir(), "fakeop")
+	prog := "#!/bin/sh\nprintf 'x\\n' >> '" + runsFile + "'\n" + script + "\ncat\n"
+	if err := os.WriteFile(bin, []byte(prog), 0o755); err != nil { //nolint:gosec // test program
+		t.Fatal(err)
+	}
+	in := &manifest.InputSchema{Type: "object", Properties: map[string]manifest.InputField{"text": {Type: "string"}}}
+	e := inline("noter", func(m *manifest.Manifest) {
+		m.Actions = &manifest.Actions{Operations: []manifest.Operation{
+			{Name: "note", Label: "Note", Default: manifest.OpAsk, Command: []string{bin, "note"}, Output: manifest.OutputJSON, Input: in},
+		}}
+	})
+	if _, err := svc.Create(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO job_index (id, workspace_id, name, path, kind, updated_at) VALUES ('agt_ellis', 'ws1', 'ellis', 'p', 'agent', 't')`,
+		`INSERT INTO job_index (id, workspace_id, name, path, owner_id, updated_at) VALUES ('jb_a', 'ws1', 'ellis/a', 'p', 'agt_ellis', 't')`,
+		`INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at) VALUES ('run_1', 'ws1', 'jb_a', 'running', 't', 't', 't')`,
+	} {
+		if _, err := st.DB().Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	ask := &fakeAsker{approved: map[string]bool{}}
+	ob := outbox.New(st).WithClock(func() time.Time { return t0 })
+	ops := connectors.NewOperations(svc, fakeKit{"run_1": {Connectors: []string{"noter"}}}, ask, nil, ob)
+	ops.Register(ob)
+	return ops, ob, st, ask, runsFile
+}
+
+func getOutbox(t *testing.T, ob *outbox.Service, id string) outbox.Row {
+	t.Helper()
+	r, err := ob.Get(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// countLines is the number of lines of a file; 0 when the file is not there.
+func countLines(t *testing.T, path string) int {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(b), "\n")
+}
+
+// busTopics counts the frames of one topic family in the event log.
+func busTopics(t *testing.T, st *store.Store, topic string) int {
+	t.Helper()
+	got, err := st.ListBusWith(context.Background(), store.ListBusOpts{Topics: []string{topic}, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(got)
 }
 
 // askStack is a connection with one operation in state ask that takes the

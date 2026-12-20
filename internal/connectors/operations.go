@@ -25,6 +25,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 var (
@@ -69,6 +70,9 @@ const maxOpStderr = 2000
 
 // maxConfirmSummary caps the summary text of a ConfirmError.
 const maxConfirmSummary = 300
+
+// maxSettledOutput caps the output of a call that goes back on a request.
+const maxSettledOutput = 16 << 10
 
 // Asker makes and reads the confirm request of a call in state ask.
 type Asker interface {
@@ -133,15 +137,52 @@ func (e *GrantError) Error() string {
 
 func (e *GrantError) Unwrap() error { return ErrConnectorNotKit }
 
+// PersonCall is a call that a person allowed through a request. Key is the
+// dedupe key of the outbox row. Ref is opaque: the outbox row carries it
+// back to the settler.
+type PersonCall struct {
+	Workspace, RunID      string
+	Sender                workspaces.Sender
+	Connection, Operation string
+	Input                 map[string]any
+	Key                   string
+	Ref                   json.RawMessage
+}
+
+// PersonCheck is what Trebi shows about a person call. Outside lists the
+// recipients that are not in the contacts of the sender.
+type PersonCheck struct {
+	ConnectionID, ConnectionTitle, OperationLabel, From string
+	Recipients, Outside                                 []string
+	Subject                                             string
+	Sends                                               bool
+}
+
+// SettledCall is the final outcome of a person call. A call that ran has
+// Output; a call that did not run has Failure; a canceled row has Canceled.
+type SettledCall struct {
+	Ref      json.RawMessage
+	OutboxID string
+	Output   json.RawMessage
+	Failure  string
+	Canceled bool
+}
+
+// CallSettler takes the final outcome of each person call.
+type CallSettler interface {
+	CallSettled(ctx context.Context, s SettledCall)
+}
+
 // Operations runs the named operations of a connection (D13).
 type Operations struct {
-	svc   *Service
-	kit   RunKit
-	ask   Asker
-	sends SendGate
-	queue HeldQueue
-	jr    *journal.Service
-	log   *slog.Logger
+	svc     *Service
+	kit     RunKit
+	ask     Asker
+	sends   SendGate
+	queue   HeldQueue
+	settler CallSettler
+	jr      *journal.Service
+	log     *slog.Logger
 }
 
 // HeldQueue stores a held call. The outbox is the queue.
@@ -159,6 +200,13 @@ func NewOperations(svc *Service, kit RunKit, ask Asker, sends SendGate, queue He
 // own message of its run. Nil records nothing.
 func (o *Operations) WithJournal(j *journal.Service) *Operations {
 	o.jr = j
+	return o
+}
+
+// WithSettler sets the receiver of the final outcome of a person call. Nil
+// settles nothing.
+func (o *Operations) WithSettler(s CallSettler) *Operations {
+	o.settler = s
 	return o
 }
 
@@ -309,24 +357,9 @@ type CallResult struct {
 // Call checks the access and the state, then runs the program with an argv
 // list and no shell.
 func (o *Operations) Call(ctx context.Context, c CallOpts) (CallResult, error) {
-	r, err := o.svc.Resolve(c.Connection, c.Workspace)
+	r, op, err := o.resolveCall(ctx, c.Workspace, c.Connection, c.Operation, c.RunID)
 	if err != nil {
 		return CallResult{}, err
-	}
-	var access runs.Access
-	checked := c.RunID != "" && o.kit != nil
-	if checked {
-		access = o.kit.RunAccess(ctx, c.RunID)
-		if !access.InKit(r.ID, r.Slug) && !access.Granted(r.ID, r.Slug) {
-			return CallResult{}, notKit(r)
-		}
-	}
-	op, ok := r.Manifest.Operation(c.Operation)
-	if !ok {
-		return CallResult{}, fmt.Errorf("%w: %s has no operation %s", ErrNoOperation, r.Slug, c.Operation)
-	}
-	if checked && !access.Allows(r.ID, r.Slug, op.ReadOnly) {
-		return CallResult{}, &GrantError{Title: r.Title, Slug: r.Slug, Operation: cmp.Or(op.Label, op.Name)}
 	}
 	if c.RequireReadOnly && !op.ReadOnly {
 		return CallResult{}, fmt.Errorf("%w: %s", ErrNotReadOnly, op.Name)
@@ -356,11 +389,13 @@ func (o *Operations) Call(ctx context.Context, c CallOpts) (CallResult, error) {
 	return o.run(ctx, c.CallerKind(), r, op, argv, stdin, cmp.Or(c.MaxOutput, maxOpOutput))
 }
 
-// heldCall is the stored form of a held operation call.
+// heldCall is the stored form of a held operation call. Ref is the opaque
+// reference of a person call that goes back to the settler.
 type heldCall struct {
-	Connection string         `json:"connection"`
-	Operation  string         `json:"operation"`
-	Input      map[string]any `json:"input,omitempty"`
+	Connection string          `json:"connection"`
+	Operation  string          `json:"operation"`
+	Input      map[string]any  `json:"input,omitempty"`
+	Ref        json.RawMessage `json:"ref,omitempty"`
 }
 
 // Register installs the sender of held operation calls on ob. A release is
@@ -371,6 +406,101 @@ func (o *Operations) Register(ob *outbox.Service) {
 
 // Sender returns the outbox sender of held operation calls.
 func (o *Operations) Sender() outbox.Sender { return operationSender{o} }
+
+// CheckPerson checks a call that a person allowed through a request: the
+// run can use the connection, the operation exists and is not off, the
+// input is valid, and the contacts of the sender allow the recipients. The
+// ask state passes, because the answer of the person is the approval. A
+// recipient outside the contacts is no error: the form shows it.
+func (o *Operations) CheckPerson(ctx context.Context, c PersonCall) (PersonCheck, error) {
+	r, op, err := o.resolveCall(ctx, c.Workspace, c.Connection, c.Operation, c.RunID)
+	if err != nil {
+		return PersonCheck{}, err
+	}
+	conn, err := o.svc.Lookup(r.ID)
+	if err != nil {
+		return PersonCheck{}, err
+	}
+	if conn.opState(op) == manifest.OpOff {
+		return PersonCheck{}, errOperationOff(c.Operation, r.Slug)
+	}
+	input, err := op.Normalize(c.Input)
+	if err != nil {
+		return PersonCheck{}, err
+	}
+	view := PersonCheck{
+		ConnectionID: r.ID, ConnectionTitle: r.Title, OperationLabel: cmp.Or(op.Label, op.Name), Sends: op.Recipient != nil,
+	}
+	p, err := op.Preview(input)
+	if err != nil {
+		return PersonCheck{}, err
+	}
+	view.Recipients, view.Subject = p.Recipients, p.Subject
+	if acct := o.svc.AuthState(r.ID).Account; acct != nil {
+		view.From = cmp.Or(acct.Name, acct.ID)
+	}
+	policy, v, _, err := o.verdict(ctx, c.Workspace, c.Sender, r, op, input)
+	if err != nil {
+		return PersonCheck{}, err
+	}
+	switch v.Decision {
+	case contacts.DecisionRefuse:
+		return PersonCheck{}, &RecipientError{WorkspaceID: c.Workspace, Caller: Caller{Sender: c.Sender, RunID: c.RunID}, Policy: policy, Outside: v.Outside}
+	case contacts.DecisionHold:
+		for _, t := range v.Outside {
+			view.Outside = append(view.Outside, t.To)
+		}
+	}
+	return view, nil
+}
+
+// QueuePerson checks a person call and stores it as one pending outbox row
+// with no hold, so the worker runs it once. A repeat key returns the stored
+// row.
+func (o *Operations) QueuePerson(ctx context.Context, c PersonCall) (outbox.Row, error) {
+	check, err := o.CheckPerson(ctx, c)
+	if err != nil {
+		return outbox.Row{}, err
+	}
+	if o.queue == nil {
+		return outbox.Row{}, errors.New("no queue is available for this call")
+	}
+	parts, err := json.Marshal(heldCall{Connection: check.ConnectionID, Operation: c.Operation, Input: c.Input, Ref: c.Ref})
+	if err != nil {
+		return outbox.Row{}, err
+	}
+	return o.queue.Enqueue(ctx, outbox.Row{
+		Kind: outbox.KindOperation, Purpose: outbox.PurposeSend,
+		WorkspaceID: c.Workspace, Instance: check.ConnectionID, Recipients: strings.Join(check.Recipients, ", "),
+		Subject: c.Operation, Parts: parts, RunID: c.RunID, DedupeKey: c.Key, MaxAttempts: 1,
+	})
+}
+
+// resolveCall resolves the connection of one call and checks that the run
+// can use the connection and call the operation. A call with no run, or
+// with no kit, has no access check.
+func (o *Operations) resolveCall(ctx context.Context, workspace, connection, operation, runID string) (Resolved, manifest.Operation, error) {
+	r, err := o.svc.Resolve(connection, workspace)
+	if err != nil {
+		return Resolved{}, manifest.Operation{}, err
+	}
+	var access runs.Access
+	checked := runID != "" && o.kit != nil
+	if checked {
+		access = o.kit.RunAccess(ctx, runID)
+		if !access.InKit(r.ID, r.Slug) && !access.Granted(r.ID, r.Slug) {
+			return Resolved{}, manifest.Operation{}, notKit(r)
+		}
+	}
+	op, ok := r.Manifest.Operation(operation)
+	if !ok {
+		return Resolved{}, manifest.Operation{}, fmt.Errorf("%w: %s has no operation %s", ErrNoOperation, r.Slug, operation)
+	}
+	if checked && !access.Allows(r.ID, r.Slug, op.ReadOnly) {
+		return Resolved{}, manifest.Operation{}, &GrantError{Title: r.Title, Slug: r.Slug, Operation: cmp.Or(op.Label, op.Name)}
+	}
+	return r, op, nil
+}
 
 // approvalCall is what the approval form of one call shows. A mime input
 // that does not decode gives a *MimeError.
@@ -395,15 +525,37 @@ func (o *Operations) approvalCall(c CallOpts, r Resolved, op manifest.Operation)
 }
 
 // checkRecipients runs the contact gate for an operation with a recipient.
-// A recipient that the input leaves out counts as one unknown target. The To,
-// Cc, and Bcc headers of a recipient mime input count as address targets.
+// A recipient outside the contacts refuses the call, or holds it for a
+// person.
 func (o *Operations) checkRecipients(ctx context.Context, c CallOpts, r Resolved, op manifest.Operation) error {
 	if op.Recipient == nil || c.Caller == nil || o.sends == nil {
 		return nil
 	}
-	values, err := op.RecipientValues(c.Input)
+	policy, v, values, err := o.verdict(ctx, c.Workspace, c.Caller.Sender, r, op, c.Input)
 	if err != nil {
 		return err
+	}
+	switch v.Decision {
+	case contacts.DecisionRefuse:
+		return &RecipientError{WorkspaceID: c.Workspace, Caller: *c.Caller, Policy: policy, Outside: v.Outside}
+	case contacts.DecisionHold:
+		return o.hold(ctx, c, r, policy, v.Outside, values)
+	}
+	return nil
+}
+
+// verdict runs the contact gate for an operation with a recipient and
+// returns its policy, its verdict, and the recipient values of the input.
+// A recipient that the input leaves out counts as one unknown target. The
+// To, Cc, and Bcc headers of a recipient mime input count as address
+// targets. With no recipient or no gate, the verdict is empty.
+func (o *Operations) verdict(ctx context.Context, workspace string, who workspaces.Sender, r Resolved, op manifest.Operation, input map[string]any) (contacts.Policy, contacts.Verdict, []string, error) {
+	if op.Recipient == nil || o.sends == nil {
+		return contacts.Policy{}, contacts.Verdict{}, nil, nil
+	}
+	values, err := op.RecipientValues(input)
+	if err != nil {
+		return contacts.Policy{}, contacts.Verdict{}, nil, err
 	}
 	shown := values
 	if len(values) == 0 {
@@ -415,17 +567,8 @@ func (o *Operations) checkRecipients(ctx context.Context, c CallOpts, r Resolved
 		t.Addr = op.Recipient.Kind == manifest.RecipientAddress
 		targets = append(targets, t)
 	}
-	policy, v, err := o.sends.CheckSend(ctx, c.Workspace, c.Caller.Sender, targets)
-	if err != nil {
-		return err
-	}
-	switch v.Decision {
-	case contacts.DecisionRefuse:
-		return &RecipientError{WorkspaceID: c.Workspace, Caller: *c.Caller, Policy: policy, Outside: v.Outside}
-	case contacts.DecisionHold:
-		return o.hold(ctx, c, r, policy, v.Outside, values)
-	}
-	return nil
+	policy, v, err := o.sends.CheckSend(ctx, workspace, who, targets)
+	return policy, v, values, err
 }
 
 // hold stores the call as a held row and raises the approval item.
@@ -474,40 +617,77 @@ func HeldRecipients(row outbox.Row, op manifest.Operation) []string {
 
 type operationSender struct{ ops *Operations }
 
+// Deliver runs a held call once as the person. A person call settles here
+// with its final outcome.
 func (s operationSender) Deliver(ctx context.Context, row outbox.Row) error {
 	var h heldCall
 	if err := json.Unmarshal(row.Parts, &h); err != nil {
 		return outbox.Permanent{Err: fmt.Errorf("held call: %w", err)}
 	}
-	o := s.ops
+	res, err := s.ops.deliver(ctx, row, h)
+	s.ops.settle(ctx, row.ID, h.Ref, res, err)
+	return err
+}
+
+// Changed is the outbox Watcher of the kind. A canceled person call settles
+// as canceled: a person stopped its row.
+func (s operationSender) Changed(ctx context.Context, row outbox.Row) {
+	var h heldCall
+	if row.Status != outbox.StatusCanceled || s.ops.settler == nil || json.Unmarshal(row.Parts, &h) != nil || len(h.Ref) == 0 {
+		return
+	}
+	s.ops.settler.CallSettled(ctx, SettledCall{Ref: h.Ref, OutboxID: row.ID, Canceled: true})
+}
+
+// deliver runs the call of a held row as the person and records it in the
+// journal of its run. An error that no retry can fix is Permanent.
+func (o *Operations) deliver(ctx context.Context, row outbox.Row, h heldCall) (CallResult, error) {
 	r, err := o.svc.Resolve(h.Connection, row.WorkspaceID)
 	if err != nil {
-		return outbox.Permanent{Err: err}
+		return CallResult{}, outbox.Permanent{Err: err}
 	}
 	op, ok := r.Manifest.Operation(h.Operation)
 	if !ok {
-		return outbox.Permanent{Err: fmt.Errorf("%w: %s has no operation %s", ErrNoOperation, r.Slug, h.Operation)}
+		return CallResult{}, outbox.Permanent{Err: fmt.Errorf("%w: %s has no operation %s", ErrNoOperation, r.Slug, h.Operation)}
 	}
 	conn, err := o.svc.Lookup(r.ID)
 	if err != nil {
-		return outbox.Permanent{Err: err}
+		return CallResult{}, outbox.Permanent{Err: err}
 	}
 	if conn.opState(op) == manifest.OpOff {
-		return outbox.Permanent{Err: fmt.Errorf("%w: %s of %s; the user can turn it on in the connection settings", ErrOperationOff, h.Operation, r.Slug)}
+		return CallResult{}, outbox.Permanent{Err: errOperationOff(h.Operation, r.Slug)}
 	}
 	argv, err := op.Argv(h.Input)
 	if err != nil {
-		return outbox.Permanent{Err: err}
+		return CallResult{}, outbox.Permanent{Err: err}
 	}
 	stdin, err := op.StdinBytes(h.Input)
 	if err != nil {
-		return outbox.Permanent{Err: err}
+		return CallResult{}, outbox.Permanent{Err: err}
 	}
-	if _, err = o.run(ctx, "person", r, op, argv, stdin, maxOpOutput); err != nil {
-		return err
+	res, err := o.run(ctx, "person", r, op, argv, stdin, maxOpOutput)
+	if err != nil {
+		return CallResult{}, err
 	}
 	o.journalHeld(ctx, row, r.ID, op, h.Input)
-	return nil
+	return res, nil
+}
+
+// settle gives the settler the final outcome of a person call: the output
+// of a call that ran, or the error of one that did not run. A context error
+// is a shutdown: the row goes back to the queue and nothing settles.
+func (o *Operations) settle(ctx context.Context, outboxID string, ref json.RawMessage, res CallResult, err error) {
+	if len(ref) == 0 || o.settler == nil {
+		return
+	}
+	if err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return
+	}
+	out := SettledCall{Ref: ref, OutboxID: outboxID, Output: settledOutput(res)}
+	if err != nil {
+		out.Output, out.Failure = nil, err.Error()
+	}
+	o.settler.CallSettled(ctx, out)
 }
 
 // journalHeld records a released held call as an own message of its run.
@@ -563,7 +743,7 @@ func (o *Operations) gate(ctx context.Context, c CallOpts, r Resolved, label str
 	case manifest.OpOn:
 		return nil
 	case manifest.OpOff:
-		return fmt.Errorf("%w: %s of %s; the user can turn it on in the connection settings", ErrOperationOff, c.Operation, r.Slug)
+		return errOperationOff(c.Operation, r.Slug)
 	}
 	target := callTarget(r.ID, c.Operation, argv, stdin)
 	title := fmt.Sprintf("%s from %s?", label, r.Title)
@@ -697,6 +877,27 @@ func decodeOutput(op manifest.Operation, out []byte) (CallResult, error) {
 	return res, nil
 }
 
+// settledOutput is the output of a call that goes back on a request: the
+// JSON output, the rows of a CSV output, or the text as a JSON string. An
+// output above 16 KiB is left out.
+func settledOutput(res CallResult) json.RawMessage {
+	var out json.RawMessage
+	switch {
+	case len(res.Output) > 0:
+		out = res.Output
+	case res.Rows != nil:
+		b, _ := json.Marshal(res.Rows) // plain value types always encode
+		out = b
+	case res.Text != "":
+		b, _ := json.Marshal(res.Text) // a string always encodes
+		out = b
+	}
+	if len(out) > maxSettledOutput {
+		return nil
+	}
+	return out
+}
+
 // capped is a writer that keeps max bytes and reports more.
 type capped struct {
 	buf  bytes.Buffer
@@ -710,6 +911,11 @@ func (c *capped) Write(p []byte) (int, error) {
 		return 0, io.ErrShortWrite
 	}
 	return c.buf.Write(p)
+}
+
+// errOperationOff is the refusal of a call of an operation in state off.
+func errOperationOff(operation, slug string) error {
+	return fmt.Errorf("%w: %s of %s; the user can turn it on in the connection settings", ErrOperationOff, operation, slug)
 }
 
 // notKit is the error of a call on a connection that the run cannot use.
