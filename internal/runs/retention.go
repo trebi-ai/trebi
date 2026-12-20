@@ -68,8 +68,10 @@ func (r pruneRow) hasSession() bool {
 
 // PruneHistory removes the details of the finished runs past the keep count
 // of their job or agent: the run events, the run log, the private files, and
-// the agent-visor session with its vendor files. The run row, its tokens,
-// turns, and segments stay, with pruned_at set. A second pass does no work.
+// the agent-visor session with its vendor files. Before the events go, it
+// folds the used set of each run that has no final used set. The run row,
+// its tokens, turns, and segments stay, with pruned_at set. A second pass
+// does no work.
 func (s *Service) PruneHistory(ctx context.Context, r Retention, now time.Time) (int, error) {
 	least := r.least()
 	if least == 0 {
@@ -96,6 +98,8 @@ func (s *Service) PruneHistory(ctx context.Context, r Retention, now time.Time) 
 			}
 			done = append(done, row.id)
 		}
+		// The fold of the used set reads the run events that the prune deletes.
+		s.foldStored(ctx, done)
 		if err := s.markPruned(ctx, done, now); err != nil {
 			return pruned, err
 		}

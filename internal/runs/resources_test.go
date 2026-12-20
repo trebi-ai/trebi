@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/agent-wire/sessionuse"
+	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -623,6 +625,238 @@ func TestFactsOf(t *testing.T) {
 	}
 }
 
+func TestFoldPendingStoredEvents(t *testing.T) {
+	t.Parallel()
+	svc, run := toolsSvc(t)
+	ctx := t.Context()
+	finish(t, svc, run.ID, "cli")
+	addJQCall(t, svc, run.ID)
+	svc.addCLIToolEvent(ctx, run.ID, agentwire.Event{Type: agentwire.EventTool, Tool: &agentwire.ToolEvent{
+		ID: "t2", Name: "Read", Status: "completed", Input: `{"file_path":"/w/skills/review/SKILL.md"}`,
+	}}, nil)
+	// A pass with no limit folds nothing.
+	if n, err := svc.FoldPending(ctx, 0); err != nil || n != 0 || len(storedResources(t, svc, run.ID)) != 0 {
+		t.Fatalf("a pass with limit 0 folded %d %v", n, err)
+	}
+	n, err := svc.FoldPending(ctx, 10)
+	if err != nil || n != 1 {
+		t.Fatalf("folded %d %v, want 1", n, err)
+	}
+	rows := storedResources(t, svc, run.ID)
+	if len(rows) != 2 {
+		t.Fatalf("rows = %v, want jq and review", keysOf(rows))
+	}
+	if jq := rows["events tool jq"]; jq.calls != 1 || jq.how != HowCommand || jq.exact || jq.coverage != CoverageLocal || jq.firstAt == "" {
+		t.Fatalf("the command of the stored rows: %+v", jq)
+	}
+	if review := rows["events skill review"]; review.calls != 1 || review.how != HowSkillRead || review.detail.Source != SkillSourceHarness ||
+		review.detail.Path != "/w/skills/review" {
+		t.Fatalf("the skill read of the stored rows: %+v", review)
+	}
+	if resourcesAtOf(t, svc, run.ID) == "" {
+		t.Fatal("resources_at is not set")
+	}
+	// A second pass has nothing to fold.
+	if n, err := svc.FoldPending(ctx, 10); err != nil || n != 0 {
+		t.Fatalf("second pass: %d %v", n, err)
+	}
+	got, err := svc.Resources(ctx, run.ID)
+	if err != nil || !got.Complete || !got.Partial || len(got.Tools) != 1 || got.Tools[0].Name != "jq" || got.Summary != (ResourceSummary{Tools: 1, ToolsLocal: 1, SkillsUsed: 1}) {
+		t.Fatalf("resources = %+v %v", got, err)
+	}
+}
+
+func TestFoldPendingSkipsLivePump(t *testing.T) {
+	t.Parallel()
+	svc, run := toolsSvc(t)
+	ctx := t.Context()
+	finish(t, svc, run.ID, "cli")
+	cr := &cliRun{}
+	svc.registerCLIRun(run.ID, cr)
+	t.Cleanup(func() { svc.unregisterCLIRun(run.ID, cr) })
+	if n, err := svc.FoldPending(ctx, 10); err != nil || n != 0 {
+		t.Fatalf("folded %d %v with a pump on the run, want 0", n, err)
+	}
+	// A read of the run waits for the pump too: the pump will write the rows of the session.
+	addJQCall(t, svc, run.ID)
+	got, err := svc.Resources(ctx, run.ID)
+	if err != nil || !got.Live || got.Complete || got.Partial || len(got.Tools) != 0 {
+		t.Fatalf("a read while the pump drains: %+v %v", got, err)
+	}
+	svc.unregisterCLIRun(run.ID, cr)
+	if n, err := svc.FoldPending(ctx, 10); err != nil || n != 1 {
+		t.Fatalf("folded %d %v with no pump, want 1", n, err)
+	}
+	if rows := storedResources(t, svc, run.ID); rows["events tool jq"].calls != 1 {
+		t.Fatalf("rows = %v", keysOf(rows))
+	}
+}
+
+func TestFoldPendingPaneRun(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Cleanup(func() { home.SetBase("") })
+	svc, _ := toolsSvc(t)
+	ctx := t.Context()
+	pane := func(job, session string) *Run {
+		t.Helper()
+		run, err := svc.Create(ctx, CreateOpts{WorkspaceID: "ws1", JobID: job, JobName: job, Harness: "claude", Runtime: "tui",
+			SessionID: session, WorkingDir: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.Terminate(ctx, run.ID, StatusComplete, EndResult, nil); err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	run := pane("pane", "ses-pane")
+	got, err := svc.Get(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fake command of a run writes the Claude transcript where the harness policy reads it.
+	tool, _ := agentcli.ByName("claude")
+	path, err := tool.TranscriptPath(home.HarnessDir("claude"), agentcli.TranscriptWorkingDir("claude", got.WorkingDir, got.StartedAt), got.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `{"type":"user","timestamp":"2026-12-20T12:00:00.000Z","message":{"role":"user","content":"count the keys"}}` + "\n" +
+		`{"type":"assistant","timestamp":"2026-12-20T12:00:01.000Z","message":{"role":"assistant","content":[` +
+		`{"type":"text","text":"I'll read the file."},{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"jq . a.json"}}]}}` + "\n" +
+		`{"type":"user","timestamp":"2026-12-20T12:00:02.000Z","message":{"role":"user","content":[` +
+		`{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}}` + "\n"
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The fold reads the file that the Session tab reads.
+	if turns, err := svc.harnessTurns(got); err != nil || len(turns) != 3 {
+		t.Fatalf("the turns of the session file: %d %v", len(turns), err)
+	}
+	if n, err := svc.FoldPending(ctx, 10); err != nil || n != 1 {
+		t.Fatalf("folded %d %v, want 1", n, err)
+	}
+	rows := storedResources(t, svc, run.ID)
+	if jq := rows["transcript tool jq"]; len(rows) != 1 || jq.calls != 1 || jq.how != HowCommand || jq.exact ||
+		jq.coverage != CoverageLocal || jq.firstAt != "2026-12-20T12:00:01Z" {
+		t.Fatalf("rows = %v: %+v", keysOf(rows), jq)
+	}
+	if resourcesAtOf(t, svc, run.ID) == "" {
+		t.Fatal("resources_at is not set")
+	}
+	if res, err := svc.Resources(ctx, run.ID); err != nil || !res.Complete || res.Partial || len(res.Tools) != 1 || res.Tools[0].Name != "jq" {
+		t.Fatalf("resources = %+v %v", res, err)
+	}
+	// A pane run with no transcript gets a final time and no row.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	bare := pane("bare", "ses-bare")
+	if n, err := svc.FoldPending(ctx, 10); err != nil || n != 1 {
+		t.Fatalf("folded %d %v, want 1", n, err)
+	}
+	if rows := storedResources(t, svc, bare.ID); len(rows) != 0 || resourcesAtOf(t, svc, bare.ID) == "" {
+		t.Fatalf("rows = %v", keysOf(rows))
+	}
+}
+
+// TestFoldPendingFakeTranscript proves the other way to the file of the
+// Session tab: a harness with no reader in agent-wire, the fake harness,
+// reads its transcript with its policy. With no session id, the Session
+// tab reads no file, and the fold reads none.
+func TestFoldPendingFakeTranscript(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Cleanup(func() { home.SetBase("") })
+	svc, _ := toolsSvc(t)
+	ctx := t.Context()
+	fake := func(session string) *Run {
+		t.Helper()
+		run, err := svc.Create(ctx, CreateOpts{WorkspaceID: "ws1", JobID: "fake", JobName: "fake", Harness: "fake", SessionID: session})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.Terminate(ctx, run.ID, StatusComplete, EndResult, nil); err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	path := filepath.Join(home.HarnessDir("fake"), "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := `{"role":"tools","tools":[{"name":"Bash","input":"{\"command\":\"jq . a.json\"}","output":"ok"}]}` + "\n"
+	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := fake("ses-fake")
+	if n, err := svc.FoldPending(ctx, 10); err != nil || n != 1 {
+		t.Fatalf("folded %d %v, want 1", n, err)
+	}
+	rows := storedResources(t, svc, run.ID)
+	if jq := rows["transcript tool jq"]; len(rows) != 1 || jq.calls != 1 || jq.how != HowCommand || jq.firstAt == "" {
+		t.Fatalf("rows = %v: %+v", keysOf(rows), jq)
+	}
+	bare := fake("")
+	if n, err := svc.FoldPending(ctx, 10); err != nil || n != 1 {
+		t.Fatalf("folded %d %v, want 1", n, err)
+	}
+	if rows := storedResources(t, svc, bare.ID); len(rows) != 0 || resourcesAtOf(t, svc, bare.ID) == "" {
+		t.Fatalf("rows = %v", keysOf(rows))
+	}
+}
+
+func TestResourcesFoldsAFinishedRunOnRead(t *testing.T) {
+	t.Parallel()
+	svc, run := toolsSvc(t)
+	ctx := t.Context()
+	finish(t, svc, run.ID, "cli")
+	addJQCall(t, svc, run.ID)
+	got, err := svc.Resources(ctx, run.ID)
+	if err != nil || !got.Complete || !got.Partial || len(got.Tools) != 1 || got.Tools[0].Name != "jq" || got.Tools[0].Count != 1 {
+		t.Fatalf("the first read: %+v %v", got, err)
+	}
+	if resourcesAtOf(t, svc, run.ID) == "" {
+		t.Fatal("the first read did not make the used set final")
+	}
+	// A second read counts the call one time.
+	if got, err = svc.Resources(ctx, run.ID); err != nil || !got.Complete || len(got.Tools) != 1 || got.Tools[0].Count != 1 {
+		t.Fatalf("the second read: %+v %v", got, err)
+	}
+}
+
+func TestPruneHistoryFoldsBeforeDelete(t *testing.T) {
+	t.Parallel()
+	svc, old := toolsSvc(t)
+	ctx := t.Context()
+	newer, err := svc.Create(ctx, CreateOpts{WorkspaceID: "ws1", JobID: "demo", JobName: "demo", Harness: "claude", Runtime: "cli"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(t, svc, old.ID, "cli")
+	finish(t, svc, newer.ID, "cli")
+	addJQCall(t, svc, old.ID)
+	n, err := svc.PruneHistory(ctx, Retention{Default: 1}, time.Now())
+	if err != nil || n != 1 {
+		t.Fatalf("pruned %d %v, want the older run", n, err)
+	}
+	var events int
+	if err := svc.st.DB().QueryRow(`SELECT count(*) FROM run_events WHERE run_id = ?`, old.ID).Scan(&events); err != nil || events != 0 {
+		t.Fatalf("events of the pruned run: %d %v, want 0", events, err)
+	}
+	rows := storedResources(t, svc, old.ID)
+	if jq := rows["events tool jq"]; len(rows) != 1 || jq.calls != 1 || resourcesAtOf(t, svc, old.ID) == "" {
+		t.Fatalf("rows = %v: %+v", keysOf(rows), jq)
+	}
+	got, err := svc.Resources(ctx, old.ID)
+	if err != nil || !got.Complete || !got.Partial || len(got.Tools) != 1 || got.Tools[0].Name != "jq" {
+		t.Fatalf("resources of the pruned run: %+v %v", got, err)
+	}
+}
+
 // storedResources reads the stored rows of a run by part, kind, and name.
 func storedResources(t *testing.T, svc *Service, runID string) map[string]resourceRow {
 	t.Helper()
@@ -657,6 +891,36 @@ func useRowOf(t *testing.T, rows []resourceRow, kind ResourceKind, name string) 
 func mapped(t *testing.T, svc *Service, run *Run, cmds ...sessionuse.Command) []resourceRow {
 	t.Helper()
 	return svc.mapUses(t.Context(), run, sessionuse.Report{Commands: cmds}, "session:s")
+}
+
+// finish ends a run as a run of runtime from before the fold.
+func finish(t *testing.T, svc *Service, runID, runtime string) {
+	t.Helper()
+	if _, err := svc.st.DB().Exec(`UPDATE runs SET runtime = ?, status = ? WHERE id = ?`, runtime, string(StatusComplete), runID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// addJQCall stores a shell call of jq as the pump of a run from before the
+// fold did: a started frame with the input, and a completed frame.
+func addJQCall(t *testing.T, svc *Service, runID string) {
+	t.Helper()
+	svc.addCLIToolEvent(t.Context(), runID, agentwire.Event{Type: agentwire.EventTool, Tool: &agentwire.ToolEvent{
+		ID: "t1", Name: "Bash", Status: "started", Input: `{"command":"jq . a.json"}`,
+	}}, nil)
+	svc.addCLIToolEvent(t.Context(), runID, agentwire.Event{Type: agentwire.EventTool, Tool: &agentwire.ToolEvent{
+		ID: "t1", Status: "completed", Output: "ok",
+	}}, nil)
+}
+
+// resourcesAtOf gives the time when the used set of a run is final, or "".
+func resourcesAtOf(t *testing.T, svc *Service, runID string) string {
+	t.Helper()
+	var final sql.NullString
+	if err := svc.st.DB().QueryRow(`SELECT resources_at FROM runs WHERE id = ?`, runID).Scan(&final); err != nil {
+		t.Fatal(err)
+	}
+	return final.String
 }
 
 // keysOf lists the keys of the stored rows of a run.

@@ -1,13 +1,21 @@
 // The resources of a run: the skills, the connectors, and the tools that
 // each launch gave and that the run used. The rows of a run come from its
 // parts. A read joins them into one item for each kind and name.
+//
+// The used set comes from the fold of agent-wire over the tool calls of a
+// session. The pump of a cli run folds while the session streams and
+// stores the rows of the session at its end. A housekeeping pass folds
+// the runs that no pump folded: a pane run from its vendor transcript,
+// and a cli run from before the fold from its stored tool rows.
 package runs
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +26,7 @@ import (
 
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/agent-wire/sessionuse"
+	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -207,6 +216,14 @@ const (
 	partLive       = "live"       // the fold in memory of a running session
 )
 
+// foldWindow is how long after its start that the housekeeping fold takes
+// a finished run. An older run waits for a read or for a prune.
+const foldWindow = 30 * 24 * time.Hour
+
+// foldStatuses are the runs that the housekeeping fold closes: each
+// terminal status. A new turn of a parked run opens its used set again.
+const foldStatuses = `'complete','failed','exited','skipped','timed_out','parked'`
+
 // insertResource adds one row of run_resources.
 const insertResource = `INSERT INTO run_resources (run_id, part, kind, name, given, calls, how, exact, coverage, first_at, detail_json)
 	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -232,12 +249,20 @@ func (s *Service) NoteThroughTrebi(ctx context.Context, runID, connector, op str
 }
 
 // Resources gives the skills, the connectors, and the tools of one run:
-// what its launches gave and what its parts used. An unknown run gives
-// sql.ErrNoRows.
+// what its launches gave and what its parts used. The first read of a
+// finished run that no pump folded folds it, with no wait for the
+// housekeeping pass. An unknown run gives sql.ErrNoRows.
 func (s *Service) Resources(ctx context.Context, runID string) (*RunResources, error) {
 	var resourcesAt sql.NullString
 	if err := s.st.DB().QueryRowContext(ctx, `SELECT resources_at FROM runs WHERE id = ?`, runID).Scan(&resourcesAt); err != nil {
 		return nil, fmt.Errorf("resources of run %s: %w", runID, err)
+	}
+	if !resourcesAt.Valid {
+		final, err := s.foldedOnRead(ctx, runID)
+		if err != nil {
+			return nil, err
+		}
+		resourcesAt.Valid = final
 	}
 	rows, err := s.resourceRows(ctx, runID)
 	if err != nil {
@@ -276,6 +301,27 @@ func (s *Service) Resources(ctx context.Context, runID string) (*RunResources, e
 	out.Summary = set.summary()
 	out.rows = len(rows)
 	return out, nil
+}
+
+// foldedOnRead folds a finished run that no pump folded, so that its
+// first read shows its uses with no wait for the housekeeping pass. final
+// is true when the used set of the run is final after the call.
+func (s *Service) foldedOnRead(ctx context.Context, runID string) (final bool, err error) {
+	if s.cliRunFor(runID) != nil {
+		return false, nil
+	}
+	run, err := s.Get(ctx, runID)
+	if err != nil {
+		return false, fmt.Errorf("resources of run %s: %w", runID, err)
+	}
+	if !run.Status.IsTerminal() {
+		return false, nil
+	}
+	if err := s.foldRun(ctx, run); err != nil {
+		s.log.WarnContext(ctx, "run resources", "run_id", runID, "err", err)
+		return false, nil
+	}
+	return true, nil
 }
 
 // UsedSummary gives the summary of the resources of one run, for the read
@@ -599,6 +645,248 @@ func firstAtOf(t time.Time) string {
 		return ""
 	}
 	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// FoldPending folds the used set of the finished runs that no pump folded:
+// runs of a pane, runs of a harness in process, and runs of the cli
+// runtime from before the fold. It folds up to limit runs, which must be
+// positive, that started in the last 30 days, the newest first, and gives
+// their count. A run that a pump holds now waits for the pump. An error
+// is the first store error. A transcript that is not there is not an
+// error.
+func (s *Service) FoldPending(ctx context.Context, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	since := time.Now().UTC().Add(-foldWindow).Format(time.RFC3339Nano)
+	list, err := s.foldCandidates(ctx, `status IN (`+foldStatuses+`) AND resources_at IS NULL AND started_at >= ?
+		ORDER BY started_at DESC, id DESC LIMIT ?`, since, limit)
+	if err != nil {
+		return 0, err
+	}
+	var first error
+	n := 0
+	for _, run := range list {
+		if s.cliRunFor(run.ID) != nil {
+			continue
+		}
+		if err := s.foldRun(ctx, run); err != nil {
+			s.log.WarnContext(ctx, "run resources", "run_id", run.ID, "err", err)
+			if first == nil {
+				first = err
+			}
+			continue
+		}
+		n++
+	}
+	return n, first
+}
+
+// foldCandidates reads the runs that where selects. It reads the list to
+// its end, so a caller can write while it folds.
+func (s *Service) foldCandidates(ctx context.Context, where string, args ...any) ([]*Run, error) {
+	q, err := s.st.DB().QueryContext(ctx, runCols+` FROM runs WHERE `+where, args...)
+	if err != nil {
+		return nil, fmt.Errorf("fold candidates: %w", err)
+	}
+	defer q.Close() //nolint:errcheck // read-only rows
+	var list []*Run
+	for q.Next() {
+		r, err := s.scanRun(q)
+		if err != nil {
+			return nil, fmt.Errorf("fold candidates: %w", err)
+		}
+		list = append(list, r)
+	}
+	return list, q.Err()
+}
+
+// foldRun folds the used set of one finished run and makes it final. A
+// pane run, and a run of a harness in process, folds its vendor
+// transcript. A run of the cli runtime that no pump folded folds its
+// stored tool rows. A run of the cli runtime that a pump folded only gets
+// its final time.
+func (s *Service) foldRun(ctx context.Context, run *Run) error {
+	if run.Runtime != "cli" {
+		return s.foldTranscript(ctx, run)
+	}
+	var folded int
+	if err := s.st.DB().QueryRowContext(ctx, `SELECT count(*) FROM run_resources WHERE run_id = ? AND part LIKE 'session:%'`,
+		run.ID).Scan(&folded); err != nil {
+		return fmt.Errorf("fold run %s: %w", run.ID, err)
+	}
+	if folded == 0 {
+		return s.foldEvents(ctx, run)
+	}
+	if _, err := s.st.DB().ExecContext(ctx, resourcesFinal, time.Now().UTC().Format(time.RFC3339Nano), run.ID); err != nil {
+		return fmt.Errorf("fold run %s: %w", run.ID, err)
+	}
+	return nil
+}
+
+// foldStored folds the used set of ids before a prune deletes their run
+// events. A run with a final used set stays as it is, and a run that a
+// pump holds now waits for the pump.
+func (s *Service) foldStored(ctx context.Context, ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	list, err := s.foldCandidates(ctx, `id IN (`+strings.Repeat("?,", len(ids)-1)+`?) AND resources_at IS NULL`, args...)
+	if err != nil {
+		s.log.Warn("run prune", "err", err)
+		return
+	}
+	for _, run := range list {
+		if s.cliRunFor(run.ID) != nil {
+			continue
+		}
+		if err := s.foldRun(ctx, run); err != nil {
+			s.log.Warn("run prune", "run_id", run.ID, "err", err)
+		}
+	}
+}
+
+// foldEvents folds the stored tool rows of run into the rows of its part
+// events, and makes the used set final. The inputs of the rows are cut,
+// so a read marks the run partial.
+func (s *Service) foldEvents(ctx context.Context, run *Run) error {
+	calls, err := s.storedCalls(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	fold := sessionuse.NewFold(s.foldOptions(ctx, run))
+	for _, c := range calls {
+		fold.Add(c.event())
+	}
+	return s.saveRows(ctx, run.ID, partEvents, s.mapUses(ctx, run, fold.Report(), partEvents), true)
+}
+
+// storedCalls reads the tool rows of a run from before the fold. Each row
+// is one frame of a call. The id joins the frames of one call.
+func (s *Service) storedCalls(ctx context.Context, runID string) ([]storedToolCall, error) {
+	q, err := s.st.DB().QueryContext(ctx, `SELECT at, detail_json FROM run_events WHERE run_id = ? AND kind = 'tool' ORDER BY id`, runID)
+	if err != nil {
+		return nil, fmt.Errorf("tool rows of run %s: %w", runID, err)
+	}
+	defer q.Close() //nolint:errcheck // read-only rows
+	var out []storedToolCall
+	for q.Next() {
+		var at sql.NullString
+		var raw []byte
+		if err := q.Scan(&at, &raw); err != nil {
+			return nil, fmt.Errorf("tool rows of run %s: %w", runID, err)
+		}
+		var d struct {
+			ID     string `json:"id"`
+			Name   string `json:"name"`
+			Kind   string `json:"kind"`
+			Input  string `json:"input"`
+			Output string `json:"output"`
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(raw, &d) != nil {
+			continue
+		}
+		out = addStoredCall(out, storedToolCall{id: d.ID, name: d.Name, kind: d.Kind, input: d.Input, output: d.Output,
+			status: d.Status, at: store.ParseTS(at.String)})
+	}
+	return out, q.Err()
+}
+
+// foldTranscript folds the tool calls of the vendor transcript of run
+// into the rows of part transcript, and makes the used set final. A
+// transcript that is not there gives an empty fold.
+func (s *Service) foldTranscript(ctx context.Context, run *Run) error {
+	fold := sessionuse.NewFold(s.foldOptions(ctx, run))
+	if err := s.addTranscript(ctx, run, fold); err != nil {
+		s.log.WarnContext(ctx, "run resources", "run_id", run.ID, "err", err)
+	}
+	return s.saveRows(ctx, run.ID, partTranscript, s.mapUses(ctx, run, fold.Report(), partTranscript), true)
+}
+
+// addTranscript adds the tool calls of the stored session of run to fold.
+// The reader of agent-wire comes first. When the harness has no reader
+// there (ErrUnsupported), or when it finds no session file (ErrNoTranscript:
+// the session of trebi lives below the home that the visor gives the
+// harness), the turns come from the file that the Session tab reads.
+func (s *Service) addTranscript(ctx context.Context, run *Run, fold *sessionuse.Fold) error {
+	t, err := agentwire.FindTranscript(agentwire.Harness(run.Harness), "", run.SessionID)
+	if errors.Is(err, agentwire.ErrUnsupported) || errors.Is(err, agentwire.ErrNoTranscript) {
+		return s.addPolicyTranscript(run, fold)
+	}
+	if err != nil {
+		return err
+	}
+	read, err := agentwire.ReadTranscript(ctx, t, agentwire.TranscriptCursor{}, agentwire.TranscriptOptions{Final: true})
+	if err != nil {
+		return err
+	}
+	for _, te := range read.Events {
+		fold.AddTranscript(te)
+	}
+	return nil
+}
+
+// addPolicyTranscript adds the tool calls of the session file of run to
+// fold, as the policy of the harness reads them.
+func (s *Service) addPolicyTranscript(run *Run, fold *sessionuse.Fold) error {
+	turns, err := s.harnessTurns(run)
+	if err != nil {
+		return err
+	}
+	for _, c := range transcriptCalls(turns) {
+		fold.Add(c.event())
+	}
+	return nil
+}
+
+// harnessTurns reads the turns of the vendor session file of run. It is
+// the file that the Session tab reads (readTranscript of the API). A run
+// with no session, a harness with no parser, and a session with no file
+// give no turns and no error.
+func (s *Service) harnessTurns(run *Run) ([]agentcli.Turn, error) {
+	if run.SessionID == "" {
+		return nil, nil
+	}
+	tool, ok := agentcli.ByName(run.Harness)
+	if !ok {
+		return nil, nil
+	}
+	workingDir := agentcli.TranscriptWorkingDir(run.Harness, run.WorkingDir, run.StartedAt)
+	path, err := tool.TranscriptPath(home.HarnessDir(run.Harness), workingDir, run.SessionID)
+	if err != nil {
+		return nil, nil //nolint:nilerr // a session with no file has nothing to read
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil //nolint:nilerr // a session with no file has nothing to read
+	}
+	turns, err := tool.ParseTranscript(bytes.NewReader(data))
+	if errors.Is(err, agentcli.ErrTranscriptUnsupported) {
+		return nil, nil //nolint:nilerr // a harness with no transcript format has nothing to read
+	}
+	return turns, err
+}
+
+// transcriptCalls gives the tool calls of the turns of a vendor
+// transcript. A result frame carries no fact: the call of its id is in a
+// turn before it, so the frame stays out.
+func transcriptCalls(turns []agentcli.Turn) []storedToolCall {
+	var out []storedToolCall
+	for i := range turns {
+		for _, call := range turns[i].Tools {
+			if call.Input == "" && call.Kind == "" {
+				continue
+			}
+			out = addStoredCall(out, storedToolCall{id: call.ID, name: call.Name, kind: call.Kind, input: call.Input,
+				output: call.Output, status: "completed", at: turns[i].At})
+		}
+	}
+	return out
 }
 
 // addStoredCall adds a call to list. A call with no id gets the number of
