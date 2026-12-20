@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -29,6 +32,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/templates"
@@ -597,6 +601,79 @@ func TestControlPlane_Approvals(t *testing.T) {
 	})
 	if got := items(); len(got) != 1 || got[0].Subject != apps.ApprovalSubject(id) {
 		t.Fatalf("the start asked again, but the Inbox holds %+v", got)
+	}
+}
+
+// TestControlPlaneSyncsFrameworkSkill proves that the start of the daemon writes the skill that Trebi ships, in a shadow daemon and in a full one. A second start changes nothing.
+func TestControlPlaneSyncsFrameworkSkill(t *testing.T) {
+	for _, shadow := range []bool{false, true} {
+		t.Run(fmt.Sprint(shadow), func(t *testing.T) {
+			dir := t.TempDir()
+			home.SetBase(dir)
+			t.Setenv("TREBI_HOME", dir)
+			t.Cleanup(func() { home.SetBase("") })
+
+			st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			ctx := context.Background()
+			ref := skills.GlobalRef(apps.FrameworkSkill)
+			path := filepath.Join(home.SkillsDir(), apps.FrameworkSkill, "SKILL.md")
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the skill is on the disk before the start: %v", err)
+			}
+
+			cp := daemon.New(st, daemon.Options{Shadow: shadow})
+			runCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			cp.Start(runCtx)
+			defer cp.Stop()
+
+			// The folder holds the text that is embedded, and the index holds the row of the builtin skill.
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := fs.ReadFile(apps.Framework(), "SKILL.md")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(body) != string(want) {
+				t.Fatalf("the skill on the disk is not the skill that Trebi ships:\n%s", body)
+			}
+			sk, err := cp.Skills.Get(ctx, ref, false)
+			if err != nil || sk.Provenance != skills.ProvenanceBuiltin || sk.Scope != skills.ScopeGlobal || sk.Path != filepath.Dir(path) {
+				t.Fatalf("the skill after the start: %+v %v", sk, err)
+			}
+			// The skill reaches each run and the assistant.
+			resolved, err := cp.Skills.Resolve(ctx, skills.RunScope{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(resolved, func(r skills.Resolved) bool { return r.Name == apps.FrameworkSkill && r.Used }) {
+				t.Fatalf("the skill is not in the skills of a run: %+v", resolved)
+			}
+
+			// A second start writes nothing: the time of the row stays.
+			var before string
+			if err := st.DB().QueryRow(`SELECT updated_at FROM skill_index WHERE ref=?`, ref.String()).Scan(&before); err != nil {
+				t.Fatal(err)
+			}
+			cp2 := daemon.New(st, daemon.Options{Shadow: shadow})
+			runCtx2, cancel2 := context.WithCancel(ctx)
+			defer cancel2()
+			cp2.Start(runCtx2)
+			defer cp2.Stop()
+			var after string
+			if err := st.DB().QueryRow(`SELECT updated_at FROM skill_index WHERE ref=?`, ref.String()).Scan(&after); err != nil {
+				t.Fatal(err)
+			}
+			if after != before {
+				t.Fatalf("a second start wrote the row: %q then %q", before, after)
+			}
+		})
 	}
 }
 

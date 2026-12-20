@@ -675,6 +675,7 @@ func (c *ControlPlane) Start(parent context.Context) {
 	c.syncEmailAddresses(ctx)
 	c.syncMachine(ctx) // a new workspace then gets the self machine
 	c.syncTemplates(ctx)
+	c.syncBuiltinSkill(ctx)
 	if err := c.importMemoryLogs(ctx); err != nil {
 		c.log.Warn("journal import", "err", err)
 	}
@@ -1438,5 +1439,15 @@ func (c *ControlPlane) syncTemplates(ctx context.Context) {
 		if err := c.Workspaces.TemplateChanged(ctx, id); err != nil {
 			c.log.Warn("template changed", "template", id, "error", err)
 		}
+	}
+}
+
+// syncBuiltinSkill writes the skill that Trebi ships as a global skill. It
+// runs at each start, also in shadow mode: it writes in the skills folder
+// only, and a second run with the same files writes nothing. A failure is
+// logged and does not stop the start.
+func (c *ControlPlane) syncBuiltinSkill(ctx context.Context) {
+	if _, err := c.Skills.SyncBuiltinSkill(ctx, apps.FrameworkSkill, apps.Framework()); err != nil {
+		c.log.Error("skill.builtin_failed", "skill", apps.FrameworkSkill, "err", err)
 	}
 }
