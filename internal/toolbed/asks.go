@@ -144,7 +144,7 @@ func (s *Service) NoteMissing(ctx context.Context, runID, cmd string) {
 		body = strings.TrimSpace(cmd+" "+h.Found[0].Version) + " is on this machine, but the workspace does not list it."
 	}
 	id := s.raise(ctx, alerts.RaiseOpts{Kind: alerts.KindToolNeeded, Subject: subject, RunID: runID, WorkspaceID: run.Workspace,
-		JobID: run.JobID, JobName: run.JobName, Title: "This job needs " + cmd, Body: body})
+		JobID: run.JobID, JobName: run.JobName, Title: "This job needs " + cmd, Body: body, For: alerts.For{Agent: run.JobID}})
 	if id != "" {
 		_, _ = s.st.DB().ExecContext(ctx, `UPDATE tool_asks SET inbox_id = ? WHERE id = ?`, id, a.ID) //nolint:errcheck // the item link is a hint only
 	}
@@ -160,7 +160,7 @@ func (s *Service) AddAsk(ctx context.Context, id string) (Ask, error) {
 	if _, err := s.Add(ctx, AddOpts{Name: a.Tool, WorkspaceID: a.WorkspaceID}); err != nil {
 		if errors.Is(err, ErrLayerOff) {
 			s.raise(ctx, alerts.RaiseOpts{Kind: alerts.KindToolNeeded, Subject: alerts.ToolAskSubject + a.ID + "/" + a.Tool,
-				RunID: a.RunID, WorkspaceID: a.WorkspaceID, JobID: a.JobID, JobName: a.JobName,
+				RunID: a.RunID, WorkspaceID: a.WorkspaceID, JobID: a.JobID, JobName: a.JobName, For: alerts.For{Agent: a.JobID},
 				Hint:    "Add " + a.Tool + " to your own tools, then choose Check again.",
 				Actions: alerts.ToolAskActions(alerts.ToolAskSubject+a.ID+"/"+a.Tool, alerts.ToolAskNeedsAdmin)})
 		}
@@ -364,7 +364,7 @@ func (s *Service) launchAsk(ctx context.Context, n runs.ToolNeeds, st atb.Step) 
 func (s *Service) raiseAsk(ctx context.Context, a Ask, version string) {
 	subject := alerts.ToolAskSubject + a.ID + "/" + a.Tool
 	o := alerts.RaiseOpts{Kind: alerts.KindToolNeeded, Subject: subject, RunID: a.RunID, WorkspaceID: a.WorkspaceID,
-		JobID: a.JobID, JobName: a.JobName, Title: "This job needs " + a.Tool,
+		JobID: a.JobID, JobName: a.JobName, Title: "This job needs " + a.Tool, For: alerts.For{Agent: a.JobID},
 		Actions: alerts.ToolAskActions(subject, a.wire().Case)}
 	tool := strings.TrimSpace(a.Tool + " " + version)
 	switch a.wire().Case {

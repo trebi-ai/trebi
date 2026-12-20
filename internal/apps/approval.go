@@ -398,6 +398,7 @@ func (s *Approvals) raise(ctx context.Context, a artifacts.Artifact, ap Approval
 		Title: s.title(ctx, a, m, first), Body: strings.Join(lines, "\n"), Actions: alerts.AppApprovalActions(a.ID, m.Service != nil)}
 	if a.OwnerKind != artifacts.OwnerAssistant {
 		opts.JobID = a.OwnerID
+		opts.For.Agent = a.OwnerID
 	}
 	if _, err := s.alerts.Raise(ctx, opts); err != nil {
 		s.log.WarnContext(ctx, "app approval item", "artifact_id", a.ID, "err", err)

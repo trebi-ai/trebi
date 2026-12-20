@@ -245,6 +245,7 @@ func (s *Service) raiseAccess(ctx context.Context, a *Artifact) {
 		Title: fmt.Sprintf("Allow %s to use %s?", a.Title, strings.Join(labels, ", ")), Body: strings.Join(lines, "\n")}
 	if a.OwnerKind != OwnerAssistant {
 		opts.JobID = a.OwnerID
+		opts.For.Agent = a.OwnerID
 	}
 	if _, err := s.alerts.Raise(ctx, opts); err != nil {
 		s.log.Warn("artifact access item", "artifact_id", a.ID, "err", err)

@@ -685,6 +685,7 @@ func (s *Server) raiseRecipientRefusal(ctx context.Context, f recipientRefusal) 
 			WorkspaceID: f.wsID,
 			JobName:     f.jobName(),
 			TrayOnly:    true,
+			For:         alerts.For{Agent: f.jobName()},
 		}); err != nil {
 			s.log.Warn("alerts.recipient_refused", "job", f.jobName(), "err", err.Error())
 		}

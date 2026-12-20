@@ -151,7 +151,7 @@ func (s *Server) handleAgentEscalate(w http.ResponseWriter, r *http.Request) {
 	case "operator":
 		if _, err := s.alerts.Raise(r.Context(), alerts.RaiseOpts{
 			Kind: alerts.KindAgentEscalation, WorkspaceID: ws.ID, JobName: row.Name,
-			RunID: body.RunID, Body: body.Reason,
+			RunID: body.RunID, Body: body.Reason, For: alerts.For{Agent: row.Name},
 			Hint: "Ask the agent for more detail, or do the work yourself.",
 		}); err != nil {
 			writeErr(w, http.StatusInternalServerError, "internal", err.Error())
