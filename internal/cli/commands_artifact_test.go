@@ -263,7 +263,7 @@ func TestArtifactStaleHint(t *testing.T) {
 	s.reply = `{"error":{"code":"invalid","message":"app check lint failed: F401 unused import","details":{"fields":[{"field":"check.lint","message":"F401 unused import"}],` +
 		`"checks":{"passed":false,"steps":[{"step":"lint","status":"fail","command":"uv run --frozen ruff check","exit_code":1,"output":"F401 unused import","took_ms":12}],"took_ms":12}}}}`
 	_, err = runCLI(t, s.client(), "artifact", "edit", "site", "--base", "4", "--old", "a", "--new", "b")
-	if want := "the app check refused this version: lint failed\nF401 unused import\nFix it, run `trebi app check <dir>`, and save again."; err == nil || !strings.Contains(err.Error(), want) {
+	if want := "the app check refused this version: lint failed\nF401 unused import\nFix it and save again."; err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("err = %q, want the text %q", err, want)
 	}
 }

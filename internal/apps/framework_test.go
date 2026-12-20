@@ -36,10 +36,10 @@ var frameworkRules = []struct {
 		"output of the command", "exit code of the command", "`not_allowed`"}},
 	{"tests", []string{"temporary database"}},
 	{"skill of the app", []string{"skill/SKILL.md", "in the same version"}},
-	{"check before save", []string{"trebi app check <dir>", "`ty check`"}},
-	{"save", []string{"trebi artifact put <name> --dir <dir> --mode replace --note", "`--mode replace`", "one version"}},
+	{"the save checks", []string{"trebi app check <dir>", "`ty check`"}},
+	{"save", []string{"trebi artifact put <name> --dir <dir> --mode replace --note", "`--mode replace`", "one version", "one save", "base64", "curl"}},
 	{"default pyproject.toml", []string{"line-length = 100", `["E", "F", "I", "B", "UP", "SIM", "N", "RUF", "PL", "PT", "ANN"]`, "[tool.ty.terminal] error-on-warning = true", "`ruff`, `ty`, `pytest`"}},
-	{"when a check fails", []string{"Fix the cause, not the check", "Run `trebi app check` again"}},
+	{"when a check fails", []string{"Fix the cause, not the check", "save again"}},
 	{"activity", []string{`{"activity": "<text>"}`, "at most 200 characters"}},
 }
 

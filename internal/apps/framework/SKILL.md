@@ -96,13 +96,13 @@ Write a test for each store method and for each tool command. For a service, als
 
 Keep `skill/SKILL.md` correct. Its front matter `name` is the app name. It tells agents what the app does, each tool command with an example, and how to change the app. When you change a tool or a behavior, change `skill/SKILL.md` in the same version. To change the name of an app, run `trebi app rename <app> <new-name>`. Trebi changes the `name` line of `skill/SKILL.md`. Do not make a new app to change a name. Do not copy a data folder.
 
-## 21. Check before save
+## 21. The save checks
 
-Run `trebi app check <dir>`. Fix each failure before you save. Trebi runs the same checks on each save and refuses a version that fails: the lock, the format, the lint, the types (`ty check`), the tests, and the health of a service.
+Each save of an app runs the check: the lock, the format, the lint, the types (`ty check`), the tests, and the health of a service. A failed step refuses the save and shows the output of that step. Do not run `trebi app check <dir>` before a save: then the check runs two times. Run it only to check a folder with no save.
 
 ## 22. Save
 
-Save the whole folder as one version: `trebi artifact put <name> --dir <dir> --mode replace --note "<what changed>"`. `--mode replace` makes the new version equal to the folder, so a file that you deleted goes. One request makes one version. Write the note in plain words for a person.
+Save the whole folder as one version: `trebi artifact put <name> --dir <dir> --mode replace --note "<what changed>"`. `--mode replace` makes the new version equal to the folder, so a file that you deleted goes. One request makes one version. Write the note in plain words for a person. Put all changes in one save. Do not save one file at a time: each save runs the check. Save a picture or another binary file with the folder, never as base64 text in a tool call. Do not send files to the address of Trebi with curl.
 
 ## 23. Default `pyproject.toml`
 
@@ -117,7 +117,7 @@ Do not turn a rule off for the whole project. If you must ignore a rule on one l
 
 ## 24. When a check fails
 
-Read the output of the failed step. Fix the cause, not the check. Run `trebi app check` again.
+Read the output of the failed step. Fix the cause, not the check. Fix the cause and save again.
 
 ## 25. Activity
 

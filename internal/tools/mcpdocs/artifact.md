@@ -83,8 +83,8 @@ Save a new version. Give `name` for a new or existing artifact, or `artifact_id`
 - `kind` (string, optional): the kind. The default comes from `file_name`, else from the content.
 - `file_name` (string, optional): the file name of the content, for example `report.md`.
 - `content` (string, optional): the content as text.
-- `content_base64` (string, optional): the content as base64, for binary files.
-- `from_path` (string, optional): a file path in the working folder of the run. Only a run can use it.
+- `content_base64` (string, optional): base64 that a program made. Never type it by hand.
+- `from_path` (string, optional): a file path in the working folder of the run. Only a run can use it. Outside a run, use the command `trebi artifact put --from <file>` or `--dir <folder>`, which reads the files on this machine.
 - `note` (string, optional): what changed in this version.
 - `base` (number, optional): the version that this save starts from. A stale base fails with `stale`.
 - `owner` (string, optional): `assistant`, `job:<name>`, or `agent:<name>`, for a new artifact outside a run.
@@ -96,10 +96,10 @@ Save the files of a bundle. Give `name` for a new or existing artifact, or `arti
 - `artifact_id` (string, optional): the id of an existing artifact.
 - `title` (string, optional): the title that the user sees.
 - `kind` (string, optional): the kind. The default comes from the entry file. A bundle with `trebi.json` takes its `type`: `app`, `doc`, or `canvas`.
-- `files` (array, optional): the files to save. Each file is `{"path", "content", "content_base64", "from_path"}`. Give `path` and one of `content` (text) or `content_base64` (binary). A run can give `from_path` (a file in its working folder) instead; the default `path` is the file name.
+- `files` (array, optional): the files to save. Each file is `{"path", "content", "content_base64", "from_path"}`. Give `path` and one of `content` (text) or `content_base64` (binary). `content_base64` is base64 that a program made. Never type it by hand. A run can give `from_path` (a file in its working folder) instead; the default `path` is the file name.
 - `remove` (array, optional): paths to remove from the version. A path that is not in the version fails with `invalid`.
 - `mode` (string, optional): `patch` (the default) keeps the files that the save does not name. `replace` drops them.
-- `from_dir` (string, optional): a folder in the working folder of the run. Trebi saves each file in it, except `.git`, `node_modules`, and `.trebi`. Only a run can use it.
+- `from_dir` (string, optional): a folder in the working folder of the run. Trebi saves each file in it, except `.git`, `node_modules`, and `.trebi`. Only a run can use it. Outside a run, use the command `trebi artifact put --from <file>` or `--dir <folder>`, which reads the files on this machine.
 - `note` (string, optional): what changed in this version.
 - `base` (number, optional): the version that this save starts from. A stale base fails with `stale`.
 - `base_rev` (number, optional): the `rev` of that version that this save starts from. A stale `rev` fails with `stale`.

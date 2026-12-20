@@ -63,7 +63,7 @@ These CLI commands have no MCP action; they are **local only**: `job status`,
 `job tail`, `job schedule`, `conversation switch`, the offline
 `memory validate` / `memory skeleton`.
 
-`--json` in examples is a no-op remotely; responses are already the API payload. Local path flags (`--file`, `--from`, `--from-file`, `--out`, `--event-file`, `--token-stdin`) become the document/value fields (`content`, `value`, `event`, `token`).
+`--json` in examples is a no-op remotely; responses are already the API payload. Local path flags (`--file`, `--from`, `--from-file`, `--out`, `--event-file`, `--token-stdin`) become the document/value fields (`content`, `value`, `event`, `token`). Do not type a binary file as base64 text: a long text breaks. With a shell on this machine, save a picture, another binary file, or a folder with `trebi artifact put --dir <folder>` or `--from <file>`.
 
 Call `docs` on a tool before first use. Call `system.guide` with topic `mcp-basics` before your first workflow, and `system.guides` for the index.
 

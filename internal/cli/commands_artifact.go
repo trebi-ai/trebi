@@ -846,7 +846,7 @@ func putContent(spec *request.ArtifactPutSpec, from string) error {
 // other error stays as it is.
 func staleHint(err error, ref string) error {
 	if lines, ok := refusedCheck(err); ok {
-		return errors.New(strings.Join(append(lines, "Fix it, run `trebi app check <dir>`, and save again."), "\n"))
+		return errors.New(strings.Join(append(lines, "Fix it and save again."), "\n"))
 	}
 	latest, rev, ok := staleDetails(err)
 	if !ok {

@@ -213,11 +213,14 @@ func TestAppNewCommand(t *testing.T) {
 	if m := manifest(t, dir); m["title"] != "Shop" || m["description"] != "Keep a shopping list" || m["service"] != nil {
 		t.Fatalf("the app description of a tool app: %v", m)
 	}
-	for _, want := range []string{"Wrote the app shop in " + dir, "Next steps:", "trebi app check " + dir,
+	for _, want := range []string{"Wrote the app shop in " + dir, "Next steps:", "the save runs the check",
 		`trebi artifact put shop --dir ` + dir + ` --mode replace --note "<what changed>"`, "trebi-apps", "  trebi.json\n", "  web/index.html\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in the output:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "trebi app check <dir>") || strings.Contains(out, "trebi app check "+dir) {
+		t.Errorf("the next steps tell the assistant to check before the save:\n%s", out)
 	}
 	// The command names the Python of the app, so uv downloads no other Python.
 	if raw, err := os.ReadFile(calls); err != nil || string(raw) != dir+"|lock --python 3.12\n" {
@@ -497,7 +500,7 @@ func TestAppCommandsRequests(t *testing.T) {
 	// A refused check of the old version reaches the person: the step that failed, its output, and what to do.
 	s.refuseCheck()
 	if out, err := runCLI(t, client, "app", "restore", "designs", "1"); err == nil ||
-		!strings.Contains(err.Error(), "the app check refused this version: lint failed\nF401 unused import\nThis old version does not pass the check now. Restore another version, or fix the app in its folder, run `trebi app check <dir>`, and save a new version.") {
+		!strings.Contains(err.Error(), "the app check refused this version: lint failed\nF401 unused import\nThis old version does not pass the check now. Restore another version, or fix the app in its folder and save a new version.") {
 		t.Fatalf("a refused check of a restore: %v %s", err, out)
 	}
 	if got := s.take(); len(got) != 1 || got[0] != [2]string{"POST /v1/apps/designs/restore", `{"version":1}`} {

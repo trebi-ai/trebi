@@ -334,8 +334,7 @@ func runAppNew(ctx context.Context, c *cli.Command) error {
 	}
 	fmt.Fprintf(w, "\nNext steps:\n")
 	fmt.Fprintln(w, "  1. Change the code in that folder. The skill trebi-apps has the rules of an app.")
-	fmt.Fprintf(w, "  2. Run `trebi app check %s`.\n", dir)
-	fmt.Fprintf(w, "  3. Save it as one version: `trebi artifact put %s --dir %s --mode replace --note \"<what changed>\"`.\n", o.Name, dir)
+	fmt.Fprintf(w, "  2. Save it as one version (the save runs the check): `trebi artifact put %s --dir %s --mode replace --note \"<what changed>\"`.\n", o.Name, dir)
 	return nil
 }
 
@@ -926,7 +925,7 @@ func runAppRestore(_ context.Context, c *cli.Command) error {
 		}
 		// The advice of a save does not fit here: a person cannot change an old version.
 		if lines, ok := refusedCheck(err); ok {
-			return errors.New(strings.Join(append(lines, "This old version does not pass the check now. Restore another version, or fix the app in its folder, run `trebi app check <dir>`, and save a new version."), "\n"))
+			return errors.New(strings.Join(append(lines, "This old version does not pass the check now. Restore another version, or fix the app in its folder and save a new version."), "\n"))
 		}
 		return err
 	}

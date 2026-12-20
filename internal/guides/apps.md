@@ -22,11 +22,11 @@ trebi app new designs --dir ./apps/designs --json
 
 `trebi app new <name>` is **local only** and needs no daemon. It writes a small complete app into a folder: a page, a tool that an agent runs, tests, and the skill of the app. With `--service`, the app also has a service with an API. Then uv makes the lock file. The app passes `trebi app check` as it is. The folder is `./<name>`, or `--dir`, and it must be empty. With no `--title`, the title comes from the name: `my-shop` gives "My shop".
 
-Then change the code in that folder, run `trebi app check` on the folder, and save the folder as one version: `trebi artifact put <name> --dir <folder> --mode replace --note "<what changed>"`. To change an app that exists, get its files first with `trebi app pull`.
+Then change the code in that folder and save the folder as one version: `trebi artifact put <name> --dir <folder> --mode replace --note "<what changed>"`. To change an app that exists, get its files first with `trebi app pull`.
 
-## Check an app before its save
+## The check of an app
 
-A save of an app with a tool or a service runs the check of the app: the rules of the bundle, then the steps of `uv` (lock, sync, format, lint, types, tests), then the health of the service. A failed step refuses the save. Run the same check on a folder before the save:
+A save of an app with a tool or a service runs the check of the app: the rules of the bundle, then the steps of `uv` (lock, sync, format, lint, types, tests), then the health of the service. A failed step refuses the save. The save runs the check, so a separate check before the save doubles the time. `trebi app check` checks a folder with no save:
 
 ```bash
 trebi app check ./designs
@@ -166,4 +166,4 @@ trebi app pull designs@2 --dir designs-v2
 trebi artifact put designs --dir designs --mode replace
 ```
 
-`pull` writes the files of a version of the app into a folder: the newest version, or the version after `@`. The folder is `./<name>`, or `--dir`. The folder must be empty. `--force` writes the files over the files that are there. Change the files in the folder, then save a new version with `trebi artifact put`. A save of an app runs the check of the app: run `trebi app check` on the folder first.
+`pull` writes the files of a version of the app into a folder: the newest version, or the version after `@`. The folder is `./<name>`, or `--dir`. The folder must be empty. `--force` writes the files over the files that are there. Change the files in the folder, then save a new version with `trebi artifact put`. A save of an app runs the check of the app.
