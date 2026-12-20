@@ -34,6 +34,12 @@ type scaffoldFile struct {
 	body string
 }
 
+// scaffoldData is what the templates read: the options of the app, and the Python that the app uses.
+type scaffoldData struct {
+	ScaffoldOpts
+	Python string
+}
+
 // Scaffold writes a new app into a folder: the files of the templates, then the lock file that uv makes. It does not call `uv init`, so the files are fixed. The app passes the check of a save as it is.
 type Scaffold struct {
 	uv *UV
@@ -43,6 +49,8 @@ type Scaffold struct {
 const (
 	scaffoldRoot = "scaffold"
 	tmplSuffix   = ".tmpl"
+	// scaffoldPython is the Python of a new app. Each template names it, and the lock of uv asks for it.
+	scaffoldPython = "3.12"
 	// packageDir is the folder of the templates that becomes src/<package>/.
 	packageDir = "src/package"
 	// lockOutput is the most output of `uv lock` that an error keeps.
@@ -65,10 +73,10 @@ var scaffoldServiceFiles = []string{ //nolint:gochecknoglobals // the list of th
 	"tests/test_server.py",
 }
 
-// NewScaffold makes the scaffold. uv runs `uv lock` on the new folder.
+// NewScaffold makes the scaffold. uv runs `uv lock --python <python>` on the new folder.
 func NewScaffold(uv *UV) *Scaffold { return &Scaffold{uv: uv} }
 
-// Write writes the app o into dir, then runs `uv lock` in dir. dir must be absent or empty. It returns the paths of the files that it wrote, relative to dir and in alphabetical order. Errors: *artifacts.InvalidError, ErrDirNotEmpty, artifacts.ErrNoUV (then it writes no file), the end of ctx, and a failure of `uv lock`: the files stay, and the error says how to make the lock file.
+// Write writes the app o into dir, then runs `uv lock --python <python>` in dir. dir must be absent or empty. It returns the paths of the files that it wrote, relative to dir and in alphabetical order. Errors: *artifacts.InvalidError, ErrDirNotEmpty, artifacts.ErrNoUV (then it writes no file), the end of ctx, and a failure of `uv lock`: the files stay, and the error says how to make the lock file.
 func (s *Scaffold) Write(ctx context.Context, dir string, o ScaffoldOpts) ([]string, error) {
 	if err := o.Check(); err != nil {
 		return nil, err
@@ -99,19 +107,23 @@ func (s *Scaffold) Write(ctx context.Context, dir string, o ScaffoldOpts) ([]str
 	return paths, runLock(ctx, run, dir)
 }
 
-// lockCommand is `uv lock` for dir: the bundle of an app needs its lock file. Errors: artifacts.ErrNoUV.
+// lockCommand is `uv lock --python <python>` for dir: the bundle of an app needs its lock file. The Python is the one of the app, so uv downloads no other Python to lock. Errors: artifacts.ErrNoUV.
 func (s *Scaffold) lockCommand(dir string) (procgroup.Command, error) {
 	if s.uv == nil {
 		return procgroup.Command{}, artifacts.ErrNoUV
 	}
-	return s.uv.Command(dir, os.Environ(), "lock")
+	return s.uv.Command(dir, os.Environ(), "lock", "--python", scaffoldPython)
 }
 
-// Check refuses a name that is not an artifact name that starts with a letter, and a title that the app description does not admit. Errors: *artifacts.InvalidError.
+// Check refuses a name that is not an artifact name that starts with a letter, a name that is a word of Python, and a title that the app description does not admit. Errors: *artifacts.InvalidError.
 func (o ScaffoldOpts) Check() error {
 	var errs []artifacts.FieldError
-	if !scaffoldNameRE.MatchString(o.Name) {
+	switch {
+	case !scaffoldNameRE.MatchString(o.Name):
 		errs = append(errs, artifacts.FieldError{Field: "name", Message: "must match " + scaffoldNameRE.String()})
+	case pythonKeyword(o.Package()):
+		errs = append(errs, artifacts.FieldError{Field: "name",
+			Message: fmt.Sprintf("%q is a word of Python, so the package cannot have that name. Use another name.", o.Package())})
 	}
 	switch n := utf8.RuneCountInString(strings.TrimSpace(o.Title)); {
 	case n == 0:
@@ -157,7 +169,7 @@ func (o ScaffoldOpts) render() ([]scaffoldFile, error) {
 			return fmt.Errorf("template %s: %w", p, err)
 		}
 		var body strings.Builder
-		if err := t.Execute(&body, o); err != nil {
+		if err := t.Execute(&body, scaffoldData{ScaffoldOpts: o, Python: scaffoldPython}); err != nil {
 			return fmt.Errorf("template %s: %w", p, err)
 		}
 		files = append(files, scaffoldFile{path: o.target(rel), body: body.String()})
@@ -177,6 +189,17 @@ func runLock(ctx context.Context, run procgroup.Command, dir string) error {
 	}
 	return fmt.Errorf("uv lock in %s: %v\n%s\nThe files of the app are in %s. Run `uv lock` in %s when uv works",
 		dir, err, strings.TrimSpace(string(out)), dir, dir)
+}
+
+// pythonKeyword reports whether name is a word of Python. Such a word cannot be the name of a module, so uv cannot build the app.
+func pythonKeyword(name string) bool {
+	switch name {
+	case "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else",
+		"except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not",
+		"or", "pass", "raise", "return", "try", "while", "with", "yield":
+		return true
+	}
+	return false
 }
 
 // quote gives s as a JSON string. TOML reads it as a basic string, and YAML as a double-quoted scalar.

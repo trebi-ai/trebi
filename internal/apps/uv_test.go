@@ -44,7 +44,7 @@ type mark struct {
 	pid  int
 }
 
-// fakeUVScript is the program of the fake uv. The env of uv holds a few keys only, so the fake reads its orders from files next to it. A `uv run` that is not one of the tools of a check starts the helper service. On `lock`, it writes uv.lock, as the scaffold of a new app calls it.
+// fakeUVScript is the program of the fake uv. The env of uv holds a few keys only, so the fake reads its orders from files next to it. A `uv run` that is not one of the tools of a check starts the helper service. On `lock --python 3.12`, it writes uv.lock, as the scaffold of a new app calls it.
 const fakeUVScript = `#!/bin/sh
 d="$(dirname "$0")"
 echo "begin $$" >> "$d/marks"
@@ -85,7 +85,7 @@ if [ "$1" = run ] && [ -z "$step" ] && [ -f "$d/service" ]; then
 	TREBI_TEST_ISOLATED="$(cat "$d/isolated")" exec "$(cat "$d/service")" -test.run=^TestHelperService -- --trebi-test-service "$@"
 fi
 if [ -n "$code" ] && [ "$code" != "0" ]; then echo "fake uv: the install failed on purpose" >&2; fi
-if [ "$*" = lock ] && [ "${code:-0}" = 0 ]; then echo "version = 1" > uv.lock; fi
+if [ "$*" = "lock --python 3.12" ] && [ "${code:-0}" = 0 ]; then echo "version = 1" > uv.lock; fi
 exit "${code:-0}"
 `
 

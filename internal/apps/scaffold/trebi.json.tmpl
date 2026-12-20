@@ -4,7 +4,7 @@
   "title": {{quote .Title}},
   "description": {{quote .Description}},
   "entry": "web/index.html",
-  "runtime": {"uv": {"python": "3.12"}},
+  "runtime": {"uv": {"python": "{{.Python}}"}},
   "tools": [{"name": {{quote .Name}}, "script": {{quote .Name}}, "description": "Add and list items"}],{{if .Service}}
   "service": {
     "script": "{{.Name}}-serve",

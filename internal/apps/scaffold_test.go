@@ -87,7 +87,8 @@ func TestScaffoldWrite(t *testing.T) {
 			}
 			calls := f.calls(t)
 			real := realPath(t, dir)
-			if len(calls) != 1 || !slices.Equal(calls[0].args, []string{"lock"}) || calls[0].dir != real {
+			// The lock names the Python of the app, so uv downloads no other Python.
+			if len(calls) != 1 || !slices.Equal(calls[0].args, []string{"lock", "--python", "3.12"}) || calls[0].dir != real {
 				t.Fatalf("the calls of uv: %+v", calls)
 			}
 			if got := calls[0].files; !slices.Equal(got, want) {
@@ -294,6 +295,27 @@ func TestScaffoldRefuses(t *testing.T) {
 			var inv *artifacts.InvalidError
 			if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "name" {
 				t.Errorf("%q: %v, want one failure on the field name", name, err)
+			}
+		}
+	})
+
+	t.Run("a name that is a word of Python", func(t *testing.T) {
+		// The package of the app has the name of the app, and a word of Python cannot be the name of a module.
+		for _, name := range []string{"class", "import", "try", "lambda", "yield"} {
+			o := scaffoldOpts(false)
+			o.Name = name
+			pkg := o.Package()
+			err := o.Check()
+			var inv *artifacts.InvalidError
+			if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "name" || !strings.Contains(inv.Fields[0].Message, pkg) ||
+				!strings.Contains(err.Error(), "word of Python") {
+				t.Errorf("%q: %v, want one failure on the field name that says why", name, err)
+			}
+		}
+		// A soft word of Python is a good name, and so is a word inside a longer name.
+		for _, name := range []string{"match", "case", "type", "klass", "imports", "pass-word", "python", "not-a-package", "raise-children"} {
+			if o := (ScaffoldOpts{Name: name, Title: name}); o.Check() != nil {
+				t.Errorf("%q: %v, want no failure", name, o.Check())
 			}
 		}
 	})
