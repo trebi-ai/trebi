@@ -40,6 +40,29 @@ func (a AppRef) Restore(version int) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: a.path("/restore", nil), Body: map[string]any{"version": version}}
 }
 
+// ToolLaunch builds POST /v1/apps/{id}/tools/{tool}/launch. The reply holds what starts the tool, with values of secrets: a caller on this machine only.
+func (a AppRef) ToolLaunch(tool string) HTTPRequest {
+	return a.post("/tools/" + url.PathEscape(tool) + "/launch")
+}
+
+// ToolEndBody is the body of POST /v1/apps/{id}/tools/{tool}/end: the end of a tool run, as the CLI of the run reports it. Activities are the notes of the tool.
+type ToolEndBody struct {
+	LaunchID   string   `json:"launch_id"`
+	ExitCode   int      `json:"exit_code"`
+	DurationMS int64    `json:"duration_ms"`
+	Activities []string `json:"activities,omitempty"`
+}
+
+// ToolEnd builds POST /v1/apps/{id}/tools/{tool}/end.
+func (a AppRef) ToolEnd(tool string, e ToolEndBody) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: a.path("/tools/"+url.PathEscape(tool)+"/end", nil), Body: e}
+}
+
+// SetAgents builds PUT /v1/apps/{id}/agents with the agents that use the app beside its owner. Each name is an agent of the workspace of the app.
+func (a AppRef) SetAgents(names []string) HTTPRequest {
+	return HTTPRequest{Method: "PUT", Path: a.path("/agents", nil), Body: map[string]any{"agents": names}}
+}
+
 // LogsPath builds GET /v1/apps/{id}/logs. lines over zero is the size of the tail.
 func (a AppRef) LogsPath(lines int) string {
 	q := map[string]string{}

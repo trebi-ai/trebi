@@ -90,7 +90,10 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		"PATCH /v1/artifacts/{id}/comments/{cid}":     true,
 		"POST /v1/artifacts/{id}/refresh":             true,
 		// The restore handler lets a run go back only in the app of its owner agent.
-		"POST /v1/apps/{id}/restore":                                                                  true,
+		"POST /v1/apps/{id}/restore": true,
+		// The tool handlers let a run start a tool only in an app that its agent uses, from this machine.
+		"POST /v1/apps/{id}/tools/{tool}/launch":                                                      true,
+		"POST /v1/apps/{id}/tools/{tool}/end":                                                         true,
 		"POST /v1/artifacts/{id}/datasets/{name}/rows":                                                true,
 		"POST /v1/connectors/{ref}/operations/{op}/call":                                              true,
 		"POST /v1/connectors/{ref}/send":                                                              true,

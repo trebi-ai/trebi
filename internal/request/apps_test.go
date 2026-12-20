@@ -17,6 +17,15 @@ func TestBuildAppRequests(t *testing.T) {
 		{"stop", "POST", "/v1/apps/art_01ABC/stop", "", id.Stop},
 		{"restart", "POST", "/v1/apps/art_01ABC/restart", "", id.Restart},
 		{"restore", "POST", "/v1/apps/art_01ABC/restore", `{"version":2}`, func() HTTPRequest { return id.Restore(2) }},
+		{"tool launch", "POST", "/v1/apps/art_01ABC/tools/designs/launch", "", func() HTTPRequest { return id.ToolLaunch("designs") }},
+		{"tool end", "POST", "/v1/apps/art_01ABC/tools/designs/end", `{"launch_id":"01A","exit_code":1,"duration_ms":2000,"activities":["Added a chair"]}`, func() HTTPRequest {
+			return id.ToolEnd("designs", ToolEndBody{LaunchID: "01A", ExitCode: 1, DurationMS: 2000, Activities: []string{"Added a chair"}})
+		}},
+		{"tool end with no note", "POST", "/v1/apps/art_01ABC/tools/designs/end", `{"launch_id":"01A","exit_code":0,"duration_ms":0}`, func() HTTPRequest {
+			return id.ToolEnd("designs", ToolEndBody{LaunchID: "01A"})
+		}},
+		{"agents", "PUT", "/v1/apps/art_01ABC/agents", `{"agents":["cmo","ops"]}`, func() HTTPRequest { return id.SetAgents([]string{"cmo", "ops"}) }},
+		{"agents empty", "PUT", "/v1/apps/art_01ABC/agents", `{"agents":[]}`, func() HTTPRequest { return id.SetAgents([]string{}) }},
 		{"logs", "GET", "/v1/apps/art_01ABC/logs?lines=50", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: id.LogsPath(50)} }},
 		{"logs default", "GET", "/v1/apps/art_01ABC/logs", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: id.LogsPath(0)} }},
 		{"data folder", "GET", "/v1/apps/art_01ABC/data", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: id.DataPath("")} }},

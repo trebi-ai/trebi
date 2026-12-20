@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,8 @@ import (
 	"github.com/trebi-ai/trebi/internal/assistant"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/streamlog"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -92,6 +95,32 @@ var viewKeys = []string{ //nolint:gochecknoglobals // static list, never mutated
 
 // appSkill is the skill folder of the app with a tool, which its description names.
 const appSkill = "---\nname: designs\ndescription: Make a design.\n---\n\nUse the tool.\n"
+
+// The secret of the apps in the tests of the tool routes.
+const (
+	appKey      = "APP_KEY"
+	appKeyValue = "app-key-value-7f3a"
+)
+
+// appSecrets is the source of the secrets of the apps in the tests of the routes: it gives the value of APP_KEY, and no other.
+type appSecrets struct{}
+
+func (appSecrets) Expand(_ context.Context, env map[string]string, _ secrets.Use) (secrets.Expanded, error) {
+	out := secrets.Expanded{Env: map[string]string{}, Used: map[string]secrets.Secret{}}
+	for k, ref := range env {
+		name, ok := secrets.RefName(ref)
+		if !ok {
+			continue
+		}
+		if name == appKey {
+			out.Env[k], out.Used[name] = appKeyValue, appKeyValue
+		} else {
+			out.Missing = append(out.Missing, name)
+		}
+	}
+	slices.Sort(out.Missing)
+	return out, nil
+}
 
 // appRig is a test server with the apps of a machine: the artifact service with the app hooks, a stand-in for uv, a supervisor with an open gate, and the app listener with a stand-in for the program of Tailscale. The workspace has the agents ops and beta, the job ops/report, and the job beta/other.
 type appRig struct {
@@ -1007,6 +1036,237 @@ func TestServeAppBridgeNetworkViewer(t *testing.T) {
 	}
 }
 
+// appToolSecretManifest is the description of the app with a tool that reads one secret.
+var appToolSecretManifest = strings.Replace(appToolManifest, `"skill":"skill/"`, `"skill":"skill/","secrets":["APP_KEY"]`, 1) //nolint:gochecknoglobals // a fixture of the tests, never mutated
+
+// TestAppToolLaunchRoute proves the launch of a tool. Only a caller on this machine gets the env. A run of the owner agent gets it, and the values of the secrets join the redactor of the run. Another run cannot start the tool.
+func TestAppToolLaunchRoute(t *testing.T) {
+	r := startAppRig(t)
+	designs := r.save(t, "designs", appWithFile(appToolFiles(), "trebi.json", appToolSecretManifest), map[string]any{"owner": "agent:ops"})
+	owner := r.run(t, "ops", "agent", "owner-agent")
+	launchPath := "/v1/apps/" + designs + "/tools/designs/launch"
+	// The remote gate lets a remote caller with the full scope write: the handler then refuses the launch itself.
+	scopes := []string{"mcp:read", "mcp:write"}
+	remote := &tools.Actor{Kind: tools.ActorRemote, Name: "remote:claude.ai", Scopes: scopes}
+	phone := &tools.Actor{Kind: tools.ActorMobile, Name: "mobile:Fritz's iPad", Scopes: []string{"full"}}
+	for _, c := range []struct {
+		name      string
+		actor     *tools.Actor
+		forwarded bool
+	}{
+		{"a remote actor", remote, false}, {"a phone", phone, false}, {"a forwarded call", nil, true},
+	} {
+		rec := remoteToolCall(t, r.srv, launchPath, c.actor, c.forwarded)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "an app tool runs only on this machine") || strings.Contains(rec.Body.String(), appKeyValue) {
+			t.Errorf("%s: %d %s", c.name, rec.Code, rec.Body.String())
+		}
+	}
+	// A tool call has no socket: the assistant cannot start a tool.
+	status, out, err := r.srv.Dispatch(tools.WithActor(t.Context(), tools.Actor{Kind: "assistant"}), (request.AppRef{Ref: designs}).ToolLaunch("designs"))
+	if err != nil || status != http.StatusForbidden || strings.Contains(string(out), appKeyValue) {
+		t.Fatalf("a tool call of the assistant: %d %s %v", status, out, err)
+	}
+
+	// A run of the owner agent starts the tool. The reply is never cached, and the redactor of the run holds the secret.
+	code, body, h := appLaunch(t, r.base, designs, "designs", owner)
+	env, _ := body["env"].(map[string]any)
+	if code != http.StatusOK || h.Get("Cache-Control") != "no-store" || !slices.Equal(keys(body), []string{"argv", "dir", "env", "launch_id"}) {
+		t.Fatalf("the launch for the owner agent: %d %v %v", code, body, h)
+	}
+	if env[appKey] != appKeyValue || env["PORT"] != nil || env["PATH"] != nil || body["launch_id"] == "" || body["dir"] != home.AppVersionDir(designs, 1) {
+		t.Fatalf("the env of the tool: %v %v", env, body["dir"])
+	}
+	argv, _ := body["argv"].([]any)
+	if len(argv) != 6 || argv[1] != "run" || argv[2] != "--frozen" || argv[3] != "--project" || argv[5] != "designs" || !strings.HasSuffix(argv[0].(string), "/uv") {
+		t.Fatalf("the argv of the tool: %v", argv)
+	}
+	if red := r.srv.Runs().Redactor("run-" + owner[:8]); red == nil || strings.Contains(red.String("out "+appKeyValue), appKeyValue) {
+		t.Fatalf("the secret of the tool is not held for the run: %v", red)
+	}
+	// A person and the assistant can start it too.
+	if code, body, _ = appLaunch(t, r.base, designs, "designs", ""); code != http.StatusOK || body["launch_id"] == "" {
+		t.Fatalf("a person: %d %v", code, body)
+	}
+	if code, _, _ := appLaunch(t, r.base, designs, "designs", r.assistant(t)); code != http.StatusOK {
+		t.Fatalf("the assistant: %d", code)
+	}
+	// A run of another agent, and a job of another agent, cannot.
+	added := r.run(t, "beta", "agent", "other-agent")
+	for _, token := range []string{added, r.run(t, "beta/other", "job", "other-job")} {
+		if code, body, _ := appLaunch(t, r.base, designs, "designs", token); code != http.StatusForbidden || errCode(body) != "not_allowed" ||
+			!strings.Contains(errMsg(body), "does not use the app designs; ask a person to add it") {
+			t.Errorf("a run of another agent: %d %v, want 403 not_allowed", code, body)
+		}
+	}
+	// Once a person adds the agent, its run starts the tool.
+	if code, body, _ := doJSON(t, http.MethodPut, r.base+"/v1/apps/"+designs+"/agents", map[string]any{"agents": []string{"beta"}}); code != http.StatusOK {
+		t.Fatalf("the agents: %d %v", code, body)
+	}
+	if code, body, _ := appLaunch(t, r.base, designs, "designs", added); code != http.StatusOK {
+		t.Fatalf("the run of the added agent: %d %v", code, body)
+	}
+
+	// A tool that the app does not have is 404, on the field tool. A missing secret is 422 with its name.
+	if code, body, _ := appLaunch(t, r.base, designs, "nope", owner); code != http.StatusNotFound || errCode(body) != "not_found" || fieldOf(t, body) != "tool" ||
+		!strings.Contains(errMsg(body), "its tools are designs") {
+		t.Fatalf("an unknown tool: %d %v", code, body)
+	}
+	notes := r.save(t, "notes", appFiles(appPageManifest, false), nil)
+	if code, body, _ := appLaunch(t, r.base, notes, "designs", owner); code != http.StatusNotFound || fieldOf(t, body) != "tool" {
+		t.Fatalf("a tool of a page: %d %v", code, body)
+	}
+	lacking := r.save(t, "lacking", appWithFile(appToolFiles(), "trebi.json", strings.Replace(appToolSecretManifest, "APP_KEY", "NO_KEY", 1)), map[string]any{"owner": "agent:ops"})
+	if code, body, _ := appLaunch(t, r.base, lacking, "designs", owner); code != http.StatusUnprocessableEntity || errCode(body) != "invalid" ||
+		fmt.Sprint(errDetails(body)["missing"]) != "[NO_KEY]" {
+		t.Fatalf("a missing secret: %d %v", code, body)
+	}
+	if code, body, _ := appLaunch(t, r.base, "art_none", "designs", owner); code != http.StatusNotFound || errCode(body) != "not_found" {
+		t.Fatalf("an app that is not there: %d %v", code, body)
+	}
+}
+
+// TestAppToolEndRoute proves the end of a tool run: a caller that is not on this machine gets 403, the run records the activity of the app, and a launch that nobody made is 404.
+func TestAppToolEndRoute(t *testing.T) {
+	r := startAppRig(t)
+	designs := r.save(t, "designs", appToolFiles(), map[string]any{"owner": "agent:ops"})
+	owner := r.run(t, "ops", "agent", "owner-agent")
+	_, body, _ := appLaunch(t, r.base, designs, "designs", owner)
+	launchID, _ := body["launch_id"].(string)
+	endPath := "/v1/apps/" + designs + "/tools/designs/end"
+	for _, c := range []struct {
+		name      string
+		actor     *tools.Actor
+		forwarded bool
+	}{{"a remote actor", &tools.Actor{Kind: tools.ActorRemote, Scopes: []string{"mcp:read", "mcp:write"}}, false}, {"a forwarded call", nil, true}} {
+		if rec := remoteToolCall(t, r.srv, endPath, c.actor, c.forwarded); rec.Code != http.StatusForbidden {
+			t.Errorf("%s: %d %s", c.name, rec.Code, rec.Body.String())
+		}
+	}
+	end := map[string]any{"launch_id": launchID, "exit_code": 0, "duration_ms": 1000, "activities": []string{"Added a chair"}}
+	if code, body := doScoped(t, http.MethodPost, r.base+endPath, owner, end); code != http.StatusNoContent || body != nil {
+		t.Fatalf("the end of the run: %d %v, want 204", code, body)
+	}
+	code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+designs+"/activity", nil)
+	if code != http.StatusOK || len(rows(t, body)) != 2 || item(t, body, 1)["text"] != "Ran designs (1 s)" || item(t, body, 1)["actor"] != "ops" ||
+		item(t, body, 0)["kind"] != "app.activity" {
+		t.Fatalf("the activity after the run: %d %v", code, body)
+	}
+	// Each launch answers one end.
+	if code, body := doScoped(t, http.MethodPost, r.base+endPath, owner, end); code != http.StatusNotFound || errCode(body) != "not_found" {
+		t.Fatalf("a second end: %d %v, want 404", code, body)
+	}
+	end["launch_id"] = "01NONE"
+	if code, body := doScoped(t, http.MethodPost, r.base+endPath, owner, end); code != http.StatusNotFound || errCode(body) != "not_found" {
+		t.Fatalf("an unknown launch: %d %v, want 404", code, body)
+	}
+	if code, body := doScoped(t, http.MethodPost, r.base+endPath, owner, nil); code != http.StatusBadRequest || errCode(body) != "validation" {
+		t.Fatalf("a body that is not valid: %d %v, want 400", code, body)
+	}
+}
+
+// TestAppAgentsRoute proves who sets the agents of an app: a person and the assistant get the view of the app, and a run of a job or of an agent cannot. The owner stays, an unknown name is refused, and a body with no list changes nothing.
+func TestAppAgentsRoute(t *testing.T) {
+	r := startAppRig(t)
+	designs := r.save(t, "designs", appToolFiles(), map[string]any{"owner": "agent:ops"})
+	path := r.base + "/v1/apps/" + designs + "/agents"
+	beta := indexedJobID(t, r.st, r.wsID, "beta")
+	ops := indexedJobID(t, r.st, r.wsID, "ops")
+	put := func(token string, body any) (int, map[string]any) {
+		t.Helper()
+		headers := map[string]string{}
+		if token != "" {
+			headers[tools.HeaderRunToken] = token
+		}
+		code, out, _ := doJSONHeaders(t, http.MethodPut, path, body, headers)
+		return code, out
+	}
+	agentsOf := func(body map[string]any) [][]any {
+		t.Helper()
+		var out [][]any
+		for i, a := range rows(t, map[string]any{"items": body["agents"]}) {
+			row := a.(map[string]any)
+			if !slices.Equal(keys(row), []string{"id", "name", "owner"}) {
+				t.Fatalf("the agent %d: %v", i, row)
+			}
+			owner, _ := row["owner"].(bool)
+			out = append(out, []any{row["id"], row["name"], owner})
+		}
+		return out
+	}
+	// A person sets the list. The owner stays first. The reply is the view of the app.
+	code, body := put("", map[string]any{"agents": []string{"beta"}})
+	if code != http.StatusOK || body["id"] != designs || !slices.Equal(keys(body), viewKeys) ||
+		fmt.Sprint(agentsOf(body)) != fmt.Sprint([][]any{{ops, "ops", true}, {beta, "beta", false}}) {
+		t.Fatalf("the set by a person: %d %v", code, body)
+	}
+	if view := r.view(t, designs); fmt.Sprint(view["agents"]) != fmt.Sprint(body["agents"]) {
+		t.Fatalf("the view after the set: %v", view["agents"])
+	}
+	// A run of the agent now gets the action of the app.
+	actions, err := r.apps.RunActions(t.Context(), r.wsID, beta)
+	if err != nil || len(actions) != 1 || actions[0].ID != "app:designs" {
+		t.Fatalf("the actions of the added agent: %+v %v", actions, err)
+	}
+	// The assistant empties the list. A job run and an agent run cannot change it.
+	if code, body = put(r.assistant(t), map[string]any{"agents": []string{}}); code != http.StatusOK || fmt.Sprint(agentsOf(body)) != fmt.Sprint([][]any{{ops, "ops", true}}) {
+		t.Fatalf("the set by the assistant: %d %v", code, body)
+	}
+	for _, token := range []string{r.run(t, "ops/report", "job", "some-job"), r.run(t, "ops", "agent", "some-agent")} {
+		if code, body := put(token, map[string]any{"agents": []string{"beta"}}); code != http.StatusForbidden || errCode(body) != "forbidden" {
+			t.Errorf("the set by a run: %d %v, want 403", code, body)
+		}
+	}
+	if code, body := put(r.run(t, "ops/report", "job", "other-job"), map[string]any{"agents": []string{"beta"}}); code != http.StatusForbidden ||
+		!strings.Contains(errMsg(body), "a run cannot choose the agents of an app; ask the user to do it") {
+		t.Fatalf("the message for a job run: %d %v", code, body)
+	}
+	// An unknown name, a job, and a body with no list change nothing.
+	if code, body := put("", map[string]any{"agents": []string{"beta", "nobody"}}); code != http.StatusUnprocessableEntity || errCode(body) != "invalid" || fieldOf(t, body) != "agents[1]" {
+		t.Fatalf("an unknown agent: %d %v, want 422 on agents[1]", code, body)
+	}
+	if code, body := put("", map[string]any{"agents": []string{"ops/report"}}); code != http.StatusUnprocessableEntity || fieldOf(t, body) != "agents[0]" ||
+		!strings.Contains(errMsg(body), "is a job, not an agent") {
+		t.Fatalf("a job in the list: %d %v, want 422 on agents[0]", code, body)
+	}
+	for _, b := range []any{map[string]any{}, map[string]any{"agents": nil}, "not an object"} {
+		if code, body := put("", b); code != http.StatusBadRequest || errCode(body) != "validation" {
+			t.Errorf("the body %v: %d %v, want 400", b, code, body)
+		}
+	}
+	if view := r.view(t, designs); fmt.Sprint(view["agents"]) != fmt.Sprint([]any{map[string]any{"id": ops, "name": "ops", "owner": true}}) {
+		t.Fatalf("the agents after the refused bodies: %v", view["agents"])
+	}
+	if code, body, _ := doJSON(t, http.MethodPut, r.base+"/v1/apps/art_none/agents", map[string]any{"agents": []string{}}); code != http.StatusNotFound || errCode(body) != "not_found" {
+		t.Fatalf("an app that is not there: %d %v", code, body)
+	}
+}
+
+// appLaunch is the launch of a tool of an app, as a caller on this machine asks it.
+func appLaunch(t *testing.T, base, id, tool, token string) (int, map[string]any, http.Header) {
+	t.Helper()
+	headers := map[string]string{}
+	if token != "" {
+		headers[tools.HeaderRunToken] = token
+	}
+	return doJSONHeaders(t, http.MethodPost, base+"/v1/apps/"+id+"/tools/"+tool+"/launch", nil, headers)
+}
+
+// remoteLaunch is the answer of a route of a tool to a caller that is not on this machine: a remote actor, or a forwarded call.
+func remoteToolCall(t *testing.T, srv *api.Server, path string, actor *tools.Actor, forwarded bool) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, nil)
+	req.RemoteAddr = "127.0.0.1:5000" // the socket is on this machine: only the actor or the header makes the call remote
+	if actor != nil {
+		req = req.WithContext(tools.WithActor(req.Context(), *actor))
+	}
+	if forwarded {
+		req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	}
+	rec := httptest.NewRecorder()
+	srv.Root().ServeHTTP(rec, req)
+	return rec
+}
+
 func appFiles(manifest string, withCode bool) map[string]string {
 	page := "<!doctype html><title>App</title><h1>App</h1>"
 	out := map[string]string{"trebi.json": manifest}
@@ -1078,10 +1338,12 @@ func startAppRig(t *testing.T) *appRig {
 	}
 	srv.BindArtifacts(art)
 	srv.BindApps(r.apps)
-	// The gate allows each start: the approval of a service is not a subject of this rig.
-	r.sup = apps.NewSupervisor(st, r.apps, uvr, nil, nil, apps.SupervisorOptions{StartWait: waittest.D(2 * time.Second), ExitWait: waittest.D(time.Second)})
+	// The gate allows each start: the approval of a service is not a subject of this rig. The secrets of the apps come from the stand-in.
+	r.sup = apps.NewSupervisor(st, r.apps, uvr, appSecrets{}, nil, apps.SupervisorOptions{StartWait: waittest.D(2 * time.Second), ExitWait: waittest.D(time.Second)})
 	r.apps.WithSupervisor(r.sup)
 	srv.BindAppSupervisor(r.sup) // the server listens, so the supervisor knows the address of Trebi
+	// As in the daemon, the app service reads the jobs: it names the agents of an app and finds the agent of a run.
+	r.apps.WithAgents(srv.Workspaces())
 	// As in the daemon, the approvals are the gate. A save of the rig is a save of a person, so it needs no question and each start is allowed.
 	r.appr = apps.NewApprovals(st, art, srv.Alerts(), r.apps).WithRefresher(r.sup)
 	r.apps.WithApprovals(r.appr)

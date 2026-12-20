@@ -12,13 +12,17 @@ import (
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	config "github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
 // {id} is an art_ id, or a name with ?workspace=. A start, a stop, a restart,
-// and a write of the private network are for a person and for the assistant:
-// each handler refuses a run. An agent run may go back to a version of the app
-// of its owner. Only a person can allow or deny an app. The reads are for all.
+// a write of the private network, and the choice of the agents are for a
+// person and for the assistant: each handler refuses a run. An agent run may
+// go back to a version of the app of its owner. Only a person can allow or
+// deny an app. A run of the owner agent, or of an agent that a person added,
+// may start a tool of the app and report its end: the CLI of the run calls
+// both routes from this machine. The reads are for all.
 func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table, not logic
 	mux.HandleFunc("GET /v1/apps", s.handleAppList)
 	mux.HandleFunc("GET /v1/apps/network", s.handleAppNetworkGet)
@@ -32,6 +36,9 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("GET /v1/apps/{id}/data", s.handleAppData)
 	mux.HandleFunc("POST /v1/apps/{id}/restore", s.handleAppRestore)
 	mux.HandleFunc("GET /v1/apps/{id}/activity", s.handleAppActivity)
+	mux.HandleFunc("POST /v1/apps/{id}/tools/{tool}/launch", s.handleAppToolLaunch)
+	mux.HandleFunc("POST /v1/apps/{id}/tools/{tool}/end", s.handleAppToolEnd)
+	mux.HandleFunc("PUT /v1/apps/{id}/agents", s.handleAppAgentsSet)
 }
 
 // BindAppApprovals swaps in the approvals of the apps, so that a person can allow or deny an app.
@@ -298,6 +305,103 @@ func (s *Server) handleAppApprovalDecide(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, ap)
 }
 
+// toolLocalOnly is the refusal of the tool routes for a caller that is not on this machine: the CLI of a run starts the tool in its own process.
+const toolLocalOnly = "an app tool runs only on this machine"
+
+// handleAppToolLaunch gives what starts a tool of an app. The reply holds the values of the secrets of the tool: only a caller on this machine gets it, and it is never cached. The values join the redact set of the run before the reply leaves.
+func (s *Server) handleAppToolLaunch(w http.ResponseWriter, r *http.Request) {
+	if !localCaller(r) {
+		writeForbidden(w, toolLocalOnly)
+		return
+	}
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	c := appCaller(r)
+	launch, used, err := s.apps.ToolLaunch(r.Context(), a.ID, r.PathValue("tool"), c)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	if c.RunID != "" {
+		s.runs.HoldSecrets(c.RunID, used)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, launch)
+}
+
+// handleAppToolEnd records the end of a tool run that the launch route made. As the launch, it is for a caller on this machine only.
+func (s *Server) handleAppToolEnd(w http.ResponseWriter, r *http.Request) {
+	if !localCaller(r) {
+		writeForbidden(w, toolLocalOnly)
+		return
+	}
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	var body apps.ToolEnd
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactSmallBody)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	if err := s.apps.ToolEnd(r.Context(), a.ID, r.PathValue("tool"), body); err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleAppAgentsSet replaces the agents that use an app beside its owner agent. The reply is the view of the app.
+func (s *Server) handleAppAgentsSet(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyRunToken(w, r, "choose the agents of an app") {
+		return
+	}
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Agents []string `json:"agents"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactSmallBody)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	// A body with no list must not empty the list of the agents.
+	if body.Agents == nil {
+		writeErr(w, http.StatusBadRequest, "validation", "agents is required: the list of the agents that use the app")
+		return
+	}
+	by := artifacts.OriginUser
+	if act := artifactActor(r); act != nil && act.Kind == artifacts.OwnerAssistant {
+		by = artifacts.OwnerAssistant
+	}
+	if _, err := s.apps.SetAgents(r.Context(), a.ID, body.Agents, by); err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	view, err := s.apps.View(r.Context(), a.ID)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	s.writeAppView(w, r, view)
+}
+
+// appCaller is who asks for a tool of an app. No actor is a person. The assistant has no run. A run names its job, so that the app service finds its agent.
+func appCaller(r *http.Request) apps.Caller {
+	a := artifactActor(r)
+	switch {
+	case a == nil:
+		return apps.Caller{Person: true}
+	case a.Kind == artifacts.OwnerAssistant:
+		return apps.Caller{Assistant: true}
+	}
+	return apps.Caller{RunID: a.RunID, JobID: a.JobID, WorkspaceID: a.WorkspaceID}
+}
+
 // appControl refuses a run, then calls one control of the service of an app, and answers with the view.
 func (s *Server) appControl(w http.ResponseWriter, r *http.Request, call func(*apps.Service, context.Context, string) (apps.View, error)) {
 	if rejectAnyRunToken(w, r, controlAction) {
@@ -381,6 +485,9 @@ func (s *Server) appsBound(w http.ResponseWriter) bool {
 
 // writeAppErr answers the errors of the app service, then the errors of an artifact.
 func writeAppErr(w http.ResponseWriter, err error) {
+	var no *apps.NoToolError
+	var missing *apps.MissingSecretsError
+	var locked *secrets.LockedError
 	switch {
 	case errors.Is(err, apps.ErrNoService):
 		writeErr(w, http.StatusUnprocessableEntity, "invalid", err.Error())
@@ -388,8 +495,16 @@ func writeAppErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusConflict, "needs_approval", err.Error())
 	case errors.Is(err, apps.ErrAppStopped):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
-	case errors.Is(err, apps.ErrApprovalDenied):
+	case errors.Is(err, apps.ErrApprovalDenied), errors.Is(err, apps.ErrNotAllowed):
 		writeErr(w, http.StatusForbidden, "not_allowed", err.Error())
+	case errors.As(err, &no):
+		writeErrDetails(w, http.StatusNotFound, "not_found", err.Error(),
+			map[string]any{"fields": []artifacts.FieldError{{Field: "tool", Message: err.Error()}}})
+	case errors.As(err, &missing):
+		writeErrDetails(w, http.StatusUnprocessableEntity, "invalid", err.Error(), map[string]any{"missing": missing.Names})
+	case errors.As(err, &locked):
+		writeErrDetails(w, http.StatusConflict, "source_locked", err.Error(),
+			map[string]any{"sources": locked.Sources, "names": locked.Names})
 	default:
 		writeArtifactErr(w, err)
 	}

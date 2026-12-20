@@ -220,6 +220,8 @@ var mcpExcluded = map[string]string{
 	"POST /v1/connectors/{ref}/mcp":                 "MCP proxy of an online server; a harness speaks MCP to it, not a tool",
 	"DELETE /v1/connectors/{ref}/mcp":               "MCP proxy of an online server; a harness speaks MCP to it, not a tool",
 	"POST /v1/skills/{name}/update":                 "alias of refresh (same handler)",
+	"POST /v1/apps/{id}/tools/{tool}/launch":        "the CLI of a run starts the tool in its own process; a tool call never runs a program",
+	"POST /v1/apps/{id}/tools/{tool}/end":           "the CLI of a run reports the end of its own tool",
 	"POST /v1/artifacts/{id}/bridge":                "a page calls it through the host shell; the assistant uses the connector and data tools",
 	"POST /v1/artifacts/{id}/bridge/confirm":        "the confirm dialog of a page write; only a person in the host shell answers it",
 	"POST /v1/share-passwords/{ref}/reveal":         "copying a saved password is a UI and CLI affordance; the assistant shares with it by name",
@@ -367,6 +369,7 @@ var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe li
 	{Name: "client_session", Type: "string"}, {Name: "client_folder", Type: "string"},
 	{Name: "due_before", Type: "string"}, {Name: "every", Type: "string"}, {Name: "cron", Type: "string"},
 	{Name: "name", Type: "string"}, {Name: "app", Type: "string"}, {Name: "before", Type: "string"},
+	{Name: "agents", Type: "array"},
 }
 
 // probeValue returns a value that differs from what the sample carries, so a

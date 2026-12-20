@@ -8,7 +8,9 @@ An app is an artifact whose `trebi.json` has the schema `trebi-app/1`. It has on
 
 The view of an app has `id`, `workspace`, `name`, `title`, `description`, `owner_kind`, `owner_id`, `owner_name`, `version`, `level`, `state`, `reason`, `access`, `url`, `network_url`, `runtime`, `tools`, `service`, `skill`, `agents`, `install_error`, `approval`, `revision`, and `updated_at`. `state` is the state of the service: `ready`, `sleeping`, `starting`, `needs_approval`, `crashed`, or `stopped`. `url` is the address of the app on this machine. `network_url` is its address on the private network, when the network is on and a person allows the app to open there. `service` is `null` for an app with no service. `approval` is `null` only when the machine has no approvals. Else it has `artifact_id`, `state` (`""` when nobody was asked, `pending`, `allowed`, or `denied`), `granted` and `requested` (what a person allowed, and what the version that asked for more wants: `service` of `""`, `on_demand`, or `always`; `network`; `ask`; `secrets`), `missing` and `lines` (the part of the newest version that nobody allowed, and its lines), `operations` (the connection operations that wait), `requested_version`, `decided_by`, `decided_at`, and `revision`.
 
-A person and the assistant can start, stop, and restart a service, and can set the private network. A run of a job or of an agent cannot: the call returns `forbidden`. Tell the user to do it. A run can read each app.
+A person and the assistant can start, stop, and restart a service, can set the private network, and can set the agents that use an app. A run of a job or of an agent cannot: the call returns `forbidden`. Tell the user to do it. A run can read each app.
+
+`agents` in the view lists the agents that use the app: its owner agent first, with `owner` true, then the agents that a person added. Each has `id`, `name`, and `owner`. The runs of these agents, and of their jobs, get the skill of the app and its tool command `trebi app tool`. The assistant does not: it uses the `app` actions.
 
 Trebi asks the person once, in the Inbox, before the first start of a service of an app, before an app opens on the private network, and again when a new version asks for more. While the item waits, the state of the service is `needs_approval`. Only the user can decide. When the state is `needs_approval` or `approval.state` is `pending`, tell the user to allow or deny the app in the Inbox.
 
@@ -70,6 +72,12 @@ Go back to a version of an app. The files of that version become a new version, 
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `version` (number, required): the version to go back to. The newest version returns `invalid` (422). A version that is not there returns `not_found`.
+
+### agents_set
+Set the agents that use an app beside its owner agent. The list replaces the last one. The owner agent always stays. The runs of a listed agent, and of its jobs, read the skill of the app and run its tools. A name that is not an agent of the workspace of the app returns `invalid` (422). A run cannot set the list: the reply is `forbidden`. Tell the user to do it. The reply is the view of the app.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `agents` (array, required): the names of the agents. An empty list leaves the owner agent alone.
 
 ### activity
 Read what happened to an app, newest first. The reply is `{"items": [...]}`. Each item has `kind` (`app.opened`, `app.tool_run`, or `app.activity`), `at`, `actor`, and `text`.

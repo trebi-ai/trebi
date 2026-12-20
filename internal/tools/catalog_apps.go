@@ -97,6 +97,20 @@ func appActions() map[string]Action {
 			}
 			return a.Restore(n), nil
 		}),
+		"agents_set": act("PUT /v1/apps/{id}/agents", Input{"app": "designs", "workspace": "ws1", "agents": []any{"cmo"}}, func(in Input) (request.HTTPRequest, error) {
+			a, err := in.appRef()
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			names, err := in.strList("agents")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			if names == nil {
+				return request.HTTPRequest{}, fmt.Errorf("input field %q is required: the agents that use the app, or an empty list", "agents")
+			}
+			return a.SetAgents(names), nil
+		}),
 		"activity": act("GET /v1/apps/{id}/activity", Input{"app": "designs", "workspace": "ws1", "limit": float64(20)}, func(in Input) (request.HTTPRequest, error) {
 			a, err := in.appRef()
 			if err != nil {
