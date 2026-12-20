@@ -164,6 +164,7 @@ return fmt.Errorf("save user %s: %w", id, err)
 - Test only the packages that you changed: `scripts/test.changed.sh`. Add `--deps` when you change an exported name or the behavior of a package that other packages use. Add `-- -race -count=3` when you change a test that waits or a package that starts goroutines.
 - Do not run `go test ./...` for one change. CI runs all packages.
 - Race-detect the packages that you changed and that start goroutines: `scripts/test.changed.sh -- -race`.
+- When `oversire` is on `PATH`, run each test and build command through its Verify broker: `oversire verify -- scripts/test.changed.sh`, `oversire verify -- go build ./...`.
 - A test waits with `waittest.Until` or `waittest.UntilWake` (`internal/waittest`). A timeout or a wall-time bound uses `waittest.D`. A test never sets a fixed deadline of its own. The base deadline is 30 s. A race build doubles it, and `TREBI_TEST_SCALE` scales it.
 - A test never touches the real `~/.trebi`, the real user home, or a real vendor program. Each package whose tests reach `internal/home` has `func TestMain(m *testing.M) { hometest.Main(m) }`. It sets a temporary `HOME` and `TREBI_HOME`, puts failing stubs of the vendor programs first on `PATH`, and fails the run when `home.Base()` is the real Trebi home. The `live` and `live_tui` tags turn this off.
 
