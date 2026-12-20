@@ -1,0 +1,48 @@
+[project]
+name = {{quote .Name}}
+version = "0.1.0"
+description = {{quote .Description}}
+requires-python = ">=3.12"
+dependencies = [
+    "typer>=0.12",{{if .Service}}
+    "fastapi>=0.115",
+    "uvicorn>=0.30",{{end}}
+]
+
+[project.scripts]
+{{.Name}} = "{{.Package}}.cli:main"{{if .Service}}
+{{.Name}}-serve = "{{.Package}}.server:main"{{end}}
+
+[build-system]
+requires = ["uv_build>=0.8,<0.10"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "{{.Package}}"
+
+[dependency-groups]
+dev = [{{if .Service}}
+    "httpx2",{{end}}
+    "pytest",
+    "ruff",
+    "ty",
+]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "N", "RUF", "PL", "PT", "ANN"]
+
+[tool.ty.environment]
+python-version = "3.12"
+
+[tool.ty.src]
+include = ["src", "tests"]
+
+[tool.ty.terminal]
+error-on-warning = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

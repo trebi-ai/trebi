@@ -1,0 +1,37 @@
+"""The records of the app. The SQL of the items is here and nowhere else."""
+
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+
+@dataclass(frozen=True)
+class Item:
+    """One item of the app."""
+
+    id: int
+    title: str
+    created_at: str
+
+
+class ItemStore:
+    """Add and list the items."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+
+    def add(self, title: str) -> Item:
+        """Insert one item and return it."""
+        created_at = datetime.now(UTC).isoformat(timespec="seconds")
+        cur = self.conn.execute(
+            "INSERT INTO items (title, created_at) VALUES (?, ?)", (title, created_at)
+        )
+        self.conn.commit()
+        return Item(id=cur.lastrowid or 0, title=title, created_at=created_at)
+
+    def all(self) -> list[Item]:
+        """List the items, the oldest first."""
+        rows = self.conn.execute("SELECT id, title, created_at FROM items ORDER BY id")
+        return [
+            Item(id=row["id"], title=row["title"], created_at=row["created_at"]) for row in rows
+        ]

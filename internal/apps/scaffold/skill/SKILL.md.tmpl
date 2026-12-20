@@ -1,0 +1,31 @@
+---
+name: {{.Name}}
+description: {{printf "%s app. Use when you add or list items of %s, or when you change the app." .Title .Title | quote}}
+---
+
+# {{.Title}}
+
+{{if .Description}}{{.Description}}
+
+{{end}}The app has a tool that adds and lists items{{if .Service}}, and a service with an API for the items{{end}}.
+
+## Use the app
+
+Add an item and list the items:
+
+```bash
+trebi app tool {{.Name}} {{.Name}} add "Chair"
+trebi app tool {{.Name}} {{.Name}} list --json
+```
+
+`trebi app show {{.Name}}` gives the address of the app on this machine. Open the address to see the page of the app.{{if .Service}} The page adds and lists the items too.{{end}}
+
+## Change the app
+
+1. Get the files of the newest version: `trebi app pull {{.Name}}`.
+2. Read the skill `trebi-apps`. It has the rules of an app.
+3. Change the code in `src/{{.Package}}/`, the page in `web/`, and the tests in `tests/`.
+4. Run `trebi app check .` and fix each failure.
+5. Save the folder as one version: `trebi artifact put {{.Name}} --dir . --kind app --note "<what changed>"`.
+
+When you change a tool or a behavior, change this file in the same version.

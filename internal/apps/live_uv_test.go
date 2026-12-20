@@ -4,7 +4,7 @@ package apps
 
 import (
 	"context"
-	"io"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -114,11 +114,7 @@ func TestLiveUVService(t *testing.T) {
 	}
 }
 
-// TestCheckerLive runs the checker with the real uv on the small bundle in
-// testdata/livecheck, and each step passes. Set TREBI_TEST_UV to the path of
-// uv. The test skips when the variable is not set. The copy of the bundle
-// gets its lock file from uv first, and the cache and the Python of uv stay
-// under the Trebi home of the test.
+// TestCheckerLive runs the checker with the real uv on the scaffold of a new app, with a tool and with a service. Each step passes, and the health step starts the real service of the scaffold. Set TREBI_TEST_UV to the path of uv. The test skips when the variable is not set. The scaffold makes the lock file with the real uv, and the cache and the Python of uv stay under the Trebi home of the test.
 func TestCheckerLive(t *testing.T) {
 	uvPath := os.Getenv("TREBI_TEST_UV")
 	if uvPath == "" {
@@ -127,36 +123,27 @@ func TestCheckerLive(t *testing.T) {
 	home.SetBase(t.TempDir())
 	t.Cleanup(func() { home.SetBase("") })
 	u := NewUV(filepath.Dir(uvPath), home.UVCacheDir(), home.UVPythonDir())
-	src := os.DirFS(filepath.Join("testdata", "livecheck"))
-	paths, err := filesOf(src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	if err := unpack(dir, paths, func(p string) (io.ReadCloser, error) {
-		f, err := src.Open(p)
-		if err != nil {
-			return nil, err
-		}
-		return f, nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), waittest.D(10*time.Minute))
+	ctx, cancel := context.WithTimeout(context.Background(), waittest.D(20*time.Minute))
 	defer cancel()
-	lock, err := u.Command(dir, protocol.BaseEnv(os.Environ()), "lock")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out, err := lock.Run(ctx, syncOutput); err != nil {
-		t.Fatalf("uv lock: %v\n%s", err, out)
-	}
 	c := NewChecker(u, NewSupervisor(nil, nil, u, nil, nil, SupervisorOptions{}), CheckOptions{Timeout: waittest.D(10 * time.Minute)})
-	report, err := c.Check(ctx, dir, "livecheck", mustManifest(t, fileOf(t, filepath.Join(dir, "trebi.json"))))
-	if err != nil || !report.Passed {
-		t.Fatalf("the live check of the bundle: %v\n%s", err, reportText(report))
-	}
-	if got := stepStatuses(report); !slices.Equal(got, []string{"bundle pass", "lock pass", "sync pass", "format pass", "lint pass", "types pass", "tests pass", "health pass"}) {
-		t.Fatalf("the steps are %v", got)
+	for _, service := range []bool{false, true} {
+		t.Run(fmt.Sprint(service), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "designs")
+			o := ScaffoldOpts{Name: "designs", Title: "Designs", Description: "Keep the designs", Service: service}
+			if _, err := NewScaffold(u).Write(ctx, dir, o); err != nil {
+				t.Fatalf("the scaffold with the real uv: %v", err)
+			}
+			want := []string{"bundle pass", "lock pass", "sync pass", "format pass", "lint pass", "types pass", "tests pass", "health pass"}
+			if !service {
+				want[len(want)-1] = "health skip" // a tool app has no service to start
+			}
+			report, err := c.Check(ctx, dir, "designs", mustManifest(t, fileOf(t, filepath.Join(dir, "trebi.json"))))
+			if err != nil || !report.Passed {
+				t.Fatalf("the live check of the scaffold:\n%v\n%s", err, reportText(report))
+			}
+			if got := stepStatuses(report); !slices.Equal(got, want) {
+				t.Fatalf("the steps are %v", got)
+			}
+		})
 	}
 }

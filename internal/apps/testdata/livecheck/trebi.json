@@ -1,1 +1,0 @@
-{"schema":"trebi-app/1","kind":"app","title":"Live check","description":"A small service that answers its health path; it is the bundle of the live check of an app","entry":"web/index.html","runtime":{"uv":{"python":"3.12"}},"service":{"script":"livecheck","health":"/healthz"},"data":{"database":"app.db"},"access":"local","skill":"skill/"}

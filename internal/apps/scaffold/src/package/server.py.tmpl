@@ -1,0 +1,66 @@
+"""The service of the app: the health path, and the API of the items."""
+
+import json
+import os
+from dataclasses import dataclass
+
+import uvicorn
+from fastapi import FastAPI
+from fastapi.routing import APIRouter
+from starlette.status import HTTP_201_CREATED
+
+from {{.Package}}.database import Database, Migrator
+from {{.Package}}.items import Item, ItemStore
+from {{.Package}}.logs import LogSetup
+from {{.Package}}.settings import Settings
+
+
+@dataclass(frozen=True)
+class ItemIn:
+    """The body of a request that adds an item."""
+
+    title: str
+
+
+def build_api(store: ItemStore, settings: Settings) -> FastAPI:
+    """Make the API of the service. Each route is under the base path of the app.
+
+    The handlers are async, so they run on the thread of the event loop, one at
+    a time. They share the connection of the store.
+    """
+    router = APIRouter()
+
+    @router.get("/healthz")
+    async def health() -> dict[str, bool]:
+        """Answer that the service is up."""
+        return {"ok": True}
+
+    @router.get("/api/items")
+    async def list_items() -> list[Item]:
+        """List the items, the oldest first."""
+        return store.all()
+
+    @router.post("/api/items", status_code=HTTP_201_CREATED)
+    async def add_item(item: ItemIn) -> Item:
+        """Add one item, then write one line for the activity of the app."""
+        added = store.add(item.title)
+        print(json.dumps({"activity": f"Added {added.title}"[:200]}), flush=True)
+        return added
+
+    api = FastAPI()
+    api.include_router(router, prefix=settings.base.rstrip("/"))
+    return api
+
+
+def main() -> None:
+    """Build the objects, then run the service on 127.0.0.1 and on the port of Trebi."""
+    settings = Settings.from_env(os.environ)
+    LogSetup().install()
+    conn = Database(settings.db_path).connect()
+    Migrator(conn, settings.migrations_dir).apply()
+    uvicorn.run(
+        build_api(ItemStore(conn), settings),
+        host="127.0.0.1",
+        port=settings.port,
+        log_config=None,
+    )
