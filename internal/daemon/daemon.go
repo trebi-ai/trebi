@@ -317,7 +317,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		limits.OwnerRows, limits.OwnerBytes = d.MaxRows, d.MaxBytes
 	}
 	jr := journal.New(st)
-	qs := questions.New(st, jr)
+	qs := questions.New(st, jr, ws)
 	followUps := followups.New(st, followups.WithDefaultTimeZone(userTimeZone))
 	r.WithJournal(jr).WithQuestions(qs)
 	stateStore := state.NewStore(st.DB(), limits, r, nil).WithJournal(jr)

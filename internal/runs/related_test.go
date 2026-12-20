@@ -255,7 +255,7 @@ func TestRelatedFromOpenQuestions(t *testing.T) {
 	ctx := context.Background()
 	f := relatedFixture(t)
 	asked := time.Now().Add(-5 * 24 * time.Hour)
-	qs := questions.New(f.st, f.j).WithClock(func() time.Time { return asked })
+	qs := questions.New(f.st, f.j, nil).WithClock(func() time.Time { return asked })
 	f.svc.WithQuestions(qs)
 	if _, err := qs.Ask(ctx, questions.AskInput{WorkspaceID: "ws", OwnerID: "jb_tp", Place: larcoPlace, AudienceID: f.household,
 		Text: "$276 to PIERRE-YVES BRUNET", TTL: 30 * 24 * time.Hour}); err != nil {
@@ -268,7 +268,7 @@ func TestRelatedFromOpenQuestions(t *testing.T) {
 	}
 
 	g := relatedFixture(t)
-	g.svc.WithQuestions(questions.New(g.st, g.j))
+	g.svc.WithQuestions(questions.New(g.st, g.j, nil))
 	g.add(t, journal.Entry{OwnerID: "jb_tp", Kind: journal.KindAsked, AudienceID: g.household, Text: "Asked about the quokka permit"})
 	done := g.add(t, journal.Entry{OwnerID: "jb_rep", Kind: journal.KindDone, AudienceID: g.household, Text: "Quokka permit renewed"})
 	_, prompt = g.launch(t, runs.LaunchOpts{CreateOpts: runs.CreateOpts{Reason: runs.ReasonSchedule}, Hot: &runs.HotInput{FromNotes: true}})

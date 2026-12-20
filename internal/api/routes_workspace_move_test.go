@@ -53,7 +53,7 @@ func TestWorkspaceMoveToMachine(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	qs := questions.New(g.srcSt, journal.New(g.srcSt))
+	qs := questions.New(g.srcSt, journal.New(g.srcSt), nil)
 	q, err := qs.Ask(context.Background(), questions.AskInput{WorkspaceID: g.wsID, OwnerID: g.wsID, Place: audience.Place{Instance: "con_wa", Room: "lf"}, Text: "Which card?", MessageID: "wa1"})
 	if err != nil {
 		t.Fatal(err)

@@ -17,6 +17,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/notify"
+	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 	"github.com/trebi-ai/trebi/internal/store"
@@ -1721,6 +1722,59 @@ func TestUpdatePerson(t *testing.T) {
 				t.Fatalf("trebi.yaml must carry the new role: %s (err %v)", raw, err)
 			}
 		})
+	}
+}
+
+// TestPersonLookup: Person finds a person of a workspace with no regard for
+// case. The service satisfies questions.PeopleLookup.
+func TestPersonLookup(t *testing.T) {
+	t.Parallel()
+	var _ questions.PeopleLookup = (*workspaces.Service)(nil)
+	ctx := context.Background()
+	svc := workspaces.New(openTest(t))
+	emma := audience.Person{Name: "Emma", IDs: []string{"emma@example.com"}}
+	fritz := audience.Person{Name: "Fritz", IDs: []string{"fritz@example.com"}, Role: audience.RoleAdmin}
+	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "alpha", People: []audience.Person{emma, fritz}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A person with no role is a member.
+	emma.Role = audience.RoleMember
+	for _, tc := range []struct {
+		name, ws, person string
+		want             audience.Person
+		found            bool
+		wantErr          error
+	}{
+		{"a name", ws.ID, "Fritz", fritz, true, nil},
+		{"another case", ws.ID, " emma ", emma, true, nil},
+		{"a person the workspace does not hold", ws.ID, "Nobody", audience.Person{}, false, nil},
+		{"an unknown workspace", "ws_none", "Emma", audience.Person{}, false, workspaces.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, found, err := svc.Person(ctx, tc.ws, tc.person)
+			if !errors.Is(err, tc.wantErr) || found != tc.found || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("Person = %+v, %v, %v; want %+v, %v, %v", got, found, err, tc.want, tc.found, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestNames: Names lists the people of a workspace in the order of its file.
+func TestNames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc := workspaces.New(openTest(t))
+	people := []audience.Person{{Name: "Emma", IDs: []string{"emma@example.com"}}, {Name: "Fritz", IDs: []string{"fritz@example.com"}, Role: audience.RoleAdmin}}
+	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "alpha", People: people})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.Names(ctx, ws.ID); err != nil || !reflect.DeepEqual(got, []string{"Emma", "Fritz"}) {
+		t.Fatalf("Names = %v, %v, want Emma and Fritz", got, err)
+	}
+	if got, err := svc.Names(ctx, "ws_none"); !errors.Is(err, workspaces.ErrNotFound) || got != nil {
+		t.Fatalf("Names of an unknown workspace = %v, %v, want ErrNotFound", got, err)
 	}
 }
 

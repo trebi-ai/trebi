@@ -238,7 +238,7 @@ func New(st *store.Store, opts Options) *Server {
 	sk := skills.New(st).WithOwners(ws).WithUsage(r)
 	r.WithSkills(sk).WithTemplates(ws)
 	jr := journal.New(st)
-	qs := questions.New(st, jr)
+	qs := questions.New(st, jr, ws)
 	r.WithJournal(jr).WithQuestions(qs)
 	conn := connectors.New(st, ws, sk).WithConversations(r).WithJournal(jr).WithQuestions(qs)
 	if authStore, err := mcpauth.OpenStore(atb.NewHome(home.ToolbedDir()).MCPAuth(), mcpauth.StoreOptions{Path: os.Getenv("PATH")}); err != nil {

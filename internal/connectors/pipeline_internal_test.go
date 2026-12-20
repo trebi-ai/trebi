@@ -800,7 +800,7 @@ func TestSelfEventJournal(t *testing.T) {
 func TestRecordEventLinksReply(t *testing.T) {
 	st, svc := newInternalService(t)
 	jr := journal.New(st)
-	qs := questions.New(st, jr)
+	qs := questions.New(st, jr, nil)
 	svc.WithQuestions(qs)
 	if _, err := st.DB().Exec(`INSERT INTO job_index (id, workspace_id, name, path, updated_at) VALUES ('jb_tp', 'ws_1', 'tp', 'p', 't')`); err != nil {
 		t.Fatal(err)

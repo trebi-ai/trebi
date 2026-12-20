@@ -659,6 +659,45 @@ func (s *Service) Role(ctx context.Context, workspaceID, name string) (audience.
 	return p.Role, ok, nil
 }
 
+// Person gives the person of a workspace with that name, found with no
+// regard for case. found is false when the workspace holds no person with
+// the name. An unknown workspace gives ErrNotFound. A file that does not
+// load gives its error.
+func (s *Service) Person(ctx context.Context, workspaceID, name string) (audience.Person, bool, error) {
+	ws, err := s.Get(ctx, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return audience.Person{}, false, ErrNotFound
+	}
+	if err != nil {
+		return audience.Person{}, false, err
+	}
+	if p, ok := audience.NewPeople(ws.People, nil).Lookup(name); ok {
+		return p, true, nil
+	}
+	// A file that does not load has no people: name the cause, not a missing person.
+	_, _, _, _, rerr := s.Route(ws)
+	return audience.Person{}, false, rerr
+}
+
+// Names lists the names of the people of a workspace, in the order of its
+// file. An unknown workspace gives ErrNotFound.
+func (s *Service) Names(ctx context.Context, workspaceID string) ([]string, error) {
+	ws, err := s.Get(ctx, workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, p := range ws.People {
+		if name := strings.TrimSpace(p.Name); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
+
 // HasAddress reports whether the workspace has an email address.
 func (s *Service) HasAddress(ctx context.Context, id string) (bool, error) {
 	var has bool

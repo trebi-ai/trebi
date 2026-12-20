@@ -51,6 +51,8 @@ const (
 	maxTextRunes    = 2000
 	maxSubjectRunes = 200
 	maxAnswerRunes  = 2000
+	// maxTitleRunes is the length of an Inbox title.
+	maxTitleRunes = 200
 	// DefaultTTL is the time after which an open question expires.
 	DefaultTTL = 7 * 24 * time.Hour
 	// MaxTTL is the longest expiry of one question.
@@ -143,11 +145,28 @@ func (q Question) Label() string {
 	if q.Subject != "" {
 		return q.Subject
 	}
-	t := strings.Join(strings.Fields(q.Text), " ")
-	if utf8.RuneCountInString(t) > 80 {
-		t = string([]rune(t)[:80]) + "…"
+	return line(q.Text, 80)
+}
+
+// busAttrs are the attrs of the frames of a question with the status that
+// its row has now. The Inbox consumer reads them, so it needs no lookup.
+func (q Question) busAttrs(status string) map[string]string {
+	return map[string]string{
+		"owner_id": q.OwnerID, "status": status, "workspace_id": q.WorkspaceID, "to": q.To,
+		"instance": q.Place.Instance, "room": q.Place.Room, "conversation_id": q.ConversationID,
+		"text": line(q.Text, maxTitleRunes),
 	}
-	return t
+}
+
+// PeopleLookup finds the people of a workspace. *workspaces.Service
+// satisfies it.
+type PeopleLookup interface {
+	// Person gives the person with that name, found with no regard for
+	// case. found is false when the workspace holds no person with the
+	// name.
+	Person(ctx context.Context, ws, name string) (audience.Person, bool, error)
+	// Names lists the names of the people of the workspace.
+	Names(ctx context.Context, ws string) ([]string, error)
 }
 
 // querier is a *sql.DB or a *sql.Tx.
@@ -160,13 +179,15 @@ type querier interface {
 type Service struct {
 	st      *store.Store
 	journal *journal.Service
-	now     func() time.Time
-	log     *slog.Logger
+	// people checks the name that a question waits for. Nil checks no name.
+	people PeopleLookup
+	now    func() time.Time
+	log    *slog.Logger
 }
 
 // New builds the question service.
-func New(st *store.Store, j *journal.Service) *Service {
-	return &Service{st: st, journal: j, now: time.Now, log: slog.Default().With("source", "questions")}
+func New(st *store.Store, j *journal.Service, people PeopleLookup) *Service {
+	return &Service{st: st, journal: j, people: people, now: time.Now, log: slog.Default().With("source", "questions")}
 }
 
 // WithClock sets the clock of the service. Tests use it.
@@ -211,9 +232,10 @@ func (in *AskInput) check() error {
 }
 
 // Ask records one question, its ask message, a journal asked row, and
-// question.created in one transaction. An open question of the family with
-// the same subject, or one answered in the last 30 days (unless Again),
-// gives a *ConflictError.
+// question.created in one transaction. To must name people of the workspace
+// (see toPeople); Trebi stores their canonical names. An open question of
+// the family with the same subject, or one answered in the last 30 days
+// (unless Again), gives a *ConflictError.
 func (s *Service) Ask(ctx context.Context, in AskInput) (Question, error) {
 	if err := in.check(); err != nil {
 		return Question{}, err
@@ -225,8 +247,15 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (Question, error) {
 	if err != nil {
 		return Question{}, err
 	}
+	if in.To, err = s.toPeople(ctx, in.WorkspaceID, in.To); err != nil {
+		return Question{}, err
+	}
 	now := s.now().UTC()
 	id := "qs_" + strings.ToLower(ulid.Make().String())
+	attrs := Question{
+		OwnerID: in.OwnerID, WorkspaceID: in.WorkspaceID, To: in.To, ConversationID: in.ConversationID,
+		Place: in.Place, Text: in.Text,
+	}.busAttrs(string(StatusOpen))
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		if err := s.conflict(ctx, tx, familyID, in.Subject, in.Again, now); err != nil {
 			return err
@@ -250,7 +279,7 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (Question, error) {
 		return err
 	}, store.BusEvent{
 		Topic: "question.created", Entity: "question", EntityID: id, Action: "created", Revision: 1,
-		Attrs: map[string]string{"owner_id": in.OwnerID, "status": string(StatusOpen)},
+		Attrs: attrs,
 	})
 	if err != nil {
 		return Question{}, err
@@ -334,7 +363,7 @@ func (s *Service) LinkReplyTx(ctx context.Context, tx *sql.Tx, instance, replyTo
 		if _, err := tx.ExecContext(ctx, `UPDATE questions SET replied_at = ?, reply_event_id = ? WHERE id = ?`, ts(at), eventID, q.ID); err != nil {
 			return 0, fmt.Errorf("question reply: %w", err)
 		}
-		if err := s.updated(ctx, tx, q, s.now().UTC()); err != nil {
+		if err := s.updated(ctx, tx, q, s.now().UTC(), true); err != nil {
 			return 0, err
 		}
 	}
@@ -490,7 +519,7 @@ func (s *Service) Expire(ctx context.Context, now time.Time) (int, error) {
 			if _, err := tx.ExecContext(ctx, `UPDATE questions SET status = ?, closed_at = ? WHERE id = ?`, string(StatusExpired), ts(now.UTC()), q.ID); err != nil {
 				return fmt.Errorf("question expire: %w", err)
 			}
-			if err := s.updated(ctx, tx, q, now.UTC()); err != nil {
+			if err := s.updated(ctx, tx, q, now.UTC(), false); err != nil {
 				return err
 			}
 		}
@@ -501,6 +530,39 @@ func (s *Service) Expire(ctx context.Context, now time.Time) (int, error) {
 		return 0, err
 	}
 	return n, nil
+}
+
+// toPeople checks that to names people of the workspace and gives their
+// canonical names, joined with " or ". One name comes from the caller. More
+// names are the people of a chat, which the API writes when the caller
+// names nobody. An unknown name gives ErrInvalid with the people of the
+// workspace.
+func (s *Service) toPeople(ctx context.Context, ws, to string) (string, error) {
+	if to == "" || s.people == nil {
+		return to, nil
+	}
+	names := strings.Split(to, " or ")
+	for i, name := range names {
+		p, ok, err := s.people.Person(ctx, ws, name)
+		if err != nil {
+			return "", fmt.Errorf("question to %q: %w", name, err)
+		}
+		if !ok {
+			return "", s.unknownPerson(ctx, ws, name)
+		}
+		names[i] = p.Name
+	}
+	return strings.Join(names, " or "), nil
+}
+
+// unknownPerson is the error for a name that the workspace does not hold.
+// It lists the people of the workspace.
+func (s *Service) unknownPerson(ctx context.Context, ws, name string) error {
+	people, err := s.people.Names(ctx, ws)
+	if err != nil {
+		return fmt.Errorf("%w: to: no person %q in this workspace", ErrInvalid, name)
+	}
+	return fmt.Errorf("%w: to: no person %q in this workspace; people: %s", ErrInvalid, name, strings.Join(people, ", "))
 }
 
 // conflict returns a *ConflictError when the subject has an open question in
@@ -548,7 +610,7 @@ func (s *Service) change(ctx context.Context, id string, scope journal.ReadScope
 		if err := apply(tx, q, now); err != nil {
 			return err
 		}
-		return s.updated(ctx, tx, q, now)
+		return s.updated(ctx, tx, q, now, false)
 	})
 	if err != nil {
 		return Question{}, err
@@ -557,8 +619,9 @@ func (s *Service) change(ctx context.Context, id string, scope journal.ReadScope
 }
 
 // updated bumps the revision of q and appends question.updated with the
-// status that the row has now.
-func (s *Service) updated(ctx context.Context, tx *sql.Tx, q Question, now time.Time) error {
+// attrs of the question and the status that the row has now. replied marks
+// a frame that a reply in the chat caused; the status stays open then.
+func (s *Service) updated(ctx context.Context, tx *sql.Tx, q Question, now time.Time, replied bool) error {
 	var status string
 	var rev int64
 	err := tx.QueryRowContext(ctx, `UPDATE questions SET revision = revision + 1, updated_at = ? WHERE id = ? RETURNING status, revision`,
@@ -566,9 +629,13 @@ func (s *Service) updated(ctx context.Context, tx *sql.Tx, q Question, now time.
 	if err != nil {
 		return fmt.Errorf("question revision: %w", err)
 	}
+	attrs := q.busAttrs(status)
+	if replied {
+		attrs["replied"] = "1"
+	}
 	_, err = store.AppendInTx(tx, store.BusEvent{
 		Topic: "question.updated", Entity: "question", EntityID: q.ID, Action: "updated", Revision: rev,
-		Attrs: map[string]string{"owner_id": q.OwnerID, "status": status},
+		Attrs: attrs,
 	})
 	return err
 }
@@ -664,6 +731,15 @@ func scopeWhere(scope journal.ReadScope) (string, []any) {
 }
 
 func ts(t time.Time) string { return t.UTC().Format(timeFormat) }
+
+// line is the text on one line, cut to max runes with an ellipsis.
+func line(text string, max int) string {
+	t := strings.Join(strings.Fields(text), " ")
+	if utf8.RuneCountInString(t) > max {
+		t = string([]rune(t)[:max]) + "…"
+	}
+	return t
+}
 
 func parseTS(s string) time.Time {
 	t, _ := time.Parse(time.RFC3339Nano, s) // the service writes each time with timeFormat

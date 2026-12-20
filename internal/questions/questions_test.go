@@ -3,8 +3,12 @@ package questions_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +20,8 @@ import (
 )
 
 // fixture is a store with the agent ellis, its jobs, a job of another
-// family, and the audiences of three rooms.
+// family, and the audiences of three rooms. Its people are Emma, Fritz, and
+// Larco.
 type fixture struct {
 	st  *store.Store
 	jr  *journal.Service
@@ -24,6 +29,21 @@ type fixture struct {
 	aud *audience.Service
 	now time.Time
 }
+
+// lookup is a PeopleLookup over fixed names. Person finds a name with no
+// regard for case and gives the name as the list spells it.
+type lookup []string
+
+func (l lookup) Person(_ context.Context, _, name string) (audience.Person, bool, error) {
+	for _, n := range l {
+		if strings.EqualFold(n, strings.TrimSpace(name)) {
+			return audience.Person{Name: n}, true, nil
+		}
+	}
+	return audience.Person{}, false, nil
+}
+
+func (l lookup) Names(context.Context, string) ([]string, error) { return l, nil }
 
 var lf = audience.Place{Instance: "con_wa", Room: "lf@g.us"} //nolint:gochecknoglobals // test room
 
@@ -52,6 +72,29 @@ func (f *fixture) count(t *testing.T, q string, args ...any) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// frames are the attrs of the bus frames of one topic on one question,
+// oldest first.
+func (f *fixture) frames(t *testing.T, topic, id string) []map[string]string {
+	t.Helper()
+	events, err := f.st.ListBus(context.Background(), 0, []string{topic}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.SortFunc(events, func(a, b store.StreamEvent) int { return int(a.Seq - b.Seq) })
+	var out []map[string]string
+	for _, ev := range events {
+		if ev.ID != id {
+			continue
+		}
+		attrs := map[string]string{}
+		if err := json.Unmarshal(ev.Attrs, &attrs); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, attrs)
+	}
+	return out
 }
 
 // scope is the read scope of a run of the ellis family with the viewer.
@@ -104,6 +147,71 @@ func TestAskLinksMessage(t *testing.T) {
 		if _, err := f.qs.Ask(context.Background(), in); !errors.Is(err, questions.ErrInvalid) {
 			t.Fatalf("ask %+v: %v", in, err)
 		}
+	}
+}
+
+// TestAskTo: a question names people of the workspace, and Trebi stores
+// their canonical names. A name that the workspace does not hold gives
+// ErrInvalid with the people of the workspace.
+func TestAskTo(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := open(t)
+	const people = "Fritz, Emma, Larco"
+	for _, tc := range []struct {
+		name, to, want, errText string
+	}{
+		{"a known name", "Emma", "Emma", ""},
+		{"another case gives the canonical name", " emma ", "Emma", ""},
+		{"the people of a chat", "larco or FRITZ", "Larco or Fritz", ""},
+		{"no name", "", "", ""},
+		{"an unknown name", "the boss", "", `question invalid: to: no person "the boss" in this workspace; people: ` + people},
+		{"one unknown name of a chat", "Emma or the boss", "", `question invalid: to: no person "the boss" in this workspace; people: ` + people},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q, err := f.qs.Ask(ctx, questions.AskInput{WorkspaceID: "ws_1", OwnerID: "jb_tp", Place: lf, AudienceID: "aud_lf", Text: "What was it for?", To: tc.to})
+			if tc.errText != "" {
+				if !errors.Is(err, questions.ErrInvalid) || err.Error() != tc.errText {
+					t.Fatalf("err = %v, want %s", err, tc.errText)
+				}
+				return
+			}
+			if err != nil || q.To != tc.want {
+				t.Fatalf("ask with to %q: to = %q, %v; want %q", tc.to, q.To, err, tc.want)
+			}
+		})
+	}
+	if n := f.count(t, `SELECT COUNT(*) FROM questions`); n != 4 {
+		t.Fatalf("%d questions, want 4: a refused ask writes none", n)
+	}
+}
+
+// TestAskEventsCarryAttrs: the frames of a question carry what the Inbox
+// consumer reads: the workspace, the people, the chat, the conversation,
+// and the text of the question.
+func TestAskEventsCarryAttrs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := open(t)
+	q := f.ask(t, questions.AskInput{RunID: "run_1", ConversationID: "conv_1", Text: " What was\nthe $68.01  for? ", To: "emma"})
+	want := map[string]string{
+		"owner_id": "jb_tp", "status": "open", "workspace_id": "ws_1", "to": "Emma",
+		"instance": "con_wa", "room": "lf@g.us", "conversation_id": "conv_1", "text": "What was the $68.01 for?",
+	}
+	if frames := f.frames(t, "question.created", q.ID); !reflect.DeepEqual(frames, []map[string]string{want}) {
+		t.Fatalf("question.created = %v, want %v", frames, want)
+	}
+	if _, err := f.qs.Answer(ctx, q.ID, journal.ReadScope{}, questions.CloseInput{Text: "A book"}); err != nil {
+		t.Fatal(err)
+	}
+	want["status"] = "answered"
+	if frames := f.frames(t, "question.updated", q.ID); !reflect.DeepEqual(frames, []map[string]string{want}) {
+		t.Fatalf("question.updated = %v, want %v", frames, want)
+	}
+	// A long text is cut to the length of an Inbox title.
+	long := f.ask(t, questions.AskInput{Text: strings.Repeat("é", 250)})
+	if text := f.frames(t, "question.created", long.ID)[0]["text"]; text != strings.Repeat("é", 200)+"…" {
+		t.Fatalf("long text = %q", text)
 	}
 }
 
@@ -184,6 +292,28 @@ func TestLinkReply(t *testing.T) {
 	}
 	if n := link("m9", "ev3", later); n != 0 {
 		t.Fatalf("unknown message linked %d", n)
+	}
+}
+
+// TestLinkReplyAttrReplied: a reply in the chat sends question.updated with
+// replied=1. The status stays open.
+func TestLinkReplyAttrReplied(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := open(t)
+	q := f.ask(t, questions.AskInput{Text: "Item 1?", To: "Emma", MessageID: "m1"})
+	if err := f.st.WithBusTx(ctx, func(tx *sql.Tx) error {
+		_, err := f.qs.LinkReplyTx(ctx, tx, "con_wa", "m1", "ev1", f.now.Add(time.Minute))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	frames := f.frames(t, "question.updated", q.ID)
+	if len(frames) != 1 || frames[0]["replied"] != "1" || frames[0]["status"] != "open" || frames[0]["to"] != "Emma" {
+		t.Fatalf("question.updated = %v", frames)
+	}
+	if got, _ := f.qs.Get(ctx, q.ID, journal.ReadScope{}); got.Status != questions.StatusOpen {
+		t.Fatalf("status %s, want open", got.Status)
 	}
 }
 
@@ -366,6 +496,6 @@ func open(t *testing.T) *fixture {
 		}
 	}
 	f := &fixture{st: st, jr: journal.New(st), aud: audience.New(st, nil, nil), now: time.Now().UTC()}
-	f.qs = questions.New(st, f.jr).WithClock(func() time.Time { return f.now })
+	f.qs = questions.New(st, f.jr, lookup{"Fritz", "Emma", "Larco"}).WithClock(func() time.Time { return f.now })
 	return f
 }

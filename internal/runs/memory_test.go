@@ -360,7 +360,7 @@ func TestJobPromptYourQuestions(t *testing.T) {
 	j := journal.New(st)
 	now := time.Now()
 	at := now
-	qs := questions.New(st, j).WithClock(func() time.Time { return at })
+	qs := questions.New(st, j, nil).WithClock(func() time.Time { return at })
 	svc.WithJournal(j).WithQuestions(qs)
 	addJobRow(t, st, "demo")
 	ctx := context.Background()
