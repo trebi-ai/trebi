@@ -623,3 +623,53 @@ func TestRequestListWorkspaceName(t *testing.T) {
 		}
 	}
 }
+
+// TestRequestActionsWire proves the create body of a form with actions: the
+// API takes the actions, the option drafts, and the option calls, and it
+// refuses the form when the machine has no runner for the calls.
+func TestRequestActionsWire(t *testing.T) {
+	s := newRequestStack(t)
+	_, token := s.launch(t)
+	defer s.endTurn(t)
+	option := map[string]any{
+		"id": "m1", "label": "Ana Souza", "group": "First mail",
+		"draft": map[string]any{"format": "markdown", "text": "Hi Ana,"},
+		"calls": map[string]any{"send": map[string]any{"connection": "gmail", "operation": "send", "thread": "RE: Sling CLI"}},
+	}
+	form := map[string]any{
+		"type": "choose", "title": "Pick the mails to send", "multi": true,
+		"actions": []any{map[string]any{"id": "send", "label": "Send now"}, map[string]any{"id": "hold", "label": "Keep for later"}},
+		"options": []any{option},
+	}
+	create := func() (int, map[string]any) {
+		code, body, _ := doJSONHeader(t, "POST", s.base+"/v1/requests", oneForm(form), token)
+		errBody, _ := body["error"].(map[string]any)
+		details, _ := errBody["details"].(map[string]any)
+		return code, map[string]any{"code": errCode(body), "field": details["field"], "message": errBody["message"]}
+	}
+	field := func(want string) {
+		t.Helper()
+		code, got := create()
+		if f, _ := got["field"].(string); code != 400 || got["code"] != "validation" || f != want {
+			t.Fatalf("create: %d %v, want field %s", code, got, want)
+		}
+	}
+	// The fields of the options and of the calls reach the validation.
+	option["calls"] = map[string]any{"nope": option["calls"].(map[string]any)["send"]}
+	field("forms[0].options[0].calls.nope")
+	option["calls"] = map[string]any{"send": map[string]any{"connection": "gmail", "operation": "send", "thread": strings.Repeat("t", 301)}}
+	field("forms[0].options[0].calls.send.thread")
+	option["calls"].(map[string]any)["send"] = map[string]any{"connection": "gmail", "operation": "send", "thread": "RE: Sling CLI"}
+	option["draft"] = map[string]any{"format": "html", "text": "Hi Ana,"}
+	field("forms[0].options[0].draft.format")
+	option["draft"] = map[string]any{"format": "markdown", "text": "Hi Ana,"}
+	// No runner is set on this machine, so the form with actions is refused.
+	code, got := create()
+	if f, _ := got["field"].(string); code != 400 || f != "forms[0].actions" || !strings.Contains(fmt.Sprint(got["message"]), "are not available on this machine") {
+		t.Fatalf("create with no runner: %d %v", code, got)
+	}
+	code, list, _ := doJSON(t, "GET", s.base+"/v1/requests?workspace="+s.wsID, nil)
+	if reqs, _ := list["requests"].([]any); code != 200 || len(reqs) != 0 {
+		t.Fatalf("a refused form left a request: %d %v", code, list)
+	}
+}

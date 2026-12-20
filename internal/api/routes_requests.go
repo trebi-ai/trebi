@@ -51,12 +51,13 @@ type requestFormBody struct {
 	Schema  json.RawMessage     `json:"schema"`
 	Allow   []requests.Decision `json:"allow"`
 	Report  string              `json:"report"`
+	Actions []requests.Action   `json:"actions"`
 }
 
 func (b requestFormBody) opts() requests.FormOpts {
 	return requests.FormOpts{
 		Type: b.Type, Title: b.Title, Summary: b.Summary, Target: b.Target,
-		Payload: requests.Payload{Draft: b.Draft, Options: b.Options, Multi: b.Multi, Schema: b.Schema},
+		Payload: requests.Payload{Draft: b.Draft, Options: b.Options, Multi: b.Multi, Schema: b.Schema, Actions: b.Actions},
 		Allow:   b.Allow, Report: b.Report,
 	}
 }
