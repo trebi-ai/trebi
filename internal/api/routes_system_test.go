@@ -3,6 +3,7 @@ package api_test
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/api"
+	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/routing"
@@ -629,6 +631,39 @@ func mustReq(t *testing.T, method, url, body string) *http.Request {
 
 // TestDoctorFindingsCarryKey checks that a config finding names its config
 // key and that a harness finding names its harness.
+// TestDoctorAppsListenFailed proves that a failed bind of the app address is a finding of the doctor with the key apps.listen.
+func TestDoctorAppsListenFailed(t *testing.T) {
+	s, base := startTestServer(t)
+	finding := func() map[string]any {
+		_, body, _ := doJSON(t, "GET", base+"/v1/system/doctor", nil)
+		for _, r := range body["findings"].([]any) {
+			if m := r.(map[string]any); m["code"] == "apps_listen_failed" {
+				return m
+			}
+		}
+		return nil
+	}
+	if f := finding(); f != nil {
+		t.Fatalf("a finding with no failed bind: %v", f)
+	}
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { busy.Close() })
+	l := apps.NewListener(nil, nil, apps.ListenerOptions{})
+	if _, err := l.ListenAndServe(busy.Addr().String()); err == nil {
+		t.Fatal("the taken port bound")
+	}
+	t.Cleanup(func() { s.BindAppsListener(nil) })
+	s.BindAppsListener(l)
+	f := finding()
+	if f == nil || f["key"] != "apps.listen" || f["severity"] != "error" || !strings.Contains(f["message"].(string), "did not open") ||
+		!strings.Contains(f["message"].(string), "restart Trebi") {
+		t.Fatalf("the finding of a failed bind: %v", f)
+	}
+}
+
 func TestDoctorFindingsCarryKey(t *testing.T) {
 	_, base := startTestServer(t)
 	code, body, _ := doJSON(t, "PATCH", base+"/v1/config", map[string]any{"set": map[string]any{

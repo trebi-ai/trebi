@@ -540,6 +540,7 @@ func (s *Server) doctorFindings(ctx context.Context) []map[string]any {
 	src = append(src, s.harnessRuntimeDoctor(ctx)...)
 	src = append(src, s.chains.Doctor(ctx)...)
 	src = append(src, s.toolbed.Doctor(ctx)...)
+	src = append(src, s.appsDoctor()...)
 	out := make([]map[string]any, 0, len(src))
 	for _, f := range src {
 		m := map[string]any{"id": f.ID, "severity": f.Severity, "code": f.Code, "message": f.Message}
@@ -551,6 +552,26 @@ func (s *Server) doctorFindings(ctx context.Context) []map[string]any {
 		out = append(out, m)
 	}
 	return out
+}
+
+// appsDoctor reports a failed bind of the app address, or a failed serve after the bind. The apps are then not reachable on this machine, and the log alone said so.
+func (s *Server) appsDoctor() []alerts.DoctorFinding {
+	l := s.appsListener.Load()
+	if l == nil {
+		return nil
+	}
+	bindErr := l.BindError()
+	if bindErr == nil {
+		return nil
+	}
+	addr := l.Addr()
+	if addr == "" {
+		if cfg, err := config.Load(); err == nil && cfg != nil {
+			addr = cfg.Apps.ListenAddr()
+		}
+	}
+	return []alerts.DoctorFinding{{ID: "apps-listen-failed", Severity: "error", Code: "apps_listen_failed", Key: "apps.listen",
+		Message: fmt.Sprintf("the app address %s did not open: %v; stop the program that holds the port or set apps.listen to a free loopback port, then restart Trebi", addr, bindErr)}}
 }
 
 // emailDoctor reports the email channel findings (plan 2026-09-19 Part K):

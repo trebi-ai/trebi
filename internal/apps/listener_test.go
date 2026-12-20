@@ -502,10 +502,20 @@ func TestListenerBind(t *testing.T) {
 	if addr, err := l.ListenAndServe(busy.Addr().String()); err == nil || addr != "" || l.Addr() != "" {
 		t.Fatalf("a taken port: %q %v, address %q", addr, err, l.Addr())
 	}
+	// The listener keeps the error of the bind, and the view of the network says why the address is not open.
+	if bindErr := l.BindError(); bindErr == nil || !strings.Contains(bindErr.Error(), "address already in use") {
+		t.Fatalf("the error of the bind: %v", bindErr)
+	}
+	if v := l.NetworkView(context.Background(), config.AppsNetworkOff); v.State != NetworkFailed || v.ListenError != l.BindError().Error() {
+		t.Fatalf("the view after a failed bind: %+v", v)
+	}
 
 	addr, err := l.ListenAndServe("127.0.0.1:0")
 	if err != nil || addr == "" || l.Addr() != addr {
 		t.Fatalf("bind: %q %v, address %q", addr, err, l.Addr())
+	}
+	if l.BindError() != nil {
+		t.Fatalf("the error of a bind that worked: %v", l.BindError())
 	}
 	if status, body := get(t, "http://"+addr+"/apps/designs/"); status != http.StatusOK || !strings.Contains(body, "Designs") {
 		t.Fatalf("over the bound address: %d %q", status, body)

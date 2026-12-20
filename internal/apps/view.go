@@ -108,6 +108,8 @@ type NetworkView struct {
 	Address string       `json:"address"`
 	State   NetworkState `json:"state"`
 	Error   string       `json:"error,omitempty"`
+	// ListenError is the error of the bind of the app address, or of its serve after the bind. It is set only when the address did not open.
+	ListenError string `json:"listen_error,omitempty"`
 }
 
 // DataEntry is one entry of the data folder of an app.

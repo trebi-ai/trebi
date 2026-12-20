@@ -81,12 +81,15 @@ type Listener struct {
 	csp   string
 	log   *slog.Logger
 
-	mu     sync.Mutex // guards back and bridge
+	mu     sync.Mutex // guards back, bridge, and bindErr
 	back   backends
 	bridge appBridge
 
 	srv  *http.Server
 	addr string
+
+	// bindErr is the error of the bind of the address, or of its serve after the bind. It is nil when the address is open.
+	bindErr error
 
 	// opens keeps one row of app.opened per viewer, app, and hour.
 	opens viewerOpens
@@ -214,12 +217,20 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (l *Listener) ListenAndServe(addr string) (string, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
+		l.mu.Lock()
+		l.bindErr = err
+		l.mu.Unlock()
 		return "", err
 	}
-	l.addr = ln.Addr().String()
+	l.mu.Lock()
+	l.addr, l.bindErr = ln.Addr().String(), nil
+	l.mu.Unlock()
 	l.srv = &http.Server{Handler: l, ReadHeaderTimeout: readHeaderTimeout}
 	go func() { // stop: Shutdown closes the listener, and Serve returns
 		if err := l.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			l.mu.Lock()
+			l.bindErr = err
+			l.mu.Unlock()
 			l.log.Error("apps.listen_failed", "addr", l.addr, "err", err)
 		}
 	}()
@@ -238,6 +249,14 @@ func (l *Listener) Shutdown(ctx context.Context) error {
 // Addr is the address that bound. It is "" before a bind and after a failed
 // bind.
 func (l *Listener) Addr() string { return l.addr }
+
+// BindError is the error of the bind of the address, or of its serve after
+// the bind. It is nil when the address is open.
+func (l *Listener) BindError() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.bindErr
+}
 
 // ApplyNetwork puts the app address on the private network (mode tailnet)
 // or takes it off (mode off). The change takes effect at once. With no
@@ -285,10 +304,18 @@ func (l *Listener) AppURL(name string) string {
 
 // NetworkView maps the mode and the rules of the node to the view. The state is on or off when the node agrees with the mode. Else it is failed, and Error says why. A listener that is nil or that did not bind gives the state failed: no app opens.
 func (l *Listener) NetworkView(ctx context.Context, mode string) NetworkView {
-	if l == nil || l.addr == "" {
+	if l == nil {
 		return NetworkView{Mode: mode, State: NetworkFailed, Error: addressNotOpen}
 	}
 	v := NetworkView{Mode: mode, Listen: l.addr}
+	if err := l.BindError(); err != nil {
+		// The serve runs after the bind, so a check on the address alone hides a failed serve.
+		v.ListenError = err.Error()
+	}
+	if l.addr == "" {
+		v.State, v.Error = NetworkFailed, addressNotOpen
+		return v
+	}
 	st := l.NetworkStatus(ctx)
 	want := mode == config.AppsNetworkTailnet
 	switch {
