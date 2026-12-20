@@ -1135,6 +1135,21 @@ func (c *ControlPlane) parseJob(ctx context.Context, row workspaces.JobRow) *job
 	return j
 }
 
+// foldRuns reads the used set of the finished runs that have none yet: the
+// runs of a screen and the runs before the used set existed. It runs before
+// the prune, because the prune removes the files that the fold reads. The
+// pass writes run rows only, so it also runs in shadow mode.
+func (c *ControlPlane) foldRuns(ctx context.Context) {
+	if c.Runs == nil {
+		return
+	}
+	if n, err := c.Runs.FoldPending(ctx, 200); err != nil {
+		c.log.Warn("run fold", "error", err)
+	} else if n > 0 {
+		c.log.Info("runs folded", "count", n)
+	}
+}
+
 // pruneRuns removes the details of the runs past the keep_runs count of
 // each job and agent.
 func (c *ControlPlane) pruneRuns(ctx context.Context) {
@@ -1299,12 +1314,14 @@ func (c *ControlPlane) datasetCompact(ctx context.Context) {
 func (c *ControlPlane) busPrune(ctx context.Context) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
+	c.foldRuns(ctx)
 	c.pruneRuns(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+			c.foldRuns(ctx)
 			c.pruneRuns(ctx)
 			n, err := c.Store.PruneBus(ctx, 7*24*time.Hour)
 			if err != nil {
