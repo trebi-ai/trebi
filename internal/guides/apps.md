@@ -1,7 +1,7 @@
 ---
 topic: apps
 title: Apps
-description: What an app is, how to check it, approve it, start it, read it, and go back to a version, and who can do each.
+description: What an app is, how to check it, approve it, start it, read it, and go back to a version, how its agents run its tools, and who can do each.
 ---
 
 # Apps
@@ -105,3 +105,41 @@ trebi app activity designs --before 2026-12-19T10:00:00Z --json
 ```
 
 `activity` lists what happened to the app, newest first. A kind tells each row: `app.opened` (a viewer opened the app), `app.tool_run` (an agent ran a tool of the app), or `app.activity` (a note that the app wrote). `--before` is the `at` of the last row of the page before, and the next page holds the rows that are older.
+
+## The agents that use an app
+
+The agents that use an app are its owner agent and the agents that a person adds. Each run of these agents, and of their jobs, gets two things: the skill of the app, and one line in the prompt that tells how to run a tool. Another agent gets nothing from the app.
+
+```bash
+trebi app agents designs
+trebi app agents designs --add cmo --remove ops
+trebi app agents designs --workspace reports --json
+```
+
+`agents` shows the list: the owner first, then the other agents. `--add` and `--remove` change the list of the other agents, and the owner always stays. The reply is the app, and `--json` gives it as JSON: `agents` is the list. A person and the assistant can change the list. A run cannot: tell the user to do it in the app, under **Agents that use it**.
+
+## Run a tool of an app
+
+An app with a tool names its tools in its description. The skill of the app tells when to use each tool.
+
+```bash
+trebi app tool designs list --json
+trebi app tool designs add "Wing chair"
+trebi -w reports app tool designs add "Wing chair"
+```
+
+`tool` runs one tool of the app. The tool gets the data folder of the app, its secrets, and its access. It runs in the folder of the command. Its output is the output of the command, and its exit code is the exit code of the command. Trebi records the run in the activity of the app, and a tool can add a note there: a line of its output that is a JSON object with an `activity` field, for example `{"activity": "Added the Wing chair"}`.
+
+Each argument after the tool goes to the tool as it is, `--json` included. Thus give the flags of Trebi before `app`, as in the last example. `<app>` is the id of the artifact, or its name with the workspace.
+
+The owner agent of the app can run its tools in a run, and an agent that a person added can too. For another agent, the command answers `not_allowed`: ask the user to add the agent to the app, under **Agents that use it**. `needs_approval` means that the app waits for the user in the Inbox: the command does not run the tool until the user allows the app.
+
+## Get a copy of an app to change it
+
+```bash
+trebi app pull designs
+trebi app pull designs@2 --dir designs-v2
+trebi artifact put designs --dir designs --mode replace
+```
+
+`pull` writes the files of a version of the app into a folder: the newest version, or the version after `@`. The folder is `./<name>`, or `--dir`. The folder must be empty. `--force` writes the files over the files that are there. Change the files in the folder, then save a new version with `trebi artifact put`. A save of an app runs the check of the app: run `trebi app check` on the folder first.

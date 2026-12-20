@@ -161,7 +161,7 @@ func TestNoteLimit(t *testing.T) {
 	}
 }
 
-// TestNoteLine proves which line of a service is a note of the app.
+// TestNoteLine proves which line of a service or of a tool is a note of the app.
 func TestNoteLine(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ line, want string }{
@@ -176,8 +176,8 @@ func TestNoteLine(t *testing.T) {
 		{`{"activity": "no end`, ""},
 		{`plain text {"activity": "x"}`, ""},
 	} {
-		if got := noteLine(c.line); got != c.want {
-			t.Errorf("noteLine(%s) = %q, want %q", c.line, got, c.want)
+		if got := NoteLine(c.line); got != c.want {
+			t.Errorf("NoteLine(%s) = %q, want %q", c.line, got, c.want)
 		}
 	}
 }

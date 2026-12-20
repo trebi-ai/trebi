@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -9,27 +10,36 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/urfave/cli/v3"
 
 	"github.com/trebi-ai/trebi/internal/apps"
+	"github.com/trebi-ai/trebi/internal/artifacts"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/request"
 )
 
-// appCommand is the `trebi app` group. exec replaces the process of a subcommand that runs a tool of an app, and nil is syscall.Exec. No subcommand uses it now.
-func appCommand(exec func(path string, argv, env []string) error) *cli.Command { //nolint:funlen // static command table
+// toolRunner runs a tool of an app for `trebi app tool`: it starts argv with env, writes the stdout of the tool to out, and gives the exit code of the tool. ctx is the context of the command.
+type toolRunner func(ctx context.Context, argv, env []string, out io.Writer) (exitCode int, err error)
+
+// appCommand is the `trebi app` group. run starts a tool of an app for `trebi app tool`; nil starts the tool as a child process.
+func appCommand(run toolRunner) *cli.Command { //nolint:funlen // static command table
 	ws := func() cli.Flag {
 		return &cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Sources: cli.EnvVars("TREBI_WORKSPACE"), Usage: "workspace id or name, to find an app by its name"}
 	}
 	jsonFlag := func() cli.Flag { return &cli.BoolFlag{Name: "json", Usage: "emit JSON"} }
 	return &cli.Command{
 		Name:  "app",
-		Usage: "check an app before its save, and list, read, and control the apps of this machine",
+		Usage: "check an app before its save; list, read, and control the apps of this machine; run a tool of an app",
 		Commands: []*cli.Command{
 			{
 				Name:      "check",
@@ -59,6 +69,37 @@ func appCommand(exec func(path string, argv, env []string) error) *cli.Command {
 				Usage:     "show one app: its level, its state, its address, its tools, its service, and the agents that use it",
 				Flags:     []cli.Flag{ws(), jsonFlag()},
 				Action:    runAppShow,
+			},
+			{
+				Name:  "tool",
+				Usage: "run a tool of an app with its data, its secrets, and its access; the output is the output of the tool, and the exit code is its exit code; the flags after <tool> go to the tool; Trebi records the run in the activity of the app",
+				// Everything after the command goes to the tool: its flags are not the flags of trebi.
+				SkipFlagParsing: true,
+				ArgsUsage:       "<app> <tool> [args...]",
+				Action:          func(ctx context.Context, c *cli.Command) error { return runAppTool(ctx, c, run) },
+			},
+			{
+				Name:      "agents",
+				ArgsUsage: "<app>",
+				Usage:     "show the agents that use an app; --add and --remove change that list, and the owner agent always stays; a person and the assistant can change it, a run cannot",
+				Flags: []cli.Flag{
+					ws(),
+					&cli.StringSliceFlag{Name: "add", Usage: "add an agent to the app"},
+					&cli.StringSliceFlag{Name: "remove", Usage: "remove an agent from the app"},
+					jsonFlag(),
+				},
+				Action: runAppAgents,
+			},
+			{
+				Name:      "pull",
+				ArgsUsage: "<app>[@version]",
+				Usage:     "write the files of a version of an app into a folder, to change them there; the folder is ./<name> when --dir is not set",
+				Flags: []cli.Flag{
+					ws(),
+					&cli.StringFlag{Name: "dir", Usage: "the folder to write the files into"},
+					forceFlag("write over the files that are in the folder"),
+				},
+				Action: runAppPull,
 			},
 			{
 				Name:      "start",
@@ -238,6 +279,18 @@ func appArg(c *cli.Command, usage string) (request.AppRef, error) {
 	return request.AppRef{Ref: c.Args().First(), Workspace: workspaceArg(c)}, nil
 }
 
+// appRef is appArg for the commands that reach one app by a route of its own: the name of the view of the private network reaches no app there, so they refuse it.
+func appRef(c *cli.Command, usage string) (request.AppRef, error) {
+	a, err := appArg(c, usage)
+	if err != nil {
+		return a, err
+	}
+	if a.Reserved() {
+		return a, fmt.Errorf("%q is the view of the private network. An app with that name is reachable only by the id of its artifact: trebi app show <id>, or trebi app ls", a.Ref)
+	}
+	return a, nil
+}
+
 // runAppList is `trebi app ls`.
 func runAppList(_ context.Context, c *cli.Command) error {
 	client, err := clientFor(c)
@@ -268,13 +321,9 @@ func runAppList(_ context.Context, c *cli.Command) error {
 
 // runAppShow is `trebi app show`.
 func runAppShow(_ context.Context, c *cli.Command) error {
-	a, err := appArg(c, "show <app>")
+	a, err := appRef(c, "show <app>")
 	if err != nil {
 		return err
-	}
-	// The name is the path of the view of the private network. Only the id reaches an app with that name.
-	if a.Reserved() {
-		return fmt.Errorf("%q is the view of the private network. An app with that name is reachable only by the id of its artifact: trebi app show <id>, or trebi app ls", a.Ref)
 	}
 	client, err := clientFor(c)
 	if err != nil {
@@ -289,6 +338,319 @@ func runAppShow(_ context.Context, c *cli.Command) error {
 	}
 	printApp(outWriter(c), view)
 	return nil
+}
+
+// maxToolNotes is the count of notes of one tool run that the CLI reports to the daemon.
+const maxToolNotes = 20
+
+// runAppTool is `trebi app tool`. It asks the daemon for the launch of the tool, then runs the tool in the folder of the command. The output of the tool is the output of the command, and its exit code is the exit code of the command. The env of the run stays: the daemon gives only what the app adds, and it goes over the env of the command. After the end, the command reports the run to the daemon. A report that fails changes nothing.
+func runAppTool(ctx context.Context, c *cli.Command, run toolRunner) error {
+	if c.Args().Len() < 2 {
+		return errors.New("usage: trebi app tool <app> <tool> [args...]")
+	}
+	tool := c.Args().Get(1)
+	a, err := appRef(c, "tool <app> <tool> [args...]")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var launch apps.ToolLaunch
+	if err := client.DoHTTP(a.ToolLaunch(tool), &launch); err != nil {
+		return appToolRefusal(err)
+	}
+	if run == nil {
+		run = startTool
+	}
+	argv := append(slices.Clone(launch.Argv), c.Args().Slice()[2:]...)
+	var notes []string
+	out := &toolOutput{out: outWriter(c), notes: &notes}
+	started := time.Now()
+	code, err := run(ctx, argv, mergeEnv(os.Environ(), launch.Env), out)
+	out.end()
+	if err != nil {
+		return fmt.Errorf("run the tool %s of %s: %w", tool, a.Ref, err)
+	}
+	end := request.ToolEndBody{LaunchID: launch.LaunchID, ExitCode: code, DurationMS: time.Since(started).Milliseconds(), Activities: notes}
+	if err := client.DoHTTP(a.ToolEnd(tool, end), nil); err != nil {
+		fmt.Fprintf(errWriter(c), "trebi: the run of the tool is not recorded in the activity of the app: %v\n", err)
+	}
+	if code != 0 {
+		return cli.Exit("", code)
+	}
+	return nil
+}
+
+// appToolRefusal turns the refusal of a tool launch into a line that tells the run what to do next. Any other error stays as it is.
+func appToolRefusal(err error) error {
+	var se *StatusError
+	if !errors.As(err, &se) {
+		return err
+	}
+	var env struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(se.Body, &env) != nil || env.Error.Message == "" {
+		return err
+	}
+	switch env.Error.Code {
+	case "not_allowed":
+		return errors.New(env.Error.Message + " in Settings, under Agents that use it")
+	case "needs_approval":
+		return errors.New("the app waits for a person in the Inbox. Tell the user, and do not try again until the person allows it")
+	}
+	return errors.New(env.Error.Message)
+}
+
+// maxNoteLine is the length of a line of the output of a tool that can be a note. A longer line is output only.
+const maxNoteLine = 64 << 10
+
+// toolOutput is the stdout of a tool as the command passes it on: each byte goes to the output of the command unchanged, and each whole line that is a note of the app joins the report of the run.
+type toolOutput struct {
+	out     io.Writer
+	notes   *[]string
+	pending []byte // the line that has no end of line yet
+	tooLong bool   // that line is too long to be a note
+}
+
+// Write passes the bytes of the stdout of the tool on, and reads the notes of the lines that end in them.
+func (t *toolOutput) Write(all []byte) (int, error) {
+	for p := all; ; {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			t.hold(p)
+			break
+		}
+		t.hold(p[:i])
+		if !t.tooLong {
+			t.note(t.pending)
+		}
+		t.pending, t.tooLong = nil, false
+		p = p[i+1:]
+	}
+	return t.out.Write(all)
+}
+
+// hold keeps the bytes of the line that has no end of line yet, while the line is short enough to be a note.
+func (t *toolOutput) hold(p []byte) {
+	if t.tooLong {
+		return
+	}
+	if t.pending = append(t.pending, p...); len(t.pending) > maxNoteLine {
+		t.pending, t.tooLong = nil, true
+	}
+}
+
+// end reads the last line of the output when it has no end of line.
+func (t *toolOutput) end() {
+	if !t.tooLong {
+		t.note(t.pending)
+	}
+	t.pending, t.tooLong = nil, false
+}
+
+// note keeps the note of one line of the output. The report of a run holds at most 20.
+func (t *toolOutput) note(line []byte) {
+	if len(*t.notes) >= maxToolNotes {
+		return
+	}
+	if note := apps.NoteLine(strings.TrimSpace(string(line))); note != "" {
+		*t.notes = append(*t.notes, note)
+	}
+}
+
+// startTool is the runner of `trebi app tool` when nothing replaces it. The tool is a child process with the stdin and the stderr of the command. An interrupt or a termination signal that the command gets reaches the tool, and the command waits for its end.
+func startTool(ctx context.Context, argv, env []string, out io.Writer) (int, error) {
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env, cmd.Stdin, cmd.Stderr = env, os.Stdin, os.Stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return 0, err
+	}
+	if err := cmd.Start(); err != nil {
+		return 0, fmt.Errorf("start the tool: %w", err)
+	}
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	waited := make(chan error, 1)
+	go func() { // ends when the tool ends and its stdout closes
+		_, _ = io.Copy(out, stdout) // the pipe closes when the tool ends
+		waited <- cmd.Wait()
+	}()
+	for {
+		select {
+		case sig := <-signals:
+			_ = cmd.Process.Signal(sig) //nolint:errcheck // the tool can be gone already
+		case <-ctx.Done():
+			_ = cmd.Process.Signal(syscall.SIGTERM) //nolint:errcheck // the tool can be gone already
+			ctx = context.Background()              // the end of the tool must still reach the daemon
+		case err := <-waited:
+			return toolExitCode(err), nil
+		}
+	}
+}
+
+// toolExitCode is the exit code of a tool from the error of its Wait: its status, or 128 and the number of a signal that ended it.
+func toolExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ProcessState != nil {
+		if code := exit.ExitCode(); code >= 0 {
+			return code
+		}
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return 128 + int(status.Signal())
+		}
+	}
+	return 1
+}
+
+// runAppAgents is `trebi app agents`. With no --add and no --remove, it shows the agents that use an app. With one of them, it reads the list, applies the change, and sends the new list. The owner agent always stays.
+func runAppAgents(_ context.Context, c *cli.Command) error {
+	a, err := appRef(c, "agents <app>")
+	if err != nil {
+		return err
+	}
+	change := c.IsSet("add") || c.IsSet("remove")
+	if change && os.Getenv("TREBI_RUN_TOKEN") != "" {
+		return errors.New("a run cannot choose the agents of an app; ask the user to do it in Settings, under Agents that use it")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var view apps.View
+	if err := client.GetJSON(a.GetPath(), &view); err != nil {
+		return err
+	}
+	if change {
+		var names []string
+		for _, agent := range view.Agents {
+			if !agent.Owner {
+				names = append(names, agent.Name)
+			}
+		}
+		for _, name := range c.StringSlice("remove") {
+			names = slices.DeleteFunc(names, func(n string) bool { return n == name })
+		}
+		for _, name := range c.StringSlice("add") {
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+		if err := client.DoHTTP(a.SetAgents(names), &view); err != nil {
+			return err
+		}
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, view)
+	}
+	printAgents(outWriter(c), view)
+	return nil
+}
+
+// printAgents shows the agents that use an app, with the role of each.
+func printAgents(w io.Writer, v apps.View) {
+	tbl := newTable(w, []string{"Agent", "Role"})
+	for _, a := range v.Agents {
+		role := "uses the app"
+		if a.Owner {
+			role = "owner"
+		}
+		tbl.AppendRow(table.Row{cmp.Or(a.Name, a.ID), role})
+	}
+	renderTable(tbl)
+	if len(v.Agents) == 0 {
+		fmt.Fprintf(w, "No agent uses %s. Add one with --add <agent>.\n", v.Name)
+	}
+}
+
+// runAppPull is `trebi app pull`. It writes the files of a version of an app into a folder. An agent changes them there, then saves a new version with `trebi artifact put`. The folder must be empty, unless --force is set.
+func runAppPull(_ context.Context, c *cli.Command) error {
+	if c.Args().Len() > 1 {
+		return errors.New("usage: trebi app pull <app>[@version]")
+	}
+	a, err := appRef(c, "pull <app>[@version]")
+	if err != nil {
+		return err
+	}
+	// The version leaves the ref before the name reaches the route of the app.
+	var version string
+	a.Ref, version = request.SplitArtifactRef(a.Ref)
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var view apps.View
+	if err := client.GetJSON(a.GetPath(), &view); err != nil {
+		return err
+	}
+	if version == "latest" {
+		version = strconv.Itoa(view.Version)
+	}
+	dir, err := filepath.Abs(cmp.Or(c.String("dir"), view.Name))
+	if err != nil {
+		return err
+	}
+	if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 && !c.Bool("force") {
+		return fmt.Errorf("%s is not empty. Give --force to write the files over the ones that are there", dir)
+	}
+	n, err := pullFiles(client, request.ArtifactRef{Ref: view.ID}, version, dir)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(outWriter(c), "%s: %d files of version %s are in %s\n", view.Name, n, version, dir)
+	return nil
+}
+
+// pullFiles writes each file of version n of an artifact into dir, and gives their count. A path of the bundle cannot leave the folder.
+func pullFiles(client *APIClient, ref request.ArtifactRef, version, dir string) (int, error) {
+	var body struct {
+		Items []artifacts.File `json:"items"`
+	}
+	if err := client.GetJSON(ref.FilesPath(version), &body); err != nil {
+		return 0, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return 0, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	for _, f := range body.Items {
+		raw, err := client.GetRaw(ref.FilePath(version, f.Path))
+		if err != nil {
+			return 0, fmt.Errorf("read %s: %w", f.Path, err)
+		}
+		if err := writeFile(root, filepath.FromSlash(f.Path), raw); err != nil {
+			return 0, err
+		}
+	}
+	return len(body.Items), nil
+}
+
+// writeFile writes one file of a bundle into the folder of a root, and makes the folders on its way.
+func writeFile(root *os.Root, name string, raw []byte) error {
+	if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		return err
+	}
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
+	}
+	_, err = f.Write(raw)
+	return errors.Join(err, f.Close())
 }
 
 // runAppControl is `trebi app start`, `stop`, or `restart`.

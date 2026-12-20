@@ -28,6 +28,8 @@ type Options struct {
 	Ext ext.Set
 	// Exec replaces the process of `secret exec`. Nil means syscall.Exec.
 	Exec func(path string, argv, env []string) error
+	// ToolRun runs a tool of an app for `trebi app tool`. Nil starts the tool as a child process.
+	ToolRun toolRunner
 }
 
 // NewApp builds the root CLI.
@@ -69,7 +71,7 @@ func NewApp(opts Options) *cli.Command {
 			templateCommand(),
 			chainCommand(),
 			artifactCommand(),
-			appCommand(opts.Exec),
+			appCommand(opts.ToolRun),
 			decisionsCommand(),
 			proposalsCommand(),
 			requestCommand(),

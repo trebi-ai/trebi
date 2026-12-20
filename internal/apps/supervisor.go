@@ -648,7 +648,7 @@ func (s *Supervisor) Probe(ctx context.Context, dir string, a App) ([]byte, erro
 
 // note records a note of the service of a as a row of the activity: a line of its stdout that is a JSON object with a string field activity. An app writes at most 60 notes an hour; an extra note stays in the log of the service. The actor is the app.
 func (s *Supervisor) note(ctx context.Context, a App, line string) {
-	text := noteLine(line)
+	text := NoteLine(line)
 	if text == "" || !s.notes.allow(a.ArtifactID, time.Now()) {
 		return
 	}

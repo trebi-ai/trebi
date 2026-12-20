@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +19,8 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/trebi-ai/trebi/internal/apps"
+	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/request"
 )
 
 // fakeAppUV is a stand-in for uv for `trebi app check`. The command looks
@@ -162,16 +167,27 @@ func TestAppCheckCommand(t *testing.T) {
 	}
 }
 
-// appServer is a stand-in for the daemon in the tests of the trebi app commands. It records each request, and answers the view of one app by the route. With a refusal, each request that writes answers 403 with that message. With a refused check, a restore answers 422 with the report of the check.
+// appServer is a stand-in for the daemon in the tests of the trebi app commands. It records each request, and answers the view of one app by the route. With a refusal, each request that writes answers 403 with that message. With a refused check, a restore answers 422 with the report of the check. failWith makes the next write answer with that error.
 type appServer struct {
 	*httptest.Server
-	view     apps.View
-	network  apps.NetworkView
+	view    apps.View
+	network apps.NetworkView
+	// launch is the answer of the launch of a tool, and files are the files of each version of the artifact, by path.
+	launch   apps.ToolLaunch
+	files    map[string]string
 	refusing string
 
 	mu           sync.Mutex
 	requests     []string // the method and the path with its query, then the body
 	checkRefused bool
+	fail         *appFailure
+}
+
+// appFailure is an error that the stand-in answers to the next request whose path ends with suffix.
+type appFailure struct {
+	status        int
+	code, message string
+	suffix        string
 }
 
 // refusedCheckReply is the answer of a save whose app check failed, as the daemon writes it.
@@ -204,6 +220,13 @@ func (s *appServer) refuseCheck() {
 	s.checkRefused = true
 }
 
+// failWith makes the next request whose path ends with suffix answer the error of the daemon with this status, code, and message.
+func (s *appServer) failWith(status int, code, message, suffix string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fail = &appFailure{status: status, code: code, message: message, suffix: suffix}
+}
+
 func TestAppCommandNames(t *testing.T) {
 	var app *cli.Command
 	for _, c := range NewApp(Options{}).Commands {
@@ -224,7 +247,7 @@ func TestAppCommandNames(t *testing.T) {
 			seen[name] = true
 		}
 	}
-	for _, name := range []string{"check", "ls", "show", "start", "stop", "restart", "allow", "deny", "logs", "data", "network", "restore", "activity"} {
+	for _, name := range []string{"check", "ls", "show", "tool", "agents", "pull", "start", "stop", "restart", "allow", "deny", "logs", "data", "network", "restore", "activity"} {
 		if !seen[name] {
 			t.Errorf("the app group has no command %q", name)
 		}
@@ -428,6 +451,309 @@ func TestAppAllowDenyCommand(t *testing.T) {
 	}
 }
 
+// TestAppToolCommand proves `trebi app tool`: the tool gets the argv of the launch with the arguments of the user, and its flags pass as they are. The env of the launch goes over the env of the command. The output of the tool is the output, its notes go into the report, and the command exits with the code of the tool.
+func TestAppToolCommand(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	exit := captureExit(t) // the code of the tool is the code of the command; the capture keeps the test alive
+	t.Setenv("TREBI_APP_TOOL_TEST", "from-the-cli")
+	var argv, envOfTool []string
+	run := func(_ context.Context, gotArgv, gotEnv []string, out io.Writer) (int, error) {
+		argv, envOfTool = gotArgv, gotEnv
+		fmt.Fprint(out, "chair 1\n{\"activity\": \"Added a chair\"}\n")
+		fmt.Fprint(out, "{\"activity\": \"Added a table\"}\nplain {\"activity\": \"x\"}\nlast line with no end")
+		return 3, nil
+	}
+	out, err := runCLIOptions(t, client, Options{ToolRun: run}, "", "app", "tool", "designs", "list", "--json", "a chair")
+	if *exit != 3 || (err != nil && err.Error() != "") {
+		t.Fatalf("app tool: %v, exit code %d\n%s", err, *exit, out)
+	}
+	if want := "/fake/bin/uv|run|--frozen|--project|/apps/art_1/v1|list|--json|a chair"; strings.Join(argv, "|") != want {
+		t.Fatalf("the argv of the tool: %v, want %s", argv, want)
+	}
+	// The tool sees the env of the command, with the values of the launch over it.
+	seen := map[string]bool{}
+	for _, kv := range envOfTool {
+		k, v, _ := strings.Cut(kv, "=")
+		seen[k] = true
+		switch k {
+		case "TREBI_APP_DATA":
+			if v != "/apps/art_1/data" {
+				t.Errorf("TREBI_APP_DATA = %q", v)
+			}
+		case "TREBI_APP_TOOL_TEST":
+			if v != "from-the-launch" {
+				t.Errorf("TREBI_APP_TOOL_TEST = %q, want the value of the launch", v)
+			}
+		}
+	}
+	for _, k := range []string{"HOME", "PATH"} {
+		if !seen[k] {
+			t.Errorf("the env of the tool has no %s", k)
+		}
+	}
+	if out != "chair 1\n{\"activity\": \"Added a chair\"}\n{\"activity\": \"Added a table\"}\nplain {\"activity\": \"x\"}\nlast line with no end" {
+		t.Fatalf("the output of the command changed:\n%s", out)
+	}
+	// The launch comes first, then the report of the end: the launch id, the code, the time, and the two notes.
+	got := s.take()
+	if len(got) != 2 || got[0] != [2]string{"POST /v1/apps/designs/tools/list/launch", ""} || got[1][0] != "POST /v1/apps/designs/tools/list/end" {
+		t.Fatalf("the requests: %v", got)
+	}
+	var end request.ToolEndBody
+	if json.Unmarshal([]byte(got[1][1]), &end) != nil || end.LaunchID != "01LAUNCH" || end.ExitCode != 3 || end.DurationMS < 0 ||
+		!slices.Equal(end.Activities, []string{"Added a chair", "Added a table"}) {
+		t.Fatalf("the report of the end: %s", got[1][1])
+	}
+	*exit = -1
+
+	// A flag after the tool goes to the tool, flags of trebi included. The workspace goes before `app`.
+	s.mu.Lock()
+	s.launch.Argv = s.launch.Argv[:5] // with no script: each argument after the tool comes from the command
+	s.mu.Unlock()
+	if _, err := runCLIOptions(t, client, Options{ToolRun: run}, "", "-w", "ws1", "app", "tool", "designs", "list", "--json", "-w", "other"); *exit != 3 || (err != nil && err.Error() != "") {
+		t.Fatalf("app tool with flags: %v, exit code %d", err, *exit)
+	}
+	*exit = -1
+	if want := "/fake/bin/uv|run|--frozen|--project|/apps/art_1/v1|--json|-w|other"; strings.Join(argv, "|") != want {
+		t.Fatalf("the argv of the tool: %v, want %s", argv, want)
+	}
+	if got := s.take(); len(got) != 2 || got[0] != [2]string{"POST /v1/apps/designs/tools/list/launch?workspace=ws1", ""} ||
+		got[1][0] != "POST /v1/apps/designs/tools/list/end?workspace=ws1" {
+		t.Fatalf("the requests with a workspace: %v", got)
+	}
+	if out, err := runCLIOptions(t, client, Options{ToolRun: run}, "", "app", "tool", "designs"); err == nil || !strings.Contains(err.Error(), "usage: trebi app tool <app> <tool> [args...]") {
+		t.Fatalf("app tool with no tool: %v %s", err, out)
+	}
+	if out, err := runCLI(t, client, "app", "tool", "network", "list"); err == nil || !strings.Contains(err.Error(), "reachable only by the id") {
+		t.Fatalf("app tool network: %v %s", err, out)
+	}
+
+	// The refusals of the daemon tell the run what to do next, and no tool starts.
+	for _, c := range []struct {
+		name          string
+		status        int
+		code, message string
+		want          string
+	}{
+		{"another agent", http.StatusForbidden, "not_allowed", "agent ops does not use the app designs; ask a person to add it",
+			"agent ops does not use the app designs; ask a person to add it in Settings, under Agents that use it"},
+		{"an app that waits", http.StatusConflict, "needs_approval", "app waits for approval", "the app waits for a person in the Inbox"},
+		{"an unknown tool", http.StatusNotFound, "not_found", "the app designs has no tool nope; its tools are designs", "the app designs has no tool nope; its tools are designs"},
+	} {
+		s.failWith(c.status, c.code, c.message, "/launch")
+		argv = nil
+		if out, err := runCLIOptions(t, client, Options{ToolRun: run}, "", "app", "tool", "designs", "list"); err == nil || !strings.Contains(err.Error()+out, c.want) || argv != nil {
+			t.Errorf("%s: %v %s", c.name, err, out)
+		}
+		if got := s.take(); len(got) != 1 {
+			t.Errorf("%s: the stand-in got %v, want the launch only", c.name, got)
+		}
+	}
+
+	// A report that does not reach the daemon changes nothing: the output and the code of the tool stay.
+	s.failWith(http.StatusInternalServerError, "internal", "the store is locked", "/end")
+	*exit = -1
+	if out, err := runCLIOptions(t, client, Options{ToolRun: run}, "", "app", "tool", "designs", "list"); *exit != 3 || (err != nil && err.Error() != "") || !strings.HasPrefix(out, "chair 1\n") ||
+		!strings.Contains(out, "the run of the tool is not recorded in the activity of the app") {
+		t.Fatalf("app tool with a report that fails: %v, exit code %d\n%s", err, *exit, out)
+	}
+	*exit = -1
+}
+
+// TestAppAgentsCommand proves `trebi app agents`: with no flag it shows the list; --add and --remove change the list of the agents beside the owner, and the command sends the new list. In a run, a change fails before it sends.
+func TestAppAgentsCommand(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	ops := apps.AgentRef{ID: "agt_ops", Name: "ops", Owner: true}
+	s.view.Agents = []apps.AgentRef{ops, {ID: "agt_cmo", Name: "cmo"}, {ID: "agt_old", Name: "old"}}
+	out, err := runCLI(t, client, "app", "agents", "designs")
+	if err != nil {
+		t.Fatalf("app agents: %v\n%s", err, out)
+	}
+	if got := s.take(); !slices.Equal(got, [][2]string{{"GET /v1/apps/designs", ""}}) {
+		t.Fatalf("the stand-in got %v, want the view only", got)
+	}
+	for _, want := range []string{"AGENT", "ROLE", "ops", "owner", "cmo", "uses the app", "old"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+	// The change reads the list, drops old, adds new, and sends the list without the owner.
+	out, err = runCLI(t, client, "app", "agents", "designs", "--remove", "old", "--add", "new", "--add", "cmo")
+	if err != nil {
+		t.Fatalf("app agents with a change: %v\n%s", err, out)
+	}
+	if got := s.take(); !slices.Equal(got, [][2]string{{"GET /v1/apps/designs", ""}, {"PUT /v1/apps/designs/agents", `{"agents":["cmo","new"]}`}}) {
+		t.Fatalf("the stand-in got %v", got)
+	}
+	for _, want := range []string{"ops", "owner", "cmo", "new"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "old") {
+		t.Errorf("a removed agent is in the list:\n%s", out)
+	}
+	// --json is the view with its agents. An agent that the list has already adds nothing.
+	if out, err = runCLI(t, client, "app", "agents", "designs", "--json", "--add", "cmo"); err != nil {
+		t.Fatalf("app agents --json: %v\n%s", err, out)
+	}
+	var view apps.View
+	if got := s.take(); !slices.Equal(got[1:], [][2]string{{"PUT /v1/apps/designs/agents", `{"agents":["cmo","old"]}`}}) {
+		t.Fatalf("the stand-in got %v", got)
+	}
+	if json.Unmarshal([]byte(out), &view) != nil || view.ID != "art_1" || len(view.Agents) != 3 || view.Agents[0].Name != "ops" || !view.Agents[0].Owner || view.Agents[2].Name != "old" {
+		t.Fatalf("app agents --json: %s", out)
+	}
+	if _, err = runCLI(t, client, "app", "agents", "designs", "-w", "ws1", "--remove", "cmo", "--remove", "old"); err != nil {
+		t.Fatalf("app agents that empties the list: %v", err)
+	}
+	if got := s.take(); !slices.Equal(got, [][2]string{{"GET /v1/apps/designs?workspace=ws1", ""}, {"PUT /v1/apps/designs/agents?workspace=ws1", `{"agents":[]}`}}) {
+		t.Fatalf("the stand-in got %v", got)
+	}
+	// In a run, a change fails before it sends. A run can read the list.
+	t.Setenv("TREBI_RUN_TOKEN", "run-token-00000000000000000000")
+	before := len(s.take())
+	if _, err := runCLI(t, client, "app", "agents", "designs", "--add", "cmo"); err == nil || !strings.Contains(err.Error(), "a run cannot choose the agents of an app; ask the user to do it in Settings, under Agents that use it") {
+		t.Fatalf("a change in a run: %v", err)
+	}
+	if _, err := runCLI(t, client, "app", "agents", "designs"); err != nil || len(s.take()) != before+1 {
+		t.Fatalf("the list in a run: %v", err)
+	}
+	for _, args := range [][]string{{"app", "agents"}, {"app", "agents", "network"}} {
+		if _, err := runCLI(t, client, args...); err == nil || !strings.Contains(err.Error(), "usage: trebi app agents <app>") && !strings.Contains(err.Error(), "reachable only by the id") {
+			t.Errorf("%v: want the usage or the refusal of the name, got %v", args, err)
+		}
+	}
+}
+
+// TestAppPullCommand proves `trebi app pull`: it writes each file of the newest version, or of the version after @, into the folder. A folder that is not empty needs --force.
+func TestAppPullCommand(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	s.files = map[string]string{"trebi.json": `{"schema":"trebi-app/1"}`, "web/index.html": "<!doctype html><title>App</title>", "skill/SKILL.md": "---\nname: designs\n---\n"}
+	t.Chdir(t.TempDir())
+	out, err := runCLI(t, client, "app", "pull", "designs")
+	if err != nil {
+		t.Fatalf("app pull: %v\n%s", err, out)
+	}
+	want := [][2]string{{"GET /v1/apps/designs", ""}, {"GET /v1/artifacts/art_1/versions/4/files", ""},
+		{"GET /v1/artifacts/art_1/versions/4/files/skill/SKILL.md", ""}, {"GET /v1/artifacts/art_1/versions/4/files/trebi.json", ""},
+		{"GET /v1/artifacts/art_1/versions/4/files/web/index.html", ""}}
+	if got := s.take(); !slices.Equal(got, want) {
+		t.Fatalf("the stand-in got %v, want %v", got, want)
+	}
+	for p, body := range s.files {
+		if got, err := os.ReadFile(filepath.Join("designs", filepath.FromSlash(p))); err != nil || string(got) != body {
+			t.Errorf("%s after the pull: %q %v", p, got, err)
+		}
+	}
+	if !strings.Contains(out, "designs: 3 files of version 4 are in ") || !strings.Contains(out, string(filepath.Separator)+"designs") {
+		t.Errorf("app pull prints: %s", out)
+	}
+	// A folder that is not empty needs --force. A file that changed is written again.
+	if out, err = runCLI(t, client, "app", "pull", "designs"); err == nil || !strings.Contains(err.Error(), "is not empty. Give --force") {
+		t.Fatalf("a second pull: %v %s", err, out)
+	}
+	if got := s.take(); len(got) != 1 {
+		t.Fatalf("a refused pull read %v, want the view only", got)
+	}
+	s.mu.Lock()
+	s.files["web/index.html"] = "<!doctype html><title>Changed</title>"
+	s.mu.Unlock()
+	if out, err = runCLI(t, client, "app", "pull", "designs", "--force"); err != nil {
+		t.Fatalf("app pull --force: %v\n%s", err, out)
+	}
+	if got, _ := os.ReadFile(filepath.Join("designs", "web", "index.html")); string(got) != s.files["web/index.html"] {
+		t.Fatalf("app pull --force kept the old file: %q", got)
+	}
+	s.take()
+	// --dir writes elsewhere, and @2 reads that version.
+	other := filepath.Join(t.TempDir(), "copy")
+	if _, err = runCLI(t, client, "app", "pull", "designs@2", "--dir", other); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.take(); got[1][0] != "GET /v1/artifacts/art_1/versions/2/files" {
+		t.Fatalf("the version after @: %v", got)
+	}
+	if got, err := os.ReadFile(filepath.Join(other, "trebi.json")); err != nil || string(got) != s.files["trebi.json"] {
+		t.Fatalf("--dir: %q %v", got, err)
+	}
+	// A path of the bundle that leaves the folder is refused, and nothing lands outside.
+	s.mu.Lock()
+	s.files["../escape.txt"] = "no"
+	s.mu.Unlock()
+	out, err = runCLI(t, client, "app", "pull", "designs@2", "--dir", other, "--force")
+	if err == nil || !strings.Contains(err.Error(), "escape") {
+		t.Fatalf("a path that leaves the folder: %v %s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(other, "..", "escape.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a file left the folder: %v", err)
+	}
+	if out, err := runCLI(t, client, "app", "pull", "designs", "2"); err == nil || !strings.Contains(err.Error(), "usage: trebi app pull <app>[@version]") {
+		t.Fatalf("two arguments: %v %s", err, out)
+	}
+}
+
+// TestToolOutput proves the stdout of a tool as the command passes it on: the bytes do not change, and each whole line that is a note joins the report, whatever the chunks of the writes. A line that is too long is no note, and the report holds 20 notes.
+func TestToolOutput(t *testing.T) {
+	var out bytes.Buffer
+	var notes []string
+	o := &toolOutput{out: &out, notes: &notes}
+	// A note is cut between two writes, a line is too long to be a note, and the last note has no end of line.
+	text := "one line\n{\"activity\": \"cut in two\"}\nplain {\"activity\": \"x\"}\n" + strings.Repeat("x", maxNoteLine) + `{"activity": "too long"}` + "\n"
+	var want []string
+	for i := range maxToolNotes + 2 {
+		text += fmt.Sprintf("{\"activity\": \"note %d\"}\n", i)
+		if i < maxToolNotes-1 {
+			want = append(want, fmt.Sprintf("note %d", i))
+		}
+	}
+	text += `{"activity": "last"}`
+	for _, chunk := range []string{text[:7], text[7:60], text[60 : maxNoteLine+80], text[maxNoteLine+80:]} {
+		if _, err := o.Write([]byte(chunk)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o.end()
+	if out.String() != text {
+		t.Fatalf("the output changed:\n%q\nwant\n%q", out.String(), text)
+	}
+	if wantNotes := append([]string{"cut in two"}, want...); !slices.Equal(notes, wantNotes) {
+		t.Fatalf("the notes: %q, want %q", notes, wantNotes)
+	}
+}
+
+// TestStartTool proves the runner of `trebi app tool` with a child process: the output passes as it is, the exit code is the code of the child, and a child that a signal ends gives 128 and the signal.
+func TestStartTool(t *testing.T) {
+	for _, c := range []struct {
+		name, script string
+		want         string
+		code         int
+	}{
+		{"the output", `printf 'one\n{"activity": "a note"}\n'; printf 'last'`, "one\n{\"activity\": \"a note\"}\nlast", 0},
+		{"an exit code", `echo out; exit 7`, "out\n", 7},
+		{"a signal", `kill -INT $$`, "", 130},
+	} {
+		var out bytes.Buffer
+		code, err := startTool(t.Context(), []string{"/bin/sh", "-c", c.script}, os.Environ(), &out)
+		if err != nil || code != c.code || out.String() != c.want {
+			t.Errorf("%s: code %d, err %v, output %q; want %d and %q", c.name, code, err, out.String(), c.code, c.want)
+		}
+	}
+	// A program that is not there is an error that names the start.
+	if _, err := startTool(t.Context(), []string{"/no/such/program"}, nil, io.Discard); err == nil || !strings.Contains(err.Error(), "start the tool") {
+		t.Fatalf("a program that is not there: %v", err)
+	}
+	// A long line passes whole.
+	var out bytes.Buffer
+	long := strings.Repeat("y", 200_000)
+	if code, err := startTool(t.Context(), []string{"/bin/sh", "-c", `printf '` + long + `\n'`}, nil, &out); err != nil || code != 0 || out.String() != long+"\n" {
+		t.Fatalf("a long line: code %d, err %v, %d bytes", code, err, out.Len())
+	}
+}
+
 func TestAppSaveHTTPPath(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -506,14 +832,26 @@ func newAppServer(t *testing.T) *appServer {
 	s := &appServer{view: apps.View{ID: "art_1", Workspace: "ws1", Name: "designs", Title: "Designs", Level: apps.LevelTool,
 		OwnerKind: "assistant", State: apps.StateReady, Access: apps.AccessLocal, Tools: []apps.Tool{{Name: "designs", Script: "designs", Description: "Make a design"}},
 		Agents: []apps.AgentRef{}, Skill: "skill/", Version: 4, Revision: 3},
+		launch: apps.ToolLaunch{LaunchID: "01LAUNCH", Dir: "/apps/art_1/v1", Argv: []string{"/fake/bin/uv", "run", "--frozen", "--project", "/apps/art_1/v1", "list"},
+			Env: map[string]string{"TREBI_APP_DATA": "/apps/art_1/data", "TREBI_APP_TOOL_TEST": "from-the-launch"}},
 		network: apps.NetworkView{Mode: "tailnet", Listen: "127.0.0.1:7435", Address: "https://mini.tail1234.ts.net/apps/", State: apps.NetworkOn}}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		s.mu.Lock()
 		s.requests = append(s.requests, r.Method+" "+r.URL.RequestURI(), strings.TrimSpace(string(raw)))
-		refusing, checkRefused := s.refusing, s.checkRefused
+		refusing, checkRefused, fail := s.refusing, s.checkRefused, s.fail
+		files, launch := s.files, s.launch
 		s.mu.Unlock()
 		h := w.Header()
+		if fail != nil && r.Method != http.MethodGet && strings.HasSuffix(r.URL.Path, fail.suffix) {
+			s.mu.Lock()
+			s.fail = nil // the failure answers one request
+			s.mu.Unlock()
+			h.Set("Content-Type", "application/json")
+			w.WriteHeader(fail.status)
+			_, _ = fmt.Fprintf(w, `{"error":{"code":%q,"message":%q}}`, fail.code, fail.message)
+			return
+		}
 		if checkRefused && strings.HasSuffix(r.URL.Path, "/restore") {
 			h.Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnprocessableEntity)
@@ -535,6 +873,30 @@ func newAppServer(t *testing.T) *appServer {
 			view.Version = 5
 		}
 		switch {
+		case strings.HasPrefix(r.URL.Path, "/v1/artifacts/"):
+			// The files of a version: the list, then each file.
+			rest, _ := strings.CutPrefix(r.URL.Path, "/v1/artifacts/"+view.ID+"/versions/")
+			_, tail, _ := strings.Cut(rest, "/") // files, or files and a path
+			if p, found := strings.CutPrefix(tail, "files/"); found {
+				if text, ok := files[p]; ok {
+					_, _ = w.Write([]byte(text))
+					return
+				}
+				h.Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = fmt.Fprintf(w, `{"error":{"code":"not_found","message":"file not found: %s"}}`, p)
+				return
+			}
+			if tail != "files" {
+				http.NotFound(w, r)
+				return
+			}
+			items := make([]artifacts.File, 0, len(files))
+			for p, text := range files {
+				items = append(items, artifacts.File{Path: p, SizeBytes: int64(len(text)), MIME: "text/plain", SHA256: "sha"})
+			}
+			slices.SortFunc(items, func(a, b artifacts.File) int { return strings.Compare(a.Path, b.Path) })
+			answer(map[string]any{"items": items, "entry": "web/index.html"})
 		case r.URL.Path == "/v1/apps":
 			answer(map[string]any{"items": []apps.View{view}, "next_cursor": "next"})
 		case r.URL.Path == "/v1/apps/network":
@@ -560,6 +922,21 @@ func newAppServer(t *testing.T) *appServer {
 					ap.State, ap.Granted = apps.ApprovalAllowed, ap.Requested
 				}
 				answer(ap)
+			case strings.HasSuffix(r.URL.Path, "/launch"):
+				answer(launch)
+			case strings.HasSuffix(r.URL.Path, "/end"):
+				w.WriteHeader(http.StatusNoContent)
+			case strings.HasSuffix(r.URL.Path, "/agents"):
+				// The reply is the view: the owner stays first, then the agents of the body by name.
+				var body struct {
+					Agents []string `json:"agents"`
+				}
+				_ = json.Unmarshal(raw, &body)
+				view.Agents = []apps.AgentRef{{ID: "agt_ops", Name: "ops", Owner: true}}
+				for _, name := range body.Agents {
+					view.Agents = append(view.Agents, apps.AgentRef{ID: "agt_" + name, Name: name})
+				}
+				answer(view)
 			default:
 				answer(view)
 			}

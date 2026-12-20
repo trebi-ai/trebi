@@ -144,8 +144,8 @@ func (n *noteLimit) allow(id string, now time.Time) bool {
 	return true
 }
 
-// noteLine is the text of a line of a service that is a JSON object with a string field activity. Each other line gives "".
-func noteLine(line string) string {
+// NoteLine is the text of the note in a line that a service or a tool of an app writes: a JSON object with a string field activity. Each other line gives "".
+func NoteLine(line string) string {
 	var note struct {
 		Activity *string `json:"activity"`
 	}
