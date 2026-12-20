@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"text/template"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
@@ -34,10 +35,11 @@ type scaffoldFile struct {
 	body string
 }
 
-// scaffoldData is what the templates read: the options of the app, and the Python that the app uses.
+// scaffoldData is what the templates read: the options of the app, the Python that the app uses, and the first letter of the title.
 type scaffoldData struct {
 	ScaffoldOpts
 	Python string
+	Mark   string
 }
 
 // Scaffold writes a new app into a folder: the files of the templates, then the lock file that uv makes. It does not call `uv init`, so the files are fixed. The app passes the check of a save as it is.
@@ -151,6 +153,10 @@ func (o ScaffoldOpts) target(rel string) string {
 // render gives each file of the new app from the templates of scaffold/. The templates of a service are there only with Service.
 func (o ScaffoldOpts) render() ([]scaffoldFile, error) {
 	root := template.New("scaffold").Funcs(template.FuncMap{"quote": quote, "html": html.EscapeString})
+	mark := ""
+	if r := []rune(strings.TrimSpace(o.Title)); len(r) > 0 {
+		mark = string(unicode.ToUpper(r[0]))
+	}
 	var files []scaffoldFile
 	err := fs.WalkDir(scaffoldFS, scaffoldRoot, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, tmplSuffix) {
@@ -169,7 +175,7 @@ func (o ScaffoldOpts) render() ([]scaffoldFile, error) {
 			return fmt.Errorf("template %s: %w", p, err)
 		}
 		var body strings.Builder
-		if err := t.Execute(&body, scaffoldData{ScaffoldOpts: o, Python: scaffoldPython}); err != nil {
+		if err := t.Execute(&body, scaffoldData{ScaffoldOpts: o, Python: scaffoldPython, Mark: mark}); err != nil {
 			return fmt.Errorf("template %s: %w", p, err)
 		}
 		files = append(files, scaffoldFile{path: o.target(rel), body: body.String()})

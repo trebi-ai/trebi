@@ -1037,6 +1037,9 @@ func printApp(w io.Writer, v apps.View) {
 	if v.Skill != "" {
 		fmt.Fprintf(w, "skill: %s\n", v.Skill)
 	}
+	if v.Icon != "" {
+		fmt.Fprintf(w, "icon: %s\n", v.Icon)
+	}
 	if len(v.Agents) > 0 {
 		names := make([]string, len(v.Agents))
 		for i, a := range v.Agents {

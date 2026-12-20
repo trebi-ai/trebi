@@ -15,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
 )
@@ -61,11 +60,13 @@ type AgentRef struct {
 
 // View is an app as the pages and the tools read it: its artifact, its level, and the live state of its service. The service sets no address: the listener knows the address that bound.
 type View struct {
-	ID           string       `json:"id"`
-	Workspace    string       `json:"workspace"`
-	Name         string       `json:"name"`
-	Title        string       `json:"title"`
-	Description  string       `json:"description"`
+	ID          string `json:"id"`
+	Workspace   string `json:"workspace"`
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	// Icon is the path of the icon file in the bundle of Version, such as web/icon.svg. It is empty when the description names none, or when the file is missing or above 64 KiB.
+	Icon         string       `json:"icon"`
 	OwnerKind    string       `json:"owner_kind"`
 	OwnerID      string       `json:"owner_id"`
 	OwnerName    string       `json:"owner_name"`
@@ -364,7 +365,12 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App) (View
 	if v.Agents, err = s.agentsOf(ctx, a); err != nil {
 		return View{}, err
 	}
-	v.Skill = s.skillFolder(ctx, a.ID, row.Version, m)
+	files, err := s.files.Files(ctx, a.ID, row.Version)
+	if err != nil {
+		s.log.WarnContext(ctx, "app version files", "artifact_id", a.ID, "err", err)
+	} else {
+		v.Skill, v.Icon = m.skillIn(files), m.iconIn(files)
+	}
 	if s.approvals != nil {
 		ap, err := s.approvals.Get(ctx, a.ID)
 		if err != nil {
@@ -390,18 +396,12 @@ func (s *Service) ownerName(ctx context.Context, id string) string {
 
 // skillFolder is the skill folder of the manifest when the bundle of version n holds its SKILL.md, else "".
 func (s *Service) skillFolder(ctx context.Context, id string, n int, m Manifest) string {
-	if m.Skill == "" {
-		return ""
-	}
 	files, err := s.files.Files(ctx, id, n)
 	if err != nil {
 		s.log.WarnContext(ctx, "app skill folder", "artifact_id", id, "err", err)
 		return ""
 	}
-	if slices.ContainsFunc(files, func(f core.File) bool { return f.Path == m.skillPath() }) {
-		return m.Skill
-	}
-	return ""
+	return m.skillIn(files)
 }
 
 // artifact reads the artifact of an app. Errors: artifacts.ErrNotFound.

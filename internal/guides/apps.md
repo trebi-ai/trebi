@@ -22,6 +22,8 @@ trebi app new designs --dir ./apps/designs --json
 
 `trebi app new <name>` is **local only** and needs no daemon. It writes a small complete app into a folder: a page, a tool that an agent runs, tests, and the skill of the app. With `--service`, the app also has a service with an API. Then uv makes the lock file. The app passes `trebi app check` as it is. The folder is `./<name>`, or `--dir`, and it must be empty. With no `--title`, the title comes from the name: `my-shop` gives "My shop".
 
+Set `icon` in `trebi.json` (for example `web/icon.svg`, at most 64 KiB). The Apps list shows it, also when the app is stopped. With no icon, the list shows the first letters of the title. A save refuses an icon that is not in the bundle or is above 64 KiB.
+
 Then change the code in that folder and save the folder as one version: `trebi artifact put <name> --dir <folder> --mode replace --note "<what changed>"`. To change an app that exists, get its files first with `trebi app pull`.
 
 ## The check of an app
@@ -43,7 +45,7 @@ trebi app ls --workspace reports --limit 20 --json
 trebi app show designs --workspace reports --json
 ```
 
-`ls` lists the apps by name: the name, the title, the level, the state, and the address. `show` gives one app: its level, its state, its tools, its service, the agents that use it, and an install error when the last install failed. `<app>` is the name of the app with `--workspace`, or the id of its artifact. An app named `network` is reachable only by its id, because `trebi app network` is the private network.
+`ls` lists the apps by name: the name, the title, the level, the state, and the address. `show` gives one app: its level, its state, its icon, its tools, its service, the agents that use it, and an install error when the last install failed. `<app>` is the name of the app with `--workspace`, or the id of its artifact. An app named `network` is reachable only by its id, because `trebi app network` is the private network.
 
 `state` is the state of the service: `ready`, `sleeping`, `starting`, `needs_approval`, `crashed`, or `stopped`. An app with no service is `ready`.
 

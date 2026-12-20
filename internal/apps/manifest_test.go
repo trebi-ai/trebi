@@ -264,22 +264,30 @@ func TestCheckBundle(t *testing.T) {
 	if errs = m.CheckBundle(designsBundle(t, designsManifest)); len(errs) > 0 {
 		t.Fatalf("the bundle of the brief: %v", errs)
 	}
+	iconManifest := withManifest(t, designsManifest, func(v map[string]any) { v["icon"] = "web/icon.svg" })
+	mIcon, iconErrs := ParseManifest([]byte(iconManifest))
+	if len(iconErrs) > 0 {
+		t.Fatalf("the description with an icon: %v", iconErrs)
+	}
 	for _, tc := range []struct {
 		name  string
+		m     Manifest
 		fsys  fstest.MapFS
 		field string
 		want  string
 	}{
-		{"no lock file", without(designsBundle(t, designsManifest), "uv.lock"), "uv.lock", "is not in the bundle"},
-		{"no pyproject", without(designsBundle(t, designsManifest), "pyproject.toml"), "pyproject.toml", "is not in the bundle"},
-		{"a tool script that pyproject does not define", with(designsBundle(t, designsManifest), "pyproject.toml",
+		{"no lock file", m, without(designsBundle(t, designsManifest), "uv.lock"), "uv.lock", "is not in the bundle"},
+		{"no pyproject", m, without(designsBundle(t, designsManifest), "pyproject.toml"), "pyproject.toml", "is not in the bundle"},
+		{"a tool script that pyproject does not define", m, with(designsBundle(t, designsManifest), "pyproject.toml",
 			"[project]\nrequires-python = \">=3.12\"\n\n[project.scripts]\nother = \"designs.cli:main\"\n"), "pyproject.toml", `[project.scripts] has no entry "designs"`},
-		{"a requires-python that refuses the app", with(designsBundle(t, designsManifest), "pyproject.toml",
+		{"a requires-python that refuses the app", m, with(designsBundle(t, designsManifest), "pyproject.toml",
 			"[project]\nrequires-python = \">=3.13\"\n\n[project.scripts]\ndesigns = \"designs.cli:main\"\n"), "pyproject.toml", `does not admit Python 3.12`},
-		{"a pyproject that does not parse", with(designsBundle(t, designsManifest), "pyproject.toml", "[project\n"), "pyproject.toml", "is not valid"},
+		{"a pyproject that does not parse", m, with(designsBundle(t, designsManifest), "pyproject.toml", "[project\n"), "pyproject.toml", "is not valid"},
+		{"an icon above 64 KiB", mIcon, with(designsBundle(t, iconManifest), "web/icon.svg", strings.Repeat("x", maxIconBytes+1)), "manifest.icon", "at most 64 KiB"},
+		{"an icon that is not in the bundle", mIcon, designsBundle(t, withManifest(t, designsManifest, func(v map[string]any) { v["icon"] = "web/none.svg" })), "manifest.icon", "is not in the bundle"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			errs := m.CheckBundle(tc.fsys)
+			errs := tc.m.CheckBundle(tc.fsys)
 			if len(errs) != 1 || errs[0].Field != tc.field || !strings.Contains(errs[0].Message, tc.want) {
 				t.Fatalf("errors %v, want one on %s that says %q", errs, tc.field, tc.want)
 			}
@@ -314,8 +322,52 @@ func TestCheckBundle(t *testing.T) {
 	if len(errs) != 1 || errs[0].Field != "skill/SKILL.md" {
 		t.Fatalf("a skill folder that the bundle brings with no SKILL.md: %v", errs)
 	}
+	// A page app with an icon at or below 64 KiB passes, and one above 64 KiB gives the icon error.
+	pageIcon, _ := ParseManifest([]byte(withManifest(t, pageManifest, func(m map[string]any) { m["icon"] = "icon.svg" })))
+	pageIconBundle := func(size int) fstest.MapFS {
+		return fstest.MapFS{
+			"index.html": &fstest.MapFile{Data: []byte("<p>Notes</p>")},
+			"icon.svg":   &fstest.MapFile{Data: []byte(strings.Repeat("x", size))},
+		}
+	}
+	if errs := pageIcon.CheckBundle(pageIconBundle(1 << 10)); len(errs) > 0 {
+		t.Fatalf("a page app with a 1 KiB icon: %v", errs)
+	}
+	if errs := pageIcon.CheckBundle(pageIconBundle(maxIconBytes + 1)); len(errs) != 1 || errs[0].Field != "manifest.icon" || !strings.Contains(errs[0].Message, "at most 64 KiB") {
+		t.Fatalf("a page app with an icon above 64 KiB: %v", errs)
+	}
 	if got := fieldNames(m.CheckBundle(without(without(designsBundle(t, designsManifest), "uv.lock"), "skill/SKILL.md"))); !slices.Equal(got, []string{"uv.lock", "skill/SKILL.md"}) {
 		t.Fatalf("each file error shows: %v", got)
+	}
+	// An app with a tool and an icon above 64 KiB gives the icon error with the other errors.
+	tooBigIcon := with(without(without(designsBundle(t, iconManifest), "uv.lock"), "skill/SKILL.md"), "web/icon.svg", strings.Repeat("x", maxIconBytes+1))
+	if got := fieldNames(mIcon.CheckBundle(tooBigIcon)); !slices.Equal(got, []string{"uv.lock", "skill/SKILL.md", "manifest.icon"}) {
+		t.Fatalf("each file error and the icon error shows: %v", got)
+	}
+}
+
+// TestManifestIconIn proves the icon path of a view: the file must be in the bundle and at most 64 KiB.
+func TestManifestIconIn(t *testing.T) {
+	t.Parallel()
+	small := []core.File{{Path: "web/icon.svg", SizeBytes: maxIconBytes}}
+	for _, tc := range []struct {
+		name  string
+		icon  string
+		files []core.File
+		want  string
+	}{
+		{"present and small", "web/icon.svg", small, "web/icon.svg"},
+		{"absent from the files", "web/icon.svg", []core.File{{Path: "web/index.html", SizeBytes: 10}}, ""},
+		{"above 64 KiB", "web/icon.svg", []core.File{{Path: "web/icon.svg", SizeBytes: maxIconBytes + 1}}, ""},
+		{"no icon", "", small, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := Manifest{Icon: tc.icon}
+			if got := m.iconIn(tc.files); got != tc.want {
+				t.Errorf("iconIn(%v) = %q, want %q", tc.files, got, tc.want)
+			}
+		})
 	}
 }
 

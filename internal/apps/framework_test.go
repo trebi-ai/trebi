@@ -18,7 +18,7 @@ var frameworkRules = []struct {
 	{"what an app is", []string{"kind `app`", "launchd job", "cron line", "`tailscale serve`"}},
 	{"start", []string{"trebi app new <name>", "--service", "trebi app pull <name>", "./<name>", "@<version>"}},
 	{"bundle layout", []string{"trebi.json", "pyproject.toml", "uv.lock", ".python-version", "src/<package>/", "migrations/", "web/", "tests/", "skill/SKILL.md"}},
-	{"manifest", []string{"trebi-app/1", "[project.scripts]", "`ask`", "narrowest `access`"}},
+	{"manifest", []string{"trebi-app/1", "[project.scripts]", "`ask`", "narrowest `access`", "`icon`", "64 KiB", `rel="icon"`}},
 	{"uv only", []string{"uv add <package>", "uv add --dev <tool>", "uv run --frozen", "pip", "requirements.txt", "setup.py"}},
 	{"python", []string{"Python 3.12", "src layout", "src/"}},
 	{"libraries", []string{"FastAPI", "uvicorn", "typer", "sqlite3", "pytest"}},

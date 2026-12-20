@@ -95,7 +95,7 @@ func TestServiceView(t *testing.T) {
 	}
 	if v.ID != id || v.Workspace != "ws1" || v.Name != shopName || v.Title != "Shop" || v.Description != "A shopping list with its own API" ||
 		v.Version != 1 || v.Level != LevelService || v.State != StateReady || v.Reason != "" || v.Access != AccessLocal || v.URL != "" || v.NetworkURL != "" ||
-		v.Runtime != "uv 3.12" || v.Tools == nil || v.Agents == nil || v.Skill != "skill/" || v.InstallError != "" || v.Revision != row.Revision || v.UpdatedAt.IsZero() {
+		v.Runtime != "uv 3.12" || v.Tools == nil || v.Agents == nil || v.Skill != "skill/" || v.Icon != "web/icon.svg" || v.InstallError != "" || v.Revision != row.Revision || v.UpdatedAt.IsZero() {
 		t.Fatalf("the view of the shop: %+v", v)
 	}
 	if svc := v.Service; svc == nil || svc.Start != "always" || svc.IdleStop != "" || svc.Restart != "on-failure" || svc.Health != "/healthz" ||
@@ -110,7 +110,7 @@ func TestServiceView(t *testing.T) {
 	if _, err := r.apps.Stop(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if v, err = r.apps.View(ctx, id); err != nil || v.State != StateStopped || v.Reason != ReasonUser || v.Service.Port != 0 || v.Service.StartedAt != nil {
+	if v, err = r.apps.View(ctx, id); err != nil || v.State != StateStopped || v.Reason != ReasonUser || v.Service.Port != 0 || v.Service.StartedAt != nil || v.Icon != "web/icon.svg" {
 		t.Fatalf("the view of a stopped service: %+v %v", v, err)
 	}
 
@@ -132,8 +132,8 @@ func TestServiceView(t *testing.T) {
 		!slices.Equal(v.Agents, []AgentRef{{ID: "agt_ellis", Name: "ellis", Owner: true}}) {
 		t.Fatalf("the owner agent of the view: %+v", v)
 	}
-	// A page has no service, no runtime, and no skill folder in its bundle.
-	if v.Level != LevelPage || v.Service != nil || v.Runtime != "" || v.Skill != "" || v.State != StateReady {
+	// A page has no service, no runtime, no skill folder in its bundle, and no icon.
+	if v.Level != LevelPage || v.Service != nil || v.Runtime != "" || v.Skill != "" || v.Icon != "" || v.State != StateReady {
 		t.Fatalf("the view of a page: %+v", v)
 	}
 

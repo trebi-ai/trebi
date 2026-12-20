@@ -81,7 +81,7 @@ const (
 
 // The app descriptions of the tests: a page, a page with a tool, and a page with a service.
 const (
-	appToolManifest = `{"schema":"trebi-app/1","kind":"app","title":"Designs","description":"Furniture designs","entry":"web/index.html",` +
+	appToolManifest = `{"schema":"trebi-app/1","kind":"app","title":"Designs","description":"Furniture designs","entry":"web/index.html","icon":"web/icon.svg",` +
 		`"runtime":{"uv":{"python":"3.12"}},"tools":[{"name":"designs","script":"designs","description":"Make a design"}],"skill":"skill/"}`
 	appServiceManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","description":"A shopping list with its own API","entry":"web/index.html",` +
 		`"runtime":{"uv":{"python":"3.12"}},"service":{"script":"shop","routes":["/api/"]}}`
@@ -89,12 +89,15 @@ const (
 
 // viewKeys are the keys of the view of an app on the wire.
 var viewKeys = []string{ //nolint:gochecknoglobals // static list, never mutated
-	"access", "agents", "approval", "description", "id", "install_error", "level", "name", "network_url", "owner_id", "owner_kind", "owner_name",
+	"access", "agents", "approval", "description", "icon", "id", "install_error", "level", "name", "network_url", "owner_id", "owner_kind", "owner_name",
 	"reason", "revision", "runtime", "service", "skill", "state", "title", "tools", "updated_at", "url", "version", "workspace",
 }
 
 // appSkill is the skill folder of the app with a tool, which its description names.
 const appSkill = "---\nname: designs\ndescription: Make a design.\n---\n\nUse the tool.\n"
+
+// appIcon is the icon of the app with a tool.
+const appIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64"/></svg>`
 
 // The secret of the apps in the tests of the tool routes.
 const (
@@ -277,13 +280,13 @@ func TestAppRoutesList(t *testing.T) {
 	if code != http.StatusOK || len(rows(t, body)) != 3 || body["next_cursor"] != "" {
 		t.Fatalf("the list: %d %v", code, body)
 	}
-	for i, want := range []struct{ id, name, level, state string }{
-		{designs, "designs", "tool", "ready"},
-		{notes, "notes", "page", "ready"},
-		{shop, "shop", "service", "sleeping"},
+	for i, want := range []struct{ id, name, level, state, icon string }{
+		{designs, "designs", "tool", "ready", "web/icon.svg"},
+		{notes, "notes", "page", "ready", ""},
+		{shop, "shop", "service", "sleeping", ""},
 	} {
 		row := item(t, body, i)
-		if row["id"] != want.id || row["name"] != want.name || row["level"] != want.level || row["state"] != want.state || row["workspace"] != r.wsID {
+		if row["id"] != want.id || row["name"] != want.name || row["level"] != want.level || row["state"] != want.state || row["workspace"] != r.wsID || row["icon"] != want.icon {
 			t.Errorf("the item %d: %v", i, row)
 		}
 		if !slices.Equal(keys(row), viewKeys) {
@@ -1353,7 +1356,7 @@ func appFiles(manifest string, withCode bool) map[string]string {
 
 // appToolFiles are the files of the app with a tool.
 func appToolFiles() map[string]string {
-	return appWithFile(appFiles(appToolManifest, true), "skill/SKILL.md", appSkill)
+	return appWithFile(appWithFile(appFiles(appToolManifest, true), "skill/SKILL.md", appSkill), "web/icon.svg", appIcon)
 }
 
 // appFileBody is the files of an app as the body of a save takes them.

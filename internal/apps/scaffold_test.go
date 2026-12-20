@@ -82,7 +82,7 @@ func TestScaffoldWrite(t *testing.T) {
 			if !slices.Equal(paths, want) {
 				t.Fatalf("the paths of the scaffold:\n got %v\nwant %v", paths, want)
 			}
-			if got := filesUnder(t, dir); !slices.Equal(got, slices.Insert(slices.Clone(want), len(want)-1, "uv.lock")) {
+			if got := filesUnder(t, dir); !slices.Equal(got, slices.Insert(slices.Clone(want), len(want)-2, "uv.lock")) {
 				t.Fatalf("the folder:\n got %v", got)
 			}
 			calls := f.calls(t)
@@ -104,7 +104,7 @@ func TestScaffoldWrite(t *testing.T) {
 			// The app description parses with the parser of a save, and the bundle passes its check.
 			m := scaffoldManifest(t, dir)
 			if m.Schema != "trebi-app/1" || m.Kind != "app" || m.Title != o.Title || m.Description != o.Description ||
-				m.Entry != "web/index.html" || m.Access != AccessLocal || m.Data.Database != "app.db" || m.Skill != "skill/" ||
+				m.Entry != "web/index.html" || m.Icon != "web/icon.svg" || m.Access != AccessLocal || m.Data.Database != "app.db" || m.Skill != "skill/" ||
 				m.Runtime.UV == nil || m.Runtime.UV.Python != "3.12" || len(m.Tools) != 1 ||
 				m.Tools[0] != (Tool{Name: o.Name, Script: o.Name, Description: "Add and list items"}) {
 				t.Fatalf("the app description: %+v", m)
@@ -168,6 +168,13 @@ func TestScaffoldWrite(t *testing.T) {
 			page := fileOf(t, filepath.Join(dir, "web", "index.html"))
 			if !strings.Contains(page, "<h1>"+o.Title+"</h1>") || strings.Contains(page, `href="/`) || strings.Contains(page, `fetch("/`) {
 				t.Errorf("the page: it does not show the title, or it has a link that is not relative")
+			}
+			if !strings.Contains(page, `rel="icon"`) {
+				t.Errorf("the page does not link its icon:\n%s", page)
+			}
+			icon := fileOf(t, filepath.Join(dir, "web", "icon.svg"))
+			if !strings.Contains(icon, ">"+string([]rune(o.Title)[0])+"<") {
+				t.Errorf("the icon does not show the first letter of the title:\n%s", icon)
 			}
 			if service != strings.Contains(page, `fetch("api/items")`) {
 				t.Errorf("the page has the call of the API: %v, want %v", strings.Contains(page, `fetch("api/items")`), service)
@@ -438,6 +445,7 @@ func scaffoldFiles(service bool) []string {
 		"tests/test_cli.py",
 		"tests/test_items.py",
 		"trebi.json",
+		"web/icon.svg",
 		"web/index.html",
 	}
 	if service {

@@ -53,6 +53,7 @@ const (
 // shopManifest is an app description with a service that starts on demand and reads one secret.
 const shopManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop",
   "description":"A shopping list with its own API","entry":"web/index.html",
+  "icon":"web/icon.svg",
   "runtime":{"uv":{"python":"3.12"}},
   "service":{"script":"shop","routes":["/api/"]},
   "data":{"database":"app.db"},"access":"local","skill":"skill/","secrets":["SHOP_KEY"]}`
@@ -1533,6 +1534,7 @@ func shopFiles() map[string]string {
 	return map[string]string{
 		"trebi.json":     shopManifest,
 		"web/index.html": "<!doctype html><title>Shop</title><h1>Shop</h1>",
+		"web/icon.svg":   "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"></svg>\n",
 		"pyproject.toml": "[project]\nname = \"shop\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\ndependencies = []\n\n[project.scripts]\nshop = \"shop.service:main\"\n",
 		"uv.lock":        "version = 1\nrequire-python = \">=3.12\"\n",
 		"skill/SKILL.md": "---\nname: shop\ndescription: Keep a shopping list.\n---\n\nUse the shop tool.\n",

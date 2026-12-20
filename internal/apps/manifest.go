@@ -138,6 +138,7 @@ const (
 	maxIdleStop      = 24 * time.Hour
 	maxTitleRunes    = 80
 	maxToolDescRunes = 200
+	maxIconBytes     = 64 << 10
 	skillFile        = "SKILL.md"
 	// kindApp is the only kind of an app description.
 	kindApp = "app"
@@ -198,10 +199,11 @@ func (m Manifest) WebRoot() string {
 }
 
 // CheckBundle checks the files of the bundle against the manifest. The field
-// of an error is the file.
+// of an error is the file, except the errors of the icon, which use
+// manifest.icon as core.Check does.
 func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 	if !m.HasCode() {
-		return m.checkSkill(fsys)
+		return append(m.checkSkill(fsys), m.checkIcon(fsys)...)
 	}
 	var errs []core.FieldError
 	for _, p := range []string{"pyproject.toml", "uv.lock"} {
@@ -210,7 +212,7 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 		}
 	}
 	if len(errs) > 0 {
-		return append(errs, m.checkSkill(fsys)...)
+		return append(append(errs, m.checkSkill(fsys)...), m.checkIcon(fsys)...)
 	}
 	var project struct {
 		Project struct {
@@ -224,7 +226,7 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 	}
 	if err != nil {
 		errs = append(errs, core.FieldError{Field: "pyproject.toml", Message: "is not valid: " + err.Error()})
-		return append(errs, m.checkSkill(fsys)...)
+		return append(append(errs, m.checkSkill(fsys)...), m.checkIcon(fsys)...)
 	}
 	scripts := make([]string, 0, len(m.Tools)+1)
 	for _, t := range m.Tools {
@@ -243,7 +245,7 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 		errs = append(errs, core.FieldError{Field: "pyproject.toml",
 			Message: fmt.Sprintf("requires-python %q does not admit Python %s", project.Project.RequiresPython, python)})
 	}
-	return append(errs, m.checkSkill(fsys)...)
+	return append(append(errs, m.checkSkill(fsys)...), m.checkIcon(fsys)...)
 }
 
 // Wider reports whether a lets more people reach the app than b.
@@ -478,6 +480,33 @@ func (m Manifest) checkSecrets() []core.FieldError {
 	return errs
 }
 
+// iconIn is the icon path when files holds that file at most maxIconBytes, else "".
+func (m Manifest) iconIn(files []core.File) string {
+	if m.Icon == "" {
+		return ""
+	}
+	for _, f := range files {
+		if f.Path == m.Icon && f.SizeBytes <= maxIconBytes {
+			return m.Icon
+		}
+	}
+	return ""
+}
+
+// skillIn is the skill folder when files holds its SKILL.md, else "".
+func (m Manifest) skillIn(files []core.File) string {
+	if m.Skill == "" {
+		return ""
+	}
+	p := m.skillPath()
+	for _, f := range files {
+		if f.Path == p {
+			return m.Skill
+		}
+	}
+	return ""
+}
+
 // checkSkill requires SKILL.md in the skill folder when the bundle has that
 // folder, or when the manifest names the folder.
 func (m Manifest) checkSkill(fsys fs.FS) []core.FieldError {
@@ -491,6 +520,22 @@ func (m Manifest) checkSkill(fsys fs.FS) []core.FieldError {
 	p = m.skillPath()
 	if _, err := fs.Stat(fsys, p); err != nil {
 		return []core.FieldError{{Field: p, Message: "is not in the bundle; the skill folder of an app holds " + skillFile}}
+	}
+	return nil
+}
+
+// checkIcon requires the icon file in the bundle, at most 64 KiB.
+func (m Manifest) checkIcon(fsys fs.FS) []core.FieldError {
+	if m.Icon == "" {
+		return nil
+	}
+	info, err := fs.Stat(fsys, m.Icon)
+	if err != nil {
+		return []core.FieldError{{Field: "manifest.icon", Message: fmt.Sprintf("file %s is not in the bundle", m.Icon)}}
+	}
+	if info.Size() > maxIconBytes {
+		return []core.FieldError{{Field: "manifest.icon",
+			Message: fmt.Sprintf("is %d KiB; the icon of an app is at most 64 KiB", (info.Size()+1023)/1024)}}
 	}
 	return nil
 }

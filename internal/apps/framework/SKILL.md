@@ -30,7 +30,7 @@ Keep this layout: `trebi.json`, `pyproject.toml`, `uv.lock`, `.python-version`, 
 
 ## 4. Manifest
 
-Set `schema` to `trebi-app/1` and `kind` to `app` in `trebi.json`. Name each tool and the service script as an entry of `[project.scripts]` in `pyproject.toml`. Declare each connection operation, the `ask` capability, and each secret that the app uses. Declare nothing that the app does not use. Use the narrowest `access`. Each new capability, secret, or wider access waits for a person.
+Set `schema` to `trebi-app/1` and `kind` to `app` in `trebi.json`. Name each tool and the service script as an entry of `[project.scripts]` in `pyproject.toml`. Declare each connection operation, the `ask` capability, and each secret that the app uses. Declare nothing that the app does not use. Use the narrowest `access`. Each new capability, secret, or wider access waits for a person. Set `icon` in `trebi.json` to a square picture in `web/`, such as `web/icon.svg`. Use an SVG, or a PNG of 180 px. Keep it at most 64 KiB. Link the same file from the page: `<link rel="icon" href="icon.svg">`. The Apps list and the tab of the page show this picture. A favicon that only the page links does not show in the Apps list. `trebi app new` writes a first icon; change it to a picture that fits the app.
 
 ## 5. uv only
 

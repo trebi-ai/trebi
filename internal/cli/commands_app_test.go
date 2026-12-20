@@ -182,7 +182,7 @@ func TestAppNewCommand(t *testing.T) {
 		files := []string{
 			".python-version", "migrations/001_init.sql", "pyproject.toml", "skill/SKILL.md", "src/shop/__init__.py", "src/shop/cli.py",
 			"src/shop/database.py", "src/shop/items.py", "src/shop/settings.py", "tests/conftest.py", "tests/test_cli.py",
-			"tests/test_items.py", "trebi.json", "web/index.html",
+			"tests/test_items.py", "trebi.json", "web/icon.svg", "web/index.html",
 		}
 		if service {
 			files = slices.Insert(files, 8, "src/shop/logs.py", "src/shop/server.py")
@@ -214,7 +214,7 @@ func TestAppNewCommand(t *testing.T) {
 		t.Fatalf("the app description of a tool app: %v", m)
 	}
 	for _, want := range []string{"Wrote the app shop in " + dir, "Next steps:", "the save runs the check",
-		`trebi artifact put shop --dir ` + dir + ` --mode replace --note "<what changed>"`, "trebi-apps", "  trebi.json\n", "  web/index.html\n"} {
+		`trebi artifact put shop --dir ` + dir + ` --mode replace --note "<what changed>"`, "trebi-apps", "  trebi.json\n", "  web/icon.svg\n", "  web/index.html\n"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in the output:\n%s", want, out)
 		}
@@ -417,7 +417,7 @@ func TestAppCommandsRequests(t *testing.T) {
 		t.Fatalf("app ls --json: %s", out)
 	}
 	hasText(t, sent(t, [2]string{"GET /v1/apps/designs?workspace=ws1", ""}, "app", "show", "designs", "-w", "ws1"),
-		"designs  Designs  tool  ready", "id: art_1", "workspace: ws1", "version: 4", "owner: assistant:", "address: ", "tool: designs: Make a design", "skill: skill/")
+		"designs  Designs  tool  ready", "id: art_1", "workspace: ws1", "version: 4", "owner: assistant:", "address: ", "tool: designs: Make a design", "skill: skill/", "icon: web/icon.svg")
 	var view apps.View
 	out = sent(t, [2]string{"GET /v1/apps/art_1", ""}, "app", "show", "art_1", "--json")
 	if json.Unmarshal([]byte(out), &view) != nil || view.ID != "art_1" || view.Level != apps.LevelTool {
@@ -991,7 +991,7 @@ func newAppServer(t *testing.T) *appServer {
 	t.Helper()
 	s := &appServer{view: apps.View{ID: "art_1", Workspace: "ws1", Name: "designs", Title: "Designs", Level: apps.LevelTool,
 		OwnerKind: "assistant", State: apps.StateReady, Access: apps.AccessLocal, Tools: []apps.Tool{{Name: "designs", Script: "designs", Description: "Make a design"}},
-		Agents: []apps.AgentRef{}, Skill: "skill/", Version: 4, Revision: 3},
+		Agents: []apps.AgentRef{}, Skill: "skill/", Icon: "web/icon.svg", Version: 4, Revision: 3},
 		launch: apps.ToolLaunch{LaunchID: "01LAUNCH", Dir: "/apps/art_1/v1", Argv: []string{"/fake/bin/uv", "run", "--frozen", "--project", "/apps/art_1/v1", "list"},
 			Env: map[string]string{"TREBI_APP_DATA": "/apps/art_1/data", "TREBI_APP_TOOL_TEST": "from-the-launch"}},
 		network: apps.NetworkView{Mode: "tailnet", Listen: "127.0.0.1:7435", Address: "https://mini.tail1234.ts.net/apps/", State: apps.NetworkOn}}
