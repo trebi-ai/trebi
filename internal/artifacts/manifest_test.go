@@ -23,7 +23,8 @@ func TestFileMIME(t *testing.T) {
 		{"logo.svg", "", "image/svg+xml"},
 		{"index.html", "", "text/html; charset=utf-8"},
 		{"c.tsx", "", "text/plain; charset=utf-8"},
-		{"README", "plain words", "text/plain; charset=utf-8"},
+		{"part.step", "ISO-10303-21;", stepMIME},
+		{"PART.STP", "ISO-10303-21;", stepMIME},
 		{"blob", "\x00\x01\x02", "application/octet-stream"},
 		{"pic", "\x89PNG\r\n\x1a\n", "image/png"},
 	}

@@ -199,6 +199,7 @@ func TestListenerDataServe(t *testing.T) {
 		"designs/a.png":     "png-bytes",
 		"designs/.secret":   "hidden",
 		"designs/sub/b.txt": "nested",
+		"designs/t-v1.step": "ISO-10303-21;DATA;",
 		"app.db":            "sqlite",
 	} {
 		if err := os.MkdirAll(filepath.Join(data, filepath.Dir(p)), 0o700); err != nil {
@@ -224,6 +225,10 @@ func TestListenerDataServe(t *testing.T) {
 	}
 	if w = serve(l, http.MethodGet, "/apps/designs/designs/sub/b.txt", nil); w.Code != http.StatusOK || w.Body.String() != "nested" {
 		t.Errorf("a file in a sub-folder: %d %q", w.Code, w.Body.String())
+	}
+	// A STEP model carries its type from the extension: a sniff would read it as text.
+	if w = serve(l, http.MethodGet, "/apps/designs/designs/t-v1.step", nil); w.Code != http.StatusOK || w.Header().Get("Content-Type") != "model/step" {
+		t.Errorf("a STEP file: %d %q", w.Code, w.Header().Get("Content-Type"))
 	}
 	w = serve(l, http.MethodGet, "/apps/designs/designs/a.png", http.Header{"Range": {"bytes=0-2"}})
 	if w.Code != http.StatusPartialContent || w.Body.String() != "png" {

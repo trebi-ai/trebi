@@ -1853,10 +1853,15 @@ var codeExt = map[string]bool{
 
 const mdMIME = "text/markdown; charset=utf-8"
 
-// fileMIME is the content type of one bundle file. A browser refuses to run
-// a script with a wrong type under nosniff, so scripts and styles come first.
-// The module exports the name-only form; the save has the head of each file.
-func fileMIME(p string, head []byte) string {
+// stepMIME is the content type of a STEP model (ISO 10303-21). Neither Go
+// nor the system knows the extension, and a sniff reads the file as text.
+const stepMIME = "model/step"
+
+// ExtMIME gives the content type of a file from its extension, when a table
+// of Trebi names it: the scripts and styles, the kinds of a bundle, the code
+// files, and the STEP models. It gives "" when no table names the extension.
+// The bundle path and the data path of an app share this one table.
+func ExtMIME(p string) string {
 	ext := strings.ToLower(path.Ext(p))
 	switch ext {
 	case ".js", ".mjs", ".cjs":
@@ -1867,8 +1872,8 @@ func fileMIME(p string, head []byte) string {
 		return "application/wasm"
 	case ".woff2":
 		return "font/woff2"
-	case ".json":
-		return "application/json"
+	case ".step", ".stp":
+		return stepMIME
 	}
 	if km, ok := extKinds[ext]; ok {
 		return km.mime
@@ -1876,7 +1881,18 @@ func fileMIME(p string, head []byte) string {
 	if codeExt[ext] {
 		return "text/plain; charset=utf-8"
 	}
-	if t := mime.TypeByExtension(ext); t != "" {
+	return ""
+}
+
+// fileMIME is the content type of one bundle file. A browser refuses to run
+// a script with a wrong type under nosniff, so the tables of Trebi come
+// first. The module exports the name-only form; the save has the head of
+// each file.
+func fileMIME(p string, head []byte) string {
+	if t := ExtMIME(p); t != "" {
+		return t
+	}
+	if t := mime.TypeByExtension(strings.ToLower(path.Ext(p))); t != "" {
 		return t
 	}
 	return http.DetectContentType(head)

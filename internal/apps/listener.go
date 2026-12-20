@@ -564,6 +564,10 @@ func (l *Listener) serveData(w http.ResponseWriter, r *http.Request, a App, rel 
 	h.Set("Content-Security-Policy", l.csp)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "no-cache")
+	// The type comes from the extension when a table of Trebi names it, as for a bundle file. The system knows no STEP model, and a sniff reads it as text.
+	if t := artifacts.ExtMIME(rel); t != "" {
+		h.Set("Content-Type", t)
+	}
 	http.ServeContent(w, r, path.Base(rel), fi.ModTime(), f)
 }
 
