@@ -28,7 +28,34 @@ type Tailnet struct {
 	mu   sync.Mutex
 	mode string // the mode of the last Serve or Off
 	err  error  // its error; nil when the mode applied
+	// last is the last answer of the node for one app address, with its time. Recent
+	// gives it at once while it is young, and gives an older one too while one
+	// refresh runs in the background. Serve and Off drop it.
+	last       *nodeAnswer
+	refreshing bool // a refresh of the node runs
 }
+
+// nodeAnswer is what the node said: is the rule of the app address on it, and
+// what is its name.
+type nodeAnswer struct {
+	addr string
+	on   bool
+	name string
+	at   time.Time
+}
+
+// url is the address of the apps on the private network. It is empty when the
+// node did not say its name.
+func (a *nodeAnswer) url() string {
+	if a.name == "" {
+		return ""
+	}
+	return "https://" + a.name + tailnetMount + "/"
+}
+
+// nodeTTL is the time during which an answer of the node is young. A read of
+// the node takes seconds, so the views of the apps do not ask it at each call.
+const nodeTTL = 10 * time.Second
 
 // TailnetStatus is the state of the private network for the app address.
 type TailnetStatus struct {
@@ -67,8 +94,7 @@ const (
 var ErrNoTailscale = errors.New("tailscale is not on this machine")
 
 // NewTailnet makes the wrapper of the program of Tailscale. search is a PATH
-// value. The daemon puts the folder of the macOS app first: the program of
-// that app has the version of its server.
+// value: the first folder that holds the program wins.
 func NewTailnet(search string) *Tailnet {
 	return &Tailnet{search: search}
 }
@@ -96,18 +122,63 @@ func (t *Tailnet) Serve(ctx context.Context, listenAddr string) error {
 }
 
 // Status is the state of the private network for the app address at
-// listenAddr. On is true when the rule of the node points at that address.
+// listenAddr, as the node says it now. On is true when the rule of the node
+// points at that address. Each call reads the node.
 func (t *Tailnet) Status(ctx context.Context, listenAddr string) TailnetStatus {
+	return t.read(ctx, listenAddr, false)
+}
+
+// Recent is the state of the private network for the app address at listenAddr,
+// as the node last said it. The first call reads the node and waits for it. A
+// later call gets the last answer at once, also when it is older than nodeTTL,
+// and starts one refresh in the background when it is: a page that lists the
+// apps does not wait for the node at each call.
+func (t *Tailnet) Recent(ctx context.Context, listenAddr string) TailnetStatus {
 	t.mu.Lock()
 	st := TailnetStatus{Mode: t.mode}
-	applyErr := t.err
-	t.mu.Unlock()
-	if applyErr != nil {
-		st.Error = applyErr.Error()
+	if t.err != nil {
+		st.Error = t.err.Error()
 	}
-	// Only the mode tailnet needs the node. An error of a read is for that mode.
+	last := t.last
+	t.mu.Unlock()
+	if last == nil || last.addr != listenAddr {
+		return t.read(ctx, listenAddr, true)
+	}
+	// The rule is on: the mode holds.
+	if st.Mode == config.AppsNetworkTailnet && last.on {
+		st.Error = ""
+	}
+	st.On, st.URL = last.on, last.url()
+	if time.Since(last.at) >= nodeTTL {
+		t.refresh(ctx, listenAddr)
+	}
+	return st
+}
+
+// Warm reads the node in the background when no answer of it is here, so that
+// the first reader of Recent does not wait for the node.
+func (t *Tailnet) Warm(ctx context.Context, listenAddr string) {
+	t.mu.Lock()
+	none := t.last == nil
+	t.mu.Unlock()
+	if none {
+		t.refresh(ctx, listenAddr)
+	}
+}
+
+// read reads the node for the state of the private network. keep stores the
+// answer for Recent. Only the mode tailnet needs the node: an error of a read
+// is for that mode.
+func (t *Tailnet) read(ctx context.Context, listenAddr string, keep bool) TailnetStatus {
+	t.mu.Lock()
+	st := TailnetStatus{Mode: t.mode}
+	if t.err != nil {
+		st.Error = t.err.Error()
+	}
+	t.mu.Unlock()
 	needsNode := st.Mode == config.AppsNetworkTailnet
 
+	answer := nodeAnswer{addr: listenAddr, at: time.Now()}
 	on, err := t.on(ctx, listenAddr)
 	if err != nil {
 		if needsNode {
@@ -115,6 +186,7 @@ func (t *Tailnet) Status(ctx context.Context, listenAddr string) TailnetStatus {
 		}
 		return st
 	}
+	answer.on = on
 	st.On = on
 	if needsNode && on {
 		st.Error = "" // the rule is on: the mode holds
@@ -126,9 +198,37 @@ func (t *Tailnet) Status(ctx context.Context, listenAddr string) TailnetStatus {
 			st.Error = err.Error()
 		}
 	case name != "":
+		answer.name = name
 		st.URL = "https://" + name + tailnetMount + "/"
 	}
+	if keep {
+		t.mu.Lock()
+		t.last = &answer
+		t.mu.Unlock()
+	}
 	return st
+}
+
+// refresh reads the node in the background for Recent. One refresh runs at a
+// time. It ends with its two calls of the program, each under tailnetTimeout, or
+// when the caller's context ends. A read that fails keeps the old answer: the
+// next reader asks again.
+func (t *Tailnet) refresh(ctx context.Context, listenAddr string) {
+	t.mu.Lock()
+	if t.refreshing {
+		t.mu.Unlock()
+		return
+	}
+	t.refreshing = true
+	t.mu.Unlock()
+	go func() {
+		defer func() {
+			t.mu.Lock()
+			t.refreshing = false
+			t.mu.Unlock()
+		}()
+		_ = t.read(ctx, listenAddr, true)
+	}()
 }
 
 // bin is the path of the program of Tailscale. Each call looks again, so an
@@ -249,7 +349,7 @@ func decodeJSON(out []byte, v any) error {
 func (t *Tailnet) record(mode string, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.mode, t.err = mode, err
+	t.mode, t.err, t.last = mode, err, nil
 }
 
 // run runs one command of the program and returns its output. A non-zero

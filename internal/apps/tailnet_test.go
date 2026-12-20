@@ -8,8 +8,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 // fakeTailscale is a stand-in for the Tailscale program: a shell script in a
@@ -240,6 +242,58 @@ func TestTailnetTERM(t *testing.T) {
 	}
 }
 
+// TestTailnetRecent proves that a reader of the last answer of the node does
+// not ask the node again while the answer is young, gets an old answer at once
+// while one refresh runs, and sees the new answer after it.
+func TestTailnetRecent(t *testing.T) {
+	f := newFakeTailscale(t)
+	tn := NewTailnet(f.dir)
+	const addr = "127.0.0.1:7435"
+	f.answer(t, "serve.json", serveStatus(addr))
+	f.answer(t, "node.json", nodeStatus)
+	ctx := context.Background()
+	want := TailnetStatus{On: true, URL: networkAddress}
+	if got := tn.Recent(ctx, addr); got != want {
+		t.Fatalf("the first call reads the node: %+v, want %+v", got, want)
+	}
+	calls := len(f.calls(t))
+	if calls != 2 {
+		t.Fatalf("calls of the first read: %d, want 2", calls)
+	}
+	// A young answer asks the node no more.
+	if got := tn.Recent(ctx, addr); got != want || len(f.calls(t)) != calls {
+		t.Errorf("a young answer: %+v, %d calls", got, len(f.calls(t)))
+	}
+	// An old answer comes at once, while one refresh reads the new rule of the node.
+	tn.mu.Lock()
+	tn.last.at = time.Now().Add(-time.Minute)
+	tn.mu.Unlock()
+	f.answer(t, "serve.json", serveStatus("127.0.0.1:7444"))
+	if got := tn.Recent(ctx, addr); got != want {
+		t.Errorf("an old answer comes at once: %+v, want %+v", got, want)
+	}
+	// The rule now points at another address.
+	moved := TailnetStatus{URL: networkAddress}
+	waittest.Until(t, "the refresh to keep its answer", func() bool { return tn.Recent(ctx, addr) == moved })
+	if got := tn.Status(ctx, addr); got != moved {
+		t.Errorf("the live read: %+v, want %+v", got, moved)
+	}
+	// Serve drops the last answer: the next reader waits for the node again.
+	f.answer(t, "serve.json", serveStatus(addr))
+	if err := tn.Serve(ctx, addr); err != nil {
+		t.Fatal(err)
+	}
+	after := TailnetStatus{Mode: config.AppsNetworkTailnet, On: true, URL: networkAddress}
+	if got := tn.Recent(ctx, addr); got != after {
+		t.Errorf("after a serve, the node is read again: %+v, want %+v", got, after)
+	}
+	calls = len(f.calls(t))
+	f.answer(t, "serve.json", serveStatus("127.0.0.1:7444"))
+	if got := tn.Recent(ctx, addr); got != after || len(f.calls(t)) != calls {
+		t.Errorf("the answer after the serve is young: %+v, %d calls", got, len(f.calls(t)))
+	}
+}
+
 // TestTailnetAppProgram proves that the search also finds the program of
 // the macOS app, which has the name Tailscale.
 func TestTailnetAppProgram(t *testing.T) {
@@ -249,7 +303,7 @@ func TestTailnetAppProgram(t *testing.T) {
 	}
 	f := &fakeTailscale{dir: app}
 	f.answer(t, "serve.json", serveStatus(config.DefaultAppsListen))
-	// The folder of the app comes first: its program runs, not the one of the other folder.
+	// The order of the caller decides: the folder of the app comes first here, so its program runs.
 	other := newFakeTailscale(t)
 	if err := NewTailnet(app+string(os.PathListSeparator)+other.dir).Serve(context.Background(), config.DefaultAppsListen); err != nil {
 		t.Fatalf("serve through the program of the app: %v", err)
