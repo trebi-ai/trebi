@@ -150,6 +150,46 @@ func TestMoveKeepsOutboxBatches(t *testing.T) {
 	}
 }
 
+// TestMoveKeepsInboxPeople: the people of an item move with the item and
+// its workspace. The people of an item with no workspace, such as a
+// doctor item, stay on the source.
+func TestMoveKeepsInboxPeople(t *testing.T) {
+	src, dst := openMoveStore(t), openMoveStore(t)
+	for _, q := range []string{
+		`INSERT INTO inbox_items (id, kind, title, workspace_id, revision, created_at, updated_at) VALUES ('inb_1', 'request', 'One', 'w1', 1, 't', 't')`,
+		`INSERT INTO inbox_items (id, kind, title, workspace_id, revision, created_at, updated_at) VALUES ('inb_2', 'request', 'Two', 'w2', 1, 't', 't')`,
+		`INSERT INTO inbox_items (id, kind, title, workspace_id, revision, created_at, updated_at) VALUES ('inb_g', 'health', 'Doctor', '', 1, 't', 't')`,
+		`INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at) VALUES ('inb_1', 'w1', 'Fritz', 'admin', 't')`,
+		`INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at) VALUES ('inb_1', 'w1', 'Emma', 'member', 't')`,
+		`INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at) VALUES ('inb_2', 'w2', 'Greta', 'admin', 't')`,
+		`INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at) VALUES ('inb_g', '', 'Fritz', 'admin', 't')`,
+	} {
+		if _, err := src.DB().Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := copyTable(t, src, dst, "inbox_items", "w1"); n != 1 {
+		t.Fatalf("moved %d items, want 1", n)
+	}
+	if n := copyTable(t, src, dst, "inbox_people", "w1"); n != 2 {
+		t.Fatalf("moved %d people rows, want 2", n)
+	}
+	var people string
+	if err := dst.DB().QueryRow(`SELECT group_concat(person) FROM inbox_people WHERE inbox_id = 'inb_1'`).Scan(&people); err != nil ||
+		(people != "Fritz,Emma" && people != "Emma,Fritz") {
+		t.Fatalf("people of the moved item %q (err %v)", people, err)
+	}
+	var n int
+	for _, id := range []string{"inb_2", "inb_g"} {
+		if err := dst.DB().QueryRow(`SELECT COUNT(*) FROM inbox_items WHERE id = ?`, id).Scan(&n); err != nil || n != 0 {
+			t.Errorf("item %s moved (err %v)", id, err)
+		}
+	}
+	if err := dst.DB().QueryRow(`SELECT COUNT(*) FROM inbox_people`).Scan(&n); err != nil || n != 2 {
+		t.Errorf("the target holds %d people rows (err %v), want 2", n, err)
+	}
+}
+
 func TestMoveSkipsInstalledTemplates(t *testing.T) {
 	ctx := context.Background()
 	src, dst := openMoveStore(t), openMoveStore(t)
