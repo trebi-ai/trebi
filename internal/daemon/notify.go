@@ -7,13 +7,68 @@ import (
 	"sync"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
+
+// peopleSource names the people of an Inbox item over the workspaces and
+// the audiences. It satisfies alerts.PeopleSource.
+type peopleSource struct {
+	ws  *workspaces.Service
+	aud *audience.Service
+	// threads gives the people that a thread is shared with. Nil means
+	// that no thread has such a list.
+	threads func(ctx context.Context, conversation string) ([]string, error)
+}
+
+var _ alerts.PeopleSource = peopleSource{}
+
+// Persons lists the people of a workspace. An empty workspace lists the
+// people of each live workspace.
+func (p peopleSource) Persons(ctx context.Context, ws string) ([]audience.Person, error) {
+	if ws != "" {
+		return p.ws.PeopleOf(ctx, ws)
+	}
+	ids, err := p.ws.LiveIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []audience.Person
+	for _, id := range ids {
+		persons, err := p.ws.PeopleOf(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, persons...)
+	}
+	return out, nil
+}
+
+func (p peopleSource) AgentPeople(ctx context.Context, ws, agent string) ([]string, error) {
+	return p.ws.AgentPeople(ctx, ws, agent)
+}
+
+// PlacePeople gives the people that the thread is shared with, when the
+// thread has such a list. Else it gives the people in the place now.
+func (p peopleSource) PlacePeople(ctx context.Context, ws string, place audience.Place, conversation string) ([]string, error) {
+	if p.threads != nil && conversation != "" {
+		names, err := p.threads(ctx, conversation)
+		if err != nil {
+			return nil, err
+		}
+		if len(names) > 0 {
+			return names, nil
+		}
+	}
+	return p.aud.PlacePeople(ctx, ws, place)
+}
 
 // notifyLayers reads the notify layers for the route resolver: job and agent
 // files, trebi.yaml, and the global config. The global layer changes when the

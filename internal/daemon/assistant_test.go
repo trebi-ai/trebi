@@ -9,18 +9,23 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/assistant"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/daemon"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 func TestTriggerItemPromptsAssistantSession(t *testing.T) {
@@ -285,5 +290,67 @@ done`)
 	var fallback int
 	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM conversation_messages WHERE role='user' AND text LIKE 'Event trigger%'`).Scan(&fallback); err != nil || fallback != 1 {
 		t.Fatalf("fallback user rows: %d (err %v)", fallback, err)
+	}
+}
+
+// TestPermissionTimeoutNamesAdmins: the item of a permission timeout names
+// the admins of its workspace, and only them. A member does not get it, and
+// the admin of another workspace does not get it.
+func TestPermissionTimeoutNamesAdmins(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	cp := daemon.New(st, daemon.Options{})
+	ctx := context.Background()
+	ws, err := cp.Workspaces.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "people-ws", People: []audience.Person{
+		{Name: "Fritz", IDs: []string{"fritz@example.com"}, Role: audience.RoleAdmin},
+		{Name: "Emma", IDs: []string{"emma@example.com"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cp.Workspaces.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "other-ws", People: []audience.Person{
+		{Name: "Greta", IDs: []string{"greta@example.com"}, Role: audience.RoleAdmin},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.OpenPermissionTimeout(ctx, ws.ID, "conv_1", "Bash"); err != nil {
+		t.Fatal(err)
+	}
+	page, err := cp.Alerts.List(ctx, alerts.ListOpts{})
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("items %+v, %v; want the timeout item", page.Items, err)
+	}
+	it := page.Items[0]
+	if it.Kind != alerts.InboxApproval || it.AlertKind != "assistant_permission_timeout" || it.Workspace != ws.ID || it.Title != "Assistant needs approval" {
+		t.Fatalf("item %+v", it)
+	}
+	want := []alerts.ItemPerson{{Name: "Fritz", Role: audience.RoleAdmin}}
+	if !slices.Equal(it.People, want) {
+		t.Fatalf("people %+v, want %+v", it.People, want)
+	}
+	var rows int
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM inbox_people WHERE inbox_id=? AND workspace_id=?`, it.ID, ws.ID).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("people rows %d (err %v), want 1", rows, err)
+	}
+	// The item is on the bus as each item is. The log event of the timeout is not a bus topic.
+	if evs, err := st.ListBusWith(ctx, store.ListBusOpts{Topics: []string{"inbox.created"}, Exact: true}); err != nil || len(evs) != 1 ||
+		evs[0].Entity != "inbox" || evs[0].ID != it.ID || evs[0].Action != "created" {
+		t.Fatalf("inbox.created frames %+v, %v", evs, err)
+	}
+	if evs, err := st.ListBusWith(ctx, store.ListBusOpts{Topics: []string{"assistant.permission.timeout"}, Exact: true}); err != nil || len(evs) != 0 {
+		t.Fatalf("the timeout log event must not ride the bus: %+v, %v", evs, err)
+	}
+	for person, want := range map[string]int{"Fritz": 1, "Emma": 0, "Greta": 0} {
+		page, err := cp.Alerts.List(ctx, alerts.ListOpts{InboxFilter: alerts.InboxFilter{Person: person}})
+		if err != nil || len(page.Items) != want {
+			t.Errorf("the phone of %s sees %d items (err %v), want %d", person, len(page.Items), err, want)
+		}
 	}
 }

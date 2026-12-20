@@ -24,8 +24,9 @@ import (
 )
 
 // OpenPermissionTimeout records the headless permission timeout: an inbox
-// item that links to the conversation plus the permission.timeout log event
-// (plan D.6, F.4).
+// item that links to the conversation (plan D.6, F.4). The session writes
+// the permission.timeout log event, which is a log name and not a bus
+// topic, so the item emits inbox.created on the bus, as each item does.
 func (c *ControlPlane) OpenPermissionTimeout(ctx context.Context, workspaceID, conversationID, tool string) error {
 	id := ulid.Make().String()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -43,10 +44,14 @@ func (c *ControlPlane) OpenPermissionTimeout(ctx context.Context, workspaceID, c
 		) VALUES (?,?,?,?,?,?,?,?,?,1,?,?)`,
 			id, string(alerts.InboxApproval), subject, title, body, hint,
 			workspaceID, "assistant_permission_timeout", acts, now, now)
-		return err
+		if err != nil {
+			return err
+		}
+		// The timeout came with no viewer, so the item is for the admins.
+		return c.Alerts.AdminPeopleTx(ctx, tx, id, workspaceID)
 	}, store.BusEvent{
-		Topic: "assistant.permission.timeout", Entity: "conversation", EntityID: conversationID,
-		Action: "timeout", Attrs: map[string]string{"conversation": conversationID, "tool": tool},
+		Topic: "inbox.created", Entity: "inbox", EntityID: id, Action: "created", Revision: 1,
+		Attrs: map[string]string{"kind": string(alerts.InboxApproval), "status": "unread"},
 	})
 	return err
 }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/connectors"
@@ -43,6 +44,15 @@ func (c *ControlPlane) StartPhones(root http.Handler, pc PhoneCloud) error {
 	pc.BindHub(c.Relay)
 	c.phones = pc
 	return nil
+}
+
+// devices gives the phone service to the alerts, after StartPhones built
+// it. Nil means that no phone is paired or that phones are off.
+func (c *ControlPlane) devices() alerts.Devices {
+	if c.Mobile == nil {
+		return nil
+	}
+	return c.Mobile
 }
 
 // directHost pins the direct listener; the relaytest loopback uses

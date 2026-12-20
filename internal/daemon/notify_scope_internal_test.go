@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -128,5 +129,108 @@ func TestNotifyLayersWorkspaceAdmins(t *testing.T) {
 	env, err = cp.RouteEnvFor(ctx, a.ID)
 	if err != nil || !slices.Equal(env.Admins, []string{"a@example.com", "x@example.com"}) {
 		t.Errorf("route env admins of a %v %v", env.Admins, err)
+	}
+}
+
+// peopleStub is the people of each workspace: the admin Fritz and the
+// member Emma, each on one chat.
+type peopleStub struct{}
+
+func (peopleStub) PeopleOf(context.Context, string) ([]audience.Person, error) {
+	return []audience.Person{
+		{Name: "Fritz", IDs: []string{"whatsapp:11@lid"}, Role: audience.RoleAdmin},
+		{Name: "Emma", IDs: []string{"whatsapp:22@lid"}},
+	}, nil
+}
+
+// TestPeopleSourceThreadFirst: the people of a thread come from the list
+// that the thread is shared with. With no list, or with no conversation,
+// they are the people in the place now.
+func TestPeopleSourceThreadFirst(t *testing.T) {
+	ctx := context.Background()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	aud := audience.New(st, peopleStub{}, nil)
+	room := audience.Place{Instance: "con_wa", Room: "g1"}
+	if _, err := aud.Stamp(ctx, room, []audience.Member{audience.ChannelMember("whatsapp", "11@lid")}); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	threads := func(_ context.Context, conversation string) ([]string, error) {
+		calls++
+		return map[string][]string{"conv_shared": {"Emma", "Leo"}}[conversation], nil
+	}
+	for _, tc := range []struct {
+		name         string
+		threads      func(context.Context, string) ([]string, error)
+		conversation string
+		want         []string
+		threadCalls  int
+	}{
+		{"no threads func gives the member set", nil, "conv_shared", []string{"Fritz"}, 0},
+		{"a thread with no share list gives the member set", threads, "conv_other", []string{"Fritz"}, 1},
+		{"a share list gives that list", threads, "conv_shared", []string{"Emma", "Leo"}, 1},
+		{"an empty conversation gives the member set", threads, "", []string{"Fritz"}, 0},
+	} {
+		before := calls
+		got, err := peopleSource{aud: aud, threads: tc.threads}.PlacePeople(ctx, "ws", room, tc.conversation)
+		if err != nil || !slices.Equal(got, tc.want) || calls-before != tc.threadCalls {
+			t.Errorf("%s: people %v, %v, thread calls %d; want %v and %d", tc.name, got, err, calls-before, tc.want, tc.threadCalls)
+		}
+	}
+	// A threads func that fails, or a place with no audience, gives its error.
+	failing := func(context.Context, string) ([]string, error) { return nil, errors.New("store is closed") }
+	if _, err := (peopleSource{aud: aud, threads: failing}).PlacePeople(ctx, "ws", room, "conv_shared"); err == nil {
+		t.Error("a threads func that fails must give its error")
+	}
+	if _, err := (peopleSource{aud: aud}).PlacePeople(ctx, "ws", audience.Place{Instance: "con_wa", Room: "none"}, ""); !errors.Is(err, audience.ErrNotFound) {
+		t.Errorf("a place with no audience: %v, want ErrNotFound", err)
+	}
+}
+
+// TestPeopleSourcePersonsOfEachWorkspace: an empty workspace lists the
+// people of each live workspace, in the order of LiveIDs. A set workspace
+// lists only its own people.
+func TestPeopleSourcePersonsOfEachWorkspace(t *testing.T) {
+	ctx := context.Background()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ws := workspaces.New(st)
+	add := func(name, admin string) *workspaces.Workspace {
+		t.Helper()
+		w, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: name,
+			People: []audience.Person{{Name: admin, IDs: []string{admin + "@x.io"}, Role: audience.RoleAdmin}, {Name: "Emma", IDs: []string{"emma@x.io"}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	a, b := add("a-ws", "Fritz"), add("b-ws", "Greta")
+	src := peopleSource{ws: ws}
+	names := func(persons []audience.Person) []string {
+		out := make([]string, len(persons))
+		for i, p := range persons {
+			out[i] = p.Name
+		}
+		return out
+	}
+	if got, err := src.Persons(ctx, ""); err != nil || !slices.Equal(names(got), []string{"Fritz", "Emma", "Greta", "Emma"}) {
+		t.Errorf("each workspace: %v, %v", names(got), err)
+	}
+	if got, err := src.Persons(ctx, b.ID); err != nil || !slices.Equal(names(got), []string{"Greta", "Emma"}) {
+		t.Errorf("one workspace: %v, %v", names(got), err)
+	}
+	if got, err := src.AgentPeople(ctx, a.ID, "nobody"); !errors.Is(err, workspaces.ErrNoAgent) || got != nil {
+		t.Errorf("an unknown agent: %v, %v", got, err)
+	}
+	// A workspace that is not there gives its error: the item then gets no people.
+	if _, err := src.Persons(ctx, "ws_none"); err == nil {
+		t.Error("an unknown workspace must give an error")
 	}
 }
