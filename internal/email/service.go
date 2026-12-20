@@ -576,6 +576,114 @@ func (s *Service) SendAlert(ctx context.Context, a AlertMail) (outbox.Row, strin
 	return row, stored, err
 }
 
+// DailyMail is the daily email of one person for one day: one line per
+// item. To is the email address of the person. Day is the key of the day,
+// such as "2026-12-20": a repeat for the same workspace, person, and day
+// returns the stored row.
+type DailyMail struct {
+	WorkspaceID, Person, To string
+	Day                     string
+	Items                   []DailyItem
+}
+
+// DailyItem is one line of a daily email. Link is the UI page of the item.
+// An empty Link gives a line with the title only.
+type DailyItem struct {
+	ID          string
+	Title, Link string
+}
+
+// SendDaily writes the envelope and the outbox row of one daily email in
+// one transaction. A mail with no recipient, no item, no person, or no day
+// is an error. The caller may call SendNow.
+func (s *Service) SendDaily(ctx context.Context, d DailyMail) (outbox.Row, string, error) {
+	if strings.TrimSpace(d.To) == "" {
+		return outbox.Row{}, "", errors.New("daily mail has no recipient")
+	}
+	if len(d.Items) == 0 {
+		return outbox.Row{}, "", errors.New("daily mail has no item")
+	}
+	if d.Person == "" || d.Day == "" {
+		return outbox.Row{}, "", errors.New("daily mail has no person or day")
+	}
+	cfg, err := s.Settings()
+	if err != nil {
+		return outbox.Row{}, "", err
+	}
+	dom, err := s.domain(ctx)
+	if err != nil {
+		return outbox.Row{}, "", err
+	}
+	subject := d.subject()
+	msgID := MintMessageID(dom)
+	parts, err := s.htmlParts(ctx, d.WorkspaceID, "", d.markdown(), Page{Layout: LayoutMinimal, Title: subject})
+	if err != nil {
+		return outbox.Row{}, "", err
+	}
+	row, rowID, err := s.enqueue(ctx, envelope{
+		workspaceID: d.WorkspaceID, messageID: msgID, recipients: []string{d.To}, subject: subject,
+	}, outbox.Row{
+		Purpose: outbox.PurposeDaily, Body: d.plain(), Parts: parts,
+		DedupeKey: fmt.Sprintf("daily/%s/%s/%s", d.WorkspaceID, d.Person, d.Day),
+		Env:       fromEnv(s.alertFrom(ctx, d.WorkspaceID), cfg.FromName),
+	})
+	if err != nil {
+		return row, "", err
+	}
+	stored, err := s.storedMessageID(ctx, row, rowID, msgID)
+	return row, stored, err
+}
+
+// subject names the count of the items.
+func (d DailyMail) subject() string {
+	if len(d.Items) == 1 {
+		return "1 item waits for you"
+	}
+	return fmt.Sprintf("%d items wait for you", len(d.Items))
+}
+
+// plain is the text part: the subject, then one line per item with its link.
+func (d DailyMail) plain() string {
+	var b strings.Builder
+	b.WriteString(d.subject() + "\n\n")
+	for _, it := range d.Items {
+		b.WriteString("- " + it.Title)
+		if it.Link != "" {
+			b.WriteString(": " + it.Link)
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// markdown is the source of the HTML part: the subject, then one list line
+// per item.
+func (d DailyMail) markdown() string {
+	var b strings.Builder
+	b.WriteString(d.subject() + "\n\n")
+	for _, it := range d.Items {
+		b.WriteString("- " + it.markdown() + "\n")
+	}
+	return b.String()
+}
+
+// markdown is the item as one Markdown list line. The title is the text of
+// its link. A backslash before each ASCII punctuation mark of the title
+// keeps that mark as text.
+func (it DailyItem) markdown() string {
+	var b strings.Builder
+	for _, r := range it.Title {
+		if strings.ContainsRune("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	if it.Link == "" {
+		return b.String()
+	}
+	return "[" + b.String() + "](<" + it.Link + ">)"
+}
+
 // envelope is the email_messages row of one outbound mail.
 type envelope struct {
 	workspaceID, agent, messageID, inReplyTo, threadRoot string

@@ -49,6 +49,7 @@ const (
 	PurposeReport Purpose = "report"
 	PurposeSend   Purpose = "send"
 	PurposeTest   Purpose = "test"
+	PurposeDaily  Purpose = "daily"
 )
 
 var (
