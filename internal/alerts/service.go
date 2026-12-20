@@ -81,6 +81,9 @@ const (
 	// KindArtifactAccess is an artifact that waits for the user to allow
 	// the use of a connection.
 	KindArtifactAccess Kind = "artifact_access"
+	// KindAppApproval is an app that waits for the user to allow what a
+	// version asks for: a service, the private network, a secret, or more.
+	KindAppApproval Kind = "app_approval"
 	// KindEmailHeld is a reply to an agent thread that waits for the user.
 	KindEmailHeld Kind = "email_held"
 	// KindSendHeld is a send to a person outside the contacts that waits for
@@ -964,6 +967,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindArtifactAccess: {
 			Kind: KindArtifactAccess, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
+		KindAppApproval: {
+			Kind: KindAppApproval, Severity: SeverityAttention, InboxKind: InboxApproval,
+		},
 		KindEmailHeld: {
 			Kind: KindEmailHeld, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
@@ -1192,6 +1198,8 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return who + " did not save its report"
 	case KindArtifactAccess:
 		return "An artifact wants to use a connection"
+	case KindAppApproval:
+		return "An app waits for you"
 	case KindEmailHeld:
 		return "A reply waits for you"
 	case KindSendHeld:
@@ -1284,6 +1292,8 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 		return acts
 	case KindArtifactAccess:
 		return artifactAccessActions(strings.TrimSuffix(strings.TrimPrefix(o.Subject, "artifact/"), "/access"))
+	case KindAppApproval:
+		return AppApprovalActions(strings.TrimSuffix(strings.TrimPrefix(o.Subject, "app/"), "/approval"), false)
 	case KindEmailHeld:
 		return emailHeldActions(strings.TrimPrefix(o.Subject, "email/held/"))
 	case KindSendHeld:
@@ -1403,6 +1413,22 @@ func artifactAccessActions(id string) []InboxAction {
 	return []InboxAction{
 		{Kind: ActionApprove, Route: route, Label: "Allow", Body: json.RawMessage(`{"decision":"allow"}`), Default: true},
 		{Kind: ActionReview, Route: "/artifacts/" + url.PathEscape(id) + "?details=access", Label: "Review"},
+		{Kind: ActionDeny, Route: route, Label: "Deny", Body: json.RawMessage(`{"decision":"deny"}`)},
+	}
+}
+
+// AppApprovalActions let the user allow or deny the approval of one app, or
+// open its settings. The allow action starts the app when the app has a
+// service. apps.Approvals sets them, because it knows the newest version.
+func AppApprovalActions(id string, service bool) []InboxAction {
+	route := "/v1/apps/" + url.PathEscape(id) + "/approval/decide"
+	allow := "Allow"
+	if service {
+		allow = "Allow and start"
+	}
+	return []InboxAction{
+		{Kind: ActionApprove, Route: route, Label: allow, Body: json.RawMessage(`{"decision":"allow"}`), Default: true},
+		{Kind: ActionReview, Route: "/apps/" + url.PathEscape(id) + "?tab=settings&details=approval", Label: "Show details"},
 		{Kind: ActionDeny, Route: route, Label: "Deny", Body: json.RawMessage(`{"decision":"deny"}`)},
 	}
 }

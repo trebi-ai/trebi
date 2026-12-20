@@ -72,6 +72,7 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 		plainKind("request_reminder", "A reminder of a request"),
 		lockedKind("route_wait", "A message waits for you to choose where it goes"),
 		lockedKind("artifact_access", "A report asks to use a connection"),
+		lockedKind("app_approval", "An agent wants to start or share an app"),
 		plainKind("skill_created", "An agent makes a new skill"),
 		lockedKind("send_held", "A message to a new person waits for you"),
 		lockedKind("tool_needed", "A job needs a tool"),

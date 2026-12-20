@@ -2281,3 +2281,37 @@ func TestArtifactAccessActions(t *testing.T) {
 		t.Errorf("deny action %+v", deny)
 	}
 }
+
+// TestAppApprovalActionsLabel proves the actions of the app_approval item: the allow action says "Allow and start" for an app with a service and "Allow" for one with none, and each decide action reaches the same route.
+func TestAppApprovalActionsLabel(t *testing.T) {
+	t.Parallel()
+	service := alerts.AppApprovalActions("art_1", true)
+	page := alerts.AppApprovalActions("art_1", false)
+	const route = "/v1/apps/art_1/approval/decide"
+	if len(service) != 3 || service[0].Label != "Allow and start" || page[0].Label != "Allow" {
+		t.Fatalf("the labels: %+v %+v", service, page)
+	}
+	for _, acts := range [][]alerts.InboxAction{service, page} {
+		allow, review, deny := acts[0], acts[1], acts[2]
+		if allow.Kind != alerts.ActionApprove || allow.Route != route || string(allow.Body) != `{"decision":"allow"}` || !allow.Default ||
+			review.Kind != alerts.ActionReview || review.Route != "/apps/art_1?tab=settings&details=approval" || review.Label != "Show details" ||
+			deny.Kind != alerts.ActionDeny || deny.Route != route || string(deny.Body) != `{"decision":"deny"}` || deny.Default {
+			t.Errorf("the actions: %+v", acts)
+		}
+	}
+	// A raise with no actions and no title gives the defaults: Allow, and a title that waits for the user.
+	svc, _ := testSvc(t, alerts.Options{})
+	ctx := context.Background()
+	id, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindAppApproval, Subject: "app/art_1/approval"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, err := svc.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it.Kind != alerts.InboxApproval || it.AlertKind != "app_approval" || it.Title != "An app waits for you" || !it.NeedsAction ||
+		len(it.Actions) != 3 || it.Actions[0].Label != "Allow" || it.Actions[1].Label != "Show details" || it.Actions[2].Label != "Deny" {
+		t.Fatalf("the item: %+v", it)
+	}
+}

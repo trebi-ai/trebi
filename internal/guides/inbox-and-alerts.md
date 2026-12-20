@@ -128,7 +128,7 @@ An alert kind belongs to one of six groups: `failures`, `needs_you`, `health`, `
 
 The `alerts` key sets the levels: `{to: [...], on: [...], inbox: [...], off: [...]}`. The lists hold group names and kind names. The key works in `trebi.yaml`, `AGENT.md`, and `JOB.md`. In one layer, a kind entry beats a group entry. The nearest layer decides: the job, then the owner agent, then the workspace, then the global config key `notify.alerts`. The global key holds only the three lists, no `to`. With no layer, the level is `message`. The phone push follows the item: `message` and `inbox` push, `off` does not.
 
-A kind that needs a person is locked: `waiting`, `request`, `route_wait`, `artifact_access`, `send_held`, `tool_needed`, `email_held`, `agent_proposal`. A kind entry for it in `off` is an error. A group in `off` sets its locked kinds to `inbox`. The kind `doctor` (Trebi finds a problem in its setup) never sends a message; `off` closes its open items and stops new ones.
+A kind that needs a person is locked: `waiting`, `request`, `route_wait`, `artifact_access`, `app_approval`, `send_held`, `tool_needed`, `email_held`, `agent_proposal`. A kind entry for it in `off` is an error. A group in `off` sets its locked kinds to `inbox`. The kind `doctor` (Trebi finds a problem in its setup) never sends a message; `off` closes its open items and stops new ones.
 
 ```bash
 trebi config set notify.alerts '{"inbox":["usage"],"off":["pause_ended"]}'   # all workspaces
