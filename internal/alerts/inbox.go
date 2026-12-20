@@ -168,9 +168,10 @@ func inboxKinds() []InboxKind {
 	return []InboxKind{InboxApproval, InboxRequest, InboxFailure, InboxHealth, InboxWatchdog, InboxEscalation}
 }
 
-// pendingAlertKinds hold a run or a request that waits for an answer.
+// pendingAlertKinds hold a run, a request, or a question that waits for an
+// answer.
 func pendingAlertKind(k string) bool {
-	return k == string(KindWaiting) || k == string(KindAgentProposal) || k == string(KindRequest)
+	return k == string(KindWaiting) || k == string(KindAgentProposal) || k == string(KindRequest) || k == string(KindQuestion)
 }
 
 // needsAction is the "Needs you" rule: an open approval or request, or an

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/oklog/ulid/v2"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
@@ -96,6 +97,8 @@ var consumeTopics = []string{
 	"outbox.sent",
 	"job.updated",
 	"agent.updated",
+	"question.created",
+	"question.updated",
 }
 
 // doctorTopics are the changes that can move a doctor finding. One of them
@@ -438,6 +441,52 @@ func requestBody(r requests.Request) string {
 	return strings.Join(titles, "; ")
 }
 
+// onQuestionCreated raises the Inbox item of a new question. The question
+// is the title. The item goes to the person the question names, or else to
+// the people of its thread. A frame from before the attrs names no
+// workspace: that question gets no item.
+func (s *Service) onQuestionCreated(ctx context.Context, ev store.StreamEvent, attrs map[string]string) {
+	if attrs["workspace_id"] == "" {
+		return
+	}
+	opts := RaiseOpts{
+		Kind: KindQuestion, Subject: "question/" + ev.ID, WorkspaceID: attrs["workspace_id"],
+		Title: attrs["text"], JobID: attrs["owner_id"], TraceID: ev.TraceID, For: questionFor(attrs),
+		Hint: "Answer here, or reply in the chat.",
+	}
+	if err := s.named(ctx, &opts); err != nil {
+		s.log.Warn("raise question", "question", ev.ID, "error", err)
+		return
+	}
+	who := cmp.Or(opts.names.Owner(), "A job")
+	if strings.HasPrefix(attrs["owner_id"], "ws_") {
+		who = "The assistant"
+	}
+	opts.Body = who + " asks this in a chat and waits for the answer."
+	if _, err := s.Raise(ctx, opts); err != nil {
+		s.log.Warn("raise question", "question", ev.ID, "error", err)
+	}
+}
+
+// questionFor is who the item of a question is for: the person the question
+// names, or else the people of its thread. A question that names nobody
+// holds the people of its chat, which " or " separates.
+func questionFor(attrs map[string]string) For {
+	if to := attrs["to"]; to != "" && !strings.Contains(to, " or ") {
+		return For{Person: to}
+	}
+	return For{Place: &audience.Place{Instance: attrs["instance"], Room: attrs["room"]}, Conversation: attrs["conversation_id"]}
+}
+
+// onQuestionUpdated closes the item of a question that is no longer open:
+// answered, closed, or expired. A reply in the chat keeps the item open:
+// the job records the answer.
+func (s *Service) onQuestionUpdated(ctx context.Context, ev store.StreamEvent, attrs map[string]string) {
+	if status := attrs["status"]; status != "" && status != "open" {
+		s.autoResolve(ctx, KindQuestion, "question/"+ev.ID, status)
+	}
+}
+
 // onRequestUndelivered raises a failure item when an answer cannot reach
 // the job.
 func (s *Service) onRequestUndelivered(ctx context.Context, ev store.StreamEvent, attrs map[string]string) {
@@ -647,6 +696,10 @@ func (s *Service) handleEvent(ctx context.Context, ev store.StreamEvent) {
 		s.autoResolve(ctx, KindRequestReminder, "request-reminder/"+ev.ID, strings.TrimPrefix(ev.Topic, "request."))
 	case "request.delivery_failed":
 		s.onRequestUndelivered(ctx, ev, attrs)
+	case "question.created":
+		s.onQuestionCreated(ctx, ev, attrs)
+	case "question.updated":
+		s.onQuestionUpdated(ctx, ev, attrs)
 	case "outbox.failed":
 		if attrs["purpose"] == string(outbox.PurposeAlert) {
 			s.onAlertFailed(ctx, attrs)

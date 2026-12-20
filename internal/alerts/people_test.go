@@ -2,7 +2,9 @@ package alerts_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -281,6 +283,139 @@ func TestRequestConsumerNamesAgentPeople(t *testing.T) {
 	})
 	if got := peopleNames(item.People); !slices.Equal(got, []string{"Emma:member", "Fritz:admin"}) {
 		t.Fatalf("people %v", got)
+	}
+}
+
+// TestQuestionItem: a new question is an Inbox item of the person it names,
+// with a push of the request kind. A reply in the chat keeps the item open.
+// An answer, a close, or an expiry closes it.
+func TestQuestionItem(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	spy := &pushSpy{}
+	svc, st := testSvc(t, alerts.Options{TickInterval: 5 * time.Millisecond, People: household(), Push: spy, PushAllowed: yes,
+		Devices: (fakePhones{"emma": {phone("cli_e1")}}).devices()})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.Run(ctx)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	const text = "What was the $276 for?"
+	for i, tc := range []struct {
+		name, status string
+		replied      bool
+		wantDone     bool
+	}{
+		{"a reply in the chat keeps the item open", "open", true, false},
+		{"an answer closes the item", "answered", false, true},
+		{"a close closes the item", "closed", false, true},
+		{"an expiry closes the item", "expired", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := fmt.Sprintf("qs_%02d", i+1)
+			attrs := map[string]string{"workspace_id": "ws", "owner_id": "jb_00000000c3", "to": "Emma", "instance": "con_wa", "room": "dm",
+				"conversation_id": "c1", "text": text, "status": "open"}
+			if _, err := st.Append(ctx, store.BusEvent{Topic: "question.created", Entity: "question", EntityID: id, Action: "created", Revision: 1, Attrs: attrs}); err != nil {
+				t.Fatal(err)
+			}
+			var item *alerts.InboxItem
+			waittest.Until(t, "the item of the question", func() bool {
+				item, _ = questionItem(ctx, svc, id, alerts.ViewInbox)
+				return item != nil && len(item.People) == 1
+			})
+			if item.Kind != alerts.InboxRequest || item.AlertKind != "question" || item.Title != text || item.Workspace != "ws" || item.JobID != "jb_00000000c3" {
+				t.Fatalf("item = %+v", item)
+			}
+			if item.Body != "A job asks this in a chat and waits for the answer." || item.Hint != "Answer here, or reply in the chat." {
+				t.Fatalf("body %q, hint %q", item.Body, item.Hint)
+			}
+			if got := peopleNames(item.People); !slices.Equal(got, []string{"Emma:member"}) {
+				t.Fatalf("people %v, want Emma", got)
+			}
+			base := "/v1/questions/" + id
+			if got := actionKinds(*item); got != "answer "+base+"/answer|close_question "+base+"/close" {
+				t.Fatalf("actions %s", got)
+			}
+			// The push goes to the phones of the person, with the request kind.
+			waittest.Until(t, "the push", func() bool {
+				spy.mu.Lock()
+				defer spy.mu.Unlock()
+				return len(spy.sent) == i+1
+			})
+			spy.mu.Lock()
+			push := spy.sent[i]
+			spy.mu.Unlock()
+			if push.Kind != "request" || push.MessageID != item.ID || !slices.Equal(push.Clients, []string{"cli_e1"}) || push.Summary != text {
+				t.Fatalf("push %+v, want a request push to cli_e1 for %s", push, item.ID)
+			}
+			attrs["status"] = tc.status
+			update := store.BusEvent{Topic: "question.updated", Entity: "question", EntityID: id, Action: "updated", Revision: 2, Attrs: attrs}
+			if tc.replied {
+				// The frame changes nothing that a test can wait for, so it goes in by hand.
+				attrs["replied"] = "1"
+				raw, err := json.Marshal(attrs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				svc.HandleEvent(ctx, store.StreamEvent{Topic: update.Topic, ID: id, Action: "updated", Attrs: raw})
+				if item, _ = questionItem(ctx, svc, id, alerts.ViewInbox); item == nil || item.Done {
+					t.Fatalf("a reply closed the item: %+v", item)
+				}
+				return
+			}
+			if _, err := st.Append(ctx, update); err != nil {
+				t.Fatal(err)
+			}
+			waittest.Until(t, "the closed item", func() bool {
+				item, _ = questionItem(ctx, svc, id, alerts.ViewDone)
+				return item != nil
+			})
+			if item.DoneBy != alerts.DoneBySystem {
+				t.Fatalf("done by %q, want the system", item.DoneBy)
+			}
+		})
+	}
+}
+
+// TestQuestionItemThreadPeople: a question that names nobody, or that names
+// the people of a chat, is an item of the people of its thread.
+func TestQuestionItemThreadPeople(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc, st := testSvc(t, alerts.Options{TickInterval: 5 * time.Millisecond, People: household()})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.Run(ctx)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	for i, tc := range []struct {
+		name, to, room, conversation string
+		want                         []string
+	}{
+		{"a question that names nobody goes to the people in the chat now", "", "g1", "", []string{"Emma:member", "Fritz:admin"}},
+		{"a thread with a list of people gives that list", "", "g1", "conv_shared", []string{"Emma:member"}},
+		{"a question that names the people of a chat goes to the people of the thread", "Emma or Fritz", "g1", "c1", []string{"Emma:member", "Fritz:admin"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := fmt.Sprintf("qs_t%02d", i)
+			if _, err := st.Append(ctx, store.BusEvent{Topic: "question.created", Entity: "question", EntityID: id, Action: "created", Revision: 1,
+				Attrs: map[string]string{"workspace_id": "ws", "owner_id": "jb_00000000c3", "to": tc.to, "instance": "con_wa", "room": tc.room,
+					"conversation_id": tc.conversation, "text": "Which card?", "status": "open"}}); err != nil {
+				t.Fatal(err)
+			}
+			var item *alerts.InboxItem
+			waittest.Until(t, "the item of the question", func() bool {
+				item, _ = questionItem(ctx, svc, id, alerts.ViewInbox)
+				return item != nil && len(item.People) == len(tc.want)
+			})
+			if got := peopleNames(item.People); !slices.Equal(got, tc.want) {
+				t.Fatalf("people %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -726,3 +861,26 @@ func raisePersonFixture(t *testing.T) personFixture {
 }
 
 func yes() bool { return true }
+
+// questionItem gives the item of one question in a view, or nil.
+func questionItem(ctx context.Context, svc *alerts.Service, id string, view alerts.InboxView) (*alerts.InboxItem, error) {
+	page, err := svc.List(ctx, alerts.ListOpts{InboxFilter: alerts.InboxFilter{View: view, Kind: alerts.InboxRequest}})
+	if err != nil {
+		return nil, err
+	}
+	for _, it := range page.Items {
+		if it.Subject == "question/"+id {
+			return svc.Get(ctx, it.ID)
+		}
+	}
+	return nil, nil
+}
+
+// actionKinds lists the kind and the route of each action of an item.
+func actionKinds(it alerts.InboxItem) string {
+	parts := make([]string, len(it.Actions))
+	for i, a := range it.Actions {
+		parts[i] = a.Kind + " " + a.Route
+	}
+	return strings.Join(parts, "|")
+}

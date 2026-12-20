@@ -123,6 +123,9 @@ const (
 	KindToolNeeded Kind = "tool_needed"
 	// KindToolChanged is a tool on this machine that differs from the lock.
 	KindToolChanged Kind = "tool_changed"
+	// KindQuestion is a question that a job or an agent asked a person in a
+	// chat. An answer, a close, or an expiry closes it.
+	KindQuestion Kind = "question"
 	// KindDoctor is a setup check item. The doctor sync writes it, so it has
 	// no registry row and Raise refuses it.
 	KindDoctor Kind = "doctor"
@@ -177,6 +180,11 @@ const (
 	ActionApprove = "approve"
 	// ActionDeny is a POST route that denies the subject.
 	ActionDeny = "deny"
+	// ActionAnswer is a POST route that records the answer of a question.
+	ActionAnswer = "answer"
+	// ActionCloseQuestion is a POST route that closes a question that
+	// nobody needs any more.
+	ActionCloseQuestion = "close_question"
 	// ActionChangeScope opens the change scope dialog of a skill.
 	ActionChangeScope = "change_scope"
 	// Held mail actions; the route is POST with the scope in the query.
@@ -1168,6 +1176,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindRequest: {
 			Kind: KindRequest, Severity: SeverityAttention, InboxKind: InboxRequest,
 		},
+		KindQuestion: {
+			Kind: KindQuestion, Severity: SeverityAttention, InboxKind: InboxRequest,
+		},
 		KindRequestUndelivered: {
 			Kind: KindRequestUndelivered, Severity: SeverityError, InboxKind: InboxFailure,
 		},
@@ -1449,6 +1460,8 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return "This job needs " + cmp.Or(toolOfAsk(o.Subject), "a tool")
 	case KindToolChanged:
 		return cmp.Or(toolOfChange(o.Subject).tool, "A tool") + " changed on this machine"
+	case KindQuestion:
+		return who + " asks a question"
 	}
 	return string(o.Kind)
 }
@@ -1464,6 +1477,16 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 		}
 		route := "/run/" + url.PathEscape(o.RunID) + "?tab=session&request=" + url.QueryEscape(o.RequestID)
 		return []InboxAction{{Kind: ActionReview, Route: route, Label: "Open"}}
+	case KindQuestion:
+		id := strings.TrimPrefix(o.Subject, "question/")
+		if id == "" {
+			return []InboxAction{}
+		}
+		base := "/v1/questions/" + url.PathEscape(id)
+		return []InboxAction{
+			{Kind: ActionAnswer, Route: base + "/answer", Label: "Answer", Default: true},
+			{Kind: ActionCloseQuestion, Route: base + "/close", Label: "Close"},
+		}
 	case KindWaiting:
 		if o.RunID == "" {
 			return []InboxAction{}
@@ -1888,6 +1911,8 @@ func (o RaiseOpts) page(id string) (string, string) { //nolint:cyclop,gocyclo //
 		if o.RunID != "" {
 			return "/run/" + url.PathEscape(o.RunID) + "?tab=session", "Open session"
 		}
+	case KindQuestion:
+		return "/inbox/" + id, "Answer"
 	}
 	if o.RunID != "" {
 		return "/run/" + url.PathEscape(o.RunID), "Open run"
