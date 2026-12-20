@@ -795,6 +795,7 @@ type RequestFormBody struct {
 	Schema  json.RawMessage `json:"schema,omitempty"`
 	Allow   []string        `json:"allow,omitempty"`
 	Report  string          `json:"report,omitempty"`
+	Actions any             `json:"actions,omitempty"` // []RequestAction or raw JSON
 }
 
 type RequestDraft struct {
@@ -802,10 +803,36 @@ type RequestDraft struct {
 	Text   string `json:"text"`
 }
 
+// RequestOption is one option of a choose form. Group is a short label, such
+// as "First mail". Draft is the text that the person can change. Calls maps
+// the id of an action to the call of that action for this option.
 type RequestOption struct {
-	ID     string `json:"id"`
-	Label  string `json:"label"`
-	Detail string `json:"detail,omitempty"`
+	ID     string                 `json:"id"`
+	Label  string                 `json:"label"`
+	Detail string                 `json:"detail,omitempty"`
+	Group  string                 `json:"group,omitempty"`
+	Draft  *RequestDraft          `json:"draft,omitempty"`
+	Calls  map[string]RequestCall `json:"calls,omitempty"`
+}
+
+// RequestAction is one button of a review form or a choose form. Call is the
+// call that Trebi runs when the person picks the action (a review form only).
+// An action with no call runs nothing.
+type RequestAction struct {
+	ID      string       `json:"id"`
+	Label   string       `json:"label"`
+	Detail  string       `json:"detail,omitempty"`
+	Default bool         `json:"default,omitempty"`
+	Call    *RequestCall `json:"call,omitempty"`
+}
+
+// RequestCall is the operation call that an action binds. Thread is display
+// text, such as the subject of the mail thread.
+type RequestCall struct {
+	Connection string         `json:"connection"`
+	Operation  string         `json:"operation"`
+	Input      map[string]any `json:"input,omitempty"`
+	Thread     string         `json:"thread,omitempty"`
 }
 
 // RequestAnswerBody is the body of POST /v1/requests/{id}/answer: one
@@ -815,15 +842,19 @@ type RequestAnswerBody struct {
 	Via   string              `json:"via,omitempty"`
 }
 
-// RequestFormAnswer is the answer to the form at Idx.
+// RequestFormAnswer is the answer to the form at Idx. Action is the id of the
+// action that the person picked. Edits maps the id of a chosen option to its
+// changed text.
 type RequestFormAnswer struct {
-	Idx      int             `json:"idx"`
-	Decision string          `json:"decision"`
-	Text     string          `json:"text,omitempty"`
-	Message  string          `json:"message,omitempty"`
-	Choices  []string        `json:"choices,omitempty"`
-	Values   json.RawMessage `json:"values,omitempty"`
-	Note     string          `json:"note,omitempty"`
+	Idx      int               `json:"idx"`
+	Decision string            `json:"decision"`
+	Text     string            `json:"text,omitempty"`
+	Message  string            `json:"message,omitempty"`
+	Choices  []string          `json:"choices,omitempty"`
+	Values   json.RawMessage   `json:"values,omitempty"`
+	Note     string            `json:"note,omitempty"`
+	Action   string            `json:"action,omitempty"`
+	Edits    map[string]string `json:"edits,omitempty"`
 }
 
 // BuildRequestCreate builds POST /v1/requests. It needs a run token.

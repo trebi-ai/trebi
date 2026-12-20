@@ -729,6 +729,47 @@ func TestBuildInboxAndAlerts(t *testing.T) {
 	}
 }
 
+func TestBuildRequestActions(t *testing.T) {
+	t.Parallel()
+	const forms = `[
+		{"type":"review","title":"Reply to Scott Lee","draft":{"format":"markdown","text":"Hi Scott,"},
+		 "actions":[
+			{"id":"draft","label":"Save as draft","default":true,
+			 "call":{"connection":"gmail","operation":"reply","input":{"id":"INBOX:4812","html":"{{html}}"}}},
+			{"id":"send","label":"Send now","detail":"Sends at once",
+			 "call":{"connection":"gmail","operation":"reply_send","thread":"RE: Sling CLI","input":{"to":["scott@example.com"],"html":"{{html}}"}}},
+			{"id":"discard","label":"Discard"}]},
+		{"type":"choose","title":"Pick the mails","multi":true,"actions":[{"id":"send","label":"Send now"}],
+		 "options":[{"id":"m1","label":"Ana","group":"First mail","draft":{"format":"text","text":"Hi Ana,"},
+			"calls":{"send":{"connection":"gmail-2","operation":"send","input":{"to":["ana@example.com"]}}}}]}]`
+	var b RequestCreateBody
+	if err := json.Unmarshal([]byte(`{"title":"Reply","expires_in":"24h","forms":`+forms+`}`), &b); err != nil {
+		t.Fatal(err)
+	}
+	// Each field of a form reaches the wire as the caller gave it.
+	var want, got any
+	_ = json.Unmarshal([]byte(`{"title":"Reply","expires_in":"24h","forms":`+forms+`}`), &want)
+	req := BuildRequestCreate(b)
+	raw, err := json.Marshal(req.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = json.Unmarshal(raw, &got)
+	if req.Method != "POST" || req.Path != "/v1/requests" || !reflect.DeepEqual(want, got) {
+		t.Fatalf("create %+v %s", req, raw)
+	}
+	var a RequestAnswerBody
+	in := `{"forms":[{"idx":0,"decision":"choose","choices":["m1"],"action":"send","edits":{"m1":"Hi Ana,\n\nChanged."}}],"via":"cli"}`
+	if err := json.Unmarshal([]byte(in), &a); err != nil {
+		t.Fatal(err)
+	}
+	req = BuildRequestAnswer("R1", a, "3")
+	body, _ := json.Marshal(req.Body)
+	if req.Method != "POST" || req.Path != "/v1/requests/R1/answer" || req.IfMatch != "3" || string(body) != in {
+		t.Fatalf("answer %+v %s", req, body)
+	}
+}
+
 func TestAssistantSettingsBuilders(t *testing.T) {
 	t.Parallel()
 	get := BuildAssistantDefaultsGet()
