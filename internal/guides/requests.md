@@ -11,6 +11,7 @@ A request is a decision point that a job run opens for a person. It is a batch o
 ## When to ask
 
 - Ask before an action that a person must approve: a merge, a sent mail, a public comment, a payment.
+- For a mail that a person must approve, bind the send or the save to an action of the form. Trebi then does it on the answer ("Let Trebi do the action").
 - Ask when the job cannot continue without a fact that only a person has.
 - Do not ask for a thing that the job can decide alone. Every request stops the work until a person answers.
 
@@ -51,6 +52,7 @@ The answers arrive as one prompt that starts with `[trebi] The person answered r
 - `respond`: nothing is approved. Read `message` and continue.
 - `choose`: continue with `choices`.
 - `submit`: continue with `values`.
+- A form with actions: `action` names the action that the person picked, and `results` holds each call with its `status`. Trebi did the action. Do not send or save the mail again ("Let Trebi do the action").
 - `expired`: nothing is approved. The person did not answer in time.
 
 ## Answer as a person
