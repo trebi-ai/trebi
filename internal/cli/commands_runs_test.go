@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -321,6 +322,58 @@ func TestRunsChaptersCommand(t *testing.T) {
 		t.Errorf("json:\n%s", out)
 	}
 	if _, err = runCLI(t, client, "runs", "chapters"); err == nil {
+		t.Error("a missing id must fail")
+	}
+}
+
+func TestRunsResourcesCommand(t *testing.T) {
+	var gotPath string
+	// later is a field that the typed view of the tables does not read.
+	// It must still come through with --json.
+	body := `{"run_id":"` + testRunA + `","live":false,"complete":true,"partial":true,
+		"summary":{"skills_given":2,"skills_used":1,"connectors_given":1,"connectors_used":1,"tools":2,"tools_basic":2,"tools_local":1,"later":1},
+		"skills":[{"kind":"skill","name":"deploy","given":true,"used":true,"count":2,"how":"skill_tool","ref":"global/deploy","source":"trebi"},
+			{"kind":"skill","name":"review","given":true,"used":false,"count":0}],
+		"connectors":[{"kind":"connector","name":"con_1","given":true,"used":true,"count":1,"how":"trebi","exact":true,"slug":"slack","operations":[{"name":"send","count":1}]}],
+		"tools":[{"kind":"tool","name":"gh","given":true,"used":true,"count":3,"how":"command","coverage":"workspace"},
+			{"kind":"tool","name":"axiom-cli","given":false,"used":true,"count":1,"how":"command","coverage":"local"},
+			{"kind":"tool","name":"ls","given":false,"used":true,"count":4,"how":"command","coverage":"basic"},
+			{"kind":"tool","name":"cat","given":false,"used":true,"count":2,"how":"command","coverage":"basic"}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	client := &APIClient{base: srv.URL, httpClient: srv.Client()}
+
+	out, err := runCLI(t, client, "runs", "resources", testRunA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/v1/runs/"+testRunA+"/resources" {
+		t.Fatalf("path %s", gotPath)
+	}
+	for _, want := range []string{"Skills", "deploy", "yes", "skill tool", "Connectors", "send ×1", "Tools", "gh", "Workspace", "axiom-cli", "Local", "and 2 basic tools", "Partial:"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	// The basic tools are not rows of the table, and a run that is not live says so.
+	if regexp.MustCompile(`(?m)^\s*│ (?:ls|cat)\s*│`).MatchString(out) || strings.Contains(out, "The run is live") {
+		t.Errorf("the basic tools are rows, or the run is live:\n%s", out)
+	}
+
+	out, err = runCLI(t, client, "runs", "resources", testRunA, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"tools_basic": 2`, `"later": 1`, `"exact": true`, `"partial": true`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("json lacks %q:\n%s", want, out)
+		}
+	}
+	if _, err = runCLI(t, client, "runs", "resources"); err == nil {
 		t.Error("a missing id must fail")
 	}
 }

@@ -107,6 +107,15 @@ func runsCommand() *cli.Command {
 				},
 			},
 			{
+				Name:      "resources",
+				Usage:     "show what a run was given and what it used: skills, connectors, and tools",
+				ArgsUsage: "<id>",
+				Action:    runRunsResources,
+				Flags: []cli.Flag{
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON instead of tables"},
+				},
+			},
+			{
 				Name:      "transcript",
 				Usage:     "show run transcript (parsed turns)",
 				ArgsUsage: "<id>",
@@ -348,10 +357,13 @@ func runRunsTimeline(_ context.Context, c *cli.Command) error {
 	return renderTimeline(outWriter(c), body)
 }
 
-func runRunsChapters(_ context.Context, c *cli.Command) error {
+// runRunView answers `trebi runs <view> <id> [--json]`. With --json it
+// passes the body of the API through unchanged. Else the body goes into
+// typed, and render makes the human output.
+func runRunView(c *cli.Command, view string, path func(string) string, typed any, render func(*cli.Command) error) error {
 	id := c.Args().Get(0)
 	if id == "" {
-		return fmt.Errorf("usage: trebi runs chapters <id>")
+		return fmt.Errorf("usage: trebi runs %s <id>", view)
 	}
 	client, err := clientFor(c)
 	if err != nil {
@@ -359,16 +371,97 @@ func runRunsChapters(_ context.Context, c *cli.Command) error {
 	}
 	if c.Bool("json") {
 		var raw map[string]any
-		if err := client.GetJSON(request.BuildRunChaptersPath(id), &raw); err != nil {
+		if err := client.GetJSON(path(id), &raw); err != nil {
 			return err
 		}
 		return encodeJSON(c, raw)
 	}
-	var ch runs.Chapters
-	if err := client.GetJSON(request.BuildRunChaptersPath(id), &ch); err != nil {
+	if err := client.GetJSON(path(id), typed); err != nil {
 		return err
 	}
-	return renderChapters(outWriter(c), &ch)
+	return render(c)
+}
+
+func runRunsChapters(_ context.Context, c *cli.Command) error {
+	var ch runs.Chapters
+	return runRunView(c, "chapters", request.BuildRunChaptersPath, &ch, func(c *cli.Command) error {
+		return renderChapters(outWriter(c), &ch)
+	})
+}
+
+func runRunsResources(_ context.Context, c *cli.Command) error {
+	var res runs.RunResources
+	return runRunView(c, "resources", request.BuildRunResourcesPath, &res, func(c *cli.Command) error {
+		return renderResources(outWriter(c), &res)
+	})
+}
+
+// coverageWords names the coverage of a tool in plain words.
+func coverageWords(c runs.Coverage) string {
+	switch c {
+	case runs.CoverageWorkspace:
+		return "Workspace"
+	case runs.CoverageTrebi:
+		return "Trebi"
+	case runs.CoverageLocal:
+		return "Local"
+	}
+	return string(c)
+}
+
+// renderResources writes the skills, the connectors, and the tools of a
+// run, one table each. The basic tools fold into one line.
+func renderResources(w io.Writer, res *runs.RunResources) error {
+	if res.Live {
+		fmt.Fprintln(w, "The run is live: its used set is not final.")
+	}
+	if res.Partial {
+		fmt.Fprintln(w, "Partial: a part of the used set came from cut inputs.")
+	}
+	write := func(title string, headers []string, rows []table.Row) {
+		if len(rows) == 0 {
+			fmt.Fprintf(w, "%s: none\n", title)
+			return
+		}
+		fmt.Fprintln(w, title)
+		tbl := newTable(w, headers)
+		for _, row := range rows {
+			tbl.AppendRow(row)
+		}
+		renderTable(tbl)
+	}
+	how := func(h runs.UseHow) string { return dash(strings.ReplaceAll(string(h), "_", " ")) }
+
+	var skills []table.Row
+	for _, s := range res.Skills {
+		skills = append(skills, table.Row{s.Name, yesNo(s.Given), yesNo(s.Used), s.Count, how(s.How), dash(s.Source)})
+	}
+	write("Skills", []string{"Name", "Given", "Used", "Calls", "How", "Source"}, skills)
+
+	var conns []table.Row
+	for _, c := range res.Connectors {
+		var ops []string
+		for _, op := range c.Operations {
+			ops = append(ops, fmt.Sprintf("%s ×%d", op.Name, op.Count))
+		}
+		conns = append(conns, table.Row{c.Name, yesNo(c.Given), yesNo(c.Used), c.Count, how(c.How), dash(strings.Join(ops, ", "))})
+	}
+	write("Connectors", []string{"Name", "Given", "Used", "Calls", "How", "Operations"}, conns)
+
+	var tools []table.Row
+	basic := 0
+	for _, t := range res.Tools {
+		if t.Coverage == runs.CoverageBasic {
+			basic++
+			continue
+		}
+		tools = append(tools, table.Row{t.Name, dash(coverageWords(t.Coverage)), t.Count, how(t.How)})
+	}
+	write("Tools", []string{"Name", "Coverage", "Calls", "How"}, tools)
+	if basic > 0 {
+		fmt.Fprintf(w, "and %d basic tools\n", basic)
+	}
+	return nil
 }
 
 // renderChapters writes one row per chapter. A milestone gets plain words

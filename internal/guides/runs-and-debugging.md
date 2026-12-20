@@ -21,6 +21,8 @@ trebi runs list --since 24h --end-reason failed --json
 trebi runs list --owner ops --json
 trebi runs list --search deploy --json
 trebi runs show <id> --json
+trebi runs resources <id>
+trebi runs resources <id> --json
 trebi runs turns <id> --json
 trebi runs timeline <id> --json
 trebi runs transcript <id> --json
@@ -29,6 +31,8 @@ trebi runs stats --range mtd --json
 trebi runs activity --range today --json
 trebi runs sessions --json
 ```
+
+`runs resources` shows what a run was given and what it used: its skills, its connectors, and its tools, with the calls of each. `--json` adds the summary, the operations of each connector, and the coverage of each tool. The coverage says where a tool comes from: `workspace` (the tool file of the workspace names it), `trebi` (Trebi brings it), `local` (only this machine has it), or `basic` (a basic tool of the system). A tool with the coverage `local` does not go with the workspace, so another machine that runs the job does not have it: add it to the needs of the workspace (`trebi guide tools`). `runs show <id> --json` has the same summary in `used`.
 
 ## Watch until it finishes
 
