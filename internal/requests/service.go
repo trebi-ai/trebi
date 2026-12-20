@@ -349,31 +349,6 @@ func (s *Service) UseApproval(ctx context.Context, runID, target string) (bool, 
 	return true, nil
 }
 
-// approvalForm is the first approved and unused form of the run for target,
-// in request and idx order. id is "" when the run has none.
-func (s *Service) approvalForm(ctx context.Context, runID, target string) (id string, idx int, err error) {
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT rf.request_id, rf.idx, rf.answer_json
-		FROM request_forms rf JOIN requests r ON r.id = rf.request_id
-		WHERE r.run_id=? AND r.source=? AND r.status=? AND rf.target=? AND rf.used_at IS NULL
-		ORDER BY rf.request_id, rf.idx`, runID, SourceOperation, string(StatusAnswered), target)
-	if err != nil {
-		return "", 0, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var rid, answer string
-		var n int
-		if err := rows.Scan(&rid, &n, &answer); err != nil {
-			return "", 0, err
-		}
-		var a FormAnswer
-		if json.Unmarshal([]byte(answer), &a) == nil && a.Decision == DecisionApprove {
-			return rid, n, nil
-		}
-	}
-	return "", 0, rows.Err()
-}
-
 // Dismiss closes a request with no answer. The run does not continue.
 func (s *Service) Dismiss(ctx context.Context, id, by string) (Request, error) {
 	r, err := s.Get(ctx, id)
@@ -420,6 +395,31 @@ FROM requests WHERE run_id=?`,
 // RunEnded implements runs.ParkGate. A request does not change when its run
 // ends: the answer resumes the session.
 func (*Service) RunEnded(context.Context, string, runs.Status) {}
+
+// approvalForm is the first approved and unused form of the run for target,
+// in request and idx order. id is "" when the run has none.
+func (s *Service) approvalForm(ctx context.Context, runID, target string) (id string, idx int, err error) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT rf.request_id, rf.idx, rf.answer_json
+		FROM request_forms rf JOIN requests r ON r.id = rf.request_id
+		WHERE r.run_id=? AND r.source=? AND r.status=? AND rf.target=? AND rf.used_at IS NULL
+		ORDER BY rf.request_id, rf.idx`, runID, SourceOperation, string(StatusAnswered), target)
+	if err != nil {
+		return "", 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rid, answer string
+		var n int
+		if err := rows.Scan(&rid, &n, &answer); err != nil {
+			return "", 0, err
+		}
+		var a FormAnswer
+		if json.Unmarshal([]byte(answer), &a) == nil && a.Decision == DecisionApprove {
+			return rid, n, nil
+		}
+	}
+	return "", 0, rows.Err()
+}
 
 func (s *Service) create(ctx context.Context, runID string, o CreateOpts) (Request, error) {
 	if !s.granted() {

@@ -356,6 +356,22 @@ func (o *Operations) Call(ctx context.Context, c CallOpts) (CallResult, error) {
 	return o.run(ctx, c.CallerKind(), r, op, argv, stdin, cmp.Or(c.MaxOutput, maxOpOutput))
 }
 
+// heldCall is the stored form of a held operation call.
+type heldCall struct {
+	Connection string         `json:"connection"`
+	Operation  string         `json:"operation"`
+	Input      map[string]any `json:"input,omitempty"`
+}
+
+// Register installs the sender of held operation calls on ob. A release is
+// the approval, so the sender skips the ask state. It runs the call once.
+func (o *Operations) Register(ob *outbox.Service) {
+	ob.Register(outbox.KindOperation, operationSender{o}, outbox.Policy{Base: time.Minute, Max: time.Minute, Attempts: 1})
+}
+
+// Sender returns the outbox sender of held operation calls.
+func (o *Operations) Sender() outbox.Sender { return operationSender{o} }
+
 // approvalCall is what the approval form of one call shows. A mime input
 // that does not decode gives a *MimeError.
 func (o *Operations) approvalCall(c CallOpts, r Resolved, op manifest.Operation) (ApprovalCall, error) {
@@ -377,22 +393,6 @@ func (o *Operations) approvalCall(c CallOpts, r Resolved, op manifest.Operation)
 	}
 	return view, nil
 }
-
-// heldCall is the stored form of a held operation call.
-type heldCall struct {
-	Connection string         `json:"connection"`
-	Operation  string         `json:"operation"`
-	Input      map[string]any `json:"input,omitempty"`
-}
-
-// Register installs the sender of held operation calls on ob. A release is
-// the approval, so the sender skips the ask state. It runs the call once.
-func (o *Operations) Register(ob *outbox.Service) {
-	ob.Register(outbox.KindOperation, operationSender{o}, outbox.Policy{Base: time.Minute, Max: time.Minute, Attempts: 1})
-}
-
-// Sender returns the outbox sender of held operation calls.
-func (o *Operations) Sender() outbox.Sender { return operationSender{o} }
 
 // checkRecipients runs the contact gate for an operation with a recipient.
 // A recipient that the input leaves out counts as one unknown target. The To,

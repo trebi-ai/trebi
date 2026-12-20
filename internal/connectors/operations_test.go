@@ -41,37 +41,6 @@ func (a *fakeAsker) Ask(_ context.Context, q connectors.ApprovalAsk) (string, er
 	return "req_1", nil
 }
 
-// askStack is a connection with one operation in state ask that takes the
-// text of a note on stdin.
-func askStack(t *testing.T, name string) (*connectors.Service, *connectors.Operations, *fakeAsker) {
-	t.Helper()
-	_, _, svc := openStack(t)
-	in := &manifest.InputSchema{Type: "object", Properties: map[string]manifest.InputField{"text": {Type: "string"}}}
-	e := inline(name, func(m *manifest.Manifest) {
-		m.Actions = &manifest.Actions{Operations: []manifest.Operation{
-			{Name: "note", Label: "Note", Default: manifest.OpAsk, Command: []string{"/bin/sh", "-c", "printf '{}'"}, Input: in},
-		}}
-	})
-	if _, err := svc.Create(context.Background(), e); err != nil {
-		t.Fatal(err)
-	}
-	ask := &fakeAsker{approved: map[string]bool{}}
-	return svc, connectors.NewOperations(svc, fakeKit{"run_1": {Connectors: []string{name}}}, ask, nil, nil), ask
-}
-
-// needsApproval calls an operation of a run and fails unless the call asks
-// for an approval.
-func needsApproval(t *testing.T, ops *connectors.Operations, name, op string, input map[string]any) {
-	t.Helper()
-	_, err := ops.Call(context.Background(), connectors.CallOpts{
-		Connection: name, Operation: op, RunID: "run_1", Agent: true, Input: input,
-	})
-	var ae *connectors.ApprovalError
-	if !errors.As(err, &ae) || ae.RequestID != "req_1" {
-		t.Fatalf("call %s: %v", op, err)
-	}
-}
-
 func TestGateTargetCoversStdin(t *testing.T) {
 	svc, ops, ask := askStack(t, "noter")
 	prefix := "operation:" + svc.IDOf("noter") + "/note/"
@@ -446,5 +415,36 @@ func TestHeldOperationJournal(t *testing.T) {
 	}
 	if n != 1 || dir != "out" || run != "run_1" || family != "agt_ellis" || ref != "ob_1" || text != "send to ana@example.com: See you at 9." {
 		t.Fatalf("rows = %d %s %s %s %s %q", n, dir, run, family, ref, text)
+	}
+}
+
+// askStack is a connection with one operation in state ask that takes the
+// text of a note on stdin.
+func askStack(t *testing.T, name string) (*connectors.Service, *connectors.Operations, *fakeAsker) {
+	t.Helper()
+	_, _, svc := openStack(t)
+	in := &manifest.InputSchema{Type: "object", Properties: map[string]manifest.InputField{"text": {Type: "string"}}}
+	e := inline(name, func(m *manifest.Manifest) {
+		m.Actions = &manifest.Actions{Operations: []manifest.Operation{
+			{Name: "note", Label: "Note", Default: manifest.OpAsk, Command: []string{"/bin/sh", "-c", "printf '{}'"}, Input: in},
+		}}
+	})
+	if _, err := svc.Create(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	ask := &fakeAsker{approved: map[string]bool{}}
+	return svc, connectors.NewOperations(svc, fakeKit{"run_1": {Connectors: []string{name}}}, ask, nil, nil), ask
+}
+
+// needsApproval calls an operation of a run and fails unless the call asks
+// for an approval.
+func needsApproval(t *testing.T, ops *connectors.Operations, name, op string, input map[string]any) {
+	t.Helper()
+	_, err := ops.Call(context.Background(), connectors.CallOpts{
+		Connection: name, Operation: op, RunID: "run_1", Agent: true, Input: input,
+	})
+	var ae *connectors.ApprovalError
+	if !errors.As(err, &ae) || ae.RequestID != "req_1" {
+		t.Fatalf("call %s: %v", op, err)
 	}
 }

@@ -459,14 +459,6 @@ func TestPromptHintFollowsPlan(t *testing.T) {
 // confirm is one confirm form.
 func confirm(title string) FormOpts { return FormOpts{Type: TypeConfirm, Title: title} }
 
-// approvalForm is one form that approves a call of an operation. sends is
-// true when the call messages people.
-func approvalForm(target string, sends bool) FormOpts {
-	return FormOpts{Type: TypeConfirm, Title: "Send a reply from Gmail?", Target: target,
-		Payload: Payload{Operation: &Call{Connection: "gmail", Operation: "reply_send", Sends: sends}},
-		Allow:   []Decision{DecisionApprove, DecisionReject}}
-}
-
 // askOperation opens an approval request of source operation for the run.
 func (h *harness) askOperation(t *testing.T, runID string, forms ...FormOpts) Request {
 	t.Helper()
@@ -648,4 +640,12 @@ func TestRequestRunEvents(t *testing.T) {
 	if want := []string{"pending/1", "pending/2", "answered/2"}; !slices.Equal(got, want) {
 		t.Fatalf("events %v, want %v", got, want)
 	}
+}
+
+// approvalForm is one form that approves a call of an operation. sends is
+// true when the call messages people.
+func approvalForm(target string, sends bool) FormOpts {
+	return FormOpts{Type: TypeConfirm, Title: "Send a reply from Gmail?", Target: target,
+		Payload: Payload{Operation: &Call{Connection: "gmail", Operation: "reply_send", Sends: sends}},
+		Allow:   []Decision{DecisionApprove, DecisionReject}}
 }
