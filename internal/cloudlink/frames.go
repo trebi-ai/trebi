@@ -58,14 +58,16 @@ type CapabilityItem struct {
 }
 
 // Alert is notification text plus the daemon-minted message id.
-// Summary is not a run log.
+// Summary is not a run log. Clients limits the push to the phones with
+// these cloud client ids. An absent list reaches every phone of the machine.
 type Alert struct {
-	V         int    `json:"v"`
-	Type      string `json:"type"`
-	Cursor    string `json:"cursor"`
-	Kind      string `json:"kind"`
-	Summary   string `json:"summary"`
-	MessageID string `json:"message_id"`
+	V         int      `json:"v"`
+	Type      string   `json:"type"`
+	Cursor    string   `json:"cursor"`
+	Kind      string   `json:"kind"`
+	Summary   string   `json:"summary"`
+	MessageID string   `json:"message_id"`
+	Clients   []string `json:"clients,omitempty"`
 }
 
 // Ack deletes the ingress buffer through the named id.

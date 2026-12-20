@@ -69,6 +69,12 @@ func TestContractFixtures(t *testing.T) {
 	if reqAlert.Kind != "request" || reqAlert.MessageID == "" {
 		t.Errorf("alert request = %+v", reqAlert)
 	}
+	var clientAlert Alert
+	mustDecodeStrict(t, dir, "alert-clients.v1.json", &clientAlert)
+	if clientAlert.V != ContractV || clientAlert.Type != "alert" || clientAlert.Kind != "request" || clientAlert.MessageID == "" ||
+		len(clientAlert.Clients) != 2 || clientAlert.Clients[0] != "01JA2B3C4D5E6F7G8H9J0K1CLT" {
+		t.Errorf("alert with clients = %+v", clientAlert)
+	}
 	var claimReq ClaimMintRequest
 	mustDecodeStrict(t, dir, "claim-mint-request.v1.json", &claimReq)
 	if claimReq.Uses != 1 || claimReq.TTLSeconds != 600 {
@@ -292,7 +298,7 @@ func TestContractFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	for _, needle := range []string{"workspace-move-request.v1.json", "workspace-move-response.v1.json", "workspace-move-error.v1.json", "X-Trebi-Device", "X-Trebi-Signature", "webhook-ingress.v1.json", "hook-handshake.v1.json", "hook-mint-request.v1.json", "ingress-message.v1.json", "mcp-request.v1.json", "mcp-response.v1.json", "login-return.v1.json", "login-result.v1.json", "relay-open.v1.json", "relay-close.v1.json", "client-revoked.v1.json", "claim-mint-request.v1.json", "phone-api.v1.json", "machines-response.v1.json", "workspace-index-request.v1.json", "machine-limit-error.v1.json", "time_zone", "4409", "4410", "share-call.v1.json", "share-result.v1.json", "share-request.v1.json", "share-record.v1.json", "share-missing-error.v1.json", "share-blobs-check-request.v1.json", "share-blobs-check-response.v1.json", "share-runtime-request.v1.json", "share-runtime-response.v1.json", "share-session.v1.json", "share-auth.v1.json", "share-password-request.v1.json", "share-password-record.v1.json", "share-saved-session.v1.json", "/v1/shares/passwords", "in_use", "unknown_password", "X-Robots-Tag", "runtime_unverified", "hosted_shares", "never decodes, logs, or stores"} {
+	for _, needle := range []string{"workspace-move-request.v1.json", "workspace-move-response.v1.json", "workspace-move-error.v1.json", "X-Trebi-Device", "X-Trebi-Signature", "webhook-ingress.v1.json", "hook-handshake.v1.json", "hook-mint-request.v1.json", "ingress-message.v1.json", "mcp-request.v1.json", "mcp-response.v1.json", "login-return.v1.json", "login-result.v1.json", "relay-open.v1.json", "relay-close.v1.json", "client-revoked.v1.json", "claim-mint-request.v1.json", "phone-api.v1.json", "machines-response.v1.json", "workspace-index-request.v1.json", "machine-limit-error.v1.json", "time_zone", "4409", "4410", "share-call.v1.json", "share-result.v1.json", "share-request.v1.json", "share-record.v1.json", "share-missing-error.v1.json", "share-blobs-check-request.v1.json", "share-blobs-check-response.v1.json", "share-runtime-request.v1.json", "share-runtime-response.v1.json", "share-session.v1.json", "share-auth.v1.json", "share-password-request.v1.json", "share-password-record.v1.json", "share-saved-session.v1.json", "/v1/shares/passwords", "in_use", "unknown_password", "X-Robots-Tag", "runtime_unverified", "hosted_shares", "never decodes, logs, or stores", "alert-clients.v1.json", "alert-request.v1.json"} {
 		if !strings.Contains(text, needle) {
 			t.Errorf("CONTRACT.md missing %s", needle)
 		}
@@ -348,6 +354,8 @@ func TestDecodeFrameRoundTrip(t *testing.T) {
 	mustDecode(t, dir, "client-revoked.v1.json", &revoked)
 	var reqAlert Alert
 	mustDecode(t, dir, "alert-request.v1.json", &reqAlert)
+	var clientAlert Alert
+	mustDecode(t, dir, "alert-clients.v1.json", &clientAlert)
 	var lret LoginReturn
 	mustDecode(t, dir, "login-return.v1.json", &lret)
 	var lres LoginResult
@@ -372,6 +380,7 @@ func TestDecodeFrameRoundTrip(t *testing.T) {
 		{"relay_close", "relay_close", closed},
 		{"client_revoked", "client_revoked", revoked},
 		{"alert/request", "alert", reqAlert},
+		{"alert/clients", "alert", clientAlert},
 		{"hello_ok", "hello_ok", ok},
 		{"entitlement", "entitlement", ent},
 		{"mcp_request", "mcp_request", mreq},

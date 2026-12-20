@@ -31,7 +31,7 @@ A network can block the Cloudflare IPs of `trebi.ai` and leave the `workers.dev`
 |---|---|---|
 | `hello` | `hello.v1.json` | `v`, `type`, `caps` |
 | `heartbeat` | `heartbeat.v1.json` | `v`, `type`, `capabilities` |
-| `alert` | `alert.v1.json` | `v`, `type`, `cursor`, `kind`, `summary`, `message_id` |
+| `alert` | `alert.v1.json`, `alert-request.v1.json`, `alert-clients.v1.json` | `v`, `type`, `cursor`, `kind`, `summary`, `message_id`, `clients` |
 | `ack` | `ack.v1.json` | `v`, `type`, `id` |
 | `relay_frame` | `relay-frame.v1.json` | `v`, `type`, `sid`, `bytes` |
 | `relay_close` | `relay-close.v1.json` | `v`, `type`, `sid`, `reason` |
@@ -41,7 +41,7 @@ A network can block the Cloudflare IPs of `trebi.ai` and leave the `workers.dev`
 
 `heartbeat.capabilities` is optional. The daemon sends it on the first heartbeat of a socket and again only when the summary changes. It has `os`, `arch`, `version`, `time_zone`, `harnesses`, and `connectors`. `time_zone` is optional. It is the IANA name of the time zone of the machine, for example `America/Sao_Paulo`. The cloud uses it for the times in alert mail. When it is absent or not valid, the cloud uses UTC. Each harness or connector item has `name`, `state`, and an optional `version`; a connector item also has `type`. A state is `ready`, `missing`, `not_installed`, `off`, `logged_out`, `error`, or `unknown`. The summary has names and states only, never a secret. The cloud keeps the last summary for the roster (see "Machines"). It drops unknown fields, items with a bad name or state, and each value that looks like a secret. It drops a summary of more than 16 KiB.
 
-`hello.caps` is optional. An absent or empty list means no remote MCP and no phone access. The cap `mcp` turns on remote MCP. The cap `mobile` turns on phone access. The cap `shares` turns on live calls of hosted shares. `alert.summary` is notification text, not a run log. `alert.kind` is `approval` or `request` (`alert-request.v1.json`). The cloud sends a push for both kinds. `message_id` is the inbox item id. The daemon stores the item before it sends the frame. The push opens `/inbox/<message_id>` in the app. `ack.id` is the ingress id. See "Relay" for `relay_frame` and `relay_close`.
+`hello.caps` is optional. An absent or empty list means no remote MCP and no phone access. The cap `mcp` turns on remote MCP. The cap `mobile` turns on phone access. The cap `shares` turns on live calls of hosted shares. `alert.summary` is notification text, not a run log. `alert.kind` is `approval` or `request` (`alert-request.v1.json`). The cloud sends a push for both kinds. `message_id` is the inbox item id. The daemon stores the item before it sends the frame. The push opens `/inbox/<message_id>` in the app. `clients` is optional (`alert-clients.v1.json`): when it is present, the cloud pushes only to the phones with these client ids, the people of the item. An absent list reaches each phone of the machine. A daemon that names people sends `clients` on each alert frame, also with one id. `ack.id` is the ingress id. See "Relay" for `relay_frame` and `relay_close`.
 
 ## Socket frames, cloud to daemon
 
