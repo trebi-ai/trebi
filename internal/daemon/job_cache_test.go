@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -15,7 +15,7 @@ import (
 // parse, although the job file keeps its hash.
 func TestParseJobCacheTemplateRev(t *testing.T) {
 	ctx := t.Context()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "d.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "d.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestParseJobCacheTemplateRev(t *testing.T) {
 // the new template job to a linked agent and unlinks a dropped job.
 func TestWatchTemplateEditReachesJob(t *testing.T) {
 	ctx := t.Context()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "d.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "d.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

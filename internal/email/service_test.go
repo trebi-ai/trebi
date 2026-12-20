@@ -18,6 +18,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 // The cloud plan gates hosted mail at transport selection, so the
@@ -948,7 +949,7 @@ func busCount(t *testing.T, st *store.Store, topic string) int {
 
 func openEmailStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "a.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "a.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

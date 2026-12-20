@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 func TestStampFlipOnly(t *testing.T) {
@@ -61,7 +62,7 @@ func TestLocalOnlyDetails(t *testing.T) {
 
 func openStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/templates"
 	"github.com/trebi-ai/trebi/internal/waittest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -41,7 +42,7 @@ func TestAgentKitFindings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agentDir, "AGENT.md"), []byte(md), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +78,7 @@ func TestAgentKitFindingsOneConn(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agentDir, "AGENT.md"), []byte(md), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +117,7 @@ func TestSkillDoctorSkipsArchived(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agentDir, "AGENT.md"), []byte(md), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +183,7 @@ func TestDoctorUsesSharedSkillCache(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(agentDir, "AGENT.md"), []byte(md), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +475,7 @@ func kitStore(t *testing.T, conns []string, kitConnectors string) *store.Store {
 	if err := os.WriteFile(filepath.Join(agentDir, "AGENT.md"), []byte(md), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,7 +523,7 @@ func writeJob(t *testing.T, st *store.Store, dir, name, kind, owner, md string) 
 }
 
 func TestStateRetiredFinding(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -552,7 +553,7 @@ func TestStateRetiredFinding(t *testing.T) {
 }
 
 func TestDuplicateIDFinding(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,7 +576,7 @@ func TestAgentTeamUnknownFinding(t *testing.T) {
 	home.SetBase(t.TempDir())
 	t.Cleanup(func() { home.SetBase("") })
 	dir := t.TempDir()
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +637,7 @@ func TestConnectorScopeFindings(t *testing.T) {
 }
 
 func TestAlertChannelFindings(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -861,7 +862,7 @@ func TestDoctorTemplateFindings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -893,7 +894,7 @@ func TestDoctorTemplatePackages(t *testing.T) {
 	home.SetBase(t.TempDir())
 	t.Cleanup(func() { home.SetBase("") })
 	dir := t.TempDir()
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -956,7 +957,7 @@ func TestDoctorTemplatePackages(t *testing.T) {
 func TestDoctorTemplateLinkUnreachable(t *testing.T) {
 	home.SetBase(t.TempDir())
 	t.Cleanup(func() { home.SetBase("") })
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

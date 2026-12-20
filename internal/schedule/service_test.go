@@ -9,11 +9,12 @@ import (
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/schedule"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 func TestRecomputeAndClaim(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "s.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +60,7 @@ hi
 
 func TestRecomputePreservesDueTimes(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "s.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +117,7 @@ func TestDefaultTimeZone(t *testing.T) {
 	from := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	zone := "Europe/Berlin"
 	open := func() (*store.Store, *schedule.Service) {
-		st, err := store.OpenPath(filepath.Join(t.TempDir(), "s.db"))
+		st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "s.db"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +167,7 @@ func TestDefaultTimeZone(t *testing.T) {
 
 func TestExplicitTimeZoneIgnoresDefault(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "s.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +285,7 @@ func TestClaimDueSkipsArchivedJobAndOwner(t *testing.T) {
 
 func archiveSchedEnv(t *testing.T) (*schedule.Service, *store.Store, *job.Job) {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "s.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +309,7 @@ func scheduleCount(t *testing.T, st *store.Store) int {
 
 func TestSetDatasets(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "s.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

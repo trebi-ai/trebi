@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 // PNG is the smallest valid PNG header the type check accepts.
@@ -112,7 +112,7 @@ func TestInline(t *testing.T) {
 func newStore(t *testing.T, maxBytes int64) *Store {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

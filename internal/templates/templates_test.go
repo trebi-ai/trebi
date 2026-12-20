@@ -24,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/registry"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 type fakeRoots map[string]string
@@ -695,7 +696,7 @@ func newEnv(t *testing.T) *env {
 	t.Helper()
 	home.SetBase(t.TempDir())
 	t.Cleanup(func() { home.SetBase("") })
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

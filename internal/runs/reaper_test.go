@@ -17,6 +17,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/pricing"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -73,7 +74,7 @@ func cliReaperFixture(t *testing.T, opts CreateOpts) (*Service, *Run, *cliRun) {
 	t.Setenv("TREBI_HOME", dir)
 	t.Cleanup(func() { home.SetBase("") })
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +196,7 @@ func TestReaperMaxDuration(t *testing.T) {
 	home.SetBase(dir)
 	t.Cleanup(func() { home.SetBase("") })
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +335,7 @@ func TestReaperWithInterval(t *testing.T) {
 	home.SetBase(dir)
 	t.Cleanup(func() { home.SetBase("") })
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +425,7 @@ func TestFakeHarnessSentinelViaCreateAndLaunch(t *testing.T) {
 	t.Cleanup(func() { home.SetBase("") })
 	_ = os.Setenv("TREBI_HOME", dir)
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,7 +453,7 @@ func TestFakeHarnessSentinelViaCreateAndLaunch(t *testing.T) {
 
 func TestPendingPromptRoundtrip(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,7 +484,7 @@ func TestCapturePaneLogStampsCaptures(t *testing.T) {
 	if err := home.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +578,7 @@ func TestIdleWithOpenRequestParks(t *testing.T) {
 	home.SetBase(dir)
 	t.Setenv("TREBI_HOME", dir)
 	t.Cleanup(func() { home.SetBase("") })
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -608,7 +609,7 @@ func TestReaperPerTurnLimit(t *testing.T) {
 	home.SetBase(dir)
 	t.Cleanup(func() { home.SetBase("") })
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -720,7 +721,7 @@ func reaperMemoryFixture(t *testing.T, opts CreateOpts) (*Service, *store.Store,
 	home.SetBase(dir)
 	t.Cleanup(func() { home.SetBase("") })
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -779,7 +780,7 @@ func startGatedFake(t *testing.T, co CreateOpts) *gatedFake {
 	t.Setenv("TREBI_HOME", dir)
 	t.Cleanup(func() { home.SetBase("") })
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -803,7 +804,7 @@ func startGatedFake(t *testing.T, co CreateOpts) *gatedFake {
 }
 
 func TestReaperSweepPrunesEndedRuns(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -830,7 +831,7 @@ func TestPaneLogRedacts(t *testing.T) {
 	if err := home.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

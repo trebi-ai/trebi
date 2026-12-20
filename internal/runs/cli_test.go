@@ -26,6 +26,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -59,7 +60,7 @@ func cliFixture(t *testing.T, drv agentwire.Driver) (*runs.Service, *store.Store
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	st, err := store.OpenPath(filepath.Join(dir, "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

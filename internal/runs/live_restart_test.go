@@ -21,7 +21,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/runs"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 // Live restart (scripts/test.resume.sh --restart): a real daemon stops in the
@@ -258,7 +258,7 @@ func (d *liveDaemon) stop() {
 	if b, err := os.ReadFile(filepath.Join(d.home, "daemon.out")); err == nil {
 		d.t.Logf("daemon log tail:\n%s", tail(string(b), 40))
 	}
-	st, err := store.OpenPath(filepath.Join(d.home, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(d.home, "trebi.db"))
 	if err != nil {
 		return
 	}
@@ -316,7 +316,7 @@ func (d *liveDaemon) run(id string) *runs.Run {
 // runOffline reads the run from the store while the daemon is down.
 func (d *liveDaemon) runOffline(id string) *runs.Run {
 	d.t.Helper()
-	st, err := store.OpenPath(filepath.Join(d.home, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(d.home, "trebi.db"))
 	if err != nil {
 		d.t.Fatal(err)
 	}

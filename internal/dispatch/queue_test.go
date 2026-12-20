@@ -15,11 +15,12 @@ import (
 	"github.com/oklog/ulid/v2"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 func TestEnqueueClaimDone(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "q.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "q.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +406,7 @@ func TestLaunchRequestRoundTrip(t *testing.T) {
 
 func openTestStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "q.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "q.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +626,7 @@ func TestBatchLaneKey(t *testing.T) {
 
 func TestClaimNextWakesStream(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "q.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "q.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

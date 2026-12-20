@@ -20,6 +20,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -758,7 +759,7 @@ func TestRemoveNotFound(t *testing.T) {
 
 func openTest(t *testing.T) *store.Store {
 	t.Helper()
-	s, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	s, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

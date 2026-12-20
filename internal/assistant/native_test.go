@@ -16,6 +16,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -100,7 +101,7 @@ func nativeTestRT(t *testing.T, cfg config.NativeConfig) (*agentwire.Runtime, *S
 	t.Cleanup(func() { home.SetBase("") })
 	t.Setenv("TREBI_TEST_KEY", "sk-test")
 
-	st, err := store.OpenPath(filepath.Join(base, "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(base, "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

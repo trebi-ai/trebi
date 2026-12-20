@@ -22,6 +22,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -797,7 +798,7 @@ func newFakeCont(live ...string) *fakeCont {
 
 func openStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,7 +16,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/secrets"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 // fakeProvider is a connector source in memory.
@@ -704,7 +704,7 @@ func env(kv ...string) map[string]string {
 
 func newService(t *testing.T, p Provider) (*Service, *clock) {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

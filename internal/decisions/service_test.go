@@ -18,6 +18,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/decisions/policies"
 	"github.com/trebi-ai/trebi/internal/pricing"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 func TestDecideDeliverAndHold(t *testing.T) {
@@ -396,7 +397,7 @@ func replace(s decisionstest.Step, id, value string) decisionstest.Step {
 
 func newService(t *testing.T, cfg config.DecisionsConfig, fake *decisionstest.Fake) (*decisions.Service, *store.Store) {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

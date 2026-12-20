@@ -7,12 +7,12 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/runs"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 func TestActorForTokenAndTerminalExpiry(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "actor.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "actor.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

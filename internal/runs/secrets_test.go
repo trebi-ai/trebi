@@ -12,7 +12,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/secrets"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 // fakeExpander maps each "secret:NAME" value to vals[NAME]. A locked expander
@@ -129,7 +129,7 @@ func TestRunLogRedacts(t *testing.T) {
 
 func TestRebuildRedactorsAfterRestart(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func (f *forgetExpander) ForgetRun(id string) {
 
 func TestRebuildRedactorsIncludesUse(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func secretLaunch(dir, cmd string) runs.LaunchOpts {
 
 func secretStack(t *testing.T) *runs.Service {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

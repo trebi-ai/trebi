@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -24,7 +24,7 @@ func (r *recordedBudgetAlert) BudgetExceeded(_ context.Context, ws, agent string
 func TestBudgetGateWithoutBudgetDoesNotQueryOrAlert(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	st, err := store.OpenPath(filepath.Join(dir, "db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestBudgetGateWithoutBudgetDoesNotQueryOrAlert(t *testing.T) {
 func TestBudgetGateExceedsAndAlerts(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	st, err := store.OpenPath(filepath.Join(dir, "db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/schedule"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 func TestFiresInWindow(t *testing.T) {
@@ -128,7 +129,7 @@ func TestFiresPerRowCap(t *testing.T) {
 
 func firesEnv(t *testing.T) (*schedule.Service, *store.Store) {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "s.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/journal"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 // fakeClock is a RunClock for tests.
@@ -385,7 +385,7 @@ func TestFTSFollowsWrites(t *testing.T) {
 
 func newTestStore(t *testing.T, limits Limits, clock RunClock) (*Store, *sql.DB, *testClock) {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,7 +423,7 @@ AND NOT EXISTS (SELECT 1 FROM state_rows r WHERE r.rowid = f.rowid)`).Scan(&stal
 // that names the keys. An unchanged Put and Sweep write none.
 func TestStateWriteJournal(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,7 +14,7 @@ import (
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -115,7 +115,7 @@ func TestCLIRunModel(t *testing.T) {
 		t.Fatal("no result must give no usage")
 	}
 
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func (h *startingHost) Stop(_ context.Context, id string) error {
 
 // While the visor starts, the cleanup of old run sessions tries again.
 func TestStaleSessionsRetry(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestRecoverWaitsForVisor(t *testing.T) {
 		{"the visor stays down", 1000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+			st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -19,6 +19,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -290,7 +291,7 @@ func openStack(t *testing.T) (*store.Store, *connectors.Service) {
 	home.SetBase(dir)
 	t.Setenv("TREBI_HOME", dir)
 	t.Cleanup(func() { home.SetBase("") })
-	st, err := store.OpenPath(filepath.Join(dir, "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

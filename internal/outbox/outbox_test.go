@@ -14,6 +14,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -960,7 +961,7 @@ func rowFrames(t *testing.T, st *store.Store, id string) []string {
 
 func newService(t *testing.T, snd outbox.Sender) (*outbox.Service, *store.Store) {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "o.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "o.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

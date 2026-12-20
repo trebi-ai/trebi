@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -162,7 +162,7 @@ func layoutArtifact(t *testing.T, art *artifacts.Service, wsID, agentID string) 
 func layoutFixture(t *testing.T) (*workspaces.Service, *artifacts.Service, string, string) {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.OpenPath(filepath.Join(dir, "w.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "w.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

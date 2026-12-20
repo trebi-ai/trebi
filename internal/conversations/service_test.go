@@ -22,6 +22,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
@@ -247,7 +248,7 @@ func TestAskCreatesAndReusesTheChannelConversation(t *testing.T) {
 
 func testSvc(t *testing.T) *conversations.Service {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "c.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "c.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -940,7 +941,7 @@ type peopleOf interface {
 
 func newAudFixtureOf(t *testing.T, people peopleOf) audFixture {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "c.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "c.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

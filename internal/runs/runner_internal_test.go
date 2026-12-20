@@ -14,7 +14,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/secrets"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -184,7 +184,7 @@ func TestHarnessVariantLaunch(t *testing.T) {
 	if opts.Env["CODEX_SERVICE_KEY"] != serviceRef {
 		t.Fatal("the env does not hold the reference of the service key as written")
 	}
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestHarnessVariantLaunch(t *testing.T) {
 }
 
 func TestAddEventRedacts(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestAddEventRedacts(t *testing.T) {
 }
 
 func TestClipRedactsBeforeCut(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func (v valueExpander) Expand(_ context.Context, env map[string]string, _ secret
 }
 
 func TestRedactorOutlivesTurnThenDrops(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +274,7 @@ func TestRedactorOutlivesTurnThenDrops(t *testing.T) {
 }
 
 func TestFailedLaunchReleasesSecrets(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

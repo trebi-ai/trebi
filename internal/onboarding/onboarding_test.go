@@ -10,6 +10,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/hometest"
 	"github.com/trebi-ai/trebi/internal/onboarding"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 func TestMain(m *testing.M) { hometest.Main(m) }
@@ -137,7 +138,7 @@ func TestUpdateEmitsBus(t *testing.T) {
 
 func openTest(t *testing.T) *store.Store {
 	t.Helper()
-	s, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	s, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

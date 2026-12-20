@@ -19,7 +19,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/runs"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 // Live resume (scripts/test.resume.sh): each real harness keeps its context
@@ -96,7 +96,7 @@ func liveResume(t *testing.T, name, runtime string) {
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("tools:\n  "+name+":\n    enabled: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

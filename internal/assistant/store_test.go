@@ -9,11 +9,12 @@ import (
 	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 func TestStoreRecordAndEventsRoundTrip(t *testing.T) {
 	base := t.TempDir()
-	s, err := store.OpenPath(filepath.Join(base, "t.db"))
+	s, err := storetest.OpenPath(filepath.Join(base, "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +110,7 @@ func TestStoreRecordAndEventsRoundTrip(t *testing.T) {
 func storeAssistant(s *store.Store) *assistant.Store { return assistant.NewStore(s) }
 
 func TestStoreUpdateWakesStream(t *testing.T) {
-	s, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	s, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +136,7 @@ func TestStoreUpdateWakesStream(t *testing.T) {
 }
 
 func TestConversationRedactsHarnessKey(t *testing.T) {
-	s, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	s, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

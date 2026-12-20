@@ -19,6 +19,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/pricing"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 // TestTerminateLogsRunFinish pins the ops record that the run's Log tab shows:
@@ -29,7 +30,7 @@ func TestTerminateLogsRunFinish(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +66,7 @@ func TestTerminateLogsRunFinish(t *testing.T) {
 // still reopens as its next turn.
 func TestResumeRefusesSuccessfulRun(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +120,7 @@ func TestResumeRefusesSuccessfulRun(t *testing.T) {
 // session.state (which has its own topic) do not.
 func TestAddEventPublishesRunEvent(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func TestAddEventPublishesRunEvent(t *testing.T) {
 // so far while still streaming), not one row per delta chunk.
 func TestTimelineCoalescesAssistantDeltas(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +233,7 @@ func TestTimelineCoalescesAssistantDeltas(t *testing.T) {
 // single point at the call's position.
 func TestTimelineCoalescesToolCalls(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +291,7 @@ func TestTimelineCoalescesToolCalls(t *testing.T) {
 // harness.backup_used event.
 func TestCreateBackupFor(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +340,7 @@ func TestRunJSONOmitsEmptyBackupFor(t *testing.T) {
 
 func TestCreateTerminateTimeline(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +406,7 @@ func TestCreateTerminateTimeline(t *testing.T) {
 
 func TestQueueIDIdempotency(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +431,7 @@ func TestQueueIDIdempotency(t *testing.T) {
 // TestTerminateClosesAgentSegmentAndIsIdempotent covers D10: Terminate closes
 // every open segment, and a second Terminate is a no-op.
 func TestTerminateClosesAgentSegmentAndIsIdempotent(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -478,7 +479,7 @@ func TestTerminateClosesAgentSegmentAndIsIdempotent(t *testing.T) {
 // verdict without touching status/end_reason, StatusByJob reads the outcome,
 // and Clear restores the machine record.
 func TestMarkOutcomeOverridesMachineStatus(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -594,7 +595,7 @@ func TestMarkOutcomeOverridesMachineStatus(t *testing.T) {
 
 // TestResumeCap errors when the chain hits MaxResumeAttempts.
 func TestResumeCap(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,7 +628,7 @@ func TestResumeCap(t *testing.T) {
 // TestSetSessionStateUnchangedNoBusSpam proves a repeated identical state
 // appends no extra session.state bus row and opens no extra segment.
 func TestSetSessionStateUnchangedNoBusSpam(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -663,7 +664,7 @@ func TestSetSessionStateUnchangedNoBusSpam(t *testing.T) {
 
 func TestListHarnessAndModelFilters(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -719,7 +720,7 @@ func TestListHarnessAndModelFilters(t *testing.T) {
 
 func TestDecideApprovalAtomicWithBus(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -763,7 +764,7 @@ func TestDecideApprovalAtomicWithBus(t *testing.T) {
 
 func TestOpenApprovalThenDecide(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -820,7 +821,7 @@ func TestOpenApprovalThenDecide(t *testing.T) {
 // sweep closes the rows that an earlier build left.
 func TestApprovalsCloseWithTheTurn(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -887,7 +888,7 @@ func TestApprovalsCloseWithTheTurn(t *testing.T) {
 
 func TestWaitFor(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -930,7 +931,7 @@ func TestWaitFor(t *testing.T) {
 
 func TestStatsRangeAndMTD(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -984,7 +985,7 @@ func TestStatsRangeAndMTD(t *testing.T) {
 // to tokens_billed plus tokens_cached, and the day rows sum to the totals.
 func TestStatsTokenSplit(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1145,7 +1146,7 @@ func (g *gateStub) RunEnded(_ context.Context, _ string, st runs.Status) {
 // open request parks; a failure stays a failure. RunEnded fires once.
 func TestTerminateParksWithOpenRequest(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1197,7 +1198,7 @@ func TestTerminateParksWithOpenRequest(t *testing.T) {
 // TestUnparkCompletesParkedRun pins the dismiss path.
 func TestUnparkCompletesParkedRun(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1580,7 +1581,7 @@ func TestListForTurnWatchSelectsOwner(t *testing.T) {
 
 func openTurnSvc(t *testing.T) (*runs.Service, *store.Store, context.Context) {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1635,7 +1636,7 @@ func (r *resumeStub) Fresh(_ context.Context, _ string, o runs.ResumeOpts) (*run
 // an agent reply resumes once, after both, with both parts in time order.
 func TestParkerResumesOnce(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1792,7 +1793,7 @@ func TestRestartGateNoFresh(t *testing.T) {
 // and a reported model replaces it.
 func TestRunModel(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1924,7 +1925,7 @@ func BenchmarkJobActivityOwners(b *testing.B) {
 // 150 jobs, and up to 3 turns per run. It returns the start of the window.
 func benchStore(b *testing.B) (*runs.Service, context.Context, time.Time) {
 	b.Helper()
-	st, err := store.OpenPath(filepath.Join(b.TempDir(), "bench.db"))
+	st, err := storetest.OpenPath(filepath.Join(b.TempDir(), "bench.db"))
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -1970,7 +1971,7 @@ func benchStore(b *testing.B) (*runs.Service, context.Context, time.Time) {
 }
 
 func TestTerminateTurnWakesStream(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2191,7 +2192,7 @@ func viewerSvc(t *testing.T) (*runs.Service, *audience.Service, *roomViewers) {
 // run writes one.
 func TestTerminateTurnJournalsRunEnd(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

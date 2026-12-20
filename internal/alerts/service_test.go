@@ -30,6 +30,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/visor"
 	"github.com/trebi-ai/trebi/internal/waittest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -1366,7 +1367,7 @@ func (w *sendWorker) sent() []email.SendRequest {
 
 func openAlertsStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "a.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "a.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

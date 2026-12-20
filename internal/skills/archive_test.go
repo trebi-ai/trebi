@@ -14,6 +14,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 // fakeOwners serves one workspace, one agent, and one job from temp folders.
@@ -382,7 +383,7 @@ func newArchiveEnv(t *testing.T) archiveEnv {
 	dir := t.TempDir()
 	home.SetBase(dir)
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +488,7 @@ func newTemplateEnv(t *testing.T) archiveEnv {
 	dir := t.TempDir()
 	home.SetBase(dir)
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,7 +19,7 @@ import (
 // TestEveryTableHasAMoveRule fails when a new table is neither moved nor
 // skipped with a reason. Add the table to tables or skipped.
 func TestEveryTableHasAMoveRule(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

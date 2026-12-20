@@ -11,6 +11,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/proposals"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -31,7 +32,7 @@ func (f *fakeRuns) SendLive(_ context.Context, _ string, text string) error {
 func newTestService(t *testing.T) (*proposals.Service, *workspaces.Workspace, *fakeBus, *fakeRuns, string) {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.OpenPath(filepath.Join(dir, "test.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

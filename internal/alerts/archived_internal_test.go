@@ -10,6 +10,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 func TestDoctorSkipsArchivedJobs(t *testing.T) {
@@ -51,7 +52,7 @@ func archivedStore(t *testing.T) (*store.Store, string) {
 	home.SetBase(t.TempDir())
 	t.Cleanup(func() { home.SetBase("") })
 	dir := t.TempDir()
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,7 +10,7 @@ import (
 	"github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/config"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -94,7 +94,7 @@ func (f fixedSkills) SkillNames(context.Context) ([]string, error) {
 }
 
 func TestWorkspaceOverrideIfMatchConflict(t *testing.T) {
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "s.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestWorkspaceOverrideIfMatchConflict(t *testing.T) {
 func TestNativeDetectReportsKeyState(t *testing.T) {
 	t.Setenv("TREBI_TEST_NATIVE_KEY", "")
 	cfg := config.NativeConfig{Model: "claude-sonnet-5", APIKeyEnv: "TREBI_TEST_NATIVE_KEY"}
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "s.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

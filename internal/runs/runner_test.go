@@ -13,7 +13,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/folderenv"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/runs"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/uploads"
 )
 
@@ -23,7 +23,7 @@ func TestFailBeforeLaunch(t *testing.T) {
 	t.Setenv("TREBI_HOME", dir)
 	t.Cleanup(func() { home.SetBase("") })
 
-	st, err := store.OpenPath(filepath.Join(dir, "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestFailBeforeLaunch(t *testing.T) {
 
 func TestFakeHarnessSentinel(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestFakeHarnessSentinel(t *testing.T) {
 
 func TestFakeHarnessGetsRunToken(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestFakeHarnessGetsRunToken(t *testing.T) {
 
 func TestFakeHarnessFailure(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestFakeHarnessFailure(t *testing.T) {
 // which is how a stalled run gets reported as a success.
 func TestSendMessageRejectsSentinel(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestMessageThenAnswer(t *testing.T) {
 func TestFakeHarnessWritesRunLog(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("TREBI_HOME", home)
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +342,7 @@ func TestFakeHarnessWritesRunLog(t *testing.T) {
 // the run launched in. The run row is the only place that survives to hold it.
 func TestLaunchPersistsWorkingDir(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +389,7 @@ func (c *stubComposer) ComposeWakePrompt(_ context.Context, scope runs.WakeScope
 
 func TestWakeComposeShapesPrompt(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +403,7 @@ func TestWakeComposeShapesPrompt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			subSt, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+			subSt, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -451,7 +451,7 @@ func TestWakeFallbacks(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+			st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -480,7 +480,7 @@ func TestWakeFallbacks(t *testing.T) {
 // A set Prompt wins: the composer must not run.
 func TestWakePromptWins(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -511,7 +511,7 @@ func TestRequestHintOnJobLaunch(t *testing.T) {
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			t.Parallel()
-			st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+			st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -547,7 +547,7 @@ func wakeLaunchOpts(t *testing.T, kind, job string, wake *runs.WakeOpts) runs.La
 // run to resume from.
 func parkedChain(t *testing.T, fake string) (*runs.Service, *runs.Run, string) {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -652,7 +652,7 @@ func TestFolderEnvRecord(t *testing.T) {
 	if err := home.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.OpenPath(filepath.Join(dir, "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -731,7 +731,7 @@ func TestLaunchDefaultMaxDuration(t *testing.T) {
 
 func TestCreateAndLaunchRefusesArchivedJob(t *testing.T) {
 	t.Parallel()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

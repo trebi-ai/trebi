@@ -23,7 +23,7 @@ func TestSkillCRUDAndProjection(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestToolbedSkillSource(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestInheritedSkipsToolbedLinks(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(filepath.Join(dir, ".trebi"))
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, ".trebi", "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, ".trebi", "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +284,7 @@ func TestSkills_InheritedUnionAndGuard(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +365,7 @@ func TestSkills_InheritedPointerFollows(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,7 +415,7 @@ func TestSyncConnectorSkillRoot(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
 	_ = home.EnsureDirs()
-	st, err := store.OpenPath(filepath.Join(dir, "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

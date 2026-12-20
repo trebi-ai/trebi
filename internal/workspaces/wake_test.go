@@ -12,7 +12,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/memory"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/state"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -140,7 +140,7 @@ func assertWake(t *testing.T, got string, want, notWant []string) {
 func wakeFixture(t *testing.T, files map[string]string) (*workspaces.Service, string, string) {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.OpenPath(filepath.Join(dir, "w.db"))
+	st, err := storetest.OpenPath(filepath.Join(dir, "w.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

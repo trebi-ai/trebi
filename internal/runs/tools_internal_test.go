@@ -12,7 +12,7 @@ import (
 	agentwire "github.com/trebi-ai/agent-wire"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/skills"
-	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 func TestRunPathOrder(t *testing.T) {
@@ -300,7 +300,7 @@ func TestChaptersNoToolLineWhenMatched(t *testing.T) {
 
 func toolsSvc(t *testing.T) (*Service, *Run) {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "t.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

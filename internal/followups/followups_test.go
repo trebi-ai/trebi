@@ -13,6 +13,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/followups"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 )
 
 type fixture struct {
@@ -220,7 +221,7 @@ func TestListFilters(t *testing.T) {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

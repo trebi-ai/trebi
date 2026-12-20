@@ -20,6 +20,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -188,7 +189,7 @@ func newHarness(t *testing.T) *harness {
 
 func (h *harness) open(t *testing.T) {
 	t.Helper()
-	st, err := store.OpenPath(h.dbPath)
+	st, err := storetest.OpenPath(h.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
