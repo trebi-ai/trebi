@@ -740,7 +740,9 @@ func (s *Server) Handler() http.Handler {
 	// Dispatch from catalog tools re-enters here, audit-wrapped and
 	// noTraversal-wrapped. MCP and native dispatch share that path.
 	s.apiMux = mux
-	s.apiWrapped = s.actorMiddleware(s.auditMiddleware(s.forwardMachine(noTraversalMiddleware(newRemoteGate(mux).wrap(newScopeGate(mux).wrap(s.archivedGate(newConfirmGate().wrap(mux))))))))
+	// The run use noter sits next to the confirm gate: the other gates
+	// refuse before it, and it sees the status of the handler itself.
+	s.apiWrapped = s.actorMiddleware(s.auditMiddleware(s.forwardMachine(noTraversalMiddleware(newRemoteGate(mux).wrap(newScopeGate(mux).wrap(s.archivedGate(newRunUseNoter(mux, s.runs).wrap(newConfirmGate().wrap(mux)))))))))
 	// A content link skips the whole chain: its cap is the credential. The
 	// host page (/h/) skips it for the same reason. A library file (/_t/)
 	// skips it too: the files are public and the frame of a page sends no

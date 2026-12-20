@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 
+	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
@@ -77,4 +79,81 @@ func (s *Server) assistantActor(ctx context.Context, token string) (tools.Actor,
 		Conversation: rec.ConversationID,
 		Name:         "assistant",
 	}, nil
+}
+
+// runUseNoter counts the calls that a run sends through Trebi, such as a
+// channel send or an email. It sits inside the actor middleware, so the
+// run token is on the context.
+type runUseNoter struct {
+	mux  *http.ServeMux
+	runs *runs.Service
+	ops  map[string]string // route pattern → operation name
+}
+
+// runUsePathOp marks the route of an operation call: the operation is the
+// {op} segment of the path. runUseEmailSend is the one route with no {ref}.
+const (
+	runUsePathOp    = "{op}"
+	runUseEmailSend = "POST /v1/email/send"
+)
+
+func newRunUseNoter(mux *http.ServeMux, rs *runs.Service) *runUseNoter {
+	return &runUseNoter{mux: mux, runs: rs, ops: map[string]string{
+		"POST /v1/connectors/{ref}/send": "send",
+		runUseEmailSend:                  "send",
+
+		"GET /v1/connectors/{ref}/rooms/{room}/messages":                      "history",
+		"POST /v1/connectors/{ref}/rooms/{room}/threads":                      "thread",
+		"POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/reactions": "react",
+
+		"POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/download":                          "download",
+		"POST /v1/connectors/{ref}/rooms/{room}/messages/{message}/attachments/{attachment}/download": "download",
+
+		"POST /v1/connectors/{ref}/operations/{op}/call": runUsePathOp,
+		"POST /v1/connectors/{ref}/mcp":                  "mcp",
+	}}
+}
+
+// wrap counts one call of a run token to a route of ops, when the call
+// succeeds (a status below 400). The connector is the {ref} of the path.
+func (n *runUseNoter) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a, ok := tools.ActorFrom(r.Context())
+		if !ok || a.RunID == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		_, pattern := n.mux.Handler(r)
+		op := n.ops[pattern]
+		if op == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ref := runUseSegment(r.URL.Path, "connectors")
+		if pattern == runUseEmailSend {
+			ref = email.Instance
+		}
+		if op == runUsePathOp {
+			op = runUseSegment(r.URL.Path, "operations")
+		}
+		// The count must not fail when the client is gone: the context of
+		// the request ends with the call.
+		ctx := context.WithoutCancel(r.Context())
+		rw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
+		next.ServeHTTP(rw, r)
+		if rw.code < http.StatusBadRequest {
+			n.runs.NoteThroughTrebi(ctx, a.RunID, ref, op)
+		}
+	})
+}
+
+// runUseSegment gives the path segment after name. The noter reads it
+// before the mux matches, so the path values of the request are not set.
+func runUseSegment(path, name string) string {
+	_, rest, ok := strings.Cut(path, "/"+name+"/")
+	if !ok {
+		return ""
+	}
+	seg, _, _ := strings.Cut(rest, "/")
+	return seg
 }

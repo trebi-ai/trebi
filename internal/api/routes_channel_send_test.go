@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -75,6 +76,54 @@ func TestChannelSendRoute(t *testing.T) {
 			t.Fatalf("history: %d", code)
 		}
 	})
+}
+
+// TestRunTokenCallCountsThroughTrebi proves that a call of a run token to a
+// connector route counts for the run: the row names the operation and the
+// connector. A call with no token and a refused call add none. A read of
+// the run adds none either.
+func TestRunTokenCallCountsThroughTrebi(t *testing.T) {
+	f := newSendFixture(t)
+	asker := f.runToken(t, "run-asker", "agent", "asker")
+	if code, m := f.channelSend(t, asker, "friend"); code != http.StatusOK {
+		t.Fatalf("send with a run token: %d %v", code, m)
+	}
+	if code, m := f.channelSend(t, "", "friend"); code != http.StatusOK {
+		t.Fatalf("send with no token: %d %v", code, m)
+	}
+	outside := f.runToken(t, "run-outside", "agent", "asker", "shop")
+	if code, m := f.channelSend(t, outside, "friend"); code != http.StatusForbidden {
+		t.Fatalf("a send outside the kit: %d %v", code, m)
+	}
+	code, m := doScoped(t, http.MethodGet, f.e.base+"/v1/runs/run-asker/resources", asker, nil)
+	conns, _ := m["connectors"].([]any)
+	if code != http.StatusOK || len(conns) != 1 {
+		t.Fatalf("resources of the run: %d %v", code, m)
+	}
+	if c := conns[0].(map[string]any); c["name"] != "chat" || c["used"] != true || c["given"] != false || c["count"] != float64(1) {
+		t.Fatalf("connector of the run: %v", c)
+	}
+
+	rows := map[string]int{}
+	q, err := f.e.st.DB().Query(`SELECT run_id, part, kind, name, calls FROM run_resources
+		WHERE run_id IN ('run-asker', 'run-outside')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for q.Next() {
+		var run, part, kind, name string
+		var calls int
+		if err := q.Scan(&run, &part, &kind, &name, &calls); err != nil {
+			t.Fatal(err)
+		}
+		rows[run+" "+part+" "+kind+" "+name] = calls
+	}
+	if err := q.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(rows) != "map[run-asker trebi:send connector chat:1]" {
+		t.Fatalf("rows of the calls through Trebi: %v", rows)
+	}
 }
 
 // TestChannelSendThreadInThread: a thread value that is a message in another
