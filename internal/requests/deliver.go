@@ -102,10 +102,14 @@ func (s *Service) markDelivery(ctx context.Context, r Request, st DeliveryState,
 	}
 }
 
-// Stale runs at boot. A claim older than two minutes either launched (the
+// Stale runs at boot. First it continues the calls that a restart
+// interrupted. Then a claim older than two minutes either launched (the
 // run has a turn after the turn of the claim) or did not (the claim is
 // reset). It returns the runs with closed answers that are not delivered.
 func (s *Service) Stale(ctx context.Context) ([]string, error) {
+	if err := s.resumeActions(ctx); err != nil {
+		return nil, err
+	}
 	cutoff := s.now().Add(-staleClaim)
 	claimed, err := s.query(ctx, `WHERE delivery_state=? ORDER BY created_at, id`, string(DeliveryClaimed))
 	if err != nil {
@@ -144,6 +148,52 @@ func (s *Service) Stale(ctx context.Context) ([]string, error) {
 		runIDs = append(runIDs, id)
 	}
 	return runIDs, rows.Err()
+}
+
+// resumeActions continues the calls that a restart interrupted. A result
+// still planned goes to the runner again: the dedupe key of its row makes
+// a repeat safe. A queued result whose row ended settles with no output.
+// An error on one request is logged: the others still continue.
+func (s *Service) resumeActions(ctx context.Context) error {
+	running, err := s.query(ctx, `WHERE actions_state=? ORDER BY created_at, id`, string(ActionsRunning))
+	if err != nil {
+		return err
+	}
+	if s.actions == nil {
+		return nil
+	}
+	for _, listed := range running {
+		r, err := s.startActions(ctx, listed)
+		if err != nil {
+			s.log.Warn("request actions resume", "request_id", listed.ID, "run_id", listed.RunID, "err", err)
+			r = listed
+		}
+		for _, f := range r.Forms {
+			for _, res := range f.Results {
+				if res.Status != ResultQueued || res.OutboxID == "" {
+					continue
+				}
+				s.resumeAction(ctx, r, f, res)
+			}
+		}
+	}
+	return nil
+}
+
+// resumeAction settles a queued result whose outbox row ended.
+func (s *Service) resumeAction(ctx context.Context, r Request, f Form, res ActionResult) {
+	st, err := s.actions.CallState(ctx, res.OutboxID)
+	if err != nil {
+		s.log.Warn("request action state", "request_id", r.ID, "outbox_id", res.OutboxID, "err", err)
+		return
+	}
+	if !st.Final() {
+		return
+	}
+	ref := ActionRef{Request: r.ID, Form: f.Idx, Option: res.Option, Action: res.Action}
+	if err := s.SettleAction(ctx, ref, res.OutboxID, st, nil, ""); err != nil {
+		s.log.Warn("request action settle", "request_id", r.ID, "outbox_id", res.OutboxID, "err", err)
+	}
 }
 
 // Sweep expires pending requests past expires_at and removes old report

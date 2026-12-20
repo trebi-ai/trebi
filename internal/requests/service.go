@@ -329,6 +329,15 @@ func (s *Service) Answer(ctx context.Context, id string, in AnswerIn, ifRevision
 	if r, err = s.close(ctx, r, StatusAnswered, &Answered{By: in.By, Via: in.Via, At: s.now()}, in.Forms, r.planActions(in.Forms)); err != nil {
 		return r, err
 	}
+	if r.ActionsState == ActionsRunning {
+		// The answer is stored. A call that does not start waits for the
+		// next start of Trebi, so the person sees no error here.
+		if started, err := s.startActions(ctx, r); err != nil {
+			s.log.Warn("request actions start", "request_id", r.ID, "run_id", r.RunID, "err", err)
+		} else {
+			r = started
+		}
+	}
 	s.afterClose(ctx, r)
 	return r, nil
 }
@@ -453,6 +462,47 @@ FROM requests WHERE run_id=?`,
 // RunEnded implements runs.ParkGate. A request does not change when its run
 // ends: the answer resumes the session.
 func (*Service) RunEnded(context.Context, string, runs.Status) {}
+
+// SettleAction writes the outcome of one call of a closed request on its
+// result and, when each call of the request is final, wakes the run. A
+// result that is already final takes the new status: a person can retry a
+// failed row in the outbox. output is the output of a call that is done; an
+// empty output keeps the stored one. failure is the error text of a call
+// that failed or was canceled; an empty text gets a default.
+func (s *Service) SettleAction(ctx context.Context, ref ActionRef, outboxID string, st ResultStatus, output json.RawMessage, failure string) error {
+	if failure == "" {
+		failure = failureText(st)
+	}
+	now := s.now()
+	err := s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
+		r, err := s.inTx(ctx, tx, ref.Request)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(r.Forms, func(f Form) bool { return f.Idx == ref.Form })
+		if i < 0 {
+			return fmt.Errorf("%w: form %d", ErrNotFound, ref.Form)
+		}
+		j := resultIndex(r.Forms[i].Results, outboxID, ref)
+		if j < 0 {
+			return fmt.Errorf("%w: form %d has no result for %s %s", ErrNotFound, ref.Form, ref.Option, ref.Action)
+		}
+		res := &r.Forms[i].Results[j]
+		res.Status, res.At, res.Error = st, &now, failure
+		if st != ResultDone || len(output) > 0 {
+			res.Output = output
+		}
+		r.UpdatedAt, r.Revision = now, r.Revision+1
+		if err := r.Forms[i].storeResults(ctx, tx, r.ID); err != nil {
+			return err
+		}
+		return r.commitResults(ctx, tx)
+	})
+	if err != nil {
+		return err
+	}
+	return s.finishActions(ctx, ref.Request)
+}
 
 // approvalForm is the first approved and unused form of the run for target,
 // in request and idx order. id is "" when the run has none.
@@ -709,14 +759,107 @@ func (f Form) store(ctx context.Context, tx *sql.Tx, requestID string) error {
 			return err
 		}
 	}
-	if len(f.Results) > 0 {
-		b, _ := json.Marshal(f.Results) // plain value types always encode
-		if _, err := tx.ExecContext(ctx, `UPDATE request_forms SET results_json=? WHERE request_id=? AND idx=?`,
-			string(b), requestID, f.Idx); err != nil {
-			return err
+	return f.storeResults(ctx, tx, requestID)
+}
+
+// storeResults writes the results of a form that has some.
+func (f Form) storeResults(ctx context.Context, tx *sql.Tx, requestID string) error {
+	if len(f.Results) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(f.Results) // plain value types always encode
+	_, err := tx.ExecContext(ctx, `UPDATE request_forms SET results_json=? WHERE request_id=? AND idx=?`,
+		string(b), requestID, f.Idx)
+	return err
+}
+
+// commitResults writes the time and the revision of a change of the results
+// of r, and appends the frame of the results, in the transaction of the change.
+func (r Request) commitResults(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE requests SET updated_at=?, revision=? WHERE id=?`,
+		fmtTime(r.UpdatedAt), r.Revision, r.ID); err != nil {
+		return err
+	}
+	_, err := store.AppendInTx(tx, r.event("request.results", "updated"))
+	return err
+}
+
+// plannedCalls lists the calls of the results in state planned as the calls
+// to queue, with their final text. A review takes the text of an edit, else
+// the draft of the form. A choose takes the edit of the option, else the
+// draft of the option. request names the request in the reference of each
+// call.
+func (f Form) plannedCalls(request string) []QueuedCall {
+	a, p := f.Answer, f.Payload
+	if a == nil {
+		return nil
+	}
+	var out []QueuedCall
+	for _, res := range f.Results {
+		if res.Status != ResultPlanned {
+			continue
+		}
+		var draft *Draft
+		var call *Call
+		if f.Type == TypeChoose {
+			o, _ := p.option(res.Option)
+			draft = o.Draft
+			if c, ok := o.Calls[res.Action]; ok {
+				call = &c
+			}
+		} else if act, ok := p.action(res.Action); ok {
+			draft, call = p.Draft, act.Call
+		}
+		if draft == nil || call == nil {
+			continue
+		}
+		qc := QueuedCall{Ref: ActionRef{Request: request, Form: f.Idx, Option: res.Option, Action: res.Action}, Call: *call, Text: draft.Text, Format: draft.Format}
+		switch {
+		case f.Type == TypeChoose:
+			if edit, ok := a.Edits[res.Option]; ok {
+				qc.Text = edit
+			}
+		case a.Decision == DecisionEdit:
+			qc.Text = a.Text
+		}
+		out = append(out, qc)
+	}
+	return out
+}
+
+// resultsFinal reports whether each call of the answer ended.
+func (r Request) resultsFinal() bool {
+	for _, f := range r.Forms {
+		for _, res := range f.Results {
+			if !res.Status.Final() {
+				return false
+			}
 		}
 	}
-	return nil
+	return true
+}
+
+// resultIndex is the position of the result of one call. A result that has
+// the outbox row outboxID comes first; else the option and the action name
+// the result.
+func resultIndex(results []ActionResult, outboxID string, ref ActionRef) int {
+	if outboxID != "" {
+		if i := slices.IndexFunc(results, func(res ActionResult) bool { return res.OutboxID == outboxID }); i >= 0 {
+			return i
+		}
+	}
+	return slices.IndexFunc(results, func(res ActionResult) bool { return res.Option == ref.Option && res.Action == ref.Action })
+}
+
+// failureText is the error of a result that ended with no error text.
+func failureText(st ResultStatus) string {
+	switch st {
+	case ResultFailed:
+		return "the call failed; the outbox row has the error"
+	case ResultCanceled:
+		return "a person canceled the call in the outbox"
+	}
+	return ""
 }
 
 func (s *Service) granted() bool {
@@ -745,6 +888,44 @@ func (s *Service) query(ctx context.Context, tail string, args ...any) ([]Reques
 
 // loadForms fills the forms of rs with one query.
 func (s *Service) loadForms(ctx context.Context, rs []Request) error {
+	return s.formsOf(ctx, s.st.DB(), rs)
+}
+
+// querier runs a query on the store or inside one transaction.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// inTx reads the request id with its forms through q. Use it with a
+// transaction to read and change the results with no other write between.
+func (s *Service) inTx(ctx context.Context, q querier, id string) (Request, error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+requestColumns+` FROM requests WHERE id=?`, id)
+	if err != nil {
+		return Request{}, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return Request{}, err
+		}
+		return Request{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	r, err := scanRequest(rows)
+	if err != nil {
+		return Request{}, err
+	}
+	if err := rows.Close(); err != nil {
+		return Request{}, err
+	}
+	rs := []Request{r}
+	if err := s.formsOf(ctx, q, rs); err != nil {
+		return Request{}, err
+	}
+	return rs[0], nil
+}
+
+// formsOf fills the forms of rs with one query through q.
+func (s *Service) formsOf(ctx context.Context, q querier, rs []Request) error {
 	if len(rs) == 0 {
 		return nil
 	}
@@ -754,7 +935,7 @@ func (s *Service) loadForms(ctx context.Context, rs []Request) error {
 		at[r.ID] = i
 		args[i] = r.ID
 	}
-	rows, err := s.st.DB().QueryContext(ctx, `SELECT `+formColumns+` FROM request_forms WHERE request_id IN (?`+
+	rows, err := q.QueryContext(ctx, `SELECT `+formColumns+` FROM request_forms WHERE request_id IN (?`+
 		strings.Repeat(",?", len(rs)-1)+`) ORDER BY request_id, idx`, args...)
 	if err != nil {
 		return err
@@ -842,6 +1023,112 @@ func (s *Service) closeLost(ctx context.Context, id string) (Request, error) {
 		return cur, ErrConflict
 	}
 	return cur, ErrClosed
+}
+
+// startActions gives the planned calls of a closed request to the runner,
+// with their final text. Each result gets its outbox row, or the error that
+// refused the call. It returns the request after the start.
+func (s *Service) startActions(ctx context.Context, r Request) (Request, error) {
+	if s.actions == nil {
+		return r, nil
+	}
+	run := ActionRun{RunID: r.RunID, WorkspaceID: r.WorkspaceID, JobName: r.JobName, Kind: r.Kind}
+	starts := map[int][]CallStart{} // by form
+	for _, f := range r.Forms {
+		if calls := f.plannedCalls(r.ID); len(calls) > 0 {
+			starts[f.Idx] = s.actions.StartCalls(ctx, run, calls)
+		}
+	}
+	if len(starts) > 0 {
+		if err := s.storeStarts(ctx, r.ID, starts); err != nil {
+			return r, err
+		}
+	}
+	if err := s.finishActions(ctx, r.ID); err != nil {
+		return r, err
+	}
+	return s.Get(ctx, r.ID)
+}
+
+// storeStarts writes the outcome of the starts on the planned results of
+// the request id. The read and the write run in one transaction, so two
+// starts, or a start and a settle, that race lose no result.
+func (s *Service) storeStarts(ctx context.Context, id string, starts map[int][]CallStart) error {
+	now := s.now()
+	return s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
+		cur, err := s.inTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		changed := false
+		for i := range cur.Forms {
+			if !cur.Forms[i].applyStarts(starts[cur.Forms[i].Idx], now) {
+				continue
+			}
+			if err := cur.Forms[i].storeResults(ctx, tx, cur.ID); err != nil {
+				return err
+			}
+			changed = true
+		}
+		if !changed {
+			return nil
+		}
+		cur.UpdatedAt, cur.Revision = now, cur.Revision+1
+		return cur.commitResults(ctx, tx)
+	})
+}
+
+// applyStarts sets the outcome of each start on its planned result. It
+// reports whether a result changed.
+func (f *Form) applyStarts(starts []CallStart, now time.Time) bool {
+	changed := false
+	for _, st := range starts {
+		j := resultIndex(f.Results, "", st.Ref)
+		if j < 0 || f.Results[j].Status != ResultPlanned {
+			continue
+		}
+		res := &f.Results[j]
+		if st.Err != nil {
+			res.Status, res.Error, res.At = ResultRefused, st.Err.Error(), &now
+		} else {
+			res.Status, res.OutboxID = ResultQueued, st.OutboxID
+		}
+		changed = true
+	}
+	return changed
+}
+
+// finishActions ends the actions of a request when each of its results is
+// final: the state becomes done, and the run gets one prompt with the
+// answer and the results. A request that is done wakes its run once.
+func (s *Service) finishActions(ctx context.Context, id string) error {
+	var runID string
+	done := false
+	err := s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
+		r, err := s.inTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if r.ActionsState != ActionsRunning || !r.resultsFinal() {
+			return nil
+		}
+		runID = r.RunID
+		r.ActionsState, r.UpdatedAt, r.Revision = ActionsDone, s.now(), r.Revision+1
+		if _, err := tx.ExecContext(ctx, `UPDATE requests SET actions_state=?, updated_at=?, revision=? WHERE id=?`,
+			string(ActionsDone), fmtTime(r.UpdatedAt), r.Revision, r.ID); err != nil {
+			return err
+		}
+		done = true
+		_, err = store.AppendInTx(tx, r.event("request.results", "updated"))
+		return err
+	})
+	if err != nil || !done {
+		return err
+	}
+	if _, err := s.runs.Deliver(ctx, runID); err != nil {
+		s.log.Warn("request deliver", "run_id", runID, "err", err)
+	}
+	return nil
 }
 
 func topicFor(st Status) string {

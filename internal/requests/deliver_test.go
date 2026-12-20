@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -403,7 +404,7 @@ func TestClaimWaitsForActions(t *testing.T) {
 	if strings.Index(prompt, other.ID) > strings.Index(prompt, r.ID) {
 		t.Errorf("the prompt does not carry the two answers in creation order:\n%s", prompt)
 	}
-	for _, want := range []string{`"action": "send"`, `"status": "planned"`, `"operation_label": "Send a reply"`, "Trebi did the action that the person picked"} {
+	for _, want := range []string{`"action": "send"`, `"status": "queued"`, `"outbox_id": "ob__send"`, `"operation_label": "Send a reply"`, "Trebi did the action that the person picked"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("the prompt lacks %s:\n%s", want, prompt)
 		}
@@ -412,5 +413,83 @@ func TestClaimWaitsForActions(t *testing.T) {
 		if got := h.get(t, id); got.DeliveryState != DeliveryDelivered {
 			t.Errorf("request %s: delivery state %s", id, got.DeliveryState)
 		}
+	}
+}
+
+// TestRequestActionsResumeAfterRestart proves that Stale continues the
+// calls of an answer that a restart interrupted: a result still planned
+// goes to the runner again, and a queued result whose row ended settles
+// with no output. When the last call ends, the run gets one prompt.
+func TestRequestActionsResumeAfterRestart(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	runner := &fakeActions{skip: map[string]bool{"m1": true}, states: map[string]ResultStatus{"ob_m2_send": ResultDone}}
+	h.svc.WithActions(runner)
+	ctx := context.Background()
+	r := h.create(t, h.run(t, "RUN1"), CreateOpts{Forms: []FormOpts{actionChoose()}})
+	h.park(t, "RUN1")
+	in := AnswerIn{By: ByUser, Via: ViaUI, Forms: []FormAnswerIn{{FormAnswer: FormAnswer{
+		Decision: DecisionChoose, Action: "send", Choices: []string{"m1", "m2"}, Edits: map[string]string{"m2": "Hi Bruno,\n\nChanged."},
+	}}}}
+	if _, err := h.svc.Answer(ctx, r.ID, in, 0); err != nil {
+		t.Fatal(err)
+	}
+	// The restart came before the first call was queued, and after the row
+	// of the second call was sent.
+	before := h.get(t, r.ID).Forms[0].Results
+	if len(before) != 2 || before[0].Status != ResultPlanned || before[0].OutboxID != "" ||
+		before[1].Status != ResultQueued || before[1].OutboxID != "ob_m2_send" {
+		t.Fatalf("before the restart %+v", before)
+	}
+	delete(runner.skip, "m1")
+	if _, err := h.svc.Stale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := h.get(t, r.ID)
+	after := got.Forms[0].Results
+	if got.ActionsState != ActionsRunning || after[0].Option != "m1" || after[0].Status != ResultQueued || after[0].OutboxID != "ob_m1_send" ||
+		after[1].Status != ResultDone || after[1].OutboxID != "ob_m2_send" || after[1].At == nil || after[1].Output != nil || after[1].Error != "" {
+		t.Fatalf("after Stale: state %q results %+v", got.ActionsState, after)
+	}
+	if !after[1].At.Equal(h.clock.now()) {
+		t.Errorf("the result ended at %v, want %v", after[1].At, h.clock.now())
+	}
+	// The runner got the planned call again, with the draft of its option.
+	if len(runner.started) != 3 || runner.started[2].Ref != (ActionRef{Request: r.ID, Form: 0, Option: "m1", Action: "send"}) ||
+		runner.started[2].Text != "Hi Ana,\n\nI saw your talk..." || runner.started[1].Text != "Hi Bruno,\n\nChanged." {
+		t.Errorf("the runner got %+v", runner.started)
+	}
+	if !slices.Equal(runner.asked, []string{"ob_m1_send", "ob_m2_send"}) {
+		t.Errorf("the states asked %+v", runner.asked)
+	}
+	if n := len(h.launch.Calls()); n != 0 {
+		t.Fatalf("the run resumed with a call that waits: %d launches", n)
+	}
+	// The last call ends: the request is done, and the run gets one prompt.
+	runner.states["ob_m1_send"] = ResultDone
+	if _, err := h.svc.Stale(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(runner.asked, []string{"ob_m1_send", "ob_m2_send", "ob_m1_send"}) {
+		t.Errorf("the states asked after the second Stale %+v", runner.asked)
+	}
+	if got := h.get(t, r.ID); got.ActionsState != ActionsDone || got.Forms[0].Results[0].Status != ResultDone || got.DeliveryState != DeliveryDelivered {
+		t.Fatalf("at the end: state %q results %+v delivery %s", got.ActionsState, got.Forms[0].Results, got.DeliveryState)
+	}
+	calls := h.launch.Calls()
+	if len(calls) != 1 || calls[0].path != "resume" {
+		t.Fatalf("launches: %+v", calls)
+	}
+	for _, want := range []string{`"status": "done"`, `"edits"`, `"m2"`, "Trebi did the action that the person picked"} {
+		if !strings.Contains(calls[0].prompt, want) {
+			t.Errorf("the prompt lacks %s:\n%s", want, calls[0].prompt)
+		}
+	}
+	if strings.Count(calls[0].prompt, `"status": "done"`) != 2 || strings.Contains(calls[0].prompt, `"output"`) {
+		t.Errorf("the prompt does not carry the two results without output:\n%s", calls[0].prompt)
+	}
+	// One frame for each change: the plan, two queues, two settles, and done.
+	if n := h.topics(t, "request.results"); n != 6 {
+		t.Errorf("frames of the results = %d, want 6", n)
 	}
 }

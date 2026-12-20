@@ -2,6 +2,7 @@ package requests
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -699,12 +700,13 @@ func TestCreateChecksActions(t *testing.T) {
 }
 
 // TestAnswerPlansResults proves that the answer plans the calls of the
-// picked action: the request is in state running with its results, and the
-// run waits for them.
+// picked action and queues them: the request is in state running with one
+// queued result for the call, and the run waits for it.
 func TestAnswerPlansResults(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.svc.WithActions(&fakeActions{})
+	runner := &fakeActions{}
+	h.svc.WithActions(runner)
 	ctx := context.Background()
 	actor := h.run(t, "RUN1")
 	r := h.create(t, actor, CreateOpts{Forms: []FormOpts{actionReview()}})
@@ -717,25 +719,36 @@ func TestAnswerPlansResults(t *testing.T) {
 	}
 	want := []ActionResult{{
 		Action: "send", Connection: "con_1", ConnectionTitle: "Gmail", Operation: "reply_send", OperationLabel: "Send a reply",
-		Recipients: []string{"scott@example.com"}, Status: ResultPlanned,
+		Recipients: []string{"scott@example.com"}, Status: ResultQueued, OutboxID: "ob__send",
 	}}
 	if got.Status != StatusAnswered || got.ActionsState != ActionsRunning || !reflect.DeepEqual(got.Forms[0].Results, want) {
 		t.Fatalf("the answer: state %q form %+v", got.ActionsState, got.Forms[0])
+	}
+	// The runner got the call with the final text of the person.
+	if want := []QueuedCall{{
+		Ref: ActionRef{Request: r.ID, Form: 0, Action: "send"},
+		Call: Call{Connection: "gmail", Operation: "reply_send", Input: map[string]any{"id": "INBOX:4812", "html": HTMLPlaceholder},
+			ConnectionID: "con_1", ConnectionTitle: "Gmail", OperationLabel: "Send a reply", Recipients: []string{"scott@example.com"},
+			Outside: []string{"scott@example.com"}, From: "support@sling.io", Sends: true},
+		Text: "Hi Scott,\n\nTwo things cause this error, and both are easy to fix...", Format: "markdown",
+	}}; !reflect.DeepEqual(runner.started, want) {
+		t.Errorf("the runner got %+v", runner.started)
 	}
 	if waiting, ready, err := h.svc.Open(ctx, "RUN1"); err != nil || !waiting || ready {
 		t.Errorf("Open with a call that runs: waiting %v ready %v (err %v)", waiting, ready, err)
 	}
 	stored := h.get(t, r.ID)
-	if stored.ActionsState != ActionsRunning || !reflect.DeepEqual(stored.Forms[0].Results, want) || stored.Forms[0].Answer.Action != "send" {
+	if stored.ActionsState != ActionsRunning || !reflect.DeepEqual(stored.Forms[0].Results, got.Forms[0].Results) || stored.Forms[0].Answer.Action != "send" {
 		t.Errorf("the stored request: state %q form %+v", stored.ActionsState, stored.Forms[0])
 	}
-	if h.topics(t, "request.answered") != 1 || h.topics(t, "request.results") != 1 {
+	// One frame of the results for the plan at the close, one for the queue.
+	if h.topics(t, "request.answered") != 1 || h.topics(t, "request.results") != 2 {
 		t.Errorf("frames: answered %d results %d", h.topics(t, "request.answered"), h.topics(t, "request.results"))
 	}
 	var attrs string
-	if err := h.st.DB().QueryRow(`SELECT attrs_json FROM event_log WHERE topic='request.results'`).Scan(&attrs); err != nil ||
+	if err := h.st.DB().QueryRow(`SELECT attrs_json FROM event_log WHERE topic='request.results' ORDER BY seq DESC LIMIT 1`).Scan(&attrs); err != nil ||
 		!strings.Contains(attrs, `"actions_state":"running"`) || !strings.Contains(attrs, `"status":"answered"`) {
-		t.Errorf("the frame of the results: %s (err %v)", attrs, err)
+		t.Errorf("the frame of the queue: %s (err %v)", attrs, err)
 	}
 	// An action with no call plans nothing: its run has the answer at once.
 	r2 := h.create(t, h.run(t, "RUN2"), CreateOpts{Forms: []FormOpts{actionReview()}})
@@ -747,7 +760,7 @@ func TestAnswerPlansResults(t *testing.T) {
 	if waiting, ready, err := h.svc.Open(ctx, "RUN2"); err != nil || waiting || !ready {
 		t.Errorf("Open with no call: waiting %v ready %v (err %v)", waiting, ready, err)
 	}
-	if h.topics(t, "request.results") != 1 {
+	if h.topics(t, "request.results") != 2 {
 		t.Errorf("a request with no call sent %d frames of results", h.topics(t, "request.results"))
 	}
 }
@@ -800,6 +813,99 @@ func TestAnswerActionPersonOnly(t *testing.T) {
 	}
 }
 
+// TestSettleActionWakesRun proves that the outcome of a call goes on its
+// result, and that the run gets one prompt when the last call ends. A
+// result that is already final takes a new status, with no second prompt.
+func TestSettleActionWakesRun(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.svc.WithActions(&fakeActions{})
+	ctx := context.Background()
+	r := h.create(t, h.run(t, "RUN1"), CreateOpts{Forms: []FormOpts{actionReview()}})
+	h.park(t, "RUN1")
+	in := AnswerIn{By: ByUser, Via: ViaUI, Forms: []FormAnswerIn{{FormAnswer: FormAnswer{Decision: DecisionApprove, Action: "send"}}}}
+	if _, err := h.svc.Answer(ctx, r.ID, in, 0); err != nil {
+		t.Fatal(err)
+	}
+	ref := ActionRef{Request: r.ID, Form: 0, Action: "send"}
+	if err := h.svc.SettleAction(ctx, ref, "ob__send", ResultDone, json.RawMessage(`{"id":"msg_1"}`), ""); err != nil {
+		t.Fatal(err)
+	}
+	got := h.get(t, r.ID)
+	res := got.Forms[0].Results[0]
+	if got.ActionsState != ActionsDone || res.Status != ResultDone || res.OutboxID != "ob__send" || string(res.Output) != `{"id":"msg_1"}` ||
+		res.At == nil || !res.At.Equal(h.clock.now()) || res.Error != "" || got.DeliveryState != DeliveryDelivered {
+		t.Fatalf("after the settle: state %q delivery %s result %+v", got.ActionsState, got.DeliveryState, res)
+	}
+	calls := h.launch.Calls()
+	if len(calls) != 1 || calls[0].path != "resume" {
+		t.Fatalf("launches: %+v", calls)
+	}
+	for _, want := range []string{`"status": "done"`, `"id": "msg_1"`, `"outbox_id": "ob__send"`} {
+		if !strings.Contains(calls[0].prompt, want) {
+			t.Errorf("the prompt lacks %s:\n%s", want, calls[0].prompt)
+		}
+	}
+	// A person retried the row and it failed: the final result takes the
+	// new status, and the run gets no second prompt.
+	h.clock.add(time.Minute)
+	if err := h.svc.SettleAction(ctx, ref, "ob__send", ResultFailed, nil, "boom"); err != nil {
+		t.Fatal(err)
+	}
+	got = h.get(t, r.ID)
+	if res := got.Forms[0].Results[0]; got.ActionsState != ActionsDone || res.Status != ResultFailed || res.Error != "boom" ||
+		res.Output != nil || !res.At.Equal(h.clock.now()) || len(h.launch.Calls()) != 1 {
+		t.Fatalf("after the retry: state %q result %+v launches %d", got.ActionsState, res, len(h.launch.Calls()))
+	}
+	// A settle with no error text gets the default text of the status.
+	if err := h.svc.SettleAction(ctx, ref, "ob__send", ResultCanceled, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	if res := h.get(t, r.ID).Forms[0].Results[0]; res.Status != ResultCanceled || res.Error == "" {
+		t.Fatalf("a canceled result with no text: %+v", res)
+	}
+	// A result that is not there is not found.
+	if err := h.svc.SettleAction(ctx, ActionRef{Request: r.ID, Form: 3}, "ob__send", ResultDone, nil, ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an unknown form: %v", err)
+	}
+	if err := h.svc.SettleAction(ctx, ref, "ob_other", ResultDone, nil, ""); err != nil {
+		t.Errorf("the option and the action name the result: %v", err)
+	}
+	if err := h.svc.SettleAction(ctx, ActionRef{Request: "nope", Action: "send"}, "ob__send", ResultDone, nil, ""); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an unknown request: %v", err)
+	}
+}
+
+// TestAnswerRefusesCall proves that a call that the runner refuses is a
+// result in state refused with the error text. The request is done at
+// once, and the run gets the prompt with the error.
+func TestAnswerRefusesCall(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.svc.WithActions(&fakeActions{startErr: errors.New("operation is off: reply_send of gmail")})
+	ctx := context.Background()
+	r := h.create(t, h.run(t, "RUN1"), CreateOpts{Forms: []FormOpts{actionReview()}})
+	h.park(t, "RUN1")
+	in := AnswerIn{By: ByUser, Via: ViaUI, Forms: []FormAnswerIn{{FormAnswer: FormAnswer{Decision: DecisionApprove, Action: "send"}}}}
+	got, err := h.svc.Answer(ctx, r.ID, in, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := got.Forms[0].Results[0]
+	if got.ActionsState != ActionsDone || res.Status != ResultRefused || res.OutboxID != "" ||
+		res.Error != "operation is off: reply_send of gmail" || res.At == nil {
+		t.Fatalf("the answer: state %q result %+v", got.ActionsState, res)
+	}
+	calls := h.launch.Calls()
+	if len(calls) != 1 || !strings.Contains(calls[0].prompt, `"status": "refused"`) ||
+		!strings.Contains(calls[0].prompt, `"error": "operation is off: reply_send of gmail"`) {
+		t.Fatalf("launches: %+v", calls)
+	}
+	if waiting, ready, err := h.svc.Open(ctx, "RUN1"); err != nil || waiting || ready {
+		t.Errorf("Open after a refused call: waiting %v ready %v (err %v)", waiting, ready, err)
+	}
+}
+
 // approveAll answers each form of r with approve.
 func approveAll(r Request) AnswerIn {
 	in := AnswerIn{By: ByUser, Via: ViaUI}
@@ -844,12 +950,19 @@ func approvalForm(target string, sends bool) FormOpts {
 }
 
 // fakeActions is a runner for the tests. It fills the fields that Trebi sets
-// on each call. It refuses the calls of the operation refuse with err.
+// on each call. It refuses the calls of the operation refuse with err. It
+// queues each call as the row ob_<option>_<action>, except the options that
+// skip names. CallState gives the state of each row in states, else queued.
 type fakeActions struct {
-	refuse string
-	err    error
-	runs   []ActionRun
-	calls  []Call
+	refuse   string
+	err      error
+	startErr error // the error that refuses each call at the start
+	skip     map[string]bool
+	states   map[string]ResultStatus
+	runs     []ActionRun
+	calls    []Call
+	started  []QueuedCall
+	asked    []string
 }
 
 var _ ActionRunner = (*fakeActions)(nil)
@@ -867,8 +980,25 @@ func (f *fakeActions) CheckCall(_ context.Context, run ActionRun, c Call) (Call,
 	return c, nil
 }
 
-func (*fakeActions) StartCalls(context.Context, ActionRun, []QueuedCall) []CallStart { return nil }
+func (f *fakeActions) StartCalls(_ context.Context, run ActionRun, calls []QueuedCall) []CallStart {
+	f.runs = append(f.runs, run)
+	var out []CallStart
+	for _, qc := range calls {
+		f.started = append(f.started, qc)
+		switch {
+		case f.startErr != nil:
+			out = append(out, CallStart{Ref: qc.Ref, Err: f.startErr})
+		case !f.skip[qc.Ref.Option]:
+			out = append(out, CallStart{Ref: qc.Ref, OutboxID: "ob_" + qc.Ref.Option + "_" + qc.Ref.Action})
+		}
+	}
+	return out
+}
 
-func (*fakeActions) CallState(context.Context, string) (ResultStatus, error) {
+func (f *fakeActions) CallState(_ context.Context, outboxID string) (ResultStatus, error) {
+	f.asked = append(f.asked, outboxID)
+	if st, ok := f.states[outboxID]; ok {
+		return st, nil
+	}
 	return ResultQueued, nil
 }
