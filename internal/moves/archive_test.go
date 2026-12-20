@@ -415,3 +415,92 @@ func copyTable(t *testing.T, src, dst *store.Store, name, wsID string) int {
 	}
 	return n
 }
+
+// TestRestoreRefusesBadSkillName: a skills/ entry names a plain skill
+// folder and a file below it. Anything else is not a valid archive.
+func TestRestoreRefusesBadSkillName(t *testing.T) {
+	u := &unpacker{home: t.TempDir()}
+	for _, name := range []string{"skills/../x/SKILL.md", "skills/acme", "skills/./acme/SKILL.md", "skills//SKILL.md"} {
+		err := u.writeSkill(strings.NewReader("x"), &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o600})
+		if !errors.Is(err, ErrVersion) {
+			t.Errorf("%q: %v, want ErrVersion", name, err)
+		}
+	}
+	err := u.writeSkill(strings.NewReader("x"), &tar.Header{Name: "skills/acme/link", Typeflag: tar.TypeSymlink, Mode: 0o600})
+	if !errors.Is(err, ErrVersion) {
+		t.Errorf("a link below a skill: %v, want ErrVersion", err)
+	}
+}
+
+// TestRestoreWritesAndUndoesSkill: the first entry of a copied skill
+// decides. A skill that this machine has stays as it is; the other skills
+// are written below the skills folder of the home, and undo removes them.
+func TestRestoreWritesAndUndoesSkill(t *testing.T) {
+	homeDir := t.TempDir()
+	u := &unpacker{home: homeDir}
+	if err := os.MkdirAll(filepath.Join(homeDir, "skills", "kept"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(homeDir, "skills", "kept", "SKILL.md"), []byte("mine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) error {
+		return u.writeSkill(strings.NewReader(body), &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o600})
+	}
+	for _, e := range []struct{ name, body string }{
+		{"skills/acme/SKILL.md", "# acme\n"}, {"skills/acme/notes/x.md", "x\n"}, {"skills/kept/SKILL.md", "theirs\n"},
+	} {
+		if err := write(e.name, e.body); err != nil {
+			t.Fatalf("%s: %v", e.name, err)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(homeDir, "skills", "acme", "SKILL.md")); err != nil || string(b) != "# acme\n" {
+		t.Fatalf("the written skill: %q %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(homeDir, "skills", "acme", "notes", "x.md")); err != nil {
+		t.Fatalf("the file below a folder of the skill: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(homeDir, "skills", "kept", "SKILL.md")); err != nil || string(b) != "mine\n" {
+		t.Fatalf("the kept skill: %q %v", b, err)
+	}
+	if !slices.Equal(u.skillsAdded, []string{"acme"}) || !slices.Equal(u.skillsKept, []string{"kept"}) {
+		t.Fatalf("added %v kept %v", u.skillsAdded, u.skillsKept)
+	}
+	u.undo()
+	if _, err := os.Stat(filepath.Join(homeDir, "skills", "acme")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the copied skill after undo: %v, want gone", err)
+	}
+	if _, err := os.Stat(filepath.Join(homeDir, "skills", "kept", "SKILL.md")); err != nil {
+		t.Fatalf("the kept skill after undo: %v", err)
+	}
+}
+
+// TestPackCarriesSkills: the skills of a move come after the home files and
+// before the workspace folder, with the folder name of each skill.
+func TestPackCarriesSkills(t *testing.T) {
+	homeDir := t.TempDir()
+	for _, f := range []string{"skills/acme/SKILL.md", "skills/acme/notes/x.md", "skills/other/SKILL.md"} {
+		if err := os.MkdirAll(filepath.Join(homeDir, filepath.Dir(f)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(homeDir, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(homeDir, "ws"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := packer{home: homeDir, skills: []string{"acme"}}
+	entries, err := p.files(filepath.Join(homeDir, "ws"), []dumped{{name: "workspaces", rows: []map[string]any{{"id": "w1"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.name)
+	}
+	want := []string{"skills/acme/SKILL.md", "skills/acme/notes/x.md"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the archive holds %v, want %v", got, want)
+	}
+}

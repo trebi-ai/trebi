@@ -42,8 +42,10 @@ type Manifest struct {
 	Tables    []TableCount  `json:"tables"`
 	Skipped   []Skipped     `json:"skipped"`
 	Secrets   []string      `json:"secrets"`
-	Files     []string      `json:"files"`
-	CreatedAt time.Time     `json:"created_at"`
+	// Skills names the global skills that the move copies (skills/ entries).
+	Skills    []string  `json:"skills,omitempty"`
+	Files     []string  `json:"files"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 // WorkspaceInfo names the moved workspace on the source.
@@ -237,6 +239,8 @@ type packer struct {
 	st      *store.Store
 	home    string
 	secrets secrets.Dir
+	// skills are the global skills that the move copies, by folder name.
+	skills []string
 }
 
 type dumped struct {
@@ -260,6 +264,7 @@ func (p packer) pack(ctx context.Context, w io.Writer, m Manifest, sent func()) 
 	m.Schema = store.SchemaVersion
 	m.Home = p.home
 	m.Version = Version
+	m.Skills = p.skills
 
 	files, err := p.files(m.Workspace.Path, dumps)
 	if err != nil {
@@ -518,6 +523,31 @@ func (p packer) files(wsPath string, dumps []dumped) ([]entry, error) { //nolint
 			return nil, err
 		}
 	}
+	// The global skills that the move copies come after the home files.
+	for _, name := range p.skills {
+		root := filepath.Join(p.home, "skills", name)
+		if err := filepath.WalkDir(root, func(pth string, d fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil || !info.Mode().IsRegular() {
+				return err
+			}
+			rel, err := filepath.Rel(root, pth)
+			if err != nil {
+				return err
+			}
+			out = append(out, entry{name: "skills/" + name + "/" + filepath.ToSlash(rel), path: pth, info: info})
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	slices.SortFunc(out, func(a, b entry) int { return strings.Compare(a.name, b.name) })
 	return out, nil
 }
 
@@ -607,6 +637,11 @@ type unpacker struct {
 	created  []string // home files and folders that this restore made
 	secretsN []string // secrets that this restore made
 	links    []*tar.Header
+	// skills tells for each copied skill whether this machine kept its own
+	// copy; the first entry of a skill decides.
+	skills      map[string]bool
+	skillsAdded []string
+	skillsKept  []string
 }
 
 // ImportResult is the reply of POST /v1/workspaces/import.
@@ -618,6 +653,9 @@ type ImportResult struct {
 	Files        int          `json:"files"`
 	SecretsAdded []string     `json:"secrets_added"`
 	SecretsKept  []string     `json:"secrets_kept"`
+	// SkillsAdded and SkillsKept are the global skills that the move copied.
+	SkillsAdded []string `json:"skills_added,omitempty"`
+	SkillsKept  []string `json:"skills_kept,omitempty"`
 }
 
 // Errors of a restore.
@@ -704,6 +742,11 @@ func (u *unpacker) restore(ctx context.Context, r io.Reader, failAt string) (res
 				return nil, err
 			}
 			files++
+		case strings.HasPrefix(h.Name, "skills/"):
+			if err := u.writeSkill(tr, h); err != nil {
+				return nil, err
+			}
+			files++
 		}
 	}
 	if err := u.makeLinks(); err != nil {
@@ -715,7 +758,8 @@ func (u *unpacker) restore(ctx context.Context, r io.Reader, failAt string) (res
 	if _, err := workspaces.RewriteTree(u.dest, m.Workspace.Path, u.dest); err != nil {
 		return nil, err
 	}
-	res = &ImportResult{WorkspaceID: m.Workspace.ID, Path: u.dest, Files: files, SecretsAdded: []string{}, SecretsKept: []string{}}
+	res = &ImportResult{WorkspaceID: m.Workspace.ID, Path: u.dest, Files: files, SecretsAdded: []string{}, SecretsKept: []string{},
+		SkillsAdded: u.skillsAdded, SkillsKept: u.skillsKept}
 	for _, n := range slices.Sorted(func(yield func(string) bool) {
 		for k := range vals {
 			if !yield(k) {
@@ -1072,6 +1116,35 @@ func (u *unpacker) makeLinks() error {
 }
 
 // undo removes what a failed restore wrote.
+// writeSkill writes one file of a global skill that the move copies. The
+// first entry of a skill decides: when this machine has a skill of that
+// name, each entry of the skill stays out. A name that is not a plain
+// folder name is not a valid archive.
+func (u *unpacker) writeSkill(r io.Reader, h *tar.Header) error {
+	name, rel, ok := strings.Cut(strings.TrimPrefix(h.Name, "skills/"), "/")
+	if !ok || rel == "" || name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || h.Typeflag == tar.TypeSymlink {
+		return fmt.Errorf("%w: skill path %q", ErrVersion, h.Name)
+	}
+	if u.skills == nil {
+		u.skills = map[string]bool{}
+	}
+	keep, seen := u.skills[name]
+	if !seen {
+		_, err := os.Stat(filepath.Join(u.home, "skills", name))
+		keep = err == nil
+		u.skills[name] = keep
+		if keep {
+			u.skillsKept = append(u.skillsKept, name)
+		} else {
+			u.skillsAdded = append(u.skillsAdded, name)
+		}
+	}
+	if keep {
+		return nil
+	}
+	return u.writeFile(r, h, filepath.Join(u.home, "skills"), filepath.Join(name, filepath.FromSlash(rel)), true)
+}
+
 func (u *unpacker) undo() {
 	if u.dest != "" {
 		_ = os.RemoveAll(u.dest)

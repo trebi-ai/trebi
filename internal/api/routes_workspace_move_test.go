@@ -596,3 +596,57 @@ func (g *moveRig) count(t *testing.T, st *store.Store, q string, args ...any) in
 	}
 	return n
 }
+
+// TestMoveCopiesSkills: a move with copy_skills writes each named global
+// skill of the source below the skills folder of the target home. A skill
+// that the target has stays as it is. A name that is not a global skill of
+// the source is a validation error.
+func TestMoveCopiesSkills(t *testing.T) {
+	g := newMoveRig(t, false)
+	srcSkills := filepath.Join(home.Base(), "skills")
+	for name, text := range map[string]string{"acme-copy": "the copy\n", "acme-kept": "the source text\n"} {
+		if err := os.MkdirAll(filepath.Join(srcSkills, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(srcSkills, name, "SKILL.md"), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The target has its own copy of the second skill, with other text.
+	kept := filepath.Join(g.tgtHome, "skills", "acme-kept")
+	if err := os.MkdirAll(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kept, "SKILL.md"), []byte("the target text\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if code, body, _ := doJSON(t, "POST", g.srcBase+"/v1/workspaces/"+g.wsID+"/move?confirm=true", map[string]any{"machine": "Studio", "copy_skills": []string{"nope"}}); code != 400 ||
+		!strings.Contains(body["error"].(map[string]any)["message"].(string), "nope") {
+		t.Fatalf("unknown skill: %d %v", code, body)
+	}
+	code, mv, _ := doJSON(t, "POST", g.srcBase+"/v1/workspaces/"+g.wsID+"/move?confirm=true", map[string]any{"machine": "Studio", "copy_skills": []string{"acme-copy", "acme-kept"}})
+	if code != http.StatusAccepted {
+		t.Fatalf("move: %d %v", code, mv)
+	}
+	id, _ := mv["id"].(string)
+	waittest.Until(t, "move "+id+" to finish", func() bool {
+		_, mv, _ = doJSON(t, "GET", g.srcBase+"/v1/workspaces/"+g.wsID+"/moves/"+id, nil)
+		p := mv["phase"]
+		return p == moves.PhaseDone || p == moves.PhaseFailed
+	})
+	if mv["phase"] != moves.PhaseDone {
+		t.Fatalf("move: %v", mv)
+	}
+	if b, err := os.ReadFile(filepath.Join(g.tgtHome, "skills", "acme-copy", "SKILL.md")); err != nil || string(b) != "the copy\n" {
+		t.Fatalf("the copied skill on the target: %q %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(kept, "SKILL.md")); err != nil || string(b) != "the target text\n" {
+		t.Fatalf("the kept skill on the target: %q %v", b, err)
+	}
+	var text string
+	if err := g.srcSt.DB().QueryRow(`SELECT attrs_json FROM event_log WHERE topic = 'workspace.move' AND attrs_json LIKE '%"phase":"restore"%'`).Scan(&text); err != nil ||
+		!strings.Contains(text, "1 skills added, 1 skills kept.") {
+		t.Fatalf("restore message: %v %s", err, text)
+	}
+}

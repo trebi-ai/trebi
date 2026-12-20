@@ -1521,11 +1521,17 @@ func BuildWorkspaceMove(id, path string, mkdir, dryRun, confirm bool) HTTPReques
 
 // BuildWorkspaceMoveToMachine builds POST /v1/workspaces/{id}/move with a
 // machine: the move of the workspace to another machine.
-func BuildWorkspaceMoveToMachine(id, machine string, confirm bool) HTTPRequest {
+// BuildWorkspaceMoveToMachine starts a move to another machine. copySkills
+// names the global skills that the move copies.
+func BuildWorkspaceMoveToMachine(id, machine string, copySkills []string, confirm bool) HTTPRequest {
+	body := map[string]any{"machine": machine}
+	if len(copySkills) > 0 {
+		body["copy_skills"] = copySkills
+	}
 	return HTTPRequest{
 		Method: "POST",
 		Path:   withQuery("/v1/workspaces/"+url.PathEscape(id)+"/move", confirmQ(confirm)),
-		Body:   map[string]any{"machine": machine},
+		Body:   body,
 	}
 }
 

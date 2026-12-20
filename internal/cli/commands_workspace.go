@@ -111,6 +111,7 @@ func workspaceCommand() *cli.Command {
 					forceFlag("required; moves the folder or the workspace"),
 					&cli.BoolFlag{Name: "mkdir", Usage: "create the destination parent if missing"},
 					&cli.BoolFlag{Name: "dry-run", Usage: "report rewrites without moving"},
+					&cli.StringSliceFlag{Name: "copy-skill", Usage: "a global skill that the move copies to the other machine; repeat for each one"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				},
 				Action: runWorkspaceMove,
@@ -998,7 +999,7 @@ func runWorkspaceMoveToMachine(ctx context.Context, c *cli.Command, id, machine 
 		return err
 	}
 	var mv map[string]any
-	if err := client.DoHTTP(request.BuildWorkspaceMoveToMachine(id, machine, confirm), &mv); err != nil {
+	if err := client.DoHTTP(request.BuildWorkspaceMoveToMachine(id, machine, c.StringSlice("copy-skill"), confirm), &mv); err != nil {
 		return err
 	}
 	ws, moveID := mapStr(mv, "workspace_id"), mapStr(mv, "id")

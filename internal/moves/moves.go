@@ -14,6 +14,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -43,7 +45,17 @@ var (
 	ErrInFlight = errors.New("a move of this workspace is in progress")
 	ErrArchived = errors.New("this workspace moved to another machine")
 	ErrNoDevice = errors.New("the machine is not linked to the cloud")
+	ErrInvalid  = errors.New("invalid move request")
+	// ErrNothingToFix names a fix that names no tool that the other machine can get.
+	ErrNothingToFix = errors.New("no tool of the list can be got on that machine")
 )
+
+// StartOpts is what a move copies next to the workspace. CopySkills are
+// global skills, by folder name; the target machine gets each one that it
+// does not have.
+type StartOpts struct {
+	CopySkills []string
+}
 
 // Dialer opens the HTTP transport to another machine of the account.
 type Dialer func(ctx context.Context, machineID string) (http.RoundTripper, error)
@@ -135,7 +147,10 @@ func (s *Service) Close() {
 // Start checks a move of workspace wsID to the machine ref (id or name)
 // and runs it in the background. It reuses an unfinished move to the same
 // machine, so a retry after a failed cloud step skips the restore.
-func (s *Service) Start(ctx context.Context, wsID, ref string) (*Move, error) { //nolint:gocyclo // each check is one refusal that the API maps to a code
+func (s *Service) Start(ctx context.Context, wsID, ref string, o StartOpts) (*Move, error) { //nolint:gocyclo // each check is one refusal that the API maps to a code
+	if err := s.checkSkillNames(o.CopySkills); err != nil {
+		return nil, err
+	}
 	ws, err := s.ws.Get(ctx, wsID)
 	if err != nil {
 		return nil, err
@@ -192,9 +207,24 @@ func (s *Service) Start(ctx context.Context, wsID, ref string) (*Move, error) { 
 	s.wg.Add(1)
 	go func() { // stops on Close (s.ctx) or at the end of the move
 		defer s.wg.Done()
-		s.run(s.ctx, ws, m, *mv) // the last phase releases the workspace
+		s.run(s.ctx, ws, m, *mv, o.CopySkills) // the last phase releases the workspace
 	}()
 	return mv, nil
+}
+
+// checkSkillNames refuses a name that is not a folder of a global skill of
+// this machine.
+func (s *Service) checkSkillNames(names []string) error {
+	for _, n := range names {
+		if n == "" || n == "." || n == ".." || strings.ContainsAny(n, `/\\`) {
+			return fmt.Errorf("%w: %q is not a global skill", ErrInvalid, n)
+		}
+		fi, err := os.Stat(filepath.Join(s.opts.Home, "skills", n))
+		if err != nil || !fi.IsDir() {
+			return fmt.Errorf("%w: %q is not a global skill", ErrInvalid, n)
+		}
+	}
+	return nil
 }
 
 // Get returns one move of a workspace.
@@ -287,7 +317,7 @@ func (s *Service) idle(ctx context.Context, wsID string) error {
 
 // run does the phases of one move. A failure before the restore leaves
 // the source as it was.
-func (s *Service) run(ctx context.Context, ws *workspaces.Workspace, m machines.Machine, mv Move) {
+func (s *Service) run(ctx context.Context, ws *workspaces.Workspace, m machines.Machine, mv Move, skills []string) {
 	log := s.log.With("move_id", mv.ID, "workspace_id", ws.ID, "machine_id", m.ID)
 	fail := func(msg string, err error) {
 		if err != nil {
@@ -297,14 +327,18 @@ func (s *Service) run(ctx context.Context, ws *workspaces.Workspace, m machines.
 		s.phase(context.WithoutCancel(ctx), &mv, PhaseFailed, msg)
 	}
 	if !mv.Restored {
-		res, endHold, err := s.send(ctx, ws, m, &mv)
+		res, endHold, err := s.send(ctx, ws, m, &mv, skills)
 		if err != nil {
 			fail("The workspace did not move to "+m.Name+". It stays on this machine", err)
 			return
 		}
 		mv.Restored = true
-		s.phase(ctx, &mv, PhaseRestore, fmt.Sprintf("%s restored the workspace at %s: %d files, %d secrets added, %d secrets kept.",
-			m.Name, res.Path, res.Files, len(res.SecretsAdded), len(res.SecretsKept)))
+		text := fmt.Sprintf("%s restored the workspace at %s: %d files, %d secrets added, %d secrets kept.",
+			m.Name, res.Path, res.Files, len(res.SecretsAdded), len(res.SecretsKept))
+		if len(skills) > 0 {
+			text += fmt.Sprintf(" %d skills added, %d skills kept.", len(res.SkillsAdded), len(res.SkillsKept))
+		}
+		s.phase(ctx, &mv, PhaseRestore, text)
 		if err := s.archive(ctx, ws.ID, m.ID, mv.ID); err != nil {
 			endHold() // the copy here stays active, so its apps run again
 			fail("The workspace is on "+m.Name+", but this machine did not archive its copy", err)
@@ -330,7 +364,7 @@ func (s *Service) run(ctx context.Context, ws *workspaces.Workspace, m machines.
 // send streams the archive to the target and gives its restore result with
 // the end of the hold on the apps of the workspace. A failure ends the hold
 // before it returns.
-func (s *Service) send(ctx context.Context, ws *workspaces.Workspace, m machines.Machine, mv *Move) (res *ImportResult, endHold func(), err error) {
+func (s *Service) send(ctx context.Context, ws *workspaces.Workspace, m machines.Machine, mv *Move, skills []string) (res *ImportResult, endHold func(), err error) {
 	s.phase(ctx, mv, PhaseArchive, "Packing the workspace.")
 	rt, err := s.opts.Dial(ctx, m.ID)
 	if err != nil {
@@ -349,7 +383,7 @@ func (s *Service) send(ctx context.Context, ws *workspaces.Workspace, m machines
 		return nil, nil, err
 	}
 	pr, pw := io.Pipe()
-	p := packer{st: s.st, home: s.opts.Home, secrets: s.opts.Secrets}
+	p := packer{st: s.st, home: s.opts.Home, secrets: s.opts.Secrets, skills: skills}
 	man := Manifest{
 		MoveID:    mv.ID,
 		Workspace: WorkspaceInfo{ID: ws.ID, Name: ws.Name, Handle: ws.Handle, Path: ws.Path},

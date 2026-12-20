@@ -1652,7 +1652,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				return mcpGet(request.BuildWorkspaceHandleCheckPath(handle, id)), nil
 			}),
 			"move": func() Action {
-				e := act("POST /v1/workspaces/{id}/move", Input{"id": "ws1", "path": "/tmp/reports", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
+				e := act("POST /v1/workspaces/{id}/move", Input{"id": "ws1", "path": "/tmp/reports", "machine": "mini", "copy_skills": []any{"axiom"}, "confirm": true}, func(in Input) (request.HTTPRequest, error) {
 					id, err := in.reqStr("id")
 					if err != nil {
 						return request.HTTPRequest{}, err
@@ -1662,7 +1662,11 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 						if err != nil {
 							return request.HTTPRequest{}, err
 						}
-						return request.BuildWorkspaceMoveToMachine(id, m, confirm), nil
+						skills, err := in.strList("copy_skills")
+						if err != nil {
+							return request.HTTPRequest{}, err
+						}
+						return request.BuildWorkspaceMoveToMachine(id, m, skills, confirm), nil
 					}
 					path, err := in.reqStr("path")
 					if err != nil {

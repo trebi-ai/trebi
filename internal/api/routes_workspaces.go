@@ -491,10 +491,11 @@ func routePatch(p *workspaces.Patch, route json.RawMessage) error {
 
 func (s *Server) handleWorkspaceMove(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Path    string `json:"path"`
-		Machine string `json:"machine"`
-		Mkdir   bool   `json:"mkdir"`
-		DryRun  bool   `json:"dry_run"`
+		Path       string   `json:"path"`
+		Machine    string   `json:"machine"`
+		Mkdir      bool     `json:"mkdir"`
+		DryRun     bool     `json:"dry_run"`
+		CopySkills []string `json:"copy_skills"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
@@ -505,7 +506,7 @@ func (s *Server) handleWorkspaceMove(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "validation", "give machine or path, not both")
 			return
 		}
-		s.moveToMachine(w, r, strings.TrimSpace(body.Machine))
+		s.moveToMachine(w, r, strings.TrimSpace(body.Machine), body.CopySkills)
 		return
 	}
 	if strings.TrimSpace(body.Path) == "" {
@@ -544,7 +545,7 @@ func (s *Server) handleWorkspaceMove(w http.ResponseWriter, r *http.Request) {
 
 // moveToMachine starts a move of the workspace to another machine. Only a
 // person on this machine, or the assistant for that person, starts it.
-func (s *Server) moveToMachine(w http.ResponseWriter, r *http.Request, machine string) {
+func (s *Server) moveToMachine(w http.ResponseWriter, r *http.Request, machine string, copySkills []string) {
 	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind != "assistant" {
 		writeForbidden(w, "Only a person on this machine can move a workspace to another machine.")
 		return
@@ -557,7 +558,7 @@ func (s *Server) moveToMachine(w http.ResponseWriter, r *http.Request, machine s
 		writeErr(w, http.StatusConflict, "conflict", moves.ErrBusy.Error())
 		return
 	}
-	mv, err := s.moves.Start(r.Context(), ws.ID, machine)
+	mv, err := s.moves.Start(r.Context(), ws.ID, machine, moves.StartOpts{CopySkills: copySkills})
 	if err != nil {
 		writeMachineMoveErr(w, machine, err)
 		return
@@ -567,6 +568,10 @@ func (s *Server) moveToMachine(w http.ResponseWriter, r *http.Request, machine s
 
 func writeMachineMoveErr(w http.ResponseWriter, machine string, err error) {
 	switch {
+	case errors.Is(err, moves.ErrInvalid):
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+	case errors.Is(err, moves.ErrNothingToFix):
+		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, machines.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not_found", "machine "+machine+" not found")
 	case errors.Is(err, machines.ErrNoLink), errors.Is(err, moves.ErrNoDevice):
