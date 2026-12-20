@@ -1,19 +1,52 @@
 package runs
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/agent-wire/sessionuse"
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
 )
+
+// useAt is the time of the first use in a report of a test.
+var useAt = time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+
+// fakeClassifier is a tool resolver that names the tool of some commands.
+type fakeClassifier struct {
+	tools map[string]CommandTool
+	err   error
+	calls []string // the commands of the last call
+}
+
+func (c *fakeClassifier) ResolveTools(context.Context, ToolNeeds) (ToolView, error) {
+	return ToolView{}, nil
+}
+
+func (c *fakeClassifier) ClassifyCommands(_ context.Context, _ ToolNeeds, cmds []string) (map[string]CommandTool, error) {
+	c.calls = slices.Clone(cmds)
+	if c.err != nil {
+		return nil, c.err
+	}
+	out := map[string]CommandTool{}
+	for _, n := range cmds {
+		if ct, ok := c.tools[n]; ok {
+			out[n] = ct
+		}
+	}
+	return out, nil
+}
 
 func TestRecordGivenStoresTheLaunchSet(t *testing.T) {
 	t.Parallel()
@@ -353,6 +386,243 @@ func TestResourcesSummaryOfTools(t *testing.T) {
 	}
 }
 
+func TestMapUsesKeepsUnownedCommand(t *testing.T) {
+	t.Parallel()
+	svc, run := toolsSvc(t)
+	cls := &fakeClassifier{tools: map[string]CommandTool{"jq": {Command: "jq", Path: "/opt/homebrew/bin/jq", Tool: "jq", Coverage: CoverageBasic}}}
+	svc.WithTools(cls)
+	rows := mapped(t, svc, run,
+		sessionuse.Command{Name: "axiom-cli", Calls: 2, First: useAt},
+		sessionuse.Command{Name: "jq", Calls: 1, First: useAt.Add(time.Second)},
+	)
+	if !slices.Equal(cls.calls, []string{"axiom-cli", "jq"}) {
+		t.Fatalf("the classifier got %v, want one call with both commands", cls.calls)
+	}
+	unknown := useRowOf(t, rows, ResourceTool, "axiom-cli")
+	if unknown.part != "session:s" || unknown.given || unknown.calls != 2 || unknown.how != HowCommand || unknown.exact ||
+		unknown.coverage != CoverageLocal || unknown.detail.Package != "" || unknown.firstAt != "2026-12-20T10:00:00Z" ||
+		len(unknown.detail.Commands) != 1 || unknown.detail.Commands[0] != (CommandCount{Name: "axiom-cli", Count: 2}) {
+		t.Fatalf("the command that no tool owns: %+v", unknown)
+	}
+	if known := useRowOf(t, rows, ResourceTool, "jq"); known.coverage != CoverageBasic ||
+		known.detail.Commands[0] != (CommandCount{Name: "jq", Path: "/opt/homebrew/bin/jq", Count: 1}) {
+		t.Fatalf("the command that a tool owns: %+v", known)
+	}
+	// A service with no classifier keeps each command as a local tool.
+	svc.classify = nil
+	for _, n := range []string{"axiom-cli", "jq"} {
+		if got := useRowOf(t, mapped(t, svc, run, sessionuse.Command{Name: n, Calls: 1}), ResourceTool, n); got.coverage != CoverageLocal || got.calls != 1 {
+			t.Fatalf("%s with no classifier: %+v", n, got)
+		}
+	}
+	// A classifier that fails knows no command.
+	svc.classify = &fakeClassifier{err: errors.New("the bed is closed")}
+	if got := useRowOf(t, mapped(t, svc, run, sessionuse.Command{Name: "jq", Calls: 3}), ResourceTool, "jq"); got.coverage != CoverageLocal ||
+		got.detail.Package != "" || got.calls != 3 {
+		t.Fatalf("a classifier that fails: %+v", got)
+	}
+}
+
+func TestMapUsesConnectorCommand(t *testing.T) {
+	t.Parallel()
+	svc, run := toolsSvc(t)
+	cls := &fakeClassifier{}
+	svc.WithTools(cls)
+	svc.recordGiven(t.Context(), run.ID, 1, LaunchOpts{Actions: []ConnectorAction{{
+		ID: "con_1", Slug: "plane", Title: "Plane", BinDir: "/h/connectors/con_1/bin", Commands: []string{"plane-cli"},
+	}}})
+	rows := mapped(t, svc, run,
+		sessionuse.Command{Name: "plane-cli", Calls: 1, First: useAt},
+		sessionuse.Command{Name: "plane-helper", Path: "/h/connectors/con_1/bin/plane-helper", Calls: 2, First: useAt.Add(time.Second)},
+		sessionuse.Command{Name: "plane-other", Path: "/h/connectors/con_1/plane-other", Calls: 4, First: useAt},
+	)
+	// A command outside the program folder of the connector goes to the classifier.
+	if !slices.Equal(cls.calls, []string{"plane-other"}) {
+		t.Fatalf("the classifier got %v", cls.calls)
+	}
+	conn := useRowOf(t, rows, ResourceConnector, "con_1")
+	if conn.calls != 3 || conn.how != HowCommand || conn.exact || conn.firstAt != "2026-12-20T10:00:00Z" ||
+		len(conn.detail.Commands) != 2 || conn.detail.Commands[0] != (CommandCount{Name: "plane-cli", Count: 1}) ||
+		conn.detail.Commands[1] != (CommandCount{Name: "plane-helper", Path: "/h/connectors/con_1/bin/plane-helper", Count: 2}) {
+		t.Fatalf("the connector of the commands: %+v", conn)
+	}
+	if other := useRowOf(t, rows, ResourceTool, "plane-other"); other.calls != 4 || other.coverage != CoverageLocal {
+		t.Fatalf("the command next to the connector: %+v", other)
+	}
+}
+
+func TestMapUsesTrebiCommand(t *testing.T) {
+	t.Parallel()
+	svc, run := toolsSvc(t)
+	cls := &fakeClassifier{}
+	svc.WithTools(cls)
+	rows := mapped(t, svc, run,
+		sessionuse.Command{Name: "trebi", Calls: 1, Subs: []sessionuse.Sub{{Name: "state"}}, First: useAt},
+		sessionuse.Command{Name: "toolbed", Calls: 2, First: useAt.Add(time.Second)},
+		sessionuse.Command{Name: "trebi", Path: "/usr/local/bin/trebi", Calls: 1, First: useAt.Add(2 * time.Second)},
+	)
+	if len(rows) != 1 || cls.calls != nil {
+		t.Fatalf("rows %v, classifier calls %v: Trebi is one tool, and the classifier is not asked", rows, cls.calls)
+	}
+	trebi := rows[0]
+	if trebi.kind != ResourceTool || trebi.name != "trebi" || trebi.calls != 4 || trebi.how != HowCommand || trebi.exact ||
+		trebi.coverage != CoverageTrebi || trebi.firstAt != "2026-12-20T10:00:00Z" || trebi.detail.ScriptRunner ||
+		len(trebi.detail.Commands) != 3 || trebi.detail.Commands[0] != (CommandCount{Name: "trebi", Count: 1}) ||
+		trebi.detail.Commands[1] != (CommandCount{Name: "toolbed", Count: 2}) ||
+		trebi.detail.Commands[2] != (CommandCount{Name: "trebi", Path: "/usr/local/bin/trebi", Count: 1}) {
+		t.Fatalf("the tool trebi: %+v", trebi)
+	}
+}
+
+func TestMapUsesScriptRunner(t *testing.T) {
+	t.Parallel()
+	svc, run := toolsSvc(t)
+	rows := mapped(t, svc, run,
+		sessionuse.Command{Name: "python3", Calls: 1, First: useAt},
+		sessionuse.Command{Name: "jq", Calls: 1, First: useAt},
+		sessionuse.Command{Name: "trebi", Calls: 1, First: useAt},
+	)
+	for name, want := range map[string]bool{"python3": true, "jq": false, "trebi": false} {
+		if got := useRowOf(t, rows, ResourceTool, name).detail.ScriptRunner; got != want {
+			t.Errorf("%s: script runner %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestMapUsesHarnessSkill(t *testing.T) {
+	t.Parallel()
+	svc, run := toolsSvc(t)
+	rows := svc.mapUses(t.Context(), run, sessionuse.Report{Skills: []sessionuse.Skill{
+		{Name: "review", Reads: 1, Dir: "/w/skills/review", Match: sessionuse.MatchFound, First: useAt},
+		{Name: "notes", Calls: 2, Match: sessionuse.MatchExact, First: useAt},
+	}}, "session:s")
+	read := useRowOf(t, rows, ResourceSkill, "review")
+	if read.calls != 1 || read.how != HowSkillRead || read.exact || read.detail.Source != SkillSourceHarness ||
+		read.detail.Path != "/w/skills/review" || read.firstAt != "2026-12-20T10:00:00Z" {
+		t.Fatalf("a skill that the harness read: %+v", read)
+	}
+	called := useRowOf(t, rows, ResourceSkill, "notes")
+	if called.calls != 2 || called.how != HowSkillTool || !called.exact || called.detail.Source != SkillSourceHarness || called.detail.Path != "" {
+		t.Fatalf("a skill that the harness called: %+v", called)
+	}
+}
+
+func TestMapUsesGivenSkill(t *testing.T) {
+	t.Parallel()
+	svc, run := toolsSvc(t)
+	svc.recordGiven(t.Context(), run.ID, 1, LaunchOpts{Skills: []skills.Resolved{{
+		Skill: skills.Skill{Ref: "global/deploy", Name: "deploy", Scope: skills.ScopeGlobal, Path: "/h/skills/deploy"}, Used: true,
+	}}})
+	rows := svc.mapUses(t.Context(), run, sessionuse.Report{Skills: []sessionuse.Skill{
+		{Name: "deploy", Calls: 2, Reads: 1, Dir: "/overlay/deploy", Match: sessionuse.MatchExact, First: useAt},
+	}}, "session:s")
+	got := useRowOf(t, rows, ResourceSkill, "deploy")
+	if got.calls != 3 || got.how != HowSkillTool || !got.exact || got.detail.Ref != "global/deploy" || got.detail.Scope != skills.ScopeGlobal ||
+		got.detail.Source != SkillSourceTrebi || got.detail.Path != "/h/skills/deploy" {
+		t.Fatalf("a skill of the given set: %+v", got)
+	}
+}
+
+func TestMapUsesMCPOfConnector(t *testing.T) {
+	t.Parallel()
+	svc, run := toolsSvc(t)
+	svc.recordGiven(t.Context(), run.ID, 1, LaunchOpts{
+		Actions: []ConnectorAction{{ID: "con_1", Slug: "plane", Title: "Plane", MCP: &agentwire.MCPServer{Name: "plane"}}},
+		Tools:   ToolView{MCP: []ToolMCP{{Tool: "linear", Server: agentwire.MCPServer{Name: "linear"}}}},
+	})
+	rows := svc.mapUses(t.Context(), run, sessionuse.Report{Servers: []sessionuse.Server{
+		{Name: "plane", Calls: 2, Tools: []sessionuse.ServerTool{{Name: "issue.get", Calls: 2, First: useAt}}, Match: sessionuse.MatchExact, First: useAt},
+		{Name: "linear", Calls: 1, Match: sessionuse.MatchExact, First: useAt},
+	}}, "session:s")
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want the connector and the tool", len(rows))
+	}
+	conn := useRowOf(t, rows, ResourceConnector, "con_1")
+	if conn.calls != 2 || conn.how != HowMCP || !conn.exact || conn.detail.MCPServer != "plane" ||
+		len(conn.detail.MCPTools) != 1 || conn.detail.MCPTools[0] != (NameCount{Name: "issue.get", Count: 2}) || conn.firstAt != "2026-12-20T10:00:00Z" {
+		t.Fatalf("the connector of the server: %+v", conn)
+	}
+	tool := useRowOf(t, rows, ResourceTool, "linear")
+	if tool.calls != 1 || tool.how != HowMCP || !tool.exact || tool.detail.MCPServer != "linear" || tool.coverage != "" {
+		t.Fatalf("the tool of the server: %+v", tool)
+	}
+}
+
+func TestMapUsesMCPUnknown(t *testing.T) {
+	t.Parallel()
+	svc, run := toolsSvc(t)
+	svc.recordGiven(t.Context(), run.ID, 1, LaunchOpts{Actions: []ConnectorAction{{ID: "con_1", Slug: "plane", MCP: &agentwire.MCPServer{Name: "plane"}}}})
+	rows := svc.mapUses(t.Context(), run, sessionuse.Report{Servers: []sessionuse.Server{
+		{Name: "notion", Calls: 1, Tools: []sessionuse.ServerTool{{Name: "search", Calls: 1, First: useAt}}},
+	}}, "session:s")
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want a local tool", len(rows))
+	}
+	got := useRowOf(t, rows, ResourceTool, "notion")
+	if got.calls != 1 || got.how != HowMCP || !got.exact || got.coverage != CoverageLocal || got.detail.MCPServer != "notion" ||
+		len(got.detail.MCPTools) != 1 || got.detail.MCPTools[0] != (NameCount{Name: "search", Count: 1}) {
+		t.Fatalf("the server that no launch names: %+v", got)
+	}
+}
+
+// TestFoldOptions proves the options of the fold of a session: the given
+// skills with their folders, the skill folders, and the MCP servers that
+// the launch gave.
+func TestFoldOptions(t *testing.T) {
+	t.Parallel()
+	svc, run := toolsSvc(t)
+	svc.recordGiven(t.Context(), run.ID, 1, LaunchOpts{
+		Skills:  []skills.Resolved{{Skill: skills.Skill{Ref: "global/deploy", Name: "deploy", Scope: skills.ScopeGlobal, Path: "/x/given/deploy"}, Used: true}},
+		Actions: []ConnectorAction{{ID: "con_1", Slug: "plane", MCP: &agentwire.MCPServer{Name: "plane"}}},
+		Tools: ToolView{Skills: []ToolSkill{{Name: "slack-cli", Dir: "/x/given/slack-cli"}},
+			MCP: []ToolMCP{{Tool: "plane", Server: agentwire.MCPServer{Name: "plane"}}}},
+	})
+	want := []string{"/x/given", home.SkillsDir(), filepath.Join(home.ToolbedDir(), "skills")}
+	if got := svc.skillDirs(t.Context(), run.ID); !slices.Equal(got, want) {
+		t.Fatalf("skill dirs = %v, want %v", got, want)
+	}
+	run.WorkingDir = "/w"
+	o := svc.foldOptions(t.Context(), run)
+	if o.Dir != "/w" || o.UserHome == "" || o.Getenv("HOME") == "" {
+		t.Fatalf("dir %q home %q", o.Dir, o.UserHome)
+	}
+	if !slices.Equal(o.Skills, []agentwire.Skill{{Name: "deploy", Dir: "/x/given/deploy"}, {Name: "slack-cli", Dir: "/x/given/slack-cli"}}) {
+		t.Fatalf("skills = %+v", o.Skills)
+	}
+	// The connector and the tool name one server one time.
+	if !slices.Equal(o.MCPServers, []string{"plane"}) || !slices.Equal(o.SkillFolders, want) {
+		t.Fatalf("servers %v folders %v", o.MCPServers, o.SkillFolders)
+	}
+}
+
+// TestFactsOf proves the facts that a tool call gives from its name, its
+// kind, and its input.
+func TestFactsOf(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, kind, input string
+		want              callFacts
+	}{
+		{"Bash", "exec", `{"command":"jq . a.json"}`, callFacts{command: "jq . a.json"}},
+		{"shell", "exec", `{"cmd":"ls","workdir":"/w"}`, callFacts{command: "ls", dir: "/w"}},
+		{"exec", "exec", `["/bin/sh","-c","ls -la"]`, callFacts{command: "ls -la"}},
+		{"exec", "exec", `["git","status"]`, callFacts{command: "git status"}},
+		{"exec", "exec", `make build`, callFacts{command: "make build"}},
+		{"exec", "exec", `{"command":""}`, callFacts{}},
+		{"Read", "read", `{"file_path":"/w/a.go"}`, callFacts{file: "/w/a.go"}},
+		{"Read", "read", `{"description":"x","path":"/w/b.go"}`, callFacts{file: "/w/b.go"}},
+		{"Read", "read", `/w/c.go`, callFacts{}},
+		{"Skill", "other", `{"skill":"deploy"}`, callFacts{skill: "deploy"}},
+		{"skill", "", `{"name":"notes"}`, callFacts{skill: "notes"}},
+		{"Edit", "edit", `{"file_path":"/w/a.go"}`, callFacts{}},
+	}
+	for _, c := range cases {
+		if got := factsOf(c.name, c.kind, c.input); got != c.want {
+			t.Errorf("%s %s %s: %+v, want %+v", c.name, c.kind, c.input, got, c.want)
+		}
+	}
+}
+
 // storedResources reads the stored rows of a run by part, kind, and name.
 func storedResources(t *testing.T, svc *Service, runID string) map[string]resourceRow {
 	t.Helper()
@@ -365,6 +635,28 @@ func storedResources(t *testing.T, svc *Service, runID string) map[string]resour
 		out[r.part+" "+string(r.kind)+" "+r.name] = r
 	}
 	return out
+}
+
+// useRowOf gives the mapped row of one kind and name.
+func useRowOf(t *testing.T, rows []resourceRow, kind ResourceKind, name string) resourceRow {
+	t.Helper()
+	for _, r := range rows {
+		if r.kind == kind && r.name == name {
+			return r
+		}
+	}
+	var keys []string
+	for _, r := range rows {
+		keys = append(keys, string(r.kind)+" "+r.name)
+	}
+	t.Fatalf("no %s %s in %v", kind, name, keys)
+	return resourceRow{}
+}
+
+// mapped calls mapUses on a report of commands only.
+func mapped(t *testing.T, svc *Service, run *Run, cmds ...sessionuse.Command) []resourceRow {
+	t.Helper()
+	return svc.mapUses(t.Context(), run, sessionuse.Report{Commands: cmds}, "session:s")
 }
 
 // keysOf lists the keys of the stored rows of a run.

@@ -9,11 +9,16 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/agent-wire/sessionuse"
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/skills"
 	"github.com/trebi-ai/trebi/internal/store"
 )
@@ -149,6 +154,16 @@ type resourceSet struct {
 	howCalls map[string]int
 }
 
+// storedToolCall is one tool call of a stored source: a tool row of a run
+// from before the fold, or a call of a vendor transcript.
+type storedToolCall struct {
+	id, name, kind, input, output, status string
+	at                                    time.Time
+}
+
+// callFacts are the facts of a tool call that the fold reads.
+type callFacts struct{ command, dir, file, skill string }
+
 // The kinds of a resource.
 const (
 	ResourceSkill     ResourceKind = "skill"
@@ -184,15 +199,20 @@ const (
 
 // A part names where the rows of a run come from.
 const (
-	partLaunch = "launch:" // launch:<turn>
-	partEvents = "events"  // the stored tool rows of an old run
-	partTrebi  = "trebi:"  // trebi:<operation>
-	partLive   = "live"    // the fold in memory of a running session
+	partLaunch     = "launch:"    // launch:<turn>
+	partSession    = "session:"   // session:<visor session id>
+	partEvents     = "events"     // the stored tool rows of a run from before the fold
+	partTranscript = "transcript" // the vendor transcript of a pane run
+	partTrebi      = "trebi:"     // trebi:<operation>
+	partLive       = "live"       // the fold in memory of a running session
 )
 
 // insertResource adds one row of run_resources.
 const insertResource = `INSERT INTO run_resources (run_id, part, kind, name, given, calls, how, exact, coverage, first_at, detail_json)
 	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+// resourcesFinal sets the time when the used set of a run is final.
+const resourcesFinal = `UPDATE runs SET resources_at = ? WHERE id = ?`
 
 // NoteThroughTrebi counts one call that a run sends through Trebi, such as
 // a channel send or an email. The count is exact. An error goes to the log:
@@ -291,6 +311,381 @@ func (s *Service) recordGiven(ctx context.Context, runID string, turn int, opts 
 	if err != nil {
 		s.log.WarnContext(ctx, "run resources", "run_id", runID, "err", err)
 	}
+}
+
+// saveRows replaces the rows of one part of a run in one transaction.
+// When final is true, the used set of the run is final: resources_at is
+// set to now.
+func (s *Service) saveRows(ctx context.Context, runID, part string, rows []resourceRow, final bool) error {
+	return s.st.WithTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM run_resources WHERE run_id = ? AND part = ?`, runID, part); err != nil {
+			return err
+		}
+		for _, r := range rows {
+			r.runID, r.part = runID, part
+			if err := r.insert(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if !final {
+			return nil
+		}
+		_, err := tx.ExecContext(ctx, resourcesFinal, time.Now().UTC().Format(time.RFC3339Nano), runID)
+		return err
+	})
+}
+
+// skillDirs gives the folders that hold the skills that the session of a
+// run can read: the parent folders of its given skills, the skills of
+// Trebi, and the skills of the toolbed home. The fold maps a read of a
+// SKILL.md below one of them to the name of the skill.
+func (s *Service) skillDirs(ctx context.Context, runID string) []string {
+	rows, err := s.resourceRows(ctx, runID)
+	if err != nil {
+		s.log.WarnContext(ctx, "run resources", "run_id", runID, "err", err)
+	}
+	var dirs []string
+	add := func(dir string) {
+		if dir == "" {
+			return
+		}
+		if dir = filepath.Clean(dir); !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	for _, r := range launchRows(rows) {
+		if r.kind == ResourceSkill && r.detail.Path != "" {
+			add(filepath.Dir(r.detail.Path))
+		}
+	}
+	add(home.SkillsDir())
+	add(filepath.Join(home.ToolbedDir(), "skills"))
+	return dirs
+}
+
+// foldOptions gives the options of the fold of one session of run: its
+// work folder, the skill folders, the given skills with their folders,
+// and the names of the MCP servers that its launches gave.
+func (s *Service) foldOptions(ctx context.Context, run *Run) sessionuse.Options {
+	rows, err := s.resourceRows(ctx, run.ID)
+	if err != nil {
+		s.log.WarnContext(ctx, "run resources", "run_id", run.ID, "err", err)
+	}
+	userHome, _ := os.UserHomeDir() // with no home, a path below ~ stays as it is
+	o := sessionuse.Options{UserHome: userHome, Getenv: os.Getenv, Dir: run.WorkingDir, SkillFolders: s.skillDirs(ctx, run.ID)}
+	for _, r := range launchRows(rows) {
+		switch {
+		case r.kind == ResourceSkill && r.detail.Path != "":
+			o.Skills = append(o.Skills, agentwire.Skill{Name: r.name, Dir: r.detail.Path})
+		case r.kind != ResourceSkill && r.detail.MCPServer != "" && !slices.Contains(o.MCPServers, r.detail.MCPServer):
+			o.MCPServers = append(o.MCPServers, r.detail.MCPServer)
+		}
+	}
+	return o
+}
+
+// launchRows gives the rows of the launches among the rows of a run.
+func launchRows(rows []resourceRow) []resourceRow {
+	return slices.DeleteFunc(slices.Clone(rows), func(r resourceRow) bool { return !strings.HasPrefix(r.part, partLaunch) })
+}
+
+// mapUses maps what one session used to the objects of Trebi: the given
+// skills, the connectors, and the tools with their coverage state. The
+// rows of the part have one name for each kind, so the calls of one object
+// add up.
+func (s *Service) mapUses(ctx context.Context, run *Run, u sessionuse.Report, part string) []resourceRow {
+	rows, err := s.resourceRows(ctx, run.ID)
+	if err != nil {
+		s.log.WarnContext(ctx, "run resources", "run_id", run.ID, "err", err)
+	}
+	given := launchRows(rows)
+	var out []resourceRow
+	for _, sk := range u.Skills {
+		out = addUse(out, skillUse(given, sk, part))
+	}
+	for _, srv := range u.Servers {
+		out = addUse(out, mcpUse(given, srv, part))
+	}
+	return s.addCommandUses(ctx, run, given, u.Commands, part, out)
+}
+
+// skillUse maps a skill of the report to its row. A given skill keeps the
+// fields of its launch. Another skill is a skill that the harness found
+// by itself. A skill tool call is exact; a read of SKILL.md is a found
+// use.
+func skillUse(given []resourceRow, sk sessionuse.Skill, part string) resourceRow {
+	r := resourceRow{part: part, kind: ResourceSkill, name: sk.Name, calls: sk.Calls + sk.Reads,
+		how: HowSkillRead, exact: sk.Match == sessionuse.MatchExact, firstAt: firstAtOf(sk.First),
+		detail: resourceDetail{Source: SkillSourceHarness, Path: sk.Dir}}
+	if sk.Calls > 0 {
+		r.how = HowSkillTool
+	}
+	if i := slices.IndexFunc(given, func(g resourceRow) bool { return g.kind == ResourceSkill && g.name == sk.Name }); i >= 0 {
+		r.detail = given[i].detail
+		r.detail.Path = cmp.Or(given[i].detail.Path, sk.Dir)
+	}
+	return r
+}
+
+// mcpUse maps an MCP server of the report to its row: the connector or
+// the tool of a launch that gives that server, or a local tool with the
+// name of the server. An MCP call is exact: the vendor names the server.
+func mcpUse(given []resourceRow, srv sessionuse.Server, part string) resourceRow {
+	r := resourceRow{part: part, kind: ResourceTool, name: srv.Name, calls: srv.Calls, how: HowMCP, exact: true,
+		coverage: CoverageLocal, firstAt: firstAtOf(srv.First), detail: resourceDetail{MCPServer: srv.Name}}
+	for _, t := range srv.Tools {
+		r.detail.MCPTools = append(r.detail.MCPTools, NameCount{Name: t.Name, Count: t.Calls})
+	}
+	if i := slices.IndexFunc(given, func(g resourceRow) bool { return g.kind != ResourceSkill && g.detail.MCPServer == srv.Name }); i >= 0 {
+		r.kind, r.name, r.coverage = given[i].kind, given[i].name, ""
+	}
+	return r
+}
+
+// addCommandUses maps the commands of the report and adds their rows to
+// rows. The commands of Trebi give one tool row. A command of a connector
+// maps to the connector. Each other command maps to the tool that the
+// classifier names, or stays a local tool. A command name in shell text
+// is found, not exact.
+func (s *Service) addCommandUses(ctx context.Context, run *Run, given []resourceRow, cmds []sessionuse.Command, part string, rows []resourceRow) []resourceRow {
+	var first time.Time
+	trebi, own, rest := 0, []CommandCount{}, []sessionuse.Command{}
+	for _, c := range cmds {
+		if c.Name != "trebi" && c.Name != "toolbed" {
+			rest = append(rest, c)
+			continue
+		}
+		trebi += c.Calls
+		own = append(own, commandCount(c, ""))
+		if !c.First.IsZero() && (first.IsZero() || c.First.Before(first)) {
+			first = c.First
+		}
+	}
+	if trebi > 0 {
+		rows = addUse(rows, resourceRow{part: part, kind: ResourceTool, name: "trebi", calls: trebi, how: HowCommand,
+			coverage: CoverageTrebi, firstAt: firstAtOf(first), detail: resourceDetail{Commands: own}})
+	}
+	var unknown []sessionuse.Command
+	for _, c := range rest {
+		conn := connectorOf(given, c)
+		if conn == nil {
+			unknown = append(unknown, c)
+			continue
+		}
+		rows = addUse(rows, resourceRow{part: part, kind: ResourceConnector, name: conn.name, calls: c.Calls, how: HowCommand,
+			firstAt: firstAtOf(c.First), detail: resourceDetail{Commands: []CommandCount{commandCount(c, "")}}})
+	}
+	tools := s.classifyCommands(ctx, run, unknown)
+	for _, c := range unknown {
+		ct := tools[c.Name]
+		rows = addUse(rows, resourceRow{part: part, kind: ResourceTool, name: cmp.Or(ct.Tool, c.Name), calls: c.Calls, how: HowCommand,
+			coverage: cmp.Or(ct.Coverage, CoverageLocal), firstAt: firstAtOf(c.First),
+			detail: resourceDetail{Manager: ct.Manager, Package: ct.Package, Source: ct.Source, Version: ct.Version, Layer: ct.Layer,
+				ScriptRunner: scriptRunner(c.Name), Commands: []CommandCount{commandCount(c, ct.Path)}}})
+	}
+	return rows
+}
+
+// connectorOf gives the connector of a launch that owns a command: the
+// one that lists the command, or whose program folder holds its path.
+func connectorOf(given []resourceRow, c sessionuse.Command) *resourceRow {
+	for i := range given {
+		g := &given[i]
+		if g.kind != ResourceConnector {
+			continue
+		}
+		if slices.ContainsFunc(g.detail.Commands, func(x CommandCount) bool { return x.Name == c.Name }) ||
+			(c.Path != "" && underDir(g.detail.BinDir, c.Path)) {
+			return g
+		}
+	}
+	return nil
+}
+
+// classifyCommands names the tool of each command in one call. A service
+// with no classifier knows no command. A classifier that fails knows none
+// for this call: the commands then stay local tools with no package.
+func (s *Service) classifyCommands(ctx context.Context, run *Run, cmds []sessionuse.Command) map[string]CommandTool {
+	if s.classify == nil || len(cmds) == 0 {
+		return nil
+	}
+	var names []string
+	for _, c := range cmds {
+		if !slices.Contains(names, c.Name) {
+			names = append(names, c.Name)
+		}
+	}
+	tools, err := s.classify.ClassifyCommands(ctx, ToolNeeds{RunID: run.ID, WorkspaceID: run.Workspace, WorkingDir: run.WorkingDir}, names)
+	if err != nil {
+		s.log.WarnContext(ctx, "run resources", "run_id", run.ID, "err", err)
+		return nil
+	}
+	return tools
+}
+
+// commandCount gives the use of one command: its path as the session
+// typed it, else the copy that the classifier found.
+func commandCount(c sessionuse.Command, path string) CommandCount {
+	return CommandCount{Name: c.Name, Path: cmp.Or(c.Path, path), Count: c.Calls}
+}
+
+// scriptRunner reports whether a tool runs scripts. The tools that a
+// script starts are not seen.
+func scriptRunner(name string) bool {
+	switch name {
+	case "python", "python3", "node", "bash", "sh", "zsh", "uv", "ruby", "perl", "deno", "bun":
+		return true
+	}
+	return false
+}
+
+// underDir reports whether path is dir or below it.
+func underDir(dir, path string) bool {
+	if dir == "" {
+		return false
+	}
+	rel, err := filepath.Rel(filepath.Clean(dir), filepath.Clean(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// addUse joins one used row into the rows of a part. The rows of a part
+// have one name for each kind, so the calls add up, the first time is the
+// earliest, and the lists of the detail merge. How comes from the row
+// with the most calls.
+func addUse(rows []resourceRow, r resourceRow) []resourceRow {
+	for i := range rows {
+		x := &rows[i]
+		if x.kind != r.kind || x.name != r.name {
+			continue
+		}
+		if r.calls > x.calls {
+			x.how, x.exact = r.how, r.exact
+		}
+		x.calls += r.calls
+		if x.firstAt == "" || (r.firstAt != "" && store.ParseTS(r.firstAt).Before(store.ParseTS(x.firstAt))) {
+			x.firstAt = r.firstAt
+		}
+		x.detail.merge(r.detail)
+		return rows
+	}
+	return append(rows, r)
+}
+
+// firstAtOf gives the stored form of the time of the first call. A zero
+// time gives the empty string, which is NULL in the store.
+func firstAtOf(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// addStoredCall adds a call to list. A call with no id gets the number of
+// its place in list: an event with no id and a status other than started
+// opens no call in the fold. A call with no kind gets the kind of its
+// name.
+func addStoredCall(list []storedToolCall, c storedToolCall) []storedToolCall {
+	if c.id == "" {
+		c.id = "trebi:" + strconv.Itoa(len(list)+1)
+	}
+	c.kind = cmp.Or(c.kind, string(agentwire.ClassifyTool(c.name)))
+	return append(list, c)
+}
+
+// event gives the wire event of the call, with the facts that the fold
+// reads.
+func (c storedToolCall) event() agentwire.Event {
+	f := factsOf(c.name, c.kind, c.input)
+	return agentwire.Event{Type: agentwire.EventTool, At: c.at, Tool: &agentwire.ToolEvent{
+		ID: c.id, Name: c.name, Kind: agentwire.ToolKind(c.kind), Input: c.input, Output: c.output, Status: c.status,
+		Command: f.command, Dir: f.dir, File: f.file, Skill: f.skill,
+	}}
+}
+
+// withFacts gives the event with the facts of its tool call that are
+// missing. The event log of the visor keeps the name, the kind, and the
+// input of a call, but not the facts that the driver derived from them.
+// A fact that the event carries stays.
+func withFacts(ev agentwire.Event) agentwire.Event {
+	if ev.Tool == nil {
+		return ev
+	}
+	f := factsOf(ev.Tool.Name, string(ev.Tool.Kind), ev.Tool.Input)
+	tool := *ev.Tool
+	tool.Command, tool.Dir = cmp.Or(tool.Command, f.command), cmp.Or(tool.Dir, f.dir)
+	tool.File, tool.Skill = cmp.Or(tool.File, f.file), cmp.Or(tool.Skill, f.skill)
+	ev.Tool = &tool
+	return ev
+}
+
+// factsOf derives the facts of a tool call from its name, its kind, and
+// its input: the command and the work folder of a shell call, the file of
+// a read, and the skill of a skill call.
+func factsOf(name, kind, input string) callFacts {
+	var f callFacts
+	switch agentwire.ToolKind(kind) {
+	case agentwire.ToolExec:
+		f.command, f.dir = execScript(input), inputString(input, "workdir", "cwd")
+	case agentwire.ToolRead:
+		f.file = inputString(input, "file_path", "filePath", "path", "target_file", "file", "notebook_path")
+	}
+	if strings.EqualFold(name, "skill") {
+		f.skill = inputString(input, "skill", "name")
+	}
+	return f
+}
+
+// inputString gives the value of the first key of a JSON object that holds
+// a non-empty string. An input that is not a JSON object gives the empty
+// string.
+func inputString(input string, keys ...string) string {
+	var m map[string]any
+	if json.Unmarshal([]byte(input), &m) != nil {
+		return ""
+	}
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// execScript gives the shell text of an exec tool input: a JSON object
+// with "command", an argv, or the raw text. A copy of the function of
+// toolbed, until that package reads the uses of a run from here.
+func execScript(input string) string {
+	var obj struct {
+		Command json.RawMessage `json:"command"`
+		Cmd     json.RawMessage `json:"cmd"`
+	}
+	if json.Unmarshal([]byte(input), &obj) == nil {
+		raw := obj.Command
+		if len(raw) == 0 {
+			raw = obj.Cmd
+		}
+		var str string
+		if json.Unmarshal(raw, &str) == nil {
+			return str
+		}
+		var argv []string
+		if json.Unmarshal(raw, &argv) == nil {
+			return argvScript(argv)
+		}
+	}
+	var argv []string
+	if json.Unmarshal([]byte(input), &argv) == nil {
+		return argvScript(argv)
+	}
+	return input
+}
+
+// argvScript gives the script of `sh -c <script>`, else the argv joined.
+func argvScript(argv []string) string {
+	if n := len(argv); n >= 3 && strings.HasPrefix(argv[n-2], "-") && strings.Contains(argv[n-2], "c") {
+		return argv[n-1]
+	}
+	return strings.Join(argv, " ")
 }
 
 // resourceRows reads the stored rows of a run in the order of the merge.
