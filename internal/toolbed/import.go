@@ -12,6 +12,7 @@ import (
 
 	atb "github.com/trebi-ai/agent-toolbed"
 	"github.com/trebi-ai/agent-toolbed/sessionlog"
+	"github.com/trebi-ai/agent-wire/shellcmd"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
 )
@@ -414,7 +415,7 @@ func (s *Service) runCommands(ctx context.Context, since time.Duration) (map[str
 		if json.Unmarshal(detailJSON, &d) != nil || d["kind"] != "exec" {
 			continue
 		}
-		for _, u := range sessionlog.Script(execScript(d["input"])).Uses("") {
+		for _, u := range shellcmd.Script(execScript(d["input"])).Uses("") {
 			if u.Path != "" {
 				continue
 			}
