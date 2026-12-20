@@ -1,14 +1,16 @@
 # app
 
-App operations: list the apps of this machine, start and stop their services, read their logs, their data, and their activity, go back to a version, and set the private network.
+App operations: list the apps of this machine, start and stop their services, allow or deny an app, read their logs, their data, and their activity, go back to a version, and set the private network.
 
 Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error envelope `{"error":{"code","message","details"}}` unchanged, with `isError: true`.
 
 An app is an artifact whose `trebi.json` has the schema `trebi-app/1`. It has one of three levels: `page` is a page, `tool` is a page with tools for agents, and `service` is a page with a service that runs on this machine. The guide `apps` tells how to make an app and how to use it. `app` in the input is the id of the artifact or its name. A name needs `workspace`.
 
-The view of an app has `id`, `workspace`, `name`, `title`, `description`, `owner_kind`, `owner_id`, `owner_name`, `version`, `level`, `state`, `reason`, `access`, `url`, `network_url`, `runtime`, `tools`, `service`, `skill`, `agents`, `install_error`, `revision`, and `updated_at`. `state` is the state of the service: `ready`, `sleeping`, `starting`, `needs_approval`, `crashed`, or `stopped`. `url` is the address of the app on this machine. `network_url` is its address on the private network, when the network is on and the app opens there. `service` is `null` for an app with no service.
+The view of an app has `id`, `workspace`, `name`, `title`, `description`, `owner_kind`, `owner_id`, `owner_name`, `version`, `level`, `state`, `reason`, `access`, `url`, `network_url`, `runtime`, `tools`, `service`, `skill`, `agents`, `install_error`, `approval`, `revision`, and `updated_at`. `state` is the state of the service: `ready`, `sleeping`, `starting`, `needs_approval`, `crashed`, or `stopped`. `url` is the address of the app on this machine. `network_url` is its address on the private network, when the network is on and a person allows the app to open there. `service` is `null` for an app with no service. `approval` is `null` only when the machine has no approvals. Else it has `artifact_id`, `state` (`""` when nobody was asked, `pending`, `allowed`, or `denied`), `granted` and `requested` (what a person allowed, and what the version that asked for more wants: `service` of `""`, `on_demand`, or `always`; `network`; `ask`; `secrets`), `missing` and `lines` (the part of the newest version that nobody allowed, and its lines), `operations` (the connection operations that wait), `requested_version`, `decided_by`, `decided_at`, and `revision`.
 
 A person and the assistant can start, stop, and restart a service, and can set the private network. A run of a job or of an agent cannot: the call returns `forbidden`. Tell the user to do it. A run can read each app.
+
+Trebi asks the person once, in the Inbox, before the first start of a service of an app, before an app opens on the private network, and again when a new version asks for more. While the item waits, the state of the service is `needs_approval`. Only the user can decide. When the state is `needs_approval` or `approval.state` is `pending`, tell the user to allow or deny the app in the Inbox.
 
 ## Actions
 
@@ -37,6 +39,12 @@ Stop the service of an app. The stop stays across a restart of Trebi. The reply 
 Stop the service of an app and start it again. The reply is the view of the app. The errors are the errors of `start`, and a run cannot restart an app.
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
+
+### approval_decide
+Allow or deny what an app asks for: its service, the private network, its secrets, the AI, and its connection operations. An allow starts a service with the start `always`. The reply is the `approval` of the app. Only the user can decide: the assistant and a run get `forbidden`. Tell the user to decide in the Inbox. An approval that is not `pending` returns `invalid` (422).
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `decision` (string, required): `allow` or `deny`.
 
 ### logs
 Read the end of the log of the service of an app. The reply is `{"lines": [...]}`. Each line is one row of the log as JSON text, with `t`, `stream`, and `line`. An app with no service returns `invalid` (422).

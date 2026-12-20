@@ -18,7 +18,7 @@ import (
 // {id} is an art_ id, or a name with ?workspace=. A start, a stop, a restart,
 // and a write of the private network are for a person and for the assistant:
 // each handler refuses a run. An agent run may go back to a version of the app
-// of its owner. The reads are for all.
+// of its owner. Only a person can allow or deny an app. The reads are for all.
 func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table, not logic
 	mux.HandleFunc("GET /v1/apps", s.handleAppList)
 	mux.HandleFunc("GET /v1/apps/network", s.handleAppNetworkGet)
@@ -27,11 +27,15 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("POST /v1/apps/{id}/start", s.handleAppStart)
 	mux.HandleFunc("POST /v1/apps/{id}/stop", s.handleAppStop)
 	mux.HandleFunc("POST /v1/apps/{id}/restart", s.handleAppRestart)
+	mux.HandleFunc("POST /v1/apps/{id}/approval/decide", s.handleAppApprovalDecide)
 	mux.HandleFunc("GET /v1/apps/{id}/logs", s.handleAppLogs)
 	mux.HandleFunc("GET /v1/apps/{id}/data", s.handleAppData)
 	mux.HandleFunc("POST /v1/apps/{id}/restore", s.handleAppRestore)
 	mux.HandleFunc("GET /v1/apps/{id}/activity", s.handleAppActivity)
 }
+
+// BindAppApprovals swaps in the approvals of the apps, so that a person can allow or deny an app.
+func (s *Server) BindAppApprovals(a *apps.Approvals) { bind(&s.approvals, a) }
 
 // controlAction names what a run cannot do, in the refusal of a control.
 const controlAction = "start or stop an app"
@@ -223,6 +227,38 @@ func (s *Server) handleAppActivity(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+// handleAppApprovalDecide lets a person allow or deny the approval of an app. The reply is the approval of the app.
+func (s *Server) handleAppApprovalDecide(w http.ResponseWriter, r *http.Request) {
+	if personOnly(w, r, "only a person can allow an app") {
+		return
+	}
+	if s.approvals == nil {
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "the approvals of the apps of this machine are not available now")
+		return
+	}
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Decision string `json:"decision"` // allow | deny
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactSmallBody)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	if body.Decision != "allow" && body.Decision != "deny" {
+		writeErr(w, http.StatusBadRequest, "validation", "decision must be allow or deny")
+		return
+	}
+	ap, err := s.approvals.Decide(r.Context(), a.ID, apps.DecideOpts{Allow: body.Decision == "allow", By: artifacts.OriginUser})
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ap)
+}
+
 // appControl refuses a run, then calls one control of the service of an app, and answers with the view.
 func (s *Server) appControl(w http.ResponseWriter, r *http.Request, call func(*apps.Service, context.Context, string) (apps.View, error)) {
 	if rejectAnyRunToken(w, r, controlAction) {
@@ -267,7 +303,7 @@ func (s *Server) writeAppView(w http.ResponseWriter, r *http.Request, view apps.
 	writeJSON(w, http.StatusOK, views[0])
 }
 
-// withURLs sets the addresses of views: URL on this machine, and NetworkURL on the private network when the network is on and the app opens there. It reads the state of the network one time, and only when an app opens there.
+// withURLs sets the addresses of views: URL on this machine, and NetworkURL on the private network when the network is on and a person allows the app to open there. It reads the state of the network one time, and only when an app opens there.
 func (s *Server) withURLs(ctx context.Context, views []apps.View) {
 	l := s.appsListener.Load()
 	if l == nil {
@@ -279,7 +315,7 @@ func (s *Server) withURLs(ctx context.Context, views []apps.View) {
 	}
 	for i := range views {
 		views[i].URL = l.AppURL(views[i].Name)
-		if net.On && views[i].Access == apps.AccessPrivateNetwork {
+		if net.On && views[i].Access == apps.AccessPrivateNetwork && views[i].Approval.GrantsNetwork() {
 			views[i].NetworkURL = net.URL + views[i].Name + "/"
 		}
 	}
@@ -313,6 +349,8 @@ func writeAppErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusConflict, "needs_approval", err.Error())
 	case errors.Is(err, apps.ErrAppStopped):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, apps.ErrApprovalDenied):
+		writeErr(w, http.StatusForbidden, "not_allowed", err.Error())
 	default:
 		writeArtifactErr(w, err)
 	}

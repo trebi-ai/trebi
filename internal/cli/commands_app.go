@@ -82,6 +82,20 @@ func appCommand(exec func(path string, argv, env []string) error) *cli.Command {
 				Action:    runAppControl("restart"),
 			},
 			{
+				Name:      "allow",
+				ArgsUsage: "<app>",
+				Usage:     "allow what an app asks for, after Trebi asks you in the Inbox: its service, the private network, its secrets, the AI, and its connections; a run cannot",
+				Flags:     []cli.Flag{ws(), jsonFlag()},
+				Action:    runAppDecide(true),
+			},
+			{
+				Name:      "deny",
+				ArgsUsage: "<app>",
+				Usage:     "deny what an app asks for; the app stays stopped; a run cannot",
+				Flags:     []cli.Flag{ws(), jsonFlag()},
+				Action:    runAppDecide(false),
+			},
+			{
 				Name:      "logs",
 				ArgsUsage: "<app>",
 				Usage:     "show the end of the log of the service of an app; each line is one row of the log",
@@ -296,6 +310,45 @@ func runAppControl(verb string) cli.ActionFunc {
 			return encodeJSON(c, view)
 		}
 		fmt.Fprintf(outWriter(c), "%s %s: %s\n", verb, view.Name, appStateText(view.State, view.Reason))
+		return nil
+	}
+}
+
+// runAppDecide is `trebi app allow` and `trebi app deny`. The command prints the lines of what the decision allows or denies. Only a person can decide: in a run, the command fails before it sends.
+func runAppDecide(allow bool) cli.ActionFunc {
+	verb := "deny"
+	if allow {
+		verb = "allow"
+	}
+	return func(_ context.Context, c *cli.Command) error {
+		if os.Getenv("TREBI_RUN_TOKEN") != "" {
+			return errors.New("only a person can " + verb + " an app; ask the user to do it")
+		}
+		a, err := appArg(c, verb+" <app>")
+		if err != nil {
+			return err
+		}
+		client, err := clientFor(c)
+		if err != nil {
+			return err
+		}
+		var ap apps.Approval
+		if err := client.DoHTTP(a.ApprovalDecide(allow), &ap); err != nil {
+			return err
+		}
+		if c.Bool("json") {
+			return encodeJSON(c, ap)
+		}
+		w := outWriter(c)
+		fmt.Fprintf(w, "%s: %s\n", a.Ref, ap.State)
+		// An allow leaves nothing that waits, so it prints what the version asked for. A deny prints what it refused.
+		lines := ap.Lines
+		if allow {
+			lines = ap.Requested.Lines()
+		}
+		for _, line := range lines {
+			fmt.Fprintf(w, "  %s\n", line)
+		}
 		return nil
 	}
 }

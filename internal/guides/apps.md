@@ -1,7 +1,7 @@
 ---
 topic: apps
 title: Apps
-description: What an app is, how to check it, start it, read it, and go back to a version, and who can do each.
+description: What an app is, how to check it, approve it, start it, read it, and go back to a version, and who can do each.
 ---
 
 # Apps
@@ -44,6 +44,20 @@ trebi app restart shop --json
 A person and the assistant can start, stop, and restart a service. A run cannot: Trebi answers `forbidden`. In a run, tell the user which app to start or to stop. An app with no service answers `invalid`: nothing of it runs on its own. A service that waits for the approval of a person answers `needs_approval`.
 
 A stop stays across a restart of Trebi. A new version of the app stops a service that runs. A service with the start `always` starts again at once, and a service that starts when opened starts at its next request. A service that a person stopped stays stopped.
+
+## Approve an app
+
+Trebi asks you once, in the Inbox, before the first start of a service of an app. It asks again before the first time an app opens on the private network, and when a new version asks for more: a service, a wider access, a new secret, the AI, or a new connection operation. The item shows what the app wants in plain words. **Allow and start** gives the app all of it and starts the service. For an app with no service, the button is **Allow**. **Deny** keeps the app stopped. A version that asks for nothing new saves with no question, and a version that you save yourself needs no question.
+
+While the item waits, the app shows the state `needs_approval`, and `trebi app show` shows `approval.state` as `pending`.
+
+```bash
+trebi app allow shop
+trebi app allow designs --workspace reports --json
+trebi app deny shop
+```
+
+`allow` gives the app what its version asks for. `deny` keeps the app stopped. Each command prints the lines of what you allowed or denied. Only a person can decide: in a run, the commands fail. In a run, tell the user to decide in the Inbox. An app with nothing that waits answers `invalid`.
 
 ## Read the log and the data
 

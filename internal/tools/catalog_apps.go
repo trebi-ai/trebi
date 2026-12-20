@@ -60,8 +60,19 @@ func appActions() map[string]Action {
 		"start":   act("POST /v1/apps/{id}/start", one, control(request.AppRef.Start)),
 		"stop":    act("POST /v1/apps/{id}/stop", one, control(request.AppRef.Stop)),
 		"restart": act("POST /v1/apps/{id}/restart", one, control(request.AppRef.Restart)),
-		"logs":    appLogsAction(),
-		"data":    appDataAction(),
+		"approval_decide": act("POST /v1/apps/{id}/approval/decide", Input{"app": "designs", "workspace": "ws1", "decision": "allow"}, func(in Input) (request.HTTPRequest, error) {
+			a, err := in.appRef()
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			d, err := in.reqStr("decision") // the API checks allow or deny
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return a.ApprovalDecide(d == "allow"), nil
+		}),
+		"logs": appLogsAction(),
+		"data": appDataAction(),
 		"network": act("GET /v1/apps/network", Input{}, func(Input) (request.HTTPRequest, error) {
 			return mcpGet(request.BuildAppNetworkGetPath()), nil
 		}),

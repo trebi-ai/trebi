@@ -26,6 +26,15 @@ func (a AppRef) Stop() HTTPRequest { return a.post("/stop") }
 // Restart builds POST /v1/apps/{id}/restart.
 func (a AppRef) Restart() HTTPRequest { return a.post("/restart") }
 
+// ApprovalDecide builds POST /v1/apps/{id}/approval/decide with the decision of a person: allow or deny.
+func (a AppRef) ApprovalDecide(allow bool) HTTPRequest {
+	decision := "deny"
+	if allow {
+		decision = "allow"
+	}
+	return HTTPRequest{Method: "POST", Path: a.path("/approval/decide", nil), Body: map[string]any{"decision": decision}}
+}
+
 // Restore builds POST /v1/apps/{id}/restore with the version to go back to.
 func (a AppRef) Restore(version int) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: a.path("/restore", nil), Body: map[string]any{"version": version}}

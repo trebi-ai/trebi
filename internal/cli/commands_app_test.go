@@ -224,7 +224,7 @@ func TestAppCommandNames(t *testing.T) {
 			seen[name] = true
 		}
 	}
-	for _, name := range []string{"check", "ls", "show", "start", "stop", "restart", "logs", "data", "network", "restore", "activity"} {
+	for _, name := range []string{"check", "ls", "show", "start", "stop", "restart", "allow", "deny", "logs", "data", "network", "restore", "activity"} {
 		if !seen[name] {
 			t.Errorf("the app group has no command %q", name)
 		}
@@ -376,6 +376,58 @@ func TestAppCommandsRequests(t *testing.T) {
 }
 
 // TestAppSaveHTTPPath proves that a restore waits as long as a save: the install of the app runs before the answer.
+// TestAppAllowDenyCommand proves `trebi app allow` and `trebi app deny`: the request that each one sends, what each one prints, and that a run cannot decide.
+func TestAppAllowDenyCommand(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	sent := func(t *testing.T, want [2]string, args ...string) string {
+		t.Helper()
+		out, err := runCLI(t, client, args...)
+		if err != nil {
+			t.Fatalf("%v: %v %s", args, err, out)
+		}
+		if got := s.take(); !slices.Equal(got, [][2]string{want}) {
+			t.Fatalf("%v: the stand-in got %v, want %v", args, got, [][2]string{want})
+		}
+		return out
+	}
+	has := func(t *testing.T, out string, want ...string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(out, w) {
+				t.Errorf("no %q in:\n%s", w, out)
+			}
+		}
+	}
+
+	has(t, sent(t, [2]string{"POST /v1/apps/designs/approval/decide?workspace=ws1", `{"decision":"allow"}`}, "app", "allow", "designs", "-w", "ws1"),
+		"designs: allowed", "  Starts when someone opens it")
+	has(t, sent(t, [2]string{"POST /v1/apps/designs/approval/decide", `{"decision":"deny"}`}, "app", "deny", "designs"),
+		"designs: denied", "  Starts when someone opens it")
+	var ap apps.Approval
+	if out := sent(t, [2]string{"POST /v1/apps/designs/approval/decide?workspace=ws1", `{"decision":"deny"}`}, "app", "deny", "designs", "--workspace", "ws1", "--json"); json.Unmarshal([]byte(out), &ap) != nil ||
+		ap.State != apps.ApprovalDenied || ap.ArtifactID != "art_1" {
+		t.Fatalf("app deny --json: %s", out)
+	}
+	for _, verb := range []string{"allow", "deny"} {
+		if _, err := runCLI(t, client, "app", verb); err == nil || !strings.Contains(err.Error(), "usage: trebi app "+verb+" <app>") {
+			t.Errorf("app %s with no app: %v, want the usage", verb, err)
+		}
+	}
+
+	// In a run, the command fails before it sends anything.
+	before := len(s.take())
+	t.Setenv("TREBI_RUN_TOKEN", "run-token-00000000000000000000")
+	for _, verb := range []string{"allow", "deny"} {
+		if _, err := runCLI(t, client, "app", verb, "designs"); err == nil || !strings.Contains(err.Error(), "only a person can "+verb+" an app; ask the user to do it") {
+			t.Errorf("app %s in a run: %v, want the refusal of a run", verb, err)
+		}
+	}
+	if got := len(s.take()); got != before {
+		t.Errorf("a run sent %d requests", got-before)
+	}
+}
+
 func TestAppSaveHTTPPath(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -501,6 +553,13 @@ func newAppServer(t *testing.T) *appServer {
 				_, _ = w.Write([]byte("png-bytes"))
 			case strings.HasSuffix(r.URL.Path, "/activity"):
 				answer(map[string]any{"items": []apps.Activity{{Kind: apps.ActivityOpened, Actor: "owner", Text: "Opened the app"}}})
+			case strings.HasSuffix(r.URL.Path, "/approval/decide"):
+				// The reply of a decision: the state follows the body, and the lines name what the version asked for.
+				ap := apps.Approval{ArtifactID: view.ID, State: apps.ApprovalDenied, Requested: apps.Needs{Service: "on_demand"}, Lines: []string{"Starts when someone opens it"}}
+				if strings.Contains(string(raw), `"allow"`) {
+					ap.State, ap.Granted = apps.ApprovalAllowed, ap.Requested
+				}
+				answer(ap)
 			default:
 				answer(view)
 			}

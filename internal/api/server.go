@@ -128,6 +128,7 @@ type Server struct {
 	// apps reaches the apps rows for the text of the artifact delete. nil keeps the old text.
 	apps       *apps.Service             // nil until bound
 	appSup     *apps.Supervisor          // nil until bound
+	approvals  *apps.Approvals           // nil until bound: no person can allow or deny an app
 	shares     *artifacts.Shares         // nil until bound
 	sharePws   *artifacts.SharePasswords // nil until bound
 	elements   *elements.Library         // nil answers 404 at /_t/

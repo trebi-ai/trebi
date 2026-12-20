@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,6 +16,9 @@ import (
 
 	agentvisor "github.com/trebi-ai/agent-visor"
 	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/apps"
+	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
 	"github.com/trebi-ai/trebi/internal/daemon"
@@ -516,6 +520,84 @@ func TestControlPlane_ShadowStillConsumesAlerts(t *testing.T) {
 		}
 		return n >= 1
 	})
+}
+
+// TestControlPlane_Approvals proves the wiring of the approvals of the apps: a save of a run asks the person through the alerts of the plane, a decision answers, and the start asks again for an app whose question was lost.
+func TestControlPlane_Approvals(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	cp := daemon.New(st, daemon.Options{Shadow: true})
+	const manifest = `{"schema":"trebi-app/1","kind":"app","title":"Notes","entry":"index.html","access":"private_network"}`
+	v, err := cp.Artifacts.Put(ctx, artifacts.PutOpts{Workspace: "ws1", Name: "notes",
+		Origin: artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-1", OwnerKind: artifacts.OwnerAssistant},
+		Files:  []artifacts.FileInput{{Path: "trebi.json", Data: []byte(manifest)}, {Path: "index.html", Data: []byte("<p>Notes</p>")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v.ArtifactID
+
+	// The view of the app carries its approval, the network waits, and the Inbox holds one item of the kind.
+	view, err := cp.Apps.View(ctx, id)
+	if err != nil || view.Approval == nil || view.Approval.State != apps.ApprovalPending {
+		t.Fatalf("the view of the app of a run: %+v %v", view, err)
+	}
+	if err := cp.AppApprovals.Check(ctx, id, apps.Needs{Network: true}); !errors.Is(err, apps.ErrNeedsApproval) {
+		t.Fatalf("the network of an app that waits: %v, want ErrNeedsApproval", err)
+	}
+	items := func() []alerts.InboxItem {
+		page, err := cp.Alerts.List(ctx, alerts.ListOpts{InboxFilter: alerts.InboxFilter{Kind: alerts.InboxApproval}, Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page.Items
+	}
+	if got := items(); len(got) != 1 || got[0].AlertKind != "app_approval" || got[0].Subject != apps.ApprovalSubject(id) ||
+		got[0].Title != "The assistant wants to share Notes on your private network" || len(got[0].Actions) != 3 {
+		t.Fatalf("the items of the Inbox: %+v", got)
+	}
+	// A person allows: the network is allowed, and the item closes.
+	if _, err := cp.AppApprovals.Decide(ctx, id, apps.DecideOpts{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cp.AppApprovals.Check(ctx, id, apps.Needs{Network: true}); err != nil {
+		t.Fatalf("the network after the allow: %v", err)
+	}
+	if got := items(); len(got) != 0 {
+		t.Fatalf("the item stays open after the allow: %+v", got)
+	}
+
+	// The question of the app is lost: no row and no item. The start of the plane asks again.
+	for _, q := range []struct {
+		sql string
+		arg any
+	}{
+		{`DELETE FROM app_approvals WHERE artifact_id=?`, id},
+		{`DELETE FROM inbox_items WHERE subject=?`, apps.ApprovalSubject(id)},
+	} {
+		if _, err := st.DB().Exec(q.sql, q.arg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cp.Start(runCtx)
+	defer cp.Stop()
+	waittest.Until(t, "the start to ask again", func() bool {
+		_, state, err := cp.AppApprovals.Granted(ctx, id)
+		return err == nil && state == apps.ApprovalPending
+	})
+	if got := items(); len(got) != 1 || got[0].Subject != apps.ApprovalSubject(id) {
+		t.Fatalf("the start asked again, but the Inbox holds %+v", got)
+	}
 }
 
 // TestControlPlane_StopEndsConnectorGroups proves Stop waits for the

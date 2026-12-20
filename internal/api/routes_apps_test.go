@@ -84,7 +84,7 @@ const (
 
 // viewKeys are the keys of the view of an app on the wire.
 var viewKeys = []string{ //nolint:gochecknoglobals // static list, never mutated
-	"access", "agents", "description", "id", "install_error", "level", "name", "network_url", "owner_id", "owner_kind", "owner_name",
+	"access", "agents", "approval", "description", "id", "install_error", "level", "name", "network_url", "owner_id", "owner_kind", "owner_name",
 	"reason", "revision", "runtime", "service", "skill", "state", "title", "tools", "updated_at", "url", "version", "workspace",
 }
 
@@ -100,6 +100,7 @@ type appRig struct {
 	bin    string // the folder of the two stand-ins
 	apps   *apps.Service
 	sup    *apps.Supervisor
+	appr   *apps.Approvals
 	apl    *apps.Listener
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -797,6 +798,112 @@ func TestAppRoutesNetworkNameTaken(t *testing.T) {
 }
 
 // appFiles are the files of an app of the tests: its description and its page. withCode adds the Python part that a tool or a service needs. The page of an app with code sits in web/, as the rules of a save ask.
+// TestAppApprovalDecideRoute proves the decision on the approval of an app. A run of an agent saves a service, and its approval waits in the Inbox. A person decides and gets the approval. A run and the assistant get 403, a bad decision is 400, and an approval that waits no more is 422.
+func TestAppApprovalDecideRoute(t *testing.T) {
+	r := startAppRig(t)
+	agent := r.run(t, "ops", "agent", "some-agent")
+	save := func(name string) string {
+		t.Helper()
+		code, body := doScoped(t, http.MethodPost, r.base+"/v1/artifacts?workspace="+r.wsID, agent, map[string]any{"name": name, "files": appFileBody(appFiles(appServiceManifest, true))})
+		if code != http.StatusCreated {
+			t.Fatalf("the save of %s by a run: %d %v", name, code, body)
+		}
+		return body["artifact"].(map[string]any)["id"].(string)
+	}
+	decide := func(id, token string, body any) (int, map[string]any) {
+		t.Helper()
+		headers := map[string]string{}
+		if token != "" {
+			headers[tools.HeaderRunToken] = token
+		}
+		code, out, _ := doJSONHeaders(t, http.MethodPost, r.base+"/v1/apps/"+id+"/approval/decide", body, headers)
+		return code, out
+	}
+	shop := save("shop")
+
+	// The approval waits, and the service waits with it. The Inbox holds one item with the three actions.
+	view := r.view(t, shop)
+	ap := view["approval"].(map[string]any)
+	if view["state"] != "needs_approval" || ap["state"] != "pending" || ap["requested_version"] != float64(1) || len(ap["granted"].(map[string]any)) != 0 ||
+		len(ap["lines"].([]any)) != 1 || ap["lines"].([]any)[0] != "Starts when someone opens it" || ap["operations"] != nil {
+		t.Fatalf("the view of an app that waits: %v", view)
+	}
+	code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/inbox?workspace="+r.wsID, nil)
+	if code != http.StatusOK || len(rows(t, body)) != 1 {
+		t.Fatalf("the inbox: %d %v", code, body)
+	}
+	it := item(t, body, 0)
+	acts := it["actions"].([]any)
+	if it["kind"] != "approval" || it["alert_kind"] != "app_approval" || it["subject"] != "app/"+shop+"/approval" || it["title"] != "Ops wants to start a new app" ||
+		!it["needs_action"].(bool) || it["job_name"] != "ops" || it["done"].(bool) {
+		t.Fatalf("the item: %v", it)
+	}
+	for i, want := range []struct{ kind, label string }{{"approve", "Allow and start"}, {"review", "Show details"}, {"deny", "Deny"}} {
+		a := acts[i].(map[string]any)
+		if a["kind"] != want.kind || a["label"] != want.label {
+			t.Errorf("the action %d: %v", i, a)
+		}
+	}
+	if route := acts[0].(map[string]any)["route"]; route != "/v1/apps/"+shop+"/approval/decide" || acts[2].(map[string]any)["route"] != route {
+		t.Errorf("the routes of the actions: %v", acts)
+	}
+	itemID := it["id"].(string)
+
+	// Only a person can decide: a job run, an agent run, and the assistant get 403.
+	job := r.run(t, "ops/report", "job", "some-job")
+	for _, token := range []string{job, agent, r.assistant(t)} {
+		if code, body := decide(shop, token, map[string]any{"decision": "allow"}); code != http.StatusForbidden || errCode(body) != "forbidden" {
+			t.Errorf("a decision by %q: %d %v, want 403", token, code, body)
+		}
+	}
+	if code, body := decide(shop, job, map[string]any{"decision": "allow"}); code != http.StatusForbidden || !strings.Contains(errMsg(body), "only a person can allow an app") {
+		t.Errorf("the message of the refusal of a job run: %d %v", code, body)
+	}
+	// A bad body and a bad decision are 400. An app that is not there is 404.
+	for _, b := range []any{nil, "not an object", map[string]any{}, map[string]any{"decision": "maybe"}} {
+		if code, body := decide(shop, "", b); code != http.StatusBadRequest || errCode(body) != "validation" {
+			t.Errorf("the body %v: %d %v, want 400", b, code, body)
+		}
+	}
+	if code, body := decide("art_none", "", map[string]any{"decision": "allow"}); code != http.StatusNotFound || errCode(body) != "not_found" {
+		t.Errorf("an app that is not there: %d %v", code, body)
+	}
+
+	// A person allows: the approval is allowed, the item closes, and the service starts.
+	code, body = decide(shop, "", map[string]any{"decision": "allow"})
+	if code != http.StatusOK || body["artifact_id"] != shop || body["state"] != "allowed" || body["granted"].(map[string]any)["service"] != "on_demand" ||
+		body["decided_by"] != "user" || body["decided_at"] == nil || body["revision"] != float64(2) || len(body["missing"].(map[string]any)) != 0 || body["operations"] != nil {
+		t.Fatalf("the allow: %d %v", code, body)
+	}
+	if !slices.Equal(keys(body), []string{"artifact_id", "decided_at", "decided_by", "granted", "lines", "missing", "requested", "requested_version", "revision", "state"}) {
+		t.Errorf("the keys of the approval on the wire: %v", keys(body))
+	}
+	if view := r.view(t, shop); view["state"] == "needs_approval" || view["approval"].(map[string]any)["state"] != "allowed" {
+		t.Errorf("the view after the allow: %v", view)
+	}
+	code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/inbox/"+itemID, nil)
+	if code != http.StatusOK || body["done"] != true || body["done_by"] != "system" || body["body"] != "Starts when someone opens it" {
+		t.Errorf("the item after the allow: %d %v", code, body)
+	}
+	// Nothing waits now: a second decision is 422.
+	if code, body := decide(shop, "", map[string]any{"decision": "deny"}); code != http.StatusUnprocessableEntity || errCode(body) != "invalid" || fieldOf(t, body) != "decision" {
+		t.Fatalf("a second decision: %d %v, want 422 on decision", code, body)
+	}
+
+	// A person denies a second app: the service stays stopped with the reason denied, and a start is not allowed.
+	idle := save("idle")
+	if code, body := decide(idle, "", map[string]any{"decision": "deny"}); code != http.StatusOK || body["state"] != "denied" || len(body["granted"].(map[string]any)) != 0 ||
+		!slices.Equal(body["lines"].([]any), []any{"Starts when someone opens it"}) {
+		t.Fatalf("the deny: %d %v", code, body)
+	}
+	if view := r.view(t, idle); view["state"] != "stopped" || view["reason"] != "denied" {
+		t.Fatalf("the view after the deny: %v", view)
+	}
+	if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/apps/"+idle+"/start", nil); code != http.StatusForbidden || errCode(body) != "not_allowed" {
+		t.Fatalf("a start after the deny: %d %v, want 403 not_allowed", code, body)
+	}
+}
+
 func appFiles(manifest string, withCode bool) map[string]string {
 	page := "<!doctype html><title>App</title><h1>App</h1>"
 	out := map[string]string{"trebi.json": manifest}
@@ -865,11 +972,16 @@ func startAppRig(t *testing.T) *appRig {
 	srv.BindArtifacts(art)
 	srv.BindApps(r.apps)
 	// The gate allows each start: the approval of a service is not a subject of this rig.
-	r.sup = apps.NewSupervisor(st, r.apps, uvr, nil, nil, apps.SupervisorOptions{StartWait: waittest.D(2 * time.Second), ExitWait: waittest.D(time.Second)}).WithGate(nil)
+	r.sup = apps.NewSupervisor(st, r.apps, uvr, nil, nil, apps.SupervisorOptions{StartWait: waittest.D(2 * time.Second), ExitWait: waittest.D(time.Second)})
 	r.apps.WithSupervisor(r.sup)
 	srv.BindAppSupervisor(r.sup) // the server listens, so the supervisor knows the address of Trebi
+	// As in the daemon, the approvals are the gate. A save of the rig is a save of a person, so it needs no question and each start is allowed.
+	r.appr = apps.NewApprovals(st, art, srv.Alerts(), r.apps).WithRefresher(r.sup)
+	r.apps.WithApprovals(r.appr)
+	r.sup.WithGate(r.appr)
+	srv.BindAppApprovals(r.appr)
 	r.sup.StartAll(r.ctx)
-	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{Tailnet: apps.NewTailnet(r.bin)})
+	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{Tailnet: apps.NewTailnet(r.bin), Approvals: r.appr})
 	if _, err := r.apl.ListenAndServe("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}

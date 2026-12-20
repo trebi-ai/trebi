@@ -188,6 +188,8 @@ type ControlPlane struct {
 	AppSupervisor *apps.Supervisor
 	// AppTokens holds the tokens that let a service open the bridge of its artifact.
 	AppTokens *apps.Tokens
+	// AppApprovals asks a person before the first start of a service and before an app opens on the private network. It is the gate of AppSupervisor.
+	AppApprovals *apps.Approvals
 	// Shares keeps the hosted share of each artifact in the cloud.
 	Shares *artifacts.Shares
 	// SharePasswords keeps the saved passwords that shares use.
@@ -519,6 +521,10 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	chainSvc.WithAlerts(c.Alerts)
 	artGate.WithAlerts(c.Alerts)
 	artSvc.WithAlerts(c.Alerts)
+	// The approvals need the alerts: their Inbox item asks the person. They are the gate of the supervisor, and the listener asks them before an answer on the private network.
+	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup)
+	appsSvc.WithApprovals(c.AppApprovals)
+	appSup.WithGate(c.AppApprovals)
 	c.Alerts.SetProposalContent(func(ctx context.Context, id string) (string, string, bool) {
 		p, err := c.Proposals.Get(ctx, id)
 		if err != nil {
@@ -828,12 +834,15 @@ func (c *ControlPlane) Start(parent context.Context) {
 		c.stateSweep(ctx)
 	}()
 
-	// The installs of the apps come back at the start. The reconcile starts no service, so it runs in shadow mode too.
+	// The installs of the apps come back at the start, and so does the question of an app that nobody was asked about. The reconcile starts no service, so it runs in shadow mode too.
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
 		if err := c.Apps.Reconcile(ctx); err != nil {
 			c.log.Warn("apps reconcile", "error", err)
+		}
+		if err := c.AppApprovals.Reconcile(ctx); err != nil {
+			c.log.Warn("app approvals reconcile", "error", err)
 		}
 	}()
 
