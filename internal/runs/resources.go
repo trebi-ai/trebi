@@ -80,6 +80,7 @@ type resourceDetail struct {
 	Scope     skills.Scope `json:"scope,omitempty"`
 	Source    string       `json:"source,omitempty"`
 	Path      string       `json:"path,omitempty"`
+	Hash      string       `json:"hash,omitempty"`
 	Tool      string       `json:"tool,omitempty"`
 	Connector string       `json:"connector,omitempty"`
 	// Connector fields. Operations are the calls through Trebi, by
@@ -1032,6 +1033,7 @@ func (d *resourceDetail) merge(o resourceDetail) {
 	d.Scope = cmp.Or(d.Scope, o.Scope)
 	d.Source = cmp.Or(d.Source, o.Source)
 	d.Path = cmp.Or(d.Path, o.Path)
+	d.Hash = cmp.Or(d.Hash, o.Hash)
 	d.Tool = cmp.Or(d.Tool, o.Tool)
 	d.Connector = cmp.Or(d.Connector, o.Connector)
 	d.ID = cmp.Or(d.ID, o.ID)
@@ -1190,7 +1192,7 @@ func givenRows(opts LaunchOpts) []resourceRow {
 			detail: resourceDetail{Source: SkillSourceConnector, Path: a.SkillDir, Connector: a.ID}})
 	}
 	for _, r := range usedSkills(opts.Skills) {
-		d := resourceDetail{Ref: r.Ref, Scope: r.Scope, Source: SkillSourceTrebi, Path: r.Path}
+		d := resourceDetail{Ref: r.Ref, Scope: r.Scope, Source: SkillSourceTrebi, Path: r.Path, Hash: r.Hash}
 		for _, req := range r.Requires {
 			if req.Kind == "bin" {
 				d.Tool = req.Name

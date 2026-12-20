@@ -7,6 +7,8 @@ package runs
 import (
 	"cmp"
 	"context"
+	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -28,13 +30,15 @@ type JobUsageOpts struct {
 // UsageItem is one skill, connector, or tool over the runs of a read.
 // GivenRuns is the count of runs that give the item. UsedRuns is the
 // count of runs that use it. Calls is the sum of the calls. Each other
-// field comes from the newest run that has it.
+// field comes from the newest run that has it. Hash is the hash of the
+// content of a skill.
 type UsageItem struct {
 	Kind  ResourceKind `json:"kind"`
 	Name  string       `json:"name"`
 	Ref   string       `json:"ref,omitempty"`
 	Scope skills.Scope `json:"scope,omitempty"`
 	Path  string       `json:"path,omitempty"`
+	Hash  string       `json:"hash,omitempty"`
 	ID    string       `json:"id,omitempty"`
 	Slug  string       `json:"slug,omitempty"`
 	Title string       `json:"title,omitempty"`
@@ -189,6 +193,7 @@ func (u *UsageItem) fill(r *Resource) {
 	u.Ref = cmp.Or(u.Ref, r.Ref)
 	u.Scope = cmp.Or(u.Scope, r.Scope)
 	u.Path = cmp.Or(u.Path, r.Path)
+	u.Hash = cmp.Or(u.Hash, r.Hash)
 	u.ID = cmp.Or(u.ID, r.ID)
 	u.Slug = cmp.Or(u.Slug, r.Slug)
 	u.Title = cmp.Or(u.Title, r.Title)
@@ -477,6 +482,37 @@ func (s *Service) WorkspaceUsage(ctx context.Context, workspaceID string, since 
 		Skills: tally.resources.items(ResourceSkill), Connectors: tally.resources.items(ResourceConnector), MCP: tally.servers.items(ResourceTool),
 		Tools: tally.tools.uses(),
 	}, nil
+}
+
+// SkillRuns gives the count of runs that started since since and used
+// each skill, by the ref of the skill. A skill that the launch of its
+// run does not name has no ref and stays out.
+func (s *Service) SkillRuns(ctx context.Context, since time.Time) (map[string]int, error) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT MAX(CASE WHEN x.part LIKE ? THEN x.detail_json END)
+		FROM run_resources x JOIN runs r ON r.id = x.run_id
+		WHERE r.started_at >= ? AND x.kind = ?
+		GROUP BY x.run_id, x.name HAVING SUM(x.calls) > 0`, partLaunch+"%", since.UTC().Format(time.RFC3339Nano), string(ResourceSkill))
+	if err != nil {
+		return nil, fmt.Errorf("skill runs: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck // read-only rows
+	out := map[string]int{}
+	for rows.Next() {
+		var launch sql.NullString
+		if err := rows.Scan(&launch); err != nil {
+			return nil, fmt.Errorf("skill runs: %w", err)
+		}
+		// The ref of the skill is in the detail of its launch row.
+		var d storedDetail
+		if json.Unmarshal([]byte(launch.String), &d) != nil || d.Ref == "" {
+			continue
+		}
+		out[d.Ref]++
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("skill runs: %w", err)
+	}
+	return out, nil
 }
 
 // usageRunList reads the runs of a read, newest first. q selects id,

@@ -22,7 +22,7 @@ func TestJobUsageCountsRuns(t *testing.T) {
 	start := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	at := func(i int) string { return start.Add(time.Duration(i) * time.Hour).Format(time.RFC3339) }
 	given := LaunchOpts{
-		Skills: []skills.Resolved{{Skill: skills.Skill{Name: "deploy", Ref: "global/deploy", Scope: skills.ScopeGlobal, Path: "/h/skills/deploy"}, Used: true}},
+		Skills: []skills.Resolved{{Skill: skills.Skill{Name: "deploy", Ref: "global/deploy", Scope: skills.ScopeGlobal, Path: "/h/skills/deploy", Hash: "h-deploy"}, Used: true}},
 		Actions: []ConnectorAction{
 			{ID: "con_1", Slug: "plane", Title: "Plane"},
 			{ID: "con_2", Slug: "slack", Title: "Slack"},
@@ -56,7 +56,7 @@ func TestJobUsageCountsRuns(t *testing.T) {
 		t.Fatalf("skills = %v", names)
 	}
 	if skill := got.Skills[0]; skill.Kind != ResourceSkill || skill.GivenRuns != 6 || skill.UsedRuns != 2 || skill.Calls != 2 ||
-		skill.Ref != "global/deploy" || skill.Scope != skills.ScopeGlobal || skill.Path != "/h/skills/deploy" {
+		skill.Ref != "global/deploy" || skill.Scope != skills.ScopeGlobal || skill.Path != "/h/skills/deploy" || skill.Hash != "h-deploy" {
 		t.Fatalf("the skill = %+v", skill)
 	}
 	// used_runs is down, then the name is up: slack (3) is before plane (0).
@@ -245,6 +245,77 @@ func TestUsageJSON(t *testing.T) {
 	if b, err = json.Marshal(ws.Tools); err != nil || string(b) != `[{"name":"jq","coverage":"local","commands":[],"runs":1,"calls":2,"last_at":"2026-12-01T10:00:00Z","workspaces":{"wx":1}}]` {
 		t.Fatalf("the tools of the workspace = %s %v", b, err)
 	}
+	// The hash of a skill is on the wire.
+	addUsageRun(t, svc, "x3", "jobx", "wx", start.Add(2*time.Hour))
+	svc.recordGiven(ctx, "x3", 1, LaunchOpts{Skills: []skills.Resolved{
+		{Skill: skills.Skill{Name: "deploy", Ref: "global/deploy", Scope: skills.ScopeGlobal, Hash: "h1"}, Used: true},
+	}})
+	if got, err = svc.JobUsage(ctx, JobUsageOpts{JobID: "jobx"}); err != nil || len(got.Skills) != 1 {
+		t.Fatalf("job usage = %+v %v", got, err)
+	}
+	if b, err = json.Marshal(got.Skills[0]); err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"kind":"skill","name":"deploy","ref":"global/deploy","scope":"global","hash":"h1","given_runs":1,"used_runs":0,"calls":0}`; string(b) != want {
+		t.Fatalf("the skill = %s, want %s", b, want)
+	}
+}
+
+func TestSkillRunsByRef(t *testing.T) {
+	t.Parallel()
+	svc, _ := toolsSvc(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	at := now.Add(-time.Hour).Format(time.RFC3339)
+	given := LaunchOpts{Skills: []skills.Resolved{
+		{Skill: skills.Skill{Name: "acme", Ref: "global/acme", Scope: skills.ScopeGlobal, Hash: "h-acme"}, Used: true},
+	}}
+	for _, id := range []string{"s1", "s2"} {
+		addUsageRun(t, svc, id, "js", "w1", now.Add(-time.Hour))
+		svc.recordGiven(ctx, id, 1, given)
+		addResources(t, svc, id, resourceRow{part: "session:s", kind: ResourceSkill, name: "acme", calls: 1, how: HowSkillRead, firstAt: at})
+	}
+	// A run that gets the skill and does not use it does not count.
+	addUsageRun(t, svc, "s3", "js", "w1", now.Add(-time.Hour))
+	svc.recordGiven(ctx, "s3", 1, given)
+	// A skill that the harness found by itself has no launch row, so it has no ref.
+	addUsageRun(t, svc, "s4", "js", "w1", now.Add(-time.Hour))
+	addResources(t, svc, "s4", resourceRow{part: "session:s", kind: ResourceSkill, name: "notes", calls: 2, how: HowSkillRead, firstAt: at,
+		detail: resourceDetail{Source: SkillSourceHarness}})
+	// A run out of the window does not count.
+	addUsageRun(t, svc, "s5", "js", "w1", now.Add(-48*time.Hour))
+	svc.recordGiven(ctx, "s5", 1, given)
+	addResources(t, svc, "s5", resourceRow{part: "session:s", kind: ResourceSkill, name: "acme", calls: 1, how: HowSkillRead, firstAt: at})
+
+	got, err := svc.SkillRuns(ctx, now.Add(-24*time.Hour))
+	if err != nil || !reflect.DeepEqual(got, map[string]int{"global/acme": 2}) {
+		t.Fatalf("skill runs = %v %v, want global/acme: 2", got, err)
+	}
+	// A start after the runs gives an empty map.
+	if got, err = svc.SkillRuns(ctx, now); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("skill runs since now = %v %v, want an empty map", got, err)
+	}
+}
+
+// TestGivenRowsKeepSkillHash proves that the launch row keeps the hash
+// of a Trebi skill, and that the merge of the parts keeps it.
+func TestGivenRowsKeepSkillHash(t *testing.T) {
+	t.Parallel()
+	svc, run := toolsSvc(t)
+	ctx := t.Context()
+	svc.recordGiven(ctx, run.ID, 1, LaunchOpts{Skills: []skills.Resolved{
+		{Skill: skills.Skill{Name: "deploy", Ref: "global/deploy", Scope: skills.ScopeGlobal, Hash: "h1"}, Used: true},
+	}})
+	if row := storedResources(t, svc, run.ID)["launch:1 skill deploy"]; row.detail.Hash != "h1" {
+		t.Fatalf("the launch row = %+v, want the hash of the skill", row)
+	}
+	// A part with its own hash does not replace the hash of the launch.
+	addResources(t, svc, run.ID, resourceRow{part: "session:s", kind: ResourceSkill, name: "deploy", calls: 1, how: HowSkillRead,
+		detail: resourceDetail{Hash: "h2"}})
+	got, err := svc.Resources(ctx, run.ID)
+	if err != nil || len(got.Skills) != 1 || got.Skills[0].Hash != "h1" {
+		t.Fatalf("resources = %+v %v, want the hash of the launch", got, err)
+	}
 }
 
 func TestToolUsesWindowAndWorkspace(t *testing.T) {
@@ -310,7 +381,7 @@ func TestWorkspaceUsageKeepsUsedOnly(t *testing.T) {
 	svc.recordGiven(ctx, "w1-a", 1, LaunchOpts{
 		Skills: []skills.Resolved{
 			{Skill: skills.Skill{Name: "deploy", Ref: "global/deploy", Scope: skills.ScopeGlobal, Path: "/h/skills/deploy"}, Used: true},
-			{Skill: skills.Skill{Name: "review", Ref: "job/review", Scope: skills.ScopeJob, Path: "/h/skills/review"}, Used: true},
+			{Skill: skills.Skill{Name: "review", Ref: "job/review", Scope: skills.ScopeJob, Path: "/h/skills/review", Hash: "h-review"}, Used: true},
 		},
 		Actions: []ConnectorAction{{ID: "con_1", Slug: "plane", Title: "Plane", MCP: &agentwire.MCPServer{Name: "plane"}}},
 		Tools:   ToolView{Needs: []string{"gh"}, MCP: []ToolMCP{{Tool: "linear", Server: agentwire.MCPServer{Name: "linear"}}}},
@@ -323,8 +394,11 @@ func TestWorkspaceUsageKeepsUsedOnly(t *testing.T) {
 			detail: resourceDetail{MCPServer: "linear", MCPTools: []NameCount{{Name: "issue.get", Count: 2}}}},
 		resourceRow{part: "session:s", kind: ResourceTool, name: "ls", calls: 5, how: HowCommand, coverage: CoverageBasic, firstAt: at(day)},
 	)
-	// A second run reads the skill and calls an MCP server that no tool of the set brings.
+	// A second run reads the skill, with an older hash, and calls an MCP server that no tool of the set brings.
 	addUsageRun(t, svc, "w1-b", "jw", "w1", now.Add(-2*day))
+	svc.recordGiven(ctx, "w1-b", 1, LaunchOpts{Skills: []skills.Resolved{
+		{Skill: skills.Skill{Name: "review", Ref: "job/review", Scope: skills.ScopeJob, Path: "/old/skills/review", Hash: "h-old"}, Used: true},
+	}})
 	addResources(t, svc, "w1-b",
 		resourceRow{part: "session:s", kind: ResourceSkill, name: "review", calls: 1, how: HowSkillRead, firstAt: at(2 * day)},
 		resourceRow{part: "session:s", kind: ResourceTool, name: "browser", calls: 3, how: HowMCP, coverage: CoverageLocal, firstAt: at(2 * day),
@@ -348,8 +422,9 @@ func TestWorkspaceUsageKeepsUsedOnly(t *testing.T) {
 	if names := usageNames(got.Skills); !slices.Equal(names, []string{"review"}) {
 		t.Fatalf("skills = %v, want review only: no run uses deploy", names)
 	}
-	if review := got.Skills[0]; review.Kind != ResourceSkill || review.GivenRuns != 1 || review.UsedRuns != 2 || review.Calls != 2 ||
-		review.Ref != "job/review" || review.Scope != skills.ScopeJob || review.Path != "/h/skills/review" {
+	// The fields of the skill come from the newest run that has them.
+	if review := got.Skills[0]; review.Kind != ResourceSkill || review.GivenRuns != 2 || review.UsedRuns != 2 || review.Calls != 2 ||
+		review.Ref != "job/review" || review.Scope != skills.ScopeJob || review.Path != "/h/skills/review" || review.Hash != "h-review" {
 		t.Fatalf("review = %+v", review)
 	}
 	if c := usageItem(t, got.Connectors, "con_1"); c.Kind != ResourceConnector || c.GivenRuns != 1 || c.UsedRuns != 1 || c.Calls != 2 || c.Slug != "plane" {
