@@ -852,7 +852,9 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	}
 	// The app address is a second listener. A bind failure does not stop the
 	// daemon: the apps are then not reachable.
-	search := os.Getenv("PATH") + string(os.PathListSeparator) + tailscaleAppDir
+	// The folder of the app comes before the PATH: a program from a package manager can have
+	// another version than the server of the app.
+	search := tailscaleAppDir + string(os.PathListSeparator) + os.Getenv("PATH")
 	apl := apps.NewListener(cp.Apps, cp.Artifacts, apps.ListenerOptions{Elements: lib, Tailnet: apps.NewTailnet(search),
 		UIOrigins: slices.Concat(apps.UIOrigins(bind.Scheme, addr), bind.Cfg.Apps.UIOriginList()), Approvals: cp.AppApprovals})
 	// The listener answers writes of apps.network, also when its bind failed.
@@ -946,7 +948,8 @@ func (s *appState) appendBusEvent(st *store.Store, topic string) {
 const parentFDEnv = "TREBI_PARENT_FD"
 
 // tailscaleAppDir is the folder of the program of the macOS app of
-// Tailscale. Only a manual step in the app puts the program on the PATH.
+// Tailscale. Only a manual step in the app puts the program on the PATH, so
+// the daemon looks there first.
 const tailscaleAppDir = "/Applications/Tailscale.app/Contents/MacOS"
 
 // startParentWatch cancels when the eval (or other) parent dies, including

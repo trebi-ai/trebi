@@ -1,6 +1,7 @@
 package apps
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -65,7 +66,8 @@ const (
 var ErrNoTailscale = errors.New("tailscale is not on this machine")
 
 // NewTailnet makes the wrapper of the program of Tailscale. search is a PATH
-// value.
+// value. The daemon puts the folder of the macOS app first: the program of
+// that app has the version of its server.
 func NewTailnet(search string) *Tailnet {
 	return &Tailnet{search: search}
 }
@@ -157,7 +159,7 @@ func (t *Tailnet) nodeName(ctx context.Context) (string, error) {
 			DNSName string `json:"DNSName"`
 		} `json:"Self"`
 	}
-	if err := json.Unmarshal(out, &st); err != nil {
+	if err := decodeJSON(out, &st); err != nil {
 		return "", fmt.Errorf("tailscale status: %w", err)
 	}
 	if st.Self == nil {
@@ -215,7 +217,7 @@ func (t *Tailnet) rules(ctx context.Context) (map[string]string, error) {
 			} `json:"Handlers"`
 		} `json:"Web"`
 	}
-	if err := json.Unmarshal(out, &st); err != nil {
+	if err := decodeJSON(out, &st); err != nil {
 		return nil, fmt.Errorf("tailscale serve status: %w", err)
 	}
 	set := map[string]string{}
@@ -230,6 +232,16 @@ func (t *Tailnet) rules(ctx context.Context) (map[string]string, error) {
 		}
 	}
 	return set, nil
+}
+
+// decodeJSON reads the JSON document in the output of a command of Tailscale.
+// A program of a version other than the server prints a warning line before
+// the document: the output starts at the document.
+func decodeJSON(out []byte, v any) error {
+	if i := bytes.IndexByte(out, '{'); i > 0 {
+		out = out[i:]
+	}
+	return json.Unmarshal(out, v)
 }
 
 // record keeps the mode of the last Serve or Off and its error.

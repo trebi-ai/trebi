@@ -205,6 +205,22 @@ func TestTailnetMissing(t *testing.T) {
 	}
 }
 
+// TestTailnetWarnsBeforeJSON proves that a line before the JSON document in
+// the output of a command changes nothing. A program of a version other than
+// the server of Tailscale prints a warning there.
+func TestTailnetWarnsBeforeJSON(t *testing.T) {
+	f := newFakeTailscale(t)
+	tn := NewTailnet(f.dir)
+	const addr = "127.0.0.1:7435"
+	const warning = "Warning: client version \"1.104.7\" != tailscaled server version \"1.102.1\"\n"
+	f.answer(t, "serve.json", warning+serveStatus(addr))
+	f.answer(t, "node.json", warning+nodeStatus)
+	want := TailnetStatus{On: true, URL: networkAddress}
+	if got := tn.Status(context.Background(), addr); got != want {
+		t.Errorf("a warning before the JSON: %+v, want %+v", got, want)
+	}
+}
+
 // TestTailnetAppProgram proves that the search also finds the program of
 // the macOS app, which has the name Tailscale.
 func TestTailnetAppProgram(t *testing.T) {
