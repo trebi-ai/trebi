@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	agentwire "github.com/trebi-ai/agent-wire"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/harness"
 )
@@ -43,6 +44,22 @@ func (fakeTool) TranscriptPath(home, workingDir, sessionID string) (string, erro
 	return filepath.Join(config.HarnessDir(Fake), "transcript.jsonl"), nil
 }
 
+// fakeRow is one line of the transcript of the fake harness: a turn of a
+// role with text, or a turn that holds tool calls.
+type fakeRow struct {
+	Role string `json:"role"`
+	Text string `json:"text"`
+	// Tools are the calls of the turn: a name, the input as the vendor
+	// sends it, and the output.
+	Tools []struct {
+		Name   string `json:"name"`
+		Input  string `json:"input"`
+		Output string `json:"output"`
+	} `json:"tools"`
+}
+
+// ParseTranscript reads one JSON line per turn. A line with tools and no
+// role is a turn of the role tools.
 func (fakeTool) ParseTranscript(r io.Reader) ([]Turn, error) {
 	sc := bufio.NewScanner(r)
 	var turns []Turn
@@ -51,17 +68,23 @@ func (fakeTool) ParseTranscript(r io.Reader) ([]Turn, error) {
 		if line == "" {
 			continue
 		}
-		var row struct {
-			Role string `json:"role"`
-			Text string `json:"text"`
-		}
+		var row fakeRow
 		if err := json.Unmarshal([]byte(line), &row); err != nil {
 			continue
 		}
-		if row.Role == "" {
-			row.Role = "assistant"
+		turn := Turn{Role: row.Role, Text: row.Text, At: time.Now().UTC()}
+		switch {
+		case row.Role != "":
+		case len(row.Tools) > 0:
+			turn.Role = "tools"
+		default:
+			turn.Role = "assistant"
 		}
-		turns = append(turns, Turn{Role: row.Role, Text: row.Text, At: time.Now().UTC()})
+		for _, c := range row.Tools {
+			turn.Tools = append(turn.Tools, ToolCall{Name: c.Name, Input: c.Input, Output: c.Output,
+				Label: StepLabel(c.Name, c.Input), Kind: string(agentwire.ClassifyTool(c.Name))})
+		}
+		turns = append(turns, turn)
 	}
 	return turns, sc.Err()
 }
