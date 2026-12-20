@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -607,6 +608,198 @@ func TestAnswerPersonOnlyForSends(t *testing.T) {
 	}
 }
 
+// TestCreateChecksActions proves that the runner checks each call that the
+// added forms bind: it fills the fields that Trebi sets, its error goes on
+// the path of the call, and a form with actions needs a runner.
+func TestCreateChecksActions(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	actor := h.run(t, "RUN1")
+	var fe *FieldError
+	_, err := h.svc.Create(ctx, actor, CreateOpts{Forms: []FormOpts{actionReview()}})
+	if !errors.As(err, &fe) || fe.Field != "forms[0].actions" || !strings.Contains(err.Error(), "are not available on this machine") {
+		t.Fatalf("no runner: err %v", err)
+	}
+	if list, _, err := h.svc.List(ctx, ListOpts{RunID: "RUN1"}); err != nil || len(list) != 0 {
+		t.Fatalf("a refused form left a request: %v %v", list, err)
+	}
+	// A form with no actions needs no runner.
+	first := h.create(t, actor, CreateOpts{Forms: []FormOpts{confirm("Close the issue")}})
+
+	runner := &fakeActions{}
+	h.svc.WithActions(runner)
+	// The caller cannot set the fields that Trebi sets.
+	forged := actionReview(
+		withAction(0, func(a *Action) {
+			a.Call.Recipients, a.Call.Sends, a.Call.ConnectionTitle = []string{"boss@example.com"}, true, "Fake"
+		}),
+		withAction(1, func(a *Action) { a.Call.Thread = "RE: Sling CLI" }),
+		withAction(2, func(a *Action) { a.Sends = true }),
+	)
+	second := h.create(t, actor, CreateOpts{Forms: []FormOpts{forged}})
+	if second.ID != first.ID || len(second.Forms) != 2 {
+		t.Fatalf("the form joined another request: %+v", second)
+	}
+	acts := h.get(t, first.ID).Forms[1].Payload.Actions
+	if c := acts[0].Call; c.ConnectionTitle != "Gmail" || c.ConnectionID != "con_1" || c.OperationLabel != "Save a reply" ||
+		!slices.Equal(c.Recipients, []string{"scott@example.com"}) || c.Sends {
+		t.Errorf("the call of the first action: %+v", c)
+	}
+	if c := acts[1].Call; !c.Sends || c.OperationLabel != "Send a reply" || c.Thread != "RE: Sling CLI" {
+		t.Errorf("the call of the second action: %+v", c)
+	}
+	if acts[0].Sends || !acts[1].Sends || acts[2].Sends || acts[2].Call != nil {
+		t.Errorf("sends of the actions: %v %v %v", acts[0].Sends, acts[1].Sends, acts[2].Sends)
+	}
+	want := []ActionRun{{RunID: "RUN1", WorkspaceID: "ws1", JobName: "mail", Kind: "job"}}
+	if !slices.Equal(runner.runs, append(slices.Clone(want), want...)) {
+		t.Errorf("the runner got the runs %+v", runner.runs)
+	}
+	if len(runner.calls) != 2 {
+		t.Fatalf("the runner checked %d calls", len(runner.calls))
+	}
+	for _, c := range runner.calls {
+		if c.Recipients != nil || c.Outside != nil || c.Sends || c.ConnectionTitle != "" || c.ConnectionID != "" || c.OperationLabel != "" {
+			t.Errorf("the runner got a call with the fields of Trebi: %+v", c)
+		}
+	}
+	if c := runner.calls[1]; c.Input["html"] != HTMLPlaceholder || c.Thread != "RE: Sling CLI" || c.Connection != "gmail" {
+		t.Errorf("the runner did not get the call of the caller: %+v", c)
+	}
+
+	// The error of the runner goes on the path of the call.
+	runner.refuse, runner.err = "reply_send", errors.New("Gmail (Sling) started this run, so the run can only read it")
+	_, err = h.svc.Create(ctx, actor, CreateOpts{Forms: []FormOpts{actionReview()}})
+	if !errors.As(err, &fe) || fe.Field != "forms[2].actions[1].call" || fe.Reason != runner.err.Error() {
+		t.Fatalf("runner error on a joined form: err %v", err)
+	}
+	if got := h.get(t, first.ID); len(got.Forms) != 2 || got.Revision != second.Revision {
+		t.Fatalf("a refused form changed the request: %d forms, revision %d (want %d)", len(got.Forms), got.Revision, second.Revision)
+	}
+	// On a new request, the path starts at the first form.
+	other := h.run(t, "RUN2")
+	_, err = h.svc.Create(ctx, other, CreateOpts{Forms: []FormOpts{actionReview()}})
+	if !errors.As(err, &fe) || fe.Field != "forms[0].actions[1].call" {
+		t.Fatalf("runner error on a new request: err %v", err)
+	}
+	// A choose form names the option and the action of the call.
+	_, err = h.svc.Create(ctx, other, CreateOpts{Forms: []FormOpts{actionChoose()}})
+	if !errors.As(err, &fe) || fe.Field != "forms[0].options[1].calls.send" {
+		t.Fatalf("runner error on an option call: err %v", err)
+	}
+	runner.refuse = ""
+	batch := h.create(t, other, CreateOpts{Forms: []FormOpts{actionChoose()}})
+	if a := batch.Forms[0].Payload.Actions[0]; !a.Sends {
+		t.Errorf("an action with a call that sends: %+v", a)
+	}
+	if o := batch.Forms[0].Payload.Options[2]; len(o.Calls) != 0 {
+		t.Errorf("an option with no call: %+v", o.Calls)
+	}
+}
+
+// TestAnswerPlansResults proves that the answer plans the calls of the
+// picked action: the request is in state running with its results, and the
+// run waits for them.
+func TestAnswerPlansResults(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.svc.WithActions(&fakeActions{})
+	ctx := context.Background()
+	actor := h.run(t, "RUN1")
+	r := h.create(t, actor, CreateOpts{Forms: []FormOpts{actionReview()}})
+	in := AnswerIn{By: ByUser, Via: ViaUI, Forms: []FormAnswerIn{
+		{FormAnswer: FormAnswer{Decision: DecisionEdit, Text: "Hi Scott,\n\nTwo things cause this error, and both are easy to fix...", Action: "send"}},
+	}}
+	got, err := h.svc.Answer(ctx, r.ID, in, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ActionResult{{
+		Action: "send", Connection: "con_1", ConnectionTitle: "Gmail", Operation: "reply_send", OperationLabel: "Send a reply",
+		Recipients: []string{"scott@example.com"}, Status: ResultPlanned,
+	}}
+	if got.Status != StatusAnswered || got.ActionsState != ActionsRunning || !reflect.DeepEqual(got.Forms[0].Results, want) {
+		t.Fatalf("the answer: state %q form %+v", got.ActionsState, got.Forms[0])
+	}
+	if waiting, ready, err := h.svc.Open(ctx, "RUN1"); err != nil || !waiting || ready {
+		t.Errorf("Open with a call that runs: waiting %v ready %v (err %v)", waiting, ready, err)
+	}
+	stored := h.get(t, r.ID)
+	if stored.ActionsState != ActionsRunning || !reflect.DeepEqual(stored.Forms[0].Results, want) || stored.Forms[0].Answer.Action != "send" {
+		t.Errorf("the stored request: state %q form %+v", stored.ActionsState, stored.Forms[0])
+	}
+	if h.topics(t, "request.answered") != 1 || h.topics(t, "request.results") != 1 {
+		t.Errorf("frames: answered %d results %d", h.topics(t, "request.answered"), h.topics(t, "request.results"))
+	}
+	var attrs string
+	if err := h.st.DB().QueryRow(`SELECT attrs_json FROM event_log WHERE topic='request.results'`).Scan(&attrs); err != nil ||
+		!strings.Contains(attrs, `"actions_state":"running"`) || !strings.Contains(attrs, `"status":"answered"`) {
+		t.Errorf("the frame of the results: %s (err %v)", attrs, err)
+	}
+	// An action with no call plans nothing: its run has the answer at once.
+	r2 := h.create(t, h.run(t, "RUN2"), CreateOpts{Forms: []FormOpts{actionReview()}})
+	in.Forms[0] = FormAnswerIn{FormAnswer: FormAnswer{Decision: DecisionApprove, Action: "discard"}}
+	got, err = h.svc.Answer(ctx, r2.ID, in, 0)
+	if err != nil || got.ActionsState != "" || len(got.Forms[0].Results) != 0 {
+		t.Fatalf("an action with no call: err %v state %q results %+v", err, got.ActionsState, got.Forms[0].Results)
+	}
+	if waiting, ready, err := h.svc.Open(ctx, "RUN2"); err != nil || waiting || !ready {
+		t.Errorf("Open with no call: waiting %v ready %v (err %v)", waiting, ready, err)
+	}
+	if h.topics(t, "request.results") != 1 {
+		t.Errorf("a request with no call sent %d frames of results", h.topics(t, "request.results"))
+	}
+}
+
+// TestAnswerActionPersonOnly proves that only the person picks an action
+// that sends to people. The assistant and a mail reply can pick the other
+// actions, and can reject.
+func TestAnswerActionPersonOnly(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		by     string
+		via    string
+		d      Decision
+		action string
+		refuse bool
+		runs   bool // the answer plans a call
+	}{
+		{"the assistant picks a send", ByAssistant, ViaAsst, DecisionApprove, "send", true, false},
+		{"a mail reply picks a send", "email:x@y.com", ViaEmail, DecisionApprove, "send", true, false},
+		{"mail picks a send", ByUser, ViaEmail, DecisionEdit, "send", true, false},
+		{"the person picks a send in the UI", ByUser, ViaUI, DecisionEdit, "send", false, true},
+		{"the person picks a send with the CLI", ByUser, ViaCLI, DecisionApprove, "send", false, true},
+		{"the assistant picks an action with no call", ByAssistant, ViaAsst, DecisionApprove, "discard", false, false},
+		{"the assistant picks a call that sends to nobody", ByAssistant, ViaAsst, DecisionApprove, "draft", false, true},
+		{"the assistant rejects", ByAssistant, ViaAsst, DecisionReject, "", false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.svc.WithActions(&fakeActions{})
+			r := h.create(t, h.run(t, "RUN1"), CreateOpts{Forms: []FormOpts{actionReview()}})
+			in := AnswerIn{By: c.by, Via: c.via, Forms: []FormAnswerIn{{FormAnswer: FormAnswer{Decision: c.d, Action: c.action, Text: "changed"}}}}
+			_, err := h.svc.Answer(context.Background(), r.ID, in, 0)
+			got := h.get(t, r.ID)
+			if c.refuse {
+				if !errors.Is(err, ErrPersonOnly) || got.Status != StatusPending || got.Forms[0].Answer != nil || got.Revision != r.Revision {
+					t.Fatalf("refused: err %v, request %+v", err, got)
+				}
+				return
+			}
+			want := ActionsState("")
+			if c.runs {
+				want = ActionsRunning
+			}
+			if err != nil || got.Status != StatusAnswered || got.ActionsState != want || got.Forms[0].Answer.Decision != c.d {
+				t.Fatalf("allowed: err %v, request %+v", err, got)
+			}
+		})
+	}
+}
+
 // approveAll answers each form of r with approve.
 func approveAll(r Request) AnswerIn {
 	in := AnswerIn{By: ByUser, Via: ViaUI}
@@ -648,4 +841,34 @@ func approvalForm(target string, sends bool) FormOpts {
 	return FormOpts{Type: TypeConfirm, Title: "Send a reply from Gmail?", Target: target,
 		Payload: Payload{Operation: &Call{Connection: "gmail", Operation: "reply_send", Sends: sends}},
 		Allow:   []Decision{DecisionApprove, DecisionReject}}
+}
+
+// fakeActions is a runner for the tests. It fills the fields that Trebi sets
+// on each call. It refuses the calls of the operation refuse with err.
+type fakeActions struct {
+	refuse string
+	err    error
+	runs   []ActionRun
+	calls  []Call
+}
+
+var _ ActionRunner = (*fakeActions)(nil)
+
+func (f *fakeActions) CheckCall(_ context.Context, run ActionRun, c Call) (Call, error) {
+	f.runs = append(f.runs, run)
+	f.calls = append(f.calls, c)
+	if c.Operation == f.refuse {
+		return Call{}, f.err
+	}
+	c.ConnectionID, c.ConnectionTitle = "con_1", "Gmail"
+	c.OperationLabel = map[string]string{"reply": "Save a reply", "reply_send": "Send a reply", "send": "Send mail"}[c.Operation]
+	c.Recipients, c.Outside, c.From = []string{"scott@example.com"}, []string{"scott@example.com"}, "support@sling.io"
+	c.Sends = c.Operation != "reply"
+	return c, nil
+}
+
+func (*fakeActions) StartCalls(context.Context, ActionRun, []QueuedCall) []CallStart { return nil }
+
+func (*fakeActions) CallState(context.Context, string) (ResultStatus, error) {
+	return ResultQueued, nil
 }

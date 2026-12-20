@@ -50,6 +50,7 @@ type Service struct {
 	grant    Grant
 	reports  *ReportStore
 	deciders map[string]Decider
+	actions  ActionRunner
 	opts     Options
 	now      func() time.Time
 	log      *slog.Logger
@@ -132,6 +133,51 @@ func (s *Service) WithDecider(source string, d Decider) {
 	s.deciders[source] = d
 }
 
+// ActionRun is the run that asks for the calls of its request.
+type ActionRun struct {
+	RunID, WorkspaceID, JobName, Kind string
+}
+
+// ActionRef names one planned call: the action of one form, for one option.
+type ActionRef struct {
+	Request string `json:"request"`
+	Form    int    `json:"form"`
+	Option  string `json:"option,omitempty"`
+	Action  string `json:"action"`
+}
+
+// QueuedCall is one call that the answer of a person plans. Text is the
+// final text in Format, the format of the draft.
+type QueuedCall struct {
+	Ref          ActionRef
+	Call         Call
+	Text, Format string
+}
+
+// CallStart is the outcome of one queued call: the id of its outbox row, or
+// the error that refused it.
+type CallStart struct {
+	Ref      ActionRef
+	OutboxID string
+	Err      error
+}
+
+// ActionRunner checks and runs the calls that the actions of a form bind.
+// CheckCall returns the call with the fields that Trebi sets. The daemon
+// wires it: it joins the requests to the connections.
+type ActionRunner interface {
+	CheckCall(ctx context.Context, run ActionRun, c Call) (Call, error)
+	StartCalls(ctx context.Context, run ActionRun, calls []QueuedCall) []CallStart
+	CallState(ctx context.Context, outboxID string) (ResultStatus, error)
+}
+
+// WithActions sets the runner of the calls of the actions. Without a runner,
+// Create refuses a form with actions.
+func (s *Service) WithActions(a ActionRunner) *Service {
+	s.actions = a
+	return s
+}
+
 // Create opens a request for the run of actor. Only a run can ask, and only
 // when the cloud plan grants requests.
 func (s *Service) Create(ctx context.Context, actor tools.Actor, o CreateOpts) (Request, error) {
@@ -174,7 +220,7 @@ func (s *Service) Conclude(ctx context.Context, id string, d Decision, values ma
 		}
 		in[i] = FormAnswerIn{Idx: f.Idx, FormAnswer: a}
 	}
-	if r, err = s.close(ctx, r, StatusAnswered, &Answered{By: ByUser, Via: ViaDaemon, At: s.now()}, in); err != nil {
+	if r, err = s.close(ctx, r, StatusAnswered, &Answered{By: ByUser, Via: ViaDaemon, At: s.now()}, in, nil); err != nil {
 		return r, err
 	}
 	s.afterClose(ctx, r)
@@ -187,15 +233,20 @@ func (s *Service) CreateSystem(ctx context.Context, runID string, o CreateOpts) 
 	return s.create(ctx, runID, o)
 }
 
-// event is the thin bus frame of one request change.
+// event is the thin bus frame of one request change. The frame of a change
+// of the results also carries the state of the actions.
 func (r Request) event(topic, action string) store.BusEvent {
+	attrs := map[string]string{
+		"run_id": r.RunID, "job_id": r.JobID, "job_name": r.JobName, "workspace_id": r.WorkspaceID,
+		"status": string(r.Status), "title": r.Title, "delivery_state": string(r.DeliveryState),
+		"forms": strconv.Itoa(len(r.Forms)), "turn": strconv.Itoa(r.Turn),
+	}
+	if topic == "request.results" {
+		attrs["actions_state"] = string(r.ActionsState)
+	}
 	return store.BusEvent{
 		Topic: topic, Entity: "request", EntityID: r.ID, Action: action, Revision: int64(r.Revision),
-		Attrs: map[string]string{
-			"run_id": r.RunID, "job_id": r.JobID, "job_name": r.JobName, "workspace_id": r.WorkspaceID,
-			"status": string(r.Status), "title": r.Title, "delivery_state": string(r.DeliveryState),
-			"forms": strconv.Itoa(len(r.Forms)), "turn": strconv.Itoa(r.Turn),
-		},
+		Attrs: attrs,
 	}
 }
 
@@ -275,26 +326,30 @@ func (s *Service) Answer(ctx context.Context, id string, in AnswerIn, ifRevision
 	if r.approvesSend(in) {
 		return Request{}, ErrPersonOnly
 	}
-	if r, err = s.close(ctx, r, StatusAnswered, &Answered{By: in.By, Via: in.Via, At: s.now()}, in.Forms); err != nil {
+	if r, err = s.close(ctx, r, StatusAnswered, &Answered{By: in.By, Via: in.Via, At: s.now()}, in.Forms, r.planActions(in.Forms)); err != nil {
 		return r, err
 	}
 	s.afterClose(ctx, r)
 	return r, nil
 }
 
-// approvesSend reports whether in approves a form that sends to people, and
-// the answer does not come from the person on a Trebi screen. The assistant
-// and a mail reply cannot approve such a form.
+// approvesSend reports whether in approves a form that sends to people, or
+// picks an action that does, and the answer does not come from the person
+// on a Trebi screen. The assistant and a mail reply can do neither.
 func (r Request) approvesSend(in AnswerIn) bool {
-	if r.Source != SourceOperation || (in.By != ByAssistant && in.Via != ViaEmail && !strings.HasPrefix(in.By, "email:")) {
+	if in.By != ByAssistant && in.Via != ViaEmail && !strings.HasPrefix(in.By, "email:") {
 		return false
 	}
-	approved := map[int]bool{}
+	answers := map[int]FormAnswer{}
 	for _, a := range in.Forms {
-		approved[a.Idx] = a.Decision == DecisionApprove
+		answers[a.Idx] = a.FormAnswer
 	}
 	for _, f := range r.Forms {
-		if op := f.Payload.Operation; op != nil && op.Sends && approved[f.Idx] {
+		a := answers[f.Idx]
+		if op := f.Payload.Operation; r.Source == SourceOperation && op != nil && op.Sends && a.Decision == DecisionApprove {
+			return true
+		}
+		if act, ok := f.Payload.action(a.Action); ok && act.Sends {
 			return true
 		}
 	}
@@ -358,7 +413,7 @@ func (s *Service) Dismiss(ctx context.Context, id, by string) (Request, error) {
 	if !r.Open() {
 		return r, ErrClosed
 	}
-	if r, err = s.close(ctx, r, StatusDismissed, &Answered{By: by, At: s.now()}, nil); err != nil {
+	if r, err = s.close(ctx, r, StatusDismissed, &Answered{By: by, At: s.now()}, nil, nil); err != nil {
 		return r, err
 	}
 	s.log.Info("request.dismissed", "request_id", r.ID, "by", by)
@@ -380,16 +435,19 @@ func (s *Service) PromptHint(context.Context, runs.LaunchOpts) string {
 
 // Open reports a pending request (waiting) and a closed one with an answer
 // that is not delivered yet (ready). A claimed answer goes to the turn
-// in flight, so it is not ready.
+// in flight, so it is not ready. An answer with a call that is not final
+// waits: the run gets that answer, the other answers, and the results in
+// one prompt, so none of them is ready before the last call ends.
 func (s *Service) Open(ctx context.Context, runID string) (waiting, ready bool, err error) {
-	var pending, closed int
+	var pending, running, closed int
 	err = s.st.DB().QueryRowContext(ctx, `SELECT
   COALESCE(SUM(CASE WHEN status=? THEN 1 ELSE 0 END),0),
-  COALESCE(SUM(CASE WHEN status IN (?,?) AND delivery_state=? THEN 1 ELSE 0 END),0)
+  COALESCE(SUM(CASE WHEN status=? AND actions_state=? THEN 1 ELSE 0 END),0),
+  COALESCE(SUM(CASE WHEN status IN (?,?) AND delivery_state=? AND actions_state<>? THEN 1 ELSE 0 END),0)
 FROM requests WHERE run_id=?`,
-		string(StatusPending), string(StatusAnswered), string(StatusExpired),
-		string(DeliveryNone), runID).Scan(&pending, &closed)
-	return pending > 0, closed > 0, err
+		string(StatusPending), string(StatusAnswered), string(ActionsRunning),
+		string(StatusAnswered), string(StatusExpired), string(DeliveryNone), string(ActionsRunning), runID).Scan(&pending, &running, &closed)
+	return pending > 0 || running > 0, closed > 0 && running == 0, err
 }
 
 // RunEnded implements runs.ParkGate. A request does not change when its run
@@ -467,6 +525,9 @@ func (s *Service) createOnce(ctx context.Context, run *runs.Run, o CreateOpts) (
 		return Request{}, err
 	}
 	added := r.Forms[first:]
+	if err := s.checkActions(ctx, run, added); err != nil {
+		return Request{}, err
+	}
 	if err := s.snapshotReports(ctx, r, added, o.Forms); err != nil {
 		return Request{}, err
 	}
@@ -490,6 +551,39 @@ func (s *Service) runEvent(ctx context.Context, r Request) {
 	s.runs.AddEvent(ctx, r.RunID, runs.EventRequest, "trebi", agentcli.TurnRequest{
 		ID: r.ID, Status: string(r.Status), Title: r.Title, Forms: len(r.Forms),
 	})
+}
+
+// checkActions checks each call that the forms bind: the runner fills the
+// fields that Trebi sets, and the error text goes on the path of the call.
+// A form with actions needs a runner. It changes the forms in place.
+func (s *Service) checkActions(ctx context.Context, run *runs.Run, forms []Form) error {
+	ar := ActionRun{RunID: run.ID, WorkspaceID: run.Workspace, JobName: run.JobName, Kind: run.Kind}
+	for i := range forms {
+		f := &forms[i]
+		if len(f.Payload.Actions) == 0 {
+			continue
+		}
+		bad := func(field, format string, args ...any) error {
+			return invalid(fmt.Sprintf("forms[%d].%s", f.Idx, field), format, args...)
+		}
+		if s.actions == nil {
+			return bad("actions", "are not available on this machine")
+		}
+		p := &f.Payload
+		sends := map[int]bool{}
+		for _, bc := range p.calls() {
+			c, err := s.actions.CheckCall(ctx, ar, bc.call.bare())
+			if err != nil {
+				return bad(bc.path, "%s", err)
+			}
+			p.setCall(bc, c)
+			sends[bc.action] = sends[bc.action] || c.Sends
+		}
+		for j := range p.Actions {
+			p.Actions[j].Sends = sends[j]
+		}
+	}
+	return nil
 }
 
 // openOrNew returns the open request of the run and source with a bumped
@@ -606,6 +700,25 @@ func (f Form) insert(ctx context.Context, tx *sql.Tx, requestID string) error {
 	return err
 }
 
+// store writes the answer and the results of a form that changed on close.
+func (f Form) store(ctx context.Context, tx *sql.Tx, requestID string) error {
+	if f.Answer != nil {
+		b, _ := json.Marshal(f.Answer) // plain value types always encode
+		if _, err := tx.ExecContext(ctx, `UPDATE request_forms SET answer_json=? WHERE request_id=? AND idx=?`,
+			string(b), requestID, f.Idx); err != nil {
+			return err
+		}
+	}
+	if len(f.Results) > 0 {
+		b, _ := json.Marshal(f.Results) // plain value types always encode
+		if _, err := tx.ExecContext(ctx, `UPDATE request_forms SET results_json=? WHERE request_id=? AND idx=?`,
+			string(b), requestID, f.Idx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Service) granted() bool {
 	return s.grant != nil && s.grant.Entitlement().Has(entitle.Requests)
 }
@@ -659,8 +772,9 @@ func (s *Service) loadForms(ctx context.Context, rs []Request) error {
 }
 
 // close moves a pending request to status with one compare-and-set. It
-// writes the form answers in the same transaction.
-func (s *Service) close(ctx context.Context, r Request, status Status, by *Answered, answers []FormAnswerIn) (Request, error) {
+// writes the form answers and the planned results in the same transaction.
+// A planned call puts the actions of the request in state running.
+func (s *Service) close(ctx context.Context, r Request, status Status, by *Answered, answers []FormAnswerIn, plan map[int][]ActionResult) (Request, error) {
 	now := s.now()
 	next := r
 	next.Status, next.Answered, next.UpdatedAt, next.Revision = status, by, now, r.Revision+1
@@ -673,16 +787,20 @@ func (s *Service) close(ctx context.Context, r Request, status Status, by *Answe
 		if a, ok := byIdx[next.Forms[i].Idx]; ok {
 			next.Forms[i].Answer = &a
 		}
+		if next.Forms[i].Results = plan[next.Forms[i].Idx]; len(next.Forms[i].Results) > 0 {
+			next.ActionsState = ActionsRunning
+		}
 	}
 	var byArg, viaArg any
 	if by != nil {
 		byArg, viaArg = by.By, by.Via
 	}
 	action := strings.TrimPrefix(topicFor(status), "request.")
-	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+	err := s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `UPDATE requests SET status=?, answered_by=?, answered_via=?, answered_at=?,
-  updated_at=?, revision=revision+1 WHERE id=? AND status=? AND revision=?`,
-			string(status), byArg, viaArg, fmtTime(now), fmtTime(now), r.ID, string(StatusPending), r.Revision)
+  updated_at=?, revision=revision+1, actions_state=? WHERE id=? AND status=? AND revision=?`,
+			string(status), byArg, viaArg, fmtTime(now), fmtTime(now), string(next.ActionsState),
+			r.ID, string(StatusPending), r.Revision)
 		if err != nil {
 			return err
 		}
@@ -690,32 +808,40 @@ func (s *Service) close(ctx context.Context, r Request, status Status, by *Answe
 			return ErrClosed
 		}
 		for _, f := range next.Forms {
-			if f.Answer == nil {
-				continue
-			}
-			b, _ := json.Marshal(f.Answer) // plain value types always encode
-			if _, err := tx.ExecContext(ctx, `UPDATE request_forms SET answer_json=? WHERE request_id=? AND idx=?`,
-				string(b), r.ID, f.Idx); err != nil {
+			if err := f.store(ctx, tx, r.ID); err != nil {
 				return err
 			}
 		}
-		return nil
-	}, next.event(topicFor(status), action))
+		if _, err := store.AppendInTx(tx, next.event(topicFor(status), action)); err != nil {
+			return err
+		}
+		if next.ActionsState != ActionsRunning {
+			return nil
+		}
+		_, err = store.AppendInTx(tx, next.event("request.results", "updated"))
+		return err
+	})
 	if errors.Is(err, ErrClosed) {
-		cur, gerr := s.Get(ctx, r.ID)
-		if gerr != nil {
-			return Request{}, gerr
-		}
-		if cur.Open() {
-			return cur, ErrConflict
-		}
-		return cur, ErrClosed
+		return s.closeLost(ctx, r.ID)
 	}
 	if err != nil {
 		return Request{}, err
 	}
 	s.runEvent(ctx, next)
 	return next, nil
+}
+
+// closeLost returns the request after its close lost a race with another
+// close: ErrConflict when the request is still open, else ErrClosed.
+func (s *Service) closeLost(ctx context.Context, id string) (Request, error) {
+	cur, err := s.Get(ctx, id)
+	if err != nil {
+		return Request{}, err
+	}
+	if cur.Open() {
+		return cur, ErrConflict
+	}
+	return cur, ErrClosed
 }
 
 func topicFor(st Status) string {

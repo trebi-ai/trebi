@@ -21,7 +21,9 @@ type Delivery struct {
 
 // Claim takes the closed requests of runID that are not delivered. The claim
 // lets only one caller launch. It records the turn of the run at the claim,
-// so Stale can tell whether a later turn carried the answers.
+// so Stale can tell whether a later turn carried the answers. A request
+// with a call that is not final is not claimed, and it holds the other
+// requests of the run, so one prompt carries each result.
 func (s *Service) Claim(ctx context.Context, runID string) ([]runs.ParkDelivery, error) {
 	run, err := s.runs.Get(ctx, runID)
 	if err != nil {
@@ -29,11 +31,11 @@ func (s *Service) Claim(ctx context.Context, runID string) ([]runs.ParkDelivery,
 	}
 	now := s.now()
 	res, err := s.st.DB().ExecContext(ctx, `UPDATE requests SET delivery_state=?, claimed_at=?, delivered_turn=?
-WHERE run_id=? AND status IN (?,?) AND delivery_state=?
-  AND NOT EXISTS (SELECT 1 FROM requests p WHERE p.run_id=? AND p.status=?)`,
+WHERE run_id=? AND status IN (?,?) AND delivery_state=? AND actions_state<>?
+  AND NOT EXISTS (SELECT 1 FROM requests p WHERE p.run_id=? AND (p.status=? OR p.actions_state=?))`,
 		string(DeliveryClaimed), fmtTime(now), run.TurnCount, runID,
-		string(StatusAnswered), string(StatusExpired), string(DeliveryNone),
-		runID, string(StatusPending))
+		string(StatusAnswered), string(StatusExpired), string(DeliveryNone), string(ActionsRunning),
+		runID, string(StatusPending), string(ActionsRunning))
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +156,7 @@ func (s *Service) Sweep(ctx context.Context) error {
 		return err
 	}
 	for _, r := range due {
-		closed, err := s.close(ctx, r, StatusExpired, &Answered{By: ViaDaemon, Via: ViaDaemon, At: now}, nil)
+		closed, err := s.close(ctx, r, StatusExpired, &Answered{By: ViaDaemon, Via: ViaDaemon, At: now}, nil, nil)
 		if errors.Is(err, ErrClosed) || errors.Is(err, ErrConflict) {
 			continue
 		}

@@ -343,3 +343,74 @@ func TestChainedRequests(t *testing.T) {
 		t.Fatalf("calls %+v", calls)
 	}
 }
+
+// TestClaimWaitsForActions proves that the run waits for the calls of an
+// answer: a request in state running is not claimed, and it holds the other
+// answers of the run. At done, one claim carries each answer, with the
+// results.
+func TestClaimWaitsForActions(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.svc.WithActions(&fakeActions{})
+	ctx := context.Background()
+	actor := h.run(t, "RUN1")
+	other := h.create(t, actor, CreateOpts{Forms: []FormOpts{confirm("Close the issue")}})
+	h.approve(t, other.ID)
+	r := h.create(t, actor, CreateOpts{Forms: []FormOpts{actionReview()}})
+	h.park(t, "RUN1")
+	in := AnswerIn{By: ByUser, Via: ViaUI, Forms: []FormAnswerIn{
+		{FormAnswer: FormAnswer{Decision: DecisionEdit, Text: "Hi Scott,\n\nChanged.", Action: "send"}},
+	}}
+	if _, err := h.svc.Answer(ctx, r.ID, in, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.get(t, r.ID); got.ActionsState != ActionsRunning {
+		t.Fatalf("state %q", got.ActionsState)
+	}
+	// Running: nothing is claimed, and the run stays parked.
+	if d, err := h.svc.Claim(ctx, "RUN1"); err != nil || len(d) != 0 {
+		t.Fatalf("a claim with a call that runs: %d deliveries (err %v)", len(d), err)
+	}
+	for _, id := range []string{r.ID, other.ID} {
+		if got := h.get(t, id); got.DeliveryState != DeliveryNone {
+			t.Errorf("request %s: delivery state %s", id, got.DeliveryState)
+		}
+	}
+	if waiting, ready, err := h.svc.Open(ctx, "RUN1"); err != nil || !waiting || ready {
+		t.Errorf("Open with a call that runs: waiting %v ready %v (err %v)", waiting, ready, err)
+	}
+	if err := h.rs.parker.Wake(ctx, "RUN1"); err != nil {
+		t.Fatal(err)
+	}
+	if run, _ := h.rs.Get(ctx, "RUN1"); run.Status != runs.StatusParked || len(h.launch.Calls()) != 0 {
+		t.Fatalf("the run resumed with a call that runs: status %s, %d launches", run.Status, len(h.launch.Calls()))
+	}
+	// Done: one claim carries the two answers.
+	if _, err := h.st.DB().Exec(`UPDATE requests SET actions_state=? WHERE id=?`, string(ActionsDone), r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if waiting, ready, err := h.svc.Open(ctx, "RUN1"); err != nil || waiting || !ready {
+		t.Errorf("Open at done: waiting %v ready %v (err %v)", waiting, ready, err)
+	}
+	if err := h.rs.parker.Wake(ctx, "RUN1"); err != nil {
+		t.Fatal(err)
+	}
+	calls := h.launch.Calls()
+	if len(calls) != 1 || calls[0].path != "resume" {
+		t.Fatalf("launches: %+v", calls)
+	}
+	prompt := calls[0].prompt
+	if strings.Index(prompt, other.ID) > strings.Index(prompt, r.ID) {
+		t.Errorf("the prompt does not carry the two answers in creation order:\n%s", prompt)
+	}
+	for _, want := range []string{`"action": "send"`, `"status": "planned"`, `"operation_label": "Send a reply"`, "Trebi did the action that the person picked"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("the prompt lacks %s:\n%s", want, prompt)
+		}
+	}
+	for _, id := range []string{r.ID, other.ID} {
+		if got := h.get(t, id); got.DeliveryState != DeliveryDelivered {
+			t.Errorf("request %s: delivery state %s", id, got.DeliveryState)
+		}
+	}
+}
