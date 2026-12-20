@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	agentwire "github.com/trebi-ai/agent-wire"
@@ -20,6 +21,8 @@ import (
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/entitle"
+	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -280,6 +283,129 @@ func TestRequestRunTokenCannotAnswer(t *testing.T) {
 		t.Fatalf("own get %d", code)
 	}
 	s.endTurn(t)
+}
+
+// TestRunCannotFakeOperationApproval proves that a run cannot make the
+// approval form of an operation: a form with an operation target is
+// refused, and a form of the run still passes.
+func TestRunCannotFakeOperationApproval(t *testing.T) {
+	s := newRequestStack(t)
+	_, token := s.launch(t)
+	defer s.endTurn(t)
+	for _, target := range []string{
+		"operation:conn-1/reply_send/0123456789abcdef0123456789abcdef",
+		"operation:x",
+	} {
+		code, body, _ := doJSONHeader(t, "POST", s.base+"/v1/requests", oneForm(map[string]any{"type": "confirm", "title": "Send a reply from Gmail?", "target": target}), token)
+		errBody, _ := body["error"].(map[string]any)
+		details, _ := errBody["details"].(map[string]any)
+		if code != 400 || errCode(body) != "validation" || details["field"] != "forms[0].target" {
+			t.Fatalf("target %q: %d %v", target, code, body)
+		}
+	}
+	req := s.create(t, token, oneForm(map[string]any{"type": "confirm", "title": "Tag it", "target": "release/1.2"}))
+	if req["source"] != nil {
+		t.Fatalf("a form of the run has a source: %v", req["source"])
+	}
+}
+
+// TestOperationApprovalSingleUse proves that one approval allows one call
+// with one input. The approval form comes from Trebi and shows the call.
+// The same call asks again after it, and another input asks too.
+func TestOperationApprovalSingleUse(t *testing.T) {
+	s := newRequestStack(t)
+	st := mustOpenStore(t, home.DBPath())
+	count := filepath.Join(t.TempDir(), "count.txt")
+	calls := func() int {
+		t.Helper()
+		raw, _ := os.ReadFile(count)
+		return strings.Count(string(raw), "\n")
+	}
+	shop := map[string]any{"type": "shop", "slug": "shop", "from": "inline", "manifest": map[string]any{
+		"schema": "trebi-connector/1", "name": "shop", "title": "Shop", "description": "Test connector", "version": "1.0.0",
+		"actions": map[string]any{"operations": []map[string]any{{
+			"name": "note", "label": "Leave a note", "default": "ask",
+			"command": []string{"sh", "-c", `echo note >> "$COUNT"`}, "env": map[string]string{"COUNT": count},
+			"input": map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}},
+		}}},
+	}}
+	if code, body := doScoped(t, http.MethodPost, s.base+"/v1/connectors", "", shop); code != http.StatusCreated {
+		t.Fatalf("connector %d %v", code, body)
+	}
+	_, conn, _ := doJSON(t, "GET", s.base+"/v1/connectors/shop", nil)
+	// A running job with the connector in its kit calls the operation.
+	tok := "run-token-run-note-000000000000000000"
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := st.DB().Exec(`INSERT INTO runs
+		(id, workspace_id, job_id, kind, status, trace_id, started_at, updated_at, actor_token_hash, connectors_json)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`, "run-note", s.wsID, indexedJobID(t, st, s.wsID, "ops/demo"), runs.KindJob, "running", "trace", now, now,
+		runs.HashActorToken(tok), `["shop"]`); err != nil {
+		t.Fatal(err)
+	}
+	note := func(text string) (int, map[string]any) {
+		t.Helper()
+		code, out, _ := doJSONHeader(t, "POST", s.base+"/v1/connectors/shop/operations/note/call",
+			map[string]any{"workspace": s.wsID, "input": map[string]any{"text": text}}, tok)
+		return code, out
+	}
+	// approval returns the id of the request that the call asks for.
+	approval := func(code int, m map[string]any) string {
+		t.Helper()
+		details, _ := m["error"].(map[string]any)["details"].(map[string]any)
+		id, _ := details["request_id"].(string)
+		if code != http.StatusConflict || errCode(m) != "approval_required" || id == "" {
+			t.Fatalf("want 409 approval_required with a request: %d %v", code, m)
+		}
+		return id
+	}
+	// request reads a request and its first form.
+	request := func(id string) (map[string]any, map[string]any) {
+		t.Helper()
+		_, req, _ := doJSON(t, "GET", s.base+"/v1/requests/"+id, nil)
+		forms, _ := req["forms"].([]any)
+		fm, _ := forms[0].(map[string]any)
+		return req, fm
+	}
+
+	first := approval(note("hello"))
+	req, fm := request(first)
+	call, _ := fm["payload"].(map[string]any)["operation"].(map[string]any)
+	target, _ := fm["target"].(string)
+	prefix := "operation:" + conn["id"].(string) + "/note/"
+	if req["source"] != "operation" || req["title"] != "Leave a note from Shop?" || fm["title"] != "Leave a note from Shop?" ||
+		fm["type"] != "confirm" || fm["summary"] != "hello" || fm["used_at"] != nil || !strings.HasPrefix(target, prefix) || len(target) != len(prefix)+32 {
+		t.Fatalf("request %v", req)
+	}
+	if call["connection"] != "shop" || call["connection_id"] != conn["id"] || call["connection_title"] != "Shop" || call["operation"] != "note" ||
+		call["operation_label"] != "Leave a note" || call["sends"] != nil || call["recipient_kind"] != nil || call["from"] != nil ||
+		call["input"].(map[string]any)["text"] != "hello" {
+		t.Fatalf("call %v", call)
+	}
+	if calls() != 0 {
+		t.Fatal("the call ran before the approval")
+	}
+	if code, m := doScoped(t, http.MethodPost, s.base+"/v1/requests/"+first+"/answer", "", answerAll(map[string]any{"decision": "approve"}, 0)); code != http.StatusOK {
+		t.Fatalf("answer: %d %v", code, m)
+	}
+	if code, m := note("hello"); code != http.StatusOK || calls() != 1 {
+		t.Fatalf("the approved call: %d %v, calls %d", code, m, calls())
+	}
+	if _, fm = request(first); fm["used_at"] == nil {
+		t.Fatalf("the approval is not used: %v", fm)
+	}
+	// One approval allows one call: the same call asks again.
+	second := approval(note("hello"))
+	if second == first || calls() != 1 {
+		t.Fatalf("second request %q, first %q, calls %d", second, first, calls())
+	}
+	// Another input is another call. Its form joins the open request.
+	third := approval(note("bye"))
+	_, req, _ = doJSON(t, "GET", s.base+"/v1/requests/"+third, nil)
+	forms, _ := req["forms"].([]any)
+	if third != second || len(forms) != 2 || forms[0].(map[string]any)["target"] == forms[1].(map[string]any)["target"] ||
+		forms[1].(map[string]any)["summary"] != "bye" || calls() != 1 {
+		t.Fatalf("third request %q, second %q, forms %v", third, second, forms)
+	}
 }
 
 func TestRequestAssistantCanAnswer(t *testing.T) {

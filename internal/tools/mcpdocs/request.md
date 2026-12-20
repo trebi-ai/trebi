@@ -8,6 +8,8 @@ A request is a batch of forms. Each form has one type. `confirm` asks for one ac
 
 The `create` calls of one turn join one request. The first call opens the request. Each next call while it is pending adds its forms at the next `idx`. A request holds at most 10 forms.
 
+Trebi also opens a request on its own (`source: operation`) when the run calls an operation in state `ask`. Its form carries the call in `payload.operation`: the connection, the operation, the input, the recipients, the subject, and the text. One approval allows one call with the same input.
+
 End your turn after `create`. Do not wait and do not poll. Trebi stops the run and continues the same session when the person answers. The first prompt of the new run starts with `[trebi]` and holds one fenced JSON block for each form.
 
 ## Actions
@@ -49,7 +51,7 @@ Read the report snapshot of one form as raw text.
 - `max_bytes` (number, optional): cut the body at this size.
 
 ### answer
-Answer a pending request. Give one answer for each form. A missing, repeated, or bad form answer returns 400 `validation` with each problem. A job run cannot answer. The assistant can, and the answer records `by: assistant`. A closed request returns 409 `request_closed` with the request in `details`.
+Answer a pending request. Give one answer for each form. A missing, repeated, or bad form answer returns 400 `validation` with each problem. A job run cannot answer. The assistant can, and the answer records `by: assistant`. The exception is a form that approves a call that messages people (`source: operation` with `payload.operation.sends: true`): only the person approves it in Trebi, and `approve` by the assistant returns 403 `forbidden`. Reject such a form, or tell the user to open it in Trebi. A closed request returns 409 `request_closed` with the request in `details`.
 - `id` (string, required): request id.
 - `forms` (array, required): one answer for each form. Each answer has these fields:
   - `idx` (number, required): the form index.

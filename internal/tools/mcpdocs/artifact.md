@@ -150,7 +150,7 @@ Pin one version, so that the version limit never deletes it. With `off`, remove 
 - `off` (boolean, optional): remove the pin.
 
 ### send
-Send an email draft. A draft with `from: trebi` goes through the email channel of the workspace. A draft with a mailbox connection goes through the `send` or `draft` operation of that connection. The operation can need the approval of the user; then the call fails with `approval_required` and `details.request_id`. Call again after the user approves. To send a report that is not a draft, use `email` `send` with `artifact`.
+Send an email draft. A draft with `from: trebi` goes through the email channel of the workspace. A draft with a mailbox connection goes through the `send` or `draft` operation of that connection. The operation can need the approval of the user; then the call fails with `approval_required` and `details.request_id`. Call again with exactly the same input after the user approves. One approval allows one send: a changed input, or a second send, needs a new approval. To send a report that is not a draft, use `email` `send` with `artifact`.
 - `artifact` (string, required): artifact id, name, or `name@n` of an `email` artifact.
 - `workspace` (string, optional): workspace id or name. Required with a name.
 - `version` (number, optional): version number. The default is the version in `name@n`, else the latest.

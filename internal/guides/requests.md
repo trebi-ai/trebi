@@ -70,3 +70,5 @@ trebi request dismiss <id>
 The decision and its flags answer a request with one form. A request with more forms needs `--answers-file`: a JSON array with one answer for each form, `[{"idx": 0, "decision": "approve"}, {"idx": 1, "decision": "choose", "choices": ["a"]}]`.
 
 A job run cannot answer a request, not even its own. The run page shows the request in its Session tab with the reports and the decision controls. An email reply of `approve` or `reject` also answers a request with one form.
+
+Trebi makes one kind of request on its own: the approval of an operation call in state `ask` (`source: operation`). Its form carries the call in `payload.operation`: the recipients, the subject, the text, and the input. One approval allows one call with the same input. Only the person approves a call that messages people, in Trebi. The assistant and an email reply cannot approve it.
