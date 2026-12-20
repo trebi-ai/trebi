@@ -20,12 +20,14 @@ trebi app tool {{.Name}} {{.Name}} list --json
 
 `trebi app show {{.Name}}` gives the address of the app on this machine. Open the address to see the page of the app.{{if .Service}} The page adds and lists the items too.{{end}}
 
+Another agent can use the app after a person adds it: `trebi app agents {{.Name}} --add <agent>`.
+
 ## Change the app
 
-1. Get the files of the newest version: `trebi app pull {{.Name}}`.
+1. Get the files of the newest version: `trebi app pull {{.Name}}`. They go into `./{{.Name}}`.
 2. Read the skill `trebi-apps`. It has the rules of an app.
 3. Change the code in `src/{{.Package}}/`, the page in `web/`, and the tests in `tests/`.
-4. Run `trebi app check .` and fix each failure.
-5. Save the folder as one version: `trebi artifact put {{.Name}} --dir . --kind app --note "<what changed>"`.
+4. In the folder of the app, run `trebi app check .` and fix each failure.
+5. In that folder, save it as one version: `trebi artifact put {{.Name}} --dir . --mode replace --note "<what changed>"`.
 
 When you change a tool or a behavior, change this file in the same version.

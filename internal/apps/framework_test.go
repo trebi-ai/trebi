@@ -16,7 +16,7 @@ var frameworkRules = []struct {
 	phrases []string
 }{
 	{"what an app is", []string{"kind `app`", "launchd job", "cron line", "`tailscale serve`"}},
-	{"start", []string{"trebi app new <name>", "--service", "trebi app pull <name>"}},
+	{"start", []string{"trebi app new <name>", "--service", "trebi app pull <name>", "./<name>", "@<version>"}},
 	{"bundle layout", []string{"trebi.json", "pyproject.toml", "uv.lock", ".python-version", "src/<package>/", "migrations/", "web/", "tests/", "skill/SKILL.md"}},
 	{"manifest", []string{"trebi-app/1", "[project.scripts]", "`ask`", "narrowest `access`"}},
 	{"uv only", []string{"uv add <package>", "uv add --dev <tool>", "uv run --frozen", "pip", "requirements.txt", "setup.py"}},
@@ -32,11 +32,12 @@ var frameworkRules = []struct {
 	{"settings", []string{"`Settings` class", "TREBI_APP_*", "PORT", "TREBI_APP_URL"}},
 	{"service", []string{"127.0.0.1", "TREBI_APP_BASE", "X-Forwarded-Prefix", "healthz", "SIGTERM", "JSON lines"}},
 	{"check mode", []string{"TREBI_APP_CHECK=1", "no Trebi token"}},
-	{"tools", []string{"--json", "trebi app tool <app> <tool> [args]"}},
+	{"tools", []string{"--json", "trebi app tool <app> <tool> [args...]", "goes to the tool unchanged", "before `app`", "trebi --workspace <ws> app tool designs list --json",
+		"output of the command", "exit code of the command", "`not_allowed`"}},
 	{"tests", []string{"temporary database"}},
 	{"skill of the app", []string{"skill/SKILL.md", "in the same version"}},
 	{"check before save", []string{"trebi app check <dir>", "`ty check`"}},
-	{"save", []string{"trebi artifact put <name> --dir <dir> --kind app --note", "one version"}},
+	{"save", []string{"trebi artifact put <name> --dir <dir> --mode replace --note", "`--mode replace`", "one version"}},
 	{"default pyproject.toml", []string{"line-length = 100", `["E", "F", "I", "B", "UP", "SIM", "N", "RUF", "PL", "PT", "ANN"]`, "[tool.ty.terminal] error-on-warning = true", "`ruff`, `ty`, `pytest`"}},
 	{"when a check fails", []string{"Fix the cause, not the check", "Run `trebi app check` again"}},
 	{"activity", []string{`{"activity": "<text>"}`, "at most 200 characters"}},

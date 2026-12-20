@@ -22,7 +22,7 @@ Use the lowest level that does the work. A tool needs no service. Trebi starts a
 
 ## 2. Start
 
-Run `trebi app new <name>` for a new app. Add `--service` for a service. Run `trebi app pull <name>` to change an app that exists. Work in that folder.
+Run `trebi app new <name>` for a new app. Add `--service` for a service. Run `trebi app pull <name>` to change an app that exists. It writes the files of the newest version into `./<name>`. Add `@<version>` for an old version. Work in that folder.
 
 ## 3. Bundle layout
 
@@ -86,7 +86,7 @@ The check starts the service with `TREBI_APP_CHECK=1`. Each secret is empty, and
 
 ## 18. Tools
 
-Make each tool command thin: parse the arguments, call the store or a service class, and print the result. Print JSON when the caller gives `--json`. Agents run a tool with `trebi app tool <app> <tool> [args]`.
+Make each tool command thin: parse the arguments, call the store or a service class, and print the result. Print JSON when the caller gives `--json`. Agents run a tool with `trebi app tool <app> <tool> [args...]`. Each argument after `<tool>` goes to the tool unchanged. Thus give the flags of Trebi before `app`, for example `trebi --workspace <ws> app tool designs list --json`. The output of the tool is the output of the command. The exit code of the tool is the exit code of the command. Only an agent that uses an app can run its tools in a run: the owner agent, or an agent that a person added. When Trebi answers `not_allowed`, ask a person to add your agent to the app.
 
 ## 19. Tests
 
@@ -102,7 +102,7 @@ Run `trebi app check <dir>`. Fix each failure before you save. Trebi runs the sa
 
 ## 22. Save
 
-Save the whole folder as one version: `trebi artifact put <name> --dir <dir> --kind app --note "<what changed>"`. One request makes one version. Write the note in plain words for a person.
+Save the whole folder as one version: `trebi artifact put <name> --dir <dir> --mode replace --note "<what changed>"`. `--mode replace` makes the new version equal to the folder, so a file that you deleted goes. One request makes one version. Write the note in plain words for a person.
 
 ## 23. Default `pyproject.toml`
 
