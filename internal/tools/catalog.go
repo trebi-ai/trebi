@@ -3174,7 +3174,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 
 		"outbox": {
 			"list": act("GET /v1/outbox", Input{}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("kind", "status", "purpose", "workspace", "conversation", "inbox", "run", "cursor", "q")
+				v, err := in.strs("kind", "status", "purpose", "workspace", "conversation", "inbox", "batch", "run", "cursor", "q")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
@@ -3188,7 +3188,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return mcpGet(request.BuildOutboxListPath(request.OutboxQuery{
 					Kind: v[0], Status: v[1], Purpose: v[2], Workspace: v[3],
-					Conversation: v[4], Inbox: v[5], Run: v[6], Cursor: v[7], Query: v[8], Limit: limit, Held: held,
+					Conversation: v[4], Inbox: v[5], Batch: v[6], Run: v[7], Cursor: v[8], Query: v[9], Limit: limit, Held: held,
 				})), nil
 			}),
 			"get":    idReq("GET /v1/outbox/{id}", "id", "01ROW", request.BuildOutboxGet),

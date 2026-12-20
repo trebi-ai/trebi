@@ -56,7 +56,7 @@ func (s *Server) handleOutboxList(w http.ResponseWriter, r *http.Request) {
 	f := outbox.Filter{
 		Kind: outbox.Kind(q.Get("kind")), Status: outbox.Status(q.Get("status")),
 		Purpose: outbox.Purpose(q.Get("purpose")), WorkspaceID: s.workspaceID(r.Context(), q.Get("workspace")),
-		ConversationID: q.Get("conversation"), InboxID: q.Get("inbox"),
+		ConversationID: q.Get("conversation"), InboxID: q.Get("inbox"), Batch: q.Get("batch"),
 		Query: q.Get("q"), Cursor: cursor, Limit: parseLimit(r), Held: q.Get("held") == "1",
 	}
 	if run := q.Get("run"); run != "" {

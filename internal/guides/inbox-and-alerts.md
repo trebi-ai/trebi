@@ -148,12 +148,15 @@ Every outgoing message is an outbox row: a channel reply, an email, or an alert 
 ```bash
 trebi outbox ls --status failed --json
 trebi outbox ls --kind email --workspace <ws> --json
+trebi outbox ls --batch <batch-id> --json
 trebi outbox show <id> --json
 trebi outbox retry <id>
 trebi outbox cancel <id>
 ```
 
 `retry` takes a `failed` or `canceled` row. `cancel` takes a `pending` or `failed` row. A sent row resolves its `send_failed` item.
+
+A batch is a group of rows that go out with one pace, and each row has `batch_id`. Only the first open row of a batch can go out: after a random gap from the send before it, and only in the window of the batch. `next_attempt_at` is the earliest time of that row. `cancel` stops one row, and the next row of the batch then goes first.
 
 ## Daily triage
 

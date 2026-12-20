@@ -8,6 +8,8 @@ A row goes `pending` → `sending` → `sent`. A failed attempt sets `error` and
 
 A send of an agent or a job to a person outside its contacts stays `pending` with `hold_reason: not_in_contacts`. The daemon does not send a held row. Only a person decides: `release` sends it, `cancel` stops it. After 7 days the daemon cancels the row with the error `expired`. `retry` never sends a held, canceled, or expired row of this kind.
 
+A batch is a group of rows that go out with one pace. Each row of a batch has `batch_id`. Only the head of a batch can go out: the row with the lowest id that is `pending` or `sending`. The head goes out after a random gap from the last send of the batch, and only in the window of the batch (its days, its hours, and its time zone). `next_attempt_at` is the earliest time of the head. `retry`, `cancel`, and `release` work on one row and keep this rule: a row of a batch that is not the head, or whose time did not come, stays `pending`. A cancel of the head makes the next row the head.
+
 ## Actions
 
 ### list
@@ -18,6 +20,7 @@ List outbox rows, newest first. The reply is `{"outbox": [...], "next_cursor"}`.
 - `workspace` (string, optional): workspace name or id.
 - `conversation` (string, optional): conversation id.
 - `inbox` (string, optional): inbox item id.
+- `batch` (string, optional): batch id. Lists only the rows of that batch.
 - `run` (string, optional): run id.
 - `q` (string, optional): text to find in the room, the recipients, the connection, the subject, or the body. The match ignores case.
 - `cursor` (string, optional): pagination cursor from a prior page.

@@ -54,6 +54,7 @@ func outboxCommand() *cli.Command {
 					&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace name or id"},
 					&cli.StringFlag{Name: "conversation", Usage: "conversation id"},
 					&cli.StringFlag{Name: "inbox", Usage: "inbox item id"},
+					&cli.StringFlag{Name: "batch", Usage: "batch id: the rows that go out with one pace"},
 					&cli.StringFlag{Name: "run", Usage: "run id"},
 					&cli.StringFlag{Name: "query", Aliases: []string{"q"}, Usage: "text in room, recipients, connection, subject, or body"},
 					&cli.StringFlag{Name: "cursor", Usage: "pagination cursor (row id)"},
@@ -119,7 +120,7 @@ func runOutboxList(_ context.Context, c *cli.Command) error {
 	}
 	q := request.OutboxQuery{
 		Kind: c.String("kind"), Status: c.String("status"), Purpose: c.String("purpose"),
-		Conversation: c.String("conversation"), Inbox: c.String("inbox"), Run: c.String("run"),
+		Conversation: c.String("conversation"), Inbox: c.String("inbox"), Batch: c.String("batch"), Run: c.String("run"),
 		Query: c.String("query"), Cursor: c.String("cursor"), Limit: c.Int("limit"), Held: c.Bool("held"),
 	}
 	if w := workspaceArg(c); w != "" {
@@ -162,6 +163,7 @@ func printOutboxRow(c *cli.Command, row map[string]any) {
 		{"ID", "id"}, {"Kind", "kind"}, {"Purpose", "purpose"}, {"Status", "status"},
 		{"Attempts", "attempts"}, {"Workspace", "workspace_id"}, {"Instance", "instance"},
 		{"Room", "room"}, {"Thread", "thread"}, {"Recipients", "recipients"}, {"Hold", "hold_reason"}, {"Subject", "subject"}, {"Next", "next_attempt_at"},
+		{"Batch", "batch_id"},
 		{"Sent", "sent_at"}, {"Error", "error"}, {"Body", "body"},
 	} {
 		if v := mapStr(row, f.key); v != "" {

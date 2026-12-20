@@ -43,6 +43,8 @@ func TestOutboxRoutes(t *testing.T) {
 		 VALUES ('01ROWA','channel','reply','` + wsID + `','telegram','chat1','hello','failed',5,'boom','` + now + `')`,
 		`INSERT INTO outbox (id, kind, purpose, workspace_id, recipients, subject, body, status, next_attempt_at, run_id, created_at)
 		 VALUES ('01ROWB','email','alert','` + wsID + `','ops@example.com','[trebi] x','text','pending','2999-01-01T00:00:00.000Z','01RUN','` + now + `')`,
+		`INSERT INTO outbox (id, kind, purpose, workspace_id, recipients, subject, body, status, batch_id, gap_ms, next_attempt_at, created_at)
+		 VALUES ('01RO9Z','email','send','` + wsID + `','ana@example.com','Hi','paced','pending','01BATCHBATCHBATCHBATCH',60000,'2026-12-21T11:00:00.000Z','` + now + `')`,
 	} {
 		if _, err := st.DB().Exec(q); err != nil {
 			t.Fatal(err)
@@ -56,6 +58,18 @@ func TestOutboxRoutes(t *testing.T) {
 	}
 	if row, _ := rows[0].(map[string]any); row["id"] != "01ROWA" || row["error"] != "boom" || row["body"] != "hello" {
 		t.Fatalf("row %v", row)
+	}
+	// The batch filter gives the rows of one batch, and a row alone has no batch_id.
+	code, body, _ = doJSON(t, "GET", base+"/v1/outbox?batch=01BATCHBATCHBATCHBATCH", nil)
+	rows, _ = body["outbox"].([]any)
+	if code != 200 || len(rows) != 1 {
+		t.Fatalf("list batch %d %v", code, body)
+	}
+	if row, _ := rows[0].(map[string]any); row["id"] != "01RO9Z" || row["batch_id"] != "01BATCHBATCHBATCHBATCH" || row["next_attempt_at"] != "2026-12-21T11:00:00Z" {
+		t.Fatalf("batch row %v", row)
+	}
+	if code, body, _ = doJSON(t, "GET", base+"/v1/outbox/01ROWA", nil); code != 200 || body["batch_id"] != nil {
+		t.Fatalf("a row alone has a batch: %d %v", code, body)
 	}
 	for q, want := range map[string]string{"HELLO": "01ROWA", "chat1": "01ROWA", "ops@example": "01ROWB", "%5Btrebi%5D": "01ROWB"} {
 		code, body, _ = doJSON(t, "GET", base+"/v1/outbox?q="+q, nil)

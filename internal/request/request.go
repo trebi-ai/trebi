@@ -4831,8 +4831,8 @@ func mergeQ(maps ...map[string]string) map[string]string {
 
 // OutboxQuery is the filter of GET /v1/outbox. Empty fields stay out.
 type OutboxQuery struct {
-	Kind, Status, Purpose, Workspace, Conversation, Inbox, Run, Query, Cursor string
-	Limit                                                                     int
+	Kind, Status, Purpose, Workspace, Conversation, Inbox, Batch, Run, Query, Cursor string
+	Limit                                                                            int
 	// Held keeps the sends that wait for a person.
 	Held bool
 }
@@ -4841,7 +4841,7 @@ type OutboxQuery struct {
 func BuildOutboxListPath(q OutboxQuery) string {
 	kv := map[string]string{
 		"kind": q.Kind, "status": q.Status, "purpose": q.Purpose, "workspace": q.Workspace,
-		"conversation": q.Conversation, "inbox": q.Inbox, "run": q.Run, "q": q.Query, "cursor": q.Cursor,
+		"conversation": q.Conversation, "inbox": q.Inbox, "batch": q.Batch, "run": q.Run, "q": q.Query, "cursor": q.Cursor,
 	}
 	if q.Limit > 0 {
 		kv["limit"] = strconv.Itoa(q.Limit)

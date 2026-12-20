@@ -1538,6 +1538,9 @@ func TestOutboxBuilders(t *testing.T) {
 	if got := BuildOutboxListPath(OutboxQuery{Held: true}); got != "/v1/outbox?held=1" {
 		t.Fatalf("held list %s", got)
 	}
+	if got := BuildOutboxListPath(OutboxQuery{Batch: "01BATCH"}); got != "/v1/outbox?batch=01BATCH" {
+		t.Fatalf("batch list %s", got)
+	}
 	for _, tc := range []struct {
 		req  HTTPRequest
 		want string
