@@ -1574,7 +1574,7 @@ func TestMigration116(t *testing.T) {
 	}
 }
 
-// TestMigration116 proves the people of an Inbox item: the table and its
+// TestMigration117 proves the people of an Inbox item: the table and its
 // index exist, the key is the item with its workspace and person, and an
 // item from before the step has no people.
 func TestMigration117(t *testing.T) {
