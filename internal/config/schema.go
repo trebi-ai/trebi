@@ -295,6 +295,7 @@ func schemaMetas() map[string]keyMeta {
 		"apps.listen":                          restart(keyMeta{typ: TypeString}),
 		"apps.network":                         {typ: TypeString, enum: []string{AppsNetworkOff, AppsNetworkTailnet}},
 		"apps.check_timeout":                   restart(dur),
+		"apps.ui_origins":                      restart(keyMeta{typ: TypeList}),
 		"terminal":                             {typ: TypeString, enum: []string{"Terminal", "iTerm", "Ghostty"}},
 		"tools.fallback":                       {typ: TypeString, enum: []string{"path", "require"}},
 		"tools.bridge.inherit":                 {typ: TypeBool},

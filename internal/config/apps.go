@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,10 @@ type AppsConfig struct {
 	Network string `yaml:"network,omitempty"`
 	// CheckTimeout is the time limit of one check of an app version, as a Go duration. Empty is the default.
 	CheckTimeout string `yaml:"check_timeout,omitempty"`
+	// UIOrigins are the origins of a UI that another server serves, such as the
+	// development server of the UI repository. They may frame an app page, as
+	// the address of the API can.
+	UIOrigins []string `yaml:"ui_origins,omitempty"`
 }
 
 // ListenAddr is the bind address of the apps listener.
@@ -53,6 +58,18 @@ func (c AppsConfig) CheckTimeoutDuration() time.Duration {
 	return positiveDuration(c.CheckTimeout, DefaultAppsCheckTimeout)
 }
 
+// UIOriginList is apps.ui_origins with no space and no trailing slash around
+// each origin, as the content security policy of an app page names it.
+func (c AppsConfig) UIOriginList() []string {
+	out := make([]string, 0, len(c.UIOrigins))
+	for _, o := range c.UIOrigins {
+		if o = strings.TrimSuffix(strings.TrimSpace(o), "/"); o != "" {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
 func (e *ConfigError) checkApps(c AppsConfig, api APIConfig) {
 	if m := c.NetworkMode(); m != AppsNetworkOff && m != AppsNetworkTailnet {
 		e.add("apps.network", fmt.Sprintf("%q not in [%s, %s]", c.Network, AppsNetworkOff, AppsNetworkTailnet))
@@ -60,6 +77,11 @@ func (e *ConfigError) checkApps(c AppsConfig, api APIConfig) {
 	if err := durationErr("apps.check_timeout", c.CheckTimeout); err != nil {
 		key, msg, _ := strings.Cut(err.Error(), ": ")
 		e.add(key, msg)
+	}
+	for _, o := range c.UIOrigins {
+		if !isOrigin(o) {
+			e.add("apps.ui_origins", fmt.Sprintf("%q is not an origin such as http://localhost:5173", o))
+		}
 	}
 	addr := c.ListenAddr()
 	host, port, err := net.SplitHostPort(addr)
@@ -101,14 +123,34 @@ func (c *Config) setAppsKey(path, value string) (handled bool, err error) {
 			return true, err
 		}
 		c.Apps.CheckTimeout = v
+	case "apps.ui_origins":
+		list, err := parseStringSlice(value, true)
+		if err != nil {
+			return true, fmt.Errorf("%s: %w", path, err)
+		}
+		c.Apps.UIOrigins = list
+		ce := &ConfigError{}
+		ce.checkApps(c.Apps, c.API)
+		if len(ce.Errors) > 0 {
+			return true, fmt.Errorf("%s: %s", path, ce.Errors[0].Msg)
+		}
 	default:
 		return false, nil
 	}
 	return true, nil
 }
 
+// isOrigin says if s is an origin: an http or https scheme, a host, a port
+// at most, and no path, query, fragment, or user.
+func isOrigin(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https") &&
+		(u.Path == "" || u.Path == "/") && !u.ForceQuery && u.RawQuery == "" && u.Fragment == "" && u.User == nil
+}
+
 func (l *pathEntryList) addApps(cfg *Config) {
 	l.add("apps.listen", cfg.Apps.ListenAddr(), DefaultAppsListen)
 	l.add("apps.network", cfg.Apps.NetworkMode(), AppsNetworkOff)
 	l.add("apps.check_timeout", cfg.Apps.CheckTimeoutDuration().String(), DefaultAppsCheckTimeout.String())
+	l.add("apps.ui_origins", joinCSV(cfg.Apps.UIOriginList()), "")
 }

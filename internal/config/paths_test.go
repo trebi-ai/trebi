@@ -387,6 +387,8 @@ func sampleSetValue(key string) string {
 		return AppsNetworkTailnet
 	case key == "apps.check_timeout":
 		return "5m"
+	case key == "apps.ui_origins":
+		return "http://localhost:5173,https://ui.example.com"
 	case key == "notify.route":
 		return `[{"via":"email","to":"recipients"}]`
 	case key == "notify.alerts":

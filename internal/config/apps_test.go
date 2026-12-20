@@ -41,6 +41,12 @@ func TestAppsConfigCheck(t *testing.T) {
 		{name: "a public network", yaml: "apps:\n  network: public\n", want: "apps.network"},
 		{name: "a check timeout", yaml: "apps:\n  check_timeout: 2m\n"},
 		{name: "a bad check timeout", yaml: "apps:\n  check_timeout: soon\n", want: "apps.check_timeout"},
+		{name: "UI origins", yaml: "apps:\n  ui_origins: [http://localhost:5173, https://ui.example.com/]\n"},
+		{name: "a UI origin with a path", yaml: "apps:\n  ui_origins: [\"http://localhost:5173/ui\"]\n", want: "apps.ui_origins"},
+		{name: "a UI origin with no scheme", yaml: "apps:\n  ui_origins: [localhost:5173]\n", want: "apps.ui_origins"},
+		{name: "a UI origin with a query", yaml: "apps:\n  ui_origins: [\"http://localhost:5173?a=b\"]\n", want: "apps.ui_origins"},
+		{name: "a UI origin with a user", yaml: "apps:\n  ui_origins: [\"http://a@localhost:5173\"]\n", want: "apps.ui_origins"},
+		{name: "a UI origin with another scheme", yaml: "apps:\n  ui_origins: [\"chrome://app\"]\n", want: "apps.ui_origins"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -72,6 +78,20 @@ func TestAppsConfigCheck(t *testing.T) {
 	}
 	if k, ok := sc.Key("apps.network"); !ok || k.Restart || !slices.Equal(k.Enum, []string{AppsNetworkOff, AppsNetworkTailnet}) {
 		t.Errorf("schema apps.network = %+v, %v", k, ok)
+	}
+	if k, ok := sc.Key("apps.ui_origins"); !ok || !k.Restart || k.Type != TypeList || k.Section != "apps" {
+		t.Errorf("schema apps.ui_origins = %+v, %v", k, ok)
+	}
+}
+
+func TestAppsUIOriginList(t *testing.T) {
+	t.Parallel()
+	c := AppsConfig{UIOrigins: []string{" http://localhost:5173/ ", "", "https://ui.example.com"}}
+	if got, want := c.UIOriginList(), []string{"http://localhost:5173", "https://ui.example.com"}; !slices.Equal(got, want) {
+		t.Fatalf("UIOriginList = %q, want %q", got, want)
+	}
+	if got := (AppsConfig{}).UIOriginList(); len(got) != 0 {
+		t.Fatalf("UIOriginList of no origin = %q, want an empty list", got)
 	}
 }
 
