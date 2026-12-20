@@ -18,9 +18,12 @@ concurrency:
 
 jobs:
   # Plain tests on Linux. The race jobs below run in parallel with this job.
+  # The suite takes 13 to 20 minutes on mpc (2026-12-20). A package gets 20
+  # minutes, because internal/apps and internal/api take up to 10 minutes on a
+  # slow run. The job gets 30 minutes.
   test:
     runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       TREBI_TEST_SCALE: "2"
     steps:
@@ -37,7 +40,7 @@ jobs:
           skip=$(grep -v '^[[:space:]]*$' .github/quarantine | paste -sd'|' - || true)
           args=()
           [ -n "$skip" ] && args=(-skip "$skip")
-          go test "${args[@]}" ./...
+          go test -timeout 20m "${args[@]}" ./...
       - name: go vet public packages
         run: go vet ./app/... ./ext/...
 
