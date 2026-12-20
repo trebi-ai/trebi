@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -31,7 +32,7 @@ func TestAppsConfigCheck(t *testing.T) {
 	}{
 		{name: "the defaults", yaml: ""},
 		{name: "loopback", yaml: "apps:\n  listen: 127.0.0.1:7444\n  network: tailnet\n"},
-		{name: "ipv6 loopback", yaml: "apps:\n  listen: \"[::1]:7434\"\n"},
+		{name: "an IPv6 loopback", yaml: "apps:\n  listen: \"[::1]:7434\"\n", want: "apps.listen"},
 		{name: "all interfaces", yaml: "apps:\n  listen: 0.0.0.0:7435\n", want: "apps.listen"},
 		{name: "no host", yaml: "apps:\n  listen: \":7434\"\n", want: "apps.listen"},
 		{name: "another machine", yaml: "apps:\n  listen: 192.168.1.10:7434\n", want: "apps.listen"},
@@ -92,6 +93,25 @@ func TestAppsUIOriginList(t *testing.T) {
 	}
 	if got := (AppsConfig{}).UIOriginList(); len(got) != 0 {
 		t.Fatalf("UIOriginList of no origin = %q, want an empty list", got)
+	}
+}
+
+// TestAppsConfigRefusesIPv6 proves that an IPv6 app address is refused with the address to use in its place.
+func TestAppsConfigRefusesIPv6(t *testing.T) {
+	t.Parallel()
+	cfg := defaultConfig()
+	if err := decodeConfig([]byte("apps:\n  listen: \"[::1]:7434\"\n"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	err := cfg.Validate()
+	var ce *ConfigError
+	if !errors.As(err, &ce) {
+		t.Fatalf("validate = %v, want an error on apps.listen", err)
+	}
+	for _, fe := range ce.Errors {
+		if fe.Field == "apps.listen" && (!strings.Contains(fe.Msg, "IPv6") || !strings.Contains(fe.Msg, DefaultAppsListen)) {
+			t.Errorf("the message = %q, want the reason and %s", fe.Msg, DefaultAppsListen)
+		}
 	}
 }
 

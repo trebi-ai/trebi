@@ -1514,7 +1514,7 @@ func pathKeyDescriptions() map[string]string {
 		"harness.runtime":               "Vendor run runtime: cli (subprocess wire, default) or tui (incident kill switch)",
 		"toolbed.strict_path":           "Give each run only the tools of its workspace. Off (the default): a run uses the programs of this machine first, then the tools of its workspace",
 		"toolbed.check_interval":        "Cadence of the check for tools that changed on this machine (default 5m)",
-		"apps.listen":                   "Address of the app listener on this machine, as a loopback address (default 127.0.0.1:7435; needs a restart)",
+		"apps.listen":                   "Address of the app listener on this machine, as an IPv4 loopback address (default 127.0.0.1:7435; needs a restart)",
 		"apps.network":                  "Put the app address on the private network through Tailscale: off or tailnet (default off)",
 		"apps.check_timeout":            "Time limit of one check of an app version on save, from its install to its tests (default 10m; needs a restart)",
 		"apps.ui_origins":               "Origins of a UI that another server serves, such as http://localhost:5173 for a development server: each may show an app page in a frame (default none; needs a restart)",

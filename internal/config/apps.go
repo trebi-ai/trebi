@@ -93,6 +93,9 @@ func (e *ConfigError) checkApps(c AppsConfig, api APIConfig) {
 	// An empty host binds all interfaces, so Loopback alone is not enough.
 	if host == "" || !(APIConfig{Host: host}).Loopback() {
 		e.add("apps.listen", fmt.Sprintf("%q is not a loopback address such as %s", addr, DefaultAppsListen))
+	} else if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		// The CLI of Tailscale writes the target host of a rule with no brackets, so a rule for an IPv6 address is not valid.
+		e.add("apps.listen", fmt.Sprintf("%q is an IPv6 address; use 127.0.0.1, such as %s", addr, DefaultAppsListen))
 	} else if addr == api.ListenAddr() {
 		e.add("apps.listen", fmt.Sprintf("%q is the address of the API (api.host, api.port)", addr))
 	}
