@@ -354,6 +354,8 @@ func New(st *store.Store, opts Options) *Server {
 	toolsCfg, _ := config.Load()
 	s.toolbed = toolbed.New(st, toolbed.Options{Home: home.ToolbedDir(), Strict: toolsCfg != nil && toolsCfg.Toolbed.Strict(),
 		Path: os.Getenv("PATH"), Build: Version}).WithWorkspaces(ws).WithRuns(r).WithAlerts(s.alerts).WithConnectors(s.connectors)
+	// The machines service reads the tools for the needs check of a move.
+	s.bindMachines()
 	sk.WithPlacer(s.toolbed).WithToolbed(s.toolbed)
 	conn.WithMCPFinder(s.toolbed)
 	s.alerts.WithMCPFinder(s.toolbed)

@@ -101,6 +101,9 @@ type Service struct {
 	version  string
 	timeZone func() string
 	log      *slog.Logger
+	// tools and skills answer a needs check of a move (check.go).
+	tools  toolFinder
+	skills skillGetter
 
 	mu        sync.Mutex
 	published string // device id and JSON of the last sent workspace index

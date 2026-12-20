@@ -27,6 +27,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/machines"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -54,6 +55,7 @@ type Bed interface {
 	View(ctx context.Context, needs []string) (string, error)
 	PruneViews(maxAge time.Duration, now time.Time) ([]string, error)
 	Owners(ctx context.Context, managers, commands []string) (map[string][]manager.Package, error)
+	Managers(ctx context.Context) ([]*manager.Manager, error)
 	LayerTools(path string) []string
 	SkillList(ctx context.Context, o atb.SkillListOptions) ([]atb.SkillRow, error)
 	SkillsFor(ctx context.Context, tools []string) ([]atb.SkillRow, error)
@@ -1565,6 +1567,65 @@ func (s *Service) bedOptions(workDir string, needs []string, setArgs ...string) 
 		Home: s.home.Dir(), Layers: layers, WorkDir: workDir, UserHome: userHome(), Needs: needs,
 		Path: s.opts.Path, Getenv: os.Getenv, Name: atb.SelfCommand, Self: s.self(), Logger: s.log,
 	}
+}
+
+// FindTools answers the tools and the MCP servers of a needs check of a
+// move for this machine. A tool is found when one of its commands is on the
+// PATH of a run. A tool with no copy and a source that this machine can use
+// has the state has_source; each other tool is missing. An MCP server is
+// found when a layer brings it.
+func (s *Service) FindTools(ctx context.Context, tools []machines.NeedTool, mcp []machines.NeedMCP) ([]machines.CheckItem, error) {
+	out := make([]machines.CheckItem, 0, len(tools)+len(mcp))
+	b, err := s.openAll(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("open the tools: %w", err)
+	}
+	versions := map[string]string{}
+	if list, err := b.List(ctx, atb.ListOptions{}); err == nil {
+		for _, r := range list {
+			versions[r.Name] = r.Version
+		}
+	}
+	path := manager.Env{Path: s.runPath("")}
+	var managers []string
+	for _, t := range tools {
+		it := machines.CheckItem{Kind: machines.CheckKindTool, Name: t.Name, State: machines.CheckMissing, Runs: t.Runs}
+		for _, c := range t.Commands {
+			if found, _ := path.LookPath(c); found != "" {
+				it.State, it.Path, it.Version = machines.CheckFound, found, versions[t.Name]
+				break
+			}
+		}
+		if it.State == machines.CheckMissing && t.Source != "" {
+			if managers == nil {
+				managers = []string{}
+				if ms, err := b.Managers(ctx); err == nil {
+					for _, m := range ms {
+						managers = append(managers, m.Name())
+					}
+				}
+			}
+			if src, err := atb.ParseSource(t.Source); err == nil && (src.UserSpace() || slices.Contains(managers, src.Backend())) {
+				it.State = machines.CheckCanGet
+			}
+		}
+		out = append(out, it)
+	}
+	servers, err := b.MCPServers(ctx, atb.MCPServersOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("read the MCP servers: %w", err)
+	}
+	for _, m := range mcp {
+		it := machines.CheckItem{Kind: machines.CheckKindMCP, Name: m.Name, State: machines.CheckMissing, Runs: m.Runs}
+		for _, srv := range servers {
+			if srv.Name == m.Name {
+				it.State = machines.CheckFound
+				break
+			}
+		}
+		out = append(out, it)
+	}
+	return out, nil
 }
 
 // toolParts are the row fields that come from other library calls.

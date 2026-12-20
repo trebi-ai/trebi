@@ -202,6 +202,7 @@ var mcpExcluded = map[string]string{
 	"PUT /v1/system/notifications":      "tray-only report",
 	"GET /v1/secrets/exec/{request_id}": "the CLI of a command polls it; a tool call never runs a command",
 	"POST /v1/workspaces/import":        "only another machine of the account sends a workspace archive here",
+	"POST /v1/machines/self/check":      "only the source machine of a move calls it; the person uses workspace.move_check",
 	// Session-only controls: a session rides one conversation; the chat
 	// tools cover send and events (plan G.2).
 	"POST /v1/assistant/native/test":                "the Test connection button is a settings-page affordance; it writes nothing",

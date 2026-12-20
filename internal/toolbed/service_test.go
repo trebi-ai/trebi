@@ -20,6 +20,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/hometest"
+	"github.com/trebi-ai/trebi/internal/machines"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
@@ -201,6 +202,9 @@ func (f *fakeBed) Facts() tbh.Facts {
 	}
 	return tbh.NewFacts("", "", nil)
 }
+
+// Managers gives the fake managers of the fixture; most fixtures have none.
+func (f *fakeBed) Managers(context.Context) ([]*manager.Manager, error) { return nil, nil }
 
 func (f *fakeBed) Owners(_ context.Context, _, commands []string) (map[string][]manager.Package, error) {
 	f.ownerAsks = append(f.ownerAsks, commands)
@@ -1284,5 +1288,56 @@ func addUsedRun(t *testing.T, st *store.Store, id, workspace string, at time.Tim
 			VALUES (?, 'session:s', 'tool', ?, 2, 'command', 1, ?, ?, ?)`, id, tool.name, string(tool.coverage), ts, tool.detail); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestFindTools(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.svc.opts.Strict = false
+	bin := t.TempDir()
+	f.svc.opts.Path = bin + string(os.PathListSeparator) + "/usr/bin:/bin"
+	writeFile(t, filepath.Join(bin, "jq"), "#!/bin/sh\n")
+	f.bed.rows = []atb.Row{{Name: "jq", Version: "1.7.1", Path: filepath.Join(bin, "jq"), Status: atb.StatusPresent}}
+	tests := []struct {
+		name, source, want string
+	}{
+		{"jq", "", machines.CheckFound},
+		{"ffmpeg", "github:acme/ffmpeg@1.0.0", machines.CheckCanGet},
+		{"poppler", "", machines.CheckMissing},
+		{"broken", "not a source", machines.CheckMissing},
+	}
+	var needs []machines.NeedTool
+	for _, tt := range tests {
+		needs = append(needs, machines.NeedTool{Name: tt.name, Commands: []string{tt.name}, Source: tt.source, Runs: 3})
+	}
+	got, err := f.svc.FindTools(t.Context(), needs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, tt := range tests {
+		if got[i].Kind != machines.CheckKindTool || got[i].Name != tt.name || got[i].State != tt.want || got[i].Runs != 3 {
+			t.Errorf("%s = %+v, want %s", tt.name, got[i], tt.want)
+		}
+	}
+	if got[0].Path == "" || got[0].Version != "1.7.1" {
+		t.Errorf("the found tool has no path or version: %+v", got[0])
+	}
+}
+
+func TestFindToolsMCP(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.bed.servers = []atb.MCPServer{{Name: "linear", Command: "linear"}}
+	got, err := f.svc.FindTools(t.Context(), nil, []machines.NeedMCP{{Name: "linear", Runs: 2}, {Name: "nodux"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []machines.CheckItem{
+		{Kind: machines.CheckKindMCP, Name: "linear", State: machines.CheckFound, Runs: 2},
+		{Kind: machines.CheckKindMCP, Name: "nodux", State: machines.CheckMissing},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("items = %+v, want %+v", got, want)
 	}
 }

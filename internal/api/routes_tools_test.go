@@ -147,6 +147,9 @@ func (b *routeBed) View(context.Context, []string) (string, error) { return "", 
 
 func (b *routeBed) PruneViews(time.Duration, time.Time) ([]string, error) { return nil, nil }
 
+// Managers gives the managers of the fake bed; it has none.
+func (b *routeBed) Managers(context.Context) ([]*manager.Manager, error) { return nil, nil }
+
 func (b *routeBed) Owners(context.Context, []string, []string) (map[string][]manager.Package, error) {
 	return nil, nil
 }

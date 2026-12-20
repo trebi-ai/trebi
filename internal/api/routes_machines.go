@@ -25,6 +25,7 @@ func (s *Server) routeMachines(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /v1/machines/{id}/link", s.handleMachineUnlink)
 	mux.HandleFunc("GET /v1/machines/{id}/sessions", s.handleObservedList)
 	mux.HandleFunc("GET /v1/machines/{id}/sessions/{session}", s.handleObservedGet)
+	mux.HandleFunc("POST /v1/machines/self/check", s.handleMachineCheck)
 }
 
 // bindMachines builds the machines service over the current harness,
@@ -33,6 +34,13 @@ func (s *Server) bindMachines() {
 	s.machines = machines.New(s.st, s.harness, agentcli.HarnessLocator{}, s.connectors, s.cloud).WithVersion(Version).WithLinks(s.links)
 	if s.secrets != nil {
 		s.machines.WithSecrets(s.secrets)
+	}
+	// The needs check of a move reads the tools and the skills of this machine.
+	if s.toolbed != nil {
+		s.machines.WithTools(s.toolbed)
+	}
+	if s.skills != nil {
+		s.machines.WithSkills(s.skills)
 	}
 	var cloud moves.Cloud
 	if s.cloud != nil {
@@ -48,6 +56,40 @@ func (s *Server) bindMachines() {
 	}
 	s.moves = moves.New(s.st, s.ws, moves.Options{Machines: s.machines, Dial: s.dialPeer, Cloud: cloud, Apps: appSvc})
 }
+
+// handleMachineCheck answers the needs check of the source machine of a
+// move (POST /v1/workspaces/{id}/move-check there): does this machine have
+// the tools, the global skills, the MCP servers and the connectors that the
+// runs of a workspace used. Another machine of the account calls it, or a
+// person on this machine through the doctor and the CLI.
+func (s *Server) handleMachineCheck(w http.ResponseWriter, r *http.Request) {
+	if a, ok := tools.ActorFrom(r.Context()); ok {
+		if a.Kind != tools.ActorMobile || !strings.HasPrefix(a.Name, "machine:") {
+			writeForbidden(w, "Only another machine of the account can ask this machine.")
+			return
+		}
+	} else if !onThisMachine(r) {
+		writeForbidden(w, "Only a person on this machine or another machine of the account can ask this machine.")
+		return
+	}
+	var req machines.CheckRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	if len(req.Tools)+len(req.Skills)+len(req.MCP)+len(req.Connectors) > checkRequestMax {
+		writeErr(w, http.StatusBadRequest, "validation", "the check names more than 2000 items")
+		return
+	}
+	res, err := s.machines.Check(r.Context(), req)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// checkRequestMax is the most items that one needs check names.
+const checkRequestMax = 2000
 
 // dialPeer opens the peer link transport to another machine.
 func (s *Server) dialPeer(ctx context.Context, machineID string) (http.RoundTripper, error) {

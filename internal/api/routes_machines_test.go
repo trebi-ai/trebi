@@ -3,13 +3,16 @@ package api_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 func TestMachinesRoutes(t *testing.T) {
@@ -183,5 +186,54 @@ func TestForwardMachine(t *testing.T) {
 	}
 	if code, got, _ := doJSON(t, "DELETE", base+"/v1/machines/mch_other/link?confirm=1", nil); code != 204 {
 		t.Fatalf("unlink: %d %v", code, got)
+	}
+}
+
+func TestMachineCheckGate(t *testing.T) {
+	srv, base := startTestServer(t)
+	// A person on this machine: the call comes from the loopback.
+	code, body, _ := doJSON(t, "POST", base+"/v1/machines/self/check", map[string]any{"skills": []map[string]any{{"name": "acme"}}})
+	if code != http.StatusOK {
+		t.Fatalf("local check: %d %v", code, body)
+	}
+	if items, _ := body["items"].([]any); len(items) != 1 {
+		t.Fatalf("local check items: %v", body)
+	}
+	// Another machine of the account.
+	h := srv.Handler()
+	var status int
+	req, _ := http.NewRequest(http.MethodPost, "/v1/machines/self/check", strings.NewReader(`{"tools":[{"name":"jq"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	actor := tools.Actor{Kind: tools.ActorMobile, Name: "machine:src", Scopes: []string{"full"}}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req.WithContext(tools.WithActor(req.Context(), actor)))
+	status = rec.Code
+	if status != http.StatusOK || !strings.Contains(rec.Body.String(), `"name":"jq"`) {
+		t.Fatalf("peer check: %d %s", status, rec.Body.String())
+	}
+	// A person who is not on this machine: no local socket and no actor.
+	req, _ = http.NewRequest(http.MethodPost, "/v1/machines/self/check", strings.NewReader(`{}`))
+	req.RemoteAddr = "203.0.113.9:4000"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("remote check: %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	// A phone is not a machine.
+	req, _ = http.NewRequest(http.MethodPost, "/v1/machines/self/check", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req.WithContext(tools.WithActor(req.Context(), tools.Actor{Kind: tools.ActorMobile, Name: "mobile:phone"})))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("phone check: %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	// More than 2000 items is a validation error.
+	tools := make([]map[string]any, 2001)
+	for i := range tools {
+		tools[i] = map[string]any{"name": "t"}
+	}
+	code, body, _ = doJSON(t, "POST", base+"/v1/machines/self/check", map[string]any{"tools": tools})
+	if code != http.StatusBadRequest || errCode(body) != "validation" {
+		t.Fatalf("too many items: %d %v, want 400 validation", code, body)
 	}
 }
