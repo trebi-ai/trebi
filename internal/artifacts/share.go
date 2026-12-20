@@ -1319,11 +1319,11 @@ func (p page) checkShare(req *Request) error {
 	}
 	switch {
 	case !read && sh.Access == AccessPublic:
-		return &ShareRefusedError{Code: "not_picked", Message: "A link with no password does not allow changes."}
+		return &ShareRefusedError{Code: CodeNotPicked, Message: "A link with no password does not allow changes."}
 	case read && sh.Data == DataCopy:
 		return &ShareRefusedError{Code: "copy_mode", Message: "This share shows a copy of the data. The page reads the copy, not this machine."}
 	case !read && !slices.Contains(sh.Actions, action):
-		return &ShareRefusedError{Code: "not_picked", Message: "The owner of this link does not allow this change."}
+		return &ShareRefusedError{Code: CodeNotPicked, Message: "The owner of this link does not allow this change."}
 	}
 	return nil
 }

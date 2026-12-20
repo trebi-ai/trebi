@@ -107,6 +107,8 @@ const (
 	CodeUnauthorized   = core.CodeUnauthorized
 	CodeTooLarge       = core.CodeTooLarge
 	CodeConflict       = core.CodeConflict
+	// CodeNotPicked: the owner did not pick this write for a guest viewer.
+	CodeNotPicked = core.CodeNotPicked
 )
 
 // ErrorCodes lists every error code of the protocol.
@@ -672,7 +674,7 @@ func (p page) checkNetwork(req *Request) error {
 		_ = json.Unmarshal(req.Args, &args) // the method checks the args
 		read, write := p.manifest.ConnectorOp(OpRef{Connection: args.Connection, Operation: args.Operation})
 		if write && !read {
-			return &ShareRefusedError{Code: "not_picked", Message: "The owner of this app does not allow changes from the private network."}
+			return &ShareRefusedError{Code: CodeNotPicked, Message: "The owner of this app does not allow changes from the private network."}
 		}
 	}
 	return nil

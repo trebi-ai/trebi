@@ -23,6 +23,11 @@ func (s *Server) SetMoves(o moves.Options) {
 // WriteVisorErr is writeVisorErr for the tests of the error codes.
 var WriteVisorErr = writeVisorErr
 
+// ErrorFrameForTest is errorFrame for the tests of the error codes.
+func (s *Server) ErrorFrameForTest(id string, err error) artifacts.ErrorFrame {
+	return s.errorFrame(id, err)
+}
+
 // ArtifactService returns the artifact service that the routes use.
 func (s *Server) ArtifactService() *artifacts.Service { return s.artifacts }
 

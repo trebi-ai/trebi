@@ -201,6 +201,16 @@ func TestServeShareCall(t *testing.T) {
 	refused(call("shr_1", 1, "data", "data.list", map[string]any{}), "expired")
 }
 
+// TestErrorFrameKeepsNotPicked proves that the error frame of a not_picked refusal keeps the code of the refusal, and does not turn it into operation_failed.
+func TestErrorFrameKeepsNotPicked(t *testing.T) {
+	e := startEmailAPI(t)
+	msg := "The owner of this app does not allow changes from the private network."
+	f := e.api.ErrorFrameForTest("r1", &artifacts.ShareRefusedError{Code: artifacts.CodeNotPicked, Message: msg})
+	if f.Type != artifacts.FrameError || f.ID != "r1" || f.Error.Code != artifacts.CodeNotPicked || f.Error.Message != msg {
+		t.Fatalf("error frame: %+v", f)
+	}
+}
+
 // TestSharePasswordRoutes checks the saved password routes, and a share that uses one.
 func TestSharePasswordRoutes(t *testing.T) {
 	e, cloud, wsID, id := shareAPI(t, shareManifest)

@@ -33,6 +33,7 @@ func TestProtocolNames(t *testing.T) {
 	t.Parallel()
 	codes := ErrorCodes()
 	expectEqual(t, len(codes), len(slices.Compact(slices.Sorted(slices.Values(codes)))), "duplicate error code")
+	expectTrue(t, slices.Contains(codes, CodeNotPicked), "not_picked in ErrorCodes")
 	expectEqual(t, 64<<20, MaxDownloadBytes)
 }
 
