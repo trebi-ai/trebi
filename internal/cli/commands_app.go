@@ -411,7 +411,7 @@ func runAppNetwork(_ context.Context, c *cli.Command) error {
 	return nil
 }
 
-// runAppRestore is `trebi app restore`. A save that the daemon refuses with a stale head names the version that landed. A refused check shows the output of its step.
+// runAppRestore is `trebi app restore`. A save that the daemon refuses with a stale head names the version that landed. A refused check shows the step that failed and its output.
 func runAppRestore(_ context.Context, c *cli.Command) error {
 	if c.Args().Len() < 2 {
 		return errors.New("usage: trebi app restore <app> <version>")
@@ -433,7 +433,11 @@ func runAppRestore(_ context.Context, c *cli.Command) error {
 		if latest, _, ok := staleDetails(err); ok {
 			return fmt.Errorf("version %d of %s landed during the restore. Run the restore again", latest, a.Ref)
 		}
-		return staleHint(err, a.Ref)
+		// The old version does not pass the check of today. The advice of a save does not fit: a person cannot fix an old version.
+		if lines, ok := refusedCheck(err); ok {
+			return errors.New(strings.Join(append(lines, "This old version does not pass the check now. Restore another version, or fix the app in its folder, run `trebi app check <dir>`, and save a new version."), "\n"))
+		}
+		return err
 	}
 	if c.Bool("json") {
 		return encodeJSON(c, view)

@@ -162,16 +162,21 @@ func TestAppCheckCommand(t *testing.T) {
 	}
 }
 
-// appServer is a stand-in for the daemon in the tests of the trebi app commands. It records each request, and answers the view of one app by the route. With a refusal, each request that writes answers 403 with that message.
+// appServer is a stand-in for the daemon in the tests of the trebi app commands. It records each request, and answers the view of one app by the route. With a refusal, each request that writes answers 403 with that message. With a refused check, a restore answers 422 with the report of the check.
 type appServer struct {
 	*httptest.Server
 	view     apps.View
 	network  apps.NetworkView
 	refusing string
 
-	mu       sync.Mutex
-	requests []string // the method and the path with its query, then the body
+	mu           sync.Mutex
+	requests     []string // the method and the path with its query, then the body
+	checkRefused bool
 }
+
+// refusedCheckReply is the answer of a save whose app check failed, as the daemon writes it.
+const refusedCheckReply = `{"error":{"code":"invalid","message":"app check lint failed: F401 unused import","details":{"fields":[{"field":"check.lint","message":"F401 unused import"}],` +
+	`"checks":{"passed":false,"steps":[{"step":"lint","status":"fail","command":"uv run --frozen ruff check","exit_code":1,"output":"F401 unused import","took_ms":12}],"took_ms":12}}}}`
 
 // take lists the requests that the stand-in got since its last answer: the method and the path with its query, each with the body.
 func (s *appServer) take() [][2]string {
@@ -190,6 +195,13 @@ func (s *appServer) refuse(msg string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refusing = msg
+}
+
+// refuseCheck makes each restore answer 422 with the report of a failed check.
+func (s *appServer) refuseCheck() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.checkRefused = true
 }
 
 func TestAppCommandNames(t *testing.T) {
@@ -337,6 +349,21 @@ func TestAppCommandsRequests(t *testing.T) {
 		}
 	}
 
+	// A refused check of the old version reaches the person: the step that failed, its output, and what to do.
+	s.refuseCheck()
+	if out, err := runCLI(t, client, "app", "restore", "designs", "1"); err == nil ||
+		!strings.Contains(err.Error(), "the app check refused this version: lint failed\nF401 unused import\nThis old version does not pass the check now. Restore another version, or fix the app in its folder, run `trebi app check <dir>`, and save a new version.") {
+		t.Fatalf("a refused check of a restore: %v %s", err, out)
+	}
+	if got := s.take(); len(got) != 1 || got[0] != [2]string{"POST /v1/apps/designs/restore", `{"version":1}`} {
+		t.Fatalf("the refused restore that the stand-in got: %v", got)
+	}
+	// With no refused check, the restore passes again.
+	s.mu.Lock()
+	s.checkRefused = false
+	s.mu.Unlock()
+	sent(t, [2]string{"POST /v1/apps/designs/restore", `{"version":1}`}, "app", "restore", "designs", "1")
+
 	// The activity.
 	hasText(t, sent(t, [2]string{"GET /v1/apps/designs/activity?limit=5", ""}, "app", "activity", "designs", "--limit", "5"), "TIME", "KIND", "ACTOR", "TEXT", "opened", "owner", "Opened the app")
 	sent(t, [2]string{"GET /v1/apps/designs/activity?before=2026-12-19T10%3A00%3A00Z&limit=5", ""}, "app", "activity", "designs", "--limit", "5", "--before", "2026-12-19T10:00:00Z", "--json")
@@ -432,9 +459,15 @@ func newAppServer(t *testing.T) *appServer {
 		raw, _ := io.ReadAll(r.Body)
 		s.mu.Lock()
 		s.requests = append(s.requests, r.Method+" "+r.URL.RequestURI(), strings.TrimSpace(string(raw)))
-		refusing := s.refusing
+		refusing, checkRefused := s.refusing, s.checkRefused
 		s.mu.Unlock()
 		h := w.Header()
+		if checkRefused && strings.HasSuffix(r.URL.Path, "/restore") {
+			h.Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(w, refusedCheckReply)
+			return
+		}
 		if refusing != "" && r.Method != http.MethodGet {
 			h.Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)

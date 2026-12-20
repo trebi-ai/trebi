@@ -838,8 +838,8 @@ func putContent(spec *request.ArtifactPutSpec, from string) error {
 // reply of a refused app check into the output of the step that failed. Any
 // other error stays as it is.
 func staleHint(err error, ref string) error {
-	if text, ok := refusedCheck(err); ok {
-		return errors.New(text)
+	if lines, ok := refusedCheck(err); ok {
+		return errors.New(strings.Join(append(lines, "Fix it, run `trebi app check <dir>`, and save again."), "\n"))
 	}
 	latest, rev, ok := staleDetails(err)
 	if !ok {
@@ -853,13 +853,13 @@ func staleHint(err error, ref string) error {
 }
 
 // refusedCheck reads the report of a refused app check from a 422 invalid
-// reply: details.checks. The text names the step that failed, shows its
-// output, and tells what to do. ok is false for any other error.
-func refusedCheck(err error) (string, bool) {
+// reply: details.checks. The lines name the step that failed and show its
+// output. The caller adds what to do. ok is false for any other error.
+func refusedCheck(err error) ([]string, bool) {
 	msg := err.Error()
 	i := strings.Index(msg, "{")
 	if i < 0 {
-		return "", false
+		return nil, false
 	}
 	var env struct {
 		Error struct {
@@ -871,17 +871,17 @@ func refusedCheck(err error) (string, bool) {
 		} `json:"error"`
 	}
 	if json.Unmarshal([]byte(msg[i:]), &env) != nil || env.Error.Code != "invalid" || env.Error.Details.Checks == nil {
-		return "", false
+		return nil, false
 	}
 	failed, ok := env.Error.Details.Checks.Failed()
 	if !ok {
-		return "", false
+		return nil, false
 	}
 	lines := []string{fmt.Sprintf("the app check refused this version: %s failed", failed.Step)}
 	for _, f := range env.Error.Details.Fields {
 		lines = append(lines, f.Message)
 	}
-	return strings.Join(append(lines, "Fix it, run `trebi app check <dir>`, and save again."), "\n"), true
+	return lines, true
 }
 
 // staleDetails reads details.latest and details.rev from a 409 stale reply.
