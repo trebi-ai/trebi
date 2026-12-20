@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	tbh "github.com/trebi-ai/agent-toolbed/harness"
@@ -362,6 +364,207 @@ func TestSyncConnectorSkillRoot(t *testing.T) {
 	}
 }
 
+// builtinFiles are two texts of a builtin skill: the first one, and one with a changed SKILL.md and one more file.
+var builtinFiles = []map[string]string{
+	{"SKILL.md": "---\nname: trebi-apps\ndescription: The rules of an app.\n---\n# Rules\n"},
+	{"SKILL.md": "---\nname: trebi-apps\ndescription: The rules of any app.\n---\n# Rules\n", "references/rules.md": "# Rules\n"},
+}
+
+// TestSyncBuiltinSkill proves the sync of a skill that Trebi ships: the first sync writes the folder and the row, the same files write nothing, new files replace the folder, and a person can archive the skill but not change it.
+func TestSyncBuiltinSkill(t *testing.T) {
+	svc, st := newCacheEnv(t)
+	ctx := context.Background()
+	ref := skills.GlobalRef("trebi-apps")
+	dir := filepath.Join(home.SkillsDir(), "trebi-apps")
+	row := func() (prov, kind, updated string) {
+		t.Helper()
+		if err := st.DB().QueryRow(`SELECT provenance, source_kind, updated_at FROM skill_index WHERE ref=?`, ref.String()).Scan(&prov, &kind, &updated); err != nil {
+			t.Fatal(err)
+		}
+		return prov, kind, updated
+	}
+
+	// The first sync writes the folder and the row, and emits skill.created.
+	sk, err := svc.SyncBuiltinSkill(ctx, "trebi-apps", builtinSource(builtinFiles[0]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sk.Provenance != skills.ProvenanceBuiltin || sk.Scope != skills.ScopeGlobal || sk.Path != dir || sk.Description != "The rules of an app." {
+		t.Fatalf("the skill: %+v", sk)
+	}
+	if sk.Source == nil || sk.Source.Kind != "builtin" {
+		t.Fatalf("the source of the skill: %+v", sk.Source)
+	}
+	if got := readMD(t, dir); got != builtinFiles[0]["SKILL.md"] {
+		t.Fatalf("SKILL.md: %q", got)
+	}
+	if prov, kind, _ := row(); prov != "builtin" || kind != "builtin" {
+		t.Fatalf("the row: provenance %q, source kind %q", prov, kind)
+	}
+	if got := skillTopics(t, st, ref); !slices.Equal(got, []string{"skill.created"}) {
+		t.Fatalf("the events: %v", got)
+	}
+	if _, err := os.Stat(dir + ".sync"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the temp folder stays: %v", err)
+	}
+
+	// A second sync with the same files emits nothing and writes no row.
+	_, _, before := row()
+	if _, err := svc.SyncBuiltinSkill(ctx, "trebi-apps", builtinSource(builtinFiles[0])); err != nil {
+		t.Fatal(err)
+	}
+	if got := skillTopics(t, st, ref); !slices.Equal(got, []string{"skill.created"}) {
+		t.Fatalf("a sync with the same files emitted %v", got)
+	}
+	if _, _, after := row(); after != before {
+		t.Fatalf("the row moved from %q to %q", before, after)
+	}
+
+	// A changed file replaces the folder and emits skill.updated.
+	if _, err := svc.SyncBuiltinSkill(ctx, "trebi-apps", builtinSource(builtinFiles[1])); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMD(t, dir); got != builtinFiles[1]["SKILL.md"] {
+		t.Fatalf("SKILL.md: %q", got)
+	}
+	if body, err := os.ReadFile(filepath.Join(dir, "references", "rules.md")); err != nil || string(body) != "# Rules\n" {
+		t.Fatalf("the new file: %q %v", body, err)
+	}
+	if got := skillTopics(t, st, ref); !slices.Equal(got, []string{"skill.created", "skill.updated"}) {
+		t.Fatalf("the events: %v", got)
+	}
+
+	// A person can archive the skill. A sync with a changed file keeps the archive.
+	at := time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)
+	if sk, err := svc.Archive(ctx, ref, "", at); err != nil || sk.ArchivedAt != "2026-12-19T09:00:00Z" {
+		t.Fatalf("archive: %+v %v", sk, err)
+	}
+	third := map[string]string{"SKILL.md": strings.Replace(builtinFiles[1]["SKILL.md"], "# Rules", "# The rules", 1)}
+	sk, err = svc.SyncBuiltinSkill(ctx, "trebi-apps", builtinSource(third))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sk.ArchivedAt != "2026-12-19T09:00:00Z" {
+		t.Fatalf("the sync removed the archive: %+v", sk)
+	}
+	if md := readMD(t, dir); !strings.Contains(md, "archived_at: 2026-12-19T09:00:00Z") || !strings.Contains(md, "# The rules") {
+		t.Fatalf("SKILL.md after the sync: %q", md)
+	}
+	// The same files after the archive emit nothing: the archive keys are part of the comparison.
+	events := skillTopics(t, st, ref)
+	if _, err := svc.SyncBuiltinSkill(ctx, "trebi-apps", builtinSource(third)); err != nil {
+		t.Fatal(err)
+	}
+	if got := skillTopics(t, st, ref); !slices.Equal(got, events) {
+		t.Fatalf("a sync with the same files emitted %v", got)
+	}
+	// An archived skill leaves the runs, and a person can unarchive it.
+	list, err := svc.List(ctx, skills.ListOpts{})
+	if err != nil || len(list) != 0 {
+		t.Fatalf("an archived skill is in the list: %v %v", list, err)
+	}
+	if sk, err := svc.Unarchive(ctx, ref, ""); err != nil || sk.ArchivedAt != "" {
+		t.Fatalf("unarchive: %+v %v", sk, err)
+	}
+	if md := readMD(t, dir); strings.Contains(md, "archived_at") {
+		t.Fatalf("SKILL.md keeps the archive keys: %q", md)
+	}
+
+	// A person cannot change the skill or delete it. Each write gives ErrBuiltin, and the folder stays.
+	cur := getSkill(t, svc, ref)
+	target := skills.Target{Scope: skills.ScopeWorkspace, Owner: "ws"}
+	for name, write := range map[string]func() error{
+		"update":  func() error { _, err := svc.Update(ctx, ref, "# Mine\n", cur.Hash, nil); return err },
+		"delete":  func() error { return svc.Delete(ctx, ref) },
+		"refresh": func() error { _, _, err := svc.Refresh(ctx, ref); return err },
+		"move":    func() error { _, err := svc.Move(ctx, ref, target, skills.MoveOpts{}); return err },
+		"guard":   func() error { return svc.GuardMutate(ctx, ref) },
+	} {
+		if err := write(); !errors.Is(err, skills.ErrBuiltin) {
+			t.Errorf("%s: %v, want ErrBuiltin", name, err)
+		}
+	}
+	if got := readMD(t, dir); got != third["SKILL.md"] {
+		t.Fatalf("a write changed SKILL.md: %q", got)
+	}
+}
+
+// TestSyncBuiltinSkillRefused proves that the sync gives up a name that another owner holds, and that a row lost does not give the skill away.
+func TestSyncBuiltinSkillRefused(t *testing.T) {
+	ctx := context.Background()
+	ref := skills.GlobalRef("trebi-apps")
+	// builtinDir is the folder of the skill in the Trebi home of this test.
+	builtinDir := func() string { return filepath.Join(home.SkillsDir(), "trebi-apps") }
+	for name, hold := range map[string]func(t *testing.T, svc *skills.Service){
+		"a person": func(t *testing.T, svc *skills.Service) {
+			if _, err := svc.Create(ctx, skills.CreateOpts{Ref: ref, SkillMD: "# Mine\n"}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"an agent": func(t *testing.T, svc *skills.Service) {
+			if _, err := svc.Create(ctx, skills.CreateOpts{Ref: ref, SkillMD: "# Mine\n", Provenance: skills.ProvenanceAgent}); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a connector": func(t *testing.T, svc *skills.Service) {
+			if _, err := svc.AddConnectorSkill(ctx, "trebi-apps", "# Plane\n", "plane"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a file copy with no row": func(t *testing.T, _ *skills.Service) {
+			writeFile(t, filepath.Join(builtinDir(), "SKILL.md"), "# Mine\n")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, st := newCacheEnv(t)
+			hold(t, svc)
+			before, events := readMD(t, builtinDir()), skillTopics(t, st, ref)
+			if _, err := svc.SyncBuiltinSkill(ctx, "trebi-apps", builtinSource(builtinFiles[0])); !errors.Is(err, skills.ErrExists) {
+				t.Fatalf("the sync: %v, want ErrExists", err)
+			}
+			if got := readMD(t, builtinDir()); got != before {
+				t.Fatalf("the sync changed the skill: %q", got)
+			}
+			if got := skillTopics(t, st, ref); !slices.Equal(got, events) {
+				t.Fatalf("the sync emitted %v", got)
+			}
+		})
+	}
+
+	// A folder of the builtin skill that lost its row is still ours: the sync writes the row again.
+	svc, st := newCacheEnv(t)
+	if _, err := svc.SyncBuiltinSkill(ctx, "trebi-apps", builtinSource(builtinFiles[0])); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`DELETE FROM skill_index WHERE ref=?`, ref.String()); err != nil {
+		t.Fatal(err)
+	}
+	if sk, err := svc.SyncBuiltinSkill(ctx, "trebi-apps", builtinSource(builtinFiles[0])); err != nil || sk.Provenance != skills.ProvenanceBuiltin {
+		t.Fatalf("the sync on a folder without its row: %+v %v", sk, err)
+	}
+	if got := skillTopics(t, st, ref); !slices.Equal(got, []string{"skill.created", "skill.created"}) {
+		t.Fatalf("the events: %v", got)
+	}
+
+	// A source with no SKILL.md makes no skill.
+	svc, _ = newCacheEnv(t)
+	if _, err := svc.SyncBuiltinSkill(ctx, "trebi-apps", builtinSource(map[string]string{"references/rules.md": "# Rules\n"})); err == nil {
+		t.Fatal("a source with no SKILL.md gave no error")
+	}
+	if _, err := os.Stat(builtinDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the sync wrote a folder: %v", err)
+	}
+
+	// The provenance builtin is not for a create: Trebi writes it, so a person could not change the skill after.
+	svc, _ = newCacheEnv(t)
+	if _, err := svc.Create(ctx, skills.CreateOpts{Ref: ref, SkillMD: "# Mine\n", Provenance: skills.ProvenanceBuiltin}); err == nil {
+		t.Fatal("a create with the provenance builtin gave no error")
+	}
+	if _, err := os.Stat(builtinDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the create wrote a folder: %v", err)
+	}
+}
+
 // TestSkillCacheOutsideEdit: an edit on disk with no service call shows in
 // the next read.
 func TestSkillCacheOutsideEdit(t *testing.T) {
@@ -616,4 +819,29 @@ func ageTree(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// builtinSource is a folder of a builtin skill as a file system.
+func builtinSource(files map[string]string) fstest.MapFS {
+	fsys := fstest.MapFS{}
+	for p, body := range files {
+		fsys[p] = &fstest.MapFile{Data: []byte(body)}
+	}
+	return fsys
+}
+
+// skillTopics lists the topics that the bus holds for ref, oldest first.
+func skillTopics(t *testing.T, st *store.Store, ref skills.Ref) []string {
+	t.Helper()
+	evs, err := st.ListBus(context.Background(), 0, []string{"skill.created", "skill.updated", "skill.deleted", "skill.moved"}, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, ev := range evs {
+		if ev.ID == ref.String() {
+			out = append(out, ev.Topic)
+		}
+	}
+	return out
 }

@@ -41,6 +41,8 @@ const (
 	ProvenanceAgent Provenance = "agent"
 	// ProvenanceToolbed is a skill that toolbed keeps.
 	ProvenanceToolbed Provenance = "toolbed"
+	// ProvenanceBuiltin is a skill that Trebi ships and writes at each start of the daemon.
+	ProvenanceBuiltin Provenance = "builtin"
 )
 
 // Placer is the seam that puts a global skill into the harness skill folders
@@ -129,6 +131,9 @@ var ErrInherited = errors.New("inherited from user skill dir")
 
 // ErrManaged is a mutation against a skill that a connector owns.
 var ErrManaged = errors.New("managed skill: remove the connector instead")
+
+// ErrBuiltin is a change or a deletion of a skill that Trebi ships.
+var ErrBuiltin = errors.New("managed skill: Trebi ships it")
 
 // ErrArchived is a change that an archived skill does not take.
 var ErrArchived = errors.New("skill archived")
@@ -250,6 +255,9 @@ func (o CreateOpts) provenance() (Provenance, error) {
 	if prov == ProvenanceInherited {
 		return "", fmt.Errorf("provenance inherited is discovered, not created")
 	}
+	if prov == ProvenanceBuiltin {
+		return "", fmt.Errorf("provenance builtin is written by Trebi, not created")
+	}
 	if prov == ProvenanceConnector && o.Ref.Scope != ScopeGlobal {
 		return "", fmt.Errorf("a connector skill is always global")
 	}
@@ -361,7 +369,7 @@ func (s *Service) Update(ctx context.Context, r Ref, skillMD, ifMatch string, ha
 	if err != nil {
 		return nil, err
 	}
-	if cur.Provenance == ProvenanceInherited || cur.Provenance == ProvenanceToolbed {
+	if cur.Provenance == ProvenanceInherited || cur.Provenance == ProvenanceToolbed || cur.Provenance == ProvenanceBuiltin {
 		return nil, guard(cur)
 	}
 	if ifMatch != "" && ifMatch != cur.Hash {
@@ -595,7 +603,7 @@ func (s *Service) AddConnectorSkill(ctx context.Context, name, skillMD, connecto
 	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(skillMD), 0o644); err != nil {
 		return nil, err
 	}
-	if err := s.upsertConnector(ctx, r, dir, connector, "skill.created"); err != nil {
+	if err := s.upsertManaged(ctx, r, dir, ProvenanceConnector, "connector", connector, "skill.created"); err != nil {
 		return nil, err
 	}
 	return s.Get(ctx, r, true)
@@ -632,17 +640,60 @@ func (s *Service) SyncConnectorSkill(ctx context.Context, name, srcDir, connecto
 		_ = os.RemoveAll(tmp) // best effort
 		return nil, err
 	}
-	if err := os.RemoveAll(dir); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(tmp, dir); err != nil {
+	if err := replaceDir(tmp, dir); err != nil {
 		return nil, err
 	}
 	topic := "skill.created"
 	if exists {
 		topic = "skill.updated"
 	}
-	if err := s.upsertConnector(ctx, r, dir, connector, topic); err != nil {
+	if err := s.upsertManaged(ctx, r, dir, ProvenanceConnector, "connector", connector, topic); err != nil {
+		return nil, err
+	}
+	return s.Get(ctx, r, false)
+}
+
+// SyncBuiltinSkill copies the skill folder that Trebi ships, src, into the
+// managed skills as ProvenanceBuiltin. The daemon calls it at each start. A
+// skill of the same name that another owner holds is ErrExists. A folder
+// with the same files changes nothing. A new text replaces the folder and
+// emits skill.created or skill.updated. The archive of a person stays: the
+// new SKILL.md keeps the archive keys of the old one. Builtin skills are
+// always global.
+func (s *Service) SyncBuiltinSkill(ctx context.Context, name string, src fs.FS) (*Skill, error) {
+	r := GlobalRef(name)
+	if err := r.Check(); err != nil {
+		return nil, err
+	}
+	known, err := s.builtinRow(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(home.SkillsDir(), name)
+	tmp := dir + ".sync"
+	defer func() { _ = os.RemoveAll(tmp) }() // best effort: the folder is gone after the rename
+
+	cur, _ := os.ReadFile(filepath.Join(dir, "SKILL.md")) // "" for a new skill
+	if err := stageSkill(tmp, src, string(cur)); err != nil {
+		return nil, err
+	}
+	same := hashDir(tmp) == hashDir(dir)
+	if same && known {
+		return s.Get(ctx, r, false) // nothing changed: no write and no event
+	}
+	if _, err := os.Stat(dir); err == nil && !known && !same {
+		return nil, fmt.Errorf("%w: %q", ErrExists, name) // a skill of another owner holds the name
+	}
+	topic := "skill.created"
+	if known {
+		topic = "skill.updated"
+	}
+	if !same {
+		if err := replaceDir(tmp, dir); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.upsertManaged(ctx, r, dir, ProvenanceBuiltin, "builtin", "trebi", topic); err != nil {
 		return nil, err
 	}
 	return s.Get(ctx, r, false)
@@ -692,7 +743,7 @@ func (s *Service) RemoveConnectorSkills(ctx context.Context, connector string) (
 }
 
 // GuardMutate refuses writes against inherited user-home skills and
-// skills that a connector owns.
+// skills that a connector or Trebi owns.
 func (s *Service) GuardMutate(ctx context.Context, r Ref) error {
 	sk, err := s.Get(ctx, r, false)
 	if err != nil {
@@ -701,6 +752,7 @@ func (s *Service) GuardMutate(ctx context.Context, r Ref) error {
 	return guard(sk)
 }
 
+// guard refuses a change of a skill that its owner writes: a harness dir of the user, a connector, toolbed, or Trebi.
 func guard(sk *Skill) error {
 	switch sk.Provenance {
 	case ProvenanceInherited:
@@ -709,6 +761,8 @@ func guard(sk *Skill) error {
 		return ErrManaged
 	case ProvenanceToolbed:
 		return ErrToolbed
+	case ProvenanceBuiltin:
+		return ErrBuiltin
 	}
 	return nil
 }
@@ -1180,6 +1234,20 @@ func (s *Service) Refresh(ctx context.Context, r Ref) (*Skill, bool, error) {
 	return sk, true, err
 }
 
+// builtinRow reports whether the index holds the row of the builtin skill r.
+// A row of another owner is ErrExists.
+func (s *Service) builtinRow(ctx context.Context, r Ref) (bool, error) {
+	var prov string
+	err := s.st.DB().QueryRowContext(ctx, `SELECT provenance FROM skill_index WHERE ref=?`, r.String()).Scan(&prov)
+	switch {
+	case err == nil && prov != string(ProvenanceBuiltin):
+		return false, fmt.Errorf("%w: %q", ErrExists, r.Name)
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return false, err
+	}
+	return err == nil, nil
+}
+
 func (s *Service) toolbedSkills() []ExternalSkill {
 	if s.toolbed == nil {
 		return nil
@@ -1215,7 +1283,8 @@ func (s *Service) archiveTarget(ctx context.Context, r Ref, ifMatch string) (*Sk
 	if err != nil {
 		return nil, err
 	}
-	if err := guard(cur); err != nil {
+	// A person can archive a builtin skill and unarchive it. Each other owner of a skill refuses that.
+	if err := guard(cur); err != nil && !errors.Is(err, ErrBuiltin) {
 		return nil, err
 	}
 	if ifMatch != "" && ifMatch != cur.Hash {
@@ -1364,19 +1433,19 @@ func (s *Service) load(ctx context.Context, r Ref, o Owner, includeMD bool) (*Sk
 	return sk, nil
 }
 
-// upsertConnector writes the index row of a connector skill and emits topic.
-func (s *Service) upsertConnector(ctx context.Context, r Ref, dir, connector, topic string) error {
+// upsertManaged writes the index row of a managed skill and emits topic. prov is its provenance, and sourceKind with source say who holds it.
+func (s *Service) upsertManaged(ctx context.Context, r Ref, dir string, prov Provenance, sourceKind, source, topic string) error {
 	s.folders.forget(dir)
 	now := time.Now().UTC().Format(time.RFC3339)
 	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO skill_index (ref, name, scope, owner_id, workspace_id, provenance, path, hash, used_30d, updated_at, source_kind, source_ref, status)
 			VALUES (?,?,?,'','',?,?,?,0,?,?,?,?)
 			ON CONFLICT(ref) DO UPDATE SET path=excluded.path, hash=excluded.hash, updated_at=excluded.updated_at`,
-			r.String(), r.Name, string(ScopeGlobal), string(ProvenanceConnector), dir, hashDir(dir), now, "connector", connector, string(StatusActive))
+			r.String(), r.Name, string(ScopeGlobal), string(prov), dir, hashDir(dir), now, sourceKind, source, string(StatusActive))
 		return err
 	}, store.BusEvent{
 		Topic: topic, Entity: "skill", EntityID: r.String(), Action: strings.TrimPrefix(topic, "skill."),
-		Attrs: map[string]string{"provenance": string(ProvenanceConnector)},
+		Attrs: map[string]string{"provenance": string(prov)},
 	})
 	return err
 }
@@ -1433,4 +1502,28 @@ func copySkill(dst, src string, root bool) error {
 		}
 	}
 	return nil
+}
+
+// stageSkill copies src, a folder that Trebi embeds, into tmp: the folder
+// that will replace a skill folder. A source with no SKILL.md is an error,
+// because no run could read that skill. cur is the SKILL.md of the folder
+// that is there. The new one gets its archive keys, so the archive of a
+// person stays.
+func stageSkill(tmp string, src fs.FS, cur string) error {
+	if err := os.CopyFS(tmp, src); err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "SKILL.md")); err != nil {
+		return fmt.Errorf("the builtin skill has no SKILL.md: %w", err)
+	}
+	return keepArchiveFile(tmp, cur)
+}
+
+// replaceDir puts the folder tmp in place of dir. A reader can see no
+// folder for an instant between the two steps.
+func replaceDir(tmp, dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dir)
 }
