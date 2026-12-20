@@ -23,17 +23,20 @@ const launchHint = "Requests: ask the person before an action that needs approva
 // answerJSON is the fenced block of one form that the model reads. The
 // field order is part of the prompt contract.
 type answerJSON struct {
-	RequestID string          `json:"request_id"`
-	Idx       int             `json:"idx"`
-	Type      Type            `json:"type,omitempty"`
-	Title     string          `json:"title,omitempty"`
-	Decision  Decision        `json:"decision"`
-	Text      string          `json:"text,omitempty"`
-	Message   string          `json:"message,omitempty"`
-	Choices   []string        `json:"choices,omitempty"`
-	Values    json.RawMessage `json:"values,omitempty"`
-	Note      string          `json:"note,omitempty"`
-	Truncated bool            `json:"truncated,omitempty"`
+	RequestID string            `json:"request_id"`
+	Idx       int               `json:"idx"`
+	Type      Type              `json:"type,omitempty"`
+	Title     string            `json:"title,omitempty"`
+	Decision  Decision          `json:"decision"`
+	Text      string            `json:"text,omitempty"`
+	Message   string            `json:"message,omitempty"`
+	Choices   []string          `json:"choices,omitempty"`
+	Values    json.RawMessage   `json:"values,omitempty"`
+	Note      string            `json:"note,omitempty"`
+	Action    string            `json:"action,omitempty"`
+	Edits     map[string]string `json:"edits,omitempty"`
+	Results   []ActionResult    `json:"results,omitempty"`
+	Truncated bool              `json:"truncated,omitempty"`
 }
 
 // askedJSON is one original form in the fresh-run capsule.
@@ -48,6 +51,7 @@ type askedJSON struct {
 	Options   []Option        `json:"options,omitempty"`
 	Multi     bool            `json:"multi,omitempty"`
 	Schema    json.RawMessage `json:"schema,omitempty"`
+	Actions   []Action        `json:"actions,omitempty"`
 }
 
 // Prompt is the first prompt of the resumed session: one section for each
@@ -71,6 +75,7 @@ func (d Delivery) CapsulePrompt() string {
 			writeJSONBlock(&b, askedJSON{
 				RequestID: r.ID, Idx: f.Idx, Type: f.Type, Title: f.Title, Summary: f.Summary, Target: f.Target,
 				Draft: f.Payload.Draft, Options: f.Payload.Options, Multi: f.Payload.Multi, Schema: compact(f.Payload.Schema),
+				Actions: f.Payload.Actions,
 			})
 		}
 		b.WriteString("\n")
@@ -102,12 +107,13 @@ func (d Delivery) prompt(truncate bool) string {
 				a = *f.Answer
 			}
 			fmt.Fprintf(&b, "Form %d %q (%s)\n", f.Idx+1, f.Title, f.Type)
-			fmt.Fprintf(&b, "Decision: %s. %s\n", a.Decision, instruction(f.Type, a.Decision, r.Source))
+			fmt.Fprintf(&b, "Decision: %s. %s\n", a.Decision, instruction(f, a, r.Source))
 			j := answerJSON{RequestID: r.ID, Idx: f.Idx, Decision: a.Decision, Truncated: truncate}
 			if !truncate {
 				j = answerJSON{
 					RequestID: r.ID, Idx: f.Idx, Type: f.Type, Title: f.Title, Decision: a.Decision,
 					Text: a.Text, Message: a.Message, Choices: a.Choices, Values: compact(a.Values), Note: a.Note,
+					Action: a.Action, Edits: a.Edits, Results: f.Results,
 				}
 			}
 			writeJSONBlock(&b, j)
@@ -119,32 +125,26 @@ func (d Delivery) prompt(truncate bool) string {
 }
 
 // instruction is the fixed line for one decision (plan B.2).
-func instruction(t Type, d Decision, source string) string {
-	if source == SourceSecret {
-		switch d {
-		case DecisionSubmit:
-			return "The user saved the secret in Trebi. You do not get the value. Use the name in the JSON below."
-		case DecisionApprove:
-			return "The user approved. Trebi saved the change. Do not send it again."
-		case DecisionAllowOnce:
-			return "The user allowed the next command. Run the same trebi secret exec command again."
-		case DecisionAllowRun:
-			return "The user allowed these secrets for this run. Run the same trebi secret exec command again."
-		case DecisionReject:
-			return "The user declined. Do not try again. Tell the user what you need."
+func instruction(f Form, a FormAnswer, source string) string {
+	switch source {
+	case SourceSecret:
+		if s := secretLine(a.Decision); s != "" {
+			return s
 		}
-	}
-	if source == SourceOperation {
-		switch d {
+	case SourceOperation:
+		switch a.Decision {
 		case DecisionApprove:
 			return "The person allowed this one call. Call the operation again with exactly the same input. The approval allows one call only."
 		case DecisionReject:
 			return "The person did not allow the call. Do not call it again. Tell the user what you need."
 		}
 	}
-	switch d {
+	if s := f.actionLine(a); s != "" {
+		return s
+	}
+	switch a.Decision {
 	case DecisionApprove:
-		if t == TypeReview {
+		if f.Type == TypeReview {
 			return "Do the action as proposed. Use your original draft."
 		}
 		return "Do the action as proposed."
@@ -162,6 +162,37 @@ func instruction(t Type, d Decision, source string) string {
 		return "Nothing is approved. The person did not answer in time."
 	}
 	return ""
+}
+
+// secretLine is the line for a decision on a request of the secret source.
+// It is empty for a decision that has no line of its own.
+func secretLine(d Decision) string {
+	switch d {
+	case DecisionSubmit:
+		return "The user saved the secret in Trebi. You do not get the value. Use the name in the JSON below."
+	case DecisionApprove:
+		return "The user approved. Trebi saved the change. Do not send it again."
+	case DecisionAllowOnce:
+		return "The user allowed the next command. Run the same trebi secret exec command again."
+	case DecisionAllowRun:
+		return "The user allowed these secrets for this run. Run the same trebi secret exec command again."
+	case DecisionReject:
+		return "The user declined. Do not try again. Tell the user what you need."
+	}
+	return ""
+}
+
+// actionLine is the line for an answer that picked an action of the form.
+// It is empty for an answer that picked none.
+func (f Form) actionLine(a FormAnswer) string {
+	act, ok := f.Payload.action(a.Action)
+	if !ok {
+		return ""
+	}
+	if len(f.plan(a)) > 0 {
+		return "Trebi did the action that the person picked, with the text of the person. Do not send or save it again. Read results: each call is done, failed, canceled, or refused."
+	}
+	return fmt.Sprintf("The person picked %s. Trebi did nothing.", act.Label)
 }
 
 func answeredLine(st Status, a *Answered) string {

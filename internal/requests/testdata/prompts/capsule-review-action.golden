@@ -1,0 +1,101 @@
+[trebi] The earlier session is gone. You asked this in run RUN1. Do the step that follows these answers.
+
+You asked this in request R01 "Send the reply to Ana":
+
+```json
+{
+  "request_id": "R01",
+  "idx": 0,
+  "type": "review",
+  "title": "Send the reply to Ana",
+  "draft": {
+    "format": "markdown",
+    "text": "Hi Ana,\n\nThe invoice is attached.\n"
+  },
+  "actions": [
+    {
+      "id": "draft",
+      "label": "Save as draft",
+      "default": true,
+      "call": {
+        "connection": "gmail",
+        "operation": "reply",
+        "input": {
+          "html": "{{html}}",
+          "id": "INBOX:4812"
+        },
+        "connection_id": "con_7q2x",
+        "connection_title": "Gmail",
+        "operation_label": "Save a reply as a draft"
+      }
+    },
+    {
+      "id": "send",
+      "label": "Send now",
+      "detail": "Sends at once from your Gmail",
+      "call": {
+        "connection": "gmail",
+        "operation": "reply_send",
+        "input": {
+          "html": "{{html}}",
+          "id": "INBOX:4812",
+          "to": [
+            "ana@example.com"
+          ]
+        },
+        "connection_id": "con_7q2x",
+        "connection_title": "Gmail",
+        "operation_label": "Send a reply",
+        "recipients": [
+          "ana@example.com"
+        ],
+        "sends": true,
+        "from": "support@sling.io",
+        "thread": "RE: Sling CLI - passwords in plain text"
+      },
+      "sends": true
+    },
+    {
+      "id": "discard",
+      "label": "Discard"
+    }
+  ]
+}
+```
+
+[trebi] The person answered request R01 "Send the reply to Ana" (1 form).
+Answered by the user in the inbox at 2026-09-28T14:05:00Z.
+
+Form 1 "Send the reply to Ana" (review)
+Decision: edit. Trebi did the action that the person picked, with the text of the person. Do not send or save it again. Read results: each call is done, failed, canceled, or refused.
+```json
+{
+  "request_id": "R01",
+  "idx": 0,
+  "type": "review",
+  "title": "Send the reply to Ana",
+  "decision": "edit",
+  "text": "Hi Ana,\n\nUse `trebi` and \"quotes\" <html> & more. \nLine two.\n",
+  "action": "send",
+  "results": [
+    {
+      "action": "send",
+      "connection": "con_7q2x",
+      "connection_title": "Gmail",
+      "operation": "reply_send",
+      "operation_label": "Send a reply",
+      "recipients": [
+        "ana@example.com"
+      ],
+      "status": "done",
+      "outbox_id": "01JFQ9A2AAAAAAAAAAAAAAAAAA",
+      "output": {
+        "message_id": "<1876@mail.gmail.com>"
+      },
+      "at": "2026-09-28T14:05:03Z"
+    }
+  ]
+}
+```
+
+Continue the task with these answers.

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,40 @@ type promptAnswer struct {
 	FormAnswer
 	By, Via string
 }
+
+var (
+	// replyActions are the actions of a review form, as Trebi stores them after the check of the calls.
+	replyActions = []Action{
+		{ID: "draft", Label: "Save as draft", Default: true, Call: &Call{Connection: "gmail", ConnectionID: "con_7q2x", ConnectionTitle: "Gmail",
+			Operation: "reply", OperationLabel: "Save a reply as a draft", Input: map[string]any{"id": "INBOX:4812", "html": HTMLPlaceholder}}},
+		{ID: "send", Label: "Send now", Detail: "Sends at once from your Gmail", Sends: true, Call: &Call{Connection: "gmail", ConnectionID: "con_7q2x",
+			ConnectionTitle: "Gmail", Operation: "reply_send", OperationLabel: "Send a reply", Recipients: []string{"ana@example.com"}, From: "support@sling.io",
+			Thread: "RE: Sling CLI - passwords in plain text", Sends: true, Input: map[string]any{"id": "INBOX:4812", "to": []string{"ana@example.com"}, "html": HTMLPlaceholder}}},
+		{ID: "discard", Label: "Discard"},
+	}
+	sendHold    = []Action{{ID: "send", Label: "Send now", Sends: true}, {ID: "hold", Label: "Keep for later"}}
+	mailOptions = []Option{
+		mailOption("m1", "Ana Souza", "First mail", "Hi Ana,\n\nI saw your talk...", Call{Connection: "gmail-2", ConnectionID: "con_9k1p", ConnectionTitle: "Gmail (Sling)",
+			Operation: "send", OperationLabel: "Send mail", Recipients: []string{"ana@example.com"}, Sends: true,
+			Input: map[string]any{"to": []string{"ana@example.com"}, "html": HTMLPlaceholder}}),
+		mailOption("m2", "Bruno Lima", "Follow-up", "Hi Bruno,\n\nA short follow-up...", Call{Connection: "gmail-2", ConnectionID: "con_9k1p", ConnectionTitle: "Gmail (Sling)",
+			Operation: "reply_send", OperationLabel: "Send a reply", Recipients: []string{"bruno@example.com"}, Sends: true, Thread: "Sling and your data team",
+			Input: map[string]any{"id": "SENT:991", "html": HTMLPlaceholder}}),
+	}
+	// sendResults are the results of the two calls of a batch, as Trebi stores them.
+	sendResults = []ActionResult{
+		{Option: "m1", Action: "send", Connection: "con_9k1p", ConnectionTitle: "Gmail (Sling)", Operation: "send", OperationLabel: "Send mail",
+			Recipients: []string{"ana@example.com"}, Status: ResultDone, OutboxID: "01JFQ9A2AAAAAAAAAAAAAAAAAA",
+			Output: json.RawMessage(`{"message_id":"<1876@mail.gmail.com>"}`), At: &resultAt},
+		{Option: "m2", Action: "send", Connection: "con_9k1p", ConnectionTitle: "Gmail (Sling)", Operation: "reply_send", OperationLabel: "Send a reply",
+			Recipients: []string{"bruno@example.com"}, Status: ResultFailed, OutboxID: "01JFQ9A2CCCCCCCCCCCCCCCCCC", Error: "Gmail returned 500", At: &resultAt},
+	}
+	// replyResult is the result of the call of a review, as Trebi stores it.
+	replyResult = ActionResult{Action: "send", Connection: "con_7q2x", ConnectionTitle: "Gmail", Operation: "reply_send", OperationLabel: "Send a reply",
+		Recipients: []string{"ana@example.com"}, Status: ResultDone, OutboxID: "01JFQ9A2AAAAAAAAAAAAAAAAAA",
+		Output: json.RawMessage(`{"message_id":"<1876@mail.gmail.com>"}`), At: &resultAt}
+	resultAt = time.Date(2026, 9, 28, 14, 5, 3, 0, time.UTC)
+)
 
 func promptCases() []promptCase {
 	draft := &Draft{Format: "markdown", Text: "Hi Ana,\n\nThe invoice is attached.\n"}
@@ -77,6 +112,17 @@ func promptCases() []promptCase {
 		{name: "three-forms", reqs: []Request{three}},
 		{name: "three-forms-truncated", reqs: []Request{threeLong}},
 		{name: "capsule-review-edit", capsule: true, reqs: []Request{promptReq("R01", TypeReview, "Send the reply to Ana", Payload{Draft: draft}, with(user(DecisionEdit), func(a *promptAnswer) { a.Text = editText }))}},
+		{name: "review-action-edit", reqs: []Request{withResults(promptReq("R01", TypeReview, "Send the reply to Ana", Payload{Draft: draft, Actions: replyActions},
+			with(user(DecisionEdit), func(a *promptAnswer) { a.Text, a.Action, a.Note = editText, "send", "Shorter intro." })), replyResult)}},
+		{name: "review-action-discard", reqs: []Request{promptReq("R01", TypeReview, "Send the reply to Ana", Payload{Draft: draft, Actions: replyActions},
+			with(user(DecisionApprove), func(a *promptAnswer) { a.Action = "discard" }))}},
+		{name: "choose-action-edits", reqs: []Request{withResults(promptReq("R01", TypeChoose, "Send the outreach mails", Payload{Options: mailOptions, Multi: true, Actions: sendHold},
+			with(user(DecisionChoose), func(a *promptAnswer) {
+				a.Action, a.Choices = "send", []string{"m1", "m2"}
+				a.Edits = map[string]string{"m2": "Hi Bruno,\n\nA short follow-up on my last mail..."}
+			})), sendResults...)}},
+		{name: "capsule-review-action", capsule: true, reqs: []Request{withResults(promptReq("R01", TypeReview, "Send the reply to Ana", Payload{Draft: draft, Actions: replyActions},
+			with(user(DecisionEdit), func(a *promptAnswer) { a.Text, a.Action = editText, "send" })), replyResult)}},
 	}
 }
 
@@ -153,7 +199,8 @@ func TestResumePromptJSONRoundTrip(t *testing.T) {
 			if got.Truncated {
 				continue
 			}
-			if got.Text != a.Text || got.Message != a.Message || got.Note != a.Note || !reflect.DeepEqual(got.Choices, a.Choices) {
+			if got.Text != a.Text || got.Message != a.Message || got.Note != a.Note || got.Action != a.Action ||
+				!reflect.DeepEqual(got.Choices, a.Choices) || !reflect.DeepEqual(got.Edits, a.Edits) {
 				t.Errorf("%s: block %d does not match the answer", c.name, i)
 			}
 			if len(a.Values) > 0 {
@@ -194,14 +241,121 @@ func TestPromptOperationApproval(t *testing.T) {
 		{DecisionExpired, "Nothing is approved. The person did not answer in time."},
 	}
 	for _, c := range cases {
-		if got := instruction(TypeConfirm, c.d, SourceOperation); got != c.want {
+		f, a := Form{Type: TypeConfirm}, FormAnswer{Decision: c.d}
+		if got := instruction(f, a, SourceOperation); got != c.want {
 			t.Errorf("%s: %q, want %q", c.d, got, c.want)
 		}
 	}
 	// A request of another source keeps its lines.
-	if got := instruction(TypeConfirm, DecisionApprove, ""); got != "Do the action as proposed." {
+	f, a := Form{Type: TypeConfirm}, FormAnswer{Decision: DecisionApprove}
+	if got := instruction(f, a, ""); got != "Do the action as proposed." {
 		t.Errorf("a run request: %q", got)
 	}
+}
+
+// TestPromptActionResults pins the prompt of an answer with an action: the
+// block has the action, the edits, and the results after the old fields,
+// and the decision line says what Trebi did.
+func TestPromptActionResults(t *testing.T) {
+	t.Parallel()
+	cases := map[string]promptCase{}
+	for _, c := range promptCases() {
+		cases[c.name] = c
+	}
+	// The block gives the action, the edits, and the results back, after the old fields.
+	p := cases["choose-action-edits"].render()
+	blocks := jsonBlock.FindAllSubmatch([]byte(p), -1)
+	if len(blocks) != 1 {
+		t.Fatalf("%d blocks, want 1", len(blocks))
+	}
+	var j answerJSON
+	if err := json.Unmarshal(blocks[0][1], &j); err != nil {
+		t.Fatal(err)
+	}
+	if got := blockKeys(blocks[0][1]); !slices.Equal(got, []string{"request_id", "idx", "type", "title", "decision", "choices", "action", "edits", "results"}) {
+		t.Errorf("keys of the block: %v", got)
+	}
+	got, want := j.Results, slices.Clone(sendResults)
+	got[0].Output, want[0].Output = compact(got[0].Output), compact(want[0].Output) // the block indents the output
+	if j.Action != "send" || !reflect.DeepEqual(j.Edits, map[string]string{"m2": "Hi Bruno,\n\nA short follow-up on my last mail..."}) || !reflect.DeepEqual(got, want) {
+		t.Errorf("the block does not give the answer data back: %+v", j)
+	}
+	const ran = "Trebi did the action that the person picked, with the text of the person. Do not send or save it again. Read results: each call is done, failed, canceled, or refused.\n"
+	if !strings.Contains(p, "Decision: choose. "+ran) {
+		t.Errorf("the decision line of a choose with a call:\n%s", p)
+	}
+	p = cases["review-action-edit"].render()
+	blocks = jsonBlock.FindAllSubmatch([]byte(p), -1)
+	if got := blockKeys(blocks[0][1]); !slices.Equal(got, []string{"request_id", "idx", "type", "title", "decision", "text", "note", "action", "results"}) {
+		t.Errorf("keys of the block of a review: %v", got)
+	}
+	if !strings.Contains(p, "Decision: edit. "+ran) {
+		t.Errorf("the decision line of an edit with a call:\n%s", p)
+	}
+	// An action with no call: the line names the action, and there are no results.
+	p = cases["review-action-discard"].render()
+	blocks = jsonBlock.FindAllSubmatch([]byte(p), -1)
+	if got := blockKeys(blocks[0][1]); !slices.Equal(got, []string{"request_id", "idx", "type", "title", "decision", "action"}) {
+		t.Errorf("keys of the block of an action with no call: %v", got)
+	}
+	if !strings.Contains(p, "Decision: approve. The person picked Discard. Trebi did nothing.\n") {
+		t.Errorf("the decision line of an action with no call:\n%s", p)
+	}
+	// The capsule of a fresh run restates the actions of the form.
+	p = cases["capsule-review-action"].render()
+	blocks = jsonBlock.FindAllSubmatch([]byte(p), -1)
+	var asked askedJSON
+	if err := json.Unmarshal(blocks[0][1], &asked); err != nil {
+		t.Fatal(err)
+	}
+	if acts := asked.Actions; len(acts) != 3 || !acts[0].Default || acts[0].Call == nil || acts[1].Call == nil || acts[2].Call != nil || !acts[1].Sends {
+		t.Errorf("the capsule does not restate the actions: %+v", acts)
+	}
+	// The old blocks keep their fields and their order.
+	for _, name := range []string{"confirm-approve-note", "review-edit", "choose-multi", "form-submit", "three-forms", "truncated", "capsule-review-edit"} {
+		data, err := os.ReadFile(filepath.Join("testdata", "prompts", name+".golden"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, m := range jsonBlock.FindAllSubmatch(data, -1) {
+			keys := blockKeys(m[1])
+			if !slices.Contains(keys, "decision") {
+				continue // a form of a capsule, not an answer
+			}
+			last := -1
+			for _, k := range keys {
+				at := slices.Index(oldKeys, k)
+				if at < 0 {
+					t.Errorf("%s block %d: the new key %q is in an old prompt", name, i, k)
+					continue
+				}
+				if at < last {
+					t.Errorf("%s block %d: the key %q left the old order", name, i, k)
+				}
+				last = at
+			}
+		}
+	}
+}
+
+// oldKeys are the fields of a block before the actions, in their order.
+var oldKeys = []string{"request_id", "idx", "type", "title", "decision", "text", "message", "choices", "values", "note", "truncated"}
+
+// blockKeys lists the top-level keys of a JSON block of the prompt, in order.
+func blockKeys(block []byte) []string {
+	var keys []string
+	for _, m := range blockKey.FindAllSubmatch(block, -1) {
+		keys = append(keys, string(m[1]))
+	}
+	return keys
+}
+
+var blockKey = regexp.MustCompile(`(?m)^  "([a-z_]+)":`)
+
+// withResults sets the results of the first form of r.
+func withResults(r Request, res ...ActionResult) Request {
+	r.Forms[0].Results = res
+	return r
 }
 
 func promptReq(id string, t Type, title string, p Payload, a *promptAnswer) Request {
@@ -225,4 +379,10 @@ func withForms(r Request, forms ...Form) Request {
 	}
 	r.Title = "Ship the release"
 	return r
+}
+
+// mailOption is one option of a batch: a mail with its draft and its call for the action send.
+func mailOption(id, label, group, text string, call Call) Option {
+	return Option{ID: id, Label: label, Detail: strings.ToLower(strings.Split(label, " ")[0]) + "@example.com", Group: group,
+		Draft: &Draft{Format: "markdown", Text: text}, Calls: map[string]Call{"send": call}}
 }

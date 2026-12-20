@@ -1,0 +1,58 @@
+[trebi] The person answered request R01 "Send the outreach mails" (1 form).
+Answered by the user in the inbox at 2026-09-28T14:05:00Z.
+
+Form 1 "Send the outreach mails" (choose)
+Decision: choose. Trebi did the action that the person picked, with the text of the person. Do not send or save it again. Read results: each call is done, failed, canceled, or refused.
+```json
+{
+  "request_id": "R01",
+  "idx": 0,
+  "type": "choose",
+  "title": "Send the outreach mails",
+  "decision": "choose",
+  "choices": [
+    "m1",
+    "m2"
+  ],
+  "action": "send",
+  "edits": {
+    "m2": "Hi Bruno,\n\nA short follow-up on my last mail..."
+  },
+  "results": [
+    {
+      "option": "m1",
+      "action": "send",
+      "connection": "con_9k1p",
+      "connection_title": "Gmail (Sling)",
+      "operation": "send",
+      "operation_label": "Send mail",
+      "recipients": [
+        "ana@example.com"
+      ],
+      "status": "done",
+      "outbox_id": "01JFQ9A2AAAAAAAAAAAAAAAAAA",
+      "output": {
+        "message_id": "<1876@mail.gmail.com>"
+      },
+      "at": "2026-09-28T14:05:03Z"
+    },
+    {
+      "option": "m2",
+      "action": "send",
+      "connection": "con_9k1p",
+      "connection_title": "Gmail (Sling)",
+      "operation": "reply_send",
+      "operation_label": "Send a reply",
+      "recipients": [
+        "bruno@example.com"
+      ],
+      "status": "failed",
+      "outbox_id": "01JFQ9A2CCCCCCCCCCCCCCCCCC",
+      "error": "Gmail returned 500",
+      "at": "2026-09-28T14:05:03Z"
+    }
+  ]
+}
+```
+
+Continue the task with these answers.
