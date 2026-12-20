@@ -97,6 +97,24 @@ func (c *APIClient) Delete(path string) error {
 	return c.doJSON("DELETE", path, nil, nil)
 }
 
+// GetDownload performs GET for a route that answers a file or JSON. It returns the headers with the body bytes: the content type tells which one it is.
+func (c *APIClient) GetDownload(path string) (http.Header, []byte, error) {
+	req, err := c.newRequest(context.Background(), "GET", path, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := c.httpFor("GET", path).Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 400 {
+		return nil, nil, &StatusError{Method: "GET", Path: path, Status: resp.Status, Code: resp.StatusCode, Body: raw}
+	}
+	return resp.Header, raw, nil
+}
+
 // GetRaw performs GET and returns the response body bytes (any content-type).
 func (c *APIClient) GetRaw(path string) ([]byte, error) {
 	req, err := c.newRequest(context.Background(), "GET", path, nil)
@@ -735,7 +753,7 @@ func shareHTTPPath(method, path string) bool {
 	return false
 }
 
-// artifactSaveHTTPPath reports a call that saves an artifact: POST /v1/artifacts, POST /v1/artifacts/{id}/edit, and POST /v1/artifacts/{id}/fill.
+// artifactSaveHTTPPath reports a call that saves an artifact: POST /v1/artifacts, POST /v1/artifacts/{id}/edit, POST /v1/artifacts/{id}/fill, and the restore of an app, POST /v1/apps/{id}/restore.
 // The save of an app installs its Python part and runs its check before it answers. The CLI cannot know that a save is an app, so each save waits.
 func artifactSaveHTTPPath(method, path string) bool {
 	if i := strings.IndexByte(path, '?'); i >= 0 {
@@ -743,6 +761,10 @@ func artifactSaveHTTPPath(method, path string) bool {
 	}
 	if !strings.EqualFold(method, "POST") {
 		return false
+	}
+	// A restore of an app is a save: its install and its check run before the answer.
+	if strings.HasPrefix(path, "/v1/apps/") && strings.HasSuffix(path, "/restore") {
+		return true
 	}
 	return path == "/v1/artifacts" || (strings.HasPrefix(path, "/v1/artifacts/") && (strings.HasSuffix(path, "/edit") || strings.HasSuffix(path, "/fill")))
 }

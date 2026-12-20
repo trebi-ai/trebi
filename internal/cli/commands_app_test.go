@@ -2,11 +2,18 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/urfave/cli/v3"
 
 	"github.com/trebi-ai/trebi/internal/apps"
 )
@@ -155,6 +162,210 @@ func TestAppCheckCommand(t *testing.T) {
 	}
 }
 
+// appServer is a stand-in for the daemon in the tests of the trebi app commands. It records each request, and answers the view of one app by the route. With a refusal, each request that writes answers 403 with that message.
+type appServer struct {
+	*httptest.Server
+	view     apps.View
+	network  apps.NetworkView
+	refusing string
+
+	mu       sync.Mutex
+	requests []string // the method and the path with its query, then the body
+}
+
+// take lists the requests that the stand-in got since its last answer: the method and the path with its query, each with the body.
+func (s *appServer) take() [][2]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([][2]string, 0, len(s.requests)/2)
+	for i := 0; i+1 < len(s.requests); i += 2 {
+		out = append(out, [2]string{s.requests[i], s.requests[i+1]})
+	}
+	s.requests = nil
+	return out
+}
+
+// refuse makes each request that writes answer 403 with the message.
+func (s *appServer) refuse(msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refusing = msg
+}
+
+func TestAppCommandNames(t *testing.T) {
+	var app *cli.Command
+	for _, c := range NewApp(Options{}).Commands {
+		if c.Name == "app" {
+			app = c
+			break
+		}
+	}
+	if app == nil {
+		t.Fatal("no app command")
+	}
+	seen := map[string]bool{}
+	for _, c := range app.Commands {
+		for _, name := range append([]string{c.Name}, c.Aliases...) {
+			if seen[name] {
+				t.Fatalf("two app subcommands share the name %q", name)
+			}
+			seen[name] = true
+		}
+	}
+	for _, name := range []string{"check", "ls", "show", "start", "stop", "restart", "logs", "data", "network", "restore", "activity"} {
+		if !seen[name] {
+			t.Errorf("the app group has no command %q", name)
+		}
+	}
+}
+
+// TestAppCommandsRequests proves the request of each command of the trebi app group, and what each prints.
+func TestAppCommandsRequests(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	// sent runs the command, and proves that the stand-in got the request.
+	sent := func(t *testing.T, want [2]string, args ...string) string {
+		t.Helper()
+		out, err := runCLI(t, client, args...)
+		if err != nil {
+			t.Fatalf("%v: %v %s", args, err, out)
+		}
+		if got := s.take(); !slices.Equal(got, [][2]string{want}) {
+			t.Fatalf("%v: the stand-in got %v, want %v", args, got, [][2]string{want})
+		}
+		return out
+	}
+	// hasText fails when one text is not in the output of a command.
+	hasText := func(t *testing.T, out string, want ...string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(out, w) {
+				t.Errorf("no %q in:\n%s", w, out)
+			}
+		}
+	}
+
+	// The list, with a page, and the view of one app.
+	hasText(t, sent(t, [2]string{"GET /v1/apps?cursor=xyz&limit=2&workspace=ws1", ""}, "app", "ls", "--workspace", "ws1", "--limit", "2", "--cursor", "xyz"),
+		"NAME", "TITLE", "LEVEL", "STATE", "ADDRESS", "designs", "Designs", "tool", "ready", "Next page: --cursor next")
+	var list struct {
+		Items      []apps.View `json:"items"`
+		NextCursor string      `json:"next_cursor"`
+	}
+	out := sent(t, [2]string{"GET /v1/apps", ""}, "app", "ls", "--json")
+	if json.Unmarshal([]byte(out), &list) != nil || len(list.Items) != 1 || list.NextCursor != "next" {
+		t.Fatalf("app ls --json: %s", out)
+	}
+	hasText(t, sent(t, [2]string{"GET /v1/apps/designs?workspace=ws1", ""}, "app", "show", "designs", "-w", "ws1"),
+		"designs  Designs  tool  ready", "id: art_1", "workspace: ws1", "version: 4", "owner: assistant:", "address: ", "tool: designs: Make a design", "skill: skill/")
+	var view apps.View
+	out = sent(t, [2]string{"GET /v1/apps/art_1", ""}, "app", "show", "art_1", "--json")
+	if json.Unmarshal([]byte(out), &view) != nil || view.ID != "art_1" || view.Level != apps.LevelTool {
+		t.Fatalf("app show --json: %s", out)
+	}
+	// The name of the view of the private network reaches no app.
+	if out, err := runCLI(t, client, "app", "show", "network"); err == nil || !strings.Contains(err.Error(), "reachable only by the id") {
+		t.Fatalf("app show network: %v %s", err, out)
+	}
+	// The name needs a workspace: with none, the daemon asks for it.
+	for _, args := range [][]string{{"app", "show"}, {"app", "start"}, {"app", "restore", "designs"}} {
+		if _, err := runCLI(t, client, args...); err == nil || !strings.Contains(err.Error(), "usage: trebi app") {
+			t.Errorf("%v: want the usage, got %v", args, err)
+		}
+	}
+
+	// The three controls.
+	for _, verb := range []string{"start", "stop", "restart"} {
+		hasText(t, sent(t, [2]string{"POST /v1/apps/designs/" + verb, ""}, "app", verb, "designs"), verb+" designs: ready")
+	}
+	out = sent(t, [2]string{"POST /v1/apps/designs/stop", ""}, "app", "stop", "designs", "--json")
+	if json.Unmarshal([]byte(out), &view) != nil || view.Name != "designs" {
+		t.Fatalf("app stop --json: %s", out)
+	}
+
+	// The log: each line is one row of the log.
+	hasText(t, sent(t, [2]string{"GET /v1/apps/designs/logs?lines=5", ""}, "app", "logs", "designs", "--lines", "5"), `"line":"one"`, `"line":"two"`)
+	out = sent(t, [2]string{"GET /v1/apps/designs/logs?lines=200", ""}, "app", "logs", "designs", "--json")
+	var lines struct {
+		Lines []string `json:"lines"`
+	}
+	if json.Unmarshal([]byte(out), &lines) != nil || len(lines.Lines) != 2 {
+		t.Fatalf("app logs --json: %s", out)
+	}
+
+	// The data folder: a folder lists its entries, and a file is written.
+	hasText(t, sent(t, [2]string{"GET /v1/apps/designs/data", ""}, "app", "data", "designs"), "PATH", "KIND", "SIZE", "MODIFIED", "app.db", "file", "6")
+	var folder struct {
+		Items []apps.DataEntry `json:"items"`
+	}
+	out = sent(t, [2]string{"GET /v1/apps/designs/data?path=designs%2F", ""}, "app", "data", "designs", "designs/", "--json")
+	if json.Unmarshal([]byte(out), &folder) != nil || len(folder.Items) != 1 || folder.Items[0].Path != "app.db" || folder.Items[0].Dir || folder.Items[0].SizeBytes != 6 {
+		t.Fatalf("app data --json: %s", out)
+	}
+	file := filepath.Join(t.TempDir(), "a.png")
+	sent(t, [2]string{"GET /v1/apps/designs/data?path=designs%2Fa.png", ""}, "app", "data", "designs", "designs/a.png", "--out", file)
+	if raw, err := os.ReadFile(file); err != nil || string(raw) != "png-bytes" {
+		t.Fatalf("the file of --out: %q %v", raw, err)
+	}
+	if out = sent(t, [2]string{"GET /v1/apps/designs/data?path=designs%2Fa.png", ""}, "app", "data", "designs", "designs/a.png"); out != "png-bytes" {
+		t.Fatalf("app data of a file: %q", out)
+	}
+
+	// The private network: with no flag it shows the state. The flags set the mode.
+	hasText(t, sent(t, [2]string{"GET /v1/apps/network", ""}, "app", "network"),
+		"private network: on (mode tailnet)", "apps on the network: https://mini.tail1234.ts.net/apps/", "apps on this machine: http://127.0.0.1:7435/apps/")
+	var net apps.NetworkView
+	out = sent(t, [2]string{"PUT /v1/apps/network", `{"mode":"tailnet"}`}, "app", "network", "--on", "--json")
+	if json.Unmarshal([]byte(out), &net) != nil || net.State != apps.NetworkOn || net.Address == "" {
+		t.Fatalf("app network --on --json: %s", out)
+	}
+	sent(t, [2]string{"PUT /v1/apps/network", `{"mode":"off"}`}, "app", "network", "--off")
+	if _, err := runCLI(t, client, "app", "network", "--on", "--off"); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("app network --on --off: %v", err)
+	}
+	// A failed network shows its cause.
+	s.network = apps.NetworkView{Mode: "tailnet", Listen: "127.0.0.1:7435", State: apps.NetworkFailed, Error: "tailscale is not on this machine"}
+	hasText(t, sent(t, [2]string{"GET /v1/apps/network", ""}, "app", "network"), "private network: failed (mode tailnet)", "error: tailscale is not on this machine")
+
+	// The way back to a version.
+	if out := sent(t, [2]string{"POST /v1/apps/designs/restore", `{"version":1}`}, "app", "restore", "designs", "1"); strings.TrimSpace(out) != "designs: version 5 has the files of version 1" {
+		t.Fatalf("app restore: %q", out)
+	}
+	for _, args := range [][]string{{"app", "restore", "designs", "x"}, {"app", "restore", "designs", "0"}} {
+		if _, err := runCLI(t, client, args...); err == nil || !strings.Contains(err.Error(), "must be a number from 1") {
+			t.Errorf("%v: want a bad version, got %v", args, err)
+		}
+	}
+
+	// The activity.
+	hasText(t, sent(t, [2]string{"GET /v1/apps/designs/activity?limit=5", ""}, "app", "activity", "designs", "--limit", "5"), "TIME", "KIND", "ACTOR", "TEXT", "opened", "owner", "Opened the app")
+	sent(t, [2]string{"GET /v1/apps/designs/activity?before=2026-12-19T10%3A00%3A00Z&limit=5", ""}, "app", "activity", "designs", "--limit", "5", "--before", "2026-12-19T10:00:00Z", "--json")
+
+	// A 403 of the server prints its message: a run cannot start or stop an app.
+	s.refuse("a run cannot start or stop an app; ask the user to do it")
+	if out, err := runCLI(t, client, "app", "start", "designs"); err == nil || !strings.Contains(err.Error()+out, "a run cannot start or stop an app; ask the user to do it") {
+		t.Fatalf("a refused start: %v %s", err, out)
+	}
+}
+
+// TestAppSaveHTTPPath proves that a restore waits as long as a save: the install of the app runs before the answer.
+func TestAppSaveHTTPPath(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		method, path string
+		want         bool
+	}{
+		{"POST", "/v1/apps/art_1/restore", true},
+		{"POST", "/v1/apps/art_1/restore?workspace=ws1", true},
+		{"POST", "/v1/apps/art_1/start", false},
+		{"GET", "/v1/apps/art_1/restore", false},
+	} {
+		if got := artifactSaveHTTPPath(c.method, c.path); got != c.want {
+			t.Errorf("%s %s: %v, want %v", c.method, c.path, got, c.want)
+		}
+	}
+}
+
 // writeAppCheckBundle writes a bundle that passes the check to a folder named shop. The fake uv is in the bin folder of the toolbed home of the test. It gives the folder of the bundle and the file of the calls of the fake.
 func writeAppCheckBundle(t *testing.T) (dir, calls string) {
 	t.Helper()
@@ -209,4 +420,61 @@ func assertAppCheckCalls(t *testing.T, callsFile, dir string, want []string) {
 	if got = got[max(0, len(got)-len(want)):]; !slices.Equal(got, want) {
 		t.Errorf("the calls of uv are %v, want %v", got, want)
 	}
+}
+
+func newAppServer(t *testing.T) *appServer {
+	t.Helper()
+	s := &appServer{view: apps.View{ID: "art_1", Workspace: "ws1", Name: "designs", Title: "Designs", Level: apps.LevelTool,
+		OwnerKind: "assistant", State: apps.StateReady, Access: apps.AccessLocal, Tools: []apps.Tool{{Name: "designs", Script: "designs", Description: "Make a design"}},
+		Agents: []apps.AgentRef{}, Skill: "skill/", Version: 4, Revision: 3},
+		network: apps.NetworkView{Mode: "tailnet", Listen: "127.0.0.1:7435", Address: "https://mini.tail1234.ts.net/apps/", State: apps.NetworkOn}}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		s.mu.Lock()
+		s.requests = append(s.requests, r.Method+" "+r.URL.RequestURI(), strings.TrimSpace(string(raw)))
+		refusing := s.refusing
+		s.mu.Unlock()
+		h := w.Header()
+		if refusing != "" && r.Method != http.MethodGet {
+			h.Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprintf(w, `{"error":{"code":"forbidden","message":%q}}`, refusing)
+			return
+		}
+		answer := func(v any) {
+			h.Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(v)
+		}
+		view := s.view
+		if strings.HasSuffix(r.URL.Path, "/restore") {
+			view.Version = 5
+		}
+		switch {
+		case r.URL.Path == "/v1/apps":
+			answer(map[string]any{"items": []apps.View{view}, "next_cursor": "next"})
+		case r.URL.Path == "/v1/apps/network":
+			answer(s.network)
+		case strings.HasPrefix(r.URL.Path, "/v1/apps/"):
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/logs"):
+				answer(map[string]any{"lines": []string{`{"t":"2026-12-19T10:00:00Z","stream":"stdout","line":"one"}`, `{"t":"2026-12-19T10:00:01Z","stream":"stderr","line":"two"}`}})
+			case strings.HasSuffix(r.URL.Path, "/data"):
+				if p := r.URL.Query().Get("path"); p == "" || strings.HasSuffix(p, "/") {
+					answer(map[string]any{"items": []apps.DataEntry{{Path: "app.db", SizeBytes: 6, ModifiedAt: view.UpdatedAt}}})
+					return
+				}
+				h.Set("Content-Type", "image/png")
+				h.Set("Content-Disposition", `attachment; filename="a.png"`)
+				_, _ = w.Write([]byte("png-bytes"))
+			case strings.HasSuffix(r.URL.Path, "/activity"):
+				answer(map[string]any{"items": []apps.Activity{{Kind: apps.ActivityOpened, Actor: "owner", Text: "Opened the app"}}})
+			default:
+				answer(view)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
 }
