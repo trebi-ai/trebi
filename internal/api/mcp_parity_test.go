@@ -68,7 +68,7 @@ func TestAlertActionsReachCatalog(t *testing.T) {
 	}
 	mux := mcpTestMux()
 	for _, kind := range []alerts.Kind{alerts.KindJobStalled, alerts.KindRunStuck, alerts.KindSkipBlocked, alerts.KindRequestReminder, alerts.KindSendHeld, alerts.KindArtifactAccess, alerts.KindAppApproval,
-		alerts.KindToolNeeded, alerts.KindToolChanged, alerts.KindToolsFound} {
+		alerts.KindToolNeeded, alerts.KindToolChanged} {
 		opts := alerts.RaiseOpts{Kind: kind, WorkspaceID: "ws", JobID: "job_1", RunID: "01ABC", RequestID: "req_1"}
 		switch kind {
 		case alerts.KindSendHeld:
@@ -81,8 +81,6 @@ func TestAlertActionsReachCatalog(t *testing.T) {
 			opts.Subject = "tool/ask/tas_1/ffmpeg"
 		case alerts.KindToolChanged:
 			opts.Subject = "tool/changed/himalaya 1.2.0→3.0.0"
-		case alerts.KindToolsFound:
-			opts.Subject = "tool/found/9"
 		}
 		id, err := svc.Raise(t.Context(), opts)
 		if err != nil {

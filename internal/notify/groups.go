@@ -82,7 +82,6 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 		plainKind("skill_created", "An agent makes a new skill"),
 		lockedKind("send_held", "A message to a new person waits for you"),
 		lockedKind("tool_needed", "A job needs a tool"),
-		plainKind("tools_found", "Trebi finds the tools that your runs use"),
 	}},
 	{GroupHealth, "Health", "A connection or an AI login stops working, or a setting is broken.", []KindSpec{
 		plainKind("auth_missing", "An AI app needs a login"),
@@ -188,7 +187,7 @@ func Presets() []Preset {
 		{"matters", "Only what matters", Levels{
 			Inbox: []string{
 				"usage_warning", "harness_paused", "harness_backup", "connector_update_available",
-				"connector_subscription_action", "tool_changed", "skill_created", "tools_found", "agent_proposal",
+				"connector_subscription_action", "tool_changed", "skill_created", "agent_proposal",
 			},
 			Off: []string{"pause_ended"},
 		}},

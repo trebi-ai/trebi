@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 117
+const SchemaVersion = 118
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -592,6 +592,10 @@ func migrations() []string {
 			PRIMARY KEY (inbox_id, workspace_id, person)
 		);
 		CREATE INDEX inbox_people_person ON inbox_people (workspace_id, person);`,
+		// 118: the standing view of the tools that runs use replaces the one-time tools_found item. USED 30D of a skill comes from run_resources, so the column of the index goes.
+		`DELETE FROM inbox_items WHERE alert_kind = 'tools_found';
+		DELETE FROM system_flags WHERE key = 'toolbed.seeded';
+		ALTER TABLE skill_index DROP COLUMN used_30d;`,
 	}
 }
 

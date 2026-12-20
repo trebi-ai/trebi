@@ -123,9 +123,6 @@ const (
 	KindToolNeeded Kind = "tool_needed"
 	// KindToolChanged is a tool on this machine that differs from the lock.
 	KindToolChanged Kind = "tool_changed"
-	// KindToolsFound is the tools that past runs used, before the strict
-	// PATH turns on.
-	KindToolsFound Kind = "tools_found"
 	// KindDoctor is a setup check item. The doctor sync writes it, so it has
 	// no registry row and Raise refuses it.
 	KindDoctor Kind = "doctor"
@@ -204,18 +201,13 @@ const (
 	ActionToolCheck   = "tool_check"
 	ActionToolPin     = "tool_pin"
 	ActionToolKeep    = "tool_keep"
-	ActionToolImport  = "tool_import"
 )
 
 // Subjects of the tool kinds.
 const (
 	ToolAskSubject     = "tool/ask/"
 	ToolChangedSubject = "tool/changed/"
-	ToolsFoundSubject  = "tool/found/"
 )
-
-// ToolsFoundPage is the UI page that lists the found tools with a checkbox each.
-const ToolsFoundPage = "/settings/tools?found=1"
 
 // Delivery states of an inbox item. Empty means no delivery ran.
 const (
@@ -299,9 +291,6 @@ type RaiseOpts struct {
 	PauseID string
 	// Actions replace the default actions of the kind.
 	Actions []InboxAction
-	// Tools are the found tools of a tools_found item. "Add all" adds only
-	// these. Empty adds all that past runs used.
-	Tools []string
 	// For is who the caller names for the item. The zero value gives the
 	// item to the admins.
 	For For
@@ -1245,9 +1234,6 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindToolChanged: {
 			Kind: KindToolChanged, Severity: SeverityAttention, InboxKind: InboxHealth, DismissCooldown: true,
 		},
-		KindToolsFound: {
-			Kind: KindToolsFound, Severity: SeverityAttention, InboxKind: InboxApproval,
-		},
 	}
 }
 
@@ -1463,8 +1449,6 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return "This job needs " + cmp.Or(toolOfAsk(o.Subject), "a tool")
 	case KindToolChanged:
 		return cmp.Or(toolOfChange(o.Subject).tool, "A tool") + " changed on this machine"
-	case KindToolsFound:
-		return "Trebi found " + cmp.Or(strings.TrimPrefix(o.Subject, ToolsFoundSubject), "some") + " tools that your jobs use. Add them?"
 	}
 	return string(o.Kind)
 }
@@ -1555,17 +1539,6 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 		return ToolAskActions(o.Subject, ToolAskUndeclared)
 	case KindToolChanged:
 		return toolChangedActions(o.Subject)
-	case KindToolsFound:
-		add, _ := json.Marshal(struct {
-			From      []string `json:"from"`
-			UsedSince string   `json:"used_since"`
-			Select    []string `json:"select,omitempty"`
-		}{[]string{"runs"}, "30d", o.Tools})
-		return []InboxAction{
-			{Kind: ActionReview, Route: ToolsFoundPage, Label: "Review", Default: true},
-			{Kind: ActionToolImport, Route: "/v1/tools/import", Label: "Add all", Body: add},
-			{Kind: ActionToolDismiss, Route: "/v1/inbox/apply", Label: "Not now", Body: json.RawMessage(`{"op":"archive","ids":["` + id + `"]}`)},
-		}
 	case KindAgentProposal:
 		if o.Subject == "" {
 			return []InboxAction{}

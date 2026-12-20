@@ -501,6 +501,7 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "skill.deleted", Bus: true, Log: true},
 		{Name: "skill.moved", Bus: true, Log: true},
 		{Name: "skill.builtin_failed", Bus: false, Log: true},
+		{Name: "skill.usage_failed", Bus: false, Log: true},
 		// secrets/config
 		{Name: "secret.updated", Bus: true, Log: true},
 		{Name: "secret.deleted", Bus: true, Log: true},

@@ -1642,3 +1642,70 @@ func TestMigration117(t *testing.T) {
 		t.Fatalf("Fritz in ws_1: %d (err %v), want 1", n, err)
 	}
 }
+
+// TestMigration118 proves the end of the one-time tools_found item: the
+// item and the seed flag are gone after the step, and the index of the
+// skills has no used_30d column.
+func TestMigration118(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range migrations() {
+		if baseVersion+1+i >= 118 {
+			break
+		}
+		if err := applyStep(d, baseVersion+1+i, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO inbox_items (id, kind, alert_kind, subject, title, created_at, updated_at)
+		VALUES ('inb_found', 'approval', 'tools_found', 'tool/found/9', 'Trebi found 9 tools', 't', 't'),
+		('inb_other', 'health', 'tool_changed', 'tool/changed/jq', 'jq changed', 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO system_flags (key, value) VALUES ('toolbed.seeded', '1'), ('other', '1')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE skill_index SET used_30d = 3`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var found, other int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM inbox_items WHERE alert_kind = 'tools_found'`).Scan(&found); err != nil || found != 0 {
+		t.Fatalf("tools_found items after the step: %d (err %v), want 0", found, err)
+	}
+	if err := s.DB().QueryRow(`SELECT count(*) FROM inbox_items WHERE id = 'inb_other'`).Scan(&other); err != nil || other != 1 {
+		t.Fatalf("the other item after the step: %d (err %v), want 1", other, err)
+	}
+	var seeded, kept int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM system_flags WHERE key = 'toolbed.seeded'`).Scan(&seeded); err != nil || seeded != 0 {
+		t.Fatalf("the seed flag after the step: %d (err %v), want 0", seeded, err)
+	}
+	if err := s.DB().QueryRow(`SELECT count(*) FROM system_flags WHERE key = 'other'`).Scan(&kept); err != nil || kept != 1 {
+		t.Fatalf("the other flag after the step: %d (err %v), want 1", kept, err)
+	}
+	var cols int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM pragma_table_info('skill_index') WHERE name = 'used_30d'`).Scan(&cols); err != nil || cols != 0 {
+		t.Fatalf("used_30d of skill_index after the step: %d (err %v), want 0", cols, err)
+	}
+	if _, err := s.DB().Exec(`INSERT INTO skill_index (ref, name, scope, owner_id, provenance, path, hash, updated_at, status)
+		VALUES ('global/acme', 'acme', 'global', '', 'user', '/s/acme', 'h', 't', 'active')`); err != nil {
+		t.Fatalf("insert a skill with no used_30d: %v", err)
+	}
+}
