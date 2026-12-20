@@ -4,10 +4,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
@@ -16,6 +18,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/journal"
 	"github.com/trebi-ai/trebi/internal/questions"
 	"github.com/trebi-ai/trebi/internal/routing"
 	"github.com/trebi-ai/trebi/internal/routing/routingtest"
@@ -970,5 +973,83 @@ func TestWakeOpenQuestions(t *testing.T) {
 	got = wake("evt-3", "lf", lf, "lf-2", "it was the rent", map[string]string{"reply_to": "wa1"})
 	if want := "[trebi] This message quotes question " + q.ID + " (ops: What was the $276 for?). If it answers it, run `trebi question answer " + q.ID; !strings.Contains(got, want) {
 		t.Fatalf("wake lacks the quote line %q:\n%s", want, got)
+	}
+}
+
+// TestQuestionItemNamesPerson: with the services of the daemon, a question
+// is an Inbox item of the person it names, or of the people of its chat. An
+// answer closes the item.
+func TestQuestionItemNamesPerson(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	cp := daemon.New(st, daemon.Options{})
+	ctx := context.Background()
+	// The assistant asks, so the question needs no job of the index.
+	ws, err := cp.Workspaces.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "people-ws", People: []audience.Person{
+		{Name: "Fritz", IDs: []string{"fritz@example.com"}, Role: audience.RoleAdmin},
+		{Name: "Emma", IDs: []string{"emma@example.com", "chat:22@lid"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := audience.Place{Instance: "con_wa", Room: "g1"}
+	aud, err := cp.Audience.Stamp(ctx, room, []audience.Member{audience.ChannelMember("chat", "22@lid")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := func(text, to string) questions.Question {
+		t.Helper()
+		q, err := cp.Questions.Ask(ctx, questions.AskInput{WorkspaceID: ws.ID, OwnerID: ws.ID, Place: room, AudienceID: aud, Text: text, To: to})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	named := ask("What was the $276 for?", "emma")
+	thread := ask("Which card?", "")
+	if named.To != "Emma" || thread.To != "" {
+		t.Fatalf("to %q and %q, want Emma and nobody", named.To, thread.To)
+	}
+	cp.Alerts.Consume(ctx)
+	page, err := cp.Alerts.List(ctx, alerts.ListOpts{})
+	if err != nil || len(page.Items) != 2 {
+		t.Fatalf("items %+v, %v; want one item per question", page.Items, err)
+	}
+	emma := []alerts.ItemPerson{{Name: "Emma", Role: audience.RoleMember}}
+	for _, it := range page.Items {
+		var want string
+		switch it.Subject {
+		case "question/" + named.ID:
+			want = "What was the $276 for?"
+		case "question/" + thread.ID:
+			want = "Which card?"
+		default:
+			t.Fatalf("item of an unknown subject %+v", it)
+		}
+		if it.Kind != alerts.InboxRequest || it.AlertKind != "question" || it.Workspace != ws.ID || it.Title != want {
+			t.Fatalf("item = %+v, want the question %q", it, want)
+		}
+		if !slices.Equal(it.People, emma) {
+			t.Fatalf("people of %s = %+v, want Emma: the question names her, or she is in the chat", it.Subject, it.People)
+		}
+	}
+	// The answer closes the item of that question only.
+	if _, err := cp.Questions.Answer(ctx, named.ID, journal.ReadScope{}, questions.CloseInput{Text: "Rent"}); err != nil {
+		t.Fatal(err)
+	}
+	cp.Alerts.Consume(ctx)
+	done, err := cp.Alerts.List(ctx, alerts.ListOpts{InboxFilter: alerts.InboxFilter{View: alerts.ViewDone}})
+	if err != nil || len(done.Items) != 1 || done.Items[0].Subject != "question/"+named.ID || done.Items[0].DoneBy != alerts.DoneBySystem {
+		t.Fatalf("done items %+v, %v; want the answered question, closed by the system", done.Items, err)
+	}
+	if open, err := cp.Alerts.List(ctx, alerts.ListOpts{}); err != nil || len(open.Items) != 1 || open.Items[0].Subject != "question/"+thread.ID {
+		t.Fatalf("open items %+v, %v; want the question that names nobody", open.Items, err)
 	}
 }
