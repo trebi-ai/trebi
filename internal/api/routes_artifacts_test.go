@@ -1515,7 +1515,8 @@ func TestArtifactChatRelated(t *testing.T) {
 		t.Fatal(err)
 	}
 	agentID := indexedJobID(t, e.st, wsID, "research")
-	rs := runs.New(e.st, nil, nil)
+	// The ask goes through the runs service of the server, so the bound is set on that service.
+	rs := e.api.Runs()
 	rs.SetRelatedTimeout(waittest.D(5 * time.Second))
 	live, err := rs.Create(ctx, runs.CreateOpts{
 		WorkspaceID: wsID, JobID: agentID, JobName: "research", Kind: runs.KindAgent, Harness: "fake", ConversationKey: key, ConversationID: convID,

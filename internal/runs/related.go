@@ -118,7 +118,8 @@ func (s *Service) SetRelatedConfig(v config.RelatedValues) { s.relConfig = v }
 
 // SetRelatedTimeout sets the time bound of the related-now match. A match
 // that takes longer is skipped. Tests on a loaded runner give a longer bound.
-func (s *Service) SetRelatedTimeout(d time.Duration) { s.relTimeout = d }
+// A set during a launch is safe: the next match reads the new bound.
+func (s *Service) SetRelatedTimeout(d time.Duration) { s.relTimeout.Store(int64(d)) }
 
 // relatedReq is the input of one related-now match.
 type relatedReq struct {
@@ -205,7 +206,7 @@ func (s *Service) related(ctx context.Context, rq relatedReq) Related {
 		return Related{Skipped: "off"}
 	}
 	start := time.Now()
-	tctx, cancel := context.WithTimeout(ctx, s.relTimeout)
+	tctx, cancel := context.WithTimeout(ctx, time.Duration(s.relTimeout.Load()))
 	defer cancel()
 	r, err := s.hot(tctx, rq, cfg)
 	if err != nil {

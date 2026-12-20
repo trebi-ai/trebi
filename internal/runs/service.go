@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -244,7 +245,9 @@ type Service struct {
 	qs         questionSource    // nil: a job prompt has no questions block
 	relSwitch  RelatedSwitch     // nil: each owner is on
 	relConfig  config.RelatedValues
-	relTimeout time.Duration
+	// relTimeout is the time bound of the related-now match, in
+	// nanoseconds. It is atomic: a test sets it on a live service.
+	relTimeout atomic.Int64
 
 	// redactors hide the secret values of each run in its output. A set
 	// outlives its turn by redactGrace, so a late transcript read stays clean.
@@ -338,8 +341,8 @@ func New(st *store.Store, composer WakeComposer, fs *files.Service) *Service {
 		composer:     composer,
 		usage:        harness.NewUsageStore(st),
 		relConfig:    config.RelatedDefaults{}.Resolved(),
-		relTimeout:   relatedTimeout,
 	}
+	s.relTimeout.Store(int64(relatedTimeout))
 	s.panes = visor.NewPanes(s.SessionHost)
 	return s
 }

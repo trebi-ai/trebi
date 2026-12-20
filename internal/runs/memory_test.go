@@ -22,6 +22,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/state"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -536,7 +537,7 @@ func TestMemoryResumeSkipsPrefix(t *testing.T) {
 // It returns the service, its store, and the root.
 func memoryFixture(t *testing.T) (*runs.Service, *store.Store, string) {
 	t.Helper()
-	st, err := store.OpenPath(filepath.Join(t.TempDir(), "r.db"))
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "r.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

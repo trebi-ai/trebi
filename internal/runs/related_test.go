@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -286,6 +288,43 @@ func TestRelatedTimeout(t *testing.T) {
 	}
 	if evs := relatedEvents(t, f.svc, run.ID); len(evs) != 1 || evs[0].Skipped != "timeout" {
 		t.Fatalf("events %+v", evs)
+	}
+}
+
+// TestSetRelatedTimeoutLive: a set of the time bound while launches run
+// gives no race report under -race. Each launch still runs its match: it
+// finds its lines or skips with a timeout.
+func TestSetRelatedTimeoutLive(t *testing.T) {
+	f := relatedFixture(t)
+	f.add(t, journal.Entry{OwnerID: "agt_ellis", Kind: journal.KindBooked, AudienceID: f.household, Text: "Serra Verde train booked"})
+	stop := make(chan struct{})
+	var setters sync.WaitGroup
+	setters.Add(1)
+	go func() {
+		defer setters.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if i%2 == 0 {
+				f.svc.SetRelatedTimeout(waittest.D(5 * time.Second))
+			} else {
+				f.svc.SetRelatedTimeout(time.Nanosecond)
+			}
+			runtime.Gosched()
+		}
+	}()
+	defer func() {
+		close(stop)
+		setters.Wait()
+	}()
+	for range 5 {
+		run, _ := f.launch(t, runs.LaunchOpts{Hot: &runs.HotInput{Text: "serra verde"}})
+		if evs := relatedEvents(t, f.svc, run.ID); len(evs) != 1 || (evs[0].Skipped != "" && evs[0].Skipped != "timeout") {
+			t.Fatalf("events %+v", evs)
+		}
 	}
 }
 
