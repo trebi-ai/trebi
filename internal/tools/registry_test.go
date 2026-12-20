@@ -175,9 +175,14 @@ func TestRegistryToolPayloadSize(t *testing.T) {
 			t.Fatal(err)
 		}
 		total += len(b) + len(def.Name) + len(def.Description)
+		// The enum holds the actions. A description that repeats them doubles the list.
+		if strings.Contains(def.Description, "Actions:") {
+			t.Errorf("tool %q: its description lists the actions", def.Name)
+		}
 	}
 	t.Logf("catalog tool payload: %d tools, %d bytes", len(defs), total)
-	// 21 KiB since the instruction actions of the tool catalog; 20 KiB left 72 bytes.
+	// 21 KiB since the instruction actions of the tool catalog. On 2026-12-20 the descriptions
+	// stopped repeating the actions: the payload went from 21,251 bytes to 15,818 bytes.
 	if total > 21*1024 {
 		t.Fatalf("catalog tool payload %d bytes; MCP budget is 21 KiB", total)
 	}

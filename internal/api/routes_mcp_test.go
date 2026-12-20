@@ -34,6 +34,10 @@ func TestMCPToolsList(t *testing.T) {
 			t.Fatal(err)
 		}
 		total += len(b)
+		// The enum holds the actions. A description that repeats them doubles the list.
+		if strings.Contains(tool.Description, "Actions:") {
+			t.Errorf("tool %q: its description lists the actions", tool.Name)
+		}
 		schema, _ := tool.InputSchema.(map[string]any)
 		props, _ := schema["properties"].(map[string]any)
 		action, _ := props["action"].(map[string]any)
@@ -52,7 +56,7 @@ func TestMCPToolsList(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("tools = %v; want %v", got, want)
 	}
-	// 34 tools fit the budget on 2026-12-19, with the app tool.
+	// On 2026-12-20 the descriptions stopped repeating the actions: 34 tools went from 27,068 bytes to 21,720 bytes.
 	if total > 27*1024 { // 27 KiB, up from 26: the app tool needs about 700 bytes, and fewer than 250 were left
 		t.Fatalf("serialized tool definitions are %d bytes; budget is %d", total, 27*1024)
 	}

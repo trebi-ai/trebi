@@ -60,8 +60,10 @@ type ToolDef struct {
 }
 
 // Tools lists one definition per catalog tool. Native omits denied actions
-// from the enum. Measured 2026-12-19: 34 tools serialize to about 20.7 KiB,
-// under the 21 KiB MCP budget; native adds six workspace tools on top.
+// from the enum. The enum holds the list of the actions, so a description
+// only points at the "docs" action. Measured 2026-12-20: 34 tools serialize
+// to about 15.5 KiB, under the 21 KiB MCP budget; native adds six
+// workspace tools on top.
 func (r *Registry) Tools() []ToolDef {
 	names := make([]string, 0, len(r.catalog))
 	for tool := range r.catalog {
@@ -90,7 +92,7 @@ func (r *Registry) toolDef(tool string) ToolDef {
 	names = append(names, "docs")
 	return ToolDef{
 		Name:        tool,
-		Description: fmt.Sprintf("Trebi %s operations. Actions: %s. Call %q for input fields.", tool, strings.Join(names, ", "), "docs"),
+		Description: fmt.Sprintf("Trebi %s operations. Call %q for the input fields of an action.", tool, "docs"),
 		Actions:     names,
 		Destructive: destructive,
 		Schema: map[string]any{
@@ -99,11 +101,11 @@ func (r *Registry) toolDef(tool string) ToolDef {
 				"action": map[string]any{
 					"type":        "string",
 					"enum":        names,
-					"description": "Operation to run. 'docs' gives the input fields.",
+					"description": "'docs' lists the input fields.",
 				},
 				"input": map[string]any{
 					"type":                 "object",
-					"description":          "Fields of the action, flat.",
+					"description":          "Fields of the action.",
 					"additionalProperties": true,
 				},
 			},
