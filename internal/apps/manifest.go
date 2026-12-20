@@ -187,11 +187,6 @@ func ParseManifest(data []byte) (Manifest, []core.FieldError) {
 // Python part to install.
 func (m Manifest) HasCode() bool { return len(m.Tools) > 0 || m.Service != nil }
 
-// skillPath is the path of the skill file in a bundle: <skill folder>/SKILL.md.
-func (m Manifest) skillPath() string {
-	return strings.TrimSuffix(cmp.Or(m.Skill, defaultSkill), "/") + "/" + skillFile
-}
-
 // WebRoot is the folder of the bundle that holds the entry, with a trailing
 // slash. It is "" when the entry is at the root of the bundle.
 func (m Manifest) WebRoot() string {
@@ -269,6 +264,11 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 	}
 	*d = Duration(v)
 	return nil
+}
+
+// skillPath is the path of the skill file in a bundle: <skill folder>/SKILL.md.
+func (m Manifest) skillPath() string {
+	return strings.TrimSuffix(cmp.Or(m.Skill, defaultSkill), "/") + "/" + skillFile
 }
 
 // noteNamed records the keys that a default would hide: skill, and

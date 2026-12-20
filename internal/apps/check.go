@@ -488,52 +488,75 @@ func skillLines(fsys fs.FS, name string, m Manifest) []string {
 	return nil
 }
 
+// nameLine is the name line of the front matter of a skill file, in parts.
+type nameLine struct {
+	i      int    // the index of the line in the file
+	head   string // the text up to the colon, with the colon
+	space  string // the text between the colon and the value
+	quote  string // the quote of the value, or empty
+	ending string // the line ending
+}
+
+// findNameLine finds the name line of the front matter of a skill file, and
+// reads its value with no quotes. ok is false when the file has no front
+// matter, no name line, or its name is not from.
+func findNameLine(lines [][]byte, from string) (nameLine, bool) {
+	if len(lines) == 0 || strings.TrimRight(string(lines[0]), "\r\n") != "---" {
+		return nameLine{}, false
+	}
+	for i := 1; i < len(lines); i++ {
+		line := string(lines[i])
+		trimmed := strings.TrimRight(line, "\r\n")
+		if trimmed == "---" || trimmed == "..." {
+			return nameLine{}, false
+		}
+		key, val, ok := strings.Cut(trimmed, ":")
+		if !ok || strings.TrimSpace(key) != "name" {
+			continue
+		}
+		val, quote := unquoteName(strings.TrimSpace(val))
+		if val != from {
+			return nameLine{}, false
+		}
+		colon := strings.Index(trimmed, ":")
+		rest := trimmed[colon+1:]
+		space := rest[:len(rest)-len(strings.TrimLeft(rest, " \t"))]
+		if space == "" {
+			space = " "
+		}
+		return nameLine{i: i, head: trimmed[:colon+1], space: space, quote: quote, ending: line[len(trimmed):]}, true
+	}
+	return nameLine{}, false
+}
+
+// unquoteName removes a pair of quotes from a name. It gives the quote, or
+// empty.
+func unquoteName(val string) (string, string) {
+	if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') && val[len(val)-1] == val[0] {
+		return val[1 : len(val)-1], string(val[0])
+	}
+	return val, ""
+}
+
 // renameSkill changes the name line of the front matter of a skill file to to.
 // It replaces the line that names from, quoted or not, and keeps every other
 // byte. It returns false when the file has no front matter or names another
 // app.
 func renameSkill(raw []byte, from, to string) ([]byte, bool) {
 	lines := bytes.SplitAfter(raw, []byte("\n"))
-	if len(lines) == 0 || strings.TrimRight(string(lines[0]), "\r\n") != "---" {
+	nl, ok := findNameLine(lines, from)
+	if !ok {
 		return raw, false
 	}
-	for i := 1; i < len(lines); i++ {
-		line := string(lines[i])
-		trimmed := strings.TrimRight(line, "\r\n")
-		ending := line[len(trimmed):]
-		if trimmed == "---" || trimmed == "..." {
-			return raw, false
-		}
-		key, val, ok := strings.Cut(trimmed, ":")
-		if !ok || strings.TrimSpace(key) != "name" {
-			continue
-		}
-		val = strings.TrimSpace(val)
-		quote := ""
-		if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') && val[len(val)-1] == val[0] {
-			quote = string(val[0])
-			val = val[1 : len(val)-1]
-		}
-		if val != from {
-			return raw, false
-		}
-		colon := strings.Index(trimmed, ":")
-		head, rest := trimmed[:colon+1], trimmed[colon+1:]
-		space := rest[:len(rest)-len(strings.TrimLeft(rest, " \t"))]
-		if space == "" {
-			space = " "
-		}
-		out := make([]byte, 0, len(raw))
-		for _, l := range lines[:i] {
-			out = append(out, l...)
-		}
-		out = append(out, head+space+quote+to+quote+ending...)
-		for _, l := range lines[i+1:] {
-			out = append(out, l...)
-		}
-		return out, true
+	out := make([]byte, 0, len(raw))
+	for _, line := range lines[:nl.i] {
+		out = append(out, line...)
 	}
-	return raw, false
+	out = append(out, nl.head+nl.space+nl.quote+to+nl.quote+nl.ending...)
+	for _, line := range lines[nl.i+1:] {
+		out = append(out, line...)
+	}
+	return out, true
 }
 
 // testLines requires a test file in tests: an app with code has a test.
