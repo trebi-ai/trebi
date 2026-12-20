@@ -368,8 +368,8 @@ func (g *Ingress) decideProposalReply(ctx context.Context, msg IngressMessage, d
 
 // decideRequestReply answers the request of one inbox item. The first line
 // picks the decision; any other reply goes to the job as a message. A mail
-// reply cannot approve a send to people: Trebi answers with the link of
-// the request.
+// reply cannot approve a send to people, and cannot pick an action of a
+// form with actions: Trebi answers with the link of the request.
 func (g *Ingress) decideRequestReply(ctx context.Context, msg IngressMessage, d RouteDecision, t *replyTarget) {
 	r, err := g.act.Request(ctx, t.requestID)
 	if err != nil {
@@ -377,7 +377,7 @@ func (g *Ingress) decideRequestReply(ctx context.Context, msg IngressMessage, d 
 		g.askReply(ctx, msg, d, t)
 		return
 	}
-	if len(r.Forms) != 1 || sendApproval(r) {
+	if len(r.Forms) != 1 || sendApproval(r) || actionForm(r) {
 		_, _ = g.act.Ask(ctx, d, msg, "", g.requestNotice(r)) // best effort notice
 		g.svc.LinkInbound(ctx, msg.ID, t.runID, "", t.inboxID)
 		return
@@ -396,15 +396,24 @@ func (g *Ingress) decideRequestReply(ctx context.Context, msg IngressMessage, d 
 }
 
 // requestNotice is the text that answers a mail reply that cannot answer
-// the request r: a send to people, or a request with more forms.
+// the request r: a send to people, a form with actions, or a request with
+// more forms.
 func (g *Ingress) requestNotice(r requests.Request) string {
-	if !sendApproval(r) {
+	var link, plain string
+	switch {
+	case sendApproval(r):
+		link, plain = "Open this link to approve the mail in Trebi: ",
+			"Open the request in Trebi to approve the mail. A mail reply cannot approve it."
+	case actionForm(r):
+		link, plain = "Open this link to pick what Trebi does with this mail: ",
+			"Open the request in Trebi to pick what Trebi does with this mail. A mail reply cannot pick the action."
+	default:
 		return fmt.Sprintf("This request has %d forms. Open the link to answer.", len(r.Forms))
 	}
-	if link := g.svc.links().RequestURL(r.RunID, r.ID); link != "" {
-		return "Open this link to approve the mail in Trebi: " + link
+	if u := g.svc.links().RequestURL(r.RunID, r.ID); u != "" {
+		return link + u
 	}
-	return "Open the request in Trebi to approve the mail. A mail reply cannot approve it."
+	return plain
 }
 
 // sendApproval reports whether r is the one-form approval of a call that
@@ -412,6 +421,12 @@ func (g *Ingress) requestNotice(r requests.Request) string {
 func sendApproval(r requests.Request) bool {
 	return len(r.Forms) == 1 && r.Source == requests.SourceOperation &&
 		r.Forms[0].Payload.Operation != nil && r.Forms[0].Payload.Operation.Sends
+}
+
+// actionForm reports whether a form of r has actions. Only the person can
+// pick an action on a Trebi screen.
+func actionForm(r requests.Request) bool {
+	return slices.ContainsFunc(r.Forms, func(f requests.Form) bool { return len(f.Payload.Actions) > 0 })
 }
 
 // formAnswer maps one mail reply to the answer of a one-form request.

@@ -196,6 +196,39 @@ func TestEmailReplyRefusesSendApproval(t *testing.T) {
 	}
 }
 
+// TestEmailReplyRefusesActionForm proves that a mail reply cannot answer a
+// form with actions: it answers nothing, and Trebi answers with the link
+// of the request, so the person picks the action in Trebi.
+func TestEmailReplyRefusesActionForm(t *testing.T) {
+	t.Parallel()
+	s := testService(openEmailStore(t))
+	s.SetPublicURL("http://mbp:7433")
+	review := requests.Form{Type: requests.TypeReview, Allow: []requests.Decision{requests.DecisionApprove, requests.DecisionEdit, requests.DecisionReject, requests.DecisionRespond},
+		Payload: requests.Payload{Draft: &requests.Draft{Text: "Hi Scott,"}, Actions: []requests.Action{{ID: "send", Label: "Send now"}}}}
+	target := &replyTarget{inboxID: "in1", alertKind: "request", requestID: "R1", runID: "run-1", isItem: true}
+	reply := func(text string) *fakeActions {
+		acts := &fakeActions{env: testRouteEnv(), request: requests.Request{ID: "R1", RunID: "run-1", Forms: []requests.Form{review}}}
+		NewIngress(s, connectors.New(s.st, nil, nil), acts, time.Minute, false).
+			applyItemReply(t.Context(), IngressMessage{ID: "m-" + text, From: "ops@example.com", Text: text}, RouteDecision{}, target)
+		return acts
+	}
+	for _, text := range []string{"approve", "send", "Later."} {
+		acts := reply(text)
+		if len(acts.answers) != 0 || len(acts.messages) != 0 {
+			t.Fatalf("%q: answers %+v messages %v", text, acts.answers, acts.messages)
+		}
+		if len(acts.asks) != 1 || acts.asks[0] != "Open this link to pick what Trebi does with this mail: http://mbp:7433/run/run-1?tab=session&request=R1" {
+			t.Fatalf("%q: asks %v", text, acts.asks)
+		}
+	}
+	// With no address of this machine, the notice names no link.
+	s.SetPublicURL("")
+	if acts := reply("approve"); len(acts.answers) != 0 || len(acts.asks) != 1 ||
+		acts.asks[0] != "Open the request in Trebi to pick what Trebi does with this mail. A mail reply cannot pick the action." {
+		t.Fatalf("no link: answers %+v asks %v", acts.answers, acts.asks)
+	}
+}
+
 // TestConversationReplyGoesToOperator sends a reply on an agent thread to
 // that agent; a refused reply raises an inbox item.
 func TestConversationReplyGoesToOperator(t *testing.T) {
