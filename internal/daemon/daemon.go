@@ -374,7 +374,8 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	})
 	ob.Register(outbox.KindEmail, em.Outbound(), emailPolicy)
 	ob.Register(outbox.KindChannel, ch, channelPolicy)
-	connectors.NewOperations(connector, r, nil, sendGate, ob).WithJournal(jr).Register(ob)
+	ops := connectors.NewOperations(connector, r, nil, sendGate, ob).WithJournal(jr)
+	ops.Register(ob)
 	cl := cloudlink.New(st).WithMail(em)
 	cloudAPI := config.DefaultCloudAPIURL
 	if cfg != nil {
@@ -402,6 +403,11 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		reqOpts = requests.Options{ExpireAfter: cfg.Requests.ExpireAfterDuration(), Retain: cfg.Requests.RetainDuration()}
 	}
 	reqSvc := requests.NewService(st, r, cl, requests.NewReportStore(home.RequestsDir()), reqOpts)
+	// The actions of a request form run through the outbox as the person. The
+	// same adapter queues the calls and settles their outcome.
+	ra := newRequestActions(ops, ob, email.NewRenderer(), reqSvc)
+	ops.WithSettler(ra)
+	reqSvc.WithActions(ra)
 	chainSvc := chains.NewService(st, ws, conv, r, reqSvc, slog.Default().With("source", "chains"))
 	reqSvc.WithDecider(requests.SourceChain, chainSvc)
 	sec.SetTrebiActions(config.SecretActionStore{})
