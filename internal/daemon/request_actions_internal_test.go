@@ -117,7 +117,8 @@ func TestRequestActionsInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.ConnectionID != s.conn.IDOf("gmail") || got.ConnectionTitle != "Gmail" || got.OperationLabel != "Send mail" ||
-		!slices.Equal(got.Recipients, []string{"ana@example.com"}) || got.Subject != "" || !got.Sends || got.Thread != "RE: Sling CLI" ||
+		!slices.Equal(got.Recipients, []string{"ana@example.com"}) || got.Subject != "" || !got.Sends || got.RecipientKind != "address" ||
+		got.Thread != "RE: Sling CLI" ||
 		got.Input["html"] != requests.HTMLPlaceholder {
 		t.Errorf("the checked call: %+v", got)
 	}

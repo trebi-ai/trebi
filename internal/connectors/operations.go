@@ -156,6 +156,7 @@ type PersonCheck struct {
 	Recipients, Outside                                 []string
 	Subject                                             string
 	Sends                                               bool
+	RecipientKind                                       manifest.RecipientKind
 }
 
 // SettledCall is the final outcome of a person call. A call that ran has
@@ -431,6 +432,9 @@ func (o *Operations) CheckPerson(ctx context.Context, c PersonCall) (PersonCheck
 	}
 	view := PersonCheck{
 		ConnectionID: r.ID, ConnectionTitle: r.Title, OperationLabel: cmp.Or(op.Label, op.Name), Sends: op.Recipient != nil,
+	}
+	if op.Recipient != nil {
+		view.RecipientKind = op.Recipient.Kind
 	}
 	p, err := op.Preview(input)
 	if err != nil {

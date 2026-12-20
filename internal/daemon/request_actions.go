@@ -71,6 +71,7 @@ func (a *requestActions) CheckCall(ctx context.Context, run requests.ActionRun, 
 	}
 	c.ConnectionID, c.ConnectionTitle, c.OperationLabel = check.ConnectionID, check.ConnectionTitle, check.OperationLabel
 	c.Recipients, c.Outside, c.Subject, c.Sends, c.From = check.Recipients, check.Outside, check.Subject, check.Sends, check.From
+	c.RecipientKind = string(check.RecipientKind)
 	return c, nil
 }
 

@@ -507,7 +507,8 @@ func TestCheckPerson(t *testing.T) {
 					t.Fatal(err)
 				}
 				if got.ConnectionID != svc.IDOf("mailer") || got.ConnectionTitle != "Mail" || got.OperationLabel != "Send" ||
-					!reflect.DeepEqual(got.Recipients, []string{"ana@example.com"}) || !got.Sends || got.Outside != nil || got.Subject != "" {
+					!reflect.DeepEqual(got.Recipients, []string{"ana@example.com"}) || !got.Sends || got.RecipientKind != manifest.RecipientAddress ||
+					got.Outside != nil || got.Subject != "" {
 					t.Fatalf("check %+v", got)
 				}
 			}},
