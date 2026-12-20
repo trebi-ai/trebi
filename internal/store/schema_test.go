@@ -1501,3 +1501,75 @@ func TestMigration115(t *testing.T) {
 		t.Fatalf("a phone with a person: %q", p)
 	}
 }
+
+// TestMigration116 proves the table of the resources of a run: the table
+// and its index are there, an old run has no resources_at, and the upsert
+// of a count adds the calls of one row.
+func TestMigration116(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range migrations() {
+		if baseVersion+1+i >= 116 {
+			break
+		}
+		if err := applyStep(d, baseVersion+1+i, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at)
+		VALUES ('run_1', 'ws1', 'job_1', 'complete', 't', 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, name := range []string{"run_resources", "run_resources_kind"} {
+		var n int
+		if err := s.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = ?`, name).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s: %d (err %v)", name, n, err)
+		}
+	}
+	var resourcesAt sql.NullString
+	if err := s.DB().QueryRow(`SELECT resources_at FROM runs WHERE id = 'run_1'`).Scan(&resourcesAt); err != nil || resourcesAt.Valid {
+		t.Fatalf("an old run: resources_at %v (err %v), want NULL", resourcesAt, err)
+	}
+	if _, err := s.DB().Exec(`UPDATE runs SET resources_at = '2026-12-20T10:00:00Z' WHERE id = 'run_1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB().QueryRow(`SELECT resources_at FROM runs WHERE id = 'run_1'`).Scan(&resourcesAt); err != nil || resourcesAt.String != "2026-12-20T10:00:00Z" {
+		t.Fatalf("resources_at of a run: %v (err %v)", resourcesAt, err)
+	}
+	const upsert = `INSERT INTO run_resources (run_id, part, kind, name, calls, how, exact, first_at)
+		VALUES (?, ?, ?, ?, 1, ?, 1, ?)
+		ON CONFLICT (run_id, part, kind, name) DO UPDATE SET calls = run_resources.calls + excluded.calls`
+	for range 3 {
+		if _, err := s.DB().Exec(upsert, "run_1", "trebi:send", "connector", "con_1", "trebi", "t"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var calls, given, exact int
+	var first string
+	if err := s.DB().QueryRow(`SELECT calls, given, exact, first_at FROM run_resources WHERE run_id = 'run_1' AND part = 'trebi:send'`).
+		Scan(&calls, &given, &exact, &first); err != nil || calls != 3 || given != 0 || exact != 1 || first != "t" {
+		t.Fatalf("the upsert: calls %d given %d exact %d first_at %q (err %v)", calls, given, exact, first, err)
+	}
+	var rows int
+	if err := s.DB().QueryRow(`SELECT count(*) FROM run_resources`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("rows %d (err %v), want 1", rows, err)
+	}
+}

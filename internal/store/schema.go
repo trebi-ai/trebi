@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 115
+const SchemaVersion = 116
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -564,6 +564,23 @@ func migrations() []string {
 		ALTER TABLE request_forms ADD COLUMN results_json TEXT;`,
 		// 115: a paired phone is linked to the person who uses it, by name. Another machine of the account has no person, and a phone from before this step has none until a person sets it.
 		`ALTER TABLE mobile_clients ADD COLUMN person TEXT NOT NULL DEFAULT '';`,
+		// 116: the resources of a run: the skills, the connectors, and the tools that a launch gave and that the run used. One row is one fact of one part of a run. A part is a launch, a session, the calls through the daemon, or a later pass over an old run. resources_at on runs is the time when the used set of a finished run is final. A new turn sets it to NULL.
+		`CREATE TABLE run_resources (
+			run_id      TEXT    NOT NULL,
+			part        TEXT    NOT NULL, -- launch:<turn> | session:<visor session id> | transcript | events | trebi:<operation>
+			kind        TEXT    NOT NULL, -- skill | connector | tool
+			name        TEXT    NOT NULL, -- skill name, connection id or slug, tool name
+			given       INTEGER NOT NULL DEFAULT 0,
+			calls       INTEGER NOT NULL DEFAULT 0,
+			how         TEXT    NOT NULL DEFAULT '',
+			exact       INTEGER NOT NULL DEFAULT 0,
+			coverage    TEXT    NOT NULL DEFAULT '', -- tool rows only
+			first_at    TEXT,
+			detail_json TEXT    NOT NULL DEFAULT '{}',
+			PRIMARY KEY (run_id, part, kind, name)
+		);
+		CREATE INDEX run_resources_kind ON run_resources(kind, name);
+		ALTER TABLE runs ADD COLUMN resources_at TEXT;`,
 	}
 }
 
