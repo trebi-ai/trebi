@@ -14,6 +14,7 @@ The inbox is a queue you drain. Alerts are a read-only feed of every firing.
 trebi inbox ls --unread --json
 trebi inbox ls --kind approval --json
 trebi inbox ls --done --json
+trebi inbox ls --person Fritz --json
 trebi inbox show <id> --json
 trebi inbox read <id>...
 trebi inbox unread <id>...
@@ -21,6 +22,8 @@ trebi inbox archive <id>...
 trebi inbox archive --all --kind health
 trebi inbox unarchive <id>...
 ```
+
+Each item names its people (`people`: a name and a role, `admin` or `member`). Failures, health, usage, and updates are for the admins. An approval or a request is for the people of its agent. The phone of a person shows only the items that name the person. `trebi inbox ls --person <name> --json` lists the items of one person.
 
 Kinds: `approval` | `request` | `failure` | `health` | `watchdog` | `escalation`. An item is open (in the inbox) or Done. Read state is separate from Done state. `archive` moves items to Done; `unarchive` moves them back. `--all` acts on every open item, or one kind with `--kind`. Trebi closes an item when its cause goes away (`done_by: system`). An archive of an open approval or request needs `--yes`: the run still waits after the archive. `needs_action` marks an open approval, an open request, and an open blocker or critical alert. Trebi deletes a Done item after `inbox.done_retention` (default 720h).
 

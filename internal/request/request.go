@@ -2457,14 +2457,16 @@ func BuildConnectorsListPath(limit int, capability, provenance, workspace string
 type InboxQuery struct {
 	View, Kind, Workspace, Query, Cursor string
 	AlertKind, Connector                 string
-	Unread                               bool
-	Limit                                int
+	// Person keeps only the items that name the person.
+	Person string
+	Unread bool
+	Limit  int
 }
 
 // BuildInboxListPath builds GET /v1/inbox with the filter of q.
 func BuildInboxListPath(q InboxQuery) string {
 	kv := map[string]string{"view": q.View, "kind": q.Kind, "workspace": q.Workspace, "q": q.Query, "cursor": q.Cursor,
-		"alert_kind": q.AlertKind, "connector": q.Connector}
+		"alert_kind": q.AlertKind, "connector": q.Connector, "person": q.Person}
 	if q.Unread {
 		kv["unread"] = "1"
 	}

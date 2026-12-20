@@ -3139,7 +3139,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 
 		"inbox": {
 			"list": act("GET /v1/inbox", Input{}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("view", "kind", "workspace", "query", "cursor", "alert_kind", "connector")
+				v, err := in.strs("view", "kind", "workspace", "query", "cursor", "alert_kind", "connector", "person")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
@@ -3153,7 +3153,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return mcpGet(request.BuildInboxListPath(request.InboxQuery{
 					View: v[0], Kind: v[1], Workspace: v[2], Query: v[3], Cursor: v[4], AlertKind: v[5], Connector: v[6],
-					Unread: unread, Limit: limit,
+					Person: v[7], Unread: unread, Limit: limit,
 				})), nil
 			}),
 			"show": idReq("GET /v1/inbox/{id}", "id", "01ABC", request.BuildInboxGet),
