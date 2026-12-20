@@ -17,6 +17,7 @@ const launchHint = "Requests: ask the person before an action that needs approva
 	"confirm is one action. review is a draft that the person can change (--draft-file <file>). choose is a list (--option <id>=<label>, repeat; --multi for more than one). form is a few fields (--schema-file <file>). " +
 	"Add --summary \"<Markdown context>\", --report <file.html or .md> in the working dir, and --expires-in <duration> as necessary.\n" +
 	"Each create call adds one form. To ask more than one thing, call create once for each form, or once with --forms-file <file.json>. The calls of one turn join one request, and the person answers all its forms together. " +
+	"To send or save a mail that the person approves, give the form actions; Trebi then does the action, and you do not. " +
 	"After the last create, end your turn. Do not wait and do not poll. Trebi continues this session with a prompt that starts with \"[trebi]\". Its JSON blocks are the source of truth. " +
 	"Run `trebi guide requests` for the decisions and their meaning."
 

@@ -1,7 +1,7 @@
 ---
 topic: requests
 title: Requests
-description: Ask a person for a decision from a job run, end the turn, and continue with the answer.
+description: Ask a person for a decision from a job run, end the turn, and continue with the answer. Form actions let Trebi run the call on the answer.
 ---
 
 # Requests
@@ -23,8 +23,8 @@ The `create` calls of one turn join one request. The first call opens the reques
 | Type | Use | Payload |
 |---|---|---|
 | `confirm` | One action: merge PR #42, send this mail | none |
-| `review` | A draft the person can change | `draft{format, text}` |
-| `choose` | One or more of a list | `options[]{id, label, detail}`, `multi` |
+| `review` | A draft the person can change | `draft{format, text}`, `actions[]` |
+| `choose` | One or more of a list | `options[]{id, label, detail, group, draft, calls}`, `multi`, `actions[]` |
 | `form` | A few fields | `schema` (flat JSON Schema) |
 
 ## Ask from a job
@@ -60,15 +60,78 @@ trebi request list --status pending
 trebi request show <id>
 trebi request answer <id> approve --note "Ship it."
 trebi request answer <id> edit --text-file reply.md
+trebi request answer <id> edit --text-file reply.md --action send
 trebi request answer <id> respond --message "Wait for the release notes."
 trebi request answer <id> choose --choice v2
+trebi request answer <id> choose --choice m1 --choice m2 --edit m2=edit.md --action send
 trebi request answer <id> submit --values-file values.json
 trebi request answer <id> --answers-file answers.json
 trebi request dismiss <id>
 ```
 
-The decision and its flags answer a request with one form. A request with more forms needs `--answers-file`: a JSON array with one answer for each form, `[{"idx": 0, "decision": "approve"}, {"idx": 1, "decision": "choose", "choices": ["a"]}]`.
+The decision and its flags answer a request with one form. A request with more forms needs `--answers-file`: a JSON array with one answer for each form, `[{"idx": 0, "decision": "approve"}, {"idx": 1, "decision": "choose", "choices": ["a"]}]`. A form with actions needs `--action`, the id of the action that you pick. `--edit <option>=<file>` gives the changed text of one chosen option of a `choose` form; repeat it for each option that you change. `--answers-file` takes the same two fields as `action` and `edits` on an answer.
 
-A job run cannot answer a request, not even its own. The run page shows the request in its Session tab with the reports and the decision controls. An email reply of `approve` or `reject` also answers a request with one form.
+A job run cannot answer a request, not even its own. The run page shows the request in its Session tab with the reports and the decision controls. An email reply of `approve` or `reject` also answers a request with one form. A form with actions takes no answer by mail: Trebi replies with the link of the request, so pick the action in Trebi.
+
+## Let Trebi do the action
+
+A `review` form or a `choose` form can carry actions: buttons that each bind one operation call, for example "Save as draft", "Send now", and "Discard". The person changes the text, picks the action, and answers once. Trebi then runs the call with the text that the person saw. Use actions in place of a call that you would make after the answer, for example a Gmail send. The job does not send or save the mail itself: Trebi does it, and no second approval opens. An operation in state `ask` also runs this way, because the answer is the approval.
+
+Actions come through `--forms-file` only. A forms file for one reply, a `review` form:
+
+```json
+[
+  {"type": "review", "title": "Reply to Scott Lee", "summary": "Class: support question.",
+   "draft": {"format": "markdown", "text": "Hi Scott,\n\nTwo things cause this error..."},
+   "actions": [
+     {"id": "draft", "label": "Save as draft", "default": true,
+      "call": {"connection": "gmail", "operation": "reply", "input": {"id": "INBOX:4812", "html": "{{html}}"}}},
+     {"id": "send", "label": "Send now", "detail": "Sends at once from your Gmail",
+      "call": {"connection": "gmail", "operation": "reply_send", "thread": "RE: Sling CLI - passwords in plain text",
+               "input": {"id": "INBOX:4812", "to": ["support@example.com"], "html": "{{html}}"}}},
+     {"id": "discard", "label": "Discard"}
+   ]}
+]
+```
+
+```bash
+trebi request create --title "Reply to Scott Lee" --forms-file reply-forms.json
+```
+
+A forms file for a batch, a `choose` form with `multi`:
+
+```json
+[
+  {"type": "choose", "title": "Pick the mails to send", "multi": true,
+   "actions": [{"id": "send", "label": "Send now", "default": true}, {"id": "draft", "label": "Save as drafts"}],
+   "options": [
+     {"id": "m1", "label": "Ana Souza", "detail": "ana@example.com", "group": "First mail",
+      "draft": {"format": "markdown", "text": "Hi Ana,\n\nI saw your talk..."},
+      "calls": {
+        "send":  {"connection": "gmail-2", "operation": "send", "input": {"to": ["ana@example.com"], "subject": "Sling and your data team", "html": "{{html}}"}}},
+        "draft": {"connection": "gmail-2", "operation": "draft", "input": {"to": ["ana@example.com"], "subject": "Sling and your data team", "html": "{{html}"}}}}},
+     {"id": "m2", "label": "Bruno Lima", "detail": "bruno@example.com", "group": "Follow-up",
+      "draft": {"format": "markdown", "text": "Hi Bruno,\n\nA short follow-up..."},
+      "calls": {
+        "send":  {"connection": "gmail-2", "operation": "reply_send", "thread": "Sling and your data team", "input": {"id": "SENT:991", "html": "{{html}}"}}},
+        "draft": {"connection": "gmail-2", "operation": "reply", "input": {"id": "SENT:991", "html": "{{html}"}}}}}
+   ]}
+]
+```
+
+The person picks the mails, changes any of them, and picks one action for all the picks. A mail that the person does not pick gets no call.
+
+Rules of a form with actions:
+
+- The `id` of an action starts with a lower-case letter and continues with lower-case letters, digits, or `_`, at most 32 characters. A form has at most 5 actions. At most one is the `default`; with none, the first action is.
+- A `review` form binds one `call` on each action. An action with no `call` runs nothing. A `choose` form binds the calls on each option: `calls` maps the id of an action to the call of that action for this option, so a first mail can use `send` and a follow-up `reply_send`.
+- `detail` on an action is one line under the button (at most 200 characters). `group` on an option is a chip such as "First mail" (at most 40 characters). `thread` on a call is display text, for example the subject of the thread (at most 300 characters). Trebi never gives `group`, `detail`, or `thread` to the operation.
+- A string input of a call that is exactly `{{text}}` gets the final text. `{{html}}` gets the final text as HTML. A call with a placeholder needs a draft. Do not put a placeholder in a recipient field.
+- Trebi checks each call at `create`: the connection, the access of the run to it, the operation and its state, the input, and the recipients. A failed check returns 400 with the path of the call, for example `forms[0].actions[1].call`. A recipient outside the contacts does not fail the check: the form marks it, and the answer of the person releases the call.
+- Only the person picks an action that messages people. The assistant and an email reply get 403 `forbidden`.
+
+What the answer prompt carries: the JSON block of the form has `action` (the action that the person picked), `edits` (the changed text of each changed option), and `results`. `results` has one object for each call, with `status` (`done`, `failed`, `canceled`, or `refused`), `outbox_id`, and `error`. The decision line says that Trebi did the action. Do not send or save the mail again. Read `results` to know what happened, and name a failed call to the user.
+
+The job waits for the results: the run continues only when the last call ends, also for a batch that takes days.
 
 Trebi makes one kind of request on its own: the approval of an operation call in state `ask` (`source: operation`). Its form carries the call in `payload.operation`: the recipients, the subject, the text, and the input. One approval allows one call with the same input. Only the person approves a call that messages people, in Trebi. The assistant and an email reply cannot approve it.
