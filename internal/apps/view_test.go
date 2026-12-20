@@ -295,6 +295,64 @@ func TestServiceRestore(t *testing.T) {
 	}
 }
 
+// TestServiceRestoreCheck proves that the save of a restore goes through the check of a save: an old version that fails the check of today does not come back, and a version that passes makes a new version after its check.
+func TestServiceRestoreCheck(t *testing.T) {
+	s := newAppServices(t, true, Options{})
+	ctx := context.Background()
+	user := artifacts.Origin{Kind: artifacts.OriginUser, Author: artifacts.OriginUser, OwnerKind: artifacts.OwnerAssistant}
+	// The first version fails the lint step. It was saved before the gate, so no checker is set for these saves. The next two pass.
+	id := ""
+	for n, files := range []map[string]string{
+		withFile(checkFiles(), "tests/FAKE_FAIL", "lint\n"),
+		checkFiles(),
+		checkFiles(),
+	} {
+		o := artifacts.PutOpts{Workspace: "ws1", Origin: user, Files: fileInputs(files)}
+		if n == 0 {
+			o.Name = "designs"
+		} else {
+			base := n
+			if err := s.art.Pin(ctx, id, n, true); err != nil {
+				t.Fatal(err)
+			}
+			// A save that replaces drops the file that orders the lint step to fail.
+			o.ArtifactID, o.Base, o.Mode = id, &base, artifacts.SaveReplace
+		}
+		v, err := s.art.Put(ctx, o)
+		if err != nil || v.N != n+1 {
+			t.Fatalf("the save of version %d: %+v %v", n+1, v, err)
+		}
+		id = v.ArtifactID
+	}
+	s.withChecker()
+
+	// The old version does not come back: the save stops at its check, and nothing of the save stays.
+	_, err := s.apps.Restore(ctx, id, 1, user)
+	var chk *CheckError
+	if !errors.As(err, &chk) {
+		t.Fatalf("a restore of a version that fails the check: %v, want *CheckError", err)
+	}
+	if failed, ok := chk.Report.Failed(); !ok || failed.Step != StepLint || failed.Output != "fake uv: lint failed on purpose" {
+		t.Fatalf("the failed step: %+v", failed)
+	}
+	if app, err := s.apps.Get(ctx, id); err != nil || app.Version != 3 || app.InstalledVersion != 3 {
+		t.Fatalf("the app after the refused restore: %+v %v", app, err)
+	}
+	if got := folderNames(t, home.AppStagingRoot()); len(got) != 0 {
+		t.Fatalf("a staging folder of the refused restore stays: %v", got)
+	}
+
+	// The version that passes comes back, and its check runs first.
+	before := s.uvCalls(t, "lock", "--check")
+	view, err := s.apps.Restore(ctx, id, 2, user)
+	if err != nil || view.Version != 4 || view.InstallError != "" {
+		t.Fatalf("the restore of a version that passes the check: %+v %v", view, err)
+	}
+	if got := s.uvCalls(t, "lock", "--check"); got != before+1 {
+		t.Fatalf("%d checks ran since the first count, want one: %d before, %d after", got-before, before, got)
+	}
+}
+
 // TestServiceDataJail proves the reads of the data folder: a folder lists its entries, a file opens, and a link that leaves the folder is refused.
 func TestServiceDataJail(t *testing.T) {
 	s := newAppServices(t, false, Options{})

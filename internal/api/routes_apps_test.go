@@ -25,8 +25,23 @@ import (
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
-// appUV is the stand-in for uv in the tests of the apps: each call ends at once with no output, so a service that starts runs nothing.
+// appUV is the stand-in for uv in the tests of the apps. Each call adds its arguments to the file uv-calls, then ends at once with no output, so a service that starts runs nothing. The file tests/FAKE_FAIL of the folder of a call names the step of a check that fails.
 const appUV = `#!/bin/sh
+d="$(dirname "$0")"
+echo "$*" >> "$d/uv-calls"
+case "$*" in
+"lock --check") step=lock ;;
+"sync --frozen") step=sync ;;
+"run --frozen ruff format --check") step=format ;;
+"run --frozen ruff check") step=lint ;;
+"run --frozen ty check") step=types ;;
+"run --frozen pytest -q") step=tests ;;
+*) step="" ;;
+esac
+if [ -n "$step" ] && [ "$(cat tests/FAKE_FAIL 2>/dev/null)" = "$step" ]; then
+	echo "fake uv: $step failed on purpose" >&2
+	exit 1
+fi
 exit 0
 `
 
@@ -162,6 +177,25 @@ func (r *appRig) answer(t *testing.T, name, body string) {
 	if err := os.WriteFile(filepath.Join(r.bin, name), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// uvcalls counts the calls of the stand-in for uv whose arguments are args, as one text.
+func (r *appRig) uvcalls(t *testing.T, args string) int {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(r.bin, "uv-calls"))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line == args {
+			n++
+		}
+	}
+	return n
 }
 
 // calls lists the arguments of each call of the stand-in for the program of Tailscale so far.
@@ -563,6 +597,12 @@ func TestAppRoutesRestore(t *testing.T) {
 		code, body, _ := doJSONHeaders(t, http.MethodPost, r.base+"/v1/apps/"+id+"/restore", map[string]any{"version": n}, headers)
 		return code, body
 	}
+	// restoreFor restores a version of another app, as a person.
+	restoreFor := func(artifact string, n int) (int, map[string]any) {
+		t.Helper()
+		code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/apps/"+artifact+"/restore", map[string]any{"version": n})
+		return code, body
+	}
 	entry := func(n int) string {
 		t.Helper()
 		code, _, raw := getRaw(t, r.base+"/v1/artifacts/"+id+"/versions/"+strconv.Itoa(n)+"/content")
@@ -633,6 +673,58 @@ func TestAppRoutesRestore(t *testing.T) {
 	}
 	if list := versions(); len(list) != 7 {
 		t.Fatalf("a refused restore made a version: %d versions", len(list))
+	}
+
+	// The save of a restore runs the check of the app, as any save. The first version of an app with a tool fails the lint step of the check of today. No checker is set for these saves, as before the gate.
+	// The bundle holds a test, as the rules of a save with a check ask.
+	tool := appWithFile(appToolFiles(), "tests/test_designs.py", "def test_designs():\n    assert True\n")
+	designs := r.save(t, "designs", appWithFile(tool, "tests/FAKE_FAIL", "lint\n"), nil)
+	for n := 2; n <= 3; n++ {
+		if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/artifacts/"+designs+"/versions/"+strconv.Itoa(n-1)+"/pin", nil); code != http.StatusOK {
+			t.Fatalf("the pin of version %d: %d %v", n-1, code, body)
+		}
+		// A save that replaces drops the file that orders the lint step to fail.
+		r.saveBody(t, map[string]any{"artifact_id": designs, "base": n - 1, "mode": "replace", "files": appFileBody(tool)})
+	}
+	r.apps.WithChecker(apps.NewChecker(apps.NewUV(r.bin, home.UVCacheDir(), home.UVPythonDir()), nil, apps.CheckOptions{}))
+	designVersions := func() []map[string]any {
+		t.Helper()
+		code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/artifacts/"+designs+"/versions", nil)
+		if code != http.StatusOK {
+			t.Fatalf("the versions of the app with a tool: %d %v", code, body)
+		}
+		out := []map[string]any{}
+		for _, v := range rows(t, body) {
+			out = append(out, v.(map[string]any))
+		}
+		return out
+	}
+
+	// A checker that refuses the old version refuses the restore: 422 invalid, with the report of the check and the field of the step that failed.
+	code, body = restoreFor(designs, 1)
+	details := errDetails(body)
+	checks, _ := details["checks"].(map[string]any)
+	var lint map[string]any
+	steps, _ := checks["steps"].([]any)
+	for _, it := range steps {
+		if row := it.(map[string]any); row["step"] == "lint" {
+			lint = row
+		}
+	}
+	if code != http.StatusUnprocessableEntity || errCode(body) != "invalid" || checks["passed"] != false || len(steps) != 5 || lint == nil ||
+		lint["status"] != "fail" || !strings.Contains(lint["output"].(string), "failed on purpose") {
+		t.Fatalf("a restore of a version that fails the check: %d %v", code, body)
+	}
+	if fields, _ := details["fields"].([]any); len(fields) != 1 || fields[0].(map[string]any)["field"] != "check.lint" {
+		t.Fatalf("the fields of the refused check: %v", details)
+	}
+	if list := designVersions(); len(list) != 3 || list[0]["n"] != float64(3) {
+		t.Fatalf("the refused restore changed the versions: %v", list)
+	}
+	// The version that passes comes back, and its check runs first.
+	before := r.uvcalls(t, "lock --check")
+	if code, body := restoreFor(designs, 2); code != http.StatusOK || body["version"] != float64(4) || body["install_error"] != "" || r.uvcalls(t, "lock --check") != before+1 {
+		t.Fatalf("the restore of a version that passes the check: %d %v", code, body)
 	}
 }
 
@@ -721,6 +813,15 @@ func appFiles(manifest string, withCode bool) map[string]string {
 // appToolFiles are the files of the app with a tool.
 func appToolFiles() map[string]string {
 	return appWithFile(appFiles(appToolManifest, true), "skill/SKILL.md", appSkill)
+}
+
+// appFileBody is the files of an app as the body of a save takes them.
+func appFileBody(files map[string]string) []any {
+	out := make([]any, 0, len(files))
+	for p, body := range files {
+		out = append(out, map[string]any{"path": p, "content": body})
+	}
+	return out
 }
 
 // appWithFile is a copy of the files of an app with one file replaced.
