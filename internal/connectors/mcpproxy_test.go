@@ -189,9 +189,21 @@ func TestMCPProxyAsk(t *testing.T) {
 	if !strings.Contains(body, "request req_1 is open") || len(ps.ask.asked) != 1 || !strings.HasPrefix(ps.ask.asked[0], "operation:"+ps.c.ID+"/echo/") {
 		t.Fatalf("ask = %s, asked %v", body, ps.ask.asked)
 	}
+	if q := ps.ask.asks[0]; q.Call.Operation != "echo" || q.Call.OperationLabel != "echo" || q.Call.Input["text"] != "hi" || q.Call.Sends {
+		t.Fatalf("call = %+v", q.Call)
+	}
 	ps.ask.approved[ps.ask.asked[0]] = true
 	if _, body = ps.post(t, "", call, nil); !strings.Contains(body, `"result"`) {
 		t.Fatalf("approved call = %s", body)
+	}
+	// One approval allows one call: the same call asks again.
+	if _, body = ps.post(t, "", call, nil); !strings.Contains(body, "request req_1 is open") || len(ps.ask.asked) != 2 || ps.ask.asked[1] != ps.ask.asked[0] {
+		t.Fatalf("second call = %s, asked %v", body, ps.ask.asked)
+	}
+	// Another input is another call.
+	_, body = ps.post(t, "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"text":"ho"}}}`, nil)
+	if !strings.Contains(body, "request req_1 is open") || len(ps.ask.asked) != 3 || ps.ask.asked[2] == ps.ask.asked[0] {
+		t.Fatalf("other input = %s, asked %v", body, ps.ask.asked)
 	}
 }
 

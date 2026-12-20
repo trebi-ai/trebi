@@ -295,8 +295,11 @@ func (p *MCPProxy) gate(ctx context.Context, w http.ResponseWriter, t *mcpTarget
 			Arguments json.RawMessage `json:"arguments"`
 		}
 		_ = json.Unmarshal(m.Params, &params) // a bad call goes out; the server answers it
+		var args map[string]any
+		_ = json.Unmarshal(params.Arguments, &args) // a bad call goes out; the server answers it
 		c := CallOpts{Operation: params.Name, RunID: t.call.RunID, Agent: t.call.Agent}
-		blocked = p.ops.gate(ctx, c, t.r, params.Name, t.conn.toolState(params.Name), []string{params.Name, string(params.Arguments)})
+		view := ApprovalCall{Operation: params.Name, OperationLabel: params.Name, Input: args}
+		blocked = p.ops.gate(ctx, c, t.r, params.Name, t.conn.toolState(params.Name), []string{params.Name, string(params.Arguments)}, nil, view)
 	}
 	if blocked == nil {
 		return false

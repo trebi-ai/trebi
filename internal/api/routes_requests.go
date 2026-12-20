@@ -276,7 +276,7 @@ func writeRequestErr(w http.ResponseWriter, req requests.Request, err error) {
 		writeErrDetails(w, http.StatusConflict, "request_closed", err.Error(), map[string]any{"request": req})
 	case errors.Is(err, requests.ErrConflict):
 		writeErr(w, http.StatusPreconditionFailed, "precondition_failed", err.Error())
-	case errors.Is(err, requests.ErrNotRun), errors.Is(err, requests.ErrRunToken):
+	case errors.Is(err, requests.ErrNotRun), errors.Is(err, requests.ErrRunToken), errors.Is(err, requests.ErrPersonOnly):
 		writeForbidden(w, err.Error())
 	case errors.Is(err, requests.ErrPlan):
 		writePlanRequired(w, entitle.Requests)

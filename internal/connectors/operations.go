@@ -72,8 +72,49 @@ const maxConfirmSummary = 300
 
 // Asker makes and reads the confirm request of a call in state ask.
 type Asker interface {
-	Approved(ctx context.Context, runID, target string) (bool, error)
-	Ask(ctx context.Context, runID, target, title, summary string) (string, error)
+	// UseApproval spends one approval of the run for target. It returns
+	// true once for each approved form.
+	UseApproval(ctx context.Context, runID, target string) (bool, error)
+	Ask(ctx context.Context, a ApprovalAsk) (string, error)
+}
+
+// ApprovalAsk is the confirm request of one call in state ask. Target
+// names the call, as the target of the confirm form does.
+type ApprovalAsk struct {
+	RunID, Target, Title, Summary string
+	Call                          ApprovalCall
+}
+
+// ApprovalCall is what the approval form shows about one call. Sends is
+// true when the operation has a recipient; RecipientKind is its kind.
+// From is the account of the connection. Input is the input of the call.
+type ApprovalCall struct {
+	Connection      string
+	ConnectionID    string
+	ConnectionTitle string
+	Operation       string
+	OperationLabel  string
+	Recipients      []string
+	Subject         string
+	Text            string
+	TextFormat      string
+	From            string
+	Sends           bool
+	RecipientKind   string
+	Input           map[string]any
+}
+
+// summary is the text of the approval form in user words: the recipients,
+// then the start of the text of the call.
+func (a ApprovalCall) summary() string {
+	var lines []string
+	if len(a.Recipients) > 0 {
+		lines = append(lines, "To: "+strings.Join(a.Recipients, ", "))
+	}
+	if a.Text != "" {
+		lines = append(lines, shorten(a.Text, maxConfirmSummary))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // RunKit reads the connections that a run can use.
@@ -305,10 +346,36 @@ func (o *Operations) Call(ctx context.Context, c CallOpts) (CallResult, error) {
 	if err := o.checkRecipients(ctx, c, r, op); err != nil {
 		return CallResult{}, err
 	}
-	if err := o.gate(ctx, c, r, cmp.Or(op.Label, op.Name), conn.opState(op), argv); err != nil {
+	view, err := o.approvalCall(c, r, op)
+	if err != nil {
+		return CallResult{}, err
+	}
+	if err := o.gate(ctx, c, r, cmp.Or(op.Label, op.Name), conn.opState(op), argv, stdin, view); err != nil {
 		return CallResult{}, err
 	}
 	return o.run(ctx, c.CallerKind(), r, op, argv, stdin, cmp.Or(c.MaxOutput, maxOpOutput))
+}
+
+// approvalCall is what the approval form of one call shows. A mime input
+// that does not decode gives a *MimeError.
+func (o *Operations) approvalCall(c CallOpts, r Resolved, op manifest.Operation) (ApprovalCall, error) {
+	view := ApprovalCall{
+		Connection: r.Slug, ConnectionID: r.ID, ConnectionTitle: r.Title,
+		Operation: op.Name, OperationLabel: cmp.Or(op.Label, op.Name),
+		Sends: op.Recipient != nil, Input: c.Input,
+	}
+	if op.Recipient != nil {
+		view.RecipientKind = string(op.Recipient.Kind)
+	}
+	p, err := op.Preview(c.Input)
+	if err != nil {
+		return ApprovalCall{}, err
+	}
+	view.Recipients, view.Subject, view.Text, view.TextFormat = p.Recipients, p.Subject, p.Text, p.TextFormat
+	if acct := o.svc.AuthState(r.ID).Account; acct != nil {
+		view.From = cmp.Or(acct.Name, acct.ID)
+	}
+	return view, nil
 }
 
 // heldCall is the stored form of a held operation call.
@@ -455,11 +522,8 @@ func (o *Operations) journalHeld(ctx context.Context, row outbox.Row, instance s
 	if to := HeldRecipients(row, op); len(to) > 0 {
 		text += " to " + strings.Join(to, ", ")
 	}
-	for _, f := range []string{"text", "body", "message"} {
-		if v, ok := input[f].(string); ok && strings.TrimSpace(v) != "" {
-			text += ": " + strings.TrimSpace(v)
-			break
-		}
+	if p, err := op.Preview(input); err == nil && p.Text != "" {
+		text += ": " + p.Text
 	}
 	err := o.svc.st.WithTx(ctx, func(tx *sql.Tx) error {
 		e := journal.Entry{
@@ -484,25 +548,30 @@ func (o *Operations) journalHeld(ctx context.Context, row outbox.Row, instance s
 	}
 }
 
-// gate applies the state. A person passes ask; an agent needs an approved
-// confirm request for the same call. A page needs the confirmation of the
-// person in the host shell.
-func (o *Operations) gate(ctx context.Context, c CallOpts, r Resolved, label string, st manifest.OpState, argv []string) error {
+// callTarget names one call of one operation: the same argv and the same
+// stdin give the same target.
+func callTarget(connID, op string, argv []string, stdin []byte) string {
+	sum := sha256.Sum256([]byte(strings.Join(argv, "\x00") + "\x00\x00" + string(stdin)))
+	return "operation:" + connID + "/" + op + "/" + hex.EncodeToString(sum[:16])
+}
+
+// gate applies the state. A person passes ask. A run passes ask when an
+// approval of the same call is not used yet; else the run asks for it. A
+// page needs the confirmation of the person in the host shell.
+func (o *Operations) gate(ctx context.Context, c CallOpts, r Resolved, label string, st manifest.OpState, argv []string, stdin []byte, view ApprovalCall) error {
 	switch st {
 	case manifest.OpOn:
 		return nil
 	case manifest.OpOff:
 		return fmt.Errorf("%w: %s of %s; the user can turn it on in the connection settings", ErrOperationOff, c.Operation, r.Slug)
 	}
-	sum := sha256.Sum256([]byte(strings.Join(argv, "\x00")))
-	target := "operation:" + r.ID + "/" + c.Operation + "/" + hex.EncodeToString(sum[:8])
+	target := callTarget(r.ID, c.Operation, argv, stdin)
+	title := fmt.Sprintf("%s from %s?", label, r.Title)
 	if c.Artifact != nil {
 		if c.Artifact.Confirmed {
 			return nil
 		}
-		return &ConfirmError{Operation: c.Operation, Target: target,
-			Title:   fmt.Sprintf("Allow %s: %s?", r.Title, label),
-			Summary: shorten(fmt.Sprintf("A page wants to run %s on %s with: %s", label, r.Title, strings.Join(argv[1:], " ")), maxConfirmSummary)}
+		return &ConfirmError{Operation: c.Operation, Target: target, Title: title, Summary: view.summary()}
 	}
 	if c.RunID == "" && !c.Agent {
 		return nil
@@ -510,12 +579,11 @@ func (o *Operations) gate(ctx context.Context, c CallOpts, r Resolved, label str
 	if c.RunID == "" || o.ask == nil {
 		return &ApprovalError{Operation: c.Operation}
 	}
-	ok, err := o.ask.Approved(ctx, c.RunID, target)
+	ok, err := o.ask.UseApproval(ctx, c.RunID, target)
 	if err != nil || ok {
 		return err
 	}
-	id, err := o.ask.Ask(ctx, c.RunID, target, fmt.Sprintf("Allow %s: %s?", r.Title, c.Operation),
-		fmt.Sprintf("The agent wants to run %s on %s with: %s", c.Operation, r.Title, strings.Join(argv[1:], " ")))
+	id, err := o.ask.Ask(ctx, ApprovalAsk{RunID: c.RunID, Target: target, Title: title, Summary: view.summary(), Call: view})
 	if err != nil {
 		return err
 	}

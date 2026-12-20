@@ -342,6 +342,42 @@ func (o Operation) RecipientValues(input map[string]any) ([]string, error) {
 	return out, nil
 }
 
+// CallPreview is what a person reads about one call: the recipients, the
+// subject, and the text.
+type CallPreview struct {
+	Recipients []string
+	Subject    string
+	Text       string
+	TextFormat string // text or html
+}
+
+// Preview returns the recipients and the text of one call. The text is the
+// first input with content of text, body, or message, else html. A mime
+// input that does not decode gives a *MimeError.
+func (o Operation) Preview(input map[string]any) (CallPreview, error) {
+	recipients, err := o.RecipientValues(input)
+	if err != nil {
+		return CallPreview{}, err
+	}
+	p := CallPreview{Recipients: recipients, Subject: inputText(input, "subject")}
+	for _, f := range []string{"text", "body", "message"} {
+		if p.Text = inputText(input, f); p.Text != "" {
+			p.TextFormat = "text"
+			return p, nil
+		}
+	}
+	if p.Text = inputText(input, "html"); p.Text != "" {
+		p.TextFormat = "html"
+	}
+	return p, nil
+}
+
+// inputText is the text of a string input with no space at its ends.
+func inputText(input map[string]any, field string) string {
+	s, _ := input[field].(string)
+	return strings.TrimSpace(s)
+}
+
 // decodeBase64 reads standard and URL-safe base64, with or without padding.
 func decodeBase64(s string) ([]byte, error) {
 	var err error

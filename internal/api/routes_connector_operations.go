@@ -175,25 +175,23 @@ func (s *Server) handleConnectorMCP(w http.ResponseWriter, r *http.Request) {
 // opAsker turns a call in state ask into a confirm request of the run.
 type opAsker struct{ s *Server }
 
-func (a opAsker) Approved(ctx context.Context, runID, target string) (bool, error) {
-	list, _, err := a.s.requests.List(ctx, requests.ListOpts{RunID: runID, Status: requests.StatusAnswered, Limit: 100})
-	if err != nil {
-		return false, err
-	}
-	for _, r := range list {
-		for _, f := range r.Forms {
-			if f.Target == target && f.Answer != nil && f.Answer.Decision == requests.DecisionApprove {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
+func (a opAsker) UseApproval(ctx context.Context, runID, target string) (bool, error) {
+	return a.s.requests.UseApproval(ctx, runID, target)
 }
 
-func (a opAsker) Ask(ctx context.Context, runID, target, title, summary string) (string, error) {
-	r, err := a.s.requests.CreateSystem(ctx, runID, requests.CreateOpts{
-		Title: title, Summary: summary,
-		Forms: []requests.FormOpts{{Type: requests.TypeConfirm, Title: title, Summary: summary, Target: target,
+// Ask opens one approval form for the call. The form and the request have
+// the same title, and the form carries the call for the screen.
+func (a opAsker) Ask(ctx context.Context, q connectors.ApprovalAsk) (string, error) {
+	c := q.Call
+	r, err := a.s.requests.CreateSystem(ctx, q.RunID, requests.CreateOpts{
+		Source: requests.SourceOperation, Title: q.Title, Summary: q.Summary,
+		Forms: []requests.FormOpts{{Type: requests.TypeConfirm, Title: q.Title, Summary: q.Summary, Target: q.Target,
+			Payload: requests.Payload{Operation: &requests.Call{
+				Connection: c.Connection, Operation: c.Operation, Input: c.Input,
+				ConnectionID: c.ConnectionID, ConnectionTitle: c.ConnectionTitle, OperationLabel: c.OperationLabel,
+				Recipients: c.Recipients, Subject: c.Subject, Text: c.Text, TextFormat: c.TextFormat,
+				Sends: c.Sends, RecipientKind: c.RecipientKind, From: c.From,
+			}},
 			Allow: []requests.Decision{requests.DecisionApprove, requests.DecisionReject}}},
 	})
 	return r.ID, err

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -22,15 +23,132 @@ func (k fakeKit) RunAccess(_ context.Context, runID string) runs.Access { return
 type fakeAsker struct {
 	approved map[string]bool
 	asked    []string
+	asks     []connectors.ApprovalAsk
 }
 
-func (a *fakeAsker) Approved(_ context.Context, _, target string) (bool, error) {
-	return a.approved[target], nil
+// UseApproval approves each target once.
+func (a *fakeAsker) UseApproval(_ context.Context, _, target string) (bool, error) {
+	if !a.approved[target] {
+		return false, nil
+	}
+	delete(a.approved, target)
+	return true, nil
 }
 
-func (a *fakeAsker) Ask(_ context.Context, _, target, _, _ string) (string, error) {
-	a.asked = append(a.asked, target)
+func (a *fakeAsker) Ask(_ context.Context, q connectors.ApprovalAsk) (string, error) {
+	a.asked = append(a.asked, q.Target)
+	a.asks = append(a.asks, q)
 	return "req_1", nil
+}
+
+// askStack is a connection with one operation in state ask that takes the
+// text of a note on stdin.
+func askStack(t *testing.T, name string) (*connectors.Service, *connectors.Operations, *fakeAsker) {
+	t.Helper()
+	_, _, svc := openStack(t)
+	in := &manifest.InputSchema{Type: "object", Properties: map[string]manifest.InputField{"text": {Type: "string"}}}
+	e := inline(name, func(m *manifest.Manifest) {
+		m.Actions = &manifest.Actions{Operations: []manifest.Operation{
+			{Name: "note", Label: "Note", Default: manifest.OpAsk, Command: []string{"/bin/sh", "-c", "printf '{}'"}, Input: in},
+		}}
+	})
+	if _, err := svc.Create(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	ask := &fakeAsker{approved: map[string]bool{}}
+	return svc, connectors.NewOperations(svc, fakeKit{"run_1": {Connectors: []string{name}}}, ask, nil, nil), ask
+}
+
+// needsApproval calls an operation of a run and fails unless the call asks
+// for an approval.
+func needsApproval(t *testing.T, ops *connectors.Operations, name, op string, input map[string]any) {
+	t.Helper()
+	_, err := ops.Call(context.Background(), connectors.CallOpts{
+		Connection: name, Operation: op, RunID: "run_1", Agent: true, Input: input,
+	})
+	var ae *connectors.ApprovalError
+	if !errors.As(err, &ae) || ae.RequestID != "req_1" {
+		t.Fatalf("call %s: %v", op, err)
+	}
+}
+
+func TestGateTargetCoversStdin(t *testing.T) {
+	svc, ops, ask := askStack(t, "noter")
+	prefix := "operation:" + svc.IDOf("noter") + "/note/"
+	for _, text := range []string{"first", "second", "first"} {
+		needsApproval(t, ops, "noter", "note", map[string]any{"text": text})
+	}
+	if len(ask.asked) != 3 || ask.asked[0] == ask.asked[1] || ask.asked[0] != ask.asked[2] || ask.asked[0][:len(prefix)] != prefix || len(ask.asked[0]) != len(prefix)+32 {
+		t.Fatalf("targets %v, want prefix %s and 32 hex characters", ask.asked, prefix)
+	}
+}
+
+func TestGateApprovalUsedOnce(t *testing.T) {
+	_, ops, ask := askStack(t, "noter")
+	needsApproval(t, ops, "noter", "note", map[string]any{"text": "once"})
+	ask.approved[ask.asked[0]] = true
+	if _, err := ops.Call(context.Background(), connectors.CallOpts{
+		Connection: "noter", Operation: "note", RunID: "run_1", Agent: true, Input: map[string]any{"text": "once"},
+	}); err != nil {
+		t.Fatalf("the approved call must run: %v", err)
+	}
+	needsApproval(t, ops, "noter", "note", map[string]any{"text": "once"})
+	if len(ask.asked) != 2 || ask.asked[1] != ask.asked[0] {
+		t.Fatalf("the second call must ask again for %s: %v", ask.asked[0], ask.asked)
+	}
+}
+
+func TestGateAskCarriesCall(t *testing.T) {
+	ctx := context.Background()
+	_, _, svc := openStack(t)
+	bin := filepath.Join(t.TempDir(), "fakeop")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '{\"ok\":\"1\"}'\n"), 0o755); err != nil { //nolint:gosec // test program
+		t.Fatal(err)
+	}
+	in := &manifest.InputSchema{Type: "object", Properties: map[string]manifest.InputField{
+		"id": {Type: "string"}, "to": {Type: "array", Items: &manifest.InputField{Type: "string"}},
+		"subject": {Type: "string"}, "text": {Type: "string"},
+	}, Required: []string{"id", "to"}}
+	e := inline("gmail-work", func(m *manifest.Manifest) {
+		m.Title = "Gmail"
+		m.Actions = &manifest.Actions{Operations: []manifest.Operation{
+			{Name: "reply_send", Label: "Send a reply", Default: manifest.OpAsk, Command: []string{bin, "reply_send"}, Output: manifest.OutputJSON, Input: in,
+				Recipient: &manifest.Recipient{Fields: []string{"to"}, Kind: manifest.RecipientAddress}},
+			{Name: "search", Label: "Search mail", ReadOnly: true, Default: manifest.OpAsk, Command: []string{bin, "search"}, Output: manifest.OutputJSON},
+		}}
+	})
+	if _, err := svc.Create(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	ask := &fakeAsker{approved: map[string]bool{}}
+	ops := connectors.NewOperations(svc, fakeKit{"run_1": {Connectors: []string{"gmail-work"}}}, ask, nil, nil)
+	mail := map[string]any{"id": "INBOX:42", "to": []any{"a@x.com", "b@y.com"}, "subject": "Invoice", "text": " Hello,\n\nFind the invoice. "}
+	needsApproval(t, ops, "gmail-work", "reply_send", mail)
+	q := ask.asks[0]
+	want := connectors.ApprovalCall{
+		Connection: "gmail-work", ConnectionID: svc.IDOf("gmail-work"), ConnectionTitle: "Gmail",
+		Operation: "reply_send", OperationLabel: "Send a reply",
+		Recipients: []string{"a@x.com", "b@y.com"}, Subject: "Invoice", Text: "Hello,\n\nFind the invoice.", TextFormat: "text",
+		Sends: true, RecipientKind: "address", Input: mail,
+	}
+	if q.Title != "Send a reply from Gmail?" || q.Target != ask.asked[0] || !reflect.DeepEqual(q.Call, want) {
+		t.Fatalf("ask = %+v, want call %+v", q, want)
+	}
+	if q.Summary != "To: a@x.com, b@y.com\nHello,\n\nFind the invoice." || strings.Contains(q.Summary, bin) || strings.Contains(q.Summary, "reply_send") {
+		t.Fatalf("summary = %q", q.Summary)
+	}
+	// A read operation sends nothing and has no recipient kind.
+	needsApproval(t, ops, "gmail-work", "search", nil)
+	if q := ask.asks[1]; q.Title != "Search mail from Gmail?" || q.Summary != "" || q.Call.Sends || q.Call.RecipientKind != "" ||
+		q.Call.Recipients != nil || q.Call.Operation != "search" {
+		t.Fatalf("read ask = %+v", q)
+	}
+	// The summary cuts a long text; the form keeps all of it.
+	long := map[string]any{"id": "INBOX:43", "to": []any{"a@x.com"}, "text": strings.Repeat("é", 300)}
+	needsApproval(t, ops, "gmail-work", "reply_send", long)
+	if q := ask.asks[2]; q.Summary != "To: a@x.com\n"+strings.Repeat("é", 150)+"..." || q.Call.Text != strings.Repeat("é", 300) {
+		t.Fatalf("long text: summary %q", q.Summary)
+	}
 }
 
 func TestOperations(t *testing.T) {
@@ -195,6 +313,7 @@ func TestGateArtifactCaller(t *testing.T) {
 	page := func(confirmed bool) *connectors.ArtifactCaller {
 		return &connectors.ArtifactCaller{ID: "art_1", Version: 2, Viewer: "owner", Confirmed: confirmed}
 	}
+	target := "operation:" + svc.IDOf("crm") + "/send/"
 	cases := []struct {
 		name string
 		opts connectors.CallOpts
@@ -204,7 +323,8 @@ func TestGateArtifactCaller(t *testing.T) {
 		{"off refuses", connectors.CallOpts{Operation: "wipe", Artifact: page(true)}, func(err error) bool { return errors.Is(err, connectors.ErrOperationOff) }},
 		{"ask without confirm", connectors.CallOpts{Operation: "send", Artifact: page(false)}, func(err error) bool {
 			var ce *connectors.ConfirmError
-			return errors.As(err, &ce) && ce.Operation == "send" && ce.Title == "Allow crm: SEND?" && ce.Target != "" && ce.Summary != ""
+			return errors.As(err, &ce) && ce.Operation == "send" && ce.Title == "SEND from crm?" && ce.Summary == "" &&
+				len(ce.Target) == len(target)+32 && ce.Target[:len(target)] == target
 		}},
 		{"ask with confirm runs", connectors.CallOpts{Operation: "send", Artifact: page(true)}, func(err error) bool { return err == nil }},
 		{"read list on a write", connectors.CallOpts{Operation: "update", RequireReadOnly: true, Artifact: page(true)}, func(err error) bool { return errors.Is(err, connectors.ErrNotReadOnly) }},
