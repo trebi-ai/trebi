@@ -324,7 +324,8 @@ func (l *Listener) NetworkAppURL(ctx context.Context, a App) string {
 // frame an app page. A loopback address also gives its localhost origin. An
 // API that binds each interface (no host, 0.0.0.0, or ::) has no one address:
 // the UI then comes from a loopback address of this machine, so the list holds
-// each loopback form of the port. apps.ui_origins names each other address.
+// the two loopback forms that a content security policy accepts. The browser
+// and the shell use them. apps.ui_origins names each other address.
 func UIOrigins(scheme, addr string) []string {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -332,7 +333,7 @@ func UIOrigins(scheme, addr string) []string {
 	}
 	switch host {
 	case "", "0.0.0.0", "::":
-		return []string{scheme + "://127.0.0.1:" + port, scheme + "://localhost:" + port, scheme + "://[::1]:" + port}
+		return []string{scheme + "://127.0.0.1:" + port, scheme + "://localhost:" + port}
 	case "localhost":
 		return []string{scheme + "://localhost:" + port}
 	}

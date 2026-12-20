@@ -525,9 +525,10 @@ func TestUIOrigins(t *testing.T) {
 		"localhost:7433":         {"http://localhost:7433"},
 		"mini.tail1234.ts.net:0": {"http://mini.tail1234.ts.net:0"},
 		// An API that binds each interface: the UI comes from a loopback address of the machine.
-		"[::]:7433":    {"http://127.0.0.1:7433", "http://localhost:7433", "http://[::1]:7433"},
-		"0.0.0.0:7433": {"http://127.0.0.1:7433", "http://localhost:7433", "http://[::1]:7433"},
-		":7433":        {"http://127.0.0.1:7433", "http://localhost:7433", "http://[::1]:7433"},
+		// A content security policy accepts no address in brackets, so [::1] stays out.
+		"[::]:7433":    {"http://127.0.0.1:7433", "http://localhost:7433"},
+		"0.0.0.0:7433": {"http://127.0.0.1:7433", "http://localhost:7433"},
+		":7433":        {"http://127.0.0.1:7433", "http://localhost:7433"},
 	} {
 		if got := UIOrigins("http", addr); !slices.Equal(got, want) {
 			t.Errorf("UIOrigins(%q) = %v, want %v", addr, got, want)
