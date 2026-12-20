@@ -159,7 +159,7 @@ func TestPushFollowsLevel(t *testing.T) {
 			spy := &pushSpy{}
 			layers := &groupLayers{}
 			layers.set(tc.levels)
-			svc, _ := routeSvcLayers(t, alerts.Options{Push: spy}, layers, &sendWorker{token: "test-token-0000"}, nil)
+			svc, _ := routeSvcLayers(t, alerts.Options{Push: spy, PushAllowed: yes, People: household(), Devices: (fakePhones{"fritz": {phone("cli_f1")}}).devices()}, layers, &sendWorker{token: "test-token-0000"}, nil)
 			if _, err := svc.Raise(context.Background(), alerts.RaiseOpts{Kind: tc.kind, Subject: "run/1", Title: "A skill", RunID: "run1"}); err != nil {
 				t.Fatal(err)
 			}

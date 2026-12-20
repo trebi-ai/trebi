@@ -89,6 +89,9 @@ type InboxItem struct {
 	Deliveries []Delivery `json:"deliveries,omitempty"`
 	Revision   int64      `json:"revision"`
 	UpdatedAt  time.Time  `json:"updated_at,omitempty"`
+	// People are the people of the item, in name order. An item from
+	// before the people of an item has none.
+	People []ItemPerson `json:"people"`
 }
 
 // InboxFilter selects items for List and for Apply. A zero View is the inbox.
@@ -100,6 +103,9 @@ type InboxFilter struct {
 	Query     string    `json:"q,omitempty"`
 	AlertKind string    `json:"alert_kind,omitempty"`
 	Connector string    `json:"connector,omitempty"`
+	// Person keeps only the items that name the person. Case does not
+	// matter.
+	Person string `json:"person,omitempty"`
 }
 
 // ListOpts is one page of a filtered inbox list.
@@ -128,6 +134,9 @@ type InboxSelector struct {
 	IDs     []string
 	Filter  *InboxFilter
 	Confirm bool
+	// Person keeps only the items that name the person. An id that does
+	// not name the person gives ErrNotFound.
+	Person string
 }
 
 // PendingRef is an open approval or request that an archive would hide.
@@ -188,6 +197,9 @@ func (f InboxFilter) Check() error {
 	return nil
 }
 
+// personSQL keeps the items that name one person, with no regard for case.
+const personSQL = ` AND EXISTS (SELECT 1 FROM inbox_people p WHERE p.inbox_id = inbox_items.id AND LOWER(p.person) = LOWER(?))`
+
 // where is the SQL condition of the filter, after "WHERE 1=1".
 func (f InboxFilter) where() (string, []any) {
 	q := ` AND done_at IS NULL`
@@ -210,6 +222,10 @@ func (f InboxFilter) where() (string, []any) {
 	if f.Connector != "" {
 		q += ` AND connector=?`
 		args = append(args, f.Connector)
+	}
+	if f.Person != "" {
+		q += personSQL
+		args = append(args, f.Person)
 	}
 	if f.Unread {
 		q += ` AND read_at IS NULL`
@@ -364,17 +380,36 @@ func (s *Service) List(ctx context.Context, opts ListOpts) (InboxPage, error) {
 	if len(page.Items) == opts.Limit {
 		page.NextCursor = page.Items[len(page.Items)-1].ID
 	}
-	page.Counts, err = s.Counts(ctx, opts.Workspace)
+	ids := make([]string, len(page.Items))
+	for i := range page.Items {
+		ids[i] = page.Items[i].ID
+	}
+	people, err := s.peopleOf(ctx, ids)
+	if err != nil {
+		return InboxPage{}, err
+	}
+	for i := range page.Items {
+		if people[page.Items[i].ID] == nil {
+			page.Items[i].People = []ItemPerson{}
+			continue
+		}
+		page.Items[i].People = people[page.Items[i].ID]
+	}
+	page.Counts, err = s.Counts(ctx, opts.Workspace, opts.Person)
 	return page, err
 }
 
 // Counts returns the badge counts. A set workspace keeps its rows plus
-// global rows.
-func (s *Service) Counts(ctx context.Context, workspace string) (InboxCounts, error) {
+// global rows. A set person counts only the items that name the person.
+func (s *Service) Counts(ctx context.Context, workspace, person string) (InboxCounts, error) {
 	scope, args := "", []any{}
 	if workspace != "" {
 		scope = ` AND (workspace_id = ? OR workspace_id = '' OR workspace_id IS NULL)`
 		args = append(args, workspace)
+	}
+	if person != "" {
+		scope += personSQL
+		args = append(args, person)
 	}
 	c := InboxCounts{Unread: map[InboxKind]int{}}
 	for _, k := range inboxKinds() {
@@ -406,7 +441,31 @@ func (s *Service) Counts(ctx context.Context, workspace string) (InboxCounts, er
 	return c, rows.Err()
 }
 
-// Get returns one inbox item including body.
+// peopleOf lists the people of the items by item id, in name order. An
+// item with no people row is not in the map.
+func (s *Service) peopleOf(ctx context.Context, ids []string) (map[string][]ItemPerson, error) {
+	out := map[string][]ItemPerson{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT inbox_id, person, role FROM inbox_people
+		WHERE inbox_id IN (`+placeholders(len(ids))+`) ORDER BY inbox_id, person`, anySlice(ids)...)
+	if err != nil {
+		return nil, fmt.Errorf("inbox people: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var p ItemPerson
+		if err := rows.Scan(&id, &p.Name, &p.Role); err != nil {
+			return nil, err
+		}
+		out[id] = append(out[id], p)
+	}
+	return out, rows.Err()
+}
+
+// Get returns one inbox item including body and people.
 func (s *Service) Get(ctx context.Context, id string) (*InboxItem, error) {
 	row := s.st.DB().QueryRowContext(ctx, `SELECT `+inboxCols+` FROM inbox_items WHERE id=?`, id)
 	item, err := scanInbox(row, true)
@@ -415,6 +474,14 @@ func (s *Service) Get(ctx context.Context, id string) (*InboxItem, error) {
 	}
 	if err != nil {
 		return item, err
+	}
+	people, err := s.peopleOf(ctx, []string{id})
+	if err != nil {
+		return nil, err
+	}
+	item.People = people[id]
+	if item.People == nil {
+		item.People = []ItemPerson{}
 	}
 	item.Deliveries, err = s.deliveries(ctx, id)
 	if err != nil {
@@ -551,6 +618,9 @@ func selectApplyRows(ctx context.Context, tx *sql.Tx, sel InboxSelector) ([]appl
 		q += ` AND id IN (` + placeholders(len(sel.IDs)) + `)`
 		args = anySlice(sel.IDs)
 	}
+	if sel.Person != "" {
+		q, args = q+personSQL, append(args, sel.Person)
+	}
 	rows, err := tx.QueryContext(ctx, q+` ORDER BY id DESC`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("inbox select: %w", err)
@@ -676,6 +746,11 @@ func (s *Service) Prune(ctx context.Context, now time.Time) (int, error) {
 		}
 		if len(ids) == 0 {
 			return nil
+		}
+		// The people of an item live as long as the item.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM inbox_people WHERE inbox_id IN (
+			SELECT id FROM inbox_items WHERE done_at IS NOT NULL AND done_at < ?)`, cutoff); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM inbox_items WHERE done_at IS NOT NULL AND done_at < ?`, cutoff); err != nil {
 			return err

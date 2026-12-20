@@ -255,6 +255,7 @@ func (s *Service) onProposalCreated(ctx context.Context, ev store.StreamEvent, a
 		Kind: KindAgentProposal, Subject: "proposal/" + id, WorkspaceID: attrs["workspace"],
 		JobID: attrs["agent_id"], RunID: attrs["run_id"], TraceID: ev.TraceID,
 		Hint: "Reply approve or deny to this email. Or review it in Trebi.",
+		For:  For{Agent: attrs["agent_id"]},
 	}
 	if err := s.named(ctx, &opts); err != nil {
 		s.log.Warn("raise proposal", "proposal", id, "error", err)
@@ -330,6 +331,7 @@ func (s *Service) onSkillCreated(ctx context.Context, ev store.StreamEvent, attr
 	opts := RaiseOpts{
 		Kind: KindSkillCreated, Subject: "skill/" + ev.ID, WorkspaceID: attrs["workspace"],
 		JobName: attrs["job"], RunID: attrs["run_id"], TraceID: ev.TraceID, Hint: hint, Pending: pending,
+		For: For{Agent: attrs["job"]},
 	}
 	if err := s.named(ctx, &opts); err != nil {
 		s.log.Warn("raise skill", "skill", ev.ID, "error", err)
@@ -368,7 +370,7 @@ func (s *Service) onRequestCreated(ctx context.Context, ev store.StreamEvent, at
 	opts := RaiseOpts{
 		Kind: KindRequest, RequestID: ev.ID, Title: attrs["title"], RunID: attrs["run_id"],
 		WorkspaceID: attrs["workspace_id"], JobID: attrs["job_id"], JobName: attrs["job_name"], TraceID: ev.TraceID,
-		TrayOnly: s.opts.ApprovalDisabled,
+		TrayOnly: s.opts.ApprovalDisabled, For: For{Agent: firstNonEmpty(attrs["job_id"], attrs["job_name"])},
 	}
 	if !opts.TrayOnly {
 		opts.EscalateAt = s.opts.Now().Add(s.opts.ApprovalAfter)
@@ -722,6 +724,7 @@ func (s *Service) raiseDweltWaiting(ctx context.Context) {
 		opts := RaiseOpts{
 			Kind: KindWaiting, RunID: ep.runID, WorkspaceID: ep.ws, JobID: ep.jobID, JobName: ep.jobName,
 			TraceID: ep.trace, Hint: "Open the session to see what it needs.",
+			For: For{Agent: firstNonEmpty(ep.jobID, ep.jobName)},
 		}
 		if err := s.named(ctx, &opts); err != nil {
 			s.log.Warn("raise waiting", "run", ep.runID, "error", err)
@@ -1551,6 +1554,7 @@ func (s *Service) runDeliver(ctx context.Context, job deliverJob) {
 		return
 	}
 	sc := s.scope(ctx, job.opts)
+	sc.People = s.itemPeopleAddresses(ctx, job.id, job.opts.WorkspaceID)
 	r := s.opts.Router.Resolve(ctx, sc)
 	if job.route != nil {
 		r = s.opts.Router.ResolveRoute(ctx, sc, job.route)
@@ -1744,13 +1748,20 @@ func (s *Service) upsertDoctor(ctx context.Context, f DoctorFinding) {
 		return
 	}
 	id := ulid.Make().String()
+	people, perr := s.adminPeople(ctx, "")
+	if perr != nil {
+		s.log.Warn("doctor inbox", "id", f.ID, "error", perr) // the finding stays in the Inbox of the machine
+	}
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO inbox_items (
 			id, kind, subject, title, body, actions, alert_kind, revision, created_at, updated_at
 		) VALUES (?,?,?,?,?,?,?,1,?,?)`,
 			id, string(InboxHealth), subject, f.Message, f.Message,
 			string(actJSON), string(KindDoctor), nowStr, nowStr)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.writePeopleTx(ctx, tx, id, "", people)
 	}, store.BusEvent{
 		Topic: "inbox.created", Entity: "inbox", EntityID: id, Action: "created",
 		Attrs: map[string]string{"kind": string(InboxHealth), "status": "unread"},
@@ -1766,8 +1777,8 @@ func (s *Service) RaiseSendHeld(ctx context.Context, h connectors.HeldSend) (str
 	opts := RaiseOpts{
 		Kind: KindSendHeld, Subject: "send/held/" + h.OutboxID,
 		WorkspaceID: h.WorkspaceID, RunID: h.RunID, JobName: h.JobName,
-		Actions: sendHeldActions(h),
-		Hint:    "The run did not wait. If nobody decides in 7 days, Trebi does not send it.",
+		Actions: sendHeldActions(h), For: For{Agent: h.JobName},
+		Hint: "The run did not wait. If nobody decides in 7 days, Trebi does not send it.",
 	}
 	if err := s.named(ctx, &opts); err != nil {
 		return "", err
@@ -1800,7 +1811,7 @@ func (s *Service) EmailInboxItem(ctx context.Context, d email.RouteDecision, msg
 	if d.Class == email.RouteHeld {
 		title, body := d.HeldItem(msg, s.agentTitle(ctx, d.WorkspaceID, d.Agent))
 		return s.Raise(ctx, RaiseOpts{Kind: KindEmailHeld, Subject: "email/held/" + msg.ID, Title: sanitizeText(title),
-			Body: sanitizeText(body), WorkspaceID: d.WorkspaceID, JobID: d.AgentID, TraceID: d.TraceID})
+			Body: sanitizeText(body), WorkspaceID: d.WorkspaceID, JobID: d.AgentID, TraceID: d.TraceID, For: For{Agent: d.AgentID}})
 	}
 	var subject, title, body, hint string
 	quoted := "\"" + sanitizeText(msg.Subject) + "\""
@@ -1841,6 +1852,10 @@ func (s *Service) EmailInboxItem(ctx context.Context, d email.RouteDecision, msg
 		return item.ID, nil
 	}
 	id := ulid.Make().String()
+	people, perr := s.adminPeople(ctx, d.WorkspaceID)
+	if perr != nil {
+		s.log.Warn("email inbox people", "subject", subject, "error", perr)
+	}
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO inbox_items (
 			id, kind, subject, title, body, hint, workspace_id, alert_kind,
@@ -1848,7 +1863,10 @@ func (s *Service) EmailInboxItem(ctx context.Context, d email.RouteDecision, msg
 		) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)`,
 			id, string(InboxHealth), subject, title, body, hint,
 			store.NullStr(d.WorkspaceID), "email", store.NullStr(d.TraceID), msg.ID, nowStr, nowStr)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.writePeopleTx(ctx, tx, id, d.WorkspaceID, people)
 	}, store.BusEvent{
 		Topic: "inbox.created", Entity: "inbox", EntityID: id, Action: "created",
 		TraceID: d.TraceID,
@@ -1891,6 +1909,10 @@ func (s *Service) AmbiguousReplyItem(ctx context.Context, runID string, d email.
 		return item.ID, nil
 	}
 	id := ulid.Make().String()
+	people, perr := s.adminPeople(ctx, d.WorkspaceID)
+	if perr != nil {
+		s.log.Warn("ambiguous inbox people", "subject", subject, "error", perr)
+	}
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO inbox_items (
 			id, kind, subject, title, body, hint, run_id, workspace_id, alert_kind,
@@ -1899,7 +1921,10 @@ func (s *Service) AmbiguousReplyItem(ctx context.Context, runID string, d email.
 			id, string(InboxHealth), subject, title, body, hint,
 			store.NullStr(runID), store.NullStr(d.WorkspaceID), "email",
 			store.NullStr(d.TraceID), msg.ID, nowStr, nowStr)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.writePeopleTx(ctx, tx, id, d.WorkspaceID, people)
 	}, store.BusEvent{
 		Topic: "inbox.created", Entity: "inbox", EntityID: id, Action: "created",
 		TraceID: d.TraceID,

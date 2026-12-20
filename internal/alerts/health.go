@@ -454,7 +454,7 @@ func (s *Service) sweepRequests(ctx context.Context) {
 		}
 		opts := RaiseOpts{
 			Kind: KindRequestReminder, Subject: subject, RequestID: r.id, RunID: r.run,
-			WorkspaceID: r.ws, JobID: r.job, TraceID: r.trace,
+			WorkspaceID: r.ws, JobID: r.job, TraceID: r.trace, For: For{Agent: r.job},
 		}
 		if err := s.named(ctx, &opts); err != nil {
 			s.log.Warn("raise request_reminder", "request", r.id, "error", err)

@@ -418,7 +418,7 @@ func TestInboxListFilters(t *testing.T) {
 		c.Unread[alerts.InboxApproval] != 1 || len(c.Unread) != 6 {
 		t.Fatalf("counts %+v", c)
 	}
-	scoped, err := svc.Counts(ctx, "beta")
+	scoped, err := svc.Counts(ctx, "beta", "")
 	if err != nil || scoped.Inbox != 2 || scoped.Done != 0 || scoped.Unread[alerts.InboxHealth] != 0 || scoped.Unread[alerts.InboxWatchdog] != 1 {
 		t.Fatalf("beta counts %+v %v", scoped, err)
 	}

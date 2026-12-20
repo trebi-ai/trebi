@@ -1811,11 +1811,12 @@ func (p *pushSpy) SendAlert(_ context.Context, a cloudlink.Alert) error {
 }
 
 // TestRaisePushesApproval sends one push frame for an approval item, with the
-// inbox item id, and none for a health item (plan 2026-10-09 B12).
+// inbox item id, and none for a health item (plan 2026-10-09 B12). The plan
+// allows the push, and the admin of the item has a cloud phone.
 func TestRaisePushesApproval(t *testing.T) {
 	t.Parallel()
 	spy := &pushSpy{}
-	svc, _ := testSvc(t, alerts.Options{Push: spy})
+	svc, _ := testSvc(t, alerts.Options{Push: spy, PushAllowed: yes, People: household(), Devices: (fakePhones{"fritz": {phone("cli_f1")}}).devices()})
 	ctx := context.Background()
 	id, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindWaiting, Subject: "run/1", Title: "Agent waiting", RunID: "run1"})
 	if err != nil {

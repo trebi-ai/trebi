@@ -19,12 +19,14 @@ import (
 
 	"github.com/oklog/ulid/v2"
 	agentvisor "github.com/trebi-ai/agent-visor"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/mobile"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/requests"
@@ -300,9 +302,49 @@ type RaiseOpts struct {
 	// Tools are the found tools of a tools_found item. "Add all" adds only
 	// these. Empty adds all that past runs used.
 	Tools []string
+	// For is who the caller names for the item. The zero value gives the
+	// item to the admins.
+	For For
 
 	names Names
 	named bool
+}
+
+// For is who the caller of Raise names for the item.
+type For struct {
+	// Person is the name of the person the item is for.
+	Person string
+	// Agent is the index name or id of the agent the item is for, or of
+	// a job: the people of a job are those of its owner agent.
+	Agent string
+	// Place is the room of the thread the item is for.
+	Place *audience.Place
+	// Conversation is the id of the thread of Place, when the caller
+	// knows it. It has an effect only together with Place.
+	Conversation string
+}
+
+// ItemPerson is one person of an Inbox item, with the role of the person.
+type ItemPerson struct {
+	Name string        `json:"name"`
+	Role audience.Role `json:"role"`
+}
+
+// PeopleSource answers who an item is for. The daemon adapter implements
+// it over the workspaces and the audiences.
+type PeopleSource interface {
+	// Persons lists the persons of a workspace, each with a role. An
+	// empty workspace lists the persons of each live workspace.
+	Persons(ctx context.Context, ws string) ([]audience.Person, error)
+	AgentPeople(ctx context.Context, ws, agent string) ([]string, error)
+	// PlacePeople gives the people of the thread conversation when that
+	// thread has a list of people, else the people in the place now.
+	PlacePeople(ctx context.Context, ws string, p audience.Place, conversation string) ([]string, error)
+}
+
+// Devices lists the phones of a person. mobile.Service implements it.
+type Devices interface {
+	ForPerson(ctx context.Context, name string) ([]mobile.Client, error)
 }
 
 // Options configures the consumer and notifier.
@@ -353,6 +395,14 @@ type Options struct {
 	// Push sends approval and request alerts to the paired phones through
 	// the cloud. Nil sends no push.
 	Push Pusher
+	// People names the people of an item. Nil gives an item no people.
+	People PeopleSource
+	// Devices lists the phones of a person. It is a func, because phones
+	// start after alerts. Nil sends no push.
+	Devices func() Devices
+	// PushAllowed reports whether a push can go out now: the cloud link
+	// is on and the plan grants remote access. Nil sends no push.
+	PushAllowed func() bool
 	// HarnessOn reports whether a harness is on. A harness that is off
 	// raises no auth alert. Nil treats each harness as on.
 	HarnessOn func(name string) bool
@@ -741,24 +791,211 @@ func (s *Service) findActive(ctx context.Context, kind Kind, subject string) (*I
 	return item, err
 }
 
+// itemPeople names who an item is for. An item of an admin-only group
+// (failures, health, usage, updates) goes to the admins: that is the role
+// filter. Else the item goes to the person, the thread, or the agent that
+// the caller names, in that order. A rule that names nobody, or a lookup of
+// the agent or the thread that fails, gives the admins. No People source
+// gives none. An error means that the people of the workspace could not be
+// read.
+func (s *Service) itemPeople(ctx context.Context, ws string, kind Kind, o RaiseOpts) ([]ItemPerson, error) {
+	if s.opts.People == nil {
+		return nil, nil
+	}
+	persons, err := s.opts.People.Persons(ctx, ws)
+	if err != nil {
+		return nil, fmt.Errorf("people of %q: %w", ws, err)
+	}
+	people := audience.NewPeople(persons, nil)
+	admins := people.AdminNames()
+	if group, ok := notify.GroupOf(string(kind)); !ok || group.AdminOnly() {
+		return itemPeopleOf(people, admins), nil
+	}
+	var names []string
+	switch {
+	case o.For.Person != "":
+		names = []string{o.For.Person}
+	case o.For.Place != nil:
+		names, err = s.opts.People.PlacePeople(ctx, ws, *o.For.Place, o.For.Conversation)
+	case o.For.Agent != "":
+		names, err = s.opts.People.AgentPeople(ctx, ws, o.For.Agent)
+	default:
+		names = admins
+	}
+	if err != nil {
+		s.log.Warn("item people", "kind", kind, "workspace", ws, "error", err)
+	}
+	if err != nil || len(names) == 0 {
+		names = admins
+	}
+	return itemPeopleOf(people, names), nil
+}
+
+// itemPeopleOf gives each name its role from the people. A name that the
+// people do not hold is a member. A name comes once.
+func itemPeopleOf(people audience.People, names []string) []ItemPerson {
+	out := make([]ItemPerson, 0, len(names))
+	for _, name := range names {
+		if slices.ContainsFunc(out, func(p ItemPerson) bool { return strings.EqualFold(p.Name, name) }) {
+			continue
+		}
+		p, _ := people.Lookup(name)
+		role := audience.RoleMember
+		if p.Admin() {
+			role = audience.RoleAdmin
+		}
+		out = append(out, ItemPerson{Name: cmp.Or(p.Name, name), Role: role})
+	}
+	return out
+}
+
+// adminPeople gives the admins of the workspace. An empty workspace gives
+// the admins of each live workspace.
+func (s *Service) adminPeople(ctx context.Context, ws string) ([]ItemPerson, error) {
+	if s.opts.People == nil {
+		return nil, nil
+	}
+	persons, err := s.opts.People.Persons(ctx, ws)
+	if err != nil {
+		return nil, fmt.Errorf("people of %q: %w", ws, err)
+	}
+	people := audience.NewPeople(persons, nil)
+	return itemPeopleOf(people, people.AdminNames()), nil
+}
+
+// writePeopleTx writes one inbox_people row per person, in the transaction
+// of the item.
+func (s *Service) writePeopleTx(ctx context.Context, tx *sql.Tx, itemID, ws string, people []ItemPerson) error {
+	now := s.opts.Now().UTC().Format(time.RFC3339Nano)
+	for _, p := range people {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at) VALUES (?,?,?,?,?)`,
+			itemID, ws, p.Name, string(p.Role), now); err != nil {
+			return fmt.Errorf("inbox %s people: %w", itemID, err)
+		}
+	}
+	return nil
+}
+
+// AdminPeopleTx writes the admins as the people of an item that another
+// package inserts. The write is in the transaction of the item. When the
+// admins cannot be read, the item gets no people: it stays in the Inbox of
+// the machine, and no phone shows it.
+func (s *Service) AdminPeopleTx(ctx context.Context, tx *sql.Tx, itemID, ws string) error {
+	people, err := s.adminPeople(ctx, ws)
+	if err != nil {
+		s.log.Warn("item people", "id", itemID, "workspace", ws, "error", err)
+	}
+	return s.writePeopleTx(ctx, tx, itemID, ws, people)
+}
+
+// itemPersons lists the names of the people of an item, in name order.
+func (s *Service) itemPersons(ctx context.Context, id string) ([]string, error) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT person FROM inbox_people WHERE inbox_id=? ORDER BY person`, id)
+	if err != nil {
+		return nil, fmt.Errorf("inbox %s people: %w", id, err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out = append(out, name)
+	}
+	return out, rows.Err()
+}
+
+// pushClients lists the cloud client ids of the phones of the people of the
+// item. A person with no phone, or a phone with no cloud client id, adds
+// none.
+func (s *Service) pushClients(ctx context.Context, id string) ([]string, error) {
+	devices := s.opts.Devices
+	if devices == nil || devices() == nil {
+		return nil, nil
+	}
+	names, err := s.itemPersons(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, name := range names {
+		phones, err := devices().ForPerson(ctx, name)
+		if err != nil {
+			return nil, fmt.Errorf("phones of %s: %w", name, err)
+		}
+		for _, phone := range phones {
+			if phone.CloudClientID != "" && !slices.Contains(out, phone.CloudClientID) {
+				out = append(out, phone.CloudClientID)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// itemPeopleAddresses lists the addresses of the people of the item: each
+// id of a person that is an address.
+func (s *Service) itemPeopleAddresses(ctx context.Context, id, ws string) []string {
+	if s.opts.People == nil {
+		return nil
+	}
+	names, err := s.itemPersons(ctx, id)
+	if err != nil {
+		s.log.Warn("item people", "id", id, "error", err)
+		return nil
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	persons, err := s.opts.People.Persons(ctx, ws)
+	if err != nil {
+		s.log.Warn("item people", "id", id, "error", err)
+		return nil
+	}
+	people := audience.NewPeople(persons, nil)
+	var out []string
+	for _, name := range names {
+		p, _ := people.Lookup(name)
+		for _, id := range p.IDs {
+			if e, err := contacts.ParseEntry(id); err == nil && e.Kind == contacts.KindAddress && !slices.Contains(out, e.Value) {
+				out = append(out, e.Value)
+			}
+		}
+	}
+	return out
+}
+
 // push sends a phone push for an approval or a request item. The summary
-// is the item title only: no job input, no output, and no secret.
+// is the item title only: no job input, no output, and no secret. The push
+// goes only to the phones of the people of the item, and only when the
+// cloud link and the plan allow it. Else the item stays in the Inbox.
 func (s *Service) push(ctx context.Context, spec KindSpec, opts RaiseOpts, id string, seq int64) {
 	if s.opts.Push == nil || s.skipNotify() || opts.TrayOnly {
 		return
 	}
-	kind := string(spec.InboxKind)
 	if spec.InboxKind != InboxApproval && spec.InboxKind != InboxRequest {
 		return
 	}
-	a := cloudlink.Alert{Cursor: strconv.FormatInt(seq, 10), Kind: kind, Summary: opts.Title, MessageID: id}
+	if s.opts.PushAllowed == nil || !s.opts.PushAllowed() {
+		return
+	}
+	clients, err := s.pushClients(ctx, id)
+	if err != nil {
+		s.log.Warn("alert push", "id", id, "error", err)
+		return
+	}
+	if len(clients) == 0 {
+		return
+	}
+	a := cloudlink.Alert{Cursor: strconv.FormatInt(seq, 10), Kind: string(spec.InboxKind), Summary: opts.Title, MessageID: id, Clients: clients}
 	if err := s.opts.Push.SendAlert(ctx, a); err != nil {
 		s.log.Debug("alert push", "id", id, "error", err) // offline: the inbox and the route still hold it
 	}
 }
 
-// insertItem writes the item of a raise. An item whose kind is off is born
-// closed and goes nowhere.
+// insertItem writes the item of a raise, with its people. An item whose
+// kind is off is born closed and goes nowhere.
 func (s *Service) insertItem(ctx context.Context, spec KindSpec, opts RaiseOpts, st notify.KindState) (string, error) {
 	id := ulid.Make().String()
 	now := s.opts.Now().UTC()
@@ -771,6 +1008,11 @@ func (s *Service) insertItem(ctx context.Context, spec KindSpec, opts RaiseOpts,
 	if off {
 		status, doneAt, doneBy, delivery = "done", nowStr, DoneByOff, DeliveryOff
 	}
+	people, err := s.itemPeople(ctx, opts.WorkspaceID, opts.Kind, opts)
+	if err != nil {
+		// The alert must not be lost with its people: the item gets none.
+		s.log.Warn("item people", "kind", opts.Kind, "workspace", opts.WorkspaceID, "error", err)
+	}
 	seq, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO inbox_items (
 			id, kind, subject, title, body, hint, run_id, workspace_id, job_id,
@@ -780,7 +1022,10 @@ func (s *Service) insertItem(ctx context.Context, spec KindSpec, opts RaiseOpts,
 			store.NullStr(opts.RunID), store.NullStr(opts.WorkspaceID), store.NullStr(opts.JobID),
 			string(opts.Kind), store.NullStr(opts.Connector), string(actJSON), store.NullStr(opts.TraceID),
 			store.NullStr(opts.RequestID), doneAt, doneBy, delivery, nowStr, nowStr)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.writePeopleTx(ctx, tx, id, opts.WorkspaceID, people)
 	}, store.BusEvent{
 		Topic: "alert.raised", Entity: "alert", EntityID: id, Action: "created",
 		TraceID: opts.TraceID, Revision: 1,

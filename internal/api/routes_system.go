@@ -244,7 +244,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"harnesses":      s.harnessAuthTable(ctx),
 		"workspaces":     s.workspaceCount(ctx),
 		"runs":           map[string]any{"running": running, "waiting": s.runs.WaitingCount()},
-		"inbox":          s.inboxCounts(ctx, s.workspaceID(ctx, r.URL.Query().Get("workspace"))),
+		"inbox":          s.inboxCounts(ctx, s.workspaceID(ctx, r.URL.Query().Get("workspace")), inboxPerson(ctx)),
 		"next_due_at":    s.nextDueAt(ctx),
 	}
 	if uv := s.uiVersion(); uv != "" {
@@ -363,12 +363,13 @@ func (s *Server) workspaceCount(ctx context.Context) int {
 
 // inboxCounts returns the open unread total and the open unread approvals
 // inside it. A set workspace keeps its rows plus global rows, as the list does.
-func (s *Server) inboxCounts(ctx context.Context, workspace string) map[string]int {
+// A set person counts only the items that name the person.
+func (s *Server) inboxCounts(ctx context.Context, workspace, person string) map[string]int {
 	out := map[string]int{"unread": 0, "approvals": 0}
 	if s.alerts == nil {
 		return out
 	}
-	c, err := s.alerts.Counts(ctx, workspace)
+	c, err := s.alerts.Counts(ctx, workspace, person)
 	if err != nil {
 		return out
 	}
