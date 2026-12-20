@@ -454,7 +454,7 @@ func (s *Server) withURLs(ctx context.Context, views []apps.View) {
 	}
 	var net apps.TailnetStatus
 	if slices.ContainsFunc(views, func(v apps.View) bool { return v.Access == apps.AccessPrivateNetwork }) {
-		net = l.NetworkStatus(ctx)
+		net = l.RecentNetworkStatus(ctx)
 	}
 	for i := range views {
 		views[i].URL = l.AppURL(views[i].Name)

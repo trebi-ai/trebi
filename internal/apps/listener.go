@@ -264,6 +264,17 @@ func (l *Listener) NetworkStatus(ctx context.Context) TailnetStatus {
 	return l.opts.Tailnet.Status(ctx, l.addr)
 }
 
+// RecentNetworkStatus is the state of the private network as the node last said it. The views
+// of the apps use it: a list of the apps does not wait for the node at each call.
+func (l *Listener) RecentNetworkStatus(ctx context.Context) TailnetStatus {
+	return l.opts.Tailnet.Recent(ctx, l.addr)
+}
+
+// WarmNetwork reads the node in the background when no answer of it is here.
+func (l *Listener) WarmNetwork(ctx context.Context) {
+	l.opts.Tailnet.Warm(ctx, l.addr)
+}
+
 // AppURL is the address of an app on this machine. It is "" when the listener did not bind.
 func (l *Listener) AppURL(name string) string {
 	if l.addr == "" {
