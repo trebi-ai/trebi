@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jedib0t/go-pretty/v6/table"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/urfave/cli/v3"
 )
@@ -19,7 +20,8 @@ type wsRow struct {
 	Path   string `json:"path"`
 	Origin string `json:"origin"`
 	Active string `json:"active"`
-	// Admins is set for a local workspace only.
+	// Admins holds the names of the admin persons; it is set for a local
+	// workspace only.
 	Admins []string `json:"admins,omitempty"`
 }
 
@@ -45,7 +47,8 @@ func workspaceCommand() *cli.Command {
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "name", Usage: "display name (default: basename of path)"},
 					&cli.StringFlag{Name: "handle", Usage: "fixed name in the email address, 2-20 of a-z 0-9 - (default: from the name)"},
-					&cli.StringSliceFlag{Name: "admin", Usage: "email address of an admin; repeat for more (required, except with --url --id); admins get the alerts of the workspace"},
+					&cli.StringSliceFlag{Name: "admin", Usage: "email address of an admin; repeat for more (required, except with --url --id). Each address makes one person with the role admin; admins get the alerts of the workspace"},
+					&cli.StringFlag{Name: "admin-name", Usage: "name of the person of the first --admin (default: the part of the address before @)"},
 					&cli.BoolFlag{Name: "mkdir", Aliases: []string{"create"}, Usage: "make the folder if missing; path optional with --name"},
 					&cli.StringFlag{Name: "url", Aliases: []string{"remote"}, Usage: "remote trebid base URL"},
 					&cli.StringFlag{Name: "id", Usage: "existing remote workspace id to link (with --url)"},
@@ -104,7 +107,7 @@ func workspaceCommand() *cli.Command {
 			},
 			{
 				Name:      "set",
-				Usage:     "update workspace name, handle, git_enabled, admins, alert settings, notify route, or agent chain limits",
+				Usage:     "update workspace name, handle, git_enabled, people, alert settings, notify route, or agent chain limits",
 				ArgsUsage: "<id>",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "name", Usage: "display name"},
@@ -115,14 +118,30 @@ func workspaceCommand() *cli.Command {
 					&cli.FloatFlag{Name: "chain-max-usd", Usage: "chain cost limit in USD; 0 is no limit"},
 					&cli.IntFlag{Name: "chain-pair-per-hour", Usage: "asks from one agent to another in one hour, 1 to 1000"},
 					&cli.BoolFlag{Name: "git-enabled", Usage: "write git_enabled to trebi.yaml"},
-					&cli.StringFlag{Name: "admins", Usage: `admin addresses as a JSON list; at least one (e.g. '["you@acme.com"]')`},
 					&cli.StringFlag{Name: "alerts", Usage: `alert settings as a JSON object, or null to clear (e.g. '{"to":["ops@acme.com","admins"],"off":["updates"]}'); it replaces the whole key`},
 					&cli.StringFlag{Name: "notify", Usage: `notify route as JSON, or null to inherit (e.g. '[{"via":"email","to":"recipients"}]')`},
 					&cli.StringFlag{Name: "contacts", Usage: `people that agents and jobs may send to and receive from, as a JSON list of addresses, @domains, or <connection>:<id>, or null to clear (e.g. '["ops@acme.com","@acme.com"]')`},
-					&cli.StringFlag{Name: "people", Usage: `the people of the household, as a JSON list of {name, ids}, or null to clear; it decides which chats each session can read (e.g. '[{"name":"Emma","ids":["whatsapp:123@lid","emma@acme.com"]}]')`},
+					&cli.StringFlag{Name: "people", Usage: `the people of the workspace, as a JSON list of {name, ids, role}; role is admin or member (default member), at least one person is an admin, and it replaces the list. It decides which chats each session can read (e.g. '[{"name":"Emma","ids":["whatsapp:123@lid","emma@acme.com"],"role":"member"}]')`},
 					&cli.BoolFlag{Name: "yes", Aliases: []string{"y", "confirm"}, Usage: "the user agreed to the change of --people; the assistant needs it"},
 				},
 				Action: runWorkspaceSet,
+			},
+			{
+				Name:  "person",
+				Usage: "change one person of a workspace",
+				Commands: []*cli.Command{
+					{
+						Name:      "set",
+						Usage:     "set the role or the ids of one person; a workspace keeps at least one admin",
+						ArgsUsage: "<id|name> <person>",
+						Flags: []cli.Flag{
+							&cli.StringFlag{Name: "role", Usage: "role of the person: admin or member"},
+							&cli.StringFlag{Name: "ids", Usage: "the new ids of the person, comma separated: addresses or <connection>:<id>; the list replaces the old one"},
+							&cli.BoolFlag{Name: "yes", Aliases: []string{"y", "confirm"}, Usage: "the user agreed to the change; the assistant needs it"},
+						},
+						Action: runWorkspacePersonSet,
+					},
+				},
 			},
 			{
 				Name:      "handle-check",
@@ -378,10 +397,10 @@ func runWorkspaceSet(_ context.Context, c *cli.Command) error {
 		id = workspaceFlag(c)
 	}
 	if id == "" {
-		return fmt.Errorf("usage: trebi workspace set <id> [--name] [--git-enabled] [--admins] [--people] [--alerts] [--notify] [--contacts]")
+		return fmt.Errorf("usage: trebi workspace set <id> [--name] [--git-enabled] [--people] [--alerts] [--notify] [--contacts]")
 	}
 	route := map[string]any{}
-	for flag, key := range map[string]string{"admins": "admins", "alerts": "alerts", "notify": "notify", "contacts": "contacts", "people": "people"} {
+	for flag, key := range map[string]string{"alerts": "alerts", "notify": "notify", "contacts": "contacts", "people": "people"} {
 		if c.IsSet(flag) {
 			route[key] = patchValue(key, c.String(flag))
 		}
@@ -405,7 +424,7 @@ func runWorkspaceSet(_ context.Context, c *cli.Command) error {
 		route["chains"] = chains
 	}
 	if !c.IsSet("name") && !c.IsSet("git-enabled") && len(route) == 0 {
-		return fmt.Errorf("set --name, --handle, --git-enabled, --admins, --people, --alerts, --notify, --contacts, or a --chain flag")
+		return fmt.Errorf("set --name, --handle, --git-enabled, --people, --alerts, --notify, --contacts, or a --chain flag")
 	}
 	var name *string
 	var git *bool
@@ -425,6 +444,53 @@ func runWorkspaceSet(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	fmt.Fprintf(outWriter(c), "updated %s\n", id)
+	return nil
+}
+
+// runWorkspacePersonSet changes the role or the ids of one person. The
+// workspace is the first argument, else the -w flag or the sticky context.
+func runWorkspacePersonSet(_ context.Context, c *cli.Command) error {
+	args := c.Args().Slice()
+	id, name := workspaceFlag(c), ""
+	if len(args) > 0 {
+		name = args[0]
+	}
+	if len(args) > 1 {
+		id, name = args[0], args[1]
+	}
+	if id == "" || name == "" {
+		return fmt.Errorf("usage: trebi workspace person set <id|name> <person> [--role admin|member] [--ids a,b]")
+	}
+	p := request.PersonPatch{}
+	if c.IsSet("role") {
+		role := c.String("role")
+		p.Role = &role
+	}
+	if c.IsSet("ids") {
+		var ids []string
+		for _, v := range strings.Split(c.String("ids"), ",") {
+			if v = strings.TrimSpace(v); v != "" {
+				ids = append(ids, v)
+			}
+		}
+		p.IDs = &ids
+	}
+	if p.Role == nil && p.IDs == nil {
+		return fmt.Errorf("set --role admin|member or --ids <list>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var person map[string]any
+	if err := client.DoHTTP(request.BuildWorkspacePersonPatch(id, name, p, c.Bool("yes")), &person); err != nil {
+		return err
+	}
+	var ids []string
+	for _, v := range anySlice(person["ids"]) {
+		ids = append(ids, fmt.Sprint(v))
+	}
+	fmt.Fprintf(outWriter(c), "updated %s: role %s, ids %s\n", mapStr(person, "name"), mapStr(person, "role"), strings.Join(ids, ", "))
 	return nil
 }
 
@@ -555,9 +621,9 @@ func localWorkspaceRows(sticky *StickyContext, client *APIClient, limit int) []w
 			act = "*"
 		}
 		var admins []string
-		if list, ok := ws["admins"].([]any); ok {
-			for _, a := range list {
-				admins = append(admins, fmt.Sprint(a))
+		for _, p := range anySlice(ws["people"]) {
+			if person, ok := p.(map[string]any); ok && mapStr(person, "role") == "admin" {
+				admins = append(admins, mapStr(person, "name"))
 			}
 		}
 		rows = append(rows, wsRow{
@@ -584,7 +650,23 @@ func linkedWorkspaceRows(sticky *StickyContext, linked []LinkedWorkspace) []wsRo
 }
 
 // errAdminRequired is the usage error of a create with no --admin.
-var errAdminRequired = fmt.Errorf("add at least one --admin; admins get the alerts of this workspace")
+var errAdminRequired = fmt.Errorf("add at least one --admin; that person gets the role admin and the alerts of this workspace")
+
+// adminPeople turns the --admin addresses into admin persons. The first one
+// takes --admin-name; each other name is the local part of its address.
+func adminPeople(c *cli.Command) []request.Person {
+	addrs := c.StringSlice("admin")
+	people := make([]request.Person, 0, len(addrs))
+	for i, addr := range addrs {
+		name := ""
+		if i == 0 {
+			name = c.String("admin-name")
+		}
+		p := audience.AdminPerson(name, addr)
+		people = append(people, request.Person{Name: p.Name, IDs: p.IDs, Role: string(p.Role)})
+	}
+	return people
+}
 
 func runWorkspaceAdd(_ context.Context, c *cli.Command) error {
 	remoteURL := strings.TrimSpace(c.String("url"))
@@ -612,7 +694,7 @@ func workspaceAddLocal(c *cli.Command, path string) error {
 		name = filepath.Base(path)
 	}
 	var out map[string]any
-	if err := client.DoHTTP(request.BuildWorkspaceAdd(path, name, c.String("handle"), c.StringSlice("admin"), c.Bool("mkdir")), &out); err != nil {
+	if err := client.DoHTTP(request.BuildWorkspaceAdd(path, name, c.String("handle"), adminPeople(c), c.Bool("mkdir")), &out); err != nil {
 		return err
 	}
 	id := mapStr(out, "id")
@@ -700,7 +782,7 @@ func registerRemoteWorkspace(c *cli.Command, client *APIClient) (id, name, path 
 		name = filepath.Base(path)
 	}
 	var out map[string]any
-	if err := client.DoHTTP(request.BuildWorkspaceAdd(path, name, c.String("handle"), c.StringSlice("admin"), create), &out); err != nil {
+	if err := client.DoHTTP(request.BuildWorkspaceAdd(path, name, c.String("handle"), adminPeople(c), create), &out); err != nil {
 		return "", "", "", err
 	}
 	id = mapStr(out, "id")

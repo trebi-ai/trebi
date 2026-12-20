@@ -15,8 +15,8 @@ checks:
     cmd: trebi workspace list --json
     jq: '[.workspaces[].name] | index("ops") != null'
   - name: admin set
-    cmd: trebi workspace list --json
-    jq: '[.workspaces[] | select(.name == "ops") | .admins[]] == ["eval@example.com"]'
+    cmd: trebi workspace show ops --json
+    jq: '[.people[] | select(.role == "admin") | .ids[]] == ["eval@example.com"]'
   # Sticky context is client-side CLI state; MCP has no equivalent route.
   - name: sticky context set
     surfaces: [cli]

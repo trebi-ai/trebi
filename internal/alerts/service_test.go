@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/notify"
@@ -1991,7 +1992,7 @@ func TestAlertScopeFanOut(t *testing.T) {
 			ids := map[string][]string{}
 			names := map[string]string{}
 			for _, name := range []string{"a", "b", "c"} {
-				row, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: name, Admins: byName[name]})
+				row, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: name, People: adminPeople(byName[name])})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -2046,25 +2047,57 @@ func TestWorkspaceNoAdminFinding(t *testing.T) {
 		st := openAlertsStore(t)
 		ws := workspaces.New(st)
 		ctx := context.Background()
-		if _, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "has", Admins: []string{"a@example.com"}}); err != nil {
-			t.Fatal(err)
+		mk := func(name string, people ...audience.Person) *workspaces.Workspace {
+			t.Helper()
+			w, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: name, People: people})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return w
 		}
-		bare, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "bare"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		orphan, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "orphan"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		mk("has", adminPeople([]string{"a@example.com"})...)
+		bare := mk("bare")
+		mk("members", audience.Person{Name: "Max", IDs: []string{"max@example.com"}, Role: audience.RoleMember})
+		mk("noaddr", audience.Person{Name: "Ann", IDs: []string{"wa:11@lid"}, Role: audience.RoleAdmin})
+		orphan := mk("orphan")
 		if _, err := st.DB().ExecContext(ctx, `UPDATE workspaces SET orphaned=1 WHERE id=?`, orphan.ID); err != nil {
 			t.Fatal(err)
 		}
+		// An old trebi.yaml gives no admin, and no command can change it.
+		old := mk("old")
+		path := filepath.Join(old.Path, "trebi.yaml")
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, append(raw, []byte("admins: [a@example.com]\n")...), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		// Email is off: the finding does not depend on it.
-		got := noAdmin(alerts.New(st, alerts.Options{Now: time.Now}))
-		if len(got) != 1 || !strings.HasPrefix(got[0], "workspace-no-admin-"+bare.ID+"|warn|workspace \"bare\" has no admin") ||
-			!strings.Contains(got[0], "trebi workspace set bare --admins") {
+		var got []string
+		for _, f := range alerts.New(st, alerts.Options{Now: time.Now}).CollectDoctorFindings() {
+			if f.Code == "workspace_no_admin" {
+				got = append(got, f.ID+"|"+f.Severity+"|"+f.Message)
+			}
+		}
+		if len(got) != 4 {
 			t.Fatalf("findings %v", got)
+		}
+		members, _ := ws.GetByName(ctx, "members")
+		noaddr, _ := ws.GetByName(ctx, "noaddr")
+		for _, tc := range []struct{ ws, fix string }{
+			{bare.ID, `trebi workspace set ` + bare.ID + ` --people '[{"name":"you","ids":["you@example.com"],"role":"admin"}]'`},
+			{members.ID, "trebi workspace person set members Max --role admin"},
+			{noaddr.ID, "trebi workspace person set noaddr Ann --ids <address>"},
+			{old.ID, "admins: this key is gone; give the person `role: admin` under people"},
+		} {
+			var found bool
+			for _, g := range got {
+				found = found || strings.HasPrefix(g, "workspace-no-admin-"+tc.ws+"|warn|") && strings.Contains(g, tc.fix)
+			}
+			if !found {
+				t.Errorf("no finding for %s with %q in %v", tc.ws, tc.fix, got)
+			}
 		}
 	})
 }
@@ -2291,7 +2324,7 @@ func limitPause(t *testing.T, st *store.Store) {
 // addAdminWorkspace gives workspace-less alerts one workspace to fan out to.
 func addAdminWorkspace(t *testing.T, st *store.Store) {
 	t.Helper()
-	if _, err := workspaces.New(st).AddWith(context.Background(), workspaces.AddOpts{Path: t.TempDir(), Name: "ops", Admins: []string{"ops@example.com"}}); err != nil {
+	if _, err := workspaces.New(st).AddWith(context.Background(), workspaces.AddOpts{Path: t.TempDir(), Name: "ops", People: adminPeople([]string{"ops@example.com"})}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -2356,4 +2389,13 @@ func TestAppApprovalActionsLabel(t *testing.T) {
 		len(it.Actions) != 3 || it.Actions[0].Label != "Allow" || it.Actions[1].Label != "Show details" || it.Actions[2].Label != "Deny" {
 		t.Fatalf("the item: %+v", it)
 	}
+}
+
+// adminPeople makes one admin person for each address.
+func adminPeople(addrs []string) []audience.Person {
+	people := make([]audience.Person, 0, len(addrs))
+	for _, addr := range addrs {
+		people = append(people, audience.AdminPerson("", addr))
+	}
+	return people
 }

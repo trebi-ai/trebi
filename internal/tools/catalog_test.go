@@ -433,19 +433,22 @@ func TestMemoryActionsSameRequests(t *testing.T) {
 // builtReq is the method, path, and If-Match of one built request.
 type builtReq struct{ Method, Path, IfMatch string }
 
-// TestWorkspaceAdminsFields proves the admins reach the workspace, setup, and
-// email requests. An empty patch list passes through; the API refuses it.
-func TestWorkspaceAdminsFields(t *testing.T) {
+// TestWorkspacePeopleFields proves the people reach the workspace create
+// and patch requests, and a person patch reaches its route. The API refuses
+// a list with no admin.
+func TestWorkspacePeopleFields(t *testing.T) {
 	t.Parallel()
 	cat := NewCatalog()
+	people := []any{map[string]any{"name": "ops", "ids": []any{"ops@example.com"}, "role": "admin"}}
 	cases := []struct {
 		tool, action string
 		in           Input
 		want         string
 	}{
-		{"workspace", "create", Input{"path": "/tmp/a", "name": "a", "admins": []any{"ops@example.com"}}, `"admins":["ops@example.com"]`},
-		{"workspace", "patch", Input{"id": "ws1", "admins": []any{"ops@example.com"}}, `{"admins":["ops@example.com"]}`},
-		{"workspace", "patch", Input{"id": "ws1", "admins": []any{}}, `{"admins":[]}`},
+		{"workspace", "create", Input{"path": "/tmp/a", "name": "a", "people": people}, `"people":[{"name":"ops","ids":["ops@example.com"],"role":"admin"}]`},
+		{"workspace", "patch", Input{"id": "ws1", "people": people}, `"people":[{"ids":["ops@example.com"],"name":"ops","role":"admin"}]`},
+		{"workspace", "person_set", Input{"workspace": "ws1", "name": "ops", "role": "member"}, `"role":"member"`},
+		{"workspace", "person_set", Input{"workspace": "ws1", "name": "ops", "ids": []any{"a@example.com"}}, `"ids":["a@example.com"]`},
 		{"setup", "defaults", Input{"admin": "me@example.com"}, `{"admin":"me@example.com"}`},
 		{"email", "test", Input{"workspace": "ws1"}, `{"workspace":"ws1"}`},
 	}
@@ -459,7 +462,17 @@ func TestWorkspaceAdminsFields(t *testing.T) {
 			t.Errorf("%s.%s body %s, want %s", tc.tool, tc.action, b, tc.want)
 		}
 	}
-	if _, err := cat["workspace"]["create"].Build(Input{"path": "/tmp/a", "admins": "ops@example.com"}); err == nil {
-		t.Error("admins as a string must fail")
+	set, err := cat["workspace"]["person_set"].Build(Input{"workspace": "ws1", "name": "ops", "role": "admin", "confirm": true})
+	if err != nil || set.Method != "PATCH" || set.Path != "/v1/workspaces/ws1/people/ops?confirm=1" {
+		t.Errorf("person_set = %+v, %v", set, err)
+	}
+	if _, err := cat["workspace"]["create"].Build(Input{"path": "/tmp/a", "people": "ops@example.com"}); err == nil {
+		t.Error("people as a string must fail")
+	}
+	if _, err := cat["workspace"]["create"].Build(Input{"path": "/tmp/a"}); err == nil {
+		t.Error("create with no people must fail")
+	}
+	if _, err := cat["workspace"]["patch"].Build(Input{"id": "ws1", "admins": []any{"ops@example.com"}}); err == nil {
+		t.Error("patch with admins only must fail: the key is gone")
 	}
 }

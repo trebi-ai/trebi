@@ -326,7 +326,7 @@ func shareAPI(t *testing.T, manifest string) (e *emailAPIServer, cloud *sharetes
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "AGENT.md"), "---\ndescription: Test agent.\n---\n\nResearch.\n")
-	code, m := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "shares", "admins": []string{"ops@example.com"}})
+	code, m := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "shares", "people": adminPeople("ops@example.com")})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, m)
 	}

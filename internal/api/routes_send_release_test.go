@@ -300,7 +300,7 @@ func newSendFixtureRooms(t *testing.T, features []string, events []protocol.Even
 		"---\ndescription: Test agent.\ncontacts: [\"chat:friend\"]\nkit:\n  connectors: [chat, shop]\n---\n\nOther.\n")
 	writeTestFile(t, filepath.Join(wsPath, "agents", "block", "AGENT.md"),
 		"---\ndescription: Test agent.\ncontacts_other: block\nkit:\n  connectors: [chat, shop]\n---\n\nBlock.\n")
-	code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "sendws", "admins": []string{"ops@example.com"}})
+	code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "sendws", "people": adminPeople("ops@example.com")})
 	if code != http.StatusCreated {
 		t.Fatalf("workspace %d %v", code, body)
 	}

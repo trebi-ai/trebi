@@ -340,7 +340,7 @@ func TestEmailWorkspaceAddress(t *testing.T) {
 		[]byte("---\nharness: fake\n---\n\nAssistant.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "Ellis Labs", "handle": "ellis", "admins": []string{"ops@example.com"}})
+	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "Ellis Labs", "handle": "ellis", "people": adminPeople("ops@example.com")})
 	if code != 201 || wsBody["handle"] != "ellis" {
 		t.Fatalf("workspace %d %v", code, wsBody)
 	}
@@ -415,7 +415,7 @@ func TestEmailSendRoute(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wsPath, "agents", "research", "AGENT.md"), []byte("---\ndescription: Test agent.\n---\n\nResearch.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "ellis", "admins": []string{"ops@example.com"}})
+	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "ellis", "people": adminPeople("ops@example.com")})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, wsBody)
 	}
@@ -495,7 +495,7 @@ func TestEmailSendJobSendsAsOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeLooseJobFile(t, wsPath, "jobs/loose")
-	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "owned", "admins": []string{"ops@example.com"}})
+	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "owned", "people": adminPeople("ops@example.com")})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, wsBody)
 	}
@@ -584,7 +584,7 @@ func TestEmailSendJobContactsAllowed(t *testing.T) {
 		{Job: "research/chatty", Gets: every, Filter: job.TriggerYAML{Allowlist: []string{"a@x.io"}}},
 	}})
 
-	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "gated", "admins": []string{"ops@example.com"}})
+	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "gated", "people": adminPeople("ops@example.com")})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, wsBody)
 	}
@@ -663,7 +663,7 @@ func TestEmailSendParts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wsPath, "reports", "q3.csv"), []byte("week,runs\n39,42\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "ellis", "admins": []string{"ops@example.com"}})
+	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "ellis", "people": adminPeople("ops@example.com")})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, wsBody)
 	}
@@ -786,7 +786,7 @@ func newEmailWorkspace(t *testing.T, e *emailAPIServer, name string) string {
 		[]byte("---\nharness: fake\n---\n\nAssistant.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": name, "admins": []string{"ops@example.com"}})
+	code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": name, "people": adminPeople("ops@example.com")})
 	if code != 201 {
 		t.Fatalf("workspace %s: %d %v", name, code, body)
 	}
@@ -1072,7 +1072,7 @@ func TestEmailRecipientRefused(t *testing.T) {
 		routingtest.Write(t, wsPath, "email", routing.File{Routes: []routing.Route{
 			{Job: "research/digest", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Allowlist: []string{"a@x.io"}}},
 		}})
-		code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": name, "admins": []string{"ops@example.com"}})
+		code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": name, "people": adminPeople("ops@example.com")})
 		if code != 201 {
 			t.Fatalf("workspace %d %v", code, wsBody)
 		}

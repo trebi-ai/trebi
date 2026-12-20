@@ -353,7 +353,8 @@ var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe li
 	{Name: "q", Type: "string"}, {Name: "delete_folder", Type: "boolean"},
 	{Name: "query", Type: "string"}, {Name: "source", Type: "string"}, {Name: "folder", Type: "string"},
 	{Name: "managed", Type: "boolean"}, {Name: "ref", Type: "string"}, {Name: "remove_value", Type: "boolean"},
-	{Name: "folders", Type: "array"}, {Name: "admins", Type: "array"}, {Name: "admin", Type: "string"},
+	{Name: "folders", Type: "array"}, {Name: "people", Type: "array"}, {Name: "role", Type: "string"}, {Name: "ids", Type: "array"},
+	{Name: "admin", Type: "string"},
 	{Name: "files", Type: "array"}, {Name: "remove", Type: "array"}, {Name: "edits", Type: "array"},
 	{Name: "path", Type: "string"}, {Name: "from_dir", Type: "string"}, {Name: "base_rev", Type: "number"},
 	{Name: "decision", Type: "string"}, {Name: "operations", Type: "array"},
@@ -587,6 +588,9 @@ func probeValue(f tools.DocField, sample tools.Input) any {
 		}
 		if f.Name == "edits" {
 			return []any{map[string]any{"old": "probe", "new": "probe"}}
+		}
+		if f.Name == "people" {
+			return []any{map[string]any{"name": "probe", "ids": []any{"probe@example.com"}, "role": "admin"}}
 		}
 		if f.Name == "forms" {
 			return []any{map[string]any{"idx": float64(7), "type": "probe", "title": "probe", "decision": "probe"}}

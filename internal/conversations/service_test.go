@@ -644,8 +644,8 @@ func TestSendHopAndPointerAudience(t *testing.T) {
 
 type noPeople struct{}
 
-func (noPeople) PeopleOf(context.Context, string) ([]audience.Person, []string, error) {
-	return nil, nil, nil
+func (noPeople) PeopleOf(context.Context, string) ([]audience.Person, error) {
+	return nil, nil
 }
 
 type audFixture struct {
@@ -803,8 +803,8 @@ func TestConversationWritesJournal(t *testing.T) {
 // fritzOnly is one person, Fritz, the admin.
 type fritzOnly struct{}
 
-func (fritzOnly) PeopleOf(context.Context, string) ([]audience.Person, []string, error) {
-	return []audience.Person{{Name: "Fritz", IDs: []string{"fritz@example.com"}}}, []string{"fritz@example.com"}, nil
+func (fritzOnly) PeopleOf(context.Context, string) ([]audience.Person, error) {
+	return []audience.Person{{Name: "Fritz", IDs: []string{"fritz@example.com"}, Role: audience.RoleAdmin}}, nil
 }
 
 // related wires the journal to the fixture, adds the agent agt_e, and
@@ -935,7 +935,7 @@ func wantRelated(t *testing.T, got []string, note string) {
 
 // peopleOf is the people source of the audience service.
 type peopleOf interface {
-	PeopleOf(context.Context, string) ([]audience.Person, []string, error)
+	PeopleOf(context.Context, string) ([]audience.Person, error)
 }
 
 func newAudFixtureOf(t *testing.T, people peopleOf) audFixture {

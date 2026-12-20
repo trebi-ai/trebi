@@ -38,7 +38,7 @@ func TestArtifactRoutes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wsPath, "agents", "research", "AGENT.md"), []byte("---\ndescription: Test agent.\n---\n\nResearch.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "arts", "admins": []string{"ops@example.com"}})
+	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "arts", "people": adminPeople("ops@example.com")})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, wsBody)
 	}
@@ -584,7 +584,7 @@ func TestArtifactAccessRoutes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wsPath, "agents", "research", "AGENT.md"), []byte("---\ndescription: Test agent.\n---\n\nResearch.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, m := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "access", "admins": []string{"ops@example.com"}})
+	code, m := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "access", "people": adminPeople("ops@example.com")})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, m)
 	}
@@ -684,7 +684,7 @@ func TestArtifactBridgeRoutes(t *testing.T) {
 	}
 	wsPath := filepath.Join(dir, "ws")
 	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "AGENT.md"), "---\ndescription: Test agent.\n---\n\nResearch.\n")
-	code, m := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "bridge", "admins": []string{"ops@example.com"}})
+	code, m := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "bridge", "people": adminPeople("ops@example.com")})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, m)
 	}
@@ -796,7 +796,7 @@ func TestArtifactRecordsRoute(t *testing.T) {
 	e := startEmailAPI(t)
 	wsPath := filepath.Join(t.TempDir(), "ws")
 	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "AGENT.md"), "---\ndescription: Test agent.\n---\n\nResearch.\n")
-	code, m := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "records", "admins": []string{"ops@example.com"}})
+	code, m := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "records", "people": adminPeople("ops@example.com")})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, m)
 	}
@@ -1475,7 +1475,7 @@ func TestArtifactChatRelated(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wsPath, "agents", "research", "AGENT.md"), []byte("---\ndescription: Test agent.\n---\n\nResearch.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "arts", "admins": []string{"ops@example.com"}})
+	code, wsBody := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "arts", "people": adminPeople("ops@example.com")})
 	if code != 201 {
 		t.Fatalf("workspace %d %v", code, wsBody)
 	}

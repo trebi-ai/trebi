@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/onboarding"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -131,6 +133,8 @@ func applyDefaults(t *testing.T, root string, loggedIn ...string) (onboarding.De
 	return out, h
 }
 
+// TestApplyDefaultsAdmin proves the address of setup becomes the admin
+// person of Personal, and that a workspace that exists takes one more.
 func TestApplyDefaultsAdmin(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -143,9 +147,9 @@ func TestApplyDefaultsAdmin(t *testing.T) {
 	}{
 		{"new workspace takes the admin", "Me@Example.com", "", nil, []string{"me@example.com"}},
 		{"no admin", "", "", onboarding.ErrInvalid, nil},
-		{"bad admin", "admins", "", workspaces.ErrAdminInvalid, nil},
+		{"bad admin", "admins", "", workspaces.ErrPeopleInvalid, nil},
 		{"existing workspace keeps the admin", "me@example.com", "", nil, []string{"me@example.com"}},
-		{"second admin moves to the front", "me@example.com", "you@example.com", nil, []string{"you@example.com", "me@example.com"}},
+		{"second admin gets the role too", "me@example.com", "you@example.com", nil, []string{"me@example.com", "you@example.com"}},
 		{"same admin again", "me@example.com", "ME@example.com", nil, []string{"me@example.com"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -171,8 +175,87 @@ func TestApplyDefaultsAdmin(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if !reflect.DeepEqual(out.Workspace.Admins, tc.admins) {
-				t.Fatalf("admins = %v, want %v", out.Workspace.Admins, tc.admins)
+			if got := ws.Admins(out.Workspace); !slices.Equal(got, tc.admins) {
+				t.Fatalf("admins = %v, want %v", got, tc.admins)
+			}
+		})
+	}
+}
+
+// TestDefaultWorkspaceAdminPerson proves the first person of Personal is
+// the admin of setup: the local part of the address is the name.
+func TestDefaultWorkspaceAdminPerson(t *testing.T) {
+	t.Parallel()
+	out, _ := applyDefaults(t, filepath.Join(t.TempDir(), "trebi"))
+	want := []audience.Person{{Name: "me", IDs: []string{"me@example.com"}, Role: audience.RoleAdmin}}
+	if !reflect.DeepEqual(out.Workspace.People, want) {
+		t.Fatalf("people = %+v, want %+v", out.Workspace.People, want)
+	}
+	raw, err := os.ReadFile(filepath.Join(out.Workspace.Path, "trebi.yaml"))
+	if err != nil || !strings.Contains(string(raw), "role: admin") {
+		t.Fatalf("trebi.yaml: %s (err %v)", raw, err)
+	}
+	if strings.Contains(string(raw), "admins:") {
+		t.Fatalf("trebi.yaml has the old admins key: %s", raw)
+	}
+}
+
+// TestPromoteAdmin proves setup gives the admin address the admin role of
+// a Personal workspace that exists.
+func TestPromoteAdmin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ann := audience.AdminPerson("", "ann@example.com")
+	member := audience.Person{Name: "Me", IDs: []string{"me@example.com", "wa:11@lid"}, Role: audience.RoleMember}
+	for _, tc := range []struct {
+		name    string
+		people  []audience.Person // nil keeps the people of the first call
+		admin   string            // admin of the second call
+		want    []audience.Person
+		wantErr error
+	}{
+		{name: "no admin changes nothing", want: []audience.Person{ann}},
+		{name: "the admin again changes nothing", admin: "ANN@example.com", want: []audience.Person{ann}},
+		{name: "a member with the address is promoted", people: []audience.Person{ann, member}, admin: "me@example.com",
+			want: []audience.Person{ann, {Name: "Me", IDs: []string{"me@example.com", "wa:11@lid"}, Role: audience.RoleAdmin}}},
+		{name: "a member with another address stays", people: []audience.Person{ann, member}, admin: "you@example.com",
+			want: []audience.Person{ann, member, audience.AdminPerson("", "you@example.com")}},
+		{name: "a bad address is refused", admin: "admins", wantErr: workspaces.ErrPeopleInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := openTest(t)
+			ws := workspaces.New(st).WithRoot(filepath.Join(t.TempDir(), "trebi"))
+			svc := onboarding.New(st)
+			first, err := svc.ApplyDefaults(ctx, ws, &fakeHarnesses{}, "ann@example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := first.Workspace.People
+			if tc.people != nil {
+				if first.Workspace, err = ws.Patch(ctx, first.Workspace.ID, workspaces.Patch{People: &tc.people}); err != nil {
+					t.Fatal(err)
+				}
+				before = tc.people
+			}
+			out, err := svc.ApplyDefaults(ctx, ws, &fakeHarnesses{}, tc.admin)
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tc.wantErr)
+				}
+				if cur, _ := ws.Get(ctx, first.Workspace.ID); !reflect.DeepEqual(cur.People, before) {
+					t.Fatalf("a refused call changed the people: %+v", cur.People)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(out.Workspace.People, tc.want) {
+				t.Fatalf("people = %+v, want %+v", out.Workspace.People, tc.want)
+			}
+			if list, _ := ws.List(ctx); len(list) != 1 {
+				t.Fatalf("a second workspace was made: %+v", list)
 			}
 		})
 	}

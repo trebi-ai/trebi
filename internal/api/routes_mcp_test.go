@@ -63,7 +63,7 @@ func TestMCPJobRoundTrip(t *testing.T) {
 	cs := mcpSession(t, base)
 
 	res, text := mcpCall(t, cs, "workspace", "create", map[string]any{
-		"admins": []string{"ops@example.com"},
+		"people": adminPeople("ops@example.com"),
 		"path":   t.TempDir(), "name": "mcp-jobs", "create": true,
 	})
 	wsID := fmt.Sprint(mcpOK(t, "workspace.create", res, text)["id"])
@@ -142,7 +142,7 @@ func TestMCPErrorMapping(t *testing.T) {
 func TestNativeConfirmGate(t *testing.T) {
 	s, base := startTestServer(t)
 	code, ws, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
-		"admins": []string{"ops@example.com"},
+		"people": adminPeople("ops@example.com"),
 		"path":   t.TempDir(), "name": "confirm-ws", "create": true,
 	})
 	if code != http.StatusCreated {
@@ -207,7 +207,7 @@ func TestMCPFilePlane(t *testing.T) {
 	cs := mcpSession(t, base)
 
 	res, text := mcpCall(t, cs, "workspace", "create", map[string]any{
-		"admins": []string{"ops@example.com"},
+		"people": adminPeople("ops@example.com"),
 		"path":   t.TempDir(), "name": "mcp-files", "create": true,
 	})
 	ws := mcpOK(t, "workspace.create", res, text)
@@ -244,7 +244,7 @@ func TestMCPBusPoll(t *testing.T) {
 	cs := mcpSession(t, base)
 
 	res, text := mcpCall(t, cs, "workspace", "create", map[string]any{
-		"admins": []string{"ops@example.com"},
+		"people": adminPeople("ops@example.com"),
 		"path":   t.TempDir(), "name": "mcp-poll", "create": true,
 	})
 	wsID := fmt.Sprint(mcpOK(t, "workspace.create", res, text)["id"])
@@ -403,7 +403,7 @@ func TestMCPTraversalIsError(t *testing.T) {
 	cs := mcpSession(t, base)
 
 	res, text := mcpCall(t, cs, "workspace", "create", map[string]any{
-		"admins": []string{"ops@example.com"},
+		"people": adminPeople("ops@example.com"),
 		"path":   t.TempDir(), "name": "mcp-traversal", "create": true,
 	})
 	ws := mcpOK(t, "workspace.create", res, text)
@@ -430,7 +430,7 @@ func TestMCPWorkspacePathlessCreate(t *testing.T) {
 	cs := mcpSession(t, base)
 
 	res, text := mcpCall(t, cs, "workspace", "create", map[string]any{
-		"admins": []string{"ops@example.com"},
+		"people": adminPeople("ops@example.com"),
 		"name":   "ops", "mkdir": true,
 	})
 	ws := mcpOK(t, "workspace.create", res, text)

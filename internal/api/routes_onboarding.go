@@ -74,7 +74,7 @@ func writeOnboardingErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, onboarding.ErrRevision):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
-	case errors.Is(err, onboarding.ErrInvalid), errors.Is(err, workspaces.ErrHandle), errors.Is(err, workspaces.ErrAdminInvalid):
+	case errors.Is(err, onboarding.ErrInvalid), errors.Is(err, workspaces.ErrHandle), errors.Is(err, workspaces.ErrPeopleInvalid):
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	default:
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())

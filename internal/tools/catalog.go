@@ -1555,14 +1555,15 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				return mcpGet(request.BuildWorkspacesListPath(limit)), nil
 			}),
 			"show": idGet("GET /v1/workspaces/{id}", "id", "ws1", request.BuildWorkspaceGetPath),
-			"create": act("POST /v1/workspaces", Input{"path": "/tmp/reports", "name": "reports", "handle": "reports", "admins": []any{"you@example.com"}}, func(in Input) (request.HTTPRequest, error) {
+			"create": act("POST /v1/workspaces", Input{"path": "/tmp/reports", "name": "reports", "handle": "reports",
+				"people": []any{map[string]any{"name": "fritz", "ids": []any{"you@example.com"}, "role": "admin"}}}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.strs("path", "name", "handle")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				admins, err := in.strList("admins")
-				if err != nil {
-					return request.HTTPRequest{}, err
+				var people []request.Person
+				if err := in.decode("people", &people); err != nil {
+					return request.HTTPRequest{}, fmt.Errorf("input field %q must be an array of {name, ids, role}", "people")
 				}
 				mkdir, err := in.flag("mkdir")
 				if err != nil {
@@ -1573,7 +1574,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if v[0] == "" && (!mkdir || v[1] == "") {
 					return request.HTTPRequest{}, fmt.Errorf(`input field "path" is required (or pass "mkdir": true with "name" to mint one)`)
 				}
-				return request.BuildWorkspaceAdd(v[0], v[1], v[2], admins, mkdir), nil
+				return request.BuildWorkspaceAdd(v[0], v[1], v[2], people, mkdir), nil
 			}),
 			"patch": act("PATCH /v1/workspaces/{id}", Input{"id": "ws1", "git_enabled": true}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
@@ -1588,15 +1589,37 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				route := in.pick("alerts", "notify", "contacts", "chains", "handle", "admins", "people")
+				route := in.pick("alerts", "notify", "contacts", "chains", "handle", "people")
 				if name == nil && gitEnabled == nil && len(route) == 0 {
-					return request.HTTPRequest{}, fmt.Errorf("give at least one of name, handle, git_enabled, admins, people, alerts, notify, contacts, chains")
+					return request.HTTPRequest{}, fmt.Errorf("give at least one of name, handle, git_enabled, people, alerts, notify, contacts, chains")
 				}
 				confirm, err := in.flag("confirm")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
 				return request.BuildWorkspacePatch(id, name, gitEnabled, route, confirm), nil
+			}),
+			"person_set": act("PATCH /v1/workspaces/{id}/people/{name}", Input{"workspace": "ws1", "name": "Fritz", "role": "admin", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("workspace", "name")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				p := request.PersonPatch{}
+				if p.Role, err = in.optStr("role"); err != nil {
+					return request.HTTPRequest{}, err
+				}
+				ids, err := in.strList("ids")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if _, ok := in["ids"]; ok && in["ids"] != nil {
+					p.IDs = &ids
+				}
+				confirm, err := in.flag("confirm")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildWorkspacePersonPatch(v[0], v[1], p, confirm), nil
 			}),
 			"handle_check": act("GET /v1/workspaces/handle-check", Input{"handle": "reports", "id": "ws1"}, func(in Input) (request.HTTPRequest, error) {
 				handle, err := in.reqStr("handle")
@@ -5430,7 +5453,7 @@ func logLinesTransform(in Input, _ int, body []byte) ([]byte, error) {
 // routeKey names the patch keys where null is a value: it removes the key so
 // the layer inherits, or removes the block that it names.
 func routeKey(k string) bool {
-	return k == "alerts" || k == "notify" || k == "env_file" || k == "contacts" || k == "contacts_other" || k == "backup" || k == "admins" || k == "people" || k == "service"
+	return k == "alerts" || k == "notify" || k == "env_file" || k == "contacts" || k == "contacts_other" || k == "backup" || k == "people" || k == "service"
 }
 
 // buildRequestCreate reads the create input of the request tool.

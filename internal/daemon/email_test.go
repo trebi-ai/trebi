@@ -21,6 +21,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/assistant"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/daemon"
 	"github.com/trebi-ai/trebi/internal/email"
@@ -475,7 +476,7 @@ done`)
 		EmailInterval:     time.Minute,
 	})
 	ctx := context.Background()
-	added, err := cp.Workspaces.AddWith(ctx, workspaces.AddOpts{Path: wsPath, Name: "ellis", Admins: []string{"ops@example.com"}})
+	added, err := cp.Workspaces.AddWith(ctx, workspaces.AddOpts{Path: wsPath, Name: "ellis", People: []audience.Person{audience.AdminPerson("", "ops@example.com")}})
 	if err != nil {
 		t.Fatal(err)
 	}

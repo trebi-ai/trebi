@@ -2,6 +2,7 @@ package audience_test
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -39,6 +40,27 @@ func TestAudienceCovers(t *testing.T) {
 	}
 }
 
+func TestParseRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		in   string
+		want audience.Role
+		bad  bool
+	}{
+		{"", audience.RoleMember, false},
+		{"member", audience.RoleMember, false},
+		{" Member ", audience.RoleMember, false},
+		{"admin", audience.RoleAdmin, false},
+		{"Admin", audience.RoleAdmin, false},
+		{"owner", "", true},
+	} {
+		got, err := audience.ParseRole(tc.in)
+		if got != tc.want || errors.Is(err, audience.ErrRoleInvalid) != tc.bad {
+			t.Errorf("ParseRole(%q) = %q, %v; want %q, bad %v", tc.in, got, err, tc.want, tc.bad)
+		}
+	}
+}
+
 func TestPeopleResolve(t *testing.T) {
 	t.Parallel()
 	p := household()
@@ -48,8 +70,9 @@ func TestPeopleResolve(t *testing.T) {
 		want []m
 	}{
 		{"phone and LID", []m{"con_wa:5511@s.whatsapp.net", "con_wa:11@lid"}, []m{"person:Fritz"}},
-		{"admins", []m{audience.Admins}, []m{"email:ops@example.com", "person:Fritz"}},
-		{"household", []m{audience.Household}, []m{"email:ops@example.com", "person:Emma", "person:Fritz"}},
+		{"admins", []m{audience.Admins}, []m{"person:Fritz"}},
+		{"the address of an admin", []m{"email:fritz@example.com"}, []m{"person:Fritz"}},
+		{"household", []m{audience.Household}, []m{"person:Emma", "person:Fritz"}},
 		{"no link", []m{"con_wa:99@lid"}, []m{"con_wa:99@lid"}},
 		{"slug to id", []m{"con_wa:22@lid"}, []m{"person:Emma"}},
 	}
@@ -61,6 +84,59 @@ func TestPeopleResolve(t *testing.T) {
 		if again := p.Resolve(got); !slices.Equal(again.Members, got.Members) {
 			t.Errorf("%s: not idempotent: %v", c.name, again.Members)
 		}
+	}
+	// The role decides who is an admin: a person with no role is a member.
+	emma := audience.NewPeople([]audience.Person{{Name: "Emma", IDs: []string{"whatsapp:22@lid"}}}, connID)
+	if got := emma.Resolve(aud(audience.Admins)); len(got.Members) != 0 {
+		t.Errorf("admins of members only: %v", got.Members)
+	}
+	if got := emma.Resolve(aud(audience.Household)); !slices.Equal(got.Members, []m{"person:Emma"}) {
+		t.Errorf("household of one member: %v", got.Members)
+	}
+	emmaAdmin := audience.NewPeople([]audience.Person{
+		{Name: "Emma", IDs: []string{"whatsapp:22@lid"}, Role: audience.RoleAdmin},
+		{Name: "Fritz", IDs: []string{"fritz@example.com"}, Role: audience.RoleMember},
+	}, connID)
+	if got := emmaAdmin.Resolve(aud(audience.Admins)); !slices.Equal(got.Members, []m{"person:Emma"}) {
+		t.Errorf("admins by role: %v", got.Members)
+	}
+	if got := emmaAdmin.Resolve(aud("email:fritz@example.com")); !slices.Equal(got.Members, []m{"person:Fritz"}) {
+		t.Errorf("a member keeps the link of the address: %v", got.Members)
+	}
+}
+
+func TestPeopleLookup(t *testing.T) {
+	t.Parallel()
+	p := household()
+	for _, name := range []string{"Fritz", "fritz", " FRITZ "} {
+		person, ok := p.Lookup(name)
+		if !ok || person.Name != "Fritz" || !person.Admin() {
+			t.Errorf("Lookup(%q) = %+v, %v", name, person, ok)
+		}
+	}
+	if person, ok := p.Lookup("Emma"); !ok || person.Role != audience.RoleMember {
+		t.Errorf("Lookup(Emma) = %+v, %v", person, ok)
+	}
+	if person, ok := p.Lookup("Nobody"); ok {
+		t.Errorf("Lookup(Nobody) = %+v, %v", person, ok)
+	}
+	if names := p.AdminNames(); !slices.Equal(names, []string{"Fritz"}) {
+		t.Errorf("AdminNames = %v", names)
+	}
+	persons := p.Persons()
+	persons[0].Name = "Changed"
+	if p.Persons()[0].Name != "Fritz" {
+		t.Error("Persons must give a copy")
+	}
+	if _, ok := (audience.People{}).Lookup("Fritz"); ok {
+		t.Error("Lookup on no people must find nobody")
+	}
+	if got := audience.AdminPerson(" Fritz ", "fritz@example.com"); got.Name != "Fritz" || !got.Admin() ||
+		!slices.Equal(got.IDs, []string{"fritz@example.com"}) {
+		t.Errorf("AdminPerson = %+v", got)
+	}
+	if got := audience.AdminPerson("", "me@example.com"); got.Name != "me" {
+		t.Errorf("AdminPerson name = %q", got.Name)
 	}
 }
 
@@ -78,11 +154,11 @@ func TestPeopleName(t *testing.T) {
 
 type fakePeople struct{}
 
-func (fakePeople) PeopleOf(context.Context, string) ([]audience.Person, []string, error) {
+func (fakePeople) PeopleOf(context.Context, string) ([]audience.Person, error) {
 	return []audience.Person{
-		{Name: "Fritz", IDs: []string{"whatsapp:11@lid", "fritz@example.com"}},
-		{Name: "Emma", IDs: []string{"whatsapp:22@lid"}},
-	}, []string{"fritz@example.com"}, nil
+		{Name: "Fritz", IDs: []string{"whatsapp:11@lid", "fritz@example.com"}, Role: audience.RoleAdmin},
+		{Name: "Emma", IDs: []string{"whatsapp:22@lid"}, Role: audience.RoleMember},
+	}, nil
 }
 
 func TestServiceStamp(t *testing.T) {
@@ -313,9 +389,9 @@ func connID(slug string) string {
 
 func household() audience.People {
 	return audience.NewPeople([]audience.Person{
-		{Name: "Fritz", IDs: []string{"whatsapp:5511@s.whatsapp.net", "whatsapp:11@lid", "fritz@example.com"}},
+		{Name: "Fritz", IDs: []string{"whatsapp:5511@s.whatsapp.net", "whatsapp:11@lid", "fritz@example.com"}, Role: audience.RoleAdmin},
 		{Name: "Emma", IDs: []string{"whatsapp:22@lid"}},
-	}, []string{"fritz@example.com", "ops@example.com"}, connID)
+	}, connID)
 }
 
 func newService(t *testing.T) (*store.Store, *audience.Service) {

@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/machines"
 	"github.com/trebi-ai/trebi/internal/moves"
 	"github.com/trebi-ai/trebi/internal/notify"
+	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -26,6 +26,7 @@ func (s *Server) routeWorkspaces(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/workspaces/handle-check", s.handleWorkspaceHandleCheck)
 	mux.HandleFunc("GET /v1/workspaces/{id}", s.handleWorkspaceGet)
 	mux.HandleFunc("PATCH /v1/workspaces/{id}", s.handleWorkspacePatch)
+	mux.HandleFunc("PATCH /v1/workspaces/{id}/people/{name}", s.handleWorkspacePersonPatch)
 	mux.HandleFunc("POST /v1/workspaces/{id}/move", s.handleWorkspaceMove)
 	mux.HandleFunc("GET /v1/workspaces/{id}/moves/{move}", s.handleWorkspaceMoveGet)
 	mux.HandleFunc("POST /v1/workspaces/import", s.handleWorkspaceImport)
@@ -79,27 +80,33 @@ func (s *Server) handleWorkspacesList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWorkspacesAdd(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Path   string   `json:"path"`
-		Name   string   `json:"name"`
-		Handle string   `json:"handle"`
-		Create bool     `json:"create"`
-		Admins []string `json:"admins"`
+		Path   string           `json:"path"`
+		Name   string           `json:"name"`
+		Handle string           `json:"handle"`
+		Create bool             `json:"create"`
+		Admins json.RawMessage  `json:"admins"` // removed; refused below
+		People []request.Person `json:"people"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
-	// A new workspace needs an admin. The check runs before AddWith makes a folder.
-	admins, err := workspaces.NormalizeAdmins(body.Admins)
-	if err == nil && len(admins) == 0 {
-		err = workspaces.ErrAdminsRequired
+	if body.Admins != nil {
+		writeAdminsGone(w)
+		return
 	}
+	// A new workspace needs an admin. The check runs before AddWith makes a folder.
+	people := make([]audience.Person, len(body.People))
+	for i, p := range body.People {
+		people[i] = audience.Person{Name: p.Name, IDs: p.IDs, Role: audience.Role(p.Role)}
+	}
+	people, err := workspaces.CheckPeople(people)
 	if err != nil {
 		writeWorkspaceAddErr(w, err)
 		return
 	}
 	ws, err := s.ws.AddWith(r.Context(), workspaces.AddOpts{
-		Path: body.Path, Name: body.Name, Handle: body.Handle, Create: body.Create, Admins: admins,
+		Path: body.Path, Name: body.Name, Handle: body.Handle, Create: body.Create, People: people,
 	})
 	if err != nil {
 		writeWorkspaceAddErr(w, err)
@@ -113,8 +120,8 @@ func writeWorkspaceAddErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, workspaces.ErrNested), errors.Is(err, workspaces.ErrContains):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
-	case errors.Is(err, workspaces.ErrAdminsRequired), errors.Is(err, workspaces.ErrAdminInvalid):
-		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "admins"})
+	case errors.Is(err, workspaces.ErrAdminsRequired), errors.Is(err, workspaces.ErrPeopleInvalid):
+		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "people"})
 	default:
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	}
@@ -225,7 +232,7 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		Notify     json.RawMessage        `json:"notify"`
 		Contacts   json.RawMessage        `json:"contacts"`
 		Chains     *workspaces.ChainPatch `json:"chains"`
-		Admins     json.RawMessage        `json:"admins"`
+		Admins     json.RawMessage        `json:"admins"` // removed; refused below
 		People     json.RawMessage        `json:"people"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body) // empty body is a no-op get
@@ -235,6 +242,10 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Contact != nil {
 		writeErrDetails(w, http.StatusBadRequest, "validation", "contact: moved to alerts.to", map[string]any{"field": "contact"})
+		return
+	}
+	if body.Admins != nil {
+		writeAdminsGone(w)
 		return
 	}
 	p := workspaces.Patch{Name: body.Name, Handle: body.Handle, GitEnabled: body.GitEnabled, Chains: body.Chains}
@@ -250,15 +261,11 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
-	if err := adminsPatch(&p, body.Admins); err != nil {
-		writeWorkspaceAddErr(w, err)
-		return
-	}
-	if body.People != nil && !s.peopleGate(w, r, &p, body.People) {
+	if body.People != nil && !peoplePatch(w, r, &p, body.People) {
 		return
 	}
 	if body.Name == nil && body.Handle == nil && body.GitEnabled == nil && body.Alerts == nil && body.Notify == nil &&
-		body.Contacts == nil && body.Chains == nil && body.Admins == nil && body.People == nil {
+		body.Contacts == nil && body.Chains == nil && body.People == nil {
 		ws, err := s.ws.Get(r.Context(), id)
 		if err != nil {
 			writeErr(w, http.StatusNotFound, "not_found", "workspace not found")
@@ -289,12 +296,12 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 			map[string]any{"field": "contacts"})
 		return
 	}
-	if errors.Is(err, workspaces.ErrAdminsRequired) || errors.Is(err, workspaces.ErrAdminInvalid) {
+	if errors.Is(err, workspaces.ErrAdminsRequired) || errors.Is(err, workspaces.ErrPeopleInvalid) {
 		writeWorkspaceAddErr(w, err)
 		return
 	}
-	if errors.Is(err, workspaces.ErrPeopleInvalid) {
-		writeErrDetails(w, http.StatusBadRequest, "validation", err.Error(), map[string]any{"field": "people"})
+	if errors.Is(err, workspaces.ErrAdminsGone) {
+		writeAdminsGone(w)
 		return
 	}
 	if err != nil {
@@ -304,20 +311,74 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ws)
 }
 
-// peopleGate decodes the people of a workspace patch into p. A run gets
-// 403, and the assistant needs confirm=1, because the people decide which
-// chats each session can read. It writes the refusal and returns false.
-func (s *Server) peopleGate(w http.ResponseWriter, r *http.Request, p *workspaces.Patch, raw json.RawMessage) bool {
-	if rejectAnyRunToken(w, r, "change the people of the household") {
-		return false
+// handleWorkspacePersonPatch changes the role or the ids of one person and
+// answers with the person. The workspace is an id or a name.
+func (s *Server) handleWorkspacePersonPatch(w http.ResponseWriter, r *http.Request) {
+	if !peopleGate(w, r) {
+		return
 	}
-	var list []audience.Person
-	if err := json.Unmarshal(raw, &list); err != nil {
-		writeErrDetails(w, http.StatusBadRequest, "validation", "people must be a list of {name, ids} or null", map[string]any{"field": "people"})
+	var body request.PersonPatch
+	if !decodeBody(w, r, &body) {
+		return
+	}
+	if body.Role == nil && body.IDs == nil {
+		writeErr(w, http.StatusBadRequest, "validation", "give role or ids")
+		return
+	}
+	var p workspaces.PersonPatch
+	if body.Role != nil {
+		role := audience.Role(*body.Role)
+		p.Role = &role
+	}
+	p.IDs = body.IDs
+	id := s.workspaceID(r.Context(), r.PathValue("id"))
+	person, err := s.ws.UpdatePerson(r.Context(), id, r.PathValue("name"), p)
+	switch {
+	case errors.Is(err, workspaces.ErrPersonNotFound):
+		writeErr(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, workspaces.ErrNotFound), errors.Is(err, sql.ErrNoRows):
+		writeErr(w, http.StatusNotFound, "not_found", "workspace not found")
+	case errors.Is(err, workspaces.ErrAdminsRequired), errors.Is(err, workspaces.ErrPeopleInvalid):
+		writeWorkspaceAddErr(w, err)
+	case errors.Is(err, workspaces.ErrAdminsGone):
+		writeAdminsGone(w)
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	default:
+		writeJSON(w, http.StatusOK, person)
+	}
+}
+
+// writeAdminsGone answers the removed admins key: in the body of a patch, or
+// in a trebi.yaml that does not load.
+func writeAdminsGone(w http.ResponseWriter) {
+	writeErrDetails(w, http.StatusBadRequest, "validation", workspaces.ErrAdminsGone.Error(), map[string]any{"field": "admins"})
+}
+
+// peopleGate refuses a caller that may not change the people of a
+// workspace: a run gets 403, and the assistant needs confirm=1, because the
+// people decide which chats each session can read. It writes the refusal
+// and returns false.
+func peopleGate(w http.ResponseWriter, r *http.Request) bool {
+	if rejectAnyRunToken(w, r, "change the people of the household") {
 		return false
 	}
 	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind == "assistant" && !confirmed(r) {
 		writeConfirmRequired(w, "changes the people of the household; this changes which chats each session can read")
+		return false
+	}
+	return true
+}
+
+// peoplePatch decodes the people of a workspace patch into p, behind the
+// people gate. It writes the refusal and returns false.
+func peoplePatch(w http.ResponseWriter, r *http.Request, p *workspaces.Patch, raw json.RawMessage) bool {
+	if !peopleGate(w, r) {
+		return false
+	}
+	var list []audience.Person
+	if err := json.Unmarshal(raw, &list); err != nil {
+		writeErrDetails(w, http.StatusBadRequest, "validation", "people must be a list of {name, ids, role} or null", map[string]any{"field": "people"})
 		return false
 	}
 	if list == nil {
@@ -343,23 +404,6 @@ func contactsPatch(p *workspaces.Patch, raw json.RawMessage) error {
 		return nil
 	}
 	p.Contacts = &list
-	return nil
-}
-
-// adminsPatch decodes the admins body value into p. A null or an empty list
-// is an error: a workspace keeps at least one admin.
-func adminsPatch(p *workspaces.Patch, raw json.RawMessage) error {
-	if raw == nil {
-		return nil
-	}
-	var list []string
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return fmt.Errorf("%w: admins must be a list of addresses", workspaces.ErrAdminInvalid)
-	}
-	if len(list) == 0 {
-		return workspaces.ErrAdminsRequired
-	}
-	p.Admins = &list
 	return nil
 }
 

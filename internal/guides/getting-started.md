@@ -24,7 +24,7 @@ trebi workspace add --name reports --create --admin you@acme.com
 trebi workspace use reports
 ```
 
-A workspace needs at least one admin. Repeat `--admin` for more. Admins get the alerts of the workspace, and they can write to its assistant and agents. Change them later with `trebi workspace set reports --admins '["you@acme.com"]'`. The list cannot be empty.
+A workspace needs at least one admin. Each `--admin` address makes one person with the role `admin`. The name is the part of the address before `@`; `--admin-name` changes it. Repeat `--admin` for more. Admins get the alerts of the workspace, and they can write to its assistant and agents. Change one person later with `trebi workspace person set reports you --role admin`, and the whole list with `trebi workspace set reports --people '[{"name":"you","ids":["you@acme.com"],"role":"admin"}]'`. At least one person must stay an admin.
 
 `workspace use` is **local only**; remote: pass `--workspace reports` (MCP: `workspace` in `input`) on every workspace-scoped call.
 

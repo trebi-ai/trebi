@@ -190,7 +190,11 @@ func TestFileRootSkillPaths(t *testing.T) {
 
 func TestBuildWorkspaceAdd(t *testing.T) {
 	t.Parallel()
-	req := BuildWorkspaceAdd("/tmp/ws", "reports", "acme", []string{"a@example.com", "b@example.com"}, true)
+	people := []Person{
+		{Name: "fritz", IDs: []string{"fritz@example.com"}, Role: "admin"},
+		{Name: "emma", IDs: []string{"emma@example.com"}},
+	}
+	req := BuildWorkspaceAdd("/tmp/ws", "reports", "acme", people, true)
 	if req.Method != "POST" || req.Path != "/v1/workspaces" {
 		t.Fatalf("%+v", req)
 	}
@@ -198,19 +202,46 @@ func TestBuildWorkspaceAdd(t *testing.T) {
 	if body["path"] != "/tmp/ws" || body["name"] != "reports" || body["handle"] != "acme" || body["create"] != true {
 		t.Fatalf("body %+v", body)
 	}
-	if got, _ := body["admins"].([]string); !reflect.DeepEqual(got, []string{"a@example.com", "b@example.com"}) {
-		t.Fatalf("admins %+v", body["admins"])
+	if !reflect.DeepEqual(body["people"], people) {
+		t.Fatalf("people %+v", body["people"])
+	}
+	if _, ok := body["admins"]; ok {
+		t.Fatalf("admins is gone: %+v", body)
 	}
 	req = BuildWorkspaceAdd("", "reports", "", nil, true)
 	body, _ = req.Body.(map[string]any)
-	if _, ok := body["admins"]; ok {
-		t.Fatalf("no admins should be omitted: %+v", body)
+	if _, ok := body["people"]; ok {
+		t.Fatalf("no people should be omitted: %+v", body)
 	}
 	if _, ok := body["path"]; ok {
 		t.Fatalf("pathless should omit path: %+v", body)
 	}
 	if _, ok := body["handle"]; ok {
-		t.Fatalf("empty handle should be omitted: %+v", body)
+		t.Fatalf("empty handle should omit handle: %+v", body)
+	}
+}
+
+func TestBuildWorkspacePersonPatch(t *testing.T) {
+	t.Parallel()
+	role := "admin"
+	ids := []string{"fritz@example.com", "wa:11@lid"}
+	req := BuildWorkspacePersonPatch("ws 1", "Fritz", PersonPatch{Role: &role}, false)
+	if req.Method != "PATCH" || req.Path != "/v1/workspaces/ws%201/people/Fritz" {
+		t.Fatalf("%+v", req)
+	}
+	if body, _ := req.Body.(map[string]any); !reflect.DeepEqual(body, map[string]any{"role": "admin"}) {
+		t.Fatalf("body %+v", req.Body)
+	}
+	req = BuildWorkspacePersonPatch("ws1", "f", PersonPatch{IDs: &ids}, true)
+	if req.Path != "/v1/workspaces/ws1/people/f?confirm=1" {
+		t.Fatalf("path %s", req.Path)
+	}
+	if body, _ := req.Body.(map[string]any); !reflect.DeepEqual(body, map[string]any{"ids": ids}) {
+		t.Fatalf("body %+v", req.Body)
+	}
+	req = BuildWorkspacePersonPatch("ws1", "f", PersonPatch{}, false)
+	if body, _ := req.Body.(map[string]any); len(body) != 0 || req.Path != "/v1/workspaces/ws1/people/f" {
+		t.Fatalf("an empty patch: %+v", req)
 	}
 }
 
@@ -1261,9 +1292,9 @@ func TestBuildWorkspaceAndAssistantRequests(t *testing.T) {
 	if body, _ := BuildOnboardingDefaults("me@example.com").Body.(map[string]any); body["admin"] != "me@example.com" {
 		t.Fatalf("defaults admin %+v", body)
 	}
-	patch := BuildWorkspacePatch("ws1", nil, nil, map[string]any{"admins": []string{"a@example.com"}}, false)
-	if body, _ := patch.Body.(map[string]any); body["admins"] == nil {
-		t.Fatalf("patch admins %+v", patch)
+	patch := BuildWorkspacePatch("ws1", nil, nil, map[string]any{"people": []string{"probe"}}, false)
+	if body, _ := patch.Body.(map[string]any); body["people"] == nil {
+		t.Fatalf("patch people %+v", patch)
 	}
 	if p := BuildAssistantGetPath("ws1"); p != "/v1/workspaces/ws1/assistant" {
 		t.Fatalf("asst %s", p)

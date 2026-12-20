@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -73,8 +74,9 @@ func TestOnboardingDefaults(t *testing.T) {
 	}
 }
 
-// TestOnboardingDefaultsAdmin: the admin of the new workspace is the address
-// in the body, and a call with no valid address creates nothing.
+// TestOnboardingDefaultsAdmin: the first person of the new workspace is the
+// admin with the address in the body, and a call with no valid address
+// creates nothing.
 func TestOnboardingDefaultsAdmin(t *testing.T) {
 	root := t.TempDir()
 	_, base := startTestServerSeeded(t, api.Options{WorkspacesRoot: root}, seedHarnessLogins())
@@ -82,14 +84,17 @@ func TestOnboardingDefaultsAdmin(t *testing.T) {
 		if code, body, _ := doJSON(t, "POST", base+"/v1/onboarding/defaults", bad); code != http.StatusBadRequest {
 			t.Fatalf("admin %v: %d %v", bad, code, body)
 		}
+		if list, _ := os.ReadDir(root); len(list) != 0 {
+			t.Fatalf("admin %v: a folder was made: %v", bad, list)
+		}
 	}
 	code, d, _ := doJSON(t, "POST", base+"/v1/onboarding/defaults", map[string]any{"admin": "Me@Example.com"})
 	ws, _ := d["workspace"].(map[string]any)
 	if code != http.StatusOK {
 		t.Fatalf("defaults: %d %v", code, d)
 	}
-	if admins, _ := ws["admins"].([]any); len(admins) != 1 || admins[0] != "me@example.com" {
-		t.Fatalf("admins %v", ws["admins"])
+	if want := []map[string]any{{"name": "Me", "ids": []string{"me@example.com"}, "role": "admin"}}; !samePeople(ws["people"], want) {
+		t.Fatalf("people %v", ws["people"])
 	}
 }
 

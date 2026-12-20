@@ -43,12 +43,36 @@ var (
 	ErrNotFound = errors.New("audience not found")
 	// ErrInvalid reports an audience with no members or a place with no room.
 	ErrInvalid = errors.New("audience invalid")
+	// ErrRoleInvalid reports a role that is neither admin nor member.
+	ErrRoleInvalid = errors.New("role: use admin or member")
 )
+
+// Role is the part a person has in a workspace.
+type Role string
+
+// The roles of a person. An admin gets the alerts of the workspace.
+const (
+	RoleAdmin  Role = "admin"
+	RoleMember Role = "member"
+)
+
+// ParseRole reads a role. "" is member, and case does not matter.
+func ParseRole(s string) (Role, error) {
+	switch r := Role(strings.ToLower(strings.TrimSpace(s))); r {
+	case "", RoleMember:
+		return RoleMember, nil
+	case RoleAdmin:
+		return RoleAdmin, nil
+	default:
+		return "", fmt.Errorf("%w: %q", ErrRoleInvalid, s)
+	}
+}
 
 // Member is one person key:
 //   - <connection id>:<person id>, a channel identity
 //   - email:<address>, lowercase
-//   - admins, the people at the UI and CLI of this machine
+//   - admins, the people at the UI and CLI of this machine: the persons with
+//     the admin role
 //   - household, each person of the workspace
 //   - room:<connection id>/<room id>, a room whose members are unknown
 //   - person:<name>, only after resolution; never stored
@@ -116,51 +140,94 @@ func (a Audience) key() string {
 	return strings.Join(parts, "\n")
 }
 
-// Person links the ids of one person across channels. Each id uses the
-// syntax of a contacts entry: <connection slug>:<id> or an email address.
+// Person links the ids of one person across channels and gives the role of
+// the person in the workspace. Each id uses the syntax of a contacts entry:
+// <connection slug>:<id> or an email address.
 type Person struct {
 	Name string   `yaml:"name" json:"name"`
 	IDs  []string `yaml:"ids" json:"ids"`
+	// Role is admin or member. A person with no role is a member.
+	Role Role `yaml:"role,omitempty" json:"role"`
+}
+
+// Admin reports whether the person has the admin role.
+func (p Person) Admin() bool { return p.Role == RoleAdmin }
+
+// AdminPerson is one admin person with addr as its only id. The name is
+// name, or the local part of addr. The caller checks the address.
+func AdminPerson(name, addr string) Person {
+	if name = strings.TrimSpace(name); name == "" {
+		name, _, _ = strings.Cut(strings.TrimSpace(addr), "@")
+	}
+	return Person{Name: name, IDs: []string{addr}, Role: RoleAdmin}
 }
 
 // People resolves the member keys of one workspace to persons.
 type People struct {
-	byID   map[Member]string // linked id -> person name
-	admins []Member          // the admins, resolved
-	all    []Member          // each person and each admin, resolved
+	byID    map[Member]string // linked id -> person name
+	persons []Person          // in the order of the workspace, each with a role
+	admins  []Member          // the admin persons, resolved
+	all     []Member          // each person, resolved
 }
 
-// NewPeople builds the people of a workspace. connID maps a connection slug
-// to its id; a slug that it does not know stays as written.
-func NewPeople(persons []Person, admins []string, connID func(slug string) string) People {
+// NewPeople builds the people of a workspace. The admins are the persons
+// with the admin role. connID maps a connection slug to its id; a slug that
+// it does not know stays as written.
+func NewPeople(persons []Person, connID func(slug string) string) People {
 	p := People{byID: map[Member]string{}}
 	for _, person := range persons {
-		name := strings.TrimSpace(person.Name)
-		if name == "" {
+		person.Name = strings.TrimSpace(person.Name)
+		if person.Name == "" {
 			continue
+		}
+		if person.Role != RoleAdmin {
+			person.Role = RoleMember
 		}
 		for _, id := range person.IDs {
 			if m := idMember(id, connID); m != "" {
-				p.byID[m] = name
+				p.byID[m] = person.Name
 			}
 		}
-		p.all = append(p.all, Member(prefixPerson+name))
-	}
-	for _, addr := range admins {
-		m := Member(prefixEmail + strings.ToLower(strings.TrimSpace(addr)))
-		if name, ok := p.byID[m]; ok {
-			m = Member(prefixPerson + name)
+		m := Member(prefixPerson + person.Name)
+		p.all = append(p.all, m)
+		if person.Admin() {
+			p.admins = append(p.admins, m)
 		}
-		p.admins = append(p.admins, m)
+		p.persons = append(p.persons, person)
 	}
 	p.admins = normalMembers(p.admins)
-	p.all = normalMembers(append(p.all, p.admins...))
+	p.all = normalMembers(p.all)
 	return p
 }
 
+// Lookup finds a person by name. Case does not matter.
+func (p People) Lookup(name string) (Person, bool) {
+	for _, person := range p.persons {
+		if strings.EqualFold(person.Name, strings.TrimSpace(name)) {
+			return person, true
+		}
+	}
+	return Person{}, false
+}
+
+// AdminNames lists the names of the admin persons, in the order of the
+// workspace.
+func (p People) AdminNames() []string {
+	var out []string
+	for _, person := range p.persons {
+		if person.Admin() {
+			out = append(out, person.Name)
+		}
+	}
+	return out
+}
+
+// Persons lists the people in the order of the workspace.
+func (p People) Persons() []Person { return slices.Clone(p.persons) }
+
 // Resolve maps each linked id to person:<name>, admins to the admin persons,
-// and household to each person and each admin. An id with no link stays.
-// Resolve is idempotent.
+// and household to each person. An id with no link stays. Resolve is
+// idempotent.
 func (p People) Resolve(a Audience) Audience {
 	out := make([]Member, 0, len(a.Members))
 	for _, m := range a.Members {
@@ -235,10 +302,10 @@ func (v Visibility) Where(col string) (string, []any) {
 	return col + " IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ")", args
 }
 
-// peopleSource reads the persons and the admins of a workspace.
+// peopleSource reads the persons of a workspace, each with a role.
 // *workspaces.Service satisfies it.
 type peopleSource interface {
-	PeopleOf(ctx context.Context, workspaceID string) ([]Person, []string, error)
+	PeopleOf(ctx context.Context, workspaceID string) ([]Person, error)
 }
 
 // Service stores the audiences, the room shares, and the fill markers.
@@ -257,13 +324,13 @@ func New(st *store.Store, people peopleSource, connID func(slug string) string) 
 // People returns the people of a workspace. No people source gives none.
 func (s *Service) People(ctx context.Context, workspaceID string) (People, error) {
 	if s.people == nil {
-		return NewPeople(nil, nil, s.connID), nil
+		return NewPeople(nil, s.connID), nil
 	}
-	persons, admins, err := s.people.PeopleOf(ctx, workspaceID)
+	persons, err := s.people.PeopleOf(ctx, workspaceID)
 	if err != nil {
 		return People{}, fmt.Errorf("people of %s: %w", workspaceID, err)
 	}
-	return NewPeople(persons, admins, s.connID), nil
+	return NewPeople(persons, s.connID), nil
 }
 
 // timeFormat has a fixed width, so the text order is the time order.

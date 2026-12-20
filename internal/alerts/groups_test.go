@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/outbox"
@@ -348,7 +349,7 @@ func TestFanOutSkipsInboxWorkspace(t *testing.T) {
 			st := openAlertsStore(t)
 			ids := map[string]string{}
 			for _, name := range []string{"a", "b"} {
-				ws, err := workspaces.New(st).AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: name, Admins: []string{name + "@example.com"}})
+				ws, err := workspaces.New(st).AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: name, People: []audience.Person{audience.AdminPerson("", name+"@example.com")}})
 				if err != nil {
 					t.Fatal(err)
 				}

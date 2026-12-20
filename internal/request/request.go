@@ -1145,12 +1145,27 @@ func BuildWorkspaceDelete(id string, confirm, deleteFolder bool) HTTPRequest {
 	return HTTPRequest{Method: "DELETE", Path: withQuery("/v1/workspaces/"+url.PathEscape(id), kv)}
 }
 
+// Person is one person of a workspace in the body of POST /v1/workspaces.
+// Role is admin or member; no role is member.
+type Person struct {
+	Name string   `json:"name"`
+	IDs  []string `json:"ids"`
+	Role string   `json:"role,omitempty"`
+}
+
+// PersonPatch is the body of PATCH /v1/workspaces/{id}/people/{name}. A nil
+// field stays as it is.
+type PersonPatch struct {
+	Role *string   `json:"role,omitempty"`
+	IDs  *[]string `json:"ids,omitempty"`
+}
+
 // BuildWorkspaceAdd builds POST /v1/workspaces. An empty handle lets the
-// daemon derive one from the name. The daemon refuses an empty admins list.
-func BuildWorkspaceAdd(path, name, handle string, admins []string, create bool) HTTPRequest {
+// daemon derive one from the name. The daemon refuses people with no admin.
+func BuildWorkspaceAdd(path, name, handle string, people []Person, create bool) HTTPRequest {
 	body := map[string]any{}
-	if len(admins) > 0 {
-		body["admins"] = admins
+	if len(people) > 0 {
+		body["people"] = people
 	}
 	if name != "" {
 		body["name"] = name
@@ -1165,6 +1180,24 @@ func BuildWorkspaceAdd(path, name, handle string, admins []string, create bool) 
 		body["create"] = true
 	}
 	return HTTPRequest{Method: "POST", Path: "/v1/workspaces", Body: body}
+}
+
+// BuildWorkspacePersonPatch builds PATCH /v1/workspaces/{id}/people/{name}.
+// workspace is an id or a name. confirm is the consent of the user; the
+// assistant needs it to change a person.
+func BuildWorkspacePersonPatch(workspace, name string, p PersonPatch, confirm bool) HTTPRequest {
+	body := map[string]any{}
+	if p.Role != nil {
+		body["role"] = *p.Role
+	}
+	if p.IDs != nil {
+		body["ids"] = *p.IDs
+	}
+	return HTTPRequest{
+		Method: "PATCH",
+		Path:   withQuery("/v1/workspaces/"+url.PathEscape(workspace)+"/people/"+url.PathEscape(name), confirmQ(confirm)),
+		Body:   body,
+	}
 }
 
 // BuildWorkspacePatch builds PATCH /v1/workspaces/{id}.

@@ -127,7 +127,7 @@ Do it.
 		t.Fatal(err)
 	}
 	code, ws, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
-		"admins": []string{"ops@example.com"},
+		"people": adminPeople("ops@example.com"),
 		"path":   wsPath, "name": "dry-ws",
 	})
 	if code != 201 {
@@ -194,7 +194,7 @@ func TestJobMarkdownCreatePutGetPatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, ws, _ := doJSON(t, "POST", base+"/v1/workspaces", map[string]any{
-		"admins": []string{"ops@example.com"},
+		"people": adminPeople("ops@example.com"),
 		"path":   wsPath, "name": "edit-ws",
 	})
 	if code != 201 {

@@ -188,7 +188,7 @@ func newChatFixture(t *testing.T) contactsFixture {
 	writeTestFile(t, filepath.Join(wsPath, "agents", "loose", "AGENT.md"), "---\ndescription: Test agent.\n---\n\nLoose.\n")
 	writeTestFile(t, filepath.Join(wsPath, "agents", "block", "AGENT.md"),
 		"---\ndescription: Test agent.\ncontacts_other: block\nkit:\n  connectors: [chat]\n---\n\nBlock.\n")
-	code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "chatws", "admins": []string{"ops@example.com"}})
+	code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "chatws", "people": adminPeople("ops@example.com")})
 	if code != http.StatusCreated {
 		t.Fatalf("workspace %d %v", code, body)
 	}
@@ -393,8 +393,8 @@ func TestRoomsListConversationAndMemberNames(t *testing.T) {
 func TestWorkspacePeoplePatchRoute(t *testing.T) {
 	f := newChatFixture(t)
 	path := "/v1/workspaces/" + f.ws
-	people := map[string]any{"people": []map[string]any{{"name": "Emma", "ids": []string{"chat:22@lid"}}}}
-	if code, m := f.e.do(t, http.MethodPatch, path, map[string]any{"people": []map[string]any{{"name": "Emma", "ids": []string{"@acme.com"}}}}); code != http.StatusBadRequest ||
+	people := map[string]any{"people": []map[string]any{{"name": "Emma", "ids": []string{"chat:22@lid"}, "role": "admin"}}}
+	if code, m := f.e.do(t, http.MethodPatch, path, map[string]any{"people": []map[string]any{{"name": "Emma", "ids": []string{"@acme.com"}, "role": "admin"}}}); code != http.StatusBadRequest ||
 		errCode(m) != "validation" || errDetails(m)["field"] != "people" {
 		t.Fatalf("bad id: %d %v", code, m)
 	}
@@ -411,8 +411,15 @@ func TestWorkspacePeoplePatchRoute(t *testing.T) {
 	if list, _ := m["people"].([]any); code != http.StatusOK || len(list) != 1 {
 		t.Fatalf("assistant with confirm: %d %v", code, m)
 	}
-	if code, m := f.e.do(t, http.MethodPatch, path, map[string]any{"people": nil}); code != http.StatusOK || m["people"] != nil {
-		t.Fatalf("clear: %d %v", code, m["people"])
+	// A workspace keeps at least one admin: null and a list of members are refused.
+	for _, bad := range []any{nil, []map[string]any{}, []map[string]any{{"name": "Max", "ids": []string{"chat:33@lid"}}}} {
+		if code, m := f.e.do(t, http.MethodPatch, path, map[string]any{"people": bad}); code != http.StatusBadRequest ||
+			errCode(m) != "validation" || errDetails(m)["field"] != "people" {
+			t.Fatalf("people %v: %d %v", bad, code, m)
+		}
+	}
+	if code, m := f.e.do(t, http.MethodGet, path, nil); code != http.StatusOK || len(anyPeople(m)) != 1 {
+		t.Fatalf("a refused patch changed the people: %d %v", code, m["people"])
 	}
 }
 
@@ -482,7 +489,7 @@ func roomsFixture(t *testing.T) (contactsFixture, string) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	people := []map[string]any{{"name": "Emma", "ids": []string{"chat:22@lid"}}, {"name": "Fritz", "ids": []string{"ops@example.com"}}}
+	people := []map[string]any{{"name": "Emma", "ids": []string{"chat:22@lid"}}, {"name": "Fritz", "ids": []string{"ops@example.com"}, "role": "admin"}}
 	if code, m := f.e.do(t, http.MethodPatch, "/v1/workspaces/"+f.ws, map[string]any{"people": people}); code != http.StatusOK {
 		t.Fatalf("people %d %v", code, m)
 	}

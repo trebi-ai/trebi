@@ -1297,28 +1297,36 @@ func TestFindJob(t *testing.T) {
 	}
 }
 
-func TestAddWithAdmins(t *testing.T) {
+func TestAddWithPeople(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	const keep = "id: ws_keep\nname: keep\ngit_enabled: false\n"
+	const kept = "people:\n    - name: X\n      ids:\n          - x@example.com\n      role: admin\n"
+	x := audience.Person{Name: "X", IDs: []string{"x@example.com"}, Role: audience.RoleAdmin}
 	for _, tc := range []struct {
 		name     string
 		existing string // trebi.yaml before the add; empty is a new folder
-		admins   []string
-		want     []string
+		people   []audience.Person
+		want     []audience.Person
 		wantErr  error
 	}{
-		{name: "new file writes admins", admins: []string{"a@example.com"}, want: []string{"a@example.com"}},
-		{name: "normalize", admins: []string{" A@Example.com ", "a@example.com", "b@example.com", ""}, want: []string{"a@example.com", "b@example.com"}},
-		{name: "empty list is allowed", admins: nil, want: []string{}},
-		{name: "existing file merges", existing: "id: ws_keep\nname: keep\ngit_enabled: false\nadmins: [x@example.com]\n",
-			admins: []string{"Y@example.com", "x@example.com"}, want: []string{"x@example.com", "y@example.com"}},
-		{name: "existing file stays with no admins", existing: "id: ws_keep\nname: keep\ngit_enabled: false\nadmins: [x@example.com]\n",
-			want: []string{"x@example.com"}},
-		{name: "token", admins: []string{"admins"}, wantErr: workspaces.ErrAdminInvalid},
-		{name: "contact token", admins: []string{"contact"}, wantErr: workspaces.ErrAdminInvalid},
-		{name: "domain", admins: []string{"@example.com"}, wantErr: workspaces.ErrAdminInvalid},
-		{name: "display name", admins: []string{"Ann <a@example.com>"}, wantErr: workspaces.ErrAdminInvalid},
-		{name: "two addresses", admins: []string{"a@example.com, b@example.com"}, wantErr: workspaces.ErrAdminInvalid},
+		{name: "new file writes the people", people: []audience.Person{admin("a@example.com")},
+			want: []audience.Person{{Name: "a", IDs: []string{"a@example.com"}, Role: audience.RoleAdmin}}},
+		{name: "no people is allowed", want: nil},
+		{name: "a person with no role is a member",
+			people: []audience.Person{{Name: "Emma", IDs: []string{"emma@example.com"}}},
+			want:   []audience.Person{{Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleMember}}},
+		{name: "ids and role are canonical",
+			people: []audience.Person{{Name: " Ann ", IDs: []string{" A@Example.com ", "a@example.com", "slack:U1"}, Role: " Admin "}},
+			want:   []audience.Person{{Name: "Ann", IDs: []string{"a@example.com", "slack:U1"}, Role: audience.RoleAdmin}}},
+		{name: "existing file keeps its people", existing: keep + kept, want: []audience.Person{x}},
+		{name: "existing file joins a new person", existing: keep + kept, people: []audience.Person{admin("y@example.com")},
+			want: []audience.Person{x, {Name: "y", IDs: []string{"y@example.com"}, Role: audience.RoleAdmin}}},
+		{name: "token", people: []audience.Person{admin("admins")}, wantErr: workspaces.ErrPeopleInvalid},
+		{name: "domain", people: []audience.Person{admin("@example.com")}, wantErr: workspaces.ErrPeopleInvalid},
+		{name: "two addresses in one id", people: []audience.Person{admin("a@example.com, b@example.com")}, wantErr: workspaces.ErrPeopleInvalid},
+		{name: "bad role", people: []audience.Person{{Name: "Ann", IDs: []string{"a@example.com"}, Role: "owner"}}, wantErr: workspaces.ErrPeopleInvalid},
+		{name: "name used twice", people: []audience.Person{admin("a@example.com"), admin("a@example.org")}, wantErr: workspaces.ErrPeopleInvalid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1327,7 +1335,7 @@ func TestAddWithAdmins(t *testing.T) {
 			if tc.existing != "" {
 				writeFile(t, filepath.Join(root, "trebi.yaml"), tc.existing)
 			}
-			ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "alpha", Admins: tc.admins})
+			ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "alpha", People: tc.people})
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("err = %v, want %v", err, tc.wantErr)
@@ -1340,22 +1348,62 @@ func TestAddWithAdmins(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(ws.Admins, tc.want) {
-				t.Fatalf("reply admins = %v, want %v", ws.Admins, tc.want)
+			if !reflect.DeepEqual(ws.People, tc.want) {
+				t.Fatalf("reply people = %+v, want %+v", ws.People, tc.want)
 			}
 			got, err := svc.Get(ctx, ws.ID)
-			if err != nil || !slices.Equal(got.Admins, tc.want) {
-				t.Fatalf("stored admins = %v (%v), want %v", got.Admins, err, tc.want)
+			if err != nil || !reflect.DeepEqual(got.People, tc.want) {
+				t.Fatalf("stored people = %+v (%v), want %+v", got.People, err, tc.want)
+			}
+			if !slices.Equal(svc.Admins(got), adminAddresses(tc.want)) {
+				t.Fatalf("admins = %v, want %v", svc.Admins(got), adminAddresses(tc.want))
 			}
 		})
 	}
 }
 
-func TestWorkspaceJSONAdmins(t *testing.T) {
+// TestEnsureTrebiYAMLMergesPeople proves an add merges its people into the
+// people of an existing trebi.yaml by name.
+func TestEnsureTrebiYAMLMergesPeople(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	svc := workspaces.New(openTest(t))
-	ws, err := svc.Add(ctx, t.TempDir(), "alpha")
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "trebi.yaml"), "id: ws_keep\nname: keep\ngit_enabled: false\npeople:\n"+
+		"    - name: Fritz\n      ids:\n          - fritz@example.com\n"+
+		"    - name: Ann\n      ids:\n          - ann@example.com\n      role: admin\n")
+	member := func(name string, ids ...string) audience.Person {
+		return audience.Person{Name: name, IDs: ids, Role: audience.RoleMember}
+	}
+	fritz, ann := member("Fritz", "fritz@example.com"), audience.Person{Name: "Ann", IDs: []string{"ann@example.com"}, Role: audience.RoleAdmin}
+	fritzAdmin := audience.Person{Name: "Fritz", IDs: []string{"fritz@example.com"}, Role: audience.RoleAdmin}
+	emma := member("Emma", "emma@example.com")
+	add := func(want []audience.Person, people ...audience.Person) {
+		t.Helper()
+		ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "keep", People: people})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(ws.People, want) {
+			t.Fatalf("people = %+v, want %+v", ws.People, want)
+		}
+	}
+	// A person that the file holds keeps the ids and the role.
+	add([]audience.Person{fritz, ann}, member("Fritz", "fritz@new.example.com"))
+	// Only a promotion to admin changes the role; the ids still stay.
+	add([]audience.Person{fritzAdmin, ann}, audience.AdminPerson("FRITZ", "fritz@new.example.com"))
+	add([]audience.Person{fritzAdmin, ann}, fritz)
+	add([]audience.Person{fritzAdmin, ann, emma}, fritz, emma)
+	add([]audience.Person{fritzAdmin, ann, emma})
+}
+func TestWorkspaceJSONPeople(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc := workspaces.New(openTest(t))
+	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "alpha", People: []audience.Person{
+		{Name: "Emma", IDs: []string{"emma@example.com"}},
+		admin("fritz@example.com"),
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1364,18 +1412,55 @@ func TestWorkspaceJSONAdmins(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := json.Marshal(got)
-	if err != nil || !strings.Contains(string(b), `"admins":[]`) {
+	want := `"people":[{"name":"Emma","ids":["emma@example.com"],"role":"member"},{"name":"fritz","ids":["fritz@example.com"],"role":"admin"}]`
+	if err != nil || !strings.Contains(string(b), want) || strings.Contains(string(b), `"admins"`) {
 		t.Fatalf("json %s (%v)", b, err)
+	}
+	if reply, _ := json.Marshal(ws); !strings.Contains(string(reply), want) {
+		t.Fatalf("the add reply carries no people: %s", reply)
 	}
 }
 
-func TestPatchAdmins(t *testing.T) {
+// TestApplyPeopleRoles proves a people patch keeps an admin and refuses a
+// role that is not admin or member.
+func TestApplyPeopleRoles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc := workspaces.New(openTest(t))
+	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "alpha", People: []audience.Person{admin("a@example.com")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emma := audience.Person{Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleMember}
+	for _, tc := range []struct {
+		name    string
+		people  []audience.Person
+		wantErr error
+	}{
+		{"no persons", nil, workspaces.ErrAdminsRequired},
+		{"members only", []audience.Person{emma}, workspaces.ErrAdminsRequired},
+		{"one admin", []audience.Person{emma, admin("A@Example.com")}, nil},
+		{"bad role", []audience.Person{{Name: "Emma", IDs: []string{"emma@example.com"}, Role: "owner"}}, workspaces.ErrPeopleInvalid},
+	} {
+		people := tc.people
+		_, err := svc.Patch(ctx, ws.ID, workspaces.Patch{People: &people})
+		if !errors.Is(err, tc.wantErr) {
+			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.wantErr)
+		}
+		if tc.name == "bad role" && !errors.Is(err, audience.ErrRoleInvalid) {
+			t.Errorf("%s: err = %v, want ErrRoleInvalid in the chain", tc.name, err)
+		}
+	}
+}
+
+func TestPatchPeople(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openTest(t)
 	svc := workspaces.New(st)
 	root := t.TempDir()
-	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "alpha", Admins: []string{"a@example.com"}})
+	fritz := audience.Person{Name: "Fritz", IDs: []string{"a@example.com"}, Role: audience.RoleAdmin}
+	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "alpha", People: []audience.Person{fritz}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1386,30 +1471,32 @@ func TestPatchAdmins(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name    string
-		admins  []string
+		p       workspaces.Patch
 		wantErr error
 	}{
-		{"empty list", []string{}, workspaces.ErrAdminsRequired},
-		{"blank values", []string{" "}, workspaces.ErrAdminsRequired},
-		{"invalid", []string{"nope"}, workspaces.ErrAdminInvalid},
-		{"token", []string{"admins"}, workspaces.ErrAdminInvalid},
+		{"empty list", workspaces.Patch{People: &[]audience.Person{}}, workspaces.ErrAdminsRequired},
+		{"members only", workspaces.Patch{People: &[]audience.Person{{Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleMember}}}, workspaces.ErrAdminsRequired},
+		{"clear", workspaces.Patch{ClearPeople: true}, workspaces.ErrAdminsRequired},
+		{"invalid id", workspaces.Patch{People: &[]audience.Person{admin("nope")}}, workspaces.ErrPeopleInvalid},
+		{"token", workspaces.Patch{People: &[]audience.Person{admin("admins")}}, workspaces.ErrPeopleInvalid},
+		{"bad role", workspaces.Patch{People: &[]audience.Person{{Name: "Fritz", IDs: []string{"a@example.com"}, Role: "owner"}}}, workspaces.ErrPeopleInvalid},
 	} {
-		if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Admins: &tc.admins}); !errors.Is(err, tc.wantErr) {
+		if _, err := svc.Patch(ctx, ws.ID, tc.p); !errors.Is(err, tc.wantErr) {
 			t.Errorf("%s: err = %v, want %v", tc.name, err, tc.wantErr)
 		}
 	}
-	if cur, _ := svc.Get(ctx, ws.ID); !slices.Equal(cur.Admins, []string{"a@example.com"}) {
-		t.Fatalf("a refused patch changed the admins: %v", cur.Admins)
+	if cur, _ := svc.Get(ctx, ws.ID); !reflect.DeepEqual(cur.People, []audience.Person{fritz}) {
+		t.Fatalf("a refused patch changed the people: %v", cur.People)
 	}
 
 	seq := mustSeq(t, st)
-	next := []string{"B@example.com", "a@example.com"}
-	got, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Admins: &next})
+	next := []audience.Person{admin("b@example.com"), {Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleMember}}
+	got, err := svc.Patch(ctx, ws.ID, workspaces.Patch{People: &next})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got.Admins, []string{"b@example.com", "a@example.com"}) {
-		t.Fatalf("admins = %v", got.Admins)
+	if !reflect.DeepEqual(got.People, next) || !slices.Equal(svc.Admins(got), []string{"b@example.com"}) {
+		t.Fatalf("people = %+v, admins = %v", got.People, svc.Admins(got))
 	}
 	if got.Alerts == nil || !reflect.DeepEqual(*got.Alerts, alerts) || !slices.Equal(got.Contacts, allow) {
 		t.Fatalf("other blocks lost: alerts %v contacts %v", got.Alerts, got.Contacts)
@@ -1418,10 +1505,13 @@ func TestPatchAdmins(t *testing.T) {
 	if err != nil || len(evs) != 1 {
 		t.Fatalf("bus %d %v", len(evs), err)
 	}
-	// A patch of another key keeps the admins.
+	// A patch of another key keeps the people.
 	name := "beta"
-	if got, err = svc.Patch(ctx, ws.ID, workspaces.Patch{Name: &name}); err != nil || !slices.Equal(got.Admins, []string{"b@example.com", "a@example.com"}) {
-		t.Fatalf("rename lost admins: %+v %v", got, err)
+	if got, err = svc.Patch(ctx, ws.ID, workspaces.Patch{Name: &name}); err != nil || !reflect.DeepEqual(got.People, next) {
+		t.Fatalf("rename lost people: %+v %v", got.People, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(root, "trebi.yaml")); err != nil || !strings.Contains(string(raw), "role: member") {
+		t.Fatalf("trebi.yaml must carry the role of a member: %s (err %v)", raw, err)
 	}
 }
 
@@ -1431,7 +1521,7 @@ func TestPatchAlerts(t *testing.T) {
 	st := openTest(t)
 	svc := workspaces.New(st)
 	root := t.TempDir()
-	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "alpha", Admins: []string{"a@example.com"}})
+	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "alpha", People: []audience.Person{admin("a@example.com")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1443,13 +1533,13 @@ func TestPatchAlerts(t *testing.T) {
 	if err != nil || got.Alerts == nil || !reflect.DeepEqual(*got.Alerts, set) {
 		t.Fatalf("set: %+v %v", got, err)
 	}
-	// A route patch keeps the alerts block, and the admins patch too.
+	// A route patch keeps the alerts block, and the people patch too.
 	steps := []notify.Step{{Via: "email"}}
 	if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Notify: &steps}); err != nil {
 		t.Fatal(err)
 	}
-	admins := []string{"b@example.com"}
-	if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{Admins: &admins}); err != nil {
+	people := []audience.Person{admin("b@example.com")}
+	if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{People: &people}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(root, "trebi.yaml"))
@@ -1472,10 +1562,9 @@ func TestPatchAlerts(t *testing.T) {
 func TestTrebiYAMLOldContactKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st := openTest(t)
-	svc := workspaces.New(st)
+	svc := workspaces.New(openTest(t))
 	root := t.TempDir()
-	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "alpha", Admins: []string{"a@example.com"}})
+	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "alpha", People: []audience.Person{admin("a@example.com")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1491,14 +1580,209 @@ func TestTrebiYAMLOldContactKey(t *testing.T) {
 	}
 }
 
+// TestTrebiYAMLRefusesAdminsKey proves the clean cut: a trebi.yaml with the
+// old admins key does not load, and each read and write names the fix.
+func TestTrebiYAMLRefusesAdminsKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc := workspaces.New(openTest(t))
+	root := t.TempDir()
+	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "alpha", People: []audience.Person{admin("a@example.com")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "trebi.yaml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := audience.RoleMember
+	for name, add := range map[string]string{
+		"admins list":  "admins: [a@example.com]\n",
+		"admins block": "admins:\n          - a@example.com\n",
+		"admins empty": "admins:\n",
+	} {
+		writeFile(t, path, string(raw)+add)
+		_, _, _, _, err := svc.Route(ws)
+		if !errors.Is(err, workspaces.ErrAdminsGone) || !strings.Contains(err.Error(), "give the person `role: admin` under people") {
+			t.Errorf("%s: Route err = %v", name, err)
+		}
+		if got := svc.Admins(ws); got != nil {
+			t.Errorf("%s: Admins = %v", name, got)
+		}
+		if cur, err := svc.Get(ctx, ws.ID); err != nil || cur.People != nil {
+			t.Errorf("%s: Get people = %+v (%v)", name, cur.People, err)
+		}
+		if persons, err := svc.PeopleOf(ctx, ws.ID); err != nil || persons != nil {
+			t.Errorf("%s: PeopleOf = %+v (%v)", name, persons, err)
+		}
+		if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{People: &[]audience.Person{admin("b@example.com")}}); !errors.Is(err, workspaces.ErrAdminsGone) {
+			t.Errorf("%s: Patch err = %v", name, err)
+		}
+		if _, err := svc.UpdatePerson(ctx, ws.ID, "a", workspaces.PersonPatch{Role: &role}); !errors.Is(err, workspaces.ErrAdminsGone) {
+			t.Errorf("%s: UpdatePerson err = %v", name, err)
+		}
+		if got, err := svc.List(ctx); err != nil || len(got) != 1 || got[0].People != nil {
+			t.Errorf("%s: List = %+v (%v)", name, got, err)
+		}
+	}
+	// A folder with an old file is not registered.
+	if err := svc.Remove(ctx, ws.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "alpha"}); err == nil || !errors.Is(err, workspaces.ErrAdminsGone) || ws != nil {
+		t.Fatalf("AddWith = %+v, %v", ws, err)
+	}
+	// A role that is neither admin nor member does not load either.
+	writeFile(t, path, "id: ws_x\nname: x\npeople:\n    - name: Fritz\n      ids:\n          - a@example.com\n      role: owner\n")
+	if _, _, _, _, err := svc.Route(&workspaces.Workspace{ID: "ws_x", Path: root}); !errors.Is(err, audience.ErrRoleInvalid) || !strings.Contains(err.Error(), "people[0]") {
+		t.Fatalf("bad role: err = %v", err)
+	}
+}
+
+func TestUpdatePerson(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	role := func(r string) *audience.Role { v := audience.Role(r); return &v }
+	ids := func(list ...string) *[]string { return &list }
+	ann := audience.Person{Name: "Ann", IDs: []string{"ann@example.com", "slack:U1"}, Role: audience.RoleAdmin}
+	emma := audience.Person{Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleMember}
+	fritz := audience.Person{Name: "Fritz", IDs: []string{"fritz@example.com"}, Role: audience.RoleAdmin}
+	for _, tc := range []struct {
+		name    string
+		people  []audience.Person // nil is ann, emma, and fritz
+		ws      string
+		person  string
+		p       workspaces.PersonPatch
+		want    audience.Person
+		wantErr error
+	}{
+		{name: "promote", person: "emma", p: workspaces.PersonPatch{Role: role("admin")},
+			want: audience.Person{Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleAdmin}},
+		{name: "name has no case", person: "EMMA", p: workspaces.PersonPatch{Role: role(" Admin ")},
+			want: audience.Person{Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleAdmin}},
+		{name: "demote one of two", person: "ann", p: workspaces.PersonPatch{Role: role("member")},
+			want: audience.Person{Name: "Ann", IDs: []string{"ann@example.com", "slack:U1"}, Role: audience.RoleMember}},
+		{name: "demote the last admin", people: []audience.Person{emma, fritz}, person: "Fritz", p: workspaces.PersonPatch{Role: role("member")},
+			wantErr: workspaces.ErrAdminsRequired},
+		{name: "bad role", person: "fritz", p: workspaces.PersonPatch{Role: role("owner")}, wantErr: workspaces.ErrPeopleInvalid},
+		{name: "bad ids", person: "fritz", p: workspaces.PersonPatch{IDs: ids("nope")}, wantErr: workspaces.ErrPeopleInvalid},
+		{name: "ids replace and are canonical", person: "FRITZ", p: workspaces.PersonPatch{IDs: ids(" Fritz@Example.com ", "fritz@example.com", "wa:11@lid")},
+			want: audience.Person{Name: "Fritz", IDs: []string{"fritz@example.com", "wa:11@lid"}, Role: audience.RoleAdmin}},
+		{name: "role and ids", person: "Fritz", p: workspaces.PersonPatch{Role: role("member"), IDs: ids("fritz@example.com")},
+			want: audience.Person{Name: "Fritz", IDs: []string{"fritz@example.com"}, Role: audience.RoleMember}},
+		{name: "unknown name", person: "Nobody", p: workspaces.PersonPatch{Role: role("admin")}, wantErr: workspaces.ErrPersonNotFound},
+		{name: "unknown workspace", ws: "ws_none", person: "Emma", p: workspaces.PersonPatch{Role: role("admin")}, wantErr: workspaces.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := openTest(t)
+			svc := workspaces.New(st)
+			root := t.TempDir()
+			before := tc.people
+			if before == nil {
+				before = []audience.Person{ann, emma, fritz}
+			}
+			ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "alpha", People: before})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := tc.ws
+			if id == "" {
+				id = ws.ID
+			}
+			seq := mustSeq(t, st)
+			got, err := svc.UpdatePerson(ctx, id, tc.person, tc.p)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantErr != nil {
+				if cur, _ := svc.Get(ctx, ws.ID); !reflect.DeepEqual(cur.People, before) {
+					t.Fatalf("a refused patch changed the people: %v", cur.People)
+				}
+				if evs, _ := st.ListBus(ctx, seq, []string{"workspace.updated"}, 10); len(evs) != 0 {
+					t.Fatalf("a refused patch sent %d workspace.updated events", len(evs))
+				}
+				return
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("person = %+v, want %+v", got, tc.want)
+			}
+			cur, _ := svc.Get(ctx, ws.ID)
+			if len(cur.People) != len(before) || !slices.ContainsFunc(cur.People, func(p audience.Person) bool { return reflect.DeepEqual(p, tc.want) }) {
+				t.Fatalf("the stored people lack the person: %+v", cur.People)
+			}
+			if evs, _ := st.ListBus(ctx, seq, []string{"workspace.updated"}, 10); len(evs) != 1 {
+				t.Fatalf("bus %d workspace.updated events, want 1", len(evs))
+			}
+			if raw, err := os.ReadFile(filepath.Join(root, "trebi.yaml")); err != nil ||
+				!strings.Contains(string(raw), "role: "+string(tc.want.Role)) {
+				t.Fatalf("trebi.yaml must carry the new role: %s (err %v)", raw, err)
+			}
+		})
+	}
+}
+
+// TestAdminsFromRoles proves the admins of a workspace are the addresses of
+// the persons with the admin role.
+func TestAdminsFromRoles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc := workspaces.New(openTest(t))
+	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "alpha", People: []audience.Person{
+		{Name: "Ann", IDs: []string{"ann@example.com", "slack:U1"}, Role: audience.RoleAdmin},
+		{Name: "Max", IDs: []string{"max@example.com"}, Role: audience.RoleMember},
+		{Name: "Bea", IDs: []string{"bea@example.com", "ann@example.com"}, Role: audience.RoleAdmin},
+		{Name: "Cy", IDs: []string{"cy:22@lid"}, Role: audience.RoleAdmin},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"ann@example.com", "bea@example.com"}
+	if got := svc.Admins(ws); !slices.Equal(got, want) {
+		t.Fatalf("admins = %v, want %v", got, want)
+	}
+	if got, err := svc.AdminsOf(ctx, []string{ws.ID}); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("AdminsOf = %v, %v, want %v", got, err, want)
+	}
+	// A hand-written file reads the same, with lowercase addresses.
+	writeFile(t, filepath.Join(ws.Path, "trebi.yaml"), "id: "+ws.ID+"\nname: alpha\npeople:\n"+
+		"    - name: Ann\n      ids:\n          - Ann@Example.com\n          - wa:11@lid\n      role: ADMIN\n"+
+		"    - name: Max\n      ids: [max@example.com]\n")
+	if got, want := svc.Admins(ws), []string{"ann@example.com"}; !slices.Equal(got, want) {
+		t.Fatalf("hand-written admins = %v, want %v", got, want)
+	}
+	got, err := svc.Get(ctx, ws.ID)
+	if err != nil || len(got.People) != 2 || !got.People[0].Admin() || got.People[1].Role != audience.RoleMember {
+		t.Fatalf("hand-written people = %+v (%v)", got.People, err)
+	}
+	bare, err := svc.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "bare"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.Admins(bare); got != nil {
+		t.Fatalf("bare admins = %v", got)
+	}
+	if got := svc.Admins(nil); got != nil {
+		t.Fatalf("nil admins = %v", got)
+	}
+	if got := svc.Admins(&workspaces.Workspace{ID: "ws_x", Path: t.TempDir()}); got != nil {
+		t.Fatalf("missing file admins = %v", got)
+	}
+}
+
 func TestAdminsOf(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := openTest(t)
 	svc := workspaces.New(st)
-	add := func(name string, admins ...string) *workspaces.Workspace {
+	add := func(name string, addrs ...string) *workspaces.Workspace {
 		t.Helper()
-		ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: name, Admins: admins})
+		people := make([]audience.Person, 0, len(addrs))
+		for _, addr := range addrs {
+			people = append(people, admin(addr))
+		}
+		ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: name, People: people})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1510,6 +1794,9 @@ func TestAdminsOf(t *testing.T) {
 	add("empty")
 	if _, err := st.DB().ExecContext(ctx, `UPDATE workspaces SET orphaned=1 WHERE id=?`, gone.ID); err != nil {
 		t.Fatal(err)
+	}
+	if got, want := svc.Admins(a), []string{"x@example.com", "shared@example.com"}; !slices.Equal(got, want) {
+		t.Fatalf("Admins(a) = %v, want %v", got, want)
 	}
 	for _, tc := range []struct {
 		name string
@@ -1534,23 +1821,24 @@ func TestPeoplePatchRoundTrip(t *testing.T) {
 	st := openTest(t)
 	svc := workspaces.New(st)
 	root := t.TempDir()
-	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "home", Admins: []string{"fritz@example.com"}})
+	ws, err := svc.AddWith(ctx, workspaces.AddOpts{Path: root, Name: "home", People: []audience.Person{admin("fritz@example.com")}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, bad := range map[string][]audience.Person{
-		"no name":   {{IDs: []string{"a@example.com"}}},
-		"same name": {{Name: "Emma", IDs: []string{"a@example.com"}}, {Name: "emma", IDs: []string{"b@example.com"}}},
-		"domain":    {{Name: "Emma", IDs: []string{"@example.com"}}},
-		"keyword":   {{Name: "Emma", IDs: []string{"admins"}}},
-		"bad id":    {{Name: "Emma", IDs: []string{"not an id"}}},
+		"no name":   {{IDs: []string{"a@example.com"}, Role: audience.RoleAdmin}},
+		"same name": {{Name: "Emma", IDs: []string{"a@example.com"}, Role: audience.RoleAdmin}, {Name: "emma", IDs: []string{"b@example.com"}, Role: audience.RoleMember}},
+		"domain":    {{Name: "Emma", IDs: []string{"@example.com"}, Role: audience.RoleAdmin}},
+		"keyword":   {{Name: "Emma", IDs: []string{"admins"}, Role: audience.RoleAdmin}},
+		"bad id":    {{Name: "Emma", IDs: []string{"not an id"}, Role: audience.RoleAdmin}},
+		"no admin":  {{Name: "Emma", IDs: []string{"emma@example.com"}, Role: audience.RoleMember}},
 	} {
-		if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{People: &bad}); !errors.Is(err, workspaces.ErrPeopleInvalid) {
-			t.Errorf("%s: err = %v, want ErrPeopleInvalid", name, err)
+		if _, err := svc.Patch(ctx, ws.ID, workspaces.Patch{People: &bad}); !errors.Is(err, workspaces.ErrPeopleInvalid) && !errors.Is(err, workspaces.ErrAdminsRequired) {
+			t.Errorf("%s: err = %v, want ErrPeopleInvalid or ErrAdminsRequired", name, err)
 		}
 	}
 	people := []audience.Person{
-		{Name: " Fritz ", IDs: []string{"whatsapp:5511@s.whatsapp.net", "whatsapp:11@lid", "Fritz@Example.com"}},
+		{Name: " Fritz ", IDs: []string{"whatsapp:5511@s.whatsapp.net", "whatsapp:11@lid", "Fritz@Example.com"}, Role: audience.RoleAdmin},
 		{Name: "Emma", IDs: []string{"whatsapp:22@lid"}},
 	}
 	got, err := svc.Patch(ctx, ws.ID, workspaces.Patch{People: &people})
@@ -1558,26 +1846,30 @@ func TestPeoplePatchRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []audience.Person{
-		{Name: "Fritz", IDs: []string{"whatsapp:5511@s.whatsapp.net", "whatsapp:11@lid", "fritz@example.com"}},
-		{Name: "Emma", IDs: []string{"whatsapp:22@lid"}},
+		{Name: "Fritz", IDs: []string{"whatsapp:5511@s.whatsapp.net", "whatsapp:11@lid", "fritz@example.com"}, Role: audience.RoleAdmin},
+		{Name: "Emma", IDs: []string{"whatsapp:22@lid"}, Role: audience.RoleMember},
 	}
 	if !reflect.DeepEqual(got.People, want) {
 		t.Fatalf("people = %+v", got.People)
 	}
 	raw, err := os.ReadFile(filepath.Join(root, "trebi.yaml"))
-	if err != nil || !strings.Contains(string(raw), "people:") || !strings.Contains(string(raw), "whatsapp:22@lid") {
+	if err != nil || !strings.Contains(string(raw), "people:") || !strings.Contains(string(raw), "whatsapp:22@lid") || !strings.Contains(string(raw), "role: admin") {
 		t.Fatalf("trebi.yaml:\n%s (err %v)", raw, err)
 	}
-	persons, admins, err := svc.PeopleOf(ctx, ws.ID)
-	if err != nil || !reflect.DeepEqual(persons, want) || !slices.Equal(admins, []string{"fritz@example.com"}) {
-		t.Fatalf("PeopleOf: %+v %v (err %v)", persons, admins, err)
+	persons, err := svc.PeopleOf(ctx, ws.ID)
+	if err != nil || !reflect.DeepEqual(persons, want) || !slices.Equal(svc.Admins(got), []string{"fritz@example.com"}) {
+		t.Fatalf("PeopleOf: %+v (err %v), admins %v", persons, err, svc.Admins(got))
 	}
 	name := "Home"
-	if got, err = svc.Patch(ctx, ws.ID, workspaces.Patch{Name: &name}); err != nil || len(got.People) != 2 {
-		t.Fatalf("a name patch dropped the people: %+v (err %v)", got.People, err)
+	if got, err = svc.Patch(ctx, ws.ID, workspaces.Patch{Name: &name}); err != nil || !reflect.DeepEqual(got.People, want) {
+		t.Fatalf("a name patch changed the people: %+v (err %v)", got.People, err)
 	}
-	if got, err = svc.Patch(ctx, ws.ID, workspaces.Patch{ClearPeople: true}); err != nil || got.People != nil {
-		t.Fatalf("clear: %+v (err %v)", got.People, err)
+	// A workspace keeps at least one admin, so the people cannot be cleared.
+	if _, err = svc.Patch(ctx, ws.ID, workspaces.Patch{ClearPeople: true}); !errors.Is(err, workspaces.ErrAdminsRequired) {
+		t.Fatalf("clear: err = %v, want ErrAdminsRequired", err)
+	}
+	if cur, _ := svc.Get(ctx, ws.ID); !reflect.DeepEqual(cur.People, want) {
+		t.Fatalf("a refused clear changed the people: %+v", cur.People)
 	}
 }
 
@@ -1606,4 +1898,23 @@ func TestRelatedOnResolution(t *testing.T) {
 	if !svc.RelatedOn(ctx, wsID, "job_missing") {
 		t.Fatal("missing owner must give true")
 	}
+}
+
+// admin is the admin person of one address; the local part is the name.
+func admin(addr string) audience.Person { return audience.AdminPerson("", addr) }
+
+// adminAddresses lists the addresses of the admin persons of a people list.
+func adminAddresses(people []audience.Person) []string {
+	var out []string
+	for _, p := range people {
+		if !p.Admin() {
+			continue
+		}
+		for _, id := range p.IDs {
+			if strings.Contains(id, "@") {
+				out = append(out, id)
+			}
+		}
+	}
+	return out
 }

@@ -205,8 +205,8 @@ func TestDailyJobFailureRaisesAfterTwoHandoffs(t *testing.T) {
 func TestEscalationOmitsPrivateTranscript(t *testing.T) {
 	ctx := context.Background()
 	f := newEscalationFixture(t)
-	admins := []string{"ops@example.com"}
-	if _, err := f.cp.Workspaces.Patch(ctx, f.wsID, workspaces.Patch{Admins: &admins}); err != nil {
+	people := []audience.Person{audience.AdminPerson("", "ops@example.com")}
+	if _, err := f.cp.Workspaces.Patch(ctx, f.wsID, workspaces.Patch{People: &people}); err != nil {
 		t.Fatal(err)
 	}
 	emma, err := f.cp.Audience.Stamp(ctx, audience.Place{Instance: "con_wa", Room: "22@lid"}, []audience.Member{"con_wa:22@lid"})

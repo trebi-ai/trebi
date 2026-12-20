@@ -99,7 +99,7 @@ func TestHotLines(t *testing.T) {
 	if _, err := sts.Put(ctx, state.Owner{ID: "jb_b", WorkspaceID: "ws_1"}, "trips", []state.Row{{Key: "papaya", Value: json.RawMessage(`{"title":"papaya trip"}`)}}, state.ModeUpsert); err != nil {
 		t.Fatal(err)
 	}
-	people := audience.NewPeople([]audience.Person{{Name: "Emma", IDs: []string{"con_wa:22@lid"}}}, nil, nil)
+	people := audience.NewPeople([]audience.Person{{Name: "Emma", IDs: []string{"con_wa:22@lid"}, Role: audience.RoleMember}}, nil)
 	scope := journal.ReadScope{Family: []string{"agt_ellis", "jb_a", "jb_b"}}
 	line := func(text string) journal.HotLine {
 		t.Helper()

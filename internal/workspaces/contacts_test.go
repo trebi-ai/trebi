@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/assistant/wire"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/routing"
@@ -367,7 +368,7 @@ func policyFixture(t *testing.T) (*workspaces.Service, *workspaces.Workspace) {
 	routingtest.Write(t, root, "email", routing.File{Mode: routing.ModeOff, Routes: []routing.Route{
 		{Job: "ops/routed", Gets: routing.GetsEveryMessage, Filter: job.TriggerYAML{Allowlist: []string{"route@x.io"}}},
 	}})
-	ws, err := svc.AddWith(context.Background(), workspaces.AddOpts{Path: root, Name: "demo", Admins: []string{"boss@x.io"}})
+	ws, err := svc.AddWith(context.Background(), workspaces.AddOpts{Path: root, Name: "demo", People: []audience.Person{audience.AdminPerson("", "boss@x.io")}})
 	if err != nil {
 		t.Fatal(err)
 	}

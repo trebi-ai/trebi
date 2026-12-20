@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
@@ -40,9 +43,9 @@ type HarnessSwitch interface {
 
 // ApplyDefaults makes the defaults that need no screen: the Personal
 // workspace, and the harness when exactly one is logged in. A second call
-// makes nothing new. The admin is the first admin of Personal. It is needed
-// when Personal does not exist yet. When Personal exists, a given admin
-// moves to the front of its admins.
+// makes nothing new. The admin address makes the first person of Personal,
+// with the admin role. It is needed when Personal does not exist yet. When
+// Personal exists, the person with that address gets the admin role.
 func (s *Service) ApplyDefaults(ctx context.Context, ws *workspaces.Service, h HarnessSwitch, admin string) (Defaults, error) {
 	var out Defaults
 	st, err := s.Get(ctx)
@@ -68,25 +71,22 @@ func (s *Service) ApplyDefaults(ctx context.Context, ws *workspaces.Service, h H
 }
 
 // defaultWorkspace returns the stored workspace, or makes it when the state
-// has none or the user deleted it.
+// has none or the user deleted it. The first person of a new workspace is
+// the admin; the local part of the address is the name.
 func (s *Service) defaultWorkspace(ctx context.Context, ws *workspaces.Service, st State, admin string) (*workspaces.Workspace, error) {
-	admins, err := workspaces.NormalizeAdmins([]string{admin})
-	if err != nil {
-		return nil, err
-	}
 	if st.WorkspaceID != "" {
 		w, err := ws.Get(ctx, st.WorkspaceID)
 		if err == nil {
-			return s.promoteAdmin(ctx, ws, w, admins)
+			return s.promoteAdmin(ctx, ws, w, admin)
 		}
 		if !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, workspaces.ErrNotFound) {
 			return nil, err
 		}
 	}
-	if len(admins) == 0 {
+	if strings.TrimSpace(admin) == "" {
 		return nil, ErrAdminRequired
 	}
-	w, err := ws.AddWith(ctx, workspaces.AddOpts{Name: DefaultWorkspaceName, Create: true, Admins: admins})
+	w, err := ws.AddWith(ctx, workspaces.AddOpts{Name: DefaultWorkspaceName, Create: true, People: []audience.Person{audience.AdminPerson("", admin)}})
 	if err != nil && w == nil {
 		return nil, err
 	}
@@ -100,15 +100,32 @@ func (s *Service) defaultWorkspace(ctx context.Context, ws *workspaces.Service, 
 	return w, nil
 }
 
-// promoteAdmin moves the admin to the front of the admins of w.
-func (s *Service) promoteAdmin(ctx context.Context, ws *workspaces.Service, w *workspaces.Workspace, admin []string) (*workspaces.Workspace, error) {
-	if len(admin) == 0 || (len(w.Admins) > 0 && w.Admins[0] == admin[0]) {
+// promoteAdmin gives the person with the admin address the admin role of w.
+// A person that w does not hold joins as an admin; the local part of the
+// address is the name.
+func (s *Service) promoteAdmin(ctx context.Context, ws *workspaces.Service, w *workspaces.Workspace, admin string) (*workspaces.Workspace, error) {
+	if strings.TrimSpace(admin) == "" {
 		return w, nil
 	}
-	list := append(admin, w.Admins...)
-	list, err := workspaces.NormalizeAdmins(list)
-	if err != nil {
+	has := func(ids []string) bool {
+		return slices.ContainsFunc(ids, func(id string) bool { return strings.EqualFold(strings.TrimSpace(id), strings.TrimSpace(admin)) })
+	}
+	for _, p := range w.People {
+		if !has(p.IDs) {
+			continue
+		}
+		if p.Admin() {
+			return w, nil
+		}
+		role := audience.RoleAdmin
+		if _, err := ws.UpdatePerson(ctx, w.ID, p.Name, workspaces.PersonPatch{Role: &role}); err != nil {
+			return nil, err
+		}
+		return ws.Get(ctx, w.ID)
+	}
+	people := append(slices.Clone(w.People), audience.AdminPerson("", admin))
+	if _, err := ws.Patch(ctx, w.ID, workspaces.Patch{People: &people}); err != nil {
 		return nil, err
 	}
-	return ws.Patch(ctx, w.ID, workspaces.Patch{Admins: &list})
+	return ws.Get(ctx, w.ID)
 }

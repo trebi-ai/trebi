@@ -2171,8 +2171,8 @@ func (v *roomViewers) Viewer(ctx context.Context, _, convID string) (audience.Au
 
 type noPeople struct{}
 
-func (noPeople) PeopleOf(context.Context, string) ([]audience.Person, []string, error) {
-	return nil, nil, nil
+func (noPeople) PeopleOf(context.Context, string) ([]audience.Person, error) {
+	return nil, nil
 }
 
 func viewerSvc(t *testing.T) (*runs.Service, *audience.Service, *roomViewers) {

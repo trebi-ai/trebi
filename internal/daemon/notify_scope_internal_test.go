@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/connectors"
 	"github.com/trebi-ai/trebi/internal/connectors/manifest"
@@ -86,7 +87,7 @@ func TestNotifyGlobalReloadsOnChange(t *testing.T) {
 }
 
 // TestNotifyLayersWorkspaceAdmins proves the workspace layer carries the
-// admins of that workspace.
+// addresses of the admin persons of that workspace, and of no member.
 func TestNotifyLayersWorkspaceAdmins(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
@@ -99,11 +100,14 @@ func TestNotifyLayersWorkspaceAdmins(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 	cp := New(st, Options{Shadow: true})
 	ctx := context.Background()
-	a, err := cp.Workspaces.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "a", Admins: []string{"a@example.com", "x@example.com"}})
+	a, err := cp.Workspaces.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "a", People: []audience.Person{
+		{Name: "Ann", IDs: []string{"a@example.com", "x@example.com"}, Role: audience.RoleAdmin},
+		{Name: "Max", IDs: []string{"max@example.com"}, Role: audience.RoleMember},
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := cp.Workspaces.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "b", Admins: []string{"b@example.com"}})
+	b, err := cp.Workspaces.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "b", People: []audience.Person{audience.AdminPerson("", "b@example.com")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,5 +124,9 @@ func TestNotifyLayersWorkspaceAdmins(t *testing.T) {
 	env, err := cp.RouteEnvFor(ctx, b.ID)
 	if err != nil || !slices.Equal(env.Admins, []string{"b@example.com"}) {
 		t.Errorf("route env admins %v %v", env.Admins, err)
+	}
+	env, err = cp.RouteEnvFor(ctx, a.ID)
+	if err != nil || !slices.Equal(env.Admins, []string{"a@example.com", "x@example.com"}) {
+		t.Errorf("route env admins of a %v %v", env.Admins, err)
 	}
 }

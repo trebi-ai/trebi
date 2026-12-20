@@ -281,7 +281,7 @@ func TestWorkspaceAndJobs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	payload := `{"path":` + mustQuote(wsDir) + `,"name":"testws","admins":["ops@example.com"]}`
+	payload := `{"path":` + mustQuote(wsDir) + `,"name":"testws","people":[{"name":"ops","ids":["ops@example.com"],"role":"admin"}]}`
 	req, _ := http.NewRequest("POST", base+"/v1/workspaces", bytes.NewBufferString(payload))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)

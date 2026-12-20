@@ -25,8 +25,8 @@ Change the setup state. A field that you omit stays.
 An unknown step or card returns `validation`.
 
 ### defaults
-Make the defaults that need no screen. The call makes the `Personal` workspace in the workspaces folder, and it turns on the AI app when exactly one has a working login. The new workspace has one admin, the address in `admin` (required to make the workspace). A second call makes nothing new. The reply is `{"workspace", "harness", "choose"}`. `choose` is `true` when no AI app or more than one has a login, so the user must choose.
-- `admin` (string, required when the call makes the workspace): the email address of the user. It becomes the admin of `Personal`. A second call ignores it.
+Make the defaults that need no screen. The call makes the `Personal` workspace in the workspaces folder, and it turns on the AI app when exactly one has a working login. The new workspace has one person with the role `admin`: the address in `admin` (required to make the workspace), and the part before `@` as the name. A second call makes nothing new; it only gives that address the admin role. The reply is `{"workspace", "harness", "choose"}`. `choose` is `true` when no AI app or more than one has a login, so the user must choose.
+- `admin` (string, required when the call makes the workspace): the email address of the user. It becomes the first admin person of `Personal`. A second call gives that address the admin role and changes nothing else.
 
 ### restart
 Go back to the first step. The call keeps the hidden cards, the default workspace, and the first job.

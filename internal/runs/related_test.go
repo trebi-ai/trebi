@@ -25,11 +25,11 @@ import (
 // relPeople are Fritz (a LID, a phone, and the admin address) and Emma.
 type relPeople struct{}
 
-func (relPeople) PeopleOf(context.Context, string) ([]audience.Person, []string, error) {
+func (relPeople) PeopleOf(context.Context, string) ([]audience.Person, error) {
 	return []audience.Person{
-		{Name: "Fritz", IDs: []string{"con_wa:11@lid", "con_wa:5511999@s.whatsapp.net", "fritz@example.com"}},
-		{Name: "Emma", IDs: []string{"con_wa:22@lid"}},
-	}, []string{"fritz@example.com"}, nil
+		{Name: "Fritz", IDs: []string{"con_wa:11@lid", "con_wa:5511999@s.whatsapp.net", "fritz@example.com"}, Role: audience.RoleAdmin},
+		{Name: "Emma", IDs: []string{"con_wa:22@lid"}, Role: audience.RoleMember},
+	}, nil
 }
 
 // relFix is the Ellis family: the agent, the transfer-purpose job, and the

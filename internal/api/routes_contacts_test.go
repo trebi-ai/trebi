@@ -243,7 +243,7 @@ func newContactsFixture(t *testing.T) contactsFixture {
 		"---\nharness: fake\ncontacts: [j@x.io]\n---\n\nDo work.\n")
 	writeTestFile(t, filepath.Join(wsPath, "agents", "research", "sibling", "JOB.md"),
 		"---\nharness: fake\n---\n\nDo work.\n")
-	code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "contacts", "admins": []string{"ops@example.com"}})
+	code, body := e.do(t, http.MethodPost, "/v1/workspaces", map[string]any{"path": wsPath, "name": "contacts", "people": adminPeople("ops@example.com")})
 	if code != http.StatusCreated {
 		t.Fatalf("workspace %d %v", code, body)
 	}

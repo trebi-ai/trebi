@@ -26,14 +26,14 @@ Inbound agent mail is closed unless `AGENT.md` lists the sender in `contacts`:
 
 ```yaml
 contacts:
-  - admins           # admins of trebi.yaml
+  - admins           # the people with the role admin
   - workspace        # contacts of trebi.yaml
   - alice@acme.com   # exact address
   - "@acme.com"      # exact domain, no subdomains
   - slack-ocral:U0ABC  # one person or room on a connection
 ```
 
-The admins of the workspace can always write to an agent. The list is closed: an agent with no `contacts` accepts the admins only.
+The people with the admin role of the workspace can always write to an agent. The list is closed: an agent with no `contacts` accepts them only. An admin is a person of the workspace with the role `admin` (`trebi workspace person set <ws> <name> --role admin`).
 
 The assistant has the `email.accept` key in the `assistant:` block of the workspace `trebi.yaml`. If it is absent, the assistant accepts `admins` only. Add `workspace` to let the workspace contacts write to it.
 

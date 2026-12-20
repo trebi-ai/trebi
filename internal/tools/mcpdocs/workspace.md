@@ -13,7 +13,7 @@ List workspaces. Each row carries `job_count` and `running_count`.
 - `limit` (number, optional): maximum rows to return.
 
 ### show
-Read one workspace. The row carries the `contacts` of the workspace, so it shows what `patch` wrote.
+Read one workspace. The row carries the `contacts` of the workspace, so it shows what `patch` wrote. It carries `people`, and the admins of the workspace are the people with the role `admin`.
 - `id` (string, required): workspace id.
 
 ### create
@@ -22,7 +22,7 @@ Register one directory as a workspace.
 - `name` (string, optional): display name. Required for a pathless add.
 - `handle` (string, optional): the fixed name in the workspace email address, `<handle>-<token>@<domain>`. 2 to 20 characters: a-z, 0-9, and inner dashes. When absent, the daemon derives it from the name. After the workspace has an email address, it cannot change, except with `email.workspace_rotate`. Ask the user for it when they care how the address reads.
 - `mkdir` (boolean, optional): create the directory when absent.
-- `admins` (array, optional): the email addresses of the admins of the workspace. Give at least one. Each entry is one exact address; Trebi lowercases it and trims it. The words `admins`, `recipients`, and `allowlist` and a domain entry return `validation` with `field: admins`. Admins get the alerts of the workspace and can send mail to its assistant and agents.
+- `people` (array, required): the people of the workspace. Give at least one person with the role `admin`. Each entry is `{name, ids, role}`: `name` is the name of the person and must be unique, `ids` are the addresses and the `<connection>:<id>` entries of the person, and `role` is `admin` or `member` (the default is `member`). Trebi lowercases an address and trims it. Admins get the alerts of the workspace and can send mail to its assistant and agents. A name used twice, a bad id, a bad role, or no admin returns `validation` with `field: people`.
 
 Pass `create: true` with `name` and no `path` to mint a folder under the trebi home.
 
@@ -34,11 +34,20 @@ Change one workspace.
 - `git_enabled` (boolean, optional): enable or disable git tracking.
 - `alerts` (object or null, optional): the alert recipients and the alert levels of the workspace, in `trebi.yaml` `alerts`: `{to: [<address>|admins], on: [<name>], inbox: [<name>], off: [<name>]}`. A name is a group (`failures`, `needs_you`, `health`, `usage`, `updates`, `email`) or an alert kind (see the `notify` docs). `on` sends a message, `inbox` shows in the inbox only, `off` shows nothing. A kind entry beats a group entry. A locked kind that needs a person cannot be in `off`. The object replaces the old one. `null` removes the key. A bad key, address, name, or locked kind returns `validation` with `field: alerts`. The old `contact` key returns `validation` with `field: contact`. The workspace row carries `alerts` when it is set.
 - `notify` (list, optional): the workspace alert route; `null` inherits.
-- `admins` (array, optional): the email addresses of the admins of the workspace, in `trebi.yaml` `admins`. The list replaces the old one. An empty list returns `validation` with `field: admins`, because a workspace needs at least one admin. The workspace row carries `admins`.
 - `chains` (object, optional): the agent chain settings in `trebi.yaml` `agents.chains`. Give only the keys to change: `enabled` (agents can ask each other; default true), `max_hops` (depth limit, 1 to 20; default 5), `max_turns` (turn limit, 1 to 500; default 20), `max_usd` (cost limit; 0, the default, is no limit), `pair_per_hour` (asks from one agent to another in one hour, 1 to 1000; default 10). A value out of range returns `validation`. The workspace row carries the resolved `chains` block.
 - `contacts` (list or null, optional): the people that agents and jobs of the workspace may send to and receive from, in `trebi.yaml` `contacts`. Each entry is an address, a `@domain` (exact domain, no subdomains), `<connection>:<id>`, or `<connection>:@<group id>`. The entry `<connection>:*` returns `validation`: only an agent can hold it. Trebi lowercases an address and a domain. The words `admins` and `workspace` return `validation` with `field: contacts`. `null` clears the list. The list replaces the old one. The workspace row carries `contacts`.
-- `people` (list or null, optional): the people of the household, in `trebi.yaml` `people`: `[{name, ids: [<address>|<connection>:<id>]}]`. One entry links the ids of one person across channels, for example the phone and the LID form of one WhatsApp contact. A session of an agent reads a chat row only when each person of its own chat heard that row, so this list decides which chats each session can read. Each name must be unique. Another kind of id returns `validation` with `field: people`. `null` clears the list. The list replaces the old one. A run gets 403. The assistant must ask the user first: without `confirm` the call returns `validation` with `details.confirm_required`. The workspace row carries `people`.
+- `people` (list, optional): the people of the workspace, in `trebi.yaml` `people`: `[{name, ids: [<address>|<connection>:<id>], role: admin|member}]`. One entry links the ids of one person across channels, for example the phone and the LID form of one WhatsApp contact. `role` is `admin` or `member`; a person with no role is a member. At least one person must have the role `admin`. A session of an agent reads a chat row only when each person of its own chat heard that row, so this list decides which chats each session can read. Each name must be unique. Another kind of id or role returns `validation` with `field: people`. An empty list, a list with no admin, or `null` returns `validation` with `field: people`, because a workspace keeps at least one admin. The old `admins` key is gone: it returns `validation` with `field: admins` and names the change. The list replaces the old one. A run gets 403. The assistant must ask the user first: without `confirm` the call returns `validation` with `details.confirm_required`. The workspace row carries `people`.
 - `confirm` (boolean, optional): the user agreed to the change of `people`. Only the assistant needs it.
+
+### person_set
+Change the role or the ids of one person of a workspace. The reply is the person: `{name, ids, role}`. To change one person, prefer this action to `patch`, because `patch` replaces the whole list.
+- `workspace` (string, required): workspace id or name.
+- `name` (string, required): the name of the person. Case does not matter.
+- `role` (string, optional): `admin` or `member`. Admins get the alerts of the workspace. A role that leaves no admin, or another word, returns `validation` with `field: people`.
+- `ids` (array, optional): the new ids of the person: addresses and `<connection>:<id>` entries. The list replaces the old one, so give each id of the person. A bad id returns `validation` with `field: people`.
+- `confirm` (boolean, optional): the user agreed to the change. Only the assistant needs it: without `confirm` the call returns `validation` with `details.confirm_required`. A run gets 403.
+
+Give `role` or `ids`. An unknown person returns `not_found`.
 
 ### handle_check
 Check a handle before `create` or `patch` uses it. The reply is `{"ok": bool, "reason": string}`. `reason` is `format` (not 2 to 20 characters of a-z, 0-9, and inner dashes), `taken` (another workspace on this machine has it), or `locked` (the workspace has an email address already).

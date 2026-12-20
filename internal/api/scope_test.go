@@ -444,7 +444,7 @@ func newAudienceFixture(t *testing.T) audienceFixture {
 		emmaAud: "aud_dm", larcoAud: "aud_lf", fritzConv: "cfdm", larcoGrp: "clf"}
 	people := []map[string]any{
 		{"name": "Emma", "ids": []string{"chat:22@lid"}},
-		{"name": "Fritz", "ids": []string{"ops@example.com", "chat:11@lid"}},
+		{"name": "Fritz", "ids": []string{"ops@example.com", "chat:11@lid"}, "role": "admin"},
 		{"name": "Larco", "ids": []string{"chat:33@lid"}},
 	}
 	if code, m := f.e.do(t, http.MethodPatch, "/v1/workspaces/"+f.ws, map[string]any{"people": people}); code != http.StatusOK {
