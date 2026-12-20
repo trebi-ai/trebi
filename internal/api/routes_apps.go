@@ -37,6 +37,45 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 // BindAppApprovals swaps in the approvals of the apps, so that a person can allow or deny an app.
 func (s *Server) BindAppApprovals(a *apps.Approvals) { bind(&s.approvals, a) }
 
+// ServeAppBridge answers one call of the page bridge of a page of an app at the app address. It is not a route of /v1: the listener of the apps calls it, and p names the person who opens the page. So the body carries no content link, and a body that has one is refused. An ask needs that a person allowed the app to ask the AI. The other errors are the errors of the bridge of a page.
+func (s *Server) ServeAppBridge(w http.ResponseWriter, r *http.Request, p artifacts.AppPage) {
+	var body artifacts.BridgeCall
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, bridgeBodyCap)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	if body.Cap != "" || (body.Hello == nil) == (body.Request == nil) {
+		writeErr(w, http.StatusBadRequest, "validation", "send no cap, and one of hello and request")
+		return
+	}
+	if body.Request != nil && body.Request.Capability == artifacts.CapAsk {
+		if err := s.askAllowed(r.Context(), p.ArtifactID); err != nil {
+			switch {
+			case errors.Is(err, apps.ErrNeedsApproval):
+				writeErr(w, http.StatusConflict, "pending_access", "This app waits for approval in the Inbox.")
+			case errors.Is(err, apps.ErrApprovalDenied):
+				writeErr(w, http.StatusForbidden, "not_allowed", err.Error())
+			default:
+				writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+			}
+			return
+		}
+	}
+	b := s.artifacts.Bridge(s.operations(), s.artModel)
+	var out any
+	var err error
+	if body.Hello != nil {
+		out, err = b.AppHello(r.Context(), p, body)
+	} else {
+		out, err = b.AppCall(r.Context(), p, body)
+	}
+	if err != nil {
+		s.writeBridgeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 // controlAction names what a run cannot do, in the refusal of a control.
 const controlAction = "start or stop an app"
 
@@ -354,4 +393,12 @@ func writeAppErr(w http.ResponseWriter, err error) {
 	default:
 		writeArtifactErr(w, err)
 	}
+}
+
+// askAllowed gives nil when a person allowed the app to ask the AI. With no approvals bound, the ask waits: nothing can allow it.
+func (s *Server) askAllowed(ctx context.Context, artifactID string) error {
+	if s.approvals == nil {
+		return apps.ErrNeedsApproval
+	}
+	return s.approvals.Check(ctx, artifactID, apps.Needs{Ask: true})
 }

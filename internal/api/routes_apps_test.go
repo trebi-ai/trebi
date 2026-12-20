@@ -2,9 +2,11 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -904,6 +906,107 @@ func TestAppApprovalDecideRoute(t *testing.T) {
 	}
 }
 
+// TestServeAppBridgeAskApproval proves the approval of the AI on the page bridge of an app: the ask of a page waits while the app waits for a person, it runs when a person allowed the app, and it is not allowed when a person denied the app.
+func TestServeAppBridgeAskApproval(t *testing.T) {
+	r := startAppRig(t)
+	// Only the model of the ask is bound here: a nil keeps each other service of the server.
+	r.srv.BindControlPlane(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, pageModel{}, nil, nil)
+	agent := r.run(t, "ops", "agent", "some-agent")
+	const manifest = `{"schema":"trebi-app/1","kind":"app","title":"Ask","entry":"index.html","capabilities":{"ask":true}}`
+	// A run saves each app, so its approval waits for a person.
+	save := func(name string) string {
+		t.Helper()
+		code, body := doScoped(t, http.MethodPost, r.base+"/v1/artifacts?workspace="+r.wsID, agent, map[string]any{"name": name, "files": appFileBody(appFiles(manifest, false))})
+		if code != http.StatusCreated {
+			t.Fatalf("the save of %s by a run: %d %v", name, code, body)
+		}
+		return body["artifact"].(map[string]any)["id"].(string)
+	}
+	decide := func(id, decision string) {
+		t.Helper()
+		if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/apps/"+id+"/approval/decide", map[string]any{"decision": decision}); code != http.StatusOK {
+			t.Fatalf("the %s of %s: %d %v", decision, id, code, body)
+		}
+	}
+	ask := map[string]any{"request": map[string]any{"v": "trebi-artifact/1", "type": "request", "id": "a1", "capability": "ask", "method": "ask",
+		"args": map[string]any{"prompt": "Which?"}}}
+
+	// The approval waits: the ask waits with it.
+	notes := save("notes")
+	if code, body := appBridgeCall(t, r.apl, "/apps/notes/_trebi/bridge", nil, ask); code != http.StatusConflict || errCode(body) != "pending_access" {
+		t.Fatalf("an ask while the approval waits: %d %v, want 409 pending_access", code, body)
+	}
+
+	// A person allowed the app: the ask runs, and the page gets its answer.
+	decide(notes, "allow")
+	code, body := appBridgeCall(t, r.apl, "/apps/notes/_trebi/bridge", nil, ask)
+	if result, _ := body["result"].(map[string]any); code != http.StatusOK || body["type"] != "response" || body["id"] != "a1" || result["text"] != "ok" {
+		t.Fatalf("an ask after the allow: %d %v", code, body)
+	}
+
+	// A person denied another app: its page does not ask.
+	idle := save("idle")
+	decide(idle, "deny")
+	if code, body := appBridgeCall(t, r.apl, "/apps/idle/_trebi/bridge", nil, ask); code != http.StatusForbidden || errCode(body) != "not_allowed" {
+		t.Fatalf("an ask after the deny: %d %v, want 403 not_allowed", code, body)
+	}
+}
+
+// TestServeAppBridgeNetworkViewer proves the page bridge for a person of the private network, and the rules of the body. The person changes nothing outside the records of the app, and a body with a cap or with no one frame is refused.
+func TestServeAppBridgeNetworkViewer(t *testing.T) {
+	r := startAppRig(t)
+	const manifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"index.html","access":"private_network","capabilities":{` +
+		`"connectors":{"read":[{"connection":"db","operation":"query"}],"write":["db.send"]},"ask":true,"db":{"collections":{"notes":{"scope":"viewer"}}}}}`
+	// A person saves the app, so it opens on the network and its page may ask.
+	r.save(t, "shop", appFiles(manifest, false), nil)
+	const local, marked = "/apps/shop/_trebi/bridge", "/_tailnet/apps/shop/_trebi/bridge"
+	identity := map[string]string{"Tailscale-User-Login": "emma@example.com", "Tailscale-User-Name": "Emma"}
+	hello := map[string]any{"v": "trebi-artifact/1", "type": "hello", "runtime": "trebi.js/1"}
+	call := func(capability, method string, args any) map[string]any {
+		return map[string]any{"v": "trebi-artifact/1", "type": "request", "id": "r1", "capability": capability, "method": method, "args": args}
+	}
+	for _, c := range []struct {
+		name   string
+		target string
+		header map[string]string
+		body   any
+		status int
+		code   string
+	}{
+		{"a write from the network", marked, identity, map[string]any{"request": call("connectors", "call", map[string]any{"connection": "db", "operation": "send"})},
+			http.StatusForbidden, "not_picked"},
+		{"ask from the network", marked, identity, map[string]any{"request": call("ask", "ask", map[string]any{"prompt": "Which?"})}, http.StatusForbidden, "not_allowed"},
+		{"a capability that is not declared", marked, identity, map[string]any{"request": call("data", "list", nil)}, http.StatusForbidden, "not_declared"},
+		{"a cap in the body", local, nil, map[string]any{"cap": "x", "hello": hello}, http.StatusBadRequest, "validation"},
+		{"hello and request", local, nil, map[string]any{"hello": hello, "request": call("user", "get", nil)}, http.StatusBadRequest, "validation"},
+		{"no frame", local, nil, map[string]any{}, http.StatusBadRequest, "validation"},
+		{"a body that is not JSON", local, nil, "{", http.StatusBadRequest, "validation"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if code, body := appBridgeCall(t, r.apl, c.target, c.header, c.body); code != c.status || errCode(body) != c.code {
+				t.Errorf("%d %v, want %d %s", code, body, c.status, c.code)
+			}
+		})
+	}
+
+	// The page opens for the person as a viewer of the network: with no ask, and with the name of the person.
+	code, body := appBridgeCall(t, r.apl, marked, identity, map[string]any{"hello": hello})
+	caps, _ := body["capabilities"].([]any)
+	if viewer, _ := body["viewer"].(map[string]any); code != http.StatusOK || body["type"] != "ready" || viewer["kind"] != "network" ||
+		viewer["id"] != "tailnet:emma@example.com" || !slices.Equal(caps, []any{"connectors", "db", "user"}) {
+		t.Fatalf("the hello from the network: %d %v", code, body)
+	}
+	code, body = appBridgeCall(t, r.apl, marked, identity, map[string]any{"request": call("user", "get", nil)})
+	if result, _ := body["result"].(map[string]any); code != http.StatusOK || result["name"] != "Emma" || result["role"] != "viewer" {
+		t.Fatalf("user.get from the network: %d %v", code, body)
+	}
+	// The records of the app pass for the person of the network.
+	code, body = appBridgeCall(t, r.apl, marked, identity, map[string]any{"request": call("db", "put", map[string]any{"collection": "notes", "key": "bread", "doc": "2"})})
+	if code != http.StatusOK || body["type"] != "response" {
+		t.Fatalf("db.put from the network: %d %v", code, body)
+	}
+}
+
 func appFiles(manifest string, withCode bool) map[string]string {
 	page := "<!doctype html><title>App</title><h1>App</h1>"
 	out := map[string]string{"trebi.json": manifest}
@@ -969,6 +1072,10 @@ func startAppRig(t *testing.T) *appRig {
 	art := artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), srv.Runs(), srv.Workspaces(), artifacts.Config{})
 	r.apps = apps.New(st, uvr, art, apps.Options{})
 	art.WithApps(r.apps)
+	// As in the daemon, the page host signs the caps of the page bridge.
+	if _, err := art.WithHost([]byte(strings.Repeat("k", 32))); err != nil {
+		t.Fatal(err)
+	}
 	srv.BindArtifacts(art)
 	srv.BindApps(r.apps)
 	// The gate allows each start: the approval of a service is not a subject of this rig.
@@ -987,6 +1094,7 @@ func startAppRig(t *testing.T) *appRig {
 	}
 	srv.BindAppsListener(r.apl)
 	r.apl.SetBackends(r.sup)
+	r.apl.SetBridge(srv) // as in the daemon: the server answers the page bridge of the apps
 	t.Cleanup(func() {
 		r.cancel()
 		ctx, cancel := context.WithTimeout(context.Background(), waittest.D(waittest.Default))
@@ -1056,4 +1164,42 @@ func fieldOf(t *testing.T, body map[string]any) string {
 		t.Fatalf("the fields of the answer: %v", body)
 	}
 	return fields[0].(map[string]any)["field"].(string)
+}
+
+// pageModel answers each ask of a page with one text.
+type pageModel struct{}
+
+func (pageModel) Ask(context.Context, artifacts.ModelAsk) (artifacts.ModelAnswer, error) {
+	return artifacts.ModelAnswer{Text: "ok"}, nil
+}
+
+// appBridgeCall posts body to the page bridge of an app on the listener l, as the page runtime does, and answers the status and the JSON of the answer. A string is the body as it is. headers name the person of the private network.
+func appBridgeCall(t *testing.T, l *apps.Listener, target string, headers map[string]string, body any) (int, map[string]any) {
+	t.Helper()
+	var rd io.Reader
+	switch b := body.(type) {
+	case nil:
+	case string:
+		rd = strings.NewReader(b)
+	default:
+		raw, err := json.Marshal(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rd = strings.NewReader(string(raw))
+	}
+	req := httptest.NewRequest(http.MethodPost, target, rd)
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	l.ServeHTTP(w, req)
+	var out map[string]any
+	if w.Body.Len() > 0 {
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s: %d %q is not JSON: %v", target, w.Code, w.Body.String(), err)
+		}
+	}
+	return w.Code, out
 }

@@ -1418,9 +1418,15 @@ const artifactSmallBody = 1 << 20
 // bridgeBodyCap is the size of one bridge request. A write can carry a mail with files.
 const bridgeBodyCap = 16 << 20
 
-// writeBridgeErr writes an artifact error, else the error of an operation.
+// writeBridgeErr writes an artifact error, else the error of an operation. A
+// refusal of a viewer, by a share or by the private network, is 403 with the
+// code of the refusal.
 func (s *Server) writeBridgeErr(w http.ResponseWriter, err error) {
-	if !tryWriteArtifactErr(w, err) {
+	var refused *artifacts.ShareRefusedError
+	switch {
+	case errors.As(err, &refused):
+		writeErr(w, http.StatusForbidden, refused.Code, refused.Message)
+	case !tryWriteArtifactErr(w, err):
 		writeOperationErr(w, s, err)
 	}
 }

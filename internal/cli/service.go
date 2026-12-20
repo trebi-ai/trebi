@@ -857,6 +857,8 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 		UIOrigins: apps.UIOrigins(bind.Scheme, addr), Approvals: cp.AppApprovals})
 	// The listener answers writes of apps.network, also when its bind failed.
 	srv.BindAppsListener(apl)
+	// The server answers the page bridge of the apps on the app address.
+	apl.SetBridge(srv)
 	if _, err := apl.ListenAndServe(bind.Cfg.Apps.ListenAddr()); err != nil {
 		slog.Default().Error("apps.listen_failed", "source", "apps", "addr", bind.Cfg.Apps.ListenAddr(), "err", err)
 	} else if shadow {
