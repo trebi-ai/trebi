@@ -3275,7 +3275,6 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 						map[string]any{"id": "send", "label": "Send now", "detail": "Sends at once from your Gmail",
 							"call": map[string]any{"connection": "gmail", "operation": "reply_send", "thread": "RE: Sling CLI",
 								"input": map[string]any{"id": "INBOX:4812", "to": []any{"support@example.com"}, "html": "{{html}"}}},
-						map[string]any{"id": "discard", "label": "Discard"},
 					},
 				}}},
 				{"forms": []any{map[string]any{
