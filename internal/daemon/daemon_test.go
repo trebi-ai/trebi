@@ -647,7 +647,7 @@ func TestControlPlaneSyncsFrameworkSkill(t *testing.T) {
 			if err != nil || sk.Provenance != skills.ProvenanceBuiltin || sk.Scope != skills.ScopeGlobal || sk.Path != filepath.Dir(path) {
 				t.Fatalf("the skill after the start: %+v %v", sk, err)
 			}
-			// The skill reaches each run and the assistant.
+			// The skill reaches each run.
 			resolved, err := cp.Skills.Resolve(ctx, skills.RunScope{})
 			if err != nil {
 				t.Fatal(err)

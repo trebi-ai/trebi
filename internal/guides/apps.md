@@ -12,7 +12,7 @@ An app has one of three levels. A `page` app is a page only. A `tool` app also h
 
 ## Make an app
 
-Read the skill `trebi-apps` before you build. It has the rules of an app: one Python tool chain, one folder layout, one database, one class that owns the data, typed code, tests, and how to check and save. Every run sees the skill. A person can archive it, but nobody can change it: it changes only with a release of Trebi.
+Read the skill `trebi-apps` before you build. It has the rules of an app: one Python tool chain, one folder layout, one database, one class that owns the data, typed code, tests, and how to check and save. Each run of a job or of an agent gets the skill. The assistant gets it when a person selects it in the settings of the assistant. It can also read it with `trebi skill show trebi-apps`. A person can archive the skill, but nobody can change it: it changes only with a release of Trebi.
 
 ```bash
 trebi app new designs
