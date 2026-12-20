@@ -127,6 +127,7 @@ var skipFlag = map[string]bool{
 
 var localOnlyPrefixes = []string{
 	"app check",
+	"app new",
 	"guide",
 	"workspace use",
 	"workspace current",

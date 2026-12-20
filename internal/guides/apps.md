@@ -1,7 +1,7 @@
 ---
 topic: apps
 title: Apps
-description: What an app is, how to check it, approve it, start it, read it, and go back to a version, how its agents run its tools, and who can do each.
+description: What an app is, how to make it, check it, approve it, start it, read it, and go back to a version, how its agents run its tools, and who can do each.
 ---
 
 # Apps
@@ -9,6 +9,20 @@ description: What an app is, how to check it, approve it, start it, read it, and
 An app is a page with a program of its own. Trebi serves it at its own address on this machine, and it can serve it on the private network. An agent makes an app as an artifact: the `trebi.json` of the bundle has the schema `trebi-app/1`. A page with no such description stays a plain artifact, and it is not in the list of the apps.
 
 An app has one of three levels. A `page` app is a page only. A `tool` app also has tools: scripts that the agents of the app run. A `service` app also has a service: a program that Trebi starts, watches, and stops. The owner of an app is the agent or the assistant that saved it. Its data is in a folder of its own, and a new version keeps the data.
+
+## Make an app
+
+Read the skill `trebi-apps` before you build. It has the rules of an app: one Python tool chain, one folder layout, one database, one class that owns the data, typed code, tests, and how to check and save. Every run sees the skill. A person can archive it, but nobody can change it: it changes only with a release of Trebi.
+
+```bash
+trebi app new designs
+trebi app new shop --service --title "Shop" --description "A shopping list"
+trebi app new designs --dir ./apps/designs --json
+```
+
+`trebi app new <name>` is **local only** and needs no daemon. It writes a small complete app into a folder: a page, a tool that an agent runs, tests, and the skill of the app. With `--service`, the app also has a service with an API. Then uv makes the lock file. The app passes `trebi app check` as it is. The folder is `./<name>`, or `--dir`, and it must be empty. With no `--title`, the title comes from the name: `my-shop` gives "My shop".
+
+Then change the code in that folder, run `trebi app check` on the folder, and save the folder as one version: `trebi artifact put <name> --dir <folder> --mode replace --note "<what changed>"`. To change an app that exists, get its files first with `trebi app pull`.
 
 ## Check an app before its save
 
@@ -125,7 +139,7 @@ An app with a tool names its tools in its description. The skill of the app tell
 ```bash
 trebi app tool designs list --json
 trebi app tool designs add "Wing chair"
-trebi -w reports app tool designs add "Wing chair"
+trebi --workspace reports app tool designs add "Wing chair"
 ```
 
 `tool` runs one tool of the app. The tool gets the data folder of the app, its secrets, and its access. It runs in the folder of the command. Its output is the output of the command, and its exit code is the exit code of the command. Trebi records the run in the activity of the app, and a tool can add a note there: a line of its output that is a JSON object with an `activity` field, for example `{"activity": "Added the Wing chair"}`.
