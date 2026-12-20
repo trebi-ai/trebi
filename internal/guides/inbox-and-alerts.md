@@ -23,9 +23,9 @@ trebi inbox archive --all --kind health
 trebi inbox unarchive <id>...
 ```
 
-Each item names its people (`people`: a name and a role, `admin` or `member`). Failures, health, usage, and updates are for the admins. An approval or a request is for the people of its agent. The phone of a person shows only the items that name the person. `trebi inbox ls --person <name> --json` lists the items of one person.
+Each item names its people (`people`: a name and a role, `admin` or `member`). Failures, health, usage, and updates are for the admins. An approval or a request is for the people of its agent. A question is for the person it names, or for the people of its thread. The phone of a person shows only the items that name the person. `trebi inbox ls --person <name> --json` lists the items of one person.
 
-Kinds: `approval` | `request` | `failure` | `health` | `watchdog` | `escalation`. An item is open (in the inbox) or Done. Read state is separate from Done state. `archive` moves items to Done; `unarchive` moves them back. `--all` acts on every open item, or one kind with `--kind`. Trebi closes an item when its cause goes away (`done_by: system`). An archive of an open approval or request needs `--yes`: the run still waits after the archive. `needs_action` marks an open approval, an open request, and an open blocker or critical alert. Trebi deletes a Done item after `inbox.done_retention` (default 720h).
+Kinds: `approval` | `request` | `failure` | `health` | `watchdog` | `escalation`. An item is open (in the inbox) or Done. Read state is separate from Done state. `archive` moves items to Done; `unarchive` moves them back. `--all` acts on every open item, or one kind with `--kind`. Trebi closes an item when its cause goes away (`done_by: system`). An archive of an open approval, request, or question needs `--yes`: the run or the question still waits after the archive. `needs_action` marks an open approval, an open request, and an open blocker or critical alert. Trebi deletes a Done item after `inbox.done_retention` (default 720h).
 
 ## Approvals (runs)
 
@@ -62,6 +62,18 @@ trebi request dismiss <request_id>
 ```
 
 An email reply to the request mail also answers a request with one form: `approve` or `reject` on the first line, or one option for a `choose` form. Any other reply goes to the job as a message. A request with more forms takes no answer by mail. The approval of a call that messages people also takes no answer by mail; open the link in the mail to approve it in Trebi. See `trebi guide requests`.
+
+## Questions (chats)
+
+A question that a job or an agent asked a person in a chat is a `request` item of alert kind `question`. The title is the question. `subject` is `question/<question id>`. The item closes when the job records the answer, or when the question is closed or expired. A reply in the chat does not close it: the job records the answer.
+
+```bash
+trebi question show <question id>
+trebi question answer <question id> --text "<answer>"
+trebi question close <question id> --reason "<why>"
+```
+
+The person can also answer in the app. See `trebi guide agents`, "Ask and close a question".
 
 ## Held mail (email replies)
 

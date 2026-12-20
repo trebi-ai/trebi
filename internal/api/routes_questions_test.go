@@ -1,9 +1,14 @@
 package api_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 func TestQuestionRoutes(t *testing.T) {
@@ -107,6 +112,74 @@ func TestDec2NoReminderAfterAnswer(t *testing.T) {
 	}
 	if ids := a.listIDs(t, cron, "/v1/questions?owner=self&due=1"); len(ids) != 0 {
 		t.Fatalf("due after the answer: %v", ids)
+	}
+}
+
+// TestQuestionAskUnknownPerson: a question names people of the workspace,
+// and Trebi stores their canonical names. An unknown name gives 400, and
+// the error lists the people.
+func TestQuestionAskUnknownPerson(t *testing.T) {
+	a := newAudienceFixture(t)
+	q := a.e.base + "/v1/questions"
+	for _, tc := range []struct{ name, to, want string }{
+		{"a person with another case", "emma", "Emma"},
+		{"the people of the chat", "FRITZ or larco", "Fritz or Larco"},
+	} {
+		code, m := doScoped(t, http.MethodPost, q, a.emma, map[string]any{"text": "What was the $276 for?", "to": tc.to, "via": "chat", "room": "lf"})
+		if code != http.StatusCreated || m["to"] != tc.want {
+			t.Fatalf("%s: %d %v", tc.name, code, m)
+		}
+	}
+	code, m := doScoped(t, http.MethodPost, q, a.emma, map[string]any{"text": "What was the $276 for?", "to": "the boss", "via": "chat", "room": "lf"})
+	if code != http.StatusBadRequest || errCode(m) != "validation" || errMessage(m) != `question invalid: to: no person "the boss" in this workspace; people: Emma, Fritz, Larco` {
+		t.Fatalf("an unknown person: %d %v", code, m)
+	}
+	var n int
+	if err := a.e.st.DB().QueryRow(`SELECT COUNT(*) FROM questions`).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("%d questions (err %v), want 2: a refused ask writes none", n, err)
+	}
+}
+
+// TestQuestionAnswerByMobilePerson: a phone answers as its person. A phone
+// with no person, a linked machine, and a person at the UI answer as the
+// admins.
+func TestQuestionAnswerByMobilePerson(t *testing.T) {
+	a := newAudienceFixture(t)
+	q := a.e.base + "/v1/questions"
+	as := func(actor *tools.Actor, path string) (int, map[string]any) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"text": "Rent"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+		if actor != nil {
+			req = req.WithContext(tools.WithActor(req.Context(), *actor))
+		}
+		rec := httptest.NewRecorder()
+		a.e.api.Root().ServeHTTP(rec, req)
+		var m map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &m)
+		return rec.Code, m
+	}
+	for _, tc := range []struct {
+		name  string
+		actor *tools.Actor
+		want  string
+	}{
+		{"the phone of Fritz answers as Fritz", phoneOf("Fritz"), "Fritz"},
+		{"a phone with no person answers as the admins", &tools.Actor{Kind: tools.ActorMobile, Name: "mobile:old phone", Scopes: []string{"full"}}, "admins"},
+		{"a linked machine answers as the admins", linkedMachine(), "admins"},
+		{"a person at the UI answers as the admins", nil, "admins"},
+	} {
+		code, m := doScoped(t, http.MethodPost, q, a.emma, map[string]any{"text": "What was the $276 for?", "to": "fritz", "via": "chat", "room": "lf"})
+		if code != http.StatusCreated {
+			t.Fatalf("%s: ask: %d %v", tc.name, code, m)
+		}
+		code, m = as(tc.actor, q+"/"+m["id"].(string)+"/answer")
+		if code != http.StatusOK || m["status"] != "answered" || m["answered_by"] != tc.want {
+			t.Fatalf("%s: %d %v, want answered_by %q", tc.name, code, m, tc.want)
+		}
 	}
 }
 

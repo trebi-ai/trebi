@@ -415,7 +415,8 @@ type questionCloseBody struct {
 }
 
 // questionChange decodes the body and the scope of a change. It writes the
-// error and returns false.
+// error and returns false. By is the person of a phone; a person at the UI
+// answers as the admins.
 func (s *Server) questionChange(w http.ResponseWriter, r *http.Request) (questionCloseBody, questions.CloseInput, journal.ReadScope, bool) {
 	var body questionCloseBody
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
@@ -434,7 +435,7 @@ func (s *Server) questionChange(w http.ResponseWriter, r *http.Request) (questio
 	case a.Kind == "assistant":
 		in.By = cmp.Or(in.By, "assistant")
 	default:
-		in.By = cmp.Or(in.By, string(audience.Admins))
+		in.By = cmp.Or(in.By, a.Person, string(audience.Admins))
 	}
 	return body, in, scope, true
 }

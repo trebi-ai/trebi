@@ -28,7 +28,7 @@ func questionCommand() *cli.Command {
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "subject", Usage: "your key of the question, for example a payment stem"},
 					&cli.IntFlag{Name: "item", Usage: "the item number in a message with more than one question"},
-					&cli.StringFlag{Name: "to", Usage: "the person that answers (default: the people of the chat)"},
+					&cli.StringFlag{Name: "to", Usage: "a person of the workspace (default: the people of the thread)"},
 					&cli.StringFlag{Name: "via", Usage: "the connection of the chat"},
 					&cli.StringFlag{Name: "room", Usage: "the room id of the chat"},
 					&cli.StringFlag{Name: "thread", Usage: "the thread id in the chat"},

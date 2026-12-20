@@ -8,7 +8,7 @@ In a run, a question belongs to the job or agent of the run. Do not set `owner` 
 
 A run reads only the questions of its own family: its agent and the jobs of that agent. It reads a question only when the people of the chat of the question may read the chat of the run. A person and the assistant read all questions.
 
-There are two paths to an answer. The agent that reads the reply in the chat records it with `answer`. A job that asked finds the answer later with `list` or `show`, or in the `## Your questions` block of its prompt. Record an answer once; the second `answer` gives `conflict` with the reason `closed`.
+There are two paths to an answer. The agent that reads the reply in the chat records it with `answer`. A job that asked finds the answer later with `list` or `show`, or in the `## Your questions` block of its prompt. The person can also answer in the app. An open question is an Inbox item of the people it waits for. A reply in the chat alone does not close the question and its item: record the answer with `answer`. Record an answer once; the second `answer` gives `conflict` with the reason `closed`.
 
 A question has `id`, `owner`, `place` (`instance`, `room`), `place_name`, `subject`, `item`, `text`, `to`, `status` (`open`, `answered`, `closed`, `expired`), `answer`, `answered_by`, `close_reason`, `replied_at` (a reply quotes it), `messages` (the ask and remind messages), `asked_at`, `expires_at`, `closed_at`, and `revision`.
 
@@ -36,7 +36,7 @@ Record a question after you send its message. The reply is the question, with it
 - `text` (string, required): the question, as you asked it.
 - `subject` (string, optional): your key of the question, for example a payment stem. It finds the question again and stops a second ask.
 - `item` (number, optional): the item number in a message with more than one question.
-- `to` (string, optional): the person that answers. Default: the people of the chat.
+- `to` (string, optional): a person of the workspace, by name. Default: the people of the thread. A name that the workspace does not hold gives `validation`, and the message lists the people.
 - `via` (string, optional): the connection of the chat. Default in a run: the chat of the run.
 - `room` (string, optional): the room id of the chat. Set it with `via`.
 - `thread` (string, optional): the thread id in the chat.
@@ -50,7 +50,7 @@ Record a question after you send its message. The reply is the question, with it
 Record the answer of an open question. Trebi also writes a `decided` journal row with the answer. The reply is the question.
 - `id` (string, required): a `qs_` id.
 - `text` (string, required): the answer.
-- `by` (string, optional): who answered. Default: the job or agent of the run, or `admins` for a person.
+- `by` (string, optional): who answered. Default: the job or agent of the run, the person of the phone, or `admins` for a person at the UI.
 - `revision` (number, optional): give `precondition_failed` when the question changed after this revision.
 
 ### close

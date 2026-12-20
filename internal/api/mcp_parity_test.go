@@ -68,11 +68,13 @@ func TestAlertActionsReachCatalog(t *testing.T) {
 	}
 	mux := mcpTestMux()
 	for _, kind := range []alerts.Kind{alerts.KindJobStalled, alerts.KindRunStuck, alerts.KindSkipBlocked, alerts.KindRequestReminder, alerts.KindSendHeld, alerts.KindArtifactAccess, alerts.KindAppApproval,
-		alerts.KindToolNeeded, alerts.KindToolChanged} {
+		alerts.KindToolNeeded, alerts.KindToolChanged, alerts.KindQuestion} {
 		opts := alerts.RaiseOpts{Kind: kind, WorkspaceID: "ws", JobID: "job_1", RunID: "01ABC", RequestID: "req_1"}
 		switch kind {
 		case alerts.KindSendHeld:
 			opts.Subject = "send/held/ob1"
+		case alerts.KindQuestion:
+			opts.Subject = "question/qs_1"
 		case alerts.KindArtifactAccess:
 			opts.Subject = "artifact/art_1/access"
 		case alerts.KindAppApproval:
