@@ -181,6 +181,12 @@ func TestAskTo(t *testing.T) {
 			}
 		})
 	}
+	// A workspace with no people lists none.
+	noPeople := questions.New(f.st, f.jr, lookup(nil))
+	if _, err := noPeople.Ask(ctx, questions.AskInput{WorkspaceID: "ws_1", OwnerID: "jb_tp", Place: lf, Text: "What was it for?", To: "Emma"}); err == nil ||
+		err.Error() != `question invalid: to: no person "Emma" in this workspace; people: none` {
+		t.Fatalf("a workspace with no people: err = %v", err)
+	}
 	if n := f.count(t, `SELECT COUNT(*) FROM questions`); n != 4 {
 		t.Fatalf("%d questions, want 4: a refused ask writes none", n)
 	}

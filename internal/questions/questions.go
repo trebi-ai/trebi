@@ -6,6 +6,7 @@
 package questions
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -562,7 +563,7 @@ func (s *Service) unknownPerson(ctx context.Context, ws, name string) error {
 	if err != nil {
 		return fmt.Errorf("%w: to: no person %q in this workspace", ErrInvalid, name)
 	}
-	return fmt.Errorf("%w: to: no person %q in this workspace; people: %s", ErrInvalid, name, strings.Join(people, ", "))
+	return fmt.Errorf("%w: to: no person %q in this workspace; people: %s", ErrInvalid, name, cmp.Or(strings.Join(people, ", "), "none"))
 }
 
 // conflict returns a *ConflictError when the subject has an open question in

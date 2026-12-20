@@ -23,6 +23,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
 	"github.com/trebi-ai/trebi/internal/waittest"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 // TestAgentChannelItemQueuesReply proves the inbound side of a connector
@@ -909,6 +910,11 @@ func TestWakeOpenQuestions(t *testing.T) {
 	}
 	other, err := a.cp.Audience.Stamp(ctx, audience.Place{Instance: a.chatID, Room: "u9"}, member)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// A question names a person of its workspace.
+	people := []audience.Person{{Name: "Fritz", IDs: []string{"fritz@x.io"}, Role: audience.RoleAdmin}, {Name: "Emma", IDs: []string{"emma@x.io"}}}
+	if _, err := a.cp.Workspaces.Patch(ctx, a.wsID, workspaces.Patch{People: &people}); err != nil {
 		t.Fatal(err)
 	}
 	q, err := a.cp.Questions.Ask(ctx, questions.AskInput{WorkspaceID: a.wsID, OwnerID: a.jobID, Place: audience.Place{Instance: a.chatID, Room: "lf"},
