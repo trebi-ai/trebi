@@ -331,7 +331,10 @@ func TestStageCheckSeesMergedSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	if v, err = s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID,
-		Files:  fileInputs(map[string]string{"web/about.html": "<p>About</p>"}),
+		Files: fileInputs(map[string]string{
+			"web/about.html":       "<p>About</p>",
+			"src/designs/about.py": "ABOUT = \"About\"\n",
+		}),
 		Origin: artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-1", OwnerKind: artifacts.OwnerAssistant}}); err != nil || v.Rev != 2 {
 		t.Fatalf("a patch of one file: %v %+v", err, v)
 	}
@@ -345,9 +348,43 @@ func TestStageCheckSeesMergedSet(t *testing.T) {
 			last = c
 		}
 	}
-	want := slices.Sorted(maps.Keys(withFile(checkFiles(), "web/about.html", "<p>About</p>")))
+	want := slices.Sorted(maps.Keys(withFile(withFile(checkFiles(), "web/about.html", "<p>About</p>"),
+		"src/designs/about.py", "ABOUT = \"About\"\n")))
 	if !slices.Equal(last.files, want) || !strings.HasPrefix(last.dir, realPath(t, home.AppStagingRoot())+string(os.PathSeparator)) {
 		t.Fatalf("the check of the patch saw %v in %s, want %v in a staging folder", last.files, last.dir, want)
+	}
+}
+
+// TestStageCheckReusesForPageEdit proves that a patch save of only page
+// files reuses the passed check, and that a patch of a Python file runs the
+// full check again. It also proves that runStage gives the sums of the files.
+func TestStageCheckReusesForPageEdit(t *testing.T) {
+	s := newAppServices(t, true, Options{})
+	s.withChecker()
+	var logs bytes.Buffer
+	s.apps.log = slog.New(slog.NewTextHandler(&logs, nil))
+	ctx := context.Background()
+	v, err := saveApp(s, "ws1", "run-1", "designs", checkFiles())
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-1", OwnerKind: artifacts.OwnerAssistant}
+	if v, err = s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID,
+		Files: fileInputs(map[string]string{"web/index.html": "<p>About</p>"}), Origin: origin}); err != nil || v.Rev != 2 {
+		t.Fatalf("a page patch: %v %+v", err, v)
+	}
+	if got := s.uvCalls(t, "run", "--frozen", "pytest", "-q"); got != 1 {
+		t.Fatalf("%d pytest calls after a page patch, want 1: the passed check was not reused", got)
+	}
+	if !strings.Contains(logs.String(), "reused=true") {
+		t.Errorf("the log has no reused=true: %s", logs.String())
+	}
+	if v, err = s.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID,
+		Files: fileInputs(map[string]string{"src/designs/cli.py": "def main():\n    pass\n"}), Origin: origin}); err != nil || v.Rev != 3 {
+		t.Fatalf("a code patch: %v %+v", err, v)
+	}
+	if got := s.uvCalls(t, "run", "--frozen", "pytest", "-q"); got != 2 {
+		t.Fatalf("%d pytest calls after a code patch, want 2: a code change runs the full check", got)
 	}
 }
 

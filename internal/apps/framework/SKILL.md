@@ -90,7 +90,7 @@ Make each tool command thin: parse the arguments, call the store or a service cl
 
 ## 19. Tests
 
-Write a test for each store method and for each tool command. For a service, also write a test for its health path and for each route. Tests use a temporary database, never the data folder.
+Write a test for each store method and for each tool command. For a service, also write a test for its health path and for each route. Tests use a temporary database, never the data folder. Tests do not read the files of `web/`.
 
 ## 20. Skill of the app
 
@@ -98,7 +98,7 @@ Keep `skill/SKILL.md` correct. Its front matter `name` is the app name. It tells
 
 ## 21. The save checks
 
-Each save of an app runs the check: the lock, the format, the lint, the types (`ty check`), the tests, and the health of a service. A failed step refuses the save and shows the output of that step. Do not run `trebi app check <dir>` before a save: then the check runs two times. Run it only to check a folder with no save.
+Each save of an app runs the check: the lock, the format, the lint, the types (`ty check`), the tests, and the health of a service. A failed step refuses the save and shows the output of that step. Do not run `trebi app check <dir>` before a save: then the check runs two times. Run it only to check a folder with no save. A save that changes only page files in `web/` (no Python file) uses the last passed check of the same code on this machine. It checks only the bundle rules.
 
 ## 22. Save
 

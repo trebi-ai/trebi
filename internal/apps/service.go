@@ -480,13 +480,13 @@ func (s *Service) check(ctx context.Context, dir string, b artifacts.AppBundle, 
 		return nil
 	}
 	start := time.Now()
-	report, err := s.checker.Check(ctx, dir, b.Name, m)
+	report, err := s.checker.CheckSave(ctx, dir, b.Name, m, m.codeKey(b.Name, b.Sums))
 	step := ""
 	if failed, ok := report.Failed(); ok {
 		step = string(failed.Step)
 	}
 	s.log.InfoContext(ctx, "app.checked", "artifact_id", b.ArtifactID, "workspace", b.Workspace, "name", b.Name,
-		"passed", err == nil, "step", step, "took_ms", time.Since(start).Milliseconds())
+		"passed", err == nil, "step", step, "reused", report.Reused, "took_ms", time.Since(start).Milliseconds())
 	return err
 }
 

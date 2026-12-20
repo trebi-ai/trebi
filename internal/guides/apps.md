@@ -26,7 +26,7 @@ Then change the code in that folder and save the folder as one version: `trebi a
 
 ## The check of an app
 
-A save of an app with a tool or a service runs the check of the app: the rules of the bundle, then the steps of `uv` (lock, sync, format, lint, types, tests), then the health of the service. A failed step refuses the save. The save runs the check, so a separate check before the save doubles the time. `trebi app check` checks a folder with no save:
+A save of an app with a tool or a service runs the check of the app: the rules of the bundle, then the steps of `uv` (lock, sync, format, lint, types, tests), then the health of the service. A failed step refuses the save. The save runs the check, so a separate check before the save doubles the time. A save that changes only page files in `web/` (no Python file) uses the last passed check of the same code on this machine. It checks only the bundle rules. `trebi app check` checks a folder with no save:
 
 ```bash
 trebi app check ./designs

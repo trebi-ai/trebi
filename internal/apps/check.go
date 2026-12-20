@@ -4,15 +4,20 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -40,11 +45,12 @@ type CheckResult struct {
 	TookMS   int64       `json:"took_ms"`
 }
 
-// CheckReport is the result of one check. Steps holds the steps in the order of the check, and it stops at the step that failed.
+// CheckReport is the result of one check. Steps holds the steps in the order of the check, and it stops at the step that failed. With Reused, Steps holds the bundle step only.
 type CheckReport struct {
 	Passed bool          `json:"passed"`
 	Steps  []CheckResult `json:"steps"`
 	TookMS int64         `json:"took_ms"`
+	Reused bool          `json:"reused,omitempty"`
 }
 
 // CheckError is a check that failed. Report holds each step that ran.
@@ -81,13 +87,43 @@ type checkBundle struct {
 	m    Manifest
 }
 
-// Checker runs the check of an app version: the rules of the bundle files, then the commands of uv, then the health of a service. At most CheckOptions.Parallel checks run at one time.
+// Checker runs the check of an app version: the rules of the bundle files, then the commands of uv, then the health of a service. At most CheckOptions.Parallel checks run at one time. It keeps the keys of the checks that passed in this process.
 type Checker struct {
-	uv    *UV
-	probe healthProber
-	sem   chan struct{}
-	opts  CheckOptions
-	log   *slog.Logger
+	uv     *UV
+	probe  healthProber
+	sem    chan struct{}
+	opts   CheckOptions
+	log    *slog.Logger
+	memory checkMemory
+}
+
+// checkMemory keeps the keys of the checks that passed in this process, at most passedChecks; the oldest goes first.
+type checkMemory struct {
+	mu   sync.Mutex
+	keys []string
+}
+
+// passed reports whether the key is in the memory.
+func (m *checkMemory) passed(key string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Contains(m.keys, key)
+}
+
+// add keeps the key in the memory. An empty key is not kept.
+func (m *checkMemory) add(key string) {
+	if key == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if slices.Contains(m.keys, key) {
+		return
+	}
+	if len(m.keys) >= passedChecks {
+		m.keys = m.keys[len(m.keys)-passedChecks+1:]
+	}
+	m.keys = append(m.keys, key)
 }
 
 // The steps of a check, in the order of the check.
@@ -117,6 +153,8 @@ const (
 	defaultParallel     = 2
 	// checkOutput is the most output of one step that a result keeps.
 	checkOutput = 16 << 10
+	// passedChecks is the most keys of passed checks that one Checker keeps.
+	passedChecks = 64
 	// checkField starts the field of a failed step: check.<step>.
 	checkField = "check."
 	// killed is the exit code of a command that a signal ended.
@@ -204,6 +242,59 @@ func (c *Checker) Check(ctx context.Context, dir, name string, m Manifest) (Chec
 	}
 	report.TookMS = c.took(start)
 	return report, nil
+}
+
+// CheckSave runs the check of a save. When key is not empty and a check of the same key passed in this process, it runs only the bundle step and sets Reused. Else it runs Check, and keeps key after a full pass. Errors: *CheckError, the errors of Check.
+func (c *Checker) CheckSave(ctx context.Context, dir, name string, m Manifest, key string) (CheckReport, error) {
+	if key == "" || !c.memory.passed(key) {
+		report, err := c.Check(ctx, dir, name, m)
+		if err == nil && report.Passed {
+			c.memory.add(key)
+		}
+		return report, err
+	}
+	start := c.opts.Now()
+	report := CheckReport{Passed: true, Reused: true}
+	if _, err := os.Stat(dir); err != nil {
+		return report, err
+	}
+	b := checkBundle{dir: dir, fsys: os.DirFS(dir), name: name, m: m}
+	r := c.bundleStep(b.fsys, b.name, b.m)
+	report.Steps = []CheckResult{r}
+	c.log.DebugContext(ctx, "app check step", "name", name, "step", r.Step, "status", r.Status, "took_ms", r.TookMS)
+	report.TookMS = c.took(start)
+	if err := ctx.Err(); err != nil {
+		return report, err
+	}
+	if r.failed() {
+		report.Passed = false
+		return report, &CheckError{Report: report}
+	}
+	return report, nil
+}
+
+// codeKey is the key of the code of a bundle: sha256 in hex over the format tag "code/1", the app name, and the sum of each file that the code can read. It leaves out the files under WebRoot() that are not Python. It gives "" for nil sums, an empty WebRoot(), or a WebRoot() in src/, tests/, migrations/, or the skill folder.
+func (m Manifest) codeKey(name string, sums map[string]string) string {
+	root := m.WebRoot()
+	if sums == nil || root == "" {
+		return ""
+	}
+	skill := strings.TrimSuffix(cmp.Or(m.Skill, defaultSkill), "/") + "/"
+	for _, folder := range []string{srcFolder + "/", "tests/", migrationsDir + "/", skill} {
+		if strings.HasPrefix(root, folder) {
+			return ""
+		}
+	}
+	h := sha256.New()
+	h.Write([]byte("code/1\x00" + name))
+	for _, p := range slices.Sorted(maps.Keys(sums)) {
+		if strings.HasPrefix(p, root) && !strings.HasSuffix(p, ".py") &&
+			!strings.HasSuffix(p, ".pyi") && !strings.HasSuffix(p, ".ipynb") {
+			continue
+		}
+		h.Write([]byte("\x00" + p + "\x00" + sums[p]))
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // step runs one step of the plan. The health step is skip when the app has no service or the checker has no prober. Errors: artifacts.ErrNoUV, and a command that does not start.

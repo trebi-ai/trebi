@@ -19,6 +19,7 @@ type AppBundle struct {
 	Owner      Origin
 	Manifest   []byte
 	Files      fs.FS
+	Sums       map[string]string // path to the sha256 of each file of Files
 }
 
 // AppStage is the result of a stage. Dir is "" when the app has no tool and
@@ -146,7 +147,11 @@ func (s *Service) runStage(ctx context.Context, o PutOpts, cur *Artifact, h *hea
 	if _, err := core.Check(ctx, s.fileSet(set), core.CheckOptions{MaxBytes: s.cfg.MaxVersionBytes, MaxFiles: s.cfg.MaxFiles}); err != nil {
 		return nil, err
 	}
-	b := AppBundle{Workspace: o.Workspace, Name: o.Name, Title: cmp.Or(o.Title, o.Name), Owner: o.Origin, Manifest: raw, Files: s.fileSet(set)}
+	sums := make(map[string]string, len(set))
+	for p, f := range set {
+		sums[p] = f.SHA256
+	}
+	b := AppBundle{Workspace: o.Workspace, Name: o.Name, Title: cmp.Or(o.Title, o.Name), Owner: o.Origin, Manifest: raw, Files: s.fileSet(set), Sums: sums}
 	if cur != nil {
 		b.ArtifactID, b.Name, b.Title = cur.ID, cmp.Or(o.Rename, cur.Name), cmp.Or(o.Title, cur.Title)
 	}

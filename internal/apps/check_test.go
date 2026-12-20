@@ -65,6 +65,185 @@ func TestCheckerAllPass(t *testing.T) {
 	}
 }
 
+// TestCodeKey proves the key of the code of a bundle: it keeps the name, the
+// files outside web/, and the Python files under web/. It gives no key for
+// nil sums or a web root in code folders.
+func TestCodeKey(t *testing.T) {
+	t.Parallel()
+	m := mustManifest(t, designsManifest)
+	sums := map[string]string{
+		"trebi.json":            "s0",
+		"uv.lock":               "s1",
+		"skill/SKILL.md":        "s2",
+		"web/index.html":        "s3",
+		"web/icon.png":          "s4",
+		"web/x.py":              "s5",
+		"src/designs/cli.py":    "s6",
+		"tests/test_designs.py": "s7",
+	}
+	key := m.codeKey("designs", sums)
+	if key == "" || len(key) != 64 {
+		t.Fatalf("the key of the code: %q", key)
+	}
+	for _, tc := range []struct {
+		name string
+		app  string
+		sums map[string]string
+		same bool
+	}{
+		{"the same sums", "designs", sums, true},
+		{"a page file", "designs", withFile(sums, "web/index.html", "<p>New</p>"), true},
+		{"an icon", "designs", withFile(sums, "web/icon.png", "new icon"), true},
+		{"a new page file", "designs", withFile(sums, "web/about.html", "<p>About</p>"), true},
+		{"a web Python file", "designs", withFile(sums, "web/x.py", "x = 2\n"), false},
+		{"a source file", "designs", withFile(sums, "src/designs/cli.py", "def main():\n    pass\n"), false},
+		{"a test file", "designs", withFile(sums, "tests/test_designs.py", "def test_designs():\n    assert 1\n"), false},
+		{"the skill file", "designs", withFile(sums, "skill/SKILL.md", "---\nname: designs\n---\n"), false},
+		{"the description", "designs", withFile(sums, "trebi.json", "{}"), false},
+		{"the lock file", "designs", withFile(sums, "uv.lock", "version = 2\n"), false},
+		{"another name", "designer", sums, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := m.codeKey(tc.app, tc.sums)
+			if (got == key) != tc.same {
+				t.Errorf("codeKey = %q; same as %q: %v, want %v", got, key, got == key, tc.same)
+			}
+		})
+	}
+	if got := m.codeKey("designs", nil); got != "" {
+		t.Errorf("nil sums: %q, want \"\"", got)
+	}
+	page := mustManifest(t, pageManifest)
+	if got := page.codeKey("notes", sums); got != "" {
+		t.Errorf("an entry at the root: %q, want \"\"", got)
+	}
+	for _, entry := range []string{"src/index.html", "tests/index.html", "migrations/index.html", "skill/index.html", "src/web/index.html"} {
+		raw := withManifest(t, designsManifest, func(mm map[string]any) { mm["entry"] = entry })
+		other := mustManifest(t, raw)
+		if got := other.codeKey("designs", sums); got != "" {
+			t.Errorf("web root %q: %q, want \"\"", other.WebRoot(), got)
+		}
+	}
+}
+
+// TestCheckerReusesPassedCheck proves that a passed key runs only the bundle
+// step on the next CheckSave, and that an empty key runs all steps each time.
+func TestCheckerReusesPassedCheck(t *testing.T) {
+	m := mustManifest(t, designsManifest)
+	ctx := context.Background()
+	c, f := newChecker(t, CheckOptions{})
+	dir := writeBundle(t, checkFiles())
+	const key = "the code key"
+	first, err := c.CheckSave(ctx, dir, "designs", m, key)
+	if err != nil || !first.Passed || first.Reused || len(first.Steps) != len(checkCommands) {
+		t.Fatalf("the first check: %v\n%s", err, reportText(first))
+	}
+	calls := len(f.calls(t))
+	second, err := c.CheckSave(ctx, dir, "designs", m, key)
+	if err != nil || !second.Passed || !second.Reused {
+		t.Fatalf("the second check: %v\n%s", err, reportText(second))
+	}
+	if got := stepStatuses(second); !slices.Equal(got, []string{"bundle pass"}) {
+		t.Fatalf("the steps of the reused check are %v, want [bundle pass]", got)
+	}
+	if got := len(f.calls(t)); got != calls {
+		t.Fatalf("uv ran for a reused check: %d calls, want %d", got, calls)
+	}
+
+	c, f = newChecker(t, CheckOptions{})
+	for i := range 2 {
+		report, err := c.CheckSave(ctx, dir, "designs", m, "")
+		if err != nil || !report.Passed || report.Reused || len(report.Steps) != len(checkCommands) {
+			t.Fatalf("check %d with an empty key: %v\n%s", i+1, err, reportText(report))
+		}
+	}
+	if got := len(f.calls(t)); got != 2*len(checkArgv) {
+		t.Fatalf("%d calls of uv with an empty key, want %d", got, 2*len(checkArgv))
+	}
+}
+
+// TestCheckerReuseStillRunsBundleStep proves that a reused check runs the
+// bundle step and gives its failure.
+func TestCheckerReuseStillRunsBundleStep(t *testing.T) {
+	m := mustManifest(t, designsManifest)
+	ctx := context.Background()
+	c, f := newChecker(t, CheckOptions{})
+	const key = "the code key"
+	if report, err := c.CheckSave(ctx, writeBundle(t, checkFiles()), "designs", m, key); err != nil || !report.Passed || report.Reused {
+		t.Fatalf("the check that passed: %v\n%s", err, reportText(report))
+	}
+	calls := len(f.calls(t))
+	bad := withFile(checkFiles(), "skill/SKILL.md",
+		strings.Replace(designsFiles()["skill/SKILL.md"], "name: designs", "name: notes", 1))
+	report, err := c.CheckSave(ctx, writeBundle(t, bad), "designs", m, key)
+	var chk *CheckError
+	if !errors.As(err, &chk) {
+		t.Fatalf("the reused check of a bad skill: %v\n%s", err, reportText(report))
+	}
+	if !report.Reused || !chk.Report.Reused {
+		t.Fatalf("the reused check did not report reused: %+v %+v", report, chk.Report)
+	}
+	failed, ok := report.Failed()
+	if !ok || failed.Step != StepBundle || !strings.Contains(failed.Output, "its front matter names") {
+		t.Fatalf("the failed step: %+v", failed)
+	}
+	if got := stepStatuses(report); !slices.Equal(got, []string{"bundle fail"}) {
+		t.Fatalf("the steps of the reused check are %v, want [bundle fail]", got)
+	}
+	if got := len(f.calls(t)); got != calls {
+		t.Fatalf("uv ran for a reused check: %d calls, want %d", got, calls)
+	}
+}
+
+// TestCheckerFailedCheckIsNotReused proves that a failed check adds no key:
+// the same key runs all steps again after the failure goes.
+func TestCheckerFailedCheckIsNotReused(t *testing.T) {
+	m := mustManifest(t, designsManifest)
+	ctx := context.Background()
+	c, f := newChecker(t, CheckOptions{})
+	const key = "the code key"
+	dir := writeBundle(t, withFile(checkFiles(), "tests/FAKE_FAIL", "tests\n"))
+	first, err := c.CheckSave(ctx, dir, "designs", m, key)
+	var chk *CheckError
+	if !errors.As(err, &chk) || first.Passed || first.Reused {
+		t.Fatalf("the check that failed: %v\n%s", err, reportText(first))
+	}
+	if failed, ok := first.Failed(); !ok || failed.Step != StepTests {
+		t.Fatalf("the failed step: %+v", failed)
+	}
+	if err := os.Remove(filepath.Join(dir, "tests", "FAKE_FAIL")); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.calls(t))
+	second, err := c.CheckSave(ctx, dir, "designs", m, key)
+	if err != nil || !second.Passed || second.Reused || len(second.Steps) != len(checkCommands) {
+		t.Fatalf("the second check: %v\n%s", err, reportText(second))
+	}
+	if got := len(f.calls(t)) - before; got != len(checkArgv) {
+		t.Fatalf("the second check made %d calls of uv, want %d", got, len(checkArgv))
+	}
+}
+
+// TestCheckMemoryKeepsNewest proves that checkMemory keeps the newest keys
+// and drops the oldest.
+func TestCheckMemoryKeepsNewest(t *testing.T) {
+	var m checkMemory
+	for i := range passedChecks {
+		m.add(fmt.Sprintf("key-%d", i))
+	}
+	if !m.passed("key-0") || !m.passed(fmt.Sprintf("key-%d", passedChecks-1)) {
+		t.Fatal("the memory lost a key before it was full")
+	}
+	m.add("key-last")
+	if m.passed("key-0") {
+		t.Fatal("the memory kept the oldest key after it was full")
+	}
+	if !m.passed("key-1") || !m.passed("key-last") {
+		t.Fatal("the memory lost a current key")
+	}
+}
+
 func TestCheckerStopsAtFirstFailure(t *testing.T) {
 	m := mustManifest(t, designsManifest)
 	for i, step := range []CheckStep{StepLock, StepSync, StepFormat, StepLint, StepTypes, StepTests} {
