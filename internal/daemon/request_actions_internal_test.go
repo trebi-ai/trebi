@@ -47,8 +47,8 @@ func TestRequestActionsInput(t *testing.T) {
 			Input: map[string]any{"to": []string{"ana@example.com"}, "subject": "Hello", "text": requests.TextPlaceholder, "html": requests.HTMLPlaceholder}},
 		Text: "Hi Ana,\n\nWelcome <aboard>.", Format: "text"}
 	// Plain text: each character is escaped, and each new line is a <br>.
-	st := s.ra.StartCalls(ctx, s.run(), []requests.QueuedCall{qc})
-	if len(st) != 1 || st[0].Err != nil || st[0].OutboxID == "" {
+	st := s.ra.StartCalls(ctx, s.run(), []requests.QueuedCall{qc}, nil)
+	if len(st) != 1 || st[0].Err != nil || st[0].OutboxID == "" || st[0].Batch != "" {
 		t.Fatalf("start %+v", st)
 	}
 	row := s.row(t, st[0].OutboxID)
@@ -68,7 +68,7 @@ func TestRequestActionsInput(t *testing.T) {
 	// Markdown goes through the mail renderer: inline styles and hard breaks.
 	qc.Ref.Option, qc.Call.Input["to"] = "bruno", []string{"bruno@example.com"}
 	qc.Format, qc.Text = "markdown", "Hi Bruno,\n\nI saw your **talk**.\nIt was good."
-	st = s.ra.StartCalls(ctx, s.run(), []requests.QueuedCall{qc})
+	st = s.ra.StartCalls(ctx, s.run(), []requests.QueuedCall{qc}, nil)
 	if st[0].Err != nil {
 		t.Fatal(st[0].Err)
 	}
@@ -287,6 +287,142 @@ func TestRequestActionsBatch(t *testing.T) {
 	}
 }
 
+// TestRequestActionsPaced proves the path of a paced batch: a multi choose
+// form whose send action has a pace. The two picked mails go into one outbox
+// batch with the gap and the window of the action, in the time zone of the
+// user. The first mail goes at once. The second goes one gap after the
+// first, and not before. The request is done after the second mail, and
+// each result carries the batch.
+func TestRequestActionsPaced(t *testing.T) {
+	s := newActionStack(t)
+	s.ob.WithRand(half)
+	s.reqs.WithTimeZone(func() string { return "America/Sao_Paulo" })
+	ctx := context.Background()
+	form := chooseForm()
+	form.Payload.Actions[0].Pace = &outbox.PaceSpec{GapMin: "30s", GapMax: "90s",
+		Window: &outbox.WindowSpec{Days: []string{"mon", "tue", "wed", "thu", "fri"}, From: "08:00", To: "18:00"}}
+	r, err := s.reqs.Create(ctx, s.actor(), requests.CreateOpts{Forms: []requests.FormOpts{form}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tue := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC) // Tuesday 17:00 in São Paulo: inside the window
+	s.clock.set(tue)
+	answered, err := s.reqs.Answer(ctx, r.ID, requests.AnswerIn{By: requests.ByUser, Via: requests.ViaUI, Forms: []requests.FormAnswerIn{
+		{FormAnswer: requests.FormAnswer{Decision: requests.DecisionChoose, Action: "send", Choices: []string{"ana", "bruno"}}},
+	}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := answered.Forms[0].Results
+	if answered.ActionsState != requests.ActionsRunning || len(res) != 2 || res[0].Option != "ana" || res[1].Option != "bruno" ||
+		res[0].Status != requests.ResultQueued || res[1].Status != requests.ResultQueued || res[0].Batch == "" || res[0].Batch != res[1].Batch {
+		t.Fatalf("the answer: state %q results %+v", answered.ActionsState, res)
+	}
+	batch := res[0].Batch
+	first, second := s.row(t, res[0].OutboxID), s.row(t, res[1].OutboxID)
+	if first.BatchID != batch || second.BatchID != batch || first.GapMS != 0 || second.GapMS != 60_000 {
+		t.Fatalf("the rows %+v and %+v, want both in batch %s with the gaps 0 and 60 s", first, second, batch)
+	}
+	var gapMin, gapMax int
+	var window string
+	if err := s.st.DB().QueryRowContext(ctx, `SELECT gap_min_ms, gap_max_ms, window_json FROM outbox_batches WHERE id=?`, batch).
+		Scan(&gapMin, &gapMax, &window); err != nil || gapMin != 30_000 || gapMax != 90_000 ||
+		window != `{"days":["mon","tue","wed","thu","fri"],"from":"08:00","to":"18:00","time_zone":"America/Sao_Paulo"}` {
+		t.Fatalf("the batch keeps the pace: %d to %d ms, window %s (err %v)", gapMin, gapMax, window, err)
+	}
+
+	// The first tick sends the first mail. The second is the head now, but its time did not come.
+	s.sendDue(t)
+	s.sendDue(t)
+	if calls := s.inputs(t); len(calls) != 1 || fmt.Sprint(calls[0]["to"]) != "[ana@example.com]" {
+		t.Fatalf("after the first tick the program got %v", calls)
+	}
+	second = s.row(t, second.ID)
+	if s.row(t, first.ID).Status != outbox.StatusSent || second.Status != outbox.StatusPending ||
+		second.NextAttemptAt == nil || !second.NextAttemptAt.Equal(tue.Add(time.Minute)) {
+		t.Fatalf("after the first tick: the second row is %s and due at %v; want pending, due one gap later", second.Status, second.NextAttemptAt)
+	}
+	waittest.Until(t, "the first result is done", func() bool {
+		_, results := s.results(t, r.ID)
+		return results[0].Status == requests.ResultDone
+	})
+	if state, results := s.results(t, r.ID); state != requests.ActionsRunning || results[1].Status != requests.ResultQueued ||
+		results[1].Batch != batch || len(s.runs.resumes()) != 0 {
+		t.Fatalf("after the first mail: state %q results %+v prompts %d", state, results, len(s.runs.resumes()))
+	}
+	// One second before the gap the second mail still waits. At the gap it goes.
+	s.clock.set(tue.Add(time.Minute - time.Second))
+	s.sendDue(t)
+	if calls := s.inputs(t); len(calls) != 1 || s.row(t, second.ID).Status != outbox.StatusPending {
+		t.Fatalf("at +59 s the program got %v", calls)
+	}
+	s.clock.set(tue.Add(time.Minute))
+	s.sendDue(t)
+	waittest.Until(t, "the run gets its prompt", func() bool { return len(s.runs.resumes()) == 1 })
+	calls := s.inputs(t)
+	if len(calls) != 2 || fmt.Sprint(calls[0]["to"])+fmt.Sprint(calls[1]["to"]) != "[ana@example.com][bruno@example.com]" {
+		t.Fatalf("at +60 s the program got %v", calls)
+	}
+	state, results := s.results(t, r.ID)
+	for _, res := range results {
+		if state != requests.ActionsDone || res.Status != requests.ResultDone || res.Batch != batch || !strings.HasPrefix(string(res.Output), `{"id":"send-`) {
+			t.Fatalf("after the second mail: state %q result %+v", state, res)
+		}
+	}
+	prompt := s.runs.resumes()[0]
+	if strings.Count(prompt, `"status": "done"`) != 2 || strings.Count(prompt, `"batch": "`+batch+`"`) != 2 || strings.Contains(prompt, "carla") {
+		t.Errorf("the prompt does not carry the two results with their batch:\n%s", prompt)
+	}
+}
+
+// TestRequestActionsPacedRepeat proves that a repeat start of the calls of
+// a paced action, as after a restart, gives the rows and the batch of the
+// first start: the dedupe key keeps each call in its first batch. The
+// repeat makes an empty batch, and the prune removes it.
+func TestRequestActionsPacedRepeat(t *testing.T) {
+	s := newActionStack(t)
+	s.ob.WithRand(half)
+	ctx := context.Background()
+	pace, err := (outbox.PaceSpec{GapMin: "30s", GapMax: "90s"}).Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mail := func(option string) requests.QueuedCall {
+		return requests.QueuedCall{Ref: requests.ActionRef{Request: "req_1", Form: 0, Option: option, Action: "send"},
+			Call: requests.Call{Connection: "gmail", Operation: "send", Input: map[string]any{"to": []string{option + "@example.com"}, "text": requests.TextPlaceholder}},
+			Text: "Hi " + option + ",", Format: "text"}
+	}
+	calls := []requests.QueuedCall{mail("ana"), mail("bruno")}
+	first := s.ra.StartCalls(ctx, s.run(), calls, &pace)
+	again := s.ra.StartCalls(ctx, s.run(), calls, &pace)
+	for i := range first {
+		if first[i].Err != nil || again[i].Err != nil || first[i].Batch == "" ||
+			again[i].OutboxID != first[i].OutboxID || again[i].Batch != first[i].Batch {
+			t.Fatalf("the start %d: first %+v, again %+v; want the same row in the same batch", i, first[i], again[i])
+		}
+	}
+	batches := func() int {
+		var n int
+		if err := s.st.DB().QueryRow(`SELECT count(*) FROM outbox_batches`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := batches(); n != 2 {
+		t.Fatalf("batches after the repeat: %d, want the batch of the rows and the empty one", n)
+	}
+	if err := s.ob.Prune(ctx, fixedNow); err != nil {
+		t.Fatal(err)
+	}
+	if n := batches(); n != 1 {
+		t.Fatalf("batches after the prune: %d, want the batch of the rows only", n)
+	}
+	rows, _, err := s.ob.List(ctx, outbox.Filter{Batch: first[0].Batch})
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("the rows of batch %s: %d (err %v), want 2", first[0].Batch, len(rows), err)
+	}
+}
+
 // actionStack is the adapter of the request actions over the real
 // connectors, outbox, mail renderer, and requests service. The runs are a
 // store with one parked run that keeps the prompt of each resume.
@@ -299,6 +435,7 @@ type actionStack struct {
 	ra    *requestActions
 	runs  *actionRuns
 	gate  *actionGate
+	clock *actionClock
 	calls string // the folder where the program of each call writes its input
 }
 
@@ -370,12 +507,43 @@ func (s *actionStack) inputs(t *testing.T) []map[string]any {
 	return out
 }
 
-// sendDue runs one tick of the worker of the outbox at the fixed time.
-func (s *actionStack) sendDue(t *testing.T) {
+// results reads the state of the actions and the results of the first form
+// of a request.
+func (s *actionStack) results(t *testing.T, id string) (requests.ActionsState, []requests.ActionResult) {
 	t.Helper()
-	if err := s.ob.SendDue(context.Background(), fixedNow); err != nil {
+	r, err := s.reqs.Get(context.Background(), id)
+	if err != nil {
 		t.Fatal(err)
 	}
+	return r.ActionsState, r.Forms[0].Results
+}
+
+// sendDue runs one tick of the worker of the outbox at the time of the
+// clock.
+func (s *actionStack) sendDue(t *testing.T) {
+	t.Helper()
+	if err := s.ob.SendDue(context.Background(), s.clock.at()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// actionClock is the clock of the outbox in the tests of the request
+// actions. A test moves it to bring the next row of a batch due.
+type actionClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *actionClock) at() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *actionClock) set(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = t
 }
 
 // actionGate is a contact gate that allows each send and keeps its senders.
@@ -454,7 +622,7 @@ func newActionStack(t *testing.T) *actionStack {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	s := &actionStack{t: t, st: st, gate: &actionGate{}, calls: filepath.Join(dir, "calls")}
+	s := &actionStack{t: t, st: st, gate: &actionGate{}, calls: filepath.Join(dir, "calls"), clock: &actionClock{now: fixedNow}}
 	if err := os.MkdirAll(s.calls, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +660,7 @@ func newActionStack(t *testing.T) *actionStack {
 		Status: runs.StatusParked, SessionID: "sess-1", Harness: "fake", Runtime: "cli", WorkingDir: dir}}
 	s.reqs = requests.NewService(st, s.runs, proPlan{}, requests.NewReportStore(filepath.Join(dir, "requests")), requests.Options{})
 	s.runs.parker = runs.NewParker(s.runs, s.runs, s.reqs)
-	s.ob = outbox.New(st).WithClock(func() time.Time { return fixedNow })
+	s.ob = outbox.New(st).WithClock(s.clock.at)
 	ops := connectors.NewOperations(s.conn, actionKit{"run_1": {Connectors: []string{"gmail"}}}, nil, s.gate, s.ob)
 	s.ra = newRequestActions(ops, s.ob, email.NewRenderer(), s.reqs)
 	ops.WithSettler(s.ra)
@@ -539,3 +707,7 @@ func chooseForm() requests.FormOpts {
 		},
 	}}
 }
+
+// half is a random source that gives the middle of a range: 60 s for 30 s
+// to 90 s.
+func half(n int64) int64 { return n / 2 }

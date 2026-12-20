@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -36,6 +37,14 @@ func (q *queueStub) Enqueue(_ context.Context, r outbox.Row) (outbox.Row, error)
 	r.ID = "ob_1"
 	q.rows = append(q.rows, r)
 	return r, nil
+}
+
+func (q *queueStub) EnqueueBatch(_ context.Context, _ outbox.Pace, rows []outbox.Row) (string, []outbox.Row, error) {
+	for i := range rows {
+		rows[i].ID, rows[i].BatchID = "ob_batch_1_"+strconv.Itoa(i), "ob_batch_1"
+		q.rows = append(q.rows, rows[i])
+	}
+	return "ob_batch_1", rows, nil
 }
 
 func TestOperationGateReadsMime(t *testing.T) {

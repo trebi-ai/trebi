@@ -16,6 +16,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/entitle"
+	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -53,6 +54,7 @@ type Service struct {
 	actions  ActionRunner
 	opts     Options
 	now      func() time.Time
+	tz       func() string
 	log      *slog.Logger
 }
 
@@ -73,6 +75,14 @@ func NewService(st *store.Store, rs Runs, g Grant, reports *ReportStore, o Optio
 // WithClock replaces the clock. Tests use it.
 func (s *Service) WithClock(now func() time.Time) *Service {
 	s.now = now
+	return s
+}
+
+// WithTimeZone sets the source of the time zone of the user. It runs on
+// each use, so a later change shows. The window of a pace with no time zone
+// uses it. Without it, the zone is the zone of this machine.
+func (s *Service) WithTimeZone(f func() string) *Service {
+	s.tz = f
 	return s
 }
 
@@ -154,20 +164,23 @@ type QueuedCall struct {
 	Text, Format string
 }
 
-// CallStart is the outcome of one queued call: the id of its outbox row, or
-// the error that refused it.
+// CallStart is the outcome of one queued call: the id of its outbox row and
+// of its batch, or the error that refused it.
 type CallStart struct {
 	Ref      ActionRef
 	OutboxID string
+	Batch    string
 	Err      error
 }
 
 // ActionRunner checks and runs the calls that the actions of a form bind.
-// CheckCall returns the call with the fields that Trebi sets. The daemon
-// wires it: it joins the requests to the connections.
+// CheckCall returns the call with the fields that Trebi sets. StartCalls
+// gets the calls of one action of one form; with a pace, they go into one
+// outbox batch. The daemon wires it: it joins the requests to the
+// connections.
 type ActionRunner interface {
 	CheckCall(ctx context.Context, run ActionRun, c Call) (Call, error)
-	StartCalls(ctx context.Context, run ActionRun, calls []QueuedCall) []CallStart
+	StartCalls(ctx context.Context, run ActionRun, calls []QueuedCall, pace *outbox.Pace) []CallStart
 	CallState(ctx context.Context, outboxID string) (ResultStatus, error)
 }
 
@@ -1026,8 +1039,9 @@ func (s *Service) closeLost(ctx context.Context, id string) (Request, error) {
 }
 
 // startActions gives the planned calls of a closed request to the runner,
-// with their final text. Each result gets its outbox row, or the error that
-// refused the call. It returns the request after the start.
+// with their final text and the pace of their action. Each result gets its
+// outbox row, or the error that refused the call. It returns the request
+// after the start.
 func (s *Service) startActions(ctx context.Context, r Request) (Request, error) {
 	if s.actions == nil {
 		return r, nil
@@ -1035,8 +1049,15 @@ func (s *Service) startActions(ctx context.Context, r Request) (Request, error) 
 	run := ActionRun{RunID: r.RunID, WorkspaceID: r.WorkspaceID, JobName: r.JobName, Kind: r.Kind}
 	starts := map[int][]CallStart{} // by form
 	for _, f := range r.Forms {
-		if calls := f.plannedCalls(r.ID); len(calls) > 0 {
-			starts[f.Idx] = s.actions.StartCalls(ctx, run, calls)
+		calls := f.plannedCalls(r.ID)
+		// The calls of one action go to the runner together: they make one batch.
+		for i := 0; i < len(calls); {
+			j := i
+			for j < len(calls) && calls[j].Ref.Action == calls[i].Ref.Action {
+				j++
+			}
+			starts[f.Idx] = append(starts[f.Idx], s.startAction(ctx, run, f.Payload, calls[i:j])...)
+			i = j
 		}
 	}
 	if len(starts) > 0 {
@@ -1048,6 +1069,31 @@ func (s *Service) startActions(ctx context.Context, r Request) (Request, error) 
 		return r, err
 	}
 	return s.Get(ctx, r.ID)
+}
+
+// startAction gives the planned calls of one action of a form to the runner
+// with the pace of the action. The window of the pace takes the time zone of
+// the user. A pace that does not parse refuses the calls, so the person sees
+// the reason and no call goes out without its pace.
+func (s *Service) startAction(ctx context.Context, run ActionRun, p Payload, calls []QueuedCall) []CallStart {
+	var pace *outbox.Pace
+	if a, ok := p.action(calls[0].Ref.Action); ok && a.Pace != nil {
+		var zone string
+		if s.tz != nil {
+			zone = s.tz()
+		}
+		parsed, err := a.Pace.Parse(zone)
+		if err != nil {
+			err = fmt.Errorf("the pace of action %s: %w", a.ID, err)
+			out := make([]CallStart, len(calls))
+			for i, qc := range calls {
+				out[i] = CallStart{Ref: qc.Ref, Err: err}
+			}
+			return out
+		}
+		pace = &parsed
+	}
+	return s.actions.StartCalls(ctx, run, calls, pace)
 }
 
 // storeStarts writes the outcome of the starts on the planned results of
@@ -1091,7 +1137,7 @@ func (f *Form) applyStarts(starts []CallStart, now time.Time) bool {
 		if st.Err != nil {
 			res.Status, res.Error, res.At = ResultRefused, st.Err.Error(), &now
 		} else {
-			res.Status, res.OutboxID = ResultQueued, st.OutboxID
+			res.Status, res.OutboxID, res.Batch = ResultQueued, st.OutboxID, st.Batch
 		}
 		changed = true
 	}

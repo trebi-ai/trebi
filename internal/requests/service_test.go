@@ -17,6 +17,7 @@ import (
 
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/entitle"
+	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
@@ -765,6 +766,71 @@ func TestAnswerPlansResults(t *testing.T) {
 	}
 }
 
+// TestAnswerPacesCalls proves that the calls of an action with a pace go to
+// the runner in one group, with the pace parsed in the zone of the user,
+// and that the batch of the start goes on each result. An action with no
+// pace gives no pace. A pace that does not parse at the start refuses the
+// calls, so no call goes out without its pace.
+func TestAnswerPacesCalls(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	runner := &fakeActions{}
+	h.svc.WithActions(runner).WithTimeZone(func() string { return "America/Sao_Paulo" })
+	ctx := context.Background()
+	form := actionChoose()
+	form.Payload.Actions[0].Pace = &outbox.PaceSpec{GapMin: "30s", GapMax: "90s",
+		Window: &outbox.WindowSpec{Days: []string{"mon"}, From: "08:00", To: "18:00"}}
+	in := AnswerIn{By: ByUser, Via: ViaUI, Forms: []FormAnswerIn{
+		{FormAnswer: FormAnswer{Decision: DecisionChoose, Action: "send", Choices: []string{"m1", "m2"}}},
+	}}
+	r := h.create(t, h.run(t, "RUN1"), CreateOpts{Forms: []FormOpts{form}})
+	got, err := h.svc.Answer(ctx, r.ID, in, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.paces) != 1 || runner.paces[0] == nil || len(runner.started) != 2 {
+		t.Fatalf("the runner got %d starts and the paces %+v; want one start with a pace", len(runner.paces), runner.paces)
+	}
+	pace := runner.paces[0]
+	if pace.GapMin != 30*time.Second || pace.GapMax != 90*time.Second || pace.Window == nil || pace.Window.Location.String() != "America/Sao_Paulo" {
+		t.Fatalf("the pace of the start: %+v", pace)
+	}
+	for _, res := range got.Forms[0].Results {
+		if got.ActionsState != ActionsRunning || res.Status != ResultQueued || res.Batch != "ob_batch_1" {
+			t.Fatalf("the answer: state %q result %+v, want a queued result with its batch", got.ActionsState, res)
+		}
+	}
+	// An action with no pace gives the runner no pace, and its results have no batch.
+	r2 := h.create(t, h.run(t, "RUN2"), CreateOpts{Forms: []FormOpts{actionChoose()}})
+	got, err = h.svc.Answer(ctx, r2.ID, in, 0)
+	if err != nil || len(runner.paces) != 2 || runner.paces[1] != nil {
+		t.Fatalf("no pace: err %v paces %+v", err, runner.paces)
+	}
+	for _, res := range got.Forms[0].Results {
+		if res.Status != ResultQueued || res.Batch != "" {
+			t.Fatalf("a result with no pace: %+v", res)
+		}
+	}
+	// The zone of the user no longer loads: the calls are refused with the reason.
+	h.svc.WithTimeZone(func() string { return "Mars/Phobos" })
+	actor := h.run(t, "RUN3")
+	r3 := h.create(t, actor, CreateOpts{Forms: []FormOpts{form}})
+	h.park(t, "RUN3")
+	got, err = h.svc.Answer(ctx, r3.ID, in, 0)
+	if err != nil || got.ActionsState != ActionsDone || len(runner.paces) != 2 {
+		t.Fatalf("a bad zone: err %v state %q starts %d", err, got.ActionsState, len(runner.paces))
+	}
+	for _, res := range got.Forms[0].Results {
+		want := `the pace of action send: time_zone: "Mars/Phobos" is not a time zone`
+		if res.Status != ResultRefused || res.OutboxID != "" || res.Batch != "" || res.Error != want || res.At == nil {
+			t.Fatalf("a result under a bad zone: %+v", res)
+		}
+	}
+	if calls := h.launch.Calls(); len(calls) != 1 || !strings.Contains(calls[0].prompt, `"status": "refused"`) {
+		t.Fatalf("launches: %+v", calls)
+	}
+}
+
 // TestAnswerActionPersonOnly proves that only the person picks an action
 // that sends to people. The assistant and a mail reply can pick the other
 // actions, and can reject.
@@ -952,7 +1018,9 @@ func approvalForm(target string, sends bool) FormOpts {
 // fakeActions is a runner for the tests. It fills the fields that Trebi sets
 // on each call. It refuses the calls of the operation refuse with err. It
 // queues each call as the row ob_<option>_<action>, except the options that
-// skip names. CallState gives the state of each row in states, else queued.
+// skip names. paces holds the pace of each start, one entry for each call
+// to StartCalls. CallState gives the state of each row in states, else
+// queued.
 type fakeActions struct {
 	refuse   string
 	err      error
@@ -962,6 +1030,7 @@ type fakeActions struct {
 	runs     []ActionRun
 	calls    []Call
 	started  []QueuedCall
+	paces    []*outbox.Pace
 	asked    []string
 }
 
@@ -980,8 +1049,9 @@ func (f *fakeActions) CheckCall(_ context.Context, run ActionRun, c Call) (Call,
 	return c, nil
 }
 
-func (f *fakeActions) StartCalls(_ context.Context, run ActionRun, calls []QueuedCall) []CallStart {
+func (f *fakeActions) StartCalls(_ context.Context, run ActionRun, calls []QueuedCall, pace *outbox.Pace) []CallStart {
 	f.runs = append(f.runs, run)
+	f.paces = append(f.paces, pace)
 	var out []CallStart
 	for _, qc := range calls {
 		f.started = append(f.started, qc)
@@ -989,7 +1059,11 @@ func (f *fakeActions) StartCalls(_ context.Context, run ActionRun, calls []Queue
 		case f.startErr != nil:
 			out = append(out, CallStart{Ref: qc.Ref, Err: f.startErr})
 		case !f.skip[qc.Ref.Option]:
-			out = append(out, CallStart{Ref: qc.Ref, OutboxID: "ob_" + qc.Ref.Option + "_" + qc.Ref.Action})
+			st := CallStart{Ref: qc.Ref, OutboxID: "ob_" + qc.Ref.Option + "_" + qc.Ref.Action}
+			if pace != nil {
+				st.Batch = "ob_batch_1"
+			}
+			out = append(out, st)
 		}
 	}
 	return out

@@ -74,27 +74,46 @@ func (a *requestActions) CheckCall(ctx context.Context, run requests.ActionRun, 
 	return c, nil
 }
 
-// StartCalls queues each planned call as one outbox row. The worker runs
-// the row as the person. A call that Trebi cannot queue comes back with the
-// error that refused it.
-func (a *requestActions) StartCalls(ctx context.Context, run requests.ActionRun, calls []requests.QueuedCall) []requests.CallStart {
-	out := make([]requests.CallStart, 0, len(calls))
-	for _, qc := range calls {
-		st := requests.CallStart{Ref: qc.Ref}
+// StartCalls queues each planned call as one outbox row. With a pace, the
+// calls go into one outbox batch, so they go out one at a time with that
+// pace, and each start carries the batch. The worker runs each row as the
+// person. A call that Trebi cannot queue comes back with the error that
+// refused it.
+func (a *requestActions) StartCalls(ctx context.Context, run requests.ActionRun, calls []requests.QueuedCall, pace *outbox.Pace) []requests.CallStart {
+	out := make([]requests.CallStart, len(calls))
+	person := make([]connectors.PersonCall, 0, len(calls))
+	ready := make([]int, 0, len(calls)) // the index in calls of each call with a final input
+	for i, qc := range calls {
+		out[i].Ref = qc.Ref
 		input, err := finalInput(a.md, qc)
-		if err == nil {
-			var row outbox.Row
-			ref, _ := json.Marshal(qc.Ref) // a plain struct always encodes
-			row, err = a.ops.QueuePerson(ctx, connectors.PersonCall{
-				Workspace: run.WorkspaceID, RunID: run.RunID, Sender: senderOf(run),
-				Connection: cmp.Or(qc.Call.ConnectionID, qc.Call.Connection), Operation: qc.Call.Operation, Input: input,
-				Key: "request:" + qc.Ref.Request + ":" + strconv.Itoa(qc.Ref.Form) + ":" + qc.Ref.Option + ":" + qc.Ref.Action,
-				Ref: ref,
-			})
-			st.OutboxID = row.ID
+		if err != nil {
+			out[i].Err = err
+			continue
 		}
-		st.Err = err
-		out = append(out, st)
+		ref, _ := json.Marshal(qc.Ref) // a plain struct always encodes
+		person = append(person, connectors.PersonCall{
+			Workspace: run.WorkspaceID, RunID: run.RunID, Sender: senderOf(run),
+			Connection: cmp.Or(qc.Call.ConnectionID, qc.Call.Connection), Operation: qc.Call.Operation, Input: input,
+			Key: "request:" + qc.Ref.Request + ":" + strconv.Itoa(qc.Ref.Form) + ":" + qc.Ref.Option + ":" + qc.Ref.Action,
+			Ref: ref,
+		})
+		ready = append(ready, i)
+	}
+	if pace == nil {
+		for k, i := range ready {
+			row, err := a.ops.QueuePerson(ctx, person[k])
+			out[i].OutboxID, out[i].Err = row.ID, err
+		}
+		return out
+	}
+	batch, rows, errs := a.ops.QueuePersonBatch(ctx, *pace, person)
+	for k, i := range ready {
+		if errs[k] != nil {
+			out[i].Err = errs[k]
+			continue
+		}
+		// A row that was in the store keeps the batch of its first start.
+		out[i].OutboxID, out[i].Batch = rows[k].ID, cmp.Or(rows[k].BatchID, batch)
 	}
 	return out
 }

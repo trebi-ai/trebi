@@ -402,9 +402,10 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	if cfg != nil {
 		reqOpts = requests.Options{ExpireAfter: cfg.Requests.ExpireAfterDuration(), Retain: cfg.Requests.RetainDuration()}
 	}
-	reqSvc := requests.NewService(st, r, cl, requests.NewReportStore(home.RequestsDir()), reqOpts)
+	reqSvc := requests.NewService(st, r, cl, requests.NewReportStore(home.RequestsDir()), reqOpts).WithTimeZone(userTimeZone)
 	// The actions of a request form run through the outbox as the person. The
-	// same adapter queues the calls and settles their outcome.
+	// same adapter queues the calls and settles their outcome. The time zone
+	// of the user is the zone of the window of a pace with no time zone.
 	ra := newRequestActions(ops, ob, email.NewRenderer(), reqSvc)
 	ops.WithSettler(ra)
 	reqSvc.WithActions(ra)

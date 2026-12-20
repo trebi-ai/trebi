@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
 )
 
@@ -278,6 +279,70 @@ func TestPayloadActionsValidate(t *testing.T) {
 	var fe *FieldError
 	if err := f.Validate(); !errors.As(err, &fe) || fe.Field != "options[0].calls.send" {
 		t.Errorf("a call with no action: err %v", err)
+	}
+}
+
+// TestActionPaceValidate covers the pace of an action: a bad pace is a
+// FieldError on the path of the pace with the reason of the outbox, and a
+// good pace passes on a review form and on a choose form.
+func TestActionPaceValidate(t *testing.T) {
+	t.Parallel()
+	window := func(change func(*outbox.WindowSpec)) *outbox.WindowSpec {
+		w := &outbox.WindowSpec{Days: []string{"mon", "fri"}, From: "08:00", To: "18:00"}
+		change(w)
+		return w
+	}
+	cases := []struct {
+		name, reason string
+		pace         *outbox.PaceSpec
+	}{
+		{"an empty pace", "the pace is empty: give gap_min or window", &outbox.PaceSpec{}},
+		{"a bad gap", `gap_min: "soon" is not a duration`, &outbox.PaceSpec{GapMin: "soon"}},
+		{"a negative gap", `gap_min: "-30s" is not a duration`, &outbox.PaceSpec{GapMin: "-30s"}},
+		{"a gap over a day", "gap_min: is more than 24h", &outbox.PaceSpec{GapMin: "25h"}},
+		{"a maximum with no minimum", "gap_min: is required with gap_max", &outbox.PaceSpec{GapMax: "90s"}},
+		{"a maximum below the minimum", "gap_max: is below gap_min", &outbox.PaceSpec{GapMin: "90s", GapMax: "30s"}},
+		{"no day", "days: is empty", &outbox.PaceSpec{Window: window(func(w *outbox.WindowSpec) { w.Days = nil })}},
+		{"an unknown day", `days: "funday" is not a day from mon to sun`, &outbox.PaceSpec{Window: window(func(w *outbox.WindowSpec) { w.Days = []string{"funday"} })}},
+		{"a bad time", `from: "8" is not a time as HH:MM`, &outbox.PaceSpec{Window: window(func(w *outbox.WindowSpec) { w.From = "8" })}},
+		{"an end before the start", "to: is not after from", &outbox.PaceSpec{Window: window(func(w *outbox.WindowSpec) { w.To = "08:00" })}},
+		{"an unknown zone", `time_zone: "Mars/Phobos" is not a time zone`, &outbox.PaceSpec{Window: window(func(w *outbox.WindowSpec) { w.TimeZone = "Mars/Phobos" })}},
+	}
+	for _, c := range cases {
+		for _, form := range []FormOpts{actionReview(withAction(0, func(a *Action) { a.Pace = c.pace })), actionChoose(withAction(0, func(a *Action) { a.Pace = c.pace }))} {
+			r := Request{Title: "Ship", Forms: []Form{formOf(form)}}
+			var fe *FieldError
+			err := r.Validate()
+			if !errors.As(err, &fe) || !errors.Is(err, ErrInvalid) || fe.Field != "forms[0].actions[0].pace" || fe.Reason != c.reason {
+				t.Errorf("%s: err %v, want the field forms[0].actions[0].pace with %q", c.name, err, c.reason)
+			}
+		}
+	}
+	// A good pace passes on both types. A window with no zone takes the zone of the user at the start.
+	week := &outbox.PaceSpec{GapMin: "30s", GapMax: "90s", Window: &outbox.WindowSpec{Days: []string{"mon", "tue", "wed", "thu", "fri"}, From: "08:00", To: "18:00"}}
+	saturday := &outbox.PaceSpec{Window: &outbox.WindowSpec{Days: []string{"sat"}, From: "9:00", To: "10:00", TimeZone: "UTC"}}
+	for _, form := range []FormOpts{
+		actionReview(withAction(1, func(a *Action) { a.Pace = week })),
+		actionChoose(withAction(0, func(a *Action) { a.Pace = saturday })),
+	} {
+		f := formOf(form)
+		if err := f.Validate(); err != nil {
+			t.Errorf("a good pace: %v", err)
+		}
+	}
+	// The wire names are pace and batch, and both are left out when empty.
+	var a Action
+	if err := json.Unmarshal([]byte(`{"id":"send","label":"Send now","pace":{"gap_min":"30s","window":{"days":["mon"],"from":"08:00","to":"18:00"}}}`), &a); err != nil || a.Pace == nil ||
+		a.Pace.GapMin != "30s" || a.Pace.Window == nil || a.Pace.Window.Days[0] != "mon" || a.Pace.Window.TimeZone != "" {
+		t.Fatalf("the pace on the wire: %+v (err %v)", a.Pace, err)
+	}
+	b, _ := json.Marshal(ActionResult{Action: "send", Status: ResultQueued, Batch: "ob_batch_1"})
+	if !strings.Contains(string(b), `"batch":"ob_batch_1"`) {
+		t.Errorf("a result with a batch: %s", b)
+	}
+	b, _ = json.Marshal(ActionResult{Action: "send", Status: ResultQueued})
+	if strings.Contains(string(b), `"batch"`) {
+		t.Errorf("a result with no batch: %s", b)
 	}
 }
 

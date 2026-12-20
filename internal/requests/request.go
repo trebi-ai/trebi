@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/secrets"
 )
@@ -148,15 +149,17 @@ type Option struct {
 // Action is one button of a review form or a choose form. Detail is one line
 // under the button. Call is the call that Trebi runs when the person picks
 // the action (a review form only); an action with no call runs nothing.
+// Pace puts the calls of the action into one outbox batch with that pace.
 // Sends is set by Trebi: a call of the action messages people, so only the
 // person can pick it.
 type Action struct {
-	ID      string `json:"id"`
-	Label   string `json:"label"`
-	Detail  string `json:"detail,omitempty"`
-	Default bool   `json:"default,omitempty"`
-	Call    *Call  `json:"call,omitempty"`
-	Sends   bool   `json:"sends,omitempty"`
+	ID      string           `json:"id"`
+	Label   string           `json:"label"`
+	Detail  string           `json:"detail,omitempty"`
+	Default bool             `json:"default,omitempty"`
+	Call    *Call            `json:"call,omitempty"`
+	Pace    *outbox.PaceSpec `json:"pace,omitempty"`
+	Sends   bool             `json:"sends,omitempty"`
 }
 
 // Call is the operation call that an approval form covers, or that an action
@@ -273,8 +276,9 @@ func (s ResultStatus) Final() bool {
 }
 
 // ActionResult is the state of one call that the answer of a form planned.
-// Option is the option of a choose form that the call is for. At is the time
-// at which the status became final.
+// Option is the option of a choose form that the call is for. Batch is the
+// id of the outbox batch of the call. At is the time at which the status
+// became final.
 type ActionResult struct {
 	Option          string          `json:"option,omitempty"`
 	Action          string          `json:"action"`
@@ -285,6 +289,7 @@ type ActionResult struct {
 	Recipients      []string        `json:"recipients,omitempty"`
 	Status          ResultStatus    `json:"status"`
 	OutboxID        string          `json:"outbox_id,omitempty"`
+	Batch           string          `json:"batch,omitempty"`
 	Error           string          `json:"error,omitempty"`
 	Output          json.RawMessage `json:"output,omitempty"`
 	At              *time.Time      `json:"at,omitempty"`
@@ -678,6 +683,13 @@ func (a Action) validate(i int, ids map[string]bool, t Type) error {
 		return invalid(path+".detail", "is longer than %d characters", maxDetail)
 	case a.Call != nil && t == TypeChoose:
 		return invalid(path+".call", "is only for an action of a review form")
+	}
+	if a.Pace == nil {
+		return nil
+	}
+	// The shape only: the zone of the user applies at the start of the calls.
+	if _, err := a.Pace.Parse("UTC"); err != nil {
+		return invalid(path+".pace", "%s", err)
 	}
 	return nil
 }

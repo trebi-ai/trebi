@@ -188,6 +188,7 @@ type Operations struct {
 // HeldQueue stores a held call. The outbox is the queue.
 type HeldQueue interface {
 	Enqueue(ctx context.Context, r outbox.Row) (outbox.Row, error)
+	EnqueueBatch(ctx context.Context, p outbox.Pace, rows []outbox.Row) (string, []outbox.Row, error)
 }
 
 // NewOperations builds the runner. The gate and the queue check and hold the
@@ -465,15 +466,64 @@ func (o *Operations) QueuePerson(ctx context.Context, c PersonCall) (outbox.Row,
 	if o.queue == nil {
 		return outbox.Row{}, errors.New("no queue is available for this call")
 	}
+	row, err := c.row(check)
+	if err != nil {
+		return outbox.Row{}, err
+	}
+	return o.queue.Enqueue(ctx, row)
+}
+
+// QueuePersonBatch checks each person call and stores the calls that pass
+// as one outbox batch with the pace p, in the order of calls. A call that
+// does not pass has its error and no row. errs has one entry for each call:
+// its error, or nil when its row is in rows. A store error is the error of
+// each call that passed the check.
+func (o *Operations) QueuePersonBatch(ctx context.Context, p outbox.Pace, calls []PersonCall) (string, []outbox.Row, []error) {
+	errs, rows := make([]error, len(calls)), make([]outbox.Row, 0, len(calls))
+	passed := make([]int, 0, len(calls)) // the index in calls of each row
+	for i, c := range calls {
+		check, err := o.CheckPerson(ctx, c)
+		if err != nil {
+			errs[i] = err
+			continue
+		}
+		row, err := c.row(check)
+		if err != nil {
+			errs[i] = err
+			continue
+		}
+		rows, passed = append(rows, row), append(passed, i)
+	}
+	var batch string
+	var stored []outbox.Row
+	var err error
+	switch {
+	case len(rows) == 0:
+	case o.queue == nil:
+		err = errors.New("no queue is available for this call")
+	default:
+		batch, stored, err = o.queue.EnqueueBatch(ctx, p, rows)
+	}
+	if err != nil {
+		for _, i := range passed {
+			errs[i] = err
+		}
+		return "", nil, errs
+	}
+	return batch, stored, errs
+}
+
+// row is the pending outbox row of a person call, with no hold.
+func (c PersonCall) row(check PersonCheck) (outbox.Row, error) {
 	parts, err := json.Marshal(heldCall{Connection: check.ConnectionID, Operation: c.Operation, Input: c.Input, Ref: c.Ref})
 	if err != nil {
 		return outbox.Row{}, err
 	}
-	return o.queue.Enqueue(ctx, outbox.Row{
+	return outbox.Row{
 		Kind: outbox.KindOperation, Purpose: outbox.PurposeSend,
 		WorkspaceID: c.Workspace, Instance: check.ConnectionID, Recipients: strings.Join(check.Recipients, ", "),
 		Subject: c.Operation, Parts: parts, RunID: c.RunID, DedupeKey: c.Key, MaxAttempts: 1,
-	})
+	}, nil
 }
 
 // resolveCall resolves the connection of one call and checks that the run

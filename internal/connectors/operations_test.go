@@ -423,15 +423,23 @@ func TestHeldOperationJournal(t *testing.T) {
 	}
 }
 
-// personGate is a contact gate that gives one verdict to each send.
+// personGate is a contact gate that gives one verdict to each send, and
+// refuses each send to the address refuse.
 type personGate struct {
 	decision contacts.Decision
+	refuse   string
 	senders  []workspaces.Sender
 }
 
 func (g *personGate) CheckSend(_ context.Context, _ string, who workspaces.Sender, targets []contacts.Target) (contacts.Policy, contacts.Verdict, error) {
 	g.senders = append(g.senders, who)
-	return contacts.Policy{Agent: "scout"}, contacts.Verdict{Decision: g.decision, Outside: targets}, nil
+	decision := g.decision
+	for _, tg := range targets {
+		if tg.To == g.refuse {
+			decision = contacts.DecisionRefuse
+		}
+	}
+	return contacts.Policy{Agent: "scout"}, contacts.Verdict{Decision: decision, Outside: targets}, nil
 }
 
 func (*personGate) RaiseHeld(context.Context, connectors.HeldSend) (string, error) {
@@ -674,6 +682,96 @@ func TestQueuePersonCancelSettles(t *testing.T) {
 	}
 	if len(sep.calls) != 2 || sep.calls[1].Canceled || string(sep.calls[1].Output) != `{"text":"See you at 9."}` {
 		t.Fatalf("after the retry the settler got %+v", sep.calls)
+	}
+}
+
+// TestQueuePersonBatch proves that the person calls that pass the checks go
+// into one outbox batch, in the order of the calls, and that a call the
+// contacts policy refuses has its error and no row. When no call passes,
+// there is no batch. A store error is the error of each call that passed.
+func TestQueuePersonBatch(t *testing.T) {
+	ctx := context.Background()
+	st, _, svc := openStack(t)
+	bin := filepath.Join(t.TempDir(), "fakeop")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '{}'\n"), 0o755); err != nil { //nolint:gosec // test program
+		t.Fatal(err)
+	}
+	in := &manifest.InputSchema{Type: "object", Properties: map[string]manifest.InputField{
+		"to": {Type: "array", Items: &manifest.InputField{Type: "string"}}, "text": {Type: "string"},
+	}, Required: []string{"to"}}
+	e := inline("mailer", func(m *manifest.Manifest) {
+		m.Actions = &manifest.Actions{Operations: []manifest.Operation{
+			{Name: "send", Label: "Send", Default: manifest.OpAsk, Command: []string{bin, "send"}, Output: manifest.OutputJSON, Input: in,
+				Recipient: &manifest.Recipient{Fields: []string{"to"}, Kind: manifest.RecipientAddress}},
+		}}
+	})
+	if _, err := svc.Create(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	gate := &personGate{decision: contacts.DecisionSend, refuse: "bruno@example.com"}
+	// The random source gives the middle of the gap: 60 s for 30 s to 90 s.
+	ob := outbox.New(st).WithClock(func() time.Time { return t0 }).WithRand(func(n int64) int64 { return n / 2 })
+	ops := connectors.NewOperations(svc, nil, nil, gate, ob)
+	pace, err := (outbox.PaceSpec{GapMin: "30s", GapMax: "90s"}).Parse("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(key, to string) connectors.PersonCall {
+		return connectors.PersonCall{Workspace: "ws1", RunID: "run_1", Sender: workspaces.Sender{Kind: workspaces.SenderPerson},
+			Connection: "mailer", Operation: "send", Input: map[string]any{"to": []any{to}, "text": "See you at 9."}, Key: key,
+			Ref: json.RawMessage(`{"request":"r1","option":"` + to + `"}`)}
+	}
+	ana, bruno, carla := call("k1", "ana@example.com"), call("k2", "bruno@example.com"), call("k3", "carla@example.com")
+
+	batch, rows, errs := ops.QueuePersonBatch(ctx, pace, []connectors.PersonCall{ana, bruno, carla})
+	if batch == "" || len(rows) != 2 {
+		t.Fatalf("batch %q and %d rows; want one batch with 2 rows", batch, len(rows))
+	}
+	var re *connectors.RecipientError
+	if errs[0] != nil || !errors.As(errs[1], &re) || errs[2] != nil {
+		t.Fatalf("errors %v; want only the call to bruno refused by the contacts policy", errs)
+	}
+	for i, want := range []struct{ to, key string }{{"ana@example.com", "k1"}, {"carla@example.com", "k3"}} {
+		if r := rows[i]; r.BatchID != batch || r.Recipients != want.to || r.DedupeKey != want.key || r.Subject != "send" ||
+			r.Status != outbox.StatusPending || r.MaxAttempts != 1 || r.HoldReason != "" ||
+			!strings.Contains(string(r.Parts), `"option":"`+want.to+`"`) {
+			t.Fatalf("row %d = %+v, want the call to %s in batch %s", i, r, want.to, batch)
+		}
+	}
+	if rows[0].GapMS != 0 || rows[1].GapMS != 60_000 {
+		t.Fatalf("the gaps of the rows: %d and %d ms; want 0 and the middle of 30 s to 90 s", rows[0].GapMS, rows[1].GapMS)
+	}
+	if busTopics(t, st, "outbox.queued") != 2 {
+		t.Fatalf("the batch queued %d frames", busTopics(t, st, "outbox.queued"))
+	}
+
+	// No call passes: no batch, and each call has its own error.
+	if batch, rows, errs = ops.QueuePersonBatch(ctx, pace, []connectors.PersonCall{bruno, bruno, bruno}); batch != "" || rows != nil ||
+		errs[0] == nil || errs[1] == nil || errs[2] == nil {
+		t.Fatalf("no call passes: batch %q rows %+v errors %v", batch, rows, errs)
+	}
+	if batch, rows, errs = ops.QueuePersonBatch(ctx, pace, nil); batch != "" || rows != nil || len(errs) != 0 {
+		t.Fatalf("no call: batch %q rows %+v errors %v", batch, rows, errs)
+	}
+	var n, gapMin, gapMax int
+	if err := st.DB().QueryRow(`SELECT count(*), max(gap_min_ms), max(gap_max_ms) FROM outbox_batches`).Scan(&n, &gapMin, &gapMax); err != nil ||
+		n != 1 || gapMin != 30_000 || gapMax != 90_000 {
+		t.Fatalf("batches in the store: %d with gaps %d to %d ms (err %v), want 1 with the pace", n, gapMin, gapMax, err)
+	}
+
+	// The store fails: each call that passed the check gets the store error, and no row is there.
+	if _, err := st.DB().Exec(`DROP TABLE outbox_batches`); err != nil {
+		t.Fatal(err)
+	}
+	if batch, rows, errs = ops.QueuePersonBatch(ctx, pace, []connectors.PersonCall{ana, bruno, carla}); batch != "" || rows != nil ||
+		errs[0] == nil || !errors.As(errs[1], &re) || errs[2] == nil || !strings.Contains(errs[0].Error(), "outbox_batches") {
+		t.Fatalf("a store error: batch %q rows %+v errors %v", batch, rows, errs)
+	}
+	// No queue at all: the calls that passed the check say so.
+	noQueue := connectors.NewOperations(svc, nil, nil, gate, nil)
+	if _, rows, errs = noQueue.QueuePersonBatch(ctx, pace, []connectors.PersonCall{ana, bruno}); rows != nil ||
+		errs[0] == nil || !strings.Contains(errs[0].Error(), "no queue is available") || !errors.As(errs[1], &re) {
+		t.Fatalf("no queue: rows %+v errors %v", rows, errs)
 	}
 }
 
