@@ -2094,6 +2094,7 @@ func collectDoctorFindings(st *store.Store, sk *skills.Service, actions ActionsC
 	}
 	findings = append(findings, alertChannelFindings(context.Background(), st.DB())...)
 	findings = append(findings, workspaceAdminFindings(context.Background(), workspaces.New(st))...)
+	findings = append(findings, phoneNoPersonFindings(context.Background(), st.DB())...)
 	if findings == nil {
 		return []DoctorFinding{}
 	}
