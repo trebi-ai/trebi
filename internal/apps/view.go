@@ -82,8 +82,10 @@ type View struct {
 	Skill        string       `json:"skill"`
 	Agents       []AgentRef   `json:"agents"`
 	InstallError string       `json:"install_error"`
-	Revision     int64        `json:"revision"`
-	UpdatedAt    time.Time    `json:"updated_at"`
+	// Approval is the approval of the app. It is nil when the service has no approvals.
+	Approval  *Approval `json:"approval,omitempty"`
+	Revision  int64     `json:"revision"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // NetworkState is the state of the private network for the apps.
@@ -319,6 +321,13 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App) (View
 		v.Agents = append(v.Agents, AgentRef{ID: a.OwnerID, Name: v.OwnerName, Owner: true})
 	}
 	v.Skill = s.skillFolder(ctx, a.ID, row.Version, m)
+	if s.approvals != nil {
+		ap, err := s.approvals.Get(ctx, a.ID)
+		if err != nil {
+			return View{}, err
+		}
+		v.Approval = &ap
+	}
 	return v, nil
 }
 

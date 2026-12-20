@@ -235,6 +235,7 @@ const (
 	ReasonInstallFailed Reason = "install_failed"
 	ReasonShadow        Reason = "shadow"
 	ReasonNewVersion    Reason = "new_version"
+	ReasonDenied        Reason = "denied"
 )
 
 // The kinds of end of one run.
@@ -447,6 +448,41 @@ func (s *Supervisor) Reload(ctx context.Context, a App) {
 	}
 	// The start does not end with the call of the save: the new version must run.
 	_, _ = s.reserve(context.WithoutCancel(ctx), p, ReasonNewVersion) // a start rule sets the state when the start fails
+}
+
+// Refresh asks the gate again for the service of an app. The approvals call it after they write the approval of the app: when a version asks, and after a person decides. When the gate allows the start, a service that waits for approval, or that the gate denied, goes on: one with start always starts, and one with start on_demand sleeps. When the gate refuses, the service takes the state of the rule, and a service that runs stops. A stop of a person, a stop of the daemon, and a crash keep their state.
+func (s *Supervisor) Refresh(ctx context.Context, artifactID string) {
+	a, err := s.serviceApp(ctx, artifactID)
+	if err != nil {
+		return // the artifact is gone, or the newest version has no service
+	}
+	p := s.procOf(a)
+	if err := s.gate.CanStart(ctx, a); err != nil {
+		p.mu.Lock()
+		keeps := p.state == StateStopped || p.state == StateCrashed
+		p.mu.Unlock()
+		if keeps {
+			return // a loop that still runs ends at its next start, where the rule stops it
+		}
+		if rule := gateRule(err); rule != nil {
+			if l := s.stopLoop(p, rule.state, rule.reason, rule.msg); l != nil {
+				s.halt(p, l)
+			}
+		}
+		return
+	}
+	p.mu.Lock()
+	st, reason := p.state, p.reason
+	p.mu.Unlock()
+	if st != StateNeedsApproval && (st != StateStopped || reason != ReasonDenied) {
+		return
+	}
+	if a.Manifest.Service.Start == StartOnDemand {
+		s.setState(p, StateSleeping, "", "", time.Time{})
+		return
+	}
+	// The start does not end with the call of the decision: the allowed service must run.
+	_, _ = s.reserve(context.WithoutCancel(ctx), p, ReasonUser) // a start rule sets the state when the start fails
 }
 
 // Forget stops the service of a deleted app, ends its tokens, and removes its record. The delete of the artifact calls it before the folder of the app goes.
@@ -919,10 +955,13 @@ func (s *Supervisor) startRule(ctx context.Context, a App) *startRule {
 	return nil
 }
 
-// gateRule is the start rule of a gate that refuses a start. The service waits for approval, or the gate gives another error: then it is stopped, and the message says why.
+// gateRule is the start rule of a gate that refuses a start. The service waits for approval, it is stopped when a person denied the app, or the gate gives another error: then it is stopped too, and the message says why.
 func gateRule(err error) *startRule {
-	if errors.Is(err, ErrNeedsApproval) {
+	switch {
+	case errors.Is(err, ErrNeedsApproval):
 		return &startRule{state: StateNeedsApproval}
+	case errors.Is(err, ErrApprovalDenied):
+		return &startRule{state: StateStopped, reason: ReasonDenied}
 	}
 	return &startRule{state: StateStopped, msg: err.Error()}
 }

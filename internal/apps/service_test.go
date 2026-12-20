@@ -774,6 +774,12 @@ type appServices struct {
 // the fake uv answers each install. Without it, no uv is on the machine.
 func newAppServices(t *testing.T, withUV bool, opts Options) *appServices {
 	t.Helper()
+	return newAppServicesJobs(t, withUV, opts, nil)
+}
+
+// newAppServicesJobs is newAppServices with the jobs of the artifact service: the owner of a run names its agent.
+func newAppServicesJobs(t *testing.T, withUV bool, opts Options, jobs artifacts.Jobs) *appServices {
+	t.Helper()
 	home.SetBase(t.TempDir())
 	t.Cleanup(func() { home.SetBase("") })
 	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
@@ -787,7 +793,7 @@ func newAppServices(t *testing.T, withUV bool, opts Options) *appServices {
 		search = f.dir
 	}
 	svc := New(st, NewUV(search, home.UVCacheDir(), home.UVPythonDir()), nil, opts)
-	art := artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), nil, nil,
+	art := artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), nil, jobs,
 		artifacts.Config{MaxBytes: 1 << 20, KeepVersions: 3}).WithApps(svc)
 	svc.files = art
 	return &appServices{st: st, uv: f, apps: svc, art: art}

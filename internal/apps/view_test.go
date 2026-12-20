@@ -427,3 +427,57 @@ func TestServiceDataJail(t *testing.T) {
 		}
 	}
 }
+
+// TestServiceRestoreApproval proves the approval of a restore. A person who goes back to a version needs no question: the version is allowed. A run that goes back asks when the version needs something that nobody allowed and nobody was asked about.
+func TestServiceRestoreApproval(t *testing.T) {
+	r := newApprovalRig(t, false, nil)
+	ctx := context.Background()
+	network := withFile(pageFiles(), "trebi.json", withManifest(t, pageManifest, func(m map[string]any) { m["access"] = "private_network" }))
+	both := withFile(pageFiles(), "trebi.json", withManifest(t, pageManifest, func(m map[string]any) {
+		m["access"] = "private_network"
+		m["capabilities"] = map[string]any{"ask": true}
+	}))
+	// Two versions saved before the approvals were wired: nobody was asked about them.
+	r.apps.WithApprovals(nil)
+	first, err := saveAs(r.appServices, "ws1", "notes", network, agentOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := first.ArtifactID
+	one := 1
+	if err := r.art.Pin(ctx, id, one, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.art.Put(ctx, artifacts.PutOpts{Workspace: "ws1", ArtifactID: id, Base: &one, Files: fileInputs(both), Origin: agentOrigin}); err != nil {
+		t.Fatal(err)
+	}
+	r.apps.WithApprovals(r.approvals)
+
+	// A run goes back to the first version: the private network was never allowed, so the restore asks.
+	view, err := r.apps.Restore(ctx, id, one, agentOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Version != 3 || view.Approval == nil || view.Approval.State != ApprovalPending || !view.Approval.Missing.Network || view.Approval.Missing.Ask ||
+		!slices.Equal(view.Approval.Lines, []string{"Opens on your private network"}) {
+		t.Fatalf("the view after the restore of a run: %+v", view)
+	}
+	if items := r.inbox.items(); len(items) != 1 || items[0].Title != "The assistant wants to share Notes on your private network" || items[0].Actions[0].Label != "Allow" {
+		t.Fatalf("the items after the restore of a run: %+v", items)
+	}
+	// A person goes back to the second version: no question, and the version is allowed.
+	view, err = r.apps.Restore(ctx, id, 2, userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Version != 4 || view.Approval == nil || view.Approval.State != ApprovalAllowed || !sameNeeds(view.Approval.Granted, Needs{Network: true, Ask: true}) ||
+		!sameNeeds(view.Approval.Missing, Needs{}) || view.Approval.DecidedBy != artifacts.OriginUser {
+		t.Fatalf("the view after the restore of a person: %+v", view)
+	}
+	if items := r.inbox.items(); len(items) != 1 {
+		t.Fatalf("the restore of a person raised %d items", len(items))
+	}
+	if got := r.inbox.closes(); !slices.Equal(got, []string{ApprovalSubject(id)}) {
+		t.Fatalf("the closed items: %v", got)
+	}
+}

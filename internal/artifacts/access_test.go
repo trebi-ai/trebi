@@ -2,6 +2,7 @@ package artifacts
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 	"strings"
@@ -198,6 +199,53 @@ func TestRequiredOps(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v want %v", got, want)
 	}
+}
+
+// fakeAppHooks is the app service of a test of the save: it takes the stage and keeps nothing of it.
+type fakeAppHooks struct{}
+
+func (fakeAppHooks) Stage(_ context.Context, b AppBundle) (AppStage, error) {
+	return AppStage{Manifest: b.Manifest}, nil
+}
+func (fakeAppHooks) RecordTx(context.Context, *sql.Tx, AppStage, Artifact, Version) error { return nil }
+func (fakeAppHooks) Activate(context.Context, AppStage, Artifact, Version)                {}
+func (fakeAppHooks) Drop(AppStage)                                                        {}
+func (fakeAppHooks) Removed(context.Context, string)                                      {}
+
+// TestInsertAppStageNoAccessItem proves that a save that carries an app stage raises no artifact_access item: the app item of apps.Approvals lists the operations that wait. A page bundle still raises it.
+func TestInsertAppStageNoAccessItem(t *testing.T) {
+	t.Parallel()
+	agent := Origin{Kind: OriginRun, RunID: "r1", OwnerKind: OwnerJob, OwnerID: "job1"}
+	appManifest := `{"schema":"trebi-app/1","kind":"app","title":"Notes",` + accessManifest[len(`{`):]
+
+	t.Run("app bundle", func(t *testing.T) {
+		t.Parallel()
+		s, _, al := newOpsService(t)
+		s.WithApps(fakeAppHooks{})
+		if _, err := putApp(t, s, agent, appManifest); err != nil {
+			t.Fatal(err)
+		}
+		id := mustID(t, s)
+		if got := grantStates(t, s, id); got["db.query"] != AccessPending || got["db.send"] != AccessPending {
+			t.Fatalf("the operations of the app must wait: %v", got)
+		}
+		if len(al.got) != 0 {
+			t.Fatalf("an app bundle raised an access item: %+v", al.got)
+		}
+	})
+
+	t.Run("page bundle", func(t *testing.T) {
+		t.Parallel()
+		s, _, al := newOpsService(t)
+		s.WithApps(fakeAppHooks{})
+		if _, err := putApp(t, s, agent, accessManifest); err != nil {
+			t.Fatal(err)
+		}
+		id := mustID(t, s)
+		if len(al.got) != 1 || al.got[0].Subject != "artifact/"+id+"/access" {
+			t.Fatalf("a page bundle must raise its access item: %+v", al.got)
+		}
+	})
 }
 
 func putApp(t *testing.T, s *Service, o Origin, manifest string) (Version, error) {

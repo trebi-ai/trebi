@@ -40,6 +40,12 @@ type pages interface {
 	OpenAppFile(ctx context.Context, id string, n int, p string) (io.ReadCloser, artifacts.File, error)
 }
 
+// approvals is the approval of an app. *Approvals implements it. The
+// listener asks it before an answer on the private network.
+type approvals interface {
+	Check(ctx context.Context, artifactID string, need Needs) error
+}
+
 // ListenerOptions configures the app listener. The zero value gives the
 // defaults.
 type ListenerOptions struct {
@@ -48,6 +54,9 @@ type ListenerOptions struct {
 	// Tailnet puts the address on the private network (ApplyNetwork). Nil
 	// finds no program of Tailscale.
 	Tailnet *Tailnet
+	// Approvals lets an app open on the private network only after a person
+	// allows it. Nil answers no app there.
+	Approvals approvals
 	// StartWait is the limit of one request that waits for a service that
 	// starts. The default is 30 s.
 	StartWait time.Duration
@@ -113,10 +122,13 @@ const (
 
 // Errors of a service route. A backend returns them from Acquire.
 var (
-	ErrNoService     = errors.New("app has no service")
-	ErrAppStopped    = errors.New("app is stopped")
-	ErrAppCrashed    = errors.New("app service failed to start")
+	ErrNoService  = errors.New("app has no service")
+	ErrAppStopped = errors.New("app is stopped")
+	ErrAppCrashed = errors.New("app service failed to start")
+	// ErrNeedsApproval is an app that waits for its approval: a service that waits for a person, or an app that waits before it opens on the private network.
 	ErrNeedsApproval = errors.New("app waits for approval")
+	// errNotOnNetwork is an app that does not open on the private network.
+	errNotOnNetwork = errors.New("app does not open on the private network")
 )
 
 var _ pages = (*artifacts.Service)(nil)
@@ -172,10 +184,16 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	// An app that is not for the network does not exist there.
-	if fromNetwork && !l.exposed(a) {
-		l.notFound(w)
-		return
+	// An app that is not for the network does not exist there. One that waits for its approval says so.
+	if fromNetwork {
+		if err := l.exposed(r.Context(), a); err != nil {
+			if errors.Is(err, ErrNeedsApproval) {
+				l.writeError(w, http.StatusForbidden, "needs_approval", "This app waits for approval in the Inbox.")
+			} else {
+				l.notFound(w)
+			}
+			return
+		}
 	}
 	if !slash {
 		http.Redirect(w, r, appsPrefix+name+"/", http.StatusPermanentRedirect)
@@ -290,7 +308,7 @@ func (l *Listener) NetworkView(ctx context.Context, mode string) NetworkView {
 // NetworkAppURL is the address of a on the private network. It is "" when
 // the network is off, or when a does not open on the network.
 func (l *Listener) NetworkAppURL(ctx context.Context, a App) string {
-	if !l.exposed(a) {
+	if l.exposed(ctx, a) != nil {
 		return ""
 	}
 	st := l.NetworkStatus(ctx)
@@ -312,9 +330,26 @@ func UIOrigins(scheme, addr string) []string {
 	return out
 }
 
-// exposed reports whether a opens on the private network.
-func (l *Listener) exposed(a App) bool {
-	return a.Manifest.Access == AccessPrivateNetwork
+// exposed gives nil when a opens on the private network, and else the error
+// that says why not. An app for this machine only is not on the network
+// (404). An app with the access private_network needs the approval of a
+// person: one that waits gives ErrNeedsApproval (403), and one that a person
+// denied is not found (404). With no approvals wired, each app gives
+// ErrNeedsApproval.
+func (l *Listener) exposed(ctx context.Context, a App) error {
+	if a.Manifest.Access != AccessPrivateNetwork {
+		return errNotOnNetwork
+	}
+	if l.opts.Approvals == nil {
+		return ErrNeedsApproval
+	}
+	if err := l.opts.Approvals.Check(ctx, a.ArtifactID, Needs{Network: true}); err != nil {
+		if errors.Is(err, ErrApprovalDenied) {
+			return errNotOnNetwork
+		}
+		return err
+	}
+	return nil
 }
 
 // serveLibrary serves /_t/<lib>@<major>/<file> from the page library.

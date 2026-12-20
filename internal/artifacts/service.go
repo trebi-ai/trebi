@@ -1340,9 +1340,11 @@ func (s *Service) insert(ctx context.Context, o PutOpts, in []staged) (Version, 
 	}
 	s.st.NotifyBus()
 	s.scheduleDatasets(ctx, a, refresh)
-	if o.Origin.Kind == OriginUser {
+	switch {
+	case o.Origin.Kind == OriginUser:
 		s.resolveAccess(ctx, a.ID)
-	} else if len(pending) > 0 {
+	case len(pending) > 0 && o.app == nil:
+		// An app bundle raises no access item: the app item of apps.Approvals lists the operations that wait.
 		s.raiseAccess(ctx, a)
 	}
 	return v, nil

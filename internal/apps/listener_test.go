@@ -780,6 +780,9 @@ func listenerFiles() map[string]string {
 // that hold it. The artifact service gets a page host.
 func newListener(t *testing.T, opts ListenerOptions) (*Listener, *appServices, App) {
 	t.Helper()
+	if opts.Approvals == nil {
+		opts.Approvals = openApprovals{} // the tests of the address need no question; the test of the approvals sets its own
+	}
 	s := newAppServices(t, true, Options{})
 	if _, err := s.art.WithHost(bytes.Repeat([]byte{1}, 32)); err != nil {
 		t.Fatal(err)
@@ -795,12 +798,12 @@ func newListener(t *testing.T, opts ListenerOptions) (*Listener, *appServices, A
 	return NewListener(s.apps, s.art, opts), s, a
 }
 
-// networkFiles is the bundle of the app gallery: the app designs with
-// another name and with access private_network.
-func networkFiles() map[string]string {
+// networkFilesOf is the bundle of an app for the private network: the app
+// designs with another name and with access private_network.
+func networkFilesOf(name string) map[string]string {
 	out := map[string]string{}
 	for p, body := range listenerFiles() {
-		out[strings.ReplaceAll(p, "designs", "gallery")] = strings.ReplaceAll(body, "designs", "gallery")
+		out[strings.ReplaceAll(p, "designs", name)] = strings.ReplaceAll(body, "designs", name)
 	}
 	out["trebi.json"] = strings.Replace(out["trebi.json"], `"access":"local"`, `"access":"private_network"`, 1)
 	return out
@@ -809,7 +812,13 @@ func networkFiles() map[string]string {
 // saveNetworkApp saves the app gallery next to the app designs.
 func saveNetworkApp(t *testing.T, s *appServices) App {
 	t.Helper()
-	v, err := saveApp(s, "ws1", "run-1", "gallery", networkFiles())
+	return saveNetworkAppNamed(t, s, "gallery")
+}
+
+// saveNetworkAppNamed saves an app for the private network of another name next to the app designs.
+func saveNetworkAppNamed(t *testing.T, s *appServices, name string) App {
+	t.Helper()
+	v, err := saveApp(s, "ws1", "run-1", name, networkFilesOf(name))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -69,13 +69,14 @@ type VersionFiles interface {
 // check of each save, and the data folder of each app. It is the only
 // implementer of artifacts.AppHooks.
 type Service struct {
-	st      *store.Store
-	uv      *UV
-	files   VersionFiles
-	sup     *Supervisor // nil: no service starts
-	checker *Checker    // nil: a save has no check
-	opts    Options
-	log     *slog.Logger
+	st        *store.Store
+	uv        *UV
+	files     VersionFiles
+	sup       *Supervisor // nil: no service starts
+	checker   *Checker    // nil: a save has no check
+	approvals *Approvals  // nil: a save asks no question, and a view carries no approval
+	opts      Options
+	log       *slog.Logger
 }
 
 // installFolder is a folder v<n> of an app.
@@ -121,6 +122,12 @@ func (s *Service) WithSupervisor(sup *Supervisor) *Service {
 // WithChecker wires the checker of a save. A save of an app with code then runs the check after its staging sync, and a failed step refuses the save. Nil keeps a save with no check.
 func (s *Service) WithChecker(c *Checker) *Service {
 	s.checker = c
+	return s
+}
+
+// WithApprovals wires the approvals of the apps. A save of an app then asks a person for what the version needs, and the view of an app carries its approval.
+func (s *Service) WithApprovals(a *Approvals) *Service {
+	s.approvals = a
 	return s
 }
 
@@ -199,9 +206,10 @@ func (s *Service) RecordTx(ctx context.Context, tx *sql.Tx, st artifacts.AppStag
 // Activate runs after the commit of the save. It makes the data folder of
 // the app. For a stage with code, it moves the staging folder to v<n> and
 // installs there again. Then it writes the result on the row, logs
-// app.installed or app.install_failed, and tells the supervisor that the
-// install changed. It returns no error: the version is saved, and the row
-// carries a failure.
+// app.installed or app.install_failed, asks the approval of the version,
+// and tells the supervisor that the install changed. The approval comes
+// first, so that the supervisor sees a new question through its gate. It
+// returns no error: the version is saved, and the row carries a failure.
 func (s *Service) Activate(ctx context.Context, st artifacts.AppStage, a artifacts.Artifact, v artifacts.Version) {
 	if err := os.MkdirAll(home.AppDataDir(a.ID), 0o700); err != nil {
 		s.log.ErrorContext(ctx, "app data folder", "artifact_id", a.ID, "err", err)
@@ -211,6 +219,7 @@ func (s *Service) Activate(ctx context.Context, st artifacts.AppStage, a artifac
 		installErr = s.place(ctx, st, a.ID, v.N)
 	}
 	s.recordInstall(ctx, a.ID, a.Name, v.N, v.Rev, installErr)
+	s.approve(ctx, st, a, v)
 	s.reload(ctx, a.ID, installErr)
 }
 
@@ -342,6 +351,21 @@ func (s *Service) nameTaken(ctx context.Context, artifactID, name string) (bool,
 		return false, nil
 	}
 	return err == nil && other != artifactID, err
+}
+
+// approve is the approval step of a save. With no approvals, it does nothing. An error leaves the version saved.
+func (s *Service) approve(ctx context.Context, st artifacts.AppStage, a artifacts.Artifact, v artifacts.Version) {
+	if s.approvals == nil {
+		return
+	}
+	var m Manifest
+	if err := json.Unmarshal(st.Manifest, &m); err != nil {
+		s.log.WarnContext(ctx, "app approval", "artifact_id", a.ID, "err", err)
+		return
+	}
+	if err := s.approvals.Saved(ctx, a, v, m); err != nil {
+		s.log.WarnContext(ctx, "app approval", "artifact_id", a.ID, "err", err)
+	}
 }
 
 // reload tells the supervisor that the install of an app changed: a save
