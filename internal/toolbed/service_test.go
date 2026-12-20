@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,8 +27,8 @@ import (
 
 func TestMain(m *testing.M) { hometest.Main(m) }
 
-// fakeBed is a bed with fixed answers. It records the options of each open
-// and the tools of each sync.
+// fakeBed is a bed with fixed answers. It records the options of each open,
+// the tools of each sync, and the commands of each owners call.
 type fakeBed struct {
 	steps      []atb.Step
 	sync       func(tools []string) []atb.Result
@@ -38,21 +39,33 @@ type fakeBed struct {
 	specs      map[string]atb.ToolSpec
 	logins     *fakeLogins
 	owners     map[string][]manager.Package
+	ownersErr  error
 	skillRows  []atb.SkillRow
 	layerTools map[string][]string
 	servers    []atb.MCPServer
 	which      map[string]atb.WhichMCP
+	set        atb.Set
+	view       string
 
-	opens  []atb.Options
-	plans  [][]string
-	syncs  [][]string
-	pinned []string
+	opens     []atb.Options
+	plans     [][]string
+	syncs     [][]string
+	pinned    []string
+	ownerAsks [][]string
+	lists     [][]string
 }
 
 func (f *fakeBed) Lookup(name string) (atb.Declared, bool) {
 	l, ok := f.declared[name]
-	return atb.Declared{Name: name, Layers: l, Spec: f.specs[name]}, ok
+	// The first layer that names the tool wins, as in the library.
+	d := atb.Declared{Name: name, Layers: l, Spec: f.specs[name]}
+	if len(l) > 0 {
+		d.Layer = l[0]
+	}
+	return d, ok
 }
+
+func (f *fakeBed) Set() atb.Set { return f.set }
 
 func (f *fakeBed) Logins() LoginBed {
 	if f.logins == nil {
@@ -101,7 +114,10 @@ func (l *fakeLogins) DeleteEnv(_ context.Context, tool, name string) error {
 	return nil
 }
 
-func (f *fakeBed) List(context.Context, atb.ListOptions) ([]atb.Row, error) { return f.rows, nil }
+func (f *fakeBed) List(_ context.Context, o atb.ListOptions) ([]atb.Row, error) {
+	f.lists = append(f.lists, o.Tools)
+	return f.rows, nil
+}
 
 func (f *fakeBed) Plan(_ context.Context, o atb.SyncOptions) (atb.Plan, error) {
 	f.plans = append(f.plans, o.Tools)
@@ -143,6 +159,9 @@ func (f *fakeBed) Doctor(context.Context, atb.DoctorOptions) (atb.Report, error)
 }
 
 func (f *fakeBed) View(_ context.Context, needs []string) (string, error) {
+	if f.view != "" {
+		return f.view, nil
+	}
 	return "/views/" + strings.Join(needs, "-"), nil
 }
 
@@ -174,6 +193,10 @@ func (f *fakeBed) FoundMCP(context.Context) ([]tbh.FoundMCP, error) { return nil
 func (f *fakeBed) Facts() tbh.Facts { return tbh.NewFacts("", "", nil) }
 
 func (f *fakeBed) Owners(_ context.Context, _, commands []string) (map[string][]manager.Package, error) {
+	f.ownerAsks = append(f.ownerAsks, commands)
+	if f.ownersErr != nil {
+		return nil, f.ownersErr
+	}
 	out := map[string][]manager.Package{}
 	for _, c := range commands {
 		if p, ok := f.owners[c]; ok {
@@ -1022,6 +1045,178 @@ func TestTemplateSetFallback(t *testing.T) {
 	}
 }
 
+func TestClassifyCommands(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.svc.opts.Strict = false
+	ctx := t.Context()
+	// bin is the daemon PATH with the copies of this machine. floor stands
+	// for the system folders.
+	bin, floor := t.TempDir(), t.TempDir()
+	f.svc.opts.Path = bin + string(os.PathListSeparator) + floor
+	wsFile := filepath.Join(f.ws["ws1"], atb.RepoFileName)
+	writeFile(t, wsFile, "needs: [jq, awscli]\n")
+	set := filepath.Join(f.ws["ws1"], "agents", "media", FileToolbed)
+	writeFile(t, set, "version: 1\ntools:\n  agent-tool:\n    from: github:acme/agent-tool\n")
+	f.bed.layerTools = map[string][]string{set: {"agent-tool"}}
+	f.bed.declared = map[string][]atb.LayerName{
+		"jq": {atb.LayerNeeds}, "awscli": {atb.LayerNeeds},
+		"plane-cli": {atb.LayerProduct}, "agent-tool": {atb.LayerProduct},
+		"axiom-cli": {atb.LayerYours}, "plane-tui": {atb.LayerInclude},
+	}
+	f.bed.set = atb.Merge(atb.Layer{Name: atb.LayerInclude, Label: "~/sets/data.yaml",
+		Tools: map[string]atb.ToolSpec{"plane-tui": {}}})
+	f.bed.owners = map[string][]manager.Package{
+		"jq":       {{Manager: "brew", Name: "jq", Version: "1.7.1", Path: filepath.Join(bin, "jq")}},
+		"aws":      {{Manager: "brew", Name: "awscli", Version: "2.15.0", Path: filepath.Join(bin, "aws")}},
+		"ffmpeg":   {{Manager: "brew", Name: "ffmpeg", Version: "8.1.1", Path: filepath.Join(bin, "ffmpeg")}},
+		"nodex":    {{Manager: "npm", Name: "nodex", Version: "1.2.3", Source: "npm:nodex@1.2.3", Path: filepath.Join(bin, "nodex")}},
+		"gone-cmd": {{Manager: "brew", Name: "gone-cmd", Version: "3.0.0", Path: "/opt/homebrew/bin/gone-cmd"}},
+		// The copy in bin is a hand copy: the owned copy is another file.
+		"two-cmd": {{Manager: "brew", Name: "two-cmd", Version: "5.0.0", Path: "/opt/homebrew/bin/two-cmd"}},
+	}
+	// The rows are what List gives for the commands and their packages.
+	f.bed.rows = []atb.Row{
+		{Name: "jq", Version: "1.7.1", Layer: atb.LayerNeeds, Status: atb.StatusPresent, Source: "github:jqlang/jq"},
+		{Name: "plane-cli", Version: "2.9.0", Layer: atb.LayerProduct, Status: atb.StatusPresent, Source: "github:makeplane/plane-cli"},
+		{Name: "ffmpeg", Version: "8.1.1", Status: atb.StatusNotDeclared},
+	}
+	for _, name := range []string{"jq", "aws", "plane-cli", "agent-tool", "axiom-cli", "plane-tui", "ffmpeg", "nodex", "hand-cmd", "two-cmd"} {
+		writeExe(t, filepath.Join(bin, name))
+	}
+	writeExe(t, filepath.Join(floor, "grep-x"))
+	want := map[string]runs.CommandTool{
+		"jq":         {Command: "jq", Path: filepath.Join(bin, "jq"), Tool: "jq", Manager: "brew", Package: "jq", Source: "github:jqlang/jq", Version: "1.7.1", Coverage: runs.CoverageWorkspace},
+		"aws":        {Command: "aws", Path: filepath.Join(bin, "aws"), Tool: "awscli", Manager: "brew", Package: "awscli", Source: "brew:awscli", Version: "2.15.0", Coverage: runs.CoverageWorkspace},
+		"plane-cli":  {Command: "plane-cli", Path: filepath.Join(bin, "plane-cli"), Tool: "plane-cli", Source: "github:makeplane/plane-cli", Version: "2.9.0", Coverage: runs.CoverageTrebi},
+		"agent-tool": {Command: "agent-tool", Path: filepath.Join(bin, "agent-tool"), Tool: "agent-tool", Coverage: runs.CoverageTrebi},
+		"axiom-cli":  {Command: "axiom-cli", Path: filepath.Join(bin, "axiom-cli"), Tool: "axiom-cli", Layer: "yours", Coverage: runs.CoverageLocal},
+		"plane-tui":  {Command: "plane-tui", Path: filepath.Join(bin, "plane-tui"), Tool: "plane-tui", Layer: "~/sets/data.yaml", Coverage: runs.CoverageLocal},
+		"ffmpeg":     {Command: "ffmpeg", Path: filepath.Join(bin, "ffmpeg"), Tool: "ffmpeg", Manager: "brew", Package: "ffmpeg", Source: "brew:ffmpeg", Version: "8.1.1", Coverage: runs.CoverageLocal},
+		"nodex":      {Command: "nodex", Path: filepath.Join(bin, "nodex"), Tool: "nodex", Manager: "npm", Package: "nodex", Source: "npm:nodex@1.2.3", Version: "1.2.3", Coverage: runs.CoverageLocal},
+		"grep-x":     {Command: "grep-x", Path: filepath.Join(floor, "grep-x"), Tool: "grep-x", Coverage: runs.CoverageBasic},
+		"hand-cmd":   {Command: "hand-cmd", Path: filepath.Join(bin, "hand-cmd"), Tool: "hand-cmd", Coverage: runs.CoverageLocal},
+		"two-cmd":    {Command: "two-cmd", Path: filepath.Join(bin, "two-cmd"), Tool: "two-cmd", Coverage: runs.CoverageLocal},
+		"gone-cmd":   {Command: "gone-cmd", Tool: "gone-cmd", Manager: "brew", Package: "gone-cmd", Source: "brew:gone-cmd", Version: "3.0.0", Coverage: runs.CoverageLocal},
+	}
+	n := runs.ToolNeeds{RunID: "r1", WorkspaceID: "ws1", JobID: "jb_1", JobName: "media/cut"}
+	cmds := slices.Sorted(maps.Keys(want))
+	got, err := f.svc.classifyCommands(ctx, n, cmds, floor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(want) {
+		t.Fatalf("rows = %d, want %d", len(got), len(want))
+	}
+	for _, cmd := range cmds {
+		if got[cmd] != want[cmd] {
+			t.Errorf("%s = %+v, want %+v", cmd, got[cmd], want[cmd])
+		}
+	}
+	// The bed opens with the needs file and the agent set. It answers Owners and List one time.
+	if o := f.bed.opens[0]; !slices.Equal(o.Needs, []string{wsFile}) || len(o.Layers) != 2 || o.Layers[1].Path != set {
+		t.Fatalf("open = %+v", o)
+	}
+	if len(f.bed.ownerAsks) != 1 || !slices.Equal(f.bed.ownerAsks[0], cmds) {
+		t.Fatalf("owners asks = %v", f.bed.ownerAsks)
+	}
+	names := append(slices.Sorted(maps.Keys(want)), "awscli")
+	slices.Sort(names)
+	if len(f.bed.lists) != 1 || !slices.Equal(f.bed.lists[0], names) {
+		t.Fatalf("list asks = %v", f.bed.lists)
+	}
+
+	// The public method takes Floor: a copy in another folder is not a basic tool.
+	got, err = f.svc.ClassifyCommands(ctx, n, []string{"jq", "grep-x"})
+	if err != nil || got["jq"].Coverage != runs.CoverageWorkspace || got["grep-x"].Coverage != runs.CoverageLocal {
+		t.Fatalf("public rows = %+v, err %v", got, err)
+	}
+
+	// A strict run has no daemon PATH: a copy there is not on its PATH.
+	f.svc.opts.Strict = true
+	writeExe(t, filepath.Join(bin, "strict-cmd"))
+	got, err = f.svc.ClassifyCommands(ctx, n, []string{"strict-cmd", ""})
+	if err != nil || len(got) != 1 || got["strict-cmd"] != (runs.CommandTool{Command: "strict-cmd", Tool: "strict-cmd", Coverage: runs.CoverageLocal}) {
+		t.Fatalf("strict rows = %+v, err %v", got, err)
+	}
+	// The tool view is on the PATH of a strict run. A link there is the copy of its target.
+	view := t.TempDir()
+	if err := os.Symlink(filepath.Join(bin, "jq"), filepath.Join(view, "jq")); err != nil {
+		t.Fatal(err)
+	}
+	f.bed.view = view
+	got, err = f.svc.ClassifyCommands(ctx, n, []string{"jq"})
+	if err != nil || got["jq"] != (runs.CommandTool{Command: "jq", Path: filepath.Join(view, "jq"), Tool: "jq", Manager: "brew", Package: "jq",
+		Source: "github:jqlang/jq", Version: "1.7.1", Coverage: runs.CoverageWorkspace}) {
+		t.Fatalf("strict view row = %+v, err %v", got["jq"], err)
+	}
+
+	// No command opens no bed. An error gives no partial map.
+	opens := len(f.bed.opens)
+	if got, err = f.svc.ClassifyCommands(ctx, n, nil); err != nil || len(got) != 0 || len(f.bed.opens) != opens {
+		t.Fatalf("no commands = %+v, err %v, opens %d", got, err, len(f.bed.opens))
+	}
+	f.bed.ownersErr = errors.New("no managers")
+	if got, err = f.svc.ClassifyCommands(ctx, n, []string{"jq"}); !errors.Is(err, f.bed.ownersErr) || got != nil {
+		t.Fatalf("owners error = %v, rows %v", err, got)
+	}
+	boom := errors.New("boom")
+	svc := newWith(f.st, func(context.Context, atb.Options) (Bed, error) { return nil, boom }, nil, f.svc.opts).WithWorkspaces(f.ws)
+	if got, err = svc.ClassifyCommands(ctx, n, []string{"jq"}); !errors.Is(err, boom) || got != nil {
+		t.Fatalf("open error = %v, rows %v", err, got)
+	}
+}
+
+// TestClassifyCommandsThroughLibrary runs the classifier on the library
+// bed. The PATH holds stubs only, so no manager is there and no copy has
+// an owner.
+func TestClassifyCommandsThroughLibrary(t *testing.T) {
+	t.Parallel()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	homeDir := t.TempDir()
+	writeFile(t, filepath.Join(homeDir, "toolbed.yaml"), "version: 1\ninclude: [sets/data.yaml]\ntools:\n  axiom-cli:\n    from: github:acme/axiom-cli\n")
+	writeFile(t, filepath.Join(homeDir, "sets", "data.yaml"), "version: 1\ntools:\n  plane-tui: {}\n")
+	writeFile(t, filepath.Join(homeDir, "layers", "trebi.yaml"), "version: 1\ntools:\n  plane-cli:\n    from: github:acme/plane-cli\n")
+	wsDir := t.TempDir()
+	writeFile(t, filepath.Join(wsDir, atb.RepoFileName), "needs: [jq]\n")
+	bin := t.TempDir()
+	for _, name := range []string{"jq", "plane-cli", "axiom-cli", "plane-tui"} {
+		writeExe(t, filepath.Join(bin, name))
+	}
+	svc := newWith(st, func(ctx context.Context, o atb.Options) (Bed, error) { return atb.Open(ctx, o) }, nil,
+		Options{Home: homeDir, Path: bin}).WithWorkspaces(fakeWorkspaces{"ws1": wsDir})
+	n := runs.ToolNeeds{RunID: "r1", WorkspaceID: "ws1"}
+	want := map[string]runs.CommandTool{
+		"jq":        {Command: "jq", Path: filepath.Join(bin, "jq"), Tool: "jq", Coverage: runs.CoverageWorkspace},
+		"plane-cli": {Command: "plane-cli", Path: filepath.Join(bin, "plane-cli"), Tool: "plane-cli", Source: "github:acme/plane-cli", Coverage: runs.CoverageTrebi},
+		"axiom-cli": {Command: "axiom-cli", Path: filepath.Join(bin, "axiom-cli"), Tool: "axiom-cli", Source: "github:acme/axiom-cli", Layer: "yours", Coverage: runs.CoverageLocal},
+		"plane-tui": {Command: "plane-tui", Path: filepath.Join(bin, "plane-tui"), Tool: "plane-tui", Layer: "sets/data.yaml", Coverage: runs.CoverageLocal},
+	}
+	got, err := svc.ClassifyCommands(t.Context(), n, slices.Sorted(maps.Keys(want)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cmd, w := range want {
+		if got[cmd] != w {
+			t.Errorf("%s = %+v, want %+v", cmd, got[cmd], w)
+		}
+	}
+	// A strict run finds the needs tool in its view, and no other copy.
+	svc.opts.Strict = true
+	got, err = svc.ClassifyCommands(t.Context(), n, []string{"jq", "plane-cli"})
+	if err != nil || got["jq"].Coverage != runs.CoverageWorkspace ||
+		!strings.HasPrefix(got["jq"].Path, filepath.Join(homeDir, "cache", "views")) {
+		t.Fatalf("strict jq = %+v, err %v", got["jq"], err)
+	}
+	if w := (runs.CommandTool{Command: "plane-cli", Tool: "plane-cli", Source: "github:acme/plane-cli", Coverage: runs.CoverageLocal}); got["plane-cli"] != w {
+		t.Fatalf("strict plane-cli = %+v, want %+v", got["plane-cli"], w)
+	}
+}
+
 func newFixture(t *testing.T, hooks ...hookTarget) *fixture {
 	t.Helper()
 	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "trebi.db"))
@@ -1087,4 +1282,15 @@ func readFile(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// writeExe puts an empty program at path.
+func writeExe(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 }

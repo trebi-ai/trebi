@@ -245,22 +245,7 @@ func (s *Service) Strict() bool { return s.opts.Strict }
 // for a tool that needs an admin, a system install, or has no source.
 func (s *Service) ResolveTools(ctx context.Context, n runs.ToolNeeds) (runs.ToolView, error) {
 	env := map[string]string{envHome: s.home.Dir()}
-	wsFile := ""
-	if n.WorkspaceID != "" && s.ws != nil {
-		if f, err := s.needsFile(ctx, n.WorkspaceID); err == nil {
-			wsFile = f
-		}
-		if n.AgentDir == "" && n.JobName != "" {
-			if ws, err := s.ws.Get(ctx, n.WorkspaceID); err == nil && ws.Path != "" {
-				agent := n.JobName
-				if i := strings.IndexByte(agent, '/'); i >= 0 {
-					agent = agent[:i]
-				}
-				n.AgentDir = filepath.Join(ws.Path, job.AgentsDir, agent)
-			}
-		}
-	}
-	set, hasSet := s.agentSet(n)
+	wsFile, set, hasSet := s.runFiles(ctx, &n)
 	needs, err := s.runNeeds(wsFile, n.WorkingDir)
 	if !s.Strict() {
 		if err != nil {
@@ -305,6 +290,25 @@ func (s *Service) ResolveTools(ctx context.Context, n runs.ToolNeeds) (runs.Tool
 		}
 	}
 	return view, nil
+}
+
+// ClassifyCommands gives the tool of each command of a run and where the
+// tool comes from. It finds each command on the PATH of the run, then
+// applies the first rule that is true:
+//
+//  1. The PATH has no copy: local, with no path.
+//  2. A system folder of Floor has the copy and no manager owns it: basic.
+//  3. The command or its package is in the needs of the workspace or of
+//     the repository, or a needs layer or the repository file declares
+//     it: workspace.
+//  4. The Trebi layer or a tool set declares it: trebi.
+//  5. The layer of the person or an include declares it: local, with
+//     Layer.
+//  6. Each other command: local.
+//
+// An error gives no map. The caller then keeps the commands as local.
+func (s *Service) ClassifyCommands(ctx context.Context, n runs.ToolNeeds, cmds []string) (map[string]runs.CommandTool, error) {
+	return s.classifyCommands(ctx, n, cmds, Floor)
 }
 
 // mergeNeeds merges tool names without duplicates, sorted.
@@ -908,6 +912,210 @@ func (s *Service) EnsureLinks(_ context.Context, exe string) error {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// runFiles gives the needs file of the workspace of a run and the tool set
+// of its agent or its template. The agent folder comes from the job name
+// when the run does not name it.
+func (s *Service) runFiles(ctx context.Context, n *runs.ToolNeeds) (wsFile, set string, hasSet bool) {
+	if n.WorkspaceID != "" && s.ws != nil {
+		if f, err := s.needsFile(ctx, n.WorkspaceID); err == nil {
+			wsFile = f
+		}
+		if n.AgentDir == "" && n.JobName != "" {
+			if ws, err := s.ws.Get(ctx, n.WorkspaceID); err == nil && ws.Path != "" {
+				agent := n.JobName
+				if i := strings.IndexByte(agent, '/'); i >= 0 {
+					agent = agent[:i]
+				}
+				n.AgentDir = filepath.Join(ws.Path, job.AgentsDir, agent)
+			}
+		}
+	}
+	set, hasSet = s.agentSet(*n)
+	return wsFile, set, hasSet
+}
+
+// runPath gives the folders where a run finds a command, in the order of
+// the PATH of the run and with no connector bins. Strict mode has the tool
+// view, the Trebi links, and the system folders. Append mode has the
+// daemon PATH, the Trebi links, the tool view, and <toolbed home>/bin.
+func (s *Service) runPath(view string) []string {
+	if s.Strict() {
+		return slices.Concat(nonEmpty(view, home.SelfBinDir()), filepath.SplitList(Floor))
+	}
+	return slices.Concat(filepath.SplitList(s.opts.Path), nonEmpty(home.SelfBinDir(), view, s.home.Bin()))
+}
+
+// classifyCommands is ClassifyCommands. floor is the PATH that holds the
+// system folders of the run.
+func (s *Service) classifyCommands(ctx context.Context, n runs.ToolNeeds, cmds []string, floor string) (map[string]runs.CommandTool, error) {
+	cmds = slices.DeleteFunc(slices.Clone(cmds), func(c string) bool { return c == "" })
+	if len(cmds) == 0 {
+		return map[string]runs.CommandTool{}, nil
+	}
+	wsFile, set, hasSet := s.runFiles(ctx, &n)
+	needs, err := s.runNeeds(wsFile, n.WorkingDir)
+	if err != nil {
+		// The bed reads the same files and reports one that is not valid.
+		s.log.Warn("tool needs", "run_id", n.RunID, "err", err)
+	}
+	b, err := s.openBed(ctx, n.WorkingDir, nonEmpty(wsFile), set)
+	if err != nil {
+		return nil, fmt.Errorf("open the tools: %w", err)
+	}
+	setNeeds := needs
+	if hasSet {
+		// The view has the tools of the set too, as in ResolveTools.
+		setNeeds = mergeNeeds(needs, b.LayerTools(set))
+	}
+	view := ""
+	if len(setNeeds) > 0 {
+		if view, err = b.View(ctx, setNeeds); err != nil {
+			return nil, fmt.Errorf("make the tool view: %w", err)
+		}
+	}
+	owners, err := b.Owners(ctx, nil, cmds)
+	if err != nil {
+		return nil, fmt.Errorf("find the owners: %w", err)
+	}
+	names := slices.Clone(cmds)
+	for _, pkgs := range owners {
+		for _, p := range pkgs {
+			names = append(names, p.Name)
+		}
+	}
+	slices.Sort(names)
+	cl := classifier{b: b, needs: needs, owners: owners, floor: floor, path: manager.Env{Path: s.runPath(view)}}
+	if list, err := b.List(ctx, atb.ListOptions{Tools: slices.Compact(names)}); err != nil {
+		// The version and the source of a tool are then not known.
+		s.log.Warn("tool list", "run_id", n.RunID, "err", err)
+	} else {
+		cl.rows = make(map[string]atb.Row, len(list))
+		for _, r := range list {
+			cl.rows[r.Name] = r
+		}
+	}
+	out := make(map[string]runs.CommandTool, len(cmds))
+	for _, cmd := range cmds {
+		out[cmd] = cl.tool(cmd)
+	}
+	return out, nil
+}
+
+// classifier gives the tool of each command of one run from what its bed
+// knows. path is the PATH of the run and floor its system folders.
+type classifier struct {
+	b      Bed
+	needs  []string
+	owners map[string][]manager.Package
+	rows   map[string]atb.Row
+	path   manager.Env
+	floor  string
+}
+
+// tool gives the row of one command, by the rules of ClassifyCommands.
+func (c classifier) tool(command string) runs.CommandTool {
+	found, _ := c.path.LookPath(command) // a command with no copy is local, not an error
+	owner, owned := ownerOf(c.owners[command], found)
+	d, declared := declaring(c.b, command, owner.Name)
+	t := runs.CommandTool{Command: command, Path: found, Tool: command, Coverage: runs.CoverageLocal}
+	if owned {
+		t.Tool, t.Manager, t.Package = owner.Name, owner.Manager, owner.Name
+	}
+	if declared {
+		t.Tool = d.Name
+	}
+	row := c.rows[t.Tool]
+	t.Version = cmp.Or(row.Version, owner.Version)
+	t.Source = sourceOf(row, owner)
+	workspace := slices.Contains(c.needs, command) || (owned && slices.Contains(c.needs, owner.Name)) ||
+		declared && (d.Layer == atb.LayerNeeds || d.Layer == atb.LayerRepo)
+	// The numbers are the rules of ClassifyCommands.
+	switch {
+	case found == "": // 1
+	case !owned && floorCopy(found, c.floor): // 2
+		t.Coverage = runs.CoverageBasic
+	case workspace: // 3
+		t.Coverage = runs.CoverageWorkspace
+	case !declared: // 6
+	case d.Layer == atb.LayerProduct: // 4
+		t.Coverage = runs.CoverageTrebi
+	case d.Layer == atb.LayerYours, d.Layer == atb.LayerInclude: // 5
+		t.Layer = declaredLayer(c.b, d)
+	}
+	return t
+}
+
+// ownerOf gives the package that gives the copy of a command that the run
+// found. A link counts as its target: the tool view holds links to the
+// copies. A run that found no copy gets the first owner of the daemon PATH.
+func ownerOf(pkgs []manager.Package, found string) (manager.Package, bool) {
+	if found == "" {
+		if len(pkgs) > 0 {
+			return pkgs[0], true
+		}
+		return manager.Package{}, false
+	}
+	real, _ := filepath.EvalSymlinks(found) // a copy that is gone has no real path
+	for _, p := range pkgs {
+		if p.Path == found {
+			return p, true
+		}
+		if target, err := filepath.EvalSymlinks(p.Path); err == nil && real != "" && target == real {
+			return p, true
+		}
+	}
+	return manager.Package{}, false
+}
+
+// declaring gives the tool that declares a command: the tool with the name
+// of the command, else the tool with the name of its package. A tool that
+// gives no command of its own is no match.
+func declaring(b Bed, command, pkg string) (atb.Declared, bool) {
+	for _, name := range nonEmpty(command, pkg) {
+		if d, ok := b.Lookup(name); ok && d.Spec.HasCommands(d.Name) {
+			return d, true
+		}
+	}
+	return atb.Declared{}, false
+}
+
+// sourceOf gives where a tool comes from: the source of its row (the lock,
+// or the from: of its layer), else the exact source of its package, else
+// <manager>:<package>.
+func sourceOf(row atb.Row, owner manager.Package) string {
+	switch {
+	case row.Source != "":
+		return string(row.Source)
+	case owner.Source != "":
+		return owner.Source
+	case owner.Manager != "":
+		return owner.Manager + ":" + owner.Name
+	}
+	return ""
+}
+
+// floorCopy reports whether a copy is in a system folder of the floor.
+func floorCopy(found, floor string) bool {
+	return slices.Contains(filepath.SplitList(floor), filepath.Dir(found))
+}
+
+// declaredLayer gives the layer that declares a tool as the person knows
+// it: yours, or the label of the include that has the tool.
+func declaredLayer(b Bed, d atb.Declared) string {
+	p, ok := b.(interface{ Set() atb.Set })
+	if !ok || d.Layer != atb.LayerInclude {
+		return layerWord(d.Layer)
+	}
+	for _, l := range p.Set().Layers() {
+		if l.Name == atb.LayerInclude {
+			if _, ok := l.Tools[d.Name]; ok {
+				return cmp.Or(l.Label, layerWord(d.Layer))
+			}
+		}
+	}
+	return layerWord(d.Layer)
 }
 
 // agentSet gives the tool set file of a run: the agent folder file, else
