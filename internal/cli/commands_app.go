@@ -433,7 +433,7 @@ func runAppRestore(_ context.Context, c *cli.Command) error {
 		if latest, _, ok := staleDetails(err); ok {
 			return fmt.Errorf("version %d of %s landed during the restore. Run the restore again", latest, a.Ref)
 		}
-		// The old version does not pass the check of today. The advice of a save does not fit: a person cannot fix an old version.
+		// The advice of a save does not fit here: a person cannot change an old version.
 		if lines, ok := refusedCheck(err); ok {
 			return errors.New(strings.Join(append(lines, "This old version does not pass the check now. Restore another version, or fix the app in its folder, run `trebi app check <dir>`, and save a new version."), "\n"))
 		}
