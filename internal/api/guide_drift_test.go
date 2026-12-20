@@ -126,6 +126,7 @@ var skipFlag = map[string]bool{
 }
 
 var localOnlyPrefixes = []string{
+	"app check",
 	"guide",
 	"workspace use",
 	"workspace current",
@@ -191,6 +192,7 @@ var exactFolds = map[string]string{
 	"decisions stats":        "decision.stats",
 	"decisions test":         "decision.test",
 	"decisions feedback":     "decision.feedback",
+	"app show":               "app.get",
 	"note":                   "journal.note",
 	"note delete":            "journal.note_delete",
 	"note list":              "journal.list",

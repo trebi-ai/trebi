@@ -730,6 +730,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeQuestions(mux)
 	s.routeFollowUps(mux)
 	s.routeArtifacts(mux)
+	s.routeApps(mux)
 	s.routeDecisions(mux)
 	s.routeConnectorOperations(mux)
 	s.routeMCP(mux)

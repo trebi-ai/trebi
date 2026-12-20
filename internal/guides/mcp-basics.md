@@ -57,6 +57,7 @@ CLI area names that differ from the tool name:
 | `job/agent/assistant memory lesson add` / `lesson delete` | same tool: `memory_lesson_add` / `memory_lesson_delete` (on `assistant`, `job`, or `agent`; `system` has no memory actions) |
 | `note` / `note list` / `note delete` | `journal.note` / `list` / `note_delete` |
 | `recall` / `recall show` | `journal.recall` / `show` |
+| `app show` | `app.get` |
 
 These CLI commands have no MCP action; they are **local only**: `job status`,
 `job tail`, `job schedule`, `conversation switch`, the offline

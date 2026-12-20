@@ -1033,6 +1033,7 @@ func confirmDel(route, key, sampleVal string, build func(string, bool) request.H
 // entry names the /v1 pattern it hits so the parity test can check coverage.
 func NewCatalog() Catalog {
 	c := catalogTable()
+	c["app"] = appActions()
 	c["template"] = templateActions()
 	maps.Copy(c["agent"], agentLinkActions())
 	maps.Copy(c["job"], jobLinkActions())

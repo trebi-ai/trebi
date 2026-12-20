@@ -1,0 +1,319 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"mime"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/trebi-ai/trebi/internal/apps"
+	"github.com/trebi-ai/trebi/internal/artifacts"
+	config "github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/store"
+)
+
+// {id} is an art_ id, or a name with ?workspace=. A start, a stop, a restart,
+// and a write of the private network are for a person and for the assistant:
+// each handler refuses a run. An agent run may go back to a version of the app
+// of its owner. The reads are for all.
+func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table, not logic
+	mux.HandleFunc("GET /v1/apps", s.handleAppList)
+	mux.HandleFunc("GET /v1/apps/network", s.handleAppNetworkGet)
+	mux.HandleFunc("PUT /v1/apps/network", s.handleAppNetworkPut)
+	mux.HandleFunc("GET /v1/apps/{id}", s.handleAppGet)
+	mux.HandleFunc("POST /v1/apps/{id}/start", s.handleAppStart)
+	mux.HandleFunc("POST /v1/apps/{id}/stop", s.handleAppStop)
+	mux.HandleFunc("POST /v1/apps/{id}/restart", s.handleAppRestart)
+	mux.HandleFunc("GET /v1/apps/{id}/logs", s.handleAppLogs)
+	mux.HandleFunc("GET /v1/apps/{id}/data", s.handleAppData)
+	mux.HandleFunc("POST /v1/apps/{id}/restore", s.handleAppRestore)
+	mux.HandleFunc("GET /v1/apps/{id}/activity", s.handleAppActivity)
+}
+
+// controlAction names what a run cannot do, in the refusal of a control.
+const controlAction = "start or stop an app"
+
+func (s *Server) handleAppList(w http.ResponseWriter, r *http.Request) {
+	if !s.appsBound(w) {
+		return
+	}
+	q := r.URL.Query()
+	ws, ok := s.artifactWorkspace(w, r, q.Get("workspace"))
+	if !ok {
+		return
+	}
+	views, next, err := s.apps.Views(r.Context(), apps.ListOpts{Workspace: ws, Cursor: q.Get("cursor"), Limit: parseLimit(r)})
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	s.withURLs(r.Context(), views)
+	writeJSON(w, http.StatusOK, map[string]any{"items": views, "next_cursor": next})
+}
+
+func (s *Server) handleAppGet(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	view, err := s.apps.View(r.Context(), a.ID)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	s.writeAppView(w, r, view)
+}
+
+func (s *Server) handleAppStart(w http.ResponseWriter, r *http.Request) {
+	s.appControl(w, r, (*apps.Service).Start)
+}
+
+func (s *Server) handleAppStop(w http.ResponseWriter, r *http.Request) {
+	s.appControl(w, r, (*apps.Service).Stop)
+}
+
+func (s *Server) handleAppRestart(w http.ResponseWriter, r *http.Request) {
+	s.appControl(w, r, (*apps.Service).Restart)
+}
+
+func (s *Server) handleAppLogs(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	lines, ok := numQuery(w, r, "lines", 1)
+	if !ok {
+		return
+	}
+	out, err := s.apps.Logs(r.Context(), a.ID, lines)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"lines": out})
+}
+
+func (s *Server) handleAppData(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	entries, f, err := s.apps.Data(r.Context(), a.ID, r.URL.Query().Get("path"))
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	if f == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"items": entries})
+		return
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	// The file is a download: the browser shows it, and never runs it as a page.
+	h := w.Header()
+	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fi.Name()}))
+	h.Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, fi.Name(), fi.ModTime(), f)
+}
+
+func (s *Server) handleAppNetworkGet(w http.ResponseWriter, r *http.Request) {
+	mode, ok := s.appsNetworkMode(w)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.appsListener.Load().NetworkView(r.Context(), mode))
+}
+
+func (s *Server) handleAppNetworkPut(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyRunToken(w, r, "change the private network") {
+		return
+	}
+	var body struct {
+		Mode string `json:"mode"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactSmallBody)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	if body.Mode != config.AppsNetworkOff && body.Mode != config.AppsNetworkTailnet {
+		writeErr(w, http.StatusBadRequest, "validation", "mode must be off or tailnet")
+		return
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	if err := cfg.SetPath("apps.network", body.Mode); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	if err := cfg.Save(); err != nil {
+		var ce *config.ConfigError
+		if errors.As(err, &ce) {
+			writeErr(w, http.StatusBadRequest, "validation", err.Error())
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	s.appendBus(r.Context(), store.BusEvent{Topic: "config.updated", Action: "updated"})
+	s.applyAppsNetwork(r.Context(), body.Mode)
+	s.kickDoctor()
+	// A failed apply keeps the config. The view says failed, with the cause.
+	writeJSON(w, http.StatusOK, s.appsListener.Load().NetworkView(r.Context(), body.Mode))
+}
+
+func (s *Server) handleAppRestore(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Version int `json:"version"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactSmallBody)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	origin, err := s.artifacts.OriginFor(r.Context(), artifactActor(r), "", "")
+	if err != nil {
+		writeArtifactErr(w, err)
+		return
+	}
+	// A run goes back only in the app of its owner: the agent that owns the run.
+	if origin.Kind == artifacts.OriginRun && (origin.OwnerKind != a.OwnerKind || origin.OwnerID != a.OwnerID) {
+		writeErr(w, http.StatusForbidden, "not_allowed", "only the owner agent of the app can go back to a version")
+		return
+	}
+	view, err := s.apps.Restore(r.Context(), a.ID, body.Version, origin)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	s.writeAppView(w, r, view)
+}
+
+func (s *Server) handleAppActivity(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	o := apps.ActivityOpts{Limit: parseLimit(r)}
+	if raw := r.URL.Query().Get("before"); raw != "" {
+		before, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "validation", "before must be a time in RFC 3339, such as 2026-12-19T10:00:00Z")
+			return
+		}
+		o.Before = before
+	}
+	items, err := s.apps.Activity(r.Context(), a.ID, o)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// appControl refuses a run, then calls one control of the service of an app, and answers with the view.
+func (s *Server) appControl(w http.ResponseWriter, r *http.Request, call func(*apps.Service, context.Context, string) (apps.View, error)) {
+	if rejectAnyRunToken(w, r, controlAction) {
+		return
+	}
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	view, err := call(s.apps, r.Context(), a.ID)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	s.writeAppView(w, r, view)
+}
+
+// appFor resolves {id} as artifactFor does, then answers 404 for an artifact that is not an app.
+func (s *Server) appFor(w http.ResponseWriter, r *http.Request) (artifacts.Artifact, bool) {
+	if !s.appsBound(w) {
+		return artifacts.Artifact{}, false
+	}
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return a, false
+	}
+	if _, err := s.apps.Get(r.Context(), a.ID); err != nil {
+		if errors.Is(err, artifacts.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, "not_found", "the artifact "+a.Name+" is not an app")
+			return a, false
+		}
+		writeAppErr(w, err)
+		return a, false
+	}
+	return a, true
+}
+
+// writeAppView answers with the view of one app, with its addresses.
+func (s *Server) writeAppView(w http.ResponseWriter, r *http.Request, view apps.View) {
+	views := []apps.View{view} // withURLs sets the addresses on the slice
+	s.withURLs(r.Context(), views)
+	writeJSON(w, http.StatusOK, views[0])
+}
+
+// withURLs sets the addresses of views: URL on this machine, and NetworkURL on the private network when the network is on and the app opens there. It reads the state of the network one time, and only when an app opens there.
+func (s *Server) withURLs(ctx context.Context, views []apps.View) {
+	l := s.appsListener.Load()
+	if l == nil {
+		return
+	}
+	var net apps.TailnetStatus
+	if slices.ContainsFunc(views, func(v apps.View) bool { return v.Access == apps.AccessPrivateNetwork }) {
+		net = l.NetworkStatus(ctx)
+	}
+	for i := range views {
+		views[i].URL = l.AppURL(views[i].Name)
+		if net.On && views[i].Access == apps.AccessPrivateNetwork {
+			views[i].NetworkURL = net.URL + views[i].Name + "/"
+		}
+	}
+}
+
+// appsNetworkMode reads the mode of the private network from the config. It writes the error and answers false when the config does not load.
+func (s *Server) appsNetworkMode(w http.ResponseWriter) (string, bool) {
+	cfg, err := config.Load()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return "", false
+	}
+	return cfg.Apps.NetworkMode(), true
+}
+
+// appsBound answers 503 when no apps service is bound.
+func (s *Server) appsBound(w http.ResponseWriter) bool {
+	if s.apps == nil {
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "the apps of this machine are not available now")
+		return false
+	}
+	return true
+}
+
+// writeAppErr answers the errors of the app service, then the errors of an artifact.
+func writeAppErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, apps.ErrNoService):
+		writeErr(w, http.StatusUnprocessableEntity, "invalid", err.Error())
+	case errors.Is(err, apps.ErrNeedsApproval):
+		writeErr(w, http.StatusConflict, "needs_approval", err.Error())
+	case errors.Is(err, apps.ErrAppStopped):
+		writeErr(w, http.StatusConflict, "conflict", err.Error())
+	default:
+		writeArtifactErr(w, err)
+	}
+}

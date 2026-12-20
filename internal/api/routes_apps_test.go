@@ -1,0 +1,846 @@
+package api_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/trebi-ai/trebi/internal/api"
+	"github.com/trebi-ai/trebi/internal/apps"
+	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/assistant"
+	config "github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/streamlog"
+	"github.com/trebi-ai/trebi/internal/tools"
+	"github.com/trebi-ai/trebi/internal/waittest"
+)
+
+// appUV is the stand-in for uv in the tests of the apps: each call ends at once with no output, so a service that starts runs nothing.
+const appUV = `#!/bin/sh
+exit 0
+`
+
+// appTailscale is the stand-in for the program of Tailscale. Each call adds its arguments to the file args. The file serve.json holds the answer of `serve status --json`, and node.json the answer of `status --json`. The file exit holds the exit code of the next commands that write. A command that sets the rule of the apps changes serve.json, as the node would.
+const appTailscale = `#!/bin/sh
+d="$(dirname "$0")"
+{ echo "call"; for a in "$@"; do echo "arg=$a"; done; } >> "$d/args"
+case "$1" in
+status) f=node.json ;;
+serve) if [ "$2" = status ]; then f=serve.json; r=readexit; else f=serve.out; r=exit; fi ;;
+esac
+if [ -n "$f" ]; then if [ -f "$d/$f" ]; then cat "$d/$f"; else echo null; fi; fi
+code="$(cat "$d/$r" 2>/dev/null)"
+if [ -n "$code" ] && [ "$code" != "0" ]; then echo "fake tailscale: the command failed on purpose" >&2; exit "$code"; fi
+# The value of the rule of the apps is the argument after /apps.
+prev=""
+for a in "$@"; do
+	if [ "$prev" = /apps ]; then
+		if [ "$a" = off ]; then echo null > "$d/serve.json"; else printf '{"Web":{"mini.tail1234.ts.net:443":{"Handlers":{"/apps":{"Proxy":"%s"}}}}}\n' "$a" > "$d/serve.json"; fi
+	fi
+	prev="$a"
+done
+exit 0
+`
+
+const (
+	// appNodeStatus is the answer of `status --json` for a node that runs.
+	appNodeStatus = `{"BackendState":"Running","Self":{"HostName":"mini","DNSName":"mini.tail1234.ts.net."},"Peer":{}}`
+	// appNetworkAddress is the address of the apps on the node of the stand-in.
+	appNetworkAddress = "https://mini.tail1234.ts.net/apps/"
+)
+
+// The app descriptions of the tests: a page, a page with a tool, and a page with a service.
+const (
+	appToolManifest = `{"schema":"trebi-app/1","kind":"app","title":"Designs","description":"Furniture designs","entry":"web/index.html",` +
+		`"runtime":{"uv":{"python":"3.12"}},"tools":[{"name":"designs","script":"designs","description":"Make a design"}],"skill":"skill/"}`
+	appServiceManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","description":"A shopping list with its own API","entry":"web/index.html",` +
+		`"runtime":{"uv":{"python":"3.12"}},"service":{"script":"shop","routes":["/api/"]}}`
+)
+
+// viewKeys are the keys of the view of an app on the wire.
+var viewKeys = []string{ //nolint:gochecknoglobals // static list, never mutated
+	"access", "agents", "description", "id", "install_error", "level", "name", "network_url", "owner_id", "owner_kind", "owner_name",
+	"reason", "revision", "runtime", "service", "skill", "state", "title", "tools", "updated_at", "url", "version", "workspace",
+}
+
+// appSkill is the skill folder of the app with a tool, which its description names.
+const appSkill = "---\nname: designs\ndescription: Make a design.\n---\n\nUse the tool.\n"
+
+// appRig is a test server with the apps of a machine: the artifact service with the app hooks, a stand-in for uv, a supervisor with an open gate, and the app listener with a stand-in for the program of Tailscale. The workspace has the agents ops and beta, the job ops/report, and the job beta/other.
+type appRig struct {
+	srv    *api.Server
+	base   string
+	st     *store.Store
+	wsID   string
+	bin    string // the folder of the two stand-ins
+	apps   *apps.Service
+	sup    *apps.Supervisor
+	apl    *apps.Listener
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+// q is the query that finds an app by its name in the workspace of the rig.
+func (r *appRig) q() string { return "?workspace=" + r.wsID }
+
+// save saves an app of the workspace of the rig, as a person. extra adds keys of the save, such as owner. It gives the id of the artifact.
+func (r *appRig) save(t *testing.T, name string, files map[string]string, extra map[string]any) string {
+	t.Helper()
+	list := make([]any, 0, len(files))
+	for p, body := range files {
+		list = append(list, map[string]any{"path": p, "content": body})
+	}
+	body := map[string]any{"name": name, "owner": "assistant", "files": list}
+	for k, v := range extra {
+		body[k] = v
+	}
+	return r.saveBody(t, body)
+}
+
+// saveBody saves an artifact of the workspace from a whole body, as a person. It gives the id of the artifact.
+func (r *appRig) saveBody(t *testing.T, body map[string]any) string {
+	t.Helper()
+	body["workspace"] = r.wsID
+	code, m, _ := doJSON(t, http.MethodPost, r.base+"/v1/artifacts", body)
+	if code != http.StatusCreated {
+		t.Fatalf("the save of %v: %d %v", body["name"], code, m)
+	}
+	return m["artifact"].(map[string]any)["id"].(string)
+}
+
+// view reads the view of an app by its id, as a person.
+func (r *appRig) view(t *testing.T, id string) map[string]any {
+	t.Helper()
+	code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+id, nil)
+	if code != http.StatusOK {
+		t.Fatalf("the view of %s: %d %v", id, code, body)
+	}
+	return body
+}
+
+// assistant makes a live session of the assistant of the workspace, and gives its token.
+func (r *appRig) assistant(t *testing.T) string {
+	t.Helper()
+	code, conv, _ := doJSON(t, http.MethodPost, r.base+"/v1/conversations", map[string]any{"workspace": r.wsID, "origin_channel": "cli", "harness": "fake"})
+	if code != http.StatusCreated {
+		t.Fatalf("the conversation %d %v", code, conv)
+	}
+	token, hash, err := assistant.MintSessionToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.srv.AssistantStore().Update(t.Context(), conv["id"].(string), func(rec *assistant.Record) {
+		rec.ActorTokenHash = hash
+		rec.Status = assistant.StatusRunning
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+// run makes a live run of a job or of an agent of the workspace, and gives its token. name tells the runs apart: it starts the token, and needs eight characters or more.
+func (r *appRig) run(t *testing.T, job, kind, name string) string {
+	t.Helper()
+	token := name + "-token-00000000000000000000"
+	insertRunCaller(t, r.st, r.wsID, job, kind, token)
+	return token
+}
+
+// answer sets a file of the stand-in for the program of Tailscale.
+func (r *appRig) answer(t *testing.T, name, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(r.bin, name), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// calls lists the arguments of each call of the stand-in for the program of Tailscale so far.
+func (r *appRig) calls(t *testing.T) [][]string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(r.bin, "args"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out [][]string
+	for _, record := range strings.Split(string(raw), "call\n") {
+		var args []string
+		for _, line := range strings.Split(record, "\n") {
+			if a, ok := strings.CutPrefix(line, "arg="); ok {
+				args = append(args, a)
+			}
+		}
+		if len(args) > 0 {
+			out = append(out, args)
+		}
+	}
+	return out
+}
+
+// TestAppRoutesList proves the list of the apps: an artifact with an app description is in it, each with its level, and each other artifact is not.
+func TestAppRoutesList(t *testing.T) {
+	r := startAppRig(t)
+	designs := r.save(t, "designs", appToolFiles(), nil)
+	notes := r.save(t, "notes", appFiles(appPageManifest, false), nil)
+	shop := r.save(t, "shop", appFiles(appServiceManifest, true), nil)
+	// A React page with no app description, and a markdown artifact, are not apps.
+	dash := r.saveBody(t, map[string]any{"name": "dash", "files": []any{
+		map[string]any{"path": "web/main.tsx", "content": "import { useState } from \"react\";\nexport default function App() { const [n] = useState(1); return <p>{n}</p>; }\n"},
+	}})
+	readme := r.saveBody(t, map[string]any{"name": "readme", "content": "# Read me", "file_name": "readme.md"})
+	for _, a := range []string{dash, readme} {
+		if code, m, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+a, nil); code != http.StatusNotFound || errCode(m) != "not_found" {
+			t.Fatalf("the artifact %s is an app: %d %v", a, code, m)
+		}
+	}
+
+	// The list holds the three apps by name, with the keys of the view and the address on this machine.
+	code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps"+r.q(), nil)
+	if code != http.StatusOK || len(rows(t, body)) != 3 || body["next_cursor"] != "" {
+		t.Fatalf("the list: %d %v", code, body)
+	}
+	for i, want := range []struct{ id, name, level, state string }{
+		{designs, "designs", "tool", "ready"},
+		{notes, "notes", "page", "ready"},
+		{shop, "shop", "service", "sleeping"},
+	} {
+		row := item(t, body, i)
+		if row["id"] != want.id || row["name"] != want.name || row["level"] != want.level || row["state"] != want.state || row["workspace"] != r.wsID {
+			t.Errorf("the item %d: %v", i, row)
+		}
+		if !slices.Equal(keys(row), viewKeys) {
+			t.Errorf("the keys of the view: %v", keys(row))
+		}
+		if row["url"] != "http://"+r.apl.Addr()+"/apps/"+want.name+"/" || row["network_url"] != "" {
+			t.Errorf("the addresses of %s: %v", want.name, row)
+		}
+	}
+
+	// limit=2 gives a cursor, and the next page has the third app.
+	code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps"+r.q()+"&limit=2", nil)
+	next, _ := body["next_cursor"].(string)
+	if code != http.StatusOK || len(rows(t, body)) != 2 || next == "" {
+		t.Fatalf("the first page: %d %v", code, body)
+	}
+	code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps"+r.q()+"&limit=2&cursor="+next, nil)
+	if code != http.StatusOK || len(rows(t, body)) != 1 || item(t, body, 0)["id"] != shop || body["next_cursor"] != "" {
+		t.Fatalf("the second page: %d %v", code, body)
+	}
+	// A bad cursor is 400.
+	if code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps"+r.q()+"&cursor=not-a-cursor", nil); code != http.StatusBadRequest || errCode(body) != "validation" {
+		t.Fatalf("a bad cursor: %d %v", code, body)
+	}
+	// With no workspace, a person sees the apps of each workspace.
+	if code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps", nil); code != http.StatusOK || len(rows(t, body)) != 3 {
+		t.Fatalf("the list of each workspace: %d %v", code, body)
+	}
+}
+
+// TestAppRoutesGetByName proves one app by name and by id, and that an artifact that is not an app, or an app of another workspace for a run, is 404.
+func TestAppRoutesGetByName(t *testing.T) {
+	r := startAppRig(t)
+	designs := r.save(t, "designs", appToolFiles(), nil)
+	dash := r.saveBody(t, map[string]any{"name": "dash", "files": []any{
+		map[string]any{"path": "web/main.tsx", "content": "export default function App() { return <p>Dash</p>; }\n"},
+	}})
+
+	code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/designs"+r.q(), nil)
+	if code != http.StatusOK || body["id"] != designs {
+		t.Fatalf("by name: %d %v", code, body)
+	}
+	if body["level"] != "tool" || body["title"] != "Designs" || body["description"] != "Furniture designs" || body["runtime"] != "uv 3.12" ||
+		body["tools"].([]any)[0].(map[string]any)["name"] != "designs" || body["skill"] != "skill/" || body["service"] != nil ||
+		body["owner_kind"] != "assistant" || body["install_error"] != "" || body["version"] != float64(1) || body["url"] != "http://"+r.apl.Addr()+"/apps/designs/" {
+		t.Fatalf("the view of the app with a tool: %v", body)
+	}
+	if code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/"+designs, nil); code != http.StatusOK || body["id"] != designs {
+		t.Fatalf("by id: %d %v", code, body)
+	}
+	// The React page is an artifact, and not an app.
+	if code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/"+dash, nil); code != http.StatusNotFound || errCode(body) != "not_found" ||
+		!strings.Contains(errMsg(body), "is not an app") {
+		t.Fatalf("a React page as an app: %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/nope"+r.q(), nil); code != http.StatusNotFound || errCode(body) != "not_found" {
+		t.Fatalf("an app that is not there: %d %v", code, body)
+	}
+	// A name with no workspace is 400, as for an artifact.
+	if code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/designs", nil); code != http.StatusBadRequest || errCode(body) != "validation" {
+		t.Fatalf("a name with no workspace: %d %v", code, body)
+	}
+
+	// A run of another workspace gets 404 for the app: by its id, and by its name in its own workspace.
+	otherDir := t.TempDir()
+	writeAgentFile(t, otherDir, "ops")
+	other := addWorkspace(t, r.base, otherDir, "other-ws")
+	token := "other-space-token-00000000000000000000"
+	insertRunCaller(t, r.st, other, "ops", "agent", token)
+	for _, path := range []string{"/v1/apps/" + designs, "/v1/apps/designs"} {
+		if code, body := doScoped(t, http.MethodGet, r.base+path, token, nil); code != http.StatusNotFound || errCode(body) != "not_found" {
+			t.Errorf("a run of another workspace, %s: %d %v, want 404", path, code, body)
+		}
+	}
+	// The run reads the apps of its own workspace.
+	if code, body := doScoped(t, http.MethodGet, r.base+"/v1/apps", token, nil); code != http.StatusOK || len(rows(t, body)) != 0 {
+		t.Fatalf("the list for a run of another workspace: %d %v", code, body)
+	}
+}
+
+// TestAppRoutesStartStop proves the controls of a service: who can call them, and the answers for an app with no service and for a service that waits for an approval.
+func TestAppRoutesStartStop(t *testing.T) {
+	r := startAppRig(t)
+	shop := r.save(t, "shop", appFiles(appServiceManifest, true), nil)
+	designs := r.save(t, "designs", appToolFiles(), nil)
+
+	// An app with no service has nothing to start, to stop, or to restart.
+	for _, verb := range []string{"start", "stop", "restart"} {
+		if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/apps/"+designs+"/"+verb, nil); code != http.StatusUnprocessableEntity || errCode(body) != "invalid" ||
+			!strings.Contains(errMsg(body), "no service") {
+			t.Errorf("%s of an app with no service: %d %v", verb, code, body)
+		}
+	}
+	// An app that is not there is 404.
+	if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/apps/art_none/start", nil); code != http.StatusNotFound || errCode(body) != "not_found" {
+		t.Fatalf("the start of an app that is not there: %d %v", code, body)
+	}
+
+	// A job run and an agent run cannot start or stop an app.
+	job := r.run(t, "ops/report", "job", "some-job")
+	agent := r.run(t, "ops", "agent", "some-agent")
+	for _, verb := range []string{"start", "stop", "restart"} {
+		if code, body := doScoped(t, http.MethodPost, r.base+"/v1/apps/"+shop+"/"+verb, job, nil); code != http.StatusForbidden || errCode(body) != "forbidden" ||
+			!strings.Contains(errMsg(body), "a run cannot start or stop an app; ask the user to do it") {
+			t.Errorf("%s from a job run: %d %v", verb, code, body)
+		}
+		if code, body := doScoped(t, http.MethodPost, r.base+"/v1/apps/"+shop+"/"+verb, agent, nil); code != http.StatusForbidden || errCode(body) != "forbidden" {
+			t.Errorf("%s from an agent run: %d %v", verb, code, body)
+		}
+	}
+
+	// While the gate of the supervisor refuses each start, a start asks for the approval of a person.
+	refusing := apps.NewSupervisor(r.st, r.apps, apps.NewUV(r.bin, home.UVCacheDir(), home.UVPythonDir()), nil, nil, apps.SupervisorOptions{})
+	refusing.SetLocalURL(r.base)
+	refusing.StartAll(r.ctx)
+	r.apps.WithSupervisor(refusing)
+	code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/apps/"+shop+"/start", nil)
+	if code != http.StatusConflict || errCode(body) != "needs_approval" {
+		t.Fatalf("a start with the gate closed: %d %v, want 409 needs_approval", code, body)
+	}
+	if view := r.view(t, shop); view["state"] != "needs_approval" {
+		t.Errorf("the view of a service that waits for an approval: %v", view)
+	}
+	r.apps.WithSupervisor(r.sup)
+	refusing.StopAll()
+
+	// A person and the assistant can start, stop, and restart.
+	asst := r.assistant(t)
+	for _, caller := range []struct {
+		name, token string
+	}{{"person", ""}, {"assistant", asst}} {
+		headers := map[string]string{}
+		if caller.token != "" {
+			headers[tools.HeaderRunToken] = caller.token
+		}
+		code, body, _ := doJSONHeaders(t, http.MethodPost, r.base+"/v1/apps/"+shop+"/start", nil, headers)
+		if code != http.StatusOK || body["id"] != shop || body["service"] == nil || body["level"] != "service" || body["url"] != "http://"+r.apl.Addr()+"/apps/shop/" {
+			t.Errorf("the start by the %s: %d %v", caller.name, code, body)
+		}
+		code, body, _ = doJSONHeaders(t, http.MethodPost, r.base+"/v1/apps/"+shop+"/stop", nil, headers)
+		if code != http.StatusOK || body["id"] != shop || body["state"] != "stopped" || body["reason"] != "user" {
+			t.Errorf("the stop by the %s: %d %v", caller.name, code, body)
+		}
+		code, body, _ = doJSONHeaders(t, http.MethodPost, r.base+"/v1/apps/"+shop+"/restart", nil, headers)
+		if code != http.StatusOK || body["id"] != shop || body["state"] == "stopped" {
+			t.Errorf("the restart by the %s: %d %v", caller.name, code, body)
+		}
+		if view := r.view(t, shop); view["state"] == "stopped" {
+			t.Errorf("the view after the restart by the %s: %v", caller.name, view)
+		}
+	}
+}
+
+// TestAppRoutesLogsLines proves the tail of the log of a service, and that an app with no service has no log.
+func TestAppRoutesLogsLines(t *testing.T) {
+	r := startAppRig(t)
+	shop := r.save(t, "shop", appFiles(appServiceManifest, true), nil)
+	log := streamlog.New(home.AppLogPath(shop))
+	for i := range 5 {
+		if err := log.Append(time.Now(), "stdout", "line "+strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+shop+"/logs?lines=2", nil)
+	lines, _ := body["lines"].([]any)
+	if code != http.StatusOK || len(lines) != 2 || !strings.Contains(lines[0].(string), `"line":"line 3"`) || !strings.Contains(lines[1].(string), `"line":"line 4"`) {
+		t.Fatalf("the last two lines: %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/"+shop+"/logs", nil); code != http.StatusOK || len(body["lines"].([]any)) != 5 {
+		t.Fatalf("the default tail: %d %v", code, body)
+	}
+	for _, query := range []string{"?lines=0", "?lines=-1", "?lines=x"} {
+		if code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/"+shop+"/logs"+query, nil); code != http.StatusBadRequest || errCode(body) != "validation" {
+			t.Errorf("the lines with %s: %d %v, want 400", query, code, body)
+		}
+	}
+	notes := r.save(t, "notes", appFiles(appPageManifest, false), nil)
+	if code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/"+notes+"/logs", nil); code != http.StatusUnprocessableEntity || errCode(body) != "invalid" {
+		t.Fatalf("the log of a page: %d %v", code, body)
+	}
+}
+
+// TestAppRoutesLogsShape proves the shape of the answer of the log: the key lines, with an empty list for a service that did not run.
+func TestAppRoutesLogsShape(t *testing.T) {
+	r := startAppRig(t)
+	shop := r.save(t, "shop", appFiles(appServiceManifest, true), nil)
+	code, _, raw := getRaw(t, r.base+"/v1/apps/"+shop+"/logs")
+	if code != http.StatusOK || strings.TrimSpace(string(raw)) != `{"lines":[]}` {
+		t.Fatalf("the shape of the log: %d %s", code, raw)
+	}
+}
+
+// TestAppRoutesData proves the reads of the data folder: a folder lists its entries, a file comes as a download, and a bad path is refused.
+func TestAppRoutesData(t *testing.T) {
+	r := startAppRig(t)
+	notes := r.save(t, "notes", appFiles(appPageManifest, false), nil)
+	data := home.AppDataDir(notes)
+	for p, body := range map[string]string{"app.db": "sqlite-bytes", "designs/a.png": "png", "designs/b/c.txt": "nested"} {
+		if err := os.MkdirAll(filepath.Join(data, filepath.Dir(p)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(data, filepath.FromSlash(p)), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A folder lists its entries of one level, by name.
+	for path, want := range map[string][]string{"": {"app.db", "designs"}, "designs": {"designs/a.png", "designs/b"}} {
+		code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+notes+"/data?path="+path, nil)
+		var got []string
+		for _, it := range rows(t, body) {
+			row := it.(map[string]any)
+			dir, _ := row["dir"].(bool)
+			if (!dir && row["size_bytes"] == float64(0)) || row["modified_at"] == "" {
+				t.Errorf("the entry %v", row)
+			}
+			got = append(got, row["path"].(string))
+		}
+		if code != http.StatusOK || !slices.Equal(keys(body), []string{"items"}) || !slices.Equal(got, want) {
+			t.Errorf("the folder %q: %d %v", path, code, body)
+		}
+	}
+	// A file comes as a download, with its name, and the browser does not sniff it.
+	code, h, raw := getRaw(t, r.base+"/v1/apps/"+notes+"/data?path=designs%2Fa.png")
+	if code != http.StatusOK || string(raw) != "png" || !strings.HasPrefix(h.Get("Content-Disposition"), "attachment;") || !strings.Contains(h.Get("Content-Disposition"), "a.png") ||
+		h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Content-Type") == "" {
+		t.Errorf("the download of a file: %d %v %q", code, h, raw)
+	}
+	// A path that leaves the folder is 422, and a path that is not there is 404.
+	code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+notes+"/data?path=..%2Fx", nil)
+	if code != http.StatusUnprocessableEntity || errCode(body) != "invalid" || fieldOf(t, body) != "path" {
+		t.Fatalf("a path with ..: %d %v", code, body)
+	}
+	for _, query := range []string{"?path=nope.txt", "?path=designs%2Fa.png%2Fmore"} {
+		if code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/"+notes+"/data"+query, nil); code != http.StatusNotFound || errCode(body) != "not_found" {
+			t.Errorf("a path that is not there, with %s: %d %v", query, code, body)
+		}
+	}
+}
+
+// TestAppRoutesNetwork proves the view of the private network and its switch: who can change it, that a write sets apps.network and applies at once, and that a failed apply keeps the mode and names the cause.
+func TestAppRoutesNetwork(t *testing.T) {
+	r := startAppRig(t)
+	gallery := r.save(t, "gallery", appWithFile(appFiles(appPageManifest, false), "trebi.json",
+		strings.Replace(appPageManifest, `"entry":"index.html"`, `"entry":"index.html","access":"private_network"`, 1)), nil)
+	notes := r.save(t, "notes", appFiles(appPageManifest, false), nil)
+
+	// With no rule on the node, the mode off is off.
+	code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/network", nil)
+	if code != http.StatusOK || body["mode"] != "off" || body["listen"] != r.apl.Addr() || body["address"] != "" || body["state"] != "off" || body["error"] != nil {
+		t.Fatalf("the network: %d %v", code, body)
+	}
+	if body := r.view(t, gallery); body["network_url"] != "" {
+		t.Fatalf("the address on the network while the network is off: %v", body)
+	}
+	put := func(mode, token string) map[string]any {
+		t.Helper()
+		headers := map[string]string{}
+		if token != "" {
+			headers[tools.HeaderRunToken] = token
+		}
+		code, body, _ := doJSONHeaders(t, http.MethodPut, r.base+"/v1/apps/network", map[string]any{"mode": mode}, headers)
+		if code != http.StatusOK {
+			t.Fatalf("the switch to %s: %d %v", mode, code, body)
+		}
+		return body
+	}
+
+	// A job run and an agent run cannot change the network.
+	job := r.run(t, "ops/report", "job", "some-job")
+	agent := r.run(t, "ops", "agent", "some-agent")
+	for _, token := range []string{job, agent} {
+		if code, body := doScoped(t, http.MethodPut, r.base+"/v1/apps/network", token, map[string]any{"mode": "tailnet"}); code != http.StatusForbidden || errCode(body) != "forbidden" {
+			t.Errorf("the switch from a run: %d %v", code, body)
+		}
+	}
+	if !savedMode("off") {
+		t.Fatal("a run changed apps.network")
+	}
+	// A bad mode is 400, and so is a bad body.
+	for _, b := range []any{map[string]any{"mode": "public"}, map[string]any{}, "not an object"} {
+		if code, body, _ := doJSON(t, http.MethodPut, r.base+"/v1/apps/network", b); code != http.StatusBadRequest || errCode(body) != "validation" {
+			t.Errorf("the body %v: %d %v, want 400", b, code, body)
+		}
+	}
+
+	// The program fails: the mode is kept, and the view names the cause.
+	r.answer(t, "exit", "1")
+	if body := put("tailnet", ""); body["mode"] != "tailnet" || body["state"] != "failed" || !strings.Contains(body["error"].(string), "the command failed on purpose") || !savedMode("tailnet") {
+		t.Fatalf("a failed apply: %v", body)
+	}
+	r.answer(t, "exit", "0")
+
+	// The node says its name. A person puts the apps on the network: the mode is written, and the rule is set at once.
+	r.answer(t, "node.json", appNodeStatus)
+	if body := put("tailnet", ""); body["mode"] != "tailnet" || body["state"] != "on" || body["address"] != appNetworkAddress || body["error"] != nil || !savedMode("tailnet") {
+		t.Fatalf("the network on: %v", body)
+	}
+	want := []string{"serve", "--bg", "--yes", "--set-path", "/apps", "http://" + r.apl.Addr() + "/_tailnet/apps"}
+	if !slices.ContainsFunc(r.calls(t), func(args []string) bool { return slices.Equal(args, want) }) {
+		t.Errorf("the program got no command that sets the rule of the apps")
+	}
+	// The app that opens on the network has its address there. The app for this machine only has none.
+	if body := r.view(t, gallery); body["network_url"] != appNetworkAddress+"gallery/" || body["url"] != "http://"+r.apl.Addr()+"/apps/gallery/" {
+		t.Fatalf("the addresses of the app on the network: %v", body)
+	}
+	if body := r.view(t, notes); body["network_url"] != "" {
+		t.Fatalf("an app for this machine only has an address on the network: %v", body)
+	}
+	// The assistant takes the apps off the network.
+	if body := put("off", r.assistant(t)); body["mode"] != "off" || body["state"] != "off" || body["address"] != "" || !savedMode("off") {
+		t.Fatalf("the network off: %v", body)
+	}
+	if body := r.view(t, gallery); body["network_url"] != "" {
+		t.Fatalf("the address on the network stays after the network is off: %v", body)
+	}
+}
+
+// TestAppRoutesRestore proves the way back to a version: a person, the assistant, the owner agent, and a job of the owner agent can go back. Another run cannot. The newest version is refused.
+func TestAppRoutesRestore(t *testing.T) {
+	r := startAppRig(t)
+	page := func(n int) string { return "<!doctype html><title>Notes " + strconv.Itoa(n) + "</title>" }
+	id := r.save(t, "notes", appWithFile(appFiles(appPageManifest, false), "index.html", page(1)), map[string]any{"owner": "agent:ops"})
+	// A pin closes a version, so the next save makes a new one.
+	for n := 2; n <= 3; n++ {
+		if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/artifacts/"+id+"/versions/"+strconv.Itoa(n-1)+"/pin", nil); code != http.StatusOK {
+			t.Fatalf("the pin of version %d: %d %v", n-1, code, body)
+		}
+		if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/artifacts", map[string]any{"workspace": r.wsID, "artifact_id": id, "base": n - 1,
+			"files": []any{map[string]any{"path": "index.html", "content": page(n)}}}); code != http.StatusCreated {
+			t.Fatalf("the save of version %d: %d %v", n, code, body)
+		}
+	}
+	data := filepath.Join(home.AppDataDir(id), "kept.txt")
+	if err := os.WriteFile(data, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restore := func(token string, n int) (int, map[string]any) {
+		t.Helper()
+		headers := map[string]string{}
+		if token != "" {
+			headers[tools.HeaderRunToken] = token
+		}
+		code, body, _ := doJSONHeaders(t, http.MethodPost, r.base+"/v1/apps/"+id+"/restore", map[string]any{"version": n}, headers)
+		return code, body
+	}
+	entry := func(n int) string {
+		t.Helper()
+		code, _, raw := getRaw(t, r.base+"/v1/artifacts/"+id+"/versions/"+strconv.Itoa(n)+"/content")
+		if code != http.StatusOK {
+			t.Fatalf("the entry of version %d: %d %q", n, code, raw)
+		}
+		return string(raw)
+	}
+	versions := func() []map[string]any {
+		t.Helper()
+		code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/artifacts/"+id+"/versions", nil)
+		if code != http.StatusOK {
+			t.Fatalf("the versions: %d %v", code, body)
+		}
+		out := []map[string]any{}
+		for _, v := range rows(t, body) {
+			out = append(out, v.(map[string]any))
+		}
+		return out
+	}
+
+	// A bad body is 400, the newest version is 422, and a version that is not there is 404.
+	if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/apps/"+id+"/restore", nil); code != http.StatusBadRequest || errCode(body) != "validation" {
+		t.Fatalf("a restore with no body: %d %v", code, body)
+	}
+	if code, body := restore("", 3); code != http.StatusUnprocessableEntity || errCode(body) != "invalid" || fieldOf(t, body) != "version" {
+		t.Fatalf("a restore of the newest version: %d %v", code, body)
+	}
+	if code, body := restore("", 9); code != http.StatusNotFound || errCode(body) != "not_found" {
+		t.Fatalf("a restore of a version that is not there: %d %v", code, body)
+	}
+
+	// A person restores version 1: version 4 has its files and the note. Version 3 and the data folder keep their files.
+	code, body := restore("", 1)
+	if code != http.StatusOK || body["id"] != id || body["version"] != float64(4) || body["level"] != "page" || body["owner_kind"] != "agent" || body["owner_name"] != "ops" {
+		t.Fatalf("the restore by a person: %d %v", code, body)
+	}
+	if got := entry(4); got != page(1) {
+		t.Fatalf("the entry of version 4 is %q", got)
+	}
+	if got := entry(3); got != page(3) {
+		t.Fatalf("the restore changed version 3: %q", got)
+	}
+	if list := versions(); len(list) != 4 || list[0]["n"] != float64(4) || list[0]["note"] != "Back to version 1" || list[0]["origin_kind"] != "user" {
+		t.Fatalf("the versions after the restore: %v", list)
+	}
+	if kept, err := os.ReadFile(data); err != nil || string(kept) != "data" {
+		t.Fatalf("the restore changed the data folder: %q %v", kept, err)
+	}
+
+	// The owner agent, a job of the owner agent, and the assistant can go back.
+	if code, body := restore(r.run(t, "ops", "agent", "owner-agent"), 2); code != http.StatusOK || body["version"] != float64(5) ||
+		!slices.Equal(keys(body), viewKeys) || item(t, map[string]any{"items": body["agents"]}, 0)["owner"] != true {
+		t.Fatalf("the restore by the owner agent: %d %v", code, body)
+	}
+	if code, body := restore(r.run(t, "ops/report", "job", "owner-job"), 2); code != http.StatusOK || body["version"] != float64(6) {
+		t.Fatalf("the restore by a job of the owner agent: %d %v", code, body)
+	}
+	if code, body := restore(r.assistant(t), 1); code != http.StatusOK || body["version"] != float64(7) || body["url"] != "http://"+r.apl.Addr()+"/apps/notes/" {
+		t.Fatalf("the restore by the assistant: %d %v", code, body)
+	}
+	// Another agent cannot, and neither can a job of another agent.
+	for _, token := range []string{r.run(t, "beta", "agent", "other-agent"), r.run(t, "beta/other", "job", "other-job")} {
+		if code, body := restore(token, 1); code != http.StatusForbidden || errCode(body) != "not_allowed" ||
+			!strings.Contains(errMsg(body), "only the owner agent of the app can go back to a version") {
+			t.Fatalf("the restore by another run: %d %v", code, body)
+		}
+	}
+	if list := versions(); len(list) != 7 {
+		t.Fatalf("a refused restore made a version: %d versions", len(list))
+	}
+}
+
+// TestAppRoutesActivity proves the list of the activity: newest first, a page by limit and before, and a bad before.
+func TestAppRoutesActivity(t *testing.T) {
+	r := startAppRig(t)
+	notes := r.save(t, "notes", appFiles(appPageManifest, false), nil)
+	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	for i, a := range []apps.Activity{
+		{Kind: apps.ActivityOpened, Actor: "owner", Text: "Opened the app"},
+		{Kind: apps.ActivityToolRun, Actor: "agent:ops", Text: "designs add chair"},
+		{Kind: apps.ActivityNote, Actor: "notes", Text: "Added milk"},
+	} {
+		a.At = at.Add(time.Duration(i) * time.Minute)
+		if err := r.apps.RecordActivity(t.Context(), notes, a, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+notes+"/activity", nil)
+	items := rows(t, body)
+	if code != http.StatusOK || !slices.Equal(keys(body), []string{"items"}) || len(items) != 3 {
+		t.Fatalf("the activity: %d %v", code, body)
+	}
+	// The list is newest first, and a row has its four keys.
+	for i, want := range []string{"Added milk", "designs add chair", "Opened the app"} {
+		row := item(t, body, i)
+		if !slices.Equal(keys(row), []string{"actor", "at", "kind", "text"}) || row["text"] != want {
+			t.Errorf("the row %d: %v", i, row)
+		}
+	}
+	if row := item(t, body, 0); row["kind"] != "app.activity" || row["actor"] != "notes" {
+		t.Errorf("the newest row: %v", row)
+	}
+	// limit=2, then before the second row, gives the third.
+	code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/"+notes+"/activity?limit=2", nil)
+	if code != http.StatusOK || len(rows(t, body)) != 2 {
+		t.Fatalf("the page of two: %d %v", code, body)
+	}
+	before := item(t, body, 1)["at"].(string)
+	code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/"+notes+"/activity?limit=2&before="+before, nil)
+	if code != http.StatusOK || len(rows(t, body)) != 1 || item(t, body, 0)["text"] != "Opened the app" {
+		t.Fatalf("the page before the second row: %d %v", code, body)
+	}
+	if code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/"+notes+"/activity?before=not-a-time", nil); code != http.StatusBadRequest || errCode(body) != "validation" {
+		t.Fatalf("a bad before: %d %v", code, body)
+	}
+}
+
+// TestAppRoutesNetworkNameTaken proves that the name of the view of the private network does not hide an app with that name: the app is reachable by its id, and its other routes take its name.
+func TestAppRoutesNetworkNameTaken(t *testing.T) {
+	r := startAppRig(t)
+	id := r.save(t, "network", appFiles(appPageManifest, false), nil)
+	// GET /v1/apps/network is the view of the private network, with or without a workspace.
+	for _, suffix := range []string{"", r.q()} {
+		code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/network"+suffix, nil)
+		if code != http.StatusOK || body["mode"] == nil || body["id"] != nil {
+			t.Fatalf("GET /v1/apps/network%s: %d %v", suffix, code, body)
+		}
+	}
+	if body := r.view(t, id); body["name"] != "network" || body["id"] != id {
+		t.Fatalf("the app network by its id: %v", body)
+	}
+	// The other routes of one app take the name.
+	if code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/network/activity"+r.q(), nil); code != http.StatusOK {
+		t.Fatalf("the activity of the app network by its name: %d %v", code, body)
+	}
+	if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/apps/network/start"+r.q(), nil); code != http.StatusUnprocessableEntity || errCode(body) != "invalid" {
+		t.Fatalf("the start of the app network by its name: %d %v", code, body)
+	}
+}
+
+// appFiles are the files of an app of the tests: its description and its page. withCode adds the Python part that a tool or a service needs. The page of an app with code sits in web/, as the rules of a save ask.
+func appFiles(manifest string, withCode bool) map[string]string {
+	page := "<!doctype html><title>App</title><h1>App</h1>"
+	out := map[string]string{"trebi.json": manifest}
+	if withCode {
+		out["web/index.html"] = page
+		out["pyproject.toml"] = "[project]\nname = \"app\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\ndependencies = []\n\n[project.scripts]\ndesigns = \"designs.cli:main\"\nshop = \"shop.service:main\"\n"
+		out["uv.lock"] = "version = 1\nrequire-python = \">=3.12\"\n"
+		return out
+	}
+	out["index.html"] = page
+	return out
+}
+
+// appToolFiles are the files of the app with a tool.
+func appToolFiles() map[string]string {
+	return appWithFile(appFiles(appToolManifest, true), "skill/SKILL.md", appSkill)
+}
+
+// appWithFile is a copy of the files of an app with one file replaced.
+func appWithFile(files map[string]string, p, body string) map[string]string {
+	out := map[string]string{}
+	for k, v := range files {
+		out[k] = v
+	}
+	out[p] = body
+	return out
+}
+
+// keys lists the keys of an object of an answer, in order.
+// keys lists the keys of an object of an answer, in order.
+func keys(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// startAppRig starts the rig of the apps. Its cleanup stops the listener and the services before the server and the store go.
+func startAppRig(t *testing.T) *appRig {
+	t.Helper()
+	var st *store.Store
+	srv, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
+	r := &appRig{srv: srv, base: base, st: st, bin: t.TempDir()}
+	for name, body := range map[string]string{"uv": appUV, "tailscale": appTailscale} {
+		if err := os.WriteFile(filepath.Join(r.bin, name), []byte(body), 0o755); err != nil { //nolint:gosec // the stand-ins must run
+			t.Fatal(err)
+		}
+	}
+	r.ctx, r.cancel = context.WithCancel(context.Background())
+	uvr := apps.NewUV(r.bin, home.UVCacheDir(), home.UVPythonDir())
+	// As in the daemon, the artifact service knows the runs and the jobs: the origin of a run names the agent that owns it.
+	art := artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), srv.Runs(), srv.Workspaces(), artifacts.Config{})
+	r.apps = apps.New(st, uvr, art, apps.Options{})
+	art.WithApps(r.apps)
+	srv.BindArtifacts(art)
+	srv.BindApps(r.apps)
+	// The gate allows each start: the approval of a service is not a subject of this rig.
+	r.sup = apps.NewSupervisor(st, r.apps, uvr, nil, nil, apps.SupervisorOptions{StartWait: waittest.D(2 * time.Second), ExitWait: waittest.D(time.Second)}).WithGate(nil)
+	r.apps.WithSupervisor(r.sup)
+	srv.BindAppSupervisor(r.sup) // the server listens, so the supervisor knows the address of Trebi
+	r.sup.StartAll(r.ctx)
+	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{Tailnet: apps.NewTailnet(r.bin)})
+	if _, err := r.apl.ListenAndServe("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	srv.BindAppsListener(r.apl)
+	r.apl.SetBackends(r.sup)
+	t.Cleanup(func() {
+		r.cancel()
+		ctx, cancel := context.WithTimeout(context.Background(), waittest.D(waittest.Default))
+		defer cancel()
+		if err := r.apl.Shutdown(ctx); err != nil {
+			t.Errorf("the app listener: %v", err)
+		}
+		r.sup.StopAll()
+		if err := r.sup.Wait(ctx); err != nil {
+			t.Errorf("a service did not stop: %v", err)
+		}
+	})
+
+	wsDir := t.TempDir()
+	writeAgentFile(t, wsDir, "ops")
+	writeAgentFile(t, wsDir, "beta")
+	writeJobFile(t, wsDir, "ops/report")
+	writeJobFile(t, wsDir, "beta/other")
+	r.wsID = addWorkspace(t, base, wsDir, "apps-ws")
+	return r
+}
+
+// savedMode reports whether apps.network is mode in the config.
+func savedMode(mode string) bool {
+	cfg, err := config.Load()
+	return err == nil && cfg.Apps.NetworkMode() == mode
+}
+
+// getRaw reads one answer as it is: the status, the headers, and the bytes.
+func getRaw(t *testing.T, url string) (int, http.Header, []byte) {
+	t.Helper()
+	resp, err := http.Get(url) //nolint:noctx // the test server of this test answers
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header, raw
+}
+
+// rows are the items of the list of an answer. It fails the test when the answer holds no list.
+func rows(t *testing.T, body map[string]any) []any {
+	t.Helper()
+	items, ok := body["items"].([]any)
+	if !ok {
+		t.Fatalf("the answer holds no list: %v", body)
+	}
+	return items
+}
+
+// item is one row of the list of an answer.
+func item(t *testing.T, body map[string]any, i int) map[string]any {
+	t.Helper()
+	items := rows(t, body)
+	if i >= len(items) {
+		t.Fatalf("the list has %d items, and there is no item %d: %v", len(items), i+1, body)
+	}
+	row, _ := items[i].(map[string]any)
+	return row
+}
+
+// fieldOf reads the first field of the details of an invalid answer.
+func fieldOf(t *testing.T, body map[string]any) string {
+	t.Helper()
+	fields, _ := errDetails(body)["fields"].([]any)
+	if len(fields) != 1 {
+		t.Fatalf("the fields of the answer: %v", body)
+	}
+	return fields[0].(map[string]any)["field"].(string)
+}

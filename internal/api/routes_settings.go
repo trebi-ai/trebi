@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -175,15 +176,9 @@ func (s *Server) handleConfigPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.appendBus(r.Context(), store.BusEvent{Topic: "config.updated", Action: "updated"})
-	// A change of apps.network applies at once. A failure keeps the config:
-	// the next start applies the mode again.
-	// A shadow daemon changes no rule of the node.
-	if mode, apl := cfg.Apps.NetworkMode(), s.appsListener.Load(); mode != networkBefore && apl != nil && !s.shadow {
-		if err := apl.ApplyNetwork(r.Context(), mode); err != nil {
-			s.log.ErrorContext(r.Context(), "apps.network_failed", "mode", mode, "err", err)
-		} else {
-			s.log.InfoContext(r.Context(), "apps.network_applied", "mode", mode)
-		}
+	// A change of apps.network applies at once.
+	if mode := cfg.Apps.NetworkMode(); mode != networkBefore {
+		s.applyAppsNetwork(r.Context(), mode)
 	}
 	if cfg.User.TimeZoneOrLocal() != zoneBefore {
 		if err := s.sched.RecomputeDefaultZone(r.Context()); err != nil {
@@ -217,6 +212,19 @@ func redactAssistantConfig(m map[string]any) {
 		asst["api_key"] = "********"
 	}
 	asst["api_key_source"] = cfg.Assistant.Native.KeySourceName()
+}
+
+// applyAppsNetwork puts the app address on the private network, or takes it off, and logs the result. A failure keeps the config: the next start applies the mode again. A shadow daemon changes no rule of the node.
+func (s *Server) applyAppsNetwork(ctx context.Context, mode string) {
+	apl := s.appsListener.Load()
+	if apl == nil || s.shadow {
+		return
+	}
+	if err := apl.ApplyNetwork(ctx, mode); err != nil {
+		s.log.ErrorContext(ctx, "apps.network_failed", "mode", mode, "err", err)
+	} else {
+		s.log.InfoContext(ctx, "apps.network_applied", "mode", mode)
+	}
 }
 
 // keepSecret reports whether val is the mask of a secret key, so the stored

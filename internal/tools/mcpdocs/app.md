@@ -1,0 +1,76 @@
+# app
+
+App operations: list the apps of this machine, start and stop their services, read their logs, their data, and their activity, go back to a version, and set the private network.
+
+Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error envelope `{"error":{"code","message","details"}}` unchanged, with `isError: true`.
+
+An app is an artifact whose `trebi.json` has the schema `trebi-app/1`. It has one of three levels: `page` is a page, `tool` is a page with tools for agents, and `service` is a page with a service that runs on this machine. The guide `apps` tells how to make an app and how to use it. `app` in the input is the id of the artifact or its name. A name needs `workspace`.
+
+The view of an app has `id`, `workspace`, `name`, `title`, `description`, `owner_kind`, `owner_id`, `owner_name`, `version`, `level`, `state`, `reason`, `access`, `url`, `network_url`, `runtime`, `tools`, `service`, `skill`, `agents`, `install_error`, `revision`, and `updated_at`. `state` is the state of the service: `ready`, `sleeping`, `starting`, `needs_approval`, `crashed`, or `stopped`. `url` is the address of the app on this machine. `network_url` is its address on the private network, when the network is on and the app opens there. `service` is `null` for an app with no service.
+
+A person and the assistant can start, stop, and restart a service, and can set the private network. A run of a job or of an agent cannot: the call returns `forbidden`. Tell the user to do it. A run can read each app.
+
+## Actions
+
+### list
+List the apps, by name. The reply is `{"items": [...], "next_cursor"}`. Each item is the view of an app.
+- `workspace` (string, optional): workspace id. With no workspace, the list holds the apps of each workspace.
+- `cursor` (string, optional): the `next_cursor` of the page before.
+- `limit` (number, optional): page size. The default is 50, the most is 200.
+
+### get
+Read one app. The reply is the view of the app. An artifact that is not an app returns `not_found`.
+- `app` (string, required): id or name of the app. The name `network` is the view of the private network, thus use the id of an app with that name.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+
+### start
+Start the service of an app. The reply is the view of the app. An app with no service returns `invalid` (422). A service that waits for the approval of a person returns `needs_approval` (409). A run cannot start an app: the reply is `forbidden`.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+
+### stop
+Stop the service of an app. The stop stays across a restart of Trebi. The reply is the view of the app. The errors are the errors of `start`, and a run cannot stop an app.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+
+### restart
+Stop the service of an app and start it again. The reply is the view of the app. The errors are the errors of `start`, and a run cannot restart an app.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+
+### logs
+Read the end of the log of the service of an app. The reply is `{"lines": [...]}`. Each line is one row of the log as JSON text, with `t`, `stream`, and `line`. An app with no service returns `invalid` (422).
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `lines` (number, optional): the number of lines at the end of the log. The default is 200, the most is 5000.
+
+### data
+Read the data folder of an app. With no `path`, or with a folder, the reply is `{"items": [...]}`. Each item has `path`, `dir`, `size_bytes`, and `modified_at`. With a file, the reply is the file: text as it is, or `{"content", "encoding": "base64"}` for bytes that are not text. A path that leaves the folder returns `invalid` (422). A path that is not there returns `not_found`.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `path` (string, optional): a folder or a file of the data folder, with `/` between the names.
+
+### network
+Read the private network for the apps. The reply is `{"mode", "listen", "address", "state", "error"}`. `mode` is `off` or `tailnet`. `listen` is the address of the apps on this machine. `state` is `on`, `off`, or `failed`. `address` is the address of the apps on the private network, when the state is `on`. `error` says why the state is `failed`.
+
+### network_set
+Put the apps on the private network, or take them off. The change applies at once. The reply is the same view as `network`. A failed apply keeps the mode: the reply has the state `failed`, and `error` says why. Tell the user when the state is `failed`. A run cannot change the network: the reply is `forbidden`.
+- `mode` (string, required): `off` or `tailnet`.
+
+### restore
+Go back to a version of an app. The files of that version become a new version, with the note "Back to version n". The data of the app does not change. The save runs the check of the app: a refused check returns `invalid` (422) with `details.checks`. The reply is the view of the app. An agent run can go back only in the app of its owner agent: another run gets `not_allowed`.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `version` (number, required): the version to go back to. The newest version returns `invalid` (422). A version that is not there returns `not_found`.
+
+### activity
+Read what happened to an app, newest first. The reply is `{"items": [...]}`. Each item has `kind` (`app.opened`, `app.tool_run`, or `app.activity`), `at`, `actor`, and `text`.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `limit` (number, optional): page size. The default is 50, the most is 200.
+- `before` (string, optional): the `at` of the last item of the page before, in RFC 3339. The reply holds the items that are older.
+
+## Related guides
+
+`apps`
+`artifacts`

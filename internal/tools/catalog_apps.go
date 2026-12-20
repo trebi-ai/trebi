@@ -1,0 +1,137 @@
+package tools
+
+import (
+	"fmt"
+
+	"github.com/trebi-ai/trebi/internal/request"
+)
+
+// appRef reads app (required: an id, or a name) and workspace.
+func (in Input) appRef() (request.AppRef, error) {
+	v, err := in.head("app", "workspace")
+	if err != nil {
+		return request.AppRef{}, err
+	}
+	return request.AppRef{Ref: v[0], Workspace: v[1]}, nil
+}
+
+// reservedApp refuses the name of the view of the private network: only the id of an app with that name reaches the app.
+func reservedApp(a request.AppRef) error {
+	if a.Reserved() {
+		return fmt.Errorf("%q is the name of the view of the private network; an app with that name is reachable only by its id", a.Ref)
+	}
+	return nil
+}
+
+// appActions are the actions of the app tool: the apps of the machine and the private network that reaches them.
+func appActions() map[string]Action {
+	one := Input{"app": "designs", "workspace": "ws1"}
+	control := func(build func(request.AppRef) request.HTTPRequest) func(Input) (request.HTTPRequest, error) {
+		return func(in Input) (request.HTTPRequest, error) {
+			a, err := in.appRef()
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return build(a), nil
+		}
+	}
+	return map[string]Action{
+		"list": act("GET /v1/apps", Input{"workspace": "ws1"}, func(in Input) (request.HTTPRequest, error) {
+			v, err := in.strs("workspace", "cursor")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			limit, _, err := in.num("limit")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return mcpGet(request.BuildAppListPath(v[0], v[1], limit)), nil
+		}),
+		"get": act("GET /v1/apps/{id}", one, func(in Input) (request.HTTPRequest, error) {
+			a, err := in.appRef()
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			if err := reservedApp(a); err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return mcpGet(a.GetPath()), nil
+		}),
+		"start":   act("POST /v1/apps/{id}/start", one, control(request.AppRef.Start)),
+		"stop":    act("POST /v1/apps/{id}/stop", one, control(request.AppRef.Stop)),
+		"restart": act("POST /v1/apps/{id}/restart", one, control(request.AppRef.Restart)),
+		"logs":    appLogsAction(),
+		"data":    appDataAction(),
+		"network": act("GET /v1/apps/network", Input{}, func(Input) (request.HTTPRequest, error) {
+			return mcpGet(request.BuildAppNetworkGetPath()), nil
+		}),
+		"network_set": act("PUT /v1/apps/network", Input{"mode": "tailnet"}, func(in Input) (request.HTTPRequest, error) {
+			mode, err := in.reqStr("mode")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return request.BuildAppNetworkSet(mode), nil
+		}),
+		"restore": act("POST /v1/apps/{id}/restore", Input{"app": "designs", "workspace": "ws1", "version": float64(2)}, func(in Input) (request.HTTPRequest, error) {
+			a, err := in.appRef()
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			n, ok, err := in.num("version")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			if !ok || n < 1 {
+				return request.HTTPRequest{}, fmt.Errorf("input field %q is required: the version to go back to, from 1", "version")
+			}
+			return a.Restore(n), nil
+		}),
+		"activity": act("GET /v1/apps/{id}/activity", Input{"app": "designs", "workspace": "ws1", "limit": float64(20)}, func(in Input) (request.HTTPRequest, error) {
+			a, err := in.appRef()
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			before, err := in.str("before")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			limit, _, err := in.num("limit")
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			return mcpGet(a.ActivityPath(limit, before)), nil
+		}),
+	}
+}
+
+// appLogsAction reads the end of the log of the service of an app. The body is bounded from its end: a long log arrives cut.
+func appLogsAction() Action {
+	return bound(act("GET /v1/apps/{id}/logs", Input{"app": "designs", "workspace": "ws1", "lines": float64(200)}, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		lines, _, err := in.num("lines")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return mcpGet(a.LogsPath(lines)), nil
+	}), true)
+}
+
+// appDataAction reads the data folder of an app, or one of its files. A file that is not text comes as base64.
+func appDataAction() Action {
+	e := bound(act("GET /v1/apps/{id}/data", Input{"app": "designs", "workspace": "ws1", "path": "designs/a.png"}, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		p, err := in.str("path")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return mcpGet(a.DataPath(p)), nil
+	}), false)
+	e.Transform = fileGetTransform
+	return e
+}

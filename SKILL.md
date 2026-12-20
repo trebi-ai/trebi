@@ -65,7 +65,7 @@ If `doctor` is healthy, stop. Do not "fix" the database, edit `$TREBI_HOME`, or 
 
 If the daemon is down: `trebi service start`. If it was never installed: `trebi service install` then `trebi service start`. Never run `trebi service daemon` yourself and never `kill` the daemon PID. `service daemon` is a foreground dev entrypoint; `start`/`stop` own the process.
 
-Only these work with the daemon down: `service install|start|stop|status`, `doctor`, `config validate|path|show|set|unset`, `guide`, `mcp config|install` (not `mcp config --remote`), `memory validate|skeleton`, and `workspace list|current|use|unlink`. Everything else fails with a clear message.
+Only these work with the daemon down: `service install|start|stop|status`, `doctor`, `config validate|path|show|set|unset`, `guide`, `mcp config|install` (not `mcp config --remote`), `memory validate|skeleton`, `app check`, and `workspace list|current|use|unlink`. Everything else fails with a clear message.
 
 To add Trebi to an AI app on this machine, run `trebi mcp status` (which apps have it), then `trebi mcp install --client claude-desktop|claude|codex|grok|opencode|opencode2`. Add `--replace` when the app has a Trebi entry with another address. `claude-desktop` and `opencode` need a restart of the app. The MCP action is `system.mcp_add`, and it works only for a caller on this machine.
 
@@ -159,6 +159,7 @@ Run `trebi guide <topic>` before starting a workflow you have not done in this s
 | `requests` | a job asks a person one or more forms (confirm, review, choose, form), ends its turn, and continues with the answers; answer and dismiss as a person |
 | `observability` | bus, service logs, doctor, stats, run activity per agent |
 | `skills-secrets-config` | stored skills and their scopes (`skill --scope --owner`, `skill list --effective-for`, `skill move`, `skill approve`, `skill archive|unarchive`), secrets, config keys, config schema and draft checks, harness auth, harness variants (`harness add --base`, a model service with `--service-address`, `harness machine-service`) |
+| `apps` | what an app is (a page with a tool or a service at its own address), how to check it before a save (`app check`, local only), list and read apps (`app ls`, `app show`), start, stop, and restart a service (`app start|stop|restart`; a person and the assistant, never a run), read the service log and the data folder (`app logs`, `app data`), the private network switch (`app network --on|--off`), go back to a version (`app restore`; the owner agent may), and the activity of an app (`app activity`) |
 | `tools` | the tools that a run sees (the run PATH), the needs of a workspace (`tool need add|remove`), add and remove tools (`tool add|remove`), the skill/MCP/login parts and logins (`tool login|logout`, `tool env set|remove`), the Inbox questions about a missing tool (`tool ask add|check|dismiss`), version changes (`tool pin [--keep]`), import (`tool import --from runs`), the hooks outside Trebi (`tool hooks --on|--off`), the global instructions of each harness (`tool instructions diff|set|import|scan`), `toolbed` in a run |
 | `mcp-basics` | remote MCP entry point, CLI→MCP translation, what MCP cannot do |
 

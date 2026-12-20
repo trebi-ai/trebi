@@ -22,7 +22,7 @@ func TestMCPToolsList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list tools: %v", err)
 	}
-	want := []string{"agent", "artifact", "assistant", "chain", "config", "connector", "conversation", "decision", "email", "event", "file", "follow_up",
+	want := []string{"agent", "app", "artifact", "assistant", "chain", "config", "connector", "conversation", "decision", "email", "event", "file", "follow_up",
 		"harness", "inbox", "job", "journal", "machine", "mobile", "notify", "outbox", "pause", "question", "queue", "request", "run", "secret", "setup",
 		"skill", "state", "system", "template", "tool", "workspace"}
 	got := make([]string, 0, len(res.Tools))
@@ -52,9 +52,9 @@ func TestMCPToolsList(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("tools = %v; want %v", got, want)
 	}
-	// 33 tools fit the budget on 2026-12-17, with the template and follow-up tools.
-	if total > 26*1024 {
-		t.Fatalf("serialized tool definitions are %d bytes; budget is %d", total, 26*1024)
+	// 34 tools fit the budget on 2026-12-19, with the app tool. The 26 KiB of the 33 tools left 220 bytes, and the app tool needs 700.
+	if total > 27*1024 {
+		t.Fatalf("serialized tool definitions are %d bytes; budget is %d", total, 27*1024)
 	}
 }
 
@@ -325,8 +325,8 @@ func TestGuidesHTTP(t *testing.T) {
 		t.Fatalf("list: %d %v", code, body)
 	}
 	items, _ := body["items"].([]any)
-	if len(items) != 19 {
-		t.Fatalf("list items %d; want 19", len(items))
+	if len(items) != 20 {
+		t.Fatalf("list items %d; want 20", len(items))
 	}
 
 	code, body, _ = doJSON(t, "GET", base+"/v1/system/guides/getting-started", nil)
@@ -353,7 +353,7 @@ func TestMCPGuides(t *testing.T) {
 	res, text := mcpCall(t, cs, "system", "guides", nil)
 	m := mcpOK(t, "system.guides", res, text)
 	items, _ := m["items"].([]any)
-	if len(items) != 19 {
+	if len(items) != 20 {
 		t.Fatalf("guides items %d", len(items))
 	}
 
@@ -380,7 +380,7 @@ func TestMCPGuides(t *testing.T) {
 func TestMCPDocsAction(t *testing.T) {
 	_, base := startTestServer(t)
 	cs := mcpSession(t, base)
-	tools := []string{"assistant", "config", "conversation", "event", "file",
+	tools := []string{"app", "assistant", "config", "conversation", "event", "file",
 		"harness", "inbox", "connector", "job", "queue", "run", "secret",
 		"skill", "state", "system", "template", "tool", "workspace"}
 	for _, tool := range tools {

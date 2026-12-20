@@ -262,6 +262,7 @@ func mcpTestMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	s := &Server{}
 	s.routeAgents(mux)
+	s.routeApps(mux)
 	s.routeArtifacts(mux)
 	s.routeDecisions(mux)
 	s.routeConnectorOperations(mux)
@@ -363,7 +364,7 @@ var knownFields = []tools.DocField{ //nolint:gochecknoglobals // static probe li
 	{Name: "if_missed", Type: "string"}, {Name: "session", Type: "string"}, {Name: "client_app", Type: "string"},
 	{Name: "client_session", Type: "string"}, {Name: "client_folder", Type: "string"},
 	{Name: "due_before", Type: "string"}, {Name: "every", Type: "string"}, {Name: "cron", Type: "string"},
-	{Name: "name", Type: "string"},
+	{Name: "name", Type: "string"}, {Name: "app", Type: "string"}, {Name: "before", Type: "string"},
 }
 
 // probeValue returns a value that differs from what the sample carries, so a
