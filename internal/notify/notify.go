@@ -55,7 +55,8 @@ type Resolved struct {
 	Steps  []ResolvedStep `json:"steps"`
 	Source Layer          `json:"source,omitempty"`
 	// Recipients are the addresses that the recipients token stands for:
-	// the first alerts.to of the layers, else the admins.
+	// the first alerts.to of the layers, else the people of the item, else
+	// the admins.
 	Recipients       []string `json:"recipients"`
 	RecipientsSource Layer    `json:"recipients_source"`
 	// Admins are the addresses that the admins token stands for in the scope.
@@ -103,10 +104,13 @@ type ResolvedStep struct {
 // Scope selects the layers of one resolution. Empty fields skip a layer.
 // Workspaces is the fan-out set of a scope with no WorkspaceID: its admins
 // are the admins of each workspace in the set. Kind is the alert kind; with
-// it, Resolved says the level of the kind.
+// it, Resolved says the level of the kind. People are the addresses of the
+// people of the item: the recipients token stands for them when no layer
+// sets alerts.to.
 type Scope struct {
 	WorkspaceID, Agent, Job, Kind string
 	Workspaces                    []string
+	People                        []string
 }
 
 // LayerValues is what one layer holds. RouteSet is true when the layer holds
@@ -159,10 +163,11 @@ func DefaultRoute() []Step { return []Step{{Via: ViaEmail, To: TokenRecipients}}
 // Resolve returns the route of sc. The first layer that sets notify wins, in
 // the order job, owner agent, workspace, global. The recipients (alerts.to)
 // follow the same order on their own. When no layer sets them, they are the
-// admins: those of the workspace, or those of each workspace of
-// sc.Workspaces that sends a message for an alert with no workspace. The
-// level of each kind follows the order job, owner agent, workspace, global;
-// the first layer that names the kind or its group decides.
+// people of the item (sc.People), or, when the item names none, the admins:
+// those of the workspace, or those of each workspace of sc.Workspaces that
+// sends a message for an alert with no workspace. The level of each kind
+// follows the order job, owner agent, workspace, global; the first layer
+// that names the kind or its group decides.
 func (r *Resolver) Resolve(ctx context.Context, sc Scope) Resolved {
 	return r.resolve(ctx, sc, nil)
 }
@@ -256,7 +261,7 @@ func (r *Resolver) resolve(ctx context.Context, sc Scope, frozen []Step) Resolve
 	if recipientsSource == "" {
 		recipientsSource = LayerDefault
 	}
-	recipients = expandRecipients(recipients, admins)
+	recipients = expandRecipients(recipients, sc.People, admins)
 	states := layerStates(chain)
 	out := Resolved{
 		Steps: make([]ResolvedStep, 0, len(route)), Source: source,
@@ -453,19 +458,27 @@ func isAddress(s string) bool {
 	return err == nil && strings.EqualFold(a.Address, s)
 }
 
-// expandRecipients replaces the admins token with the admin addresses, folds
-// case, and drops repeats. A nil list stands for the admins.
-func expandRecipients(to, admins []string) []string {
+// expandRecipients replaces the tokens with addresses, folds case, and drops
+// repeats. The recipients token stands for the people of the item, or for
+// the admins when the item names none. The admins token stands for the
+// admins. A nil list is the recipients token.
+func expandRecipients(to, people, admins []string) []string {
 	if to == nil {
-		to = []string{TokenAdmins}
+		to = []string{TokenRecipients}
+	}
+	if len(people) == 0 {
+		people = admins
 	}
 	var all []string
 	for _, c := range to {
-		if strings.EqualFold(strings.TrimSpace(c), TokenAdmins) {
+		switch strings.ToLower(strings.TrimSpace(c)) {
+		case TokenAdmins:
 			all = append(all, admins...)
-			continue
+		case TokenRecipients:
+			all = append(all, people...)
+		default:
+			all = append(all, c)
 		}
-		all = append(all, c)
 	}
 	return dedupAddrs(all)
 }

@@ -11,6 +11,33 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// TestGroupAdminOnly: a member has no part in failures, health, usage, or
+// updates. The other two groups reach a member too.
+func TestGroupAdminOnly(t *testing.T) {
+	t.Parallel()
+	if len(notify.Groups()) != 6 {
+		t.Fatalf("groups %d, want 6: the table below needs each one", len(notify.Groups()))
+	}
+	for _, tc := range []struct {
+		group notify.Group
+		want  bool
+	}{
+		{notify.GroupFailures, true},
+		{notify.GroupNeedsYou, false},
+		{notify.GroupHealth, true},
+		{notify.GroupUsage, true},
+		{notify.GroupUpdates, true},
+		{notify.GroupEmail, false},
+	} {
+		if got := tc.group.AdminOnly(); got != tc.want {
+			t.Errorf("%s.AdminOnly() = %v, want %v", tc.group, got, tc.want)
+		}
+	}
+	if (notify.Group("")).AdminOnly() || notify.Group("other").AdminOnly() {
+		t.Error("an unknown group is not admin-only")
+	}
+}
+
 func TestGroupsOrderAndLabels(t *testing.T) {
 	t.Parallel()
 	var names, labels []string

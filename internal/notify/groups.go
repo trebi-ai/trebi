@@ -18,6 +18,12 @@ const (
 	GroupEmail    Group = "email"
 )
 
+// AdminOnly reports whether only admins get the group: a member has no part
+// in failures, health, usage, or updates.
+func (g Group) AdminOnly() bool {
+	return g == GroupFailures || g == GroupHealth || g == GroupUsage || g == GroupUpdates
+}
+
 // KindSpec is one alert kind of the catalog. Locked kinds need a person, so
 // their level is never off. A NoMessage kind never sends a message.
 type KindSpec struct {

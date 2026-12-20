@@ -92,6 +92,35 @@ func TestResolve(t *testing.T) {
 			contact: []string{"root@example.com"}, csource: notify.LayerDefault,
 		},
 		{
+			name: "default route mails the people of the item", layers: fakeLayers{ws: admins},
+			sc: notify.Scope{WorkspaceID: "ws", People: []string{"emma@example.com", "Emma@Example.com"}}, emailOn: on, source: notify.LayerDefault,
+			steps:   []notify.ResolvedStep{{Step: notify.Step{Via: "email", To: "recipients"}, Targets: []string{"emma@example.com"}}},
+			contact: []string{"emma@example.com"}, csource: notify.LayerDefault,
+		},
+		{
+			name: "the alerts.to of a layer wins over the people of the item",
+			layers: fakeLayers{
+				job: layer{route: wa, set: true, owner: "cmo", contact: []string{"job@example.com"}},
+				ws:  admins,
+			},
+			sc: notify.Scope{WorkspaceID: "ws", Job: "deploy", People: []string{"emma@example.com"}}, emailOn: on, source: notify.LayerJob,
+			steps: []notify.ResolvedStep{
+				{Step: wa[0], Targets: []string{"+1555"}},
+				{Step: wa[1], Targets: []string{"job@example.com"}},
+			},
+			contact: []string{"job@example.com"}, csource: notify.LayerJob,
+		},
+		{
+			name: "the admins token stays the admins beside the people of the item",
+			layers: fakeLayers{
+				job: layer{route: []notify.Step{{Via: "email", To: "admins"}}, set: true, owner: "cmo"},
+				ws:  admins,
+			},
+			sc: notify.Scope{WorkspaceID: "ws", Job: "deploy", People: []string{"emma@example.com"}}, emailOn: on, source: notify.LayerJob,
+			steps:   []notify.ResolvedStep{{Step: notify.Step{Via: "email", To: "admins"}, Targets: []string{"root@example.com"}}},
+			contact: []string{"emma@example.com"}, csource: notify.LayerDefault,
+		},
+		{
 			name: "job wins and names its owner",
 			layers: fakeLayers{
 				job:   layer{route: wa, set: true, owner: "cmo"},
