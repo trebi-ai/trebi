@@ -179,9 +179,7 @@ func (l *Listener) SetBridge(b appBridge) {
 // ServeHTTP answers /apps/<name>/… and the page library under /_t/. Each
 // other path is 404: the listener never serves /v1. The rule of the private
 // network sends /apps/<name>/… with the mark tailnetMark in front. That
-// request comes from the network, and it gets the public path back. The path
-// _trebi/ under an app is for Trebi: the listener answers it before the
-// service routes, the served data folders, and the page.
+// request comes from the network, and it gets the public path back.
 func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rest, ok := strings.CutPrefix(r.URL.Path, libraryPrefix); ok {
 		l.serveLibrary(w, r, rest)
@@ -208,46 +206,7 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	// An app that is not for the network does not exist there. One that waits for its approval says so.
-	if fromNetwork {
-		if err := l.exposed(r.Context(), a); err != nil {
-			if errors.Is(err, ErrNeedsApproval) {
-				l.writeError(w, http.StatusForbidden, "needs_approval", "This app waits for approval in the Inbox.")
-			} else {
-				l.notFound(w)
-			}
-			return
-		}
-	}
-	if !slash {
-		http.Redirect(w, r, appsPrefix+name+"/", http.StatusPermanentRedirect)
-		return
-	}
-	if !cleanFile(rest) {
-		l.notFound(w)
-		return
-	}
-	if strings.HasPrefix(rest, trebiFolder) {
-		if rest == bridgePath {
-			l.serveBridge(w, r, a, fromNetwork)
-		} else {
-			l.notFound(w)
-		}
-		return
-	}
-	if svc := a.Manifest.Service; svc != nil && slices.ContainsFunc(svc.Routes, func(route string) bool {
-		return strings.HasPrefix("/"+rest, route)
-	}) {
-		l.proxy(w, r, a, fromNetwork)
-		return
-	}
-	for _, dir := range a.Manifest.Data.Serve {
-		if strings.HasPrefix(rest, dir) {
-			l.serveData(w, r, a, rest)
-			return
-		}
-	}
-	l.servePage(w, r, a, rest, fromNetwork)
+	l.serveApp(w, r, a, rest, slash, fromNetwork)
 }
 
 // ListenAndServe binds addr and serves until Shutdown. It returns the address
@@ -382,6 +341,52 @@ func (l *Listener) exposed(ctx context.Context, a App) error {
 		return err
 	}
 	return nil
+}
+
+// serveApp answers a request under /apps/<name>[/…]. The path _trebi/ under
+// an app is for Trebi: the listener answers it before the service routes,
+// the served data folders, and the page.
+func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest string, slash, fromNetwork bool) {
+	// An app that is not for the network does not exist there. One that waits for its approval says so.
+	if fromNetwork {
+		if err := l.exposed(r.Context(), a); err != nil {
+			if errors.Is(err, ErrNeedsApproval) {
+				l.writeError(w, http.StatusForbidden, "needs_approval", "This app waits for approval in the Inbox.")
+			} else {
+				l.notFound(w)
+			}
+			return
+		}
+	}
+	if !slash {
+		http.Redirect(w, r, appsPrefix+a.Name+"/", http.StatusPermanentRedirect)
+		return
+	}
+	if !cleanFile(rest) {
+		l.notFound(w)
+		return
+	}
+	if strings.HasPrefix(rest, trebiFolder) {
+		if rest == bridgePath {
+			l.serveBridge(w, r, a, fromNetwork)
+		} else {
+			l.notFound(w)
+		}
+		return
+	}
+	if svc := a.Manifest.Service; svc != nil && slices.ContainsFunc(svc.Routes, func(route string) bool {
+		return strings.HasPrefix("/"+rest, route)
+	}) {
+		l.proxy(w, r, a, fromNetwork)
+		return
+	}
+	for _, dir := range a.Manifest.Data.Serve {
+		if strings.HasPrefix(rest, dir) {
+			l.serveData(w, r, a, rest)
+			return
+		}
+	}
+	l.servePage(w, r, a, rest, fromNetwork)
 }
 
 // serveLibrary serves /_t/<lib>@<major>/<file> from the page library.
