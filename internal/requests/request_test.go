@@ -125,6 +125,10 @@ func TestRequestValidate(t *testing.T) {
 	}
 	bad := forms(2)
 	bad[1].Type = "vote"
+	forged := forms(1)
+	forged[0].Target = OperationTargetPrefix + "x/y/z"
+	made := forms(1)
+	made[0].Payload.Operation = &Call{Connection: "gmail", Operation: "send"}
 	cases := []struct {
 		name  string
 		r     Request
@@ -134,6 +138,8 @@ func TestRequestValidate(t *testing.T) {
 		{"too many forms", Request{Title: "x", Forms: forms(maxForms + 1)}, "forms"},
 		{"no title", Request{Forms: forms(1)}, "title"},
 		{"bad form", Request{Title: "x", Forms: bad}, "forms[1].type"},
+		{"operation target", Request{Title: "x", Forms: forged}, "forms[0].target"},
+		{"operation form", Request{Title: "x", Forms: made}, "forms[0].operation"},
 	}
 	for _, c := range cases {
 		var fe *FieldError
@@ -144,6 +150,12 @@ func TestRequestValidate(t *testing.T) {
 	r := Request{Title: "x", Forms: forms(maxForms)}
 	if err := r.Validate(); err != nil {
 		t.Errorf("%d forms: %v", maxForms, err)
+	}
+	// Trebi makes an operation form with an operation target.
+	made[0].Target = OperationTargetPrefix + "x/y/z"
+	r = Request{Title: "x", Source: SourceOperation, Forms: made}
+	if err := r.Validate(); err != nil || len(r.Forms[0].Allow) != 3 {
+		t.Errorf("operation source: %v %v", err, r.Forms[0].Allow)
 	}
 }
 

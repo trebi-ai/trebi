@@ -1191,3 +1191,59 @@ func TestMigration110(t *testing.T) {
 		t.Fatalf("the approval row of a deleted artifact stays: %d (err %v)", n, err)
 	}
 }
+
+// TestMigration111 proves the used_at column of a request form: an old row
+// starts with no used_at, and the column takes a time.
+func TestMigration111(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range migrations() {
+		if baseVersion+1+i >= 111 {
+			break
+		}
+		if err := applyStep(d, baseVersion+1+i, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO requests (id, run_id, workspace_id, job_id, kind, title, created_at, updated_at)
+		VALUES ('req_1', 'run_1', 'ws1', 'job_1', 'job', 'Send a reply from Gmail?', 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO request_forms (request_id, idx, type, title, allow_json, answer_json)
+		VALUES ('req_1', 0, 'confirm', 'Send a reply from Gmail?', '["approve","reject"]', '{"decision":"approve"}')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var used sql.NullString
+	if err := s.DB().QueryRow(`SELECT used_at FROM request_forms WHERE request_id = 'req_1' AND idx = 0`).Scan(&used); err != nil || used.Valid {
+		t.Fatalf("an old row: used_at %v (err %v), want NULL", used, err)
+	}
+	if _, err := s.DB().Exec(`UPDATE request_forms SET used_at = '2026-12-19T10:00:00Z' WHERE request_id = 'req_1' AND idx = 0 AND used_at IS NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.DB().Exec(`UPDATE request_forms SET used_at = '2026-12-19T10:00:01Z' WHERE request_id = 'req_1' AND idx = 0 AND used_at IS NULL`); err != nil {
+		t.Fatal(err)
+	} else if c, _ := n.RowsAffected(); c != 0 {
+		t.Fatalf("a used form was used again: %d rows", c)
+	}
+	if err := s.DB().QueryRow(`SELECT used_at FROM request_forms WHERE request_id = 'req_1' AND idx = 0`).Scan(&used); err != nil || used.String != "2026-12-19T10:00:00Z" {
+		t.Fatalf("a used form: used_at %v (err %v)", used, err)
+	}
+}

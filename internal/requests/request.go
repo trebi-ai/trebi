@@ -80,7 +80,14 @@ var (
 	ErrRunToken = errors.New("a job run cannot answer a request")
 	ErrPlan     = errors.New("requests need Trebi Pro")
 	ErrInvalid  = errors.New("invalid request")
+	// ErrPersonOnly refuses an approval of a send to people by the
+	// assistant or by a mail reply.
+	ErrPersonOnly = errors.New("only the person can approve a send to people")
 )
+
+// OperationTargetPrefix starts the target of an operation approval form.
+// Only Trebi makes a form with it.
+const OperationTargetPrefix = "operation:"
 
 // FieldError is a validation failure on one field. It wraps ErrInvalid.
 type FieldError struct {
@@ -107,6 +114,28 @@ type Option struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// Call is the operation call that an approval form covers. Connection and
+// Operation name the call; Input is its input. Trebi sets the other
+// fields. Sends is true when the operation has a recipient, and
+// RecipientKind is the kind of that recipient. From is the account of the
+// connection. Thread is display text that a job sets for a request action.
+type Call struct {
+	Connection      string         `json:"connection"`
+	Operation       string         `json:"operation"`
+	Input           map[string]any `json:"input,omitempty"`
+	ConnectionID    string         `json:"connection_id,omitempty"`
+	ConnectionTitle string         `json:"connection_title,omitempty"`
+	OperationLabel  string         `json:"operation_label,omitempty"`
+	Recipients      []string       `json:"recipients,omitempty"`
+	Subject         string         `json:"subject,omitempty"`
+	Text            string         `json:"text,omitempty"`
+	TextFormat      string         `json:"text_format,omitempty"`
+	Sends           bool           `json:"sends,omitempty"`
+	RecipientKind   string         `json:"recipient_kind,omitempty"`
+	From            string         `json:"from,omitempty"`
+	Thread          string         `json:"thread,omitempty"`
+}
+
 type Payload struct {
 	Draft   *Draft          `json:"draft,omitempty"`
 	Options []Option        `json:"options,omitempty"`
@@ -114,6 +143,8 @@ type Payload struct {
 	Schema  json.RawMessage `json:"schema,omitempty"`
 	// Secret describes a secret request or a secret approval. It holds no value.
 	Secret *secrets.Ask `json:"secret,omitempty"`
+	// Operation is the call that an operation approval form covers.
+	Operation *Call `json:"operation,omitempty"`
 }
 
 // FormAnswer is the answer of a person to one form.
@@ -152,6 +183,8 @@ type Form struct {
 	ReportKind   string      `json:"report_kind,omitempty"`
 	ReportSHA256 string      `json:"report_sha256,omitempty"`
 	Answer       *FormAnswer `json:"answer,omitempty"`
+	// UsedAt is set when a call spent the approval of this form.
+	UsedAt *time.Time `json:"used_at,omitempty"`
 }
 
 type Request struct {
@@ -325,10 +358,21 @@ func (f *Form) Validate() error {
 	return nil
 }
 
-// validateSource refuses a secret form that the secret source did not make.
+// validateSource refuses a form that its source did not make: a secret
+// form outside the secret source, and an operation form or an operation
+// target outside the operation source.
 func (f Form) validateSource(source string) error {
 	if (f.Type == TypeSecret || f.Payload.Secret != nil) && source != SourceSecret {
 		return invalid("secret", "only the daemon makes a secret form")
+	}
+	if source == SourceOperation {
+		return nil
+	}
+	if f.Payload.Operation != nil {
+		return invalid("operation", "only Trebi makes an operation form")
+	}
+	if strings.HasPrefix(f.Target, OperationTargetPrefix) {
+		return invalid("target", "the prefix operation: is for Trebi only")
 	}
 	return nil
 }

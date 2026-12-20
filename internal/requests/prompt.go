@@ -134,6 +134,14 @@ func instruction(t Type, d Decision, source string) string {
 			return "The user declined. Do not try again. Tell the user what you need."
 		}
 	}
+	if source == SourceOperation {
+		switch d {
+		case DecisionApprove:
+			return "The person allowed this one call. Call the operation again with exactly the same input. The approval allows one call only."
+		case DecisionReject:
+			return "The person did not allow the call. Do not call it again. Tell the user what you need."
+		}
+	}
 	switch d {
 	case DecisionApprove:
 		if t == TypeReview {

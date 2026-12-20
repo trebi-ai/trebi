@@ -14,7 +14,7 @@ const requestColumns = `id, run_id, workspace_id, job_id,
   delivered_run_id, delivered_turn, delivery_error, source, hop_id, trace_id, created_at, updated_at, revision`
 
 const formColumns = `request_id, idx, type, title, summary, target, payload_json, allow_json,
-  report_kind, report_sha256, answer_json`
+  report_kind, report_sha256, answer_json, used_at`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
@@ -60,10 +60,10 @@ func scanRequest(rs rowScanner) (Request, error) {
 
 func scanForm(rs rowScanner) (string, Form, error) {
 	var id, payload, allow string
-	var answer sql.NullString
+	var answer, usedAt sql.NullString
 	var f Form
 	if err := rs.Scan(&id, &f.Idx, &f.Type, &f.Title, &f.Summary, &f.Target, &payload, &allow,
-		&f.ReportKind, &f.ReportSHA256, &answer); err != nil {
+		&f.ReportKind, &f.ReportSHA256, &answer, &usedAt); err != nil {
 		return "", Form{}, err
 	}
 	if err := json.Unmarshal([]byte(payload), &f.Payload); err != nil {
@@ -77,6 +77,10 @@ func scanForm(rs rowScanner) (string, Form, error) {
 		if err := json.Unmarshal([]byte(answer.String), f.Answer); err != nil {
 			return "", Form{}, fmt.Errorf("request %s form %d answer: %w", id, f.Idx, err)
 		}
+	}
+	var err error
+	if f.UsedAt, err = parseOptTime(usedAt); err != nil {
+		return "", Form{}, fmt.Errorf("request %s form %d used_at: %w", id, f.Idx, err)
 	}
 	return id, f, nil
 }

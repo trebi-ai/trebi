@@ -115,6 +115,8 @@ const (
 	SourceChain = "chain"
 	// SourceSecret marks a secret request or a secret approval.
 	SourceSecret = "secret"
+	// SourceOperation marks the approval of an operation call of a run.
+	SourceOperation = "operation"
 )
 
 // Decider gets the decision of a request that the daemon raised.
@@ -270,11 +272,106 @@ func (s *Service) Answer(ctx context.Context, id string, in AnswerIn, ifRevision
 	if r.refusesSubmit(in.Forms) {
 		return Request{}, invalid("decision", "answer a secret request in Settings or with PUT /v1/secrets/{name}")
 	}
+	if r.approvesSend(in) {
+		return Request{}, ErrPersonOnly
+	}
 	if r, err = s.close(ctx, r, StatusAnswered, &Answered{By: in.By, Via: in.Via, At: s.now()}, in.Forms); err != nil {
 		return r, err
 	}
 	s.afterClose(ctx, r)
 	return r, nil
+}
+
+// approvesSend reports whether in approves a form that sends to people, and
+// the answer does not come from the person on a Trebi screen. The assistant
+// and a mail reply cannot approve such a form.
+func (r Request) approvesSend(in AnswerIn) bool {
+	if r.Source != SourceOperation || (in.By != ByAssistant && in.Via != ViaEmail && !strings.HasPrefix(in.By, "email:")) {
+		return false
+	}
+	approved := map[int]bool{}
+	for _, a := range in.Forms {
+		approved[a.Idx] = a.Decision == DecisionApprove
+	}
+	for _, f := range r.Forms {
+		if op := f.Payload.Operation; op != nil && op.Sends && approved[f.Idx] {
+			return true
+		}
+	}
+	return false
+}
+
+// errApprovalGone reports that another call spent the approval form, or
+// that its request changed, between the read and the write.
+var errApprovalGone = errors.New("approval form is used")
+
+// UseApproval spends one approval of the run for target. It returns true
+// once for each approved form of source operation with that target: the
+// call that takes it sets used_at on the form and adds 1 to the revision
+// of the request, so the UI shows that the approval is gone.
+func (s *Service) UseApproval(ctx context.Context, runID, target string) (bool, error) {
+	id, idx, err := s.approvalForm(ctx, runID, target)
+	if err != nil || id == "" {
+		return false, err
+	}
+	r, err := s.Get(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	next := r
+	next.Revision, next.UpdatedAt = r.Revision+1, s.now()
+	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE request_forms SET used_at=? WHERE request_id=? AND idx=? AND used_at IS NULL`,
+			fmtTime(next.UpdatedAt), id, idx)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return errApprovalGone
+		}
+		res, err = tx.ExecContext(ctx, `UPDATE requests SET updated_at=?, revision=? WHERE id=? AND revision=?`,
+			fmtTime(next.UpdatedAt), next.Revision, id, r.Revision)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return errApprovalGone
+		}
+		return nil
+	}, next.event("request.updated", "updated"))
+	if errors.Is(err, errApprovalGone) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	s.log.Info("request.approval_used", "request_id", id, "run_id", runID, "target", target, "form", idx)
+	return true, nil
+}
+
+// approvalForm is the first approved and unused form of the run for target,
+// in request and idx order. id is "" when the run has none.
+func (s *Service) approvalForm(ctx context.Context, runID, target string) (id string, idx int, err error) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT rf.request_id, rf.idx, rf.answer_json
+		FROM request_forms rf JOIN requests r ON r.id = rf.request_id
+		WHERE r.run_id=? AND r.source=? AND r.status=? AND rf.target=? AND rf.used_at IS NULL
+		ORDER BY rf.request_id, rf.idx`, runID, SourceOperation, string(StatusAnswered), target)
+	if err != nil {
+		return "", 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rid, answer string
+		var n int
+		if err := rows.Scan(&rid, &n, &answer); err != nil {
+			return "", 0, err
+		}
+		var a FormAnswer
+		if json.Unmarshal([]byte(answer), &a) == nil && a.Decision == DecisionApprove {
+			return rid, n, nil
+		}
+	}
+	return "", 0, rows.Err()
 }
 
 // Dismiss closes a request with no answer. The run does not continue.

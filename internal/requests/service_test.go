@@ -459,6 +459,162 @@ func TestPromptHintFollowsPlan(t *testing.T) {
 // confirm is one confirm form.
 func confirm(title string) FormOpts { return FormOpts{Type: TypeConfirm, Title: title} }
 
+// approvalForm is one form that approves a call of an operation. sends is
+// true when the call messages people.
+func approvalForm(target string, sends bool) FormOpts {
+	return FormOpts{Type: TypeConfirm, Title: "Send a reply from Gmail?", Target: target,
+		Payload: Payload{Operation: &Call{Connection: "gmail", Operation: "reply_send", Sends: sends}},
+		Allow:   []Decision{DecisionApprove, DecisionReject}}
+}
+
+// askOperation opens an approval request of source operation for the run.
+func (h *harness) askOperation(t *testing.T, runID string, forms ...FormOpts) Request {
+	t.Helper()
+	r, err := h.svc.CreateSystem(context.Background(), runID, CreateOpts{Source: SourceOperation, Title: forms[0].Title, Forms: forms})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// answer closes r with one decision for each form, given by by through via.
+func (h *harness) answer(t *testing.T, r Request, d Decision, by, via string) (Request, error) {
+	t.Helper()
+	in := AnswerIn{By: by, Via: via}
+	for _, f := range r.Forms {
+		in.Forms = append(in.Forms, FormAnswerIn{Idx: f.Idx, FormAnswer: FormAnswer{Decision: d}})
+	}
+	return h.svc.Answer(context.Background(), r.ID, in, 0)
+}
+
+// approvalTarget is the target of one call in the tests of the approvals.
+const approvalTarget = "operation:conn-1/reply_send/0123456789abcdef0123456789abcdef"
+
+// TestUseApprovalOnlyOperationSource proves that only a form of source
+// operation spends an approval. A form that a run made gives nothing, also
+// an old one with an operation target.
+func TestUseApprovalOnlyOperationSource(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	actor := h.run(t, "RUN1")
+	run := h.create(t, actor, CreateOpts{Forms: []FormOpts{{Type: TypeConfirm, Title: "x", Target: "call/1"}}})
+	if _, err := h.st.DB().Exec(`UPDATE request_forms SET target=? WHERE request_id=? AND idx=0`, approvalTarget, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.approve(t, run.ID)
+	for _, target := range []string{"call/1", approvalTarget} {
+		if ok, err := h.svc.UseApproval(ctx, "RUN1", target); err != nil || ok {
+			t.Fatalf("a form of a run with target %s: used %v %v", target, ok, err)
+		}
+	}
+	r := h.askOperation(t, "RUN1", approvalForm(approvalTarget, true))
+	if ok, err := h.svc.UseApproval(ctx, "RUN1", approvalTarget); err != nil || ok {
+		t.Fatalf("a form that waits: used %v %v", ok, err)
+	}
+	h.approve(t, r.ID)
+	if ok, err := h.svc.UseApproval(ctx, "RUN1", approvalTarget); err != nil || !ok {
+		t.Fatalf("an approved form of source operation: used %v %v", ok, err)
+	}
+}
+
+// TestUseApprovalOnce proves that one approval allows one call: the form
+// gets used_at, the revision goes up by 1, and one frame goes out.
+func TestUseApprovalOnce(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	h.run(t, "RUN1")
+	r := h.askOperation(t, "RUN1", approvalForm(approvalTarget, false))
+	answered := h.approve(t, r.ID)
+	before := h.topics(t, "request.updated")
+	if ok, err := h.svc.UseApproval(ctx, "RUN1", approvalTarget); err != nil || !ok {
+		t.Fatalf("first use: %v %v", ok, err)
+	}
+	got := h.get(t, r.ID)
+	if got.Forms[0].UsedAt == nil || !got.Forms[0].UsedAt.Equal(h.clock.now()) || got.Revision != answered.Revision+1 ||
+		got.Status != StatusAnswered || got.Forms[0].Answer.Decision != DecisionApprove {
+		t.Fatalf("after the use: revision %d (answered %d), form %+v", got.Revision, answered.Revision, got.Forms[0])
+	}
+	if n := h.topics(t, "request.updated"); n != before+1 {
+		t.Fatalf("request.updated frames %d, want %d", n, before+1)
+	}
+	for _, run := range []string{"RUN1", "RUN2"} {
+		if ok, err := h.svc.UseApproval(ctx, run, approvalTarget); err != nil || ok {
+			t.Fatalf("second use by %s: %v %v", run, ok, err)
+		}
+	}
+	if got := h.get(t, r.ID); got.Revision != answered.Revision+1 || h.topics(t, "request.updated") != before+1 {
+		t.Fatalf("a second use changed the request: revision %d", got.Revision)
+	}
+}
+
+// TestUseApprovalNeedsApprove proves that a form with another answer gives
+// no approval.
+func TestUseApprovalNeedsApprove(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	ctx := context.Background()
+	h.run(t, "RUN1")
+	r := h.askOperation(t, "RUN1", approvalForm(approvalTarget, true))
+	if _, err := h.answer(t, r, DecisionReject, ByUser, ViaUI); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := h.svc.UseApproval(ctx, "RUN1", approvalTarget); err != nil || ok {
+		t.Fatalf("a rejected form: used %v %v", ok, err)
+	}
+	dismissed := h.askOperation(t, "RUN1", approvalForm(approvalTarget, true))
+	if _, err := h.svc.Dismiss(ctx, dismissed.ID, ByUser); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := h.svc.UseApproval(ctx, "RUN1", approvalTarget); err != nil || ok {
+		t.Fatalf("a dismissed form: used %v %v", ok, err)
+	}
+}
+
+// TestAnswerPersonOnlyForSends proves that only the person approves a call
+// that sends to people. The assistant and a mail reply can reject it, and
+// they approve a call that sends to nobody.
+func TestAnswerPersonOnlyForSends(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		sends   bool
+		by      string
+		via     string
+		d       Decision
+		refused bool
+	}{
+		{"the assistant approves a send", true, ByAssistant, ViaAsst, DecisionApprove, true},
+		{"a mail reply approves a send", true, "email:x@y.com", "", DecisionApprove, true},
+		{"by mail approves a send", true, ByUser, ViaEmail, DecisionApprove, true},
+		{"the assistant rejects a send", true, ByAssistant, ViaAsst, DecisionReject, false},
+		{"a mail reply rejects a send", true, "email:x@y.com", ViaEmail, DecisionReject, false},
+		{"the person approves a send in the UI", true, ByUser, ViaUI, DecisionApprove, false},
+		{"the person approves a send with the CLI", true, ByUser, ViaCLI, DecisionApprove, false},
+		{"the assistant approves another call", false, ByAssistant, ViaAsst, DecisionApprove, false},
+		{"a mail reply approves another call", false, "email:x@y.com", ViaEmail, DecisionApprove, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.run(t, "RUN1")
+			r := h.askOperation(t, "RUN1", approvalForm(approvalTarget, c.sends))
+			_, err := h.answer(t, r, c.d, c.by, c.via)
+			got := h.get(t, r.ID)
+			if c.refused {
+				if !errors.Is(err, ErrPersonOnly) || got.Status != StatusPending || got.Forms[0].Answer != nil || got.Revision != r.Revision {
+					t.Fatalf("refused: err %v, request %+v", err, got)
+				}
+				return
+			}
+			if err != nil || got.Status != StatusAnswered || got.Forms[0].Answer.Decision != c.d {
+				t.Fatalf("allowed: err %v, request %+v form %+v", err, got, got.Forms[0])
+			}
+		})
+	}
+}
+
 // approveAll answers each form of r with approve.
 func approveAll(r Request) AnswerIn {
 	in := AnswerIn{By: ByUser, Via: ViaUI}

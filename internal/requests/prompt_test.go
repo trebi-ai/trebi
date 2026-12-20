@@ -181,6 +181,29 @@ func TestPromptTruncates(t *testing.T) {
 	}
 }
 
+// TestPromptOperationApproval pins the decision lines of an operation
+// approval.
+func TestPromptOperationApproval(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		d    Decision
+		want string
+	}{
+		{DecisionApprove, "The person allowed this one call. Call the operation again with exactly the same input. The approval allows one call only."},
+		{DecisionReject, "The person did not allow the call. Do not call it again. Tell the user what you need."},
+		{DecisionExpired, "Nothing is approved. The person did not answer in time."},
+	}
+	for _, c := range cases {
+		if got := instruction(TypeConfirm, c.d, SourceOperation); got != c.want {
+			t.Errorf("%s: %q, want %q", c.d, got, c.want)
+		}
+	}
+	// A request of another source keeps its lines.
+	if got := instruction(TypeConfirm, DecisionApprove, ""); got != "Do the action as proposed." {
+		t.Errorf("a run request: %q", got)
+	}
+}
+
 func promptReq(id string, t Type, title string, p Payload, a *promptAnswer) Request {
 	r := Request{ID: id, RunID: "RUN1", Title: title, Status: StatusAnswered, Forms: []Form{{Type: t, Title: title, Payload: p}}}
 	if a == nil || a.Decision == DecisionExpired {
