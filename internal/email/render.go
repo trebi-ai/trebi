@@ -622,7 +622,7 @@ func (r *Renderer) card(s styler, body []byte) (string, bool) {
 	b.WriteString(`<td style="padding:12px 16px;vertical-align:top">`)
 	b.WriteString(s.cardHead(m, facts))
 	if text != "" {
-		frag, err := r.fragment(s, text)
+		frag, err := r.fragment(s, r.html, text)
 		if err != nil {
 			return "", false
 		}
@@ -694,12 +694,19 @@ func cardFacts(v any) []string {
 	return facts
 }
 
+// Fragment renders Markdown as an HTML fragment: the inline styles of the
+// house theme, each line break kept, and no page frame. A reply that sits
+// on top of a quoted thread takes it as its body.
+func (r *Renderer) Fragment(src string) (string, error) {
+	return r.fragment(newStyler(DefaultTheme()), r.hard, src)
+}
+
 // fragment renders a short Markdown text, such as the body of a card, with
-// the inline styles of s and no frame.
-func (r *Renderer) fragment(s styler, src string) (string, error) {
+// the inline styles of s, the renderer hr, and no frame.
+func (r *Renderer) fragment(s styler, hr html.Renderer, src string) (string, error) {
 	source := []byte(src)
 	var body bytes.Buffer
-	if err := r.html.Render(&body, source, r.parser.Parse(source)); err != nil {
+	if err := hr.Render(&body, source, r.parser.Parse(source)); err != nil {
 		return "", fmt.Errorf("render markdown: %w", err)
 	}
 	nodes, err := xhtml.ParseFragment(&body, &xhtml.Node{Type: xhtml.ElementNode, Data: "div", DataAtom: atom.Div})

@@ -362,6 +362,46 @@ func TestRendererElementBlocks(t *testing.T) {
 	}
 }
 
+// TestRendererFragment proves that Fragment gives an HTML fragment with
+// the inline house style, each line break, and no page frame. The body of
+// a card keeps its own renderer, with no hard line break.
+func TestRendererFragment(t *testing.T) {
+	t.Parallel()
+	r := NewRenderer()
+	got, err := r.Fragment("Hi Scott,\n\nTwo things cause **this** error.\nLine two. [Open](https://example.com)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{
+		`<p style="margin:0 0 16px;font-size:16px;line-height:24px;margin-top:0;">Hi Scott,</p>`,
+		"Two things cause <strong>this</strong> error.<br/>\nLine two. ",
+		`<a href="https://example.com" style="color:#2563eb;text-decoration:underline;">Open</a>`,
+	} {
+		if !strings.Contains(got, w) {
+			t.Errorf("missing %q in:\n%s", w, got)
+		}
+	}
+	for _, n := range []string{"<html", "<body", "<!DOCTYPE", "max-width:600px"} {
+		if strings.Contains(got, n) {
+			t.Errorf("unexpected %q", n)
+		}
+	}
+	// Raw HTML stays out, as in a mail.
+	if raw, err := r.Fragment("Hi <script>alert(1)</script> there."); err != nil || strings.Contains(raw, "<script>") {
+		t.Errorf("raw HTML: %q, %v", raw, err)
+	}
+	// The card body keeps the renderer of a mail: a soft break is no <br>.
+	card := "```t-card #c1\n" + `{"heading":"Reply","text":"Two things cause **this** error.\nLine two."}` + "\n```\n"
+	mail, err := r.Markdown(card, Page{Layout: LayoutReport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i := strings.Index(mail.HTML, `style="margin:6px 0 0;font-size:15px;line-height:22px"`); i < 0 ||
+		strings.Contains(mail.HTML[i:i+300], "<br") || !strings.Contains(mail.HTML[i:i+300], "error.\nLine two.") {
+		t.Errorf("the card body changed:\n%s", mail.HTML[i:])
+	}
+}
+
 func TestStaticBlock(t *testing.T) {
 	t.Parallel()
 	r := NewRenderer()
