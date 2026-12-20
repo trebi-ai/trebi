@@ -276,9 +276,11 @@ func TestJobContinuePrompt(t *testing.T) {
 		"Messages in this conversation so far:\nann: the deploy\nyou: on it\n\n" +
 		"Earlier messages: connection chat, room r1. Read more with the history command of the connector.\n\n" +
 		"New message in this conversation from bob:\n\nthanks"
-	// Append mode adds no tool hint.
-	if got := string(b); got != want {
-		t.Fatalf("prompt =\n%s\nwant\n%s", b, want)
+	// Append mode adds no tool hint. Each run lists the built-in skill trebi-apps.
+	skills := "\n\nSkills for this run. Read SKILL.md in the folder before you use one. When a skill of the same name is also installed elsewhere, use the copy here:\n" +
+		"- trebi-apps (global skill, " + filepath.Join(dir, "skills", "trebi-apps") + "): "
+	if got := string(b); !strings.HasPrefix(got, want) || !strings.HasPrefix(got[len(want):], skills) {
+		t.Fatalf("prompt =\n%s\nwant\n%s…%s", b, want, skills)
 	}
 }
 
