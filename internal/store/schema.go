@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 118
+const SchemaVersion = 119
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -596,6 +596,23 @@ func migrations() []string {
 		`DELETE FROM inbox_items WHERE alert_kind = 'tools_found';
 		DELETE FROM system_flags WHERE key = 'toolbed.seeded';
 		ALTER TABLE skill_index DROP COLUMN used_30d;`,
+		// 119: the order of a person moves an item down its steps. A row of inbox_people keeps the step that waits, the time of that step, and its state: open, seen, daily, or done. daily_sent keeps the daily email of one person and one day. An Inbox item keeps the signals that make it urgent. A request says whether it is about money and whether the agent marks it urgent.
+		`ALTER TABLE inbox_people ADD COLUMN step INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE inbox_people ADD COLUMN next_at TEXT;
+		ALTER TABLE inbox_people ADD COLUMN state TEXT NOT NULL DEFAULT 'open';
+		ALTER TABLE inbox_people ADD COLUMN seen_at TEXT;
+		ALTER TABLE inbox_people ADD COLUMN seen_via TEXT;
+		CREATE INDEX inbox_people_due ON inbox_people (state, next_at);
+		CREATE TABLE daily_sent (
+			workspace_id TEXT NOT NULL,
+			person       TEXT NOT NULL,
+			day          TEXT NOT NULL,
+			sent_at      TEXT NOT NULL,
+			PRIMARY KEY (workspace_id, person, day)
+		);
+		ALTER TABLE inbox_items ADD COLUMN signals TEXT NOT NULL DEFAULT '{}';
+		ALTER TABLE requests ADD COLUMN payment INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE requests ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0;`,
 	}
 }
 

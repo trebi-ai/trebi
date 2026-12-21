@@ -163,6 +163,8 @@ func TestMoveKeepsInboxPeople(t *testing.T) {
 		`INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at) VALUES ('inb_1', 'w1', 'Emma', 'member', 't')`,
 		`INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at) VALUES ('inb_2', 'w2', 'Greta', 'admin', 't')`,
 		`INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at) VALUES ('inb_g', '', 'Fritz', 'admin', 't')`,
+		`INSERT INTO daily_sent (workspace_id, person, day, sent_at) VALUES ('w1', 'Fritz', '2026-12-20', 't')`,
+		`INSERT INTO daily_sent (workspace_id, person, day, sent_at) VALUES ('w2', 'Greta', '2026-12-20', 't')`,
 	} {
 		if _, err := src.DB().Exec(q); err != nil {
 			t.Fatal(err)
@@ -173,6 +175,9 @@ func TestMoveKeepsInboxPeople(t *testing.T) {
 	}
 	if n := copyTable(t, src, dst, "inbox_people", "w1"); n != 2 {
 		t.Fatalf("moved %d people rows, want 2", n)
+	}
+	if n := copyTable(t, src, dst, "daily_sent", "w1"); n != 1 {
+		t.Fatalf("moved %d daily emails, want 1", n)
 	}
 	var people string
 	if err := dst.DB().QueryRow(`SELECT group_concat(person) FROM inbox_people WHERE inbox_id = 'inb_1'`).Scan(&people); err != nil ||
@@ -187,6 +192,9 @@ func TestMoveKeepsInboxPeople(t *testing.T) {
 	}
 	if err := dst.DB().QueryRow(`SELECT COUNT(*) FROM inbox_people`).Scan(&n); err != nil || n != 2 {
 		t.Errorf("the target holds %d people rows (err %v), want 2", n, err)
+	}
+	if err := dst.DB().QueryRow(`SELECT COUNT(*) FROM daily_sent`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("the target holds %d daily emails (err %v), want 1", n, err)
 	}
 }
 

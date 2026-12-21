@@ -1709,3 +1709,117 @@ func TestMigration118(t *testing.T) {
 		t.Fatalf("insert a skill with no used_30d: %v", err)
 	}
 }
+
+// TestMigration119 proves the order of a person: the rail columns of the
+// people of an item with their defaults, the index on the state and the
+// time of the step, the table of the daily email, the signals of an item,
+// and the two flags of a request.
+func TestMigration119(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "trebi.db")
+	d, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyStep(d, baseVersion, baseSchema()); err != nil {
+		t.Fatal(err)
+	}
+	for i, step := range migrations() {
+		if baseVersion+1+i >= 119 {
+			break
+		}
+		if err := applyStep(d, baseVersion+1+i, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.Exec(`INSERT INTO inbox_items (id, kind, title, alert_kind, revision, created_at, updated_at)
+		VALUES ('inb_old', 'approval', 'Old item', 'waiting', 1, 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at)
+		VALUES ('inb_old', 'ws_1', 'Fritz', 'admin', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO requests (id, run_id, workspace_id, job_id, kind, title, created_at, updated_at)
+		VALUES ('req_old', 'run_1', 'ws1', 'job_1', 'job', 'Reply to Scott Lee', 't', 't')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, name := range []string{"inbox_people_due", "daily_sent"} {
+		var n int
+		if err := s.DB().QueryRow(`SELECT count(*) FROM sqlite_master WHERE name = ?`, name).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s: %d (err %v)", name, n, err)
+		}
+	}
+	var cols string
+	if err := s.DB().QueryRow(`SELECT group_concat(name) FROM pragma_index_info('inbox_people_due')`).Scan(&cols); err != nil || cols != "state,next_at" {
+		t.Fatalf("inbox_people_due columns %q (err %v), want state,next_at", cols, err)
+	}
+	var step int
+	var state string
+	var nextAt, seenAt, seenVia sql.NullString
+	read := func(id string) {
+		t.Helper()
+		if err := s.DB().QueryRow(`SELECT step, state, next_at, seen_at, seen_via FROM inbox_people WHERE inbox_id = ?`, id).
+			Scan(&step, &state, &nextAt, &seenAt, &seenVia); err != nil {
+			t.Fatalf("row of %s: %v", id, err)
+		}
+	}
+	read("inb_old")
+	if step != 0 || state != "open" || nextAt.Valid || seenAt.Valid || seenVia.Valid {
+		t.Fatalf("a row from before the step: step %d state %q next_at %v seen_at %v seen_via %q", step, state, nextAt, seenAt, seenVia.String)
+	}
+	var signals string
+	if err := s.DB().QueryRow(`SELECT signals FROM inbox_items WHERE id = 'inb_old'`).Scan(&signals); err != nil || signals != "{}" {
+		t.Fatalf("signals of an old item: %q (err %v), want {}", signals, err)
+	}
+	var payment, urgent int
+	if err := s.DB().QueryRow(`SELECT payment, urgent FROM requests WHERE id = 'req_old'`).Scan(&payment, &urgent); err != nil || payment != 0 || urgent != 0 {
+		t.Fatalf("flags of an old request: payment %d urgent %d (err %v), want 0 and 0", payment, urgent, err)
+	}
+	if _, err := s.DB().Exec(`INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at, step, next_at, state, seen_at, seen_via)
+		VALUES ('inb_new', 'ws_1', 'Emma', 'member', 't', 1, '2026-12-20T12:00:00.000000000Z', 'seen', '2026-12-20T11:00:00.000000000Z', 'app')`); err != nil {
+		t.Fatalf("insert a row with the new columns: %v", err)
+	}
+	read("inb_new")
+	if step != 1 || state != "seen" || !nextAt.Valid || !seenAt.Valid || seenVia.String != "app" {
+		t.Fatalf("a new row: step %d state %q next_at %v seen_at %v seen_via %q", step, state, nextAt, seenAt, seenVia.String)
+	}
+	if _, err := s.DB().Exec(`UPDATE inbox_people SET state = 'done', seen_via = NULL WHERE inbox_id = 'inb_new'`); err != nil {
+		t.Fatal(err)
+	}
+	read("inb_new")
+	if state != "done" || seenVia.Valid {
+		t.Fatalf("the update: state %q seen_via %v, want done and NULL", state, seenVia)
+	}
+	if _, err := s.DB().Exec(`UPDATE inbox_items SET signals = '{"payment":true}' WHERE id = 'inb_old';
+		UPDATE requests SET payment = 1, urgent = 1 WHERE id = 'req_old'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DB().QueryRow(`SELECT signals FROM inbox_items WHERE id = 'inb_old'`).Scan(&signals); err != nil || signals != `{"payment":true}` {
+		t.Fatalf("signals: %q (err %v)", signals, err)
+	}
+	if err := s.DB().QueryRow(`SELECT payment, urgent FROM requests WHERE id = 'req_old'`).Scan(&payment, &urgent); err != nil || payment != 1 || urgent != 1 {
+		t.Fatalf("flags: payment %d urgent %d (err %v), want 1 and 1", payment, urgent, err)
+	}
+	const daily = `INSERT INTO daily_sent (workspace_id, person, day, sent_at) VALUES (?, ?, ?, '2026-12-20T11:00:00.000000000Z')`
+	if _, err := s.DB().Exec(daily, "ws_1", "Fritz", "2026-12-20"); err != nil {
+		t.Fatalf("insert a daily email: %v", err)
+	}
+	if _, err := s.DB().Exec(daily, "ws_1", "Fritz", "2026-12-21"); err != nil {
+		t.Fatalf("the next day of the same person: %v", err)
+	}
+	if _, err := s.DB().Exec(daily, "ws_1", "Fritz", "2026-12-20"); err == nil {
+		t.Fatal("the daily email of one person and one day twice: want a key error")
+	}
+}
