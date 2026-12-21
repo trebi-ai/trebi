@@ -36,7 +36,7 @@ func TestNotifyRouteKindFlag(t *testing.T) {
 	var query string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query = r.URL.RawQuery
-		_, _ = io.WriteString(w, `{"steps":[],"source":"global","recipients":["a@b.co"],"recipients_source":"workspace",`+
+		_, _ = io.WriteString(w, `{"steps":[],"source":"global",`+
 			`"kinds":[{"kind":"usage_warning","group":"usage","level":"inbox","source":"workspace"},{"kind":"run_failed","group":"failures","level":"message","source":"default"}],`+
 			`"level":"inbox","level_source":"workspace"}`)
 	}))
@@ -46,7 +46,7 @@ func TestNotifyRouteKindFlag(t *testing.T) {
 	if err != nil || !strings.Contains(query, "kind=usage_warning") {
 		t.Fatalf("route: %v %q\n%s", err, query, out)
 	}
-	for _, want := range []string{"Recipients: a@b.co (workspace)", "usage_warning", "Other kinds: message (default)", "Level: inbox (set on workspace)"} {
+	for _, want := range []string{"no steps: each person gets the item", "usage_warning", "Other kinds: message (default)", "Level: inbox (set on workspace)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}

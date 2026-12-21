@@ -1505,7 +1505,7 @@ func pathKeyDescriptions() map[string]string {
 		"apps.network":                  "Put the app address on the private network through Tailscale: off or tailnet (default off)",
 		"apps.check_timeout":            "Time limit of one check of an app version on save, from its install to its tests (default 10m; needs a restart)",
 		"apps.ui_origins":               "Origins of a UI that another server serves, such as http://localhost:5173 for a development server: each may show an app page in a frame (default none; needs a restart)",
-		"notify.route":                  `Global alert route as JSON, e.g. [{"via":"whatsapp","to":"+1555"},{"via":"email","to":"recipients"}]`,
+		"notify.route":                  `Copies of each alert to explicit addresses and rooms, as JSON, e.g. [{"via":"whatsapp","to":"+1555"},{"via":"email","to":"ops@acme.com"}]. Each person also gets the item on the channels of their own order`,
 		"notify.alerts":                 `What Trebi tells you about, as JSON: {on, inbox, off} lists of groups or alert kinds. on sends a message, inbox shows only in the inbox, off shows nothing`,
 		"notify.waiting_after":          "Escalate waiting tasks through the notify route (default 5m; off/0 disables)",
 		"defaults.workspace":            "System sender workspace (id or name) for alerts with no workspace",

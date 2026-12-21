@@ -70,7 +70,6 @@ func runNotifyRoute(_ context.Context, c *cli.Command) error {
 	}
 	w := outWriter(c)
 	fmt.Fprintf(w, "Source:  %s\n", dash(mapStr(body, "source")))
-	fmt.Fprintf(w, "Recipients: %s (%s)\n", dash(joinAny(body["recipients"])), mapStr(body, "recipients_source"))
 	tbl := newTable(w, []string{"Step", "Via", "To", "Targets", "Problem"})
 	steps, _ := body["steps"].([]any)
 	for i, s := range steps {
@@ -79,7 +78,7 @@ func runNotifyRoute(_ context.Context, c *cli.Command) error {
 	}
 	renderTable(tbl)
 	if len(steps) == 0 {
-		fmt.Fprintln(w, "no steps: alerts stay in the inbox")
+		fmt.Fprintln(w, "no steps: each person gets the item on the channels of their own order")
 	}
 	kinds := newTable(w, []string{"Kind", "Level", "Source"})
 	list, _ := body["kinds"].([]any)
