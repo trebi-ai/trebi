@@ -155,6 +155,17 @@ func (t *Tailnet) Recent(ctx context.Context, listenAddr string) TailnetStatus {
 	return st
 }
 
+// Host is the DNS name of this node on its tailnet, as the node last said it
+// for the app address at listenAddr. The first call reads the node and waits
+// for it. It is empty when the node does not say its name, or when this
+// machine has no program of Tailscale.
+func (t *Tailnet) Host(ctx context.Context, listenAddr string) string {
+	// A refresh must outlive the request that asks for the name.
+	st := t.Recent(context.WithoutCancel(ctx), listenAddr)
+	name, _ := strings.CutPrefix(st.URL, "https://")
+	return strings.TrimSuffix(name, tailnetMount+"/")
+}
+
 // Warm reads the node in the background when no answer of it is here, so that
 // the first reader of Recent does not wait for the node.
 func (t *Tailnet) Warm(ctx context.Context, listenAddr string) {

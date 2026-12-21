@@ -43,8 +43,11 @@ exit "${code:-0}"
 // nodeStatus is the answer of `status --json` for a node that runs.
 const nodeStatus = `{"BackendState":"Running","Self":{"HostName":"mini","DNSName":"mini.tail1234.ts.net."},"Peer":{}}`
 
+// nodeName is the DNS name of the node of the fake, as the host of a request that the rule sends.
+const nodeName = "mini.tail1234.ts.net"
+
 // networkAddress is the address of the apps on the node of the fake.
-const networkAddress = "https://mini.tail1234.ts.net/apps/"
+const networkAddress = "https://" + nodeName + "/apps/"
 
 func TestTailnetServeArgs(t *testing.T) {
 	f := newFakeTailscale(t)
@@ -291,6 +294,48 @@ func TestTailnetRecent(t *testing.T) {
 	f.answer(t, "serve.json", serveStatus("127.0.0.1:7444"))
 	if got := tn.Recent(ctx, addr); got != after || len(f.calls(t)) != calls {
 		t.Errorf("the answer after the serve is young: %+v, %d calls", got, len(f.calls(t)))
+	}
+}
+
+// TestTailnetHost proves that Host gives the name of the node as the node last said it: a young answer asks the node no more, and a refresh outlives the context of the caller. A node with no Self and a machine with no program give no name.
+func TestTailnetHost(t *testing.T) {
+	f := newFakeTailscale(t)
+	tn := NewTailnet(f.dir)
+	const addr = "127.0.0.1:7435"
+	ctx := context.Background()
+	f.answer(t, "node.json", nodeStatus)
+	if got := tn.Host(ctx, addr); got != nodeName {
+		t.Fatalf("the first call reads the node: %q, want %q", got, nodeName)
+	}
+	// A young answer asks the node no more.
+	calls := len(f.calls(t))
+	if got := tn.Host(ctx, addr); got != nodeName || len(f.calls(t)) != calls {
+		t.Errorf("a young answer: %q, %d calls, want %q and %d calls", got, len(f.calls(t)), nodeName, calls)
+	}
+	// An old answer comes at once. One refresh then reads the new name, and it outlives the context of the caller.
+	f.answer(t, "node.json", `{"BackendState":"Running","Self":{"DNSName":"other.tail9999.ts.net."}}`)
+	reqCtx, cancel := context.WithCancel(ctx)
+	tn.mu.Lock()
+	tn.last.at = time.Now().Add(-time.Minute)
+	tn.mu.Unlock()
+	if got := tn.Host(reqCtx, addr); got != nodeName {
+		t.Errorf("an old answer comes at once: %q, want %q", got, nodeName)
+	}
+	cancel()
+	waittest.Until(t, "the refresh to keep the new name", func() bool {
+		tn.mu.Lock()
+		defer tn.mu.Unlock()
+		return tn.last.name == "other.tail9999.ts.net"
+	})
+
+	// A node that does not say its name gives none.
+	f.answer(t, "node.json", `{"BackendState":"Stopped"}`)
+	if got := NewTailnet(f.dir).Host(ctx, addr); got != "" {
+		t.Errorf("a node with no Self: %q, want no name", got)
+	}
+	// A machine with no program gives none.
+	if got := NewTailnet(t.TempDir()).Host(ctx, addr); got != "" {
+		t.Errorf("no program: %q, want no name", got)
 	}
 }
 

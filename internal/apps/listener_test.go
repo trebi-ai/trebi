@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -167,6 +168,7 @@ func TestListenerReactEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := NewListener(s.apps, s.art, ListenerOptions{Elements: lib})
+	l.addr = config.DefaultAppsListen // the address answers its own names only
 
 	w := serve(l, http.MethodGet, "/apps/dash/", nil)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"/_t/react@1/boot.js"`) || !strings.Contains(w.Body.String(), `"./__build/app.js"`) ||
@@ -285,6 +287,7 @@ func TestListenerProxyPathAndHeaders(t *testing.T) {
 	l.SetBackends(f)
 	front := httptest.NewServer(l)
 	t.Cleanup(front.Close)
+	l.addr = front.Listener.Addr().String() // a request of the test carries the address of the front as its host
 
 	req, err := http.NewRequest(http.MethodPost, front.URL+"/apps/designs/api/x?q=1", strings.NewReader("payload"))
 	if err != nil {
@@ -368,6 +371,7 @@ func TestListenerReleaseOnce(t *testing.T) {
 	l, _, _ := newListener(t, ListenerOptions{})
 	front := httptest.NewServer(l)
 	t.Cleanup(front.Close)
+	l.addr = front.Listener.Addr().String() // a request of the test carries the address of the front as its host
 
 	// A normal answer.
 	backend := newFakeBackend(t, http.StatusOK)
@@ -466,6 +470,7 @@ func TestListenerWebSocket(t *testing.T) {
 	l.SetBackends(f)
 	front := httptest.NewServer(l)
 	t.Cleanup(front.Close)
+	l.addr = front.Listener.Addr().String() // a request of the test carries the address of the front as its host
 
 	dialer := websocket.Dialer{HandshakeTimeout: waittest.D(waittest.Default)}
 	target := "ws://" + front.Listener.Addr().String() + "/apps/designs/api/ws"
@@ -506,8 +511,102 @@ func TestListenerWebSocket(t *testing.T) {
 	})
 }
 
+// TestListenerWebSocketOrigin proves that a live connection must come from a page of this address: an upgrade with another origin fails with 403 and reaches no service. An upgrade with the origin of this address opens, and one with no origin opens too, as a program on this machine sends it. The service of the test accepts each origin: the refusal is the work of the listener alone.
+func TestListenerWebSocketOrigin(t *testing.T) {
+	l, _, _ := newListener(t, ListenerOptions{})
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	seen := make(chan struct{}, 4)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case seen <- struct{}{}:
+		default:
+		}
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		for {
+			kind, msg, err := c.ReadMessage()
+			if err != nil {
+				return
+			}
+			if err := c.WriteMessage(kind, msg); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(backend.Close)
+	f := &fakeBackends{addr: backend.Listener.Addr().String()}
+	l.SetBackends(f)
+	front := httptest.NewServer(l)
+	t.Cleanup(front.Close)
+	l.addr = front.Listener.Addr().String() // a request of the test carries the address of the front as its host
+	target := "ws://" + l.addr + "/apps/designs/api/ws"
+	// dial opens a live connection with the origin, or with none, as a program on this machine sends it.
+	dialer := websocket.Dialer{HandshakeTimeout: waittest.D(waittest.Default)}
+	dial := func(origin string) (*websocket.Conn, *http.Response, error) {
+		header := http.Header{}
+		if origin != "" {
+			header.Set("Origin", origin)
+		}
+		return dialer.Dial(target, header)
+	}
+
+	// Another origin: the handshake fails, and the service gets no request.
+	conn, res, err := dial("http://evil.example")
+	if err == nil {
+		conn.Close()
+		t.Fatal("an upgrade from another origin opened")
+	}
+	if res == nil {
+		t.Fatalf("the handshake gave no answer: %v", err)
+	}
+	res.Body.Close()
+	if acquired, _ := f.counts(); res.StatusCode != http.StatusForbidden || acquired != 0 {
+		t.Errorf("an upgrade from another origin: %d, acquired %d, want 403 and 0", res.StatusCode, acquired)
+	}
+	select {
+	case <-seen:
+		t.Error("the service got the upgrade from another origin")
+	default:
+	}
+
+	// The origin of this address, and no origin (a program on this machine), open and echo.
+	for _, c := range []struct {
+		name, origin string
+	}{
+		{"the origin of this address", "http://" + l.addr},
+		{"no origin", ""},
+	} {
+		conn, res, err := dial(c.origin)
+		if err != nil {
+			if res != nil {
+				res.Body.Close()
+			}
+			t.Fatalf("%s: the upgrade: %v", c.name, err)
+		}
+		if err := conn.SetReadDeadline(time.Now().Add(waittest.D(waittest.Default))); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.WriteMessage(websocket.TextMessage, []byte("ping")); err != nil {
+			t.Fatal(err)
+		}
+		if _, msg, err := conn.ReadMessage(); err != nil || string(msg) != "ping" {
+			t.Errorf("%s: the answer of the service: %q %v", c.name, msg, err)
+		}
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if acquired, _ := f.counts(); acquired != 2 {
+		t.Errorf("acquired %d times, want 2", acquired)
+	}
+}
+
 func TestListenerBind(t *testing.T) {
 	l, _, _ := newListener(t, ListenerOptions{})
+	l.addr = "" // this test binds the address itself
 	if l.Addr() != "" {
 		t.Fatalf("before a bind the address is %q", l.Addr())
 	}
@@ -571,6 +670,7 @@ func TestUIOrigins(t *testing.T) {
 func TestListenerNetworkAppURL(t *testing.T) {
 	f := newFakeTailscale(t)
 	l, s, designs := newListener(t, ListenerOptions{Tailnet: NewTailnet(f.dir)})
+	l.addr = "" // this test binds the address itself
 	gallery := saveNetworkApp(t, s)
 
 	// With no bound address, ApplyNetwork changes nothing.
@@ -665,6 +765,176 @@ func TestListenerNetworkMark(t *testing.T) {
 	}
 }
 
+// TestListenerHostCheck proves the rule of the host: each path of the address answers its own host names only, with no case. The loopback names answer a request from this machine, the name of the node answers a marked request, and the library answers both. A refused request reaches no service and wakes none.
+func TestListenerHostCheck(t *testing.T) {
+	lib, err := elements.New(elements.FS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, s, designs := newListener(t, ListenerOptions{Elements: lib})
+	gallery := saveNetworkApp(t, s)
+	backend := newFakeBackend(t, http.StatusTeapot)
+	f := &fakeBackends{addr: backend.Listener.Addr().String()}
+	l.SetBackends(f)
+	l.SetBridge(&fakeBridge{status: http.StatusTeapot})
+	for _, a := range []App{designs, gallery} {
+		dir := filepath.Join(home.AppDataDir(a.ArtifactID), a.Name) // the served data folder has the name of the app
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "a.png"), []byte("png-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Each path of the address, with the status that it answers when the host is one of its names. side says whose names they are: machine is a request from this machine, network is a marked request, and both is the library, which has no mark.
+	paths := []struct {
+		kind, side, method, path string
+		pass                     int
+	}{
+		{"page", "machine", http.MethodGet, "/apps/designs/", http.StatusOK},
+		{"page", "network", http.MethodGet, "/_tailnet/apps/gallery/", http.StatusOK},
+		{"data file", "machine", http.MethodGet, "/apps/designs/designs/a.png", http.StatusOK},
+		{"data file", "network", http.MethodGet, "/_tailnet/apps/gallery/gallery/a.png", http.StatusOK},
+		{"service route", "machine", http.MethodGet, "/apps/designs/api/x", http.StatusTeapot},
+		{"service route", "network", http.MethodGet, "/_tailnet/apps/gallery/api/x", http.StatusTeapot},
+		{"bridge", "machine", http.MethodPost, "/apps/designs/" + bridgePath, http.StatusTeapot},
+		{"bridge", "network", http.MethodPost, "/_tailnet/apps/gallery/" + bridgePath, http.StatusTeapot},
+		{"library", "both", http.MethodGet, "/_t/react@1/boot.js", http.StatusOK},
+	}
+	// call sends one request with the host host. A call of the bridge names a person, so that it reaches the bridge from the network too.
+	call := func(method, target, host string) *httptest.ResponseRecorder {
+		header := http.Header{loginHeader: {"emma@example.com"}, "Host": {host}}
+		if strings.HasSuffix(target, bridgePath) {
+			return bridgeCall(l, method, target, "application/json", header)
+		}
+		return serve(l, method, target, header)
+	}
+	refused := func(w *httptest.ResponseRecorder) bool {
+		return w.Code == http.StatusForbidden && errorCode(w) == "forbidden"
+	}
+
+	routed := 0 // the requests that reached the service
+	for _, h := range []struct {
+		name, host string
+		machine    bool // a name of the address on this machine
+		network    bool // the name of the node
+	}{
+		{"the address", config.DefaultAppsListen, true, false},
+		{"localhost", "localhost:7435", true, false},
+		{"a name in capitals", "LOCALHOST:7435", true, false},
+		{"the node", nodeName, false, true},
+		{"the node with its port", nodeName + ":443", false, true},
+		{"another name", "attacker.example:7435", false, false},
+		{"another port", "127.0.0.1:9999", false, false},
+		{"no host", "", false, false},
+	} {
+		for _, p := range paths {
+			allowed := h.machine && p.side != "network" || h.network && p.side != "machine"
+			w := call(p.method, p.path, h.host)
+			switch {
+			case allowed && w.Code != p.pass:
+				t.Errorf("%s with the host of %s (%s): %d %q, want %d", p.kind, h.name, h.host, w.Code, w.Body.String(), p.pass)
+			case !allowed && !refused(w):
+				t.Errorf("%s with the host of %s (%q): %d %q, want 403 forbidden", p.kind, h.name, h.host, w.Code, w.Body.String())
+			}
+			if allowed && p.kind == "service route" {
+				routed++
+			}
+		}
+	}
+
+	// A listener that did not bind answers nothing, also not a request with a name of the address.
+	l.addr = ""
+	for _, p := range paths {
+		for _, host := range []string{config.DefaultAppsListen, nodeName} {
+			if w := call(p.method, p.path, host); !refused(w) {
+				t.Errorf("%s with no bound address and the host %q: %d %q, want 403 forbidden", p.kind, host, w.Code, w.Body.String())
+			}
+		}
+	}
+	// Each refused request reached no service and woke none.
+	if seen := backend.requests(); len(seen) != routed {
+		t.Errorf("the service got %d requests, want %d", len(seen), routed)
+	}
+	if acquired, released := f.counts(); acquired != routed || released != routed {
+		t.Errorf("Acquire ran %d times and release %d times, want %d", acquired, released, routed)
+	}
+
+	// A node that does not say its name makes a marked request fail. A request from this machine needs no node.
+	nameless := newFakeTailscale(t)
+	nameless.answer(t, "node.json", `{"BackendState":"Stopped"}`)
+	mute, _, _ := newListener(t, ListenerOptions{Tailnet: NewTailnet(nameless.dir)})
+	for _, p := range []string{"/_tailnet/apps/gallery/", "/_t/react@1/boot.js"} {
+		if w := serve(mute, http.MethodGet, p, http.Header{"Host": {nodeName}}); !refused(w) {
+			t.Errorf("a node with no name: GET %s: %d %q, want 403 forbidden", p, w.Code, w.Body.String())
+		}
+	}
+	if w := serve(mute, http.MethodGet, "/apps/designs/", nil); w.Code != http.StatusOK {
+		t.Errorf("a node with no name, a request from this machine: %d %q", w.Code, w.Body.String())
+	}
+}
+
+// TestListenerRefusedLog proves the line of the log of a refusal: apps.request_refused with the reason, the host, the origin, the site, and the path.
+func TestListenerRefusedLog(t *testing.T) {
+	l, _, _ := newListener(t, ListenerOptions{})
+	var log bytes.Buffer
+	l.log = slog.New(slog.NewTextHandler(&log, nil))
+	serve(l, http.MethodGet, "/apps/designs/", http.Header{"Host": {"attacker.example:7435"}, "Origin": {"http://evil.example"}})
+	bridgeCall(l, http.MethodPost, "/apps/designs/"+bridgePath, "application/json", http.Header{"Origin": {"http://evil.example"}, "Sec-Fetch-Site": {"cross-site"}})
+	for _, want := range []string{
+		`msg=apps.request_refused reason=host host=attacker.example:7435 origin=http://evil.example sec_fetch_site="" path=/apps/designs/`,
+		"msg=apps.request_refused reason=origin host=" + config.DefaultAppsListen + " origin=http://evil.example sec_fetch_site=cross-site path=/apps/designs/" + bridgePath,
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("the log has no %q:\n%s", want, log.String())
+		}
+	}
+}
+
+// TestListenerServiceOrigin proves the rule of the origin on a service route: a change must come from a page of this address or from a program that sends no origin. A plain GET needs no origin. A refused request wakes no service.
+func TestListenerServiceOrigin(t *testing.T) {
+	l, s, _ := newListener(t, ListenerOptions{})
+	saveNetworkApp(t, s)
+	backend := newFakeBackend(t, http.StatusCreated)
+	f := &fakeBackends{addr: backend.Listener.Addr().String()}
+	l.SetBackends(f)
+	const (
+		local  = "/apps/designs/api/items"
+		marked = "/_tailnet/apps/gallery/api/items"
+	)
+	for _, c := range []struct {
+		name, method, target string
+		header               http.Header
+		refused              bool
+	}{
+		{"a program with no headers", http.MethodPost, local, nil, false},
+		{"the same origin", http.MethodPost, local, http.Header{"Sec-Fetch-Site": {"same-origin"}}, false},
+		{"a page that a person opened", http.MethodPost, local, http.Header{"Sec-Fetch-Site": {"none"}}, false},
+		{"the origin of the address", http.MethodPost, local, http.Header{"Origin": {"http://" + config.DefaultAppsListen}}, false},
+		{"the origin of localhost", http.MethodPost, local, http.Header{"Origin": {"http://localhost:7435"}}, false},
+		{"the origin of the node, from the network", http.MethodPost, marked, http.Header{"Origin": {"https://" + nodeName}}, false},
+		{"a GET from another origin", http.MethodGet, local, http.Header{"Origin": {"http://evil.example"}}, false},
+		{"another site", http.MethodPost, local, http.Header{"Sec-Fetch-Site": {"cross-site"}}, true},
+		{"the same site, another port", http.MethodPost, local, http.Header{"Sec-Fetch-Site": {"same-site"}}, true},
+		{"another origin with no site", http.MethodPost, local, http.Header{"Origin": {"http://evil.example"}}, true},
+		{"an opaque origin", http.MethodPost, local, http.Header{"Origin": {"null"}}, true},
+		{"the origin of the Trebi UI", http.MethodPost, local, http.Header{"Origin": {"http://127.0.0.1:7433"}}, true},
+		{"the origin of this machine, from the network", http.MethodPost, marked, http.Header{"Origin": {"http://" + config.DefaultAppsListen}}, true},
+	} {
+		before, _ := f.counts()
+		w := serve(l, c.method, c.target, c.header)
+		want, wantCalls := http.StatusCreated, 1
+		if c.refused {
+			want, wantCalls = http.StatusForbidden, 0 // a refused request wakes no service
+		}
+		acquired, released := f.counts()
+		if w.Code != want || (c.refused && errorCode(w) != "forbidden") || acquired-before != wantCalls || released-before != wantCalls {
+			t.Errorf("%s: %d %q, acquired %d and released %d, want %d and %d", c.name, w.Code, w.Body.String(), acquired-before, released-before, want, wantCalls)
+		}
+	}
+}
+
 // TestListenerRecordsOpen proves the row of app.opened: one row per viewer, app, and hour, with the login of a viewer from the private network.
 func TestListenerRecordsOpen(t *testing.T) {
 	l, s, designs := newListener(t, ListenerOptions{})
@@ -736,6 +1006,7 @@ func TestListenerRecordsOpen(t *testing.T) {
 func TestListenerNetworkView(t *testing.T) {
 	f := newFakeTailscale(t)
 	l, _, _ := newListener(t, ListenerOptions{Tailnet: NewTailnet(f.dir)})
+	l.addr = "" // this test binds the address itself
 	ctx := context.Background()
 	// With no bound address, no app opens and no app has an address.
 	unbound := NetworkView{Mode: config.AppsNetworkOff, State: NetworkFailed, Error: addressNotOpen}
@@ -834,6 +1105,8 @@ func TestListenerBridgeRoute(t *testing.T) {
 		{"no content type", http.MethodPost, local, "", nil, http.StatusUnsupportedMediaType, "unsupported_media_type"},
 		{"another site", http.MethodPost, local, json, http.Header{"Sec-Fetch-Site": {"cross-site"}}, http.StatusForbidden, "forbidden"},
 		{"the same site, another origin", http.MethodPost, local, json, http.Header{"Sec-Fetch-Site": {"same-site"}}, http.StatusForbidden, "forbidden"},
+		{"another origin, no site", http.MethodPost, local, json, http.Header{"Origin": {"http://evil.example"}}, http.StatusForbidden, "forbidden"},
+		{"another host name", http.MethodPost, local, json, http.Header{"Host": {"attacker.example:7435"}}, http.StatusForbidden, "forbidden"},
 		{"no login from the network", http.MethodPost, marked, json, nil, http.StatusUnauthorized, "unauthorized"},
 	} {
 		if w := bridgeCall(l, c.method, c.target, c.contentType, c.header); w.Code != c.status || errorCode(w) != c.code {
@@ -913,11 +1186,19 @@ func listenerFiles() map[string]string {
 }
 
 // newListener saves the app designs, then makes the listener on the services
-// that hold it. The artifact service gets a page host.
+// that hold it. The artifact service gets a page host. The listener takes the
+// default address and does not bind: the tests of a bind set no address
+// first. With no Tailnet, the fake node says its name, so a marked request
+// passes the check of the host.
 func newListener(t *testing.T, opts ListenerOptions) (*Listener, *appServices, App) {
 	t.Helper()
 	if opts.Approvals == nil {
 		opts.Approvals = openApprovals{} // the tests of the address need no question; the test of the approvals sets its own
+	}
+	if opts.Tailnet == nil {
+		f := newFakeTailscale(t)
+		f.answer(t, "node.json", nodeStatus)
+		opts.Tailnet = NewTailnet(f.dir)
 	}
 	s := newAppServices(t, true, Options{})
 	if _, err := s.art.WithHost(bytes.Repeat([]byte{1}, 32)); err != nil {
@@ -931,7 +1212,9 @@ func newListener(t *testing.T, opts ListenerOptions) (*Listener, *appServices, A
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewListener(s.apps, s.art, opts), s, a
+	l := NewListener(s.apps, s.art, opts)
+	l.addr = config.DefaultAppsListen
+	return l, s, a
 }
 
 // networkFilesOf is the bundle of an app for the private network: the app
@@ -965,15 +1248,31 @@ func saveNetworkAppNamed(t *testing.T, s *appServices, name string) App {
 	return a
 }
 
-// serve answers one request of l in a recorder.
+// serve answers one request of l in a recorder. The request carries the host
+// of its path (setHost).
 func serve(l *Listener, method, target string, header http.Header) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, target, nil)
 	for k, vs := range header {
 		r.Header[k] = vs
 	}
+	setHost(r)
 	w := httptest.NewRecorder()
 	l.ServeHTTP(w, r)
 	return w
+}
+
+// setHost gives r the host that a request to its path carries: a name of the
+// address on this machine, or the name of the node for a marked path. An
+// entry Host in the header map wins, also when it is empty: Go reads the host
+// of r.Host, not of the map.
+func setHost(r *http.Request) {
+	r.Host = config.DefaultAppsListen
+	if strings.HasPrefix(r.URL.Path, tailnetMark) {
+		r.Host = nodeName
+	}
+	if host, ok := r.Header["Host"]; ok {
+		r.Host = host[0]
+	}
 }
 
 // get answers one GET of url. It fails the test when the request fails.
@@ -1088,6 +1387,7 @@ func bridgeCall(l *Listener, method, target, contentType string, header http.Hea
 	for k, vs := range header {
 		r.Header[k] = vs
 	}
+	setHost(r)
 	w := httptest.NewRecorder()
 	l.ServeHTTP(w, r)
 	return w

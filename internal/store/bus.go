@@ -390,6 +390,7 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "app.checked", Bus: false, Log: true},
 		// apps: the app address. Log only: nothing in the store changes.
 		{Name: "apps.listen_failed", Bus: false, Log: true},
+		{Name: "apps.request_refused", Bus: false, Log: true},
 		{Name: "apps.network_failed", Bus: false, Log: true},
 		{Name: "apps.network_applied", Bus: false, Log: true},
 		// The state of the service of an app rides the bus. Its start, its exit, and its stops are log only.

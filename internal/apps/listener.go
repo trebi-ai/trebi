@@ -135,6 +135,13 @@ const (
 	addressNotOpen = "the app address is not open"
 	ruleNotInPlace = "the rule of the private network is not in place"
 	ruleStillOn    = "the rule of the private network is still on"
+	// refuseHost and refuseOrigin are the reasons of apps.request_refused: a
+	// host name that is not of this address, or a page of another address.
+	// hostRefused and originRefused are the messages of the two answers.
+	refuseHost    = "host"
+	refuseOrigin  = "origin"
+	hostRefused   = "This address does not answer this host name."
+	originRefused = "The app answers a page of its own address only."
 )
 
 // Errors of a service route. A backend returns them from Acquire.
@@ -182,13 +189,23 @@ func (l *Listener) SetBridge(b appBridge) {
 // ServeHTTP answers /apps/<name>/… and the page library under /_t/. Each
 // other path is 404: the listener never serves /v1. The rule of the private
 // network sends /apps/<name>/… with the mark tailnetMark in front. That
-// request comes from the network, and it gets the public path back.
+// request comes from the network, and it gets the public path back. Each
+// request must carry a host name of this address (hostAllowed), so that a
+// page on another name of this machine cannot reach the apps.
 func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rest, ok := strings.CutPrefix(r.URL.Path, libraryPrefix); ok {
+		if !l.hostAllowed(r.Context(), r.Host, false, true) {
+			l.refuse(w, r, refuseHost, hostRefused)
+			return
+		}
 		l.serveLibrary(w, r, rest)
 		return
 	}
 	p, fromNetwork := strings.CutPrefix(r.URL.Path, tailnetMark)
+	if !l.hostAllowed(r.Context(), r.Host, fromNetwork, false) {
+		l.refuse(w, r, refuseHost, hostRefused)
+		return
+	}
 	if fromNetwork {
 		// The pages and the service see the public path, as for a request
 		// from this machine.
@@ -601,17 +618,18 @@ func (l *Listener) serveData(w http.ResponseWriter, r *http.Request, a App, rel 
 // serveBridge passes one call of the page bridge of a to the bridge. The
 // page of the app is the top window, so it has no host that speaks for it.
 // The rules keep a page of another origin out, because all apps share one
-// origin: POST only, JSON only, and no request from another site. The viewer
-// comes from the request, as for a service: a request from this machine is
-// the owner, and a marked request is the person that the identity headers
-// name. A marked request with no login names nobody, so it is 401.
+// origin: POST only, JSON only, and a request from a page of this address
+// only (sameOrigin). The viewer comes from the request, as for a service: a
+// request from this machine is the owner, and a marked request is the person
+// that the identity headers name. A marked request with no login names
+// nobody, so it is 401.
 func (l *Listener) serveBridge(w http.ResponseWriter, r *http.Request, a App, fromNetwork bool) {
 	if r.Method != http.MethodPost {
 		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST")
 		return
 	}
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
-		l.writeError(w, http.StatusForbidden, "forbidden", "The page bridge answers a page of this origin only.")
+	if !l.sameOrigin(r, fromNetwork) {
+		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
 	if ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/json" {
@@ -635,11 +653,18 @@ func (l *Listener) serveBridge(w http.ResponseWriter, r *http.Request, a App, fr
 }
 
 // proxy passes a request under a service route of a to the service of the
-// app. The public path stays as it is. The identity headers pass only for a
-// request from the private network (fromNetwork): a request from this
-// machine never names a person. release runs once, when the answer ends or
-// when a connection that changed protocol closes.
+// app. The public path stays as it is. A live connection and a method that
+// changes data must come from a page of this address (sameOrigin). The
+// identity headers pass only for a request from the private network
+// (fromNetwork): a request from this machine never names a person. release
+// runs once, when the answer ends or when a connection that changed protocol
+// closes.
 func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, fromNetwork bool) {
+	change := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
+	if (change || r.Header.Get("Upgrade") != "") && !l.sameOrigin(r, fromNetwork) {
+		l.refuse(w, r, refuseOrigin, originRefused)
+		return
+	}
 	back := l.backends()
 	if back == nil {
 		l.writeError(w, http.StatusServiceUnavailable, "app_not_running", "The service of this app does not run now.")
@@ -678,6 +703,71 @@ func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, fromNetw
 		},
 	}
 	rp.ServeHTTP(w, r)
+}
+
+// hostAllowed reports whether a request of that kind may carry the host name
+// host. The names are compared with no case. An unmarked path under /apps/
+// answers the loopback names of the bound address. A marked path answers the
+// name of the node, also with the port of HTTPS. The library answers both. A
+// listener that did not bind, and a node that does not say its name, answer
+// nothing.
+func (l *Listener) hostAllowed(ctx context.Context, host string, fromNetwork, library bool) bool {
+	if l.addr == "" {
+		return false
+	}
+	if slices.ContainsFunc(l.localHosts(), func(name string) bool { return strings.EqualFold(name, host) }) {
+		return !fromNetwork // the mark answers the name of the node only
+	}
+	if !fromNetwork && !library {
+		return false
+	}
+	node := l.opts.Tailnet.Host(ctx, l.addr)
+	return node != "" && (strings.EqualFold(host, node) || strings.EqualFold(host, node+httpsKey))
+}
+
+// localHosts lists the names of the bound address on this machine: the
+// address, and localhost with its port. It is nil when the listener did not
+// bind.
+func (l *Listener) localHosts() []string {
+	if l.addr == "" {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(l.addr)
+	if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
+		return []string{l.addr}
+	}
+	return []string{l.addr, "localhost:" + port}
+}
+
+// sameOrigin reports whether r comes from a page of this address, or from a
+// program on this machine. A browser sends Sec-Fetch-Site on each request:
+// same-site and cross-site come from another site. It sends Origin on a
+// WebSocket upgrade and on each method that changes. Then Origin must be an
+// origin of this address: http and a loopback name for a request from this
+// machine, https and the name of the node for a marked request. A program
+// sends no Origin.
+func (l *Listener) sameOrigin(r *http.Request, fromNetwork bool) bool {
+	switch r.Header.Get("Sec-Fetch-Site") {
+	case "", "same-origin", "none":
+	default:
+		return false
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	if fromNetwork {
+		node := l.opts.Tailnet.Host(r.Context(), l.addr)
+		return node != "" && strings.EqualFold(origin, "https://"+node)
+	}
+	return slices.ContainsFunc(l.localHosts(), func(name string) bool { return strings.EqualFold(origin, "http://"+name) })
+}
+
+// refuse answers 403 forbidden and logs apps.request_refused with the reason.
+func (l *Listener) refuse(w http.ResponseWriter, r *http.Request, reason, msg string) {
+	l.log.WarnContext(r.Context(), "apps.request_refused", "reason", reason, "host", r.Host, "origin", r.Header.Get("Origin"),
+		"sec_fetch_site", r.Header.Get("Sec-Fetch-Site"), "path", r.URL.Path)
+	l.writeError(w, http.StatusForbidden, "forbidden", msg)
 }
 
 // backends returns the source of the addresses of the services.

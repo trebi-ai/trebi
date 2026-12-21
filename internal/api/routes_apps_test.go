@@ -1053,6 +1053,8 @@ func TestServeAppBridgeAskApproval(t *testing.T) {
 // TestServeAppBridgeNetworkViewer proves the page bridge for a person of the private network, and the rules of the body. The person changes nothing outside the records of the app, and a body with a cap or with no one frame is refused.
 func TestServeAppBridgeNetworkViewer(t *testing.T) {
 	r := startAppRig(t)
+	// A marked call carries the name of the node as its host, so the node must say its name.
+	r.answer(t, "node.json", appNodeStatus)
 	const manifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"index.html","access":"private_network","capabilities":{` +
 		`"connectors":{"read":[{"connection":"db","operation":"query"}],"write":["db.send"]},"ask":true,"db":{"collections":{"notes":{"scope":"viewer"}}}}}`
 	// A person saves the app, so it opens on the network and its page may ask.
@@ -1520,6 +1522,11 @@ func appBridgeCall(t *testing.T, l *apps.Listener, target string, headers map[st
 		rd = strings.NewReader(string(raw))
 	}
 	req := httptest.NewRequest(http.MethodPost, target, rd)
+	// The app address answers its own host names only: the address that bound, or the name of the node, which the rule keeps for a marked path.
+	req.Host = l.Addr()
+	if strings.HasPrefix(target, "/_tailnet/apps/") {
+		req.Host = "mini.tail1234.ts.net"
+	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range headers {
 		req.Header.Set(k, v)
