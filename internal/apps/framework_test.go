@@ -30,7 +30,7 @@ var frameworkRules = []struct {
 	{"types", []string{"ty check", "`ANN`"}},
 	{"modules", []string{"server.py", "cli.py"}},
 	{"settings", []string{"`Settings` class", "TREBI_APP_*", "PORT", "TREBI_APP_URL"}},
-	{"service", []string{"127.0.0.1", "TREBI_APP_BASE", "X-Forwarded-Prefix", "healthz", "SIGTERM", "JSON lines"}},
+	{"service", []string{"127.0.0.1", "TREBI_APP_BASE", "X-Forwarded-Prefix", "healthz", "SIGTERM", "JSON lines", "never in a `GET` route"}},
 	{"check mode", []string{"TREBI_APP_CHECK=1", "no Trebi token"}},
 	{"tools", []string{"--json", "trebi app tool <app> <tool> [args...]", "goes to the tool unchanged", "before `app`", "trebi --workspace <ws> app tool designs list --json",
 		"output of the command", "exit code of the command", "`not_allowed`"}},

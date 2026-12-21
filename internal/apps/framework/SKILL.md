@@ -78,7 +78,7 @@ Read settings only in one `Settings` class. Read them only from the `TREBI_APP_*
 
 ## 16. Service
 
-Bind to `127.0.0.1` and the port in `PORT`. Serve each route under `TREBI_APP_BASE`. Trebi sends the full path `/apps/<name>/…` to the service and adds `X-Forwarded-Prefix`. Answer `GET` on `TREBI_APP_BASE` plus `healthz` with 200. This is the manifest `health`; its default is `/healthz`. Use relative links in each page and each answer. A service route wins over a page file with the same path. Thus do not give a service route the path of a file in `web/`. Stop cleanly on SIGTERM. Write logs as JSON lines to standard output.
+Bind to `127.0.0.1` and the port in `PORT`. Serve each route under `TREBI_APP_BASE`. Trebi sends the full path `/apps/<name>/…` to the service and adds `X-Forwarded-Prefix`. Answer `GET` on `TREBI_APP_BASE` plus `healthz` with 200. This is the manifest `health`; its default is `/healthz`. Use relative links in each page and each answer. A service route wins over a page file with the same path. Thus do not give a service route the path of a file in `web/`. Change data only in a `POST`, `PUT`, `PATCH`, or `DELETE` route, never in a `GET` route. Trebi refuses a change and a WebSocket from a page of another address. Stop cleanly on SIGTERM. Write logs as JSON lines to standard output.
 
 ## 17. Check mode
 
