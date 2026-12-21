@@ -334,7 +334,7 @@ func (s *Server) handleAgentPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Contact != nil {
-		writeErrDetails(w, http.StatusBadRequest, "validation", "contact: moved to alerts.to", map[string]any{"field": "contact"})
+		writeErrDetails(w, http.StatusBadRequest, "validation", "contact is removed: each person gets an alert by their own order", map[string]any{"field": "contact"})
 		return
 	}
 	if _, _, err := notify.ParseAlerts(body.Alerts); err != nil {
