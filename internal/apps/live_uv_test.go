@@ -269,6 +269,11 @@ func TestCheckerLive(t *testing.T) {
 			if got := stepStatuses(report); !slices.Equal(got, want) {
 				t.Fatalf("the steps are %v", got)
 			}
+			// Each command of uv uses the Python of the app, so the venv of
+			// the check is that of a save.
+			if cfg := fileOf(t, filepath.Join(dir, ".venv", "pyvenv.cfg")); !strings.Contains(cfg, "version_info = 3.12.") {
+				t.Errorf("the venv of the check is not on Python 3.12:\n%s", cfg)
+			}
 		})
 	}
 }

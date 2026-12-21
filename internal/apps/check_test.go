@@ -50,7 +50,7 @@ func TestCheckerAllPass(t *testing.T) {
 	for i, call := range calls {
 		env := call.env
 		if call.dir != real || env["UV_CACHE_DIR"] != home.UVCacheDir() || env["UV_PYTHON_INSTALL_DIR"] != home.UVPythonDir() ||
-			env["XDG_CACHE_HOME"] != home.AppsCacheDir() || env["PATH"] != os.Getenv("PATH") || env["TREBI_CHECK_TEST_ONLY"] != "" {
+			env["UV_PYTHON"] != "3.12" || env["XDG_CACHE_HOME"] != home.AppsCacheDir() || env["PATH"] != os.Getenv("PATH") || env["TREBI_CHECK_TEST_ONLY"] != "" {
 			t.Errorf("call %d: the folder or the environment is wrong: %q %v", i, call.dir, env)
 		}
 	}

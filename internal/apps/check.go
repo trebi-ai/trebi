@@ -310,7 +310,7 @@ func (c *Checker) step(ctx context.Context, b checkBundle, cmd checkCommand) (Ch
 		}
 		return c.health(ctx, b.dir, b.name, b.m), nil
 	default:
-		return c.commandStep(ctx, b.dir, cmd)
+		return c.commandStep(ctx, b, cmd)
 	}
 }
 
@@ -329,12 +329,12 @@ func (c *Checker) bundleStep(fsys fs.FS, name string, m Manifest) CheckResult {
 	return r
 }
 
-// commandStep runs one command of uv in dir. A command that ends with an error gives fail, and a command that the limit of the check ends gives timeout. The result carries each failure of the command. Errors: artifacts.ErrNoUV, and a command that does not start.
-func (c *Checker) commandStep(ctx context.Context, dir string, cmd checkCommand) (CheckResult, error) {
+// commandStep runs one command of uv in the folder of b, with the Python of its app. A command that ends with an error gives fail, and a command that the limit of the check ends gives timeout. The result carries each failure of the command. Errors: artifacts.ErrNoUV, and a command that does not start.
+func (c *Checker) commandStep(ctx context.Context, b checkBundle, cmd checkCommand) (CheckResult, error) {
 	start := c.opts.Now()
 	r := c.result(cmd.step, start)
 	r.Command = "uv " + strings.Join(cmd.args, " ")
-	run, err := c.uv.Command(dir, c.env(), cmd.args...)
+	run, err := c.uv.Command(b.dir, c.env(b.m.python()), cmd.args...)
 	if err != nil {
 		return r, err
 	}
@@ -375,9 +375,13 @@ func (c *Checker) health(ctx context.Context, dir, name string, m Manifest) Chec
 	return r
 }
 
-// env is the environment of each command of a check: the base environment of a connector process, the PATH of this process, and the cache folder of the tools. UV.Env adds the variables of uv. The environment holds no secret and no address of the daemon.
-func (c *Checker) env() []string {
-	return append(protocol.BaseEnv(os.Environ()), "PATH="+os.Getenv("PATH"), "XDG_CACHE_HOME="+home.AppsCacheDir())
+// env is the environment of each command of a check: the base environment of a connector process, the PATH of this process, the cache folder of the tools, and UV_PYTHON when python is not empty. UV_PYTHON is the Python of the app, because UV_NO_CONFIG stops uv from reading .python-version. UV.Env adds the variables of uv. The environment holds no secret and no address of the daemon.
+func (c *Checker) env(python string) []string {
+	env := append(protocol.BaseEnv(os.Environ()), "PATH="+os.Getenv("PATH"), "XDG_CACHE_HOME="+home.AppsCacheDir())
+	if python != "" {
+		env = append(env, "UV_PYTHON="+python)
+	}
+	return env
 }
 
 // result is a step that passed. start is the time of the start of the step.
