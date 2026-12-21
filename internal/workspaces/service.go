@@ -195,10 +195,29 @@ func (p Patch) touchesRoute() bool {
 		p.Contacts != nil || p.ClearContacts || p.People != nil || p.ClearPeople
 }
 
-// PersonPatch changes one person of a workspace. A nil field stays.
+// PersonPatch changes one person of a workspace. A nil field stays. Notify
+// is the whole rail of the person after the change.
 type PersonPatch struct {
-	Role *audience.Role
-	IDs  *[]string
+	Role   *audience.Role
+	IDs    *[]string
+	Notify *notify.Rail
+}
+
+// notifyProblem turns the problems of a rail into one error. admin is the
+// role of the person after the change. It returns nil when the rail is good.
+func notifyProblem(rail *notify.Rail, admin bool) error {
+	if rail == nil {
+		return nil
+	}
+	problems := rail.Validate(admin)
+	if len(problems) == 0 {
+		return nil
+	}
+	texts := make([]string, len(problems))
+	for i, p := range problems {
+		texts[i] = p.Message
+	}
+	return fmt.Errorf("notify: %s", strings.Join(texts, "; "))
 }
 
 // trebiYAML is the on-disk workspace config (B26).
@@ -623,6 +642,12 @@ func (s *Service) UpdatePerson(ctx context.Context, workspaceID, name string, p 
 	}
 	if p.IDs != nil {
 		person.IDs = *p.IDs
+	}
+	if p.Notify != nil {
+		person.Notify = p.Notify
+	}
+	if err := notifyProblem(person.Notify, person.Admin()); err != nil {
+		return audience.Person{}, fmt.Errorf("%w: %w", ErrPeopleInvalid, err)
 	}
 	people := slices.Clone(cur.People)
 	people[i] = person
@@ -2218,7 +2243,10 @@ func normalizePeople(in []audience.Person) ([]audience.Person, error) {
 				ids = append(ids, id)
 			}
 		}
-		out = append(out, audience.Person{Name: name, IDs: ids, Role: role})
+		if err := notifyProblem(person.Notify, role == audience.RoleAdmin); err != nil {
+			return nil, fmt.Errorf("%w: people[%d]: %w", ErrPeopleInvalid, i, err)
+		}
+		out = append(out, audience.Person{Name: name, IDs: ids, Role: role, Notify: person.Notify})
 	}
 	return out, nil
 }

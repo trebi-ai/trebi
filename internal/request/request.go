@@ -1163,6 +1163,9 @@ type Person struct {
 type PersonPatch struct {
 	Role *string   `json:"role,omitempty"`
 	IDs  *[]string `json:"ids,omitempty"`
+	// Notify is the notify object of the person: order, quiet, daily_at,
+	// groups, and urgent. A part that it does not name keeps its value.
+	Notify any `json:"notify,omitempty"`
 }
 
 // BuildWorkspaceAdd builds POST /v1/workspaces. An empty handle lets the
@@ -1197,6 +1200,9 @@ func BuildWorkspacePersonPatch(workspace, name string, p PersonPatch, confirm bo
 	}
 	if p.IDs != nil {
 		body["ids"] = *p.IDs
+	}
+	if p.Notify != nil {
+		body["notify"] = p.Notify
 	}
 	return HTTPRequest{
 		Method: "PATCH",
@@ -5012,7 +5018,14 @@ func BuildOutboxCancel(id string) HTTPRequest {
 
 // NotifyScope selects the layers of a notify route. Kind is an alert kind;
 // it is read by the route only, not by the test.
-type NotifyScope struct{ Workspace, Agent, Job, Kind string }
+// Person names a person of the workspace: the test sends on each step of the
+// order of that person.
+type NotifyScope struct{ Workspace, Agent, Job, Kind, Person string }
+
+// BuildNotifyPersonPath builds GET /v1/notify/person.
+func BuildNotifyPersonPath(workspace, person string) string {
+	return withQuery("/v1/notify/person", map[string]string{"workspace": workspace, "person": person})
+}
 
 // BuildNotifyRoutePath builds GET /v1/notify/route for sc.
 func BuildNotifyRoutePath(sc NotifyScope) string {
@@ -5025,7 +5038,7 @@ func BuildNotifyGroupsPath() string { return "/v1/notify/groups" }
 // BuildNotifyTest builds POST /v1/notify/test. A nil step tests every step.
 func BuildNotifyTest(sc NotifyScope, step *int) HTTPRequest {
 	body := map[string]any{}
-	for k, v := range map[string]string{"workspace": sc.Workspace, "agent": sc.Agent, "job": sc.Job} {
+	for k, v := range map[string]string{"workspace": sc.Workspace, "agent": sc.Agent, "job": sc.Job, "person": sc.Person} {
 		if v != "" {
 			body[k] = v
 		}

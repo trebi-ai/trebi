@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -339,15 +340,15 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 // handleWorkspacePersonPatch changes the role or the ids of one person and
 // answers with the person. The workspace is an id or a name.
 func (s *Server) handleWorkspacePersonPatch(w http.ResponseWriter, r *http.Request) {
-	if !s.peopleGate(w, r) {
-		return
-	}
 	var body request.PersonPatch
 	if !decodeBody(w, r, &body) {
 		return
 	}
-	if body.Role == nil && body.IDs == nil {
-		writeErr(w, http.StatusBadRequest, "validation", "give role or ids")
+	if body.Role == nil && body.IDs == nil && body.Notify == nil {
+		writeErr(w, http.StatusBadRequest, "validation", "give role, ids, or notify")
+		return
+	}
+	if !s.personGate(w, r, body) {
 		return
 	}
 	var p workspaces.PersonPatch
@@ -357,7 +358,23 @@ func (s *Server) handleWorkspacePersonPatch(w http.ResponseWriter, r *http.Reque
 	}
 	p.IDs = body.IDs
 	id := s.workspaceID(r.Context(), r.PathValue("id"))
-	person, err := s.ws.UpdatePerson(r.Context(), id, r.PathValue("name"), p)
+	name := r.PathValue("name")
+	if body.Notify != nil {
+		rail, err := s.personNotifyPatch(r.Context(), id, name, body.Notify)
+		switch {
+		case errors.Is(err, workspaces.ErrPersonNotFound):
+			writeErr(w, http.StatusNotFound, "not_found", err.Error())
+			return
+		case errors.Is(err, workspaces.ErrNotFound), errors.Is(err, sql.ErrNoRows):
+			writeErr(w, http.StatusNotFound, "not_found", "workspace not found")
+			return
+		case err != nil:
+			writeErr(w, http.StatusBadRequest, "validation", err.Error())
+			return
+		}
+		p.Notify = rail
+	}
+	person, err := s.ws.UpdatePerson(r.Context(), id, name, p)
 	switch {
 	case errors.Is(err, workspaces.ErrPersonNotFound):
 		writeErr(w, http.StatusNotFound, "not_found", err.Error())
@@ -387,22 +404,74 @@ func writeAdminsGone(w http.ResponseWriter) {
 // account has no person and keeps its access. It writes the refusal and
 // returns false.
 func (s *Server) peopleGate(w http.ResponseWriter, r *http.Request) bool {
-	if rejectAnyRunToken(w, r, "change the people of the household") {
+	if !s.peopleGateBase(w, r) {
 		return false
 	}
-	a, ok := tools.ActorFrom(r.Context())
-	if !ok {
-		return true
-	}
-	if a.Kind == "assistant" && !confirmed(r) {
-		writeConfirmRequired(w, "changes the people of the household; this changes which chats each session can read")
-		return false
-	}
-	if a.Kind == tools.ActorMobile && a.Person != "" && !s.workspaceAdmin(r, a.Person) {
+	if a, ok := tools.ActorFrom(r.Context()); ok && s.isMemberPhone(r, a) {
 		writeForbidden(w, "Only the phone of an admin of this workspace can change the people.")
 		return false
 	}
 	return true
+}
+
+// personGate is the gate of the route of one person. The rules of peopleGate
+// hold, and the phone of a member may change only the notify of its own
+// person: a change of the role or of the ids, or a change of another person,
+// gives 403.
+func (s *Server) personGate(w http.ResponseWriter, r *http.Request, body request.PersonPatch) bool {
+	if !s.peopleGateBase(w, r) {
+		return false
+	}
+	a, ok := tools.ActorFrom(r.Context())
+	if !ok || !s.isMemberPhone(r, a) {
+		return true
+	}
+	onlyNotify := body.Role == nil && body.IDs == nil && body.Notify != nil
+	if !onlyNotify || !strings.EqualFold(a.Person, r.PathValue("name")) {
+		writeForbidden(w, "Only the phone of an admin of this workspace can change the people. Your phone changes only your own notification settings.")
+		return false
+	}
+	return true
+}
+
+// peopleGateBase refuses a run and asks the assistant to confirm.
+func (s *Server) peopleGateBase(w http.ResponseWriter, r *http.Request) bool {
+	if rejectAnyRunToken(w, r, "change the people of the household") {
+		return false
+	}
+	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind == "assistant" && !confirmed(r) {
+		writeConfirmRequired(w, "changes the people of the household; this changes which chats each session can read")
+		return false
+	}
+	return true
+}
+
+// isMemberPhone reports whether the actor is the phone of a person who is
+// not an admin of the workspace of the path.
+func (s *Server) isMemberPhone(r *http.Request, a tools.Actor) bool {
+	return a.Kind == tools.ActorMobile && a.Person != "" && !s.workspaceAdmin(r, a.Person)
+}
+
+// personNotifyPatch reads the notify object of a person patch and applies it
+// to the rail of the person. A part that the patch does not name keeps its
+// value. The service validates the rail after the change.
+func (s *Server) personNotifyPatch(ctx context.Context, workspaceID, name string, raw any) (*notify.Rail, error) {
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return nil, fmt.Errorf("notify: %w", err)
+	}
+	var patch notify.RailPatch
+	if err := json.Unmarshal(encoded, &patch); err != nil {
+		return nil, fmt.Errorf("notify: %w", err)
+	}
+	person, found, err := s.ws.Person(ctx, workspaceID, name)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, workspaces.ErrPersonNotFound
+	}
+	return patch.Apply(person.Notify), nil
 }
 
 // workspaceAdmin reports whether a person has the admin role in the

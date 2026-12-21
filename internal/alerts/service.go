@@ -39,6 +39,10 @@ import (
 // ErrNotFound is returned when an inbox item id does not exist.
 var ErrNotFound = errors.New("not found")
 
+// errNoPushPlan is an app step that sends no push: this machine has no cloud
+// link, or the plan has no grant for remote access.
+var errNoPushPlan = errors.New("no push without Trebi Cloud")
+
 // Kind is a closed alert kind.
 type Kind string
 
@@ -800,6 +804,27 @@ func (s *Service) AdminPeopleTx(ctx context.Context, tx *sql.Tx, itemID, ws stri
 	return s.writePeopleTx(ctx, tx, itemID, ws, people)
 }
 
+// PushAllowed reports whether this machine may push: it has a cloud link and
+// the plan grant for remote access.
+func (s *Service) PushAllowed() bool {
+	return s.opts.PushAllowed != nil && s.opts.PushAllowed()
+}
+
+// PushTest sends one test push to the phones with these cloud client ids.
+// It needs the plan, as a push of an item does.
+func (s *Service) PushTest(ctx context.Context, clients []string) error {
+	if s.opts.Push == nil {
+		return errors.New("the cloud link is off")
+	}
+	if !s.PushAllowed() {
+		return errNoPushPlan
+	}
+	return s.opts.Push.SendAlert(ctx, cloudlink.Alert{
+		Cursor: "test", Kind: string(InboxRequest), Summary: "Test notification from Trebi",
+		MessageID: "test-" + ulid.Make().String(), Clients: clients,
+	})
+}
+
 // itemPeople names who an item is for. An item of an admin-only group
 // (failures, health, usage, updates) goes to the admins: that is the role
 // filter. Else the item goes to the person, the thread, or the agent that
@@ -956,7 +981,7 @@ func (s *Service) push(ctx context.Context, spec KindSpec, opts RaiseOpts, id st
 	if spec.InboxKind != InboxApproval && spec.InboxKind != InboxRequest {
 		return
 	}
-	if s.opts.PushAllowed == nil || !s.opts.PushAllowed() {
+	if !s.PushAllowed() {
 		return
 	}
 	clients, err := s.pushClients(ctx, id)
