@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/home"
@@ -87,6 +88,21 @@ func TrayAgent() PlistDef {
 		GUIOnly:   true,
 		LogPath:   filepath.Join(home.LogsDir(), "tray.log"),
 	}
+}
+
+// RaiseFileLimit sets the open-file limit of this process again. After the
+// call, each child process gets that limit. Go raises the soft limit at start,
+// but a child gets the old value until the process calls Setrlimit. It returns
+// the limit in force.
+func RaiseFileLimit() (syscall.Rlimit, error) {
+	var lim syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &lim); err != nil {
+		return lim, fmt.Errorf("raise the open-file limit: %w", err)
+	}
+	if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &lim); err != nil {
+		return lim, fmt.Errorf("raise the open-file limit: %w", err)
+	}
+	return lim, nil
 }
 
 // ResolveDaemonBinary returns an absolute path to the trebi/trebid binary.

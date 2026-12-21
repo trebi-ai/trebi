@@ -1,15 +1,21 @@
 package platform
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/trebi-ai/trebi/internal/home"
 )
+
+// fileLimitEnv names the mode of TestHelperFileLimit: plain, or raise.
+const fileLimitEnv = "TREBI_TEST_FILE_LIMIT"
 
 func TestRenderPlist_AbsoluteProgramArguments(t *testing.T) {
 	t.Parallel()
@@ -324,6 +330,66 @@ func TestStartMissingPlist(t *testing.T) {
 	if !strings.Contains(err.Error(), "plist not found") {
 		t.Fatalf("got %v", err)
 	}
+}
+
+// TestRaiseFileLimitChildGetsIt starts the helper with the soft limit of 256
+// that launchd gives. A child of the helper gets 256 without the call, and the
+// raised limit after it.
+func TestRaiseFileLimitChildGetsIt(t *testing.T) {
+	t.Parallel()
+	const lowerLimit = "ulimit -S -n 256"
+	if err := exec.Command("/bin/sh", "-c", lowerLimit).Run(); err != nil {
+		t.Skipf("/bin/sh cannot set a soft open-file limit of 256: %v", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		mode string
+		want string
+		ok   func(limit string) bool
+	}{
+		// Go gives a child the old soft limit of its parent.
+		{"plain", "256", func(limit string) bool { return limit == "256" }},
+		{"raise", "a value over 256", func(limit string) bool {
+			n, err := strconv.ParseUint(limit, 10, 64)
+			return limit == "unlimited" || (err == nil && n > 256)
+		}},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.Command("/bin/sh", "-c", lowerLimit+` && exec "$0" -test.run=^TestHelperFileLimit$`, exe)
+			cmd.Env = append(os.Environ(), fileLimitEnv+"="+tc.mode)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("helper: %v\n%s", err, out)
+			}
+			// The helper prints the limit before the test framework prints its result.
+			limit, _, _ := strings.Cut(string(out), "\n")
+			if !tc.ok(limit) {
+				t.Fatalf("a child of the helper gets the soft open-file limit %q, want %s\n%s", limit, tc.want, out)
+			}
+		})
+	}
+}
+
+// TestHelperFileLimit is not a test. It is the helper of TestRaiseFileLimitChildGetsIt: it prints the soft open-file limit that a child process of it gets. It skips when the env names no mode.
+func TestHelperFileLimit(t *testing.T) {
+	switch os.Getenv(fileLimitEnv) {
+	case "":
+		t.Skip("only TestRaiseFileLimitChildGetsIt starts the helper")
+	case "raise":
+		lim, err := RaiseFileLimit()
+		if err != nil || lim.Cur <= 256 {
+			t.Fatalf("RaiseFileLimit() = %+v, %v; want a soft limit over 256", lim, err)
+		}
+	}
+	out, err := exec.Command("/bin/sh", "-c", "ulimit -S -n").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Print(string(out))
 }
 
 func mustContain(t *testing.T, got, want string) {

@@ -756,6 +756,13 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	if err := setLogLevel(c.String("log-level")); err != nil {
 		return err
 	}
+	// Go raises the open-file limit for this process only. A child process
+	// keeps the old limit, 256 under launchd, until the limit is set again.
+	if lim, err := platform.RaiseFileLimit(); err != nil {
+		slog.Default().Warn("system.file_limit", "source", "cli", "err", err)
+	} else {
+		slog.Default().Info("system.file_limit", "source", "cli", "soft", lim.Cur, "hard", lim.Max)
+	}
 	// First run seeds config.yaml so there is a real file to edit. Defaults
 	// still apply when it is absent; this only removes the "missing" state.
 	if created, err := config.Seed(); err != nil {
