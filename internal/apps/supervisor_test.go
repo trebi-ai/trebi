@@ -42,6 +42,7 @@ func TestHelperService(t *testing.T) {
 // The modes of the helper service.
 const (
 	modeCrash      = "crash"
+	modeCrashOnce  = "crash-once"
 	modeExit0      = "exit0"
 	modeSlow       = "slow"
 	modeIgnoreTerm = "ignore-term"
@@ -177,6 +178,27 @@ func (r *supRig) acquire(t *testing.T, id string) (string, func()) {
 	return addr, release
 }
 
+// restart restarts the service as a person asks, and waits until it runs version 1 again.
+func (r *supRig) restart(t *testing.T, id string) {
+	t.Helper()
+	if err := r.sup.Restart(r.ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	r.waitReady(t, id, 1)
+}
+
+// crashRestart starts the service with one request, makes it crash after its first health answer, and waits until its restart is ready with no request in flight.
+func (r *supRig) crashRestart(t *testing.T, id string) {
+	t.Helper()
+	r.uv.mode(modeCrashOnce)
+	_, release := r.acquire(t, id)
+	release()
+	waittest.Until(t, "the service is ready after its crash", func() bool {
+		st := r.sup.Status(id)
+		return st.Restarts >= 1 && st.State == StateReady && st.InFlight == 0
+	})
+}
+
 // runCalls lists the calls of the fake uv that start a service.
 func (r *supRig) runCalls(t *testing.T) []uvCall {
 	t.Helper()
@@ -242,6 +264,20 @@ func (r *supRig) idleShort(t *testing.T, id string, d time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.app.Manifest.Service.IdleStop = Duration(d)
+}
+
+// idleArmed reports if the idle clock of the service runs.
+func (r *supRig) idleArmed(t *testing.T, id string) bool {
+	t.Helper()
+	r.sup.mu.Lock()
+	p := r.sup.procs[id]
+	r.sup.mu.Unlock()
+	if p == nil {
+		t.Fatalf("the supervisor holds no record of %s", id)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.idle != nil
 }
 
 func TestSupervisorClosedGate(t *testing.T) {
@@ -613,6 +649,73 @@ func TestSupervisorInFlightHoldsIdle(t *testing.T) {
 	st := r.waitState(t, id, StateSleeping)
 	if st.Reason != ReasonIdle {
 		t.Fatalf("the idle stop after the last request: %+v", st)
+	}
+}
+
+// TestSupervisorIdleClockAfterReady proves that the idle clock of a service on demand starts when the service becomes ready with no request in flight, however it started. A service that always runs starts no clock.
+func TestSupervisorIdleClockAfterReady(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(m map[string]any)
+		bring  func(t *testing.T, r *supRig, id string) // brings the service to its last start
+		armed  bool
+	}{
+		{"crash restart", nil, func(t *testing.T, r *supRig, id string) { r.crashRestart(t, id) }, true},
+		{"person restart", nil, func(t *testing.T, r *supRig, id string) { r.restart(t, id) }, true},
+		{"person start", nil, func(t *testing.T, r *supRig, id string) {
+			if err := r.sup.Start(r.ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			r.waitReady(t, id, 1)
+		}, true},
+		{"new version", nil, func(t *testing.T, r *supRig, id string) {
+			_, release := r.acquire(t, id)
+			release()
+			one := 1
+			if _, err := r.art.Put(r.ctx, artifacts.PutOpts{Workspace: "ws1", ArtifactID: id, Base: &one, Files: fileInputs(shopFiles()),
+				Origin: artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-2", OwnerKind: artifacts.OwnerAssistant}}); err != nil {
+				t.Fatal(err)
+			}
+			r.waitReady(t, id, 2)
+		}, true},
+		{"always", always, func(t *testing.T, r *supRig, id string) { r.restart(t, id) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSupRig(t, testSupOptions(), true)
+			id := r.saveShop(t, tc.change).ArtifactID
+			if tc.change == nil { // a service on demand sleeps until a start asks for it
+				r.waitState(t, id, StateSleeping)
+			}
+			tc.bring(t, r, id)
+			if armed := r.idleArmed(t, id); armed != tc.armed {
+				t.Fatalf("the idle clock is armed: %t, want %t", armed, tc.armed)
+			}
+		})
+	}
+}
+
+// TestSupervisorIdleStopAfterRestart proves that the clock which starts with a ready service stops the service when no request comes: after a restart of a person, and after the restart that follows a crash.
+func TestSupervisorIdleStopAfterRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		bring func(t *testing.T, r *supRig, id string)
+	}{
+		{"person restart", func(t *testing.T, r *supRig, id string) { r.restart(t, id) }},
+		{"crash restart", func(t *testing.T, r *supRig, id string) { r.crashRestart(t, id) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The manifest admits no idle time under one minute. The option makes the idle stop fast, so the test stays short.
+			opts := testSupOptions()
+			opts.IdleStop = waittest.D(300 * time.Millisecond)
+			r := newSupRig(t, opts, true)
+			id := r.saveShop(t, nil).ArtifactID
+			r.waitState(t, id, StateSleeping)
+			tc.bring(t, r, id)
+			st := r.waitState(t, id, StateSleeping)
+			if st.Reason != ReasonIdle || st.PID != 0 {
+				t.Fatalf("the idle stop after %s: %+v", tc.name, st)
+			}
+		})
 	}
 }
 
@@ -1297,7 +1400,7 @@ func TestSupervisorLoopYieldsToStop(t *testing.T) {
 	}
 }
 
-// helperService is the program of the helper service. The mode file in its data folder says how it acts: crash ends with an error at once, exit0 ends with no error after its first health answer, slow gives no health answer, and ignore-term ignores SIGTERM. It serves its health path and api/env, which answers its environment. It runs until a signal ends it.
+// helperService is the program of the helper service. The mode file in its data folder says how it acts: crash ends with an error at once, exit0 ends with no error after its first health answer, crash-once ends with an error after its first health answer and serves from its next start on, slow gives no health answer, and ignore-term ignores SIGTERM. It serves its health path and api/env, which answers its environment. It runs until a signal ends it.
 func helperService() int {
 	mode := helperMode()
 	switch mode {
@@ -1314,6 +1417,11 @@ func helperService() int {
 		fmt.Println(`{"tool": "designs"}`)
 		fmt.Println("Added sugar")
 	}
+	// The file crashed says that this app crashed once.
+	crashed := filepath.Join(os.Getenv("TREBI_APP_DATA"), "crashed")
+	if _, err := os.Stat(crashed); mode == modeCrashOnce && err == nil {
+		mode = "" // the start after the crash serves as the default mode
+	}
 	base := os.Getenv("TREBI_APP_BASE")
 	ln, err := net.Listen("tcp", net.JoinHostPort(appHost, os.Getenv("PORT")))
 	if err != nil {
@@ -1328,8 +1436,12 @@ func helperService() int {
 			return
 		}
 		fmt.Fprintln(w, "ok")
-		if mode == "exit0" {
+		switch mode {
+		case modeExit0:
 			exit.Do(func() { go func() { time.Sleep(100 * time.Millisecond); os.Exit(0) }() }) //nolint:errcheck // the test wants a clean end
+		case modeCrashOnce:
+			_ = os.WriteFile(crashed, nil, 0o644) // without the file, the next start crashes once more
+			exit.Do(func() { go func() { time.Sleep(100 * time.Millisecond); os.Exit(2) }() })
 		}
 	})
 	mux.HandleFunc(base+"api/env", func(w http.ResponseWriter, _ *http.Request) {

@@ -85,6 +85,8 @@ type SupervisorOptions struct {
 	StopWait time.Duration
 	// ExitWait is the time between SIGTERM and SIGKILL to the process group.
 	ExitWait time.Duration
+	// IdleStop replaces the idle time of each service with start on_demand. Zero is the idle time of the manifest.
+	IdleStop time.Duration
 	Backoff  procgroup.Backoff
 }
 
@@ -904,7 +906,7 @@ func (s *Supervisor) runOnce(ctx context.Context, p *proc, l *loop) exit {
 	return res
 }
 
-// ready marks the service as ready: it answered its health check. A stop that came first keeps its state.
+// ready marks the service as ready: it answered its health check. A stop that came first keeps its state. The idle clock of a service with start on_demand starts when no request is in flight.
 func (s *Supervisor) ready(p *proc, l *loop, r *runner) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -913,6 +915,7 @@ func (s *Supervisor) ready(p *proc, l *loop, r *runner) {
 	}
 	p.version, p.pid, p.port, p.startedAt = r.version, pidOf(r.cmd), r.port, time.Now()
 	s.setStateLocked(p, StateReady, "", "", time.Time{})
+	s.armIdle(p)
 	s.log.Info("app.started", "artifact_id", p.id, "name", r.app.Name, "workspace", r.app.Workspace, "version", r.version, "pid", pidOf(r.cmd), "port", r.port)
 }
 
@@ -1264,11 +1267,17 @@ func (s *Supervisor) release(p *proc) {
 	if p.inFlight > 0 {
 		p.inFlight--
 	}
+	s.armIdle(p)
+}
+
+// armIdle starts the idle clock of a service with start on_demand that is ready with no request in flight. A clock that is left stops first. The mu of the proc must be held.
+func (s *Supervisor) armIdle(p *proc) {
+	p.stopIdle()
 	svc := p.app.Manifest.Service
-	p.stopIdle() // a clock of an earlier release, if one is left
-	if p.inFlight == 0 && p.state == StateReady && svc != nil && svc.Start == StartOnDemand {
-		p.idle = time.AfterFunc(time.Duration(svc.IdleStop), func() { s.idleStop(p) })
+	if p.inFlight != 0 || p.state != StateReady || svc == nil || svc.Start != StartOnDemand {
+		return
 	}
+	p.idle = time.AfterFunc(cmp.Or(s.opts.IdleStop, time.Duration(svc.IdleStop)), func() { s.idleStop(p) })
 }
 
 // idleStop stops a service with start on_demand when no request came for its idle time.
