@@ -84,8 +84,9 @@ func TestRemovedNotifyKeys(t *testing.T) {
 	for src, want := range map[string]string{
 		"notify:\n  email: echo hi\n":         "notify.email: removed; add a connector",
 		"notify:\n  whatsapp: echo hi\n":      "notify.whatsapp: removed",
-		"email:\n  operators: [a@acme.com]\n": "email.operators: removed; set admins on each workspace",
-		"email:\n  admins: [a@acme.com]\n":    "email.admins: removed; set admins on each workspace",
+		"notify:\n  approval_after: 5m\n":     "notify.approval_after: removed; each person has an order now",
+		"email:\n  operators: [a@acme.com]\n": "email.operators: removed; give a person of the workspace the role admin",
+		"email:\n  admins: [a@acme.com]\n":    "email.admins: removed; give a person of the workspace the role admin",
 	} {
 		var cfg Config
 		if err := decodeConfig([]byte(src), &cfg); err == nil || !strings.Contains(err.Error(), want) {

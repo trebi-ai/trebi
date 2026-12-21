@@ -527,11 +527,6 @@ func (l *pathEntryList) addCore(cfg *Config) {
 		waShow = "5m"
 	}
 	l.add("notify.waiting_after", waShow, "5m")
-	aaShow := strings.TrimSpace(cfg.Notify.ApprovalAfter)
-	if aaShow == "" {
-		aaShow = "5m"
-	}
-	l.add("notify.approval_after", aaShow, "5m")
 	warnShow := "80"
 	if cfg.Notify.UsageWarnAt > 0 {
 		warnShow = strconv.Itoa(cfg.Notify.UsageWarnAt)
@@ -933,14 +928,6 @@ func (c *Config) setNotifyKey(path, value string) (handled bool, err error) {
 		c.Notify.Alerts = levels
 	case "notify.waiting_after":
 		return true, setNudge(&c.Notify.WaitingAfter, value, path)
-	case "notify.approval_after":
-		v := strings.TrimSpace(value)
-		if v != "" && v != "0" && !strings.EqualFold(v, "off") {
-			if d, err := time.ParseDuration(v); err != nil || d < 0 {
-				return true, fmt.Errorf("notify.approval_after: want a duration, 0, or off")
-			}
-		}
-		c.Notify.ApprovalAfter = clearOrValue(v)
 	case "notify.usage_warn_at":
 		n, err := strconv.Atoi(strings.TrimSpace(value))
 		if err != nil || n < 0 || n > 100 {
@@ -1521,7 +1508,6 @@ func pathKeyDescriptions() map[string]string {
 		"notify.route":                  `Global alert route as JSON, e.g. [{"via":"whatsapp","to":"+1555"},{"via":"email","to":"recipients"}]`,
 		"notify.alerts":                 `What Trebi tells you about, as JSON: {on, inbox, off} lists of groups or alert kinds. on sends a message, inbox shows only in the inbox, off shows nothing`,
 		"notify.waiting_after":          "Escalate waiting tasks through the notify route (default 5m; off/0 disables)",
-		"notify.approval_after":         "Delay before an approval request pages (default 5m; 0 at once; off never)",
 		"defaults.workspace":            "System sender workspace (id or name) for alerts with no workspace",
 		"notify.usage_warn_at":          "Harness usage percent that pages a warning (default 80)",
 		"files.max_bytes":               "Workspace file PUT/GET size cap in bytes (default 10485760)",

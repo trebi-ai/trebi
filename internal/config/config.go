@@ -206,10 +206,9 @@ type UploadsConfig struct {
 // NotifyConfig is the global alert layer. Route is the global notify route
 // (see internal/notify); nil means unset, so the default route applies.
 type NotifyConfig struct {
-	Route         []notify.Step `yaml:"route,omitempty"`
-	WaitingAfter  string        `yaml:"waiting_after,omitempty"`  // empty → 5m; "0"/"off" disables
-	ApprovalAfter string        `yaml:"approval_after,omitempty"` // empty → 5m; "0" mails at once; "off" never
-	UsageWarnAt   int           `yaml:"usage_warn_at,omitempty"`  // 0 → 80
+	Route        []notify.Step `yaml:"route,omitempty"`
+	WaitingAfter string        `yaml:"waiting_after,omitempty"` // empty → 5m; "0"/"off" disables
+	UsageWarnAt  int           `yaml:"usage_warn_at,omitempty"` // 0 → 80
 	// Alerts is the global level layer: groups and kinds in on, inbox, off.
 	Alerts notify.Levels `yaml:"alerts,omitempty"`
 }
@@ -245,29 +244,6 @@ func (n NotifyConfig) WaitingAfterDuration() (d time.Duration, ok bool) {
 	d, err := time.ParseDuration(s)
 	if err != nil || d <= 0 {
 		return DefaultWaitingAfter, true
-	}
-	return d, true
-}
-
-// DefaultApprovalAfter is used when notify.approval_after is unset.
-const DefaultApprovalAfter = 5 * time.Minute
-
-// ApprovalAfterDuration parses ApprovalAfter (plan M5). ok=false means the
-// approval escalation is off: tray only, no mail.
-func (n NotifyConfig) ApprovalAfterDuration() (d time.Duration, ok bool) {
-	s := strings.TrimSpace(n.ApprovalAfter)
-	if s == "" {
-		return DefaultApprovalAfter, true
-	}
-	if strings.EqualFold(s, "off") {
-		return 0, false
-	}
-	if s == "0" {
-		return 0, true
-	}
-	d, err := time.ParseDuration(s)
-	if err != nil || d < 0 {
-		return DefaultApprovalAfter, true
 	}
 	return d, true
 }
@@ -1131,9 +1107,8 @@ tools:
 # notify:
 #   route:                 # tried in order; the first sent message stops it
 #     - {via: whatsapp, to: "+15551234567"}   # a connector with a channel block
-#     - {via: email, to: recipients}          # recipients | admins (of the workspace) | an address
+#     - {via: email, to: "ops@acme.com"}     # an address; the people of an item get the alert mail by themselves
 #   waiting_after: 5m      # "0" or "off" disables the waiting escalation
-#   approval_after: 5m     # tray first, mail after; "0" mails at once; "off" never
 #   usage_warn_at: 80      # percent
 
 # ui:
@@ -1377,7 +1352,6 @@ func (c *Config) Validate() error {
 
 	// notify.waiting_after: empty → default 5m; 0/off disables escalate
 	ce.checkNudge("notify.waiting_after", c.Notify.WaitingAfter)
-	ce.checkNudge("notify.approval_after", c.Notify.ApprovalAfter)
 	if err := c.Notify.Alerts.Validate(); err != nil {
 		ce.add("notify.alerts", err.Error())
 	}
@@ -1786,9 +1760,12 @@ func removedKeys(data []byte) []string {
 			out = append(out, "notify."+k+": removed; add a connector with a channel block and list it in notify.route")
 		}
 	}
+	if _, ok := raw.Notify["approval_after"]; ok {
+		out = append(out, "notify.approval_after: removed; each person has an order now, set it with `trebi workspace person set <workspace> <person> --order <steps>`")
+	}
 	for _, k := range []string{"admins", "operators"} {
 		if _, ok := raw.Email[k]; ok {
-			out = append(out, "email."+k+": removed; set admins on each workspace")
+			out = append(out, "email."+k+": removed; give a person of the workspace the role admin with `trebi workspace person set <workspace> <person> --role admin`")
 		}
 	}
 	if _, ok := raw.Assistant["api_key"]; ok {

@@ -307,7 +307,6 @@ func schemaMetas() map[string]keyMeta {
 		"notify.route":                         {typ: TypeJSON},
 		"notify.alerts":                        {typ: TypeJSON},
 		"notify.waiting_after":                 restart(dur),
-		"notify.approval_after":                restart(dur),
 		"notify.usage_warn_at":                 restart(keyMeta{typ: TypeInt}),
 		"files.max_bytes":                      restart(keyMeta{typ: TypeInt}),
 		"uploads.max_bytes":                    restart(keyMeta{typ: TypeInt}),
