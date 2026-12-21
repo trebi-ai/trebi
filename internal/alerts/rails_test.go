@@ -103,14 +103,6 @@ func TestRailMovesDown(t *testing.T) {
 	}
 }
 
-// dailyRail is an order with the daily email only. The zone is UTC, so the
-// clock of the fixture (12:00 UTC) and the time of the person agree on each
-// machine.
-func dailyRail() *notify.Rail {
-	return &notify.Rail{Order: []notify.RailStep{{Via: notify.ViaEmail, Daily: true}}, DailyAt: "13:00",
-		Quiet: &notify.Quiet{From: "22:00", To: "07:00", Zone: "UTC"}}
-}
-
 // TestDailyOncePerDay: the daily email goes out at the time of the person,
 // one time each day. An item that starts to wait later on the same day is
 // in the mail of the next day.
@@ -617,4 +609,12 @@ func deliveredOf(t *testing.T, st *store.Store, itemID, person string) []string 
 		out = append(out, a.Channel+"/"+a.Index+"/"+a.Status)
 	}
 	return out
+}
+
+// dailyRail is an order with the daily email only. The zone is UTC, so the
+// clock of the fixture (12:00 UTC) and the time of the person agree on each
+// machine.
+func dailyRail() *notify.Rail {
+	return &notify.Rail{Order: []notify.RailStep{{Via: notify.ViaEmail, Daily: true}}, DailyAt: "13:00",
+		Quiet: &notify.Quiet{From: "22:00", To: "07:00", Zone: "UTC"}}
 }
