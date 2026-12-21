@@ -20,7 +20,7 @@ type layerAlerts struct {
 }
 
 func (l layerAlerts) WorkspaceLayer(context.Context, string) notify.LayerValues {
-	return notify.LayerValues{Alerts: l.alerts, AlertsSet: !l.alerts.Empty(), Admins: []string{"ops@example.com"}}
+	return notify.LayerValues{Alerts: l.alerts, AlertsSet: !l.alerts.Empty()}
 }
 
 func TestNotifyGroups(t *testing.T) {
@@ -67,7 +67,7 @@ func TestNotifyGroups(t *testing.T) {
 func TestNotifyRouteAlerts(t *testing.T) {
 	s, base := startTestServer(t)
 	s.BindRouter(notify.NewResolver(layerAlerts{
-		globalRoute: globalRoute{{Via: "email"}},
+		globalRoute: globalRoute{{Via: "email", To: "ops@example.com"}},
 		alerts:      notify.Alerts{Levels: notify.Levels{Inbox: []string{"usage"}}},
 	}, noChannels{}, func() bool { return true }))
 
@@ -84,10 +84,9 @@ func TestNotifyRouteAlerts(t *testing.T) {
 	if len(kinds) != want {
 		t.Fatalf("kinds %d, want %d", len(kinds), want)
 	}
-	if _, ok := body["recipients"]; !ok {
-		t.Fatalf("recipients missing: %v", body)
-	}
-	for _, old := range []string{"alerts", "muted", "muted_by", "muted_group"} {
+	// The recipients moved to the order of each person: the route names
+	// explicit addresses only.
+	for _, old := range []string{"alerts", "muted", "muted_by", "muted_group", "recipients", "recipients_source", "admins"} {
 		if _, ok := body[old]; ok {
 			t.Fatalf("old field %s: %v", old, body)
 		}
@@ -139,14 +138,11 @@ func TestWorkspacePatchAlerts(t *testing.T) {
 	wsID := addWorkspace(t, base, wsDir, "alerts-ws")
 	url := base + "/v1/workspaces/" + wsID
 
-	code, body, _ := doJSON(t, "PATCH", url, map[string]any{"alerts": map[string]any{"to": []string{"Ops@Example.com"}, "off": []string{"updates"}}})
+	code, body, _ := doJSON(t, "PATCH", url, map[string]any{"alerts": map[string]any{"on": []string{"health"}, "off": []string{"updates"}}})
 	if code != http.StatusOK {
 		t.Fatalf("patch %d %v", code, body)
 	}
 	got, _ := body["alerts"].(map[string]any)
-	if to, _ := got["to"].([]any); len(to) != 1 || to[0] != "ops@example.com" {
-		t.Fatalf("alerts %v", got)
-	}
 	if off, _ := got["off"].([]any); len(off) != 1 || off[0] != "updates" {
 		t.Fatalf("alerts %v", got)
 	}
@@ -171,6 +167,7 @@ func TestWorkspacePatchAlerts(t *testing.T) {
 		"unknown name":  map[string]any{"off": []string{"nope"}},
 		"locked kind":   map[string]any{"off": []string{"waiting"}},
 		"unknown key":   map[string]any{"mute": []string{"usage"}},
+		"recipients":    map[string]any{"to": []string{"ops@example.com"}},
 		"both lists":    map[string]any{"off": []string{"usage"}, "on": []string{"usage"}},
 		"not an object": []string{"usage"},
 	} {
@@ -180,7 +177,7 @@ func TestWorkspacePatchAlerts(t *testing.T) {
 		}
 	}
 	code, body, _ = doJSON(t, "PATCH", url, map[string]any{"contact": []string{"a@b.co"}})
-	if code != http.StatusBadRequest || errDetails(body)["field"] != "contact" || !strings.Contains(errMessage(body), "moved to alerts.to") {
+	if code != http.StatusBadRequest || errDetails(body)["field"] != "contact" || !strings.Contains(errMessage(body), "contact is removed") {
 		t.Fatalf("old key %d %v", code, body)
 	}
 	code, body, _ = doJSON(t, "PATCH", url, map[string]any{"alerts": nil})

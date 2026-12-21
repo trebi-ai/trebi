@@ -275,7 +275,7 @@ func (y *trebiYAML) UnmarshalYAML(n *yaml.Node) error {
 		return errors.New("email.allowlist: renamed to contacts")
 	}
 	if !p.Contact.IsZero() {
-		return errors.New("contact: moved to alerts.to")
+		return errors.New("contact is removed: each person has an order (trebi notify person)")
 	}
 	if !p.Admins.IsZero() {
 		return ErrAdminsGone

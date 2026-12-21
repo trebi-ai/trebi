@@ -119,7 +119,8 @@ func TestOldFollowupPromptKeyRefused(t *testing.T) {
 }
 
 // TestParseNotify pins the route forms: unset is nil (inherit), an empty
-// list is set (no notification), and the old channel list is an error.
+// list is set (no notification), the old channel list is an error, and the
+// recipients of an earlier version are an error.
 func TestParseNotify(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -133,18 +134,19 @@ func TestParseNotify(t *testing.T) {
 		{name: "unset is nil"},
 		{name: "empty is set", fm: "notify: []\n", want: []notify.Step{}, set: true},
 		{
-			name: "steps and recipients", fm: "alerts: {to: Ops@Acme.com}\nnotify:\n  - {via: whatsapp, to: '+1555'}\n  - via: email\n",
-			want: []notify.Step{{Via: "whatsapp", To: "+1555"}, {Via: "email"}}, set: true, alerts: notify.Alerts{To: []string{"ops@acme.com"}},
+			name: "steps and levels", fm: "alerts: {off: [updates]}\nnotify:\n  - {via: whatsapp, to: '+1555'}\n  - {via: email, to: ops@acme.com}\n",
+			want: []notify.Step{{Via: "whatsapp", To: "+1555"}, {Via: "email", To: "ops@acme.com"}}, set: true, alerts: notify.Alerts{Levels: notify.Levels{Off: []string{"updates"}}},
 		},
-		{name: "recipient list", fm: "alerts: {to: [a@acme.com, admins]}\n", alerts: notify.Alerts{To: []string{"a@acme.com", "admins"}}},
+		{name: "an email step needs an address", fm: "notify:\n  - via: email\n", err: "to is required"},
+		{name: "the recipients are removed", fm: "alerts: {to: [a@acme.com, admins]}\n", err: "alerts.to is removed"},
+		{name: "the recipients token is removed", fm: "notify:\n  - {via: email, to: recipients}\n", err: "the token is removed"},
 		{name: "group switches", fm: "alerts: {off: [updates], on: [usage]}\n", alerts: notify.Alerts{Levels: notify.Levels{Off: []string{"updates"}, On: []string{"usage"}}}},
 		{name: "level lists", fm: "alerts: {inbox: [usage], off: [pause_ended]}\n", alerts: notify.Alerts{Levels: notify.Levels{Inbox: []string{"usage"}, Off: []string{"pause_ended"}}}},
-		{name: "old contact key", fm: "contact: a@acme.com\n", err: "contact: moved to alerts.to"},
+		{name: "old contact key", fm: "contact: a@acme.com\n", err: "contact is removed"},
 		{name: "unknown name", fm: "alerts: {off: [nope]}\n", err: "unknown name"},
 		{name: "locked kind off", fm: "alerts: {off: [waiting]}\n", err: "needs a person"},
 		{name: "same group twice", fm: "alerts: {off: [usage], on: [usage]}\n", err: "usage"},
 		{name: "old list", fm: "notify: [email, whatsapp]\n", err: "the channel list is removed"},
-		{name: "bad recipient", fm: "alerts: {to: nobody}\n", err: "want an address"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -175,8 +177,8 @@ func TestPatchRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	patch := map[string]any{
-		"alerts": map[string]any{"to": []any{"ops@acme.com"}, "off": []any{"updates"}},
-		"notify": []any{map[string]any{"via": "whatsapp", "to": "+1555"}, map[string]any{"via": "email"}},
+		"alerts": map[string]any{"off": []any{"updates"}},
+		"notify": []any{map[string]any{"via": "whatsapp", "to": "+1555"}, map[string]any{"via": "email", "to": "ops@acme.com"}},
 	}
 	if err := job.MergePatchFrontmatter(path, patch); err != nil {
 		t.Fatal(err)
@@ -185,7 +187,7 @@ func TestPatchRoute(t *testing.T) {
 	if err != nil || j.ParseError != "" {
 		t.Fatal(err, j.ParseError)
 	}
-	if len(j.Notify) != 2 || j.Notify[0].To != "+1555" || !reflect.DeepEqual(j.Alerts, notify.Alerts{To: []string{"ops@acme.com"}, Levels: notify.Levels{Off: []string{"updates"}}}) {
+	if len(j.Notify) != 2 || j.Notify[0].To != "+1555" || !reflect.DeepEqual(j.Alerts, notify.Alerts{Levels: notify.Levels{Off: []string{"updates"}}}) {
 		t.Fatalf("notify %#v alerts %#v", j.Notify, j.Alerts)
 	}
 	if err := job.MergePatchFrontmatter(path, map[string]any{"notify": nil}); err != nil {
@@ -194,7 +196,7 @@ func TestPatchRoute(t *testing.T) {
 	if j, _ = job.ParseFile(path); j.NotifySet || j.Title != "Demo" {
 		t.Fatalf("notify null must remove the key: %#v", j)
 	}
-	if err := job.MergePatchFrontmatter(path, map[string]any{"contact": []any{"a@b.co"}}); err == nil || !strings.Contains(err.Error(), "moved to alerts.to") {
+	if err := job.MergePatchFrontmatter(path, map[string]any{"contact": []any{"a@b.co"}}); err == nil || !strings.Contains(err.Error(), "contact is removed") {
 		t.Fatalf("old contact key must fail: %v", err)
 	}
 	if err := job.MergePatchFrontmatter(path, map[string]any{"alerts": map[string]any{"off": []any{"bogus"}}}); err == nil {
@@ -209,8 +211,8 @@ func TestPatchRoute(t *testing.T) {
 	if err := job.MergePatchFrontmatter(path, map[string]any{"notify": []any{"email"}}); err == nil {
 		t.Fatal("old list form must fail")
 	}
-	body, err := job.Spec{Prompt: "Go.", Alerts: &notify.Alerts{To: []string{"a@acme.com"}}, Notify: []notify.Step{}}.Render()
-	if err != nil || !strings.Contains(body, "notify: []") || !strings.Contains(body, "a@acme.com") {
+	body, err := job.Spec{Prompt: "Go.", Alerts: &notify.Alerts{Levels: notify.Levels{Off: []string{"updates"}}}, Notify: []notify.Step{}}.Render()
+	if err != nil || !strings.Contains(body, "notify: []") || !strings.Contains(body, "updates") {
 		t.Fatalf("render %v\n%s", err, body)
 	}
 	if body, _ = (job.Spec{Prompt: "Go."}).Render(); strings.Contains(body, "notify") || strings.Contains(body, "alerts") {

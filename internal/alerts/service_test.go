@@ -517,19 +517,21 @@ func TestWaitingDwell(t *testing.T) {
 	}
 }
 
-// TestWaitingApprovalEscalation pins the D3 and M5 path: a dwelt waiting
-// raise with a pending approval carries the question body, mails only after
-// the approval interval, and clears the deadline once mailed.
-func TestWaitingApprovalEscalation(t *testing.T) {
+// TestWaitingApprovalQuestion: a dwelt waiting raise with a pending
+// approval carries the question body, and the item rides the order of the
+// admins of each workspace. With no phone for a push, the mail goes at
+// once.
+func TestWaitingApprovalQuestion(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)
-	svc, st := routeSvc(t, alerts.Options{
-		WaitingAfter: 5 * time.Minute, ApprovalAfter: time.Minute,
-		Now: func() time.Time { return now },
+	w := &sendWorker{token: "test-token-0000"}
+	svc, st := railSvc(t, alerts.Options{
+		WaitingAfter: 5 * time.Minute,
+		Now:          func() time.Time { return now },
 		ApprovalQuestion: func(context.Context, string) string {
 			return "Allow Bash?"
 		},
-	}, nil, &sendWorker{token: "test-token-0000"}, nil)
+	}, w, nil)
 	ctx := context.Background()
 	since := now.Add(-6 * time.Minute).Format(time.RFC3339Nano)
 	if _, err := st.Append(ctx, store.BusEvent{
@@ -552,26 +554,24 @@ func TestWaitingApprovalEscalation(t *testing.T) {
 		got.Hint != "Reply approve or deny to this email. Or answer in Trebi." {
 		t.Fatalf("item body/hint = %q / %q", got.Body, got.Hint)
 	}
-	if got.EscalatesAt == nil || !got.EscalatesAt.Equal(now.Add(time.Minute)) {
-		t.Fatalf("escalates_at = %v", got.EscalatesAt)
+	sends := w.sent()
+	var to []string
+	for _, m := range sends {
+		to = append(to, m.To...)
 	}
-	if events, _ := st.ListBus(ctx, 0, []string{"alert.delivered"}, 10); len(events) != 0 {
-		t.Fatalf("delivered before the interval: %v", events)
+	slices.Sort(to)
+	if !slices.Equal(to, []string{"fritz@x.io", "greta@x.io"}) || sends[0].Subject != "[Trebi] An agent needs your OK to run a command" {
+		var subjects []string
+		for _, m := range sends {
+			subjects = append(subjects, m.Subject+" to "+strings.Join(m.To, ","))
+		}
+		t.Fatalf("mails %v", subjects)
 	}
-
-	now = now.Add(2 * time.Minute)
-	svc.Tick(ctx)
-	svc.Consume(ctx)
-	events, _ := st.ListBus(ctx, 0, []string{"alert.delivered"}, 10)
-	if len(events) != 1 {
-		t.Fatalf("want one delivery, got %v", events)
-	}
-	got, err = svc.Get(ctx, items[0].ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.EscalatesAt != nil {
-		t.Fatalf("escalates_at not cleared: %v", got.EscalatesAt)
+	// Each order had one step and ended: no row waits.
+	for _, row := range railRows(t, st, items[0].ID) {
+		if row.state != alerts.RailOpen || row.nextAt != "" {
+			t.Errorf("row %+v waits after the last step", row)
+		}
 	}
 }
 
@@ -621,7 +621,7 @@ func TestApprovalCreatedAttachesRaisedItem(t *testing.T) {
 	now := time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)
 	question := ""
 	svc, st := testSvc(t, alerts.Options{
-		WaitingAfter: 5 * time.Minute, ApprovalAfter: time.Minute,
+		WaitingAfter:     5 * time.Minute,
 		Now:              func() time.Time { return now },
 		ApprovalQuestion: func(context.Context, string) string { return question },
 	})
@@ -652,9 +652,6 @@ func TestApprovalCreatedAttachesRaisedItem(t *testing.T) {
 	}
 	if got.Title != "An agent needs your OK" || got.Body != "An agent waits for your OK: Deploy to production?" {
 		t.Fatalf("title = %q, body = %q", got.Title, got.Body)
-	}
-	if got.EscalatesAt == nil {
-		t.Fatal("escalates_at not armed")
 	}
 }
 
@@ -839,11 +836,12 @@ func TestListAlertsNewestFirst(t *testing.T) {
 	}
 }
 
-// TestRouteDefaultEmail: with no route set, the alert mails the admins.
-func TestRouteDefaultEmail(t *testing.T) {
+// TestRouteAlsoSendTo: a route step with an explicit address also mails
+// that address. The order of each person sends the item apart.
+func TestRouteAlsoSendTo(t *testing.T) {
 	t.Parallel()
 	w := &sendWorker{token: "test-token-0000"}
-	svc, st := routeSvc(t, alerts.Options{}, nil, w, nil)
+	svc, st := routeSvc(t, alerts.Options{}, []notify.Step{{Via: notify.ViaEmail, To: "ops@example.com"}}, w, nil)
 	ctx := context.Background()
 	id, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindWaiting, RunID: "r1", Title: "wait"})
 	if err != nil {
@@ -864,8 +862,8 @@ func TestRouteDefaultEmail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if item.EmailMessageID != sends[0].MessageID || item.Delivery != alerts.DeliveryDelivered {
-		t.Errorf("item message id %q delivery %q", item.EmailMessageID, item.Delivery)
+	if item.EmailMessageID != sends[0].MessageID || item.Delivery != alerts.DeliveryDelivered || !slices.Equal(sends[0].To, []string{"ops@example.com"}) {
+		t.Errorf("item message id %q delivery %q to %v", item.EmailMessageID, item.Delivery, sends[0].To)
 	}
 	if len(item.Deliveries) != 1 || item.Deliveries[0].Via != "email" || item.Deliveries[0].Status != "sent" {
 		t.Errorf("deliveries %+v", item.Deliveries)
@@ -877,12 +875,32 @@ func TestRouteDefaultEmail(t *testing.T) {
 	}
 }
 
+// TestRouteNoDefault: with no route set, the route sends nothing. The
+// order of each person sends the item.
+func TestRouteNoDefault(t *testing.T) {
+	t.Parallel()
+	w := &sendWorker{token: "test-token-0000"}
+	svc, _ := routeSvc(t, alerts.Options{}, nil, w, nil)
+	ctx := context.Background()
+	id, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindWaiting, RunID: "r1", Title: "wait"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Consume(ctx)
+	if len(w.sent()) != 0 {
+		t.Fatalf("the default route sent %d mails", len(w.sent()))
+	}
+	if item, _ := svc.Get(ctx, id); item.Delivery != alerts.DeliveryInboxOnly {
+		t.Fatalf("delivery %q", item.Delivery)
+	}
+}
+
 // TestRouteConnectorFirst: a working connector step stops the route.
 func TestRouteConnectorFirst(t *testing.T) {
 	t.Parallel()
 	w := &sendWorker{token: "test-token-0000"}
 	ch := &chanSender{}
-	route := []notify.Step{{Via: "whatsapp", To: "+1555"}, {Via: "email"}}
+	route := []notify.Step{{Via: "whatsapp", To: "+1555"}, {Via: "email", To: "ops@example.com"}}
 	svc, st := routeSvc(t, alerts.Options{}, route, w, ch)
 	ctx := context.Background()
 	id, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindWaiting, RunID: "r1", Title: "wait"})
@@ -909,7 +927,7 @@ func TestRouteAdvancesOnFailure(t *testing.T) {
 	t.Parallel()
 	w := &sendWorker{token: "test-token-0000"}
 	ch := &chanSender{fail: true}
-	route := []notify.Step{{Via: "whatsapp", To: "+1555"}, {Via: "nope"}, {Via: "email"}}
+	route := []notify.Step{{Via: "whatsapp", To: "+1555"}, {Via: "nope", To: "x"}, {Via: "email", To: "ops@example.com"}}
 	svc, st := routeSvc(t, alerts.Options{}, route, w, ch)
 	ctx := context.Background()
 	id, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindWaiting, RunID: "r1", Title: "wait"})
@@ -940,7 +958,7 @@ func TestRouteAllFail(t *testing.T) {
 	t.Parallel()
 	w := &sendWorker{token: "test-token-0000", failAll: true}
 	ch := &chanSender{fail: true}
-	route := []notify.Step{{Via: "whatsapp", To: "+1555"}, {Via: "email"}}
+	route := []notify.Step{{Via: "whatsapp", To: "+1555"}, {Via: "email", To: "ops@example.com"}}
 	svc, st := routeSvc(t, alerts.Options{}, route, w, ch)
 	ctx := context.Background()
 	id, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindWaiting, RunID: "r1", Title: "wait"})
@@ -1120,7 +1138,7 @@ func (testLayers) AgentLayer(context.Context, string, string) notify.LayerValues
 }
 
 func (testLayers) WorkspaceLayer(context.Context, string) notify.LayerValues {
-	return notify.LayerValues{Admins: []string{"ops@example.com"}}
+	return notify.LayerValues{}
 }
 
 func (l testLayers) Global() notify.LayerValues {
@@ -1387,7 +1405,7 @@ func testSvc(t *testing.T, opts alerts.Options) (*alerts.Service, *store.Store) 
 func TestNotifyDoctorFindings(t *testing.T) {
 	t.Parallel()
 	w := &sendWorker{token: "test-token-0000"}
-	svc, _ := routeSvc(t, alerts.Options{}, []notify.Step{{Via: "nope"}, {Via: "email"}}, w, nil)
+	svc, _ := routeSvc(t, alerts.Options{}, []notify.Step{{Via: "nope", To: "x"}, {Via: "email"}}, w, nil)
 	var codes []string
 	for _, f := range svc.CollectDoctorFindings() {
 		if strings.HasPrefix(f.Code, "notify_") {
@@ -1594,14 +1612,13 @@ func TestRequestItemLifecycle(t *testing.T) {
 	w := &sendWorker{token: "test-token-0000"}
 	forms := []requests.Form{{Type: requests.TypeReview, Title: "Send the reply", Payload: requests.Payload{Draft: &requests.Draft{Format: "text", Text: "Hi Ana, yes."}}}}
 	summary := "Ana asks for a refund."
-	svc, st := routeSvc(t, alerts.Options{
-		ApprovalAfter: time.Minute,
-		PublicURL:     "https://trebi.example.com",
-		Now:           func() time.Time { return now },
+	svc, st := railSvc(t, alerts.Options{
+		PublicURL: "https://trebi.example.com",
+		Now:       func() time.Time { return now },
 		Request: func(_ context.Context, id string) (requests.Request, error) {
 			return requests.Request{ID: id, Title: "Send the reply", Summary: summary, DeliveryError: "no session", Forms: forms}, nil
 		},
-	}, nil, w, nil)
+	}, w, nil)
 	ctx := context.Background()
 	if _, err := st.Append(ctx, requestEvent("request.created")); err != nil {
 		t.Fatal(err)
@@ -1622,20 +1639,22 @@ func TestRequestItemLifecycle(t *testing.T) {
 	if len(item.Actions) != 1 || item.Actions[0].Route != route {
 		t.Fatalf("actions %+v", item.Actions)
 	}
-	if item.EscalatesAt == nil || !item.EscalatesAt.Equal(now.Add(time.Minute)) || len(w.sent()) != 0 {
-		t.Fatalf("escalates_at %v, sends %d", item.EscalatesAt, len(w.sent()))
-	}
-
-	now = now.Add(2 * time.Minute)
-	svc.Tick(ctx)
+	// The people of the job are Fritz and Emma. Each gets the mail at
+	// once: the sweep runs in the same tick as the raise.
 	settle(ctx, svc)
 	sends := w.sent()
-	if len(sends) != 1 {
-		t.Fatalf("sends %d", len(sends))
+	var to []string
+	for _, m := range sends {
+		to = append(to, m.To...)
+	}
+	if !slices.Equal(to, []string{"emma@x.io", "fritz@x.io"}) {
+		t.Fatalf("sends %+v, want one mail to Emma and one to Fritz", sends)
 	}
 	for _, want := range []string{"Hi Ana, yes.", "Ana asks for a refund.", "Reply approve or reject on the first line.", "Answer: https://trebi.example.com" + route} {
-		if !strings.Contains(sends[0].Text, want) {
-			t.Errorf("mail lacks %q:\n%s", want, sends[0].Text)
+		for _, m := range sends {
+			if !strings.Contains(m.Text, want) {
+				t.Errorf("mail to %v lacks %q:\n%s", m.To, want, m.Text)
+			}
 		}
 	}
 	if !strings.Contains(sends[0].HTML, `href="https://trebi.example.com/run/r1?tab=session&amp;request=R1"`) {
@@ -1677,34 +1696,33 @@ func TestRequestMailSendApproval(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	w := &sendWorker{token: "test-token-0000"}
-	svc, st := routeSvc(t, alerts.Options{
-		ApprovalAfter: time.Minute,
-		PublicURL:     "https://trebi.example.com",
-		Now:           func() time.Time { return now },
+	svc, st := railSvc(t, alerts.Options{
+		PublicURL: "https://trebi.example.com",
+		Now:       func() time.Time { return now },
 		Request: func(_ context.Context, id string) (requests.Request, error) {
 			const title = "Send a reply from Gmail?"
 			return requests.Request{ID: id, RunID: "r1", Source: requests.SourceOperation, Title: title, Summary: "To: ana@x.com\nHi Ana,",
 				Forms: []requests.Form{{Type: requests.TypeConfirm, Title: title,
 					Payload: requests.Payload{Operation: &requests.Call{Connection: "gmail", Operation: "reply_send", Sends: true}}}}}, nil
 		},
-	}, nil, w, nil)
+	}, w, nil)
 	ctx := context.Background()
 	if _, err := st.Append(ctx, requestEvent("request.created")); err != nil {
 		t.Fatal(err)
 	}
 	svc.Tick(ctx)
-	now = now.Add(2 * time.Minute)
-	svc.Tick(ctx)
 	settle(ctx, svc)
 	sends := w.sent()
-	if len(sends) != 1 {
+	if len(sends) != 2 {
 		t.Fatalf("sends %d", len(sends))
 	}
 	for _, want := range []string{"Send a reply from Gmail?", "To: ana@x.com", "Hi Ana,",
 		"Approve or reject it in Trebi. A mail reply cannot approve a message to people.",
 		"Answer: https://trebi.example.com/run/r1?tab=session&request=R1"} {
-		if !strings.Contains(sends[0].Text, want) {
-			t.Errorf("mail lacks %q:\n%s", want, sends[0].Text)
+		for _, m := range sends {
+			if !strings.Contains(m.Text, want) {
+				t.Errorf("mail lacks %q:\n%s", want, m.Text)
+			}
 		}
 	}
 	if strings.Contains(sends[0].Text, "Reply approve or reject") {
@@ -1717,19 +1735,19 @@ func TestRequestMailSendApproval(t *testing.T) {
 func TestAlertMailLink(t *testing.T) {
 	t.Parallel()
 	w := &sendWorker{token: "test-token-0000"}
-	svc, _ := routeSvc(t, alerts.Options{PublicURL: "https://trebi.example.com/"}, nil, w, nil)
+	svc, _ := railSvc(t, alerts.Options{PublicURL: "https://trebi.example.com/"}, w, nil)
 	ctx := context.Background()
 	id, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindMachineDown, Title: "down"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindWaiting, RunID: "r1", Title: "wait"})
-	if err != nil {
+	if _, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindWaiting, RunID: "r1", Title: "wait"}); err != nil {
 		t.Fatal(err)
 	}
-	svc.Consume(ctx)
+	// Each item goes to the admins of each workspace: Fritz and Greta.
+	svc.Tick(ctx)
 	sends := w.sent()
-	if len(sends) != 2 {
+	if len(sends) != 4 {
 		t.Fatalf("sends %+v", sends)
 	}
 	links := map[string]string{
@@ -1741,25 +1759,12 @@ func TestAlertMailLink(t *testing.T) {
 			t.Errorf("%s: text %q, want suffix %q", m.Subject, m.Text, want)
 		}
 	}
-	if !strings.Contains(sends[0].HTML+sends[1].HTML, ">Open session</a>") {
+	var html string
+	for _, m := range sends {
+		html += m.HTML
+	}
+	if !strings.Contains(html, ">Open session</a>") {
 		t.Errorf("html lacks the button label")
-	}
-	_ = run
-}
-
-func TestRequestItemApprovalDisabled(t *testing.T) {
-	t.Parallel()
-	w := &sendWorker{token: "test-token-0000"}
-	svc, st := routeSvc(t, alerts.Options{ApprovalDisabled: true}, nil, w, nil)
-	ctx := context.Background()
-	if _, err := st.Append(ctx, requestEvent("request.created")); err != nil {
-		t.Fatal(err)
-	}
-	svc.Tick(ctx)
-	settle(ctx, svc)
-	items, _ := listAll(ctx, svc, alerts.ListOpts{InboxFilter: alerts.InboxFilter{Kind: alerts.InboxRequest}})
-	if len(items) != 1 || items[0].EscalatesAt != nil || len(w.sent()) != 0 {
-		t.Fatalf("items %+v, sends %d", items, len(w.sent()))
 	}
 }
 
@@ -1825,6 +1830,7 @@ func TestRaisePushesApproval(t *testing.T) {
 	if _, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindAuthMissing, Subject: "harness/claude", Title: "Log in"}); err != nil {
 		t.Fatal(err)
 	}
+	svc.Tick(ctx)
 	spy.mu.Lock()
 	defer spy.mu.Unlock()
 	if len(spy.sent) != 1 {
@@ -1943,86 +1949,40 @@ func TestDoctorJobRouteWithEmailOffStillReports(t *testing.T) {
 	if _, err := st.DB().Exec(`INSERT INTO job_index (id,workspace_id,name,path,kind,active,updated_at) VALUES ('jb_1','ws','daily','/x/daily/JOB.md','job',1,datetime())`); err != nil {
 		t.Fatal(err)
 	}
-	layers := scopedLayers{job: []notify.Step{{Via: notify.ViaEmail, To: notify.TokenRecipients}}}
+	layers := scopedLayers{job: []notify.Step{{Via: notify.ViaEmail, To: "ops@example.com"}}}
 	svc := alerts.New(st, alerts.Options{Router: notify.NewResolver(layers, nil, func() bool { return false }), Now: time.Now})
 	if codes := notifyCodes(svc); !slices.Equal(codes, []string{"notify_route_invalid"}) {
 		t.Fatalf("job layer reported %v", codes)
 	}
 }
 
-// adminLayers gives each workspace its own admins.
-type adminLayers struct {
-	testLayers
-	admins map[string][]string
-}
-
-func (l adminLayers) WorkspaceLayer(_ context.Context, ws string) notify.LayerValues {
-	return notify.LayerValues{Admins: l.admins[ws]}
-}
-
-// TestAlertScopeFanOut: an alert with no workspace mails the admins of each
-// affected workspace once, in one mail.
-func TestAlertScopeFanOut(t *testing.T) {
+// TestAlertNoWorkspaceRidesAdmins: an alert with no workspace is an item
+// of the admins of each live workspace. Each admin gets the item on their
+// own order.
+func TestAlertNoWorkspaceRidesAdmins(t *testing.T) {
 	t.Parallel()
-	const conn = "con_01k6a0000000000000000000ab"
-	cases := []struct {
-		name string
-		opts alerts.RaiseOpts
-		sees func(ref, ws string) bool
-		want []string
-	}{
-		{"every live workspace", alerts.RaiseOpts{Kind: alerts.KindWaiting, RunID: "r1", Title: "t"}, nil,
-			[]string{"a@example.com", "b@example.com", "c@example.com", "shared@example.com"}},
-		{"connection scope", alerts.RaiseOpts{Kind: alerts.KindWaiting, RunID: "r1", Title: "t", Connector: conn},
-			func(_, ws string) bool { return ws != "c" },
-			[]string{"a@example.com", "b@example.com", "shared@example.com"}},
+	w := &sendWorker{token: "test-token-0000"}
+	people := &fakePeople{byWS: map[string][]audience.Person{
+		"a": {{Name: "Ann", IDs: []string{"a@example.com"}, Role: audience.RoleAdmin}, {Name: "Shared", IDs: []string{"shared@example.com"}, Role: audience.RoleAdmin}},
+		"b": {{Name: "Bo", IDs: []string{"b@example.com"}, Role: audience.RoleAdmin}},
+		"c": {{Name: "Cy", IDs: []string{"c@example.com"}, Role: audience.RoleAdmin}},
+	}}
+	svc, _ := railSvc(t, alerts.Options{People: people}, w, nil)
+	ctx := context.Background()
+	if _, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindAuthMissing, Harness: "claude", Title: "Log in"}); err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			st := openAlertsStore(t)
-			ob := outbox.New(st)
-			w := &sendWorker{token: "test-token-0000"}
-			em := mailService(t, st, ob, w, outbox.Policy{Base: time.Second, Max: time.Second, Attempts: 1})
-			ws := workspaces.New(st)
-			ctx := context.Background()
-			byName := map[string][]string{
-				"a": {"a@example.com", "shared@example.com"},
-				"b": {"b@example.com", "shared@example.com"},
-				"c": {"c@example.com"},
-			}
-			ids := map[string][]string{}
-			names := map[string]string{}
-			for _, name := range []string{"a", "b", "c"} {
-				row, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: name, People: adminPeople(byName[name])})
-				if err != nil {
-					t.Fatal(err)
-				}
-				ids[row.ID] = byName[name]
-				names[row.ID] = name
-			}
-			var sees func(ref, ws string) bool
-			if tc.sees != nil {
-				sees = func(ref, id string) bool { return tc.sees(ref, names[id]) }
-			}
-			svc := alerts.New(st, alerts.Options{
-				Email: em, Outbox: ob, Now: time.Now, ConnectionSees: sees,
-				Router: notify.NewResolver(adminLayers{admins: ids}, nil, func() bool { return em.Configured() }),
-			})
-			if _, err := svc.Raise(ctx, tc.opts); err != nil {
-				t.Fatal(err)
-			}
-			svc.Consume(ctx)
-			sends := w.sent()
-			if len(sends) != 1 {
-				t.Fatalf("sends = %d, want 1", len(sends))
-			}
-			got := slices.Clone(sends[0].To)
-			sort.Strings(got)
-			if !slices.Equal(got, tc.want) {
-				t.Fatalf("to = %v, want %v", got, tc.want)
-			}
-		})
+	svc.Tick(ctx)
+	var to []string
+	for _, m := range w.sent() {
+		if len(m.To) != 1 {
+			t.Fatalf("a mail with more than one reader: %v", m.To)
+		}
+		to = append(to, m.To...)
+	}
+	slices.Sort(to)
+	if want := []string{"a@example.com", "b@example.com", "c@example.com", "shared@example.com"}; !slices.Equal(to, want) {
+		t.Fatalf("mails to %v, want one mail to each of %v", to, want)
 	}
 }
 

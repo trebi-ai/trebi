@@ -170,14 +170,18 @@ func (s *Service) deliverLoop(ctx context.Context) {
 	}
 }
 
-// Tick consumes new bus events, mails due escalations, raises dwelt waiting
-// items, applies the job health rules, syncs doctor, and prunes old Done items.
+// Tick consumes new bus events, raises the dwelt, health, and usage items,
+// moves the items down the order of their people, syncs doctor, and prunes
+// old Done items. The sweep runs after the raises, so a new item starts on
+// its order in the same tick.
 func (s *Service) Tick(ctx context.Context) {
 	s.Consume(ctx)
-	s.sweepEscalations(ctx)
 	s.raiseDweltWaiting(ctx)
 	s.sweepHealth(ctx)
 	s.checkUsage(ctx)
+	if err := s.sweepRails(ctx, s.opts.Now()); err != nil {
+		s.log.Warn("rail sweep", "error", err)
+	}
 	s.prune(ctx)
 	if s.doctorProvider() != nil && s.doctorDue() {
 		s.SyncDoctor(ctx, s.DoctorFindings())
@@ -367,16 +371,13 @@ func skillScopeText(scope string, n Names) string {
 	return ""
 }
 
-// onRequestCreated raises the inbox item of a new request. It sits in the
-// tray first and mails after ApprovalAfter, as an approval does.
+// onRequestCreated raises the inbox item of a new request. The item starts
+// on the order of each person of the job, as each item does.
 func (s *Service) onRequestCreated(ctx context.Context, ev store.StreamEvent, attrs map[string]string) {
 	opts := RaiseOpts{
 		Kind: KindRequest, RequestID: ev.ID, Title: attrs["title"], RunID: attrs["run_id"],
 		WorkspaceID: attrs["workspace_id"], JobID: attrs["job_id"], JobName: attrs["job_name"], TraceID: ev.TraceID,
-		TrayOnly: s.opts.ApprovalDisabled, For: For{Agent: firstNonEmpty(attrs["job_id"], attrs["job_name"])},
-	}
-	if !opts.TrayOnly {
-		opts.EscalateAt = s.opts.Now().Add(s.opts.ApprovalAfter)
+		For: For{Agent: firstNonEmpty(attrs["job_id"], attrs["job_name"])},
 	}
 	if r, ok := s.request(ctx, ev.ID); ok {
 		opts.Title, opts.Body = r.Title, requestBody(r)
@@ -392,7 +393,7 @@ func (s *Service) onRequestCreated(ctx context.Context, ev store.StreamEvent, at
 }
 
 // onRequestUpdated sets the body of the open item after a form joins the
-// request. The item keeps its escalation time.
+// request.
 func (s *Service) onRequestUpdated(ctx context.Context, ev store.StreamEvent) {
 	r, ok := s.request(ctx, ev.ID)
 	if !ok {
@@ -479,11 +480,27 @@ func questionFor(attrs map[string]string) For {
 }
 
 // onQuestionUpdated closes the item of a question that is no longer open:
-// answered, closed, or expired. A reply in the chat keeps the item open:
-// the job records the answer.
+// answered, closed, or expired. A reply in the chat keeps the item open,
+// because the job records the answer, but the people whom the question
+// waits for saw it: their order stops. A question that names nobody marks
+// nobody.
 func (s *Service) onQuestionUpdated(ctx context.Context, ev store.StreamEvent, attrs map[string]string) {
 	if status := attrs["status"]; status != "" && status != "open" {
 		s.autoResolve(ctx, KindQuestion, "question/"+ev.ID, status)
+	}
+	if attrs["replied"] != "1" {
+		return
+	}
+	item, err := s.findActive(ctx, KindQuestion, "question/"+ev.ID)
+	if err != nil || item == nil {
+		return
+	}
+	for _, name := range strings.Split(attrs["to"], " or ") {
+		if name = strings.TrimSpace(name); name != "" {
+			if err := s.MarkSeen(ctx, item.ID, name, attrs["instance"]); err != nil {
+				s.log.Warn("question reply seen", "id", item.ID, "person", name, "error", err)
+			}
+		}
 	}
 }
 
@@ -786,13 +803,10 @@ func (s *Service) raiseDweltWaiting(ctx context.Context) {
 		who := opts.names.Owner()
 		opts.Body = capFirst(s.runOf(ctx, who, ep.runID)) + " waits for you since " + s.when(ep.since) + "."
 		// A pending approval turns the wait into an answerable item: the
-		// captured question rides the body (D3) and the sweep mails it.
+		// captured question rides the body (D3).
 		if q := s.approvalQuestion(ctx, ep.runID); q != "" {
 			opts.Title, opts.Body = s.approvalText(who, q)
 			opts.Hint = approvalHint(opts.Title)
-			if !s.opts.ApprovalDisabled {
-				opts.EscalateAt = now.Add(s.opts.ApprovalAfter)
-			}
 		}
 		if _, err := s.Raise(ctx, opts); err != nil {
 			s.log.Warn("raise waiting", "run", ep.runID, "error", err)
@@ -1360,13 +1374,9 @@ func (s *Service) onApprovalCreated(ctx context.Context, ev store.StreamEvent, a
 	s.noteWaiting(runID, attrs)
 }
 
-// attachApproval writes the question onto a raised waiting item and arms the
-// escalation sweep (plan M5): tray first, mail after the interval.
+// attachApproval writes the question onto a raised waiting item. The item
+// stays on the order of each of its people.
 func (s *Service) attachApproval(ctx context.Context, item *InboxItem, question string) {
-	esc := store.NullStr("")
-	if !s.opts.ApprovalDisabled {
-		esc = store.NullStr(s.opts.Now().Add(s.opts.ApprovalAfter).UTC().Format(time.RFC3339Nano))
-	}
 	opts := raiseOptsFromItem(*item)
 	if err := s.named(ctx, &opts); err != nil {
 		s.log.Warn("approval attach names", "id", item.ID, "error", err)
@@ -1375,8 +1385,8 @@ func (s *Service) attachApproval(ctx context.Context, item *InboxItem, question 
 	nowStr := s.opts.Now().UTC().Format(time.RFC3339Nano)
 	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`UPDATE inbox_items SET title=?, body=?, hint=?,
-			escalates_at=COALESCE(escalates_at, ?), revision=revision+1, updated_at=? WHERE id=?`,
-			sanitizeText(title), sanitizeText(body), approvalHint(title), esc, nowStr, item.ID)
+			revision=revision+1, updated_at=? WHERE id=?`,
+			sanitizeText(title), sanitizeText(body), approvalHint(title), nowStr, item.ID)
 		return err
 	}, store.BusEvent{
 		Topic: "inbox.updated", Entity: "inbox", EntityID: item.ID, Action: "updated",
@@ -1539,45 +1549,6 @@ func (s *Service) skipNotify() bool {
 	return s.st.IsDraining()
 }
 
-// sweepEscalations mails approval items whose tray interval elapsed (plan
-// M5). Clearing escalates_at after the send is the durable mailed marker.
-func (s *Service) sweepEscalations(ctx context.Context) {
-	if s.skipNotify() {
-		return
-	}
-	nowStr := s.opts.Now().UTC().Format(time.RFC3339Nano)
-	rows, err := s.st.DB().QueryContext(ctx, `
-		SELECT `+inboxCols+` FROM inbox_items
-		WHERE done_at IS NULL AND escalates_at IS NOT NULL AND escalates_at <= ?`, nowStr)
-	if err != nil {
-		s.log.Warn("escalation sweep", "error", err)
-		return
-	}
-	defer rows.Close()
-	var due []InboxItem
-	for rows.Next() {
-		item, err := scanInbox(rows, true)
-		if err != nil {
-			s.log.Warn("escalation scan", "error", err)
-			return
-		}
-		due = append(due, *item)
-	}
-	if err := rows.Err(); err != nil {
-		s.log.Warn("escalation sweep", "error", err)
-		return
-	}
-	for _, item := range due {
-		if s.routeOn() {
-			s.deliver(ctx, raiseOptsFromItem(item), item.ID)
-		}
-		if _, err := s.st.DB().ExecContext(ctx,
-			`UPDATE inbox_items SET escalates_at=NULL WHERE id=?`, item.ID); err != nil {
-			s.log.Warn("escalation clear", "id", item.ID, "error", err)
-		}
-	}
-}
-
 // emailOn reports whether the native channel is wired and configured.
 func (s *Service) emailOn() bool {
 	return s.opts.Email != nil && s.opts.Email.Configured()
@@ -1593,10 +1564,13 @@ func (s *Service) deliver(ctx context.Context, opts RaiseOpts, id string) {
 	s.runDeliver(ctx, deliverJob{opts: opts, id: id})
 }
 
-// runDeliver sends the first usable step at or after job.from. A step with a
-// problem is skipped. The outbox retries a step; its outbox.failed frame
-// moves the route to the next step (onAlertFailed). When no usable step is
-// left, the item stays in the inbox.
+// runDeliver sends the route of the alert: the "also send to" of the
+// layers, so only a step with an explicit address or room. Each person of
+// the item gets the alert by their own order. It sends the first usable
+// step at or after job.from. A step with a problem is skipped. The outbox
+// retries a step; its outbox.failed frame moves the route to the next step
+// (onAlertFailed). When no usable step is left, the item stays in the
+// inbox.
 func (s *Service) runDeliver(ctx context.Context, job deliverJob) {
 	if !s.routeOn() {
 		return
@@ -1607,7 +1581,6 @@ func (s *Service) runDeliver(ctx context.Context, job deliverJob) {
 		return
 	}
 	sc := s.scope(ctx, job.opts)
-	sc.People = s.itemPeopleAddresses(ctx, job.id, job.opts.WorkspaceID)
 	r := s.opts.Router.Resolve(ctx, sc)
 	if job.route != nil {
 		r = s.opts.Router.ResolveRoute(ctx, sc, job.route)
@@ -1814,7 +1787,7 @@ func (s *Service) upsertDoctor(ctx context.Context, f DoctorFinding) {
 		if err != nil {
 			return err
 		}
-		return s.writePeopleTx(ctx, tx, id, "", people)
+		return s.writePeopleTx(ctx, tx, id, "", people, nil)
 	}, store.BusEvent{
 		Topic: "inbox.created", Entity: "inbox", EntityID: id, Action: "created",
 		Attrs: map[string]string{"kind": string(InboxHealth), "status": "unread"},
@@ -1919,7 +1892,7 @@ func (s *Service) EmailInboxItem(ctx context.Context, d email.RouteDecision, msg
 		if err != nil {
 			return err
 		}
-		return s.writePeopleTx(ctx, tx, id, d.WorkspaceID, people)
+		return s.writePeopleTx(ctx, tx, id, d.WorkspaceID, people, nil)
 	}, store.BusEvent{
 		Topic: "inbox.created", Entity: "inbox", EntityID: id, Action: "created",
 		TraceID: d.TraceID,
@@ -1977,7 +1950,7 @@ func (s *Service) AmbiguousReplyItem(ctx context.Context, runID string, d email.
 		if err != nil {
 			return err
 		}
-		return s.writePeopleTx(ctx, tx, id, d.WorkspaceID, people)
+		return s.writePeopleTx(ctx, tx, id, d.WorkspaceID, people, nil)
 	}, store.BusEvent{
 		Topic: "inbox.created", Entity: "inbox", EntityID: id, Action: "created",
 		TraceID: d.TraceID,
@@ -2105,10 +2078,6 @@ func (s *Service) notifyFindings(ctx context.Context) []DoctorFinding {
 		seen[key] = true
 		for i, st := range r.Steps {
 			if st.Problem == "" {
-				continue
-			}
-			// The tray notifies first. Mail follows after the escalation delay.
-			if r.Source == notify.LayerDefault && (st.Problem == notify.ProblemEmail || st.Problem == notify.ProblemNoAddr) {
 				continue
 			}
 			code := "notify_route_invalid"
@@ -2260,6 +2229,7 @@ func raiseOptsFromItem(item InboxItem) RaiseOpts {
 		Body: item.Body, Hint: item.Hint, RunID: item.RunID,
 		WorkspaceID: item.Workspace, JobID: item.JobID, JobName: item.JobName, TraceID: item.TraceID,
 		RequestID: item.RequestID, Connector: item.Connector, Harness: subjectHarness(item.Subject),
+		Signals: item.Signals,
 	}
 }
 

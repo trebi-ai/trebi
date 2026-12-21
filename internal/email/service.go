@@ -495,6 +495,9 @@ type AlertMail struct {
 	To                     []string
 	RouteStep              int
 	Route                  []notify.Step
+	// Person names the person of whose order this mail is one step. Then
+	// the row is not a route step, and its key names the person.
+	Person string
 	// ThreadKind and ThreadKey name the inbox item whose thread the mail
 	// joins. Empty uses the item of InboxID.
 	ThreadKind, ThreadKey string
@@ -561,12 +564,16 @@ func (s *Service) SendAlert(ctx context.Context, a AlertMail) (outbox.Row, strin
 	if err != nil {
 		return outbox.Row{}, "", err
 	}
+	dedupe, routeStep := fmt.Sprintf("alert/%s/%d", a.InboxID, step), &step
+	if a.Person != "" {
+		dedupe, routeStep, a.Route = fmt.Sprintf("alert/%s/%d/%s", a.InboxID, step, a.Person), nil, nil
+	}
 	row, rowID, err := s.enqueue(ctx, envelope{
 		workspaceID: workspaceID, messageID: msgID, inReplyTo: inReplyTo, threadRoot: root,
 		recipients: a.To, subject: a.Subject, inboxID: a.InboxID,
 	}, outbox.Row{
 		Purpose: outbox.PurposeAlert, Body: a.plain(), Parts: parts, InboxID: a.InboxID,
-		DedupeKey: fmt.Sprintf("alert/%s/%d", a.InboxID, step), RouteStep: &step, Route: a.Route,
+		DedupeKey: dedupe, RouteStep: routeStep, Route: a.Route,
 		Env: fromEnv(s.alertFrom(ctx, workspaceID), cfg.FromName),
 	})
 	if err != nil {

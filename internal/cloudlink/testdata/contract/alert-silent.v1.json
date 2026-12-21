@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "alert",
+  "cursor": "431",
+  "kind": "request",
+  "summary": "A job asks: Which card?",
+  "message_id": "01J8Y8A2C4E6G8H0J2K4M6N8S",
+  "clients": ["01JA2B3C4D5E6F7G8H9J0K1CLT"],
+  "silent": true
+}

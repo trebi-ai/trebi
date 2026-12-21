@@ -193,10 +193,10 @@ func TestSetPath_RoundTrip(t *testing.T) {
 	if !cfg.API.TLSEnabled() {
 		t.Fatal("tls")
 	}
-	if err := cfg.SetPath("notify.route", `[{"via":"whatsapp","to":"+1555"},{"via":"email","to":"admins"}]`); err != nil {
+	if err := cfg.SetPath("notify.route", `[{"via":"whatsapp","to":"+1555"},{"via":"email","to":"ops@acme.com"}]`); err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Notify.Route) != 2 || cfg.Notify.Route[1].To != "admins" {
+	if len(cfg.Notify.Route) != 2 || cfg.Notify.Route[1].To != "ops@acme.com" {
 		t.Fatalf("%+v", cfg.Notify.Route)
 	}
 	if err := cfg.SetPath("notify.route", `["email"]`); err == nil {
@@ -390,7 +390,7 @@ func sampleSetValue(key string) string {
 	case key == "apps.ui_origins":
 		return "http://localhost:5173,https://ui.example.com"
 	case key == "notify.route":
-		return `[{"via":"email","to":"recipients"}]`
+		return `[{"via":"email","to":"ops@acme.com"}]`
 	case key == "notify.alerts":
 		return `{"off":["pause_ended"]}`
 	case key == "notify.approval_after":

@@ -1,7 +1,6 @@
 package api_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,8 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/trebi-ai/trebi/internal/notify"
 )
 
 // TestWorkspaceAddPeople: a create needs at least one valid admin person.
@@ -283,53 +280,6 @@ func TestEmailTestWorkspace(t *testing.T) {
 	if code, m := e.do(t, http.MethodPost, "/v1/email/test", map[string]any{"workspace": "nope"}); code != http.StatusNotFound {
 		t.Fatalf("unknown workspace: %d %v", code, m)
 	}
-}
-
-// adminLayers gives each workspace id its admins.
-type adminLayers struct {
-	globalRoute
-	admins map[string][]string
-}
-
-func (l adminLayers) WorkspaceLayer(_ context.Context, id string) notify.LayerValues {
-	return notify.LayerValues{Admins: l.admins[id]}
-}
-
-// TestNotifyRouteNoWorkspaceFanOut: a route request with no workspace
-// shows the admins of every live workspace.
-func TestNotifyRouteNoWorkspaceFanOut(t *testing.T) {
-	s, base := startTestServer(t)
-	layers := adminLayers{globalRoute: globalRoute{{Via: "email", To: "admins"}}, admins: map[string][]string{}}
-	s.BindRouter(notify.NewResolver(layers, noChannels{}, func() bool { return true }))
-	for name, admin := range map[string]string{"alpha": "a@example.com", "beta": "b@example.com"} {
-		people := append(adminPeople(admin), map[string]any{"name": "shared", "ids": []string{"shared@example.com"}, "role": "admin"})
-		code, ws, _ := doJSON(t, http.MethodPost, base+"/v1/workspaces", map[string]any{
-			"path": t.TempDir(), "name": name, "people": people,
-		})
-		if code != http.StatusCreated {
-			t.Fatalf("workspace %s: %d %v", name, code, ws)
-		}
-		layers.admins[fmt.Sprint(ws["id"])] = adminAddresses(ws)
-	}
-	code, body, _ := doJSON(t, http.MethodGet, base+"/v1/notify/route", nil)
-	if code != http.StatusOK {
-		t.Fatalf("route: %d %v", code, body)
-	}
-	got := routeAdmins(body)
-	slices.Sort(got)
-	if !slices.Equal(got, []string{"a@example.com", "b@example.com", "shared@example.com"}) {
-		t.Fatalf("admins %v", got)
-	}
-}
-
-// routeAdmins reads the admins of a notify route body.
-func routeAdmins(m map[string]any) []string {
-	var out []string
-	list, _ := m["admins"].([]any)
-	for _, a := range list {
-		out = append(out, fmt.Sprint(a))
-	}
-	return out
 }
 
 // adminPeople is the people body of one admin person with addr. The local

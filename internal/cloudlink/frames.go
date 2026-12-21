@@ -60,6 +60,8 @@ type CapabilityItem struct {
 // Alert is notification text plus the daemon-minted message id.
 // Summary is not a run log. Clients limits the push to the phones with
 // these cloud client ids. An absent list reaches every phone of the machine.
+// Silent sends a push with no sound and no banner, for a step that must not
+// disturb the person.
 type Alert struct {
 	V         int      `json:"v"`
 	Type      string   `json:"type"`
@@ -68,6 +70,7 @@ type Alert struct {
 	Summary   string   `json:"summary"`
 	MessageID string   `json:"message_id"`
 	Clients   []string `json:"clients,omitempty"`
+	Silent    bool     `json:"silent,omitempty"`
 }
 
 // Ack deletes the ingress buffer through the named id.

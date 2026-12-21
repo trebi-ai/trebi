@@ -38,7 +38,7 @@ func TestNotifyRoutes(t *testing.T) {
 	if code, _, _ := doJSON(t, http.MethodGet, base+"/v1/notify/route", nil); code != http.StatusServiceUnavailable {
 		t.Fatalf("unbound route: %d", code)
 	}
-	s.BindRouter(notify.NewResolver(globalRoute{{Via: "whatsapp", To: "+1555"}, {Via: "email"}}, noChannels{}, nil))
+	s.BindRouter(notify.NewResolver(globalRoute{{Via: "whatsapp", To: "+1555"}, {Via: "email", To: "ops@example.com"}}, noChannels{}, nil))
 
 	code, body, _ := doJSON(t, http.MethodGet, base+"/v1/notify/route", nil)
 	steps, _ := body["steps"].([]any)

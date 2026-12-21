@@ -267,7 +267,7 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 		body.Name = nil
 	}
 	if body.Contact != nil {
-		writeErrDetails(w, http.StatusBadRequest, "validation", "contact: moved to alerts.to", map[string]any{"field": "contact"})
+		writeErrDetails(w, http.StatusBadRequest, "validation", "contact is removed: each person has an order (trebi notify person)", map[string]any{"field": "contact"})
 		return
 	}
 	if body.Admins != nil {

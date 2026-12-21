@@ -48,7 +48,8 @@ func TestDraftCheck(t *testing.T) {
 		d    Draft
 		want int
 	}{
-		{"good set", Draft{Set: map[string]string{"notify.route": `[{"via":"email"}]`}}, 0},
+		{"good set", Draft{Set: map[string]string{"notify.route": `[{"via":"email","to":"ops@acme.com"}]`}}, 0},
+		{"a route step with no address", Draft{Set: map[string]string{"notify.route": `[{"via":"email"}]`}}, 1},
 		{"bad set", Draft{Set: map[string]string{"harness.runtime": "pane"}}, 1},
 		{"bad unset", Draft{Unset: []string{"nope.key"}}, 1},
 		{"removed key in yaml", Draft{YAML: ptr("notify:\n  email: true\n")}, 1},

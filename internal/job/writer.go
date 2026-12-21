@@ -179,7 +179,7 @@ func mergePatchSteps(path string, patch map[string]any) error {
 // checkPatchKeys rejects a key the writer does not honor.
 func checkPatchKeys(patch map[string]any) error {
 	if _, ok := patch["contact"]; ok {
-		return errors.New("contact: moved to alerts.to")
+		return errors.New("contact is removed: each person has an order (trebi notify person)")
 	}
 	known := map[string]bool{"disabled": true, "harness": true, "alerts": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "related": true, "inputs": true, "triggers": true, "team.handoff": true, "memory": true}
 	for k := range patchHarnessFields {

@@ -55,33 +55,35 @@ const (
 // InboxItem is the §3.12 wire struct. Read, Done, and NeedsAction are
 // derived from the stored state.
 type InboxItem struct {
-	ID             string        `json:"id"`
-	Kind           InboxKind     `json:"kind"`
-	Read           bool          `json:"read"`
-	Done           bool          `json:"done"`
-	NeedsAction    bool          `json:"needs_action"`
-	ReadAt         *time.Time    `json:"read_at,omitempty"`
-	DoneAt         *time.Time    `json:"done_at,omitempty"`
-	DoneBy         string        `json:"done_by,omitempty"`
-	Subject        string        `json:"subject,omitempty"`
-	Title          string        `json:"title"`
-	Body           string        `json:"body,omitempty"`
-	Hint           string        `json:"hint,omitempty"`
-	Workspace      string        `json:"workspace,omitempty"`
-	JobID          string        `json:"job_id,omitempty"`
-	JobName        string        `json:"job_name,omitempty"`
-	RunID          string        `json:"run_id,omitempty"`
-	Connector      string        `json:"connector,omitempty"`
-	AlertKind      string        `json:"alert_kind,omitempty"`
-	EmailMessageID string        `json:"email_message_id,omitempty"`
-	ProposalID     string        `json:"proposal_id,omitempty"`
-	EventID        string        `json:"event_id,omitempty"`
-	DecisionID     string        `json:"decision_id,omitempty"`
-	RequestID      string        `json:"request_id,omitempty"`
-	EscalatesAt    *time.Time    `json:"escalates_at,omitempty"`
-	Actions        []InboxAction `json:"actions"`
-	CreatedAt      time.Time     `json:"created_at"`
-	TraceID        string        `json:"trace_id"`
+	ID             string     `json:"id"`
+	Kind           InboxKind  `json:"kind"`
+	Read           bool       `json:"read"`
+	Done           bool       `json:"done"`
+	NeedsAction    bool       `json:"needs_action"`
+	ReadAt         *time.Time `json:"read_at,omitempty"`
+	DoneAt         *time.Time `json:"done_at,omitempty"`
+	DoneBy         string     `json:"done_by,omitempty"`
+	Subject        string     `json:"subject,omitempty"`
+	Title          string     `json:"title"`
+	Body           string     `json:"body,omitempty"`
+	Hint           string     `json:"hint,omitempty"`
+	Workspace      string     `json:"workspace,omitempty"`
+	JobID          string     `json:"job_id,omitempty"`
+	JobName        string     `json:"job_name,omitempty"`
+	RunID          string     `json:"run_id,omitempty"`
+	Connector      string     `json:"connector,omitempty"`
+	AlertKind      string     `json:"alert_kind,omitempty"`
+	EmailMessageID string     `json:"email_message_id,omitempty"`
+	ProposalID     string     `json:"proposal_id,omitempty"`
+	EventID        string     `json:"event_id,omitempty"`
+	DecisionID     string     `json:"decision_id,omitempty"`
+	RequestID      string     `json:"request_id,omitempty"`
+	// Signals say what the item is about. The urgent rules of a person
+	// read them.
+	Signals   Signals       `json:"signals"`
+	Actions   []InboxAction `json:"actions"`
+	CreatedAt time.Time     `json:"created_at"`
+	TraceID   string        `json:"trace_id"`
 	// Delivery is pending, delivered, failed, inbox_only, level_inbox (the
 	// level of the kind is inbox, so Trebi sent nothing), or off (the kind is
 	// off in the scope).
@@ -290,17 +292,18 @@ const inboxCols = `id, kind, COALESCE(subject,''), COALESCE(title,''), COALESCE(
 	COALESCE(hint,''), COALESCE(run_id,''), COALESCE(workspace_id,''), COALESCE(job_id,''),
 	COALESCE((SELECT ji.name FROM job_index ji WHERE ji.id = inbox_items.job_id), ''),
 	COALESCE(alert_kind,''), COALESCE(connector,''), COALESCE(actions,''), COALESCE(trace_id,''),
-	COALESCE(email_message_id,''), escalates_at, revision, created_at, updated_at,
-	read_at, done_at, COALESCE(done_by,''), COALESCE(delivery,''), COALESCE(request_id,'')`
+	COALESCE(email_message_id,''), revision, created_at, updated_at,
+	read_at, done_at, COALESCE(done_by,''), COALESCE(delivery,''), COALESCE(request_id,''), COALESCE(signals,'{}')`
 
 func scanInbox(row scanner, includeBody bool) (*InboxItem, error) {
 	var it InboxItem
 	var body, acts string
-	var esc, readAt, doneAt sql.NullString
+	var readAt, doneAt sql.NullString
+	var signals string
 	var created, updated string
 	err := row.Scan(&it.ID, &it.Kind, &it.Subject, &it.Title, &body, &it.Hint, &it.RunID, &it.Workspace, &it.JobID, &it.JobName,
-		&it.AlertKind, &it.Connector, &acts, &it.TraceID, &it.EmailMessageID, &esc, &it.Revision, &created, &updated,
-		&readAt, &doneAt, &it.DoneBy, &it.Delivery, &it.RequestID)
+		&it.AlertKind, &it.Connector, &acts, &it.TraceID, &it.EmailMessageID, &it.Revision, &created, &updated,
+		&readAt, &doneAt, &it.DoneBy, &it.Delivery, &it.RequestID, &signals)
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +322,7 @@ func scanInbox(row scanner, includeBody bool) (*InboxItem, error) {
 	}
 	it.CreatedAt = parseTime(created)
 	it.UpdatedAt = parseTime(updated)
-	it.EscalatesAt = nullTime(esc)
+	it.Signals = parseSignals(signals)
 	it.ReadAt = nullTime(readAt)
 	it.DoneAt = nullTime(doneAt)
 	it.Read, it.Done = it.ReadAt != nil, it.DoneAt != nil
@@ -654,7 +657,8 @@ func (s *Service) Close(ctx context.Context, id, how string) error {
 	return s.closeBy(ctx, id, DoneBySystem, how)
 }
 
-// closeBy marks one open item Done by the given closer.
+// closeBy marks one open item Done by the given closer. The order of each
+// person of the item ends.
 func (s *Service) closeBy(ctx context.Context, id, by, how string) error {
 	now := s.opts.Now().UTC().Format(time.RFC3339Nano)
 	var changed bool
@@ -672,6 +676,9 @@ func (s *Service) closeBy(ctx context.Context, id, by, how string) error {
 			return nil
 		}
 		changed = true
+		if _, err := tx.ExecContext(ctx, `UPDATE inbox_people SET state=?, next_at=NULL WHERE inbox_id=? AND state<>?`, RailDone, id, RailDone); err != nil {
+			return err
+		}
 		_, err = store.AppendInTx(tx, inboxUpdated(OpArchive, []string{id}, by))
 		return err
 	})

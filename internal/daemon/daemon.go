@@ -649,11 +649,7 @@ func newAlerts(st *store.Store, opts Options, cfg *config.Config, aopts alerts.O
 		} else {
 			aopts.WaitingDisabled = true
 		}
-		if d, on := cfg.Notify.ApprovalAfterDuration(); on {
-			aopts.ApprovalAfter = d
-		} else {
-			aopts.ApprovalDisabled = true
-		}
+
 		aopts.UsageWarnAt = cfg.Notify.UsageWarnPercent()
 		aopts.PublicURL = cfg.UI.PublicURL
 		aopts.DoneRetention = cfg.Inbox.DoneRetentionDuration()

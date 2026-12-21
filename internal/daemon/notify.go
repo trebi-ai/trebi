@@ -109,13 +109,12 @@ func (l *notifyLayers) WorkspaceLayer(ctx context.Context, id string) notify.Lay
 	if err != nil || w == nil {
 		return notify.LayerValues{}
 	}
-	admins := l.c.Workspaces.Admins(w)
 	route, set, alerts, alertsSet, err := l.c.Workspaces.Route(w)
 	if err != nil {
 		l.c.log.Warn("notify workspace layer", "workspace", id, "error", err)
-		return notify.LayerValues{Admins: admins}
+		return notify.LayerValues{}
 	}
-	return notify.LayerValues{Route: route, RouteSet: set, Alerts: alerts, AlertsSet: alertsSet, Admins: admins}
+	return notify.LayerValues{Route: route, RouteSet: set, Alerts: alerts, AlertsSet: alertsSet}
 }
 
 // Global re-reads config.yaml when its mod time or size changes, so a config

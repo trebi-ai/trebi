@@ -72,8 +72,14 @@ func TestContractFixtures(t *testing.T) {
 	var clientAlert Alert
 	mustDecodeStrict(t, dir, "alert-clients.v1.json", &clientAlert)
 	if clientAlert.V != ContractV || clientAlert.Type != "alert" || clientAlert.Kind != "request" || clientAlert.MessageID == "" ||
-		len(clientAlert.Clients) != 2 || clientAlert.Clients[0] != "01JA2B3C4D5E6F7G8H9J0K1CLT" {
+		len(clientAlert.Clients) != 2 || clientAlert.Clients[0] != "01JA2B3C4D5E6F7G8H9J0K1CLT" || clientAlert.Silent {
 		t.Errorf("alert with clients = %+v", clientAlert)
+	}
+	var silentAlert Alert
+	mustDecodeStrict(t, dir, "alert-silent.v1.json", &silentAlert)
+	if silentAlert.V != ContractV || silentAlert.Type != "alert" || !silentAlert.Silent || silentAlert.MessageID == "" ||
+		len(silentAlert.Clients) != 1 || silentAlert.Summary == "" {
+		t.Errorf("silent alert = %+v", silentAlert)
 	}
 	var claimReq ClaimMintRequest
 	mustDecodeStrict(t, dir, "claim-mint-request.v1.json", &claimReq)

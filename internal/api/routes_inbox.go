@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
@@ -86,7 +87,8 @@ type inboxApplyBody struct {
 }
 
 // handleInboxApply changes the read or Done state of ids or of a filter. An
-// archive that would hide an open approval or request needs confirm.
+// archive that would hide an open approval or request needs confirm. A read
+// marks the people of the items as seen.
 func (s *Server) handleInboxApply(w http.ResponseWriter, r *http.Request) {
 	var body inboxApplyBody
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -125,7 +127,29 @@ func (s *Server) handleInboxApply(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if body.Op == alerts.OpRead {
+		s.markInboxSeen(r, res.Updated)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"updated": res.Updated})
+}
+
+// markInboxSeen marks the people of the read items as seen, so their order
+// stops. A phone is one person, who saw the item in the app. A person at
+// the UI or the CLI of this machine is an admin: the order of each admin of
+// the item stops.
+func (s *Server) markInboxSeen(r *http.Request, ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	var err error
+	if person := inboxPerson(r.Context()); person != "" {
+		err = s.alerts.MarkSeenAll(r.Context(), ids, person, notify.ViaApp)
+	} else {
+		err = s.alerts.MarkSeenByAdminsAll(r.Context(), ids, alerts.ViaMachine)
+	}
+	if err != nil {
+		s.log.Warn("inbox seen", "error", err)
+	}
 }
 
 func (s *Server) handleAlerts(w http.ResponseWriter, r *http.Request) {

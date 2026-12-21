@@ -8,6 +8,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -161,6 +162,9 @@ func (r Rail) UrgentOn() UrgentRules {
 	return *r.Urgent
 }
 
+// StepAfter reports whether the order has a step after n.
+func (r Rail) StepAfter(n int) bool { return n+1 < len(r.Order) }
+
 // StepFor returns step n of the order. ok is false when the order has no
 // step n.
 func (r Rail) StepFor(n int) (RailStep, bool) {
@@ -168,6 +172,42 @@ func (r Rail) StepFor(n int) (RailStep, bool) {
 		return RailStep{}, false
 	}
 	return r.Order[n], true
+}
+
+// Window says whether now is in the quiet hours, and when those hours end.
+// The zone is Zone, or the zone of the machine when Zone is empty. A nil
+// Quiet, or a From that equals To, has no quiet hours.
+func (q *Quiet) Window(now time.Time) (quiet bool, end time.Time) {
+	if q == nil {
+		return false, time.Time{}
+	}
+	from, okFrom := clockMinutes(q.From)
+	to, okTo := clockMinutes(q.To)
+	if !okFrom || !okTo || from == to {
+		return false, time.Time{}
+	}
+	loc := time.Local
+	if q.Zone != "" {
+		if l, err := time.LoadLocation(q.Zone); err == nil {
+			loc = l
+		}
+	}
+	local := now.In(loc)
+	y, m, d := local.Date()
+	mins := local.Hour()*60 + local.Minute()
+	switch {
+	case from < to:
+		if mins < from || mins >= to {
+			return false, time.Time{}
+		}
+	case mins < from && mins >= to:
+		return false, time.Time{}
+	}
+	end = time.Date(y, m, d, to/60, to%60, 0, 0, loc)
+	if !end.After(local) {
+		end = time.Date(y, m, d+1, to/60, to%60, 0, 0, loc)
+	}
+	return true, end
 }
 
 func (r Rail) empty() bool {
@@ -458,6 +498,16 @@ func validMode(m GroupMode) bool {
 		return true
 	}
 	return false
+}
+
+// clockMinutes reads HH:MM as minutes after midnight.
+func clockMinutes(text string) (int, bool) {
+	if !clockRe.MatchString(text) {
+		return 0, false
+	}
+	h, _ := strconv.Atoi(text[:2])
+	m, _ := strconv.Atoi(text[3:])
+	return h*60 + m, true
 }
 
 func parseOrderStep(item string) (*RailStep, error) {

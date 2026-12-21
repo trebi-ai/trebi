@@ -1,6 +1,8 @@
-// Package notify owns the notification route model and its resolver (plan
-// 2026-09-28 Part C). A route is an ordered list of steps. Alert delivery
-// tries the steps in order and stops at the first sent message.
+// Package notify owns the alert levels of each layer, the order of a person
+// (rail.go), and the resolver of a route. A route is the "also send to" of a
+// layer: steps with an explicit address or room. Each person of an item gets
+// the item by their own order; the route adds a copy to the addresses and
+// rooms that it names.
 package notify
 
 import (
@@ -14,8 +16,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Step is one route entry. Via is "email" or a connector name. To is an email
-// address, the token "recipients", the token "admins", or a channel ref.
+// Step is one route entry. Via is "email" or a connector name. To is an
+// email address or a channel ref.
 type Step struct {
 	Via string `yaml:"via" json:"via"`
 	To  string `yaml:"to,omitempty" json:"to,omitempty"`
@@ -32,19 +34,18 @@ const (
 	LayerDefault   Layer = "default"
 )
 
-// Via and To tokens.
+// Via names, problem codes, and the size limit of a route.
 const (
-	ViaEmail = "email"
-	// TokenRecipients stands for the alerts.to list of the scope.
-	TokenRecipients = "recipients"
-	TokenAdmins     = "admins"
-	maxSteps        = 8
-	ProblemEmail    = "email_off"
-	ProblemNoAddr   = "no_contact"
-	ProblemNoConn   = "unknown_connector"
-	ProblemNoChan   = "no_channel"
-	ProblemDown     = "channel_down"
-	ProblemScope    = "not_in_scope"
+	ViaEmail      = "email"
+	ProblemEmail  = "email_off"
+	ProblemNoAddr = "no_contact"
+	ProblemNoConn = "unknown_connector"
+	ProblemNoChan = "no_channel"
+	ProblemDown   = "channel_down"
+	ProblemScope  = "not_in_scope"
+
+	// maxSteps is the most steps of a route.
+	maxSteps = 8
 )
 
 var viaRe = regexp.MustCompile(`^(email|[a-z0-9][a-z0-9-]{0,39})$`)
@@ -54,13 +55,6 @@ var viaRe = regexp.MustCompile(`^(email|[a-z0-9][a-z0-9-]{0,39})$`)
 type Resolved struct {
 	Steps  []ResolvedStep `json:"steps"`
 	Source Layer          `json:"source,omitempty"`
-	// Recipients are the addresses that the recipients token stands for:
-	// the first alerts.to of the layers, else the people of the item, else
-	// the admins.
-	Recipients       []string `json:"recipients"`
-	RecipientsSource Layer    `json:"recipients_source"`
-	// Admins are the addresses that the admins token stands for in the scope.
-	Admins []string `json:"admins"`
 	// Kinds is the level of each catalog kind in the scope.
 	Kinds []KindState `json:"kinds"`
 	// Level and LevelSource are the level of Scope.Kind. A scope with no
@@ -102,22 +96,18 @@ type ResolvedStep struct {
 }
 
 // Scope selects the layers of one resolution. Empty fields skip a layer.
-// Workspaces is the fan-out set of a scope with no WorkspaceID: its admins
-// are the admins of each workspace in the set. Kind is the alert kind; with
-// it, Resolved says the level of the kind. People are the addresses of the
-// people of the item: the recipients token stands for them when no layer
-// sets alerts.to.
+// Workspaces is the fan-out set of a scope with no WorkspaceID. Kind is the
+// alert kind; with it, Resolved says the level of the kind.
 type Scope struct {
 	WorkspaceID, Agent, Job, Kind string
 	Workspaces                    []string
-	People                        []string
 }
 
 // LayerValues is what one layer holds. RouteSet is true when the layer holds
 // a notify key, also when the list is empty. Alerts is the alerts key and
 // AlertsSet is true when the layer holds it. Owner is the owner agent of a
 // job layer. Agent is true when the job layer is an agent file: an agent run
-// names the agent itself. Admins is set by the workspace layer only.
+// names the agent itself.
 type LayerValues struct {
 	Route     []Step
 	RouteSet  bool
@@ -125,11 +115,10 @@ type LayerValues struct {
 	AlertsSet bool
 	Owner     string
 	Agent     bool
-	Admins    []string
 }
 
-// Layers reads the route, the recipients, and the level lists of each
-// layer. The daemon control plane implements it.
+// Layers reads the route and the level lists of each layer. The daemon
+// control plane implements it.
 type Layers interface {
 	JobLayer(ctx context.Context, ws, job string) LayerValues
 	AgentLayer(ctx context.Context, ws, agent string) LayerValues
@@ -157,17 +146,11 @@ func NewResolver(l Layers, ch Channels, emailOn func() bool) *Resolver {
 	return &Resolver{layers: l, channels: ch, emailOn: emailOn}
 }
 
-// DefaultRoute is the route when no layer sets one: email to the recipients.
-func DefaultRoute() []Step { return []Step{{Via: ViaEmail, To: TokenRecipients}} }
-
 // Resolve returns the route of sc. The first layer that sets notify wins, in
-// the order job, owner agent, workspace, global. The recipients (alerts.to)
-// follow the same order on their own. When no layer sets them, they are the
-// people of the item (sc.People), or, when the item names none, the admins:
-// those of the workspace, or those of each workspace of sc.Workspaces that
-// sends a message for an alert with no workspace. The level of each kind
-// follows the order job, owner agent, workspace, global; the first layer
-// that names the kind or its group decides.
+// the order job, owner agent, workspace, global. With no layer set, the route
+// is empty: each person of the item gets the alert by their own order. The
+// level of each kind follows the same order; the first layer that names the
+// kind or its group decides.
 func (r *Resolver) Resolve(ctx context.Context, sc Scope) Resolved {
 	return r.resolve(ctx, sc, nil)
 }
@@ -186,11 +169,20 @@ func (r *Resolver) ResolveRoute(ctx context.Context, sc Scope, route []Step) Res
 func (r *Resolver) Level(ctx context.Context, sc Scope) KindState {
 	global := r.layers.Global()
 	if sc.WorkspaceID == "" {
-		_, st := r.fanOut(ctx, sc, global.Alerts.Levels)
-		return st
+		return r.fanOut(ctx, sc, global.Alerts.Levels)
 	}
 	chain := append(r.scoped(ctx, sc), layerValues{LayerGlobal, global})
 	return kindIn(layerStates(chain), sc.Kind)
+}
+
+// ChannelProblem gives the problem of a via connection in a workspace:
+// ProblemNoConn, ProblemNoChan, ProblemScope, ProblemDown, or "" when it
+// can send. A resolver with no channels knows no problem.
+func (r *Resolver) ChannelProblem(name, workspaceID string) string {
+	if r.channels == nil {
+		return ""
+	}
+	return r.channels.ChannelProblem(name, workspaceID)
 }
 
 // layerValues is the values of one layer and its name.
@@ -228,77 +220,55 @@ func (r *Resolver) scoped(ctx context.Context, sc Scope) []layerValues {
 // route, and Source is then empty.
 func (r *Resolver) resolve(ctx context.Context, sc Scope, frozen []Step) Resolved {
 	var (
-		route            []Step
-		routeSet         bool
-		source           Layer
-		recipients       []string
-		recipientsSource Layer
-		admins           []string
-		fan              KindState
+		route    []Step
+		routeSet bool
+		source   Layer
 	)
 	global := r.layers.Global()
-	chain := r.scoped(ctx, sc)
-	if sc.WorkspaceID != "" {
-		admins = dedupAddrs(chain[len(chain)-1].v.Admins)
-	} else {
-		admins, fan = r.fanOut(ctx, sc, global.Alerts.Levels)
-	}
-	chain = append(chain, layerValues{LayerGlobal, global})
+	chain := append(r.scoped(ctx, sc), layerValues{LayerGlobal, global})
 	for _, l := range chain {
 		if l.v.RouteSet && !routeSet {
 			route, routeSet, source = l.v.Route, true, l.layer
-		}
-		if len(l.v.Alerts.To) > 0 && recipients == nil {
-			recipients, recipientsSource = l.v.Alerts.To, l.layer
 		}
 	}
 	switch {
 	case frozen != nil:
 		route, source = frozen, ""
 	case !routeSet:
-		route, source = DefaultRoute(), LayerDefault
+		source = LayerDefault
 	}
-	if recipientsSource == "" {
-		recipientsSource = LayerDefault
-	}
-	recipients = expandRecipients(recipients, sc.People, admins)
 	states := layerStates(chain)
-	out := Resolved{
-		Steps: make([]ResolvedStep, 0, len(route)), Source: source,
-		Recipients: recipients, RecipientsSource: recipientsSource, Admins: admins,
-		Kinds: resolveKinds(states),
-	}
+	out := Resolved{Steps: make([]ResolvedStep, 0, len(route)), Source: source, Kinds: resolveKinds(states)}
 	for _, s := range route {
-		out.Steps = append(out.Steps, r.expand(s, sc.WorkspaceID, recipients, admins))
+		out.Steps = append(out.Steps, r.expand(s, sc.WorkspaceID))
 	}
 	if sc.Kind != "" {
 		st := kindIn(states, sc.Kind)
 		if sc.WorkspaceID == "" {
-			st = fan
+			st = r.fanOut(ctx, sc, global.Alerts.Levels)
 		}
 		out.Level, out.LevelSource = st.Level, st.Source
 	}
 	return out
 }
 
-// fanOut decides an alert with no workspace. A workspace sees the kind at the
-// nearest of its own level, the global level, and the default. Its admins
-// get the alert only at message. The state is the highest level of the
-// workspaces; with no workspace it comes from the global layer.
-func (r *Resolver) fanOut(ctx context.Context, sc Scope, global Levels) (admins []string, st KindState) {
+// fanOut decides an alert with no workspace: the highest level that a
+// workspace of the fan-out gives to the kind. Each workspace reads its own
+// level, then the global level. With no workspace, the state comes from the
+// global layer.
+func (r *Resolver) fanOut(ctx context.Context, sc Scope, global Levels) KindState {
 	globalOnly := []layerState{{LayerGlobal, Alerts{Levels: global}}}
-	st = kindIn(globalOnly, sc.Kind)
+	var st KindState
 	for i, id := range sc.Workspaces {
 		v := r.layers.WorkspaceLayer(ctx, id)
-		w := kindIn(append([]layerState{{LayerWorkspace, v.Alerts}}, globalOnly...), sc.Kind)
-		if w.Level == LevelMessage {
-			admins = append(admins, v.Admins...)
-		}
-		if i == 0 || w.Level.rank() > st.Level.rank() {
+		if w := kindIn(append([]layerState{{LayerWorkspace, v.Alerts}}, globalOnly...), sc.Kind); i == 0 || w.Level.rank() > st.Level.rank() {
 			st = w
 		}
 	}
-	return dedupAddrs(admins), st
+	if len(sc.Workspaces) == 0 {
+		st = kindIn(globalOnly, sc.Kind)
+	}
+	return st
 }
 
 // layerState is the alerts value of one layer in the chain, nearest first.
@@ -307,16 +277,11 @@ type layerState struct {
 	alerts Alerts
 }
 
-func (r *Resolver) expand(s Step, workspaceID string, recipients, admins []string) ResolvedStep {
+func (r *Resolver) expand(s Step, workspaceID string) ResolvedStep {
 	rs := ResolvedStep{Step: s, Targets: []string{}}
 	if s.Via == ViaEmail {
-		switch strings.ToLower(strings.TrimSpace(s.To)) {
-		case "", TokenRecipients:
-			rs.Targets = append(rs.Targets, recipients...)
-		case TokenAdmins:
-			rs.Targets = append(rs.Targets, admins...)
-		default:
-			rs.Targets = append(rs.Targets, strings.ToLower(strings.TrimSpace(s.To)))
+		if addr := strings.ToLower(strings.TrimSpace(s.To)); isAddress(addr) {
+			rs.Targets = append(rs.Targets, addr)
 		}
 		switch {
 		case r.emailOn == nil || !r.emailOn():
@@ -384,7 +349,10 @@ func ParseSteps(v any) ([]Step, error) {
 	}
 }
 
-// ValidateSteps checks the parse-time rules of a route.
+// ValidateSteps checks the parse-time rules of a route. A step names an
+// explicit address or room: the tokens recipients, admins, and contact of
+// an earlier version are an error, because each person of an item gets the
+// alert by their own order.
 func ValidateSteps(steps []Step) error {
 	if len(steps) > maxSteps {
 		return fmt.Errorf("notify: at most %d steps", maxSteps)
@@ -403,14 +371,14 @@ func ValidateSteps(steps []Step) error {
 			}
 			continue
 		}
-		if to == "" || strings.EqualFold(to, TokenRecipients) || strings.EqualFold(to, TokenAdmins) {
-			continue
-		}
-		if strings.EqualFold(to, "contact") {
-			return fmt.Errorf("notify[%d].to %q: renamed to %s", i, s.To, TokenRecipients)
+		switch strings.ToLower(to) {
+		case "":
+			return fmt.Errorf("notify[%d].to is required: an address, because each person of the item gets the alert by their own order", i)
+		case "recipients", "admins", "contact":
+			return fmt.Errorf("notify[%d].to %q: the token is removed; each person of the item gets the alert by their own order (trebi notify person)", i, s.To)
 		}
 		if !isAddress(to) {
-			return fmt.Errorf("notify[%d].to %q: want an address, recipients, or admins", i, s.To)
+			return fmt.Errorf("notify[%d].to %q: want an address", i, s.To)
 		}
 	}
 	return nil
@@ -456,41 +424,4 @@ func resolveKinds(chain []layerState) []KindState {
 func isAddress(s string) bool {
 	a, err := mail.ParseAddress(s)
 	return err == nil && strings.EqualFold(a.Address, s)
-}
-
-// expandRecipients replaces the tokens with addresses, folds case, and drops
-// repeats. The recipients token stands for the people of the item, or for
-// the admins when the item names none. The admins token stands for the
-// admins. A nil list is the recipients token.
-func expandRecipients(to, people, admins []string) []string {
-	if to == nil {
-		to = []string{TokenRecipients}
-	}
-	if len(people) == 0 {
-		people = admins
-	}
-	var all []string
-	for _, c := range to {
-		switch strings.ToLower(strings.TrimSpace(c)) {
-		case TokenAdmins:
-			all = append(all, admins...)
-		case TokenRecipients:
-			all = append(all, people...)
-		default:
-			all = append(all, c)
-		}
-	}
-	return dedupAddrs(all)
-}
-
-// dedupAddrs trims and lowercases the addresses and keeps the first of each.
-func dedupAddrs(in []string) []string {
-	out := []string{}
-	for _, a := range in {
-		a = strings.ToLower(strings.TrimSpace(a))
-		if a != "" && !slices.Contains(out, a) {
-			out = append(out, a)
-		}
-	}
-	return out
 }

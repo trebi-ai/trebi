@@ -1113,7 +1113,7 @@ func ParseBytes(filePath string, data []byte) (*Job, error) {
 		return parseFail(filePath, data, hash, err)
 	}
 	if !fm.Contact.IsZero() {
-		return parseFail(filePath, data, hash, errors.New("contact: moved to alerts.to"))
+		return parseFail(filePath, data, hash, errors.New("contact is removed: each person has an order (trebi notify person)"))
 	}
 	alerts, alertsSet, err := notify.ParseAlerts(&fm.Alerts)
 	if err != nil {

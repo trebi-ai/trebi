@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -570,7 +571,8 @@ func TestApplyPerson(t *testing.T) {
 }
 
 // TestPushTargetsPersonPhones: a push goes only to the cloud clients of
-// the phones of the people of the item.
+// the phones of one person of the item. Each person who can get a push
+// gets a frame of their own, in the sweep.
 func TestPushTargetsPersonPhones(t *testing.T) {
 	t.Parallel()
 	phones := fakePhones{
@@ -579,18 +581,17 @@ func TestPushTargetsPersonPhones(t *testing.T) {
 		"ana":   {mobile.Client{Name: "a phone with no cloud id"}},
 	}
 	for _, tc := range []struct {
-		name    string
-		kind    alerts.Kind
-		who     alerts.For
-		clients []string
-		inbox   bool
+		name   string
+		kind   alerts.Kind
+		who    alerts.For
+		pushes [][]string
 	}{
-		{"a request for a member goes to each phone of the member", alerts.KindRequest, alerts.For{Person: "Emma"}, []string{"cli_e1", "cli_e2"}, true},
-		{"a request for an admin goes to the cloud phones of the admin", alerts.KindRequest, alerts.For{Person: "Fritz"}, []string{"cli_f1"}, true},
-		{"an approval of an agent goes to the phones of the people of the agent", alerts.KindWaiting, alerts.For{Agent: "cmo"}, []string{"cli_e1", "cli_e2", "cli_f1"}, true},
-		{"a person with no phone gets no push", alerts.KindRequest, alerts.For{Person: "Leo"}, nil, true},
-		{"a phone with no cloud client id gets no push", alerts.KindRequest, alerts.For{Person: "Ana"}, nil, true},
-		{"a failure gives the admins, so their phones get the push", alerts.KindRunFailed, alerts.For{Person: "Emma"}, nil, true},
+		{"a request for a member goes to each phone of the member", alerts.KindRequest, alerts.For{Person: "Emma"}, [][]string{{"cli_e1", "cli_e2"}}},
+		{"a request for an admin goes to the cloud phones of the admin", alerts.KindRequest, alerts.For{Person: "Fritz"}, [][]string{{"cli_f1"}}},
+		{"an approval of an agent goes to the phones of each person of the agent", alerts.KindWaiting, alerts.For{Agent: "cmo"}, [][]string{{"cli_e1", "cli_e2"}, {"cli_f1"}}},
+		{"a person with no phone gets no push", alerts.KindRequest, alerts.For{Person: "Leo"}, nil},
+		{"a phone with no cloud client id gets no push", alerts.KindRequest, alerts.For{Person: "Ana"}, nil},
+		{"a failure gives the admins, and the app takes no push for a failure", alerts.KindRunFailed, alerts.For{Person: "Emma"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -601,17 +602,19 @@ func TestPushTargetsPersonPhones(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			svc.Tick(context.Background())
 			spy.mu.Lock()
 			defer spy.mu.Unlock()
-			if len(spy.sent) > 1 {
-				t.Fatalf("pushes %+v", spy.sent)
-			}
-			if len(tc.clients) == 0 {
-				if len(spy.sent) != 0 {
-					t.Fatalf("push %+v, want none", spy.sent[0])
+			var got [][]string
+			for _, p := range spy.sent {
+				if p.MessageID != id {
+					t.Errorf("a push for another item: %+v", p)
 				}
-			} else if len(spy.sent) != 1 || !slices.Equal(spy.sent[0].Clients, tc.clients) || spy.sent[0].MessageID != id {
-				t.Fatalf("pushes %+v, want clients %v for %s", spy.sent, tc.clients, id)
+				got = append(got, p.Clients)
+			}
+			slices.SortFunc(got, func(a, b []string) int { return strings.Compare(strings.Join(a, ","), strings.Join(b, ",")) })
+			if !reflect.DeepEqual(got, tc.pushes) {
+				t.Fatalf("pushes %v, want %v", got, tc.pushes)
 			}
 			// With or without a push, the item is in the Inbox.
 			if items := (personLister{svc: svc}).open(t); len(items) != 1 {
@@ -642,6 +645,7 @@ func TestPushNeedsPlan(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			svc.Tick(context.Background())
 			spy.mu.Lock()
 			defer spy.mu.Unlock()
 			if len(spy.sent) != tc.pushes {
@@ -689,9 +693,9 @@ func TestPushNeedsPeople(t *testing.T) {
 	}
 }
 
-// TestAlertMailGoesToItemPeople: the recipients token stands for the
-// addresses of the people of the item, when no layer sets alerts.to.
-func TestAlertMailGoesToItemPeople(t *testing.T) {
+// TestRailMailGoesToItemPeople: the email step of the order of a person
+// mails that person. Each person of the item gets a mail of their own.
+func TestRailMailGoesToItemPeople(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -701,21 +705,35 @@ func TestAlertMailGoesToItemPeople(t *testing.T) {
 	}{
 		{"a request for a member mails the member", alerts.KindRequest, alerts.For{Person: "Emma"}, []string{"emma@x.io"}},
 		{"a request for the admins mails the admins", alerts.KindRunFailed, alerts.For{}, []string{"fritz@x.io"}},
-		{"an approval of an agent mails the people of the agent", alerts.KindWaiting, alerts.For{Agent: "cmo"}, []string{"emma@x.io", "fritz@x.io"}},
-		{"a person with no address mails the admins", alerts.KindRequest, alerts.For{Person: "Zed"}, []string{"ops@example.com"}},
+		{"an approval of an agent mails each person of the agent", alerts.KindWaiting, alerts.For{Agent: "cmo"}, []string{"emma@x.io", "fritz@x.io"}},
+		{"a person with no address gets no mail", alerts.KindRequest, alerts.For{Person: "Zed"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := &sendWorker{token: "test-token-0000"}
-			svc, _ := routeSvc(t, alerts.Options{People: household()}, nil, w, nil)
-			if _, err := svc.Raise(context.Background(), alerts.RaiseOpts{Kind: tc.kind, Subject: "s/" + tc.name, Title: "t", WorkspaceID: "ws", For: tc.who,
-				RunID: "run1", EndReason: "failed"}); err != nil {
+			svc, st := railSvc(t, alerts.Options{People: household()}, w, nil)
+			id, err := svc.Raise(context.Background(), alerts.RaiseOpts{Kind: tc.kind, Subject: "s/" + tc.name, Title: "t", WorkspaceID: "ws", For: tc.who,
+				RunID: "run1", EndReason: "failed"})
+			if err != nil {
 				t.Fatal(err)
 			}
+			svc.Tick(context.Background())
 			settle(context.Background(), svc)
-			sends := w.sent()
-			if len(sends) != 1 || !slices.Equal(sends[0].To, tc.to) {
-				t.Fatalf("sends %+v, want one mail to %v", sends, tc.to)
+			var to []string
+			for _, m := range w.sent() {
+				if len(m.To) != 1 {
+					t.Fatalf("a mail with more than one reader: %v", m.To)
+				}
+				to = append(to, m.To...)
+			}
+			slices.Sort(to)
+			if !slices.Equal(to, tc.to) {
+				t.Fatalf("mails to %v, want %v", to, tc.to)
+			}
+			for _, row := range railRows(t, st, id) {
+				if row.state != alerts.RailOpen || row.nextAt != "" {
+					t.Errorf("%s waits after the one step: %+v", row.person, row)
+				}
 			}
 		})
 	}

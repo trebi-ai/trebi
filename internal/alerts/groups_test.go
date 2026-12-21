@@ -4,17 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
-	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/store"
-	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 // groupLayers sets the levels of the workspace layer. Every workspace has
@@ -29,7 +28,7 @@ func (l *groupLayers) WorkspaceLayer(context.Context, string) notify.LayerValues
 	if lv := l.levels.Load(); lv != nil {
 		a.Levels = *lv
 	}
-	return notify.LayerValues{Alerts: a, AlertsSet: !a.Empty(), Admins: []string{"ops@example.com"}}
+	return notify.LayerValues{Alerts: a, AlertsSet: !a.Empty()}
 }
 
 func (l *groupLayers) set(lv notify.Levels) { l.levels.Store(&lv) }
@@ -63,7 +62,7 @@ func TestDeliverInboxLevel(t *testing.T) {
 func TestDeliverOtherKindSends(t *testing.T) {
 	t.Parallel()
 	w := &sendWorker{token: "test-token-0000"}
-	layers := &groupLayers{}
+	layers := &groupLayers{testLayers: testLayers{route: []notify.Step{{Via: "email", To: "ops@example.com"}}}}
 	layers.set(notify.Levels{Inbox: []string{"usage"}})
 	svc, _ := routeSvcLayers(t, alerts.Options{}, layers, w, nil)
 	ctx := context.Background()
@@ -80,25 +79,24 @@ func TestDeliverOtherKindSends(t *testing.T) {
 	}
 }
 
-// TestDeliverInboxLevelEscalationSweep: the sweep honors the level that is
-// set when it runs, and still clears the deadline.
-func TestDeliverInboxLevelEscalationSweep(t *testing.T) {
+// TestRailStopsAtInboxLevel: the sweep honors the level that is set when
+// the step of a person is due. A kind at level inbox sends no mail: the
+// order of the person ends.
+func TestRailStopsAtInboxLevel(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)
+	people := household()
+	if p := people.byWS["ws"]; len(p) > 0 {
+		p[0].Notify = &notify.Rail{Order: []notify.RailStep{{Via: notify.ViaEmail, After: 30 * time.Minute}}}
+	}
 	layers := &groupLayers{}
 	w := &sendWorker{token: "test-token-0000"}
-	svc, st := routeSvcLayers(t, alerts.Options{
-		WaitingAfter: 5 * time.Minute, ApprovalAfter: time.Minute,
-		Now: func() time.Time { return now },
-		ApprovalQuestion: func(context.Context, string) string {
-			return "Allow Bash?"
-		},
-	}, layers, w, nil)
+	svc, st := railSvcLayers(t, alerts.Options{WaitingAfter: 5 * time.Minute, People: people, Now: func() time.Time { return now }}, layers, w, nil)
 	ctx := context.Background()
 	since := now.Add(-6 * time.Minute).Format(time.RFC3339Nano)
 	if _, err := st.Append(ctx, store.BusEvent{
 		Topic: "session.state",
-		Attrs: map[string]string{"run_id": "r1", "state": "waiting", "since": since},
+		Attrs: map[string]string{"run_id": "r1", "state": "waiting", "since": since, "workspace": "ws", "job_id": "jb_00000000b2", "job_name": "j"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -107,16 +105,17 @@ func TestDeliverInboxLevelEscalationSweep(t *testing.T) {
 	if len(items) != 1 {
 		t.Fatalf("items %d", len(items))
 	}
-	layers.set(notify.Levels{Inbox: []string{"needs_you"}})
-	now = now.Add(2 * time.Minute)
-	svc.Tick(ctx)
-	svc.Consume(ctx)
-	if len(w.sent()) != 0 {
-		t.Fatalf("inbox sweep sent %d mails", len(w.sent()))
+	if row := railRowOf(t, st, items[0].ID, "Fritz"); row.state != alerts.RailOpen || row.step != 0 {
+		t.Fatalf("the row waits for the mail step: %+v", row)
 	}
-	got, err := svc.Get(ctx, items[0].ID)
-	if err != nil || got.EscalatesAt != nil || got.Delivery != alerts.DeliveryLevelInbox {
-		t.Fatalf("item %+v %v", got, err)
+	layers.set(notify.Levels{Inbox: []string{"needs_you"}})
+	now = now.Add(31 * time.Minute)
+	svc.Tick(ctx)
+	if len(w.sent()) != 0 {
+		t.Fatalf("the inbox level sent %d mails", len(w.sent()))
+	}
+	if row := railRowOf(t, st, items[0].ID, "Fritz"); row.state != alerts.RailDone || row.nextAt != "" {
+		t.Fatalf("the order of Fritz did not end: %+v", row)
 	}
 }
 
@@ -126,7 +125,7 @@ func TestDeliverInboxLevelNextStep(t *testing.T) {
 	t.Parallel()
 	w := &sendWorker{token: "test-token-0000"}
 	ch := &chanSender{fail: true}
-	route := []notify.Step{{Via: "whatsapp", To: "+1555"}, {Via: "email"}}
+	route := []notify.Step{{Via: "whatsapp", To: "+1555"}, {Via: "email", To: "ops@example.com"}}
 	layers := &groupLayers{testLayers: testLayers{route: route}}
 	svc, _ := routeSvcLayers(t, alerts.Options{}, layers, w, ch)
 	ctx := context.Background()
@@ -163,6 +162,7 @@ func TestPushFollowsLevel(t *testing.T) {
 			if _, err := svc.Raise(context.Background(), alerts.RaiseOpts{Kind: tc.kind, Subject: "run/1", Title: "A skill", RunID: "run1"}); err != nil {
 				t.Fatal(err)
 			}
+			svc.Tick(context.Background())
 			spy.mu.Lock()
 			defer spy.mu.Unlock()
 			if len(spy.sent) != tc.pushes {
@@ -186,7 +186,7 @@ func TestRaiseOffCreatesDoneItem(t *testing.T) {
 	}
 	svc.Consume(ctx)
 	item, err := svc.Get(ctx, id)
-	if err != nil || !item.Done || item.DoneBy != alerts.DoneByOff || item.Delivery != alerts.DeliveryOff || item.EscalatesAt != nil {
+	if err != nil || !item.Done || item.DoneBy != alerts.DoneByOff || item.Delivery != alerts.DeliveryOff {
 		t.Fatalf("item %+v %v", item, err)
 	}
 	if got := busAttrs(t, st, "inbox.created"); len(got) != 1 || got[0]["status"] != "done" {
@@ -318,77 +318,6 @@ func TestKindStats(t *testing.T) {
 	}
 }
 
-// byWSLayers gives each workspace its own admins and level lists.
-type byWSLayers struct {
-	testLayers
-	admins map[string][]string
-	inbox  map[string][]string
-}
-
-func (l byWSLayers) WorkspaceLayer(_ context.Context, ws string) notify.LayerValues {
-	a := notify.Alerts{Levels: notify.Levels{Inbox: l.inbox[ws]}}
-	return notify.LayerValues{Alerts: a, AlertsSet: !a.Empty(), Admins: l.admins[ws]}
-}
-
-// TestFanOutSkipsInboxWorkspace: a workspace with the level inbox adds no
-// admin to an alert that has no workspace.
-func TestFanOutSkipsInboxWorkspace(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	for _, tc := range []struct {
-		name  string
-		inbox map[string][]string
-		sends int
-		state string
-	}{
-		{"one inbox", map[string][]string{"a": {"waiting"}}, 1, alerts.DeliveryDelivered},
-		{"all inbox", map[string][]string{"a": {"waiting"}, "b": {"waiting"}}, 0, alerts.DeliveryLevelInbox},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			st := openAlertsStore(t)
-			ids := map[string]string{}
-			for _, name := range []string{"a", "b"} {
-				ws, err := workspaces.New(st).AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: name, People: []audience.Person{audience.AdminPerson("", name+"@example.com")}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				ids[name] = ws.ID
-			}
-			inbox := map[string][]string{}
-			for name, g := range tc.inbox {
-				inbox[ids[name]] = g
-			}
-			layers := byWSLayers{
-				admins: map[string][]string{ids["a"]: {"a@example.com"}, ids["b"]: {"b@example.com"}},
-				inbox:  inbox,
-			}
-			w := &sendWorker{token: "test-token-0000"}
-			ob := outbox.New(st)
-			em := mailService(t, st, ob, w, outbox.Policy{Base: time.Second, Max: time.Second, Attempts: 1})
-			svc := alerts.New(st, alerts.Options{
-				Email: em, Outbox: ob, Now: time.Now,
-				Router: notify.NewResolver(layers, nil, func() bool { return em.Configured() }),
-			})
-			id, err := svc.Raise(ctx, alerts.RaiseOpts{Kind: alerts.KindWaiting, RunID: "r1", Title: "t"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			svc.Consume(ctx)
-			sends := w.sent()
-			if len(sends) != tc.sends {
-				t.Fatalf("sends = %d, want %d", len(sends), tc.sends)
-			}
-			if tc.sends == 1 && (len(sends[0].To) != 1 || sends[0].To[0] != "b@example.com") {
-				t.Fatalf("to = %v", sends[0].To)
-			}
-			if item, _ := svc.Get(ctx, id); item.Delivery != tc.state {
-				t.Fatalf("delivery %q, want %q", item.Delivery, tc.state)
-			}
-		})
-	}
-}
-
 func busAttrs(t *testing.T, st *store.Store, topic string) []map[string]string {
 	t.Helper()
 	events, err := st.ListBus(context.Background(), 0, []string{topic}, 50)
@@ -402,6 +331,83 @@ func busAttrs(t *testing.T, st *store.Store, topic string) []map[string]string {
 		out = append(out, attrs)
 	}
 	return out
+}
+
+// railSvc is routeSvc for the order of a person: no layer sets a route,
+// and the household is the people.
+func railSvc(t *testing.T, opts alerts.Options, w *sendWorker, ch *chanSender) (*alerts.Service, *store.Store) {
+	t.Helper()
+	return railSvcLayers(t, opts, testLayers{}, w, ch)
+}
+
+// railSvcLayers is railSvc with the layers of the caller.
+func railSvcLayers(t *testing.T, opts alerts.Options, layers notify.Layers, w *sendWorker, ch *chanSender) (*alerts.Service, *store.Store) {
+	t.Helper()
+	if opts.People == nil {
+		opts.People = household()
+	}
+	return routeSvcLayers(t, opts, layers, w, ch)
+}
+
+// railRow is one row of the people of an item, as the store holds it.
+type railRow struct {
+	person, state string
+	step          int
+	nextAt, seenV string
+}
+
+// railRows lists the rows of the people of an item, in name order.
+func railRows(t *testing.T, st *store.Store, itemID string) []railRow {
+	t.Helper()
+	rows, err := st.DB().Query(`SELECT person, state, step, COALESCE(next_at,''), COALESCE(seen_via,'') FROM inbox_people WHERE inbox_id=? ORDER BY person`, itemID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []railRow
+	for rows.Next() {
+		var r railRow
+		if err := rows.Scan(&r.person, &r.state, &r.step, &r.nextAt, &r.seenV); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// busEvents lists the frames of a topic, oldest first.
+func busEvents(t *testing.T, st *store.Store, topic string) []store.StreamEvent {
+	t.Helper()
+	frames, err := st.ListBus(context.Background(), 0, []string{topic}, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return frames
+}
+
+// findRailRow gives the row of one person of an item, and false when the
+// item does not name the person.
+func findRailRow(t *testing.T, st *store.Store, itemID, person string) (railRow, bool) {
+	t.Helper()
+	for _, r := range railRows(t, st, itemID) {
+		if strings.EqualFold(r.person, person) {
+			return r, true
+		}
+	}
+	return railRow{}, false
+}
+
+// railRowOf gives the row of one person of an item.
+func railRowOf(t *testing.T, st *store.Store, itemID, person string) railRow {
+	t.Helper()
+	r, ok := findRailRow(t, st, itemID, person)
+	if !ok {
+		t.Fatalf("no row for %s on %s: %+v", person, itemID, railRows(t, st, itemID))
+	}
+	return r
 }
 
 // routeSvcLayers is routeSvc with the layers of the caller.

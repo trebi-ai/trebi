@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/alerts"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -66,6 +67,7 @@ func TestAlertTextsHaveNoIDs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	svc.Tick(ctx)
 	settle(ctx, svc)
 
 	items, err := listAll(ctx, svc, alerts.ListOpts{})
@@ -101,11 +103,11 @@ func TestAlertTextsHaveNoIDs(t *testing.T) {
 		}
 	}
 	want := map[string]bool{
-		"[Trebi] Car Hunt failed":                          false,
-		"[Trebi] WhatsApp Ellis needs you to log in again": false,
-		"[Trebi] Claude Code needs you to log in":          false,
-		"[Trebi] A run of Car Hunt does not end":           false,
-		"[Trebi] Update available for WhatsApp Ellis":      false,
+		"[Trebi] Car Hunt failed":                               false,
+		"[Trebi] WhatsApp Ellis needs you to log in again (2×)": false,
+		"[Trebi] Claude Code needs you to log in":               false,
+		"[Trebi] A run of Car Hunt does not end":                false,
+		"[Trebi] Update available for WhatsApp Ellis":           false,
 	}
 	for _, m := range sends {
 		if _, ok := want[m.Subject]; ok {
@@ -124,10 +126,13 @@ func TestAlertTextsHaveNoIDs(t *testing.T) {
 }
 
 // nameSvc has the agent Ellis with the job Car Hunt in the workspace btd,
-// and one run of Car Hunt.
+// one run of Car Hunt, and the admin Fritz, whose order mails him at once.
 func nameSvc(t *testing.T, w *sendWorker) (*alerts.Service, *store.Store) {
 	t.Helper()
-	svc, st := routeSvc(t, alerts.Options{
+	people := &fakePeople{byWS: map[string][]audience.Person{
+		nameWS: {{Name: "Fritz", IDs: []string{"fritz@x.io"}, Role: audience.RoleAdmin}},
+	}}
+	svc, st := railSvcLayers(t, alerts.Options{
 		PublicURL: "https://trebi.example.com/",
 		ConnectionTitle: func(ref string) string {
 			if ref == nameConn {
@@ -135,7 +140,8 @@ func nameSvc(t *testing.T, w *sendWorker) (*alerts.Service, *store.Store) {
 			}
 			return ""
 		},
-	}, nil, w, nil)
+		People: people,
+	}, testLayers{}, w, nil)
 	dir := t.TempDir()
 	files := map[string]string{
 		"agents/ellis/AGENT.md":        "---\ntitle: Ellis\n---\n\nHelp.\n",

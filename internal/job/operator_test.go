@@ -90,11 +90,11 @@ func TestProtectedChangeAlerts(t *testing.T) {
 		}
 		return j
 	}
-	old := parse("---\nalerts: {to: [a@b.co]}\n---\n\nGo.\n")
-	if got := old.ProtectedChange(parse("---\nalerts: {to: [a@b.co], off: [usage]}\n---\n\nGo.\n")); !reflect.DeepEqual(got, []string{"alerts"}) {
+	old := parse("---\nalerts: {off: [updates]}\n---\n\nGo.\n")
+	if got := old.ProtectedChange(parse("---\nalerts: {off: [updates], inbox: [usage]}\n---\n\nGo.\n")); !reflect.DeepEqual(got, []string{"alerts"}) {
 		t.Fatalf("group switch = %v", got)
 	}
-	if got := old.ProtectedChange(parse("---\nalerts: {to: [a@b.co]}\ntitle: T\n---\n\nGo.\n")); len(got) != 0 {
+	if got := old.ProtectedChange(parse("---\nalerts: {off: [updates]}\ntitle: T\n---\n\nGo.\n")); len(got) != 0 {
 		t.Fatalf("same = %v", got)
 	}
 }

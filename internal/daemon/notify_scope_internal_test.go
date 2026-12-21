@@ -82,14 +82,15 @@ func TestNotifyGlobalReloadsOnChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := l.Global()
-	if !g.AlertsSet || !reflect.DeepEqual(g.Alerts.Levels, cfg.Notify.Alerts) || g.Alerts.To != nil {
+	if !g.AlertsSet || !reflect.DeepEqual(g.Alerts.Levels, cfg.Notify.Alerts) {
 		t.Fatalf("alerts not reloaded: %+v", g)
 	}
 }
 
-// TestNotifyLayersWorkspaceAdmins proves the workspace layer carries the
-// addresses of the admin persons of that workspace, and of no member.
-func TestNotifyLayersWorkspaceAdmins(t *testing.T) {
+// TestRouteEnvNamesWorkspaceAdmins proves the route env of a workspace
+// carries the addresses of the admin persons of that workspace, and of no
+// member.
+func TestRouteEnvNamesWorkspaceAdmins(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
 	t.Setenv("TREBI_HOME", dir)
@@ -111,16 +112,6 @@ func TestNotifyLayersWorkspaceAdmins(t *testing.T) {
 	b, err := cp.Workspaces.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "b", People: []audience.Person{audience.AdminPerson("", "b@example.com")}})
 	if err != nil {
 		t.Fatal(err)
-	}
-	l := &notifyLayers{c: cp}
-	if got := l.WorkspaceLayer(ctx, a.ID).Admins; !slices.Equal(got, []string{"a@example.com", "x@example.com"}) {
-		t.Errorf("a admins %v", got)
-	}
-	if got := l.WorkspaceLayer(ctx, b.ID).Admins; !slices.Equal(got, []string{"b@example.com"}) {
-		t.Errorf("b admins %v", got)
-	}
-	if got := l.WorkspaceLayer(ctx, "ws_missing").Admins; len(got) != 0 {
-		t.Errorf("missing admins %v", got)
 	}
 	env, err := cp.RouteEnvFor(ctx, b.ID)
 	if err != nil || !slices.Equal(env.Admins, []string{"b@example.com"}) {

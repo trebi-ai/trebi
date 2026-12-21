@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,10 +37,6 @@ import (
 
 // ErrNotFound is returned when an inbox item id does not exist.
 var ErrNotFound = errors.New("not found")
-
-// errNoPushPlan is an app step that sends no push: this machine has no cloud
-// link, or the plan has no grant for remote access.
-var errNoPushPlan = errors.New("no push without Trebi Cloud")
 
 // Kind is a closed alert kind.
 type Kind string
@@ -292,10 +287,10 @@ type RaiseOpts struct {
 	EndReason string
 	SessionID string
 	RequestID string
-	// EscalateAt arms the escalation sweep at this time instead of the
-	// immediate notify chain (plan M5). Zero leaves the item tray-only.
-	EscalateAt time.Time
-	// TrayOnly skips every notify step.
+	// Signals say what the item is about. The urgent rules of a person
+	// read them.
+	Signals Signals
+	// TrayOnly keeps the item in the Inbox: it rides no order and no route.
 	TrayOnly bool
 	// Pending is a skill that waits for approval.
 	Pending bool
@@ -361,10 +356,7 @@ type Options struct {
 	Skills          *skills.Service
 	WaitingAfter    time.Duration
 	WaitingDisabled bool
-	// ApprovalAfter is how long an approval item sits in the tray before it
-	// mails (plan M5). Zero mails at once; ApprovalDisabled never mails.
-	ApprovalAfter    time.Duration
-	ApprovalDisabled bool
+
 	// ApprovalQuestion returns the pending approval's question for the item
 	// body, or "". Nil leaves the body empty.
 	ApprovalQuestion func(ctx context.Context, runID string) string
@@ -801,7 +793,7 @@ func (s *Service) AdminPeopleTx(ctx context.Context, tx *sql.Tx, itemID, ws stri
 	if err != nil {
 		s.log.Warn("item people", "id", itemID, "workspace", ws, "error", err)
 	}
-	return s.writePeopleTx(ctx, tx, itemID, ws, people)
+	return s.writePeopleTx(ctx, tx, itemID, ws, people, nil)
 }
 
 // PushAllowed reports whether this machine may push: it has a cloud link and
@@ -817,7 +809,7 @@ func (s *Service) PushTest(ctx context.Context, clients []string) error {
 		return errors.New("the cloud link is off")
 	}
 	if !s.PushAllowed() {
-		return errNoPushPlan
+		return errNoPush
 	}
 	return s.opts.Push.SendAlert(ctx, cloudlink.Alert{
 		Cursor: "test", Kind: string(InboxRequest), Summary: "Test notification from Trebi",
@@ -880,12 +872,21 @@ func (s *Service) adminPeople(ctx context.Context, ws string) ([]ItemPerson, err
 }
 
 // writePeopleTx writes one inbox_people row per person, in the transaction
-// of the item.
-func (s *Service) writePeopleTx(ctx context.Context, tx *sql.Tx, itemID, ws string, people []ItemPerson) error {
+// of the item. start gives each row its place on the order of that person.
+// Nil gives a row that rides no order: the item is in the Inbox only.
+func (s *Service) writePeopleTx(ctx context.Context, tx *sql.Tx, itemID, ws string, people []ItemPerson, start func(context.Context, ItemPerson) railStart) error {
 	now := s.opts.Now().UTC().Format(time.RFC3339Nano)
 	for _, p := range people {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at) VALUES (?,?,?,?,?)`,
-			itemID, ws, p.Name, string(p.Role), now); err != nil {
+		st := noRail()
+		if start != nil {
+			st = start(ctx, p)
+		}
+		var next any
+		if st.next != nil {
+			next = st.next.UTC().Format(railTime)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO inbox_people (inbox_id, workspace_id, person, role, created_at, step, next_at, state)
+			VALUES (?,?,?,?,?,?,?,?)`, itemID, ws, p.Name, string(p.Role), now, st.step, next, st.state); err != nil {
 			return fmt.Errorf("inbox %s people: %w", itemID, err)
 		}
 	}
@@ -910,96 +911,11 @@ func (s *Service) itemPersons(ctx context.Context, id string) ([]string, error) 
 	return out, rows.Err()
 }
 
-// pushClients lists the cloud client ids of the phones of the people of the
-// item. A person with no phone, or a phone with no cloud client id, adds
-// none.
-func (s *Service) pushClients(ctx context.Context, id string) ([]string, error) {
-	devices := s.opts.Devices
-	if devices == nil || devices() == nil {
-		return nil, nil
-	}
-	names, err := s.itemPersons(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, name := range names {
-		phones, err := devices().ForPerson(ctx, name)
-		if err != nil {
-			return nil, fmt.Errorf("phones of %s: %w", name, err)
-		}
-		for _, phone := range phones {
-			if phone.CloudClientID != "" && !slices.Contains(out, phone.CloudClientID) {
-				out = append(out, phone.CloudClientID)
-			}
-		}
-	}
-	slices.Sort(out)
-	return out, nil
-}
-
-// itemPeopleAddresses lists the addresses of the people of the item: each
-// id of a person that is an address.
-func (s *Service) itemPeopleAddresses(ctx context.Context, id, ws string) []string {
-	if s.opts.People == nil {
-		return nil
-	}
-	names, err := s.itemPersons(ctx, id)
-	if err != nil {
-		s.log.Warn("item people", "id", id, "error", err)
-		return nil
-	}
-	if len(names) == 0 {
-		return nil
-	}
-	persons, err := s.opts.People.Persons(ctx, ws)
-	if err != nil {
-		s.log.Warn("item people", "id", id, "error", err)
-		return nil
-	}
-	people := audience.NewPeople(persons, nil)
-	var out []string
-	for _, name := range names {
-		p, _ := people.Lookup(name)
-		for _, id := range p.IDs {
-			if e, err := contacts.ParseEntry(id); err == nil && e.Kind == contacts.KindAddress && !slices.Contains(out, e.Value) {
-				out = append(out, e.Value)
-			}
-		}
-	}
-	return out
-}
-
-// push sends a phone push for an approval or a request item. The summary
-// is the item title only: no job input, no output, and no secret. The push
-// goes only to the phones of the people of the item, and only when the
-// cloud link and the plan allow it. Else the item stays in the Inbox.
-func (s *Service) push(ctx context.Context, spec KindSpec, opts RaiseOpts, id string, seq int64) {
-	if s.opts.Push == nil || s.skipNotify() || opts.TrayOnly {
-		return
-	}
-	if spec.InboxKind != InboxApproval && spec.InboxKind != InboxRequest {
-		return
-	}
-	if !s.PushAllowed() {
-		return
-	}
-	clients, err := s.pushClients(ctx, id)
-	if err != nil {
-		s.log.Warn("alert push", "id", id, "error", err)
-		return
-	}
-	if len(clients) == 0 {
-		return
-	}
-	a := cloudlink.Alert{Cursor: strconv.FormatInt(seq, 10), Kind: string(spec.InboxKind), Summary: opts.Title, MessageID: id, Clients: clients}
-	if err := s.opts.Push.SendAlert(ctx, a); err != nil {
-		s.log.Debug("alert push", "id", id, "error", err) // offline: the inbox and the route still hold it
-	}
-}
-
 // insertItem writes the item of a raise, with its people. An item whose
-// kind is off is born closed and goes nowhere.
+// kind is off is born closed and goes nowhere. A tray-only item is in the
+// Inbox only. An item whose kind is at level inbox reaches its people in
+// the Inbox of the app only. Each other item starts on the order of each
+// of its people.
 func (s *Service) insertItem(ctx context.Context, spec KindSpec, opts RaiseOpts, st notify.KindState) (string, error) {
 	id := ulid.Make().String()
 	now := s.opts.Now().UTC()
@@ -1017,19 +933,23 @@ func (s *Service) insertItem(ctx context.Context, spec KindSpec, opts RaiseOpts,
 		// The alert must not be lost with its people: the item gets none.
 		s.log.Warn("item people", "kind", opts.Kind, "workspace", opts.WorkspaceID, "error", err)
 	}
-	seq, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+	var start func(context.Context, ItemPerson) railStart
+	if !off && !opts.TrayOnly {
+		start = s.railBook().starter(opts.Kind, opts.WorkspaceID, now, st.Level == notify.LevelInbox)
+	}
+	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO inbox_items (
 			id, kind, subject, title, body, hint, run_id, workspace_id, job_id,
-			alert_kind, connector, actions, trace_id, request_id, done_at, done_by, delivery, revision, created_at, updated_at
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
+			alert_kind, connector, actions, trace_id, request_id, done_at, done_by, delivery, revision, created_at, updated_at, signals
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)`,
 			id, string(spec.InboxKind), opts.Subject, opts.Title, opts.Body, opts.Hint,
 			store.NullStr(opts.RunID), store.NullStr(opts.WorkspaceID), store.NullStr(opts.JobID),
 			string(opts.Kind), store.NullStr(opts.Connector), string(actJSON), store.NullStr(opts.TraceID),
-			store.NullStr(opts.RequestID), doneAt, doneBy, delivery, nowStr, nowStr)
+			store.NullStr(opts.RequestID), doneAt, doneBy, delivery, nowStr, nowStr, opts.Signals.text())
 		if err != nil {
 			return err
 		}
-		return s.writePeopleTx(ctx, tx, id, opts.WorkspaceID, people)
+		return s.writePeopleTx(ctx, tx, id, opts.WorkspaceID, people, start)
 	}, store.BusEvent{
 		Topic: "alert.raised", Entity: "alert", EntityID: id, Action: "created",
 		TraceID: opts.TraceID, Revision: 1,
@@ -1049,22 +969,11 @@ func (s *Service) insertItem(ctx context.Context, spec KindSpec, opts RaiseOpts,
 		s.log.Warn("bus append", "topic", "inbox.created", "error", err)
 	}
 	s.markRaised(opts)
-	if off {
+	if off || opts.TrayOnly {
 		return id, nil
 	}
-	s.push(ctx, spec, opts, id, seq)
-	// An escalation-marked item skips the immediate notify chain: it sits in
-	// the tray and the sweep mails it at EscalateAt (plan M5).
-	if !opts.EscalateAt.IsZero() {
-		esc := opts.EscalateAt.UTC().Format(time.RFC3339Nano)
-		if _, err := s.st.DB().ExecContext(ctx, `UPDATE inbox_items SET escalates_at=? WHERE id=?`, esc, id); err != nil {
-			s.log.Warn("escalate mark", "id", id, "error", err)
-		}
-		return id, nil
-	}
-	if opts.TrayOnly {
-		return id, nil
-	}
+	// The route is the "also send to" of the layers; the order of each
+	// person runs from the sweep.
 	s.enqueueDeliver(ctx, opts, id)
 	return id, nil
 }

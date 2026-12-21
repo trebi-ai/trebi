@@ -49,7 +49,7 @@ func TestConfigSchemaDraftYAML(t *testing.T) {
 	}
 
 	code, body, _ = doJSON(t, "POST", base+"/v1/config/validate", map[string]any{
-		"set": map[string]any{"notify.route": []any{map[string]any{"via": "email", "to": "admins"}}},
+		"set": map[string]any{"notify.route": []any{map[string]any{"via": "email", "to": "ops@acme.com"}}},
 	})
 	if code != 200 || body["ok"] != true {
 		t.Fatalf("good draft %d %v", code, body)

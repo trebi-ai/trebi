@@ -164,18 +164,19 @@ func TestParseAlerts(t *testing.T) {
 	}{
 		{name: "absent"},
 		{name: "empty map", doc: "{}", set: true},
-		{name: "all keys", doc: "{to: [A@b.co, admins], off: [updates, Usage], on: [health], inbox: [harness_backup]}", set: true,
-			want: withTo(lv([]string{"health"}, []string{"harness_backup"}, []string{"updates", "usage"}), "a@b.co", "admins")},
+		{name: "all keys", doc: "{off: [updates, Usage], on: [health], inbox: [harness_backup]}", set: true,
+			want: lv([]string{"health"}, []string{"harness_backup"}, []string{"updates", "usage"})},
 		{name: "kinds and groups", doc: "{inbox: [usage_warning, Usage_Warning], off: [pause_ended]}", set: true,
 			want: lv(nil, []string{"usage_warning"}, []string{"pause_ended"})},
-		{name: "to as string", doc: "{to: a@b.co}", set: true, want: notify.Alerts{To: []string{"a@b.co"}}},
+		{name: "to as string", doc: "{to: a@b.co}", err: "alerts.to is removed"},
+		{name: "to as list", doc: "{to: [a@b.co, admins]}", err: "alerts.to is removed"},
 		{name: "unknown key", doc: "{mute: [usage]}", err: "unknown key"},
 		{name: "unknown name", doc: "{off: [nope]}", err: `unknown name "nope"`},
 		{name: "both lists", doc: "{off: [usage], on: [usage]}", err: `"usage" is in both on and off`},
 		{name: "kind in two lists", doc: "{inbox: [run_failed], on: [run_failed]}", err: `"run_failed" is in both`},
 		{name: "locked kind off", doc: "{off: [waiting]}", err: `"waiting" needs a person; use inbox`},
 		{name: "locked group off", doc: "{off: [needs_you]}", set: true, want: lv(nil, nil, []string{"needs_you"})},
-		{name: "bad address", doc: "{to: nobody}", err: "want an address"},
+		{name: "bad address", doc: "{to: nobody}", err: "alerts.to is removed"},
 		{name: "not a map", doc: "[usage]", err: "alerts"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -206,8 +207,7 @@ func TestParseAlerts(t *testing.T) {
 		t.Fatalf("map: %+v %v %v", got, set, err)
 	}
 	a := lv([]string{"health"}, []string{"usage_warning"}, []string{"updates"})
-	a.To = []string{"a@b.co"}
-	if text := a.Text(); text != `{to: ["a@b.co"], on: [health], inbox: [usage_warning], off: [updates]}` {
+	if text := a.Text(); text != `{on: [health], inbox: [usage_warning], off: [updates]}` {
 		t.Fatalf("text %q", text)
 	}
 }
@@ -215,7 +215,7 @@ func TestParseAlerts(t *testing.T) {
 func TestParseLevelsRefusesTo(t *testing.T) {
 	t.Parallel()
 	_, _, err := notify.ParseLevels(map[string]any{"to": []any{"a@b.co"}})
-	if err == nil || !strings.Contains(err.Error(), "set recipients on each workspace") {
+	if err == nil || !strings.Contains(err.Error(), "alerts.to is removed") {
 		t.Fatalf("err %v", err)
 	}
 	l, set, err := notify.ParseLevels(map[string]any{"off": []any{"pause_ended"}})
@@ -310,13 +310,11 @@ func TestResolveUnknownKindIsMessage(t *testing.T) {
 
 func TestResolveAgentRunSourceIsAgent(t *testing.T) {
 	t.Parallel()
-	agentRun := layer{isAgent: true, alerts: lv(nil, nil, []string{"usage"})}
-	agentRun.alerts.To = []string{"a@b.co"}
-	layers := fakeLayers{job: agentRun, ws: layer{admins: []string{"w@b.co"}}}
-	layers.global = layer{route: []notify.Step{{Via: "email", To: "recipients"}}, set: true}
+	agentRun := layer{isAgent: true, alerts: lv(nil, nil, []string{"usage"}), route: []notify.Step{{Via: "email", To: "a@b.co"}}, set: true}
+	layers := fakeLayers{job: agentRun, ws: layer{route: []notify.Step{{Via: "email", To: "w@b.co"}}, set: true}}
 	got := notify.NewResolver(layers, nil, on).Resolve(context.Background(), notify.Scope{WorkspaceID: "ws", Job: "j"})
-	if got.RecipientsSource != notify.LayerAgent || kindStates(got)["usage_warning"] != "off/agent" {
-		t.Fatalf("source %s, states %v", got.RecipientsSource, kindStates(got)["usage_warning"])
+	if got.Source != notify.LayerAgent || kindStates(got)["usage_warning"] != "off/agent" || len(got.Steps) != 1 || got.Steps[0].To != "a@b.co" {
+		t.Fatalf("source %s, states %v, steps %+v", got.Source, kindStates(got)["usage_warning"], got.Steps)
 	}
 }
 
@@ -325,7 +323,7 @@ func TestResolveRouteKeepsLevel(t *testing.T) {
 	layers := fakeLayers{ws: layer{alerts: lv(nil, []string{"usage"}, nil)}}
 	r := notify.NewResolver(layers, nil, on)
 	sc := notify.Scope{WorkspaceID: "ws", Kind: "usage_warning"}
-	got := r.ResolveRoute(context.Background(), sc, []notify.Step{{Via: "email"}})
+	got := r.ResolveRoute(context.Background(), sc, []notify.Step{{Via: "email", To: "a@b.co"}})
 	if got.Level != notify.LevelInbox || got.LevelSource != notify.LayerWorkspace {
 		t.Fatalf("ResolveRoute dropped the level: %+v", got)
 	}
@@ -336,43 +334,36 @@ func TestResolveLevelFanOut(t *testing.T) {
 	inbox := lv(nil, []string{"usage"}, nil)
 	off := lv(nil, nil, []string{"usage"})
 	byWS := map[string]layer{
-		"a": {admins: []string{"a@b.co"}, alerts: off},
-		"b": {admins: []string{"b@b.co"}, alerts: inbox},
-		"c": {admins: []string{"c@b.co"}},
+		"a": {alerts: off},
+		"b": {alerts: inbox},
+		"c": {},
 	}
-	global := layer{route: []notify.Step{{Via: "email", To: "admins"}}, set: true}
+	global := layer{route: []notify.Step{{Via: "email", To: "ops@acme.com"}}, set: true}
 	r := notify.NewResolver(fakeLayers{byWS: byWS, global: global}, nil, on)
 	sc := notify.Scope{Workspaces: []string{"a", "b"}, Kind: "usage_warning"}
 	got := r.Resolve(context.Background(), sc)
-	if got.Level != notify.LevelInbox || got.LevelSource != notify.LayerWorkspace || len(got.Admins) != 0 {
+	if got.Level != notify.LevelInbox || got.LevelSource != notify.LayerWorkspace {
 		t.Fatalf("off and inbox: %+v", got)
 	}
 	sc.Workspaces = []string{"a", "b", "c"}
 	got = r.Resolve(context.Background(), sc)
-	if got.Level != notify.LevelMessage || !reflect.DeepEqual(got.Admins, []string{"c@b.co"}) {
-		t.Fatalf("message workspace: level %q admins %v", got.Level, got.Admins)
+	if got.Level != notify.LevelMessage || got.LevelSource != notify.LayerDefault || got.Source != notify.LayerGlobal {
+		t.Fatalf("message workspace: level %q source %s route source %s", got.Level, got.LevelSource, got.Source)
 	}
 	sc.Workspaces = []string{"a"}
 	if got = r.Resolve(context.Background(), sc); got.Level != notify.LevelOff {
 		t.Fatalf("all off: %+v", got)
 	}
 	// Global off with no workspace entry gives off.
-	r = notify.NewResolver(fakeLayers{byWS: map[string]layer{"c": {admins: []string{"c@b.co"}}},
-		global: layer{alerts: off}}, nil, on)
+	r = notify.NewResolver(fakeLayers{byWS: map[string]layer{"c": {}}, global: layer{alerts: off}}, nil, on)
 	got = r.Resolve(context.Background(), notify.Scope{Workspaces: []string{"c"}, Kind: "usage_warning"})
-	if got.Level != notify.LevelOff || got.LevelSource != notify.LayerGlobal || len(got.Admins) != 0 {
+	if got.Level != notify.LevelOff || got.LevelSource != notify.LayerGlobal {
 		t.Fatalf("global off: %+v", got)
 	}
 }
 
 func lv(on, inbox, off []string) notify.Alerts {
 	return notify.Alerts{Levels: notify.Levels{On: on, Inbox: inbox, Off: off}}
-}
-
-// withTo returns a with the recipients set.
-func withTo(a notify.Alerts, to ...string) notify.Alerts {
-	a.To = to
-	return a
 }
 
 func kindStates(r notify.Resolved) map[string]string {
