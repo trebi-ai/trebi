@@ -6,7 +6,8 @@ requires-python = ">={{.Python}}"
 dependencies = [
     "typer>=0.12",{{if .Service}}
     "fastapi>=0.115",
-    "uvicorn>=0.30",{{end}}
+    "uvicorn>=0.30",
+    "websockets>=15",{{end}}
 ]
 
 [project.scripts]

@@ -131,7 +131,7 @@ func TestScaffoldWrite(t *testing.T) {
 			}
 			deps, dev, scripts := []string{"typer>=0.12"}, []string{"pytest", "ruff", "ty"}, map[string]string{"designs": "designs.cli:main"}
 			if service {
-				deps, dev = append(deps, "fastapi>=0.115", "uvicorn>=0.30"), append([]string{"httpx2"}, dev...)
+				deps, dev = append(deps, "fastapi>=0.115", "uvicorn>=0.30", "websockets>=15"), append([]string{"httpx2"}, dev...)
 				scripts["designs-serve"] = "designs.server:main"
 			}
 			on := true
@@ -171,6 +171,10 @@ func TestScaffoldWrite(t *testing.T) {
 			}
 			if service != strings.Contains(page, `fetch("api/items")`) {
 				t.Errorf("the page has the call of the API: %v, want %v", strings.Contains(page, `fetch("api/items")`), service)
+			}
+			// A stop ends the open streams of a service before Trebi sends SIGKILL to its group.
+			if service && !strings.Contains(fileOf(t, filepath.Join(dir, "src", "designs", "server.py")), "timeout_graceful_shutdown=2") {
+				t.Error("server.py of a service does not end its open streams at a stop")
 			}
 		})
 	}

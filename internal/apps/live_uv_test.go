@@ -3,11 +3,18 @@
 package apps
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +23,39 @@ import (
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
+
+// pulseService is the service of the bundle of TestLiveUVService: its health
+// path, and a stream with no end. uvicorn ends its open streams 2 s after a
+// SIGTERM, as the service of a new app does.
+const pulseService = `import asyncio
+import os
+
+from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
+
+app = FastAPI()
+
+
+@app.get(os.environ["TREBI_APP_BASE"] + "healthz")
+def health():
+    return {"ok": True}
+
+
+@app.get(os.environ["TREBI_APP_BASE"] + "api/stream")
+async def stream():
+    async def ticks():
+        while True:
+            yield "data: tick\n\n"
+            await asyncio.sleep(1)
+
+    return StreamingResponse(ticks(), media_type="text/event-stream")
+
+
+def main():
+    import uvicorn
+
+    uvicorn.run(app, host="127.0.0.1", port=int(os.environ["PORT"]), timeout_graceful_shutdown=2)
+`
 
 // TestLiveUVSync runs the real uv on a minimal bundle. Set TREBI_TEST_UV to
 // the path of uv. The test skips when the variable is not set, because no
@@ -61,9 +101,11 @@ func TestLiveUVSync(t *testing.T) {
 }
 
 // TestLiveUVService starts the service of a FastAPI bundle with the real
-// uv, and the supervisor waits for its health check. The probe is the
-// shortest way to start a service: it needs no store. Set TREBI_TEST_UV to
-// the path of uv. The test skips when the variable is not set.
+// uv. A probe waits for its health check: it is the shortest way to start a
+// service, because it needs no store. A stop of the service with an open
+// stream ends before the SIGKILL of the group, because uvicorn ends its
+// streams at timeout_graceful_shutdown. Set TREBI_TEST_UV to the path of uv.
+// The test skips when the variable is not set.
 func TestLiveUVService(t *testing.T) {
 	uvPath := os.Getenv("TREBI_TEST_UV")
 	if uvPath == "" {
@@ -76,7 +118,7 @@ func TestLiveUVService(t *testing.T) {
 	for p, body := range map[string]string{
 		"pyproject.toml":        "[project]\nname = \"pulse\"\nversion = \"0.1.0\"\ndescription = \"A minimal service\"\nrequires-python = \">=3.12\"\ndependencies = [\"fastapi\", \"uvicorn\"]\n\n[project.scripts]\npulse = \"pulse.service:main\"\n\n[build-system]\nrequires = [\"hatchling\"]\nbuild-backend = \"hatchling.build\"\n\n[tool.hatch.build.targets.wheel]\npackages = [\"src/pulse\"]\n",
 		"src/pulse/__init__.py": "",
-		"src/pulse/service.py":  "import os\n\nfrom fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get(os.environ[\"TREBI_APP_BASE\"] + \"healthz\")\ndef health():\n    return {\"ok\": True}\n\n\ndef main():\n    import uvicorn\n\n    uvicorn.run(app, host=\"127.0.0.1\", port=int(os.environ[\"PORT\"]))\n",
+		"src/pulse/service.py":  pulseService,
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
 			t.Fatal(err)
@@ -104,14 +146,97 @@ func TestLiveUVService(t *testing.T) {
 	if len(errs) > 0 {
 		t.Fatal(errs)
 	}
+	a := App{Name: "pulse", Manifest: m}
 	sup := NewSupervisor(nil, nil, u, nil, nil, SupervisorOptions{})
-	out, err := sup.Probe(ctx, dir, App{Name: "pulse", Manifest: m})
-	if err != nil {
-		t.Fatalf("the probe of the FastAPI service: %v\n%s", err, out)
-	}
-	if !strings.Contains(string(out), "Uvicorn running") {
-		t.Errorf("the output of the service does not show that it listens:\n%s", out)
-	}
+
+	t.Run("probe", func(t *testing.T) {
+		out, err := sup.Probe(ctx, dir, a)
+		if err != nil {
+			t.Fatalf("the probe of the FastAPI service: %v\n%s", err, out)
+		}
+		if !strings.Contains(string(out), "Uvicorn running") {
+			t.Errorf("the output of the service does not show that it listens:\n%s", out)
+		}
+	})
+
+	t.Run("open stream", func(t *testing.T) {
+		data, err := os.MkdirTemp("", "trebi-app-live-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(data)
+		port, err := freePort()
+		if err != nil {
+			t.Fatal(err)
+		}
+		env, _, err := sup.Env(ctx, a, EnvOpts{Port: port, Check: true, DataDir: data})
+		if err != nil {
+			t.Fatal(err)
+		}
+		runCtx, stop := context.WithCancel(ctx)
+		defer stop() // SIGTERM, then SIGKILL after ExitWait
+		r, err := sup.startRunner(runCtx, a, dir, env, port, "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wait, endWait := context.WithTimeout(runCtx, sup.opts.StartWait)
+		defer endWait()
+		if err := sup.awaitHealthy(wait, r); err != nil {
+			stop()
+			t.Fatalf("the service gave no health answer: %v", err)
+		}
+		// The stream is open when its first line comes. The goroutine ends
+		// when the service closes the stream, or when ctx ends.
+		url := fmt.Sprintf("http://%s%sapi/stream", net.JoinHostPort(appHost, strconv.Itoa(port)), appBase("pulse"))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opened, streamEnd := make(chan struct{}), make(chan error, 1)
+		go func() {
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				streamEnd <- err
+				return
+			}
+			defer resp.Body.Close()
+			if _, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil {
+				streamEnd <- err
+				return
+			}
+			close(opened)
+			_, _ = io.Copy(io.Discard, resp.Body)
+			streamEnd <- nil
+		}()
+		select {
+		case <-opened:
+		case err := <-streamEnd:
+			stop()
+			t.Fatalf("the stream of the service did not open: %v", err)
+		case <-time.After(waittest.D(10 * time.Second)):
+			stop()
+			t.Fatal("the stream of the service did not open")
+		}
+		// The stop sends SIGTERM to the group. The service must end before
+		// the SIGKILL of the group.
+		began := time.Now()
+		stop()
+		err = r.wait()
+		if took := time.Since(began); took >= sup.opts.ExitWait || killedBy(err) {
+			t.Fatalf("the stop took %s and the service ended with %v; want less than %s and no SIGKILL", took, err, sup.opts.ExitWait)
+		}
+		select {
+		case <-streamEnd:
+		case <-time.After(sup.opts.ExitWait):
+			t.Fatal("the stream of the service stayed open after the service ended")
+		}
+	})
+}
+
+// killedBy reports if err says that SIGKILL ended the process.
+func killedBy(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.String() == "signal: killed"
 }
 
 // TestCheckerLive runs the checker with the real uv on the scaffold of a new app, with a tool and with a service. Each step passes, and the health step starts the real service of the scaffold. Set TREBI_TEST_UV to the path of uv. The test skips when the variable is not set. The scaffold makes the lock file with the real uv, and the cache and the Python of uv stay under the Trebi home of the test.
