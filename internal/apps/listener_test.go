@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1068,6 +1069,18 @@ func TestListenerNetworkView(t *testing.T) {
 	}
 	if got := l.NetworkView(ctx, config.AppsNetworkOff); got != (NetworkView{Mode: config.AppsNetworkOff, Listen: addr, State: NetworkFailed, Error: ruleStillOn}) {
 		t.Fatalf("the mode off while the rule is on: %+v", got)
+	}
+	// The rule of the node points at another app address: the mode off writes nothing, and the view is off.
+	f.answer(t, "serve.json", serveStatus("127.0.0.1:17535"))
+	n := len(f.calls(t))
+	if err := l.ApplyNetwork(ctx, config.AppsNetworkOff); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.calls(t)[n:]; !reflect.DeepEqual(got, [][]string{{"serve", "status", "--json"}}) {
+		t.Errorf("the mode off with the rule of another address: calls %v, want one read", got)
+	}
+	if got, want := l.NetworkView(ctx, config.AppsNetworkOff), (NetworkView{Mode: config.AppsNetworkOff, Listen: addr, State: NetworkOff}); got != want {
+		t.Errorf("the mode off with the rule of another address: %+v, want %+v", got, want)
 	}
 }
 

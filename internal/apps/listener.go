@@ -288,7 +288,7 @@ func (l *Listener) ApplyNetwork(ctx context.Context, mode string) error {
 	case config.AppsNetworkTailnet:
 		err = l.opts.Tailnet.Serve(ctx, l.addr)
 	case config.AppsNetworkOff:
-		err = l.opts.Tailnet.Off(ctx)
+		err = l.opts.Tailnet.Off(ctx, l.addr)
 	default:
 		err = fmt.Errorf("apps.network %q is not a mode", mode)
 	}

@@ -92,7 +92,7 @@ func TestTailnetOff(t *testing.T) {
 	f := newFakeTailscale(t)
 	tn := NewTailnet(f.dir)
 	// A node without the rules gets no command: Trebi only reads them.
-	if err := tn.Off(context.Background()); err != nil {
+	if err := tn.Off(context.Background(), config.DefaultAppsListen); err != nil {
 		t.Fatalf("off: %v", err)
 	}
 	if want := [][]string{{"serve", "status", "--json"}}; !reflect.DeepEqual(f.calls(t), want) {
@@ -100,7 +100,7 @@ func TestTailnetOff(t *testing.T) {
 	}
 	// Each rule that is on the node goes.
 	f.answer(t, "serve.json", serveStatus(config.DefaultAppsListen))
-	if err := tn.Off(context.Background()); err != nil {
+	if err := tn.Off(context.Background(), config.DefaultAppsListen); err != nil {
 		t.Fatalf("off: %v", err)
 	}
 	want := [][]string{
@@ -118,23 +118,51 @@ func TestTailnetOff(t *testing.T) {
 		"error: tailscale serve: no rule for /apps: not found",
 	} {
 		f.answer(t, "serve.out", out)
-		if err := tn.Off(context.Background()); err != nil {
+		if err := tn.Off(context.Background(), config.DefaultAppsListen); err != nil {
 			t.Errorf("off with %q: %v", out, err)
 		}
 	}
 	// Each other failure is an error.
 	f.answer(t, "serve.out", "error: Another client is changing the serve config; please try again.")
-	if err := tn.Off(context.Background()); err == nil {
+	if err := tn.Off(context.Background(), config.DefaultAppsListen); err == nil {
 		t.Error("off with a failed command is not an error")
 	}
 	// A node that cannot be read gets no command, and the error stays.
 	f.answer(t, "readexit", "1")
 	n := len(f.calls(t))
-	if err := tn.Off(context.Background()); err == nil || !strings.Contains(err.Error(), "failed on purpose") {
+	if err := tn.Off(context.Background(), config.DefaultAppsListen); err == nil || !strings.Contains(err.Error(), "failed on purpose") {
 		t.Errorf("off with a node that cannot be read: %v", err)
 	}
 	if len(f.calls(t)) != n+1 {
 		t.Errorf("off with a node that cannot be read wrote: %v", f.calls(t)[n:])
+	}
+}
+
+// TestTailnetOffKeepsOtherRule proves that the mode off removes only the rules
+// that point at the app address of this Trebi. A rule of the node that points
+// at another app address stays, and it gets no command.
+func TestTailnetOffKeepsOtherRule(t *testing.T) {
+	const own, other = "127.0.0.1:17535", "127.0.0.1:7435"
+	read := []string{"serve", "status", "--json"}
+	for _, c := range []struct {
+		name          string
+		apps, library string // the app address that each rule of the node points at
+		want          [][]string
+	}{
+		{"the rules of another address", other, other, [][]string{read}},
+		{"one rule of another address", other, own, [][]string{read, {"serve", "--yes", "--set-path", "/_t", "off"}}},
+		{"the rules of this address", own, own, [][]string{read,
+			{"serve", "--yes", "--set-path", "/apps", "off"}, {"serve", "--yes", "--set-path", "/_t", "off"}}},
+	} {
+		f := newFakeTailscale(t)
+		f.answer(t, "serve.json", `{"Web":{"mini.tail1234.ts.net:443":{"Handlers":{"/apps":{"Proxy":"`+tailnetTarget(c.apps)+`"},`+
+			`"/_t":{"Proxy":"http://`+c.library+`/_t"}}}}}`)
+		if err := NewTailnet(f.dir).Off(context.Background(), own); err != nil {
+			t.Errorf("%s: off: %v", c.name, err)
+		}
+		if got := f.calls(t); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: calls %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 
@@ -164,7 +192,7 @@ func TestTailnetStatus(t *testing.T) {
 	}
 
 	// The mode off needs no node: a read that fails is not an error.
-	if err := tn.Off(context.Background()); err != nil {
+	if err := tn.Off(context.Background(), addr); err != nil {
 		t.Fatal(err)
 	}
 	f.answer(t, "exit", "1")
@@ -196,7 +224,7 @@ func TestTailnetMissing(t *testing.T) {
 	if _, err := NewTailnet("").bin(); !errors.Is(err, ErrNoTailscale) {
 		t.Fatalf("an empty search path: %v, want ErrNoTailscale", err)
 	}
-	if err := tn.Off(context.Background()); err != nil {
+	if err := tn.Off(context.Background(), config.DefaultAppsListen); err != nil {
 		t.Errorf("off with no program: %v", err)
 	}
 	if got := tn.Status(context.Background(), config.DefaultAppsListen); got != (TailnetStatus{Mode: config.AppsNetworkOff}) {

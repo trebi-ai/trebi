@@ -99,12 +99,13 @@ func NewTailnet(search string) *Tailnet {
 	return &Tailnet{search: search}
 }
 
-// Off takes the app address off the private network: it removes the rules
-// of the node that are on it. It reads the rules first, so a node without
-// them gets no command. With no program on this machine, no rule is on the
+// Off takes the app address at listenAddr off the private network: it removes
+// the rules of the node that point at that address. A rule that points at
+// another app address stays. It reads the rules first, so a node with no such
+// rule gets no command. With no program on this machine, no rule is on the
 // network.
-func (t *Tailnet) Off(ctx context.Context) error {
-	err := t.off(ctx)
+func (t *Tailnet) Off(ctx context.Context, listenAddr string) error {
+	err := t.off(ctx, listenAddr)
 	t.record(config.AppsNetworkOff, err)
 	return err
 }
@@ -280,9 +281,10 @@ func (t *Tailnet) nodeName(ctx context.Context) (string, error) {
 	return strings.TrimSuffix(st.Self.DNSName, "."), nil
 }
 
-// off removes the rules that are on the node. The program answers an error
-// when the node has no such rule: that is not a failure.
-func (t *Tailnet) off(ctx context.Context) error {
+// off removes the rules of the node that point at the app address listenAddr.
+// The program answers an error when the node has no such rule: that is not a
+// failure.
+func (t *Tailnet) off(ctx context.Context, listenAddr string) error {
 	set, err := t.rules(ctx)
 	if errors.Is(err, ErrNoTailscale) {
 		return nil // with no program on this machine, no rule is on the network
@@ -291,11 +293,11 @@ func (t *Tailnet) off(ctx context.Context) error {
 		// The rules of the node are unknown. A write can make nothing better.
 		return err
 	}
-	for _, mount := range [2]string{tailnetMount, libraryMount} {
-		if _, on := set[mount]; !on {
-			continue
+	for _, r := range targets(listenAddr) {
+		if set[r.mount] != r.target {
+			continue // no rule, or a rule of another app address
 		}
-		out, err := t.run(ctx, "serve", "--yes", "--set-path", mount, "off")
+		out, err := t.run(ctx, "serve", "--yes", "--set-path", r.mount, "off")
 		if err == nil {
 			continue
 		}
