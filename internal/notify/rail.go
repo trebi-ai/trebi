@@ -244,12 +244,10 @@ func (r Rail) timeProblems() []Problem {
 	return out
 }
 
-// MarshalJSON writes after as a Go duration string, as in trebi.yaml.
+// MarshalJSON writes after as a short duration: 2h, 30m, or 1h30m. A reader
+// gives it back as a Go duration string.
 func (s RailStep) MarshalJSON() ([]byte, error) {
-	after := ""
-	if s.After != 0 {
-		after = s.After.String()
-	}
+	after := durationText(s.After)
 	return json.Marshal(struct {
 		Via   string `json:"via"`
 		To    string `json:"to,omitempty"`
@@ -436,6 +434,22 @@ func ParseOrder(s string) ([]RailStep, error) {
 		return nil, fmt.Errorf("order: at most %d steps", maxRailSteps)
 	}
 	return out, nil
+}
+
+// durationText writes a delay as a person reads it: 2h, 30m, 1h30m, 1m30s.
+// A delay with a part of a second keeps the Go form.
+func durationText(d time.Duration) string {
+	switch {
+	case d == 0:
+		return ""
+	case d%time.Hour == 0:
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	case d%time.Minute == 0:
+		return fmt.Sprintf("%dh%dm", int(d/time.Hour), int(d%time.Hour/time.Minute))
+	case d%time.Second == 0:
+		return fmt.Sprintf("%dm%ds", int(d/time.Minute), int(d%time.Minute/time.Second))
+	}
+	return d.String()
 }
 
 func validMode(m GroupMode) bool {

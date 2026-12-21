@@ -176,7 +176,7 @@ func TestParseOrderFlag(t *testing.T) {
 func TestRailStepJSON(t *testing.T) {
 	t.Parallel()
 	b, err := json.Marshal(notify.RailStep{Via: notify.ViaEmail, After: 90 * time.Minute, Daily: true})
-	if err != nil || string(b) != `{"via":"email","after":"1h30m0s","daily":true}` {
+	if err != nil || string(b) != `{"via":"email","after":"1h30m","daily":true}` {
 		t.Fatalf("marshal %s %v", b, err)
 	}
 	for _, tc := range []struct {
