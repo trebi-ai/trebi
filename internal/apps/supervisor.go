@@ -207,6 +207,13 @@ type startRule struct {
 	msg    string
 }
 
+// acquireTry is the state of one call of Acquire across its loop.
+type acquireTry struct {
+	started       bool      // this call started the service
+	restartWaited bool      // this call waited for one planned restart
+	deadline      time.Time // the end of the context of the call; zero when there is none
+}
+
 // stateAttrs are the attrs of app.state.
 type stateAttrs struct {
 	ArtifactID  string     `json:"artifact_id"`
@@ -534,7 +541,7 @@ func (s *Supervisor) EndHold(ctx context.Context, workspaceID string, list []App
 	}
 }
 
-// Acquire is the seam with the listener of the app address. A ready service counts the request in flight. A starting service makes the call wait until it is ready. A service that sleeps starts, and the call waits for its health. release ends the request; it is safe to call it more than once. When no request is in flight, the idle clock of a service with start on_demand starts. Errors: ErrNoService, artifacts.ErrNotFound, ErrAppStopped, ErrNeedsApproval, ErrAppCrashed, and the end of ctx.
+// Acquire is the seam with the listener of the app address. A ready service counts the request in flight. A starting service makes the call wait until it is ready. A service that sleeps starts, and the call waits for its health. A service that waits for a restart makes the call wait for that restart once, when the restart comes before the end of ctx. release ends the request; it is safe to call it more than once. When no request is in flight, the idle clock of a service with start on_demand starts. Errors: ErrNoService, artifacts.ErrNotFound, ErrAppStopped, ErrNeedsApproval, ErrAppCrashed, and the end of ctx.
 func (s *Supervisor) Acquire(ctx context.Context, artifactID string) (addr string, release func(), err error) {
 	a, err := s.serviceApp(ctx, artifactID)
 	if err != nil {
@@ -542,8 +549,10 @@ func (s *Supervisor) Acquire(ctx context.Context, artifactID string) (addr strin
 	}
 	p := s.procOf(a)
 	release = sync.OnceFunc(func() { s.release(p) })
-	for started := false; ; {
-		port, wait, err := s.acquirePlan(p, started)
+	deadline, _ := ctx.Deadline() // zero when the context has none
+	t := acquireTry{deadline: deadline}
+	for {
+		port, wait, err := s.acquirePlan(p, &t)
 		if err != nil {
 			return "", nil, err
 		}
@@ -554,7 +563,7 @@ func (s *Supervisor) Acquire(ctx context.Context, artifactID string) (addr strin
 			if _, err := s.reserve(ctx, p, ""); err != nil {
 				return "", nil, err
 			}
-			started = true
+			t.started = true
 			continue
 		}
 		if err := awaitDone(ctx, wait); err != nil {
@@ -1180,10 +1189,10 @@ func (s *Supervisor) reserve(ctx context.Context, p *proc, reason Reason) (bool,
 	return true, nil
 }
 
-// acquirePlan says what Acquire does next with the service of p. port over zero: the service is ready and counts the request. wait not nil: the state changes soon, so the call waits for it. Both zero: nothing runs and nothing waits, so the call starts the service. started says that this call started the service before.
-func (s *Supervisor) acquirePlan(p *proc, started bool) (port int, wait <-chan struct{}, err error) {
+// acquirePlan says what Acquire does next with the service of p. port over zero: the service is ready and counts the request. wait not nil: the state changes soon, so the call waits for it. That is so when the service starts, and when a crashed service comes back before the end of ctx. Both zero: nothing runs and nothing waits, so the call starts the service. t is the state of the call: whether it started the service, and whether it waited for a restart.
+func (s *Supervisor) acquirePlan(p *proc, t *acquireTry) (port int, wait <-chan struct{}, err error) {
 	p.mu.Lock()
-	st, l, never, ch := p.state, p.loop, p.policyNever(), p.changed
+	st, l, never, ch, restart := p.state, p.loop, p.policyNever(), p.changed, p.restartSoon(t)
 	p.mu.Unlock()
 	switch {
 	case l != nil && l.ctx.Err() != nil:
@@ -1193,18 +1202,28 @@ func (s *Supervisor) acquirePlan(p *proc, started bool) (port int, wait <-chan s
 			return port, nil, nil
 		}
 		return 0, ch, nil // the service left ready first: wait for its next state
-	case st == StateStarting:
-		return 0, ch, nil
+	case st == StateStarting, restart:
+		return 0, ch, nil // the service starts, or comes back from a crash before the end of ctx: its state changes soon
 	case st == StateStopped:
 		return 0, nil, ErrAppStopped
-	case st == StateCrashed && (l != nil || never || started):
+	case st == StateCrashed && (l != nil || never || t.started):
 		return 0, nil, ErrAppCrashed // a restart waits for its backoff, the policy is never, or this call saw the start fail
-	case st == StateSleeping && started:
+	case st == StateSleeping && t.started:
 		return 0, nil, ErrAppCrashed // the service ran and ended with no error since this call started it
-	case st == StateNeedsApproval && started:
+	case st == StateNeedsApproval && t.started:
 		return 0, nil, ErrNeedsApproval
 	}
 	return 0, nil, nil
+}
+
+// restartSoon reports if the next start of a crashed service comes before the end of the call t, so the call waits for it. That is so when a loop waits for its backoff, the policy is not never, and the call started nothing and waited for no restart. The wait then counts on t. The mu of the proc must be held.
+func (p *proc) restartSoon(t *acquireTry) bool {
+	if p.state != StateCrashed || p.loop == nil || p.policyNever() || t.started || t.restartWaited || p.nextStartAt.IsZero() ||
+		(!t.deadline.IsZero() && !p.nextStartAt.Before(t.deadline)) {
+		return false
+	}
+	t.restartWaited = true
+	return true
 }
 
 // stoppedOrIdle reports if the supervisor starts nothing: after StopAll, or before StartAll.

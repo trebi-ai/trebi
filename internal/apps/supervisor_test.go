@@ -1334,6 +1334,62 @@ func TestSupervisorAcquireWaitsForEndOfCtx(t *testing.T) {
 	}
 }
 
+// TestSupervisorAcquireWaitsForRestart proves that a request which comes while a restart waits for its backoff waits for that restart, once. A service that crashes again at that restart gives ErrAppCrashed after the one wait. A restart that comes after the end of the context of the request gives ErrAppCrashed at once.
+func TestSupervisorAcquireWaitsForRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		mode       string        // the mode of the helper service from the restart on; "" lets it serve
+		endsBefore time.Duration // the context of the call ends this long before the next start; zero gives a context of 10 s
+		want       error         // the error of the call; nil when it gets the address of the service that came back
+		restarts   int           // the restarts of the service when the call ends
+	}{
+		{"waits for the restart", "", 0, nil, 1},
+		{"crashes again", modeCrash, 0, ErrAppCrashed, 1},
+		{"restart after the deadline", "", 200 * time.Millisecond, ErrAppCrashed, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The backoff is wide, so the call comes during the wait of the first restart.
+			opts := testSupOptions()
+			opts.Backoff = procgroup.Backoff{Base: waittest.D(600 * time.Millisecond), Cap: waittest.D(2 * time.Second)}
+			r := newSupRig(t, opts, true)
+			r.uv.mode(modeCrashOnce)
+			id := r.saveShop(t, nil).ArtifactID
+			r.waitState(t, id, StateSleeping)
+			_, release := r.acquire(t, id) // the service crashes after its first health answer
+			release()
+			first := r.sup.Status(id)
+			if tc.mode != "" {
+				r.uv.mode(tc.mode) // the fake uv gives the mode to the helper at each start
+			}
+			crashed := r.waitState(t, id, StateCrashed)
+			if crashed.NextStartAt == nil {
+				t.Fatalf("a crash that waits for its backoff: %+v", crashed)
+			}
+			end := time.Now().Add(waittest.D(10 * time.Second))
+			if tc.endsBefore > 0 {
+				end = crashed.NextStartAt.Add(-waittest.D(tc.endsBefore))
+			}
+			ctx, cancel := context.WithDeadline(r.ctx, end)
+			defer cancel()
+			addr, release, err := r.sup.Acquire(ctx, id)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("acquire during the backoff: %v %q, want %v", err, addr, tc.want)
+			}
+			st := r.sup.Status(id)
+			if st.Restarts != tc.restarts {
+				t.Fatalf("the service restarted %d times, want %d: %+v", st.Restarts, tc.restarts, st)
+			}
+			if err != nil {
+				return
+			}
+			defer release()
+			if st.State != StateReady || st.PID == first.PID || addr != net.JoinHostPort(appHost, strconv.Itoa(st.Port)) {
+				t.Fatalf("the call did not get the service that came back: %+v, address %q", st, addr)
+			}
+		})
+	}
+}
+
 func TestSupervisorNilGateAllows(t *testing.T) {
 	r := newSupRig(t, testSupOptions(), true)
 	r.sup.WithGate(nil)
