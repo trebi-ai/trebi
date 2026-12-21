@@ -172,3 +172,13 @@ func mustReadFile(t *testing.T, path string) []byte {
 	}
 	return b
 }
+
+func TestCheckSlugReservesApp(t *testing.T) {
+	t.Parallel()
+	if err := connectors.CheckSlug("app"); err == nil || !strings.Contains(err.Error(), "reserved for the app channel") {
+		t.Fatalf("app: err %v, want the reservation", err)
+	}
+	if err := connectors.CheckSlug("slack"); err != nil {
+		t.Fatalf("slack: err %v, want none", err)
+	}
+}

@@ -330,7 +330,7 @@ func NewConnectionID() string {
 // IsConnectionID reports whether ref has the form of a connection id.
 func IsConnectionID(ref string) bool { return idRE.MatchString(ref) }
 
-// CheckSlug checks the slug rule.
+// CheckSlug checks the slug rule. The slug app is for the app channel.
 func CheckSlug(slug string) error {
 	switch {
 	case !nameRE.MatchString(slug):
@@ -339,6 +339,8 @@ func CheckSlug(slug string) error {
 		return fmt.Errorf("must not start with %s", idPrefix)
 	case manifest.Reserved(slug):
 		return fmt.Errorf("%q is reserved", slug)
+	case slug == "app":
+		return fmt.Errorf("%q is reserved for the app channel", slug)
 	}
 	return nil
 }

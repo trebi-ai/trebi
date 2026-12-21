@@ -1,6 +1,7 @@
 // Package audience owns the people of a room. Each chat row keeps the id of
 // the audience that heard it, and a reader with a viewer audience reads a row
-// only when the audience of the row covers the viewer. It imports only store.
+// only when the audience of the row covers the viewer. It imports store and
+// notify.
 package audience
 
 import (
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -142,12 +144,15 @@ func (a Audience) key() string {
 
 // Person links the ids of one person across channels and gives the role of
 // the person in the workspace. Each id uses the syntax of a contacts entry:
-// <connection slug>:<id> or an email address.
+// <connection slug>:<id> or an email address. Notify is the order and the
+// settings of the person; nil is the default.
 type Person struct {
 	Name string   `yaml:"name" json:"name"`
 	IDs  []string `yaml:"ids" json:"ids"`
 	// Role is admin or member. A person with no role is a member.
 	Role Role `yaml:"role,omitempty" json:"role"`
+	// Notify is the notification order of the person. Nil is the default.
+	Notify *notify.Rail `yaml:"notify,omitempty" json:"notify,omitempty"`
 }
 
 // Admin reports whether the person has the admin role.
@@ -160,6 +165,26 @@ func AdminPerson(name, addr string) Person {
 		name, _, _ = strings.Cut(strings.TrimSpace(addr), "@")
 	}
 	return Person{Name: name, IDs: []string{addr}, Role: RoleAdmin}
+}
+
+// Address returns the first email address of the person, or "".
+func (p Person) Address() string {
+	for _, id := range p.IDs {
+		if _, _, isChannel := strings.Cut(id, ":"); !isChannel && strings.Contains(id, "@") {
+			return strings.ToLower(strings.TrimSpace(id))
+		}
+	}
+	return ""
+}
+
+// ChannelID returns the id of the person on the connection via, or "".
+func (p Person) ChannelID(via string) string {
+	for _, id := range p.IDs {
+		if slug, rest, ok := strings.Cut(strings.TrimSpace(id), ":"); ok && slug == via && rest != "" {
+			return rest
+		}
+	}
+	return ""
 }
 
 // People resolves the member keys of one workspace to persons.
