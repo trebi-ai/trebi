@@ -108,23 +108,16 @@ func (s *Server) handleNotifyPerson(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, rail, err := s.personRailOf(r.Context(), ws, q.Get("person"))
-	switch {
-	case errors.Is(err, workspaces.ErrPersonNotFound):
-		writeErr(w, http.StatusNotFound, "not_found", err.Error())
-	case errors.Is(err, workspaces.ErrNotFound), errors.Is(err, sql.ErrNoRows):
-		writeErr(w, http.StatusNotFound, "not_found", "workspace not found")
-	case err != nil:
-		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
-	default:
-		writeJSON(w, http.StatusOK, rail)
+	if !writePersonRailErr(w, err) {
+		return
 	}
+	writeJSON(w, http.StatusOK, rail)
 }
 
-// personRailOf gives the rail of a person as Trebi uses it. canPush needs
-// the plan and a phone of the person with a cloud client id. The problems
-// are those of the rail, then one problem on a step that cannot reach the
-// person on this machine: an app step with no push or no phone, a step
-// with no address or no id of the person, or a connection that is not there.
+// personRailOf gives the rail of a person as Trebi uses it. The default rail
+// needs the plan and a phone of the person with a cloud client id. The
+// problems are those of the rail, then one problem on a step that cannot
+// reach the person on this machine.
 func (s *Server) personRailOf(ctx context.Context, workspaceID, name string) (audience.Person, personRail, error) {
 	person, found, err := s.ws.Person(ctx, workspaceID, name)
 	if err != nil || !found {
@@ -135,43 +128,56 @@ func (s *Server) personRailOf(ctx context.Context, workspaceID, name string) (au
 	}
 	phones, clients := s.personPhones(ctx, person)
 	pushAllowed := s.alerts != nil && s.alerts.PushAllowed()
-	canPush := pushAllowed && len(clients) > 0
-	out := personRail{Rail: notify.Effective(person.Notify, canPush), Source: "default", Urgent: notify.DefaultUrgent()}
+	rail := notify.Effective(person.Notify, pushAllowed && len(clients) > 0)
+	out := personRail{Rail: rail, Source: "default", Urgent: notify.DefaultUrgent(), Problems: rail.Validate(person.Admin())}
 	if person.Notify != nil {
 		out.Urgent = person.Notify.UrgentOn()
 		if len(person.Notify.Order) > 0 {
 			out.Source = "set"
 		}
 	}
-	out.Problems = out.Rail.Validate(person.Admin())
 	flagged := map[int]bool{}
 	for _, p := range out.Problems {
 		flagged[p.Step] = true
 	}
 	for i, st := range out.Rail.Order {
-		var problem notify.Problem
-		switch {
-		case flagged[i]:
+		if flagged[i] {
 			continue
-		case st.Via == notify.ViaApp && len(phones) == 0:
-			problem = notify.Problem{Step: i, Code: notify.ProblemNoPhone, Message: "This person has no paired phone. Pair one in Settings, Phones."}
-		case st.Via == notify.ViaApp && (!pushAllowed || len(clients) == 0):
-			problem = notify.Problem{Step: i, Code: notify.ProblemNoPushPlan,
-				Message: "No push without Trebi Cloud. Items stay in the Inbox of the app, and Trebi goes to the next channel."}
-		case st.Via == notify.ViaEmail && person.Address() == "":
-			problem = notify.Problem{Step: i, Code: notify.ProblemNoAddr, Message: "This person has no email address. Add one to the person."}
-		case st.Via != notify.ViaApp && st.Via != notify.ViaEmail:
-			if _, err := s.connectors.Lookup(st.Via); err != nil {
-				problem = notify.Problem{Step: i, Code: notify.ProblemBadVia, Message: fmt.Sprintf("The connection %q is not there.", st.Via)}
-			} else if person.ChannelID(st.Via) == "" {
-				problem = notify.Problem{Step: i, Code: notify.ProblemNoAddr, Message: fmt.Sprintf("This person has no address on %s.", st.Via)}
-			}
 		}
-		if problem.Code != "" {
-			out.Problems = append(out.Problems, problem)
+		if p := s.stepProblem(ctx, person, i, st, phones, clients, pushAllowed); p.Code != "" {
+			out.Problems = append(out.Problems, p)
 		}
 	}
 	return person, out, nil
+}
+
+// stepProblem gives the problem of a step of the order of a person on this
+// machine, or none when the step can reach the person.
+func (s *Server) stepProblem(ctx context.Context, person audience.Person, i int, st notify.RailStep, phones []mobile.Client, clients []string, pushAllowed bool) notify.Problem {
+	switch {
+	case st.Via == notify.ViaApp && len(phones) == 0:
+		return notify.Problem{Step: i, Code: notify.ProblemNoPhone, Message: "This person has no paired phone. Pair one in Settings, Phones."}
+	case st.Via == notify.ViaApp && (!pushAllowed || len(clients) == 0):
+		return notify.Problem{Step: i, Code: notify.ProblemNoPushPlan,
+			Message: "No push without Trebi Cloud. Items stay in the Inbox of the app, and Trebi goes to the next channel."}
+	case st.Via == notify.ViaEmail && person.Address() == "":
+		return notify.Problem{Step: i, Code: notify.ProblemNoAddr, Message: "This person has no email address. Add one to the person."}
+	case st.Via != notify.ViaApp && st.Via != notify.ViaEmail:
+		return s.connectionProblem(ctx, person, i, st)
+	}
+	return notify.Problem{}
+}
+
+// connectionProblem gives the problem of a step on a connection: the
+// connection is not there, or the person has no id on it.
+func (s *Server) connectionProblem(_ context.Context, person audience.Person, i int, st notify.RailStep) notify.Problem {
+	if _, err := s.connectors.Lookup(st.Via); err != nil {
+		return notify.Problem{Step: i, Code: notify.ProblemBadVia, Message: fmt.Sprintf("The connection %q is not there.", st.Via)}
+	}
+	if person.ChannelID(st.Via) == "" {
+		return notify.Problem{Step: i, Code: notify.ProblemNoAddr, Message: fmt.Sprintf("This person has no address on %s.", st.Via)}
+	}
+	return notify.Problem{}
 }
 
 // personPhones lists the phones of a person and, of those, the cloud client
@@ -249,6 +255,22 @@ func (s *Server) handleNotifyTest(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"route": route, "results": results})
 }
 
+// writePersonRailErr writes the error of a read of the rail of a person. It
+// returns false when it wrote one.
+func writePersonRailErr(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, workspaces.ErrPersonNotFound):
+		writeErr(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, workspaces.ErrNotFound), errors.Is(err, sql.ErrNoRows):
+		writeErr(w, http.StatusNotFound, "not_found", "workspace not found")
+	default:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	}
+	return false
+}
+
 // handleNotifyTestPerson sends a test on each step of the order of a person,
 // or only the given step. A step with a problem is skipped and names it.
 func (s *Server) handleNotifyTestPerson(w http.ResponseWriter, r *http.Request, workspace, name string, only *int) {
@@ -259,15 +281,7 @@ func (s *Server) handleNotifyTestPerson(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	person, rail, err := s.personRailOf(ctx, wsID, name)
-	switch {
-	case errors.Is(err, workspaces.ErrPersonNotFound):
-		writeErr(w, http.StatusNotFound, "not_found", err.Error())
-		return
-	case errors.Is(err, workspaces.ErrNotFound), errors.Is(err, sql.ErrNoRows):
-		writeErr(w, http.StatusNotFound, "not_found", "workspace not found")
-		return
-	case err != nil:
-		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	if !writePersonRailErr(w, err) {
 		return
 	}
 	if only != nil && (*only < 0 || *only >= len(rail.Rail.Order)) {
@@ -286,44 +300,47 @@ func (s *Server) handleNotifyTestPerson(w http.ResponseWriter, r *http.Request, 
 		if only != nil && i != *only {
 			continue
 		}
-		res := notifyTestResult{Step: i, Via: st.Via}
 		if code, bad := problems[i]; bad {
-			res.Status, res.Error = "skipped", code
-			results = append(results, res)
+			results = append(results, notifyTestResult{Step: i, Via: st.Via, Status: "skipped", Error: code})
 			continue
 		}
-		var row outbox.Row
-		switch st.Via {
-		case notify.ViaApp:
-			res.Status = "sent"
-			if err := s.alerts.PushTest(ctx, clients); err != nil {
-				res.Status, res.Error = string(outbox.StatusFailed), err.Error()
-			}
-		case notify.ViaEmail:
-			if row, err = s.email.SendTest(ctx, wsID, []string{person.Address()}); err == nil {
-				row, err = s.outbox.SendNow(ctx, row.ID)
-			}
-			res.OutboxID, res.Status, res.Error = row.ID, string(row.Status), row.ErrorMessage
-			if err != nil {
-				res.Status, res.Error = string(outbox.StatusFailed), err.Error()
-			}
-		default:
-			row, err = s.outbox.Enqueue(ctx, outbox.Row{
-				Kind: outbox.KindChannel, Purpose: outbox.PurposeTest, MaxAttempts: 1,
-				WorkspaceID: wsID, Instance: st.Via, Room: person.ChannelID(st.Via),
-				Body: fmt.Sprintf("This is a test message from trebi, %s. This step of your order works.", person.Name),
-			})
-			if err == nil {
-				row, err = s.outbox.SendNow(ctx, row.ID)
-			}
-			res.OutboxID, res.Status, res.Error = row.ID, string(row.Status), row.ErrorMessage
-			if err != nil {
-				res.Status, res.Error = string(outbox.StatusFailed), err.Error()
-			}
-		}
-		results = append(results, res)
+		results = append(results, s.personTestStep(ctx, wsID, person, i, st, clients))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rail": rail, "results": results})
+}
+
+// personTestStep sends the test of one step of the order of a person: a push
+// for the app, a test mail for email, and a test message for a connection.
+func (s *Server) personTestStep(ctx context.Context, wsID string, person audience.Person, i int, st notify.RailStep, clients []string) notifyTestResult {
+	res := notifyTestResult{Step: i, Via: st.Via}
+	if st.Via == notify.ViaApp {
+		res.Status = "sent"
+		if err := s.alerts.PushTest(ctx, clients); err != nil {
+			res.Status, res.Error = string(outbox.StatusFailed), err.Error()
+		}
+		return res
+	}
+	row, err := s.enqueuePersonTest(ctx, wsID, person, st)
+	if err == nil {
+		row, err = s.outbox.SendNow(ctx, row.ID)
+	}
+	res.OutboxID, res.Status, res.Error = row.ID, string(row.Status), row.ErrorMessage
+	if err != nil {
+		res.Status, res.Error = string(outbox.StatusFailed), err.Error()
+	}
+	return res
+}
+
+// enqueuePersonTest writes the test row of one step of the order of a person.
+func (s *Server) enqueuePersonTest(ctx context.Context, wsID string, person audience.Person, st notify.RailStep) (outbox.Row, error) {
+	if st.Via == notify.ViaEmail {
+		return s.email.SendTest(ctx, wsID, []string{person.Address()})
+	}
+	return s.outbox.Enqueue(ctx, outbox.Row{
+		Kind: outbox.KindChannel, Purpose: outbox.PurposeTest, MaxAttempts: 1,
+		WorkspaceID: wsID, Instance: st.Via, Room: person.ChannelID(st.Via),
+		Body: fmt.Sprintf("This is a test message from trebi, %s. This step of your order works.", person.Name),
+	})
 }
 
 // enqueueNotifyTest writes the test row of one usable step.

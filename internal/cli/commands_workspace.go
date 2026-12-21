@@ -603,69 +603,97 @@ func runWorkspacePersonSet(_ context.Context, c *cli.Command) error {
 // value. --urgent always names all four switches.
 func railFlags(c *cli.Command) (map[string]any, error) {
 	rail := map[string]any{}
-	if c.IsSet("order") {
-		steps, err := notify.ParseOrder(c.String("order"))
+	for _, part := range []struct {
+		flag, key string
+		read      func(*cli.Command) (any, error)
+	}{
+		{"order", "order", orderFlag}, {"quiet", "quiet", quietFlag}, {"daily-at", "daily_at", dailyFlag},
+		{"group", "groups", groupsFlag}, {"urgent", "urgent", urgentFlag},
+	} {
+		if !c.IsSet(part.flag) {
+			continue
+		}
+		v, err := part.read(c)
 		if err != nil {
 			return nil, err
 		}
-		rail["order"] = steps
+		rail[part.key] = v
 	}
-	if c.IsSet("quiet") {
-		from, to, ok := strings.Cut(strings.ReplaceAll(c.String("quiet"), " ", ""), "-")
-		if !ok || !clockRe.MatchString(from) || !clockRe.MatchString(to) {
-			return nil, fmt.Errorf("--quiet wants HH:MM-HH:MM, for example 22:00-07:00")
+	// The zone is a part of the quiet hours, so it counts as a set of them.
+	if _, ok := rail["quiet"]; !ok && c.IsSet("zone") {
+		v, err := quietFlag(c)
+		if err != nil {
+			return nil, err
 		}
-		quiet := map[string]any{"from": from, "to": to}
-		if zone := c.String("zone"); zone != "" {
-			quiet["zone"] = zone
-		}
-		rail["quiet"] = quiet
-	}
-	if c.IsSet("daily-at") {
-		if t := c.String("daily-at"); !clockRe.MatchString(t) {
-			return nil, fmt.Errorf("--daily-at wants HH:MM, for example 08:00")
-		}
-		rail["daily_at"] = c.String("daily-at")
-	}
-	if c.IsSet("group") {
-		groups := map[string]string{}
-		for _, g := range c.StringSlice("group") {
-			name, mode, ok := strings.Cut(g, "=")
-			if !ok {
-				return nil, fmt.Errorf("--group wants <group>=now|daily|quiet|off, for example health=daily")
-			}
-			groups[strings.TrimSpace(name)] = strings.TrimSpace(mode)
-		}
-		rail["groups"] = groups
-	}
-	if c.IsSet("urgent") {
-		// none turns all four off, so the list starts empty.
-		on := notify.UrgentRules{}
-		if list := strings.ToLower(strings.ReplaceAll(c.String("urgent"), " ", "")); list != "none" {
-			var onList []string
-			for _, v := range strings.Split(list, ",") {
-				if v != "" {
-					onList = append(onList, v)
-				}
-			}
-			for _, v := range onList {
-				switch v {
-				case "payment":
-					on.Payment = true
-				case "deadline":
-					on.Deadline = true
-				case "new_person":
-					on.NewPerson = true
-				case "agent", "agent_says":
-					on.AgentSays = true
-				default:
-					return nil, fmt.Errorf("--urgent knows payment, deadline, new_person, and agent; not %q", v)
-				}
-			}
-		}
-		rail["urgent"] = on
+		rail["quiet"] = v
 	}
 	return rail, nil
+}
+
+func orderFlag(c *cli.Command) (any, error) {
+	return notify.ParseOrder(c.String("order"))
+}
+
+func quietFlag(c *cli.Command) (any, error) {
+	from, to, ok := strings.Cut(strings.ReplaceAll(c.String("quiet"), " ", ""), "-")
+	if !ok || !clockRe.MatchString(from) || !clockRe.MatchString(to) {
+		return nil, fmt.Errorf("--quiet wants HH:MM-HH:MM, for example 22:00-07:00")
+	}
+	quiet := map[string]any{"from": from, "to": to}
+	if zone := c.String("zone"); zone != "" {
+		quiet["zone"] = zone
+	}
+	return quiet, nil
+}
+
+func dailyFlag(c *cli.Command) (any, error) {
+	if t := c.String("daily-at"); !clockRe.MatchString(t) {
+		return nil, fmt.Errorf("--daily-at wants HH:MM, for example 08:00")
+	}
+	return c.String("daily-at"), nil
+}
+
+func groupsFlag(c *cli.Command) (any, error) {
+	groups := map[string]string{}
+	for _, g := range c.StringSlice("group") {
+		name, mode, ok := strings.Cut(g, "=")
+		if !ok {
+			return nil, fmt.Errorf("--group wants <group>=now|daily|quiet|off, for example health=daily")
+		}
+		groups[strings.TrimSpace(name)] = strings.TrimSpace(mode)
+	}
+	return groups, nil
+}
+
+// urgentFlag reads --urgent: the switches that are on, or none for all four
+// off. agent is the short name of agent_says.
+func urgentFlag(c *cli.Command) (any, error) {
+	on := notify.UrgentRules{}
+	if list := strings.ToLower(strings.ReplaceAll(c.String("urgent"), " ", "")); list != "none" {
+		for _, v := range strings.Split(list, ",") {
+			if err := turnUrgent(&on, v); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return on, nil
+}
+
+func turnUrgent(on *notify.UrgentRules, name string) error {
+	switch name {
+	case "":
+	case "payment":
+		on.Payment = true
+	case "deadline":
+		on.Deadline = true
+	case "new_person":
+		on.NewPerson = true
+	case "agent", "agent_says":
+		on.AgentSays = true
+	default:
+		return fmt.Errorf("--urgent knows payment, deadline, new_person, and agent; not %q", name)
+	}
+	return nil
 }
 
 // clockRe is a time of day, HH:MM.

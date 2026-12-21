@@ -25,29 +25,6 @@ type notifyRig struct {
 	st       *store.Store
 }
 
-func startNotifyRig(t *testing.T) *notifyRig {
-	t.Helper()
-	r := &notifyRig{}
-	r.Server, r.base = startTestServerSeeded(t, api.Options{}, func(st *store.Store) { r.st = st })
-	code, ws, _ := doJSON(t, http.MethodPost, r.base+"/v1/workspaces", map[string]any{
-		"path": t.TempDir(), "name": "rails", "people": []map[string]any{
-			{"name": "Fritz", "ids": []string{"fritz@example.com"}, "role": "admin"},
-			{"name": "Emma", "ids": []string{"wa:emma"}, "role": "member"},
-		},
-	})
-	if code != http.StatusCreated {
-		t.Fatalf("workspace: %d %v", code, ws)
-	}
-	r.ws = fmt.Sprint(ws["id"])
-	r.BindMobile(mobile.New(r.st, nil, nil))
-	if _, err := r.st.DB().Exec(`INSERT INTO mobile_clients (id, cloud_client_id, name, platform, public_key, scope, person, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, "ph_emma", "cloud_emma", "Emma phone", "ios", []byte{1, 2, 3}, "full", "Emma",
-		time.Now().UTC().Format(time.RFC3339)); err != nil {
-		t.Fatal(err)
-	}
-	return r
-}
-
 // as sends a request as the actor. A nil actor is a person at the UI.
 func (r *notifyRig) as(t *testing.T, actor *tools.Actor, method, url string, body any) (int, map[string]any) {
 	t.Helper()
@@ -68,32 +45,6 @@ func (r *notifyRig) as(t *testing.T, actor *tools.Actor, method, url string, bod
 
 func (r *notifyRig) personURL(name string) string {
 	return "/v1/notify/person?workspace=" + r.ws + "&person=" + name
-}
-
-// anySlice reads a JSON list.
-func anySlice(v any) []any {
-	list, _ := v.([]any)
-	return list
-}
-
-// problemCodes lists "step:code" of the problems of a person rail.
-func problemCodes(body map[string]any) []string {
-	var out []string
-	for _, p := range anySlice(body["problems"]) {
-		m, _ := p.(map[string]any)
-		out = append(out, fmt.Sprint(m["step"])+":"+fmt.Sprint(m["code"]))
-	}
-	return out
-}
-
-func vias(body map[string]any) []string {
-	rail, _ := body["rail"].(map[string]any)
-	var out []string
-	for _, s := range anySlice(rail["order"]) {
-		m, _ := s.(map[string]any)
-		out = append(out, fmt.Sprint(m["via"]))
-	}
-	return out
 }
 
 func TestNotifyPersonRoute(t *testing.T) {
@@ -287,4 +238,55 @@ func TestNotifyTestPerson(t *testing.T) {
 	if code, _, _ = doJSON(t, http.MethodPost, r.base+"/v1/notify/test", map[string]any{"person": "Fritz"}); code != http.StatusBadRequest {
 		t.Fatalf("a person with no workspace: %d, want 400", code)
 	}
+}
+
+// anySlice reads a JSON list.
+func anySlice(v any) []any {
+	list, _ := v.([]any)
+	return list
+}
+
+// problemCodes lists "step:code" of the problems of a person rail.
+func problemCodes(body map[string]any) []string {
+	var out []string
+	for _, p := range anySlice(body["problems"]) {
+		m, _ := p.(map[string]any)
+		out = append(out, fmt.Sprint(m["step"])+":"+fmt.Sprint(m["code"]))
+	}
+	return out
+}
+
+func vias(body map[string]any) []string {
+	rail, _ := body["rail"].(map[string]any)
+	var out []string
+	for _, s := range anySlice(rail["order"]) {
+		m, _ := s.(map[string]any)
+		out = append(out, fmt.Sprint(m["via"]))
+	}
+	return out
+}
+
+// startNotifyRig starts the server, makes the workspace, and pairs a phone
+// of Emma.
+func startNotifyRig(t *testing.T) *notifyRig {
+	t.Helper()
+	r := &notifyRig{}
+	r.Server, r.base = startTestServerSeeded(t, api.Options{}, func(st *store.Store) { r.st = st })
+	code, ws, _ := doJSON(t, http.MethodPost, r.base+"/v1/workspaces", map[string]any{
+		"path": t.TempDir(), "name": "rails", "people": []map[string]any{
+			{"name": "Fritz", "ids": []string{"fritz@example.com"}, "role": "admin"},
+			{"name": "Emma", "ids": []string{"wa:emma"}, "role": "member"},
+		},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("workspace: %d %v", code, ws)
+	}
+	r.ws = fmt.Sprint(ws["id"])
+	r.BindMobile(mobile.New(r.st, nil, nil))
+	if _, err := r.st.DB().Exec(`INSERT INTO mobile_clients (id, cloud_client_id, name, platform, public_key, scope, person, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, "ph_emma", "cloud_emma", "Emma phone", "ios", []byte{1, 2, 3}, "full", "Emma",
+		time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	return r
 }

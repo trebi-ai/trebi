@@ -13,15 +13,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// codes lists the problems of a rail as "step:code", in order.
-func codes(problems []notify.Problem) []string {
-	out := make([]string, len(problems))
-	for i, p := range problems {
-		out[i] = fmt.Sprintf("%d:%s", p.Step, p.Code)
-	}
-	return out
-}
-
 func TestRailValidate(t *testing.T) {
 	t.Parallel()
 	step := func(via string, after time.Duration) notify.RailStep {
@@ -87,10 +78,6 @@ func TestRailValidate(t *testing.T) {
 			}
 		})
 	}
-}
-
-func slicesEqual(a, b []string) bool {
-	return slices.Equal(a, b)
 }
 
 func TestDefaultRail(t *testing.T) {
@@ -329,4 +316,17 @@ func TestRailPatch(t *testing.T) {
 		got.DailyAt != at || !reflect.DeepEqual(got.Groups, groups) || *got.Urgent != rules {
 		t.Errorf("the other parts: %+v", got)
 	}
+}
+
+// codes lists the problems of a rail as "step:code", in order.
+func codes(problems []notify.Problem) []string {
+	out := make([]string, len(problems))
+	for i, p := range problems {
+		out[i] = fmt.Sprintf("%d:%s", p.Step, p.Code)
+	}
+	return out
+}
+
+func slicesEqual(a, b []string) bool {
+	return slices.Equal(a, b)
 }

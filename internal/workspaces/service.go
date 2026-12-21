@@ -203,23 +203,6 @@ type PersonPatch struct {
 	Notify *notify.Rail
 }
 
-// notifyProblem turns the problems of a rail into one error. admin is the
-// role of the person after the change. It returns nil when the rail is good.
-func notifyProblem(rail *notify.Rail, admin bool) error {
-	if rail == nil {
-		return nil
-	}
-	problems := rail.Validate(admin)
-	if len(problems) == 0 {
-		return nil
-	}
-	texts := make([]string, len(problems))
-	for i, p := range problems {
-		texts[i] = p.Message
-	}
-	return fmt.Errorf("notify: %s", strings.Join(texts, "; "))
-}
-
 // trebiYAML is the on-disk workspace config (B26).
 type trebiYAML struct {
 	ID         string            `yaml:"id"`
@@ -1376,6 +1359,23 @@ func IndexEvent(wsID, kind, action, id, name string) store.BusEvent {
 		Topic: "job." + action, Entity: "job", EntityID: id, Action: action,
 		Attrs: map[string]string{"workspace": wsID, "job_id": id, "job_name": name},
 	}
+}
+
+// notifyProblem turns the problems of a rail into one error. admin is the
+// role of the person after the change. It returns nil when the rail is good.
+func notifyProblem(rail *notify.Rail, admin bool) error {
+	if rail == nil {
+		return nil
+	}
+	problems := rail.Validate(admin)
+	if len(problems) == 0 {
+		return nil
+	}
+	texts := make([]string, len(problems))
+	for i, p := range problems {
+		texts[i] = p.Message
+	}
+	return fmt.Errorf("notify: %s", strings.Join(texts, "; "))
 }
 
 // addArchiveAttrs sets the archived and archived_at attrs when the effective
