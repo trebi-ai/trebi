@@ -34,8 +34,14 @@ func notifyCommand() *cli.Command {
 				Action: runNotifyGroups,
 			},
 			{
-				Name: "test", Usage: "send one test message per usable step",
-				Flags:  scopeFlags(&cli.IntFlag{Name: "step", Value: -1, Usage: "test only this step index"}),
+				Name: "person", Usage: "show the notification order of a person: the steps, the urgent rules, and the problem of each step",
+				ArgsUsage: "<workspace> <person>",
+				Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Action:    runNotifyPerson,
+			},
+			{
+				Name: "test", Usage: "send one test message per usable step; with --person, on each step of the order of that person",
+				Flags:  scopeFlags(&cli.StringFlag{Name: "person", Usage: "test the order of this person of the workspace"}, &cli.IntFlag{Name: "step", Value: -1, Usage: "test only this step index"}),
 				Action: runNotifyTest,
 			},
 		},
@@ -43,7 +49,7 @@ func notifyCommand() *cli.Command {
 }
 
 func notifyScope(c *cli.Command) request.NotifyScope {
-	sc := request.NotifyScope{Agent: c.String("agent"), Job: c.String("job"), Kind: c.String("kind")}
+	sc := request.NotifyScope{Agent: c.String("agent"), Job: c.String("job"), Kind: c.String("kind"), Person: c.String("person")}
 	if w := workspaceArg(c); w != "" {
 		sc.Workspace = resolveWorkspaceHint(c, w)
 	}
@@ -139,13 +145,57 @@ func runNotifyTest(_ context.Context, c *cli.Command) error {
 		return encodeJSON(c, body)
 	}
 	w := outWriter(c)
-	tbl := newTable(w, []string{"Step", "Status", "Outbox", "Error"})
+	tbl := newTable(w, []string{"Step", "Via", "Status", "Outbox", "Error"})
 	results, _ := body["results"].([]any)
 	for _, r := range results {
 		res, _ := r.(map[string]any)
-		tbl.AppendRow(table.Row{mapStr(res, "step"), colorStatus(w, mapStr(res, "status")), dash(mapStr(res, "outbox_id")), dash(mapStr(res, "error"))})
+		tbl.AppendRow(table.Row{mapStr(res, "step"), dash(mapStr(res, "via")), colorStatus(w, mapStr(res, "status")), dash(mapStr(res, "outbox_id")), dash(mapStr(res, "error"))})
 	}
 	renderTable(tbl)
+	return nil
+}
+
+// runNotifyPerson shows the rail of one person. The workspace is the first
+// argument, else the -w flag or the sticky context.
+func runNotifyPerson(_ context.Context, c *cli.Command) error {
+	id := workspaceFlag(c)
+	name := ""
+	if args := c.Args().Slice(); len(args) > 0 {
+		name = args[0]
+	}
+	if len(c.Args().Slice()) > 1 {
+		id, name = c.Args().Slice()[0], c.Args().Slice()[1]
+	}
+	if id == "" || name == "" {
+		return fmt.Errorf("usage: trebi notify person <workspace> <person>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body map[string]any
+	if err := client.GetJSON(request.BuildNotifyPersonPath(id, name), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	w := outWriter(c)
+	rail, _ := body["rail"].(map[string]any)
+	urgent, _ := body["urgent"].(map[string]any)
+	source := mapStr(body, "source")
+	fmt.Fprintf(w, "Order for %s (%s)\n", name, source)
+	printRail(w, rail, urgent)
+	tbl := newTable(w, []string{"Step", "Problem", "What to do"})
+	for _, p := range anySlice(body["problems"]) {
+		m, _ := p.(map[string]any)
+		tbl.AppendRow(table.Row{m["step"], mapStr(m, "code"), mapStr(m, "message")})
+	}
+	if tbl.Length() > 0 {
+		renderTable(tbl)
+	} else if source == "default" {
+		fmt.Fprintln(w, "No problem. This person set no order, so Trebi uses the default.")
+	}
 	return nil
 }
 

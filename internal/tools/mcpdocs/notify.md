@@ -19,6 +19,8 @@ The `alerts` key of a job, an agent, or a workspace holds `{to, on, inbox, off}`
 
 Some kinds need a person: `waiting`, `request`, `route_wait`, `artifact_access`, `app_approval`, `send_held`, `tool_needed`, `email_held`, `agent_proposal`. They are locked. A kind entry for a locked kind in `off` returns `validation`. A group in `off` sets a locked kind of the group to `inbox`. The kind `doctor` (a problem that Trebi finds in its setup) never sends a message: its default is `inbox`, and `message` counts as `inbox`. `off` for `doctor` closes the open setup items and stops new ones.
 
+Each person also has an order: the channels that an item tries for that person, with a delay on each. Trebi sends an item on the first step. When the person does not see it, Trebi moves the item down the order after each delay. A step is `app` (the paired phones of the person), `email`, or a connector name. The person also has quiet hours, the time of the daily email, and the rules that make an item urgent. A person with no order takes the default: the app, then email after 30 minutes, or email at once when a push cannot reach them. `person` reads the order with the problem of each step. Set the order with the `notify` input of `workspace.person_set`: `{order: [{via, after?, to?, daily?}], quiet: {from, to, zone?}, daily_at, groups: {group: mode}, urgent: {payment, deadline, new_person, agent_says}}`. A part that the input does not name keeps its value, and a part with the value `null` goes away. `urgent` always names all four switches. A phone of a member can change only its own order.
+
 There is no route that sets a level. Write the lists with `config.set` and the key `notify.alerts` (the value is the JSON object) for all workspaces, or with the `alerts` field of the workspace, agent, and job patch actions. `notify.alerts` takes effect at once. `config.unset` with the key `notify.alerts` removes it.
 
 Presets: `groups` returns `presets`, each with an `alerts` value that the user can start from. `everything` is empty. `matters` puts the kinds of usage, backup, update, and skill notices in `inbox` and `pause_ended` in `off`.
@@ -40,11 +42,19 @@ Read the resolved route. The reply is `{"steps": [{"via","to","targets","problem
 ### groups
 List the six alert groups. The reply is `{"groups": [{"group","label","description","kinds"}], "presets": [{"preset","label","alerts"}]}`, in display order. Each kind is `{"kind","label","locked","no_message","today","last_title"}`: `locked` kinds cannot be `off`, `no_message` kinds never send a message, `today` counts the alerts since midnight on this machine, and `last_title` is the newest title. It takes no input.
 
+### person
+Read the notification order of one person. The reply is `{"rail": {order, quiet, daily_at, groups}, "source", "urgent": {payment, deadline, new_person, agent_says}, "problems": [{"step","code","message"}]}`. `source` is `set` or `default`. `rail` is the order that Trebi uses, so it is the default when the person set none. A problem is on a step (`step` is its index) or on the person (`step` is -1). The codes are `bad_via`, `delay_down`, `too_many_steps`, `locked_off`, `admin_group`, `bad_group`, `bad_time`, `no_push_plan` (an app step that sends no push: no cloud link or no plan), `no_phone` (the person has no paired phone), and `no_contact` (the person has no address or no id on that channel).
+- `workspace` (string, required): workspace name or id.
+- `person` (string, required): the name of the person. Case does not matter.
+
+An unknown person returns `not_found`.
+
 ### test
-Send one test message per usable step, or only for `step`. It tests every step and does not stop at a failure. Each step gets one attempt now. The reply is `{"route": {...}, "results": [{"step","outbox_id","status","error"}]}`. The rows show in the outbox with `purpose: test`.
-- `workspace` (string, optional): workspace name or id.
+Send one test message per usable step, or only for `step`. It tests every step and does not stop at a failure. Each step gets one attempt now. The reply is `{"route": {...}, "results": [{"step","via","outbox_id","status","error"}]}`. The rows show in the outbox with `purpose: test`. With `person`, the steps are those of the order of the person: the reply is `{"rail": {...}, "results": [...]}` as for `person`, an app step sends a test push, and a step with a problem is `skipped` and names its code.
+- `workspace` (string, optional): workspace name or id. It is required with `person`.
 - `agent` (string, optional): agent name.
 - `job` (string, optional): job name.
+- `person` (string, optional): test the order of this person of the workspace.
 - `step` (number, optional): the step index to test.
 
 ## Related guides

@@ -1618,7 +1618,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildWorkspacePatch(id, name, gitEnabled, route, confirm), nil
 			}),
-			"person_set": act("PATCH /v1/workspaces/{id}/people/{name}", Input{"workspace": "ws1", "name": "Fritz", "role": "admin", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
+			"person_set": act("PATCH /v1/workspaces/{id}/people/{name}", Input{"workspace": "ws1", "name": "Fritz", "role": "admin", "confirm": true,
+				"notify": map[string]any{"order": []any{map[string]any{"via": "app"}, map[string]any{"via": "email", "after": "30m"}},
+					"urgent": map[string]any{"payment": true, "deadline": true, "new_person": true, "agent_says": true}}}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.reqStrs("workspace", "name")
 				if err != nil {
 					return request.HTTPRequest{}, err
@@ -1633,6 +1635,9 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				if _, ok := in["ids"]; ok && in["ids"] != nil {
 					p.IDs = &ids
+				}
+				if n, ok := in["notify"]; ok && n != nil {
+					p.Notify = n
 				}
 				confirm, err := in.flag("confirm")
 				if err != nil {
@@ -3699,8 +3704,15 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"groups": act("GET /v1/notify/groups", Input{}, func(Input) (request.HTTPRequest, error) {
 				return mcpGet(request.BuildNotifyGroupsPath()), nil
 			}),
-			"test": act("POST /v1/notify/test", Input{"workspace": "ws1", "step": float64(0)}, func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("workspace", "agent", "job")
+			"person": act("GET /v1/notify/person", Input{"workspace": "ws1", "person": "Emma"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("workspace", "person")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildNotifyPersonPath(v[0], v[1])), nil
+			}),
+			"test": act("POST /v1/notify/test", Input{"workspace": "ws1", "step": float64(0), "person": "Emma"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.strs("workspace", "agent", "job", "person")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
@@ -3712,7 +3724,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if ok {
 					step = &n
 				}
-				return request.BuildNotifyTest(request.NotifyScope{Workspace: v[0], Agent: v[1], Job: v[2]}, step), nil
+				return request.BuildNotifyTest(request.NotifyScope{Workspace: v[0], Agent: v[1], Job: v[2], Person: v[3]}, step), nil
 			}),
 		},
 

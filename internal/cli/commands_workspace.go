@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/machines"
 	"github.com/trebi-ai/trebi/internal/moves"
+	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/urfave/cli/v3"
@@ -155,11 +159,17 @@ func workspaceCommand() *cli.Command {
 				Commands: []*cli.Command{
 					{
 						Name:      "set",
-						Usage:     "set the role or the ids of one person; a workspace keeps at least one admin",
+						Usage:     "set the role, the ids, or the notification order of one person; a workspace keeps at least one admin",
 						ArgsUsage: "<id|name> <person>",
 						Flags: []cli.Flag{
 							&cli.StringFlag{Name: "role", Usage: "role of the person: admin or member"},
 							&cli.StringFlag{Name: "ids", Usage: "the new ids of the person, comma separated: addresses or <connection>:<id>; the list replaces the old one"},
+							&cli.StringFlag{Name: "order", Usage: "the order of the person: steps that commas separate. A step is app, email, daily, or a connection name, with a delay after @: \"app, whatsapp@2h, daily\""},
+							&cli.StringFlag{Name: "quiet", Usage: "quiet hours of the person, HH:MM-HH:MM; an item that is not urgent waits for their end"},
+							&cli.StringFlag{Name: "zone", Usage: "the time zone of the quiet hours, for example America/Sao_Paulo; the zone of this machine is the default"},
+							&cli.StringFlag{Name: "daily-at", Usage: "the time of the daily email, HH:MM"},
+							&cli.StringSliceFlag{Name: "group", Usage: "the mode of an alert group for the person: <group>=now|daily|quiet|off; repeat for more"},
+							&cli.StringFlag{Name: "urgent", Usage: "what makes an item urgent for the person: payment,deadline,new_person,agent says; none turns all four off"},
 							&cli.BoolFlag{Name: "yes", Aliases: []string{"y", "confirm"}, Usage: "the user agreed to the change; the assistant needs it"},
 						},
 						Action: runWorkspacePersonSet,
@@ -528,8 +538,9 @@ func runWorkspaceSet(_ context.Context, c *cli.Command) error {
 	return nil
 }
 
-// runWorkspacePersonSet changes the role or the ids of one person. The
-// workspace is the first argument, else the -w flag or the sticky context.
+// runWorkspacePersonSet changes the role, the ids, or the notification order
+// of one person. The workspace is the first argument, else the -w flag or
+// the sticky context.
 func runWorkspacePersonSet(_ context.Context, c *cli.Command) error {
 	args := c.Args().Slice()
 	id, name := workspaceFlag(c), ""
@@ -540,7 +551,7 @@ func runWorkspacePersonSet(_ context.Context, c *cli.Command) error {
 		id, name = args[0], args[1]
 	}
 	if id == "" || name == "" {
-		return fmt.Errorf("usage: trebi workspace person set <id|name> <person> [--role admin|member] [--ids a,b]")
+		return fmt.Errorf("usage: trebi workspace person set <id|name> <person> [--role admin|member] [--ids a,b] [--order app,email@30m] [--quiet 22:00-07:00] [--daily-at 08:00] [--group health=daily] [--urgent payment,deadline]")
 	}
 	p := request.PersonPatch{}
 	if c.IsSet("role") {
@@ -556,8 +567,16 @@ func runWorkspacePersonSet(_ context.Context, c *cli.Command) error {
 		}
 		p.IDs = &ids
 	}
-	if p.Role == nil && p.IDs == nil {
-		return fmt.Errorf("set --role admin|member or --ids <list>")
+	notifyFlags := c.IsSet("order") || c.IsSet("quiet") || c.IsSet("zone") || c.IsSet("daily-at") || c.IsSet("group") || c.IsSet("urgent")
+	if notifyFlags {
+		rail, err := railFlags(c)
+		if err != nil {
+			return err
+		}
+		p.Notify = rail
+	}
+	if p.Role == nil && p.IDs == nil && p.Notify == nil {
+		return fmt.Errorf("set --role admin|member, --ids <list>, or a notification flag (--order, --quiet, --daily-at, --group, --urgent)")
 	}
 	client, err := clientFor(c)
 	if err != nil {
@@ -572,7 +591,133 @@ func runWorkspacePersonSet(_ context.Context, c *cli.Command) error {
 		ids = append(ids, fmt.Sprint(v))
 	}
 	fmt.Fprintf(outWriter(c), "updated %s: role %s, ids %s\n", mapStr(person, "name"), mapStr(person, "role"), strings.Join(ids, ", "))
+	if rail, ok := person["notify"].(map[string]any); ok {
+		urgent, _ := rail["urgent"].(map[string]any)
+		printRail(outWriter(c), rail, urgent)
+	}
 	return nil
+}
+
+// railFlags reads the notification flags of a person patch into the notify
+// object. A flag that is not set names no part, so that part keeps its
+// value. --urgent always names all four switches.
+func railFlags(c *cli.Command) (map[string]any, error) {
+	rail := map[string]any{}
+	if c.IsSet("order") {
+		steps, err := notify.ParseOrder(c.String("order"))
+		if err != nil {
+			return nil, err
+		}
+		rail["order"] = steps
+	}
+	if c.IsSet("quiet") {
+		from, to, ok := strings.Cut(strings.ReplaceAll(c.String("quiet"), " ", ""), "-")
+		if !ok || !clockRe.MatchString(from) || !clockRe.MatchString(to) {
+			return nil, fmt.Errorf("--quiet wants HH:MM-HH:MM, for example 22:00-07:00")
+		}
+		quiet := map[string]any{"from": from, "to": to}
+		if zone := c.String("zone"); zone != "" {
+			quiet["zone"] = zone
+		}
+		rail["quiet"] = quiet
+	}
+	if c.IsSet("daily-at") {
+		if t := c.String("daily-at"); !clockRe.MatchString(t) {
+			return nil, fmt.Errorf("--daily-at wants HH:MM, for example 08:00")
+		}
+		rail["daily_at"] = c.String("daily-at")
+	}
+	if c.IsSet("group") {
+		groups := map[string]string{}
+		for _, g := range c.StringSlice("group") {
+			name, mode, ok := strings.Cut(g, "=")
+			if !ok {
+				return nil, fmt.Errorf("--group wants <group>=now|daily|quiet|off, for example health=daily")
+			}
+			groups[strings.TrimSpace(name)] = strings.TrimSpace(mode)
+		}
+		rail["groups"] = groups
+	}
+	if c.IsSet("urgent") {
+		// none turns all four off, so the list starts empty.
+		on := notify.UrgentRules{}
+		if list := strings.ToLower(strings.ReplaceAll(c.String("urgent"), " ", "")); list != "none" {
+			var onList []string
+			for _, v := range strings.Split(list, ",") {
+				if v != "" {
+					onList = append(onList, v)
+				}
+			}
+			for _, v := range onList {
+				switch v {
+				case "payment":
+					on.Payment = true
+				case "deadline":
+					on.Deadline = true
+				case "new_person":
+					on.NewPerson = true
+				case "agent", "agent_says":
+					on.AgentSays = true
+				default:
+					return nil, fmt.Errorf("--urgent knows payment, deadline, new_person, and agent; not %q", v)
+				}
+			}
+		}
+		rail["urgent"] = on
+	}
+	return rail, nil
+}
+
+// clockRe is a time of day, HH:MM.
+var clockRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
+
+// printRail prints the notification order of a person as JSON gives it.
+// urgent is the set of rules that are on; nil prints none.
+func printRail(w io.Writer, rail, urgent map[string]any) {
+	steps, _ := rail["order"].([]any)
+	source := ""
+	if len(steps) == 0 {
+		source = " (the default order)"
+	}
+	fmt.Fprintf(w, "order%s:", source)
+	for i, st := range steps {
+		m, _ := st.(map[string]any)
+		text := mapStr(m, "via")
+		if m["daily"] == true {
+			text += " (daily email)"
+		}
+		if after := mapStr(m, "after"); after != "" {
+			text += " after " + after
+		}
+		if to := mapStr(m, "to"); to != "" {
+			text += " to " + to
+		}
+		if i > 0 {
+			fmt.Fprint(w, ",")
+		}
+		fmt.Fprintf(w, " %d %s", i, text)
+	}
+	fmt.Fprintln(w)
+	if q, ok := rail["quiet"].(map[string]any); ok {
+		fmt.Fprintf(w, "quiet hours: %s to %s %s\n", mapStr(q, "from"), mapStr(q, "to"), dash(mapStr(q, "zone")))
+	}
+	if at := mapStr(rail, "daily_at"); at != "" {
+		fmt.Fprintf(w, "daily email: %s\n", at)
+	}
+	if groups, ok := rail["groups"].(map[string]any); ok {
+		for _, g := range slices.Sorted(maps.Keys(groups)) {
+			fmt.Fprintf(w, "group %s: %v\n", g, groups[g])
+		}
+	}
+	if urgent != nil {
+		var on []string
+		for _, rule := range []struct{ key, label string }{{"payment", "payment"}, {"deadline", "deadline"}, {"new_person", "new person"}, {"agent_says", "agent says"}} {
+			if urgent[rule.key] == true {
+				on = append(on, rule.label)
+			}
+		}
+		fmt.Fprintf(w, "urgent: %s\n", strings.Join(on, ", "))
+	}
 }
 
 // workspaceEmailArg resolves the optional workspace argument: an explicit

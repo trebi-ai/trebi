@@ -45,14 +45,15 @@ Change one workspace.
 - `confirm` (boolean, optional): the user agreed to the change of `people`. Only the assistant needs it.
 
 ### person_set
-Change the role or the ids of one person of a workspace. The reply is the person: `{name, ids, role}`. To change one person, prefer this action to `patch`, because `patch` replaces the whole list.
+Change the role, the ids, or the notification order of one person of a workspace. The reply is the person: `{name, ids, role, notify?}`. To change one person, prefer this action to `patch`, because `patch` replaces the whole list.
 - `workspace` (string, required): workspace id or name.
 - `name` (string, required): the name of the person. Case does not matter.
 - `role` (string, optional): `admin` or `member`. Admins get the alerts of the workspace. A role that leaves no admin, or another word, returns `validation` with `field: people`.
 - `ids` (array, optional): the new ids of the person: addresses and `<connection>:<id>` entries. The list replaces the old one, so give each id of the person. A bad id returns `validation` with `field: people`.
+- `notify` (object, optional): the notification order of the person. It has `order` (an array of `{via, after?, to?, daily?}`; `via` is `app`, `email`, or a connector name, and `after` is a duration such as `30m` or `2h`), `quiet` (`{from, to, zone?}` as HH:MM), `daily_at` (HH:MM), `groups` (`{group: now|daily|quiet|off}`), and `urgent` (`{payment, deadline, new_person, agent_says}`, all four). A part that it does not name keeps its value, and a part with the value `null` goes away. A problem returns `validation` with `field: people` and the message of each problem. Read the order first with `notify.person`.
 - `confirm` (boolean, optional): the user agreed to the change. Only the assistant needs it: without `confirm` the call returns `validation` with `details.confirm_required`. A run gets 403.
 
-Give `role` or `ids`. An unknown person returns `not_found`.
+Give `role`, `ids`, or `notify`. An unknown person returns `not_found`. The phone of a member can change only `notify`, and only for its own person.
 
 ### handle_check
 Check a handle before `create` or `patch` uses it. The reply is `{"ok": bool, "reason": string}`. `reason` is `format` (not 2 to 20 characters of a-z, 0-9, and inner dashes), `taken` (another workspace on this machine has it), or `locked` (the workspace has an email address already).
