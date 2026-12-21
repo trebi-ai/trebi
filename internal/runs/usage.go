@@ -134,6 +134,8 @@ type usageRun struct {
 	id, workspace string
 	// startedAt is the RFC3339Nano text of the start of the run.
 	startedAt string
+	// resourcesAt is valid when the used set of the run is final.
+	resourcesAt sql.NullString
 }
 
 // usageEntry is one item of a usageTally. source is the source of a
@@ -410,7 +412,7 @@ func (s *Service) JobUsage(ctx context.Context, o JobUsageOpts) (*JobUsage, erro
 	if err := s.foldOnRead(ctx, o.JobID, o.WorkspaceID, time.Time{}); err != nil {
 		return nil, fmt.Errorf("job usage %s: %w", o.JobID, err)
 	}
-	q, args := `SELECT id, workspace_id, started_at FROM runs WHERE job_id = ?`, []any{o.JobID}
+	q, args := `SELECT id, workspace_id, started_at, resources_at FROM runs WHERE job_id = ?`, []any{o.JobID}
 	if o.WorkspaceID != "" {
 		q, args = q+` AND workspace_id = ?`, append(args, o.WorkspaceID)
 	}
@@ -448,7 +450,7 @@ func (s *Service) ToolUses(ctx context.Context, o UsageOpts) ([]ToolUse, error) 
 		return nil, fmt.Errorf("tool uses: %w", err)
 	}
 	since := from.Format(time.RFC3339Nano)
-	q := `SELECT r.id, r.workspace_id, r.started_at FROM runs r
+	q := `SELECT r.id, r.workspace_id, r.started_at, r.resources_at FROM runs r
 		WHERE r.started_at >= ? AND EXISTS (SELECT 1 FROM run_resources x WHERE x.run_id = r.id AND x.kind = ?)`
 	args := []any{since, string(ResourceTool)}
 	if o.WorkspaceID != "" {
@@ -480,7 +482,7 @@ func (s *Service) WorkspaceUsage(ctx context.Context, workspaceID string, since 
 	if err := s.foldOnRead(ctx, "", workspaceID, from); err != nil {
 		return nil, fmt.Errorf("workspace usage %s: %w", workspaceID, err)
 	}
-	runs, err := s.usageRunList(ctx, `SELECT id, workspace_id, started_at FROM runs
+	runs, err := s.usageRunList(ctx, `SELECT id, workspace_id, started_at, resources_at FROM runs
 		WHERE workspace_id = ? AND started_at >= ? ORDER BY started_at DESC, id DESC`, workspaceID, from.Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, fmt.Errorf("workspace usage %s: %w", workspaceID, err)
@@ -528,7 +530,7 @@ func (s *Service) SkillRuns(ctx context.Context, since time.Time) (map[string]in
 }
 
 // usageRunList reads the runs of a read, newest first. q selects id,
-// workspace_id, and started_at.
+// workspace_id, started_at, and resources_at.
 func (s *Service) usageRunList(ctx context.Context, q string, args ...any) ([]usageRun, error) {
 	rows, err := s.st.DB().QueryContext(ctx, q, args...)
 	if err != nil {
@@ -538,7 +540,7 @@ func (s *Service) usageRunList(ctx context.Context, q string, args ...any) ([]us
 	var out []usageRun
 	for rows.Next() {
 		var r usageRun
-		if err := rows.Scan(&r.id, &r.workspace, &r.startedAt); err != nil {
+		if err := rows.Scan(&r.id, &r.workspace, &r.startedAt, &r.resourcesAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -550,7 +552,8 @@ func (s *Service) usageRunList(ctx context.Context, q string, args ...any) ([]us
 // as Resources does. It gives the items of each run to add.
 func (s *Service) foldUsage(ctx context.Context, runs []usageRun, add func(usageRun, *resourceSet)) error {
 	for _, run := range runs {
-		rows, err := s.resourceRows(ctx, run.id)
+		// A run that a pump still holds counts what the pump folded in memory.
+		rows, err := s.rowsWithLive(ctx, run.id, run.resourcesAt.Valid)
 		if err != nil {
 			return err
 		}

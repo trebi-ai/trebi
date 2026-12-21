@@ -1275,12 +1275,13 @@ type toolRow struct {
 }
 
 // addUsedRun stores one finished run of a workspace that used tools, as the
-// fold of a session does. Each tool is one row with two calls.
+// fold of a session does. The used set of the run is final. Each tool is one
+// row with two calls.
 func addUsedRun(t *testing.T, st *store.Store, id, workspace string, at time.Time, tools ...toolRow) {
 	t.Helper()
 	ts := at.UTC().Format(time.RFC3339Nano)
-	if _, err := st.DB().Exec(`INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at)
-		VALUES (?, ?, 'jb_1', 'complete', 't', ?, ?)`, id, workspace, ts, ts); err != nil {
+	if _, err := st.DB().Exec(`INSERT INTO runs (id, workspace_id, job_id, status, trace_id, started_at, updated_at, resources_at)
+		VALUES (?, ?, 'jb_1', 'complete', 't', ?, ?, ?)`, id, workspace, ts, ts, ts); err != nil {
 		t.Fatal(err)
 	}
 	for _, tool := range tools {

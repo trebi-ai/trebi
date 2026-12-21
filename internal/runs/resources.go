@@ -265,20 +265,9 @@ func (s *Service) Resources(ctx context.Context, runID string) (*RunResources, e
 		}
 		resourcesAt.Valid = final
 	}
-	rows, err := s.resourceRows(ctx, runID)
+	rows, err := s.rowsWithLive(ctx, runID, resourcesAt.Valid)
 	if err != nil {
 		return nil, err
-	}
-	if live := s.liveUses(runID); len(live) > 0 {
-		// The fold of the pump covers the whole session. Its rows take the
-		// place of the stored rows of that session, so a read after an
-		// attach never counts a call two times.
-		part := live[0].part
-		rows = slices.DeleteFunc(rows, func(r resourceRow) bool { return r.part == part })
-		for _, r := range live {
-			r.part = partLive
-			rows = append(rows, r)
-		}
 	}
 	out := &RunResources{
 		RunID: runID, Complete: resourcesAt.Valid, Live: s.cliRunFor(runID) != nil,
@@ -334,6 +323,29 @@ func (s *Service) UsedSummary(ctx context.Context, runID string) (*ResourceSumma
 		return nil, err
 	}
 	return &res.Summary, nil
+}
+
+// rowsWithLive gives the stored rows of a run and, while its used set is
+// not final, the rows of the fold in memory of its pump. The fold of the
+// pump covers the whole session: its rows take the place of the stored
+// rows of that session, so a read after an attach never counts a call two
+// times.
+func (s *Service) rowsWithLive(ctx context.Context, runID string, final bool) ([]resourceRow, error) {
+	rows, err := s.resourceRows(ctx, runID)
+	if err != nil || final {
+		return rows, err
+	}
+	live := s.liveUses(runID)
+	if len(live) == 0 {
+		return rows, nil
+	}
+	part := live[0].part
+	rows = slices.DeleteFunc(rows, func(r resourceRow) bool { return r.part == part })
+	for _, r := range live {
+		r.part = partLive
+		rows = append(rows, r)
+	}
+	return rows, nil
 }
 
 // liveUses gives the rows of the fold in memory of the session of a

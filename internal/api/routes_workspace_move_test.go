@@ -664,6 +664,11 @@ func TestWorkspaceMoveCheckAndFix(t *testing.T) {
 		g.runID, now, g.runID, now); err != nil {
 		t.Fatal(err)
 	}
+	// The rows are what a pump stored. The used set of the run is final, so
+	// the usage read does not fold the run again from its transcript.
+	if _, err := g.srcSt.DB().Exec(`UPDATE runs SET resources_at = ? WHERE id = ?`, now, g.runID); err != nil {
+		t.Fatal(err)
+	}
 	check := func(query string, body map[string]any) (int, map[string]any, http.Header) {
 		return doJSON(t, "POST", g.srcBase+"/v1/workspaces/"+g.wsID+"/move-check"+query, body)
 	}

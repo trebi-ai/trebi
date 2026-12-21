@@ -692,6 +692,36 @@ func TestFoldPendingSkipsLivePump(t *testing.T) {
 	}
 }
 
+// TestUsageCountsWhatAPumpHolds: a run that a pump still holds counts in
+// a usage read what the pump folded in memory, as the read of the run does.
+func TestUsageCountsWhatAPumpHolds(t *testing.T) {
+	t.Parallel()
+	svc, run := toolsSvc(t)
+	ctx := t.Context()
+	finish(t, svc, run.ID, "cli")
+	cr := &cliRun{sess: newStubCLISession(), uses: sessionuse.NewFold(svc.foldOptions(ctx, run)), turn: 1}
+	svc.registerCLIRun(run.ID, cr)
+	t.Cleanup(func() { svc.unregisterCLIRun(run.ID, cr) })
+	// The pump folds the shell call of the session in memory.
+	for _, status := range []string{"started", "completed"} {
+		cr.addUse(agentwire.Event{Type: agentwire.EventTool, Tool: &agentwire.ToolEvent{
+			ID: "t1", Name: "Bash", Kind: agentwire.ToolExec, Status: status,
+			Input: `{"command":"jq . a.json"}`, Output: "ok",
+		}})
+	}
+	if resourcesAtOf(t, svc, run.ID) != "" {
+		t.Fatal("the pump holds the run, so its used set is not final")
+	}
+	job, err := svc.JobUsage(ctx, JobUsageOpts{JobID: run.JobID})
+	if err != nil || len(job.Tools) != 1 || job.Tools[0].Name != "jq" {
+		t.Fatalf("job usage with a pump on the run: %+v %v", job, err)
+	}
+	ws, err := svc.WorkspaceUsage(ctx, run.Workspace, 24*time.Hour)
+	if err != nil || len(ws.Tools) != 1 || ws.Tools[0].Name != "jq" {
+		t.Fatalf("workspace usage with a pump on the run: %+v %v", ws, err)
+	}
+}
+
 func TestFoldPendingPaneRun(t *testing.T) {
 	dir := t.TempDir()
 	home.SetBase(dir)
