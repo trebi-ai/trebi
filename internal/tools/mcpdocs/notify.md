@@ -4,9 +4,9 @@ Notify operations: read the alert route and the alert levels of a scope, list th
 
 Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error envelope `{"error":{"code","message"}}` unchanged, with `isError: true`.
 
-An alert goes along a route: an ordered list of steps `{via, to}`. `via` is `email` or a connector with a `channel` block. For email, `to` is `recipients` (the default), `admins`, or one address. For a connector, `to` is the channel ref, for example a phone number. The first step that sends stops the route. A failed step moves the alert to the next step. When no step is left, the alert stays in the inbox.
+An item reaches each of its people on the channels of the order of that person (see `person` below). A route adds copies of an alert: an ordered list of steps `{via, to}` with an explicit address or room. `via` is `email` or a connector with a `channel` block. For email, `to` is one address. For a connector, `to` is the channel ref, for example a phone number. The first step that sends stops the route. A failed step moves the alert to the next step. When no step is left, the alert stays in the inbox.
 
-The route comes from the first layer that sets `notify`, in this order: the job, the owner agent, the workspace (`trebi.yaml`), and the global config (`notify.route`). With no layer set, the route is `[{via: email, to: recipients}]`. `notify: []` sends nothing. The recipients are the `alerts.to` list. They follow the same order; with no `alerts.to` in any layer, the recipients are the admins of the workspace. The word `admins` in `alerts.to` stands for those admins. An alert that has no workspace goes to the admins of each workspace that it affects. Each address gets one mail. A mail to the admins of several workspaces shows all addresses to each reader.
+The route comes from the first layer that sets `notify`, in this order: the job, the owner agent, the workspace (`trebi.yaml`), and the global config (`notify.route`). With no layer set, the route is empty: each person gets the alert on the channels of their own order, and an alert mail goes to the email address of that person. `notify: []` adds no copy. An alert with no workspace goes to the admins of each workspace that it affects.
 
 An alert kind belongs to one of six groups: `failures`, `needs_you`, `health`, `usage`, `updates`, `email`. Each kind has one level:
 - `message` (the default): the alert shows in the inbox and Trebi sends it along the route.
@@ -15,7 +15,7 @@ An alert kind belongs to one of six groups: `failures`, `needs_you`, `health`, `
 
 The phone push follows the item: `message` and `inbox` push, `off` does not.
 
-The `alerts` key of a job, an agent, or a workspace holds `{to, on, inbox, off}`. `to` is the recipients. `on`, `inbox`, and `off` are lists of group names and kind names (`trebi notify groups` lists both). A kind name beats the group name in the same layer. The nearest layer decides: the job, then the owner agent, then the workspace, then the global config key `notify.alerts`. The global key holds only `{on, inbox, off}`; it takes no `to`. With no layer, the level is `message`.
+The `alerts` key of a job, an agent, or a workspace holds `{on, inbox, off}`: lists of group names and kind names (`trebi notify groups` lists both). A kind name beats the group name in the same layer. The nearest layer decides: the job, then the owner agent, then the workspace, then the global config key `notify.alerts`. With no layer, the level is `message`.
 
 Some kinds need a person: `waiting`, `request`, `route_wait`, `artifact_access`, `app_approval`, `send_held`, `tool_needed`, `email_held`, `agent_proposal`. They are locked. A kind entry for a locked kind in `off` returns `validation`. A group in `off` sets a locked kind of the group to `inbox`. The kind `doctor` (a problem that Trebi finds in its setup) never sends a message: its default is `inbox`, and `message` counts as `inbox`. `off` for `doctor` closes the open setup items and stops new ones.
 
@@ -33,7 +33,7 @@ Example: the user asks to stop the note "claude-zai resumed" and to keep the oth
 ## Actions
 
 ### route
-Read the resolved route. The reply is `{"steps": [{"via","to","targets","problem"}], "source", "recipients", "recipients_source", "admins", "kinds": [{"kind","group","level","source"}], "level", "level_source"}`. A step with a `problem` is skipped at send time: `email_off`, `no_contact`, `unknown_connector`, or `no_channel`. `kinds` has one row for each alert kind. `source` is the layer that sets the level: `job`, `agent`, `workspace`, `global`, or `default`. `level` and `level_source` show only when `kind` is set.
+Read the resolved route. The reply is `{"steps": [{"via","to","targets","problem"}], "source", "kinds": [{"kind","group","level","source"}], "level", "level_source"}`. A step with a `problem` is skipped at send time: `email_off`, `no_contact`, `unknown_connector`, or `no_channel`. `kinds` has one row for each alert kind. `source` is the layer that sets the level: `job`, `agent`, `workspace`, `global`, or `default`. `level` and `level_source` show only when `kind` is set.
 - `workspace` (string, optional): workspace name or id.
 - `agent` (string, optional): agent name, for example `cmo`.
 - `job` (string, optional): job name. Needs `workspace`.
