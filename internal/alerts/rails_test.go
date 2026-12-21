@@ -54,9 +54,10 @@ func (f *railFixture) pushes() []cloudlink.Alert {
 // daily step that waits for the daily email.
 func TestRailMovesDown(t *testing.T) {
 	t.Parallel()
+	// The time of the daily email is 00:00 UTC.
 	f := newRailFixture(t, &notify.Rail{Order: []notify.RailStep{
 		{Via: notify.ViaApp}, {Via: "whatsapp", After: 2 * time.Hour}, {Via: notify.ViaEmail, Daily: true},
-	}, DailyAt: "08:00"}, fakePhones{"fritz": {phone("cli_f1")}}, yes)
+	}, DailyAt: "00:00", Quiet: &notify.Quiet{From: "23:00", To: "01:00", Zone: "UTC"}}, fakePhones{"fritz": {phone("cli_f1")}}, yes)
 	id := f.raise(t, alerts.KindWaiting, alerts.Signals{})
 	// The app step runs in the tick of the raise.
 	f.tick()
@@ -77,16 +78,121 @@ func TestRailMovesDown(t *testing.T) {
 	if len(rows) != 1 || rows[0].Instance != "whatsapp" || rows[0].Room != "+1555" || rows[0].InboxID != id {
 		t.Fatalf("channel rows %+v", rows)
 	}
-	if row := railRowOf(t, f.st, id, "Fritz"); row.state != alerts.RailDaily || row.step != 2 || row.nextAt != "" {
+	// The daily step waits for the daily email at 00:00 UTC.
+	midnight := railText(time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC))
+	if row := railRowOf(t, f.st, id, "Fritz"); row.state != alerts.RailDaily || row.step != 2 || row.nextAt != midnight {
 		t.Fatalf("row after WhatsApp: %+v", row)
 	}
-	// The daily step waits for the daily email.
-	f.advance(24 * time.Hour)
-	if len(f.pushes()) != 1 || len(f.ch.sent()) != 1 || len(f.w.sent()) != 0 {
-		t.Fatalf("the daily step sent a mail: pushes %d rows %d mails %d", len(f.pushes()), len(f.ch.sent()), len(f.w.sent()))
+	if mails := f.w.sent(); len(mails) != 0 {
+		t.Fatalf("a mail before the time of the person: %+v", mails)
 	}
-	if got := deliveredOf(t, f.st, id, "Fritz"); !slices.Equal(got, []string{"app/0/ok", "whatsapp/1/queued"}) {
+	f.advance(10 * time.Hour)
+	if mails := f.w.sent(); len(mails) != 1 || !strings.Contains(mails[0].Subject, "1 item") {
+		t.Fatalf("the daily email at the time of the person: %+v", mails)
+	}
+	f.advance(14 * time.Hour)
+	if len(f.pushes()) != 1 || len(f.ch.sent()) != 1 || len(f.w.sent()) != 1 {
+		t.Fatalf("a step ran again: pushes %d rows %d mails %d", len(f.pushes()), len(f.ch.sent()), len(f.w.sent()))
+	}
+	// The daily step was the last step: the row waits for nothing now.
+	if row := railRowOf(t, f.st, id, "Fritz"); row.state != alerts.RailOpen || row.step != 3 || row.nextAt != "" {
+		t.Fatalf("row after the daily email: %+v", row)
+	}
+	if got := deliveredOf(t, f.st, id, "Fritz"); !slices.Equal(got, []string{"app/0/ok", "whatsapp/1/queued", "email/2/queued"}) {
 		t.Fatalf("delivered %v", got)
+	}
+}
+
+// dailyRail is an order with the daily email only. The zone is UTC, so the
+// clock of the fixture (12:00 UTC) and the time of the person agree on each
+// machine.
+func dailyRail() *notify.Rail {
+	return &notify.Rail{Order: []notify.RailStep{{Via: notify.ViaEmail, Daily: true}}, DailyAt: "13:00",
+		Quiet: &notify.Quiet{From: "22:00", To: "07:00", Zone: "UTC"}}
+}
+
+// TestDailyOncePerDay: the daily email goes out at the time of the person,
+// one time each day. An item that starts to wait later on the same day is
+// in the mail of the next day.
+func TestDailyOncePerDay(t *testing.T) {
+	t.Parallel()
+	f := newRailFixture(t, dailyRail(), fakePhones{"fritz": {phone("cli_f1")}}, yes)
+	first := f.raise(t, alerts.KindWaiting, alerts.Signals{})
+	f.tick()
+	if row := railRowOf(t, f.st, first, "Fritz"); row.state != alerts.RailDaily || row.step != 0 {
+		t.Fatalf("a daily first step: %+v", row)
+	}
+	// Before the time of the person, no mail.
+	f.advance(30 * time.Minute)
+	if mails := f.w.sent(); len(mails) != 0 {
+		t.Fatalf("a mail before the time: %+v", mails)
+	}
+	// At the time, one mail with the item.
+	f.advance(30 * time.Minute)
+	mails := f.w.sent()
+	if len(mails) != 1 || !strings.Contains(mails[0].Subject, "1 item") || !strings.Contains(mails[0].Text, "An item") {
+		t.Fatalf("the daily email: %+v", mails)
+	}
+	if row := railRowOf(t, f.st, first, "Fritz"); row.state != alerts.RailOpen || row.step != 1 {
+		t.Fatalf("the row after the daily email: %+v", row)
+	}
+	// An item that starts to wait later today gets no second mail today.
+	late := f.raise(t, alerts.KindRunFailed, alerts.Signals{})
+	f.tick()
+	if row := railRowOf(t, f.st, late, "Fritz"); row.state != alerts.RailDaily {
+		t.Fatalf("the late item does not wait for the daily email: %+v", row)
+	}
+	f.advance(8 * time.Hour)
+	if mails = f.w.sent(); len(mails) != 1 {
+		t.Fatalf("a second mail on the same day: %+v", mails)
+	}
+	// The mail of the next day holds that item.
+	f.advance(16 * time.Hour)
+	if mails = f.w.sent(); len(mails) != 2 || !strings.Contains(mails[1].Text, "An item") {
+		t.Fatalf("the daily email of the next day: %+v", mails)
+	}
+	if row := railRowOf(t, f.st, late, "Fritz"); row.state != alerts.RailOpen && row.state != alerts.RailDone {
+		t.Fatalf("the late item after its daily email: %+v", row)
+	}
+}
+
+// TestDailySkipsSeen: an item that the person saw is not in the daily email.
+// When the person saw each item, no mail goes out, and no mail goes out
+// later on that day.
+func TestDailySkipsSeen(t *testing.T) {
+	t.Parallel()
+	f := newRailFixture(t, dailyRail(), fakePhones{"fritz": {phone("cli_f1")}}, yes)
+	seen := f.raise(t, alerts.KindWaiting, alerts.Signals{})
+	open := f.raise(t, alerts.KindRunFailed, alerts.Signals{})
+	f.tick()
+	if err := f.svc.MarkSeen(context.Background(), seen, "Fritz", notify.ViaApp); err != nil {
+		t.Fatal(err)
+	}
+	f.advance(time.Hour)
+	if mails := f.w.sent(); len(mails) != 1 || !strings.Contains(mails[0].Subject, "1 item") {
+		t.Fatalf("the daily email: %+v", mails)
+	}
+	// The mail records its step on the open item only.
+	if slices.Contains(deliveredOf(t, f.st, seen, "Fritz"), "email/0/queued") || !slices.Contains(deliveredOf(t, f.st, open, "Fritz"), "email/0/queued") {
+		t.Fatalf("the daily email went for the seen item %s and not for the open item %s", seen, open)
+	}
+
+	// Each item seen: no mail, and none later that day.
+	g := newRailFixture(t, dailyRail(), fakePhones{"fritz": {phone("cli_f1")}}, yes)
+	id := g.raise(t, alerts.KindWaiting, alerts.Signals{})
+	g.tick()
+	if err := g.svc.MarkSeen(context.Background(), id, "Fritz", notify.ViaApp); err != nil {
+		t.Fatal(err)
+	}
+	g.advance(time.Hour)
+	next := g.raise(t, alerts.KindRunFailed, alerts.Signals{})
+	g.tick()
+	g.advance(time.Hour)
+	if mails := g.w.sent(); len(mails) != 0 {
+		t.Fatalf("a mail on a day with each item seen: %+v", mails)
+	}
+	if row := railRowOf(t, g.st, next, "Fritz"); row.state != alerts.RailDaily {
+		t.Fatalf("the item of the next day does not wait: %+v", row)
 	}
 }
 

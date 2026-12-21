@@ -177,6 +177,17 @@ func (r Rail) StepFor(n int) (RailStep, bool) {
 // Window says whether now is in the quiet hours, and when those hours end.
 // The zone is Zone, or the zone of the machine when Zone is empty. A nil
 // Quiet, or a From that equals To, has no quiet hours.
+// Location is the zone of the quiet hours and of the daily email of the
+// person. An unset zone or an unknown name is the zone of the machine.
+func (q *Quiet) Location() *time.Location {
+	if q != nil && q.Zone != "" {
+		if l, err := time.LoadLocation(q.Zone); err == nil {
+			return l
+		}
+	}
+	return time.Local
+}
+
 func (q *Quiet) Window(now time.Time) (quiet bool, end time.Time) {
 	if q == nil {
 		return false, time.Time{}
@@ -186,12 +197,7 @@ func (q *Quiet) Window(now time.Time) (quiet bool, end time.Time) {
 	if !okFrom || !okTo || from == to {
 		return false, time.Time{}
 	}
-	loc := time.Local
-	if q.Zone != "" {
-		if l, err := time.LoadLocation(q.Zone); err == nil {
-			loc = l
-		}
-	}
+	loc := q.Location()
 	local := now.In(loc)
 	y, m, d := local.Date()
 	mins := local.Hour()*60 + local.Minute()

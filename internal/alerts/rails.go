@@ -258,7 +258,7 @@ func (s *Service) sweepRail(ctx context.Context, b *railBook, items map[string]*
 	if inboxOnly {
 		return false, s.updateRail(ctx, r, railStart{state: RailDone}, RailOpen)
 	}
-	return errors.Is(err, errNoStep) && rail.StepAfter(r.step), s.advanceRail(ctx, r, rail, it, errors.Is(err, errNoStep), now)
+	return errors.Is(err, errNoStep) && rail.StepAfter(r.step), s.advanceRail(ctx, r, rail, it, errors.Is(err, errNoStep), now, RailOpen)
 }
 
 // railLevel says how the level of the kind at this moment limits a step.
@@ -276,21 +276,22 @@ func railLevel(level notify.Level, via string) (inboxOnly, stop bool) {
 
 // advanceRail moves a row past a sent step. atOnce makes the next step due
 // now; else it is due when the item reaches the delay of that step. A row
-// with no next step stays open and waits for nothing.
-func (s *Service) advanceRail(ctx context.Context, r railRow, rail notify.Rail, it *InboxItem, atOnce bool, now time.Time) error {
+// with no next step stays open and waits for nothing. only is the state
+// that the row must have.
+func (s *Service) advanceRail(ctx context.Context, r railRow, rail notify.Rail, it *InboxItem, atOnce bool, now time.Time, only string) error {
 	next := r.step + 1
 	st, ok := rail.StepFor(next)
 	if !ok {
-		return s.updateRail(ctx, r, railStart{state: RailOpen, step: next}, RailOpen)
+		return s.updateRail(ctx, r, railStart{state: RailOpen, step: next}, only)
 	}
 	if st.Daily {
-		return s.updateRail(ctx, r, railStart{state: RailDaily, step: next}, RailOpen)
+		return s.updateRail(ctx, r, railStart{state: RailDaily, step: next, next: nextDaily(rail, now)}, only)
 	}
 	at := it.CreatedAt.Add(st.After)
 	if atOnce {
 		at = now
 	}
-	return s.updateRail(ctx, r, railStart{state: RailOpen, step: next, next: &at}, RailOpen)
+	return s.updateRail(ctx, r, railStart{state: RailOpen, step: next, next: &at}, only)
 }
 
 // updateRail writes the state, the step, and the time of the next step of
@@ -604,7 +605,7 @@ func (b *railBook) start(ctx context.Context, ws, name string, kind Kind, at tim
 		case notify.ModeOff:
 			return noRail()
 		case notify.ModeDaily:
-			return railStart{state: RailDaily}
+			return railStart{state: RailDaily, next: nextDaily(rail, at)}
 		}
 	}
 	if inboxOnly {
@@ -620,7 +621,7 @@ func (b *railBook) start(ctx context.Context, ws, name string, kind Kind, at tim
 		return noRail()
 	}
 	if st.Daily {
-		return railStart{state: RailDaily}
+		return railStart{state: RailDaily, next: nextDaily(rail, at)}
 	}
 	next := at.Add(st.After)
 	return railStart{state: RailOpen, next: &next}
@@ -631,4 +632,168 @@ func (b *railBook) starter(kind Kind, ws string, at time.Time, inboxOnly bool) f
 	return func(ctx context.Context, p ItemPerson) railStart {
 		return b.start(ctx, ws, p.Name, kind, at, inboxOnly)
 	}
+}
+
+// dailyCandidate is one person of one workspace with items that wait for the
+// daily email.
+type dailyCandidate struct{ ws, person string }
+
+// dailyItem is one item of the daily email with the step of the order that
+// waits for it.
+type dailyItem struct {
+	it   *InboxItem
+	opts RaiseOpts
+	step int
+}
+
+// sweepDaily sends the daily email of each person whose time came today and
+// who got none today. The mail holds the items of the person that wait for
+// the daily email. The order of each of them then moves past the daily step.
+func (s *Service) sweepDaily(ctx context.Context, now time.Time) error {
+	if s.skipNotify() || !s.emailOn() {
+		return nil
+	}
+	candidates, err := s.dailyCandidates(ctx, now)
+	if err != nil {
+		return fmt.Errorf("daily candidates: %w", err)
+	}
+	b := s.railBook()
+	for _, c := range candidates {
+		if err := s.sweepDailyPerson(ctx, b, c, now); err != nil {
+			return fmt.Errorf("daily mail of %s: %w", c.person, err)
+		}
+	}
+	return nil
+}
+
+// sweepDailyPerson sends the daily email of one person whose time came and
+// who got no mail today. A person with no email address, or with no item,
+// gets no mail. The day is then set, so no second mail goes out.
+func (s *Service) sweepDailyPerson(ctx context.Context, b *railBook, c dailyCandidate, now time.Time) error {
+	rail := b.rail(ctx, c.ws, c.person)
+	if rail.DailyAt == "" {
+		return nil
+	}
+	// A row waits for the next daily time of the person, so a due row means
+	// that the time came.
+	day := now.In(rail.Quiet.Location()).Format("2006-01-02")
+	if s.dailySent(ctx, c.ws, c.person, day) {
+		return nil
+	}
+	items := s.dailyItems(ctx, c.ws, c.person, now)
+	person, _ := b.person(ctx, c.ws, c.person)
+	if addr := person.Address(); addr != "" && len(items) > 0 {
+		if err := s.sendDaily(ctx, c.ws, person.Name, addr, day, items); err != nil {
+			return err
+		}
+	}
+	for _, d := range items {
+		if err := s.advanceRail(ctx, railRow{inboxID: d.it.ID, ws: c.ws, person: c.person, step: d.step}, rail, d.it, false, now, RailDaily); err != nil {
+			return err
+		}
+	}
+	if _, err := s.st.DB().ExecContext(ctx, `INSERT INTO daily_sent (workspace_id, person, day, sent_at) VALUES (?,?,?,?)`,
+		c.ws, c.person, day, now.UTC().Format(railTime)); err != nil {
+		return fmt.Errorf("daily_sent: %w", err)
+	}
+	return nil
+}
+
+// dailyCandidates lists each person of each workspace with an open item
+// that waited for the daily email up to now.
+func (s *Service) dailyCandidates(ctx context.Context, now time.Time) ([]dailyCandidate, error) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT p.workspace_id, p.person FROM inbox_people p
+		JOIN inbox_items i ON i.id = p.inbox_id
+		WHERE p.state = ? AND p.next_at IS NOT NULL AND p.next_at <= ? AND i.done_at IS NULL
+		GROUP BY p.workspace_id, p.person ORDER BY p.workspace_id, p.person LIMIT ?`, RailDaily, now.UTC().Format(railTime), railSweepLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []dailyCandidate
+	for rows.Next() {
+		var c dailyCandidate
+		if err := rows.Scan(&c.ws, &c.person); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// dailyItems lists the items of one person that waited for the daily email
+// up to now.
+func (s *Service) dailyItems(ctx context.Context, ws, name string, now time.Time) []dailyItem {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT p.inbox_id, p.step FROM inbox_people p
+		JOIN inbox_items i ON i.id = p.inbox_id
+		WHERE p.state = ? AND p.next_at IS NOT NULL AND p.next_at <= ? AND i.done_at IS NULL AND p.workspace_id = ? AND LOWER(p.person) = LOWER(?)
+		ORDER BY i.created_at, p.inbox_id`, RailDaily, now.UTC().Format(railTime), ws, name)
+	if err != nil {
+		s.log.Warn("daily items", "workspace", ws, "person", name, "error", err)
+		return nil
+	}
+	defer rows.Close()
+	var out []dailyItem
+	for rows.Next() {
+		var id string
+		var d dailyItem
+		if err := rows.Scan(&id, &d.step); err != nil {
+			s.log.Warn("daily items", "error", err)
+			return nil
+		}
+		it, err := s.railItem(ctx, id)
+		if err != nil || it == nil {
+			s.log.Warn("daily items", "id", id, "error", err)
+			return nil
+		}
+		d.it, d.opts = it, raiseOptsFromItem(*it)
+		out = append(out, d)
+	}
+	return out
+}
+
+// nextDaily is the next time of the daily email of a person after at, in
+// the zone of the person. A person with no daily time has none.
+func nextDaily(rail notify.Rail, at time.Time) *time.Time {
+	var hour, minute int
+	if _, err := fmt.Sscanf(rail.DailyAt, "%d:%d", &hour, &minute); err != nil || rail.DailyAt == "" {
+		return nil
+	}
+	loc := rail.Quiet.Location()
+	local := at.In(loc)
+	next := time.Date(local.Year(), local.Month(), local.Day(), hour, minute, 0, 0, loc)
+	if !next.After(local) {
+		next = next.AddDate(0, 0, 1)
+	}
+	return &next
+}
+
+// dailySent reports whether the daily email of a person went out on a day.
+func (s *Service) dailySent(ctx context.Context, ws, name, day string) bool {
+	var n int
+	err := s.st.DB().QueryRowContext(ctx, `SELECT count(*) FROM daily_sent WHERE workspace_id=? AND LOWER(person)=LOWER(?) AND day=?`,
+		ws, name, day).Scan(&n)
+	return err == nil && n > 0
+}
+
+// sendDaily sends the daily email of one person and records the step on
+// each item of the mail.
+func (s *Service) sendDaily(ctx context.Context, ws, name, addr, day string, items []dailyItem) error {
+	mail := email.DailyMail{WorkspaceID: ws, Person: name, To: addr, Day: day}
+	for _, d := range items {
+		if err := s.named(ctx, &d.opts); err != nil {
+			return err
+		}
+		link, _ := d.opts.link(d.it.ID, s.publicURL())
+		mail.Items = append(mail.Items, email.DailyItem{ID: d.it.ID, Title: d.it.Title, Link: link})
+	}
+	row, _, err := s.opts.Email.SendDaily(ctx, mail)
+	if err != nil {
+		return err
+	}
+	s.firstAttempt(ctx, row.ID)
+	for _, d := range items {
+		s.appendDelivered(ctx, d.opts, d.it.ID, notify.ViaEmail, d.step, "queued", row.ID, "", map[string]string{"person": name})
+	}
+	return nil
 }
