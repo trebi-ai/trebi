@@ -506,3 +506,46 @@ func toolUse(t *testing.T, list []ToolUse, name string) ToolUse {
 	}
 	return list[i]
 }
+
+// TestUsageFoldsARunOnRead: a finished run with a stored tool event and no
+// used set counts in the read of each usage view. The read folds the run.
+func TestUsageFoldsARunOnRead(t *testing.T) {
+	t.Parallel()
+	svc, _ := toolsSvc(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	for _, id := range []string{"w1-job", "w1-ws", "w2-tools"} {
+		ws := strings.SplitN(id, "-", 2)[0]
+		addUsageRun(t, svc, id, "j-"+id, ws, now.Add(-time.Hour))
+		finish(t, svc, id, "cli")
+		addJQCall(t, svc, id)
+		if resourcesAtOf(t, svc, id) != "" {
+			t.Fatalf("%s has a used set before the read", id)
+		}
+	}
+
+	job, err := svc.JobUsage(ctx, JobUsageOpts{JobID: "j-w1-job", WorkspaceID: "w1"})
+	if err != nil || job.Runs != 1 || len(job.Tools) != 1 || job.Tools[0].Name != "jq" {
+		t.Fatalf("job usage: %+v %v", job, err)
+	}
+	if resourcesAtOf(t, svc, "w1-job") == "" {
+		t.Fatal("the read of the job did not fold its run")
+	}
+
+	ws, err := svc.WorkspaceUsage(ctx, "w1", 24*time.Hour)
+	// One entry for each tool name, with the count of its runs.
+	if err != nil || ws.Runs != 2 || len(ws.Tools) != 1 || ws.Tools[0].Runs != 2 {
+		t.Fatalf("workspace usage: %+v %v", ws, err)
+	}
+	if resourcesAtOf(t, svc, "w1-ws") == "" {
+		t.Fatal("the read of the workspace did not fold its run")
+	}
+
+	uses, err := svc.ToolUses(ctx, UsageOpts{Since: 24 * time.Hour})
+	if err != nil || len(uses) != 1 || uses[0].Name != "jq" || uses[0].Runs != 3 {
+		t.Fatalf("tool uses: %+v %v", uses, err)
+	}
+	if resourcesAtOf(t, svc, "w2-tools") == "" {
+		t.Fatal("the read of the tools did not fold its run")
+	}
+}

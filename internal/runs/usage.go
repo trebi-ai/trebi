@@ -406,6 +406,10 @@ func (s *Service) JobUsage(ctx context.Context, o JobUsageOpts) (*JobUsage, erro
 	if o.JobID == "" {
 		return nil, fmt.Errorf("%w: job_id is empty", ErrUsage)
 	}
+	// A run that no pump folded gets its used set on this read.
+	if err := s.foldOnRead(ctx, o.JobID, o.WorkspaceID, time.Time{}); err != nil {
+		return nil, fmt.Errorf("job usage %s: %w", o.JobID, err)
+	}
 	q, args := `SELECT id, workspace_id, started_at FROM runs WHERE job_id = ?`, []any{o.JobID}
 	if o.WorkspaceID != "" {
 		q, args = q+` AND workspace_id = ?`, append(args, o.WorkspaceID)
@@ -438,7 +442,12 @@ func (s *Service) JobUsage(ctx context.Context, o JobUsageOpts) (*JobUsage, erro
 // machine, one for each tool name. A basic tool stays out, and so does
 // a tool that no run used.
 func (s *Service) ToolUses(ctx context.Context, o UsageOpts) ([]ToolUse, error) {
-	since := time.Now().UTC().Add(-usageSince(o.Since)).Format(time.RFC3339Nano)
+	from := time.Now().UTC().Add(-usageSince(o.Since))
+	// The list reads the stored rows only, so a run that no pump folded gets its used set first.
+	if err := s.foldOnRead(ctx, "", o.WorkspaceID, from); err != nil {
+		return nil, fmt.Errorf("tool uses: %w", err)
+	}
+	since := from.Format(time.RFC3339Nano)
 	q := `SELECT r.id, r.workspace_id, r.started_at FROM runs r
 		WHERE r.started_at >= ? AND EXISTS (SELECT 1 FROM run_resources x WHERE x.run_id = r.id AND x.kind = ?)`
 	args := []any{since, string(ResourceTool)}
@@ -468,6 +477,9 @@ func (s *Service) ToolUses(ctx context.Context, o UsageOpts) ([]ToolUse, error) 
 // used. An item that no run uses is not a need and stays out.
 func (s *Service) WorkspaceUsage(ctx context.Context, workspaceID string, since time.Duration) (*WorkspaceUsage, error) {
 	from := time.Now().UTC().Add(-usageSince(since))
+	if err := s.foldOnRead(ctx, "", workspaceID, from); err != nil {
+		return nil, fmt.Errorf("workspace usage %s: %w", workspaceID, err)
+	}
 	runs, err := s.usageRunList(ctx, `SELECT id, workspace_id, started_at FROM runs
 		WHERE workspace_id = ? AND started_at >= ? ORDER BY started_at DESC, id DESC`, workspaceID, from.Format(time.RFC3339Nano))
 	if err != nil {

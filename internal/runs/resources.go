@@ -660,8 +660,43 @@ func (s *Service) FoldPending(ctx context.Context, limit int) (int, error) {
 		return 0, nil
 	}
 	since := time.Now().UTC().Add(-foldWindow).Format(time.RFC3339Nano)
-	list, err := s.foldCandidates(ctx, `status IN (`+foldStatuses+`) AND resources_at IS NULL AND started_at >= ?
+	return s.foldWhere(ctx, `status IN (`+foldStatuses+`) AND resources_at IS NULL AND started_at >= ?
 		ORDER BY started_at DESC, id DESC LIMIT ?`, since, limit)
+}
+
+// usageFoldOnRead bounds the runs that one usage read folds: the read
+// stays short, and the housekeeping pass folds the rest.
+const usageFoldOnRead = 40
+
+// foldOnRead folds the newest finished runs of a scope that have no used
+// set yet, before a usage read counts them. A run that no pump folded
+// counts on the read that follows its end, with no wait for the
+// housekeeping pass. A zero since is no window. An empty jobID or
+// workspaceID is each job or each workspace.
+func (s *Service) foldOnRead(ctx context.Context, jobID, workspaceID string, since time.Time) error {
+	where := `status IN (` + foldStatuses + `) AND resources_at IS NULL`
+	var args []any
+	if !since.IsZero() {
+		where += ` AND started_at >= ?`
+		args = append(args, since.Format(time.RFC3339Nano))
+	}
+	if jobID != "" {
+		where += ` AND job_id = ?`
+		args = append(args, jobID)
+	}
+	if workspaceID != "" {
+		where += ` AND workspace_id = ?`
+		args = append(args, workspaceID)
+	}
+	_, err := s.foldWhere(ctx, where+` ORDER BY started_at DESC, id DESC LIMIT ?`, append(args, usageFoldOnRead)...)
+	return err
+}
+
+// foldWhere folds up to limit runs, newest first, that where selects and
+// that no pump holds now. It gives the count and the first error; a run
+// that fails does not stop the next one.
+func (s *Service) foldWhere(ctx context.Context, where string, args ...any) (int, error) {
+	list, err := s.foldCandidates(ctx, where, args...)
 	if err != nil {
 		return 0, err
 	}
