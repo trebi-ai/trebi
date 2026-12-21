@@ -505,3 +505,28 @@ func open(t *testing.T) *fixture {
 	f.qs = questions.New(st, f.jr, lookup{"Fritz", "Emma", "Larco"}).WithClock(func() time.Time { return f.now })
 	return f
 }
+
+// TestAskUrgentDue: the attrs of the ask carry urgent and the due time. A
+// due time that is not after now gives ErrInvalid.
+func TestAskUrgentDue(t *testing.T) {
+	t.Parallel()
+	f := open(t)
+	due := f.now.Add(2 * time.Hour).Truncate(time.Second)
+	q := f.ask(t, questions.AskInput{Text: "Pay the invoice?", Urgent: true, Due: &due})
+	frames := f.frames(t, "question.created", q.ID)
+	if len(frames) != 1 || frames[0]["urgent"] != "1" || frames[0]["due"] != due.UTC().Format(time.RFC3339) {
+		t.Fatalf("question.created = %v, want urgent and due %s", frames, due.Format(time.RFC3339))
+	}
+	// A plain question carries neither.
+	plain := f.ask(t, questions.AskInput{Text: "Which card?"})
+	if attrs := f.frames(t, "question.created", plain.ID)[0]; attrs["urgent"] != "" || attrs["due"] != "" {
+		t.Fatalf("a plain question carries %v", attrs)
+	}
+	// A due time that passed, or is now, is refused.
+	for _, at := range []time.Time{f.now.Add(-time.Minute), f.now} {
+		past := at
+		if _, err := f.qs.Ask(context.Background(), questions.AskInput{WorkspaceID: "ws_1", OwnerID: "jb_tp", Place: lf, Text: "Late?", Due: &past}); !errors.Is(err, questions.ErrInvalid) || !strings.Contains(err.Error(), "due") {
+			t.Fatalf("due %s: err %v, want ErrInvalid about due", at.Format(time.RFC3339), err)
+		}
+	}
+}

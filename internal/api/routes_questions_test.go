@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
@@ -192,3 +193,62 @@ func existingID(details map[string]any) string {
 
 // questionTime is the stored time format of the questions table.
 func questionTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z") }
+
+// TestQuestionAskUrgentDue: the ask takes urgent and due. A due length
+// counts from now, and a due time is RFC 3339. A bad due gives 400 with
+// the field due.
+func TestQuestionAskUrgentDue(t *testing.T) {
+	a := newAudienceFixture(t)
+	q := a.e.base + "/v1/questions"
+	// The attr of the event has no part of a second.
+	before := time.Now().Truncate(time.Second)
+	ask := func(body map[string]any) (int, map[string]any) {
+		t.Helper()
+		body["text"], body["via"], body["room"] = "Pay the invoice?", "chat", "lf"
+		return doScoped(t, http.MethodPost, q, a.emma, body)
+	}
+	code, m := ask(map[string]any{"urgent": true, "due": "2h"})
+	if code != http.StatusCreated {
+		t.Fatalf("ask: %d %v", code, m)
+	}
+	attrs := questionAttrs(t, a, m["id"].(string))
+	want, _ := time.ParseDuration("2h")
+	if due, err := time.Parse(time.RFC3339, attrs["due"]); err != nil || due.Before(before.Add(want)) || due.After(time.Now().Add(want)) {
+		t.Fatalf("due %q (err %v), want now plus 2h", attrs["due"], err)
+	}
+	if attrs["urgent"] != "1" {
+		t.Fatalf("urgent %q, want 1", attrs["urgent"])
+	}
+	code, m = ask(map[string]any{"due": "2026-12-24T18:00:00Z"})
+	if code != http.StatusCreated {
+		t.Fatalf("ask with a time: %d %v", code, m)
+	}
+	if attrs := questionAttrs(t, a, m["id"].(string)); attrs["due"] != "2026-12-24T18:00:00Z" || attrs["urgent"] != "" {
+		t.Fatalf("attrs %v, want the time and no urgent", attrs)
+	}
+	for _, due := range []string{"soon", "2020-01-01T00:00:00Z"} {
+		if code, m := ask(map[string]any{"due": due}); code != http.StatusBadRequest || errDetails(m)["field"] != "due" {
+			t.Fatalf("due %q: %d %v, want 400 with the field due", due, code, m)
+		}
+	}
+}
+
+// questionAttrs reads the attrs of the question.created frame of a question.
+func questionAttrs(t *testing.T, a audienceFixture, id string) map[string]string {
+	t.Helper()
+	frames, err := a.e.st.ListBusWith(t.Context(), store.ListBusOpts{Topics: []string{"question.created"}, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range frames {
+		if ev.ID == id {
+			attrs := map[string]string{}
+			if err := json.Unmarshal(ev.Attrs, &attrs); err != nil {
+				t.Fatal(err)
+			}
+			return attrs
+		}
+	}
+	t.Fatalf("no question.created frame for %s", id)
+	return nil
+}

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -208,10 +209,29 @@ type AskInput struct {
 	TTL time.Duration
 	// Again asks again a subject that was answered in the last 30 days.
 	Again bool
+	// Urgent marks the item of the question as urgent: the agent says so.
+	Urgent bool
+	// Due is the time by which the answer is needed.
+	Due *time.Time
 }
 
-// check trims the input and checks its limits.
-func (in *AskInput) check() error {
+// signalAttrs are the attrs of the ask frame that say what the item of the
+// question is about: the agent marks it urgent, and the answer is due at
+// a time.
+func (in AskInput) signalAttrs() map[string]string {
+	out := map[string]string{}
+	if in.Urgent {
+		out["urgent"] = "1"
+	}
+	if in.Due != nil {
+		out["due"] = in.Due.UTC().Format(time.RFC3339)
+	}
+	return out
+}
+
+// check trims the input and checks its limits. A due time must be after
+// now.
+func (in *AskInput) check(now time.Time) error {
 	in.Text, in.Subject, in.To = strings.TrimSpace(in.Text), strings.TrimSpace(in.Subject), strings.TrimSpace(in.To)
 	in.MessageID = strings.TrimSpace(in.MessageID)
 	switch n := utf8.RuneCountInString(in.Text); {
@@ -225,6 +245,8 @@ func (in *AskInput) check() error {
 		return fmt.Errorf("%w: item must be 0 or more", ErrInvalid)
 	case in.WorkspaceID == "" || in.OwnerID == "":
 		return fmt.Errorf("%w: a question needs a workspace and an owner", ErrInvalid)
+	case in.Due != nil && !in.Due.After(now):
+		return fmt.Errorf("%w: due %s is not after now", ErrInvalid, in.Due.Format(time.RFC3339))
 	}
 	if in.TTL == 0 {
 		in.TTL = DefaultTTL
@@ -238,7 +260,7 @@ func (in *AskInput) check() error {
 // the family with the same subject, or one answered in the last 30 days
 // (unless Again), gives a *ConflictError.
 func (s *Service) Ask(ctx context.Context, in AskInput) (Question, error) {
-	if err := in.check(); err != nil {
+	if err := in.check(s.now()); err != nil {
 		return Question{}, err
 	}
 	familyID, _, err := s.journal.FamilyOf(ctx, in.OwnerID)
@@ -257,6 +279,7 @@ func (s *Service) Ask(ctx context.Context, in AskInput) (Question, error) {
 		OwnerID: in.OwnerID, WorkspaceID: in.WorkspaceID, To: in.To, ConversationID: in.ConversationID,
 		Place: in.Place, Text: in.Text,
 	}.busAttrs(string(StatusOpen))
+	maps.Copy(attrs, in.signalAttrs())
 	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
 		if err := s.conflict(ctx, tx, familyID, in.Subject, in.Again, now); err != nil {
 			return err

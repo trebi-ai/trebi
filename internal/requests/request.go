@@ -343,12 +343,16 @@ type Request struct {
 	// ActionsState is "running" while a call of the answer is not final,
 	// and "done" after that. It is empty when the answer plans no call.
 	ActionsState ActionsState `json:"actions_state,omitempty"`
-	Source       string       `json:"source,omitempty"` // "" from a run, "chain" for a chain limit
-	HopID        string       `json:"hop_id,omitempty"`
-	TraceID      string       `json:"trace_id,omitempty"`
-	CreatedAt    time.Time    `json:"created_at"`
-	UpdatedAt    time.Time    `json:"updated_at"`
-	Revision     int          `json:"revision"`
+	// Payment says that the request is about money: a payment or an order.
+	Payment bool `json:"payment,omitempty"`
+	// Urgent says that the agent marks the request urgent.
+	Urgent    bool      `json:"urgent,omitempty"`
+	Source    string    `json:"source,omitempty"` // "" from a run, "chain" for a chain limit
+	HopID     string    `json:"hop_id,omitempty"`
+	TraceID   string    `json:"trace_id,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Revision  int       `json:"revision"`
 }
 
 const (

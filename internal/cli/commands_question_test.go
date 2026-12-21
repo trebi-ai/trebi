@@ -24,6 +24,14 @@ func TestQuestionCommand(t *testing.T) {
 	if b, _ := json.Marshal(s.body); string(b) != `{"expires":"4d","item":2,"message":"m1","room":"g1","subject":"pierre","text":"What was the $276 for?","via":"whatsapp-ellis"}` {
 		t.Fatalf("ask body %s", b)
 	}
+	// An urgent question with a due time sends both.
+	s.status = http.StatusCreated
+	if _, err := runCLI(t, s.client(), "question", "ask", "Pay the invoice?", "--urgent", "--due", "2h"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(s.body); string(b) != `{"due":"2h","text":"Pay the invoice?","urgent":true}` {
+		t.Fatalf("urgent ask body %s", b)
+	}
 
 	asked := time.Now().Add(-3 * time.Hour).UTC().Format(time.RFC3339)
 	s.status = http.StatusConflict

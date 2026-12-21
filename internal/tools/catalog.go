@@ -3340,7 +3340,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 		},
 		"request": {
 			"create": actSamples("POST /v1/requests", Input{
-				"title": "Triage issue #812", "summary": "Draft answer to the crash report.", "expires_in": "24h",
+				"title": "Triage issue #812", "summary": "Draft answer to the crash report.", "expires_in": "24h", "payment": false, "urgent": false,
 				"forms": []any{map[string]any{
 					"type": "review", "title": "Reply to issue #812", "summary": "The reply to post.",
 					"target": "GitHub comment on trebi-ai/trebi#812", "draft": map[string]any{"format": "markdown", "text": "Thanks for the report."},
@@ -5156,9 +5156,10 @@ func questionActions() map[string]Action {
 			return mcpGet(q.Path()), err
 		}),
 		"show": idGet("GET /v1/questions/{id}", "id", "qs_01jask", func(id string) string { return request.BuildQuestionGet(id).Path }),
-		"ask": act("POST /v1/questions", Input{"text": "What was the $276 to Pierre for?", "subject": "pierre-276", "via": "whatsapp-ellis", "room": "1203@g.us", "message": "3EB0A1"},
+		"ask": act("POST /v1/questions", Input{"text": "What was the $276 to Pierre for?", "subject": "pierre-276", "via": "whatsapp-ellis", "room": "1203@g.us", "message": "3EB0A1",
+			"urgent": true, "due": "2h"},
 			func(in Input) (request.HTTPRequest, error) {
-				v, err := in.strs("text", "subject", "to", "via", "room", "thread", "message", "expires", "owner", "workspace")
+				v, err := in.strs("text", "subject", "to", "via", "room", "thread", "message", "expires", "owner", "workspace", "due")
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
@@ -5170,9 +5171,16 @@ func questionActions() map[string]Action {
 					return request.HTTPRequest{}, err
 				}
 				again, err := in.flag("again")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				urgent, err := in.flag("urgent")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
 				return request.BuildQuestionAsk(request.QuestionAsk{
 					Text: v[0], Subject: v[1], To: v[2], Via: v[3], Room: v[4], Thread: v[5], Message: v[6], Expires: v[7],
-					Owner: v[8], Workspace: v[9], Item: item, Again: again,
+					Owner: v[8], Workspace: v[9], Item: item, Again: again, Urgent: urgent, Due: v[10],
 				}), err
 			}),
 		"answer": act("POST /v1/questions/{id}/answer", Input{"id": "qs_01jask", "text": "Rent of December"}, func(in Input) (request.HTTPRequest, error) {
@@ -5537,7 +5545,11 @@ func buildRequestCreate(in Input) (request.HTTPRequest, error) {
 	if err != nil {
 		return request.HTTPRequest{}, err
 	}
-	b := request.RequestCreateBody{Title: v[0], Summary: v[1], ExpiresIn: v[2]}
+	flags, err := in.flags("payment", "urgent")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	b := request.RequestCreateBody{Title: v[0], Summary: v[1], ExpiresIn: v[2], Payment: flags[0], Urgent: flags[1]}
 	if err := in.decode("forms", &b.Forms); err != nil {
 		return request.HTTPRequest{}, err
 	}

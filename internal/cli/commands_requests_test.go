@@ -314,3 +314,22 @@ func TestRequestListCLIWorkspace(t *testing.T) {
 		t.Fatalf("paths %v", seen)
 	}
 }
+
+// TestRequestCreatePayment: the create body carries --payment and --urgent.
+func TestRequestCreatePayment(t *testing.T) {
+	s := newRequestTestServer(t)
+	s.reply = requests.Request{ID: "R1", Status: requests.StatusPending}
+	if _, err := runCLI(t, s.client(), "request", "create", "--type", "confirm", "--title", "Pay the invoice?", "--payment", "--urgent"); err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Payment, Urgent bool
+		Forms           []requests.Form
+	}
+	if err := json.Unmarshal(s.body("POST /v1/requests"), &body); err != nil {
+		t.Fatal(err)
+	}
+	if !body.Payment || !body.Urgent || len(body.Forms) != 1 {
+		t.Fatalf("body %+v", body)
+	}
+}

@@ -902,3 +902,45 @@ func actionKinds(it alerts.InboxItem) string {
 	}
 	return strings.Join(parts, "|")
 }
+
+// TestQuestionSignals: an urgent question with a due time carries the
+// signals agent_urgent and deadline_at.
+func TestQuestionSignals(t *testing.T) {
+	t.Parallel()
+	svc, st := testSvc(t, alerts.Options{People: household()})
+	ctx := context.Background()
+	for i, attrs := range []map[string]string{
+		{"workspace_id": "ws", "owner_id": "jb_00000000c3", "to": "Emma", "instance": "con_wa", "room": "dm", "text": "Which card?", "status": "open",
+			"urgent": "1", "due": "2026-12-20T15:00:00Z"},
+		{"workspace_id": "ws", "owner_id": "jb_00000000c3", "to": "Emma", "instance": "con_wa", "room": "dm", "text": "Which card?", "status": "open"},
+	} {
+		id := "qs_sig" + string(rune('0'+i))
+		if _, err := st.Append(ctx, store.BusEvent{Topic: "question.created", Entity: "question", EntityID: id, Action: "created", Revision: 1, Attrs: attrs}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc.Consume(ctx)
+	items, _ := listAll(ctx, svc, alerts.ListOpts{InboxFilter: alerts.InboxFilter{Kind: alerts.InboxRequest}})
+	if len(items) != 2 {
+		t.Fatalf("items %+v", items)
+	}
+	var urgent, plain *alerts.InboxItem
+	for i := range items {
+		it, err := svc.Get(ctx, items[i].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if it.Signals.AgentUrgent {
+			urgent = it
+		} else {
+			plain = it
+		}
+	}
+	want := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
+	if urgent == nil || urgent.Signals.DeadlineAt == nil || !urgent.Signals.DeadlineAt.Equal(want) {
+		t.Fatalf("the urgent question: %+v", urgent)
+	}
+	if plain == nil || plain.Signals != (alerts.Signals{}) {
+		t.Fatalf("the plain question: %+v", plain)
+	}
+}

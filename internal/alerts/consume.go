@@ -381,6 +381,9 @@ func (s *Service) onRequestCreated(ctx context.Context, ev store.StreamEvent, at
 	}
 	if r, ok := s.request(ctx, ev.ID); ok {
 		opts.Title, opts.Body = r.Title, requestBody(r)
+		opts.Signals = Signals{Payment: r.Payment, AgentUrgent: r.Urgent}
+	} else {
+		opts.Signals = Signals{Payment: attrs["payment"] == "1", AgentUrgent: attrs["urgent"] == "1"}
 	}
 	if err := s.named(ctx, &opts); err != nil {
 		s.log.Warn("raise request", "request", ev.ID, "error", err)
@@ -453,7 +456,7 @@ func (s *Service) onQuestionCreated(ctx context.Context, ev store.StreamEvent, a
 	opts := RaiseOpts{
 		Kind: KindQuestion, Subject: "question/" + ev.ID, WorkspaceID: attrs["workspace_id"],
 		Title: attrs["text"], JobID: attrs["owner_id"], TraceID: ev.TraceID, For: questionFor(attrs),
-		Hint: "Answer here, or reply in the chat.",
+		Hint: "Answer here, or reply in the chat.", Signals: questionSignals(attrs),
 	}
 	if err := s.named(ctx, &opts); err != nil {
 		s.log.Warn("raise question", "question", ev.ID, "error", err)
@@ -467,6 +470,16 @@ func (s *Service) onQuestionCreated(ctx context.Context, ev store.StreamEvent, a
 	if _, err := s.Raise(ctx, opts); err != nil {
 		s.log.Warn("raise question", "question", ev.ID, "error", err)
 	}
+}
+
+// questionSignals reads the signals of a question frame: the agent marks
+// the question urgent, and the answer is due at a time.
+func questionSignals(attrs map[string]string) Signals {
+	sig := Signals{AgentUrgent: attrs["urgent"] == "1"}
+	if at, err := time.Parse(time.RFC3339, attrs["due"]); err == nil {
+		sig.DeadlineAt = &at
+	}
+	return sig
 }
 
 // questionFor is who the item of a question is for: the person the question
@@ -1804,7 +1817,10 @@ func (s *Service) RaiseSendHeld(ctx context.Context, h connectors.HeldSend) (str
 		Kind: KindSendHeld, Subject: "send/held/" + h.OutboxID,
 		WorkspaceID: h.WorkspaceID, RunID: h.RunID, JobName: h.JobName,
 		Actions: sendHeldActions(h), For: For{Agent: h.JobName},
-		Hint: "The run did not wait. If nobody decides in 7 days, Trebi does not send it.",
+		// The send waits for a person who is not a contact: that is the
+		// signal of a new person.
+		Signals: Signals{NewPerson: true},
+		Hint:    "The run did not wait. If nobody decides in 7 days, Trebi does not send it.",
 	}
 	if err := s.named(ctx, &opts); err != nil {
 		return "", err

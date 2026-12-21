@@ -33,10 +33,14 @@ const requestNextMessage = "Request saved. End your turn now. Do not wait and do
 // requestCreateBody is the wire shape of POST /v1/requests. expires_in is a
 // duration string.
 type requestCreateBody struct {
-	Title     string            `json:"title"`
-	Summary   string            `json:"summary"`
-	ExpiresIn string            `json:"expires_in"`
-	Forms     []requestFormBody `json:"forms"`
+	Title     string `json:"title"`
+	Summary   string `json:"summary"`
+	ExpiresIn string `json:"expires_in"`
+	// Payment says that the request is about money. Urgent says that the
+	// agent marks the request urgent.
+	Payment bool              `json:"payment"`
+	Urgent  bool              `json:"urgent"`
+	Forms   []requestFormBody `json:"forms"`
 }
 
 // requestFormBody is one form of a create body: the payload fields are flat.
@@ -102,7 +106,7 @@ func (s *Server) handleRequestCreate(w http.ResponseWriter, r *http.Request) {
 		writeErrDetails(w, http.StatusBadRequest, "validation", "forms: want at least one form", map[string]string{"field": "forms"})
 		return
 	}
-	o := requests.CreateOpts{Title: body.Title, Summary: body.Summary, ExpiresIn: exp}
+	o := requests.CreateOpts{Title: body.Title, Summary: body.Summary, ExpiresIn: exp, Payment: body.Payment, Urgent: body.Urgent}
 	for _, f := range body.Forms {
 		o.Forms = append(o.Forms, f.opts())
 	}

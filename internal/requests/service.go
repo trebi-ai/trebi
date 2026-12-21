@@ -95,7 +95,11 @@ type CreateOpts struct {
 	Title     string
 	Summary   string
 	ExpiresIn time.Duration
-	Forms     []FormOpts
+	// Payment says that the request is about money. Urgent says that the
+	// agent marks the request urgent. Both apply only to a new request.
+	Payment bool
+	Urgent  bool
+	Forms   []FormOpts
 	// Source, HopID, and TraceID mark a request that the daemon raises.
 	Source  string
 	HopID   string
@@ -254,8 +258,18 @@ func (r Request) event(topic, action string) store.BusEvent {
 		"status": string(r.Status), "title": r.Title, "delivery_state": string(r.DeliveryState),
 		"forms": strconv.Itoa(len(r.Forms)), "turn": strconv.Itoa(r.Turn),
 	}
-	if topic == "request.results" {
+	switch topic {
+	case "request.results":
 		attrs["actions_state"] = string(r.ActionsState)
+	case "request.created":
+		// The Inbox item reads the flags from the frame when it cannot read
+		// the request.
+		if r.Payment {
+			attrs["payment"] = "1"
+		}
+		if r.Urgent {
+			attrs["urgent"] = "1"
+		}
 	}
 	return store.BusEvent{
 		Topic: topic, Entity: "request", EntityID: r.ID, Action: action, Revision: int64(r.Revision),
@@ -676,7 +690,7 @@ func (s *Service) openOrNew(ctx context.Context, run *runs.Run, o CreateOpts, no
 		WorkingDir: run.WorkingDir, ConversationKey: run.ConversationKey, ConversationID: run.ConversationID,
 		Title: strings.TrimSpace(o.Title), Summary: o.Summary, Turn: run.TurnCount,
 		Status: StatusPending, DeliveryState: DeliveryNone, ExpiresAt: &at,
-		Source: o.Source, HopID: o.HopID, TraceID: o.TraceID,
+		Payment: o.Payment, Urgent: o.Urgent, Source: o.Source, HopID: o.HopID, TraceID: o.TraceID,
 		CreatedAt: now, UpdatedAt: now, Revision: 1,
 	}
 	if r.Title == "" {
@@ -744,12 +758,12 @@ func (r Request) write(ctx context.Context, tx *sql.Tx, added []Form, joined boo
 func (r Request) insert(ctx context.Context, tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO requests (id, run_id, workspace_id, job_id, kind,
   session_id, harness, runtime, working_dir, conversation_key, conversation_id, title, summary, turn,
-  status, expires_at, delivery_state, source, hop_id, trace_id, created_at, updated_at, revision)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+  status, expires_at, delivery_state, source, hop_id, trace_id, created_at, updated_at, revision, payment, urgent)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.ID, r.RunID, r.WorkspaceID, r.JobID, r.Kind, r.SessionID, r.Harness, r.Runtime,
 		r.WorkingDir, r.ConversationKey, r.ConversationID, r.Title, r.Summary, r.Turn,
 		string(r.Status), fmtTime(*r.ExpiresAt), string(r.DeliveryState),
-		r.Source, r.HopID, r.TraceID, fmtTime(r.CreatedAt), fmtTime(r.UpdatedAt), r.Revision)
+		r.Source, r.HopID, r.TraceID, fmtTime(r.CreatedAt), fmtTime(r.UpdatedAt), r.Revision, r.Payment, r.Urgent)
 	return err
 }
 

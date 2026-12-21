@@ -727,3 +727,46 @@ func TestRequestGuideExamples(t *testing.T) {
 		}
 	}
 }
+
+// TestRequestCreatePayment: the create body takes payment and urgent, and
+// the request keeps both. The Inbox item of the request carries the
+// signals payment and agent_urgent. A request with neither flag carries no
+// signal.
+func TestRequestCreatePayment(t *testing.T) {
+	s := newRequestStack(t)
+	runID, token := s.launch(t)
+	body := oneForm(map[string]any{"type": "confirm", "title": "Pay the invoice?"})
+	body["payment"], body["urgent"] = true, true
+	req := s.create(t, token, body)
+	id := req["id"].(string)
+	if req["payment"] != true || req["urgent"] != true {
+		t.Fatalf("request %v", req)
+	}
+	s.endTurn(t)
+	item := s.inboxItem(t, id)
+	if item.RequestID != id || !item.Signals.Payment || !item.Signals.AgentUrgent {
+		t.Fatalf("inbox item %+v", item)
+	}
+	// The job has one slot. Answer the request, so that the first run ends.
+	code, ans, _ := doJSON(t, "POST", s.base+"/v1/requests/"+id+"/answer", answerAll(map[string]any{"decision": "approve"}, 0))
+	if code != http.StatusOK {
+		t.Fatalf("answer %d %v", code, ans)
+	}
+	s.waitRun(t, runID, "complete")
+	// The next run must wait for its own "go", and it writes its own token.
+	for _, name := range []string{"go", "token"} {
+		if err := os.Remove(filepath.Join(s.dir, name)); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	_, token = s.launch(t)
+	plain := s.create(t, token, oneForm(map[string]any{"type": "confirm", "title": "Ship it?"}))
+	if plain["payment"] != nil || plain["urgent"] != nil {
+		t.Fatalf("a request with no flag: %v", plain)
+	}
+	plainID := plain["id"].(string)
+	s.endTurn(t)
+	if item = s.inboxItem(t, plainID); item.RequestID != plainID || item.Signals.Payment || item.Signals.AgentUrgent {
+		t.Fatalf("the inbox item of a request with no flag: %+v", item)
+	}
+}

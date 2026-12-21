@@ -1077,3 +1077,26 @@ func (f *fakeActions) CallState(_ context.Context, outboxID string) (ResultStatu
 	}
 	return ResultQueued, nil
 }
+
+// TestCreatePaymentUrgent: a request keeps the flags payment and urgent
+// that the run sets. A call that joins the open request changes neither.
+func TestCreatePaymentUrgent(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	actor := h.run(t, "RUN1")
+	first := h.create(t, actor, CreateOpts{Payment: true, Urgent: true})
+	if !first.Payment || !first.Urgent {
+		t.Fatalf("create %+v", first)
+	}
+	if got := h.get(t, first.ID); !got.Payment || !got.Urgent {
+		t.Fatalf("the store lost the flags: %+v", got)
+	}
+	second := h.create(t, actor, CreateOpts{Forms: []FormOpts{confirm("Mail the team")}})
+	if second.ID != first.ID || !second.Payment || !second.Urgent {
+		t.Fatalf("a call that joins changed the flags: %+v", second)
+	}
+	plain := h.create(t, h.run(t, "RUN2"), CreateOpts{})
+	if plain.Payment || plain.Urgent {
+		t.Fatalf("a request with no flag: %+v", plain)
+	}
+}

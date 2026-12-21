@@ -34,6 +34,8 @@ func questionCommand() *cli.Command {
 					&cli.StringFlag{Name: "thread", Usage: "the thread id in the chat"},
 					&cli.StringFlag{Name: "message", Usage: "the id of the message that asks"},
 					&cli.StringFlag{Name: "expires", Usage: "time until the question expires (default 7d, at most 30d)"},
+					&cli.StringFlag{Name: "due", Usage: "the time by which the answer is needed (for example 2h or 2026-12-20T18:00)"},
+					&cli.BoolFlag{Name: "urgent", Usage: "the agent marks the question urgent"},
 					&cli.BoolFlag{Name: "again", Usage: "ask a subject that is open or answered once more"},
 					&cli.StringFlag{Name: "owner", Usage: "job or agent name, or assistant (needed outside a run)"},
 					&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace of the owner"},
@@ -97,12 +99,12 @@ func questionCommand() *cli.Command {
 func runQuestionAsk(_ context.Context, c *cli.Command) error {
 	text := strings.TrimSpace(strings.Join(c.Args().Slice(), " "))
 	if text == "" {
-		return errors.New(`usage: trebi question ask "<text>" [--subject <key>] [--via <connection> --room <room>] [--message <id>]`)
+		return errors.New(`usage: trebi question ask "<text>" [--subject <key>] [--via <connection> --room <room>] [--message <id>] [--urgent] [--due <time>]`)
 	}
 	q := request.QuestionAsk{
 		Text: text, Subject: c.String("subject"), Item: c.Int("item"), To: c.String("to"),
 		Via: c.String("via"), Room: c.String("room"), Thread: c.String("thread"), Message: c.String("message"),
-		Expires: c.String("expires"), Again: c.Bool("again"),
+		Expires: c.String("expires"), Again: c.Bool("again"), Urgent: c.Bool("urgent"), Due: c.String("due"),
 	}
 	if os.Getenv("TREBI_RUN_ID") == "" {
 		q.Owner = c.String("owner")

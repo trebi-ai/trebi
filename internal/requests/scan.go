@@ -12,7 +12,7 @@ const requestColumns = `id, run_id, workspace_id, job_id,
   working_dir, conversation_key, conversation_id, title, summary, turn, status,
   answered_by, answered_via, answered_at, expires_at, delivery_state, claimed_at, delivery_path,
   delivered_run_id, delivered_turn, delivery_error, source, hop_id, trace_id, created_at, updated_at, revision,
-  actions_state`
+  actions_state, payment, urgent`
 
 const formColumns = `request_id, idx, type, title, summary, target, payload_json, allow_json,
   report_kind, report_sha256, answer_json, used_at, results_json`
@@ -28,7 +28,7 @@ func scanRequest(rs rowScanner) (Request, error) {
 		&r.Harness, &r.Runtime, &r.WorkingDir, &r.ConversationKey, &r.ConversationID,
 		&r.Title, &r.Summary, &r.Turn, &r.Status, &by, &via, &answeredAt, &expiresAt, &r.DeliveryState,
 		&claimedAt, &r.DeliveryPath, &deliveredRun, &deliveredTurn, &r.DeliveryError, &r.Source, &r.HopID, &r.TraceID,
-		&createdAt, &updatedAt, &r.Revision, &r.ActionsState); err != nil {
+		&createdAt, &updatedAt, &r.Revision, &r.ActionsState, &r.Payment, &r.Urgent); err != nil {
 		return Request{}, err
 	}
 	r.DeliveredRunID = deliveredRun.String

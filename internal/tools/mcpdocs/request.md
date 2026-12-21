@@ -21,6 +21,8 @@ Open a request for the calling run, or add forms to its pending request. Only a 
 - `title` (string, optional): one line that says what the person decides. The default is the title of the first form. A call that joins a pending request keeps its title.
 - `summary` (string, optional): Markdown context for the whole request.
 - `expires_in` (string, optional): a duration such as `24h`. The default is `requests.expire_after` (168h).
+- `payment` (boolean, optional): the request is about money: a payment or an order. The item of the request is urgent for a person with the rule "a payment or an order" on.
+- `urgent` (boolean, optional): you mark the request urgent. The item is urgent for a person with the rule "the agent says so" on.
 - `forms` (array, required): one or more forms. Each form has these fields:
   - `type` (string, required): `confirm`, `review`, `choose`, or `form`.
   - `title` (string, required): one line that says what the person decides.

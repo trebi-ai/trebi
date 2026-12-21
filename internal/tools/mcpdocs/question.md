@@ -42,6 +42,8 @@ Record a question after you send its message. The reply is the question, with it
 - `thread` (string, optional): the thread id in the chat.
 - `message` (string, optional): the id of the message that asks. A reply that quotes it links to the question.
 - `expires` (string, optional): time until the question expires: default `7d`, at most `30d`.
+- `urgent` (boolean, optional): you mark the question urgent. An urgent item reaches the person in their quiet hours with a sound.
+- `due` (string, optional): the time by which you need the answer: a length such as `2h`, or an RFC 3339 time such as `2026-12-20T18:00:00Z`. A time that passed gives `validation` with the field `due`. When the answer is due in less than two hours, the item is urgent for a person with the rule "a deadline" on.
 - `again` (boolean, optional): ask a subject that is open or answered once more.
 - `owner` (string, optional): outside a run, the job or agent name, or `assistant`.
 - `workspace` (string, optional): outside a run, the workspace id or name of the owner.

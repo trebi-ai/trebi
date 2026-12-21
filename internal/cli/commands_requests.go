@@ -143,6 +143,8 @@ func requestCreateCommand() *cli.Command {
 			&cli.StringSliceFlag{Name: "allow", Usage: "narrow the allowed decisions (repeat)"},
 			&cli.StringFlag{Name: "report", Usage: ".html or .md report inside the working dir"},
 			&cli.StringFlag{Name: "expires-in", Usage: "for example 24h (default requests.expire_after)"},
+			&cli.BoolFlag{Name: "payment", Usage: "the request is about money: a payment or an order"},
+			&cli.BoolFlag{Name: "urgent", Usage: "the agent marks the request urgent"},
 			&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 		},
 		Action: func(_ context.Context, c *cli.Command) error {
@@ -175,7 +177,7 @@ func requestCreateCommand() *cli.Command {
 }
 
 func requestCreateBody(c *cli.Command) (request.RequestCreateBody, error) {
-	b := request.RequestCreateBody{ExpiresIn: c.String("expires-in")}
+	b := request.RequestCreateBody{ExpiresIn: c.String("expires-in"), Payment: c.Bool("payment"), Urgent: c.Bool("urgent")}
 	if f := c.String("forms-file"); f != "" {
 		for _, name := range []string{"type", "target", "draft", "draft-file", "draft-format", "option", "multi", "schema-file", "allow", "report"} {
 			if c.IsSet(name) {

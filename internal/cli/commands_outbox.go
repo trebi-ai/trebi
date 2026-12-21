@@ -50,7 +50,7 @@ func outboxCommand() *cli.Command {
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "kind", Usage: "email|channel"},
 					&cli.StringFlag{Name: "status", Usage: "pending|sending|sent|failed|canceled"},
-					&cli.StringFlag{Name: "purpose", Usage: "reply|send|alert|report|test"},
+					&cli.StringFlag{Name: "purpose", Usage: "reply|send|alert|report|test|daily"},
 					&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace name or id"},
 					&cli.StringFlag{Name: "conversation", Usage: "conversation id"},
 					&cli.StringFlag{Name: "inbox", Usage: "inbox item id"},

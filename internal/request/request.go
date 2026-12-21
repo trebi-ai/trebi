@@ -782,10 +782,14 @@ func BuildProposalGet(id string) HTTPRequest {
 // RequestCreateBody is the body of POST /v1/requests. ExpiresIn is a
 // duration string such as 24h.
 type RequestCreateBody struct {
-	Title     string            `json:"title,omitempty"`
-	Summary   string            `json:"summary,omitempty"`
-	ExpiresIn string            `json:"expires_in,omitempty"`
-	Forms     []RequestFormBody `json:"forms"`
+	Title     string `json:"title,omitempty"`
+	Summary   string `json:"summary,omitempty"`
+	ExpiresIn string `json:"expires_in,omitempty"`
+	// Payment says that the request is about money. Urgent says that the
+	// agent marks the request urgent.
+	Payment bool              `json:"payment,omitempty"`
+	Urgent  bool              `json:"urgent,omitempty"`
+	Forms   []RequestFormBody `json:"forms"`
 }
 
 // RequestFormBody is one form of a create body. Payload fields are flat.
@@ -3967,6 +3971,8 @@ type QuestionAsk struct {
 	Again     bool   `json:"again,omitempty"`
 	Owner     string `json:"owner,omitempty"`
 	Workspace string `json:"workspace,omitempty"`
+	Urgent    bool   `json:"urgent,omitempty"`
+	Due       string `json:"due,omitempty"`
 }
 
 // BuildQuestionAsk builds POST /v1/questions.

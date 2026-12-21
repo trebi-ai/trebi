@@ -2361,3 +2361,38 @@ func adminPeople(addrs []string) []audience.Person {
 	}
 	return people
 }
+
+// TestRequestSignals: a request about money that the agent marks urgent
+// gives its item the signals payment and agent_urgent.
+func TestRequestSignals(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		payment bool
+		urgent  bool
+		signals alerts.Signals
+	}{
+		{"payment and urgent", true, true, alerts.Signals{Payment: true, AgentUrgent: true}},
+		{"neither", false, false, alerts.Signals{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc, st := railSvc(t, alerts.Options{Request: func(_ context.Context, id string) (requests.Request, error) {
+				return requests.Request{ID: id, Title: "Pay the invoice?", Payment: tc.payment, Urgent: tc.urgent}, nil
+			}}, &sendWorker{token: "test-token-0000"}, nil)
+			ctx := context.Background()
+			if _, err := st.Append(ctx, requestEvent("request.created")); err != nil {
+				t.Fatal(err)
+			}
+			svc.Tick(ctx)
+			items, _ := listAll(ctx, svc, alerts.ListOpts{InboxFilter: alerts.InboxFilter{Kind: alerts.InboxRequest}})
+			if len(items) != 1 {
+				t.Fatalf("items %+v", items)
+			}
+			item, err := svc.Get(ctx, items[0].ID)
+			if err != nil || item.Signals != tc.signals {
+				t.Fatalf("item %+v %v, want signals %+v", item, err, tc.signals)
+			}
+		})
+	}
+}

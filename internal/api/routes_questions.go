@@ -236,6 +236,8 @@ type questionAskBody struct {
 	Again     bool   `json:"again"`
 	Owner     string `json:"owner"`
 	Workspace string `json:"workspace"`
+	Urgent    bool   `json:"urgent"`
+	Due       string `json:"due"`
 }
 
 // handleQuestionAsk records one question. A run asks for its own job, in the
@@ -253,7 +255,7 @@ func (s *Server) handleQuestionAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	in := questions.AskInput{
 		Thread: strings.TrimSpace(body.Thread), Subject: body.Subject, Item: body.Item, Text: body.Text,
-		To: body.To, MessageID: body.Message, Again: body.Again,
+		To: body.To, MessageID: body.Message, Again: body.Again, Urgent: body.Urgent,
 	}
 	if body.Expires != "" {
 		d, err := pauses.ParseFor(body.Expires)
@@ -262,6 +264,19 @@ func (s *Server) handleQuestionAsk(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in.TTL = d
+	}
+	if body.Due != "" {
+		now := time.Now()
+		due, err := questionDue(now, body.Due)
+		switch {
+		case err != nil:
+			writeErrDetails(w, http.StatusBadRequest, "validation", fmt.Sprintf("due %q: use a time such as 2026-12-20T18:00:00Z or a length such as 2h", body.Due), map[string]any{"field": "due"})
+			return
+		case !due.After(now):
+			writeErrDetails(w, http.StatusBadRequest, "validation", fmt.Sprintf("due %q: the time must be in the future", body.Due), map[string]any{"field": "due"})
+			return
+		}
+		in.Due = &due
 	}
 	var viewer audience.Audience
 	var ok bool
@@ -280,6 +295,19 @@ func (s *Server) handleQuestionAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	s.nameQuestion(r, &q)
 	writeJSON(w, http.StatusCreated, q)
+}
+
+// questionDue reads the due time of a question: an RFC 3339 time, or a
+// length from now such as 2h or 3d.
+func questionDue(now time.Time, text string) (time.Time, error) {
+	if at, err := time.Parse(time.RFC3339, text); err == nil {
+		return at, nil
+	}
+	d, err := pauses.ParseFor(text)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return now.Add(d), nil
 }
 
 // runAsker fills the owner, the run, the conversation, and the chat of an
