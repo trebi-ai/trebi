@@ -240,7 +240,7 @@ func TestScaffoldWriteNames(t *testing.T) {
 		if page := fileOf(t, filepath.Join(dir, "web", "index.html")); !strings.Contains(page, "The &#34;Chair&#34; &lt;shop&gt; &amp; more") {
 			t.Errorf("the page does not escape the title:\n%s", page)
 		}
-		if r := NewChecker(nil, nil, CheckOptions{}).bundleStep(os.DirFS(dir), "designs", m); r.Status != CheckPass {
+		if r := NewChecker(Toolchains{}, nil, CheckOptions{}).bundleStep(os.DirFS(dir), "designs", m); r.Status != CheckPass {
 			t.Fatalf("the bundle step: %+v", r)
 		}
 	})
@@ -248,7 +248,7 @@ func TestScaffoldWriteNames(t *testing.T) {
 
 // TestScaffoldPassesStaticBundleStep proves that the bundle step of the check passes on the folder of a new app.
 func TestScaffoldPassesStaticBundleStep(t *testing.T) {
-	c := NewChecker(nil, nil, CheckOptions{})
+	c := NewChecker(Toolchains{}, nil, CheckOptions{})
 	for _, service := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tool", true: "service"}[service], func(t *testing.T) {
 			dir, _ := scaffoldDir(t, scaffoldUV(newFakeUV(t)), scaffoldOpts(service))

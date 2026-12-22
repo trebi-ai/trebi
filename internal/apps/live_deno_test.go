@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	atb "github.com/trebi-ai/agent-toolbed"
@@ -107,5 +108,66 @@ func TestLiveDenoSandbox(t *testing.T) {
 	var open []string
 	if err := json.Unmarshal(body, &open); err != nil || len(open) != 0 {
 		t.Fatalf("open ways %v: %s", err, body)
+	}
+}
+
+// TestLiveDenoCheck proves that a Deno app passes the check after a fix, and
+// that a stale page and "lock": false fail.
+func TestLiveDenoCheck(t *testing.T) {
+	bin := os.Getenv("TREBI_TEST_DENO")
+	if bin == "" {
+		t.Skip("TREBI_TEST_DENO is not set")
+	}
+	const config = `{
+  "compilerOptions": { "strict": true, "lib": ["deno.window", "dom"] },
+  "lint": { "rules": { "include": ["explicit-function-return-type", "explicit-module-boundary-types"] } },
+  "fmt": { "exclude": ["web/app.js"] }
+}
+`
+	m := mustManifest(t, `{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html","runtime":{"deno":{}},"service":{"script":"src/server.ts"}}`)
+	dir := writeBundle(t, map[string]string{
+		"web/index.html":  "<!doctype html>\n<title>Shop</title>\n",
+		"web/src/main.ts": "document.title = \"Shop\";\n",
+		"deno.json":       config,
+		"deno.lock":       "{\n  \"version\": \"5\"\n}\n",
+		"src/server.ts": `Deno.serve(
+  { hostname: "127.0.0.1", port: Number(Deno.env.get("PORT")) },
+  () => new Response("ok"),
+);
+`,
+		"tests/shop_test.ts": "Deno.test(\"shop\", (): void => {});\n",
+		"skill/SKILL.md":     "---\nname: shop\ndescription: Keep a list.\n---\n\nUse the shop page.\n",
+	})
+	tc := Toolchains{Deno: NewDeno(realDeno(bin), home.DenoDir())}
+	c := NewChecker(tc, NewSupervisor(nil, nil, tc, nil, nil, SupervisorOptions{}), CheckOptions{})
+	fixed, err := c.Fix(t.Context(), dir, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range fixed {
+		if r.Status != CheckPass {
+			t.Fatalf("fix %s: %s", r.Command, r.Output)
+		}
+	}
+	if report, err := c.Check(t.Context(), dir, "shop", m); err != nil {
+		t.Fatalf("the check: %v\n%s", err, reportText(report))
+	}
+	write := func(p, body string) {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(p)), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, step := range []struct {
+		file, body string
+		want       CheckStep
+	}{
+		{"web/src/main.ts", "document.title = \"List\";\n", StepPage},
+		{"deno.json", strings.Replace(config, "{", `{ "lock": false,`, 1), StepBundle},
+	} {
+		write(step.file, step.body)
+		report, _ := c.Check(t.Context(), dir, "shop", m)
+		if failed, ok := report.Failed(); !ok || failed.Step != step.want {
+			t.Fatalf("%s:\n%s", step.file, reportText(report))
+		}
 	}
 }

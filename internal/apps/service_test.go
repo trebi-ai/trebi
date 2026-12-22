@@ -910,7 +910,7 @@ func newAppServicesJobs(t *testing.T, withUV bool, opts Options, jobs artifacts.
 
 // withChecker gives the app service a checker on its fake uv. The checker has no prober, so its health step is skip.
 func (s *appServices) withChecker() {
-	s.apps.WithChecker(NewChecker(NewUV(s.uv.dir, home.UVCacheDir(), home.UVPythonDir()), nil, CheckOptions{}))
+	s.apps.WithChecker(NewChecker(Toolchains{UV: NewUV(s.uv.dir, home.UVCacheDir(), home.UVPythonDir())}, nil, CheckOptions{}))
 }
 
 // uvCalls counts the calls of the fake uv whose arguments are args.

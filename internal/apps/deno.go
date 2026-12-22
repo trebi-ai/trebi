@@ -48,7 +48,11 @@ const (
 	denoLock   = "deno.lock"
 	denoPage   = "web/src/main.ts"
 	denoTests  = "tests/*_test.ts"
+	denoBundle = "web/app.js"
 )
+
+// denoExplicitRules are the lint rules that are off unless an app includes them.
+var denoExplicitRules = []string{"explicit-function-return-type", "explicit-module-boundary-types"} //nolint:gochecknoglobals // static list
 
 type exactTools interface {
 	Exact(ctx context.Context, e atb.Exact, install bool) (string, error)
@@ -143,8 +147,8 @@ func (d *Deno) Ready(ctx context.Context, install bool) error {
 // Deno, and the end of ctx.
 func (d *Deno) Install(ctx context.Context, dir string, m Manifest) ([]byte, error) {
 	// The entry points are necessary: without them, Deno downloads nothing and exits 0.
-	args := []string{"install", "--frozen", "--config=" + filepath.Join(dir, denoConfig), "--lock=" + filepath.Join(dir, denoLock), "--entrypoint"}
-	c, err := d.Command(dir, protocol.BaseEnv(os.Environ()), append(args, denoEntrypoints(os.DirFS(dir), m)...)...)
+	args := denoInstallArgs(filepath.Join(dir, denoConfig), filepath.Join(dir, denoLock), denoEntrypoints(os.DirFS(dir), m))
+	c, err := d.Command(dir, protocol.BaseEnv(os.Environ()), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +157,38 @@ func (d *Deno) Install(ctx context.Context, dir string, m Manifest) ([]byte, err
 		err = errors.Join(err, ctx.Err())
 	}
 	return out, err
+}
+
+// CheckPlan is the plan of a check of a Deno app.
+func (d *Deno) CheckPlan(fsys fs.FS, dir string, m Manifest) []checkCommand {
+	lock := "--lock=" + denoLock
+	plan := []checkCommand{
+		{step: StepBundle},
+		{step: StepLock, args: denoInstallArgs(denoConfig, denoLock, denoEntrypoints(fsys, m))},
+		{step: StepFormat, args: []string{"fmt", "--check"}},
+		{step: StepLint, args: []string{"lint"}},
+		{step: StepTypes, args: []string{"check", "--frozen", lock}},
+		{step: StepTests, args: []string{"test", "--no-prompt", "--frozen", "--cached-only", lock, "--allow-read=" + denoList([]string{dir})}},
+	}
+	if _, err := fs.Stat(fsys, denoPage); err == nil {
+		plan = append(plan, checkCommand{step: StepPage, args: append(denoBundleArgs(), denoPage), compare: denoBundle})
+	}
+	if m.Service != nil {
+		plan = append(plan, checkCommand{step: StepHealth})
+	}
+	return plan
+}
+
+// FixPlan formats the code and builds the page.
+func (d *Deno) FixPlan(fsys fs.FS, _ string, _ Manifest) []checkCommand {
+	plan := []checkCommand{
+		{step: StepFormat, args: []string{"fmt"}},
+		{step: StepLint, args: []string{"lint", "--fix"}},
+	}
+	if _, err := fs.Stat(fsys, denoPage); err == nil {
+		plan = append(plan, checkCommand{step: StepPage, args: append(denoBundleArgs(), "-o", denoBundle, denoPage)})
+	}
+	return plan
 }
 
 // Command is a command of the installed Deno in dir. It installs nothing.
@@ -202,6 +238,16 @@ func (d *Deno) runArgs(dir, script string, g Grant) []string {
 		args = append(args, "--allow-net="+denoList(net))
 	}
 	return append(args, filepath.Join(dir, filepath.FromSlash(script)))
+}
+
+// denoInstallArgs installs the packages of the entry points from the lock.
+func denoInstallArgs(config, lock string, entries []string) []string {
+	return append([]string{"install", "--frozen", "--config=" + config, "--lock=" + lock, "--entrypoint"}, entries...)
+}
+
+// denoBundleArgs builds a page. The check and the fix must give the same bytes.
+func denoBundleArgs() []string {
+	return []string{"bundle", "--frozen", "--lock=" + denoLock, "--platform", "browser", "--minify"}
 }
 
 // denoList is the value of an allow flag. Deno reads ",," as one comma, so a
@@ -283,6 +329,54 @@ func (m Manifest) denoBundleLines(fsys fs.FS) []string {
 			if lock.NPM[name].Scripts {
 				add(denoLock, "the npm package "+name+" has an install script, and Trebi runs none")
 			}
+		}
+	}
+	return lines
+}
+
+// denoConfigLines is denoBundleLines plus the settings of deno.json that turn
+// a strict rule off.
+func denoConfigLines(fsys fs.FS, _ string, m Manifest) []string {
+	lines := m.denoBundleLines(fsys)
+	raw, err := fs.ReadFile(fsys, denoConfig)
+	if err != nil {
+		return lines
+	}
+	var c struct {
+		CompilerOptions struct {
+			Strict        *bool `json:"strict"`
+			NoImplicitAny *bool `json:"noImplicitAny"`
+		} `json:"compilerOptions"`
+		Lint struct {
+			Rules struct {
+				Include []string `json:"include"`
+				Exclude []string `json:"exclude"`
+			} `json:"rules"`
+		} `json:"lint"`
+	}
+	if err := json.Unmarshal(raw, &c); err != nil {
+		var syntax *json.SyntaxError
+		if errors.As(err, &syntax) {
+			return lines // denoBundleLines names it
+		}
+		return append(lines, denoConfig+": is not valid: "+err.Error())
+	}
+	add := func(msg string) { lines = append(lines, denoConfig+": "+msg) }
+	off := func(name string, on *bool) {
+		if on != nil && !*on {
+			add(`"compilerOptions.` + name + `" must not be false`)
+		}
+	}
+	off("strict", c.CompilerOptions.Strict)
+	off("noImplicitAny", c.CompilerOptions.NoImplicitAny)
+	for _, rule := range append([]string{"no-explicit-any"}, denoExplicitRules...) {
+		if slices.Contains(c.Lint.Rules.Exclude, rule) {
+			add(`"lint.rules.exclude" must not name ` + rule)
+		}
+	}
+	for _, rule := range denoExplicitRules {
+		if !slices.Contains(c.Lint.Rules.Include, rule) {
+			add(`"lint.rules.include" must name ` + rule)
 		}
 	}
 	return lines

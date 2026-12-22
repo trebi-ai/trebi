@@ -3,6 +3,7 @@ package apps
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -104,6 +105,28 @@ func (u *UV) Ready(context.Context, bool) error {
 // Install installs the packages of the app in dir.
 func (u *UV) Install(ctx context.Context, dir string, m Manifest) ([]byte, error) {
 	return u.Sync(ctx, dir, m.python())
+}
+
+// CheckPlan is the plan of a check of a Python app.
+func (u *UV) CheckPlan(fs.FS, string, Manifest) []checkCommand {
+	return []checkCommand{
+		{step: StepBundle},
+		{step: StepLock, args: []string{"lock", "--check"}},
+		{step: StepSync, args: []string{"sync", "--frozen"}},
+		{step: StepFormat, args: []string{"run", "--frozen", "ruff", "format", "--check"}},
+		{step: StepLint, args: []string{"run", "--frozen", "ruff", "check"}},
+		{step: StepTypes, args: []string{"run", "--frozen", "ty", "check"}},
+		{step: StepTests, args: []string{"run", "--frozen", "pytest", "-q"}},
+		{step: StepHealth},
+	}
+}
+
+// FixPlan formats the code.
+func (u *UV) FixPlan(fs.FS, string, Manifest) []checkCommand {
+	return []checkCommand{
+		{step: StepFormat, args: []string{"run", "--frozen", "ruff", "format"}},
+		{step: StepLint, args: []string{"run", "--frozen", "ruff", "check", "--fix"}},
+	}
 }
 
 // ServeArgs runs the service of a. uv has no sandbox.

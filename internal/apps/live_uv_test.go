@@ -169,13 +169,14 @@ func TestLiveUVService(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		env, _, err := sup.Env(ctx, a, EnvOpts{Port: port, Check: true, DataDir: data})
+		o := EnvOpts{Port: port, Check: true, DataDir: data}
+		env, _, err := sup.Env(ctx, a, o)
 		if err != nil {
 			t.Fatal(err)
 		}
 		runCtx, stop := context.WithCancel(ctx)
 		defer stop() // SIGTERM, then SIGKILL after ExitWait
-		r, err := sup.startRunner(runCtx, a, dir, env, port, "", 0)
+		r, err := sup.startRunner(runCtx, a, dir, env, sup.grant(a, dir, o), "", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -250,7 +251,7 @@ func TestCheckerLive(t *testing.T) {
 	u := NewUV(filepath.Dir(uvPath), home.UVCacheDir(), home.UVPythonDir())
 	ctx, cancel := context.WithTimeout(context.Background(), waittest.D(20*time.Minute))
 	defer cancel()
-	c := NewChecker(u, NewSupervisor(nil, nil, Toolchains{UV: u}, nil, nil, SupervisorOptions{}), CheckOptions{Timeout: waittest.D(10 * time.Minute)})
+	c := NewChecker(Toolchains{UV: u}, NewSupervisor(nil, nil, Toolchains{UV: u}, nil, nil, SupervisorOptions{}), CheckOptions{Timeout: waittest.D(10 * time.Minute)})
 	for _, service := range []bool{false, true} {
 		t.Run(fmt.Sprint(service), func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "designs")

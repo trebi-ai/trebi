@@ -21,7 +21,8 @@ import (
 // fakeDeno is a stand-in for Deno: a shell script that records each call with
 // its folder and DENO_DIR. It is also the exactTools that gives the script.
 // The file fail makes an install fail. After serve, `run` starts the helper
-// service.
+// service. For the checker, the file tests/FAKE_FAIL of the bundle names the
+// step that fails. A page build writes "built".
 type fakeDeno struct {
 	dir       string
 	err       error
@@ -35,6 +36,23 @@ const fakeDenoScript = `#!/bin/sh
 d="$(dirname "$0")"
 echo "$PWD|$DENO_DIR|$TREBI_APP_CHECK|$TREBI_URL|$*" >> "$d/calls"
 if [ "$1" = install ] && [ -e "$d/fail" ]; then echo "fake deno: failed on purpose" >&2; exit 1; fi
+case "$*" in
+"install "*) step=lock ;;
+"fmt --check") step=format ;;
+lint) step=lint ;;
+"check "*) step=types ;;
+"test "*) step=tests ;;
+"bundle "*) step=page ;;
+*) step="" ;;
+esac
+if [ -n "$step" ] && [ "$(cat tests/FAKE_FAIL 2>/dev/null)" = "$step" ]; then echo "fake deno: $step failed on purpose" >&2; exit 1; fi
+if [ "$1" = bundle ]; then
+	out=""
+	for a in "$@"; do
+		if [ "$out" = -o ]; then echo built > "$a"; fi
+		out="$a"
+	done
+fi
 if [ "$1" = run ] && [ -f "$d/service" ]; then
 	mkdir -p "$TREBI_APP_DATA"
 	TREBI_TEST_ISOLATED="$(cat "$d/isolated")" exec "$(cat "$d/service")" -test.run=^TestHelperService -- --trebi-test-service "$@"
@@ -78,6 +96,20 @@ func (f *fakeDeno) fail(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.dir, "fail"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// all lists the arguments of each call.
+func (f *fakeDeno) all(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(f.dir, "calls"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		out = append(out, strings.SplitN(line, "|", 5)[4])
+	}
+	return out
 }
 
 // calls lists the calls of the subcommand verb.
