@@ -17,7 +17,7 @@ import (
 )
 
 // {id} is an art_ id, or a name with ?workspace=. A start, a stop, a restart,
-// a write of the private network, a rename, and the choice of the agents are
+// a write of the private network, a rename, detailed logs, and the choice of the agents are
 // for a person and for the assistant: each handler refuses a run. An agent
 // run may go back to a version of the app of its owner. Only a person can
 // allow or deny an app. A run of the owner agent, or of an agent that a
@@ -33,6 +33,7 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("POST /v1/apps/{id}/restart", s.handleAppRestart)
 	mux.HandleFunc("POST /v1/apps/{id}/approval/decide", s.handleAppApprovalDecide)
 	mux.HandleFunc("GET /v1/apps/{id}/logs", s.handleAppLogs)
+	mux.HandleFunc("POST /v1/apps/{id}/logs/detail", s.handleAppLogDetail)
 	mux.HandleFunc("GET /v1/apps/{id}/data", s.handleAppData)
 	mux.HandleFunc("POST /v1/apps/{id}/restore", s.handleAppRestore)
 	mux.HandleFunc("POST /v1/apps/{id}/rename", s.handleAppRename)
@@ -128,23 +129,6 @@ func (s *Server) handleAppStop(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAppRestart(w http.ResponseWriter, r *http.Request) {
 	s.appControl(w, r, (*apps.Service).Restart)
-}
-
-func (s *Server) handleAppLogs(w http.ResponseWriter, r *http.Request) {
-	a, ok := s.appFor(w, r)
-	if !ok {
-		return
-	}
-	lines, ok := numQuery(w, r, "lines", 1)
-	if !ok {
-		return
-	}
-	out, err := s.apps.Logs(r.Context(), a.ID, lines)
-	if err != nil {
-		writeAppErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"lines": out})
 }
 
 func (s *Server) handleAppData(w http.ResponseWriter, r *http.Request) {

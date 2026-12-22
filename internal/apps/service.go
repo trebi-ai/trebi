@@ -24,6 +24,7 @@ import (
 	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/store"
 )
 
@@ -82,6 +83,10 @@ type Service struct {
 	// filesMu holds the writes of the files of a version into an install folder, so that two launches do not write one folder.
 	filesMu  sync.Mutex
 	launches launchBook
+	applog   *AppLog
+	// hidden holds the secret values of each app that its log hides.
+	hiddenMu sync.Mutex
+	hidden   map[string]*redact.Set
 }
 
 // installFolder is a folder v<n> of an app.
@@ -115,8 +120,10 @@ func New(st *store.Store, uv *UV, files VersionFiles, opts Options) *Service {
 	if opts.SyncTimeout <= 0 {
 		opts.SyncTimeout = defaultSyncTimeout
 	}
-	return &Service{st: st, uv: uv, files: files, opts: opts, launches: launchBook{byID: map[string]launchRec{}},
+	s := &Service{st: st, uv: uv, files: files, opts: opts, launches: launchBook{byID: map[string]launchRec{}},
 		log: slog.Default().With("source", "apps")}
+	s.applog = NewAppLog(s, s)
+	return s
 }
 
 // WithSupervisor wires the supervisor of the app services. A save of a new version then restarts a service, and a delete stops it.

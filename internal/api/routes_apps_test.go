@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -440,42 +441,93 @@ func TestAppRoutesStartStop(t *testing.T) {
 	}
 }
 
-// TestAppRoutesLogsLines proves the tail of the log of a service, and that an app with no service has no log.
-func TestAppRoutesLogsLines(t *testing.T) {
+// TestAppLogsRoute proves the query of the log, the follow stream, the log of an app with no service, and the detail route.
+func TestAppLogsRoute(t *testing.T) {
 	r := startAppRig(t)
 	shop := r.save(t, "shop", appFiles(appServiceManifest, true), nil)
 	log := streamlog.New(home.AppLogPath(shop))
-	for i := range 5 {
-		if err := log.Append(time.Now(), "stdout", "line "+strconv.Itoa(i)); err != nil {
+	add := func(line string) {
+		t.Helper()
+		if err := log.Append(time.Now(), "stdout", line); err != nil {
 			t.Fatal(err)
 		}
 	}
-	code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+shop+"/logs?lines=2", nil)
-	lines, _ := body["lines"].([]any)
-	if code != http.StatusOK || len(lines) != 2 || !strings.Contains(lines[0].(string), `"line":"line 3"`) || !strings.Contains(lines[1].(string), `"line":"line 4"`) {
-		t.Fatalf("the last two lines: %d %v", code, body)
-	}
-	if code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/"+shop+"/logs", nil); code != http.StatusOK || len(body["lines"].([]any)) != 5 {
-		t.Fatalf("the default tail: %d %v", code, body)
-	}
-	for _, query := range []string{"?lines=0", "?lines=-1", "?lines=x"} {
-		if code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/"+shop+"/logs"+query, nil); code != http.StatusBadRequest || errCode(body) != "validation" {
-			t.Errorf("the lines with %s: %d %v, want 400", query, code, body)
+	add("line 0")
+	add(`{"level":"error","msg":"line 1","trace":"tr_a"}`)
+	add("line 2")
+	url := r.base + "/v1/apps/" + shop + "/logs"
+	for query, want := range map[string]string{
+		"": "line 0,line 1,line 2", "?lines=2": "line 1,line 2", "?limit=1&source=service": "line 2",
+		"?level=error&since=1h": "line 1", "?trace=tr_a": "line 1", "?q=LINE+2": "line 2", "?source=page,trebi": "",
+	} {
+		code, body, _ := doJSON(t, http.MethodGet, url+query, nil)
+		var got []string
+		for i := range rows(t, body) {
+			got = append(got, item(t, body, i)["msg"].(string))
+		}
+		if code != http.StatusOK || strings.Join(got, ",") != want {
+			t.Errorf("%s: %d %v, want %q", query, code, body, want)
 		}
 	}
-	notes := r.save(t, "notes", appFiles(appPageManifest, false), nil)
-	if code, body, _ = doJSON(t, http.MethodGet, r.base+"/v1/apps/"+notes+"/logs", nil); code != http.StatusUnprocessableEntity || errCode(body) != "invalid" {
-		t.Fatalf("the log of a page: %d %v", code, body)
+	for _, query := range []string{"?lines=0", "?limit=x", "?source=other", "?level=loud", "?since=yesterday", "?cursor=x"} {
+		if code, body, _ := doJSON(t, http.MethodGet, url+query, nil); code != http.StatusBadRequest {
+			t.Errorf("%s: %d %v, want 400", query, code, body)
+		}
 	}
-}
 
-// TestAppRoutesLogsShape proves the shape of the answer of the log: the key lines, with an empty list for a service that did not run.
-func TestAppRoutesLogsShape(t *testing.T) {
-	r := startAppRig(t)
-	shop := r.save(t, "shop", appFiles(appServiceManifest, true), nil)
-	code, _, raw := getRaw(t, r.base+"/v1/apps/"+shop+"/logs")
-	if code != http.StatusOK || strings.TrimSpace(string(raw)) != `{"lines":[]}` {
-		t.Fatalf("the shape of the log: %d %s", code, raw)
+	// An app with no service has a log.
+	notes := r.save(t, "notes", appFiles(appPageManifest, false), nil)
+	code, _, raw := getRaw(t, r.base+"/v1/apps/"+notes+"/logs")
+	if code != http.StatusOK || strings.TrimSpace(string(raw)) != `{"detail_until":null,"items":[],"next_cursor":""}` {
+		t.Fatalf("the log of a page: %d %s", code, raw)
+	}
+
+	// The follow stream gives the lines that are there, then each new one.
+	ctx, cancel := context.WithTimeout(t.Context(), waittest.D(waittest.Default))
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"?follow=1&limit=1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	stream := bufio.NewScanner(res.Body)
+	next := func() string {
+		t.Helper()
+		for stream.Scan() {
+			if data, ok := strings.CutPrefix(stream.Text(), "data: "); ok {
+				return data
+			}
+		}
+		t.Fatalf("the stream ended: %v", stream.Err())
+		return ""
+	}
+	if got := next(); !strings.Contains(got, `"msg":"line 2"`) {
+		t.Fatalf("the first line: %s", got)
+	}
+	add("line 3")
+	if got := next(); !strings.Contains(got, `"msg":"line 3"`) {
+		t.Fatalf("the new line: %s", got)
+	}
+
+	// Detailed logs: a person and the assistant, never a run.
+	detail := url + "/detail"
+	code, body, _ := doJSON(t, http.MethodPost, detail, map[string]any{"minutes": 30})
+	if code != http.StatusOK || body["detail_until"] == nil {
+		t.Fatalf("detail on: %d %v", code, body)
+	}
+	if _, body, _ = doJSON(t, http.MethodGet, url, nil); body["detail_until"] == nil {
+		t.Fatalf("the log names no end of detail: %v", body)
+	}
+	if code, body, _ = doJSON(t, http.MethodPost, detail, map[string]any{"minutes": 121}); code != http.StatusUnprocessableEntity {
+		t.Fatalf("121 minutes: %d %v", code, body)
+	}
+	run := r.run(t, "ops/report", "job", "logs-run")
+	if code, body = doScoped(t, http.MethodPost, detail, run, map[string]any{"minutes": 0}); code != http.StatusForbidden {
+		t.Fatalf("a run: %d %v", code, body)
 	}
 }
 

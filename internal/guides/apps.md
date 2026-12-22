@@ -75,17 +75,30 @@ trebi app deny shop
 
 `allow` gives the app what its version asks for. `deny` keeps the app stopped. Each command prints the lines of what you allowed or denied. Only a person can decide: in a run, the commands fail. In a run, tell the user to decide in the Inbox. An app with nothing that waits answers `invalid`.
 
-## Read the log and the data
+## Read the log of an app
 
 ```bash
-trebi app logs shop --lines 50
-trebi app logs shop --json
+trebi app logs shop
+trebi app logs shop --level error --since 1h
+trebi app logs shop --trace tr_0123456789abcdef --json
+trebi app logs shop --source page --follow
+trebi app logs detail shop --minutes 30
+trebi app logs detail shop --off
+```
+
+Each app has one log, also an app with no service. It has three sources: `service` is the service, `page` is the pages, and `trebi` is what Trebi does for the app. `logs` gives the newest lines, oldest first: the time, the level, the source, the event, the message, and the trace. A line of the service that is plain text has the event `output`.
+
+`--level` shows that level and higher. `--since` takes a duration such as `1h`, or an RFC 3339 time. `--lines` is the number of lines; the default is 200 and the most is 5000. `--follow` keeps reading. `--q` finds a text. To find a fault, filter to `--level error`, then read all lines of one `--trace`.
+
+`logs detail` turns on detailed logs for 30 minutes, or for `--minutes` up to 120. They turn off by themselves, and `--off` turns them off now. A run cannot do this.
+
+## Read the data
+
+```bash
 trebi app data designs
 trebi app data designs designs/ --json
 trebi app data designs designs/chair.png --out chair.png
 ```
-
-`logs` gives the end of the log of the service. `--lines` is the number of lines; the default is 200 and the most is 5000. Each line is one row of the log: the time, the stream (`stdout` or `stderr`), and the text.
 
 `data` reads the data folder of the app. With no path, or with a folder, it lists the entries of one level. With a file, it writes the file: to `--out`, or to the output. A path cannot leave the data folder.
 

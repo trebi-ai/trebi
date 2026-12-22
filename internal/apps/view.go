@@ -121,12 +121,6 @@ type DataEntry struct {
 	ModifiedAt time.Time `json:"modified_at"`
 }
 
-// Limits of the view.
-const (
-	defaultLogLines = 200
-	maxLogLines     = 5000
-)
-
 // Views lists the apps in the order of List, each with its artifact and its state. Errors: as List.
 func (s *Service) Views(ctx context.Context, o ListOpts) ([]View, string, error) {
 	rows, next, err := s.List(ctx, o)
@@ -176,28 +170,12 @@ func (s *Service) Restart(ctx context.Context, id string) (View, error) {
 	return s.control(ctx, id, (*Supervisor).Restart)
 }
 
-// Logs gives the last lines of the stream log of a service, as its raw rows. lines defaults to 200 and is at most 5000. Errors: ErrNoService, artifacts.ErrNotFound.
-func (s *Service) Logs(ctx context.Context, id string, lines int) ([]string, error) {
-	a, err := s.Get(ctx, id)
-	if err != nil {
-		return nil, err
+// Logs gives the lines of the log of an app, and the cursor of the older lines. Errors: artifacts.ErrNotFound, artifacts.ErrBadCursor.
+func (s *Service) Logs(ctx context.Context, id string, q LogQuery) ([]LogLine, string, error) {
+	if _, err := s.Get(ctx, id); err != nil {
+		return nil, "", err
 	}
-	if s.sup == nil || a.Manifest.Service == nil {
-		return nil, ErrNoService
-	}
-	if lines <= 0 {
-		lines = defaultLogLines
-	}
-	rd := s.sup.OpenLog(id)
-	defer rd.Close()
-	out, err := rd.Tail(min(lines, maxLogLines))
-	if err != nil {
-		return nil, err
-	}
-	if out == nil {
-		out = []string{}
-	}
-	return out, nil
+	return s.applog.Read(ctx, id, q)
 }
 
 // Restore saves the files of version n as a new version of the app, with the note "Back to version n". The data folder does not change. The save runs the hooks of any save: the stage, the row, and the activate. Errors: artifacts.ErrNotFound when the app or the version is not there; *artifacts.InvalidError on the field version when n is the newest version or is below 1; the errors of the save.

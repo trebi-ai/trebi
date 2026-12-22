@@ -27,8 +27,11 @@ func TestBuildAppRequests(t *testing.T) {
 		}},
 		{"agents", "PUT", "/v1/apps/art_01ABC/agents", `{"agents":["cmo","ops"]}`, func() HTTPRequest { return id.SetAgents([]string{"cmo", "ops"}) }},
 		{"agents empty", "PUT", "/v1/apps/art_01ABC/agents", `{"agents":[]}`, func() HTTPRequest { return id.SetAgents([]string{}) }},
-		{"logs", "GET", "/v1/apps/art_01ABC/logs?lines=50", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: id.LogsPath(50)} }},
-		{"logs default", "GET", "/v1/apps/art_01ABC/logs", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: id.LogsPath(0)} }},
+		{"logs", "GET", "/v1/apps/art_01ABC/logs?level=error&limit=50&source=page%2Ctrebi", "", func() HTTPRequest {
+			return HTTPRequest{Method: "GET", Path: id.LogsPath(LogQuery{Sources: []string{"page", "trebi"}, Level: "error", Limit: 50})}
+		}},
+		{"logs default", "GET", "/v1/apps/art_01ABC/logs", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: id.LogsPath(LogQuery{})} }},
+		{"log detail", "POST", "/v1/apps/art_01ABC/logs/detail", `{"minutes":30}`, func() HTTPRequest { return id.LogDetail(30) }},
 		{"data folder", "GET", "/v1/apps/art_01ABC/data", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: id.DataPath("")} }},
 		{"data file", "GET", "/v1/apps/art_01ABC/data?path=designs%2Fa.png", "", func() HTTPRequest { return HTTPRequest{Method: "GET", Path: id.DataPath("designs/a.png")} }},
 		{"activity", "GET", "/v1/apps/art_01ABC/activity?before=2026-12-19T10%3A00%3A00Z&limit=20", "", func() HTTPRequest {

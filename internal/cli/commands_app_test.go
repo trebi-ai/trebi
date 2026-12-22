@@ -379,6 +379,31 @@ func TestAppCommandNames(t *testing.T) {
 	}
 }
 
+// TestAppLogsCommand proves the request of trebi app logs and of its detail command, and what each prints.
+func TestAppLogsCommand(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	for _, tc := range []struct {
+		args, request, body, out string
+	}{
+		{"logs designs", "GET /v1/apps/designs/logs?limit=200", "", "page.error"},
+		{"logs designs -n 5 --source page --source trebi --level error --trace tr_1 --thread t1 --since 1h -q boom",
+			"GET /v1/apps/designs/logs?level=error&limit=5&q=boom&since=1h&source=page%2Ctrebi&thread=t1&trace=tr_1", "", "tr_01234567"},
+		{"logs designs --json", "GET /v1/apps/designs/logs?limit=200", "", `"msg": "boom"`},
+		{"logs designs -f", "GET /v1/apps/designs/logs?follow=1&limit=200", "", "page.error  boom"},
+		{"logs detail designs", "POST /v1/apps/designs/logs/detail", `{"minutes":30}`, "Detailed logs are on until"},
+		{"logs detail designs --off", "POST /v1/apps/designs/logs/detail", `{"minutes":0}`, "Detailed logs are on until"},
+	} {
+		out, err := runCLI(t, client, append([]string{"app"}, strings.Fields(tc.args)...)...)
+		if err != nil || !strings.Contains(out, tc.out) {
+			t.Errorf("%s: %v\n%s", tc.args, err, out)
+		}
+		if got, want := s.take(), [][2]string{{tc.request, tc.body}}; !slices.Equal(got, want) {
+			t.Errorf("%s: sent %v, want %v", tc.args, got, want)
+		}
+	}
+}
+
 // TestAppCommandsRequests proves the request of each command of the trebi app group, and what each prints.
 func TestAppCommandsRequests(t *testing.T) {
 	s := newAppServer(t)
@@ -441,16 +466,6 @@ func TestAppCommandsRequests(t *testing.T) {
 	out = sent(t, [2]string{"POST /v1/apps/designs/stop", ""}, "app", "stop", "designs", "--json")
 	if json.Unmarshal([]byte(out), &view) != nil || view.Name != "designs" {
 		t.Fatalf("app stop --json: %s", out)
-	}
-
-	// The log: each line is one row of the log.
-	hasText(t, sent(t, [2]string{"GET /v1/apps/designs/logs?lines=5", ""}, "app", "logs", "designs", "--lines", "5"), `"line":"one"`, `"line":"two"`)
-	out = sent(t, [2]string{"GET /v1/apps/designs/logs?lines=200", ""}, "app", "logs", "designs", "--json")
-	var lines struct {
-		Lines []string `json:"lines"`
-	}
-	if json.Unmarshal([]byte(out), &lines) != nil || len(lines.Lines) != 2 {
-		t.Fatalf("app logs --json: %s", out)
 	}
 
 	// The data folder: a folder lists its entries, and a file is written.
@@ -1064,7 +1079,16 @@ func newAppServer(t *testing.T) *appServer {
 		case strings.HasPrefix(r.URL.Path, "/v1/apps/"):
 			switch {
 			case strings.HasSuffix(r.URL.Path, "/logs"):
-				answer(map[string]any{"lines": []string{`{"t":"2026-12-19T10:00:00Z","stream":"stdout","line":"one"}`, `{"t":"2026-12-19T10:00:01Z","stream":"stderr","line":"two"}`}})
+				line := apps.LogLine{TS: view.UpdatedAt, Level: apps.LogError, Source: apps.SourcePage, Event: "page.error", Msg: "boom", Trace: "tr_0123456789abcdef"}
+				if r.URL.Query().Get("follow") != "" {
+					b, _ := json.Marshal(line)
+					h.Set("Content-Type", "text/event-stream")
+					fmt.Fprintf(w, ": ping\n\nevent: log\ndata: %s\n\n", b)
+					return
+				}
+				answer(map[string]any{"items": []apps.LogLine{line}})
+			case strings.HasSuffix(r.URL.Path, "/logs/detail"):
+				answer(map[string]any{"detail_until": view.UpdatedAt})
 			case strings.HasSuffix(r.URL.Path, "/data"):
 				if p := r.URL.Query().Get("path"); p == "" || strings.HasSuffix(p, "/") {
 					answer(map[string]any{"items": []apps.DataEntry{{Path: "app.db", SizeBytes: 6, ModifiedAt: view.UpdatedAt}}})

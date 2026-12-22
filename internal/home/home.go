@@ -196,6 +196,12 @@ func AppTmpDir(id string) string { return filepath.Join(AppDir(id), "tmp") }
 // AppLogPath is the stream log of the service of one app.
 func AppLogPath(id string) string { return filepath.Join(AppDir(id), "logs", "service.jsonl") }
 
+// AppTrebiLogPath is the log of what Trebi does for one app.
+func AppTrebiLogPath(id string) string { return filepath.Join(AppDir(id), "logs", "trebi.jsonl") }
+
+// AppPageLogPath is the log of the pages of one app.
+func AppPageLogPath(id string) string { return filepath.Join(AppDir(id), "logs", "page.jsonl") }
+
 // AppProcessPath records the process group of the last started service of one app.
 func AppProcessPath(id string) string { return filepath.Join(AppDir(id), "process.json") }
 
