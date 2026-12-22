@@ -42,7 +42,7 @@ case "$*" in
 "lock --check") step=lock ;;
 "sync --frozen") step=sync ;;
 "run --frozen ruff format --check") step=format ;;
-"run --frozen ruff check") step=lint ;;
+"run --frozen ruff check --extend-select T20") step=lint ;;
 "run --frozen ty check") step=types ;;
 "run --frozen pytest -q") step=tests ;;
 *) step="" ;;

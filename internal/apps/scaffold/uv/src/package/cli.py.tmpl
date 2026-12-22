@@ -22,10 +22,10 @@ class ItemsCli:
         """Add one item."""
         item = self.records.add("item", {"name": name})
         if as_json:
-            print(json.dumps(item))
+            typer.echo(json.dumps(item))
             return
         Activity(sys.stdout).note(f"Added {item['title']}")
-        print(self._line(item))
+        typer.echo(self._line(item))
 
     def list(
         self,
@@ -34,10 +34,10 @@ class ItemsCli:
         """List the items, the oldest first."""
         items = self.records.list("item", {"sort": ["created_at"]})["items"]
         if as_json:
-            print(json.dumps(items))
+            typer.echo(json.dumps(items))
             return
         for item in items:
-            print(self._line(item))
+            typer.echo(self._line(item))
 
     def _line(self, item: dict[str, Any]) -> str:
         return f"{item['created_at']}  {item['id']}  {item['title']}"

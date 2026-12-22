@@ -1,4 +1,5 @@
 // The tool of the app: add and list the items.
+import process from "node:process";
 import { parseArgs } from "node:util";
 import { JsonLog, openRecords, type RecordItem, type Records } from "@trebi/app";
 
@@ -6,7 +7,7 @@ import { JsonLog, openRecords, type RecordItem, type Records } from "@trebi/app"
 export class ItemsCli {
   constructor(
     private readonly records: Records,
-    private readonly print: (line: string) => void = (line) => console.log(line),
+    private readonly print: (line: string) => void = (line) => process.stdout.write(line + "\n"),
   ) {}
 
   run(args: string[]): void {

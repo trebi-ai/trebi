@@ -1,12 +1,11 @@
 import io
 import json
-import logging
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from trebi_app import Activity, Database, LogSetup, Migrator, Settings, Viewer, viewer
+from trebi_app import Activity, Database, Migrator, Settings, Viewer, viewer
 
 
 def test_settings_reads_each_name() -> None:
@@ -42,19 +41,6 @@ def test_migrator_applies_once_and_rolls_back(tmp_path: Path) -> None:
         migrator.apply()
     rows = conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
     assert [row["name"] for row in rows] == ["a", "b", "schema_migrations"]
-
-
-def test_log_writes_json_lines() -> None:
-    out = io.StringIO()
-    root = logging.getLogger()
-    handlers, level = root.handlers, root.level
-    try:
-        LogSetup(out).install()
-        logging.getLogger("shop").info("hello")
-    finally:
-        root.handlers, root.level = handlers, level
-    record = json.loads(out.getvalue())
-    assert (record["level"], record["logger"], record["message"]) == ("INFO", "shop", "hello")
 
 
 def test_activity_cuts_at_200_characters() -> None:

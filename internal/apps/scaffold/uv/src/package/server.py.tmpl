@@ -11,10 +11,11 @@ from fastapi.routing import APIRouter
 from starlette.status import HTTP_201_CREATED, HTTP_400_BAD_REQUEST
 from trebi_app import (
     Activity,
-    LogSetup,
+    Log,
     Records,
     RecordsError,
     Settings,
+    TraceMiddleware,
     open_records,
     operations_doc,
 )
@@ -63,6 +64,7 @@ def build_api(records: Records, settings: Settings) -> FastAPI:
         return operations_doc(api.openapi())
 
     api = FastAPI()
+    api.add_middleware(TraceMiddleware)
     api.include_router(router, prefix=settings.base.rstrip("/"))
     return api
 
@@ -73,7 +75,7 @@ def main() -> None:
     A stop of Trebi waits 5 s, so the service ends its open streams after 2 s.
     """
     settings = Settings.from_env(os.environ)
-    LogSetup().install()
+    Log.get()
     uvicorn.run(
         build_api(open_records(), settings),
         host="127.0.0.1",

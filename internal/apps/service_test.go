@@ -302,7 +302,7 @@ func TestStageCheckRefuses(t *testing.T) {
 	}
 	// The check stops at lint. The save ends before its install.
 	want := [][]string{{"sync", "--frozen", "--python", "3.12"}, {"lock", "--check"}, {"sync", "--frozen"},
-		{"run", "--frozen", "ruff", "format", "--check"}, {"run", "--frozen", "ruff", "check"}}
+		{"run", "--frozen", "ruff", "format", "--check"}, {"run", "--frozen", "ruff", "check", "--extend-select", "T20"}}
 	if got := argv(s.uv.calls(t)); !sameArgv(got, want) {
 		t.Fatalf("the calls of uv are %v, want %v", got, want)
 	}
@@ -439,10 +439,10 @@ func TestStageCheckStaleAfterCheck(t *testing.T) {
 		done <- err
 	}()
 	defer s.uv.release() // lets the held call end, when the test fails before it
-	waittest.Until(t, "the lint step of the second save", func() bool { return s.uvCalls(t, "run", "--frozen", "ruff", "check") == 2 })
+	waittest.Until(t, "the lint step of the second save", func() bool { return s.uvCalls(t, "run", "--frozen", "ruff", "check", "--extend-select", "T20") == 2 })
 	calls := s.uv.calls(t)
 	held := calls[len(calls)-1]
-	if !slices.Equal(held.args, []string{"run", "--frozen", "ruff", "check"}) {
+	if !slices.Equal(held.args, []string{"run", "--frozen", "ruff", "check", "--extend-select", "T20"}) {
 		t.Fatalf("the last call of uv is %v, want the held lint step", held.args)
 	}
 	if _, err = saveApp(s, "ws1", "run-1", "designs", withFile(checkFiles(), "web/index.html", "<p>third</p>")); err != nil {
