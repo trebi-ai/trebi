@@ -3,7 +3,7 @@ name: trebi-apps
 description: >
   Build, change, check and save a Trebi app (an artifact of kind app with a page, a tool, or a service).
   Use when you make a new app, change an app, add a tool or a service to an app, or fix a failed app check.
-  Triggers: "make an app", "build an app", "change the app", "app check failed", "trebi app new".
+  Triggers: "make an app", "build an app", "change the app", "app check failed", "trebi app new", "app page", "app view", "render check failed".
 ---
 
 # Trebi apps
@@ -99,7 +99,7 @@ Read settings only through the `Settings` class of the Trebi package, one time, 
 
 ## 15. Service
 
-Bind to `127.0.0.1` and the port in `PORT`. Serve each route under `TREBI_APP_BASE`. Trebi sends the full path `/apps/<name>/…` to the service and adds `X-Forwarded-Prefix`. Answer `GET` on `TREBI_APP_BASE` plus `healthz` with 200. This is the manifest `health`; its default is `/healthz`. Use relative links in each page and each answer. A service route wins over a page file with the same path. Thus do not give a service route the path of a file in `web/`. Change data only in a `POST`, `PUT`, `PATCH`, or `DELETE` route, never in a `GET` route. Trebi refuses a change and a WebSocket from a page of another address. A page that opens a WebSocket or an EventSource closes it when the page is hidden (`visibilitychange`) and opens it again when the page shows, with a backoff. An open connection keeps the service awake. A stop, a new version, or a crash closes each connection (WebSocket code 1012), so the page must open it again. End each open stream when the service stops. Stop cleanly on SIGTERM.
+Bind to `127.0.0.1` and the port in `PORT`. Serve each route under `TREBI_APP_BASE`. Trebi sends the full path `/apps/<name>/…` to the service and adds `X-Forwarded-Prefix`. Answer `GET` on `TREBI_APP_BASE` plus `healthz` with 200. This is the manifest `health`; its default is `/healthz`. A service route wins over a page file with the same path. Thus do not give a service route the path of a file in `web/`. Change data only in a `POST`, `PUT`, `PATCH`, or `DELETE` route, never in a `GET` route. Trebi refuses a change and a WebSocket from a page of another address. A page that opens a WebSocket or an EventSource closes it when the page is hidden (`visibilitychange`) and opens it again when the page shows, with a backoff. An open connection keeps the service awake. A stop, a new version, or a crash closes each connection (WebSocket code 1012), so the page must open it again. End each open stream when the service stops. Stop cleanly on SIGTERM.
 
 Do not keep a clock in the service. Put each repeated task in `schedules` of the manifest, so that the service can sleep. Each entry has `name`, `when`, one of `tool` (a tool of the app) and `call` (a path under `routes`; Trebi sends `POST`), and an optional `timezone`. The forms of `when` are `each day at HH:MM`, `each monday, thursday at HH:MM`, `each weekday at HH:MM`, `each month on day N at HH:MM`, `each N minutes` (5 or more), `each N hours`, and a 5-field cron. A run has a limit of 10 minutes for a tool and 5 minutes for a call. Test one with `trebi app schedule run <app> <name>`.
 
@@ -117,30 +117,42 @@ Make each tool command thin: parse the arguments, call the store or a service cl
 
 Declare each route of a service with the route helper of the Trebi package (`Router` in Deno, `operation` in Python). Give each route an id, a title, a description, and an input schema in plain words, because the AI chooses by them. Set `effect` when the method does not say it. Mark a route that is not for the AI with `hidden` and a reason. Run `trebi app spec <dir>` after each route change. Give each tool an `input` and an `effect` in `trebi.json`.
 
-## 19. Tests
+## 19. Pages
+
+- Kit first. Use this order: declared `views` with no page; then the elements of `catalog.md` in your own page (`/_t/app@1/index.js`); then a custom view. Write a custom view only for a screen that no view type and no element can show.
+- A records app has no build step. Write plain HTML and plain ES modules (`<script type="module">`). Do not use a bundler, `deno bundle`, `npm`, or a CDN for a page of a records app. A service app may bundle its own TypeScript, but its page loads the kit from `/_t/`.
+- Use no CSS framework and no component library (no Tailwind, Bootstrap, Bulma, Web Awesome, Ionic, shadcn). The kit gives the layout, the forms, and the lists.
+- Use only the theme tokens of Trebi (`var(--t-…)`) for colors, borders, and fonts, such as `var(--t-foreground)`, `var(--t-background)`, `var(--t-border)`, and `var(--t-font-sans)`. Do not write a fixed color (`#hex`, `rgb()`, `hsl()`, `oklch()`, or a color name). The check refuses a fixed color. A page with no kit element loads `/_t/elements@1/trebi.js` to get the tokens.
+- Use `react@1` only in a custom view that needs it, such as a large interactive editor. A view type or a kit element is always the better choice.
+- A custom view is a web component named `<app>-<view>`. It gets the properties `records` (the records of the app; `records.client(type)` reads and writes one type) and `view` (its view). It reads and writes only through `records`.
+- Make each control at least 44 × 44 px on a phone. Do not set a fixed width above 360 px. Do not make a page that scrolls sideways; a wide `t-table` uses `layout="auto"`.
+- Use relative links in each page and each answer.
+- Run `trebi app check` with `--fix` (section 22). Its `render` step opens the page at 390, 820, and 1280 px. Fix each line of that step. Look at the screenshots in the `--shots` folder before the save.
+
+## 20. Tests
 
 Write a test for each store method and for each tool command. For a service, also write a test for each route. Tests use a temporary database, never the data folder. Tests do not read the files of `web/`.
 
-## 20. Skill of the app
+## 21. Skill of the app
 
 Keep `skill/SKILL.md` correct. Its front matter `name` is the app name. It tells agents what the app does, its runtime, each tool command with an example, and how to change the app. When you change a tool or a behavior, change `skill/SKILL.md` in the same version. To change the name of an app, run `trebi app rename <app> <new-name>`. Trebi changes the `name` line of `skill/SKILL.md`. Do not make a new app to change a name. Do not copy a data folder.
 
-## 21. Check before the save
+## 22. Check before the save
 
-Run `trebi app check --fix <dir>` before a save. It formats the code, fixes the lint faults that it can, builds the page of a Deno app, and runs the check. Each save of an app also runs the check: the bundle rules, the lock, the format, the lint, the types, the tests, the health of a service, and the render step, which opens each page at phone, tablet, and computer sizes. A failed step refuses the save and shows the output of that step. Do not run `trebi app check <dir>` without `--fix` before a save: it only does the work of the save two times.
+Run `trebi app check --fix <dir>` before a save. It formats the code, fixes the lint faults that it can, builds the page of a Deno app, and runs the check. Each save of an app also runs the check: the bundle rules, the lock, the format, the lint, the types, the tests, the health of a service, and the render step (section 19). A failed step refuses the save and shows the output of that step. Do not run `trebi app check <dir>` without `--fix` before a save: it only does the work of the save two times.
 
-## 22. Save
+## 23. Save
 
 Save the whole folder as one version: `trebi artifact put <name> --dir <dir> --mode replace --note "<what changed>"`. `--mode replace` makes the new version equal to the folder, so a file that you deleted goes. One request makes one version. Write the note in plain words for a person. Put all changes in one save. Do not save one file at a time: each save runs the check. Save a picture or another binary file with the folder, never as base64 text in a tool call. Do not send files to the address of Trebi with curl.
 
-## 23. When a check fails
+## 24. When a check fails
 
 Read the output of the failed step. Fix the cause, not the check. Fix the cause and save again.
 
-## 24. Activity
+## 25. Activity
 
 When a tool or a service does a thing that a person cares about, write one JSON line to standard output with the Trebi package: `{"activity": "<text>"}`. Write the text in plain words for a person. Use at most 200 characters. Trebi shows these lines in the activity of the app. Do not print an activity line for each request.
 
-## 25. Logs
+## 26. Logs
 
 Use `log` from `trebi-app`: `new JsonLog()` in Deno, `Log.get()` in Python. Call `log.debug`, `log.info`, `log.warn`, or `log.error` with an event name and the fields. Do not use `print` or `console.*`: the check refuses them. The runtime logs each request and each error that nothing catches, so do not log them again. In Deno, `AppServer` does this. In Python, the service calls `Log.get()` at start and adds `TraceMiddleware` with `add_middleware`. Log one line at each decision of the app and at each failure of an outside call. Name events `noun.verb`, for example `order.send`. Put ids, counts, and times in the fields. Never log record content, personal fields, or secrets. Use `debug` for detail that helps only while you look for a fault. Read the log with `trebi app logs <app> --level warn`, then `trebi app logs <app> --trace <id>`.

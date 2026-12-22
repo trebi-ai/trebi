@@ -490,6 +490,8 @@ func TestBundleStep(t *testing.T) {
 		{name: "error-on-warning false", files: with(mapFS(designsFiles()), "pyproject.toml", project+"\n[tool.ty.terminal]\nerror-on-warning = false\n"),
 			want: "pyproject.toml: [tool.ty.terminal] error-on-warning must not be false"},
 		{name: "error-on-warning true", files: with(mapFS(checkFiles()), "pyproject.toml", project+"\n[tool.ty.terminal]\nerror-on-warning = true\n")},
+		{name: "a fixed color", files: with(mapFS(checkFiles()), "web/index.html", "<style>\nbody { color: #fff }\n</style>\n"),
+			want: `web/index.html:2: a fixed color "#fff"; use a var(--t-…) token`},
 		{name: "a pyproject that does not parse", files: with(mapFS(designsFiles()), "pyproject.toml", "[project\n"), want: "pyproject.toml: is not valid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -520,6 +522,41 @@ func TestBundleStep(t *testing.T) {
 	page, _ := ParseManifest([]byte(pageManifest))
 	if r := c.bundleStep(mapFS(pageFiles()), "notes", page); r.Status != CheckPass {
 		t.Fatalf("a page: %+v", r)
+	}
+}
+
+// TestColorLines proves which styles hold a fixed color, and the line of each.
+func TestColorLines(t *testing.T) {
+	t.Parallel()
+	m := Manifest{Entry: "web/index.html", Data: DataSpec{Serve: []string{"files/"}}}
+	line := func(file string, n int, text string) string {
+		return fmt.Sprintf("web/%s:%d: a fixed color %q; use a var(--t-…) token", file, n, text)
+	}
+	for _, tc := range []struct {
+		name, file, body string
+		want             []string
+	}{
+		{"hex", "a.css", "p {\n  color: #fff;\n}", []string{line("a.css", 2, "#fff")}},
+		{"a function", "a.css", "p { background: rgb(0 0 0) }", []string{line("a.css", 1, "rgb(0 0 0)")}},
+		{"a name", "a.css", "a:hover { color: red !important }", []string{line("a.css", 1, "red")}},
+		{"a custom property", "a.css", ":root { --bg: oklch(1 0 90) }", []string{line("a.css", 1, "oklch(1 0 90)")}},
+		{"a mix", "a.css", "p { border: 1px solid color-mix(in oklch, White 50%, var(--t-border)) }", []string{line("a.css", 1, "White")}},
+		{"a fallback", "a.css", "p { border-color: var(--t-border, #333); color: var(--t-foreground, rgb(1 2 3)) }", nil},
+		{"the fallback of another variable", "a.css", "p { color: var(--mine, #333) }", []string{line("a.css", 1, "#333")}},
+		{"keywords", "a.css", "p { color: currentColor; background: transparent; fill: inherit; white-space: nowrap; color: var(--t-red) }", nil},
+		{"no value", "a.css", "#add, #bad:hover { margin: 0 } /* color: #000 */\n@media (max-width: 1px) { p::after { content: \"#fff red\"; background: url(#add) } }", nil},
+		{"a style block and an attribute", "a.html", "<p>\n<style>\np { color: hsl(0 0% 0%) }\n</style>\n<p style=\"color:#000\">", []string{line("a.html", 3, "hsl(0 0% 0%)"), line("a.html", 5, "#000")}},
+		{"a script and text", "a.html", "<script>const c = \"color: #fff\";</script><p>color: red</p>", nil},
+		{"a React build", "__build/app.css", "p { color: #fff }", nil},
+		{"served data", "files/a.css", "p { color: #fff }", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fsys := mapFS(map[string]string{"web/" + tc.file: tc.body, "src/a.css": "p { color: #fff }"})
+			if got := colorLines(fsys, "", m); !slices.Equal(got, tc.want) {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

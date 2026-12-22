@@ -54,6 +54,16 @@ The `views` list of `trebi.json` names the screens of an app. With `views` and n
 
 A custom view needs a `.js` file under `web/` that defines the element. The tag has a `-` and does not start with `t-`. With no `entry`, the app address serves only the files under `web/`. A save checks each view against the record types, and each kit element in the pages of the app. The file `catalog.md` of the skill `trebi-apps` lists all elements and keys.
 
+## How an app looks
+
+A page has one of three forms. With `views` only, Trebi makes the page. A page of your own uses the elements of the app kit. A custom view draws the one screen that no view type and no element can show. Use the first form that does the work.
+
+The app shell of the kit fits a phone, a tablet, and a computer screen. On a phone, the views are in a bar at the bottom. On a wider screen, they are at the side, and an open record can show next to the list. The car care app has the views **History**, **Cars**, **Schedule**, **Status**, and **Spend** from the table above, with no page file.
+
+The colors of an app come from the theme of Trebi, so each app follows the dark and the light theme. A style of a page uses the theme colors, such as `var(--t-foreground)`. A save refuses a fixed color in a style and gives the file and the line.
+
+A save also opens the app at three screen sizes, as "Check an app before its save" tells. The skill `trebi-apps` has the rules of a page.
+
 ## Read and write records
 
 A person and the assistant use the records of an app with no tool of the app. A run can use them in an app that its agent uses.
@@ -100,7 +110,7 @@ trebi app check ./designs --shots ./shots
 trebi app check ./designs --no-render
 ```
 
-After a save, read the screenshots and the warnings of a version:
+Trebi keeps the screenshots with the version, and the Apps page shows them. After a save, read the screenshots and the warnings of a version:
 
 ```bash
 trebi app shots designs
