@@ -799,7 +799,8 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	srv.BindArtifacts(cp.Artifacts)
 	srv.BindApps(cp.Apps)
 	// A nil renderer is safe: it then draws no PNG.
-	cp.Apps.WithIcons(apps.NewIcons(apps.DefaultDesignKit(), srv.Charts()))
+	icons := apps.NewIcons(apps.DefaultDesignKit(), srv.Charts())
+	cp.Apps.WithIcons(icons)
 	srv.BindAppSupervisor(cp.AppSupervisor)
 	srv.BindAppApprovals(cp.AppApprovals)
 	srv.BindShares(cp.Shares.WithRuntime(lib))
@@ -865,7 +866,7 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	// program of another version than the server warns before its JSON, and Tailnet reads past
 	// that line.
 	search := os.Getenv("PATH") + string(os.PathListSeparator) + tailscaleAppDir
-	apl := apps.NewListener(cp.Apps, cp.Artifacts, apps.ListenerOptions{Elements: lib, Records: cp.AppRecords, Tailnet: apps.NewTailnet(search),
+	apl := apps.NewListener(cp.Apps, cp.Artifacts, apps.ListenerOptions{Elements: lib, Icons: icons, Records: cp.AppRecords, Tailnet: apps.NewTailnet(search),
 		UIOrigins: slices.Concat(apps.UIOrigins(bind.Scheme, addr), bind.Cfg.Apps.UIOriginList()), Approvals: cp.AppApprovals})
 	// The listener answers writes of apps.network, also when its bind failed.
 	srv.BindAppsListener(apl)

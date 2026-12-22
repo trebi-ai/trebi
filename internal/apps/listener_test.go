@@ -48,7 +48,7 @@ func TestListenerServesEntry(t *testing.T) {
 	l, _, _ := newListener(t, ListenerOptions{})
 	files := listenerFiles()
 	for path, want := range map[string]struct{ body, mime string }{
-		"/apps/designs/":       {files["web/index.html"], "text/html; charset=utf-8"},
+		"/apps/designs/":       {pageWithLook(t, l, files["web/index.html"]), "text/html; charset=utf-8"},
 		"/apps/designs/app.js": {files["web/app.js"], "text/javascript"},
 	} {
 		w := serve(l, http.MethodGet, path, nil)
@@ -60,12 +60,13 @@ func TestListenerServesEntry(t *testing.T) {
 		if !strings.HasPrefix(csp, pageCSPHead) || !strings.Contains(csp, "frame-ancestors 'self';") {
 			t.Errorf("GET %s: CSP %q", path, csp)
 		}
-		if h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Cache-Control") != "no-cache" || h.Get("ETag") != etag(w.Body.String()) {
+		if h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Cache-Control") != "no-cache" || h.Get("ETag") == "" {
 			t.Errorf("GET %s: headers %v", path, h)
 		}
 	}
 
-	w := serve(l, http.MethodGet, "/apps/designs/", http.Header{"If-None-Match": {etag(files["web/index.html"])}})
+	tag := serve(l, http.MethodGet, "/apps/designs/", nil).Header().Get("ETag")
+	w := serve(l, http.MethodGet, "/apps/designs/", http.Header{"If-None-Match": {tag}})
 	if w.Code != http.StatusNotModified || w.Body.Len() != 0 {
 		t.Errorf("a known ETag: %d %q", w.Code, w.Body.String())
 	}
@@ -144,7 +145,7 @@ func TestListenerNewestVersion(t *testing.T) {
 	if err != nil || v.N != 2 {
 		t.Fatalf("the second version: %+v %v", v, err)
 	}
-	if w := serve(l, http.MethodGet, "/apps/designs/", nil); w.Code != http.StatusOK || w.Body.String() != second {
+	if w := serve(l, http.MethodGet, "/apps/designs/", nil); w.Code != http.StatusOK || w.Body.String() != pageWithLook(t, l, second) {
 		t.Fatalf("the page of version 2: %d %q", w.Code, w.Body.String())
 	}
 }
@@ -1211,6 +1212,128 @@ func TestListenerBridgeRoute(t *testing.T) {
 
 // listenerFiles is the bundle of the app designs: a page in web/, and the
 // Python part that its service needs.
+// TestListenerDesignFiles serves the files of the look, with and with no renderer. A save draws the icons.
+func TestListenerDesignFiles(t *testing.T) {
+	types := map[string]string{
+		"icon.svg": "image/svg+xml", "icon-32.png": "image/png", "apple-touch-icon.png": "image/png", "icon-192.png": "image/png",
+		"icon-512.png": "image/png", "icon-maskable-512.png": "image/png", "manifest.webmanifest": "application/manifest+json",
+		"design.css": "text/css; charset=utf-8",
+	}
+	for name, icons := range map[string]*Icons{"renderer": NewIcons(DefaultDesignKit(), &fakeRaster{}), "no renderer": nil} {
+		t.Run(name, func(t *testing.T) {
+			l, s, _ := newListener(t, ListenerOptions{Icons: icons})
+			s.apps.WithIcons(icons)
+			files := networkFilesOf("garden")
+			files["trebi.json"] = strings.Replace(files["trebi.json"], `"access":`, `"design":{"color":"green","icon":"leaf"},"access":`, 1)
+			v, err := saveApp(s, "ws1", "run-1", "garden", files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, err := s.apps.Get(context.Background(), v.ArtifactID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, _, err := s.apps.Design(context.Background(), a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if icons != nil {
+				if got := filesUnder(t, home.AppDesignDir(v.ArtifactID, d.Hash)); len(got) != 6 {
+					t.Errorf("the save drew %v", got)
+				}
+			}
+			tags := map[string]bool{}
+			for file, mime := range types {
+				path := "/apps/garden/_trebi/" + file
+				w := serve(l, http.MethodGet, path, nil)
+				if icons == nil && mime == "image/png" {
+					if w.Code != http.StatusNotFound {
+						t.Errorf("GET %s with no renderer: %d", path, w.Code)
+					}
+					continue
+				}
+				h := w.Header()
+				if w.Code != http.StatusOK || h.Get("Content-Type") != mime || h.Get("X-Content-Type-Options") != "nosniff" ||
+					h.Get("Cache-Control") != "no-cache" || w.Body.Len() == 0 {
+					t.Errorf("GET %s: %d %v", path, w.Code, h)
+				}
+				if mime == "image/svg+xml" && h.Get("Content-Security-Policy") != "default-src 'none'; style-src 'unsafe-inline'" {
+					t.Errorf("GET %s: CSP %q", path, h.Get("Content-Security-Policy"))
+				}
+				tags[h.Get("ETag")] = true
+				if w := serve(l, http.MethodGet, path, http.Header{"If-None-Match": {h.Get("ETag")}}); w.Code != http.StatusNotModified {
+					t.Errorf("GET %s with its ETag: %d", path, w.Code)
+				}
+			}
+			if len(tags) != 1 || tags[""] {
+				t.Errorf("the ETags %v", tags)
+			}
+			if w := serve(l, http.MethodGet, "/apps/garden/_trebi/other", nil); w.Code != http.StatusNotFound {
+				t.Errorf("an unknown file: %d", w.Code)
+			}
+		})
+	}
+}
+
+// TestListenerPageFollowsDesign serves the entry with the tags, and a change of the look changes its ETag.
+func TestListenerPageFollowsDesign(t *testing.T) {
+	l, s, a := newListener(t, ListenerOptions{})
+	first := serve(l, http.MethodGet, "/apps/designs/", nil)
+	if body := first.Body.String(); !strings.HasPrefix(body, `<!doctype html><link rel="icon" href="_trebi/icon.svg"`) || !strings.HasSuffix(body, "<h1>Designs</h1>") {
+		t.Fatalf("the entry: %q", body)
+	}
+	blue := "blue"
+	if _, err := s.apps.SetDesign(context.Background(), a.ArtifactID, DesignPatch{Color: &blue}, artifacts.OriginUser); err != nil {
+		t.Fatal(err)
+	}
+	w := serve(l, http.MethodGet, "/apps/designs/", http.Header{"If-None-Match": {first.Header().Get("ETag")}})
+	if w.Code != http.StatusOK || w.Header().Get("ETag") == first.Header().Get("ETag") {
+		t.Fatalf("after the change: %d %q", w.Code, w.Header().Get("ETag"))
+	}
+}
+
+func TestListenerDesignOnNetwork(t *testing.T) {
+	l, s, _ := newListener(t, ListenerOptions{})
+	saveNetworkApp(t, s)
+	for name, want := range map[string]int{"gallery": http.StatusOK, "designs": http.StatusNotFound} {
+		if w := serve(l, http.MethodGet, tailnetMark+name+"/_trebi/design.css", nil); w.Code != want {
+			t.Errorf("%s from the network: %d, want %d", name, w.Code, want)
+		}
+	}
+}
+
+func TestInjectDesignHead(t *testing.T) {
+	d := Design{ShortName: `A&"B`, Theme: ThemeDark, Light: Colors{Primary: "#112233"}}
+	const (
+		icons = `<link rel="icon" href="_trebi/icon.svg" type="image/svg+xml"><link rel="icon" href="_trebi/icon-32.png" sizes="32x32">`
+		apple = `<link rel="apple-touch-icon" href="_trebi/apple-touch-icon.png">`
+		web   = `<link rel="manifest" href="_trebi/manifest.webmanifest">`
+		rest  = `<meta name="theme-color" content="#112233"><meta name="apple-mobile-web-app-title" content="A&amp;&#34;B">` +
+			`<link rel="stylesheet" href="_trebi/design.css">`
+		all = icons + apple + web + rest
+	)
+	// ^ marks the place of the tags.
+	cases := []struct{ name, page, want string }{
+		{"head", `<!doctype html><html lang="en"><head></head></html>`, `<!doctype html><html data-theme="dark" lang="en"><head>` + all + `</head></html>`},
+		{"upper case with attributes", `<HEAD data-x=">">x`, `<HEAD data-x=">">` + all + `x`},
+		{"a header element first", `<header></header><head></head>`, `<header></header><head>` + all + `</head>`},
+		{"a comment with the text", `<!-- <head> --><head></head>`, `<!-- <head> --><head>` + all + `</head>`},
+		{"no head", `<!doctype html><p>x`, `<!doctype html>` + all + `<p>x`},
+		{"a fragment", `<p>x`, all + `<p>x`},
+		{"a theme of the page", `<html data-theme="light"><head>`, `<html data-theme="light"><head>` + all},
+		{"own links", `<head><link rel="shortcut icon" href="a"><link rel="manifest" href="b">`,
+			`<head>` + apple + rest + `<link rel="shortcut icon" href="a"><link rel="manifest" href="b">`},
+	}
+	for _, c := range cases {
+		if got := string(injectDesignHead([]byte(c.page), d, "")); got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
+		}
+	}
+	if got := string(injectDesignHead(nil, d, "../")); !strings.Contains(got, `href="../_trebi/design.css"`) {
+		t.Errorf("a page in a folder: %s", got)
+	}
+}
+
 func listenerFiles() map[string]string {
 	return map[string]string{
 		"trebi.json":              listenerManifest,
@@ -1565,6 +1688,20 @@ func TestRecordsRouteNoService(t *testing.T) {
 	if acquired, _ := back.counts(); acquired != 0 {
 		t.Fatal("a records app has no service to start")
 	}
+}
+
+// pageWithLook is the page body as the app designs serves it.
+func pageWithLook(t *testing.T, l *Listener, body string) string {
+	t.Helper()
+	a, err := l.apps.ByName(context.Background(), "designs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := l.apps.Design(context.Background(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(injectDesignHead([]byte(body), d, ""))
 }
 
 // recordsCall sends one request of the records API to l.

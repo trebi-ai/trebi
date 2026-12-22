@@ -65,7 +65,7 @@ func (i *Icons) File(ctx context.Context, artifactID string, d Design, g Glyph, 
 			return nil, chart.ErrUnavailable
 		}
 		if out, err = i.raster.RasterSVG(ctx, out, float32(size)/tileSize); err != nil {
-			return nil, fmt.Errorf("apps: draw %s: %w", f, err)
+			return nil, fmt.Errorf("apps: draw %s: %w: %w", f, chart.ErrUnavailable, err)
 		}
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
