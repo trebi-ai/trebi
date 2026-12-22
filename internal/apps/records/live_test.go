@@ -19,7 +19,7 @@ type liveRig struct {
 
 func (r liveRig) subscribe(after int64, types ...string) *Sub {
 	r.t.Helper()
-	s, err := r.h.Subscribe(context.Background(), r.at.ArtifactID, r.at.Path, after, types, false)
+	s, err := r.h.Subscribe(context.Background(), r.at, after, types, false)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestHubTypesFilter(t *testing.T) {
 func TestHubCloseApp(t *testing.T) {
 	r := newLiveRig(t, time.Hour)
 	owner := r.subscribe(-1)
-	viewer, err := r.h.Subscribe(context.Background(), r.at.ArtifactID, r.at.Path, -1, nil, true)
+	viewer, err := r.h.Subscribe(context.Background(), r.at, -1, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestHubTooManySockets(t *testing.T) {
 	for range maxSockets {
 		r.subscribe(-1)
 	}
-	if _, err := r.h.Subscribe(context.Background(), r.at.ArtifactID, r.at.Path, -1, nil, false); !errors.Is(err, ErrTooManySockets) {
+	if _, err := r.h.Subscribe(context.Background(), r.at, -1, nil, false); !errors.Is(err, ErrTooManySockets) {
 		t.Fatal(err)
 	}
 }
@@ -167,7 +167,7 @@ func TestHubRunStops(t *testing.T) {
 	r := newRig(t)
 	h := NewHub(r.s.pool)
 	ctx, cancel := context.WithCancel(context.Background())
-	s, err := h.Subscribe(ctx, r.at.ArtifactID, r.at.Path, -1, nil, false)
+	s, err := h.Subscribe(ctx, r.at, -1, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

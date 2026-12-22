@@ -158,7 +158,7 @@ func (r *Reminders) Apply(ctx context.Context, a App, changes []Change) error {
 			if ch.Action != ChangeRemoved {
 				var err error
 				if t.Path == "" {
-					if t, err = r.apps.records.Target(ctx, a.ArtifactID); err != nil {
+					if t, err = r.target(ctx, a); err != nil {
 						return err
 					}
 				}
@@ -184,7 +184,7 @@ func (r *Reminders) Apply(ctx context.Context, a App, changes []Change) error {
 func (r *Reminders) Rebuild(ctx context.Context, a App) error {
 	seen := map[[2]string]bool{}
 	if len(a.Manifest.Reminders) > 0 {
-		t, err := r.apps.records.Target(ctx, a.ArtifactID)
+		t, err := r.target(ctx, a)
 		if err != nil {
 			return err
 		}
@@ -381,7 +381,7 @@ func (r *Reminders) fire(ctx context.Context, row reminderRow, now time.Time) (b
 		_, err := r.mark(ctx, row, reminderPending, reminderMissed)
 		return false, err
 	}
-	t, err := r.apps.records.Target(ctx, a.ArtifactID)
+	t, err := r.target(ctx, a)
 	if err != nil {
 		return false, err
 	}
@@ -392,7 +392,15 @@ func (r *Reminders) fire(ctx context.Context, row reminderRow, now time.Time) (b
 	if item == nil {
 		return false, r.drop(ctx, row.artifactID, row.reminder, row.recordID)
 	}
-	text, err := r.text(ctx, t, spec, *item)
+	persons, err := r.persons(ctx, a, t, spec, *item)
+	if err != nil {
+		return false, err
+	}
+	if len(persons) == 0 { // nobody who may read the record
+		_, err := r.mark(ctx, row, reminderPending, reminderSent)
+		return false, err
+	}
+	text, err := r.text(ctx, a, t, spec, *item, persons)
 	if err != nil {
 		return false, err
 	}
@@ -400,7 +408,7 @@ func (r *Reminders) fire(ctx context.Context, row reminderRow, now time.Time) (b
 	if err != nil || !claimed {
 		return false, err
 	}
-	x := Notice{To: []string{spec.To}, Title: cmp.Or(strings.TrimSpace(text), spec.Name), Link: "#/" + spec.Record + "/" + row.recordID,
+	x := Notice{To: []string{spec.To}, persons: persons, Title: cmp.Or(strings.TrimSpace(text), spec.Name), Link: "#/" + spec.Record + "/" + row.recordID,
 		Key: "reminder/" + spec.Name + "/" + row.recordID + "/" + row.target.In(r.location()).Format(time.DateOnly)}
 	if utf8.RuneCountInString(x.Title) > maxNoticeTitle/2 {
 		x.Body = x.Title // the title is cut
@@ -432,6 +440,46 @@ func (r *Reminders) mark(ctx context.Context, row reminderRow, from, to string) 
 	return n > 0, err
 }
 
+// target is Records.Target as Trebi reads it: each record.
+func (r *Reminders) target(ctx context.Context, a App) (records.Target, error) {
+	t, err := r.apps.records.Target(ctx, a.ArtifactID)
+	t.Reader.Admin = true
+	return t, err
+}
+
+// persons gives who gets the notice of a record. record_owner and field:<name> name a person of the record, and a record with none goes to the admins. A record of an each_person type goes to its owner and the admins only.
+func (r *Reminders) persons(ctx context.Context, a App, t records.Target, spec ReminderSpec, item core.RecordItem) ([]string, error) {
+	owner, err := r.apps.records.store.Owner(ctx, t, spec.Record, item.ID)
+	if err != nil {
+		return nil, err
+	}
+	_, people, err := r.apps.records.people(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	to := strings.TrimSpace(spec.To)
+	field, isField := strings.CutPrefix(to, fieldTarget)
+	if isField || strings.EqualFold(to, targetRecordOwner) {
+		named := owner
+		if isField {
+			named = ""
+			_ = json.Unmarshal(item.Fields[field], &named) // no value gives ""
+		}
+		to = targetAdmins
+		if p, ok := people.Lookup(named); ok {
+			to = p.Name
+		}
+	}
+	out, err := r.notifier.persons(ctx, a, notifyTargets([]string{to}))
+	if rt, _ := t.Spec.Type(spec.Record); err != nil || rt.Scope != records.ScopeEachPerson {
+		return out, err
+	}
+	return slices.DeleteFunc(out, func(name string) bool {
+		p, _ := people.Lookup(name)
+		return name != "" && !p.Admin() && name != owner
+	}), nil
+}
+
 // find gives the record of a reminder, or nil when it is gone or does not pass `when`.
 func (r *Reminders) find(ctx context.Context, t records.Target, spec ReminderSpec, id string) (*core.RecordItem, error) {
 	page, err := r.apps.records.store.List(ctx, t, spec.Record, records.Query{Where: append(spec.where(), records.Cond{Field: "id", Op: records.OpEq, Value: id}), Limit: 1})
@@ -441,8 +489,8 @@ func (r *Reminders) find(ctx context.Context, t records.Target, spec ReminderSpe
 	return &page.Items[0], nil
 }
 
-// text fills the template of a reminder with the values of a record.
-func (r *Reminders) text(ctx context.Context, t records.Target, spec ReminderSpec, item core.RecordItem) (string, error) {
+// text fills the template of a reminder with the values of a record. A linked record that one of persons may not read stays out.
+func (r *Reminders) text(ctx context.Context, a App, t records.Target, spec ReminderSpec, item core.RecordItem, persons []string) (string, error) {
 	var fail error
 	out := reminderTokenRE.ReplaceAllStringFunc(spec.Text, func(token string) string {
 		name, filter, _ := strings.Cut(token[1:len(token)-1], "|")
@@ -455,7 +503,7 @@ func (r *Reminders) text(ctx context.Context, t records.Target, spec ReminderSpe
 			if json.Unmarshal(raw, &id) != nil || id == "" {
 				return ""
 			}
-			other, err := r.apps.records.store.Get(ctx, t, f.To, id)
+			other, err := r.shared(ctx, a, t, f.To, id, persons)
 			if err != nil {
 				if !errors.Is(err, records.ErrNotFound) {
 					fail = err
@@ -472,6 +520,23 @@ func (r *Reminders) text(ctx context.Context, t records.Target, spec ReminderSpe
 		return r.words(f.Type, raw, filter == "date")
 	})
 	return out, fail
+}
+
+// shared gives a record that each of persons reads. Errors: those of Store.Get.
+func (r *Reminders) shared(ctx context.Context, a App, t records.Target, typ, id string, persons []string) (core.RecordItem, error) {
+	_, people, err := r.apps.records.people(ctx, a)
+	if err != nil {
+		return core.RecordItem{}, err
+	}
+	var item core.RecordItem
+	for _, name := range persons {
+		p, _ := people.Lookup(name)
+		t.Reader = records.Reader{Person: name, Admin: name == "" || p.Admin()} // "" is the Inbox of the admins
+		if item, err = r.apps.records.store.Get(ctx, t, typ, id); err != nil {
+			break
+		}
+	}
+	return item, err
 }
 
 // words gives a value of a record as a person reads it.
@@ -579,8 +644,11 @@ func (m Manifest) checkReminders() []core.FieldError { //nolint:gocyclo // one c
 		switch to := strings.TrimSpace(s.To); {
 		case to == "" || len(to) > maxTargetName:
 			add("to", "must have 1 to %d characters", maxTargetName)
-		case strings.EqualFold(to, targetRecordOwner), strings.HasPrefix(to, "field:"):
-			add("to", "%s needs the owner of a record; use owner, admins, members, everyone, or a person name", to)
+		case strings.HasPrefix(to, fieldTarget):
+			rt, ok := m.Records.Type(s.Record)
+			if f, _ := rt.Field(to[len(fieldTarget):]); ok && f.Type != records.FieldPerson {
+				add("to", "%q is not a person field of %s", to[len(fieldTarget):], s.Record)
+			}
 		}
 		switch {
 		case s.Before < 0 || s.After < 0:

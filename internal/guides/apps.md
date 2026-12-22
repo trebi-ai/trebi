@@ -101,6 +101,8 @@ trebi app records aggregate cars car --measure "sum(cost)" --group created_at:mo
 trebi app export cars car --format csv --out cars.csv
 ```
 
+A record type with `"scope": "each_person"` gives each record an owner. A person sees only the records that the person owns, and an admin sees all. A run must name the person with `--as <person>`, and only a person that its agent works for passes. Set `--set owner=<person>` to give a record to another person.
+
 The tool `app` of the assistant has the same actions: `records`, `record_list`, `record_get`, `record_add`, `record_change`, `record_remove`, `record_aggregate`, and `export`. Open pages of the app show each change at once.
 
 ## Files and photos

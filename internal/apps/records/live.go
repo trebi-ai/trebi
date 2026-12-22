@@ -43,6 +43,8 @@ type Sub struct {
 	artifactID string
 	types      []string // the record types that it asks for; none is all
 	network    bool     // a viewer of the private network
+	reader     Reader
+	scoped     []string // the each_person types
 	frames     chan core.LiveFrame
 	done       chan int
 }
@@ -91,8 +93,15 @@ func (h *Hub) Run(ctx context.Context) {
 	}
 }
 
-// Subscribe opens a socket on the records at path. Its first frame is hello. Then it gets the changes after after, or resync when they are gone. A negative after asks for no old change. network marks a viewer of the private network. Errors: ErrTooManySockets.
-func (h *Hub) Subscribe(ctx context.Context, artifactID, path string, after int64, types []string, network bool) (*Sub, error) {
+// Subscribe opens a socket on the records of t, for its reader. Its first frame is hello. Then it gets the changes after after, or resync when they are gone. A negative after asks for no old change. network marks a viewer of the private network. Errors: ErrTooManySockets.
+func (h *Hub) Subscribe(ctx context.Context, t Target, after int64, types []string, network bool) (*Sub, error) {
+	artifactID, path := t.ArtifactID, t.Path
+	var scoped []string
+	for _, rt := range t.Spec.Types() {
+		if rt.Scope == ScopeEachPerson {
+			scoped = append(scoped, rt.Name)
+		}
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if f := h.apps[artifactID]; f != nil {
@@ -110,7 +119,7 @@ func (h *Hub) Subscribe(ctx context.Context, artifactID, path string, after int6
 		db.SetMaxOpenConns(1)
 		f, opened = &appFeed{path: path, db: db, subs: map[*Sub]struct{}{}}, true
 	}
-	s, err := h.join(ctx, f, opened, after, &Sub{hub: h, artifactID: artifactID, types: types, network: network, done: make(chan int, 1)})
+	s, err := h.join(ctx, f, opened, after, &Sub{hub: h, artifactID: artifactID, types: types, network: network, reader: t.Reader, scoped: scoped, done: make(chan int, 1)})
 	switch {
 	case err == nil:
 		h.apps[artifactID] = f
@@ -169,10 +178,30 @@ func (s *Sub) Close() {
 	s.hub.end(s, 0)
 }
 
-// send queues one frame. It reports false when the socket does not keep up.
-func (s *Sub) send(fr core.LiveFrame) bool {
-	if fr.Type == core.LiveChange && len(s.types) > 0 && !slices.Contains(s.types, fr.Record) {
-		return true
+// change is a frame and the owner of its record.
+type change struct {
+	core.LiveFrame
+	owner string
+}
+
+// send queues one frame, when the reader of the socket sees its record. It reports false when the socket does not keep up.
+func (s *Sub) send(c change) bool {
+	fr := c.LiveFrame
+	if fr.Type == core.LiveChange {
+		if len(s.types) > 0 && !slices.Contains(s.types, fr.Record) {
+			return true
+		}
+		left, r := fr.Action == actionLeft, s.reader
+		switch {
+		case !slices.Contains(s.scoped, fr.Record):
+			if left {
+				return true
+			}
+		case r.Guest || (r.Admin && left) || (!r.Admin && (r.Person == "" || r.Person != c.owner)):
+			return true
+		case left:
+			fr.Action = "removed"
+		}
 	}
 	select {
 	case s.frames <- fr:
@@ -194,7 +223,7 @@ func (h *Hub) join(ctx context.Context, f *appFeed, opened bool, after int64, s 
 	if opened {
 		f.seq = head
 	}
-	var replay []core.LiveFrame
+	var replay []change
 	if after >= 0 {
 		var err error
 		if replay, err = f.since(ctx, after, f.seq); err != nil {
@@ -202,7 +231,7 @@ func (h *Hub) join(ctx context.Context, f *appFeed, opened bool, after int64, s 
 		}
 	}
 	s.frames = make(chan core.LiveFrame, 1+len(replay)+socketBuffer)
-	s.send(core.LiveFrame{V: core.Protocol, Type: core.LiveHello, AppVersion: appVersion, Seq: f.seq})
+	s.send(change{LiveFrame: core.LiveFrame{V: core.Protocol, Type: core.LiveHello, AppVersion: appVersion, Seq: f.seq}})
 	for _, fr := range replay {
 		s.send(fr)
 	}
@@ -220,7 +249,7 @@ func (h *Hub) tail(ctx context.Context, artifactID string, f *appFeed) {
 	if err == nil {
 		err = f.db.QueryRowContext(ctx, `SELECT `+HeadQuery).Scan(&head)
 	}
-	var frames []core.LiveFrame
+	var frames []change
 	if err == nil {
 		frames, err = f.since(ctx, f.seq, head)
 	}
@@ -243,23 +272,23 @@ func (h *Hub) tail(ctx context.Context, artifactID string, f *appFeed) {
 const HeadQuery = `COALESCE((SELECT seq FROM sqlite_sequence WHERE name='_trebi_changes'), 0)`
 
 // since gives the changes after after, up to head. When it cannot give each one, it gives one resync.
-func (f *appFeed) since(ctx context.Context, after, head int64) ([]core.LiveFrame, error) {
-	resync := []core.LiveFrame{{V: core.Protocol, Type: core.LiveResync, Seq: head}}
+func (f *appFeed) since(ctx context.Context, after, head int64) ([]change, error) {
+	resync := []change{{LiveFrame: core.LiveFrame{V: core.Protocol, Type: core.LiveResync, Seq: head}}}
 	switch {
 	case after == head:
 		return nil, nil
 	case after > head || head-after > feedKeep:
 		return resync, nil
 	}
-	rows, err := f.db.QueryContext(ctx, `SELECT seq, type, id, action, revision FROM _trebi_changes WHERE seq > ? AND seq <= ? ORDER BY seq`, after, head)
+	rows, err := f.db.QueryContext(ctx, `SELECT seq, type, id, action, revision, COALESCE(owner,'') FROM _trebi_changes WHERE seq > ? AND seq <= ? ORDER BY seq`, after, head)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []core.LiveFrame
+	var out []change
 	for rows.Next() {
-		fr := core.LiveFrame{V: core.Protocol, Type: core.LiveChange}
-		if err := rows.Scan(&fr.Seq, &fr.Record, &fr.ID, &fr.Action, &fr.Revision); err != nil {
+		fr := change{LiveFrame: core.LiveFrame{V: core.Protocol, Type: core.LiveChange}}
+		if err := rows.Scan(&fr.Seq, &fr.Record, &fr.ID, &fr.Action, &fr.Revision, &fr.owner); err != nil {
 			return nil, err
 		}
 		out = append(out, fr)

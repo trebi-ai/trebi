@@ -90,6 +90,9 @@ func (j fakeJobs) JobByID(_ context.Context, id string) (*workspaces.JobRow, err
 	return nil, sql.ErrNoRows
 }
 
+// AgentPeople allows no person.
+func (j fakeJobs) AgentPeople(context.Context, string, string) ([]string, error) { return nil, nil }
+
 func (j fakeJobs) JobByName(_ context.Context, workspaceID, name string) (*workspaces.JobRow, error) {
 	for _, r := range j {
 		if r.WorkspaceID == workspaceID && r.Name == name && r.RetiredAt == "" {

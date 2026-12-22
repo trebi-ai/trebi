@@ -39,6 +39,8 @@ type Notice struct {
 	// Link is a path under the app.
 	Link   string `json:"link,omitempty"`
 	Urgent bool   `json:"urgent,omitempty"`
+	// persons get the notice in place of those of To, when a record names them. To is still what a person allowed.
+	persons []string
 }
 
 const (
@@ -47,6 +49,7 @@ const (
 	targetMembers     = "members"
 	targetEveryone    = "everyone"
 	targetRecordOwner = "record_owner"
+	fieldTarget       = "field:" // the person that a field of a record names
 
 	defaultNoticesPerHour = 20
 	maxNoticesPerHour     = 120
@@ -112,9 +115,12 @@ func (n *Notifier) Send(ctx context.Context, a App, from string, x Notice) ([]st
 	if err := n.approvals.Check(ctx, a.ArtifactID, Needs{Notify: to}); err != nil {
 		return nil, err
 	}
-	persons, err := n.persons(ctx, a, to)
-	if err != nil {
-		return nil, err
+	persons := x.persons
+	if persons == nil {
+		var err error
+		if persons, err = n.persons(ctx, a, to); err != nil {
+			return nil, err
+		}
 	}
 	if err := n.take(a); err != nil {
 		return nil, err
@@ -235,8 +241,6 @@ func (s NotifySpec) check() []core.FieldError {
 		switch t = strings.TrimSpace(t); {
 		case t == "" || len(t) > maxTargetName:
 			add(fmt.Sprintf("to[%d]", i), fmt.Sprintf("must have 1 to %d characters", maxTargetName))
-		case strings.EqualFold(t, targetRecordOwner):
-			add(fmt.Sprintf("to[%d]", i), "record_owner needs the owner of a record")
 		}
 	}
 	if s.PerHour < 0 || s.PerHour > maxNoticesPerHour {
@@ -251,7 +255,7 @@ func notifyTargets(to []string) []string {
 	for _, t := range to {
 		t = strings.TrimSpace(t)
 		switch word := strings.ToLower(t); word {
-		case targetOwner, targetAdmins, targetMembers, targetEveryone:
+		case targetOwner, targetAdmins, targetMembers, targetEveryone, targetRecordOwner:
 			t = word
 		}
 		if t != "" {

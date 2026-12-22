@@ -38,7 +38,7 @@ type ExportOpts struct {
 
 // Export writes all records of one type to w, oldest first, and gives their number. The access rules are those of a read. It writes nothing when the first page fails. Errors: those of Target, ErrNotAllowed, *artifacts.RateLimitError, records.ErrNoType, *records.QueryError.
 func (r *Records) Export(ctx context.Context, artifactID string, o ExportOpts, w io.Writer) (int64, error) {
-	t, _, err := r.open(ctx, artifactID, o.Who, false)
+	t, _, err := r.open(ctx, artifactID, o.Type, o.Who, false)
 	if err != nil {
 		return 0, err
 	}

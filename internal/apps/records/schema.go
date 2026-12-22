@@ -44,6 +44,7 @@ const (
 	FieldFile     FieldType = "file"
 	FieldTags     FieldType = "tags"
 	FieldRepeat   FieldType = "repeat"
+	FieldPerson   FieldType = "person" // the name of a person of the workspace
 )
 
 // Field is one field of a type. MaxRunes is the `max` of a text, and Max is the `max` of a number.
@@ -69,6 +70,15 @@ type Field struct {
 	Accept []string
 }
 
+// Scope says which records of a type a person sees. Empty is ScopeShared.
+type Scope string
+
+// The scopes of a type.
+const (
+	ScopeShared     Scope = "shared"
+	ScopeEachPerson Scope = "each_person"
+)
+
 // Type is one record type. Title is empty when the id names a record.
 type Type struct {
 	Name   string
@@ -80,6 +90,9 @@ type Type struct {
 	Remove bool
 	Emit   []string // the changes that start an event
 	Fields []Field
+	Scope  Scope
+	// noOwner marks an applied table from before the owner column.
+	noOwner bool
 	// Snapshot tunes the fast copy of the records. It changes no table.
 	Snapshot *SnapshotSpec
 }
@@ -155,6 +168,8 @@ const (
 	maxTags, maxTagRunes       = 50, 64
 	maxSortKeys                = 3
 	maxFileMB                  = 100
+	ownerColumn                = "owner"
+	actionLeft                 = "left" // of the feed: a record that left its owner
 	onRemoveBlock              = "block"
 	onRemoveClear              = "clear"
 	defaultSort                = "-created_at"
@@ -170,13 +185,13 @@ var (
 	daysRE     = regexp.MustCompile(`^([0-9]{1,9})d(.*)$`)
 	byDayRE    = regexp.MustCompile(`^([+-]?[1-9][0-9]?)?(MO|TU|WE|TH|FR|SA|SU)$`)
 
-	reservedFields = []string{"id", "type", "revision", "created_at", "updated_at", "title", "owner", "viewer"} //nolint:gochecknoglobals // read-only: names that Trebi uses
-	typeKeys       = []string{"label", "title", "sort", "was", "drop", "remove", "emit", "fields", "snapshot"}  //nolint:gochecknoglobals // read-only: keys of a type
-	commonKeys     = []string{"type", "label", "help", "required", "default", "index", "was"}                   //nolint:gochecknoglobals // read-only: keys of each field
-	typeOptions    = map[FieldType][]string{                                                                    //nolint:gochecknoglobals // read-only: keys of one field type
+	reservedFields = []string{"id", "type", "revision", "created_at", "updated_at", "title", "owner", "viewer"}         //nolint:gochecknoglobals // read-only: names that Trebi uses
+	typeKeys       = []string{"label", "title", "sort", "was", "drop", "remove", "emit", "fields", "snapshot", "scope"} //nolint:gochecknoglobals // read-only: keys of a type
+	commonKeys     = []string{"type", "label", "help", "required", "default", "index", "was"}                           //nolint:gochecknoglobals // read-only: keys of each field
+	typeOptions    = map[FieldType][]string{                                                                            //nolint:gochecknoglobals // read-only: keys of one field type
 		FieldText: {"max"}, FieldLongText: {"max"}, FieldNumber: {"unit", "min", "max", "decimals"}, FieldMoney: {"currency"},
 		FieldDate: nil, FieldDatetime: nil, FieldDuration: nil, FieldChoice: {"options"}, FieldYesNo: nil,
-		FieldLink: {"to", "on_remove"}, FieldImage: {"max_mb"}, FieldFile: {"max_mb", "accept"}, FieldTags: {"options"}, FieldRepeat: nil,
+		FieldLink: {"to", "on_remove"}, FieldImage: {"max_mb"}, FieldFile: {"max_mb", "accept"}, FieldTags: {"options"}, FieldRepeat: nil, FieldPerson: nil,
 	}
 	imageExts = []string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".avif"}     //nolint:gochecknoglobals // read-only: image extensions
 	fileKinds = []string{"image", "pdf", "text", "csv", "json", "zip", "audio", "video"} //nolint:gochecknoglobals // read-only: kinds of `accept`
@@ -258,6 +273,11 @@ func (s Spec) Hash() string {
 	return hex.EncodeToString(sum[:])
 }
 
+// EachPerson reports whether a type shows each person only their own records.
+func (s Spec) EachPerson() bool {
+	return slices.ContainsFunc(s.Types(), func(t Type) bool { return t.Scope == ScopeEachPerson })
+}
+
 // Emits reports whether a type starts events.
 func (s Spec) Emits() bool {
 	return slices.ContainsFunc(s.Types(), func(t Type) bool { return len(t.Emit) > 0 })
@@ -305,6 +325,7 @@ func (s Spec) live() Spec {
 	var out Spec
 	for _, t := range s.Types() {
 		t.Was, t.Drop, t.Emit, t.Snapshot = "", nil, nil, nil // emit and snapshot change no table
+		t.noOwner = false
 		t.Fields = slices.Clone(t.Fields)
 		for i := range t.Fields {
 			t.Fields[i].Was = ""
@@ -333,7 +354,8 @@ func (t Type) MarshalJSON() ([]byte, error) {
 		Emit     []string        `json:"emit,omitempty"`
 		Fields   json.RawMessage `json:"fields,omitempty"`
 		Snapshot *SnapshotSpec   `json:"snapshot,omitempty"`
-	}{t.Label, t.Title, t.Sort, t.Was, t.Drop, t.Remove, t.Emit, fields, t.Snapshot})
+		Scope    Scope           `json:"scope,omitempty"`
+	}{t.Label, t.Title, t.Sort, t.Was, t.Drop, t.Remove, t.Emit, fields, t.Snapshot, t.Scope})
 }
 
 // Field gives the field of a name.
@@ -435,7 +457,7 @@ func (f Field) value(v any) (any, error) { //nolint:gocyclo // one case for each
 		return nil, errors.New("must be " + f.wants())
 	}
 	switch f.Type {
-	case FieldText, FieldLongText:
+	case FieldText, FieldLongText, FieldPerson:
 		return f.text(text)
 	case FieldNumber:
 		return f.number(text)
@@ -486,12 +508,14 @@ func (f Field) wants() string {
 		return "a duration, such as 90, 45m, 1h30m, or 2d"
 	case FieldLink:
 		return "the id of a record"
+	case FieldPerson:
+		return "the name of a person"
 	}
 	return "text"
 }
 
 func (f Field) text(s string) (any, error) {
-	if f.Type == FieldText {
+	if f.Type == FieldText || f.Type == FieldPerson {
 		s = strings.TrimSpace(s)
 		if strings.ContainsRune(s, 0) {
 			return nil, errors.New("must not hold a NUL character")
@@ -810,6 +834,7 @@ func (f *faults) parseType(name string, raw json.RawMessage) Type { //nolint:goc
 	}
 	var w struct {
 		Label, Title, Sort, Was string
+		Scope                   Scope
 		Drop, Emit              []string
 		Remove                  bool
 	}
@@ -818,7 +843,7 @@ func (f *faults) parseType(name string, raw json.RawMessage) Type { //nolint:goc
 			f.add(at+"."+k, "is not a key of a type")
 		}
 	}
-	for k, dst := range map[string]any{"label": &w.Label, "title": &w.Title, "sort": &w.Sort, "was": &w.Was, "drop": &w.Drop, "remove": &w.Remove, "emit": &w.Emit} {
+	for k, dst := range map[string]any{"label": &w.Label, "title": &w.Title, "sort": &w.Sort, "was": &w.Was, "drop": &w.Drop, "remove": &w.Remove, "emit": &w.Emit, "scope": &w.Scope} {
 		if v, ok := o.vals[k]; ok && json.Unmarshal(v, dst) != nil {
 			f.add(at+"."+k, "has a value of the wrong kind")
 		}
@@ -836,6 +861,13 @@ func (f *faults) parseType(name string, raw json.RawMessage) Type { //nolint:goc
 		}
 	}
 	t.Emit = w.Emit
+	switch w.Scope {
+	case "", ScopeShared: // the default stays empty, so that it changes no hash
+	case ScopeEachPerson:
+		t.Scope = w.Scope
+	default:
+		f.add(at+".scope", fmt.Sprintf("%q must be shared or each_person", w.Scope))
+	}
 	var fields object
 	if v, ok := o.vals["fields"]; ok {
 		if fields, err = parseObject(v); err != nil {

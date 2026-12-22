@@ -2323,3 +2323,20 @@ func relayRequest(l *Listener, method, path, person, scope string, header http.H
 	l.ServeRelay(w, r, tools.Actor{Kind: tools.ActorMobile, Person: person, Scopes: []string{scope}})
 	return w
 }
+
+func TestLiveUpdateFiltered(t *testing.T) {
+	r := newLiveRig(t, AccessPrivateNetwork, func(l *Listener) { l.opts.Viewers = NewViewers(scopePeople, nil) })
+	files := noteFiles(t, false)
+	files["trebi.json"] = strings.NewReplacer(`"records":`, `"access":"private_network","records":`, `"note":{`, `"note":{"scope":"each_person",`).Replace(files["trebi.json"])
+	nextVersion(t, r.r.appServices, r.id, files, userOrigin)
+	ben, status := r.dial(tailnetMark+"notes/_trebi/live", http.Header{"Host": {nodeName}, "Origin": {"https://" + nodeName}, loginHeader: {"ben@example.com"}})
+	if ben == nil {
+		t.Fatal(status)
+	}
+	r.frame(ben)
+	addNote(t, r.l.opts.Records, r.id, "note", "a1", person("Ana"))
+	addNote(t, r.l.opts.Records, r.id, "note", "b1", person("Ben"))
+	if f := r.frame(ben); f.ID != "b1" {
+		t.Fatalf("Ben gets %+v", f)
+	}
+}

@@ -291,6 +291,9 @@ func recordAction(route string, sample Input, build func(request.AppRef, string,
 		if err != nil {
 			return request.HTTPRequest{}, err
 		}
+		if a.As, err = in.str("as"); err != nil {
+			return request.HTTPRequest{}, err
+		}
 		return build(a, typ, in)
 	})
 }

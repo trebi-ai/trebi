@@ -294,7 +294,7 @@ func checkData(ctx context.Context, id, name string, m Manifest, dir string) (st
 	if id != "" {
 		err := records.Copy(ctx, m.recordsPath(id), db)
 		if err == nil {
-			_, err = records.NewMigrator(pool).Apply(ctx, db, m.Records, 0, true)
+			_, err = records.NewMigrator(pool).Apply(ctx, db, m.Records, 0, "", true)
 			return db, err
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
@@ -315,7 +315,7 @@ func addSamples(ctx context.Context, db, name string, spec records.Spec) error {
 	if err := addSampleFiles(ctx, pool, db, spec); err != nil {
 		return err
 	}
-	store, target := records.NewStore(pool), records.Target{Path: db, Spec: spec}
+	store, target := records.NewStore(pool), records.Target{Path: db, Spec: spec, Reader: records.Reader{Admin: true}}
 	done := map[string]bool{}
 	var add func(typ records.Type) error
 	add = func(typ records.Type) error {

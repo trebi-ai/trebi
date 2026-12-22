@@ -32,11 +32,59 @@ import (
 	core "github.com/trebi-ai/trebi-artifacts"
 )
 
-// Target is where the records of an app are: its file, its types, and the version that made the tables.
+// Target is where the records of an app are: its file, its types, and the version that made the tables. Reader is who asks: each read and write of the Store follows it.
 type Target struct {
 	ArtifactID, Path string
 	Spec             Spec
 	AppVersion       int
+	Reader           Reader
+}
+
+// Reader is who reads or writes the records. The zero value sees no record of an each_person type.
+type Reader struct {
+	Person       string
+	Admin, Guest bool
+	// Main owns a new record when Person is empty.
+	Main string
+	// People are the names that an owner and a person field take. Nil takes each name.
+	People []string
+}
+
+// person gives the name of People that is name, in its own case.
+func (r Reader) person(name string) (string, bool) {
+	if r.People == nil {
+		return name, true
+	}
+	i := slices.IndexFunc(r.People, func(p string) bool { return strings.EqualFold(p, name) })
+	if i < 0 {
+		return "", false
+	}
+	return r.People[i], true
+}
+
+// ScopeFilter is the WHERE clause of the records of t that r reads.
+func ScopeFilter(t Type, r Reader) (where string, args []any, err error) {
+	switch {
+	case t.Scope == "" || t.Scope == ScopeShared:
+		return "1", nil, nil
+	case t.Scope != ScopeEachPerson:
+		return "", nil, fmt.Errorf("records: the type %s has the unknown scope %q", t.Name, t.Scope)
+	case r.Guest || (!r.Admin && r.Person == ""):
+		return "0", nil, nil
+	case r.Admin:
+		return "1", nil, nil
+	}
+	// Backticks: SQLite reads a missing "name" as a text.
+	return "`owner` = ?", []any{r.Person}, nil
+}
+
+// scoped adds the scope of r to a WHERE clause.
+func (t Type) scoped(r Reader, where string, args []any) (string, []any, error) {
+	own, more, err := ScopeFilter(t, r)
+	if err != nil || own == "1" {
+		return where, args, err
+	}
+	return "(" + where + ") AND " + own, append(slices.Clip(args), more...), nil
 }
 
 // Pool holds one handle for each record file.
@@ -175,6 +223,8 @@ type Query struct {
 	Limit  int
 	Cursor string
 	Count  bool
+	// Mine keeps the records of the reader only.
+	Mine bool
 }
 
 // Bucket is one group field. Unit is "", day, week, month, or year.
@@ -190,6 +240,7 @@ type AggQuery struct {
 	Group    []Bucket
 	Measures []Measure
 	Limit    int
+	Mine     bool
 }
 
 // QueryError is a query or a body that is not valid.
@@ -271,6 +322,9 @@ func ParseQuery(v url.Values) (Query, error) {
 	if q.Limit, err = parseLimit(v, defaultLimit, maxLimit); err != nil {
 		return Query{}, err
 	}
+	if q.Mine, err = parseOwner(v); err != nil {
+		return Query{}, err
+	}
 	switch v.Get("count") {
 	case "", "0":
 	case "1":
@@ -286,6 +340,9 @@ func ParseAggQuery(v url.Values) (AggQuery, error) {
 	q := AggQuery{Q: v.Get("q")}
 	var err error
 	if q.Where, err = parseWhere(v); err != nil {
+		return AggQuery{}, err
+	}
+	if q.Mine, err = parseOwner(v); err != nil {
 		return AggQuery{}, err
 	}
 	for _, g := range v["group"] {
@@ -315,6 +372,18 @@ func ParseAggQuery(v url.Values) (AggQuery, error) {
 	return q, nil
 }
 
+// visible is the WHERE clause of a query for the reader of the target.
+func (t Type) visible(r Reader, conds []Cond, search string, mine bool) (string, []any, error) {
+	where, args, err := t.filter(conds, search)
+	if err != nil {
+		return "", nil, err
+	}
+	if mine {
+		where, args = where+" AND `owner` = ?", append(args, r.Person)
+	}
+	return t.scoped(r, where, args)
+}
+
 // List gives one page of the records of a type. Errors: ErrNoType, *QueryError.
 func (s *Store) List(ctx context.Context, t Target, typ string, q Query) (core.RecordPage, error) { //nolint:gocyclo // the order, the count, and the cursor of one page
 	page := core.RecordPage{Items: []core.RecordItem{}}
@@ -322,7 +391,7 @@ func (s *Store) List(ctx context.Context, t Target, typ string, q Query) (core.R
 	if err != nil {
 		return page, err
 	}
-	where, args, err := rt.filter(q.Where, q.Q)
+	where, args, err := rt.visible(t.Reader, q.Where, q.Q, q.Mine)
 	if err != nil {
 		return page, err
 	}
@@ -351,7 +420,7 @@ func (s *Store) List(ctx context.Context, t Target, typ string, q Query) (core.R
 			return page, err
 		}
 	}
-	raw, err := json.Marshal([]any{rt.Name, q.Where, q.Q, keys})
+	raw, err := json.Marshal([]any{rt.Name, q.Where, q.Q, keys, q.Mine})
 	if err != nil {
 		return page, err
 	}
@@ -397,7 +466,11 @@ func (s *Store) Pages(ctx context.Context, t Target, typ string, size int, fn fu
 		if err != nil {
 			return err
 		}
-		rows, err := rt.read(ctx, db, where+` ORDER BY "created_at", "id" LIMIT ?`, append(args, size)...)
+		cond, more, err := rt.scoped(t.Reader, where, args)
+		if err != nil {
+			return err
+		}
+		rows, err := rt.read(ctx, db, cond+` ORDER BY "created_at", "id" LIMIT ?`, append(slices.Clip(more), size)...)
 		if err != nil || len(rows) == 0 {
 			return err
 		}
@@ -419,7 +492,11 @@ func (s *Store) Titles(ctx context.Context, t Target, typ string, ids []any) (ma
 	if err != nil {
 		return nil, err
 	}
-	rows, err := rt.read(ctx, db, `"id" IN (`+marks(len(ids))+`)`, ids...)
+	where, args, err := rt.scoped(t.Reader, `"id" IN (`+marks(len(ids))+`)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := rt.read(ctx, db, where, args...)
 	out := map[string]string{}
 	for _, r := range rows {
 		item := rt.item(r)
@@ -434,38 +511,71 @@ func (s *Store) Get(ctx context.Context, t Target, typ, id string) (core.RecordI
 	if err != nil {
 		return core.RecordItem{}, err
 	}
-	r, err := rt.one(ctx, db, id)
+	r, err := rt.one(ctx, db, t.Reader, id)
 	if err != nil {
 		return core.RecordItem{}, err
 	}
 	return rt.item(r), nil
 }
 
+// Owner gives the owner of a record, or "". Errors: ErrNoType, ErrNotFound.
+func (s *Store) Owner(ctx context.Context, t Target, typ, id string) (string, error) {
+	rt, db, err := s.open(ctx, t, typ)
+	if err != nil {
+		return "", err
+	}
+	r, err := rt.one(ctx, db, t.Reader, id)
+	if err != nil {
+		return "", err
+	}
+	return r.text(ownerColumn), nil
+}
+
+// Names reports whether a record of typ has value in field: one that the reader sees, and one that it does not.
+func (s *Store) Names(ctx context.Context, t Target, typ, field, value string) (seen, hidden bool, err error) {
+	rt, db, err := s.open(ctx, t, typ)
+	if err != nil {
+		return false, false, err
+	}
+	if _, ok := rt.Field(field); !ok {
+		return false, false, nil
+	}
+	where, args, err := rt.scoped(t.Reader, quote(field)+"=?", []any{value})
+	if err != nil {
+		return false, false, err
+	}
+	found, err := names(ctx, db, "SELECT id FROM "+quote(rt.Name)+" WHERE "+where, args...)
+	if err == nil {
+		hidden, err = rt.hidden(ctx, db, t.Reader, field, value)
+	}
+	return len(found) > 0, hidden, err
+}
+
 // Add makes a record. Errors: ErrNoType, *core.InvalidError, ErrIDTaken.
 func (s *Store) Add(ctx context.Context, t Target, typ string, w core.RecordWrite) (core.RecordItem, error) {
 	return s.write(ctx, t, typ, func(tx *sql.Tx, rt Type) (string, error) {
-		return s.insert(ctx, tx, rt, w.ID, w.Fields)
+		return s.insert(ctx, tx, t, rt, w.ID, w.Fields)
 	})
 }
 
 // Change merges the fields of w into a record. Errors: ErrNoType, ErrNotFound, *RevisionError, *core.InvalidError.
 func (s *Store) Change(ctx context.Context, t Target, typ, id string, w core.RecordWrite) (core.RecordItem, error) {
 	return s.write(ctx, t, typ, func(tx *sql.Tx, rt Type) (string, error) {
-		old, err := rt.one(ctx, tx, id)
+		old, err := rt.one(ctx, tx, t.Reader, id)
 		if err != nil {
 			return "", err
 		}
 		if err := old.expect(w.IfRevision); err != nil {
 			return "", err
 		}
-		return id, s.update(ctx, tx, rt, old, w.Fields)
+		return id, s.update(ctx, tx, t, rt, old, w.Fields)
 	})
 }
 
 // Put replaces all fields of a record, or adds it. ifRevision is the stored revision, 0 for a record that must not be there, or -1 for no check. Errors: ErrNoType, *RevisionError, *core.InvalidError.
 func (s *Store) Put(ctx context.Context, t Target, typ, id string, fields map[string]json.RawMessage, ifRevision int64) (core.RecordItem, error) {
 	return s.write(ctx, t, typ, func(tx *sql.Tx, rt Type) (string, error) {
-		old, err := rt.one(ctx, tx, id)
+		old, err := rt.one(ctx, tx, t.Reader, id)
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return "", err
 		}
@@ -474,7 +584,7 @@ func (s *Store) Put(ctx context.Context, t Target, typ, id string, fields map[st
 			return "", &RevisionError{revision}
 		}
 		if old == nil {
-			return s.insert(ctx, tx, rt, id, fields)
+			return s.insert(ctx, tx, t, rt, id, fields)
 		}
 		all := maps.Clone(fields)
 		if all == nil {
@@ -483,14 +593,17 @@ func (s *Store) Put(ctx context.Context, t Target, typ, id string, fields map[st
 		for _, f := range rt.Fields {
 			all[f.Name] = fields[f.Name]
 		}
-		return id, s.update(ctx, tx, rt, old, all)
+		if v, ok := fields[ownerColumn]; ok {
+			all[ownerColumn] = v
+		}
+		return id, s.update(ctx, tx, t, rt, old, all)
 	})
 }
 
 // Remove deletes a record, and clears the links with on_remove clear. Errors: ErrNoType, ErrNotFound, *RevisionError, *InUseError.
 func (s *Store) Remove(ctx context.Context, t Target, typ, id string, ifRevision *int64) (core.RecordRemoved, error) {
 	err := s.tx(ctx, t, typ, func(tx *sql.Tx, rt Type) error {
-		old, err := rt.one(ctx, tx, id)
+		old, err := rt.one(ctx, tx, t.Reader, id)
 		if err != nil {
 			return err
 		}
@@ -538,7 +651,7 @@ func (s *Store) Aggregate(ctx context.Context, t Target, typ string, q AggQuery)
 	if err != nil {
 		return out, err
 	}
-	where, args, err := rt.filter(q.Where, q.Q)
+	where, args, err := rt.visible(t.Reader, q.Where, q.Q, q.Mine)
 	if err != nil {
 		return out, err
 	}
@@ -615,7 +728,11 @@ func (s *Store) Counts(ctx context.Context, t Target) (map[string]int64, error) 
 	out := map[string]int64{}
 	for _, rt := range t.Spec.Types() {
 		var n int64
-		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quote(rt.Name)).Scan(&n); err != nil {
+		where, args, err := rt.scoped(t.Reader, "1", nil)
+		if err != nil {
+			return nil, err
+		}
+		if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+quote(rt.Name)+" WHERE "+where, args...).Scan(&n); err != nil {
 			return nil, err
 		}
 		out[rt.Name] = n
@@ -738,7 +855,8 @@ func (s *Store) write(ctx context.Context, t Target, typ string, fn func(*sql.Tx
 		if err != nil {
 			return err
 		}
-		r, err := rt.one(ctx, tx, id)
+		// The writer sees its write, also when it gave the record away.
+		r, err := rt.one(ctx, tx, Reader{Admin: true}, id)
 		if err != nil {
 			return err
 		}
@@ -753,8 +871,25 @@ func (s *Store) write(ctx context.Context, t Target, typ string, fn func(*sql.Tx
 
 func (s *Store) stamp() string { return s.now().UTC().Format(datetimeLayout) }
 
-func (s *Store) insert(ctx context.Context, tx *sql.Tx, rt Type, id string, fields map[string]json.RawMessage) (string, error) {
+func (s *Store) insert(ctx context.Context, tx *sql.Tx, t Target, rt Type, id string, fields map[string]json.RawMessage) (string, error) { //nolint:gocyclo // the checks of one add
+	owner, fields, given := splitOwner(fields)
 	vals, errs := rt.values(fields)
+	switch own := cmp.Or(t.Reader.Person, t.Reader.Main); {
+	case !given:
+		if own != "" {
+			vals[ownerColumn] = own
+		}
+	default:
+		name, ok := t.Reader.owner(owner)
+		switch {
+		case !ok:
+			errs = append(errs, core.FieldError{Field: "fields." + ownerColumn, Message: "must be the name of a person of this workspace"})
+		case !t.Reader.Admin && !strings.EqualFold(name, own):
+			errs = append(errs, core.FieldError{Field: "fields." + ownerColumn, Message: "only an admin can add a record for another person"})
+		default:
+			vals[ownerColumn] = name
+		}
+	}
 	defaults := record{}
 	for _, f := range rt.Fields {
 		if _, given := fields[f.Name]; !given && f.Default != nil {
@@ -768,11 +903,11 @@ func (s *Store) insert(ctx context.Context, tx *sql.Tx, rt Type, id string, fiel
 	case !recordIDRE.MatchString(id) || id == "aggregate" || id == "export":
 		errs = append(errs, core.FieldError{Field: "id", Message: "is not a valid record id"})
 	default:
-		if _, err := rt.one(ctx, tx, id); !errors.Is(err, ErrNotFound) {
+		if _, err := rt.one(ctx, tx, Reader{Admin: true}, id); !errors.Is(err, ErrNotFound) {
 			return "", cmp.Or(err, ErrIDTaken)
 		}
 	}
-	if err := rt.check(ctx, tx, defaults, vals, vals, errs); err != nil {
+	if err := rt.check(ctx, tx, t, defaults, vals, vals, errs); err != nil {
 		return "", err
 	}
 	now := s.stamp()
@@ -784,11 +919,24 @@ func (s *Store) insert(ctx context.Context, tx *sql.Tx, rt Type, id string, fiel
 	return id, err
 }
 
-func (s *Store) update(ctx context.Context, tx *sql.Tx, rt Type, old record, fields map[string]json.RawMessage) error {
+func (s *Store) update(ctx context.Context, tx *sql.Tx, t Target, rt Type, old record, fields map[string]json.RawMessage) error {
+	owner, fields, given := splitOwner(fields)
 	vals, errs := rt.values(fields)
+	if had := old.text(ownerColumn); given {
+		name, ok := t.Reader.owner(owner)
+		switch {
+		case ok && strings.EqualFold(name, had):
+		case !ok:
+			errs = append(errs, core.FieldError{Field: "fields." + ownerColumn, Message: "must be the name of a person of this workspace"})
+		case !t.Reader.Admin && (had == "" || !strings.EqualFold(had, t.Reader.Person)):
+			errs = append(errs, core.FieldError{Field: "fields." + ownerColumn, Message: "only an admin or the owner of the record can change the owner"})
+		default:
+			vals[ownerColumn] = name
+		}
+	}
 	merged := maps.Clone(old)
 	maps.Copy(merged, vals)
-	if err := rt.check(ctx, tx, old, vals, merged, errs); err != nil {
+	if err := rt.check(ctx, tx, t, old, vals, merged, errs); err != nil {
 		return err
 	}
 	sets, args := []string{`"revision"="revision"+1`, `"updated_at"=?`}, []any{s.stamp()}
@@ -797,6 +945,31 @@ func (s *Store) update(ctx context.Context, tx *sql.Tx, rt Type, old record, fie
 	}
 	_, err := tx.ExecContext(ctx, "UPDATE "+quote(rt.Name)+" SET "+strings.Join(sets, ", ")+` WHERE "id"=?`, append(args, old["id"])...)
 	return err
+}
+
+// splitOwner takes the owner out of the fields of a write. No field can have its name.
+func splitOwner(fields map[string]json.RawMessage) (json.RawMessage, map[string]json.RawMessage, bool) {
+	raw, ok := fields[ownerColumn]
+	if !ok {
+		return nil, fields, false
+	}
+	rest := maps.Clone(fields)
+	delete(rest, ownerColumn)
+	return raw, rest, true
+}
+
+// owner reads the new owner of a write: a person of People.
+func (r Reader) owner(raw json.RawMessage) (string, bool) {
+	var name string
+	if json.Unmarshal(raw, &name) != nil || strings.TrimSpace(name) == "" {
+		return "", false
+	}
+	return r.person(strings.TrimSpace(name))
+}
+
+func (r record) text(column string) string {
+	s, _ := r[column].(string)
+	return s
 }
 
 // values checks the given fields. It gives the value to store of each one that passes.
@@ -820,7 +993,7 @@ func (t Type) values(fields map[string]json.RawMessage) (record, []core.FieldErr
 }
 
 // check adds the faults of the required fields of a record as it will be, and of the links and the files that a write names. A file that the record had passes: a service can write one with no upload.
-func (t Type) check(ctx context.Context, q querier, had, written, after record, errs faults) error { //nolint:funlen,gocyclo // one case for each rule
+func (t Type) check(ctx context.Context, q querier, at0 Target, had, written, after record, errs faults) error { //nolint:funlen,gocyclo // one case for each rule
 	for _, f := range t.Fields {
 		at := "fields." + f.Name
 		if slices.ContainsFunc(errs, func(e core.FieldError) bool { return e.Field == at }) {
@@ -830,7 +1003,15 @@ func (t Type) check(ctx context.Context, q querier, had, written, after record, 
 			errs.add(at, "is required")
 		}
 		if id, ok := written[f.Name].(string); ok && f.Type == FieldLink {
-			found, err := names(ctx, q, "SELECT id FROM "+quote(f.To)+` WHERE "id"=?`, id)
+			to, _ := at0.Spec.Type(f.To)
+			where, args := `"id"=?`, []any{id}
+			if had[f.Name] != written[f.Name] { // a link that stays needs no right
+				var err error
+				if where, args, err = to.scoped(at0.Reader, where, args); err != nil {
+					return err
+				}
+			}
+			found, err := names(ctx, q, "SELECT id FROM "+quote(f.To)+" WHERE "+where, args...)
 			if err != nil {
 				return err
 			}
@@ -838,10 +1019,24 @@ func (t Type) check(ctx context.Context, q querier, had, written, after record, 
 				errs.add(at, "no record has the id "+id)
 			}
 		}
+		if name, ok := written[f.Name].(string); ok && f.Type == FieldPerson && had[f.Name] != written[f.Name] {
+			if known, ok := at0.Reader.person(name); ok {
+				written[f.Name] = known
+			} else {
+				errs.add(at, name+" is not a person of this workspace")
+			}
+		}
 		if p, ok := written[f.Name].(string); ok && (f.Type == FieldImage || f.Type == FieldFile) && had[f.Name] != written[f.Name] {
 			sent, err := t.uploaded(ctx, q, f.Name, p)
 			if err != nil {
 				return err
+			}
+			if sent {
+				// A path of a record that the writer does not see stays with that record.
+				if sent, err = t.hidden(ctx, q, at0.Reader, f.Name, p); err != nil {
+					return err
+				}
+				sent = !sent
 			}
 			if !sent {
 				errs.add(at, "is not a file of this field. Send the file first")
@@ -864,9 +1059,19 @@ func (t Type) uploaded(ctx context.Context, q querier, field, p string) (bool, e
 	return len(found) > 0, err
 }
 
+// hidden reports whether a record that r does not read holds value in column.
+func (t Type) hidden(ctx context.Context, q querier, r Reader, column, value string) (bool, error) {
+	own, args, err := ScopeFilter(t, r)
+	if err != nil || own == "1" {
+		return false, err
+	}
+	found, err := names(ctx, q, "SELECT id FROM "+quote(t.Name)+" WHERE "+quote(column)+"=? AND ("+own+") IS NOT 1", append([]any{value}, args...)...)
+	return len(found) > 0, err
+}
+
 // read gives the rows of the table that match the end of a query.
 func (t Type) read(ctx context.Context, q querier, tail string, args ...any) ([]record, error) {
-	cols := []string{"id", "revision", "created_at", "updated_at"}
+	cols := []string{"id", "revision", "created_at", "updated_at", ownerColumn}
 	for _, f := range t.Fields {
 		cols = append(cols, f.Name)
 	}
@@ -897,8 +1102,12 @@ func (t Type) read(ctx context.Context, q querier, tail string, args ...any) ([]
 	return out, rows.Err()
 }
 
-func (t Type) one(ctx context.Context, q querier, id string) (record, error) {
-	rows, err := t.read(ctx, q, `"id"=?`, id)
+func (t Type) one(ctx context.Context, q querier, r Reader, id string) (record, error) {
+	where, args, err := t.scoped(r, `"id"=?`, []any{id})
+	if err != nil {
+		return nil, err
+	}
+	rows, err := t.read(ctx, q, where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -921,6 +1130,9 @@ func (t Type) item(r record) core.RecordItem {
 			raw = json.RawMessage("null")
 		}
 		out.Fields[f.Name] = raw
+	}
+	if t.Scope == ScopeEachPerson { // no field has this name
+		out.Fields[ownerColumn] = Field{Type: FieldPerson}.Wire(r[ownerColumn])
 	}
 	out.Title = out.ID
 	if raw, ok := out.Fields[t.Title]; ok && !isNull(raw) {
@@ -976,6 +1188,8 @@ func (t Type) queryField(name string) (Field, bool) {
 	switch name {
 	case "id":
 		return Field{Name: name, Type: FieldText}, true
+	case ownerColumn:
+		return Field{Name: name, Type: FieldPerson}, true
 	case "created_at", "updated_at":
 		return Field{Name: name, Type: FieldDatetime}, true
 	}
@@ -1178,4 +1392,15 @@ func checkLinks(path string) error {
 		}
 	}
 	return nil
+}
+
+// parseOwner reads owner=me|all.
+func parseOwner(v url.Values) (bool, error) {
+	switch v.Get("owner") {
+	case "", "all":
+		return false, nil
+	case "me":
+		return true, nil
+	}
+	return false, &QueryError{"owner", "must be me or all"}
 }

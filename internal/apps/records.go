@@ -18,6 +18,7 @@ import (
 	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/store"
 )
@@ -49,10 +50,17 @@ type RecordsView struct {
 	Error   string   `json:"error"`
 }
 
-// RecordActor is who reads or writes a record: the viewer of a page, or else the caller.
+// RecordActor is who reads or writes a record: the viewer of a page, or else the caller. As names the person for whom a run or the assistant acts.
 type RecordActor struct {
 	Caller Caller
 	Viewer *artifacts.AppViewer
+	As     string
+}
+
+// run reports a run of an agent: not a person, the assistant, a chat, or the app itself.
+func (w RecordActor) run() bool {
+	c := w.Caller
+	return w.Viewer == nil && !c.Chat && !c.Person && !c.Assistant && c.Schedule == "" && !c.Events
 }
 
 // recordLimiter counts the calls of each viewer of a page of each app. A call with no viewer has no limit.
@@ -80,7 +88,7 @@ func (r *Records) OnWrite(f func(artifactID string)) { r.hub.OnPoke(f) }
 
 // Types gives the record types of an app, with the number of records of each.
 func (r *Records) Types(ctx context.Context, artifactID string, who RecordActor) (core.RecordTypes, error) {
-	t, _, err := r.open(ctx, artifactID, who, false)
+	t, _, err := r.open(ctx, artifactID, "", who, false)
 	if err != nil {
 		return core.RecordTypes{}, err
 	}
@@ -95,7 +103,7 @@ func (r *Records) Types(ctx context.Context, artifactID string, who RecordActor)
 
 // List is Store.List for who.
 func (r *Records) List(ctx context.Context, artifactID, typ string, q records.Query, who RecordActor) (core.RecordPage, error) {
-	t, _, err := r.open(ctx, artifactID, who, false)
+	t, _, err := r.open(ctx, artifactID, typ, who, false)
 	if err != nil {
 		return core.RecordPage{}, err
 	}
@@ -104,7 +112,7 @@ func (r *Records) List(ctx context.Context, artifactID, typ string, q records.Qu
 
 // Get is Store.Get for who.
 func (r *Records) Get(ctx context.Context, artifactID, typ, id string, who RecordActor) (core.RecordItem, error) {
-	t, _, err := r.open(ctx, artifactID, who, false)
+	t, _, err := r.open(ctx, artifactID, typ, who, false)
 	if err != nil {
 		return core.RecordItem{}, err
 	}
@@ -113,7 +121,7 @@ func (r *Records) Get(ctx context.Context, artifactID, typ, id string, who Recor
 
 // Add is Store.Add for who.
 func (r *Records) Add(ctx context.Context, artifactID, typ string, w core.RecordWrite, who RecordActor) (core.RecordItem, error) {
-	t, actor, err := r.open(ctx, artifactID, who, true)
+	t, actor, err := r.open(ctx, artifactID, typ, who, true)
 	if err != nil {
 		return core.RecordItem{}, err
 	}
@@ -126,7 +134,7 @@ func (r *Records) Add(ctx context.Context, artifactID, typ string, w core.Record
 
 // Change is Store.Change for who.
 func (r *Records) Change(ctx context.Context, artifactID, typ, id string, w core.RecordWrite, who RecordActor) (core.RecordItem, error) {
-	t, actor, err := r.open(ctx, artifactID, who, true)
+	t, actor, err := r.open(ctx, artifactID, typ, who, true)
 	if err != nil {
 		return core.RecordItem{}, err
 	}
@@ -139,7 +147,7 @@ func (r *Records) Change(ctx context.Context, artifactID, typ, id string, w core
 
 // Remove is Store.Remove for who. A run and a chat need that a person allowed the delete, else the error is ErrNeedsApproval or ErrApprovalDenied.
 func (r *Records) Remove(ctx context.Context, artifactID, typ, id string, ifRevision *int64, who RecordActor) (core.RecordRemoved, error) {
-	t, actor, err := r.open(ctx, artifactID, who, true)
+	t, actor, err := r.open(ctx, artifactID, typ, who, true)
 	if err != nil {
 		return core.RecordRemoved{}, err
 	}
@@ -163,7 +171,7 @@ func (r *Records) Remove(ctx context.Context, artifactID, typ, id string, ifRevi
 
 // Aggregate is Store.Aggregate for who.
 func (r *Records) Aggregate(ctx context.Context, artifactID, typ string, q records.AggQuery, who RecordActor) (core.RecordAggregate, error) {
-	t, _, err := r.open(ctx, artifactID, who, false)
+	t, _, err := r.open(ctx, artifactID, typ, who, false)
 	if err != nil {
 		return core.RecordAggregate{}, err
 	}
@@ -201,7 +209,7 @@ func (r *Records) DBPut(ctx context.Context, artifactID string, v *artifacts.App
 		return artifacts.DBRecord{}, &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: "doc", Message: "must be an object of fields"}}}
 	}
 	who := RecordActor{Viewer: v}
-	t, actor, err := r.open(ctx, artifactID, who, true)
+	t, actor, err := r.open(ctx, artifactID, typ, who, true)
 	if err != nil {
 		return artifacts.DBRecord{}, dbError(typ, err)
 	}
@@ -338,7 +346,10 @@ func (r *Records) Migrate(ctx context.Context, a App) error {
 			_, err = r.apps.points.Take(ctx, a, PointMigration)
 		}
 		if err == nil {
-			_, err = r.migrator.Apply(ctx, a.Manifest.recordsPath(a.ArtifactID), a.Manifest.Records, a.Version, allowed)
+			var base records.Reader
+			if base, _, err = r.people(ctx, a); err == nil {
+				_, err = r.migrator.Apply(ctx, a.Manifest.recordsPath(a.ArtifactID), a.Manifest.Records, a.Version, base.Main, allowed)
+			}
 		}
 	}
 	if errors.Is(err, records.ErrDestructive) {
@@ -366,10 +377,12 @@ func (r *Records) Migrate(ctx context.Context, a App) error {
 	return err
 }
 
-// Target gives the file and the types of the records of an app. Errors: artifacts.ErrNotFound, ErrNeedsApproval when the tables are not those of the version.
+// Target gives the file and the types of the records of an app. Its Reader is zero: the caller sets who reads. Errors: artifacts.ErrNotFound, ErrNeedsApproval when the tables are not those of the version.
 func (r *Records) Target(ctx context.Context, artifactID string) (records.Target, error) {
 	if r.fixed != nil {
-		return *r.fixed, nil
+		t := *r.fixed
+		t.Reader = records.Reader{Admin: true}
+		return t, nil
 	}
 	a, err := r.apps.Get(ctx, artifactID)
 	if err != nil {
@@ -380,6 +393,15 @@ func (r *Records) Target(ctx context.Context, artifactID string) (records.Target
 	}
 	path := a.Manifest.recordsPath(artifactID)
 	applied, version, err := r.migrator.Applied(ctx, path)
+	if err == nil && applied.NeedsOwner() { // tables from before the owner column: no save need come
+		var base records.Reader
+		if base, _, err = r.people(ctx, a); err == nil {
+			_, err = r.migrator.Apply(ctx, path, applied, version, base.Main, false)
+		}
+		if err == nil {
+			applied, version, err = r.migrator.Applied(ctx, path)
+		}
+	}
 	if err != nil {
 		return records.Target{}, err
 	}
@@ -424,6 +446,9 @@ func (r *Records) wrote(ctx context.Context, t records.Target, typ, op, id, titl
 		return
 	}
 	rt, _ := t.Spec.Type(typ) // the write passed, so the type is there
+	if rt.Scope == records.ScopeEachPerson {
+		title = id // each person who sees the app reads the activity
+	}
 	verb := map[string]string{"add": "Added", "change": "Changed", "remove": "Removed"}[op]
 	// The record is written, so a failed row does not fail the call.
 	if err := r.apps.RecordActivity(context.WithoutCancel(ctx), t.ArtifactID,
@@ -433,8 +458,8 @@ func (r *Records) wrote(ctx context.Context, t records.Target, typ, op, id, titl
 	}
 }
 
-// open gives the target of an app to who, and the name of a caller. The listener already let the viewer in. A caller follows the rule of the tools. Errors: those of Target, ErrNotAllowed, *artifacts.RateLimitError.
-func (r *Records) open(ctx context.Context, artifactID string, who RecordActor, write bool) (records.Target, string, error) {
+// open gives the target of an app to who, with its Reader, and the name of a caller. typ is the type that the call names, or "". The listener already let the viewer in. A caller follows the rule of the tools. Errors: those of Target, ErrNotAllowed, *artifacts.RateLimitError, *core.InvalidError on as.
+func (r *Records) open(ctx context.Context, artifactID, typ string, who RecordActor, write bool) (records.Target, string, error) {
 	t, err := r.Target(ctx, artifactID)
 	if err != nil || r.fixed != nil {
 		return t, "", err
@@ -443,14 +468,143 @@ func (r *Records) open(ctx context.Context, artifactID string, who RecordActor, 
 		if write && who.Viewer.ReadOnly {
 			return t, "", fmt.Errorf("%w: you can only read the data of this app", artifacts.ErrNotAllowed)
 		}
-		return t, "", r.limits.allow(artifactID, who.Viewer.ID(), write)
+		if err := r.limits.allow(artifactID, who.Viewer.ID(), write); err != nil {
+			return t, "", err
+		}
 	}
 	a, err := r.apps.Get(ctx, artifactID)
 	if err != nil {
 		return t, "", err
 	}
-	actor, err := r.apps.actor(ctx, a, who.Caller)
+	var actor string
+	if who.Viewer == nil {
+		if actor, err = r.apps.actor(ctx, a, who.Caller); err != nil {
+			return t, "", err
+		}
+	}
+	if rt, ok := t.Spec.Type(typ); ok && rt.Scope == records.ScopeEachPerson && who.run() && who.As == "" {
+		return t, "", invalidAs("is required: the records of " + typ + " belong to one person each")
+	}
+	t.Reader, err = r.reader(ctx, a, who)
 	return t, actor, err
+}
+
+// people gives the Reader of nobody in the workspace of a, with its names and its main admin.
+func (r *Records) people(ctx context.Context, a App) (records.Reader, audience.People, error) {
+	var out records.Reader
+	if r.apps.viewers == nil || r.apps.viewers.people == nil {
+		return out, audience.People{}, nil
+	}
+	people, err := r.apps.viewers.peopleOf(ctx, a)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) { // an app of an absent workspace has no people
+		return out, people, err
+	}
+	out.People = []string{}
+	for _, p := range people.Persons() {
+		out.People = append(out.People, p.Name)
+	}
+	if admins := people.AdminNames(); len(admins) > 0 {
+		out.Main = admins[0]
+	}
+	return out, people, nil
+}
+
+// reader makes the Reader of who. A person on this machine and the assistant read as an admin, and with As as that person only.
+func (r *Records) reader(ctx context.Context, a App, who RecordActor) (records.Reader, error) {
+	out, people, err := r.people(ctx, a)
+	if err != nil {
+		return records.Reader{}, err
+	}
+	switch c := who.Caller; {
+	case who.Viewer != nil:
+		out.Person, out.Admin, out.Guest = who.Viewer.Person, who.Viewer.Role == string(audience.RoleAdmin), who.Viewer.Guest
+	case c.Chat: // the chat reads what its viewer reads, and takes no As
+		var p audience.Person
+		var ok bool
+		if login, network := strings.CutPrefix(c.Viewer, core.NetworkViewer("")); network {
+			p, ok = people.ByLogin(login)
+		} else if name, person := strings.CutPrefix(c.Viewer, "person:"); person {
+			p, ok = people.Lookup(name)
+		} else if c.Viewer == "" || c.Viewer == ownerViewer {
+			out.Person, out.Admin = out.Main, true
+			return out, nil
+		}
+		out.Person, out.Admin, out.Guest = p.Name, p.Admin(), !ok
+	case who.As != "":
+		p, ok := people.Lookup(who.As)
+		if !ok {
+			return out, invalidAs(who.As + " is not a person of this workspace")
+		}
+		if who.run() {
+			if err := r.actsAs(ctx, a, c, p.Name); err != nil {
+				return out, err
+			}
+		}
+		out.Person = p.Name
+	case !who.run():
+		out.Person, out.Admin = out.Main, true
+	}
+	return out, nil
+}
+
+// actsAs checks that the contact rule of the agent of a run allows person.
+func (r *Records) actsAs(ctx context.Context, a App, c Caller, person string) error {
+	agent, err := r.apps.agentOf(ctx, c.JobID)
+	if err != nil {
+		return err
+	}
+	var allowed []string
+	if agent != "" {
+		if allowed, err = r.apps.agents.AgentPeople(ctx, a.Workspace, agent); err != nil {
+			return err
+		}
+	}
+	if !slices.ContainsFunc(allowed, func(n string) bool { return strings.EqualFold(n, person) }) {
+		return fmt.Errorf("%w: this agent may not act for %s", artifacts.ErrNotAllowed, person)
+	}
+	return nil
+}
+
+// seesFile reports whether who gets the file p that was sent for a field of typ. A file of an each_person type goes to those who read its record, and before a record names it, to its sender.
+func (r *Records) seesFile(ctx context.Context, a App, who RecordActor, typ, field, p, by string) (bool, error) { //nolint:gocyclo // one rule, case by case
+	applied, _, err := r.migrator.Applied(ctx, a.Manifest.recordsPath(a.ArtifactID))
+	if err != nil {
+		return false, err
+	}
+	// The stricter of the saved version and the tables.
+	saved, inSaved := a.Manifest.Records.Type(typ)
+	have, inTables := applied.Type(typ)
+	gone := !inSaved && !inTables && (a.Manifest.Records.EachPerson() || applied.EachPerson())
+	if saved.Scope != records.ScopeEachPerson && have.Scope != records.ScopeEachPerson && !gone {
+		return true, nil
+	}
+	reader, err := r.reader(ctx, a, who)
+	if err != nil || reader.Guest || reader.Admin {
+		return err == nil && reader.Admin, err
+	}
+	if !inTables {
+		return false, nil
+	}
+	t, err := r.Target(ctx, a.ArtifactID)
+	if err != nil {
+		return false, err
+	}
+	t.Reader = reader
+	seen, hidden, err := r.store.Names(ctx, t, typ, field, p)
+	if err != nil || seen || hidden {
+		return seen, err
+	}
+	sender := reader.Person
+	if who.Viewer == nil {
+		if sender, err = r.apps.actor(ctx, a, who.Caller); err != nil {
+			return false, err
+		}
+	}
+	return by == sender, nil
+}
+
+func invalidAs(message string) error {
+	return &core.InvalidError{Fields: []core.FieldError{{Field: "as", Message: message}}}
 }
 
 // plan compares the tables of the app with the records of m.

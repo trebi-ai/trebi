@@ -600,6 +600,11 @@ func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest 
 	}
 	for _, dir := range a.Manifest.Data.Serve {
 		if strings.HasPrefix(rest, dir) {
+			// These hold records and their files, with no check of the reader.
+			if a.Manifest.Records.EachPerson() && (strings.HasPrefix(rest, filesFolder+"/") || strings.HasPrefix(rest, snapshotsFolder+"/") || strings.HasPrefix(rest, a.Manifest.Data.Database)) {
+				l.notFound(w)
+				return
+			}
 			l.serveData(w, r, a, rest)
 			return
 		}
@@ -1026,7 +1031,8 @@ func (l *Listener) serveFiles(w http.ResponseWriter, r *http.Request, a App, res
 		if err != nil {
 			thumb = -1 // Open refuses it
 		}
-		f, ref, err := l.opts.Files.Open(r.Context(), a, rest, thumb)
+		pv := v.page()
+		f, ref, err := l.opts.Files.Open(r.Context(), a, rest, thumb, RecordActor{Viewer: &pv})
 		if err != nil {
 			WriteFileError(w, err)
 			return
@@ -1215,13 +1221,17 @@ func (l *Listener) serveLive(w http.ResponseWriter, r *http.Request, a App, v Vi
 		types = strings.Split(s, ",")
 	}
 	t, err := l.opts.Records.Target(r.Context(), a.ArtifactID)
+	if err == nil {
+		pv := v.page()
+		t.Reader, err = l.opts.Records.reader(r.Context(), a, RecordActor{Viewer: &pv})
+	}
 	if err != nil {
 		l.writeRecordsError(w, err)
 		return
 	}
 	l.live.Add(1)
 	defer l.live.Done()
-	sub, err := l.opts.Records.hub.Subscribe(r.Context(), a.ArtifactID, t.Path, after, types, v.remote())
+	sub, err := l.opts.Records.hub.Subscribe(r.Context(), t, after, types, v.remote())
 	if errors.Is(err, records.ErrTooManySockets) {
 		l.writeError(w, http.StatusTooManyRequests, "rate_limited", err.Error())
 		return
