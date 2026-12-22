@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/apps"
@@ -21,7 +22,8 @@ import (
 
 // {id} is an art_ id, or a name with ?workspace=. A start, a stop, a restart,
 // a write of the private network, a rename, detailed logs, and the choice of the agents are
-// for a person and for the assistant: each handler refuses a run. An agent
+// for a person and for the assistant: each handler refuses a run, also for a
+// new restore point and a restore of the data. An agent
 // run may go back to a version of the app of its owner. Only a person can
 // allow or deny an app. A run of the owner agent, or of an agent that a
 // person added, may start a tool of the app and report its end: the CLI of
@@ -44,6 +46,9 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("POST /v1/apps/{id}/logs/detail", s.handleAppLogDetail)
 	mux.HandleFunc("GET /v1/apps/{id}/data", s.handleAppData)
 	mux.HandleFunc("POST /v1/apps/{id}/restore", s.handleAppRestore)
+	mux.HandleFunc("GET /v1/apps/{id}/points", s.handleAppPointList)
+	mux.HandleFunc("POST /v1/apps/{id}/points", s.handleAppPointTake)
+	mux.HandleFunc("POST /v1/apps/{id}/points/{point}/restore", s.handleAppPointRestore)
 	mux.HandleFunc("POST /v1/apps/{id}/rename", s.handleAppRename)
 	mux.HandleFunc("GET /v1/apps/{id}/activity", s.handleAppActivity)
 	mux.HandleFunc("POST /v1/apps/{id}/tools/{tool}/launch", s.handleAppToolLaunch)
@@ -232,7 +237,8 @@ func (s *Server) handleAppRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Version int `json:"version"`
+		Version int  `json:"version"`
+		Force   bool `json:"force"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactSmallBody)).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
@@ -248,12 +254,84 @@ func (s *Server) handleAppRestore(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "not_allowed", "only the owner agent of the app can go back to a version")
 		return
 	}
-	view, err := s.apps.Restore(r.Context(), a.ID, body.Version, origin)
+	if body.Force && (rejectAnyRunToken(w, r, "go back to a version that fails its check") ||
+		agentConfirm(w, r, "takes app "+a.Name+" back to version "+strconv.Itoa(body.Version)+" with no check on its data")) {
+		return
+	}
+	view, err := s.apps.Restore(r.Context(), a.ID, body.Version, origin, apps.RestoreOpts{Force: body.Force})
 	if err != nil {
 		writeAppErr(w, err)
 		return
 	}
 	s.writeAppView(w, r, view)
+}
+
+// pointsFor resolves the restore points and the app of a point route.
+func (s *Server) pointsFor(w http.ResponseWriter, r *http.Request) (*apps.Points, apps.App, bool) {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return nil, apps.App{}, false
+	}
+	points := s.apps.Points()
+	if points == nil {
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "the data of the apps of this machine is not available now")
+		return nil, apps.App{}, false
+	}
+	app, err := s.apps.Get(r.Context(), a.ID)
+	if err != nil {
+		writeAppErr(w, err)
+		return nil, apps.App{}, false
+	}
+	return points, app, true
+}
+
+func (s *Server) handleAppPointList(w http.ResponseWriter, r *http.Request) {
+	points, a, ok := s.pointsFor(w, r)
+	if !ok {
+		return
+	}
+	items, err := points.List(r.Context(), a)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleAppPointTake(w http.ResponseWriter, r *http.Request) {
+	// A run could push the older points out.
+	if rejectAnyRunToken(w, r, "make a restore point") {
+		return
+	}
+	points, a, ok := s.pointsFor(w, r)
+	if !ok {
+		return
+	}
+	pt, err := points.Take(r.Context(), a, apps.PointPerson)
+	switch {
+	case err != nil:
+		writeAppErr(w, err)
+	case pt.ID == "":
+		writeErr(w, http.StatusUnprocessableEntity, "invalid", "the app has no data yet")
+	default:
+		writeJSON(w, http.StatusCreated, pt)
+	}
+}
+
+func (s *Server) handleAppPointRestore(w http.ResponseWriter, r *http.Request) {
+	if rejectAnyRunToken(w, r, "put back the data of an app") {
+		return
+	}
+	points, a, ok := s.pointsFor(w, r)
+	if !ok {
+		return
+	}
+	before, err := points.Restore(r.Context(), a, r.PathValue("point"), designActor(r))
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"before": before})
 }
 
 // handleAppRename changes the name of an app. The reply is the view of the app with its new name and addresses. A run cannot rename an app.
@@ -469,7 +547,7 @@ func (s *Server) handleAppDesignReset(w http.ResponseWriter, r *http.Request) {
 	s.writeAppAfter(w, r, a.ID, err)
 }
 
-// designActor names who changes a look: a person, the assistant, or a run.
+// designActor names who changes a look or the data: a person, the assistant, or a run.
 func designActor(r *http.Request) string {
 	switch a := artifactActor(r); {
 	case a == nil:
@@ -699,7 +777,12 @@ func writeAppErr(w http.ResponseWriter, err error) {
 	var no *apps.NoToolError
 	var missing *apps.MissingSecretsError
 	var locked *secrets.LockedError
+	var refused *apps.RestoreCheckError
 	switch {
+	case errors.As(err, &refused):
+		writeErrDetails(w, http.StatusConflict, "restore_check_failed", err.Error(), map[string]any{"report": refused.Report})
+	case errors.Is(err, apps.ErrPointsFull):
+		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, apps.ErrNoService):
 		writeErr(w, http.StatusUnprocessableEntity, "invalid", err.Error())
 	case errors.Is(err, apps.ErrNeedsApproval):

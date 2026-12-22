@@ -13,6 +13,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -36,7 +37,7 @@ func TestCheckerAllPass(t *testing.T) {
 	m := mustManifest(t, designsManifest)
 	c, f := newChecker(t, CheckOptions{})
 	dir := writeBundle(t, checkFiles())
-	report, err := c.Check(context.Background(), dir, "designs", m)
+	report, err := c.Check(context.Background(), dir, "designs", m, CheckRun{})
 	if err != nil || !report.Passed {
 		t.Fatalf("the check of a good bundle: %v\n%s", err, reportText(report))
 	}
@@ -62,7 +63,7 @@ func TestCheckerAllPass(t *testing.T) {
 	}
 	// With no uv on the machine, a check of a bundle with code gives ErrNoUV.
 	for _, none := range []*Checker{NewChecker(Toolchains{UV: NewUV("", "", "")}, nil, CheckOptions{}), NewChecker(Toolchains{}, nil, CheckOptions{})} {
-		if _, err := none.Check(context.Background(), dir, "designs", m); !errors.Is(err, artifacts.ErrNoUV) {
+		if _, err := none.Check(context.Background(), dir, "designs", m, CheckRun{}); !errors.Is(err, artifacts.ErrNoUV) {
 			t.Errorf("a check with no uv: %v, want ErrNoUV", err)
 		}
 	}
@@ -261,7 +262,7 @@ func TestCheckerStopsAtFirstFailure(t *testing.T) {
 		t.Run(string(step), func(t *testing.T) {
 			c, f := newChecker(t, CheckOptions{})
 			dir := writeBundle(t, withFile(checkFiles(), "tests/FAKE_FAIL", string(step)+"\n"))
-			report, err := c.Check(context.Background(), dir, "designs", m)
+			report, err := c.Check(context.Background(), dir, "designs", m, CheckRun{})
 			var chk *CheckError
 			if !errors.As(err, &chk) {
 				t.Fatalf("the check of a bundle whose %s step fails: %v\n%s", step, err, reportText(report))
@@ -290,7 +291,7 @@ func TestCheckerStopsAtFirstFailure(t *testing.T) {
 	// A bad bundle stops the check before uv runs.
 	t.Run("bundle", func(t *testing.T) {
 		c, f := newChecker(t, CheckOptions{})
-		report, err := c.Check(context.Background(), writeBundle(t, designsFiles()), "designs", m) // no test
+		report, err := c.Check(context.Background(), writeBundle(t, designsFiles()), "designs", m, CheckRun{}) // no test
 		var chk *CheckError
 		got := stepStatuses(report)
 		if !errors.As(err, &chk) || !slices.Equal(got, []string{"bundle fail"}) {
@@ -311,7 +312,7 @@ func TestCheckerTimeout(t *testing.T) {
 	c, f := newChecker(t, CheckOptions{Timeout: waittest.D(2 * time.Second)})
 	f.hold()
 	defer f.release() // lets the held call end, when the kill did not reach it
-	report, err := c.Check(context.Background(), writeBundle(t, checkFiles()), "designs", m)
+	report, err := c.Check(context.Background(), writeBundle(t, checkFiles()), "designs", m, CheckRun{})
 	var chk *CheckError
 	if !errors.As(err, &chk) {
 		t.Fatalf("the check past its limit: %v\n%s", err, reportText(report))
@@ -342,7 +343,7 @@ func TestCheckerTimeout(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { // ends when the check returns; the test reads done
-		_, err := c.Check(ctx, writeBundle(t, checkFiles()), "designs", m)
+		_, err := c.Check(ctx, writeBundle(t, checkFiles()), "designs", m, CheckRun{})
 		done <- err
 	}()
 	waittest.Until(t, "the first step of the check", func() bool { return len(f.calls(t)) == 1 })
@@ -359,7 +360,7 @@ func TestCheckerHealth(t *testing.T) {
 	// With no prober, the health step is skip.
 	c, f := newChecker(t, CheckOptions{})
 	dir := writeBundle(t, shopCheckFiles())
-	report, err := c.Check(context.Background(), dir, shopName, m)
+	report, err := c.Check(context.Background(), dir, shopName, m, CheckRun{})
 	if last := lastStep(report); err != nil || !report.Passed || last.Step != StepHealth || last.Status != CheckSkip {
 		t.Fatalf("the check of a service with no prober: %v\n%s", err, reportText(report))
 	}
@@ -369,7 +370,7 @@ func TestCheckerHealth(t *testing.T) {
 
 	// The supervisor of the services is the prober. The helper answers the health path.
 	c, f = newProbingChecker(t, CheckOptions{})
-	report, err = c.Check(context.Background(), dir, shopName, m)
+	report, err = c.Check(context.Background(), dir, shopName, m, CheckRun{})
 	last := lastStep(report)
 	if err != nil || !report.Passed || last.Step != StepHealth || last.Status != CheckPass || last.Command != "uv run --frozen shop" ||
 		!strings.Contains(last.Output, "listening on port") {
@@ -388,7 +389,7 @@ func TestCheckerHealthFails(t *testing.T) {
 	t.Run("crash", func(t *testing.T) {
 		c, f := newProbingChecker(t, CheckOptions{})
 		f.mode(modeCrash)
-		report, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), shopName, m)
+		report, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), shopName, m, CheckRun{})
 		var chk *CheckError
 		if !errors.As(err, &chk) {
 			t.Fatalf("the check of a service that crashes: %v\n%s", err, reportText(report))
@@ -406,7 +407,7 @@ func TestCheckerHealthFails(t *testing.T) {
 		// The limit of the health step ends before the start limit of the supervisor.
 		c, f := newProbingChecker(t, CheckOptions{HealthWait: waittest.D(1500 * time.Millisecond)})
 		f.mode(modeSlow)
-		report, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), shopName, m)
+		report, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), shopName, m, CheckRun{})
 		var chk *CheckError
 		if !errors.As(err, &chk) {
 			t.Fatalf("the check of a service with no answer: %v\n%s", err, reportText(report))
@@ -425,7 +426,7 @@ func TestCheckerHealthFails(t *testing.T) {
 func TestCheckerPageOnlySkips(t *testing.T) {
 	m := mustManifest(t, pageManifest)
 	c, f := newChecker(t, CheckOptions{})
-	report, err := c.Check(context.Background(), writeBundle(t, pageFiles()), "notes", m)
+	report, err := c.Check(context.Background(), writeBundle(t, pageFiles()), "notes", m, CheckRun{})
 	if err != nil || !report.Passed || len(report.Steps) != uvSteps {
 		t.Fatalf("the check of a page with no code: %v %v", err, stepStatuses(report))
 	}
@@ -440,7 +441,7 @@ func TestCheckerPageOnlySkips(t *testing.T) {
 
 	// A page that brings pyproject.toml has code to check. The skill rule is for an app with a tool or a service.
 	withCode := withFile(withFile(pageFiles(), "pyproject.toml", "[project]\nname = \"notes\"\nversion = \"0.1.0\"\n"), "tests/test_notes.py", "def test_notes():\n    assert True\n")
-	report, err = c.Check(context.Background(), writeBundle(t, withCode), "notes", m)
+	report, err = c.Check(context.Background(), writeBundle(t, withCode), "notes", m, CheckRun{})
 	if err != nil || !report.Passed || len(report.Steps) != uvSteps {
 		t.Fatalf("the check of a page with code: %v %v", err, stepStatuses(report))
 	}
@@ -560,7 +561,7 @@ func TestCheckerParallelLimit(t *testing.T) {
 	results := make(chan error, len(dirs))
 	for _, dir := range dirs {
 		go func() { // ends when the check returns; the test reads results
-			_, err := c.Check(context.Background(), dir, "designs", m)
+			_, err := c.Check(context.Background(), dir, "designs", m, CheckRun{})
 			results <- err
 		}()
 	}
@@ -669,7 +670,7 @@ func TestDenoCheckPlan(t *testing.T) {
 func TestCheckerDenoAllPass(t *testing.T) {
 	c, f := newDenoChecker(t)
 	dir := writeBundle(t, denoFiles())
-	report, err := c.Check(context.Background(), dir, shopName, mustManifest(t, denoCheckManifest))
+	report, err := c.Check(context.Background(), dir, shopName, mustManifest(t, denoCheckManifest), CheckRun{})
 	want := []string{"bundle pass", "lock pass", "format pass", "lint pass", "types pass", "tests pass", "page pass", "health pass"}
 	if got := stepStatuses(report); err != nil || !slices.Equal(got, want) {
 		t.Fatalf("the check: %v\n%s", err, reportText(report))
@@ -696,7 +697,7 @@ func TestCheckerDenoStopsAtFirstFailure(t *testing.T) {
 	for i, step := range []CheckStep{StepLock, StepFormat, StepLint, StepTypes, StepTests, StepPage} {
 		c, _ := newDenoChecker(t)
 		dir := writeBundle(t, withFile(denoFiles(), "tests/FAKE_FAIL", string(step)+"\n"))
-		report, err := c.Check(context.Background(), dir, shopName, m)
+		report, err := c.Check(context.Background(), dir, shopName, m, CheckRun{})
 		var chk *CheckError
 		failed, ok := report.Failed()
 		if !errors.As(err, &chk) || !ok || failed.Step != step || failed.ExitCode != 1 || len(report.Steps) != i+2 {
@@ -720,7 +721,7 @@ func TestCheckerPageCompare(t *testing.T) {
 		{"no file", missing, CheckFail},
 	} {
 		c, _ := newDenoChecker(t)
-		report, _ := c.Check(context.Background(), writeBundle(t, tc.files), shopName, m)
+		report, _ := c.Check(context.Background(), writeBundle(t, tc.files), shopName, m, CheckRun{})
 		last := lastStep(report)
 		if last.Step != StepPage || last.Status != tc.want || (tc.want == CheckFail && last.Output != stalePage) {
 			t.Errorf("%s:\n%s", tc.name, reportText(report))
@@ -894,4 +895,39 @@ func assertGone(t *testing.T, what string, pids []int) {
 func waitGroupGone(t *testing.T, pid int) {
 	t.Helper()
 	waittest.Until(t, "the process group is gone", func() bool { return errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) })
+}
+
+// seedProber keeps the seed of the last probe.
+type seedProber struct{ seed string }
+
+func (p *seedProber) Probe(_ context.Context, _ string, _ App, seed string) ([]byte, error) {
+	p.seed = seed
+	return nil, nil
+}
+
+func TestCheckSeedDB(t *testing.T) {
+	f := newFakeUV(t)
+	p := &seedProber{}
+	c := NewChecker(Toolchains{UV: NewUV(f.dir, home.UVCacheDir(), home.UVPythonDir())}, p, CheckOptions{})
+	m := mustManifest(t, shopManifest)
+	if _, err := c.Check(context.Background(), writeBundle(t, shopCheckFiles()), "shop", m, CheckRun{SeedDB: "seed.db"}); err != nil || p.seed != "seed.db" {
+		t.Fatal(p.seed, err)
+	}
+}
+
+func TestCheckRecordsIncompatible(t *testing.T) {
+	t.Parallel()
+	block := func(typ string) Manifest {
+		return mustManifest(t, `{"schema":"trebi-app/1","kind":"app","title":"Car","entry":"index.html","records":{"service":{"fields":{"cost":`+typ+`}}}}`)
+	}
+	seed := filepath.Join(t.TempDir(), "seed.db")
+	if err := records.Prepare(context.Background(), seed, block(`{"type":"text"}`).Records); err != nil {
+		t.Fatal(err)
+	}
+	c := NewChecker(Toolchains{}, nil, CheckOptions{})
+	report, err := c.Check(context.Background(), t.TempDir(), "car", block(`{"type":"money","currency":"BRL"}`), CheckRun{SeedDB: seed})
+	var failed *CheckError
+	if !errors.As(err, &failed) || report.Passed || report.Steps[0].Step != StepRecords || !strings.Contains(report.Steps[0].Output, "cost") {
+		t.Fatal(report, err)
+	}
 }

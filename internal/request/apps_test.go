@@ -16,7 +16,7 @@ func TestBuildAppRequests(t *testing.T) {
 		{"start", "POST", "/v1/apps/art_01ABC/start", "", id.Start},
 		{"stop", "POST", "/v1/apps/art_01ABC/stop", "", id.Stop},
 		{"restart", "POST", "/v1/apps/art_01ABC/restart", "", id.Restart},
-		{"restore", "POST", "/v1/apps/art_01ABC/restore", `{"version":2}`, func() HTTPRequest { return id.Restore(2) }},
+		{"restore", "POST", "/v1/apps/art_01ABC/restore", `{"version":2}`, func() HTTPRequest { return id.Restore(2, false, false) }},
 		{"rename", "POST", "/v1/apps/art_01ABC/rename", `{"name":"designer"}`, func() HTTPRequest { return id.Rename("designer") }},
 		{"tool launch", "POST", "/v1/apps/art_01ABC/tools/designs/launch", "", func() HTTPRequest { return id.ToolLaunch("designs", "") }},
 		{"tool end", "POST", "/v1/apps/art_01ABC/tools/designs/end", `{"launch_id":"01A","exit_code":1,"duration_ms":2000,"activities":["Added a chair"]}`, func() HTTPRequest {

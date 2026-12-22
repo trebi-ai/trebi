@@ -26,6 +26,7 @@ import (
 	"github.com/adrg/frontmatter"
 	"gopkg.in/yaml.v3"
 
+	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -72,7 +73,7 @@ type CheckOptions struct {
 
 // healthProber starts the service of an app for the health step, asks its health path, and stops the service. *Supervisor implements it.
 type healthProber interface {
-	Probe(ctx context.Context, dir string, a App) ([]byte, error)
+	Probe(ctx context.Context, dir string, a App, seed string) ([]byte, error)
 }
 
 // checkCommand is one step of a plan: the step, and the arguments of the program of the runtime. The bundle step and the health step have no arguments.
@@ -89,7 +90,11 @@ type checkBundle struct {
 	fsys fs.FS
 	name string
 	m    Manifest
+	seed string // CheckRun.SeedDB
 }
+
+// CheckRun holds the input of one check. SeedDB is a copy of the data of the app that the check runs on; empty runs on no data.
+type CheckRun struct{ SeedDB string }
 
 // Checker runs the check of an app version: the rules of the bundle files, then the commands of the runtime, then the health of a service. At most CheckOptions.Parallel checks run at one time. It keeps the keys of the checks that passed in this process.
 type Checker struct {
@@ -132,15 +137,16 @@ func (m *checkMemory) add(key string) {
 
 // The steps of a check, in the order of the check.
 const (
-	StepBundle CheckStep = "bundle"
-	StepLock   CheckStep = "lock"
-	StepSync   CheckStep = "sync"
-	StepFormat CheckStep = "format"
-	StepLint   CheckStep = "lint"
-	StepTypes  CheckStep = "types"
-	StepTests  CheckStep = "tests"
-	StepPage   CheckStep = "page"
-	StepHealth CheckStep = "health"
+	StepRecords CheckStep = "records" // only with CheckRun.SeedDB
+	StepBundle  CheckStep = "bundle"
+	StepLock    CheckStep = "lock"
+	StepSync    CheckStep = "sync"
+	StepFormat  CheckStep = "format"
+	StepLint    CheckStep = "lint"
+	StepTypes   CheckStep = "types"
+	StepTests   CheckStep = "tests"
+	StepPage    CheckStep = "page"
+	StepHealth  CheckStep = "health"
 )
 
 // The results of one step of a check. A step that does not apply to an app is skip.
@@ -194,15 +200,25 @@ func NewChecker(tc Toolchains, probe healthProber, o CheckOptions) *Checker {
 }
 
 // Check runs the check of the bundle in dir. name is the name of the app. The steps run in the order of the plan of the runtime and stop at the first failure. A bundle with no tool, no service, and no pyproject.toml passes, and each step is skip. A check waits for a free slot of Parallel within Timeout. Errors: *CheckError (a step failed or timed out), the end of the context of the caller (or no free slot within Timeout), artifacts.ErrNoUV, artifacts.ErrNoDeno.
-func (c *Checker) Check(ctx context.Context, dir, name string, m Manifest) (CheckReport, error) {
+func (c *Checker) Check(ctx context.Context, dir, name string, m Manifest, o CheckRun) (CheckReport, error) {
 	start := c.opts.Now()
 	report := CheckReport{Passed: true}
 	if _, err := os.Stat(dir); err != nil {
 		return report, err
 	}
-	b := checkBundle{dir: dir, fsys: os.DirFS(dir), name: name, m: m}
+	b := checkBundle{dir: dir, fsys: os.DirFS(dir), name: name, m: m, seed: o.SeedDB}
+	if o.SeedDB != "" && m.HasRecords() {
+		r := c.recordsStep(ctx, b)
+		report.Steps = append(report.Steps, r)
+		if r.failed() {
+			report.Passed, report.TookMS = false, c.took(start)
+			return report, &CheckError{Report: report}
+		}
+	}
 	if !b.hasCode() {
-		return c.skipped(start, b), nil
+		skipped := c.skipped(start, b)
+		skipped.Steps = append(report.Steps, skipped.Steps...)
+		return skipped, nil
 	}
 	caller := ctx
 	ctx, tc, done, err := c.open(ctx, m)
@@ -292,7 +308,7 @@ func (b checkBundle) hasCode() bool {
 // CheckSave runs the check of a save. When key is not empty and a check of the same key passed in this process, it runs only the bundle step and sets Reused. Else it runs Check, and keeps key after a full pass. Errors: *CheckError, the errors of Check.
 func (c *Checker) CheckSave(ctx context.Context, dir, name string, m Manifest, key string) (CheckReport, error) {
 	if key == "" || !c.memory.passed(key) {
-		report, err := c.Check(ctx, dir, name, m)
+		report, err := c.Check(ctx, dir, name, m, CheckRun{})
 		if err == nil && report.Passed {
 			c.memory.add(key)
 		}
@@ -316,6 +332,24 @@ func (c *Checker) CheckSave(ctx context.Context, dir, name string, m Manifest, k
 		return report, &CheckError{Report: report}
 	}
 	return report, nil
+}
+
+// recordsStep checks that the tables of the data hold each type and field that the version names.
+func (c *Checker) recordsStep(ctx context.Context, b checkBundle) CheckResult {
+	start := c.opts.Now()
+	r := c.result(StepRecords, start)
+	applied, _, err := records.NewMigrator(nil).Applied(ctx, b.seed) // a read uses no pool
+	if err != nil {
+		r.Status, r.Output = CheckFail, err.Error()
+	} else if misses := records.RestoreFits(applied, b.m.Records); len(misses) > 0 {
+		lines := make([]string, len(misses))
+		for i, miss := range misses {
+			lines[i] = miss.String()
+		}
+		r.Status, r.Output = CheckFail, strings.Join(lines, "\n")
+	}
+	r.TookMS = c.took(start)
+	return r
 }
 
 // codeKey is the key of the code of a bundle: sha256 in hex over the format tag "code/1", the app name, and the sum of each file that the code can read. For uv, it leaves out the files under WebRoot() that are not Python. It gives "" for nil sums, an empty WebRoot(), or a WebRoot() in or above src/, tests/, migrations/, or the skill folder.
@@ -440,7 +474,7 @@ func (c *Checker) health(ctx context.Context, tc toolchain, b checkBundle) Check
 	r.Command = tc.Name() + " " + strings.Join(tc.ServeArgs(b.dir, a, Grant{Bundle: b.dir, Data: "<data>", Tmp: "<tmp>"}), " ")
 	hctx, cancel := context.WithTimeout(ctx, c.opts.HealthWait)
 	defer cancel()
-	out, err := c.probe.Probe(hctx, b.dir, a)
+	out, err := c.probe.Probe(hctx, b.dir, a, b.seed)
 	r.Output, r.TookMS = strings.TrimSpace(string(out)), c.took(start)
 	switch {
 	case err == nil:

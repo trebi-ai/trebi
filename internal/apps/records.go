@@ -326,7 +326,12 @@ func (r *Records) Migrate(ctx context.Context, a App) error {
 	if changed {
 		allowed := plan.Destructive && r.apps.approvals != nil &&
 			r.apps.approvals.Check(ctx, a.ArtifactID, Needs{Migration: migrationNeed(plan)}) == nil
-		_, err = r.migrator.Apply(ctx, a.Manifest.recordsPath(a.ArtifactID), a.Manifest.Records, a.Version, allowed)
+		if r.apps.points != nil && len(plan.Steps) > 0 && (allowed || !plan.Destructive) {
+			_, err = r.apps.points.Take(ctx, a, PointMigration)
+		}
+		if err == nil {
+			_, err = r.migrator.Apply(ctx, a.Manifest.recordsPath(a.ArtifactID), a.Manifest.Records, a.Version, allowed)
+		}
 	}
 	if errors.Is(err, records.ErrDestructive) {
 		return ErrNeedsApproval
@@ -367,7 +372,14 @@ func (r *Records) Target(ctx context.Context, artifactID string) (records.Target
 		return records.Target{}, err
 	}
 	if applied.Hash() != a.Manifest.Records.Hash() {
-		return records.Target{}, ErrNeedsApproval
+		back, err := r.migrator.WentBack(ctx, path, a.Manifest.Records)
+		if err != nil {
+			return records.Target{}, err
+		}
+		if !back {
+			return records.Target{}, ErrNeedsApproval
+		}
+		applied = a.Manifest.Records
 	}
 	return records.Target{ArtifactID: artifactID, Path: path, Spec: applied, AppVersion: version}, nil
 }
@@ -425,6 +437,13 @@ func (r *Records) plan(ctx context.Context, artifactID string, m Manifest) (reco
 		return records.Plan{}, nil, err
 	}
 	plan, errs := records.NewPlan(applied, m.Records)
+	if len(errs) > 0 {
+		// A version that went back keeps the newer columns.
+		back, err := r.migrator.WentBack(ctx, m.recordsPath(artifactID), m.Records)
+		if back || err != nil {
+			return records.Plan{FromHash: plan.FromHash, ToHash: plan.FromHash}, nil, err
+		}
+	}
 	return plan, errs, nil
 }
 

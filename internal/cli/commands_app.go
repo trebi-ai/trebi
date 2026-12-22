@@ -213,8 +213,25 @@ func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen
 				Name:      "restore",
 				ArgsUsage: "<app> <version>",
 				Usage:     "go back to a version: its files become a new version, and the data of the app does not change; the owner agent can, another run cannot",
-				Flags:     []cli.Flag{ws(), jsonFlag()},
+				Flags:     []cli.Flag{ws(), &cli.BoolFlag{Name: "force", Usage: "go back although the version fails its check on the current data"}, jsonFlag()},
 				Action:    runAppRestore,
+			},
+			{
+				Name:      "points",
+				ArgsUsage: "<app>",
+				Usage:     "list the restore points of the data of an app, newest first",
+				Flags:     []cli.Flag{ws(), jsonFlag()},
+				Action:    runAppPoints,
+				Commands: []*cli.Command{
+					{Name: "take", ArgsUsage: "<app>", Usage: "make a restore point now; a run cannot", Flags: []cli.Flag{ws(), jsonFlag()}, Action: runAppPointTake},
+					{
+						Name:      "restore",
+						ArgsUsage: "<app> <point>",
+						Usage:     "put the data of a restore point back; the data of now stays as a new point; a run cannot",
+						Flags:     []cli.Flag{ws(), &cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "confirm the restore"}, jsonFlag()},
+						Action:    runAppPointRestore,
+					},
+				},
 			},
 			{
 				Name:      "rename",
@@ -545,7 +562,7 @@ func runAppCheck(ctx context.Context, c *cli.Command, tools exactTools) error {
 			printAppFix(outWriter(c), fixed)
 		}
 	}
-	report, err := checker.Check(ctx, dir, name, m)
+	report, err := checker.Check(ctx, dir, name, m, apps.CheckRun{})
 	var chk *apps.CheckError
 	if err != nil && !errors.As(err, &chk) {
 		return err
@@ -1305,7 +1322,10 @@ func runAppRestore(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	var view apps.View
-	if err := client.DoHTTP(a.Restore(n), &view); err != nil {
+	if err := client.DoHTTP(a.Restore(n, c.Bool("force"), false), &view); err != nil {
+		if lines, ok := refusedRestore(err); ok {
+			return errors.New(strings.Join(append(lines, "Restore another version, or repeat with --force."), "\n"))
+		}
 		if latest, _, ok := staleDetails(err); ok {
 			return fmt.Errorf("version %d of %s landed during the restore. Run the restore again", latest, a.Ref)
 		}
@@ -1319,6 +1339,102 @@ func runAppRestore(_ context.Context, c *cli.Command) error {
 		return encodeJSON(c, view)
 	}
 	fmt.Fprintf(outWriter(c), "%s: version %d has the files of version %d\n", view.Name, view.Version, n)
+	return nil
+}
+
+// refusedRestore reads the failed step of a 409 restore_check_failed reply.
+func refusedRestore(err error) ([]string, bool) {
+	msg := err.Error()
+	i := strings.Index(msg, "{")
+	if i < 0 {
+		return nil, false
+	}
+	var env struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Details struct {
+				Report apps.CheckReport `json:"report"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(msg[i:]), &env) != nil || env.Error.Code != "restore_check_failed" {
+		return nil, false
+	}
+	failed, _ := env.Error.Details.Report.Failed()
+	return []string{env.Error.Message, failed.Output}, true
+}
+
+// runAppPoints is `trebi app points`.
+func runAppPoints(_ context.Context, c *cli.Command) error {
+	a, err := appRef(c, "points <app>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Items []apps.Point `json:"items"`
+	}
+	if err := client.GetJSON(a.PointsPath(), &out); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, out)
+	}
+	w := outWriter(c)
+	for _, pt := range out.Items {
+		fmt.Fprintf(w, "%s  %s  %s  version %d  %d bytes\n", pt.ID, pt.At.Local().Format("2006-01-02 15:04"), pt.Reason, pt.Version, pt.Bytes)
+	}
+	return nil
+}
+
+// runAppPointTake is `trebi app points take`.
+func runAppPointTake(_ context.Context, c *cli.Command) error {
+	a, err := appRef(c, "points take <app>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var pt apps.Point
+	if err := client.DoHTTP(a.PointTake(), &pt); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, pt)
+	}
+	fmt.Fprintf(outWriter(c), "restore point %s of %s\n", pt.ID, a.Ref)
+	return nil
+}
+
+// runAppPointRestore is `trebi app points restore`.
+func runAppPointRestore(_ context.Context, c *cli.Command) error {
+	if c.Args().Len() < 2 {
+		return errors.New("usage: trebi app points restore <app> <point>")
+	}
+	a, err := appRef(c, "points restore <app> <point>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Before apps.Point `json:"before"`
+	}
+	if err := client.DoHTTP(a.PointRestore(c.Args().Get(1), c.Bool("yes")), &out); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, out)
+	}
+	fmt.Fprintf(outWriter(c), "the data of %s is back; the data of before is restore point %s\n", a.Ref, out.Before.ID)
 	return nil
 }
 

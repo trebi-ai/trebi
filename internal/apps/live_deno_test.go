@@ -142,7 +142,7 @@ func TestLiveDenoScaffoldPassesCheck(t *testing.T) {
 			if errs := m.CheckBundle(os.DirFS(dir)); len(errs) > 0 {
 				t.Fatalf("the check of the bundle: %v", errs)
 			}
-			report, err := c.Check(t.Context(), dir, "designs", m)
+			report, err := c.Check(t.Context(), dir, "designs", m, CheckRun{})
 			if err != nil || !report.Passed {
 				t.Fatalf("the live check of the scaffold:\n%v\n%s", err, reportText(report))
 			}
@@ -212,7 +212,7 @@ func TestLiveDenoCheck(t *testing.T) {
 			t.Fatalf("fix %s: %s", r.Command, r.Output)
 		}
 	}
-	if report, err := c.Check(t.Context(), dir, "shop", m); err != nil {
+	if report, err := c.Check(t.Context(), dir, "shop", m, CheckRun{}); err != nil {
 		t.Fatalf("the check: %v\n%s", err, reportText(report))
 	}
 	write := func(p, body string) {
@@ -228,7 +228,7 @@ func TestLiveDenoCheck(t *testing.T) {
 		{"deno.json", strings.Replace(config, "{", `{ "lock": false,`, 1), StepBundle},
 	} {
 		write(step.file, step.body)
-		report, _ := c.Check(t.Context(), dir, "shop", m)
+		report, _ := c.Check(t.Context(), dir, "shop", m, CheckRun{})
 		if failed, ok := report.Failed(); !ok || failed.Step != step.want {
 			t.Fatalf("%s:\n%s", step.file, reportText(report))
 		}

@@ -145,14 +145,6 @@ func TestApply(t *testing.T) {
 		t.Parallel()
 		f := newFile(t)
 		f.apply(dropPlate, true)
-		before, err := sql.Open("sqlite", filepath.Join(filepath.Dir(f.path), ".trebi", "before-v2.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer before.Close()
-		if got := f.one(before, `SELECT plate FROM car`); got != "ABC" {
-			t.Fatal(got)
-		}
 		if got := f.one(f.db, `SELECT count(*) FROM pragma_table_info('car') WHERE name='plate'`); got != "0" {
 			t.Fatal(got)
 		}

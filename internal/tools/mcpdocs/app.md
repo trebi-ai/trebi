@@ -88,6 +88,25 @@ Go back to a version of an app. The files of that version become a new version, 
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `version` (number, required): the version to go back to. The newest version returns `invalid` (422). A version that is not there returns `not_found`.
+- `force` (boolean, optional): go back although the old version fails its check on a copy of the current data. Without it, such a version returns `restore_check_failed` (409) with `details.report`. Tell the user what failed and ask first.
+- `confirm` (boolean, optional): needed with `force`. Set it after the user agrees.
+
+### points
+List the restore points of an app, newest first. A restore point is a copy of the data. Trebi makes one before each change of the tables and before each restore. The reply is `{"items": [...]}`. Each item has `id`, `reason` (`migration`, `version`, `restore`, or `person`), `version`, `bytes`, and `at`.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+
+### points_take
+Make a restore point of the data now. A run cannot. An app with no data yet returns `invalid` (422).
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+
+### points_restore
+Put the data of a restore point back. The data of now stays as a new restore point, and the reply names it in `before`. A run cannot.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `point` (string, required): the `id` of the restore point.
+- `confirm` (boolean, required): without it the reply is `confirm_required`. Set it after the user agrees.
 
 ### rename
 Change the name of an app: its address `/apps/<name>/`, its skill, and its tool command change together. The data, the shares, the approval, and the private network permission stay. The save makes a new version and runs the check of the app: a refused check returns `invalid` (422) with `details.checks`. A name that another app on this machine uses returns `conflict` (409). The old address stops working at once: there is no redirect. A run cannot rename an app: the reply is `forbidden`. The reply is the view of the app.
@@ -102,7 +121,7 @@ Set the agents that use an app beside its owner agent. The list replaces the las
 - `agents` (array, required): the names of the agents. An empty list leaves the owner agent alone.
 
 ### activity
-Read what happened to an app, newest first. The reply is `{"items": [...]}`. Each item has `kind` (`app.opened`, `app.tool_run`, `app.record_written`, or `app.activity`), `at`, `actor`, and `text`.
+Read what happened to an app, newest first. The reply is `{"items": [...]}`. Each item has `kind` (`app.opened`, `app.tool_run`, `app.record_written`, `app.data_restored`, or `app.activity`), `at`, `actor`, and `text`.
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `limit` (number, optional): page size. The default is 50, the most is 200.
