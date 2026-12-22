@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "alert",
+  "cursor": "442",
+  "kind": "approval",
+  "summary": "Weekly report asks to run git push",
+  "message_id": "01J8Y8A2C4E6G8H0J2K4M6N8T",
+  "clients": ["01JA2B3C4D5E6F7G8H9J0K1CLT"],
+  "actions": ["approve", "deny"],
+  "approval_id": "01J8Y8A2C4E6G8H0J2K4M6N8V",
+  "badge": 3
+}
