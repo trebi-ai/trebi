@@ -18,6 +18,8 @@ import (
 
 	"github.com/urfave/cli/v3"
 
+	atb "github.com/trebi-ai/agent-toolbed"
+
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/request"
@@ -166,6 +168,59 @@ func TestAppCheckCommand(t *testing.T) {
 	}
 	if out, err = runCLI(t, nil, "app", "check", dir, "and-another"); err == nil || !strings.Contains(err.Error(), "usage: trebi app check") {
 		t.Fatalf("two folders: %v\n%s", err, out)
+	}
+}
+
+// denoBin is the Deno of a test: a shell script.
+type denoBin string
+
+func (d denoBin) Exact(context.Context, atb.Exact, bool) (string, error) { return string(d), nil }
+
+// TestAppCheckFix proves that --fix builds the page of a Deno app, and that the check then passes.
+func TestAppCheckFix(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "deno")
+	const script = `#!/bin/sh
+if [ "$1" = bundle ]; then
+	prev=""
+	for a in "$@"; do
+		if [ "$prev" = -o ]; then echo built > "$a"; fi
+		prev="$a"
+	done
+fi
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil { //nolint:gosec // the fake must run
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "shop")
+	for p, body := range map[string]string{
+		"trebi.json":         `{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html","runtime":{"deno":{}},"tools":[{"name":"shop","script":"src/cli.ts","description":"Shop"}]}`,
+		"web/index.html":     "<!doctype html><title>Shop</title>",
+		"web/src/main.ts":    "export {};\n",
+		"web/app.js":         "stale\n",
+		"deno.json":          `{"lint":{"rules":{"include":["explicit-function-return-type","explicit-module-boundary-types"]}}}`,
+		"deno.lock":          `{"version":"5"}`,
+		"src/cli.ts":         "export {};\n",
+		"tests/shop_test.ts": "export {};\n",
+		"skill/SKILL.md":     "---\nname: shop\ndescription: Keep a list.\n---\n\nUse the shop tool.\n",
+	} {
+		dst := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exit := captureExit(t)
+	opts := Options{appDeno: denoBin(bin)}
+	out, _ := runCLIOptions(t, nil, opts, "", "app", "check", dir)
+	if *exit != 1 || !strings.Contains(out, "trebi app check --fix") {
+		t.Fatalf("a stale page: exit code %d\n%s", *exit, out)
+	}
+	*exit = -1
+	out, err := runCLIOptions(t, nil, opts, "", "app", "check", dir, "--fix")
+	if err != nil || *exit == 1 || !strings.Contains(out, "$ deno fmt: pass") || strings.Contains(out, "fail") {
+		t.Fatalf("app check --fix: %v\n%s", err, out)
 	}
 }
 

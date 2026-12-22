@@ -18,6 +18,9 @@ import (
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
+// uvSteps is the number of steps of a check of a Python app.
+const uvSteps = 8
+
 // checkArgv is the call of uv of each command step of a check, in the order of the check.
 var checkArgv = [][]string{
 	{"lock", "--check"},
@@ -58,7 +61,7 @@ func TestCheckerAllPass(t *testing.T) {
 		t.Fatalf("the commands of the steps: %v", stepStatuses(report))
 	}
 	// With no uv on the machine, a check of a bundle with code gives ErrNoUV.
-	for _, none := range []*Checker{NewChecker(NewUV("", "", ""), nil, CheckOptions{}), NewChecker(nil, nil, CheckOptions{})} {
+	for _, none := range []*Checker{NewChecker(Toolchains{UV: NewUV("", "", "")}, nil, CheckOptions{}), NewChecker(Toolchains{}, nil, CheckOptions{})} {
 		if _, err := none.Check(context.Background(), dir, "designs", m); !errors.Is(err, artifacts.ErrNoUV) {
 			t.Errorf("a check with no uv: %v, want ErrNoUV", err)
 		}
@@ -111,6 +114,10 @@ func TestCodeKey(t *testing.T) {
 			}
 		})
 	}
+	deno := mustManifest(t, denoCheckManifest)
+	if deno.codeKey("shop", withFile(sums, "web/src/main.ts", "a")) == deno.codeKey("shop", withFile(sums, "web/src/main.ts", "b")) {
+		t.Error("a page file of a Deno app is not in the key")
+	}
 	if got := m.codeKey("designs", nil); got != "" {
 		t.Errorf("nil sums: %q, want \"\"", got)
 	}
@@ -140,7 +147,7 @@ func TestCheckerReusesPassedCheck(t *testing.T) {
 	dir := writeBundle(t, checkFiles())
 	const key = "the code key"
 	first, err := c.CheckSave(ctx, dir, "designs", m, key)
-	if err != nil || !first.Passed || first.Reused || len(first.Steps) != len(checkCommands) {
+	if err != nil || !first.Passed || first.Reused || len(first.Steps) != uvSteps {
 		t.Fatalf("the first check: %v\n%s", err, reportText(first))
 	}
 	calls := len(f.calls(t))
@@ -158,7 +165,7 @@ func TestCheckerReusesPassedCheck(t *testing.T) {
 	c, f = newChecker(t, CheckOptions{})
 	for i := range 2 {
 		report, err := c.CheckSave(ctx, dir, "designs", m, "")
-		if err != nil || !report.Passed || report.Reused || len(report.Steps) != len(checkCommands) {
+		if err != nil || !report.Passed || report.Reused || len(report.Steps) != uvSteps {
 			t.Fatalf("check %d with an empty key: %v\n%s", i+1, err, reportText(report))
 		}
 	}
@@ -221,7 +228,7 @@ func TestCheckerFailedCheckIsNotReused(t *testing.T) {
 	}
 	before := len(f.calls(t))
 	second, err := c.CheckSave(ctx, dir, "designs", m, key)
-	if err != nil || !second.Passed || second.Reused || len(second.Steps) != len(checkCommands) {
+	if err != nil || !second.Passed || second.Reused || len(second.Steps) != uvSteps {
 		t.Fatalf("the second check: %v\n%s", err, reportText(second))
 	}
 	if got := len(f.calls(t)) - before; got != len(checkArgv) {
@@ -419,7 +426,7 @@ func TestCheckerPageOnlySkips(t *testing.T) {
 	m := mustManifest(t, pageManifest)
 	c, f := newChecker(t, CheckOptions{})
 	report, err := c.Check(context.Background(), writeBundle(t, pageFiles()), "notes", m)
-	if err != nil || !report.Passed || len(report.Steps) != len(checkCommands) {
+	if err != nil || !report.Passed || len(report.Steps) != uvSteps {
 		t.Fatalf("the check of a page with no code: %v %v", err, stepStatuses(report))
 	}
 	for _, s := range report.Steps {
@@ -434,7 +441,7 @@ func TestCheckerPageOnlySkips(t *testing.T) {
 	// A page that brings pyproject.toml has code to check. The skill rule is for an app with a tool or a service.
 	withCode := withFile(withFile(pageFiles(), "pyproject.toml", "[project]\nname = \"notes\"\nversion = \"0.1.0\"\n"), "tests/test_notes.py", "def test_notes():\n    assert True\n")
 	report, err = c.Check(context.Background(), writeBundle(t, withCode), "notes", m)
-	if err != nil || !report.Passed || len(report.Steps) != len(checkCommands) {
+	if err != nil || !report.Passed || len(report.Steps) != uvSteps {
 		t.Fatalf("the check of a page with code: %v %v", err, stepStatuses(report))
 	}
 	if calls := f.calls(t); len(calls) != len(checkArgv) {
@@ -445,7 +452,7 @@ func TestCheckerPageOnlySkips(t *testing.T) {
 func TestBundleStep(t *testing.T) {
 	t.Parallel()
 	m := mustManifest(t, designsManifest)
-	c := NewChecker(nil, nil, CheckOptions{})
+	c := NewChecker(Toolchains{}, nil, CheckOptions{})
 	skill := designsFiles()["skill/SKILL.md"]
 	project := designsFiles()["pyproject.toml"]
 	for _, tc := range []struct {
@@ -592,6 +599,190 @@ func TestCheckerParallelLimit(t *testing.T) {
 	}
 }
 
+const denoCheckManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html","runtime":{"deno":{}},
+	"tools":[{"name":"shop","script":"src/cli.ts","description":"Shop"}],"service":{"script":"src/server.ts"}}`
+
+const denoCheckConfig = `{"compilerOptions":{"strict":true},"lint":{"rules":{"include":["explicit-function-return-type","explicit-module-boundary-types"]}}}`
+
+// denoFiles is a Deno bundle of the app shop that passes each rule of the bundle step. Its web/app.js is the build of the fake.
+func denoFiles() map[string]string {
+	return map[string]string{
+		"web/index.html":     "<!doctype html><title>Shop</title>",
+		"web/src/main.ts":    "export {};\n",
+		"web/app.js":         "built\n",
+		"deno.json":          denoCheckConfig,
+		"deno.lock":          `{"version":"5"}`,
+		"src/cli.ts":         "export {};\n",
+		"src/server.ts":      "export {};\n",
+		"tests/shop_test.ts": "export {};\n",
+		"skill/SKILL.md":     "---\nname: shop\ndescription: Keep a list.\n---\n\nUse the shop tool.\n",
+	}
+}
+
+// newDenoChecker makes the checker on the fake Deno. The supervisor is its prober.
+func newDenoChecker(t *testing.T) (*Checker, *fakeDeno) {
+	t.Helper()
+	f := newFakeDeno(t)
+	f.serve(t)
+	tc := Toolchains{Deno: NewDeno(f, filepath.Join(t.TempDir(), "deno"))}
+	return NewChecker(tc, NewSupervisor(nil, nil, tc, nil, nil, testSupOptions()), CheckOptions{}), f
+}
+
+func TestDenoCheckPlan(t *testing.T) {
+	t.Parallel()
+	const (
+		bundle  = "bundle"
+		lock    = "lock install --frozen --config=deno.json --lock=deno.lock --entrypoint src/cli.ts "
+		rules   = "format fmt --check;lint lint;types check --frozen --lock=deno.lock;tests test --no-prompt --frozen --cached-only --lock=deno.lock --allow-read=/b"
+		page    = "page bundle --frozen --lock=deno.lock --platform browser --minify web/src/main.ts =web/app.js"
+		health  = "health"
+		service = "src/server.ts "
+	)
+	both := mustManifest(t, denoCheckManifest)
+	tools := both
+	tools.Service = nil
+	for _, tc := range []struct {
+		name  string
+		m     Manifest
+		files fstest.MapFS
+		want  []string
+	}{
+		{"a service with a page", both, fstest.MapFS{"web/src/main.ts": {}},
+			[]string{bundle, lock + service + "web/src/main.ts", rules, page, health}},
+		{"no page", both, fstest.MapFS{}, []string{bundle, lock + "src/server.ts", rules, health}},
+		{"tools only", tools, fstest.MapFS{}, []string{bundle, strings.TrimSpace(lock), rules}},
+	} {
+		var got []string
+		for _, cmd := range (*Deno)(nil).CheckPlan(tc.files, "/b", tc.m) {
+			line := strings.TrimSpace(string(cmd.step) + " " + strings.Join(cmd.args, " "))
+			if cmd.compare != "" {
+				line += " =" + cmd.compare
+			}
+			got = append(got, line)
+		}
+		if want := strings.Join(tc.want, ";"); strings.Join(got, ";") != want {
+			t.Errorf("%s:\n got %s\nwant %s", tc.name, strings.Join(got, ";"), want)
+		}
+	}
+}
+
+func TestCheckerDenoAllPass(t *testing.T) {
+	c, f := newDenoChecker(t)
+	dir := writeBundle(t, denoFiles())
+	report, err := c.Check(context.Background(), dir, shopName, mustManifest(t, denoCheckManifest))
+	want := []string{"bundle pass", "lock pass", "format pass", "lint pass", "types pass", "tests pass", "page pass", "health pass"}
+	if got := stepStatuses(report); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("the check: %v\n%s", err, reportText(report))
+	}
+	// The first call warms the page build tool.
+	calls := f.all(t)
+	verbs := make([]string, len(calls))
+	for i, call := range calls {
+		verbs[i], _, _ = strings.Cut(call, " ")
+	}
+	if got := strings.Join(verbs, " "); got != "bundle install fmt lint check test bundle run" {
+		t.Fatalf("the calls of Deno: %s", got)
+	}
+	if cmd := report.Steps[1].Command; !strings.HasPrefix(cmd, "deno install --frozen ") {
+		t.Errorf("the command of the lock step: %s", cmd)
+	}
+	if cmd := lastStep(report).Command; !strings.HasPrefix(cmd, "deno run --no-prompt --cached-only ") {
+		t.Errorf("the command of the health step: %s", cmd)
+	}
+}
+
+func TestCheckerDenoStopsAtFirstFailure(t *testing.T) {
+	m := mustManifest(t, denoCheckManifest)
+	for i, step := range []CheckStep{StepLock, StepFormat, StepLint, StepTypes, StepTests, StepPage} {
+		c, _ := newDenoChecker(t)
+		dir := writeBundle(t, withFile(denoFiles(), "tests/FAKE_FAIL", string(step)+"\n"))
+		report, err := c.Check(context.Background(), dir, shopName, m)
+		var chk *CheckError
+		failed, ok := report.Failed()
+		if !errors.As(err, &chk) || !ok || failed.Step != step || failed.ExitCode != 1 || len(report.Steps) != i+2 {
+			t.Errorf("%s: %v %v\n%s", step, err, stepStatuses(report), reportText(report))
+		}
+	}
+}
+
+func TestCheckerPageCompare(t *testing.T) {
+	m := mustManifest(t, denoCheckManifest)
+	m.Service = nil
+	missing := denoFiles()
+	delete(missing, "web/app.js")
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  CheckStatus
+	}{
+		{"equal bytes", denoFiles(), CheckPass},
+		{"other bytes", withFile(denoFiles(), "web/app.js", "stale\n"), CheckFail},
+		{"no file", missing, CheckFail},
+	} {
+		c, _ := newDenoChecker(t)
+		report, _ := c.Check(context.Background(), writeBundle(t, tc.files), shopName, m)
+		last := lastStep(report)
+		if last.Step != StepPage || last.Status != tc.want || (tc.want == CheckFail && last.Output != stalePage) {
+			t.Errorf("%s:\n%s", tc.name, reportText(report))
+		}
+	}
+}
+
+func TestBundleStepDeno(t *testing.T) {
+	t.Parallel()
+	m := mustManifest(t, denoCheckManifest)
+	c := NewChecker(Toolchains{}, nil, CheckOptions{})
+	config := func(body string) fstest.MapFS { return with(mapFS(denoFiles()), "deno.json", body) }
+	for _, tc := range []struct {
+		name  string
+		files fstest.MapFS
+		want  string // the one line of the output; "" when the bundle passes
+	}{
+		{"a good bundle", mapFS(denoFiles()), ""},
+		{"no test", without(mapFS(denoFiles()), "tests/shop_test.ts"), "tests/*_test.ts: the bundle has no test"},
+		{"a utils module", with(mapFS(denoFiles()), "src/utils.ts", ""), "src/utils.ts:"},
+		{"package.json", with(mapFS(denoFiles()), "package.json", "{}"), "package.json:"},
+		{"pyproject.toml", with(mapFS(denoFiles()), "pyproject.toml", ""), "pyproject.toml: is not admitted; deno.json holds"},
+		{"strict false", config(strings.Replace(denoCheckConfig, `"strict":true`, `"strict":false`, 1)), `"compilerOptions.strict" must not be false`},
+		{"an excluded rule", config(strings.Replace(denoCheckConfig, `"include"`, `"exclude":["no-explicit-any"],"include"`, 1)), "must not name no-explicit-any"},
+		{"a missing rule", config(strings.Replace(denoCheckConfig, `"explicit-function-return-type",`, "", 1)), "must name explicit-function-return-type"},
+		{"a migration gap", with(mapFS(denoFiles()), "migrations/002_b.sql", ""), "migrations/002_b.sql: its number is not 001"},
+	} {
+		r := c.bundleStep(tc.files, shopName, m)
+		if tc.want == "" && r.Status != CheckPass || tc.want != "" && (r.Status != CheckFail || !strings.Contains(r.Output, tc.want) || strings.Contains(r.Output, "\n")) {
+			t.Errorf("%s: %s %q, want %q", tc.name, r.Status, r.Output, tc.want)
+		}
+	}
+}
+
+func TestCheckerFix(t *testing.T) {
+	uv, f := newChecker(t, CheckOptions{})
+	m := mustManifest(t, designsManifest)
+	if _, err := uv.Fix(context.Background(), writeBundle(t, checkFiles()), m); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"run", "--frozen", "ruff", "format"}, {"run", "--frozen", "ruff", "check", "--fix"}}
+	if got := argv(f.calls(t)); !sameArgv(got, want) {
+		t.Fatalf("the calls of uv: %v", got)
+	}
+
+	deno, d := newDenoChecker(t)
+	dir := writeBundle(t, withFile(denoFiles(), "tests/FAKE_FAIL", "page\n"))
+	fixed, err := deno.Fix(context.Background(), dir, mustManifest(t, denoCheckManifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, len(fixed))
+	for i, r := range fixed {
+		got[i] = r.Command + " " + string(r.Status)
+	}
+	wantFix := []string{"deno fmt pass", "deno lint --fix pass",
+		"deno bundle --frozen --lock=deno.lock --platform browser --minify -o web/app.js web/src/main.ts fail"}
+	if !slices.Equal(got, wantFix) || len(d.all(t)) != 4 {
+		t.Fatalf("the fix of Deno: %q %q", got, d.all(t))
+	}
+}
+
 // checkFiles is the bundle of the app designs with its test. It passes each rule of the bundle step.
 func checkFiles() map[string]string {
 	return withFile(designsFiles(), "tests/test_designs.py", "def test_designs():\n    assert True\n")
@@ -641,7 +832,7 @@ func mustManifest(t *testing.T, raw string) Manifest {
 func newChecker(t *testing.T, o CheckOptions) (*Checker, *fakeUV) {
 	t.Helper()
 	f := newFakeUV(t)
-	return NewChecker(NewUV(f.dir, home.UVCacheDir(), home.UVPythonDir()), nil, o), f
+	return NewChecker(Toolchains{UV: NewUV(f.dir, home.UVCacheDir(), home.UVPythonDir())}, nil, o), f
 }
 
 // newProbingChecker makes the checker on the fake uv, whose `uv run` starts the helper service. The supervisor is its prober.
@@ -650,7 +841,8 @@ func newProbingChecker(t *testing.T, o CheckOptions) (*Checker, *fakeUV) {
 	f := newFakeUV(t)
 	f.serve(t)
 	uv := NewUV(f.dir, home.UVCacheDir(), home.UVPythonDir())
-	return NewChecker(uv, NewSupervisor(nil, nil, Toolchains{UV: uv}, nil, nil, testSupOptions()), o), f
+	tc := Toolchains{UV: uv}
+	return NewChecker(tc, NewSupervisor(nil, nil, tc, nil, nil, testSupOptions()), o), f
 }
 
 // stepStatuses lists "<step> <status>" for each step of a report.

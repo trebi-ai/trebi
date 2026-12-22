@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jedib0t/go-pretty/v6/table"
+	atb "github.com/trebi-ai/agent-toolbed"
 	"github.com/urfave/cli/v3"
 
 	"github.com/trebi-ai/trebi/internal/apps"
@@ -33,8 +34,13 @@ import (
 // toolRunner runs a tool of an app for `trebi app tool`: it starts argv with env, writes the stdout of the tool to out, and gives the exit code of the tool. ctx is the context of the command.
 type toolRunner func(ctx context.Context, argv, env []string, out io.Writer) (exitCode int, err error)
 
+// appDeno finds or installs the exact Deno that an app check runs.
+type appDeno interface {
+	Exact(ctx context.Context, e atb.Exact, install bool) (string, error)
+}
+
 // appCommand is the `trebi app` group. run starts a tool of an app for `trebi app tool`; nil starts the tool as a child process.
-func appCommand(run toolRunner) *cli.Command { //nolint:funlen // static command table
+func appCommand(run toolRunner, deno appDeno) *cli.Command { //nolint:funlen // static command table
 	ws := func() cli.Flag {
 		return &cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Sources: cli.EnvVars("TREBI_WORKSPACE"), Usage: "workspace id or name, to find an app by its name"}
 	}
@@ -49,9 +55,10 @@ func appCommand(run toolRunner) *cli.Command { //nolint:funlen // static command
 				Usage:     "run the checks of a save on the bundle in a folder, in place; needs no daemon; the exit code is 1 when a step fails",
 				Flags: []cli.Flag{
 					&cli.StringFlag{Name: "name", Usage: "the name of the app; the default is the name of the folder"},
+					&cli.BoolFlag{Name: "fix", Usage: "format the code and build the page with the program of Trebi, then run the checks"},
 					&cli.BoolFlag{Name: "json", Usage: "emit the report as JSON"},
 				},
-				Action: runAppCheck,
+				Action: func(ctx context.Context, c *cli.Command) error { return runAppCheck(ctx, c, deno) },
 			},
 			{
 				Name:      "new",
@@ -207,17 +214,30 @@ var appControls = map[string]func(request.AppRef) request.HTTPRequest{ //nolint:
 }
 
 // runAppCheck is `trebi app check`. It reads the app description of a folder and runs the checks of a save there, in place. The command needs no daemon. The exit code is 1 when a step fails.
-func runAppCheck(ctx context.Context, c *cli.Command) error {
+func runAppCheck(ctx context.Context, c *cli.Command, deno appDeno) error {
 	if c.Args().Len() > 1 {
-		return fmt.Errorf("usage: trebi app check [dir] [--name NAME] [--json]")
+		return fmt.Errorf("usage: trebi app check [dir] [--name NAME] [--fix] [--json]")
 	}
 	dir, name, m, err := appCheckTarget(c)
 	if err != nil {
 		return err
 	}
-	tc := apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(toolbed.New(nil, toolbed.Options{}), home.DenoDir())}
+	if deno == nil {
+		deno = toolbed.New(nil, toolbed.Options{})
+	}
+	tc := apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(deno, home.DenoDir())}
 	// The probe of a check reads no store, no secret, and no token.
-	checker := apps.NewChecker(tc.UV, apps.NewSupervisor(nil, nil, tc, nil, nil, apps.SupervisorOptions{}), apps.CheckOptions{})
+	checker := apps.NewChecker(tc, apps.NewSupervisor(nil, nil, tc, nil, nil, apps.SupervisorOptions{}), apps.CheckOptions{})
+	if c.Bool("fix") {
+		fixed, err := checker.Fix(ctx, dir, m)
+		if err != nil {
+			return err
+		}
+		// The JSON form holds the report only.
+		if !c.Bool("json") {
+			printAppFix(outWriter(c), fixed)
+		}
+	}
 	report, err := checker.Check(ctx, dir, name, m)
 	var chk *apps.CheckError
 	if err != nil && !errors.As(err, &chk) {
@@ -261,6 +281,16 @@ func appCheckTarget(c *cli.Command) (dir, name string, m apps.Manifest, err erro
 		return "", "", apps.Manifest{}, fmt.Errorf("the app description in %s is not valid:\n%s", dir, strings.Join(lines, "\n"))
 	}
 	return dir, cmp.Or(c.String("name"), filepath.Base(dir)), m, nil
+}
+
+// printAppFix shows each command of a fix, with the output of one that failed.
+func printAppFix(w io.Writer, fixed []apps.CheckResult) {
+	for _, r := range fixed {
+		fmt.Fprintf(w, "$ %s: %s\n", r.Command, r.Status)
+		if r.Status != apps.CheckPass && r.Output != "" {
+			fmt.Fprintln(w, r.Output)
+		}
+	}
 }
 
 // printAppCheck shows each step with its status and its time. After the table, it shows the command and the output of the step that failed.

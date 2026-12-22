@@ -444,7 +444,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	if cfg != nil {
 		checkTimeout = cfg.Apps.CheckTimeoutDuration()
 	}
-	appsSvc.WithChecker(apps.NewChecker(tc.UV, appSup, apps.CheckOptions{Timeout: checkTimeout}))
+	appsSvc.WithChecker(apps.NewChecker(tc, appSup, apps.CheckOptions{Timeout: checkTimeout}))
 	artSvc.WithAppTokens(appTokens)
 	ws.WithReportLayouts(artSvc)
 	artGate := artifacts.NewRunGate(artSvc, r, nil)

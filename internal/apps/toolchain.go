@@ -3,6 +3,7 @@ package apps
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,9 @@ type toolchain interface {
 	Ready(ctx context.Context, install bool) error
 	Install(ctx context.Context, dir string, m Manifest) ([]byte, error)
 	Env(base []string) []string
+	// CheckPlan is the steps of a check in their order. FixPlan is the commands that change the files.
+	CheckPlan(fsys fs.FS, dir string, m Manifest) []checkCommand
+	FixPlan(fsys fs.FS, dir string, m Manifest) []checkCommand
 	Command(dir string, env []string, args ...string) (procgroup.Command, error)
 	ServeArgs(dir string, a App, g Grant) []string
 	ToolArgs(dir string, a App, t Tool, g Grant) []string

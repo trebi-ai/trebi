@@ -774,7 +774,7 @@ func TestAppRoutesRestore(t *testing.T) {
 		// A save that replaces drops the file that orders the lint step to fail.
 		r.saveBody(t, map[string]any{"artifact_id": designs, "base": n - 1, "mode": "replace", "files": appFileBody(tool)})
 	}
-	r.apps.WithChecker(apps.NewChecker(apps.NewUV(r.bin, home.UVCacheDir(), home.UVPythonDir()), nil, apps.CheckOptions{}))
+	r.apps.WithChecker(apps.NewChecker(apps.Toolchains{UV: apps.NewUV(r.bin, home.UVCacheDir(), home.UVPythonDir())}, nil, apps.CheckOptions{}))
 	designVersions := func() []map[string]any {
 		t.Helper()
 		code, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/artifacts/"+designs+"/versions", nil)
