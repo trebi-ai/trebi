@@ -1813,9 +1813,12 @@ func BuildEventReroute(id string, b EventReroute) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/events/" + url.PathEscape(id) + "/reroute", Body: body}
 }
 
-// BuildConversationsListPath builds GET /v1/conversations?workspace=&channel=&cursor=&limit=.
-func BuildConversationsListPath(workspace, channel, operator, cursor string, limit int) string {
+// BuildConversationsListPath builds GET /v1/conversations?workspace=&channel=&cursor=&limit=&archived=.
+func BuildConversationsListPath(workspace, channel, operator, cursor string, limit int, archived bool) string {
 	kv := map[string]string{"workspace": workspace, "channel": channel, "operator": operator, "cursor": cursor}
+	if archived {
+		kv["archived"] = "true"
+	}
 	if limit > 0 {
 		kv["limit"] = strconv.Itoa(limit)
 	}
@@ -1854,18 +1857,39 @@ func BuildAgentConversationsPath(workspace, agent string) string {
 		url.PathEscape(agent) + "/conversations"
 }
 
+// ConversationPatch is the body of a thread change. A nil field is left
+// alone; a pointer to "" clears the title or the summary.
+type ConversationPatch struct {
+	Title    *string
+	Summary  *string
+	Revision int64
+	Pinned   *bool
+	Archived *bool
+	// Add and Remove name the people that the thread is shared with.
+	Add    []string
+	Remove []string
+}
+
 // BuildConversationPatch builds PATCH /v1/conversations/{id}.
-// A nil title or summary is left alone; a pointer to "" clears the field.
-func BuildConversationPatch(id string, title, summary *string, revision int64) HTTPRequest {
+func BuildConversationPatch(id string, p ConversationPatch) HTTPRequest {
 	body := map[string]any{}
-	if title != nil {
-		body["title"] = *title
+	if p.Title != nil {
+		body["title"] = *p.Title
 	}
-	if summary != nil {
-		body["summary"] = *summary
+	if p.Summary != nil {
+		body["summary"] = *p.Summary
 	}
-	if revision > 0 {
-		body["revision"] = revision
+	if p.Revision > 0 {
+		body["revision"] = p.Revision
+	}
+	if p.Pinned != nil {
+		body["pinned"] = *p.Pinned
+	}
+	if p.Archived != nil {
+		body["archived"] = *p.Archived
+	}
+	if len(p.Add)+len(p.Remove) > 0 {
+		body["people"] = map[string]any{"add": p.Add, "remove": p.Remove}
 	}
 	return HTTPRequest{Method: "PATCH", Path: "/v1/conversations/" + url.PathEscape(id), Body: body}
 }

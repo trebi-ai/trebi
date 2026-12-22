@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/oklog/ulid/v2"
@@ -14,6 +15,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/mobile"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/uploads"
@@ -69,7 +71,13 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	person, _ := personOf(r)
+	var marks *conversations.Marks
+	if reader, ok := marksOf(r); ok {
+		archived, _ := strconv.ParseBool(q.Get("archived"))
+		marks = &conversations.Marks{Person: reader, Archived: archived}
+	}
 	list, err := s.conv.List(r.Context(), conversations.ListOpts{
+		Marks:      marks,
 		Reach:      seen.conversations(person),
 		Workspace:  wsID,
 		Channel:    q.Get("channel"),
@@ -103,7 +111,24 @@ func (s *Server) handleConversationGet(w http.ResponseWriter, r *http.Request) {
 	if s.convErr(w, err, "conversation not found") || !s.requireConversationCovered(w, r, c) {
 		return
 	}
+	if !s.loadMarks(w, r, c) {
+		return
+	}
 	writeJSON(w, http.StatusOK, s.assistantRow(r.Context(), c))
+}
+
+// marksOf returns the person whose pins and archive the caller reads and
+// changes: the person of a phone, or "" for this machine. Others have none.
+func marksOf(r *http.Request) (string, bool) {
+	if person, ok := personOf(r); ok {
+		return person, true
+	}
+	return "", onThisMachine(r)
+}
+
+func (s *Server) loadMarks(w http.ResponseWriter, r *http.Request, c *conversations.Conversation) bool {
+	person, ok := marksOf(r)
+	return !ok || !s.convErr(w, s.conv.LoadMarks(r.Context(), person, c), "conversation not found")
 }
 
 func (s *Server) handleConversationCreate(w http.ResponseWriter, r *http.Request) {
@@ -237,15 +262,46 @@ func (s *Server) handleConversationPatch(w http.ResponseWriter, r *http.Request)
 		Title    *string `json:"title"`
 		Summary  *string `json:"summary"`
 		Revision int64   `json:"revision"`
+		Pinned   *bool   `json:"pinned"`
+		Archived *bool   `json:"archived"`
+		People   *struct {
+			Add    []string `json:"add"`
+			Remove []string `json:"remove"`
+		} `json:"people"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
 	}
-	c, err := s.conv.Patch(r.Context(), r.PathValue("id"), conversations.PatchOpts{
-		Title: body.Title, Summary: body.Summary, Revision: body.Revision,
-	})
+	ctx, id := r.Context(), r.PathValue("id")
+	marked := body.Pinned != nil || body.Archived != nil
+	person, known := marksOf(r)
+	if marked || body.People != nil {
+		if !known {
+			writeForbidden(w, "only a person can pin, archive, or share a chat")
+			return
+		}
+		if !s.conversationOwned(w, r) {
+			return
+		}
+	}
+	var err error
+	if body.Title != nil || body.Summary != nil || (!marked && body.People == nil) {
+		_, err = s.conv.Patch(ctx, id, conversations.PatchOpts{
+			Title: body.Title, Summary: body.Summary, Revision: body.Revision,
+		})
+	}
+	if err == nil && body.People != nil {
+		err = s.conv.SetPeople(ctx, id, body.People.Add, body.People.Remove, person)
+	}
+	if err == nil && marked {
+		err = s.conv.Mark(ctx, id, person, conversations.MarkInput{Pinned: body.Pinned, Archived: body.Archived})
+	}
 	if s.convErr(w, err, "conversation not found") {
+		return
+	}
+	c, err := s.conv.Get(ctx, id)
+	if s.convErr(w, err, "conversation not found") || !s.loadMarks(w, r, c) {
 		return
 	}
 	writeJSON(w, http.StatusOK, c)
@@ -411,6 +467,8 @@ func (s *Server) convErr(w http.ResponseWriter, err error, notFoundMsg string) b
 	case errors.Is(err, conversations.ErrConflict):
 		// A stale revision reads like every other document: 412.
 		writeErr(w, http.StatusPreconditionFailed, "precondition_failed", "revision conflict")
+	case errors.Is(err, mobile.ErrPersonUnknown):
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	case errors.Is(err, conversations.ErrValidation):
 		writeErr(w, http.StatusBadRequest, "validation", strings.TrimPrefix(err.Error(), "validation: "))
 	case errors.Is(err, dispatch.ErrLaneFull):

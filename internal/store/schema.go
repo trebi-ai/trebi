@@ -3,7 +3,7 @@ package store
 import _ "embed"
 
 // SchemaVersion is the head migration version this binary expects.
-const SchemaVersion = 126
+const SchemaVersion = 127
 
 // baseVersion is the version of baseSchema. A store below it does not open.
 const baseVersion = 80
@@ -662,6 +662,21 @@ func migrations() []string {
 			PRIMARY KEY (artifact_id, reminder, record_id)
 		);
 		CREATE INDEX app_reminders_due ON app_reminders (state, due_at);`,
+		// 127: the pin and archive of each person, and the people that a thread is shared with. The person "" is the UI on this machine.
+		`CREATE TABLE conversation_marks (
+			conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+			person          TEXT NOT NULL,
+			pinned_at       TEXT,
+			archived_at     TEXT,
+			PRIMARY KEY (conversation_id, person)
+		);
+		CREATE TABLE conversation_people (
+			conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+			person          TEXT NOT NULL,
+			added_by        TEXT NOT NULL,
+			added_at        TEXT NOT NULL,
+			PRIMARY KEY (conversation_id, person)
+		);`,
 	}
 }
 

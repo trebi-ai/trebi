@@ -21,6 +21,7 @@ func conversationCommand() *cli.Command {
 					&cli.StringFlag{Name: "channel", Usage: "origin or connector filter"},
 					&cli.StringFlag{Name: "cursor", Usage: "pagination cursor (conversation id)"},
 					&cli.IntFlag{Name: "limit", Aliases: []string{"l"}, Value: 50, Usage: "max rows"},
+					&cli.BoolFlag{Name: "archived", Usage: "list the archived conversations instead"},
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
 				},
 				Action: runConversationList,
@@ -72,6 +73,27 @@ func conversationCommand() *cli.Command {
 				},
 				Action: runConversationPatch,
 			},
+			markCommand("pin", "pin a conversation for you", request.ConversationPatch{Pinned: new(true)}),
+			markCommand("unpin", "remove the pin", request.ConversationPatch{Pinned: new(false)}),
+			markCommand("archive", "hide a conversation from your list", request.ConversationPatch{Archived: new(true)}),
+			markCommand("unarchive", "bring a conversation back to your list", request.ConversationPatch{Archived: new(false)}),
+			{
+				Name:      "share",
+				Usage:     "share a conversation with people of its workspace",
+				ArgsUsage: "<id>",
+				Flags: []cli.Flag{
+					&cli.StringSliceFlag{Name: "person", Usage: "name of a person to add; repeat for more"},
+					&cli.StringSliceFlag{Name: "remove", Usage: "name of a person to remove; repeat for more"},
+					&cli.BoolFlag{Name: "json", Usage: "emit JSON"},
+				},
+				Action: func(_ context.Context, c *cli.Command) error {
+					p := request.ConversationPatch{Add: c.StringSlice("person"), Remove: c.StringSlice("remove")}
+					if len(p.Add)+len(p.Remove) == 0 {
+						return fmt.Errorf("usage: trebi conversation share <id> --person <name>")
+					}
+					return patchConversation(c, p)
+				},
+			},
 			{
 				Name:      "outbox",
 				Usage:     "list the channel replies of a conversation",
@@ -106,7 +128,7 @@ func runConversationList(_ context.Context, c *cli.Command) error {
 	}
 	ws, _ := resolveWorkspaceID(c, client)
 	path := request.BuildConversationsListPath(ws, c.String("channel"),
-		c.String("agent"), c.String("cursor"), c.Int("limit"))
+		c.String("agent"), c.String("cursor"), c.Int("limit"), c.Bool("archived"))
 	var body struct {
 		Conversations []map[string]any `json:"conversations"`
 		NextCursor    string           `json:"next_cursor"`
@@ -270,18 +292,33 @@ func runConversationSwitch(_ context.Context, c *cli.Command) error {
 	return nil
 }
 
+func markCommand(name, usage string, p request.ConversationPatch) *cli.Command {
+	return &cli.Command{
+		Name:      name,
+		Usage:     usage,
+		ArgsUsage: "<id>",
+		Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+		Action:    func(_ context.Context, c *cli.Command) error { return patchConversation(c, p) },
+	}
+}
+
 func runConversationPatch(_ context.Context, c *cli.Command) error {
+	return patchConversation(c, request.ConversationPatch{
+		Title: setStr(c, "title"), Summary: setStr(c, "summary"), Revision: c.Int64("revision"),
+	})
+}
+
+func patchConversation(c *cli.Command, p request.ConversationPatch) error {
 	id := c.Args().Get(0)
 	if id == "" {
-		return fmt.Errorf("usage: trebi conversation patch <id>")
+		return fmt.Errorf("usage: trebi conversation %s <id>", c.Name)
 	}
 	client, err := clientFor(c)
 	if err != nil {
 		return err
 	}
 	var out map[string]any
-	req := request.BuildConversationPatch(id, setStr(c, "title"), setStr(c, "summary"), c.Int64("revision"))
-	if err := client.DoHTTP(req, &out); err != nil {
+	if err := client.DoHTTP(request.BuildConversationPatch(id, p), &out); err != nil {
 		return err
 	}
 	if c.Bool("json") {

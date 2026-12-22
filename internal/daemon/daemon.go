@@ -568,7 +568,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	pushAllowed := func() bool { return cl.Status().Linked && cl.Entitlement().Has(entitle.RemoteAccess) }
 	c.Alerts = newAlerts(st, opts, cfg, alerts.Options{Email: em, Push: cl, Router: c.Router, Outbox: ob, Actions: r, Skills: sk, MCPFinder: tb, ApprovalQuestion: approvalQuestion, Request: reqSvc.Get, HarnessVersion: c.Harness.Version, BackupTakes: c.backupTakesRun,
 		ConnectionTitle: connector.Title, ConnectionSees: func(ref, ws string) bool { return connector.HiddenIn(ref, ws) == nil }, SecretSource: c.secretSource,
-		People: peopleSource{ws: ws, aud: aud}, Devices: c.devices, PushAllowed: pushAllowed})
+		People: peopleSource{ws: ws, aud: aud, threads: conv.People}, Devices: c.devices, PushAllowed: pushAllowed})
 	alertsSvc = c.Alerts
 	tb.WithAlerts(c.Alerts)
 	c.Toolbed = tb

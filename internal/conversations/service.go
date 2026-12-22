@@ -73,6 +73,11 @@ type Conversation struct {
 	// Shared is true when a room of the conversation is shared with the
 	// household. It also opens the earlier rows.
 	Shared bool `json:"shared"`
+	// Pinned and Archived are the marks of the reader. LoadMarks sets them.
+	Pinned   bool `json:"pinned"`
+	Archived bool `json:"archived"`
+	// People are the persons that the thread is shared with.
+	People []string `json:"people,omitempty"`
 	// AudienceID is the viewer of the conversation at its last row. It is
 	// not on the wire.
 	AudienceID string `json:"-"`
@@ -162,17 +167,22 @@ type ListOpts struct {
 	Visible *audience.Visibility
 	// Reach keeps the conversations of one person; nil keeps all.
 	Reach *Reach
+	// Marks loads the marks of one reader and keeps the threads that are
+	// archived, or not, for that reader; nil keeps all and loads none.
+	Marks *Marks
 	// keyPrefix is set by ListByKeyPrefix.
 	keyPrefix string
 }
 
 // Reach is what one person may see: all threads of Workspaces, the threads
-// of Operators, and in Listed the threads that the person started.
+// of Operators, and in Listed the threads that the person started or that
+// are shared with the person.
 type Reach struct {
 	Workspaces []string
 	Listed     []string
 	Operators  []string
-	KeyPrefix  string // PersonKeyPrefix of the person
+	KeyPrefix  string   // PersonKeyPrefix of the person
+	Shared     []string // ids of the threads that are shared with the person
 }
 
 // PersonKeyPrefix starts the key of a thread that a person started.
@@ -183,7 +193,8 @@ func PersonKeyPrefix(person string) string {
 // Allows reports whether the reach holds c.
 func (r *Reach) Allows(c *Conversation) bool {
 	return slices.Contains(r.Workspaces, c.Workspace) || slices.Contains(r.Operators, c.OperatorID) ||
-		(slices.Contains(r.Listed, c.Workspace) && strings.HasPrefix(c.Key, r.KeyPrefix))
+		(slices.Contains(r.Listed, c.Workspace) &&
+			(strings.HasPrefix(c.Key, r.KeyPrefix) || slices.Contains(r.Shared, c.ID)))
 }
 
 // where is Allows as an SQL condition.
@@ -199,8 +210,10 @@ func (r *Reach) where() (string, []any) {
 		return col + " IN (?" + strings.Repeat(",?", len(ids)-1) + ")"
 	}
 	q := "(" + in("workspace_id", r.Workspaces) + " OR " + in("operator_id", r.Operators) +
-		" OR (" + in("workspace_id", r.Listed) + " AND substr(key,1,?)=?))"
-	return q, append(args, len(r.KeyPrefix), r.KeyPrefix)
+		" OR (" + in("workspace_id", r.Listed) + " AND (substr(key,1,?)=?"
+	args = append(args, len(r.KeyPrefix), r.KeyPrefix)
+	q += " OR " + in("id", r.Shared) + ")))"
+	return q, args
 }
 
 // MessageListOpts pages messages in ascending ULID order.
@@ -409,6 +422,11 @@ func (s *Service) List(ctx context.Context, opts ListOpts) ([]Conversation, erro
 		q += ` AND ` + cond
 		args = append(args, vals...)
 	}
+	if opts.Marks != nil {
+		cond, vals := opts.Marks.where()
+		q += ` AND ` + cond
+		args = append(args, vals...)
+	}
 	q += ` ORDER BY COALESCE(last_activity_at, created_at) DESC, id DESC LIMIT ?`
 	args = append(args, opts.Limit)
 	rows, err := s.st.DB().QueryContext(ctx, q, args...)
@@ -429,6 +447,18 @@ func (s *Service) List(ctx context.Context, opts ListOpts) ([]Conversation, erro
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	refs := make([]*Conversation, len(out))
+	for i := range out {
+		refs[i] = &out[i]
+	}
+	if err := s.loadPeople(ctx, refs...); err != nil {
+		return nil, err
+	}
+	if opts.Marks != nil {
+		if err := s.LoadMarks(ctx, opts.Marks.Person, refs...); err != nil {
+			return nil, err
+		}
 	}
 	return out, s.markShared(ctx, out)
 }
@@ -477,6 +507,9 @@ func (s *Service) Get(ctx context.Context, id string) (*Conversation, error) {
 	}
 	_ = s.st.DB().QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM runs WHERE conversation_id=?`, id).Scan(&c.RunCount)
+	if err := s.loadPeople(ctx, &c); err != nil {
+		return nil, err
+	}
 	one := []Conversation{c}
 	if err := s.markShared(ctx, one); err != nil {
 		return nil, err

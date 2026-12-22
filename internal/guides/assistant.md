@@ -63,7 +63,12 @@ trebi conversation show <id> --json
 trebi conversation messages <id> --json --limit 50
 trebi conversation new --title "CI firefight"
 trebi conversation switch <id>
+trebi conversation pin <id>
+trebi conversation archive <id>
+trebi conversation share <id> --person Emma
 ```
+
+Pin and archive are for the current person only. `unpin` and `unarchive` reverse them. `list --archived` shows the archived conversations. A shared person sees the chat and can write in it, so ask the user before you share. `share <id> --remove <name>` stops it.
 
 `conversation switch` is **local only** (sticky CLI pointer); remote: pass `room` on `assistant.say`, or `pointer_set`.
 

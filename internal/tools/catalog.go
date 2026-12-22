@@ -3763,7 +3763,11 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				return mcpGet(request.BuildConversationsListPath(v[0], v[1], v[2], v[3], limit)), nil
+				archived, err := in.flag("archived")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return mcpGet(request.BuildConversationsListPath(v[0], v[1], v[2], v[3], limit, archived)), nil
 			}),
 			"show": idReq("GET /v1/conversations/{id}", "id", "01ABC", request.BuildConversationGet),
 			"messages": act("GET /v1/conversations/{id}/messages", Input{"id": "01ABC"}, func(in Input) (request.HTTPRequest, error) {
@@ -3814,7 +3818,27 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				return request.BuildConversationPatch(id, title, summary, int64(revision)), nil
+				return request.BuildConversationPatch(id, request.ConversationPatch{Title: title, Summary: summary, Revision: int64(revision)}), nil
+			}),
+			"pin":     conversationMark("pinned", func(p *request.ConversationPatch, on *bool) { p.Pinned = on }),
+			"archive": conversationMark("archived", func(p *request.ConversationPatch, on *bool) { p.Archived = on }),
+			"share": act("PATCH /v1/conversations/{id}", Input{"id": "01ABC", "add": []any{"Emma"}, "remove": []any{"Leo"}}, func(in Input) (request.HTTPRequest, error) {
+				id, err := in.reqStr("id")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				add, err := in.strList("add")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				remove, err := in.strList("remove")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				if len(add)+len(remove) == 0 {
+					return request.HTTPRequest{}, errors.New(`input field "add" or "remove" is required`)
+				}
+				return request.BuildConversationPatch(id, request.ConversationPatch{Add: add, Remove: remove}), nil
 			}),
 			"send": act("POST /v1/conversations/{id}/messages", Input{"id": "01ABC", "text": "run the sync"}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.head("id", "text", "connector", "room", "idempotency_key")
@@ -5642,4 +5666,26 @@ func decisionActions() map[string]Action {
 				return request.BuildDecisionFeedback(v[0], v[1]), nil
 			}),
 	}
+}
+
+// conversationMark is the action that sets one mark of a thread. An absent
+// field sets the mark.
+func conversationMark(field string, set func(*request.ConversationPatch, *bool)) Action {
+	return act("PATCH /v1/conversations/{id}", Input{"id": "01ABC", field: false}, func(in Input) (request.HTTPRequest, error) {
+		id, err := in.reqStr("id")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		on, err := in.optBool(field)
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		if on == nil {
+			yes := true
+			on = &yes
+		}
+		var p request.ConversationPatch
+		set(&p, on)
+		return request.BuildConversationPatch(id, p), nil
+	})
 }

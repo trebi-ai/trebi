@@ -539,7 +539,7 @@ func runAssistantSessions(_ context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	path := request.BuildConversationsListPath(wsID, "", "", "", 200)
+	path := request.BuildConversationsListPath(wsID, "", "", "", 200, false)
 	var body struct {
 		Conversations []map[string]any `json:"conversations"`
 	}

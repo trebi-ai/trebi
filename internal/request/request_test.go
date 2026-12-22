@@ -897,7 +897,7 @@ func TestConversationSessionBuilders(t *testing.T) {
 
 func TestBuildConversationChatRequests(t *testing.T) {
 	t.Parallel()
-	path := BuildConversationsListPath("ws1", "cli", "", "01C", 10)
+	path := BuildConversationsListPath("ws1", "cli", "", "01C", 10, false)
 	if !strings.Contains(path, "workspace=ws1") || !strings.Contains(path, "channel=cli") {
 		t.Fatalf("list %s", path)
 	}
@@ -906,12 +906,12 @@ func TestBuildConversationChatRequests(t *testing.T) {
 		t.Fatalf("create %+v", req)
 	}
 	title, summary, empty := "n", "s", ""
-	req = BuildConversationPatch("01C", &title, &summary, 2)
+	req = BuildConversationPatch("01C", ConversationPatch{Title: &title, Summary: &summary, Revision: 2})
 	if req.Method != "PATCH" || req.Path != "/v1/conversations/01C" {
 		t.Fatalf("patch %+v", req)
 	}
 	// Presence, not emptiness: a pointer to "" clears; nil leaves alone.
-	patch, _ := BuildConversationPatch("01C", &empty, nil, 0).Body.(map[string]any)
+	patch, _ := BuildConversationPatch("01C", ConversationPatch{Title: &empty}).Body.(map[string]any)
 	if v, ok := patch["title"]; !ok || v != "" {
 		t.Fatalf("clear title %+v", patch)
 	}

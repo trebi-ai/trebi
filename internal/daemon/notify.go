@@ -23,8 +23,7 @@ import (
 type peopleSource struct {
 	ws  *workspaces.Service
 	aud *audience.Service
-	// threads gives the people that a thread is shared with. Nil means
-	// that no thread has such a list.
+	// threads gives the people that a thread is shared with.
 	threads func(ctx context.Context, conversation string) ([]string, error)
 }
 

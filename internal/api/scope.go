@@ -243,6 +243,7 @@ type personView struct {
 	listed []string // workspace ids
 	agents []string // visible agent ids
 	owners []string // the agents and their jobs
+	shared []string // thread ids
 }
 
 // viewFor returns the view of the person of a phone, or nil for a caller
@@ -266,6 +267,9 @@ func (s *Server) personView(ctx context.Context, person string) (*personView, er
 		return nil, err
 	}
 	v := &personView{}
+	if v.shared, err = s.conv.SharedWith(ctx, person); err != nil {
+		return nil, err
+	}
 	for _, ws := range all {
 		role, found, err := s.ws.Role(ctx, ws.ID, person)
 		if err != nil {
@@ -318,7 +322,7 @@ func (v *personView) conversations(person string) *conversations.Reach {
 	}
 	return &conversations.Reach{
 		Workspaces: v.admin, Listed: v.listed, Operators: v.agents,
-		KeyPrefix: conversations.PersonKeyPrefix(person),
+		KeyPrefix: conversations.PersonKeyPrefix(person), Shared: v.shared,
 	}
 }
 

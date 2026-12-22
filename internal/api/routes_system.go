@@ -137,7 +137,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		// The app reads these two before it connects: the lowest app version
 		// that this daemon supports, and its features.
 		"min_app_version": relay.MinAppVersion,
-		"features":        []string{"discovery", "direct.free", "person.view", "apps.relay", "pair.v2"},
+		"features":        []string{"discovery", "direct.free", "person.view", "conversation.marks", "apps.relay", "pair.v2"},
 		"uptime_ms":       time.Since(s.startedAt).Milliseconds(),
 		"schema_version":  schema,
 		"drain_state":     map[string]any{"draining": s.isDraining(), "running_count": running},
