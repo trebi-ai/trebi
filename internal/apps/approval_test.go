@@ -153,6 +153,8 @@ func TestNeedsMissing(t *testing.T) {
 		{"on demand is covered by always", onDemand, always, Needs{}},
 		{"a new secret", key, Needs{}, key},
 		{"the same set", key, key, Needs{}},
+		{"a new notify target asks again", Needs{Notify: []string{"Emma", "owner"}}, Needs{Notify: []string{"owner"}}, Needs{Notify: []string{"Emma"}}},
+		{"everyone covers each target", Needs{Notify: []string{"Emma", "admins"}}, Needs{Notify: []string{"everyone"}}, Needs{}},
 		{"nothing asks for nothing", Needs{}, Needs{}, Needs{}},
 		{"each part", Needs{Service: "always", Network: true, Ask: true, Secrets: []string{"A", "B"}},
 			Needs{Service: "on_demand", Secrets: []string{"B"}}, Needs{Service: "always", Network: true, Ask: true, Secrets: []string{"A"}}},
@@ -209,6 +211,7 @@ func TestNeedsLines(t *testing.T) {
 		{Needs{Network: true}, []string{"Opens on your private network"}},
 		{Needs{Secrets: []string{"SHOP_KEY"}}, []string{"Uses the secret SHOP_KEY"}},
 		{Needs{Ask: true}, []string{"Can ask the AI questions"}},
+		{Needs{Notify: []string{"Emma", "owner"}}, []string{"Send notices to: Emma, owner"}},
 		{Needs{Service: "always", Network: true, Secrets: []string{"A", "B"}, Ask: true}, []string{
 			"Runs on this machine all the time", "Opens on your private network", "Uses the secret A", "Uses the secret B", "Can ask the AI questions"}},
 	} {

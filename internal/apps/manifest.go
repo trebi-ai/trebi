@@ -133,6 +133,8 @@ type Capabilities struct {
 	Ask  bool            `json:"ask,omitempty"`
 	DB   json.RawMessage `json:"db,omitempty"`
 	Chat *ChatSpec       `json:"chat,omitempty"`
+	// Notify lets the app send notices to people.
+	Notify *NotifySpec `json:"notify,omitempty"`
 }
 
 // ChatSpec is the chat of an app: the AI programs that a page can pick, or the agent whose choice it takes.
@@ -489,6 +491,9 @@ func (m Manifest) check(kit *DesignKit) []core.FieldError {
 	errs = append(errs, m.checkData()...)
 	errs = append(errs, m.checkRoutes()...)
 	errs = append(errs, m.checkSchedules()...)
+	if n := m.Capabilities.Notify; n != nil {
+		errs = append(errs, n.check()...)
+	}
 	if chat := m.Capabilities.Chat; chat != nil {
 		errs = append(errs, chat.check(m.HasRecords())...)
 	}

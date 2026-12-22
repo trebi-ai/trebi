@@ -27,7 +27,7 @@ func TestNotifyGroups(t *testing.T) {
 	s, base := startTestServer(t)
 	code, body, _ := doJSON(t, http.MethodGet, base+"/v1/notify/groups", nil)
 	groups, _ := body["groups"].([]any)
-	if code != http.StatusOK || len(groups) != 6 {
+	if code != http.StatusOK || len(groups) != 7 {
 		t.Fatalf("groups %d %v", code, body)
 	}
 	if presets, _ := body["presets"].([]any); len(presets) != 2 {

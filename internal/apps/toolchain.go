@@ -90,7 +90,7 @@ func (s *Supervisor) grant(a App, dir string, o EnvOpts) Grant {
 	}, a.Manifest.Secrets...)}
 	slices.Sort(g.Env)
 	c := a.Manifest.Capabilities
-	if o.Check || o.Token == "" || (!c.Ask && len(c.Connectors.Read)+len(c.Connectors.Write) == 0) {
+	if o.Check || o.Token == "" || (!c.Ask && c.Notify == nil && len(c.Connectors.Read)+len(c.Connectors.Write) == 0) {
 		return g
 	}
 	s.mu.Lock()

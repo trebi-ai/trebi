@@ -103,6 +103,8 @@ Bind to `127.0.0.1` and the port in `PORT`. Serve each route under `TREBI_APP_BA
 
 Do not keep a clock in the service. Put each repeated task in `schedules` of the manifest, so that the service can sleep. Each entry has `name`, `when`, one of `tool` (a tool of the app) and `call` (a path under `routes`; Trebi sends `POST`), and an optional `timezone`. The forms of `when` are `each day at HH:MM`, `each monday, thursday at HH:MM`, `each weekday at HH:MM`, `each month on day N at HH:MM`, `each N minutes` (5 or more), `each N hours`, and a 5-field cron. A run has a limit of 10 minutes for a tool and 5 minutes for a call. Test one with `trebi app schedule run <app> <name>`.
 
+To tell a person, declare `capabilities.notify` and call `notify()` from the service. Never add web push or e-mail code to an app. `notify` has `to` (`owner`, `admins`, `members`, `everyone`, or person names) and an optional `per_hour` (default 20, at most 120). `owner` is the admins of the workspace. A person allows the targets once, and a new target asks again. The call is `notify({to, title, body?, key?, link?, urgent?})` in Deno and `notify(to, title, body=None, key=None, link=None, urgent=False)` in Python. It gives the ids of the Inbox items. The same `key` updates the open item. `link` is a path of the app, such as `#/service/1`. Too many notices raise an error with the retry time.
+
 ## 16. Check mode
 
 The check starts the service with `TREBI_APP_CHECK=1`. Each secret is empty, and there is no Trebi token. The service must start and answer its health path in that mode. Read a secret only when a request needs it.

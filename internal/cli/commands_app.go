@@ -121,6 +121,17 @@ func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen
 				Action:          func(ctx context.Context, c *cli.Command) error { return runAppTool(ctx, c, run) },
 			},
 			{
+				Name:      "notify",
+				ArgsUsage: "<app>",
+				Usage:     "send a notice of an app, to test it",
+				Flags: []cli.Flag{ws(),
+					&cli.StringSliceFlag{Name: "to", Required: true, Usage: "owner, admins, members, everyone, or a person name"},
+					&cli.StringFlag{Name: "title", Required: true, Usage: "title of the notice"},
+					&cli.StringFlag{Name: "body", Usage: "text of the notice"},
+				},
+				Action: runAppNotify,
+			},
+			{
 				Name:  "schedule",
 				Usage: "run a schedule of an app",
 				Commands: []*cli.Command{{
@@ -918,6 +929,26 @@ func runAppScheduleRun(_ context.Context, c *cli.Command) error {
 		return err
 	}
 	fmt.Fprintf(outWriter(c), "Started %s\n", name)
+	return nil
+}
+
+// runAppNotify is `trebi app notify`: a person tests the notices of an app.
+func runAppNotify(_ context.Context, c *cli.Command) error {
+	a, err := appRef(c, "notify <app> --to <person> --title <text>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Items []string `json:"items"`
+	}
+	if err := client.DoHTTP(a.Notify(c.StringSlice("to"), c.String("title"), c.String("body")), &out); err != nil {
+		return err
+	}
+	fmt.Fprintf(outWriter(c), "Inbox items sent: %d\n", len(out.Items))
 	return nil
 }
 

@@ -251,6 +251,10 @@ The owner agent of the app can run its tools in a run, and an agent that a perso
 
 An app can have `schedules` in its description. At each time, Trebi runs a tool of the app or calls its service, so the service sleeps between calls. A schedule changes only with a new version of the app. `trebi app show <app>` lists each schedule with its next time and its last result. `trebi app schedule run <app> <name>` (MCP `app` action `schedule_run`) runs one now. Three failures in a row make one item in the Inbox.
 
+## Notices
+
+To tell a person, declare `capabilities.notify` in the description of the app and call `notify()` from the service. Never add web push or e-mail code to an app. A person allows the targets once. Each person gets one item in the Inbox, and it follows the notification order of the person. To test one, run `trebi app notify <app> --to <person> --title <text> [--body <text>]`. Only a person on this machine can run it.
+
 ## Get a copy of an app to change it
 
 ```bash

@@ -1924,3 +1924,36 @@ func TestAppScheduleRunRoute(t *testing.T) {
 		t.Fatalf("an app that waits: %d %v", code, body)
 	}
 }
+
+// TestAppNotifyRoute proves who can send a notice of an app, and the answers of the errors.
+func TestAppNotifyRoute(t *testing.T) {
+	r := startAppRig(t)
+	tokens := apps.NewTokens()
+	r.srv.BindAppNotices(apps.NewNotifier(r.apps, appPeople{}, r.srv.Alerts(), r.appr), tokens)
+	manifest := strings.Replace(appToolManifest, `"skill":"skill/"}`, `"skill":"skill/","capabilities":{"notify":{"to":["owner"]}}}`, 1)
+	id := r.save(t, "designs", appWithFile(appToolFiles(), "trebi.json", manifest), nil)
+	send := func(token string, to string) (int, map[string]any) {
+		t.Helper()
+		headers := map[string]string{}
+		if token != "" {
+			headers["Authorization"] = "Bearer " + token
+		}
+		code, body, _ := doJSONHeaders(t, http.MethodPost, r.base+"/v1/apps/"+id+"/notify", map[string]any{"to": []string{to}, "title": "Oil"}, headers)
+		return code, body
+	}
+	own := tokens.Mint(apps.App{ArtifactID: id, Name: "designs"}, 1)
+	for name, token := range map[string]string{"the app": own, "a person": ""} {
+		if code, body := send(token, "owner"); code != http.StatusOK || len(body["items"].([]any)) != 1 {
+			t.Fatalf("%s: %d %v", name, code, body)
+		}
+	}
+	if code, body := send(tokens.Mint(apps.App{ArtifactID: "art_other"}, 1), "owner"); code != http.StatusForbidden || errCode(body) != "not_allowed" {
+		t.Fatalf("the token of another app: %d %v", code, body)
+	}
+	if rec := remoteToolCall(t, r.srv, "/v1/apps/"+id+"/notify", &tools.Actor{Kind: tools.ActorMobile}, false); rec.Code != http.StatusForbidden {
+		t.Fatalf("a phone: %d %s", rec.Code, rec.Body)
+	}
+	if code, body := send(own, "members"); code != http.StatusForbidden || errCode(body) != "needs_approval" {
+		t.Fatalf("a target with no grant: %d %v", code, body)
+	}
+}

@@ -192,6 +192,8 @@ type ControlPlane struct {
 	AppSupervisor *apps.Supervisor
 	// AppSchedules runs the schedules of the apps.
 	AppSchedules *apps.ScheduleRunner
+	// AppNotifier sends the notices of the apps.
+	AppNotifier *apps.Notifier
 	// AppRecords are the records of the apps. The listener of the app address serves them.
 	AppRecords *apps.Records
 	// AppTokens holds the tokens that let a service open the bridge of its artifact.
@@ -552,6 +554,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup).WithMigrations(appRecords).WithAgents(ws)
 	appsSvc.WithApprovals(c.AppApprovals)
 	c.AppSchedules = apps.NewScheduleRunner(appsSvc, c.AppSupervisor, c.Alerts)
+	c.AppNotifier = apps.NewNotifier(appsSvc, c.Audience, c.Alerts, c.AppApprovals)
 	appSup.WithGate(c.AppApprovals)
 	c.Alerts.SetProposalContent(func(ctx context.Context, id string) (string, string, bool) {
 		p, err := c.Proposals.Get(ctx, id)

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/apps"
@@ -18,6 +19,7 @@ import (
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 // {id} is an art_ id, or a name with ?workspace=. A start, a stop, a restart,
@@ -28,7 +30,8 @@ import (
 // allow or deny an app. A run of the owner agent, or of an agent that a
 // person added, may start a tool of the app and report its end: the CLI of
 // the run calls both routes from this machine. A run that reaches the app may
-// change its look. A person, the assistant, and a run of an agent that uses the
+// change its look. The service of an app sends notices with its app token, and a person on
+// this machine can send one as a test. A person, the assistant, and a run of an agent that uses the
 // app read and write its records. The other reads are for all.
 func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table, not logic
 	mux.HandleFunc("GET /v1/apps", s.handleAppList)
@@ -55,6 +58,7 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("POST /v1/apps/{id}/tools/{tool}/end", s.handleAppToolEnd)
 	mux.HandleFunc("PUT /v1/apps/{id}/agents", s.handleAppAgentsSet)
 	mux.HandleFunc("POST /v1/apps/{id}/schedules/{name}/run", s.handleAppScheduleRun)
+	mux.HandleFunc("POST /v1/apps/{id}/notify", s.handleAppNotify)
 	mux.HandleFunc("GET /v1/apps/{id}/records", s.handleAppRecordTypes)
 	mux.HandleFunc("GET /v1/apps/{id}/records/{type}", s.handleAppRecordList)
 	mux.HandleFunc("POST /v1/apps/{id}/records/{type}", s.handleAppRecordAdd)
@@ -72,6 +76,12 @@ func (s *Server) BindAppApprovals(a *apps.Approvals) { bind(&s.approvals, a) }
 
 // BindAppSchedules swaps in the runner of the schedules of the apps.
 func (s *Server) BindAppSchedules(r *apps.ScheduleRunner) { bind(&s.appSchedules, r) }
+
+// BindAppNotices swaps in the notifier of the apps, and the tokens that name the service of an app.
+func (s *Server) BindAppNotices(n *apps.Notifier, t *apps.Tokens) {
+	bind(&s.appNotifier, n)
+	bind(&s.appTokens, t)
+}
 
 // BindAppChats swaps in the chats of the apps.
 func (s *Server) BindAppChats(c *apps.Chats) { bind(&s.appChats, c) }
@@ -508,6 +518,51 @@ func (s *Server) handleAppScheduleRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+// handleAppNotify sends a notice of an app. The caller is the service of the app, or a person on this machine.
+func (s *Server) handleAppNotify(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	if s.appNotifier == nil {
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "The notices of the apps are not available here.")
+		return
+	}
+	// A token must be of this app. With no token, only a person passes.
+	from := "person"
+	if auth := r.Header.Get("Authorization"); auth != "" {
+		token, _ := strings.CutPrefix(auth, "Bearer ")
+		g, ok := s.appTokens.Resolve(token)
+		if !ok || g.ArtifactID != a.ID {
+			writeErr(w, http.StatusForbidden, "not_allowed", "this app token is not of this app")
+			return
+		}
+		from = g.Name
+	} else if _, actor := tools.ActorFrom(r.Context()); actor || !onThisMachine(r) {
+		writeErr(w, http.StatusForbidden, "not_allowed", "only the app, or a person on this machine, can send its notices")
+		return
+	}
+	var body apps.Notice
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactSmallBody)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	app, err := s.apps.Get(r.Context(), a.ID)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	ids, err := s.appNotifier.Send(r.Context(), app, from, body)
+	switch {
+	case errors.Is(err, apps.ErrNeedsApproval):
+		writeErr(w, http.StatusForbidden, "needs_approval", "The notices of this app wait for approval in the Inbox.")
+	case err != nil:
+		writeAppErr(w, err)
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"items": ids})
+	}
 }
 
 // handleAppAgentsSet replaces the agents that use an app beside its owner agent. The reply is the view of the app.
