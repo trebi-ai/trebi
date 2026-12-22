@@ -20,6 +20,7 @@ import (
 	atb "github.com/trebi-ai/agent-toolbed"
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/apps"
+	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	config "github.com/trebi-ai/trebi/internal/config"
@@ -1398,6 +1399,126 @@ func TestAppAgentsRoute(t *testing.T) {
 	}
 }
 
+// appRecordsManifest is a records app: a car, and the services of a car.
+const appRecordsManifest = `{"schema":"trebi-app/1","kind":"app","title":"Car care","entry":"index.html","records":{` +
+	`"car":{"fields":{"name":{"type":"text","required":true}}},` +
+	`"service":{"fields":{"car":{"type":"link","to":"car"},"kind":{"type":"text"},"cost":{"type":"money","currency":"BRL"}}}}}`
+
+// records saves the records app of the agent ops, and gives its id and a caller of its record routes.
+func (r *appRig) records(t *testing.T) (string, func(token, method, path string, body any) (int, map[string]any)) {
+	t.Helper()
+	id := r.save(t, "car-care", appFiles(appRecordsManifest, false), map[string]any{"owner": "agent:ops"})
+	return id, func(token, method, path string, body any) (int, map[string]any) {
+		t.Helper()
+		headers := map[string]string{}
+		if token != "" {
+			headers[tools.HeaderRunToken] = token
+		}
+		code, out, _ := doJSONHeaders(t, method, r.base+"/v1/apps/"+id+"/records"+path, body, headers)
+		return code, out
+	}
+}
+
+func TestAppRecordRoutes(t *testing.T) {
+	r := startAppRig(t)
+	_, call := r.records(t)
+	for _, c := range []struct {
+		method, path string
+		body         any
+		status       int
+		code         string
+	}{
+		{"GET", "", nil, 200, ""},
+		{"POST", "/car", map[string]any{"id": "civic", "fields": map[string]any{"name": "Civic"}}, 201, ""},
+		{"POST", "/service", map[string]any{"id": "oil", "fields": map[string]any{"car": "civic", "kind": "Oil", "cost": "320.50"}}, 201, ""},
+		{"GET", "/service?where=cost:gt:100&count=1", nil, 200, ""},
+		{"GET", "/service/aggregate?measure=sum(cost)", nil, 200, ""},
+		{"GET", "/service/oil", nil, 200, ""},
+		{"PATCH", "/service/oil", map[string]any{"fields": map[string]any{"cost": 300}, "if_revision": 1}, 200, ""},
+		{"GET", "/plane", nil, 404, "not_found"},
+		{"GET", "/car/none", nil, 404, "not_found"},
+		{"GET", "/car?where=bad", nil, 400, "validation"},
+		{"POST", "/car", "text", 400, "validation"},
+		{"POST", "/car", map[string]any{"fields": nil}, 422, "invalid"},
+		{"POST", "/car", map[string]any{"id": "civic", "fields": map[string]any{"name": "Civic"}}, 412, "conflict"},
+		{"DELETE", "/service/oil?if_revision=1", nil, 412, "conflict"},
+		{"DELETE", "/car/civic", nil, 409, "in_use"},
+		{"DELETE", "/service/oil?if_revision=2", nil, 200, ""},
+	} {
+		code, out := call("", c.method, c.path, c.body)
+		if code != c.status || c.code != "" && errCode(out) != c.code {
+			t.Errorf("%s %s: %d %v, want %d %s", c.method, c.path, code, out, c.status, c.code)
+		}
+	}
+}
+
+func TestAppRecordRunAccess(t *testing.T) {
+	r := startAppRig(t)
+	_, call := r.records(t)
+	owner := r.run(t, "ops", "agent", "some-agent")
+	if _, err := r.st.DB().Exec(`INSERT INTO job_index (id, workspace_id, name, path, kind, owner_id, updated_at)
+		VALUES ('jb_loose', ?, 'loose', 'jobs/loose', 'job', '', '2026-12-22T00:00:00Z')`, r.wsID); err != nil {
+		t.Fatal(err)
+	}
+	others := []string{r.run(t, "beta", "agent", "beta-agent"), r.run(t, "loose", "job", "lone-job")}
+	for _, c := range []struct {
+		method, path string
+		body         any
+		status       int
+	}{
+		{"POST", "/car", map[string]any{"id": "civic", "fields": map[string]any{"name": "Civic"}}, 201},
+		{"PATCH", "/car/civic", map[string]any{"fields": map[string]any{"name": "Fit"}}, 200},
+		{"DELETE", "/car/civic", nil, 200},
+	} {
+		for _, token := range others {
+			if code, out := call(token, c.method, c.path, c.body); code != http.StatusForbidden || errCode(out) != "not_allowed" {
+				t.Errorf("%s %s by another run: %d %v", c.method, c.path, code, out)
+			}
+		}
+		if code, out := call(owner, c.method, c.path, c.body); code != c.status {
+			t.Errorf("%s %s by the owner agent: %d %v", c.method, c.path, code, out)
+		}
+	}
+}
+
+func TestAppRecordAssistantActivity(t *testing.T) {
+	r := startAppRig(t)
+	id, call := r.records(t)
+	if code, out := call("", "POST", "/car", map[string]any{"fields": map[string]any{"name": "Fit"}}); code != http.StatusCreated {
+		t.Fatalf("the add of a person: %d %v", code, out)
+	}
+	if code, out := call(r.assistant(t), "POST", "/car", map[string]any{"fields": map[string]any{"name": "Civic"}}); code != http.StatusCreated {
+		t.Fatalf("the add of the assistant: %d %v", code, out)
+	}
+	_, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+id+"/activity", nil)
+	var got []string
+	for _, row := range rows(t, body) {
+		if a := row.(map[string]any); a["kind"] == "app.record_written" {
+			got = append(got, fmt.Sprint(a["actor"], ": ", a["text"]))
+		}
+	}
+	if !slices.Equal(got, []string{"assistant: Added car Civic"}) {
+		t.Fatalf("the activity: %v", got)
+	}
+}
+
+func TestAppRecordNeedsApproval(t *testing.T) {
+	r := startAppRig(t)
+	id, call := r.records(t)
+	if code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/artifacts/"+id+"/versions/1/pin", nil); code != http.StatusOK {
+		t.Fatalf("the pin: %d %v", code, body)
+	}
+	drop := strings.Replace(appRecordsManifest, `,"cost":{"type":"money","currency":"BRL"}}`, `},"drop":["cost"]`, 1)
+	code, body := doScoped(t, http.MethodPost, r.base+"/v1/artifacts?workspace="+r.wsID, r.run(t, "ops", "agent", "some-agent"),
+		map[string]any{"artifact_id": id, "base": 1, "files": appFileBody(appFiles(drop, false))})
+	if code != http.StatusCreated {
+		t.Fatalf("the save by a run: %d %v", code, body)
+	}
+	if code, out := call("", "GET", "/car", nil); code != http.StatusForbidden || errCode(out) != "needs_approval" {
+		t.Fatalf("the list while the change waits: %d %v", code, out)
+	}
+}
+
 // appLaunch is the launch of a tool of an app, as a caller on this machine asks it.
 func appLaunch(t *testing.T, base, id, tool, token string) (int, map[string]any, http.Header) {
 	t.Helper()
@@ -1538,6 +1659,12 @@ func startAppRig(t *testing.T) *appRig {
 	r.apps.WithApprovals(r.appr)
 	r.sup.WithGate(r.appr)
 	srv.BindAppApprovals(r.appr)
+	pool := records.NewPool()
+	rec := apps.NewRecords(r.apps, pool)
+	r.apps.WithRecords(rec)
+	r.appr.WithMigrations(rec)
+	srv.BindAppRecords(rec)
+	t.Cleanup(pool.CloseAll)
 	r.sup.StartAll(r.ctx)
 	r.apl = apps.NewListener(r.apps, art, apps.ListenerOptions{Tailnet: apps.NewTailnet(r.bin), Approvals: r.appr})
 	if _, err := r.apl.ListenAndServe("127.0.0.1:0"); err != nil {

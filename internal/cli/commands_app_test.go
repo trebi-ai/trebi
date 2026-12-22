@@ -441,7 +441,7 @@ func TestAppCommandNames(t *testing.T) {
 			seen[name] = true
 		}
 	}
-	for _, name := range []string{"check", "new", "ls", "show", "tool", "agents", "pull", "start", "stop", "restart", "allow", "deny", "logs", "data", "network", "restore", "rename", "activity", "design", "design-options"} {
+	for _, name := range []string{"check", "new", "ls", "show", "tool", "agents", "pull", "start", "stop", "restart", "allow", "deny", "logs", "data", "network", "restore", "rename", "activity", "design", "design-options", "records"} {
 		if !seen[name] {
 			t.Errorf("the app group has no command %q", name)
 		}
@@ -1317,5 +1317,33 @@ func TestAppUpgrade(t *testing.T) {
 	}
 	if out, err := run(t.TempDir()); err == nil || !strings.Contains(err.Error(), "it has no trebi.json") {
 		t.Errorf("no app: %v\n%s", err, out)
+	}
+}
+
+func TestAppRecordsCommands(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	for _, tc := range []struct {
+		args          []string
+		request, body string
+	}{
+		{[]string{"types", "designs"}, "GET /v1/apps/designs/records", ""},
+		{[]string{"list", "designs", "service", "--where", "kind:in:a|b", "--sort", "-cost,kind", "--json"},
+			"GET /v1/apps/designs/records/service?sort=-cost%2Ckind&where=kind%3Ain%3Aa%7Cb", ""},
+		{[]string{"get", "designs", "service", "r1"}, "GET /v1/apps/designs/records/service/r1", ""},
+		{[]string{"add", "designs", "service", "--set", "cost=320", "--set", "tags=a,b", "--id", "r1"},
+			"POST /v1/apps/designs/records/service", `{"fields":{"cost":"320","tags":"a,b"},"id":"r1"}`},
+		{[]string{"change", "designs", "service", "r1", "--fields", `{"cost":5}`, "--clear", "kind", "--if-revision", "2"},
+			"PATCH /v1/apps/designs/records/service/r1", `{"fields":{"cost":5,"kind":null},"if_revision":2}`},
+		{[]string{"remove", "designs", "service", "r1"}, "DELETE /v1/apps/designs/records/service/r1", ""},
+		{[]string{"aggregate", "designs", "service", "--group", "kind", "--measure", "count"},
+			"GET /v1/apps/designs/records/service/aggregate?group=kind&measure=count", ""},
+	} {
+		if out, err := runCLI(t, client, append([]string{"app", "records"}, tc.args...)...); err != nil {
+			t.Errorf("%v: %v\n%s", tc.args, err, out)
+		}
+		if got, want := s.take(), [][2]string{{tc.request, tc.body}}; !slices.Equal(got, want) {
+			t.Errorf("%v: sent %v, want %v", tc.args, got, want)
+		}
 	}
 }

@@ -71,3 +71,21 @@ func TestBuildAppRequests(t *testing.T) {
 		t.Error("only the name network is reserved")
 	}
 }
+
+func TestRecordPaths(t *testing.T) {
+	t.Parallel()
+	a := AppRef{Ref: "car care", Workspace: "ws1"}
+	rev := int64(3)
+	for _, c := range []struct{ got, want string }{
+		{a.RecordListPath("service", RecordQuery{Where: []string{"kind:eq:a&b", "cost:gt:1"}, Count: true, Limit: 5}),
+			"/v1/apps/car%20care/records/service?count=1&limit=5&where=kind%3Aeq%3Aa%26b&where=cost%3Agt%3A1&workspace=ws1"},
+		{AppRef{Ref: "art_1"}.RecordListPath("service", RecordQuery{}), "/v1/apps/art_1/records/service"},
+		{a.RecordRemove("service", "r/1", &rev).Path, "/v1/apps/car%20care/records/service/r%2F1?if_revision=3&workspace=ws1"},
+		{a.RecordAggregatePath("service", RecordAggQuery{Group: []string{"done_on:month"}, Measure: []string{"sum(cost)"}}),
+			"/v1/apps/car%20care/records/service/aggregate?group=done_on%3Amonth&measure=sum%28cost%29&workspace=ws1"},
+	} {
+		if c.got != c.want {
+			t.Errorf("path %s, want %s", c.got, c.want)
+		}
+	}
+}

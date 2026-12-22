@@ -1,10 +1,10 @@
 # app
 
-App operations: list the apps of this machine, start and stop their services, allow or deny an app, read their logs, their data, and their activity, go back to a version, change the name of an app, and set the private network.
+App operations: list the apps of this machine, start and stop their services, allow or deny an app, read their logs, their data, and their activity, go back to a version, change the name of an app, read and write its records, and set the private network.
 
 Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error envelope `{"error":{"code","message","details"}}` unchanged, with `isError: true`.
 
-An app is an artifact whose `trebi.json` has the schema `trebi-app/1`. It has one of three levels: `page` is a page, `tool` is a page with tools for agents, and `service` is a page with a service that runs on this machine. The guide `apps` tells how to make an app and how to use it. To make or change an app, read the skill `trebi-apps` first: it has the rules of an app, and the command `trebi app new <name>` writes an app that follows them. Read the text of the skill with the action `show` of the tool `skill`. `app` in the input is the id of the artifact or its name. A name needs `workspace`.
+An app is an artifact whose `trebi.json` has the schema `trebi-app/1`. Its level is `records` (record types that Trebi stores), `page` (a page), `tool` (a page with tools for agents), or `service` (a page with a service that runs on this machine). The guide `apps` tells how to make an app and how to use it. To make or change an app, read the skill `trebi-apps` first: it has the rules of an app, and the command `trebi app new <name>` writes an app that follows them. Read the text of the skill with the action `show` of the tool `skill`. `app` in the input is the id of the artifact or its name. A name needs `workspace`.
 
 The view of an app has `id`, `workspace`, `name`, `title`, `description`, `icon`, `owner_kind`, `owner_id`, `owner_name`, `version`, `level`, `state`, `reason`, `access`, `url`, `network_url`, `runtime`, `tools`, `service`, `skill`, `agents`, `install_error`, `approval`, `revision`, and `updated_at`. `icon` is the path of the icon file in the bundle of `version`, or `""`. `state` is the state of the service: `ready`, `sleeping`, `starting`, `needs_approval`, `crashed`, or `stopped`. `url` is the address of the app on this machine. `network_url` is its address on the private network, when the network is on and a person allows the app to open there. `service` is `null` for an app with no service. `approval` is `null` only when the machine has no approvals. Else it has `artifact_id`, `state` (`""` when nobody was asked, `pending`, `allowed`, or `denied`), `granted` and `requested` (what a person allowed, and what the version that asked for more wants: `service` of `""`, `on_demand`, or `always`; `network`; `ask`; `secrets`), `missing` and `lines` (the part of the newest version that nobody allowed, and its lines), `operations` (the connection operations that wait), `requested_version`, `decided_by`, `decided_at`, and `revision`.
 
@@ -102,7 +102,7 @@ Set the agents that use an app beside its owner agent. The list replaces the las
 - `agents` (array, required): the names of the agents. An empty list leaves the owner agent alone.
 
 ### activity
-Read what happened to an app, newest first. The reply is `{"items": [...]}`. Each item has `kind` (`app.opened`, `app.tool_run`, or `app.activity`), `at`, `actor`, and `text`.
+Read what happened to an app, newest first. The reply is `{"items": [...]}`. Each item has `kind` (`app.opened`, `app.tool_run`, `app.record_written`, or `app.activity`), `at`, `actor`, and `text`.
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
 - `limit` (number, optional): page size. The default is 50, the most is 200.
@@ -125,6 +125,89 @@ Change the look of an app. It does not save a new version, run the check, or res
 Remove each look field that a person or an agent set. The app then shows its own look. The reply is the view of the app.
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
+
+## Records
+
+An app with a `records` block keeps typed records. The actions below read and write them, with no tool of the app. Read `records` first to learn the types and their fields. A person and the assistant can read and write. A run can read and write only in an app that its agent uses: another run gets `not_allowed`. A write of a run or of the assistant is a row of the activity of the app.
+
+`record` is the name of a record type. A value in `fields` is a JSON value, or its text form:
+
+| Type | JSON value | Text form |
+| --- | --- | --- |
+| `text`, `long_text`, `choice` | string | as is |
+| `number`, `money` | number (money in the major unit) | `45200`, `320.50` |
+| `date` | `"2026-12-20"` | same |
+| `datetime` | RFC 3339, the reply is UTC | RFC 3339 |
+| `duration` | seconds | `90`, `45m`, `1h30m`, `2d` |
+| `yes_no` | `true` or `false` | `yes`, `no`, `1`, `0` |
+| `link` | the id of a record | same |
+| `image`, `file` | path under `files/` in the data folder | same |
+| `tags` | array of strings | `a,b,c` |
+| `repeat` | rule such as `FREQ=MONTHLY;INTERVAL=6` | same |
+
+A record is `{"id", "type", "revision", "created_at", "updated_at", "title", "fields"}`.
+
+Errors: `not_found` (no such app, type, or record), `invalid` (422: a value fails its check, see `details.fields`), `validation` (400: a bad query or body), `conflict` (412: `if_revision` does not match, see `details.revision`), `in_use` (409: a link of another record uses the record), `needs_approval` (403: a change of the data of the app waits for a person in the Inbox; tell the user), `not_allowed` (403), and `too_large` (413: a body over 256 KiB).
+
+### records
+List the record types of an app, with the fields and the number of records of each. The reply is `{"app_version", "types": [...]}`.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+
+### record_list
+List records of one type. The reply is `{"items": [...], "next_cursor", "total"}`. `total` is there only with `count`.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `record` (string, required): the name of the record type.
+- `where` (array, optional): filters that all apply. Each is `field:op:value`, or `{"field", "op", "value"}`. The ops are `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in` (values split by `|`, or a list), `has` (tags), `contains` (text), and `empty` (`true` or `false`).
+- `q` (string, optional): a text in the text fields, in any case.
+- `sort` (string, optional): at most 3 fields, split by commas. A `-` before a field sorts from high to low.
+- `limit` (number, optional): page size. The default is 50, the most is 500.
+- `cursor` (string, optional): the `next_cursor` of the reply before, with the same query.
+- `count` (boolean, optional): also count all records that match.
+
+### record_get
+Read one record.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `record` (string, required): the name of the record type.
+- `id` (string, required): the id of the record.
+
+### record_add
+Add one record. The reply is the record.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `record` (string, required): the name of the record type.
+- `fields` (object, required): the values, by field name.
+- `id` (string, optional): your own id for the record. Trebi makes one when you give none.
+
+### record_change
+Change one record. A field with `null` loses its value. A field that is absent stays. The reply is the record.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `record` (string, required): the name of the record type.
+- `id` (string, required): the id of the record.
+- `fields` (object, required): the values to change, by field name.
+- `if_revision` (number, optional): the `revision` that you read. The change fails when another write came first.
+
+### record_remove
+Remove one record. The reply is `{"id", "removed": true}`.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `record` (string, required): the name of the record type.
+- `id` (string, required): the id of the record.
+- `if_revision` (number, optional): the `revision` that you read.
+
+### record_aggregate
+Totals of the records of one type, in groups. The reply is `{"groups": [{"key", "values"}], "truncated"}`.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `record` (string, required): the name of the record type.
+- `measure` (array, required): 1 to 5 of `count`, `sum(f)`, `avg(f)`, `min(f)`, and `max(f)`. `sum` and `avg` work on number, money, and duration fields.
+- `group` (array, optional): at most 2 fields. A date field can take `:day`, `:week`, `:month`, or `:year`.
+- `where` (array, optional): filters, as for `record_list`.
+- `q` (string, optional): a text, as for `record_list`.
+- `limit` (number, optional): the number of groups. The default is 500, the most is 1000.
 
 ## Related guides
 

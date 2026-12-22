@@ -19,7 +19,6 @@ import (
 	"os"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -138,7 +137,7 @@ const (
 	bridgePath = trebiFolder + "bridge"
 	// recordsRoute is the root of the records API of an app.
 	recordsRoute   = trebiFolder + "records"
-	maxRecordsBody = 256 << 10
+	maxRecordsBody = records.MaxBody
 
 	// webManifestFile and designCSSFile are the files of the look that are not icons.
 	webManifestFile = "manifest.webmanifest"
@@ -870,12 +869,11 @@ func (l *Listener) serveRecords(w http.ResponseWriter, r *http.Request, a App, r
 			return
 		}
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxRecordsBody)
 	v, ok := l.viewer(w, r, fromNetwork)
 	if !ok {
 		return
 	}
-	status, out, err := l.records(r, a.ArtifactID, strings.TrimPrefix(rest, recordsRoute), RecordActor{Viewer: &v})
+	status, out, err := l.records(w, r, a.ArtifactID, strings.TrimPrefix(rest, recordsRoute), RecordActor{Viewer: &v})
 	switch {
 	case err != nil:
 		l.writeRecordsError(w, err)
@@ -891,7 +889,7 @@ func (l *Listener) serveRecords(w http.ResponseWriter, r *http.Request, a App, r
 }
 
 // records runs one request of the records API. sub is the path under the root: "", /<type>, /<type>/aggregate, or /<type>/<id>.
-func (l *Listener) records(r *http.Request, id, sub string, who RecordActor) (int, any, error) { //nolint:gocyclo // one case for each route
+func (l *Listener) records(w http.ResponseWriter, r *http.Request, id, sub string, who RecordActor) (int, any, error) { //nolint:gocyclo // one case for each route
 	ctx, rec := r.Context(), l.opts.Records
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
@@ -913,7 +911,7 @@ func (l *Listener) records(r *http.Request, id, sub string, who RecordActor) (in
 		}
 	case !item && r.Method == http.MethodPost:
 		var body core.RecordWrite
-		if body, err = readWrite(r); err == nil {
+		if body, err = records.ReadWrite(w, r); err == nil {
 			out, err = rec.Add(ctx, id, typ, body, who)
 		}
 		return http.StatusCreated, out, err
@@ -928,36 +926,18 @@ func (l *Listener) records(r *http.Request, id, sub string, who RecordActor) (in
 		out, err = rec.Get(ctx, id, typ, rid, who)
 	case r.Method == http.MethodPatch:
 		var body core.RecordWrite
-		if body, err = readWrite(r); err == nil {
+		if body, err = records.ReadWrite(w, r); err == nil {
 			out, err = rec.Change(ctx, id, typ, rid, body, who)
 		}
 	case r.Method == http.MethodDelete:
 		var revision *int64
-		if s := query.Get("if_revision"); s != "" {
-			n, perr := strconv.ParseInt(s, 10, 64)
-			if perr != nil {
-				return 0, nil, &records.QueryError{Param: "if_revision", Message: "must be a whole number"}
-			}
-			revision = &n
+		if revision, err = records.ParseIfRevision(query); err == nil {
+			out, err = rec.Remove(ctx, id, typ, rid, revision, who)
 		}
-		out, err = rec.Remove(ctx, id, typ, rid, revision, who)
 	default:
 		return http.StatusMethodNotAllowed, nil, nil
 	}
 	return http.StatusOK, out, err
-}
-
-// readWrite reads the body of an add or a change.
-func readWrite(r *http.Request) (core.RecordWrite, error) {
-	var body core.RecordWrite
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	err := dec.Decode(&body)
-	var large *http.MaxBytesError
-	if err != nil && !errors.As(err, &large) {
-		err = &records.QueryError{Param: "body", Message: "is not a record write: " + err.Error()}
-	}
-	return body, err
 }
 
 func (l *Listener) writeRecordsError(w http.ResponseWriter, err error) {

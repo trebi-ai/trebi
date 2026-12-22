@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/apps"
+	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	config "github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -25,7 +26,8 @@ import (
 // allow or deny an app. A run of the owner agent, or of an agent that a
 // person added, may start a tool of the app and report its end: the CLI of
 // the run calls both routes from this machine. A run that reaches the app may
-// change its look. The reads are for all.
+// change its look. A person, the assistant, and a run of an agent that uses the
+// app read and write its records. The other reads are for all.
 func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table, not logic
 	mux.HandleFunc("GET /v1/apps", s.handleAppList)
 	mux.HandleFunc("GET /v1/apps/network", s.handleAppNetworkGet)
@@ -47,7 +49,17 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("POST /v1/apps/{id}/tools/{tool}/launch", s.handleAppToolLaunch)
 	mux.HandleFunc("POST /v1/apps/{id}/tools/{tool}/end", s.handleAppToolEnd)
 	mux.HandleFunc("PUT /v1/apps/{id}/agents", s.handleAppAgentsSet)
+	mux.HandleFunc("GET /v1/apps/{id}/records", s.handleAppRecordTypes)
+	mux.HandleFunc("GET /v1/apps/{id}/records/{type}", s.handleAppRecordList)
+	mux.HandleFunc("POST /v1/apps/{id}/records/{type}", s.handleAppRecordAdd)
+	mux.HandleFunc("GET /v1/apps/{id}/records/{type}/aggregate", s.handleAppRecordAggregate)
+	mux.HandleFunc("GET /v1/apps/{id}/records/{type}/{rid}", s.handleAppRecordGet)
+	mux.HandleFunc("PATCH /v1/apps/{id}/records/{type}/{rid}", s.handleAppRecordChange)
+	mux.HandleFunc("DELETE /v1/apps/{id}/records/{type}/{rid}", s.handleAppRecordRemove)
 }
+
+// BindAppRecords swaps in the records of the apps.
+func (s *Server) BindAppRecords(r *apps.Records) { bind(&s.appRecords, r) }
 
 // BindAppApprovals swaps in the approvals of the apps, so that a person can allow or deny an app.
 func (s *Server) BindAppApprovals(a *apps.Approvals) { bind(&s.approvals, a) }
@@ -528,6 +540,114 @@ func (s *Server) appFor(w http.ResponseWriter, r *http.Request) (artifacts.Artif
 		return a, false
 	}
 	return a, true
+}
+
+// recordsFor resolves the app and the caller of a record route.
+func (s *Server) recordsFor(w http.ResponseWriter, r *http.Request) (string, apps.RecordActor, bool) {
+	who := apps.RecordActor{Caller: appCaller(r)}
+	if s.appRecords == nil {
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "the data of the apps of this machine is not available now")
+		return "", who, false
+	}
+	a, ok := s.appFor(w, r)
+	return a.ID, who, ok
+}
+
+// writeRecords answers a record route with out, or with its error.
+func writeRecords(w http.ResponseWriter, status int, out any, err error) {
+	switch {
+	case err == nil:
+		writeJSON(w, status, out)
+	case errors.Is(err, apps.ErrNeedsApproval):
+		writeErr(w, http.StatusForbidden, "needs_approval", "A change of the data of this app waits for approval in the Inbox.")
+	case errors.Is(err, apps.ErrNotAllowed), errors.Is(err, artifacts.ErrNotFound):
+		writeAppErr(w, err)
+	default:
+		records.WriteError(w, err)
+	}
+}
+
+func (s *Server) handleAppRecordTypes(w http.ResponseWriter, r *http.Request) {
+	id, who, ok := s.recordsFor(w, r)
+	if !ok {
+		return
+	}
+	out, err := s.appRecords.Types(r.Context(), id, who)
+	writeRecords(w, http.StatusOK, out, err)
+}
+
+func (s *Server) handleAppRecordList(w http.ResponseWriter, r *http.Request) {
+	id, who, ok := s.recordsFor(w, r)
+	if !ok {
+		return
+	}
+	var out any
+	q, err := records.ParseQuery(r.URL.Query())
+	if err == nil {
+		out, err = s.appRecords.List(r.Context(), id, r.PathValue("type"), q, who)
+	}
+	writeRecords(w, http.StatusOK, out, err)
+}
+
+func (s *Server) handleAppRecordAggregate(w http.ResponseWriter, r *http.Request) {
+	id, who, ok := s.recordsFor(w, r)
+	if !ok {
+		return
+	}
+	var out any
+	q, err := records.ParseAggQuery(r.URL.Query())
+	if err == nil {
+		out, err = s.appRecords.Aggregate(r.Context(), id, r.PathValue("type"), q, who)
+	}
+	writeRecords(w, http.StatusOK, out, err)
+}
+
+func (s *Server) handleAppRecordGet(w http.ResponseWriter, r *http.Request) {
+	id, who, ok := s.recordsFor(w, r)
+	if !ok {
+		return
+	}
+	out, err := s.appRecords.Get(r.Context(), id, r.PathValue("type"), r.PathValue("rid"), who)
+	writeRecords(w, http.StatusOK, out, err)
+}
+
+func (s *Server) handleAppRecordAdd(w http.ResponseWriter, r *http.Request) {
+	id, who, ok := s.recordsFor(w, r)
+	if !ok {
+		return
+	}
+	var out any
+	body, err := records.ReadWrite(w, r)
+	if err == nil {
+		out, err = s.appRecords.Add(r.Context(), id, r.PathValue("type"), body, who)
+	}
+	writeRecords(w, http.StatusCreated, out, err)
+}
+
+func (s *Server) handleAppRecordChange(w http.ResponseWriter, r *http.Request) {
+	id, who, ok := s.recordsFor(w, r)
+	if !ok {
+		return
+	}
+	var out any
+	body, err := records.ReadWrite(w, r)
+	if err == nil {
+		out, err = s.appRecords.Change(r.Context(), id, r.PathValue("type"), r.PathValue("rid"), body, who)
+	}
+	writeRecords(w, http.StatusOK, out, err)
+}
+
+func (s *Server) handleAppRecordRemove(w http.ResponseWriter, r *http.Request) {
+	id, who, ok := s.recordsFor(w, r)
+	if !ok {
+		return
+	}
+	var out any
+	revision, err := records.ParseIfRevision(r.URL.Query())
+	if err == nil {
+		out, err = s.appRecords.Remove(r.Context(), id, r.PathValue("type"), r.PathValue("rid"), revision, who)
+	}
+	writeRecords(w, http.StatusOK, out, err)
 }
 
 // writeAppView answers with the view of one app, with its addresses.

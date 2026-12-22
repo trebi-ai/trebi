@@ -155,7 +155,7 @@ trebi app activity designs --limit 20 --json
 trebi app activity designs --before 2026-12-19T10:00:00Z --json
 ```
 
-`activity` lists what happened to the app, newest first. A kind tells each row: `app.opened` (a viewer opened the app), `app.tool_run` (an agent ran a tool of the app), or `app.activity` (a note that the app wrote). `--before` is the `at` of the last row of the page before, and the next page holds the rows that are older.
+`activity` lists what happened to the app, newest first. A kind tells each row: `app.opened` (a viewer opened the app), `app.tool_run` (an agent ran a tool of the app), `app.record_written` (the assistant or an agent wrote a record), or `app.activity` (a note that the app wrote). `--before` is the `at` of the last row of the page before, and the next page holds the rows that are older.
 
 ## The agents that use an app
 

@@ -129,6 +129,7 @@ type Server struct {
 	apps       *apps.Service             // nil until bound
 	appSup     *apps.Supervisor          // nil until bound
 	approvals  *apps.Approvals           // nil until bound: no person can allow or deny an app
+	appRecords *apps.Records             // nil until bound
 	shares     *artifacts.Shares         // nil until bound
 	sharePws   *artifacts.SharePasswords // nil until bound
 	elements   *elements.Library         // nil answers 404 at /_t/

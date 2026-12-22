@@ -194,6 +194,9 @@ type cursor struct {
 	Values []any  `json:"v"`
 }
 
+// MaxBody is the most bytes of the body of a write.
+const MaxBody = 256 << 10
+
 const (
 	defaultLimit, maxLimit   = 50, 500
 	defaultGroups, maxGroups = 500, 1000
@@ -550,6 +553,32 @@ func (s *Store) Counts(ctx context.Context, t Target) (map[string]int64, error) 
 		out[rt.Name] = n
 	}
 	return out, nil
+}
+
+// ReadWrite reads the body of an add or a change. It is at most MaxBody bytes. Errors: *QueryError, *http.MaxBytesError.
+func ReadWrite(w http.ResponseWriter, r *http.Request) (core.RecordWrite, error) {
+	var body core.RecordWrite
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBody))
+	dec.DisallowUnknownFields()
+	err := dec.Decode(&body)
+	var large *http.MaxBytesError
+	if err != nil && !errors.As(err, &large) {
+		err = &QueryError{"body", "is not a record write: " + err.Error()}
+	}
+	return body, err
+}
+
+// ParseIfRevision reads if_revision of a remove. It is nil when the query has none.
+func ParseIfRevision(v url.Values) (*int64, error) {
+	s := v.Get("if_revision")
+	if s == "" {
+		return nil, nil
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return nil, &QueryError{"if_revision", "must be a whole number"}
+	}
+	return &n, nil
 }
 
 // WriteError answers an error of the records with the codes of the records API.

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -77,7 +78,7 @@ func (r *Records) Run(ctx context.Context) {
 
 // Types gives the record types of an app, with the number of records of each.
 func (r *Records) Types(ctx context.Context, artifactID string, who RecordActor) (core.RecordTypes, error) {
-	t, err := r.open(ctx, artifactID, who, false)
+	t, _, err := r.open(ctx, artifactID, who, false)
 	if err != nil {
 		return core.RecordTypes{}, err
 	}
@@ -92,7 +93,7 @@ func (r *Records) Types(ctx context.Context, artifactID string, who RecordActor)
 
 // List is Store.List for who.
 func (r *Records) List(ctx context.Context, artifactID, typ string, q records.Query, who RecordActor) (core.RecordPage, error) {
-	t, err := r.open(ctx, artifactID, who, false)
+	t, _, err := r.open(ctx, artifactID, who, false)
 	if err != nil {
 		return core.RecordPage{}, err
 	}
@@ -101,7 +102,7 @@ func (r *Records) List(ctx context.Context, artifactID, typ string, q records.Qu
 
 // Get is Store.Get for who.
 func (r *Records) Get(ctx context.Context, artifactID, typ, id string, who RecordActor) (core.RecordItem, error) {
-	t, err := r.open(ctx, artifactID, who, false)
+	t, _, err := r.open(ctx, artifactID, who, false)
 	if err != nil {
 		return core.RecordItem{}, err
 	}
@@ -110,34 +111,51 @@ func (r *Records) Get(ctx context.Context, artifactID, typ, id string, who Recor
 
 // Add is Store.Add for who.
 func (r *Records) Add(ctx context.Context, artifactID, typ string, w core.RecordWrite, who RecordActor) (core.RecordItem, error) {
-	t, err := r.open(ctx, artifactID, who, true)
+	t, actor, err := r.open(ctx, artifactID, who, true)
 	if err != nil {
 		return core.RecordItem{}, err
 	}
-	return r.store.Add(ctx, t, typ, w)
+	item, err := r.store.Add(ctx, t, typ, w)
+	if err == nil {
+		r.wrote(ctx, t, typ, "add", item.ID, item.Title, actor, who)
+	}
+	return item, err
 }
 
 // Change is Store.Change for who.
 func (r *Records) Change(ctx context.Context, artifactID, typ, id string, w core.RecordWrite, who RecordActor) (core.RecordItem, error) {
-	t, err := r.open(ctx, artifactID, who, true)
+	t, actor, err := r.open(ctx, artifactID, who, true)
 	if err != nil {
 		return core.RecordItem{}, err
 	}
-	return r.store.Change(ctx, t, typ, id, w)
+	item, err := r.store.Change(ctx, t, typ, id, w)
+	if err == nil {
+		r.wrote(ctx, t, typ, "change", item.ID, item.Title, actor, who)
+	}
+	return item, err
 }
 
 // Remove is Store.Remove for who.
 func (r *Records) Remove(ctx context.Context, artifactID, typ, id string, ifRevision *int64, who RecordActor) (core.RecordRemoved, error) {
-	t, err := r.open(ctx, artifactID, who, true)
+	t, actor, err := r.open(ctx, artifactID, who, true)
 	if err != nil {
 		return core.RecordRemoved{}, err
 	}
-	return r.store.Remove(ctx, t, typ, id, ifRevision)
+	old, getErr := r.store.Get(ctx, t, typ, id) // the title is gone after the remove
+	out, err := r.store.Remove(ctx, t, typ, id, ifRevision)
+	if err == nil {
+		title := id
+		if getErr == nil {
+			title = old.Title
+		}
+		r.wrote(ctx, t, typ, "remove", id, title, actor, who)
+	}
+	return out, err
 }
 
 // Aggregate is Store.Aggregate for who.
 func (r *Records) Aggregate(ctx context.Context, artifactID, typ string, q records.AggQuery, who RecordActor) (core.RecordAggregate, error) {
-	t, err := r.open(ctx, artifactID, who, false)
+	t, _, err := r.open(ctx, artifactID, who, false)
 	if err != nil {
 		return core.RecordAggregate{}, err
 	}
@@ -240,21 +258,42 @@ func (r *Records) Forget(artifactID string) {
 	r.mu.Unlock()
 }
 
-// open gives the target of an app to who. The listener already let the viewer in. A caller follows the rule of the tools. Errors: those of Target, ErrNotAllowed, *artifacts.RateLimitError.
-func (r *Records) open(ctx context.Context, artifactID string, who RecordActor, write bool) (records.Target, error) {
+// wrote logs a write, with no content of the record. A write of a run or of the assistant is also a row of the activity.
+func (r *Records) wrote(ctx context.Context, t records.Target, typ, op, id, title, actor string, who RecordActor) {
+	x := LogLine{Level: LogInfo, Event: "record.write", Msg: op + " " + typ + " " + id, Trace: TraceFrom(ctx), Op: op, Caller: actor,
+		Fields: map[string]any{"type": typ, "id": id}}
+	if who.Viewer != nil {
+		x.Viewer = who.Viewer.ID()
+	}
+	r.apps.writeTrebi(ctx, t.ArtifactID, x)
+	if who.Viewer != nil || who.Caller.Person {
+		return
+	}
+	rt, _ := t.Spec.Type(typ) // the write passed, so the type is there
+	verb := map[string]string{"add": "Added", "change": "Changed", "remove": "Removed"}[op]
+	// The record is written, so a failed row does not fail the call.
+	if err := r.apps.RecordActivity(context.WithoutCancel(ctx), t.ArtifactID,
+		Activity{Kind: ActivityRecord, Actor: actor, Text: verb + " " + strings.ToLower(rt.Label) + " " + title},
+		map[string]any{"agent": actor, "record": typ, "id": id}); err != nil {
+		r.log.WarnContext(ctx, "app records activity", "artifact_id", t.ArtifactID, "err", err)
+	}
+}
+
+// open gives the target of an app to who, and the name of a caller. The listener already let the viewer in. A caller follows the rule of the tools. Errors: those of Target, ErrNotAllowed, *artifacts.RateLimitError.
+func (r *Records) open(ctx context.Context, artifactID string, who RecordActor, write bool) (records.Target, string, error) {
 	t, err := r.Target(ctx, artifactID)
 	if err != nil {
-		return t, err
+		return t, "", err
 	}
 	if who.Viewer != nil {
-		return t, r.limits.allow(artifactID, who.Viewer.Login, write)
+		return t, "", r.limits.allow(artifactID, who.Viewer.Login, write)
 	}
 	a, err := r.apps.Get(ctx, artifactID)
 	if err != nil {
-		return t, err
+		return t, "", err
 	}
-	_, err = r.apps.toolActor(ctx, a, who.Caller)
-	return t, err
+	actor, err := r.apps.actor(ctx, a, who.Caller)
+	return t, actor, err
 }
 
 // plan compares the tables of the app with the records of m.
