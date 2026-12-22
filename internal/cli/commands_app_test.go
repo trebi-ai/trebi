@@ -662,7 +662,11 @@ func TestAppToolCommand(t *testing.T) {
 	}
 	// The launch comes first, then the report of the end: the launch id, the code, the time, and the two notes.
 	got := s.take()
-	if len(got) != 2 || got[0] != [2]string{"POST /v1/apps/designs/tools/list/launch", ""} || got[1][0] != "POST /v1/apps/designs/tools/list/end" {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != [2]string{"POST /v1/apps/designs/tools/list/launch", `{"work_dir":"` + wd + `"}`} || got[1][0] != "POST /v1/apps/designs/tools/list/end" {
 		t.Fatalf("the requests: %v", got)
 	}
 	var end request.ToolEndBody
@@ -683,7 +687,7 @@ func TestAppToolCommand(t *testing.T) {
 	if want := "/fake/bin/uv|run|--frozen|--project|/apps/art_1/v1|--json|-w|other"; strings.Join(argv, "|") != want {
 		t.Fatalf("the argv of the tool: %v, want %s", argv, want)
 	}
-	if got := s.take(); len(got) != 2 || got[0] != [2]string{"POST /v1/apps/designs/tools/list/launch?workspace=ws1", ""} ||
+	if got := s.take(); len(got) != 2 || got[0] != [2]string{"POST /v1/apps/designs/tools/list/launch?workspace=ws1", `{"work_dir":"` + wd + `"}`} ||
 		got[1][0] != "POST /v1/apps/designs/tools/list/end?workspace=ws1" {
 		t.Fatalf("the requests with a workspace: %v", got)
 	}

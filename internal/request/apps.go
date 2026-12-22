@@ -46,9 +46,13 @@ func (a AppRef) Rename(name string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: a.path("/rename", nil), Body: map[string]any{"name": name}}
 }
 
-// ToolLaunch builds POST /v1/apps/{id}/tools/{tool}/launch. The reply holds what starts the tool, with values of secrets: a caller on this machine only.
-func (a AppRef) ToolLaunch(tool string) HTTPRequest {
-	return a.post("/tools/" + url.PathEscape(tool) + "/launch")
+// ToolLaunch builds POST /v1/apps/{id}/tools/{tool}/launch. The reply holds what starts the tool, with values of secrets: a caller on this machine only. workDir is the folder of the caller, or empty.
+func (a AppRef) ToolLaunch(tool, workDir string) HTTPRequest {
+	r := a.post("/tools/" + url.PathEscape(tool) + "/launch")
+	if workDir != "" {
+		r.Body = map[string]any{"work_dir": workDir}
+	}
+	return r
 }
 
 // ToolEndBody is the body of POST /v1/apps/{id}/tools/{tool}/end: the end of a tool run, as the CLI of the run reports it. Activities are the notes of the tool.

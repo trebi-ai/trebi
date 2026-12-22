@@ -25,7 +25,9 @@ import (
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	config "github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/trebi-ai/trebi/internal/toolbed"
 )
 
 // toolRunner runs a tool of an app for `trebi app tool`: it starts argv with env, writes the stdout of the tool to out, and gives the exit code of the tool. ctx is the context of the command.
@@ -213,9 +215,9 @@ func runAppCheck(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	uv := apps.ToolbedUV()
+	tc := apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(toolbed.New(nil, toolbed.Options{}), home.DenoDir())}
 	// The probe of a check reads no store, no secret, and no token.
-	checker := apps.NewChecker(uv, apps.NewSupervisor(nil, nil, uv, nil, nil, apps.SupervisorOptions{}), apps.CheckOptions{})
+	checker := apps.NewChecker(tc.UV, apps.NewSupervisor(nil, nil, tc, nil, nil, apps.SupervisorOptions{}), apps.CheckOptions{})
 	report, err := checker.Check(ctx, dir, name, m)
 	var chk *apps.CheckError
 	if err != nil && !errors.As(err, &chk) {
@@ -422,8 +424,12 @@ func runAppTool(ctx context.Context, c *cli.Command, run toolRunner) error {
 	if err != nil {
 		return err
 	}
+	workDir, err := os.Getwd()
+	if err != nil {
+		workDir = "" // a folder that is gone: the tool gets none
+	}
 	var launch apps.ToolLaunch
-	if err := client.DoHTTP(a.ToolLaunch(tool), &launch); err != nil {
+	if err := client.DoHTTP(a.ToolLaunch(tool, workDir), &launch); err != nil {
 		return appToolRefusal(err)
 	}
 	if run == nil {

@@ -423,7 +423,7 @@ func newMoveRig(t *testing.T, failRestore bool) *moveRig {
 	tgt := api.New(tst, api.Options{WorkspacesRoot: g.tgtRoot, LookupLatest: func() (string, string, string, error) { return api.Version, "", "", nil }})
 	// As in the daemon, the target has the apps of a workspace that arrives. Its artifact bytes are in its home, where the move writes them.
 	tgtArt := artifacts.NewService(tst, artifacts.NewBlobs(filepath.Join(g.tgtHome, "artifacts", "blobs", "sha256"), 1<<20), nil, nil, artifacts.Config{})
-	g.tgtApps = apps.New(tst, uv, tgtArt, apps.Options{})
+	g.tgtApps = apps.New(tst, apps.Toolchains{UV: uv}, tgtArt, apps.Options{})
 	tgtArt.WithApps(g.tgtApps)
 	tgt.BindArtifacts(tgtArt)
 	tgt.BindApps(g.tgtApps)
@@ -436,7 +436,7 @@ func newMoveRig(t *testing.T, failRestore bool) *moveRig {
 	g.tgtBase = "http://" + addr
 
 	// As in the daemon, the source has the apps of its workspace. The service has no supervisor here.
-	srcApps := apps.New(g.srcSt, uv, src.ArtifactService(), apps.Options{})
+	srcApps := apps.New(g.srcSt, apps.Toolchains{UV: uv}, src.ArtifactService(), apps.Options{})
 	src.ArtifactService().WithApps(srcApps)
 	src.BindApps(srcApps)
 	g.apps = &moveApps{svc: srcApps}

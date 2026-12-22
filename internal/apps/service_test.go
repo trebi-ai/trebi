@@ -81,7 +81,7 @@ func TestSaveAppSyncFails(t *testing.T) {
 	v, err := saveApp(s, "ws1", "run-1", "designs", designsFiles())
 	var inv *artifacts.InvalidError
 	if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "install" ||
-		!strings.HasPrefix(inv.Fields[0].Message, "uv sync failed:\n") || !strings.Contains(inv.Fields[0].Message, "failed on purpose") {
+		!strings.HasPrefix(inv.Fields[0].Message, "uv install failed:\n") || !strings.Contains(inv.Fields[0].Message, "failed on purpose") {
 		t.Fatalf("a failed sync: %v %+v", err, v)
 	}
 	if list, _, err := s.art.List(ctx, artifacts.ListFilter{Workspace: "ws1"}); err != nil || len(list) != 0 {
@@ -669,7 +669,7 @@ func TestReconcileInstallsMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	app, err := s.apps.Get(ctx, v.ArtifactID)
-	if err != nil || !strings.HasPrefix(app.InstallError, "uv sync failed:") || app.InstalledVersion != 1 {
+	if err != nil || !strings.HasPrefix(app.InstallError, "uv install failed:") || app.InstalledVersion != 1 {
 		t.Fatalf("a failed install at boot: %+v %v", app, err)
 	}
 	if _, err := os.Stat(v1); !errors.Is(err, fs.ErrNotExist) {
@@ -901,7 +901,7 @@ func newAppServicesJobs(t *testing.T, withUV bool, opts Options, jobs artifacts.
 		f = newFakeUV(t)
 		search = f.dir
 	}
-	svc := New(st, NewUV(search, home.UVCacheDir(), home.UVPythonDir()), nil, opts)
+	svc := New(st, Toolchains{UV: NewUV(search, home.UVCacheDir(), home.UVPythonDir())}, nil, opts)
 	art := artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), nil, jobs,
 		artifacts.Config{MaxBytes: 1 << 20, KeepVersions: 3}).WithApps(svc)
 	svc.files = art
@@ -1010,4 +1010,31 @@ func fileOf(t *testing.T, p string) string {
 func wantDesigns() []string {
 	out := slices.Sorted(maps.Keys(designsFiles()))
 	return out
+}
+
+// TestStageDenoInstall proves that a save of a Deno app installs in the staging folder and again in v<n>, and that a failed install refuses the save.
+func TestStageDenoInstall(t *testing.T) {
+	s := newAppServices(t, false, Options{})
+	f := newFakeDeno(t)
+	s.apps.tc.Deno = NewDeno(f, home.DenoDir())
+	v, err := saveApp(s, "ws1", "run-1", shopName, shopDenoFiles(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := f.calls(t, "install")
+	if len(calls) != 2 || !strings.Contains(calls[0].dir, filepath.Base(home.AppStagingDir(""))) || !strings.HasSuffix(calls[1].dir, home.AppVersionDir(v.ArtifactID, 1)) {
+		t.Fatalf("the installs: %+v", calls)
+	}
+	for _, c := range calls {
+		if !strings.HasPrefix(c.args, "install --frozen --config=") || !strings.HasSuffix(c.args, "/deno.lock --entrypoint src/server.ts") {
+			t.Fatalf("the install: %q", c.args)
+		}
+	}
+
+	f.fail(t)
+	_, err = saveApp(s, "ws1", "run-2", "other", shopDenoFiles(t))
+	var inv *artifacts.InvalidError
+	if !errors.As(err, &inv) || inv.Fields[0].Field != installField || !strings.HasPrefix(inv.Fields[0].Message, "deno install failed:\n") {
+		t.Fatalf("a failed install: %v", err)
+	}
 }

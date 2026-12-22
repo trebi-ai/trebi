@@ -101,6 +101,8 @@ type EnvOpts struct {
 	Tool bool
 	// DataDir replaces the data folder of the app. Empty is that folder.
 	DataDir string
+	// WorkDir is the folder of the caller of a tool. A sandboxed tool can use it.
+	WorkDir string
 	Use     secrets.Use
 }
 
@@ -111,7 +113,7 @@ type MissingSecretsError struct{ Names []string }
 type Supervisor struct {
 	st      *store.Store
 	apps    *Service
-	uv      *UV
+	tc      Toolchains
 	secrets SecretExpander
 	tokens  *Tokens
 	gate    Gate
@@ -246,6 +248,7 @@ const (
 	ReasonSecretMissing Reason = "secret_missing"
 	ReasonSecretsLocked Reason = "secrets_locked"
 	ReasonNoUV          Reason = "no_uv"
+	ReasonNoDeno        Reason = "no_deno"
 	ReasonInstallFailed Reason = "install_failed"
 	ReasonShadow        Reason = "shadow"
 	ReasonNewVersion    Reason = "new_version"
@@ -281,13 +284,13 @@ var (
 )
 
 // NewSupervisor makes the supervisor. Its gate refuses each start until WithGate sets another one: a person approves a service before its first start.
-func NewSupervisor(st *store.Store, apps *Service, uv *UV, sec SecretExpander, tokens *Tokens, opts SupervisorOptions) *Supervisor {
+func NewSupervisor(st *store.Store, apps *Service, tc Toolchains, sec SecretExpander, tokens *Tokens, opts SupervisorOptions) *Supervisor {
 	opts = opts.withDefaults()
 	if tokens == nil {
 		tokens = NewTokens()
 	}
 	return &Supervisor{
-		st: st, apps: apps, uv: uv, secrets: sec, tokens: tokens, gate: closedGate{}, opts: opts,
+		st: st, apps: apps, tc: tc, secrets: sec, tokens: tokens, gate: closedGate{}, opts: opts,
 		procs: map[string]*proc{}, held: map[string]bool{}, urlSet: make(chan struct{}),
 		client: &http.Client{Timeout: min(opts.StartWait, healthLimit)},
 		log:    slog.Default().With("source", "apps"),
@@ -601,14 +604,9 @@ func (s *Supervisor) Status(artifactID string) Status {
 	return st
 }
 
-// Env is the environment of the service of the app: the base env of a connector process, the PATH of the daemon, the variables of uv, the values of the app, and its secrets. With o.Tool, it is what Trebi adds only: no base env, no PATH, and no port. The second result holds the values of the secrets that it used. With o.Check, no secret has a value, and Trebi gives no address and no token. Errors: *MissingSecretsError, *secrets.LockedError.
+// Env is the environment of the service of the app: the base env of a connector process, the PATH of the daemon, the variables of the runtime, the values of the app, and its secrets. With o.Tool, it is what Trebi adds only: no base env, no PATH, and no port. The second result holds the values of the secrets that it used. With o.Check, no secret has a value, and Trebi gives no address and no token. Errors: *MissingSecretsError, *secrets.LockedError.
 func (s *Supervisor) Env(ctx context.Context, a App, o EnvOpts) ([]string, map[string]secrets.Secret, error) {
-	data := cmp.Or(o.DataDir, home.AppDataDir(a.ArtifactID))
-	tmp := home.AppTmpDir(a.ArtifactID)
-	if o.DataDir != "" {
-		// A probe gets its data folder from the check. Its temporary folder sits in it, so the removal of the folder removes both.
-		tmp = filepath.Join(o.DataDir, "tmp")
-	}
+	data, tmp := o.folders(a.ArtifactID)
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		return nil, nil, err
 	}
@@ -627,8 +625,8 @@ func (s *Supervisor) Env(ctx context.Context, a App, o EnvOpts) ([]string, map[s
 	if !o.Tool {
 		env = append(protocol.BaseEnv(os.Environ()), "PATH="+os.Getenv("PATH"))
 	}
-	if s.uv != nil {
-		env = s.uv.Env(env)
+	if tc, err := s.tc.For(a.Manifest); err == nil {
+		env = tc.Env(env)
 	}
 	for _, k := range slices.Sorted(maps.Keys(vals)) {
 		env = append(env, k+"="+vals[k])
@@ -644,8 +642,8 @@ func (s *Supervisor) Probe(ctx context.Context, dir string, a App) ([]byte, erro
 	if a.Manifest.Service == nil {
 		return nil, ErrNoService
 	}
-	if s.uv == nil {
-		return nil, fmt.Errorf("%w: %v", ErrAppCrashed, artifacts.ErrNoUV)
+	if _, err := s.tc.For(a.Manifest); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrAppCrashed, err)
 	}
 	data, err := os.MkdirTemp("", "trebi-app-check-")
 	if err != nil {
@@ -656,13 +654,14 @@ func (s *Supervisor) Probe(ctx context.Context, dir string, a App) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	env, _, err := s.Env(ctx, a, EnvOpts{Port: port, Check: true, DataDir: data})
+	o := EnvOpts{Port: port, Check: true, DataDir: data}
+	env, _, err := s.Env(ctx, a, o)
 	if err != nil {
 		return nil, err
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel() // SIGTERM, then SIGKILL after ExitWait
-	r, err := s.startRunner(runCtx, a, dir, env, port, "", probeOutput)
+	r, err := s.startRunner(runCtx, a, dir, env, s.grant(a, dir, o), "", probeOutput)
 	if err != nil {
 		return nil, fmt.Errorf("%w: the start of the service: %v", ErrAppCrashed, err)
 	}
@@ -962,13 +961,14 @@ func (s *Supervisor) startOnce(ctx context.Context, p *proc, l *loop) (*runner, 
 	}
 	token := s.tokens.Mint(a, a.InstalledVersion)
 	use := secrets.Use{WorkspaceID: a.Workspace, Actor: actorPrefix + a.Name}
-	env, _, err := s.Env(ctx, a, EnvOpts{Port: port, Token: token, Use: use})
+	o := EnvOpts{Port: port, Token: token, Use: use}
+	env, _, err := s.Env(ctx, a, o)
 	if err != nil {
 		s.loopState(p, l, StateCrashed, reasonOfSecrets(err), err.Error(), time.Time{})
 		return nil, refused, false
 	}
 	dir := home.AppVersionDir(a.ArtifactID, a.InstalledVersion)
-	r, err := s.startRunner(ctx, a, dir, env, port, token, 0)
+	r, err := s.startRunner(ctx, a, dir, env, s.grant(a, dir, o), token, 0)
 	if err != nil {
 		s.loopState(p, l, StateCrashed, cmp.Or(reasonOfStart(err), ""), "start the service: "+err.Error(), time.Time{})
 		return nil, refused, false
@@ -995,11 +995,12 @@ func (s *Supervisor) startRule(ctx context.Context, a App) *startRule {
 	if msg := installProblem(a); msg != "" {
 		return &startRule{StateCrashed, ReasonInstallFailed, msg}
 	}
-	if s.uv == nil {
-		return &startRule{StateCrashed, ReasonNoUV, artifacts.ErrNoUV.Error()}
+	tc, err := s.tc.For(a.Manifest)
+	if err == nil {
+		err = tc.Ready(ctx, false) // a start downloads nothing
 	}
-	if _, err := s.uv.Bin(); err != nil {
-		return &startRule{StateCrashed, ReasonNoUV, err.Error()}
+	if err != nil {
+		return &startRule{StateCrashed, reasonOfStart(err), err.Error()}
 	}
 	return nil
 }
@@ -1015,16 +1016,20 @@ func gateRule(err error) *startRule {
 	return &startRule{state: StateStopped, msg: err.Error()}
 }
 
-// startRunner starts the process of the service of a in dir: `uv run --frozen <script>` on port. The output goes to the log of the app and, when keep is over zero, to the buffer.
-func (s *Supervisor) startRunner(ctx context.Context, a App, dir string, env []string, port int, token string, keep int) (*runner, error) {
-	r := &runner{s: s, app: a, version: a.InstalledVersion, port: port, token: token, waited: make(chan error, 1), out: &output{keep: keep}}
+// startRunner starts the process of the service of a in dir with the grant g. The output goes to the log of the app and, when keep is over zero, to the buffer.
+func (s *Supervisor) startRunner(ctx context.Context, a App, dir string, env []string, g Grant, token string, keep int) (*runner, error) {
+	r := &runner{s: s, app: a, version: a.InstalledVersion, port: g.Port, token: token, waited: make(chan error, 1), out: &output{keep: keep}}
 	if a.ArtifactID != "" {
 		r.out.log = streamlog.New(home.AppLogPath(a.ArtifactID))
 		if s.apps != nil {
 			r.out.hide = s.apps.Redactor(ctx, a.ArtifactID)
 		}
 	}
-	c, err := s.uv.Command(dir, env, "run", "--frozen", a.Manifest.Service.Script)
+	tc, err := s.tc.For(a.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	c, err := tc.Command(dir, env, tc.ServeArgs(dir, a, g)...)
 	if err != nil {
 		return nil, err
 	}
@@ -1539,10 +1544,13 @@ func reasonOfSecrets(err error) Reason {
 	}
 }
 
-// reasonOfStart is the reason of a failed start of the process: uv is not on this machine.
+// reasonOfStart is the reason of a failed start of the process: the runtime is not on this machine.
 func reasonOfStart(err error) Reason {
 	if errors.Is(err, artifacts.ErrNoUV) {
 		return ReasonNoUV
+	}
+	if errors.Is(err, artifacts.ErrNoDeno) {
+		return ReasonNoDeno
 	}
 	return ""
 }

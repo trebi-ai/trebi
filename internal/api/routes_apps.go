@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -332,8 +334,22 @@ func (s *Server) handleAppToolLaunch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var body struct {
+		WorkDir string `json:"work_dir"` // the folder of the caller; the body is optional
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactSmallBody)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	if body.WorkDir != "" {
+		if !filepath.IsAbs(body.WorkDir) {
+			writeErr(w, http.StatusBadRequest, "validation", "work_dir must be an absolute path")
+			return
+		}
+		body.WorkDir = filepath.Clean(body.WorkDir)
+	}
 	c := appCaller(r)
-	launch, used, err := s.apps.ToolLaunch(r.Context(), a.ID, r.PathValue("tool"), c)
+	launch, used, err := s.apps.ToolLaunch(r.Context(), a.ID, r.PathValue("tool"), c, body.WorkDir)
 	if err != nil {
 		writeAppErr(w, err)
 		return

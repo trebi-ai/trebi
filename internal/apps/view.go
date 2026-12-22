@@ -212,7 +212,7 @@ func (s *Service) Restore(ctx context.Context, id string, n int, origin artifact
 // version before stay. Errors: artifacts.ErrNotFound; *artifacts.InvalidError
 // on the field name for a bad name or the name of the app now;
 // artifacts.ErrAppNameTaken; artifacts.ErrNameTaken; *artifacts.StaleError;
-// *CheckError; artifacts.ErrNoUV.
+// *CheckError; artifacts.ErrNoUV; artifacts.ErrNoDeno.
 func (s *Service) Rename(ctx context.Context, id, name string, origin artifacts.Origin) (View, error) {
 	row, err := s.Get(ctx, id)
 	if err != nil {
@@ -321,8 +321,8 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App) (View
 	if tools := m.Tools; len(tools) > 0 {
 		v.Tools = slices.Clone(tools)
 	}
-	if p := m.python(); p != "" {
-		v.Runtime = "uv " + p
+	if tc, err := s.tc.For(m); err == nil {
+		v.Runtime = tc.Label(m)
 	}
 	st := Status{State: StateReady}
 	if m.Service != nil {

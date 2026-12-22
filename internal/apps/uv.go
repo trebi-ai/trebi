@@ -92,3 +92,34 @@ func (u *UV) Command(dir string, env []string, args ...string) (procgroup.Comman
 	}
 	return procgroup.Command{Args: append([]string{bin}, args...), Dir: dir, Env: u.Env(env)}, nil
 }
+
+func (u *UV) Name() string { return string(RuntimeUV) }
+
+// Ready finds uv. Trebi does not install it. Errors: artifacts.ErrNoUV.
+func (u *UV) Ready(context.Context, bool) error {
+	_, err := u.Bin()
+	return err
+}
+
+// Install installs the packages of the app in dir.
+func (u *UV) Install(ctx context.Context, dir string, m Manifest) ([]byte, error) {
+	return u.Sync(ctx, dir, m.python())
+}
+
+// ServeArgs runs the service of a. uv has no sandbox.
+func (u *UV) ServeArgs(_ string, a App, _ Grant) []string {
+	return []string{"run", "--frozen", a.Manifest.Service.Script}
+}
+
+// ToolArgs runs the tool t from any folder.
+func (u *UV) ToolArgs(dir string, _ App, t Tool, _ Grant) []string {
+	return []string{"run", "--frozen", "--project", dir, t.Script}
+}
+
+// Label is the runtime that a person sees.
+func (u *UV) Label(m Manifest) string {
+	if p := m.python(); p != "" {
+		return "uv " + p
+	}
+	return ""
+}

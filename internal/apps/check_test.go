@@ -650,7 +650,7 @@ func newProbingChecker(t *testing.T, o CheckOptions) (*Checker, *fakeUV) {
 	f := newFakeUV(t)
 	f.serve(t)
 	uv := NewUV(f.dir, home.UVCacheDir(), home.UVPythonDir())
-	return NewChecker(uv, NewSupervisor(nil, nil, uv, nil, nil, testSupOptions()), o), f
+	return NewChecker(uv, NewSupervisor(nil, nil, Toolchains{UV: uv}, nil, nil, testSupOptions()), o), f
 }
 
 // stepStatuses lists "<step> <status>" for each step of a report.

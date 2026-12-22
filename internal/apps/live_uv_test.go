@@ -147,7 +147,7 @@ func TestLiveUVService(t *testing.T) {
 		t.Fatal(errs)
 	}
 	a := App{Name: "pulse", Manifest: m}
-	sup := NewSupervisor(nil, nil, u, nil, nil, SupervisorOptions{})
+	sup := NewSupervisor(nil, nil, Toolchains{UV: u}, nil, nil, SupervisorOptions{})
 
 	t.Run("probe", func(t *testing.T) {
 		out, err := sup.Probe(ctx, dir, a)
@@ -250,7 +250,7 @@ func TestCheckerLive(t *testing.T) {
 	u := NewUV(filepath.Dir(uvPath), home.UVCacheDir(), home.UVPythonDir())
 	ctx, cancel := context.WithTimeout(context.Background(), waittest.D(20*time.Minute))
 	defer cancel()
-	c := NewChecker(u, NewSupervisor(nil, nil, u, nil, nil, SupervisorOptions{}), CheckOptions{Timeout: waittest.D(10 * time.Minute)})
+	c := NewChecker(u, NewSupervisor(nil, nil, Toolchains{UV: u}, nil, nil, SupervisorOptions{}), CheckOptions{Timeout: waittest.D(10 * time.Minute)})
 	for _, service := range []bool{false, true} {
 		t.Run(fmt.Sprint(service), func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "designs")
