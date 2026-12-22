@@ -20,6 +20,7 @@ import (
 	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/audience"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/procgroup"
 	"github.com/trebi-ai/trebi/internal/redact"
@@ -481,6 +482,9 @@ func (r *ScheduleRunner) call(a App, spec ScheduleSpec) string {
 	}
 	req.Header.Set("X-Trebi-Schedule", spec.Name)
 	req.Header.Set("X-Forwarded-Prefix", appsPrefix+a.Name)
+	// The app acts for itself: with no role, the service takes the call for a guest.
+	req.Header.Set(roleHeader, string(audience.RoleAdmin))
+	req.Header.Set(viaHeader, string(ViaLocal))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err.Error()

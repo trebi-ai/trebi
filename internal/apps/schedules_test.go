@@ -139,7 +139,7 @@ func TestScheduleCall(t *testing.T) {
 	row := fire(http.StatusNoContent, 1)
 	req := <-got
 	if req.Method != http.MethodPost || req.URL.Path != "/apps/shop/api/daily" || req.Header.Get("X-Trebi-Schedule") != "morning" ||
-		req.Header.Get("X-Forwarded-Prefix") != "/apps/shop" || row.Text != "Ran morning" || row.Actor != "schedule:morning" {
+		req.Header.Get("X-Forwarded-Prefix") != "/apps/shop" || req.Header.Get("X-Trebi-Role") != "admin" || row.Text != "Ran morning" || row.Actor != "schedule:morning" {
 		t.Fatalf("the call: %s %s %v, the row %+v", req.Method, req.URL.Path, req.Header, row)
 	}
 	view, err := s.apps.View(ctx, id)
