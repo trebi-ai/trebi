@@ -37,6 +37,10 @@ func TestParseSpec(t *testing.T) {
 	if info := s.Info(map[string]int64{"car": 2}); info.Types[0].Count != 2 || *info.Types[0].Fields[0].Max != 1000 {
 		t.Fatalf("info %+v", info)
 	}
+	photo := spec(t, `{"car":{"fields":{"photo":{"type":"image"}}}}`).Info(nil).Types[0].Fields[0]
+	if photo.MaxMB != 15 || len(photo.Accept) != 1 {
+		t.Fatalf("file limits %+v", photo)
+	}
 
 	many := func(n int, one string) string {
 		out := make([]string, n)

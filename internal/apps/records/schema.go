@@ -275,6 +275,9 @@ func (s Spec) Info(counts map[string]int64) core.RecordTypes {
 				n := float64(f.MaxRunes)
 				fi.Max = &n
 			}
+			if f.Type == FieldImage || f.Type == FieldFile {
+				fi.MaxMB, fi.Accept = int(f.MaxBytes()>>20), f.Accepts()
+			}
 			info.Fields = append(info.Fields, fi)
 		}
 		out.Types = append(out.Types, info)
