@@ -238,7 +238,7 @@ func TestAppNewRuntime(t *testing.T) {
 			".python-version", "migrations/001_init.sql", "pyproject.toml", "skill/SKILL.md", "src/shop/__init__.py", "src/shop/cli.py",
 			"src/shop/items.py", "tests/conftest.py", "tests/test_cli.py", "tests/test_items.py",
 			"trebi-app/pyproject.toml", "trebi-app/src/trebi_app/__init__.py", "trebi-app/src/trebi_app/activity.py",
-			"trebi-app/src/trebi_app/database.py", "trebi-app/src/trebi_app/logs.py", "trebi-app/src/trebi_app/py.typed",
+			"trebi-app/src/trebi_app/database.py", "trebi-app/src/trebi_app/logs.py", "trebi-app/src/trebi_app/py.typed", "trebi-app/src/trebi_app/records.py",
 			"trebi-app/src/trebi_app/settings.py", "trebi.json", "web/icon.svg", "web/index.html",
 		}
 		if service {

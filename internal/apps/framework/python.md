@@ -20,7 +20,7 @@ Use FastAPI and uvicorn for a service. Use typer for a tool. Use the standard `s
 
 ## The Trebi package
 
-Keep `trebi-app` in the dependencies, with `trebi-app = { path = "trebi-app" }` in `[tool.uv.sources]`. Import from `trebi_app`: `Settings.from_env(os.environ)`, `Database(path).connect()`, `Migrator(conn, folder).apply()`, `LogSetup().install()` for the JSON logs of a service, and `Activity(sys.stdout).note(text)`.
+Keep `trebi-app` in the dependencies, with `trebi-app = { path = "trebi-app" }` in `[tool.uv.sources]`. Import from `trebi_app`: `Settings.from_env(os.environ)`, `Database(path).connect()`, `Migrator(conn, folder).apply()`, `LogSetup().install()` for the JSON logs of a service, and `Activity(sys.stdout).note(text)`. `open_records()` gives `list`, `get`, `add`, `change`, and `remove` for the record types of the manifest, with the checks of Trebi. A fault is a `RecordsError` with a `code`.
 
 ## Records
 

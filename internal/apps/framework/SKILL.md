@@ -48,6 +48,8 @@ A Deno service reads only its bundle, its data folder, and its temporary folder 
 
 Keep all records in SQLite at the path in `TREBI_APP_DB`. Open it with the database class of the Trebi package, which turns on WAL mode. Do not keep records in JSON files. Put large files (images, models, exports) in the data folder at `TREBI_APP_DATA`. Keep their paths in SQLite. The data folder stays when a version changes. It stays when a person goes back to an old version.
 
+When `trebi.json` has a `records` block, Trebi makes the record tables. Use the records module for records. Never make or change a record table in the service.
+
 ## 9. One store
 
 Put all SQL in one store class. No other module writes SQL.

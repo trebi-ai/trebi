@@ -443,6 +443,7 @@ func TestScaffoldDenoFiles(t *testing.T) {
 				"deno.json", "deno.lock", "migrations/001_init.sql", "skill/SKILL.md", "src/cli.ts", "src/items.ts",
 				"tests/cli_test.ts", "tests/fixture.ts", "tests/items_test.ts",
 				"trebi-app/database.ts", "trebi-app/deno.json", "trebi-app/logs.ts", "trebi-app/mod.ts",
+				"trebi-app/records.ts",
 				"trebi-app/server.ts", "trebi-app/settings.ts",
 				"trebi.json", "web/icon.svg", "web/index.html",
 			}
@@ -574,7 +575,7 @@ func scaffoldFiles(service bool) []string {
 		"src/designs/__init__.py", "src/designs/cli.py", "src/designs/items.py",
 		"tests/conftest.py", "tests/test_cli.py", "tests/test_items.py",
 		"trebi-app/pyproject.toml", "trebi-app/src/trebi_app/__init__.py", "trebi-app/src/trebi_app/activity.py",
-		"trebi-app/src/trebi_app/database.py", "trebi-app/src/trebi_app/logs.py", "trebi-app/src/trebi_app/py.typed",
+		"trebi-app/src/trebi_app/database.py", "trebi-app/src/trebi_app/logs.py", "trebi-app/src/trebi_app/py.typed", "trebi-app/src/trebi_app/records.py",
 		"trebi-app/src/trebi_app/settings.py",
 		"trebi.json", "web/icon.svg", "web/index.html",
 	}

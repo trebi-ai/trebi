@@ -16,7 +16,7 @@ Use `node:sqlite` and the `Database` class of `@trebi/app` for data. Never use `
 
 ## The Trebi package
 
-Import from `@trebi/app`: `Settings.fromEnv()`, `new Database(path).open()`, `new Migrator(db, folder).apply()`, `JsonLog` for the JSON logs and for `activity(text)`, and `AppServer`. `AppServer` binds to `127.0.0.1`, serves under `TREBI_APP_BASE`, answers the health path, and stops on SIGTERM. Read a secret with `Deno.env.get("<NAME>")`. Do not read all variables at one time (`Deno.env.toObject()`): the sandbox refuses it.
+Import from `@trebi/app`: `Settings.fromEnv()`, `new Database(path).open()`, `new Migrator(db, folder).apply()`, `JsonLog` for the JSON logs and for `activity(text)`, `openRecords()`, and `AppServer`. `openRecords()` gives `list`, `get`, `add`, `change`, and `remove` for the record types of the manifest, with the checks of Trebi. A fault is a `RecordsError` with a `code`. `AppServer` binds to `127.0.0.1`, serves under `TREBI_APP_BASE`, answers the health path, and stops on SIGTERM. Read a secret with `Deno.env.get("<NAME>")`. Do not read all variables at one time (`Deno.env.toObject()`): the sandbox refuses it.
 
 ## Code
 
