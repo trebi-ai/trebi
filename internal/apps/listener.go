@@ -19,10 +19,12 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/gorilla/websocket"
 	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi-artifacts/elements"
 	"golang.org/x/net/html"
@@ -104,6 +106,8 @@ type Listener struct {
 
 	// opens keeps one row of app.opened per viewer, app, and hour.
 	opens viewerOpens
+
+	live sync.WaitGroup // the open live sockets
 }
 
 // errorBody is the error envelope of /v1.
@@ -138,6 +142,15 @@ const (
 	// recordsRoute is the root of the records API of an app.
 	recordsRoute   = trebiFolder + "records"
 	maxRecordsBody = records.MaxBody
+	// liveRoute is the socket of the live changes of the records.
+	liveRoute = trebiFolder + "live"
+
+	// A live socket gets a ping each livePing, and closes after liveSilence with no pong.
+	livePing      = 30 * time.Second
+	liveSilence   = 60 * time.Second
+	liveWriteWait = 10 * time.Second
+	// The client sends nothing, so a frame of it is small.
+	liveReadLimit = 512
 
 	// webManifestFile and designCSSFile are the files of the look that are not icons.
 	webManifestFile = "manifest.webmanifest"
@@ -274,12 +287,17 @@ func (l *Listener) ListenAndServe(addr string) (string, error) {
 }
 
 // Shutdown stops the listener. It waits for the requests in flight, or until
-// ctx ends. A connection that changed protocol, as a WebSocket, stays open.
+// ctx ends, and closes the live sockets. A WebSocket of a service stays open.
 func (l *Listener) Shutdown(ctx context.Context) error {
 	if l.srv == nil {
 		return nil
 	}
-	return l.srv.Shutdown(ctx)
+	// http.Server.Shutdown does not close a hijacked socket.
+	l.closeSockets(core.CloseNewVersion)
+	err := l.srv.Shutdown(ctx)
+	l.closeSockets(core.CloseNewVersion) // a socket that opened during the stop
+	l.live.Wait()
+	return err
 }
 
 // Addr is the address that bound. It is "" before a bind and after a failed
@@ -307,6 +325,7 @@ func (l *Listener) ApplyNetwork(ctx context.Context, mode string) error {
 	case config.AppsNetworkTailnet:
 		err = l.opts.Tailnet.Serve(ctx, l.addr)
 	case config.AppsNetworkOff:
+		l.closeSockets(core.ClosePolicy)
 		err = l.opts.Tailnet.Off(ctx, l.addr)
 	default:
 		err = fmt.Errorf("apps.network %q is not a mode", mode)
@@ -456,6 +475,8 @@ func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest 
 		switch {
 		case rest == bridgePath:
 			l.serveBridge(w, r, a, fromNetwork)
+		case l.opts.Records != nil && rest == liveRoute:
+			l.serveLive(w, r, a, fromNetwork)
 		case l.opts.Records != nil && (rest == recordsRoute || strings.HasPrefix(rest, recordsRoute+"/")):
 			l.serveRecords(w, r, a, rest, fromNetwork)
 		default:
@@ -888,6 +909,96 @@ func (l *Listener) serveRecords(w http.ResponseWriter, r *http.Request, a App, r
 	}
 }
 
+// serveLive sends the changes of the records of a to one page, over a WebSocket. The page reads each record again.
+func (l *Listener) serveLive(w http.ResponseWriter, r *http.Request, a App, fromNetwork bool) { //nolint:gocyclo // the checks, then the loop of one socket
+	if r.Method != http.MethodGet {
+		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET")
+		return
+	}
+	if !l.sameOrigin(r, fromNetwork) {
+		l.refuse(w, r, refuseOrigin, originRefused)
+		return
+	}
+	if _, ok := l.viewer(w, r, fromNetwork); !ok {
+		return
+	}
+	q := r.URL.Query()
+	after := int64(-1)
+	if s := q.Get("after"); s != "" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n < 0 {
+			l.writeError(w, http.StatusBadRequest, "validation", "after: must be a number")
+			return
+		}
+		after = n
+	}
+	var types []string
+	if s := q.Get("records"); s != "" {
+		types = strings.Split(s, ",")
+	}
+	t, err := l.opts.Records.Target(r.Context(), a.ArtifactID)
+	if err != nil {
+		l.writeRecordsError(w, err)
+		return
+	}
+	l.live.Add(1)
+	defer l.live.Done()
+	sub, err := l.opts.Records.hub.Subscribe(r.Context(), a.ArtifactID, t.Path, after, types, fromNetwork)
+	if errors.Is(err, records.ErrTooManySockets) {
+		l.writeError(w, http.StatusTooManyRequests, "rate_limited", err.Error())
+		return
+	}
+	if err != nil {
+		l.writeRecordsError(w, err)
+		return
+	}
+	defer sub.Close()
+	// sameOrigin passed, and it knows the origin of the private network.
+	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	conn, err := up.Upgrade(w, r, nil)
+	if err != nil {
+		return // Upgrade answered
+	}
+	defer conn.Close()
+	conn.SetReadLimit(liveReadLimit)
+	alive := func(string) error { return conn.SetReadDeadline(time.Now().Add(liveSilence)) }
+	_ = alive("") // a dead connection fails the read
+	conn.SetPongHandler(alive)
+	gone := make(chan struct{})
+	go func() { // stop: the peer closes, the deadline passes, or conn.Close
+		defer close(gone)
+		for {
+			if _, _, err := conn.NextReader(); err != nil {
+				return
+			}
+		}
+	}()
+	ping := time.NewTicker(livePing)
+	defer ping.Stop()
+	for {
+		select {
+		case <-gone:
+			return
+		case <-ping.C:
+			err = conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(liveWriteWait))
+		case fr := <-sub.Frames():
+			_ = conn.SetWriteDeadline(time.Now().Add(liveWriteWait)) // the write reports a dead connection
+			err = conn.WriteJSON(fr)
+		case code := <-sub.Done():
+			// A client that is gone needs no close frame.
+			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""), time.Now().Add(liveWriteWait))
+			select { // the answer of the client, so that the close frame is not lost
+			case <-gone:
+			case <-time.After(time.Second):
+			}
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
 // records runs one request of the records API. sub is the path under the root: "", /<type>, /<type>/aggregate, or /<type>/<id>.
 func (l *Listener) records(w http.ResponseWriter, r *http.Request, id, sub string, who RecordActor) (int, any, error) { //nolint:gocyclo // one case for each route
 	ctx, rec := r.Context(), l.opts.Records
@@ -1095,6 +1206,12 @@ func (l *Listener) pageBridge() appBridge {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.bridge
+}
+
+func (l *Listener) closeSockets(code int) {
+	if l.opts.Records != nil {
+		l.opts.Records.hub.CloseAll(code)
+	}
 }
 
 // writeAcquireError answers the error of Acquire.

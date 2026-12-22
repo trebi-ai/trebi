@@ -40,6 +40,8 @@ type MigrationNeed struct {
 type migrationPlanner interface {
 	MigrationNeed(ctx context.Context, artifactID string, m Manifest) (*MigrationNeed, error)
 	Migrate(ctx context.Context, a App) error
+	// CloseNetwork closes the live sockets of the viewers of the private network.
+	CloseNetwork(artifactID string)
 }
 
 // ApprovalState is how far the approval of an app is. The empty state is an
@@ -329,6 +331,10 @@ func (s *Approvals) Decide(ctx context.Context, artifactID string, o DecideOpts)
 		}
 	}
 	s.resolve(ctx, artifactID)
+	// A deny keeps the grant, so the app can stay on the private network.
+	if s.tables != nil && !o.Allow && s.Check(ctx, artifactID, Needs{Network: true}) != nil {
+		s.tables.CloseNetwork(artifactID)
+	}
 	if s.tables != nil && o.Allow && rec.requested.Migration != nil {
 		// The change must land also when the call ends. Migrate logs a failure.
 		_ = s.tables.Migrate(context.WithoutCancel(ctx), a)

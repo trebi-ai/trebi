@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi-artifacts/elements"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
@@ -1753,4 +1754,175 @@ func TestBridgeDBAndRecordsAPISameRow(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"fields":{"done":null,"text":"milk"}`) {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
+}
+
+// liveRig serves the app notes with records on a real address, and runs its live changes.
+type liveRig struct {
+	t    *testing.T
+	l    *Listener
+	r    *approvalRig
+	id   string
+	addr string
+}
+
+// dial opens the live socket, and gives the status of a refused upgrade.
+func (r liveRig) dial(path string, header http.Header) (*websocket.Conn, int) {
+	r.t.Helper()
+	dialer := websocket.Dialer{HandshakeTimeout: waittest.D(waittest.Default)}
+	c, res, err := dialer.Dial("ws://"+r.addr+path, header)
+	if res != nil && res.Body != nil {
+		res.Body.Close()
+	}
+	if err != nil {
+		if res == nil {
+			r.t.Fatal(err)
+		}
+		return nil, res.StatusCode
+	}
+	r.t.Cleanup(func() { _ = c.Close() })
+	_ = c.SetReadDeadline(time.Now().Add(waittest.D(waittest.Default)))
+	return c, res.StatusCode
+}
+
+// open is dial of the owner, after the hello.
+func (r liveRig) open() *websocket.Conn {
+	r.t.Helper()
+	c, status := r.dial(notesLive, nil)
+	if c == nil {
+		r.t.Fatal(status)
+	}
+	if f := r.frame(c); f.Type != core.LiveHello || f.AppVersion != 1 || f.V != core.Protocol {
+		r.t.Fatalf("first frame %+v", f)
+	}
+	return c
+}
+
+func (r liveRig) frame(c *websocket.Conn) core.LiveFrame {
+	r.t.Helper()
+	var f core.LiveFrame
+	if err := c.ReadJSON(&f); err != nil {
+		r.t.Fatal(err)
+	}
+	return f
+}
+
+func (r liveRig) closed(c *websocket.Conn, code int) {
+	r.t.Helper()
+	if _, _, err := c.ReadMessage(); !websocket.IsCloseError(err, code) {
+		r.t.Fatalf("close %v, want %d", err, code)
+	}
+}
+
+const notesLive = "/apps/notes/_trebi/live"
+
+func TestLiveSocketHelloAndChange(t *testing.T) {
+	r := newLiveRig(t, AccessLocal, nil)
+	c := r.open()
+	// The write of the records that /v1 calls.
+	item, err := r.l.opts.Records.Add(context.Background(), r.id, "note", core.RecordWrite{Fields: map[string]json.RawMessage{"text": json.RawMessage(`"milk"`)}},
+		RecordActor{Caller: Caller{Person: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := r.frame(c); f.Type != core.LiveChange || f.ID != item.ID || f.Record != "note" || f.Action != core.RecordActionAdded || f.Seq != 1 {
+		t.Fatalf("%+v", f)
+	}
+}
+
+func TestLiveSocketBadOrigin(t *testing.T) {
+	r := newLiveRig(t, AccessLocal, nil)
+	for name, h := range map[string]http.Header{
+		"origin": {"Origin": {"https://evil.example"}},
+		"site":   {"Sec-Fetch-Site": {"cross-site"}},
+	} {
+		if c, status := r.dial(notesLive, h); c != nil || status != http.StatusForbidden {
+			t.Errorf("%s: %d", name, status)
+		}
+	}
+}
+
+func TestLiveSocketNetworkViewer(t *testing.T) {
+	r := newLiveRig(t, AccessPrivateNetwork, nil)
+	path := tailnetMark + "notes/_trebi/live"
+	h := http.Header{"Host": {nodeName}, "Origin": {"https://" + nodeName}}
+	if c, status := r.dial(path, h.Clone()); c != nil || status != http.StatusUnauthorized {
+		t.Fatalf("no login: %d", status)
+	}
+	h.Set(loginHeader, "ana@example.com")
+	viewer, status := r.dial(path, h)
+	if viewer == nil {
+		t.Fatal(status)
+	}
+	r.frame(viewer)
+	owner := r.open()
+	r.l.opts.Records.CloseNetwork(r.id)
+	r.closed(viewer, core.ClosePolicy)
+	r.l.opts.Records.Forget(r.id)
+	r.closed(owner, core.CloseGone)
+}
+
+func TestLiveSocketNewVersion1012(t *testing.T) {
+	r := newLiveRig(t, AccessLocal, nil)
+	c := r.open()
+	nextVersion(t, r.r.appServices, r.id, noteFiles(t, false), userOrigin)
+	r.closed(c, core.CloseNewVersion)
+}
+
+func TestLiveSocketShutdown1012(t *testing.T) {
+	r := newLiveRig(t, AccessLocal, nil)
+	c := r.open()
+	done := make(chan error, 1)
+	go func() { done <- r.l.Shutdown(context.Background()) }()
+	r.closed(c, core.CloseNewVersion)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLiveSocketKeepsServiceAsleep(t *testing.T) {
+	rig := newSupRig(t, testSupOptions(), true)
+	rec := rig.withRecords(t)
+	files := withFile(shopFiles(), "trebi.json", strings.Replace(shopManifest, `"access":"local"`, `"access":"local","records":{"item":{"fields":{"name":{"type":"text"}}}}`, 1))
+	v, err := saveAs(rig.appServices, "ws1", shopName, files, userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.waitState(t, v.ArtifactID, StateSleeping)
+	l := NewListener(rig.apps, rig.art, ListenerOptions{Records: rec})
+	l.SetBackends(rig.sup)
+	addr, err := l.ListenAndServe("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Shutdown(context.Background()) })
+	r := liveRig{t: t, addr: addr}
+	c, status := r.dial("/apps/shop/_trebi/live", nil)
+	if c == nil {
+		t.Fatal(status)
+	}
+	r.frame(c)
+	if st := rig.sup.Status(v.ArtifactID); st.State != StateSleeping {
+		t.Fatalf("the socket started the service: %+v", st)
+	}
+}
+
+func newLiveRig(t *testing.T, access Access, opts func(*Listener)) liveRig {
+	t.Helper()
+	l, r, id := newRecordsListener(t, access)
+	if opts != nil {
+		opts(l)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); l.opts.Records.Run(ctx, time.Hour) }()
+	addr, err := l.ListenAndServe("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = l.Shutdown(context.Background())
+		cancel()
+		<-done
+	})
+	return liveRig{t, l, r, id, addr}
 }
