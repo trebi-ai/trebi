@@ -339,11 +339,14 @@ type Caller struct {
 	// Chat is the AI of the chat of the app. Thread is its thread.
 	Chat   bool
 	Thread string
-	// Viewer is owner, or tailnet:<login> for a person on the private network. Empty is the owner.
+	// Viewer is who chats. Empty or owner is this machine. Each other value (tailnet:<login>, person:<name>, guest:<login>) can only read.
 	Viewer string
 	// Trace joins the log lines of a call. Empty makes one.
 	Trace string
 }
+
+// remote reports whether a viewer who is not the owner of this machine asks.
+func (c Caller) remote() bool { return c.Viewer != "" && c.Viewer != ownerViewer }
 
 // needsDeleteGrant reports whether c can delete data of an app only after a person allowed the app to do so: a run and a chat.
 func (c Caller) needsDeleteGrant() bool { return !c.Person && !c.Assistant && c.Schedule == "" }

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
@@ -62,6 +63,7 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("POST /v1/apps/{id}/points/{point}/restore", s.handleAppPointRestore)
 	mux.HandleFunc("POST /v1/apps/{id}/rename", s.handleAppRename)
 	mux.HandleFunc("GET /v1/apps/{id}/activity", s.handleAppActivity)
+	mux.HandleFunc("POST /v1/apps/{id}/mcp", s.handleAppChatMCP)
 	mux.HandleFunc("GET /v1/apps/{id}/operations", s.handleAppOperations)
 	mux.HandleFunc("GET /v1/apps/{id}/operations/{op}", s.handleAppOperation)
 	mux.HandleFunc("POST /v1/apps/{id}/operations/{op}/call", s.handleAppOperationCall)
@@ -891,6 +893,30 @@ func (s *Server) handleAppOperationCall(w http.ResponseWriter, r *http.Request) 
 	default:
 		writeAppErr(w, err)
 	}
+}
+
+// handleAppChatMCP serves the tool server of the chat of an app to its session.
+func (s *Server) handleAppChatMCP(w http.ResponseWriter, r *http.Request) {
+	a, ok := tools.ActorFrom(r.Context())
+	if !ok || a.Kind != tools.ActorAppChat || a.App != r.PathValue("id") {
+		writeForbidden(w, "only the chat of this app can use its tools")
+		return
+	}
+	if s.appChats == nil {
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "the app chats of this machine are not available now")
+		return
+	}
+	srv, err := s.appChats.MCPServer(r.Context(), a.App, a)
+	switch {
+	case errors.Is(err, artifacts.ErrNotAllowed), errors.Is(err, artifacts.ErrPendingAccess):
+		writeForbidden(w, err.Error())
+		return
+	case err != nil:
+		writeAppErr(w, err)
+		return
+	}
+	mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv },
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}).ServeHTTP(w, r)
 }
 
 // recordsFor resolves the app and the caller of a record route.

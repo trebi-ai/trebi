@@ -293,10 +293,16 @@ type Actor struct {
 	// Person is who uses a paired phone, by name. Every other actor, and
 	// another machine of the account, has none.
 	Person string
+	// App is the artifact id of an app chat actor. Viewer is who chats: owner,
+	// tailnet:<login>, or person:<name>.
+	App, Viewer string
 }
 
 // ActorRemote is the Kind of a remote MCP client that the cloud forwards.
 const ActorRemote = "remote"
+
+// ActorAppChat is the Kind of the AI of the chat of an app.
+const ActorAppChat = "app_chat"
 
 // ActorMobile is the Kind of a paired phone, or of another machine of the
 // account, on the relay.

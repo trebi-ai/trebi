@@ -347,8 +347,8 @@ func toolInput(in string) json.RawMessage {
 	return out
 }
 
-// parseThreadKey splits app:<artifact_id>:<viewer>:<thread>.
-func parseThreadKey(key string) (artifactID, viewer, thread string, ok bool) {
+// ParseThreadKey splits app:<artifact_id>:<viewer>:<thread>.
+func ParseThreadKey(key string) (artifactID, viewer, thread string, ok bool) {
 	rest, ok := strings.CutPrefix(key, "app:")
 	artifactID, rest, found := strings.Cut(rest, ":")
 	i := strings.LastIndexByte(rest, ':')
@@ -364,7 +364,7 @@ func (c *Chats) Profile(ctx context.Context, conv *conversations.Conversation, t
 	if conv.OriginChannel != conversations.ChannelApp {
 		return none, false, nil
 	}
-	id, _, _, ok := parseThreadKey(conv.Key)
+	id, _, _, ok := ParseThreadKey(conv.Key)
 	if !ok {
 		return none, false, fmt.Errorf("app chat: bad thread key %q", conv.Key)
 	}
@@ -428,7 +428,7 @@ func (c *Chats) Threads(ctx context.Context, artifactID, viewer string, o conver
 			return nil, "", err
 		}
 		for _, conv := range list {
-			_, id, _, _ := parseThreadKey(conv.Key)
+			_, id, _, _ := ParseThreadKey(conv.Key)
 			login := ""
 			if id != chatOwner {
 				login = strings.TrimPrefix(strings.TrimPrefix(id, core.NetworkViewer("")), "person:")
@@ -512,7 +512,8 @@ func (c *Chats) ServeStream(w http.ResponseWriter, r *http.Request, p artifacts.
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
-	s := &chatStream{w: w, rc: http.NewResponseController(w), engine: c.engine, convID: conv.ID, owner: !call.network, last: after}
+	s := &chatStream{w: w, rc: http.NewResponseController(w), engine: c.engine, convID: conv.ID, owner: !call.network, last: after,
+		label: func(e assistant.Event, f *core.ChatFrame) { c.label(ctx, call.app.ArtifactID, conv.ID, e, f) }}
 	if s.write(": open\n\n") != nil || s.replay(ctx) != nil {
 		return
 	}
@@ -887,6 +888,7 @@ func (c *Chats) history(ctx context.Context, call chatCall, in core.ChatHistoryA
 	for _, e := range events {
 		out.Next = e.Seq
 		if f, ok := frameOf(e, !call.network); ok {
+			c.label(ctx, call.app.ArtifactID, conv.ID, e, &f)
 			out.Frames = append(out.Frames, f)
 		}
 	}
@@ -933,6 +935,7 @@ type chatStream struct {
 	convID string
 	owner  bool
 	last   int64
+	label  func(assistant.Event, *core.ChatFrame)
 }
 
 func (s *chatStream) write(text string) error {
@@ -953,6 +956,7 @@ func (s *chatStream) frame(f core.ChatFrame) error {
 
 func (s *chatStream) send(e assistant.Event) error {
 	if f, ok := frameOf(e, s.owner); ok {
+		s.label(e, &f)
 		return s.frame(f)
 	}
 	return nil
@@ -1129,7 +1133,7 @@ func (c *Chats) addUsage(ctx context.Context, te assistant.TurnEnd) error {
 	if err != nil {
 		return err
 	}
-	id, viewer, _, ok := parseThreadKey(conv.Key)
+	id, viewer, _, ok := ParseThreadKey(conv.Key)
 	if !ok {
 		return nil
 	}
