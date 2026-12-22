@@ -55,6 +55,18 @@ func TestParseManifest(t *testing.T) {
 		t.Fatalf("defaults of a page app: %+v %v", m, errs)
 	}
 
+	m, errs = ParseManifest([]byte(carManifest))
+	if len(errs) > 0 || m.Entry != "" || !m.HasViewsPage() || len(m.Views) != 7 || !strings.Contains(string(m.Views[0].Raw), `"sort":"-done_on"`) {
+		t.Fatalf("views with no entry: %+v %v", m, errs)
+	}
+	row, err := json.Marshal(m)
+	if err != nil || !strings.Contains(string(row), `"sort":"-done_on"`) {
+		t.Fatalf("the row lost the keys of a view: %s %v", row, err)
+	}
+	if _, errs = ParseManifest([]byte(withManifest(t, carManifest, func(v map[string]any) { delete(v, "views") }))); !slices.Equal(fieldNames(errs), []string{"manifest.entry"}) {
+		t.Fatalf("no entry and no views: %v", errs)
+	}
+
 	m, errs = ParseManifest([]byte(pulseManifest))
 	// idle_stop belongs to start on_demand: a service that starts always has none.
 	if svc := m.Service; len(errs) > 0 || svc == nil || svc.Start != StartAlways || svc.IdleStop != 0 ||

@@ -74,6 +74,27 @@ func TestSaveAppBadBundle(t *testing.T) {
 	}
 }
 
+func TestStageRefusesBadViews(t *testing.T) {
+	s := newAppServices(t, false, Options{})
+	s.apps.WithCatalog(viewCatalog(t))
+	for name, tc := range map[string]struct {
+		files map[string]string
+		field string
+	}{
+		"bad view":            {map[string]string{"trebi.json": strings.Replace(carManifest, `"date":"done_on"`, `"date":"cost"`, 1), "web/map.js": ""}, "manifest.views[2].date"},
+		"unknown kit element": {withFile(pageFiles(), "index.html", "<t-foo></t-foo>"), "index.html"},
+	} {
+		_, err := saveApp(s, "ws1", "run-1", "cars", tc.files)
+		var inv *artifacts.InvalidError
+		if !errors.As(err, &inv) || !slices.Equal(fieldNames(inv.Fields), []string{tc.field}) {
+			t.Errorf("%s: %v, want the field %s", name, err, tc.field)
+		}
+	}
+	if _, err := saveApp(s, "ws1", "run-1", "cars", map[string]string{"trebi.json": carManifest, "web/map.js": ""}); err != nil {
+		t.Fatalf("the car care app: %v", err)
+	}
+}
+
 func TestSaveAppSyncFails(t *testing.T) {
 	t.Setenv("FAKE_UV_EXIT", "1")
 	s := newAppServices(t, true, Options{})

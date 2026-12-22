@@ -177,7 +177,7 @@ func TestScaffoldUVUsesPackage(t *testing.T) {
 				t.Fatalf("the skill of the app: %+v", fm)
 			}
 			page := fileOf(t, filepath.Join(dir, "web", "index.html"))
-			if !strings.Contains(page, "<h1>"+o.Title+"</h1>") || strings.Contains(page, `href="/`) || strings.Contains(page, `fetch("/`) {
+			if !strings.Contains(page, "<title>"+o.Title+"</title>") || strings.Contains(page, `href="/`) || strings.Contains(page, `fetch("/`) {
 				t.Errorf("the page: it does not show the title, or it has a link that is not relative")
 			}
 			if !strings.Contains(page, `rel="icon"`) {
@@ -247,6 +247,9 @@ func TestScaffoldWriteNames(t *testing.T) {
 		}
 		if fm := scaffoldFrontMatter(t, dir); fm.Name != "designs" || !strings.Contains(fm.Description, o.Title) {
 			t.Errorf("the skill of the app: %+v", fm)
+		}
+		if errs := viewCatalog(t).CheckPages(os.DirFS(dir), m.WebRoot()); len(errs) > 0 {
+			t.Errorf("the kit page: %v", errs)
 		}
 		if page := fileOf(t, filepath.Join(dir, "web", "index.html")); !strings.Contains(page, "The &#34;Chair&#34; &lt;shop&gt; &amp; more") {
 			t.Errorf("the page does not escape the title:\n%s", page)
@@ -601,7 +604,7 @@ func TestScaffoldRecordsDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"skill/SKILL.md", "trebi.json", "web/index.html"}
+	want := []string{"skill/SKILL.md", "trebi.json"}
 	if !slices.Equal(paths, want) || !slices.Equal(filesUnder(t, dir), want) {
 		t.Fatalf("the files: %v", paths)
 	}
@@ -616,14 +619,8 @@ func TestScaffoldRecordsDefault(t *testing.T) {
 	if fm := scaffoldFrontMatter(t, dir); fm.Name != "designs" {
 		t.Fatalf("the skill of the app: %+v", fm)
 	}
-	page := fileOf(t, filepath.Join(dir, "web", "index.html"))
-	for _, part := range []string{`src="/_t/elements@1/trebi.js"`, `records("item")`, "recordTypes()", "trebi.live(", "&lt;&amp;&gt;"} {
-		if !strings.Contains(page, part) {
-			t.Errorf("the page does not hold %s", part)
-		}
-	}
-	if strings.Contains(page, `rel="icon"`) || strings.Contains(page, "{{") {
-		t.Errorf("the page links a file that is not there, or holds a template action:\n%s", page)
+	if errs := viewCatalog(t).CheckViews(m.Views, m.Records, os.DirFS(dir)); !m.HasViewsPage() || len(errs) > 0 {
+		t.Fatalf("the views of the app: %+v %v", m.Views, errs)
 	}
 }
 

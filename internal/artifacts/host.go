@@ -76,6 +76,9 @@ func (h hostStore) LoadBuild(ctx context.Context, id string, n int) (Build, bool
 		if err != nil {
 			return Build{}, false, err
 		}
+		if v.Entry == "" {
+			return Build{}, false, nil // an app with views has no page to build
+		}
 		list, err := h.s.Files(ctx, id, n)
 		if err != nil {
 			return Build{}, false, err

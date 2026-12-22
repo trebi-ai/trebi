@@ -58,7 +58,7 @@ type Scaffold struct {
 	tc Toolchains
 }
 
-// The layout of the templates: scaffold/records/ is a records app. An app with code has scaffold/shared/, scaffold/<runtime>/, and one page: that of the records, or that of scaffold/service/.
+// The layout of the templates: scaffold/records/ is a records app, and Trebi makes its page from its views. An app with code has scaffold/shared/, scaffold/<runtime>/, and one page: scaffold/code/ or scaffold/service/.
 const (
 	scaffoldRoot   = "scaffold"
 	scaffoldShared = scaffoldRoot + "/shared"
@@ -288,7 +288,7 @@ func (o ScaffoldOpts) templates() [][2]string {
 		return [][2]string{{records, records}}
 	}
 	runtime := scaffoldRoot + "/" + string(o.Runtime)
-	page := [2]string{records, records + "/web"}
+	page := [2]string{scaffoldRoot + "/code", scaffoldRoot + "/code"}
 	if o.Service() {
 		page = [2]string{scaffoldRoot + "/service", scaffoldRoot + "/service"}
 	}

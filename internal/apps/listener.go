@@ -724,6 +724,17 @@ func (l *Listener) servePage(w http.ResponseWriter, r *http.Request, a App, rest
 		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET or HEAD")
 		return
 	}
+	if a.Manifest.HasViewsPage() {
+		if rest == "" {
+			l.serveViews(w, r, a, fromNetwork)
+			return
+		}
+		// The web root is the whole bundle, so keep the other files private.
+		if !strings.HasPrefix(rest, viewsFolder) {
+			l.notFound(w)
+			return
+		}
+	}
 	p := rest
 	if rest != "" && !strings.HasPrefix(rest, buildPrefix) {
 		p = a.Manifest.WebRoot() + rest
@@ -768,6 +779,47 @@ func (l *Listener) servePage(w http.ResponseWriter, r *http.Request, a App, rest
 		l.recordOpen(r, a, fromNetwork)
 	}
 	http.ServeContent(w, r, path.Base(p), time.Time{}, content)
+}
+
+// serveViews serves the views page of the kit as the entry of a, with the views of a in it.
+func (l *Listener) serveViews(w http.ResponseWriter, r *http.Request, a App, fromNetwork bool) {
+	page, err := l.opts.Elements.ReadFile(kitBuild, "views.html")
+	if errors.Is(err, elements.ErrNotFound) {
+		l.writeError(w, http.StatusServiceUnavailable, "unavailable", "The pages of apps are not available now.")
+		return
+	}
+	d, _, derr := l.apps.Design(r.Context(), a)
+	var cfg []byte
+	if err = cmp.Or(err, derr); err == nil {
+		// Marshal escapes <, so a text cannot end the script element.
+		cfg, err = json.Marshal(struct {
+			Title string     `json:"title"`
+			Icon  string     `json:"icon,omitempty"`
+			Views []ViewSpec `json:"views"`
+		}{a.Manifest.Title, d.Icon, a.Manifest.Views})
+	}
+	if err != nil {
+		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	page = bytes.Replace(page, []byte("<!--trebi:app-->"),
+		slices.Concat([]byte(`<script type="application/json" id="trebi-app">`), cfg, []byte("</script>")), 1)
+	sum := sha256.Sum256(page)
+	content, tag, err := l.designPage(r.Context(), a, bytes.NewReader(page), hex.EncodeToString(sum[:]), "")
+	if err != nil {
+		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Security-Policy", l.csp)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("ETag", tag)
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	if r.Method == http.MethodGet {
+		l.recordOpen(r, a, fromNetwork)
+	}
+	http.ServeContent(w, r, "index.html", time.Time{}, content)
 }
 
 // recordOpen writes one row of app.opened for the viewer of a. A viewer makes one row per app per hour. A record error is logged and does not fail the page.

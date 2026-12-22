@@ -25,6 +25,7 @@ import (
 	"github.com/urfave/cli/v3"
 
 	core "github.com/trebi-ai/trebi-artifacts"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
@@ -597,6 +598,17 @@ func appCheckTarget(c *cli.Command) (dir, name string, m apps.Manifest, err erro
 	}
 	if len(errs) == 0 {
 		errs = m.CheckBundle(os.DirFS(dir)) // the rules of a save
+	}
+	if len(errs) == 0 {
+		lib, err := elements.New(elements.FS())
+		if err != nil {
+			return "", "", apps.Manifest{}, err
+		}
+		cat, err := apps.LoadViewCatalog(lib)
+		if err != nil {
+			return "", "", apps.Manifest{}, err
+		}
+		errs = append(cat.CheckViews(m.Views, m.Records, os.DirFS(dir)), cat.CheckPages(os.DirFS(dir), m.WebRoot())...)
 	}
 	if len(errs) > 0 {
 		return "", "", apps.Manifest{}, invalidApp(dir, errs)

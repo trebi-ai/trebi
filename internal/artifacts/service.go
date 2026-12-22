@@ -685,7 +685,9 @@ func scanVersion(row scanner) (Version, error) {
 		&manifest, &v.Rev, &updated, &v.FileCount, &v.Delivered); err != nil {
 		return Version{}, err
 	}
-	v.FileName = path.Base(v.Entry)
+	if v.Entry != "" { // an app with views has no entry
+		v.FileName = path.Base(v.Entry)
+	}
 	v.BaseN = intPtr(base)
 	if manifest != "" {
 		v.Manifest, _ = ParseManifest([]byte(manifest)) // the service wrote a valid manifest

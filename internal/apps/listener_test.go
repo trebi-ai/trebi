@@ -103,6 +103,54 @@ func TestListenerFrameAncestors(t *testing.T) {
 	}
 }
 
+func TestListenerViewsPage(t *testing.T) {
+	lib, err := elements.New(elements.FS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const title = "Cars </script><b>"
+	l := viewsListener(t, lib, title, "")
+	w := serve(l, http.MethodGet, "/apps/cars/", nil)
+	body := w.Body.String()
+	_, rest, ok := strings.Cut(body, `<script type="application/json" id="trebi-app">`)
+	config, _, closed := strings.Cut(rest, "</script>")
+	var cfg struct {
+		Title string
+		Views []map[string]any
+	}
+	if w.Code != http.StatusOK || !ok || !closed || strings.Contains(body, "<!--trebi:app-->") {
+		t.Fatalf("the views page: %d %s", w.Code, body)
+	}
+	if err := json.Unmarshal([]byte(config), &cfg); err != nil || cfg.Title != title || len(cfg.Views) != 7 || cfg.Views[0]["sort"] != "-done_on" {
+		t.Fatalf("the config %s: %v", config, err)
+	}
+	if h := w.Header(); h.Get("Content-Security-Policy") != l.csp || h.Get("Cache-Control") != "no-cache" || h.Get("ETag") == "" {
+		t.Errorf("headers %v", w.Header())
+	}
+	if !strings.Contains(body, "_trebi/") {
+		t.Error("the page has no look of the app")
+	}
+	for path, code := range map[string]int{
+		"/apps/cars/web/map.js": http.StatusOK,
+		"/apps/cars/notes.txt":  http.StatusNotFound,
+		"/_t/app@1/index.js":    http.StatusOK,
+	} {
+		if w := serve(l, http.MethodGet, path, nil); w.Code != code {
+			t.Errorf("GET %s: %d, want %d", path, w.Code, code)
+		}
+	}
+
+	own := viewsListener(t, lib, "Cars", "web/index.html")
+	if w := serve(own, http.MethodGet, "/apps/cars/", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "<title>Own</title>") {
+		t.Errorf("an own entry wins: %d %s", w.Code, w.Body.String())
+	}
+
+	bare := viewsListener(t, nil, "Cars", "")
+	if w := serve(bare, http.MethodGet, "/apps/cars/", nil); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("no kit: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestListenerRedirectsNoSlash(t *testing.T) {
 	l, _, _ := newListener(t, ListenerOptions{})
 	w := serve(l, http.MethodGet, "/apps/designs", nil)
@@ -1991,4 +2039,26 @@ func chatListener(t *testing.T) (*chatRig, *Listener, string) {
 	}
 	t.Cleanup(func() { _ = l.Shutdown(context.Background()) })
 	return r, l, "http://" + addr + "/apps/pantry/_trebi/chat"
+}
+
+// viewsListener saves the car care app with a title and an entry of the test, and makes its listener.
+func viewsListener(t *testing.T, lib *elements.Library, title, entry string) *Listener {
+	t.Helper()
+	s := newAppServices(t, false, Options{})
+	if _, err := s.art.WithHost(bytes.Repeat([]byte{1}, 32)); err != nil {
+		t.Fatal(err)
+	}
+	manifest := withManifest(t, carManifest, func(v map[string]any) {
+		v["title"] = title
+		if entry != "" {
+			v["entry"] = entry
+		}
+	})
+	files := map[string]string{"trebi.json": manifest, "web/map.js": "map", "web/index.html": "<!doctype html><title>Own</title>", "notes.txt": "private"}
+	if _, err := saveApp(s, "ws1", "run-1", "cars", files); err != nil {
+		t.Fatal(err)
+	}
+	l := NewListener(s.apps, s.art, ListenerOptions{Elements: lib, Approvals: openApprovals{}})
+	l.addr = config.DefaultAppsListen
+	return l
 }

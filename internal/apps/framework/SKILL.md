@@ -49,6 +49,8 @@ Use the lowest level that does the work. A tool needs no service. Trebi starts a
 
 Use Deno (TypeScript) for each app by default. Use Python with uv only when the app needs pandas, polars, numpy, DuckDB, scikit-learn, or another Python data or ML library, or when it scans about 1 million rows or more. Write the choice and its reason in the version note.
 
+The kit elements and the view types are in `catalog.md`. Use only these.
+
 ## 4. Start
 
 Run `trebi app new <name>` for a new app. It writes a records app. Add `--level code` for a tool, or `--service` (the same as `--level service`) for a service. An app with code runs on Deno. Add `--runtime uv` for a Python app. Run `trebi app pull <name>` to change an app that exists. It writes the files of the newest version into `./<name>`. Add `@<version>` for an old version. After a rename, pull the app again. Work in that folder.

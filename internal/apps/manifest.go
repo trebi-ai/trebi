@@ -48,6 +48,7 @@ type Manifest struct {
 	Capabilities Capabilities `json:"capabilities,omitempty"`
 	Secrets      []string     `json:"secrets,omitempty"`
 	Records      records.Spec `json:"records,omitzero"`
+	Views        []ViewSpec   `json:"views,omitempty"`
 
 	// skillNamed is true when the manifest sets skill. The default hides it else.
 	skillNamed bool
@@ -519,6 +520,7 @@ func (m Manifest) checkHead() []core.FieldError {
 		add("manifest.title", fmt.Sprintf("must be 1 to %d characters", maxTitleRunes))
 	}
 	switch {
+	case m.HasViewsPage():
 	case !cleanPath(m.Entry):
 		add("manifest.entry", fmt.Sprintf("%q must be a clean relative path", m.Entry))
 	case m.HasCode() && path.Dir(m.Entry) == ".":

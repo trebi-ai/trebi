@@ -931,6 +931,9 @@ func (s *Shares) versionFiles(ctx context.Context, v Version, list []File) (file
 	if err != nil {
 		return nil, false, err
 	}
+	if v.Entry == "" {
+		return nil, false, invalid("version", "this app has no page of its own, so it cannot be shared")
+	}
 	kind := hv.Kind
 	react = kind == KindApp && core.IsJSXEntry(v.Entry)
 	blob := func(f File) shareFile {
