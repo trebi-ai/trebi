@@ -200,7 +200,7 @@ func (s *Service) usesAgent(ctx context.Context, artifactID, agent string) (bool
 	return yes, err
 }
 
-// RunActions gives the action of each app of a workspace that the agent of a run uses: the apps of its owner agent, and the apps that list it. An action holds the skill of the app and a prompt line that names its tool command. An app gives no action while its saved version is not installed, and when it has no tool, no records, and no skill folder. Errors: store errors, and the errors of the directory.
+// RunActions gives the action of each app of a workspace that the agent of a run uses: the apps of its owner agent, and the apps that list it. An action holds the skill of the app and a prompt line that names its tool command. An app gives no action while its saved version is not installed, and when it has no operation and no skill folder. Errors: store errors, and the errors of the directory.
 func (s *Service) RunActions(ctx context.Context, workspaceID, jobID string) ([]runs.ConnectorAction, error) {
 	agent, err := s.agentOf(ctx, jobID)
 	if err != nil || agent == "" {
@@ -236,11 +236,16 @@ func installReady(a App) bool {
 	return !a.Manifest.HasCode() || isDir(home.AppVersionDir(a.ArtifactID, a.InstalledVersion))
 }
 
-// appAction is the action of an installed app, and false when the app has no tool, no records, and no skill folder.
+// appAction is the action of an installed app, and false when the app has no operation and no skill folder.
 func (s *Service) appAction(ctx context.Context, a App) (runs.ConnectorAction, bool) {
 	m := a.Manifest
 	skill := s.skillDir(ctx, a)
-	if skill == "" && len(m.Tools) == 0 && !m.HasRecords() {
+	api, err := versionAPI(a.ArtifactID, a.InstalledVersion)
+	if err != nil {
+		s.log.WarnContext(ctx, "app operations", "artifact_id", a.ArtifactID, "err", err)
+	}
+	ops := len(m.Tools) > 0 || m.HasRecords() || len(api) > 0
+	if skill == "" && !ops {
 		return runs.ConnectorAction{}, false
 	}
 	var b strings.Builder
@@ -265,6 +270,12 @@ func (s *Service) appAction(ctx context.Context, a App) (runs.ConnectorAction, b
 			types = append(types, t.Name)
 		}
 		fmt.Fprintf(&b, " Read and write its records with `trebi app records list|get|add|change|remove %s <type>`. Types: %s.", a.Name, strings.Join(types, ", "))
+	}
+	if ops {
+		if !strings.HasSuffix(b.String(), ".") && !strings.HasSuffix(b.String(), ":") {
+			b.WriteString(".")
+		}
+		fmt.Fprintf(&b, " List what the app can do with `trebi app ops %s`, and run one with `trebi app call %s <op>`.", a.Name, a.Name)
 	}
 	return runs.ConnectorAction{ID: appActionPrefix + a.Name, Slug: a.Name, Title: m.Title, App: true,
 		Skill: a.Name, SkillDir: skill, Hint: b.String()}, true
@@ -325,6 +336,13 @@ type Caller struct {
 	JobID       string
 	WorkspaceID string
 	Schedule    string // the schedule of the app that Trebi runs
+	// Chat is the AI of the chat of the app. Thread is its thread.
+	Chat   bool
+	Thread string
+	// Viewer is owner, or tailnet:<login> for a person on the private network. Empty is the owner.
+	Viewer string
+	// Trace joins the log lines of a call. Empty makes one.
+	Trace string
 }
 
 // ToolLaunch is what starts one tool of an app. The CLI of the run runs Argv with Env over its own env. Dir is the install folder of the version, the project of the tool. LaunchID names the end of the run.
@@ -459,6 +477,9 @@ func toolNames(m Manifest) []string {
 
 // actor checks that c may use a, to run a tool or to reach its records, and gives the actor of the record: the name of the agent, person, or assistant. Errors: ErrNotAllowed.
 func (s *Service) actor(ctx context.Context, a App, c Caller) (string, error) {
+	if c.Chat {
+		return chatActor, nil // Operations.Call checks what the chat can do
+	}
 	if c.Person {
 		return personActor, nil
 	}
@@ -504,7 +525,12 @@ func (s *Service) ToolEnd(ctx context.Context, id, tool string, e ToolEnd) error
 		map[string]any{"agent": rec.Actor, "tool": tool, "exit_code": e.ExitCode, "duration_ms": e.DurationMS}); err != nil {
 		return err
 	}
-	for _, note := range slices.Clip(e.Activities)[:min(len(e.Activities), maxToolNotes)] {
+	return s.addNotes(ctx, id, tool, rec, e.Activities)
+}
+
+// addNotes adds the notes of one tool run to the activity of an app, at most 20.
+func (s *Service) addNotes(ctx context.Context, id, tool string, rec launchRec, notes []string) error {
+	for _, note := range notes[:min(len(notes), maxToolNotes)] {
 		if note == "" {
 			continue
 		}

@@ -65,7 +65,7 @@ func TestRunActionsOwnerAndListed(t *testing.T) {
 		t.Fatal(err)
 	}
 	skill := filepath.Join(home.AppVersionDir(designs, 1), "skill")
-	hint := "Designs app: read the skill designs first. Run a tool with `trebi app tool designs <tool> [args]`. Tools: designs: Make, check and build a design"
+	hint := "Designs app: read the skill designs first. Run a tool with `trebi app tool designs <tool> [args]`. Tools: designs: Make, check and build a design. List what the app can do with `trebi app ops designs`, and run one with `trebi app call designs <op>`."
 	for _, c := range []struct{ name, job string }{{"the owner agent", "agt_ellis"}, {"a job of the owner agent", "jb_ellis_report"}, {"an agent that a person added", "agt_cmo"}} {
 		actions, err := r.apps.RunActions(ctx, "ws1", c.job)
 		if err != nil || len(actions) != 1 {
@@ -540,7 +540,7 @@ func TestAppActionRecordsHint(t *testing.T) {
 		t.Fatal(err)
 	}
 	actions, err := r.apps.RunActions(context.Background(), "ws1", "agt_ellis")
-	want := "Notes app: Read and write its records with `trebi app records list|get|add|change|remove notes <type>`. Types: note."
+	want := "Notes app: Read and write its records with `trebi app records list|get|add|change|remove notes <type>`. Types: note. List what the app can do with `trebi app ops notes`, and run one with `trebi app call notes <op>`."
 	if err != nil || len(actions) != 2 || actions[1].Hint != want {
 		t.Fatalf("the actions of a records app: %+v %v", actions, err)
 	}

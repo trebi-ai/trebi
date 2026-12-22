@@ -1,6 +1,6 @@
 # app
 
-App operations: list the apps of this machine, start and stop their services, allow or deny an app, read their logs, their data, and their activity, go back to a version, change the name of an app, read and write its records, and set the private network.
+App operations: list the apps of this machine, start and stop their services, allow or deny an app, read their logs, their data, and their activity, go back to a version, change the name of an app, read and write its records, run what the app can do, and set the private network.
 
 Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error envelope `{"error":{"code","message","details"}}` unchanged, with `isError: true`.
 
@@ -241,6 +241,28 @@ All records of one type as one text, oldest first. A reply over 1 MiB fails with
 - `record` (string, required): the name of the record type.
 - `format` (string, optional): `csv` (the default), `json`, or `ndjson`.
 - `labels` (boolean, optional): `true` names the CSV columns with the field labels.
+
+### operations
+List what one app can do: its record actions, the routes of its service, and its tools. Read this first, before `call`. The reply is `{"items": [...], "next_cursor"}`, at most 50 items. Each item has `id`, `kind` (`record`, `api`, or `tool`), `title`, `description`, and `effect` (`read`, `write`, or `destructive`). The id forms are `record.<type>.list|get|aggregate|add|change|remove`, `api.<operation id>`, and `tool.<name>`.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `q` (string, optional): words that the id, the title, or the description must hold.
+- `kind` (string, optional): `record`, `api`, or `tool`.
+- `cursor` (string, optional): the `next_cursor` of the page before.
+
+### describe
+Read one operation. The reply is the item with `input`, the JSON Schema of its input, and `output` when the app gives one. An unknown id returns `not_found` with the closest ids.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `op` (string, required): the id of the operation.
+
+### call
+Run one operation. The reply is `{"output": ...}`. An output over 64 KiB is cut, with a note. A `write` or `destructive` operation changes the data of the app, and adds a row to its activity. A `destructive` operation needs `confirm: true`: ask the user first. A run can call only an app that its agent uses, and a destructive operation also needs that a person allowed it (`needs_approval`). An input that does not fit returns `invalid` with the schema in `details`. A failure of the app returns `app_failed` with `status` and `body`.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `op` (string, required): the id of the operation.
+- `input` (object, optional): the input of the operation, as `describe` shows it.
+- `confirm` (boolean, optional): `true` after the user agrees to a destructive operation.
 
 ## Related guides
 

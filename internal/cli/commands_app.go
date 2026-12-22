@@ -191,6 +191,13 @@ func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen
 			},
 			appLogsCommand(ws),
 			appRecordsCommand(ws),
+			{Name: "ops", ArgsUsage: "<app> [query]", Usage: "list what an app can do", Action: runAppOps,
+				Flags: []cli.Flag{&cli.StringFlag{Name: "kind", Usage: "record, api, or tool"},
+					&cli.StringFlag{Name: "cursor", Usage: "the cursor of the next page"}, ws(), jsonFlag()}},
+			{Name: "call", ArgsUsage: "<app> <op>", Usage: "run one thing that an app can do", Action: runAppCall, DisableSliceFlagSeparator: true,
+				Flags: []cli.Flag{&cli.StringFlag{Name: "input", Usage: "the input as one JSON object"},
+					&cli.StringSliceFlag{Name: "set", Usage: "a value of the input, k=v; v is read as JSON, or else as text"},
+					&cli.BoolFlag{Name: "yes", Usage: "allow an operation that deletes data"}, ws(), jsonFlag()}},
 			{
 				Name:      "export",
 				ArgsUsage: "<app> <type>",
@@ -286,6 +293,86 @@ func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen
 			},
 		},
 	}
+}
+
+func runAppOps(_ context.Context, c *cli.Command) error {
+	usage := "ops <app> [query]"
+	if c.Args().Len() < 1 {
+		return errors.New("usage: trebi app " + usage)
+	}
+	a, err := appRef(c, usage)
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	req := getRequest(a.OperationsPath(strings.Join(c.Args().Tail(), " "), c.String("kind"), c.String("cursor")))
+	type page struct {
+		Items []apps.Operation `json:"items"`
+		Next  string           `json:"next_cursor"`
+	}
+	return recordReply(c, client, req, func(out page) {
+		w := outWriter(c)
+		tbl := newTable(w, []string{"ID", "Effect", "Title"})
+		for _, op := range out.Items {
+			tbl.AppendRow(table.Row{op.ID, op.Effect, op.Title})
+		}
+		renderTable(tbl)
+		if out.Next != "" {
+			fmt.Fprintf(w, "next: --cursor %s\n", out.Next)
+		}
+	})
+}
+
+func runAppCall(_ context.Context, c *cli.Command) error {
+	usage := "call <app> <op>"
+	if c.Args().Len() != 2 {
+		return errors.New("usage: trebi app " + usage)
+	}
+	a, err := appRef(c, usage)
+	if err != nil {
+		return err
+	}
+	input := map[string]json.RawMessage{}
+	if s := c.String("input"); s != "" {
+		if err := json.Unmarshal([]byte(s), &input); err != nil || input == nil {
+			return errors.New("--input takes one JSON object")
+		}
+	}
+	for _, kv := range c.StringSlice("set") {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok || name == "" {
+			return fmt.Errorf("--set %q is not k=v", kv)
+		}
+		raw := json.RawMessage(value)
+		if !json.Valid(raw) {
+			raw, _ = json.Marshal(value) // a string marshals
+		}
+		input[name] = raw
+	}
+	body, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	type reply struct {
+		Output json.RawMessage `json:"output"`
+	}
+	err = recordReply(c, client, a.OperationCall(c.Args().Get(1), body, c.Bool("yes")), func(out reply) {
+		var b bytes.Buffer
+		_ = json.Indent(&b, out.Output, "", "  ") // the reply parsed
+		fmt.Fprintln(outWriter(c), b.String())
+	})
+	var se *StatusError
+	if errors.As(err, &se) && bytes.Contains(se.Body, []byte(`"confirm_required":true`)) {
+		return fmt.Errorf("%w; give --yes once the user agrees", err)
+	}
+	return err
 }
 
 // appRecordsCommand is the `trebi app records` group.

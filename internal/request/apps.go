@@ -1,6 +1,7 @@
 package request
 
 import (
+	"encoding/json"
 	"net/url"
 	"strconv"
 	"strings"
@@ -242,6 +243,28 @@ func (a AppRef) recordPath(typ, suffix string, many url.Values, one map[string]s
 		path += "?" + enc
 	}
 	return path
+}
+
+// OperationsPath builds GET /v1/apps/{id}/operations.
+func (a AppRef) OperationsPath(q, kind, cursor string) string {
+	return a.path("/operations", map[string]string{"q": q, "kind": kind, "cursor": cursor})
+}
+
+// OperationPath builds GET /v1/apps/{id}/operations/{op}.
+func (a AppRef) OperationPath(op string) string {
+	return a.path("/operations/"+url.PathEscape(op), nil)
+}
+
+// OperationCall builds POST /v1/apps/{id}/operations/{op}/call. confirm allows a destructive operation.
+func (a AppRef) OperationCall(op string, input json.RawMessage, confirm bool) HTTPRequest {
+	body := map[string]any{}
+	if len(input) > 0 {
+		body["input"] = input
+	}
+	if confirm {
+		body["confirm"] = true
+	}
+	return HTTPRequest{Method: "POST", Path: a.path("/operations/"+url.PathEscape(op)+"/call", nil), Body: body}
 }
 
 // post builds a POST with no body.

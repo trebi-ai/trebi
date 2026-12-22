@@ -218,7 +218,7 @@ trebi app activity designs --limit 20 --json
 trebi app activity designs --before 2026-12-19T10:00:00Z --json
 ```
 
-`activity` lists what happened to the app, newest first. A kind tells each row: `app.opened` (a viewer opened the app), `app.tool_run` (an agent ran a tool of the app), `app.record_written` (the assistant or an agent wrote a record), `app.data_restored` (the data of a restore point is back), or `app.activity` (a note that the app wrote). `--before` is the `at` of the last row of the page before, and the next page holds the rows that are older.
+`activity` lists what happened to the app, newest first. A kind tells each row: `app.opened` (a viewer opened the app), `app.tool_run` (an agent ran a tool of the app), `app.record_written` (the assistant or an agent wrote a record), `app.operation_called` (the assistant, an agent, or the chat of the app made a change with `call`), `app.data_restored` (the data of a restore point is back), or `app.activity` (a note that the app wrote). `--before` is the `at` of the last row of the page before, and the next page holds the rows that are older.
 
 ## The agents that use an app
 
@@ -251,6 +251,21 @@ The owner agent of the app can run its tools in a run, and an agent that a perso
 ## Schedules
 
 An app can have `schedules` in its description. At each time, Trebi runs a tool of the app or calls its service, so the service sleeps between calls. A schedule changes only with a new version of the app. `trebi app show <app>` lists each schedule with its next time and its last result. `trebi app schedule run <app> <name>` (MCP `app` action `schedule_run`) runs one now. Three failures in a row make one item in the Inbox.
+
+## Call an app
+
+One call runs any operation of an app: a record action (`record.<type>.list|get|aggregate|add|change|remove`), a route of its service (`api.<id>`), or a tool (`tool.<name>`). Three paths give the same operations: the CLI, the `app` actions `operations`, `describe`, and `call`, and `/v1/apps/{id}/operations`.
+
+```bash
+trebi app ops car-care service
+trebi app call car-care record.service.list --set limit=5
+trebi app call car-care api.add_item --input '{"name": "Oil"}'
+trebi app call car-care record.service.remove --set id=rec_1 --yes
+```
+
+`ops` lists the operations. The words after the app filter the list, and `--kind` shows one kind. `call` runs one operation. `--set k=v` sets one value of the input: `v` is read as JSON, or else as text. `--yes` allows an operation that deletes data: ask the user first.
+
+A person and the assistant can call each operation. A run can call an app only when its agent uses the app, and it can delete data only after the user allows the app to do so. The AI in the chat of an app follows the tools level of the chat. A person on the private network can only read. A change by a run, the assistant, or a chat adds a row to the activity of the app.
 
 ## Get a copy of an app to change it
 
