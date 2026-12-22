@@ -1,0 +1,8 @@
+{
+  "field": {"type": "choice", "options": ["Oil", "Tires"]},
+  "cases": [
+    {"name": "option", "in": "Oil", "stored": "Oil"},
+    {"name": "other", "in": "Brakes", "error": "\"Brakes\" is not one of: Oil, Tires"},
+    {"name": "number", "in": 1, "error": "must be text"}
+  ]
+}

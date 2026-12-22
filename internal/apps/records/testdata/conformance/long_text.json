@@ -1,0 +1,8 @@
+{
+  "field": {"type": "long_text", "max": 10},
+  "cases": [
+    {"name": "as is", "in": " # A\n", "stored": " # A\n"},
+    {"name": "too long", "in": "01234567890", "error": "must be at most 10 characters"},
+    {"name": "boolean", "in": true, "error": "must be text"}
+  ]
+}

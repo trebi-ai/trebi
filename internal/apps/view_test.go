@@ -36,6 +36,14 @@ func TestManifestLevel(t *testing.T) {
 	}
 }
 
+func TestManifestLevelRecords(t *testing.T) {
+	t.Parallel()
+	m, errs := ParseManifest([]byte(recordsManifest))
+	if len(errs) > 0 || m.Level() != LevelRecords {
+		t.Fatalf("Level() = %q %v", m.Level(), errs)
+	}
+}
+
 // TestServiceViewsCursor proves that Views pages by name, and that a cursor that List did not make is an error.
 func TestServiceViewsCursor(t *testing.T) {
 	s := newAppServices(t, false, Options{})

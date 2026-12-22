@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -457,6 +458,7 @@ func (s *Supervisor) Reload(ctx context.Context, a App) {
 		s.log.InfoContext(ctx, "app.restarted", "artifact_id", a.ArtifactID, "name", a.Name, "reason", ReasonNewVersion)
 	} else {
 		switch {
+		case st == StateStopped && reason == ReasonNewVersion: // Halt stopped it: it starts again
 		case st == StateStopped && reason != ReasonExit:
 			return // a stop that a person, the shadow mode, or the gate holds
 		case !always:
@@ -465,6 +467,25 @@ func (s *Supervisor) Reload(ctx context.Context, a App) {
 	}
 	// The start does not end with the call of the save: the new version must run.
 	_, _ = s.reserve(context.WithoutCancel(ctx), p, ReasonNewVersion) // a start rule sets the state when the start fails
+}
+
+// Halt stops a service that runs, for a change of its tables. It starts nothing: the next Reload starts it.
+func (s *Supervisor) Halt(ctx context.Context, artifactID string) {
+	a, err := s.serviceApp(ctx, artifactID)
+	if err != nil {
+		return
+	}
+	p := s.procOf(a)
+	p.mu.Lock()
+	running := p.loop != nil
+	p.mu.Unlock()
+	if !running {
+		return
+	}
+	s.tokens.RevokeApp(artifactID)
+	if l := s.stopLoop(p, StateStopped, ReasonNewVersion, ""); l != nil {
+		s.halt(p, l)
+	}
 }
 
 // Refresh asks the gate again for the service of an app. The approvals call it after they write the approval of the app: when a version asks, and after a person decides. When the gate allows the start, a service that waits for approval, or that the gate denied, goes on: one with start always starts, and one with start on_demand sleeps. When the gate refuses, the service takes the state of the rule, and a service that runs stops. A stop of a person, a stop of the daemon, and a crash keep their state.
@@ -658,6 +679,12 @@ func (s *Supervisor) Probe(ctx context.Context, dir string, a App) ([]byte, erro
 	env, _, err := s.Env(ctx, a, o)
 	if err != nil {
 		return nil, err
+	}
+	if a.Manifest.HasRecords() {
+		// The service finds its tables in the check as it does after a save.
+		if err := records.Prepare(ctx, filepath.Join(data, a.Manifest.Data.Database), a.Manifest.Records); err != nil {
+			return nil, err
+		}
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel() // SIGTERM, then SIGKILL after ExitWait

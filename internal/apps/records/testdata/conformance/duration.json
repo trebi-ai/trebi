@@ -1,0 +1,15 @@
+{
+  "field": {"type": "duration"},
+  "cases": [
+    {"name": "json", "in": 90, "stored": 90},
+    {"name": "seconds", "in": "90", "stored": 90},
+    {"name": "minutes", "in": "45m", "stored": 2700},
+    {"name": "hours", "in": "1h30m", "stored": 5400},
+    {"name": "days", "in": "2d", "stored": 172800},
+    {"name": "days and hours", "in": "1d1h", "stored": 90000},
+    {"name": "negative", "in": -1, "error": "must be a duration, such as 90, 45m, 1h30m, or 2d"},
+    {"name": "part of a second", "in": "1500ms", "error": "must be a duration, such as 90, 45m, 1h30m, or 2d"},
+    {"name": "fraction", "in": 1.5, "error": "must be a duration, such as 90, 45m, 1h30m, or 2d"},
+    {"name": "word", "in": "soon", "error": "must be a duration, such as 90, 45m, 1h30m, or 2d"}
+  ]
+}

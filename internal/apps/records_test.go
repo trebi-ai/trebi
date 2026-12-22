@@ -1,0 +1,253 @@
+package apps
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/trebi-ai/trebi/internal/apps/records"
+	"github.com/trebi-ai/trebi/internal/artifacts"
+)
+
+// withRecords wires the records of the apps to the service.
+func (s *appServices) withRecords(t *testing.T) *Records {
+	t.Helper()
+	pool := records.NewPool()
+	t.Cleanup(pool.CloseAll)
+	r := NewRecords(s.apps, pool)
+	s.apps.WithRecords(r)
+	return r
+}
+
+func TestNeedsMigrationMissingUnionLines(t *testing.T) {
+	t.Parallel()
+	one := &MigrationNeed{Hash: "a", Steps: []string{"Delete the field plate of car and its data"}}
+	two := &MigrationNeed{Hash: "b"}
+	need := Needs{Migration: one}
+	if need.Missing(Needs{Migration: two}).Migration != one || need.Missing(Needs{}).Migration != one || !need.Missing(need).Empty() || need.Empty() {
+		t.Fatal("a migration is missing when the grant has another hash")
+	}
+	if (Needs{Migration: two}).Union(need).Migration != one || need.Union(Needs{}).Migration != one {
+		t.Fatal("the union keeps the later change")
+	}
+	if got := need.Lines(); !slices.Equal(got, []string{"Change the stored records: Delete the field plate of car and its data"}) {
+		t.Fatal(got)
+	}
+}
+
+func TestSavedAgentDestructiveAsks(t *testing.T) {
+	r, rec, id := recordsRig(t)
+	ctx := context.Background()
+	nextVersion(t, r.appServices, id, noteFiles(t, true), agentOrigin)
+	items := r.inbox.items()
+	if len(items) != 1 || items[0].Body != "Change the stored records: Delete the field done of note and its data" {
+		t.Fatalf("items %+v", items)
+	}
+	ap, err := r.approvals.Get(ctx, id)
+	if err != nil || ap.State != ApprovalPending || ap.Missing.Migration == nil || !hasColumn(t, rec, id, "done") {
+		t.Fatalf("approval %+v %v", ap, err)
+	}
+	view, err := r.apps.View(ctx, id)
+	if err != nil || view.Records == nil || !view.Records.Pending || view.Records.Error != "" || view.Level != LevelRecords {
+		t.Fatalf("view %+v %v", view.Records, err)
+	}
+	if _, err := rec.Target(ctx, id); err != ErrNeedsApproval {
+		t.Fatalf("target %v", err)
+	}
+}
+
+func TestSavedPersonDestructiveAllows(t *testing.T) {
+	r, rec, id := recordsRig(t)
+	nextVersion(t, r.appServices, id, noteFiles(t, true), userOrigin)
+	if len(r.inbox.items()) != 0 || hasColumn(t, rec, id, "done") {
+		t.Fatalf("a save of a person applies the change: %+v", r.inbox.items())
+	}
+	if got, err := rec.Target(context.Background(), id); err != nil || got.Version != 2 {
+		t.Fatalf("target %+v %v", got, err)
+	}
+}
+
+func TestDecideAllowRunsMigration(t *testing.T) {
+	r, rec, id := recordsRig(t)
+	nextVersion(t, r.appServices, id, noteFiles(t, true), agentOrigin)
+	ap, err := r.approvals.Decide(context.Background(), id, DecideOpts{Allow: true})
+	if err != nil || ap.State != ApprovalAllowed || !ap.Missing.Empty() || hasColumn(t, rec, id, "done") {
+		t.Fatalf("approval %+v %v", ap, err)
+	}
+}
+
+func TestCanStartWaitsForMigration(t *testing.T) {
+	r, _, id := recordsRig(t)
+	ctx := context.Background()
+	nextVersion(t, r.appServices, id, noteFiles(t, true), agentOrigin)
+	a, err := r.apps.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.approvals.CanStart(ctx, a); err != ErrNeedsApproval {
+		t.Fatal(err)
+	}
+	if _, err := r.approvals.Decide(ctx, id, DecideOpts{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.approvals.CanStart(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReconcileAppliesGrantedPlan(t *testing.T) {
+	r, rec, id := recordsRig(t)
+	ctx := context.Background()
+	nextVersion(t, r.appServices, id, noteFiles(t, true), agentOrigin)
+	// The stop of Trebi: the allow lands, and nothing applies the change.
+	r.approvals.WithMigrations(nil)
+	if _, err := r.approvals.Decide(ctx, id, DecideOpts{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasColumn(t, rec, id, "done") {
+		t.Fatal("applied too soon")
+	}
+	r.approvals.WithMigrations(rec)
+	if err := r.approvals.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if hasColumn(t, rec, id, "done") {
+		t.Fatal("the granted change did not apply")
+	}
+}
+
+func TestStageRefusesUndeclaredDrop(t *testing.T) {
+	s := newAppServices(t, false, Options{})
+	s.withRecords(t)
+	v, err := saveAs(s, "ws1", "notes", noteFiles(t, false), userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := noteFiles(t, false)
+	files["trebi.json"] = strings.Replace(recordsManifest, `,"done":{"type":"yes_no"}`, "", 1)
+	_, err = s.art.Put(context.Background(), artifacts.PutOpts{Workspace: "ws1", ArtifactID: v.ArtifactID, Base: &v.N, Files: fileInputs(files), Origin: userOrigin})
+	var inv *artifacts.InvalidError
+	if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "manifest.records.note.fields.done" {
+		t.Fatal(err)
+	}
+}
+
+type logHook struct {
+	slog.Handler
+	msg string
+	fn  func()
+}
+
+func (h *logHook) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *logHook) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == h.msg {
+		h.fn()
+	}
+	return nil
+}
+
+func (h *logHook) WithAttrs([]slog.Attr) slog.Handler { return h }
+
+const shopRecords = `{"shelf":{"fields":{"name":{"type":"text"}}},"item":{"fields":{"shelf":{"type":"link","to":"shelf"}}}}`
+
+func TestActivateMigratesBeforeReload(t *testing.T) {
+	seen, v1 := migrationStates(t, strings.Replace(shopRecords, `"name":{"type":"text"}`, `"name":{"type":"text"},"row":{"type":"number"}`, 1))
+	if len(seen) != 1 || seen[0].State != StateReady || seen[0].Version != v1 {
+		t.Fatalf("an additive change lands while the old version runs: %+v", seen)
+	}
+}
+
+func TestActivateHaltsServiceForRebuild(t *testing.T) {
+	seen, _ := migrationStates(t, strings.Replace(shopRecords, `"to":"shelf"`, `"to":"shelf","on_remove":"clear"`, 1))
+	if len(seen) != 1 || seen[0].State != StateStopped || seen[0].Reason != ReasonNewVersion {
+		t.Fatalf("a rebuild stops the service first: %+v", seen)
+	}
+}
+
+// noteFiles is the bundle of the records app. drop removes the field done.
+func noteFiles(t *testing.T, drop bool) map[string]string {
+	t.Helper()
+	manifest := recordsManifest
+	if drop {
+		manifest = strings.Replace(manifest, `,"done":{"type":"yes_no"}}`, `},"drop":["done"]`, 1)
+	}
+	return map[string]string{"trebi.json": manifest, "index.html": "<!doctype html><title>Notes</title><h1>Notes</h1>"}
+}
+
+// hasColumn reports whether the table of the records app has a column.
+func hasColumn(t *testing.T, r *Records, id, column string) bool {
+	t.Helper()
+	a, err := r.apps.Get(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, err := r.migrator.Applied(context.Background(), a.Manifest.recordsPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, _ := s.Type("note")
+	_, ok := note.Field(column)
+	return ok
+}
+
+// recordsRig is the approvals rig with records, and a saved records app.
+func recordsRig(t *testing.T) (*approvalRig, *Records, string) {
+	t.Helper()
+	r := newApprovalRig(t, false, nil)
+	rec := r.withRecords(t)
+	r.approvals.WithMigrations(rec)
+	v, err := saveAs(r.appServices, "ws1", "notes", noteFiles(t, false), agentOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.inbox.items()) != 0 || !hasColumn(t, rec, v.ArtifactID, "done") {
+		t.Fatalf("an additive change applies with no question: %+v", r.inbox.items())
+	}
+	return r, rec, v.ArtifactID
+}
+
+// onLog calls fn at each log record with the message msg, from a logger that is made after this call.
+func onLog(t *testing.T, msg string, fn func()) {
+	t.Helper()
+	old := slog.Default()
+	slog.SetDefault(slog.New(&logHook{Handler: old.Handler(), msg: msg, fn: fn}))
+	t.Cleanup(func() { slog.SetDefault(old) })
+}
+
+// migrationStates saves the shop with records, then the next records, and gives the state of the service at each change of the tables.
+func migrationStates(t *testing.T, next string) ([]Status, int) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []Status
+	var rig *supRig
+	var id string
+	onLog(t, "app.records_migrated", func() {
+		if id != "" {
+			mu.Lock()
+			defer mu.Unlock()
+			seen = append(seen, rig.sup.Status(id))
+		}
+	})
+	rig = newSupRig(t, testSupOptions(), true)
+	rig.withRecords(t)
+	shop := func(block string) map[string]string {
+		return withFile(shopFiles(), "trebi.json", strings.Replace(shopManifest, `"access":"local"`, `"access":"local","records":`+block, 1))
+	}
+	v, err := saveAs(rig.appServices, "ws1", shopName, shop(shopRecords), userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id = v.ArtifactID
+	_, release := rig.acquire(t, id)
+	release()
+	saved := nextVersion(t, rig.appServices, id, shop(next), userOrigin)
+	rig.waitReady(t, id, saved.N)
+	mu.Lock()
+	defer mu.Unlock()
+	return seen, v.N
+}

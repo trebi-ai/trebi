@@ -388,6 +388,9 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "app.installed", Bus: false, Log: true},
 		{Name: "app.install_failed", Bus: false, Log: true},
 		{Name: "app.checked", Bus: false, Log: true},
+		// apps: the change of the record tables. A failure rides the bus.
+		{Name: "app.records_migrated", Bus: false, Log: true},
+		{Name: "app.records_migration_failed", Bus: true, Log: true},
 		// apps: the app address. Log only: nothing in the store changes.
 		{Name: "apps.listen_failed", Bus: false, Log: true},
 		{Name: "apps.request_refused", Bus: false, Log: true},

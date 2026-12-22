@@ -77,6 +77,7 @@ type Service struct {
 	sup       *Supervisor    // nil: no service starts, and no tool runs
 	checker   *Checker       // nil: a save has no check
 	approvals *Approvals     // nil: a save asks no question, and a view carries no approval
+	records   *Records       // nil: a save changes no table
 	agents    agentDirectory // nil: a view names no agent, a run gets no app, and no list can be set
 	opts      Options
 	log       *slog.Logger
@@ -144,6 +145,12 @@ func (s *Service) WithApprovals(a *Approvals) *Service {
 	return s
 }
 
+// WithRecords wires the records of the apps. A save then changes the tables of an app, and a delete closes them.
+func (s *Service) WithRecords(r *Records) *Service {
+	s.records = r
+	return s
+}
+
 // Stage checks an app save and makes its staging folder. It parses the
 // description, checks the bundle, and refuses the name of another app on
 // this machine. An app with a tool or a service gets a copy of the files in
@@ -167,6 +174,11 @@ func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.A
 	}
 	if taken {
 		return artifacts.AppStage{}, artifacts.ErrAppNameTaken
+	}
+	if s.records != nil {
+		if err := s.records.stage(ctx, b.ArtifactID, m); err != nil {
+			return artifacts.AppStage{}, err
+		}
 	}
 	raw, err := json.Marshal(m)
 	if err != nil {
@@ -235,6 +247,9 @@ func (s *Service) Activate(ctx context.Context, st artifacts.AppStage, a artifac
 	if !st.Rename {
 		s.approve(ctx, st, a, v)
 	}
+	if s.records != nil {
+		s.records.activate(ctx, a.ID)
+	}
 	s.reload(ctx, a.ID, installErr)
 }
 
@@ -250,6 +265,9 @@ func (s *Service) Drop(st artifacts.AppStage) {
 func (s *Service) Removed(ctx context.Context, artifactID string) {
 	if s.sup != nil {
 		s.sup.Forget(ctx, artifactID) // the service must end before its folder goes
+	}
+	if s.records != nil {
+		s.records.Forget(artifactID)
 	}
 	if err := os.RemoveAll(home.AppDir(artifactID)); err != nil {
 		s.log.WarnContext(ctx, "app folder remove", "artifact_id", artifactID, "err", err)

@@ -468,3 +468,39 @@ func TestCheckBundleDeno(t *testing.T) {
 		}
 	}
 }
+
+// recordsManifest is a page app that keeps records.
+const recordsManifest = `{"schema":"trebi-app/1","kind":"app","title":"Notes","entry":"index.html",
+  "records":{"note":{"fields":{"text":{"type":"text"},"done":{"type":"yes_no"}}}}}`
+
+func TestParseManifestRecords(t *testing.T) {
+	t.Parallel()
+	m, errs := ParseManifest([]byte(recordsManifest))
+	if len(errs) > 0 || !m.HasRecords() || m.HasCode() {
+		t.Fatalf("manifest %+v %v", m, errs)
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, errs := ParseManifest(raw); len(errs) > 0 || again.Records.Hash() != m.Records.Hash() {
+		t.Fatalf("the stored form %s: %v", raw, errs)
+	}
+	if raw, err = json.Marshal(Manifest{}); err != nil || strings.Contains(string(raw), "records") {
+		t.Fatalf("an app with no records: %s %v", raw, err)
+	}
+	_, errs = ParseManifest([]byte(strings.Replace(recordsManifest, `"yes_no"`, `"blob"`, 1)))
+	if len(errs) != 1 || errs[0].Field != "manifest.records.note.fields.done.type" {
+		t.Fatalf("a bad field: %v", errs)
+	}
+}
+
+func TestParseManifestRecordsWithDBRefused(t *testing.T) {
+	t.Parallel()
+	_, errs := ParseManifest([]byte(withManifest(t, recordsManifest, func(m map[string]any) {
+		m["capabilities"] = map[string]any{"db": map[string]any{"collections": map[string]any{}}}
+	})))
+	if len(errs) != 1 || errs[0].Field != "manifest.capabilities.db" {
+		t.Fatalf("errors %v", errs)
+	}
+}

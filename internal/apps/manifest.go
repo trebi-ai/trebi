@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -20,6 +21,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	core "github.com/trebi-ai/trebi-artifacts"
+	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/secrets"
 )
 
@@ -40,6 +42,7 @@ type Manifest struct {
 	Skill        string       `json:"skill,omitempty"`
 	Capabilities Capabilities `json:"capabilities,omitempty"`
 	Secrets      []string     `json:"secrets,omitempty"`
+	Records      records.Spec `json:"records,omitzero"`
 
 	// skillNamed is true when the manifest sets skill. The default hides it else.
 	skillNamed bool
@@ -178,6 +181,10 @@ func ParseManifest(data []byte) (Manifest, []core.FieldError) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&m); err != nil {
+		var spec *records.SpecError
+		if errors.As(err, &spec) {
+			return Manifest{}, spec.Fields
+		}
 		return Manifest{}, []core.FieldError{{Field: "manifest", Message: "is not valid: " + err.Error()}}
 	}
 	m.noteNamed(data)
@@ -335,6 +342,10 @@ func (m Manifest) check() []core.FieldError {
 	errs = append(errs, m.checkService()...)
 	errs = append(errs, m.checkData()...)
 	errs = append(errs, m.checkRoutes()...)
+	if m.HasRecords() && m.Capabilities.DB != nil {
+		errs = append(errs, core.FieldError{Field: "manifest.capabilities.db",
+			Message: "an app with records keeps the data of its page in records; remove capabilities.db"})
+	}
 	switch m.Access {
 	case "", AccessLocal, AccessPrivateNetwork:
 	case "public":
