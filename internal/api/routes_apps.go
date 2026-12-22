@@ -59,6 +59,8 @@ func (s *Server) ServeAppBridge(w http.ResponseWriter, r *http.Request, p artifa
 		writeErr(w, http.StatusBadRequest, "validation", "send no cap, and one of hello and request")
 		return
 	}
+	w, logCall := s.logBridgeCall(w, r, p, body.Request)
+	defer logCall()
 	if body.Request != nil && body.Request.Capability == artifacts.CapAsk {
 		if err := s.askAllowed(r.Context(), p.ArtifactID); err != nil {
 			switch {

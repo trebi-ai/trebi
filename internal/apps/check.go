@@ -483,6 +483,18 @@ func (c *Checker) took(start time.Time) int64 {
 	return max(0, c.opts.Now().Sub(start).Milliseconds())
 }
 
+// logLine is the line of the check of a save in the log of the app. err is the error of the check.
+func (r CheckReport) logLine(err error) LogLine {
+	if err == nil {
+		return LogLine{Level: LogInfo, Event: "check.pass", Msg: "The check passed."}
+	}
+	x := LogLine{Level: LogError, Event: "check.fail", Msg: err.Error()}
+	if failed, ok := r.Failed(); ok {
+		x.Err, x.Fields = failed.message(), map[string]any{"step": failed.Step}
+	}
+	return x
+}
+
 // Failed is the first step that failed or timed out.
 func (r CheckReport) Failed() (CheckResult, bool) {
 	for _, s := range r.Steps {

@@ -297,6 +297,18 @@ func TestStageCheckRefuses(t *testing.T) {
 	if text := logs.String(); !strings.Contains(text, "passed=true") || !strings.Contains(text, `step=""`) {
 		t.Errorf("the log of the check that passed: %s", text)
 	}
+	// The app exists now, so its log gets the result of each check.
+	list, _, err := s.apps.List(ctx, ListOpts{})
+	if err != nil || len(list) != 1 {
+		t.Fatalf("the apps: %v %v", list, err)
+	}
+	if _, err = saveApp(s, "ws1", "run-1", "designs", withFile(checkFiles(), "tests/FAKE_FAIL", "lint\n")); err == nil {
+		t.Fatal("a save whose lint step fails passed")
+	}
+	lines, _, err := s.apps.AppLog().Read(ctx, list[0].ArtifactID, LogQuery{Sources: []string{SourceTrebi}})
+	if err != nil || len(lines) != 1 || lines[0].Event != "check.fail" || lines[0].Level != LogError || lines[0].Fields["step"] != string(StepLint) {
+		t.Errorf("the check lines: %+v %v", lines, err)
+	}
 }
 
 // TestStageCheckOnlyAppsWithCode proves that a save that is not an app with code runs no check.

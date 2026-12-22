@@ -189,6 +189,7 @@ type output struct {
 	keep int
 	note func(ctx context.Context, line string)
 	hide *redact.Set    // the secret values of the app; nil hides nothing
+	tail []string       // the last lines of stderr
 	wg   sync.WaitGroup // the readers of stdout and of stderr
 }
 
@@ -276,6 +277,7 @@ const (
 	stateTopic   = "app.state"
 	shadowHold   = "shadow mode starts no service"
 	checkFlag    = "TREBI_APP_CHECK"
+	stderrTail   = 20
 	noHealthText = "no health answer in "
 )
 
@@ -844,6 +846,10 @@ func (o *output) append(stream, line string) {
 	if o.log != (streamlog.File{}) {
 		_ = o.log.Append(time.Now(), stream, line) // best effort
 	}
+	if stream == "stderr" {
+		o.tail = append(o.tail, line)
+		o.tail = o.tail[max(0, len(o.tail)-stderrTail):]
+	}
 	if o.keep > 0 && o.buf.Len() < o.keep {
 		o.buf.WriteString(line[:min(len(line), o.keep-o.buf.Len())] + "\n")
 	}
@@ -854,6 +860,14 @@ func (o *output) bytes() []byte {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return bytes.Clone(o.buf.Bytes())
+}
+
+// stack is the last lines of stderr. A long text keeps its end.
+func (o *output) stack() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	s := strings.Join(o.tail, "\n")
+	return strings.ToValidUTF8(s[max(0, len(s)-stackCap):], "")
 }
 
 // healthURL is the address of the health path of the service: the base of the app and the health path of the manifest.
@@ -902,6 +916,8 @@ func (s *Supervisor) supervise(ctx context.Context, p *proc, l *loop) {
 		}
 		p.addRestart()
 		s.log.InfoContext(ctx, "app.restarted", "artifact_id", p.id, "name", p.name(), "attempt", attempt)
+		s.apps.writeTrebi(ctx, p.id, LogLine{Level: LogInfo, Event: "service.restart", Msg: "The service starts again.",
+			Fields: map[string]any{"attempt": attempt}})
 	}
 }
 
@@ -920,6 +936,8 @@ func (s *Supervisor) runOnce(ctx context.Context, p *proc, l *loop) exit {
 	endWait()
 	switch {
 	case healthErr == nil:
+		s.apps.writeTrebi(ctx, p.id, LogLine{Level: LogInfo, Event: "service.start", Msg: "The service started.",
+			Fields: map[string]any{"version": r.version, "pid": pidOf(r.cmd), "port": r.port}})
 		s.ready(p, l, r)
 		res.healthyAt = time.Now()
 		res.set(r.wait())
@@ -935,10 +953,30 @@ func (s *Supervisor) runOnce(ctx context.Context, p *proc, l *loop) exit {
 		res.how, res.reason, res.message = endFailed, ReasonHealthTimeout, noHealthText+s.opts.StartWait.String()
 	}
 	if ctx.Err() != nil {
+		if !res.healthyAt.IsZero() {
+			s.writeStop(ctx, p)
+		}
 		return exit{how: endStopped} // a stop ended a ready service
 	}
 	s.log.Info("app.exit", "artifact_id", p.id, "name", r.app.Name, "version", r.version, "pid", pidOf(r.cmd), "error", res.message)
+	line := LogLine{Level: LogInfo, Event: "service.exit", Msg: "The service ended.", Err: res.message, Stack: r.out.stack()}
+	if res.how == endFailed {
+		line.Level, line.Event, line.Msg = LogError, "service.crash", "The service failed."
+	}
+	s.apps.writeTrebi(ctx, p.id, line)
 	return res
+}
+
+// writeStop writes that a stop ended the service, with the reason that the stop set.
+func (s *Supervisor) writeStop(ctx context.Context, p *proc) {
+	p.mu.Lock()
+	reason := p.reason
+	p.mu.Unlock()
+	line := LogLine{Level: LogInfo, Event: "service.stop", Msg: "The service stopped."}
+	if reason != "" {
+		line.Fields = map[string]any{"reason": reason}
+	}
+	s.apps.writeTrebi(ctx, p.id, line)
 }
 
 // ready marks the service as ready: it answered its health check. A stop that came first keeps its state. The idle clock of a service with start on_demand starts when no request is in flight.

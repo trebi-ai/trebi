@@ -139,6 +139,13 @@ func (l *AppLog) Write(ctx context.Context, artifactID string, x LogLine) error 
 	return streamlog.NewCapped(path, size).Append(x.TS, x.Source, string(raw))
 }
 
+// writeTrebi writes a line of Trebi, also after ctx ended. A failed write goes to the daemon log.
+func (s *Service) writeTrebi(ctx context.Context, artifactID string, x LogLine) {
+	if err := s.applog.Write(context.WithoutCancel(ctx), artifactID, x); err != nil {
+		s.log.WarnContext(ctx, "app log", "artifact_id", artifactID, "err", err)
+	}
+}
+
 // Read gives the newest lines that match q, oldest first. The second result
 // is the cursor of the older lines, or "". Errors: artifacts.ErrBadCursor.
 func (l *AppLog) Read(ctx context.Context, artifactID string, q LogQuery) ([]LogLine, string, error) {

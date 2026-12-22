@@ -1,15 +1,20 @@
 package api
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/apps"
+	"github.com/trebi-ai/trebi/internal/artifacts"
 )
 
 // appLogPing is the time between two pings of a followed log.
@@ -39,6 +44,48 @@ func (s *Server) handleAppLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next, "detail_until": timeOrNull(until)})
+}
+
+// logBridgeCall wraps w for one call of a page of an app. done writes the
+// bridge.call line. A hello that passes writes none: its req is nil.
+func (s *Server) logBridgeCall(w http.ResponseWriter, r *http.Request, p artifacts.AppPage, req *artifacts.Request) (http.ResponseWriter, func()) {
+	sw := &statusWriter{ResponseWriter: w, code: http.StatusOK, capture: true}
+	start := time.Now()
+	return sw, func() {
+		if s.apps == nil || req == nil && sw.code < http.StatusBadRequest {
+			return
+		}
+		capability, method := "", "hello"
+		if req != nil {
+			capability, method = string(req.Capability), req.Method
+		}
+		x := apps.LogLine{Level: apps.LogInfo, Event: "bridge.call", Msg: strings.TrimPrefix(capability+"."+method, "."),
+			Trace: apps.TraceFrom(r.Context()), Viewer: p.Viewer.ID(), Status: strconv.Itoa(sw.code), MS: time.Since(start).Milliseconds(),
+			Fields: map[string]any{"capability": capability, "method": method}}
+		if sw.code >= http.StatusBadRequest {
+			x.Level, x.Err = apps.LogWarn, errorCodeOf(sw.errBody)
+			if sw.code >= http.StatusInternalServerError {
+				x.Level = apps.LogError
+			}
+		}
+		if err := s.apps.AppLog().Write(context.WithoutCancel(r.Context()), p.ArtifactID, x); err != nil {
+			slog.WarnContext(r.Context(), "app log", "artifact_id", p.ArtifactID, "err", err)
+		}
+	}
+}
+
+// errorCodeOf reads the code of an error reply. The capture can cut the end of
+// the reply, and the code is its first field.
+func errorCodeOf(body []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	for range 4 { // {, "error", {, "code"
+		if _, err := dec.Token(); err != nil {
+			return ""
+		}
+	}
+	t, _ := dec.Token()
+	code, _ := t.(string)
+	return code
 }
 
 // followAppLog streams the log as `event: log`.

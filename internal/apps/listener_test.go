@@ -334,6 +334,30 @@ func TestListenerProxyPathAndHeaders(t *testing.T) {
 	}
 }
 
+// TestProxyTrace proves the trace of a request to a service, and that the X-Trebi- headers come from Trebi only.
+func TestProxyTrace(t *testing.T) {
+	l, s, a := newListener(t, ListenerOptions{})
+	backend := newFakeBackend(t, http.StatusOK)
+	l.SetBackends(&fakeBackends{addr: backend.Listener.Addr().String()})
+	outside := http.Header{"X-Trebi-Trace": {"tr_outside"}, "X-Trebi-Detail": {"1"}, "X-Trebi-Actor": {"forged"}}
+	for i, detail := range []string{"", "1"} {
+		if detail != "" {
+			if _, err := s.apps.AppLog().Detail(context.Background(), a.ArtifactID, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w := serve(l, http.MethodGet, "/apps/designs/api/x", outside)
+		got := backend.requests()[i].Header
+		trace := got.Get("X-Trebi-Trace")
+		if len(trace) != len("tr_")+16 || !strings.HasPrefix(trace, "tr_") || w.Header().Get("X-Trebi-Trace") != trace {
+			t.Fatalf("the trace of the service %q and of the answer %q", trace, w.Header().Get("X-Trebi-Trace"))
+		}
+		if got.Get("X-Trebi-Detail") != detail || got.Get("X-Trebi-Actor") != "" {
+			t.Errorf("detail %q: the service got %v", detail, got)
+		}
+	}
+}
+
 func TestListenerProxyErrors(t *testing.T) {
 	l, _, _ := newListener(t, ListenerOptions{StartWait: waittest.D(200 * time.Millisecond)})
 	for _, c := range []struct {
