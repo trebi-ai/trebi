@@ -64,16 +64,18 @@ func TestChangeFeed(t *testing.T) {
 		}
 	}
 
-	for name, c := range map[string]struct {
+	// In order: each prune builds on the one before.
+	for _, c := range []struct {
+		name         string
 		prune        string
 		after        int64
 		resume, lost int64
 	}{
-		"data went back": {after: 9, resume: 3},
-		"pruned start":   {prune: `DELETE FROM _trebi_changes WHERE seq < 3`, after: 0, resume: 2, lost: 2},
-		"pruned all":     {prune: `DELETE FROM _trebi_changes`, after: 1, resume: 3, lost: 2},
+		{name: "data went back", after: 9, resume: 3},
+		{name: "pruned start", prune: `DELETE FROM _trebi_changes WHERE seq < 3`, after: 0, resume: 2, lost: 2},
+		{name: "pruned all", prune: `DELETE FROM _trebi_changes`, after: 1, resume: 3, lost: 2},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
 			if c.prune != "" {
 				exec(c.prune)
 			}
