@@ -4,15 +4,19 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/trebi-ai/trebi-artifacts/chrome"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -592,6 +596,61 @@ func TestSavePageOnlyApp(t *testing.T) {
 	}
 }
 
+// A save keeps its screenshots with its version, and a refused save keeps none.
+func TestSaveAppKeepsRender(t *testing.T) {
+	s := newAppServices(t, false, Options{})
+	f := &fakeInspector{}
+	s.withRender(t, f)
+	ctx := context.Background()
+	var id string
+	save := func(base int, page string) (artifacts.Version, error) {
+		o := artifacts.PutOpts{Workspace: "ws1", Name: "notes", Files: fileInputs(withFile(pageFiles(), "index.html", page)),
+			Origin: artifacts.Origin{Kind: artifacts.OriginRun, RunID: "run-" + strconv.Itoa(base), OwnerKind: artifacts.OwnerAssistant}}
+		if base > 0 {
+			o.Base = &base
+		}
+		return s.art.Put(ctx, o)
+	}
+	for i := range keepRenders + 1 {
+		v, err := save(i, "<!doctype html><title>Notes</title>"+strconv.Itoa(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = v.ArtifactID
+	}
+	rep, err := s.apps.RenderReport(ctx, id, 0)
+	if err != nil || rep.Status != CheckPass || len(rep.Shots) != 3 {
+		t.Fatalf("the report: %+v %v", rep, err)
+	}
+	shot, err := s.apps.RenderShot(ctx, id, 2, "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = shot.Close()
+	for _, missing := range []struct {
+		n    int
+		size string
+	}{{1, "phone"}, {2, "watch"}, {99, "phone"}} {
+		if _, err := s.apps.RenderShot(ctx, id, missing.n, missing.size); !errors.Is(err, artifacts.ErrNotFound) {
+			t.Errorf("%+v: %v, want not found", missing, err)
+		}
+	}
+	view, err := s.apps.View(ctx, id)
+	if err != nil || view.Render == nil || view.Render.Version != keepRenders+1 || view.Render.Shots[0].URL != fmt.Sprintf("/v1/apps/%s/renders/%d/phone.png", id, keepRenders+1) {
+		t.Fatalf("the view: %+v %v", view.Render, err)
+	}
+
+	f.findings = []chrome.Finding{{Viewport: "phone", Kind: "overflow", Message: "too wide"}}
+	_, err = save(keepRenders+1, "<p>wide</p>")
+	var chk *CheckError
+	if !errors.As(err, &chk) || !strings.Contains(chk.Error(), "too wide") {
+		t.Fatalf("a save with a wide page: %v", err)
+	}
+	if got := folderNames(t, home.AppStagingRoot()); len(got) != 0 {
+		t.Fatalf("a staging folder stays: %v", got)
+	}
+}
+
 func TestSaveReactPageUnchanged(t *testing.T) {
 	s := newAppServices(t, true, Options{})
 	ctx := context.Background()
@@ -944,6 +1003,12 @@ func newAppServicesJobs(t *testing.T, withUV bool, opts Options, jobs artifacts.
 // withChecker gives the app service a checker on its fake uv. The checker has no prober, so its health step is skip.
 func (s *appServices) withChecker() {
 	s.apps.WithChecker(NewChecker(Toolchains{UV: NewUV(s.uv.dir, home.UVCacheDir(), home.UVPythonDir())}, nil, CheckOptions{}))
+}
+
+// withRender gives the app service a checker with a render step on a fake browser.
+func (s *appServices) withRender(t *testing.T, f *fakeInspector) {
+	t.Helper()
+	s.apps.WithChecker(NewChecker(Toolchains{}, nil, CheckOptions{Render: testRenderer(t, f)}))
 }
 
 // uvCalls counts the calls of the fake uv whose arguments are args.

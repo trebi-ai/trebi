@@ -156,6 +156,16 @@ func (a AppRef) DataPath(path string) string {
 	return a.path("/data", map[string]string{"path": path})
 }
 
+// RenderPath builds GET /v1/apps/{id}/renders/{n}, the render check of version n. 0 is the current version.
+func (a AppRef) RenderPath(n int) string {
+	return a.path("/renders/"+strconv.Itoa(n), nil)
+}
+
+// RenderShotPath builds GET /v1/apps/{id}/renders/{n}/{size}.png. size is phone, tablet, or desktop.
+func (a AppRef) RenderShotPath(n int, size string) string {
+	return a.path("/renders/"+strconv.Itoa(n)+"/"+url.PathEscape(size)+".png", nil)
+}
+
 // ActivityPath builds GET /v1/apps/{id}/activity. limit over zero is the page size. before is the time of the last item of the page before.
 func (a AppRef) ActivityPath(limit int, before string) string {
 	q := map[string]string{"before": before}

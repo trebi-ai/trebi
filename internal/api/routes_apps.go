@@ -52,6 +52,8 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("GET /v1/apps/{id}/logs", s.handleAppLogs)
 	mux.HandleFunc("POST /v1/apps/{id}/logs/detail", s.handleAppLogDetail)
 	mux.HandleFunc("GET /v1/apps/{id}/data", s.handleAppData)
+	mux.HandleFunc("GET /v1/apps/{id}/renders/{n}", s.handleAppRender)
+	mux.HandleFunc("GET /v1/apps/{id}/renders/{n}/{shot}", s.handleAppRenderShot)
 	mux.HandleFunc("POST /v1/apps/{id}/restore", s.handleAppRestore)
 	mux.HandleFunc("GET /v1/apps/{id}/points", s.handleAppPointList)
 	mux.HandleFunc("POST /v1/apps/{id}/points", s.handleAppPointTake)
@@ -209,6 +211,64 @@ func (s *Server) handleAppData(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fi.Name()}))
 	h.Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, fi.Name(), fi.ModTime(), f)
+}
+
+func (s *Server) handleAppRender(w http.ResponseWriter, r *http.Request) {
+	a, n, ok := s.appRender(w, r)
+	if !ok {
+		return
+	}
+	report, err := s.apps.RenderReport(r.Context(), a.ID, n)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
+}
+
+// handleAppRenderShot serves one screenshot of the render check.
+func (s *Server) handleAppRenderShot(w http.ResponseWriter, r *http.Request) {
+	a, n, ok := s.appRender(w, r)
+	if !ok {
+		return
+	}
+	size, ok := strings.CutSuffix(r.PathValue("shot"), ".png")
+	if !ok {
+		writeAppErr(w, artifacts.ErrNotFound)
+		return
+	}
+	f, err := s.apps.RenderShot(r.Context(), a.ID, n, size)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "image/png")
+	// The URL of the current version (0) can change.
+	if n > 0 {
+		h.Set("Cache-Control", "private, max-age=31536000, immutable")
+	}
+	http.ServeContent(w, r, "", fi.ModTime(), f)
+}
+
+// appRender resolves the app and the version of a render route. Version 0 is the current version.
+func (s *Server) appRender(w http.ResponseWriter, r *http.Request) (artifacts.Artifact, int, bool) {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return a, 0, false
+	}
+	n, err := strconv.Atoi(r.PathValue("n"))
+	if err != nil || n < 0 {
+		writeAppErr(w, artifacts.ErrNotFound)
+		return a, 0, false
+	}
+	return a, n, true
 }
 
 func (s *Server) handleAppNetworkGet(w http.ResponseWriter, r *http.Request) {

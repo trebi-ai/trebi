@@ -1306,7 +1306,7 @@ func TestSupervisorEnvTool(t *testing.T) {
 	}
 }
 
-func TestSupervisorProbe(t *testing.T) {
+func TestSupervisorServe(t *testing.T) {
 	r := newSupRig(t, testSupOptions(), false)
 	m, errs := ParseManifest([]byte(shopManifest))
 	if len(errs) > 0 {
@@ -1316,7 +1316,18 @@ func TestSupervisorProbe(t *testing.T) {
 	dir := t.TempDir()
 	// A supervisor with only the uv runtime can probe: no store, no secret, and no token.
 	sup := NewSupervisor(nil, nil, r.apps.tc, nil, nil, testSupOptions())
-	out, err := sup.Probe(r.ctx, dir, a, "", nil)
+	// fn runs while the service answers, with its database.
+	served := ""
+	out, err := sup.Probe(r.ctx, dir, a, "", func(_ context.Context, addr, db string) error {
+		_, served = previewGet(t, "http://"+addr, m.Service.Health, "")
+		if filepath.Base(db) != "app.db" {
+			t.Errorf("the database of the service: %q", db)
+		}
+		return nil
+	})
+	if err == nil && served == "" {
+		t.Error("fn did not reach the service")
+	}
 	if err != nil {
 		t.Fatalf("the probe of a healthy service: %v\n%s", err, out)
 	}

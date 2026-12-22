@@ -190,6 +190,14 @@ func AppDesignDir(id, hash string) string { return filepath.Join(AppDir(id), "de
 // AppVersionDir is the install folder of version n of one app.
 func AppVersionDir(id string, n int) string { return filepath.Join(AppDir(id), "v"+strconv.Itoa(n)) }
 
+// AppRenderDir holds the screenshots of version n of one app.
+func AppRenderDir(id string, n int) string {
+	return filepath.Join(AppDir(id), "renders", "v"+strconv.Itoa(n))
+}
+
+// AppRenderStagingDir holds the screenshots of one save of an app.
+func AppRenderStagingDir(name string) string { return AppStagingDir(name + ".render") }
+
 // AppTrashDir holds an install folder that a new install replaces, until that install ends.
 func AppTrashDir(id string) string { return filepath.Join(AppDir(id), ".trash") }
 

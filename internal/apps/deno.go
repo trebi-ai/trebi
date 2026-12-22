@@ -183,7 +183,7 @@ func (d *Deno) CheckPlan(fsys fs.FS, dir string, m Manifest) []checkCommand {
 	if m.Service != nil {
 		plan = append(plan, checkCommand{step: StepHealth})
 	}
-	return plan
+	return append(plan, checkCommand{step: StepRender})
 }
 
 // denoLintInclude adds no-console to the rules of the config of the bundle. The flag replaces the include list of the config, so it holds that list too.

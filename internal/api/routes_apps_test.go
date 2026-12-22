@@ -18,6 +18,8 @@ import (
 	"time"
 
 	atb "github.com/trebi-ai/agent-toolbed"
+	core "github.com/trebi-ai/trebi-artifacts"
+	"github.com/trebi-ai/trebi-artifacts/chrome"
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/apps/records"
@@ -1590,6 +1592,50 @@ func TestAppRecordNeedsApproval(t *testing.T) {
 	}
 }
 
+// shotInspector stands for the browser of the render check: each size gets a shot, and no fault.
+type shotInspector struct{}
+
+func (shotInspector) Inspect(_ context.Context, _ string, o chrome.InspectOptions) (chrome.InspectResult, error) {
+	res := chrome.InspectResult{Browser: "Fake 1"}
+	for _, v := range o.Viewports {
+		res.Pages = append(res.Pages, chrome.PageResult{Viewport: v.Name, PNG: []byte("png " + v.Name)})
+	}
+	return res, nil
+}
+
+func TestAppRenderRoutes(t *testing.T) {
+	r := startAppRig(t)
+	finding := func() bool {
+		_, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/system/doctor", nil)
+		return slices.ContainsFunc(body["findings"].([]any), func(f any) bool { return f.(map[string]any)["code"] == "apps_no_browser" })
+	}
+	if finding() {
+		t.Fatal("a finding with no app")
+	}
+	r.apps.WithChecker(apps.NewChecker(apps.Toolchains{}, nil, apps.CheckOptions{Render: apps.NewRenderer(apps.RenderOptions{
+		Browser: func() (apps.Inspector, error) { return shotInspector{}, nil },
+	})}))
+	id := r.save(t, "notes", appFiles(appPageManifest, false), nil)
+	if !finding() {
+		t.Error("no finding for an app on a machine with no browser")
+	}
+	base := r.base + "/v1/apps/" + id
+	code, report, _ := doJSON(t, http.MethodGet, base+"/renders/1", nil)
+	if code != http.StatusOK || report["status"] != "pass" {
+		t.Fatalf("the report: %d %v", code, report)
+	}
+	link := r.view(t, id)["render"].(map[string]any)["shots"].([]any)[0].(map[string]any)["url"].(string)
+	if code, head, raw := getRaw(t, r.base+link); code != http.StatusOK || string(raw) != "png phone" || head.Get("Content-Type") != "image/png" ||
+		!strings.Contains(head.Get("Cache-Control"), "immutable") {
+		t.Fatalf("the shot %s: %d %v %q", link, code, head, raw)
+	}
+	for _, path := range []string{"/renders/2", "/renders/x", "/renders/1/watch.png", "/renders/1/phone"} {
+		if code, body, _ := doJSON(t, http.MethodGet, base+path, nil); code != http.StatusNotFound || errCode(body) != "not_found" {
+			t.Errorf("%s: %d %v, want not_found", path, code, body)
+		}
+	}
+}
+
 func TestAppRestorePoints(t *testing.T) {
 	r := startAppRig(t)
 	r.apps.WithChecker(apps.NewChecker(apps.Toolchains{}, nil, apps.CheckOptions{}))
@@ -1742,7 +1788,9 @@ func TestAppToolLaunchWorkDir(t *testing.T) {
 func startAppRig(t *testing.T) *appRig {
 	t.Helper()
 	var st *store.Store
-	srv, base := startTestServerSeeded(t, api.Options{}, func(s *store.Store) { st = s })
+	// The rig has no browser: the doctor says so, and a test of the render step gives its own.
+	o := api.Options{FindBrowser: func() (string, error) { return "", core.ErrNoRenderer }}
+	srv, base := startTestServerSeeded(t, o, func(s *store.Store) { st = s })
 	r := &appRig{srv: srv, base: base, st: st, bin: t.TempDir()}
 	for name, body := range map[string]string{"uv": appUV, "deno": "#!/bin/sh\n", "tailscale": appTailscale} {
 		if err := os.WriteFile(filepath.Join(r.bin, name), []byte(body), 0o755); err != nil { //nolint:gosec // the stand-ins must run

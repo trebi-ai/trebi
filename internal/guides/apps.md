@@ -76,7 +76,7 @@ Change the `records` block and save the folder. A new type or a new field applie
 
 ## Check an app before its save
 
-A save of an app with a tool or a service runs the check of the app: the rules of the bundle, then the steps of the runtime, then the health of the service. The steps of Deno are `lock`, `format`, `lint`, `types`, `tests`, and `page` (`web/app.js` must be the build of `web/src/main.ts`). The steps of uv are `lock`, `sync`, `format`, `lint`, `types`, and `tests`. A failed step refuses the save. The save runs the check, so a separate check without `--fix` before the save doubles the time. For a Python app, a save that changes only page files in `web/` (no Python file) uses the last passed check of the same code on this machine. It checks only the bundle rules. `trebi app check` checks a folder with no save. With `--fix`, it first formats the code, fixes the lint faults that it can, and builds the page of a Deno app:
+A save of an app runs the check of the app: the rules of the bundle, then the steps of the runtime, then the health of the service, then the render step. An app with no tool and no service runs the rules of the bundle and the render step only. The steps of Deno are `lock`, `format`, `lint`, `types`, `tests`, and `page` (`web/app.js` must be the build of `web/src/main.ts`). The steps of uv are `lock`, `sync`, `format`, `lint`, `types`, and `tests`. A failed step refuses the save. The save runs the check, so a separate check without `--fix` before the save doubles the time. For a Python app, a save that changes only page files in `web/` (no Python file) uses the last passed check of the same code on this machine. It checks only the bundle rules. `trebi app check` checks a folder with no save. With `--fix`, it first formats the code, fixes the lint faults that it can, and builds the page of a Deno app:
 
 ```bash
 trebi app check ./designs
@@ -85,6 +85,27 @@ trebi app check ./designs --name designs --json
 ```
 
 `trebi app check` is **local only** and needs no daemon: it runs the checks on the folder. Without `--fix`, it changes no file of the code. The exit code is 1 when a step fails, and the output shows the step that failed.
+
+The render step opens the page and each view (at most 12) in a hidden Chrome or Chromium of this machine, on a phone (390×844), a tablet (820×1180), and a computer screen (1280×800). It shows a copy of the records of the app, or sample records for a new app, and gives the page no other access. These faults refuse the version:
+
+- The page scrolls sideways.
+- The page has an error.
+- The page has a serious or critical accessibility fault.
+- A control is smaller than 44 px on a phone or a tablet.
+
+A moderate accessibility fault is a warning. With no Chrome or Chromium, the step is `skip` and the save continues. `trebi app check` writes the screenshots into a new folder, or into `--shots`. `--no-render` skips the step. Both forms are **local only**:
+
+```bash
+trebi app check ./designs --shots ./shots
+trebi app check ./designs --no-render
+```
+
+After a save, read the screenshots and the warnings of a version:
+
+```bash
+trebi app shots designs
+trebi app shots designs --version 3 --out ./shots
+```
 
 ## Update the runtime package
 

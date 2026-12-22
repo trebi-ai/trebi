@@ -115,6 +115,7 @@ func (u *UV) CheckPlan(fs.FS, string, Manifest) []checkCommand {
 		{step: StepTypes, args: []string{"run", "--frozen", "ty", "check"}},
 		{step: StepTests, args: []string{"run", "--frozen", "pytest", "-q"}},
 		{step: StepHealth},
+		{step: StepRender},
 	}
 }
 

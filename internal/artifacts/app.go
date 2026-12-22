@@ -31,6 +31,8 @@ type AppStage struct {
 	Manifest []byte
 	HasCode  bool
 	Rename   bool
+	// RenderDir holds the screenshots of the check of the save, or is empty.
+	RenderDir string
 }
 
 // AppHooks is the seam between the save of an artifact and the app service.

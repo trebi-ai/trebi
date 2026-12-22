@@ -676,8 +676,8 @@ func (s *Supervisor) Env(ctx context.Context, a App, o EnvOpts) ([]string, map[s
 	return env, used, nil
 }
 
-// Probe is the health step of a check: it starts the service of a in dir with a temporary data folder, waits for its health answer, calls while (when not nil) with the address of the service, stops the group, and returns the start of its output. A probe needs no approval, no store, no secret, and no token. a needs its name and its manifest only. Errors: ErrNoService, ErrAppCrashed (the error text holds the output), the error of while, and the end of ctx.
-func (s *Supervisor) Probe(ctx context.Context, dir string, a App, seed string, while func(ctx context.Context, addr string) error) ([]byte, error) {
+// Probe is the health step of a check: it starts the service of a in dir with a temporary data folder, waits for its health answer, calls while (when not nil) with the address and the database of the service, stops the group, and returns the start of its output. A probe needs no approval, no store, no secret, and no token. a needs its name and its manifest only. Errors: ErrNoService, ErrAppCrashed (the error text holds the output), the error of while, and the end of ctx.
+func (s *Supervisor) Probe(ctx context.Context, dir string, a App, seed string, while func(ctx context.Context, addr, db string) error) ([]byte, error) {
 	if a.Manifest.Service == nil {
 		return nil, ErrNoService
 	}
@@ -698,7 +698,8 @@ func (s *Supervisor) Probe(ctx context.Context, dir string, a App, seed string, 
 	if err != nil {
 		return nil, err
 	}
-	if err := prepareProbeData(ctx, filepath.Join(data, a.Manifest.Data.Database), seed, a.Manifest); err != nil {
+	db, err := a.Manifest.probeDB(ctx, data, seed)
+	if err != nil {
 		return nil, err
 	}
 	runCtx, cancel := context.WithCancel(ctx)
@@ -712,7 +713,7 @@ func (s *Supervisor) Probe(ctx context.Context, dir string, a App, seed string, 
 	endWait()
 	var whileErr error
 	if healthErr == nil && while != nil {
-		whileErr = while(ctx, net.JoinHostPort(appHost, strconv.Itoa(port)))
+		whileErr = while(ctx, net.JoinHostPort(appHost, strconv.Itoa(port)), db)
 	}
 	cancel()
 	exitErr := r.wait()
@@ -730,6 +731,22 @@ func (s *Supervisor) Probe(ctx context.Context, dir string, a App, seed string, 
 	r.out.append("system", why)
 	out := r.out.bytes()
 	return out, fmt.Errorf("%w: %s\n%s", ErrAppCrashed, why, out)
+}
+
+// probeDB makes the database of a probe in the data folder data: a copy of seed, or else the tables of the records of m.
+func (m Manifest) probeDB(ctx context.Context, data, seed string) (string, error) {
+	db := filepath.Join(data, m.Data.Database)
+	switch {
+	case seed != "":
+		if err := os.MkdirAll(filepath.Dir(db), 0o700); err != nil {
+			return "", err
+		}
+		return db, records.Copy(ctx, seed, db)
+	case m.HasRecords():
+		// The service finds its tables in the check as it does after a save.
+		return db, records.Prepare(ctx, db, m.Records)
+	}
+	return db, nil
 }
 
 // note records a note of the service of a as a row of the activity: a line of its stdout that is a JSON object with a string field activity. An app writes at most 60 notes an hour; an extra note stays in the log of the service. The actor is the app.
@@ -1645,19 +1662,4 @@ func freePort() (int, error) {
 	}
 	defer l.Close()
 	return l.Addr().(*net.TCPAddr).Port, nil
-}
-
-// prepareProbeData makes the database of a probe: a copy of seed, else the tables of the records.
-func prepareProbeData(ctx context.Context, db, seed string, m Manifest) error {
-	if seed != "" {
-		if err := os.MkdirAll(filepath.Dir(db), 0o700); err != nil {
-			return err
-		}
-		return records.Copy(ctx, seed, db)
-	}
-	if !m.HasRecords() {
-		return nil
-	}
-	// The service finds its tables in the check as it does after a save.
-	return records.Prepare(ctx, db, m.Records)
 }

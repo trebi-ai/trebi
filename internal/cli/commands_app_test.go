@@ -16,13 +16,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/urfave/cli/v3"
-
 	atb "github.com/trebi-ai/agent-toolbed"
-
+	"github.com/trebi-ai/trebi-artifacts/chrome"
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/request"
+	"github.com/urfave/cli/v3"
 )
 
 // fakeAppUV is a stand-in for uv for `trebi app check` and `trebi app new`.
@@ -112,8 +111,22 @@ func TestAppCheckCommand(t *testing.T) {
 	// --json prints the report.
 	out, err = runCLI(t, nil, "app", "check", dir, "--json")
 	var report apps.CheckReport
-	if err != nil || json.Unmarshal([]byte(out), &report) != nil || !report.Passed || len(report.Steps) != 8 || report.Steps[1].Command != "uv lock --check" {
+	if err != nil || json.Unmarshal([]byte(out), &report) != nil || !report.Passed || len(report.Steps) != 9 || report.Steps[1].Command != "uv lock --check" {
 		t.Fatalf("app check --json: %v\n%s", err, out)
+	}
+
+	// The render step writes the screenshots into --shots, and --no-render skips it.
+	shots := t.TempDir()
+	opts := Options{Browser: func() (apps.Inspector, error) { return shotInspector{}, nil }}
+	out, err = runCLIOptions(t, nil, opts, "", "app", "check", dir, "--shots", shots)
+	if err != nil || strings.Count(out, "pass") != 8 || !strings.Contains(out, filepath.Join(shots, "phone.png")) {
+		t.Fatalf("app check with a browser: %v\n%s", err, out)
+	}
+	if raw, err := os.ReadFile(filepath.Join(shots, "phone.png")); err != nil || string(raw) != "png phone" {
+		t.Fatalf("the phone shot: %q %v", raw, err)
+	}
+	if out, err = runCLIOptions(t, nil, opts, "", "app", "check", dir, "--no-render"); err != nil || strings.Count(out, "pass") != 7 || strings.Contains(out, ".png") {
+		t.Fatalf("app check --no-render: %v\n%s", err, out)
 	}
 
 	// With no --name, the bundle step uses the name of the folder: the skill of the app must name it.
@@ -175,6 +188,42 @@ func TestAppCheckCommand(t *testing.T) {
 	}
 	if out, err = runCLI(t, nil, "app", "check", dir, "and-another"); err == nil || !strings.Contains(err.Error(), "usage: trebi app check") {
 		t.Fatalf("two folders: %v\n%s", err, out)
+	}
+}
+
+// shotInspector stands for the browser of the render step: each size gets a shot, and no fault.
+type shotInspector struct{}
+
+func (shotInspector) Inspect(_ context.Context, _ string, o chrome.InspectOptions) (chrome.InspectResult, error) {
+	res := chrome.InspectResult{Browser: "Fake 1"}
+	for _, v := range o.Viewports {
+		res.Pages = append(res.Pages, chrome.PageResult{Viewport: v.Name, PNG: []byte("png " + v.Name)})
+	}
+	return res, nil
+}
+
+// TestAppShotsCommand proves that `trebi app shots` writes the screenshots of a version and shows its warnings.
+func TestAppShotsCommand(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/apps/art_1/renders/2":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"status":"pass","shots":[{"size":"phone","file":"phone.png"}],"warnings":[{"kind":"routes","message":"The check opened 12 of the 15 pages."}]}`)
+		case "/v1/apps/art_1/renders/2/phone.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = io.WriteString(w, "png phone")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	out, err := runCLI(t, &APIClient{base: srv.URL, httpClient: srv.Client()}, "app", "shots", "art_1", "--version", "2", "--out", dir)
+	if err != nil || !strings.Contains(out, "12 of the 15") || !strings.Contains(out, filepath.Join(dir, "phone.png")) {
+		t.Fatalf("app shots: %v\n%s", err, out)
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "phone.png")); err != nil || string(raw) != "png phone" {
+		t.Fatalf("the phone shot: %q %v", raw, err)
 	}
 }
 

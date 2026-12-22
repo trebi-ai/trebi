@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	config "github.com/trebi-ai/trebi/internal/config"
@@ -541,7 +542,7 @@ func (s *Server) doctorFindings(ctx context.Context) []map[string]any {
 	src = append(src, s.harnessRuntimeDoctor(ctx)...)
 	src = append(src, s.chains.Doctor(ctx)...)
 	src = append(src, s.toolbed.Doctor(ctx)...)
-	src = append(src, s.appsDoctor()...)
+	src = append(src, s.appsDoctor(ctx)...)
 	out := make([]map[string]any, 0, len(src))
 	for _, f := range src {
 		m := map[string]any{"id": f.ID, "severity": f.Severity, "code": f.Code, "message": f.Message}
@@ -555,24 +556,27 @@ func (s *Server) doctorFindings(ctx context.Context) []map[string]any {
 	return out
 }
 
-// appsDoctor reports a failed bind of the app address, or a failed serve after the bind. The apps are then not reachable on this machine, and the log alone said so.
-func (s *Server) appsDoctor() []alerts.DoctorFinding {
-	l := s.appsListener.Load()
-	if l == nil {
-		return nil
+// appsDoctor reports a failed bind of the app address, or a failed serve after the bind. The apps are then not reachable on this machine, and the log alone said so. It also reports a machine with apps and no browser for their render check.
+func (s *Server) appsDoctor(ctx context.Context) []alerts.DoctorFinding {
+	var out []alerts.DoctorFinding
+	if l := s.appsListener.Load(); l != nil && l.BindError() != nil {
+		addr := l.Addr()
+		if addr == "" {
+			if cfg, err := config.Load(); err == nil && cfg != nil {
+				addr = cfg.Apps.ListenAddr()
+			}
+		}
+		out = append(out, alerts.DoctorFinding{ID: "apps-listen-failed", Severity: "error", Code: "apps_listen_failed", Key: "apps.listen",
+			Message: fmt.Sprintf("the app address %s did not open: %v; stop the program that holds the port or set apps.listen to a free loopback port, then restart Trebi", addr, l.BindError())})
 	}
-	bindErr := l.BindError()
-	if bindErr == nil {
-		return nil
-	}
-	addr := l.Addr()
-	if addr == "" {
-		if cfg, err := config.Load(); err == nil && cfg != nil {
-			addr = cfg.Apps.ListenAddr()
+	if _, err := s.findBrowser(); errors.Is(err, core.ErrNoRenderer) {
+		var found bool
+		if err := s.st.DB().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM apps)`).Scan(&found); err == nil && found {
+			out = append(out, alerts.DoctorFinding{ID: "apps-no-browser", Severity: "warn", Code: "apps_no_browser", Key: "apps.render",
+				Message: "The render check of apps needs Chrome or Chromium on this machine. Install one, then save the app again."})
 		}
 	}
-	return []alerts.DoctorFinding{{ID: "apps-listen-failed", Severity: "error", Code: "apps_listen_failed", Key: "apps.listen",
-		Message: fmt.Sprintf("the app address %s did not open: %v; stop the program that holds the port or set apps.listen to a free loopback port, then restart Trebi", addr, bindErr)}}
+	return out
 }
 
 // emailDoctor reports the email channel findings (plan 2026-09-19 Part K):

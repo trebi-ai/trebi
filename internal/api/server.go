@@ -21,6 +21,7 @@ import (
 	atb "github.com/trebi-ai/agent-toolbed"
 	mcpauth "github.com/trebi-ai/agent-toolbed/mcpauth"
 	agentwire "github.com/trebi-ai/agent-wire"
+	"github.com/trebi-ai/trebi-artifacts/chrome"
 	"github.com/trebi-ai/trebi-artifacts/elements"
 	"github.com/trebi-ai/trebi/ext"
 	"github.com/trebi-ai/trebi/internal/agentcli"
@@ -196,6 +197,7 @@ type Server struct {
 	lookupLatest func() (tag, url, dmgURL string, err error)
 	latest       latestCache
 	restarter    DaemonRestarter
+	findBrowser  func() (string, error)
 
 	// appsListener is the app address. It is nil until bound; then a write of
 	// apps.network applies at once. The daemon binds it after /v1 starts to
@@ -227,10 +229,15 @@ type Options struct {
 	Restarter DaemonRestarter
 	// Elements holds the embedded trebi-elements builds. Nil serves none.
 	Elements *elements.Library
+	// FindBrowser gives the browser of the render check of apps, for the doctor. Nil is chrome.FindBrowser.
+	FindBrowser func() (string, error)
 }
 
 // New builds an API server.
 func New(st *store.Store, opts Options) *Server {
+	if opts.FindBrowser == nil {
+		opts.FindBrowser = chrome.FindBrowser
+	}
 	ws := workspaces.New(st).WithRoot(opts.WorkspacesRoot)
 	fs := files.New(opts.FilesMaxBytes)
 	r := runs.New(st, ws, fs)
@@ -320,6 +327,7 @@ func New(st *store.Store, opts Options) *Server {
 		ext:          opts.Ext,
 		lookupLatest: opts.LookupLatest,
 		restarter:    opts.Restarter,
+		findBrowser:  opts.FindBrowser,
 		elements:     opts.Elements,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: checkWSOrigin,
