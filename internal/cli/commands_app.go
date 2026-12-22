@@ -23,6 +23,8 @@ import (
 	atb "github.com/trebi-ai/agent-toolbed"
 	"github.com/urfave/cli/v3"
 
+	core "github.com/trebi-ai/trebi-artifacts"
+
 	"github.com/trebi-ai/trebi/internal/apps"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	config "github.com/trebi-ai/trebi/internal/config"
@@ -34,13 +36,13 @@ import (
 // toolRunner runs a tool of an app for `trebi app tool`: it starts argv with env, writes the stdout of the tool to out, and gives the exit code of the tool. ctx is the context of the command.
 type toolRunner func(ctx context.Context, argv, env []string, out io.Writer) (exitCode int, err error)
 
-// appDeno finds or installs the exact Deno that an app check runs.
-type appDeno interface {
+// exactTools installs one version of a tool. *toolbed.Service implements it.
+type exactTools interface {
 	Exact(ctx context.Context, e atb.Exact, install bool) (string, error)
 }
 
-// appCommand is the `trebi app` group. run starts a tool of an app for `trebi app tool`; nil starts the tool as a child process.
-func appCommand(run toolRunner, deno appDeno) *cli.Command { //nolint:funlen // static command table
+// appCommand is the `trebi app` group. run starts a tool of an app for `trebi app tool`; nil starts the tool as a child process. tools gives the Deno of `trebi app check` and `trebi app upgrade`; nil is toolbed.
+func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen // static command table
 	ws := func() cli.Flag {
 		return &cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Sources: cli.EnvVars("TREBI_WORKSPACE"), Usage: "workspace id or name, to find an app by its name"}
 	}
@@ -58,7 +60,7 @@ func appCommand(run toolRunner, deno appDeno) *cli.Command { //nolint:funlen // 
 					&cli.BoolFlag{Name: "fix", Usage: "format the code and build the page with the program of Trebi, then run the checks"},
 					&cli.BoolFlag{Name: "json", Usage: "emit the report as JSON"},
 				},
-				Action: func(ctx context.Context, c *cli.Command) error { return runAppCheck(ctx, c, deno) },
+				Action: func(ctx context.Context, c *cli.Command) error { return runAppCheck(ctx, c, tools) },
 			},
 			{
 				Name:      "new",
@@ -72,6 +74,13 @@ func appCommand(run toolRunner, deno appDeno) *cli.Command { //nolint:funlen // 
 					jsonFlag(),
 				},
 				Action: runAppNew,
+			},
+			{
+				Name:      "upgrade",
+				ArgsUsage: "[dir]",
+				Usage:     "replace the folder trebi-app/ of an app with the version of this Trebi, and update the lock file; needs no daemon",
+				Flags:     []cli.Flag{jsonFlag()},
+				Action:    func(ctx context.Context, c *cli.Command) error { return runAppUpgrade(ctx, c, tools) },
 			},
 			{
 				Name:    "ls",
@@ -235,7 +244,7 @@ var appControls = map[string]func(request.AppRef) request.HTTPRequest{ //nolint:
 }
 
 // runAppCheck is `trebi app check`. It reads the app description of a folder and runs the checks of a save there, in place. The command needs no daemon. The exit code is 1 when a step fails.
-func runAppCheck(ctx context.Context, c *cli.Command, deno appDeno) error {
+func runAppCheck(ctx context.Context, c *cli.Command, tools exactTools) error {
 	if c.Args().Len() > 1 {
 		return fmt.Errorf("usage: trebi app check [dir] [--name NAME] [--fix] [--json]")
 	}
@@ -243,10 +252,10 @@ func runAppCheck(ctx context.Context, c *cli.Command, deno appDeno) error {
 	if err != nil {
 		return err
 	}
-	if deno == nil {
-		deno = toolbed.New(nil, toolbed.Options{})
+	if tools == nil {
+		tools = toolbed.New(nil, toolbed.Options{})
 	}
-	tc := apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(deno, home.DenoDir())}
+	tc := apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(tools, home.DenoDir())}
 	// The probe of a check reads no store, no secret, and no token.
 	checker := apps.NewChecker(tc, apps.NewSupervisor(nil, nil, tc, nil, nil, apps.SupervisorOptions{}), apps.CheckOptions{})
 	if c.Bool("fix") {
@@ -279,27 +288,15 @@ func runAppCheck(ctx context.Context, c *cli.Command, deno appDeno) error {
 
 // appCheckTarget gives the folder of the bundle, the name of the app, and its description. The folder is the argument, or the current folder.
 func appCheckTarget(c *cli.Command) (dir, name string, m apps.Manifest, err error) {
-	dir, err = filepath.Abs(cmp.Or(c.Args().First(), "."))
+	dir, m, errs, err := appFolder(c)
 	if err != nil {
 		return "", "", apps.Manifest{}, err
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "trebi.json"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", "", apps.Manifest{}, fmt.Errorf("%s is not an app bundle: it has no trebi.json", dir)
-	}
-	if err != nil {
-		return "", "", apps.Manifest{}, err
-	}
-	m, errs := apps.ParseManifest(raw)
 	if len(errs) == 0 {
 		errs = m.CheckBundle(os.DirFS(dir)) // the rules of a save
 	}
 	if len(errs) > 0 {
-		lines := make([]string, len(errs))
-		for i, e := range errs {
-			lines[i] = e.Field + ": " + e.Message
-		}
-		return "", "", apps.Manifest{}, fmt.Errorf("the app description in %s is not valid:\n%s", dir, strings.Join(lines, "\n"))
+		return "", "", apps.Manifest{}, invalidApp(dir, errs)
 	}
 	return dir, cmp.Or(c.String("name"), filepath.Base(dir)), m, nil
 }
@@ -314,6 +311,85 @@ func printAppFix(w io.Writer, fixed []apps.CheckResult) {
 	}
 }
 
+// appFolder reads the app description of the folder of the argument, or of the current folder.
+func appFolder(c *cli.Command) (dir string, m apps.Manifest, errs []core.FieldError, err error) {
+	dir, err = filepath.Abs(cmp.Or(c.Args().First(), "."))
+	if err != nil {
+		return "", m, nil, err
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "trebi.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", m, nil, fmt.Errorf("%s is not an app bundle: it has no trebi.json", dir)
+	}
+	if err != nil {
+		return "", m, nil, err
+	}
+	m, errs = apps.ParseManifest(raw)
+	return dir, m, errs, nil
+}
+
+func invalidApp(dir string, errs []core.FieldError) error {
+	lines := make([]string, len(errs))
+	for i, e := range errs {
+		lines[i] = e.Field + ": " + e.Message
+	}
+	return fmt.Errorf("the app description in %s is not valid:\n%s", dir, strings.Join(lines, "\n"))
+}
+
+// appUpgradeReply is the JSON of `trebi app upgrade`.
+type appUpgradeReply struct {
+	Name    string `json:"name"`
+	Runtime string `json:"runtime"`
+	From    string `json:"from"`
+	To      string `json:"to"`
+	Dir     string `json:"dir"`
+}
+
+// runAppUpgrade is `trebi app upgrade`. It writes the package of this Trebi into the folder of an app, then updates the lock file. It needs no daemon.
+func runAppUpgrade(ctx context.Context, c *cli.Command, tools exactTools) error {
+	if c.Args().Len() > 1 {
+		return errors.New("usage: trebi app upgrade [dir] [--json]")
+	}
+	dir, m, errs, err := appFolder(c)
+	if err != nil {
+		return err
+	}
+	if len(errs) > 0 {
+		return invalidApp(dir, errs)
+	}
+	if !m.HasCode() {
+		return errors.New("this app has no code")
+	}
+	kind := m.RuntimeKind()
+	reply := appUpgradeReply{Name: filepath.Base(dir), Runtime: string(kind), From: apps.PackageVersion(os.DirFS(dir), kind), Dir: dir}
+	pkg, err := apps.WritePackage(dir, kind)
+	if err != nil {
+		return err
+	}
+	reply.To = pkg.Version
+	var out []byte
+	if kind == apps.RuntimeDeno {
+		if tools == nil {
+			tools = toolbed.New(nil, toolbed.Options{})
+		}
+		deno := apps.NewDeno(tools, home.DenoDir())
+		if _, err := deno.Bin(ctx, true); err != nil {
+			return err
+		}
+		out, err = deno.Relock(ctx, dir, m)
+	} else {
+		out, err = apps.ToolbedUV().Lock(ctx, dir, m)
+	}
+	if err != nil {
+		return fmt.Errorf("update the lock file: %w\n%s", err, strings.TrimSpace(string(out)))
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, reply)
+	}
+	fmt.Fprintf(outWriter(c), "%s: trebi-app/ changed from version %s to version %s.\n", reply.Name, cmp.Or(reply.From, "none"), reply.To)
+	return nil
+}
+
 // printAppCheck shows each step with its status and its time. After the table, it shows the command and the output of the step that failed.
 func printAppCheck(w io.Writer, report apps.CheckReport, chk *apps.CheckError) {
 	tbl := newTable(w, []string{"Step", "Status", "Took"})
@@ -322,6 +398,11 @@ func printAppCheck(w io.Writer, report apps.CheckReport, chk *apps.CheckError) {
 	}
 	renderTable(tbl)
 	if chk == nil {
+		for _, s := range report.Steps {
+			if s.Step == apps.StepBundle && s.Output != "" {
+				fmt.Fprintln(w, s.Output) // a note of a pass
+			}
+		}
 		return
 	}
 	if failed, ok := report.Failed(); ok && failed.Command != "" {

@@ -365,9 +365,9 @@ func (c *Checker) step(ctx context.Context, tc toolchain, b checkBundle, cmd che
 func (c *Checker) bundleStep(fsys fs.FS, name string, m Manifest) CheckResult {
 	start := c.opts.Now()
 	r := c.result(StepBundle, start)
-	rules := []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, warningLines}
+	rules := []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, warningLines, runtimePackageLines}
 	if m.RuntimeKind() == RuntimeDeno {
-		rules = []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, denoConfigLines}
+		rules = []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, denoConfigLines, runtimePackageLines}
 	}
 	var lines []string
 	for _, rule := range rules {
@@ -375,6 +375,8 @@ func (c *Checker) bundleStep(fsys fs.FS, name string, m Manifest) CheckResult {
 	}
 	if len(lines) > 0 {
 		r.Status, r.Output = CheckFail, strings.Join(lines, "\n")
+	} else {
+		_, r.Output = runtimePackage(fsys, m) // a note of a pass
 	}
 	return r
 }

@@ -212,7 +212,7 @@ fi
 		}
 	}
 	exit := captureExit(t)
-	opts := Options{appDeno: denoBin(bin)}
+	opts := Options{ExactTools: denoBin(bin)}
 	out, _ := runCLIOptions(t, nil, opts, "", "app", "check", dir)
 	if *exit != 1 || !strings.Contains(out, "trebi app check --fix") {
 		t.Fatalf("a stale page: exit code %d\n%s", *exit, out)
@@ -1235,5 +1235,73 @@ func TestAppDesignCLI(t *testing.T) {
 				t.Fatalf("--json: %s", out)
 			}
 		}
+	}
+}
+
+func TestAppUpgrade(t *testing.T) {
+	_, calls := appUVHome(t)
+	deno := filepath.Join(t.TempDir(), "deno")
+	if err := os.WriteFile(deno, []byte("#!/bin/sh\necho \"$PWD|$*\" >> \"$(dirname \"$0\")/calls\"\n"), 0o755); err != nil { //nolint:gosec // the fake must run
+		t.Fatal(err)
+	}
+	app := func(manifest string) string {
+		dir := filepath.Join(t.TempDir(), "shop")
+		for p, body := range map[string]string{"trebi.json": manifest, "trebi-app/old.ts": "old"} {
+			dst := filepath.Join(dir, p)
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dst, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	run := func(args ...string) (string, error) {
+		return runCLIOptions(t, nil, Options{ExactTools: denoBin(deno)}, "", append([]string{"app", "upgrade"}, args...)...)
+	}
+	denoManifest := strings.Replace(appCheckManifest, `"uv":{"python":"3.12"}`, `"deno":{}`, 1)
+	denoManifest = strings.Replace(denoManifest, `"script":"shop"`, `"script":"src/cli.ts"`, 1)
+	for _, tc := range []struct {
+		kind           apps.RuntimeKind
+		manifest, copy string
+		calls, lock    string
+	}{
+		{apps.RuntimeUV, appCheckManifest, "trebi-app/pyproject.toml", calls, "lock --python 3.12"},
+		{apps.RuntimeDeno, denoManifest, "trebi-app/mod.ts", filepath.Join(filepath.Dir(deno), "calls"), "install --config="},
+	} {
+		dir := app(tc.manifest)
+		out, err := run(dir, "--json")
+		var reply appUpgradeReply
+		if err != nil || json.Unmarshal([]byte(out), &reply) != nil {
+			t.Fatalf("%s: %v\n%s", tc.kind, err, out)
+		}
+		current, _, err := apps.CurrentPackage(tc.kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := (appUpgradeReply{Name: "shop", Runtime: string(tc.kind), To: current.Version, Dir: dir}); reply != want {
+			t.Errorf("%s: reply %+v, want %+v", tc.kind, reply, want)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "trebi-app", "old.ts")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: the old copy stays: %v", tc.kind, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, tc.copy)); err != nil {
+			t.Errorf("%s: %v", tc.kind, err)
+		}
+		if raw := appFileText(t, tc.calls); !strings.Contains(raw, "|"+tc.lock) || strings.Contains(raw, "--frozen") {
+			t.Errorf("%s: calls %q", tc.kind, raw)
+		}
+		// The next upgrade names the version that it replaces.
+		if out, err = run(dir); err != nil || !strings.Contains(out, "from version "+current.Version+" to version "+current.Version) {
+			t.Errorf("%s: %v\n%s", tc.kind, err, out)
+		}
+	}
+	page := app(`{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html"}`)
+	if out, err := run(page); err == nil || err.Error() != "this app has no code" {
+		t.Errorf("a page app: %v\n%s", err, out)
+	}
+	if out, err := run(t.TempDir()); err == nil || !strings.Contains(err.Error(), "it has no trebi.json") {
+		t.Errorf("no app: %v\n%s", err, out)
 	}
 }

@@ -5,6 +5,7 @@ package apps
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -169,5 +170,60 @@ func TestLiveDenoCheck(t *testing.T) {
 		if failed, ok := report.Failed(); !ok || failed.Step != step.want {
 			t.Fatalf("%s:\n%s", step.file, reportText(report))
 		}
+	}
+}
+
+// TestLiveRuntimePackageDeno proves that an app imports the copy of the package with no network. Set TREBI_TEST_DENO to the Deno of DenoVersion.
+func TestLiveRuntimePackageDeno(t *testing.T) {
+	bin := os.Getenv("TREBI_TEST_DENO")
+	if bin == "" {
+		t.Skip("TREBI_TEST_DENO is not set")
+	}
+	dir := t.TempDir()
+	if _, err := WritePackage(dir, RuntimeDeno); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "src"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for p, body := range map[string]string{
+		"deno.json":     `{"workspace":["./trebi-app"]}`,
+		"src/server.ts": "import { Settings } from \"@trebi/app\";\nconsole.log(Settings.fromEnv().port);\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(p)), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := NewDeno(realDeno(bin), home.DenoDir())
+	// A proxy that is not there closes the network.
+	env := append(protocol.BaseEnv(os.Environ()), "HTTP_PROXY=http://127.0.0.1:1", "HTTPS_PROXY=http://127.0.0.1:1")
+	for _, args := range [][]string{
+		{"install", "--entrypoint", "src/server.ts"},
+		{"install", "--frozen", "--entrypoint", "src/server.ts"},
+		{"check", "src/server.ts"},
+	} {
+		c, err := d.Command(dir, env, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := c.Run(t.Context(), syncOutput); err != nil {
+			t.Fatalf("deno %v: %v\n%s", args, err, out)
+		}
+	}
+	// With no remote package, Deno can write no lock file.
+	raw, err := os.ReadFile(filepath.Join(dir, denoLock))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	var lock struct {
+		JSR, NPM, Remote map[string]any
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &lock); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(lock.JSR)+len(lock.NPM)+len(lock.Remote) > 0 {
+		t.Errorf("the lock has a remote entry:\n%s", raw)
 	}
 }

@@ -72,16 +72,13 @@ func (u *UV) Env(base []string) []string {
 // returns the combined output, at most 64 KiB. Errors: artifacts.ErrNoUV,
 // the exit error of uv, and the end of ctx.
 func (u *UV) Sync(ctx context.Context, dir, python string) ([]byte, error) {
-	c, err := u.Command(dir, protocol.BaseEnv(os.Environ()), "sync", "--frozen", "--python", python)
-	if err != nil {
-		return nil, err
-	}
-	out, err := c.Run(ctx, syncOutput)
-	if err != nil && ctx.Err() != nil {
-		// The deadline killed uv: its exit error alone does not show why.
-		err = errors.Join(err, ctx.Err())
-	}
-	return out, err
+	return u.run(ctx, dir, "sync", "--frozen", "--python", python)
+}
+
+// Lock writes uv.lock of the app in dir. It returns the output and the errors
+// as Sync does.
+func (u *UV) Lock(ctx context.Context, dir string, m Manifest) ([]byte, error) {
+	return u.run(ctx, dir, "lock", "--python", m.python())
 }
 
 // Command is a command of uv in dir: `uv` and args. The caller runs it.
@@ -145,4 +142,17 @@ func (u *UV) Label(m Manifest) string {
 		return "uv " + p
 	}
 	return ""
+}
+
+func (u *UV) run(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	c, err := u.Command(dir, protocol.BaseEnv(os.Environ()), args...)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.Run(ctx, syncOutput)
+	if err != nil && ctx.Err() != nil {
+		// The deadline killed uv: its exit error alone does not show why.
+		err = errors.Join(err, ctx.Err())
+	}
+	return out, err
 }

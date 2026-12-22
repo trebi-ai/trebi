@@ -146,17 +146,12 @@ func (d *Deno) Ready(ctx context.Context, install bool) error {
 // output, at most 64 KiB. Errors: artifacts.ErrNoDeno, the exit error of
 // Deno, and the end of ctx.
 func (d *Deno) Install(ctx context.Context, dir string, m Manifest) ([]byte, error) {
-	// The entry points are necessary: without them, Deno downloads nothing and exits 0.
-	args := denoInstallArgs(filepath.Join(dir, denoConfig), filepath.Join(dir, denoLock), denoEntrypoints(os.DirFS(dir), m))
-	c, err := d.Command(dir, protocol.BaseEnv(os.Environ()), args...)
-	if err != nil {
-		return nil, err
-	}
-	out, err := c.Run(ctx, syncOutput)
-	if err != nil && ctx.Err() != nil {
-		err = errors.Join(err, ctx.Err())
-	}
-	return out, err
+	return d.install(ctx, dir, m, "--frozen")
+}
+
+// Relock is Install that can change the lock file.
+func (d *Deno) Relock(ctx context.Context, dir string, m Manifest) ([]byte, error) {
+	return d.install(ctx, dir, m)
 }
 
 // CheckPlan is the plan of a check of a Deno app.
@@ -164,7 +159,7 @@ func (d *Deno) CheckPlan(fsys fs.FS, dir string, m Manifest) []checkCommand {
 	lock := "--lock=" + denoLock
 	plan := []checkCommand{
 		{step: StepBundle},
-		{step: StepLock, args: denoInstallArgs(denoConfig, denoLock, denoEntrypoints(fsys, m))},
+		{step: StepLock, args: denoInstallArgs(denoConfig, denoLock, denoEntrypoints(fsys, m), "--frozen")},
 		{step: StepFormat, args: []string{"fmt", "--check"}},
 		{step: StepLint, args: []string{"lint"}},
 		{step: StepTypes, args: []string{"check", "--frozen", lock}},
@@ -213,6 +208,20 @@ func (d *Deno) ToolArgs(dir string, _ App, t Tool, g Grant) []string {
 
 func (d *Deno) Label(Manifest) string { return "deno " + DenoVersion }
 
+func (d *Deno) install(ctx context.Context, dir string, m Manifest, flags ...string) ([]byte, error) {
+	// The entry points are necessary: without them, Deno downloads nothing and exits 0.
+	args := denoInstallArgs(filepath.Join(dir, denoConfig), filepath.Join(dir, denoLock), denoEntrypoints(os.DirFS(dir), m), flags...)
+	c, err := d.Command(dir, protocol.BaseEnv(os.Environ()), args...)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.Run(ctx, syncOutput)
+	if err != nil && ctx.Err() != nil {
+		err = errors.Join(err, ctx.Err())
+	}
+	return out, err
+}
+
 // runArgs is the whole sandbox: Trebi makes each flag, and no setting of the
 // app adds one. --cached-only stops a remote import at run time.
 func (d *Deno) runArgs(dir, script string, g Grant) []string {
@@ -240,9 +249,10 @@ func (d *Deno) runArgs(dir, script string, g Grant) []string {
 	return append(args, filepath.Join(dir, filepath.FromSlash(script)))
 }
 
-// denoInstallArgs installs the packages of the entry points from the lock.
-func denoInstallArgs(config, lock string, entries []string) []string {
-	return append([]string{"install", "--frozen", "--config=" + config, "--lock=" + lock, "--entrypoint"}, entries...)
+// denoInstallArgs installs the packages of the entry points. With --frozen, the lock does not change.
+func denoInstallArgs(config, lock string, entries []string, flags ...string) []string {
+	args := append([]string{"install"}, flags...)
+	return append(append(args, "--config="+config, "--lock="+lock, "--entrypoint"), entries...)
 }
 
 // denoBundleArgs builds a page. The check and the fix must give the same bytes.
