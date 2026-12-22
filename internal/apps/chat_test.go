@@ -34,6 +34,11 @@ const chatScript = `while IFS= read -r line; do
 echo '{"type":"init","session_id":"fake-vendor-1"}'
 echo '{"type":"assistant","text":"Working"}'
 case "$line" in *slow*) continue ;; esac
+case "$line" in *erase*)
+echo '{"type":"tool","id":"t1","name":"mcp__app__change","input":{"id":"record.car.remove"}}'
+echo '{"type":"permission","id":"p1","tool":"mcp__app__change","question":"Allow?"}'
+read -r _ ;;
+esac
 case "$line" in *nocount*) ;; *) echo '{"type":"usage","input":100,"output":50}' ;; esac
 echo '{"type":"result","subtype":"success"}'
 done`

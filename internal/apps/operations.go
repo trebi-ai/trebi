@@ -88,9 +88,8 @@ const (
 )
 
 const (
-	chatActor     = "chat"
-	ownerViewer   = "owner"
-	tailnetViewer = "tailnet:"
+	chatActor   = "chat"
+	ownerViewer = "owner"
 	// The header of a call to a service that names the caller.
 	callerHeader = trebiHeaders + "Caller"
 )
@@ -306,7 +305,7 @@ func (op Operation) checkInput(input json.RawMessage) error {
 // allow checks that c may run op, and gives the actor of the call.
 func (o *Operations) allow(ctx context.Context, a App, op Operation, c Caller) (string, error) {
 	if op.Effect != EffectRead {
-		if strings.HasPrefix(c.Viewer, tailnetViewer) {
+		if c.remote() {
 			return "", refusal("a person on the private network can only read the data of this app")
 		}
 	}
@@ -416,7 +415,7 @@ func (o *Operations) callAPI(ctx context.Context, a App, op Operation, input jso
 	} else {
 		req.Header.Set(callerHeader, "agent:"+actor)
 	}
-	req.Header.Set(viewerHeader, cmp.Or(c.Viewer, ownerViewer))
+	req.Header.Set(viewerHeader, url.PathEscape(cmp.Or(c.Viewer, ownerViewer)))
 	req.Header.Set("X-Forwarded-Prefix", appsPrefix+a.Name)
 	req.Header.Set(traceHeader, TraceFrom(ctx))
 	// A redirect stays an answer: a service cannot send the call to another address.
@@ -467,7 +466,7 @@ func (op Operation) request(input json.RawMessage) (string, []byte, error) {
 // callTool runs a tool of an app in Trebi, with the input on stdin. The lines of its stdout that are notes go to the activity, and the rest is the output.
 func (o *Operations) callTool(ctx context.Context, a App, op Operation, input json.RawMessage, c Caller) ([]byte, error) {
 	name := strings.TrimPrefix(op.ID, KindTool+".")
-	if strings.HasPrefix(c.Viewer, tailnetViewer) && o.svc.sup != nil {
+	if c.remote() && o.svc.sup != nil {
 		tc, err := o.svc.sup.tc.For(a.Manifest)
 		if err != nil {
 			return nil, err

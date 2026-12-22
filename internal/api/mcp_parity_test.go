@@ -224,6 +224,7 @@ var mcpExcluded = map[string]string{
 	"POST /v1/skills/{name}/update":                 "alias of refresh (same handler)",
 	"POST /v1/apps/{id}/tools/{tool}/launch":        "the CLI of a run starts the tool in its own process; a tool call never runs a program",
 	"POST /v1/apps/{id}/tools/{tool}/end":           "the CLI of a run reports the end of its own tool",
+	"POST /v1/apps/{id}/mcp":                        "the MCP server of an app chat; only its session reaches it",
 	"POST /v1/artifacts/{id}/bridge":                "a page calls it through the host shell; the assistant uses the connector and data tools",
 	"POST /v1/artifacts/{id}/bridge/confirm":        "the confirm dialog of a page write; only a person in the host shell answers it",
 	"POST /v1/share-passwords/{ref}/reveal":         "copying a saved password is a UI and CLI affordance; the assistant shares with it by name",
