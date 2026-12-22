@@ -267,6 +267,21 @@ trebi app call car-care record.service.remove --set id=rec_1 --yes
 
 A person and the assistant can call each operation. A run can call an app only when its agent uses the app, and it can delete data only after the user allows the app to do so. The AI in the chat of an app follows the tools level of the chat. A person on the private network can only read. A change by a run, the assistant, or a chat adds a row to the activity of the app.
 
+## Chat in an app
+
+An app can have a chat: the person asks in plain words, and the AI answers about the records of the app. `trebi app new <name> --chat` writes a records app with a chat. To add a chat to an app, set `capabilities.chat` in `trebi.json` and put `<t-chat>` in a page. The skill `trebi-apps` has the rules.
+
+Trebi asks you in the Inbox before the first chat, and again when a new version asks for more: a new AI program or model, more access to the data, or the private network. You, the owner of the machine, pay for each message. Each app has a daily token limit (`daily_tokens`, at most 1,000,000 by default), and each viewer can send 10 messages a minute. A person of the private network can chat only when the app asks for it and you allow it. That person sees only their own threads, and the AI can only read for them.
+
+```bash
+trebi app chats cars
+trebi app chats cars --viewer owner --json
+trebi conversation messages <conversation-id>
+trebi app chats delete cars <thread> --yes
+```
+
+`chats` lists each thread of the app: the thread, the viewer, the title, and the conversation. Read a thread with `trebi conversation messages`. `chats delete` removes a thread with its messages. The tool `app` of the assistant has `chats` and `chat_delete`. A run cannot read or delete the chats. The threads go when the app goes.
+
 ## Get a copy of an app to change it
 
 ```bash

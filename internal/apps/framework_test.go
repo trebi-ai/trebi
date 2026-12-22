@@ -52,6 +52,7 @@ var frameworkRules = []struct {
 	{"save", []string{"trebi artifact put <name> --dir <dir> --mode replace --note", "`--mode replace`", "one version", "one save", "base64", "curl"}},
 	{"when a check fails", []string{"Fix the cause, not the check", "save again"}},
 	{"activity", []string{`{"activity": "<text>"}`, "at most 200 characters"}},
+	{"chat", []string{"`t-chat`", "skill/CHAT.md", "tools: read", "app.actions.define", "network: true", "trebi app new <name> --chat"}},
 }
 
 // frameworkReferences is the reference file of each runtime, and the phrases that it must hold.

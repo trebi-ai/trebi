@@ -19,6 +19,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	config "github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 )
@@ -33,7 +34,8 @@ import (
 // the run calls both routes from this machine. A run that reaches the app may
 // change its look. A person, the assistant, and a run of an agent that uses the
 // app read and write its records. A call of an operation follows these rules.
-// The other reads are for all.
+// The chat threads are private: a person and the assistant list and delete
+// them. The other reads are for all.
 func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table, not logic
 	mux.HandleFunc("GET /v1/apps", s.handleAppList)
 	mux.HandleFunc("GET /v1/apps/network", s.handleAppNetworkGet)
@@ -70,6 +72,8 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("GET /v1/apps/{id}/records/{type}/{rid}", s.handleAppRecordGet)
 	mux.HandleFunc("PATCH /v1/apps/{id}/records/{type}/{rid}", s.handleAppRecordChange)
 	mux.HandleFunc("DELETE /v1/apps/{id}/records/{type}/{rid}", s.handleAppRecordRemove)
+	mux.HandleFunc("GET /v1/apps/{id}/chats", s.handleAppChats)
+	mux.HandleFunc("DELETE /v1/apps/{id}/chats/{thread}", s.handleAppChatDelete)
 }
 
 // BindAppRecords swaps in the records of the apps.
@@ -657,6 +661,49 @@ func (s *Server) appFor(w http.ResponseWriter, r *http.Request) (artifacts.Artif
 		return a, false
 	}
 	return a, true
+}
+
+// chatsFor gives the app of a route of the chat threads. A run cannot reach them.
+func (s *Server) chatsFor(w http.ResponseWriter, r *http.Request) (artifacts.Artifact, bool) {
+	if rejectAnyRunToken(w, r, "read or delete the chats of an app") {
+		return artifacts.Artifact{}, false
+	}
+	a, ok := s.appFor(w, r)
+	if ok && s.appChats == nil {
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "the chats of the apps of this machine are not available now")
+		return a, false
+	}
+	return a, ok
+}
+
+func (s *Server) handleAppChats(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.chatsFor(w, r)
+	if !ok {
+		return
+	}
+	cursor, ok := parseULIDCursor(w, r, "chat")
+	if !ok {
+		return
+	}
+	items, next, err := s.appChats.Threads(r.Context(), a.ID, r.URL.Query().Get("viewer"),
+		conversations.ListOpts{Limit: parseLimit(r), Cursor: cursor})
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": next})
+}
+
+func (s *Server) handleAppChatDelete(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.chatsFor(w, r)
+	if !ok {
+		return
+	}
+	if err := s.appChats.Delete(r.Context(), a.ID, r.PathValue("thread")); err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleAppOperations(w http.ResponseWriter, r *http.Request) {

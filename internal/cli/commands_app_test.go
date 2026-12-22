@@ -1458,3 +1458,22 @@ func TestAppOpsCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestAppChatsCLI(t *testing.T) {
+	s := newAppServer(t)
+	client := &APIClient{base: s.URL, httpClient: s.Client()}
+	for _, tc := range []struct {
+		args    []string
+		request string
+	}{
+		{[]string{"chats", "designs", "--viewer", "owner", "--limit", "5"}, "GET /v1/apps/designs/chats?limit=5&viewer=owner"},
+		{[]string{"chats", "delete", "designs", "cth_1", "--yes"}, "DELETE /v1/apps/designs/chats/cth_1?confirm=1"},
+	} {
+		if out, err := runCLI(t, client, append([]string{"app"}, tc.args...)...); err != nil {
+			t.Errorf("%v: %v\n%s", tc.args, err, out)
+		}
+		if got, want := s.take(), [][2]string{{tc.request, ""}}; !slices.Equal(got, want) {
+			t.Errorf("%v: sent %v, want %v", tc.args, got, want)
+		}
+	}
+}

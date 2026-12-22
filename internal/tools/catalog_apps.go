@@ -66,6 +66,8 @@ func appActions() map[string]Action {
 		}),
 		"design_set":   appDesignSetAction(),
 		"design_reset": act("DELETE /v1/apps/{id}/design", one, appControl(request.AppRef.DesignReset)),
+		"chats":        appChatsAction(),
+		"chat_delete":  appChatDeleteAction(),
 	}
 	maps.Copy(actions, recordActions())
 	maps.Copy(actions, operationActions())
@@ -521,6 +523,45 @@ func appDesignSetAction() Action {
 		body.Revision = int64(n)
 		return a.DesignSet(body), nil
 	})
+}
+
+// appChatsAction lists the chat threads of an app.
+func appChatsAction() Action {
+	sample := Input{"app": "car-care", "workspace": "ws1", "viewer": "owner", "limit": float64(20), "cursor": "01ARZ3NDEKTSV4RRFFQ69G5FAV"}
+	return act("GET /v1/apps/{id}/chats", sample, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		v, err := in.strs("viewer", "cursor")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		limit, _, err := in.num("limit")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return a.Chats(v[0], limit, v[1]), nil
+	})
+}
+
+// appChatDeleteAction deletes one chat thread of an app.
+func appChatDeleteAction() Action {
+	sample := Input{"app": "car-care", "workspace": "ws1", "thread": "cth_01ARZ3NDEKTSV4RRFFQ69G5FAV", "confirm": true}
+	e := act("DELETE /v1/apps/{id}/chats/{thread}", sample, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		thread, err := in.reqStr("thread")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		confirm, err := in.flag("confirm")
+		return a.ChatDelete(thread, confirm), err
+	})
+	e.Destructive = true
+	return e
 }
 
 // appActivityAction reads the activity of an app.

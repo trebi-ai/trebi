@@ -25,6 +25,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/audience"
 	config "github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/request"
 	"github.com/trebi-ai/trebi/internal/secrets"
@@ -2011,5 +2012,85 @@ func TestAppOperationRoutes(t *testing.T) {
 		if raw, _ := json.Marshal(out); code != c.status || !strings.Contains(string(raw), c.want) {
 			t.Errorf("%s %s: %d %s, want %d %s", c.method, c.path, code, raw, c.status, c.want)
 		}
+	}
+}
+
+// TestAppChatsRoutes proves that the owner lists and deletes the threads of an app, and that a run reaches none of them.
+func TestAppChatsRoutes(t *testing.T) {
+	r := startAppRig(t)
+	conv := conversations.New(r.st)
+	r.srv.BindAppChats(apps.NewChats(r.st, r.apps, r.appr, conv, r.srv.Assistant(), r.srv.AssistantStore(), nil, apps.ChatOptions{}))
+	id := r.save(t, "talk", map[string]string{"index.html": "<!doctype html><title>Talk</title>",
+		"trebi.json": `{"schema":"trebi-app/1","kind":"app","title":"Talk","entry":"index.html","capabilities":{"chat":{"options":[{"harness":"claude"}]}}}`}, nil)
+	var convs []string
+	for i, viewer := range []string{"owner", "tailnet:ana@example.com"} {
+		c, err := conv.Create(t.Context(), conversations.CreateOpts{Workspace: r.wsID, OriginChannel: conversations.ChannelApp,
+			Key: fmt.Sprintf("app:%s:%s:cth_%026d", id, viewer, i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		convs = append(convs, c.ID)
+	}
+	base := r.base + "/v1/apps/talk/chats"
+	list := func(query string) (viewers []string, next string) {
+		t.Helper()
+		code, body, _ := doJSON(t, http.MethodGet, base+r.q()+query, nil)
+		if code != http.StatusOK {
+			t.Fatalf("list %q: %d %v", query, code, body)
+		}
+		for _, item := range body["items"].([]any) {
+			viewers = append(viewers, item.(map[string]any)["viewer"].(string))
+		}
+		next, _ = body["next_cursor"].(string)
+		return viewers, next
+	}
+	for query, want := range map[string][]string{
+		"":                                {"tailnet:ana@example.com", "owner"},
+		"&viewer=owner":                   {"owner"},
+		"&viewer=ana@example.com":         {"tailnet:ana@example.com"},
+		"&viewer=tailnet:ana@example.com": {"tailnet:ana@example.com"},
+		"&viewer=bob":                     nil,
+	} {
+		if got, _ := list(query); !slices.Equal(got, want) {
+			t.Errorf("list %q: %v, want %v", query, got, want)
+		}
+	}
+	// A filter reads past the threads of other viewers to fill a page.
+	if got, next := list("&viewer=owner&limit=1"); !slices.Equal(got, []string{"owner"}) || next != convs[0] {
+		t.Errorf("a filtered page: %v %q", got, next)
+	}
+
+	run := r.run(t, "ops", "agent", "some-agent")
+	thread := fmt.Sprintf("cth_%026d", 1)
+	for _, c := range []struct {
+		method, url string
+		want        int
+	}{
+		{http.MethodGet, base + r.q(), http.StatusForbidden},
+		{http.MethodDelete, base + "/" + thread + r.q() + "&confirm=1", http.StatusForbidden},
+		{http.MethodGet, r.base + "/v1/conversations?channel=app&workspace=" + r.wsID, http.StatusForbidden},
+		{http.MethodGet, r.base + "/v1/conversations/" + convs[1] + "/events", http.StatusNotFound},
+		{http.MethodGet, r.base + "/v1/conversations/" + convs[1] + "/messages", http.StatusNotFound},
+	} {
+		if code, body := doScoped(t, c.method, c.url, run, nil); code != c.want {
+			t.Errorf("run %s %s: %d %v, want %d", c.method, c.url, code, body, c.want)
+		}
+	}
+
+	del := base + "/" + thread + r.q()
+	if code, body, _ := doJSON(t, http.MethodDelete, del, nil); code == http.StatusNoContent {
+		t.Fatalf("a delete with no confirm: %d %v", code, body)
+	}
+	if code, body, _ := doJSON(t, http.MethodDelete, del+"&confirm=1", nil); code != http.StatusNoContent {
+		t.Fatalf("delete: %d %v", code, body)
+	}
+	if code, body, _ := doJSON(t, http.MethodDelete, del+"&confirm=1", nil); code != http.StatusNotFound {
+		t.Fatalf("delete twice: %d %v", code, body)
+	}
+	if _, err := conv.Get(t.Context(), convs[1]); !errors.Is(err, conversations.ErrNotFound) {
+		t.Fatalf("the conversation stays: %v", err)
+	}
+	if got, _ := list(""); !slices.Equal(got, []string{"owner"}) {
+		t.Fatalf("after the delete: %v", got)
 	}
 }

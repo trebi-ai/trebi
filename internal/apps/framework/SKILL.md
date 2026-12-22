@@ -138,3 +138,24 @@ Read the output of the failed step. Fix the cause, not the check. Fix the cause 
 ## 24. Activity
 
 When a tool or a service does a thing that a person cares about, write one JSON line to standard output with the Trebi package: `{"activity": "<text>"}`. Write the text in plain words for a person. Use at most 200 characters. Trebi shows these lines in the activity of the app. Do not print an activity line for each request.
+
+## 25. Chat
+
+Add a chat when a person wants to ask about the records in plain words, not fill a form. `trebi app new <name> --chat` writes a records app with a chat. In `trebi.json`:
+
+```json
+"capabilities": {"chat": {
+  "options": [{"harness": "claude", "models": ["haiku"], "efforts": ["low"]}],
+  "instructions": "skill/CHAT.md",
+  "tools": "read"
+}}
+```
+
+Start with `tools: read`, a small model, and `low` effort. Use `change` only when the person wants the AI to change data: Trebi then asks the person for each change. Set `network: true` only on request.
+
+The AI chooses an operation by its title, description, and input schema. Give each route of the service clear ones through the route helper (rule 18).
+
+`t-chat` gives the AI the page actions of `t-app`. Add your own with `app.actions.define` only for a view that the kit does not have. A page action changes what the page shows. It never saves data.
+
+Write `skill/CHAT.md` in short and plain sentences: the subject of the app, the record types, what to answer, and what to refuse. Put `<t-chat>` in a `t-app` view, and set its property `data` to the record in view.
+

@@ -414,38 +414,44 @@ func (c *Chats) TurnEnded(ctx context.Context, te assistant.TurnEnd) {
 	}
 }
 
-// Threads lists the threads of an app for its owner, newest activity first. Errors: artifacts.ErrNotFound, store errors.
-func (c *Chats) Threads(ctx context.Context, artifactID string, o conversations.ListOpts) ([]Thread, string, error) {
+// Threads lists the threads of an app for its owner, newest activity first. A viewer keeps only the threads of that viewer id or login. Errors: artifacts.ErrNotFound, store errors.
+func (c *Chats) Threads(ctx context.Context, artifactID, viewer string, o conversations.ListOpts) ([]Thread, string, error) {
 	a, err := c.apps.Get(ctx, artifactID)
 	if err != nil {
 		return nil, "", err
 	}
 	o.Limit = cmp.Or(o.Limit, maxViewerThreads)
-	list, err := c.conv.ListByKeyPrefix(ctx, a.Workspace, "app:"+artifactID+":", o)
-	if err != nil {
-		return nil, "", err
-	}
-	out := make([]Thread, 0, len(list))
-	for _, conv := range list {
-		t, err := c.chatThread(ctx, conv)
+	out := []Thread{}
+	for {
+		list, err := c.conv.ListByKeyPrefix(ctx, a.Workspace, "app:"+artifactID+":", o)
 		if err != nil {
 			return nil, "", err
 		}
-		_, viewer, _, _ := parseThreadKey(conv.Key)
-		login, _ := strings.CutPrefix(viewer, core.NetworkViewer(""))
-		login = strings.TrimPrefix(login, "person:")
-		if viewer == chatOwner {
-			login = ""
+		for _, conv := range list {
+			_, id, _, _ := parseThreadKey(conv.Key)
+			login := ""
+			if id != chatOwner {
+				login = strings.TrimPrefix(strings.TrimPrefix(id, core.NetworkViewer("")), "person:")
+			}
+			if viewer != "" && viewer != id && viewer != login {
+				continue
+			}
+			t, err := c.chatThread(ctx, conv)
+			if err != nil {
+				return nil, "", err
+			}
+			at, _ := time.Parse(time.RFC3339, t.UpdatedAt) // chatThread formats it
+			out = append(out, Thread{ID: t.Thread, ConversationID: conv.ID, Viewer: id, ViewerName: login, Title: t.Title,
+				Harness: t.Harness, Model: t.Model, Effort: t.Effort, Status: t.Status, UpdatedAt: at})
+			if len(out) == o.Limit {
+				return out, conv.ID, nil
+			}
 		}
-		at, _ := time.Parse(time.RFC3339, t.UpdatedAt)
-		out = append(out, Thread{ID: t.Thread, ConversationID: conv.ID, Viewer: viewer, ViewerName: login, Title: t.Title,
-			Harness: t.Harness, Model: t.Model, Effort: t.Effort, Status: t.Status, UpdatedAt: at})
+		if len(list) < o.Limit {
+			return out, "", nil
+		}
+		o.Cursor = list[len(list)-1].ID
 	}
-	next := ""
-	if len(list) == o.Limit {
-		next = list[len(list)-1].ID
-	}
-	return out, next, nil
 }
 
 // Delete deletes one thread of an app. Errors: artifacts.ErrNotFound, store errors.
@@ -568,6 +574,28 @@ func (c *Chats) PageCall(ctx context.Context, convID, name string, input json.Ra
 	}
 	c.logPageCall(ctx, a, name, input, out, err, time.Since(start))
 	return out, err
+}
+
+// view is the chat of an app as its owner reads it: the description, and the use of today.
+func (c *Chats) view(ctx context.Context, artifactID string, spec ChatSpec) (*ChatView, error) {
+	used, _, err := c.usage(ctx, artifactID, chatAllViewers, c.opts.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	ids, err := c.conversationIDs(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	return &ChatView{Options: append([]ChatOptionSpec{}, spec.Options...), Agent: spec.Agent, Tools: cmp.Or(spec.Tools, ChatToolsNone),
+		Network: spec.Network, DailyTokens: c.dailyTokens(spec), UsedToday: int64(used), Threads: len(ids)}, nil
+}
+
+// dailyTokens is the daily token cap of an app on this machine.
+func (c *Chats) dailyTokens(spec ChatSpec) int {
+	if n := spec.DailyTokens; n != nil {
+		return min(*n, c.opts.DailyTokensMax)
+	}
+	return c.opts.DailyTokensMax
 }
 
 // callOf loads the app of the page p, and checks that the viewer can chat in it.
@@ -780,10 +808,7 @@ func (c *Chats) send(ctx context.Context, call chatCall, in core.ChatSendArgs) (
 
 // underCap refuses a send after the daily tokens of the app or of a viewer of the private network, or after the daily turns with no token count.
 func (c *Chats) underCap(ctx context.Context, call chatCall) error {
-	limit := c.opts.DailyTokensMax
-	if n := call.spec.DailyTokens; n != nil {
-		limit = min(*n, limit)
-	}
+	limit := c.dailyTokens(call.spec)
 	now := c.opts.Now().UTC()
 	full := &artifacts.RateLimitError{RetryAfter: now.Truncate(24 * time.Hour).Add(24 * time.Hour).Sub(now)}
 	tokens, turns, err := c.usage(ctx, call.app.ArtifactID, chatAllViewers, now)

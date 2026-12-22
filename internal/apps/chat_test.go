@@ -164,7 +164,7 @@ func TestChatsOpenSendHistory(t *testing.T) {
 		t.Fatalf("threads %+v", threads)
 	}
 
-	owned, next, err := r.chats.Threads(context.Background(), r.app, conversations.ListOpts{})
+	owned, next, err := r.chats.Threads(context.Background(), r.app, "", conversations.ListOpts{})
 	if err != nil || next != "" || len(owned) != 1 || owned[0].Viewer != "owner" || owned[0].ID != th.Thread {
 		t.Fatalf("owner list %+v %q %v", owned, next, err)
 	}

@@ -6,7 +6,7 @@ Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error
 
 An app is an artifact whose `trebi.json` has the schema `trebi-app/1`. Its level is `records` (record types that Trebi stores), `page` (a page), `tool` (a page with tools for agents), or `service` (a page with a service that runs on this machine). The guide `apps` tells how to make an app and how to use it. To make or change an app, read the skill `trebi-apps` first: it has the rules of an app, and the command `trebi app new <name>` writes an app that follows them. Read the text of the skill with the action `show` of the tool `skill`. `app` in the input is the id of the artifact or its name. A name needs `workspace`.
 
-The view of an app has `id`, `workspace`, `name`, `title`, `description`, `icon`, `owner_kind`, `owner_id`, `owner_name`, `version`, `level`, `state`, `reason`, `access`, `url`, `network_url`, `runtime`, `tools`, `service`, `skill`, `agents`, `install_error`, `approval`, `revision`, and `updated_at`. An app with schedules also has `schedules`: each has `name`, `when`, `next_due_at`, `last_fired_at`, and `last_result` (`ok`, `failed`, or `skipped`). `icon` is the path of the icon file in the bundle of `version`, or `""`. `state` is the state of the service: `ready`, `sleeping`, `starting`, `needs_approval`, `crashed`, or `stopped`. `url` is the address of the app on this machine. `network_url` is its address on the private network, when the network is on and a person allows the app to open there. `service` is `null` for an app with no service. `approval` is `null` only when the machine has no approvals. Else it has `artifact_id`, `state` (`""` when nobody was asked, `pending`, `allowed`, or `denied`), `granted` and `requested` (what a person allowed, and what the version that asked for more wants: `service` of `""`, `on_demand`, or `always`; `network`; `ask`; `secrets`), `missing` and `lines` (the part of the newest version that nobody allowed, and its lines), `operations` (the connection operations that wait), `requested_version`, `decided_by`, `decided_at`, and `revision`.
+The view of an app has `id`, `workspace`, `name`, `title`, `description`, `icon`, `owner_kind`, `owner_id`, `owner_name`, `version`, `level`, `state`, `reason`, `access`, `url`, `network_url`, `runtime`, `tools`, `service`, `skill`, `agents`, `install_error`, `approval`, `revision`, and `updated_at`. An app with a chat also has `chat`: `options`, `agent`, `tools` (`none`, `read`, or `change`), `network`, `daily_tokens`, `used_today`, and `threads`. An app with schedules also has `schedules`: each has `name`, `when`, `next_due_at`, `last_fired_at`, and `last_result` (`ok`, `failed`, or `skipped`). `icon` is the path of the icon file in the bundle of `version`, or `""`. `state` is the state of the service: `ready`, `sleeping`, `starting`, `needs_approval`, `crashed`, or `stopped`. `url` is the address of the app on this machine. `network_url` is its address on the private network, when the network is on and a person allows the app to open there. `service` is `null` for an app with no service. `approval` is `null` only when the machine has no approvals. Else it has `artifact_id`, `state` (`""` when nobody was asked, `pending`, `allowed`, or `denied`), `granted` and `requested` (what a person allowed, and what the version that asked for more wants: `service` of `""`, `on_demand`, or `always`; `network`; `ask`; `secrets`), `missing` and `lines` (the part of the newest version that nobody allowed, and its lines), `operations` (the connection operations that wait), `requested_version`, `decided_by`, `decided_at`, and `revision`.
 
 A person and the assistant can start, stop, and restart a service, can set the private network, can change the name of an app, and can set the agents that use an app. A run of a job or of an agent cannot: the call returns `forbidden`. Tell the user to do it. A run can read each app.
 
@@ -150,6 +150,21 @@ Change the look of an app. It does not save a new version, run the check, or res
 Remove each look field that a person or an agent set. The app then shows its own look. The reply is the view of the app.
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
+
+### chats
+List the chat threads of an app, newest activity first. The reply is `{"items": [...], "next_cursor"}`. Each thread has `id`, `conversation_id`, `viewer`, `viewer_name`, `title`, `harness`, `model`, `effort`, `status`, and `updated_at`. To read a thread, use the action `events` of the tool `conversation` with its `conversation_id`. A run cannot do this: the reply is `forbidden`. A thread can be of a person of the private network. Read it only when the user asks.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `viewer` (string, optional): `owner`, or the login of one person.
+- `limit` (number, optional): page size. The default is 50, the most is 200.
+- `cursor` (string, optional): the `next_cursor` of the page before.
+
+### chat_delete
+Delete one chat thread of an app with all its messages. No one can get them back. The reply is empty. A run cannot do this.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `thread` (string, required): the `id` of the thread.
+- `confirm` (boolean, required): without it the reply is `confirm_required`. Set it after the user agrees.
 
 ## Records
 

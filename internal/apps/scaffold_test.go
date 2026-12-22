@@ -345,6 +345,15 @@ func TestScaffoldRefuses(t *testing.T) {
 		}
 	})
 
+	t.Run("a chat on an app with code", func(t *testing.T) {
+		o := scaffoldOpts(false)
+		o.Chat = true
+		var inv *artifacts.InvalidError
+		if err := o.Check(); !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "chat" {
+			t.Errorf("%v, want one failure on the field chat", err)
+		}
+	})
+
 	t.Run("a bad title", func(t *testing.T) {
 		for _, title := range []string{"", "   ", strings.Repeat("é", maxTitleRunes+1)} {
 			o := scaffoldOpts(false)
@@ -626,33 +635,8 @@ func TestScaffoldRecordsDefault(t *testing.T) {
 
 // TestScaffoldRecordsSaves proves that a save of a new records app passes with no check step and no runtime, and makes its tables.
 func TestScaffoldRecordsSaves(t *testing.T) {
-	s := newAppServices(t, true, Options{})
-	s.withChecker()
-	rec := s.withRecords(t)
-	dir := filepath.Join(t.TempDir(), "designs")
-	paths, err := NewScaffold(Toolchains{}).Write(t.Context(), dir, ScaffoldOpts{Name: "designs", Title: "Designs"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := map[string]string{}
-	for _, p := range paths {
-		files[p] = fileOf(t, filepath.Join(dir, filepath.FromSlash(p)))
-	}
-	v, err := saveAs(s, "ws1", "designs", files, userOrigin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, err := s.apps.Get(t.Context(), v.ArtifactID)
-	if err != nil || a.Manifest.Level() != LevelRecords {
-		t.Fatalf("the app: %v %+v", err, a)
-	}
-	applied, _, err := rec.migrator.Applied(t.Context(), a.Manifest.recordsPath(a.ArtifactID))
-	if err != nil || applied.Hash() != a.Manifest.Records.Hash() {
-		t.Fatalf("the save did not make the tables: %v", err)
-	}
-	if calls := s.uv.calls(t); len(calls) != 0 {
-		t.Fatalf("uv ran: %v", argv(calls))
-	}
+	t.Run("plain", func(t *testing.T) { saveRecordsScaffold(t, false) })
+	t.Run("chat", func(t *testing.T) { saveRecordsScaffold(t, true) })
 }
 
 // TestScaffoldCodeLevelHasRecords proves that the code levels of each runtime have the records block of a records app.
@@ -708,4 +692,41 @@ func scaffoldFrontMatter(t *testing.T, dir string) struct{ Name, Description str
 		t.Fatalf("the front matter of the skill is not valid YAML: %v", err)
 	}
 	return fm
+}
+
+func saveRecordsScaffold(t *testing.T, chat bool) {
+	s := newAppServices(t, true, Options{})
+	s.withChecker()
+	rec := s.withRecords(t)
+	dir := filepath.Join(t.TempDir(), "designs")
+	paths, err := NewScaffold(Toolchains{}).Write(t.Context(), dir, ScaffoldOpts{Name: "designs", Title: "Designs", Chat: chat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, p := range paths {
+		files[p] = fileOf(t, filepath.Join(dir, filepath.FromSlash(p)))
+	}
+	v, err := saveAs(s, "ws1", "designs", files, userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.apps.Get(t.Context(), v.ArtifactID)
+	if err != nil || a.Manifest.Level() != LevelRecords {
+		t.Fatalf("the app: %v %+v", err, a)
+	}
+	applied, _, err := rec.migrator.Applied(t.Context(), a.Manifest.recordsPath(a.ArtifactID))
+	if err != nil || applied.Hash() != a.Manifest.Records.Hash() {
+		t.Fatalf("the save did not make the tables: %v", err)
+	}
+	if calls := s.uv.calls(t); len(calls) != 0 {
+		t.Fatalf("uv ran: %v", argv(calls))
+	}
+	m := a.Manifest
+	if (m.Capabilities.Chat != nil) != chat || chat != slices.Contains(paths, "web/chat.js") || chat != slices.Contains(paths, "skill/CHAT.md") {
+		t.Fatalf("the chat of the app: %+v %v", m.Capabilities.Chat, paths)
+	}
+	if errs := viewCatalog(t).CheckViews(m.Views, m.Records, os.DirFS(dir)); len(errs) > 0 {
+		t.Fatalf("the views of the app: %v", errs)
+	}
 }

@@ -64,6 +64,9 @@ func newConfirmGate() *confirmGate {
 		"POST /v1/apps/{id}/points/{point}/restore": {2, func(n string, _ *http.Request) string {
 			return "replaces the data of app " + n + " with an older copy; the data of now stays as a restore point"
 		}, false},
+		"DELETE /v1/apps/{id}/chats/{thread}": {2, func(n string, _ *http.Request) string {
+			return "deletes a chat of app " + n + " with all its messages"
+		}, false},
 		"DELETE /v1/share-passwords/{ref}": {2, func(n string, _ *http.Request) string {
 			return "deletes saved password " + n + "; Trebi keeps no copy of it"
 		}, false},
