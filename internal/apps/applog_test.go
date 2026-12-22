@@ -33,6 +33,7 @@ func (s *logStore) SetLogDetailUntil(_ context.Context, _ string, t time.Time) e
 }
 
 func TestAppLogWriteRedacts(t *testing.T) {
+	t.Setenv("TREBI_HOME", t.TempDir()) // a second pass of -count must not see the first
 	l := NewAppLog(&logStore{}, &logStore{})
 	const id = "art_redact"
 	err := l.Write(t.Context(), id, LogLine{Level: LogError, Msg: "key " + logSecret, Stack: strings.Repeat("x", 3*stackCap),
@@ -55,6 +56,7 @@ func TestAppLogWriteRedacts(t *testing.T) {
 }
 
 func TestAppLogReadMerge(t *testing.T) {
+	t.Setenv("TREBI_HOME", t.TempDir()) // a second pass of -count must not see the first
 	l := NewAppLog(&logStore{}, &logStore{})
 	const id = "art_merge"
 	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
