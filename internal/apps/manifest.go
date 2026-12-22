@@ -1,6 +1,6 @@
 // Package apps owns the apps of this machine. An app is an artifact whose
 // trebi.json is an app description (schema trebi-app/1). The package checks
-// the description, installs each version with uv, keeps the data folder of
+// the description, installs each version with uv or Deno, keeps the data folder of
 // an app, and holds the rows of the apps table.
 package apps
 
@@ -45,17 +45,31 @@ type Manifest struct {
 	skillNamed bool
 }
 
-// Runtime is the runtime of the Python part of an app.
+// Runtime is the runtime of the code of an app: one of the two.
 type Runtime struct {
-	UV *UVRuntime `json:"uv"`
+	UV   *UVRuntime   `json:"uv,omitempty"`
+	Deno *DenoRuntime `json:"deno,omitempty"`
 }
+
+// DenoRuntime names no version: Trebi runs its pinned Deno.
+type DenoRuntime struct{}
+
+// RuntimeKind names a runtime.
+type RuntimeKind string
+
+// The runtimes of an app.
+const (
+	RuntimeUV   RuntimeKind = "uv"
+	RuntimeDeno RuntimeKind = "deno"
+)
 
 // UVRuntime is the Python that uv installs for an app.
 type UVRuntime struct {
 	Python string `json:"python"` // a minor version of Python 3, such as 3.12
 }
 
-// Tool is one tool of an app: a script of pyproject.toml that an agent runs.
+// Tool is one tool of an app that an agent runs. Script is a script of
+// pyproject.toml for uv, and a module path for Deno.
 type Tool struct {
 	Name        string `json:"name"`
 	Script      string `json:"script"`
@@ -184,8 +198,19 @@ func ParseManifest(data []byte) (Manifest, []core.FieldError) {
 	return m, nil
 }
 
-// HasCode reports whether the app has a tool or a service. Then it has a
-// Python part to install.
+// RuntimeKind is the runtime that m names, or "".
+func (m Manifest) RuntimeKind() RuntimeKind {
+	switch {
+	case m.Runtime.Deno != nil:
+		return RuntimeDeno
+	case m.Runtime.UV != nil:
+		return RuntimeUV
+	}
+	return ""
+}
+
+// HasCode reports whether the app has a tool or a service. Then it has code
+// to install.
 func (m Manifest) HasCode() bool { return len(m.Tools) > 0 || m.Service != nil }
 
 // WebRoot is the folder of the bundle that holds the entry, with a trailing
@@ -204,6 +229,9 @@ func (m Manifest) WebRoot() string {
 func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 	if !m.HasCode() {
 		return append(m.checkSkill(fsys), m.checkIcon(fsys)...)
+	}
+	if m.RuntimeKind() == RuntimeDeno {
+		return append(append(m.checkDenoBundle(fsys), m.checkSkill(fsys)...), m.checkIcon(fsys)...)
 	}
 	var errs []core.FieldError
 	for _, p := range []string{"pyproject.toml", "uv.lock"} {
@@ -228,14 +256,7 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 		errs = append(errs, core.FieldError{Field: "pyproject.toml", Message: "is not valid: " + err.Error()})
 		return append(append(errs, m.checkSkill(fsys)...), m.checkIcon(fsys)...)
 	}
-	scripts := make([]string, 0, len(m.Tools)+1)
-	for _, t := range m.Tools {
-		scripts = append(scripts, t.Script)
-	}
-	if m.Service != nil {
-		scripts = append(scripts, m.Service.Script)
-	}
-	for _, script := range scripts {
+	for _, script := range m.scripts() {
 		if _, ok := project.Project.Scripts[script]; !ok {
 			errs = append(errs, core.FieldError{Field: "pyproject.toml",
 				Message: fmt.Sprintf("[project.scripts] has no entry %q", script)})
@@ -246,6 +267,18 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 			Message: fmt.Sprintf("requires-python %q does not admit Python %s", project.Project.RequiresPython, python)})
 	}
 	return append(append(errs, m.checkSkill(fsys)...), m.checkIcon(fsys)...)
+}
+
+// scripts lists the script of each tool, then that of the service.
+func (m Manifest) scripts() []string {
+	out := make([]string, 0, len(m.Tools)+1)
+	for _, t := range m.Tools {
+		out = append(out, t.Script)
+	}
+	if m.Service != nil {
+		out = append(out, m.Service.Script)
+	}
+	return out
 }
 
 // Wider reports whether a lets more people reach the app than b.
@@ -343,7 +376,16 @@ func (m Manifest) checkHead() []core.FieldError {
 
 func (m Manifest) checkRuntime() []core.FieldError {
 	const field = "manifest.runtime.uv.python"
+	fault := func(msg string) []core.FieldError {
+		return []core.FieldError{{Field: "manifest.runtime", Message: msg}}
+	}
 	switch python := m.python(); {
+	case m.Runtime.UV != nil && m.Runtime.Deno != nil:
+		return fault("name one runtime: deno or uv")
+	case m.RuntimeKind() == "" && m.HasCode():
+		return fault("is required for an app with a tool or a service: deno or uv")
+	case m.RuntimeKind() != RuntimeUV:
+		return nil
 	case python == "" && m.HasCode():
 		return []core.FieldError{{Field: field, Message: "is required for an app with a tool or a service"}}
 	case python != "" && !pythonRE.MatchString(python):
@@ -361,8 +403,8 @@ func (m Manifest) checkTools() []core.FieldError {
 			errs = append(errs, core.FieldError{Field: field + ".name", Message: fmt.Sprintf("%q must match %s and be unique", t.Name, toolNameRE)})
 		}
 		seen[t.Name] = true
-		if !scriptRE.MatchString(t.Script) {
-			errs = append(errs, core.FieldError{Field: field + ".script", Message: fmt.Sprintf("%q must match %s", t.Script, scriptRE)})
+		if msg := m.scriptFault(t.Script); msg != "" {
+			errs = append(errs, core.FieldError{Field: field + ".script", Message: msg})
 		}
 		switch n := utf8.RuneCountInString(strings.TrimSpace(t.Description)); {
 		case n == 0:
@@ -383,8 +425,8 @@ func (m Manifest) checkService() []core.FieldError {
 	add := func(key, msg string) {
 		errs = append(errs, core.FieldError{Field: "manifest.service." + key, Message: msg})
 	}
-	if !scriptRE.MatchString(s.Script) {
-		add("script", fmt.Sprintf("%q must match %s", s.Script, scriptRE))
+	if msg := m.scriptFault(s.Script); msg != "" {
+		add("script", msg)
 	}
 	switch s.Start {
 	case "", StartAlways, StartOnDemand:
@@ -407,6 +449,20 @@ func (m Manifest) checkService() []core.FieldError {
 		add("health", fmt.Sprintf("%q must start with / and have no ..", s.Health))
 	}
 	return errs
+}
+
+// scriptFault says why script is not one of the runtime of m, or "".
+func (m Manifest) scriptFault(script string) string {
+	if m.RuntimeKind() != RuntimeDeno {
+		if scriptRE.MatchString(script) {
+			return ""
+		}
+		return fmt.Sprintf("%q must match %s", script, scriptRE)
+	}
+	if cleanPath(script) && strings.HasPrefix(script, srcFolder+"/") && strings.HasSuffix(script, ".ts") {
+		return ""
+	}
+	return fmt.Sprintf("%q must be a TypeScript file under %s/, such as %s/server.ts", script, srcFolder, srcFolder)
 }
 
 func (m Manifest) checkData() []core.FieldError {
@@ -607,10 +663,10 @@ func atoi(s string) int {
 // secret cannot use it.
 func setEnv(name string) bool {
 	switch name {
-	case "PORT", "PATH", "HOME", "TMPDIR":
+	case "PORT", "PATH", "HOME", "TMPDIR", "NO_COLOR":
 		return true
 	}
-	return strings.HasPrefix(name, "TREBI_") || strings.HasPrefix(name, "UV_")
+	return strings.HasPrefix(name, "TREBI_") || strings.HasPrefix(name, "UV_") || strings.HasPrefix(name, "DENO_")
 }
 
 // cleanPath reports whether p is a clean relative path: no slash at the

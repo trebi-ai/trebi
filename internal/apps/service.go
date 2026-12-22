@@ -48,7 +48,7 @@ type App struct {
 
 // Options holds the limits of the service. The zero value gives the defaults.
 type Options struct {
-	SyncTimeout time.Duration // the limit of one uv sync; the default is 10 minutes
+	SyncTimeout time.Duration // the limit of one install; the default is 10 minutes
 }
 
 // ListOpts filters List. An empty Workspace lists the apps of every workspace.
@@ -71,7 +71,7 @@ type VersionFiles interface {
 // implementer of artifacts.AppHooks.
 type Service struct {
 	st        *store.Store
-	uv        *UV
+	tc        Toolchains
 	files     VersionFiles
 	sup       *Supervisor    // nil: no service starts, and no tool runs
 	checker   *Checker       // nil: a save has no check
@@ -111,11 +111,11 @@ var _ artifacts.AppHooks = (*Service)(nil)
 
 // New makes the app service. It has no supervisor, no checker, and no
 // approvals.
-func New(st *store.Store, uv *UV, files VersionFiles, opts Options) *Service {
+func New(st *store.Store, tc Toolchains, files VersionFiles, opts Options) *Service {
 	if opts.SyncTimeout <= 0 {
 		opts.SyncTimeout = defaultSyncTimeout
 	}
-	return &Service{st: st, uv: uv, files: files, opts: opts, launches: launchBook{byID: map[string]launchRec{}},
+	return &Service{st: st, tc: tc, files: files, opts: opts, launches: launchBook{byID: map[string]launchRec{}},
 		log: slog.Default().With("source", "apps")}
 }
 
@@ -140,12 +140,12 @@ func (s *Service) WithApprovals(a *Approvals) *Service {
 // Stage checks an app save and makes its staging folder. It parses the
 // description, checks the bundle, and refuses the name of another app on
 // this machine. An app with a tool or a service gets a copy of the files in
-// a staging folder and one uv sync there; a failed sync refuses the save and
-// gives the output of uv on the field install. With a checker, the stage
+// a staging folder and one install there; a failed install refuses the save
+// and gives its output on the field install. With a checker, the stage
 // then runs the check in that folder, and a failed step refuses the save
 // with *CheckError. An app with no code gets no folder and no check.
 // Errors: *artifacts.InvalidError, *CheckError, artifacts.ErrAppNameTaken,
-// artifacts.ErrNoUV.
+// artifacts.ErrNoUV, artifacts.ErrNoDeno.
 func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.AppStage, error) {
 	m, errs := ParseManifest(b.Manifest)
 	if len(errs) > 0 {
@@ -175,16 +175,16 @@ func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.A
 	}
 	var out []byte
 	if err == nil {
-		out, err = s.sync(ctx, dir, m.python())
+		out, err = s.install(ctx, dir, m)
 	}
 	if err != nil {
 		_ = os.RemoveAll(dir) // the stage failed; nothing keeps the folder
 		var inv *core.InvalidError
 		switch {
-		case errors.As(err, &inv), errors.Is(err, artifacts.ErrNoUV):
+		case errors.As(err, &inv), errors.Is(err, artifacts.ErrNoUV), errors.Is(err, artifacts.ErrNoDeno):
 			return artifacts.AppStage{}, err
 		}
-		return artifacts.AppStage{}, invalidInstall(s.failure(out, err))
+		return artifacts.AppStage{}, invalidInstall(s.failure(string(m.RuntimeKind()), out, err))
 	}
 	if err := s.check(ctx, dir, b, m); err != nil {
 		_ = os.RemoveAll(dir) // the check refused the save; nothing keeps the folder
@@ -465,11 +465,19 @@ func (s *Service) reload(ctx context.Context, id, installErr string) {
 	s.sup.Reload(ctx, app)
 }
 
-// sync runs one uv sync in dir under the limit of Options.SyncTimeout.
-func (s *Service) sync(ctx context.Context, dir, python string) ([]byte, error) {
+// install runs one install of the code of m in dir under the limit of
+// Options.SyncTimeout.
+func (s *Service) install(ctx context.Context, dir string, m Manifest) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.opts.SyncTimeout)
 	defer cancel()
-	return s.uv.Sync(ctx, dir, python)
+	tc, err := s.tc.For(m)
+	if err != nil {
+		return nil, err
+	}
+	if err := tc.Ready(ctx, true); err != nil {
+		return nil, err
+	}
+	return tc.Install(ctx, dir, m)
 }
 
 // check runs the checker of a save on the staged bundle in dir and logs
@@ -490,14 +498,14 @@ func (s *Service) check(ctx context.Context, dir string, b artifacts.AppBundle, 
 	return err
 }
 
-// failure is the text of a failed install: the output of uv, or the reason
-// when uv wrote nothing.
-func (s *Service) failure(out []byte, err error) string {
+// failure is the text of a failed install of the runtime name: its output,
+// or the reason when it wrote nothing.
+func (s *Service) failure(name string, out []byte, err error) string {
 	reason := cmp.Or(strings.TrimSpace(string(out)), err.Error())
 	if errors.Is(err, context.DeadlineExceeded) {
 		reason += "\nThe install did not end in " + s.opts.SyncTimeout.String() + "."
 	}
-	return "uv sync failed:\n" + reason
+	return name + " install failed:\n" + reason
 }
 
 // place moves the staging folder of st to v<n> and installs it there again.
@@ -514,14 +522,16 @@ func (s *Service) place(ctx context.Context, st artifacts.AppStage, id string, n
 	if err := os.Rename(st.Dir, final); err != nil {
 		return err.Error()
 	}
-	_ = os.RemoveAll(filepath.Join(final, venvFolder)) // the staging venv names the staging folder
 	var m Manifest
 	if err := json.Unmarshal(st.Manifest, &m); err != nil {
 		return err.Error()
 	}
-	out, err := s.sync(ctx, final, m.python())
+	if m.RuntimeKind() == RuntimeUV {
+		_ = os.RemoveAll(filepath.Join(final, venvFolder)) // the staging venv names the staging folder
+	}
+	out, err := s.install(ctx, final, m)
 	if err != nil {
-		return s.failure(out, err)
+		return s.failure(string(m.RuntimeKind()), out, err)
 	}
 	keepFolders(id, keepInstalls)
 	_ = os.RemoveAll(home.AppTrashDir(id))
@@ -571,11 +581,11 @@ func (s *Service) reinstall(ctx context.Context, a *App) string {
 	var out []byte
 	err := s.unpackVersion(ctx, *a, n)
 	if err == nil {
-		out, err = s.sync(ctx, dir, a.Manifest.python())
+		out, err = s.install(ctx, dir, a.Manifest)
 	}
 	if err != nil {
 		_ = os.RemoveAll(dir)
-		return s.failure(out, err)
+		return s.failure(string(a.Manifest.RuntimeKind()), out, err)
 	}
 	return ""
 }

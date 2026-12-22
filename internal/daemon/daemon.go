@@ -425,23 +425,23 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	} else if _, err := artSvc.WithHost(key); err != nil {
 		slog.Error("artifacts.host", "source", "daemon", "err", err)
 	}
-	// uv comes from the bin folder of toolbed first, then from the PATH of the daemon.
-	uv := apps.ToolbedUV()
-	appsSvc := apps.New(st, uv, artSvc, apps.Options{})
+	// uv comes from the bin folder of toolbed first, then from the PATH of the daemon. Trebi installs its own Deno.
+	tc := apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(tb, home.DenoDir())}
+	appsSvc := apps.New(st, tc, artSvc, apps.Options{})
 	artSvc.WithApps(appsSvc)
 	// The runs of an agent get the apps that it uses: the jobs service names the agent of a run, and the runs ask the apps at each launch.
 	appsSvc.WithAgents(ws)
 	r.WithAppActions(appsSvc)
 	// The supervisor waits for the address of Trebi on this machine: the server of /v1 sets it when it listens.
 	appTokens := apps.NewTokens()
-	appSup := apps.NewSupervisor(st, appsSvc, uv, sec, appTokens, apps.SupervisorOptions{Shadow: opts.Shadow})
+	appSup := apps.NewSupervisor(st, appsSvc, tc, sec, appTokens, apps.SupervisorOptions{Shadow: opts.Shadow})
 	appsSvc.WithSupervisor(appSup)
 	// The gate of a save: the supervisor probes the health step. With no config, the checker uses its default limit.
 	checkTimeout := time.Duration(0)
 	if cfg != nil {
 		checkTimeout = cfg.Apps.CheckTimeoutDuration()
 	}
-	appsSvc.WithChecker(apps.NewChecker(uv, appSup, apps.CheckOptions{Timeout: checkTimeout}))
+	appsSvc.WithChecker(apps.NewChecker(tc.UV, appSup, apps.CheckOptions{Timeout: checkTimeout}))
 	artSvc.WithAppTokens(appTokens)
 	ws.WithReportLayouts(artSvc)
 	artGate := artifacts.NewRunGate(artSvc, r, nil)

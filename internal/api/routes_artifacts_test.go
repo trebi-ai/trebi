@@ -1671,7 +1671,7 @@ func TestArtifactSaveNoDeno(t *testing.T) {
 // No uv is on the machine.
 func bindApps(t *testing.T, srv *api.Server, st *store.Store) {
 	t.Helper()
-	svc := apps.New(st, apps.NewUV("", home.UVCacheDir(), home.UVPythonDir()), nil, apps.Options{})
+	svc := apps.New(st, apps.Toolchains{UV: apps.NewUV("", home.UVCacheDir(), home.UVPythonDir())}, nil, apps.Options{})
 	srv.BindArtifacts(artifacts.NewService(st, artifacts.NewBlobs(t.TempDir(), 1<<20), nil, nil, artifacts.Config{}).WithApps(svc))
 	srv.BindApps(svc)
 }

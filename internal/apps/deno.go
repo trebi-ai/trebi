@@ -2,16 +2,22 @@ package apps
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
 	atb "github.com/trebi-ai/agent-toolbed"
+
+	core "github.com/trebi-ai/trebi-artifacts"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
@@ -35,6 +41,14 @@ var denoPin = atb.Exact{ //nolint:gochecknoglobals // pinned release facts
 
 // warmModule makes `deno bundle` run once, which puts esbuild in DENO_DIR.
 const warmModule = "console.log(1);\n"
+
+// The files of a Deno app that Trebi reads.
+const (
+	denoConfig = "deno.json"
+	denoLock   = "deno.lock"
+	denoPage   = "web/src/main.ts"
+	denoTests  = "tests/*_test.ts"
+)
 
 type exactTools interface {
 	Exact(ctx context.Context, e atb.Exact, install bool) (string, error)
@@ -110,6 +124,183 @@ func (d *Deno) Warm(ctx context.Context) error {
 		return err
 	}
 	return os.WriteFile(marker, nil, 0o600)
+}
+
+func (d *Deno) Name() string { return string(RuntimeDeno) }
+
+// Ready finds Deno. With install, it installs Deno and the page build tool.
+// Errors: those of Bin and Warm.
+func (d *Deno) Ready(ctx context.Context, install bool) error {
+	if _, err := d.Bin(ctx, install); err != nil || !install {
+		return err
+	}
+	return d.Warm(ctx)
+}
+
+// Install downloads the packages of the app in dir into DENO_DIR. With no
+// --allow-scripts, no npm install script runs. It returns the combined
+// output, at most 64 KiB. Errors: artifacts.ErrNoDeno, the exit error of
+// Deno, and the end of ctx.
+func (d *Deno) Install(ctx context.Context, dir string, m Manifest) ([]byte, error) {
+	// The entry points are necessary: without them, Deno downloads nothing and exits 0.
+	args := []string{"install", "--frozen", "--config=" + filepath.Join(dir, denoConfig), "--lock=" + filepath.Join(dir, denoLock), "--entrypoint"}
+	c, err := d.Command(dir, protocol.BaseEnv(os.Environ()), append(args, denoEntrypoints(os.DirFS(dir), m)...)...)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.Run(ctx, syncOutput)
+	if err != nil && ctx.Err() != nil {
+		err = errors.Join(err, ctx.Err())
+	}
+	return out, err
+}
+
+// Command is a command of the installed Deno in dir. It installs nothing.
+// Errors: artifacts.ErrNoDeno.
+func (d *Deno) Command(dir string, env []string, args ...string) (procgroup.Command, error) {
+	bin, err := d.Bin(context.Background(), false) // a local lookup
+	if err != nil {
+		return procgroup.Command{}, err
+	}
+	return procgroup.Command{Args: append([]string{bin}, args...), Dir: dir, Env: d.Env(env)}, nil
+}
+
+// ServeArgs runs the service of a in the sandbox of g.
+func (d *Deno) ServeArgs(dir string, a App, g Grant) []string {
+	return d.runArgs(dir, a.Manifest.Service.Script, g)
+}
+
+// ToolArgs runs the tool t in the sandbox of g.
+func (d *Deno) ToolArgs(dir string, _ App, t Tool, g Grant) []string {
+	return d.runArgs(dir, t.Script, g)
+}
+
+func (d *Deno) Label(Manifest) string { return "deno " + DenoVersion }
+
+// runArgs is the whole sandbox: Trebi makes each flag, and no setting of the
+// app adds one. --cached-only stops a remote import at run time.
+func (d *Deno) runArgs(dir, script string, g Grant) []string {
+	write := []string{g.Data, g.Tmp}
+	if g.WorkDir != "" {
+		write = append(write, g.WorkDir)
+	}
+	args := []string{
+		"run", "--no-prompt", "--cached-only", "--frozen",
+		"--config=" + filepath.Join(dir, denoConfig), "--lock=" + filepath.Join(dir, denoLock),
+		"--allow-read=" + denoList(append([]string{g.Bundle}, write...)),
+		"--allow-write=" + denoList(write),
+		"--allow-env=" + denoList(g.Env),
+	}
+	var net []string
+	if g.Port > 0 {
+		net = append(net, "127.0.0.1:"+strconv.Itoa(g.Port))
+	}
+	if g.Daemon != "" {
+		net = append(net, g.Daemon)
+	}
+	if len(net) > 0 {
+		args = append(args, "--allow-net="+denoList(net))
+	}
+	return append(args, filepath.Join(dir, filepath.FromSlash(script)))
+}
+
+// denoList is the value of an allow flag. Deno reads ",," as one comma, so a
+// folder with a comma in its name does not allow another folder.
+func denoList(items []string) string {
+	out := make([]string, len(items))
+	for i, s := range items {
+		out[i] = strings.ReplaceAll(s, ",", ",,")
+	}
+	return strings.Join(out, ",")
+}
+
+// denoEntrypoints lists each module that Deno starts from, sorted.
+func denoEntrypoints(fsys fs.FS, m Manifest) []string {
+	out := m.scripts()
+	if _, err := fs.Stat(fsys, denoPage); err == nil {
+		out = append(out, denoPage)
+	}
+	tests, _ := fs.Glob(fsys, denoTests) // the pattern is valid
+	out = append(out, tests...)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// checkDenoBundle is CheckBundle for the code of a Deno app.
+func (m Manifest) checkDenoBundle(fsys fs.FS) []core.FieldError {
+	var errs []core.FieldError
+	scripts := m.scripts()
+	slices.Sort(scripts)
+	for _, p := range append([]string{denoConfig, denoLock}, slices.Compact(scripts)...) {
+		if _, err := fs.Stat(fsys, p); err != nil {
+			errs = append(errs, core.FieldError{Field: p, Message: "is not in the bundle; an app with a tool or a service needs it"})
+		}
+	}
+	for _, line := range m.denoBundleLines(fsys) {
+		file, msg, _ := strings.Cut(line, ": ")
+		errs = append(errs, core.FieldError{Field: file, Message: msg})
+	}
+	return errs
+}
+
+// denoBundleLines refuses the settings that change what Deno installs or
+// loads. Each line is "<file>: <fault>". A missing file gives no line.
+func (m Manifest) denoBundleLines(fsys fs.FS) []string {
+	var lines []string
+	add := func(file, msg string) { lines = append(lines, file+": "+msg) }
+	if raw, err := fs.ReadFile(fsys, denoConfig); err == nil {
+		// Deno also reads comments. This check does not, so it can read each setting.
+		var c map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &c); err != nil {
+			add(denoConfig, "must be plain JSON with no comment: "+err.Error())
+		}
+		if v, ok := c["lock"]; ok && !denoLockKept(v) {
+			add(denoConfig, `"lock" must not be false or name a file other than `+denoLock)
+		}
+		if v, ok := c["nodeModulesDir"]; ok && string(v) != `"none"` {
+			add(denoConfig, `"nodeModulesDir" must be "none" or absent`)
+		}
+		if string(c["vendor"]) == "true" {
+			add(denoConfig, `"vendor" must not be true`)
+		}
+		if _, ok := c["importMap"]; ok {
+			add(denoConfig, `"importMap" is not admitted; "imports" holds each import`)
+		}
+	}
+	if _, err := fs.Stat(fsys, "package.json"); err == nil {
+		add("package.json", "is not admitted; "+denoConfig+" holds each dependency of an app")
+	}
+	if raw, err := fs.ReadFile(fsys, denoLock); err == nil {
+		var lock struct {
+			NPM map[string]struct {
+				Scripts bool `json:"scripts"`
+			} `json:"npm"`
+		}
+		if err := json.Unmarshal(raw, &lock); err != nil {
+			add(denoLock, "is not valid: "+err.Error())
+		}
+		for _, name := range slices.Sorted(maps.Keys(lock.NPM)) {
+			if lock.NPM[name].Scripts {
+				add(denoLock, "the npm package "+name+" has an install script, and Trebi runs none")
+			}
+		}
+	}
+	return lines
+}
+
+// denoLockKept reports whether the "lock" setting keeps the lock in deno.lock.
+func denoLockKept(raw json.RawMessage) bool {
+	var v any
+	_ = json.Unmarshal(raw, &v) // the decode of the file read the same bytes
+	if o, ok := v.(map[string]any); ok {
+		if v, ok = o["path"]; !ok {
+			return true
+		}
+	}
+	if s, ok := v.(string); ok {
+		return path.Clean(s) == denoLock
+	}
+	return v == true
 }
 
 // mergeEnv returns base plus own. A variable of own replaces that of base.

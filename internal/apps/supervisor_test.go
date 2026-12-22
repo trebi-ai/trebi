@@ -834,7 +834,7 @@ func TestSupervisorPersonStop(t *testing.T) {
 	}
 
 	// A new supervisor on the same store does not start the app: the stop stays.
-	late := NewSupervisor(r.st, r.apps, r.apps.uv, r.sec, NewTokens(), testSupOptions()).WithGate(allowGate{})
+	late := NewSupervisor(r.st, r.apps, r.apps.tc, r.sec, NewTokens(), testSupOptions()).WithGate(allowGate{})
 	r.apps.WithSupervisor(late)
 	t.Cleanup(func() {
 		r.cancel() // ends the StartAll of the late supervisor below
@@ -1287,7 +1287,7 @@ func TestSupervisorProbe(t *testing.T) {
 	a := App{Name: shopName, Manifest: m} // a new app has no artifact id
 	dir := t.TempDir()
 	// A supervisor with only the uv runtime can probe: no store, no secret, and no token.
-	sup := NewSupervisor(nil, nil, r.apps.uv, nil, nil, testSupOptions())
+	sup := NewSupervisor(nil, nil, r.apps.tc, nil, nil, testSupOptions())
 	out, err := sup.Probe(r.ctx, dir, a)
 	if err != nil {
 		t.Fatalf("the probe of a healthy service: %v\n%s", err, out)
@@ -1541,13 +1541,90 @@ func shopFiles() map[string]string {
 	}
 }
 
+// shopDenoFiles is the shop app with its service on Deno.
+func shopDenoFiles(t *testing.T) map[string]string {
+	t.Helper()
+	files := withoutFile(withoutFile(shopFiles(), "pyproject.toml"), "uv.lock")
+	files["trebi.json"] = withManifest(t, shopManifest, func(m map[string]any) {
+		m["runtime"] = map[string]any{"deno": map[string]any{}}
+		m["service"].(map[string]any)["script"] = "src/server.ts"
+	})
+	files["deno.json"], files["deno.lock"], files["src/server.ts"] = "{}\n", `{"version":"5"}`, "export {};\n"
+	return files
+}
+
+// newDenoRig is a rig whose supervisor and app service run the fake Deno, with the shop app on Deno saved.
+func newDenoRig(t *testing.T) (*supRig, *fakeDeno, string) {
+	t.Helper()
+	r := newSupRig(t, testSupOptions(), true)
+	f := newFakeDeno(t)
+	f.serve(t)
+	d := NewDeno(f, home.DenoDir())
+	r.apps.tc.Deno, r.sup.tc.Deno = d, d
+	v, err := saveApp(r.appServices, "ws1", "run-1", shopName, shopDenoFiles(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, f, v.ArtifactID
+}
+
+// TestSupervisorStartsDeno proves that a Deno service starts with the flags of ServeArgs and the DENO_DIR of Trebi.
+func TestSupervisorStartsDeno(t *testing.T) {
+	r, f, id := newDenoRig(t)
+	_, release := r.acquire(t, id)
+	defer release()
+	st := r.waitReady(t, id, 1)
+	a, err := r.apps.Get(r.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := home.AppVersionDir(id, 1)
+	want := r.sup.tc.Deno.ServeArgs(dir, a, r.sup.grant(a, dir, EnvOpts{Port: st.Port, Token: "any"}))
+	calls := f.calls(t, "run")
+	if len(calls) != 1 || calls[0].args != strings.Join(want, " ") || calls[0].denoDir != home.DenoDir() {
+		t.Fatalf("the start of the service: %+v, want %q", calls, want)
+	}
+}
+
+// TestSupervisorNoDeno proves that a start with no Deno crashes with no_deno and downloads nothing.
+func TestSupervisorNoDeno(t *testing.T) {
+	r, f, id := newDenoRig(t)
+	f.gone.Store(true)
+	if _, _, err := r.sup.Acquire(r.ctx, id); err == nil {
+		t.Fatal("the service started with no Deno")
+	}
+	if st := r.waitState(t, id, StateCrashed); st.Reason != ReasonNoDeno {
+		t.Fatalf("the state: %+v", st)
+	}
+	if n := f.downloads.Load(); n != 0 || len(f.calls(t, "run")) != 0 {
+		t.Fatalf("a start with no Deno asked for %d downloads", n)
+	}
+}
+
+// TestProbeDenoCheckMode proves that the health step of a Deno service gets no address of Trebi.
+func TestProbeDenoCheckMode(t *testing.T) {
+	r, f, id := newDenoRig(t)
+	a, err := r.apps.Get(r.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Manifest.Capabilities.Ask = true
+	if out, err := r.sup.Probe(r.ctx, home.AppVersionDir(id, 1), a); err != nil {
+		t.Fatalf("the probe: %v\n%s", err, out)
+	}
+	calls := f.calls(t, "run")
+	if len(calls) != 1 || calls[0].check != "1" || calls[0].url != "" || strings.Contains(calls[0].args, "7433") {
+		t.Fatalf("the probe: %+v", calls)
+	}
+}
+
 // newSupRig makes the rig with an allow gate. With start, the supervisor starts and knows the address of Trebi at once.
 func newSupRig(t *testing.T, opts SupervisorOptions, start bool) *supRig {
 	t.Helper()
 	s := newAppServices(t, true, Options{})
 	s.uv.serve(t)
 	r := &supRig{appServices: s, sec: &fakeSecrets{values: map[string]secrets.Secret{shopKey: "shop-secret-value"}}, tokens: NewTokens()}
-	r.sup = NewSupervisor(s.st, s.apps, s.apps.uv, r.sec, r.tokens, opts).WithGate(allowGate{})
+	r.sup = NewSupervisor(s.st, s.apps, s.apps.tc, r.sec, r.tokens, opts).WithGate(allowGate{})
 	s.apps.WithSupervisor(r.sup)
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	t.Cleanup(func() {

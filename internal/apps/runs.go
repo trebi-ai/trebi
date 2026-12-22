@@ -379,8 +379,8 @@ func (b *launchBook) take(id, artifactID, tool string, now time.Time) (launchRec
 	return rec, true
 }
 
-// ToolLaunch prepares the run of a tool of an app for a caller. The caller is a person, the assistant, or a run of the owner agent or of an agent that a person added. The needs of the tool must be allowed: its secrets and the AI. The second result holds the values of the secrets that the tool reads. It goes to the redactor of the run and never on the wire. Errors: artifacts.ErrNotFound when the app is not there, or *NoToolError when the app has no such tool; ErrNotAllowed; ErrNeedsApproval; ErrApprovalDenied; *MissingSecretsError; artifacts.ErrNoUV; *artifacts.InvalidError on the field install when the saved version is not installed.
-func (s *Service) ToolLaunch(ctx context.Context, id, tool string, c Caller) (ToolLaunch, map[string]secrets.Secret, error) {
+// ToolLaunch prepares the run of a tool of an app for a caller. The caller is a person, the assistant, or a run of the owner agent or of an agent that a person added. The needs of the tool must be allowed: its secrets and the AI. The second result holds the values of the secrets that the tool reads. It goes to the redactor of the run and never on the wire. Errors: artifacts.ErrNotFound when the app is not there, or *NoToolError when the app has no such tool; ErrNotAllowed; ErrNeedsApproval; ErrApprovalDenied; *MissingSecretsError; artifacts.ErrNoUV; artifacts.ErrNoDeno; *artifacts.InvalidError on the field install when the saved version is not installed. workDir is the absolute folder of the caller, or empty; a Deno tool can read and write it.
+func (s *Service) ToolLaunch(ctx context.Context, id, tool string, c Caller, workDir string) (ToolLaunch, map[string]secrets.Secret, error) {
 	a, err := s.Get(ctx, id)
 	if err != nil {
 		return ToolLaunch{}, nil, err
@@ -410,22 +410,31 @@ func (s *Service) ToolLaunch(ctx context.Context, id, tool string, c Caller) (To
 	if !installReady(a) {
 		return ToolLaunch{}, nil, invalidInstall(installProblem(a))
 	}
-	bin, err := s.sup.uv.Bin()
+	tc, err := s.sup.tc.For(a.Manifest)
+	if err == nil {
+		err = tc.Ready(ctx, false)
+	}
 	if err != nil {
 		return ToolLaunch{}, nil, err
 	}
 	dir := home.AppVersionDir(a.ArtifactID, a.InstalledVersion)
 	until := time.Now().Add(toolLaunchLife)
 	token := s.sup.tokens.MintUntil(a, a.InstalledVersion, until)
-	env, used, err := s.sup.Env(ctx, a, EnvOpts{Tool: true, Token: token,
-		Use: secrets.Use{RunID: c.RunID, JobID: c.JobID, WorkspaceID: c.WorkspaceID, Actor: actorPrefix + a.Name}})
+	o := EnvOpts{Tool: true, Token: token, WorkDir: workDir,
+		Use: secrets.Use{RunID: c.RunID, JobID: c.JobID, WorkspaceID: c.WorkspaceID, Actor: actorPrefix + a.Name}}
+	env, used, err := s.sup.Env(ctx, a, o)
+	if err != nil {
+		s.sup.tokens.Revoke(token)
+		return ToolLaunch{}, nil, err
+	}
+	cmd, err := tc.Command(dir, nil, tc.ToolArgs(dir, a, *spec, s.sup.grant(a, dir, o))...)
 	if err != nil {
 		s.sup.tokens.Revoke(token)
 		return ToolLaunch{}, nil, err
 	}
 	launchID := strings.ToLower(ulid.Make().String())
 	s.launches.put(launchID, launchRec{ArtifactID: id, Name: a.Name, Tool: tool, Actor: actor, Until: until})
-	return ToolLaunch{LaunchID: launchID, Dir: dir, Argv: []string{bin, "run", "--frozen", "--project", dir, spec.Script}, Env: envMap(env)}, used, nil
+	return ToolLaunch{LaunchID: launchID, Dir: dir, Argv: cmd.Args, Env: envMap(env)}, used, nil
 }
 
 // toolNames lists the tools of an app.
