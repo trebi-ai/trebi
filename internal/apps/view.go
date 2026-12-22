@@ -519,7 +519,7 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set D
 		}
 	}
 	if s.reminders != nil {
-		if v.Reminders, err = s.reminders.view(ctx, row); err != nil {
+		if v.Reminders, err = s.reminders.view(ctx, row, records.Reader{}); err != nil {
 			return View{}, err
 		}
 	}

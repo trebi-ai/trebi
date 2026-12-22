@@ -30,6 +30,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/procgroup"
 	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/routing"
+	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 // Operation is one thing that an app can do. Method and Path are set for the kind api only, and the AI never sees them.
@@ -413,7 +414,9 @@ func (o *Operations) callAPI(ctx context.Context, a App, op Operation, input jso
 	if len(body) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.Assistant || c.Person || c.Chat {
+	if c.Name != "" {
+		req.Header.Set(callerHeader, personActor)
+	} else if c.Assistant || c.Person || c.Chat {
 		req.Header.Set(callerHeader, actor)
 	} else {
 		req.Header.Set(callerHeader, "agent:"+actor)
@@ -425,6 +428,15 @@ func (o *Operations) callAPI(ctx context.Context, a App, op Operation, input jso
 		}
 	}
 	req.Header.Set(viewerHeader, url.PathEscape(viewer))
+	if c.Name != "" { // the service sees the person of the phone, as on a page
+		v, err := o.svc.viewers.Phone(ctx, a, tools.Actor{Person: c.Name})
+		if err != nil {
+			return nil, err
+		}
+		for h, value := range v.headers() {
+			req.Header.Set(h, value)
+		}
+	}
 	req.Header.Set("X-Forwarded-Prefix", appsPrefix+a.Name)
 	req.Header.Set(traceHeader, TraceFrom(ctx))
 	// A redirect stays an answer: a service cannot send the call to another address.
@@ -475,7 +487,11 @@ func (op Operation) request(input json.RawMessage) (string, []byte, error) {
 // callTool runs a tool of an app in Trebi, with the input on stdin. The lines of its stdout that are notes go to the activity, and the rest is the output.
 func (o *Operations) callTool(ctx context.Context, a App, op Operation, input json.RawMessage, c Caller) ([]byte, error) {
 	name := strings.TrimPrefix(op.ID, KindTool+".")
-	if c.remote() && o.svc.sup != nil {
+	// A tool sees all data of its app, so it cannot act as one person.
+	if c.Name != "" && a.Manifest.Records.EachPerson() {
+		return nil, refusal("only the owner of this machine can do " + op.Title)
+	}
+	if (c.remote() || c.Name != "") && o.svc.sup != nil {
 		tc, err := o.svc.sup.tc.For(a.Manifest)
 		if err != nil {
 			return nil, err

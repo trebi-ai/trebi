@@ -336,6 +336,7 @@ func (s *Service) unpackVersion(ctx context.Context, a App, n int) error {
 // Caller is who asks for a tool of an app: a person, the assistant, or a run of a job or of an agent. The run of a job or of an agent names the agent through JobID.
 type Caller struct {
 	Person      bool
+	Name        string // the person of a paired phone; empty is the user of this machine
 	Assistant   bool
 	RunID       string
 	JobID       string
@@ -500,7 +501,7 @@ func (s *Service) actor(ctx context.Context, a App, c Caller) (string, error) {
 		return chatActor, nil // Operations.Call checks what the chat can do
 	}
 	if c.Person {
-		return personActor, nil
+		return cmp.Or(c.Name, personActor), nil
 	}
 	if c.Assistant {
 		return assistantActor, nil

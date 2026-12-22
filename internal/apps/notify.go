@@ -186,6 +186,8 @@ func (n *Notifier) persons(ctx context.Context, a App, to []string) ([]string, e
 	forAdmins := false
 	for _, t := range to {
 		switch t {
+		case targetRecordOwner: // a reminder resolves it from its record
+			return nil, &artifacts.InvalidError{Fields: []artifacts.FieldError{{Field: "to", Message: t + " is only for reminders; name a person or a group"}}}
 		case targetOwner, targetAdmins:
 			forAdmins = true
 			add(people.AdminNames()...)
