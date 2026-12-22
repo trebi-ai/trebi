@@ -51,7 +51,7 @@ func TestAdvertiseTXT(t *testing.T) {
 	if err != nil || len(pub) != 32 {
 		t.Fatalf("responder static key = %q", hs.ResponderStaticPublic)
 	}
-	h := NewHub(noise.DHKey{Public: pub}, nil, nil, nil, nil, nil, "")
+	h := NewHub(noise.DHKey{Public: pub}, nil, nil, nil, nil, nil, nil, "")
 	sum := sha256.Sum256(pub)
 	addrs := []netip.Addr{netip.MustParseAddr("192.168.1.10")}
 	svc, err := (AdvertiseOptions{KeyHash: h.KeyHash()}).service(addrs)

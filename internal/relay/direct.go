@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -271,13 +272,38 @@ func (d *Direct) serve(ctx context.Context, conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
-	go s.run(ctx)      // stop: s.done closes, or ctx ends
-	go s.readTCP(conn) // stop: the connection closes
+	go d.route(ctx, s, conn) // stop: s.done closes, or ctx ends
+}
+
+// route reads the first 2 bytes. A length of 0, which no session sends, marks
+// a pairing. Other bytes start the session of a paired phone.
+func (d *Direct) route(ctx context.Context, s *session, conn net.Conn) {
+	stop := context.AfterFunc(ctx, func() { s.end("", "") })
+	defer stop()
+	deadline := time.Now().Add(s.hsTimeout)
+	_ = conn.SetReadDeadline(deadline) // a failed deadline shows on the read
+	var head [2]byte
+	_, err := io.ReadFull(conn, head[:])
+	if err == nil && head != [2]byte{} {
+		_ = conn.SetReadDeadline(time.Time{})
+		s.hsTimeout = time.Until(deadline)
+		go s.readTCP(io.MultiReader(bytes.NewReader(head[:]), conn)) // stop: the connection closes
+		s.run(ctx)
+		return
+	}
+	if err == nil {
+		if err := d.servePair(ctx, s, conn); err != nil {
+			d.log.Info("mobile.pair.refused", "sid", s.sid, "remote", s.remote, "err", err)
+		}
+	}
+	s.afterHandshake()
+	s.end("", "")
+	d.hub.drop(s)
 }
 
 // readTCP feeds the framed messages of a direct connection into the
 // session. It blocks on a full queue, so TCP pushes back on the phone.
-func (s *session) readTCP(conn net.Conn) {
+func (s *session) readTCP(conn io.Reader) {
 	for {
 		msg, err := ReadFrame(conn)
 		if err != nil {

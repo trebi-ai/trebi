@@ -1,6 +1,6 @@
 # trebi-relay/1
 
-This document is the published contract between a paired phone (the Trebi app, `trebi-ui/mobile/relay`) and `trebid` (`internal/relay`). The cloud carries these bytes as opaque `relay_frame.bytes` (see `internal/cloudlink/testdata/contract/CONTRACT.md`, "Relay"). The fixtures in this directory define the exact bytes. `vectors_test.go` writes `handshake.v1.json`, `records.v1.json`, `direct.v1.json`, and `yamux.v1.json` with `-update` and checks them on every run. `TestAdvertiseTXT` writes `discovery.v1.json` in the same way. The Rust tests check the same files. A change is a coordinated release: change this repository first, then re-vendor into `trebi-ui/mobile/relay/contract/` byte-identical.
+This document is the published contract between a paired phone (the Trebi app, `trebi-ui/mobile/relay`) and `trebid` (`internal/relay`). The cloud carries these bytes as opaque `relay_frame.bytes` (see `internal/cloudlink/testdata/contract/CONTRACT.md`, "Relay"). The fixtures in this directory define the exact bytes. `vectors_test.go` writes `handshake.v1.json`, `records.v1.json`, `direct.v1.json`, and `yamux.v1.json` with `-update` and checks them on every run. `TestPairVectors` does the same for `pair.v2.json`. `sas-words.v1.json` is written by hand, and `TestSASWordsVector` checks it. `TestAdvertiseTXT` writes `discovery.v1.json` in the same way. The Rust tests check the same files. A change is a coordinated release: change this repository first, then re-vendor into `trebi-ui/mobile/relay/contract/` byte-identical.
 
 ## Pairing link
 
@@ -120,7 +120,8 @@ A phone on the same network as the machine can skip the cloud. The direct path r
 - The transport is plain TCP. Noise gives confidentiality and identity, so there is no TLS.
 - Each Noise message has a 2-byte big-endian length before it. The length is 1 to 65,535. A length of 0 or a close inside a frame ends the session. A sender never frames an empty message or a message longer than 65,535 bytes.
 - The phone is the initiator. The daemon listens on `mobile.direct.port` (default 7434) on all interfaces. The `/v1` listener stays on `127.0.0.1`.
-- The daemon accepts only a phone that is already paired. The Noise initiator static key must be a stored phone key, `hello.client_id` must be the cloud id of that phone, and the stored psk of that phone must decrypt. The daemon never uses an offer psk on the direct path, so a pairing is never possible there. An unknown key or a removed phone gets no message 2: the daemon closes the connection.
+- A session accepts only a phone that is already paired. The Noise initiator static key must be a stored phone key, `hello.client_id` must be the cloud id of that phone, and the stored psk of that phone must decrypt. A phone that paired on the same network has no cloud id: `hello.client_id` is then the `client_id` of its credentials. The daemon never uses an offer psk on the direct path. An unknown key or a removed phone gets no message 2: the daemon closes the connection. The one other connection is a pairing (see "Pairing on the same network").
+- The prologue has the device id of the credentials. A phone that paired before the machine had a cloud link has an empty device id, and the daemon also accepts that prologue on the direct path.
 - A direct session needs no plan. The daemon opens the direct listener when `mobile.direct.enabled` is on. It ends the direct sessions when the setting turns off and when it stops.
 - The daemon side has a handshake limit of 5 seconds and at most 4 handshakes in flight from one remote IP. Direct sessions count toward the limits in "Sessions".
 
@@ -131,3 +132,43 @@ After its `ready` record on a relay session, the daemon sends `{"type":"direct",
 The phone tries all addresses at the same time. It keeps the first that completes the handshake and the `ready` exchange, and it closes the others. Suggested limits on the phone: 300 ms to connect, 2 s for the handshake. The phone keeps the relay session open as the fallback. When the direct session fails, the phone uses the relay and tries direct again after the next `direct` record or a backoff.
 
 `direct.v1.json` has framing cases (message to framed bytes), one stream of two framed messages read in small chunks, one `direct` control record sealed with the r2i cipher of `handshake.v1.json` (after its transport list), and bad cases for the reader and the writer.
+
+## Pairing on the same network
+
+A device with no link pairs on the direct port. An admin compares three words on the two screens and approves. It needs no cloud link and no plan. A daemon with this path has `pair.v2` in the `features` of `GET /v1/system/health`. `pair.v2.json` has fixed keys, the nonce, the three messages, the words, the records, and the codes.
+
+### Connection
+
+The phone first sends 3 bytes: `0x00 0x00` (a frame of length 0) and the version `0x02`. A daemon before this path closes the connection on those bytes. All messages after them are frames as in "Direct transport".
+
+The pattern is `Noise_XX_25519_ChaChaPoly_BLAKE2s`. The phone is the initiator. The prologue is `trebi-pair/2`. There is no psk.
+
+1. Message 1 (phone to daemon) has no payload.
+2. Message 2 (daemon to phone) carries `{"v":2,"commit":"<base64>"}`. `commit` is BLAKE2s-256 of a fresh random nonce of 32 bytes that the daemon keeps.
+3. Message 3 (phone to daemon) carries `{"v":2,"name":"…","platform":"ios|android|desktop|machine","app_version":"…","nonce":"<base64>"}`. `nonce` is 32 fresh random bytes of the phone.
+
+The handshake has the time limit and the per-IP limit of "Direct transport". After message 3, the daemon sends records (see "Records"). The phone sends nothing more: a byte or a close ends the request.
+
+The daemon static key is in message 2. The phone stores it and checks that it equals `daemon_key` of the credentials.
+
+### Words
+
+The daemon sends `{"type":"pair_wait","nonce":"<base64>"}`. The phone checks that BLAKE2s-256 of this nonce equals `commit`, and it stops the pairing when it does not. Each side then computes the words from the handshake hash followed by the daemon nonce (64 bytes).
+
+The words are 33 bits: the first 33 bits of BLAKE2s-256(input || `trebi-sas`), 11 bits for each word. `sas-words.v1.json` has the list of 2048 words and three vectors.
+
+The commit is necessary. Without it, a device in the middle can try keys until the words of its two handshakes agree.
+
+### Answer
+
+After an approval, the daemon sends `{"type":"pair_ok"}` and then `{"type":"credentials","client_id":"…","psk":"<base64>","machine":"…","scope":"full|read","person":"…","daemon_key":"<base64>","device_id":"…","api":"…"}`. `psk` and `daemon_key` are standard base64 of 32 bytes. `device_id` and `api` are empty when the machine has no cloud link. The daemon then closes the connection. The phone uses the credentials for a direct session.
+
+Otherwise, the daemon sends one `{"type":"error","code":"…"}` record and closes:
+
+| Code | Meaning |
+|---|---|
+| `pair_denied` | An admin refused the request. |
+| `pair_expired` | No admin answered in 5 minutes. |
+| `pair_refused` | The daemon does not take the request: a bad platform, more than 3 requests that wait, more than 10 requests in 10 minutes, or phone access is off. |
+
+The daemon keeps a request in memory only. A request that ends without an approval leaves no paired phone.

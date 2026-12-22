@@ -585,6 +585,7 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "mobile.removed", Bus: true, Log: true},
 		{Name: "mobile.connected", Bus: true, Log: true},
 		{Name: "mobile.disconnected", Bus: true, Log: true},
+		{Name: "mobile.pair.pending", Bus: true, Log: true},
 		{Name: "cloud.entitlement", Bus: true, Log: true},
 		// hosted webhooks
 		{Name: "hook.created", Bus: true, Log: true},

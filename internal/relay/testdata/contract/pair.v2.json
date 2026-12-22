@@ -1,0 +1,65 @@
+{
+  "protocol": "Noise_XX_25519_ChaChaPoly_BLAKE2s",
+  "marker_hex": "000002",
+  "prologue_hex": "74726562692d706169722f32",
+  "initiator_static_private_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "initiator_ephemeral_private_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+  "responder_static_private_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+  "responder_static_public_hex": "358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254",
+  "responder_ephemeral_private_hex": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+  "message1_hex": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a",
+  "message2_payload": "{\"v\":2,\"commit\":\"NQ+9G29japfktaE6nBw0yRhtLi2aNFOO4ZpdfGRzChU=\"}",
+  "message2_hex": "675dd574ed7789310b3d2e7681f3790b466c773b1521fecf36577958371ea52f90d382209ea49a27059e748c3230e55fa38b4d371b4b9b857b728a5dfda97dc7e85aa6c5bc36e141bdc70c621fcca277b912bc7fb1dc00fc5a0099b6cf0b37c2c7095ae98979e803d204c22641af4a690519704a58288d0dc55fc1ea761a102e638e0e7ec1a6d8eb57cb718c6e123430f6bf5ab3c83039f05926eb3d97edfb",
+  "message3_payload": "{\"v\":2,\"name\":\"Kitchen phone\",\"platform\":\"ios\",\"app_version\":\"1.0.0\",\"nonce\":\"paWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaU=\"}",
+  "message3_hex": "baf70ba450e1923592d07c69355877955a68b48031b04ffc4adc04281e0b06afb1902c802e93e12b5a4210c3b2d0101e34ac437280c5d71695db8cc0c1291185a9803f63e5807cc8ed1eb787d7c6540ac672d7063921501ec4bf8a2474a2c9db62510a96a01131a75dc653e060c0a3aa14b70fa94f962869f431ba8b6937369aa6c1df5bcbe16892e9e0478cbd1e23c69bfc0d0b154c6fe5c65aa27a101281a66f8f1d3e9960e8ca4f651d72a2361f543b368829536805d895d3a246",
+  "handshake_hash_hex": "7773381076cdb0ee94c60fb38f7d55a437c40ac731be66bb1c44b90e01ec6c24",
+  "nonce_hex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "words": [
+    "quarter",
+    "warm",
+    "remove"
+  ],
+  "records": [
+    {
+      "name": "pair_wait",
+      "plaintext": "{\"type\":\"pair_wait\",\"nonce\":\"WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlo=\"}",
+      "ciphertext_hex": "db3377436ff7919501588d2e09a59ef44aba96fce7471ba5fc64ab5eb8a4e7e02088ac6d2534c895a72bf1c8dafd221eeb752c703c69cbfa7ec9f506140a3bf53b5e994e5a35a539602761350f33d4aa797acf684af14edaf37bcb03"
+    },
+    {
+      "name": "pair_ok",
+      "after": "pair_wait",
+      "plaintext": "{\"type\":\"pair_ok\"}",
+      "ciphertext_hex": "e07e24588b976272487e3fa9fd11fa1400cea69a05c44b73f0d8e8041469356092705d"
+    },
+    {
+      "name": "credentials_no_link",
+      "after": "pair_ok",
+      "plaintext": "{\"type\":\"credentials\",\"client_id\":\"01JB8PAIR0000000000000CLNT\",\"psk\":\"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=\",\"machine\":\"Studio\",\"scope\":\"full\",\"person\":\"Fritz\",\"daemon_key\":\"NYBy1jZYgNGu6jKa35EhODhR7SGijjt16WXQ0s0WYlQ=\",\"device_id\":\"\",\"api\":\"https://api.trebi.ai\"}",
+      "ciphertext_hex": "77a5a517a2a085ea862e5ecc6f166421987002e25e1406b35ced29a0643569d81dba6342387d3c830d094b27a6ddcb084cdcc284a37b8d7d0b8941912a80cdde78b94d98d19506f853c3d5a62d88bdbb885ddd17004054f511737c529505609c474d76a8ed60decd647483507bc8de2fa30d2319b22fbe9056db09c398b998161a4c6155a92b8b1892259c3ba3d2b8a7cc7277281136b0e7cf7ed8f662a2a680ccd688a16a9b1e4e041d8aefe41b19528c03094025de6e87cb8170803b19396a04c82322b1a106f20b9730997a5c26498b9bbbe917f32a809709148f4b6104ba2f2770e997d9afc0ddd44ab2a5866cd4fff4bf25c302b8b746d8744fbdc2a1c61bfcd94ff9bae705e8ebf8bc1a8926ab1494da42351241a0744426eee8230be3"
+    },
+    {
+      "name": "credentials_linked",
+      "after": "pair_ok",
+      "plaintext": "{\"type\":\"credentials\",\"client_id\":\"01JB8PAIR0000000000000CLNT\",\"psk\":\"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=\",\"machine\":\"Studio\",\"scope\":\"full\",\"person\":\"Fritz\",\"daemon_key\":\"NYBy1jZYgNGu6jKa35EhODhR7SGijjt16WXQ0s0WYlQ=\",\"device_id\":\"01JA2B3C4D5E6F7G8H9J0K1DEV\",\"api\":\"https://api.trebi.ai\"}",
+      "ciphertext_hex": "77a5a517a2a085ea862e5ecc6f166421987002e25e1406b35ced29a0643569d81dba6342387d3c830d094b27a6ddcb084cdcc284a37b8d7d0b8941912a80cdde78b94d98d19506f853c3d5a62d88bdbb885ddd17004054f511737c529505609c474d76a8ed60decd647483507bc8de2fa30d2319b22fbe9056db09c398b998161a4c6155a92b8b1892259c3ba3d2b8a7cc7277281136b0e7cf7ed8f662a2a680ccd688a16a9b1e4e041d8aefe41b19528c03094025de6e87cb8170803b19396a04c82322b1a106f20b9730997a5c26498b9bbbe917f32a809709148f4b6104ba2f2770e997d9afc0ddd44ab2a5866cd4ffe6a24de34093a63fce580e8c8494cb73ebf006daa4d846c9ccc7b057c265a61414c57b374ef68aa4d02aaad0b77e11837274cbde1d6dbcb5ae66eb5f6eea6759a5fd79e21a8604e1e7"
+    },
+    {
+      "name": "pair_denied",
+      "after": "pair_wait",
+      "plaintext": "{\"type\":\"error\",\"code\":\"pair_denied\"}",
+      "ciphertext_hex": "e07e24588b976272487e2abae60cd75947ceb886dd8aa80c40dfc64604ca33e14041a7a8a80692cf84bf3a3df1c64e18132f03d3ce6a"
+    },
+    {
+      "name": "pair_expired",
+      "after": "pair_wait",
+      "plaintext": "{\"type\":\"error\",\"code\":\"pair_expired\"}",
+      "ciphertext_hex": "e07e24588b976272487e2abae60cd75947ceb886dd8aa80c40dfc64604ca32fc5e41b0a9ee59d1e64ba90add79456486990feb73dbbe51"
+    },
+    {
+      "name": "pair_refused",
+      "after": "pair_wait",
+      "plaintext": "{\"type\":\"error\",\"code\":\"pair_refused\"}",
+      "ciphertext_hex": "e07e24588b976272487e2abae60cd75947ceb886dd8aa80c40dfc64604ca25e1485db1a9ee59d1285f2e91ace786a97c8d9c8a494d6d9a"
+    }
+  ]
+}

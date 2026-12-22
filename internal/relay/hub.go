@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -44,12 +45,21 @@ type KeyBook interface {
 	Revoked(ctx context.Context, cloudClientID string)
 }
 
+// Pairer takes the pairing requests of the direct path. mobile.Service
+// implements it.
+type Pairer interface {
+	Request(ctx context.Context, r mobile.PairRequest) (<-chan mobile.Decision, error)
+	Remove(ctx context.Context, id string) error
+}
+
 // Cloud writes to the cloud socket. cloudlink.Service implements it.
 type Cloud interface {
 	SendRelay(sid string, raw []byte) error
 	CloseRelay(sid, reason string) error
 	DeviceID() string
 	DeviceName() string
+	// APIURL is the configured cloud API, also with no link.
+	APIURL() string
 }
 
 // Gate says if a new relay session may start. A direct session needs no plan.
@@ -66,12 +76,15 @@ type Publisher interface {
 type Hub struct {
 	key     noise.DHKey
 	book    KeyBook
+	pairer  Pairer
 	cloud   Cloud
 	gate    Gate
 	pub     Publisher
 	root    http.Handler
 	version string
 	log     *slog.Logger
+
+	pairWait time.Duration
 
 	// ephemeral pins the responder ephemeral key (contract vectors only).
 	ephemeral *noise.DHKey
@@ -83,9 +96,9 @@ type Hub struct {
 }
 
 // NewHub builds the hub. root is the handler of the loopback listener.
-func NewHub(key noise.DHKey, book KeyBook, cloud Cloud, gate Gate, pub Publisher, root http.Handler, version string) *Hub {
+func NewHub(key noise.DHKey, book KeyBook, pairer Pairer, cloud Cloud, gate Gate, pub Publisher, root http.Handler, version string) *Hub {
 	return &Hub{
-		key: key, book: book, cloud: cloud, gate: gate, pub: pub, root: root, version: version,
+		key: key, book: book, pairer: pairer, pairWait: mobile.PairTTL, cloud: cloud, gate: gate, pub: pub, root: root, version: version,
 		log:      slog.Default().With("source", "relay"),
 		sessions: map[string]*session{},
 	}
@@ -447,11 +460,23 @@ func (s *session) handshake(ctx context.Context, timer <-chan time.Time) (*noise
 	if err != nil {
 		return nil, err
 	}
-	hs, err := noise.NewHandshakeState(HandshakeConfig(false, h.cloud.DeviceID(), h.key, nil, nil, h.ephemeral))
-	if err != nil {
-		return nil, err
+	// A phone that paired before the machine got its link has no device id.
+	devices := []string{h.cloud.DeviceID()}
+	if s.direct && devices[0] != "" {
+		devices = append(devices, "")
 	}
-	hello, err := s.readHello(hs, msg1)
+	var (
+		hs    *noise.HandshakeState
+		hello Hello
+	)
+	for _, device := range devices {
+		if hs, err = noise.NewHandshakeState(HandshakeConfig(false, device, h.key, nil, nil, h.ephemeral)); err != nil {
+			return nil, err
+		}
+		if hello, err = s.readHello(hs, msg1); err == nil {
+			break
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -527,7 +552,11 @@ func (s *session) readHello(hs *noise.HandshakeState, msg1 []byte) (Hello, error
 func (s *session) choosePSK(pub []byte, hello Hello) (client mobile.Client, known bool, psk, clientPSK []byte, err error) {
 	h := s.hub
 	if client, known = h.book.Lookup(pub); known {
-		if client.CloudClientID != hello.ClientID {
+		want := client.CloudClientID
+		if s.direct { // a phone that paired on this path has no cloud id
+			want = cmp.Or(want, client.ID)
+		}
+		if want != hello.ClientID {
 			return client, true, nil, nil, fmt.Errorf("%w: key belongs to another phone", errRefused)
 		}
 		if len(h.matching(func(o *session) bool { return o.clientID() == client.ID })) >= MaxSessionsPerClient {

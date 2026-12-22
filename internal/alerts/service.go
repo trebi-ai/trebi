@@ -133,6 +133,8 @@ const (
 	// KindQuestion is a question that a job or an agent asked a person in a
 	// chat. An answer, a close, or an expiry closes it.
 	KindQuestion Kind = "question"
+	// KindPhonePair is a device that waits for an admin to pair it.
+	KindPhonePair Kind = "phone_pair"
 	// KindDoctor is a setup check item. The doctor sync writes it, so it has
 	// no registry row and Raise refuses it.
 	KindDoctor Kind = "doctor"
@@ -348,9 +350,11 @@ type PeopleSource interface {
 	PlacePeople(ctx context.Context, ws string, p audience.Place, conversation string) ([]string, error)
 }
 
-// Devices lists the phones of a person. mobile.Service implements it.
+// Devices lists the phones of a person, and the devices that ask to pair.
+// mobile.Service implements it.
 type Devices interface {
 	ForPerson(ctx context.Context, name string) ([]mobile.Client, error)
+	Pending(ctx context.Context) ([]mobile.PendingPair, error)
 }
 
 // Options configures the consumer and notifier.
@@ -1199,6 +1203,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindToolNeeded: {
 			Kind: KindToolNeeded, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
+		KindPhonePair: {
+			Kind: KindPhonePair, Severity: SeverityAttention, InboxKind: InboxApproval,
+		},
 		KindToolChanged: {
 			Kind: KindToolChanged, Severity: SeverityAttention, InboxKind: InboxHealth, DismissCooldown: true,
 		},
@@ -1421,6 +1428,8 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return cmp.Or(toolOfChange(o.Subject).tool, "A tool") + " changed on this machine"
 	case KindQuestion:
 		return who + " asks a question"
+	case KindPhonePair:
+		return "A phone asks to pair"
 	}
 	return string(o.Kind)
 }

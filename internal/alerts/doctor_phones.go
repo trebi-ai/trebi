@@ -13,7 +13,7 @@ import (
 // machine of the account has no person and gives no finding.
 func phoneNoPersonFindings(ctx context.Context, db *sql.DB) []DoctorFinding {
 	rows, err := db.QueryContext(ctx, `SELECT id, name FROM mobile_clients
-		WHERE platform IN (?, ?) AND person = '' ORDER BY created_at, id`, mobile.PlatformIOS, mobile.PlatformAndroid)
+		WHERE platform IN (?, ?, ?) AND person = '' ORDER BY created_at, id`, mobile.PlatformIOS, mobile.PlatformAndroid, mobile.PlatformDesktop)
 	if err != nil {
 		return nil
 	}

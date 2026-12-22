@@ -64,7 +64,7 @@ func TestGroupsOrderAndLabels(t *testing.T) {
 
 func TestKindCatalog(t *testing.T) {
 	t.Parallel()
-	locked := []string{"waiting", "request", "question", "route_wait", "artifact_access", "app_approval", "send_held", "tool_needed", "email_held", "agent_proposal"}
+	locked := []string{"waiting", "request", "question", "route_wait", "artifact_access", "app_approval", "send_held", "tool_needed", "email_held", "agent_proposal", "phone_pair"}
 	banned := []string{"terminal", "cli", "daemon", "cron", "yaml", "env", "harness"}
 	seen := map[string]bool{}
 	var gotLocked []string

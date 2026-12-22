@@ -4,6 +4,7 @@
 package mobile
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -29,6 +30,7 @@ const (
 	ScopeRead       = "read"
 	PlatformIOS     = "ios"
 	PlatformAndroid = "android"
+	PlatformDesktop = "desktop"
 	// PlatformMachine is another machine of the account (the peer link).
 	PlatformMachine = "machine"
 )
@@ -158,12 +160,14 @@ type Service struct {
 	offers   map[string]*Offer
 	key      *noise.DHKey
 	seen     map[string]time.Time // last write per phone, to limit writes
+	pending  map[string]*pendingPair
+	asked    []time.Time // recent pairing requests
 }
 
 // New builds the service.
 func New(st *store.Store, cloud Cloud, people PersonFinder) *Service {
 	return &Service{st: st, cloud: cloud, people: people, log: slog.Default().With("source", "mobile"), now: time.Now,
-		offers: map[string]*Offer{}, seen: map[string]time.Time{}}
+		offers: map[string]*Offer{}, seen: map[string]time.Time{}, pending: map[string]*pendingPair{}}
 }
 
 // WithSessions wires the relay hub after it is built.
@@ -285,8 +289,8 @@ func (s *Service) OfferPSK(id string) ([]byte, bool) {
 // A phone needs the person of the offer and another machine needs none. A
 // refused client keeps its use of the link.
 func (s *Service) Redeem(ctx context.Context, offerID string, in Enrollment, psk []byte) (Client, error) {
-	if in.Platform != PlatformIOS && in.Platform != PlatformAndroid && in.Platform != PlatformMachine {
-		return Client{}, fmt.Errorf("%w: platform %q", ErrValidation, in.Platform)
+	if err := checkPlatform(in.Platform); err != nil {
+		return Client{}, err
 	}
 	machine := in.Platform == PlatformMachine
 	s.mu.Lock()
@@ -321,24 +325,9 @@ func (s *Service) Redeem(ctx context.Context, offerID string, in Enrollment, psk
 	}
 	c := Client{ID: ulid.Make().String(), CloudClientID: in.CloudClientID, Name: name, Platform: in.Platform,
 		PublicKey: in.PublicKey, PSK: psk, Scope: ScopeFull, Person: person, CreatedAt: s.now().UTC().Truncate(time.Second)}
-	if err := secrets.Set(pskSecret(c.ID), base64.StdEncoding.EncodeToString(psk)); err != nil {
+	if err := s.insertClient(ctx, c, offerID); err != nil {
 		return Client{}, err
 	}
-	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
-		// A phone that pairs again with the same cloud id replaces its row.
-		if _, err := tx.Exec(`DELETE FROM mobile_clients WHERE cloud_client_id = ? OR public_key = ?`, c.CloudClientID, c.PublicKey); err != nil {
-			return err
-		}
-		_, err := tx.Exec(`INSERT INTO mobile_clients (id, cloud_client_id, name, platform, public_key, scope, person, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, c.CloudClientID, c.Name, c.Platform, c.PublicKey, c.Scope, c.Person, c.CreatedAt.Format(time.RFC3339))
-		return err
-	}, store.BusEvent{Topic: "mobile.paired", Entity: "mobile_client", EntityID: c.ID, Action: "paired",
-		Attrs: map[string]string{"client_id": c.ID, "name": c.Name, "platform": c.Platform, "offer_id": offerID}})
-	if err != nil {
-		_ = secrets.Delete(pskSecret(c.ID)) // no half pairing
-		return Client{}, fmt.Errorf("mobile pair: %w", err)
-	}
-	s.log.Info("mobile.paired", "client_id", c.ID, "platform", c.Platform)
 	return c, nil
 }
 
@@ -350,7 +339,7 @@ func (s *Service) List(ctx context.Context) ([]Client, error) {
 // ForPerson lists the phones of one person, by name with no regard for case.
 // Another machine has no person and is never in the list.
 func (s *Service) ForPerson(ctx context.Context, name string) ([]Client, error) {
-	return s.listClients(ctx, `WHERE platform IN (?, ?) AND LOWER(person) = LOWER(?)`, PlatformIOS, PlatformAndroid, strings.TrimSpace(name))
+	return s.listClients(ctx, `WHERE platform IN (?, ?, ?) AND LOWER(person) = LOWER(?)`, PlatformIOS, PlatformAndroid, PlatformDesktop, strings.TrimSpace(name))
 }
 
 // Get returns one phone.
@@ -428,6 +417,9 @@ func (s *Service) Remove(ctx context.Context, id string) error {
 	}
 	if err := s.deleteLocal(ctx, c); err != nil {
 		return err
+	}
+	if c.CloudClientID == "" {
+		return nil
 	}
 	if err := s.cloud.RevokeClient(ctx, c.CloudClientID); err != nil {
 		s.log.Warn("mobile.revoke", "client_id", id, "err", err)
@@ -593,6 +585,52 @@ func (s *Service) DirectError() error {
 	return nil
 }
 
+// insertClient saves a new client with its psk. It replaces the row that has
+// the same cloud id or key. A client with no cloud id holds its own id in that
+// column, which is unique.
+func (s *Service) insertClient(ctx context.Context, c Client, offerID string) error {
+	if err := secrets.Set(pskSecret(c.ID), base64.StdEncoding.EncodeToString(c.PSK)); err != nil {
+		return err
+	}
+	cloudID := cmp.Or(c.CloudClientID, c.ID)
+	var replaced []string
+	_, err := s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`DELETE FROM mobile_clients WHERE cloud_client_id = ? OR public_key = ? RETURNING id`, cloudID, c.PublicKey)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			replaced = append(replaced, id)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO mobile_clients (id, cloud_client_id, name, platform, public_key, scope, person, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, c.ID, cloudID, c.Name, c.Platform, c.PublicKey, c.Scope, c.Person, c.CreatedAt.Format(time.RFC3339))
+		return err
+	}, store.BusEvent{Topic: "mobile.paired", Entity: "mobile_client", EntityID: c.ID, Action: "paired",
+		Attrs: map[string]string{"client_id": c.ID, "name": c.Name, "platform": c.Platform, "offer_id": offerID}})
+	if err != nil {
+		_ = secrets.Delete(pskSecret(c.ID)) // no half pairing
+		return fmt.Errorf("mobile pair: %w", err)
+	}
+	for _, id := range replaced {
+		if h := s.hub(); h != nil {
+			h.CloseClient(id, "revoked")
+		}
+		if err := secrets.Delete(pskSecret(id)); err != nil {
+			s.log.Warn("mobile.paired", "client_id", id, "err", err)
+		}
+	}
+	s.log.Info("mobile.paired", "client_id", c.ID, "platform", c.Platform)
+	return nil
+}
+
 func (s *Service) withLive(c Client) Client {
 	if h := s.hub(); h != nil {
 		c.Connected = h.Connected(c.ID)
@@ -629,6 +667,15 @@ func (s *Service) pruneLocked() {
 	}
 }
 
+// checkPlatform refuses a platform that Trebi does not know.
+func checkPlatform(p string) error {
+	switch p {
+	case PlatformIOS, PlatformAndroid, PlatformDesktop, PlatformMachine:
+		return nil
+	}
+	return fmt.Errorf("%w: platform %q", ErrValidation, p)
+}
+
 // personRule is the person rule of a platform: a phone needs a person, and
 // another machine has none.
 func personRule(platform, person string) error {
@@ -663,6 +710,9 @@ func scanClient(r scanner) (Client, error) {
 	)
 	if err := r.Scan(&c.ID, &c.CloudClientID, &c.Name, &c.Platform, &c.PublicKey, &c.Scope, &c.Person, &created, &seen); err != nil {
 		return Client{}, err
+	}
+	if c.CloudClientID == c.ID {
+		c.CloudClientID = ""
 	}
 	c.CreatedAt = store.ParseTS(created)
 	if seen.Valid {

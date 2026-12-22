@@ -2187,6 +2187,40 @@ func BuildMobilePairCancel(id string) HTTPRequest {
 	return HTTPRequest{Method: "DELETE", Path: "/v1/mobile/pairings/" + url.PathEscape(id)}
 }
 
+// MobileApprove is what an admin chooses for a waiting device. Confirm is for
+// a caller that asked the user first.
+type MobileApprove struct {
+	Person  string
+	Scope   string
+	Name    string
+	Confirm bool
+}
+
+// BuildMobilePending builds GET /v1/mobile/pairings/pending.
+func BuildMobilePending() HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/mobile/pairings/pending"}
+}
+
+// BuildMobileApprove builds POST /v1/mobile/pairings/pending/{id}/approve.
+func BuildMobileApprove(id string, a MobileApprove) HTTPRequest {
+	body := map[string]any{}
+	if a.Person != "" {
+		body["person"] = a.Person
+	}
+	if a.Scope != "" {
+		body["scope"] = a.Scope
+	}
+	if a.Name != "" {
+		body["name"] = a.Name
+	}
+	return HTTPRequest{Method: "POST", Path: withQuery("/v1/mobile/pairings/pending/"+url.PathEscape(id)+"/approve", confirmQ(a.Confirm)), Body: body}
+}
+
+// BuildMobileDeny builds POST /v1/mobile/pairings/pending/{id}/deny.
+func BuildMobileDeny(id string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/mobile/pairings/pending/" + url.PathEscape(id) + "/deny"}
+}
+
 // BuildMachinesPath builds GET /v1/machines.
 func BuildMachinesPath() string { return "/v1/machines" }
 

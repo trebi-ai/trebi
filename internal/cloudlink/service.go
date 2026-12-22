@@ -285,6 +285,17 @@ func (s *Service) DeviceName() string {
 	return s.link.deviceName
 }
 
+// APIURL is the configured cloud api, also with no link.
+func (s *Service) APIURL() string {
+	s.ensure()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ep := s.endpointsLocked(); ep != nil {
+		return ep.Primary()
+	}
+	return ""
+}
+
 // APIHost is host[:port] of the cloud api, for the pairing link.
 func (s *Service) APIHost() string {
 	s.ensure()

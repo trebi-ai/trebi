@@ -309,6 +309,27 @@ func TestBuildJobDelete(t *testing.T) {
 	}
 }
 
+func TestBuildMobilePairing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		req          HTTPRequest
+		method, path string
+	}{
+		{BuildMobilePending(), "GET", "/v1/mobile/pairings/pending"},
+		{BuildMobileApprove("p 1", MobileApprove{Person: "Fritz"}), "POST", "/v1/mobile/pairings/pending/p%201/approve"},
+		{BuildMobileApprove("p1", MobileApprove{Person: "Fritz", Confirm: true}), "POST", "/v1/mobile/pairings/pending/p1/approve?confirm=1"},
+		{BuildMobileDeny("p1"), "POST", "/v1/mobile/pairings/pending/p1/deny"},
+	} {
+		if tc.req.Method != tc.method || tc.req.Path != tc.path {
+			t.Errorf("%s %s, want %s %s", tc.req.Method, tc.req.Path, tc.method, tc.path)
+		}
+	}
+	raw, err := json.Marshal(BuildMobileApprove("p1", MobileApprove{Person: "Fritz", Scope: "read", Confirm: true}).Body)
+	if err != nil || string(raw) != `{"person":"Fritz","scope":"read"}` {
+		t.Fatalf("body %s %v", raw, err)
+	}
+}
+
 func TestPlanJobSchedule(t *testing.T) {
 	t.Parallel()
 	p, err := PlanJobSchedule("j", "ws", "enable")

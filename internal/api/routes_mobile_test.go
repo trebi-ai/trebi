@@ -322,6 +322,99 @@ func TestPeopleGateMemberPhone(t *testing.T) {
 	}
 }
 
+// TestPairApproveRoutes: an approval needs a person, and only an admin
+// answers a pairing request.
+func TestPairApproveRoutes(t *testing.T) {
+	dir := t.TempDir()
+	home.SetBase(dir)
+	t.Setenv("TREBI_HOME", dir)
+	t.Cleanup(func() { home.SetBase("") })
+	st, err := storetest.OpenPath(filepath.Join(dir, "trebi.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	s := api.New(st, api.Options{})
+	people := phonePeople(t, st)
+	if _, err := people.AddWith(t.Context(), workspaces.AddOpts{Path: t.TempDir(), Name: "other-ws", People: []audience.Person{
+		{Name: "Greta", IDs: []string{"greta@example.com"}, Role: audience.RoleAdmin},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	svc := mobile.New(st, &phoneCloud{target: mobile.Target{MobileOn: true}}, people)
+	s.BindMobile(svc)
+
+	as := func(a *tools.Actor, method, url, body string) (int, map[string]any) {
+		t.Helper()
+		req := httptest.NewRequest(method, "/v1/mobile/pairings/pending"+url, strings.NewReader(body))
+		if a != nil {
+			req = req.WithContext(tools.WithActor(req.Context(), *a))
+		}
+		rec := httptest.NewRecorder()
+		s.Root().ServeHTTP(rec, req)
+		var m map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &m)
+		return rec.Code, m
+	}
+	phone := func(person string) *tools.Actor {
+		return &tools.Actor{Kind: tools.ActorMobile, Name: "mobile:phone", Scopes: []string{"full"}, Person: person}
+	}
+	ask := func() string {
+		t.Helper()
+		if _, err := svc.Request(t.Context(), mobile.PairRequest{Name: "Pixel", Platform: mobile.PlatformAndroid, Via: mobile.ViaLocal,
+			PublicKey: bytes.Repeat([]byte{3}, 32), Words: [3]string{"ocean", "lamp", "tiger"}}); err != nil {
+			t.Fatal(err)
+		}
+		code, body := as(nil, http.MethodGet, "", "")
+		items, _ := body["items"].([]any)
+		if code != http.StatusOK || len(items) == 0 {
+			t.Fatalf("pending: %d %v", code, body)
+		}
+		return "/" + items[len(items)-1].(map[string]any)["id"].(string)
+	}
+	id := ask()
+	approve := `{"person":"Fritz"}`
+	for _, tc := range []struct {
+		name  string
+		actor *tools.Actor
+		url   string
+		body  string
+		want  int
+	}{
+		{"no person", nil, id + "/approve", `{}`, http.StatusBadRequest},
+		{"unknown person", nil, id + "/approve", `{"person":"Nobody"}`, http.StatusBadRequest},
+		{"unknown request", nil, "/nope/approve", approve, http.StatusNotFound},
+		{"a member approves", phone("Emma"), id + "/approve", approve, http.StatusForbidden},
+		{"a member denies", phone("Emma"), id + "/deny", "", http.StatusForbidden},
+		{"a phone with no person", phone(""), id + "/approve", approve, http.StatusForbidden},
+		{"an admin gives a workspace of another admin", phone("Fritz"), id + "/approve", `{"person":"Greta"}`, http.StatusForbidden},
+		{"a run", &tools.Actor{Kind: "job", RunID: "run1"}, id + "/approve", approve, http.StatusForbidden},
+		{"the assistant with no confirm", &tools.Actor{Kind: "assistant", RunID: "run1"}, id + "/approve", approve, http.StatusBadRequest},
+	} {
+		if code, body := as(tc.actor, http.MethodPost, tc.url, tc.body); code != tc.want {
+			t.Errorf("%s: %d %v, want %d", tc.name, code, body, tc.want)
+		}
+	}
+	if code, body := as(phone("Emma"), http.MethodGet, "", ""); code != http.StatusForbidden {
+		t.Fatalf("a member lists: %d %v", code, body)
+	}
+	code, body := as(phone("Fritz"), http.MethodPost, id+"/approve", `{"person":"Emma","scope":"read","name":"Kitchen"}`)
+	if code != http.StatusCreated || body["person"] != "Emma" || body["scope"] != "read" || body["name"] != "Kitchen" || body["psk"] != nil {
+		t.Fatalf("an admin approves: %d %v", code, body)
+	}
+	id = ask()
+	if code, body := as(&tools.Actor{Kind: "assistant", RunID: "run1"}, http.MethodPost, id+"/approve?confirm=1", approve); code != http.StatusCreated {
+		t.Fatalf("the assistant with confirm: %d %v", code, body)
+	}
+	id = ask()
+	if code, body := as(nil, http.MethodPost, id+"/deny", ""); code != http.StatusNoContent {
+		t.Fatalf("deny: %d %v", code, body)
+	}
+	if code, body := as(nil, http.MethodPost, id+"/approve", approve); code != http.StatusNotFound {
+		t.Fatalf("approve after deny: %d %v", code, body)
+	}
+}
+
 // phonePeople makes a workspace on st that holds Fritz as an admin and Emma
 // as a member. The person checks of the phone service read it.
 func phonePeople(t *testing.T, st *store.Store) *workspaces.Service {

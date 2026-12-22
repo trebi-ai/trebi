@@ -1,5 +1,6 @@
 // Paired phones (plan 2026-10-09 B8): pair a phone with a QR code, then
-// list, rename, set who uses it, change access, or remove it.
+// list, rename, set who uses it, change access, or remove it. A device on the
+// same network asks to pair, and an admin approves or denies it.
 package cli
 
 import (
@@ -7,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/mdp/qrterminal/v3"
@@ -37,6 +39,28 @@ func mobileCommand() *cli.Command {
 					&cli.BoolFlag{Name: "json", Usage: "emit JSON (implies --no-wait)"},
 				},
 				Action: runMobilePair,
+			},
+			{
+				Name:   "pending",
+				Usage:  "list the devices on the same network that ask to pair",
+				Flags:  []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON"}},
+				Action: runMobilePending,
+			},
+			{
+				Name:      "approve",
+				Usage:     "pair a waiting device, after you compare its three words",
+				ArgsUsage: "<id>",
+				Flags: []cli.Flag{
+					&cli.StringFlag{Name: "person", Usage: "who uses the device: the name of a person of a workspace"},
+					&cli.StringFlag{Name: "scope", Usage: "full (default) or read"},
+				},
+				Action: runMobileApprove,
+			},
+			{
+				Name:      "deny",
+				Usage:     "refuse a waiting device",
+				ArgsUsage: "<id>",
+				Action:    runMobileDeny,
 			},
 			{
 				Name:    "ls",
@@ -162,6 +186,63 @@ func runMobileList(_ context.Context, c *cli.Command) error {
 		tbl.AppendRow(table.Row{mapStr(m, "id"), mapStr(m, "name"), dash(mapStr(m, "person")), mapStr(m, "platform"), mapStr(m, "scope"), connected, dash(mapStr(m, "last_seen_at"))})
 	}
 	renderTable(tbl)
+	return nil
+}
+
+func runMobilePending(_ context.Context, c *cli.Command) error {
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := client.DoHTTP(request.BuildMobilePending(), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	tbl := newTable(outWriter(c), []string{"ID", "Name", "Platform", "Words", "Ends"})
+	for _, m := range body.Items {
+		words, _ := m["words"].([]any)
+		tbl.AppendRow(table.Row{mapStr(m, "id"), mapStr(m, "name"), mapStr(m, "platform"), strings.Trim(fmt.Sprint(words), "[]"), mapStr(m, "expires_at")})
+	}
+	renderTable(tbl)
+	return nil
+}
+
+func runMobileApprove(_ context.Context, c *cli.Command) error {
+	id := c.Args().Get(0)
+	if id == "" {
+		return errors.New("usage: trebi mobile approve <id> --person <name>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body map[string]any
+	req := request.BuildMobileApprove(id, request.MobileApprove{Person: c.String("person"), Scope: c.String("scope")})
+	if err := client.DoHTTP(req, &body); err != nil {
+		return err
+	}
+	fmt.Fprintf(outWriter(c), "Paired: %s, phone %s.\n", mapStr(body, "name"), mapStr(body, "id"))
+	return nil
+}
+
+func runMobileDeny(_ context.Context, c *cli.Command) error {
+	id := c.Args().Get(0)
+	if id == "" {
+		return errors.New("usage: trebi mobile deny <id>")
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	if err := client.DoHTTP(request.BuildMobileDeny(id), nil); err != nil {
+		return err
+	}
+	fmt.Fprintf(outWriter(c), "Pairing %s refused.\n", id)
 	return nil
 }
 

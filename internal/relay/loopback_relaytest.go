@@ -118,6 +118,7 @@ func (l *Loopback) DirectOptions(port int) DirectOptions {
 }
 func (l *Loopback) DeviceID() string   { return loopDeviceID }
 func (l *Loopback) DeviceName() string { return "relaytest" }
+func (l *Loopback) APIURL() string     { return "http://" + l.addr }
 
 func (l *Loopback) PairTarget() mobile.Target {
 	return mobile.Target{APIHost: l.addr, DeviceID: loopDeviceID, Machine: "relaytest", Linked: true, RemoteAccess: true, MobileOn: true}

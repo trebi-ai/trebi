@@ -86,6 +86,7 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 		plainKind("skill_created", "An agent makes a new skill"),
 		lockedKind("send_held", "A message to a new person waits for you"),
 		lockedKind("tool_needed", "A job needs a tool"),
+		lockedKind("phone_pair", "A phone asks to pair"),
 	}},
 	{GroupHealth, "Health", "A connection or an AI login stops working, or a setting is broken.", []KindSpec{
 		plainKind("auth_missing", "An AI app needs a login"),

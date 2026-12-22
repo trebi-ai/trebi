@@ -31,6 +31,7 @@ func (p *fakePhones) SendRelay(string, []byte) error  { return nil }
 func (p *fakePhones) CloseRelay(string, string) error { return nil }
 func (p *fakePhones) DeviceID() string                { return "01JDIRECTTEST000000000DEV0" }
 func (p *fakePhones) DeviceName() string              { return "Test Mac" }
+func (p *fakePhones) APIURL() string                  { return "https://api.trebi.ai" }
 func (p *fakePhones) MobileAllowed() bool             { return p.allowed.Load() }
 func (p *fakePhones) BindHub(*relay.Hub)              {}
 func (p *fakePhones) PairTarget() mobile.Target       { return mobile.Target{} }

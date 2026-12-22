@@ -5,16 +5,21 @@ package api
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/cloudlink"
 	"github.com/trebi-ai/trebi/internal/mobile"
+	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 func (s *Server) routeMobile(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/mobile/pairings", s.handleMobilePair)
 	mux.HandleFunc("DELETE /v1/mobile/pairings/{id}", s.handleMobilePairCancel)
+	mux.HandleFunc("GET /v1/mobile/pairings/pending", s.handleMobilePending)
+	mux.HandleFunc("POST /v1/mobile/pairings/pending/{id}/approve", s.handleMobileApprove)
+	mux.HandleFunc("POST /v1/mobile/pairings/pending/{id}/deny", s.handleMobileDeny)
 	mux.HandleFunc("GET /v1/mobile/clients", s.handleMobileList)
 	mux.HandleFunc("PATCH /v1/mobile/clients/{id}", s.handleMobileUpdate)
 	mux.HandleFunc("DELETE /v1/mobile/clients/{id}", s.handleMobileRemove)
@@ -62,6 +67,86 @@ func (s *Server) handleMobilePairCancel(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleMobilePending(w http.ResponseWriter, r *http.Request) {
+	if s.mobileOff(w) || !s.pairGate(w, r, "") {
+		return
+	}
+	items, err := s.mobile.Pending(r.Context())
+	if err != nil {
+		writeMobileErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// handleMobileApprove gives a waiting device the access of a person. The
+// assistant must confirm, so a text that it reads cannot pair a device.
+func (s *Server) handleMobileApprove(w http.ResponseWriter, r *http.Request) {
+	if s.mobileOff(w) {
+		return
+	}
+	var body struct {
+		Person string `json:"person"`
+		Scope  string `json:"scope"`
+		Name   string `json:"name"`
+	}
+	if !decodeBody(w, r, &body) || !s.pairGate(w, r, strings.TrimSpace(body.Person)) {
+		return
+	}
+	if a, ok := tools.ActorFrom(r.Context()); ok && a.Kind == "assistant" && !confirmed(r) {
+		writeConfirmRequired(w, "gives a new device access to this machine; ask the user to compare the three words first")
+		return
+	}
+	c, err := s.mobile.Approve(r.Context(), r.PathValue("id"), mobile.ApproveInput{Person: body.Person, Scope: body.Scope, Name: body.Name})
+	if err != nil {
+		writeMobileErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, c)
+}
+
+func (s *Server) handleMobileDeny(w http.ResponseWriter, r *http.Request) {
+	if s.mobileOff(w) || !s.pairGate(w, r, "") {
+		return
+	}
+	if err := s.mobile.Deny(r.Context(), r.PathValue("id")); err != nil {
+		writeMobileErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// pairGate lets only an admin see and answer pairing requests: a person on
+// this machine, the assistant, or the phone of an admin. A phone cannot give a
+// new device a workspace that its own person does not administer.
+func (s *Server) pairGate(w http.ResponseWriter, r *http.Request, target string) bool {
+	if rejectAnyRunToken(w, r, "pair a phone") {
+		return false
+	}
+	a, ok := tools.ActorFrom(r.Context())
+	if !ok || a.Kind != tools.ActorMobile {
+		return true
+	}
+	v, err := s.personView(r.Context(), a.Person)
+	if err == nil && a.Person != "" && len(v.admin) > 0 && target != "" && !strings.EqualFold(target, a.Person) {
+		var theirs *personView
+		if theirs, err = s.personView(r.Context(), target); err == nil &&
+			slices.ContainsFunc(theirs.listed, func(ws string) bool { return !slices.Contains(v.admin, ws) }) {
+			writeForbidden(w, "You are not an admin of each workspace of this person. Use the Trebi app on this machine.")
+			return false
+		}
+	}
+	switch {
+	case err != nil:
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	case a.Person == "" || len(v.admin) == 0:
+		writeForbidden(w, "Only an admin can pair a phone.")
+	default:
+		return true
+	}
+	return false
 }
 
 func (s *Server) handleMobileList(w http.ResponseWriter, r *http.Request) {
@@ -128,12 +213,12 @@ func writeMobileErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusConflict, "remote_access_required", "Phone access needs Trebi Pro Cloud.")
 	case errors.Is(err, mobile.ErrMobileOff):
 		writeErr(w, http.StatusConflict, "mobile_off", "Phone access is off. Turn on Phones and tablets in Settings.")
+	case errors.Is(err, mobile.ErrPersonRequired), errors.Is(err, mobile.ErrPersonUnknown):
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	case errors.Is(err, mobile.ErrNotFound):
 		writeErr(w, http.StatusNotFound, "not_found", "phone or pairing not found")
 	case errors.Is(err, mobile.ErrValidation):
 		writeErr(w, http.StatusBadRequest, "validation", strings.TrimPrefix(err.Error(), mobile.ErrValidation.Error()+": "))
-	case errors.Is(err, mobile.ErrPersonRequired), errors.Is(err, mobile.ErrPersonUnknown):
-		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 	case errors.As(err, &apiErr):
 		switch apiErr.Status {
 		case http.StatusForbidden:

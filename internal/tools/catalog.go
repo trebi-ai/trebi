@@ -3659,6 +3659,31 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				}
 				return request.BuildMobilePairCancel(id), nil
 			}),
+			"pending": act("GET /v1/mobile/pairings/pending", Input{}, func(Input) (request.HTTPRequest, error) {
+				return mcpGet(request.BuildMobilePending().Path), nil
+			}),
+			"approve": act("POST /v1/mobile/pairings/pending/{id}/approve", Input{"id": "01JB8ABC", "person": "Fritz", "scope": "full", "name": "Studio iPad", "confirm": true}, func(in Input) (request.HTTPRequest, error) { //nolint:dupl // same decode steps as another action, not the same work
+				id, err := in.reqStr("id")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				v, err := in.strs("person", "scope", "name")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				confirm, err := in.flag("confirm")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildMobileApprove(id, request.MobileApprove{Person: v[0], Scope: v[1], Name: v[2], Confirm: confirm}), nil
+			}),
+			"deny": act("POST /v1/mobile/pairings/pending/{id}/deny", Input{"id": "01JB8ABC"}, func(in Input) (request.HTTPRequest, error) {
+				id, err := in.reqStr("id")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildMobileDeny(id), nil
+			}),
 			"list": act("GET /v1/mobile/clients", Input{}, func(Input) (request.HTTPRequest, error) {
 				return mcpGet(request.BuildMobileClientsPath()), nil
 			}),

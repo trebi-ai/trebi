@@ -39,6 +39,8 @@ func newRemoteGate(mux *http.ServeMux) *remoteGate {
 		"POST /v1/workspaces/import":        true,
 		"PUT /v1/system/notifications":      true,
 		"POST /v1/mcp/clients/{client}/add": true,
+		// A new device gets access only from the machine or the app of an admin.
+		"POST /v1/mobile/pairings/pending/{id}/approve": true,
 	}, denyMobile: map[string]bool{
 		"POST /v1/system/shutdown":          true,
 		"POST /v1/cloud/link":               true,

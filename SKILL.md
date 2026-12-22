@@ -121,6 +121,8 @@ trebi mobile rename <id> "iPad"
 trebi mobile rm <id> --force
 ```
 
+A phone on the same network can also ask to pair, with no Trebi Cloud link and no plan. `trebi mobile pending` lists the requests with three words each. Ask the user if the phone shows the same words, then `trebi mobile approve <id> --person <name> [--scope read]`, or `trebi mobile deny <id>`. A request ends after 5 minutes. Only an admin can approve, and a job cannot.
+
 `mobile person <id> <name>` sets who uses a phone. A phone that is linked to no person gives the doctor finding `phone_no_person`; its message names the command. `mobile rm` removes the phone here and in the cloud; the phone must pair again. `mobile cancel <pairing-id>` closes an open link. A phone cannot shut down the daemon, change the cloud link, or pair another phone.
 
 Vendor runs (`claude`, `codex`, `opencode`, `opencode2`, `pi`, `copilot`, `cursor`) spawn the installed CLI as a subprocess and speak its structured protocol by default — no terminal pane, no prompt pasting. `runtime: tui` in `JOB.md` / `AGENT.md` opts that run back into a pane; `trebi config set harness.runtime tui` is the incident-only global kill switch. A CLI run that fails closed leaves a doctor hint; relaunch or resume with `runtime: tui` — there is no silent fallback. `trebi runs attach` on a CLI run prints the event stream; `trebi runs watch <id|job>` prints it without input and exits with the run result; `trebi runs logs -f` always works.

@@ -117,6 +117,7 @@ func (c *fakeCloud) CloseRelay(sid, reason string) error {
 
 func (c *fakeCloud) DeviceID() string   { return testDevice }
 func (c *fakeCloud) DeviceName() string { return "Test Mac" }
+func (c *fakeCloud) APIURL() string     { return "https://api.trebi.ai" }
 
 type fakeGate struct {
 	off   atomic.Bool
@@ -765,7 +766,7 @@ func newRig(t testing.TB, root http.Handler) *rig {
 	if root == nil {
 		root = http.NotFoundHandler()
 	}
-	r.hub = NewHub(key, r.book, r.cloud, r.gate, r.pub, root, "test")
+	r.hub = NewHub(key, r.book, nil, r.cloud, r.gate, r.pub, root, "test")
 	t.Cleanup(func() { r.hub.CloseAll(CodeDaemonStopping) })
 	return r
 }

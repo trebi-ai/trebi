@@ -24,6 +24,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/harness"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/mobile"
 	"github.com/trebi-ai/trebi/internal/notify"
 	"github.com/trebi-ai/trebi/internal/outbox"
 	"github.com/trebi-ai/trebi/internal/proposals"
@@ -99,6 +100,7 @@ var consumeTopics = []string{
 	"agent.updated",
 	"question.created",
 	"question.updated",
+	mobile.TopicPairPending,
 }
 
 // doctorTopics are the changes that can move a doctor finding. One of them
@@ -148,6 +150,7 @@ func (s *Service) Run(ctx context.Context) {
 	}()
 
 	s.resolveHarnessesOff(ctx)
+	s.closePairItems(ctx)
 	s.Tick(ctx)
 	for {
 		select {
@@ -372,6 +375,55 @@ func skillScopeText(scope string, n Names) string {
 		return "It is for all agents on this machine."
 	}
 	return ""
+}
+
+// onPairPending keeps one item for each pairing request that waits. It
+// reads the list, so an old frame closes its item and raises none.
+func (s *Service) onPairPending(ctx context.Context, ev store.StreamEvent) {
+	subject := "mobile/pair/" + ev.ID
+	var devices Devices
+	if s.opts.Devices != nil {
+		devices = s.opts.Devices()
+	}
+	if devices != nil {
+		list, err := devices.Pending(ctx)
+		if err != nil {
+			s.log.Warn("pairing requests", "error", err)
+			return
+		}
+		for _, p := range list {
+			if p.ID != ev.ID {
+				continue
+			}
+			if _, err := s.Raise(ctx, RaiseOpts{
+				Kind: KindPhonePair, Subject: subject,
+				Body: fmt.Sprintf("%s shows the words: %s. Approve only if the words match.", p.Name, strings.Join(p.Words, " ")),
+				Actions: []InboxAction{
+					{Kind: ActionReview, Route: "/settings/phones", Label: "Open", Default: true},
+					{Kind: ActionDeny, Route: "/v1/mobile/pairings/pending/" + p.ID + "/deny", Label: "Deny"},
+				},
+			}); err != nil {
+				s.log.Warn("raise phone_pair", "pairing", p.ID, "error", err)
+			}
+			return
+		}
+	}
+	s.autoResolve(ctx, KindPhonePair, subject, "auto")
+}
+
+// closePairItems closes the items that a stopped daemon left. A request
+// lives in memory, so none of them still waits.
+func (s *Service) closePairItems(ctx context.Context) {
+	page, err := s.List(ctx, ListOpts{InboxFilter: InboxFilter{AlertKind: string(KindPhonePair)}})
+	if err != nil {
+		s.log.Warn("close pairing items", "error", err)
+		return
+	}
+	for _, item := range page.Items {
+		if err := s.Close(ctx, item.ID, "restart"); err != nil {
+			s.log.Warn("close pairing item", "id", item.ID, "error", err)
+		}
+	}
 }
 
 // onRequestCreated raises the inbox item of a new request. The item starts
@@ -729,6 +781,8 @@ func (s *Service) handleEvent(ctx context.Context, ev store.StreamEvent) {
 		s.autoResolve(ctx, KindRequestReminder, "request-reminder/"+ev.ID, strings.TrimPrefix(ev.Topic, "request."))
 	case "request.delivery_failed":
 		s.onRequestUndelivered(ctx, ev, attrs)
+	case mobile.TopicPairPending:
+		s.onPairPending(ctx, ev)
 	case "question.created":
 		s.onQuestionCreated(ctx, ev, attrs)
 	case "question.updated":

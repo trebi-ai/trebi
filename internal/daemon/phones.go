@@ -39,7 +39,7 @@ func (c *ControlPlane) StartPhones(root http.Handler, pc PhoneCloud) error {
 	if err != nil {
 		return fmt.Errorf("phones: %w", err)
 	}
-	c.Relay = relay.NewHub(key, c.Mobile, pc, pc, c.Mobile, root, c.Opts.Version)
+	c.Relay = relay.NewHub(key, c.Mobile, c.Mobile, pc, pc, c.Mobile, root, c.Opts.Version)
 	c.Mobile.WithSessions(c.Relay)
 	pc.BindHub(c.Relay)
 	c.phones = pc
@@ -167,6 +167,7 @@ func (p cloudPhones) SendRelay(sid string, raw []byte) error { return p.cl.SendR
 func (p cloudPhones) CloseRelay(sid, reason string) error    { return p.cl.CloseRelay(sid, reason) }
 func (p cloudPhones) DeviceID() string                       { return p.cl.DeviceID() }
 func (p cloudPhones) DeviceName() string                     { return p.cl.DeviceName() }
+func (p cloudPhones) APIURL() string                         { return p.cl.APIURL() }
 func (p cloudPhones) BindHub(h *relay.Hub)                   { p.cl.WithRelay(h) }
 
 // MobileAllowed is true when cloud.mobile is on and the plan has remote_access.

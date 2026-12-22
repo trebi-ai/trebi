@@ -20,6 +20,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/storetest"
+	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
 type fakeCloud struct {
@@ -306,6 +307,8 @@ func TestRedeemPerson(t *testing.T) {
 		{"android with a person", "Fritz", PlatformAndroid, nil, "Fritz"},
 		{"machine with no person", "", PlatformMachine, nil, ""},
 		{"machine with a person", "Fritz", PlatformMachine, ErrValidation, ""},
+		{"desktop with no person", "", PlatformDesktop, ErrPersonRequired, ""},
+		{"desktop with a person", "Fritz", PlatformDesktop, nil, "Fritz"},
 		{"platform that is not known", "Fritz", "watch", ErrValidation, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -405,6 +408,7 @@ func TestForPerson(t *testing.T) {
 		{"FRITZ", "c2", PlatformAndroid},
 		{"Emma", "c3", PlatformIOS},
 		{"", "c4", PlatformMachine},
+		{"Fritz", "c5", PlatformDesktop},
 	} {
 		o, err := svc.Pair(ctx, PairInput{Person: c.person})
 		if err != nil {
@@ -423,7 +427,7 @@ func TestForPerson(t *testing.T) {
 		clouds = append(clouds, c.CloudClientID)
 	}
 	slices.Sort(clouds)
-	if !slices.Equal(clouds, []string{"c1", "c2"}) {
+	if !slices.Equal(clouds, []string{"c1", "c2", "c5"}) {
 		t.Fatalf("phones of Fritz: %v", clouds)
 	}
 	if got, err = svc.ForPerson(ctx, "Nobody"); err != nil || got == nil || len(got) != 0 {
@@ -567,6 +571,154 @@ func TestParseLink(t *testing.T) {
 	}
 }
 
+// TestApproveMakesClientWithPerson: an approval makes one client with the
+// person of the admin. A refused approval keeps the request.
+func TestApproveMakesClientWithPerson(t *testing.T) {
+	svc, _, _ := newTestService(t)
+	ctx := context.Background()
+	id, ch := request(ctx, t, svc, pairRequest(PlatformIOS, 7))
+	for _, tc := range []struct {
+		name string
+		in   ApproveInput
+		want error
+	}{
+		{"no person", ApproveInput{}, ErrPersonRequired},
+		{"unknown person", ApproveInput{Person: "Nobody"}, ErrPersonUnknown},
+		{"bad scope", ApproveInput{Person: "Fritz", Scope: "admin"}, ErrValidation},
+		{"long name", ApproveInput{Person: "Fritz", Name: strings.Repeat("a", 65)}, ErrValidation},
+	} {
+		if _, err := svc.Approve(ctx, id, tc.in); !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
+		}
+	}
+	c, err := svc.Approve(ctx, id, ApproveInput{Person: " Fritz "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Person != "Fritz" || c.Scope != ScopeFull || c.Name != "Ana's laptop" || c.CloudClientID != "" || len(c.PSK) != 32 {
+		t.Fatalf("client = %+v", c)
+	}
+	if d := <-ch; d.Denied || d.Client == nil || d.Client.ID != c.ID {
+		t.Fatalf("decision = %+v", d)
+	}
+	got, ok := svc.Lookup(c.PublicKey)
+	if !ok || got.ID != c.ID || got.Person != "Fritz" || got.CloudClientID != "" {
+		t.Fatalf("lookup = %+v %v", got, ok)
+	}
+	if _, err := svc.Approve(ctx, id, ApproveInput{Person: "Fritz"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("approve twice: %v", err)
+	}
+	if err := svc.Deny(ctx, id); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deny after approve: %v", err)
+	}
+}
+
+// TestApproveNeedsNoCloud: a machine with no link pairs each platform, and
+// neither the approval nor the removal calls the cloud.
+func TestApproveNeedsNoCloud(t *testing.T) {
+	svc, cloud, _ := newTestService(t)
+	cloud.target = Target{MobileOn: true}
+	ctx := context.Background()
+	for i, tc := range []struct{ platform, person string }{
+		{PlatformIOS, "Fritz"}, {PlatformDesktop, "Emma"}, {PlatformMachine, ""},
+	} {
+		id, _ := request(ctx, t, svc, pairRequest(tc.platform, byte(i+1)))
+		c, err := svc.Approve(ctx, id, ApproveInput{Person: tc.person, Scope: ScopeRead, Name: "Desk"})
+		if err != nil || c.Platform != tc.platform || c.Scope != ScopeRead || c.Name != "Desk" {
+			t.Fatalf("%s: %+v %v", tc.platform, c, err)
+		}
+		if err := svc.Remove(ctx, c.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(cloud.calls) != 0 {
+		t.Fatalf("cloud calls = %v", cloud.calls)
+	}
+}
+
+// TestRequestLimit: an unpaired device cannot fill the list, or the inbox of
+// the admins with request after request.
+func TestRequestLimit(t *testing.T) {
+	svc, cloud, _ := newTestService(t)
+	ctx := context.Background()
+	now := time.Now()
+	svc.now = func() time.Time { return now }
+	var ids []string
+	for i := range maxPendingPair {
+		id, _ := request(ctx, t, svc, pairRequest(PlatformIOS, byte(i+1)))
+		ids = append(ids, id)
+	}
+	if _, err := svc.Request(ctx, pairRequest(PlatformIOS, 9)); !errors.Is(err, ErrTooManyPending) {
+		t.Fatalf("over the pending limit: %v", err)
+	}
+	for _, id := range ids {
+		if err := svc.Deny(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range maxPairPerSpan - maxPendingPair {
+		id, _ := request(ctx, t, svc, pairRequest(PlatformIOS, 9))
+		if err := svc.Deny(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := svc.Request(ctx, pairRequest(PlatformIOS, 9)); !errors.Is(err, ErrTooManyPending) {
+		t.Fatalf("over the rate limit: %v", err)
+	}
+	now = now.Add(pairSpan)
+	request(ctx, t, svc, pairRequest(PlatformIOS, 9))
+	if _, err := svc.Request(ctx, pairRequest("watch", 9)); !errors.Is(err, ErrValidation) {
+		t.Fatalf("bad platform: %v", err)
+	}
+	cloud.target = Target{}
+	if _, err := svc.Request(ctx, pairRequest(PlatformIOS, 9)); !errors.Is(err, ErrMobileOff) {
+		t.Fatalf("mobile off: %v", err)
+	}
+}
+
+// TestPairPendingEvent: each change of the list is on the bus. A request that
+// is denied, expired, or left leaves no client.
+func TestPairPendingEvent(t *testing.T) {
+	svc, _, st := newTestService(t)
+	ctx := context.Background()
+	now := time.Now()
+	svc.now = func() time.Time { return now }
+
+	r := pairRequest(PlatformIOS, 1)
+	r.Name = "  \x1b\u202e" + strings.Repeat("é", 40) + "\n"
+	denied, ch := request(ctx, t, svc, r)
+	list, _ := svc.Pending(ctx)
+	if list[0].Name != strings.Repeat("é", 32) || list[0].Words[0] != "ocean" || list[0].ExpiresAt.Sub(list[0].CreatedAt) != PairTTL {
+		t.Fatalf("pending = %+v", list[0])
+	}
+	if err := svc.Deny(ctx, denied); err != nil {
+		t.Fatal(err)
+	}
+	if d := <-ch; !d.Denied || d.Client != nil {
+		t.Fatalf("decision = %+v", d)
+	}
+
+	gone, leave := context.WithCancel(ctx)
+	left, _ := request(gone, t, svc, pairRequest(PlatformIOS, 2))
+	leave()
+	if _, err := svc.Approve(ctx, left, ApproveInput{Person: "Fritz"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("approve after the device left: %v", err)
+	}
+	waittest.Until(t, "the closed event", func() bool { return busCount(t, st, TopicPairPending) == 4 })
+
+	old, _ := request(ctx, t, svc, pairRequest(PlatformIOS, 3))
+	now = now.Add(PairTTL)
+	if _, err := svc.Approve(ctx, old, ApproveInput{Person: "Fritz"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("approve after the time: %v", err)
+	}
+	if list, _ = svc.Pending(ctx); len(list) != 0 {
+		t.Fatalf("pending = %+v", list)
+	}
+	if clients, err := svc.List(ctx); err != nil || len(clients) != 0 {
+		t.Fatalf("clients = %+v %v", clients, err)
+	}
+}
+
 func newTestService(t *testing.T) (*Service, *fakeCloud, *store.Store) {
 	t.Helper()
 	dir := t.TempDir()
@@ -599,4 +751,23 @@ func enroll(cloudID string) Enrollment {
 func enrollAs(cloudID, platform string) Enrollment {
 	pub := bytes.Repeat([]byte{cloudID[len(cloudID)-1]}, 32)
 	return Enrollment{CloudClientID: cloudID, Name: "Fritz's iPad", Platform: platform, PublicKey: pub}
+}
+
+func pairRequest(platform string, key byte) PairRequest {
+	return PairRequest{Name: "Ana's laptop", Platform: platform, Via: ViaLocal,
+		PublicKey: bytes.Repeat([]byte{key}, 32), Words: [3]string{"ocean", "lamp", "tiger"}}
+}
+
+// request adds one pending request and gives its id and its channel.
+func request(ctx context.Context, t *testing.T, svc *Service, r PairRequest) (string, <-chan Decision) {
+	t.Helper()
+	ch, err := svc.Request(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := svc.Pending(ctx)
+	if err != nil || len(list) == 0 {
+		t.Fatalf("pending = %v %v", list, err)
+	}
+	return list[len(list)-1].ID, ch
 }
