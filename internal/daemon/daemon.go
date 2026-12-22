@@ -566,6 +566,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	appsSvc.WithApprovals(c.AppApprovals)
 	c.AppSchedules = apps.NewScheduleRunner(appsSvc, c.AppSupervisor, c.Alerts)
 	c.AppNotifier = apps.NewNotifier(appsSvc, c.Audience, c.Alerts, c.AppApprovals)
+	appsSvc.AppLog().NotifyErrors(c.AppNotifier)
 	appSup.WithGate(c.AppApprovals)
 	c.Alerts.SetProposalContent(func(ctx context.Context, id string) (string, string, bool) {
 		p, err := c.Proposals.Get(ctx, id)

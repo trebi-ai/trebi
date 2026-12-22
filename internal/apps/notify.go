@@ -141,6 +141,28 @@ func (n *Notifier) Send(ctx context.Context, a App, from string, x Notice) ([]st
 	return ids, nil
 }
 
+// AppErrors tells the owner that an app has count errors. An app has one open item for this: a new call updates it. Errors: store errors.
+func (n *Notifier) AppErrors(ctx context.Context, a App, count int) error {
+	lines, _, err := n.apps.AppLog().Read(ctx, a.ArtifactID, LogQuery{Level: LogError, Limit: 1})
+	if err != nil {
+		return err
+	}
+	body := fmt.Sprintf("%d errors in the last %d minutes.", count, int(errorWindow.Minutes()))
+	if len(lines) > 0 {
+		x := lines[len(lines)-1]
+		last := strings.Trim(x.Event+": "+cmp.Or(x.Msg, x.Err), ": ")
+		body += " The last one: " + strings.TrimSuffix(last, ".") + "."
+	}
+	// No person: the item is for the admins, as an app has no owner person.
+	_, err = n.raiser.Raise(ctx, alerts.RaiseOpts{
+		Kind: alerts.KindAppErrors, Subject: approvalSubject + a.ArtifactID + "/errors", WorkspaceID: a.Workspace,
+		Title: cutRunes(cmp.Or(a.Manifest.Title, a.Name)+" has errors", maxNoticeTitle), Body: cutRunes(body, maxNoticeBody),
+		Actions: []alerts.InboxAction{{Kind: alerts.ActionReview,
+			Route: "/apps/" + url.PathEscape(a.ArtifactID) + "?tab=logs&level=" + LogError, Label: "Open the logs"}},
+	})
+	return err
+}
+
 // persons gives the names of the people of the targets. An app has no owner person, so owner is the admins. A workspace with no admin gives one empty name: the item is then in the Inbox of this machine.
 func (n *Notifier) persons(ctx context.Context, a App, to []string) ([]string, error) {
 	people, err := n.people.People(ctx, a.Workspace)

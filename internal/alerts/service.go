@@ -91,6 +91,8 @@ const (
 	KindAppGuest Kind = "app_guest"
 	// KindAppNotice is a message from an app to a person.
 	KindAppNotice Kind = "app_notice"
+	// KindAppErrors is an app that has many errors in a short time.
+	KindAppErrors Kind = "app_errors"
 	// KindEmailHeld is a reply to an agent thread that waits for the user.
 	KindEmailHeld Kind = "email_held"
 	// KindSendHeld is a send to a person outside the contacts that waits for
@@ -1148,6 +1150,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		},
 		KindAppNotice: {
 			Kind: KindAppNotice, Severity: SeverityAttention, InboxKind: InboxEscalation,
+		},
+		KindAppErrors: {
+			Kind: KindAppErrors, Severity: SeverityError, InboxKind: InboxFailure,
 		},
 		KindEmailHeld: {
 			Kind: KindEmailHeld, Severity: SeverityAttention, InboxKind: InboxApproval,

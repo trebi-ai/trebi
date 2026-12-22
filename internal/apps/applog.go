@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"slices"
 	"strconv"
@@ -50,6 +51,11 @@ const (
 	msgCap          = 2 << 10
 	stackCap        = 8 << 10
 	followEvery     = 250 * time.Millisecond
+
+	errorBurst    = 10 // error lines in errorWindow that tell the owner
+	errorWindow   = 10 * time.Minute
+	errorQuiet    = time.Hour // the least time between two notices of one app
+	maxErrorCount = 1000      // the most error lines that one app keeps in memory
 )
 
 // LogLine is one line of the log of an app.
@@ -89,24 +95,43 @@ type redactSource interface {
 	Redactor(ctx context.Context, artifactID string) *redact.Set
 }
 
-// detailStore keeps the end time of the detailed logs of an app.
-type detailStore interface {
+// logApps reads an app, and keeps the end time of its detailed logs.
+type logApps interface {
+	Get(ctx context.Context, artifactID string) (App, error)
 	LogDetailUntil(ctx context.Context, artifactID string) (time.Time, error)
 	SetLogDetailUntil(ctx context.Context, artifactID string, until time.Time) error
+}
+
+// errorNotifier tells the owner of an app that it has many errors. *Notifier implements it.
+type errorNotifier interface {
+	AppErrors(ctx context.Context, a App, count int) error
+}
+
+// appErrors are the recent error lines of one app.
+type appErrors struct {
+	at   []time.Time
+	told time.Time
 }
 
 // AppLog is the log of each app: three files, one line form, and one reader.
 type AppLog struct {
 	redact redactSource
-	detail detailStore
+	apps   logApps
 	now    func() time.Time
 	mu     sync.Mutex // one writer of a file at a time
+
+	errMu    sync.Mutex
+	errors   map[string]*appErrors
+	notifier errorNotifier // nil: nobody hears of errors
 }
 
 // NewAppLog makes the app log.
-func NewAppLog(r redactSource, d detailStore) *AppLog {
-	return &AppLog{redact: r, detail: d, now: time.Now}
+func NewAppLog(r redactSource, a logApps) *AppLog {
+	return &AppLog{redact: r, apps: a, now: time.Now, errors: map[string]*appErrors{}}
 }
+
+// NotifyErrors sets who hears of many errors. Call it before the apps run.
+func (l *AppLog) NotifyErrors(n errorNotifier) { l.notifier = n }
 
 // Write adds a line of Trebi, or of the page when x.Source says so.
 func (l *AppLog) Write(ctx context.Context, artifactID string, x LogLine) error {
@@ -122,6 +147,7 @@ func (l *AppLog) Write(ctx context.Context, artifactID string, x LogLine) error 
 	x.Stack = cutText(hide.String(x.Stack), stackCap)
 	x.Err = cutText(hide.String(x.Err), stackCap)
 
+	defer l.count(ctx, artifactID, x.Level) // runs after the unlock: the notice reads the log
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	x.TS = l.now().UTC()
@@ -266,12 +292,12 @@ func (l *AppLog) Detail(ctx context.Context, artifactID string, d time.Duration)
 	if d > 0 {
 		until = l.now().Add(d).UTC().Truncate(time.Second)
 	}
-	return until, l.detail.SetLogDetailUntil(ctx, artifactID, until)
+	return until, l.apps.SetLogDetailUntil(ctx, artifactID, until)
 }
 
 // DetailUntil is the end of the detailed logs, or zero when they are off.
 func (l *AppLog) DetailUntil(ctx context.Context, artifactID string) (time.Time, error) {
-	until, err := l.detail.LogDetailUntil(ctx, artifactID)
+	until, err := l.apps.LogDetailUntil(ctx, artifactID)
 	if err != nil || !until.After(l.now()) {
 		return time.Time{}, err
 	}
@@ -282,6 +308,46 @@ func (l *AppLog) DetailUntil(ctx context.Context, artifactID string) (time.Time,
 func (l *AppLog) Detailed(ctx context.Context, artifactID string) bool {
 	until, err := l.DetailUntil(ctx, artifactID)
 	return err == nil && !until.IsZero()
+}
+
+// count counts an error line of an app, and tells the notifier of a burst.
+func (l *AppLog) count(ctx context.Context, artifactID, level string) {
+	if level != LogError || l.notifier == nil {
+		return
+	}
+	l.errMu.Lock()
+	e := l.errors[artifactID]
+	if e == nil {
+		e = &appErrors{}
+		l.errors[artifactID] = e
+	}
+	now := l.now()
+	e.at = slices.DeleteFunc(append(e.at, now), func(t time.Time) bool { return now.Sub(t) >= errorWindow })
+	e.at = e.at[max(0, len(e.at)-maxErrorCount):]
+	n := len(e.at)
+	tell := n >= errorBurst && now.Sub(e.told) >= errorQuiet
+	if tell {
+		e.told = now
+	}
+	l.errMu.Unlock()
+	if !tell {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	a, err := l.apps.Get(ctx, artifactID)
+	if err == nil {
+		err = l.notifier.AppErrors(ctx, a, n)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "app errors notice", "source", "apps", "artifact_id", artifactID, "err", err)
+	}
+}
+
+// countService gives the count of the lines that the service of an app writes.
+func (l *AppLog) countService(artifactID string) func(context.Context, string, string) {
+	return func(ctx context.Context, stream, line string) {
+		l.count(ctx, artifactID, ParseServiceLine(stream, line).Level)
+	}
 }
 
 // ParseServiceLine gives the line form of a line that a service wrote. A JSON
