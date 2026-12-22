@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"maps"
 	"math"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -25,6 +26,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/net/html"
 
 	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi-artifacts/contract"
@@ -775,3 +778,167 @@ func fromOKLCH(light, chroma, hue float64) rgb {
 		return out
 	}
 }
+
+// colorLines refuses a fixed color in the styles of the pages: each .css file, <style> block, and style attribute under the web root. So each page follows the dark and the light theme.
+func colorLines(fsys fs.FS, _ string, m Manifest) []string {
+	root := path.Clean("./" + m.WebRoot())
+	var lines []string
+	err := fs.WalkDir(fsys, root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel := strings.TrimPrefix(p, m.WebRoot())
+		if d.IsDir() {
+			if d.Name() == "__build" || slices.Contains(m.Data.Serve, rel+"/") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		ext := path.Ext(p)
+		if ext != ".css" && ext != ".html" {
+			return nil
+		}
+		raw, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			return err
+		}
+		add := func(line int, css string) {
+			for _, c := range fixedColors(css) {
+				lines = append(lines, fmt.Sprintf("%s:%d: a fixed color %q; use a var(--t-…) token", p, line+c.line, c.text))
+			}
+		}
+		if ext == ".css" {
+			add(1, string(raw))
+			return nil
+		}
+		pageStyles(raw, add)
+		return nil
+	})
+	// A bundle with no web folder has no page. The entry check reports a missing entry.
+	if err != nil && (root == "." || !errors.Is(err, fs.ErrNotExist)) {
+		lines = append(lines, root+": cannot be read: "+err.Error())
+	}
+	return lines
+}
+
+// pageStyles gives each <style> block and style attribute of an HTML page to add, with its line.
+func pageStyles(raw []byte, add func(line int, css string)) {
+	z := html.NewTokenizer(bytes.NewReader(raw))
+	line, inStyle := 1, false
+	for tt := z.Next(); tt != html.ErrorToken; tt = z.Next() {
+		newlines := bytes.Count(z.Raw(), []byte("\n"))
+		switch tt {
+		case html.TextToken:
+			if inStyle {
+				add(line, string(z.Text()))
+			}
+		case html.StartTagToken, html.SelfClosingTagToken, html.EndTagToken:
+			tag, more := z.TagName()
+			inStyle = tt == html.StartTagToken && string(tag) == "style"
+			for more {
+				var key, value []byte
+				key, value, more = z.TagAttr()
+				if string(key) == "style" {
+					add(line, string(value))
+				}
+			}
+		}
+		line += newlines
+	}
+}
+
+// fixedColor is a fixed color in a style sheet; line counts from 0.
+type fixedColor struct {
+	line int
+	text string
+}
+
+// fixedColors finds the fixed colors in the values of the declarations of css. A selector such as #add is no value.
+func fixedColors(css string) []fixedColor {
+	// A comment, a string, or an address holds no color. The blank keeps each position and line.
+	css = cssOpaqueRE.ReplaceAllStringFunc(css, func(s string) string {
+		return cssNotNewlineRE.ReplaceAllString(s, " ")
+	})
+	var found []fixedColor
+	start := 0
+	for i := 0; i <= len(css); i++ {
+		if i < len(css) && css[i] != ';' && css[i] != '{' && css[i] != '}' {
+			continue
+		}
+		prop, value, ok := strings.Cut(css[start:i], ":")
+		// A part that ends with { is a selector or an at-rule.
+		if ok && (i == len(css) || css[i] != '{') {
+			at := start + len(prop) + 1
+			named := cssColorPropertyRE.MatchString(strings.ToLower(strings.TrimSpace(prop)))
+			for _, c := range colorsOfValue(value, named) {
+				found = append(found, fixedColor{line: strings.Count(css[:at+c[0]], "\n"), text: value[c[0]:c[1]]})
+			}
+		}
+		start = i + 1
+	}
+	return found
+}
+
+// colorsOfValue gives the place of each fixed color in a value. A color name counts only with named. The fallback in var(--t-…, …) is allowed.
+func colorsOfValue(value string, named bool) [][2]int {
+	var found [][2]int
+	skip := 0
+	for _, at := range cssWordRE.FindAllStringIndex(value, -1) {
+		if at[0] < skip {
+			continue
+		}
+		word := strings.ToLower(value[at[0]:at[1]])
+		switch {
+		case word == "var(" && strings.HasPrefix(strings.TrimSpace(value[at[1]:]), "--t-"):
+			skip = closeParen(value, at[1])
+		case strings.HasSuffix(word, "("):
+			if cssColorFunctionRE.MatchString(word) {
+				skip = closeParen(value, at[1])
+				found = append(found, [2]int{at[0], skip})
+			}
+		case strings.HasPrefix(word, "#"):
+			if cssHexRE.MatchString(word) {
+				found = append(found, [2]int{at[0], at[1]})
+			}
+		case named && strings.Contains(cssColorNames, " "+word+" "):
+			found = append(found, [2]int{at[0], at[1]})
+		}
+	}
+	return found
+}
+
+// closeParen gives the position after the ) of the call whose arguments start at from.
+func closeParen(s string, from int) int {
+	depth := 1
+	for i := from; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth--; depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return len(s)
+}
+
+var (
+	cssOpaqueRE     = regexp.MustCompile(`(?s)/\*.*?(\*/|$)|"(\\.|[^"\\\n])*"|'(\\.|[^'\\\n])*'|(?i:url)\([^)"']*\)`)
+	cssNotNewlineRE = regexp.MustCompile(`[^\n]`)
+	cssWordRE       = regexp.MustCompile(`#?[A-Za-z0-9_-]+\(?`)
+	cssHexRE        = regexp.MustCompile(`^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$`)
+	// cssColorFunctionRE is a function that writes a fixed color.
+	cssColorFunctionRE = regexp.MustCompile(`^(rgba?|hsla?|oklch|oklab|color)\($`)
+	// cssColorPropertyRE is a property whose value can name a color. A custom property can hold one.
+	cssColorPropertyRE = regexp.MustCompile(`^(--.*|(.*-)?color|(background|border|outline|text-decoration|column-rule)(-.*)?|(box|text)-shadow|fill|stroke|filter)$`)
+)
+
+// cssColorNames are the named colors of CSS, each between spaces.
+const cssColorNames = " aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan " +
+	"darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet " +
+	"deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki " +
+	"lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen " +
+	"magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy " +
+	"oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue " +
+	"saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen "

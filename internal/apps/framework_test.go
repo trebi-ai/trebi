@@ -46,6 +46,7 @@ var frameworkRules = []struct {
 	{"tools", []string{"--json", "trebi app tool <app> <tool> [args...]", "goes to the tool unchanged", "before `app`", "trebi --workspace <ws> app tool designs list --json",
 		"output of the command", "exit code of the command", "`not_allowed`"}},
 	{"operations", []string{"the route helper", "the AI chooses by them", "`hidden`", "trebi app spec <dir>", "`effect`"}},
+	{"pages", []string{"`catalog.md`", "`react@1`", "`trebi app check`", "var(--t-…)", "relative links", "44 × 44 px"}},
 	{"tests", []string{"temporary database"}},
 	{"skill of the app", []string{"skill/SKILL.md", "in the same version"}},
 	{"check before the save", []string{"trebi app check --fix <dir>", "refuses the save"}},
@@ -66,7 +67,7 @@ var frameworkReferences = map[string][]string{
 // frameworkDescription is the description of the skill, as the skills service reads it from the front matter.
 const frameworkDescription = `Build, change, check and save a Trebi app (an artifact of kind app with a page, a tool, or a service).` +
 	` Use when you make a new app, change an app, add a tool or a service to an app, or fix a failed app check.` +
-	` Triggers: "make an app", "build an app", "change the app", "app check failed", "trebi app new".`
+	` Triggers: "make an app", "build an app", "change the app", "app check failed", "trebi app new", "app page", "app view", "render check failed".`
 
 // TestFrameworkSkillText proves that the skill names each runtime, that YAML reads its front matter, and that each file holds the phrases of its rules.
 func TestFrameworkSkillText(t *testing.T) {

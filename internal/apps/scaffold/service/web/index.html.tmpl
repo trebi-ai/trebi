@@ -5,36 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="icon.svg">
   <title>{{.Title | html}}</title>
+  <script type="module" src="/_t/elements@1/trebi.js"></script>
   <style>
-    :root {
-      color-scheme: dark;
-      --bg: oklch(0.158 0.007 258.4);
-      --panel: oklch(0.19 0.009 255.6);
-      --text: oklch(0.944 0.01 252.8);
-      --dim: oklch(0.668 0.026 254);
-      --border: oklch(0.237 0.015 256.8);
-      --input: oklch(0.282 0.019 254.8);
-      --primary: oklch(0.67 0.174 270.6);
-      --on-primary: oklch(0.158 0.007 258.4);
-      --fail: oklch(0.663 0.193 22.3);
-      --radius: 8px;
-    }
-
-    @media (prefers-color-scheme: light) {
-      :root {
-        color-scheme: light;
-        --bg: oklch(0.979 0.003 264.5);
-        --panel: oklch(1 0 89.9);
-        --text: oklch(0.206 0.019 252.1);
-        --dim: oklch(0.505 0.027 252.4);
-        --border: oklch(0.941 0.008 253.9);
-        --input: oklch(0.911 0.011 256.7);
-        --primary: oklch(0.526 0.199 268);
-        --on-primary: oklch(1 0 89.9);
-        --fail: oklch(0.589 0.197 22.3);
-      }
-    }
-
     * {
       box-sizing: border-box;
     }
@@ -42,9 +14,9 @@
     body {
       margin: 0;
       min-height: 100vh;
-      background: var(--bg);
-      color: var(--text);
-      font: 15px/1.45 "Inter", system-ui, sans-serif;
+      background: var(--t-background);
+      color: var(--t-foreground);
+      font: 15px/1.45 var(--t-font-sans);
     }
 
     main {
@@ -60,7 +32,7 @@
 
     #intro {
       margin: 0.25rem 0 1.5rem;
-      color: var(--dim);
+      color: var(--t-muted-foreground);
     }
 
     #add {
@@ -72,19 +44,19 @@
       flex: 1;
       min-width: 0;
       padding: 0.5rem 0.75rem;
-      border: 1px solid var(--input);
-      border-radius: var(--radius);
-      background: var(--panel);
-      color: var(--text);
+      border: 1px solid var(--t-border-strong);
+      border-radius: var(--t-radius);
+      background: var(--t-panel);
+      color: var(--t-foreground);
       font: inherit;
     }
 
     button {
       padding: 0.5rem 1rem;
       border: 0;
-      border-radius: var(--radius);
-      background: var(--primary);
-      color: var(--on-primary);
+      border-radius: var(--t-radius);
+      background: var(--t-primary);
+      color: var(--t-primary-foreground);
       font: inherit;
       font-weight: 500;
       cursor: pointer;
@@ -98,16 +70,16 @@
     #error {
       min-height: 1.25rem;
       margin: 0.5rem 0 0;
-      color: var(--fail);
+      color: var(--t-fail);
     }
 
     #items {
       margin: 1rem 0 0;
       padding: 0;
       list-style: none;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
+      background: var(--t-panel);
+      border: 1px solid var(--t-border);
+      border-radius: var(--t-radius);
     }
 
     li {
@@ -118,11 +90,11 @@
     }
 
     li + li {
-      border-top: 1px solid var(--border);
+      border-top: 1px solid var(--t-border);
     }
 
     time {
-      color: var(--dim);
+      color: var(--t-muted-foreground);
       font-size: 0.8125rem;
     }
 
