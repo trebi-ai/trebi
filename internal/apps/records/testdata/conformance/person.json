@@ -1,0 +1,10 @@
+{
+  "field": {"type": "person"},
+  "cases": [
+    {"name": "trimmed", "in": "  Emma ", "stored": "Emma"},
+    {"name": "empty is no value", "in": "   ", "stored": null},
+    {"name": "null", "in": null, "stored": null},
+    {"name": "nul", "in": "a\u0000b", "error": "must not hold a NUL character"},
+    {"name": "number", "in": 3, "error": "must be the name of a person"}
+  ]
+}

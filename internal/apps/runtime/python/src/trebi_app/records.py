@@ -55,6 +55,7 @@ WANTS = {
     "datetime": "a date and time, such as 2026-12-20T13:05:00Z",
     "duration": "a duration, such as 90, 45m, 1h30m, or 2d",
     "link": "the id of a record",
+    "person": "the name of a person",
 }
 
 Stored = str | float | int | None
@@ -106,6 +107,7 @@ class Field:
         checks = {
             "text": self._text,
             "long_text": self._text,
+            "person": self._text,
             "number": self._number,
             "money": self._money,
             "duration": self._duration,
@@ -163,11 +165,11 @@ class Field:
         raise ValueError("must be yes or no")
 
     def _text(self, text: str) -> str | None:
-        if self.type == "text":
+        if self.type != "long_text":
             text = text.strip()
             if "\0" in text:
                 raise ValueError("must not hold a NUL character")
-        limit = int(self.spec.get("max") or (1000 if self.type == "text" else 100000))
+        limit = int(self.spec.get("max") or (100000 if self.type == "long_text" else 1000))
         if len(text) > limit:
             raise ValueError(f"must be at most {limit} characters")
         return text or None

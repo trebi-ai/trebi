@@ -169,6 +169,7 @@ class Field {
     switch (this.type) {
       case "text":
       case "long_text":
+      case "person":
         return this.text(text);
       case "number":
         return this.number(text);
@@ -229,6 +230,7 @@ class Field {
       datetime: "a date and time, such as 2026-12-20T13:05:00Z",
       duration: "a duration, such as 90, 45m, 1h30m, or 2d",
       link: "the id of a record",
+      person: "the name of a person",
     };
     return new Error("must be " + (what[this.type] ?? "text"));
   }
@@ -240,12 +242,12 @@ class Field {
   }
 
   private text(s: string): string | null {
-    if (this.type === "text") {
+    if (this.type !== "long_text") {
       s = s.trim();
       if (s.includes("\0")) throw new Error("must not hold a NUL character");
     }
     const limit = (this.spec.max as number) ??
-      (this.type === "text" ? 1000 : 100000);
+      (this.type === "long_text" ? 100000 : 1000);
     if ([...s].length > limit) {
       throw new Error(`must be at most ${limit} characters`);
     }
