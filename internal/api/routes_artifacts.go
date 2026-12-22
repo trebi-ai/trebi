@@ -315,6 +315,11 @@ func (s *Server) handleArtifactList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	seen, ok := s.viewFor(w, r)
+	if !ok {
+		return
+	}
+	f.Reach = seen.artifacts()
 	list, next, err := s.artifacts.List(r.Context(), f)
 	if err != nil {
 		writeArtifactErr(w, err)
@@ -1232,6 +1237,16 @@ func (s *Server) handleRunArtifacts(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeArtifactErr(w, err)
 		return
+	}
+	seen, ok := s.viewFor(w, r)
+	if !ok {
+		return
+	}
+	if reach := seen.artifacts(); reach != nil {
+		list = slices.DeleteFunc(list, func(ref artifacts.VersionRef) bool {
+			a, err := s.artifacts.Get(r.Context(), ref.ArtifactID)
+			return err != nil || !reach.Allows(a)
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": list})
 }

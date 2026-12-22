@@ -138,6 +138,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"drain_state":    map[string]any{"draining": s.isDraining(), "running_count": running},
 		"waiting_count":  s.runs.WaitingCount(),
 		"shadow":         s.shadow,
+		"features":       []string{"person.view"},
 	}
 	if s.ext.EditionVersion != "" {
 		body["edition_version"] = s.ext.EditionVersion
@@ -232,6 +233,7 @@ func (s *Server) handleDoctor(w http.ResponseWriter, r *http.Request) {
 // handleOverview answers "is trebi ready, and what needs me?" in one call. It
 // reads what is cheap and reports zero rather than failing on a broken part.
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
+	person, _ := personOf(r)
 	ctx := r.Context()
 	running, _ := s.runs.RunningCount(ctx)
 	schema, _ := s.st.SchemaVersion()
@@ -245,7 +247,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		"harnesses":      s.harnessAuthTable(ctx),
 		"workspaces":     s.workspaceCount(ctx),
 		"runs":           map[string]any{"running": running, "waiting": s.runs.WaitingCount()},
-		"inbox":          s.inboxCounts(ctx, s.workspaceID(ctx, r.URL.Query().Get("workspace")), inboxPerson(ctx)),
+		"inbox":          s.inboxCounts(ctx, s.workspaceID(ctx, r.URL.Query().Get("workspace")), person),
 		"next_due_at":    s.nextDueAt(ctx),
 	}
 	if uv := s.uiVersion(); uv != "" {

@@ -2,14 +2,17 @@ package api_test
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/trebi-ai/trebi/internal/runs"
+	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 // TestAgentPutLifecycle covers the H collection: PUT is the upsert, a bare
@@ -819,5 +822,24 @@ func TestAgentPatchRefusedKeepsFile(t *testing.T) {
 	}
 	if code, body, _ := doJSON(t, "GET", agentURL, nil); code != 200 || body["description"] != "Test agent." {
 		t.Fatalf("get %d %v", code, body["description"])
+	}
+}
+
+// TestAgentListOfPerson: the list of one workspace holds the agents of the
+// person of the phone.
+func TestAgentListOfPerson(t *testing.T) {
+	r := startViewRig(t)
+	for _, tc := range []struct {
+		actor *tools.Actor
+		want  []string
+	}{
+		{nil, []string{"finance", "ops"}},
+		{phoneOf("Fritz"), []string{"finance", "ops"}},
+		{phoneOf("Emma"), []string{"ops"}},
+	} {
+		_, page := r.as(t, tc.actor, http.MethodGet, "/v1/workspaces/"+r.ws+"/agents", nil)
+		if got := names(page, "agents", "name"); !slices.Equal(got, tc.want) {
+			t.Errorf("%+v: %v, want %v", tc.actor, got, tc.want)
+		}
 	}
 }

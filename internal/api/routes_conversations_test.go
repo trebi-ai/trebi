@@ -2,6 +2,8 @@ package api_test
 
 import (
 	"fmt"
+	"net/http"
+	"slices"
 	"time"
 
 	"os"
@@ -10,10 +12,12 @@ import (
 	"testing"
 
 	"github.com/oklog/ulid/v2"
+
 	"github.com/trebi-ai/trebi/internal/api"
 	"github.com/trebi-ai/trebi/internal/assistant"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/storetest"
+	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -287,5 +291,55 @@ func TestConversationCreateModelEffort(t *testing.T) {
 	code, res, _ := doJSON(t, "POST", base+"/v1/conversations", body)
 	if code != 400 || errCode(res) != "validation" {
 		t.Fatalf("bad effort %d %v", code, res)
+	}
+}
+
+// TestConversationsOfPerson: a member phone reads the threads of its agents
+// and the threads that it started.
+func TestConversationsOfPerson(t *testing.T) {
+	r := startViewRig(t)
+	create := func(actor *tools.Actor, title, operator string) string {
+		t.Helper()
+		code, c := r.as(t, actor, http.MethodPost, "/v1/conversations", map[string]any{
+			"workspace": r.ws, "operator": operator, "title": title, "origin_channel": "ui",
+		})
+		id, _ := c["id"].(string)
+		if code != http.StatusCreated {
+			t.Fatalf("create %s: %d %v", title, code, c)
+		}
+		return id
+	}
+	create(nil, "ops", "ops")
+	hidden := create(nil, "finance", "finance")
+	create(nil, "desk", "")
+	mine := create(phoneOf("Emma"), "mine", "")
+	all := []string{"desk", "finance", "mine", "ops"}
+	for _, tc := range []struct {
+		name   string
+		actor  *tools.Actor
+		want   []string
+		hidden int
+	}{
+		{"the UI on this machine", nil, all, 200},
+		{"an admin phone", phoneOf("Fritz"), all, 200},
+		{"a member phone", phoneOf("Emma"), []string{"mine", "ops"}, 404},
+	} {
+		_, page := r.as(t, tc.actor, http.MethodGet, "/v1/conversations", nil)
+		if got := names(page, "conversations", "title"); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+		for _, path := range []string{"", "/messages", "/outbox"} {
+			if code, m := r.as(t, tc.actor, http.MethodGet, "/v1/conversations/"+hidden+path, nil); code != tc.hidden {
+				t.Errorf("%s: hidden%s %d %v, want %d", tc.name, path, code, m, tc.hidden)
+			}
+		}
+	}
+	if code, m := r.as(t, phoneOf("Emma"), http.MethodGet, "/v1/conversations/"+mine, nil); code != http.StatusOK {
+		t.Errorf("own thread %d %v", code, m)
+	}
+	if code, m := r.as(t, phoneOf("Emma"), http.MethodPost, "/v1/conversations", map[string]any{
+		"workspace": r.ws, "operator": "finance", "origin_channel": "ui",
+	}); code != http.StatusNotFound {
+		t.Errorf("start with a hidden agent %d %v", code, m)
 	}
 }

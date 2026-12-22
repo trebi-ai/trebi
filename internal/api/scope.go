@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 
+	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/audience"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/job"
+	"github.com/trebi-ai/trebi/internal/requests"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/workspaces"
@@ -214,4 +218,200 @@ func (s *Server) requireRunCovered(w http.ResponseWriter, r *http.Request, runID
 		return false
 	}
 	return s.requireCovered(w, r, run.Workspace, run.AudienceID, run.ID, "run")
+}
+
+// personOf returns the person of a paired phone. The UI on this machine, a
+// run, the assistant, and a linked machine have none: they keep their rules.
+func personOf(r *http.Request) (string, bool) {
+	a, _ := tools.ActorFrom(r.Context())
+	return a.Person, a.Kind == tools.ActorMobile && a.Person != ""
+}
+
+// agentVisible reports whether an active agent, by name or id, is for person.
+func (s *Server) agentVisible(ctx context.Context, person, workspaceID, agent string) (bool, error) {
+	people, err := s.ws.AgentPeople(ctx, workspaceID, agent)
+	if errors.Is(err, workspaces.ErrNoAgent) {
+		return false, nil
+	}
+	return slices.ContainsFunc(people, func(n string) bool { return strings.EqualFold(n, person) }), err
+}
+
+// personView is what the person of a phone may see. An admin sees all of a
+// workspace.
+type personView struct {
+	admin  []string // workspace ids
+	listed []string // workspace ids
+	agents []string // visible agent ids
+	owners []string // the agents and their jobs
+}
+
+// viewFor returns the view of the person of a phone, or nil for a caller
+// with no person. It writes 500 on an error.
+func (s *Server) viewFor(w http.ResponseWriter, r *http.Request) (*personView, bool) {
+	person, ok := personOf(r)
+	if !ok {
+		return nil, true
+	}
+	v, err := s.personView(r.Context(), person)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return nil, false
+	}
+	return v, true
+}
+
+func (s *Server) personView(ctx context.Context, person string) (*personView, error) {
+	all, err := s.ws.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v := &personView{}
+	for _, ws := range all {
+		role, found, err := s.ws.Role(ctx, ws.ID, person)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		v.listed = append(v.listed, ws.ID)
+		if role == audience.RoleAdmin {
+			v.admin = append(v.admin, ws.ID)
+			continue
+		}
+		rows, err := s.ws.ListJobs(ctx, ws.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if row.Kind != "agent" {
+				continue
+			}
+			visible, err := s.agentVisible(ctx, person, ws.ID, row.ID)
+			if err != nil {
+				return nil, err
+			}
+			if !visible {
+				continue
+			}
+			v.agents = append(v.agents, row.ID)
+			v.owners = append(v.owners, row.ID)
+			for _, j := range rows {
+				if j.OwnerID == row.ID {
+					v.owners = append(v.owners, j.ID)
+				}
+			}
+		}
+	}
+	return v, nil
+}
+
+// agent reports whether the view holds the agent. A nil view holds all.
+func (v *personView) agent(row workspaces.JobRow) bool {
+	return v == nil || slices.Contains(v.admin, row.WorkspaceID) || slices.Contains(v.agents, row.ID)
+}
+
+// conversations is the thread filter of the view of person; nil for no view.
+func (v *personView) conversations(person string) *conversations.Reach {
+	if v == nil {
+		return nil
+	}
+	return &conversations.Reach{
+		Workspaces: v.admin, Listed: v.listed, Operators: v.agents,
+		KeyPrefix: conversations.PersonKeyPrefix(person),
+	}
+}
+
+// artifacts is the artifact filter of the view; nil for no view.
+func (v *personView) artifacts() *artifacts.Reach {
+	if v == nil {
+		return nil
+	}
+	return &artifacts.Reach{Workspaces: v.admin, Owners: v.owners, Listed: v.listed}
+}
+
+// personViewGate answers 404 to a phone on each route of one agent, thread,
+// request, or artifact that its person may not see. A missing object passes,
+// so the handler words the answer.
+func (s *Server) personViewGate(next http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/", next)
+	gate := func(pattern string, visible func(http.ResponseWriter, *http.Request, string) bool) {
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if person, ok := personOf(r); !ok || visible(w, r, person) {
+				next.ServeHTTP(w, r)
+			}
+		})
+		mux.Handle(pattern, h)
+		mux.Handle(pattern+"/{rest...}", h)
+	}
+	gate("/v1/workspaces/{id}/agents/{name}", s.personAgent)
+	gate("/v1/conversations/{id}", s.personConversation)
+	gate("/v1/requests/{id}", s.personRequest)
+	gate("/v1/artifacts/{id}", s.personArtifact)
+	return mux
+}
+
+func (s *Server) personAgent(w http.ResponseWriter, r *http.Request, person string) bool {
+	row, err := s.findAgentRow(r.Context(), r.PathValue("id"), r.PathValue("name"))
+	if err != nil {
+		return true
+	}
+	v, ok := s.viewFor(w, r)
+	if !ok {
+		return false
+	}
+	if !v.agent(row) {
+		writeResolveErr(w, errJobNotFound, "agent")
+		return false
+	}
+	return true
+}
+
+func (s *Server) personConversation(w http.ResponseWriter, r *http.Request, person string) bool {
+	c, err := s.conv.Get(r.Context(), r.PathValue("id"))
+	if errors.Is(err, conversations.ErrNotFound) {
+		return true
+	}
+	if s.convErr(w, err, "conversation not found") {
+		return false
+	}
+	v, ok := s.viewFor(w, r)
+	if !ok {
+		return false
+	}
+	if !v.conversations(person).Allows(c) {
+		writeErr(w, http.StatusNotFound, "not_found", "conversation not found")
+		return false
+	}
+	return true
+}
+
+func (s *Server) personRequest(w http.ResponseWriter, r *http.Request, person string) bool {
+	id := r.PathValue("id")
+	named, _, err := s.requests.List(r.Context(), requests.ListOpts{ID: id, Person: person})
+	if err == nil && len(named) == 0 {
+		err = fmt.Errorf("%w: %s", requests.ErrNotFound, id)
+	}
+	if err != nil {
+		writeRequestErr(w, requests.Request{}, err)
+		return false
+	}
+	return true
+}
+
+func (s *Server) personArtifact(w http.ResponseWriter, r *http.Request, _ string) bool {
+	a, ok := s.artifactFor(w, r)
+	if !ok {
+		return false
+	}
+	v, ok := s.viewFor(w, r)
+	if !ok {
+		return false
+	}
+	if !v.artifacts().Allows(a) {
+		writeArtifactErr(w, artifacts.ErrNotFound)
+		return false
+	}
+	return true
 }
