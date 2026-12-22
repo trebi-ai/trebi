@@ -190,6 +190,8 @@ type ControlPlane struct {
 	Apps *apps.Service
 	// AppSupervisor runs the service of each app. The listener of the app address asks it for a service that sleeps.
 	AppSupervisor *apps.Supervisor
+	// AppSchedules runs the schedules of the apps.
+	AppSchedules *apps.ScheduleRunner
 	// AppRecords are the records of the apps. The listener of the app address serves them.
 	AppRecords *apps.Records
 	// AppTokens holds the tokens that let a service open the bridge of its artifact.
@@ -434,7 +436,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	}
 	// uv comes from the bin folder of toolbed first, then from the PATH of the daemon. Trebi installs its own Deno.
 	tc := apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(tb, home.DenoDir())}
-	appsSvc := apps.New(st, tc, artSvc, apps.Options{})
+	appsSvc := apps.New(st, tc, artSvc, apps.Options{Schedules: sched})
 	artSvc.WithApps(appsSvc)
 	// The runs of an agent get the apps that it uses: the jobs service names the agent of a run, and the runs ask the apps at each launch.
 	appsSvc.WithAgents(ws)
@@ -549,6 +551,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	// The approvals need the alerts: their Inbox item asks the person. They are the gate of the supervisor, and the listener asks them before an answer on the private network.
 	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup).WithMigrations(appRecords).WithAgents(ws)
 	appsSvc.WithApprovals(c.AppApprovals)
+	c.AppSchedules = apps.NewScheduleRunner(appsSvc, c.AppSupervisor, c.Alerts)
 	appSup.WithGate(c.AppApprovals)
 	c.Alerts.SetProposalContent(func(ctx context.Context, id string) (string, string, bool) {
 		p, err := c.Proposals.Get(ctx, id)
@@ -948,6 +951,7 @@ func (c *ControlPlane) Stop() {
 		cancel()
 	}
 	// The app address stopped before, so no request reaches a service of an app now.
+	c.AppSchedules.Close()
 	if c.AppSupervisor != nil {
 		c.AppSupervisor.StopAll()
 		ctx, cancel := context.WithTimeout(context.Background(), connectorStopWait)

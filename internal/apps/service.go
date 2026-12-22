@@ -50,6 +50,8 @@ type App struct {
 // Options holds the limits of the service. The zero value gives the defaults.
 type Options struct {
 	SyncTimeout time.Duration // the limit of one install; the default is 10 minutes
+	ToolTimeout time.Duration // the limit of one tool run inside the daemon; the default is 10 minutes
+	Schedules   appSchedules  // nil: the schedules of the apps do not run
 }
 
 // ListOpts filters List. An empty Workspace lists the apps of every workspace.
@@ -350,6 +352,7 @@ func (s *Service) Activate(ctx context.Context, st artifacts.AppStage, a artifac
 		installErr = s.place(ctx, st, a.ID, v.N)
 	}
 	s.recordInstall(ctx, a.ID, a.Name, v.N, v.Rev, installErr)
+	s.setSchedules(ctx, a.ID)
 	if !st.Rename {
 		s.approve(ctx, st, a, v)
 	}
@@ -384,6 +387,11 @@ func (s *Service) Removed(ctx context.Context, artifactID string) {
 	}
 	if s.records != nil {
 		s.records.Forget(artifactID)
+	}
+	if s.opts.Schedules != nil {
+		if err := s.opts.Schedules.DeleteArtifact(ctx, artifactID); err != nil {
+			s.log.WarnContext(ctx, "app schedules remove", "artifact_id", artifactID, "err", err)
+		}
 	}
 	if s.chats != nil {
 		if err := s.chats.Forget(ctx, artifactID); err != nil {
@@ -493,6 +501,7 @@ func (s *Service) Reconcile(ctx context.Context) error {
 			return err
 		}
 		s.repair(ctx, a)
+		s.setSchedules(ctx, a.ArtifactID)
 	}
 	return nil
 }
@@ -564,6 +573,7 @@ func (s *Service) Adopt(ctx context.Context, workspaceID string) error {
 			s.log.ErrorContext(ctx, "app data folder", "artifact_id", a.ArtifactID, "err", err)
 		}
 		s.repair(ctx, a)
+		s.setSchedules(ctx, a.ArtifactID)
 	}
 	return nil
 }

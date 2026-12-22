@@ -1873,3 +1873,43 @@ func TestServeAppBridgeChatPendingAccess(t *testing.T) {
 		t.Fatalf("a send while the approval waits: %d %v, want 409 pending_access", code, body)
 	}
 }
+
+// TestAppScheduleRunRoute proves the answers of a run of a schedule: 202, 404, and 409.
+func TestAppScheduleRunRoute(t *testing.T) {
+	r := startAppRig(t)
+	runner := apps.NewScheduleRunner(r.apps, r.sup, r.srv.Alerts())
+	t.Cleanup(runner.Close)
+	r.srv.BindAppSchedules(runner)
+	manifest := strings.Replace(appToolManifest, `"skill":"skill/"}`,
+		`"skill":"skill/","schedules":[{"name":"morning","when":"each day at 07:00","tool":"designs"}]}`, 1)
+	id := r.save(t, "designs", appWithFile(appToolFiles(), "trebi.json", manifest), nil)
+	run := func(name string) (int, map[string]any) {
+		t.Helper()
+		code, body, _ := doJSON(t, http.MethodPost, r.base+"/v1/apps/"+id+"/schedules/"+name+"/run", nil)
+		return code, body
+	}
+	if code, body := run("morning"); code != http.StatusAccepted || body["started"] != true {
+		t.Fatalf("the run: %d %v", code, body)
+	}
+	other := r.run(t, "beta", "agent", "other-agent")
+	if code, body, _ := doJSONHeaders(t, http.MethodPost, r.base+"/v1/apps/"+id+"/schedules/morning/run", nil, map[string]string{tools.HeaderRunToken: other}); code != http.StatusForbidden {
+		t.Fatalf("a run of another agent: %d %v", code, body)
+	}
+	if code, body := run("nope"); code != http.StatusNotFound || errCode(body) != "not_found" {
+		t.Fatalf("an unknown schedule: %d %v", code, body)
+	}
+	if list, ok := r.view(t, id)["schedules"].([]any); !ok || len(list) != 1 {
+		t.Fatalf("the schedules of the view: %v", list)
+	}
+	if _, err := r.st.DB().Exec(`UPDATE app_approvals SET state='pending', granted_json='{}'`); err != nil {
+		t.Fatal(err)
+	}
+	secret := strings.Replace(manifest, `"skill":"skill/",`, `"skill":"skill/","secrets":["APP_KEY"],`, 1)
+	r.save(t, "designs", appWithFile(appToolFiles(), "trebi.json", secret), nil)
+	if _, err := r.st.DB().Exec(`UPDATE app_approvals SET state='pending', granted_json='{}'`); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := run("morning"); code != http.StatusConflict || errCode(body) != "needs_approval" {
+		t.Fatalf("an app that waits: %d %v", code, body)
+	}
+}

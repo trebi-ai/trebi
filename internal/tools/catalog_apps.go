@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"strconv"
@@ -56,6 +57,7 @@ func appActions() map[string]Action {
 		"points_take":    act("POST /v1/apps/{id}/points", one, appControl(request.AppRef.PointTake)),
 		"points_restore": appPointRestoreAction(),
 		"rename":         appRenameAction(),
+		"schedule_run":   appScheduleRunAction(),
 		"agents_set":     appAgentsSetAction(),
 		"activity":       appActivityAction(),
 		"design_options": act("GET /v1/apps/design", Input{}, func(Input) (request.HTTPRequest, error) {
@@ -260,6 +262,24 @@ func appControl(build func(request.AppRef) request.HTTPRequest) func(Input) (req
 		}
 		return build(a), nil
 	}
+}
+
+// appScheduleRunAction runs one schedule of an app now.
+func appScheduleRunAction() Action {
+	return act("POST /v1/apps/{id}/schedules/{name}/run", Input{"app": "designs", "workspace": "ws1", "name": "morning"}, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		v, err := in.strs("name")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		if v[0] == "" {
+			return request.HTTPRequest{}, errors.New("name is required")
+		}
+		return a.ScheduleRun(v[0]), nil
+	})
 }
 
 // appListAction lists the apps of a workspace.

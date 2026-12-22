@@ -27,6 +27,9 @@ const (
 	ActivityRecord  ActivityKind = "app.record_written"
 
 	ActivityDataRestored ActivityKind = "app.data_restored"
+
+	ActivityScheduleRun     ActivityKind = "app.schedule_run"
+	ActivityScheduleSkipped ActivityKind = "app.schedule_skipped"
 )
 
 // Activity is one row of the activity of an app.

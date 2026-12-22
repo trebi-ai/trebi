@@ -324,6 +324,7 @@ type Caller struct {
 	RunID       string
 	JobID       string
 	WorkspaceID string
+	Schedule    string // the schedule of the app that Trebi runs
 }
 
 // ToolLaunch is what starts one tool of an app. The CLI of the run runs Argv with Env over its own env. Dir is the install folder of the version, the project of the tool. LaunchID names the end of the run.
@@ -463,6 +464,9 @@ func (s *Service) actor(ctx context.Context, a App, c Caller) (string, error) {
 	}
 	if c.Assistant {
 		return assistantActor, nil
+	}
+	if c.Schedule != "" {
+		return scheduleActor + c.Schedule, nil
 	}
 	agent, err := s.agentOf(ctx, c.JobID)
 	if err != nil {

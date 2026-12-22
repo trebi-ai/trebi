@@ -54,6 +54,7 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("POST /v1/apps/{id}/tools/{tool}/launch", s.handleAppToolLaunch)
 	mux.HandleFunc("POST /v1/apps/{id}/tools/{tool}/end", s.handleAppToolEnd)
 	mux.HandleFunc("PUT /v1/apps/{id}/agents", s.handleAppAgentsSet)
+	mux.HandleFunc("POST /v1/apps/{id}/schedules/{name}/run", s.handleAppScheduleRun)
 	mux.HandleFunc("GET /v1/apps/{id}/records", s.handleAppRecordTypes)
 	mux.HandleFunc("GET /v1/apps/{id}/records/{type}", s.handleAppRecordList)
 	mux.HandleFunc("POST /v1/apps/{id}/records/{type}", s.handleAppRecordAdd)
@@ -68,6 +69,9 @@ func (s *Server) BindAppRecords(r *apps.Records) { bind(&s.appRecords, r) }
 
 // BindAppApprovals swaps in the approvals of the apps, so that a person can allow or deny an app.
 func (s *Server) BindAppApprovals(a *apps.Approvals) { bind(&s.approvals, a) }
+
+// BindAppSchedules swaps in the runner of the schedules of the apps.
+func (s *Server) BindAppSchedules(r *apps.ScheduleRunner) { bind(&s.appSchedules, r) }
 
 // BindAppChats swaps in the chats of the apps.
 func (s *Server) BindAppChats(c *apps.Chats) { bind(&s.appChats, c) }
@@ -485,6 +489,27 @@ func (s *Server) handleAppToolEnd(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleAppScheduleRun runs one schedule of an app now. The reply leaves before the run ends.
+func (s *Server) handleAppScheduleRun(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	if s.appSchedules == nil {
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "The schedules of the apps do not run here.")
+		return
+	}
+	err := s.apps.MayUse(r.Context(), a.ID, appCaller(r))
+	if err == nil {
+		err = s.appSchedules.Run(r.Context(), a.ID, r.PathValue("name"))
+	}
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
 // handleAppAgentsSet replaces the agents that use an app beside its owner agent. The reply is the view of the app.
 func (s *Server) handleAppAgentsSet(w http.ResponseWriter, r *http.Request) {
 	if rejectAnyRunToken(w, r, "choose the agents of an app") {
@@ -793,6 +818,8 @@ func writeAppErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusUnprocessableEntity, "invalid", err.Error())
 	case errors.Is(err, apps.ErrNeedsApproval):
 		writeErr(w, http.StatusConflict, "needs_approval", err.Error())
+	case errors.Is(err, apps.ErrScheduleBusy):
+		writeErr(w, http.StatusConflict, "busy", err.Error())
 	case errors.Is(err, apps.ErrAppStopped):
 		writeErr(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, apps.ErrApprovalDenied), errors.Is(err, apps.ErrNotAllowed):

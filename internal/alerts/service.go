@@ -85,6 +85,8 @@ const (
 	// KindAppApproval is an app that waits for the user to allow what a
 	// version asks for: a service, the private network, a secret, or more.
 	KindAppApproval Kind = "app_approval"
+	// KindAppScheduleFailed is a schedule of an app that failed several times in a row.
+	KindAppScheduleFailed Kind = "app_schedule_failed"
 	// KindEmailHeld is a reply to an agent thread that waits for the user.
 	KindEmailHeld Kind = "email_held"
 	// KindSendHeld is a send to a person outside the contacts that waits for
@@ -1131,6 +1133,10 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindAppApproval: {
 			Kind: KindAppApproval, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
+		KindAppScheduleFailed: {
+			Kind: KindAppScheduleFailed, Severity: SeverityError, InboxKind: InboxFailure,
+			Cooldown: 24 * time.Hour, DismissCooldown: true,
+		},
 		KindEmailHeld: {
 			Kind: KindEmailHeld, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
@@ -1358,6 +1364,8 @@ func (o RaiseOpts) defaultTitle() string { //nolint:gocyclo,cyclop,funlen // one
 		return "An artifact wants to use a connection"
 	case KindAppApproval:
 		return "An app waits for you"
+	case KindAppScheduleFailed:
+		return "A schedule of an app fails"
 	case KindEmailHeld:
 		return "A reply waits for you"
 	case KindSendHeld:
@@ -1462,6 +1470,9 @@ func (o RaiseOpts) defaultActions(id string) []InboxAction {
 		return artifactAccessActions(strings.TrimSuffix(strings.TrimPrefix(o.Subject, "artifact/"), "/access"))
 	case KindAppApproval:
 		return AppApprovalActions(strings.TrimSuffix(strings.TrimPrefix(o.Subject, "app/"), "/approval"), false)
+	case KindAppScheduleFailed:
+		id, _, _ := strings.Cut(strings.TrimPrefix(o.Subject, "app/"), "/")
+		return []InboxAction{{Kind: ActionReview, Route: "/apps/" + url.PathEscape(id), Label: "Open the app"}}
 	case KindEmailHeld:
 		return emailHeldActions(strings.TrimPrefix(o.Subject, "email/held/"))
 	case KindSendHeld:

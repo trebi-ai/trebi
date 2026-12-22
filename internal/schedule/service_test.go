@@ -376,3 +376,50 @@ func TestSetDatasets(t *testing.T) {
 		t.Fatalf("rows after clear = %v", got)
 	}
 }
+
+func TestSetAppSchedulesKeepsDue(t *testing.T) {
+	t.Parallel()
+	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	svc := schedule.New(st)
+	ctx := context.Background()
+	set := func(specs ...schedule.AppSchedule) map[string]schedule.Row {
+		t.Helper()
+		if err := svc.SetAppSchedules(ctx, "ws1", "art_1", specs); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := svc.AppScheduleRows(ctx, "art_1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]schedule.Row{}
+		for _, r := range rows {
+			out[r.AppSchedule] = r
+		}
+		return out
+	}
+	a := schedule.AppSchedule{Name: "a", Spec: "@every 1h"}
+	b := schedule.AppSchedule{Name: "b", Spec: "0 7 * * *"}
+	set(a, b)
+	if _, err := st.DB().Exec(`UPDATE schedules SET next_due_at='2030-01-01T00:00:00Z'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetDatasets(ctx, "ws1", "art_1", map[string]string{"d": "@every 1h"}); err != nil {
+		t.Fatal(err)
+	}
+	// b keeps its due time at a new index, and a goes.
+	if got := set(b); len(got) != 1 || got["b"].NextDueAt != "2030-01-01T00:00:00Z" {
+		t.Fatalf("rows = %+v", got)
+	}
+	// A dataset save keeps the app rows.
+	if err := svc.SetDatasets(ctx, "ws1", "art_1", nil); err != nil {
+		t.Fatal(err)
+	}
+	b.Spec = "0 8 * * *"
+	if got := set(b); len(got) != 1 || got["b"].NextDueAt == "2030-01-01T00:00:00Z" || scheduleCount(t, st) != 1 {
+		t.Fatalf("rows after the change = %+v", got)
+	}
+}

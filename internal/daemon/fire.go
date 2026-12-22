@@ -501,6 +501,10 @@ func (c *ControlPlane) evalWhenGate(ctx context.Context, j *job.Job, r schedule.
 // delivery. A deleted artifact drops its rows.
 func (c *ControlPlane) fireArtifact(ctx context.Context, r schedule.Row) {
 	defer c.markFired(ctx, r)
+	if r.AppSchedule != "" {
+		c.AppSchedules.Fire(ctx, r.ArtifactID, r.AppSchedule)
+		return
+	}
 	a, err := c.Artifacts.Get(ctx, r.ArtifactID)
 	if errors.Is(err, artifacts.ErrNotFound) {
 		if err := c.Schedule.DeleteArtifact(ctx, r.ArtifactID); err != nil {

@@ -217,6 +217,10 @@ Each argument after the tool goes to the tool as it is, `--json` included. Thus 
 
 The owner agent of the app can run its tools in a run, and an agent that a person added can too. For another agent, the command answers `not_allowed`: ask the user to add the agent to the app, under **Agents that use it**. `needs_approval` means that the app waits for the user in the Inbox: the command does not run the tool until the user allows the app.
 
+## Schedules
+
+An app can have `schedules` in its description. At each time, Trebi runs a tool of the app or calls its service, so the service sleeps between calls. A schedule changes only with a new version of the app. `trebi app show <app>` lists each schedule with its next time and its last result. `trebi app schedule run <app> <name>` (MCP `app` action `schedule_run`) runs one now. Three failures in a row make one item in the Inbox.
+
 ## Get a copy of an app to change it
 
 ```bash
