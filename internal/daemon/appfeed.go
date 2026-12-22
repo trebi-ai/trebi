@@ -122,7 +122,7 @@ func (c *ControlPlane) emitChanges(ctx context.Context, a apps.App, changes []ap
 		}
 		payload := map[string]any{"workspace_id": a.Workspace, "app": a.Name, "type": ch.Type, "action": action, "record_id": ch.RecordID, "record": record}
 		if _, err := c.Connectors.InjectNative(ctx, connectors.NativeApp, payload, connectors.NativeMeta{
-			SourceID: fmt.Sprintf("%s:%d", a.ArtifactID, ch.Seq), Type: a.Name + "." + ch.Type + "." + action, Subject: title, Room: a.Name}); err != nil {
+			SourceID: fmt.Sprintf("%s:%d:%d", a.ArtifactID, ch.Seq, ch.At.UnixMilli()), Type: a.Name + "." + ch.Type + "." + action, Subject: title, Room: a.Name}); err != nil {
 			return done, fmt.Errorf("event of %s: %w", a.Name, err)
 		}
 		done = ch.Seq

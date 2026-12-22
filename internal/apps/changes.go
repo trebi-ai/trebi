@@ -138,6 +138,13 @@ func (f *ChangeFeed) Move(ctx context.Context, artifactID, consumer string, seq 
 	return err
 }
 
+// Trim drops the cursors prefix0, prefix1, and so on, from the number n.
+func (f *ChangeFeed) Trim(ctx context.Context, artifactID, prefix string, n int) error {
+	_, err := f.apps.st.DB().ExecContext(ctx, `DELETE FROM app_feed_cursors WHERE artifact_id=? AND consumer LIKE ? AND CAST(substr(consumer, ?) AS INTEGER) >= ?`,
+		artifactID, prefix+"%", len(prefix)+1, n)
+	return err
+}
+
 // open gives the handle of the records of an app and the head of its feed. The handle is nil when there is no feed.
 func (f *ChangeFeed) open(ctx context.Context, a App) (*sql.DB, int64, error) {
 	path := a.Manifest.recordsPath(a.ArtifactID)

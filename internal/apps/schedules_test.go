@@ -74,6 +74,32 @@ func TestManifestSchedules(t *testing.T) {
 	}
 }
 
+func TestManifestOn(t *testing.T) {
+	t.Parallel()
+	on := func(event, key, value string) []any {
+		return []any{map[string]any{"events": []any{event}, key: value}}
+	}
+	both := on("run.failed", "call", "/api/x")
+	both[0].(map[string]any)["tool"] = "x"
+	for _, c := range []struct {
+		name  string
+		list  []any
+		field string
+	}{
+		{"records and runs", []any{map[string]any{"events": []any{"app.car-care.service.*", "app.*.*.removed", "run.failed"}, "call": "/api/x"}}, ""},
+		{"a bad pattern", on("app.car-care.*", "call", "/api/x"), "manifest.on[0].events"},
+		{"inbox.created", on("inbox.created", "call", "/api/x"), "manifest.on[0].events"},
+		{"both tool and call", both, "manifest.on[0].tool"},
+		{"a call outside the routes", on("run.failed", "call", "/admin"), "manifest.on[0].call"},
+		{"11 entries", slices.Repeat(on("run.failed", "call", "/api/x"), 11), "manifest.on"},
+	} {
+		_, errs := ParseManifest([]byte(withManifest(t, shopManifest, func(m map[string]any) { m["on"] = c.list })))
+		if (c.field == "" && len(errs) != 0) || (c.field != "" && (len(errs) != 1 || errs[0].Field != c.field)) {
+			t.Errorf("%s: %+v, want %q", c.name, errs, c.field)
+		}
+	}
+}
+
 // addrBackend is a service that always runs at addr.
 type addrBackend struct {
 	addr     string
@@ -243,11 +269,28 @@ func TestScheduleTool(t *testing.T) {
 	}
 }
 
+// TestDeliverEventsTool proves that a tool reads the events on its input.
+func TestDeliverEventsTool(t *testing.T) {
+	s := newAppServices(t, true, Options{})
+	got := filepath.Join(t.TempDir(), "in")
+	id := toolApp(t, s, "cat > "+got+"\n")
+	a, err := s.apps.Get(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.apps.DeliverEvents(context.Background(), nil, a, OnSpec{Tool: "designs"}, []EventFrame{{Seq: 7, Topic: "run.failed"}}); err != nil {
+		t.Fatal(err)
+	}
+	if in, err := os.ReadFile(got); err != nil || !strings.Contains(string(in), `{"events":[{"seq":7,"topic":"run.failed"`) {
+		t.Fatalf("input %s %v", in, err)
+	}
+}
+
 func TestRunToolTimeout(t *testing.T) {
 	s := newAppServices(t, true, Options{ToolTimeout: waittest.D(300 * time.Millisecond)})
 	id := toolApp(t, s, "sleep 60 &\nwait\n")
 	start := time.Now()
-	res, err := s.apps.RunTool(context.Background(), id, "designs", Caller{Schedule: "morning"})
+	res, err := s.apps.RunTool(context.Background(), id, "designs", Caller{Schedule: "morning"}, nil)
 	// A child that lives on holds the output open, so a fast end proves that the group stopped.
 	if !errors.Is(err, ErrToolTimeout) || res.ExitCode != -1 || time.Since(start) > waittest.D(10*time.Second) {
 		t.Fatalf("RunTool: %+v %v after %s", res, err, time.Since(start))

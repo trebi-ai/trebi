@@ -2,6 +2,7 @@ package daemon_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"testing"
@@ -47,7 +48,7 @@ func TestAppFeed(t *testing.T) {
 	const (
 		frames = `SELECT COUNT(*) FROM event_log WHERE topic IN ('app.record_created','app.record_changed')`
 		events = `SELECT COUNT(*) FROM events WHERE connector='app' AND event_type='car-care.service.created'`
-		cursor = `SELECT COALESCE(MAX(change_seq), 0) FROM app_feed_cursors`
+		cursor = `SELECT COALESCE(MAX(change_seq), 0) FROM app_feed_cursors WHERE consumer='emit'`
 	)
 	pass := func(wantFrames, wantEvents, wantCursor int) {
 		t.Helper()
@@ -69,6 +70,20 @@ func TestAppFeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	pass(1, 1, 2)
+
+	// A data restore gives the change numbers again. Such a change is a new event.
+	db, err := sql.Open("sqlite", filepath.Join(home.AppDataDir(id), "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE _trebi_changes SET at='2030-01-01T00:00:00.000Z' WHERE seq=1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().Exec(`UPDATE app_feed_cursors SET change_seq=0 WHERE consumer='emit'`); err != nil {
+		t.Fatal(err)
+	}
+	pass(2, 2, 2)
 
 	// An event that does not store keeps the cursor before its change.
 	if _, err := st.DB().Exec(`CREATE TRIGGER no_events BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'no events'); END`); err != nil {
