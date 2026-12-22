@@ -39,14 +39,18 @@ type scaffoldProject struct {
 	} `toml:"dependency-groups"`
 	Tool struct {
 		UV struct {
+			Sources map[string]struct {
+				Path string `toml:"path"`
+			} `toml:"sources"`
 			BuildBackend struct {
 				ModuleName string `toml:"module-name"`
 			} `toml:"build-backend"`
 		} `toml:"uv"`
 		Ruff struct {
-			LineLength int `toml:"line-length"`
-			Src        []string
-			Lint       struct {
+			LineLength    int      `toml:"line-length"`
+			ExtendExclude []string `toml:"extend-exclude"`
+			Src           []string
+			Lint          struct {
 				Select []string `toml:"select"`
 			} `toml:"lint"`
 		} `toml:"ruff"`
@@ -69,8 +73,8 @@ type scaffoldProject struct {
 	} `toml:"tool"`
 }
 
-// TestScaffoldWrite proves the files of a new app, with a tool and with a service: the list, the manifest, the settings of pyproject.toml, and the call of uv.
-func TestScaffoldWrite(t *testing.T) {
+// TestScaffoldUVUsesPackage proves the files of a new uv app, with a tool and with a service: the list, the manifest, the settings of pyproject.toml, the runtime package, and the call of uv.
+func TestScaffoldUVUsesPackage(t *testing.T) {
 	for _, service := range []bool{false, true} {
 		t.Run(map[bool]string{false: "tool", true: "service"}[service], func(t *testing.T) {
 			o := scaffoldOpts(service)
@@ -82,7 +86,9 @@ func TestScaffoldWrite(t *testing.T) {
 			if !slices.Equal(paths, want) {
 				t.Fatalf("the paths of the scaffold:\n got %v\nwant %v", paths, want)
 			}
-			if got := filesUnder(t, dir); !slices.Equal(got, slices.Insert(slices.Clone(want), len(want)-2, "uv.lock")) {
+			locked := append(slices.Clone(want), "uv.lock")
+			slices.Sort(locked)
+			if got := filesUnder(t, dir); !slices.Equal(got, locked) {
 				t.Fatalf("the folder:\n got %v", got)
 			}
 			calls := f.calls(t)
@@ -96,7 +102,7 @@ func TestScaffoldWrite(t *testing.T) {
 			}
 			for _, p := range paths {
 				body := fileOf(t, filepath.Join(dir, filepath.FromSlash(p)))
-				if !strings.HasSuffix(body, "\n") || strings.Contains(body, "{{") {
+				if (body != "" && !strings.HasSuffix(body, "\n")) || strings.Contains(body, "{{") {
 					t.Errorf("%s: the file does not end with a new line, or holds a template action that stayed", p)
 				}
 			}
@@ -122,6 +128,10 @@ func TestScaffoldWrite(t *testing.T) {
 				t.Fatalf("the check of the bundle: %v", errs)
 			}
 
+			if lines := runtimePackageLines(os.DirFS(dir), "designs", m); len(lines) != 0 || PackageVersion(os.DirFS(dir), RuntimeUV) == "" {
+				t.Fatalf("the runtime package: %v", lines)
+			}
+
 			// pyproject.toml holds the settings of the gate: the lock of uv, ruff, ty, and the dev tools.
 			var p scaffoldProject
 			if meta, err := toml.DecodeFile(filepath.Join(dir, "pyproject.toml"), &p); err != nil {
@@ -129,7 +139,7 @@ func TestScaffoldWrite(t *testing.T) {
 			} else if undecoded := meta.Undecoded(); len(undecoded) > 0 {
 				t.Fatalf("pyproject.toml has keys that the test does not read: %v", undecoded)
 			}
-			deps, dev, scripts := []string{"typer>=0.12"}, []string{"pytest", "ruff", "ty"}, map[string]string{"designs": "designs.cli:main"}
+			deps, dev, scripts := []string{"trebi-app", "typer>=0.12"}, []string{"pytest", "ruff", "ty"}, map[string]string{"designs": "designs.cli:main"}
 			if service {
 				deps, dev = append(deps, "fastapi>=0.115", "uvicorn>=0.30", "websockets>=15"), append([]string{"httpx2"}, dev...)
 				scripts["designs-serve"] = "designs.server:main"
@@ -139,7 +149,8 @@ func TestScaffoldWrite(t *testing.T) {
 				!slices.Equal(p.Project.Dependencies, deps) || !slices.Equal(p.DependencyGroups.Dev, dev) {
 				t.Fatalf("the project: %+v", p.Project)
 			}
-			if !slices.Equal(p.BuildSystem.Requires, []string{"uv_build>=0.8,<0.10"}) || p.BuildSystem.Backend != "uv_build" || p.Tool.UV.BuildBackend.ModuleName != "designs" {
+			if !slices.Equal(p.BuildSystem.Requires, []string{"uv_build>=0.8,<0.10"}) || p.BuildSystem.Backend != "uv_build" || p.Tool.UV.BuildBackend.ModuleName != "designs" ||
+				p.Tool.UV.Sources["trebi-app"].Path != "trebi-app" || !slices.Equal(p.Tool.Ruff.ExtendExclude, []string{"trebi-app"}) {
 				t.Fatalf("the build system: %+v", p.BuildSystem)
 			}
 			for k, want := range scripts {
@@ -190,7 +201,7 @@ func TestScaffoldWrite(t *testing.T) {
 // TestScaffoldWriteNames proves the scaffold on a name with hyphens, and on a title and a description with characters that JSON, TOML, YAML, and HTML must escape.
 func TestScaffoldWriteNames(t *testing.T) {
 	t.Run("a name with hyphens", func(t *testing.T) {
-		o := ScaffoldOpts{Name: "my-shop", Title: "My Shop", Description: "Keep a list", Service: true}
+		o := ScaffoldOpts{Name: "my-shop", Title: "My Shop", Description: "Keep a list", Service: true, Runtime: RuntimeUV}
 		dir, paths := scaffoldDir(t, scaffoldUV(newFakeUV(t)), o)
 		for _, p := range []string{"src/my_shop/cli.py", "src/my_shop/server.py", "tests/test_server.py"} {
 			if !slices.Contains(paths, p) {
@@ -208,7 +219,7 @@ func TestScaffoldWriteNames(t *testing.T) {
 		if !maps.Equal(p.Project.Scripts, want) || p.Tool.UV.BuildBackend.ModuleName != "my_shop" {
 			t.Fatalf("the scripts %v and the module %q, want %v and my_shop", p.Project.Scripts, p.Tool.UV.BuildBackend.ModuleName, want)
 		}
-		if cli := fileOf(t, filepath.Join(dir, "src", "my_shop", "cli.py")); !strings.Contains(cli, "from my_shop.database import Database, Migrator") {
+		if cli := fileOf(t, filepath.Join(dir, "src", "my_shop", "cli.py")); !strings.Contains(cli, "from my_shop.items import MIGRATIONS, ItemStore") {
 			t.Errorf("cli.py does not import the package:\n%s", cli)
 		}
 		m := scaffoldManifest(t, dir)
@@ -221,7 +232,7 @@ func TestScaffoldWriteNames(t *testing.T) {
 	})
 
 	t.Run("a title and a description with characters to escape", func(t *testing.T) {
-		o := ScaffoldOpts{Name: "designs", Title: `The "Chair" <shop> & more`, Description: "Two lines:\nthe second \"line\"\tends here.\x7f"}
+		o := ScaffoldOpts{Name: "designs", Title: `The "Chair" <shop> & more`, Description: "Two lines:\nthe second \"line\"\tends here.\x7f", Runtime: RuntimeUV}
 		dir, _ := scaffoldDir(t, scaffoldUV(newFakeUV(t)), o)
 		m := scaffoldManifest(t, dir)
 		if m.Title != o.Title || m.Description != o.Description {
@@ -302,7 +313,7 @@ func TestScaffoldRefuses(t *testing.T) {
 		for _, name := range []string{"3d", "Shop", "my_shop", "-shop", "", "a.b", strings.Repeat("a", 64)} {
 			o := scaffoldOpts(false)
 			o.Name = name
-			_, err := NewScaffold(nil).Write(ctx, filepath.Join(t.TempDir(), "app"), o)
+			_, err := NewScaffold(Toolchains{}).Write(ctx, filepath.Join(t.TempDir(), "app"), o)
 			var inv *artifacts.InvalidError
 			if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "name" {
 				t.Errorf("%q: %v, want one failure on the field name", name, err)
@@ -325,7 +336,7 @@ func TestScaffoldRefuses(t *testing.T) {
 		}
 		// A soft word of Python is a good name, and so is a word inside a longer name.
 		for _, name := range []string{"match", "case", "type", "klass", "imports", "pass-word", "python", "not-a-package", "raise-children"} {
-			if o := (ScaffoldOpts{Name: name, Title: name}); o.Check() != nil {
+			if o := (ScaffoldOpts{Name: name, Title: name, Runtime: RuntimeUV}); o.Check() != nil {
 				t.Errorf("%q: %v, want no failure", name, o.Check())
 			}
 		}
@@ -335,7 +346,7 @@ func TestScaffoldRefuses(t *testing.T) {
 		for _, title := range []string{"", "   ", strings.Repeat("é", maxTitleRunes+1)} {
 			o := scaffoldOpts(false)
 			o.Title = title
-			_, err := NewScaffold(nil).Write(ctx, filepath.Join(t.TempDir(), "app"), o)
+			_, err := NewScaffold(Toolchains{}).Write(ctx, filepath.Join(t.TempDir(), "app"), o)
 			var inv *artifacts.InvalidError
 			if !errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != "title" {
 				t.Errorf("%q: %v, want one failure on the field title", title, err)
@@ -357,7 +368,7 @@ func TestScaffoldRefuses(t *testing.T) {
 		if err := os.WriteFile(keep, []byte("keep me\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := NewScaffold(scaffoldUV(f)).Write(ctx, dir, scaffoldOpts(false)); !errors.Is(err, ErrDirNotEmpty) {
+		if _, err := NewScaffold(Toolchains{UV: scaffoldUV(f)}).Write(ctx, dir, scaffoldOpts(false)); !errors.Is(err, ErrDirNotEmpty) {
 			t.Fatalf("a folder with a file: %v, want ErrDirNotEmpty", err)
 		}
 		if got := folderNames(t, dir); !slices.Equal(got, []string{"note.txt"}) {
@@ -371,7 +382,7 @@ func TestScaffoldRefuses(t *testing.T) {
 		if err := os.WriteFile(file, nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := NewScaffold(nil).Write(ctx, file, scaffoldOpts(false)); err == nil {
+		if _, err := NewScaffold(Toolchains{}).Write(ctx, file, scaffoldOpts(false)); err == nil {
 			t.Fatal("a file in place of the folder gave no error")
 		}
 	})
@@ -379,7 +390,7 @@ func TestScaffoldRefuses(t *testing.T) {
 	t.Run("no uv on the machine", func(t *testing.T) {
 		for _, uv := range []*UV{nil, NewUV("", "", "")} {
 			dir := filepath.Join(t.TempDir(), "designs")
-			if _, err := NewScaffold(uv).Write(ctx, dir, scaffoldOpts(true)); !errors.Is(err, artifacts.ErrNoUV) {
+			if _, err := NewScaffold(Toolchains{UV: uv}).Write(ctx, dir, scaffoldOpts(true)); !errors.Is(err, artifacts.ErrNoUV) {
 				t.Errorf("a machine with no uv: %v, want ErrNoUV", err)
 			}
 			if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
@@ -392,7 +403,7 @@ func TestScaffoldRefuses(t *testing.T) {
 		f := newFakeUV(t)
 		f.exit("1")
 		dir := filepath.Join(t.TempDir(), "designs")
-		paths, err := NewScaffold(scaffoldUV(f)).Write(ctx, dir, scaffoldOpts(true))
+		paths, err := NewScaffold(Toolchains{UV: scaffoldUV(f)}).Write(ctx, dir, scaffoldOpts(true))
 		want := "uv lock in " + dir + ": exit status 1\nfake uv: the install failed on purpose\n" +
 			"The files of the app are in " + dir + ". Run `uv lock` in " + dir + " when uv works"
 		if err == nil || err.Error() != want {
@@ -412,7 +423,7 @@ func TestScaffoldRefuses(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() { // ends when the scaffold returns; the test reads done
-			_, err := NewScaffold(scaffoldUV(f)).Write(ctx, dir, scaffoldOpts(false))
+			_, err := NewScaffold(Toolchains{UV: scaffoldUV(f)}).Write(ctx, dir, scaffoldOpts(false))
 			done <- err
 		}()
 		waittest.Until(t, "the call of uv lock", func() bool { return len(f.calls(t)) == 1 })
@@ -424,33 +435,152 @@ func TestScaffoldRefuses(t *testing.T) {
 	})
 }
 
-// scaffoldOpts is the app designs of the tests of the scaffold. With service, the app has a service.
-func scaffoldOpts(service bool) ScaffoldOpts {
-	return ScaffoldOpts{Name: "designs", Title: "Designs", Description: "Keep the designs of the furniture", Service: service}
+// TestScaffoldDenoFiles proves the files of a new Deno app, with a tool and with a service.
+func TestScaffoldDenoFiles(t *testing.T) {
+	for _, service := range []bool{false, true} {
+		t.Run(map[bool]string{false: "tool", true: "service"}[service], func(t *testing.T) {
+			want := []string{
+				"deno.json", "deno.lock", "migrations/001_init.sql", "skill/SKILL.md", "src/cli.ts", "src/items.ts",
+				"tests/cli_test.ts", "tests/fixture.ts", "tests/items_test.ts",
+				"trebi-app/database.ts", "trebi-app/deno.json", "trebi-app/logs.ts", "trebi-app/mod.ts",
+				"trebi-app/server.ts", "trebi-app/settings.ts",
+				"trebi.json", "web/icon.svg", "web/index.html",
+			}
+			if service {
+				want = append(want, "src/api.ts", "src/server.ts", "tests/api_test.ts", "web/deno.json", "web/src/main.ts")
+				slices.Sort(want)
+			}
+			_, _, paths := denoScaffold(t, service)
+			if !slices.Equal(paths, want) {
+				t.Fatalf("the paths of the scaffold:\n got %v\nwant %v", paths, want)
+			}
+		})
+	}
 }
 
-// scaffoldFiles is the list of the paths of the files that the scaffold writes for the app designs, in order.
+// TestScaffoldDenoManifest proves that the bundle of a new Deno app passes the rules of a save.
+func TestScaffoldDenoManifest(t *testing.T) {
+	for _, service := range []bool{false, true} {
+		t.Run(map[bool]string{false: "tool", true: "service"}[service], func(t *testing.T) {
+			dir, _, _ := denoScaffold(t, service)
+			m := scaffoldManifest(t, dir)
+			if m.Runtime.Deno == nil || len(m.Tools) != 1 || m.Tools[0].Script != "src/cli.ts" || (m.Service != nil) != service ||
+				(service && m.Service.Script != "src/server.ts") {
+				t.Fatalf("the app description: %+v", m)
+			}
+			if errs := m.CheckBundle(os.DirFS(dir)); len(errs) > 0 {
+				t.Fatalf("the check of the bundle: %v", errs)
+			}
+			if lines := m.denoBundleLines(os.DirFS(dir)); len(lines) > 0 {
+				t.Fatalf("the Deno rules: %v", lines)
+			}
+			if r := NewChecker(Toolchains{}, nil, CheckOptions{}).bundleStep(os.DirFS(dir), "designs", m); r.Status != CheckPass || r.Output != "" {
+				t.Fatalf("the bundle step: %+v", r)
+			}
+		})
+	}
+}
+
+// TestScaffoldDenoLockCommands proves that Deno formats the files and installs the packages, then builds the page of a service.
+func TestScaffoldDenoLockCommands(t *testing.T) {
+	for _, service := range []bool{false, true} {
+		t.Run(map[bool]string{false: "tool", true: "service"}[service], func(t *testing.T) {
+			dir, f, _ := denoScaffold(t, service)
+			var got []string
+			for _, args := range f.all(t) {
+				verb, _, _ := strings.Cut(args, " ")
+				got = append(got, verb)
+			}
+			want := []string{"bundle", "fmt", "install"} // the first bundle warms Deno
+			if service {
+				want = append(want, "bundle")
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("the calls of Deno: %v", f.all(t))
+			}
+			if call := f.calls(t, "install")[0]; call.dir != realPath(t, dir) || strings.Contains(call.args, "--frozen") {
+				t.Fatalf("deno install: %+v", call)
+			}
+			if service && fileOf(t, filepath.Join(dir, "web", "app.js")) != "built\n" {
+				t.Fatal("the scaffold did not build the page")
+			}
+		})
+	}
+}
+
+// TestScaffoldNoDenoWritesNothing proves that a machine with no Deno gets no file.
+func TestScaffoldNoDenoWritesNothing(t *testing.T) {
+	gone := &fakeDeno{}
+	gone.gone.Store(true)
+	for _, tc := range []Toolchains{{}, {Deno: NewDeno(gone, t.TempDir())}} {
+		dir := t.TempDir()
+		o := scaffoldOpts(true)
+		o.Runtime = ""
+		if _, err := NewScaffold(tc).Write(t.Context(), dir, o); !errors.Is(err, artifacts.ErrNoDeno) {
+			t.Errorf("a machine with no Deno: %v, want ErrNoDeno", err)
+		}
+		if got := folderNames(t, dir); len(got) != 0 {
+			t.Errorf("the folder holds %v", got)
+		}
+	}
+}
+
+// TestScaffoldRuntimeCheck proves the runtimes that the scaffold admits, and that a word of Python is a bad name for uv only.
+func TestScaffoldRuntimeCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		runtime RuntimeKind
+		field   string
+	}{
+		{"shop", "", ""},
+		{"shop", "go", "runtime"},
+		{"class", "", ""},
+		{"class", RuntimeDeno, ""},
+		{"class", RuntimeUV, "name"},
+		{"trebi-app", RuntimeDeno, ""},
+		{"trebi-app", RuntimeUV, "name"},
+	} {
+		err := ScaffoldOpts{Name: tc.name, Title: "Shop", Runtime: tc.runtime}.Check()
+		var inv *artifacts.InvalidError
+		if tc.field == "" && err != nil || tc.field != "" && (!errors.As(err, &inv) || len(inv.Fields) != 1 || inv.Fields[0].Field != tc.field) {
+			t.Errorf("%s on %q: %v, want a failure on %q", tc.name, tc.runtime, err, tc.field)
+		}
+	}
+}
+
+// denoScaffold writes the Deno app designs with a fake Deno. It gives the folder, the fake, and the paths of the files.
+func denoScaffold(t *testing.T, service bool) (string, *fakeDeno, []string) {
+	t.Helper()
+	f := newFakeDeno(t)
+	o := scaffoldOpts(service)
+	o.Runtime = ""
+	dir := filepath.Join(t.TempDir(), o.Name)
+	paths, err := NewScaffold(Toolchains{Deno: NewDeno(f, t.TempDir())}).Write(t.Context(), dir, o)
+	if err != nil {
+		t.Fatalf("the scaffold: %v", err)
+	}
+	return dir, f, paths
+}
+
+// scaffoldOpts is the app designs of the tests of the scaffold. With service, the app has a service.
+func scaffoldOpts(service bool) ScaffoldOpts {
+	return ScaffoldOpts{Name: "designs", Title: "Designs", Description: "Keep the designs of the furniture", Service: service, Runtime: RuntimeUV}
+}
+
+// scaffoldFiles is the list of the paths of the files that the scaffold writes for the uv app designs, in order.
 func scaffoldFiles(service bool) []string {
 	files := []string{
-		".python-version",
-		"migrations/001_init.sql",
-		"pyproject.toml",
-		"skill/SKILL.md",
-		"src/designs/__init__.py",
-		"src/designs/cli.py",
-		"src/designs/database.py",
-		"src/designs/items.py",
-		"src/designs/settings.py",
-		"tests/conftest.py",
-		"tests/test_cli.py",
-		"tests/test_items.py",
-		"trebi.json",
-		"web/icon.svg",
-		"web/index.html",
+		".python-version", "migrations/001_init.sql", "pyproject.toml", "skill/SKILL.md",
+		"src/designs/__init__.py", "src/designs/cli.py", "src/designs/items.py",
+		"tests/conftest.py", "tests/test_cli.py", "tests/test_items.py",
+		"trebi-app/pyproject.toml", "trebi-app/src/trebi_app/__init__.py", "trebi-app/src/trebi_app/activity.py",
+		"trebi-app/src/trebi_app/database.py", "trebi-app/src/trebi_app/logs.py", "trebi-app/src/trebi_app/py.typed",
+		"trebi-app/src/trebi_app/settings.py",
+		"trebi.json", "web/icon.svg", "web/index.html",
 	}
 	if service {
-		files = slices.Insert(files, 8, "src/designs/logs.py", "src/designs/server.py") // before settings.py
-		files = slices.Insert(files, 14, "tests/test_server.py")                        // after test_items.py
+		files = append(files, "src/designs/server.py", "tests/test_server.py")
+		slices.Sort(files)
 	}
 	return files
 }
@@ -459,7 +589,7 @@ func scaffoldFiles(service bool) []string {
 func scaffoldDir(t *testing.T, uv *UV, o ScaffoldOpts) (string, []string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), o.Name)
-	paths, err := NewScaffold(uv).Write(context.Background(), dir, o)
+	paths, err := NewScaffold(Toolchains{UV: uv}).Write(context.Background(), dir, o)
 	if err != nil {
 		t.Fatalf("the scaffold: %v", err)
 	}

@@ -1,18 +1,16 @@
 """The service of the app: the health path, and the API of the items."""
 
-import json
 import os
+import sys
 from dataclasses import dataclass
 
 import uvicorn
 from fastapi import FastAPI
 from fastapi.routing import APIRouter
 from starlette.status import HTTP_201_CREATED
+from trebi_app import Activity, Database, LogSetup, Migrator, Settings
 
-from {{.Package}}.database import Database, Migrator
-from {{.Package}}.items import Item, ItemStore
-from {{.Package}}.logs import LogSetup
-from {{.Package}}.settings import Settings
+from {{.Package}}.items import MIGRATIONS, Item, ItemStore
 
 
 @dataclass(frozen=True)
@@ -44,7 +42,7 @@ def build_api(store: ItemStore, settings: Settings) -> FastAPI:
     async def add_item(item: ItemIn) -> Item:
         """Add one item, then write one line for the activity of the app."""
         added = store.add(item.title)
-        print(json.dumps({"activity": f"Added {added.title}"[:200]}), flush=True)
+        Activity(sys.stdout).note(f"Added {added.title}")
         return added
 
     api = FastAPI()
@@ -60,7 +58,7 @@ def main() -> None:
     settings = Settings.from_env(os.environ)
     LogSetup().install()
     conn = Database(settings.db_path).connect()
-    Migrator(conn, settings.migrations_dir).apply()
+    Migrator(conn, MIGRATIONS).apply()
     uvicorn.run(
         build_api(ItemStore(conn), settings),
         host="127.0.0.1",

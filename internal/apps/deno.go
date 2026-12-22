@@ -154,6 +154,18 @@ func (d *Deno) Relock(ctx context.Context, dir string, m Manifest) ([]byte, erro
 	return d.install(ctx, dir, m)
 }
 
+// Format formats the files of the app in dir. It returns the output and the
+// errors as Install does.
+func (d *Deno) Format(ctx context.Context, dir string) ([]byte, error) {
+	return d.run(ctx, dir, "fmt")
+}
+
+// BuildPage writes the built page of the app in dir. It returns the output and
+// the errors as Install does.
+func (d *Deno) BuildPage(ctx context.Context, dir string) ([]byte, error) {
+	return d.run(ctx, dir, append(denoBundleArgs(), "-o", denoBundle, denoPage)...)
+}
+
 // CheckPlan is the plan of a check of a Deno app.
 func (d *Deno) CheckPlan(fsys fs.FS, dir string, m Manifest) []checkCommand {
 	lock := "--lock=" + denoLock
@@ -211,6 +223,10 @@ func (d *Deno) Label(Manifest) string { return "deno " + DenoVersion }
 func (d *Deno) install(ctx context.Context, dir string, m Manifest, flags ...string) ([]byte, error) {
 	// The entry points are necessary: without them, Deno downloads nothing and exits 0.
 	args := denoInstallArgs(filepath.Join(dir, denoConfig), filepath.Join(dir, denoLock), denoEntrypoints(os.DirFS(dir), m), flags...)
+	return d.run(ctx, dir, args...)
+}
+
+func (d *Deno) run(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	c, err := d.Command(dir, protocol.BaseEnv(os.Environ()), args...)
 	if err != nil {
 		return nil, err

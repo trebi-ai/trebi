@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -109,6 +110,60 @@ func TestLiveDenoSandbox(t *testing.T) {
 	var open []string
 	if err := json.Unmarshal(body, &open); err != nil || len(open) != 0 {
 		t.Fatalf("open ways %v: %s", err, body)
+	}
+}
+
+// TestLiveDenoScaffoldPassesCheck proves that a new Deno app passes the check as it is, with and without a service, and that its tool runs in the sandbox. Set TREBI_TEST_DENO to the Deno of DenoVersion.
+func TestLiveDenoScaffoldPassesCheck(t *testing.T) {
+	bin := os.Getenv("TREBI_TEST_DENO")
+	if bin == "" {
+		t.Skip("TREBI_TEST_DENO is not set")
+	}
+	tc := Toolchains{Deno: NewDeno(realDeno(bin), home.DenoDir())}
+	c := NewChecker(tc, NewSupervisor(nil, nil, tc, nil, nil, SupervisorOptions{}), CheckOptions{})
+	// Long texts and marks: no template can leave a file that the format step changes.
+	long := `The "Chair" <shop> & more, with a *long* description that goes on and on past the width of one line, _twice_ as long as that.`
+	for _, service := range []bool{false, true} {
+		t.Run(strconv.FormatBool(service), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "designs")
+			o := ScaffoldOpts{Name: "designs", Title: `The "Designs" & <more>`, Description: long, Service: service}
+			if _, err := NewScaffold(tc).Write(t.Context(), dir, o); err != nil {
+				t.Fatalf("the scaffold with the real Deno: %v", err)
+			}
+			m := mustManifest(t, fileOf(t, filepath.Join(dir, "trebi.json")))
+			// A save also needs the lock file.
+			if errs := m.CheckBundle(os.DirFS(dir)); len(errs) > 0 {
+				t.Fatalf("the check of the bundle: %v", errs)
+			}
+			report, err := c.Check(t.Context(), dir, "designs", m)
+			if err != nil || !report.Passed {
+				t.Fatalf("the live check of the scaffold:\n%v\n%s", err, reportText(report))
+			}
+			want := []string{"bundle pass", "lock pass", "format pass", "lint pass", "types pass", "tests pass"}
+			if service {
+				want = append(want, "page pass", "health pass")
+			}
+			if got := stepStatuses(report); !slices.Equal(got, want) {
+				t.Fatalf("the steps are %v", got)
+			}
+
+			data := t.TempDir()
+			g := NewSupervisor(nil, nil, tc, nil, nil, SupervisorOptions{}).grant(App{Manifest: m}, dir, EnvOpts{DataDir: data})
+			env := append(protocol.BaseEnv(os.Environ()), "TREBI_APP_DATA="+data, "TREBI_APP_DB="+filepath.Join(data, "app.db"))
+			var out []byte
+			for _, args := range [][]string{{"add", "Chair"}, {"list", "--json"}} {
+				cmd, err := tc.Deno.Command(dir, env, append(tc.Deno.ToolArgs(dir, App{Manifest: m}, m.Tools[0], g), args...)...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if out, err = cmd.Run(t.Context(), syncOutput); err != nil {
+					t.Fatalf("the tool %v: %v\n%s", args, err, out)
+				}
+			}
+			if !strings.Contains(string(out), `"title":"Chair"`) {
+				t.Errorf("the items of the tool: %s", out)
+			}
+		})
 	}
 }
 

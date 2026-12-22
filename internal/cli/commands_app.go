@@ -71,9 +71,10 @@ func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen
 					&cli.StringFlag{Name: "title", Usage: "the title of the app; the default comes from the name"},
 					&cli.StringFlag{Name: "description", Usage: "the description of the app"},
 					&cli.BoolFlag{Name: "service", Usage: "the app also has a service, with an API and a page that uses it"},
+					&cli.StringFlag{Name: "runtime", Value: string(apps.RuntimeDeno), Usage: "deno (TypeScript) or uv (Python, for the Python data libraries)"},
 					jsonFlag(),
 				},
-				Action: runAppNew,
+				Action: func(ctx context.Context, c *cli.Command) error { return runAppNew(ctx, c, tools) },
 			},
 			{
 				Name:      "upgrade",
@@ -252,10 +253,7 @@ func runAppCheck(ctx context.Context, c *cli.Command, tools exactTools) error {
 	if err != nil {
 		return err
 	}
-	if tools == nil {
-		tools = toolbed.New(nil, toolbed.Options{})
-	}
-	tc := apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(tools, home.DenoDir())}
+	tc := appToolchains(tools)
 	// The probe of a check reads no store, no secret, and no token.
 	checker := apps.NewChecker(tc, apps.NewSupervisor(nil, nil, tc, nil, nil, apps.SupervisorOptions{}), apps.CheckOptions{})
 	if c.Bool("fix") {
@@ -284,6 +282,14 @@ func runAppCheck(ctx context.Context, c *cli.Command, tools exactTools) error {
 		return cli.Exit("", 1)
 	}
 	return nil
+}
+
+// appToolchains is the runtimes of this machine for a command that needs no daemon.
+func appToolchains(tools exactTools) apps.Toolchains {
+	if tools == nil {
+		tools = toolbed.New(nil, toolbed.Options{})
+	}
+	return apps.Toolchains{UV: apps.ToolbedUV(), Deno: apps.NewDeno(tools, home.DenoDir())}
 }
 
 // appCheckTarget gives the folder of the bundle, the name of the app, and its description. The folder is the argument, or the current folder.
@@ -369,10 +375,7 @@ func runAppUpgrade(ctx context.Context, c *cli.Command, tools exactTools) error 
 	reply.To = pkg.Version
 	var out []byte
 	if kind == apps.RuntimeDeno {
-		if tools == nil {
-			tools = toolbed.New(nil, toolbed.Options{})
-		}
-		deno := apps.NewDeno(tools, home.DenoDir())
+		deno := appToolchains(tools).Deno
 		if _, err := deno.Bin(ctx, true); err != nil {
 			return err
 		}
@@ -421,22 +424,24 @@ type appNewReply struct {
 	Title       string   `json:"title"`
 	Description string   `json:"description,omitempty"`
 	Service     bool     `json:"service,omitempty"`
+	Runtime     string   `json:"runtime"`
 	Dir         string   `json:"dir"`
 	Files       []string `json:"files"`
 }
 
-// runAppNew is `trebi app new`. The command needs no daemon. It writes the files of a new app into a folder, and uv makes the lock file of the app there. With no --title, the title comes from the name. The command prints the files and the next steps. --json prints the files as JSON.
-func runAppNew(ctx context.Context, c *cli.Command) error {
+// runAppNew is `trebi app new`. The command needs no daemon. It writes the files of a new app into a folder, and the runtime of the app makes its lock file there. With no --title, the title comes from the name. The command prints the files and the next steps. --json prints the files as JSON.
+func runAppNew(ctx context.Context, c *cli.Command, tools exactTools) error {
 	if c.Args().Len() != 1 {
-		return errors.New("usage: trebi app new <name> [--dir DIR] [--title TITLE] [--description TEXT] [--service] [--json]")
+		return errors.New("usage: trebi app new <name> [--dir DIR] [--title TITLE] [--description TEXT] [--service] [--runtime deno|uv] [--json]")
 	}
-	o := apps.ScaffoldOpts{Name: c.Args().First(), Description: c.String("description"), Service: c.Bool("service")}
+	o := apps.ScaffoldOpts{Name: c.Args().First(), Description: c.String("description"), Service: c.Bool("service"),
+		Runtime: apps.RuntimeKind(c.String("runtime"))}
 	o.Title = cmp.Or(c.String("title"), appTitle(o.Name))
 	dir, err := filepath.Abs(cmp.Or(c.String("dir"), o.Name))
 	if err != nil {
 		return err
 	}
-	paths, err := apps.NewScaffold(apps.ToolbedUV()).Write(ctx, dir, o)
+	paths, err := apps.NewScaffold(appToolchains(tools)).Write(ctx, dir, o)
 	var inv *artifacts.InvalidError
 	if errors.As(err, &inv) {
 		lines := make([]string, len(inv.Fields))
@@ -449,10 +454,10 @@ func runAppNew(ctx context.Context, c *cli.Command) error {
 		return err
 	}
 	if c.Bool("json") {
-		return encodeJSON(c, appNewReply{Name: o.Name, Title: o.Title, Description: o.Description, Service: o.Service, Dir: dir, Files: paths})
+		return encodeJSON(c, appNewReply{Name: o.Name, Title: o.Title, Description: o.Description, Service: o.Service, Runtime: string(o.Runtime), Dir: dir, Files: paths})
 	}
 	w := outWriter(c)
-	fmt.Fprintf(w, "Wrote the app %s in %s. uv made its lock file there.\n\n", o.Name, dir)
+	fmt.Fprintf(w, "Wrote the app %s in %s. %s made its lock file there.\n\n", o.Name, dir, o.Runtime)
 	for _, p := range paths {
 		fmt.Fprintf(w, "  %s\n", p)
 	}
