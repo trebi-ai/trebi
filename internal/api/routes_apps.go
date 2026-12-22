@@ -130,6 +130,9 @@ func (s *Server) ServeAppBridge(w http.ResponseWriter, r *http.Request, p artifa
 	if s.appChats != nil {
 		b.WithChat(s.appChats)
 	}
+	if s.apps != nil {
+		b.WithLog(s.apps.AppLog())
+	}
 	var out any
 	var err error
 	if body.Hello != nil {
