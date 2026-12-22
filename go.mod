@@ -27,8 +27,8 @@ require (
 	github.com/tetratelabs/wazero v1.12.0
 	github.com/trebi-ai/agent-toolbed v0.21.0
 	github.com/trebi-ai/agent-visor v0.19.0
-	github.com/trebi-ai/agent-wire v0.29.0
-	github.com/trebi-ai/trebi-artifacts v1.24.0
+	github.com/trebi-ai/agent-wire v0.30.0
+	github.com/trebi-ai/trebi-artifacts v1.31.0
 	github.com/urfave/cli/v3 v3.11.0
 	github.com/yuin/goldmark-alert v1.0.1
 	github.com/yuin/goldmark/v2 v2.1.6
@@ -108,7 +108,7 @@ require (
 	github.com/tidwall/match v1.1.1 // indirect
 	github.com/tidwall/pretty v1.2.1 // indirect
 	github.com/tidwall/sjson v1.2.5 // indirect
-	github.com/trebi-ai/agent-wire/native v0.2.7
+	github.com/trebi-ai/agent-wire/native v0.2.12
 	github.com/trebi-ai/agent-wire/native/provider/anthropic v0.2.4
 	github.com/trebi-ai/agent-wire/native/provider/openai v0.2.5
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
