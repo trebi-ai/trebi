@@ -593,3 +593,41 @@ func TestManifestDesignChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestDurationDays(t *testing.T) {
+	for in, want := range map[string]time.Duration{`"7d"`: 7 * 24 * time.Hour, `"1d12h"`: 36 * time.Hour, `"30m"`: 30 * time.Minute, `"400d"`: -1, `"d"`: -1} {
+		var d Duration
+		err := d.UnmarshalJSON([]byte(in))
+		if (err != nil) != (want < 0) || (err == nil && time.Duration(d) != want) {
+			t.Errorf("%s: %s %v", in, time.Duration(d), err)
+		}
+	}
+}
+
+func TestManifestReminders(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ reminder, field string }{
+		{`{"record":"service","date":"next_due","to":"owner","text":"{car.name|x}"}`, "text"},
+		{`{"record":"boat","date":"next_due","to":"owner","text":"x"}`, "record"},
+		{`{"record":"service","date":"kind","to":"owner","text":"x"}`, "date"},
+		{`{"record":"service","date":"next_due","before":"1d","after":"1d","to":"owner","text":"x"}`, "after"},
+		{`{"record":"service","date":"seen_at","at":"09:00","to":"owner","text":"x"}`, "at"},
+		{`{"record":"service","date":"next_due","to":"record_owner","text":"x"}`, "to"},
+		{`{"record":"service","date":"next_due","to":"owner","text":"{price}"}`, "text"},
+		{`{"record":"service","date":"next_due","to":"owner","text":"x","when":"price:eq:1"}`, "when"},
+		{`{"record":"service","date":"next_due","to":"owner","text":"{next_due|date} {car.name}"}`, ""},
+	} {
+		m, errs := ParseManifest([]byte(`{"schema":"trebi-app/1","kind":"app","title":"Car care","entry":"index.html","records":{
+			"car":{"fields":{"name":{"type":"text"}}},
+			"service":{"fields":{"kind":{"type":"text"},"car":{"type":"link","to":"car"},"next_due":{"type":"date"},"seen_at":{"type":"datetime"}}}},
+			"reminders":[` + c.reminder + `]}`))
+		switch {
+		case c.field == "":
+			if len(errs) != 0 || m.Reminders[0].Name != "service-next_due" {
+				t.Errorf("%s: %+v", c.reminder, errs)
+			}
+		case len(errs) != 1 || errs[0].Field != "manifest.reminders[0]."+c.field:
+			t.Errorf("%s: %+v", c.reminder, errs)
+		}
+	}
+}

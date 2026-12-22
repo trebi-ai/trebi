@@ -104,11 +104,14 @@ type View struct {
 	Records *RecordsView `json:"records,omitempty"`
 
 	Schedules []ScheduleView `json:"schedules,omitempty"`
+
 	// Render is the render check of the newest version that had one.
 	Render *RenderSummary `json:"render,omitempty"`
 
 	// Chat is set for an app with a chat.
 	Chat *ChatView `json:"chat,omitempty"`
+
+	Reminders []ReminderView `json:"reminders,omitempty"`
 }
 
 // RenderSummary is the render check of one version, as a view carries it.
@@ -501,6 +504,11 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set D
 	}
 	if spec := m.Capabilities.Chat; spec != nil && s.chats != nil {
 		if v.Chat, err = s.chats.view(ctx, a.ID, *spec); err != nil {
+			return View{}, err
+		}
+	}
+	if s.reminders != nil {
+		if v.Reminders, err = s.reminders.view(ctx, row); err != nil {
 			return View{}, err
 		}
 	}

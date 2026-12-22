@@ -760,8 +760,12 @@ func (m Manifest) Needs() Needs {
 		}
 	}
 	if spec := m.Capabilities.Notify; spec != nil {
-		n.Notify = notifyTargets(spec.To)
+		n.Notify = slices.Clone(spec.To)
 	}
+	for _, r := range m.Reminders {
+		n.Notify = append(n.Notify, r.To)
+	}
+	n.Notify = notifyTargets(n.Notify)
 	n.destroys(append(recordOperations(m.Records), m.toolOperations()...))
 	for _, o := range m.On {
 		n.Events = appendNew(n.Events, o.Events...)

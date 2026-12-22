@@ -982,6 +982,12 @@ func (t Type) queryField(name string) (Field, bool) {
 	return t.Field(name)
 }
 
+// CheckCond checks one filter against the fields of the type. Errors: *QueryError.
+func (t Type) CheckCond(c Cond) error {
+	_, _, err := t.filter([]Cond{c}, "")
+	return err
+}
+
 // filter is the WHERE clause of the filters and the search text.
 func (t Type) filter(where []Cond, search string) (string, []any, error) {
 	parts, args := []string{"1"}, []any{}

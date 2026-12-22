@@ -63,6 +63,7 @@ func appActions() map[string]Action {
 		"points_restore": appPointRestoreAction(),
 		"rename":         appRenameAction(),
 		"schedule_run":   appScheduleRunAction(),
+		"reminders":      appRemindersAction(),
 		"agents_set":     appAgentsSetAction(),
 		"activity":       appActivityAction(),
 		"design_options": act("GET /v1/apps/design", Input{}, func(Input) (request.HTTPRequest, error) {
@@ -390,6 +391,21 @@ func appScheduleRunAction() Action {
 			return request.HTTPRequest{}, errors.New("name is required")
 		}
 		return a.ScheduleRun(v[0]), nil
+	})
+}
+
+// appRemindersAction lists the reminders of an app that wait.
+func appRemindersAction() Action {
+	return act("GET /v1/apps/{id}/reminders", Input{"app": "designs", "workspace": "ws1", "limit": float64(20)}, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		limit, _, err := in.num("limit")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return a.Reminders(limit), nil
 	})
 }
 

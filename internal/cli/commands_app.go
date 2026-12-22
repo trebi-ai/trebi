@@ -149,6 +149,13 @@ func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector
 				}},
 			},
 			{
+				Name:      "reminders",
+				ArgsUsage: "<app>",
+				Usage:     "show the reminders of an app that wait",
+				Flags:     []cli.Flag{ws(), &cli.IntFlag{Name: "limit", Usage: "the most reminders to show (default 50)"}, jsonFlag()},
+				Action:    runAppReminders,
+			},
+			{
 				Name:      "agents",
 				ArgsUsage: "<app>",
 				Usage:     "show the agents that use an app; --add and --remove change that list, and the owner agent always stays; a person and the assistant can change it, a run cannot",
@@ -1172,6 +1179,33 @@ func runAppScheduleRun(_ context.Context, c *cli.Command) error {
 	return nil
 }
 
+// runAppReminders is `trebi app reminders`.
+func runAppReminders(_ context.Context, c *cli.Command) error {
+	a, err := appArg(c, "reminders <app>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Items []apps.ReminderDue `json:"items"`
+	}
+	if err := client.DoHTTP(a.Reminders(c.Int("limit")), &body); err != nil {
+		return err
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, body)
+	}
+	tbl := newTable(outWriter(c), []string{"Time", "Reminder", "Record"})
+	for _, it := range body.Items {
+		tbl.AppendRow(table.Row{it.DueAt.Local().Format("2006-01-02 15:04"), it.Reminder, cmp.Or(it.Title, it.RecordID)})
+	}
+	renderTable(tbl)
+	return nil
+}
+
 // runAppNotify is `trebi app notify`: a person tests the notices of an app.
 func runAppNotify(_ context.Context, c *cli.Command) error {
 	a, err := appRef(c, "notify <app> --to <person> --title <text>")
@@ -2148,6 +2182,13 @@ func printApp(w io.Writer, v apps.View) {
 			fmt.Fprintf(w, ", port %d", s.Port)
 		}
 		fmt.Fprintf(w, ", restarts %d\n", s.Restarts)
+	}
+	for _, r := range v.Reminders {
+		fmt.Fprintf(w, "reminder: %s: %s of %s, to %s", r.Name, r.Date, r.Record, r.To)
+		if len(r.Next) > 0 {
+			fmt.Fprintf(w, ", next %s", r.Next[0].DueAt.Local().Format("2006-01-02 15:04"))
+		}
+		fmt.Fprintln(w)
 	}
 	for _, s := range v.Schedules {
 		fmt.Fprintf(w, "schedule: %s: %s", s.Name, s.When)

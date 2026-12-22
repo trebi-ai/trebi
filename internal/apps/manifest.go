@@ -53,6 +53,8 @@ type Manifest struct {
 	Schedules []ScheduleSpec `json:"schedules,omitempty"`
 	// On says which events the app gets.
 	On []OnSpec `json:"on,omitempty"`
+	// Reminders says which dates of records send a notice.
+	Reminders []ReminderSpec `json:"reminders,omitempty"`
 
 	// skillNamed is true when the manifest sets skill. The default hides it else.
 	skillNamed bool
@@ -112,7 +114,7 @@ type StartMode string
 // RestartPolicy says when Trebi starts the service of an app again after it ends.
 type RestartPolicy string
 
-// Duration is a Go duration in JSON, such as "30m" or "1h".
+// Duration is a Go duration in JSON that also takes days, such as "30m" or "7d". It is at most 366 days.
 type Duration time.Duration
 
 // DataSpec is the data of an app: its database, and the folders of its data
@@ -204,6 +206,7 @@ const (
 	maxToolDescRunes = 200
 	maxIconBytes     = 64 << 10
 	maxToolInput     = 8 << 10
+	maxDurationDays  = 366
 	skillFile        = "SKILL.md"
 	// kindApp is the only kind of an app description.
 	kindApp = "app"
@@ -218,6 +221,7 @@ var (
 	scriptRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 	pythonRE   = regexp.MustCompile(`^3\.[0-9]{1,2}$`)
 	databaseRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}\.db$`)
+	daysRE     = regexp.MustCompile(`^([0-9]{1,4})d(.*)$`)
 	// specRE is one clause of requires-python: an operator and a version of two or three numbers.
 	specRE = regexp.MustCompile(`^(>=|<=|==|!=|~=|>|<)?\s*([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?`)
 )
@@ -252,6 +256,9 @@ func parseManifest(data []byte, kit *DesignKit) (Manifest, []core.FieldError) {
 	m.Access = cmp.Or(m.Access, AccessLocal)
 	m.Skill = cmp.Or(m.Skill, defaultSkill)
 	m.Data.Database = cmp.Or(m.Data.Database, defaultDatabase)
+	for i := range m.Reminders {
+		m.Reminders[i].Name = m.Reminders[i].name()
+	}
 	if svc := m.Service; svc != nil {
 		svc.Start = cmp.Or(svc.Start, StartOnDemand)
 		if svc.Start == StartOnDemand {
@@ -441,15 +448,23 @@ func (a Access) Wider(b Access) bool { return a.rank() > b.rank() }
 // MarshalJSON writes the duration as a Go duration string.
 func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
 
-// UnmarshalJSON reads a Go duration string.
+// UnmarshalJSON reads a duration string.
 func (d *Duration) UnmarshalJSON(b []byte) error {
 	var s string
 	if err := json.Unmarshal(b, &s); err != nil {
 		return fmt.Errorf("must be a duration string such as 30m, not %s", b)
 	}
-	v, err := time.ParseDuration(s)
+	days, rest := 0, s
+	if m := daysRE.FindStringSubmatch(s); m != nil {
+		days, _ = strconv.Atoi(m[1]) // the expression takes digits only
+		rest = cmp.Or(m[2], "0s")
+	}
+	v, err := time.ParseDuration(rest)
 	if err != nil {
-		return fmt.Errorf("must be a Go duration such as 30m or 1h, not %q", s)
+		return fmt.Errorf("must be a duration such as 30m, 1h or 7d, not %q", s)
+	}
+	if v += time.Duration(days) * 24 * time.Hour; v > maxDurationDays*24*time.Hour {
+		return fmt.Errorf("must be at most %d days, not %q", maxDurationDays, s)
 	}
 	*d = Duration(v)
 	return nil
@@ -496,6 +511,7 @@ func (m Manifest) check(kit *DesignKit) []core.FieldError {
 	errs = append(errs, m.checkRoutes()...)
 	errs = append(errs, m.checkSchedules()...)
 	errs = append(errs, m.checkOn()...)
+	errs = append(errs, m.checkReminders()...)
 	if n := m.Capabilities.Notify; n != nil {
 		errs = append(errs, n.check()...)
 	}

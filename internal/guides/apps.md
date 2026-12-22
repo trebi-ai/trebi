@@ -318,6 +318,10 @@ The owner agent of the app can run its tools in a run, and an agent that a perso
 
 An app can have `schedules` in its description. At each time, Trebi runs a tool of the app or calls its service, so the service sleeps between calls. A schedule changes only with a new version of the app. `trebi app show <app>` lists each schedule with its next time and its last result. `trebi app schedule run <app> <name>` (MCP `app` action `schedule_run`) runs one now. Three failures in a row make one item in the Inbox.
 
+## Reminders
+
+An app can have `reminders` in its description, for a date of a record. The service does not need to run. `trebi app reminders <app> [--limit n] [--json]` (MCP `app` action `reminders`) lists the reminders that wait. A change of the date moves the reminder, and a removed record removes it.
+
 ## Events
 
 An app can have `on` in its description. Then Trebi gives it events: record changes of an app of the same workspace, and runs that fail. Each entry (at most 10) has `events` and one of `call` (a path under `service.routes`) and `tool`. An event is `run.failed` or `app.<app>.<type>.<action>`, where the action is `created`, `changed`, or `removed`, and `*` can replace one part, for example `app.car-care.service.*`. Only the types that `emit` changes give events. A person allows the events of other apps and of runs. The events of the app itself need no approval. Trebi sends `POST` with the header `X-Trebi-Events: 1`, or gives a tool the same JSON on its input: `{"events": [{"seq", "topic", "entity", "id", "action", "attrs", "at"}]}`, at most 50 events. Read a record with the records of its app. When a delivery fails, Trebi tries it again, and skips the events after 24 hours of failures.

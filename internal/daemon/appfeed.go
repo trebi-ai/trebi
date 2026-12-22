@@ -17,6 +17,9 @@ const (
 	defaultAppFeedInterval = 5 * time.Second
 	appFeedBatch           = 500
 	emitConsumer           = "emit"
+
+	defaultReminderInterval = 30 * time.Second
+	reminderBatch           = 50
 )
 
 // KickAppFeed reads the change feeds now, after a write of records.
@@ -54,13 +57,32 @@ func (c *ControlPlane) AppFeedOnce(ctx context.Context) error {
 		}
 		for _, a := range page {
 			if a.Manifest.HasRecords() {
-				errs = append(errs, c.feedApp(ctx, a))
+				errs = append(errs, c.feedApp(ctx, a), c.AppReminders.Follow(ctx, a))
 			}
 		}
 		if next == "" {
 			return errors.Join(errs...)
 		}
 		opts.Cursor = next
+	}
+}
+
+// reminderTicker sends the reminders that are due. It does not send while the daemon drains.
+func (c *ControlPlane) reminderTicker(ctx context.Context) {
+	t := time.NewTicker(cmp.Or(c.Opts.ReminderInterval, defaultReminderInterval))
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if c.draining(ctx) {
+			continue
+		}
+		if _, err := c.AppReminders.FireDue(ctx, c.Opts.Now(), reminderBatch); err != nil && ctx.Err() == nil {
+			c.log.Warn("app reminders", "error", err)
+		}
 	}
 }
 
