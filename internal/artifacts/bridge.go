@@ -530,6 +530,14 @@ type AppViewer struct {
 	Login, Name string
 }
 
+// ID is the viewer id of v: tailnet:<login>, or "" for the owner.
+func (v AppViewer) ID() string {
+	if v.Login == "" {
+		return ""
+	}
+	return core.NetworkViewer(v.Login)
+}
+
 // network reports whether v is a person of the private network.
 func (v *AppViewer) network() bool { return v != nil && v.Login != "" }
 
@@ -619,13 +627,9 @@ func (b *Bridge) appPageCap(p AppPage) (string, error) {
 	if b.svc.linker == nil {
 		return "", ErrUnavailable
 	}
-	var viewer string
-	if p.Viewer.Login != "" {
-		viewer = core.NetworkViewer(p.Viewer.Login)
-	}
 	now := time.Now() // the linker checks the expiry against the clock of the system
 	b.viewer = &p.Viewer
-	return b.svc.linker.Mint(Cap{ArtifactID: p.ArtifactID, N: p.N, Viewer: viewer, Expires: now.Add(appCapTTL)}), nil
+	return b.svc.linker.Mint(Cap{ArtifactID: p.ArtifactID, N: p.N, Viewer: p.Viewer.ID(), Expires: now.Add(appCapTTL)}), nil
 }
 
 // page is what a content link, a share, or an app address opens: the

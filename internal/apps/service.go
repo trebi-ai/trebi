@@ -681,6 +681,10 @@ func (s *Service) check(ctx context.Context, dir string, b artifacts.AppBundle, 
 	}
 	s.log.InfoContext(ctx, "app.checked", "artifact_id", b.ArtifactID, "workspace", b.Workspace, "name", b.Name,
 		"passed", err == nil, "step", step, "reused", report.Reused, "took_ms", time.Since(start).Milliseconds())
+	// A new app has no log yet.
+	if _, gone := s.Get(context.WithoutCancel(ctx), b.ArtifactID); gone == nil {
+		s.writeTrebi(ctx, b.ArtifactID, report.logLine(err))
+	}
 	return err
 }
 

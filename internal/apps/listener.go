@@ -121,7 +121,6 @@ const (
 	// identityHeaders name the person that the private network sends. A
 	// request from this machine never carries them to a service.
 	identityHeaders = loginHeader + "," + nameHeader + ",Tailscale-User-Profile-Pic"
-	runTokenHeader  = "X-Trebi-Run-Token"
 	// loginHeader and nameHeader name the viewer of a request from the
 	// private network.
 	loginHeader = "Tailscale-User-Login"
@@ -656,6 +655,9 @@ func (l *Listener) serveBridge(w http.ResponseWriter, r *http.Request, a App, fr
 		l.writeError(w, http.StatusServiceUnavailable, "unavailable", "The page bridge of the apps is not available now.")
 		return
 	}
+	trace := NewTrace()
+	w.Header().Set(traceHeader, trace)
+	r = r.WithContext(WithTrace(r.Context(), trace))
 	b.ServeAppBridge(w, r, artifacts.AppPage{ArtifactID: a.ArtifactID, N: a.Version, Viewer: v})
 }
 
@@ -817,6 +819,7 @@ func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, fromNetw
 		l.writeError(w, http.StatusBadGateway, "app_failed", "The service of this app gave an address that is not valid.")
 		return
 	}
+	trace, detailed := NewTrace(), l.apps.AppLog().Detailed(r.Context(), a.ArtifactID)
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
@@ -830,9 +833,22 @@ func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, fromNetw
 					pr.Out.Header.Del(h)
 				}
 			}
-			pr.Out.Header.Del(runTokenHeader)
+			for h := range pr.Out.Header {
+				if strings.HasPrefix(h, trebiHeaders) {
+					delete(pr.Out.Header, h)
+				}
+			}
+			pr.Out.Header.Set(traceHeader, trace)
+			if detailed {
+				pr.Out.Header.Set(detailHeader, "1")
+			}
+		},
+		ModifyResponse: func(res *http.Response) error {
+			res.Header.Set(traceHeader, trace) // the page can name the request
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			w.Header().Set(traceHeader, trace)
 			l.writeError(w, http.StatusBadGateway, "app_failed", "The service of this app did not answer.")
 		},
 	}

@@ -995,6 +995,34 @@ func TestSupervisorActivityLine(t *testing.T) {
 	}
 }
 
+// TestSupervisorTrebiLines proves that a start, a crash, a restart, and a stop each write one line of Trebi.
+func TestSupervisorTrebiLines(t *testing.T) {
+	r := newSupRig(t, testSupOptions(), true)
+	id := r.saveShop(t, nil).ArtifactID
+	r.crashRestart(t, id)
+	if err := r.sup.Stop(r.ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	lines, _, err := r.apps.AppLog().Read(r.ctx, id, LogQuery{Sources: []string{SourceTrebi}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []string
+	for _, x := range lines {
+		events = append(events, x.Event)
+	}
+	want := []string{"service.start", "service.crash", "service.restart", "service.start", "service.stop"}
+	if !slices.Equal(events, want) {
+		t.Fatalf("the lines of Trebi: %v, want %v", events, want)
+	}
+	if crash := lines[1]; crash.Level != LogError || crash.Err == "" || !strings.Contains(crash.Stack, "helper: listening on port") {
+		t.Errorf("the crash line: %+v", crash)
+	}
+	if lines[4].Fields["reason"] != string(ReasonUser) {
+		t.Errorf("the stop line: %+v", lines[4])
+	}
+}
+
 func TestSupervisorShadow(t *testing.T) {
 	opts := testSupOptions()
 	opts.Shadow = true

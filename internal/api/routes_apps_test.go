@@ -1163,6 +1163,36 @@ func TestServeAppBridgeNetworkViewer(t *testing.T) {
 	}
 }
 
+// TestBridgeCallLine proves that each call of an app page writes one bridge.call line with the trace of its answer.
+func TestBridgeCallLine(t *testing.T) {
+	r := startAppRig(t)
+	id := r.save(t, "shop", appFiles(appPageManifest, false), nil)
+	var traces []string
+	for _, capability := range []string{"user", "data"} {
+		body := `{"request":{"v":"trebi-artifact/1","type":"request","id":"r1","capability":"` + capability + `","method":"get"}}`
+		req := httptest.NewRequest(http.MethodPost, "/apps/shop/_trebi/bridge", strings.NewReader(body))
+		req.Host = r.apl.Addr()
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.apl.ServeHTTP(w, req)
+		traces = append(traces, w.Header().Get("X-Trebi-Trace"))
+	}
+	_, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+id+"/logs?source=trebi", nil)
+	if len(rows(t, body)) != 2 {
+		t.Fatalf("the lines of the calls: %v", body)
+	}
+	for i, want := range []struct{ level, msg, status, err string }{
+		{"info", "user.get", "200", ""}, {"warn", "data.get", "403", "not_declared"},
+	} {
+		x := item(t, body, i)
+		code, _ := x["err"].(string)
+		if x["event"] != "bridge.call" || x["level"] != want.level || x["msg"] != want.msg || x["status"] != want.status || code != want.err ||
+			traces[i] == "" || x["trace"] != traces[i] {
+			t.Errorf("line %d: %v, want %+v with trace %q", i, x, want, traces[i])
+		}
+	}
+}
+
 // appToolSecretManifest is the description of the app with a tool that reads one secret.
 var appToolSecretManifest = strings.Replace(appToolManifest, `"skill":"skill/"`, `"skill":"skill/","secrets":["APP_KEY"]`, 1) //nolint:gochecknoglobals // a fixture of the tests, never mutated
 
