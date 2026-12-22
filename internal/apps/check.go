@@ -212,7 +212,9 @@ func NewChecker(tc Toolchains, probe healthProber, o CheckOptions) *Checker {
 func (c *Checker) Check(ctx context.Context, dir, name string, m Manifest, o CheckRun) (CheckReport, error) {
 	start := c.opts.Now()
 	report := CheckReport{Passed: true}
-	if _, err := os.Stat(dir); err != nil {
+	// Deno compares its permissions with resolved paths, and the temp folder of macOS is a link.
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
 		return report, err
 	}
 	b := checkBundle{dir: dir, fsys: os.DirFS(dir), name: name, m: m, seed: o.SeedDB}
