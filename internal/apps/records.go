@@ -130,11 +130,17 @@ func (r *Records) Change(ctx context.Context, artifactID, typ, id string, w core
 	return item, err
 }
 
-// Remove is Store.Remove for who.
+// Remove is Store.Remove for who. A run and a chat need that a person allowed the delete, else the error is ErrNeedsApproval or ErrApprovalDenied.
 func (r *Records) Remove(ctx context.Context, artifactID, typ, id string, ifRevision *int64, who RecordActor) (core.RecordRemoved, error) {
 	t, actor, err := r.open(ctx, artifactID, who, true)
 	if err != nil {
 		return core.RecordRemoved{}, err
+	}
+	if who.Viewer == nil && who.Caller.needsDeleteGrant() && r.apps.approvals != nil {
+		need := Needs{Destructive: []string{KindRecord + "." + typ + ".remove"}}
+		if err := r.apps.approvals.Check(ctx, artifactID, need); err != nil {
+			return core.RecordRemoved{}, err
+		}
 	}
 	old, getErr := r.store.Get(ctx, t, typ, id) // the title is gone after the remove
 	out, err := r.store.Remove(ctx, t, typ, id, ifRevision)

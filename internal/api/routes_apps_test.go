@@ -1531,6 +1531,25 @@ func TestAppRecordRunAccess(t *testing.T) {
 			t.Errorf("%s %s by the owner agent: %d %v", c.method, c.path, code, out)
 		}
 	}
+	// With no grant for a delete, only a run is refused.
+	for _, c := range []struct {
+		name, state, token string
+		status             int
+		code               string
+	}{
+		{"a run that waits", "pending", owner, 403, "needs_approval"},
+		{"a run that was denied", "denied", owner, 403, "not_allowed"},
+		{"a person", "pending", "", 200, ""},
+		{"the assistant", "pending", r.assistant(t), 200, ""},
+	} {
+		if _, err := r.st.DB().Exec(`UPDATE app_approvals SET state=?, granted_json='{}'`, c.state); err != nil {
+			t.Fatal(err)
+		}
+		call("", "POST", "/car", map[string]any{"id": "fit", "fields": map[string]any{"name": "Fit"}})
+		if code, out := call(c.token, "DELETE", "/car/fit", nil); code != c.status || c.code != "" && errCode(out) != c.code {
+			t.Errorf("a delete by %s: %d %v, want %d %s", c.name, code, out, c.status, c.code)
+		}
+	}
 }
 
 func TestAppRecordAssistantActivity(t *testing.T) {

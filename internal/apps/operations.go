@@ -323,7 +323,7 @@ func (o *Operations) allow(ctx context.Context, a App, op Operation, c Caller) (
 	if err != nil {
 		return "", err
 	}
-	if op.Effect == EffectDestructive && !c.Person && !c.Assistant && o.svc.approvals != nil {
+	if op.Effect == EffectDestructive && c.needsDeleteGrant() && o.svc.approvals != nil {
 		if err := o.svc.approvals.Check(ctx, a.ArtifactID, Needs{Destructive: []string{op.ID}}); err != nil {
 			return "", err
 		}

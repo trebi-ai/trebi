@@ -741,7 +741,7 @@ func writeRecords(w http.ResponseWriter, status int, out any, err error) {
 		writeJSON(w, status, out)
 	case errors.Is(err, apps.ErrNeedsApproval):
 		writeErr(w, http.StatusForbidden, "needs_approval", "A change of the data of this app waits for approval in the Inbox.")
-	case errors.Is(err, apps.ErrNotAllowed), errors.Is(err, artifacts.ErrNotFound):
+	case errors.Is(err, apps.ErrApprovalDenied), errors.Is(err, apps.ErrNotAllowed), errors.Is(err, artifacts.ErrNotFound):
 		writeAppErr(w, err)
 	default:
 		records.WriteError(w, err)

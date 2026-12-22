@@ -248,4 +248,20 @@ func TestOperationsCallTool(t *testing.T) {
 			t.Errorf("%s: %v, want %v", c.name, err, c.want)
 		}
 	}
+	// The launch of the CLI asks for the same grant. A schedule is the app itself.
+	for _, c := range []struct {
+		name   string
+		caller Caller
+		want   error
+	}{
+		{"a run", ownerRun(), ErrNeedsApproval},
+		{"a chat", Caller{Chat: true}, ErrNeedsApproval},
+		{"a person", Caller{Person: true}, nil},
+		{"the assistant", Caller{Assistant: true}, nil},
+		{"a schedule", Caller{Schedule: "morning"}, nil},
+	} {
+		if _, _, err := r.apps.ToolLaunch(ctx, id, "designs", c.caller, ""); !errors.Is(err, c.want) {
+			t.Errorf("the launch of %s: %v, want %v", c.name, err, c.want)
+		}
+	}
 }

@@ -345,6 +345,9 @@ type Caller struct {
 	Trace string
 }
 
+// needsDeleteGrant reports whether c can delete data of an app only after a person allowed the app to do so: a run and a chat.
+func (c Caller) needsDeleteGrant() bool { return !c.Person && !c.Assistant && c.Schedule == "" }
+
 // ToolLaunch is what starts one tool of an app. The CLI of the run runs Argv with Env over its own env. Dir is the install folder of the version, the project of the tool. LaunchID names the end of the run.
 type ToolLaunch struct {
 	LaunchID string            `json:"launch_id"`
@@ -408,7 +411,7 @@ func (b *launchBook) take(id, artifactID, tool string, now time.Time) (launchRec
 	return rec, true
 }
 
-// ToolLaunch prepares the run of a tool of an app for a caller. The caller is a person, the assistant, or a run of the owner agent or of an agent that a person added. The needs of the tool must be allowed: its secrets and the AI. The second result holds the values of the secrets that the tool reads. It goes to the redactor of the run and never on the wire. Errors: artifacts.ErrNotFound when the app is not there, or *NoToolError when the app has no such tool; ErrNotAllowed; ErrNeedsApproval; ErrApprovalDenied; *MissingSecretsError; artifacts.ErrNoUV; artifacts.ErrNoDeno; *artifacts.InvalidError on the field install when the saved version is not installed. workDir is the absolute folder of the caller, or empty; a Deno tool can read and write it.
+// ToolLaunch prepares the run of a tool of an app for a caller. The caller is a person, the assistant, or a run of the owner agent or of an agent that a person added. The needs of the tool must be allowed: its secrets and the AI, and for a run or a chat, the delete of a destructive tool. The second result holds the values of the secrets that the tool reads. It goes to the redactor of the run and never on the wire. Errors: artifacts.ErrNotFound when the app is not there, or *NoToolError when the app has no such tool; ErrNotAllowed; ErrNeedsApproval; ErrApprovalDenied; *MissingSecretsError; artifacts.ErrNoUV; artifacts.ErrNoDeno; *artifacts.InvalidError on the field install when the saved version is not installed. workDir is the absolute folder of the caller, or empty; a Deno tool can read and write it.
 func (s *Service) ToolLaunch(ctx context.Context, id, tool string, c Caller, workDir string) (ToolLaunch, map[string]secrets.Secret, error) {
 	a, err := s.Get(ctx, id)
 	if err != nil {
@@ -429,7 +432,11 @@ func (s *Service) ToolLaunch(ctx context.Context, id, tool string, c Caller, wor
 		return ToolLaunch{}, nil, err
 	}
 	if s.approvals != nil {
-		if err := s.approvals.Check(ctx, id, Needs{Ask: a.Manifest.Capabilities.Ask, Secrets: a.Manifest.Secrets}); err != nil {
+		need := Needs{Ask: a.Manifest.Capabilities.Ask, Secrets: a.Manifest.Secrets}
+		if spec.Effect == EffectDestructive && c.needsDeleteGrant() {
+			need.Destructive = []string{KindTool + "." + tool}
+		}
+		if err := s.approvals.Check(ctx, id, need); err != nil {
 			return ToolLaunch{}, nil, err
 		}
 	}
