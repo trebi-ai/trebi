@@ -22,6 +22,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/chains"
 	"github.com/trebi-ai/trebi/internal/config"
+	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/dispatch"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/job"
@@ -240,8 +241,7 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request, body runCreat
 	if body.Workspace == "" {
 		body.Workspace = row.WorkspaceID
 	}
-	if err := s.bindConversation(r.Context(), &body); err != nil {
-		writeErr(w, http.StatusNotFound, "not_found", "conversation not found")
+	if !s.bindConversation(w, r, &body) {
 		return
 	}
 	kit := s.ws.OwnerKit(r.Context(), body.Workspace, body.Job)
@@ -604,16 +604,23 @@ func launchOpts(body runCreateRequest, reason runs.RunReason, rt pauses.Route, p
 	return lopts
 }
 
-func (s *Server) bindConversation(ctx context.Context, body *runCreateRequest) error {
+// bindConversation gives the run the lane key of its conversation. A caller
+// that may not read the chat of an app cannot start a run in it: the run gets
+// the recap of the chat.
+func (s *Server) bindConversation(w http.ResponseWriter, r *http.Request, body *runCreateRequest) bool {
 	if body.ConversationID == "" || s.conv == nil {
-		return nil
+		return true
 	}
-	conv, err := s.conv.Get(ctx, body.ConversationID)
+	conv, err := s.conv.Get(r.Context(), body.ConversationID)
 	if err != nil {
-		return err
+		writeErr(w, http.StatusNotFound, "not_found", "conversation not found")
+		return false
+	}
+	if conv.OriginChannel == conversations.ChannelApp && !s.requireConversationCovered(w, r, conv) {
+		return false
 	}
 	body.conversationKey = conv.Key
-	return nil
+	return true
 }
 
 // launchPrompt resolves the prompt of one run (Part F.3): a full override

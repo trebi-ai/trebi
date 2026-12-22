@@ -415,7 +415,13 @@ func (o *Operations) callAPI(ctx context.Context, a App, op Operation, input jso
 	} else {
 		req.Header.Set(callerHeader, "agent:"+actor)
 	}
-	req.Header.Set(viewerHeader, url.PathEscape(cmp.Or(c.Viewer, ownerViewer)))
+	viewer := cmp.Or(c.Viewer, ownerViewer)
+	if c.Chat {
+		if viewer, err = o.svc.viewers.chatID(ctx, a, c.Viewer); err != nil {
+			return nil, err
+		}
+	}
+	req.Header.Set(viewerHeader, url.PathEscape(viewer))
 	req.Header.Set("X-Forwarded-Prefix", appsPrefix+a.Name)
 	req.Header.Set(traceHeader, TraceFrom(ctx))
 	// A redirect stays an answer: a service cannot send the call to another address.

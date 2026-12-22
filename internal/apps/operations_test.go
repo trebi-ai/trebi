@@ -157,7 +157,10 @@ func TestOperationsCallAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	back := &fakeBackends{addr: strings.TrimPrefix(srv.URL, "http://")}
-	ops := &Operations{apps: oneApp{App{ArtifactID: "art_api", Name: "shop", InstalledVersion: 1}}, svc: r.apps, back: back}
+	app := App{ArtifactID: "art_api", Name: "shop", Workspace: "ws1", InstalledVersion: 1}
+	app.Manifest.Capabilities.Chat = &ChatSpec{Tools: ChatToolsRead}
+	r.apps.WithPeople(viewerPeople)
+	ops := &Operations{apps: oneApp{app}, svc: r.apps, back: back}
 	ctx := context.Background()
 	for _, c := range []struct {
 		op, input string
@@ -168,6 +171,15 @@ func TestOperationsCallAPI(t *testing.T) {
 			[]string{"GET /apps/shop/items/a%20b?tag=x&tag=y", "", "/apps/shop", "tr_1", "person", "owner"}},
 		{"api.add", `{"name":"milk"}`, Caller{Assistant: true, Trace: "tr_2", Viewer: "owner"},
 			[]string{"POST /apps/shop/items", `{"name":"milk"}`, "/apps/shop", "tr_2", "assistant", "owner"}},
+		// A chat names its viewer as the page proxy does.
+		{"api.read", `{"id":"1"}`, Caller{Chat: true, Viewer: "owner", Trace: "tr_3"},
+			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_3", "chat", "person:Ana"}},
+		{"api.read", `{"id":"1"}`, Caller{Chat: true, Viewer: "tailnet:emma@example.com", Trace: "tr_4"},
+			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_4", "chat", "person:Emma"}},
+		{"api.read", `{"id":"1"}`, Caller{Chat: true, Viewer: "tailnet:sam@example.com", Trace: "tr_5"},
+			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_5", "chat", "guest:sam@example.com"}},
+		{"api.read", `{"id":"1"}`, Caller{Chat: true, Viewer: "person:Emma", Trace: "tr_6"},
+			[]string{"GET /apps/shop/items/1", "", "/apps/shop", "tr_6", "chat", "person:Emma"}},
 	} {
 		out, err := ops.Call(ctx, "art_api", c.op, json.RawMessage(c.input), c.caller)
 		if err != nil || string(out) != `{"ok":true}` || !slices.Equal(seen, c.want) {
@@ -178,7 +190,7 @@ func TestOperationsCallAPI(t *testing.T) {
 	if _, err := ops.Call(ctx, "art_api", "api.refuse", nil, Caller{Person: true}); !errors.As(err, &failed) || failed.Status != 422 || failed.Body != "no\n" {
 		t.Errorf("a 422: %v", err)
 	}
-	if acquired, released := back.counts(); acquired != 3 || released != 3 {
+	if acquired, released := back.counts(); acquired != 7 || released != 7 {
 		t.Errorf("Acquire ran %d times and release %d times", acquired, released)
 	}
 	var bad *InputError

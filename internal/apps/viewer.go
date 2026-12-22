@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	core "github.com/trebi-ai/trebi-artifacts"
+
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/audience"
@@ -183,6 +185,21 @@ func (v *Viewers) Phone(ctx context.Context, a App, actor tools.Actor) (Viewer, 
 	}
 	return Viewer{Via: ViaPhone, Kind: ViewerPerson, Person: p.Name, Role: p.Role,
 		ReadOnly: !slices.Contains(actor.Scopes, mobile.ScopeFull)}, nil
+}
+
+// chatID is the ID, as the page proxy gives it, of a viewer of a chat: owner or "" for this machine, tailnet:<login>, or person:<name>.
+func (v *Viewers) chatID(ctx context.Context, a App, viewer string) (string, error) {
+	var out Viewer
+	var err error
+	switch login, network := strings.CutPrefix(viewer, core.NetworkViewer("")); {
+	case network:
+		out, err = v.Network(ctx, a, login, "")
+	case viewer == "" || viewer == ownerViewer:
+		out, err = v.Local(ctx, a)
+	default:
+		return viewer, nil
+	}
+	return out.ID(), err
 }
 
 // raiseGuest asks the admins to link a login, once a day for each app. A failure does not fail the request.

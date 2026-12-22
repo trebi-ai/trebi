@@ -84,6 +84,7 @@ type Service struct {
 	records   *Records       // nil: a save changes no table
 	points    *Points        // nil: no restore points
 	agents    agentDirectory // nil: a view names no agent, a run gets no app, and no list can be set
+	viewers   *Viewers       // names the viewer of a chat
 	opts      Options
 	log       *slog.Logger
 	// filesMu holds the writes of the files of a version into an install folder, so that two launches do not write one folder.
@@ -136,7 +137,7 @@ func New(st *store.Store, tc Toolchains, files VersionFiles, opts Options) *Serv
 		opts.SyncTimeout = defaultSyncTimeout
 	}
 	s := &Service{st: st, tc: tc, files: files, opts: opts, launches: launchBook{byID: map[string]launchRec{}},
-		log: slog.Default().With("source", "apps")}
+		log: slog.Default().With("source", "apps"), viewers: NewViewers(nil, nil)}
 	s.applog = NewAppLog(s, s)
 	return s
 }
@@ -156,6 +157,12 @@ func (s *Service) WithChecker(c *Checker) *Service {
 // WithApprovals wires the approvals of the apps. A save of an app then asks a person for what the version needs, and the view of an app carries its approval.
 func (s *Service) WithApprovals(a *Approvals) *Service {
 	s.approvals = a
+	return s
+}
+
+// WithPeople wires the people of the workspaces. A call of a chat then names its viewer as a person.
+func (s *Service) WithPeople(p peopleReader) *Service {
+	s.viewers = NewViewers(p, nil)
 	return s
 }
 

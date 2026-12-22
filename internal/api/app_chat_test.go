@@ -12,21 +12,6 @@ import (
 	"github.com/trebi-ai/trebi/internal/tools"
 )
 
-// appChatSession makes a conversation of the channel with a live session, and gives its id.
-func appChatSession(t *testing.T, r *appRig, channel, key, token string) string {
-	t.Helper()
-	ctx := context.Background()
-	conv, err := conversations.New(r.st).Create(ctx, conversations.CreateOpts{Workspace: r.wsID, OriginChannel: channel, Key: key})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := assistant.NewStore(r.st).Create(ctx, assistant.Record{ConversationID: conv.ID, WorkspaceID: r.wsID, Harness: "claude",
-		Mode: assistant.ModeAsk, Status: assistant.StatusIdle, ActorTokenHash: runs.HashActorToken(token)}); err != nil {
-		t.Fatal(err)
-	}
-	return conv.ID
-}
-
 const chatAppManifest = `{"schema":"trebi-app/1","kind":"app","title":"Talk","entry":"index.html",
   "capabilities":{"chat":{"tools":"read","options":[{"harness":"claude"}]}}}`
 
@@ -63,6 +48,17 @@ func TestAppChatGate(t *testing.T) {
 		t.Errorf("a person: %d", got)
 	}
 
+	// A run does not start a run in a chat of an app, because the new run gets its recap. A person can.
+	start := map[string]any{"workspace": r.wsID, "job": "ops", "kind": "agent", "conversation_id": conv, "dry_run": true}
+	for token, want := range map[string]int{
+		r.run(t, "ops", "agent", "agent-starter"): http.StatusNotFound,
+		"": http.StatusOK,
+	} {
+		if got := call(http.MethodPost, "/v1/runs", token, start); got != want {
+			t.Errorf("start a run with the token %q: %d, want %d", token, got, want)
+		}
+	}
+
 	// A run does not reach a chat of an app through the conversation routes.
 	for _, run := range []string{r.run(t, "ops", "job", "nightly-job"), r.run(t, "ops", "agent", "some-agent")} {
 		base := "/v1/conversations/" + conv
@@ -81,4 +77,19 @@ func TestAppChatGate(t *testing.T) {
 	if _, err := conversations.New(r.st).Get(context.Background(), conv); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// appChatSession makes a conversation of the channel with a live session, and gives its id.
+func appChatSession(t *testing.T, r *appRig, channel, key, token string) string {
+	t.Helper()
+	ctx := context.Background()
+	conv, err := conversations.New(r.st).Create(ctx, conversations.CreateOpts{Workspace: r.wsID, OriginChannel: channel, Key: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := assistant.NewStore(r.st).Create(ctx, assistant.Record{ConversationID: conv.ID, WorkspaceID: r.wsID, Harness: "claude",
+		Mode: assistant.ModeAsk, Status: assistant.StatusIdle, ActorTokenHash: runs.HashActorToken(token)}); err != nil {
+		t.Fatal(err)
+	}
+	return conv.ID
 }

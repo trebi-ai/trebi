@@ -453,7 +453,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	appsSvc := apps.New(st, tc, artSvc, apps.Options{Schedules: sched})
 	artSvc.WithApps(appsSvc)
 	// The runs of an agent get the apps that it uses: the jobs service names the agent of a run, and the runs ask the apps at each launch.
-	appsSvc.WithAgents(ws)
+	appsSvc.WithAgents(ws).WithPeople(aud)
 	r.WithAppActions(appsSvc)
 	// The supervisor waits for the address of Trebi on this machine: the server of /v1 sets it when it listens.
 	appTokens := apps.NewTokens()
