@@ -62,6 +62,11 @@ type appBridge interface {
 	ServeAppBridge(w http.ResponseWriter, r *http.Request, p artifacts.AppPage)
 }
 
+// chatStreamer sends the frames of a chat thread to a page of an app. *Chats implements it.
+type chatStreamer interface {
+	ServeStream(w http.ResponseWriter, r *http.Request, p artifacts.AppPage)
+}
+
 // ListenerOptions configures the app listener. The zero value gives the
 // defaults.
 type ListenerOptions struct {
@@ -94,9 +99,13 @@ type Listener struct {
 	csp   string
 	log   *slog.Logger
 
-	mu     sync.Mutex // guards back, bridge, and bindErr
+	mu     sync.Mutex // guards back, bridge, chat, chats, endChats, and bindErr
 	back   backends
 	bridge appBridge
+	chat   chatStreamer
+	// chats ends when the open chat streams must end. endStreams calls endChats and makes a new one.
+	chats    context.Context
+	endChats context.CancelFunc
 
 	srv  *http.Server
 	addr string
@@ -198,8 +207,10 @@ func NewListener(apps *Service, pages pages, opts ListenerOptions) *Listener {
 	if opts.Tailnet == nil {
 		opts.Tailnet = NewTailnet("")
 	}
-	return &Listener{apps: apps, pages: pages, opts: opts, csp: pageCSP(opts.UIOrigins),
+	l := &Listener{apps: apps, pages: pages, opts: opts, csp: pageCSP(opts.UIOrigins),
 		log: slog.Default().With("source", "apps")}
+	l.chats, l.endChats = context.WithCancel(context.Background())
+	return l
 }
 
 // SetBackends sets the source of the addresses of the services. With no
@@ -216,6 +227,13 @@ func (l *Listener) SetBridge(b appBridge) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.bridge = b
+}
+
+// SetChat sets the source of the chat streams. With none, a stream answers 503 unavailable.
+func (l *Listener) SetChat(c chatStreamer) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.chat = c
 }
 
 // ServeHTTP answers /apps/<name>/… and the page library under /_t/. Each
@@ -275,6 +293,8 @@ func (l *Listener) ListenAndServe(addr string) (string, error) {
 	l.addr, l.bindErr = ln.Addr().String(), nil
 	l.mu.Unlock()
 	l.srv = &http.Server{Handler: l, ReadHeaderTimeout: readHeaderTimeout}
+	// Shutdown waits for each request, so the streams must end.
+	l.srv.RegisterOnShutdown(l.endStreams)
 	go func() { // stop: Shutdown closes the listener, and Serve returns
 		if err := l.srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			l.mu.Lock()
@@ -326,6 +346,7 @@ func (l *Listener) ApplyNetwork(ctx context.Context, mode string) error {
 		err = l.opts.Tailnet.Serve(ctx, l.addr)
 	case config.AppsNetworkOff:
 		l.closeSockets(core.ClosePolicy)
+		l.endStreams()
 		err = l.opts.Tailnet.Off(ctx, l.addr)
 	default:
 		err = fmt.Errorf("apps.network %q is not a mode", mode)
@@ -426,6 +447,14 @@ func UIOrigins(scheme, addr string) []string {
 	return out
 }
 
+// endStreams ends the open chat streams. A page opens its stream again.
+func (l *Listener) endStreams() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.endChats()
+	l.chats, l.endChats = context.WithCancel(context.Background())
+}
+
 // exposed gives nil when a opens on the private network, and else the error
 // that says why not. An app for this machine only is not on the network
 // (404). An app with the access private_network needs the approval of a
@@ -473,6 +502,8 @@ func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest 
 	}
 	if strings.HasPrefix(rest, trebiFolder) {
 		switch {
+		case rest == core.ChatStreamPath:
+			l.serveChatStream(w, r, a, fromNetwork)
 		case rest == bridgePath:
 			l.serveBridge(w, r, a, fromNetwork)
 		case l.opts.Records != nil && rest == liveRoute:
@@ -864,6 +895,33 @@ func (l *Listener) serveBridge(w http.ResponseWriter, r *http.Request, a App, fr
 	b.ServeAppBridge(w, r, artifacts.AppPage{ArtifactID: a.ArtifactID, N: a.Version, Viewer: v})
 }
 
+// serveChatStream passes a page of a to the stream of one of its chat threads. The rules of serveBridge keep a page of another origin out.
+func (l *Listener) serveChatStream(w http.ResponseWriter, r *http.Request, a App, fromNetwork bool) {
+	if r.Method != http.MethodGet {
+		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET")
+		return
+	}
+	if !l.sameOrigin(r, fromNetwork) {
+		l.refuse(w, r, refuseOrigin, originRefused)
+		return
+	}
+	v, ok := l.viewer(w, r, fromNetwork)
+	if !ok {
+		return
+	}
+	l.mu.Lock()
+	chat, end := l.chat, l.chats
+	l.mu.Unlock()
+	if chat == nil {
+		l.writeError(w, http.StatusServiceUnavailable, "unavailable", "The chat of the apps is not available now.")
+		return
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	defer context.AfterFunc(end, cancel)()
+	chat.ServeStream(w, r.WithContext(ctx), artifacts.AppPage{ArtifactID: a.ArtifactID, N: a.Version, Viewer: v})
+}
+
 // viewer is who opens the page: the owner for a request from this machine, else the person that the private network names. With no name it answers 401.
 func (l *Listener) viewer(w http.ResponseWriter, r *http.Request, fromNetwork bool) (artifacts.AppViewer, bool) {
 	v := artifacts.AppViewer{}
@@ -1238,6 +1296,10 @@ func (l *Listener) notFound(w http.ResponseWriter) {
 
 // writeError answers with the error envelope of /v1.
 func (l *Listener) writeError(w http.ResponseWriter, status int, code, msg string) {
+	writeErrorBody(w, status, code, msg)
+}
+
+func writeErrorBody(w http.ResponseWriter, status int, code, msg string) {
 	var body errorBody
 	body.Error.Code, body.Error.Message = code, msg
 	w.Header().Set("Content-Type", "application/json")

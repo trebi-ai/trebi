@@ -1926,3 +1926,69 @@ func newLiveRig(t *testing.T, access Access, opts func(*Listener)) liveRig {
 	})
 	return liveRig{t, l, r, id, addr}
 }
+
+func TestListenerChatStream(t *testing.T) {
+	r, l, url := chatListener(t)
+	thread, theirs := r.open(t, ""), r.open(t, "ana@home")
+	id := r.conversationOf(t, chatOwner, thread).ID
+	r.store(t, id, "one")
+	r.store(t, id, "two")
+
+	for _, c := range []struct {
+		name, method, query, header, value string
+		status                             int
+	}{
+		{"a write", http.MethodPost, "?thread=" + thread, "", "", http.StatusMethodNotAllowed},
+		{"another site", http.MethodGet, "?thread=" + thread, "Sec-Fetch-Site", "cross-site", http.StatusForbidden},
+		{"another origin", http.MethodGet, "?thread=" + thread, "Origin", "https://evil.example", http.StatusForbidden},
+		{"a thread of another viewer", http.MethodGet, "?thread=" + theirs, "", "", http.StatusForbidden},
+		{"a bad thread", http.MethodGet, "?thread=x", "", "", http.StatusBadRequest},
+		{"a bad cursor", http.MethodGet, "?thread=" + thread + "&after=-1", "", "", http.StatusBadRequest},
+	} {
+		req, err := http.NewRequest(c.method, url+c.query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.header != "" {
+			req.Header.Set(c.header, c.value)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != c.status {
+			t.Errorf("%s: %d", c.name, res.StatusCode)
+		}
+	}
+
+	s := openChatSSE(t, url+"?thread="+thread+"&after=1")
+	if f := s.frame(); f.Text != "two" || f.Seq != 2 {
+		t.Fatalf("replay %+v", f)
+	}
+	if err := r.send(t, "", thread, "live"); err != nil {
+		t.Fatal(err)
+	}
+	if f := s.frame(); f.Text != "live" || f.Type != "user" {
+		t.Fatalf("live %+v", f)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), waittest.D(waittest.Default))
+	defer cancel()
+	if err := l.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown with an open stream: %v", err)
+	}
+}
+
+// chatListener serves the app of a chat rig on an address.
+func chatListener(t *testing.T) (*chatRig, *Listener, string) {
+	t.Helper()
+	r := newChatRig(t, map[string]any{"network": true}, ChatOptions{})
+	l := NewListener(r.apps, r.art, ListenerOptions{})
+	l.SetChat(r.chats)
+	addr, err := l.ListenAndServe("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Shutdown(context.Background()) })
+	return r, l, "http://" + addr + "/apps/pantry/_trebi/chat"
+}

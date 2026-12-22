@@ -10,9 +10,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +43,7 @@ type (
 		Close(ctx context.Context, convID string) error
 		Delete(ctx context.Context, convID string) error
 		Events(ctx context.Context, convID string, afterSeq int64, limit int) ([]assistant.Event, error)
+		Subscribe(convID string) (<-chan assistant.Event, func())
 	}
 	chatConversations interface {
 		Get(ctx context.Context, id string) (*conversations.Conversation, error)
@@ -62,8 +67,10 @@ type ChatOptions struct {
 	SendsPerMinute int // of one viewer
 	DailyTokensMax int
 	// MCPURL is the MCP address of Trebi on this machine. It ends with /mcp.
-	MCPURL func() string
-	Now    func() time.Time
+	MCPURL    func() string
+	Now       func() time.Time
+	PingEvery time.Duration // of a stream
+	PageWait  time.Duration // for the result of a page action
 }
 
 // Thread is a chat thread of an app as the owner reads it.
@@ -93,6 +100,25 @@ type Chats struct {
 	counted   sync.Map // conversation id to its last turnUsage
 	opts      ChatOptions
 	log       *slog.Logger
+
+	mu       sync.Mutex // guards attached, pending, and streams
+	attached map[string]pageAttach
+	pending  map[string]pendingCall
+	streams  map[string]map[chan core.ChatFrame]struct{} // of each conversation: the page actions of its streams
+}
+
+// pageAttach is the page that runs the page actions of a thread.
+type pageAttach struct {
+	AttachID, Viewer, View string
+	Actions                []core.PageAction
+	At                     time.Time
+	artifactID, threadID   string
+}
+
+// pendingCall is a page action that waits for its result.
+type pendingCall struct {
+	convID string
+	result chan core.ChatPageResultArgs
 }
 
 const (
@@ -115,7 +141,24 @@ const (
 	chatAllViewers       = "*"
 	msgWaitsForApproval  = "This app waits for approval in the Inbox."
 	msgThreadNotOfViewer = "this thread is not yours"
+
+	defaultPing     = 15 * time.Second
+	defaultPageWait = 10 * time.Second
+	// An attach with no stream stays this long: a hidden page has no stream, and it does not attach again.
+	attachKeep      = 24 * time.Hour
+	maxPageActions  = 32
+	maxActionSchema = 8 << 10
+	maxPageOutput   = 16 << 10
+	maxLogDetail    = 4 << 10
 )
+
+// Errors of a page action.
+var (
+	ErrPageClosed  = errors.New("no page is open on this chat")
+	ErrPageTimeout = errors.New("the page did not answer")
+)
+
+var actionNameRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 var threadRE = regexp.MustCompile(`^cth_[0-9A-Z]{26}$`)
 
@@ -125,11 +168,14 @@ func NewChats(st *store.Store, apps *Service, approvals *Approvals, conv chatCon
 	o.PerApp = cmp.Or(o.PerApp, defaultChatPerApp)
 	o.SendsPerMinute = cmp.Or(o.SendsPerMinute, defaultSends)
 	o.DailyTokensMax = cmp.Or(o.DailyTokensMax, defaultDailyTokens)
+	o.PingEvery = cmp.Or(o.PingEvery, defaultPing)
+	o.PageWait = cmp.Or(o.PageWait, defaultPageWait)
 	if o.Now == nil {
 		o.Now = time.Now
 	}
 	return &Chats{st: st, apps: apps, approvals: approvals, conv: conv, engine: engine, pins: pins, harnesses: h, opts: o,
-		log: slog.Default().With("source", "apps")}
+		log:      slog.Default().With("source", "apps"),
+		attached: map[string]pageAttach{}, pending: map[string]pendingCall{}, streams: map[string]map[chan core.ChatFrame]struct{}{}}
 }
 
 // chatCall is one call of a page: the app, its chat block, and the viewer.
@@ -149,16 +195,8 @@ type turnUsage struct {
 
 // Call runs one chat method of the page p.
 func (c *Chats) Call(ctx context.Context, p artifacts.AppPage, method string, args json.RawMessage) (any, error) {
-	a, err := c.apps.Get(ctx, p.ArtifactID)
+	call, err := c.callOf(ctx, p)
 	if err != nil {
-		return nil, err
-	}
-	spec := a.Manifest.Capabilities.Chat
-	if spec == nil {
-		return nil, &artifacts.NotDeclaredError{Capability: string(core.CapChat)}
-	}
-	call := chatCall{app: a, spec: *spec, viewer: cmp.Or(p.Viewer.ID(), chatOwner), who: p.Viewer, network: p.Viewer.Login != ""}
-	if err := c.allowed(ctx, call); err != nil {
 		return nil, err
 	}
 	switch method {
@@ -176,8 +214,10 @@ func (c *Chats) Call(ctx context.Context, p artifacts.AppPage, method string, ar
 		return chatArgs(args, func(in core.ChatThreadArgs) (any, error) { return struct{}{}, c.stop(ctx, call, method, in.Thread) })
 	case core.ChatAnswer:
 		return chatArgs(args, func(in core.ChatAnswerArgs) (any, error) { return struct{}{}, c.answer(ctx, call, in) })
-	case core.ChatAttach, core.ChatPageResult:
-		return nil, fmt.Errorf("%w: page actions do not work yet", artifacts.ErrUnavailable)
+	case core.ChatAttach:
+		return chatArgs(args, func(in core.ChatAttachArgs) (any, error) { return c.attach(ctx, call, in) })
+	case core.ChatPageResult:
+		return chatArgs(args, func(in core.ChatPageResultArgs) (any, error) { return struct{}{}, c.pageResult(ctx, call, in) })
 	}
 	return nil, chatInvalid("method", "chat has no method %q", method)
 }
@@ -436,6 +476,111 @@ func (c *Chats) Forget(ctx context.Context, artifactID string) error {
 		_, err := tx.ExecContext(ctx, `DELETE FROM app_chat_usage WHERE artifact_id=?`, artifactID)
 		return err
 	})
+}
+
+// ServeStream sends the frames of one thread as server-sent events: the stored ones after the query value after, then the live ones. It ends with the request.
+func (c *Chats) ServeStream(w http.ResponseWriter, r *http.Request, p artifacts.AppPage) {
+	ctx := r.Context()
+	thread, after, bad := streamQuery(r.URL.Query())
+	if bad != "" {
+		writeErrorBody(w, http.StatusBadRequest, "validation", bad)
+		return
+	}
+	call, err := c.callOf(ctx, p)
+	var conv *conversations.Conversation
+	if err == nil {
+		conv, err = c.thread(ctx, call, thread)
+	}
+	if err != nil {
+		writeStreamError(w, err)
+		return
+	}
+	// Subscribe before the replay, so that no event is lost.
+	events, cancel := c.engine.Subscribe(conv.ID)
+	defer cancel()
+	actions := c.join(conv.ID)
+	defer c.leave(conv.ID, actions)
+
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	s := &chatStream{w: w, rc: http.NewResponseController(w), engine: c.engine, convID: conv.ID, owner: !call.network, last: after}
+	if s.write(": open\n\n") != nil || s.replay(ctx) != nil {
+		return
+	}
+	if s.settle(ctx, events) != nil {
+		return
+	}
+	ping := time.NewTicker(c.opts.PingEvery)
+	defer ping.Stop()
+	for err == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case e := <-events:
+			err = s.live(ctx, e)
+		case f := <-actions:
+			err = s.frame(f)
+		case <-ping.C:
+			// A slow stream drops events. The replay gets a last one that no other event follows.
+			if err = s.replay(ctx); err == nil {
+				err = s.write(": ping\n\n")
+			}
+		}
+	}
+}
+
+// PageActions gives the actions and the view of the open page of a thread. With no open page it gives none.
+func (c *Chats) PageActions(convID string) ([]core.PageAction, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a, ok := c.attached[convID]
+	if !ok || c.streams[convID] == nil {
+		return nil, ""
+	}
+	return a.Actions, a.View
+}
+
+// PageCall runs one page action on the page of a thread and waits for its result. Errors: ErrPageClosed, ErrPageTimeout, *artifacts.InvalidError.
+func (c *Chats) PageCall(ctx context.Context, convID, name string, input json.RawMessage) (core.ChatPageResultArgs, error) {
+	start := time.Now()
+	id, result := "pcl_"+ulid.Make().String(), make(chan core.ChatPageResultArgs, 1)
+	a, err := c.startPageCall(convID, id, name, input, result)
+	if a.AttachID == "" {
+		return core.ChatPageResultArgs{}, err
+	}
+	var out core.ChatPageResultArgs
+	if err == nil {
+		wait := time.NewTimer(c.opts.PageWait)
+		defer wait.Stop()
+		select {
+		case out = <-result:
+		case <-wait.C:
+			err = ErrPageTimeout
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+	}
+	c.logPageCall(ctx, a, name, input, out, err, time.Since(start))
+	return out, err
+}
+
+// callOf loads the app of the page p, and checks that the viewer can chat in it.
+func (c *Chats) callOf(ctx context.Context, p artifacts.AppPage) (chatCall, error) {
+	a, err := c.apps.Get(ctx, p.ArtifactID)
+	if err != nil {
+		return chatCall{}, err
+	}
+	spec := a.Manifest.Capabilities.Chat
+	if spec == nil {
+		return chatCall{}, &artifacts.NotDeclaredError{Capability: string(core.CapChat)}
+	}
+	call := chatCall{app: a, spec: *spec, viewer: cmp.Or(p.Viewer.ID(), chatOwner), who: p.Viewer, network: p.Viewer.Login != ""}
+	return call, c.allowed(ctx, call)
 }
 
 // allowed checks the approval of the chat, and then the rule of the private network.
@@ -719,6 +864,237 @@ func (c *Chats) history(ctx context.Context, call chatCall, in core.ChatHistoryA
 		}
 	}
 	return out, nil
+}
+
+// streamQuery reads the query of a stream. bad says which value is wrong.
+func streamQuery(q url.Values) (thread string, after int64, bad string) {
+	thread = q.Get("thread")
+	if !threadRE.MatchString(thread) {
+		return thread, 0, "thread: is not a thread id"
+	}
+	if s := q.Get("after"); s != "" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n < 0 {
+			return thread, 0, "after: must be a number"
+		}
+		after = n
+	}
+	return thread, after, ""
+}
+
+func writeStreamError(w http.ResponseWriter, err error) {
+	var undeclared *artifacts.NotDeclaredError
+	switch {
+	case errors.Is(err, artifacts.ErrNotFound):
+		writeErrorBody(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.As(err, &undeclared):
+		writeErrorBody(w, http.StatusForbidden, "not_declared", err.Error())
+	case errors.Is(err, artifacts.ErrPendingAccess):
+		writeErrorBody(w, http.StatusForbidden, "pending_access", msgWaitsForApproval)
+	case errors.Is(err, artifacts.ErrNotAllowed):
+		writeErrorBody(w, http.StatusForbidden, "not_allowed", err.Error())
+	default:
+		writeErrorBody(w, http.StatusInternalServerError, "internal", err.Error())
+	}
+}
+
+// chatStream is one open stream. last is the seq of the newest stored event that it passed.
+type chatStream struct {
+	w      http.ResponseWriter
+	rc     *http.ResponseController
+	engine chatEngine
+	convID string
+	owner  bool
+	last   int64
+}
+
+func (s *chatStream) write(text string) error {
+	_ = s.rc.SetWriteDeadline(time.Now().Add(liveWriteWait)) // the write reports a dead connection
+	if _, err := io.WriteString(s.w, text); err != nil {
+		return err
+	}
+	return s.rc.Flush()
+}
+
+func (s *chatStream) frame(f core.ChatFrame) error {
+	raw, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	return s.write("event: chat\ndata: " + string(raw) + "\n\n")
+}
+
+func (s *chatStream) send(e assistant.Event) error {
+	if f, ok := frameOf(e, s.owner); ok {
+		return s.frame(f)
+	}
+	return nil
+}
+
+// replay sends the stored events after last.
+func (s *chatStream) replay(ctx context.Context) error {
+	for {
+		events, err := s.engine.Events(ctx, s.convID, s.last, maxHistory)
+		if err != nil || len(events) == 0 {
+			return err
+		}
+		for _, e := range events {
+			s.last = e.Seq
+			if err := s.send(e); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// live sends one event of the subscription. A stored event goes one time, and a gap before it reads the store.
+func (s *chatStream) live(ctx context.Context, e assistant.Event) error {
+	switch {
+	case e.Seq == 0:
+		return s.send(e)
+	case e.Seq <= s.last:
+		return nil
+	case e.Seq > s.last+1:
+		return s.replay(ctx)
+	}
+	s.last = e.Seq
+	return s.send(e)
+}
+
+// settle sends the events that came during the replay. A delta is in a stored block of the replay when such a block follows it.
+func (s *chatStream) settle(ctx context.Context, events <-chan assistant.Event) error {
+	var queued []assistant.Event
+	from := 0
+	for len(events) > 0 {
+		e := <-events
+		queued = append(queued, e)
+		if e.Seq > 0 && e.Seq <= s.last {
+			from = len(queued)
+		}
+	}
+	for _, e := range queued[from:] {
+		if err := s.live(ctx, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// join adds a stream of a conversation. The channel gets its page actions.
+func (c *Chats) join(convID string) chan core.ChatFrame {
+	ch := make(chan core.ChatFrame, 16)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.streams[convID] == nil {
+		c.streams[convID] = map[chan core.ChatFrame]struct{}{}
+	}
+	c.streams[convID][ch] = struct{}{}
+	return ch
+}
+
+func (c *Chats) leave(convID string, ch chan core.ChatFrame) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.streams[convID], ch)
+	if len(c.streams[convID]) == 0 {
+		delete(c.streams, convID)
+	}
+}
+
+// attach makes the page of the call the one that runs the page actions of a thread. The last attach wins.
+func (c *Chats) attach(ctx context.Context, call chatCall, in core.ChatAttachArgs) (core.ChatAttachResult, error) {
+	var out core.ChatAttachResult
+	conv, err := c.thread(ctx, call, in.Thread)
+	if err != nil {
+		return out, err
+	}
+	if len(in.Actions) > maxPageActions {
+		return out, chatInvalid("actions", "are at most %d", maxPageActions)
+	}
+	names := map[string]bool{}
+	for _, a := range in.Actions {
+		var schema map[string]any
+		switch {
+		case !actionNameRE.MatchString(a.Name) || names[a.Name]:
+			return out, chatInvalid("actions", "have a bad or a repeated name %q", a.Name)
+		case a.Title == "":
+			return out, chatInvalid("actions", "%s has no title", a.Name)
+		case len(a.Input) > maxActionSchema:
+			return out, fmt.Errorf("%w: the input of %s is at most 8 KiB", artifacts.ErrTooLarge, a.Name)
+		case len(a.Input) > 0 && json.Unmarshal(a.Input, &schema) != nil:
+			return out, chatInvalid("actions", "%s has an input that is not a schema", a.Name)
+		}
+		names[a.Name] = true
+	}
+	out.AttachID = "pat_" + ulid.Make().String()
+	now := c.opts.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	maps.DeleteFunc(c.attached, func(id string, a pageAttach) bool { return c.streams[id] == nil && now.Sub(a.At) > attachKeep })
+	c.attached[conv.ID] = pageAttach{AttachID: out.AttachID, Viewer: call.viewer, View: in.View, Actions: in.Actions, At: now,
+		artifactID: call.app.ArtifactID, threadID: in.Thread}
+	return out, nil
+}
+
+// pageResult gives the result of a page action to the call that waits for it. A result of an ended call does nothing.
+func (c *Chats) pageResult(ctx context.Context, call chatCall, in core.ChatPageResultArgs) error {
+	conv, err := c.thread(ctx, call, in.Thread)
+	if err != nil {
+		return err
+	}
+	if len(in.Output) > maxPageOutput {
+		return fmt.Errorf("%w: the output is at most 16 KiB", artifacts.ErrTooLarge)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p, ok := c.pending[in.CallID]; ok && p.convID == conv.ID {
+		delete(c.pending, in.CallID)
+		p.result <- in // one send for each call, into a buffer of one
+	}
+	return nil
+}
+
+// startPageCall sends the page_action frame to the streams of a thread. With no attach, the result is zero.
+func (c *Chats) startPageCall(convID, id, name string, input json.RawMessage, result chan core.ChatPageResultArgs) (pageAttach, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a, ok := c.attached[convID]
+	switch {
+	case !ok || c.streams[convID] == nil:
+		return a, ErrPageClosed
+	case !slices.ContainsFunc(a.Actions, func(x core.PageAction) bool { return x.Name == name }):
+		return a, chatInvalid("name", "the page has no action %q", name)
+	}
+	c.pending[id] = pendingCall{convID: convID, result: result}
+	f := core.ChatFrame{Type: "page_action", At: c.opts.Now().UTC().Format(time.RFC3339),
+		PageCall: &core.PageCall{CallID: id, AttachID: a.AttachID, Name: name, Input: input}}
+	for ch := range c.streams[convID] {
+		select {
+		case ch <- f:
+		default: // a stream that reads nothing gives a timeout
+		}
+	}
+	return a, nil
+}
+
+// logPageCall writes the page_action.call line. It holds the names and the size of the input. The values go in only with detailed logs.
+func (c *Chats) logPageCall(ctx context.Context, a pageAttach, name string, input json.RawMessage, out core.ChatPageResultArgs, err error, took time.Duration) {
+	var values map[string]json.RawMessage
+	_ = json.Unmarshal(input, &values) // an input that is not an object has no names
+	x := LogLine{Level: LogInfo, Event: "page_action.call", Msg: name, Op: "page." + name, Trace: TraceFrom(ctx), Thread: a.threadID,
+		Viewer: a.Viewer, Status: "ok", MS: took.Milliseconds(),
+		Fields: map[string]any{"input_keys": slices.Sorted(maps.Keys(values)), "input_bytes": len(input)}}
+	switch {
+	case err != nil:
+		x.Level, x.Status, x.Err = LogWarn, "failed", err.Error()
+	case !out.OK:
+		x.Level, x.Status = LogWarn, "failed"
+	}
+	if c.apps.applog.Detailed(ctx, a.artifactID) {
+		x.Fields["input"], x.Fields["output"] = cutText(string(input), maxLogDetail), cutText(string(out.Output), maxLogDetail)
+		x.Err = cmp.Or(x.Err, out.Error)
+	}
+	c.apps.writeTrebi(ctx, a.artifactID, x)
 }
 
 func (c *Chats) addUsage(ctx context.Context, te assistant.TurnEnd) error {
