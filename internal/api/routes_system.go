@@ -138,7 +138,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"drain_state":    map[string]any{"draining": s.isDraining(), "running_count": running},
 		"waiting_count":  s.runs.WaitingCount(),
 		"shadow":         s.shadow,
-		"features":       []string{"person.view"},
+		"features":       []string{"person.view", "apps.relay"},
 	}
 	if s.ext.EditionVersion != "" {
 		body["edition_version"] = s.ext.EditionVersion

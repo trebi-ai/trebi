@@ -109,6 +109,17 @@ type View struct {
 
 	// Chat is set for an app with a chat.
 	Chat *ChatView `json:"chat,omitempty"`
+
+	// PhonePath, ShortName, and IconURL are set for a phone only: the paths under its apps address.
+	PhonePath string `json:"phone_path,omitempty"`
+	ShortName string `json:"short_name,omitempty"`
+	IconURL   string `json:"icon_url,omitempty"`
+}
+
+// SetPhoneLinks sets the fields of a phone.
+func (v *View) SetPhoneLinks() {
+	v.PhonePath, v.ShortName = appBase(v.Name), v.Design.ShortName
+	v.IconURL = v.PhonePath + trebiFolder + string(IconApple)
 }
 
 // RenderSummary is the render check of one version, as a view carries it.

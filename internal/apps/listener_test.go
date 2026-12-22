@@ -11,6 +11,7 @@ import (
 	"image/jpeg"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -31,6 +32,8 @@ import (
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/mobile"
+	"github.com/trebi-ai/trebi/internal/tools"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -2206,4 +2209,117 @@ func filesListener(t *testing.T) (*Listener, string) {
 	l := NewListener(r.apps, r.art, ListenerOptions{Records: rec, Files: NewFiles(r.apps, rec.pool), Approvals: openApprovals{}})
 	l.addr = config.DefaultAppsListen
 	return l, v.ArtifactID
+}
+
+func TestServeRelay(t *testing.T) {
+	l, s, _ := newListener(t, ListenerOptions{Viewers: NewViewers(viewerPeople, nil)})
+	saveNetworkApp(t, s)
+	got := make(chan http.Header, 1)
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header.Clone()
+	}))
+	t.Cleanup(backend.Close)
+	l.SetBackends(&fakeBackends{addr: backend.Listener.Addr().String()})
+
+	raw, err := os.ReadFile("../relay/testdata/contract/apps.v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contract struct {
+		Removed []string `json:"headers_removed"`
+	}
+	if err := json.Unmarshal(raw, &contract); err != nil || len(contract.Removed) == 0 {
+		t.Fatal(err)
+	}
+	forged := http.Header{}
+	for _, h := range contract.Removed {
+		forged.Set(h, "forged")
+	}
+	if w := relayRequest(l, http.MethodGet, "/_relay/apps/gallery/api/items", "Emma", mobile.ScopeFull, forged); w.Code != http.StatusOK {
+		t.Fatalf("the service route: %d %s", w.Code, w.Body)
+	}
+	h := <-got
+	for _, name := range contract.Removed {
+		if h.Get(name) == "forged" {
+			t.Errorf("%s reached the service", name)
+		}
+	}
+	if h.Get("X-Trebi-Person") != "Emma" || h.Get("X-Trebi-Via") != "phone" || h.Get("X-Forwarded-Proto") == "https" {
+		t.Errorf("the headers of the service: %v", h)
+	}
+
+	own := http.Header{"Origin": {"http://127.0.0.1:50000"}, "Sec-Fetch-Site": {"same-origin"}}
+	other := http.Header{"Origin": {"http://127.0.0.1:50001"}}
+	for _, c := range []struct {
+		name, method, path, person, scope string
+		header                            http.Header
+		status                            int
+		code                              string
+	}{
+		{"the page", http.MethodGet, "/_relay/apps/gallery/", "Emma", mobile.ScopeFull, nil, http.StatusOK, ""},
+		{"a local app", http.MethodGet, "/_relay/apps/designs/", "Emma", mobile.ScopeFull, nil, http.StatusNotFound, "not_found"},
+		{"another person", http.MethodGet, "/_relay/apps/gallery/", "Zed", mobile.ScopeFull, nil, http.StatusNotFound, "not_found"},
+		{"no such app", http.MethodGet, "/_relay/apps/none/", "Emma", mobile.ScopeFull, nil, http.StatusNotFound, "not_found"},
+		{"a write of its own page", http.MethodPost, "/_relay/apps/gallery/api/items", "Emma", mobile.ScopeFull, own, http.StatusOK, ""},
+		{"a write of another origin", http.MethodPost, "/_relay/apps/gallery/api/items", "Emma", mobile.ScopeFull, other, http.StatusForbidden, "forbidden"},
+		{"a write of a read phone", http.MethodPost, "/_relay/apps/gallery/api/items", "Emma", mobile.ScopeRead, own, http.StatusForbidden, "read_only"},
+		{"a socket of a read phone", http.MethodGet, "/_relay/apps/gallery/api/ws", "Emma", mobile.ScopeRead,
+			http.Header{"Upgrade": {"websocket"}}, http.StatusForbidden, "read_only"},
+		{"a read of a read phone", http.MethodGet, "/_relay/apps/gallery/api/items", "Emma", mobile.ScopeRead, nil, http.StatusOK, ""},
+	} {
+		w := relayRequest(l, c.method, c.path, c.person, c.scope, c.header)
+		if w.Code != c.status || (c.code != "" && !strings.Contains(w.Body.String(), `"`+c.code+`"`)) {
+			t.Errorf("%s: %d %s, want %d %s", c.name, w.Code, w.Body, c.status, c.code)
+		}
+		select {
+		case <-got:
+		default:
+		}
+	}
+}
+
+func TestServeRelayWebSocket(t *testing.T) {
+	l, s, _ := newListener(t, ListenerOptions{Viewers: NewViewers(viewerPeople, nil)})
+	saveNetworkApp(t, s)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.WriteMessage(websocket.TextMessage, []byte("hello"))
+	}))
+	t.Cleanup(backend.Close)
+	l.SetBackends(&fakeBackends{addr: backend.Listener.Addr().String()})
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		l.ServeRelay(w, r, tools.Actor{Kind: tools.ActorMobile, Person: "Emma", Scopes: []string{mobile.ScopeFull}})
+	}))
+	t.Cleanup(front.Close)
+
+	dialer := websocket.Dialer{HandshakeTimeout: waittest.D(waittest.Default)}
+	c, res, err := dialer.Dial("ws://"+front.Listener.Addr().String()+"/_relay/apps/gallery/api/ws", nil)
+	if err != nil {
+		if res != nil {
+			res.Body.Close()
+		}
+		t.Fatalf("the upgrade: %v", err)
+	}
+	defer c.Close()
+	if err := c.SetReadDeadline(time.Now().Add(waittest.D(waittest.Default))); err != nil {
+		t.Fatal(err)
+	}
+	if _, msg, err := c.ReadMessage(); err != nil || string(msg) != "hello" {
+		t.Fatalf("the answer of the service: %q %v", msg, err)
+	}
+}
+
+// relayRequest sends one request of the phone of person to the apps path of l.
+func relayRequest(l *Listener, method, path, person, scope string, header http.Header) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, nil)
+	r.Host = "127.0.0.1:50000" // the loopback address of the phone
+	maps.Copy(r.Header, header)
+	w := httptest.NewRecorder()
+	l.ServeRelay(w, r, tools.Actor{Kind: tools.ActorMobile, Person: person, Scopes: []string{scope}})
+	return w
 }

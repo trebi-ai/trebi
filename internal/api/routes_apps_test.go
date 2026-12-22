@@ -2295,3 +2295,100 @@ func TestAppFileRoutes(t *testing.T) {
 		}
 	}
 }
+
+// TestAppsForPhonePerson proves that the person of a phone lists and reaches only the apps that the person may see.
+func TestAppsForPhonePerson(t *testing.T) {
+	r := startAppRig(t)
+	local := r.save(t, "designs", appToolFiles(), nil)
+	shared := r.save(t, "shop", appFiles(strings.Replace(appPageManifest, `"entry":"index.html"`, `"entry":"index.html","access":"private_network"`, 1), false), nil)
+	emma := phoneOf("Emma")
+
+	code, body := asActor(r.srv, emma, http.MethodGet, "/v1/apps")
+	if code != http.StatusOK || len(rows(t, body)) != 1 {
+		t.Fatalf("the list of the phone: %d %v", code, body)
+	}
+	got := item(t, body, 0)
+	if got["id"] != shared || got["phone_path"] != "/apps/shop/" || got["short_name"] == "" ||
+		got["icon_url"] != "/apps/shop/_trebi/apple-touch-icon.png" {
+		t.Fatalf("the app of the phone: %v", got)
+	}
+	if code, body = asActor(r.srv, emma, http.MethodGet, "/v1/apps/"+shared); code != http.StatusOK || body["phone_path"] != "/apps/shop/" {
+		t.Fatalf("the app: %d %v", code, body)
+	}
+	if code, body = asActor(r.srv, phoneOf("Zed"), http.MethodGet, "/v1/apps"); code != http.StatusOK || len(rows(t, body)) != 0 {
+		t.Fatalf("the list of another person: %d %v", code, body)
+	}
+	if code, body = asActor(r.srv, nil, http.MethodGet, "/v1/apps"); code != http.StatusOK || len(rows(t, body)) != 2 || item(t, body, 0)["phone_path"] != nil {
+		t.Fatalf("the list of this machine: %d %v", code, body)
+	}
+
+	routes := []string{
+		"GET ", "PUT design", "DELETE design", "POST start", "POST stop", "POST restart", "POST approval/decide",
+		"GET logs", "POST logs/detail", "GET data", "GET renders/0", "GET renders/0/phone.png", "POST restore", "GET points",
+		"POST points", "POST points/p1/restore", "POST rename", "GET activity", "POST mcp", "GET operations", "GET operations/x",
+		"POST operations/x/call", "POST tools/x/launch", "POST tools/x/end", "PUT agents", "POST schedules/x/run", "POST notify",
+		"POST files", "GET files/x", "GET records", "GET records/x", "POST records/x", "GET records/x/aggregate",
+		"GET records/x/export", "GET records/x/1", "PATCH records/x/1", "DELETE records/x/1", "GET chats", "DELETE chats/t1",
+	}
+	for name, c := range map[string]struct {
+		actor *tools.Actor
+		ref   string
+		q     string
+	}{
+		"a local app":         {emma, local, ""},
+		"a local app by name": {emma, "designs", r.q()},
+		"another person":      {phoneOf("Zed"), shared, ""},
+	} {
+		for _, route := range routes {
+			method, sub, _ := strings.Cut(route, " ")
+			path := "/v1/apps/" + c.ref
+			if sub != "" {
+				path += "/" + sub
+			}
+			if code, body := asActor(r.srv, c.actor, method, path+c.q); code != http.StatusNotFound || errCode(body) != "not_found" {
+				t.Errorf("%s: %s: %d %v", name, route, code, body)
+			}
+		}
+	}
+	for _, path := range []string{"/v1/apps/network", "/v1/apps/design"} {
+		if code, body := asActor(r.srv, emma, http.MethodGet, path); code != http.StatusOK {
+			t.Errorf("%s: %d %v", path, code, body)
+		}
+	}
+}
+
+func TestRelayApps(t *testing.T) {
+	r := startAppRig(t)
+	r.save(t, "shop", appFiles(strings.Replace(appPageManifest, `"entry":"index.html"`, `"entry":"index.html","access":"private_network"`, 1), false), nil)
+	peer := &tools.Actor{Kind: tools.ActorMobile, Name: "machine:studio", Scopes: []string{"full"}}
+	for name, c := range map[string]struct {
+		actor  *tools.Actor
+		status int
+	}{
+		"no actor":       {nil, http.StatusNotFound},
+		"a machine peer": {peer, http.StatusNotFound},
+		"a phone":        {phoneOf("Emma"), http.StatusOK},
+	} {
+		if code, _ := asActor(r.srv, c.actor, http.MethodGet, "/_relay/apps/shop/"); code != c.status {
+			t.Errorf("%s: %d, want %d", name, code, c.status)
+		}
+	}
+	srv, _, _ := startAPI(t)
+	if code, body := asActor(srv, phoneOf("Emma"), http.MethodGet, "/_relay/apps/shop/"); code != http.StatusServiceUnavailable || errCode(body) != "unavailable" {
+		t.Errorf("no listener: %d %v", code, body)
+	}
+}
+
+// asActor sends one request to the root of srv as actor, as the relay hub does.
+func asActor(srv *api.Server, actor *tools.Actor, method, path string) (int, map[string]any) {
+	req := httptest.NewRequest(method, path, strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+	if actor != nil {
+		req = req.WithContext(tools.WithActor(req.Context(), *actor))
+	}
+	rec := httptest.NewRecorder()
+	srv.Root().ServeHTTP(rec, req)
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	return rec.Code, body
+}

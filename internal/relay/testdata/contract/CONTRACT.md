@@ -62,6 +62,19 @@ The `0x00` records form one ordered byte stream. yamux (`github.com/hashicorp/ya
 
 Each stream carries HTTP/1.1, as the webview sends it. The `Host` header is `127.0.0.1:<port>` of the loopback proxy in the app. The daemon serves each stream with the same root handler as its loopback listener (the API and the embedded UI). The actor is `mobile:<phone name>`. The daemon removes `X-Trebi-Run-Token` from each request.
 
+## Apps
+
+The phone shows the apps of a machine on a second loopback origin, apart from the origin of the UI. `apps.v1.json` has the cases.
+
+- The apps origin maps `/m/<machine>/apps/<name>/…` to the stream path `/_relay/apps/<name>/…`, and `/m/<machine>/_t/…` to `/_t/…`. The mark `/_relay` tells the daemon that the request is for an app of a phone.
+- The apps origin refuses `/m/<machine>/v1/…`, `/m/<machine>/mcp`, `/m/<machine>/a/…`, and a path with `..`. The UI origin refuses `/m/<machine>/apps/…` and `/m/<machine>/_relay/…`.
+- The `Host` header is `127.0.0.1:<port>` of the apps origin. A request that changes data, a socket, and a call of a page send `Origin: http://127.0.0.1:<port>` or no `Origin`.
+- The daemon removes the headers of `headers_removed`. The viewer is the person of the phone. A machine peer, and a phone with no person, get 404.
+- A phone sees only an app of a workspace of its person that opens on the private network and that is allowed. Another app is 404. An app that waits for approval is 403 `needs_approval`.
+- A phone with the scope `read` gets 403 `read_only` for a write or a socket to the service of an app.
+- A daemon with this path has `apps.relay` in the `features` of `GET /v1/system/health`.
+- The outer frames do not change.
+
 ## Sessions
 
 - A session ends when the phone socket closes. A new socket makes a new handshake. There is no rekey in v1.

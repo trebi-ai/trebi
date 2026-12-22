@@ -792,6 +792,10 @@ func (s *Server) Handler() http.Handler {
 				}
 			}
 		}
+		if strings.HasPrefix(r.URL.Path, apps.RelayPrefix) {
+			s.serveRelayApps(w, r)
+			return
+		}
 		if rest, ok := strings.CutPrefix(r.URL.Path, "/a/"); ok {
 			if token, p, ok := strings.Cut(rest, "/"); ok {
 				switch r.Method {

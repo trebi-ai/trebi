@@ -331,7 +331,7 @@ func (v *personView) artifacts() *artifacts.Reach {
 }
 
 // personViewGate answers 404 to a phone on each route of one agent, thread,
-// request, or artifact that its person may not see. A missing object passes,
+// request, app, or artifact that its person may not see. A missing object passes,
 // so the handler words the answer.
 func (s *Server) personViewGate(next http.Handler) http.Handler {
 	mux := http.NewServeMux()
@@ -349,6 +349,10 @@ func (s *Server) personViewGate(next http.Handler) http.Handler {
 	gate("/v1/conversations/{id}", s.personConversation)
 	gate("/v1/requests/{id}", s.personRequest)
 	gate("/v1/artifacts/{id}", s.personArtifact)
+	// These two name no app.
+	mux.Handle("/v1/apps/network", next)
+	mux.Handle("/v1/apps/design", next)
+	gate("/v1/apps/{id}", s.personApp)
 	return mux
 }
 
@@ -398,6 +402,22 @@ func (s *Server) personRequest(w http.ResponseWriter, r *http.Request, person st
 		return false
 	}
 	return true
+}
+
+func (s *Server) personApp(w http.ResponseWriter, r *http.Request, _ string) bool {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return false
+	}
+	sees, err := s.phoneSees(r, a.ID)
+	if err != nil {
+		writeAppErr(w, err)
+		return false
+	}
+	if !sees {
+		writeArtifactErr(w, artifacts.ErrNotFound)
+	}
+	return sees
 }
 
 func (s *Server) personArtifact(w http.ResponseWriter, r *http.Request, _ string) bool {
