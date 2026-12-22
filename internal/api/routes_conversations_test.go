@@ -273,3 +273,19 @@ func TestConversationListWorkspaceName(t *testing.T) {
 		}
 	}
 }
+
+func TestConversationCreateModelEffort(t *testing.T) {
+	_, base := startTestServer(t)
+	wsID := addWorkspace(t, base, t.TempDir(), "model-ws")
+	body := map[string]any{"workspace": wsID, "origin_channel": "ui", "harness": "claude", "model": "m1", "effort": "high"}
+	code, conv, _ := doJSON(t, "POST", base+"/v1/conversations", body)
+	sess, _ := conv["session"].(map[string]any)
+	if code != 201 || sess["model"] != "m1" {
+		t.Fatalf("create %d %v", code, conv)
+	}
+	body["effort"] = "xhigh2"
+	code, res, _ := doJSON(t, "POST", base+"/v1/conversations", body)
+	if code != 400 || errCode(res) != "validation" {
+		t.Fatalf("bad effort %d %v", code, res)
+	}
+}

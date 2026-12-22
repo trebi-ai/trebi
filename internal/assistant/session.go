@@ -35,6 +35,10 @@ type session struct {
 	// attaches again after it.
 	seq uint64
 
+	// pool and poolKey place the session under a live cap.
+	pool    string
+	poolKey string
+
 	eff      Effective
 	harness  string
 	mode     string
@@ -76,12 +80,8 @@ var (
 
 // startSession builds the session around a live agent process and starts the
 // pump. It stores the row with the minted token hash before the pump runs.
-func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversation, eff Effective, harness, mode, vendorID string, headless bool) (*session, error) {
+func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversation, eff Effective, harness, mode, vendorID, token, tokenHash string, prof *Profile, headless bool) (*session, error) {
 	wsInfo, err := m.ws.WorkspaceInfo(ctx, conv.Workspace)
-	if err != nil {
-		return nil, err
-	}
-	token, tokenHash, err := MintSessionToken()
 	if err != nil {
 		return nil, err
 	}
@@ -113,19 +113,31 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 		}
 	}()
 
-	s := m.newSession(conv, wsInfo.Path, eff, harness, mode, vendorID, headless)
+	dir := wsInfo.Path
+	if prof != nil {
+		dir = prof.WorkingDir
+	}
+	s := m.newSession(conv, dir, eff, harness, mode, vendorID, headless || prof != nil && prof.Headless)
 
-	memory, _ := m.memory.Render(s.ctx, conv.Workspace)
 	req := agentwire.StartRequest{
-		Harness:      agentwire.Harness(harness),
-		WorkingDir:   wsInfo.Path,
-		Model:        eff.Model,
-		Effort:       eff.Effort,
-		Env:          env,
-		Permissions:  agentwire.PermissionPolicy{Mode: agentwire.PermissionMode(mode)},
-		Skills:       m.skillsFor(m.ctx, conv.Workspace, eff.Skills),
-		Instructions: compose(eff.Settings, wsInfo, memory),
-		FS:           s.snaps,
+		Harness:     agentwire.Harness(harness),
+		WorkingDir:  dir,
+		Model:       eff.Model,
+		Effort:      eff.Effort,
+		Env:         env,
+		Permissions: agentwire.PermissionPolicy{Mode: agentwire.PermissionMode(mode)},
+		FS:          s.snaps,
+	}
+	if prof == nil {
+		memory, _ := m.memory.Render(s.ctx, conv.Workspace)
+		req.Skills = m.skillsFor(m.ctx, conv.Workspace, eff.Skills)
+		req.Instructions = compose(eff.Settings, wsInfo, memory)
+	} else {
+		s.pool, s.poolKey = prof.Pool, prof.PoolKey
+		req.Instructions, req.MCPServers = prof.Instructions, prof.MCPServers
+		req.Permissions.AllowTools, req.Permissions.Only = prof.AllowTools, prof.Only
+		req.Raw = map[string]any{"strict_mcp": true}
+		delete(req.Env, "TREBI_RUN_TOKEN")
 	}
 	if mode == ModeAutoEdit {
 		req.Permissions.AllowTools = []string{"mcp__trebi__*"}
@@ -141,8 +153,10 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 		// ToolSetFuncs (plan 2026-09-26 I.7).
 		req.SessionID = nativePrefix + conv.ID
 	} else {
-		req.Env["TREBI_RUN_TOKEN"] = token
-		req.MCPServers = m.trebiMCP(token, harness)
+		if prof == nil {
+			req.Env["TREBI_RUN_TOKEN"] = token
+			req.MCPServers = m.trebiMCP(token, harness)
+		}
 		if wire.BaseHarness(harness) == string(agentwire.Claude) {
 			// With the claude.ai connectors and --mcp-config, the Claude CLI
 			// can leave the first prompt unread until a second one arrives.
@@ -159,7 +173,9 @@ func (m *Manager) startSession(ctx context.Context, conv *conversations.Conversa
 	// manager starts fresh and prefixes a recap (plan A.3, D.5).
 	var sess *visor.Session
 	recap := false
-	if harness != HarnessNative && m.opts.Host != nil {
+	// A profile session stays in this process: the visor spec has no
+	// Permissions.Only, and would leave the built-in tools on.
+	if harness != HarnessNative && prof == nil && m.opts.Host != nil {
 		sess, recap, err = m.startVisor(ctx, conv, req)
 	} else {
 		// The in-process runtime knows only the base of a variant.

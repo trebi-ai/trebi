@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1251,5 +1252,137 @@ func TestRestartInTurnAttaches(t *testing.T) {
 	}
 	if seen["Working"] != 1 || seen["Done after the restart"] != 1 {
 		t.Fatalf("messages %v: each text once", seen)
+	}
+}
+
+type fakeProfiler struct{ profile assistant.Profile }
+
+func (f fakeProfiler) Profile(_ context.Context, conv *conversations.Conversation, token string) (assistant.Profile, bool, error) {
+	if conv.OriginChannel != conversations.ChannelApp {
+		return assistant.Profile{}, false, nil
+	}
+	p := f.profile
+	p.MCPServers = []agentwire.MCPServer{{Name: "app", URL: "http://127.0.0.1:1/mcp", Headers: map[string]string{"X-Trebi-Run-Token": token}}}
+	return p, true, nil
+}
+
+func (e *testEnv) appThread(t *testing.T) string {
+	t.Helper()
+	c, err := e.conv.Create(context.Background(), conversations.CreateOpts{
+		Workspace: e.workspaceID(t), OriginChannel: conversations.ChannelApp,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.ID
+}
+
+// idlePrompt runs one turn and waits until the session is idle.
+func (e *testEnv) idlePrompt(t *testing.T, convID string) {
+	t.Helper()
+	if _, err := e.mgr.Prompt(context.Background(), convID, promptInput("hi")); err != nil {
+		t.Fatal(err)
+	}
+	waittest.Until(t, "session idle", func() bool {
+		rec, err := e.mgr.Session(context.Background(), convID)
+		return err == nil && rec.Status == assistant.StatusIdle
+	})
+}
+
+func TestOpenSessionPinsModelEffort(t *testing.T) {
+	env := newEnv(t, assistant.ResolverTiming{})
+	env.runtime.SetDriver(agentwire.Claude, agentwire.FakeDriver{Script: fakeLoopScript})
+	var got agentwire.StartRequest
+	env.rt.onStart = func(req agentwire.StartRequest) { got = req }
+	ctx := context.Background()
+
+	convID := env.conversation(t)
+	if err := assistant.NewStore(env.st).Create(ctx, assistant.Record{
+		ConversationID: convID, WorkspaceID: env.workspaceID(t),
+		Harness: "claude", Model: "m1", Effort: "high", Status: assistant.StatusClosed,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env.idlePrompt(t, convID)
+	if got.Model != "m1" || got.Effort != "high" {
+		t.Fatalf("model %q effort %q", got.Model, got.Effort)
+	}
+
+	in := promptInput("hi")
+	in.Harness, in.Effort = "claude", "xhigh2"
+	_, err := env.mgr.Prompt(ctx, env.conversation(t), in)
+	if err == nil || !strings.Contains(err.Error(), "xhigh2 is not an effort of claude") {
+		t.Fatalf("bad effort: %v", err)
+	}
+}
+
+func TestEvictForCapPools(t *testing.T) {
+	env := newEnv(t, assistant.ResolverTiming{})
+	env.mgr.SetProfiler(fakeProfiler{assistant.Profile{
+		WorkingDir: t.TempDir(), Pool: "app", PoolKey: "app:a", PoolCap: 2,
+	}})
+	apps := []string{env.appThread(t), env.appThread(t)}
+	for _, id := range apps {
+		env.idlePrompt(t, id)
+	}
+	var drawer []string
+	for range 4 {
+		id := env.conversation(t)
+		env.idlePrompt(t, id)
+		drawer = append(drawer, id)
+	}
+
+	third := env.appThread(t)
+	env.idlePrompt(t, third)
+	if env.mgr.Live(apps[0]) || !env.mgr.Live(apps[1]) || !env.mgr.Live(third) {
+		t.Fatal("want the oldest app session evicted")
+	}
+	for _, id := range drawer {
+		if !env.mgr.Live(id) {
+			t.Fatal("an assistant session was evicted")
+		}
+	}
+
+	st := assistant.NewStore(env.st)
+	for _, id := range []string{apps[1], third} {
+		if _, err := st.Update(context.Background(), id, func(r *assistant.Record) { r.Status = assistant.StatusRunning }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := env.mgr.Prompt(context.Background(), env.appThread(t), promptInput("hi"))
+	if err == nil || !strings.Contains(err.Error(), "too many live sessions in this pool") {
+		t.Fatalf("full pool: %v", err)
+	}
+}
+
+func TestStartSessionProfile(t *testing.T) {
+	env := newEnv(t, assistant.ResolverTiming{})
+	env.runtime.SetDriver(agentwire.Claude, agentwire.FakeDriver{Script: fakeLoopScript})
+	dir := t.TempDir()
+	env.mgr.SetProfiler(fakeProfiler{assistant.Profile{
+		WorkingDir: dir, Instructions: "only this app", AllowTools: []string{"mcp__app__call"}, Only: true, Pool: "app",
+	}})
+	var got agentwire.StartRequest
+	env.rt.onStart = func(req agentwire.StartRequest) { got = req }
+	in := promptInput("hi")
+	in.Harness, in.Mode = "claude", assistant.ModeAuto
+	if _, err := env.mgr.Prompt(context.Background(), env.appThread(t), in); err != nil {
+		t.Fatal(err)
+	}
+	if got.WorkingDir != dir || got.Instructions != "only this app" || len(got.Skills) != 0 {
+		t.Fatalf("folder %q instructions %q skills %v", got.WorkingDir, got.Instructions, got.Skills)
+	}
+	if len(got.MCPServers) != 1 || got.MCPServers[0].Name != "app" {
+		t.Fatalf("mcp servers %+v", got.MCPServers)
+	}
+	p := got.Permissions
+	if !p.Only || p.Mode != agentwire.PermissionAsk || !slices.Equal(p.AllowTools, []string{"mcp__app__call"}) {
+		t.Fatalf("permissions %+v", p)
+	}
+	if strict, _ := got.RawBool("strict_mcp"); !strict {
+		t.Fatalf("raw %v", got.Raw)
+	}
+	if _, ok := got.Env["TREBI_RUN_TOKEN"]; ok {
+		t.Fatal("the run token is in the env")
 	}
 }

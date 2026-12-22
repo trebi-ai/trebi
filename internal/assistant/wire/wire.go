@@ -41,9 +41,12 @@ type PromptInput struct {
 	Thread    string
 	// IdempotencyKey deduplicates a resent prompt.
 	IdempotencyKey string
-	// Harness and Mode apply on the first prompt of a conversation only.
+	// Harness, Mode, Model, and Effort apply on the first prompt of a
+	// conversation only.
 	Harness string
 	Mode    string
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
 	// Headless marks a prompt with no viewer: email, trigger, escalation.
 	// The manager denies a pending permission after the permission timeout.
 	Headless bool
