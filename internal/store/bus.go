@@ -534,6 +534,8 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "conversation.deleted", Bus: true, Log: true},
 		{Name: "conversation.switched", Bus: false, Log: true},
 		{Name: "conversation.demarcated", Bus: false, Log: true},
+		// drafts of an agent or a job
+		{Name: "draft.updated", Bus: true, Log: true},
 		// rooms: the shared setting and the audience fill of old rows
 		{Name: "room.updated", Bus: true, Log: true},
 		{Name: "audience.filled", Bus: false, Log: true},

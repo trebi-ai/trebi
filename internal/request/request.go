@@ -1950,6 +1950,31 @@ func BuildConversationClose(id string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: "/v1/conversations/" + url.PathEscape(id) + "/close"}
 }
 
+// BuildAgentDraft builds POST /v1/agent-drafts.
+func BuildAgentDraft(workspace, description string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/agent-drafts", Body: map[string]any{"workspace": workspace, "description": description}}
+}
+
+// BuildDraftGet builds GET /v1/drafts/{id}.
+func BuildDraftGet(id string) HTTPRequest {
+	return HTTPRequest{Method: "GET", Path: "/v1/drafts/" + url.PathEscape(id)}
+}
+
+// BuildJobDraft builds POST /v1/conversations/{id}/job-draft.
+func BuildJobDraft(conversation, cadence string) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: "/v1/conversations/" + url.PathEscape(conversation) + "/job-draft", Body: map[string]any{"cadence": cadence}}
+}
+
+// BuildDraftAccept builds POST /v1/agent-drafts/{id}/accept or
+// /v1/job-drafts/{id}/accept. A nil proposal keeps the stored one.
+func BuildDraftAccept(kind, id string, proposal any) HTTPRequest {
+	body := map[string]any{}
+	if proposal != nil {
+		body["proposal"] = proposal
+	}
+	return HTTPRequest{Method: "POST", Path: "/v1/" + kind + "-drafts/" + url.PathEscape(id) + "/accept", Body: body}
+}
+
 // BuildConversationPermission builds POST /v1/conversations/{id}/permissions/{pid}.
 // decision is allow_once|allow_session|deny.
 func BuildConversationPermission(id, permissionID, decision, message string) HTTPRequest {

@@ -53,6 +53,18 @@ email:
 
 Put `email.style` in the `assistant:` block of `trebi.yaml` to set the style of the workspace. An agent `email.style` changes only the fields it sets. The purpose of the mail selects the layout: a report or a send gets the report layout, a reply gets the reply layout, and an alert or a test gets the minimal layout. `trebi guide email-format` shows the layouts and the report blocks.
 
+## Make an agent from words
+
+A person can say what they want, and Trebi proposes the agent. The proposal changes nothing until a person accepts it.
+
+```bash
+trebi agent propose "An agent that sorts my invoices each Monday." --workspace reports
+trebi agent draft <draft-id>          # until status is ready or failed
+trebi agent accept-draft <draft-id>   # --proposal '<json>' sends a changed proposal
+```
+
+The proposal has the name, title, description, instructions, people, jobs, connections, and skills. Accept makes the agent, its jobs, and its first thread. A proposal stays for 24 hours. A member can propose only an agent for themselves.
+
 ## Rename identity
 
 ```bash

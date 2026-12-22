@@ -41,6 +41,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/decisions"
 	"github.com/trebi-ai/trebi/internal/decisions/policies"
 	"github.com/trebi-ai/trebi/internal/dispatch"
+	"github.com/trebi-ai/trebi/internal/drafts"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/files"
 	"github.com/trebi-ai/trebi/internal/folders"
@@ -101,6 +102,7 @@ type Server struct {
 	connectors *connectors.Service
 	secrets    *secretsvc.Service
 	conv       *conversations.Service
+	drafts     *drafts.Service
 	aud        *audience.Service
 	jr         *journal.Service
 	qs         *questions.Service
@@ -302,6 +304,7 @@ func New(st *store.Store, opts Options) *Server {
 		connectors:   conn,
 		secrets:      sec,
 		conv:         conv,
+		drafts:       drafts.New(drafts.Deps{Store: st, Workspaces: ws, Files: fs, Conversations: conv, Connectors: conn, Skills: sk}),
 		aud:          aud,
 		jr:           jr,
 		qs:           qs,
@@ -583,6 +586,9 @@ func (s *Server) BindPauses(p *pauses.Service) { bind(&s.pauses, p) }
 // BindMobile swaps in the daemon's phone service.
 func (s *Server) BindMobile(m *mobile.Service) { bind(&s.mobile, m) }
 
+// BindDrafts swaps in the daemon's drafts service.
+func (s *Server) BindDrafts(d *drafts.Service) { bind(&s.drafts, d) }
+
 // BindFollowUps swaps in the daemon's follow-up service.
 func (s *Server) BindFollowUps(f *followups.Service) {
 	if f == nil {
@@ -731,6 +737,7 @@ func (s *Server) Handler() http.Handler {
 	s.routeEvents(mux)
 	s.routeInbox(mux)
 	s.routeConversations(mux)
+	s.routeDrafts(mux)
 	s.routeConnectors(mux)
 	s.routeRouting(mux)
 	s.routeHarness(mux)

@@ -293,7 +293,7 @@ func (s *Server) handleJobGet(w http.ResponseWriter, r *http.Request) {
 		"active":      !j.Disabled, "disabled": j.Disabled, "memory": j.Memory, "kit": ownerKit, "hash": doc.Hash,
 		"parse_error": parseErr, "prompt": j.Prompt, "description": j.Description,
 		"inputs":   j.InputList(routed),
-		"contacts": orEmpty(j.Contacts),
+		"contacts": orEmpty(j.Contacts), "thread": j.Thread,
 		"triggers": orEmpty(j.Triggers), "routes": s.targetRoutes(r.Context(), row.WorkspaceID, row.Name), "session": j.Session,
 		"kit_source":  kitSourceFrom(ownerKit, j),
 		"working_dir": workingDir, "working_dir_source": workingDirSource,
@@ -630,6 +630,10 @@ func (s *Server) jobIssues(ctx context.Context, wsID, name string, j *job.Job) j
 	if s.connectors != nil {
 		out = append(out, s.connectors.KitSendIssues(ctx, wsID, name, j)...)
 	}
+	out = append(out, j.ThreadIssues(func(id string) bool {
+		c, err := s.conv.Get(ctx, id)
+		return err == nil && c.TakesResultsOf(wsID, job.OwnerOf(name))
+	})...)
 	return out
 }
 

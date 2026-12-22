@@ -1092,6 +1092,17 @@ func idReq(route, key, sampleVal string, build func(string) request.HTTPRequest)
 	})
 }
 
+// acceptDraft is the accept action of a draft of kind agent or job.
+func acceptDraft(kind string) Action {
+	return act("POST /v1/"+kind+"-drafts/{id}/accept", Input{"draft_id": "dr_01ABC"}, func(in Input) (request.HTTPRequest, error) {
+		id, err := in.reqStr("draft_id")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return request.BuildDraftAccept(kind, id, in["proposal"]), nil
+	})
+}
+
 // memoryOwner is one owner of a memory document: the route prefix, the base
 // sample input, and the reader of its root from the input.
 type memoryOwner struct {
@@ -1347,6 +1358,14 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 		},
 
 		"job": {
+			"from_thread": act("POST /v1/conversations/{id}/job-draft", Input{"conversation_id": "01ABC", "cadence": "daily"}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.head("conversation_id", "cadence")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildJobDraft(v[0], v[1]), nil
+			}),
+			"accept_draft": acceptDraft("job"),
 			"list": act("GET /v1/jobs", Input{}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.strs("workspace", "q", "harness", "active", "archived")
 				if err != nil {
@@ -1925,6 +1944,15 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 		},
 
 		"agent": {
+			"propose": act("POST /v1/agent-drafts", Input{"workspace": "ws1", "description": "An agent that sorts my invoices."}, func(in Input) (request.HTTPRequest, error) {
+				v, err := in.reqStrs("workspace", "description")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildAgentDraft(v[0], v[1]), nil
+			}),
+			"draft":        idReq("GET /v1/drafts/{id}", "draft_id", "dr_01ABC", request.BuildDraftGet),
+			"accept_draft": acceptDraft("agent"),
 			"list": act("GET /v1/agents", Input{"workspace": "ws1", "for": "invoices"}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.strs("workspace", "for", "archived")
 				if err != nil {
@@ -4555,13 +4583,15 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 // connectors is a list.
 // alerts, contacts, notify, env_file, backup, keep_runs, related, memory, and team.handoff take null to remove the key (inherit).
 var jobPatchFields = []string{ //nolint:gochecknoglobals // static field list, never mutated
-	"disabled", "harness", "model", "effort", "backup", "title", "description", "working_dir", "env_file", "connectors", "continue_prompt", "folder", "session", "alerts", "contacts", "notify", "inputs", "triggers", "keep_runs", "related", "memory", "team.handoff",
+	"disabled", "harness", "model", "effort", "backup", "title", "description", "working_dir", "env_file", "connectors", "continue_prompt", "thread", "folder", "session", "alerts", "contacts", "notify", "inputs", "triggers", "keep_runs", "related", "memory", "team.handoff",
 }
 
 // agentPatchFields add kit, which only an agent self-patch accepts: the
 // daemon renders it into a proposal, and contacts_other, which belongs in
-// AGENT.md. folder, inputs, triggers, and team.handoff apply only to a job.
-var agentPatchFields = append(slices.DeleteFunc(slices.Clone(jobPatchFields), func(f string) bool { return f == "folder" || f == "inputs" || f == "triggers" || f == "team.handoff" }), "kit", "contacts_other") //nolint:gochecknoglobals // static field list, never mutated
+// AGENT.md. folder, thread, inputs, triggers, and team.handoff apply only to a job.
+var agentPatchFields = append(slices.DeleteFunc(slices.Clone(jobPatchFields), func(f string) bool { //nolint:gochecknoglobals // static field list, never mutated
+	return f == "folder" || f == "thread" || f == "inputs" || f == "triggers" || f == "team.handoff"
+}), "kit", "contacts_other")
 
 // assistantSetFields are the flat fields assistant.set accepts. They mirror
 // the assistant.Override keys; email and triggers stay YAML-only in

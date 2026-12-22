@@ -390,12 +390,12 @@ func (s *Server) personConversation(w http.ResponseWriter, r *http.Request, pers
 
 // threadOwned writes 403 to a phone whose person sees the thread only because
 // it is shared. Such a person cannot delete it, set its mode, or share it.
-func (s *Server) threadOwned(w http.ResponseWriter, r *http.Request) bool {
+func (s *Server) threadOwned(w http.ResponseWriter, r *http.Request, id string) bool {
 	person, ok := personOf(r)
 	if !ok {
 		return true
 	}
-	c, err := s.conv.Get(r.Context(), r.PathValue("id"))
+	c, err := s.conv.Get(r.Context(), id)
 	if s.convErr(w, err, "conversation not found") {
 		return false
 	}

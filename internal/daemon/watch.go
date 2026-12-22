@@ -351,6 +351,7 @@ func (c *ControlPlane) turnWatchTick(ctx context.Context) {
 		c.ingestRun(ctx, run)
 		c.replyIfExchangeEnded(ctx, run)
 	}
+	c.postThreadResults(ctx)
 	// Drop the cursors of runs that left the list. A cut list can miss runs.
 	if len(list) < runs.TurnWatchLimit {
 		c.forgetCursors(list)

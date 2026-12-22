@@ -28,6 +28,9 @@ func agentCommand() *cli.Command {
 		Name:  "agent",
 		Usage: "folder-scoped agents (agents/<name>/AGENT.md); unrelated to the hidden agent-hook command",
 		Commands: append(agentManageSubcommands(),
+			agentProposeCommand(),
+			draftCommand(),
+			acceptDraftCommand("agent"),
 			agentAskCommand(chains.KindAsk),
 			agentAskCommand(chains.KindHandoff),
 			agentWakeCommand(),
@@ -803,4 +806,72 @@ func runListAgents(c *cli.Command, client *APIClient, jsonKey string, all bool) 
 	}
 	renderTable(tbl)
 	return nil
+}
+
+func agentProposeCommand() *cli.Command {
+	return &cli.Command{
+		Name:      "propose",
+		Usage:     "propose an agent from words; read it with agent draft, make it with agent accept-draft",
+		ArgsUsage: "<words>",
+		Flags:     []cli.Flag{&cli.StringFlag{Name: "workspace", Aliases: []string{"w"}, Usage: "workspace id/name"}},
+		Action: func(_ context.Context, c *cli.Command) error {
+			client, err := clientFor(c)
+			if err != nil {
+				return err
+			}
+			wsID, err := resolveWorkspaceID(c, client)
+			if err != nil {
+				return err
+			}
+			return printDraft(c, client, request.BuildAgentDraft(wsID, strings.Join(c.Args().Slice(), " ")))
+		},
+	}
+}
+
+func draftCommand() *cli.Command {
+	return &cli.Command{
+		Name:      "draft",
+		Usage:     "show a proposal of an agent or a job",
+		ArgsUsage: "<draft id>",
+		Flags:     []cli.Flag{&cli.BoolFlag{Name: "json", Usage: "emit JSON (the only format)"}},
+		Action: func(_ context.Context, c *cli.Command) error {
+			client, err := clientFor(c)
+			if err != nil {
+				return err
+			}
+			return printDraft(c, client, request.BuildDraftGet(c.Args().First()))
+		},
+	}
+}
+
+// acceptDraftCommand is `agent accept-draft` or `job accept-draft`.
+func acceptDraftCommand(kind string) *cli.Command {
+	return &cli.Command{
+		Name:      "accept-draft",
+		Usage:     "make the " + kind + " of a ready proposal",
+		ArgsUsage: "<draft id>",
+		Flags:     []cli.Flag{&cli.StringFlag{Name: "proposal", Usage: "the changed proposal as JSON; default: the stored one"}},
+		Action: func(_ context.Context, c *cli.Command) error {
+			client, err := clientFor(c)
+			if err != nil {
+				return err
+			}
+			var proposal any
+			if raw := c.String("proposal"); raw != "" {
+				if err := json.Unmarshal([]byte(raw), &proposal); err != nil {
+					return fmt.Errorf("--proposal: %w", err)
+				}
+			}
+			return printDraft(c, client, request.BuildDraftAccept(kind, c.Args().First(), proposal))
+		},
+	}
+}
+
+// printDraft sends a draft request and prints the reply.
+func printDraft(c *cli.Command, client *APIClient, req request.HTTPRequest) error {
+	var out map[string]any
+	if err := client.DoHTTP(req, &out); err != nil {
+		return err
+	}
+	return encodeJSON(c, out)
 }

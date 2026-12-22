@@ -284,6 +284,17 @@ func (s *Service) AppendAssistant(ctx context.Context, convID string, turn int, 
 	return s.messageByID(ctx, id)
 }
 
+// AppendRunResult stores the result of one turn of a run that works outside
+// the thread. A second call for the same turn writes nothing.
+func (s *Service) AppendRunResult(ctx context.Context, convID, runID string, turn int, text string) error {
+	conv, err := s.Get(ctx, convID)
+	if err != nil {
+		return err
+	}
+	_, _, err = s.insertAssistantRow(ctx, conv, runID, turn, text)
+	return err
+}
+
 // insertAssistantRow stores one assistant row, its journal row, and the
 // conversation update in one transaction. A duplicate (the same run or
 // conversation and turn) writes nothing and reports false.

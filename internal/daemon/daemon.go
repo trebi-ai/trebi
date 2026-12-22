@@ -37,6 +37,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/conversations"
 	"github.com/trebi-ai/trebi/internal/decisions"
 	"github.com/trebi-ai/trebi/internal/dispatch"
+	"github.com/trebi-ai/trebi/internal/drafts"
 	"github.com/trebi-ai/trebi/internal/email"
 	"github.com/trebi-ai/trebi/internal/entitle"
 	"github.com/trebi-ai/trebi/internal/files"
@@ -169,6 +170,10 @@ type ControlPlane struct {
 	Questions *questions.Service
 	// FollowUps holds the one-time agent wakes.
 	FollowUps *followups.Service
+	// Drafts proposes agents and jobs.
+	Drafts *drafts.Service
+	// resultSeq is the last bus event that postThreadResults read.
+	resultSeq int64
 	Channels  *channels.Service
 	Outbox    *outbox.Service
 	// Router resolves alert and test routes.
@@ -863,6 +868,10 @@ func (c *ControlPlane) Start(parent context.Context) {
 
 	// Turn watcher is a consumer: persist assistant replies even under
 	// shadow and drain so chat history is complete.
+	// Only the runs that end from now on post their result.
+	if seq, err := c.Store.LatestSeq(ctx); err == nil {
+		c.resultSeq = seq
+	}
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
@@ -974,6 +983,7 @@ func (c *ControlPlane) Stop() {
 		c.Relay.CloseAll(relay.CodeDaemonStopping)
 	}
 	c.Links.Close()
+	c.Drafts.Close()
 	c.Cloud.Stop()
 	c.AppSnapshots.Stop()
 	c.Reaper.Stop()
