@@ -340,3 +340,32 @@ func rgb(img image.Image, x, y int) (uint8, uint8, uint8) {
 	r, g, b, _ := img.At(x, y).RGBA()
 	return uint8(r >> 8), uint8(g >> 8), uint8(b >> 8) //nolint:gosec // 16-bit channels shifted to 8 bits
 }
+
+func TestRendererRasterSVG(t *testing.T) {
+	t.Parallel()
+	// A tile as apps draw it: a rounded square and a line through the center.
+	tile := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#016cc3"/>` +
+		`<svg x="102.4" y="102.4" width="307.2" height="307.2" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2"><path d="M2 12h20"/></svg></svg>`)
+	// The source has no bundle.
+	r := New(&fakeSource{err: elements.ErrNotFound})
+	out, err := r.RasterSVG(t.Context(), tile, 0.375)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := decodePNG(t, out)
+	if b := img.Bounds(); b.Dx() != 192 || b.Dy() != 192 {
+		t.Fatalf("size %dx%d, want 192x192", b.Dx(), b.Dy())
+	}
+	if cr, cg, cb := rgb(img, 96, 96); cr != 0xff || cg != 0xff || cb != 0xff {
+		t.Fatalf("center pixel is #%02x%02x%02x, want white", cr, cg, cb)
+	}
+	if _, _, _, a := img.At(0, 0).RGBA(); a != 0 {
+		t.Fatalf("corner alpha %d, want transparent", a)
+	}
+	if _, err := r.RasterSVG(t.Context(), []byte("<svg"), 1); !errors.Is(err, ErrRender) {
+		t.Fatalf("bad SVG: %v", err)
+	}
+	if _, err := r.RasterSVG(t.Context(), make([]byte, maxSVGBytes+1), 1); !errors.Is(err, ErrSpec) {
+		t.Fatalf("large SVG: %v", err)
+	}
+}

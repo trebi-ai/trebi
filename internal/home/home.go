@@ -178,6 +178,9 @@ func AppDir(id string) string { return filepath.Join(AppsDir(), id) }
 // AppDataDir holds the data of one app. It stays across versions.
 func AppDataDir(id string) string { return filepath.Join(AppDir(id), "data") }
 
+// AppDesignDir holds the icon files of one look of an app.
+func AppDesignDir(id, hash string) string { return filepath.Join(AppDir(id), "design", hash) }
+
 // AppVersionDir is the install folder of version n of one app.
 func AppVersionDir(id string, n int) string { return filepath.Join(AppDir(id), "v"+strconv.Itoa(n)) }
 

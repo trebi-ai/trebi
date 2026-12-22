@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -30,6 +31,7 @@ type Manifest struct {
 	Kind         string       `json:"kind"`
 	Title        string       `json:"title"`
 	Description  string       `json:"description,omitempty"`
+	Design       DesignSpec   `json:"design,omitzero"`
 	Entry        string       `json:"entry"`
 	Icon         string       `json:"icon,omitempty"`
 	Runtime      Runtime      `json:"runtime,omitempty"`
@@ -164,10 +166,13 @@ func ParseManifest(data []byte) (Manifest, []core.FieldError) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&m); err != nil {
+		if te, ok := errors.AsType[*json.UnmarshalTypeError](err); ok && te.Field == "design" {
+			return Manifest{}, []core.FieldError{{Field: "manifest.design", Message: "must be an object"}}
+		}
 		return Manifest{}, []core.FieldError{{Field: "manifest", Message: "is not valid: " + err.Error()}}
 	}
 	m.noteNamed(data)
-	if errs := m.check(); len(errs) > 0 {
+	if errs := m.check(DefaultDesignKit()); len(errs) > 0 {
 		return Manifest{}, errs
 	}
 	m.Access = cmp.Or(m.Access, AccessLocal)
@@ -295,8 +300,11 @@ func (m Manifest) python() string {
 	return m.Runtime.UV.Python
 }
 
-func (m Manifest) check() []core.FieldError {
+func (m Manifest) check(kit *DesignKit) []core.FieldError {
 	errs := m.checkHead()
+	for _, e := range m.Design.check(kit) {
+		errs = append(errs, core.FieldError{Field: "manifest.design." + e.Field, Message: e.Message})
+	}
 	errs = append(errs, m.checkRuntime()...)
 	errs = append(errs, m.checkTools()...)
 	errs = append(errs, m.checkService()...)
@@ -524,20 +532,21 @@ func (m Manifest) checkSkill(fsys fs.FS) []core.FieldError {
 	return nil
 }
 
-// checkIcon requires the icon file in the bundle, at most 64 KiB.
+// checkIcon checks the icon files of the bundle: the icon of the design
+// block, and the icon of the host page, at most 64 KiB.
 func (m Manifest) checkIcon(fsys fs.FS) []core.FieldError {
 	if m.Icon == "" {
-		return nil
+		return m.checkGlyphFile(fsys)
 	}
 	info, err := fs.Stat(fsys, m.Icon)
 	if err != nil {
-		return []core.FieldError{{Field: "manifest.icon", Message: fmt.Sprintf("file %s is not in the bundle", m.Icon)}}
+		return append(m.checkGlyphFile(fsys), core.FieldError{Field: "manifest.icon", Message: fmt.Sprintf("file %s is not in the bundle", m.Icon)})
 	}
 	if info.Size() > maxIconBytes {
-		return []core.FieldError{{Field: "manifest.icon",
-			Message: fmt.Sprintf("is %d KiB; the icon of an app is at most 64 KiB", (info.Size()+1023)/1024)}}
+		return append(m.checkGlyphFile(fsys), core.FieldError{Field: "manifest.icon",
+			Message: fmt.Sprintf("is %d KiB; the icon of an app is at most 64 KiB", (info.Size()+1023)/1024)})
 	}
-	return nil
+	return m.checkGlyphFile(fsys)
 }
 
 func (a Access) rank() int {

@@ -417,3 +417,41 @@ func fieldNames(errs []core.FieldError) []string {
 	}
 	return out
 }
+
+func TestManifestDesignChecks(t *testing.T) {
+	app := func(design string) []byte {
+		return []byte(`{"schema":"trebi-app/1","kind":"app","title":"Car care","entry":"web/index.html","design":` + design + `}`)
+	}
+	for _, tc := range []struct{ design, field string }{
+		{`{"color":"teal","icon":"car","short_name":"Car care","theme":"auto"}`, ""},
+		{`{"color":"blue1"}`, "manifest.design.color"},
+		{`{"icon":"gone"}`, "manifest.design.icon"},
+		{`{"icon":"file:../i.svg"}`, "manifest.design.icon"},
+		{`{"short_name":"Thirteen char"}`, "manifest.design.short_name"},
+		{`{"theme":"dim"}`, "manifest.design.theme"},
+		{`"blue"`, "manifest.design"},
+		{`["blue"]`, "manifest.design"},
+	} {
+		_, errs := ParseManifest(app(tc.design))
+		if tc.field == "" && len(errs) > 0 || tc.field != "" && (len(errs) != 1 || errs[0].Field != tc.field) {
+			t.Errorf("%s: %v", tc.design, errs)
+		}
+	}
+	m, errs := ParseManifest(app(`{"icon":"file:web/i.svg"}`))
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	for name, tc := range map[string]struct {
+		files fstest.MapFS
+		ok    bool
+	}{
+		"absent":   {files: fstest.MapFS{}},
+		"no shape": {files: fstest.MapFS{"web/i.svg": {Data: []byte(`<svg viewBox="0 0 24 24"/>`)}}},
+		"good":     {files: fstest.MapFS{"web/i.svg": {Data: []byte(`<svg viewBox="0 0 24 24"><path d="M0 0"/></svg>`)}}, ok: true},
+	} {
+		errs := m.CheckBundle(tc.files)
+		if tc.ok != (len(errs) == 0) || !tc.ok && errs[0].Field != "manifest.design.icon" {
+			t.Errorf("%s: %v", name, errs)
+		}
+	}
+}
