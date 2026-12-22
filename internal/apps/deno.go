@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +51,11 @@ const (
 	denoTests  = "tests/*_test.ts"
 	denoBundle = "web/app.js"
 )
+
+// denoStandardLib is the lib of an app: it has no type of Deno.
+const denoStandardLib = `["esnext", "dom", "dom.iterable", "dom.asynciterable"]`
+
+var denoReferenceRE = regexp.MustCompile(`(?m)^\s*///\s*<reference\s+lib\s*=\s*["']deno`)
 
 // denoExplicitRules are the lint rules that are off unless an app includes them.
 var denoExplicitRules = []string{"explicit-function-return-type", "explicit-module-boundary-types"} //nolint:gochecknoglobals // static list
@@ -385,8 +391,9 @@ func denoConfigLines(fsys fs.FS, _ string, m Manifest) []string {
 	}
 	var c struct {
 		CompilerOptions struct {
-			Strict        *bool `json:"strict"`
-			NoImplicitAny *bool `json:"noImplicitAny"`
+			Strict        *bool    `json:"strict"`
+			NoImplicitAny *bool    `json:"noImplicitAny"`
+			Lib           []string `json:"lib"`
 		} `json:"compilerOptions"`
 		Lint struct {
 			Rules struct {
@@ -410,6 +417,11 @@ func denoConfigLines(fsys fs.FS, _ string, m Manifest) []string {
 	}
 	off("strict", c.CompilerOptions.Strict)
 	off("noImplicitAny", c.CompilerOptions.NoImplicitAny)
+	// With no lib, or with a Deno lib, the types step accepts the Deno global.
+	lib := c.CompilerOptions.Lib
+	if len(lib) == 0 || slices.ContainsFunc(lib, func(n string) bool { return strings.HasPrefix(strings.ToLower(n), "deno") }) {
+		add(`"compilerOptions.lib" must name no Deno library; use ` + denoStandardLib)
+	}
 	for _, rule := range append([]string{"no-explicit-any", "no-console"}, denoExplicitRules...) {
 		if slices.Contains(c.Lint.Rules.Exclude, rule) {
 			add(`"lint.rules.exclude" must not name ` + rule)
@@ -419,6 +431,30 @@ func denoConfigLines(fsys fs.FS, _ string, m Manifest) []string {
 		if !slices.Contains(c.Lint.Rules.Include, rule) {
 			add(`"lint.rules.include" must name ` + rule)
 		}
+	}
+	return lines
+}
+
+// denoReferenceLines refuses a line that brings the Deno types back. The sum of the package protects its folder.
+func denoReferenceLines(fsys fs.FS, _ string, _ Manifest) []string {
+	var lines []string
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && p == runtimeFolder:
+			return fs.SkipDir
+		case d.IsDir() || path.Ext(p) != ".ts" && path.Ext(p) != ".tsx":
+			return nil
+		}
+		raw, err := fs.ReadFile(fsys, p)
+		if err == nil && denoReferenceRE.Match(raw) {
+			lines = append(lines, p+`: remove the "/// <reference lib" line of Deno; app code does not use the Deno API`)
+		}
+		return err
+	})
+	if err != nil {
+		return append(lines, "Deno reference check: "+err.Error())
 	}
 	return lines
 }

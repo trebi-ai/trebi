@@ -1,15 +1,16 @@
 import { deepStrictEqual as equal, throws } from "node:assert";
+import { test } from "node:test";
 import { ItemsCli } from "../src/cli.ts";
 import { newRecords } from "./fixture.ts";
 
-Deno.test("add writes the activity line and the item", (): void => {
+test("add writes the activity line and the item", (): void => {
   const out: string[] = [];
   new ItemsCli(newRecords(), (line) => out.push(line)).run(["add", "Chair"]);
   equal(out[0], '{"activity":"Added Chair"}');
   equal(out[1]?.endsWith("  Chair"), true);
 });
 
-Deno.test("list --json prints the items", (): void => {
+test("list --json prints the items", (): void => {
   const records = newRecords();
   const item = records.add("item", { name: "Chair" });
   const out: string[] = [];
@@ -17,6 +18,6 @@ Deno.test("list --json prints the items", (): void => {
   equal(out.map((line) => JSON.parse(line)), [[item]]);
 });
 
-Deno.test("an unknown command fails", (): void => {
+test("an unknown command fails", (): void => {
   throws(() => new ItemsCli(newRecords()).run(["drop"]), /usage/);
 });

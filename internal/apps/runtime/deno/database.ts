@@ -1,3 +1,4 @@
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -6,7 +7,7 @@ export class Database {
   constructor(readonly path: string) {}
 
   open(): DatabaseSync {
-    Deno.mkdirSync(dirname(this.path), { recursive: true });
+    mkdirSync(dirname(this.path), { recursive: true });
     const db = new DatabaseSync(this.path);
     db.exec(
       "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; " +
@@ -36,7 +37,7 @@ export class Migrator {
     const done: string[] = [];
     for (const name of this.files()) {
       if (applied.has(name)) continue;
-      const sql = Deno.readTextFileSync(this.file(name));
+      const sql = readFileSync(this.file(name), "utf8");
       this.db.exec("BEGIN");
       try {
         this.db.exec(sql);
@@ -56,12 +57,11 @@ export class Migrator {
 
   private files(): string[] {
     try {
-      return [...Deno.readDirSync(this.folder)]
-        .map((entry) => entry.name)
+      return readdirSync(this.folder)
         .filter((name) => /^\d{3}_.*\.sql$/.test(name))
         .sort();
     } catch (error) {
-      if (error instanceof Deno.errors.NotFound) return [];
+      if ((error as { code?: string }).code === "ENOENT") return [];
       throw error;
     }
   }

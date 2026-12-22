@@ -645,7 +645,7 @@ func TestCheckerParallelLimit(t *testing.T) {
 const denoCheckManifest = `{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html","runtime":{"deno":{}},
 	"tools":[{"name":"shop","script":"src/cli.ts","description":"Shop"}],"service":{"script":"src/server.ts"}}`
 
-const denoCheckConfig = `{"compilerOptions":{"strict":true},"lint":{"rules":{"include":["explicit-function-return-type","explicit-module-boundary-types"]}}}`
+const denoCheckConfig = `{"compilerOptions":{"lib":["esnext","dom","dom.iterable","dom.asynciterable"],"strict":true},"lint":{"rules":{"include":["explicit-function-return-type","explicit-module-boundary-types"]}}}`
 
 // denoFiles is a Deno bundle of the app shop that passes each rule of the bundle step. Its web/app.js is the build of the fake.
 func denoFiles() map[string]string {
@@ -793,6 +793,9 @@ func TestBundleStepDeno(t *testing.T) {
 		{"no-console off", config(strings.Replace(denoCheckConfig, `"include"`, `"exclude":["no-console"],"include"`, 1)), "must not name no-console"},
 		{"a missing rule", config(strings.Replace(denoCheckConfig, `"explicit-function-return-type",`, "", 1)), "must name explicit-function-return-type"},
 		{"a migration gap", with(mapFS(denoFiles()), "migrations/002_b.sql", ""), "migrations/002_b.sql: its number is not 001"},
+		{"no lib", config(strings.Replace(denoCheckConfig, `"lib":["esnext","dom","dom.iterable","dom.asynciterable"],`, "", 1)), `"compilerOptions.lib" must name no Deno library`},
+		{"a Deno lib", config(strings.Replace(denoCheckConfig, `"esnext"`, `"deno.window"`, 1)), `"compilerOptions.lib" must name no Deno library`},
+		{"a Deno reference", with(mapFS(denoFiles()), "src/cli.ts", "/// <reference lib=\"deno.ns\" />\n"), "src/cli.ts: remove"},
 	} {
 		r := c.bundleStep(tc.files, shopName, m)
 		if tc.want == "" && r.Status != CheckPass || tc.want != "" && (r.Status != CheckFail || !strings.Contains(r.Output, tc.want) || strings.Contains(r.Output, "\n")) {

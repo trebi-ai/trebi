@@ -460,7 +460,7 @@ func TestScaffoldDenoFiles(t *testing.T) {
 				"trebi.json", "web/icon.svg", "web/index.html",
 			}
 			if service {
-				want = append(want, "api.json", "src/api.ts", "src/server.ts", "tests/api_test.ts", "web/deno.json", "web/src/main.ts")
+				want = append(want, "api.json", "src/api.ts", "src/server.ts", "tests/api_test.ts", "web/src/main.ts")
 				slices.Sort(want)
 			}
 			_, _, paths := denoScaffold(t, service)

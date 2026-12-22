@@ -1,3 +1,4 @@
+import process from "node:process";
 import type { JsonLog } from "./logs.ts";
 import type { Router } from "./operations.ts";
 import type { Settings } from "./settings.ts";
@@ -7,6 +8,24 @@ export type Handler = (
   req: Request,
   path: string,
 ) => Response | Promise<Response>;
+
+/** The running service. */
+export interface AppListener {
+  readonly addr: { readonly port: number };
+  shutdown(): Promise<void>;
+}
+
+// The one use of Deno in the package. Another runtime changes only this.
+interface Host {
+  serve(
+    options: {
+      hostname: string;
+      port: number;
+      onListen(addr: { port: number }): void;
+    },
+    handler: (req: Request) => Promise<Response>,
+  ): AppListener;
+}
 
 /** The service of the app on 127.0.0.1 and on the port of Trebi. */
 export class AppServer {
@@ -18,8 +37,9 @@ export class AppServer {
     private readonly router?: Router,
   ) {}
 
-  serve(): Deno.HttpServer {
-    const server = Deno.serve({
+  serve(): AppListener {
+    const host = (globalThis as unknown as { Deno: Host }).Deno;
+    const server = host.serve({
       hostname: "127.0.0.1",
       port: this.settings.port,
       onListen: ({ port }) => this.log.info("server.listen", { port }),
@@ -30,10 +50,10 @@ export class AppServer {
     addEventListener("unhandledrejection", (event) => {
       this.log.error("error.uncaught", { error: event.reason });
     });
-    Deno.addSignalListener("SIGTERM", () => {
+    process.on("SIGTERM", () => {
       // An open stream must not hold the stop.
-      setTimeout(() => Deno.exit(0), 2000);
-      server.shutdown().then(() => Deno.exit(0));
+      setTimeout(() => process.exit(0), 2000);
+      server.shutdown().then(() => process.exit(0));
     });
     return server;
   }

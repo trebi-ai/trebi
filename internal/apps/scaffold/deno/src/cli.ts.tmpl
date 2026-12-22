@@ -45,7 +45,7 @@ export class ItemsCli {
 }
 
 function main(): void {
-  new ItemsCli(openRecords()).run(Deno.args);
+  new ItemsCli(openRecords()).run(process.argv.slice(2));
 }
 
 if (import.meta.main) main();
