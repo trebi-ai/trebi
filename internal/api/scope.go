@@ -387,6 +387,30 @@ func (s *Server) personConversation(w http.ResponseWriter, r *http.Request, pers
 	return s.personReads(w, r, person, c)
 }
 
+// threadOwned writes 403 to a phone whose person sees the thread only because
+// it is shared. Such a person cannot delete it, set its mode, or share it.
+func (s *Server) threadOwned(w http.ResponseWriter, r *http.Request) bool {
+	person, ok := personOf(r)
+	if !ok {
+		return true
+	}
+	c, err := s.conv.Get(r.Context(), r.PathValue("id"))
+	if s.convErr(w, err, "conversation not found") {
+		return false
+	}
+	v, ok := s.viewFor(w, r)
+	if !ok {
+		return false
+	}
+	reach := v.conversations(person)
+	reach.Shared = nil
+	if !reach.Allows(c) {
+		writeForbidden(w, "Only an admin or the person who started this chat can do this.")
+		return false
+	}
+	return true
+}
+
 // personReads writes 404 when the person may not see the thread.
 func (s *Server) personReads(w http.ResponseWriter, r *http.Request, person string, c *conversations.Conversation) bool {
 	v, ok := s.viewFor(w, r)

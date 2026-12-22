@@ -61,7 +61,7 @@ Archive one conversation, or bring it back. It is for the current person only; n
 - `archived` (boolean, optional): `false` brings it back. Default true.
 
 ### share
-Share one conversation with people of its workspace, or stop that. A shared person sees the chat and can write in it. Ask the user first.
+Share one conversation with people of its workspace, or stop that. A shared person sees the chat and can write in it, but cannot delete it, change its approval mode, or share it. Ask the user first.
 - `id` (string, required): conversation id.
 - `add` (array, optional): names of the people to add.
 - `remove` (array, optional): names of the people to remove. Give `add`, `remove`, or both.

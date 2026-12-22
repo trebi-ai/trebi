@@ -447,6 +447,9 @@ func (s *Server) handleConversationMode(w http.ResponseWriter, r *http.Request) 
 	var body struct {
 		Mode string `json:"mode"`
 	}
+	if !s.threadOwned(w, r) {
+		return
+	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
 		return
@@ -469,6 +472,9 @@ func (s *Server) handleConversationClose(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleConversationDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.threadOwned(w, r) {
+		return
+	}
 	if err := s.asst.Delete(r.Context(), r.PathValue("id")); err != nil {
 		if s.convErr(w, err, "conversation not found") {
 			return

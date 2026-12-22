@@ -3,6 +3,7 @@ package conversations
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"fmt"
 	"slices"
 	"strings"
@@ -117,12 +118,50 @@ func (s *Service) update(ctx context.Context, id string, write func(*sql.Tx) err
 	return err
 }
 
-// People lists the persons that a thread is shared with. An unknown thread
-// has none.
-func (s *Service) People(ctx context.Context, id string) ([]string, error) {
-	c := &Conversation{ID: id}
-	err := s.loadPeople(ctx, c)
-	return c.People, err
+// Recipients lists the persons of the Inbox items of a shared thread: the
+// shared persons, the persons who shared it, and the person who started it.
+// A thread that is not shared has none.
+func (s *Service) Recipients(ctx context.Context, id string) ([]string, error) {
+	rows, err := s.st.DB().QueryContext(ctx, `SELECT c.workspace_id, c.key, p.person, p.added_by
+		FROM conversation_people p JOIN conversations c ON c.id=p.conversation_id
+		WHERE p.conversation_id=? ORDER BY p.person`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out, others []string
+	var workspace, key string
+	for rows.Next() {
+		var name, by string
+		if err := rows.Scan(&workspace, &key, &name, &by); err != nil {
+			return nil, err
+		}
+		out, others = append(out, name), append(others, by)
+	}
+	if err := rows.Err(); err != nil || len(out) == 0 {
+		return nil, err
+	}
+	if rest, ok := strings.CutPrefix(key, "person:"); ok {
+		encoded, _, _ := strings.Cut(rest, ":")
+		starter, err := base64.RawURLEncoding.DecodeString(encoded)
+		if err != nil {
+			return nil, err
+		}
+		others = append(others, string(starter))
+	}
+	for _, name := range others {
+		if name == "" {
+			continue // this machine
+		}
+		p, found, err := s.ws.Person(ctx, workspace, name)
+		if err != nil {
+			return nil, err
+		}
+		if found && !slices.ContainsFunc(out, func(have string) bool { return strings.EqualFold(have, p.Name) }) {
+			out = append(out, p.Name)
+		}
+	}
+	return out, nil
 }
 
 // SharedWith lists the ids of the threads that are shared with person.

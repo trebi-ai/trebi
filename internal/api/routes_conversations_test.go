@@ -465,3 +465,46 @@ func TestPatchMarksNeedPerson(t *testing.T) {
 		t.Errorf("the archive of the UI: %v", row)
 	}
 }
+
+// A person who sees a thread only because it is shared can use it, but cannot
+// delete it, set its mode, or share it.
+func TestSharedThreadLimits(t *testing.T) {
+	r := startViewRig(t)
+	id := r.thread(t)
+	path := "/v1/conversations/" + id
+	share := map[string]any{"people": map[string]any{"add": []string{"Emma"}}}
+	if code, m := r.call(t, nil, http.MethodPatch, path, share); code != http.StatusOK {
+		t.Fatalf("share %d %v", code, m)
+	}
+	code, own := r.call(t, phoneOf("Emma"), http.MethodPost, "/v1/conversations", map[string]any{"workspace": r.ws, "origin_channel": "ui"})
+	if code != http.StatusCreated {
+		t.Fatalf("create %d %v", code, own)
+	}
+	ownPath := "/v1/conversations/" + own["id"].(string)
+	mode := map[string]any{"mode": "auto"}
+	unshare := map[string]any{"people": map[string]any{"remove": []string{"Emma"}}}
+	for _, tc := range []struct {
+		name         string
+		actor        *tools.Actor
+		method, path string
+		body         any
+		forbidden    bool
+	}{
+		{"shared reads", phoneOf("Emma"), http.MethodGet, path + "/messages", nil, false},
+		{"shared renames", phoneOf("Emma"), http.MethodPatch, path, map[string]any{"title": "x"}, false},
+		{"shared writes", phoneOf("Emma"), http.MethodPost, path + "/messages", map[string]any{"text": "hi", "connector": "ui", "room": r.ws}, false},
+		{"shared answers", phoneOf("Emma"), http.MethodPost, path + "/permissions/p1", map[string]any{"decision": "deny"}, false},
+		{"shared sets the mode", phoneOf("Emma"), http.MethodPost, path + "/mode", mode, true},
+		{"shared changes the people", phoneOf("Emma"), http.MethodPatch, path, unshare, true},
+		{"shared deletes", phoneOf("Emma"), http.MethodDelete, path, nil, true},
+		{"the starter sets the mode", phoneOf("Emma"), http.MethodPost, ownPath + "/mode", mode, false},
+		{"the starter shares", phoneOf("Emma"), http.MethodPatch, ownPath, share, false},
+		{"the starter deletes", phoneOf("Emma"), http.MethodDelete, ownPath, nil, false},
+		{"an admin changes the people", phoneOf("Fritz"), http.MethodPatch, path, share, false},
+		{"this machine deletes", nil, http.MethodDelete, path, nil, false},
+	} {
+		if code, m := r.call(t, tc.actor, tc.method, tc.path, tc.body); (code == http.StatusForbidden) != tc.forbidden {
+			t.Errorf("%s: %d %v", tc.name, code, m)
+		}
+	}
+}

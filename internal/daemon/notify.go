@@ -23,7 +23,7 @@ import (
 type peopleSource struct {
 	ws  *workspaces.Service
 	aud *audience.Service
-	// threads gives the people that a thread is shared with.
+	// threads gives the people of a shared thread, else none.
 	threads func(ctx context.Context, conversation string) ([]string, error)
 }
 
@@ -54,8 +54,7 @@ func (p peopleSource) AgentPeople(ctx context.Context, ws, agent string) ([]stri
 	return p.ws.AgentPeople(ctx, ws, agent)
 }
 
-// PlacePeople gives the people that the thread is shared with, when the
-// thread has such a list. Else it gives the people in the place now.
+// PlacePeople gives the people of the thread, when the thread is shared. Else it gives the people in the place now.
 func (p peopleSource) PlacePeople(ctx context.Context, ws string, place audience.Place, conversation string) ([]string, error) {
 	if p.threads != nil && conversation != "" {
 		names, err := p.threads(ctx, conversation)

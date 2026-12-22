@@ -285,6 +285,9 @@ func (s *Server) handleConversationPatch(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	if body.People != nil && !s.threadOwned(w, r) {
+		return
+	}
 	var err error
 	if body.Title != nil || body.Summary != nil || (!marked && body.People == nil) {
 		_, err = s.conv.Patch(ctx, id, conversations.PatchOpts{

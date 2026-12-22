@@ -139,8 +139,8 @@ func TestSharePeople(t *testing.T) {
 		if err := svc.SetPeople(ctx, c.ID, step.add, step.remove, "Fritz"); err != nil {
 			t.Fatal(err)
 		}
-		got, err := svc.People(ctx, c.ID)
-		if err != nil || !slices.Equal(got, step.want) {
+		got, err := svc.Get(ctx, c.ID)
+		if err != nil || !slices.Equal(got.People, step.want) {
 			t.Fatalf("people %v %v, want %v", got, err, step.want)
 		}
 	}

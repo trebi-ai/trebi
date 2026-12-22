@@ -183,8 +183,9 @@ func TestPeopleSourceThreadFirst(t *testing.T) {
 	}
 }
 
-// TestPlacePeopleUsesThreadPeople: a shared thread gives its people, and a
-// thread with no list gives the member set of the place.
+// TestPlacePeopleUsesThreadPeople: a shared thread gives its people, its
+// sharer, and its starter. A thread that is not shared gives the member set of
+// the place.
 func TestPlacePeopleUsesThreadPeople(t *testing.T) {
 	ctx := context.Background()
 	st, err := storetest.OpenPath(filepath.Join(t.TempDir(), "t.db"))
@@ -195,6 +196,7 @@ func TestPlacePeopleUsesThreadPeople(t *testing.T) {
 	ws := workspaces.New(st)
 	w, err := ws.AddWith(ctx, workspaces.AddOpts{Path: t.TempDir(), Name: "home", People: []audience.Person{
 		{Name: "Fritz", IDs: []string{"fritz@x.io"}, Role: audience.RoleAdmin}, {Name: "Emma", IDs: []string{"emma@x.io"}},
+		{Name: "Leo", IDs: []string{"leo@x.io"}},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -205,14 +207,16 @@ func TestPlacePeopleUsesThreadPeople(t *testing.T) {
 		t.Fatal(err)
 	}
 	conv := conversations.New(st).WithWorkspaces(ws)
-	c, err := conv.Create(ctx, conversations.CreateOpts{Workspace: w.ID, OriginChannel: "ui"})
+	c, err := conv.Create(ctx, conversations.CreateOpts{
+		Workspace: w.ID, OriginChannel: "ui", Key: conversations.PersonKeyPrefix("Leo") + "1",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := peopleSource{ws: ws, aud: aud, threads: conv.People}
+	source := peopleSource{ws: ws, aud: aud, threads: conv.Recipients}
 	for _, step := range []struct {
 		add, want []string
-	}{{want: []string{"Fritz"}}, {add: []string{"Emma"}, want: []string{"Emma"}}} {
+	}{{want: []string{"Fritz"}}, {add: []string{"Emma"}, want: []string{"Emma", "Fritz", "Leo"}}} {
 		if err := conv.SetPeople(ctx, c.ID, step.add, nil, "Fritz"); err != nil {
 			t.Fatal(err)
 		}
