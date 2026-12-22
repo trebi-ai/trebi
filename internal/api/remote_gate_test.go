@@ -109,6 +109,7 @@ func TestRemoteGateMobile(t *testing.T) {
 		{"move check", phone("full"), "POST", "/v1/workspaces/ws1/move-check", `{"machine":"Studio"}`, 403, "remote_denied"},
 		{"move fix", phone("full"), "POST", "/v1/workspaces/ws1/move-fix?confirm=1", `{"machine":"Studio"}`, 403, "remote_denied"},
 		{"add to app", phone("full"), "POST", "/v1/mcp/clients/claude-desktop/add", "{}", 403, "remote_denied"},
+		{"config escaped key", phone("full"), "PATCH", "/v1/config", `{"set":{"cloud.mo\u0062ile":"false"}}`, 403, "remote_denied"},
 		{"remote config mobile", &tools.Actor{Kind: tools.ActorRemote, Scopes: []string{"mcp:read", "mcp:write"}}, "PATCH", "/v1/config", `{"set":{"cloud.mobile":"false"}}`, 403, "remote_denied"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

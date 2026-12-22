@@ -3641,7 +3641,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 		},
 
 		"mobile": {
-			"pair": act("POST /v1/mobile/pairings", Input{"name": "Studio iPad", "person": "Fritz", "ttl": "10m", "uses": float64(1)}, func(in Input) (request.HTTPRequest, error) {
+			"pair": act("POST /v1/mobile/pairings", Input{"name": "Studio iPad", "person": "Fritz", "ttl": "10m", "uses": float64(1), "confirm": true}, func(in Input) (request.HTTPRequest, error) {
 				v, err := in.strs("name", "person", "ttl")
 				if err != nil {
 					return request.HTTPRequest{}, err
@@ -3650,7 +3650,11 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 				if err != nil {
 					return request.HTTPRequest{}, err
 				}
-				return request.BuildMobilePair(request.MobilePair{Name: v[0], Person: v[1], TTL: v[2], Uses: uses}), nil
+				confirm, err := in.flag("confirm")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildMobilePair(request.MobilePair{Name: v[0], Person: v[1], TTL: v[2], Uses: uses, Confirm: confirm}), nil
 			}),
 			"cancel_pairing": act("DELETE /v1/mobile/pairings/{id}", Input{"id": "01JB8ABC"}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
@@ -3687,7 +3691,7 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 			"list": act("GET /v1/mobile/clients", Input{}, func(Input) (request.HTTPRequest, error) {
 				return mcpGet(request.BuildMobileClientsPath()), nil
 			}),
-			"update": act("PATCH /v1/mobile/clients/{id}", Input{"id": "01JB8ABC", "name": "Studio iPad", "scope": "read", "person": "Fritz"}, func(in Input) (request.HTTPRequest, error) {
+			"update": act("PATCH /v1/mobile/clients/{id}", Input{"id": "01JB8ABC", "name": "Studio iPad", "scope": "read", "person": "Fritz", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")
 				if err != nil {
 					return request.HTTPRequest{}, err
@@ -3703,7 +3707,11 @@ func catalogTable() Catalog { //nolint:gocyclo,funlen // static action table, on
 					}
 					*dst = &v
 				}
-				return request.BuildMobileUpdate(id, name, scope, person), nil
+				confirm, err := in.flag("confirm")
+				if err != nil {
+					return request.HTTPRequest{}, err
+				}
+				return request.BuildMobileUpdate(id, name, scope, person, confirm), nil
 			}),
 			"remove": del("DELETE /v1/mobile/clients/{id}", Input{"id": "01JB8ABC", "confirm": true}, func(in Input) (request.HTTPRequest, error) {
 				id, err := in.reqStr("id")

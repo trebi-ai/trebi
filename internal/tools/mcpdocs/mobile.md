@@ -6,7 +6,7 @@ Call shape: `{"action": "<name>", "input": {…}}`. Errors return the HTTP error
 
 `pair` needs a machine that is linked to Trebi Cloud with the Pro Cloud plan. Without a link the error is `not_linked`. Without the plan the error is `remote_access_required`. When the user turned off phone access (config `cloud.mobile`), the error is `mobile_off`.
 
-A phone belongs to a person. The person is a name from the `people` of a workspace of this machine. Another machine of the account pairs with a link with no person.
+Only an admin can pair, change, or remove a phone. A phone belongs to a person. The person is a name from the `people` of a workspace of this machine. Another machine of the account pairs with a link with no person.
 
 ## Actions
 
@@ -16,6 +16,7 @@ Open a pairing and get its link. The reply is `{"id", "name", "person", "link", 
 - `person` (string, optional): who uses the phone, the name of a person of a workspace. A phone link needs it: the daemon refuses a phone that pairs with a link with no person. A link for another machine has no person: leave the field out. A name that no workspace holds gives `validation`.
 - `ttl` (string, optional): how long the link works, from `1m` to `720h`. The default is `10m`.
 - `uses` (number, optional): how many phones can use the link, from 1 to 10. The default is 1.
+- `confirm` (boolean, required): true once the user agrees. The link gives access to this machine.
 
 ### cancel_pairing
 Close an open pairing before it expires.
@@ -45,6 +46,7 @@ Rename a phone, change its access, or say who uses it. A change of `scope` ends 
 - `name` (string, optional): the new name.
 - `scope` (string, optional): `full` (all changes) or `read` (view only).
 - `person` (string, optional): who uses the phone, the name of a person of a workspace. A name that no workspace holds gives `validation`.
+- `confirm` (boolean, optional): required when `scope` or `person` changes. True once the user agrees.
 
 ### remove
 Remove a phone. It loses access to this machine at once and must pair again. Ask the user first, then repeat the call with `confirm: true`.

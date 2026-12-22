@@ -101,6 +101,13 @@ func (s *Server) handleWorkspacesAdd(w http.ResponseWriter, r *http.Request) {
 		writeAdminsGone(w)
 		return
 	}
+	// The phone of a member cannot make itself an admin of a new workspace.
+	if v, ok := s.viewFor(w, r); !ok {
+		return
+	} else if v != nil && len(v.admin) == 0 {
+		writeForbidden(w, "Only an admin can add a workspace.")
+		return
+	}
 	// A new workspace needs an admin. The check runs before AddWith makes a folder.
 	people := make([]audience.Person, len(body.People))
 	for i, p := range body.People {
@@ -285,6 +292,11 @@ func (s *Server) handleWorkspacePatch(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := contactsPatch(&p, body.Contacts); err != nil {
 		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	// The contacts decide which agents a member sees.
+	if a, ok := tools.ActorFrom(r.Context()); ok && body.Contacts != nil && s.isMemberPhone(r, a) {
+		writeForbidden(w, "Only the phone of an admin of this workspace can change the contacts.")
 		return
 	}
 	if body.People != nil && !s.peoplePatch(w, r, &p, body.People) {
