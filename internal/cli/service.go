@@ -785,6 +785,11 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	if cat, err := apps.LoadViewCatalog(lib); err != nil {
+		slog.Warn("app views are not checked", "source", "apps", "err", err)
+	} else {
+		cp.Apps.WithCatalog(cat)
+	}
 	opts := api.Options{Shadow: shadow, Drain: drain, Ext: extSet, Elements: lib}
 	// Only a daemon that launchd runs can restart itself.
 	if os.Getenv("XPC_SERVICE_NAME") == platform.DaemonLabel {

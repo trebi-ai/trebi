@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/adrg/frontmatter"
+	"github.com/trebi-ai/trebi-artifacts/elements"
 	ucli "github.com/urfave/cli/v3"
 	"gopkg.in/yaml.v3"
 
@@ -76,7 +77,7 @@ func TestFrameworkSkillText(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if want := []string{"SKILL.md", "deno.md", "python.md"}; !slices.Equal(names, want) {
+	if want := []string{"SKILL.md", "catalog.md", "deno.md", "python.md"}; !slices.Equal(names, want) {
 		t.Fatalf("the folder of the skill holds %v, want %v", names, want)
 	}
 	for name, phrases := range frameworkReferences {
@@ -104,6 +105,22 @@ func TestFrameworkSkillText(t *testing.T) {
 				t.Errorf("the rule %q does not hold %q", tc.rule, phrase)
 			}
 		}
+	}
+}
+
+// TestFrameworkCatalogCurrent proves that catalog.md is the catalog of the embedded library.
+func TestFrameworkCatalogCurrent(t *testing.T) {
+	t.Parallel()
+	lib, err := elements.New(elements.FS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat, err := apps.LoadViewCatalog(lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frameworkFile(t, "catalog.md", nil) != string(cat.Markdown()) {
+		t.Fatal("framework/catalog.md is old; run `go generate ./internal/apps`")
 	}
 }
 

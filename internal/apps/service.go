@@ -86,8 +86,9 @@ type Service struct {
 	filesMu  sync.Mutex
 	launches launchBook
 	applog   *AppLog
-	icons    *Icons // nil: a change of the look draws no icon
-	chats    *Chats // nil: an app has no chat
+	icons    *Icons       // nil: a change of the look draws no icon
+	chats    *Chats       // nil: an app has no chat
+	catalog  *ViewCatalog // nil: a save does not check the views or the kit elements
 	// hidden holds the secret values of each app that its log hides.
 	hiddenMu sync.Mutex
 	hidden   map[string]*redact.Set
@@ -177,6 +178,12 @@ func (s *Service) WithIcons(i *Icons) *Service {
 // WithChats wires the chats of the apps. A delete then deletes their threads.
 func (s *Service) WithChats(c *Chats) *Service {
 	s.chats = c
+	return s
+}
+
+// WithCatalog wires the view catalog. A save then checks the views and the kit elements of the pages.
+func (s *Service) WithCatalog(c *ViewCatalog) *Service {
+	s.catalog = c
 	return s
 }
 
@@ -270,6 +277,12 @@ func (s *Service) Stage(ctx context.Context, b artifacts.AppBundle) (artifacts.A
 	}
 	if errs = m.CheckBundle(b.Files); len(errs) > 0 {
 		return artifacts.AppStage{}, &artifacts.InvalidError{Fields: errs}
+	}
+	if c := s.catalog; c != nil {
+		errs = append(c.CheckViews(m.Views, m.Records, b.Files), c.CheckPages(b.Files, m.WebRoot())...)
+		if len(errs) > 0 {
+			return artifacts.AppStage{}, &artifacts.InvalidError{Fields: errs}
+		}
 	}
 	taken, err := s.nameTaken(ctx, b.ArtifactID, b.Name)
 	if err != nil {

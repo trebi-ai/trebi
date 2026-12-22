@@ -22,7 +22,7 @@ trebi app new shop --service --title "Shop" --description "A shopping list"
 trebi app new designs --dir ./apps/designs --json
 ```
 
-`trebi app new <name>` is **local only** and needs no daemon. It writes a small complete app into a folder. `--level` says what the app has. `records` is the default: `trebi.json` with one record type, a page that lists and adds records and follows live changes, and the skill of the app. It has no code. `code` adds a tool that an agent runs, and tests. `service`, or `--service`, also adds a service with an API. The runtime of an app with code is Deno (TypeScript). Use `--runtime uv` only for a Python app that needs the Python data or ML libraries. The runtime makes the lock file. Trebi downloads its Deno one time, at the first use. uv must be on the machine for a Python app. The app passes `trebi app check` as it is. The folder is `./<name>`, or `--dir`, and it must be empty. With no `--title`, the title comes from the name: `my-shop` gives "My shop".
+`trebi app new <name>` is **local only** and needs no daemon. It writes a small complete app into a folder. `--level` says what the app has. `records` is the default: `trebi.json` with one record type and two views of it (a list and a form), and the skill of the app. It has no code and no page file: Trebi makes the page from the views. `code` adds a tool that an agent runs, and tests. `service`, or `--service`, also adds a service with an API. The runtime of an app with code is Deno (TypeScript). Use `--runtime uv` only for a Python app that needs the Python data or ML libraries. The runtime makes the lock file. Trebi downloads its Deno one time, at the first use. uv must be on the machine for a Python app. The app passes `trebi app check` as it is. The folder is `./<name>`, or `--dir`, and it must be empty. With no `--title`, the title comes from the name: `my-shop` gives "My shop".
 
 Set `icon` in `trebi.json` (for example `web/icon.svg`, at most 64 KiB). The Apps list shows it, also when the app is stopped. With no icon, the list shows the first letters of the title. A save refuses an icon that is not in the bundle or is above 64 KiB.
 
@@ -37,6 +37,22 @@ The `records` block of `trebi.json` names the record types and their fields. Tre
   "name": {"type": "text", "required": true},
   "cost": {"type": "money", "currency": "BRL"}}}}
 ```
+
+## Views
+
+The `views` list of `trebi.json` names the screens of an app. With `views` and no `entry`, Trebi makes the page, and it follows live changes. An own `entry` wins: then your page is the app, and it can use the kit elements itself. Each view has `name` and `type`, and it can have `id` and `icon`.
+
+| Type | It shows | Car care example |
+| --- | --- | --- |
+| `list` | rows, or a table with `columns` | `{"type": "list", "name": "History", "record": "service", "sort": "-done_on"}` |
+| `gallery` | cards with a picture | `{"type": "gallery", "name": "Cars", "record": "car", "image": "photo"}` |
+| `calendar` | records by date | `{"type": "calendar", "name": "Schedule", "record": "service", "date": "done_on"}` |
+| `board` | one column for each choice | `{"type": "board", "name": "Status", "record": "service", "column": "status"}` |
+| `chart` | a chart and number tiles | `{"type": "chart", "name": "Spend", "record": "service", "x": "done_on:month", "y": "sum(cost)"}` |
+| `form` | a form that adds a record | `{"type": "form", "name": "New service", "record": "service"}` |
+| `custom` | your own element | `{"type": "custom", "name": "Map", "element": "car-map", "module": "web/map.js"}` |
+
+A custom view needs a `.js` file under `web/` that defines the element. The tag has a `-` and does not start with `t-`. With no `entry`, the app address serves only the files under `web/`. A save checks each view against the record types, and each kit element in the pages of the app. The file `catalog.md` of the skill `trebi-apps` lists all elements and keys.
 
 ## Read and write records
 

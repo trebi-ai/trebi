@@ -161,6 +161,13 @@ func TestAppCheckCommand(t *testing.T) {
 	if out, err = runCLI(t, nil, "app", "check", empty); err == nil || !strings.Contains(err.Error(), "is not valid:") || !strings.Contains(err.Error(), "uv.lock") {
 		t.Fatalf("a bundle with a tool and no lock file: %v\n%s", err, out)
 	}
+	// The views are checked too.
+	if err := os.WriteFile(filepath.Join(empty, "trebi.json"), []byte(`{"schema":"trebi-app/1","kind":"app","title":"Shop","views":[{"name":"Items","type":"list","record":"item"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err = runCLI(t, nil, "app", "check", empty); err == nil || !strings.Contains(err.Error(), "manifest.views[0].record") {
+		t.Fatalf("a bad view: %v\n%s", err, out)
+	}
 	t.Setenv("TOOLBED_HOME", t.TempDir())
 	t.Setenv("PATH", "")
 	if out, err = runCLI(t, nil, "app", "check", dir); err == nil || !strings.Contains(err.Error(), "uv is not on this machine") {
