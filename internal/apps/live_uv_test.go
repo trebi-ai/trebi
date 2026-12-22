@@ -175,7 +175,7 @@ func TestLiveUVService(t *testing.T) {
 		}
 		runCtx, stop := context.WithCancel(ctx)
 		defer stop() // SIGTERM, then SIGKILL after ExitWait
-		r, err := sup.startRunner(runCtx, a, dir, env, port, "", 0)
+		r, err := sup.startRunner(runCtx, a, dir, env, sup.grant(a, dir, EnvOpts{Port: port, Check: true, DataDir: data}), "", 0)
 		if err != nil {
 			t.Fatal(err)
 		}

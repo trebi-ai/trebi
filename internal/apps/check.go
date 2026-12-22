@@ -318,13 +318,15 @@ func (c *Checker) step(ctx context.Context, b checkBundle, cmd checkCommand) (Ch
 func (c *Checker) bundleStep(fsys fs.FS, name string, m Manifest) CheckResult {
 	start := c.opts.Now()
 	r := c.result(StepBundle, start)
-	rules := []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, warningLines}
+	rules := []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, warningLines, runtimePackageLines}
 	var lines []string
 	for _, rule := range rules {
 		lines = append(lines, rule(fsys, name, m)...)
 	}
 	if len(lines) > 0 {
 		r.Status, r.Output = CheckFail, strings.Join(lines, "\n")
+	} else {
+		_, r.Output = runtimePackage(fsys, m) // a note of a pass
 	}
 	return r
 }

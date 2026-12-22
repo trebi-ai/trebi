@@ -30,6 +30,8 @@ type Options struct {
 	Exec func(path string, argv, env []string) error
 	// ToolRun runs a tool of an app for `trebi app tool`. Nil starts the tool as a child process.
 	ToolRun toolRunner
+	// ExactTools gives the Deno of `trebi app upgrade`. Nil is toolbed.
+	ExactTools exactTools
 }
 
 // NewApp builds the root CLI.
@@ -71,7 +73,7 @@ func NewApp(opts Options) *cli.Command {
 			templateCommand(),
 			chainCommand(),
 			artifactCommand(),
-			appCommand(opts.ToolRun),
+			appCommand(opts.ToolRun, opts.ExactTools),
 			decisionsCommand(),
 			proposalsCommand(),
 			requestCommand(),

@@ -142,17 +142,12 @@ func (d *Deno) Ready(ctx context.Context, install bool) error {
 // output, at most 64 KiB. Errors: artifacts.ErrNoDeno, the exit error of
 // Deno, and the end of ctx.
 func (d *Deno) Install(ctx context.Context, dir string, m Manifest) ([]byte, error) {
-	// The entry points are necessary: without them, Deno downloads nothing and exits 0.
-	args := []string{"install", "--frozen", "--config=" + filepath.Join(dir, denoConfig), "--lock=" + filepath.Join(dir, denoLock), "--entrypoint"}
-	c, err := d.Command(dir, protocol.BaseEnv(os.Environ()), append(args, denoEntrypoints(os.DirFS(dir), m)...)...)
-	if err != nil {
-		return nil, err
-	}
-	out, err := c.Run(ctx, syncOutput)
-	if err != nil && ctx.Err() != nil {
-		err = errors.Join(err, ctx.Err())
-	}
-	return out, err
+	return d.install(ctx, dir, m, "--frozen")
+}
+
+// Relock is Install that can change the lock file.
+func (d *Deno) Relock(ctx context.Context, dir string, m Manifest) ([]byte, error) {
+	return d.install(ctx, dir, m)
 }
 
 // Command is a command of the installed Deno in dir. It installs nothing.
@@ -176,6 +171,21 @@ func (d *Deno) ToolArgs(dir string, _ App, t Tool, g Grant) []string {
 }
 
 func (d *Deno) Label(Manifest) string { return "deno " + DenoVersion }
+
+func (d *Deno) install(ctx context.Context, dir string, m Manifest, flags ...string) ([]byte, error) {
+	// The entry points are necessary: without them, Deno downloads nothing and exits 0.
+	args := append([]string{"install"}, flags...)
+	args = append(args, "--config="+filepath.Join(dir, denoConfig), "--lock="+filepath.Join(dir, denoLock), "--entrypoint")
+	c, err := d.Command(dir, protocol.BaseEnv(os.Environ()), append(args, denoEntrypoints(os.DirFS(dir), m)...)...)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.Run(ctx, syncOutput)
+	if err != nil && ctx.Err() != nil {
+		err = errors.Join(err, ctx.Err())
+	}
+	return out, err
+}
 
 // runArgs is the whole sandbox: Trebi makes each flag, and no setting of the
 // app adds one. --cached-only stops a remote import at run time.
