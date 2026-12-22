@@ -267,6 +267,10 @@ trebi app call car-care record.service.remove --set id=rec_1 --yes
 
 A person and the assistant can call each operation. A run can call an app only when its agent uses the app, and it can delete data only after the user allows the app to do so. The AI in the chat of an app follows the tools level of the chat. A person on the private network can only read. A change by a run, the assistant, or a chat adds a row to the activity of the app.
 
+## Notices
+
+To tell a person, declare `capabilities.notify` in the description of the app and call `notify()` from the service. Never add web push or e-mail code to an app. A person allows the targets once. Each person gets one item in the Inbox, and it follows the notification order of the person. To test one, run `trebi app notify <app> --to <person> --title <text> [--body <text>]`. Only a person on this machine can run it.
+
 ## Get a copy of an app to change it
 
 ```bash

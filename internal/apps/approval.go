@@ -32,6 +32,8 @@ type Needs struct {
 	Network bool     `json:"network,omitempty"`
 	Ask     bool     `json:"ask,omitempty"`
 	Secrets []string `json:"secrets,omitempty"`
+	// Notify is the sorted targets of the notices of the app.
+	Notify []string `json:"notify,omitempty"`
 	// Chat is the chat with the AI.
 	Chat *ChatNeed `json:"chat,omitempty"`
 	// Destructive is the sorted ids of the operations that delete data.
@@ -178,6 +180,7 @@ const (
 	lineChatChange  = "The AI in the chat can read and change the data of this app. It asks first."
 	lineChatNetwork = "People on your private network can chat with the AI"
 
+	lineNotify      = "Send notices to: "
 	lineMigration   = "Change the stored records: "
 	lineDestructive = "Agents and the chat can delete data with: "
 
@@ -614,6 +617,13 @@ func (n Needs) Missing(granted Needs) Needs {
 			out.Secrets = append(out.Secrets, name)
 		}
 	}
+	if !slices.Contains(granted.Notify, targetEveryone) { // everyone covers each target
+		for _, t := range n.Notify {
+			if !slices.ContainsFunc(granted.Notify, func(g string) bool { return strings.EqualFold(g, t) }) {
+				out.Notify = append(out.Notify, t)
+			}
+		}
+	}
 	out.Chat = n.Chat.missing(granted.Chat)
 	for _, id := range n.Destructive {
 		if !slices.Contains(granted.Destructive, id) {
@@ -628,7 +638,7 @@ func (n Needs) Missing(granted Needs) Needs {
 
 // Empty reports whether n asks for nothing.
 func (n Needs) Empty() bool {
-	return n.Service == "" && !n.Network && !n.Ask && len(n.Secrets) == 0 && n.Chat == nil && len(n.Destructive) == 0 && n.Migration == nil
+	return n.Service == "" && !n.Network && !n.Ask && len(n.Secrets) == 0 && len(n.Notify) == 0 && n.Chat == nil && len(n.Destructive) == 0 && n.Migration == nil
 }
 
 // GrantsNetwork reports whether a person allowed the app to open on the private network. With no approval, the app does not open there.
@@ -645,6 +655,7 @@ func (n Needs) Union(o Needs) Needs {
 	out.Network = n.Network || o.Network
 	out.Ask = n.Ask || o.Ask
 	out.Secrets = append(slices.Clone(n.Secrets), o.Missing(n).Secrets...)
+	out.Notify = notifyTargets(append(slices.Clone(n.Notify), o.Notify...))
 	out.Chat = n.Chat.union(o.Chat)
 	out.Destructive = appendNew(slices.Clone(n.Destructive), o.Destructive...)
 	slices.Sort(out.Destructive)
@@ -670,6 +681,9 @@ func (n Needs) Lines() []string {
 	if n.Ask {
 		lines = append(lines, lineAsk)
 	}
+	if len(n.Notify) > 0 {
+		lines = append(lines, lineNotify+strings.Join(n.Notify, ", "))
+	}
 	if n.Chat != nil {
 		lines = append(lines, n.Chat.lines()...)
 	}
@@ -688,7 +702,7 @@ func (n Needs) Lines() []string {
 	return lines
 }
 
-// Needs is what a version of the app asks for: its service, the private network, the AI, and its secrets.
+// Needs is what a version of the app asks for: its service, the private network, the AI, its secrets, and its notices.
 func (m Manifest) Needs() Needs {
 	n := Needs{Network: m.Access == AccessPrivateNetwork, Ask: m.Capabilities.Ask}
 	if c := m.Capabilities.Chat; c != nil {
@@ -706,6 +720,9 @@ func (m Manifest) Needs() Needs {
 		if !slices.Contains(n.Secrets, name) {
 			n.Secrets = append(n.Secrets, name)
 		}
+	}
+	if spec := m.Capabilities.Notify; spec != nil {
+		n.Notify = notifyTargets(spec.To)
 	}
 	n.destroys(append(recordOperations(m.Records), m.toolOperations()...))
 	return n

@@ -132,6 +132,8 @@ type Server struct {
 	appRecords *apps.Records    // nil until bound
 
 	appSchedules *apps.ScheduleRunner      // nil until bound
+	appNotifier  *apps.Notifier            // nil until bound
+	appTokens    *apps.Tokens              // bound with appNotifier
 	appChats     *apps.Chats               // nil until bound: chat is unavailable
 	shares       *artifacts.Shares         // nil until bound
 	sharePws     *artifacts.SharePasswords // nil until bound

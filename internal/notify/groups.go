@@ -16,6 +16,7 @@ const (
 	GroupUsage    Group = "usage"
 	GroupUpdates  Group = "updates"
 	GroupEmail    Group = "email"
+	GroupApps     Group = "apps"
 )
 
 // AdminOnly reports whether only admins get the group: a member has no part
@@ -119,9 +120,12 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 		lockedKind("email_held", "Trebi holds mail from a new sender"),
 		plainKind("email_recipient_refused", "Trebi refuses to send to an address"),
 	}},
+	{GroupApps, "Apps", "An app tells you something, such as a reminder.", []KindSpec{
+		plainKind("app_notice", "An app tells you something"),
+	}},
 }
 
-// Groups returns the six groups in display order, with zero stats.
+// Groups returns the groups in display order, with zero stats.
 func Groups() []GroupSpec { return GroupsWith(nil) }
 
 // GroupsWith returns a copy of the catalog with the stats filled in.

@@ -8,7 +8,7 @@ An item reaches each of its people on the channels of the order of that person (
 
 The route comes from the first layer that sets `notify`, in this order: the job, the owner agent, the workspace (`trebi.yaml`), and the global config (`notify.route`). With no layer set, the route is empty: each person gets the alert on the channels of their own order, and an alert mail goes to the email address of that person. `notify: []` adds no copy. An alert with no workspace goes to the admins of each workspace that it affects.
 
-An alert kind belongs to one of six groups: `failures`, `needs_you`, `health`, `usage`, `updates`, `email`. Each kind has one level:
+An alert kind belongs to one of seven groups: `failures`, `needs_you`, `health`, `usage`, `updates`, `email`, `apps`. Each kind has one level:
 - `message` (the default): the alert shows in the inbox and Trebi sends it along the route.
 - `inbox`: the alert shows in the inbox only. Trebi sends no mail or message. The item has `delivery: level_inbox`.
 - `off`: Trebi shows nothing. It keeps one closed item for the kind, subject, and day, with `done_by: off` and `delivery: off`, and sends no mail, message, or push. An open item of the kind closes. Repeats fold into the one closed item.

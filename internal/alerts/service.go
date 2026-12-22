@@ -89,6 +89,8 @@ const (
 	KindAppScheduleFailed Kind = "app_schedule_failed"
 	// KindAppGuest is an unknown network login that opened an app.
 	KindAppGuest Kind = "app_guest"
+	// KindAppNotice is a message from an app to a person.
+	KindAppNotice Kind = "app_notice"
 	// KindEmailHeld is a reply to an agent thread that waits for the user.
 	KindEmailHeld Kind = "email_held"
 	// KindSendHeld is a send to a person outside the contacts that waits for
@@ -167,14 +169,16 @@ const (
 const (
 	ActionOpenSession = "open_session"
 	ActionViewRun     = "view_run"
-	ActionRetry       = "retry"
-	ActionReAuth      = "re_auth"
-	ActionFix         = "fix"
-	ActionReview      = "review"
-	ActionViewOutbox  = "view_outbox"
-	ActionLogIn       = "log_in"
-	ActionUpdate      = "update"
-	ActionStopRun     = "stop_run"
+	// ActionOpen opens a page of an app at its address.
+	ActionOpen       = "open"
+	ActionRetry      = "retry"
+	ActionReAuth     = "re_auth"
+	ActionFix        = "fix"
+	ActionReview     = "review"
+	ActionViewOutbox = "view_outbox"
+	ActionLogIn      = "log_in"
+	ActionUpdate     = "update"
+	ActionStopRun    = "stop_run"
 	// ActionResume is a POST route that ends a pause now.
 	ActionResume = "resume"
 	// ActionHold is a POST route that keeps the jobs of a harness on it.
@@ -1141,6 +1145,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		},
 		KindAppGuest: {
 			Kind: KindAppGuest, Severity: SeverityAttention, InboxKind: InboxApproval,
+		},
+		KindAppNotice: {
+			Kind: KindAppNotice, Severity: SeverityAttention, InboxKind: InboxEscalation,
 		},
 		KindEmailHeld: {
 			Kind: KindEmailHeld, Severity: SeverityAttention, InboxKind: InboxApproval,

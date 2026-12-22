@@ -810,6 +810,7 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	srv.BindAppApprovals(cp.AppApprovals)
 	srv.BindAppRecords(cp.AppRecords)
 	srv.BindAppSchedules(cp.AppSchedules)
+	srv.BindAppNotices(cp.AppNotifier, cp.AppTokens)
 	srv.BindAppChats(cp.AppChats)
 	srv.BindShares(cp.Shares.WithRuntime(lib))
 	srv.BindSharePasswords(cp.SharePasswords)

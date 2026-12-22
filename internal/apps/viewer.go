@@ -113,15 +113,15 @@ type peopleReader interface {
 	People(ctx context.Context, workspaceID string) (audience.People, error)
 }
 
-// guestRaiser makes an Inbox item. *alerts.Service implements it.
-type guestRaiser interface {
+// noticeRaiser makes an Inbox item. *alerts.Service implements it.
+type noticeRaiser interface {
 	Raise(ctx context.Context, opts alerts.RaiseOpts) (string, error)
 }
 
 // Viewers maps each request of an app to a viewer.
 type Viewers struct {
 	people peopleReader
-	raiser guestRaiser
+	raiser noticeRaiser
 	now    func() time.Time
 	log    *slog.Logger
 
@@ -130,7 +130,7 @@ type Viewers struct {
 }
 
 // NewViewers makes the viewers. With no people, each network login is a guest.
-func NewViewers(people peopleReader, raiser guestRaiser) *Viewers {
+func NewViewers(people peopleReader, raiser noticeRaiser) *Viewers {
 	return &Viewers{people: people, raiser: raiser, now: time.Now, seen: map[string]time.Time{},
 		log: slog.Default().With("source", "apps")}
 }

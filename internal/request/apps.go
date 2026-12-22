@@ -100,6 +100,13 @@ func (a AppRef) ScheduleRun(name string) HTTPRequest {
 	return a.post("/schedules/" + url.PathEscape(name) + "/run")
 }
 
+// Notify builds POST /v1/apps/{id}/notify.
+func (a AppRef) Notify(to []string, title, body string) HTTPRequest {
+	r := a.post("/notify")
+	r.Body = map[string]any{"to": to, "title": title, "body": body}
+	return r
+}
+
 // ToolEndBody is the body of POST /v1/apps/{id}/tools/{tool}/end: the end of a tool run, as the CLI of the run reports it. Activities are the notes of the tool.
 type ToolEndBody struct {
 	LaunchID   string   `json:"launch_id"`
