@@ -315,6 +315,7 @@ func (s *Service) insertAssistantRow(ctx context.Context, conv *Conversation, ru
 		}
 		_, err = store.AppendInTx(tx, store.BusEvent{
 			Topic: "conversation.updated", Entity: "conversation", EntityID: conv.ID, Action: "updated",
+			Attrs: conv.attrs(),
 		})
 		return err
 	})
@@ -482,6 +483,7 @@ func (s *Service) AppendSystem(ctx context.Context, convID, text string) error {
 		return err
 	}, store.BusEvent{
 		Topic: "conversation.updated", Entity: "conversation", EntityID: convID, Action: "updated",
+		Attrs: conv.attrs(),
 	})
 	return err
 }
@@ -525,6 +527,7 @@ func (s *Service) insertUserMessage(ctx context.Context, conv *Conversation, opt
 		return err
 	}, store.BusEvent{
 		Topic: "conversation.updated", Entity: "conversation", EntityID: conv.ID, Action: "updated",
+		Attrs: conv.attrs(),
 	})
 	return msg, err
 }

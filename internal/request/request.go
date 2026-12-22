@@ -1828,7 +1828,7 @@ func BuildConversationGet(id string) HTTPRequest {
 }
 
 // BuildConversationCreate builds POST /v1/conversations.
-func BuildConversationCreate(workspace, title, originChannel, connector, room, operator string) HTTPRequest {
+func BuildConversationCreate(workspace, title, originChannel, connector, room, operator, model, effort string) HTTPRequest {
 	body := map[string]any{"workspace": workspace, "origin_channel": originChannel}
 	if title != "" {
 		body["title"] = title
@@ -1838,6 +1838,12 @@ func BuildConversationCreate(workspace, title, originChannel, connector, room, o
 	}
 	if operator != "" {
 		body["operator"] = operator
+	}
+	if model != "" {
+		body["model"] = model
+	}
+	if effort != "" {
+		body["effort"] = effort
 	}
 	return HTTPRequest{Method: "POST", Path: "/v1/conversations", Body: body}
 }
