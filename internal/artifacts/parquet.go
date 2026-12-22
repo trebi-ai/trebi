@@ -153,6 +153,73 @@ func WriteParquet(ctx context.Context, dir string, s Schema, rows [][]string, o 
 	return j.writeMonths(ctx, part)
 }
 
+// ErrFileTooLarge is rows that do not fit in one file of MaxFileBytes.
+var ErrFileTooLarge = errors.New("the data does not fit in one file")
+
+// WriteParquetSorted writes one Parquet file in dir from rows that next gives in their order. next reports false at the end. It holds one row group in memory. A value that does not fit its column type is null. Errors: those of next, ErrFileTooLarge, the file error.
+func WriteParquetSorted(ctx context.Context, dir string, s Schema, next func() ([]string, bool, error), o WriteOpts) (out FileOut, err error) { //nolint:gocyclo // one check for each step of the write
+	if err := checkSchema(s); err != nil {
+		return out, err
+	}
+	o = o.withDefaults()
+	j := &parquetJob{dir: dir, schema: s, opts: o, enc: rowEncoder{schema: s}}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return out, err
+	}
+	var cur *fileSink
+	defer func() {
+		if err == nil {
+			return
+		}
+		if cur != nil {
+			cur.abort()
+		}
+		if out.TmpPath != "" {
+			_ = os.Remove(out.TmpPath) // already failed
+		}
+		out = FileOut{}
+	}()
+	var group []int
+	for more := true; more; {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		j.rows, group = j.rows[:0], group[:0]
+		for len(j.rows) < o.MaxRowGroupRows {
+			row, ok, err := next()
+			if err != nil {
+				return out, err
+			}
+			if more = ok; !ok {
+				break
+			}
+			group = append(group, len(j.rows))
+			j.rows = append(j.rows, row)
+		}
+		if cur == nil {
+			j.pq = parquetSchemaOf(s, j.rows)
+			if cur, err = j.newSink(""); err != nil {
+				return out, err
+			}
+		}
+		if len(group) == 0 {
+			continue
+		}
+		if err := cur.write(j, group); err != nil {
+			return out, err
+		}
+		if cur.size() > o.MaxFileBytes {
+			return out, ErrFileTooLarge
+		}
+	}
+	sink := cur
+	cur = nil // finish closes it
+	if out, err = sink.finish(s); err == nil && out.Bytes > o.MaxFileBytes {
+		err = ErrFileTooLarge
+	}
+	return out, err
+}
+
 // ReadParquet reads the columns (all when empty) of up to limit rows from
 // offset. A limit of 0 or less reads to the end. A date and a timestamp are
 // text, and a decimal is text with the full scale, as in the index.

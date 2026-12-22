@@ -77,6 +77,15 @@ type Type struct {
 	Remove bool
 	Emit   []string // the changes that start an event
 	Fields []Field
+	// Snapshot tunes the fast copy of the records. It changes no table.
+	Snapshot *SnapshotSpec
+}
+
+// SnapshotSpec is the `snapshot` of a type. Every is a duration from 1m to 24h, and Sort names a date, datetime, or number field.
+type SnapshotSpec struct {
+	Off   bool   `json:"off,omitempty"`
+	Every string `json:"every,omitempty"`
+	Sort  string `json:"sort,omitempty"`
 }
 
 // The changes that `emit` of a type can name.
@@ -156,7 +165,7 @@ var (
 	byDayRE    = regexp.MustCompile(`^([+-]?[1-9][0-9]?)?(MO|TU|WE|TH|FR|SA|SU)$`)
 
 	reservedFields = []string{"id", "type", "revision", "created_at", "updated_at", "title", "owner", "viewer"} //nolint:gochecknoglobals // read-only: names that Trebi uses
-	typeKeys       = []string{"label", "title", "sort", "was", "drop", "remove", "emit", "fields"}              //nolint:gochecknoglobals // read-only: keys of a type
+	typeKeys       = []string{"label", "title", "sort", "was", "drop", "remove", "emit", "fields", "snapshot"}  //nolint:gochecknoglobals // read-only: keys of a type
 	commonKeys     = []string{"type", "label", "help", "required", "default", "index", "was"}                   //nolint:gochecknoglobals // read-only: keys of each field
 	typeOptions    = map[FieldType][]string{                                                                    //nolint:gochecknoglobals // read-only: keys of one field type
 		FieldText: {"max"}, FieldLongText: {"max"}, FieldNumber: {"unit", "min", "max", "decimals"}, FieldMoney: {"currency"},
@@ -280,7 +289,7 @@ func (s *Spec) UnmarshalJSON(b []byte) error {
 func (s Spec) live() Spec {
 	var out Spec
 	for _, t := range s.Types() {
-		t.Was, t.Drop, t.Emit = "", nil, nil // emit changes no table
+		t.Was, t.Drop, t.Emit, t.Snapshot = "", nil, nil, nil // emit and snapshot change no table
 		t.Fields = slices.Clone(t.Fields)
 		for i := range t.Fields {
 			t.Fields[i].Was = ""
@@ -300,15 +309,16 @@ func (t Type) MarshalJSON() ([]byte, error) {
 		}
 	}
 	return json.Marshal(struct {
-		Label  string          `json:"label,omitempty"`
-		Title  string          `json:"title,omitempty"`
-		Sort   string          `json:"sort,omitempty"`
-		Was    string          `json:"was,omitempty"`
-		Drop   []string        `json:"drop,omitempty"`
-		Remove bool            `json:"remove,omitempty"`
-		Emit   []string        `json:"emit,omitempty"`
-		Fields json.RawMessage `json:"fields,omitempty"`
-	}{t.Label, t.Title, t.Sort, t.Was, t.Drop, t.Remove, t.Emit, fields})
+		Label    string          `json:"label,omitempty"`
+		Title    string          `json:"title,omitempty"`
+		Sort     string          `json:"sort,omitempty"`
+		Was      string          `json:"was,omitempty"`
+		Drop     []string        `json:"drop,omitempty"`
+		Remove   bool            `json:"remove,omitempty"`
+		Emit     []string        `json:"emit,omitempty"`
+		Fields   json.RawMessage `json:"fields,omitempty"`
+		Snapshot *SnapshotSpec   `json:"snapshot,omitempty"`
+	}{t.Label, t.Title, t.Sort, t.Was, t.Drop, t.Remove, t.Emit, fields, t.Snapshot})
 }
 
 // Field gives the field of a name.
@@ -360,7 +370,7 @@ func (f Field) Wire(v any) json.RawMessage {
 		case FieldYesNo:
 			v = x != 0
 		case FieldMoney:
-			s := new(big.Rat).SetFrac(big.NewInt(x), pow10(f.scale())).FloatString(f.scale())
+			s := new(big.Rat).SetFrac(big.NewInt(x), pow10(f.Scale())).FloatString(f.Scale())
 			if strings.Contains(s, ".") {
 				s = strings.TrimSuffix(strings.TrimRight(s, "0"), ".")
 			}
@@ -376,6 +386,16 @@ func (f Field) Wire(v any) json.RawMessage {
 		return json.RawMessage("null")
 	}
 	return out
+}
+
+// Scale is the number of decimals of the currency of a money field.
+func (f Field) Scale() int {
+	unit, err := currency.ParseISO(f.Currency)
+	if err != nil {
+		return 2
+	}
+	scale, _ := currency.Standard.Rounding(unit)
+	return scale
 }
 
 // value checks one decoded JSON value.
@@ -493,24 +513,14 @@ func (f Field) money(s string) (any, error) {
 	if !numberRE.MatchString(s) || !ok {
 		return nil, errors.New("must be " + f.wants())
 	}
-	r.Mul(r, new(big.Rat).SetInt(pow10(f.scale())))
+	r.Mul(r, new(big.Rat).SetInt(pow10(f.Scale())))
 	if !r.IsInt() {
-		return nil, fmt.Errorf("must have at most %d decimals for %s", f.scale(), f.Currency)
+		return nil, fmt.Errorf("must have at most %d decimals for %s", f.Scale(), f.Currency)
 	}
 	if !r.Num().IsInt64() {
 		return nil, errors.New("is too large")
 	}
 	return r.Num().Int64(), nil
-}
-
-// scale is the number of decimals of the currency.
-func (f Field) scale() int {
-	unit, err := currency.ParseISO(f.Currency)
-	if err != nil {
-		return 2
-	}
-	scale, _ := currency.Standard.Rounding(unit)
-	return scale
 }
 
 func (f Field) tags(v any) (any, error) {
@@ -801,7 +811,29 @@ func (f *faults) parseType(name string, raw json.RawMessage) Type { //nolint:goc
 		t.Fields = append(t.Fields, f.parseField(at+".fields."+k, k, fields.vals[k]))
 	}
 	f.checkNames(at, &t, fields.keys)
+	if v, ok := o.vals["snapshot"]; ok {
+		t.Snapshot = f.parseSnapshot(at+".snapshot", v, t)
+	}
 	return t
+}
+
+func (f *faults) parseSnapshot(at string, raw json.RawMessage, t Type) *SnapshotSpec {
+	var s SnapshotSpec
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&s) != nil {
+		f.add(at, "takes off, every, and sort")
+		return nil
+	}
+	if d, err := time.ParseDuration(s.Every); s.Every != "" && (err != nil || d < time.Minute || d > 24*time.Hour) {
+		f.add(at+".every", "must be a duration from 1m to 24h")
+	}
+	if s.Sort != "" {
+		if fd, _ := t.Field(s.Sort); fd.Type != FieldDate && fd.Type != FieldDatetime && fd.Type != FieldNumber {
+			f.add(at+".sort", fmt.Sprintf("%q is not a date, date and time, or number field", s.Sort))
+		}
+	}
+	return &s
 }
 
 // checkNames checks each key of a type that names a field, and sets the defaults.

@@ -329,7 +329,7 @@ func (e *RequiredError) Error() string {
 func (f Field) class() string {
 	switch f.Type {
 	case FieldMoney:
-		return "money:" + strconv.Itoa(f.scale())
+		return "money:" + strconv.Itoa(f.Scale())
 	case FieldLink:
 		return "link:" + f.To
 	case FieldNumber, FieldDuration, FieldYesNo, FieldTags:

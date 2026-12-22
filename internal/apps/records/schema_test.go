@@ -30,6 +30,10 @@ func TestParseSpec(t *testing.T) {
 	if again := spec(t, string(raw)); again.Hash() != s.Hash() || again.Types()[1].Fields[12].Name != "again" {
 		t.Fatalf("the block does not read again in order: %s", raw)
 	}
+	tuned := spec(t, `{"car":{"snapshot":{"off":true},"fields":{"name":{"type":"text"}}}}`)
+	if raw, _ := json.Marshal(tuned); spec(t, string(raw)).Types()[0].Snapshot == nil || tuned.Hash() != spec(t, `{"car":{"fields":{"name":{"type":"text"}}}}`).Hash() {
+		t.Fatalf("snapshot reads again, and changes no table: %s", raw)
+	}
 	if info := s.Info(map[string]int64{"car": 2}); info.Types[0].Count != 2 || *info.Types[0].Fields[0].Max != 1000 {
 		t.Fatalf("info %+v", info)
 	}
@@ -42,6 +46,9 @@ func TestParseSpec(t *testing.T) {
 		return "{" + strings.Join(out, ",") + "}"
 	}
 	for name, c := range map[string]struct{ block, field string }{
+		"snapshot every":   {`{"car":{"snapshot":{"every":"2s"},"fields":{"a":{"type":"text"}}}}`, "manifest.records.car.snapshot.every"},
+		"snapshot sort":    {`{"car":{"snapshot":{"sort":"a"},"fields":{"a":{"type":"text"}}}}`, "manifest.records.car.snapshot.sort"},
+		"snapshot key":     {`{"car":{"snapshot":{"on":true},"fields":{"a":{"type":"text"}}}}`, "manifest.records.car.snapshot"},
 		"emit":             {`{"service":{"emit":["maybe"],"fields":{"a":{"type":"text"}}}}`, "manifest.records.service.emit"},
 		"not an object":    {`[]`, "manifest.records"},
 		"bad type name":    {`{"Car":{"fields":{"a":{"type":"text"}}}}`, "manifest.records.Car"},

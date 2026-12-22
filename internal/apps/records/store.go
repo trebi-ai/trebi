@@ -594,7 +594,7 @@ func (s *Store) Aggregate(ctx context.Context, t Target, typ string, q AggQuery)
 				name += "(" + m.Field + ")"
 			}
 			if n, ok := v.(float64); ok && m.Func == "avg" && f.Type == FieldMoney {
-				v = n / math.Pow10(f.scale())
+				v = n / math.Pow10(f.Scale())
 			}
 			g.Values[name] = f.Wire(v)
 		}

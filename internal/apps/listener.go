@@ -82,6 +82,8 @@ type ListenerOptions struct {
 	Icons *Icons
 	// Records serves the records of the apps under _trebi/records. Nil answers 404 there.
 	Records *Records
+	// Snapshots serves the fast copies under _trebi/snapshots. Nil answers 404 there.
+	Snapshots *Snapshots
 	// Viewers says who makes each request. Nil knows no person: each network login is a guest.
 	Viewers *Viewers
 	// StartWait is the limit of one request that waits for a service that
@@ -489,7 +491,7 @@ func (l *Listener) exposed(ctx context.Context, a App) error {
 // serveApp answers a request under /apps/<name>[/…] for the viewer v. The path
 // _trebi/ under an app is for Trebi: the listener answers it before the service
 // routes, the served data folders, and the page.
-func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest string, slash bool, v Viewer) {
+func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest string, slash bool, v Viewer) { //nolint:gocyclo // one case for each route
 	if !slash {
 		http.Redirect(w, r, appsPrefix+a.Name+"/", http.StatusPermanentRedirect)
 		return
@@ -504,6 +506,8 @@ func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest 
 			l.serveChatStream(w, r, a, v)
 		case rest == bridgePath:
 			l.serveBridge(w, r, a, v)
+		case l.opts.Snapshots != nil && strings.HasPrefix(rest, snapshotsRoute):
+			l.serveSnapshot(w, r, a, rest, v)
 		case l.opts.Records != nil && rest == liveRoute:
 			l.serveLive(w, r, a, v)
 		case l.opts.Records != nil && (rest == recordsRoute || strings.HasPrefix(rest, recordsRoute+"/")):
@@ -901,6 +905,11 @@ func (l *Listener) serveData(w http.ResponseWriter, r *http.Request, a App, rel 
 	// The type comes from the extension when a table of Trebi names it, as for a bundle file. The system knows no STEP model, and a sniff reads it as text.
 	if t := artifacts.ExtMIME(rel); t != "" {
 		h.Set("Content-Type", t)
+	}
+	// A version of a fast copy never changes.
+	if strings.HasPrefix(rel, snapshotsFolder+"/") && path.Ext(rel) == ".parquet" {
+		h.Set("Cache-Control", "private, max-age=31536000, immutable")
+		h.Set("Content-Type", "application/vnd.apache.parquet")
 	}
 	http.ServeContent(w, r, path.Base(rel), fi.ModTime(), f)
 }
