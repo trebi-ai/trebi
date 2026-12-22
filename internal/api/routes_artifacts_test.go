@@ -1103,7 +1103,7 @@ func TestHealthElements(t *testing.T) {
 	_, base := startTestServerSeeded(t, api.Options{Elements: lib}, nil)
 	code, body, _ := doJSON(t, http.MethodGet, base+"/v1/system/health", nil)
 	versions, _ := body["elements"].(map[string]any)
-	if code != 200 || len(versions) != 3 || versions["ssr@1"] == nil || versions["elements@1"] == "" || versions["elements@1"] != lib.Builds()[0].Version || versions["react@1"] == nil {
+	if code != 200 || len(versions) != 4 || versions["app@1"] == nil || versions["ssr@1"] == nil || versions["elements@1"] == "" || versions["elements@1"] != lib.Builds()[0].Version || versions["react@1"] == nil {
 		t.Fatalf("health: %d %v", code, body)
 	}
 	_, base = startTestServerSeeded(t, api.Options{}, nil)
