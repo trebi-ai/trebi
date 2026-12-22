@@ -1,4 +1,6 @@
 [
   { "kind": "deno", "version": "1.0.0", "sha256": "09a4c4c638d6054107d6c2b98634dbc392f23ffec0620c393f93e8d93cefb6ef" },
-  { "kind": "uv", "version": "1.0.0", "sha256": "e65d5ee4b5a212ba5b65a17ea0ffbaf07cb26c0fa13bc113580c846f4ba4bcd3" }
+  { "kind": "uv", "version": "1.0.0", "sha256": "e65d5ee4b5a212ba5b65a17ea0ffbaf07cb26c0fa13bc113580c846f4ba4bcd3" },
+  { "kind": "deno", "version": "1.1.0", "sha256": "41ec46a5230da985953598164fa80b12595c514ad148bc7e9790a95d53a721ad" },
+  { "kind": "uv", "version": "1.1.0", "sha256": "615af867677adfe9e60d951582fe57a80eadd80d12e11d693232df97cabd3df9" }
 ]

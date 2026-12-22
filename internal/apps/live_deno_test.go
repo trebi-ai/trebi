@@ -6,18 +6,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	atb "github.com/trebi-ai/agent-toolbed"
+	"golang.org/x/text/currency"
 
+	atb "github.com/trebi-ai/agent-toolbed"
+	core "github.com/trebi-ai/trebi-artifacts"
+
+	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/waittest"
@@ -281,4 +288,175 @@ func TestLiveRuntimePackageDeno(t *testing.T) {
 	if len(lock.JSR)+len(lock.NPM)+len(lock.Remote) > 0 {
 		t.Errorf("the lock has a remote entry:\n%s", raw)
 	}
+}
+
+// recordsDeno and recordsPython add each case of the conformance fixtures with the records module, and print the results.
+const recordsDeno = `import { openRecords } from %q;
+const records = openRecords(Deno.args[0]);
+const out = JSON.parse(Deno.readTextFileSync(Deno.args[1])).map((c) => {
+  try {
+    return { item: records.add(c.type, { [c.field]: c.in }) };
+  } catch (e) {
+    return { code: e.code, message: e.details?.fields[0].message ?? e.message };
+  }
+});
+console.log(JSON.stringify(out));
+`
+
+const recordsPython = `import json, sys
+from pathlib import Path
+from trebi_app import RecordsError, open_records
+
+records = open_records(sys.argv[1])
+out = []
+for c in json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")):
+    try:
+        out.append({"item": records.add(c["type"], {c["field"]: c["in"]})})
+    except RecordsError as e:
+        out.append({"code": e.code, "message": e.details["fields"][0]["message"]})
+print(json.dumps(out))
+`
+
+// TestLiveRuntimeRecordsConformance proves that the records modules of both runtimes take and refuse the values that the daemon does, in a database that the daemon prepared. Set TREBI_TEST_DENO and TREBI_TEST_UV.
+func TestLiveRuntimeRecordsConformance(t *testing.T) {
+	deno, uv := os.Getenv("TREBI_TEST_DENO"), os.Getenv("TREBI_TEST_UV")
+	if deno == "" || uv == "" {
+		t.Skip("TREBI_TEST_DENO or TREBI_TEST_UV is not set")
+	}
+	type testCase struct {
+		Type  string          `json:"type"`
+		Field string          `json:"field"`
+		Name  string          `json:"-"`
+		In    json.RawMessage `json:"in"`
+	}
+	files, err := filepath.Glob("records/testdata/conformance/*.json")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no fixtures: %v", err)
+	}
+	block := []string{`"car":{"fields":{"name":{"type":"text"}}}`}
+	var cases []testCase
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fx struct {
+			Field json.RawMessage
+			Cases []struct {
+				Name string
+				In   json.RawMessage
+			}
+		}
+		if err := json.Unmarshal(raw, &fx); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		typ := strings.TrimSuffix(filepath.Base(file), ".json")
+		block = append(block, strconv.Quote(typ)+`:{"fields":{"f":`+string(fx.Field)+`}}`)
+		for _, c := range fx.Cases {
+			cases = append(cases, testCase{typ, "f", c.Name, c.In})
+		}
+	}
+	// Each currency, so that the modules keep the decimals of the daemon.
+	var money []string
+	currencies := func() {
+		if len(money) > 0 {
+			block = append(block, fmt.Sprintf(`"money%d":{"fields":{%s}}`, len(block), strings.Join(money, ",")))
+			money = nil
+		}
+	}
+	for n := range 26 * 26 * 26 {
+		code := string([]byte{byte('A' + n/676), byte('A' + n/26%26), byte('A' + n%26)})
+		if u, err := currency.ParseISO(code); err != nil || u.String() != code {
+			continue
+		}
+		name := "c_" + strings.ToLower(code)
+		money = append(money, fmt.Sprintf(`%q:{"type":"money","currency":%q}`, name, code))
+		cases = append(cases, testCase{fmt.Sprintf("money%d", len(block)), name, "scale", json.RawMessage(`"1.00001"`)})
+		if len(money) == 100 { // the limit of the fields of one type
+			currencies()
+		}
+	}
+	currencies()
+	spec, faults := records.ParseSpec(json.RawMessage("{" + strings.Join(block, ",") + "}"))
+	if len(faults) > 0 {
+		t.Fatal(faults)
+	}
+	dir := t.TempDir()
+	input, err := json.Marshal(cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := filepath.Abs("runtime")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"cases.json": string(input),
+		"add.ts":     fmt.Sprintf(recordsDeno, "file://"+filepath.ToSlash(filepath.Join(pkg, "deno", "records.ts"))),
+		"add.py":     recordsPython,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pool := records.NewPool()
+	defer pool.CloseAll()
+	store := records.NewStore(pool)
+	for name, argv := range map[string][]string{
+		"deno": {deno, "run", "--no-lock", "--no-config", "--no-check", "-A", "add.ts"},
+		"uv":   {uv, "run", "--no-project", "--python", "3.12", "add.py"},
+	} {
+		target := records.Target{Path: filepath.Join(dir, name+".db"), Spec: spec}
+		if err := records.Prepare(t.Context(), target.Path, spec); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Add(t.Context(), target, "car", core.RecordWrite{ID: "rec_01jfx3a"}); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), argv[0], append(argv[1:], target.Path, "cases.json")...)
+		cmd.Dir, cmd.Stderr = dir, os.Stderr
+		cmd.Env = append(protocol.BaseEnv(os.Environ()), "PYTHONPATH="+filepath.Join(pkg, "python", "src"), "PYTHONDONTWRITEBYTECODE=1",
+			"DENO_DIR="+home.DenoDir(), "UV_CACHE_DIR="+home.UVCacheDir(), "UV_PYTHON_INSTALL_DIR="+home.UVPythonDir())
+		raw, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var out []struct {
+			Item          *core.RecordItem
+			Code, Message string
+		}
+		if err := json.Unmarshal(raw, &out); err != nil || len(out) != len(cases) {
+			t.Fatalf("%s: %v\n%s", name, err, raw)
+		}
+		for i, c := range cases {
+			typ, _ := spec.Type(c.Type)
+			field, _ := typ.Field(c.Field)
+			want, err := field.Store(c.In)
+			var bad *records.FieldValueError
+			if errors.As(err, &bad) {
+				if out[i].Code != core.CodeInvalid || out[i].Message != bad.Message {
+					t.Errorf("%s %s %s: %s %q, want invalid %q", name, c.Type, c.Name+" "+c.Field, out[i].Code, out[i].Message, bad.Message)
+				}
+				continue
+			}
+			if out[i].Item == nil {
+				t.Errorf("%s %s %s: %s %q", name, c.Type, c.Name, out[i].Code, out[i].Message)
+				continue
+			}
+			got, err := store.Get(t.Context(), target, c.Type, out[i].Item.ID)
+			if err != nil {
+				t.Fatalf("%s %s %s: %v", name, c.Type, c.Name, err)
+			}
+			for who, raw := range map[string]json.RawMessage{"the daemon reads": got.Fields[c.Field], "the module reads": out[i].Item.Fields[c.Field]} {
+				if !jsonEqual(raw, field.Wire(want)) {
+					t.Errorf("%s %s %s: %s %s, want %s", name, c.Type, c.Name, who, raw, field.Wire(want))
+				}
+			}
+		}
+	}
+}
+
+func jsonEqual(a, b []byte) bool {
+	var x, y any
+	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
 }
