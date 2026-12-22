@@ -16,6 +16,7 @@ const (
 	roleHeader   = trebiHeaders + "Role"
 	viewerHeader = trebiHeaders + "Viewer"
 	viaHeader    = trebiHeaders + "Via"
+	shellHeader  = trebiHeaders + "Shell"
 )
 
 type traceKey struct{}

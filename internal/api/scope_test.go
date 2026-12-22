@@ -540,7 +540,7 @@ func TestPersonOf(t *testing.T) {
 		}
 	}
 	code, health := r.as(t, phoneOf("Emma"), http.MethodGet, "/v1/system/health", nil)
-	if f, _ := health["features"].([]any); code != http.StatusOK || !slices.Contains(f, any("person.view")) {
+	if f, _ := health["features"].([]any); code != http.StatusOK || !slices.Contains(f, any("person.view")) || !slices.Contains(f, any("apps.relay")) {
 		t.Errorf("health %d %v", code, health)
 	}
 }

@@ -35,6 +35,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/chart"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
+	"github.com/trebi-ai/trebi/internal/tools"
 )
 
 // backends gives the address of the service of an app. Acquire starts the
@@ -139,7 +140,11 @@ const (
 	defaultStartWait  = 30 * time.Second
 	readHeaderTimeout = 10 * time.Second
 
-	appsPrefix    = "/apps/"
+	appsPrefix = "/apps/"
+	// relayMark is the path that the phone puts in front of RelayPrefix.
+	relayMark = "/_relay"
+	// RelayPrefix is the path of the apps for a paired phone (trebi-relay/1, "Apps").
+	RelayPrefix   = relayMark + appsPrefix
 	libraryPrefix = "/_t/"
 	// buildPrefix is the folder of the build of a React page, as the page
 	// host of the module names it in the shell page.
@@ -297,6 +302,43 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l.serveApp(w, r, a, rest, slash, v)
+}
+
+// ServeRelay answers /_relay/apps/<name>/… for a paired phone, as the person
+// of actor. The request comes through the relay hub, not through the app
+// address, so its host name is not checked.
+func (l *Listener) ServeRelay(w http.ResponseWriter, r *http.Request, actor tools.Actor) {
+	p, ok := strings.CutPrefix(r.URL.Path, RelayPrefix)
+	name, rest, slash := strings.Cut(p, "/")
+	if !ok || name == "" {
+		l.notFound(w)
+		return
+	}
+	r.URL.Path, r.URL.RawPath = strings.TrimPrefix(r.URL.Path, relayMark), ""
+	// The phone does not name its own viewer.
+	for _, h := range strings.Split(identityHeaders+","+personHeader+","+roleHeader+","+viewerHeader+","+viaHeader+","+shellHeader, ",") {
+		r.Header.Del(h)
+	}
+	a, err := l.apps.ByName(r.Context(), name)
+	var v Viewer
+	if err == nil {
+		v, err = l.phoneViewer(r.Context(), a, actor)
+	}
+	if err != nil {
+		l.writeHidden(w, err)
+		return
+	}
+	l.serveApp(w, r, a, rest, slash, v)
+}
+
+// PhoneSees reports whether the person of a phone may see a: an app of a
+// workspace of the person that opens on the private network.
+func (l *Listener) PhoneSees(ctx context.Context, a App, actor tools.Actor) (bool, error) {
+	_, err := l.phoneViewer(ctx, a, actor)
+	if errors.Is(err, ErrNotYourApp) || errors.Is(err, errNotOnNetwork) || errors.Is(err, ErrNeedsApproval) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // ListenAndServe binds addr and serves until Shutdown. It returns the address
@@ -473,6 +515,28 @@ func (l *Listener) endStreams() {
 	defer l.mu.Unlock()
 	l.endChats()
 	l.chats, l.endChats = context.WithCancel(context.Background())
+}
+
+// phoneViewer is the viewer of a phone. The person comes first: another person
+// does not learn that the app waits.
+func (l *Listener) phoneViewer(ctx context.Context, a App, actor tools.Actor) (Viewer, error) {
+	v, err := l.opts.Viewers.Phone(ctx, a, actor)
+	if err == nil {
+		err = l.exposed(ctx, a)
+	}
+	return v, err
+}
+
+// writeHidden answers why an app does not open for a viewer.
+func (l *Listener) writeHidden(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNeedsApproval):
+		l.writeError(w, http.StatusForbidden, "needs_approval", "This app waits for approval in the Inbox.")
+	case errors.Is(err, artifacts.ErrNotFound), errors.Is(err, ErrNotYourApp), errors.Is(err, errNotOnNetwork):
+		l.notFound(w)
+	default:
+		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
+	}
 }
 
 // exposed gives nil when a opens on the private network, and else the error
@@ -949,7 +1013,7 @@ func (l *Listener) serveFiles(w http.ResponseWriter, r *http.Request, a App, res
 	case !upload && r.Method != http.MethodGet && r.Method != http.MethodHead:
 		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET or HEAD")
 		return
-	case upload && !l.sameOrigin(r, v.remote()):
+	case upload && !l.sameOrigin(r, v):
 		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
@@ -1008,7 +1072,7 @@ func (l *Listener) serveBridge(w http.ResponseWriter, r *http.Request, a App, v 
 		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST")
 		return
 	}
-	if !l.sameOrigin(r, v.remote()) {
+	if !l.sameOrigin(r, v) {
 		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
@@ -1036,7 +1100,7 @@ func (l *Listener) serveChatStream(w http.ResponseWriter, r *http.Request, a App
 		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET")
 		return
 	}
-	if !l.sameOrigin(r, v.remote()) {
+	if !l.sameOrigin(r, v) {
 		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
@@ -1066,11 +1130,7 @@ func (l *Listener) viewer(w http.ResponseWriter, r *http.Request, a App, fromNet
 		v, err = l.opts.Viewers.Local(r.Context(), a)
 	} else {
 		if err := l.exposed(r.Context(), a); err != nil {
-			if errors.Is(err, ErrNeedsApproval) {
-				l.writeError(w, http.StatusForbidden, "needs_approval", "This app waits for approval in the Inbox.")
-			} else {
-				l.notFound(w)
-			}
+			l.writeHidden(w, err)
 			return v, false
 		}
 		login := strings.TrimSpace(r.Header.Get(loginHeader))
@@ -1098,7 +1158,7 @@ func (l *Listener) named(w http.ResponseWriter, v Viewer) bool {
 // serveRecords answers the records API of a to its page. All apps share one origin, so each method must come from a page of this address, and a body must be JSON.
 func (l *Listener) serveRecords(w http.ResponseWriter, r *http.Request, a App, rest string, v Viewer) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !l.sameOrigin(r, v.remote()) {
+	if !l.sameOrigin(r, v) {
 		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
@@ -1133,7 +1193,7 @@ func (l *Listener) serveLive(w http.ResponseWriter, r *http.Request, a App, v Vi
 		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET")
 		return
 	}
-	if !l.sameOrigin(r, v.remote()) {
+	if !l.sameOrigin(r, v) {
 		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
@@ -1289,9 +1349,15 @@ func (l *Listener) writeRecordsError(w http.ResponseWriter, err error) {
 // X-Trebi- headers name the viewer v. release runs once, when the answer ends
 // or when a connection that changed protocol closes.
 func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, v Viewer) {
-	change := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
-	if (change || r.Header.Get("Upgrade") != "") && !l.sameOrigin(r, v.remote()) {
+	// A socket can send, so it counts as a change.
+	change := r.Header.Get("Upgrade") != "" || (r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions)
+	if change && !l.sameOrigin(r, v) {
 		l.refuse(w, r, refuseOrigin, originRefused)
+		return
+	}
+	// A service cannot know the scope of a phone, so Trebi holds it here.
+	if change && v.Via == ViaPhone && v.ReadOnly {
+		l.writeError(w, http.StatusForbidden, "read_only", "This phone can only read.")
 		return
 	}
 	back := l.backends()
@@ -1318,7 +1384,7 @@ func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, v Viewer
 			pr.SetURL(target)
 			pr.SetXForwarded()
 			pr.Out.Header.Set("X-Forwarded-Prefix", appsPrefix+a.Name)
-			if v.remote() {
+			if v.Via == ViaNetwork {
 				// The node of the private network ends TLS, so the person uses https.
 				pr.Out.Header.Set("X-Forwarded-Proto", "https")
 			}
@@ -1392,10 +1458,15 @@ func (l *Listener) localHosts() []string {
 // WebSocket upgrade and on each method that changes. Then Origin must be an
 // origin of this address: http and a loopback name for a request from this
 // machine, https and the name of the node for a marked request. A program
-// sends no Origin.
-func (l *Listener) sameOrigin(r *http.Request, fromNetwork bool) bool {
+// sends no Origin. A phone has its own loopback address: Origin must be the
+// host of the request.
+func (l *Listener) sameOrigin(r *http.Request, v Viewer) bool {
 	switch r.Header.Get("Sec-Fetch-Site") {
-	case "", "same-origin", "none":
+	case "", "same-origin":
+	case "none":
+		if v.Via == ViaPhone {
+			return false
+		}
 	default:
 		return false
 	}
@@ -1403,7 +1474,10 @@ func (l *Listener) sameOrigin(r *http.Request, fromNetwork bool) bool {
 	if origin == "" {
 		return true
 	}
-	if fromNetwork {
+	if v.Via == ViaPhone {
+		return strings.HasPrefix(r.Host, "127.0.0.1:") && origin == "http://"+r.Host
+	}
+	if v.Via == ViaNetwork {
 		node := l.opts.Tailnet.Host(r.Context(), l.addr)
 		return node != "" && strings.EqualFold(origin, "https://"+node)
 	}

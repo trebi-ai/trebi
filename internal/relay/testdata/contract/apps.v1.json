@@ -1,0 +1,14 @@
+{
+  "prefix": "/_relay/apps/",
+  "phone_paths": [
+    {"phone": "/m/studio/apps/shop/", "stream": "/_relay/apps/shop/"},
+    {"phone": "/m/studio/apps/shop/_trebi/bridge", "stream": "/_relay/apps/shop/_trebi/bridge"},
+    {"phone": "/m/studio/apps/shop/api/items", "stream": "/_relay/apps/shop/api/items"},
+    {"phone": "/m/studio/_t/react@1/react.js", "stream": "/_t/react@1/react.js"}
+  ],
+  "refused_on_apps_origin": ["/m/studio/v1/system/health", "/m/studio/mcp", "/m/studio/a/token/index.html", "/m/studio/apps/shop/../v1/system/health"],
+  "refused_on_ui_origin": ["/m/studio/apps/shop/", "/m/studio/_relay/apps/shop/"],
+  "headers_removed": ["Tailscale-User-Login", "Tailscale-User-Name", "Tailscale-User-Profile-Pic", "X-Trebi-Person", "X-Trebi-Role", "X-Trebi-Viewer", "X-Trebi-Via", "X-Trebi-Shell"],
+  "viewer": "the person of the phone",
+  "machine_peer_status": 404
+}

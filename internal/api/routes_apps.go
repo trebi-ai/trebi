@@ -39,7 +39,8 @@ import (
 // this machine can send one as a test. A person, the assistant, and a run of an agent that uses the
 // app read and write its records. A call of an operation follows these rules.
 // The chat threads are private: a person and the assistant list and delete
-// them. The other reads are for all.
+// them. The other reads are for all. A paired phone with a person reaches only
+// the apps that its person may see (personViewGate).
 func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table, not logic
 	mux.HandleFunc("GET /v1/apps", s.handleAppList)
 	mux.HandleFunc("GET /v1/apps/network", s.handleAppNetworkGet)
@@ -171,6 +172,20 @@ func (s *Server) handleAppList(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeAppErr(w, err)
 		return
+	}
+	if _, phone := personOf(r); phone {
+		seen := views[:0]
+		for _, v := range views {
+			ok, err := s.phoneSees(r, v.ID)
+			if err != nil {
+				writeAppErr(w, err)
+				return
+			}
+			if ok {
+				seen = append(seen, v)
+			}
+		}
+		views = seen
 	}
 	s.withURLs(r.Context(), views)
 	writeJSON(w, http.StatusOK, map[string]any{"items": views, "next_cursor": next})
@@ -1102,6 +1117,11 @@ func (s *Server) writeAppView(w http.ResponseWriter, r *http.Request, view apps.
 
 // withURLs sets the addresses of views: URL on this machine, and NetworkURL on the private network when the network is on and a person allows the app to open there. It reads the state of the network one time, and only when an app opens there.
 func (s *Server) withURLs(ctx context.Context, views []apps.View) {
+	if a, ok := tools.ActorFrom(ctx); ok && a.Kind == tools.ActorMobile && a.Person != "" {
+		for i := range views {
+			views[i].SetPhoneLinks()
+		}
+	}
 	l := s.appsListener.Load()
 	if l == nil {
 		return
@@ -1116,6 +1136,37 @@ func (s *Server) withURLs(ctx context.Context, views []apps.View) {
 			views[i].NetworkURL = net.URL + views[i].Name + "/"
 		}
 	}
+}
+
+// phoneSees reports whether the person of the phone of r may see the app id.
+func (s *Server) phoneSees(r *http.Request, id string) (bool, error) {
+	l := s.appsListener.Load()
+	if l == nil {
+		return false, nil
+	}
+	app, err := s.apps.Get(r.Context(), id)
+	if err != nil {
+		return false, err
+	}
+	actor, _ := tools.ActorFrom(r.Context())
+	return l.PhoneSees(r.Context(), app, actor)
+}
+
+// serveRelayApps answers the apps address of a paired phone. It is not a route
+// of /v1: the listener applies the read scope itself. A caller with no person,
+// also a linked machine, finds nothing.
+func (s *Server) serveRelayApps(w http.ResponseWriter, r *http.Request) {
+	if _, ok := personOf(r); !ok {
+		writeErr(w, http.StatusNotFound, "not_found", "not found")
+		return
+	}
+	l := s.appsListener.Load()
+	if l == nil {
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "the apps of this machine are not available now")
+		return
+	}
+	actor, _ := tools.ActorFrom(r.Context())
+	l.ServeRelay(w, r, actor)
 }
 
 // appsNetworkMode reads the mode of the private network from the config. It writes the error and answers false when the config does not load.

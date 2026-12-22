@@ -494,7 +494,7 @@ func (l *Listener) serveSnapshot(w http.ResponseWriter, r *http.Request, a App, 
 		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET or HEAD")
 		return
 	}
-	if !l.sameOrigin(r, v.remote()) {
+	if !l.sameOrigin(r, v) {
 		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
