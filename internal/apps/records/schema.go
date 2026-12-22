@@ -75,8 +75,16 @@ type Type struct {
 	Was    string
 	Drop   []string
 	Remove bool
+	Emit   []string // the changes that start an event
 	Fields []Field
 }
+
+// The changes that `emit` of a type can name.
+const (
+	EmitCreated = "created"
+	EmitChanged = "changed"
+	EmitRemoved = "removed"
+)
 
 // Spec is the `records` block of an app description. It keeps the order of the keys.
 type Spec struct{ types []Type }
@@ -148,7 +156,7 @@ var (
 	byDayRE    = regexp.MustCompile(`^([+-]?[1-9][0-9]?)?(MO|TU|WE|TH|FR|SA|SU)$`)
 
 	reservedFields = []string{"id", "type", "revision", "created_at", "updated_at", "title", "owner", "viewer"} //nolint:gochecknoglobals // read-only: names that Trebi uses
-	typeKeys       = []string{"label", "title", "sort", "was", "drop", "remove", "fields"}                      //nolint:gochecknoglobals // read-only: keys of a type
+	typeKeys       = []string{"label", "title", "sort", "was", "drop", "remove", "emit", "fields"}              //nolint:gochecknoglobals // read-only: keys of a type
 	commonKeys     = []string{"type", "label", "help", "required", "default", "index", "was"}                   //nolint:gochecknoglobals // read-only: keys of each field
 	typeOptions    = map[FieldType][]string{                                                                    //nolint:gochecknoglobals // read-only: keys of one field type
 		FieldText: {"max"}, FieldLongText: {"max"}, FieldNumber: {"unit", "min", "max", "decimals"}, FieldMoney: {"currency"},
@@ -229,6 +237,11 @@ func (s Spec) Hash() string {
 	return hex.EncodeToString(sum[:])
 }
 
+// Emits reports whether a type starts events.
+func (s Spec) Emits() bool {
+	return slices.ContainsFunc(s.Types(), func(t Type) bool { return len(t.Emit) > 0 })
+}
+
 // Info is the answer of the records root. counts holds the number of records of each type. The caller sets AppVersion.
 func (s Spec) Info(counts map[string]int64) core.RecordTypes {
 	out := core.RecordTypes{Types: []core.RecordTypeInfo{}}
@@ -267,7 +280,7 @@ func (s *Spec) UnmarshalJSON(b []byte) error {
 func (s Spec) live() Spec {
 	var out Spec
 	for _, t := range s.Types() {
-		t.Was, t.Drop = "", nil
+		t.Was, t.Drop, t.Emit = "", nil, nil // emit changes no table
 		t.Fields = slices.Clone(t.Fields)
 		for i := range t.Fields {
 			t.Fields[i].Was = ""
@@ -293,8 +306,9 @@ func (t Type) MarshalJSON() ([]byte, error) {
 		Was    string          `json:"was,omitempty"`
 		Drop   []string        `json:"drop,omitempty"`
 		Remove bool            `json:"remove,omitempty"`
+		Emit   []string        `json:"emit,omitempty"`
 		Fields json.RawMessage `json:"fields,omitempty"`
-	}{t.Label, t.Title, t.Sort, t.Was, t.Drop, t.Remove, fields})
+	}{t.Label, t.Title, t.Sort, t.Was, t.Drop, t.Remove, t.Emit, fields})
 }
 
 // Field gives the field of a name.
@@ -746,7 +760,7 @@ func (f *faults) parseType(name string, raw json.RawMessage) Type { //nolint:goc
 	}
 	var w struct {
 		Label, Title, Sort, Was string
-		Drop                    []string
+		Drop, Emit              []string
 		Remove                  bool
 	}
 	for _, k := range o.keys {
@@ -754,7 +768,7 @@ func (f *faults) parseType(name string, raw json.RawMessage) Type { //nolint:goc
 			f.add(at+"."+k, "is not a key of a type")
 		}
 	}
-	for k, dst := range map[string]any{"label": &w.Label, "title": &w.Title, "sort": &w.Sort, "was": &w.Was, "drop": &w.Drop, "remove": &w.Remove} {
+	for k, dst := range map[string]any{"label": &w.Label, "title": &w.Title, "sort": &w.Sort, "was": &w.Was, "drop": &w.Drop, "remove": &w.Remove, "emit": &w.Emit} {
 		if v, ok := o.vals[k]; ok && json.Unmarshal(v, dst) != nil {
 			f.add(at+"."+k, "has a value of the wrong kind")
 		}
@@ -766,6 +780,12 @@ func (f *faults) parseType(name string, raw json.RawMessage) Type { //nolint:goc
 	if t.Remove {
 		return Type{Name: name, Remove: true}
 	}
+	for _, a := range w.Emit {
+		if a != EmitCreated && a != EmitChanged && a != EmitRemoved {
+			f.add(at+".emit", fmt.Sprintf("%q must be created, changed, or removed", a))
+		}
+	}
+	t.Emit = w.Emit
 	var fields object
 	if v, ok := o.vals["fields"]; ok {
 		if fields, err = parseObject(v); err != nil {

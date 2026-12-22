@@ -33,6 +33,8 @@ const (
 	ActivityScheduleSkipped ActivityKind = "app.schedule_skipped"
 
 	ActivityNotice ActivityKind = "app.notice"
+
+	ActivityEventsSkipped ActivityKind = "app.events_skipped"
 )
 
 // Activity is one row of the activity of an app.

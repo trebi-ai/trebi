@@ -71,6 +71,9 @@ func (r *Records) Run(ctx context.Context, tick time.Duration) {
 	r.hub.Run(ctx)
 }
 
+// OnWrite calls f after each write of Trebi on records. f must not block. Set it before the first write.
+func (r *Records) OnWrite(f func(artifactID string)) { r.hub.OnPoke(f) }
+
 // Types gives the record types of an app, with the number of records of each.
 func (r *Records) Types(ctx context.Context, artifactID string, who RecordActor) (core.RecordTypes, error) {
 	t, _, err := r.open(ctx, artifactID, who, false)

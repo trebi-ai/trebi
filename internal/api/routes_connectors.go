@@ -230,6 +230,10 @@ func (s *Server) handleConnectorGet(w http.ResponseWriter, r *http.Request) {
 		}
 		writeErr(w, http.StatusNotFound, "not_found", "email is not configured")
 		return
+	case connectors.NativeApp:
+		writeJSON(w, http.StatusOK, map[string]any{"id": "app", "type": "app", "slug": "app", "title": "Apps",
+			"provenance": "native", "managed": false, "capabilities": []string{"events"}})
+		return
 	case connectors.NativeWebhook:
 		if row := s.hooks.ConnectorRow(); row != nil {
 			writeJSON(w, http.StatusOK, row)
@@ -314,7 +318,7 @@ func (s *Server) handleConnectorDelete(w http.ResponseWriter, r *http.Request) {
 // requireEventsBlock refuses lifecycle and stream routes on a connector with
 // no events block. Native connectors carry events in their own service.
 func (s *Server) requireEventsBlock(ref string) error {
-	if ref == connectors.NativeEmail || ref == connectors.NativeWebhook {
+	if ref == connectors.NativeEmail || ref == connectors.NativeWebhook || ref == connectors.NativeApp {
 		return nil
 	}
 	return s.connectors.HasEvents(ref)

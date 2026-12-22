@@ -24,9 +24,11 @@ Keep the data of an app in records. Describe them in the `records` block of `tre
   "cost": {"type": "money", "currency": "BRL"}}}}
 ```
 
-The keys of a type are `label`, `title`, `sort`, and `fields`. The field types are `text`, `long_text`, `number`, `money`, `date`, `datetime`, `duration`, `choice`, `yes_no`, `link`, `image`, `file`, `tags`, and `repeat`. A `choice` needs `options`, a `link` needs `to`, and `money` needs `currency`. Do not name a field `id`, `type`, `revision`, `created_at`, `updated_at`, `title`, `owner`, or `viewer`.
+The keys of a type are `label`, `title`, `sort`, `emit`, and `fields`. The field types are `text`, `long_text`, `number`, `money`, `date`, `datetime`, `duration`, `choice`, `yes_no`, `link`, `image`, `file`, `tags`, and `repeat`. A `choice` needs `options`, a `link` needs `to`, and `money` needs `currency`. Do not name a field `id`, `type`, `revision`, `created_at`, `updated_at`, `title`, `owner`, or `viewer`.
 
 A save applies a new type or a new field at once. A change that can lose data waits for a person in the Inbox. To rename a type or a field, set `was` to the old name. To delete a field, name it in `drop` of its type. To delete a type, set `remove` to true. A save refuses a type or a field that is gone with none of these. It also refuses a change of the kind of a value, such as text to number: add a field with a new name.
+
+To let a job react to a record, add `emit` to the record type: a list of `created`, `changed`, and `removed`. The job route is in `routes/app.yaml` with `types: [<app>.<type>.created]`. For example, `"service": {"emit": ["created"], "fields": {…}}` in the app `car-care`, and `types: [car-care.service.created]` in the route, start a job for each new service.
 
 A page loads `<script type="module" src="/_t/elements@1/trebi.js"></script>`. Then `trebi.records("car")` gives `list`, `get`, `add`, `change`, `remove`, and `aggregate`, and `trebi.recordTypes()` gives the types. `trebi.live({records: ["car"], onChange, onResync})` opens the live socket of the app. It closes the socket while the page is hidden. Read the records again in `onChange` and in `onResync`.
 

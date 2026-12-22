@@ -19,9 +19,10 @@ type Hub struct {
 	// Tick is the time between two reads of the feeds. Set it before Run. Zero is the default.
 	Tick time.Duration
 
-	pool *Pool
-	log  *slog.Logger
-	wake chan struct{}
+	onPoke func(artifactID string)
+	pool   *Pool
+	log    *slog.Logger
+	wake   chan struct{}
 
 	mu   sync.Mutex // guards apps, each feed, and the reads of the feeds
 	apps map[string]*appFeed
@@ -119,8 +120,14 @@ func (h *Hub) Subscribe(ctx context.Context, artifactID, path string, after int6
 	return s, err
 }
 
+// OnPoke calls f at each Poke. f must not block. Set it before the first write.
+func (h *Hub) OnPoke(f func(artifactID string)) { h.onPoke = f }
+
 // Poke reads the feed of an app now, after a write of Trebi.
 func (h *Hub) Poke(artifactID string) {
+	if h.onPoke != nil {
+		h.onPoke(artifactID)
+	}
 	h.mu.Lock()
 	_, open := h.apps[artifactID]
 	h.mu.Unlock()
@@ -181,7 +188,7 @@ func (h *Hub) join(ctx context.Context, f *appFeed, opened bool, after int64, s 
 	}
 	var appVersion int
 	var head int64
-	if err := f.db.QueryRowContext(ctx, `SELECT app_version, `+headQuery+` FROM _trebi_schema WHERE id=1`).Scan(&appVersion, &head); err != nil {
+	if err := f.db.QueryRowContext(ctx, `SELECT app_version, `+HeadQuery+` FROM _trebi_schema WHERE id=1`).Scan(&appVersion, &head); err != nil {
 		return nil, err
 	}
 	if opened {
@@ -211,7 +218,7 @@ func (h *Hub) tail(ctx context.Context, artifactID string, f *appFeed) {
 		return
 	}
 	if err == nil {
-		err = f.db.QueryRowContext(ctx, `SELECT `+headQuery).Scan(&head)
+		err = f.db.QueryRowContext(ctx, `SELECT `+HeadQuery).Scan(&head)
 	}
 	var frames []core.LiveFrame
 	if err == nil {
@@ -232,8 +239,8 @@ func (h *Hub) tail(ctx context.Context, artifactID string, f *appFeed) {
 	}
 }
 
-// headQuery is the last seq of the feed. A prune does not lower it.
-const headQuery = `COALESCE((SELECT seq FROM sqlite_sequence WHERE name='_trebi_changes'), 0)`
+// HeadQuery is the column of the last seq of the feed. A prune does not lower it.
+const HeadQuery = `COALESCE((SELECT seq FROM sqlite_sequence WHERE name='_trebi_changes'), 0)`
 
 // since gives the changes after after, up to head. When it cannot give each one, it gives one resync.
 func (f *appFeed) since(ctx context.Context, after, head int64) ([]core.LiveFrame, error) {

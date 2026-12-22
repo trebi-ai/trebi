@@ -411,6 +411,9 @@ func (s *Service) Removed(ctx context.Context, artifactID string) {
 			s.log.WarnContext(ctx, "app chat remove", "artifact_id", artifactID, "err", err)
 		}
 	}
+	if _, err := s.st.DB().ExecContext(ctx, `DELETE FROM app_feed_cursors WHERE artifact_id=?`, artifactID); err != nil {
+		s.log.WarnContext(ctx, "app feed remove", "artifact_id", artifactID, "err", err)
+	}
 	if err := os.RemoveAll(home.AppDir(artifactID)); err != nil {
 		s.log.WarnContext(ctx, "app folder remove", "artifact_id", artifactID, "err", err)
 	}

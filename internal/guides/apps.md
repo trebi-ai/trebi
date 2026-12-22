@@ -38,6 +38,8 @@ The `records` block of `trebi.json` names the record types and their fields. Tre
   "cost": {"type": "money", "currency": "BRL"}}}}
 ```
 
+To let a job react to a record, add `emit` to the record type: a list of `created`, `changed`, and `removed`. The job route is in `routes/app.yaml` with `types: [<app>.<type>.created]`. For example, `"emit": ["created"]` on the type `service` of the app `car-care`, and `types: [car-care.service.created]` in the route, start a job for each new service.
+
 ## Views
 
 The `views` list of `trebi.json` names the screens of an app. With `views` and no `entry`, Trebi makes the page, and it follows live changes. An own `entry` wins: then your page is the app, and it can use the kit elements itself. Each view has `name` and `type`, and it can have `id` and `icon`.
@@ -218,7 +220,7 @@ trebi app activity designs --limit 20 --json
 trebi app activity designs --before 2026-12-19T10:00:00Z --json
 ```
 
-`activity` lists what happened to the app, newest first. A kind tells each row: `app.opened` (a viewer opened the app), `app.tool_run` (an agent ran a tool of the app), `app.record_written` (the assistant or an agent wrote a record), `app.operation_called` (the assistant, an agent, or the chat of the app made a change with `call`), `app.data_restored` (the data of a restore point is back), or `app.activity` (a note that the app wrote). `--before` is the `at` of the last row of the page before, and the next page holds the rows that are older.
+`activity` lists what happened to the app, newest first. A kind tells each row: `app.opened` (a viewer opened the app), `app.tool_run` (an agent ran a tool of the app), `app.record_written` (the assistant or an agent wrote a record), `app.operation_called` (the assistant, an agent, or the chat of the app made a change with `call`), `app.data_restored` (the data of a restore point is back), `app.events_skipped` (Trebi did not send the events of some old changes), or `app.activity` (a note that the app wrote). `--before` is the `at` of the last row of the page before, and the next page holds the rows that are older.
 
 ## The agents that use an app
 

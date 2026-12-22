@@ -43,6 +43,7 @@ const (
 const (
 	NativeEmail   = "email"
 	NativeWebhook = "webhook"
+	NativeApp     = "app" // the events of the records of apps
 )
 
 // idPrefix starts every connection id.
@@ -330,7 +331,10 @@ func NewConnectionID() string {
 // IsConnectionID reports whether ref has the form of a connection id.
 func IsConnectionID(ref string) bool { return idRE.MatchString(ref) }
 
-// CheckSlug checks the slug rule. The slug app is for the app channel.
+// Native reports whether a name is a source in Trebi itself, so it has no connection.
+func Native(name string) bool { return name == NativeApp || manifest.Reserved(name) }
+
+// CheckSlug checks the slug rule. The slug app is for the app channel and the events of apps.
 func CheckSlug(slug string) error {
 	switch {
 	case !nameRE.MatchString(slug):
@@ -339,7 +343,7 @@ func CheckSlug(slug string) error {
 		return fmt.Errorf("must not start with %s", idPrefix)
 	case manifest.Reserved(slug):
 		return fmt.Errorf("%q is reserved", slug)
-	case slug == "app":
+	case slug == NativeApp:
 		return fmt.Errorf("%q is reserved for the app channel", slug)
 	case slug == "tailscale":
 		return fmt.Errorf("%q is reserved for network logins", slug)
