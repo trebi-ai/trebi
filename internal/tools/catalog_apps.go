@@ -15,10 +15,10 @@ func (in Input) appRef() (request.AppRef, error) {
 	return request.AppRef{Ref: v[0], Workspace: v[1]}, nil
 }
 
-// reservedApp refuses the name of the view of the private network: only the id of an app with that name reaches the app.
+// reservedApp refuses the name of another view of the apps: only the id of an app with that name reaches the app.
 func reservedApp(a request.AppRef) error {
 	if a.Reserved() {
-		return fmt.Errorf("%q is the name of the view of the private network; an app with that name is reachable only by its id", a.Ref)
+		return fmt.Errorf("%q is the name of another view of the apps; an app with that name is reachable only by its id", a.Ref)
 	}
 	return nil
 }
@@ -44,6 +44,11 @@ func appActions() map[string]Action {
 		"rename":      appRenameAction(),
 		"agents_set":  appAgentsSetAction(),
 		"activity":    appActivityAction(),
+		"design_options": act("GET /v1/apps/design", Input{}, func(Input) (request.HTTPRequest, error) {
+			return request.DesignKit(), nil
+		}),
+		"design_set":   appDesignSetAction(),
+		"design_reset": act("DELETE /v1/apps/{id}/design", one, appControl(request.AppRef.DesignReset)),
 	}
 }
 
@@ -164,6 +169,34 @@ func appAgentsSetAction() Action {
 			return request.HTTPRequest{}, fmt.Errorf("input field %q is required: the agents that use the app, or an empty list", "agents")
 		}
 		return a.SetAgents(names), nil
+	})
+}
+
+// appDesignSetAction changes the look of an app. A field that is absent stays, and an empty string clears it.
+func appDesignSetAction() Action {
+	sample := Input{"app": "car-care", "workspace": "ws1", "color": "blue", "icon": "car", "short_name": "Car care", "theme": "auto", "revision": float64(1)}
+	return act("PUT /v1/apps/{id}/design", sample, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		var body request.DesignBody
+		for key, to := range map[string]**string{"color": &body.Color, "icon": &body.Icon, "short_name": &body.ShortName, "theme": &body.Theme} {
+			if in[key] == nil {
+				continue
+			}
+			v, err := in.str(key)
+			if err != nil {
+				return request.HTTPRequest{}, err
+			}
+			*to = &v
+		}
+		n, _, err := in.num("revision")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		body.Revision = int64(n)
+		return a.DesignSet(body), nil
 	})
 }
 

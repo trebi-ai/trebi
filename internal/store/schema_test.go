@@ -1823,3 +1823,17 @@ func TestMigration119(t *testing.T) {
 		t.Fatal("the daily email of one person and one day twice: want a key error")
 	}
 }
+
+// TestAppDesignMigration proves the table of the look that a person sets.
+func TestAppDesignMigration(t *testing.T) {
+	t.Parallel()
+	golden, err := os.ReadFile(goldenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"CREATE TABLE app_design ( artifact_id TEXT PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE, color TEXT, icon TEXT"} {
+		if !strings.Contains(string(golden), want) {
+			t.Errorf("no %q in the golden schema", want)
+		}
+	}
+}

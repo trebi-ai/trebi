@@ -85,6 +85,7 @@ type Service struct {
 	filesMu  sync.Mutex
 	launches launchBook
 	applog   *AppLog
+	icons    *Icons // nil: a change of the look draws no icon
 	// hidden holds the secret values of each app that its log hides.
 	hiddenMu sync.Mutex
 	hidden   map[string]*redact.Set
@@ -94,6 +95,11 @@ type Service struct {
 type installFolder struct {
 	name string
 	n    int
+}
+
+// querier is the database or a transaction.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
 // scanner is the row reader of the store.
@@ -149,6 +155,86 @@ func (s *Service) WithApprovals(a *Approvals) *Service {
 func (s *Service) WithRecords(r *Records) *Service {
 	s.records = r
 	return s
+}
+
+// WithIcons wires the icon files of the apps. A change of the look then draws them.
+func (s *Service) WithIcons(i *Icons) *Service {
+	s.icons = i
+	return s
+}
+
+// Design gives the look of an app that shows, and its glyph. Errors: store errors.
+func (s *Service) Design(ctx context.Context, a App) (Design, Glyph, error) {
+	sets, err := s.designSettings(ctx, s.st.DB(), a.ArtifactID)
+	if err != nil {
+		return Design{}, Glyph{}, err
+	}
+	return s.design(ctx, a, sets[a.ArtifactID])
+}
+
+// SetDesign changes the look that a person sets. It is a setting and not a
+// version: the app does not restart, and no check runs. Errors:
+// artifacts.ErrNotFound, *artifacts.InvalidError, and artifacts.ErrConflict
+// for a stale revision.
+func (s *Service) SetDesign(ctx context.Context, artifactID string, p DesignPatch, by string) (Design, error) {
+	a, err := s.Get(ctx, artifactID)
+	if err != nil {
+		return Design{}, err
+	}
+	if errs := p.check(DefaultDesignKit()); len(errs) > 0 {
+		return Design{}, &artifacts.InvalidError{Fields: errs}
+	}
+	if p.Color != nil && strings.HasPrefix(*p.Color, "#") {
+		low := strings.ToLower(*p.Color)
+		p.Color = &low
+	}
+	err = s.st.WithBusTx(ctx, func(tx *sql.Tx) error {
+		sets, err := s.designSettings(ctx, tx, artifactID)
+		if err != nil {
+			return err
+		}
+		set := sets[artifactID]
+		if p.Revision != 0 && p.Revision != set.Revision {
+			return artifacts.ErrConflict
+		}
+		set.apply(p)
+		set.Revision++
+		if _, err := tx.ExecContext(ctx, `INSERT INTO app_design (artifact_id, color, icon, short_name, theme, updated_by, revision, updated_at)
+			VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (artifact_id) DO UPDATE SET color=excluded.color, icon=excluded.icon, short_name=excluded.short_name,
+			theme=excluded.theme, updated_by=excluded.updated_by, revision=excluded.revision, updated_at=excluded.updated_at`,
+			artifactID, set.Color, set.Icon, set.ShortName, set.Theme, by, set.Revision, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+		_, err = store.AppendInTx(tx, designEvent(a, set.Revision))
+		return err
+	})
+	if err != nil {
+		return Design{}, err
+	}
+	return s.warmDesign(ctx, a)
+}
+
+// ResetDesign removes the look that a person set. Errors: artifacts.ErrNotFound.
+func (s *Service) ResetDesign(ctx context.Context, artifactID, by string) (Design, error) {
+	a, err := s.Get(ctx, artifactID)
+	if err != nil {
+		return Design{}, err
+	}
+	_, err = s.st.AppendEntity(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM app_design WHERE artifact_id=?`, artifactID)
+		return err
+	}, designEvent(a, 0))
+	if err != nil {
+		return Design{}, err
+	}
+	s.log.InfoContext(ctx, "app.design_reset", "artifact_id", artifactID, "by", by)
+	return s.warmDesign(ctx, a)
+}
+
+// designEvent is the thin frame of a change of the look.
+func designEvent(a App, revision int64) store.BusEvent {
+	return store.BusEvent{Topic: "app.design_changed", Entity: approvalEntity, EntityID: a.ArtifactID, Action: "updated", Revision: revision,
+		Attrs: map[string]any{"workspace": a.Workspace, "artifact_id": a.ArtifactID}}
 }
 
 // Stage checks an app save and makes its staging folder. It parses the
@@ -460,6 +546,81 @@ func (s *Service) nameTaken(ctx context.Context, artifactID, name string) (bool,
 	return err == nil && other != artifactID, err
 }
 
+// warmDesign resolves the look of a after a change and draws its icons.
+func (s *Service) warmDesign(ctx context.Context, a App) (Design, error) {
+	d, g, err := s.Design(ctx, a)
+	if err == nil && s.icons != nil {
+		s.icons.Warm(context.WithoutCancel(ctx), a.ArtifactID, d, g)
+	}
+	return d, err
+}
+
+// design resolves the look of a with the setting set.
+func (s *Service) design(ctx context.Context, a App, set DesignSetting) (Design, Glyph, error) {
+	var custom Glyph
+	if file, ok := strings.CutPrefix(a.Manifest.Design.Icon, glyphFile); ok && set.Icon == nil {
+		var err error
+		if custom, err = s.glyphOf(ctx, a, file); err != nil {
+			return Design{}, Glyph{}, err
+		}
+	}
+	kit := DefaultDesignKit()
+	d := kit.Resolve(a.Manifest.Title, a.Manifest.Design, custom, set)
+	g, _ := kit.glyphFor(d.Icon, custom) // Resolve checked it
+	return d, g, nil
+}
+
+// glyphOf reads the icon file of the version of a. A file that is gone or
+// that does not pass gives no glyph, so the look takes the default icon.
+func (s *Service) glyphOf(ctx context.Context, a App, file string) (Glyph, error) {
+	rc, _, err := s.files.OpenFile(ctx, a.ArtifactID, a.Version, file)
+	var raw []byte
+	if err == nil {
+		raw, err = io.ReadAll(io.LimitReader(rc, maxGlyphBytes+1))
+		err = errors.Join(err, rc.Close())
+	}
+	if errors.Is(err, artifacts.ErrNotFound) {
+		s.log.WarnContext(ctx, "app icon file", "artifact_id", a.ArtifactID, "file", file, "err", err)
+		return Glyph{}, nil
+	}
+	if err != nil {
+		return Glyph{}, err
+	}
+	g, err := ParseGlyph(raw)
+	if err != nil {
+		s.log.WarnContext(ctx, "app icon file", "artifact_id", a.ArtifactID, "file", file, "err", err)
+	}
+	return g, nil
+}
+
+// designSettings reads the settings of the apps in ids, by id, in one query.
+func (s *Service) designSettings(ctx context.Context, q querier, ids ...string) (map[string]DesignSetting, error) {
+	out := make(map[string]DesignSetting, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := q.QueryContext(ctx, `SELECT artifact_id, color, icon, short_name, theme, updated_by, revision, updated_at
+		FROM app_design WHERE artifact_id IN (?`+strings.Repeat(",?", len(ids)-1)+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, updated string
+		var set DesignSetting
+		if err := rows.Scan(&id, &set.Color, &set.Icon, &set.ShortName, &set.Theme, &set.UpdatedBy, &set.Revision, &updated); err != nil {
+			return nil, err
+		}
+		set.UpdatedAt = store.ParseTS(updated)
+		out[id] = set
+	}
+	return out, rows.Err()
+}
+
 // approve is the approval step of a save. With no approvals, it does nothing. An error leaves the version saved.
 func (s *Service) approve(ctx context.Context, st artifacts.AppStage, a artifacts.Artifact, v artifacts.Version) {
 	if s.approvals == nil {
@@ -768,7 +929,7 @@ func scanApp(row scanner) (App, error) {
 	if err != nil {
 		return App{}, err
 	}
-	m, errs := ParseManifest([]byte(manifest))
+	m, errs := parseManifest([]byte(manifest), nil)
 	if len(errs) > 0 {
 		return App{}, fmt.Errorf("app %s: %s", a.ArtifactID, errs[0])
 	}

@@ -108,6 +108,24 @@ Read what happened to an app, newest first. The reply is `{"items": [...]}`. Eac
 - `limit` (number, optional): page size. The default is 50, the most is 200.
 - `before` (string, optional): the `at` of the last item of the page before, in RFC 3339. The reply holds the items that are older.
 
+### design_options
+The colors and the icons that a look can use. The reply is `{"colors": [...], "icons": [...], "version": "..."}`. Each color has `name` and `label`. Each icon has `name`, `label`, and `tags`.
+
+### design_set
+Change the look of an app. It does not save a new version, run the check, or restart the app. A field that you set here wins over the `design` block of the app. The reply is the view of the app, and `design` holds the look and where each field comes from.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `color` (string, optional): a color name, or `#rrggbb`. An empty string goes back to the color of the app.
+- `icon` (string, optional): an icon name. An empty string goes back to the icon of the app.
+- `short_name` (string, optional): 1 to 12 characters for the Home Screen. An empty string goes back to the name of the app.
+- `theme` (string, optional): `auto`, `light`, or `dark`. An empty string goes back to the theme of the app.
+- `revision` (number, optional): `design.revision` of the view. The change fails when another change came first.
+
+### design_reset
+Remove each look field that a person or an agent set. The app then shows its own look. The reply is the view of the app.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+
 ## Related guides
 
 `apps`

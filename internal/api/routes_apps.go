@@ -24,12 +24,16 @@ import (
 // run may go back to a version of the app of its owner. Only a person can
 // allow or deny an app. A run of the owner agent, or of an agent that a
 // person added, may start a tool of the app and report its end: the CLI of
-// the run calls both routes from this machine. The reads are for all.
+// the run calls both routes from this machine. A run that reaches the app may
+// change its look. The reads are for all.
 func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table, not logic
 	mux.HandleFunc("GET /v1/apps", s.handleAppList)
 	mux.HandleFunc("GET /v1/apps/network", s.handleAppNetworkGet)
 	mux.HandleFunc("PUT /v1/apps/network", s.handleAppNetworkPut)
+	mux.HandleFunc("GET /v1/apps/design", s.handleAppDesignKit)
 	mux.HandleFunc("GET /v1/apps/{id}", s.handleAppGet)
+	mux.HandleFunc("PUT /v1/apps/{id}/design", s.handleAppDesignSet)
+	mux.HandleFunc("DELETE /v1/apps/{id}/design", s.handleAppDesignReset)
 	mux.HandleFunc("POST /v1/apps/{id}/start", s.handleAppStart)
 	mux.HandleFunc("POST /v1/apps/{id}/stop", s.handleAppStop)
 	mux.HandleFunc("POST /v1/apps/{id}/restart", s.handleAppRestart)
@@ -413,6 +417,61 @@ func (s *Server) handleAppAgentsSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view, err := s.apps.View(r.Context(), a.ID)
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	s.writeAppView(w, r, view)
+}
+
+func (s *Server) handleAppDesignKit(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, apps.DefaultDesignKit().Options())
+}
+
+// handleAppDesignSet changes the look of an app. The agent that makes an app
+// picks its look, so a run passes too.
+func (s *Server) handleAppDesignSet(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	var body apps.DesignPatch
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, artifactSmallBody))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "validation", err.Error())
+		return
+	}
+	_, err := s.apps.SetDesign(r.Context(), a.ID, body, designActor(r))
+	s.writeAppAfter(w, r, a.ID, err)
+}
+
+func (s *Server) handleAppDesignReset(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.appFor(w, r)
+	if !ok {
+		return
+	}
+	_, err := s.apps.ResetDesign(r.Context(), a.ID, designActor(r))
+	s.writeAppAfter(w, r, a.ID, err)
+}
+
+// designActor names who changes a look: a person, the assistant, or a run.
+func designActor(r *http.Request) string {
+	switch a := artifactActor(r); {
+	case a == nil:
+		return artifacts.OriginUser
+	case a.Kind == artifacts.OwnerAssistant:
+		return artifacts.OwnerAssistant
+	}
+	return artifacts.OriginRun
+}
+
+// writeAppAfter answers a change of an app with its error, else with its view.
+func (s *Server) writeAppAfter(w http.ResponseWriter, r *http.Request, id string, err error) {
+	var view apps.View
+	if err == nil {
+		view, err = s.apps.View(r.Context(), id)
+	}
 	if err != nil {
 		writeAppErr(w, err)
 		return

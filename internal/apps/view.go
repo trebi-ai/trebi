@@ -68,6 +68,8 @@ type View struct {
 	Name        string `json:"name"`
 	Title       string `json:"title"`
 	Description string `json:"description"`
+	// Design is the look of the app that shows.
+	Design Design `json:"design"`
 	// Icon is the path of the icon file in the bundle of Version, such as web/icon.svg. It is empty when the description names none, or when the file is missing or above 64 KiB.
 	Icon         string       `json:"icon"`
 	OwnerKind    string       `json:"owner_kind"`
@@ -133,13 +135,21 @@ func (s *Service) Views(ctx context.Context, o ListOpts) ([]View, string, error)
 	if err != nil {
 		return nil, "", err
 	}
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ArtifactID
+	}
+	sets, err := s.designSettings(ctx, s.st.DB(), ids...)
+	if err != nil {
+		return nil, "", err
+	}
 	out := make([]View, 0, len(rows))
 	for _, row := range rows {
 		a, err := s.artifact(ctx, row.ArtifactID)
 		if err != nil {
 			return nil, "", err
 		}
-		v, err := s.view(ctx, a, row)
+		v, err := s.view(ctx, a, row, sets[row.ArtifactID])
 		if err != nil {
 			return nil, "", err
 		}
@@ -158,7 +168,11 @@ func (s *Service) View(ctx context.Context, id string) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	return s.view(ctx, a, row)
+	sets, err := s.designSettings(ctx, s.st.DB(), id)
+	if err != nil {
+		return View{}, err
+	}
+	return s.view(ctx, a, row, sets[id])
 }
 
 // Start starts the service of an app as a person asks, and gives the view. Errors: ErrNoService, ErrNeedsApproval, ErrAppStopped, artifacts.ErrNotFound.
@@ -318,12 +332,15 @@ func (s *Service) control(ctx context.Context, id string, call func(*Supervisor,
 }
 
 // view maps an app and its artifact to the view. A nil supervisor gives ready for an app with no service, and stopped for an app with a service. Errors: store errors.
-func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App) (View, error) {
+func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set DesignSetting) (View, error) {
 	m := row.Manifest
 	v := View{ID: a.ID, Workspace: a.Workspace, Name: row.Name, Title: m.Title, Description: m.Description,
 		OwnerKind: a.OwnerKind, OwnerID: a.OwnerID, Version: row.Version, Level: m.Level(), Access: m.Access,
 		Tools: []Tool{}, InstallError: row.InstallError, Revision: row.Revision, UpdatedAt: row.UpdatedAt}
 	var err error
+	if v.Design, _, err = s.design(ctx, row, set); err != nil {
+		return View{}, err
+	}
 	if tools := m.Tools; len(tools) > 0 {
 		v.Tools = slices.Clone(tools)
 	}

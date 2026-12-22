@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -58,6 +59,27 @@ type DesignSetting struct {
 	Icon      *string `json:"icon,omitempty"`
 	ShortName *string `json:"short_name,omitempty"`
 	Theme     *Theme  `json:"theme,omitempty"`
+	UpdatedBy string  `json:"updated_by,omitempty"`
+	// Revision is 0 when there is no setting.
+	Revision  int64     `json:"revision"`
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
+}
+
+// DesignPatch changes a DesignSetting. A nil field stays, and an empty string
+// clears the field. A Revision other than 0 must be the current one.
+type DesignPatch struct {
+	Color     *string `json:"color,omitempty"`
+	Icon      *string `json:"icon,omitempty"`
+	ShortName *string `json:"short_name,omitempty"`
+	Theme     *Theme  `json:"theme,omitempty"`
+	Revision  int64   `json:"revision,omitempty"`
+}
+
+// DesignOptions is what a person can pick from.
+type DesignOptions struct {
+	Colors  []AccentInfo `json:"colors"`
+	Icons   []GlyphInfo  `json:"icons"`
+	Version string       `json:"version"`
 }
 
 // Design is the look of an app that shows.
@@ -72,6 +94,8 @@ type Design struct {
 	IconSVG   string       `json:"icon_svg"`
 	// Hash changes when a file that Trebi draws from the look changes.
 	Hash string `json:"hash"`
+	// Revision is that of the setting of a person, for a DesignPatch. It is 0 with no setting.
+	Revision int64 `json:"revision"`
 }
 
 // DesignSource says where each field of a Design comes from: default, app, or person.
@@ -331,6 +355,11 @@ func (k *DesignKit) Glyph(name string) (Glyph, bool) {
 // Accents lists the colors of the palette.
 func (k *DesignKit) Accents() []AccentInfo { return slices.Clone(k.accents) }
 
+// Options lists the colors and the icons of the kit.
+func (k *DesignKit) Options() DesignOptions {
+	return DesignOptions{Colors: k.Accents(), Icons: k.Glyphs(), Version: k.version}
+}
+
 // Color gives the light and dark colors of a palette name or of a custom
 // #rrggbb. A custom color must show well as a button in both themes.
 func (k *DesignKit) Color(v string) (Colors, Colors, error) {
@@ -375,7 +404,7 @@ func (k *DesignKit) Color(v string) (Colors, Colors, error) {
 // app description, then the defaults. custom is the icon of the app when the
 // icon is a file, else the zero value. A value that does not pass falls back.
 func (k *DesignKit) Resolve(title string, spec DesignSpec, custom Glyph, set DesignSetting) Design {
-	var d Design
+	d := Design{Revision: set.Revision}
 	d.Color, d.Source.Color = pick("color", set.Color, spec.Color, k.accent, func(v string) bool {
 		_, _, err := k.Color(v)
 		return err == nil
@@ -459,6 +488,35 @@ func (k *DesignKit) CSS(d Design) []byte {
 :root:root[data-theme="light"]%s
 @media (prefers-color-scheme:light){:root:root:not([data-theme="dark"])%s}
 `, dark, light, light)
+}
+
+// check reports each bad field of a patch. A person picks an icon of the set only.
+func (p DesignPatch) check(k *DesignKit) []core.FieldError {
+	var spec DesignSpec
+	var errs []core.FieldError
+	if p.Color != nil {
+		spec.Color = *p.Color
+	}
+	if p.ShortName != nil {
+		spec.ShortName = *p.ShortName
+	}
+	if p.Theme != nil {
+		spec.Theme = *p.Theme
+	}
+	if p.Icon != nil && *p.Icon != "" {
+		if _, ok := k.glyphs[*p.Icon]; !ok {
+			errs = append(errs, core.FieldError{Field: "icon", Message: fmt.Sprintf("unknown icon %q; pick an icon of the app icon set", *p.Icon)})
+		}
+	}
+	return append(errs, spec.check(k)...)
+}
+
+// apply puts the fields of a checked patch on the setting.
+func (s *DesignSetting) apply(p DesignPatch) {
+	merge(&s.Color, p.Color)
+	merge(&s.Icon, p.Icon)
+	merge(&s.ShortName, p.ShortName)
+	merge(&s.Theme, p.Theme)
 }
 
 func (e designError) Error() string { return e.msg }
@@ -595,6 +653,17 @@ func grid24(attrs []xml.Attr) bool {
 		}
 	}
 	return false
+}
+
+// merge takes v when it is set. An empty v clears the field.
+func merge[T ~string](to **T, v *T) {
+	switch {
+	case v == nil:
+	case *v == "":
+		*to = nil
+	default:
+		*to = v
+	}
 }
 
 // pick takes the value of the person, else of the app, else the default.

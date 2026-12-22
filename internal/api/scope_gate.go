@@ -91,6 +91,9 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		"POST /v1/artifacts/{id}/refresh":             true,
 		// The restore handler lets a run go back only in the app of its owner agent.
 		"POST /v1/apps/{id}/restore": true,
+		// The agent that makes an app picks its look. The design handlers limit a run to its workspace.
+		"PUT /v1/apps/{id}/design":    true,
+		"DELETE /v1/apps/{id}/design": true,
 		// The tool handlers let a run start a tool only in an app that its agent uses, from this machine.
 		"POST /v1/apps/{id}/tools/{tool}/launch":                                                      true,
 		"POST /v1/apps/{id}/tools/{tool}/end":                                                         true,
