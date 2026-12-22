@@ -2,6 +2,7 @@ package apps
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -369,6 +370,44 @@ func TestManifestIconIn(t *testing.T) {
 				t.Errorf("iconIn(%v) = %q, want %q", tc.files, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestChatSpecCheck(t *testing.T) {
+	const claude = `"options":[{"harness":"claude"}]`
+	for _, c := range []struct {
+		chat, records, want string // want is a part of the error; empty for a good block
+	}{
+		{chat: claude},
+		{chat: `"agent":"ellis"`},
+		{chat: claude + `,"tools":"change"`, records: `,"records":{"note":{"fields":{"text":{"type":"text"}}}}`},
+		{chat: claude + `,"agent":"ellis"`, want: "options"},
+		{chat: `"tools":"read"`, want: "options"},
+		{chat: `"options":[{"harness":"grepper"}]`, want: "grepper"},
+		{chat: `"options":[{"harness":"codex"}]`, want: "Codex cannot chat in an app"},
+		{chat: `"options":[{"harness":"claude","efforts":["minimal"]}]`, want: "minimal"},
+		{chat: claude + `,"default":{"harness":"native"}`, want: "default"},
+		{chat: claude + `,"tools":"change"`, want: "the app has nothing to change"},
+		{chat: claude + `,"tools":"records"`, want: "tools"},
+		{chat: claude + `,"tools":"app"`, want: "tools"},
+		{chat: claude + `,"daily_tokens":0`, want: "daily_tokens"},
+		{chat: claude + `,"instructions":"chat.txt"`, want: "instructions"},
+	} {
+		raw := `{"schema":"trebi-app/1","kind":"app","title":"Pantry","entry":"index.html","capabilities":{"chat":{` + c.chat + `}}` + c.records + `}`
+		_, errs := ParseManifest([]byte(raw))
+		if got := fmt.Sprint(errs); c.want == "" && len(errs) > 0 || c.want != "" && !strings.Contains(got, c.want) {
+			t.Errorf("%s: %s", c.chat, got)
+		}
+	}
+
+	r := newApprovalRig(t, false, nil)
+	for name, chat := range map[string]map[string]any{
+		"no-file":    {"instructions": "gone.md"},
+		"over-limit": {"daily_tokens": 1 << 40},
+	} {
+		if _, err := saveAs(r.appServices, "ws1", name, chatFiles(t, chat), userOrigin); err == nil {
+			t.Errorf("%s: saved", name)
+		}
 	}
 }
 

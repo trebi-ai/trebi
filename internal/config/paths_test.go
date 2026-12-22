@@ -381,6 +381,8 @@ func sampleSetValue(key string) string {
 		return "true"
 	case key == "toolbed.check_interval":
 		return "5m"
+	case strings.HasPrefix(key, "apps.chat."):
+		return "1"
 	case key == "apps.listen":
 		return DefaultAppsListen
 	case key == "apps.network":

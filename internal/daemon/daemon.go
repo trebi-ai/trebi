@@ -194,6 +194,8 @@ type ControlPlane struct {
 	AppTokens *apps.Tokens
 	// AppApprovals asks a person before the first start of a service and before an app opens on the private network. It is the gate of AppSupervisor.
 	AppApprovals *apps.Approvals
+	// AppChats runs the chat threads of the apps.
+	AppChats *apps.Chats
 	// Shares keeps the hosted share of each artifact in the cloud.
 	Shares *artifacts.Shares
 	// SharePasswords keeps the saved passwords that shares use.
@@ -542,7 +544,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	artGate.WithAlerts(c.Alerts)
 	artSvc.WithAlerts(c.Alerts)
 	// The approvals need the alerts: their Inbox item asks the person. They are the gate of the supervisor, and the listener asks them before an answer on the private network.
-	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup).WithMigrations(appRecords)
+	c.AppApprovals = apps.NewApprovals(st, artSvc, c.Alerts, appsSvc).WithRefresher(appSup).WithMigrations(appRecords).WithAgents(ws)
 	appsSvc.WithApprovals(c.AppApprovals)
 	appSup.WithGate(c.AppApprovals)
 	c.Alerts.SetProposalContent(func(ctx context.Context, id string) (string, string, bool) {
@@ -556,6 +558,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	connector.OnFlood(c.raiseFlood)
 	ws.SetBudgetAlerter(c)
 	c.buildAssistant(cfg, ws, conv, maxBytes)
+	c.buildAppChats(cfg, appsSvc, conv)
 	c.asst.SetSecrets(sec)
 	c.buildDecisions(artBlobs)
 	c.configureCloud(cfg)
@@ -951,6 +954,18 @@ func (c *ControlPlane) Stop() {
 		cancel()
 	}
 	c.wg.Wait()
+}
+
+// buildAppChats wires the chats of the apps to the assistant engine. A thread runs with the profile of its app.
+func (c *ControlPlane) buildAppChats(cfg *config.Config, appsSvc *apps.Service, conv *conversations.Service) {
+	opts := apps.ChatOptions{MCPURL: c.asst.MCPURL}
+	if cfg != nil {
+		opts.MaxLive, opts.PerApp, opts.DailyTokensMax = cfg.Apps.Chat.MaxLive, cfg.Apps.Chat.PerApp, cfg.Apps.Chat.DailyTokensMax
+	}
+	c.AppChats = apps.NewChats(c.Store, appsSvc, c.AppApprovals, conv, c.asst, c.asstStore, c.asstResolve, opts)
+	c.asst.SetProfiler(c.AppChats)
+	c.asst.OnTurnEnd(c.AppChats.TurnEnded)
+	appsSvc.WithChats(c.AppChats)
 }
 
 // configureEmail maps the email config block onto the service and picks

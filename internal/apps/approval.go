@@ -12,9 +12,15 @@ import (
 	"strings"
 	"time"
 
+	agentwire "github.com/trebi-ai/agent-wire"
+	core "github.com/trebi-ai/trebi-artifacts"
+
+	"github.com/trebi-ai/trebi/internal/agentcli"
 	"github.com/trebi-ai/trebi/internal/alerts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/store"
+	"github.com/trebi-ai/trebi/internal/workspaces"
 )
 
 // Needs is what a version of an app asks for. Connection operations are not
@@ -26,8 +32,25 @@ type Needs struct {
 	Network bool     `json:"network,omitempty"`
 	Ask     bool     `json:"ask,omitempty"`
 	Secrets []string `json:"secrets,omitempty"`
+	// Chat is the chat with the AI.
+	Chat *ChatNeed `json:"chat,omitempty"`
 	// Migration is a change of the stored records that loses or renames data.
 	Migration *MigrationNeed `json:"migration,omitempty"`
+}
+
+// ChatNeed is what a person allows for the chat of an app. Agent names the agent that sets the choice.
+type ChatNeed struct {
+	Harnesses []string  `json:"harnesses"`
+	Models    []string  `json:"models,omitempty"`
+	Tools     ChatTools `json:"tools"`
+	Network   bool      `json:"network,omitempty"`
+	Agent     string    `json:"agent,omitempty"`
+}
+
+// agentLoader reads the choice of an agent. *workspaces.Service implements it.
+type agentLoader interface {
+	JobByName(ctx context.Context, workspaceID, name string) (*workspaces.JobRow, error)
+	Load(ctx context.Context, row workspaces.JobRow) (*job.Job, error)
 }
 
 // MigrationNeed is one change of the tables that a person must allow. Hash names the change.
@@ -125,6 +148,7 @@ type Approvals struct {
 	log    *slog.Logger
 
 	tables migrationPlanner // nil: no app has records
+	agents agentLoader      // nil: the chat of an app that names an agent has no AI program
 }
 
 // The states of an approval.
@@ -142,6 +166,11 @@ const (
 	lineNetwork  = "Opens on your private network"
 	lineSecret   = "Uses the secret "
 	lineAsk      = "Can ask the AI questions"
+
+	lineChat        = "Can chat with the AI"
+	lineChatRead    = "The AI in the chat can read the data of this app"
+	lineChatChange  = "The AI in the chat can read and change the data of this app. It asks first."
+	lineChatNetwork = "People on your private network can chat with the AI"
 
 	lineMigration = "Change the stored records: "
 
@@ -186,6 +215,38 @@ func (s *Approvals) WithMigrations(p migrationPlanner) *Approvals {
 	return s
 }
 
+// WithAgents reads the choice of the agent that a chat names.
+func (s *Approvals) WithAgents(a agentLoader) *Approvals {
+	s.agents = a
+	return s
+}
+
+// ChatAllowed gives nil when a person allowed the chat of the app, and with network also its chat on the private network. A new AI program of the agent of the chat asks again. Errors: ErrNeedsApproval, ErrApprovalDenied, artifacts.ErrNotFound, store errors.
+func (s *Approvals) ChatAllowed(ctx context.Context, artifactID string, network bool) error {
+	a, err := s.apps.Get(ctx, artifactID)
+	if err != nil {
+		return err
+	}
+	check := func() error {
+		need, err := s.needs(ctx, artifactID, a.Workspace, a.Manifest)
+		if err != nil {
+			return err
+		}
+		if need.Chat == nil {
+			return ErrNeedsApproval
+		}
+		want := *need.Chat
+		want.Network = network
+		return s.Check(ctx, artifactID, Needs{Chat: &want})
+	}
+	err = check()
+	if errors.Is(err, ErrNeedsApproval) && a.Manifest.Capabilities.Chat != nil && a.Manifest.Capabilities.Chat.Agent != "" {
+		s.askAgain(ctx, a)
+		err = check()
+	}
+	return err
+}
+
 // Get gives the approval of an app. An app that nobody was asked about gives the empty state and an empty grant. Errors: artifacts.ErrNotFound, store errors.
 func (s *Approvals) Get(ctx context.Context, artifactID string) (Approval, error) {
 	a, err := s.apps.Get(ctx, artifactID)
@@ -197,7 +258,7 @@ func (s *Approvals) Get(ctx context.Context, artifactID string) (Approval, error
 		return Approval{}, err
 	}
 	ap := rec.view(artifactID)
-	need, err := s.needs(ctx, artifactID, a.Manifest)
+	need, err := s.needs(ctx, artifactID, a.Workspace, a.Manifest)
 	if err != nil {
 		return Approval{}, err
 	}
@@ -235,11 +296,12 @@ func (s *Approvals) Check(ctx context.Context, artifactID string, need Needs) er
 
 // CanStart is the gate of the supervisor: a service starts when a person allowed each need of the app. The private network is not a need of a start: a start is not an exposure.
 func (s *Approvals) CanStart(ctx context.Context, a App) error {
-	need, err := s.needs(ctx, a.ArtifactID, a.Manifest)
+	need, err := s.needs(ctx, a.ArtifactID, a.Workspace, a.Manifest)
 	if err != nil {
 		return err
 	}
-	need.Network = false
+	// A start gives no chat: ChatAllowed is the gate of the chat.
+	need.Network, need.Chat = false, nil
 	return s.Check(ctx, a.ArtifactID, need)
 }
 
@@ -249,7 +311,7 @@ func (s *Approvals) Saved(ctx context.Context, a artifacts.Artifact, v artifacts
 	if err != nil {
 		return err
 	}
-	need, err := s.needs(ctx, a.ID, m)
+	need, err := s.needs(ctx, a.ID, a.Workspace, m)
 	if err != nil {
 		return err
 	}
@@ -359,9 +421,32 @@ func (s *Approvals) Reconcile(ctx context.Context) error {
 	}
 }
 
+// agentChoice is the AI program, model, and effort of an agent.
+func (s *Approvals) agentChoice(ctx context.Context, workspaceID, name string) (core.ChatChoice, error) {
+	if s.agents == nil {
+		return core.ChatChoice{}, fmt.Errorf("%w: no agents", artifacts.ErrUnavailable)
+	}
+	row, err := s.agents.JobByName(ctx, workspaceID, name)
+	if err != nil {
+		return core.ChatChoice{}, fmt.Errorf("%w: the agent %s of the chat: %w", artifacts.ErrUnavailable, name, err)
+	}
+	j, err := s.agents.Load(ctx, *row)
+	if j == nil {
+		return core.ChatChoice{}, fmt.Errorf("%w: the agent %s of the chat: %w", artifacts.ErrUnavailable, name, err)
+	}
+	c := j.Choice(nil)
+	return core.ChatChoice{Harness: c.Harness, Model: c.Model, Effort: c.Effort}, nil
+}
+
 // needs is what the version asks for: the needs of its description, and the change of its tables.
-func (s *Approvals) needs(ctx context.Context, artifactID string, m Manifest) (Needs, error) {
+func (s *Approvals) needs(ctx context.Context, artifactID, workspaceID string, m Manifest) (Needs, error) {
 	n := m.Needs()
+	if n.Chat != nil && n.Chat.Agent != "" {
+		// An agent that does not load has no AI program; the chat then gives unavailable.
+		if c, err := s.agentChoice(ctx, workspaceID, n.Chat.Agent); err == nil {
+			n.Chat.Harnesses = []string{c.Harness}
+		}
+	}
 	if s.tables == nil {
 		return n, nil
 	}
@@ -392,7 +477,7 @@ func (s *Approvals) askAgain(ctx context.Context, a App) {
 		fail(err)
 		return
 	}
-	need, err := s.needs(ctx, a.ArtifactID, a.Manifest)
+	need, err := s.needs(ctx, a.ArtifactID, a.Workspace, a.Manifest)
 	if err != nil {
 		fail(err)
 		return
@@ -511,6 +596,7 @@ func (n Needs) Missing(granted Needs) Needs {
 			out.Secrets = append(out.Secrets, name)
 		}
 	}
+	out.Chat = n.Chat.missing(granted.Chat)
 	if n.Migration != nil && (granted.Migration == nil || granted.Migration.Hash != n.Migration.Hash) {
 		out.Migration = n.Migration
 	}
@@ -519,7 +605,7 @@ func (n Needs) Missing(granted Needs) Needs {
 
 // Empty reports whether n asks for nothing.
 func (n Needs) Empty() bool {
-	return n.Service == "" && !n.Network && !n.Ask && len(n.Secrets) == 0 && n.Migration == nil
+	return n.Service == "" && !n.Network && !n.Ask && len(n.Secrets) == 0 && n.Chat == nil && n.Migration == nil
 }
 
 // GrantsNetwork reports whether a person allowed the app to open on the private network. With no approval, the app does not open there.
@@ -536,6 +622,7 @@ func (n Needs) Union(o Needs) Needs {
 	out.Network = n.Network || o.Network
 	out.Ask = n.Ask || o.Ask
 	out.Secrets = append(slices.Clone(n.Secrets), o.Missing(n).Secrets...)
+	out.Chat = n.Chat.union(o.Chat)
 	out.Migration = cmp.Or(o.Migration, n.Migration) // the later change wins
 	return out
 }
@@ -558,6 +645,9 @@ func (n Needs) Lines() []string {
 	if n.Ask {
 		lines = append(lines, lineAsk)
 	}
+	if n.Chat != nil {
+		lines = append(lines, n.Chat.lines()...)
+	}
 	if n.Migration != nil {
 		for _, step := range n.Migration.Steps {
 			lines = append(lines, lineMigration+step)
@@ -569,6 +659,14 @@ func (n Needs) Lines() []string {
 // Needs is what a version of the app asks for: its service, the private network, the AI, and its secrets.
 func (m Manifest) Needs() Needs {
 	n := Needs{Network: m.Access == AccessPrivateNetwork, Ask: m.Capabilities.Ask}
+	if c := m.Capabilities.Chat; c != nil {
+		chat := &ChatNeed{Harnesses: []string{}, Tools: cmp.Or(c.Tools, ChatToolsNone), Network: c.Network, Agent: c.Agent}
+		for _, o := range c.Options {
+			chat.Harnesses = append(chat.Harnesses, o.Harness)
+			chat.Models = appendNew(chat.Models, o.Models...)
+		}
+		n.Chat = chat
+	}
 	if m.Service != nil {
 		n.Service = cmp.Or(string(m.Service.Start), string(StartOnDemand))
 	}
@@ -578,6 +676,82 @@ func (m Manifest) Needs() Needs {
 		}
 	}
 	return n
+}
+
+// missing is the part of n that granted does not cover, or nil. A new model names the AI programs of n.
+func (n *ChatNeed) missing(granted *ChatNeed) *ChatNeed {
+	if n == nil || granted == nil {
+		return n
+	}
+	out := &ChatNeed{Harnesses: []string{}, Network: n.Network && !granted.Network, Agent: n.Agent}
+	for _, h := range n.Harnesses {
+		if !slices.Contains(granted.Harnesses, h) {
+			out.Harnesses = append(out.Harnesses, h)
+		}
+	}
+	for _, id := range n.Models {
+		if !slices.Contains(granted.Models, id) {
+			out.Models = append(out.Models, id)
+		}
+	}
+	if chatRank(n.Tools) > chatRank(granted.Tools) {
+		out.Tools = n.Tools
+	}
+	if len(out.Harnesses) == 0 && len(out.Models) > 0 {
+		out.Harnesses = n.Harnesses
+	}
+	if len(out.Harnesses) == 0 && out.Tools == "" && !out.Network {
+		return nil
+	}
+	return out
+}
+
+// union is the widest of n and o.
+func (n *ChatNeed) union(o *ChatNeed) *ChatNeed {
+	if n == nil {
+		return o
+	}
+	if o == nil {
+		return n
+	}
+	out := &ChatNeed{Harnesses: appendNew(slices.Clone(n.Harnesses), o.Harnesses...), Models: appendNew(slices.Clone(n.Models), o.Models...),
+		Tools: n.Tools, Network: n.Network || o.Network, Agent: cmp.Or(o.Agent, n.Agent)}
+	if chatRank(o.Tools) > chatRank(n.Tools) {
+		out.Tools = o.Tools
+	}
+	return out
+}
+
+func (n ChatNeed) lines() []string {
+	var lines []string
+	if len(n.Harnesses) > 0 || n.Tools == ChatToolsNone {
+		line := lineChat
+		names := make([]string, len(n.Harnesses))
+		for i, h := range n.Harnesses {
+			names[i] = chatLabel(h)
+		}
+		if len(names) > 0 {
+			line += ": " + strings.Join(names, ", ")
+		}
+		if len(n.Models) > 0 {
+			models := make([]string, len(n.Models))
+			for i, id := range n.Models {
+				models[i] = modelLabel(n.Harnesses, id)
+			}
+			line += " (" + strings.Join(models, ", ") + ")"
+		}
+		lines = append(lines, line)
+	}
+	switch n.Tools {
+	case ChatToolsRead:
+		lines = append(lines, lineChatRead)
+	case ChatToolsChange:
+		lines = append(lines, lineChatChange)
+	}
+	if n.Network {
+		lines = append(lines, lineChatNetwork)
+	}
+	return lines
 }
 
 // view maps the record to the wire shape. Missing and Lines are set against the newest version by the caller.
@@ -615,6 +789,49 @@ func (r approvalRecord) columns() (granted, requested, decided string, err error
 // ApprovalSubject is the subject of the Inbox item of the approval of an app.
 func ApprovalSubject(id string) string {
 	return approvalSubject + id + "/approval"
+}
+
+// chatLabel is the name of an AI program as the pickers show it.
+func chatLabel(h string) string {
+	if h == "" {
+		return h
+	}
+	return strings.ToUpper(h[:1]) + h[1:]
+}
+
+// modelLabel is the name of a model in the model list of one of the harnesses, or its id. It reads no list of a vendor program.
+func modelLabel(harnesses []string, id string) string {
+	for _, h := range harnesses {
+		if !agentwire.SupportsOnly(agentwire.Harness(h)) {
+			continue
+		}
+		for _, m := range agentcli.ListModels(context.Background(), h).Models {
+			if m.ID == id && m.Label != "" {
+				return m.Label
+			}
+		}
+	}
+	return id
+}
+
+func appendNew(list []string, more ...string) []string {
+	for _, v := range more {
+		if !slices.Contains(list, v) {
+			list = append(list, v)
+		}
+	}
+	return list
+}
+
+// chatRank orders the tools of a chat: none, then read, then change.
+func chatRank(t ChatTools) int {
+	switch t {
+	case ChatToolsChange:
+		return 2
+	case ChatToolsRead:
+		return 1
+	}
+	return 0
 }
 
 // approvalEvent is the thin frame of an approval: the app, its workspace, the state, the version, and who decided.

@@ -86,6 +86,7 @@ type Service struct {
 	launches launchBook
 	applog   *AppLog
 	icons    *Icons // nil: a change of the look draws no icon
+	chats    *Chats // nil: an app has no chat
 	// hidden holds the secret values of each app that its log hides.
 	hiddenMu sync.Mutex
 	hidden   map[string]*redact.Set
@@ -160,6 +161,12 @@ func (s *Service) WithRecords(r *Records) *Service {
 // WithIcons wires the icon files of the apps. A change of the look then draws them.
 func (s *Service) WithIcons(i *Icons) *Service {
 	s.icons = i
+	return s
+}
+
+// WithChats wires the chats of the apps. A delete then deletes their threads.
+func (s *Service) WithChats(c *Chats) *Service {
+	s.chats = c
 	return s
 }
 
@@ -363,6 +370,11 @@ func (s *Service) Removed(ctx context.Context, artifactID string) {
 	}
 	if s.records != nil {
 		s.records.Forget(artifactID)
+	}
+	if s.chats != nil {
+		if err := s.chats.Forget(ctx, artifactID); err != nil {
+			s.log.WarnContext(ctx, "app chat remove", "artifact_id", artifactID, "err", err)
+		}
 	}
 	if err := os.RemoveAll(home.AppDir(artifactID)); err != nil {
 		s.log.WarnContext(ctx, "app folder remove", "artifact_id", artifactID, "err", err)

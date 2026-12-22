@@ -300,7 +300,8 @@ func (s *Service) insertAssistantRow(ctx context.Context, conv *Conversation, ru
 			return nil
 		}
 		inserted = true
-		if s.jr != nil && strings.TrimSpace(text) != "" {
+		// The journal holds no reply of an app thread.
+		if s.jr != nil && conv.OriginChannel != ChannelApp && strings.TrimSpace(text) != "" {
 			e := journal.Entry{
 				WorkspaceID: conv.Workspace, OwnerID: conv.journalOwner(), RunID: runID, ConversationID: conv.ID,
 				Place: s.outPlace(ctx, conv, viewer), AudienceID: viewer.ID, Ref: id, Text: text, At: now,

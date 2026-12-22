@@ -64,6 +64,9 @@ func (s *Server) BindAppRecords(r *apps.Records) { bind(&s.appRecords, r) }
 // BindAppApprovals swaps in the approvals of the apps, so that a person can allow or deny an app.
 func (s *Server) BindAppApprovals(a *apps.Approvals) { bind(&s.approvals, a) }
 
+// BindAppChats swaps in the chats of the apps.
+func (s *Server) BindAppChats(c *apps.Chats) { bind(&s.appChats, c) }
+
 // ServeAppBridge answers one call of the page bridge of a page of an app at the app address. It is not a route of /v1: the listener of the apps calls it, and p names the person who opens the page. So the body carries no content link, and a body that has one is refused. An ask needs that a person allowed the app to ask the AI. The other errors are the errors of the bridge of a page.
 func (s *Server) ServeAppBridge(w http.ResponseWriter, r *http.Request, p artifacts.AppPage) {
 	var body artifacts.BridgeCall
@@ -91,6 +94,9 @@ func (s *Server) ServeAppBridge(w http.ResponseWriter, r *http.Request, p artifa
 		}
 	}
 	b := s.artifacts.Bridge(s.operations(), s.artModel)
+	if s.appChats != nil {
+		b.WithChat(s.appChats)
+	}
 	var out any
 	var err error
 	if body.Hello != nil {

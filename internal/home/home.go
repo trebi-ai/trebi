@@ -178,6 +178,9 @@ func AppDir(id string) string { return filepath.Join(AppsDir(), id) }
 // AppDataDir holds the data of one app. It stays across versions.
 func AppDataDir(id string) string { return filepath.Join(AppDir(id), "data") }
 
+// AppChatDir is the empty working folder of the chat of one app.
+func AppChatDir(id string) string { return filepath.Join(AppDir(id), "chat") }
+
 // AppDesignDir holds the icon files of one look of an app.
 func AppDesignDir(id, hash string) string { return filepath.Join(AppDir(id), "design", hash) }
 
