@@ -45,6 +45,10 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	// The threads of an app chat are private to their viewers.
+	if q.Get("channel") == conversations.ChannelApp && rejectAnyRunToken(w, r, "list the chats of an app") {
+		return
+	}
 	wsID := s.workspaceID(r.Context(), q.Get("workspace"))
 	operatorID := q.Get("operator")
 	if operatorID != "" && !job.LooksLikeID(operatorID) {
@@ -260,6 +264,10 @@ func (s *Server) requireConversationCovered(w http.ResponseWriter, r *http.Reque
 	if a, ok := tools.ActorFrom(r.Context()); ok && a.RunID != "" && a.Kind != "assistant" {
 		if run, err := s.runs.Get(r.Context(), a.RunID); err == nil && run.ConversationID == c.ID {
 			return true
+		}
+		if c.OriginChannel == conversations.ChannelApp {
+			writeErr(w, http.StatusNotFound, "not_found", "conversation not found")
+			return false
 		}
 	}
 	return s.requireCovered(w, r, c.Workspace, c.AudienceID, "", "conversation")

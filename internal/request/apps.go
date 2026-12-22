@@ -284,6 +284,20 @@ func (a AppRef) OperationCall(op string, input json.RawMessage, confirm bool) HT
 	return HTTPRequest{Method: "POST", Path: a.path("/operations/"+url.PathEscape(op)+"/call", nil), Body: body}
 }
 
+// Chats builds GET /v1/apps/{id}/chats. An empty viewer lists the threads of each viewer.
+func (a AppRef) Chats(viewer string, limit int, cursor string) HTTPRequest {
+	q := map[string]string{"viewer": viewer, "cursor": cursor}
+	if limit > 0 {
+		q["limit"] = strconv.Itoa(limit)
+	}
+	return HTTPRequest{Method: "GET", Path: a.path("/chats", q)}
+}
+
+// ChatDelete builds DELETE /v1/apps/{id}/chats/{thread}.
+func (a AppRef) ChatDelete(thread string, confirm bool) HTTPRequest {
+	return HTTPRequest{Method: "DELETE", Path: a.path("/chats/"+url.PathEscape(thread), confirmQuery(confirm))}
+}
+
 // post builds a POST with no body.
 func (a AppRef) post(suffix string) HTTPRequest {
 	return HTTPRequest{Method: "POST", Path: a.path(suffix, nil)}

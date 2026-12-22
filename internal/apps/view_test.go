@@ -798,3 +798,19 @@ func TestViewRuntimeDeno(t *testing.T) {
 		t.Fatalf("runtime %q %v", view.Runtime, err)
 	}
 }
+
+func TestAppViewChat(t *testing.T) {
+	r := newChatRig(t, map[string]any{}, ChatOptions{DailyTokensMax: 1000})
+	thread := r.open(t, "")
+	r.open(t, "")
+	r.turn(t, "", thread, "hi")
+	v, err := r.apps.View(t.Context(), r.app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := v.Chat
+	if c == nil || len(c.Options) != 1 || c.Options[0].Harness != "claude" || c.Tools != ChatToolsNone || c.DailyTokens != 1000 ||
+		c.UsedToday == 0 || c.UsedToday != int64(r.used(t)) || c.Threads != 2 {
+		t.Fatalf("the chat of the view: %+v", c)
+	}
+}

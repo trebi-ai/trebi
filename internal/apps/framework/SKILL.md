@@ -156,3 +156,24 @@ When a tool or a service does a thing that a person cares about, write one JSON 
 ## 26. Logs
 
 Use `log` from `trebi-app`: `new JsonLog()` in Deno, `Log.get()` in Python. Call `log.debug`, `log.info`, `log.warn`, or `log.error` with an event name and the fields. Do not use `print` or `console.*`: the check refuses them. The runtime logs each request and each error that nothing catches, so do not log them again. In Deno, `AppServer` does this. In Python, the service calls `Log.get()` at start and adds `TraceMiddleware` with `add_middleware`. Log one line at each decision of the app and at each failure of an outside call. Name events `noun.verb`, for example `order.send`. Put ids, counts, and times in the fields. Never log record content, personal fields, or secrets. Use `debug` for detail that helps only while you look for a fault. Read the log with `trebi app logs <app> --level warn`, then `trebi app logs <app> --trace <id>`.
+
+## 27. Chat
+
+Add a chat when a person wants to ask about the records in plain words, not fill a form. `trebi app new <name> --chat` writes a records app with a chat. In `trebi.json`:
+
+```json
+"capabilities": {"chat": {
+  "options": [{"harness": "claude", "models": ["haiku"], "efforts": ["low"]}],
+  "instructions": "skill/CHAT.md",
+  "tools": "read"
+}}
+```
+
+Start with `tools: read`, a small model, and `low` effort. Use `change` only when the person wants the AI to change data: Trebi then asks the person for each change. Set `network: true` only on request.
+
+The AI chooses an operation by its title, description, and input schema. Give each route of the service clear ones through the route helper (rule 18).
+
+`t-chat` gives the AI the page actions of `t-app`. Add your own with `app.actions.define` only for a view that the kit does not have. A page action changes what the page shows. It never saves data.
+
+Write `skill/CHAT.md` in short and plain sentences: the subject of the app, the record types, what to answer, and what to refuse. Put `<t-chat>` in a `t-app` view, and set its property `data` to the record in view.
+

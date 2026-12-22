@@ -7,7 +7,7 @@ description: {{printf "%s app. Use when you add, list, or change the records of 
 
 {{if .Description}}{{.Description}}
 
-{{end}}The app keeps records. It has no code and no page of its own: `trebi.json` describes the records and the views, and Trebi makes the page from the views.
+{{end}}The app keeps records. It has no {{if .Chat}}service and no tool{{else}}code and no page of its own{{end}}: `trebi.json` describes the records and the views, and Trebi makes the page from the views.{{if .Chat}} The view Chat is in `web/chat.js`, and the instructions of its AI are in `skill/CHAT.md`.{{end}}
 
 ## Records
 

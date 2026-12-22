@@ -55,6 +55,7 @@ var frameworkRules = []struct {
 	{"activity", []string{`{"activity": "<text>"}`, "at most 200 characters"}},
 	{"logs", []string{"`new JsonLog()`", "`Log.get()`", "`print` or `console.*`", "do not log them again", "`TraceMiddleware`", "`noun.verb`",
 		"Never log record content", "`debug`", "--level warn", "--trace <id>"}},
+	{"chat", []string{"`t-chat`", "skill/CHAT.md", "tools: read", "app.actions.define", "network: true", "trebi app new <name> --chat"}},
 }
 
 // frameworkReferences is the reference file of each runtime, and the phrases that it must hold.

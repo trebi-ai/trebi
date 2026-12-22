@@ -38,6 +38,7 @@ type ScaffoldOpts struct {
 	Description string
 	Level       ScaffoldLevel // empty is ScaffoldRecords
 	Runtime     RuntimeKind   // empty is RuntimeDeno; a records app has none
+	Chat        bool          // adds a chat; only a records app
 }
 
 // scaffoldFile is one file of a new app: its path in the folder, and its text.
@@ -86,6 +87,9 @@ var scaffoldServiceFiles = map[RuntimeKind][]string{ //nolint:gochecknoglobals /
 	RuntimeDeno: {"api.json", "src/api.ts", "src/server.ts", "tests/api_test.ts", "web/deno.json", "web/src/main.ts"},
 	RuntimeUV:   {"api.json", packageDir + "/server.py", "tests/test_server.py"},
 }
+
+// scaffoldChatFiles are the templates of the chat of a records app.
+var scaffoldChatFiles = []string{"skill/CHAT.md", "web/chat.js"} //nolint:gochecknoglobals // static list, never mutated
 
 // NewScaffold makes the scaffold. tc makes the lock file and the built page of the new folder.
 func NewScaffold(tc Toolchains) *Scaffold { return &Scaffold{tc: tc} }
@@ -197,6 +201,9 @@ func (o ScaffoldOpts) Check() error {
 	case kind != RuntimeDeno && kind != RuntimeUV:
 		errs = append(errs, artifacts.FieldError{Field: "runtime", Message: "must be deno or uv"})
 	}
+	if o.Chat && o.level() != ScaffoldRecords {
+		errs = append(errs, artifacts.FieldError{Field: "chat", Message: "is for a records app; in an app with code, add the chat by hand"})
+	}
 	switch {
 	case !scaffoldNameRE.MatchString(o.Name):
 		errs = append(errs, artifacts.FieldError{Field: "name", Message: "must match " + scaffoldNameRE.String()})
@@ -257,6 +264,9 @@ func (o ScaffoldOpts) render() ([]scaffoldFile, error) {
 			}
 			rel := strings.TrimSuffix(strings.TrimPrefix(p, base+"/"), tmplSuffix)
 			if !o.Service() && slices.Contains(scaffoldServiceFiles[o.Runtime], rel) {
+				return nil
+			}
+			if !o.Chat && slices.Contains(scaffoldChatFiles, rel) {
 				return nil
 			}
 			raw, err := fs.ReadFile(scaffoldFS, p)

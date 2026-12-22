@@ -83,6 +83,7 @@ func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector
 					&cli.StringFlag{Name: "description", Usage: "the description of the app"},
 					&cli.StringFlag{Name: "level", Value: string(apps.ScaffoldRecords), Usage: "records (records and a page, no code), code (also a tool), or service (also a service with an API)"},
 					&cli.BoolFlag{Name: "service", Usage: "the short form of --level service"},
+					&cli.BoolFlag{Name: "chat", Usage: "add a chat about the records; only for the level records"},
 					&cli.StringFlag{Name: "runtime", Usage: "for code and service: deno (TypeScript, the default) or uv (Python, for the Python data libraries)"},
 					jsonFlag(),
 				},
@@ -315,6 +316,21 @@ func appCommand(run toolRunner, tools exactTools, browser func() (apps.Inspector
 					jsonFlag(),
 				},
 				Action: runAppActivity,
+			},
+			{
+				Name:      "chats",
+				ArgsUsage: "<app>",
+				Usage:     "list the chat threads of an app, newest first; a run cannot",
+				Flags: []cli.Flag{ws(), &cli.StringFlag{Name: "viewer", Usage: "only the threads of this login, or of owner"},
+					limitFlag(), &cli.StringFlag{Name: "cursor", Usage: "the cursor of the next page"}, jsonFlag()},
+				Action: runAppChats,
+				Commands: []*cli.Command{{
+					Name:      "delete",
+					ArgsUsage: "<app> <thread>",
+					Usage:     "delete one chat thread with its messages; a run cannot",
+					Flags:     []cli.Flag{ws(), &cli.BoolFlag{Name: "yes", Aliases: []string{"y"}, Usage: "confirm the delete"}},
+					Action:    runAppChatDelete,
+				}},
 			},
 		},
 	}
@@ -1039,7 +1055,7 @@ type appNewReply struct {
 // runAppNew is `trebi app new`. The command needs no daemon. It writes the files of a new app into a folder, and the runtime of an app with code makes its lock file there. With no --title, the title comes from the name. The command prints the files and the next steps. --json prints the files as JSON.
 func runAppNew(ctx context.Context, c *cli.Command, tools exactTools) error {
 	if c.Args().Len() != 1 {
-		return errors.New("usage: trebi app new <name> [--dir DIR] [--title TITLE] [--description TEXT] [--level records|code|service] [--service] [--runtime deno|uv] [--json]")
+		return errors.New("usage: trebi app new <name> [--dir DIR] [--title TITLE] [--description TEXT] [--level records|code|service] [--service] [--chat] [--runtime deno|uv] [--json]")
 	}
 	level := apps.ScaffoldLevel(c.String("level"))
 	if c.Bool("service") {
@@ -1049,7 +1065,7 @@ func runAppNew(ctx context.Context, c *cli.Command, tools exactTools) error {
 		level = apps.ScaffoldService
 	}
 	o := apps.ScaffoldOpts{Name: c.Args().First(), Description: c.String("description"), Level: level,
-		Runtime: apps.RuntimeKind(c.String("runtime"))}
+		Runtime: apps.RuntimeKind(c.String("runtime")), Chat: c.Bool("chat")}
 	if level != apps.ScaffoldRecords {
 		o.Runtime = cmp.Or(o.Runtime, apps.RuntimeDeno)
 	}
@@ -1974,6 +1990,51 @@ func runAppActivity(_ context.Context, c *cli.Command) error {
 		tbl.AppendRow(table.Row{it.At.Local().Format("2006-01-02 15:04"), strings.TrimPrefix(string(it.Kind), "app."), it.Actor, it.Text})
 	}
 	renderTable(tbl)
+	return nil
+}
+
+func runAppChats(_ context.Context, c *cli.Command) error {
+	a, err := appArg(c, "chats <app>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	type page struct {
+		Items []apps.Thread `json:"items"`
+		Next  string        `json:"next_cursor"`
+	}
+	return recordReply(c, client, a.Chats(c.String("viewer"), c.Int("limit"), c.String("cursor")), func(out page) {
+		w := outWriter(c)
+		tbl := newTable(w, []string{"Thread", "Viewer", "Title", "Updated", "Conversation"})
+		for _, t := range out.Items {
+			tbl.AppendRow(table.Row{t.ID, cmp.Or(t.ViewerName, t.Viewer), t.Title, t.UpdatedAt.Local().Format("2006-01-02 15:04"), t.ConversationID})
+		}
+		renderTable(tbl)
+		if out.Next != "" {
+			fmt.Fprintf(w, "next: --cursor %s\n", out.Next)
+		}
+	})
+}
+
+func runAppChatDelete(_ context.Context, c *cli.Command) error {
+	if c.Args().Len() != 2 {
+		return errors.New("usage: trebi app chats delete <app> <thread>")
+	}
+	a, err := appRef(c, "chats delete <app> <thread>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	if err := client.DoHTTP(a.ChatDelete(c.Args().Get(1), c.Bool("yes")), nil); err != nil {
+		return err
+	}
+	fmt.Fprintf(outWriter(c), "deleted %s\n", c.Args().Get(1))
 	return nil
 }
 

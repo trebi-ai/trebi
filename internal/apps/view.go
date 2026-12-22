@@ -106,6 +106,9 @@ type View struct {
 	Schedules []ScheduleView `json:"schedules,omitempty"`
 	// Render is the render check of the newest version that had one.
 	Render *RenderSummary `json:"render,omitempty"`
+
+	// Chat is set for an app with a chat.
+	Chat *ChatView `json:"chat,omitempty"`
 }
 
 // RenderSummary is the render check of one version, as a view carries it.
@@ -124,6 +127,17 @@ type RenderShotLink struct {
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
 	URL    string `json:"url"`
+}
+
+// ChatView is the chat of an app: what its description allows, the tokens of today, and the number of threads.
+type ChatView struct {
+	Options     []ChatOptionSpec `json:"options"`
+	Agent       string           `json:"agent,omitempty"`
+	Tools       ChatTools        `json:"tools"`
+	Network     bool             `json:"network"`
+	DailyTokens int              `json:"daily_tokens"`
+	UsedToday   int64            `json:"used_today"`
+	Threads     int              `json:"threads"`
 }
 
 // NetworkState is the state of the private network for the apps.
@@ -484,6 +498,11 @@ func (s *Service) view(ctx context.Context, a artifacts.Artifact, row App, set D
 	}
 	if s.records != nil && m.HasRecords() {
 		v.Records = s.records.view(ctx, row)
+	}
+	if spec := m.Capabilities.Chat; spec != nil && s.chats != nil {
+		if v.Chat, err = s.chats.view(ctx, a.ID, *spec); err != nil {
+			return View{}, err
+		}
 	}
 	if v.Schedules, err = s.scheduleViews(ctx, row); err != nil {
 		return View{}, err
