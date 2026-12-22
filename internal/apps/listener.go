@@ -2,6 +2,7 @@ package apps
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -81,6 +82,8 @@ type ListenerOptions struct {
 	Icons *Icons
 	// Records serves the records of the apps under _trebi/records. Nil answers 404 there.
 	Records *Records
+	// Files takes and serves the files of the apps under _trebi/files. Nil answers 404 there.
+	Files *Files
 	// Viewers says who makes each request. Nil knows no person: each network login is a guest.
 	Viewers *Viewers
 	// StartWait is the limit of one request that waits for a service that
@@ -117,6 +120,8 @@ type Listener struct {
 	// opens keeps one row of app.opened per viewer, app, and hour.
 	opens viewerOpens
 
+	uploads artifacts.Limiter
+
 	live sync.WaitGroup // the open live sockets
 }
 
@@ -150,7 +155,12 @@ const (
 	// that is for Trebi.
 	bridgePath = trebiFolder + "bridge"
 	// recordsRoute is the root of the records API of an app.
-	recordsRoute   = trebiFolder + "records"
+	recordsRoute = trebiFolder + "records"
+	// filesRoute is the root of the files of an app.
+	filesRoute = trebiFolder + "files"
+	// uploadsAMinute is the limit of the uploads of one viewer.
+	uploadsAMinute = 60
+	fileNameHeader = "X-Trebi-File-Name"
 	maxRecordsBody = records.MaxBody
 	// liveRoute is the socket of the live changes of the records.
 	liveRoute = trebiFolder + "live"
@@ -507,6 +517,8 @@ func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest 
 			l.serveLive(w, r, a, v)
 		case l.opts.Records != nil && (rest == recordsRoute || strings.HasPrefix(rest, recordsRoute+"/")):
 			l.serveRecords(w, r, a, rest, v)
+		case l.opts.Files != nil && (rest == filesRoute || strings.HasPrefix(rest, filesRoute+"/")):
+			l.serveFiles(w, r, a, strings.TrimPrefix(strings.TrimPrefix(rest, filesRoute), "/"), v)
 		default:
 			l.serveDesign(w, r, a, strings.TrimPrefix(rest, trebiFolder))
 		}
@@ -916,6 +928,65 @@ func (l *Listener) serveData(w http.ResponseWriter, r *http.Request, a App, rel 
 		h.Set("Content-Type", t)
 	}
 	http.ServeContent(w, r, path.Base(rel), fi.ModTime(), f)
+}
+
+// serveFiles takes an upload at _trebi/files, and serves a stored file under it. An upload has the rules of the bridge: a page of this address only, and a viewer who can write. The body is the file itself.
+func (l *Listener) serveFiles(w http.ResponseWriter, r *http.Request, a App, rest string, v Viewer) { //nolint:funlen,gocyclo // the checks of one route, in order
+	upload := rest == ""
+	switch {
+	case upload && r.Method != http.MethodPost:
+		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST")
+		return
+	case !upload && r.Method != http.MethodGet && r.Method != http.MethodHead:
+		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET or HEAD")
+		return
+	case upload && !l.sameOrigin(r, v.remote()):
+		l.refuse(w, r, refuseOrigin, originRefused)
+		return
+	}
+	if !l.named(w, v) {
+		return
+	}
+	q := r.URL.Query()
+	if !upload {
+		thumb, err := strconv.Atoi(cmp.Or(q.Get("thumb"), "0"))
+		if err != nil {
+			thumb = -1 // Open refuses it
+		}
+		f, ref, err := l.opts.Files.Open(r.Context(), a, rest, thumb)
+		if err != nil {
+			WriteFileError(w, err)
+			return
+		}
+		defer f.Close()
+		ServeFile(w, r, f, ref)
+		return
+	}
+	if v.ReadOnly {
+		l.writeError(w, http.StatusForbidden, "not_allowed", "you can only read the data of this app")
+		return
+	}
+	err := l.uploads.Allow(a.ArtifactID+"|"+v.ID(), uploadsAMinute, time.Minute)
+	var field records.Field
+	if err == nil {
+		field, err = l.opts.Files.field(a, q.Get("type"), q.Get("field"))
+	}
+	name, nameErr := url.PathUnescape(r.Header.Get(fileNameHeader))
+	if nameErr != nil {
+		name = ""
+	}
+	var ref FileRef
+	if err == nil {
+		ref, err = l.opts.Files.Put(r.Context(), a, PutFile{Type: q.Get("type"), Field: q.Get("field"), Name: name, By: v.Actor(),
+			Body: http.MaxBytesReader(w, r.Body, field.MaxBytes()), Length: r.ContentLength})
+	}
+	if err != nil {
+		WriteFileError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(ref) // the client went away
 }
 
 // serveBridge passes one call of the page bridge of a to the bridge. The

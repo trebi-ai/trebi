@@ -118,6 +118,8 @@ type Duration time.Duration
 type DataSpec struct {
 	Database string   `json:"database"`
 	Serve    []string `json:"serve,omitempty"`
+	// FilesMax is the most bytes of the uploaded files of the app. 0 is 2 GiB.
+	FilesMax int64 `json:"files_max,omitempty"`
 }
 
 // Access says who can reach an app.
@@ -643,6 +645,9 @@ func (m Manifest) checkData() []core.FieldError {
 	var errs []core.FieldError
 	if m.Data.Database != "" && !databaseRE.MatchString(m.Data.Database) {
 		errs = append(errs, core.FieldError{Field: "manifest.data.database", Message: fmt.Sprintf("%q must match %s", m.Data.Database, databaseRE)})
+	}
+	if m.Data.FilesMax < 0 {
+		errs = append(errs, core.FieldError{Field: "manifest.data.files_max", Message: "must be a number of bytes above 0"})
 	}
 	for i, dir := range m.Data.Serve {
 		field := fmt.Sprintf("manifest.data.serve[%d]", i)

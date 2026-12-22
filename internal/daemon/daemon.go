@@ -199,6 +199,7 @@ type ControlPlane struct {
 	AppNotifier *apps.Notifier
 	// AppRecords are the records of the apps. The listener of the app address serves them.
 	AppRecords *apps.Records
+	AppFiles   *apps.Files
 	// AppTokens holds the tokens that let a service open the bridge of its artifact.
 	AppTokens *apps.Tokens
 	// AppApprovals asks a person before the first start of a service and before an app opens on the private network. It is the gate of AppSupervisor.
@@ -453,6 +454,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 	appDBs := records.NewPool()
 	appRecords := apps.NewRecords(appsSvc, appDBs)
 	appsSvc.WithRecords(appRecords).WithPoints(apps.NewPoints(appsSvc, appDBs, appSup))
+	appFiles := apps.NewFiles(appsSvc, appDBs)
 	artSvc.WithAppRecords(appRecords)
 	// The gate of a save: the supervisor probes the health step. With no config, the checker uses its default limit.
 	checkTimeout := time.Duration(0)
@@ -505,6 +507,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		Apps:           appsSvc,
 		AppSupervisor:  appSup,
 		AppRecords:     appRecords,
+		AppFiles:       appFiles,
 		AppTokens:      appTokens,
 		Shares:         shares,
 		SharePasswords: sharePws,
@@ -1407,6 +1410,9 @@ func (c *ControlPlane) busPrune(ctx context.Context) {
 				c.log.Warn("upload prune", "error", err)
 			} else if n > 0 {
 				c.log.Info("uploads pruned", "rows", n)
+			}
+			if c.AppFiles != nil {
+				c.AppFiles.SweepAll(ctx, time.Now().UTC())
 			}
 			if _, err := c.Store.PruneIdempotent(ctx, 24*time.Hour); err != nil {
 				c.log.Warn("idempotency prune", "error", err)

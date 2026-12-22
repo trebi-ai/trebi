@@ -59,8 +59,8 @@ type previewStore struct {
 
 const (
 	previewID = "preview"
-	// sampleFile is the file of each file and image field of a sample record.
-	sampleFile = "files/sample.png"
+	// sampleFiles is the folder of the files of the sample records.
+	sampleFiles = filesFolder + "/sample/"
 	// sampleCount is the number of sample records of each type, when no choice has more options.
 	sampleCount = 12
 )
@@ -103,12 +103,13 @@ func (p *preview) app(w http.ResponseWriter, r *http.Request) {
 		p.trebi(w, r, rest)
 	case p.o.ServicePort > 0 && m.Service != nil && slices.ContainsFunc(m.Service.Routes, func(route string) bool { return strings.HasPrefix("/"+rest, route) }):
 		p.proxy(w, r)
-	case rest == sampleFile: // the check made the record that names it
-		w.Header().Set("Content-Type", "image/png")
-		_, _ = w.Write(blankPNG()) // the browser went away
+	case strings.HasPrefix(rest, sampleFiles): // the check made the record that names it
+		blankImage(w)
 	// A new app has no data.
 	case p.a.ArtifactID != "" && slices.ContainsFunc(m.Data.Serve, func(dir string) bool { return strings.HasPrefix(rest, dir) }):
 		p.base.serveData(w, r, p.a, rest)
+	case strings.HasPrefix(rest, filesFolder+"/"): // the file of a copied record
+		blankImage(w)
 	default:
 		p.page(w, r, rest)
 	}
@@ -117,6 +118,8 @@ func (p *preview) app(w http.ResponseWriter, r *http.Request) {
 // trebi serves the routes of Trebi under _trebi/.
 func (p *preview) trebi(w http.ResponseWriter, r *http.Request, rest string) {
 	switch {
+	case strings.HasPrefix(rest, filesRoute+"/"): // the check reads no file of the app
+		blankImage(w)
 	case rest == bridgePath:
 		p.bridge(w, r)
 	case rest == core.ChatStreamPath:
@@ -309,6 +312,9 @@ func addSamples(ctx context.Context, db, name string, spec records.Spec) error {
 	samples := sampleRecords(spec, sampleCount)
 	pool := records.NewPool()
 	defer pool.CloseAll()
+	if err := addSampleFiles(ctx, pool, db, spec); err != nil {
+		return err
+	}
 	store, target := records.NewStore(pool), records.Target{Path: db, Spec: spec}
 	done := map[string]bool{}
 	var add func(typ records.Type) error
@@ -348,6 +354,32 @@ func addSamples(ctx context.Context, db, name string, spec records.Spec) error {
 	return nil
 }
 
+// addSampleFiles enters the file of each file and image field as sent, because the store takes no other path.
+func addSampleFiles(ctx context.Context, pool *records.Pool, db string, spec records.Spec) error {
+	h, err := pool.Open(ctx, db)
+	if err != nil {
+		return err
+	}
+	if _, err := h.ExecContext(ctx, records.FilesSchema); err != nil {
+		return err
+	}
+	for _, t := range spec.Types() {
+		for _, f := range t.Fields {
+			if f.Type != records.FieldImage && f.Type != records.FieldFile {
+				continue
+			}
+			if _, err := h.ExecContext(ctx, `INSERT OR IGNORE INTO _trebi_files (path,type,field,mime,size,sha256,"by",created_at) VALUES (?,?,?,'image/png',0,'','','')`,
+				samplePath(t.Name, f.Name), t.Name, f.Name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// samplePath is the file of one file or image field of the sample records.
+func samplePath(typ, field string) string { return sampleFiles + typ + "." + field + ".png" }
+
 func sampleID(typ string, i int) string { return typ + "-" + strconv.Itoa(i+1) }
 
 // sampleRecords gives at least n records of each type: long texts, large amounts, and each choice, so that a fault of the layout shows.
@@ -361,7 +393,11 @@ func sampleRecords(spec records.Spec, n int) map[string][]map[string]any {
 		for i := range count {
 			rec := map[string]any{}
 			for _, f := range t.Fields {
-				if v := sampleValue(f, i); v != nil {
+				v := sampleValue(f, i)
+				if f.Type == records.FieldImage || f.Type == records.FieldFile {
+					v = samplePath(t.Name, f.Name)
+				}
+				if v != nil {
 					rec[f.Name] = v
 				}
 			}
@@ -383,7 +419,7 @@ func sampleValue(f records.Field, i int) any {
 	}
 	// These types have one value for all records.
 	fixed := map[records.FieldType]any{records.FieldMoney: 12345678, records.FieldDuration: "90h",
-		records.FieldImage: sampleFile, records.FieldFile: sampleFile, records.FieldRepeat: "FREQ=MONTHLY;INTERVAL=6"}
+		records.FieldRepeat: "FREQ=MONTHLY;INTERVAL=6"}
 	switch f.Type {
 	case records.FieldText:
 		return short(fmt.Sprintf("%d %s", i+1, long))
@@ -422,6 +458,12 @@ func sampleNumber(f records.Field) float64 {
 		v = max(v, *f.Min)
 	}
 	return v
+}
+
+// blankImage answers with one clear pixel.
+func blankImage(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "image/png")
+	_, _ = w.Write(blankPNG()) // the browser went away
 }
 
 // blankPNG is an image of one clear pixel.

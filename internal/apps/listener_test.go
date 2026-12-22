@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/jpeg"
 	"io"
 	"log/slog"
 	"net"
@@ -2126,4 +2127,83 @@ func viewsListener(t *testing.T, lib *elements.Library, title, entry string) *Li
 	l := NewListener(s.apps, s.art, ListenerOptions{Elements: lib, Approvals: openApprovals{}})
 	l.addr = config.DefaultAppsListen
 	return l
+}
+
+func TestServeFiles(t *testing.T) {
+	l, _ := filesListener(t)
+	const route = "/apps/car/_trebi/files"
+	send := func(method, target, site string, body []byte, set ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, bytes.NewReader(body))
+		req.Host = config.DefaultAppsListen
+		req.Header.Set("Sec-Fetch-Site", site)
+		for i := 0; i+1 < len(set); i += 2 {
+			req.Header.Set(set[i], set[i+1])
+		}
+		w := httptest.NewRecorder()
+		l.ServeHTTP(w, req)
+		return w
+	}
+	photo := testJPEG(t, 400, 300)
+	if w := send(http.MethodPost, route+"?type=service&field=photo", "cross-site", photo); w.Code != http.StatusForbidden {
+		t.Fatal(w.Code, w.Body)
+	}
+	w := send(http.MethodPost, route+"?type=service&field=photo", "same-origin", photo, fileNameHeader, "my%20car.jpg")
+	var ref FileRef
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &ref) != nil || ref.Name != "my car.jpg" || ref.By != ownerActor {
+		t.Fatal(w.Code, w.Body)
+	}
+	w = send(http.MethodGet, route+"/"+ref.Path, "same-origin", nil, "Range", "bytes=0-1")
+	if w.Code != http.StatusPartialContent || w.Body.String() != "\xff\xd8" || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		!strings.Contains(w.Header().Get("Cache-Control"), "immutable") || w.Header().Get("Content-Disposition") != "" {
+		t.Fatal(w.Code, w.Header())
+	}
+	w = send(http.MethodGet, route+"/"+ref.Path+"?thumb=256", "", nil)
+	if cfg, err := jpeg.DecodeConfig(w.Body); err != nil || cfg.Height != 256 {
+		t.Fatal(cfg, err)
+	}
+	w = send(http.MethodPost, route+"?type=service&field=sheet", "same-origin", []byte("a,b\n"), fileNameHeader, "cost.csv")
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &ref) != nil {
+		t.Fatal(w.Code, w.Body)
+	}
+	w = send(http.MethodGet, route+"/"+ref.Path, "", nil)
+	if got := w.Header().Get("Content-Disposition"); got != "attachment; filename=cost.csv" {
+		t.Fatal(got)
+	}
+	for _, c := range []struct {
+		method, target string
+		status         int
+		code           string
+	}{
+		{http.MethodPost, route + "?type=service&field=none", 422, "invalid"},
+		{http.MethodPost, route + "?type=service&field=receipt", 415, "unsupported_media_type"},
+		{http.MethodGet, route + "/files/service/none.jpg", 404, "not_found"},
+		{http.MethodGet, route + "/app.db", 404, "not_found"},
+	} {
+		if w := send(c.method, c.target, "same-origin", []byte("x")); w.Code != c.status || !strings.Contains(w.Body.String(), `"code":"`+c.code+`"`) {
+			t.Error(c.target, w.Code, w.Body)
+		}
+	}
+	// Four uploads went above; the 61st of a minute waits.
+	for i := 4; i < uploadsAMinute; i++ {
+		send(http.MethodPost, route+"?type=service&field=none", "same-origin", nil)
+	}
+	if w := send(http.MethodPost, route+"?type=service&field=sheet", "same-origin", []byte("a")); w.Code != http.StatusTooManyRequests {
+		t.Fatal(w.Code, w.Body)
+	}
+}
+
+// filesListener serves the app of filesRecords, with its tables.
+func filesListener(t *testing.T) (*Listener, string) {
+	t.Helper()
+	r := newApprovalRig(t, false, nil)
+	rec := r.withRecords(t)
+	files := noteFiles(t, false)
+	files["trebi.json"] = `{"schema":"trebi-app/1","kind":"app","title":"Car","views":[{"name":"All","type":"list","record":"service"}],` + filesRecords + `}`
+	v, err := saveAs(r.appServices, "ws1", "car", map[string]string{"trebi.json": files["trebi.json"]}, userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := NewListener(r.apps, r.art, ListenerOptions{Records: rec, Files: NewFiles(r.apps, rec.pool), Approvals: openApprovals{}})
+	l.addr = config.DefaultAppsListen
+	return l, v.ArtifactID
 }

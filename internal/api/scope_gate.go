@@ -101,6 +101,7 @@ func newScopeGate(mux *http.ServeMux) *scopeGate {
 		"POST /v1/apps/{id}/tools/{tool}/end":     true,
 		// The record handlers let a run write only in an app that its agent uses.
 		"POST /v1/apps/{id}/records/{type}":                                                           true,
+		"POST /v1/apps/{id}/files":                                                                    true,
 		"PATCH /v1/apps/{id}/records/{type}/{rid}":                                                    true,
 		"DELETE /v1/apps/{id}/records/{type}/{rid}":                                                   true,
 		"POST /v1/artifacts/{id}/datasets/{name}/rows":                                                true,

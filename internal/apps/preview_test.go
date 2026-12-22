@@ -86,6 +86,25 @@ func TestCheckDataSamplesAndCopies(t *testing.T) {
 		}
 	}
 
+	// The store takes a path of a file only after an upload, so the samples enter theirs.
+	photos := mustManifest(t, `{"schema":"trebi-app/1","kind":"app","title":"Car","entry":"index.html","records":{`+
+		`"car":{"fields":{"photo":{"type":"image","required":true},"sheet":{"type":"file"}}}}}`)
+	pdb, err := checkData(ctx, "", "car", photos, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ph, pdone := previewRecords("car", pdb, photos)
+	defer pdone()
+	pbase := previewServer(t, "car", carManifest, nil, PreviewOptions{Records: ph})
+	if code, body := previewGet(t, pbase, "/apps/car/_trebi/records/car", ""); code != 200 || strings.Count(body, `"id":"car-`) != sampleCount {
+		t.Fatalf("the sample records with files: %d %.300s", code, body)
+	}
+	for _, p := range []string{"files/sample/car.photo.png", "files/car/1.jpg", "_trebi/files/files/car/1.jpg"} {
+		if code, _ := previewGet(t, pbase, "/apps/car/"+p, ""); code != 200 {
+			t.Errorf("%s: %d", p, code)
+		}
+	}
+
 	// An app with records gets a copy, and its data does not change.
 	live := m.recordsPath("art1")
 	if err := os.MkdirAll(home.AppDataDir("art1"), 0o700); err != nil {

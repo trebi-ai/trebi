@@ -70,6 +70,8 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 	mux.HandleFunc("PUT /v1/apps/{id}/agents", s.handleAppAgentsSet)
 	mux.HandleFunc("POST /v1/apps/{id}/schedules/{name}/run", s.handleAppScheduleRun)
 	mux.HandleFunc("POST /v1/apps/{id}/notify", s.handleAppNotify)
+	mux.HandleFunc("POST /v1/apps/{id}/files", s.handleAppFilePut)
+	mux.HandleFunc("GET /v1/apps/{id}/files/{path...}", s.handleAppFileGet)
 	mux.HandleFunc("GET /v1/apps/{id}/records", s.handleAppRecordTypes)
 	mux.HandleFunc("GET /v1/apps/{id}/records/{type}", s.handleAppRecordList)
 	mux.HandleFunc("POST /v1/apps/{id}/records/{type}", s.handleAppRecordAdd)
@@ -84,6 +86,9 @@ func (s *Server) routeApps(mux *http.ServeMux) { //nolint:dupl // a route table,
 
 // BindAppRecords swaps in the records of the apps.
 func (s *Server) BindAppRecords(r *apps.Records) { bind(&s.appRecords, r) }
+
+// BindAppFiles swaps in the files of the apps.
+func (s *Server) BindAppFiles(f *apps.Files) { bind(&s.appFiles, f) }
 
 // BindAppApprovals swaps in the approvals of the apps, so that a person can allow or deny an app.
 func (s *Server) BindAppApprovals(a *apps.Approvals) { bind(&s.approvals, a) }
@@ -1132,4 +1137,90 @@ func (s *Server) askAllowed(ctx context.Context, artifactID string) error {
 		return apps.ErrNeedsApproval
 	}
 	return s.approvals.Check(ctx, artifactID, apps.Needs{Ask: true})
+}
+
+const (
+	filesLocalOnly = "the files of an app are for this machine only"
+	// maxFileBody is the hard limit of an upload. The field of the file has its own.
+	maxFileBody = 100 << 20
+	// maxInlineFile is the most bytes of a file that a tool call returns.
+	maxInlineFile = 1 << 20
+)
+
+// filesFor resolves the app and the actor of a file route: a caller on this machine, and a run only in an app that its agent uses.
+func (s *Server) filesFor(w http.ResponseWriter, r *http.Request) (apps.App, string, bool) {
+	var a apps.App
+	if !localCaller(r) {
+		writeForbidden(w, filesLocalOnly)
+		return a, "", false
+	}
+	if s.appFiles == nil {
+		writeErr(w, http.StatusServiceUnavailable, "unavailable", "the files of the apps of this machine are not available now")
+		return a, "", false
+	}
+	art, ok := s.appFor(w, r)
+	if !ok {
+		return a, "", false
+	}
+	a, err := s.apps.Get(r.Context(), art.ID)
+	var actor string
+	if err == nil {
+		actor, err = s.appFiles.Actor(r.Context(), a, appCaller(r))
+	}
+	if err != nil {
+		writeAppErr(w, err)
+		return a, "", false
+	}
+	return a, actor, true
+}
+
+func (s *Server) handleAppFilePut(w http.ResponseWriter, r *http.Request) {
+	a, actor, ok := s.filesFor(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	ref, err := s.appFiles.Put(r.Context(), a, apps.PutFile{Type: q.Get("type"), Field: q.Get("field"), Name: q.Get("name"), By: actor,
+		Body: http.MaxBytesReader(w, r.Body, maxFileBody), Length: r.ContentLength})
+	if err != nil {
+		apps.WriteFileError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, ref)
+}
+
+// handleAppFileGet serves a file. With inline=1, it answers with the reference and the bytes in one object, for a tool call.
+func (s *Server) handleAppFileGet(w http.ResponseWriter, r *http.Request) {
+	a, _, ok := s.filesFor(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	thumb, err := strconv.Atoi(cmp.Or(q.Get("thumb"), "0"))
+	if err != nil {
+		thumb = -1 // Open refuses it
+	}
+	f, ref, err := s.appFiles.Open(r.Context(), a, r.PathValue("path"), thumb)
+	if err != nil {
+		apps.WriteFileError(w, err)
+		return
+	}
+	defer f.Close()
+	if q.Get("inline") != "1" {
+		apps.ServeFile(w, r, f, ref)
+		return
+	}
+	if ref.Size > maxInlineFile {
+		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", "the file is larger than 1 MiB; use trebi app file get")
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxInlineFile))
+	if err != nil {
+		writeAppErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		apps.FileRef
+		ContentBase64 []byte `json:"content_base64"`
+	}{ref, data})
 }

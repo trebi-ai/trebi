@@ -64,6 +64,9 @@ type Field struct {
 	Max, Min *float64
 	Decimals *int
 	MaxRunes int
+	// MaxMB is the `max_mb` of an image or a file, and Accept the kinds of a file.
+	MaxMB  int
+	Accept []string
 }
 
 // Type is one record type. Title is empty when the id names a record.
@@ -114,6 +117,8 @@ type fieldJSON struct {
 	Min      *float64        `json:"min,omitempty"`
 	Max      *float64        `json:"max,omitempty"`
 	Decimals *int            `json:"decimals,omitempty"`
+	MaxMB    *int            `json:"max_mb,omitempty"`
+	Accept   []string        `json:"accept,omitempty"`
 }
 
 // object is a JSON object with the order of its keys.
@@ -132,6 +137,7 @@ const (
 	maxOptions, maxOptionRunes = 200, 100
 	maxTags, maxTagRunes       = 50, 64
 	maxSortKeys                = 3
+	maxFileMB                  = 100
 	onRemoveBlock              = "block"
 	onRemoveClear              = "clear"
 	defaultSort                = "-created_at"
@@ -153,10 +159,11 @@ var (
 	typeOptions    = map[FieldType][]string{                                                                    //nolint:gochecknoglobals // read-only: keys of one field type
 		FieldText: {"max"}, FieldLongText: {"max"}, FieldNumber: {"unit", "min", "max", "decimals"}, FieldMoney: {"currency"},
 		FieldDate: nil, FieldDatetime: nil, FieldDuration: nil, FieldChoice: {"options"}, FieldYesNo: nil,
-		FieldLink: {"to", "on_remove"}, FieldImage: nil, FieldFile: nil, FieldTags: {"options"}, FieldRepeat: nil,
+		FieldLink: {"to", "on_remove"}, FieldImage: {"max_mb"}, FieldFile: {"max_mb", "accept"}, FieldTags: {"options"}, FieldRepeat: nil,
 	}
-	imageExts = []string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".avif"} //nolint:gochecknoglobals // read-only: image extensions
-	weekdays  = []string{"MO", "TU", "WE", "TH", "FR", "SA", "SU"}                   //nolint:gochecknoglobals // read-only: RFC 5545 days, Monday first
+	imageExts = []string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".avif"}     //nolint:gochecknoglobals // read-only: image extensions
+	fileKinds = []string{"image", "pdf", "text", "csv", "json", "zip", "audio", "video"} //nolint:gochecknoglobals // read-only: kinds of `accept`
+	weekdays  = []string{"MO", "TU", "WE", "TH", "FR", "SA", "SU"}                       //nolint:gochecknoglobals // read-only: RFC 5545 days, Monday first
 )
 
 // ParseSpec decodes and checks a records block. It gives one FieldError for each fault.
@@ -309,7 +316,10 @@ func (t Type) Field(name string) (Field, bool) {
 // MarshalJSON writes a field as the block has it.
 func (f Field) MarshalJSON() ([]byte, error) {
 	w := fieldJSON{Type: f.Type, Label: f.Label, Help: f.Help, Required: f.Required, Default: f.Default, Index: f.Index, Was: f.Was,
-		Unit: f.Unit, Currency: f.Currency, Options: f.Options, To: f.To, OnRemove: f.OnRemove, Min: f.Min, Max: f.Max, Decimals: f.Decimals}
+		Unit: f.Unit, Currency: f.Currency, Options: f.Options, To: f.To, OnRemove: f.OnRemove, Min: f.Min, Max: f.Max, Decimals: f.Decimals, Accept: f.Accept}
+	if f.MaxMB > 0 {
+		w.MaxMB = &f.MaxMB
+	}
 	if f.MaxRunes > 0 {
 		n := float64(f.MaxRunes)
 		w.Max = &n
@@ -540,6 +550,28 @@ func (f Field) tags(v any) (any, error) {
 
 func (f Field) notAnOption(s string) error {
 	return fmt.Errorf("%q is not one of: %s", s, strings.Join(f.Options, ", "))
+}
+
+// MaxBytes is the most bytes of an upload to an image or a file field.
+func (f Field) MaxBytes() int64 {
+	switch {
+	case f.MaxMB > 0:
+		return int64(f.MaxMB) << 20
+	case f.Type == FieldImage:
+		return 15 << 20
+	}
+	return 25 << 20
+}
+
+// Accepts gives the kinds of file that an image or a file field takes.
+func (f Field) Accepts() []string {
+	switch {
+	case f.Type == FieldImage:
+		return []string{"image"}
+	case len(f.Accept) > 0:
+		return f.Accept
+	}
+	return []string{"image", "pdf"}
 }
 
 // filePath checks a path under files/ of the data folder.
@@ -897,6 +929,18 @@ func (f *faults) checkOptions(at string, w fieldJSON, out *Field) { //nolint:goc
 		if unit, err := currency.ParseISO(w.Currency); err != nil || unit.String() != w.Currency {
 			f.add(at+".currency", "must be a currency code, such as BRL")
 		}
+	case FieldImage, FieldFile:
+		if w.MaxMB != nil {
+			if *w.MaxMB < 1 || *w.MaxMB > maxFileMB {
+				f.add(at+".max_mb", fmt.Sprintf("must be a whole number from 1 to %d", maxFileMB))
+			} else {
+				out.MaxMB = *w.MaxMB
+			}
+		}
+		if w.Accept != nil && (len(w.Accept) == 0 || slices.ContainsFunc(w.Accept, func(k string) bool { return !slices.Contains(fileKinds, k) })) {
+			f.add(at+".accept", "must list one or more of: "+strings.Join(fileKinds, ", "))
+		}
+		out.Accept = w.Accept
 	case FieldChoice:
 		if len(w.Options) == 0 {
 			f.add(at+".options", "is required")

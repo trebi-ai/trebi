@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,8 +47,9 @@ type Point struct {
 	At      time.Time   `json:"at"`
 }
 
-// appDB closes the daemon connections to a database while swap replaces its file. *records.Pool implements it.
+// appDB is the database of an app. Replace closes the daemon connections while swap replaces its file. *records.Pool implements it.
 type appDB interface {
+	Open(ctx context.Context, path string) (*sql.DB, error)
 	Replace(path string, swap func() error) error
 }
 

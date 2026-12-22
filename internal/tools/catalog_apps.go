@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -71,9 +73,40 @@ func appActions() map[string]Action {
 		"chats":        appChatsAction(),
 		"chat_delete":  appChatDeleteAction(),
 	}
+	actions["file_put"] = act("POST /v1/apps/{id}/files", Input{"app": "car-care", "workspace": "ws1", "type": "service", "field": "receipt", "path": "./receipt.jpg"}, appFilePut)
+	actions["file_get"] = act("GET /v1/apps/{id}/files/{path...}", Input{"app": "car-care", "workspace": "ws1", "path": "files/service/01abc.jpg", "thumb": float64(256)}, appFileGet)
 	maps.Copy(actions, recordActions())
 	maps.Copy(actions, operationActions())
 	return actions
+}
+
+// FileRequest reads the file of app file_put from the local disk, and gives the request that sends it. Only a caller on the machine of the file may use it.
+func FileRequest(in Input) (request.HTTPRequest, error) {
+	if _, err := appFilePut(in); err != nil {
+		return request.HTTPRequest{}, err
+	}
+	p, _ := in.reqStr("path") // appFilePut checked it
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	a, _ := in.appRef() // appFilePut checked the fields
+	typ, _ := in.reqStr("type")
+	field, _ := in.reqStr("field")
+	return a.FilePut(typ, field, filepath.Base(p), data), nil
+}
+
+func appFileGet(in Input) (request.HTTPRequest, error) {
+	a, err := in.appRef()
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	p, err := in.reqStr("path")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	thumb, _, err := in.num("thumb")
+	return a.FileGet(p, thumb, true), err
 }
 
 // recordActions are the actions of the app tool on the records of an app.
@@ -683,4 +716,21 @@ func appDataAction() Action {
 	}), false)
 	e.Transform = fileGetTransform
 	return e
+}
+
+// appFilePut builds the request with no bytes: FileRequest reads the file on the machine of the caller.
+func appFilePut(in Input) (request.HTTPRequest, error) {
+	a, err := in.appRef()
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	if _, err := in.reqStr("path"); err != nil {
+		return request.HTTPRequest{}, err
+	}
+	typ, err := in.reqStr("type")
+	if err != nil {
+		return request.HTTPRequest{}, err
+	}
+	field, err := in.reqStr("field")
+	return a.FilePut(typ, field, "", nil), err
 }
