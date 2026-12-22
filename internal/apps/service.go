@@ -337,6 +337,15 @@ func (s *Service) Activate(ctx context.Context, st artifacts.AppStage, a artifac
 		s.records.activate(ctx, a.ID)
 	}
 	s.reload(ctx, a.ID, installErr)
+	if s.icons != nil {
+		app, err := s.Get(ctx, a.ID)
+		if err == nil {
+			_, err = s.warmDesign(ctx, app)
+		}
+		if err != nil {
+			s.log.WarnContext(ctx, "app icon draw", "artifact_id", a.ID, "err", err)
+		}
+	}
 }
 
 // Drop removes the staging folder of a save that made no version.

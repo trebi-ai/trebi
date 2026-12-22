@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,9 +26,12 @@ import (
 
 	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi-artifacts/elements"
+	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 
 	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
+	"github.com/trebi-ai/trebi/internal/chart"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
 )
@@ -67,6 +72,8 @@ type ListenerOptions struct {
 	// Approvals lets an app open on the private network only after a person
 	// allows it. Nil answers no app there.
 	Approvals approvals
+	// Icons draws the icon files of an app. Nil answers 404 for the PNG files.
+	Icons *Icons
 	// Records serves the records of the apps under _trebi/records. Nil answers 404 there.
 	Records *Records
 	// StartWait is the limit of one request that waits for a service that
@@ -132,6 +139,12 @@ const (
 	// recordsRoute is the root of the records API of an app.
 	recordsRoute   = trebiFolder + "records"
 	maxRecordsBody = 256 << 10
+
+	// webManifestFile and designCSSFile are the files of the look that are not icons.
+	webManifestFile = "manifest.webmanifest"
+	designCSSFile   = "design.css"
+	// maxDesignPage is the largest HTML page that gets the tags of the look.
+	maxDesignPage = 2 << 20
 
 	// ownerActor is the actor of the activity of a viewer on this machine: the owner.
 	ownerActor = "owner"
@@ -447,7 +460,7 @@ func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest 
 		case l.opts.Records != nil && (rest == recordsRoute || strings.HasPrefix(rest, recordsRoute+"/")):
 			l.serveRecords(w, r, a, rest, fromNetwork)
 		default:
-			l.notFound(w)
+			l.serveDesign(w, r, a, strings.TrimPrefix(rest, trebiFolder))
 		}
 		return
 	}
@@ -484,6 +497,169 @@ func (l *Listener) serveLibrary(w http.ResponseWriter, r *http.Request, rest str
 		w.Header().Del("ETag")
 		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
 	}
+}
+
+// serveDesign serves one file of the look of a. Each other name is 404. The
+// ETag holds the title, because the hash of the look does not.
+func (l *Listener) serveDesign(w http.ResponseWriter, r *http.Request, a App, file string) {
+	var ctype string
+	switch file {
+	case string(IconSVG):
+		ctype = "image/svg+xml"
+	case string(Icon32), string(IconApple), string(Icon192), string(Icon512), string(IconMaskable):
+		ctype = "image/png"
+	case webManifestFile:
+		ctype = "application/manifest+json"
+	case designCSSFile:
+		ctype = "text/css; charset=utf-8"
+	default:
+		l.notFound(w)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET or HEAD")
+		return
+	}
+	d, g, err := l.apps.Design(r.Context(), a)
+	if err != nil {
+		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	h := w.Header()
+	var body []byte
+	switch file {
+	case string(IconSVG):
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+		body = []byte(d.IconSVG)
+	case webManifestFile:
+		body = DefaultDesignKit().WebManifest(d, a.Manifest.Title, appBase(a.Name))
+	case designCSSFile:
+		body = DefaultDesignKit().CSS(d)
+	default:
+		if l.opts.Icons == nil {
+			l.notFound(w)
+			return
+		}
+		body, err = l.opts.Icons.File(r.Context(), a.ArtifactID, d, g, IconFile(file))
+		if errors.Is(err, chart.ErrUnavailable) {
+			l.log.WarnContext(r.Context(), "app icon draw", "artifact_id", a.ArtifactID, "file", file, "err", err)
+			l.notFound(w)
+			return
+		}
+		if err != nil {
+			l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+	}
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("ETag", designTag(d.Hash, a.Manifest.Title))
+	h.Set("Content-Type", ctype)
+	http.ServeContent(w, r, file, time.Time{}, bytes.NewReader(body))
+}
+
+// designPage adds the tags of the look of a to the HTML page content with the
+// hash sum, and gives its ETag. A page over maxDesignPage stays as it is.
+func (l *Listener) designPage(ctx context.Context, a App, content io.ReadSeeker, sum, up string) (io.ReadSeeker, string, error) {
+	page, err := io.ReadAll(io.LimitReader(content, maxDesignPage+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if len(page) > maxDesignPage {
+		_, err = content.Seek(0, io.SeekStart)
+		return content, `"` + sum + `"`, err
+	}
+	d, _, err := l.apps.Design(ctx, a)
+	if err != nil {
+		return nil, "", err
+	}
+	return bytes.NewReader(injectDesignHead(page, d, up)), designTag(sum, d.Hash), nil
+}
+
+// designTag is the ETag of an answer that is made from these two values.
+func designTag(a, b string) string {
+	sum := sha256.Sum256([]byte(a + "\x00" + b))
+	return `"` + hex.EncodeToString(sum[:]) + `"`
+}
+
+// pageHead is where the tags of a look go in an HTML page.
+type pageHead struct {
+	at    int             // after the <head> start tag, or else after the doctype and the <html> tag
+	theme int             // where data-theme goes in the <html> tag, or -1
+	own   map[string]bool // the rel values of the links of the page
+}
+
+func scanHead(page []byte) pageHead {
+	z := html.NewTokenizer(bytes.NewReader(page))
+	p := pageHead{theme: -1, own: map[string]bool{}}
+	pos, start, head := 0, 0, -1
+	for tt := z.Next(); tt != html.ErrorToken; tt = z.Next() {
+		from := pos
+		pos += len(z.Raw())
+		if tt == html.DoctypeToken {
+			start = pos
+		}
+		if tt != html.StartTagToken && tt != html.SelfClosingTagToken {
+			continue
+		}
+		t := z.Token()
+		attr := func(key string) (string, bool) {
+			i := slices.IndexFunc(t.Attr, func(a html.Attribute) bool { return a.Key == key })
+			if i < 0 {
+				return "", false
+			}
+			return t.Attr[i].Val, true
+		}
+		switch t.DataAtom {
+		case atom.Html:
+			start = pos
+			if _, ok := attr("data-theme"); !ok {
+				p.theme = from + len("<html")
+			}
+		case atom.Head:
+			if head < 0 {
+				head = pos
+			}
+		case atom.Link:
+			rel, _ := attr("rel")
+			for _, v := range strings.Fields(strings.ToLower(rel)) {
+				p.own[v] = true
+			}
+		}
+	}
+	p.at = head
+	if head < 0 {
+		p.at = start
+	}
+	return p
+}
+
+// injectDesignHead puts the tags of the look d after the <head> start tag. up
+// is the path from the page to the root of the app. A page with no <head> gets
+// them at the start, after its doctype and <html> tag: a tag before the
+// doctype changes how a browser draws the page.
+func injectDesignHead(page []byte, d Design, up string) []byte {
+	p := scanHead(page)
+	var tags strings.Builder
+	link := func(rel, file, more string) {
+		if !p.own[rel] {
+			fmt.Fprintf(&tags, `<link rel="%s" href="%s%s%s"%s>`, rel, up, trebiFolder, file, more)
+		}
+	}
+	link("icon", string(IconSVG), ` type="image/svg+xml"`)
+	link("icon", string(Icon32), ` sizes="32x32"`)
+	link("apple-touch-icon", string(IconApple), "")
+	link("manifest", webManifestFile, "")
+	fmt.Fprintf(&tags, `<meta name="theme-color" content="%s"><meta name="apple-mobile-web-app-title" content="%s">`,
+		html.EscapeString(d.Light.Primary), html.EscapeString(d.ShortName))
+	fmt.Fprintf(&tags, `<link rel="stylesheet" href="%s%s%s">`, up, trebiFolder, designCSSFile)
+
+	out := slices.Insert(slices.Clone(page), p.at, []byte(tags.String())...)
+	// The <html> tag is before the head, so its place did not move.
+	if p.theme >= 0 && p.theme <= p.at && (d.Theme == ThemeLight || d.Theme == ThemeDark) {
+		out = slices.Insert(out, p.theme, []byte(` data-theme="`+string(d.Theme)+`"`)...)
+	}
+	return out
 }
 
 // servePage serves the newest version of a at rest. The empty rest is the
@@ -524,11 +700,18 @@ func (l *Listener) servePage(w http.ResponseWriter, r *http.Request, a App, rest
 		}
 		content = bytes.NewReader(body)
 	}
+	tag := `"` + f.SHA256 + `"`
+	if strings.HasPrefix(f.MIME, "text/html") {
+		if content, tag, err = l.designPage(r.Context(), a, content, f.SHA256, strings.Repeat("../", strings.Count(rest, "/"))); err != nil {
+			l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
+			return
+		}
+	}
 	h := w.Header()
 	h.Set("Content-Security-Policy", l.csp)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "no-cache")
-	h.Set("ETag", `"`+f.SHA256+`"`)
+	h.Set("ETag", tag)
 	h.Set("Content-Type", f.MIME)
 	if rest == "" && r.Method == http.MethodGet {
 		l.recordOpen(r, a, fromNetwork)
