@@ -93,6 +93,8 @@ type Options struct {
 	RecordsTick time.Duration
 	// AppFeedInterval is the longest time between two reads of the record change feeds (default 5s).
 	AppFeedInterval time.Duration
+	// AppEventsInterval is the time between two deliveries of events to the apps (default 5s).
+	AppEventsInterval time.Duration
 	// DoctorInterval overrides the longest time between two doctor syncs (default 60s).
 	DoctorInterval time.Duration
 	// TurnWatchInterval overrides the transcript watcher tick (default 2s).
@@ -205,6 +207,7 @@ type ControlPlane struct {
 	// AppFeed is the change feed of the records.
 	AppFeed     *apps.ChangeFeed
 	appFeedKick chan struct{}
+	events      appEvents
 	// AppTokens holds the tokens that let a service open the bridge of its artifact.
 	AppTokens *apps.Tokens
 	// AppApprovals asks a person before the first start of a service and before an app opens on the private network. It is the gate of AppSupervisor.
@@ -515,6 +518,7 @@ func New(st *store.Store, opts Options) *ControlPlane {
 		AppFiles:       appFiles,
 		AppFeed:        apps.NewChangeFeed(appsSvc, appDBs),
 		appFeedKick:    make(chan struct{}, 1),
+		events:         appEvents{backend: appSup},
 		AppTokens:      appTokens,
 		Shares:         shares,
 		SharePasswords: sharePws,
@@ -894,6 +898,11 @@ func (c *ControlPlane) Start(parent context.Context) {
 		go func() {
 			defer c.wg.Done()
 			c.appFeedTicker(ctx)
+		}()
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.appEventsTicker(ctx)
 		}()
 	}
 

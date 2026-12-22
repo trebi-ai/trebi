@@ -1045,6 +1045,23 @@ func TestNeedsChatOfAgent(t *testing.T) {
 	}
 }
 
+// TestNeedsEvents proves that only the events of other apps and of runs need an approval, and what the person reads.
+func TestNeedsEvents(t *testing.T) {
+	m := Manifest{On: []OnSpec{{Events: []string{"run.failed", "app.car-care.service.*"}}, {Events: []string{"app.car-care.*.removed"}}}}
+	n := m.Needs()
+	n.appTitles = map[string]string{"car-care": "Car care"}
+	want := []string{"See: record changes of Car care; runs that fail in this workspace"}
+	if got := n.Missing(Needs{}).Lines(); !slices.Equal(got, want) {
+		t.Fatalf("lines %q", got)
+	}
+	if !n.Missing(n.Union(Needs{})).Empty() {
+		t.Fatal("a granted need is missing")
+	}
+	if got := m.On[0].Patterns("car-care", nil); !slices.Equal(got, []string{"app.car-care.service.*"}) {
+		t.Fatalf("own events %q", got)
+	}
+}
+
 func TestNeedsDestructive(t *testing.T) {
 	r := newApprovalRig(t, true, nil)
 	ctx := context.Background()

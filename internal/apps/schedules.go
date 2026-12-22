@@ -1,6 +1,7 @@
 package apps
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -254,8 +255,8 @@ func (s *Service) scheduleViews(ctx context.Context, a App) ([]ScheduleView, err
 	return out, nil
 }
 
-// RunTool runs a tool of an app inside the daemon, with no shell, in its own process group. Errors: the errors of ToolLaunch, ErrToolTimeout, and the error of the start.
-func (s *Service) RunTool(ctx context.Context, id, tool string, c Caller) (ToolResult, error) {
+// RunTool runs a tool of an app inside the daemon, with no shell, in its own process group. stdin is its input, or nil. Errors: the errors of ToolLaunch, ErrToolTimeout, and the error of the start.
+func (s *Service) RunTool(ctx context.Context, id, tool string, c Caller, stdin io.Reader) (ToolResult, error) {
 	launch, used, err := s.ToolLaunch(ctx, id, tool, c, "")
 	if err != nil {
 		return ToolResult{}, err
@@ -271,7 +272,7 @@ func (s *Service) RunTool(ctx context.Context, id, tool string, c Caller) (ToolR
 		env = append(env, k+"="+v)
 	}
 	out := &toolCapture{}
-	cmd := procgroup.Command{Args: launch.Argv, Dir: launch.Dir, Env: env, Stdout: out}
+	cmd := procgroup.Command{Args: launch.Argv, Dir: launch.Dir, Env: env, Stdin: stdin, Stdout: out}
 	started := time.Now()
 	_, err = cmd.Run(runCtx, 0)
 	res := ToolResult{DurationMS: time.Since(started).Milliseconds(), Output: out.kept}
@@ -456,7 +457,7 @@ func (r *ScheduleRunner) Run(ctx context.Context, id, name string) error {
 
 // tool runs the tool of a schedule. It gives "" for a success, else why it failed.
 func (r *ScheduleRunner) tool(a App, spec ScheduleSpec) string {
-	res, err := r.apps.RunTool(r.ctx, a.ArtifactID, spec.Tool, Caller{Schedule: spec.Name})
+	res, err := r.apps.RunTool(r.ctx, a.ArtifactID, spec.Tool, Caller{Schedule: spec.Name}, nil)
 	switch {
 	case err != nil:
 		return err.Error()
@@ -470,31 +471,39 @@ func (r *ScheduleRunner) tool(a App, spec ScheduleSpec) string {
 func (r *ScheduleRunner) call(a App, spec ScheduleSpec) string {
 	ctx, cancel := context.WithTimeout(r.ctx, scheduleCallLimit)
 	defer cancel()
-	addr, release, err := r.backend.Acquire(ctx, a.ArtifactID)
-	if err != nil {
+	if err := a.post(ctx, r.backend, spec.Call, http.Header{"X-Trebi-Schedule": {spec.Name}}, nil); err != nil {
 		return err.Error()
+	}
+	return ""
+}
+
+// post sends POST to a path of the service of the app. A status other than 2xx is an error.
+func (a App) post(ctx context.Context, backend backends, path string, header http.Header, body []byte) error {
+	addr, release, err := backend.Acquire(ctx, a.ArtifactID)
+	if err != nil {
+		return err
 	}
 	defer release()
 	// The service serves each route under the base path of the app, as for a request of the app address.
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+appBase(a.Name)+strings.TrimPrefix(spec.Call, "/"), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+appBase(a.Name)+strings.TrimPrefix(path, "/"), bytes.NewReader(body))
 	if err != nil {
-		return err.Error()
+		return err
 	}
-	req.Header.Set("X-Trebi-Schedule", spec.Name)
+	req.Header = header
 	req.Header.Set("X-Forwarded-Prefix", appsPrefix+a.Name)
 	// The app acts for itself: with no role, the service takes the call for a guest.
 	req.Header.Set(roleHeader, string(audience.RoleAdmin))
 	req.Header.Set(viaHeader, string(ViaLocal))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err.Error()
+		return err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxToolOutput))
 	if resp.StatusCode/100 != 2 {
-		return resp.Status
+		return errors.New(resp.Status)
 	}
-	return ""
+	return nil
 }
 
 // record writes the result of a run, and raises or closes the Inbox item of the schedule.

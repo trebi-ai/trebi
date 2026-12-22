@@ -39,6 +39,7 @@ const (
 	maxToolNotes = 20
 	// The actors of a tool run or a record write that no agent made.
 	personActor    = "person"
+	eventsActor    = "events"
 	assistantActor = "assistant"
 )
 
@@ -343,13 +344,17 @@ type Caller struct {
 	Viewer string
 	// Trace joins the log lines of a call. Empty makes one.
 	Trace string
+	// Events is the app that takes its own events.
+	Events bool
 }
 
 // remote reports whether a viewer who is not the owner of this machine asks.
 func (c Caller) remote() bool { return c.Viewer != "" && c.Viewer != ownerViewer }
 
 // needsDeleteGrant reports whether c can delete data of an app only after a person allowed the app to do so: a run and a chat.
-func (c Caller) needsDeleteGrant() bool { return !c.Person && !c.Assistant && c.Schedule == "" }
+func (c Caller) needsDeleteGrant() bool {
+	return !c.Person && !c.Assistant && c.Schedule == "" && !c.Events
+}
 
 // ToolLaunch is what starts one tool of an app. The CLI of the run runs Argv with Env over its own env. Dir is the install folder of the version, the project of the tool. LaunchID names the end of the run.
 type ToolLaunch struct {
@@ -498,6 +503,9 @@ func (s *Service) actor(ctx context.Context, a App, c Caller) (string, error) {
 	}
 	if c.Schedule != "" {
 		return scheduleActor + c.Schedule, nil
+	}
+	if c.Events {
+		return eventsActor, nil
 	}
 	agent, err := s.agentOf(ctx, c.JobID)
 	if err != nil {

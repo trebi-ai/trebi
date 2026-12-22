@@ -40,6 +40,10 @@ type Needs struct {
 	Destructive []string `json:"destructive,omitempty"`
 	// titles names the ids of Destructive in Lines.
 	titles map[string]string
+	// Events is the sorted patterns of the events of other apps and of runs.
+	Events []string `json:"events,omitempty"`
+	// appTitles names the apps of Events in Lines.
+	appTitles map[string]string
 	// Migration is a change of the stored records that loses or renames data.
 	Migration *MigrationNeed `json:"migration,omitempty"`
 }
@@ -183,6 +187,7 @@ const (
 	lineNotify      = "Send notices to: "
 	lineMigration   = "Change the stored records: "
 	lineDestructive = "Agents and the chat can delete data with: "
+	lineEvents      = "See: "
 
 	approvalSubject = "app/"
 	approvalEntity  = "app"
@@ -462,6 +467,11 @@ func (s *Approvals) needs(ctx context.Context, artifactID, workspaceID string, v
 		}
 		n.destroys(api)
 	}
+	if len(n.Events) > 0 {
+		if err := s.eventNeeds(ctx, artifactID, workspaceID, &n); err != nil {
+			return n, err
+		}
+	}
 	if n.Chat != nil && n.Chat.Agent != "" {
 		// An agent that does not load has no AI program; the chat then gives unavailable.
 		if c, err := s.agentChoice(ctx, workspaceID, n.Chat.Agent); err == nil {
@@ -474,6 +484,24 @@ func (s *Approvals) needs(ctx context.Context, artifactID, workspaceID string, v
 	var err error
 	n.Migration, err = s.tables.MigrationNeed(ctx, artifactID, m)
 	return n, err
+}
+
+// eventNeeds drops the events of the app itself, and reads the titles of the other apps.
+func (s *Approvals) eventNeeds(ctx context.Context, artifactID, workspaceID string, n *Needs) error {
+	self, err := s.apps.Get(ctx, artifactID)
+	if err != nil {
+		return err
+	}
+	n.Events = slices.DeleteFunc(n.Events, func(p string) bool { return ownEvent(p, self.Name) })
+	list, _, err := s.apps.List(ctx, ListOpts{Workspace: workspaceID, Limit: maxListLimit})
+	if err != nil {
+		return err
+	}
+	n.appTitles = map[string]string{}
+	for _, a := range list {
+		n.appTitles[a.Name] = a.Manifest.Title
+	}
+	return nil
 }
 
 // askAgain asks for an app whose approval is neither pending nor denied. A store error is logged, and the start goes on.
@@ -625,6 +653,11 @@ func (n Needs) Missing(granted Needs) Needs {
 		}
 	}
 	out.Chat = n.Chat.missing(granted.Chat)
+	for _, p := range n.Events {
+		if !slices.Contains(granted.Events, p) {
+			out.Events, out.appTitles = append(out.Events, p), n.appTitles
+		}
+	}
 	for _, id := range n.Destructive {
 		if !slices.Contains(granted.Destructive, id) {
 			out.Destructive, out.titles = append(out.Destructive, id), n.titles
@@ -638,7 +671,7 @@ func (n Needs) Missing(granted Needs) Needs {
 
 // Empty reports whether n asks for nothing.
 func (n Needs) Empty() bool {
-	return n.Service == "" && !n.Network && !n.Ask && len(n.Secrets) == 0 && len(n.Notify) == 0 && n.Chat == nil && len(n.Destructive) == 0 && n.Migration == nil
+	return n.Service == "" && !n.Network && !n.Ask && len(n.Secrets) == 0 && len(n.Notify) == 0 && n.Chat == nil && len(n.Destructive) == 0 && len(n.Events) == 0 && n.Migration == nil
 }
 
 // GrantsNetwork reports whether a person allowed the app to open on the private network. With no approval, the app does not open there.
@@ -659,6 +692,8 @@ func (n Needs) Union(o Needs) Needs {
 	out.Chat = n.Chat.union(o.Chat)
 	out.Destructive = appendNew(slices.Clone(n.Destructive), o.Destructive...)
 	slices.Sort(out.Destructive)
+	out.Events = appendNew(slices.Clone(n.Events), o.Events...)
+	slices.Sort(out.Events)
 	out.Migration = cmp.Or(o.Migration, n.Migration) // the later change wins
 	return out
 }
@@ -686,6 +721,9 @@ func (n Needs) Lines() []string {
 	}
 	if n.Chat != nil {
 		lines = append(lines, n.Chat.lines()...)
+	}
+	if len(n.Events) > 0 {
+		lines = append(lines, eventLines(n.Events, n.appTitles))
 	}
 	if len(n.Destructive) > 0 {
 		names := make([]string, len(n.Destructive))
@@ -725,6 +763,10 @@ func (m Manifest) Needs() Needs {
 		n.Notify = notifyTargets(spec.To)
 	}
 	n.destroys(append(recordOperations(m.Records), m.toolOperations()...))
+	for _, o := range m.On {
+		n.Events = appendNew(n.Events, o.Events...)
+	}
+	slices.Sort(n.Events)
 	return n
 }
 

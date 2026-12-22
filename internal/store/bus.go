@@ -411,6 +411,7 @@ func AllEvents() []EventMeta { //nolint:funlen // static data table
 		{Name: "app.schedule_run", Bus: true, Log: true},
 		{Name: "app.schedule_skipped", Bus: true, Log: true},
 		{Name: "app.notice", Bus: true, Log: true},
+		{Name: "app.events_delivered", Bus: false, Log: true},
 		{Name: "app.events_skipped", Bus: true, Log: true},
 		{Name: "app.activity", Bus: true, Log: true},
 		{Name: "app.design_changed", Bus: true, Log: true},

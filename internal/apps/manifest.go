@@ -51,6 +51,8 @@ type Manifest struct {
 	Views        []ViewSpec   `json:"views,omitempty"`
 	// Schedules says when Trebi runs a tool or calls the service.
 	Schedules []ScheduleSpec `json:"schedules,omitempty"`
+	// On says which events the app gets.
+	On []OnSpec `json:"on,omitempty"`
 
 	// skillNamed is true when the manifest sets skill. The default hides it else.
 	skillNamed bool
@@ -493,6 +495,7 @@ func (m Manifest) check(kit *DesignKit) []core.FieldError {
 	errs = append(errs, m.checkData()...)
 	errs = append(errs, m.checkRoutes()...)
 	errs = append(errs, m.checkSchedules()...)
+	errs = append(errs, m.checkOn()...)
 	if n := m.Capabilities.Notify; n != nil {
 		errs = append(errs, n.check()...)
 	}
