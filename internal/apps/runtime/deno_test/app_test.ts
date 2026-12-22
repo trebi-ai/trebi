@@ -117,7 +117,7 @@ Deno.test("AppServer gives each request its trace and one request line", async (
     "/healthz",
     router,
   ).serve();
-  const { port } = server.addr as Deno.NetAddr;
+  const { port } = server.addr;
   const get = async (path: string, headers: Record<string, string>) => {
     const res = await fetch(`http://127.0.0.1:${port}/apps/shop${path}`, {
       headers,

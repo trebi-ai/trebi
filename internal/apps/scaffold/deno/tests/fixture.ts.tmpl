@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { Records } from "@trebi/app";
 
@@ -12,7 +13,7 @@ const COLUMNS: Record<string, string> = {
 
 /** Records in memory, with the tables that Trebi makes from trebi.json. */
 export function newRecords(): Records {
-  const manifest = JSON.parse(Deno.readTextFileSync(new URL("../trebi.json", import.meta.url)));
+  const manifest = JSON.parse(readFileSync(new URL("../trebi.json", import.meta.url), "utf8"));
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE _trebi_schema (id INTEGER PRIMARY KEY, spec_json TEXT)");
   db.prepare("INSERT INTO _trebi_schema VALUES (1, ?)").run(JSON.stringify(manifest.records));

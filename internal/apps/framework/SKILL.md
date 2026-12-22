@@ -55,7 +55,7 @@ Use the lowest level that does the work. A tool needs no service. Trebi starts a
 
 ## 3. Choose the runtime
 
-Use Deno (TypeScript) for each app by default. Use Python with uv only when the app needs pandas, polars, numpy, DuckDB, scikit-learn, or another Python data or ML library, or when it scans about 1 million rows or more. Write the choice and its reason in the version note.
+Use Deno (TypeScript) for each app by default. Use Python with uv only when the app needs pandas, polars, numpy, DuckDB, scikit-learn, or another Python data or ML library, or when it scans about 1 million rows or more. Write the choice and its reason in the version note. The code of a Deno app uses only `node:` modules, web APIs, `@trebi/app`, and declared packages, and never the `Deno` global.
 
 The kit elements and the view types are in `catalog.md`. Use only these.
 

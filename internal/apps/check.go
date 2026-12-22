@@ -441,7 +441,7 @@ func (c *Checker) bundleStep(fsys fs.FS, name string, m Manifest) CheckResult {
 	r := c.result(StepBundle, start)
 	rules := []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, warningLines, runtimePackageLines, colorLines}
 	if m.RuntimeKind() == RuntimeDeno {
-		rules = []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, denoConfigLines, runtimePackageLines, colorLines}
+		rules = []func(fs.FS, string, Manifest) []string{skillLines, testLines, migrationLines, dependencyLines, moduleLines, denoConfigLines, denoReferenceLines, runtimePackageLines, colorLines}
 	}
 	var lines []string
 	for _, rule := range rules {

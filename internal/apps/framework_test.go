@@ -27,7 +27,7 @@ var frameworkRules = []struct {
 	{"describe records first", []string{"Records alone", "`--level code`", "`--level service`", "`was`", "`drop`", "`remove`", "Inbox",
 		"/_t/elements@1/trebi.js", "trebi.records(", "trebi.live(", "No own table"}},
 	{"what an app is", []string{"kind `app`", "launchd job", "cron line", "`tailscale serve`"}},
-	{"choose the runtime", []string{"Deno (TypeScript) for each app by default", "pandas, polars, numpy, DuckDB, scikit-learn", "1 million rows", "version note"}},
+	{"choose the runtime", []string{"Deno (TypeScript) for each app by default", "pandas, polars, numpy, DuckDB, scikit-learn", "1 million rows", "version note", "never the `Deno` global"}},
 	{"start", []string{"trebi app new <name>", "--runtime uv", "--service", "trebi app pull <name>", "./<name>", "@<version>"}},
 	{"the reference of the runtime", []string{"`deno.md`", "`python.md`"}},
 	{"manifest", []string{"trebi-app/1", `{"deno": {}}`, "`ask`", "narrowest `access`", "`icon`", "64 KiB", `rel="icon"`}},
@@ -62,7 +62,7 @@ var frameworkRules = []struct {
 
 // frameworkReferences is the reference file of each runtime, and the phrases that it must hold.
 var frameworkReferences = map[string][]string{
-	"deno.md": {"`deno.lock`", "`trebi-app/`", "tests/*_test.ts", "web/deno.json", "deno add", `"lock": false`, "nodeModulesDir", "importMap", "package.json", "deno task", "deno compile",
+	"deno.md": {"`deno.lock`", "`trebi-app/`", "tests/*_test.ts", "process.env", "node:test", "never the `Deno` global", "deno add", `"lock": false`, "nodeModulesDir", "importMap", "package.json", "deno task", "deno compile",
 		"`permissions`", "node:sqlite", "jsr:@db/sqlite", "@duckdb/node-api", "AppServer", "jsr:@hono/hono", "`import type`", "web/app.js", "trebi app check --fix", ":memory:"},
 	"python.md": {"uv add <package>", "uv add --dev <tool>", "uv run --frozen", "requirements.txt", "setup.py", "Python 3.12", "src layout", "[project.scripts]",
 		"FastAPI", "uvicorn", "typer", "sqlite3", "pytest", "trebi_app", "frozen dataclasses", "`timeout_graceful_shutdown`", "`websockets` package",

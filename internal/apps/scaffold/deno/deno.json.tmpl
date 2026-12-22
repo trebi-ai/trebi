@@ -1,6 +1,7 @@
 {
-  "workspace": [{{if .Service}}"./web", {{end}}"./trebi-app"],
+  "workspace": ["./trebi-app"],
   "compilerOptions": {
+    "lib": ["esnext", "dom", "dom.iterable", "dom.asynciterable"],
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,

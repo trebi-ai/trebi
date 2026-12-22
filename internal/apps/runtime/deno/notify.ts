@@ -1,4 +1,5 @@
 // Notices of the app to people. The manifest declares capabilities.notify.
+import process from "node:process";
 
 export interface Notice {
   /** `owner`, `admins`, `members`, `everyone`, or person names. */
@@ -26,9 +27,9 @@ export class NotifyError extends Error {
 
 /** Sends a notice and returns the ids of the Inbox items. */
 export async function notify(notice: Notice): Promise<string[]> {
-  const url = Deno.env.get("TREBI_URL");
-  const id = Deno.env.get("TREBI_APP_ID");
-  const token = Deno.env.get("TREBI_APP_TOKEN");
+  const url = process.env.TREBI_URL;
+  const id = process.env.TREBI_APP_ID;
+  const token = process.env.TREBI_APP_TOKEN;
   if (!url || !id || !token) {
     throw new NotifyError("unavailable", "Trebi takes no notice from this app now");
   }

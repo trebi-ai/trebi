@@ -1,3 +1,5 @@
+import process from "node:process";
+
 type Get = (name: string) => string | undefined;
 
 /** The values that Trebi gives to the app. */
@@ -21,7 +23,7 @@ export class Settings {
   }
 
   /** Reads each value by its name: the sandbox blocks a read of all names. */
-  static fromEnv(get: Get = (name) => Deno.env.get(name)): Settings {
+  static fromEnv(get: Get = (name) => process.env[name]): Settings {
     return new Settings(get);
   }
 }

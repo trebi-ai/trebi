@@ -1,9 +1,10 @@
 import { deepStrictEqual as equal } from "node:assert";
+import { test } from "node:test";
 import { JsonLog } from "@trebi/app";
 import { ItemsApi } from "../src/api.ts";
 import { newRecords } from "./fixture.ts";
 
-Deno.test("POST then GET lists the item", async (): Promise<void> => {
+test("POST then GET lists the item", async (): Promise<void> => {
   const api = new ItemsApi(newRecords(), new JsonLog({ write: () => {} }));
   const call = async (method: string, body?: unknown): Promise<[number, unknown]> => {
     const init = body === undefined ? { method } : { method, body: JSON.stringify(body) };

@@ -198,7 +198,7 @@ func TestLiveDenoCheck(t *testing.T) {
 		t.Skip("TREBI_TEST_DENO is not set")
 	}
 	const config = `{
-  "compilerOptions": { "strict": true, "lib": ["deno.window", "dom"] },
+  "compilerOptions": { "strict": true, "lib": ["esnext", "dom", "dom.iterable", "dom.asynciterable"] },
   "lint": { "rules": { "include": ["explicit-function-return-type", "explicit-module-boundary-types"] } },
   "fmt": { "exclude": ["web/app.js"] }
 }
@@ -210,13 +210,14 @@ func TestLiveDenoCheck(t *testing.T) {
 		"deno.json":       config,
 		"deno.lock":       "{\n  \"version\": \"5\"\n}\n",
 		"api.json":        "{\n  \"openapi\": \"3.1.0\",\n  \"paths\": {}\n}\n",
-		"src/server.ts": `Deno.serve(
-  { hostname: "127.0.0.1", port: Number(Deno.env.get("PORT")) },
-  (req) =>
-    new Response(req.url.endsWith("_trebi/operations") ? '{"openapi":"3.1.0","paths":{}}' : "ok"),
-);
+		"src/server.ts": `import { createServer } from "node:http";
+import process from "node:process";
+
+createServer((req, res) => {
+  res.end(req.url?.endsWith("_trebi/operations") ? '{"openapi":"3.1.0","paths":{}}' : "ok");
+}).listen(Number(process.env.PORT), "127.0.0.1");
 `,
-		"tests/shop_test.ts": "Deno.test(\"shop\", (): void => {});\n",
+		"tests/shop_test.ts": "import { test } from \"node:test\";\n\ntest(\"shop\", (): void => {});\n",
 		"skill/SKILL.md":     "---\nname: shop\ndescription: Keep a list.\n---\n\nUse the shop page.\n",
 	})
 	tc := Toolchains{Deno: NewDeno(realDeno(bin), home.DenoDir())}
@@ -243,6 +244,7 @@ func TestLiveDenoCheck(t *testing.T) {
 		want       CheckStep
 	}{
 		{"web/src/main.ts", "document.title = \"List\";\n", StepPage},
+		{"src/server.ts", "export const args: string[] = Deno.args;\n", StepTypes},
 		{"deno.json", strings.Replace(config, "{", `{ "lock": false,`, 1), StepBundle},
 	} {
 		write(step.file, step.body)
@@ -267,7 +269,7 @@ func TestLiveRuntimePackageDeno(t *testing.T) {
 		t.Fatal(err)
 	}
 	for p, body := range map[string]string{
-		"deno.json":     `{"workspace":["./trebi-app"]}`,
+		"deno.json":     `{"workspace":["./trebi-app"],"compilerOptions":{"lib":["esnext","dom","dom.iterable","dom.asynciterable"]}}`,
 		"src/server.ts": "import { Settings } from \"@trebi/app\";\nconsole.log(Settings.fromEnv().port);\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(p)), []byte(body), 0o600); err != nil {

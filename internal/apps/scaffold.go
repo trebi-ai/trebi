@@ -88,7 +88,7 @@ var scaffoldNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
 // scaffoldServiceFiles are the templates of a service of each runtime. Write writes them only for ScaffoldService.
 var scaffoldServiceFiles = map[RuntimeKind][]string{ //nolint:gochecknoglobals // static table, never mutated
-	RuntimeDeno: {"api.json", "src/api.ts", "src/server.ts", "tests/api_test.ts", "web/deno.json", "web/src/main.ts"},
+	RuntimeDeno: {"api.json", "src/api.ts", "src/server.ts", "tests/api_test.ts", "web/src/main.ts"},
 	RuntimeUV:   {"api.json", packageDir + "/server.py", "tests/test_server.py"},
 }
 

@@ -4,7 +4,7 @@ Read this file for an app with the runtime `deno`. The rules of `SKILL.md` apply
 
 ## Layout
 
-Keep this layout: `trebi.json`, `deno.json`, `deno.lock`, `trebi-app/`, `migrations/` (only for tables of your own), `src/`, `web/`, `tests/*_test.ts`, `skill/SKILL.md`. A page with TypeScript code has its source in `web/src/main.ts`, and its own `web/deno.json` for the browser types. Name `./web` and `./trebi-app` in `workspace` of `deno.json`. Put no data in the bundle. The script of a tool and of the service is a `.ts` file under `src/`, such as `src/cli.ts` and `src/server.ts`.
+Keep this layout: `trebi.json`, `deno.json`, `deno.lock`, `trebi-app/`, `migrations/` (only for tables of your own), `src/`, `web/`, `tests/*_test.ts`, `skill/SKILL.md`. A page with TypeScript code has its source in `web/src/main.ts`. Name `./trebi-app` in `workspace` of `deno.json`. Put no data in the bundle. The script of a tool and of the service is a `.ts` file under `src/`, such as `src/cli.ts` and `src/server.ts`.
 
 ## Packages
 
@@ -12,16 +12,18 @@ Add a package from `jsr:` or `npm:` only. Trebi puts its Deno on no `PATH`. Thus
 
 ## Libraries
 
-Use `node:sqlite` and the `Database` class of `@trebi/app` for data. Never use `jsr:@db/sqlite` or `@duckdb/node-api`: they load native code, and the sandbox refuses it. Use `AppServer` of `@trebi/app`, or `Deno.serve`, for a service. Use Hono (`jsr:@hono/hono`) only for many routes. Use `parseArgs` of `node:util` for a tool.
+Use only `node:` modules, web APIs, `@trebi/app`, and declared packages, and never the `Deno` global. Thus the app can move to another runtime. The check refuses the global.
+
+Use `node:sqlite` and the `Database` class of `@trebi/app` for data. Never use `jsr:@db/sqlite` or `@duckdb/node-api`: they load native code, and the sandbox refuses it. Use `AppServer` of `@trebi/app` for a service. Use Hono (`jsr:@hono/hono`) only for many routes. Use `parseArgs` of `node:util` for a tool.
 
 ## The Trebi package
 
-Import from `@trebi/app`: `Settings.fromEnv()`, `new Database(path).open()`, `new Migrator(db, folder).apply()`, `JsonLog` for the log (`debug`, `info`, `warn`, `error`) and for `activity(text)`, `openRecords()`, and `AppServer`. `openRecords()` gives `list`, `get`, `add`, `change`, and `remove` for the record types of the manifest, with the checks of Trebi. A fault is a `RecordsError` with a `code`. `AppServer` binds to `127.0.0.1`, serves under `TREBI_APP_BASE`, answers the health path, and stops on SIGTERM. Read a secret with `Deno.env.get("<NAME>")`. Do not read all variables at one time (`Deno.env.toObject()`): the sandbox refuses it.
+Import from `@trebi/app`: `Settings.fromEnv()`, `new Database(path).open()`, `new Migrator(db, folder).apply()`, `JsonLog` for the log (`debug`, `info`, `warn`, `error`) and for `activity(text)`, `openRecords()`, and `AppServer`. `openRecords()` gives `list`, `get`, `add`, `change`, and `remove` for the record types of the manifest, with the checks of Trebi. A fault is a `RecordsError` with a `code`. `AppServer` binds to `127.0.0.1`, serves under `TREBI_APP_BASE`, answers the health path, and stops on SIGTERM. Read a secret with `process.env.<NAME>` of `node:process`. Do not read all variables at one time: the sandbox refuses it.
 
 ## Code
 
-Keep the strict compiler and lint settings of the `deno.json` that `trebi app new` writes. Share types between `src/` and `web/src/` with `import type` only. Never edit `web/app.js` by hand: it is the build of `web/src/main.ts`, and `trebi app check --fix <dir>` builds it. A save refuses an `app.js` that is not the build of the source.
+Keep the strict compiler and lint settings of the `deno.json` that `trebi app new` writes, and its `lib`. Add no reference line for the Deno types. Share types between `src/` and `web/src/` with `import type` only. Never edit `web/app.js` by hand: it is the build of `web/src/main.ts`, and `trebi app check --fix <dir>` builds it. A save refuses an `app.js` that is not the build of the source.
 
 ## Tests
 
-The test step can only read the bundle: a test writes no file, reads no variable, and uses no network. Use a database in memory (`new DatabaseSync(":memory:")`) with the migrations applied. For records, use `newRecords()` of the `tests/fixture.ts` that `trebi app new` writes. Test a route through the handler with a `Request`, and start no server.
+Use `node:test` and `node:assert`. The test step can only read the bundle: a test writes no file, reads no variable, and uses no network. Use a database in memory (`new DatabaseSync(":memory:")`) with the migrations applied. For records, use `newRecords()` of the `tests/fixture.ts` that `trebi app new` writes. Test a route through the handler with a `Request`, and start no server.

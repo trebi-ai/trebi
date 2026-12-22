@@ -253,7 +253,7 @@ fi
 		"web/index.html":     "<!doctype html><title>Shop</title>",
 		"web/src/main.ts":    "export {};\n",
 		"web/app.js":         "stale\n",
-		"deno.json":          `{"lint":{"rules":{"include":["explicit-function-return-type","explicit-module-boundary-types"]}}}`,
+		"deno.json":          `{"compilerOptions":{"lib":["esnext","dom","dom.iterable","dom.asynciterable"]},"lint":{"rules":{"include":["explicit-function-return-type","explicit-module-boundary-types"]}}}`,
 		"deno.lock":          `{"version":"5"}`,
 		"src/cli.ts":         "export {};\n",
 		"tests/shop_test.ts": "export {};\n",

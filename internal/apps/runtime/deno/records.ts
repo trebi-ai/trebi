@@ -1,5 +1,6 @@
 // The records of the app, in the file that Trebi makes. The value rules are the rules of Trebi.
 // This module never makes or changes a table.
+import process from "node:process";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -71,7 +72,7 @@ export class RecordsError extends Error {
 
 /** Opens the records of the database at db. The default is the database of the app. */
 export function openRecords(db?: string): Records {
-  const path = db ?? Deno.env.get("TREBI_APP_DB");
+  const path = db ?? process.env.TREBI_APP_DB;
   if (!path) throw new Error("TREBI_APP_DB is not set");
   return new Records(new Database(path).open());
 }
