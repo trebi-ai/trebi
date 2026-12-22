@@ -7,7 +7,7 @@ description: {{printf "%s app. Use when you add or list items of %s, or when you
 
 {{if .Description}}{{.Description}}
 
-{{end}}The app has a tool that adds and lists items{{if .Service}}, and a service with an API for the items{{end}}. Its runtime is {{if eq .Runtime "uv"}}Python with uv{{else}}TypeScript on Deno{{end}}.
+{{end}}The app keeps records of the type `item`: `name` (required), `done`, `due`, and `note`. It has a tool that adds and lists items{{if .Service}}, and a service with an API for the items{{end}}. Its runtime is {{if eq .Runtime "uv"}}Python with uv{{else}}TypeScript on Deno{{end}}.
 
 ## Use the app
 
@@ -16,6 +16,8 @@ Add an item and list the items:
 ```bash
 trebi app tool {{.Name}} {{.Name}} add "Chair"
 trebi app tool {{.Name}} {{.Name}} list --json
+trebi app records list {{.Name}} item --json
+trebi app records change {{.Name}} item <id> --set done=true
 ```
 
 `trebi app show {{.Name}}` gives the address of the app on this machine. Open the address to see the page of the app.{{if .Service}} The page adds and lists the items too.{{end}}
@@ -26,7 +28,7 @@ Another agent can use the app after a person adds it: `trebi app agents {{.Name}
 
 1. Get the files of the newest version: `trebi app pull {{.Name}}`. They go into `./{{.Name}}`.
 2. Read the skill `trebi-apps` and its file `{{if eq .Runtime "uv"}}python{{else}}deno{{end}}.md`. They have the rules of an app.
-3. Change the code in `src/{{if eq .Runtime "uv"}}{{.Package}}/{{end}}`, the page in `web/`, and the tests in `tests/`. Do not edit `trebi-app/`.{{if and .Service (eq .Runtime "deno")}} `web/app.js` is the build of `web/src/main.ts`: after a change of the page code, run `trebi app check --fix .`.{{end}}
+3. Change the record types in `trebi.json`, the code in `src/{{if eq .Runtime "uv"}}{{.Package}}/{{end}}`, the page in `web/`, and the tests in `tests/`. Do not edit `trebi-app/`.{{if and .Service (eq .Runtime "deno")}} `web/app.js` is the build of `web/src/main.ts`: after a change of the page code, run `trebi app check --fix .`.{{end}}
 4. In the folder of the app, save it as one version: `trebi artifact put {{.Name}} --dir . --mode replace --note "<what changed>"`. The save runs the check. Fix each failure and save again.
 
 When you change a tool or a behavior, change this file in the same version.

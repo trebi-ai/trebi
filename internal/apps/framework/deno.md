@@ -4,7 +4,7 @@ Read this file for an app with the runtime `deno`. The rules of `SKILL.md` apply
 
 ## Layout
 
-Keep this layout: `trebi.json`, `deno.json`, `deno.lock`, `trebi-app/`, `migrations/`, `src/`, `web/`, `tests/*_test.ts`, `skill/SKILL.md`. A page with TypeScript code has its source in `web/src/main.ts`, and its own `web/deno.json` for the browser types. Name `./web` and `./trebi-app` in `workspace` of `deno.json`. Put no data in the bundle. The script of a tool and of the service is a `.ts` file under `src/`, such as `src/cli.ts` and `src/server.ts`.
+Keep this layout: `trebi.json`, `deno.json`, `deno.lock`, `trebi-app/`, `migrations/` (only for tables of your own), `src/`, `web/`, `tests/*_test.ts`, `skill/SKILL.md`. A page with TypeScript code has its source in `web/src/main.ts`, and its own `web/deno.json` for the browser types. Name `./web` and `./trebi-app` in `workspace` of `deno.json`. Put no data in the bundle. The script of a tool and of the service is a `.ts` file under `src/`, such as `src/cli.ts` and `src/server.ts`.
 
 ## Packages
 
@@ -24,4 +24,4 @@ Keep the strict compiler and lint settings of the `deno.json` that `trebi app ne
 
 ## Tests
 
-The test step can only read the bundle: a test writes no file, reads no variable, and uses no network. Use a database in memory (`new DatabaseSync(":memory:")`) with the migrations applied. Test a route through the handler with a `Request`, and start no server.
+The test step can only read the bundle: a test writes no file, reads no variable, and uses no network. Use a database in memory (`new DatabaseSync(":memory:")`) with the migrations applied. For records, use `newRecords()` of the `tests/fixture.ts` that `trebi app new` writes. Test a route through the handler with a `Request`, and start no server.

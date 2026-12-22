@@ -1,23 +1,24 @@
-import type { JsonLog } from "@trebi/app";
-import type { ItemStore } from "./items.ts";
+import { type JsonLog, type Records, RecordsError } from "@trebi/app";
 
 /** The API of the items. */
 export class ItemsApi {
-  constructor(private readonly store: ItemStore, private readonly log: JsonLog) {}
+  constructor(private readonly records: Records, private readonly log: JsonLog) {}
 
   async handle(req: Request, path: string): Promise<Response> {
     if (path !== "/api/items") return Response.json({ error: "not found" }, { status: 404 });
-    if (req.method === "GET") return Response.json(this.store.all());
+    if (req.method === "GET") return Response.json(this.records.list("item").items);
     if (req.method !== "POST") {
       return Response.json({ error: "method not allowed" }, { status: 405 });
     }
     const body: unknown = await req.json().catch(() => null);
-    const title = (body as { title?: unknown } | null)?.title;
-    if (typeof title !== "string" || title === "") {
-      return Response.json({ error: "title is required" }, { status: 400 });
+    const name = (body as { name?: unknown } | null)?.name;
+    try {
+      const item = this.records.add("item", { name });
+      this.log.activity(`Added ${item.title}`);
+      return Response.json(item, { status: 201 });
+    } catch (error) {
+      if (!(error instanceof RecordsError)) throw error;
+      return Response.json({ error: error.message }, { status: 400 });
     }
-    const item = this.store.add(title);
-    this.log.activity(`Added ${item.title}`);
-    return Response.json(item, { status: 201 });
   }
 }

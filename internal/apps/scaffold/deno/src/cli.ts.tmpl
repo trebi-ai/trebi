@@ -1,12 +1,11 @@
 // The tool of the app: add and list the items.
 import { parseArgs } from "node:util";
-import { Database, JsonLog, Migrator, Settings } from "@trebi/app";
-import { type Item, ItemStore } from "./items.ts";
+import { JsonLog, openRecords, type RecordItem, type Records } from "@trebi/app";
 
 /** The commands of the tool. */
 export class ItemsCli {
   constructor(
-    private readonly store: ItemStore,
+    private readonly records: Records,
     private readonly print: (line: string) => void = (line) => console.log(line),
   ) {}
 
@@ -16,38 +15,36 @@ export class ItemsCli {
       allowPositionals: true,
       options: { json: { type: "boolean" } },
     });
-    const [command, title, ...rest] = positionals;
-    if (command === "add" && title !== undefined && rest.length === 0) {
-      this.add(title, values.json === true);
-    } else if (command === "list" && title === undefined) {
+    const [command, name, ...rest] = positionals;
+    if (command === "add" && name !== undefined && rest.length === 0) {
+      this.add(name, values.json === true);
+    } else if (command === "list" && name === undefined) {
       this.list(values.json === true);
     } else {
-      throw new Error("usage: add <title> [--json] | list [--json]");
+      throw new Error("usage: add <name> [--json] | list [--json]");
     }
   }
 
-  private add(title: string, json: boolean): void {
-    const item = this.store.add(title);
+  private add(name: string, json: boolean): void {
+    const item = this.records.add("item", { name });
     if (json) return this.print(JSON.stringify(item));
     new JsonLog({ write: this.print }).activity(`Added ${item.title}`);
     this.print(this.line(item));
   }
 
   private list(json: boolean): void {
-    const items = this.store.all();
+    const { items } = this.records.list("item", { sort: ["created_at"] });
     if (json) return this.print(JSON.stringify(items));
     for (const item of items) this.print(this.line(item));
   }
 
-  private line(item: Item): string {
+  private line(item: RecordItem): string {
     return `${item.created_at}  ${item.id}  ${item.title}`;
   }
 }
 
 function main(): void {
-  const db = new Database(Settings.fromEnv().dbPath).open();
-  new Migrator(db, new URL("../migrations/", import.meta.url)).apply();
-  new ItemsCli(new ItemStore(db)).run(Deno.args);
+  new ItemsCli(openRecords()).run(Deno.args);
 }
 
 if (import.meta.main) main();

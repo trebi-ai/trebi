@@ -1,18 +1,30 @@
-"""The fixtures of the tests: a store on a temporary database."""
+"""The fixtures of the tests: the records on a temporary database."""
 
-from collections.abc import Iterator
+import json
 from pathlib import Path
 
 import pytest
-from trebi_app import Database, Migrator
+from trebi_app import Database, Records
 
-from {{.Package}}.items import MIGRATIONS, ItemStore
+MANIFEST = Path(__file__).resolve().parents[1] / "trebi.json"
+COLUMNS = {"number": "REAL", "money": "INTEGER", "duration": "INTEGER", "yes_no": "INTEGER"}
 
 
 @pytest.fixture
-def store(tmp_path: Path) -> Iterator[ItemStore]:
-    """A store on a temporary database with the migrations applied."""
+def records(tmp_path: Path) -> Records:
+    """Records with the tables that Trebi makes from trebi.json."""
+    types = json.loads(MANIFEST.read_text())["records"]
     conn = Database(tmp_path / "test.db").connect()
-    Migrator(conn, MIGRATIONS).apply()
-    yield ItemStore(conn)
-    conn.close()
+    conn.execute("CREATE TABLE _trebi_schema (id INTEGER PRIMARY KEY, spec_json TEXT)")
+    conn.execute("INSERT INTO _trebi_schema VALUES (1, ?)", [json.dumps(types)])
+    for name, spec in types.items():
+        columns = "".join(
+            f', "{field}" {COLUMNS.get(rules["type"], "TEXT")}'
+            for field, rules in spec["fields"].items()
+        )
+        conn.execute(
+            f'CREATE TABLE "{name}" (id TEXT PRIMARY KEY, revision INTEGER, '
+            f"created_at TEXT, updated_at TEXT{columns})"
+        )
+    conn.commit()
+    return Records(conn)

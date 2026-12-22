@@ -15,6 +15,7 @@
     "health": "/healthz",
     "routes": ["/api/"]
   },{{end}}
+  {{template "records.json.tmpl"}},
   "data": { "database": "app.db", "serve": [] },
   "access": "local",
   "skill": "skill/",

@@ -2,17 +2,16 @@
 
 import pytest
 from fastapi.testclient import TestClient
-from starlette.status import HTTP_200_OK, HTTP_201_CREATED
-from trebi_app import Settings
+from starlette.status import HTTP_200_OK, HTTP_201_CREATED, HTTP_400_BAD_REQUEST
+from trebi_app import Records, Settings
 
-from {{.Package}}.items import ItemStore
 from {{.Package}}.server import build_api
 
 
 @pytest.fixture
-def client(store: ItemStore) -> TestClient:
-    """A client of the API on the store of the test. The base path is that of a test app."""
-    api = build_api(store, Settings.from_env({"TREBI_APP_BASE": "/apps/test/"}))
+def client(records: Records) -> TestClient:
+    """A client of the API on the records of the test. The base path is that of a test app."""
+    api = build_api(records, Settings.from_env({"TREBI_APP_BASE": "/apps/test/"}))
     return TestClient(api)
 
 
@@ -22,16 +21,15 @@ def test_health_answers_200(client: TestClient) -> None:
     assert response.json() == {"ok": True}
 
 
-def test_post_then_get_lists_the_item(client: TestClient, store: ItemStore) -> None:
-    created = client.post("/apps/test/api/items", json={"title": "Chair"})
+def test_post_then_get_lists_the_item(client: TestClient) -> None:
+    created = client.post("/apps/test/api/items", json={"name": "Chair"})
     assert created.status_code == HTTP_201_CREATED
-    assert created.json() == {"id": 1, "title": "Chair", "created_at": store.all()[0].created_at}
+    assert created.json()["title"] == "Chair"
     listed = client.get("/apps/test/api/items")
     assert listed.status_code == HTTP_200_OK
     assert listed.json() == [created.json()]
 
 
-def test_get_lists_nothing_on_a_new_database(client: TestClient) -> None:
-    response = client.get("/apps/test/api/items")
-    assert response.status_code == HTTP_200_OK
-    assert response.json() == []
+def test_post_refuses_an_empty_name(client: TestClient) -> None:
+    response = client.post("/apps/test/api/items", json={"name": " "})
+    assert response.status_code == HTTP_400_BAD_REQUEST

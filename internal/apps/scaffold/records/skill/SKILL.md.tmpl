@@ -1,0 +1,37 @@
+---
+name: {{.Name}}
+description: {{printf "%s app. Use when you add, list, or change the records of %s, or when you change the app." .Title .Title | quote}}
+---
+
+# {{.Title}}
+
+{{if .Description}}{{.Description}}
+
+{{end}}The app keeps records, and it has a page. It has no code: `trebi.json` describes the records.
+
+## Records
+
+| Type | Fields |
+| --- | --- |
+| `item` | `name` (text, required), `done` (yes_no), `due` (date, such as 2026-12-20), `note` (long_text) |
+
+## Use the app
+
+```bash
+trebi app records types {{.Name}}
+trebi app records add {{.Name}} item --set name=Chair --set due=2026-12-20
+trebi app records list {{.Name}} item --where done:ne:true --json
+trebi app records change {{.Name}} item <id> --set done=true
+trebi app records remove {{.Name}} item <id>
+```
+
+`trebi app show {{.Name}}` gives the address of the app on this machine. Open the address to see the page of the app.
+
+## Change the app
+
+1. Get the files of the newest version: `trebi app pull {{.Name}}`. They go into `./{{.Name}}`.
+2. Read the skill `trebi-apps`. It has the rules of the record types.
+3. Change the types in `trebi.json` and the page in `web/`.
+4. In the folder of the app, save it as one version: `trebi artifact put {{.Name}} --dir . --mode replace --note "<what changed>"`.
+
+When you change a type or a behavior, change this file in the same version.

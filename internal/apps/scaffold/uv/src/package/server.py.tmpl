@@ -3,28 +3,27 @@
 import os
 import sys
 from dataclasses import dataclass
+from typing import Any
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.routing import APIRouter
-from starlette.status import HTTP_201_CREATED
-from trebi_app import Activity, Database, LogSetup, Migrator, Settings
-
-from {{.Package}}.items import MIGRATIONS, Item, ItemStore
+from starlette.status import HTTP_201_CREATED, HTTP_400_BAD_REQUEST
+from trebi_app import Activity, LogSetup, Records, RecordsError, Settings, open_records
 
 
 @dataclass(frozen=True)
 class ItemIn:
     """The body of a request that adds an item."""
 
-    title: str
+    name: str
 
 
-def build_api(store: ItemStore, settings: Settings) -> FastAPI:
+def build_api(records: Records, settings: Settings) -> FastAPI:
     """Make the API of the service. Each route is under the base path of the app.
 
     The handlers are async, so they run on the thread of the event loop, one at
-    a time. They share the connection of the store.
+    a time. They share the connection of the records.
     """
     router = APIRouter()
 
@@ -34,15 +33,18 @@ def build_api(store: ItemStore, settings: Settings) -> FastAPI:
         return {"ok": True}
 
     @router.get("/api/items")
-    async def list_items() -> list[Item]:
-        """List the items, the oldest first."""
-        return store.all()
+    async def list_items() -> list[dict[str, Any]]:
+        """List the items, the newest first."""
+        return records.list("item")["items"]
 
     @router.post("/api/items", status_code=HTTP_201_CREATED)
-    async def add_item(item: ItemIn) -> Item:
+    async def add_item(item: ItemIn) -> dict[str, Any]:
         """Add one item, then write one line for the activity of the app."""
-        added = store.add(item.title)
-        Activity(sys.stdout).note(f"Added {added.title}")
+        try:
+            added = records.add("item", {"name": item.name})
+        except RecordsError as err:
+            raise HTTPException(HTTP_400_BAD_REQUEST, str(err)) from err
+        Activity(sys.stdout).note(f"Added {added['title']}")
         return added
 
     api = FastAPI()
@@ -57,10 +59,8 @@ def main() -> None:
     """
     settings = Settings.from_env(os.environ)
     LogSetup().install()
-    conn = Database(settings.db_path).connect()
-    Migrator(conn, MIGRATIONS).apply()
     uvicorn.run(
-        build_api(ItemStore(conn), settings),
+        build_api(open_records(), settings),
         host="127.0.0.1",
         port=settings.port,
         log_config=None,

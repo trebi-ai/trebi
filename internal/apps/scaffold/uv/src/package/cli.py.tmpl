@@ -1,47 +1,46 @@
 """The tool of the app: add and list the items."""
 
 import json
-import os
 import sys
-from dataclasses import asdict
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
-from trebi_app import Activity, Database, Migrator, Settings
-
-from {{.Package}}.items import MIGRATIONS, ItemStore
+from trebi_app import Activity, Records, open_records
 
 
 class ItemsCli:
     """The commands of the tool."""
 
-    def __init__(self, store: ItemStore) -> None:
-        self.store = store
+    def __init__(self, records: Records) -> None:
+        self.records = records
 
     def add(
         self,
-        title: Annotated[str, typer.Argument(help="The title of the new item.")],
+        name: Annotated[str, typer.Argument(help="The name of the new item.")],
         as_json: Annotated[bool, typer.Option("--json", help="Print the item as JSON.")] = False,
     ) -> None:
         """Add one item."""
-        item = self.store.add(title)
+        item = self.records.add("item", {"name": name})
         if as_json:
-            print(json.dumps(asdict(item)))
+            print(json.dumps(item))
             return
-        Activity(sys.stdout).note(f"Added {item.title}")
-        print(f"{item.created_at}  {item.id}  {item.title}")
+        Activity(sys.stdout).note(f"Added {item['title']}")
+        print(self._line(item))
 
     def list(
         self,
         as_json: Annotated[bool, typer.Option("--json", help="Print the items as JSON.")] = False,
     ) -> None:
         """List the items, the oldest first."""
-        items = self.store.all()
+        items = self.records.list("item", {"sort": ["created_at"]})["items"]
         if as_json:
-            print(json.dumps([asdict(item) for item in items]))
+            print(json.dumps(items))
             return
         for item in items:
-            print(f"{item.created_at}  {item.id}  {item.title}")
+            print(self._line(item))
+
+    def _line(self, item: dict[str, Any]) -> str:
+        return f"{item['created_at']}  {item['id']}  {item['title']}"
 
 
 def build(cli: ItemsCli) -> typer.Typer:
@@ -54,7 +53,4 @@ def build(cli: ItemsCli) -> typer.Typer:
 
 def main() -> None:
     """Build the objects, then run the tool."""
-    settings = Settings.from_env(os.environ)
-    conn = Database(settings.db_path).connect()
-    Migrator(conn, MIGRATIONS).apply()
-    build(ItemsCli(ItemStore(conn)))()
+    build(ItemsCli(open_records()))()

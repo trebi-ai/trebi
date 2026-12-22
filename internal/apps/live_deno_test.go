@@ -133,7 +133,11 @@ func TestLiveDenoScaffoldPassesCheck(t *testing.T) {
 	for _, service := range []bool{false, true} {
 		t.Run(strconv.FormatBool(service), func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "designs")
-			o := ScaffoldOpts{Name: "designs", Title: `The "Designs" & <more>`, Description: long, Service: service}
+			level := ScaffoldCode
+			if service {
+				level = ScaffoldService
+			}
+			o := ScaffoldOpts{Name: "designs", Title: `The "Designs" & <more>`, Description: long, Level: level}
 			if _, err := NewScaffold(tc).Write(t.Context(), dir, o); err != nil {
 				t.Fatalf("the scaffold with the real Deno: %v", err)
 			}
@@ -155,6 +159,10 @@ func TestLiveDenoScaffoldPassesCheck(t *testing.T) {
 			}
 
 			data := t.TempDir()
+			// The daemon makes the tables of the records at a save.
+			if err := records.Prepare(t.Context(), filepath.Join(data, "app.db"), m.Records); err != nil {
+				t.Fatal(err)
+			}
 			g := NewSupervisor(nil, nil, tc, nil, nil, SupervisorOptions{}).grant(App{Manifest: m}, dir, EnvOpts{DataDir: data})
 			env := append(protocol.BaseEnv(os.Environ()), "TREBI_APP_DATA="+data, "TREBI_APP_DB="+filepath.Join(data, "app.db"))
 			var out []byte

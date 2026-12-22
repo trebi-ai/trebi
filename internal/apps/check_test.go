@@ -895,3 +895,27 @@ func waitGroupGone(t *testing.T, pid int) {
 	t.Helper()
 	waittest.Until(t, "the process group is gone", func() bool { return errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) })
 }
+
+// TestMigrationLinesWarnsOnRecordTable proves that a migration of an app must not make the table of a record type.
+func TestMigrationLinesWarnsOnRecordTable(t *testing.T) {
+	m := mustManifest(t, `{"schema":"trebi-app/1","kind":"app","title":"Shop","entry":"web/index.html","records":{"item":{"fields":{"name":{"type":"text"}}}}}`)
+	for _, tc := range []struct {
+		sql  string
+		made bool
+	}{
+		{"CREATE TABLE item (id TEXT);", true},
+		{`create table if not exists main."Item"(id TEXT);`, true},
+		{"CREATE TABLE [item] (id TEXT);", true},
+		{"-- CREATE TABLE item\n/* CREATE TABLE item\n*/ CREATE TABLE items (id TEXT);", false},
+		{"CREATE TEMP TABLE item (id TEXT); CREATE INDEX item ON other(id);", false},
+	} {
+		lines := migrationLines(mapFS(map[string]string{"migrations/001_init.sql": tc.sql}), "shop", m)
+		want := []string(nil)
+		if tc.made {
+			want = []string{"migrations/001_init.sql: this app makes its own table item, which a record type also names"}
+		}
+		if !slices.Equal(lines, want) {
+			t.Errorf("%q: %q, want %q", tc.sql, lines, want)
+		}
+	}
+}

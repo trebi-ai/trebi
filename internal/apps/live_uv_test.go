@@ -255,7 +255,11 @@ func TestLiveUVScaffoldPassesCheck(t *testing.T) {
 	for _, service := range []bool{false, true} {
 		t.Run(fmt.Sprint(service), func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "designs")
-			o := ScaffoldOpts{Name: "designs", Title: "Designs", Description: "Keep the designs", Service: service, Runtime: RuntimeUV}
+			level := ScaffoldCode
+			if service {
+				level = ScaffoldService
+			}
+			o := ScaffoldOpts{Name: "designs", Title: "Designs", Description: "Keep the designs", Level: level, Runtime: RuntimeUV}
 			if _, err := NewScaffold(Toolchains{UV: u}).Write(ctx, dir, o); err != nil {
 				t.Fatalf("the scaffold with the real uv: %v", err)
 			}

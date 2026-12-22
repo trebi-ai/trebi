@@ -1,6 +1,9 @@
 package apps_test
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"regexp"
 	"slices"
@@ -20,6 +23,8 @@ var frameworkRules = []struct {
 	rule    string
 	phrases []string
 }{
+	{"describe records first", []string{"Records alone", "`--level code`", "`--level service`", "`was`", "`drop`", "`remove`", "Inbox",
+		"/_t/elements@1/trebi.js", "trebi.records(", "trebi.live(", "No own table"}},
 	{"what an app is", []string{"kind `app`", "launchd job", "cron line", "`tailscale serve`"}},
 	{"choose the runtime", []string{"Deno (TypeScript) for each app by default", "pandas, polars, numpy, DuckDB, scikit-learn", "1 million rows", "version note"}},
 	{"start", []string{"trebi app new <name>", "--runtime uv", "--service", "trebi app pull <name>", "./<name>", "@<version>"}},
@@ -121,7 +126,11 @@ func TestFrameworkSkillCommandsExist(t *testing.T) {
 				t.Errorf("%s: %q is no command of the CLI", name, m[0])
 				continue
 			}
-			for _, word := range strings.Fields(m[2]) {
+			words := strings.Fields(m[2])
+			if len(words) > 0 && cmd.Command(words[0]) != nil {
+				cmd = cmd.Command(words[0])
+			}
+			for _, word := range words {
 				flag, ok := strings.CutPrefix(strings.Trim(word, "[]"), "--")
 				// The words after `tool` go to the tool of the app.
 				if ok && m[1] != "tool" && !slices.ContainsFunc(cmd.Flags, func(f ucli.Flag) bool { return slices.Contains(f.Names(), flag) }) {
@@ -130,6 +139,32 @@ func TestFrameworkSkillCommandsExist(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestFrameworkSkillNamesFieldTypes proves that the skill names each field type of the records.
+func TestFrameworkSkillNamesFieldTypes(t *testing.T) {
+	t.Parallel()
+	file, err := parser.ParseFile(token.NewFileSet(), "records/schema.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var types []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		if v, ok := n.(*ast.ValueSpec); ok {
+			if id, ok := v.Type.(*ast.Ident); ok && id.Name == "FieldType" {
+				for _, value := range v.Values {
+					if lit, ok := value.(*ast.BasicLit); ok {
+						types = append(types, "`"+strings.Trim(lit.Value, `"`)+"`")
+					}
+				}
+			}
+		}
+		return true
+	})
+	if len(types) == 0 {
+		t.Fatal("records/schema.go has no constant of FieldType")
+	}
+	frameworkFile(t, "SKILL.md", types)
 }
 
 // frameworkFile reads a file of the skill and checks that it holds each phrase.

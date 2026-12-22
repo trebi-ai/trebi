@@ -62,7 +62,7 @@
       margin: 0.25rem 0 1.5rem;
       color: var(--dim);
     }
-{{if .Service}}
+
     #add {
       display: flex;
       gap: 0.5rem;
@@ -130,13 +130,13 @@
       padding: 1.5rem 0.75rem;
       text-align: center;
     }
-{{end}}  </style>
+  </style>
 </head>
 <body>
   <main>
     <h1>{{.Title | html}}</h1>
 {{if .Description}}    <p id="intro">{{.Description | html}}</p>
-{{end}}{{if .Service}}
+{{end}}
     <form id="add">
       <input id="title" name="title" type="text" placeholder="A new item" autocomplete="off" required aria-label="A new item">
       <button type="submit">Add</button>
@@ -144,10 +144,10 @@
     <p id="error" role="alert"></p>
 
     <ul id="items" aria-live="polite"></ul>
-{{end}}  </main>
-{{if and .Service (eq .Runtime "deno")}}
+  </main>
+{{if eq .Runtime "deno"}}
   <script type="module" src="app.js"></script>
-{{else if .Service}}
+{{else}}
   <script>
     const add = document.querySelector("#add");
     const title = document.querySelector("#title");
@@ -190,7 +190,7 @@
         const response = await fetch("api/items", {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({title: title.value})
+          body: JSON.stringify({name: title.value})
         });
         if (!response.ok) {
           throw new Error("The app did not add the item (HTTP " + response.status + ").");
