@@ -150,7 +150,7 @@ func TestLiveUVService(t *testing.T) {
 	sup := NewSupervisor(nil, nil, Toolchains{UV: u}, nil, nil, SupervisorOptions{})
 
 	t.Run("probe", func(t *testing.T) {
-		out, err := sup.Probe(ctx, dir, a, "")
+		out, err := sup.Probe(ctx, dir, a, "", nil)
 		if err != nil {
 			t.Fatalf("the probe of the FastAPI service: %v\n%s", err, out)
 		}
@@ -269,6 +269,12 @@ func TestLiveUVScaffoldPassesCheck(t *testing.T) {
 			}
 			if got := stepStatuses(report); !slices.Equal(got, want) {
 				t.Fatalf("the steps are %v", got)
+			}
+			if service {
+				doc, err := c.Spec(ctx, dir, "designs", mustManifest(t, fileOf(t, filepath.Join(dir, "trebi.json"))))
+				if err != nil || string(doc) != fileOf(t, filepath.Join(dir, "api.json")) {
+					t.Fatalf("api.json of the scaffold is not that of its service: %v\n%s", err, doc)
+				}
 			}
 			// Each command of uv uses the Python of the app, so the venv of
 			// the check is that of a save.

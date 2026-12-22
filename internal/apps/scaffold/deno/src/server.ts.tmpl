@@ -9,7 +9,8 @@ function main(): void {
   new Migrator(db, new URL("../migrations/", import.meta.url)).apply();
   const log = new JsonLog();
   const api = new ItemsApi(new ItemStore(db), log);
-  new AppServer(settings, (req, path) => api.handle(req, path), log).serve();
+  const handler = (req: Request, path: string): Promise<Response> => api.handle(req, path);
+  new AppServer(settings, handler, log, "/healthz", api.router).serve();
 }
 
 if (import.meta.main) main();

@@ -1,0 +1,108 @@
+{
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/items": {
+      "get": {
+        "description": "List the items, the oldest first.",
+        "operationId": "list_items",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "description": "One item of the app.",
+                    "properties": {
+                      "created_at": {
+                        "title": "Created At",
+                        "type": "string"
+                      },
+                      "id": {
+                        "title": "Id",
+                        "type": "integer"
+                      },
+                      "title": {
+                        "title": "Title",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "title",
+                      "created_at"
+                    ],
+                    "title": "Item",
+                    "type": "object"
+                  },
+                  "title": "Response List Items",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "List items"
+      },
+      "post": {
+        "description": "Add one item, then write one line for the activity of the app.",
+        "operationId": "add_item",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "description": "The body of a request that adds an item.",
+                "properties": {
+                  "title": {
+                    "title": "Title",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "title"
+                ],
+                "title": "ItemIn",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "One item of the app.",
+                  "properties": {
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "id": {
+                      "title": "Id",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "title",
+                    "created_at"
+                  ],
+                  "title": "Item",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Add an item"
+      }
+    }
+  }
+}

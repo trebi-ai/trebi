@@ -82,6 +82,9 @@ type Tool struct {
 	Name        string `json:"name"`
 	Script      string `json:"script"`
 	Description string `json:"description"`
+	// Input is the JSON Schema of a call, and Effect is read, write (the default), or destructive.
+	Input  json.RawMessage `json:"input,omitempty"`
+	Effect string          `json:"effect,omitempty"`
 }
 
 // ServiceSpec is the service of an app. ParseManifest sets the defaults.
@@ -191,6 +194,7 @@ const (
 	maxTitleRunes    = 80
 	maxToolDescRunes = 200
 	maxIconBytes     = 64 << 10
+	maxToolInput     = 8 << 10
 	skillFile        = "SKILL.md"
 	// kindApp is the only kind of an app description.
 	kindApp = "app"
@@ -321,9 +325,9 @@ func (m Manifest) CheckBundle(fsys fs.FS) []core.FieldError {
 	return append(errs, m.checkFiles(fsys)...)
 }
 
-// checkFiles checks the files that each app can have: the skill, the icon, and the chat instructions.
+// checkFiles checks the files that each app can have: the skill, the icon, the chat instructions, and api.json.
 func (m Manifest) checkFiles(fsys fs.FS) []core.FieldError {
-	return append(append(m.checkSkill(fsys), m.checkIcon(fsys)...), m.checkChatBundle(fsys)...)
+	return slices.Concat(m.checkSkill(fsys), m.checkIcon(fsys), m.checkChatBundle(fsys), m.checkAPI(fsys))
 }
 
 // checkChatBundle checks the instructions file of the chat, and its token cap against the cap of this machine.
@@ -564,6 +568,13 @@ func (m Manifest) checkTools() []core.FieldError {
 			errs = append(errs, core.FieldError{Field: field + ".description", Message: "is required"})
 		case n > maxToolDescRunes:
 			errs = append(errs, core.FieldError{Field: field + ".description", Message: fmt.Sprintf("must be 1 to %d characters", maxToolDescRunes)})
+		}
+		var schema map[string]any
+		if isSet(t.Input) && (len(t.Input) > maxToolInput || json.Unmarshal(t.Input, &schema) != nil) {
+			errs = append(errs, core.FieldError{Field: field + ".input", Message: "must be a JSON Schema object of at most 8 KiB"})
+		}
+		if e := t.Effect; e != "" && e != EffectRead && e != EffectWrite && e != EffectDestructive {
+			errs = append(errs, core.FieldError{Field: field + ".effect", Message: fmt.Sprintf("%q must be %s, %s, or %s", e, EffectRead, EffectWrite, EffectDestructive)})
 		}
 	}
 	return errs

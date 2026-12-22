@@ -361,7 +361,7 @@ func (r Route) missingMessage(targets map[string]Target) string {
 	msg := fmt.Sprintf("%s %s does not exist", kind, name)
 	var near []string
 	for _, t := range slices.Sorted(maps.Keys(targets)) {
-		if targets[t].Kind == kind && editDistance(t, name) <= 2 {
+		if targets[t].Kind == kind && EditDistance(t, name) <= 2 {
 			near = append(near, t)
 		}
 	}
@@ -374,8 +374,8 @@ func (r Route) missingMessage(targets map[string]Target) string {
 	return msg
 }
 
-// editDistance is the Levenshtein distance of a and b.
-func editDistance(a, b string) int {
+// EditDistance is the Levenshtein distance of a and b.
+func EditDistance(a, b string) int {
 	prev := make([]int, len(b)+1)
 	for j := range prev {
 		prev[j] = j

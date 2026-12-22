@@ -64,6 +64,13 @@ func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen
 				Action: func(ctx context.Context, c *cli.Command) error { return runAppCheck(ctx, c, tools) },
 			},
 			{
+				Name:      "spec",
+				ArgsUsage: "[dir]",
+				Usage:     "write api.json from the routes that the service of an app lists; needs no daemon",
+				Flags:     []cli.Flag{jsonFlag()},
+				Action:    func(ctx context.Context, c *cli.Command) error { return runAppSpec(ctx, c, tools) },
+			},
+			{
 				Name:      "new",
 				ArgsUsage: "<name>",
 				Usage:     "write a new app into a folder: a page, a tool, and with --service a service, with tests; the app passes the check of a save as it is; needs no daemon; the folder is ./<name> when --dir is not set",
@@ -549,9 +556,7 @@ func runAppCheck(ctx context.Context, c *cli.Command, tools exactTools) error {
 	if err != nil {
 		return err
 	}
-	tc := appToolchains(tools)
-	// The probe of a check reads no store, no secret, and no token.
-	checker := apps.NewChecker(tc, apps.NewSupervisor(nil, nil, tc, nil, nil, apps.SupervisorOptions{}), apps.CheckOptions{})
+	checker := appChecker(tools)
 	if c.Bool("fix") {
 		fixed, err := checker.Fix(ctx, dir, m)
 		if err != nil {
@@ -576,6 +581,67 @@ func runAppCheck(ctx context.Context, c *cli.Command, tools exactTools) error {
 	}
 	if chk != nil {
 		return cli.Exit("", 1)
+	}
+	return nil
+}
+
+// appChecker is the checker of a command that needs no daemon. Its probe reads no store, no secret, and no token.
+func appChecker(tools exactTools) *apps.Checker {
+	tc := appToolchains(tools)
+	return apps.NewChecker(tc, apps.NewSupervisor(nil, nil, tc, nil, nil, apps.SupervisorOptions{}), apps.CheckOptions{})
+}
+
+// appSpecReply is the JSON of `trebi app spec`. Operations counts the routes by effect.
+type appSpecReply struct {
+	Name       string         `json:"name"`
+	Dir        string         `json:"dir"`
+	Operations map[string]int `json:"operations"`
+	Changed    []string       `json:"changed"`
+}
+
+func runAppSpec(ctx context.Context, c *cli.Command, tools exactTools) error {
+	if c.Args().Len() > 1 {
+		return errors.New("usage: trebi app spec [dir] [--json]")
+	}
+	dir, m, errs, err := appFolder(c)
+	if err != nil {
+		return err
+	}
+	if len(errs) > 0 {
+		return invalidApp(dir, errs)
+	}
+	if m.Service == nil {
+		return errors.New("this app has no service")
+	}
+	name := filepath.Base(dir)
+	doc, err := appChecker(tools).Spec(ctx, dir, name, m)
+	var invalid *artifacts.InvalidError
+	if errors.As(err, &invalid) {
+		return invalidApp(dir, invalid.Fields)
+	}
+	if err != nil {
+		return err
+	}
+	file := filepath.Join(dir, "api.json")
+	was, err := os.ReadFile(file)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.WriteFile(file, doc, 0o644); err != nil {
+		return err
+	}
+	ops, _ := apps.ParseAPI(doc) // Spec gives a document that parses
+	reply := appSpecReply{Name: name, Dir: dir, Operations: map[string]int{}, Changed: apps.ChangedOperations(was, doc)}
+	for _, op := range ops {
+		reply.Operations[op.Effect]++
+	}
+	if c.Bool("json") {
+		return encodeJSON(c, reply)
+	}
+	w := outWriter(c)
+	fmt.Fprintf(w, "api.json: %d read, %d write, %d destructive\n", reply.Operations[apps.EffectRead], reply.Operations[apps.EffectWrite], reply.Operations[apps.EffectDestructive])
+	if len(reply.Changed) > 0 {
+		fmt.Fprintf(w, "changed: %s\n", strings.Join(reply.Changed, ", "))
 	}
 	return nil
 }

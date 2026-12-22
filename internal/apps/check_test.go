@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -611,6 +614,7 @@ func denoFiles() map[string]string {
 		"web/index.html":     "<!doctype html><title>Shop</title>",
 		"web/src/main.ts":    "export {};\n",
 		"web/app.js":         "built\n",
+		"api.json":           emptyAPI,
 		"deno.json":          denoCheckConfig,
 		"deno.lock":          `{"version":"5"}`,
 		"src/cli.ts":         "export {};\n",
@@ -900,9 +904,53 @@ func waitGroupGone(t *testing.T, pid int) {
 // seedProber keeps the seed of the last probe.
 type seedProber struct{ seed string }
 
-func (p *seedProber) Probe(_ context.Context, _ string, _ App, seed string) ([]byte, error) {
+func (p *seedProber) Probe(_ context.Context, _ string, _ App, seed string, _ func(context.Context, string) error) ([]byte, error) {
 	p.seed = seed
 	return nil, nil
+}
+
+// apiProber is a service that lists doc, or answers 404 when doc is empty.
+type apiProber struct{ doc string }
+
+func (p *apiProber) Probe(ctx context.Context, _ string, a App, _ string, while func(context.Context, string) error) ([]byte, error) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p.doc == "" || r.URL.Path != appBase(a.Name)+"_trebi/operations" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = io.WriteString(w, p.doc)
+	}))
+	defer srv.Close()
+	return nil, while(ctx, strings.TrimPrefix(srv.URL, "http://"))
+}
+
+func TestCheckAPICompare(t *testing.T) {
+	f := newFakeDeno(t)
+	p := &apiProber{}
+	c := NewChecker(Toolchains{Deno: NewDeno(f, filepath.Join(t.TempDir(), "deno"))}, p, CheckOptions{})
+	m := mustManifest(t, denoCheckManifest)
+	dir := writeBundle(t, denoFiles())
+	const added = `{"openapi":"3.1.0","paths":{"/x":{"get":{"operationId":"new_x","summary":"New"}}}}`
+	for _, tc := range []struct {
+		name, live string
+		want       []string
+	}{
+		{"equal", "{ \"paths\": {}, \"openapi\": \"3.1.0\" }", nil},
+		{"a new route", added, []string{"trebi app spec", "new_x"}},
+		{"no list", "", []string{"Use the route helper of trebi-app."}},
+	} {
+		p.doc = tc.live
+		report, err := c.Check(context.Background(), dir, shopName, m, CheckRun{})
+		last := lastStep(report)
+		if last.Step != StepHealth || (err == nil) != (tc.want == nil) {
+			t.Fatalf("%s: %v\n%s", tc.name, err, reportText(report))
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(last.Output, want) {
+				t.Errorf("%s: %q does not hold %q", tc.name, last.Output, want)
+			}
+		}
+	}
 }
 
 func TestCheckSeedDB(t *testing.T) {

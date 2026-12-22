@@ -1338,6 +1338,7 @@ func TestInjectDesignHead(t *testing.T) {
 func listenerFiles() map[string]string {
 	return map[string]string{
 		"trebi.json":              listenerManifest,
+		"api.json":                emptyAPI,
 		"web/index.html":          "<!doctype html><title>Designs</title><h1>Designs</h1>",
 		"web/app.js":              "console.log('designs')",
 		"pyproject.toml":          "[project]\nname = \"designs\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12,<3.13\"\ndependencies = []\n\n[project.scripts]\ndesigns = \"designs.cli:main\"\n",

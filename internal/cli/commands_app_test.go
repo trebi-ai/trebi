@@ -238,11 +238,11 @@ func TestAppNewRuntime(t *testing.T) {
 			".python-version", "migrations/001_init.sql", "pyproject.toml", "skill/SKILL.md", "src/shop/__init__.py", "src/shop/cli.py",
 			"src/shop/items.py", "tests/conftest.py", "tests/test_cli.py", "tests/test_items.py",
 			"trebi-app/pyproject.toml", "trebi-app/src/trebi_app/__init__.py", "trebi-app/src/trebi_app/activity.py",
-			"trebi-app/src/trebi_app/database.py", "trebi-app/src/trebi_app/logs.py", "trebi-app/src/trebi_app/py.typed", "trebi-app/src/trebi_app/records.py",
+			"trebi-app/src/trebi_app/database.py", "trebi-app/src/trebi_app/logs.py", "trebi-app/src/trebi_app/operations.py", "trebi-app/src/trebi_app/py.typed", "trebi-app/src/trebi_app/records.py",
 			"trebi-app/src/trebi_app/settings.py", "trebi.json", "web/icon.svg", "web/index.html",
 		}
 		if service {
-			files = append(files, "src/shop/server.py", "tests/test_server.py")
+			files = append(files, "api.json", "src/shop/server.py", "tests/test_server.py")
 			slices.Sort(files)
 		}
 		return files
@@ -1252,6 +1252,33 @@ func TestAppDesignCLI(t *testing.T) {
 	}
 }
 
+func TestAppSpec(t *testing.T) {
+	_, _ = appUVHome(t)
+	// The fake deno serves a folder as the service of the app notes.
+	bin := t.TempDir()
+	deno := filepath.Join(bin, "deno")
+	script := "#!/bin/sh\nexec python3 -m http.server \"$PORT\" --bind 127.0.0.1 --directory \"" + bin + "/www\"\n"
+	writeFiles(t, map[string]string{
+		deno: script,
+		filepath.Join(bin, "www/apps/notes/healthz"):           "ok",
+		filepath.Join(bin, "www/apps/notes/_trebi/operations"): `{"openapi":"3.1.0","paths":{"/a":{"get":{"summary":"A","operationId":"read_a"}}}}`,
+	})
+	dir := filepath.Join(t.TempDir(), "notes")
+	writeFiles(t, map[string]string{filepath.Join(dir, "trebi.json"): `{"schema":"trebi-app/1","kind":"app","title":"Notes","entry":"web/index.html",
+		"runtime":{"deno":{}},"service":{"script":"src/server.ts"}}`})
+	run := func() (string, error) {
+		return runCLIOptions(t, nil, Options{ExactTools: denoBin(deno)}, "", "app", "spec", dir)
+	}
+	out, err := run()
+	if err != nil || out != "api.json: 1 read, 0 write, 0 destructive\nchanged: read_a\n" {
+		t.Fatalf("%v %q", err, out)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "api.json"))
+	if err != nil || !strings.HasPrefix(string(raw), "{\n  \"openapi\": \"3.1.0\",\n") {
+		t.Fatalf("%v %s", err, raw)
+	}
+}
+
 func TestAppUpgrade(t *testing.T) {
 	_, calls := appUVHome(t)
 	deno := filepath.Join(t.TempDir(), "deno")
@@ -1344,6 +1371,19 @@ func TestAppRecordsCommands(t *testing.T) {
 		}
 		if got, want := s.take(), [][2]string{{tc.request, tc.body}}; !slices.Equal(got, want) {
 			t.Errorf("%v: sent %v, want %v", tc.args, got, want)
+		}
+	}
+}
+
+// writeFiles writes each file, which can run.
+func writeFiles(t *testing.T, files map[string]string) {
+	t.Helper()
+	for p, body := range files {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil { //nolint:gosec // a fake must run
+			t.Fatal(err)
 		}
 	}
 }

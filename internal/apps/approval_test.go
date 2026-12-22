@@ -1041,3 +1041,44 @@ func TestNeedsChatOfAgent(t *testing.T) {
 		t.Fatalf("a new AI program of the agent: %v", err)
 	}
 }
+
+func TestNeedsDestructive(t *testing.T) {
+	r := newApprovalRig(t, true, nil)
+	ctx := context.Background()
+	files := shopFiles()
+	files["api.json"] = apiDoc("delete", `{"operationId":"clear","summary":"Clear the list"}`)
+	v, err := saveAs(r.appServices, "ws1", shopName, files, agentOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := v.ArtifactID
+	ap, err := r.approvals.Get(ctx, id)
+	line := "Agents and the chat can delete data with: Clear the list"
+	if err != nil || !slices.Equal(ap.Missing.Destructive, []string{"api.clear"}) || !slices.Contains(ap.Lines, line) {
+		t.Fatalf("%v %+v", err, ap)
+	}
+	if ap, err = r.approvals.Decide(ctx, id, DecideOpts{Allow: true}); err != nil || !ap.Missing.Empty() {
+		t.Fatalf("%v %+v", err, ap)
+	}
+	// The same set asks nothing. A new destructive id asks, and the service still starts.
+	if _, err := saveAs(r.appServices, "ws1", shopName, withFile(files, "web/more.txt", "x"), agentOrigin); err != nil {
+		t.Fatal(err)
+	}
+	if ap, err = r.approvals.Get(ctx, id); err != nil || ap.State != ApprovalAllowed {
+		t.Fatalf("%v %+v", err, ap)
+	}
+	files["api.json"] = apiDoc("delete", `{"operationId":"purge","summary":"Purge"}`)
+	if _, err := saveAs(r.appServices, "ws1", shopName, files, agentOrigin); err != nil {
+		t.Fatal(err)
+	}
+	if ap, err = r.approvals.Get(ctx, id); err != nil || ap.State != ApprovalPending || !slices.Equal(ap.Missing.Destructive, []string{"api.purge"}) {
+		t.Fatalf("%v %+v", err, ap)
+	}
+	a, err := r.apps.Get(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.approvals.CanStart(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+}

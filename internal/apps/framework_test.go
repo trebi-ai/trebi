@@ -38,6 +38,7 @@ var frameworkRules = []struct {
 	{"check mode", []string{"TREBI_APP_CHECK=1", "no Trebi token"}},
 	{"tools", []string{"--json", "trebi app tool <app> <tool> [args...]", "goes to the tool unchanged", "before `app`", "trebi --workspace <ws> app tool designs list --json",
 		"output of the command", "exit code of the command", "`not_allowed`"}},
+	{"operations", []string{"the route helper", "the AI chooses by them", "`hidden`", "trebi app spec <dir>", "`effect`"}},
 	{"tests", []string{"temporary database"}},
 	{"skill of the app", []string{"skill/SKILL.md", "in the same version"}},
 	{"check before the save", []string{"trebi app check --fix <dir>", "refuses the save"}},

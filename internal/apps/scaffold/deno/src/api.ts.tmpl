@@ -1,23 +1,52 @@
-import type { JsonLog } from "@trebi/app";
+import { type JsonLog, type JsonSchema, Router } from "@trebi/app";
 import type { ItemStore } from "./items.ts";
 
-/** The API of the items. */
+const item: JsonSchema = {
+  type: "object",
+  properties: {
+    id: { type: "integer" },
+    title: { type: "string" },
+    created_at: { type: "string" },
+  },
+};
+
+/** The API of the items. Each route is also an operation of the app: see api.json. */
 export class ItemsApi {
-  constructor(private readonly store: ItemStore, private readonly log: JsonLog) {}
+  readonly router: Router = new Router();
+
+  constructor(store: ItemStore, log: JsonLog) {
+    this.router.route({
+      method: "GET",
+      path: "/api/items",
+      id: "list_items",
+      title: "List items",
+      description: "List the items, the oldest first.",
+      output: { type: "array", items: item },
+    }, () => Response.json(store.all()));
+    this.router.route({
+      method: "POST",
+      path: "/api/items",
+      id: "add_item",
+      title: "Add an item",
+      input: {
+        type: "object",
+        properties: { title: { type: "string", description: "The name of the item" } },
+        required: ["title"],
+      },
+      output: item,
+    }, (_req, _params, input) => {
+      const title = (input as { title?: unknown } | undefined)?.title;
+      if (typeof title !== "string" || title === "") {
+        return Response.json({ error: "title is required" }, { status: 400 });
+      }
+      const added = store.add(title);
+      log.activity(`Added ${added.title}`);
+      return Response.json(added, { status: 201 });
+    });
+  }
 
   async handle(req: Request, path: string): Promise<Response> {
-    if (path !== "/api/items") return Response.json({ error: "not found" }, { status: 404 });
-    if (req.method === "GET") return Response.json(this.store.all());
-    if (req.method !== "POST") {
-      return Response.json({ error: "method not allowed" }, { status: 405 });
-    }
-    const body: unknown = await req.json().catch(() => null);
-    const title = (body as { title?: unknown } | null)?.title;
-    if (typeof title !== "string" || title === "") {
-      return Response.json({ error: "title is required" }, { status: 400 });
-    }
-    const item = this.store.add(title);
-    this.log.activity(`Added ${item.title}`);
-    return Response.json(item, { status: 201 });
+    return await this.router.handle(req, path) ??
+      Response.json({ error: "not found" }, { status: 404 });
   }
 }
