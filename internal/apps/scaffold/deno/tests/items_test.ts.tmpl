@@ -1,0 +1,14 @@
+import { deepStrictEqual as equal } from "node:assert";
+import { newStore } from "./fixture.ts";
+
+Deno.test("add gives the item with its id", (): void => {
+  const item = newStore().add("Chair");
+  equal([item.id, item.title], [1, "Chair"]);
+});
+
+Deno.test("all lists the items oldest first", (): void => {
+  const store = newStore();
+  equal(store.all(), []);
+  const items = [store.add("Chair"), store.add("Table")];
+  equal(store.all(), items);
+});

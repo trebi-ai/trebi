@@ -1,6 +1,7 @@
 package apps
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -18,15 +19,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
-	"github.com/trebi-ai/trebi/internal/procgroup"
 )
 
-// ScaffoldOpts is one new app: its name, its title, its description, and whether it has a service.
+// ScaffoldOpts is one new app: its name, its title, its description, whether it has a service, and its runtime.
 type ScaffoldOpts struct {
 	Name        string
 	Title       string
 	Description string
 	Service     bool
+	Runtime     RuntimeKind // empty is RuntimeDeno
 }
 
 // scaffoldFile is one file of a new app: its path in the folder, and its text.
@@ -42,21 +43,21 @@ type scaffoldData struct {
 	Mark   string
 }
 
-// Scaffold writes a new app into a folder: the files of the templates, then the lock file that uv makes. It does not call `uv init`, so the files are fixed. The app passes the check of a save as it is.
+// Scaffold writes a new app into a folder: the files of the templates, the runtime package, then the format, the lock file and the built page that the runtime makes. It does not call `uv init` or `deno init`, so the files are fixed. The app passes the check of a save as it is.
 type Scaffold struct {
-	uv *UV
+	tc Toolchains
 }
 
-// The layout of the templates in scaffold/.
+// The layout of the templates: scaffold/shared/ and scaffold/<runtime>/.
 const (
-	scaffoldRoot = "scaffold"
-	tmplSuffix   = ".tmpl"
+	scaffoldRoot   = "scaffold"
+	scaffoldShared = scaffoldRoot + "/shared"
+	manifestFile   = "trebi.json"
+	tmplSuffix     = ".tmpl"
 	// scaffoldPython is the Python of a new app. Each template names it, and the lock of uv asks for it.
 	scaffoldPython = "3.12"
 	// packageDir is the folder of the templates that becomes src/<package>/.
 	packageDir = "src/package"
-	// lockOutput is the most output of `uv lock` that an error keeps.
-	lockOutput = 64 << 10
 )
 
 //go:embed all:scaffold
@@ -68,17 +69,16 @@ var ErrDirNotEmpty = errors.New("the folder is not empty")
 // scaffoldNameRE is the name of a new app: an artifact name that starts with a letter, so that it is also a Python package name.
 var scaffoldNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
-// scaffoldServiceFiles are the templates of a service. Write writes them only with ScaffoldOpts.Service.
-var scaffoldServiceFiles = []string{ //nolint:gochecknoglobals // the list of the templates of a service, never mutated
-	packageDir + "/logs.py",
-	packageDir + "/server.py",
-	"tests/test_server.py",
+// scaffoldServiceFiles are the templates of a service of each runtime. Write writes them only with ScaffoldOpts.Service.
+var scaffoldServiceFiles = map[RuntimeKind][]string{ //nolint:gochecknoglobals // static table, never mutated
+	RuntimeDeno: {"src/api.ts", "src/server.ts", "tests/api_test.ts", "web/deno.json", "web/src/main.ts"},
+	RuntimeUV:   {packageDir + "/server.py", "tests/test_server.py"},
 }
 
-// NewScaffold makes the scaffold. uv runs `uv lock --python <python>` on the new folder.
-func NewScaffold(uv *UV) *Scaffold { return &Scaffold{uv: uv} }
+// NewScaffold makes the scaffold. tc makes the lock file and the built page of the new folder.
+func NewScaffold(tc Toolchains) *Scaffold { return &Scaffold{tc: tc} }
 
-// Write writes the app o into dir, then runs `uv lock --python <python>` in dir. dir must be absent or empty. It returns the paths of the files that it wrote, relative to dir and in alphabetical order. Errors: *artifacts.InvalidError, ErrDirNotEmpty, artifacts.ErrNoUV (then it writes no file), the end of ctx, and a failure of `uv lock`: the files stay, and the error says how to make the lock file.
+// Write writes the app o into dir, then makes its lock file and, for a Deno service, its built page. dir must be absent or empty. It returns the paths of the files that it wrote, relative to dir and in alphabetical order. Errors: *artifacts.InvalidError, ErrDirNotEmpty, artifacts.ErrNoUV or artifacts.ErrNoDeno (then it writes no file), the end of ctx, and a failure of the runtime: the files stay, and the error says how to make the lock file.
 func (s *Scaffold) Write(ctx context.Context, dir string, o ScaffoldOpts) ([]string, error) {
 	if err := o.Check(); err != nil {
 		return nil, err
@@ -86,15 +86,23 @@ func (s *Scaffold) Write(ctx context.Context, dir string, o ScaffoldOpts) ([]str
 	if err := checkEmptyDir(dir); err != nil {
 		return nil, err
 	}
-	run, err := s.lockCommand(dir)
-	if err != nil {
-		return nil, err
-	}
+	o.Runtime = o.runtime()
 	files, err := o.render()
 	if err != nil {
 		return nil, err
 	}
-	slices.SortFunc(files, func(a, b scaffoldFile) int { return strings.Compare(a.path, b.path) })
+	i := slices.IndexFunc(files, func(f scaffoldFile) bool { return f.path == manifestFile })
+	m, errs := ParseManifest([]byte(files[i].body))
+	if len(errs) > 0 {
+		return nil, &artifacts.InvalidError{Fields: errs}
+	}
+	tc, err := s.tc.For(m)
+	if err != nil {
+		return nil, err
+	}
+	if err := tc.Ready(ctx, true); err != nil {
+		return nil, err
+	}
 	paths := make([]string, 0, len(files))
 	for _, f := range files {
 		dst := filepath.Join(dir, filepath.FromSlash(f.path))
@@ -106,26 +114,70 @@ func (s *Scaffold) Write(ctx context.Context, dir string, o ScaffoldOpts) ([]str
 		}
 		paths = append(paths, f.path)
 	}
-	return paths, runLock(ctx, run, dir)
-}
-
-// lockCommand is `uv lock --python <python>` for dir: the bundle of an app needs its lock file. The Python is the one of the app, so uv downloads no other Python to lock. Errors: artifacts.ErrNoUV.
-func (s *Scaffold) lockCommand(dir string) (procgroup.Command, error) {
-	if s.uv == nil {
-		return procgroup.Command{}, artifacts.ErrNoUV
+	if _, err := WritePackage(dir, o.Runtime); err != nil {
+		return paths, err
 	}
-	return s.uv.Command(dir, os.Environ(), "lock", "--python", scaffoldPython)
+	err = fs.WalkDir(os.DirFS(dir), runtimeFolder, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			paths = append(paths, p)
+		}
+		return err
+	})
+	if err != nil {
+		return paths, err
+	}
+	slices.Sort(paths)
+	return paths, s.lock(ctx, dir, m)
 }
 
-// Check refuses a name that is not an artifact name that starts with a letter, a name that is a word of Python, and a title that the app description does not admit. Errors: *artifacts.InvalidError.
+// lock makes the lock file of the app in dir, and the built page of a Deno service. A failure leaves the files in dir, and the error says how to make the lock file.
+func (s *Scaffold) lock(ctx context.Context, dir string, m Manifest) error {
+	var (
+		step, help string
+		out        []byte
+		err        error
+	)
+	if m.RuntimeKind() == RuntimeUV {
+		step, help = "uv lock", "Run `uv lock` in "+dir+" when uv works"
+		out, err = s.tc.UV.Lock(ctx, dir, m)
+	} else {
+		step, help = "deno fmt", "Run `trebi app upgrade "+dir+"`, then `trebi app check --fix "+dir+"`, when Deno works"
+		// The title and the description can make a line that the format step of a check refuses.
+		out, err = s.tc.Deno.Format(ctx, dir)
+		if err == nil {
+			step = "deno install"
+			out, err = s.tc.Deno.Relock(ctx, dir, m)
+		}
+		if err == nil && m.Service != nil {
+			step = "deno bundle"
+			out, err = s.tc.Deno.BuildPage(ctx, dir)
+		}
+	}
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		return fmt.Errorf("%s in %s: %w", step, dir, ctx.Err())
+	}
+	return fmt.Errorf("%s in %s: %v\n%s\nThe files of the app are in %s. %s",
+		step, dir, err, strings.TrimSpace(string(out)), dir, help)
+}
+
+// Check refuses a runtime that is not deno or uv, a name that is not an artifact name that starts with a letter, a name that Python cannot use for a uv app, and a title that the app description does not admit. Errors: *artifacts.InvalidError.
 func (o ScaffoldOpts) Check() error {
 	var errs []artifacts.FieldError
+	kind := o.runtime()
+	if kind != RuntimeDeno && kind != RuntimeUV {
+		errs = append(errs, artifacts.FieldError{Field: "runtime", Message: "must be deno or uv"})
+	}
 	switch {
 	case !scaffoldNameRE.MatchString(o.Name):
 		errs = append(errs, artifacts.FieldError{Field: "name", Message: "must match " + scaffoldNameRE.String()})
-	case pythonKeyword(o.Package()):
+	case kind == RuntimeUV && pythonKeyword(o.Package()):
 		errs = append(errs, artifacts.FieldError{Field: "name",
 			Message: fmt.Sprintf("%q is a word of Python, so the package cannot have that name. Use another name.", o.Package())})
+	case kind == RuntimeUV && o.Package() == "trebi_app":
+		errs = append(errs, artifacts.FieldError{Field: "name", Message: "is the name of the Trebi package. Use another name."})
 	}
 	switch n := utf8.RuneCountInString(strings.TrimSpace(o.Title)); {
 	case n == 0:
@@ -142,6 +194,9 @@ func (o ScaffoldOpts) Check() error {
 // Package is the name of the Python package of the app: the name with an underscore in place of each hyphen.
 func (o ScaffoldOpts) Package() string { return strings.ReplaceAll(o.Name, "-", "_") }
 
+// runtime is the runtime of the app: Deno when none is named.
+func (o ScaffoldOpts) runtime() RuntimeKind { return cmp.Or(o.Runtime, RuntimeDeno) }
+
 // target is the path in the folder of the new app for the template at rel.
 func (o ScaffoldOpts) target(rel string) string {
 	if rel == "python-version" {
@@ -150,7 +205,7 @@ func (o ScaffoldOpts) target(rel string) string {
 	return strings.ReplaceAll(rel, packageDir+"/", "src/"+o.Package()+"/")
 }
 
-// render gives each file of the new app from the templates of scaffold/. The templates of a service are there only with Service.
+// render gives each file of the new app from the shared templates and those of its runtime. The templates of a service are there only with Service. o.Runtime is set.
 func (o ScaffoldOpts) render() ([]scaffoldFile, error) {
 	root := template.New("scaffold").Funcs(template.FuncMap{"quote": quote, "html": html.EscapeString})
 	mark := ""
@@ -158,43 +213,35 @@ func (o ScaffoldOpts) render() ([]scaffoldFile, error) {
 		mark = string(unicode.ToUpper(r[0]))
 	}
 	var files []scaffoldFile
-	err := fs.WalkDir(scaffoldFS, scaffoldRoot, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(p, tmplSuffix) {
-			return err
-		}
-		rel := strings.TrimSuffix(strings.TrimPrefix(p, scaffoldRoot+"/"), tmplSuffix)
-		if !o.Service && slices.Contains(scaffoldServiceFiles, rel) {
+	for _, dir := range []string{scaffoldShared, scaffoldRoot + "/" + string(o.Runtime)} {
+		err := fs.WalkDir(scaffoldFS, dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, tmplSuffix) {
+				return err
+			}
+			rel := strings.TrimSuffix(strings.TrimPrefix(p, dir+"/"), tmplSuffix)
+			if !o.Service && slices.Contains(scaffoldServiceFiles[o.Runtime], rel) {
+				return nil
+			}
+			raw, err := fs.ReadFile(scaffoldFS, p)
+			if err != nil {
+				return err
+			}
+			t, err := root.New(rel).Parse(string(raw))
+			if err != nil {
+				return fmt.Errorf("template %s: %w", p, err)
+			}
+			var body strings.Builder
+			if err := t.Execute(&body, scaffoldData{ScaffoldOpts: o, Python: scaffoldPython, Mark: mark}); err != nil {
+				return fmt.Errorf("template %s: %w", p, err)
+			}
+			files = append(files, scaffoldFile{path: o.target(rel), body: body.String()})
 			return nil
-		}
-		raw, err := fs.ReadFile(scaffoldFS, p)
+		})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		t, err := root.New(rel).Parse(string(raw))
-		if err != nil {
-			return fmt.Errorf("template %s: %w", p, err)
-		}
-		var body strings.Builder
-		if err := t.Execute(&body, scaffoldData{ScaffoldOpts: o, Python: scaffoldPython, Mark: mark}); err != nil {
-			return fmt.Errorf("template %s: %w", p, err)
-		}
-		files = append(files, scaffoldFile{path: o.target(rel), body: body.String()})
-		return nil
-	})
-	return files, err
-}
-
-// runLock runs `uv lock` that the scaffold built for dir. A failure leaves the files of the app in dir, and the error says how to make the lock file.
-func runLock(ctx context.Context, run procgroup.Command, dir string) error {
-	out, err := run.Run(ctx, lockOutput)
-	switch {
-	case err == nil:
-		return nil
-	case ctx.Err() != nil:
-		return fmt.Errorf("uv lock in %s: %w", dir, ctx.Err())
 	}
-	return fmt.Errorf("uv lock in %s: %v\n%s\nThe files of the app are in %s. Run `uv lock` in %s when uv works",
-		dir, err, strings.TrimSpace(string(out)), dir, dir)
+	return files, nil
 }
 
 // pythonKeyword reports whether name is a word of Python. Such a word cannot be the name of a module, so uv cannot build the app.

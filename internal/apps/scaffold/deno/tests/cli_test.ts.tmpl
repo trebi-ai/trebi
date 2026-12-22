@@ -1,0 +1,22 @@
+import { deepStrictEqual as equal, throws } from "node:assert";
+import { ItemsCli } from "../src/cli.ts";
+import { newStore } from "./fixture.ts";
+
+Deno.test("add writes the activity line and the item", (): void => {
+  const out: string[] = [];
+  new ItemsCli(newStore(), (line) => out.push(line)).run(["add", "Chair"]);
+  equal(out[0], '{"activity":"Added Chair"}');
+  equal(out[1]?.endsWith("1  Chair"), true);
+});
+
+Deno.test("list --json prints the items", (): void => {
+  const store = newStore();
+  const item = store.add("Chair");
+  const out: string[] = [];
+  new ItemsCli(store, (line) => out.push(line)).run(["list", "--json"]);
+  equal(out.map((line) => JSON.parse(line)), [[item]]);
+});
+
+Deno.test("an unknown command fails", (): void => {
+  throws(() => new ItemsCli(newStore()).run(["drop"]), /usage/);
+});

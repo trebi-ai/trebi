@@ -1,0 +1,10 @@
+import { DatabaseSync } from "node:sqlite";
+import { Migrator } from "@trebi/app";
+import { ItemStore } from "../src/items.ts";
+
+/** A store on a database in memory with the migrations applied. */
+export function newStore(): ItemStore {
+  const db = new DatabaseSync(":memory:");
+  new Migrator(db, new URL("../migrations/", import.meta.url)).apply();
+  return new ItemStore(db);
+}

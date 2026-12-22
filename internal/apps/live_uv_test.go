@@ -240,8 +240,8 @@ func killedBy(err error) bool {
 	return errors.As(err, &exit) && exit.String() == "signal: killed"
 }
 
-// TestCheckerLive runs the checker with the real uv on the scaffold of a new app, with a tool and with a service. Each step passes, and the health step starts the real service of the scaffold. Set TREBI_TEST_UV to the path of uv. The test skips when the variable is not set. The scaffold makes the lock file with the real uv, and the cache and the Python of uv stay under the Trebi home of the test.
-func TestCheckerLive(t *testing.T) {
+// TestLiveUVScaffoldPassesCheck runs the checker with the real uv on the scaffold of a new app, with a tool and with a service. Each step passes, and the health step starts the real service of the scaffold. Set TREBI_TEST_UV to the path of uv. The test skips when the variable is not set. The scaffold makes the lock file with the real uv, and the cache and the Python of uv stay under the Trebi home of the test.
+func TestLiveUVScaffoldPassesCheck(t *testing.T) {
 	uvPath := os.Getenv("TREBI_TEST_UV")
 	if uvPath == "" {
 		t.Skip("TREBI_TEST_UV is not set")
@@ -255,8 +255,8 @@ func TestCheckerLive(t *testing.T) {
 	for _, service := range []bool{false, true} {
 		t.Run(fmt.Sprint(service), func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "designs")
-			o := ScaffoldOpts{Name: "designs", Title: "Designs", Description: "Keep the designs", Service: service}
-			if _, err := NewScaffold(u).Write(ctx, dir, o); err != nil {
+			o := ScaffoldOpts{Name: "designs", Title: "Designs", Description: "Keep the designs", Service: service, Runtime: RuntimeUV}
+			if _, err := NewScaffold(Toolchains{UV: u}).Write(ctx, dir, o); err != nil {
 				t.Fatalf("the scaffold with the real uv: %v", err)
 			}
 			want := []string{"bundle pass", "lock pass", "sync pass", "format pass", "lint pass", "types pass", "tests pass", "health pass"}

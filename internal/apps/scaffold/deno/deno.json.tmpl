@@ -1,0 +1,18 @@
+{
+  "workspace": [{{if .Service}}"./web", {{end}}"./trebi-app"],
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitReturns": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "lint": {
+    "rules": { "include": ["explicit-function-return-type", "explicit-module-boundary-types"] },
+    "exclude": ["trebi-app/", "web/app.js"]
+  },
+  "fmt": { "lineWidth": 100, "exclude": ["trebi-app/", "web/app.js"] }
+}

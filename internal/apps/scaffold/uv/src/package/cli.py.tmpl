@@ -2,14 +2,14 @@
 
 import json
 import os
+import sys
 from dataclasses import asdict
 from typing import Annotated
 
 import typer
+from trebi_app import Activity, Database, Migrator, Settings
 
-from {{.Package}}.database import Database, Migrator
-from {{.Package}}.items import ItemStore
-from {{.Package}}.settings import Settings
+from {{.Package}}.items import MIGRATIONS, ItemStore
 
 
 class ItemsCli:
@@ -28,7 +28,7 @@ class ItemsCli:
         if as_json:
             print(json.dumps(asdict(item)))
             return
-        self.note(f"Added {item.title}")
+        Activity(sys.stdout).note(f"Added {item.title}")
         print(f"{item.created_at}  {item.id}  {item.title}")
 
     def list(
@@ -43,10 +43,6 @@ class ItemsCli:
         for item in items:
             print(f"{item.created_at}  {item.id}  {item.title}")
 
-    def note(self, text: str) -> None:
-        """Write one line for the activity of the app. Trebi shows the line to a person."""
-        print(json.dumps({"activity": text[:200]}), flush=True)
-
 
 def build(cli: ItemsCli) -> typer.Typer:
     """Make the typer app from the commands of the tool."""
@@ -60,5 +56,5 @@ def main() -> None:
     """Build the objects, then run the tool."""
     settings = Settings.from_env(os.environ)
     conn = Database(settings.db_path).connect()
-    Migrator(conn, settings.migrations_dir).apply()
+    Migrator(conn, MIGRATIONS).apply()
     build(ItemsCli(ItemStore(conn)))()

@@ -1,0 +1,18 @@
+import { deepStrictEqual as equal } from "node:assert";
+import { JsonLog } from "@trebi/app";
+import { ItemsApi } from "../src/api.ts";
+import { newStore } from "./fixture.ts";
+
+Deno.test("POST then GET lists the item", async (): Promise<void> => {
+  const api = new ItemsApi(newStore(), new JsonLog({ write: () => {} }));
+  const call = async (method: string, body?: unknown): Promise<[number, unknown]> => {
+    const init = body === undefined ? { method } : { method, body: JSON.stringify(body) };
+    const response = await api.handle(new Request("http://app/api/items", init), "/api/items");
+    return [response.status, await response.json()];
+  };
+  equal(await call("GET"), [200, []]);
+  const [status, item] = await call("POST", { title: "Chair" });
+  equal(status, 201);
+  equal(await call("GET"), [200, [item]]);
+  equal((await call("POST", {}))[0], 400);
+});
