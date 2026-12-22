@@ -12,30 +12,42 @@ An app has one of three levels. A `page` app is a page only. A `tool` app also h
 
 ## Make an app
 
-Read the skill `trebi-apps` before you build. It has the rules of an app: one Python tool chain, one folder layout, one database, one class that owns the data, typed code, tests, and how to check and save. Each run of a job or of an agent gets the skill. The assistant gets it when a person selects it in the settings of the assistant. It can also read it with `trebi skill show trebi-apps`. A person can archive the skill, but nobody can change it: it changes only with a release of Trebi.
+Read the skill `trebi-apps` before you build. It has the rules of an app: the choice of the runtime, the folder layout, one database, one class that owns the data, typed code, tests, and how to check and save. Each run of a job or of an agent gets the skill. The assistant gets it when a person selects it in the settings of the assistant. It can also read it with `trebi skill show trebi-apps`. A person can archive the skill, but nobody can change it: it changes only with a release of Trebi.
 
 ```bash
 trebi app new designs
+trebi app new report --runtime uv
 trebi app new shop --service --title "Shop" --description "A shopping list"
 trebi app new designs --dir ./apps/designs --json
 ```
 
-`trebi app new <name>` is **local only** and needs no daemon. It writes a small complete app into a folder: a page, a tool that an agent runs, tests, and the skill of the app. With `--service`, the app also has a service with an API. Then uv makes the lock file. The app passes `trebi app check` as it is. The folder is `./<name>`, or `--dir`, and it must be empty. With no `--title`, the title comes from the name: `my-shop` gives "My shop".
+`trebi app new <name>` is **local only** and needs no daemon. It writes a small complete app into a folder: a page, a tool that an agent runs, tests, and the skill of the app. With `--service`, the app also has a service with an API. The runtime is Deno (TypeScript). Use `--runtime uv` only for a Python app that needs the Python data or ML libraries. Then the runtime makes the lock file. Trebi downloads its Deno one time, at the first use. uv must be on the machine. The app passes `trebi app check` as it is. The folder is `./<name>`, or `--dir`, and it must be empty. With no `--title`, the title comes from the name: `my-shop` gives "My shop".
 
 Set `icon` in `trebi.json` (for example `web/icon.svg`, at most 64 KiB). The Apps list shows it, also when the app is stopped. With no icon, the list shows the first letters of the title. A save refuses an icon that is not in the bundle or is above 64 KiB.
 
 Then change the code in that folder and save the folder as one version: `trebi artifact put <name> --dir <folder> --mode replace --note "<what changed>"`. To change an app that exists, get its files first with `trebi app pull`.
 
-## The check of an app
+## Check an app before its save
 
-A save of an app with a tool or a service runs the check of the app: the rules of the bundle, then the steps of `uv` (lock, sync, format, lint, types, tests), then the health of the service. A failed step refuses the save. The save runs the check, so a separate check before the save doubles the time. A save that changes only page files in `web/` (no Python file) uses the last passed check of the same code on this machine. It checks only the bundle rules. `trebi app check` checks a folder with no save:
+A save of an app with a tool or a service runs the check of the app: the rules of the bundle, then the steps of the runtime, then the health of the service. The steps of Deno are `lock`, `format`, `lint`, `types`, `tests`, and `page` (`web/app.js` must be the build of `web/src/main.ts`). The steps of uv are `lock`, `sync`, `format`, `lint`, `types`, and `tests`. A failed step refuses the save. The save runs the check, so a separate check without `--fix` before the save doubles the time. For a Python app, a save that changes only page files in `web/` (no Python file) uses the last passed check of the same code on this machine. It checks only the bundle rules. `trebi app check` checks a folder with no save. With `--fix`, it first formats the code, fixes the lint faults that it can, and builds the page of a Deno app:
 
 ```bash
 trebi app check ./designs
+trebi app check --fix ./designs
 trebi app check ./designs --name designs --json
 ```
 
-`trebi app check` is **local only** and needs no daemon: it runs the checks on the folder as it is. The exit code is 1 when a step fails, and the output shows the step that failed.
+`trebi app check` is **local only** and needs no daemon: it runs the checks on the folder. Without `--fix`, it changes no file of the code. The exit code is 1 when a step fails, and the output shows the step that failed.
+
+## Update the runtime package
+
+The folder `trebi-app/` of a bundle holds the common code of the app. Trebi owns it: a save refuses a changed copy.
+
+```bash
+trebi app upgrade ./designs
+```
+
+`upgrade` replaces `trebi-app/` with the version of this Trebi and updates the lock file. It is **local only** and needs no daemon. It saves nothing: save the folder after it. A copy of an older version stays valid, and the check prints a note about the newer one.
 
 ## List and read the apps
 
@@ -167,7 +179,7 @@ trebi app tool designs add "Wing chair"
 trebi --workspace reports app tool designs add "Wing chair"
 ```
 
-`tool` runs one tool of the app. The tool gets the data folder of the app, its secrets, and its access. It runs in the folder of the command. Its output is the output of the command, and its exit code is the exit code of the command. Trebi records the run in the activity of the app, and a tool can add a note there: a line of its output that is a JSON object with an `activity` field, for example `{"activity": "Added the Wing chair"}`.
+`tool` runs one tool of the app. The tool gets the data folder of the app, its secrets, and its access. It runs in the folder of the command. A Deno tool can read and write only its bundle, its data folder, its temporary folder, and that folder of the command. Its output is the output of the command, and its exit code is the exit code of the command. Trebi records the run in the activity of the app, and a tool can add a note there: a line of its output that is a JSON object with an `activity` field, for example `{"activity": "Added the Wing chair"}`.
 
 Each argument after the tool goes to the tool as it is, `--json` included. Thus give the flags of Trebi before `app`, as in the last example. `<app>` is the id of the artifact, or its name with the workspace.
 

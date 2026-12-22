@@ -20,33 +20,33 @@ An app is an artifact of kind `app`. It has three levels:
 
 Use the lowest level that does the work. A tool needs no service. Trebi starts and stops a service. Never start, stop, or schedule an app process yourself. Never install a launchd job, a cron line, or a `tailscale serve` rule for an app.
 
-## 2. Start
+## 2. Choose the runtime
 
-Run `trebi app new <name>` for a new app. Add `--service` for a service. Run `trebi app pull <name>` to change an app that exists. It writes the files of the newest version into `./<name>`. Add `@<version>` for an old version. After a rename, pull the app again. Work in that folder.
+Use Deno (TypeScript) for each app by default. Use Python with uv only when the app needs pandas, polars, numpy, DuckDB, scikit-learn, or another Python data or ML library, or when it scans about 1 million rows or more. Write the choice and its reason in the version note.
 
-## 3. Bundle layout
+## 3. Start
 
-Keep this layout: `trebi.json`, `pyproject.toml`, `uv.lock`, `.python-version`, `src/<package>/`, `migrations/`, `web/`, `tests/`, `skill/SKILL.md`. Put no data in the bundle.
+Run `trebi app new <name>` for a new Deno app. Add `--runtime uv` for a Python app. Add `--service` for a service. Run `trebi app pull <name>` to change an app that exists. It writes the files of the newest version into `./<name>`. Add `@<version>` for an old version. After a rename, pull the app again. Work in that folder.
 
-## 4. Manifest
+## 4. The reference of the runtime
 
-Set `schema` to `trebi-app/1` and `kind` to `app` in `trebi.json`. Name each tool and the service script as an entry of `[project.scripts]` in `pyproject.toml`. Declare each connection operation, the `ask` capability, and each secret that the app uses. Declare nothing that the app does not use. Use the narrowest `access`. Each new capability, secret, or wider access waits for a person. Set `icon` in `trebi.json` to a square picture in `web/`, such as `web/icon.svg`. Use an SVG, or a PNG of 180 px. Keep it at most 64 KiB. Link the same file from the page: `<link rel="icon" href="icon.svg">`. The Apps list and the tab of the page show this picture. A favicon that only the page links does not show in the Apps list. `trebi app new` writes a first icon; change it to a picture that fits the app.
+Read `deno.md` for a Deno app and `python.md` for a Python app, before you write code. They are in the folder of this skill. Each one has the layout, the tools, and the libraries of its runtime. For each library that they do not name, give the reason in the version note.
 
-## 5. uv only
+## 5. Manifest
 
-Use uv for each Python step. Keep `pyproject.toml` and `uv.lock` in the bundle. Add a package with `uv add <package>`. Add a dev tool with `uv add --dev <tool>`. Run code with `uv run --frozen`. Do not use pip, `requirements.txt`, `setup.py`, or a virtual environment that you make by hand.
+Set `schema` to `trebi-app/1` and `kind` to `app` in `trebi.json`. Set `runtime` to `{"deno": {}}` or to `{"uv": {"python": "3.12"}}`. Name the script of each tool and of the service as the reference of the runtime says. Declare each connection operation, the `ask` capability, and each secret that the app uses. Declare nothing that the app does not use. Use the narrowest `access`. Each new capability, secret, or wider access waits for a person. Set `icon` in `trebi.json` to a square picture in `web/`, such as `web/icon.svg`. Use an SVG, or a PNG of 180 px. Keep it at most 64 KiB. Link the same file from the page: `<link rel="icon" href="icon.svg">`. The Apps list and the tab of the page show this picture. A favicon that only the page links does not show in the Apps list. `trebi app new` writes a first icon; change it to a picture that fits the app.
 
-## 6. Python
+## 6. The Trebi package
 
-Use Python 3.12. Use the src layout: all code is in `src/<package>/`.
+The folder `trebi-app/` holds the common code of an app: the settings, the database, the migrations, the logs, and the activity line. Import it, and do not write that code again. Do not edit `trebi-app/`: a save refuses a changed copy. Run `trebi app upgrade <dir>` to move to a newer package. It also updates the lock file.
 
-## 7. Libraries
+## 7. The sandbox of a Deno app
 
-Use FastAPI and uvicorn for a service. Use typer for a tool. Use the standard `sqlite3` module for data. Use pytest for tests. For each other library, give the reason in the version note.
+A Deno service reads only its bundle, its data folder, and its temporary folder (`TMPDIR`). It writes only the data folder and the temporary folder. It answers only on its port. It reads only the Trebi variables and its declared secrets. It cannot run a program, load native code, or call the internet. It can call Trebi only when the manifest declares a connection operation or `ask`. A remote import that is not in `deno.lock` fails. A tool has the same limits, it has no port, and it can also read and write the folder of the command. Put each file that stays in the data folder. Declare each secret. A Python app has no sandbox. Write it as if it had one.
 
 ## 8. Data
 
-Keep all records in SQLite at the path in `TREBI_APP_DB`. Turn on WAL mode when you open the database. Do not keep records in JSON files. Put large files (images, models, exports) in the data folder at `TREBI_APP_DATA`. Keep their paths in SQLite. The data folder stays when a version changes. It stays when a person goes back to an old version.
+Keep all records in SQLite at the path in `TREBI_APP_DB`. Open it with the database class of the Trebi package, which turns on WAL mode. Do not keep records in JSON files. Put large files (images, models, exports) in the data folder at `TREBI_APP_DATA`. Keep their paths in SQLite. The data folder stays when a version changes. It stays when a person goes back to an old version.
 
 ## 9. One store
 
@@ -54,71 +54,52 @@ Put all SQL in one store class. No other module writes SQL.
 
 ## 10. Migrations
 
-Change the schema only with a new numbered file in `migrations/`: `001_init.sql`, `002_<what>.sql`, and so on. Never change or delete a migration that a saved version has. Apply the new migrations at start, in number order. Record each one in the database.
+Change the schema only with a new numbered file in `migrations/`: `001_init.sql`, `002_<what>.sql`, and so on. Never change or delete a migration that a saved version has. Apply them at start with the migrator of the Trebi package.
 
 ## 11. Classes
 
-Give behavior to classes. Give each class its dependencies in `__init__`. Use a module-level function only for a pure conversion. Use it also for the `main()` entry point of `cli.py` and `server.py`, which builds the objects. Do not make `utils.py` or `helpers.py`.
+Give behavior to classes. Give each class its dependencies in its constructor. Use a module-level function only for a pure conversion and for the `main()` of an entry point, which builds the objects. Put one concept in one module. Keep the entry points of the service and of a tool thin: they read input, call one object, and write output. Do not make a `utils` or a `helpers` module.
 
-## 12. Records
+## 12. Types
 
-Use frozen dataclasses for records.
+Give a type to each parameter, return value, and attribute. The check refuses a type fault and a missing type. Do not turn a rule off for the whole project. If you must ignore a rule on one line, give the reason on that line.
 
-## 13. Types
+## 13. Settings
 
-Give a type to each parameter, return value, and attribute. Trebi runs `ty check`. A warning fails the check too. The ruff rules `ANN` refuse a missing type, because ty does not report it.
+Read settings only through the `Settings` class of the Trebi package, one time, at start. It reads the `TREBI_APP_*` variables and `PORT`. `TREBI_APP_URL` is the address of the app on the private network. It is empty when the app is not on the network. Read each secret by its name.
 
-## 14. Modules
+## 14. Service
 
-Put one concept in one module. Keep `server.py` and `cli.py` thin: they read input, call one object, and write output.
+Bind to `127.0.0.1` and the port in `PORT`. Serve each route under `TREBI_APP_BASE`. Trebi sends the full path `/apps/<name>/…` to the service and adds `X-Forwarded-Prefix`. Answer `GET` on `TREBI_APP_BASE` plus `healthz` with 200. This is the manifest `health`; its default is `/healthz`. Use relative links in each page and each answer. A service route wins over a page file with the same path. Thus do not give a service route the path of a file in `web/`. Change data only in a `POST`, `PUT`, `PATCH`, or `DELETE` route, never in a `GET` route. Trebi refuses a change and a WebSocket from a page of another address. A page that opens a WebSocket or an EventSource closes it when the page is hidden (`visibilitychange`) and opens it again when the page shows, with a backoff. An open connection keeps the service awake. A stop, a new version, or a crash closes each connection (WebSocket code 1012), so the page must open it again. End each open stream when the service stops. Stop cleanly on SIGTERM. Write logs as JSON lines to standard output.
 
-## 15. Settings
-
-Read settings only in one `Settings` class. Read them only from the `TREBI_APP_*` variables and `PORT`. Read them one time, at start. `TREBI_APP_URL` is the address of the app on the private network. It is empty when the app is not on the network.
-
-## 16. Service
-
-Bind to `127.0.0.1` and the port in `PORT`. Serve each route under `TREBI_APP_BASE`. Trebi sends the full path `/apps/<name>/…` to the service and adds `X-Forwarded-Prefix`. Answer `GET` on `TREBI_APP_BASE` plus `healthz` with 200. This is the manifest `health`; its default is `/healthz`. Use relative links in each page and each answer. A service route wins over a page file with the same path. Thus do not give a service route the path of a file in `web/`. Change data only in a `POST`, `PUT`, `PATCH`, or `DELETE` route, never in a `GET` route. Trebi refuses a change and a WebSocket from a page of another address. A page that opens a WebSocket or an EventSource closes it when the page is hidden (`visibilitychange`) and opens it again when the page shows, with a backoff. An open connection keeps the service awake. A stop, a new version, or a crash closes each connection (WebSocket code 1012), so the page must open it again. End each open stream when the service stops: keep `timeout_graceful_shutdown` in `uvicorn.run`. A WebSocket route needs the `websockets` package. Stop cleanly on SIGTERM. Write logs as JSON lines to standard output.
-
-## 17. Check mode
+## 15. Check mode
 
 The check starts the service with `TREBI_APP_CHECK=1`. Each secret is empty, and there is no Trebi token. The service must start and answer its health path in that mode. Read a secret only when a request needs it.
 
-## 18. Tools
+## 16. Tools
 
 Make each tool command thin: parse the arguments, call the store or a service class, and print the result. Print JSON when the caller gives `--json`. Agents run a tool with `trebi app tool <app> <tool> [args...]`. Each argument after `<tool>` goes to the tool unchanged. Thus give the flags of Trebi before `app`, for example `trebi --workspace <ws> app tool designs list --json`. The output of the tool is the output of the command. The exit code of the tool is the exit code of the command. Only an agent that uses an app can run its tools in a run: the owner agent, or an agent that a person added. When Trebi answers `not_allowed`, ask a person to add your agent to the app.
 
-## 19. Tests
+## 17. Tests
 
-Write a test for each store method and for each tool command. For a service, also write a test for its health path and for each route. Tests use a temporary database, never the data folder. Tests do not read the files of `web/`.
+Write a test for each store method and for each tool command. For a service, also write a test for each route. Tests use a temporary database, never the data folder. Tests do not read the files of `web/`.
 
-## 20. Skill of the app
+## 18. Skill of the app
 
-Keep `skill/SKILL.md` correct. Its front matter `name` is the app name. It tells agents what the app does, each tool command with an example, and how to change the app. When you change a tool or a behavior, change `skill/SKILL.md` in the same version. To change the name of an app, run `trebi app rename <app> <new-name>`. Trebi changes the `name` line of `skill/SKILL.md`. Do not make a new app to change a name. Do not copy a data folder.
+Keep `skill/SKILL.md` correct. Its front matter `name` is the app name. It tells agents what the app does, its runtime, each tool command with an example, and how to change the app. When you change a tool or a behavior, change `skill/SKILL.md` in the same version. To change the name of an app, run `trebi app rename <app> <new-name>`. Trebi changes the `name` line of `skill/SKILL.md`. Do not make a new app to change a name. Do not copy a data folder.
 
-## 21. The save checks
+## 19. Check before the save
 
-Each save of an app runs the check: the lock, the format, the lint, the types (`ty check`), the tests, and the health of a service. A failed step refuses the save and shows the output of that step. Do not run `trebi app check <dir>` before a save: then the check runs two times. Run it only to check a folder with no save. A save that changes only page files in `web/` (no Python file) uses the last passed check of the same code on this machine. It checks only the bundle rules.
+Run `trebi app check --fix <dir>` before a save. It formats the code, fixes the lint faults that it can, builds the page of a Deno app, and runs the check. Each save of an app with a tool or a service also runs the check: the bundle rules, the lock, the format, the lint, the types, the tests, and the health of a service. A failed step refuses the save and shows the output of that step. Do not run `trebi app check <dir>` without `--fix` before a save: it only does the work of the save two times.
 
-## 22. Save
+## 20. Save
 
 Save the whole folder as one version: `trebi artifact put <name> --dir <dir> --mode replace --note "<what changed>"`. `--mode replace` makes the new version equal to the folder, so a file that you deleted goes. One request makes one version. Write the note in plain words for a person. Put all changes in one save. Do not save one file at a time: each save runs the check. Save a picture or another binary file with the folder, never as base64 text in a tool call. Do not send files to the address of Trebi with curl.
 
-## 23. Default `pyproject.toml`
-
-Keep these settings:
-
-- ruff: `line-length = 100`.
-- ruff lint: `select = ["E", "F", "I", "B", "UP", "SIM", "N", "RUF", "PL", "PT", "ANN"]`.
-- ty: `[tool.ty.terminal] error-on-warning = true`.
-- The dev group: `ruff`, `ty`, `pytest`.
-
-Do not turn a rule off for the whole project. If you must ignore a rule on one line, give the reason on that line.
-
-## 24. When a check fails
+## 21. When a check fails
 
 Read the output of the failed step. Fix the cause, not the check. Fix the cause and save again.
 
-## 25. Activity
+## 22. Activity
 
-When a tool or a service does a thing that a person cares about, print one JSON line to standard output: `{"activity": "<text>"}`. Write the text in plain words for a person. Use at most 200 characters. Trebi shows these lines in the activity of the app. Do not print an activity line for each request.
+When a tool or a service does a thing that a person cares about, write one JSON line to standard output with the Trebi package: `{"activity": "<text>"}`. Write the text in plain words for a person. Use at most 200 characters. Trebi shows these lines in the activity of the app. Do not print an activity line for each request.
