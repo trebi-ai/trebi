@@ -489,7 +489,7 @@ func TestSupervisorHealthTimeout(t *testing.T) {
 		t.Fatalf("a crashed service keeps its process: %+v", st)
 	}
 	// The log of the service says why.
-	rows := logRows(t, r.sup.OpenLog(id))
+	rows := logRows(t, streamlog.New(home.AppLogPath(id)).Open())
 	if !slices.ContainsFunc(rows, func(row streamlog.Row) bool {
 		return row.Stream == "system" && strings.Contains(row.Line, "no health answer")
 	}) {
@@ -951,7 +951,7 @@ func TestSupervisorLogFile(t *testing.T) {
 	r.waitReady(t, id, 1)
 	var rows []streamlog.Row
 	waittest.Until(t, "the log holds the two streams", func() bool {
-		rows = logRows(t, r.sup.OpenLog(id))
+		rows = logRows(t, streamlog.New(home.AppLogPath(id)).Open())
 		return slices.ContainsFunc(rows, func(row streamlog.Row) bool { return row.Stream == "stderr" })
 	})
 	stdout := slices.ContainsFunc(rows, func(row streamlog.Row) bool { return row.Stream == "stdout" && strings.HasPrefix(row.Line, "env {") })
@@ -977,7 +977,7 @@ func TestSupervisorActivityLine(t *testing.T) {
 	// The log is the proof that the reader read each line: a line reaches the log before its note.
 	var lines []streamlog.Row
 	waittest.Until(t, "the log holds each line of the service", func() bool {
-		lines = logRows(t, r.sup.OpenLog(id))
+		lines = logRows(t, streamlog.New(home.AppLogPath(id)).Open())
 		return slices.ContainsFunc(lines, func(row streamlog.Row) bool { return row.Stream == "stdout" && row.Line == "Added sugar" })
 	})
 	rows, err := r.apps.Activity(r.ctx, id, ActivityOpts{})

@@ -49,10 +49,26 @@ Allow or deny what an app asks for: its service, the private network, its secret
 - `decision` (string, required): `allow` or `deny`.
 
 ### logs
-Read the end of the log of the service of an app. The reply is `{"lines": [...]}`. Each line is one row of the log as JSON text, with `t`, `stream`, and `line`. An app with no service returns `invalid` (422).
+Read the log of an app, oldest line first. The reply is `{"items": [...], "next_cursor", "detail_until"}`. It has the newest lines that match. `next_cursor` gets the older lines. `detail_until` is the end of detailed logs, or `null`. An app with no service has a log too.
+
+Each line has `ts`, `level` (`debug`, `info`, `warn`, or `error`), `source`, and `event`, and can have `msg`, `trace`, `thread`, `viewer`, `caller`, `op`, `status`, `ms`, `err`, `stack`, and `fields`. The source `service` is the service of the app, `page` is its pages, and `trebi` is what Trebi does for the app. A line of the service that is plain text has the event `output`. To find a fault, filter to the level `error`, then read all lines of one `trace`.
 - `app` (string, required): id or name of the app.
 - `workspace` (string, optional): workspace id. It finds an app by its name.
-- `lines` (number, optional): the number of lines at the end of the log. The default is 200, the most is 5000.
+- `source` (string, optional): `service`, `page`, or `trebi`. Separate two sources with a comma.
+- `level` (string, optional): the lowest level to show.
+- `trace` (string, optional): the trace of one request.
+- `thread` (string, optional): the id of one chat thread.
+- `since` (string, optional): an RFC 3339 time, or a duration before now such as `1h`.
+- `until` (string, optional): as `since`, the newest time to show.
+- `q` (string, optional): a text in the line, in any case.
+- `limit` (number, optional): the number of lines. The default is 200, the most is 5000.
+- `cursor` (string, optional): the `next_cursor` of the reply before.
+
+### log_detail
+Turn on detailed logs of an app for a short time. The log then has the input and the output of each operation, and the `debug` lines. They turn off by themselves. The reply is `{"detail_until"}`. A run cannot do this: the reply is `forbidden`.
+- `app` (string, required): id or name of the app.
+- `workspace` (string, optional): workspace id. It finds an app by its name.
+- `minutes` (number, required): from 0 to 120. 0 turns detailed logs off. Use 30 unless the user asks for another time.
 
 ### data
 Read the data folder of an app. With no `path`, or with a folder, the reply is `{"items": [...]}`. Each item has `path`, `dir`, `size_bytes`, and `modified_at`. With a file, the reply is the file: text as it is, or `{"content", "encoding": "base64"}` for bytes that are not text. A path that leaves the folder returns `invalid` (422). A path that is not there returns `not_found`.

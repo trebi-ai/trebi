@@ -149,17 +149,7 @@ func appCommand(run toolRunner) *cli.Command { //nolint:funlen // static command
 				Flags:     []cli.Flag{ws(), jsonFlag()},
 				Action:    runAppDecide(false),
 			},
-			{
-				Name:      "logs",
-				ArgsUsage: "<app>",
-				Usage:     "show the end of the log of the service of an app; each line is one row of the log",
-				Flags: []cli.Flag{
-					ws(),
-					&cli.IntFlag{Name: "lines", Aliases: []string{"n"}, Value: 200, Usage: "the number of lines at the end of the log; 5000 at most"},
-					jsonFlag(),
-				},
-				Action: runAppLogs,
-			},
+			appLogsCommand(ws),
 			{
 				Name:      "data",
 				ArgsUsage: "<app> [path]",
@@ -788,32 +778,6 @@ func runAppDecide(allow bool) cli.ActionFunc {
 		}
 		return nil
 	}
-}
-
-// runAppLogs is `trebi app logs`.
-func runAppLogs(_ context.Context, c *cli.Command) error {
-	a, err := appArg(c, "logs <app>")
-	if err != nil {
-		return err
-	}
-	client, err := clientFor(c)
-	if err != nil {
-		return err
-	}
-	var body struct {
-		Lines []string `json:"lines"`
-	}
-	if err := client.GetJSON(a.LogsPath(c.Int("lines")), &body); err != nil {
-		return err
-	}
-	if c.Bool("json") {
-		return encodeJSON(c, body)
-	}
-	w := outWriter(c)
-	for _, line := range body.Lines {
-		fmt.Fprintln(w, line)
-	}
-	return nil
 }
 
 // runAppData is `trebi app data`. With no path, or with a folder, it lists the entries of one level. With a file, it writes the file.

@@ -34,6 +34,7 @@ func appActions() map[string]Action {
 		"restart":         act("POST /v1/apps/{id}/restart", one, appControl(request.AppRef.Restart)),
 		"approval_decide": appApprovalDecideAction(),
 		"logs":            appLogsAction(),
+		"log_detail":      appLogDetailAction(),
 		"data":            appDataAction(),
 		"network": act("GET /v1/apps/network", Input{}, func(Input) (request.HTTPRequest, error) {
 			return mcpGet(request.BuildAppNetworkGetPath()), nil
@@ -185,19 +186,49 @@ func appActivityAction() Action {
 	})
 }
 
-// appLogsAction reads the end of the log of the service of an app. The body is bounded from its end: a long log arrives cut.
+// appLogsAction reads the log of an app. The body is bounded from its end: a long log arrives cut.
 func appLogsAction() Action {
-	return bound(act("GET /v1/apps/{id}/logs", Input{"app": "designs", "workspace": "ws1", "lines": float64(200)}, func(in Input) (request.HTTPRequest, error) {
+	sample := Input{"app": "designs", "workspace": "ws1", "source": "service", "level": "error", "trace": "tr_0123456789abcdef",
+		"thread": "t1", "since": "1h", "until": "2026-12-22T00:00:00Z", "q": "fail", "limit": float64(200), "cursor": "1.1"}
+	return bound(act("GET /v1/apps/{id}/logs", sample, func(in Input) (request.HTTPRequest, error) {
 		a, err := in.appRef()
 		if err != nil {
 			return request.HTTPRequest{}, err
 		}
-		lines, _, err := in.num("lines")
+		var q request.LogQuery
+		var source string
+		for key, to := range map[string]*string{"source": &source, "level": &q.Level, "trace": &q.Trace, "thread": &q.Thread,
+			"since": &q.Since, "until": &q.Until, "q": &q.Q, "cursor": &q.Cursor} {
+			if *to, err = in.str(key); err != nil {
+				return request.HTTPRequest{}, err
+			}
+		}
+		if source != "" {
+			q.Sources = []string{source}
+		}
+		if q.Limit, _, err = in.num("limit"); err != nil {
+			return request.HTTPRequest{}, err
+		}
+		return mcpGet(a.LogsPath(q)), nil
+	}), true)
+}
+
+// appLogDetailAction turns the detailed logs of an app on or off.
+func appLogDetailAction() Action {
+	return act("POST /v1/apps/{id}/logs/detail", Input{"app": "designs", "workspace": "ws1", "minutes": float64(30)}, func(in Input) (request.HTTPRequest, error) {
+		a, err := in.appRef()
 		if err != nil {
 			return request.HTTPRequest{}, err
 		}
-		return mcpGet(a.LogsPath(lines)), nil
-	}), true)
+		minutes, ok, err := in.num("minutes")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		if !ok {
+			return request.HTTPRequest{}, fmt.Errorf("input field %q is required: the minutes of detailed logs, or 0 to turn them off", "minutes")
+		}
+		return a.LogDetail(minutes), nil
+	})
 }
 
 // appDataAction reads the data folder of an app, or one of its files. A file that is not text comes as base64.

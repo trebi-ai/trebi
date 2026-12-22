@@ -26,6 +26,7 @@ import (
 	"github.com/trebi-ai/trebi/internal/connectors/protocol"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/procgroup"
+	"github.com/trebi-ai/trebi/internal/redact"
 	"github.com/trebi-ai/trebi/internal/secrets"
 	"github.com/trebi-ai/trebi/internal/store"
 	"github.com/trebi-ai/trebi/internal/streamlog"
@@ -184,6 +185,7 @@ type output struct {
 	buf  bytes.Buffer   // empty when keep is 0
 	keep int
 	note func(ctx context.Context, line string)
+	hide *redact.Set    // the secret values of the app; nil hides nothing
 	wg   sync.WaitGroup // the readers of stdout and of stderr
 }
 
@@ -599,11 +601,6 @@ func (s *Supervisor) Status(artifactID string) Status {
 	return st
 }
 
-// OpenLog returns a reader of the stream log of a service. The log can be absent.
-func (s *Supervisor) OpenLog(artifactID string) *streamlog.Reader {
-	return streamlog.New(home.AppLogPath(artifactID)).Open()
-}
-
 // Env is the environment of the service of the app: the base env of a connector process, the PATH of the daemon, the variables of uv, the values of the app, and its secrets. With o.Tool, it is what Trebi adds only: no base env, no PATH, and no port. The second result holds the values of the secrets that it used. With o.Check, no secret has a value, and Trebi gives no address and no token. Errors: *MissingSecretsError, *secrets.LockedError.
 func (s *Supervisor) Env(ctx context.Context, a App, o EnvOpts) ([]string, map[string]secrets.Secret, error) {
 	data := cmp.Or(o.DataDir, home.AppDataDir(a.ArtifactID))
@@ -621,6 +618,9 @@ func (s *Supervisor) Env(ctx context.Context, a App, o EnvOpts) ([]string, map[s
 		if used, err = s.expandSecrets(ctx, a, o.Use); err != nil {
 			return nil, nil, err
 		}
+	}
+	if s.apps != nil && len(used) > 0 {
+		s.apps.hide(a.ArtifactID, used)
 	}
 	vals := s.appValues(ctx, a, o, data, tmp)
 	var env []string
@@ -797,7 +797,7 @@ func (o *output) lines(ctx context.Context, r io.Reader, stream string) {
 				continue
 			}
 			if len(line) > 0 {
-				text := strings.TrimRight(string(line), "\r\n")
+				text := o.hide.String(strings.TrimRight(string(line), "\r\n"))
 				o.append(stream, text)
 				if o.note != nil && stream == "stdout" {
 					o.note(ctx, text)
@@ -1020,6 +1020,9 @@ func (s *Supervisor) startRunner(ctx context.Context, a App, dir string, env []s
 	r := &runner{s: s, app: a, version: a.InstalledVersion, port: port, token: token, waited: make(chan error, 1), out: &output{keep: keep}}
 	if a.ArtifactID != "" {
 		r.out.log = streamlog.New(home.AppLogPath(a.ArtifactID))
+		if s.apps != nil {
+			r.out.hide = s.apps.Redactor(ctx, a.ArtifactID)
+		}
 	}
 	c, err := s.uv.Command(dir, env, "run", "--frozen", a.Manifest.Service.Script)
 	if err != nil {

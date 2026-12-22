@@ -3,6 +3,7 @@ package request
 import (
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 // AppRef names one app: an id, or a name in Workspace.
@@ -68,13 +69,30 @@ func (a AppRef) SetAgents(names []string) HTTPRequest {
 	return HTTPRequest{Method: "PUT", Path: a.path("/agents", nil), Body: map[string]any{"agents": names}}
 }
 
-// LogsPath builds GET /v1/apps/{id}/logs. lines over zero is the size of the tail.
-func (a AppRef) LogsPath(lines int) string {
-	q := map[string]string{}
-	if lines > 0 {
-		q["lines"] = strconv.Itoa(lines)
+// LogQuery is the query of GET /v1/apps/{id}/logs. An empty field does not filter. Since and Until are an RFC 3339 time, or a duration before now such as 1h.
+type LogQuery struct {
+	Sources                                       []string
+	Level, Trace, Thread, Q, Since, Until, Cursor string
+	Limit                                         int
+	Follow                                        bool
+}
+
+// LogsPath builds GET /v1/apps/{id}/logs.
+func (a AppRef) LogsPath(l LogQuery) string {
+	q := map[string]string{"source": strings.Join(l.Sources, ","), "level": l.Level, "trace": l.Trace, "thread": l.Thread,
+		"q": l.Q, "since": l.Since, "until": l.Until, "cursor": l.Cursor}
+	if l.Limit > 0 {
+		q["limit"] = strconv.Itoa(l.Limit)
+	}
+	if l.Follow {
+		q["follow"] = "1"
 	}
 	return a.path("/logs", q)
+}
+
+// LogDetail builds POST /v1/apps/{id}/logs/detail. 0 minutes turns detailed logs off.
+func (a AppRef) LogDetail(minutes int) HTTPRequest {
+	return HTTPRequest{Method: "POST", Path: a.path("/logs/detail", nil), Body: map[string]any{"minutes": minutes}}
 }
 
 // DataPath builds GET /v1/apps/{id}/data. path is a file or a folder of the data folder of the app; empty is the folder itself.

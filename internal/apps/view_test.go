@@ -11,11 +11,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
-	"github.com/trebi-ai/trebi/internal/streamlog"
 	"github.com/trebi-ai/trebi/internal/waittest"
 )
 
@@ -151,7 +149,6 @@ func TestServiceView(t *testing.T) {
 		"start":   func() error { _, err := s.apps.Start(ctx, shop.ArtifactID); return err },
 		"stop":    func() error { _, err := s.apps.Stop(ctx, shop.ArtifactID); return err },
 		"restart": func() error { _, err := s.apps.Restart(ctx, shop.ArtifactID); return err },
-		"logs":    func() error { _, err := s.apps.Logs(ctx, shop.ArtifactID, 0); return err },
 	} {
 		if err := call(); !errors.Is(err, ErrNoService) {
 			t.Errorf("%s with no supervisor: %v, want ErrNoService", name, err)
@@ -159,57 +156,6 @@ func TestServiceView(t *testing.T) {
 	}
 	if _, err := s.apps.Start(ctx, "art_none"); !errors.Is(err, artifacts.ErrNotFound) {
 		t.Fatalf("a start of an app that is not there: %v, want ErrNotFound", err)
-	}
-}
-
-// TestServiceLogs proves the tail of the stream log of a service, and that an app with no service has no log.
-func TestServiceLogs(t *testing.T) {
-	r := newSupRig(t, testSupOptions(), true)
-	ctx := context.Background()
-	id := r.saveShop(t, always).ArtifactID
-	r.waitReady(t, id, 1)
-	log := streamlog.New(home.AppLogPath(id))
-	for i := range 5 {
-		if err := log.Append(time.Now(), "stdout", fmt.Sprintf("line %d", i)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// The lines are the raw rows of the log, newest last.
-	lines, err := r.apps.Logs(ctx, id, 2)
-	if err != nil || len(lines) != 2 {
-		t.Fatalf("two lines: %d %v", len(lines), err)
-	}
-	for i, want := range []string{`"line":"line 3"`, `"line":"line 4"`} {
-		var row streamlog.Row
-		if json.Unmarshal([]byte(lines[i]), &row) != nil || !strings.Contains(lines[i], want) || row.T == "" || row.Stream != "stdout" {
-			t.Errorf("line %d: %s", i, lines[i])
-		}
-	}
-	if lines, err = r.apps.Logs(ctx, id, 0); err != nil || len(lines) < 7 {
-		t.Fatalf("the default tail: %d lines %v", len(lines), err)
-	}
-	if lines, err = r.apps.Logs(ctx, id, maxLogLines*2); err != nil || len(lines) != 7 {
-		t.Fatalf("a limit over the most: %d lines %v", len(lines), err)
-	}
-
-	// An app with no service, an app that is not there, and an app with no log yet.
-	notes, err := saveApp(r.appServices, "ws1", "run-1", "notes", pageFiles())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = r.apps.Logs(ctx, notes.ArtifactID, 0); !errors.Is(err, ErrNoService) {
-		t.Fatalf("the log of a page: %v, want ErrNoService", err)
-	}
-	if _, err = r.apps.Logs(ctx, "art_none", 0); !errors.Is(err, artifacts.ErrNotFound) {
-		t.Fatalf("the log of an app that is not there: %v, want ErrNotFound", err)
-	}
-	idle, err := saveApp(r.appServices, "ws1", "run-2", "idle", withFile(shopFiles(), "trebi.json",
-		withManifest(t, shopManifest, func(m map[string]any) { m["service"].(map[string]any)["start"] = "on_demand" })))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if lines, err = r.apps.Logs(ctx, idle.ArtifactID, 0); err != nil || lines == nil || len(lines) != 0 {
-		t.Fatalf("the log of a service that did not run: %v %v, want an empty list", lines, err)
 	}
 }
 
