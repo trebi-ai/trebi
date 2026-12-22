@@ -348,13 +348,43 @@ func (s *Service) pushStep(ctx context.Context, b *railBook, it InboxItem, name 
 	if len(clients) == 0 {
 		return fmt.Errorf("%w: no phone of %s has a cloud client id", errNoStep, name)
 	}
-	err := s.opts.Push.SendAlert(ctx, cloudlink.Alert{
+	alert := cloudlink.Alert{
 		Cursor: s.pushCursor(ctx, it.ID), Kind: string(kind), Summary: it.Title, MessageID: it.ID, Clients: clients, Silent: quiet,
-	})
-	if err != nil {
+	}
+	s.setButtons(ctx, it, &alert)
+	if counts, err := s.Counts(ctx, "", name); err != nil {
+		s.log.Warn("push badge", "person", name, "error", err)
+	} else {
+		alert.Badge = &counts.Inbox
+	}
+	if err := s.opts.Push.SendAlert(ctx, alert); err != nil {
 		return fmt.Errorf("push to %s: %w", name, err)
 	}
 	return nil
+}
+
+// setButtons gives the push Approve and Deny when those two answer the item:
+// a run with one pending approval, or an open yes-or-no request. With more
+// approvals, the buttons could answer another one than the push shows.
+func (s *Service) setButtons(ctx context.Context, it InboxItem, a *cloudlink.Alert) {
+	switch Kind(it.AlertKind) {
+	case KindWaiting:
+		var n int
+		var id string
+		err := s.st.DB().QueryRowContext(ctx, `SELECT count(*), COALESCE(max(id),'') FROM approvals
+			WHERE run_id=? AND status='pending'`, it.RunID).Scan(&n, &id)
+		if err != nil || n != 1 {
+			return
+		}
+		a.ApprovalID = id
+	case KindRequest, KindRequestReminder:
+		if r, ok := s.request(ctx, it.RequestID); !ok || !r.YesNo() {
+			return
+		}
+	default:
+		return
+	}
+	a.Actions = []string{cloudlink.ActionApprove, cloudlink.ActionDeny}
 }
 
 // mailStep sends an email step to the address of the person. The mail is

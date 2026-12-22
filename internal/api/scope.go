@@ -335,7 +335,7 @@ func (v *personView) artifacts() *artifacts.Reach {
 }
 
 // personViewGate answers 404 to a phone on each route of one agent, thread,
-// request, app, or artifact that its person may not see. A missing object passes,
+// request, run approval, app, or artifact that its person may not see. A missing object passes,
 // so the handler words the answer.
 func (s *Server) personViewGate(next http.Handler) http.Handler {
 	mux := http.NewServeMux()
@@ -352,6 +352,7 @@ func (s *Server) personViewGate(next http.Handler) http.Handler {
 	gate("/v1/workspaces/{id}/agents/{name}", s.personAgent)
 	gate("/v1/conversations/{id}", s.personConversation)
 	gate("/v1/requests/{id}", s.personRequest)
+	gate("/v1/runs/{id}/approve", s.personApproval)
 	gate("/v1/artifacts/{id}", s.personArtifact)
 	// These two name no app.
 	mux.Handle("/v1/apps/network", next)
@@ -432,6 +433,25 @@ func (s *Server) personRequest(w http.ResponseWriter, r *http.Request, person st
 	}
 	if err != nil {
 		writeRequestErr(w, requests.Request{}, err)
+		return false
+	}
+	return true
+}
+
+// personApproval lets a person answer the approval of a run of their agent,
+// or of a workspace that they are admin of. They are the people that the
+// push of the approval goes to.
+func (s *Server) personApproval(w http.ResponseWriter, r *http.Request, _ string) bool {
+	run, err := s.runs.Get(r.Context(), r.PathValue("id"))
+	if err != nil {
+		return true
+	}
+	v, ok := s.viewFor(w, r)
+	if !ok {
+		return false
+	}
+	if !slices.Contains(v.admin, run.Workspace) && !slices.Contains(v.owners, run.JobID) {
+		writeErr(w, http.StatusNotFound, "not_found", "run or approval not found")
 		return false
 	}
 	return true

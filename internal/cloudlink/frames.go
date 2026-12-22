@@ -61,17 +61,28 @@ type CapabilityItem struct {
 // Summary is not a run log. Clients limits the push to the phones with
 // these cloud client ids. An absent list reaches every phone of the machine.
 // Silent sends a push with no sound and no banner, for a step that must not
-// disturb the person.
+// disturb the person. Actions are the buttons of the push; the cloud shows
+// them only with Clients. ApprovalID is the run approval that they answer.
+// Badge is the number of open items of the person.
 type Alert struct {
-	V         int      `json:"v"`
-	Type      string   `json:"type"`
-	Cursor    string   `json:"cursor"`
-	Kind      string   `json:"kind"`
-	Summary   string   `json:"summary"`
-	MessageID string   `json:"message_id"`
-	Clients   []string `json:"clients,omitempty"`
-	Silent    bool     `json:"silent,omitempty"`
+	V          int      `json:"v"`
+	Type       string   `json:"type"`
+	Cursor     string   `json:"cursor"`
+	Kind       string   `json:"kind"`
+	Summary    string   `json:"summary"`
+	MessageID  string   `json:"message_id"`
+	Clients    []string `json:"clients,omitempty"`
+	Silent     bool     `json:"silent,omitempty"`
+	Actions    []string `json:"actions,omitempty"`
+	ApprovalID string   `json:"approval_id,omitempty"`
+	Badge      *int     `json:"badge,omitempty"`
 }
+
+// The Actions of an Alert.
+const (
+	ActionApprove = "approve"
+	ActionDeny    = "deny"
+)
 
 // Ack deletes the ingress buffer through the named id.
 type Ack struct {

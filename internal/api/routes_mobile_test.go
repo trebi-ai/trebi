@@ -333,6 +333,41 @@ func TestPeopleGateMemberPhone(t *testing.T) {
 	}
 }
 
+// TestPhoneRunApproval: only the people that the push of an approval goes to
+// can answer it from a phone.
+func TestPhoneRunApproval(t *testing.T) {
+	var st *store.Store
+	s, base := startTestServerSeeded(t, api.Options{}, func(opened *store.Store) { st = opened })
+	code, ws, _ := doJSON(t, http.MethodPost, base+"/v1/workspaces", map[string]any{
+		"path": t.TempDir(), "name": "approve-ws", "people": []map[string]any{
+			{"name": "Fritz", "ids": []string{"fritz@example.com"}, "role": "admin"},
+			{"name": "Emma", "ids": []string{"emma@example.com"}, "role": "member"},
+		},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("workspace: %d %v", code, ws)
+	}
+	if _, err := st.DB().Exec(`INSERT INTO runs (id, status, harness, workspace_id, job_id, trace_id, updated_at, started_at) VALUES ('run1','running','fake',?,'','','2026-08-28T00:00:00Z','2026-08-28T00:00:00Z')`, ws["id"]); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		person string
+		want   int
+	}{
+		{"Emma", http.StatusNotFound},
+		{"Stranger", http.StatusNotFound},
+		{"Fritz", http.StatusOK},
+	} {
+		actor := tools.Actor{Kind: tools.ActorMobile, Name: "mobile:" + tc.person, Scopes: []string{"full"}, Person: tc.person}
+		req := httptest.NewRequest(http.MethodPost, "/v1/runs/run1/approve", strings.NewReader(`{"decision":"allow"}`))
+		rec := httptest.NewRecorder()
+		s.Root().ServeHTTP(rec, req.WithContext(tools.WithActor(req.Context(), actor)))
+		if rec.Code != tc.want {
+			t.Errorf("%s: %d %s, want %d", tc.person, rec.Code, rec.Body, tc.want)
+		}
+	}
+}
+
 // TestPairApproveRoutes: an approval needs a person, and only an admin
 // answers a pairing request.
 func TestPairApproveRoutes(t *testing.T) {

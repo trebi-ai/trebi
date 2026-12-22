@@ -388,6 +388,17 @@ func (t Type) decisions() []Decision {
 // Open reports whether the request still waits for a person.
 func (r Request) Open() bool { return r.Status == StatusPending }
 
+// YesNo reports whether approve or reject answers the whole open request
+// with no other input.
+func (r Request) YesNo() bool {
+	if !r.Open() || len(r.Forms) != 1 {
+		return false
+	}
+	f := r.Forms[0]
+	return f.Type == TypeConfirm && len(f.Payload.Actions) == 0 &&
+		slices.Contains(f.Allow, DecisionApprove) && slices.Contains(f.Allow, DecisionReject)
+}
+
 // Validate checks the request title and each form. It fills the Allow list
 // of a form with the type default when it is empty.
 func (r *Request) Validate() error {

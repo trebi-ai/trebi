@@ -1842,6 +1842,71 @@ func TestRaisePushesApproval(t *testing.T) {
 	}
 }
 
+// TestPushActionsForApproval: a push has Approve and Deny only when those
+// two answer the item.
+func TestPushActionsForApproval(t *testing.T) {
+	t.Parallel()
+	confirm := requests.Form{Type: requests.TypeConfirm, Allow: []requests.Decision{requests.DecisionApprove, requests.DecisionReject}}
+	review := requests.Form{Type: requests.TypeReview, Allow: confirm.Allow}
+	for _, tc := range []struct {
+		name      string
+		raise     alerts.RaiseOpts
+		approvals []string
+		forms     []requests.Form
+		approval  string
+		buttons   bool
+	}{
+		{name: "a run with one approval", raise: alerts.RaiseOpts{Kind: alerts.KindWaiting, Subject: "run/1", RunID: "run1"}, approvals: []string{"ap1"}, approval: "ap1", buttons: true},
+		{name: "a run with two approvals", raise: alerts.RaiseOpts{Kind: alerts.KindWaiting, Subject: "run/1", RunID: "run1"}, approvals: []string{"ap1", "ap2"}},
+		{name: "a run that only waits", raise: alerts.RaiseOpts{Kind: alerts.KindWaiting, Subject: "run/1", RunID: "run1"}},
+		{name: "a yes or no request", raise: alerts.RaiseOpts{Kind: alerts.KindRequest, Subject: "request/r1", RequestID: "r1"}, forms: []requests.Form{confirm}, buttons: true},
+		{name: "a request with a draft to read", raise: alerts.RaiseOpts{Kind: alerts.KindRequest, Subject: "request/r1", RequestID: "r1"}, forms: []requests.Form{review}},
+		{name: "a request with two forms", raise: alerts.RaiseOpts{Kind: alerts.KindRequest, Subject: "request/r1", RequestID: "r1"}, forms: []requests.Form{confirm, confirm}},
+		{name: "a question", raise: alerts.RaiseOpts{Kind: alerts.KindQuestion, Subject: "question/q1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			spy := &pushSpy{}
+			svc, st := testSvc(t, alerts.Options{Push: spy, PushAllowed: yes, People: household(), Devices: (fakePhones{"fritz": {phone("cli_f1")}}).devices(),
+				Request: func(_ context.Context, id string) (requests.Request, error) {
+					return requests.Request{ID: id, Status: requests.StatusPending, Forms: tc.forms}, nil
+				}})
+			ctx := context.Background()
+			if _, err := st.DB().Exec(`INSERT INTO runs (id, status, harness, workspace_id, job_id, trace_id, updated_at, started_at) VALUES ('run1','running','fake','ws','','','2026-08-28T00:00:00Z','2026-08-28T00:00:00Z')`); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range tc.approvals {
+				if _, err := st.DB().Exec(`INSERT INTO approvals (id, run_id, status, created_at, revision) VALUES (?,'run1','pending','2026-08-28T00:00:00Z',1)`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tc.raise.Title, tc.raise.WorkspaceID = "Do it?", "ws"
+			id, err := svc.Raise(ctx, tc.raise)
+			if err != nil {
+				t.Fatal(err)
+			}
+			svc.Tick(ctx)
+			spy.mu.Lock()
+			defer spy.mu.Unlock()
+			if len(spy.sent) != 1 {
+				t.Fatalf("pushes: %+v", spy.sent)
+			}
+			a := spy.sent[0]
+			var want []string
+			if tc.buttons {
+				want = []string{cloudlink.ActionApprove, cloudlink.ActionDeny}
+			}
+			if !slices.Equal(a.Actions, want) || a.ApprovalID != tc.approval || a.MessageID != id {
+				t.Fatalf("push frame: %+v", a)
+			}
+			// The badge counts the open items of the person only.
+			if a.Badge == nil || *a.Badge != 1 {
+				t.Fatalf("badge of %+v", a)
+			}
+		})
+	}
+}
+
 // listAll lists open and Done items, newest first. A set View or Unread
 // lists that one view only.
 func listAll(ctx context.Context, svc *alerts.Service, opts alerts.ListOpts) ([]alerts.InboxItem, error) {
