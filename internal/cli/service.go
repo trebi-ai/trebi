@@ -799,6 +799,7 @@ func runDaemon(parent context.Context, c *cli.Command) error {
 	// Share control-plane services so API and workers see the same state.
 	srv.BindControlPlane(cp.Runs, cp.Workspaces, cp.Connectors, cp.Schedule, cp.Alerts, cp.Files, cp.Skills, cp.Conversations, cp.Audience, cp.Harness, cp.Email, cp.Cloud, cp.Webhooks, cp.Launcher, cp.Requests, cp.ArtifactModel, cp.Journal, cp.Questions)
 	srv.BindFollowUps(cp.FollowUps)
+	srv.BindDrafts(cp.Drafts)
 	srv.BindSecrets(cp.Secrets)
 	srv.BindChains(cp.Chains)
 	srv.BindArtifacts(cp.Artifacts)

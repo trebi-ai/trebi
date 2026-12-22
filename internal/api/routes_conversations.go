@@ -285,7 +285,7 @@ func (s *Server) handleConversationPatch(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	if body.People != nil && !s.threadOwned(w, r) {
+	if body.People != nil && !s.threadOwned(w, r, r.PathValue("id")) {
 		return
 	}
 	var err error

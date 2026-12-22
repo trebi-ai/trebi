@@ -183,6 +183,7 @@ var tables = []tableSpec{ //nolint:gochecknoglobals // read-only table list; the
 // skipped are the tables that stay on the source.
 var skipped = []Skipped{ //nolint:gochecknoglobals // read-only list, written into each manifest
 	{"event_log", "the bus history of the source machine"},
+	{"drafts", "a proposal lives for one day"},
 	{"idempotency_keys", "request keys of the source machine"},
 	{"channel_threads", "connections are per machine"},
 	{"connection_event_counts", "connections are per machine"},

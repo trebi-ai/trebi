@@ -93,7 +93,7 @@ func SetName(path, name string) error {
 // patchScalars are the top-level frontmatter fields a patch may set.
 // harness, model, and effort are handled together by applyHarnessPatch because
 // they share one YAML node that can be a scalar or a map.
-var patchScalars = []string{"title", "connectors", "description", "working_dir", "continue_prompt"} //nolint:gochecknoglobals // static field list, never mutated
+var patchScalars = []string{"title", "connectors", "description", "working_dir", "continue_prompt", "thread"} //nolint:gochecknoglobals // static field list, never mutated
 
 // patchHarnessFields are keys of the nested harness: node.
 var patchHarnessFields = map[string]bool{"harness": true, "model": true, "effort": true, "backup": true} //nolint:gochecknoglobals // static key set, never mutated
@@ -111,7 +111,7 @@ var patchSessionFields = map[string]string{ //nolint:gochecknoglobals // static 
 
 // MergePatchFrontmatter applies a JSON-merge-patch of known scalar frontmatter fields.
 // Supports: disabled, harness, title, connectors, description,
-// working_dir, env_file, keep_runs, related, memory, continue_prompt, folder, and session.* scalars; connectors is
+// working_dir, env_file, keep_runs, related, memory, continue_prompt, thread, folder, and session.* scalars; connectors is
 // always a list. A nested "session" map is flattened
 // to session.idle_timeout etc. via line rewrite. An unknown key is an error:
 // a silent success would tell the caller a change landed when it did not.

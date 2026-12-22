@@ -83,6 +83,13 @@ type Conversation struct {
 	AudienceID string `json:"-"`
 }
 
+// TakesResultsOf reports whether the jobs of an agent can post in the thread:
+// a thread of the workspace that no other agent operates, and not an app chat.
+func (c *Conversation) TakesResultsOf(workspaceID, agent string) bool {
+	return c.Workspace == workspaceID && c.OriginChannel != ChannelApp &&
+		(c.OperatorID == "" || strings.EqualFold(c.OperatorName, agent))
+}
+
 // attrs are the bus attributes of a created or updated conversation.
 func (c *Conversation) attrs() map[string]string {
 	return map[string]string{"channel": c.OriginChannel}

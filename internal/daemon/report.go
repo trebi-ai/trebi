@@ -2,10 +2,14 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/trebi-ai/trebi/internal/contacts"
 	"github.com/trebi-ai/trebi/internal/email"
+	"github.com/trebi-ai/trebi/internal/job"
 	"github.com/trebi-ai/trebi/internal/runs"
 	"github.com/trebi-ai/trebi/internal/workspaces"
 )
@@ -72,4 +76,49 @@ ORDER BY created_at DESC, id DESC LIMIT 1`, run.Workspace, run.JobID).Scan(&inRe
 	}); err != nil {
 		c.log.Warn("report send", "job_id", run.JobID, "error", err)
 	}
+}
+
+// postThreadResults posts the answer of each run that completed since the
+// last call into the thread of its job (the thread key of JOB.md).
+func (c *ControlPlane) postThreadResults(ctx context.Context) {
+	events, err := c.Store.ListBus(ctx, c.resultSeq, []string{"run.updated"}, 500)
+	if err != nil {
+		c.log.Warn("thread results", "error", err)
+		return
+	}
+	for _, ev := range events {
+		c.resultSeq = ev.Seq
+		var attrs map[string]string
+		if json.Unmarshal(ev.Attrs, &attrs) != nil || attrs["status"] != string(runs.StatusComplete) {
+			continue
+		}
+		turn, _ := strconv.Atoi(attrs["turn"])
+		if err := c.postThreadResult(ctx, ev.ID, turn); err != nil {
+			c.log.Warn("thread result", "run_id", ev.ID, "error", err)
+		}
+	}
+}
+
+func (c *ControlPlane) postThreadResult(ctx context.Context, runID string, turn int) error {
+	run, err := c.Runs.Get(ctx, runID)
+	if err != nil {
+		return err
+	}
+	j, _ := c.findJobKind(ctx, run.Workspace, run.JobID, runs.KindJob)
+	// A run that works in the thread already wrote its answer there.
+	if j == nil || j.Thread == "" || run.ConversationID == j.Thread {
+		return nil
+	}
+	conv, err := c.Conversations.Get(ctx, j.Thread)
+	if err != nil {
+		return err
+	}
+	if !conv.TakesResultsOf(run.Workspace, job.OwnerOf(run.JobName)) {
+		return fmt.Errorf("job %s cannot post in thread %s", run.JobName, j.Thread)
+	}
+	text, err := c.Runs.LastReply(ctx, run)
+	if err != nil || text == "" {
+		return err
+	}
+	return c.Conversations.AppendRunResult(ctx, conv.ID, run.ID, turn, text)
 }

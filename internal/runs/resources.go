@@ -920,6 +920,27 @@ func (s *Service) harnessTurns(run *Run) ([]agentcli.Turn, error) {
 	return turns, err
 }
 
+// LastReply gives the last answer text of a run, as it can go to a chat: ""
+// when the run has none.
+func (s *Service) LastReply(ctx context.Context, run *Run) (string, error) {
+	turns, err := s.CLITurns(ctx, run.ID)
+	if err == nil && len(turns) == 0 {
+		turns, err = s.harnessTurns(run)
+	}
+	if err != nil {
+		return "", err
+	}
+	for _, t := range slices.Backward(turns) {
+		if t.Role != "assistant" {
+			continue
+		}
+		if text := ChannelText(t.Text); text != "" {
+			return s.Redactor(run.ID).String(text), nil
+		}
+	}
+	return "", nil
+}
+
 // transcriptCalls gives the tool calls of the turns of a vendor
 // transcript. A result frame carries no fact: the call of its id is in a
 // turn before it, so the frame stays out.

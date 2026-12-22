@@ -447,7 +447,7 @@ func (s *Server) handleConversationMode(w http.ResponseWriter, r *http.Request) 
 	var body struct {
 		Mode string `json:"mode"`
 	}
-	if !s.threadOwned(w, r) {
+	if !s.threadOwned(w, r, r.PathValue("id")) {
 		return
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -472,7 +472,7 @@ func (s *Server) handleConversationClose(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleConversationDelete(w http.ResponseWriter, r *http.Request) {
-	if !s.threadOwned(w, r) {
+	if !s.threadOwned(w, r, r.PathValue("id")) {
 		return
 	}
 	if err := s.asst.Delete(r.Context(), r.PathValue("id")); err != nil {

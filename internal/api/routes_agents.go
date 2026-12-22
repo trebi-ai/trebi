@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -328,7 +327,7 @@ func (s *Server) handleAgentPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("name")
-	if msg := agentNameFault(name); msg != "" {
+	if msg := job.NewAgentNameFault(name); msg != "" {
 		writeErr(w, http.StatusBadRequest, "validation", msg)
 		return
 	}
@@ -720,15 +719,11 @@ func (s *Server) handleAgentRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.To = strings.TrimSpace(body.To)
-	if msg := agentNameFault(body.To); msg != "" {
+	if msg := job.NewAgentNameFault(body.To); msg != "" {
 		writeErr(w, http.StatusBadRequest, "validation", msg)
 		return
 	}
 	fromShort := r.PathValue("name")
-	if !agentNameRE.MatchString(fromShort) {
-		writeErr(w, http.StatusBadRequest, "validation", "agent name must match "+agentNameRE.String())
-		return
-	}
 	row, err := s.findAgentRow(r.Context(), ws.ID, fromShort)
 	if err != nil {
 		writeResolveErr(w, err, "agent")
@@ -1100,24 +1095,6 @@ func ownedJobNames(rows []workspaces.JobRow) map[string][]string {
 		}
 	}
 	return owned
-}
-
-// agentNameRE bounds an agent short name: a lowercase slug, never a path.
-// The 24-character cap is the email tag budget (plan Part D): the name
-// becomes a subaddress, so it must fail here, not at the first send.
-var agentNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,23}$`)
-
-// agentNameFault returns the reason that a name cannot name an agent, or "".
-func agentNameFault(name string) string {
-	switch {
-	case !agentNameRE.MatchString(name):
-		return "agent name must match " + agentNameRE.String()
-	case name == job.ReservedAgentNobody:
-		return fmt.Sprintf("agent name %q is reserved for routing rules", name)
-	case name == job.AssistantName:
-		return fmt.Sprintf("agent name %q is reserved for the assistant", name)
-	}
-	return ""
 }
 
 // seededAgentMarkdown is the default AGENT.md of a bare create. It names
