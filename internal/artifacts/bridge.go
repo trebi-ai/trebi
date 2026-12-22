@@ -56,6 +56,7 @@ const (
 	CapComments   = core.CapComments
 	CapUser       = core.CapUser
 	CapChat       = core.CapChat
+	CapLog        = core.CapLog
 )
 
 // bridgeCaps lists the capabilities that the daemon or the host answers, in
@@ -301,6 +302,7 @@ const (
 	dbWritesPerMinute = 120
 	assetsPerMinute   = 20
 	commentsPerMinute = 30
+	logLinesPerMinute = 60 // for each viewer of an app
 	sendsPerMinute    = 10
 	denyLimit         = 3 // denials within denyWindow that stop the writes for denyOff
 	denyWindow        = 10 * time.Minute
@@ -466,6 +468,7 @@ type Bridge struct {
 	p      *page        // the page of this request, once loaded
 	viewer *AppViewer   // the person who opens a page of an app on the app address
 	chats  Chatter      // nil: chat is unavailable
+	logs   PageLogger   // nil: log is unavailable
 }
 
 // Chatter answers the chat calls of a page of an app. It owns the rules of the viewers.
@@ -476,6 +479,17 @@ type Chatter interface {
 // WithChat sets the chats of the apps.
 func (b *Bridge) WithChat(c Chatter) *Bridge {
 	b.chats = c
+	return b
+}
+
+// PageLogger writes a line of a page of an app to the log of the app.
+type PageLogger interface {
+	WritePage(ctx context.Context, artifactID, viewer string, line core.PageLogLine) error
+}
+
+// WithLog sets the log of the apps.
+func (b *Bridge) WithLog(l PageLogger) *Bridge {
+	b.logs = l
 	return b
 }
 
@@ -652,6 +666,51 @@ func (b *Bridge) chat(ctx context.Context, p page, req *Request) (any, error) {
 		return nil, ErrUnavailable
 	}
 	return b.chats.Call(ctx, AppPage{ArtifactID: p.a.ID, N: p.cap.N, Viewer: *b.viewer}, req.Method, req.Args)
+}
+
+// log is the log capability. Only a page on the app address has it. A viewer
+// over the limit loses the lines, and the log gets one log.dropped line a minute.
+func (b *Bridge) log(ctx context.Context, p page, req *Request) (any, error) {
+	if b.viewer == nil {
+		return nil, &NotDeclaredError{Capability: string(CapLog)}
+	}
+	if b.logs == nil {
+		return nil, ErrUnavailable
+	}
+	if req.Method != core.LogWrite {
+		return nil, invalid("method", "log has no method %q", req.Method)
+	}
+	var args core.LogWriteArgs
+	if err := decodeArgs(req.Args, &args); err != nil {
+		return nil, err
+	}
+	if err := args.Check(); err != nil {
+		return nil, err
+	}
+	viewer := cmp.Or(b.viewer.ID(), "owner")
+	key, now := p.a.ID+"|log|"+viewer, b.svc.now()
+	n := 0
+	var full error
+	for _, line := range args.Lines {
+		if full = b.svc.lim.allow(key, now, rate{logLinesPerMinute, time.Minute}); full != nil {
+			break
+		}
+		if err := b.logs.WritePage(ctx, p.a.ID, viewer, line); err != nil {
+			return nil, err
+		}
+		n++
+	}
+	if full != nil && b.svc.lim.allow(key+"|dropped", now, rate{1, time.Minute}) == nil {
+		dropped := core.PageLogLine{Level: "warn", Event: "log.dropped", Msg: "The page wrote too many lines.",
+			Fields: json.RawMessage(fmt.Sprintf(`{"count":%d}`, len(args.Lines)-n))}
+		if err := b.logs.WritePage(ctx, p.a.ID, viewer, dropped); err != nil {
+			return nil, err
+		}
+	}
+	if full != nil && n == 0 {
+		return nil, full
+	}
+	return core.LogWriteResult{Accepted: n}, nil
 }
 
 // appPageCap mints the cap of a page of an app for p and keeps its viewer on
@@ -859,6 +918,7 @@ func (b *Bridge) handlers() map[Capability]core.Handler {
 		CapDB:         handler{b: b, body: b.db},
 		CapAsk:        handler{b: b, body: b.ask},
 		CapChat:       handler{b: b, body: b.chat},
+		CapLog:        handler{b: b, body: b.log},
 		CapAssets:     handler{b: b, body: b.assets},
 		CapComments:   handler{b: b, body: b.comments},
 		CapUser:       handler{b: b, body: func(ctx context.Context, p page, req *Request) (any, error) { return b.user(p, req) }},

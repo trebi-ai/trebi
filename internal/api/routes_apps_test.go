@@ -1158,7 +1158,7 @@ func TestServeAppBridgeNetworkViewer(t *testing.T) {
 	code, body := appBridgeCall(t, r.apl, marked, identity, map[string]any{"hello": hello})
 	caps, _ := body["capabilities"].([]any)
 	if viewer, _ := body["viewer"].(map[string]any); code != http.StatusOK || body["type"] != "ready" || viewer["kind"] != "network" ||
-		viewer["id"] != "person:Emma" || !slices.Equal(caps, []any{"connectors", "db", "user"}) {
+		viewer["id"] != "person:Emma" || !slices.Equal(caps, []any{"connectors", "db", "user", "log"}) {
 		t.Fatalf("the hello from the network: %d %v", code, body)
 	}
 	code, body = appBridgeCall(t, r.apl, marked, identity, map[string]any{"request": call("user", "get", nil)})
@@ -1198,6 +1198,82 @@ func TestBridgeCallLine(t *testing.T) {
 		if x["event"] != "bridge.call" || x["level"] != want.level || x["msg"] != want.msg || x["status"] != want.status || code != want.err ||
 			traces[i] == "" || x["trace"] != traces[i] {
 			t.Errorf("line %d: %v, want %+v with trace %q", i, x, want, traces[i])
+		}
+	}
+}
+
+// TestBridgeLogWrite proves that the lines of an app page land in the page log, within the limits of one viewer.
+func TestBridgeLogWrite(t *testing.T) {
+	r := startAppRig(t)
+	id := r.save(t, "shop", appFiles(appPageManifest, false), nil)
+	// write sends lines as the page of the owner, or of a person of the network, with the trace tr_call.
+	write := func(login string, lines ...string) (int, map[string]any) {
+		t.Helper()
+		body := `{"request":{"v":"trebi-artifact/1","type":"request","id":"l1","capability":"log","method":"log.write","args":{"lines":[` + strings.Join(lines, ",") + `]}}}`
+		req := httptest.NewRequest(http.MethodPost, "/apps/shop/_trebi/bridge", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		ctx := apps.WithTrace(t.Context(), "tr_call")
+		r.srv.ServeAppBridge(w, req.WithContext(ctx), artifacts.AppPage{ArtifactID: id, N: 1, Viewer: artifacts.AppViewer{Login: login}})
+		var m map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		return w.Code, m
+	}
+	line := func(event string) string {
+		return `{"ts":"2026-01-01T00:00:00Z","level":"error","event":"` + event + `"}`
+	}
+	logged := func(query string) map[string]any {
+		t.Helper()
+		_, body, _ := doJSON(t, http.MethodGet, r.base+"/v1/apps/"+id+"/logs?"+query, nil)
+		return body
+	}
+
+	code, m := write("", `{"ts":"2026-01-01T00:00:00Z","level":"error","event":"fetch.fail","trace":"tr_line","url":"/apps/shop/","fields":{"status":500}}`,
+		line("page.error"), `{"ts":"2026-01-01T00:00:00Z","level":"error","event":"bridge.fail","fields":{"code":"held"}}`)
+	if code != http.StatusOK {
+		t.Fatalf("the write: %d %v", code, m)
+	}
+	body := logged("source=page")
+	if len(rows(t, body)) != 2 {
+		t.Fatalf("the page lines, with no line of the held call: %v", body)
+	}
+	first, second := item(t, body, 0), item(t, body, 1)
+	fields, _ := first["fields"].(map[string]any)
+	if first["viewer"] != "owner" || first["trace"] != "tr_line" || first["level"] != "error" || fields["url"] != "/apps/shop/" || second["trace"] != "tr_call" {
+		t.Errorf("the page lines: %v, %v", first, second)
+	}
+	if body = logged("source=trebi"); len(rows(t, body)) != 0 {
+		t.Errorf("a log call wrote a line of Trebi: %v", body)
+	}
+
+	if code, m = write("ana@example.com", slices.Repeat([]string{line("page.note")}, 21)...); code != http.StatusUnprocessableEntity || errCode(m) != "invalid" {
+		t.Errorf("21 lines: %d %v", code, m)
+	}
+	for range 3 {
+		if code, m = write("ana@example.com", slices.Repeat([]string{line("page.note")}, 20)...); code != http.StatusOK {
+			t.Fatalf("60 lines: %d %v", code, m)
+		}
+	}
+	for range 2 {
+		if code, m = write("ana@example.com", line("page.note")); code != http.StatusTooManyRequests || errCode(m) != "rate_limited" {
+			t.Errorf("the 61st line: %d %v", code, m)
+		}
+	}
+	if body = logged("source=page&q=log.dropped"); len(rows(t, body)) != 1 || item(t, body, 0)["viewer"] != "tailnet:ana@example.com" {
+		t.Errorf("the dropped line: %v", body)
+	}
+
+	// A page on a content link has no log.
+	for _, manifest := range []string{appPageManifest, `{"entry":"index.html"}`} {
+		other := r.saveBody(t, map[string]any{"name": "p" + strconv.Itoa(len(manifest)), "owner": "assistant", "files": []any{
+			map[string]any{"path": "trebi.json", "content": manifest}, map[string]any{"path": "index.html", "content": "<p>x</p>"}}})
+		_, link, _ := doJSON(t, http.MethodPost, r.base+"/v1/artifacts/"+other+"/versions/latest/link", map[string]any{})
+		u, _ := link["url"].(string)
+		code, m, _ := doJSON(t, http.MethodPost, r.base+"/v1/artifacts/"+other+"/bridge", map[string]any{"cap": strings.Split(strings.TrimPrefix(u, "/a/"), "/")[0],
+			"request": map[string]any{"v": "trebi-artifact/1", "type": "request", "id": "l1", "capability": "log", "method": "log.write", "args": map[string]any{"lines": []any{}}}})
+		if code != http.StatusForbidden || errCode(m) != "not_declared" {
+			t.Errorf("a content link of %s: %d %v", manifest, code, m)
 		}
 	}
 }

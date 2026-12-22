@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/home"
 	"github.com/trebi-ai/trebi/internal/redact"
@@ -137,6 +138,25 @@ func (l *AppLog) Write(ctx context.Context, artifactID string, x LogLine) error 
 		raw = hide.Bytes(raw)
 	}
 	return streamlog.NewCapped(path, size).Append(x.TS, x.Source, string(raw))
+}
+
+// WritePage adds a line of a page of the app. The trace is the one of the line,
+// else the one of the call.
+func (l *AppLog) WritePage(ctx context.Context, artifactID, viewer string, in core.PageLogLine) error {
+	var fields map[string]any
+	_ = json.Unmarshal(in.Fields, &fields) // fields that are not an object are lost
+	// The page reports a held call as a failure. It only waits for a person.
+	if in.Event == "bridge.fail" && fields["code"] == artifacts.CodeHeld {
+		return nil
+	}
+	if in.URL != "" {
+		if fields == nil {
+			fields = map[string]any{}
+		}
+		fields["url"] = in.URL
+	}
+	return l.Write(ctx, artifactID, LogLine{Source: SourcePage, Level: serviceLevel(in.Level, LogInfo), Event: in.Event,
+		Msg: in.Msg, Trace: cmp.Or(in.Trace, TraceFrom(ctx)), Viewer: viewer, Err: in.Err, Stack: in.Stack, Fields: fields})
 }
 
 // writeTrebi writes a line of Trebi, also after ctx ended. A failed write goes to the daemon log.

@@ -47,12 +47,13 @@ func (s *Server) handleAppLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 // logBridgeCall wraps w for one call of a page of an app. done writes the
-// bridge.call line. A hello that passes writes none: its req is nil.
+// bridge.call line. A hello that passes writes none: its req is nil. A call of
+// the log itself writes none: a loud page must not fill the lines of Trebi.
 func (s *Server) logBridgeCall(w http.ResponseWriter, r *http.Request, p artifacts.AppPage, req *artifacts.Request) (http.ResponseWriter, func()) {
 	sw := &statusWriter{ResponseWriter: w, code: http.StatusOK, capture: true}
 	start := time.Now()
 	return sw, func() {
-		if s.apps == nil || req == nil && sw.code < http.StatusBadRequest {
+		if s.apps == nil || req == nil && sw.code < http.StatusBadRequest || req != nil && req.Capability == artifacts.CapLog {
 			return
 		}
 		capability, method := "", "hello"

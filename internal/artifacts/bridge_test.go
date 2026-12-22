@@ -330,7 +330,7 @@ func TestAppBridgeDBOnRecords(t *testing.T) {
 
 	ready, err := r.appHello(AppViewer{})
 	mustNoErr(t, err)
-	expectEqual(t, []Capability{CapDB, CapUser}, ready.Capabilities)
+	expectEqual(t, []Capability{CapDB, CapUser, CapLog}, ready.Capabilities)
 
 	emma := AppViewer{Login: "emma@example.com"}
 	res, err := r.appRequest(t, emma, CapDB, "get", DBGetArgs{Collection: "service", Key: want.Record.Key})
@@ -381,7 +381,7 @@ func TestAppBridgeOwnerLocal(t *testing.T) {
 	mustNoErr(t, err)
 	expectEqual(t, Viewer{Kind: "owner", ID: "owner"}, ready.Viewer)
 	expectEqual(t, ReadyArtifact{ID: r.id, Version: 1, Title: "Pipeline review", Type: "app"}, ready.Artifact)
-	expectEqual(t, []Capability{CapConnectors, CapDB, CapAsk, CapUser}, ready.Capabilities)
+	expectEqual(t, []Capability{CapConnectors, CapDB, CapAsk, CapUser, CapLog}, ready.Capabilities)
 	res, err := r.appRequest(t, AppViewer{}, CapUser, "get", nil)
 	mustNoErr(t, err)
 	expectEqual(t, UserGetResult{Name: "owner", Role: "owner"}, resultOf[UserGetResult](t, res))
@@ -414,7 +414,7 @@ func TestAppBridgeNetworkViewer(t *testing.T) {
 	mustNoErr(t, err)
 	expectEqual(t, Viewer{Kind: "network", ID: "tailnet:emma@x"}, ready.Viewer)
 	// A network viewer is a guest: no ask.
-	expectEqual(t, []Capability{CapConnectors, CapDB, CapUser}, ready.Capabilities)
+	expectEqual(t, []Capability{CapConnectors, CapDB, CapUser, CapLog}, ready.Capabilities)
 
 	// user.get gives the name of the network, or the login with no name.
 	for v, want := range map[AppViewer]UserGetResult{emma: {Name: "Emma", Role: "viewer"}, sam: {Name: "sam@x", Role: "viewer"}} {
