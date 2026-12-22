@@ -4,6 +4,7 @@ package dispatch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -31,14 +32,54 @@ func EvalMatch(ctx context.Context, match, extract string, event any) EvalResult
 	if match == "" && extract == "" {
 		return EvalResult{Matched: true}
 	}
-	vm := goja.New()
-	type result struct {
-		r EvalResult
+	return runStage(ctx, goja.New(), func(vm *goja.Runtime) EvalResult {
+		return evalMatchOn(vm, match, extract, event)
+	})
+}
+
+// CompileExpr reports whether expr is one JS expression that parses. It runs
+// nothing. The error is the syntax error of the engine.
+func CompileExpr(expr string) error {
+	_, err := compileExpr(expr)
+	return err
+}
+
+// EvalExpr runs expr with each global bound (a Go function is a JS function)
+// and gives its truth value. The stage timeout of EvalMatch applies.
+func EvalExpr(ctx context.Context, expr string, globals map[string]any) (bool, error) {
+	prog, err := compileExpr(expr)
+	if err != nil {
+		return false, err
 	}
-	ch := make(chan result, 1)
-	go func() {
-		ch <- result{r: evalMatchOn(vm, match, extract, event)}
-	}()
+	vm := goja.New()
+	for name, v := range globals {
+		if err := vm.Set(name, jsValue(v)); err != nil {
+			return false, fmt.Errorf("bind %s: %w", name, err)
+		}
+	}
+	res := runStage(ctx, vm, func(vm *goja.Runtime) EvalResult {
+		v, err := vm.RunProgram(prog)
+		if err != nil {
+			return EvalResult{Error: err.Error()}
+		}
+		return EvalResult{Matched: v.ToBoolean()}
+	})
+	if res.Error != "" {
+		return false, errors.New(res.Error)
+	}
+	return res.Matched, nil
+}
+
+// compileExpr compiles expr as one expression. A statement does not parse.
+func compileExpr(expr string) (*goja.Program, error) {
+	return goja.Compile("expr", "("+expr+")", false)
+}
+
+// runStage runs fn on the VM with the stage timeout. The VM stops when ctx
+// ends or when the time is over.
+func runStage(ctx context.Context, vm *goja.Runtime, fn func(*goja.Runtime) EvalResult) EvalResult {
+	ch := make(chan EvalResult, 1)
+	go func() { ch <- fn(vm) }()
 	timer := time.NewTimer(jsStageTimeout)
 	defer timer.Stop()
 	select {
@@ -49,7 +90,7 @@ func EvalMatch(ctx context.Context, match, extract string, event any) EvalResult
 		vm.Interrupt("timeout")
 		return EvalResult{Error: "js stage timeout"}
 	case res := <-ch:
-		return res.r
+		return res
 	}
 }
 

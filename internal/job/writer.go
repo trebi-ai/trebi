@@ -111,8 +111,10 @@ var patchSessionFields = map[string]string{ //nolint:gochecknoglobals // static 
 
 // MergePatchFrontmatter applies a JSON-merge-patch of known scalar frontmatter fields.
 // Supports: disabled, harness, title, connectors, description,
-// working_dir, env_file, keep_runs, related, memory, continue_prompt, folder, and session.* scalars; connectors is
-// always a list. A nested "session" map is flattened
+// working_dir, env_file, keep_runs, related, memory, continue_prompt, folder, on_fail,
+// and session.* scalars; connectors is
+// always a list. The inputs, triggers, and steps blocks take a full list; a null value
+// removes the key. A nested "session" map is flattened
 // to session.idle_timeout etc. via line rewrite. An unknown key is an error:
 // a silent success would tell the caller a change landed when it did not.
 //
@@ -161,7 +163,7 @@ func mergePatchSteps(path string, patch map[string]any) error {
 	steps := []func(string, map[string]any) error{
 		applyDisabledPatch, applyTeamPatch, applyEnvFilePatch, applyKeepRunsPatch, applyRelatedPatch,
 		applyMemoryPatch, applyScalarPatch, applyHarnessPatch, applyRoutePatch, applyContactsPatch,
-		applyContactsOtherPatch, applyBlockPatch,
+		applyContactsOtherPatch, applyOnFailPatch, applyBlockPatch,
 	}
 	for _, step := range steps {
 		if err := step(path, patch); err != nil {
@@ -181,7 +183,7 @@ func checkPatchKeys(patch map[string]any) error {
 	if _, ok := patch["contact"]; ok {
 		return errors.New("contact is removed: each person has an order (trebi notify person)")
 	}
-	known := map[string]bool{"disabled": true, "harness": true, "alerts": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "related": true, "inputs": true, "triggers": true, "team.handoff": true, "memory": true}
+	known := map[string]bool{"disabled": true, "harness": true, "alerts": true, "notify": true, "contacts": true, "contacts_other": true, "folder": true, "env_file": true, "keep_runs": true, "related": true, "inputs": true, "triggers": true, "steps": true, "on_fail": true, "team.handoff": true, "memory": true}
 	for k := range patchHarnessFields {
 		known[k] = true
 	}
@@ -202,7 +204,7 @@ func checkPatchKeys(patch map[string]any) error {
 	}
 	sort.Strings(unknown)
 	valid := append([]string{"disabled", "harness", "model", "effort", "backup"}, patchScalars...)
-	valid = append(valid, "alerts", "notify", "contacts", "contacts_other", "folder", "env_file", "keep_runs", "related", "memory", "inputs", "triggers", "session", "team.handoff")
+	valid = append(valid, "alerts", "notify", "contacts", "contacts_other", "folder", "env_file", "keep_runs", "related", "memory", "inputs", "triggers", "steps", "on_fail", "session", "team.handoff")
 	return fmt.Errorf("unknown patch field(s) %s; valid fields are %s",
 		strings.Join(unknown, ", "), strings.Join(valid, ", "))
 }
@@ -438,35 +440,40 @@ func patchFieldText(key string, v any) (string, error) {
 	return "[" + strings.Join(items, ", ") + "]", nil
 }
 
-// applyBlockPatch replaces the inputs block and the triggers list. inputs is
-// a list of input entries in order; triggers is the full list. A null value
-// removes the key. A value that does not parse is an error before any write.
+// applyBlockPatch replaces the inputs block, the triggers list, and the steps
+// list. Each value is the full list. A null value removes the key. A value
+// that does not parse is an error before any write.
 func applyBlockPatch(path string, patch map[string]any) error {
-	blocks := map[string]string{}
-	if v, ok := patch["inputs"]; ok {
-		text, err := inputsPatchText(v)
-		if err != nil {
-			return fmt.Errorf("inputs: %w", err)
-		}
-		blocks["inputs"] = text
-	}
-	if v, ok := patch["triggers"]; ok {
-		text, err := triggersPatchText(v)
-		if err != nil {
-			return fmt.Errorf("triggers: %w", err)
-		}
-		blocks["triggers"] = text
-	}
-	for _, k := range []string{"inputs", "triggers"} {
-		text, ok := blocks[k]
+	writers := map[string]func(any) (string, error){"inputs": inputsPatchText, "triggers": triggersPatchText, "steps": stepsPatchText}
+	for _, k := range []string{"inputs", "triggers", "steps"} {
+		v, ok := patch[k]
 		if !ok {
 			continue
+		}
+		text, err := writers[k](v)
+		if err != nil {
+			return fmt.Errorf("%s: %w", k, err)
 		}
 		if err := setTopLevelField(path, k, text); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// applyOnFailPatch writes on_fail as agent or alert. A null value removes the
+// key, so the job default applies.
+func applyOnFailPatch(path string, patch map[string]any) error {
+	v, ok := patch["on_fail"]
+	if !ok {
+		return nil
+	}
+	text, isStr := v.(string)
+	if v != nil && (!isStr || OnFail(text) != OnFailAgent && OnFail(text) != OnFailAlert) {
+		return errors.New("on_fail: must be agent, alert, or null")
+	}
+	delete(patch, "on_fail")
+	return setTopLevelField(path, "on_fail", text)
 }
 
 func inputsPatchText(v any) (string, error) {
@@ -524,6 +531,29 @@ func triggersPatchText(v any) (string, error) {
 	}
 	if _, err := normalizeTriggers(list); err != nil {
 		return "", err
+	}
+	block, err := yaml.Marshal(list)
+	if err != nil {
+		return "", err
+	}
+	return blockText(block), nil
+}
+
+// stepsPatchText renders the steps of a patch, a JSON list, as the steps block.
+func stepsPatchText(v any) (string, error) {
+	if v == nil {
+		return "", nil
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	var list Steps
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return "", errors.New(`want a list of steps; each step input is {"ref": …} or {"value": …}`)
+	}
+	if len(list) == 0 {
+		return "", nil
 	}
 	block, err := yaml.Marshal(list)
 	if err != nil {
@@ -1062,7 +1092,11 @@ type Spec struct {
 	Cron          string
 	Every         string
 	// Inputs is the inputs block in order.
-	Inputs  Inputs
+	Inputs Inputs
+	// Steps is the steps block in order. With steps, Prompt is the notes of
+	// the job and is optional.
+	Steps   Steps
+	OnFail  OnFail
 	Session SessionYAML
 	Env     map[string]string
 	// Alerts nil or empty leaves the key out.
@@ -1087,7 +1121,7 @@ func (s Spec) Render() (string, error) {
 		out, err := WithID([]byte(s.Content), s.ID)
 		return string(out), err
 	}
-	if strings.TrimSpace(s.Prompt) == "" {
+	if strings.TrimSpace(s.Prompt) == "" && len(s.Steps) == 0 {
 		return "", errors.New("prompt or content is required")
 	}
 	fm := Frontmatter{
@@ -1101,6 +1135,8 @@ func (s Spec) Render() (string, error) {
 		Env:         s.Env,
 		Triggers:    s.triggers(),
 		Inputs:      s.Inputs,
+		Steps:       s.Steps,
+		OnFail:      string(s.OnFail),
 	}
 	other, err := contacts.ParseOther(s.ContactsOther)
 	if err != nil {
@@ -1132,7 +1168,11 @@ func (s Spec) Render() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "---\n" + string(block) + "---\n\n" + strings.TrimSpace(s.Prompt) + "\n", nil
+	out := "---\n" + string(block) + "---\n"
+	if body := strings.TrimSpace(s.Prompt); body != "" {
+		out += "\n" + body + "\n"
+	}
+	return out, nil
 }
 
 func (s Spec) triggers() []TriggerYAML {
