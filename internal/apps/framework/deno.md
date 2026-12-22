@@ -1,0 +1,27 @@
+# Deno apps
+
+Read this file for an app with the runtime `deno`. The rules of `SKILL.md` apply too.
+
+## Layout
+
+Keep this layout: `trebi.json`, `deno.json`, `deno.lock`, `trebi-app/`, `migrations/`, `src/`, `web/`, `tests/*_test.ts`, `skill/SKILL.md`. A page with TypeScript code has its source in `web/src/main.ts`, and its own `web/deno.json` for the browser types. Name `./web` and `./trebi-app` in `workspace` of `deno.json`. Put no data in the bundle. The script of a tool and of the service is a `.ts` file under `src/`, such as `src/cli.ts` and `src/server.ts`.
+
+## Packages
+
+Add a package from `jsr:` or `npm:` only. Trebi puts its Deno on no `PATH`. Thus write the package in `imports` of `deno.json`, then run `trebi app upgrade <dir>`: it updates `deno.lock`. When the machine has its own `deno`, `deno add jsr:…` or `deno add npm:…` also does this. Keep `deno.lock` in the bundle. Never set `"lock": false`, `nodeModulesDir`, `vendor`, or `importMap`. Do not make a `package.json`. A package with an install script does not work. Never use `deno task` or `deno compile`. Trebi ignores `permissions` in `deno.json`: it makes the permissions itself.
+
+## Libraries
+
+Use `node:sqlite` and the `Database` class of `@trebi/app` for data. Never use `jsr:@db/sqlite` or `@duckdb/node-api`: they load native code, and the sandbox refuses it. Use `AppServer` of `@trebi/app`, or `Deno.serve`, for a service. Use Hono (`jsr:@hono/hono`) only for many routes. Use `parseArgs` of `node:util` for a tool.
+
+## The Trebi package
+
+Import from `@trebi/app`: `Settings.fromEnv()`, `new Database(path).open()`, `new Migrator(db, folder).apply()`, `JsonLog` for the JSON logs and for `activity(text)`, and `AppServer`. `AppServer` binds to `127.0.0.1`, serves under `TREBI_APP_BASE`, answers the health path, and stops on SIGTERM. Read a secret with `Deno.env.get("<NAME>")`. Do not read all variables at one time (`Deno.env.toObject()`): the sandbox refuses it.
+
+## Code
+
+Keep the strict compiler and lint settings of the `deno.json` that `trebi app new` writes. Share types between `src/` and `web/src/` with `import type` only. Never edit `web/app.js` by hand: it is the build of `web/src/main.ts`, and `trebi app check --fix <dir>` builds it. A save refuses an `app.js` that is not the build of the source.
+
+## Tests
+
+The test step can only read the bundle: a test writes no file, reads no variable, and uses no network. Use a database in memory (`new DatabaseSync(":memory:")`) with the migrations applied. Test a route through the handler with a `Request`, and start no server.
