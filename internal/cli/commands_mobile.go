@@ -258,7 +258,7 @@ func runMobileUpdate(c *cli.Command, usage string, name, scope, person *string) 
 		return err
 	}
 	var body map[string]any
-	if err := client.DoHTTP(request.BuildMobileUpdate(id, name, scope, person), &body); err != nil {
+	if err := client.DoHTTP(request.BuildMobileUpdate(id, name, scope, person, false), &body); err != nil {
 		return err
 	}
 	if c.Bool("json") {

@@ -2162,6 +2162,8 @@ type MobilePair struct {
 	Person string
 	TTL    string // Go duration, for example 10m
 	Uses   int
+	// Confirm is for a caller that asked the user first.
+	Confirm bool
 }
 
 // BuildMobilePair builds POST /v1/mobile/pairings.
@@ -2179,7 +2181,7 @@ func BuildMobilePair(p MobilePair) HTTPRequest {
 	if p.Uses != 0 {
 		body["uses"] = p.Uses
 	}
-	return HTTPRequest{Method: "POST", Path: "/v1/mobile/pairings", Body: body}
+	return HTTPRequest{Method: "POST", Path: withQuery("/v1/mobile/pairings", confirmQ(p.Confirm)), Body: body}
 }
 
 // BuildMobilePairCancel builds DELETE /v1/mobile/pairings/{id}.
@@ -2444,7 +2446,7 @@ func BuildToolEnvRemove(name, key string) HTTPRequest {
 func BuildMobileClientsPath() string { return "/v1/mobile/clients" }
 
 // BuildMobileUpdate builds PATCH /v1/mobile/clients/{id}. A nil field stays.
-func BuildMobileUpdate(id string, name, scope, person *string) HTTPRequest {
+func BuildMobileUpdate(id string, name, scope, person *string, confirm bool) HTTPRequest {
 	body := map[string]any{}
 	if name != nil {
 		body["name"] = *name
@@ -2455,7 +2457,7 @@ func BuildMobileUpdate(id string, name, scope, person *string) HTTPRequest {
 	if person != nil {
 		body["person"] = *person
 	}
-	return HTTPRequest{Method: "PATCH", Path: "/v1/mobile/clients/" + url.PathEscape(id), Body: body}
+	return HTTPRequest{Method: "PATCH", Path: withQuery("/v1/mobile/clients/"+url.PathEscape(id), confirmQ(confirm)), Body: body}
 }
 
 // BuildMobileRemove builds DELETE /v1/mobile/clients/{id}.

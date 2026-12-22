@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httputil"
+	"slices"
 	"strings"
 
 	agentvisor "github.com/trebi-ai/agent-visor"
@@ -224,6 +225,29 @@ func writeLinkErr(w http.ResponseWriter, err error) {
 	}
 }
 
+// mayForward applies the limits of a phone before a forward: the other machine
+// sees a machine with full access and no person.
+func (s *Server) mayForward(w http.ResponseWriter, r *http.Request, phone tools.Actor) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	if !slices.Contains(phone.Scopes, scopeMobileFull) {
+		writeErr(w, http.StatusForbidden, "remote_read_only", readOnlyMessage)
+		return false
+	}
+	switch _, pattern := s.apiMux.Handler(r); pattern {
+	case "POST /v1/workspaces", "PATCH /v1/workspaces/{id}", "PATCH /v1/workspaces/{id}/people/{name}":
+		v, ok := s.viewFor(w, r)
+		if ok && v != nil && len(v.admin) == 0 {
+			writeForbidden(w, "Only the phone of an admin can change the people of another machine.")
+			return false
+		}
+		return ok
+	}
+	return true
+}
+
 // forwardMachine sends a request for another machine through the peer link
 // (relay.HeaderMachine). Only a person at the UI or a phone can use another
 // machine; a request of an agent never leaves this machine.
@@ -249,6 +273,9 @@ func (s *Server) forwardMachine(next http.Handler) http.Handler {
 		case m.IsSelf:
 			relay.StripMachineTarget(r)
 			next.ServeHTTP(w, r)
+			return
+		}
+		if a, ok := tools.ActorFrom(r.Context()); ok && !s.mayForward(w, r, a) {
 			return
 		}
 		peer, err := s.links.Peer(r.Context(), m.ID)

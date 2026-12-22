@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"slices"
@@ -39,7 +40,9 @@ func newRemoteGate(mux *http.ServeMux) *remoteGate {
 		"POST /v1/workspaces/import":        true,
 		"PUT /v1/system/notifications":      true,
 		"POST /v1/mcp/clients/{client}/add": true,
-		// A new device gets access only from the machine or the app of an admin.
+		// A device gets access only from the machine or the app of an admin.
+		"POST /v1/mobile/pairings":                      true,
+		"PATCH /v1/mobile/clients/{id}":                 true,
 		"POST /v1/mobile/pairings/pending/{id}/approve": true,
 	}, denyMobile: map[string]bool{
 		"POST /v1/system/shutdown":          true,
@@ -121,6 +124,14 @@ func touchesRemoteSwitch(r *http.Request) bool {
 		return true
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
+	// A second encode removes the escapes that hide a key from the match.
+	var v any
+	if json.Unmarshal(body, &v) != nil {
+		return true
+	}
+	if body, err = json.Marshal(v); err != nil {
+		return true
+	}
 	return bytes.Contains(body, []byte("remote_mcp")) || bytes.Contains(body, []byte("cloud.mobile")) || bytes.Contains(body, []byte("mobile.direct")) || bytes.Contains(body, []byte(`"mobile"`))
 }
 
