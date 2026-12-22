@@ -246,7 +246,7 @@ func TestAppNewRuntime(t *testing.T) {
 			"tests/conftest.py", "tests/test_cli.py",
 			"trebi-app/pyproject.toml", "trebi-app/src/trebi_app/__init__.py", "trebi-app/src/trebi_app/activity.py",
 			"trebi-app/src/trebi_app/database.py", "trebi-app/src/trebi_app/logs.py", "trebi-app/src/trebi_app/operations.py", "trebi-app/src/trebi_app/py.typed", "trebi-app/src/trebi_app/records.py",
-			"trebi-app/src/trebi_app/settings.py", "trebi.json", "web/icon.svg", "web/index.html",
+			"trebi-app/src/trebi_app/settings.py", "trebi-app/src/trebi_app/viewer.py", "trebi.json", "web/icon.svg", "web/index.html",
 		}
 		if service {
 			files = append(files, "api.json", "src/shop/server.py", "tests/test_server.py")

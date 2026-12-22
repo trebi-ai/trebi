@@ -3,9 +3,10 @@ import json
 import logging
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from trebi_app import Activity, Database, LogSetup, Migrator, Settings
+from trebi_app import Activity, Database, LogSetup, Migrator, Settings, Viewer, viewer
 
 
 def test_settings_reads_each_name() -> None:
@@ -60,3 +61,9 @@ def test_activity_cuts_at_200_characters() -> None:
     out = io.StringIO()
     Activity(out).note("é" * 201)
     assert json.loads(out.getvalue()) == {"activity": "é" * 200}
+
+
+def test_viewer_reads_the_headers_of_trebi() -> None:
+    headers = {"X-Trebi-Person": "Ana%20B", "X-Trebi-Role": "admin", "X-Trebi-Via": "local"}
+    assert viewer(SimpleNamespace(headers=headers)) == Viewer("Ana B", "admin", "local", False)
+    assert viewer(SimpleNamespace(headers={})) == Viewer("", "guest", "", True)

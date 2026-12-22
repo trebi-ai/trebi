@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -156,12 +157,12 @@ func (r *Records) Aggregate(ctx context.Context, artifactID, typ string, q recor
 	return r.store.Aggregate(ctx, t, typ, q)
 }
 
-func (l *recordLimiter) allow(artifactID, login string, write bool) error {
+func (l *recordLimiter) allow(artifactID, viewer string, write bool) error {
 	kind, n := "read", recordReads
 	if write {
 		kind, n = "write", recordWrites
 	}
-	return l.Allow(kind+"|"+artifactID+"|"+login, n, time.Minute)
+	return l.Allow(kind+"|"+artifactID+"|"+viewer, n, time.Minute)
 }
 
 // DBGet is Get for the db capability of a page: a doc is the fields object.
@@ -416,7 +417,10 @@ func (r *Records) open(ctx context.Context, artifactID string, who RecordActor, 
 		return t, "", err
 	}
 	if who.Viewer != nil {
-		return t, "", r.limits.allow(artifactID, who.Viewer.Login, write)
+		if write && who.Viewer.ReadOnly {
+			return t, "", fmt.Errorf("%w: you can only read the data of this app", artifacts.ErrNotAllowed)
+		}
+		return t, "", r.limits.allow(artifactID, who.Viewer.ID(), write)
 	}
 	a, err := r.apps.Get(ctx, artifactID)
 	if err != nil {

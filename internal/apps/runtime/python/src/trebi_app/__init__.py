@@ -6,6 +6,7 @@ from trebi_app.logs import JsonFormatter, LogSetup
 from trebi_app.operations import operation, operations_doc
 from trebi_app.records import Records, RecordsError, open_records
 from trebi_app.settings import Settings
+from trebi_app.viewer import Viewer, viewer
 
 __all__ = [
     "Activity",
@@ -16,7 +17,9 @@ __all__ = [
     "Records",
     "RecordsError",
     "Settings",
+    "Viewer",
     "open_records",
     "operation",
     "operations_doc",
+    "viewer",
 ]

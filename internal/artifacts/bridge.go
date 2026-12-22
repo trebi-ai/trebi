@@ -511,6 +511,11 @@ func (b *Bridge) Hello(ctx context.Context, artifactID string, c BridgeCall) (Re
 	if !slices.Contains(p.declared(), CapDownloads) {
 		ready.Capabilities = slices.DeleteFunc(ready.Capabilities, func(c Capability) bool { return c == CapDownloads })
 	}
+	// The module reads the viewer of the cap, which does not name a person.
+	if b.viewer != nil && b.viewer.Person != "" {
+		p.app = b.viewer
+		ready.Viewer = p.viewer()
+	}
 	return ready, nil
 }
 
@@ -536,24 +541,29 @@ func (b *Bridge) Call(ctx context.Context, artifactID string, c BridgeCall) (Res
 	return module.Call(ctx, c.Cap, *c.Request)
 }
 
-// AppViewer is the person who opens a page of an app on the app address. An
-// empty Login is the owner on this machine. Else the person is of the private
-// network: Login is the login that the network sends, and Name is the name
-// that it sends, or "".
+// AppViewer is the person who opens a page of an app on the app address. The
+// zero value is the owner on this machine. Login is the login that the private
+// network sends, and Name is the name that it sends, or "". Person is the Trebi
+// person, or "" for a guest. Role is admin, member, or guest.
 type AppViewer struct {
-	Login, Name string
+	Login, Name, Person, Role string
+	Guest, ReadOnly, Phone    bool
 }
 
-// ID is the viewer id of v: tailnet:<login>, or "" for the owner.
+// ID is the viewer id of v: tailnet:<login>, person:<name> for a phone, or ""
+// for the owner.
 func (v AppViewer) ID() string {
-	if v.Login == "" {
-		return ""
+	switch {
+	case v.Login != "":
+		return core.NetworkViewer(v.Login)
+	case v.Phone:
+		return "person:" + v.Person
 	}
-	return core.NetworkViewer(v.Login)
+	return ""
 }
 
-// network reports whether v is a person of the private network.
-func (v *AppViewer) network() bool { return v != nil && v.Login != "" }
+// Network reports whether v is a person of the private network or of a phone.
+func (v *AppViewer) Network() bool { return v != nil && (v.Login != "" || v.Phone) }
 
 // AppPage is a page of an app on the app address: the version that the
 // listener serves, and the person who opens it.
@@ -664,14 +674,23 @@ type page struct {
 	a        Artifact
 	cap      Cap
 	manifest Manifest
-	share    *Share // set for a viewer of a hosted share
+	share    *Share     // set for a viewer of a hosted share
+	app      *AppViewer // set for a page of an app on the app address
 }
 
-// viewer is the owner, the viewers of a hosted share as one viewer, or a
-// person of the private network as the viewer tailnet:<login>.
+// viewer is the owner, the viewers of a hosted share as one viewer, the person
+// of a page of an app as person:<name>, or a guest of the private network as
+// tailnet:<login>.
 func (p page) viewer() Viewer {
 	if p.share != nil {
 		return Viewer{Kind: "share", ID: shareViewer(p.share.ID)}
+	}
+	if v := p.app; v != nil && v.Person != "" {
+		kind := "owner"
+		if v.Network() {
+			kind = core.ViewerNetwork
+		}
+		return Viewer{Kind: kind, ID: "person:" + v.Person}
 	}
 	if _, ok := p.cap.Network(); ok {
 		return Viewer{Kind: core.ViewerNetwork, ID: p.cap.Viewer}
@@ -698,8 +717,11 @@ func (p page) declared() []Capability {
 // checkNetwork applies the rules of a viewer of the private network to a
 // request, as the rules of a share viewer with no picked action: no ask, and
 // no write of a connection. A read of a connection passes, and db passes in
-// both scopes.
+// both scopes. A read-only viewer writes nothing.
 func (p page) checkNetwork(req *Request) error {
+	if p.app != nil && p.app.ReadOnly && writes(req) {
+		return fmt.Errorf("%w: you can only read the data of this app", ErrNotAllowed)
+	}
 	switch req.Capability {
 	case CapAsk:
 		return fmt.Errorf("%w: ask is off for a viewer on the private network", ErrNotAllowed)
@@ -715,6 +737,17 @@ func (p page) checkNetwork(req *Request) error {
 		}
 	}
 	return nil
+}
+
+// writes reports whether req changes stored data. A connection has its own rule.
+func writes(req *Request) bool {
+	switch req.Capability {
+	case CapDB:
+		return req.Method == "put" || req.Method == "delete"
+	case CapAssets, CapComments:
+		return req.Method != "list"
+	}
+	return false
 }
 
 // bridge returns the module bridge of b. Its handlers are the capabilities of
@@ -835,7 +868,7 @@ func (b *Bridge) handlers() map[Capability]core.Handler {
 			out[c] = shareGate{b: b, next: h}
 		}
 	}
-	if b.viewer.network() {
+	if b.viewer.Network() {
 		for c, h := range out {
 			out[c] = networkGate{b: b, next: h}
 		}
@@ -854,7 +887,7 @@ func (b *Bridge) pageOf(ctx context.Context, cp core.Page) (page, error) {
 	if err != nil {
 		return page{}, err
 	}
-	p := page{a: a, cap: cp.Cap, share: b.share}
+	p := page{a: a, cap: cp.Cap, share: b.share, app: b.viewer}
 	if cp.Version.Manifest != nil {
 		p.manifest = *cp.Version.Manifest
 	}
@@ -1228,10 +1261,21 @@ func (b *Bridge) user(p page, req *Request) (any, error) {
 	if p.share != nil {
 		return UserGetResult{Name: "viewer", Role: "viewer"}, nil
 	}
-	if b.viewer.network() {
+	if v := b.viewer; v != nil && v.Role != "" {
+		return appUser{Name: cmp.Or(v.Person, v.Name, v.Login, "owner"), Role: v.Role, Person: v.Person, Guest: v.Guest}, nil
+	}
+	if b.viewer.Network() {
 		return UserGetResult{Name: cmp.Or(b.viewer.Name, b.viewer.Login), Role: "viewer"}, nil
 	}
 	return UserGetResult{Name: p.viewer().ID, Role: p.viewer().Kind}, nil
+}
+
+// appUser is user.get for a page of an app. It adds to UserGetResult.
+type appUser struct {
+	Name   string `json:"name"`
+	Role   string `json:"role"`
+	Person string `json:"person"`
+	Guest  bool   `json:"guest"`
 }
 
 // decodeArgs reads the args of a request and refuses an unknown field.

@@ -87,6 +87,8 @@ const (
 	KindAppApproval Kind = "app_approval"
 	// KindAppScheduleFailed is a schedule of an app that failed several times in a row.
 	KindAppScheduleFailed Kind = "app_schedule_failed"
+	// KindAppGuest is an unknown network login that opened an app.
+	KindAppGuest Kind = "app_guest"
 	// KindEmailHeld is a reply to an agent thread that waits for the user.
 	KindEmailHeld Kind = "email_held"
 	// KindSendHeld is a send to a person outside the contacts that waits for
@@ -1136,6 +1138,9 @@ func kindSpecs() map[Kind]KindSpec { //nolint:funlen // static §7 table
 		KindAppScheduleFailed: {
 			Kind: KindAppScheduleFailed, Severity: SeverityError, InboxKind: InboxFailure,
 			Cooldown: 24 * time.Hour, DismissCooldown: true,
+		},
+		KindAppGuest: {
+			Kind: KindAppGuest, Severity: SeverityAttention, InboxKind: InboxApproval,
 		},
 		KindEmailHeld: {
 			Kind: KindEmailHeld, Severity: SeverityAttention, InboxKind: InboxApproval,

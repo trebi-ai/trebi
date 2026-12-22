@@ -82,6 +82,8 @@ type ListenerOptions struct {
 	Icons *Icons
 	// Records serves the records of the apps under _trebi/records. Nil answers 404 there.
 	Records *Records
+	// Viewers says who makes each request. Nil knows no person: each network login is a guest.
+	Viewers *Viewers
 	// StartWait is the limit of one request that waits for a service that
 	// starts. The default is 30 s.
 	StartWait time.Duration
@@ -207,6 +209,9 @@ func NewListener(apps *Service, pages pages, opts ListenerOptions) *Listener {
 	if opts.Tailnet == nil {
 		opts.Tailnet = NewTailnet("")
 	}
+	if opts.Viewers == nil {
+		opts.Viewers = NewViewers(nil, nil)
+	}
 	l := &Listener{apps: apps, pages: pages, opts: opts, csp: pageCSP(opts.UIOrigins),
 		log: slog.Default().With("source", "apps")}
 	l.chats, l.endChats = context.WithCancel(context.Background())
@@ -276,7 +281,11 @@ func (l *Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	l.serveApp(w, r, a, rest, slash, fromNetwork)
+	v, ok := l.viewer(w, r, a, fromNetwork)
+	if !ok {
+		return
+	}
+	l.serveApp(w, r, a, rest, slash, v)
 }
 
 // ListenAndServe binds addr and serves until Shutdown. It returns the address
@@ -477,21 +486,10 @@ func (l *Listener) exposed(ctx context.Context, a App) error {
 	return nil
 }
 
-// serveApp answers a request under /apps/<name>[/…]. The path _trebi/ under
-// an app is for Trebi: the listener answers it before the service routes,
-// the served data folders, and the page.
-func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest string, slash, fromNetwork bool) {
-	// An app that is not for the network does not exist there. One that waits for its approval says so.
-	if fromNetwork {
-		if err := l.exposed(r.Context(), a); err != nil {
-			if errors.Is(err, ErrNeedsApproval) {
-				l.writeError(w, http.StatusForbidden, "needs_approval", "This app waits for approval in the Inbox.")
-			} else {
-				l.notFound(w)
-			}
-			return
-		}
-	}
+// serveApp answers a request under /apps/<name>[/…] for the viewer v. The path
+// _trebi/ under an app is for Trebi: the listener answers it before the service
+// routes, the served data folders, and the page.
+func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest string, slash bool, v Viewer) {
 	if !slash {
 		http.Redirect(w, r, appsPrefix+a.Name+"/", http.StatusPermanentRedirect)
 		return
@@ -503,13 +501,13 @@ func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest 
 	if strings.HasPrefix(rest, trebiFolder) {
 		switch {
 		case rest == core.ChatStreamPath:
-			l.serveChatStream(w, r, a, fromNetwork)
+			l.serveChatStream(w, r, a, v)
 		case rest == bridgePath:
-			l.serveBridge(w, r, a, fromNetwork)
+			l.serveBridge(w, r, a, v)
 		case l.opts.Records != nil && rest == liveRoute:
-			l.serveLive(w, r, a, fromNetwork)
+			l.serveLive(w, r, a, v)
 		case l.opts.Records != nil && (rest == recordsRoute || strings.HasPrefix(rest, recordsRoute+"/")):
-			l.serveRecords(w, r, a, rest, fromNetwork)
+			l.serveRecords(w, r, a, rest, v)
 		default:
 			l.serveDesign(w, r, a, strings.TrimPrefix(rest, trebiFolder))
 		}
@@ -518,7 +516,7 @@ func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest 
 	if svc := a.Manifest.Service; svc != nil && slices.ContainsFunc(svc.Routes, func(route string) bool {
 		return strings.HasPrefix("/"+rest, route)
 	}) {
-		l.proxy(w, r, a, fromNetwork)
+		l.proxy(w, r, a, v)
 		return
 	}
 	for _, dir := range a.Manifest.Data.Serve {
@@ -527,7 +525,7 @@ func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest 
 			return
 		}
 	}
-	l.servePage(w, r, a, rest, fromNetwork)
+	l.servePage(w, r, a, rest, v)
 }
 
 // serveLibrary serves /_t/<lib>@<major>/<file> from the page library.
@@ -717,16 +715,15 @@ func injectDesignHead(page []byte, d Design, up string) []byte {
 // entry: the shell of a React page, or the page itself. The build of a React
 // page sits under __build/. Each other file is in the folder of the entry. A
 // GET of the entry is the opening of the app by a viewer: it makes a row of
-// the activity. fromNetwork says that the request came from the private
-// network, so its identity headers name the viewer.
-func (l *Listener) servePage(w http.ResponseWriter, r *http.Request, a App, rest string, fromNetwork bool) {
+// the activity.
+func (l *Listener) servePage(w http.ResponseWriter, r *http.Request, a App, rest string, v Viewer) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET or HEAD")
 		return
 	}
 	if a.Manifest.HasViewsPage() {
 		if rest == "" {
-			l.serveViews(w, r, a, fromNetwork)
+			l.serveViews(w, r, a, v)
 			return
 		}
 		// The web root is the whole bundle, so keep the other files private.
@@ -776,13 +773,13 @@ func (l *Listener) servePage(w http.ResponseWriter, r *http.Request, a App, rest
 	h.Set("ETag", tag)
 	h.Set("Content-Type", f.MIME)
 	if rest == "" && r.Method == http.MethodGet {
-		l.recordOpen(r, a, fromNetwork)
+		l.recordOpen(r, a, v)
 	}
 	http.ServeContent(w, r, path.Base(p), time.Time{}, content)
 }
 
 // serveViews serves the views page of the kit as the entry of a, with the views of a in it.
-func (l *Listener) serveViews(w http.ResponseWriter, r *http.Request, a App, fromNetwork bool) {
+func (l *Listener) serveViews(w http.ResponseWriter, r *http.Request, a App, v Viewer) {
 	page, err := l.opts.Elements.ReadFile(kitBuild, "views.html")
 	if errors.Is(err, elements.ErrNotFound) {
 		l.writeError(w, http.StatusServiceUnavailable, "unavailable", "The pages of apps are not available now.")
@@ -817,20 +814,17 @@ func (l *Listener) serveViews(w http.ResponseWriter, r *http.Request, a App, fro
 	h.Set("ETag", tag)
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	if r.Method == http.MethodGet {
-		l.recordOpen(r, a, fromNetwork)
+		l.recordOpen(r, a, v)
 	}
 	http.ServeContent(w, r, "index.html", time.Time{}, content)
 }
 
 // recordOpen writes one row of app.opened for the viewer of a. A viewer makes one row per app per hour. A record error is logged and does not fail the page.
-func (l *Listener) recordOpen(r *http.Request, a App, fromNetwork bool) {
+func (l *Listener) recordOpen(r *http.Request, a App, v Viewer) {
 	if l.apps == nil {
 		return
 	}
-	actor := ownerActor
-	if fromNetwork {
-		actor = cmp.Or(r.Header.Get(loginHeader), ownerActor)
-	}
+	actor := v.Actor()
 	key := a.ArtifactID + "|" + actor
 	if !l.opens.take(key, time.Now()) {
 		return
@@ -915,16 +909,13 @@ func (l *Listener) serveData(w http.ResponseWriter, r *http.Request, a App, rel 
 // page of the app is the top window, so it has no host that speaks for it.
 // The rules keep a page of another origin out, because all apps share one
 // origin: POST only, JSON only, and a request from a page of this address
-// only (sameOrigin). The viewer comes from the request, as for a service: a
-// request from this machine is the owner, and a marked request is the person
-// that the identity headers name. A marked request with no login names
-// nobody, so it is 401.
-func (l *Listener) serveBridge(w http.ResponseWriter, r *http.Request, a App, fromNetwork bool) {
+// only (sameOrigin).
+func (l *Listener) serveBridge(w http.ResponseWriter, r *http.Request, a App, v Viewer) {
 	if r.Method != http.MethodPost {
 		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST")
 		return
 	}
-	if !l.sameOrigin(r, fromNetwork) {
+	if !l.sameOrigin(r, v.remote()) {
 		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
@@ -932,8 +923,7 @@ func (l *Listener) serveBridge(w http.ResponseWriter, r *http.Request, a App, fr
 		l.writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "send application/json")
 		return
 	}
-	v, ok := l.viewer(w, r, fromNetwork)
-	if !ok {
+	if !l.named(w, v) {
 		return
 	}
 	b := l.pageBridge()
@@ -944,21 +934,20 @@ func (l *Listener) serveBridge(w http.ResponseWriter, r *http.Request, a App, fr
 	trace := NewTrace()
 	w.Header().Set(traceHeader, trace)
 	r = r.WithContext(WithTrace(r.Context(), trace))
-	b.ServeAppBridge(w, r, artifacts.AppPage{ArtifactID: a.ArtifactID, N: a.Version, Viewer: v})
+	b.ServeAppBridge(w, r, artifacts.AppPage{ArtifactID: a.ArtifactID, N: a.Version, Viewer: v.page()})
 }
 
 // serveChatStream passes a page of a to the stream of one of its chat threads. The rules of serveBridge keep a page of another origin out.
-func (l *Listener) serveChatStream(w http.ResponseWriter, r *http.Request, a App, fromNetwork bool) {
+func (l *Listener) serveChatStream(w http.ResponseWriter, r *http.Request, a App, v Viewer) {
 	if r.Method != http.MethodGet {
 		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET")
 		return
 	}
-	if !l.sameOrigin(r, fromNetwork) {
+	if !l.sameOrigin(r, v.remote()) {
 		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
-	v, ok := l.viewer(w, r, fromNetwork)
-	if !ok {
+	if !l.named(w, v) {
 		return
 	}
 	l.mu.Lock()
@@ -971,26 +960,52 @@ func (l *Listener) serveChatStream(w http.ResponseWriter, r *http.Request, a App
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	defer context.AfterFunc(end, cancel)()
-	chat.ServeStream(w, r.WithContext(ctx), artifacts.AppPage{ArtifactID: a.ArtifactID, N: a.Version, Viewer: v})
+	chat.ServeStream(w, r.WithContext(ctx), artifacts.AppPage{ArtifactID: a.ArtifactID, N: a.Version, Viewer: v.page()})
 }
 
-// viewer is who opens the page: the owner for a request from this machine, else the person that the private network names. With no name it answers 401.
-func (l *Listener) viewer(w http.ResponseWriter, r *http.Request, fromNetwork bool) (artifacts.AppViewer, bool) {
-	v := artifacts.AppViewer{}
+// viewer is who makes a request to a. An app that is not for the network does
+// not exist there, and one that waits for its approval says so. A request from
+// the network with no login gives a guest with no login, which named refuses.
+func (l *Listener) viewer(w http.ResponseWriter, r *http.Request, a App, fromNetwork bool) (Viewer, bool) {
+	var v Viewer
+	var err error
 	if !fromNetwork {
-		return v, true
+		v, err = l.opts.Viewers.Local(r.Context(), a)
+	} else {
+		if err := l.exposed(r.Context(), a); err != nil {
+			if errors.Is(err, ErrNeedsApproval) {
+				l.writeError(w, http.StatusForbidden, "needs_approval", "This app waits for approval in the Inbox.")
+			} else {
+				l.notFound(w)
+			}
+			return v, false
+		}
+		login := strings.TrimSpace(r.Header.Get(loginHeader))
+		if login == "" {
+			return Viewer{Via: ViaNetwork, Kind: ViewerGuest, ReadOnly: true}, true
+		}
+		v, err = l.opts.Viewers.Network(r.Context(), a, login, strings.TrimSpace(r.Header.Get(nameHeader)))
 	}
-	v.Login, v.Name = r.Header.Get(loginHeader), strings.TrimSpace(r.Header.Get(nameHeader))
-	if v.Login == "" {
+	if err != nil {
+		l.writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		return v, false
+	}
+	return v, true
+}
+
+// named refuses a viewer of the private network with no login: the page bridge, the chat, and the records need a name.
+func (l *Listener) named(w http.ResponseWriter, v Viewer) bool {
+	if v.Via == ViaNetwork && v.Login == "" {
 		l.writeError(w, http.StatusUnauthorized, "unauthorized", "The private network did not say who opens this app.")
+		return false
 	}
-	return v, v.Login != ""
+	return true
 }
 
 // serveRecords answers the records API of a to its page. All apps share one origin, so each method must come from a page of this address, and a body must be JSON.
-func (l *Listener) serveRecords(w http.ResponseWriter, r *http.Request, a App, rest string, fromNetwork bool) {
+func (l *Listener) serveRecords(w http.ResponseWriter, r *http.Request, a App, rest string, v Viewer) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !l.sameOrigin(r, fromNetwork) {
+	if !l.sameOrigin(r, v.remote()) {
 		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
@@ -1000,11 +1015,11 @@ func (l *Listener) serveRecords(w http.ResponseWriter, r *http.Request, a App, r
 			return
 		}
 	}
-	v, ok := l.viewer(w, r, fromNetwork)
-	if !ok {
+	if !l.named(w, v) {
 		return
 	}
-	status, out, err := l.records(w, r, a.ArtifactID, strings.TrimPrefix(rest, recordsRoute), RecordActor{Viewer: &v})
+	pv := v.page()
+	status, out, err := l.records(w, r, a.ArtifactID, strings.TrimPrefix(rest, recordsRoute), RecordActor{Viewer: &pv})
 	switch {
 	case err != nil:
 		l.writeRecordsError(w, err)
@@ -1020,16 +1035,16 @@ func (l *Listener) serveRecords(w http.ResponseWriter, r *http.Request, a App, r
 }
 
 // serveLive sends the changes of the records of a to one page, over a WebSocket. The page reads each record again.
-func (l *Listener) serveLive(w http.ResponseWriter, r *http.Request, a App, fromNetwork bool) { //nolint:gocyclo // the checks, then the loop of one socket
+func (l *Listener) serveLive(w http.ResponseWriter, r *http.Request, a App, v Viewer) { //nolint:gocyclo // the checks, then the loop of one socket
 	if r.Method != http.MethodGet {
 		l.writeError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET")
 		return
 	}
-	if !l.sameOrigin(r, fromNetwork) {
+	if !l.sameOrigin(r, v.remote()) {
 		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
-	if _, ok := l.viewer(w, r, fromNetwork); !ok {
+	if !l.named(w, v) {
 		return
 	}
 	q := r.URL.Query()
@@ -1053,7 +1068,7 @@ func (l *Listener) serveLive(w http.ResponseWriter, r *http.Request, a App, from
 	}
 	l.live.Add(1)
 	defer l.live.Done()
-	sub, err := l.opts.Records.hub.Subscribe(r.Context(), a.ArtifactID, t.Path, after, types, fromNetwork)
+	sub, err := l.opts.Records.hub.Subscribe(r.Context(), a.ArtifactID, t.Path, after, types, v.remote())
 	if errors.Is(err, records.ErrTooManySockets) {
 		l.writeError(w, http.StatusTooManyRequests, "rate_limited", err.Error())
 		return
@@ -1167,6 +1182,8 @@ func (l *Listener) writeRecordsError(w http.ResponseWriter, err error) {
 		l.writeError(w, http.StatusForbidden, "needs_approval", "A change of the data of this app waits for approval in the Inbox.")
 	case errors.Is(err, artifacts.ErrNotFound):
 		l.notFound(w)
+	case errors.Is(err, artifacts.ErrNotAllowed):
+		l.writeError(w, http.StatusForbidden, "not_allowed", "You can only read the data of this app.")
 	default:
 		records.WriteError(w, err)
 	}
@@ -1175,13 +1192,12 @@ func (l *Listener) writeRecordsError(w http.ResponseWriter, err error) {
 // proxy passes a request under a service route of a to the service of the
 // app. The public path stays as it is. A live connection and a method that
 // changes data must come from a page of this address (sameOrigin). The
-// identity headers pass only for a request from the private network
-// (fromNetwork): a request from this machine never names a person. release
-// runs once, when the answer ends or when a connection that changed protocol
-// closes.
-func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, fromNetwork bool) {
+// identity headers pass only for a request from the private network. The
+// X-Trebi- headers name the viewer v. release runs once, when the answer ends
+// or when a connection that changed protocol closes.
+func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, v Viewer) {
 	change := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
-	if (change || r.Header.Get("Upgrade") != "") && !l.sameOrigin(r, fromNetwork) {
+	if (change || r.Header.Get("Upgrade") != "") && !l.sameOrigin(r, v.remote()) {
 		l.refuse(w, r, refuseOrigin, originRefused)
 		return
 	}
@@ -1209,10 +1225,11 @@ func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, fromNetw
 			pr.SetURL(target)
 			pr.SetXForwarded()
 			pr.Out.Header.Set("X-Forwarded-Prefix", appsPrefix+a.Name)
-			if fromNetwork {
+			if v.remote() {
 				// The node of the private network ends TLS, so the person uses https.
 				pr.Out.Header.Set("X-Forwarded-Proto", "https")
-			} else {
+			}
+			if v.Via != ViaNetwork {
 				for _, h := range strings.Split(identityHeaders, ",") {
 					pr.Out.Header.Del(h)
 				}
@@ -1221,6 +1238,9 @@ func (l *Listener) proxy(w http.ResponseWriter, r *http.Request, a App, fromNetw
 				if strings.HasPrefix(h, trebiHeaders) {
 					delete(pr.Out.Header, h)
 				}
+			}
+			for h, value := range v.headers() {
+				pr.Out.Header.Set(h, value)
 			}
 			pr.Out.Header.Set(traceHeader, trace)
 			if detailed {

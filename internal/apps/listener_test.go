@@ -840,6 +840,57 @@ func TestListenerNetworkMark(t *testing.T) {
 	}
 }
 
+func TestProxySetsPersonHeaders(t *testing.T) {
+	l, s, _ := newListener(t, ListenerOptions{Viewers: NewViewers(viewerPeople, nil)})
+	saveNetworkApp(t, s)
+	backend := newFakeBackend(t, http.StatusTeapot)
+	l.SetBackends(&fakeBackends{addr: backend.Listener.Addr().String()})
+	forged := func(login string) http.Header {
+		h := http.Header{}
+		h.Set("X-Trebi-Person", "Ana")
+		h.Set("X-Trebi-Role", "admin")
+		h.Set("X-Trebi-Via", "local")
+		if login != "" {
+			h.Set("Tailscale-User-Login", login)
+		}
+		return h
+	}
+	for _, c := range []struct {
+		target, login             string
+		person, role, viewer, via string
+	}{
+		{"/_tailnet/apps/gallery/api/who", "emma@example.com", "Emma", "member", "person:Emma", "network"},
+		{"/_tailnet/apps/gallery/api/who", "sam@example.com", "", "guest", "guest:sam@example.com", "network"},
+		{"/_tailnet/apps/gallery/api/who", "", "", "guest", "guest", "network"},
+		{"/apps/gallery/api/who", "emma@example.com", "Ana", "admin", "person:Ana", "local"},
+	} {
+		if w := serve(l, http.MethodGet, c.target, forged(c.login)); w.Code != http.StatusTeapot {
+			t.Fatalf("%s: %d %q", c.target, w.Code, w.Body.String())
+		}
+		seen := backend.requests()
+		h := seen[len(seen)-1].Header
+		got := []string{h.Get("X-Trebi-Person"), h.Get("X-Trebi-Role"), h.Get("X-Trebi-Viewer"), h.Get("X-Trebi-Via")}
+		if want := []string{c.person, c.role, c.viewer, c.via}; !slices.Equal(got, want) {
+			t.Errorf("%s as %q: %q, want %q", c.target, c.login, got, want)
+		}
+	}
+}
+
+func TestRecordOpenActorIsPerson(t *testing.T) {
+	l, s, _ := newListener(t, ListenerOptions{Viewers: NewViewers(viewerPeople, nil)})
+	a := saveNetworkApp(t, s)
+	identity := http.Header{"Tailscale-User-Login": {"emma@example.com"}}
+	for _, target := range []string{"/_tailnet/apps/gallery/", "/apps/gallery/"} {
+		if w := serve(l, http.MethodGet, target, identity); w.Code != http.StatusOK {
+			t.Fatalf("%s: %d", target, w.Code)
+		}
+	}
+	rows, err := s.apps.Activity(context.Background(), a.ArtifactID, ActivityOpts{})
+	if err != nil || len(rows) != 2 || rows[0].Actor != "Ana" || rows[1].Actor != "Emma" {
+		t.Fatalf("the openings: %+v %v", rows, err)
+	}
+}
+
 // TestListenerHostCheck proves the rule of the host: each path of the address answers its own host names only, with no case. The loopback names answer a request from this machine, the name of the node answers a marked request, and the library answers both. A refused request reaches no service and wakes none.
 func TestListenerHostCheck(t *testing.T) {
 	lib, err := elements.New(elements.FS())
@@ -1052,22 +1103,22 @@ func TestListenerRecordsOpen(t *testing.T) {
 	if w := serve(l, http.MethodGet, "/_tailnet/apps/gallery/", nil); w.Code != http.StatusOK {
 		t.Fatalf("the entry from the network with no login: %d", w.Code)
 	}
-	// The list is newest first: the owner came last.
+	// The list is newest first: the viewer with no login came last.
 	rows := activity(gallery.ArtifactID)
-	if len(rows) != 2 || rows[0].Kind != ActivityOpened || rows[0].Actor != ownerActor || rows[1].Actor != "emma@example.com" {
+	if len(rows) != 2 || rows[0].Kind != ActivityOpened || rows[0].Actor != "guest" || rows[1].Actor != "guest:emma@example.com" {
 		t.Fatalf("two viewers of the app on the network: %+v", rows)
 	}
 	// A request from this machine is the owner, also when it carries the header of a login.
 	if w := serve(l, http.MethodGet, "/apps/gallery/", identity); w.Code != http.StatusOK {
 		t.Fatalf("the entry from this machine: %d", w.Code)
 	}
-	if rows := activity(gallery.ArtifactID); len(rows) != 2 {
-		t.Fatalf("the owner made a second row in the hour: %+v", rows)
+	if rows := activity(gallery.ArtifactID); len(rows) != 3 || rows[0].Actor != ownerActor {
+		t.Fatalf("the owner from this machine: %+v", rows)
 	}
 
 	// Each row is one thin frame on the bus.
 	evs, err := s.st.ListBus(ctx, 0, []string{string(ActivityOpened)}, 10)
-	if err != nil || len(evs) != 3 {
+	if err != nil || len(evs) != 4 {
 		t.Fatalf("the frames of the openings: %+v %v", evs, err)
 	}
 	for _, ev := range evs {
@@ -1231,14 +1282,18 @@ func TestListenerBridgeRoute(t *testing.T) {
 			t.Errorf("%s: %d %q", c.name, w.Code, w.Body.String())
 		}
 	}
+	owner := artifacts.AppViewer{Role: "admin"}
+	guest := func(login, name string) artifacts.AppViewer {
+		return artifacts.AppViewer{Login: login, Name: name, Role: "guest", Guest: true, ReadOnly: true}
+	}
 	want := []artifacts.AppPage{
-		{ArtifactID: designs.ArtifactID, N: designs.Version},
-		{ArtifactID: designs.ArtifactID, N: designs.Version},
-		{ArtifactID: designs.ArtifactID, N: designs.Version},
-		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: artifacts.AppViewer{Login: "emma@example.com", Name: "Emma"}},
-		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: artifacts.AppViewer{Login: "sam@example.com"}},
-		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: artifacts.AppViewer{Login: "sam@example.com"}},
-		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: artifacts.AppViewer{Login: "emma@example.com"}},
+		{ArtifactID: designs.ArtifactID, N: designs.Version, Viewer: owner},
+		{ArtifactID: designs.ArtifactID, N: designs.Version, Viewer: owner},
+		{ArtifactID: designs.ArtifactID, N: designs.Version, Viewer: owner},
+		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: guest("emma@example.com", "Emma")},
+		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: guest("sam@example.com", "")},
+		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: guest("sam@example.com", "")},
+		{ArtifactID: gallery.ArtifactID, N: gallery.Version, Viewer: guest("emma@example.com", "")},
 	}
 	if pages := bridge.pages(); !slices.Equal(pages, want) {
 		t.Fatalf("the pages that the bridge got: %+v, want %+v", pages, want)
@@ -1673,7 +1728,16 @@ func TestRecordsRouteOwner(t *testing.T) {
 func TestRecordsRouteNetworkViewer(t *testing.T) {
 	const marked = "/_tailnet/apps/notes/_trebi/records/note"
 	l, _, _ := newRecordsListener(t, AccessPrivateNetwork)
+	l.opts.Viewers = NewViewers(viewerPeople, nil)
 	identity := http.Header{"Tailscale-User-Login": {"emma@example.com"}}
+	// A guest reads, and writes nothing.
+	guest := http.Header{"Tailscale-User-Login": {"sam@example.com"}}
+	if w := recordsCall(l, http.MethodPost, marked, `{"fields":{"text":"b"}}`, guest); w.Code != http.StatusForbidden || errorCode(w) != "not_allowed" {
+		t.Fatalf("a guest write: %d %s", w.Code, w.Body.String())
+	}
+	if w := recordsCall(l, http.MethodGet, marked, "", guest); w.Code != http.StatusOK {
+		t.Fatalf("a guest read: %d %s", w.Code, w.Body.String())
+	}
 	if w := recordsCall(l, http.MethodPost, marked, `{"fields":{"text":"a"}}`, identity); w.Code != http.StatusCreated {
 		t.Fatalf("write: %d %s", w.Code, w.Body.String())
 	}

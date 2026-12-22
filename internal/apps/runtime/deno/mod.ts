@@ -5,3 +5,4 @@ export * from "./operations.ts";
 export * from "./records.ts";
 export * from "./server.ts";
 export * from "./settings.ts";
+export * from "./viewer.ts";

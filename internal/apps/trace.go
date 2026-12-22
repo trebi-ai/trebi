@@ -11,6 +11,11 @@ const (
 	trebiHeaders = "X-Trebi-"
 	traceHeader  = trebiHeaders + "Trace"
 	detailHeader = trebiHeaders + "Detail"
+	// The headers that name the viewer.
+	personHeader = trebiHeaders + "Person"
+	roleHeader   = trebiHeaders + "Role"
+	viewerHeader = trebiHeaders + "Viewer"
+	viaHeader    = trebiHeaders + "Via"
 )
 
 type traceKey struct{}
