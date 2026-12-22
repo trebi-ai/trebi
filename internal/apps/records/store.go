@@ -385,6 +385,46 @@ func (s *Store) List(ctx context.Context, t Target, typ string, q Query) (core.R
 	return page, nil
 }
 
+// Pages calls fn with each page of at most size records of a type, oldest first. Errors: ErrNoType, that of fn.
+func (s *Store) Pages(ctx context.Context, t Target, typ string, size int, fn func([]core.RecordItem) error) error {
+	keys := []SortKey{{Field: "created_at"}, {Field: "id"}}
+	where, args := "1", []any{}
+	for {
+		rt, db, err := s.open(ctx, t, typ) // each time, so that the pool keeps the handle
+		if err != nil {
+			return err
+		}
+		rows, err := rt.read(ctx, db, where+` ORDER BY "created_at", "id" LIMIT ?`, append(args, size)...)
+		if err != nil || len(rows) == 0 {
+			return err
+		}
+		items := make([]core.RecordItem, len(rows))
+		for i, r := range rows {
+			items[i] = rt.item(r)
+		}
+		if err := fn(items); err != nil || len(rows) < size {
+			return err
+		}
+		last := rows[len(rows)-1]
+		where, args = seek(keys, []any{last["created_at"], last["id"]})
+	}
+}
+
+// Titles gives the title of each record of a type that ids names, by id. Errors: ErrNoType.
+func (s *Store) Titles(ctx context.Context, t Target, typ string, ids []any) (map[string]string, error) {
+	rt, db, err := s.open(ctx, t, typ)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := rt.read(ctx, db, `"id" IN (`+marks(len(ids))+`)`, ids...)
+	out := map[string]string{}
+	for _, r := range rows {
+		item := rt.item(r)
+		out[item.ID] = item.Title
+	}
+	return out, err
+}
+
 // Get gives one record. Errors: ErrNoType, ErrNotFound.
 func (s *Store) Get(ctx context.Context, t Target, typ, id string) (core.RecordItem, error) {
 	rt, db, err := s.open(ctx, t, typ)

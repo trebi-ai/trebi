@@ -192,6 +192,18 @@ func appCommand(run toolRunner, tools exactTools) *cli.Command { //nolint:funlen
 			appLogsCommand(ws),
 			appRecordsCommand(ws),
 			{
+				Name:      "export",
+				ArgsUsage: "<app> <type>",
+				Usage:     "write all records of one type as CSV, JSON, or NDJSON",
+				Flags: []cli.Flag{
+					ws(),
+					&cli.StringFlag{Name: "format", Value: string(apps.ExportCSV), Usage: "csv, json, or ndjson"},
+					&cli.BoolFlag{Name: "labels", Usage: "name the CSV columns with the field labels"},
+					&cli.StringFlag{Name: "out", Usage: "the file to write; without it, the records go to the output"},
+				},
+				Action: runAppExport,
+			},
+			{
 				Name:      "design",
 				ArgsUsage: "<app>",
 				Usage:     "show the look of an app and where each part comes from; a flag changes that part, with no new version; an empty value goes back to the look of the app",
@@ -1392,6 +1404,45 @@ func runAppData(_ context.Context, c *cli.Command) error {
 	}
 	renderTable(tbl)
 	return nil
+}
+
+// runAppExport is `trebi app export`. A file of --out appears only when the export is complete.
+func runAppExport(ctx context.Context, c *cli.Command) (err error) {
+	if c.Args().Len() != 2 {
+		return errors.New("usage: trebi app export <app> <type>")
+	}
+	a, err := appRef(c, "export <app> <type>")
+	if err != nil {
+		return err
+	}
+	client, err := clientFor(c)
+	if err != nil {
+		return err
+	}
+	resp, err := client.openStream(ctx, a.ExportPath(c.Args().Get(1), c.String("format"), c.Bool("labels")))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	out := c.String("out")
+	if out == "" {
+		_, err = io.Copy(outWriter(c), resp.Body)
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(out), ".export-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(f.Name())
+		}
+	}()
+	_, err = io.Copy(f, resp.Body)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), out)
 }
 
 // runAppNetwork is `trebi app network`. With no flag it shows the state of the private network.

@@ -65,9 +65,10 @@ trebi app records list cars car --where cost:gt:100 --sort -cost --json
 trebi app records change cars car <id> --set cost=350
 trebi app records remove cars car <id>
 trebi app records aggregate cars car --measure "sum(cost)" --group created_at:month
+trebi app export cars car --format csv --out cars.csv
 ```
 
-The tool `app` of the assistant has the same actions: `records`, `record_list`, `record_get`, `record_add`, `record_change`, `record_remove`, and `record_aggregate`. Open pages of the app show each change at once.
+The tool `app` of the assistant has the same actions: `records`, `record_list`, `record_get`, `record_add`, `record_change`, `record_remove`, `record_aggregate`, and `export`. Open pages of the app show each change at once.
 
 ## Change the record types
 

@@ -181,6 +181,12 @@ func (r *Registry) Call(ctx context.Context, tool, action string, in Input) Resu
 	if status < 400 {
 		if entry.Transform != nil {
 			body, err = entry.Transform(in, status, body)
+			var large errTooLarge
+			if errors.As(err, &large) {
+				res := fail("too_large", large.Error())
+				res.Status = http.StatusRequestEntityTooLarge
+				return res
+			}
 			if err != nil {
 				return fail("internal", "transform: "+err.Error())
 			}
@@ -194,6 +200,11 @@ func (r *Registry) Call(ctx context.Context, tool, action string, in Input) Resu
 	}
 	return Result{Status: status, Body: body}
 }
+
+// errTooLarge is a reply that a transform refuses for its size.
+type errTooLarge string
+
+func (e errTooLarge) Error() string { return string(e) }
 
 // Docs is the docs action: signatures plus embedded prose.
 func (r *Registry) Docs(tool string) (string, error) {

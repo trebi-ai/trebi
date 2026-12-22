@@ -84,6 +84,7 @@ func TestRecordPaths(t *testing.T) {
 		{a.RecordRemove("service", "r/1", &rev).Path, "/v1/apps/car%20care/records/service/r%2F1?if_revision=3&workspace=ws1"},
 		{a.RecordAggregatePath("service", RecordAggQuery{Group: []string{"done_on:month"}, Measure: []string{"sum(cost)"}}),
 			"/v1/apps/car%20care/records/service/aggregate?group=done_on%3Amonth&measure=sum%28cost%29&workspace=ws1"},
+		{a.ExportPath("service", "csv", true), "/v1/apps/car%20care/records/service/export?format=csv&labels=1&workspace=ws1"},
 	} {
 		if c.got != c.want {
 			t.Errorf("path %s, want %s", c.got, c.want)

@@ -162,10 +162,34 @@ func recordActions() map[string]Action { //nolint:funlen,gocyclo // one builder 
 			return mcpGet(a.RecordAggregatePath(typ, q)), nil
 		}),
 	}
+	actions["export"] = appExportAction()
 	rm := actions["record_remove"]
 	rm.Destructive = true
 	actions["record_remove"] = rm
 	return actions
+}
+
+// maxInlineExport is the most bytes of an export that a tool call returns.
+const maxInlineExport = 1 << 20
+
+// appExportAction gives all records of one type as one text.
+func appExportAction() Action {
+	sample := Input{"app": "car-care", "workspace": "ws1", "record": "service", "format": "csv", "labels": true}
+	e := recordAction("GET /v1/apps/{id}/records/{type}/export", sample, func(a request.AppRef, typ string, in Input) (request.HTTPRequest, error) {
+		format, err := in.str("format")
+		if err != nil {
+			return request.HTTPRequest{}, err
+		}
+		labels, err := in.flag("labels")
+		return mcpGet(a.ExportPath(typ, format, labels)), err
+	})
+	e.Transform = func(_ Input, _ int, body []byte) ([]byte, error) {
+		if len(body) > maxInlineExport {
+			return nil, errTooLarge("the export is larger than 1 MiB; use trebi app export --out")
+		}
+		return body, nil
+	}
+	return e
 }
 
 // recordAction is an action on the records of one type: it reads app, workspace, and record.

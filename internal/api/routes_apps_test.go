@@ -1460,6 +1460,50 @@ func TestAppRecordRoutes(t *testing.T) {
 	}
 }
 
+func TestAppRecordExportRoute(t *testing.T) {
+	r := startAppRig(t)
+	id, call := r.records(t)
+	call("", "POST", "/car", map[string]any{"fields": map[string]any{"name": "Civic"}})
+	get := func(path, token string) (*http.Response, string) {
+		t.Helper()
+		req, err := http.NewRequest("GET", r.base+"/v1/apps/"+id+"/records"+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set(tools.HeaderRunToken, token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp, string(body)
+	}
+	resp, body := get("/car/export", "")
+	name := `attachment; filename="car-care-car-` + time.Now().Format(time.DateOnly) + `.csv"`
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/csv; charset=utf-8" || resp.Header.Get("Content-Disposition") != name || body != "name\r\nCivic\r\n" {
+		t.Fatalf("%d %v %q", resp.StatusCode, resp.Header, body)
+	}
+	if resp, body := get("/car/export?format=ndjson", ""); resp.Header.Get("Content-Type") != "application/x-ndjson" || !strings.Contains(body, `"name":"Civic"`) {
+		t.Fatalf("%v %q", resp.Header, body)
+	}
+	if _, err := r.st.DB().Exec(`INSERT INTO job_index (id, workspace_id, name, path, kind, owner_id, updated_at)
+		VALUES ('jb_loose', ?, 'loose', 'jobs/loose', 'job', '', '2026-12-22T00:00:00Z')`, r.wsID); err != nil {
+		t.Fatal(err)
+	}
+	other := r.run(t, "loose", "job", "lone-job")
+	for _, c := range []struct {
+		path, token string
+		status      int
+	}{{"/plane/export", "", 404}, {"/car/export?format=xml", "", 400}, {"/car/export", other, 403}} {
+		if resp, body := get(c.path, c.token); resp.StatusCode != c.status || resp.Header.Get("Content-Disposition") != "" {
+			t.Errorf("%s: %d %v %q", c.path, resp.StatusCode, resp.Header, body)
+		}
+	}
+}
+
 func TestAppRecordRunAccess(t *testing.T) {
 	r := startAppRig(t)
 	_, call := r.records(t)
