@@ -356,66 +356,6 @@ func (c *Checker) CheckSave(ctx context.Context, dir, name string, m Manifest, k
 	return c.steps(caller, ctx, start, tc, b, plan, report)
 }
 
-// bundle is the input of one check of the bundle in dir.
-func (c *Checker) bundle(dir, name string, m Manifest, o CheckRun) checkBundle {
-	b := checkBundle{dir: dir, fsys: os.DirFS(dir), name: name, m: m, run: o}
-	if c.opts.Render != nil && o.Out != "" {
-		b.render = &renderRun{}
-	}
-	return b
-}
-
-// steps runs the plan and adds its results to report. It stops at the first failure.
-func (c *Checker) steps(caller, ctx context.Context, start time.Time, tc toolchain, b checkBundle, plan []checkCommand, report CheckReport) (CheckReport, error) {
-	if b.render != nil && b.m.HasRecords() {
-		tmp, err := os.MkdirTemp("", "trebi-app-render-")
-		if err != nil {
-			return report, err
-		}
-		defer func() { _ = os.RemoveAll(tmp) }() // a temporary folder
-		// Data that the check cannot copy leaves the pages with no records, and their errors say so.
-		if b.render.db, err = checkData(ctx, b.run.ID, b.name, b.m, tmp); err != nil {
-			c.log.WarnContext(ctx, "app render data", "name", b.name, "err", err)
-		}
-	}
-	for _, cmd := range plan {
-		r, err := c.step(ctx, tc, b, cmd)
-		report.Steps = append(report.Steps, r)
-		if cmd.step == StepRender && b.render != nil {
-			report.Render = b.render.report
-		}
-		c.log.DebugContext(ctx, "app check step", "name", b.name, "step", r.Step, "status", r.Status, "took_ms", r.TookMS)
-		if err := caller.Err(); err != nil {
-			return report, err // the caller ended the check
-		}
-		if err == nil && !r.failed() {
-			continue
-		}
-		report.Passed, report.TookMS = false, c.took(start)
-		if err != nil {
-			return report, err
-		}
-		return report, &CheckError{Report: report}
-	}
-	report.TookMS = c.took(start)
-	return report, nil
-}
-
-// slot waits for a free slot of Parallel. The context has the limit of Timeout. done frees the slot.
-func (c *Checker) slot(ctx context.Context) (context.Context, func(), error) {
-	ctx, cancel := context.WithTimeout(ctx, c.opts.Timeout)
-	select {
-	case c.sem <- struct{}{}:
-	case <-ctx.Done():
-		cancel()
-		return nil, nil, ctx.Err()
-	}
-	return ctx, func() {
-		<-c.sem
-		cancel()
-	}, nil
-}
-
 // planner is the toolchain of m for its plan only. A plan reads no field of its toolchain.
 func (m Manifest) planner() toolchain {
 	if m.RuntimeKind() == RuntimeDeno {
@@ -493,25 +433,6 @@ func (c *Checker) step(ctx context.Context, tc toolchain, b checkBundle, cmd che
 	default:
 		return c.commandStep(ctx, tc, b, cmd)
 	}
-}
-
-// renderStep opens the pages of the bundle. port is the port of the running service, or 0.
-func (c *Checker) renderStep(ctx context.Context, b checkBundle, port int, db string) CheckResult {
-	start := c.opts.Now()
-	r := c.result(StepRender, start)
-	rep, err := c.opts.Render.Render(ctx, b.dir, App{ArtifactID: b.run.ID, Name: b.name, Manifest: b.m}, port, db, b.run.Out)
-	r.TookMS = c.took(start)
-	switch {
-	case ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded):
-		r.Status, r.ExitCode = CheckTimeout, killed
-	case err != nil:
-		r.Status, r.Output = CheckFail, err.Error()
-	default:
-		b.render.report = &rep
-		out := strings.Join(rep.Lines(), "\n")
-		r.Status, r.Output = rep.Status, out[:min(len(out), checkOutput)]
-	}
-	return r
 }
 
 // bundleStep is the static step: it reads the files of the bundle and runs no command. Each line of the output names the file of one failure.
@@ -728,6 +649,85 @@ func (c *Checker) Spec(ctx context.Context, dir, name string, m Manifest) ([]byt
 	}
 	out.WriteByte('\n')
 	return out.Bytes(), nil
+}
+
+// bundle is the input of one check of the bundle in dir.
+func (c *Checker) bundle(dir, name string, m Manifest, o CheckRun) checkBundle {
+	b := checkBundle{dir: dir, fsys: os.DirFS(dir), name: name, m: m, run: o}
+	if c.opts.Render != nil && o.Out != "" {
+		b.render = &renderRun{}
+	}
+	return b
+}
+
+// steps runs the plan and adds its results to report. It stops at the first failure.
+func (c *Checker) steps(caller, ctx context.Context, start time.Time, tc toolchain, b checkBundle, plan []checkCommand, report CheckReport) (CheckReport, error) {
+	if b.render != nil && b.m.HasRecords() {
+		tmp, err := os.MkdirTemp("", "trebi-app-render-")
+		if err != nil {
+			return report, err
+		}
+		defer func() { _ = os.RemoveAll(tmp) }() // a temporary folder
+		// Data that the check cannot copy leaves the pages with no records, and their errors say so.
+		if b.render.db, err = checkData(ctx, b.run.ID, b.name, b.m, tmp); err != nil {
+			c.log.WarnContext(ctx, "app render data", "name", b.name, "err", err)
+		}
+	}
+	for _, cmd := range plan {
+		r, err := c.step(ctx, tc, b, cmd)
+		report.Steps = append(report.Steps, r)
+		if cmd.step == StepRender && b.render != nil {
+			report.Render = b.render.report
+		}
+		c.log.DebugContext(ctx, "app check step", "name", b.name, "step", r.Step, "status", r.Status, "took_ms", r.TookMS)
+		if err := caller.Err(); err != nil {
+			return report, err // the caller ended the check
+		}
+		if err == nil && !r.failed() {
+			continue
+		}
+		report.Passed, report.TookMS = false, c.took(start)
+		if err != nil {
+			return report, err
+		}
+		return report, &CheckError{Report: report}
+	}
+	report.TookMS = c.took(start)
+	return report, nil
+}
+
+// slot waits for a free slot of Parallel. The context has the limit of Timeout. done frees the slot.
+func (c *Checker) slot(ctx context.Context) (context.Context, func(), error) {
+	ctx, cancel := context.WithTimeout(ctx, c.opts.Timeout)
+	select {
+	case c.sem <- struct{}{}:
+	case <-ctx.Done():
+		cancel()
+		return nil, nil, ctx.Err()
+	}
+	return ctx, func() {
+		<-c.sem
+		cancel()
+	}, nil
+}
+
+// renderStep opens the pages of the bundle. port is the port of the running service, or 0.
+func (c *Checker) renderStep(ctx context.Context, b checkBundle, port int, db string) CheckResult {
+	start := c.opts.Now()
+	r := c.result(StepRender, start)
+	rep, err := c.opts.Render.Render(ctx, b.dir, App{ArtifactID: b.run.ID, Name: b.name, Manifest: b.m}, port, db, b.run.Out)
+	r.TookMS = c.took(start)
+	switch {
+	case ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded):
+		r.Status, r.ExitCode = CheckTimeout, killed
+	case err != nil:
+		r.Status, r.Output = CheckFail, err.Error()
+	default:
+		b.render.report = &rep
+		out := strings.Join(rep.Lines(), "\n")
+		r.Status, r.Output = rep.Status, out[:min(len(out), checkOutput)]
+	}
+	return r
 }
 
 // env is the environment of each command of a check: the base environment of a connector process, the PATH of this process, the cache folder of the tools, and UV_PYTHON when python is not empty. UV_PYTHON is the Python of the app, because UV_NO_CONFIG stops uv from reading .python-version. The toolchain adds its own variables. The environment holds no secret and no address of the daemon.

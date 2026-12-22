@@ -19,38 +19,9 @@ import (
 
 const garageDue = `"/api/due":{"get":{"operationId":"service_due","summary":"Read what is due"}}`
 
-// garageFiles is an app with records, a service route, and a tool.
-func garageFiles(t *testing.T, level ChatTools, paths string) map[string]string {
-	t.Helper()
-	files := shopFiles()
-	files["api.json"] = `{"openapi":"3.1.0","paths":{` + paths + `}}`
-	files["trebi.json"] = withManifest(t, shopManifest, func(m map[string]any) {
-		delete(m, "secrets")
-		m["records"] = map[string]any{
-			"car":     map[string]any{"fields": map[string]any{"name": map[string]any{"type": "text"}}},
-			"service": map[string]any{"fields": map[string]any{"cost": map[string]any{"type": "number"}}},
-		}
-		m["tools"] = []any{map[string]any{"name": "report", "script": "shop", "description": "Make a report", "effect": "read"}}
-		m["capabilities"] = map[string]any{"chat": map[string]any{"tools": level, "network": true,
-			"options": []any{map[string]any{"harness": "claude"}}}}
-	})
-	return files
-}
-
 type garageRig struct {
 	*chatRig
 	thread, convID string
-}
-
-func newGarageRig(t *testing.T, level ChatTools) *garageRig {
-	t.Helper()
-	r := &garageRig{chatRig: newChatRig(t, map[string]any{}, ChatOptions{})}
-	r.withRecords(t)
-	r.apps.tc.UV = NewUV(newFakeUV(t).dir, home.UVCacheDir(), home.UVPythonDir()) // the service needs uv to install
-	r.save(t, level, garageDue)
-	r.thread = r.open(t, "")
-	r.convID = r.conversationOf(t, chatOwner, r.thread).ID
-	return r
 }
 
 func (r *garageRig) save(t *testing.T, level ChatTools, paths string) {
@@ -80,35 +51,6 @@ func (r *garageRig) connect(t *testing.T, viewer string) *mcp.ClientSession {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	return s
-}
-
-func serverTools(t *testing.T, s *mcp.ClientSession) []string {
-	t.Helper()
-	list, err := s.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var out []string
-	for _, tool := range list.Tools {
-		out = append(out, tool.Name)
-	}
-	return out
-}
-
-// useTool gives the text of the result, and whether it is a tool error.
-func useTool(t *testing.T, s *mcp.ClientSession, name string, args map[string]any) (string, bool) {
-	t.Helper()
-	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var text strings.Builder
-	for _, c := range res.Content {
-		if tc, ok := c.(*mcp.TextContent); ok {
-			text.WriteString(tc.Text)
-		}
-	}
-	return text.String(), res.IsError
 }
 
 func TestAppChatMCPTools(t *testing.T) {
@@ -241,4 +183,62 @@ func TestAppChatWriteAsks(t *testing.T) {
 		t.Fatal(err)
 	}
 	waittest.Until(t, "the turn ends", func() bool { return r.used(t) > 0 })
+}
+
+// garageFiles is an app with records, a service route, and a tool.
+func garageFiles(t *testing.T, level ChatTools, paths string) map[string]string {
+	t.Helper()
+	files := shopFiles()
+	files["api.json"] = `{"openapi":"3.1.0","paths":{` + paths + `}}`
+	files["trebi.json"] = withManifest(t, shopManifest, func(m map[string]any) {
+		delete(m, "secrets")
+		m["records"] = map[string]any{
+			"car":     map[string]any{"fields": map[string]any{"name": map[string]any{"type": "text"}}},
+			"service": map[string]any{"fields": map[string]any{"cost": map[string]any{"type": "number"}}},
+		}
+		m["tools"] = []any{map[string]any{"name": "report", "script": "shop", "description": "Make a report", "effect": "read"}}
+		m["capabilities"] = map[string]any{"chat": map[string]any{"tools": level, "network": true,
+			"options": []any{map[string]any{"harness": "claude"}}}}
+	})
+	return files
+}
+
+func newGarageRig(t *testing.T, level ChatTools) *garageRig {
+	t.Helper()
+	r := &garageRig{chatRig: newChatRig(t, map[string]any{}, ChatOptions{})}
+	r.withRecords(t)
+	r.apps.tc.UV = NewUV(newFakeUV(t).dir, home.UVCacheDir(), home.UVPythonDir()) // the service needs uv to install
+	r.save(t, level, garageDue)
+	r.thread = r.open(t, "")
+	r.convID = r.conversationOf(t, chatOwner, r.thread).ID
+	return r
+}
+
+func serverTools(t *testing.T, s *mcp.ClientSession) []string {
+	t.Helper()
+	list, err := s.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, tool := range list.Tools {
+		out = append(out, tool.Name)
+	}
+	return out
+}
+
+// useTool gives the text of the result, and whether it is a tool error.
+func useTool(t *testing.T, s *mcp.ClientSession, name string, args map[string]any) (string, bool) {
+	t.Helper()
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			text.WriteString(tc.Text)
+		}
+	}
+	return text.String(), res.IsError
 }
