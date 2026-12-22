@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 
 	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi/internal/apps/records"
@@ -23,6 +24,8 @@ type Records struct {
 	apps     *Service
 	pool     *records.Pool
 	migrator *records.Migrator
+	store    *records.Store
+	limits   recordLimiter
 	log      *slog.Logger
 
 	mu     sync.Mutex
@@ -36,10 +39,117 @@ type RecordsView struct {
 	Error   string   `json:"error"`
 }
 
+// RecordActor is who reads or writes a record: the viewer of a page, or else the caller.
+type RecordActor struct {
+	Caller Caller
+	Viewer *artifacts.AppViewer
+}
+
+// recordLimiter counts the calls of each viewer of a page of each app. A call with no viewer has no limit.
+type recordLimiter struct{ artifacts.Limiter }
+
+const (
+	recordReads, recordWrites = 600, 120 // a minute
+	recordsIdle               = 10 * time.Minute
+	recordsSweep              = time.Minute
+)
+
 // NewRecords makes the records of the apps. Service.WithRecords wires it.
 func NewRecords(apps *Service, pool *records.Pool) *Records {
-	return &Records{apps: apps, pool: pool, migrator: records.NewMigrator(pool), failed: map[string]string{},
+	return &Records{apps: apps, pool: pool, migrator: records.NewMigrator(pool), store: records.NewStore(pool), failed: map[string]string{},
 		log: slog.Default().With("source", "apps")}
+}
+
+// Run closes the handles that nothing uses, until ctx ends. Then it closes each handle.
+func (r *Records) Run(ctx context.Context) {
+	t := time.NewTicker(recordsSweep)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			r.pool.CloseAll()
+			return
+		case <-t.C:
+			r.pool.Sweep(recordsIdle)
+		}
+	}
+}
+
+// Types gives the record types of an app, with the number of records of each.
+func (r *Records) Types(ctx context.Context, artifactID string, who RecordActor) (core.RecordTypes, error) {
+	t, err := r.open(ctx, artifactID, who, false)
+	if err != nil {
+		return core.RecordTypes{}, err
+	}
+	counts, err := r.store.Counts(ctx, t)
+	if err != nil {
+		return core.RecordTypes{}, err
+	}
+	out := t.Spec.Info(counts)
+	out.AppVersion = t.AppVersion
+	return out, nil
+}
+
+// List is Store.List for who.
+func (r *Records) List(ctx context.Context, artifactID, typ string, q records.Query, who RecordActor) (core.RecordPage, error) {
+	t, err := r.open(ctx, artifactID, who, false)
+	if err != nil {
+		return core.RecordPage{}, err
+	}
+	return r.store.List(ctx, t, typ, q)
+}
+
+// Get is Store.Get for who.
+func (r *Records) Get(ctx context.Context, artifactID, typ, id string, who RecordActor) (core.RecordItem, error) {
+	t, err := r.open(ctx, artifactID, who, false)
+	if err != nil {
+		return core.RecordItem{}, err
+	}
+	return r.store.Get(ctx, t, typ, id)
+}
+
+// Add is Store.Add for who.
+func (r *Records) Add(ctx context.Context, artifactID, typ string, w core.RecordWrite, who RecordActor) (core.RecordItem, error) {
+	t, err := r.open(ctx, artifactID, who, true)
+	if err != nil {
+		return core.RecordItem{}, err
+	}
+	return r.store.Add(ctx, t, typ, w)
+}
+
+// Change is Store.Change for who.
+func (r *Records) Change(ctx context.Context, artifactID, typ, id string, w core.RecordWrite, who RecordActor) (core.RecordItem, error) {
+	t, err := r.open(ctx, artifactID, who, true)
+	if err != nil {
+		return core.RecordItem{}, err
+	}
+	return r.store.Change(ctx, t, typ, id, w)
+}
+
+// Remove is Store.Remove for who.
+func (r *Records) Remove(ctx context.Context, artifactID, typ, id string, ifRevision *int64, who RecordActor) (core.RecordRemoved, error) {
+	t, err := r.open(ctx, artifactID, who, true)
+	if err != nil {
+		return core.RecordRemoved{}, err
+	}
+	return r.store.Remove(ctx, t, typ, id, ifRevision)
+}
+
+// Aggregate is Store.Aggregate for who.
+func (r *Records) Aggregate(ctx context.Context, artifactID, typ string, q records.AggQuery, who RecordActor) (core.RecordAggregate, error) {
+	t, err := r.open(ctx, artifactID, who, false)
+	if err != nil {
+		return core.RecordAggregate{}, err
+	}
+	return r.store.Aggregate(ctx, t, typ, q)
+}
+
+func (l *recordLimiter) allow(artifactID, login string, write bool) error {
+	kind, n := "read", recordReads
+	if write {
+		kind, n = "write", recordWrites
+	}
+	return l.Allow(kind+"|"+artifactID+"|"+login, n, time.Minute)
 }
 
 // HasRecords reports whether the app has a record type.
@@ -119,7 +229,7 @@ func (r *Records) Target(ctx context.Context, artifactID string) (records.Target
 	if applied.Hash() != a.Manifest.Records.Hash() {
 		return records.Target{}, ErrNeedsApproval
 	}
-	return records.Target{Path: path, Spec: applied, Version: version}, nil
+	return records.Target{ArtifactID: artifactID, Path: path, Spec: applied, AppVersion: version}, nil
 }
 
 // Forget closes the handle of a deleted app.
@@ -128,6 +238,23 @@ func (r *Records) Forget(artifactID string) {
 	r.mu.Lock()
 	delete(r.failed, artifactID)
 	r.mu.Unlock()
+}
+
+// open gives the target of an app to who. The listener already let the viewer in. A caller follows the rule of the tools. Errors: those of Target, ErrNotAllowed, *artifacts.RateLimitError.
+func (r *Records) open(ctx context.Context, artifactID string, who RecordActor, write bool) (records.Target, error) {
+	t, err := r.Target(ctx, artifactID)
+	if err != nil {
+		return t, err
+	}
+	if who.Viewer != nil {
+		return t, r.limits.allow(artifactID, who.Viewer.Login, write)
+	}
+	a, err := r.apps.Get(ctx, artifactID)
+	if err != nil {
+		return t, err
+	}
+	_, err = r.apps.toolActor(ctx, a, who.Caller)
+	return t, err
 }
 
 // plan compares the tables of the app with the records of m.

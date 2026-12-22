@@ -17,12 +17,15 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	core "github.com/trebi-ai/trebi-artifacts"
 	"github.com/trebi-ai/trebi-artifacts/elements"
 
+	"github.com/trebi-ai/trebi/internal/apps/records"
 	"github.com/trebi-ai/trebi/internal/artifacts"
 	"github.com/trebi-ai/trebi/internal/config"
 	"github.com/trebi-ai/trebi/internal/home"
@@ -64,6 +67,8 @@ type ListenerOptions struct {
 	// Approvals lets an app open on the private network only after a person
 	// allows it. Nil answers no app there.
 	Approvals approvals
+	// Records serves the records of the apps under _trebi/records. Nil answers 404 there.
+	Records *Records
 	// StartWait is the limit of one request that waits for a service that
 	// starts. The default is 30 s.
 	StartWait time.Duration
@@ -125,6 +130,9 @@ const (
 	// bridgePath is the route of the page bridge of an app, under the path
 	// that is for Trebi.
 	bridgePath = trebiFolder + "bridge"
+	// recordsRoute is the root of the records API of an app.
+	recordsRoute   = trebiFolder + "records"
+	maxRecordsBody = 256 << 10
 
 	// ownerActor is the actor of the activity of a viewer on this machine: the owner.
 	ownerActor = "owner"
@@ -434,9 +442,12 @@ func (l *Listener) serveApp(w http.ResponseWriter, r *http.Request, a App, rest 
 		return
 	}
 	if strings.HasPrefix(rest, trebiFolder) {
-		if rest == bridgePath {
+		switch {
+		case rest == bridgePath:
 			l.serveBridge(w, r, a, fromNetwork)
-		} else {
+		case l.opts.Records != nil && (rest == recordsRoute || strings.HasPrefix(rest, recordsRoute+"/")):
+			l.serveRecords(w, r, a, rest, fromNetwork)
+		default:
 			l.notFound(w)
 		}
 		return
@@ -636,13 +647,9 @@ func (l *Listener) serveBridge(w http.ResponseWriter, r *http.Request, a App, fr
 		l.writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "send application/json")
 		return
 	}
-	v := artifacts.AppViewer{}
-	if fromNetwork {
-		v.Login, v.Name = r.Header.Get(loginHeader), strings.TrimSpace(r.Header.Get(nameHeader))
-		if v.Login == "" {
-			l.writeError(w, http.StatusUnauthorized, "unauthorized", "The private network did not say who opens this app.")
-			return
-		}
+	v, ok := l.viewer(w, r, fromNetwork)
+	if !ok {
+		return
 	}
 	b := l.pageBridge()
 	if b == nil {
@@ -650,6 +657,133 @@ func (l *Listener) serveBridge(w http.ResponseWriter, r *http.Request, a App, fr
 		return
 	}
 	b.ServeAppBridge(w, r, artifacts.AppPage{ArtifactID: a.ArtifactID, N: a.Version, Viewer: v})
+}
+
+// viewer is who opens the page: the owner for a request from this machine, else the person that the private network names. With no name it answers 401.
+func (l *Listener) viewer(w http.ResponseWriter, r *http.Request, fromNetwork bool) (artifacts.AppViewer, bool) {
+	v := artifacts.AppViewer{}
+	if !fromNetwork {
+		return v, true
+	}
+	v.Login, v.Name = r.Header.Get(loginHeader), strings.TrimSpace(r.Header.Get(nameHeader))
+	if v.Login == "" {
+		l.writeError(w, http.StatusUnauthorized, "unauthorized", "The private network did not say who opens this app.")
+	}
+	return v, v.Login != ""
+}
+
+// serveRecords answers the records API of a to its page. All apps share one origin, so each method must come from a page of this address, and a body must be JSON.
+func (l *Listener) serveRecords(w http.ResponseWriter, r *http.Request, a App, rest string, fromNetwork bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !l.sameOrigin(r, fromNetwork) {
+		l.refuse(w, r, refuseOrigin, originRefused)
+		return
+	}
+	if r.Method == http.MethodPost || r.Method == http.MethodPatch {
+		if ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/json" {
+			l.writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "send application/json")
+			return
+		}
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxRecordsBody)
+	v, ok := l.viewer(w, r, fromNetwork)
+	if !ok {
+		return
+	}
+	status, out, err := l.records(r, a.ArtifactID, strings.TrimPrefix(rest, recordsRoute), RecordActor{Viewer: &v})
+	switch {
+	case err != nil:
+		l.writeRecordsError(w, err)
+	case status == http.StatusMethodNotAllowed:
+		l.writeError(w, status, "method_not_allowed", "this path does not take "+r.Method)
+	case status == http.StatusNotFound:
+		l.notFound(w)
+	default:
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(out) // the client went away
+	}
+}
+
+// records runs one request of the records API. sub is the path under the root: "", /<type>, /<type>/aggregate, or /<type>/<id>.
+func (l *Listener) records(r *http.Request, id, sub string, who RecordActor) (int, any, error) { //nolint:gocyclo // one case for each route
+	ctx, rec := r.Context(), l.opts.Records
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return 0, nil, &records.QueryError{Param: "query", Message: "is not valid"}
+	}
+	typ, rid, item := strings.Cut(strings.TrimPrefix(sub, "/"), "/")
+	var out any
+	switch {
+	case strings.Contains(rid, "/"):
+		return http.StatusNotFound, nil, nil
+	case sub == "" && r.Method == http.MethodGet:
+		out, err = rec.Types(ctx, id, who)
+	case sub == "":
+		return http.StatusMethodNotAllowed, nil, nil
+	case !item && r.Method == http.MethodGet:
+		var q records.Query
+		if q, err = records.ParseQuery(query); err == nil {
+			out, err = rec.List(ctx, id, typ, q, who)
+		}
+	case !item && r.Method == http.MethodPost:
+		var body core.RecordWrite
+		if body, err = readWrite(r); err == nil {
+			out, err = rec.Add(ctx, id, typ, body, who)
+		}
+		return http.StatusCreated, out, err
+	case rid == "aggregate" && r.Method == http.MethodGet:
+		var q records.AggQuery
+		if q, err = records.ParseAggQuery(query); err == nil {
+			out, err = rec.Aggregate(ctx, id, typ, q, who)
+		}
+	case !item || rid == "aggregate":
+		return http.StatusMethodNotAllowed, nil, nil
+	case r.Method == http.MethodGet:
+		out, err = rec.Get(ctx, id, typ, rid, who)
+	case r.Method == http.MethodPatch:
+		var body core.RecordWrite
+		if body, err = readWrite(r); err == nil {
+			out, err = rec.Change(ctx, id, typ, rid, body, who)
+		}
+	case r.Method == http.MethodDelete:
+		var revision *int64
+		if s := query.Get("if_revision"); s != "" {
+			n, perr := strconv.ParseInt(s, 10, 64)
+			if perr != nil {
+				return 0, nil, &records.QueryError{Param: "if_revision", Message: "must be a whole number"}
+			}
+			revision = &n
+		}
+		out, err = rec.Remove(ctx, id, typ, rid, revision, who)
+	default:
+		return http.StatusMethodNotAllowed, nil, nil
+	}
+	return http.StatusOK, out, err
+}
+
+// readWrite reads the body of an add or a change.
+func readWrite(r *http.Request) (core.RecordWrite, error) {
+	var body core.RecordWrite
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	err := dec.Decode(&body)
+	var large *http.MaxBytesError
+	if err != nil && !errors.As(err, &large) {
+		err = &records.QueryError{Param: "body", Message: "is not a record write: " + err.Error()}
+	}
+	return body, err
+}
+
+func (l *Listener) writeRecordsError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrNeedsApproval):
+		l.writeError(w, http.StatusForbidden, "needs_approval", "A change of the data of this app waits for approval in the Inbox.")
+	case errors.Is(err, artifacts.ErrNotFound):
+		l.notFound(w)
+	default:
+		records.WriteError(w, err)
+	}
 }
 
 // proxy passes a request under a service route of a to the service of the

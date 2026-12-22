@@ -1428,3 +1428,150 @@ func (f *fakeBridge) pages() []artifacts.AppPage {
 	defer f.mu.Unlock()
 	return slices.Clone(f.seen)
 }
+
+const notesRecords = "/apps/notes/_trebi/records"
+
+func TestRecordsRouteOwner(t *testing.T) {
+	l, _, _ := newRecordsListener(t, AccessLocal)
+	for _, c := range []struct {
+		method, path, body string
+		status             int
+		want               string
+	}{
+		{"GET", "", "", 200, `"app_version":1,"types":[{"name":"note"`},
+		{"POST", "/note", `{"id":"n1","fields":{"text":"milk"}}`, 201, `"id":"n1","type":"note","revision":1`},
+		{"GET", "/note", "", 200, `"items":[{"id":"n1"`},
+		{"GET", "/note?where=done:empty:true&count=1", "", 200, `"total":1`},
+		{"GET", "/note/n1", "", 200, `"fields":{"done":null,"text":"milk"}`},
+		{"PATCH", "/note/n1", `{"fields":{"done":true},"if_revision":1}`, 200, `"revision":2`},
+		{"GET", "/note/aggregate?measure=count&group=done", "", 200, `{"groups":[{"key":{"done":true},"values":{"count":1}}],"truncated":false}`},
+		{"POST", "/note", `{"id":"n1","fields":{}}`, 412, `"code":"conflict"`},
+		{"PATCH", "/note/n1", `{"fields":{},"if_revision":1}`, 412, `"details":{"revision":2}`},
+		{"DELETE", "/note/n1?if_revision=1", "", 412, `"code":"conflict"`},
+		{"DELETE", "/note/n1?if_revision=x", "", 400, `"code":"validation"`},
+		{"GET", "/note?cursor=x", "", 400, `"code":"validation"`},
+		{"GET", "/note?a=%zz", "", 400, `"code":"validation"`},
+		{"POST", "/note", `{"feilds":{}}`, 400, `"code":"validation"`},
+		{"POST", "/note", `{"fields":{"done":"maybe"}}`, 422, `"fields":[{"field":"fields.done"`},
+		{"POST", "/note", `{"fields":{"text":"` + strings.Repeat("a", maxRecordsBody) + `"}}`, 413, `"code":"too_large"`},
+		{"GET", "/boat", "", 404, `"code":"not_found"`},
+		{"GET", "/note/n9", "", 404, `"code":"not_found"`},
+		{"GET", "/note/n1/x", "", 404, `"code":"not_found"`},
+		{"PUT", "/note/n1", "", 405, `"code":"method_not_allowed"`},
+		{"POST", "", `{}`, 405, `"code":"method_not_allowed"`},
+		{"POST", "/note/aggregate", `{}`, 405, `"code":"method_not_allowed"`},
+		{"DELETE", "/note/n1?if_revision=2", "", 200, `{"id":"n1","removed":true}`},
+	} {
+		w := recordsCall(l, c.method, notesRecords+c.path, c.body, nil)
+		if w.Code != c.status || !strings.Contains(w.Body.String(), c.want) || w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s %.60s: %d %.200s, want %d %s", c.method, c.path, w.Code, w.Body.String(), c.status, c.want)
+		}
+	}
+	l.opts.Records = nil
+	if w := recordsCall(l, http.MethodGet, notesRecords, "", nil); w.Code != http.StatusNotFound {
+		t.Errorf("no records: %d", w.Code)
+	}
+}
+
+func TestRecordsRouteNetworkViewer(t *testing.T) {
+	const marked = "/_tailnet/apps/notes/_trebi/records/note"
+	l, _, _ := newRecordsListener(t, AccessPrivateNetwork)
+	identity := http.Header{"Tailscale-User-Login": {"emma@example.com"}}
+	if w := recordsCall(l, http.MethodPost, marked, `{"fields":{"text":"a"}}`, identity); w.Code != http.StatusCreated {
+		t.Fatalf("write: %d %s", w.Code, w.Body.String())
+	}
+	if w := recordsCall(l, http.MethodGet, marked, "", identity); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"text":"a"`) {
+		t.Fatalf("read: %d %s", w.Code, w.Body.String())
+	}
+	if w := recordsCall(l, http.MethodGet, marked, "", nil); w.Code != http.StatusUnauthorized || errorCode(w) != "unauthorized" {
+		t.Fatalf("no login: %d %s", w.Code, w.Body.String())
+	}
+	local, _, _ := newRecordsListener(t, AccessLocal)
+	if w := recordsCall(local, http.MethodGet, marked, "", identity); w.Code != http.StatusNotFound {
+		t.Fatalf("an app not on the network: %d", w.Code)
+	}
+}
+
+func TestRecordsRouteCrossSite(t *testing.T) {
+	l, _, _ := newRecordsListener(t, AccessLocal)
+	for _, header := range []http.Header{{"Sec-Fetch-Site": {"cross-site"}}, {"Sec-Fetch-Site": {"same-site"}}, {"Origin": {"http://evil.example"}}} {
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
+			if w := recordsCall(l, method, notesRecords+"/note", `{"fields":{}}`, header); w.Code != http.StatusForbidden || errorCode(w) != "forbidden" {
+				t.Errorf("%s %v: %d %s", method, header, w.Code, w.Body.String())
+			}
+		}
+	}
+	w := recordsCall(l, http.MethodPost, notesRecords+"/note", `{"fields":{}}`, http.Header{"Content-Type": {"text/plain"}})
+	if w.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("a text body: %d", w.Code)
+	}
+}
+
+func TestRecordsRouteNeedsApproval(t *testing.T) {
+	l, r, id := newRecordsListener(t, AccessLocal)
+	nextVersion(t, r.appServices, id, noteFiles(t, true), agentOrigin)
+	if w := recordsCall(l, http.MethodGet, notesRecords+"/note", "", nil); w.Code != http.StatusForbidden || errorCode(w) != "needs_approval" {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestRecordsRouteRateLimit(t *testing.T) {
+	l, _, _ := newRecordsListener(t, AccessLocal)
+	for i := range recordWrites {
+		if w := recordsCall(l, http.MethodPost, notesRecords+"/note", `{"fields":{}}`, nil); w.Code != http.StatusCreated {
+			t.Fatalf("write %d: %d %s", i, w.Code, w.Body.String())
+		}
+	}
+	w := recordsCall(l, http.MethodPost, notesRecords+"/note", `{"fields":{}}`, nil)
+	if w.Code != http.StatusTooManyRequests || errorCode(w) != "rate_limited" || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), "retry_after_ms") {
+		t.Fatalf("%d %v %s", w.Code, w.Header(), w.Body.String())
+	}
+	if w := recordsCall(l, http.MethodGet, notesRecords+"/note", "", nil); w.Code != http.StatusOK {
+		t.Fatalf("a read has its own limit: %d", w.Code)
+	}
+}
+
+func TestRecordsRouteNoService(t *testing.T) {
+	l, _, _ := newRecordsListener(t, AccessLocal)
+	back := &fakeBackends{}
+	l.SetBackends(back)
+	if w := recordsCall(l, http.MethodGet, notesRecords+"/note", "", nil); w.Code != http.StatusOK {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if acquired, _ := back.counts(); acquired != 0 {
+		t.Fatal("a records app has no service to start")
+	}
+}
+
+// recordsCall sends one request of the records API to l.
+func recordsCall(l *Listener, method, target, body string, header http.Header) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, strings.NewReader(body))
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	for k, vs := range header {
+		r.Header[k] = vs
+	}
+	setHost(r)
+	w := httptest.NewRecorder()
+	l.ServeHTTP(w, r)
+	return w
+}
+
+// newRecordsListener saves the records app notes, then makes the listener that serves its records.
+func newRecordsListener(t *testing.T, access Access) (*Listener, *approvalRig, string) {
+	t.Helper()
+	r := newApprovalRig(t, false, nil)
+	rec := r.withRecords(t)
+	files := noteFiles(t, false)
+	files["trebi.json"] = strings.Replace(files["trebi.json"], `"records":`, `"access":"`+string(access)+`","records":`, 1)
+	v, err := saveAs(r.appServices, "ws1", "notes", files, userOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeTailscale(t)
+	f.answer(t, "node.json", nodeStatus)
+	l := NewListener(r.apps, r.art, ListenerOptions{Records: rec, Approvals: openApprovals{}, Tailnet: NewTailnet(f.dir)})
+	l.addr = config.DefaultAppsListen
+	return l, r, v.ArtifactID
+}

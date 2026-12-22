@@ -320,6 +320,14 @@ type limiter struct {
 	off  map[string]time.Time
 }
 
+// Limiter is the sliding window count for a caller outside this package.
+type Limiter struct{ l limiter }
+
+// Allow records a call of key when fewer than n calls came within per. Else it returns a *RateLimitError.
+func (l *Limiter) Allow(key string, n int, per time.Duration) error {
+	return l.l.allow(key, time.Now(), rate{n, per})
+}
+
 // allow records a call of key when every rule has room. Else it returns a
 // *RateLimitError. A key in a lockout (see strike) allows nothing.
 func (l *limiter) allow(key string, now time.Time, rules ...rate) error {

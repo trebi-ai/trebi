@@ -1,6 +1,7 @@
 package records
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -601,6 +602,9 @@ func applied(ctx context.Context, q querier) (Spec, int, error) {
 
 // openRead opens the file for a read, and changes nothing in it. An absent file gives nil.
 func openRead(path string) (*sql.DB, error) {
+	if err := checkLinks(path); err != nil {
+		return nil, err
+	}
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	} else if err != nil {
@@ -614,6 +618,9 @@ func copyName(path string, n int) (string, error) {
 	dir := filepath.Join(filepath.Dir(path), ".trebi")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
+	}
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		return "", cmp.Or(err, errLinked)
 	}
 	name := filepath.Join(dir, "before-v"+strconv.Itoa(n)+".db")
 	for i := 2; ; i++ {
