@@ -31,6 +31,9 @@ func TestSchemaCoversEveryKey(t *testing.T) {
 	if k, ok := sc.Key("user.interests"); !ok || k.Type != TypeList || k.Section != "user" {
 		t.Errorf("user.interests = %+v", k)
 	}
+	if k, ok := sc.Key("mobile.direct.discover"); !ok || k.Type != TypeBool || !k.Restart || k.Default != "true" {
+		t.Errorf("mobile.direct.discover = %+v, %v", k, ok)
+	}
 	if k, _ := sc.Key("tools.claude.effort"); !slices.Contains(k.Enum, "max") {
 		t.Fatalf("tools.claude.effort enum = %v", k.Enum)
 	}

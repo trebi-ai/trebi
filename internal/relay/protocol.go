@@ -22,6 +22,9 @@ const (
 	ProtocolV    = 1
 	// MaxRecord is the plaintext size of one record, type byte included.
 	MaxRecord = 16 << 10
+	// MinAppVersion is the lowest app version that this daemon supports. The
+	// daemon still accepts an older app, so that the app can ask for an update.
+	MinAppVersion = "1.0.0"
 
 	recordMux     byte = 0x00
 	recordControl byte = 0x01
@@ -72,6 +75,7 @@ type Welcome struct {
 	V             int    `json:"v"`
 	Machine       string `json:"machine"`
 	DaemonVersion string `json:"daemon_version"`
+	MinAppVersion string `json:"min_app_version,omitempty"`
 	Scope         string `json:"scope"`
 	ClientPSK     string `json:"client_psk,omitempty"`
 }

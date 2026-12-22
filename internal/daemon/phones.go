@@ -61,10 +61,18 @@ type directHost interface {
 	DirectOptions(port int) relay.DirectOptions
 }
 
+// directAdvertiser replaces the advertisement on the network. The tests use
+// it, so that they send nothing on a network.
+type directAdvertiser interface {
+	Advertise(ctx context.Context, opts relay.AdvertiseOptions) error
+}
+
 // directWorker opens the direct listener for phones on the same network
-// while the gate is open and mobile.direct.enabled is on, and closes it
-// when either turns off. The port opens on all interfaces only for a
-// machine that serves phones. Stop condition: ctx ends.
+// while mobile.direct.enabled is on, and closes it when it turns off. Direct
+// needs no plan: the relay keeps the plan gate. With mobile.direct.discover
+// on, the worker also tells phones on the same network that this machine is
+// here. The port opens on all interfaces only for a machine that serves
+// phones. Stop condition: ctx ends.
 func (c *ControlPlane) directWorker(ctx context.Context) {
 	every := cmp.Or(c.Opts.DirectInterval, 5*time.Second)
 	retry := cmp.Or(c.Opts.DirectRetry, time.Minute)
@@ -93,6 +101,9 @@ func (c *ControlPlane) directWorker(ctx context.Context) {
 				defer close(d)
 				_ = c.Relay.ServeDirect(sub, opts) // logs mobile.direct.bind_failed; doctor reads DirectError
 			}(done)
+			if adv, ok := c.advertiseOptions(); ok {
+				go c.advertise(sub, adv) // stop: sub ends
+			}
 		case !on:
 			stop()
 		}
@@ -111,10 +122,11 @@ func (c *ControlPlane) directWorker(ctx context.Context) {
 	}
 }
 
-// directOptions reads mobile.direct and the gate.
+// directOptions reads mobile.direct. Direct needs no plan: the relay keeps
+// the plan gate.
 func (c *ControlPlane) directOptions() (relay.DirectOptions, bool) {
 	cfg, err := config.Load()
-	if err != nil || !cfg.Mobile.Direct.On() || !c.phones.MobileAllowed() {
+	if err != nil || !cfg.Mobile.Direct.On() {
 		return relay.DirectOptions{}, false
 	}
 	port := cfg.Mobile.Direct.PortOrDefault()
@@ -122,6 +134,30 @@ func (c *ControlPlane) directOptions() (relay.DirectOptions, bool) {
 		return dh.DirectOptions(port), true
 	}
 	return relay.DirectOptions{Port: port}, true
+}
+
+// advertiseOptions reads mobile.direct.discover. False when it is off.
+func (c *ControlPlane) advertiseOptions() (relay.AdvertiseOptions, bool) {
+	cfg, err := config.Load()
+	if err != nil || !cfg.Mobile.Direct.DiscoverOn() {
+		return relay.AdvertiseOptions{}, false
+	}
+	return relay.AdvertiseOptions{
+		Port:    cfg.Mobile.Direct.PortOrDefault(),
+		KeyHash: c.Relay.KeyHash(),
+	}, true
+}
+
+// advertise tells phones on the same network that this machine is here,
+// until ctx ends.
+func (c *ControlPlane) advertise(ctx context.Context, opts relay.AdvertiseOptions) {
+	advertise := relay.Advertise
+	if a, ok := c.phones.(directAdvertiser); ok {
+		advertise = a.Advertise
+	}
+	if err := advertise(ctx, opts); err != nil && ctx.Err() == nil {
+		slog.Default().Warn("mobile.direct.discover_failed", "err", err)
+	}
 }
 
 // cloudPhones adapts the cloud link to PhoneCloud.

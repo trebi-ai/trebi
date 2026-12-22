@@ -1,0 +1,20 @@
+{
+  "service_type": "_trebi._tcp",
+  "domain": "local.",
+  "note": "mDNS (RFC 6762); the daemon answers PTR, SRV, TXT, A, and AAAA for <instance>.<service_type>.<domain>; txt_keys are the keys of the TXT record in this order; the vector uses the responder static key of handshake.v1.json: id is the first 16 hex digits of key_sha256_hex, the SHA-256 of the 32 key bytes; txt is the record at the default port",
+  "txt_keys": [
+    "v",
+    "id",
+    "p"
+  ],
+  "vector": {
+    "daemon_key_hex": "358072d6365880d1aeea329adf9121383851ed21a28e3b75e965d0d2cd166254",
+    "key_sha256_hex": "a0289810032eb417274eebc4a38e6899b935321d53554e32ec6322f0fa1e724e",
+    "id": "a0289810032eb417",
+    "txt": [
+      "v=1",
+      "id=a0289810032eb417",
+      "p=7434"
+    ]
+  }
+}

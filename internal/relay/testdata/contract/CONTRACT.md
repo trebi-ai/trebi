@@ -1,6 +1,6 @@
 # trebi-relay/1
 
-This document is the published contract between a paired phone (the Trebi app, `trebi-ui/mobile/relay`) and `trebid` (`internal/relay`). The cloud carries these bytes as opaque `relay_frame.bytes` (see `internal/cloudlink/testdata/contract/CONTRACT.md`, "Relay"). The fixtures in this directory define the exact bytes. `vectors_test.go` writes `handshake.v1.json`, `records.v1.json`, `direct.v1.json`, and `yamux.v1.json` with `-update` and checks them on every run. The Rust tests check the same files. A change is a coordinated release: change this repository first, then re-vendor into `trebi-ui/mobile/relay/contract/` byte-identical.
+This document is the published contract between a paired phone (the Trebi app, `trebi-ui/mobile/relay`) and `trebid` (`internal/relay`). The cloud carries these bytes as opaque `relay_frame.bytes` (see `internal/cloudlink/testdata/contract/CONTRACT.md`, "Relay"). The fixtures in this directory define the exact bytes. `vectors_test.go` writes `handshake.v1.json`, `records.v1.json`, `direct.v1.json`, and `yamux.v1.json` with `-update` and checks them on every run. `TestAdvertiseTXT` writes `discovery.v1.json` in the same way. The Rust tests check the same files. A change is a coordinated release: change this repository first, then re-vendor into `trebi-ui/mobile/relay/contract/` byte-identical.
 
 ## Pairing link
 
@@ -34,12 +34,14 @@ The pattern is `Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s`. The phone is the initiat
 
 1. Message 1 (phone to daemon) carries the phone static key and this JSON payload: `{"v":1,"client_id":"…","offer":"<offer id or empty>","name":"…","platform":"ios|android|machine","app_version":"…"}`.
 2. The daemon reads the phone static key from message 1. A known key selects the psk of that phone. An unknown key with a live `offer` selects the offer psk. Anything else is refused. `client_id` must be the cloud id of the phone token that opened the socket.
-3. Message 2 (daemon to phone) carries `{"v":1,"machine":"…","daemon_version":"…","scope":"full|read","client_psk":"<base64, pairing only>"}`. `client_psk` is standard base64 of 32 bytes. The phone uses it as the psk of every later session.
+3. Message 2 (daemon to phone) carries `{"v":1,"machine":"…","daemon_version":"…","min_app_version":"…","scope":"full|read","client_psk":"<base64, pairing only>"}`. `min_app_version` is the lowest app version that the daemon supports. The daemon accepts an older app, so that the app can tell the person to update it. A daemon before this field omits the key, and the app reads an empty value. `client_psk` is standard base64 of 32 bytes. The phone uses it as the psk of every later session.
 4. The phone sends one control record `{"type":"ready"}` first. This proves that the phone has the psk. The daemon makes the pairing only after it reads this record. The daemon then sends its own `{"type":"ready"}`.
+
+A relay session needs phone access on and the grant `remote_access` of the plan. Without them, the daemon refuses each relay session. A direct session needs no plan (see "Direct transport").
 
 When the daemon refuses, it sends no message 2. It sends `relay_close{reason:"refused"}`, and the cloud closes the phone socket with `4409`. A handshake must finish in 15 seconds.
 
-`handshake.v1.json` has fixed static keys, fixed ephemeral private keys (the 32 bytes that the key generator reads), the psk, the prologue, both payloads, both messages, and four transport messages.
+`handshake.v1.json` has fixed static keys, fixed ephemeral private keys (the 32 bytes that the key generator reads), the psk, the prologue, both payloads, both messages, and four transport messages. Its responder static key is also the key of the vector in `discovery.v1.json`.
 
 ## Records
 
@@ -77,6 +79,27 @@ Another Trebi machine of the same account can be the initiator in place of a pho
 - The source sends a request for the person at its UI. It never sends a request of an agent, a job, or the assistant. The target removes `X-Trebi-Machine` from each request, so a request never goes on to a third machine.
 - A machine uses only the relay in v1. It does not use the direct transport.
 
+## Discovery
+
+A phone on the same network finds its machine with mDNS (RFC 6762) before it opens a direct session. The daemon publishes one DNS-SD service while `mobile.direct.discover` is on (the default) and the direct listener is open. `discovery.v1.json` has the service type, the TXT keys, and one vector.
+
+- The service type is `_trebi._tcp` in `local.`. On each interface that accepts multicast, the daemon answers PTR, SRV, TXT, A, and AAAA questions on `224.0.0.251:5353` and `[ff02::fb]:5353`.
+- The SRV port is the port of the direct listener (`mobile.direct.port`, default 7434). The A and AAAA records hold the addresses of the direct listener, with the rules of "Direct control record".
+- The instance label is `Trebi-<id>`, and the SRV target is `trebi-<id>.local.`. The phone reads `id` from the TXT record. It does not read the instance label or the SRV target.
+- No record holds a user name or a host name.
+
+The TXT record has three strings, in this order:
+
+| Key | Value |
+|---|---|
+| `v` | `1`, the format of the TXT record |
+| `id` | the first 16 hex digits of the SHA-256 of the daemon static public key (the 32 bytes of `k` in the pairing link), in lowercase |
+| `p` | the port of the direct listener, in decimal |
+
+The phone has the daemon static public key from its pairing (`Credentials.daemon_key`), so it finds its machine also when the machine has no cloud link. It compares the hash of that key with `id`. It then connects to an address of the A or AAAA records on port `p`, and runs the direct handshake.
+
+`discovery.v1.json` has one vector: the daemon static public key, the SHA-256 of the key, its first 16 digits, and the TXT record at the default port.
+
 ## Direct transport
 
 A phone on the same network as the machine can skip the cloud. The direct path runs the same session as the relay: the same pattern, the same prologue (`trebi-relay/1`, NUL, device id), the same records, the same yamux settings, and the same HTTP streams. Only the transport changes.
@@ -84,8 +107,8 @@ A phone on the same network as the machine can skip the cloud. The direct path r
 - The transport is plain TCP. Noise gives confidentiality and identity, so there is no TLS.
 - Each Noise message has a 2-byte big-endian length before it. The length is 1 to 65,535. A length of 0 or a close inside a frame ends the session. A sender never frames an empty message or a message longer than 65,535 bytes.
 - The phone is the initiator. The daemon listens on `mobile.direct.port` (default 7434) on all interfaces. The `/v1` listener stays on `127.0.0.1`.
-- The daemon accepts only a phone that is already paired. The Noise initiator static key must be a stored phone key, `hello.client_id` must be the cloud id of that phone, and the stored psk of that phone must decrypt. The daemon never uses an offer psk on the direct path, so a pairing is never possible there. An unknown key, a removed phone, or a closed gate gets no message 2: the daemon closes the connection.
-- The gate is the same as for the relay: phone access on and the plan has `remote_access`. When the gate closes, the daemon ends the direct sessions.
+- The daemon accepts only a phone that is already paired. The Noise initiator static key must be a stored phone key, `hello.client_id` must be the cloud id of that phone, and the stored psk of that phone must decrypt. The daemon never uses an offer psk on the direct path, so a pairing is never possible there. An unknown key or a removed phone gets no message 2: the daemon closes the connection.
+- A direct session needs no plan. The daemon opens the direct listener when `mobile.direct.enabled` is on. It ends the direct sessions when the setting turns off and when it stops.
 - The daemon side has a handshake limit of 5 seconds and at most 4 handshakes in flight from one remote IP. Direct sessions count toward the limits in "Sessions".
 
 ### Direct control record

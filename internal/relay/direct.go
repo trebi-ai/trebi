@@ -30,7 +30,6 @@ const (
 	directMaxAddrs         = 8
 	directWriteTimeout     = 30 * time.Second
 	defaultAddrInterval    = 30 * time.Second
-	defaultGateInterval    = 5 * time.Second
 )
 
 var errFrame = errors.New("relay: bad direct frame")
@@ -94,24 +93,30 @@ func LocalAddrs() ([]netip.Addr, error) {
 	}
 	var out []netip.Addr
 	for _, ifc := range ifs {
-		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := ifc.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			pn, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			if ip, ok := netip.AddrFromSlice(pn.IP); ok && directAddr(ip) {
-				out = append(out, ip.Unmap())
-			}
+		if ifc.Flags&net.FlagUp != 0 && ifc.Flags&net.FlagLoopback == 0 {
+			out = append(out, ifcAddrs(ifc)...)
 		}
 	}
 	return out, nil
+}
+
+// ifcAddrs lists the direct addresses of one interface.
+func ifcAddrs(ifc net.Interface) []netip.Addr {
+	addrs, err := ifc.Addrs()
+	if err != nil {
+		return nil
+	}
+	var out []netip.Addr
+	for _, a := range addrs {
+		pn, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		if ip, ok := netip.AddrFromSlice(pn.IP); ok && directAddr(ip) {
+			out = append(out, ip.Unmap())
+		}
+	}
+	return out
 }
 
 // directAddr reports whether a phone on the same network can reach ip.
@@ -135,7 +140,6 @@ type DirectOptions struct {
 	// Addrs lists the addresses to announce; default LocalAddrs.
 	Addrs        func() ([]netip.Addr, error)
 	AddrInterval time.Duration
-	GateInterval time.Duration
 }
 
 // Direct serves paired phones on the same network over TCP. The hub owns
@@ -167,9 +171,6 @@ func (h *Hub) ServeDirect(ctx context.Context, o DirectOptions) error {
 	if o.AddrInterval == 0 {
 		o.AddrInterval = defaultAddrInterval
 	}
-	if o.GateInterval == 0 {
-		o.GateInterval = defaultGateInterval
-	}
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", o.Listen)
 	h.mu.Lock()
@@ -191,7 +192,7 @@ func (h *Hub) ServeDirect(ctx context.Context, o DirectOptions) error {
 	wg.Add(1)
 	go func() { // stop: ctx ends
 		defer wg.Done()
-		d.watch(ctx, o.AddrInterval, o.GateInterval)
+		d.watch(ctx, o.AddrInterval)
 	}()
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() }) // Accept returns net.ErrClosed
 	defer stop()
@@ -316,13 +317,10 @@ func (d *Direct) list() []string {
 	return slices.Clone(d.current)
 }
 
-// watch checks the addresses and the gate. A new address list goes to
-// every relay session; a closed gate ends the direct sessions.
-func (d *Direct) watch(ctx context.Context, addrEvery, gateEvery time.Duration) {
+// watch sends a new address list to every relay session.
+func (d *Direct) watch(ctx context.Context, addrEvery time.Duration) {
 	addrT := time.NewTicker(addrEvery)
 	defer addrT.Stop()
-	gateT := time.NewTicker(gateEvery)
-	defer gateT.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -331,12 +329,6 @@ func (d *Direct) watch(ctx context.Context, addrEvery, gateEvery time.Duration) 
 			if d.refresh() {
 				for _, s := range d.hub.matching(func(s *session) bool { return !s.direct && s.clientID() != "" }) {
 					d.announce(s)
-				}
-			}
-		case <-gateT.C:
-			if !d.hub.gate.MobileAllowed() {
-				for _, s := range d.hub.matching(func(s *session) bool { return s.direct }) {
-					s.end("", "")
 				}
 			}
 		}
