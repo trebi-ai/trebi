@@ -9,7 +9,15 @@ import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.routing import APIRouter
 from starlette.status import HTTP_201_CREATED, HTTP_400_BAD_REQUEST
-from trebi_app import Activity, LogSetup, Records, RecordsError, Settings, open_records
+from trebi_app import (
+    Activity,
+    LogSetup,
+    Records,
+    RecordsError,
+    Settings,
+    open_records,
+    operations_doc,
+)
 
 
 @dataclass(frozen=True)
@@ -27,17 +35,19 @@ def build_api(records: Records, settings: Settings) -> FastAPI:
     """
     router = APIRouter()
 
-    @router.get("/healthz")
+    @router.get("/healthz", include_in_schema=False)
     async def health() -> dict[str, bool]:
         """Answer that the service is up."""
         return {"ok": True}
 
-    @router.get("/api/items")
+    @router.get("/api/items", operation_id="list_items", summary="List items")
     async def list_items() -> list[dict[str, Any]]:
         """List the items, the newest first."""
         return records.list("item")["items"]
 
-    @router.post("/api/items", status_code=HTTP_201_CREATED)
+    @router.post(
+        "/api/items", operation_id="add_item", summary="Add an item", status_code=HTTP_201_CREATED
+    )
     async def add_item(item: ItemIn) -> dict[str, Any]:
         """Add one item, then write one line for the activity of the app."""
         try:
@@ -46,6 +56,11 @@ def build_api(records: Records, settings: Settings) -> FastAPI:
             raise HTTPException(HTTP_400_BAD_REQUEST, str(err)) from err
         Activity(sys.stdout).note(f"Added {added['title']}")
         return added
+
+    @router.get("/_trebi/operations", include_in_schema=False)
+    async def operations() -> dict[str, object]:
+        """List the operations for Trebi. The app address never forwards this path."""
+        return operations_doc(api.openapi())
 
     api = FastAPI()
     api.include_router(router, prefix=settings.base.rstrip("/"))

@@ -676,8 +676,8 @@ func (s *Supervisor) Env(ctx context.Context, a App, o EnvOpts) ([]string, map[s
 	return env, used, nil
 }
 
-// Probe is the health step of a check: it starts the service of a in dir with a temporary data folder, waits for its health answer, stops the group, and returns the start of its output. A probe needs no approval, no store, no secret, and no token. a needs its name and its manifest only. Errors: ErrNoService, ErrAppCrashed (the error text holds the output), and the end of ctx.
-func (s *Supervisor) Probe(ctx context.Context, dir string, a App, seed string) ([]byte, error) {
+// Probe is the health step of a check: it starts the service of a in dir with a temporary data folder, waits for its health answer, calls while (when not nil) with the address of the service, stops the group, and returns the start of its output. A probe needs no approval, no store, no secret, and no token. a needs its name and its manifest only. Errors: ErrNoService, ErrAppCrashed (the error text holds the output), the error of while, and the end of ctx.
+func (s *Supervisor) Probe(ctx context.Context, dir string, a App, seed string, while func(ctx context.Context, addr string) error) ([]byte, error) {
 	if a.Manifest.Service == nil {
 		return nil, ErrNoService
 	}
@@ -698,20 +698,8 @@ func (s *Supervisor) Probe(ctx context.Context, dir string, a App, seed string) 
 	if err != nil {
 		return nil, err
 	}
-	db := filepath.Join(data, a.Manifest.Data.Database)
-	switch {
-	case seed != "":
-		if err := os.MkdirAll(filepath.Dir(db), 0o700); err != nil {
-			return nil, err
-		}
-		if err := records.Copy(ctx, seed, db); err != nil {
-			return nil, err
-		}
-	case a.Manifest.HasRecords():
-		// The service finds its tables in the check as it does after a save.
-		if err := records.Prepare(ctx, db, a.Manifest.Records); err != nil {
-			return nil, err
-		}
+	if err := prepareProbeData(ctx, filepath.Join(data, a.Manifest.Data.Database), seed, a.Manifest); err != nil {
+		return nil, err
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel() // SIGTERM, then SIGKILL after ExitWait
@@ -722,10 +710,14 @@ func (s *Supervisor) Probe(ctx context.Context, dir string, a App, seed string) 
 	wait, endWait := context.WithTimeout(runCtx, s.opts.StartWait)
 	healthErr := s.awaitHealthy(wait, r)
 	endWait()
+	var whileErr error
+	if healthErr == nil && while != nil {
+		whileErr = while(ctx, net.JoinHostPort(appHost, strconv.Itoa(port)))
+	}
 	cancel()
 	exitErr := r.wait()
 	if healthErr == nil {
-		return r.out.bytes(), nil
+		return r.out.bytes(), whileErr
 	}
 	if ctx.Err() != nil {
 		return r.out.bytes(), ctx.Err()
@@ -1653,4 +1645,19 @@ func freePort() (int, error) {
 	}
 	defer l.Close()
 	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
+// prepareProbeData makes the database of a probe: a copy of seed, else the tables of the records.
+func prepareProbeData(ctx context.Context, db, seed string, m Manifest) error {
+	if seed != "" {
+		if err := os.MkdirAll(filepath.Dir(db), 0o700); err != nil {
+			return err
+		}
+		return records.Copy(ctx, seed, db)
+	}
+	if !m.HasRecords() {
+		return nil
+	}
+	// The service finds its tables in the check as it does after a save.
+	return records.Prepare(ctx, db, m.Records)
 }

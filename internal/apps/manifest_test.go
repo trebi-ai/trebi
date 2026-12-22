@@ -316,7 +316,7 @@ func TestCheckBundle(t *testing.T) {
 	// A service runs a script too, and pyproject.toml must define it.
 	withService := withManifest(t, designsManifest, func(v map[string]any) { v["service"] = map[string]any{"script": "missing"} })
 	svc, _ := ParseManifest([]byte(withService))
-	errs = svc.CheckBundle(with(designsBundle(t, withService), "pyproject.toml",
+	errs = svc.CheckBundle(with(with(designsBundle(t, withService), "api.json", emptyAPI), "pyproject.toml",
 		"[project]\nrequires-python = \">=3.12\"\n\n[project.scripts]\ndesigns = \"designs.cli:main\"\n"))
 	if len(errs) != 1 || errs[0].Field != "pyproject.toml" || !strings.Contains(errs[0].Message, `has no entry "missing"`) {
 		t.Fatalf("a service script that pyproject does not define: %v", errs)
@@ -509,7 +509,7 @@ func TestParseManifestRuntime(t *testing.T) {
 func TestCheckBundleDeno(t *testing.T) {
 	t.Parallel()
 	m := Manifest{Runtime: Runtime{Deno: &DenoRuntime{}}, Service: &ServiceSpec{Script: "src/server.ts"}}
-	all := fstest.MapFS{"deno.json": {Data: []byte("{}")}, "deno.lock": {Data: []byte("{}")}, "src/server.ts": {}}
+	all := fstest.MapFS{"deno.json": {Data: []byte("{}")}, "deno.lock": {Data: []byte("{}")}, "src/server.ts": {}, "api.json": {Data: []byte(emptyAPI)}}
 	if errs := m.CheckBundle(all); len(errs) > 0 {
 		t.Fatalf("a whole bundle: %v", errs)
 	}

@@ -6,11 +6,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path"
@@ -71,9 +74,9 @@ type CheckOptions struct {
 	Now func() time.Time
 }
 
-// healthProber starts the service of an app for the health step, asks its health path, and stops the service. *Supervisor implements it.
+// healthProber starts the service of an app for the health step, asks its health path, calls while with its address, and stops the service. *Supervisor implements it.
 type healthProber interface {
-	Probe(ctx context.Context, dir string, a App, seed string) ([]byte, error)
+	Probe(ctx context.Context, dir string, a App, seed string, while func(ctx context.Context, addr string) error) ([]byte, error)
 }
 
 // checkCommand is one step of a plan: the step, and the arguments of the program of the runtime. The bundle step and the health step have no arguments.
@@ -477,9 +480,15 @@ func (c *Checker) health(ctx context.Context, tc toolchain, b checkBundle) Check
 	r.Command = tc.Name() + " " + strings.Join(tc.ServeArgs(b.dir, a, Grant{Bundle: b.dir, Data: "<data>", Tmp: "<tmp>"}), " ")
 	hctx, cancel := context.WithTimeout(ctx, c.opts.HealthWait)
 	defer cancel()
-	out, err := c.probe.Probe(hctx, b.dir, a, b.seed)
+	var fault error
+	out, err := c.probe.Probe(hctx, b.dir, a, b.seed, func(ctx context.Context, addr string) error {
+		fault = b.compareAPI(ctx, addr)
+		return fault
+	})
 	r.Output, r.TookMS = strings.TrimSpace(string(out)), c.took(start)
 	switch {
+	case fault != nil:
+		r.Status, r.Output = CheckFail, strings.TrimSpace(fault.Error()+"\n"+r.Output)
 	case err == nil:
 	case errors.Is(err, context.DeadlineExceeded):
 		r.Status, r.ExitCode = CheckTimeout, killed
@@ -487,6 +496,95 @@ func (c *Checker) health(ctx context.Context, tc toolchain, b checkBundle) Check
 		r.Status = CheckFail
 	}
 	return r
+}
+
+// apiFault is a sentence that the person of a check reads as it is.
+type apiFault string
+
+func (f apiFault) Error() string { return string(f) }
+
+const errNoOperationsList apiFault = "The service does not list its operations. Use the route helper of trebi-app."
+
+// compareAPI fails when the routes that the service lists are not those of api.json.
+func (b checkBundle) compareAPI(ctx context.Context, addr string) error {
+	live, err := liveAPI(ctx, addr, b.name)
+	if err != nil {
+		return err
+	}
+	file, err := fs.ReadFile(b.fsys, apiFile)
+	if err != nil {
+		return apiFault(apiFile + " is missing. Run `trebi app spec <dir>`.")
+	}
+	want, err := CanonicalAPI(file)
+	if err != nil {
+		return fmt.Errorf("%s: %w", apiFile, err)
+	}
+	if got, err := CanonicalAPI(live); err == nil && bytes.Equal(got, want) {
+		return nil
+	}
+	msg := apiFile + " is not the same as the routes of the service. Run `trebi app spec <dir>`."
+	if ids := ChangedOperations(file, live); len(ids) > 0 {
+		msg += " Different: " + strings.Join(ids[:min(len(ids), nearOperations)], ", ")
+	}
+	return apiFault(msg)
+}
+
+// liveAPI reads the list of operations of the service of the app name on addr.
+func liveAPI(ctx context.Context, addr, name string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+appBase(name)+trebiFolder+"operations", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("the list of operations of the service: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errNoOperationsList
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("the list of operations of the service: %w", err)
+	}
+	if len(raw) > maxAPIBytes {
+		return nil, errors.New("the list of operations of the service is more than 256 KiB")
+	}
+	return raw, nil
+}
+
+// Spec starts the service of the bundle in dir and gives the text of api.json from its routes. Errors: ErrNoService, the faults of the list (*artifacts.InvalidError), the errors of the probe, artifacts.ErrNoUV, artifacts.ErrNoDeno.
+func (c *Checker) Spec(ctx context.Context, dir, name string, m Manifest) ([]byte, error) {
+	if m.Service == nil {
+		return nil, ErrNoService
+	}
+	ctx, _, done, err := c.open(ctx, m)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	ctx, cancel := context.WithTimeout(ctx, c.opts.HealthWait)
+	defer cancel()
+	var live []byte
+	if _, err := c.probe.Probe(ctx, dir, App{Name: name, Manifest: m}, "", func(ctx context.Context, addr string) (err error) {
+		live, err = liveAPI(ctx, addr, name)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if _, errs := ParseAPI(live); len(errs) > 0 {
+		return nil, &artifacts.InvalidError{Fields: errs}
+	}
+	canonical, err := CanonicalAPI(live)
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	if err := json.Indent(&out, canonical, "", "  "); err != nil {
+		return nil, err
+	}
+	out.WriteByte('\n')
+	return out.Bytes(), nil
 }
 
 // env is the environment of each command of a check: the base environment of a connector process, the PATH of this process, the cache folder of the tools, and UV_PYTHON when python is not empty. UV_PYTHON is the Python of the app, because UV_NO_CONFIG stops uv from reading .python-version. The toolchain adds its own variables. The environment holds no secret and no address of the daemon.

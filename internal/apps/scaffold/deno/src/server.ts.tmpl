@@ -5,7 +5,8 @@ import { ItemsApi } from "./api.ts";
 function main(): void {
   const log = new JsonLog();
   const api = new ItemsApi(openRecords(), log);
-  new AppServer(Settings.fromEnv(), (req, path) => api.handle(req, path), log).serve();
+  const handler = (req: Request, path: string): Promise<Response> => api.handle(req, path);
+  new AppServer(Settings.fromEnv(), handler, log, "/healthz", api.router).serve();
 }
 
 if (import.meta.main) main();

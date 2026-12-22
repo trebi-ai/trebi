@@ -1316,7 +1316,7 @@ func TestSupervisorProbe(t *testing.T) {
 	dir := t.TempDir()
 	// A supervisor with only the uv runtime can probe: no store, no secret, and no token.
 	sup := NewSupervisor(nil, nil, r.apps.tc, nil, nil, testSupOptions())
-	out, err := sup.Probe(r.ctx, dir, a, "")
+	out, err := sup.Probe(r.ctx, dir, a, "", nil)
 	if err != nil {
 		t.Fatalf("the probe of a healthy service: %v\n%s", err, out)
 	}
@@ -1342,12 +1342,12 @@ func TestSupervisorProbe(t *testing.T) {
 
 	// A service that crashes gives ErrAppCrashed, and the error holds its output.
 	r.uv.mode(modeCrash)
-	out, err = sup.Probe(r.ctx, dir, a, "")
+	out, err = sup.Probe(r.ctx, dir, a, "", nil)
 	if !errors.Is(err, ErrAppCrashed) || !strings.Contains(err.Error(), "crashes on purpose") || !strings.Contains(string(out), "status 2") {
 		t.Fatalf("the probe of a crash: %v\n%s", err, out)
 	}
 	// An app with no service has nothing to probe.
-	if _, err := sup.Probe(r.ctx, dir, App{Name: "notes"}, ""); !errors.Is(err, ErrNoService) {
+	if _, err := sup.Probe(r.ctx, dir, App{Name: "notes"}, "", nil); !errors.Is(err, ErrNoService) {
 		t.Fatalf("the probe of an app with no service: %v, want ErrNoService", err)
 	}
 }
@@ -1529,6 +1529,14 @@ func helperService() int {
 			exit.Do(func() { go func() { time.Sleep(100 * time.Millisecond); os.Exit(2) }() })
 		}
 	})
+	mux.HandleFunc(base+"_trebi/operations", func(w http.ResponseWriter, _ *http.Request) {
+		// The helper runs in its bundle, and lists the routes that the bundle names.
+		if raw, err := os.ReadFile(apiFile); err == nil {
+			_, _ = w.Write(raw)
+			return
+		}
+		fmt.Fprint(w, emptyAPI)
+	})
 	mux.HandleFunc(base+"api/env", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(environ()) //nolint:errcheck // a closed connection ends the answer
@@ -1557,10 +1565,14 @@ func environ() map[string]string {
 	return out
 }
 
+// emptyAPI is the api.json of a service with no API.
+const emptyAPI = `{"openapi":"3.1.0","paths":{}}`
+
 // shopFiles is the bundle of the shop app.
 func shopFiles() map[string]string {
 	return map[string]string{
 		"trebi.json":     shopManifest,
+		"api.json":       emptyAPI,
 		"web/index.html": "<!doctype html><title>Shop</title><h1>Shop</h1>",
 		"web/icon.svg":   "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"></svg>\n",
 		"pyproject.toml": "[project]\nname = \"shop\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\ndependencies = []\n\n[project.scripts]\nshop = \"shop.service:main\"\n",
@@ -1637,7 +1649,7 @@ func TestProbeDenoCheckMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Manifest.Capabilities.Ask = true
-	if out, err := r.sup.Probe(r.ctx, home.AppVersionDir(id, 1), a, ""); err != nil {
+	if out, err := r.sup.Probe(r.ctx, home.AppVersionDir(id, 1), a, "", nil); err != nil {
 		t.Fatalf("the probe: %v\n%s", err, out)
 	}
 	calls := f.calls(t, "run")

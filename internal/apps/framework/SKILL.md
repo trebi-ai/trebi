@@ -109,26 +109,30 @@ The check starts the service with `TREBI_APP_CHECK=1`. Each secret is empty, and
 
 Make each tool command thin: parse the arguments, call the store or a service class, and print the result. Print JSON when the caller gives `--json`. Agents run a tool with `trebi app tool <app> <tool> [args...]`. Each argument after `<tool>` goes to the tool unchanged. Thus give the flags of Trebi before `app`, for example `trebi --workspace <ws> app tool designs list --json`. The output of the tool is the output of the command. The exit code of the tool is the exit code of the command. Only an agent that uses an app can run its tools in a run: the owner agent, or an agent that a person added. When Trebi answers `not_allowed`, ask a person to add your agent to the app.
 
-## 18. Tests
+## 18. Operations
+
+Declare each route of a service with the route helper of the Trebi package (`Router` in Deno, `operation` in Python). Give each route an id, a title, a description, and an input schema in plain words, because the AI chooses by them. Set `effect` when the method does not say it. Mark a route that is not for the AI with `hidden` and a reason. Run `trebi app spec <dir>` after each route change. Give each tool an `input` and an `effect` in `trebi.json`.
+
+## 19. Tests
 
 Write a test for each store method and for each tool command. For a service, also write a test for each route. Tests use a temporary database, never the data folder. Tests do not read the files of `web/`.
 
-## 19. Skill of the app
+## 20. Skill of the app
 
 Keep `skill/SKILL.md` correct. Its front matter `name` is the app name. It tells agents what the app does, its runtime, each tool command with an example, and how to change the app. When you change a tool or a behavior, change `skill/SKILL.md` in the same version. To change the name of an app, run `trebi app rename <app> <new-name>`. Trebi changes the `name` line of `skill/SKILL.md`. Do not make a new app to change a name. Do not copy a data folder.
 
-## 20. Check before the save
+## 21. Check before the save
 
 Run `trebi app check --fix <dir>` before a save. It formats the code, fixes the lint faults that it can, builds the page of a Deno app, and runs the check. Each save of an app with a tool or a service also runs the check: the bundle rules, the lock, the format, the lint, the types, the tests, and the health of a service. A failed step refuses the save and shows the output of that step. Do not run `trebi app check <dir>` without `--fix` before a save: it only does the work of the save two times.
 
-## 21. Save
+## 22. Save
 
 Save the whole folder as one version: `trebi artifact put <name> --dir <dir> --mode replace --note "<what changed>"`. `--mode replace` makes the new version equal to the folder, so a file that you deleted goes. One request makes one version. Write the note in plain words for a person. Put all changes in one save. Do not save one file at a time: each save runs the check. Save a picture or another binary file with the folder, never as base64 text in a tool call. Do not send files to the address of Trebi with curl.
 
-## 22. When a check fails
+## 23. When a check fails
 
 Read the output of the failed step. Fix the cause, not the check. Fix the cause and save again.
 
-## 23. Activity
+## 24. Activity
 
 When a tool or a service does a thing that a person cares about, write one JSON line to standard output with the Trebi package: `{"activity": "<text>"}`. Write the text in plain words for a person. Use at most 200 characters. Trebi shows these lines in the activity of the app. Do not print an activity line for each request.

@@ -1,5 +1,5 @@
 import { deepStrictEqual as equal, ok, throws } from "node:assert";
-import { Database, JsonLog, Migrator, Settings } from "../deno/mod.ts";
+import { Database, JsonLog, Migrator, Router, Settings } from "../deno/mod.ts";
 
 const env: Record<string, string> = {
   TREBI_APP_DATA: "/d",
@@ -109,4 +109,78 @@ Deno.test("AppServer serves under the Trebi permissions", async () => {
   child.kill("SIGTERM");
   equal((await child.status).code, 0);
   await reader.cancel();
+});
+
+Deno.test("Router matches a route, and lists the operations", async () => {
+  const seen: unknown[] = [];
+  const router = new Router()
+    .route({
+      method: "GET",
+      path: "/items",
+      id: "list_items",
+      title: "List",
+      input: {
+        type: "object",
+        properties: { q: { type: "string" } },
+        required: ["q"],
+      },
+    }, (_req, _params, input) => {
+      seen.push(input);
+      return new Response("list");
+    })
+    .route(
+      { method: "DELETE", path: "/items/:id", id: "drop_item", title: "Drop" },
+      (_req, params) => {
+        seen.push(params);
+        return new Response("drop");
+      },
+    )
+    .route(
+      {
+        method: "POST",
+        path: "/find",
+        id: "find",
+        title: "Find",
+        effect: "read",
+        input: { type: "object" },
+      },
+      (_req, _params, input) => {
+        seen.push(input);
+        return new Response("find");
+      },
+    )
+    .route(
+      {
+        method: "GET",
+        path: "/ws",
+        id: "socket",
+        title: "S",
+        hidden: "a WebSocket",
+      },
+      () => new Response(),
+    );
+  const call = async (method: string, path: string, body?: string) => {
+    const init = body === undefined ? { method } : { method, body };
+    const res = await router.handle(
+      new Request("http://app" + path, init),
+      path.split("?")[0]!,
+    );
+    return res && [res.status, await res.text()];
+  };
+  equal(await call("GET", "/items?q=a"), [200, "list"]);
+  equal(await call("DELETE", "/items/a%20b"), [200, "drop"]);
+  equal(await call("POST", "/find", '{"n":1}'), [200, "find"]);
+  equal((await call("POST", "/find", "{"))![0], 400);
+  equal(await call("PUT", "/items"), undefined);
+  equal(seen, [{ q: "a" }, { id: "a b" }, { n: 1 }]);
+
+  const { paths } = router.operations();
+  equal(Object.keys(paths), ["/items", "/items/{id}", "/find"]);
+  equal(paths["/items"]!.get!.parameters, [
+    { name: "q", in: "query", required: true, schema: { type: "string" } },
+  ]);
+  equal(paths["/items/{id}"]!.delete!.parameters, [
+    { name: "id", in: "path", required: true, schema: { type: "string" } },
+  ]);
+  equal(paths["/find"]!.post!["x-trebi-effect"], "read");
 });

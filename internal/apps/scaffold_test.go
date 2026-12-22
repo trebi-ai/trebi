@@ -112,7 +112,7 @@ func TestScaffoldUVUsesPackage(t *testing.T) {
 			if m.Schema != "trebi-app/1" || m.Kind != "app" || m.Title != o.Title || m.Description != o.Description ||
 				m.Entry != "web/index.html" || m.Icon != "web/icon.svg" || m.Access != AccessLocal || m.Data.Database != "app.db" || m.Skill != "skill/" ||
 				m.Runtime.UV == nil || m.Runtime.UV.Python != "3.12" || len(m.Tools) != 1 ||
-				m.Tools[0] != (Tool{Name: o.Name, Script: o.Name, Description: "Add and list items"}) {
+				m.Tools[0].Name != o.Name || m.Tools[0].Script != o.Name || m.Tools[0].Description != "Add and list items" {
 				t.Fatalf("the app description: %+v", m)
 			}
 			// The service starts when a person opens the app, stops after 30 minutes, and answers its health path.
@@ -446,12 +446,12 @@ func TestScaffoldDenoFiles(t *testing.T) {
 				"deno.json", "deno.lock", "skill/SKILL.md", "src/cli.ts",
 				"tests/cli_test.ts", "tests/fixture.ts",
 				"trebi-app/database.ts", "trebi-app/deno.json", "trebi-app/logs.ts", "trebi-app/mod.ts",
-				"trebi-app/records.ts",
+				"trebi-app/operations.ts", "trebi-app/records.ts",
 				"trebi-app/server.ts", "trebi-app/settings.ts",
 				"trebi.json", "web/icon.svg", "web/index.html",
 			}
 			if service {
-				want = append(want, "src/api.ts", "src/server.ts", "tests/api_test.ts", "web/deno.json", "web/src/main.ts")
+				want = append(want, "api.json", "src/api.ts", "src/server.ts", "tests/api_test.ts", "web/deno.json", "web/src/main.ts")
 				slices.Sort(want)
 			}
 			_, _, paths := denoScaffold(t, service)
@@ -586,12 +586,12 @@ func scaffoldFiles(service bool) []string {
 		"src/designs/__init__.py", "src/designs/cli.py",
 		"tests/conftest.py", "tests/test_cli.py",
 		"trebi-app/pyproject.toml", "trebi-app/src/trebi_app/__init__.py", "trebi-app/src/trebi_app/activity.py",
-		"trebi-app/src/trebi_app/database.py", "trebi-app/src/trebi_app/logs.py", "trebi-app/src/trebi_app/py.typed", "trebi-app/src/trebi_app/records.py",
+		"trebi-app/src/trebi_app/database.py", "trebi-app/src/trebi_app/logs.py", "trebi-app/src/trebi_app/operations.py", "trebi-app/src/trebi_app/py.typed", "trebi-app/src/trebi_app/records.py",
 		"trebi-app/src/trebi_app/settings.py",
 		"trebi.json", "web/icon.svg", "web/index.html",
 	}
 	if service {
-		files = append(files, "src/designs/server.py", "tests/test_server.py")
+		files = append(files, "api.json", "src/designs/server.py", "tests/test_server.py")
 		slices.Sort(files)
 	}
 	return files

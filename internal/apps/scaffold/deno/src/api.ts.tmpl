@@ -1,24 +1,53 @@
-import { type JsonLog, type Records, RecordsError } from "@trebi/app";
+import { type JsonLog, type JsonSchema, type Records, RecordsError, Router } from "@trebi/app";
 
-/** The API of the items. */
+const item: JsonSchema = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    title: { type: "string" },
+    created_at: { type: "string" },
+  },
+};
+
+/** The API of the items. Each route is also an operation of the app: see api.json. */
 export class ItemsApi {
-  constructor(private readonly records: Records, private readonly log: JsonLog) {}
+  readonly router: Router = new Router();
+
+  constructor(records: Records, log: JsonLog) {
+    this.router.route({
+      method: "GET",
+      path: "/api/items",
+      id: "list_items",
+      title: "List items",
+      description: "List the items, the newest first.",
+      output: { type: "array", items: item },
+    }, () => Response.json(records.list("item").items));
+    this.router.route({
+      method: "POST",
+      path: "/api/items",
+      id: "add_item",
+      title: "Add an item",
+      input: {
+        type: "object",
+        properties: { name: { type: "string", description: "The name of the item" } },
+        required: ["name"],
+      },
+      output: item,
+    }, (_req, _params, input) => {
+      const name = (input as { name?: unknown } | null | undefined)?.name;
+      try {
+        const added = records.add("item", { name });
+        log.activity(`Added ${added.title}`);
+        return Response.json(added, { status: 201 });
+      } catch (error) {
+        if (!(error instanceof RecordsError)) throw error;
+        return Response.json({ error: error.message }, { status: 400 });
+      }
+    });
+  }
 
   async handle(req: Request, path: string): Promise<Response> {
-    if (path !== "/api/items") return Response.json({ error: "not found" }, { status: 404 });
-    if (req.method === "GET") return Response.json(this.records.list("item").items);
-    if (req.method !== "POST") {
-      return Response.json({ error: "method not allowed" }, { status: 405 });
-    }
-    const body: unknown = await req.json().catch(() => null);
-    const name = (body as { name?: unknown } | null)?.name;
-    try {
-      const item = this.records.add("item", { name });
-      this.log.activity(`Added ${item.title}`);
-      return Response.json(item, { status: 201 });
-    } catch (error) {
-      if (!(error instanceof RecordsError)) throw error;
-      return Response.json({ error: error.message }, { status: 400 });
-    }
+    return await this.router.handle(req, path) ??
+      Response.json({ error: "not found" }, { status: 404 });
   }
 }

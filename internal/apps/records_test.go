@@ -236,9 +236,14 @@ func recordsRig(t *testing.T) (*approvalRig, *Records, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.inbox.items()) != 0 || !hasColumn(t, rec, v.ArtifactID, "done") {
-		t.Fatalf("an additive change applies with no question: %+v", r.inbox.items())
+	if !hasColumn(t, rec, v.ArtifactID, "done") {
+		t.Fatal("an additive change applies with no question")
 	}
+	// The first version asks about the delete of records. The person allows it.
+	if _, err := r.approvals.Decide(context.Background(), v.ArtifactID, DecideOpts{Allow: true}); err != nil {
+		t.Fatal(err)
+	}
+	r.inbox.got = nil
 	return r, rec, v.ArtifactID
 }
 

@@ -34,6 +34,10 @@ type Needs struct {
 	Secrets []string `json:"secrets,omitempty"`
 	// Chat is the chat with the AI.
 	Chat *ChatNeed `json:"chat,omitempty"`
+	// Destructive is the sorted ids of the operations that delete data.
+	Destructive []string `json:"destructive,omitempty"`
+	// titles names the ids of Destructive in Lines.
+	titles map[string]string
 	// Migration is a change of the stored records that loses or renames data.
 	Migration *MigrationNeed `json:"migration,omitempty"`
 }
@@ -174,7 +178,8 @@ const (
 	lineChatChange  = "The AI in the chat can read and change the data of this app. It asks first."
 	lineChatNetwork = "People on your private network can chat with the AI"
 
-	lineMigration = "Change the stored records: "
+	lineMigration   = "Change the stored records: "
+	lineDestructive = "Agents and the chat can delete data with: "
 
 	approvalSubject = "app/"
 	approvalEntity  = "app"
@@ -230,7 +235,7 @@ func (s *Approvals) ChatAllowed(ctx context.Context, artifactID string, network 
 		return err
 	}
 	check := func() error {
-		need, err := s.needs(ctx, artifactID, a.Workspace, a.Manifest)
+		need, err := s.needs(ctx, artifactID, a.Workspace, a.Version, a.Manifest)
 		if err != nil {
 			return err
 		}
@@ -260,7 +265,7 @@ func (s *Approvals) Get(ctx context.Context, artifactID string) (Approval, error
 		return Approval{}, err
 	}
 	ap := rec.view(artifactID)
-	need, err := s.needs(ctx, artifactID, a.Workspace, a.Manifest)
+	need, err := s.needs(ctx, artifactID, a.Workspace, a.Version, a.Manifest)
 	if err != nil {
 		return Approval{}, err
 	}
@@ -298,12 +303,12 @@ func (s *Approvals) Check(ctx context.Context, artifactID string, need Needs) er
 
 // CanStart is the gate of the supervisor: a service starts when a person allowed each need of the app. The private network is not a need of a start: a start is not an exposure.
 func (s *Approvals) CanStart(ctx context.Context, a App) error {
-	need, err := s.needs(ctx, a.ArtifactID, a.Workspace, a.Manifest)
+	need, err := s.needs(ctx, a.ArtifactID, a.Workspace, a.Version, a.Manifest)
 	if err != nil {
 		return err
 	}
-	// A start gives no chat: ChatAllowed is the gate of the chat.
-	need.Network, need.Chat = false, nil
+	// A start gives no chat and no delete: ChatAllowed is the gate of the chat, and a call is the gate of a delete.
+	need.Network, need.Chat, need.Destructive = false, nil, nil
 	return s.Check(ctx, a.ArtifactID, need)
 }
 
@@ -313,7 +318,7 @@ func (s *Approvals) Saved(ctx context.Context, a artifacts.Artifact, v artifacts
 	if err != nil {
 		return err
 	}
-	need, err := s.needs(ctx, a.ID, a.Workspace, m)
+	need, err := s.needs(ctx, a.ID, a.Workspace, v.N, m)
 	if err != nil {
 		return err
 	}
@@ -444,9 +449,16 @@ func (s *Approvals) agentChoice(ctx context.Context, workspaceID, name string) (
 	return core.ChatChoice{Harness: c.Harness, Model: c.Model, Effort: c.Effort}, nil
 }
 
-// needs is what the version asks for: the needs of its description, and the change of its tables.
-func (s *Approvals) needs(ctx context.Context, artifactID, workspaceID string, m Manifest) (Needs, error) {
+// needs is what a version asks for: the needs of its description and of its api.json, and the change of its tables.
+func (s *Approvals) needs(ctx context.Context, artifactID, workspaceID string, version int, m Manifest) (Needs, error) {
 	n := m.Needs()
+	if m.Service != nil {
+		api, err := versionAPI(artifactID, version)
+		if err != nil {
+			return n, err
+		}
+		n.destroys(api)
+	}
 	if n.Chat != nil && n.Chat.Agent != "" {
 		// An agent that does not load has no AI program; the chat then gives unavailable.
 		if c, err := s.agentChoice(ctx, workspaceID, n.Chat.Agent); err == nil {
@@ -483,7 +495,7 @@ func (s *Approvals) askAgain(ctx context.Context, a App) {
 		fail(err)
 		return
 	}
-	need, err := s.needs(ctx, a.ArtifactID, a.Workspace, a.Manifest)
+	need, err := s.needs(ctx, a.ArtifactID, a.Workspace, a.Version, a.Manifest)
 	if err != nil {
 		fail(err)
 		return
@@ -603,6 +615,11 @@ func (n Needs) Missing(granted Needs) Needs {
 		}
 	}
 	out.Chat = n.Chat.missing(granted.Chat)
+	for _, id := range n.Destructive {
+		if !slices.Contains(granted.Destructive, id) {
+			out.Destructive, out.titles = append(out.Destructive, id), n.titles
+		}
+	}
 	if n.Migration != nil && (granted.Migration == nil || granted.Migration.Hash != n.Migration.Hash) {
 		out.Migration = n.Migration
 	}
@@ -611,7 +628,7 @@ func (n Needs) Missing(granted Needs) Needs {
 
 // Empty reports whether n asks for nothing.
 func (n Needs) Empty() bool {
-	return n.Service == "" && !n.Network && !n.Ask && len(n.Secrets) == 0 && n.Chat == nil && n.Migration == nil
+	return n.Service == "" && !n.Network && !n.Ask && len(n.Secrets) == 0 && n.Chat == nil && len(n.Destructive) == 0 && n.Migration == nil
 }
 
 // GrantsNetwork reports whether a person allowed the app to open on the private network. With no approval, the app does not open there.
@@ -629,6 +646,8 @@ func (n Needs) Union(o Needs) Needs {
 	out.Ask = n.Ask || o.Ask
 	out.Secrets = append(slices.Clone(n.Secrets), o.Missing(n).Secrets...)
 	out.Chat = n.Chat.union(o.Chat)
+	out.Destructive = appendNew(slices.Clone(n.Destructive), o.Destructive...)
+	slices.Sort(out.Destructive)
 	out.Migration = cmp.Or(o.Migration, n.Migration) // the later change wins
 	return out
 }
@@ -653,6 +672,13 @@ func (n Needs) Lines() []string {
 	}
 	if n.Chat != nil {
 		lines = append(lines, n.Chat.lines()...)
+	}
+	if len(n.Destructive) > 0 {
+		names := make([]string, len(n.Destructive))
+		for i, id := range n.Destructive {
+			names[i] = cmp.Or(n.titles[id], id)
+		}
+		lines = append(lines, lineDestructive+strings.Join(names, ", "))
 	}
 	if n.Migration != nil {
 		for _, step := range n.Migration.Steps {
@@ -681,6 +707,7 @@ func (m Manifest) Needs() Needs {
 			n.Secrets = append(n.Secrets, name)
 		}
 	}
+	n.destroys(append(recordOperations(m.Records), m.toolOperations()...))
 	return n
 }
 
@@ -758,6 +785,21 @@ func (n ChatNeed) lines() []string {
 		lines = append(lines, lineChatNetwork)
 	}
 	return lines
+}
+
+// destroys adds the destructive operations of ops.
+func (n *Needs) destroys(ops []Operation) {
+	for _, op := range ops {
+		if op.Effect != EffectDestructive {
+			continue
+		}
+		if n.titles == nil {
+			n.titles = map[string]string{}
+		}
+		n.titles[op.ID] = op.Title
+		n.Destructive = appendNew(n.Destructive, op.ID)
+	}
+	slices.Sort(n.Destructive)
 }
 
 // view maps the record to the wire shape. Missing and Lines are set against the newest version by the caller.

@@ -66,7 +66,7 @@ If `doctor` is healthy, stop. Do not "fix" the database, edit `$TREBI_HOME`, or 
 
 If the daemon is down: `trebi service start`. If it was never installed: `trebi service install` then `trebi service start`. Never run `trebi service daemon` yourself and never `kill` the daemon PID. `service daemon` is a foreground dev entrypoint; `start`/`stop` own the process.
 
-Only these work with the daemon down: `service install|start|stop|status`, `doctor`, `config validate|path|show|set|unset`, `guide`, `mcp config|install` (not `mcp config --remote`), `memory validate|skeleton`, `app check`, `app new`, `app upgrade`, and `workspace list|current|use|unlink`. Everything else fails with a clear message.
+Only these work with the daemon down: `service install|start|stop|status`, `doctor`, `config validate|path|show|set|unset`, `guide`, `mcp config|install` (not `mcp config --remote`), `memory validate|skeleton`, `app check`, `app new`, `app spec`, `app upgrade`, and `workspace list|current|use|unlink`. Everything else fails with a clear message.
 
 To add Trebi to an AI app on this machine, run `trebi mcp status` (which apps have it), then `trebi mcp install --client claude-desktop|claude|codex|grok|opencode|opencode2`. Add `--replace` when the app has a Trebi entry with another address. `claude-desktop` and `opencode` need a restart of the app. The MCP action is `system.mcp_add`, and it works only for a caller on this machine.
 

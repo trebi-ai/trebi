@@ -1591,6 +1591,9 @@ func appFiles(manifest string, withCode bool) map[string]string {
 		out["web/index.html"] = page
 		out["pyproject.toml"] = "[project]\nname = \"app\"\nversion = \"0.1.0\"\nrequires-python = \">=3.12\"\ndependencies = []\n\n[project.scripts]\ndesigns = \"designs.cli:main\"\nshop = \"shop.service:main\"\n"
 		out["uv.lock"] = "version = 1\nrequire-python = \">=3.12\"\n"
+		if strings.Contains(manifest, `"service"`) {
+			out["api.json"] = `{"openapi":"3.1.0","paths":{}}`
+		}
 		return out
 	}
 	out["index.html"] = page

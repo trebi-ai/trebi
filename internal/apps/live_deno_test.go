@@ -158,6 +158,13 @@ func TestLiveDenoScaffoldPassesCheck(t *testing.T) {
 				t.Fatalf("the steps are %v", got)
 			}
 
+			if service {
+				doc, err := c.Spec(t.Context(), dir, "designs", m)
+				if err != nil || string(doc) != fileOf(t, filepath.Join(dir, "api.json")) {
+					t.Fatalf("api.json of the scaffold is not that of its service: %v\n%s", err, doc)
+				}
+			}
+
 			data := t.TempDir()
 			// The daemon makes the tables of the records at a save.
 			if err := records.Prepare(t.Context(), filepath.Join(data, "app.db"), m.Records); err != nil {
@@ -201,9 +208,11 @@ func TestLiveDenoCheck(t *testing.T) {
 		"web/src/main.ts": "document.title = \"Shop\";\n",
 		"deno.json":       config,
 		"deno.lock":       "{\n  \"version\": \"5\"\n}\n",
+		"api.json":        "{\n  \"openapi\": \"3.1.0\",\n  \"paths\": {}\n}\n",
 		"src/server.ts": `Deno.serve(
   { hostname: "127.0.0.1", port: Number(Deno.env.get("PORT")) },
-  () => new Response("ok"),
+  (req) =>
+    new Response(req.url.endsWith("_trebi/operations") ? '{"openapi":"3.1.0","paths":{}}' : "ok"),
 );
 `,
 		"tests/shop_test.ts": "Deno.test(\"shop\", (): void => {});\n",
