@@ -19,13 +19,14 @@ import (
 
 const logSecret = "s3cret-value-9999"
 
-// logStore is the secrets and the detail time of the app log tests.
+// logStore is the secrets, the app, and the detail time of the app log tests.
 type logStore struct{ until time.Time }
 
 func (*logStore) Redactor(context.Context, string) *redact.Set {
 	return redact.New(map[string]secrets.Secret{"KEY": logSecret})
 }
 func (s *logStore) LogDetailUntil(context.Context, string) (time.Time, error) { return s.until, nil }
+func (*logStore) Get(_ context.Context, id string) (App, error)               { return App{ArtifactID: id}, nil }
 func (s *logStore) SetLogDetailUntil(_ context.Context, _ string, t time.Time) error {
 	s.until = t
 	return nil
@@ -161,6 +162,56 @@ func TestAppLogDetail(t *testing.T) {
 	var inv *artifacts.InvalidError
 	if _, err := l.Detail(t.Context(), "a", 121*time.Minute); !errors.As(err, &inv) {
 		t.Fatalf("121 minutes: %v", err)
+	}
+}
+
+// errorCounts keeps the count of each notice.
+type errorCounts []int
+
+func (c *errorCounts) AppErrors(_ context.Context, _ App, count int) error {
+	*c = append(*c, count)
+	return nil
+}
+
+func TestAppLogErrorBurst(t *testing.T) {
+	l := NewAppLog(&logStore{}, &logStore{})
+	var got errorCounts
+	l.NotifyErrors(&got)
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	const id = "art_burst"
+	page := func(n int) {
+		t.Helper()
+		for range n {
+			if err := l.Write(t.Context(), id, LogLine{Source: SourcePage, Level: LogError, Msg: "boom"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	service := &output{count: l.countService(id)}
+	lines := func(stream, line string, n int) {
+		service.lines(t.Context(), strings.NewReader(strings.Repeat(line+"\n", n)), stream)
+		service.wg.Wait()
+	}
+	lines("stderr", "plain text is a warning", 20)
+	page(5)
+	lines("stdout", `{"level":"error","msg":"boom"}`, 4)
+	if len(got) != 0 {
+		t.Fatalf("9 errors: %v", got)
+	}
+	page(1)
+	page(20)
+	if !slices.Equal(got, errorCounts{10}) {
+		t.Fatalf("in one hour: %v", got)
+	}
+	now = now.Add(errorQuiet)
+	page(9)
+	if len(got) != 1 {
+		t.Fatalf("old errors count: %v", got)
+	}
+	page(1)
+	if !slices.Equal(got, errorCounts{10, 10}) {
+		t.Fatalf("after one hour: %v", got)
 	}
 }
 

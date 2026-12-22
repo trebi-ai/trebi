@@ -188,9 +188,11 @@ type output struct {
 	buf  bytes.Buffer   // empty when keep is 0
 	keep int
 	note func(ctx context.Context, line string)
-	hide *redact.Set    // the secret values of the app; nil hides nothing
-	tail []string       // the last lines of stderr
-	wg   sync.WaitGroup // the readers of stdout and of stderr
+	// count reads each line for the error notice; nil counts nothing.
+	count func(ctx context.Context, stream, line string)
+	hide  *redact.Set    // the secret values of the app; nil hides nothing
+	tail  []string       // the last lines of stderr
+	wg    sync.WaitGroup // the readers of stdout and of stderr
 }
 
 // end says how one run of a service ended.
@@ -844,6 +846,9 @@ func (o *output) lines(ctx context.Context, r io.Reader, stream string) {
 			if len(line) > 0 {
 				text := o.hide.String(strings.TrimRight(string(line), "\r\n"))
 				o.append(stream, text)
+				if o.count != nil {
+					o.count(ctx, stream, text)
+				}
 				if o.note != nil && stream == "stdout" {
 					o.note(ctx, text)
 				}
@@ -1105,6 +1110,7 @@ func (s *Supervisor) startRunner(ctx context.Context, a App, dir string, env []s
 		r.out.log = streamlog.New(home.AppLogPath(a.ArtifactID))
 		if s.apps != nil {
 			r.out.hide = s.apps.Redactor(ctx, a.ArtifactID)
+			r.out.count = s.apps.applog.countService(a.ArtifactID)
 		}
 	}
 	tc, err := s.tc.For(a.Manifest)

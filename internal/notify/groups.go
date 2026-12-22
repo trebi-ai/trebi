@@ -120,8 +120,9 @@ var groupCatalog = []GroupSpec{ //nolint:gochecknoglobals // static table, never
 		lockedKind("email_held", "Trebi holds mail from a new sender"),
 		plainKind("email_recipient_refused", "Trebi refuses to send to an address"),
 	}},
-	{GroupApps, "Apps", "An app tells you something, such as a reminder.", []KindSpec{
+	{GroupApps, "Apps", "An app tells you something, or has many errors.", []KindSpec{
 		plainKind("app_notice", "An app tells you something"),
+		plainKind("app_errors", "An app has many errors"),
 	}},
 }
 
